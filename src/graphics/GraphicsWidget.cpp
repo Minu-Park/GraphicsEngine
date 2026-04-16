@@ -1,7 +1,8 @@
 #include "GraphicsWidget.h"
 
-#include <QVBoxLayout>
 #include <QMouseEvent>
+#include <QResizeEvent>
+#include <QVBoxLayout>
 
 #include <QVTKOpenGLNativeWidget.h>
 
@@ -49,12 +50,19 @@ public:
 signals:
     void mouseMoved(const QPoint& position);
     void pointerLeft();
+    void resized();
 
 protected:
     void mouseMoveEvent(QMouseEvent* event) override
     {
         QVTKOpenGLNativeWidget::mouseMoveEvent(event);
         emit mouseMoved(event->position().toPoint());
+    }
+
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QVTKOpenGLNativeWidget::resizeEvent(event);
+        emit resized();
     }
 
     void leaveEvent(QEvent* event) override
@@ -92,7 +100,7 @@ void GraphicsWidget::clearFrame()
     m_pointCloudData->Initialize();
     m_renderer->RemoveAllViewProps();
     emit hoverInfoChanged(QString());
-    m_renderWindow->Render();
+    scheduleRender(true);
 }
 
 void GraphicsWidget::setFrame(const RangeFrame& frame)
@@ -102,6 +110,8 @@ void GraphicsWidget::setFrame(const RangeFrame& frame)
         throw std::invalid_argument("GraphicsWidget::setFrame received an invalid RangeFrame.");
     }
 
+    // A structured range frame currently rebuilds both the image scalar data and
+    // the triangulated surface because GraphicsWidget still supports dual-purpose use.
     m_frame = frame;
     m_pointCloud = {};
     m_pointCloudData->Initialize();
@@ -109,11 +119,13 @@ void GraphicsWidget::setFrame(const RangeFrame& frame)
     rebuildSurfacePipeline();
     applyViewMode();
     resetCamera();
-    m_renderWindow->Render();
+    scheduleRender();
 }
 
 void GraphicsWidget::setPointCloud(const PointCloudData& cloud)
 {
+    // The current implementation treats point-cloud display as mutually exclusive
+    // with RangeFrame surface display inside this widget instance.
     m_pointCloud = cloud;
     m_frame = {};
     m_surfaceData->Initialize();
@@ -181,7 +193,7 @@ void GraphicsWidget::setPointCloud(const PointCloudData& cloud)
     m_viewMode = GraphicsViewMode::ThreeD;
     applyViewMode();
     resetCamera();
-    m_renderWindow->Render();
+    scheduleRender();
 }
 
 void GraphicsWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
@@ -210,7 +222,7 @@ void GraphicsWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
 
     applyViewMode();
     resetCamera();
-    m_renderWindow->Render();
+    scheduleRender();
 }
 
 void GraphicsWidget::setViewMode(const GraphicsViewMode mode)
@@ -223,7 +235,7 @@ void GraphicsWidget::setViewMode(const GraphicsViewMode mode)
     m_viewMode = mode;
     applyViewMode();
     resetCamera();
-    m_renderWindow->Render();
+    scheduleRender();
 }
 
 void GraphicsWidget::resetCamera()
@@ -270,6 +282,9 @@ void GraphicsWidget::initializeWidget()
     auto* trackingWidget = new TrackingVtkWidget(this);
     m_vtkWidget = trackingWidget;
     m_layout->addWidget(m_vtkWidget);
+    m_resizeSettledTimer = new QTimer(this);
+    m_resizeSettledTimer->setSingleShot(true);
+    m_resizeSettledTimer->setInterval(120);
 
     m_vtkWidget->setRenderWindow(m_renderWindow);
     m_renderWindow->AddRenderer(m_renderer);
@@ -303,6 +318,15 @@ void GraphicsWidget::initializeWidget()
     connect(trackingWidget, &TrackingVtkWidget::pointerLeft, this, [this]()
     {
         emit hoverInfoChanged(QString());
+    });
+    connect(trackingWidget, &TrackingVtkWidget::resized, this, [this]()
+    {
+        beginInteractiveResize();
+    });
+    connect(m_resizeSettledTimer, &QTimer::timeout, this, [this]()
+    {
+        m_resizeInProgress = false;
+        scheduleRender();
     });
 
     applyViewMode();
@@ -414,6 +438,8 @@ void GraphicsWidget::rebuildSurfacePipeline()
 
 void GraphicsWidget::applyViewMode()
 {
+    // Renderer actor ownership is centralized here so callers can mutate data
+    // first and then switch modes without duplicating visibility bookkeeping.
     m_renderer->RemoveAllViewProps();
 
     if (m_viewMode == GraphicsViewMode::TwoD)
@@ -475,7 +501,13 @@ bool GraphicsWidget::computeScalarRange(double& minValue, double& maxValue) cons
 
 void GraphicsWidget::updateHoverInfo(const QPoint& widgetPosition)
 {
-    if (!m_pointInspectionEnabled || m_viewMode != GraphicsViewMode::ThreeD)
+    if (!m_pointInspectionEnabled
+        || m_viewMode != GraphicsViewMode::ThreeD
+        || m_resizeInProgress
+        || m_vtkWidget == nullptr
+        || !m_vtkWidget->isVisible()
+        || m_vtkWidget->width() <= 0
+        || m_vtkWidget->height() <= 0)
     {
         return;
     }
@@ -528,6 +560,54 @@ void GraphicsWidget::updateHoverInfo(const QPoint& widgetPosition)
     }
 
     emit hoverInfoChanged(detail);
+}
+
+void GraphicsWidget::scheduleRender(const bool allowEmpty)
+{
+    if (m_renderQueued || m_renderWindow == nullptr || m_vtkWidget == nullptr)
+    {
+        return;
+    }
+
+    m_renderQueued = true;
+    QTimer::singleShot(0, this, [this, allowEmpty]()
+    {
+        m_renderQueued = false;
+
+        if (m_renderWindow == nullptr || m_vtkWidget == nullptr || !m_vtkWidget->isVisible())
+        {
+            return;
+        }
+
+        if (!allowEmpty && !hasRenderableContent())
+        {
+            return;
+        }
+
+        // Coalesce repeated mode/data/resize-triggered refreshes into one VTK render.
+        m_renderWindow->Render();
+    });
+}
+
+void GraphicsWidget::beginInteractiveResize()
+{
+    m_resizeInProgress = true;
+    emit hoverInfoChanged(QString());
+    if (m_resizeSettledTimer != nullptr)
+    {
+        m_resizeSettledTimer->start();
+    }
+}
+
+bool GraphicsWidget::hasRenderableContent() const noexcept
+{
+    if (m_viewMode == GraphicsViewMode::TwoD)
+    {
+        return m_imageData != nullptr && m_imageData->GetPointData() != nullptr && m_imageData->GetNumberOfPoints() > 0;
+    }
+
+    return (m_pointCloudData != nullptr && m_pointCloudData->GetNumberOfPoints() > 0)
+        || (m_surfaceData != nullptr && m_surfaceData->GetNumberOfPoints() > 0);
 }
 
 #include "GraphicsWidget.moc"

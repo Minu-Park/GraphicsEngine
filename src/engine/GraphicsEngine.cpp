@@ -67,6 +67,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
 
 void GraphicsEngine::loadFile(const QString& filePath)
 {
+    // Loading a new file replaces the current scene instead of merging payloads.
     clearData();
 
     if (SceneFileLoader::isImageFile(filePath))
@@ -99,23 +100,76 @@ void GraphicsEngine::loadFile(const QString& filePath)
 
 void GraphicsEngine::setImage(const QImage& image)
 {
+    const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
     m_hasStandaloneGeometryData = false;
+
     m_sceneData.image = image;
     if (image.isNull())
     {
         m_sceneData.image.reset();
     }
 
-    m_displayMode = GraphicsDisplayMode::Image2D;
-    refreshVisibleBackend();
+    if (modeChanged)
+    {
+        m_displayMode = GraphicsDisplayMode::Image2D;
+        refreshVisibleBackend();
+    }
+    else
+    {
+        // Fast path: when the visible mode is already Image2D, update only the
+        // active 2D backend instead of rebuilding the whole engine chrome.
+        if (m_sceneData.image.has_value())
+        {
+            m_imageBackend->setImage(*m_sceneData.image);
+        }
+        else
+        {
+            m_imageBackend->clearData();
+        }
+
+        updateModeActions();
+        refreshStatusBar();
+
+        if (m_displayOptions.fitOnUpdate)
+        {
+            // ImageViewWidget::setImage already calls applyViewTransform,
+            // which handles fit mode if enabled.
+            // We only need to ensure the backend is aware of the fit request.
+            m_imageBackend->resetView(m_displayOptions);
+        }
+    }
 }
 
 void GraphicsEngine::setRangeFrame(const RangeFrame& frame)
 {
+    const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Range2D);
     m_hasStandaloneGeometryData = false;
     m_sceneData.rangeFrame = frame;
-    m_displayMode = GraphicsDisplayMode::Range2D;
-    refreshVisibleBackend();
+
+    if (modeChanged)
+    {
+        m_displayMode = GraphicsDisplayMode::Range2D;
+        refreshVisibleBackend();
+    }
+    else
+    {
+        if (m_sceneData.rangeFrame.has_value() && m_sceneData.rangeFrame->isValid())
+        {
+            m_imageBackend->setRangeFrame(*m_sceneData.rangeFrame, m_activeChannel);
+        }
+        else
+        {
+            m_imageBackend->clearData();
+        }
+
+        updateModeActions();
+        refreshStatusBar();
+
+        if (m_displayOptions.fitOnUpdate)
+        {
+            m_imageBackend->resetView(m_displayOptions);
+        }
+    }
 }
 
 void GraphicsEngine::setPointCloud(const PointCloudData& cloud)
@@ -191,7 +245,11 @@ void GraphicsEngine::setActiveChannel(const GraphicsChannel channel)
     m_activeChannel = channel;
     if (m_displayMode == GraphicsDisplayMode::Range2D)
     {
-        refreshVisibleBackend();
+        if (m_sceneData.rangeFrame.has_value() && m_sceneData.rangeFrame->isValid())
+        {
+            m_imageBackend->setRangeFrame(*m_sceneData.rangeFrame, m_activeChannel);
+        }
+        refreshStatusBar();
     }
 }
 
@@ -256,6 +314,8 @@ void GraphicsEngine::applyLightSurfacePolicy()
 
 void GraphicsEngine::refreshVisibleBackend()
 {
+    // Every public scene setter converges here. This function decides which
+    // backend is visible and which payload is pushed into that backend.
     setPointerStatusText(QString());
 
     switch (m_displayMode)
@@ -374,7 +434,10 @@ void GraphicsEngine::buildChrome()
     connect(m_actionModeSurface3D, &QAction::triggered, this, [this]() { setDisplayMode(GraphicsDisplayMode::Surface3D); });
     connect(m_actionModePointCloud3D, &QAction::triggered, this, [this]() { setDisplayMode(GraphicsDisplayMode::PointCloud3D); });
 
+    // Shared chrome belongs to the engine so backends stay focused on payload
+    // conversion/rendering and expose state upward by signals only.
     m_statusBar->setSizeGripEnabled(false);
+    m_statusBar->setContentsMargins(0, 0, 0, 0);
     m_statusBar->setObjectName(QStringLiteral("EngineStatusBar"));
     m_toolbarTitleLabel = new QLabel(tr("GRAPHICS ENGINE"), this);
     m_toolbarSummaryLabel = new QLabel(this);

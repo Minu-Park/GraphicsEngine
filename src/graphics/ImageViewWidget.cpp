@@ -205,10 +205,10 @@ QAction* ImageViewWidget::actionFit() const noexcept
 
 void ImageViewWidget::applyViewTransform()
 {
-    m_view->resetTransform();
-
+    // Fit mode and manual zoom both end up as a QGraphicsView transform update.
     if (m_image.isNull())
     {
+        m_view->resetTransform();
         emit zoomChanged(0.0);
         return;
     }
@@ -221,18 +221,21 @@ void ImageViewWidget::applyViewTransform()
             return;
         }
 
+        m_view->resetTransform();
         const qreal scaleX = static_cast<qreal>(viewportSize.width()) / static_cast<qreal>(m_image.width());
         const qreal scaleY = static_cast<qreal>(viewportSize.height()) / static_cast<qreal>(m_image.height());
         const qreal fitScale = std::min(scaleX, scaleY);
         m_view->scale(fitScale, fitScale);
         m_view->centerOn(m_pixmapItem);
         emit zoomChanged(zoomPercent());
-        return;
     }
-
-    m_view->scale(m_zoomFactor, m_zoomFactor);
-    m_view->centerOn(m_pixmapItem);
-    emit zoomChanged(zoomPercent());
+    else
+    {
+        m_view->resetTransform();
+        m_view->scale(m_zoomFactor, m_zoomFactor);
+        m_view->centerOn(m_pixmapItem);
+        emit zoomChanged(zoomPercent());
+    }
 }
 
 void ImageViewWidget::updateSceneContent()
@@ -250,6 +253,8 @@ void ImageViewWidget::updateSceneContent()
 
 void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
 {
+    // Hover text is derived after view transforms by converting scene-space
+    // coordinates back into image pixel coordinates.
     if (m_image.isNull())
     {
         m_lastHoverX = -1;

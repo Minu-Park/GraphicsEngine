@@ -30,6 +30,8 @@ void ImageViewBackend::setImage(const QImage& image)
 
 void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const GraphicsChannel channel)
 {
+    // RangeFrame is normalized into a displayable grayscale image here so the
+    // lightweight 2D widget can stay QImage-based and sensor-agnostic.
     if (!frame.isValid())
     {
         m_widget->setImage(QImage());

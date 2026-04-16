@@ -3,11 +3,17 @@
 #include <QApplication>
 #include <QFile>
 #include <QIcon>
+#include <QMetaObject>
+#include <QPointer>
+#include <QTimer>
 #include <QSurfaceFormat>
 #include <QTextStream>
-
+#include <QDockWidget>
 #include <QVTKOpenGLNativeWidget.h>
-
+#include <QMainWindow>
+#include "CameraSystem.h"
+#include "Utility/Qt/QCameraWidget.h"
+#include "Utility/Qt/QtConverter.h"
 /**
  * @brief 리소스에 포함된 전역 스타일시트를 읽어 애플리케이션 전체에 적용한다.
  *
@@ -47,10 +53,49 @@ int main(int argc, char* argv[])
     app.setWindowIcon(QIcon(QStringLiteral(":/Resources/Icon.png")));
     applyApplicationStyleSheet(app);
 
-    GraphicsEngine widget;
-    widget.resize(1440, 900);
-    widget.setWindowTitle(QStringLiteral("GraphicsEngine"));
-    widget.show();
+    CameraSystem sys;
+    sys.updateCameraList();
+    auto* cam = sys.addCamera();
+
+    QMainWindow main;
+    auto* widget = new GraphicsEngine(&main);
+    widget->resize(1440, 900);
+    widget->setWindowTitle(QStringLiteral("GraphicsEngine"));
+    main.setCentralWidget(widget);
+
+    // The dock owns camera controls only. All display state still flows through
+    // the central GraphicsEngine widget.
+    auto* dock = new QDockWidget(QStringLiteral("Camera"), &main);
+    auto* cameraWidget = new QCameraWidget(dock, cam);
+    dock->setWidget(cameraWidget);
+    main.addDockWidget(Qt::RightDockWidgetArea, dock);
+
+    QPointer<GraphicsEngine> engineGuard(widget);
+    const auto grabCallbackId = cam->registerGrabCallback([engineGuard, cam](const CPylonImage& pylonImage, size_t frameCnt) {
+        const QImage image = convertPylonImageToQImage(pylonImage);
+        if (engineGuard && !image.isNull())
+        {
+            // Camera callbacks are not guaranteed to run on the GUI thread.
+            QMetaObject::invokeMethod(engineGuard, [engineGuard, image]() {
+                if (!engineGuard)
+                {
+                    return;
+                }
+
+                engineGuard->setImage(image);
+            }, Qt::QueuedConnection);
+        }
+
+        cam->ready();
+    });
+
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, [&]() {
+        cam->deregisterGrabCallback(grabCallbackId);
+        cam->stop();
+    });
+
+
+    main.show();
 
     return app.exec();
 }

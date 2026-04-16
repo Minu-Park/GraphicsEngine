@@ -99,3 +99,6 @@ if(TARGET VTK::GUISupportQt)
             VTK::GUISupportQt
     )
 endif()
+
+add_subdirectory(Camera/C++) # This is a placeholder for the actual camera module
+target_link_libraries(${PROJECT_NAME} PRIVATE Camera)

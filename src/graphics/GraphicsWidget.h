@@ -3,6 +3,7 @@
 #include "GraphicsData.h"
 #include "GraphicsViewMode.h"
 
+#include <QTimer>
 #include <QWidget>
 
 #include <optional>
@@ -145,6 +146,9 @@ private:
      */
     void applyViewMode();
     void updateHoverInfo(const QPoint& widgetPosition);
+    void scheduleRender(bool allowEmpty = false);
+    void beginInteractiveResize();
+    [[nodiscard]] bool hasRenderableContent() const noexcept;
 
     /**
      * @brief 프레임 전체의 유효한 Z 범위를 계산한다.
@@ -166,9 +170,12 @@ private:
     GraphicsViewMode m_viewMode = GraphicsViewMode::ThreeD;
     bool m_preferFast2D = true;
     bool m_pointInspectionEnabled = true;
+    bool m_renderQueued = false;
+    bool m_resizeInProgress = false;
 
     QVBoxLayout* m_layout = nullptr;
     QVTKOpenGLNativeWidget* m_vtkWidget = nullptr;
+    QTimer* m_resizeSettledTimer = nullptr;
 
     vtkSmartPointer<vtkGenericOpenGLRenderWindow> m_renderWindow;
     vtkSmartPointer<vtkRenderer> m_renderer;

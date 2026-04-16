@@ -25,6 +25,7 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
 
 void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
 {
+    // Structured range data enters the 3D backend as a surface reconstruction request.
     m_widget->setViewMode(GraphicsViewMode::ThreeD);
     m_widget->setFrame(frame);
     m_statusSummary = tr("Surface %1x%2")
@@ -34,6 +35,7 @@ void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
 
 void VtkViewBackend::setPointCloud(const PointCloudData& cloud)
 {
+    // Point clouds bypass surface generation and go straight into the VTK point path.
     m_cloud = cloud;
     m_widget->setPointCloud(cloud);
 
