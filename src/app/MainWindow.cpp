@@ -1,9 +1,8 @@
 #include "MainWindow.h"
 
-#include "mqit/Modules/GraphicsWidget.h"
+#include "engine/GraphicsEngine.h"
 
 #include <QImage>
-#include <QImageReader>
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -15,7 +14,6 @@ MainWindow::MainWindow(QWidget* parent)
 {
     buildUi();
     m_graphicsWidget->setImage(createSyntheticImage());
-    m_graphicsWidget->setFPSEnable(true);
 }
 
 void MainWindow::buildUi()
@@ -23,7 +21,7 @@ void MainWindow::buildUi()
     auto* centralWidget = new QWidget(this);
     auto* rootLayout = new QVBoxLayout(centralWidget);
 
-    m_graphicsWidget = new MQIT::GraphicsWidget(centralWidget);
+    m_graphicsWidget = new GraphicsEngine(centralWidget);
     m_reloadButton = new QPushButton(tr("Reload Synthetic Image"), centralWidget);
 
     rootLayout->addWidget(m_reloadButton);

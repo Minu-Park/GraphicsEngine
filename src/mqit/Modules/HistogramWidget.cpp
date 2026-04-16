@@ -5,11 +5,6 @@
 MQIT::HistogramWidget::HistogramWidget(QWidget *parent):
     graph(new Graph), tableWidget(new QTableWidget){
     setObjectName("HistogramWidget");
-    setStyleSheet(R"(
-        QWidget#HistogramWidget{
-            background:white;
-        }
-    )");
     setWindowIcon(parent->windowIcon());
     setWindowTitle("Histogram Analyzer");
     setWindowFlags(Qt::Tool);

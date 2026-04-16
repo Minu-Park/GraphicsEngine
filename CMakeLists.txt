@@ -32,6 +32,13 @@ qt_add_executable(GraphicsEngine
     src/main.cpp
     src/app/MainWindow.cpp
     src/app/MainWindow.h
+    src/engine/GraphicsEngine.cpp
+    src/engine/GraphicsEngine.h
+    src/engine/GraphicsEngineTypes.h
+    src/engine/backends/ImageViewBackend.cpp
+    src/engine/backends/ImageViewBackend.h
+    src/engine/backends/VtkViewBackend.cpp
+    src/engine/backends/VtkViewBackend.h
     src/mqit/Modules/CrosshairWidget.cpp
     src/mqit/Modules/CrosshairWidget.h
     src/mqit/Modules/Graph.cpp

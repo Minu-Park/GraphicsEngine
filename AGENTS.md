@@ -1,29 +1,72 @@
-# Gocator Graphics Widget Project Guide
+# GraphicsEngine Project Guide
 
 ## 목적
-- `GraphicsWidget`을 중심으로 `Qt + VTK` 기반의 범용 2D/3D 시각화 위젯을 만든다.
-- `Gocator`, `Basler blaze`, `stereo`, `Heliotis H8` 등 서로 다른 센서 데이터를 공통 내부 모델로 정규화한 뒤 동일한 렌더링 파이프라인에 태운다.
-- 측정 정확도용 원본 데이터와 보기 좋은 표시용 데이터를 분리할 수 있는 구조를 유지한다.
+- `GraphicsEngine`을 범용 멀티모달 시각화 엔진으로 개발한다.
+- 입력은 `image`, `range frame`, `point cloud`, 향후 `scene data`를 공통 시그니처로 받는다.
+- 지원 대상은 `Gocator`, `Basler blaze`, `stereo`, `Heliotis H8` 등이며, 센서 종속 코드는 adapter 레이어로 분리한다.
+- 가장 중요한 우선순위는 `실제 성능`이며, 시각적 완성도는 그 다음이다.
 
-## 현재 단계
-1. 프로젝트 뼈대 구성
-2. `GraphicsWidget` 기본 위젯 골격 구현
-3. 공통 `RangeFrame` 데이터 모델 정의
-4. 2D/3D 전환 가능한 VTK 렌더링 구조 마련
+## 핵심 원칙
+1. `2D fast path`를 항상 최우선으로 유지한다.
+2. `2D backend`와 `3D backend`를 분리한다.
+3. 측정용 원본 데이터와 표시용 변환 데이터를 분리한다.
+4. `RangeFrame`을 organized 공통 데이터 모델로 유지한다.
+5. 필요 이상으로 외부 라이브러리 타입을 public API에 노출하지 않는다.
+6. GUI는 추후 대폭 정리하되, 현재는 네이티브 앱 스타일을 해치지 않는 방향으로만 수정한다.
 
-## 디렉터리 구조
-- `src/app`: 샘플 애플리케이션과 메인 윈도우
-- `src/graphics`: `GraphicsWidget`과 공통 시각화 데이터 구조
+## 현재 아키텍처
+- `src/engine`
+  - `GraphicsEngine`: 상위 public API와 backend orchestration 담당
+  - `GraphicsEngineTypes`: `GraphicsDisplayMode`, `GraphicsChannel`, `GraphicsSceneData`, `PointCloudData`
+  - `backends/ImageViewBackend`: MQIT 기반 2D fast path
+  - `backends/VtkViewBackend`: VTK 기반 3D path
+- `src/mqit`
+  - 기존 `MQIT::GraphicsWidget` 2D 스택 로컬 포트
+- `src/graphics`
+  - VTK 기반 기본 widget 및 공통 range/surface view 실험 코드
 
-## 단계별 개발 가이드
-1. `RangeFrame`을 센서 공통 내부 모델로 유지한다.
-2. 센서별 파서는 `Adapter` 레이어로 분리한다.
-3. `GraphicsWidget`은 입력 데이터를 받아 2D/3D 표현만 담당한다.
-4. 렌더링 전처리는 우선 최소화하고, 성능 병목이 확인된 이후에만 추가 최적화를 넣는다.
-5. 측정용 로직과 디스플레이용 보간/평활은 반드시 분리한다.
+## 현재 상태
+1. `GraphicsEngine` 상위 위젯 도입 완료
+2. `setImage`, `setRangeFrame`, `setPointCloud`, `setSceneData` 시그니처 도입 완료
+3. `ImageViewBackend`와 `VtkViewBackend`로 2D/3D backend 분리 시작
+4. `RangeFrame -> Grayscale16 QImage` 2D 변환 버퍼 재사용 경로 도입
+5. 전체 다크모드와 무관하게 2D 작업면은 흰색 유지
+6. GUI는 여전히 손볼 항목이 많으며, 별도 정리 대상이다
 
 ## 다음 우선순위
-1. CSV/SDK 입력을 `RangeFrame`으로 변환하는 어댑터 추가
-2. 2D 컬러맵, 3D surface mesh, point view를 각각 독립 파이프라인으로 정리
-3. OpenCV 기반 전처리 레이어 추가
-4. 대용량 데이터와 고FPS 대응을 위한 버퍼 재사용 구조 추가
+1. `setRangeFrame()` 2D fast path 추가 최적화
+2. `GraphicsEngine` 내부 `Image2D backend` / `VTK backend` 분리 안정화
+3. `Surface3D`와 `PointCloud3D`의 실제 backend 기능 확장
+4. 센서별 adapter 추가
+5. GUI 리디자인 및 네이티브 스타일 정돈
+
+## 작업 로그 운영 규칙
+- 매 작업 종료 시 `AGENTS.md`의 `작업 로그`에 한 줄 이상 기록한다.
+- 최신 5~8개 항목은 상세하게 유지한다.
+- 그보다 오래된 항목은 `압축 이력`으로 묶어서 2~4줄 수준으로 줄인다.
+- 로그는 `날짜`, `주제`, `핵심 결과`, `다음 액션` 순으로 짧게 적는다.
+- 구조 변경, public API 변경, 성능 관련 변경, git 반영 여부는 반드시 남긴다.
+
+## 작업 로그
+- `2026-04-16` `Git/Repo`
+  - `GraphicsEngine` 저장소 초기화, `origin` 연결, `main` 브랜치 push 완료
+  - 다음: 작업 단위별 commit/push 유지
+- `2026-04-16` `MQIT Port`
+  - `MQIT::GraphicsWidget` 2D 스택과 리소스를 `src/mqit`로 로컬 포트
+  - 다음: GraphicsEngine 상위 계층 뒤로 완전히 숨기기
+- `2026-04-16` `Engine API`
+  - `GraphicsEngine` 상위 API와 멀티모달 타입 초안 도입
+  - 다음: backend별 책임 분리 고도화
+- `2026-04-16` `Native Styling`
+  - 전역 스타일 오염을 줄이고 네이티브 Qt 컨트롤 룩 복구 시작
+  - 다음: GUI 리디자인은 후순위로 기록만 유지
+- `2026-04-16` `Backend Split`
+  - `ImageViewBackend`, `VtkViewBackend` 추가, 2D/3D 경로 분리 시작
+  - 다음: 엔진 본체에서 직접 변환 로직 제거 완료 여부 지속 점검
+- `2026-04-16` `2D Fast Path`
+  - `RangeFrame -> QImage` 변환 시 reusable `Grayscale16` 버퍼 도입
+  - 다음: dirty update, range 계산 비용, allocation 프로파일링
+
+## 압축 이력
+- 초기 단계에서 `Qt + VTK` 프로젝트 skeleton, `RangeFrame`, 샘플 앱, VTK 기본 위젯을 구성했다.
+- 이후 `MQIT::GraphicsWidget` 기능 보존을 위해 2D 이미지 뷰 스택을 로컬 포트했다.

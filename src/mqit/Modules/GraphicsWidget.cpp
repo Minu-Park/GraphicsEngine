@@ -2,7 +2,8 @@
 #ifdef TIFF_ENABLED
 #include "TiffReader.h"
 #endif
-// #include "Modules/ImageTools.h"
+
+#include <QPalette>
 
 MQIT::GraphicsWidget::GraphicsWidget(QWidget *parent)
     : view(new GraphicsView(this)), layout(new QVBoxLayout(this))
@@ -36,6 +37,10 @@ void MQIT::GraphicsWidget::initToolBar(){
 
     toolBar.setWindowTitle("Image Tools");
     toolBar.setIconSize(QSize(24,24));
+    toolBar.setMovable(false);
+    toolBar.setFloatable(false);
+    toolBar.setToolButtonStyle(Qt::ToolButtonIconOnly);
+    toolBar.setContextMenuPolicy(Qt::PreventContextMenu);
 
     QWidget *spacer = new QWidget(this);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -86,6 +91,7 @@ void MQIT::GraphicsWidget::initStatusBar()
     connect(actionStatusBar, &QAction::toggled, &statusBar, &QStatusBar::setVisible);
     actionStatusBar->setChecked(true);
 
+    statusBar.setSizeGripEnabled(true);
     statusBar.setSizeGripEnabled(true);
 
     labelImageInformation = new QLabel(&statusBar);

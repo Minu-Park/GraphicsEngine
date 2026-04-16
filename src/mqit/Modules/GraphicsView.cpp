@@ -2,6 +2,7 @@
 #include <qlineedit.h>
 #include "GraphicsWidget.h"
 #include <QMetaObject>
+#include <QPalette>
 
 MQIT::GraphicsView::GraphicsView(QWidget *parent)
     : QGraphicsView(parent), scene(new GraphicsScene(this))
@@ -13,6 +14,22 @@ MQIT::GraphicsView::GraphicsView(QWidget *parent)
     setInteractive(true);
     setScene(scene);
     setViewMode(ViewMode::StandardMode);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
+    setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
+    setResizeAnchor(QGraphicsView::AnchorViewCenter);
+    setRenderHint(QPainter::Antialiasing, false);
+    setRenderHint(QPainter::SmoothPixmapTransform, false);
+
+    QPalette palette = this->palette();
+    palette.setColor(QPalette::Base, Qt::white);
+    palette.setColor(QPalette::Window, Qt::white);
+    setPalette(palette);
+    setAutoFillBackground(true);
+    viewport()->setPalette(palette);
+    viewport()->setAutoFillBackground(true);
+    setBackgroundBrush(Qt::white);
 
     // Action Control
     crosshairItem = new CrosshairItem(this);
@@ -83,7 +100,7 @@ MQIT::GraphicsView::GraphicsView(QWidget *parent)
     doubleSpinBoxRatio->setReadOnly(false);
     doubleSpinBoxRatio->setObjectName("ScaleItem");
     doubleSpinBoxRatio->setFocusPolicy(Qt::ClickFocus);
-    doubleSpinBoxRatio->setFrame(false);
+    doubleSpinBoxRatio->setFrame(true);
     doubleSpinBoxRatio->setRange(1, 9999.9);
     doubleSpinBoxRatio->setValue(100);
     doubleSpinBoxRatio->setSuffix(" %");
@@ -96,6 +113,7 @@ MQIT::GraphicsView::GraphicsView(QWidget *parent)
     });
 
     setOptimizationFlag(QGraphicsView::DontAdjustForAntialiasing, true);
+    setOptimizationFlag(QGraphicsView::DontSavePainterState, true);
 
     setting = new GraphicsSetting(this, parent);
     histogramTimer.start();
