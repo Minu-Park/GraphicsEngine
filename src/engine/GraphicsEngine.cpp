@@ -508,6 +508,7 @@ void GraphicsEngine::setPointerStatusText(const QString& text)
     if (m_statusPointerLabel != nullptr)
     {
         m_statusPointerLabel->setText(m_pointerStatusText);
+        m_statusPointerLabel->setVisible(!m_pointerStatusText.isEmpty());
     }
 }
 

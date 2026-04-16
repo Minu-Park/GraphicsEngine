@@ -147,4 +147,7 @@ private:
     QImage m_image;
     qreal m_zoomFactor = 1.0;
     bool m_fitMode = true;
+
+    int m_lastHoverX = -1;
+    int m_lastHoverY = -1;
 };

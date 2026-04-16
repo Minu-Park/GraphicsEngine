@@ -52,6 +52,9 @@
 - 구조 변경, public API 변경, 성능 관련 변경, git 반영 여부는 반드시 남긴다.
 
 ## 작업 로그
+- `2026-04-16` `2D Hover Fix`
+  - 2D 마우스 좌표가 상태바에 표시되지 않던 가시성 버그를 `GraphicsEngine`에서 수정하고, `ImageViewWidget`에 `m_lastHoverX/Y` 캐싱을 도입하여 중복 갱신을 방지하는 최적화를 수행했다. 또한 Qt 6 호환성을 위해 `event->position()` 기반 좌표 매핑으로 개선했다.
+  - 다음: RangeFrame 실좌표(mm) 2D hover 표시 지원, 2D/3D UI 일관성 추가 보강
 - `2026-04-16` `Basler UI Refresh`
   - 전역 `Style.qss`를 실제 앱 시작 경로에 연결하고, `GraphicsEngine` 툴바/상태바를 Basler 계열 블루와 차가운 뉴트럴 팔레트 기반의 command bar + telemetry strip 구조로 재정리했으며, 3D `Inspect Points`는 상시 활성 기본 동작으로 전환하고 빈 status 항목은 숨기도록 보정했다. 추가로 2D zoom status 갱신 신호와 3D picker tolerance/pick list를 보강했지만, 2D hover 기반 `좌표 / 색상 추출`은 아직 미완료로 유지
   - 다음: 2D `좌표 / 색상 추출` 복구, 2D/3D별 아이콘 세분화, 상태바 항목별 갱신 빈도 최적화, 실제 스크린샷 기준 미세 간격 조정, 향후 document/layer 기반 멀티뷰 구조 설계

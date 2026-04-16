@@ -47,7 +47,7 @@ protected:
         QGraphicsView::mouseMoveEvent(event);
         if (onMouseMoved)
         {
-            onMouseMoved(mapToScene(event->pos()));
+            onMouseMoved(mapToScene(event->position().toPoint()));
         }
     }
 
@@ -130,6 +130,8 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     };
     static_cast<ImageGraphicsView*>(m_view)->onMouseLeft = [this]()
     {
+        m_lastHoverX = -1;
+        m_lastHoverY = -1;
         emit hoverInfoChanged(QString());
     };
 }
@@ -137,6 +139,8 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
 void ImageViewWidget::setImage(const QImage& image)
 {
     m_image = image;
+    m_lastHoverX = -1;
+    m_lastHoverY = -1;
     updateSceneContent();
     applyViewTransform();
 }
@@ -248,12 +252,23 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
 {
     if (m_image.isNull())
     {
+        m_lastHoverX = -1;
+        m_lastHoverY = -1;
         emit hoverInfoChanged(QString());
         return;
     }
 
     const int x = static_cast<int>(std::floor(scenePosition.x()));
     const int y = static_cast<int>(std::floor(scenePosition.y()));
+
+    if (x == m_lastHoverX && y == m_lastHoverY)
+    {
+        return;
+    }
+
+    m_lastHoverX = x;
+    m_lastHoverY = y;
+
     if (x < 0 || y < 0 || x >= m_image.width() || y >= m_image.height())
     {
         emit hoverInfoChanged(QString());
