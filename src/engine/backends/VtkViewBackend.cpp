@@ -2,8 +2,6 @@
 
 #include "graphics/GraphicsWidget.h"
 
-#include <QAction>
-#include <QIcon>
 #include <QFileInfo>
 #include <QVBoxLayout>
 
@@ -15,21 +13,13 @@
 VtkViewBackend::VtkViewBackend(QWidget* parent)
     : QWidget(parent)
     , m_widget(new GraphicsWidget(this))
-    , m_actionInspectPoints(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-measure-48.png")),
-                                        tr("Inspect Points"),
-                                        this))
 {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_widget);
 
     m_widget->setViewMode(GraphicsViewMode::ThreeD);
-    m_actionInspectPoints->setCheckable(true);
-
-    connect(m_actionInspectPoints, &QAction::toggled, this, [this](const bool enabled)
-    {
-        m_widget->setPointInspectionEnabled(enabled);
-    });
+    m_widget->setPointInspectionEnabled(true);
     connect(m_widget, &GraphicsWidget::hoverInfoChanged, this, &VtkViewBackend::hoverInfoChanged);
 }
 
@@ -122,20 +112,15 @@ void VtkViewBackend::resetView()
 
 void VtkViewBackend::setPointInspectionEnabled(const bool enabled)
 {
-    m_actionInspectPoints->setChecked(enabled);
+    m_widget->setPointInspectionEnabled(enabled);
 }
 
 bool VtkViewBackend::isPointInspectionEnabled() const noexcept
 {
-    return m_actionInspectPoints->isChecked();
+    return m_widget->isPointInspectionEnabled();
 }
 
 QString VtkViewBackend::statusSummary() const
 {
     return m_statusSummary.isEmpty() ? tr("No 3D frame") : m_statusSummary;
-}
-
-QAction* VtkViewBackend::actionInspectPoints() const noexcept
-{
-    return m_actionInspectPoints;
 }

@@ -5,7 +5,6 @@
 #include <QString>
 #include <QWidget>
 
-class QAction;
 class GraphicsWidget;
 
 class VtkViewBackend final : public QWidget
@@ -25,7 +24,6 @@ public:
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
 
     [[nodiscard]] QString statusSummary() const;
-    [[nodiscard]] QAction* actionInspectPoints() const noexcept;
 
 signals:
     /**
@@ -40,5 +38,4 @@ private:
     GraphicsWidget* m_widget = nullptr;
     PointCloudData m_cloud;
     QString m_statusSummary;
-    QAction* m_actionInspectPoints = nullptr;
 };

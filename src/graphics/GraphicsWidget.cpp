@@ -275,6 +275,8 @@ void GraphicsWidget::initializeWidget()
     m_renderWindow->AddRenderer(m_renderer);
 
     m_renderer->SetBackground(kBackgroundRed, kBackgroundGreen, kBackgroundBlue);
+    m_pointPicker->SetTolerance(0.01);
+    m_pointPicker->PickFromListOn();
 
     m_lookupTable->SetNumberOfTableValues(256);
     m_lookupTable->SetHueRange(0.667, 0.0);
@@ -416,6 +418,7 @@ void GraphicsWidget::applyViewMode()
 
     if (m_viewMode == GraphicsViewMode::TwoD)
     {
+        m_pointPicker->InitializePickList();
         m_renderer->AddActor(m_imageActor);
         vtkCamera* camera = m_renderer->GetActiveCamera();
         camera->ParallelProjectionOn();
@@ -424,10 +427,14 @@ void GraphicsWidget::applyViewMode()
     {
         if (m_pointCloudData->GetNumberOfPoints() > 0)
         {
+            m_pointPicker->InitializePickList();
+            m_pointPicker->AddPickList(m_pointCloudActor);
             m_renderer->AddActor(m_pointCloudActor);
         }
         else
         {
+            m_pointPicker->InitializePickList();
+            m_pointPicker->AddPickList(m_surfaceActor);
             m_renderer->AddActor(m_surfaceActor);
         }
         vtkCamera* camera = m_renderer->GetActiveCamera();

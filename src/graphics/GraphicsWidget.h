@@ -165,7 +165,7 @@ private:
     PointCloudData m_pointCloud;
     GraphicsViewMode m_viewMode = GraphicsViewMode::ThreeD;
     bool m_preferFast2D = true;
-    bool m_pointInspectionEnabled = false;
+    bool m_pointInspectionEnabled = true;
 
     QVBoxLayout* m_layout = nullptr;
     QVTKOpenGLNativeWidget* m_vtkWidget = nullptr;

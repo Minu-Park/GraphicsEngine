@@ -107,6 +107,14 @@ signals:
      */
     void hoverInfoChanged(const QString& text);
 
+    /**
+     * @brief 현재 뷰 변환 기준 줌 비율이 바뀌었음을 알린다.
+     *
+     * @param zoomPercent
+     * 100 기준 퍼센트 값이다.
+     */
+    void zoomChanged(qreal zoomPercent);
+
 private:
     /**
      * @brief 현재 fit/manual 상태에 맞는 변환을 view에 다시 적용한다.

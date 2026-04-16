@@ -20,6 +20,7 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
     layout->addWidget(m_widget);
 
     connect(m_widget, &ImageViewWidget::hoverInfoChanged, this, &ImageViewBackend::hoverInfoChanged);
+    connect(m_widget, &ImageViewWidget::zoomChanged, this, &ImageViewBackend::zoomChanged);
 }
 
 void ImageViewBackend::setImage(const QImage& image)

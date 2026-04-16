@@ -205,6 +205,7 @@ void ImageViewWidget::applyViewTransform()
 
     if (m_image.isNull())
     {
+        emit zoomChanged(0.0);
         return;
     }
 
@@ -221,11 +222,13 @@ void ImageViewWidget::applyViewTransform()
         const qreal fitScale = std::min(scaleX, scaleY);
         m_view->scale(fitScale, fitScale);
         m_view->centerOn(m_pixmapItem);
+        emit zoomChanged(zoomPercent());
         return;
     }
 
     m_view->scale(m_zoomFactor, m_zoomFactor);
     m_view->centerOn(m_pixmapItem);
+    emit zoomChanged(zoomPercent());
 }
 
 void ImageViewWidget::updateSceneContent()

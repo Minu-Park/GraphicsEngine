@@ -4,10 +4,12 @@
 #include "engine/backends/VtkViewBackend.h"
 #include "engine/io/SceneFileLoader.h"
 
+#include <QActionGroup>
 #include <QDir>
 #include <QFileDialog>
 #include <QLabel>
 #include <QPalette>
+#include <QSizePolicy>
 #include <QStackedLayout>
 #include <QStatusBar>
 #include <QToolBar>
@@ -41,6 +43,13 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
         if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
         {
             setPointerStatusText(text);
+        }
+    });
+    connect(m_imageBackend, &ImageViewBackend::zoomChanged, this, [this](const qreal)
+    {
+        if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
+        {
+            refreshStatusBar();
         }
     });
     connect(m_vtkBackend, &VtkViewBackend::hoverInfoChanged, this, [this](const QString& text)
@@ -320,11 +329,15 @@ void GraphicsEngine::refreshVisibleBackend()
 
 void GraphicsEngine::buildChrome()
 {
-    m_toolBar->setIconSize(QSize(20, 20));
+    auto* modeActionGroup = new QActionGroup(this);
+    modeActionGroup->setExclusive(true);
+
+    m_toolBar->setIconSize(QSize(18, 18));
     m_toolBar->setMovable(false);
     m_toolBar->setFloatable(false);
     m_toolBar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_toolBar->setContextMenuPolicy(Qt::PreventContextMenu);
+    m_toolBar->setObjectName(QStringLiteral("EngineToolBar"));
 
     const QIcon openIcon(QStringLiteral(":/Resources/Icons/icons8-image-file-add-48.png"));
     const QIcon saveIcon(QStringLiteral(":/Resources/Icons/icons8-save-as-48.png"));
@@ -351,6 +364,10 @@ void GraphicsEngine::buildChrome()
     m_actionModeRange2D->setCheckable(true);
     m_actionModeSurface3D->setCheckable(true);
     m_actionModePointCloud3D->setCheckable(true);
+    modeActionGroup->addAction(m_actionModeImage2D);
+    modeActionGroup->addAction(m_actionModeRange2D);
+    modeActionGroup->addAction(m_actionModeSurface3D);
+    modeActionGroup->addAction(m_actionModePointCloud3D);
 
     connect(m_actionModeImage2D, &QAction::triggered, this, [this]() { setDisplayMode(GraphicsDisplayMode::Image2D); });
     connect(m_actionModeRange2D, &QAction::triggered, this, [this]() { setDisplayMode(GraphicsDisplayMode::Range2D); });
@@ -358,10 +375,19 @@ void GraphicsEngine::buildChrome()
     connect(m_actionModePointCloud3D, &QAction::triggered, this, [this]() { setDisplayMode(GraphicsDisplayMode::PointCloud3D); });
 
     m_statusBar->setSizeGripEnabled(false);
+    m_statusBar->setObjectName(QStringLiteral("EngineStatusBar"));
+    m_toolbarTitleLabel = new QLabel(tr("GRAPHICS ENGINE"), this);
+    m_toolbarSummaryLabel = new QLabel(this);
     m_statusModeLabel = new QLabel(this);
     m_statusSummaryLabel = new QLabel(this);
     m_statusPointerLabel = new QLabel(this);
     m_statusZoomLabel = new QLabel(this);
+    m_toolbarTitleLabel->setObjectName(QStringLiteral("EngineToolbarTitle"));
+    m_toolbarSummaryLabel->setObjectName(QStringLiteral("EngineToolbarSummary"));
+    m_statusModeLabel->setObjectName(QStringLiteral("EngineStatusMode"));
+    m_statusSummaryLabel->setObjectName(QStringLiteral("EngineStatusSummary"));
+    m_statusPointerLabel->setObjectName(QStringLiteral("EngineStatusPointer"));
+    m_statusZoomLabel->setObjectName(QStringLiteral("EngineStatusZoom"));
     m_statusBar->addWidget(m_statusModeLabel);
     m_statusBar->addWidget(m_statusSummaryLabel, 1);
     m_statusBar->addPermanentWidget(m_statusPointerLabel, 1);
@@ -371,6 +397,9 @@ void GraphicsEngine::buildChrome()
 void GraphicsEngine::rebuildToolBar()
 {
     m_toolBar->clear();
+
+    auto* headerSpacer = new QWidget(m_toolBar);
+    headerSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
     m_toolBar->addAction(m_actionOpenFile);
     m_toolBar->addSeparator();
@@ -391,16 +420,21 @@ void GraphicsEngine::rebuildToolBar()
     }
     else
     {
-        m_toolBar->addAction(m_vtkBackend->actionInspectPoints());
+        m_vtkBackend->setPointInspectionEnabled(true);
     }
 
-    m_toolBar->addSeparator();
     m_toolBar->addAction(m_actionResetView);
+    m_toolBar->addSeparator();
+    m_toolBar->addWidget(headerSpacer);
+    m_toolBar->addWidget(m_toolbarTitleLabel);
+    m_toolBar->addSeparator();
+    m_toolBar->addWidget(m_toolbarSummaryLabel);
 
     m_actionSaveImage->setEnabled((m_displayMode == GraphicsDisplayMode::Image2D
                                    || m_displayMode == GraphicsDisplayMode::Range2D)
                                   && m_imageBackend->hasDisplayableImage());
     syncCheckedModeAction();
+    refreshToolBarSummary();
 }
 
 void GraphicsEngine::updateModeActions()
@@ -431,25 +465,8 @@ void GraphicsEngine::updateModeActions()
 
 void GraphicsEngine::refreshStatusBar()
 {
-    QString modeText;
-    switch (m_displayMode)
-    {
-    case GraphicsDisplayMode::Image2D:
-        modeText = tr("Mode: Image 2D");
-        break;
-    case GraphicsDisplayMode::Range2D:
-        modeText = tr("Mode: Range 2D");
-        break;
-    case GraphicsDisplayMode::Surface3D:
-        modeText = tr("Mode: Surface 3D");
-        break;
-    case GraphicsDisplayMode::PointCloud3D:
-        modeText = tr("Mode: PointCloud 3D");
-        break;
-    }
+    m_statusModeLabel->setText(tr("Mode %1").arg(displayModeText()));
 
-    m_statusModeLabel->setText(modeText);
-    m_statusPointerLabel->setText(m_pointerStatusText);
     if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
     {
         m_statusSummaryLabel->setText(m_imageBackend->statusSummary());
@@ -460,6 +477,29 @@ void GraphicsEngine::refreshStatusBar()
         m_statusSummaryLabel->setText(m_vtkBackend->statusSummary());
         m_statusZoomLabel->setText(QString());
     }
+
+    m_statusPointerLabel->setText(m_pointerStatusText);
+    m_statusModeLabel->setVisible(!m_statusModeLabel->text().isEmpty());
+    m_statusSummaryLabel->setVisible(!m_statusSummaryLabel->text().isEmpty());
+    m_statusPointerLabel->setVisible(!m_statusPointerLabel->text().isEmpty());
+    m_statusZoomLabel->setVisible(!m_statusZoomLabel->text().isEmpty());
+
+    refreshToolBarSummary();
+}
+
+void GraphicsEngine::refreshToolBarSummary()
+{
+    QString summaryText;
+    if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
+    {
+        summaryText = m_imageBackend->statusSummary();
+    }
+    else
+    {
+        summaryText = m_vtkBackend->statusSummary();
+    }
+
+    m_toolbarSummaryLabel->setText(tr("%1  |  %2").arg(displayModeText(), summaryText));
 }
 
 void GraphicsEngine::setPointerStatusText(const QString& text)
@@ -511,4 +551,21 @@ bool GraphicsEngine::has2DData() const noexcept
 bool GraphicsEngine::has3DData() const noexcept
 {
     return m_sceneData.rangeFrame.has_value() || m_sceneData.pointCloud.has_value() || m_hasStandaloneGeometryData;
+}
+
+QString GraphicsEngine::displayModeText() const
+{
+    switch (m_displayMode)
+    {
+    case GraphicsDisplayMode::Image2D:
+        return tr("Image 2D");
+    case GraphicsDisplayMode::Range2D:
+        return tr("Range 2D");
+    case GraphicsDisplayMode::Surface3D:
+        return tr("Surface 3D");
+    case GraphicsDisplayMode::PointCloud3D:
+        return tr("PointCloud 3D");
+    }
+
+    return tr("Unknown");
 }

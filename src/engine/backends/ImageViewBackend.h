@@ -44,6 +44,14 @@ signals:
      */
     void hoverInfoChanged(const QString& text);
 
+    /**
+     * @brief 현재 2D 줌 비율이 바뀌었음을 상위 엔진에 전달한다.
+     *
+     * @param zoomPercent
+     * 100 기준 퍼센트 값이다.
+     */
+    void zoomChanged(qreal zoomPercent);
+
 private:
     void ensureRangeImageBuffer(int width, int height);
 

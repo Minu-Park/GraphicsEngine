@@ -17,6 +17,11 @@
 - `RangeFrame`: 공통 입력 데이터 구조
 - `resources/`: 공용 아이콘셋과 스타일 리소스
 
+## 현재 제약 / 미완료 항목
+- 2D hover 기반 `좌표 / 색상(또는 Gray)` 추출은 아직 신뢰 가능한 상태로 마무리되지 않았다.
+- 현재의 `Image 2D / Range 2D / Surface 3D / PointCloud 3D`는 다중 문서 탭이 아니라 단일 scene의 view mode 전환이다.
+- 향후 한 이미지에서 여러 파생 결과를 동시에 다루려면 `document/layer/result-set` 계층이 추가로 필요하다.
+
 ## 빌드 전제
 - `Qt6 Widgets`
 - `VTK` with Qt support (`QVTKOpenGLNativeWidget`)
@@ -28,3 +33,4 @@
 - `Image2D backend` / `VTK backend` 분리 안정화
 - geometry / point cloud file format 확장
 - 공용 toolbar/statusbar의 모드별 도구 세분화
+- 2D `좌표 / 색상 추출` 동작 복구 및 hover 정보 신뢰성 검증

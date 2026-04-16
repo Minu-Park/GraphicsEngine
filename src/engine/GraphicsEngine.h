@@ -153,6 +153,15 @@ private:
      * @brief 현재 backend 상태를 공용 statusbar에 반영한다.
      */
     void refreshStatusBar();
+
+    /**
+     * @brief 상단 command bar의 현재 컨텍스트 요약 문구를 갱신한다.
+     *
+     * @details
+     * 현재 표시 모드와 로드된 데이터 요약을 짧은 문장으로 합쳐 상단 chrome에 표시한다.
+     */
+    void refreshToolBarSummary();
+
     void setPointerStatusText(const QString& text);
 
     /**
@@ -186,6 +195,14 @@ private:
      */
     [[nodiscard]] bool has3DData() const noexcept;
 
+    /**
+     * @brief 현재 표시 모드를 사람 친화적인 짧은 이름으로 변환한다.
+     *
+     * @return
+     * toolbar/statusbar에 재사용할 표시 모드 텍스트다.
+     */
+    [[nodiscard]] QString displayModeText() const;
+
 private:
     GraphicsSceneData m_sceneData;
     GraphicsDisplayMode m_displayMode = GraphicsDisplayMode::Image2D;
@@ -197,6 +214,8 @@ private:
     QToolBar* m_toolBar = nullptr;
     QStatusBar* m_statusBar = nullptr;
     QStackedLayout* m_stackedLayout = nullptr;
+    QLabel* m_toolbarTitleLabel = nullptr;
+    QLabel* m_toolbarSummaryLabel = nullptr;
     QLabel* m_statusModeLabel = nullptr;
     QLabel* m_statusSummaryLabel = nullptr;
     QLabel* m_statusPointerLabel = nullptr;
