@@ -1,0 +1,19 @@
+.DS_Store
+.idea/
+build/
+cmake-build-*/
+MQIT/
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+Makefile
+cmake_install.cmake
+compile_commands.json
+
+# Qt autogen
+*_autogen/
+.qt/
+
+# macOS
+*.app/

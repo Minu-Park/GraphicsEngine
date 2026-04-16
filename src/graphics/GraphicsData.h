@@ -1,0 +1,99 @@
+#pragma once
+
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <vector>
+
+/**
+ * @brief 범용 range/depth/height 프레임을 표현하는 공통 데이터 구조다.
+ *
+ * @details
+ * 서로 다른 센서 포맷을 직접 렌더러에 넘기지 않고, 먼저 RangeFrame으로 정규화한 뒤
+ * GraphicsWidget에 전달하는 것을 기본 원칙으로 한다.
+ * 값 단위는 기본적으로 millimeter를 가정한다.
+ */
+struct RangeFrame
+{
+    int width = 0;
+    int height = 0;
+
+    double xScaleMm = 1.0;
+    double yScaleMm = 1.0;
+    double zScaleMm = 1.0;
+
+    double xOffsetMm = 0.0;
+    double yOffsetMm = 0.0;
+    double zOffsetMm = 0.0;
+
+    std::vector<float> zValues;
+    std::vector<std::uint8_t> validMask;
+    std::vector<float> intensity;
+    std::vector<float> confidence;
+
+    std::string sensorType;
+    std::string frameId;
+
+    /**
+     * @brief 내부 버퍼 크기와 width/height의 일관성을 점검한다.
+     *
+     * @return
+     * 버퍼 크기가 width * height와 일치하고, 최소한 zValues가 존재하면 true를 반환한다.
+     */
+    [[nodiscard]] bool isValid() const
+    {
+        const std::size_t expected = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+        if (width <= 0 || height <= 0 || zValues.size() != expected)
+        {
+            return false;
+        }
+
+        if (!validMask.empty() && validMask.size() != expected)
+        {
+            return false;
+        }
+
+        if (!intensity.empty() && intensity.size() != expected)
+        {
+            return false;
+        }
+
+        if (!confidence.empty() && confidence.size() != expected)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @brief 지정한 좌표의 유효한 높이값을 반환한다.
+     *
+     * @param x
+     * 프레임 내부 X 인덱스다. 범위는 0 이상 width 미만이어야 한다.
+     *
+     * @param y
+     * 프레임 내부 Y 인덱스다. 범위는 0 이상 height 미만이어야 한다.
+     *
+     * @return
+     * 좌표가 유효하고 validMask가 허용하는 경우 높이값을 반환하고,
+     * 그렇지 않으면 quiet NaN을 반환한다.
+     */
+    [[nodiscard]] float valueAt(const int x, const int y) const
+    {
+        if (x < 0 || y < 0 || x >= width || y >= height)
+        {
+            return std::numeric_limits<float>::quiet_NaN();
+        }
+
+        const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
+                                + static_cast<std::size_t>(x);
+
+        if (!validMask.empty() && validMask[index] == 0U)
+        {
+            return std::numeric_limits<float>::quiet_NaN();
+        }
+
+        return zValues[index];
+    }
+};
