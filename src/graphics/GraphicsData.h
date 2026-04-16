@@ -97,3 +97,17 @@ struct RangeFrame
         return zValues[index];
     }
 };
+
+/**
+ * @brief 렌더러와 상위 엔진이 공유하는 공통 포인트클라우드 입력 구조다.
+ *
+ * @details
+ * public API가 특정 외부 라이브러리 타입에 직접 의존하지 않도록 연속 버퍼 기반 구조로 유지한다.
+ */
+struct PointCloudData
+{
+    std::vector<float> xyz;
+    std::vector<std::uint8_t> rgb;
+    std::vector<float> intensity;
+    std::vector<std::uint8_t> validMask;
+};

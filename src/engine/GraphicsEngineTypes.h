@@ -36,21 +36,6 @@ enum class GraphicsChannel
 };
 
 /**
- * @brief 향후 3D backend와 분석 계층이 공유할 포인트클라우드 입력 구조다.
- *
- * @details
- * 현재 단계에서는 시그니처만 먼저 고정한다.
- * public API가 특정 PCL 타입에 직접 의존하지 않도록 가벼운 engine 내부 구조로 둔다.
- */
-struct PointCloudData
-{
-    std::vector<float> xyz;
-    std::vector<std::uint8_t> rgb;
-    std::vector<float> intensity;
-    std::vector<std::uint8_t> validMask;
-};
-
-/**
  * @brief GraphicsEngine에 멀티모달 입력을 한 번에 전달하기 위한 상위 컨테이너다.
  *
  * @details
@@ -75,8 +60,4 @@ struct GraphicsSceneData
 struct GraphicsDisplayOptions
 {
     bool fitOnUpdate = true;
-    bool showCrosshair = false;
-    bool showHistogram = false;
-    bool showLineProfile = false;
-    bool preferPerformanceOverQuality = true;
 };

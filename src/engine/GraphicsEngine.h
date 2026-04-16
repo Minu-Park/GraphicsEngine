@@ -4,7 +4,13 @@
 
 #include <QWidget>
 
+class QAction;
+class QLabel;
+class QStatusBar;
 class QStackedLayout;
+class QToolBar;
+class QVBoxLayout;
+class QDoubleSpinBox;
 class ImageViewBackend;
 class VtkViewBackend;
 
@@ -12,7 +18,7 @@ class VtkViewBackend;
  * @brief 멀티모달 2D/3D 시각화를 담당하는 상위 엔진 위젯이다.
  *
  * @details
- * 현재 1차 구현은 2D 성능 경로를 우선하며, MQIT 기반 2D backend를 먼저 연결한다.
+ * 현재 구현은 2D 성능 경로를 우선하며, 경량 이미지 뷰 backend와 VTK 3D backend를 같은 상위 chrome 아래에 묶는다.
  * 이후 3D VTK backend를 같은 상위 API 뒤에 연결해도 public 시그니처를 유지하는 것이 목적이다.
  */
 class GraphicsEngine final : public QWidget
@@ -81,7 +87,7 @@ public:
      * @brief 표시 옵션을 변경한다.
      *
      * @param options
-     * fit, crosshair, histogram 등 화면 표시 옵션 집합이다.
+     * 현재는 fit 동작 중심의 경량 표시 옵션 집합이다.
      */
     void setDisplayOptions(const GraphicsDisplayOptions& options);
 
@@ -125,13 +131,84 @@ private:
      */
     void refreshVisibleBackend();
 
+    /**
+     * @brief 상단 toolbar와 하단 statusbar를 포함한 공용 chrome을 구성한다.
+     *
+     * @details
+     * 2D/3D backend는 중앙 view만 제공하고, 상위 엔진이 모드별 액션 노출을 조정한다.
+     */
+    void buildChrome();
+
+    /**
+     * @brief 현재 scene과 display mode 조합에 맞게 toolbar 구성을 다시 만든다.
+     */
+    void rebuildToolBar();
+
+    /**
+     * @brief 현재 scene 가용성에 따라 2D/3D 모드 전환 액션의 enable 상태를 갱신한다.
+     */
+    void updateModeActions();
+
+    /**
+     * @brief 현재 backend 상태를 공용 statusbar에 반영한다.
+     */
+    void refreshStatusBar();
+    void setPointerStatusText(const QString& text);
+
+    /**
+     * @brief 공용 toolbar에서 사용할 파일 열기 액션을 처리한다.
+     */
+    void openFileFromDialog();
+
+    /**
+     * @brief 현재 활성 2D 화면을 이미지 파일로 저장한다.
+     */
+    void saveCurrent2DImage();
+
+    /**
+     * @brief 공용 모드 전환 액션을 현재 display mode에 맞게 동기화한다.
+     */
+    void syncCheckedModeAction();
+
+    /**
+     * @brief 현재 scene에서 사용 가능한 2D 계열 데이터가 있는지 확인한다.
+     *
+     * @return
+     * 이미지 또는 range frame 중 하나라도 존재하면 true다.
+     */
+    [[nodiscard]] bool has2DData() const noexcept;
+
+    /**
+     * @brief 현재 scene에서 사용 가능한 3D 계열 데이터가 있는지 확인한다.
+     *
+     * @return
+     * range frame, point cloud, geometry file 중 하나라도 존재하면 true다.
+     */
+    [[nodiscard]] bool has3DData() const noexcept;
+
 private:
     GraphicsSceneData m_sceneData;
     GraphicsDisplayMode m_displayMode = GraphicsDisplayMode::Image2D;
     GraphicsChannel m_activeChannel = GraphicsChannel::Range;
     GraphicsDisplayOptions m_displayOptions;
+    bool m_hasStandaloneGeometryData = false;
 
+    QVBoxLayout* m_rootLayout = nullptr;
+    QToolBar* m_toolBar = nullptr;
+    QStatusBar* m_statusBar = nullptr;
     QStackedLayout* m_stackedLayout = nullptr;
+    QLabel* m_statusModeLabel = nullptr;
+    QLabel* m_statusSummaryLabel = nullptr;
+    QLabel* m_statusPointerLabel = nullptr;
+    QLabel* m_statusZoomLabel = nullptr;
     ImageViewBackend* m_imageBackend = nullptr;
     VtkViewBackend* m_vtkBackend = nullptr;
+    QAction* m_actionOpenFile = nullptr;
+    QAction* m_actionSaveImage = nullptr;
+    QAction* m_actionResetView = nullptr;
+    QAction* m_actionModeImage2D = nullptr;
+    QAction* m_actionModeRange2D = nullptr;
+    QAction* m_actionModeSurface3D = nullptr;
+    QAction* m_actionModePointCloud3D = nullptr;
+    QString m_pointerStatusText;
 };

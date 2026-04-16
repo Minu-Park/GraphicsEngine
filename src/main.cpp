@@ -1,12 +1,13 @@
-#include "app/MainWindow.h"
+#include "engine/GraphicsEngine.h"
 
 #include <QApplication>
+#include <QIcon>
 #include <QSurfaceFormat>
 
 #include <QVTKOpenGLNativeWidget.h>
 
 /**
- * @brief Qt 애플리케이션을 시작하고 GraphicsWidget 샘플 메인 윈도우를 실행한다.
+ * @brief Qt 애플리케이션을 시작하고 `GraphicsEngine` 단독 위젯을 실행한다.
  *
  * @param argc
  * 명령행 인자 개수다.
@@ -22,9 +23,13 @@ int main(int argc, char* argv[])
     QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat());
 
     QApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("GraphicsEngine"));
+    app.setWindowIcon(QIcon(QStringLiteral(":/Resources/Icon.png")));
 
-    MainWindow window;
-    window.show();
+    GraphicsEngine widget;
+    widget.resize(1440, 900);
+    widget.setWindowTitle(QStringLiteral("GraphicsEngine"));
+    widget.show();
 
     return app.exec();
 }

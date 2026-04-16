@@ -1,12 +1,14 @@
 #include "GraphicsWidget.h"
 
 #include <QVBoxLayout>
+#include <QMouseEvent>
 
 #include <QVTKOpenGLNativeWidget.h>
 
 #include <vtkActor.h>
 #include <vtkCamera.h>
 #include <vtkCellArray.h>
+#include <vtkDataArray.h>
 #include <vtkFloatArray.h>
 #include <vtkGenericOpenGLRenderWindow.h>
 #include <vtkImageActor.h>
@@ -14,6 +16,7 @@
 #include <vtkImageProperty.h>
 #include <vtkLookupTable.h>
 #include <vtkPointData.h>
+#include <vtkPointPicker.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
 #include <vtkPolyDataMapper.h>
@@ -31,6 +34,35 @@ namespace
 constexpr double kBackgroundRed = 0.11;
 constexpr double kBackgroundGreen = 0.12;
 constexpr double kBackgroundBlue = 0.14;
+
+class TrackingVtkWidget final : public QVTKOpenGLNativeWidget
+{
+    Q_OBJECT
+
+public:
+    explicit TrackingVtkWidget(QWidget* parent = nullptr)
+        : QVTKOpenGLNativeWidget(parent)
+    {
+        setMouseTracking(true);
+    }
+
+signals:
+    void mouseMoved(const QPoint& position);
+    void pointerLeft();
+
+protected:
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        QVTKOpenGLNativeWidget::mouseMoveEvent(event);
+        emit mouseMoved(event->position().toPoint());
+    }
+
+    void leaveEvent(QEvent* event) override
+    {
+        QVTKOpenGLNativeWidget::leaveEvent(event);
+        emit pointerLeft();
+    }
+};
 }
 
 GraphicsWidget::GraphicsWidget(QWidget* parent)
@@ -40,9 +72,13 @@ GraphicsWidget::GraphicsWidget(QWidget* parent)
     , m_imageData(vtkSmartPointer<vtkImageData>::New())
     , m_imageActor(vtkSmartPointer<vtkImageActor>::New())
     , m_surfaceData(vtkSmartPointer<vtkPolyData>::New())
+    , m_pointCloudData(vtkSmartPointer<vtkPolyData>::New())
     , m_surfaceMapper(vtkSmartPointer<vtkPolyDataMapper>::New())
+    , m_pointCloudMapper(vtkSmartPointer<vtkPolyDataMapper>::New())
     , m_surfaceActor(vtkSmartPointer<vtkActor>::New())
+    , m_pointCloudActor(vtkSmartPointer<vtkActor>::New())
     , m_lookupTable(vtkSmartPointer<vtkLookupTable>::New())
+    , m_pointPicker(vtkSmartPointer<vtkPointPicker>::New())
 {
     initializeWidget();
 }
@@ -50,9 +86,12 @@ GraphicsWidget::GraphicsWidget(QWidget* parent)
 void GraphicsWidget::clearFrame()
 {
     m_frame = {};
+    m_pointCloud = {};
     m_imageData->Initialize();
     m_surfaceData->Initialize();
+    m_pointCloudData->Initialize();
     m_renderer->RemoveAllViewProps();
+    emit hoverInfoChanged(QString());
     m_renderWindow->Render();
 }
 
@@ -64,8 +103,82 @@ void GraphicsWidget::setFrame(const RangeFrame& frame)
     }
 
     m_frame = frame;
+    m_pointCloud = {};
+    m_pointCloudData->Initialize();
     rebuildImagePipeline();
     rebuildSurfacePipeline();
+    applyViewMode();
+    resetCamera();
+    m_renderWindow->Render();
+}
+
+void GraphicsWidget::setPointCloud(const PointCloudData& cloud)
+{
+    m_pointCloud = cloud;
+    m_frame = {};
+    m_surfaceData->Initialize();
+
+    vtkNew<vtkPoints> points;
+    vtkNew<vtkCellArray> vertices;
+    vtkNew<vtkUnsignedCharArray> colors;
+    colors->SetName("RGB");
+    colors->SetNumberOfComponents(3);
+
+    const std::size_t pointCount = cloud.xyz.size() / 3U;
+    points->Allocate(pointCount);
+    vertices->AllocateEstimate(static_cast<vtkIdType>(pointCount), 1);
+    if (cloud.rgb.size() >= pointCount * 3U)
+    {
+        colors->Allocate(static_cast<vtkIdType>(pointCount * 3U));
+    }
+
+    for (std::size_t index = 0; index < pointCount; ++index)
+    {
+        if (!cloud.validMask.empty() && cloud.validMask[index] == 0U)
+        {
+            continue;
+        }
+
+        const vtkIdType pointId = points->InsertNextPoint(cloud.xyz[index * 3U],
+                                                          cloud.xyz[index * 3U + 1U],
+                                                          cloud.xyz[index * 3U + 2U]);
+        vertices->InsertNextCell(1);
+        vertices->InsertCellPoint(pointId);
+
+        if (cloud.rgb.size() >= pointCount * 3U)
+        {
+            const unsigned char rgb[3]{
+                cloud.rgb[index * 3U],
+                cloud.rgb[index * 3U + 1U],
+                cloud.rgb[index * 3U + 2U]
+            };
+            colors->InsertNextTypedTuple(rgb);
+        }
+    }
+
+    m_pointCloudData->SetPoints(points);
+    m_pointCloudData->SetVerts(vertices);
+    if (colors->GetNumberOfTuples() > 0)
+    {
+        m_pointCloudData->GetPointData()->SetScalars(colors);
+    }
+    else
+    {
+        m_pointCloudData->GetPointData()->SetScalars(nullptr);
+    }
+
+    m_pointCloudMapper->SetInputData(m_pointCloudData);
+    if (m_pointCloudData->GetPointData() != nullptr && m_pointCloudData->GetPointData()->GetScalars() != nullptr)
+    {
+        m_pointCloudMapper->ScalarVisibilityOn();
+    }
+    else
+    {
+        m_pointCloudMapper->ScalarVisibilityOff();
+        m_pointCloudActor->GetProperty()->SetColor(0.90, 0.90, 0.95);
+    }
+
+    m_viewMode = GraphicsViewMode::ThreeD;
     applyViewMode();
     resetCamera();
     m_renderWindow->Render();
@@ -79,6 +192,9 @@ void GraphicsWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
         return;
     }
 
+    m_pointCloud = {};
+    m_frame = {};
+    m_pointCloudData->Initialize();
     m_surfaceData = polyData;
     m_surfaceMapper->SetInputData(m_surfaceData);
 
@@ -127,6 +243,20 @@ void GraphicsWidget::setPreferFast2D(const bool enabled)
     m_preferFast2D = enabled;
 }
 
+void GraphicsWidget::setPointInspectionEnabled(const bool enabled)
+{
+    m_pointInspectionEnabled = enabled;
+    if (!enabled)
+    {
+        emit hoverInfoChanged(QString());
+    }
+}
+
+bool GraphicsWidget::isPointInspectionEnabled() const noexcept
+{
+    return m_pointInspectionEnabled;
+}
+
 GraphicsViewMode GraphicsWidget::viewMode() const noexcept
 {
     return m_viewMode;
@@ -137,7 +267,8 @@ void GraphicsWidget::initializeWidget()
     m_layout = new QVBoxLayout(this);
     m_layout->setContentsMargins(0, 0, 0, 0);
 
-    m_vtkWidget = new QVTKOpenGLNativeWidget(this);
+    auto* trackingWidget = new TrackingVtkWidget(this);
+    m_vtkWidget = trackingWidget;
     m_layout->addWidget(m_vtkWidget);
 
     m_vtkWidget->setRenderWindow(m_renderWindow);
@@ -156,8 +287,21 @@ void GraphicsWidget::initializeWidget()
 
     m_surfaceActor->SetMapper(m_surfaceMapper);
     m_surfaceActor->GetProperty()->SetInterpolationToPhong();
+    m_pointCloudMapper->SetInputData(m_pointCloudData);
+    m_pointCloudActor->SetMapper(m_pointCloudMapper);
+    m_pointCloudActor->GetProperty()->SetRepresentationToPoints();
+    m_pointCloudActor->GetProperty()->SetPointSize(2.0);
 
     m_imageActor->GetProperty()->SetInterpolationTypeToNearest();
+
+    connect(trackingWidget, &TrackingVtkWidget::mouseMoved, this, [this](const QPoint& position)
+    {
+        updateHoverInfo(position);
+    });
+    connect(trackingWidget, &TrackingVtkWidget::pointerLeft, this, [this]()
+    {
+        emit hoverInfoChanged(QString());
+    });
 
     applyViewMode();
 }
@@ -278,7 +422,14 @@ void GraphicsWidget::applyViewMode()
     }
     else
     {
-        m_renderer->AddActor(m_surfaceActor);
+        if (m_pointCloudData->GetNumberOfPoints() > 0)
+        {
+            m_renderer->AddActor(m_pointCloudActor);
+        }
+        else
+        {
+            m_renderer->AddActor(m_surfaceActor);
+        }
         vtkCamera* camera = m_renderer->GetActiveCamera();
         camera->ParallelProjectionOff();
     }
@@ -314,3 +465,62 @@ bool GraphicsWidget::computeScalarRange(double& minValue, double& maxValue) cons
     maxValue = (localMax > localMin) ? localMax : (localMin + 1.0);
     return true;
 }
+
+void GraphicsWidget::updateHoverInfo(const QPoint& widgetPosition)
+{
+    if (!m_pointInspectionEnabled || m_viewMode != GraphicsViewMode::ThreeD)
+    {
+        return;
+    }
+
+    const int pickX = widgetPosition.x();
+    const int pickY = m_vtkWidget->height() - widgetPosition.y() - 1;
+    if (!m_pointPicker->Pick(pickX, pickY, 0.0, m_renderer))
+    {
+        emit hoverInfoChanged(QString());
+        return;
+    }
+
+    const vtkIdType pointId = m_pointPicker->GetPointId();
+    vtkPolyData* activeData = nullptr;
+    if (m_pointCloudData->GetNumberOfPoints() > 0)
+    {
+        activeData = m_pointCloudData;
+    }
+    else if (m_surfaceData->GetNumberOfPoints() > 0)
+    {
+        activeData = m_surfaceData;
+    }
+
+    if (activeData == nullptr || pointId < 0 || pointId >= activeData->GetNumberOfPoints())
+    {
+        emit hoverInfoChanged(QString());
+        return;
+    }
+
+    double point[3]{};
+    activeData->GetPoint(pointId, point);
+
+    QString detail = tr("Point %1  X %2  Y %3  Z %4")
+        .arg(pointId)
+        .arg(point[0], 0, 'f', 3)
+        .arg(point[1], 0, 'f', 3)
+        .arg(point[2], 0, 'f', 3);
+
+    if (vtkDataArray* scalars = activeData->GetPointData()->GetScalars();
+        scalars != nullptr && scalars->GetNumberOfComponents() == 1)
+    {
+        detail += tr("  S %1").arg(scalars->GetTuple1(pointId), 0, 'f', 3);
+    }
+    else if (vtkUnsignedCharArray* colors = vtkUnsignedCharArray::SafeDownCast(activeData->GetPointData()->GetScalars());
+             colors != nullptr && colors->GetNumberOfComponents() == 3)
+    {
+        unsigned char rgb[3]{};
+        colors->GetTypedTuple(pointId, rgb);
+        detail += tr("  RGB [%1, %2, %3]").arg(rgb[0]).arg(rgb[1]).arg(rgb[2]);
+    }
+
+    emit hoverInfoChanged(detail);
+}
+
+#include "GraphicsWidget.moc"

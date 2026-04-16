@@ -1,7 +1,10 @@
 #include "ImageViewBackend.h"
 
-#include "mqit/Modules/GraphicsWidget.h"
+#include "graphics/ImageViewWidget.h"
 
+#include <QDir>
+#include <QFileDialog>
+#include <QMessageBox>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -10,11 +13,13 @@
 
 ImageViewBackend::ImageViewBackend(QWidget* parent)
     : QWidget(parent)
-    , m_widget(new MQIT::GraphicsWidget(this))
+    , m_widget(new ImageViewWidget(this))
 {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_widget);
+
+    connect(m_widget, &ImageViewWidget::hoverInfoChanged, this, &ImageViewBackend::hoverInfoChanged);
 }
 
 void ImageViewBackend::setImage(const QImage& image)
@@ -80,23 +85,134 @@ void ImageViewBackend::resetView(const GraphicsDisplayOptions& options)
 {
     if (options.fitOnUpdate)
     {
-        m_widget->setFit(true);
+        m_widget->setFitMode(true);
     }
     else
     {
-        m_widget->getView()->resetScale();
+        m_widget->resetZoom();
     }
 }
 
 void ImageViewBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
 {
-    m_widget->setCrosshair(options.showCrosshair);
-    m_widget->setFPSEnable(options.preferPerformanceOverQuality);
+    if (options.fitOnUpdate && !m_widget->image().isNull())
+    {
+        m_widget->setFitMode(true);
+    }
 }
 
-MQIT::GraphicsWidget* ImageViewBackend::widget() const noexcept
+void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
+{
+    const QImage& image = m_widget->image();
+    if (image.isNull())
+    {
+        return;
+    }
+
+    QWidget* parentWidget = dialogParent != nullptr ? dialogParent : m_widget;
+    const QString filePath = QFileDialog::getSaveFileName(parentWidget,
+                                                          tr("Save current image"),
+                                                          QDir::currentPath() + "/untitled.png",
+                                                          tr("Image (*.png *.jpg *.bmp *.tif *.tiff)"));
+    if (filePath.isEmpty())
+    {
+        return;
+    }
+
+    if (image.save(filePath))
+    {
+        QMessageBox::information(parentWidget, parentWidget->windowTitle(), tr("The current image was saved."));
+    }
+    else
+    {
+        QMessageBox::critical(parentWidget, parentWidget->windowTitle(), tr("Failed to save the current image."));
+    }
+}
+
+QString ImageViewBackend::statusSummary() const
+{
+    const QImage& image = m_widget->image();
+    if (image.isNull())
+    {
+        return tr("No 2D frame");
+    }
+
+    QString colorFormat;
+    switch (image.pixelFormat().colorModel())
+    {
+    case QPixelFormat::RGB:
+        colorFormat = QStringLiteral("RGB");
+        break;
+    case QPixelFormat::BGR:
+        colorFormat = QStringLiteral("BGR");
+        break;
+    case QPixelFormat::Indexed:
+        colorFormat = QStringLiteral("Indexed");
+        break;
+    case QPixelFormat::Grayscale:
+        colorFormat = QStringLiteral("Grayscale");
+        break;
+    case QPixelFormat::CMYK:
+        colorFormat = QStringLiteral("CMYK");
+        break;
+    case QPixelFormat::HSL:
+        colorFormat = QStringLiteral("HSL");
+        break;
+    case QPixelFormat::HSV:
+        colorFormat = QStringLiteral("HSV");
+        break;
+    case QPixelFormat::YUV:
+        colorFormat = QStringLiteral("YUV");
+        break;
+    case QPixelFormat::Alpha:
+        colorFormat = QStringLiteral("Alpha");
+        break;
+    default:
+        colorFormat = QStringLiteral("Unknown");
+        break;
+    }
+
+    return tr("%1x%2, %3-bit %4 (%5ch)")
+        .arg(image.width())
+        .arg(image.height())
+        .arg(image.depth())
+        .arg(colorFormat)
+        .arg(image.pixelFormat().channelCount());
+}
+
+bool ImageViewBackend::hasDisplayableImage() const
+{
+    return !m_widget->image().isNull();
+}
+
+qreal ImageViewBackend::zoomPercent() const noexcept
+{
+    return m_widget->zoomPercent();
+}
+
+ImageViewWidget* ImageViewBackend::widget() const noexcept
 {
     return m_widget;
+}
+
+QAction* ImageViewBackend::actionZoomIn() const noexcept
+{
+    return m_widget->actionZoomIn();
+}
+
+QAction* ImageViewBackend::actionZoomOut() const noexcept
+{
+    return m_widget->actionZoomOut();
+}
+
+QAction* ImageViewBackend::actionOriginal() const noexcept
+{
+    return m_widget->actionOriginal();
+}
+
+QAction* ImageViewBackend::actionFit() const noexcept
+{
+    return m_widget->actionFit();
 }
 
 void ImageViewBackend::ensureRangeImageBuffer(const int width, const int height)

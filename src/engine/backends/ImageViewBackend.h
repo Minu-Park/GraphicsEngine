@@ -3,14 +3,13 @@
 #include "engine/GraphicsEngineTypes.h"
 
 #include <QImage>
+#include <QString>
 #include <QWidget>
 
 #include <optional>
 
-namespace MQIT
-{
-class GraphicsWidget;
-}
+class QAction;
+class ImageViewWidget;
 
 class ImageViewBackend final : public QWidget
 {
@@ -24,8 +23,26 @@ public:
     void clearData();
     void resetView(const GraphicsDisplayOptions& options);
     void setDisplayOptions(const GraphicsDisplayOptions& options);
+    void saveCurrentImage(QWidget* dialogParent = nullptr) const;
 
-    [[nodiscard]] MQIT::GraphicsWidget* widget() const noexcept;
+    [[nodiscard]] QString statusSummary() const;
+    [[nodiscard]] bool hasDisplayableImage() const;
+    [[nodiscard]] qreal zoomPercent() const noexcept;
+
+    [[nodiscard]] ImageViewWidget* widget() const noexcept;
+    [[nodiscard]] QAction* actionZoomIn() const noexcept;
+    [[nodiscard]] QAction* actionZoomOut() const noexcept;
+    [[nodiscard]] QAction* actionOriginal() const noexcept;
+    [[nodiscard]] QAction* actionFit() const noexcept;
+
+signals:
+    /**
+     * @brief 현재 2D 마우스 hover 정보를 상위 엔진에 전달한다.
+     *
+     * @param text
+     * 좌표 및 픽셀 정보를 요약한 문자열이다.
+     */
+    void hoverInfoChanged(const QString& text);
 
 private:
     void ensureRangeImageBuffer(int width, int height);
@@ -40,6 +57,6 @@ private:
                                                       std::size_t index) const;
 
 private:
-    MQIT::GraphicsWidget* m_widget = nullptr;
+    ImageViewWidget* m_widget = nullptr;
     QImage m_rangeImageBuffer;
 };

@@ -33,8 +33,6 @@ find_package(VTK REQUIRED COMPONENTS
 
 qt_add_executable(GraphicsEngine
     src/main.cpp
-    src/app/MainWindow.cpp
-    src/app/MainWindow.h
     src/engine/GraphicsEngine.cpp
     src/engine/GraphicsEngine.h
     src/engine/GraphicsEngineTypes.h
@@ -44,33 +42,13 @@ qt_add_executable(GraphicsEngine
     src/engine/backends/VtkViewBackend.h
     src/engine/io/SceneFileLoader.cpp
     src/engine/io/SceneFileLoader.h
-    src/mqit/Modules/CrosshairWidget.cpp
-    src/mqit/Modules/CrosshairWidget.h
-    src/mqit/Modules/Graph.cpp
-    src/mqit/Modules/Graph.h
-    src/mqit/Modules/GraphicsItem.h
-    src/mqit/Modules/GraphicsScene.cpp
-    src/mqit/Modules/GraphicsScene.h
-    src/mqit/Modules/GraphicsSetting.cpp
-    src/mqit/Modules/GraphicsSetting.h
-    src/mqit/Modules/GraphicsView.cpp
-    src/mqit/Modules/GraphicsView.h
-    src/mqit/Modules/GraphicsWidget.cpp
-    src/mqit/Modules/GraphicsWidget.h
-    src/mqit/Modules/HandlerItem.cpp
-    src/mqit/Modules/HandlerItem.h
-    src/mqit/Modules/HistogramWidget.cpp
-    src/mqit/Modules/HistogramWidget.h
-    src/mqit/Modules/ImageTools.cpp
-    src/mqit/Modules/ImageTools.h
-    src/mqit/Modules/LineProfileItem.cpp
-    src/mqit/Modules/LineProfileItem.h
-    src/mqit/Modules/TiffReader.h
-    src/mqit/Resources/Resources.qrc
     src/graphics/GraphicsWidget.cpp
     src/graphics/GraphicsWidget.h
+    src/graphics/ImageViewWidget.cpp
+    src/graphics/ImageViewWidget.h
     src/graphics/GraphicsData.h
     src/graphics/GraphicsViewMode.h
+    resources/Resources.qrc
 )
 
 find_package(TIFF QUIET)
@@ -82,7 +60,6 @@ endif()
 target_include_directories(GraphicsEngine
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/mqit
 )
 
 target_link_libraries(GraphicsEngine

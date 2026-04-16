@@ -5,6 +5,9 @@
 
 #include <QWidget>
 
+#include <optional>
+#include <vector>
+
 #include <vtkNew.h>
 #include <vtkSmartPointer.h>
 
@@ -16,9 +19,11 @@ class vtkGenericOpenGLRenderWindow;
 class vtkImageActor;
 class vtkImageData;
 class vtkLookupTable;
+class vtkPointPicker;
 class vtkPolyData;
 class vtkPolyDataMapper;
 class vtkRenderer;
+class vtkUnsignedCharArray;
 
 /**
  * @brief 범용 range 데이터를 2D/3D로 표시하는 재사용 가능한 Qt 위젯이다.
@@ -56,6 +61,7 @@ public:
      * 센서 어댑터가 정규화한 입력 프레임이다. width, height, zValues의 일관성이 맞아야 한다.
      */
     void setFrame(const RangeFrame& frame);
+    void setPointCloud(const PointCloudData& cloud);
 
     /**
      * @brief 외부 polydata를 현재 3D actor에 직접 연결한다.
@@ -89,6 +95,8 @@ public:
      * 현재는 구조만 보유하며, 이후 vtkImageSlice 기반 최적화로 확장할 수 있다.
      */
     void setPreferFast2D(bool enabled);
+    void setPointInspectionEnabled(bool enabled);
+    [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
 
     /**
      * @brief 현재 표시 모드를 반환한다.
@@ -97,6 +105,15 @@ public:
      * GraphicsWidget이 현재 사용 중인 표시 모드다.
      */
     [[nodiscard]] GraphicsViewMode viewMode() const noexcept;
+
+signals:
+    /**
+     * @brief 현재 마우스 위치에서 pick된 3D 정보 문자열을 전달한다.
+     *
+     * @param text
+     * point id, 좌표, scalar 등을 포함한 사람이 읽을 수 있는 요약 문자열이다.
+     */
+    void hoverInfoChanged(const QString& text);
 
 private:
     /**
@@ -127,6 +144,7 @@ private:
      * @brief 현재 view mode에 맞춰 actor 가시성과 카메라 투영을 정리한다.
      */
     void applyViewMode();
+    void updateHoverInfo(const QPoint& widgetPosition);
 
     /**
      * @brief 프레임 전체의 유효한 Z 범위를 계산한다.
@@ -144,8 +162,10 @@ private:
 
 private:
     RangeFrame m_frame;
+    PointCloudData m_pointCloud;
     GraphicsViewMode m_viewMode = GraphicsViewMode::ThreeD;
     bool m_preferFast2D = true;
+    bool m_pointInspectionEnabled = false;
 
     QVBoxLayout* m_layout = nullptr;
     QVTKOpenGLNativeWidget* m_vtkWidget = nullptr;
@@ -155,7 +175,11 @@ private:
     vtkSmartPointer<vtkImageData> m_imageData;
     vtkSmartPointer<vtkImageActor> m_imageActor;
     vtkSmartPointer<vtkPolyData> m_surfaceData;
+    vtkSmartPointer<vtkPolyData> m_pointCloudData;
     vtkSmartPointer<vtkPolyDataMapper> m_surfaceMapper;
+    vtkSmartPointer<vtkPolyDataMapper> m_pointCloudMapper;
     vtkSmartPointer<vtkActor> m_surfaceActor;
+    vtkSmartPointer<vtkActor> m_pointCloudActor;
     vtkSmartPointer<vtkLookupTable> m_lookupTable;
+    vtkSmartPointer<vtkPointPicker> m_pointPicker;
 };

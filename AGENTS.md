@@ -18,12 +18,13 @@
 - `src/engine`
   - `GraphicsEngine`: 상위 public API와 backend orchestration 담당
   - `GraphicsEngineTypes`: `GraphicsDisplayMode`, `GraphicsChannel`, `GraphicsSceneData`, `PointCloudData`
-  - `backends/ImageViewBackend`: MQIT 기반 2D fast path
+  - `backends/ImageViewBackend`: 경량 `QGraphicsView` 기반 2D fast path
   - `backends/VtkViewBackend`: VTK 기반 3D path
-- `src/mqit`
-  - 기존 `MQIT::GraphicsWidget` 2D 스택 로컬 포트
 - `src/graphics`
-  - VTK 기반 기본 widget 및 공통 range/surface view 실험 코드
+  - `GraphicsWidget`: VTK 기반 3D widget 및 공통 range/surface view 실험 코드
+  - `ImageViewWidget`: 경량 2D 이미지 표시 전용 widget
+- `resources`
+  - 공용 아이콘셋, 앱 아이콘, 스타일시트 리소스
 
 ## 현재 상태
 1. `GraphicsEngine` 상위 위젯 도입 완료
@@ -32,7 +33,7 @@
 4. `RangeFrame -> Grayscale16 QImage` 2D 변환 버퍼 재사용 경로 도입
 5. load file 경로가 `image / Gocator CSV / geometry file`로 분기되도록 확장
 6. 전체 다크모드와 무관하게 2D 작업면은 흰색 유지
-7. GUI는 여전히 손볼 항목이 많으며, 별도 정리 대상이다
+7. `GraphicsEngine` 단독 위젯 실행 경로와 공용 chrome 구조 정리 진행 중이다
 
 ## 다음 우선순위
 1. `setRangeFrame()` 2D fast path 추가 최적화
@@ -49,6 +50,15 @@
 - 구조 변경, public API 변경, 성능 관련 변경, git 반영 여부는 반드시 남긴다.
 
 ## 작업 로그
+- `2026-04-16` `Interaction Polish`
+  - 2D `fit` 스케일을 직접 계산해 흰 여백을 줄이고, 2D 픽셀 hover 정보와 3D point inspection 토글/상태바 연동을 추가
+  - 다음: 3D picking 정확도와 surface/point cloud별 표시 포맷, 2D pan/zoom UX 미세 조정
+- `2026-04-16` `Structure Cleanup`
+  - `MainWindow` 샘플 래퍼와 `src/mqit` 복사본을 제거하고, `GraphicsEngine` 단독 실행 + `ImageViewWidget` 경량 2D backend + 루트 `resources/` 구조로 정리
+  - 다음: 공용 toolbar/statusbar의 3D 전용 액션 세분화와 2D dirty update/viewport 상태 고도화
+- `2026-04-16` `Shared Chrome`
+  - `GraphicsEngine`가 공용 `toolbar/statusbar`를 직접 소유하도록 재구성하고, 2D/3D 모드 전환 액션과 상태 요약을 동적으로 갱신하도록 연결
+  - 다음: `Range2D/Surface3D/PointCloud3D`별 세부 툴셋과 상태 정보, 3D 전용 액션 확장
 - `2026-04-16` `Git/Repo`
   - `GraphicsEngine` 저장소 초기화, `origin` 연결, `main` 브랜치 push 완료
   - 다음: 작업 단위별 commit/push 유지
@@ -73,4 +83,4 @@
 
 ## 압축 이력
 - 초기 단계에서 `Qt + VTK` 프로젝트 skeleton, `RangeFrame`, 샘플 앱, VTK 기본 위젯을 구성했다.
-- 이후 `MQIT::GraphicsWidget` 기능 보존을 위해 2D 이미지 뷰 스택을 로컬 포트했다.
+- 이후 기존 2D 스택을 임시 포트했지만, 현재는 경량 2D 이미지 뷰로 다시 정리하는 방향으로 전환했다.
