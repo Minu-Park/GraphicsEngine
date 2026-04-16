@@ -27,6 +27,7 @@ public:
      * Qt 부모 위젯이다. null이면 독립 위젯으로 생성된다.
      */
     explicit GraphicsEngine(QWidget* parent = nullptr);
+    void loadFile(const QString& filePath);
 
     /**
      * @brief 단일 2D 이미지를 바로 표시한다.

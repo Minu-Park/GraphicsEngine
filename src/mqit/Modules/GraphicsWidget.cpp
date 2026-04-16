@@ -46,17 +46,15 @@ void MQIT::GraphicsWidget::initToolBar(){
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     toolBar.addWidget(spacer);
 
-    QAction *actionLoadImage = new QAction(QIcon(":/Resources/Icons/icons8-image-file-add-48.png"),"Load an image", this);
+    QAction *actionLoadImage = new QAction(QIcon(":/Resources/Icons/icons8-image-file-add-48.png"),"Load a file", this);
     connect(actionLoadImage, &QAction::triggered, this, [=](){
-        auto fileName = QFileDialog::getOpenFileName(this, "Load an image", QDir::currentPath(), "Image(*.png *.jpg *.jpeg *bmp *.tiff *.tif)");
+        auto fileName = QFileDialog::getOpenFileName(
+            this,
+            "Load a file",
+            QDir::currentPath(),
+            "Supported(*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.csv *.ply *.stl *.obj *.vtp);;Image(*.png *.jpg *.jpeg *.bmp *.tiff *.tif);;3D(*.csv *.ply *.stl *.obj *.vtp)");
         if(fileName.isEmpty()) return;
-        if(fileName.contains(".tiff") || fileName.contains(".tif")){
-#ifdef TIFF_ENABLED
-            setImage(openTiff(fileName));
-#else
-            setImage(QImage(fileName));
-#endif
-        }else setImage(QImage(fileName));
+        emit fileSelected(fileName);
     });
     QAction *actionSaveImage = new QAction(QIcon(":/Resources/Icons/icons8-save-as-48.png"), "Save this image", this);
     actionSaveImage->setShortcut(QKeySequence::Save);

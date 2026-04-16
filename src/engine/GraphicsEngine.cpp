@@ -2,6 +2,8 @@
 
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/VtkViewBackend.h"
+#include "engine/io/SceneFileLoader.h"
+#include "mqit/Modules/GraphicsWidget.h"
 
 #include <QPalette>
 #include <QStackedLayout>
@@ -16,9 +18,40 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     m_stackedLayout->addWidget(m_imageBackend);
     m_stackedLayout->addWidget(m_vtkBackend);
 
+    connect(m_imageBackend->widget(), &MQIT::GraphicsWidget::fileSelected, this, &GraphicsEngine::loadFile);
+
     applyLightSurfacePolicy();
     setDisplayOptions(m_displayOptions);
     refreshVisibleBackend();
+}
+
+void GraphicsEngine::loadFile(const QString& filePath)
+{
+    clearData();
+
+    if (SceneFileLoader::isImageFile(filePath))
+    {
+        setImage(QImage(filePath));
+        return;
+    }
+
+    if (SceneFileLoader::isGocatorCsvFile(filePath))
+    {
+        const auto frame = SceneFileLoader::loadGocatorCsv(filePath);
+        if (frame.has_value())
+        {
+            setRangeFrame(*frame);
+            setDisplayMode(GraphicsDisplayMode::Surface3D);
+        }
+        return;
+    }
+
+    if (VtkViewBackend::canLoadGeometryFile(filePath))
+    {
+        m_displayMode = GraphicsDisplayMode::Surface3D;
+        m_stackedLayout->setCurrentWidget(m_vtkBackend);
+        m_vtkBackend->loadGeometryFile(filePath);
+    }
 }
 
 void GraphicsEngine::setImage(const QImage& image)

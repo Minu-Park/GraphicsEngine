@@ -71,6 +71,32 @@ void GraphicsWidget::setFrame(const RangeFrame& frame)
     m_renderWindow->Render();
 }
 
+void GraphicsWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
+{
+    if (polyData == nullptr)
+    {
+        clearFrame();
+        return;
+    }
+
+    m_surfaceData = polyData;
+    m_surfaceMapper->SetInputData(m_surfaceData);
+
+    if (m_surfaceData->GetPointData() == nullptr || m_surfaceData->GetPointData()->GetScalars() == nullptr)
+    {
+        m_surfaceMapper->ScalarVisibilityOff();
+        m_surfaceActor->GetProperty()->SetColor(0.82, 0.82, 0.86);
+    }
+    else
+    {
+        m_surfaceMapper->ScalarVisibilityOn();
+    }
+
+    applyViewMode();
+    resetCamera();
+    m_renderWindow->Render();
+}
+
 void GraphicsWidget::setViewMode(const GraphicsViewMode mode)
 {
     if (m_viewMode == mode)

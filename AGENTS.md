@@ -30,8 +30,9 @@
 2. `setImage`, `setRangeFrame`, `setPointCloud`, `setSceneData` 시그니처 도입 완료
 3. `ImageViewBackend`와 `VtkViewBackend`로 2D/3D backend 분리 시작
 4. `RangeFrame -> Grayscale16 QImage` 2D 변환 버퍼 재사용 경로 도입
-5. 전체 다크모드와 무관하게 2D 작업면은 흰색 유지
-6. GUI는 여전히 손볼 항목이 많으며, 별도 정리 대상이다
+5. load file 경로가 `image / Gocator CSV / geometry file`로 분기되도록 확장
+6. 전체 다크모드와 무관하게 2D 작업면은 흰색 유지
+7. GUI는 여전히 손볼 항목이 많으며, 별도 정리 대상이다
 
 ## 다음 우선순위
 1. `setRangeFrame()` 2D fast path 추가 최적화
@@ -66,6 +67,9 @@
 - `2026-04-16` `2D Fast Path`
   - `RangeFrame -> QImage` 변환 시 reusable `Grayscale16` 버퍼 도입
   - 다음: dirty update, range 계산 비용, allocation 프로파일링
+- `2026-04-16` `File Loading`
+  - 툴바 load action이 `GraphicsEngine`으로 위임되고, 이미지/CSV/geometry 파일 분기 로딩 지원
+  - 다음: geometry point cloud 포맷과 실패 처리 UX 보강
 
 ## 압축 이력
 - 초기 단계에서 `Qt + VTK` 프로젝트 skeleton, `RangeFrame`, 샘플 앱, VTK 기본 위젯을 구성했다.

@@ -65,6 +65,9 @@ public slots:
     void setCrosshairOptions(QColor color, Qt::PenStyle style, int width, bool autoWidth) const;
     bool isCrosshairEnabled() const;
 
+signals:
+    void fileSelected(const QString& filePath);
+
 private:
     friend GraphicsView;
     QMutex mutex;

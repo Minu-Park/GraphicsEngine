@@ -2,6 +2,7 @@
 
 #include "engine/GraphicsEngineTypes.h"
 
+#include <QString>
 #include <QWidget>
 
 class GraphicsWidget;
@@ -15,6 +16,8 @@ public:
 
     void setRangeFrame(const RangeFrame& frame);
     void setPointCloud(const PointCloudData& cloud);
+    bool loadGeometryFile(const QString& filePath);
+    [[nodiscard]] static bool canLoadGeometryFile(const QString& filePath);
     void clearData();
     void resetView();
 

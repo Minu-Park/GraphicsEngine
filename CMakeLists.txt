@@ -20,6 +20,9 @@ find_package(VTK REQUIRED COMPONENTS
     CommonDataModel
     FiltersCore
     ImagingCore
+    IOGeometry
+    IOPLY
+    IOXML
     InteractionStyle
     RenderingCore
     RenderingOpenGL2
@@ -39,6 +42,8 @@ qt_add_executable(GraphicsEngine
     src/engine/backends/ImageViewBackend.h
     src/engine/backends/VtkViewBackend.cpp
     src/engine/backends/VtkViewBackend.h
+    src/engine/io/SceneFileLoader.cpp
+    src/engine/io/SceneFileLoader.h
     src/mqit/Modules/CrosshairWidget.cpp
     src/mqit/Modules/CrosshairWidget.h
     src/mqit/Modules/Graph.cpp
@@ -87,6 +92,9 @@ target_link_libraries(GraphicsEngine
         VTK::CommonDataModel
         VTK::FiltersCore
         VTK::ImagingCore
+        VTK::IOGeometry
+        VTK::IOPLY
+        VTK::IOXML
         VTK::InteractionStyle
         VTK::RenderingCore
         VTK::RenderingOpenGL2
@@ -103,6 +111,9 @@ if(TARGET VTK::GUISupportQt)
             VTK::CommonDataModel
             VTK::FiltersCore
             VTK::ImagingCore
+            VTK::IOGeometry
+            VTK::IOPLY
+            VTK::IOXML
             VTK::InteractionStyle
             VTK::RenderingCore
             VTK::RenderingOpenGL2

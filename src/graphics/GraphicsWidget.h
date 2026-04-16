@@ -58,6 +58,14 @@ public:
     void setFrame(const RangeFrame& frame);
 
     /**
+     * @brief 외부 polydata를 현재 3D actor에 직접 연결한다.
+     *
+     * @param polyData
+     * 파일 로더나 다른 backend가 생성한 vtkPolyData다.
+     */
+    void setPolyData(vtkSmartPointer<vtkPolyData> polyData);
+
+    /**
      * @brief 표시 모드를 2D 또는 3D로 전환한다.
      *
      * @param mode
