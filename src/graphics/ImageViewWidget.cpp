@@ -19,6 +19,7 @@ namespace
 {
 constexpr qreal kMinZoomFactor = 0.05;
 constexpr qreal kMaxZoomFactor = 64.0;
+constexpr qreal kSceneEdgeEpsilon = 0.01;
 
 class ImageGraphicsView final : public QGraphicsView
 {
@@ -88,7 +89,8 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     m_view->setScene(m_scene);
     m_view->setRenderHint(QPainter::Antialiasing, false);
     m_view->setRenderHint(QPainter::SmoothPixmapTransform, false);
-    m_view->setAlignment(Qt::AlignCenter);
+    m_view->setOptimizationFlag(QGraphicsView::DontAdjustForAntialiasing, true);
+    m_view->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     m_view->setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     m_view->setResizeAnchor(QGraphicsView::AnchorViewCenter);
     m_view->setDragMode(QGraphicsView::ScrollHandDrag);
@@ -98,7 +100,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     m_view->viewport()->setMouseTracking(true);
 
     m_actionFit->setCheckable(true);
-    m_actionFit->setChecked(true);
+    m_actionFit->setChecked(false);
 
     connect(m_actionZoomIn, &QAction::triggered, this, [this]()
     {
@@ -138,10 +140,22 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
 
 void ImageViewWidget::setImage(const QImage& image)
 {
+    const QSize previousSize = m_image.size();
+    const bool geometryChanged = (previousSize != image.size());
+
     m_image = image;
     m_lastHoverX = -1;
     m_lastHoverY = -1;
     updateSceneContent();
+
+    // In manual mode, reapplying center/transform for every stream frame causes
+    // cumulative drift. If geometry is unchanged, keep the current viewport as-is.
+    if (!m_fitMode && !geometryChanged)
+    {
+        emit zoomChanged(zoomPercent());
+        return;
+    }
+
     applyViewTransform();
 }
 
@@ -248,7 +262,9 @@ void ImageViewWidget::updateSceneContent()
     }
 
     m_pixmapItem->setPixmap(QPixmap::fromImage(m_image));
-    m_scene->setSceneRect(QRectF(QPointF(0.0, 0.0), QSizeF(m_image.width(), m_image.height())));
+    QRectF sceneRect(m_pixmapItem->pixmap().rect());
+    sceneRect.adjust(0.0, 0.0, -kSceneEdgeEpsilon, -kSceneEdgeEpsilon);
+    m_scene->setSceneRect(sceneRect);
 }
 
 void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)

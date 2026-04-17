@@ -162,7 +162,7 @@ private:
      * @return
      * 유효한 Z 값이 하나 이상 있으면 true를 반환한다.
      */
-    bool computeScalarRange(double& minValue, double& maxValue) const;
+    bool computeScalarRange(double& minValue, double& maxValue, bool useWorldZ = false) const;
 
 private:
     RangeFrame m_frame;

@@ -59,5 +59,5 @@ struct GraphicsSceneData
  */
 struct GraphicsDisplayOptions
 {
-    bool fitOnUpdate = true;
+    bool fitOnUpdate = false;
 };

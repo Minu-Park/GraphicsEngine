@@ -198,6 +198,7 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusZoomLabel->setObjectName(QStringLiteral("EngineStatusZoom"));
     m_statusFpsLabel->setObjectName(QStringLiteral("EngineStatusFps"));
     m_statusModeButton->setObjectName(QStringLiteral("EngineStatusModeButton"));
+    m_statusSummaryLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     m_statusModeButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
     m_statusModeButton->setPopupMode(QToolButton::InstantPopup);
     m_statusModeButton->setMenu(m_modeMenu);
@@ -206,7 +207,7 @@ void GraphicsEngineChrome::buildWidgets()
     // Statusbar order is chosen so the mode popup stays at the far left and
     // hover/telemetry remain in the trailing permanent widgets.
     m_statusBar->addWidget(m_statusModeButton);
-    m_statusBar->addWidget(m_statusSummaryLabel, 1);
+    m_statusBar->addWidget(m_statusSummaryLabel);
     m_statusBar->addPermanentWidget(m_statusPointerLabel, 1);
     m_statusBar->addPermanentWidget(m_statusFpsLabel);
     m_statusBar->addPermanentWidget(m_statusZoomLabel);

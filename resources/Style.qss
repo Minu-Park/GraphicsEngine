@@ -327,6 +327,10 @@ QLabel#EngineStatusMode {
     font-weight: 700;
 }
 
+QLabel#EngineStatusSummary {
+    padding: 0 6px;
+}
+
 QLabel#EngineStatusZoom {
     color: #354657;
     font-weight: 700;

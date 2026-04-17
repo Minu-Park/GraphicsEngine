@@ -124,6 +124,11 @@ void GraphicsWidget::setFrame(const RangeFrame& frame)
 
 void GraphicsWidget::setPointCloud(const PointCloudData& cloud)
 {
+    if (!cloud.isValid())
+    {
+        throw std::invalid_argument("GraphicsWidget::setPointCloud received an invalid PointCloudData.");
+    }
+
     // The current implementation treats point-cloud display as mutually exclusive
     // with RangeFrame surface display inside this widget instance.
     m_pointCloud = cloud;
@@ -430,7 +435,7 @@ void GraphicsWidget::rebuildSurfacePipeline()
 
     double minValue = 0.0;
     double maxValue = 1.0;
-    if (computeScalarRange(minValue, maxValue))
+    if (computeScalarRange(minValue, maxValue, true))
     {
         m_surfaceMapper->SetScalarRange(minValue, maxValue);
     }
@@ -468,7 +473,7 @@ void GraphicsWidget::applyViewMode()
     }
 }
 
-bool GraphicsWidget::computeScalarRange(double& minValue, double& maxValue) const
+bool GraphicsWidget::computeScalarRange(double& minValue, double& maxValue, const bool useWorldZ) const
 {
     bool foundValue = false;
     double localMin = std::numeric_limits<double>::max();
@@ -483,7 +488,8 @@ bool GraphicsWidget::computeScalarRange(double& minValue, double& maxValue) cons
             continue;
         }
 
-        const double value = static_cast<double>(m_frame.zValues[index]);
+        const double rawValue = static_cast<double>(m_frame.zValues[index]);
+        const double value = useWorldZ ? (m_frame.zOffsetMm + rawValue * m_frame.zScaleMm) : rawValue;
         localMin = std::min(localMin, value);
         localMax = std::max(localMax, value);
         foundValue = true;

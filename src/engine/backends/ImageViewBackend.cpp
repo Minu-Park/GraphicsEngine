@@ -23,8 +23,9 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
     connect(m_widget, &ImageViewWidget::zoomChanged, this, &ImageViewBackend::zoomChanged);
 }
 
-void ImageViewBackend::setImage(const QImage& image)
+void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelText)
 {
+    m_sourcePixelText = sourcePixelText;
     m_widget->setImage(image);
 }
 
@@ -32,6 +33,7 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const GraphicsChan
 {
     // RangeFrame is normalized into a displayable grayscale image here so the
     // lightweight 2D widget can stay QImage-based and sensor-agnostic.
+    m_sourcePixelText.clear();
     if (!frame.isValid())
     {
         m_widget->setImage(QImage());
@@ -81,6 +83,7 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const GraphicsChan
 
 void ImageViewBackend::clearData()
 {
+    m_sourcePixelText.clear();
     m_widget->setImage(QImage());
 }
 
@@ -140,6 +143,19 @@ QString ImageViewBackend::statusSummary() const
         return tr("No 2D frame");
     }
 
+    return tr("%1x%2 | %3")
+        .arg(image.width())
+        .arg(image.height())
+        .arg(imageFormatSummary(image));
+}
+
+QString ImageViewBackend::imageFormatSummary(const QImage& image) const
+{
+    if (!m_sourcePixelText.isEmpty())
+    {
+        return m_sourcePixelText;
+    }
+
     QString colorFormat;
     switch (image.pixelFormat().colorModel())
     {
@@ -175,12 +191,19 @@ QString ImageViewBackend::statusSummary() const
         break;
     }
 
-    return tr("%1x%2, %3-bit %4 (%5ch)")
-        .arg(image.width())
-        .arg(image.height())
-        .arg(image.depth())
-        .arg(colorFormat)
-        .arg(image.pixelFormat().channelCount());
+    if (image.pixelFormat().colorModel() == QPixelFormat::Grayscale
+        || image.format() == QImage::Format_Indexed8)
+    {
+        return tr("Mono %1-bit").arg(image.depth());
+    }
+
+    const int channelCount = image.pixelFormat().channelCount();
+    if (channelCount > 0)
+    {
+        return tr("%1 %2-bit").arg(colorFormat).arg(image.depth());
+    }
+
+    return tr("%1").arg(colorFormat);
 }
 
 bool ImageViewBackend::hasDisplayableImage() const

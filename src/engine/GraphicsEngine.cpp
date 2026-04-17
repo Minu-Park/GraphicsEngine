@@ -10,8 +10,27 @@
 #include <QPalette>
 #include <QStackedLayout>
 #include <QStatusBar>
+#include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
+
+namespace
+{
+[[nodiscard]] bool hasValidImage(const GraphicsSceneData& sceneData) noexcept
+{
+    return sceneData.image.has_value() && !sceneData.image->isNull();
+}
+
+[[nodiscard]] bool hasValidRangeFrame(const GraphicsSceneData& sceneData) noexcept
+{
+    return sceneData.rangeFrame.has_value() && sceneData.rangeFrame->isValid();
+}
+
+[[nodiscard]] bool hasValidPointCloud(const GraphicsSceneData& sceneData) noexcept
+{
+    return sceneData.pointCloud.has_value() && sceneData.pointCloud->isValid();
+}
+}
 
 GraphicsEngine::GraphicsEngine(QWidget* parent)
     : QWidget(parent)
@@ -20,6 +39,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     , m_chrome(new GraphicsEngineChrome(this))
     , m_imageBackend(new ImageViewBackend(this))
     , m_vtkBackend(new VtkViewBackend(this))
+    , m_statusRefreshTimer(new QTimer(this))
 {
     m_rootLayout->setSpacing(0);
     m_rootLayout->setContentsMargins(0, 0, 0, 0);
@@ -62,6 +82,12 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             setPointerStatusText(text);
         }
     });
+    m_statusRefreshTimer->setInterval(500);
+    connect(m_statusRefreshTimer, &QTimer::timeout, this, [this]()
+    {
+        refreshStatusBar();
+    });
+    m_statusRefreshTimer->start();
 
     applyLightSurfacePolicy();
     setDisplayOptions(m_displayOptions);
@@ -102,19 +128,35 @@ void GraphicsEngine::loadFile(const QString& filePath)
     }
 }
 
-void GraphicsEngine::setImage(const QImage& image)
+void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelText)
 {
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
     m_hasStandaloneGeometryData = false;
+    m_imageSourcePixelText = sourcePixelText;
 
     m_sceneData.image = image;
     if (image.isNull())
     {
         m_sceneData.image.reset();
+        m_imageSourcePixelText.clear();
     }
     else
     {
         noteFramePresented();
+    }
+
+    if (!hasValidImage(m_sceneData))
+    {
+        if (hasValidRangeFrame(m_sceneData))
+        {
+            m_displayMode = GraphicsDisplayMode::Range2D;
+        }
+        else if (hasValidPointCloud(m_sceneData))
+        {
+            m_displayMode = GraphicsDisplayMode::PointCloud3D;
+        }
+        refreshVisibleBackend();
+        return;
     }
 
     if (modeChanged)
@@ -126,9 +168,9 @@ void GraphicsEngine::setImage(const QImage& image)
     {
         // Fast path: when the visible mode is already Image2D, update only the
         // active 2D backend instead of rebuilding the whole engine chrome.
-        if (m_sceneData.image.has_value())
+        if (hasValidImage(m_sceneData))
         {
-            m_imageBackend->setImage(*m_sceneData.image);
+            m_imageBackend->setImage(*m_sceneData.image, m_imageSourcePixelText);
         }
         else
         {
@@ -152,10 +194,29 @@ void GraphicsEngine::setRangeFrame(const RangeFrame& frame)
 {
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Range2D);
     m_hasStandaloneGeometryData = false;
-    m_sceneData.rangeFrame = frame;
+    m_imageSourcePixelText.clear();
     if (frame.isValid())
     {
+        m_sceneData.rangeFrame = frame;
         noteFramePresented();
+    }
+    else
+    {
+        m_sceneData.rangeFrame.reset();
+    }
+
+    if (!hasValidRangeFrame(m_sceneData))
+    {
+        if (hasValidImage(m_sceneData))
+        {
+            m_displayMode = GraphicsDisplayMode::Image2D;
+        }
+        else if (hasValidPointCloud(m_sceneData))
+        {
+            m_displayMode = GraphicsDisplayMode::PointCloud3D;
+        }
+        refreshVisibleBackend();
+        return;
     }
 
     if (modeChanged)
@@ -165,7 +226,7 @@ void GraphicsEngine::setRangeFrame(const RangeFrame& frame)
     }
     else
     {
-        if (m_sceneData.rangeFrame.has_value() && m_sceneData.rangeFrame->isValid())
+        if (hasValidRangeFrame(m_sceneData))
         {
             m_imageBackend->setRangeFrame(*m_sceneData.rangeFrame, m_activeChannel);
         }
@@ -187,32 +248,63 @@ void GraphicsEngine::setRangeFrame(const RangeFrame& frame)
 void GraphicsEngine::setPointCloud(const PointCloudData& cloud)
 {
     m_hasStandaloneGeometryData = false;
-    m_sceneData.pointCloud = cloud;
-    noteFramePresented();
-    m_displayMode = GraphicsDisplayMode::PointCloud3D;
+    m_imageSourcePixelText.clear();
+    if (cloud.isValid())
+    {
+        m_sceneData.pointCloud = cloud;
+        noteFramePresented();
+    }
+    else
+    {
+        m_sceneData.pointCloud.reset();
+    }
+    if (hasValidPointCloud(m_sceneData))
+    {
+        m_displayMode = GraphicsDisplayMode::PointCloud3D;
+    }
+    else if (hasValidRangeFrame(m_sceneData))
+    {
+        m_displayMode = GraphicsDisplayMode::Surface3D;
+    }
+    else if (hasValidImage(m_sceneData))
+    {
+        m_displayMode = GraphicsDisplayMode::Image2D;
+    }
     refreshVisibleBackend();
 }
 
 void GraphicsEngine::setSceneData(const GraphicsSceneData& sceneData)
 {
     m_hasStandaloneGeometryData = false;
+    m_imageSourcePixelText.clear();
     m_sceneData = sceneData;
-    if (m_sceneData.image.has_value()
-        || (m_sceneData.rangeFrame.has_value() && m_sceneData.rangeFrame->isValid())
-        || m_sceneData.pointCloud.has_value())
+    if (m_sceneData.image.has_value() && m_sceneData.image->isNull())
+    {
+        m_sceneData.image.reset();
+    }
+    if (m_sceneData.rangeFrame.has_value() && !m_sceneData.rangeFrame->isValid())
+    {
+        m_sceneData.rangeFrame.reset();
+    }
+    if (m_sceneData.pointCloud.has_value() && !m_sceneData.pointCloud->isValid())
+    {
+        m_sceneData.pointCloud.reset();
+    }
+
+    if (hasValidImage(m_sceneData) || hasValidRangeFrame(m_sceneData) || hasValidPointCloud(m_sceneData))
     {
         noteFramePresented();
     }
 
-    if (m_sceneData.image.has_value())
+    if (hasValidImage(m_sceneData))
     {
         m_displayMode = GraphicsDisplayMode::Image2D;
     }
-    else if (m_sceneData.rangeFrame.has_value())
+    else if (hasValidRangeFrame(m_sceneData))
     {
         m_displayMode = GraphicsDisplayMode::Range2D;
     }
-    else if (m_sceneData.pointCloud.has_value())
+    else if (hasValidPointCloud(m_sceneData))
     {
         m_displayMode = GraphicsDisplayMode::PointCloud3D;
     }
@@ -225,25 +317,25 @@ void GraphicsEngine::setDisplayMode(const GraphicsDisplayMode mode)
     switch (mode)
     {
     case GraphicsDisplayMode::Image2D:
-        if (!m_sceneData.image.has_value())
+        if (!hasValidImage(m_sceneData))
         {
             return;
         }
         break;
     case GraphicsDisplayMode::Range2D:
-        if (!m_sceneData.rangeFrame.has_value())
+        if (!hasValidRangeFrame(m_sceneData))
         {
             return;
         }
         break;
     case GraphicsDisplayMode::Surface3D:
-        if (!m_sceneData.rangeFrame.has_value() && !m_hasStandaloneGeometryData)
+        if (!hasValidRangeFrame(m_sceneData) && !m_hasStandaloneGeometryData)
         {
             return;
         }
         break;
     case GraphicsDisplayMode::PointCloud3D:
-        if (!m_sceneData.pointCloud.has_value())
+        if (!hasValidPointCloud(m_sceneData))
         {
             return;
         }
@@ -264,7 +356,7 @@ void GraphicsEngine::setActiveChannel(const GraphicsChannel channel)
     m_activeChannel = channel;
     if (m_displayMode == GraphicsDisplayMode::Range2D)
     {
-        if (m_sceneData.rangeFrame.has_value() && m_sceneData.rangeFrame->isValid())
+        if (hasValidRangeFrame(m_sceneData))
         {
             m_imageBackend->setRangeFrame(*m_sceneData.rangeFrame, m_activeChannel);
         }
@@ -284,8 +376,13 @@ void GraphicsEngine::clearData()
 {
     m_sceneData = {};
     m_hasStandaloneGeometryData = false;
+    m_pointerStatusText.clear();
+    m_imageSourcePixelText.clear();
     m_imageBackend->clearData();
     m_vtkBackend->clearData();
+    m_framePresentationTimesMs.clear();
+    m_cachedFpsText.clear();
+    m_lastFpsRefreshMs = -1;
     updateModeActions();
     refreshStatusBar();
 }
@@ -340,9 +437,9 @@ void GraphicsEngine::refreshVisibleBackend()
     {
     case GraphicsDisplayMode::Image2D:
         m_stackedLayout->setCurrentWidget(m_imageBackend);
-        if (m_sceneData.image.has_value())
+        if (hasValidImage(m_sceneData))
         {
-            m_imageBackend->setImage(*m_sceneData.image);
+            m_imageBackend->setImage(*m_sceneData.image, m_imageSourcePixelText);
         }
         else
         {
@@ -352,7 +449,7 @@ void GraphicsEngine::refreshVisibleBackend()
 
     case GraphicsDisplayMode::Range2D:
         m_stackedLayout->setCurrentWidget(m_imageBackend);
-        if (m_sceneData.rangeFrame.has_value() && m_sceneData.rangeFrame->isValid())
+        if (hasValidRangeFrame(m_sceneData))
         {
             m_imageBackend->setRangeFrame(*m_sceneData.rangeFrame, m_activeChannel);
         }
@@ -364,7 +461,7 @@ void GraphicsEngine::refreshVisibleBackend()
 
     case GraphicsDisplayMode::Surface3D:
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
-        if (m_sceneData.rangeFrame.has_value() && m_sceneData.rangeFrame->isValid())
+        if (hasValidRangeFrame(m_sceneData))
         {
             m_vtkBackend->setRangeFrame(*m_sceneData.rangeFrame);
         }
@@ -376,13 +473,9 @@ void GraphicsEngine::refreshVisibleBackend()
 
     case GraphicsDisplayMode::PointCloud3D:
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
-        if (m_sceneData.pointCloud.has_value())
+        if (hasValidPointCloud(m_sceneData))
         {
             m_vtkBackend->setPointCloud(*m_sceneData.pointCloud);
-        }
-        else if (m_sceneData.rangeFrame.has_value() && m_sceneData.rangeFrame->isValid())
-        {
-            m_vtkBackend->setRangeFrame(*m_sceneData.rangeFrame);
         }
         else
         {
@@ -428,10 +521,10 @@ void GraphicsEngine::rebuildToolBar()
 
 void GraphicsEngine::updateModeActions()
 {
-    const bool hasImage = m_sceneData.image.has_value();
-    const bool hasRange = m_sceneData.rangeFrame.has_value();
+    const bool hasImage = hasValidImage(m_sceneData);
+    const bool hasRange = hasValidRangeFrame(m_sceneData);
     const bool hasSurface = hasRange || m_hasStandaloneGeometryData;
-    const bool hasPointCloud = m_sceneData.pointCloud.has_value();
+    const bool hasPointCloud = hasValidPointCloud(m_sceneData);
 
     m_chrome->updateModeAvailability(hasImage, hasRange, hasSurface, hasPointCloud);
 
@@ -455,21 +548,30 @@ void GraphicsEngine::updateModeActions()
 
 void GraphicsEngine::refreshStatusBar()
 {
-    QString summaryText;
-    QString zoomText;
-
-    if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
-    {
-        summaryText = m_imageBackend->statusSummary();
-        zoomText = tr("%1%").arg(QString::number(m_imageBackend->zoomPercent(), 'f', 0));
-    }
-    else
-    {
-        summaryText = m_vtkBackend->statusSummary();
-    }
-
-    m_chrome->setStatusTexts(displayModeText(), summaryText, m_pointerStatusText, zoomText, fpsText());
+    const bool hasPayload = currentDisplayHasPayload();
+    m_chrome->setStatusTexts(displayModeText(),
+                             statusSummaryText(),
+                             hasPayload ? m_pointerStatusText : QString(),
+                             zoomStatusText(),
+                             fpsText());
     refreshToolBarSummary();
+}
+
+bool GraphicsEngine::currentDisplayHasPayload() const noexcept
+{
+    switch (m_displayMode)
+    {
+    case GraphicsDisplayMode::Image2D:
+        return hasValidImage(m_sceneData) && m_imageBackend->hasDisplayableImage();
+    case GraphicsDisplayMode::Range2D:
+        return hasValidRangeFrame(m_sceneData);
+    case GraphicsDisplayMode::Surface3D:
+        return hasValidRangeFrame(m_sceneData) || m_hasStandaloneGeometryData;
+    case GraphicsDisplayMode::PointCloud3D:
+        return hasValidPointCloud(m_sceneData);
+    }
+
+    return false;
 }
 
 void GraphicsEngine::noteFramePresented()
@@ -490,22 +592,70 @@ void GraphicsEngine::noteFramePresented()
     }
 }
 
-QString GraphicsEngine::fpsText() const
+QString GraphicsEngine::statusSummaryText() const
 {
+    if (!currentDisplayHasPayload())
+    {
+        return {};
+    }
+
+    if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
+    {
+        return m_imageBackend->statusSummary();
+    }
+
+    return m_vtkBackend->statusSummary();
+}
+
+QString GraphicsEngine::zoomStatusText() const
+{
+    if ((m_displayMode != GraphicsDisplayMode::Image2D && m_displayMode != GraphicsDisplayMode::Range2D)
+        || !m_imageBackend->hasDisplayableImage())
+    {
+        return {};
+    }
+
+    return tr("%1%").arg(QString::number(m_imageBackend->zoomPercent(), 'f', 0));
+}
+
+QString GraphicsEngine::fpsText()
+{
+    if (!currentDisplayHasPayload() || !m_frameRateTimer.isValid())
+    {
+        m_cachedFpsText.clear();
+        m_lastFpsRefreshMs = -1;
+        return {};
+    }
+
+    const qint64 nowMs = m_frameRateTimer.elapsed();
+    while (!m_framePresentationTimesMs.empty() && (nowMs - m_framePresentationTimesMs.front()) > 1000)
+    {
+        m_framePresentationTimesMs.pop_front();
+    }
+
+    if (m_lastFpsRefreshMs >= 0 && (nowMs - m_lastFpsRefreshMs) < 500)
+    {
+        return m_cachedFpsText;
+    }
+
+    m_lastFpsRefreshMs = nowMs;
     if (m_framePresentationTimesMs.size() < 2)
     {
-        return tr("FPS 0.0");
+        m_cachedFpsText.clear();
+        return {};
     }
 
     const qint64 durationMs = m_framePresentationTimesMs.back() - m_framePresentationTimesMs.front();
     if (durationMs <= 0)
     {
-        return tr("FPS 0.0");
+        m_cachedFpsText.clear();
+        return {};
     }
 
     const double frames = static_cast<double>(m_framePresentationTimesMs.size() - 1);
     const double fps = frames * 1000.0 / static_cast<double>(durationMs);
-    return tr("FPS %1").arg(QString::number(fps, 'f', 1));
+    m_cachedFpsText = tr("FPS %1").arg(QString::number(fps, 'f', 1));
+    return m_cachedFpsText;
 }
 
 void GraphicsEngine::refreshToolBarSummary()
@@ -560,12 +710,12 @@ void GraphicsEngine::saveCurrent2DImage()
 
 bool GraphicsEngine::has2DData() const noexcept
 {
-    return m_sceneData.image.has_value() || m_sceneData.rangeFrame.has_value();
+    return hasValidImage(m_sceneData) || hasValidRangeFrame(m_sceneData);
 }
 
 bool GraphicsEngine::has3DData() const noexcept
 {
-    return m_sceneData.rangeFrame.has_value() || m_sceneData.pointCloud.has_value() || m_hasStandaloneGeometryData;
+    return hasValidRangeFrame(m_sceneData) || hasValidPointCloud(m_sceneData) || m_hasStandaloneGeometryData;
 }
 
 QString GraphicsEngine::displayModeText() const

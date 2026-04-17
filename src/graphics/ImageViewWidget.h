@@ -134,7 +134,6 @@ private:
      */
     void updateHoverInfo(const QPointF& scenePosition);
 
-private:
     QGraphicsView* m_view = nullptr;
     QGraphicsScene* m_scene = nullptr;
     QGraphicsPixmapItem* m_pixmapItem = nullptr;
@@ -146,7 +145,7 @@ private:
 
     QImage m_image;
     qreal m_zoomFactor = 1.0;
-    bool m_fitMode = true;
+    bool m_fitMode = false;
 
     int m_lastHoverX = -1;
     int m_lastHoverY = -1;

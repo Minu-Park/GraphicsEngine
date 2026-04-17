@@ -35,6 +35,12 @@ void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
 
 void VtkViewBackend::setPointCloud(const PointCloudData& cloud)
 {
+    if (!cloud.isValid())
+    {
+        clearData();
+        return;
+    }
+
     // Point clouds bypass surface generation and go straight into the VTK point path.
     m_cloud = cloud;
     m_widget->setPointCloud(cloud);

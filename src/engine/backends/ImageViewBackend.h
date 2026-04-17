@@ -18,7 +18,7 @@ class ImageViewBackend final : public QWidget
 public:
     explicit ImageViewBackend(QWidget* parent = nullptr);
 
-    void setImage(const QImage& image);
+    void setImage(const QImage& image, const QString& sourcePixelText = QString());
     void setRangeFrame(const RangeFrame& frame, GraphicsChannel channel);
     void clearData();
     void resetView(const GraphicsDisplayOptions& options);
@@ -53,6 +53,8 @@ signals:
     void zoomChanged(qreal zoomPercent);
 
 private:
+    [[nodiscard]] QString imageFormatSummary(const QImage& image) const;
+
     void ensureRangeImageBuffer(int width, int height);
 
     [[nodiscard]] bool computeChannelRange(const RangeFrame& frame,
@@ -67,4 +69,5 @@ private:
 private:
     ImageViewWidget* m_widget = nullptr;
     QImage m_rangeImageBuffer;
+    QString m_sourcePixelText;
 };

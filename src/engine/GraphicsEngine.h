@@ -3,6 +3,8 @@
 #include "GraphicsEngineTypes.h"
 
 #include <QElapsedTimer>
+#include <QString>
+#include <QTimer>
 #include <QWidget>
 
 #include <deque>
@@ -41,7 +43,7 @@ public:
      * @param image
      * 즉시 표시할 입력 이미지다. null image가 들어오면 현재 장면을 비운다.
      */
-    void setImage(const QImage& image);
+    void setImage(const QImage& image, const QString& sourcePixelText = QString());
 
     /**
      * @brief organized range 데이터를 받아 현재 채널 기준 2D 이미지로 변환해 표시한다.
@@ -147,6 +149,11 @@ private:
     void refreshStatusBar();
 
     /**
+     * @brief 현재 표시 모드에 실제로 표시 가능한 payload가 있는지 확인한다.
+     */
+    [[nodiscard]] bool currentDisplayHasPayload() const noexcept;
+
+    /**
      * @brief 새 payload가 화면 경로에 들어왔음을 FPS 샘플 윈도우에 기록한다.
      *
      * @details
@@ -158,7 +165,17 @@ private:
     /**
      * @brief 최근 1초 입력 cadence를 사람이 읽는 FPS 문자열로 변환한다.
      */
-    [[nodiscard]] QString fpsText() const;
+    [[nodiscard]] QString fpsText();
+
+    /**
+     * @brief placeholder를 제외한 statusbar summary를 반환한다.
+     */
+    [[nodiscard]] QString statusSummaryText() const;
+
+    /**
+     * @brief 현재 2D 화면에서만 zoom 상태 문구를 반환한다.
+     */
+    [[nodiscard]] QString zoomStatusText() const;
 
     /**
      * @brief 상단 command bar의 현재 컨텍스트 요약 문구를 갱신한다.
@@ -217,7 +234,11 @@ private:
     ImageViewBackend* m_imageBackend = nullptr;
     VtkViewBackend* m_vtkBackend = nullptr;
     QString m_pointerStatusText;
+    QString m_imageSourcePixelText;
     // Sliding 1-second window for lightweight statusbar FPS reporting.
     QElapsedTimer m_frameRateTimer;
     std::deque<qint64> m_framePresentationTimesMs;
+    QTimer* m_statusRefreshTimer = nullptr;
+    QString m_cachedFpsText;
+    qint64 m_lastFpsRefreshMs = -1;
 };
