@@ -1,0 +1,190 @@
+# GraphicsEngine Development Guide
+
+## 읽는 순서
+1. `AGENTS.md`
+2. `docs/GRAPHICS_ENGINE_STRUCTURE.md`
+3. 이 문서
+4. 필요한 소스 파일만 열기
+
+## 개발 원칙
+- 먼저 2D fast path 성능 유지.
+- 2D backend와 3D backend 경계 유지.
+- 원본 데이터와 표시 변환 데이터 분리.
+- 센서별 코드는 adapter로 격리.
+- public API는 Qt/basic STL/common data 중심.
+- 외부 라이브러리 타입은 adapter/backend 안쪽에 가둠.
+- GUI는 native app 스타일. 큰 디자인 변경은 별도 작업.
+
+## 빌드 루틴
+기본 확인:
+
+```bash
+cmake --build build
+```
+
+CLion debug build 확인:
+
+```bash
+cmake --build cmake-build-debug
+```
+
+diff 공백 확인:
+
+```bash
+git diff --check
+```
+
+## 작업 시작 루틴
+1. `git status --short` 확인.
+2. 관련 파일만 `rg`로 검색.
+3. 큰 문서는 필요할 때만 읽기.
+4. 수정 전 public API 변경 여부 판단.
+5. 수정 후 최소 빌드 실행.
+6. `AGENTS.md` Latest Log 1줄 갱신.
+
+## 기능별 수정 가이드
+
+### 2D 이미지 표시 수정
+수정 위치:
+- `src/engine/backends/ImageViewBackend.cpp`
+- `src/engine/backends/ImageViewTransform.cpp`
+- `src/graphics/ImageViewWidget.cpp`
+
+체크:
+- source image와 display image를 섞지 않았는가.
+- hover가 source 기준으로 유지되는가.
+- 같은 해상도 스트리밍에서 pan/zoom이 흔들리지 않는가.
+- `QImage` copy가 불필요하게 늘지 않았는가.
+
+### 2D RangeFrame 변환 수정
+수정 위치:
+- `src/engine/range/RangeFrameImageConverter.cpp`
+- `src/engine/backends/ImageViewBackend.cpp`
+
+체크:
+- `RangeFrame::isValid()` 기준 유지.
+- `validMask` 반영.
+- `intensity/confidence` buffer size 방어.
+- 변환 버퍼 재사용 유지.
+- 원본 물리값이 필요하면 표시 image가 아니라 `RangeFrame`에서 읽기.
+
+### Color View 수정
+수정 위치:
+- `src/engine/color/GraphicsColorViewModel.cpp`
+- `src/engine/backends/ImageViewTransform.cpp`
+- `src/engine/chrome/GraphicsEngineChrome.cpp`
+
+체크:
+- `GraphicsColorView` 기본값과 menu state 일치.
+- all-channel view는 source image 반환 가능.
+- mono window shift 범위 clamp.
+- statusbar `View:` 텍스트 갱신.
+
+### Mode 전환 수정
+수정 위치:
+- `src/engine/GraphicsEngine.cpp`
+- `src/engine/chrome/GraphicsEngineChrome.cpp`
+
+체크:
+- mode availability는 valid payload 기준.
+- 없는 payload로 전환 금지.
+- `refreshVisibleBackend()`에 routing 집중.
+- toolbar/action 상태와 statusbar 상태 동기화.
+
+### 3D Surface 수정
+수정 위치:
+- `src/engine/backends/VtkViewBackend.cpp`
+- `src/graphics/GraphicsWidget.cpp`
+
+체크:
+- `RangeFrame` scale/offset 반영.
+- invalid sample cell 생성 방지.
+- render 호출 과다 여부.
+- 2D backend와 의존성 섞이지 않음.
+
+### Point Cloud 수정
+수정 위치:
+- `src/graphics/GraphicsData.h`
+- `src/engine/backends/VtkViewBackend.cpp`
+- `src/graphics/GraphicsWidget.cpp`
+
+체크:
+- `xyz.size() % 3 == 0`.
+- RGB는 point count * 3.
+- intensity/validMask는 point count.
+- invalid input은 clear.
+- large cloud 정책 없는 상태에서 과한 copy 금지.
+
+### 파일 로딩 수정
+수정 위치:
+- `src/engine/io/SceneFileLoader.cpp`
+- `src/engine/adapters/...`
+- `src/engine/GraphicsEngine.cpp`
+
+체크:
+- 파일 타입 판정과 실제 load 분리.
+- sensor format parser는 adapter에 배치.
+- 실패 시 scene clear 정책 명확화.
+- geometry file은 VTK backend 내부에서 처리.
+
+### GUI/QSS 수정
+수정 위치:
+- `src/engine/chrome/GraphicsEngineChrome.cpp`
+- `resources/Style.qss`
+
+체크:
+- 2D에는 reset view 액션 추가하지 않음.
+- mode 선택은 statusbar popup 유지.
+- color view도 statusbar popup 유지.
+- toolbar는 직접 조작만.
+- QSS로 가능한 크기/색 조정은 코드 고정값보다 우선.
+
+## 새 센서 추가 순서
+1. 센서 SDK 타입을 adapter 파일 안에 가둠.
+2. SDK frame을 `QImage`, `RangeFrame`, `PointCloudData` 중 하나로 변환.
+3. `GraphicsEngine` public API로 전달.
+4. engine/core 타입에 SDK include 추가 금지.
+5. sample file loader가 필요하면 `src/engine/adapters/<sensor>` 아래에 추가.
+
+권장 구조:
+
+```text
+src/engine/adapters/<sensor>/
+  <Sensor>ImageAdapter.*
+  <Sensor>RangeFrameLoader.*
+  <Sensor>PointCloudAdapter.*
+```
+
+## 디버깅 포인트
+- 화면이 안 바뀜: `GraphicsEngine::refreshVisibleBackend()`.
+- mode 버튼 비활성: `GraphicsEngine::updateModeActions()`.
+- 2D 색이 이상함: `ImageViewTransform::displayImage()`.
+- 2D hover 값 이상함: `ImageViewWidget::updateHoverInfo()`.
+- range 2D 명암 이상함: `RangeFrameImageConverter::computeChannelRange()`.
+- 3D surface 깨짐: `GraphicsWidget::rebuildSurfacePipeline()`.
+- point cloud 안 보임: `PointCloudData::isValid()`, `VtkViewBackend::setPointCloud()`.
+- statusbar 이상함: `GraphicsEngine::refreshStatusBar()`, `GraphicsEngineChrome::setStatusTexts()`.
+
+## 최소 테스트 매트릭스
+- 일반 RGB image load.
+- 16-bit grayscale image load.
+- Gocator CSV load.
+- Range2D/Surface3D 전환.
+- color view RGB channel toggle.
+- Mono16 window shift.
+- 2D zoom/pan 후 live frame update.
+- invalid empty image/range/cloud.
+- geometry `ply/stl/obj/vtp` 중 하나.
+
+## 변경 전 판단 기준
+- 성능 경로인가: copy/allocation/render 호출 먼저 확인.
+- API 변경인가: `GraphicsEngineTypes.h`, public method signature 변경 여부 확인.
+- backend 경계 침범인가: 2D 코드에 VTK, 3D 코드에 image widget 정책이 들어가는지 확인.
+- sensor 종속인가: adapter 밖에 SDK 타입이 새는지 확인.
+- GUI 리디자인인가: 작게 끝낼 수 있는지 확인.
+
+## 로그 기준
+- 루트 `AGENTS.md`에는 Latest Log 1줄만.
+- 긴 상세는 `docs/AGENTS_ARCHIVE.md`에 append.
+- 남길 내용: 날짜, 주제, public API/구조/성능/git 여부.
+

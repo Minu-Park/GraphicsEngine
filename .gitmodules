@@ -1,0 +1,3 @@
+[submodule "Camera"]
+	path = Camera
+	url = git@github.com:baslerkr/Camera

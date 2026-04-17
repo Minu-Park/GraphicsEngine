@@ -84,6 +84,7 @@ public:
      * Range, Intensity, Confidence 중 하나다.
      */
     void setActiveChannel(GraphicsChannel channel);
+    void setColorView(GraphicsColorView view);
 
     /**
      * @brief 표시 옵션을 변경한다.
@@ -171,6 +172,7 @@ private:
      * @brief placeholder를 제외한 statusbar summary를 반환한다.
      */
     [[nodiscard]] QString statusSummaryText() const;
+    [[nodiscard]] QString colorViewText() const;
 
     /**
      * @brief 현재 2D 화면에서만 zoom 상태 문구를 반환한다.
@@ -225,6 +227,7 @@ private:
     GraphicsSceneData m_sceneData;
     GraphicsDisplayMode m_displayMode = GraphicsDisplayMode::Image2D;
     GraphicsChannel m_activeChannel = GraphicsChannel::Range;
+    GraphicsColorView m_colorView = {GraphicsColorLayerModel::RGB, 0x07U};
     GraphicsDisplayOptions m_displayOptions;
     bool m_hasStandaloneGeometryData = false;
 

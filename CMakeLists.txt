@@ -14,7 +14,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Xml)
 find_package(VTK REQUIRED COMPONENTS
     CommonCore
     CommonDataModel
@@ -36,10 +36,18 @@ qt_add_executable(GraphicsEngine
     src/engine/GraphicsEngine.cpp
     src/engine/GraphicsEngine.h
     src/engine/GraphicsEngineTypes.h
+    src/engine/adapters/gocator/GocatorCsvRangeFrameLoader.cpp
+    src/engine/adapters/gocator/GocatorCsvRangeFrameLoader.h
     src/engine/chrome/GraphicsEngineChrome.cpp
     src/engine/chrome/GraphicsEngineChrome.h
+    src/engine/color/GraphicsColorViewModel.cpp
+    src/engine/color/GraphicsColorViewModel.h
     src/engine/backends/ImageViewBackend.cpp
     src/engine/backends/ImageViewBackend.h
+    src/engine/backends/ImageViewTransform.cpp
+    src/engine/backends/ImageViewTransform.h
+    src/engine/range/RangeFrameImageConverter.cpp
+    src/engine/range/RangeFrameImageConverter.h
     src/engine/backends/VtkViewBackend.cpp
     src/engine/backends/VtkViewBackend.h
     src/engine/io/SceneFileLoader.cpp
@@ -102,5 +110,5 @@ if(TARGET VTK::GUISupportQt)
     )
 endif()
 
-add_subdirectory(Camera/C++) # This is a placeholder for the actual camera module
+add_subdirectory(Camera/C++)
 target_link_libraries(${PROJECT_NAME} PRIVATE Camera)

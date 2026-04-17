@@ -1,12 +1,12 @@
 #pragma once
 
 #include "engine/GraphicsEngineTypes.h"
+#include "engine/backends/ImageViewTransform.h"
+#include "engine/range/RangeFrameImageConverter.h"
 
 #include <QImage>
 #include <QString>
 #include <QWidget>
-
-#include <optional>
 
 class QAction;
 class ImageViewWidget;
@@ -20,12 +20,17 @@ public:
 
     void setImage(const QImage& image, const QString& sourcePixelText = QString());
     void setRangeFrame(const RangeFrame& frame, GraphicsChannel channel);
+    void setColorView(GraphicsColorView view);
     void clearData();
     void resetView(const GraphicsDisplayOptions& options);
     void setDisplayOptions(const GraphicsDisplayOptions& options);
     void saveCurrentImage(QWidget* dialogParent = nullptr) const;
 
     [[nodiscard]] QString statusSummary() const;
+    [[nodiscard]] GraphicsColorView colorView() const noexcept;
+    [[nodiscard]] QString colorViewText() const;
+    [[nodiscard]] GraphicsColorLayerModel colorLayerModel() const;
+    [[nodiscard]] bool hasColorLayerView() const;
     [[nodiscard]] bool hasDisplayableImage() const;
     [[nodiscard]] qreal zoomPercent() const noexcept;
 
@@ -54,20 +59,11 @@ signals:
 
 private:
     [[nodiscard]] QString imageFormatSummary(const QImage& image) const;
-
-    void ensureRangeImageBuffer(int width, int height);
-
-    [[nodiscard]] bool computeChannelRange(const RangeFrame& frame,
-                                           GraphicsChannel channel,
-                                           float& minValue,
-                                           float& maxValue) const;
-
-    [[nodiscard]] std::optional<float> channelValueAt(const RangeFrame& frame,
-                                                      GraphicsChannel channel,
-                                                      std::size_t index) const;
+    void refreshImageView();
 
 private:
     ImageViewWidget* m_widget = nullptr;
-    QImage m_rangeImageBuffer;
+    ImageViewTransform m_viewTransform;
+    RangeFrameImageConverter m_rangeImageConverter;
     QString m_sourcePixelText;
 };

@@ -26,13 +26,18 @@
   - `ImageViewWidget`: 2D image view
   - `GraphicsWidget`: VTK 3D/range/surface experiments
 - `resources`: icons, app icon, QSS
+- `Camera`: Basler pylon camera submodule
+- `docs/DEVELOPMENT_GUIDE.md`: 혼자 수정하기 위한 개발 가이드
 
 ## Active State
 - `setImage`, `setRangeFrame`, `setPointCloud`, `setSceneData` API 있음.
 - 2D/3D backend 분리 진행 중.
+- `ImageViewTransform`으로 source/display image 분리.
+- color view 공통 모델 있음.
 - `RangeFrame -> Grayscale16 QImage` 재사용 fast path 있음.
 - load file 분기: image / Gocator CSV / geometry.
 - 2D 작업면은 다크모드와 무관하게 흰색.
+- 2D toolbar reset view 없음. zoom/original/fit만 유지.
 - invalid payload/mode availability/point cloud 검증 1차 보강됨.
 - 2D hover 좌표/색상 추출은 아직 신뢰 불완전.
 
@@ -47,6 +52,7 @@
 ## Read-On-Demand
 - 긴 작업 이력: `docs/AGENTS_ARCHIVE.md`
 - 구조 상세: `docs/GRAPHICS_ENGINE_STRUCTURE.md`
+- 개발 가이드: `docs/DEVELOPMENT_GUIDE.md`
 - 평소에는 위 파일 읽지 말고, 관련 맥락 필요할 때만 읽기.
 
 ## Log Policy
@@ -64,4 +70,4 @@
 - 종결은 `함`, `했음` 위주.
 
 ## Latest Log
-- `2026-04-17` `Payload Validation and Status Polish`: invalid image/range/point cloud 방어, 2D source pixel summary, FPS/status 표시 정돈, sample pcd 추가. public API `setImage(..., sourcePixelText)` 확장. git 반영 예정.
+- `2026-04-17` `Git Prep`: Camera submodule 포함, 구조 문서/개발 가이드 최신화, 2D reset view 없음 정책 반영. public API 유지.

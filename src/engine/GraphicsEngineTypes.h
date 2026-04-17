@@ -35,6 +35,28 @@ enum class GraphicsChannel
     Confidence
 };
 
+enum class GraphicsColorLayerModel
+{
+    Source,
+    RGB,
+    CMYK,
+    HSL,
+    HSV,
+    YUV,
+    Grayscale,
+    Alpha,
+    Mono
+};
+
+struct GraphicsColorView
+{
+    GraphicsColorLayerModel model = GraphicsColorLayerModel::Source;
+    quint8 mask = 0;
+    quint8 monoSourceBits = 16;
+    quint8 monoWindowBits = 8;
+    quint8 monoShift = 0;
+};
+
 /**
  * @brief GraphicsEngine에 멀티모달 입력을 한 번에 전달하기 위한 상위 컨테이너다.
  *

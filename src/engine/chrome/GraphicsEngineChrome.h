@@ -32,9 +32,13 @@ public:
 
     void applyPalette(const QPalette& palette);
     void rebuildToolBar(GraphicsDisplayMode mode, bool canSaveImage, const QList<QAction*>& activeViewActions);
+    void setSaveImageEnabled(bool enabled);
     void updateModeAvailability(bool hasImage, bool hasRange, bool hasSurface, bool hasPointCloud);
+    void updateColorViewMenu(GraphicsColorLayerModel model, GraphicsColorView activeView, bool enabled);
+    void updateColorViewState(GraphicsColorLayerModel model, GraphicsColorView activeView, bool enabled);
     void syncCheckedMode(GraphicsDisplayMode mode);
     void setStatusTexts(const QString& modeText,
+                        const QString& viewText,
                         const QString& summaryText,
                         const QString& pointerText,
                         const QString& zoomText,
@@ -44,32 +48,41 @@ public:
 signals:
     void openFileRequested();
     void saveImageRequested();
-    void resetViewRequested();
     void displayModeRequested(GraphicsDisplayMode mode);
+    void colorViewRequested(GraphicsColorView view);
 
 private:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
     // Mode selection is exposed as a statusbar popup, but the actions still
     // live here so toolbar/statusbar can share one enable/checked state.
     void buildActions();
     void buildWidgets();
+    bool shiftMonoView(int delta);
+    [[nodiscard]] bool isSameViewMenuState(GraphicsColorLayerModel model,
+                                           const GraphicsColorView& activeView,
+                                           bool enabled) const noexcept;
 
 private:
     QToolBar* m_toolBar = nullptr;
     QStatusBar* m_statusBar = nullptr;
     QLabel* m_toolbarTitleLabel = nullptr;
-    QLabel* m_toolbarSummaryLabel = nullptr;
     QLabel* m_statusModeLabel = nullptr;
     QLabel* m_statusSummaryLabel = nullptr;
     QLabel* m_statusPointerLabel = nullptr;
     QLabel* m_statusZoomLabel = nullptr;
     QLabel* m_statusFpsLabel = nullptr;
     QToolButton* m_statusModeButton = nullptr;
+    QToolButton* m_statusViewButton = nullptr;
     QMenu* m_modeMenu = nullptr;
+    QMenu* m_viewMenu = nullptr;
     QAction* m_actionOpenFile = nullptr;
     QAction* m_actionSaveImage = nullptr;
-    QAction* m_actionResetView = nullptr;
     QAction* m_actionModeImage2D = nullptr;
     QAction* m_actionModeRange2D = nullptr;
     QAction* m_actionModeSurface3D = nullptr;
     QAction* m_actionModePointCloud3D = nullptr;
+    GraphicsColorLayerModel m_activeViewModel = GraphicsColorLayerModel::Source;
+    GraphicsColorView m_activeView;
+    bool m_colorViewEnabled = false;
 };

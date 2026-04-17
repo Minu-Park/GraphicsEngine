@@ -1,19 +1,20 @@
 #include "engine/GraphicsEngine.h"
 
 #include <QApplication>
+#include <QDockWidget>
 #include <QFile>
 #include <QIcon>
 #include <QMetaObject>
 #include <QPointer>
-#include <QTimer>
 #include <QSurfaceFormat>
 #include <QTextStream>
-#include <QDockWidget>
 #include <QVTKOpenGLNativeWidget.h>
 #include <QMainWindow>
+
 #include "CameraSystem.h"
 #include "Utility/Qt/QCameraWidget.h"
 #include "Utility/Qt/QtConverter.h"
+
 /**
  * @brief 리소스에 포함된 전역 스타일시트를 읽어 애플리케이션 전체에 적용한다.
  *
@@ -93,7 +94,6 @@ int main(int argc, char* argv[])
         cam->deregisterGrabCallback(grabCallbackId);
         cam->stop();
     });
-
 
     main.show();
 

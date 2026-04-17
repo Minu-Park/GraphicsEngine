@@ -159,6 +159,13 @@ void ImageViewWidget::setImage(const QImage& image)
     applyViewTransform();
 }
 
+void ImageViewWidget::setHoverSourceImage(const QImage& image)
+{
+    m_hoverSourceImage = image;
+    m_lastHoverX = -1;
+    m_lastHoverY = -1;
+}
+
 const QImage& ImageViewWidget::image() const noexcept
 {
     return m_image;
@@ -271,7 +278,8 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
 {
     // Hover text is derived after view transforms by converting scene-space
     // coordinates back into image pixel coordinates.
-    if (m_image.isNull())
+    const QImage& hoverImage = !m_hoverSourceImage.isNull() ? m_hoverSourceImage : m_image;
+    if (m_image.isNull() || hoverImage.isNull())
     {
         m_lastHoverX = -1;
         m_lastHoverY = -1;
@@ -290,16 +298,16 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     m_lastHoverX = x;
     m_lastHoverY = y;
 
-    if (x < 0 || y < 0 || x >= m_image.width() || y >= m_image.height())
+    if (x < 0 || y < 0 || x >= hoverImage.width() || y >= hoverImage.height())
     {
         emit hoverInfoChanged(QString());
         return;
     }
 
     QString pixelText;
-    if (m_image.depth() == 16 && m_image.format() == QImage::Format_Grayscale16)
+    if (hoverImage.depth() == 16 && hoverImage.format() == QImage::Format_Grayscale16)
     {
-        const auto* line = reinterpret_cast<const quint16*>(m_image.constScanLine(y));
+        const auto* line = reinterpret_cast<const quint16*>(hoverImage.constScanLine(y));
         const quint16 value = line[x];
         pixelText = tr("X %1  Y %2  Gray16 %3 (0x%4)")
             .arg(x)
@@ -309,8 +317,8 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     }
     else
     {
-        const QColor color = m_image.pixelColor(x, y);
-        if (m_image.isGrayscale())
+        const QColor color = hoverImage.pixelColor(x, y);
+        if (hoverImage.isGrayscale())
         {
             pixelText = tr("X %1  Y %2  Gray %3")
                 .arg(x)

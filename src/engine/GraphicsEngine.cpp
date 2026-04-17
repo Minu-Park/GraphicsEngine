@@ -3,6 +3,7 @@
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/VtkViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
+#include "engine/color/GraphicsColorViewModel.h"
 #include "engine/io/SceneFileLoader.h"
 
 #include <QDir>
@@ -58,8 +59,8 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
 
     connect(m_chrome, &GraphicsEngineChrome::openFileRequested, this, &GraphicsEngine::openFileFromDialog);
     connect(m_chrome, &GraphicsEngineChrome::saveImageRequested, this, &GraphicsEngine::saveCurrent2DImage);
-    connect(m_chrome, &GraphicsEngineChrome::resetViewRequested, this, &GraphicsEngine::resetView);
     connect(m_chrome, &GraphicsEngineChrome::displayModeRequested, this, &GraphicsEngine::setDisplayMode);
+    connect(m_chrome, &GraphicsEngineChrome::colorViewRequested, this, &GraphicsEngine::setColorView);
 
     connect(m_imageBackend, &ImageViewBackend::hoverInfoChanged, this, [this](const QString& text)
     {
@@ -171,6 +172,8 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
         if (hasValidImage(m_sceneData))
         {
             m_imageBackend->setImage(*m_sceneData.image, m_imageSourcePixelText);
+            m_imageBackend->setColorView(m_colorView);
+            m_colorView = m_imageBackend->colorView();
         }
         else
         {
@@ -178,6 +181,7 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
         }
 
         updateModeActions();
+        m_chrome->setSaveImageEnabled(m_imageBackend->hasDisplayableImage());
         refreshStatusBar();
 
         if (m_displayOptions.fitOnUpdate)
@@ -236,6 +240,7 @@ void GraphicsEngine::setRangeFrame(const RangeFrame& frame)
         }
 
         updateModeActions();
+        m_chrome->setSaveImageEnabled(m_imageBackend->hasDisplayableImage());
         refreshStatusBar();
 
         if (m_displayOptions.fitOnUpdate)
@@ -364,6 +369,25 @@ void GraphicsEngine::setActiveChannel(const GraphicsChannel channel)
     }
 }
 
+void GraphicsEngine::setColorView(const GraphicsColorView view)
+{
+    if (GraphicsColorViewModel::sameView(m_colorView, view))
+    {
+        return;
+    }
+
+    m_colorView = view;
+    if (m_displayMode == GraphicsDisplayMode::Image2D && hasValidImage(m_sceneData))
+    {
+        m_imageBackend->setColorView(m_colorView);
+        m_colorView = m_imageBackend->colorView();
+        m_chrome->updateColorViewState(m_imageBackend->colorLayerModel(),
+                                       m_colorView,
+                                       m_imageBackend->hasColorLayerView());
+        refreshStatusBar();
+    }
+}
+
 void GraphicsEngine::setDisplayOptions(const GraphicsDisplayOptions& options)
 {
     m_displayOptions = options;
@@ -440,6 +464,8 @@ void GraphicsEngine::refreshVisibleBackend()
         if (hasValidImage(m_sceneData))
         {
             m_imageBackend->setImage(*m_sceneData.image, m_imageSourcePixelText);
+            m_imageBackend->setColorView(m_colorView);
+            m_colorView = m_imageBackend->colorView();
         }
         else
         {
@@ -527,6 +553,11 @@ void GraphicsEngine::updateModeActions()
     const bool hasPointCloud = hasValidPointCloud(m_sceneData);
 
     m_chrome->updateModeAvailability(hasImage, hasRange, hasSurface, hasPointCloud);
+    m_chrome->updateColorViewMenu(m_imageBackend->colorLayerModel(),
+                                  m_imageBackend->colorView(),
+                                  m_displayMode == GraphicsDisplayMode::Image2D
+                                      && hasImage
+                                      && m_imageBackend->hasColorLayerView());
 
     if (!hasImage && m_displayMode == GraphicsDisplayMode::Image2D && has2DData())
     {
@@ -550,6 +581,7 @@ void GraphicsEngine::refreshStatusBar()
 {
     const bool hasPayload = currentDisplayHasPayload();
     m_chrome->setStatusTexts(displayModeText(),
+                             colorViewText(),
                              statusSummaryText(),
                              hasPayload ? m_pointerStatusText : QString(),
                              zoomStatusText(),
@@ -605,6 +637,16 @@ QString GraphicsEngine::statusSummaryText() const
     }
 
     return m_vtkBackend->statusSummary();
+}
+
+QString GraphicsEngine::colorViewText() const
+{
+    if (m_displayMode != GraphicsDisplayMode::Image2D || !hasValidImage(m_sceneData))
+    {
+        return {};
+    }
+
+    return m_imageBackend->hasColorLayerView() ? m_imageBackend->colorViewText() : QString();
 }
 
 QString GraphicsEngine::zoomStatusText() const

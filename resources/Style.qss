@@ -208,11 +208,10 @@ QToolBar::separator {
 }
 
 QLabel#EngineToolbarTitle {
-    color: #354657;
-    font-size: 11px;
+    color: #15487f;
+    font-size: 13px;
     font-weight: 700;
-    letter-spacing: 1.6px;
-    padding: 2px 2px;
+    padding: 1px 0 0 2px;
     background: transparent;
 }
 
@@ -336,7 +335,8 @@ QLabel#EngineStatusZoom {
     font-weight: 700;
 }
 
-QToolButton#EngineStatusModeButton {
+QToolButton#EngineStatusModeButton,
+QToolButton#EngineStatusViewButton {
     min-height: 22px;
     padding: 0 12px;
     margin: 0 3px 0 0;
@@ -347,18 +347,21 @@ QToolButton#EngineStatusModeButton {
     font-weight: 700;
 }
 
-QToolButton#EngineStatusModeButton:hover {
+QToolButton#EngineStatusModeButton:hover,
+QToolButton#EngineStatusViewButton:hover {
     background: #eef3f8;
     border-color: #c7d4e2;
     color: #26384a;
 }
 
-QToolButton#EngineStatusModeButton:pressed {
+QToolButton#EngineStatusModeButton:pressed,
+QToolButton#EngineStatusViewButton:pressed {
     background: #e7eef6;
     border-color: #bccbda;
 }
 
-QToolButton#EngineStatusModeButton::menu-indicator {
+QToolButton#EngineStatusModeButton::menu-indicator,
+QToolButton#EngineStatusViewButton::menu-indicator {
     image: none;
     width: 0px;
 }
@@ -582,40 +585,40 @@ QPushButton:disabled {
 
 QCheckBox,
 QRadioButton {
-    spacing: 8px;
+    spacing: 6px;
     color: #243546;
     background: transparent;
-    padding: 1px 4px;
-    border-radius: 12px;
+    padding: 0;
+    border: none;
 }
 
 QCheckBox:hover,
 QRadioButton:hover {
-    background: #f5f5f5;
+    background: transparent;
 }
 
 QCheckBox::indicator,
 QRadioButton::indicator {
-    width: 14px;
-    height: 14px;
+    width: 19px;
+    height: 19px;
 }
 
 QCheckBox::indicator {
-    border: 1px solid #b8c6d5;
-    border-radius: 4px;
+    border: 1px solid #cfd9e4;
+    border-radius: 7px;
     background: #ffffff;
 }
 
 QCheckBox::indicator:hover,
 QRadioButton::indicator:hover {
-    background: #f5f5f5;
-    border-color: #b8c6d5;
+    background: #f7fbff;
+    border-color: #9fb7cf;
 }
 
 QCheckBox::indicator:checked {
     image: url(:/Resources/Icons/icons8-check-48.png);
-    border-color: #c2cbd6;
-    background: #ffffff;
+    border-color: #cfd9e4;
+    background: #eaf3fb;
 }
 
 QGraphicsView {

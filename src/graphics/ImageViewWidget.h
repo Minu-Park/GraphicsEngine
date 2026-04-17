@@ -35,6 +35,7 @@ public:
      * 표시할 입력 이미지다. null image면 scene을 비운다.
      */
     void setImage(const QImage& image);
+    void setHoverSourceImage(const QImage& image);
 
     /**
      * @brief 현재 표시 중인 이미지를 반환한다.
@@ -144,6 +145,7 @@ private:
     QAction* m_actionFit = nullptr;
 
     QImage m_image;
+    QImage m_hoverSourceImage;
     qreal m_zoomFactor = 1.0;
     bool m_fitMode = false;
 

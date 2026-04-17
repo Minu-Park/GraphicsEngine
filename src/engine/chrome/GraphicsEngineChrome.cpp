@@ -1,31 +1,49 @@
 #include "GraphicsEngineChrome.h"
 
+#include "engine/color/GraphicsColorViewModel.h"
+
 #include <QAction>
 #include <QActionGroup>
 #include <QIcon>
 #include <QLabel>
 #include <QMenu>
 #include <QPalette>
+#include <QSlider>
 #include <QSize>
 #include <QSizePolicy>
 #include <QStatusBar>
 #include <QToolButton>
 #include <QToolBar>
+#include <QWheelEvent>
+#include <QWidgetAction>
 #include <QWidget>
+#include <QHBoxLayout>
+
+#include <algorithm>
+
+namespace
+{
+[[nodiscard]] QString monoWindowText(const GraphicsColorView& view)
+{
+    return QStringLiteral("8-bit @ LSB+%1").arg(view.monoShift);
+}
+
+}
 
 GraphicsEngineChrome::GraphicsEngineChrome(QWidget* parent)
     : QObject(parent)
     , m_toolBar(new QToolBar(parent))
     , m_statusBar(new QStatusBar(parent))
-    , m_toolbarTitleLabel(new QLabel(tr("GRAPHICS ENGINE"), m_toolBar))
-    , m_toolbarSummaryLabel(new QLabel(m_toolBar))
+    , m_toolbarTitleLabel(new QLabel(m_toolBar))
     , m_statusModeLabel(new QLabel(m_statusBar))
     , m_statusSummaryLabel(new QLabel(m_statusBar))
     , m_statusPointerLabel(new QLabel(m_statusBar))
     , m_statusZoomLabel(new QLabel(m_statusBar))
     , m_statusFpsLabel(new QLabel(m_statusBar))
     , m_statusModeButton(new QToolButton(m_statusBar))
+    , m_statusViewButton(new QToolButton(m_statusBar))
     , m_modeMenu(new QMenu(m_statusModeButton))
+    , m_viewMenu(new QMenu(m_statusViewButton))
 {
     buildActions();
     buildWidgets();
@@ -60,7 +78,7 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
     m_toolBar->addSeparator();
 
     // View mode switching moved to the statusbar popup. The toolbar keeps only
-    // direct manipulation actions such as save/zoom/reset.
+    // direct manipulation actions for the active backend.
     if (mode == GraphicsDisplayMode::Image2D || mode == GraphicsDisplayMode::Range2D)
     {
         m_toolBar->addAction(m_actionSaveImage);
@@ -74,15 +92,17 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
         }
     }
 
-    m_toolBar->addAction(m_actionResetView);
     m_toolBar->addSeparator();
     m_toolBar->addWidget(headerSpacer);
     m_toolBar->addWidget(m_toolbarTitleLabel);
-    m_toolBar->addSeparator();
-    m_toolBar->addWidget(m_toolbarSummaryLabel);
 
     m_actionSaveImage->setEnabled(canSaveImage);
     syncCheckedMode(mode);
+}
+
+void GraphicsEngineChrome::setSaveImageEnabled(const bool enabled)
+{
+    m_actionSaveImage->setEnabled(enabled);
 }
 
 void GraphicsEngineChrome::updateModeAvailability(const bool hasImage,
@@ -96,6 +116,186 @@ void GraphicsEngineChrome::updateModeAvailability(const bool hasImage,
     m_actionModePointCloud3D->setEnabled(hasPointCloud);
 }
 
+void GraphicsEngineChrome::updateColorViewMenu(const GraphicsColorLayerModel model,
+                                               const GraphicsColorView activeView,
+                                               const bool enabled)
+{
+    if (isSameViewMenuState(model, activeView, enabled) && !m_viewMenu->isEmpty())
+    {
+        return;
+    }
+
+    m_viewMenu->clear();
+
+    auto addChannelActions = [this, activeView](const GraphicsColorLayerModel layerModel)
+    {
+        const QStringList labels = GraphicsColorViewModel::channelLabels(layerModel);
+        const quint8 allMask = GraphicsColorViewModel::allMaskForModel(layerModel);
+        auto* fullAction = m_viewMenu->addAction(GraphicsColorViewModel::modelName(layerModel));
+        fullAction->setCheckable(true);
+        fullAction->setChecked(activeView.model == layerModel && activeView.mask == allMask);
+        m_viewMenu->addSeparator();
+
+        QList<QAction*> channelActions;
+        channelActions.reserve(labels.size());
+        for (int index = 0; index < labels.size(); ++index)
+        {
+            auto* action = m_viewMenu->addAction(labels[index]);
+            action->setCheckable(true);
+            action->setChecked(activeView.model == layerModel && (activeView.mask & (1U << index)) != 0U);
+            channelActions.push_back(action);
+        }
+
+        connect(fullAction, &QAction::triggered, this, [this, layerModel, allMask, fullAction, channelActions]()
+        {
+            if (!fullAction->isChecked())
+            {
+                fullAction->setChecked(true);
+                return;
+            }
+            for (QAction* action : channelActions)
+            {
+                action->setChecked(true);
+            }
+            emit colorViewRequested({layerModel, allMask});
+        });
+
+        for (int index = 0; index < channelActions.size(); ++index)
+        {
+            connect(channelActions[index], &QAction::triggered, this, [this, layerModel, allMask, fullAction, channelActions]()
+            {
+                quint8 mask = 0U;
+                for (int actionIndex = 0; actionIndex < channelActions.size(); ++actionIndex)
+                {
+                    if (channelActions[actionIndex]->isChecked())
+                    {
+                        mask = static_cast<quint8>(mask | (1U << actionIndex));
+                    }
+                }
+                if (mask == 0U)
+                {
+                    channelActions.front()->setChecked(true);
+                    mask = 0x01U;
+                }
+
+                fullAction->setChecked(mask == allMask);
+                emit colorViewRequested({layerModel, mask});
+            });
+        }
+    };
+
+    if (GraphicsColorViewModel::allMaskForModel(model) != 0U)
+    {
+        addChannelActions(model);
+    }
+    else if (model == GraphicsColorLayerModel::Mono)
+    {
+        auto* host = new QWidget(m_viewMenu);
+        auto* layout = new QHBoxLayout(host);
+        auto* label = new QLabel(QStringLiteral("MSB"), host);
+        auto* slider = new QSlider(Qt::Horizontal, host);
+        auto* rightLabel = new QLabel(QStringLiteral("LSB"), host);
+        auto* valueLabel = new QLabel(host);
+        const int maxShift = std::max(0, static_cast<int>(activeView.monoSourceBits) - static_cast<int>(activeView.monoWindowBits));
+        const int sliderValue = maxShift - std::min<int>(activeView.monoShift, maxShift);
+
+        layout->setContentsMargins(10, 4, 10, 4);
+        layout->setSpacing(8);
+        slider->setMinimum(0);
+        slider->setMaximum(maxShift);
+        slider->setSingleStep(1);
+        slider->setPageStep(1);
+        slider->setValue(sliderValue);
+        valueLabel->setMinimumWidth(96);
+        valueLabel->setText(monoWindowText(activeView));
+
+        layout->addWidget(label);
+        layout->addWidget(slider, 1);
+        layout->addWidget(rightLabel);
+        layout->addWidget(valueLabel);
+
+        auto* action = new QWidgetAction(m_viewMenu);
+        action->setDefaultWidget(host);
+        m_viewMenu->addAction(action);
+
+        connect(slider, &QSlider::valueChanged, this, [this, activeView, valueLabel](const int value)
+        {
+            GraphicsColorView nextView = m_activeView;
+            nextView.model = GraphicsColorLayerModel::Mono;
+            const int maxShift = std::max(0, static_cast<int>(nextView.monoSourceBits) - static_cast<int>(nextView.monoWindowBits));
+            nextView.monoShift = static_cast<quint8>(maxShift - value);
+            m_activeView = nextView;
+            valueLabel->setText(monoWindowText(nextView));
+            emit colorViewRequested(nextView);
+        });
+    }
+
+    m_activeViewModel = model;
+    m_activeView = activeView;
+    m_colorViewEnabled = enabled;
+    m_statusViewButton->setEnabled(enabled && !m_viewMenu->isEmpty());
+}
+
+void GraphicsEngineChrome::updateColorViewState(const GraphicsColorLayerModel model,
+                                                const GraphicsColorView activeView,
+                                                const bool enabled)
+{
+    m_activeViewModel = model;
+    m_activeView = activeView;
+    m_colorViewEnabled = enabled;
+    m_statusViewButton->setEnabled(enabled && !m_viewMenu->isEmpty());
+}
+
+bool GraphicsEngineChrome::eventFilter(QObject* watched, QEvent* event)
+{
+    if ((watched == m_statusViewButton || watched == m_viewMenu)
+        && event->type() == QEvent::Wheel)
+    {
+        auto* wheelEvent = static_cast<QWheelEvent*>(event);
+        if (shiftMonoView(wheelEvent->angleDelta().y()))
+        {
+            event->accept();
+            return true;
+        }
+    }
+
+    return QObject::eventFilter(watched, event);
+}
+
+bool GraphicsEngineChrome::shiftMonoView(const int delta)
+{
+    if (!m_colorViewEnabled || m_activeViewModel != GraphicsColorLayerModel::Mono || delta == 0)
+    {
+        return false;
+    }
+
+    const int maxShift = std::max(0, static_cast<int>(m_activeView.monoSourceBits) - static_cast<int>(m_activeView.monoWindowBits));
+    const int step = (delta > 0) ? -1 : 1;
+    const int nextShift = std::clamp(static_cast<int>(m_activeView.monoShift) + step, 0, maxShift);
+    if (nextShift == m_activeView.monoShift)
+    {
+        return true;
+    }
+
+    m_activeView.model = GraphicsColorLayerModel::Mono;
+    m_activeView.monoShift = static_cast<quint8>(nextShift);
+    emit colorViewRequested(m_activeView);
+    return true;
+}
+
+bool GraphicsEngineChrome::isSameViewMenuState(const GraphicsColorLayerModel model,
+                                               const GraphicsColorView& activeView,
+                                               const bool enabled) const noexcept
+{
+    return m_activeViewModel == model
+        && m_colorViewEnabled == enabled
+        && m_activeView.model == activeView.model
+        && m_activeView.mask == activeView.mask
+        && m_activeView.monoSourceBits == activeView.monoSourceBits
+        && m_activeView.monoWindowBits == activeView.monoWindowBits
+        && m_activeView.monoShift == activeView.monoShift;
+}
+
 void GraphicsEngineChrome::syncCheckedMode(const GraphicsDisplayMode mode)
 {
     m_actionModeImage2D->setChecked(mode == GraphicsDisplayMode::Image2D);
@@ -105,6 +305,7 @@ void GraphicsEngineChrome::syncCheckedMode(const GraphicsDisplayMode mode)
 }
 
 void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
+                                          const QString& viewText,
                                           const QString& summaryText,
                                           const QString& pointerText,
                                           const QString& zoomText,
@@ -114,6 +315,7 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     // Keeping that text on the button makes the control self-describing.
     m_statusModeLabel->clear();
     m_statusModeButton->setText(modeText.isEmpty() ? QString() : tr("Mode: %1").arg(modeText));
+    m_statusViewButton->setText(viewText.isEmpty() ? QString() : tr("View: %1").arg(viewText));
     m_statusSummaryLabel->setText(summaryText);
     m_statusPointerLabel->setText(pointerText);
     m_statusZoomLabel->setText(zoomText);
@@ -121,6 +323,7 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
 
     m_statusModeLabel->setVisible(false);
     m_statusModeButton->setVisible(!modeText.isEmpty());
+    m_statusViewButton->setVisible(!viewText.isEmpty());
     m_statusSummaryLabel->setVisible(!summaryText.isEmpty());
     m_statusPointerLabel->setVisible(!pointerText.isEmpty());
     m_statusZoomLabel->setVisible(!zoomText.isEmpty());
@@ -129,7 +332,8 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
 
 void GraphicsEngineChrome::setToolbarSummary(const QString& modeText, const QString& summaryText)
 {
-    m_toolbarSummaryLabel->setText(tr("%1  |  %2").arg(modeText, summaryText));
+    Q_UNUSED(modeText)
+    Q_UNUSED(summaryText)
 }
 
 void GraphicsEngineChrome::buildActions()
@@ -139,20 +343,17 @@ void GraphicsEngineChrome::buildActions()
 
     const QIcon openIcon(QStringLiteral(":/Resources/Icons/icons8-image-file-add-48.png"));
     const QIcon saveIcon(QStringLiteral(":/Resources/Icons/icons8-save-as-48.png"));
-    const QIcon resetIcon(QStringLiteral(":/Resources/Icons/icons8-refresh-48.png"));
     const QIcon imageIcon(QStringLiteral(":/Resources/Icons/icons8-photo-editor-48.png"));
     const QIcon rangeIcon(QStringLiteral(":/Resources/Icons/icons8-view-48.png"));
     const QIcon surfaceIcon(QStringLiteral(":/Resources/Icons/icons8-surface-48.png"));
     const QIcon pointCloudIcon(QStringLiteral(":/Resources/Icons/icons8-network-card-48-3.png"));
 
     m_actionOpenFile = new QAction(openIcon, tr("Open"), this);
-    m_actionSaveImage = new QAction(saveIcon, tr("Save 2D"), this);
-    m_actionResetView = new QAction(resetIcon, tr("Reset View"), this);
+    m_actionSaveImage = new QAction(saveIcon, tr("Save"), this);
     m_actionModeImage2D = new QAction(imageIcon, tr("Image 2D"), this);
     m_actionModeRange2D = new QAction(rangeIcon, tr("Range 2D"), this);
     m_actionModeSurface3D = new QAction(surfaceIcon, tr("Surface 3D"), this);
     m_actionModePointCloud3D = new QAction(pointCloudIcon, tr("PointCloud 3D"), this);
-
     m_actionModeImage2D->setCheckable(true);
     m_actionModeRange2D->setCheckable(true);
     m_actionModeSurface3D->setCheckable(true);
@@ -165,7 +366,6 @@ void GraphicsEngineChrome::buildActions()
 
     connect(m_actionOpenFile, &QAction::triggered, this, &GraphicsEngineChrome::openFileRequested);
     connect(m_actionSaveImage, &QAction::triggered, this, &GraphicsEngineChrome::saveImageRequested);
-    connect(m_actionResetView, &QAction::triggered, this, &GraphicsEngineChrome::resetViewRequested);
     connect(m_actionModeImage2D, &QAction::triggered, this, [this]() { emit displayModeRequested(GraphicsDisplayMode::Image2D); });
     connect(m_actionModeRange2D, &QAction::triggered, this, [this]() { emit displayModeRequested(GraphicsDisplayMode::Range2D); });
     connect(m_actionModeSurface3D, &QAction::triggered, this, [this]() { emit displayModeRequested(GraphicsDisplayMode::Surface3D); });
@@ -182,7 +382,7 @@ void GraphicsEngineChrome::buildWidgets()
     m_toolBar->setIconSize(QSize(18, 18));
     m_toolBar->setMovable(false);
     m_toolBar->setFloatable(false);
-    m_toolBar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_toolBar->setToolButtonStyle(Qt::ToolButtonIconOnly);
     m_toolBar->setContextMenuPolicy(Qt::PreventContextMenu);
     m_toolBar->setObjectName(QStringLiteral("EngineToolBar"));
 
@@ -191,24 +391,40 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusBar->setObjectName(QStringLiteral("EngineStatusBar"));
 
     m_toolbarTitleLabel->setObjectName(QStringLiteral("EngineToolbarTitle"));
-    m_toolbarSummaryLabel->setObjectName(QStringLiteral("EngineToolbarSummary"));
+    m_toolbarTitleLabel->setTextFormat(Qt::RichText);
+    m_toolbarTitleLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_toolbarTitleLabel->setFixedWidth(132);
+    m_toolbarTitleLabel->setText(QStringLiteral(
+        "<p align=\"right\" style=\"margin:0; color:#15487f; font-size:13px; font-weight:700; line-height:14px;\">"
+        "GRAPHICS ENGINE</p>"
+        "<p align=\"right\" style=\"margin:0; color:#5f7891; font-size:9px; font-weight:600; line-height:10px;\">"
+        "powered by Basler</p>"));
     m_statusModeLabel->setObjectName(QStringLiteral("EngineStatusMode"));
     m_statusSummaryLabel->setObjectName(QStringLiteral("EngineStatusSummary"));
     m_statusPointerLabel->setObjectName(QStringLiteral("EngineStatusPointer"));
     m_statusZoomLabel->setObjectName(QStringLiteral("EngineStatusZoom"));
     m_statusFpsLabel->setObjectName(QStringLiteral("EngineStatusFps"));
     m_statusModeButton->setObjectName(QStringLiteral("EngineStatusModeButton"));
+    m_statusViewButton->setObjectName(QStringLiteral("EngineStatusViewButton"));
     m_statusSummaryLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    m_statusPointerLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     m_statusModeButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
     m_statusModeButton->setPopupMode(QToolButton::InstantPopup);
     m_statusModeButton->setMenu(m_modeMenu);
     m_statusModeButton->setAutoRaise(false);
+    m_statusViewButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_statusViewButton->setPopupMode(QToolButton::InstantPopup);
+    m_statusViewButton->setMenu(m_viewMenu);
+    m_statusViewButton->setAutoRaise(false);
+    m_statusViewButton->installEventFilter(this);
+    m_viewMenu->installEventFilter(this);
 
     // Statusbar order is chosen so the mode popup stays at the far left and
     // hover/telemetry remain in the trailing permanent widgets.
     m_statusBar->addWidget(m_statusModeButton);
+    m_statusBar->addWidget(m_statusViewButton);
     m_statusBar->addWidget(m_statusSummaryLabel);
-    m_statusBar->addPermanentWidget(m_statusPointerLabel, 1);
+    m_statusBar->addPermanentWidget(m_statusPointerLabel);
     m_statusBar->addPermanentWidget(m_statusFpsLabel);
     m_statusBar->addPermanentWidget(m_statusZoomLabel);
 }

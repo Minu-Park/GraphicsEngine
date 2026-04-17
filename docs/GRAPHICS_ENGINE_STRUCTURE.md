@@ -1,412 +1,247 @@
-# GraphicsEngine 구조 문서
+# GraphicsEngine Structure
 
-## 문서 목적
+## 목적
+- 현재 코드 구조를 기준으로 "어느 기능을 어느 파일에서 고치는지" 빠르게 찾기 위한 문서.
+- 추상 아키텍처보다 실제 호출 흐름, 소유권, 수정 지점 중심.
 
-이 문서는 현재 저장소에 들어 있는 `GraphicsEngine` 구조를 작업자 기준으로 정확하게 설명하기 위한 문서다.
+## 최상위 흐름
+1. 외부 입력은 `GraphicsEngine` public API로 들어옴.
+2. `GraphicsEngine`이 scene state와 현재 display mode를 결정함.
+3. `QStackedLayout`으로 2D backend 또는 3D backend를 선택함.
+4. 실제 렌더링은 `ImageViewWidget` 또는 `GraphicsWidget`이 수행함.
+5. toolbar/statusbar/mode popup/color view UI는 `GraphicsEngineChrome`이 담당함.
 
-목표는 추상 설명이 아니라 아래 질문들에 바로 답하는 것이다.
-
-- 입력 이미지가 들어오면 어디로 먼저 가는가
-- 어떤 클래스가 모드 전환을 결정하는가
-- 2D 변환은 어디서 하는가
-- 3D surface 재구성은 어디서 하는가
-- 현재 구현된 경로와 미구현 경로는 무엇인가
-
-즉, 이 문서는 "지금 내가 어느 파일의 어느 함수를 고쳐야 하는가"를 바로 찾기 위한 핸드오프 문서다.
-
-## 현재 최상위 구조
-
+## 디렉터리 맵
 - `src/main.cpp`
-  - Qt 애플리케이션 시작점
-  - `GraphicsEngine` 생성
-  - 우측 도크 `QCameraWidget` 생성
-  - 카메라 grab callback을 `GraphicsEngine::setImage()`로 연결
-
+  - 앱 시작점.
+  - `GraphicsEngine` 생성.
+  - 현재 Basler camera grab callback을 `setImage()`로 연결.
 - `src/engine/GraphicsEngine.{h,cpp}`
-  - 상위 orchestration 레이어
-  - scene state, display mode, active channel, backend stack 소유
-  - backend 스택 소유
-
+  - public API.
+  - scene data 보관.
+  - display mode routing.
+  - backend stack orchestration.
+- `src/engine/GraphicsEngineTypes.h`
+  - `GraphicsDisplayMode`
+  - `GraphicsChannel`
+  - `GraphicsColorView`
+  - `GraphicsSceneData`
+  - `GraphicsDisplayOptions`
 - `src/engine/chrome/GraphicsEngineChrome.{h,cpp}`
-  - 공용 chrome 모듈
-  - 상단 toolbar, 하단 statusbar, mode popup, status/FPS 표시 담당
-  - mode action enable/checked 상태를 UI 쪽에서 관리
-
+  - toolbar/statusbar/action/menu UI.
+  - statusbar mode popup.
+  - statusbar color view popup.
+  - FPS/status text 표시.
 - `src/engine/backends/ImageViewBackend.{h,cpp}`
-  - 2D backend adapter
-  - `RangeFrame`을 `QImage`로 변환
-  - 실제 2D 표시 위젯 `ImageViewWidget`으로 전달
-
+  - 2D backend adapter.
+  - image color view 변환 연결.
+  - `RangeFrame -> QImage` 변환 연결.
+  - `ImageViewWidget`에 표시 요청.
+- `src/engine/backends/ImageViewTransform.{h,cpp}`
+  - source image와 display image 분리.
+  - RGB/CMYK/HSL/HSV/YUV/Gray/Alpha layer view.
+  - 16-bit mono window view.
+- `src/engine/range/RangeFrameImageConverter.{h,cpp}`
+  - `RangeFrame` organized buffer를 `QImage::Format_Grayscale16`로 변환.
+  - 재사용 버퍼 보유.
+  - `Range`, `Intensity`, `Confidence` 채널 선택.
+- `src/engine/color/GraphicsColorViewModel.{h,cpp}`
+  - color model 이름, channel label, mask, default view 정의.
 - `src/engine/backends/VtkViewBackend.{h,cpp}`
-  - 3D backend adapter
-  - `RangeFrame`, `PointCloudData`, geometry file을 `GraphicsWidget`으로 전달
-
+  - 3D backend adapter.
+  - range surface, point cloud, geometry file을 `GraphicsWidget`으로 전달.
+- `src/engine/io/SceneFileLoader.{h,cpp}`
+  - 파일 타입 분기.
+  - image / Gocator CSV / geometry 경로 연결.
+- `src/engine/adapters/gocator/GocatorCsvRangeFrameLoader.{h,cpp}`
+  - Gocator CSV를 `RangeFrame`으로 변환.
 - `src/graphics/ImageViewWidget.{h,cpp}`
-  - 실제 경량 2D 렌더러
-  - `QGraphicsView`, fit/zoom, hover 텍스트 생성 담당
-
+  - 경량 2D 렌더러.
+  - `QGraphicsView`, zoom, fit, hover text.
 - `src/graphics/GraphicsWidget.{h,cpp}`
-  - 실제 VTK 렌더러
-  - surface 생성, point cloud 변환, 3D pick/hover 담당
-
+  - VTK 렌더러.
+  - surface, point cloud, geometry 표시.
+  - 3D point inspection.
 - `src/graphics/GraphicsData.h`
-  - 공통 데이터 구조
   - `RangeFrame`
   - `PointCloudData`
 
-- `src/engine/GraphicsEngineTypes.h`
-  - 엔진 레벨 enum / scene container
-  - `GraphicsDisplayMode`
-  - `GraphicsChannel`
-  - `GraphicsSceneData`
-  - `GraphicsDisplayOptions`
+## Public API
+- `GraphicsEngine::setImage(const QImage&, const QString& sourcePixelText = {})`
+  - 일반 2D image 표시.
+  - `sourcePixelText`는 status summary용 원본 pixel format 설명.
+- `GraphicsEngine::setRangeFrame(const RangeFrame&)`
+  - organized range frame 입력.
+  - `Range2D` 또는 `Surface3D`에서 사용.
+- `GraphicsEngine::setPointCloud(const PointCloudData&)`
+  - point cloud 입력.
+  - `PointCloud3D`에서 사용.
+- `GraphicsEngine::setSceneData(const GraphicsSceneData&)`
+  - image/range/point cloud 묶음 입력.
+- `GraphicsEngine::setDisplayMode(GraphicsDisplayMode)`
+  - 현재 scene에서 사용 가능한 mode만 허용.
+- `GraphicsEngine::setActiveChannel(GraphicsChannel)`
+  - `RangeFrame`의 2D 표시 채널 선택.
+- `GraphicsEngine::setColorView(GraphicsColorView)`
+  - image 2D color/layer/mono 표시 변환 선택.
 
-## 라이브 카메라 이미지가 들어올 때 실제 흐름
+## Scene State 규칙
+- 원본 측정 데이터는 `m_sceneData`에 보관.
+- 표시 변환 결과는 backend 내부에 보관.
+- `RangeFrame` 원본과 `RangeFrame -> QImage` 결과를 섞지 않음.
+- `PointCloudData`는 외부 라이브러리 타입 없이 연속 buffer만 public API에 노출.
+- invalid payload는 scene state에 저장하지 않거나 mode 전환 대상에서 제외.
 
-현재 live camera ingress는 사실상 image-only 경로다.
+## Mode Routing
+핵심 함수: `GraphicsEngine::refreshVisibleBackend()`
 
-### 시작점
+- `Image2D`
+  - `m_imageBackend` 표시.
+  - 유효 image가 있으면 `ImageViewBackend::setImage()`.
+- `Range2D`
+  - `m_imageBackend` 표시.
+  - 유효 range frame이 있으면 `ImageViewBackend::setRangeFrame()`.
+- `Surface3D`
+  - `m_vtkBackend` 표시.
+  - 유효 range frame이면 `VtkViewBackend::setRangeFrame()`.
+  - standalone geometry가 없으면 clear.
+- `PointCloud3D`
+  - `m_vtkBackend` 표시.
+  - 유효 point cloud면 `VtkViewBackend::setPointCloud()`.
 
-코드 위치: [src/main.cpp](/Users/minwoo/Documents/Projects/Gocator/src/main.cpp:73)
+공통 후처리:
+- mode action availability 갱신.
+- toolbar 재구성.
+- statusbar 갱신.
+- 2D + `fitOnUpdate`인 경우에만 fit 적용.
 
-흐름:
+## 2D Image Path
+1. `GraphicsEngine::setImage()`
+2. `ImageViewBackend::setImage()`
+3. `ImageViewTransform::setSourceImage()`
+4. `ImageViewBackend::refreshImageView()`
+5. `ImageViewWidget::setHoverSourceImage(source)`
+6. `ImageViewWidget::setImage(display)`
 
-1. `Camera::registerGrabCallback(...)`가 `CPylonImage`를 받는다.
-2. `convertPylonImageToQImage(...)`로 `QImage`로 바꾼다.
-3. `QMetaObject::invokeMethod(..., Qt::QueuedConnection)`으로 GUI thread로 되돌린다.
-4. `GraphicsEngine::setImage(image)`를 호출한다.
+특징:
+- source image와 display image 분리.
+- hover는 가능하면 source image 기준.
+- color view는 display image만 바꿈.
+- 같은 해상도 스트리밍 중 manual pan/zoom은 유지.
 
-### 엔진 라우팅
-
-코드 위치: [src/engine/GraphicsEngine.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/GraphicsEngine.cpp:101)
-
-흐름:
-
-1. 입력 이미지를 `m_sceneData.image`에 저장
-2. `m_hasStandaloneGeometryData` 초기화
-3. 현재 모드가 `Image2D`가 아니면
-   - `m_displayMode = Image2D`
-   - `refreshVisibleBackend()` 호출
-4. 이미 `Image2D` 모드면
-   - `m_imageBackend->setImage(...)` 직접 호출
-   - chrome status/FPS 갱신
-   - fit 옵션이 켜져 있으면 view reset
-
-## `RangeFrame`이 들어올 때 실제 흐름
-
-### 엔진 진입점
-
-코드 위치: [src/engine/GraphicsEngine.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/GraphicsEngine.cpp:142)
-
-흐름:
-
-1. 입력 `RangeFrame`을 `m_sceneData.rangeFrame`에 저장
-2. `m_hasStandaloneGeometryData` 초기화
-3. 현재 모드가 `Range2D`가 아니면
-   - `refreshVisibleBackend()` 호출
-4. 이미 `Range2D` 모드면
-   - `m_imageBackend->setRangeFrame(frame, m_activeChannel)` 직접 호출
-
-중요:
-
-- 같은 `RangeFrame`이 2D와 3D 둘 다의 입력이 된다.
-- 2D에서는 `ImageViewBackend`
-- 3D에서는 `VtkViewBackend`
-
-## 실제 라우터: `refreshVisibleBackend()`
-
-핵심 함수: [src/engine/GraphicsEngine.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/GraphicsEngine.cpp:315)
-
-현재 엔진의 모든 주요 입력 함수는 결국 여기로 수렴한다.
-
-즉, 실제 모드 분기와 backend 선택은 이 함수가 담당한다.
-
-### `Image2D`
-
-1. `QStackedLayout`를 `m_imageBackend`로 전환
-2. `m_sceneData.image`가 있으면
-   - `m_imageBackend->setImage(...)`
-3. 없으면
-   - 2D backend clear
-
-### `Range2D`
-
-1. `QStackedLayout`를 `m_imageBackend`로 전환
-2. `rangeFrame`이 유효하면
-   - `m_imageBackend->setRangeFrame(frame, m_activeChannel)`
-3. 아니면
-   - 2D backend clear
-
-### `Surface3D`
-
-1. `QStackedLayout`를 `m_vtkBackend`로 전환
-2. `rangeFrame`이 유효하면
-   - `m_vtkBackend->setRangeFrame(frame)`
-3. standalone geometry도 없으면
-   - 3D backend clear
-
-### `PointCloud3D`
-
-1. `QStackedLayout`를 `m_vtkBackend`로 전환
-2. `pointCloud`가 있으면
-   - `m_vtkBackend->setPointCloud(cloud)`
-3. pointCloud는 없고 `rangeFrame`이 있으면
-   - fallback으로 `m_vtkBackend->setRangeFrame(frame)`
-4. 둘 다 없으면
-   - 3D backend clear
-
-그 다음 공통 후처리:
-
-1. `updateModeActions()`
-2. `rebuildToolBar()`
-3. `refreshStatusBar()`
-4. 2D 모드 + fit 옵션이면 `m_imageBackend->resetView(...)`
-
-여기서 중요한 점:
-
-- display mode 선택 UI는 더 이상 toolbar에 없다.
-- 현재 mode 전환은 `GraphicsEngineChrome`의 statusbar popup 버튼이 담당한다.
-- toolbar에는 open/save/reset/zoom 같은 직접 조작 액션만 남아 있다.
-
-## 2D 경로 상세
-
-### 일반 이미지 경로
-
-흐름:
-
-1. `main.cpp`
-2. `GraphicsEngine::setImage()`
-3. `ImageViewBackend::setImage()`
-4. `ImageViewWidget::setImage()`
-5. `ImageViewWidget::updateSceneContent()`
-6. `ImageViewWidget::applyViewTransform()`
-
-### `RangeFrame -> 2D` 경로
-
-핵심 함수: [src/engine/backends/ImageViewBackend.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/backends/ImageViewBackend.cpp:31)
-
-흐름:
-
+## 2D RangeFrame Path
 1. `GraphicsEngine::setRangeFrame()`
-2. `GraphicsEngine::refreshVisibleBackend()`
-3. `ImageViewBackend::setRangeFrame(frame, channel)`
-4. `ensureRangeImageBuffer(...)`
-5. `computeChannelRange(...)`
-6. `channelValueAt(...)`
-7. `QImage::Format_Grayscale16` 버퍼 채움
-8. `ImageViewWidget::setImage(m_rangeImageBuffer)`
-
-현재 구현된 항목:
-
-- `Range` 채널
-- `Intensity` 채널
-- `Confidence` 채널
-- `validMask` 반영
-- 재사용 가능한 grayscale16 버퍼
-
-현재 미구현 또는 부분구현:
-
-- pseudocolor LUT 기반 2D 표시
-- `sceneData.intensityImage` 직접 표시 경로
-- `sceneData.confidenceImage` 직접 표시 경로
-- 물리 좌표 기준 hover 검증 완료 상태
-
-## 3D surface 경로 상세
-
-주요 흐름:
-
-1. `GraphicsEngine::refreshVisibleBackend()`
-2. `VtkViewBackend::setRangeFrame(...)`
-3. `GraphicsWidget::setFrame(...)`
-
-핵심 함수: [src/graphics/GraphicsWidget.cpp](/Users/minwoo/Documents/Projects/Gocator/src/graphics/GraphicsWidget.cpp:95)
-
-`GraphicsWidget::setFrame(...)` 내부:
-
-1. frame 유효성 검사
-2. frame 저장
-3. point cloud 상태 초기화
-4. `rebuildImagePipeline()`
-5. `rebuildSurfacePipeline()`
-6. `applyViewMode()`
-7. `resetCamera()`
-8. `Render()`
-
-### `rebuildSurfacePipeline()`
-
-코드 위치: [src/graphics/GraphicsWidget.cpp](/Users/minwoo/Documents/Projects/Gocator/src/graphics/GraphicsWidget.cpp:240)
-
-흐름:
-
-1. 모든 valid structured sample 순회
-2. pixel grid를 `xScaleMm/yScaleMm/zScaleMm`와 offset으로 world 좌표로 변환
-3. VTK point 생성
-4. `"Height"` scalar array 생성
-5. valid cell마다 최대 두 개 triangle 생성
-6. mapper에 polydata 연결
-7. scalar range 설정
+2. `ImageViewBackend::setRangeFrame(frame, channel)`
+3. `RangeFrameImageConverter::convert()`
+4. `ImageViewWidget::setHoverSourceImage(rangeImage)`
+5. `ImageViewWidget::setImage(rangeImage)`
 
 현재 상태:
+- `Range`, `Intensity`, `Confidence` 채널 지원.
+- invalid sample은 0으로 표시.
+- min/max normalize 후 `Grayscale16`로 표시.
+- 원본 물리값 hover는 아직 없음. 현재 hover는 변환된 gray 값 기준.
 
-- 기본 structured surface 표시 가능
-- 최소 수준의 surface reconstruction은 구현됨
+## 3D Surface Path
+1. `GraphicsEngine::setRangeFrame()`
+2. `setDisplayMode(Surface3D)`
+3. `VtkViewBackend::setRangeFrame()`
+4. `GraphicsWidget::setFrame()`
+5. surface polydata 재구성.
 
-미구현/미완성:
+현재 상태:
+- organized grid 기반 triangle surface 생성.
+- `xScaleMm`, `yScaleMm`, `zScaleMm`, offset 반영.
+- 기본 scalar coloring.
 
-- smoothing / decimation
-- normal 재계산 / 고급 shading
-- large frame 최적화 정책
+미완:
+- large frame decimation 정책.
+- normal/shading 고도화.
+- texture/intensity overlay.
 
-## 3D point cloud 경로 상세
+## 3D PointCloud Path
+1. `GraphicsEngine::setPointCloud()`
+2. `VtkViewBackend::setPointCloud()`
+3. `GraphicsWidget::setPointCloud()`
+4. VTK points/vertices 생성.
 
-주요 흐름:
+현재 상태:
+- XYZ 필수.
+- RGB optional.
+- intensity optional data 구조만 있음.
+- valid mask 검증 있음.
 
-1. `GraphicsEngine::setPointCloud(...)`
-2. `GraphicsEngine::refreshVisibleBackend()`
-3. `VtkViewBackend::setPointCloud(...)`
-4. `GraphicsWidget::setPointCloud(...)`
+미완:
+- intensity coloring.
+- large cloud streaming/downsample.
+- multi-cloud scene composition.
 
-핵심 함수: [src/graphics/GraphicsWidget.cpp](/Users/minwoo/Documents/Projects/Gocator/src/graphics/GraphicsWidget.cpp:117)
+## File Loading
+핵심 함수: `GraphicsEngine::loadFile()`
 
-흐름:
+분기:
+- image suffix: `QImage(filePath)` 후 `setImage()`.
+- Gocator CSV: `SceneFileLoader::loadGocatorCsv()` 후 `setRangeFrame()`, `Surface3D`로 전환.
+- geometry: `VtkViewBackend::loadGeometryFile()`.
 
-1. cloud 저장
-2. `RangeFrame` 상태 초기화
-3. `vtkPoints` 생성
-4. vertex cell 생성
-5. RGB가 있으면 RGB scalar array 연결
-6. mapper visibility 설정
-7. 3D 모드 적용
-8. camera reset
-
-현재 구현:
-
-- simple point cloud 표시
-- optional RGB 지원
-- valid mask 지원
-
-미구현/미완성:
-
-- large cloud 가속 정책
-- intensity 기반 coloring
-- multi-cloud scene composition
-
-## geometry file 경로
-
-주요 흐름:
-
-1. `GraphicsEngine::loadFile(...)`
-2. `VtkViewBackend::canLoadGeometryFile(...)`
-3. `VtkViewBackend::loadGeometryFile(...)`
-4. `GraphicsWidget::setPolyData(...)`
-
-현재 지원 포맷:
-
+현재 geometry 지원:
 - `ply`
 - `stl`
 - `obj`
 - `vtp`
 
-## hover / status / mode popup 흐름
+## Chrome/UI
+- display mode 선택은 하단 statusbar mode popup.
+- image color view 선택은 하단 statusbar view popup.
+- toolbar는 직접 조작 중심.
+- 2D toolbar: open, save, zoom in/out, 1:1, fit.
+- 2D에는 별도 reset view 액션 없음.
+- 3D reset view 액션은 현재 toolbar에 노출하지 않음. 필요 시 3D 전용으로 별도 설계.
+- 2D 작업면은 다크모드와 무관하게 흰색 유지.
 
-### 2D hover
+## Hover/Status
+### 2D
+- `ImageViewWidget` mouse move.
+- scene 좌표를 pixel 좌표로 변환.
+- source hover image가 있으면 source 기준 pixel 표시.
+- `Grayscale16`이면 `Gray16` 표시.
+- 그 외 `Gray` 또는 `RGB` 표시.
 
-핵심 함수: [src/graphics/ImageViewWidget.cpp](/Users/minwoo/Documents/Projects/Gocator/src/graphics/ImageViewWidget.cpp:253)
+주의:
+- image color view 후에도 hover는 source image 기준.
+- range frame 물리 좌표/원본 높이값 hover는 아직 검증 필요.
 
-흐름:
+### 3D
+- `GraphicsWidget` mouse move.
+- `vtkPointPicker` 기반.
+- XYZ, scalar/RGB 표시.
+- resize/render 중 pick 부담 주의.
 
-1. `ImageGraphicsView`에서 mouse move
-2. scene 좌표를 pixel 좌표로 변환
-3. pixel 기반 hover text 생성
-4. `hoverInfoChanged(text)` emit
-5. `ImageViewBackend`가 상위로 전달
-6. `GraphicsEngine`가 수신
-7. `GraphicsEngineChrome` statusbar pointer pill에 반영
+## 자주 고치는 위치
+- live camera image 변환: `src/main.cpp`, `Camera/C++/Utility/Qt/QtConverter.h`
+- engine routing: `src/engine/GraphicsEngine.cpp`
+- mode availability: `GraphicsEngine::updateModeActions()`
+- image color layer: `src/engine/backends/ImageViewTransform.cpp`
+- range 2D 변환: `src/engine/range/RangeFrameImageConverter.cpp`
+- 2D zoom/fit/hover: `src/graphics/ImageViewWidget.cpp`
+- toolbar/statusbar: `src/engine/chrome/GraphicsEngineChrome.cpp`
+- QSS: `resources/Style.qss`
+- Gocator CSV parse: `src/engine/adapters/gocator/GocatorCsvRangeFrameLoader.cpp`
+- 3D range surface: `src/graphics/GraphicsWidget.cpp`
+- 3D adapter: `src/engine/backends/VtkViewBackend.cpp`
 
-현재 상태:
+## 유지 규칙
+- 2D fast path에 VTK 의존 추가 금지.
+- public API에 VTK/Pylon/PCL 타입 직접 노출 금지.
+- `RangeFrame`은 organized model 유지.
+- 표시용 image와 측정 원본은 분리.
+- GUI 대형 리디자인 금지. 작은 native-style 개선만.
+- 새 센서는 `adapter -> common data -> engine` 순서로 연결.
 
-- 기본 pixel hover는 동작
-- `RangeFrame`의 실제 물리 좌표 기반 hover는 완료 상태로 보기 어려움
-
-### 3D hover
-
-핵심 함수: [src/graphics/GraphicsWidget.cpp](/Users/minwoo/Documents/Projects/Gocator/src/graphics/GraphicsWidget.cpp:355)
-
-흐름:
-
-1. `TrackingVtkWidget`에서 mouse move
-2. `vtkPointPicker`로 pick 시도
-3. active data source를 point cloud 또는 surface 중 선택
-4. XYZ + scalar/RGB 텍스트 생성
-5. `GraphicsEngine`까지 전달
-6. `GraphicsEngineChrome` statusbar pointer pill에 표시
-
-## 현재 타입에는 있으나 아직 실제로 쓰이지 않는 것
-
-- `GraphicsSceneData::intensityImage`
-  - 타입에는 있음
-  - routing에 사용 안 함
-  - 실제 표시 안 함
-
-- `GraphicsSceneData::confidenceImage`
-  - 타입에는 있음
-  - routing에 사용 안 함
-  - 실제 표시 안 함
-
-- live 3D camera ingest
-  - `main.cpp`에 정식 연결 안 됨
-  - 현재 live 경로는 사실상 `QImage` 위주
-
-- 정식 sensor adapter 레이어
-  - 아직 formal adapter 모듈 없음
-  - camera integration이 아직 app shell 가까이에 있음
-
-## 수정 가이드
-
-### live image ingest를 바꾸고 싶을 때
-
-시작점:
-
-- [src/main.cpp](/Users/minwoo/Documents/Projects/Gocator/src/main.cpp:73)
-- [src/engine/GraphicsEngine.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/GraphicsEngine.cpp:101)
-
-### `RangeFrame -> 2D`를 바꾸고 싶을 때
-
-시작점:
-
-- [src/engine/backends/ImageViewBackend.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/backends/ImageViewBackend.cpp:31)
-
-### `RangeFrame -> 3D surface`를 바꾸고 싶을 때
-
-시작점:
-
-- [src/engine/backends/VtkViewBackend.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/backends/VtkViewBackend.cpp:26)
-- [src/graphics/GraphicsWidget.cpp](/Users/minwoo/Documents/Projects/Gocator/src/graphics/GraphicsWidget.cpp:240)
-
-### point cloud rendering을 바꾸고 싶을 때
-
-시작점:
-
-- [src/engine/backends/VtkViewBackend.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/backends/VtkViewBackend.cpp:35)
-- [src/graphics/GraphicsWidget.cpp](/Users/minwoo/Documents/Projects/Gocator/src/graphics/GraphicsWidget.cpp:117)
-
-### toolbar/status/mode popup/FPS 로직을 바꾸고 싶을 때
-
-시작점:
-
-- [src/engine/chrome/GraphicsEngineChrome.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/chrome/GraphicsEngineChrome.cpp:50)
-- [src/engine/chrome/GraphicsEngineChrome.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/chrome/GraphicsEngineChrome.cpp:107)
-- [src/engine/GraphicsEngine.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/GraphicsEngine.cpp:455)
-- [resources/Style.qss](/Users/minwoo/Documents/Projects/Gocator/resources/Style.qss:298)
-
-## 추천 다음 구현 순서
-
-1. `main.cpp` 밖으로 sensor adapter 레이어 분리
-2. live `RangeFrame` / `PointCloudData` ingress 추가
-3. `RangeFrame` 2D hover / 좌표 검증 완료
-4. large frame / large cloud 성능 정책 추가
-5. 그 다음 3D 기능 확장
-
-## 한 줄 요약
-
-현재 구조에서 모든 실제 scene ingress는 `GraphicsEngine`으로 들어오고, 모든 모드 라우팅은 `refreshVisibleBackend()`에서 결정되며, 실제 그리기는 그 아래 `ImageViewWidget` 또는 `GraphicsWidget`에서 수행된다.
+## 현재 미완료
+- `setRangeFrame()` 2D 변환 성능 추가 최적화.
+- `RangeFrame` 물리 좌표/원본값 hover.
+- `Surface3D`, `PointCloud3D` 기능 확장.
+- live 3D camera ingest.
+- sensor adapter 정식화.
+- `GraphicsSceneData::intensityImage`, `confidenceImage` routing.
