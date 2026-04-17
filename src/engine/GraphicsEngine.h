@@ -2,15 +2,15 @@
 
 #include "GraphicsEngineTypes.h"
 
+#include <QElapsedTimer>
 #include <QWidget>
 
+#include <deque>
+
 class QAction;
-class QLabel;
-class QStatusBar;
 class QStackedLayout;
-class QToolBar;
 class QVBoxLayout;
-class QDoubleSpinBox;
+class GraphicsEngineChrome;
 class ImageViewBackend;
 class VtkViewBackend;
 
@@ -132,14 +132,6 @@ private:
     void refreshVisibleBackend();
 
     /**
-     * @brief 상단 toolbar와 하단 statusbar를 포함한 공용 chrome을 구성한다.
-     *
-     * @details
-     * 2D/3D backend는 중앙 view만 제공하고, 상위 엔진이 모드별 액션 노출을 조정한다.
-     */
-    void buildChrome();
-
-    /**
      * @brief 현재 scene과 display mode 조합에 맞게 toolbar 구성을 다시 만든다.
      */
     void rebuildToolBar();
@@ -153,6 +145,20 @@ private:
      * @brief 현재 backend 상태를 공용 statusbar에 반영한다.
      */
     void refreshStatusBar();
+
+    /**
+     * @brief 새 payload가 화면 경로에 들어왔음을 FPS 샘플 윈도우에 기록한다.
+     *
+     * @details
+     * 현재 FPS는 실제 render callback이 아니라 image/range/point cloud 같은
+     * 새 입력 데이터가 engine에 유입된 시점을 기준으로 최근 1초 창에서 계산한다.
+     */
+    void noteFramePresented();
+
+    /**
+     * @brief 최근 1초 입력 cadence를 사람이 읽는 FPS 문자열로 변환한다.
+     */
+    [[nodiscard]] QString fpsText() const;
 
     /**
      * @brief 상단 command bar의 현재 컨텍스트 요약 문구를 갱신한다.
@@ -173,11 +179,6 @@ private:
      * @brief 현재 활성 2D 화면을 이미지 파일로 저장한다.
      */
     void saveCurrent2DImage();
-
-    /**
-     * @brief 공용 모드 전환 액션을 현재 display mode에 맞게 동기화한다.
-     */
-    void syncCheckedModeAction();
 
     /**
      * @brief 현재 scene에서 사용 가능한 2D 계열 데이터가 있는지 확인한다.
@@ -211,23 +212,12 @@ private:
     bool m_hasStandaloneGeometryData = false;
 
     QVBoxLayout* m_rootLayout = nullptr;
-    QToolBar* m_toolBar = nullptr;
-    QStatusBar* m_statusBar = nullptr;
     QStackedLayout* m_stackedLayout = nullptr;
-    QLabel* m_toolbarTitleLabel = nullptr;
-    QLabel* m_toolbarSummaryLabel = nullptr;
-    QLabel* m_statusModeLabel = nullptr;
-    QLabel* m_statusSummaryLabel = nullptr;
-    QLabel* m_statusPointerLabel = nullptr;
-    QLabel* m_statusZoomLabel = nullptr;
+    GraphicsEngineChrome* m_chrome = nullptr;
     ImageViewBackend* m_imageBackend = nullptr;
     VtkViewBackend* m_vtkBackend = nullptr;
-    QAction* m_actionOpenFile = nullptr;
-    QAction* m_actionSaveImage = nullptr;
-    QAction* m_actionResetView = nullptr;
-    QAction* m_actionModeImage2D = nullptr;
-    QAction* m_actionModeRange2D = nullptr;
-    QAction* m_actionModeSurface3D = nullptr;
-    QAction* m_actionModePointCloud3D = nullptr;
     QString m_pointerStatusText;
+    // Sliding 1-second window for lightweight statusbar FPS reporting.
+    QElapsedTimer m_frameRateTimer;
+    std::deque<qint64> m_framePresentationTimesMs;
 };

@@ -10,6 +10,7 @@
 
 ## 현재 포함 내용
 - `GraphicsEngine`: 상위 public API와 scene orchestration
+- `GraphicsEngineChrome`: 공용 toolbar/statusbar와 mode popup/status telemetry 관리
 - `ImageViewBackend`: 경량 `QGraphicsView` 기반 2D fast path
 - `VtkViewBackend`: VTK 기반 3D backend 초안
 - `ImageViewWidget`: 분석 기능을 제거한 2D 전용 경량 뷰
@@ -19,7 +20,7 @@
 
 ## 현재 제약 / 미완료 항목
 - 2D hover 기반 `좌표 / 색상(또는 Gray)` 추출은 아직 신뢰 가능한 상태로 마무리되지 않았다.
-- 현재의 `Image 2D / Range 2D / Surface 3D / PointCloud 3D`는 다중 문서 탭이 아니라 단일 scene의 view mode 전환이다.
+- 현재의 `Image 2D / Range 2D / Surface 3D / PointCloud 3D`는 상단 toolbar가 아니라 하단 statusbar의 mode popup에서 고르는 단일 scene view mode 전환이다.
 - 향후 한 이미지에서 여러 파생 결과를 동시에 다루려면 `document/layer/result-set` 계층이 추가로 필요하다.
 
 ## 빌드 전제
@@ -32,5 +33,5 @@
 - `setRangeFrame()` 경로 추가 최적화
 - `Image2D backend` / `VTK backend` 분리 안정화
 - geometry / point cloud file format 확장
-- 공용 toolbar/statusbar의 모드별 도구 세분화
+- 공용 chrome 내 `mode policy`, `status formatting`, `file action` 세분화
 - 2D `좌표 / 색상 추출` 동작 복구 및 hover 정보 신뢰성 검증

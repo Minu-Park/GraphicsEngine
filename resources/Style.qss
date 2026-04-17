@@ -298,7 +298,8 @@ QStatusBar QLabel {
 QLabel#EngineStatusMode,
 QLabel#EngineStatusSummary,
 QLabel#EngineStatusPointer,
-QLabel#EngineStatusZoom {
+QLabel#EngineStatusZoom,
+QLabel#EngineStatusFps {
     background: #ffffff;
     border: 1px solid #d7dee6;
     border-radius: 12px;
@@ -312,6 +313,7 @@ QLabel#EngineStatusMode:hover,
 QLabel#EngineStatusSummary:hover,
 QLabel#EngineStatusPointer:hover,
 QLabel#EngineStatusZoom:hover,
+QLabel#EngineStatusFps:hover,
 QStatusBar QLabel:hover {
     background: #ffffff;
     border: 1px solid #d7dee6;
@@ -328,6 +330,33 @@ QLabel#EngineStatusMode {
 QLabel#EngineStatusZoom {
     color: #354657;
     font-weight: 700;
+}
+
+QToolButton#EngineStatusModeButton {
+    min-height: 22px;
+    padding: 0 12px;
+    margin: 0 3px 0 0;
+    border: 1px solid #d3dce6;
+    border-radius: 12px;
+    background: #f4f7fa;
+    color: #314457;
+    font-weight: 700;
+}
+
+QToolButton#EngineStatusModeButton:hover {
+    background: #eef3f8;
+    border-color: #c7d4e2;
+    color: #26384a;
+}
+
+QToolButton#EngineStatusModeButton:pressed {
+    background: #e7eef6;
+    border-color: #bccbda;
+}
+
+QToolButton#EngineStatusModeButton::menu-indicator {
+    image: none;
+    width: 0px;
 }
 
 QTabWidget,

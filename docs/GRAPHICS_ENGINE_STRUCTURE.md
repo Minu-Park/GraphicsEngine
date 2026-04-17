@@ -24,8 +24,13 @@
 
 - `src/engine/GraphicsEngine.{h,cpp}`
   - 상위 orchestration 레이어
-  - toolbar, statusbar, display mode, active channel 소유
+  - scene state, display mode, active channel, backend stack 소유
   - backend 스택 소유
+
+- `src/engine/chrome/GraphicsEngineChrome.{h,cpp}`
+  - 공용 chrome 모듈
+  - 상단 toolbar, 하단 statusbar, mode popup, status/FPS 표시 담당
+  - mode action enable/checked 상태를 UI 쪽에서 관리
 
 - `src/engine/backends/ImageViewBackend.{h,cpp}`
   - 2D backend adapter
@@ -84,7 +89,7 @@
    - `refreshVisibleBackend()` 호출
 4. 이미 `Image2D` 모드면
    - `m_imageBackend->setImage(...)` 직접 호출
-   - mode action / statusbar 갱신
+   - chrome status/FPS 갱신
    - fit 옵션이 켜져 있으면 view reset
 
 ## `RangeFrame`이 들어올 때 실제 흐름
@@ -156,6 +161,12 @@
 2. `rebuildToolBar()`
 3. `refreshStatusBar()`
 4. 2D 모드 + fit 옵션이면 `m_imageBackend->resetView(...)`
+
+여기서 중요한 점:
+
+- display mode 선택 UI는 더 이상 toolbar에 없다.
+- 현재 mode 전환은 `GraphicsEngineChrome`의 statusbar popup 버튼이 담당한다.
+- toolbar에는 open/save/reset/zoom 같은 직접 조작 액션만 남아 있다.
 
 ## 2D 경로 상세
 
@@ -296,7 +307,7 @@
 - `obj`
 - `vtp`
 
-## hover / status 흐름
+## hover / status / mode popup 흐름
 
 ### 2D hover
 
@@ -310,7 +321,7 @@
 4. `hoverInfoChanged(text)` emit
 5. `ImageViewBackend`가 상위로 전달
 6. `GraphicsEngine`가 수신
-7. statusbar pointer text에 반영
+7. `GraphicsEngineChrome` statusbar pointer pill에 반영
 
 현재 상태:
 
@@ -328,7 +339,7 @@
 3. active data source를 point cloud 또는 surface 중 선택
 4. XYZ + scalar/RGB 텍스트 생성
 5. `GraphicsEngine`까지 전달
-6. statusbar 표시
+6. `GraphicsEngineChrome` statusbar pointer pill에 표시
 
 ## 현재 타입에는 있으나 아직 실제로 쓰이지 않는 것
 
@@ -379,13 +390,14 @@
 - [src/engine/backends/VtkViewBackend.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/backends/VtkViewBackend.cpp:35)
 - [src/graphics/GraphicsWidget.cpp](/Users/minwoo/Documents/Projects/Gocator/src/graphics/GraphicsWidget.cpp:117)
 
-### toolbar/status 로직을 바꾸고 싶을 때
+### toolbar/status/mode popup/FPS 로직을 바꾸고 싶을 때
 
 시작점:
 
-- [src/engine/GraphicsEngine.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/GraphicsEngine.cpp:386)
-- [src/engine/GraphicsEngine.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/GraphicsEngine.cpp:454)
-- [src/engine/GraphicsEngine.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/GraphicsEngine.cpp:523)
+- [src/engine/chrome/GraphicsEngineChrome.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/chrome/GraphicsEngineChrome.cpp:50)
+- [src/engine/chrome/GraphicsEngineChrome.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/chrome/GraphicsEngineChrome.cpp:107)
+- [src/engine/GraphicsEngine.cpp](/Users/minwoo/Documents/Projects/Gocator/src/engine/GraphicsEngine.cpp:455)
+- [resources/Style.qss](/Users/minwoo/Documents/Projects/Gocator/resources/Style.qss:298)
 
 ## 추천 다음 구현 순서
 
@@ -398,4 +410,3 @@
 ## 한 줄 요약
 
 현재 구조에서 모든 실제 scene ingress는 `GraphicsEngine`으로 들어오고, 모든 모드 라우팅은 `refreshVisibleBackend()`에서 결정되며, 실제 그리기는 그 아래 `ImageViewWidget` 또는 `GraphicsWidget`에서 수행된다.
-

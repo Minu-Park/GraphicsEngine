@@ -52,6 +52,18 @@
 - 구조 변경, public API 변경, 성능 관련 변경, git 반영 여부는 반드시 남긴다.
 
 ## 작업 로그
+- `2026-04-17` `Mode Button Visual Tuning`
+  - statusbar mode button의 기본 popup 화살표를 제거하고, 다른 status pill과 동일한 `12px` 라운드 외곽을 유지하도록 QSS를 보강했다. 배경은 아주 옅은 청회색 톤만 넣어 클릭 가능한 컨트롤이라는 신호만 남기고 과한 강조는 피했다.
+  - 다음: 실제 화면에서 mode button 색이 너무 뜨거나 약하지 않은지 확인하고, 필요 시 border 대비만 한 단계 조정
+- `2026-04-17` `Mode Button Semantics Fix`
+  - statusbar mode selector를 `Mode` 라벨 + 별도 값 영역으로 나눈 구성을 되돌리고, 현재 상태를 포함한 단일 popup 버튼(`Mode: Image 2D`)으로 정리했다. 클릭 타깃과 상태 표시를 같은 컨트롤에 묶어 사용 의도와 실제 동작을 맞췄다.
+  - 다음: 실제 화면에서 버튼 폭과 화살표 정렬이 상태바 높이 안에서 자연스러운지 확인하고 필요 시 QSS로 pill 폭만 미세 조정
+- `2026-04-17` `Statusbar Mode Popup and FPS`
+  - display mode 선택 액션을 상단 toolbar에서 제거하고, 좌측 하단 statusbar의 popup mode selector로 옮겼다. 동시에 zoom 표기는 `100.0%`처럼 값만 보이게 축약하고, 새 payload 유입 기준의 최근 1초 FPS 계산을 statusbar에 추가했다.
+  - 다음: statusbar mode button의 QSS 가시성과 popup 위치를 실제 화면에서 확인하고, FPS가 정지 화면에서 너무 빨리 `0.0`으로 떨어지는지 사용감 기준으로 재조정
+- `2026-04-17` `Engine Chrome Module Split`
+  - `GraphicsEngine`에 섞여 있던 toolbar/statusbar/action 생성 코드를 `src/engine/chrome/GraphicsEngineChrome` 모듈로 분리했다. 엔진은 scene state와 backend 전환에 집중하고, chrome은 공용 액션 wiring과 summary/status 표현을 담당하도록 경계를 세웠다.
+  - 다음: toolbar/statusbar 다음 단계로 file action, display mode policy, summary formatting도 presenter/controller 단위로 더 잘게 나눌지 검토하고, 2D hover/status 갱신 경로를 실제 UI에서 재확인
 - `2026-04-16` `VTK Resize Freeze Analysis`
   - 2D/3D 전환 뒤 dock 리사이즈 중 멈춤 현상은 `GraphicsWidget`이 데이터 교체, 모드 변경, clear 때마다 즉시 `Render()`를 동기 호출하고, 동시에 hover point picking도 계속 수행하던 구조가 주원인 후보로 확인됐다. `QVTKOpenGLNativeWidget` resize 중에는 render와 pick이 겹치지 않도록 coalesced render와 resize 중 hover suspend를 넣어 과도한 호출을 줄였다.
   - 다음: 실제로 `image <-> ply` 전환과 dock 폭 드래그를 반복해 멈춤 재현이 사라졌는지 확인하고, 남아 있으면 camera grab callback과 backend 전환 타이밍 충돌까지 추가 분리

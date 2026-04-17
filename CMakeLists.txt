@@ -36,6 +36,8 @@ qt_add_executable(GraphicsEngine
     src/engine/GraphicsEngine.cpp
     src/engine/GraphicsEngine.h
     src/engine/GraphicsEngineTypes.h
+    src/engine/chrome/GraphicsEngineChrome.cpp
+    src/engine/chrome/GraphicsEngineChrome.h
     src/engine/backends/ImageViewBackend.cpp
     src/engine/backends/ImageViewBackend.h
     src/engine/backends/VtkViewBackend.cpp
