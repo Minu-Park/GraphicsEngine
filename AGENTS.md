@@ -70,4 +70,4 @@
 - 종결은 `함`, `했음` 위주.
 
 ## Latest Log
-- `2026-04-17` `Naming Cleanup`: `GraphicsEngine` 유지, internal type/file 이름 의미 기준 정렬. 2D `ImageViewWidget` / 3D `VtkViewWidget` 유지.
+- `2026-04-17` `UI Polish Docs`: tooltip QSS/open icon/2D center align 문서화. public API 변경 없음.

@@ -195,9 +195,11 @@
 - image color view 선택은 하단 statusbar view popup.
 - toolbar는 직접 조작 중심.
 - 2D toolbar: open, save, zoom in/out, 1:1, fit.
+- open은 folder 계열 아이콘을 사용하고, toolbar 첫 구분선은 두지 않음.
 - 2D에는 별도 reset view 액션 없음.
 - 3D reset view 액션은 현재 toolbar에 노출하지 않음. 필요 시 3D 전용으로 별도 설계.
-- 2D 작업면은 다크모드와 무관하게 흰색 유지.
+- 2D 작업면은 다크모드와 무관하게 흰색, image는 중앙 정렬 유지.
+- 전역 `QToolTip`은 흰색 native 톤을 유지.
 
 ## Hover/Status
 ### 2D

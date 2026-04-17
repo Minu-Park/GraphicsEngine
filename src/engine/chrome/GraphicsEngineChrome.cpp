@@ -75,7 +75,6 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
     headerSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
     m_toolBar->addAction(m_actionOpenFile);
-    m_toolBar->addSeparator();
 
     // View mode switching moved to the statusbar popup. The toolbar keeps only
     // direct manipulation actions for the active backend.
@@ -341,7 +340,7 @@ void GraphicsEngineChrome::buildActions()
     auto* modeActionGroup = new QActionGroup(this);
     modeActionGroup->setExclusive(true);
 
-    const QIcon openIcon(QStringLiteral(":/Resources/Icons/icons8-image-file-add-48.png"));
+    const QIcon openIcon(QStringLiteral(":/Resources/Icons/icons8-opened-folder-48.png"));
     const QIcon saveIcon(QStringLiteral(":/Resources/Icons/icons8-save-as-48.png"));
     const QIcon imageIcon(QStringLiteral(":/Resources/Icons/icons8-photo-editor-48.png"));
     const QIcon rangeIcon(QStringLiteral(":/Resources/Icons/icons8-view-48.png"));

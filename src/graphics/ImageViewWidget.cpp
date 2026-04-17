@@ -90,7 +90,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     m_view->setRenderHint(QPainter::Antialiasing, false);
     m_view->setRenderHint(QPainter::SmoothPixmapTransform, false);
     m_view->setOptimizationFlag(QGraphicsView::DontAdjustForAntialiasing, true);
-    m_view->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    m_view->setAlignment(Qt::AlignCenter);
     m_view->setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     m_view->setResizeAnchor(QGraphicsView::AnchorViewCenter);
     m_view->setDragMode(QGraphicsView::ScrollHandDrag);

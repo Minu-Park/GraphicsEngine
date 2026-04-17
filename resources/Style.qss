@@ -9,6 +9,14 @@ QWidget {
     background: #ffffff;
 }
 
+QToolTip {
+    color: #16202b;
+    background: #ffffff;
+    border: 0px solid transparent;
+    border-radius: 6px;
+    padding: 1px 3px;
+}
+
 QMainWindow,
 QDialog {
     background: #ffffff;

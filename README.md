@@ -20,7 +20,7 @@
 - `GocatorCsvRangeFrameLoader`: Gocator CSV adapter
 - `Camera/`: Basler pylon camera 연동 submodule
 - `RangeFrame`: 공통 입력 데이터 구조
-- `resources/`: 공용 아이콘셋과 스타일 리소스
+- `resources/`: 공용 아이콘셋, tooltip 톤, 스타일 리소스
 
 ## 문서
 - 구조 문서: `docs/GRAPHICS_ENGINE_STRUCTURE.md`
@@ -31,6 +31,7 @@
 - 2D hover 기반 `좌표 / 색상(또는 Gray)` 추출은 표시 image 기준으로 동작하나, `RangeFrame` 원본 물리값 hover는 아직 미완료다.
 - 현재의 `Image 2D / Range 2D / Surface 3D / PointCloud 3D`는 상단 toolbar가 아니라 하단 statusbar의 mode popup에서 고르는 단일 scene view mode 전환이다.
 - 2D toolbar에는 reset view 액션을 두지 않는다. zoom/fit/original 조작만 유지한다.
+- 2D view는 흰색 작업면과 중앙 정렬을 기본으로 유지한다.
 - 향후 한 이미지에서 여러 파생 결과를 동시에 다루려면 `document/layer/result-set` 계층이 추가로 필요하다.
 
 ## 빌드 전제

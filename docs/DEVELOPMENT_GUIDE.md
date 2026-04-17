@@ -138,6 +138,8 @@ git diff --check
 - color view도 statusbar popup 유지.
 - toolbar는 직접 조작만.
 - QSS로 가능한 크기/색 조정은 코드 고정값보다 우선.
+- 전역 tooltip 톤은 `resources/Style.qss`의 `QToolTip`에서 관리.
+- 2D view 정렬 변경 시 live frame update 중 pan/zoom 흔들림 확인.
 
 ## 새 센서 추가 순서
 1. 센서 SDK 타입을 adapter 파일 안에 가둠.
@@ -187,4 +189,3 @@ src/engine/adapters/<sensor>/
 - 루트 `AGENTS.md`에는 Latest Log 1줄만.
 - 긴 상세는 `docs/AGENTS_ARCHIVE.md`에 append.
 - 남길 내용: 날짜, 주제, public API/구조/성능/git 여부.
-
