@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/GraphicsEngineTypes.h"
+#include "engine/GraphicsSceneTypes.h"
 
 #include <QObject>
 
@@ -34,8 +34,8 @@ public:
     void rebuildToolBar(GraphicsDisplayMode mode, bool canSaveImage, const QList<QAction*>& activeViewActions);
     void setSaveImageEnabled(bool enabled);
     void updateModeAvailability(bool hasImage, bool hasRange, bool hasSurface, bool hasPointCloud);
-    void updateColorViewMenu(GraphicsColorLayerModel model, GraphicsColorView activeView, bool enabled);
-    void updateColorViewState(GraphicsColorLayerModel model, GraphicsColorView activeView, bool enabled);
+    void updateColorViewMenu(ColorLayerModel model, ImageColorView activeView, bool enabled);
+    void updateColorViewState(ColorLayerModel model, ImageColorView activeView, bool enabled);
     void syncCheckedMode(GraphicsDisplayMode mode);
     void setStatusTexts(const QString& modeText,
                         const QString& viewText,
@@ -49,7 +49,7 @@ signals:
     void openFileRequested();
     void saveImageRequested();
     void displayModeRequested(GraphicsDisplayMode mode);
-    void colorViewRequested(GraphicsColorView view);
+    void colorViewRequested(ImageColorView view);
 
 private:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -59,8 +59,8 @@ private:
     void buildActions();
     void buildWidgets();
     bool shiftMonoView(int delta);
-    [[nodiscard]] bool isSameViewMenuState(GraphicsColorLayerModel model,
-                                           const GraphicsColorView& activeView,
+    [[nodiscard]] bool isSameViewMenuState(ColorLayerModel model,
+                                           const ImageColorView& activeView,
                                            bool enabled) const noexcept;
 
 private:
@@ -82,7 +82,7 @@ private:
     QAction* m_actionModeRange2D = nullptr;
     QAction* m_actionModeSurface3D = nullptr;
     QAction* m_actionModePointCloud3D = nullptr;
-    GraphicsColorLayerModel m_activeViewModel = GraphicsColorLayerModel::Source;
-    GraphicsColorView m_activeView;
+    ColorLayerModel m_activeViewModel = ColorLayerModel::Source;
+    ImageColorView m_activeView;
     bool m_colorViewEnabled = false;
 };

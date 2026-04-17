@@ -3,8 +3,8 @@
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/VtkViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
-#include "engine/color/GraphicsColorViewModel.h"
-#include "engine/io/SceneFileLoader.h"
+#include "engine/color/ColorLayerCatalog.h"
+#include "engine/io/GraphicsInputFileLoader.h"
 
 #include <QDir>
 #include <QFileDialog>
@@ -17,17 +17,17 @@
 
 namespace
 {
-[[nodiscard]] bool hasValidImage(const GraphicsSceneData& sceneData) noexcept
+[[nodiscard]] bool hasValidImage(const GraphicsScenePayload& sceneData) noexcept
 {
     return sceneData.image.has_value() && !sceneData.image->isNull();
 }
 
-[[nodiscard]] bool hasValidRangeFrame(const GraphicsSceneData& sceneData) noexcept
+[[nodiscard]] bool hasValidRangeFrame(const GraphicsScenePayload& sceneData) noexcept
 {
     return sceneData.rangeFrame.has_value() && sceneData.rangeFrame->isValid();
 }
 
-[[nodiscard]] bool hasValidPointCloud(const GraphicsSceneData& sceneData) noexcept
+[[nodiscard]] bool hasValidPointCloud(const GraphicsScenePayload& sceneData) noexcept
 {
     return sceneData.pointCloud.has_value() && sceneData.pointCloud->isValid();
 }
@@ -100,15 +100,15 @@ void GraphicsEngine::loadFile(const QString& filePath)
     // Loading a new file replaces the current scene instead of merging payloads.
     clearData();
 
-    if (SceneFileLoader::isImageFile(filePath))
+    if (GraphicsInputFileLoader::isImageFile(filePath))
     {
         setImage(QImage(filePath));
         return;
     }
 
-    if (SceneFileLoader::isGocatorCsvFile(filePath))
+    if (GraphicsInputFileLoader::isGocatorCsvFile(filePath))
     {
-        const auto frame = SceneFileLoader::loadGocatorCsv(filePath);
+        const auto frame = GraphicsInputFileLoader::loadGocatorCsv(filePath);
         if (frame.has_value())
         {
             setRangeFrame(*frame);
@@ -278,7 +278,7 @@ void GraphicsEngine::setPointCloud(const PointCloudData& cloud)
     refreshVisibleBackend();
 }
 
-void GraphicsEngine::setSceneData(const GraphicsSceneData& sceneData)
+void GraphicsEngine::setSceneData(const GraphicsScenePayload& sceneData)
 {
     m_hasStandaloneGeometryData = false;
     m_imageSourcePixelText.clear();
@@ -351,7 +351,7 @@ void GraphicsEngine::setDisplayMode(const GraphicsDisplayMode mode)
     refreshVisibleBackend();
 }
 
-void GraphicsEngine::setActiveChannel(const GraphicsChannel channel)
+void GraphicsEngine::setActiveChannel(const RangeFrameChannel channel)
 {
     if (m_activeChannel == channel)
     {
@@ -369,9 +369,9 @@ void GraphicsEngine::setActiveChannel(const GraphicsChannel channel)
     }
 }
 
-void GraphicsEngine::setColorView(const GraphicsColorView view)
+void GraphicsEngine::setColorView(const ImageColorView view)
 {
-    if (GraphicsColorViewModel::sameView(m_colorView, view))
+    if (ColorLayerCatalog::sameView(m_colorView, view))
     {
         return;
     }
@@ -429,7 +429,7 @@ GraphicsDisplayMode GraphicsEngine::displayMode() const noexcept
     return m_displayMode;
 }
 
-GraphicsChannel GraphicsEngine::activeChannel() const noexcept
+RangeFrameChannel GraphicsEngine::activeChannel() const noexcept
 {
     return m_activeChannel;
 }

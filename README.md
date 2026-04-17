@@ -12,11 +12,11 @@
 - `GraphicsEngine`: 상위 public API와 scene orchestration
 - `GraphicsEngineChrome`: 공용 toolbar/statusbar와 mode popup/status telemetry 관리
 - `ImageViewBackend`: 경량 `QGraphicsView` 기반 2D fast path
-- `ImageViewTransform`: 2D source/display image 분리와 color layer/mono view 변환
+- `ImageDisplayTransform`: 2D source/display image 분리와 color layer/mono view 변환
 - `RangeFrameImageConverter`: `RangeFrame -> Grayscale16 QImage` 변환
 - `VtkViewBackend`: VTK 기반 3D backend 초안
 - `ImageViewWidget`: 분석 기능을 제거한 2D 전용 경량 뷰
-- `SceneFileLoader`: 이미지, Gocator CSV, geometry 입력 분기
+- `GraphicsInputFileLoader`: 이미지, Gocator CSV, geometry 입력 분기
 - `GocatorCsvRangeFrameLoader`: Gocator CSV adapter
 - `Camera/`: Basler pylon camera 연동 submodule
 - `RangeFrame`: 공통 입력 데이터 구조

@@ -28,14 +28,14 @@ enum class GraphicsDisplayMode
  * @details
  * range는 높이/깊이 값, intensity는 광량 또는 reflectance, confidence는 품질 정보를 의미한다.
  */
-enum class GraphicsChannel
+enum class RangeFrameChannel
 {
     Range,
     Intensity,
     Confidence
 };
 
-enum class GraphicsColorLayerModel
+enum class ColorLayerModel
 {
     Source,
     RGB,
@@ -48,9 +48,9 @@ enum class GraphicsColorLayerModel
     Mono
 };
 
-struct GraphicsColorView
+struct ImageColorView
 {
-    GraphicsColorLayerModel model = GraphicsColorLayerModel::Source;
+    ColorLayerModel model = ColorLayerModel::Source;
     quint8 mask = 0;
     quint8 monoSourceBits = 16;
     quint8 monoWindowBits = 8;
@@ -64,7 +64,7 @@ struct GraphicsColorView
  * 하나의 frame에 image, range, point cloud, auxiliary image를 같이 포함할 수 있다.
  * blaze나 stereo처럼 여러 modality를 함께 전달하는 센서에서 사용한다.
  */
-struct GraphicsSceneData
+struct GraphicsScenePayload
 {
     std::optional<QImage> image;
     std::optional<RangeFrame> rangeFrame;

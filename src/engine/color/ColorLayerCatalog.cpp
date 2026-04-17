@@ -1,51 +1,51 @@
-#include "GraphicsColorViewModel.h"
+#include "ColorLayerCatalog.h"
 
-namespace GraphicsColorViewModel
+namespace ColorLayerCatalog
 {
-QString modelName(const GraphicsColorLayerModel model)
+QString modelName(const ColorLayerModel model)
 {
     switch (model)
     {
-    case GraphicsColorLayerModel::RGB:
+    case ColorLayerModel::RGB:
         return QStringLiteral("RGB");
-    case GraphicsColorLayerModel::CMYK:
+    case ColorLayerModel::CMYK:
         return QStringLiteral("CMYK");
-    case GraphicsColorLayerModel::HSL:
+    case ColorLayerModel::HSL:
         return QStringLiteral("HSL");
-    case GraphicsColorLayerModel::HSV:
+    case ColorLayerModel::HSV:
         return QStringLiteral("HSV");
-    case GraphicsColorLayerModel::YUV:
+    case ColorLayerModel::YUV:
         return QStringLiteral("YUV");
-    case GraphicsColorLayerModel::Grayscale:
+    case ColorLayerModel::Grayscale:
         return QStringLiteral("Gray");
-    case GraphicsColorLayerModel::Alpha:
+    case ColorLayerModel::Alpha:
         return QStringLiteral("Alpha");
-    case GraphicsColorLayerModel::Mono:
+    case ColorLayerModel::Mono:
         return QStringLiteral("Mono");
-    case GraphicsColorLayerModel::Source:
+    case ColorLayerModel::Source:
         break;
     }
 
     return QStringLiteral("Source");
 }
 
-QStringList channelLabels(const GraphicsColorLayerModel model)
+QStringList channelLabels(const ColorLayerModel model)
 {
     switch (model)
     {
-    case GraphicsColorLayerModel::RGB:
+    case ColorLayerModel::RGB:
         return {QStringLiteral("R"), QStringLiteral("G"), QStringLiteral("B")};
-    case GraphicsColorLayerModel::CMYK:
+    case ColorLayerModel::CMYK:
         return {QStringLiteral("C"), QStringLiteral("M"), QStringLiteral("Y"), QStringLiteral("K")};
-    case GraphicsColorLayerModel::HSL:
+    case ColorLayerModel::HSL:
         return {QStringLiteral("H"), QStringLiteral("S"), QStringLiteral("L")};
-    case GraphicsColorLayerModel::HSV:
+    case ColorLayerModel::HSV:
         return {QStringLiteral("H"), QStringLiteral("S"), QStringLiteral("V")};
-    case GraphicsColorLayerModel::YUV:
+    case ColorLayerModel::YUV:
         return {QStringLiteral("Y"), QStringLiteral("U"), QStringLiteral("V")};
-    case GraphicsColorLayerModel::Grayscale:
+    case ColorLayerModel::Grayscale:
         return {QStringLiteral("Y")};
-    case GraphicsColorLayerModel::Alpha:
+    case ColorLayerModel::Alpha:
         return {QStringLiteral("A")};
     default:
         break;
@@ -54,7 +54,7 @@ QStringList channelLabels(const GraphicsColorLayerModel model)
     return {};
 }
 
-quint8 allMaskForModel(const GraphicsColorLayerModel model)
+quint8 allMaskForModel(const ColorLayerModel model)
 {
     const int count = channelLabels(model).size();
     if (count <= 0)
@@ -65,31 +65,31 @@ quint8 allMaskForModel(const GraphicsColorLayerModel model)
     return static_cast<quint8>((1U << count) - 1U);
 }
 
-GraphicsColorView defaultViewForModel(const GraphicsColorLayerModel model) noexcept
+ImageColorView defaultViewForModel(const ColorLayerModel model) noexcept
 {
     switch (model)
     {
-    case GraphicsColorLayerModel::RGB:
+    case ColorLayerModel::RGB:
         return {model, 0x07U};
-    case GraphicsColorLayerModel::CMYK:
+    case ColorLayerModel::CMYK:
         return {model, 0x0FU};
-    case GraphicsColorLayerModel::HSL:
-    case GraphicsColorLayerModel::HSV:
-    case GraphicsColorLayerModel::YUV:
+    case ColorLayerModel::HSL:
+    case ColorLayerModel::HSV:
+    case ColorLayerModel::YUV:
         return {model, 0x07U};
-    case GraphicsColorLayerModel::Grayscale:
-    case GraphicsColorLayerModel::Alpha:
+    case ColorLayerModel::Grayscale:
+    case ColorLayerModel::Alpha:
         return {model, 0x01U};
-    case GraphicsColorLayerModel::Mono:
+    case ColorLayerModel::Mono:
         return {model, 0U, 16U, 8U, 0U};
-    case GraphicsColorLayerModel::Source:
+    case ColorLayerModel::Source:
         break;
     }
 
     return {};
 }
 
-bool sameView(const GraphicsColorView& lhs, const GraphicsColorView& rhs) noexcept
+bool sameView(const ImageColorView& lhs, const ImageColorView& rhs) noexcept
 {
     return lhs.model == rhs.model
         && lhs.mask == rhs.mask

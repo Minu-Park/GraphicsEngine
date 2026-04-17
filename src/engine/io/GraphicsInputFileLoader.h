@@ -6,7 +6,7 @@
 
 #include <optional>
 
-class SceneFileLoader
+class GraphicsInputFileLoader
 {
 public:
     [[nodiscard]] static bool isImageFile(const QString& filePath);

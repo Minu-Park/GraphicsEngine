@@ -1,7 +1,7 @@
 #pragma once
 
-#include "engine/GraphicsEngineTypes.h"
-#include "engine/backends/ImageViewTransform.h"
+#include "engine/GraphicsSceneTypes.h"
+#include "engine/backends/ImageDisplayTransform.h"
 #include "engine/range/RangeFrameImageConverter.h"
 
 #include <QImage>
@@ -19,17 +19,17 @@ public:
     explicit ImageViewBackend(QWidget* parent = nullptr);
 
     void setImage(const QImage& image, const QString& sourcePixelText = QString());
-    void setRangeFrame(const RangeFrame& frame, GraphicsChannel channel);
-    void setColorView(GraphicsColorView view);
+    void setRangeFrame(const RangeFrame& frame, RangeFrameChannel channel);
+    void setColorView(ImageColorView view);
     void clearData();
     void resetView(const GraphicsDisplayOptions& options);
     void setDisplayOptions(const GraphicsDisplayOptions& options);
     void saveCurrentImage(QWidget* dialogParent = nullptr) const;
 
     [[nodiscard]] QString statusSummary() const;
-    [[nodiscard]] GraphicsColorView colorView() const noexcept;
+    [[nodiscard]] ImageColorView colorView() const noexcept;
     [[nodiscard]] QString colorViewText() const;
-    [[nodiscard]] GraphicsColorLayerModel colorLayerModel() const;
+    [[nodiscard]] ColorLayerModel colorLayerModel() const;
     [[nodiscard]] bool hasColorLayerView() const;
     [[nodiscard]] bool hasDisplayableImage() const;
     [[nodiscard]] qreal zoomPercent() const noexcept;
@@ -63,7 +63,7 @@ private:
 
 private:
     ImageViewWidget* m_widget = nullptr;
-    ImageViewTransform m_viewTransform;
+    ImageDisplayTransform m_viewTransform;
     RangeFrameImageConverter m_rangeImageConverter;
     QString m_sourcePixelText;
 };

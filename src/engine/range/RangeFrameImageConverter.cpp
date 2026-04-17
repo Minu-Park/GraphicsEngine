@@ -6,7 +6,7 @@
 #include <cmath>
 #include <limits>
 
-QImage RangeFrameImageConverter::convert(const RangeFrame& frame, const GraphicsChannel channel)
+QImage RangeFrameImageConverter::convert(const RangeFrame& frame, const RangeFrameChannel channel)
 {
     if (!frame.isValid())
     {
@@ -65,7 +65,7 @@ void RangeFrameImageConverter::ensureBuffer(const int width, const int height)
 }
 
 bool RangeFrameImageConverter::computeChannelRange(const RangeFrame& frame,
-                                                   const GraphicsChannel channel,
+                                                   const RangeFrameChannel channel,
                                                    float& minValue,
                                                    float& maxValue) const
 {
@@ -98,7 +98,7 @@ bool RangeFrameImageConverter::computeChannelRange(const RangeFrame& frame,
 }
 
 std::optional<float> RangeFrameImageConverter::channelValueAt(const RangeFrame& frame,
-                                                              const GraphicsChannel channel,
+                                                              const RangeFrameChannel channel,
                                                               const std::size_t index) const
 {
     const std::size_t sampleCount = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
@@ -115,15 +115,15 @@ std::optional<float> RangeFrameImageConverter::channelValueAt(const RangeFrame& 
 
     switch (channel)
     {
-    case GraphicsChannel::Range:
+    case RangeFrameChannel::Range:
         return frame.zValues[index];
-    case GraphicsChannel::Intensity:
+    case RangeFrameChannel::Intensity:
         if (!frame.intensity.empty())
         {
             return frame.intensity[index];
         }
         break;
-    case GraphicsChannel::Confidence:
+    case RangeFrameChannel::Confidence:
         if (!frame.confidence.empty())
         {
             return frame.confidence[index];

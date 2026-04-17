@@ -10,7 +10,7 @@
  *
  * @details
  * 서로 다른 센서 포맷을 직접 렌더러에 넘기지 않고, 먼저 RangeFrame으로 정규화한 뒤
- * GraphicsWidget에 전달하는 것을 기본 원칙으로 한다.
+ * VtkViewWidget에 전달하는 것을 기본 원칙으로 한다.
  * 값 단위는 기본적으로 millimeter를 가정한다.
  */
 struct RangeFrame

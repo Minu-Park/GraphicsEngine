@@ -1,6 +1,6 @@
 #include "GraphicsEngineChrome.h"
 
-#include "engine/color/GraphicsColorViewModel.h"
+#include "engine/color/ColorLayerCatalog.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -23,7 +23,7 @@
 
 namespace
 {
-[[nodiscard]] QString monoWindowText(const GraphicsColorView& view)
+[[nodiscard]] QString monoWindowText(const ImageColorView& view)
 {
     return QStringLiteral("8-bit @ LSB+%1").arg(view.monoShift);
 }
@@ -116,8 +116,8 @@ void GraphicsEngineChrome::updateModeAvailability(const bool hasImage,
     m_actionModePointCloud3D->setEnabled(hasPointCloud);
 }
 
-void GraphicsEngineChrome::updateColorViewMenu(const GraphicsColorLayerModel model,
-                                               const GraphicsColorView activeView,
+void GraphicsEngineChrome::updateColorViewMenu(const ColorLayerModel model,
+                                               const ImageColorView activeView,
                                                const bool enabled)
 {
     if (isSameViewMenuState(model, activeView, enabled) && !m_viewMenu->isEmpty())
@@ -127,11 +127,11 @@ void GraphicsEngineChrome::updateColorViewMenu(const GraphicsColorLayerModel mod
 
     m_viewMenu->clear();
 
-    auto addChannelActions = [this, activeView](const GraphicsColorLayerModel layerModel)
+    auto addChannelActions = [this, activeView](const ColorLayerModel layerModel)
     {
-        const QStringList labels = GraphicsColorViewModel::channelLabels(layerModel);
-        const quint8 allMask = GraphicsColorViewModel::allMaskForModel(layerModel);
-        auto* fullAction = m_viewMenu->addAction(GraphicsColorViewModel::modelName(layerModel));
+        const QStringList labels = ColorLayerCatalog::channelLabels(layerModel);
+        const quint8 allMask = ColorLayerCatalog::allMaskForModel(layerModel);
+        auto* fullAction = m_viewMenu->addAction(ColorLayerCatalog::modelName(layerModel));
         fullAction->setCheckable(true);
         fullAction->setChecked(activeView.model == layerModel && activeView.mask == allMask);
         m_viewMenu->addSeparator();
@@ -184,11 +184,11 @@ void GraphicsEngineChrome::updateColorViewMenu(const GraphicsColorLayerModel mod
         }
     };
 
-    if (GraphicsColorViewModel::allMaskForModel(model) != 0U)
+    if (ColorLayerCatalog::allMaskForModel(model) != 0U)
     {
         addChannelActions(model);
     }
-    else if (model == GraphicsColorLayerModel::Mono)
+    else if (model == ColorLayerModel::Mono)
     {
         auto* host = new QWidget(m_viewMenu);
         auto* layout = new QHBoxLayout(host);
@@ -220,8 +220,8 @@ void GraphicsEngineChrome::updateColorViewMenu(const GraphicsColorLayerModel mod
 
         connect(slider, &QSlider::valueChanged, this, [this, activeView, valueLabel](const int value)
         {
-            GraphicsColorView nextView = m_activeView;
-            nextView.model = GraphicsColorLayerModel::Mono;
+            ImageColorView nextView = m_activeView;
+            nextView.model = ColorLayerModel::Mono;
             const int maxShift = std::max(0, static_cast<int>(nextView.monoSourceBits) - static_cast<int>(nextView.monoWindowBits));
             nextView.monoShift = static_cast<quint8>(maxShift - value);
             m_activeView = nextView;
@@ -236,8 +236,8 @@ void GraphicsEngineChrome::updateColorViewMenu(const GraphicsColorLayerModel mod
     m_statusViewButton->setEnabled(enabled && !m_viewMenu->isEmpty());
 }
 
-void GraphicsEngineChrome::updateColorViewState(const GraphicsColorLayerModel model,
-                                                const GraphicsColorView activeView,
+void GraphicsEngineChrome::updateColorViewState(const ColorLayerModel model,
+                                                const ImageColorView activeView,
                                                 const bool enabled)
 {
     m_activeViewModel = model;
@@ -264,7 +264,7 @@ bool GraphicsEngineChrome::eventFilter(QObject* watched, QEvent* event)
 
 bool GraphicsEngineChrome::shiftMonoView(const int delta)
 {
-    if (!m_colorViewEnabled || m_activeViewModel != GraphicsColorLayerModel::Mono || delta == 0)
+    if (!m_colorViewEnabled || m_activeViewModel != ColorLayerModel::Mono || delta == 0)
     {
         return false;
     }
@@ -277,14 +277,14 @@ bool GraphicsEngineChrome::shiftMonoView(const int delta)
         return true;
     }
 
-    m_activeView.model = GraphicsColorLayerModel::Mono;
+    m_activeView.model = ColorLayerModel::Mono;
     m_activeView.monoShift = static_cast<quint8>(nextShift);
     emit colorViewRequested(m_activeView);
     return true;
 }
 
-bool GraphicsEngineChrome::isSameViewMenuState(const GraphicsColorLayerModel model,
-                                               const GraphicsColorView& activeView,
+bool GraphicsEngineChrome::isSameViewMenuState(const ColorLayerModel model,
+                                               const ImageColorView& activeView,
                                                const bool enabled) const noexcept
 {
     return m_activeViewModel == model

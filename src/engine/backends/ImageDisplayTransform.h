@@ -1,19 +1,19 @@
 #pragma once
 
-#include "engine/GraphicsEngineTypes.h"
+#include "engine/GraphicsSceneTypes.h"
 
 #include <QImage>
 #include <QString>
 
-class ImageViewTransform final
+class ImageDisplayTransform final
 {
 public:
     void setSourceImage(const QImage& image);
     void clear();
 
-    void setView(GraphicsColorView view);
-    [[nodiscard]] GraphicsColorView view() const noexcept;
-    [[nodiscard]] GraphicsColorLayerModel viewModel() const;
+    void setView(ImageColorView view);
+    [[nodiscard]] ImageColorView view() const noexcept;
+    [[nodiscard]] ColorLayerModel viewModel() const;
     [[nodiscard]] bool hasViewControls() const;
     [[nodiscard]] QString viewText() const;
 
@@ -34,5 +34,5 @@ private:
     QImage m_sourceImage;
     QImage m_argbBuffer;
     QImage m_monoBuffer;
-    GraphicsColorView m_view;
+    ImageColorView m_view;
 };

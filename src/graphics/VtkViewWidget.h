@@ -1,7 +1,7 @@
 #pragma once
 
 #include "GraphicsData.h"
-#include "GraphicsViewMode.h"
+#include "VtkViewMode.h"
 
 #include <QTimer>
 #include <QWidget>
@@ -30,22 +30,22 @@ class vtkUnsignedCharArray;
  * @brief 범용 range 데이터를 2D/3D로 표시하는 재사용 가능한 Qt 위젯이다.
  *
  * @details
- * GraphicsWidget은 내부에 VTK render window를 보유한 QWidget이며,
+ * VtkViewWidget은 내부에 VTK render window를 보유한 QWidget이며,
  * QMainWindow, QDockWidget, custom panel 등 어느 Qt 컨테이너에도 붙일 수 있도록 설계한다.
  * 현재 단계에서는 최소 뼈대에 집중하고, 이후 센서별 adapter와 전처리 파이프라인을 연결한다.
  */
-class GraphicsWidget final : public QWidget
+class VtkViewWidget final : public QWidget
 {
     Q_OBJECT
 
 public:
     /**
-     * @brief GraphicsWidget 인스턴스를 생성하고 VTK 렌더링 객체를 초기화한다.
+     * @brief VtkViewWidget 인스턴스를 생성하고 VTK 렌더링 객체를 초기화한다.
      *
      * @param parent
      * Qt 부모 위젯이다. null이면 독립 위젯으로 생성된다.
      */
-    explicit GraphicsWidget(QWidget* parent = nullptr);
+    explicit VtkViewWidget(QWidget* parent = nullptr);
 
     /**
      * @brief 현재 표시 중인 데이터를 제거하고 빈 장면으로 되돌린다.
@@ -53,7 +53,7 @@ public:
      * @details
      * 센서 연결 해제나 새 데이터셋 로딩 전 초기화에 사용한다.
      */
-    void clearFrame();
+    void clearData();
 
     /**
      * @brief 공통 RangeFrame 데이터를 받아 현재 모드에 맞는 2D/3D 표현을 갱신한다.
@@ -61,7 +61,7 @@ public:
      * @param frame
      * 센서 어댑터가 정규화한 입력 프레임이다. width, height, zValues의 일관성이 맞아야 한다.
      */
-    void setFrame(const RangeFrame& frame);
+    void setRangeFrame(const RangeFrame& frame);
     void setPointCloud(const PointCloudData& cloud);
 
     /**
@@ -76,9 +76,9 @@ public:
      * @brief 표시 모드를 2D 또는 3D로 전환한다.
      *
      * @param mode
-     * GraphicsViewMode::TwoD 또는 GraphicsViewMode::ThreeD 중 하나다.
+     * VtkViewMode::TwoD 또는 VtkViewMode::ThreeD 중 하나다.
      */
-    void setViewMode(GraphicsViewMode mode);
+    void setViewMode(VtkViewMode mode);
 
     /**
      * @brief 현재 카메라를 표시 대상에 맞춰 다시 정렬한다.
@@ -103,9 +103,9 @@ public:
      * @brief 현재 표시 모드를 반환한다.
      *
      * @return
-     * GraphicsWidget이 현재 사용 중인 표시 모드다.
+     * VtkViewWidget이 현재 사용 중인 표시 모드다.
      */
-    [[nodiscard]] GraphicsViewMode viewMode() const noexcept;
+    [[nodiscard]] VtkViewMode viewMode() const noexcept;
 
 signals:
     /**
@@ -167,7 +167,7 @@ private:
 private:
     RangeFrame m_frame;
     PointCloudData m_pointCloud;
-    GraphicsViewMode m_viewMode = GraphicsViewMode::ThreeD;
+    VtkViewMode m_viewMode = VtkViewMode::ThreeD;
     bool m_preferFast2D = true;
     bool m_pointInspectionEnabled = true;
     bool m_renderQueued = false;

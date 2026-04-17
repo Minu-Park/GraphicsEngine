@@ -35,29 +35,29 @@ qt_add_executable(GraphicsEngine
     src/main.cpp
     src/engine/GraphicsEngine.cpp
     src/engine/GraphicsEngine.h
-    src/engine/GraphicsEngineTypes.h
+    src/engine/GraphicsSceneTypes.h
     src/engine/adapters/gocator/GocatorCsvRangeFrameLoader.cpp
     src/engine/adapters/gocator/GocatorCsvRangeFrameLoader.h
     src/engine/chrome/GraphicsEngineChrome.cpp
     src/engine/chrome/GraphicsEngineChrome.h
-    src/engine/color/GraphicsColorViewModel.cpp
-    src/engine/color/GraphicsColorViewModel.h
+    src/engine/color/ColorLayerCatalog.cpp
+    src/engine/color/ColorLayerCatalog.h
     src/engine/backends/ImageViewBackend.cpp
     src/engine/backends/ImageViewBackend.h
-    src/engine/backends/ImageViewTransform.cpp
-    src/engine/backends/ImageViewTransform.h
+    src/engine/backends/ImageDisplayTransform.cpp
+    src/engine/backends/ImageDisplayTransform.h
     src/engine/range/RangeFrameImageConverter.cpp
     src/engine/range/RangeFrameImageConverter.h
     src/engine/backends/VtkViewBackend.cpp
     src/engine/backends/VtkViewBackend.h
-    src/engine/io/SceneFileLoader.cpp
-    src/engine/io/SceneFileLoader.h
-    src/graphics/GraphicsWidget.cpp
-    src/graphics/GraphicsWidget.h
+    src/engine/io/GraphicsInputFileLoader.cpp
+    src/engine/io/GraphicsInputFileLoader.h
+    src/graphics/VtkViewWidget.cpp
+    src/graphics/VtkViewWidget.h
     src/graphics/ImageViewWidget.cpp
     src/graphics/ImageViewWidget.h
     src/graphics/GraphicsData.h
-    src/graphics/GraphicsViewMode.h
+    src/graphics/VtkViewMode.h
     resources/Resources.qrc
 )
 

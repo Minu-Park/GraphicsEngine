@@ -1,4 +1,4 @@
-#include "GraphicsWidget.h"
+#include "VtkViewWidget.h"
 
 #include <QMouseEvent>
 #include <QResizeEvent>
@@ -73,7 +73,7 @@ protected:
 };
 }
 
-GraphicsWidget::GraphicsWidget(QWidget* parent)
+VtkViewWidget::VtkViewWidget(QWidget* parent)
     : QWidget(parent)
     , m_renderWindow(vtkSmartPointer<vtkGenericOpenGLRenderWindow>::New())
     , m_renderer(vtkSmartPointer<vtkRenderer>::New())
@@ -91,7 +91,7 @@ GraphicsWidget::GraphicsWidget(QWidget* parent)
     initializeWidget();
 }
 
-void GraphicsWidget::clearFrame()
+void VtkViewWidget::clearData()
 {
     m_frame = {};
     m_pointCloud = {};
@@ -103,15 +103,15 @@ void GraphicsWidget::clearFrame()
     scheduleRender(true);
 }
 
-void GraphicsWidget::setFrame(const RangeFrame& frame)
+void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
 {
     if (!frame.isValid())
     {
-        throw std::invalid_argument("GraphicsWidget::setFrame received an invalid RangeFrame.");
+        throw std::invalid_argument("VtkViewWidget::setFrame received an invalid RangeFrame.");
     }
 
     // A structured range frame currently rebuilds both the image scalar data and
-    // the triangulated surface because GraphicsWidget still supports dual-purpose use.
+    // the triangulated surface because VtkViewWidget still supports dual-purpose use.
     m_frame = frame;
     m_pointCloud = {};
     m_pointCloudData->Initialize();
@@ -122,11 +122,11 @@ void GraphicsWidget::setFrame(const RangeFrame& frame)
     scheduleRender();
 }
 
-void GraphicsWidget::setPointCloud(const PointCloudData& cloud)
+void VtkViewWidget::setPointCloud(const PointCloudData& cloud)
 {
     if (!cloud.isValid())
     {
-        throw std::invalid_argument("GraphicsWidget::setPointCloud received an invalid PointCloudData.");
+        throw std::invalid_argument("VtkViewWidget::setPointCloud received an invalid PointCloudData.");
     }
 
     // The current implementation treats point-cloud display as mutually exclusive
@@ -195,17 +195,17 @@ void GraphicsWidget::setPointCloud(const PointCloudData& cloud)
         m_pointCloudActor->GetProperty()->SetColor(0.90, 0.90, 0.95);
     }
 
-    m_viewMode = GraphicsViewMode::ThreeD;
+    m_viewMode = VtkViewMode::ThreeD;
     applyViewMode();
     resetCamera();
     scheduleRender();
 }
 
-void GraphicsWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
+void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
 {
     if (polyData == nullptr)
     {
-        clearFrame();
+        clearData();
         return;
     }
 
@@ -230,7 +230,7 @@ void GraphicsWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
     scheduleRender();
 }
 
-void GraphicsWidget::setViewMode(const GraphicsViewMode mode)
+void VtkViewWidget::setViewMode(const VtkViewMode mode)
 {
     if (m_viewMode == mode)
     {
@@ -243,11 +243,11 @@ void GraphicsWidget::setViewMode(const GraphicsViewMode mode)
     scheduleRender();
 }
 
-void GraphicsWidget::resetCamera()
+void VtkViewWidget::resetCamera()
 {
     m_renderer->ResetCamera();
 
-    if (m_viewMode == GraphicsViewMode::TwoD)
+    if (m_viewMode == VtkViewMode::TwoD)
     {
         vtkCamera* camera = m_renderer->GetActiveCamera();
         camera->ParallelProjectionOn();
@@ -255,12 +255,12 @@ void GraphicsWidget::resetCamera()
     }
 }
 
-void GraphicsWidget::setPreferFast2D(const bool enabled)
+void VtkViewWidget::setPreferFast2D(const bool enabled)
 {
     m_preferFast2D = enabled;
 }
 
-void GraphicsWidget::setPointInspectionEnabled(const bool enabled)
+void VtkViewWidget::setPointInspectionEnabled(const bool enabled)
 {
     m_pointInspectionEnabled = enabled;
     if (!enabled)
@@ -269,17 +269,17 @@ void GraphicsWidget::setPointInspectionEnabled(const bool enabled)
     }
 }
 
-bool GraphicsWidget::isPointInspectionEnabled() const noexcept
+bool VtkViewWidget::isPointInspectionEnabled() const noexcept
 {
     return m_pointInspectionEnabled;
 }
 
-GraphicsViewMode GraphicsWidget::viewMode() const noexcept
+VtkViewMode VtkViewWidget::viewMode() const noexcept
 {
     return m_viewMode;
 }
 
-void GraphicsWidget::initializeWidget()
+void VtkViewWidget::initializeWidget()
 {
     m_layout = new QVBoxLayout(this);
     m_layout->setContentsMargins(0, 0, 0, 0);
@@ -337,7 +337,7 @@ void GraphicsWidget::initializeWidget()
     applyViewMode();
 }
 
-void GraphicsWidget::rebuildImagePipeline()
+void VtkViewWidget::rebuildImagePipeline()
 {
     m_imageData->Initialize();
     m_imageData->SetDimensions(m_frame.width, m_frame.height, 1);
@@ -363,7 +363,7 @@ void GraphicsWidget::rebuildImagePipeline()
     m_imageActor->SetInputData(m_imageData);
 }
 
-void GraphicsWidget::rebuildSurfacePipeline()
+void VtkViewWidget::rebuildSurfacePipeline()
 {
     vtkNew<vtkPoints> points;
     vtkNew<vtkCellArray> triangles;
@@ -441,13 +441,13 @@ void GraphicsWidget::rebuildSurfacePipeline()
     }
 }
 
-void GraphicsWidget::applyViewMode()
+void VtkViewWidget::applyViewMode()
 {
     // Renderer actor ownership is centralized here so callers can mutate data
     // first and then switch modes without duplicating visibility bookkeeping.
     m_renderer->RemoveAllViewProps();
 
-    if (m_viewMode == GraphicsViewMode::TwoD)
+    if (m_viewMode == VtkViewMode::TwoD)
     {
         m_pointPicker->InitializePickList();
         m_renderer->AddActor(m_imageActor);
@@ -473,7 +473,7 @@ void GraphicsWidget::applyViewMode()
     }
 }
 
-bool GraphicsWidget::computeScalarRange(double& minValue, double& maxValue, const bool useWorldZ) const
+bool VtkViewWidget::computeScalarRange(double& minValue, double& maxValue, const bool useWorldZ) const
 {
     bool foundValue = false;
     double localMin = std::numeric_limits<double>::max();
@@ -505,10 +505,10 @@ bool GraphicsWidget::computeScalarRange(double& minValue, double& maxValue, cons
     return true;
 }
 
-void GraphicsWidget::updateHoverInfo(const QPoint& widgetPosition)
+void VtkViewWidget::updateHoverInfo(const QPoint& widgetPosition)
 {
     if (!m_pointInspectionEnabled
-        || m_viewMode != GraphicsViewMode::ThreeD
+        || m_viewMode != VtkViewMode::ThreeD
         || m_resizeInProgress
         || m_vtkWidget == nullptr
         || !m_vtkWidget->isVisible()
@@ -568,7 +568,7 @@ void GraphicsWidget::updateHoverInfo(const QPoint& widgetPosition)
     emit hoverInfoChanged(detail);
 }
 
-void GraphicsWidget::scheduleRender(const bool allowEmpty)
+void VtkViewWidget::scheduleRender(const bool allowEmpty)
 {
     if (m_renderQueued || m_renderWindow == nullptr || m_vtkWidget == nullptr)
     {
@@ -595,7 +595,7 @@ void GraphicsWidget::scheduleRender(const bool allowEmpty)
     });
 }
 
-void GraphicsWidget::beginInteractiveResize()
+void VtkViewWidget::beginInteractiveResize()
 {
     m_resizeInProgress = true;
     emit hoverInfoChanged(QString());
@@ -605,9 +605,9 @@ void GraphicsWidget::beginInteractiveResize()
     }
 }
 
-bool GraphicsWidget::hasRenderableContent() const noexcept
+bool VtkViewWidget::hasRenderableContent() const noexcept
 {
-    if (m_viewMode == GraphicsViewMode::TwoD)
+    if (m_viewMode == VtkViewMode::TwoD)
     {
         return m_imageData != nullptr && m_imageData->GetPointData() != nullptr && m_imageData->GetNumberOfPoints() > 0;
     }
@@ -616,4 +616,4 @@ bool GraphicsWidget::hasRenderableContent() const noexcept
         || (m_surfaceData != nullptr && m_surfaceData->GetNumberOfPoints() > 0);
 }
 
-#include "GraphicsWidget.moc"
+#include "VtkViewWidget.moc"

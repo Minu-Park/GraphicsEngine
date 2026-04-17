@@ -8,7 +8,7 @@
 1. 외부 입력은 `GraphicsEngine` public API로 들어옴.
 2. `GraphicsEngine`이 scene state와 현재 display mode를 결정함.
 3. `QStackedLayout`으로 2D backend 또는 3D backend를 선택함.
-4. 실제 렌더링은 `ImageViewWidget` 또는 `GraphicsWidget`이 수행함.
+4. 실제 렌더링은 `ImageViewWidget` 또는 `VtkViewWidget`이 수행함.
 5. toolbar/statusbar/mode popup/color view UI는 `GraphicsEngineChrome`이 담당함.
 
 ## 디렉터리 맵
@@ -21,11 +21,11 @@
   - scene data 보관.
   - display mode routing.
   - backend stack orchestration.
-- `src/engine/GraphicsEngineTypes.h`
+- `src/engine/GraphicsSceneTypes.h`
   - `GraphicsDisplayMode`
-  - `GraphicsChannel`
-  - `GraphicsColorView`
-  - `GraphicsSceneData`
+  - `RangeFrameChannel`
+  - `ImageColorView`
+  - `GraphicsScenePayload`
   - `GraphicsDisplayOptions`
 - `src/engine/chrome/GraphicsEngineChrome.{h,cpp}`
   - toolbar/statusbar/action/menu UI.
@@ -37,7 +37,7 @@
   - image color view 변환 연결.
   - `RangeFrame -> QImage` 변환 연결.
   - `ImageViewWidget`에 표시 요청.
-- `src/engine/backends/ImageViewTransform.{h,cpp}`
+- `src/engine/backends/ImageDisplayTransform.{h,cpp}`
   - source image와 display image 분리.
   - RGB/CMYK/HSL/HSV/YUV/Gray/Alpha layer view.
   - 16-bit mono window view.
@@ -45,12 +45,12 @@
   - `RangeFrame` organized buffer를 `QImage::Format_Grayscale16`로 변환.
   - 재사용 버퍼 보유.
   - `Range`, `Intensity`, `Confidence` 채널 선택.
-- `src/engine/color/GraphicsColorViewModel.{h,cpp}`
+- `src/engine/color/ColorLayerCatalog.{h,cpp}`
   - color model 이름, channel label, mask, default view 정의.
 - `src/engine/backends/VtkViewBackend.{h,cpp}`
   - 3D backend adapter.
-  - range surface, point cloud, geometry file을 `GraphicsWidget`으로 전달.
-- `src/engine/io/SceneFileLoader.{h,cpp}`
+  - range surface, point cloud, geometry file을 `VtkViewWidget`으로 전달.
+- `src/engine/io/GraphicsInputFileLoader.{h,cpp}`
   - 파일 타입 분기.
   - image / Gocator CSV / geometry 경로 연결.
 - `src/engine/adapters/gocator/GocatorCsvRangeFrameLoader.{h,cpp}`
@@ -58,7 +58,7 @@
 - `src/graphics/ImageViewWidget.{h,cpp}`
   - 경량 2D 렌더러.
   - `QGraphicsView`, zoom, fit, hover text.
-- `src/graphics/GraphicsWidget.{h,cpp}`
+- `src/graphics/VtkViewWidget.{h,cpp}`
   - VTK 렌더러.
   - surface, point cloud, geometry 표시.
   - 3D point inspection.
@@ -76,13 +76,13 @@
 - `GraphicsEngine::setPointCloud(const PointCloudData&)`
   - point cloud 입력.
   - `PointCloud3D`에서 사용.
-- `GraphicsEngine::setSceneData(const GraphicsSceneData&)`
+- `GraphicsEngine::setSceneData(const GraphicsScenePayload&)`
   - image/range/point cloud 묶음 입력.
 - `GraphicsEngine::setDisplayMode(GraphicsDisplayMode)`
   - 현재 scene에서 사용 가능한 mode만 허용.
-- `GraphicsEngine::setActiveChannel(GraphicsChannel)`
+- `GraphicsEngine::setActiveChannel(RangeFrameChannel)`
   - `RangeFrame`의 2D 표시 채널 선택.
-- `GraphicsEngine::setColorView(GraphicsColorView)`
+- `GraphicsEngine::setColorView(ImageColorView)`
   - image 2D color/layer/mono 표시 변환 선택.
 
 ## Scene State 규칙
@@ -118,7 +118,7 @@
 ## 2D Image Path
 1. `GraphicsEngine::setImage()`
 2. `ImageViewBackend::setImage()`
-3. `ImageViewTransform::setSourceImage()`
+3. `ImageDisplayTransform::setSourceImage()`
 4. `ImageViewBackend::refreshImageView()`
 5. `ImageViewWidget::setHoverSourceImage(source)`
 6. `ImageViewWidget::setImage(display)`
@@ -146,7 +146,7 @@
 1. `GraphicsEngine::setRangeFrame()`
 2. `setDisplayMode(Surface3D)`
 3. `VtkViewBackend::setRangeFrame()`
-4. `GraphicsWidget::setFrame()`
+4. `VtkViewWidget::setRangeFrame()`
 5. surface polydata 재구성.
 
 현재 상태:
@@ -162,7 +162,7 @@
 ## 3D PointCloud Path
 1. `GraphicsEngine::setPointCloud()`
 2. `VtkViewBackend::setPointCloud()`
-3. `GraphicsWidget::setPointCloud()`
+3. `VtkViewWidget::setPointCloud()`
 4. VTK points/vertices 생성.
 
 현재 상태:
@@ -181,7 +181,7 @@
 
 분기:
 - image suffix: `QImage(filePath)` 후 `setImage()`.
-- Gocator CSV: `SceneFileLoader::loadGocatorCsv()` 후 `setRangeFrame()`, `Surface3D`로 전환.
+- Gocator CSV: `GraphicsInputFileLoader::loadGocatorCsv()` 후 `setRangeFrame()`, `Surface3D`로 전환.
 - geometry: `VtkViewBackend::loadGeometryFile()`.
 
 현재 geometry 지원:
@@ -212,7 +212,7 @@
 - range frame 물리 좌표/원본 높이값 hover는 아직 검증 필요.
 
 ### 3D
-- `GraphicsWidget` mouse move.
+- `VtkViewWidget` mouse move.
 - `vtkPointPicker` 기반.
 - XYZ, scalar/RGB 표시.
 - resize/render 중 pick 부담 주의.
@@ -221,13 +221,13 @@
 - live camera image 변환: `src/main.cpp`, `Camera/C++/Utility/Qt/QtConverter.h`
 - engine routing: `src/engine/GraphicsEngine.cpp`
 - mode availability: `GraphicsEngine::updateModeActions()`
-- image color layer: `src/engine/backends/ImageViewTransform.cpp`
+- image color layer: `src/engine/backends/ImageDisplayTransform.cpp`
 - range 2D 변환: `src/engine/range/RangeFrameImageConverter.cpp`
 - 2D zoom/fit/hover: `src/graphics/ImageViewWidget.cpp`
 - toolbar/statusbar: `src/engine/chrome/GraphicsEngineChrome.cpp`
 - QSS: `resources/Style.qss`
 - Gocator CSV parse: `src/engine/adapters/gocator/GocatorCsvRangeFrameLoader.cpp`
-- 3D range surface: `src/graphics/GraphicsWidget.cpp`
+- 3D range surface: `src/graphics/VtkViewWidget.cpp`
 - 3D adapter: `src/engine/backends/VtkViewBackend.cpp`
 
 ## 유지 규칙
@@ -244,4 +244,4 @@
 - `Surface3D`, `PointCloud3D` 기능 확장.
 - live 3D camera ingest.
 - sensor adapter 정식화.
-- `GraphicsSceneData::intensityImage`, `confidenceImage` routing.
+- `GraphicsScenePayload::intensityImage`, `confidenceImage` routing.

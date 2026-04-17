@@ -26,7 +26,7 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
     refreshImageView();
 }
 
-void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const GraphicsChannel channel)
+void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
 {
     // RangeFrame is normalized into a displayable grayscale image here so the
     // lightweight 2D widget can stay QImage-based and sensor-agnostic.
@@ -44,11 +44,11 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const GraphicsChan
     m_widget->setImage(rangeImage);
 }
 
-void ImageViewBackend::setColorView(const GraphicsColorView view)
+void ImageViewBackend::setColorView(const ImageColorView view)
 {
-    const GraphicsColorView previousView = m_viewTransform.view();
+    const ImageColorView previousView = m_viewTransform.view();
     m_viewTransform.setView(view);
-    const GraphicsColorView nextView = m_viewTransform.view();
+    const ImageColorView nextView = m_viewTransform.view();
     if (previousView.model == nextView.model
         && previousView.mask == nextView.mask
         && previousView.monoShift == nextView.monoShift
@@ -130,7 +130,7 @@ QString ImageViewBackend::statusSummary() const
         .arg(imageFormatSummary(image));
 }
 
-GraphicsColorView ImageViewBackend::colorView() const noexcept
+ImageColorView ImageViewBackend::colorView() const noexcept
 {
     return m_viewTransform.view();
 }
@@ -140,7 +140,7 @@ QString ImageViewBackend::colorViewText() const
     return m_viewTransform.viewText();
 }
 
-GraphicsColorLayerModel ImageViewBackend::colorLayerModel() const
+ColorLayerModel ImageViewBackend::colorLayerModel() const
 {
     return m_viewTransform.viewModel();
 }

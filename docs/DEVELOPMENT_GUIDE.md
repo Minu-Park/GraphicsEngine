@@ -47,7 +47,7 @@ git diff --check
 ### 2D 이미지 표시 수정
 수정 위치:
 - `src/engine/backends/ImageViewBackend.cpp`
-- `src/engine/backends/ImageViewTransform.cpp`
+- `src/engine/backends/ImageDisplayTransform.cpp`
 - `src/graphics/ImageViewWidget.cpp`
 
 체크:
@@ -70,12 +70,12 @@ git diff --check
 
 ### Color View 수정
 수정 위치:
-- `src/engine/color/GraphicsColorViewModel.cpp`
-- `src/engine/backends/ImageViewTransform.cpp`
+- `src/engine/color/ColorLayerCatalog.cpp`
+- `src/engine/backends/ImageDisplayTransform.cpp`
 - `src/engine/chrome/GraphicsEngineChrome.cpp`
 
 체크:
-- `GraphicsColorView` 기본값과 menu state 일치.
+- `ImageColorView` 기본값과 menu state 일치.
 - all-channel view는 source image 반환 가능.
 - mono window shift 범위 clamp.
 - statusbar `View:` 텍스트 갱신.
@@ -94,7 +94,7 @@ git diff --check
 ### 3D Surface 수정
 수정 위치:
 - `src/engine/backends/VtkViewBackend.cpp`
-- `src/graphics/GraphicsWidget.cpp`
+- `src/graphics/VtkViewWidget.cpp`
 
 체크:
 - `RangeFrame` scale/offset 반영.
@@ -106,7 +106,7 @@ git diff --check
 수정 위치:
 - `src/graphics/GraphicsData.h`
 - `src/engine/backends/VtkViewBackend.cpp`
-- `src/graphics/GraphicsWidget.cpp`
+- `src/graphics/VtkViewWidget.cpp`
 
 체크:
 - `xyz.size() % 3 == 0`.
@@ -117,7 +117,7 @@ git diff --check
 
 ### 파일 로딩 수정
 수정 위치:
-- `src/engine/io/SceneFileLoader.cpp`
+- `src/engine/io/GraphicsInputFileLoader.cpp`
 - `src/engine/adapters/...`
 - `src/engine/GraphicsEngine.cpp`
 
@@ -158,10 +158,10 @@ src/engine/adapters/<sensor>/
 ## 디버깅 포인트
 - 화면이 안 바뀜: `GraphicsEngine::refreshVisibleBackend()`.
 - mode 버튼 비활성: `GraphicsEngine::updateModeActions()`.
-- 2D 색이 이상함: `ImageViewTransform::displayImage()`.
+- 2D 색이 이상함: `ImageDisplayTransform::displayImage()`.
 - 2D hover 값 이상함: `ImageViewWidget::updateHoverInfo()`.
 - range 2D 명암 이상함: `RangeFrameImageConverter::computeChannelRange()`.
-- 3D surface 깨짐: `GraphicsWidget::rebuildSurfacePipeline()`.
+- 3D surface 깨짐: `VtkViewWidget::rebuildSurfacePipeline()`.
 - point cloud 안 보임: `PointCloudData::isValid()`, `VtkViewBackend::setPointCloud()`.
 - statusbar 이상함: `GraphicsEngine::refreshStatusBar()`, `GraphicsEngineChrome::setStatusTexts()`.
 
@@ -178,7 +178,7 @@ src/engine/adapters/<sensor>/
 
 ## 변경 전 판단 기준
 - 성능 경로인가: copy/allocation/render 호출 먼저 확인.
-- API 변경인가: `GraphicsEngineTypes.h`, public method signature 변경 여부 확인.
+- API 변경인가: `GraphicsSceneTypes.h`, public method signature 변경 여부 확인.
 - backend 경계 침범인가: 2D 코드에 VTK, 3D 코드에 image widget 정책이 들어가는지 확인.
 - sensor 종속인가: adapter 밖에 SDK 타입이 새는지 확인.
 - GUI 리디자인인가: 작게 끝낼 수 있는지 확인.

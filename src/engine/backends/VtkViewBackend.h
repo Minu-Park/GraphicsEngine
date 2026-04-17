@@ -1,11 +1,11 @@
 #pragma once
 
-#include "engine/GraphicsEngineTypes.h"
+#include "engine/GraphicsSceneTypes.h"
 
 #include <QString>
 #include <QWidget>
 
-class GraphicsWidget;
+class VtkViewWidget;
 
 class VtkViewBackend final : public QWidget
 {
@@ -35,7 +35,7 @@ signals:
     void hoverInfoChanged(const QString& text);
 
 private:
-    GraphicsWidget* m_widget = nullptr;
+    VtkViewWidget* m_widget = nullptr;
     PointCloudData m_cloud;
     QString m_statusSummary;
 };

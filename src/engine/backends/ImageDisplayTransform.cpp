@@ -1,6 +1,6 @@
-#include "ImageViewTransform.h"
+#include "ImageDisplayTransform.h"
 
-#include "engine/color/GraphicsColorViewModel.h"
+#include "engine/color/ColorLayerCatalog.h"
 
 #include <QColor>
 #include <QSize>
@@ -15,13 +15,13 @@ namespace
 }
 }
 
-void ImageViewTransform::setSourceImage(const QImage& image)
+void ImageDisplayTransform::setSourceImage(const QImage& image)
 {
     m_sourceImage = image;
     normalizeView();
 }
 
-void ImageViewTransform::clear()
+void ImageDisplayTransform::clear()
 {
     m_sourceImage = QImage();
     m_argbBuffer = QImage();
@@ -29,27 +29,27 @@ void ImageViewTransform::clear()
     m_view = {};
 }
 
-void ImageViewTransform::setView(const GraphicsColorView view)
+void ImageDisplayTransform::setView(const ImageColorView view)
 {
     m_view = view;
     normalizeView();
 }
 
-GraphicsColorView ImageViewTransform::view() const noexcept
+ImageColorView ImageDisplayTransform::view() const noexcept
 {
     return m_view;
 }
 
-GraphicsColorLayerModel ImageViewTransform::viewModel() const
+ColorLayerModel ImageDisplayTransform::viewModel() const
 {
     if (m_sourceImage.isNull())
     {
-        return GraphicsColorLayerModel::Source;
+        return ColorLayerModel::Source;
     }
 
     if (m_sourceImage.format() == QImage::Format_Grayscale16)
     {
-        return GraphicsColorLayerModel::Mono;
+        return ColorLayerModel::Mono;
     }
 
     switch (m_sourceImage.pixelFormat().colorModel())
@@ -57,45 +57,45 @@ GraphicsColorLayerModel ImageViewTransform::viewModel() const
     case QPixelFormat::RGB:
     case QPixelFormat::BGR:
     case QPixelFormat::Indexed:
-        return GraphicsColorLayerModel::RGB;
+        return ColorLayerModel::RGB;
     case QPixelFormat::CMYK:
-        return GraphicsColorLayerModel::CMYK;
+        return ColorLayerModel::CMYK;
     case QPixelFormat::HSL:
-        return GraphicsColorLayerModel::HSL;
+        return ColorLayerModel::HSL;
     case QPixelFormat::HSV:
-        return GraphicsColorLayerModel::HSV;
+        return ColorLayerModel::HSV;
     case QPixelFormat::YUV:
-        return GraphicsColorLayerModel::YUV;
+        return ColorLayerModel::YUV;
     case QPixelFormat::Grayscale:
         if (m_sourceImage.depth() > 8)
         {
-            return GraphicsColorLayerModel::Mono;
+            return ColorLayerModel::Mono;
         }
-        return GraphicsColorLayerModel::Grayscale;
+        return ColorLayerModel::Grayscale;
     case QPixelFormat::Alpha:
-        return GraphicsColorLayerModel::Alpha;
+        return ColorLayerModel::Alpha;
     default:
         break;
     }
 
-    return GraphicsColorLayerModel::Source;
+    return ColorLayerModel::Source;
 }
 
-bool ImageViewTransform::hasViewControls() const
+bool ImageDisplayTransform::hasViewControls() const
 {
-    return viewModel() != GraphicsColorLayerModel::Source;
+    return viewModel() != ColorLayerModel::Source;
 }
 
-QString ImageViewTransform::viewText() const
+QString ImageDisplayTransform::viewText() const
 {
-    if (m_view.model == GraphicsColorLayerModel::Mono)
+    if (m_view.model == ColorLayerModel::Mono)
     {
         return QStringLiteral("Mono%1 8-bit LSB+%2")
             .arg(m_view.monoSourceBits)
             .arg(m_view.monoShift);
     }
 
-    const QStringList labels = GraphicsColorViewModel::channelLabels(m_view.model);
+    const QStringList labels = ColorLayerCatalog::channelLabels(m_view.model);
     if (!labels.isEmpty())
     {
         QString text;
@@ -107,20 +107,20 @@ QString ImageViewTransform::viewText() const
             }
         }
 
-        return text.isEmpty() || m_view.mask == GraphicsColorViewModel::allMaskForModel(m_view.model)
-             ? GraphicsColorViewModel::modelName(m_view.model)
+        return text.isEmpty() || m_view.mask == ColorLayerCatalog::allMaskForModel(m_view.model)
+             ? ColorLayerCatalog::modelName(m_view.model)
              : text;
     }
 
     return QStringLiteral("Source");
 }
 
-const QImage& ImageViewTransform::sourceImage() const noexcept
+const QImage& ImageDisplayTransform::sourceImage() const noexcept
 {
     return m_sourceImage;
 }
 
-QImage ImageViewTransform::displayImage()
+QImage ImageDisplayTransform::displayImage()
 {
     if (m_sourceImage.isNull())
     {
@@ -128,16 +128,16 @@ QImage ImageViewTransform::displayImage()
     }
 
     normalizeView();
-    if (m_view.model == GraphicsColorLayerModel::Source)
+    if (m_view.model == ColorLayerModel::Source)
     {
         return m_sourceImage;
     }
-    const quint8 allMask = GraphicsColorViewModel::allMaskForModel(m_view.model);
+    const quint8 allMask = ColorLayerCatalog::allMaskForModel(m_view.model);
     if (allMask != 0U && m_view.mask == allMask)
     {
         return m_sourceImage;
     }
-    if (m_view.model == GraphicsColorLayerModel::Mono)
+    if (m_view.model == ColorLayerModel::Mono)
     {
         return buildMonoWindowImage();
     }
@@ -149,20 +149,20 @@ QImage ImageViewTransform::displayImage()
     return m_sourceImage;
 }
 
-void ImageViewTransform::normalizeView()
+void ImageDisplayTransform::normalizeView()
 {
-    const GraphicsColorLayerModel model = viewModel();
-    if (model == GraphicsColorLayerModel::Source)
+    const ColorLayerModel model = viewModel();
+    if (model == ColorLayerModel::Source)
     {
         m_view = {};
         return;
     }
     if (m_view.model != model)
     {
-        m_view = GraphicsColorViewModel::defaultViewForModel(model);
+        m_view = ColorLayerCatalog::defaultViewForModel(model);
     }
 
-    const quint8 allMask = GraphicsColorViewModel::allMaskForModel(model);
+    const quint8 allMask = ColorLayerCatalog::allMaskForModel(model);
     if (allMask != 0U)
     {
         m_view.mask = static_cast<quint8>(m_view.mask & allMask);
@@ -173,7 +173,7 @@ void ImageViewTransform::normalizeView()
         return;
     }
 
-    if (model == GraphicsColorLayerModel::Mono)
+    if (model == ColorLayerModel::Mono)
     {
         const auto sourceBits = static_cast<quint8>(monoSourceBits());
         m_view.monoSourceBits = sourceBits;
@@ -183,7 +183,7 @@ void ImageViewTransform::normalizeView()
     }
 }
 
-void ImageViewTransform::ensureArgbBuffer(const QSize& size)
+void ImageDisplayTransform::ensureArgbBuffer(const QSize& size)
 {
     if (m_argbBuffer.size() == size && m_argbBuffer.format() == QImage::Format_ARGB32)
     {
@@ -193,7 +193,7 @@ void ImageViewTransform::ensureArgbBuffer(const QSize& size)
     m_argbBuffer = QImage(size, QImage::Format_ARGB32);
 }
 
-void ImageViewTransform::ensureMonoBuffer(const QSize& size)
+void ImageDisplayTransform::ensureMonoBuffer(const QSize& size)
 {
     if (m_monoBuffer.size() == size && m_monoBuffer.format() == QImage::Format_Grayscale8)
     {
@@ -203,7 +203,7 @@ void ImageViewTransform::ensureMonoBuffer(const QSize& size)
     m_monoBuffer = QImage(size, QImage::Format_Grayscale8);
 }
 
-QImage ImageViewTransform::buildLayerImage()
+QImage ImageDisplayTransform::buildLayerImage()
 {
     ensureArgbBuffer(m_sourceImage.size());
     const QImage source = m_sourceImage.convertToFormat(QImage::Format_ARGB32);
@@ -219,13 +219,13 @@ QImage ImageViewTransform::buildLayerImage()
             QColor filtered;
             switch (m_view.model)
             {
-            case GraphicsColorLayerModel::RGB:
+            case ColorLayerModel::RGB:
                 filtered = QColor::fromRgb((m_view.mask & 0x01U) != 0U ? qRed(pixel) : 0,
                                            (m_view.mask & 0x02U) != 0U ? qGreen(pixel) : 0,
                                            (m_view.mask & 0x04U) != 0U ? qBlue(pixel) : 0,
                                            qAlpha(pixel));
                 break;
-            case GraphicsColorLayerModel::CMYK:
+            case ColorLayerModel::CMYK:
             {
                 const QColor cmyk = sourceColor.toCmyk();
                 filtered = QColor::fromCmyk((m_view.mask & 0x01U) != 0U ? cmyk.cyan() : 0,
@@ -235,7 +235,7 @@ QImage ImageViewTransform::buildLayerImage()
                                             cmyk.alpha());
                 break;
             }
-            case GraphicsColorLayerModel::HSL:
+            case ColorLayerModel::HSL:
             {
                 const QColor hsl = sourceColor.toHsl();
                 filtered = QColor::fromHsl((m_view.mask & 0x01U) != 0U ? hsl.hslHue() : 0,
@@ -244,7 +244,7 @@ QImage ImageViewTransform::buildLayerImage()
                                            hsl.alpha());
                 break;
             }
-            case GraphicsColorLayerModel::HSV:
+            case ColorLayerModel::HSV:
             {
                 const QColor hsv = sourceColor.toHsv();
                 filtered = QColor::fromHsv((m_view.mask & 0x01U) != 0U ? hsv.hsvHue() : 0,
@@ -253,7 +253,7 @@ QImage ImageViewTransform::buildLayerImage()
                                            hsv.alpha());
                 break;
             }
-            case GraphicsColorLayerModel::YUV:
+            case ColorLayerModel::YUV:
             {
                 const int r = qRed(pixel);
                 const int g = qGreen(pixel);
@@ -270,13 +270,13 @@ QImage ImageViewTransform::buildLayerImage()
                                            qAlpha(pixel));
                 break;
             }
-            case GraphicsColorLayerModel::Grayscale:
+            case ColorLayerModel::Grayscale:
             {
                 const int gray = qGray(pixel);
                 filtered = QColor::fromRgb(gray, gray, gray, qAlpha(pixel));
                 break;
             }
-            case GraphicsColorLayerModel::Alpha:
+            case ColorLayerModel::Alpha:
             {
                 const int alpha = qAlpha(pixel);
                 filtered = QColor::fromRgb(alpha, alpha, alpha, 255);
@@ -293,7 +293,7 @@ QImage ImageViewTransform::buildLayerImage()
     return m_argbBuffer;
 }
 
-QImage ImageViewTransform::buildMonoWindowImage()
+QImage ImageDisplayTransform::buildMonoWindowImage()
 {
     ensureMonoBuffer(m_sourceImage.size());
     const quint16 mask = static_cast<quint16>((1U << m_view.monoWindowBits) - 1U);
@@ -313,7 +313,7 @@ QImage ImageViewTransform::buildMonoWindowImage()
     return m_monoBuffer;
 }
 
-int ImageViewTransform::monoSourceBits() const noexcept
+int ImageDisplayTransform::monoSourceBits() const noexcept
 {
     if (m_sourceImage.format() == QImage::Format_Grayscale16)
     {

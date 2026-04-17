@@ -1,6 +1,6 @@
 #pragma once
 
-#include "GraphicsEngineTypes.h"
+#include "GraphicsSceneTypes.h"
 
 #include <QElapsedTimer>
 #include <QString>
@@ -67,7 +67,7 @@ public:
      * @param sceneData
      * image, range, point cloud를 선택적으로 포함하는 상위 입력 컨테이너다.
      */
-    void setSceneData(const GraphicsSceneData& sceneData);
+    void setSceneData(const GraphicsScenePayload& sceneData);
 
     /**
      * @brief 현재 표시 모드를 변경한다.
@@ -83,8 +83,8 @@ public:
      * @param channel
      * Range, Intensity, Confidence 중 하나다.
      */
-    void setActiveChannel(GraphicsChannel channel);
-    void setColorView(GraphicsColorView view);
+    void setActiveChannel(RangeFrameChannel channel);
+    void setColorView(ImageColorView view);
 
     /**
      * @brief 표시 옵션을 변경한다.
@@ -118,7 +118,7 @@ public:
      * @return
      * RangeFrame 표시 시 사용하는 채널이다.
      */
-    [[nodiscard]] GraphicsChannel activeChannel() const noexcept;
+    [[nodiscard]] RangeFrameChannel activeChannel() const noexcept;
 
 private:
     /**
@@ -224,10 +224,10 @@ private:
     [[nodiscard]] QString displayModeText() const;
 
 private:
-    GraphicsSceneData m_sceneData;
+    GraphicsScenePayload m_sceneData;
     GraphicsDisplayMode m_displayMode = GraphicsDisplayMode::Image2D;
-    GraphicsChannel m_activeChannel = GraphicsChannel::Range;
-    GraphicsColorView m_colorView = {GraphicsColorLayerModel::RGB, 0x07U};
+    RangeFrameChannel m_activeChannel = RangeFrameChannel::Range;
+    ImageColorView m_colorView = {ColorLayerModel::RGB, 0x07U};
     GraphicsDisplayOptions m_displayOptions;
     bool m_hasStandaloneGeometryData = false;
 

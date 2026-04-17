@@ -1,11 +1,11 @@
-#include "SceneFileLoader.h"
+#include "GraphicsInputFileLoader.h"
 
 #include "engine/adapters/gocator/GocatorCsvRangeFrameLoader.h"
 
 #include <QFileInfo>
 #include <QStringList>
 
-bool SceneFileLoader::isImageFile(const QString& filePath)
+bool GraphicsInputFileLoader::isImageFile(const QString& filePath)
 {
     const QString suffix = QFileInfo(filePath).suffix().toLower();
     static const QStringList kImageSuffixes{
@@ -14,12 +14,12 @@ bool SceneFileLoader::isImageFile(const QString& filePath)
     return kImageSuffixes.contains(suffix);
 }
 
-bool SceneFileLoader::isGocatorCsvFile(const QString& filePath)
+bool GraphicsInputFileLoader::isGocatorCsvFile(const QString& filePath)
 {
     return GocatorCsvRangeFrameLoader::canLoad(filePath);
 }
 
-std::optional<RangeFrame> SceneFileLoader::loadGocatorCsv(const QString& filePath)
+std::optional<RangeFrame> GraphicsInputFileLoader::loadGocatorCsv(const QString& filePath)
 {
     return GocatorCsvRangeFrameLoader::load(filePath);
 }

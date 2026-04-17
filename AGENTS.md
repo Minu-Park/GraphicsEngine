@@ -18,13 +18,13 @@
 ## Current Map
 - `src/engine`
   - `GraphicsEngine`: public API, backend orchestration
-  - `GraphicsEngineTypes`: display mode/channel/scene/point cloud types
+  - `GraphicsSceneTypes`: display mode/range channel/scene payload/color view types
   - `backends/ImageViewBackend`: lightweight 2D path
   - `backends/VtkViewBackend`: VTK 3D path
   - `chrome/GraphicsEngineChrome`: toolbar/statusbar/actions
 - `src/graphics`
   - `ImageViewWidget`: 2D image view
-  - `GraphicsWidget`: VTK 3D/range/surface experiments
+  - `VtkViewWidget`: VTK 3D/range/surface experiments
 - `resources`: icons, app icon, QSS
 - `Camera`: Basler pylon camera submodule
 - `docs/DEVELOPMENT_GUIDE.md`: 혼자 수정하기 위한 개발 가이드
@@ -32,7 +32,7 @@
 ## Active State
 - `setImage`, `setRangeFrame`, `setPointCloud`, `setSceneData` API 있음.
 - 2D/3D backend 분리 진행 중.
-- `ImageViewTransform`으로 source/display image 분리.
+- `ImageDisplayTransform`으로 source/display image 분리.
 - color view 공통 모델 있음.
 - `RangeFrame -> Grayscale16 QImage` 재사용 fast path 있음.
 - load file 분기: image / Gocator CSV / geometry.
@@ -70,4 +70,4 @@
 - 종결은 `함`, `했음` 위주.
 
 ## Latest Log
-- `2026-04-17` `Git Prep`: Camera submodule 포함, 구조 문서/개발 가이드 최신화, 2D reset view 없음 정책 반영. public API 유지.
+- `2026-04-17` `Naming Cleanup`: `GraphicsEngine` 유지, internal type/file 이름 의미 기준 정렬. 2D `ImageViewWidget` / 3D `VtkViewWidget` 유지.
