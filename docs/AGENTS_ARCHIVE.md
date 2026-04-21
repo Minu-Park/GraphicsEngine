@@ -320,3 +320,19 @@
 - 이후 기존 2D 스택을 임시 포트했지만, 현재는 경량 2D 이미지 뷰로 다시 정리하는 방향으로 전환했다.
 - `Engine API`, `Backend Split` 단계에서 `GraphicsEngine` 상위 API와 2D/3D backend 분리의 기본 골격을 세웠다.
 - `2D Fast Path`, `File Loading`, `Native Styling` 단계에서 `RangeFrame -> Grayscale16` 재사용 버퍼, 파일 타입별 로딩 분기, 네이티브 Qt 룩 복구 작업을 누적했다.
+
+- `2026-04-21` `Basler Blaze Live Plan`
+  - blaze live 연결 구현 방향을 점검했다. 기존 2D grab callback은 `setImage()`로 연결되어 있고, 3D path는 `Camera::registerGrab3DCallback()`과 `CPylonDataContainer` 기반 adapter를 통해 `RangeFrame`/`PointCloudData`로 정규화하는 방향이 적합하다.
+  - 코드 변경 없음. 문서 로그만 기록.
+
+- `2026-04-21` `Adapter Vendor Product Layout`
+  - sensor adapter 경로 규칙을 `src/engine/adapters/<Vendor>/<Product>/`로 정리했다.
+  - Gocator CSV adapter를 `src/engine/adapters/LMI/Gocator/`로 이동하고 CMake/include/docs/README 참조를 갱신했다.
+  - blaze adapter 예정 경로는 `src/engine/adapters/Basler/Blaze/BlazeAdapter.*`로 문서화했다.
+  - 검증: `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Basler Blaze Adapter`
+  - `src/engine/adapters/Basler/Blaze/BlazeAdapter.*`를 추가했다. blaze `CPylonDataContainer`의 `Coord3D_ABC32f` Range component를 organized `RangeFrame`과 `PointCloudData`로 변환한다.
+  - Intensity/Confidence component는 `Mono8/Mono16/Confidence8/Confidence16` 기준으로 `RangeFrame` 채널에 복사하고, point cloud RGB는 intensity grayscale로 채운다.
+  - `main.cpp`에 `registerGrab3DCallback()` 연결을 추가해 live 3D grab을 `GraphicsEngine::setSceneData()`로 전달한다. 기본 표시는 `Range2D`, point cloud mode는 기존 전환을 재사용한다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.

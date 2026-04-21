@@ -64,8 +64,11 @@
 - `src/engine/io/GraphicsInputFileLoader.{h,cpp}`
   - 파일 타입 분기.
   - image / Gocator CSV / geometry 경로 연결.
-- `src/engine/adapters/gocator/GocatorCsvRangeFrameLoader.{h,cpp}`
+- `src/engine/adapters/LMI/Gocator/GocatorCsvRangeFrameLoader.{h,cpp}`
   - Gocator CSV를 `RangeFrame`으로 변환.
+  - sensor adapter 경로는 `adapters/<Vendor>/<Product>` 규칙 사용.
+- `src/engine/adapters/Basler/Blaze/BlazeAdapter.{h,cpp}`
+  - blaze `CPylonDataContainer`를 `RangeFrame`/`PointCloudData`로 변환.
 - `src/graphics/ImageViewWidget.{h,cpp}`
   - 경량 2D 렌더러.
   - `QGraphicsView`, zoom, fit, hover text.
@@ -276,7 +279,7 @@
 - graph rendering: `src/graphics/GraphViewWidget.cpp`
 - toolbar/statusbar: `src/engine/chrome/GraphicsEngineChrome.cpp`
 - QSS: `resources/Style.qss`
-- Gocator CSV parse: `src/engine/adapters/gocator/GocatorCsvRangeFrameLoader.cpp`
+- Gocator CSV parse: `src/engine/adapters/LMI/Gocator/GocatorCsvRangeFrameLoader.cpp`
 - 3D range surface: `src/graphics/VtkViewWidget.cpp`
 - 3D adapter: `src/engine/backends/VtkViewBackend.cpp`
 

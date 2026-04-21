@@ -163,16 +163,20 @@ git diff --check
 2. SDK frame을 `QImage`, `RangeFrame`, `PointCloudData` 중 하나로 변환.
 3. `GraphicsEngine` public API로 전달.
 4. engine/core 타입에 SDK include 추가 금지.
-5. sample file loader가 필요하면 `src/engine/adapters/<sensor>` 아래에 추가.
+5. sample file loader가 필요하면 `src/engine/adapters/<Vendor>/<Product>` 아래에 추가.
 
 권장 구조:
 
 ```text
-src/engine/adapters/<sensor>/
-  <Sensor>ImageAdapter.*
-  <Sensor>RangeFrameLoader.*
-  <Sensor>PointCloudAdapter.*
+src/engine/adapters/<Vendor>/<Product>/
+  <Product>ImageAdapter.*
+  <Product>RangeFrameLoader.*
+  <Product>PointCloudAdapter.*
 ```
+
+예:
+- `src/engine/adapters/LMI/Gocator/GocatorCsvRangeFrameLoader.*`
+- `src/engine/adapters/Basler/Blaze/BlazeAdapter.*`
 
 ## 디버깅 포인트
 - 화면이 안 바뀜: `GraphicsEngine::refreshVisibleBackend()`.

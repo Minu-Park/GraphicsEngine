@@ -1,4 +1,5 @@
 #include "engine/GraphicsEngine.h"
+#include "engine/adapters/Basler/Blaze/BlazeAdapter.h"
 
 #include <QApplication>
 #include <QDockWidget>
@@ -10,6 +11,8 @@
 #include <QTextStream>
 #include <QVTKOpenGLNativeWidget.h>
 #include <QMainWindow>
+
+#include <utility>
 
 #include "CameraSystem.h"
 #include "Utility/Qt/QCameraWidget.h"
@@ -89,9 +92,26 @@ int main(int argc, char* argv[])
 
         cam->ready(); // 카메라 준비 상태로 설정
     });
+    const auto grab3DCallbackId = cam->registerGrab3DCallback([engineGuard](const Pylon::CPylonDataContainer& container, size_t frameCnt) {
+        auto payload = BlazeAdapter::toScenePayload(container, frameCnt);
+        if (!engineGuard || !payload.has_value())
+        {
+            return;
+        }
+
+        QMetaObject::invokeMethod(engineGuard, [engineGuard, payload = std::move(*payload)]() mutable {
+            if (!engineGuard)
+            {
+                return;
+            }
+
+            engineGuard->setSceneData(payload);
+        }, Qt::QueuedConnection);
+    });
 
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [&]() { // 애플리케이션 종료 시 처리
         cam->deregisterGrabCallback(grabCallbackId); // 캡처 콜백 해제
+        cam->deregisterGrab3DCallback(grab3DCallbackId);
         cam->stop(); // 카메라 중지
     });
 

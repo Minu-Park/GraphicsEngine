@@ -35,8 +35,10 @@ qt_add_executable(GraphicsEngine
     src/engine/GraphicsEngine.cpp
     src/engine/GraphicsEngine.h
     src/engine/GraphicsSceneTypes.h
-    src/engine/adapters/gocator/GocatorCsvRangeFrameLoader.cpp
-    src/engine/adapters/gocator/GocatorCsvRangeFrameLoader.h
+    src/engine/adapters/Basler/Blaze/BlazeAdapter.cpp
+    src/engine/adapters/Basler/Blaze/BlazeAdapter.h
+    src/engine/adapters/LMI/Gocator/GocatorCsvRangeFrameLoader.cpp
+    src/engine/adapters/LMI/Gocator/GocatorCsvRangeFrameLoader.h
     src/engine/chrome/GraphicsEngineChrome.cpp
     src/engine/chrome/GraphicsEngineChrome.h
     src/engine/color/ColorLayerCatalog.cpp

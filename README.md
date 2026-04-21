@@ -17,7 +17,8 @@
 - `VtkViewBackend`: VTK 기반 3D backend
 - `ImageViewWidget`: 2D 전용 경량 뷰와 LineProfile overlay interaction
 - `GraphicsInputFileLoader`: 이미지, Gocator CSV, geometry 입력 분기
-- `GocatorCsvRangeFrameLoader`: Gocator CSV adapter
+- `GocatorCsvRangeFrameLoader`: `LMI/Gocator` CSV adapter
+- `BlazeAdapter`: Basler blaze 3D grab container adapter
 - `Camera/`: Basler pylon camera 연동 submodule
 - `RangeFrame`: 공통 입력 데이터 구조
 - `resources/`: 공용 아이콘셋, tooltip 톤, 스타일 리소스
