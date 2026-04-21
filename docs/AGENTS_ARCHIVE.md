@@ -402,3 +402,9 @@
   - 프레임 저하 후보는 렌더 중복보다 `BlazeAdapter::toScenePayload()`가 매 프레임 `RangeFrame`과 `PointCloudData`를 모두 생성하는 비용, 그리고 GUI 큐 적용 전 `cam->ready()`가 풀리던 backpressure 문제로 확인했다.
   - `cam->ready()`를 queued GUI 적용 완료 후 호출하도록 이동해 GUI queue 적체를 줄였다.
   - 검증: `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Surface PointCloud Viewport Alignment`
+  - blaze `RangeFrame`에 organized X/Y 좌표를 보존하도록 `xValues`/`yValues`를 추가했다.
+  - VTK surface mesh 생성 시 X/Y 좌표가 있으면 픽셀 index/scale 대신 원본 world 좌표를 사용하게 수정했다. Z-only RangeFrame은 기존 scale/offset path를 유지한다.
+  - Surface3D와 PointCloud3D가 같은 blaze `Coord3D_ABC32f` 좌표계를 공유하므로, mode 전환/이동 시 같은 위치를 바라보는 구조로 맞췄다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.

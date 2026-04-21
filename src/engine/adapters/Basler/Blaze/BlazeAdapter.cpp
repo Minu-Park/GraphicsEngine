@@ -230,6 +230,8 @@ std::optional<GraphicsScenePayload> BlazeAdapter::toScenePayload(
     frame.sensorType = "Basler blaze";
     frame.frameId = std::to_string(frameIndex);
     frame.zValues.resize(pixelCount);
+    frame.xValues.resize(pixelCount);
+    frame.yValues.resize(pixelCount);
     frame.validMask.resize(pixelCount);
 
     PointCloudData cloud;
@@ -245,6 +247,8 @@ std::optional<GraphicsScenePayload> BlazeAdapter::toScenePayload(
             const Coord3DPoint& point = row[x];
             const bool valid = isFinitePoint(point);
 
+            frame.xValues[index] = point.x;
+            frame.yValues[index] = point.y;
             frame.zValues[index] = point.z;
             frame.validMask[index] = valid ? 1U : 0U;
 

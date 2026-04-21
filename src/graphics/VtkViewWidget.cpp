@@ -33,6 +33,31 @@ constexpr double kBackgroundRed = 0.11;
 constexpr double kBackgroundGreen = 0.12;
 constexpr double kBackgroundBlue = 0.14;
 
+[[nodiscard]] double rangeFrameWorldX(const RangeFrame& frame, const std::size_t index, const int x) noexcept
+{
+    if (!frame.xValues.empty())
+    {
+        return frame.xValues[index];
+    }
+
+    return frame.xOffsetMm + static_cast<double>(x) * frame.xScaleMm;
+}
+
+[[nodiscard]] double rangeFrameWorldY(const RangeFrame& frame, const std::size_t index, const int y) noexcept
+{
+    if (!frame.yValues.empty())
+    {
+        return frame.yValues[index];
+    }
+
+    return frame.yOffsetMm + static_cast<double>(y) * frame.yScaleMm;
+}
+
+[[nodiscard]] double rangeFrameWorldZ(const RangeFrame& frame, const std::size_t index) noexcept
+{
+    return frame.zOffsetMm + static_cast<double>(frame.zValues[index]) * frame.zScaleMm;
+}
+
 class TrackingVtkWidget final : public QVTKOpenGLNativeWidget
 {
     Q_OBJECT
@@ -330,9 +355,9 @@ void VtkViewWidget::rebuildSurfacePipeline()
                 continue;
             }
 
-            const double worldX = m_frame.xOffsetMm + static_cast<double>(x) * m_frame.xScaleMm;
-            const double worldY = m_frame.yOffsetMm + static_cast<double>(y) * m_frame.yScaleMm;
-            const double worldZ = m_frame.zOffsetMm + static_cast<double>(m_frame.zValues[index]) * m_frame.zScaleMm;
+            const double worldX = rangeFrameWorldX(m_frame, index, x);
+            const double worldY = rangeFrameWorldY(m_frame, index, y);
+            const double worldZ = rangeFrameWorldZ(m_frame, index);
 
             const vtkIdType pointId = points->InsertNextPoint(worldX, worldY, worldZ);
             scalars->InsertNextValue(static_cast<float>(worldZ));
@@ -418,8 +443,7 @@ bool VtkViewWidget::computeScalarRange(double& minValue, double& maxValue, const
             continue;
         }
 
-        const double rawValue = static_cast<double>(m_frame.zValues[index]);
-        const double value = useWorldZ ? (m_frame.zOffsetMm + rawValue * m_frame.zScaleMm) : rawValue;
+        const double value = useWorldZ ? rangeFrameWorldZ(m_frame, index) : static_cast<double>(m_frame.zValues[index]);
         localMin = std::min(localMin, value);
         localMax = std::max(localMax, value);
         foundValue = true;

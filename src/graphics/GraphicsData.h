@@ -35,6 +35,8 @@ struct RangeFrame
     double zOffsetMm = 0.0;
 
     std::vector<float> zValues;
+    std::vector<float> xValues;
+    std::vector<float> yValues;
     std::vector<std::uint8_t> validMask;
     std::vector<float> intensity;
     std::vector<float> confidence;
@@ -57,6 +59,21 @@ struct RangeFrame
         }
 
         if (!validMask.empty() && validMask.size() != expected)
+        {
+            return false;
+        }
+
+        if (!xValues.empty() && xValues.size() != expected)
+        {
+            return false;
+        }
+
+        if (!yValues.empty() && yValues.size() != expected)
+        {
+            return false;
+        }
+
+        if (xValues.empty() != yValues.empty())
         {
             return false;
         }
