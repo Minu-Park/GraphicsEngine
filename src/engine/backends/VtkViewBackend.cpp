@@ -18,7 +18,6 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_widget);
 
-    m_widget->setViewMode(VtkViewMode::ThreeD);
     m_widget->setPointInspectionEnabled(true);
     connect(m_widget, &VtkViewWidget::hoverInfoChanged, this, &VtkViewBackend::hoverInfoChanged);
 }
@@ -26,7 +25,6 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
 void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
 {
     // Structured range data enters the 3D backend as a surface reconstruction request.
-    m_widget->setViewMode(VtkViewMode::ThreeD);
     m_widget->setRangeFrame(frame);
     m_statusSummary = tr("Surface %1x%2")
         .arg(frame.width)
@@ -93,7 +91,6 @@ bool VtkViewBackend::loadGeometryFile(const QString& filePath)
         return false;
     }
 
-    m_widget->setViewMode(VtkViewMode::ThreeD);
     m_widget->setPolyData(polyData);
     m_statusSummary = tr("Geometry %1 pts / %2 cells")
         .arg(polyData->GetNumberOfPoints())

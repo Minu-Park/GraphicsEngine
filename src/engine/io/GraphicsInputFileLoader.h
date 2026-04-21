@@ -1,5 +1,13 @@
 #pragma once
 
+/**
+ * @file GraphicsInputFileLoader.h
+ * @brief Groups file input detection and sensor adapter calls for GraphicsEngine.
+ *
+ * Owns the lightweight file routing needed by engine core for image, Gocator
+ * CSV, and geometry input.
+ */
+
 #include "graphics/GraphicsData.h"
 
 #include <QString>

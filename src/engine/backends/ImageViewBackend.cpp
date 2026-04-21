@@ -7,6 +7,9 @@
 #include <QMessageBox>
 #include <QVBoxLayout>
 
+#include <cmath>
+#include <vector>
+
 ImageViewBackend::ImageViewBackend(QWidget* parent)
     : QWidget(parent)
     , m_widget(new ImageViewWidget(this))
@@ -24,6 +27,8 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
 void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelText)
 {
     m_sourcePixelText = sourcePixelText;
+    m_rangeHoverFrame = {};
+    m_widget->setHoverTextProvider({});
     m_viewTransform.setSourceImage(image);
     m_widget->setPixelAspectRatio(1.0); // Normal images use 1:1 pixel aspect
     refreshImageView();
@@ -35,10 +40,19 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
     m_viewTransform.clear();
     if (!frame.isValid())
     {
+        m_rangeHoverFrame = {};
+        m_widget->setHoverTextProvider({});
         m_widget->setHoverSourceImage(QImage());
         m_widget->setImage(QImage());
         return;
     }
+
+    m_rangeHoverFrame = frame;
+    m_rangeHoverChannel = channel;
+    m_widget->setHoverTextProvider([this](const QPoint& pixel)
+    {
+        return rangeHoverText(pixel);
+    });
 
     // Apply physical aspect ratio (yScale / xScale)
     const qreal aspect = (frame.xScaleMm > 0.0) ? (frame.yScaleMm / frame.xScaleMm) : 1.0;
@@ -73,7 +87,9 @@ void ImageViewBackend::setLineProfileLine(const QLine& line)
 void ImageViewBackend::clearData()
 {
     m_sourcePixelText.clear();
+    m_rangeHoverFrame = {};
     m_viewTransform.clear();
+    m_widget->setHoverTextProvider({});
     m_widget->setHoverSourceImage(QImage());
     m_widget->setImage(QImage());
     m_widget->setPixelAspectRatio(1.0);
@@ -168,6 +184,11 @@ QString ImageViewBackend::imageFormatSummary(const QImage& image) const
         return m_sourcePixelText;
     }
 
+    if (m_rangeHoverFrame.isValid())
+    {
+        return tr("Range2D %1").arg(rangeChannelName());
+    }
+
     QString colorFormat;
     switch (image.pixelFormat().colorModel())
     {
@@ -218,6 +239,89 @@ QString ImageViewBackend::imageFormatSummary(const QImage& image) const
     return tr("%1").arg(colorFormat);
 }
 
+QString ImageViewBackend::rangeHoverText(const QPoint& pixel) const
+{
+    const QString channelName = rangeChannelName();
+    const auto value = rangeChannelValueAt(pixel);
+    if (!value.has_value())
+    {
+        return tr("X %1  Y %2  %3 Invalid")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(channelName);
+    }
+
+    if (m_rangeHoverChannel == RangeFrameChannel::Range)
+    {
+        return tr("X %1  Y %2  %3 %4 mm")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(channelName)
+            .arg(QString::number(*value, 'f', 3));
+    }
+
+    return tr("X %1  Y %2  %3 %4")
+        .arg(pixel.x())
+        .arg(pixel.y())
+        .arg(channelName)
+        .arg(QString::number(*value, 'g', 6));
+}
+
+std::optional<float> ImageViewBackend::rangeChannelValueAt(const QPoint& pixel) const
+{
+    if (!m_rangeHoverFrame.isValid()
+        || pixel.x() < 0
+        || pixel.y() < 0
+        || pixel.x() >= m_rangeHoverFrame.width
+        || pixel.y() >= m_rangeHoverFrame.height)
+    {
+        return std::nullopt;
+    }
+
+    const std::size_t index = static_cast<std::size_t>(pixel.y()) * static_cast<std::size_t>(m_rangeHoverFrame.width)
+                            + static_cast<std::size_t>(pixel.x());
+    if (!m_rangeHoverFrame.validMask.empty() && m_rangeHoverFrame.validMask[index] == 0U)
+    {
+        return std::nullopt;
+    }
+
+    const std::vector<float>* values = nullptr;
+    switch (m_rangeHoverChannel)
+    {
+    case RangeFrameChannel::Range:
+        values = &m_rangeHoverFrame.zValues;
+        break;
+    case RangeFrameChannel::Intensity:
+        values = &m_rangeHoverFrame.intensity;
+        break;
+    case RangeFrameChannel::Confidence:
+        values = &m_rangeHoverFrame.confidence;
+        break;
+    }
+
+    if (values == nullptr || values->empty() || index >= values->size() || !std::isfinite((*values)[index]))
+    {
+        return std::nullopt;
+    }
+
+    return (*values)[index];
+}
+
+QString ImageViewBackend::rangeChannelName() const
+{
+    switch (m_rangeHoverChannel)
+    {
+    case RangeFrameChannel::Range:
+        return tr("Range");
+    case RangeFrameChannel::Intensity:
+        return tr("Intensity");
+    case RangeFrameChannel::Confidence:
+        return tr("Confidence");
+    }
+
+    return tr("Range");
+}
+
 bool ImageViewBackend::hasDisplayableImage() const
 {
     return !m_widget->image().isNull();
@@ -260,6 +364,8 @@ QAction* ImageViewBackend::actionFit() const noexcept
 
 void ImageViewBackend::refreshImageView()
 {
+    m_rangeHoverFrame = {};
+    m_widget->setHoverTextProvider({});
     m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
     m_widget->setImage(m_viewTransform.displayImage());
 }

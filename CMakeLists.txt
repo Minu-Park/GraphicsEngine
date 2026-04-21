@@ -19,7 +19,6 @@ find_package(VTK REQUIRED COMPONENTS
     CommonCore
     CommonDataModel
     FiltersCore
-    ImagingCore
     IOGeometry
     IOPLY
     IOXML
@@ -66,7 +65,6 @@ qt_add_executable(GraphicsEngine
     src/graphics/StatisticViewWidget.cpp
     src/graphics/StatisticViewWidget.h
     src/graphics/GraphicsData.h
-    src/graphics/VtkViewMode.h
     resources/Resources.qrc
 )
 
@@ -87,7 +85,6 @@ target_link_libraries(GraphicsEngine
         VTK::CommonCore
         VTK::CommonDataModel
         VTK::FiltersCore
-        VTK::ImagingCore
         VTK::IOGeometry
         VTK::IOPLY
         VTK::IOXML
@@ -106,7 +103,6 @@ if(TARGET VTK::GUISupportQt)
             VTK::CommonCore
             VTK::CommonDataModel
             VTK::FiltersCore
-            VTK::ImagingCore
             VTK::IOGeometry
             VTK::IOPLY
             VTK::IOXML

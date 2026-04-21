@@ -1,9 +1,20 @@
 #pragma once
 
+/**
+ * @file ImageViewWidget.h
+ * @brief QGraphicsView-based widget for the 2D fast path.
+ *
+ * Handles image display, zoom/fit/original, source-based hover, Range2D pixel
+ * aspect, LineProfile overlay interaction, and graph request context menus.
+ */
+
 #include "engine/graph/GraphTypes.h"
 
 #include <QImage>
+#include <QPoint>
 #include <QWidget>
+
+#include <functional>
 
 class QAction;
 class QGraphicsEllipseItem;
@@ -13,11 +24,11 @@ class QGraphicsScene;
 class QGraphicsView;
 
 /**
- * @brief 경량 2D 이미지 표시와 기본 줌 제어만 담당하는 전용 위젯이다.
+ * @brief 경량 2D 이미지 표시와 overlay interaction을 담당하는 전용 위젯이다.
  *
  * @details
  * 기존 임시 2D 스택 의존을 제거하고 `GraphicsEngine`의 2D fast path를 단순화하기 위해 추가했다.
- * 파일 로딩, 측정, 분석 기능은 포함하지 않고 이미지 표시와 viewport 제어만 담당한다.
+ * 파일 로딩과 graph data 계산은 포함하지 않고, view interaction과 graph request emit까지만 담당한다.
  */
 class ImageViewWidget final : public QWidget
 {
@@ -40,6 +51,7 @@ public:
      */
     void setImage(const QImage& image);
     void setHoverSourceImage(const QImage& image);
+    void setHoverTextProvider(std::function<QString(const QPoint&)> provider);
     void setLineProfileLineFromExternal(const QLine& line);
 
     /**
@@ -162,6 +174,7 @@ private:
     void updateLineProfilePreview(const QPointF& scenePosition);
     void setLineProfileDrawMode(bool enabled);
     void setLineProfileLine(const QPoint& start, const QPoint& end);
+    void updateLineProfileHandleRects();
     void updateLineProfileItems();
     void clearLineProfileLine();
     void emitLineProfileRequest();
@@ -186,6 +199,7 @@ private:
 
     QImage m_image;
     QImage m_hoverSourceImage;
+    std::function<QString(const QPoint&)> m_hoverTextProvider;
     qreal m_zoomFactor = 1.0;
     qreal m_pixelAspectRatio = 1.0;
     bool m_fitMode = false;

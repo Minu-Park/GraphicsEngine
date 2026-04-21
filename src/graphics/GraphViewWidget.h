@@ -1,5 +1,13 @@
 #pragma once
 
+/**
+ * @file GraphViewWidget.h
+ * @brief Renders GraphData with Qt painter and provides LineProfile coordinate editing.
+ *
+ * Handles Histogram, LineProfile, ProjectionProfile rendering, hover tooltips,
+ * projection X/Y toggles, and mean baseline display.
+ */
+
 #include "engine/graph/GraphTypes.h"
 
 #include <QMarginsF>
@@ -44,6 +52,8 @@ private:
         QRectF xLabelRect;
         QRectF minXRect;
         QRectF maxXRect;
+        QRectF minYRect;
+        QRectF maxYRect;
         QRectF legendRect;
         QRectF projectionXRect;
         QRectF projectionYRect;

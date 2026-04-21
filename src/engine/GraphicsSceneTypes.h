@@ -1,5 +1,13 @@
 #pragma once
 
+/**
+ * @file GraphicsSceneTypes.h
+ * @brief Defines the public scene contract and display option types for GraphicsEngine.
+ *
+ * Centralizes display modes, RangeFrame channels, image color views, and scene
+ * payload structures shared by backends and UI.
+ */
+
 #include "graphics/GraphicsData.h"
 
 #include <QImage>

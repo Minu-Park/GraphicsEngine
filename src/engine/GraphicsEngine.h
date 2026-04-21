@@ -1,5 +1,13 @@
 #pragma once
 
+/**
+ * @file GraphicsEngine.h
+ * @brief Public QWidget API for multimodal 2D/3D visualization.
+ *
+ * Stores external input as scene state and routes Image2D/Range2D to the 2D
+ * backend, while Surface3D/PointCloud3D go to the VTK backend.
+ */
+
 #include "GraphicsSceneTypes.h"
 #include "engine/graph/GraphTypes.h"
 

@@ -51,10 +51,12 @@
 - `src/engine/backends/VtkViewBackend.{h,cpp}`
   - 3D backend adapter.
   - range surface, point cloud, geometry file을 `VtkViewWidget`으로 전달.
+  - 2D image/sequence 처리는 하지 않음.
 - `src/engine/graph/GraphTypes.h`
   - graph request/data/series/statistics 공통 구조.
 - `src/engine/graph/GraphDataBuilder.{h,cpp}`
   - source `QImage` 기준 histogram, line profile, projection, statistics data 생성.
+  - Range2D LineProfile은 원본 `RangeFrame` active channel 기준으로 생성.
 - `src/engine/graph/GraphDialogManager.{h,cpp}`
   - graph/statistics dialog 생성, 재사용, 닫기.
   - LineProfile graph 좌표 편집 signal 중계.
@@ -73,9 +75,10 @@
 - `src/graphics/StatisticViewWidget.{h,cpp}`
   - graph statistics table 표시.
 - `src/graphics/VtkViewWidget.{h,cpp}`
-  - VTK 렌더러.
+  - VTK 3D 렌더러.
   - surface, point cloud, geometry 표시.
   - 3D point inspection.
+  - VTK 2D image pipeline 없음.
 - `src/graphics/GraphicsData.h`
   - `RangeFrame`
   - `PointCloudData`
@@ -148,7 +151,7 @@
 1. `ImageViewWidget` context menu 또는 line overlay interaction.
 2. `ImageViewBackend::graphRequestCreated` signal forwarding.
 3. `GraphicsEngine::showGraphFromRequest()`에서 현재 2D mode와 source image 검증.
-4. `GraphDataBuilder::fromImage(sourceImage, request)`로 graph data 생성.
+4. Image2D는 `GraphDataBuilder::fromImage(sourceImage, request)`, Range2D LineProfile은 `GraphDataBuilder::fromRangeFrame(frame, channel, request)`로 graph data 생성.
 5. `GraphDialogManager::show(data)`가 graph/statistics dialog 표시.
 
 책임:
@@ -158,7 +161,8 @@
 - `ImageViewWidget`: 2D overlay interaction과 request emit.
 
 주의:
-- display color view를 graph request에 주입하지 않음.
+- Image2D graph sampling은 display image가 아니라 source image 기준.
+- Range2D LineProfile sampling은 표시용 Grayscale16이 아니라 원본 RangeFrame active channel 기준.
 - LineProfile graph 좌표 편집은 manager signal을 통해 engine으로 돌아오고, engine이 clamp된 line을 overlay에 재반영.
 - ImageViewWidget의 analysis menu/overlay는 아직 완전 분리 전 상태.
 
@@ -166,14 +170,15 @@
 1. `GraphicsEngine::setRangeFrame()`
 2. `ImageViewBackend::setRangeFrame(frame, channel)`
 3. `RangeFrameImageConverter::convert()`
-4. `ImageViewWidget::setHoverSourceImage(rangeImage)`
+4. `ImageViewWidget::setHoverTextProvider()`에 원본 RangeFrame value formatter 주입
 5. `ImageViewWidget::setImage(rangeImage)`
 
 현재 상태:
 - `Range`, `Intensity`, `Confidence` 채널 지원.
 - invalid sample은 0으로 표시.
 - min/max normalize 후 `Grayscale16`로 표시.
-- 원본 물리값 hover는 아직 없음. 현재 hover는 변환된 gray 값 기준.
+- hover는 표시용 gray 값이 아니라 원본 `RangeFrame` active channel 값 기준.
+- Range2D LineProfile도 원본 `RangeFrame` active channel 값을 샘플링.
 
 ## 3D Surface Path
 1. `GraphicsEngine::setRangeFrame()`
@@ -186,6 +191,7 @@
 - organized grid 기반 triangle surface 생성.
 - `xScaleMm`, `yScaleMm`, `zScaleMm`, offset 반영.
 - 기본 scalar coloring.
+- VTK 2D image/sequence path는 제거됨.
 
 미완:
 - large frame decimation 정책.
@@ -244,7 +250,8 @@
 
 주의:
 - image color view 후에도 hover는 source image 기준.
-- range frame 물리 좌표/원본 높이값 hover는 아직 검증 필요.
+- Range2D hover는 원본 `RangeFrame`의 active channel 값 기준.
+- 2D hover 좌표/색상 전체 검증은 계속 필요.
 
 ### 3D
 - `VtkViewWidget` mouse move.
@@ -270,6 +277,7 @@
 
 ## 유지 규칙
 - 2D fast path에 VTK 의존 추가 금지.
+- VTK backend에 2D image/sequence path 추가 금지.
 - public API에 VTK/Pylon/PCL 타입 직접 노출 금지.
 - `RangeFrame`은 organized model 유지.
 - 표시용 image와 측정 원본은 분리.
@@ -278,7 +286,7 @@
 
 ## 현재 미완료
 - `setRangeFrame()` 2D 변환 성능 추가 최적화.
-- `RangeFrame` 물리 좌표/원본값 hover.
+- 2D hover 좌표/색상 검증.
 - `Surface3D`, `PointCloud3D` 기능 확장.
 - live 3D camera ingest.
 - sensor adapter 정식화.

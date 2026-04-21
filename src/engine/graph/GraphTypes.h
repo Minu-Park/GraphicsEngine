@@ -1,5 +1,13 @@
 #pragma once
 
+/**
+ * @file GraphTypes.h
+ * @brief Defines graph request, series, statistics, and render data structures.
+ *
+ * This is the analysis data contract between ImageViewWidget, GraphDataBuilder,
+ * GraphViewWidget, and GraphDialogManager.
+ */
+
 #include "engine/GraphicsSceneTypes.h"
 
 #include <QColor>

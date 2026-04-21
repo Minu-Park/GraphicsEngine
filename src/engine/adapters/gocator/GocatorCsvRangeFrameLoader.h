@@ -1,5 +1,13 @@
 #pragma once
 
+/**
+ * @file GocatorCsvRangeFrameLoader.h
+ * @brief Sensor adapter that converts Gocator CSV range exports into RangeFrame.
+ *
+ * Keeps Gocator-specific file detection and parsing outside engine core so the
+ * public rendering API stays sensor-independent.
+ */
+
 #include "graphics/GraphicsData.h"
 
 #include <QString>

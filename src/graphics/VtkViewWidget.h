@@ -1,7 +1,14 @@
 #pragma once
 
+/**
+ * @file VtkViewWidget.h
+ * @brief VTK widget for 3D surface, point cloud, and geometry rendering.
+ *
+ * Handles RangeFrame surface meshes, PointCloudData, external vtkPolyData, and
+ * 3D point inspection. It does not include a 2D image/sequence display path.
+ */
+
 #include "GraphicsData.h"
-#include "VtkViewMode.h"
 
 #include <QTimer>
 #include <QWidget>
@@ -15,10 +22,7 @@
 class QVBoxLayout;
 class QVTKOpenGLNativeWidget;
 class vtkActor;
-class vtkCamera;
 class vtkGenericOpenGLRenderWindow;
-class vtkImageActor;
-class vtkImageData;
 class vtkLookupTable;
 class vtkPointPicker;
 class vtkPolyData;
@@ -27,7 +31,7 @@ class vtkRenderer;
 class vtkUnsignedCharArray;
 
 /**
- * @brief 범용 range 데이터를 2D/3D로 표시하는 재사용 가능한 Qt 위젯이다.
+ * @brief 범용 range/point cloud 데이터를 3D로 표시하는 재사용 가능한 Qt 위젯이다.
  *
  * @details
  * VtkViewWidget은 내부에 VTK render window를 보유한 QWidget이며,
@@ -56,7 +60,7 @@ public:
     void clearData();
 
     /**
-     * @brief 공통 RangeFrame 데이터를 받아 현재 모드에 맞는 2D/3D 표현을 갱신한다.
+     * @brief 공통 RangeFrame 데이터를 받아 3D surface 표현을 갱신한다.
      *
      * @param frame
      * 센서 어댑터가 정규화한 입력 프레임이다. width, height, zValues의 일관성이 맞아야 한다.
@@ -73,14 +77,6 @@ public:
     void setPolyData(vtkSmartPointer<vtkPolyData> polyData);
 
     /**
-     * @brief 표시 모드를 2D 또는 3D로 전환한다.
-     *
-     * @param mode
-     * VtkViewMode::TwoD 또는 VtkViewMode::ThreeD 중 하나다.
-     */
-    void setViewMode(VtkViewMode mode);
-
-    /**
      * @brief 현재 카메라를 표시 대상에 맞춰 다시 정렬한다.
      *
      * @details
@@ -88,24 +84,8 @@ public:
      */
     void resetCamera();
 
-    /**
-     * @brief 2D 표시 성능 최적화를 위한 빠른 경로 사용 여부를 기록한다.
-     *
-     * @param enabled
-     * true면 2D 전용 경량 파이프라인 도입을 위한 의도를 활성화한다.
-     * 현재는 구조만 보유하며, 이후 vtkImageSlice 기반 최적화로 확장할 수 있다.
-     */
-    void setPreferFast2D(bool enabled);
     void setPointInspectionEnabled(bool enabled);
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
-
-    /**
-     * @brief 현재 표시 모드를 반환한다.
-     *
-     * @return
-     * VtkViewWidget이 현재 사용 중인 표시 모드다.
-     */
-    [[nodiscard]] VtkViewMode viewMode() const noexcept;
 
 signals:
     /**
@@ -126,14 +106,6 @@ private:
     void initializeWidget();
 
     /**
-     * @brief 2D용 vtkImageData를 현재 RangeFrame 기준으로 다시 생성한다.
-     *
-     * @details
-     * validMask를 반영해 invalid 값을 0으로 채우고, 이후 lookup table을 통해 화면 색상으로 표시한다.
-     */
-    void rebuildImagePipeline();
-
-    /**
      * @brief 3D용 surface polydata를 현재 RangeFrame 기준으로 다시 생성한다.
      *
      * @details
@@ -142,9 +114,9 @@ private:
     void rebuildSurfacePipeline();
 
     /**
-     * @brief 현재 view mode에 맞춰 actor 가시성과 카메라 투영을 정리한다.
+     * @brief 현재 데이터 종류에 맞춰 actor와 pick list를 정리한다.
      */
-    void applyViewMode();
+    void applyActiveActor();
     void updateHoverInfo(const QPoint& widgetPosition);
     void scheduleRender(bool allowEmpty = false);
     void beginInteractiveResize();
@@ -167,8 +139,6 @@ private:
 private:
     RangeFrame m_frame;
     PointCloudData m_pointCloud;
-    VtkViewMode m_viewMode = VtkViewMode::ThreeD;
-    bool m_preferFast2D = true;
     bool m_pointInspectionEnabled = true;
     bool m_renderQueued = false;
     bool m_resizeInProgress = false;
@@ -179,8 +149,6 @@ private:
 
     vtkSmartPointer<vtkGenericOpenGLRenderWindow> m_renderWindow;
     vtkSmartPointer<vtkRenderer> m_renderer;
-    vtkSmartPointer<vtkImageData> m_imageData;
-    vtkSmartPointer<vtkImageActor> m_imageActor;
     vtkSmartPointer<vtkPolyData> m_surfaceData;
     vtkSmartPointer<vtkPolyData> m_pointCloudData;
     vtkSmartPointer<vtkPolyDataMapper> m_surfaceMapper;

@@ -13,10 +13,18 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 
 namespace
 {
 constexpr int kGridLineCount = 4;
+
+struct MeanAnnotation
+{
+    QString label;
+    QColor color;
+    qreal y = 0.0;
+};
 
 [[nodiscard]] QColor graphLineColor(const GraphSeries& series)
 {
@@ -26,6 +34,29 @@ constexpr int kGridLineCount = 4;
 [[nodiscard]] QColor softenedLineColor(const QColor& color)
 {
     return QColor::fromHsv(color.hue(), std::min(220, color.saturation() + 20), std::max(120, color.value()));
+}
+
+[[nodiscard]] std::optional<double> meanValue(const QVector<double>& values)
+{
+    double sum = 0.0;
+    int count = 0;
+    for (const double value : values)
+    {
+        if (!std::isfinite(value))
+        {
+            continue;
+        }
+
+        sum += value;
+        ++count;
+    }
+
+    if (count <= 0)
+    {
+        return std::nullopt;
+    }
+
+    return sum / static_cast<double>(count);
 }
 }
 
@@ -109,7 +140,26 @@ GraphViewWidget::LayoutMetrics GraphViewWidget::layoutMetrics() const
     const qreal bottomAxisHeight = metrics.height() + 8.0;
     const qreal legendHeight = metrics.height() + 10.0;
     const qreal controlRowHeight = hasLineProfileControls() ? 44.0 : 0.0;
-    const qreal left = 58.0;
+    const AxisRange range = axisRange();
+    const QString minXText = formatAxisValue(range.minX);
+    const QString maxXText = formatAxisValue(range.maxX);
+    const QString minYText = formatAxisValue(range.minY);
+    const QString maxYText = formatAxisValue(range.maxY);
+    qreal yValueWidth = std::max(metrics.horizontalAdvance(minYText),
+                                 metrics.horizontalAdvance(maxYText)) + 10.0;
+    if (m_data.mode == GraphMode::LineProfile)
+    {
+        const QVector<const GraphSeries*> seriesList = activeSeries();
+        for (const GraphSeries* series : seriesList)
+        {
+            const std::optional<double> mean = meanValue(series->y);
+            if (mean.has_value())
+            {
+                yValueWidth = std::max(yValueWidth, metrics.horizontalAdvance(formatAxisValue(*mean)) + 12.0);
+            }
+        }
+    }
+    const qreal left = std::max<qreal>(58.0, yValueWidth + 34.0);
     const qreal right = 26.0;
     const qreal top = 8.0 + titleHeight;
     const qreal bottom = bottomAxisHeight + legendHeight + controlRowHeight + 8.0;
@@ -133,10 +183,8 @@ GraphViewWidget::LayoutMetrics GraphViewWidget::layoutMetrics() const
         layout.projectionXRect = QRectF(layout.projectionYRect.left() - 32.0, toggleY, 32.0, 18.0);
     }
 
-    const QString minText = formatAxisValue(axisRange().minX);
-    const QString maxText = formatAxisValue(axisRange().maxX);
-    const qreal minWidth = metrics.horizontalAdvance(minText) + 12.0;
-    const qreal maxWidth = metrics.horizontalAdvance(maxText) + 12.0;
+    const qreal minWidth = metrics.horizontalAdvance(minXText) + 12.0;
+    const qreal maxWidth = metrics.horizontalAdvance(maxXText) + 12.0;
     const qreal axisY = layout.plotRect.bottom() + 5.0;
     layout.minXRect = QRectF(layout.plotRect.left() - minWidth / 2.0,
                              axisY,
@@ -150,6 +198,14 @@ GraphViewWidget::LayoutMetrics GraphViewWidget::layoutMetrics() const
                                axisY,
                                std::max<qreal>(1.0, layout.maxXRect.left() - layout.minXRect.right() - 16.0),
                                metrics.height());
+    layout.maxYRect = QRectF(layout.plotRect.left() - yValueWidth - 6.0,
+                             layout.plotRect.top() - metrics.height() / 2.0,
+                             yValueWidth,
+                             metrics.height());
+    layout.minYRect = QRectF(layout.plotRect.left() - yValueWidth - 6.0,
+                             layout.plotRect.bottom() - metrics.height() / 2.0,
+                             yValueWidth,
+                             metrics.height());
     layout.legendRect = QRectF(layout.plotRect.left(),
                                axisY + metrics.height() + 5.0,
                                layout.plotRect.width(),
@@ -568,6 +624,36 @@ void GraphViewWidget::paintEvent(QPaintEvent* event)
         painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
     }
 
+    QVector<MeanAnnotation> meanAnnotations;
+    if (m_data.mode == GraphMode::LineProfile)
+    {
+        for (const GraphSeries* series : seriesList)
+        {
+            const std::optional<double> mean = meanValue(series->y);
+            if (!mean.has_value())
+            {
+                continue;
+            }
+
+            const qreal y = mapToPlot(range.minX, *mean, plot, range).y();
+            if (y < plot.top() || y > plot.bottom())
+            {
+                continue;
+            }
+
+            const QColor lineColor = softenedLineColor(graphLineColor(*series));
+            QPen meanPen(lineColor, 1.25, Qt::DashLine);
+            meanPen.setDashPattern({8.0, 5.0});
+            meanPen.setCapStyle(Qt::RoundCap);
+            painter.setPen(meanPen);
+            painter.drawLine(QPointF(plot.left() + 1.0, y), QPointF(plot.right() - 1.0, y));
+
+            meanAnnotations.push_back({formatAxisValue(*mean),
+                                       lineColor,
+                                       y});
+        }
+    }
+
     for (const GraphSeries* series : seriesList)
     {
         const int count = std::min(series->x.size(), series->y.size());
@@ -618,6 +704,25 @@ void GraphViewWidget::paintEvent(QPaintEvent* event)
     painter.drawText(layout.xLabelRect,
                      Qt::AlignCenter,
                      m_data.xLabel);
+    painter.drawText(layout.maxYRect,
+                     Qt::AlignRight | Qt::AlignVCenter,
+                     formatAxisValue(range.maxY));
+    painter.drawText(layout.minYRect,
+                     Qt::AlignRight | Qt::AlignVCenter,
+                     formatAxisValue(range.minY));
+    for (const MeanAnnotation& annotation : meanAnnotations)
+    {
+        const QFontMetricsF labelMetrics(font());
+        const qreal labelHeight = labelMetrics.height();
+        const QRectF labelRect(layout.maxYRect.left(),
+                               annotation.y - labelHeight / 2.0,
+                               layout.maxYRect.width(),
+                               labelHeight);
+        painter.setPen(annotation.color);
+        painter.drawText(labelRect,
+                         Qt::AlignRight | Qt::AlignVCenter,
+                         annotation.label);
+    }
     painter.save();
     painter.translate(18, plot.center().y());
     painter.rotate(-90);

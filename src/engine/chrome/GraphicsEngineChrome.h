@@ -1,5 +1,13 @@
 #pragma once
 
+/**
+ * @file GraphicsEngineChrome.h
+ * @brief Encapsulates the shared toolbar, statusbar, actions, and menus for GraphicsEngine.
+ *
+ * Keeps mode popup, color view popup, status text, and file action state out of
+ * rendering backends.
+ */
+
 #include "engine/GraphicsSceneTypes.h"
 
 #include <QObject>

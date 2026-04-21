@@ -14,8 +14,8 @@
 - `ImageViewBackend`: 경량 `QGraphicsView` 기반 2D fast path
 - `ImageDisplayTransform`: 2D source/display image 분리와 color layer/mono view 변환
 - `RangeFrameImageConverter`: `RangeFrame -> Grayscale16 QImage` 변환
-- `VtkViewBackend`: VTK 기반 3D backend 초안
-- `ImageViewWidget`: 분석 기능을 제거한 2D 전용 경량 뷰
+- `VtkViewBackend`: VTK 기반 3D backend
+- `ImageViewWidget`: 2D 전용 경량 뷰와 LineProfile overlay interaction
 - `GraphicsInputFileLoader`: 이미지, Gocator CSV, geometry 입력 분기
 - `GocatorCsvRangeFrameLoader`: Gocator CSV adapter
 - `Camera/`: Basler pylon camera 연동 submodule
@@ -28,10 +28,11 @@
 - 긴 작업 이력: `docs/AGENTS_ARCHIVE.md`
 
 ## 현재 제약 / 미완료 항목
-- 2D hover 기반 `좌표 / 색상(또는 Gray)` 추출은 표시 image 기준으로 동작하나, `RangeFrame` 원본 물리값 hover는 아직 미완료다.
+- 2D hover 기반 `좌표 / 색상(또는 Gray)` 추출은 source image 기준이다. `Range2D` hover와 LineProfile은 원본 `RangeFrame` active channel 값을 사용한다.
 - 현재의 `Image 2D / Range 2D / Surface 3D / PointCloud 3D`는 상단 toolbar가 아니라 하단 statusbar의 mode popup에서 고르는 단일 scene view mode 전환이다.
 - 2D toolbar에는 reset view 액션을 두지 않는다. zoom/fit/original 조작만 유지한다.
 - 2D view는 흰색 작업면과 중앙 정렬을 기본으로 유지한다.
+- VTK backend는 3D 전용이다. 2D image/sequence 처리는 `ImageViewBackend` 경로만 사용한다.
 - 향후 한 이미지에서 여러 파생 결과를 동시에 다루려면 `document/layer/result-set` 계층이 추가로 필요하다.
 
 ## 빌드 전제
@@ -43,7 +44,7 @@
 - 센서별 adapter
 - OpenCV 기반 전처리
 - `setRangeFrame()` 경로 추가 최적화
-- `Image2D backend` / `VTK backend` 분리 안정화
+- `Image2D backend` / `VTK 3D backend` 분리 안정화
 - geometry / point cloud file format 확장
 - 공용 chrome 내 `mode policy`, `status formatting`, `file action` 세분화
-- 2D `좌표 / 색상 추출` 동작 복구 및 hover 정보 신뢰성 검증
+- 2D hover 정보 신뢰성 검증

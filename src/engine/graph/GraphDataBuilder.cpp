@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -59,9 +61,25 @@ struct StatisticsAccumulator
     return QRect(0, 0, image.width(), image.height());
 }
 
+[[nodiscard]] QRect rangeFrameRect(const RangeFrame& frame)
+{
+    return QRect(0, 0, frame.width, frame.height);
+}
+
 [[nodiscard]] QRect normalizedRoi(const QImage& image, const QRect& roi)
 {
     const QRect bounds = imageRect(image);
+    if (roi.isNull() || roi.isEmpty())
+    {
+        return bounds;
+    }
+
+    return roi.normalized().intersected(bounds);
+}
+
+[[nodiscard]] QRect normalizedRoi(const RangeFrame& frame, const QRect& roi)
+{
+    const QRect bounds = rangeFrameRect(frame);
     if (roi.isNull() || roi.isEmpty())
     {
         return bounds;
@@ -74,6 +92,66 @@ struct StatisticsAccumulator
 {
     return QPoint(std::clamp(point.x(), 0, image.width() - 1),
                   std::clamp(point.y(), 0, image.height() - 1));
+}
+
+[[nodiscard]] QPoint clampRangeFramePoint(const RangeFrame& frame, const QPoint& point)
+{
+    return QPoint(std::clamp(point.x(), 0, frame.width - 1),
+                  std::clamp(point.y(), 0, frame.height - 1));
+}
+
+[[nodiscard]] QString rangeChannelName(const RangeFrameChannel channel)
+{
+    switch (channel)
+    {
+    case RangeFrameChannel::Range:
+        return QStringLiteral("Range");
+    case RangeFrameChannel::Intensity:
+        return QStringLiteral("Intensity");
+    case RangeFrameChannel::Confidence:
+        return QStringLiteral("Confidence");
+    }
+
+    return QStringLiteral("Range");
+}
+
+[[nodiscard]] std::optional<double> rangeChannelValueAt(const RangeFrame& frame,
+                                                        const RangeFrameChannel channel,
+                                                        const int x,
+                                                        const int y)
+{
+    if (x < 0 || y < 0 || x >= frame.width || y >= frame.height)
+    {
+        return std::nullopt;
+    }
+
+    const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width)
+                            + static_cast<std::size_t>(x);
+    if (!frame.validMask.empty() && frame.validMask[index] == 0U)
+    {
+        return std::nullopt;
+    }
+
+    const std::vector<float>* values = nullptr;
+    switch (channel)
+    {
+    case RangeFrameChannel::Range:
+        values = &frame.zValues;
+        break;
+    case RangeFrameChannel::Intensity:
+        values = &frame.intensity;
+        break;
+    case RangeFrameChannel::Confidence:
+        values = &frame.confidence;
+        break;
+    }
+
+    if (values == nullptr || values->empty() || index >= values->size() || !std::isfinite((*values)[index]))
+    {
+        return std::nullopt;
+    }
+
+    return static_cast<double>((*values)[index]);
 }
 
 [[nodiscard]] bool isMonoImage(const QImage& image)
@@ -247,6 +325,75 @@ void appendStatistics(GraphData& data, const GraphSeries& series)
         data.series.push_back(series);
     }
 
+    return data;
+}
+
+[[nodiscard]] GraphData buildLineProfile(const RangeFrame& frame,
+                                         const RangeFrameChannel channel,
+                                         const GraphRequest& request)
+{
+    GraphData data;
+    data.mode = GraphMode::LineProfile;
+    data.title = QStringLiteral("Line Profile");
+    data.yLabel = channel == RangeFrameChannel::Range ? QStringLiteral("Range (mm)") : rangeChannelName(channel);
+
+    if (!frame.isValid())
+    {
+        return data;
+    }
+
+    const QRect roi = normalizedRoi(frame, request.roi);
+    if (roi.isEmpty())
+    {
+        return data;
+    }
+
+    QLine line = request.line;
+    if (line.isNull())
+    {
+        const int y = roi.center().y();
+        line = QLine(roi.left(), y, roi.right(), y);
+    }
+    else
+    {
+        line = QLine(clampRangeFramePoint(frame, line.p1()), clampRangeFramePoint(frame, line.p2()));
+    }
+
+    const bool useXCoordinate = std::abs(line.dx()) >= std::abs(line.dy());
+    data.xLabel = useXCoordinate ? QStringLiteral("X") : QStringLiteral("Y");
+    data.hasLine = true;
+    data.line = line;
+
+    const int steps = std::max(std::abs(line.dx()), std::abs(line.dy())) + 1;
+    if (steps <= 0)
+    {
+        return data;
+    }
+
+    GraphSeries series;
+    series.name = rangeChannelName(channel);
+    series.color = QColor(40, 40, 40);
+    series.x.reserve(steps);
+    series.y.reserve(steps);
+
+    for (int i = 0; i < steps; ++i)
+    {
+        const double t = steps == 1 ? 0.0 : static_cast<double>(i) / static_cast<double>(steps - 1);
+        const int x = static_cast<int>(std::round(static_cast<double>(line.x1()) + static_cast<double>(line.dx()) * t));
+        const int y = static_cast<int>(std::round(static_cast<double>(line.y1()) + static_cast<double>(line.dy()) * t));
+        const auto value = rangeChannelValueAt(frame, channel, x, y);
+        if (!value.has_value())
+        {
+            continue;
+        }
+
+        const double axisValue = useXCoordinate ? static_cast<double>(x) : static_cast<double>(y);
+        series.x.push_back(axisValue);
+        series.y.push_back(*value);
+    }
+
+    appendStatistics(data, series);
+    data.series.push_back(series);
     return data;
 }
 
@@ -464,6 +611,32 @@ GraphData GraphDataBuilder::fromImage(const QImage& image, const GraphRequest& r
         return buildProjectionProfile(image, request);
     case GraphMode::StatisticsBar:
         return buildStatistics(image, request);
+    }
+
+    GraphData data;
+    data.mode = request.mode;
+    return data;
+}
+
+GraphData GraphDataBuilder::fromRangeFrame(const RangeFrame& frame,
+                                           const RangeFrameChannel channel,
+                                           const GraphRequest& request)
+{
+    if (!frame.isValid())
+    {
+        GraphData data;
+        data.mode = request.mode;
+        return data;
+    }
+
+    switch (request.mode)
+    {
+    case GraphMode::LineProfile:
+        return buildLineProfile(frame, channel, request);
+    case GraphMode::Histogram:
+    case GraphMode::ProjectionProfile:
+    case GraphMode::StatisticsBar:
+        break;
     }
 
     GraphData data;

@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <utility>
 
 namespace
 {
@@ -27,6 +28,16 @@ constexpr qreal kMaxZoomFactor = 64.0;
 constexpr qreal kSceneEdgeEpsilon = 0.01;
 constexpr qreal kLineProfileHitRadius = 6.0;
 const QColor kBaslerBlue(0, 111, 191);
+
+[[nodiscard]] QPen cosmeticPen(const QColor& color,
+                               const qreal width,
+                               const Qt::PenCapStyle cap = Qt::SquareCap,
+                               const Qt::PenJoinStyle join = Qt::BevelJoin)
+{
+    QPen pen(color, width, Qt::SolidLine, cap, join);
+    pen.setCosmetic(true);
+    return pen;
+}
 
 class ImageGraphicsView final : public QGraphicsView
 {
@@ -147,14 +158,14 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     m_scene->addItem(m_lineProfileStartHandle);
     m_scene->addItem(m_lineProfileEndHandle);
 
-    m_lineProfileOutlineItem->setPen(QPen(Qt::white, 5.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    m_lineProfileInnerItem->setPen(QPen(kBaslerBlue, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    m_lineProfilePreviewOutlineItem->setPen(QPen(Qt::white, 5.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    m_lineProfilePreviewItem->setPen(QPen(kBaslerBlue, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    m_lineProfileOutlineItem->setPen(cosmeticPen(Qt::white, 5.0, Qt::RoundCap, Qt::RoundJoin));
+    m_lineProfileInnerItem->setPen(cosmeticPen(kBaslerBlue, 2.0, Qt::RoundCap, Qt::RoundJoin));
+    m_lineProfilePreviewOutlineItem->setPen(cosmeticPen(Qt::white, 5.0, Qt::RoundCap, Qt::RoundJoin));
+    m_lineProfilePreviewItem->setPen(cosmeticPen(kBaslerBlue, 2.0, Qt::RoundCap, Qt::RoundJoin));
+    updateLineProfileHandleRects();
     for (QGraphicsEllipseItem* handle : {m_lineProfileStartHandle, m_lineProfileEndHandle})
     {
-        handle->setRect(-4.5, -4.5, 9.0, 9.0);
-        handle->setPen(QPen(Qt::white, 2.0));
+        handle->setPen(cosmeticPen(Qt::white, 2.0));
         handle->setBrush(kBaslerBlue);
         handle->setZValue(12.0);
         handle->setVisible(false);
@@ -264,6 +275,13 @@ void ImageViewWidget::setHoverSourceImage(const QImage& image)
     m_lastHoverY = -1;
 }
 
+void ImageViewWidget::setHoverTextProvider(std::function<QString(const QPoint&)> provider)
+{
+    m_hoverTextProvider = std::move(provider);
+    m_lastHoverX = -1;
+    m_lastHoverY = -1;
+}
+
 void ImageViewWidget::setLineProfileLineFromExternal(const QLine& line)
 {
     if (m_image.isNull())
@@ -282,6 +300,7 @@ void ImageViewWidget::setPixelAspectRatio(const qreal ratio)
     }
 
     m_pixelAspectRatio = ratio;
+    updateLineProfileHandleRects();
     applyViewTransform();
 }
 
@@ -606,6 +625,14 @@ void ImageViewWidget::setLineProfileLine(const QPoint& start, const QPoint& end)
     updateLineProfileItems();
 }
 
+void ImageViewWidget::updateLineProfileHandleRects()
+{
+    const qreal aspect = m_pixelAspectRatio > 0.0 ? m_pixelAspectRatio : 1.0;
+    const QRectF rect(-4.5, -4.5 / aspect, 9.0, 9.0 / aspect);
+    m_lineProfileStartHandle->setRect(rect);
+    m_lineProfileEndHandle->setRect(rect);
+}
+
 void ImageViewWidget::updateLineProfileItems()
 {
     const bool visible = m_hasLineProfileLine && !m_image.isNull();
@@ -734,7 +761,11 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     }
 
     QString pixelText;
-    if (hoverImage.depth() == 16 && hoverImage.format() == QImage::Format_Grayscale16)
+    if (m_hoverTextProvider)
+    {
+        pixelText = m_hoverTextProvider(QPoint(x, y));
+    }
+    else if (hoverImage.depth() == 16 && hoverImage.format() == QImage::Format_Grayscale16)
     {
         const auto* line = reinterpret_cast<const quint16*>(hoverImage.constScanLine(y));
         const quint16 value = line[x];

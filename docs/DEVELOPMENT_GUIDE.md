@@ -40,7 +40,7 @@ git diff --check
 3. 큰 문서는 필요할 때만 읽기.
 4. 수정 전 public API 변경 여부 판단.
 5. 수정 후 최소 빌드 실행.
-6. `AGENTS.md` Latest Log 1줄 갱신.
+6. `docs/AGENTS_ARCHIVE.md`에 작업 로그 append.
 
 ## 기능별 수정 가이드
 
@@ -116,6 +116,7 @@ git diff --check
 - invalid sample cell 생성 방지.
 - render 호출 과다 여부.
 - 2D backend와 의존성 섞이지 않음.
+- VTK에 2D image/sequence path를 다시 추가하지 않음.
 
 ### Point Cloud 수정
 수정 위치:
@@ -200,6 +201,7 @@ src/engine/adapters/<sensor>/
 - 성능 경로인가: copy/allocation/render 호출 먼저 확인.
 - API 변경인가: `GraphicsSceneTypes.h`, public method signature 변경 여부 확인.
 - backend 경계 침범인가: 2D 코드에 VTK, 3D 코드에 image widget 정책이 들어가는지 확인.
+- VTK 2D 경로 부활인가: `vtkImageData`, `vtkImageActor`, `VtkViewMode::TwoD`류 추가 금지.
 - sensor 종속인가: adapter 밖에 SDK 타입이 새는지 확인.
 - GUI 리디자인인가: 작게 끝낼 수 있는지 확인.
 

@@ -12,9 +12,6 @@
 #include <vtkDataArray.h>
 #include <vtkFloatArray.h>
 #include <vtkGenericOpenGLRenderWindow.h>
-#include <vtkImageActor.h>
-#include <vtkImageData.h>
-#include <vtkImageProperty.h>
 #include <vtkLookupTable.h>
 #include <vtkPointData.h>
 #include <vtkPointPicker.h>
@@ -77,8 +74,6 @@ VtkViewWidget::VtkViewWidget(QWidget* parent)
     : QWidget(parent)
     , m_renderWindow(vtkSmartPointer<vtkGenericOpenGLRenderWindow>::New())
     , m_renderer(vtkSmartPointer<vtkRenderer>::New())
-    , m_imageData(vtkSmartPointer<vtkImageData>::New())
-    , m_imageActor(vtkSmartPointer<vtkImageActor>::New())
     , m_surfaceData(vtkSmartPointer<vtkPolyData>::New())
     , m_pointCloudData(vtkSmartPointer<vtkPolyData>::New())
     , m_surfaceMapper(vtkSmartPointer<vtkPolyDataMapper>::New())
@@ -95,7 +90,6 @@ void VtkViewWidget::clearData()
 {
     m_frame = {};
     m_pointCloud = {};
-    m_imageData->Initialize();
     m_surfaceData->Initialize();
     m_pointCloudData->Initialize();
     m_renderer->RemoveAllViewProps();
@@ -110,14 +104,11 @@ void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
         throw std::invalid_argument("VtkViewWidget::setFrame received an invalid RangeFrame.");
     }
 
-    // A structured range frame currently rebuilds both the image scalar data and
-    // the triangulated surface because VtkViewWidget still supports dual-purpose use.
     m_frame = frame;
     m_pointCloud = {};
     m_pointCloudData->Initialize();
-    rebuildImagePipeline();
     rebuildSurfacePipeline();
-    applyViewMode();
+    applyActiveActor();
     resetCamera();
     scheduleRender();
 }
@@ -195,8 +186,7 @@ void VtkViewWidget::setPointCloud(const PointCloudData& cloud)
         m_pointCloudActor->GetProperty()->SetColor(0.90, 0.90, 0.95);
     }
 
-    m_viewMode = VtkViewMode::ThreeD;
-    applyViewMode();
+    applyActiveActor();
     resetCamera();
     scheduleRender();
 }
@@ -225,20 +215,7 @@ void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
         m_surfaceMapper->ScalarVisibilityOn();
     }
 
-    applyViewMode();
-    resetCamera();
-    scheduleRender();
-}
-
-void VtkViewWidget::setViewMode(const VtkViewMode mode)
-{
-    if (m_viewMode == mode)
-    {
-        return;
-    }
-
-    m_viewMode = mode;
-    applyViewMode();
+    applyActiveActor();
     resetCamera();
     scheduleRender();
 }
@@ -246,18 +223,6 @@ void VtkViewWidget::setViewMode(const VtkViewMode mode)
 void VtkViewWidget::resetCamera()
 {
     m_renderer->ResetCamera();
-
-    if (m_viewMode == VtkViewMode::TwoD)
-    {
-        vtkCamera* camera = m_renderer->GetActiveCamera();
-        camera->ParallelProjectionOn();
-        camera->SetViewUp(0.0, -1.0, 0.0);
-    }
-}
-
-void VtkViewWidget::setPreferFast2D(const bool enabled)
-{
-    m_preferFast2D = enabled;
 }
 
 void VtkViewWidget::setPointInspectionEnabled(const bool enabled)
@@ -272,11 +237,6 @@ void VtkViewWidget::setPointInspectionEnabled(const bool enabled)
 bool VtkViewWidget::isPointInspectionEnabled() const noexcept
 {
     return m_pointInspectionEnabled;
-}
-
-VtkViewMode VtkViewWidget::viewMode() const noexcept
-{
-    return m_viewMode;
 }
 
 void VtkViewWidget::initializeWidget()
@@ -314,8 +274,6 @@ void VtkViewWidget::initializeWidget()
     m_pointCloudActor->GetProperty()->SetRepresentationToPoints();
     m_pointCloudActor->GetProperty()->SetPointSize(2.0);
 
-    m_imageActor->GetProperty()->SetInterpolationTypeToNearest();
-
     connect(trackingWidget, &TrackingVtkWidget::mouseMoved, this, [this](const QPoint& position)
     {
         updateHoverInfo(position);
@@ -334,33 +292,7 @@ void VtkViewWidget::initializeWidget()
         scheduleRender();
     });
 
-    applyViewMode();
-}
-
-void VtkViewWidget::rebuildImagePipeline()
-{
-    m_imageData->Initialize();
-    m_imageData->SetDimensions(m_frame.width, m_frame.height, 1);
-    m_imageData->AllocateScalars(VTK_FLOAT, 1);
-
-    float* scalarBuffer = static_cast<float*>(m_imageData->GetScalarPointer());
-    const std::size_t pixelCount = static_cast<std::size_t>(m_frame.width) * static_cast<std::size_t>(m_frame.height);
-
-    for (std::size_t index = 0; index < pixelCount; ++index)
-    {
-        const bool isValid = m_frame.validMask.empty() || m_frame.validMask[index] != 0U;
-        scalarBuffer[index] = isValid ? m_frame.zValues[index] : 0.0F;
-    }
-
-    double minValue = 0.0;
-    double maxValue = 1.0;
-    if (computeScalarRange(minValue, maxValue))
-    {
-        m_lookupTable->SetRange(minValue, maxValue);
-        m_lookupTable->Build();
-    }
-
-    m_imageActor->SetInputData(m_imageData);
+    applyActiveActor();
 }
 
 void VtkViewWidget::rebuildSurfacePipeline()
@@ -441,36 +373,26 @@ void VtkViewWidget::rebuildSurfacePipeline()
     }
 }
 
-void VtkViewWidget::applyViewMode()
+void VtkViewWidget::applyActiveActor()
 {
     // Renderer actor ownership is centralized here so callers can mutate data
-    // first and then switch modes without duplicating visibility bookkeeping.
+    // first and then refresh visible props without duplicating bookkeeping.
     m_renderer->RemoveAllViewProps();
+    m_pointPicker->InitializePickList();
 
-    if (m_viewMode == VtkViewMode::TwoD)
+    if (m_pointCloudData->GetNumberOfPoints() > 0)
     {
-        m_pointPicker->InitializePickList();
-        m_renderer->AddActor(m_imageActor);
-        vtkCamera* camera = m_renderer->GetActiveCamera();
-        camera->ParallelProjectionOn();
+        m_pointPicker->AddPickList(m_pointCloudActor);
+        m_renderer->AddActor(m_pointCloudActor);
     }
-    else
+    else if (m_surfaceData->GetNumberOfPoints() > 0)
     {
-        if (m_pointCloudData->GetNumberOfPoints() > 0)
-        {
-            m_pointPicker->InitializePickList();
-            m_pointPicker->AddPickList(m_pointCloudActor);
-            m_renderer->AddActor(m_pointCloudActor);
-        }
-        else
-        {
-            m_pointPicker->InitializePickList();
-            m_pointPicker->AddPickList(m_surfaceActor);
-            m_renderer->AddActor(m_surfaceActor);
-        }
-        vtkCamera* camera = m_renderer->GetActiveCamera();
-        camera->ParallelProjectionOff();
+        m_pointPicker->AddPickList(m_surfaceActor);
+        m_renderer->AddActor(m_surfaceActor);
     }
+
+    vtkCamera* camera = m_renderer->GetActiveCamera();
+    camera->ParallelProjectionOff();
 }
 
 bool VtkViewWidget::computeScalarRange(double& minValue, double& maxValue, const bool useWorldZ) const
@@ -508,7 +430,6 @@ bool VtkViewWidget::computeScalarRange(double& minValue, double& maxValue, const
 void VtkViewWidget::updateHoverInfo(const QPoint& widgetPosition)
 {
     if (!m_pointInspectionEnabled
-        || m_viewMode != VtkViewMode::ThreeD
         || m_resizeInProgress
         || m_vtkWidget == nullptr
         || !m_vtkWidget->isVisible()
@@ -607,11 +528,6 @@ void VtkViewWidget::beginInteractiveResize()
 
 bool VtkViewWidget::hasRenderableContent() const noexcept
 {
-    if (m_viewMode == VtkViewMode::TwoD)
-    {
-        return m_imageData != nullptr && m_imageData->GetPointData() != nullptr && m_imageData->GetNumberOfPoints() > 0;
-    }
-
     return (m_pointCloudData != nullptr && m_pointCloudData->GetNumberOfPoints() > 0)
         || (m_surfaceData != nullptr && m_surfaceData->GetNumberOfPoints() > 0);
 }

@@ -1,5 +1,13 @@
 #pragma once
 
+/**
+ * @file GraphDialogManager.h
+ * @brief Owns graph/statistics dialog creation, reuse, and close policy.
+ *
+ * Keeps window ownership out of GraphicsEngine and forwards only LineProfile
+ * coordinate edit signals back to the engine.
+ */
+
 #include "engine/graph/GraphTypes.h"
 
 #include <QObject>

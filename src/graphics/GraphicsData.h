@@ -1,5 +1,13 @@
 #pragma once
 
+/**
+ * @file GraphicsData.h
+ * @brief Defines sensor-independent RangeFrame and PointCloudData buffer models.
+ *
+ * This is the engine input data layer used to avoid exposing SDK, VTK, or PCL
+ * types in the public rendering API.
+ */
+
 #include <cstdint>
 #include <limits>
 #include <string>

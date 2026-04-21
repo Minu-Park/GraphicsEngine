@@ -251,6 +251,51 @@
   - `RangeFrame -> QImage` 변환은 2D fast path를 유지하지만 min/max scan + 변환 2-pass와 `QPixmap::fromImage()` 매프레임 비용이 남아 성능 개선 우선순위로 확인했다.
   - `VtkViewWidget`은 아직 dual-purpose 2D/3D 잔재가 있고, Surface/PointCloud 기능 확장 전 backend 내부 분리 필요성을 확인했다.
   - 빌드/코드 변경 없음. 문서 로그만 기록.
+- `2026-04-21` `Next Prep Review`
+  - 다음 준비 작업 후보를 `setRangeFrame()` 2D fast path 최적화, 2D hover 좌표/색상 검증, backend 경계 안정화 순서로 정리했다.
+  - 코드 변경 없음. 문서 로그만 기록.
+- `2026-04-21` `setRangeFrame Review`
+  - `GraphicsEngine::setRangeFrame()` 호출 흐름, `ImageViewBackend::setRangeFrame()`, `RangeFrameImageConverter`, `ImageViewWidget::setImage()` 표시 갱신 경로를 확인했다.
+  - 현재 병목 후보는 channel range scan, Grayscale16 변환 scan, `QPixmap::fromImage()` 업로드/복사, hover 원본 값 손실로 정리했다.
+  - 코드 변경 없음. 문서 로그만 기록.
+- `2026-04-21` `RangeFrame Hover Source`
+  - 2D widget에는 좌표 기반 hover formatter 주입점만 추가하고, RangeFrame 원본값 해석은 `ImageViewBackend`에 유지했다.
+  - Range2D hover가 표시용 Grayscale16 정규화값 대신 원본 `RangeFrame`의 Range/Intensity/Confidence 값을 표시하도록 바꿨다.
+  - Range2D status format에 active channel 요약을 추가했다.
+  - 빌드 확인: `cmake --build cmake-build-debug` 성공.
+- `2026-04-21` `RangeFrame LineProfile Source`
+  - Range2D LineProfile이 표시용 Grayscale16 이미지를 샘플링하던 경로를 분리해 `GraphDataBuilder::fromRangeFrame()`을 추가했다.
+  - Range2D LineProfile graph와 graph 좌표 편집 갱신은 원본 `RangeFrame`의 active channel 값을 사용한다.
+  - invalid mask와 NaN 값은 graph sample에서 제외한다.
+  - 빌드 확인: `cmake --build cmake-build-debug` 성공.
+- `2026-04-21` `Range2D LineProfile Overlay`
+  - Range2D의 비균등 pixel aspect view transform 때문에 LineProfile overlay pen/handle이 같이 찌그러지던 문제를 줄였다.
+  - LineProfile/preview pen을 cosmetic pen으로 바꾸고, endpoint handle rect는 pixel aspect ratio 역보정으로 화면상 원형에 가깝게 유지한다.
+  - 빌드 확인: `cmake --build cmake-build-debug` 성공.
+- `2026-04-21` `Graph Y Axis Labels`
+  - GraphView에 x축 min/max label만 보이던 구성을 보강해 y축 min/max value label도 plot 왼쪽에 표시하도록 추가했다.
+  - y축 값 label 폭을 font metrics 기준으로 계산해 plot left margin을 동적으로 확보한다.
+  - 빌드 확인: `cmake --build cmake-build-debug` 성공.
+- `2026-04-21` `LineProfile Mean Baseline`
+  - LineProfile graph에서 각 series의 평균값을 계산해 같은 색 dashed horizontal 기준선으로 표시하도록 추가했다.
+  - 평균 기준선을 더 긴 dash + 우측 marker로 정돈하고, plot 우측에 series별 `Mean` value label을 추가했다.
+  - 평균 label은 plot 내부가 아니라 왼쪽 y축 label/value 영역에 표시하도록 위치를 옮겼다.
+  - 평균 label text는 설명 없이 숫자만 표시하도록 줄였다.
+  - 빌드 확인: `cmake --build cmake-build-debug` 성공.
+- `2026-04-21` `Structure Review`
+  - 전체 파일/모듈 구조, `GraphicsEngine` orchestration, 2D/3D backend, graph/chrome/widget 경계를 현재 worktree 기준으로 점검했다.
+  - 주요 확인 사항은 `GraphicsEngine` 비대화, Range2D 변환 2-pass + pixmap 업로드 비용, `ImageViewWidget` 분석 UI 결합, `VtkViewWidget` dual-purpose 잔재로 정리했다.
+  - 코드 변경 없음. 문서 로그만 기록.
+- `2026-04-21` `VTK 2D Removal`
+  - VTK backend는 2D image/sequence 처리를 하지 않는 정책으로 정리했다.
+  - `VtkViewWidget`의 `VtkViewMode`, `vtkImageData`, `vtkImageActor`, `rebuildImagePipeline()`, `setPreferFast2D()` 잔재를 제거했다.
+  - `VtkViewBackend`의 `setViewMode(ThreeD)` 호출과 CMake의 `VtkViewMode.h`, `VTK::ImagingCore` 의존을 제거했다.
+  - 빌드 확인: `cmake --build cmake-build-debug` 성공.
+- `2026-04-21` `Header and Docs Refresh`
+  - `src`와 `Camera/C++` public header 상단에 목적/기능 요약을 추가했다.
+  - 구조 문서, 개발 가이드, README를 Range2D 원본값 hover/LineProfile과 VTK 3D 전용 정책 기준으로 최신화했다.
+  - 검증: header 요약 누락 없음, `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+  - Camera submodule commit: `526019e`.
 - 초기 단계에서 `Qt + VTK` 프로젝트 skeleton, `RangeFrame`, 샘플 앱, VTK 기본 위젯을 구성했다.
 - 이후 기존 2D 스택을 임시 포트했지만, 현재는 경량 2D 이미지 뷰로 다시 정리하는 방향으로 전환했다.
 - `Engine API`, `Backend Split` 단계에서 `GraphicsEngine` 상위 API와 2D/3D backend 분리의 기본 골격을 세웠다.

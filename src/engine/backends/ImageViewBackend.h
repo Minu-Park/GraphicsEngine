@@ -1,13 +1,24 @@
 #pragma once
 
+/**
+ * @file ImageViewBackend.h
+ * @brief 2D backend adapter for GraphicsEngine.
+ *
+ * Bridges QImage and RangeFrame input to ImageViewWidget and owns color view,
+ * Range2D hover, graph request forwarding, and zoom/status integration.
+ */
+
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/graph/GraphTypes.h"
 #include "engine/range/RangeFrameImageConverter.h"
 
 #include <QImage>
+#include <QPoint>
 #include <QString>
 #include <QWidget>
+
+#include <optional>
 
 class QAction;
 class ImageViewWidget;
@@ -65,11 +76,16 @@ signals:
 
 private:
     [[nodiscard]] QString imageFormatSummary(const QImage& image) const;
+    [[nodiscard]] QString rangeHoverText(const QPoint& pixel) const;
+    [[nodiscard]] std::optional<float> rangeChannelValueAt(const QPoint& pixel) const;
+    [[nodiscard]] QString rangeChannelName() const;
     void refreshImageView();
 
 private:
     ImageViewWidget* m_widget = nullptr;
     ImageDisplayTransform m_viewTransform;
     RangeFrameImageConverter m_rangeImageConverter;
+    RangeFrame m_rangeHoverFrame;
+    RangeFrameChannel m_rangeHoverChannel = RangeFrameChannel::Range;
     QString m_sourcePixelText;
 };

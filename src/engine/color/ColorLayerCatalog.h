@@ -1,5 +1,13 @@
 #pragma once
 
+/**
+ * @file ColorLayerCatalog.h
+ * @brief Provides names, channel labels, masks, and defaults for 2D color/layer views.
+ *
+ * GraphicsEngineChrome and ImageDisplayTransform use this shared catalog to keep
+ * menu state and transform normalization aligned.
+ */
+
 #include "engine/GraphicsSceneTypes.h"
 
 #include <QString>

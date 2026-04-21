@@ -766,6 +766,20 @@ void GraphicsEngine::showGraphFromRequest(GraphRequest request)
         return;
     }
 
+    if (m_displayMode == GraphicsDisplayMode::Range2D
+        && request.mode == GraphMode::LineProfile
+        && hasValidRangeFrame(m_sceneData))
+    {
+        const RangeFrame& frame = *m_sceneData.rangeFrame;
+        if (request.roi.isNull() || request.roi.isEmpty())
+        {
+            request.roi = QRect(0, 0, frame.width, frame.height);
+        }
+
+        m_graphDialogManager->show(GraphDataBuilder::fromRangeFrame(frame, m_activeChannel, request));
+        return;
+    }
+
     const QImage image = m_imageBackend->graphImage();
     if (image.isNull())
     {
@@ -782,6 +796,22 @@ void GraphicsEngine::showGraphFromRequest(GraphRequest request)
 
 void GraphicsEngine::updateLineProfileFromGraph(const QLine line)
 {
+    if (m_displayMode == GraphicsDisplayMode::Range2D && hasValidRangeFrame(m_sceneData))
+    {
+        const RangeFrame& frame = *m_sceneData.rangeFrame;
+        GraphRequest request;
+        request.mode = GraphMode::LineProfile;
+        request.roi = QRect(0, 0, frame.width, frame.height);
+        request.line = line;
+        const GraphData data = GraphDataBuilder::fromRangeFrame(frame, m_activeChannel, request);
+        if (data.hasLine)
+        {
+            m_imageBackend->setLineProfileLine(data.line);
+        }
+        m_graphDialogManager->show(data);
+        return;
+    }
+
     const QImage image = m_imageBackend->graphImage();
     if (image.isNull())
     {

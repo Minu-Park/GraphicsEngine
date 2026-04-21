@@ -1,5 +1,13 @@
 #pragma once
 
+/**
+ * @file VtkViewBackend.h
+ * @brief 3D VTK backend adapter for GraphicsEngine.
+ *
+ * Forwards Surface3D, PointCloud3D, and geometry file input to VtkViewWidget.
+ * This backend does not process 2D image sequences.
+ */
+
 #include "engine/GraphicsSceneTypes.h"
 
 #include <QString>

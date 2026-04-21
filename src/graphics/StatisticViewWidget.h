@@ -1,5 +1,13 @@
 #pragma once
 
+/**
+ * @file StatisticViewWidget.h
+ * @brief Displays GraphData statistics in a table widget.
+ *
+ * Lightweight native Qt table view for count/min/max/mean/stddev values
+ * calculated by GraphDataBuilder.
+ */
+
 #include "engine/graph/GraphTypes.h"
 
 #include <QWidget>
