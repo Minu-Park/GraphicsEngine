@@ -769,11 +769,12 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     {
         const auto* line = reinterpret_cast<const quint16*>(hoverImage.constScanLine(y));
         const quint16 value = line[x];
-        pixelText = tr("X %1  Y %2  Gray16 %3 (0x%4)")
+        pixelText = tr("X %1  Y %2  %3 (0x%4)")
             .arg(x)
             .arg(y)
             .arg(value)
             .arg(value, 4, 16, QLatin1Char('0')).toUpper();
+        pixelText.replace("0X", "0x");
     }
     else
     {
