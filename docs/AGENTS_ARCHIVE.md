@@ -336,3 +336,9 @@
   - Intensity/Confidence component는 `Mono8/Mono16/Confidence8/Confidence16` 기준으로 `RangeFrame` 채널에 복사하고, point cloud RGB는 intensity grayscale로 채운다.
   - `main.cpp`에 `registerGrab3DCallback()` 연결을 추가해 live 3D grab을 `GraphicsEngine::setSceneData()`로 전달한다. 기본 표시는 `Range2D`, point cloud mode는 기존 전환을 재사용한다.
   - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Live Mode Preserve Fix`
+  - live `setSceneData()`가 매 프레임 display mode를 강제 선택하던 동작을 제거했다. 현재 mode가 새 payload에서 유효하면 유지하고, 유효하지 않을 때만 fallback한다.
+  - Camera grab loop에서 3D component가 있는 frame은 2D callback을 보내지 않고 3D callback만 보내도록 수정했다. blaze stream 중 `setImage()`와 `setSceneData()`가 mode를 번갈아 덮는 문제를 차단했다.
+  - 3D callback에서도 `cam->ready()`를 호출해 non-trigger stream permit 흐름을 유지했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.

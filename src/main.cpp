@@ -92,21 +92,21 @@ int main(int argc, char* argv[])
 
         cam->ready(); // 카메라 준비 상태로 설정
     });
-    const auto grab3DCallbackId = cam->registerGrab3DCallback([engineGuard](const Pylon::CPylonDataContainer& container, size_t frameCnt) {
+    const auto grab3DCallbackId = cam->registerGrab3DCallback([engineGuard, cam](const Pylon::CPylonDataContainer& container, size_t frameCnt) {
         auto payload = BlazeAdapter::toScenePayload(container, frameCnt);
-        if (!engineGuard || !payload.has_value())
+        if (engineGuard && payload.has_value())
         {
-            return;
+            QMetaObject::invokeMethod(engineGuard, [engineGuard, payload = std::move(*payload)]() mutable {
+                if (!engineGuard)
+                {
+                    return;
+                }
+
+                engineGuard->setSceneData(payload);
+            }, Qt::QueuedConnection);
         }
 
-        QMetaObject::invokeMethod(engineGuard, [engineGuard, payload = std::move(*payload)]() mutable {
-            if (!engineGuard)
-            {
-                return;
-            }
-
-            engineGuard->setSceneData(payload);
-        }, Qt::QueuedConnection);
+        cam->ready();
     });
 
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [&]() { // 애플리케이션 종료 시 처리

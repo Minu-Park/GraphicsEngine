@@ -33,6 +33,43 @@ namespace
 {
     return sceneData.pointCloud.has_value() && sceneData.pointCloud->isValid();
 }
+
+[[nodiscard]] bool sceneSupportsDisplayMode(const GraphicsScenePayload& sceneData,
+                                            const GraphicsDisplayMode mode,
+                                            const bool hasStandaloneGeometryData) noexcept
+{
+    switch (mode)
+    {
+    case GraphicsDisplayMode::Image2D:
+        return hasValidImage(sceneData);
+    case GraphicsDisplayMode::Range2D:
+        return hasValidRangeFrame(sceneData);
+    case GraphicsDisplayMode::Surface3D:
+        return hasValidRangeFrame(sceneData) || hasStandaloneGeometryData;
+    case GraphicsDisplayMode::PointCloud3D:
+        return hasValidPointCloud(sceneData);
+    }
+
+    return false;
+}
+
+[[nodiscard]] GraphicsDisplayMode fallbackDisplayModeForScene(const GraphicsScenePayload& sceneData) noexcept
+{
+    if (hasValidImage(sceneData))
+    {
+        return GraphicsDisplayMode::Image2D;
+    }
+    if (hasValidRangeFrame(sceneData))
+    {
+        return GraphicsDisplayMode::Range2D;
+    }
+    if (hasValidPointCloud(sceneData))
+    {
+        return GraphicsDisplayMode::PointCloud3D;
+    }
+
+    return GraphicsDisplayMode::Image2D;
+}
 }
 
 GraphicsEngine::GraphicsEngine(QWidget* parent)
@@ -310,17 +347,9 @@ void GraphicsEngine::setSceneData(const GraphicsScenePayload& sceneData)
         noteFramePresented();
     }
 
-    if (hasValidImage(m_sceneData))
+    if (!sceneSupportsDisplayMode(m_sceneData, m_displayMode, m_hasStandaloneGeometryData))
     {
-        m_displayMode = GraphicsDisplayMode::Image2D;
-    }
-    else if (hasValidRangeFrame(m_sceneData))
-    {
-        m_displayMode = GraphicsDisplayMode::Range2D;
-    }
-    else if (hasValidPointCloud(m_sceneData))
-    {
-        m_displayMode = GraphicsDisplayMode::PointCloud3D;
+        m_displayMode = fallbackDisplayModeForScene(m_sceneData);
     }
 
     refreshVisibleBackend();
