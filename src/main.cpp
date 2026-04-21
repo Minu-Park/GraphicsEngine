@@ -60,7 +60,7 @@ int main(int argc, char* argv[])
 
     QMainWindow main;
     auto* widget = new GraphicsEngine(&main);
-    widget->resize(1440, 900);
+    widget->resize(1600, 900);
     widget->setWindowTitle(QStringLiteral("GraphicsEngine"));
     main.setCentralWidget(widget);
 

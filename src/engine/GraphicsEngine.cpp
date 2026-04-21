@@ -4,6 +4,8 @@
 #include "engine/backends/VtkViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/color/ColorLayerCatalog.h"
+#include "engine/graph/GraphDataBuilder.h"
+#include "engine/graph/GraphDialogManager.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 
 #include <QDir>
@@ -40,6 +42,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     , m_chrome(new GraphicsEngineChrome(this))
     , m_imageBackend(new ImageViewBackend(this))
     , m_vtkBackend(new VtkViewBackend(this))
+    , m_graphDialogManager(new GraphDialogManager(this, this))
     , m_statusRefreshTimer(new QTimer(this))
 {
     m_rootLayout->setSpacing(0);
@@ -76,6 +79,12 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             refreshStatusBar();
         }
     });
+    connect(m_imageBackend, &ImageViewBackend::graphRequestCreated, this, &GraphicsEngine::showGraphFromRequest);
+    connect(m_imageBackend, &ImageViewBackend::graphClearRequested, this, &GraphicsEngine::closeActiveGraphViews);
+    connect(m_graphDialogManager,
+            &GraphDialogManager::lineProfileLineEdited,
+            this,
+            &GraphicsEngine::updateLineProfileFromGraph);
     connect(m_vtkBackend, &VtkViewBackend::hoverInfoChanged, this, [this](const QString& text)
     {
         if (m_displayMode == GraphicsDisplayMode::Surface3D || m_displayMode == GraphicsDisplayMode::PointCloud3D)
@@ -748,6 +757,52 @@ void GraphicsEngine::saveCurrent2DImage()
 {
     m_imageBackend->saveCurrentImage(this);
     refreshStatusBar();
+}
+
+void GraphicsEngine::showGraphFromRequest(GraphRequest request)
+{
+    if (m_displayMode != GraphicsDisplayMode::Image2D && m_displayMode != GraphicsDisplayMode::Range2D)
+    {
+        return;
+    }
+
+    const QImage image = m_imageBackend->graphImage();
+    if (image.isNull())
+    {
+        return;
+    }
+
+    if (request.roi.isNull() || request.roi.isEmpty())
+    {
+        request.roi = QRect(QPoint(0, 0), image.size());
+    }
+
+    m_graphDialogManager->show(GraphDataBuilder::fromImage(image, request));
+}
+
+void GraphicsEngine::updateLineProfileFromGraph(const QLine line)
+{
+    const QImage image = m_imageBackend->graphImage();
+    if (image.isNull())
+    {
+        return;
+    }
+
+    GraphRequest request;
+    request.mode = GraphMode::LineProfile;
+    request.roi = QRect(QPoint(0, 0), image.size());
+    request.line = line;
+    const GraphData data = GraphDataBuilder::fromImage(image, request);
+    if (data.hasLine)
+    {
+        m_imageBackend->setLineProfileLine(data.line);
+    }
+    m_graphDialogManager->show(data);
+}
+
+void GraphicsEngine::closeActiveGraphViews()
+{
+    m_graphDialogManager->closeAll();
 }
 
 bool GraphicsEngine::has2DData() const noexcept

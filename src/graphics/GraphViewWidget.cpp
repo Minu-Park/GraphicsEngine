@@ -1,0 +1,648 @@
+#include "GraphViewWidget.h"
+
+#include <QLabel>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPaintEvent>
+#include <QMouseEvent>
+#include <QResizeEvent>
+#include <QStringList>
+#include <QSpinBox>
+#include <QToolTip>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace
+{
+constexpr int kGridLineCount = 4;
+
+[[nodiscard]] QColor graphLineColor(const GraphSeries& series)
+{
+    return series.color.isValid() ? series.color : QColor(47, 98, 190);
+}
+
+[[nodiscard]] QColor softenedLineColor(const QColor& color)
+{
+    return QColor::fromHsv(color.hue(), std::min(220, color.saturation() + 20), std::max(120, color.value()));
+}
+}
+
+GraphViewWidget::GraphViewWidget(QWidget* parent)
+    : QWidget(parent)
+    , m_lineX1(new QSpinBox(this))
+    , m_lineY1(new QSpinBox(this))
+    , m_lineX2(new QSpinBox(this))
+    , m_lineY2(new QSpinBox(this))
+    , m_lineStartLabel(new QLabel(tr("P1"), this))
+    , m_lineEndLabel(new QLabel(tr("P2"), this))
+{
+    setMinimumSize(420, 210);
+    setAutoFillBackground(true);
+    setMouseTracking(true);
+
+    for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
+    {
+        spinBox->setRange(0, 1000000);
+        spinBox->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        spinBox->setAlignment(Qt::AlignCenter);
+        spinBox->setVisible(false);
+        spinBox->setMinimumWidth(54);
+        spinBox->setStyleSheet(QStringLiteral(
+            "QSpinBox {"
+            "  background: #ffffff;"
+            "  border: 1px solid #cfd9e4;"
+            "  border-radius: 6px;"
+            "  padding: 1px 5px;"
+            "  color: #16202b;"
+            "}"
+            "QSpinBox:focus {"
+            "  border-color: #7da7d9;"
+            "}"
+        ));
+        connect(spinBox, qOverload<int>(&QSpinBox::valueChanged), this, [this]()
+        {
+            emitLineProfileLineEdited();
+        });
+    }
+    m_lineX1->setPrefix(QStringLiteral("X1 "));
+    m_lineY1->setPrefix(QStringLiteral("Y1 "));
+    m_lineX2->setPrefix(QStringLiteral("X2 "));
+    m_lineY2->setPrefix(QStringLiteral("Y2 "));
+
+    for (QLabel* label : {m_lineStartLabel, m_lineEndLabel})
+    {
+        label->setAlignment(Qt::AlignCenter);
+        label->setVisible(false);
+        label->setToolTip(label == m_lineStartLabel ? tr("Start point") : tr("End point"));
+        label->setStyleSheet(QStringLiteral(
+            "QLabel {"
+            "  background: transparent;"
+            "  color: #354657;"
+            "  font-weight: 700;"
+            "}"
+        ));
+    }
+}
+
+void GraphViewWidget::setGraphData(const GraphData& data)
+{
+    m_data = data;
+    m_hoverIndex = -1;
+    m_projectionAxis = Qt::Horizontal;
+    m_axisRangeDirty = true;
+    updateLineProfileControls();
+    updateLineProfileControlGeometry();
+    update();
+}
+
+QRectF GraphViewWidget::plotRect() const
+{
+    return layoutMetrics().plotRect;
+}
+
+GraphViewWidget::LayoutMetrics GraphViewWidget::layoutMetrics() const
+{
+    const QFontMetricsF metrics(font());
+    const qreal titleHeight = std::max<qreal>(20.0, metrics.height() + 4.0);
+    const qreal bottomAxisHeight = metrics.height() + 8.0;
+    const qreal legendHeight = metrics.height() + 10.0;
+    const qreal controlRowHeight = hasLineProfileControls() ? 44.0 : 0.0;
+    const qreal left = 58.0;
+    const qreal right = 26.0;
+    const qreal top = 8.0 + titleHeight;
+    const qreal bottom = bottomAxisHeight + legendHeight + controlRowHeight + 8.0;
+
+    LayoutMetrics layout;
+    layout.plotRect = QRectF(left,
+                             top,
+                             std::max<qreal>(1.0, width() - left - right),
+                             std::max<qreal>(1.0, height() - top - bottom));
+    const qreal toggleWidth = hasProjectionAxisToggle() ? 64.0 : 0.0;
+    const qreal titleTrailingWidth = toggleWidth;
+    layout.titleRect = QRectF(layout.plotRect.left(),
+                              6.0,
+                              std::max<qreal>(1.0, layout.plotRect.width() - titleTrailingWidth - 8.0),
+                              titleHeight);
+    if (hasProjectionAxisToggle())
+    {
+        const qreal toggleY = layout.titleRect.center().y() - 9.0;
+        const qreal toggleRight = std::floor(layout.plotRect.right()) + 0.5;
+        layout.projectionYRect = QRectF(toggleRight - 32.0, toggleY, 32.0, 18.0);
+        layout.projectionXRect = QRectF(layout.projectionYRect.left() - 32.0, toggleY, 32.0, 18.0);
+    }
+
+    const QString minText = formatAxisValue(axisRange().minX);
+    const QString maxText = formatAxisValue(axisRange().maxX);
+    const qreal minWidth = metrics.horizontalAdvance(minText) + 12.0;
+    const qreal maxWidth = metrics.horizontalAdvance(maxText) + 12.0;
+    const qreal axisY = layout.plotRect.bottom() + 5.0;
+    layout.minXRect = QRectF(layout.plotRect.left() - minWidth / 2.0,
+                             axisY,
+                             minWidth,
+                             metrics.height());
+    layout.maxXRect = QRectF(layout.plotRect.right() - maxWidth / 2.0,
+                             axisY,
+                             maxWidth,
+                             metrics.height());
+    layout.xLabelRect = QRectF(layout.minXRect.right() + 8.0,
+                               axisY,
+                               std::max<qreal>(1.0, layout.maxXRect.left() - layout.minXRect.right() - 16.0),
+                               metrics.height());
+    layout.legendRect = QRectF(layout.plotRect.left(),
+                               axisY + metrics.height() + 5.0,
+                               layout.plotRect.width(),
+                               metrics.height() + 6.0);
+    return layout;
+}
+
+GraphViewWidget::AxisRange GraphViewWidget::axisRange() const
+{
+    const GraphSeriesRole activeRole = hasProjectionAxisToggle()
+        ? (m_projectionAxis == Qt::Horizontal ? GraphSeriesRole::ProjectionX : GraphSeriesRole::ProjectionY)
+        : GraphSeriesRole::Default;
+    if (!m_axisRangeDirty && m_cachedAxisRole == activeRole)
+    {
+        return m_cachedAxisRange;
+    }
+
+    AxisRange range;
+    range.minX = std::numeric_limits<double>::max();
+    range.maxX = std::numeric_limits<double>::lowest();
+    range.minY = std::numeric_limits<double>::max();
+    range.maxY = std::numeric_limits<double>::lowest();
+
+    const QVector<const GraphSeries*> seriesList = activeSeries();
+    for (const GraphSeries* series : seriesList)
+    {
+        const int count = std::min(series->x.size(), series->y.size());
+        for (int i = 0; i < count; ++i)
+        {
+            range.minX = std::min(range.minX, series->x[i]);
+            range.maxX = std::max(range.maxX, series->x[i]);
+            range.minY = std::min(range.minY, series->y[i]);
+            range.maxY = std::max(range.maxY, series->y[i]);
+        }
+    }
+
+    if (range.minX == std::numeric_limits<double>::max())
+    {
+        m_cachedAxisRange = {};
+        m_cachedAxisRole = activeRole;
+        m_axisRangeDirty = false;
+        return m_cachedAxisRange;
+    }
+    if (m_data.hasXRange)
+    {
+        range.minX = m_data.minX;
+        range.maxX = m_data.maxX;
+    }
+    if (qFuzzyCompare(range.minX, range.maxX))
+    {
+        range.maxX = range.minX + 1.0;
+    }
+    if (qFuzzyCompare(range.minY, range.maxY))
+    {
+        range.maxY = range.minY + 1.0;
+    }
+
+    range.valid = true;
+    m_cachedAxisRange = range;
+    m_cachedAxisRole = activeRole;
+    m_axisRangeDirty = false;
+    return m_cachedAxisRange;
+}
+
+QVector<const GraphSeries*> GraphViewWidget::activeSeries() const
+{
+    QVector<const GraphSeries*> seriesList;
+    seriesList.reserve(m_data.series.size());
+
+    const bool filterProjection = hasProjectionAxisToggle();
+    const GraphSeriesRole role = m_projectionAxis == Qt::Horizontal
+        ? GraphSeriesRole::ProjectionX
+        : GraphSeriesRole::ProjectionY;
+    for (const GraphSeries& series : m_data.series)
+    {
+        if (!filterProjection || series.role == role)
+        {
+            seriesList.push_back(&series);
+        }
+    }
+
+    return seriesList;
+}
+
+QPointF GraphViewWidget::mapToPlot(const double x,
+                                   const double y,
+                                   const QRectF& plot,
+                                   const AxisRange& range) const
+{
+    const double px = plot.left() + (x - range.minX) / (range.maxX - range.minX) * plot.width();
+    const double py = plot.bottom() - (y - range.minY) / (range.maxY - range.minY) * plot.height();
+    return QPointF(px, py);
+}
+
+double GraphViewWidget::plotToX(const double plotX, const QRectF& plot, const AxisRange& range) const
+{
+    return range.minX + (plotX - plot.left()) / plot.width() * (range.maxX - range.minX);
+}
+
+QString GraphViewWidget::formatAxisValue(const double value) const
+{
+    if (std::abs(value) >= 1000.0)
+    {
+        return QString::number(value, 'f', 0);
+    }
+    if (std::abs(value - std::round(value)) < 0.001)
+    {
+        return QString::number(value, 'f', 0);
+    }
+    return QString::number(value, 'f', 2);
+}
+
+bool GraphViewWidget::hasProjectionAxisToggle() const noexcept
+{
+    return m_data.mode == GraphMode::ProjectionProfile;
+}
+
+bool GraphViewWidget::hasLineProfileControls() const noexcept
+{
+    return m_data.mode == GraphMode::LineProfile && m_data.hasLine;
+}
+
+void GraphViewWidget::drawProjectionAxisToggle(QPainter& painter, const LayoutMetrics& layout)
+{
+    if (!hasProjectionAxisToggle())
+    {
+        return;
+    }
+
+    const QRectF groupRect = layout.projectionXRect.united(layout.projectionYRect);
+    painter.setPen(QPen(QColor(199, 207, 215), 1));
+    painter.setBrush(QColor(244, 247, 250));
+    painter.drawRoundedRect(groupRect, 5.0, 5.0);
+
+    const QRectF activeRect = m_projectionAxis == Qt::Horizontal
+        ? layout.projectionXRect
+        : layout.projectionYRect;
+    painter.setPen(QPen(QColor(188, 198, 208), 1));
+    painter.setBrush(Qt::white);
+    painter.drawRoundedRect(activeRect.adjusted(1.5, 1.5, -1.5, -1.5), 4.0, 4.0);
+
+    painter.setPen(QPen(QColor(210, 218, 226), 1));
+    painter.drawLine(QPointF(layout.projectionYRect.left(), groupRect.top() + 3.0),
+                     QPointF(layout.projectionYRect.left(), groupRect.bottom() - 3.0));
+
+    const auto drawSegmentText = [&](const QRectF& rect, const QString& text, const bool active)
+    {
+        painter.setPen(active ? QColor(34, 45, 57) : QColor(91, 101, 112));
+        painter.drawText(rect, Qt::AlignCenter, text);
+    };
+
+    drawSegmentText(layout.projectionXRect, QStringLiteral("X"), m_projectionAxis == Qt::Horizontal);
+    drawSegmentText(layout.projectionYRect, QStringLiteral("Y"), m_projectionAxis == Qt::Vertical);
+}
+
+void GraphViewWidget::mouseMoveEvent(QMouseEvent* event)
+{
+    updateHover(event->position().toPoint());
+    QWidget::mouseMoveEvent(event);
+}
+
+void GraphViewWidget::mousePressEvent(QMouseEvent* event)
+{
+    if (hasProjectionAxisToggle() && event->button() == Qt::LeftButton)
+    {
+        const LayoutMetrics layout = layoutMetrics();
+        if (layout.projectionXRect.contains(event->position()))
+        {
+            m_projectionAxis = Qt::Horizontal;
+            m_hoverIndex = -1;
+            m_axisRangeDirty = true;
+            QToolTip::hideText();
+            update();
+            return;
+        }
+        if (layout.projectionYRect.contains(event->position()))
+        {
+            m_projectionAxis = Qt::Vertical;
+            m_hoverIndex = -1;
+            m_axisRangeDirty = true;
+            QToolTip::hideText();
+            update();
+            return;
+        }
+    }
+
+    QWidget::mousePressEvent(event);
+}
+
+void GraphViewWidget::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    updateLineProfileControlGeometry();
+}
+
+void GraphViewWidget::leaveEvent(QEvent* event)
+{
+    m_hoverIndex = -1;
+    QToolTip::hideText();
+    update();
+    QWidget::leaveEvent(event);
+}
+
+void GraphViewWidget::updateLineProfileControls()
+{
+    const bool visible = hasLineProfileControls();
+    for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
+    {
+        spinBox->setVisible(visible);
+    }
+    for (QLabel* label : {m_lineStartLabel, m_lineEndLabel})
+    {
+        label->setVisible(visible);
+    }
+
+    if (!visible)
+    {
+        return;
+    }
+
+    m_updatingLineControls = true;
+    m_lineX1->setValue(m_data.line.x1());
+    m_lineY1->setValue(m_data.line.y1());
+    m_lineX2->setValue(m_data.line.x2());
+    m_lineY2->setValue(m_data.line.y2());
+    m_updatingLineControls = false;
+}
+
+void GraphViewWidget::updateLineProfileControlGeometry()
+{
+    const bool visible = hasLineProfileControls();
+    for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
+    {
+        spinBox->setVisible(visible);
+    }
+    for (QLabel* label : {m_lineStartLabel, m_lineEndLabel})
+    {
+        label->setVisible(visible);
+    }
+    if (!visible)
+    {
+        return;
+    }
+
+    const LayoutMetrics layout = layoutMetrics();
+    const int minimumControlWidth = 54;
+    const int preferredControlWidth = 64;
+    const int controlHeight = 22;
+    const int labelHeight = 16;
+    const int gap = 4;
+    const int groupGap = 14;
+    const int labelY = static_cast<int>(std::round(layout.legendRect.bottom() + 2.0));
+    const int controlY = labelY + labelHeight + 2;
+    const int left = static_cast<int>(std::ceil(layout.plotRect.left()));
+    const int availableWidth = std::max(1, static_cast<int>(std::floor(layout.plotRect.width())));
+    const int fixedWidth = (gap * 2) + groupGap;
+    const int controlWidth = std::clamp((availableWidth - fixedWidth) / 4,
+                                        minimumControlWidth,
+                                        preferredControlWidth);
+    const int totalWidth = fixedWidth + (controlWidth * 4);
+    int x = left + std::max(0, (availableWidth - totalWidth) / 2);
+    const int groupWidth = (controlWidth * 2) + gap;
+
+    m_lineStartLabel->setGeometry(x, labelY, groupWidth, labelHeight);
+    m_lineX1->setGeometry(x, controlY, controlWidth, controlHeight);
+    x += controlWidth + gap;
+    m_lineY1->setGeometry(x, controlY, controlWidth, controlHeight);
+    x += controlWidth + groupGap;
+
+    m_lineEndLabel->setGeometry(x, labelY, groupWidth, labelHeight);
+    m_lineX2->setGeometry(x, controlY, controlWidth, controlHeight);
+    x += controlWidth + gap;
+    m_lineY2->setGeometry(x, controlY, controlWidth, controlHeight);
+}
+
+void GraphViewWidget::emitLineProfileLineEdited()
+{
+    if (m_updatingLineControls || !hasLineProfileControls())
+    {
+        return;
+    }
+
+    emit lineProfileLineEdited(QLine(m_lineX1->value(),
+                                     m_lineY1->value(),
+                                     m_lineX2->value(),
+                                     m_lineY2->value()));
+}
+
+void GraphViewWidget::updateHover(const QPoint& position)
+{
+    m_hoverPosition = position;
+    m_hoverIndex = -1;
+
+    const QRectF plot = plotRect();
+    const AxisRange range = axisRange();
+    if (!range.valid || !plot.contains(position))
+    {
+        QToolTip::hideText();
+        update();
+        return;
+    }
+
+    const double xValue = plotToX(position.x(), plot, range);
+    double bestDistance = std::numeric_limits<double>::max();
+
+    const QVector<const GraphSeries*> seriesList = activeSeries();
+    for (const GraphSeries* series : seriesList)
+    {
+        const int count = std::min(series->x.size(), series->y.size());
+        for (int i = 0; i < count; ++i)
+        {
+            const double distance = std::abs(series->x[i] - xValue);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                m_hoverIndex = i;
+            }
+        }
+    }
+
+    if (m_hoverIndex < 0)
+    {
+        QToolTip::hideText();
+        update();
+        return;
+    }
+
+    QStringList lines;
+    double anchorX = xValue;
+    for (const GraphSeries* series : seriesList)
+    {
+        if (m_hoverIndex < series->x.size())
+        {
+            anchorX = series->x[m_hoverIndex];
+            break;
+        }
+    }
+    const QString xName = m_data.xLabel.isEmpty() ? QStringLiteral("X") : m_data.xLabel;
+    lines.push_back(QStringLiteral("%1 %2").arg(xName, formatAxisValue(anchorX)));
+
+    for (const GraphSeries* series : seriesList)
+    {
+        const int count = std::min(series->x.size(), series->y.size());
+        if (count <= 0)
+        {
+            continue;
+        }
+
+        int nearest = 0;
+        double nearestDistance = std::numeric_limits<double>::max();
+        for (int i = 0; i < count; ++i)
+        {
+            const double distance = std::abs(series->x[i] - anchorX);
+            if (distance < nearestDistance)
+            {
+                nearestDistance = distance;
+                nearest = i;
+            }
+        }
+
+        lines.push_back(QStringLiteral("%1 %2")
+                            .arg(series->name)
+                            .arg(QString::number(series->y[nearest], 'f', 3)));
+    }
+
+    QToolTip::showText(mapToGlobal(position + QPoint(12, 12)), lines.join(QLatin1Char('\n')), this);
+    update();
+}
+
+void GraphViewWidget::paintEvent(QPaintEvent* event)
+{
+    QWidget::paintEvent(event);
+
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.fillRect(rect(), QColor(250, 251, 252));
+
+    const LayoutMetrics layout = layoutMetrics();
+    const QRectF plot = layout.plotRect;
+
+    QFont titleFont = font();
+    titleFont.setBold(true);
+    painter.setFont(titleFont);
+    painter.setPen(QColor(36, 41, 47));
+    painter.drawText(layout.titleRect, Qt::AlignLeft | Qt::AlignVCenter, m_data.title);
+    painter.setFont(font());
+    drawProjectionAxisToggle(painter, layout);
+
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(Qt::white);
+    painter.drawRoundedRect(plot.adjusted(-0.5, -0.5, 0.5, 0.5), 3.0, 3.0);
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(QColor(210, 216, 222), 1));
+    painter.drawRoundedRect(plot.adjusted(-0.5, -0.5, 0.5, 0.5), 3.0, 3.0);
+
+    const QVector<const GraphSeries*> seriesList = activeSeries();
+    if (seriesList.isEmpty())
+    {
+        painter.setPen(QColor(120, 120, 120));
+        painter.drawText(plot, Qt::AlignCenter, tr("No graph data"));
+        return;
+    }
+
+    const AxisRange range = axisRange();
+    if (!range.valid)
+    {
+        return;
+    }
+
+    painter.setPen(QPen(QColor(232, 236, 240), 1));
+    for (int i = 1; i <= kGridLineCount; ++i)
+    {
+        const double x = plot.left() + plot.width() * static_cast<double>(i) / static_cast<double>(kGridLineCount + 1);
+        const double y = plot.top() + plot.height() * static_cast<double>(i) / static_cast<double>(kGridLineCount + 1);
+        painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
+        painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
+    }
+
+    for (const GraphSeries* series : seriesList)
+    {
+        const int count = std::min(series->x.size(), series->y.size());
+        if (count <= 0)
+        {
+            continue;
+        }
+
+        QPainterPath path;
+        path.moveTo(mapToPlot(series->x[0], series->y[0], plot, range));
+        for (int i = 1; i < count; ++i)
+        {
+            path.lineTo(mapToPlot(series->x[i], series->y[i], plot, range));
+        }
+
+        QPen linePen(softenedLineColor(graphLineColor(*series)), 1.8);
+        linePen.setCapStyle(Qt::RoundCap);
+        linePen.setJoinStyle(Qt::RoundJoin);
+        painter.setPen(linePen);
+        painter.drawPath(path);
+    }
+
+    if (m_hoverIndex >= 0 && plot.contains(m_hoverPosition))
+    {
+        double anchorX = plotToX(m_hoverPosition.x(), plot, range);
+        for (const GraphSeries* series : seriesList)
+        {
+            if (m_hoverIndex < series->x.size())
+            {
+                anchorX = series->x[m_hoverIndex];
+                break;
+            }
+        }
+        const qreal x = mapToPlot(anchorX, range.minY, plot, range).x();
+        QPen cursorPen(QColor(44, 62, 80, 170), 1, Qt::DashLine);
+        cursorPen.setDashPattern({4.0, 4.0});
+        painter.setPen(cursorPen);
+        painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
+    }
+
+    painter.setPen(QColor(86, 96, 106));
+    painter.drawText(layout.minXRect,
+                     Qt::AlignCenter,
+                     formatAxisValue(range.minX));
+    painter.drawText(layout.maxXRect,
+                     Qt::AlignCenter,
+                     formatAxisValue(range.maxX));
+    painter.drawText(layout.xLabelRect,
+                     Qt::AlignCenter,
+                     m_data.xLabel);
+    painter.save();
+    painter.translate(18, plot.center().y());
+    painter.rotate(-90);
+    painter.drawText(QRectF(-plot.height() / 2.0, 0, plot.height(), 18),
+                     Qt::AlignCenter,
+                     m_data.yLabel);
+    painter.restore();
+
+    qreal legendX = layout.legendRect.left();
+    const qreal legendY = layout.legendRect.center().y();
+    for (const GraphSeries* series : seriesList)
+    {
+        const QColor color = softenedLineColor(graphLineColor(*series));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawEllipse(QPointF(legendX + 5.0, legendY), 4.0, 4.0);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QColor(58, 65, 72));
+        const qreal textWidth = QFontMetricsF(font()).horizontalAdvance(series->name);
+        painter.drawText(QRectF(legendX + 16.0,
+                                layout.legendRect.top(),
+                                textWidth + 4.0,
+                                layout.legendRect.height()),
+                         Qt::AlignLeft | Qt::AlignVCenter,
+                         series->name);
+        legendX += 24.0 + textWidth + 20.0;
+    }
+}

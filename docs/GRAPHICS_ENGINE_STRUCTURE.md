@@ -10,6 +10,7 @@
 3. `QStackedLayout`으로 2D backend 또는 3D backend를 선택함.
 4. 실제 렌더링은 `ImageViewWidget` 또는 `VtkViewWidget`이 수행함.
 5. toolbar/statusbar/mode popup/color view UI는 `GraphicsEngineChrome`이 담당함.
+6. histogram/line profile/projection/statistics dialog 소유는 `GraphDialogManager`가 담당함.
 
 ## 디렉터리 맵
 - `src/main.cpp`
@@ -50,6 +51,13 @@
 - `src/engine/backends/VtkViewBackend.{h,cpp}`
   - 3D backend adapter.
   - range surface, point cloud, geometry file을 `VtkViewWidget`으로 전달.
+- `src/engine/graph/GraphTypes.h`
+  - graph request/data/series/statistics 공통 구조.
+- `src/engine/graph/GraphDataBuilder.{h,cpp}`
+  - source `QImage` 기준 histogram, line profile, projection, statistics data 생성.
+- `src/engine/graph/GraphDialogManager.{h,cpp}`
+  - graph/statistics dialog 생성, 재사용, 닫기.
+  - LineProfile graph 좌표 편집 signal 중계.
 - `src/engine/io/GraphicsInputFileLoader.{h,cpp}`
   - 파일 타입 분기.
   - image / Gocator CSV / geometry 경로 연결.
@@ -58,6 +66,12 @@
 - `src/graphics/ImageViewWidget.{h,cpp}`
   - 경량 2D 렌더러.
   - `QGraphicsView`, zoom, fit, hover text.
+  - line profile overlay interaction과 graph request emit.
+- `src/graphics/GraphViewWidget.{h,cpp}`
+  - graph rendering.
+  - LineProfile 좌표 입력과 Projection X/Y toggle.
+- `src/graphics/StatisticViewWidget.{h,cpp}`
+  - graph statistics table 표시.
 - `src/graphics/VtkViewWidget.{h,cpp}`
   - VTK 렌더러.
   - surface, point cloud, geometry 표시.
@@ -127,7 +141,26 @@
 - source image와 display image 분리.
 - hover는 가능하면 source image 기준.
 - color view는 display image만 바꿈.
+- graph sampling은 `ImageViewBackend::graphImage()`가 반환하는 source image 기준.
 - 같은 해상도 스트리밍 중 manual pan/zoom은 유지.
+
+## 2D Graph/Analysis Path
+1. `ImageViewWidget` context menu 또는 line overlay interaction.
+2. `ImageViewBackend::graphRequestCreated` signal forwarding.
+3. `GraphicsEngine::showGraphFromRequest()`에서 현재 2D mode와 source image 검증.
+4. `GraphDataBuilder::fromImage(sourceImage, request)`로 graph data 생성.
+5. `GraphDialogManager::show(data)`가 graph/statistics dialog 표시.
+
+책임:
+- `GraphicsEngine`: 현재 mode/source image 검증, graph data 생성 trigger.
+- `GraphDataBuilder`: source image sampling.
+- `GraphDialogManager`: dialog/window ownership.
+- `ImageViewWidget`: 2D overlay interaction과 request emit.
+
+주의:
+- display color view를 graph request에 주입하지 않음.
+- LineProfile graph 좌표 편집은 manager signal을 통해 engine으로 돌아오고, engine이 clamp된 line을 overlay에 재반영.
+- ImageViewWidget의 analysis menu/overlay는 아직 완전 분리 전 상태.
 
 ## 2D RangeFrame Path
 1. `GraphicsEngine::setRangeFrame()`
@@ -226,6 +259,9 @@
 - image color layer: `src/engine/backends/ImageDisplayTransform.cpp`
 - range 2D 변환: `src/engine/range/RangeFrameImageConverter.cpp`
 - 2D zoom/fit/hover: `src/graphics/ImageViewWidget.cpp`
+- 2D graph data: `src/engine/graph/GraphDataBuilder.cpp`
+- graph dialog: `src/engine/graph/GraphDialogManager.cpp`
+- graph rendering: `src/graphics/GraphViewWidget.cpp`
 - toolbar/statusbar: `src/engine/chrome/GraphicsEngineChrome.cpp`
 - QSS: `resources/Style.qss`
 - Gocator CSV parse: `src/engine/adapters/gocator/GocatorCsvRangeFrameLoader.cpp`
@@ -247,3 +283,4 @@
 - live 3D camera ingest.
 - sensor adapter 정식화.
 - `GraphicsScenePayload::intensityImage`, `confidenceImage` routing.
+- ImageViewWidget analysis menu/overlay controller 추가 분리.

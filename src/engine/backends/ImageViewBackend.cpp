@@ -17,19 +17,20 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
 
     connect(m_widget, &ImageViewWidget::hoverInfoChanged, this, &ImageViewBackend::hoverInfoChanged);
     connect(m_widget, &ImageViewWidget::zoomChanged, this, &ImageViewBackend::zoomChanged);
+    connect(m_widget, &ImageViewWidget::graphRequestCreated, this, &ImageViewBackend::graphRequestCreated);
+    connect(m_widget, &ImageViewWidget::graphClearRequested, this, &ImageViewBackend::graphClearRequested);
 }
 
 void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelText)
 {
     m_sourcePixelText = sourcePixelText;
     m_viewTransform.setSourceImage(image);
+    m_widget->setPixelAspectRatio(1.0); // Normal images use 1:1 pixel aspect
     refreshImageView();
 }
 
 void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
 {
-    // RangeFrame is normalized into a displayable grayscale image here so the
-    // lightweight 2D widget can stay QImage-based and sensor-agnostic.
     m_sourcePixelText.clear();
     m_viewTransform.clear();
     if (!frame.isValid())
@@ -38,6 +39,10 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
         m_widget->setImage(QImage());
         return;
     }
+
+    // Apply physical aspect ratio (yScale / xScale)
+    const qreal aspect = (frame.xScaleMm > 0.0) ? (frame.yScaleMm / frame.xScaleMm) : 1.0;
+    m_widget->setPixelAspectRatio(aspect);
 
     const QImage rangeImage = m_rangeImageConverter.convert(frame, channel);
     m_widget->setHoverSourceImage(rangeImage);
@@ -60,12 +65,18 @@ void ImageViewBackend::setColorView(const ImageColorView view)
     refreshImageView();
 }
 
+void ImageViewBackend::setLineProfileLine(const QLine& line)
+{
+    m_widget->setLineProfileLineFromExternal(line);
+}
+
 void ImageViewBackend::clearData()
 {
     m_sourcePixelText.clear();
     m_viewTransform.clear();
     m_widget->setHoverSourceImage(QImage());
     m_widget->setImage(QImage());
+    m_widget->setPixelAspectRatio(1.0);
 }
 
 void ImageViewBackend::resetView(const GraphicsDisplayOptions& options)
@@ -210,6 +221,11 @@ QString ImageViewBackend::imageFormatSummary(const QImage& image) const
 bool ImageViewBackend::hasDisplayableImage() const
 {
     return !m_widget->image().isNull();
+}
+
+QImage ImageViewBackend::graphImage() const
+{
+    return !m_viewTransform.sourceImage().isNull() ? m_viewTransform.sourceImage() : m_widget->image();
 }
 
 qreal ImageViewBackend::zoomPercent() const noexcept

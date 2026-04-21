@@ -91,6 +91,21 @@ git diff --check
 - `refreshVisibleBackend()`에 routing 집중.
 - toolbar/action 상태와 statusbar 상태 동기화.
 
+### 2D Graph/Analysis 수정
+수정 위치:
+- `src/engine/graph/GraphDataBuilder.cpp`
+- `src/engine/graph/GraphDialogManager.cpp`
+- `src/graphics/GraphViewWidget.cpp`
+- `src/graphics/StatisticViewWidget.cpp`
+- `src/graphics/ImageViewWidget.cpp`
+
+체크:
+- graph sampling은 display image가 아니라 source image 기준.
+- `GraphicsEngine`에 dialog/window ownership을 다시 추가하지 않음.
+- dialog 생성/재사용/닫기는 `GraphDialogManager`에 유지.
+- LineProfile overlay 좌표와 graph 좌표 편집은 clamp 후 동기화.
+- ImageViewWidget에는 2D overlay/interaction primitive 중심으로만 추가.
+
 ### 3D Surface 수정
 수정 위치:
 - `src/engine/backends/VtkViewBackend.cpp`
@@ -166,6 +181,8 @@ src/engine/adapters/<sensor>/
 - 3D surface 깨짐: `VtkViewWidget::rebuildSurfacePipeline()`.
 - point cloud 안 보임: `PointCloudData::isValid()`, `VtkViewBackend::setPointCloud()`.
 - statusbar 이상함: `GraphicsEngine::refreshStatusBar()`, `GraphicsEngineChrome::setStatusTexts()`.
+- graph 값 이상함: `GraphDataBuilder::fromImage()`, `ImageViewBackend::graphImage()`.
+- graph dialog 이상함: `GraphDialogManager::show()`.
 
 ## 최소 테스트 매트릭스
 - 일반 RGB image load.
@@ -173,6 +190,7 @@ src/engine/adapters/<sensor>/
 - Gocator CSV load.
 - Range2D/Surface3D 전환.
 - color view RGB channel toggle.
+- Histogram/LineProfile/ProjectionProfile source value 확인.
 - Mono16 window shift.
 - 2D zoom/pan 후 live frame update.
 - invalid empty image/range/cloud.
@@ -186,6 +204,6 @@ src/engine/adapters/<sensor>/
 - GUI 리디자인인가: 작게 끝낼 수 있는지 확인.
 
 ## 로그 기준
-- 루트 `AGENTS.md`에는 Latest Log 1줄만.
+- 루트 `AGENTS.md`는 세션 주입 비용 최소화.
 - 긴 상세는 `docs/AGENTS_ARCHIVE.md`에 append.
 - 남길 내용: 날짜, 주제, public API/구조/성능/git 여부.

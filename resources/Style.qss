@@ -142,13 +142,6 @@ QCameraWidget QTreeWidget::branch:closed:hover {
     background: transparent;
 }
 
-QCameraWidget QHeaderView::section {
-    background: transparent;
-    border-right: 1px solid #edf1f5;
-    border-bottom: 1px solid #edf1f5;
-    padding: 5px 8px 4px 8px;
-}
-
 QCameraWidget QComboBox::drop-down {
     width: 18px;
     border-left: 1px solid #d7e0ea;
@@ -422,6 +415,7 @@ QTableWidget,
 QTreeWidget {
     border: 1px solid #d9e1ea;
     border-radius: 10px;
+    padding: 3px;
     gridline-color: #edf2f7;
     alternate-background-color: #fafafa;
     selection-background-color: #efefef;
@@ -445,12 +439,12 @@ QTreeWidget::item:selected {
 
 QHeaderView::section,
 QTableCornerButton::section {
-    background: #f7f7f7;
+    background: transparent;
     color: #43586c;
     border: none;
-    border-right: 1px solid #e3e9f0;
-    border-bottom: 1px solid #e3e9f0;
-    padding: 6px 8px;
+    border-right: 1px solid #edf1f5;
+    border-bottom: 1px solid #edf1f5;
+    padding: 5px 8px 4px 8px;
     font-weight: 700;
 }
 

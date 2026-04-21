@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GraphicsSceneTypes.h"
+#include "engine/graph/GraphTypes.h"
 
 #include <QElapsedTimer>
 #include <QString>
@@ -13,6 +14,7 @@ class QAction;
 class QStackedLayout;
 class QVBoxLayout;
 class GraphicsEngineChrome;
+class GraphDialogManager;
 class ImageViewBackend;
 class VtkViewBackend;
 
@@ -198,6 +200,9 @@ private:
      * @brief 현재 활성 2D 화면을 이미지 파일로 저장한다.
      */
     void saveCurrent2DImage();
+    void showGraphFromRequest(GraphRequest request);
+    void updateLineProfileFromGraph(QLine line);
+    void closeActiveGraphViews();
 
     /**
      * @brief 현재 scene에서 사용 가능한 2D 계열 데이터가 있는지 확인한다.
@@ -236,6 +241,7 @@ private:
     GraphicsEngineChrome* m_chrome = nullptr;
     ImageViewBackend* m_imageBackend = nullptr;
     VtkViewBackend* m_vtkBackend = nullptr;
+    GraphDialogManager* m_graphDialogManager = nullptr;
     QString m_pointerStatusText;
     QString m_imageSourcePixelText;
     // Sliding 1-second window for lightweight statusbar FPS reporting.

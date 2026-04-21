@@ -1,0 +1,472 @@
+#include "GraphDataBuilder.h"
+
+#include <QColor>
+#include <QPoint>
+#include <QRect>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <utility>
+
+namespace
+{
+struct SampleChannel
+{
+    QString name;
+    QColor color;
+    int index = 0;
+};
+
+struct StatisticsAccumulator
+{
+    int count = 0;
+    double minimum = std::numeric_limits<double>::max();
+    double maximum = std::numeric_limits<double>::lowest();
+    double sum = 0.0;
+    double sumSquares = 0.0;
+
+    void add(const double value)
+    {
+        ++count;
+        minimum = std::min(minimum, value);
+        maximum = std::max(maximum, value);
+        sum += value;
+        sumSquares += value * value;
+    }
+
+    [[nodiscard]] GraphStatistics toStatistics(const QString& name) const
+    {
+        GraphStatistics stats;
+        stats.name = name;
+        stats.count = count;
+        if (count <= 0)
+        {
+            return stats;
+        }
+
+        stats.minimum = minimum;
+        stats.maximum = maximum;
+        stats.mean = sum / static_cast<double>(count);
+        const double variance = std::max(0.0, (sumSquares / static_cast<double>(count)) - (stats.mean * stats.mean));
+        stats.stddev = std::sqrt(variance);
+        return stats;
+    }
+};
+
+[[nodiscard]] QRect imageRect(const QImage& image)
+{
+    return QRect(0, 0, image.width(), image.height());
+}
+
+[[nodiscard]] QRect normalizedRoi(const QImage& image, const QRect& roi)
+{
+    const QRect bounds = imageRect(image);
+    if (roi.isNull() || roi.isEmpty())
+    {
+        return bounds;
+    }
+
+    return roi.normalized().intersected(bounds);
+}
+
+[[nodiscard]] QPoint clampImagePoint(const QImage& image, const QPoint& point)
+{
+    return QPoint(std::clamp(point.x(), 0, image.width() - 1),
+                  std::clamp(point.y(), 0, image.height() - 1));
+}
+
+[[nodiscard]] bool isMonoImage(const QImage& image)
+{
+    return image.isGrayscale()
+        || image.format() == QImage::Format_Grayscale16
+        || image.format() == QImage::Format_Indexed8;
+}
+
+[[nodiscard]] QVector<SampleChannel> channelsForImage(const QImage& image, const ImageColorView& view)
+{
+    if (isMonoImage(image) || view.model == ColorLayerModel::Mono || view.model == ColorLayerModel::Grayscale)
+    {
+        return {{QStringLiteral("Gray"), QColor(40, 40, 40), 0}};
+    }
+
+    quint8 mask = view.mask == 0U ? 0x07U : view.mask;
+    QVector<SampleChannel> channels;
+    if ((mask & 0x01U) != 0U)
+    {
+        channels.push_back({QStringLiteral("R"), QColor(210, 55, 55), 0});
+    }
+    if ((mask & 0x02U) != 0U)
+    {
+        channels.push_back({QStringLiteral("G"), QColor(55, 150, 80), 1});
+    }
+    if ((mask & 0x04U) != 0U)
+    {
+        channels.push_back({QStringLiteral("B"), QColor(55, 95, 210), 2});
+    }
+    if ((mask & 0x08U) != 0U && image.hasAlphaChannel())
+    {
+        channels.push_back({QStringLiteral("A"), QColor(100, 100, 100), 3});
+    }
+
+    return channels.isEmpty() ? QVector<SampleChannel>{{QStringLiteral("Gray"), QColor(40, 40, 40), 0}} : channels;
+}
+
+[[nodiscard]] double monoValueAt(const QImage& image, const int x, const int y)
+{
+    if (image.format() == QImage::Format_Grayscale16)
+    {
+        const auto* line = reinterpret_cast<const quint16*>(image.constScanLine(y));
+        return static_cast<double>(line[x]);
+    }
+
+    return static_cast<double>(qGray(image.pixel(x, y)));
+}
+
+[[nodiscard]] double valueAt(const QImage& image,
+                             const int x,
+                             const int y,
+                             const SampleChannel& channel)
+{
+    if (isMonoImage(image) || channel.name == QStringLiteral("Gray"))
+    {
+        return monoValueAt(image, x, y);
+    }
+
+    const QColor color = image.pixelColor(x, y);
+    switch (channel.index)
+    {
+    case 0:
+        return color.red();
+    case 1:
+        return color.green();
+    case 2:
+        return color.blue();
+    case 3:
+        return color.alpha();
+    default:
+        return qGray(color.rgb());
+    }
+}
+
+[[nodiscard]] std::pair<double, double> fixedHistogramRange(const QImage& image, const SampleChannel& channel)
+{
+    if (isMonoImage(image) || channel.name == QStringLiteral("Gray"))
+    {
+        if (image.format() == QImage::Format_Grayscale16)
+        {
+            return std::pair<double, double>(0.0, 65535.0);
+        }
+
+        return std::pair<double, double>(0.0, 255.0);
+    }
+
+    return std::pair<double, double>(0.0, 255.0);
+}
+
+void appendStatisticsFromValues(GraphData& data, const QString& name, const QVector<double>& values)
+{
+    if (values.isEmpty())
+    {
+        return;
+    }
+
+    StatisticsAccumulator accumulator;
+    for (const double value : values)
+    {
+        accumulator.add(value);
+    }
+
+    data.statistics.push_back(accumulator.toStatistics(name));
+}
+
+void appendStatistics(GraphData& data, const GraphSeries& series)
+{
+    appendStatisticsFromValues(data, series.name, series.y);
+}
+
+[[nodiscard]] GraphData buildLineProfile(const QImage& image, const GraphRequest& request)
+{
+    GraphData data;
+    data.mode = GraphMode::LineProfile;
+    data.title = QStringLiteral("Line Profile");
+    data.yLabel = QStringLiteral("Value");
+
+    const QRect roi = normalizedRoi(image, request.roi);
+    if (roi.isEmpty())
+    {
+        return data;
+    }
+
+    QLine line = request.line;
+    if (line.isNull())
+    {
+        const int y = roi.center().y();
+        line = QLine(roi.left(), y, roi.right(), y);
+    }
+    else
+    {
+        line = QLine(clampImagePoint(image, line.p1()), clampImagePoint(image, line.p2()));
+    }
+    const bool useXCoordinate = std::abs(line.dx()) >= std::abs(line.dy());
+    data.xLabel = useXCoordinate ? QStringLiteral("X") : QStringLiteral("Y");
+    data.hasLine = true;
+    data.line = line;
+
+    const int steps = std::max(std::abs(line.dx()), std::abs(line.dy())) + 1;
+    if (steps <= 0)
+    {
+        return data;
+    }
+
+    const QVector<SampleChannel> channels = channelsForImage(image, request.colorView);
+    for (const SampleChannel& channel : channels)
+    {
+        GraphSeries series;
+        series.name = channel.name;
+        series.color = channel.color;
+        series.x.reserve(steps);
+        series.y.reserve(steps);
+
+        for (int i = 0; i < steps; ++i)
+        {
+            const double t = steps == 1 ? 0.0 : static_cast<double>(i) / static_cast<double>(steps - 1);
+            const int x = static_cast<int>(std::round(static_cast<double>(line.x1()) + static_cast<double>(line.dx()) * t));
+            const int y = static_cast<int>(std::round(static_cast<double>(line.y1()) + static_cast<double>(line.dy()) * t));
+            if (!imageRect(image).contains(x, y))
+            {
+                continue;
+            }
+
+            const double axisValue = useXCoordinate ? static_cast<double>(x) : static_cast<double>(y);
+            series.x.push_back(axisValue);
+            series.y.push_back(valueAt(image, x, y, channel));
+        }
+
+        appendStatistics(data, series);
+        data.series.push_back(series);
+    }
+
+    return data;
+}
+
+[[nodiscard]] GraphData buildHistogram(const QImage& image, const GraphRequest& request)
+{
+    GraphData data;
+    data.mode = GraphMode::Histogram;
+    data.title = QStringLiteral("Histogram");
+    data.xLabel = QStringLiteral("Pixel Value");
+    data.yLabel = QStringLiteral("Pixel Count");
+
+    const QRect roi = normalizedRoi(image, request.roi);
+    const int bins = std::clamp(request.bins, 2, 65536);
+    if (roi.isEmpty())
+    {
+        return data;
+    }
+
+    const QVector<SampleChannel> channels = channelsForImage(image, request.colorView);
+    for (const SampleChannel& channel : channels)
+    {
+        const std::pair<double, double> fixedRange = fixedHistogramRange(image, channel);
+        const double minimum = fixedRange.first;
+        double maximum = fixedRange.second;
+        if (qFuzzyCompare(minimum, maximum))
+        {
+            maximum = minimum + 1.0;
+        }
+
+        GraphSeries series;
+        series.name = channel.name;
+        series.color = channel.color;
+        series.x.resize(bins);
+        series.y.fill(0.0, bins);
+
+        const double width = (maximum - minimum + 1.0) / static_cast<double>(bins);
+        for (int bin = 0; bin < bins; ++bin)
+        {
+            series.x[bin] = std::floor(minimum + static_cast<double>(bin) * width);
+        }
+
+        StatisticsAccumulator accumulator;
+        for (int y = roi.top(); y <= roi.bottom(); ++y)
+        {
+            for (int x = roi.left(); x <= roi.right(); ++x)
+            {
+                const double value = valueAt(image, x, y, channel);
+                accumulator.add(value);
+
+                int bin = static_cast<int>((value - minimum) / width);
+                bin = std::clamp(bin, 0, bins - 1);
+                series.y[bin] += 1.0;
+            }
+        }
+
+        if (accumulator.count <= 0)
+        {
+            continue;
+        }
+
+        int firstNonEmpty = 0;
+        int lastNonEmpty = bins - 1;
+        while (firstNonEmpty < bins && qFuzzyIsNull(series.y[firstNonEmpty]))
+        {
+            ++firstNonEmpty;
+        }
+        while (lastNonEmpty >= firstNonEmpty && qFuzzyIsNull(series.y[lastNonEmpty]))
+        {
+            --lastNonEmpty;
+        }
+
+        if (firstNonEmpty > 0 || lastNonEmpty < bins - 1)
+        {
+            if (firstNonEmpty <= lastNonEmpty)
+            {
+                series.x = series.x.sliced(firstNonEmpty, lastNonEmpty - firstNonEmpty + 1);
+                series.y = series.y.sliced(firstNonEmpty, lastNonEmpty - firstNonEmpty + 1);
+            }
+        }
+
+        if (!series.x.isEmpty())
+        {
+            const double visibleMin = series.x.front();
+            const double visibleMax = std::floor(minimum + static_cast<double>(lastNonEmpty + 1) * width - 1.0);
+            if (!data.hasXRange)
+            {
+                data.minX = visibleMin;
+                data.maxX = visibleMax;
+                data.hasXRange = true;
+            }
+            else
+            {
+                data.minX = std::min(data.minX, visibleMin);
+                data.maxX = std::max(data.maxX, visibleMax);
+            }
+        }
+
+        data.statistics.push_back(accumulator.toStatistics(series.name));
+        data.series.push_back(series);
+    }
+
+    return data;
+}
+
+[[nodiscard]] GraphData buildProjectionProfile(const QImage& image, const GraphRequest& request)
+{
+    GraphData data;
+    data.mode = GraphMode::ProjectionProfile;
+    data.title = QStringLiteral("Projection Profile");
+    data.xLabel = QStringLiteral("Coordinate");
+    data.yLabel = QStringLiteral("Mean Pixel Value");
+
+    const QRect roi = normalizedRoi(image, request.roi);
+    if (roi.isEmpty())
+    {
+        return data;
+    }
+
+    const QVector<SampleChannel> channels = channelsForImage(image, request.colorView);
+    for (const SampleChannel& channel : channels)
+    {
+        QVector<double> xSums(roi.width(), 0.0);
+        QVector<double> ySums(roi.height(), 0.0);
+        for (int y = roi.top(); y <= roi.bottom(); ++y)
+        {
+            double rowSum = 0.0;
+            for (int x = roi.left(); x <= roi.right(); ++x)
+            {
+                const double value = valueAt(image, x, y, channel);
+                xSums[x - roi.left()] += value;
+                rowSum += value;
+            }
+            ySums[y - roi.top()] = rowSum;
+        }
+
+        GraphSeries xSeries;
+        xSeries.name = QStringLiteral("%1 X").arg(channel.name);
+        xSeries.color = channel.color;
+        xSeries.role = GraphSeriesRole::ProjectionX;
+        xSeries.x.reserve(roi.width());
+        xSeries.y.reserve(roi.width());
+        for (int x = roi.left(); x <= roi.right(); ++x)
+        {
+            xSeries.x.push_back(static_cast<double>(x));
+            xSeries.y.push_back(xSums[x - roi.left()] / static_cast<double>(roi.height()));
+        }
+
+        GraphSeries ySeries;
+        ySeries.name = QStringLiteral("%1 Y").arg(channel.name);
+        ySeries.color = channel.color.lighter(135);
+        ySeries.role = GraphSeriesRole::ProjectionY;
+        ySeries.x.reserve(roi.height());
+        ySeries.y.reserve(roi.height());
+        for (int y = roi.top(); y <= roi.bottom(); ++y)
+        {
+            ySeries.x.push_back(static_cast<double>(y));
+            ySeries.y.push_back(ySums[y - roi.top()] / static_cast<double>(roi.width()));
+        }
+
+        appendStatistics(data, xSeries);
+        appendStatistics(data, ySeries);
+        data.series.push_back(xSeries);
+        data.series.push_back(ySeries);
+    }
+
+    return data;
+}
+
+[[nodiscard]] GraphData buildStatistics(const QImage& image, const GraphRequest& request)
+{
+    GraphData data;
+    data.mode = GraphMode::StatisticsBar;
+    data.title = QStringLiteral("Statistics");
+
+    const QRect roi = normalizedRoi(image, request.roi);
+    if (roi.isEmpty())
+    {
+        return data;
+    }
+
+    const QVector<SampleChannel> channels = channelsForImage(image, request.colorView);
+    for (const SampleChannel& channel : channels)
+    {
+        StatisticsAccumulator accumulator;
+        for (int y = roi.top(); y <= roi.bottom(); ++y)
+        {
+            for (int x = roi.left(); x <= roi.right(); ++x)
+            {
+                accumulator.add(valueAt(image, x, y, channel));
+            }
+        }
+        data.statistics.push_back(accumulator.toStatistics(channel.name));
+    }
+
+    return data;
+}
+}
+
+GraphData GraphDataBuilder::fromImage(const QImage& image, const GraphRequest& request)
+{
+    if (image.isNull())
+    {
+        GraphData data;
+        data.mode = request.mode;
+        return data;
+    }
+
+    switch (request.mode)
+    {
+    case GraphMode::LineProfile:
+        return buildLineProfile(image, request);
+    case GraphMode::Histogram:
+        return buildHistogram(image, request);
+    case GraphMode::ProjectionProfile:
+        return buildProjectionProfile(image, request);
+    case GraphMode::StatisticsBar:
+        return buildStatistics(image, request);
+    }
+
+    GraphData data;
+    data.mode = request.mode;
+    return data;
+}

@@ -2,6 +2,7 @@
 
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/backends/ImageDisplayTransform.h"
+#include "engine/graph/GraphTypes.h"
 #include "engine/range/RangeFrameImageConverter.h"
 
 #include <QImage>
@@ -21,6 +22,7 @@ public:
     void setImage(const QImage& image, const QString& sourcePixelText = QString());
     void setRangeFrame(const RangeFrame& frame, RangeFrameChannel channel);
     void setColorView(ImageColorView view);
+    void setLineProfileLine(const QLine& line);
     void clearData();
     void resetView(const GraphicsDisplayOptions& options);
     void setDisplayOptions(const GraphicsDisplayOptions& options);
@@ -32,6 +34,7 @@ public:
     [[nodiscard]] ColorLayerModel colorLayerModel() const;
     [[nodiscard]] bool hasColorLayerView() const;
     [[nodiscard]] bool hasDisplayableImage() const;
+    [[nodiscard]] QImage graphImage() const;
     [[nodiscard]] qreal zoomPercent() const noexcept;
 
     [[nodiscard]] ImageViewWidget* widget() const noexcept;
@@ -41,6 +44,9 @@ public:
     [[nodiscard]] QAction* actionFit() const noexcept;
 
 signals:
+    void graphRequestCreated(GraphRequest request);
+    void graphClearRequested();
+
     /**
      * @brief 현재 2D 마우스 hover 정보를 상위 엔진에 전달한다.
      *

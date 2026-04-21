@@ -22,9 +22,12 @@
   - `backends/ImageViewBackend`: lightweight 2D path
   - `backends/VtkViewBackend`: VTK 3D path
   - `chrome/GraphicsEngineChrome`: toolbar/statusbar/actions
+  - `graph/GraphDataBuilder`: image graph data builder
+  - `graph/GraphDialogManager`: graph/statistics dialog ownership
 - `src/graphics`
-  - `ImageViewWidget`: 2D image view
+  - `ImageViewWidget`: 2D image view + line profile overlay interaction
   - `VtkViewWidget`: VTK 3D/range/surface experiments
+  - `GraphViewWidget`, `StatisticViewWidget`: graph/statistics rendering
 - `resources`: icons, app icon, QSS
 - `Camera`: Basler pylon camera submodule
 - `docs/DEVELOPMENT_GUIDE.md`: 혼자 수정하기 위한 개발 가이드
@@ -39,6 +42,8 @@
 - 2D 작업면은 다크모드와 무관하게 흰색.
 - 2D toolbar reset view 없음. zoom/original/fit만 유지.
 - invalid payload/mode availability/point cloud 검증 1차 보강됨.
+- graph dialog ownership은 `GraphDialogManager`로 분리됨.
+- graph sampling은 display image가 아니라 source image 기준.
 - 2D hover 좌표/색상 추출은 아직 신뢰 불완전.
 
 ## Next
@@ -56,10 +61,12 @@
 - 평소에는 위 파일 읽지 말고, 관련 맥락 필요할 때만 읽기.
 
 ## Log Policy
-- 매 작업 종료 시 `AGENTS.md`의 `Latest Log`에 1줄만 추가/교체.
-- 상세 로그가 필요하면 `docs/AGENTS_ARCHIVE.md`에 append.
+- 매 턴 종료 시 작업 로그를 남김.
+- 로그 본문은 `AGENTS.md`에 남기지 않음.
+- 작업 이력은 `docs/AGENTS_ARCHIVE.md`에서 별도 관리.
+- 필요할 때만 `docs/AGENTS_ARCHIVE.md`를 참조.
 - 루트 `AGENTS.md`는 세션 주입 비용 최소화가 우선.
-- public API/구조/성능/git 반영 여부만 로그에 남김.
+- archive에는 public API/구조/성능/git 반영 여부 중심으로 기록.
 
 ## User Style
 - 답변 매우 짧게.
@@ -69,5 +76,5 @@
 - 문장보다 명사형 선호: `반영`, `확인`, `기록`, `수정중`.
 - 종결은 `함`, `했음` 위주.
 
-## Latest Log
-- `2026-04-17` `UI Polish Docs`: tooltip QSS/open icon/2D center align 문서화. public API 변경 없음.
+## History
+- 작업 이력 파일: `docs/AGENTS_ARCHIVE.md`

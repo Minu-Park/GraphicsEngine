@@ -52,10 +52,19 @@ qt_add_executable(GraphicsEngine
     src/engine/backends/VtkViewBackend.h
     src/engine/io/GraphicsInputFileLoader.cpp
     src/engine/io/GraphicsInputFileLoader.h
+    src/engine/graph/GraphDataBuilder.cpp
+    src/engine/graph/GraphDataBuilder.h
+    src/engine/graph/GraphDialogManager.cpp
+    src/engine/graph/GraphDialogManager.h
+    src/engine/graph/GraphTypes.h
     src/graphics/VtkViewWidget.cpp
     src/graphics/VtkViewWidget.h
     src/graphics/ImageViewWidget.cpp
     src/graphics/ImageViewWidget.h
+    src/graphics/GraphViewWidget.cpp
+    src/graphics/GraphViewWidget.h
+    src/graphics/StatisticViewWidget.cpp
+    src/graphics/StatisticViewWidget.h
     src/graphics/GraphicsData.h
     src/graphics/VtkViewMode.h
     resources/Resources.qrc

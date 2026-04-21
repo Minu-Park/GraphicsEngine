@@ -173,8 +173,55 @@
 - `2026-04-16` `Grab Log Removal`
   - `src/main.cpp`에 넣어두었던 2D grab 진단용 `syslog` 출력과 null QImage 경고를 제거해, 정상 동작 확인 이후에는 카메라 스트림이 조용하게 흘러가도록 되돌렸다.
   - 다음: 필요 시 별도의 조건부 디버그 스위치가 아닌 이상, 운영 경로에는 grab 로그를 넣지 않기
+- `2026-04-17` `Archive Log Policy`
+  - `AGENTS.md`에는 로그 본문을 남기지 않고, 매 턴 종료 로그는 `docs/AGENTS_ARCHIVE.md`에서 관리하도록 정책을 수정했다.
+  - 다음: 작업 종료 시 archive에 public API/구조/성능/git 반영 여부 중심으로 기록
 
 ## 압축 이력
+- `2026-04-21` `Graph Dialog Manager Split`
+  - `GraphDialogManager`를 추가해 Histogram/LineProfile/ProjectionProfile/StatisticsBar dialog 생성, 재사용, 닫기 책임을 `GraphicsEngine`에서 분리했다.
+  - `GraphicsEngine`은 현재 2D mode/source image 검증과 `GraphDataBuilder` 호출만 유지하고, line profile 좌표 편집 signal만 manager에서 받아 overlay를 갱신한다.
+  - `AGENTS.md`, `docs/GRAPHICS_ENGINE_STRUCTURE.md`, `docs/DEVELOPMENT_GUIDE.md`에 graph builder/dialog manager 구조와 source image sampling 규칙을 반영했다.
+  - 빌드 확인: `cmake --build cmake-build-debug` 성공.
+- `2026-04-21` `Graph Source Image Sampling Fix`
+  - Histogram/LineProfile/ProjectionProfile/StatisticsBar 요청이 현재 display color view를 넘기지 않게 수정했다.
+  - 그래프 샘플링은 `ImageViewBackend::graphImage()`의 원본 source image와 기본 Source view 기준으로 처리된다.
+  - LineProfile graph 좌표 편집 재계산도 display view가 아닌 원본 기준으로 맞췄다.
+  - 빌드 확인: `cmake --build cmake-build-debug` 성공.
+- `2026-04-21` `Graph Structure Review`
+  - 구조 점검 결과 2D/3D backend 분리는 유지되지만, graph dialog ownership이 `GraphicsEngine`에 추가되어 상위 engine이 다시 비대해지는 위험을 확인했다.
+  - `ImageViewWidget`은 image display 역할에 graph context menu와 line profile drawing state가 섞여, 원래 경량 2D view 책임보다 커진 상태다.
+  - 권장 다음: graph/dialog controller 또는 2D analysis controller로 분리하고, ImageViewWidget은 overlay/interaction primitive만 남기기.
+- `2026-04-20` `GraphView Proposal`
+  - `GraphicsEngine::GraphView` 추가 방향을 검토했다. 기존 `GraphicsSceneTypes`/`GraphicsData` 경계에 graph 공통 포맷을 두고, line profile과 histogram을 같은 `GraphData` 계열로 통합하는 제안으로 정리했다.
+  - Gocator line profile 재사용까지 고려해 요청 struct 세분화는 줄이고, `GraphData` + `GraphRequest` + 채널/ROI 조합 중심의 범용 구조로 좁히는 방향을 추가 검토했다.
+  - mono 8/12/16, color plane, range channel을 모두 수용하기 위해 `GraphChannel`을 enum 대신 source path/format metadata 기반 descriptor로 두는 방향을 제안했다.
+  - 2D image graph는 별도 channel descriptor 없이 `QImage` 자체를 입력으로 받고, color/mono 해석은 `QImage::format()`과 기존 `ImageColorView` 기반으로 단순 처리하는 방향으로 다시 축소했다.
+  - `GraphMode` 확장 후보를 enum에 저장했다: LineProfile, Histogram, ProjectionProfile, TimeSeries, Scatter, Spectrum, StatisticsBar.
+  - 1차 구현으로 2D `QImage` 기반 LineProfile/Histogram/ProjectionProfile/StatisticsBar builder, `GraphViewWidget`, `StatisticViewWidget`, ImageView 우클릭 메뉴, LineProfile click-to-click draw flow를 추가했다.
+  - `GraphViewWidget`에 mouse hover tracking을 추가했다. plot 위에서 가장 가까운 x 샘플을 찾고, crosshair/marker와 전체 series 값을 tooltip으로 표시한다.
+  - Histogram mono 계열이 display 8bit window 값처럼 보일 수 있던 경로를 정리했다. `GraphDataBuilder`의 mono sampling에서 `monoWindowBits/monoShift` 적용을 제거해 source `QImage` raw 값을 그대로 사용하고, Histogram/Statistics 통계도 histogram count가 아니라 원본 sample 값 기준으로 계산하게 수정했다.
+  - LineProfile X축을 샘플 순번이 아니라 실제 이미지 좌표(X 또는 Y)로 바꿨다. Histogram은 앞뒤 empty bin을 trim하고, graph axis에 실제 표시 시작/끝 label을 노출하도록 `GraphData`에 optional X range를 추가했다.
+  - GraphView layout을 font metrics 기반으로 바꿔 좌우 끝 숫자 잘림을 줄이고, x label/legend 배치를 정리했다. RGB hover는 특정 채널 y marker를 따라가지 않고 공통 x cursor line만 표시하며 tooltip에 각 채널 값을 보여주도록 바꿨다.
+  - GraphView 시각 스타일을 정돈했다. 배경/plot surface/frame/grid/line pen/legend/title 색과 간격을 네이티브 앱 톤으로 개선했다.
+  - Histogram x값을 bin center가 아니라 bin start 정수로 바꾸고, max label은 마지막 visible bin의 끝 정수로 표시하도록 수정했다.
+  - GraphView 내부 title/axis/legend margin과 dialog 기본 크기를 줄여 plot 영역 비율을 키웠다.
+  - GraphView dialog 초기 고정 resize를 제거하고 `adjustSize()`로 최소 콘텐츠 크기 기준으로 열리게 수정했다.
+  - 전역 `QTableWidget/QTreeWidget` 스타일을 Camera tree 기준으로 통일했다. table/tree padding 3px와 transparent header/padding 정책을 전역으로 옮기고 Statistic 전용 override/objectName은 제거했다.
+  - ProjectionProfile을 X/Y 각각 별도 메뉴가 아니라 한 번에 함께 표시하도록 바꿨다. Histogram 축 이름은 `Pixel Value`/`Pixel Count`, Projection 축 이름은 `Coordinate`/`Mean Pixel Value`로 명확히 정리했다.
+  - Histogram tooltip의 첫 줄을 `X`가 아니라 graph x축 이름(`Pixel Value`)으로 표시하게 바꿨다. ProjectionProfile은 GraphView 상단 X/Y segmented toggle로 선택한 축만 렌더/hover/legend에 표시하도록 정리했다.
+  - ProjectionProfile X/Y toggle을 pushbutton처럼 보이지 않게 붙은 segmented control 형태로 다시 그렸다.
+  - ProjectionProfile title과 X/Y toggle을 dialog/window 기준이 아니라 plot 영역 좌우 경계에 맞춰 정렬했다.
+  - ProjectionProfile toggle 오른쪽 경계를 plot stroke와 같은 half-pixel 기준으로 맞춰 미세한 우측 정렬 차이를 줄였다.
+  - LineProfile overlay를 영구 ROI line으로 바꿨다. 흰색 outline + Basler blue inner line/endpoint handle 스타일을 적용하고, 양 끝점 drag 이동과 line 우클릭 삭제 메뉴를 추가했다. 이미지 교체 시 기존 line은 유지하되 좌표는 image bounds로 clamp한다.
+  - LineProfile endpoint drag release 시 현재 line 기준 profile을 다시 생성하도록 연결했다. line 밖 우클릭에는 `Clear Line Profile` 메뉴를 추가했고, draw preview도 영구 line과 같은 흰 outline + Basler blue inner 스타일로 맞췄다.
+  - LineProfile graph는 위치 변경 시 새 dialog를 띄우지 않고 기존 `GraphViewWidget`을 재사용하도록 바꿨다. LineProfile graph 상단에 X1/Y1/X2/Y2 spinbox를 추가해 좌표 직접 수정 시 image overlay와 graph를 함께 갱신한다.
+  - LineProfile 좌표 spinbox가 title/plot과 겹치던 문제를 줄이기 위해 title 아래 전용 control row로 분리했다. line 밖 우클릭 메뉴 문구는 `Clear`로 축약했다.
+  - LineProfile `Clear` 실행 시 활성 LineProfile graph dialog도 닫히도록 clear signal을 backend/engine까지 연결했다. 좌표 입력은 graph 하단으로 옮기고 `Start` 그룹(X1/Y1), `End` 그룹(X2/Y2)로 묶었다.
+  - `Clear` 실행 시 LineProfile뿐 아니라 열린 graph/statistic dialog들도 모두 닫히도록 dialog tracking을 추가했다. LineProfile line/endpoint 더블클릭 또는 우클릭 `Open Line Profile`으로 기존 line 기준 widget을 다시 열 수 있게 했다.
+  - LineProfile 좌표 입력이 image bounds를 넘을 때 clamp 전 line이 GraphData에 남아 그래프/입력 상태가 불안정해지던 문제를 수정했다. Builder에서 line 자체를 image bounds로 clamp하고, 엔진은 clamp된 line을 overlay와 graph에 다시 반영한다.
+  - 빌드 확인: `cmake --build cmake-build-debug` 성공.
+  - 다음: ROI 선택, RangeFrame/Gocator physical axis, graph UI polish 확장
 - `2026-04-16` `Camera Bring-Up and Dispatch`
   - `QCameraWidget` 도크 연결, grab callback wire-up, 2D/3D dispatch 분기, main 자동 open/grab, 2D 전용 단순화, 운영 grab 로그 제거까지 카메라 스트림 경로를 단계적으로 정리했다.
   - 결과적으로 2D 카메라는 `GraphicsEngine::setImage()` 경로로 직접 들어가고, 3D 데이터는 별도 콜백으로 분기되는 구조로 안정화했다.
@@ -187,6 +234,23 @@
 - `2026-04-16` `Widget Baseline and Statusbar Iteration`
   - combo/spin/lineedit/pushbutton 기준선, checkbox hover, feature/value column drag/stretch, statusbar pill 형태와 높이를 반복 조정했다.
   - 결과적으로 전역 입력 위젯은 `22px` 축으로 맞추고, statusbar는 공통 chrome로 유지하되 padding/height 튜닝만 남긴 상태다.
+- `2026-04-20` `LineProfile Coordinate UI`
+  - LineProfile graph 하단 좌표 입력의 `Start/End` 라벨을 `P1/P2`로 줄이고, inline label 대신 두 줄 레이아웃으로 바꿔 각 X/Y 좌표 묶음 위에 `P1/P2`를 중앙 정렬했다. 좌표 spinbox 폭/간격은 plot 폭 기준으로 계산해 작은 dialog에서 `X2/Y2`가 잘리지 않게 유지했다.
+  - 빌드 확인: `cmake --build cmake-build-debug` 성공.
+- `2026-04-20` `Graph Feature Review`
+  - Histogram/LineProfile/ProjectionProfile 구현을 점검했다. 주요 위험은 source/display image 선택 기준, GraphView 재계산/상태 결합, histogram/projection 전체 스캔 비용, future enum 선반영으로 정리했다.
+- `2026-04-20` `Graph Builder Optimization`
+  - Histogram builder에서 전체 pixel value `QVector<double>` 저장을 제거하고 bin 누적과 statistics를 같은 scan에서 처리하도록 바꿨다.
+  - StatisticsBar가 Histogram builder를 우회해 stats만 직접 계산하도록 분리했다.
+  - ProjectionProfile X/Y 계산을 채널당 ROI 2회 스캔에서 row/column accumulator 기반 1회 스캔으로 줄였다.
+  - Projection X/Y 필터를 series name suffix 대신 `GraphSeriesRole`로 구분하게 바꿨고, 미사용 GraphMode/GraphRequest 필드를 제거했다.
+  - GraphView axis range 반복 계산을 role별 캐시로 줄였다.
+  - 빌드 확인: `cmake --build cmake-build-debug` 성공.
+- `2026-04-20` `Architecture Review`
+  - drawing/analysis/2D/3D 기능이 합쳐진 현재 구조를 점검했다. 큰 방향은 유지 가능하지만, `GraphicsEngine`의 dialog/analysis 소유와 `ImageViewWidget`의 drawing/analysis 메뉴 결합이 다시 비대해지는 주요 리스크로 정리했다.
+  - `RangeFrame -> QImage` 변환은 2D fast path를 유지하지만 min/max scan + 변환 2-pass와 `QPixmap::fromImage()` 매프레임 비용이 남아 성능 개선 우선순위로 확인했다.
+  - `VtkViewWidget`은 아직 dual-purpose 2D/3D 잔재가 있고, Surface/PointCloud 기능 확장 전 backend 내부 분리 필요성을 확인했다.
+  - 빌드/코드 변경 없음. 문서 로그만 기록.
 - 초기 단계에서 `Qt + VTK` 프로젝트 skeleton, `RangeFrame`, 샘플 앱, VTK 기본 위젯을 구성했다.
 - 이후 기존 2D 스택을 임시 포트했지만, 현재는 경량 2D 이미지 뷰로 다시 정리하는 방향으로 전환했다.
 - `Engine API`, `Backend Split` 단계에서 `GraphicsEngine` 상위 API와 2D/3D backend 분리의 기본 골격을 세웠다.
