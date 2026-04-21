@@ -342,3 +342,8 @@
   - Camera grab loop에서 3D component가 있는 frame은 2D callback을 보내지 않고 3D callback만 보내도록 수정했다. blaze stream 중 `setImage()`와 `setSceneData()`가 mode를 번갈아 덮는 문제를 차단했다.
   - 3D callback에서도 `cam->ready()`를 호출해 non-trigger stream permit 흐름을 유지했다.
   - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Camera 3D Callback Routing`
+  - Camera submodule에서 blaze/stereo ace/STA 모델은 grab result를 3D callback 전용으로 route하는 플래그를 추가했다.
+  - 3D component가 없는 frame도 일반 2D grab callback으로 fallback하지 않도록 차단했다. non-trigger stream에서 drop 시 permit만 내부 반환한다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
