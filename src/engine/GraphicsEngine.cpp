@@ -596,23 +596,6 @@ void GraphicsEngine::updateModeActions()
                                   m_displayMode == GraphicsDisplayMode::Image2D
                                       && hasImage
                                       && m_imageBackend->hasColorLayerView());
-
-    if (!hasImage && m_displayMode == GraphicsDisplayMode::Image2D && has2DData())
-    {
-        m_displayMode = hasRange ? GraphicsDisplayMode::Range2D : m_displayMode;
-    }
-    if (!hasRange && m_displayMode == GraphicsDisplayMode::Range2D && hasImage)
-    {
-        m_displayMode = GraphicsDisplayMode::Image2D;
-    }
-    if (!hasSurface && m_displayMode == GraphicsDisplayMode::Surface3D && hasPointCloud)
-    {
-        m_displayMode = GraphicsDisplayMode::PointCloud3D;
-    }
-    if (!hasPointCloud && m_displayMode == GraphicsDisplayMode::PointCloud3D && hasSurface)
-    {
-        m_displayMode = GraphicsDisplayMode::Surface3D;
-    }
 }
 
 void GraphicsEngine::refreshStatusBar()

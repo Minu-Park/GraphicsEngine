@@ -347,3 +347,8 @@
   - Camera submodule에서 blaze/stereo ace/STA 모델은 grab result를 3D callback 전용으로 route하는 플래그를 추가했다.
   - 3D component가 없는 frame도 일반 2D grab callback으로 fallback하지 않도록 차단했다. non-trigger stream에서 drop 시 permit만 내부 반환한다.
   - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Mode Action Mutation Removal`
+  - live stream 중 2D/3D 화면이 오가는 원인을 재점검했다. `setSceneData()` 이후 `refreshVisibleBackend()`가 호출하는 `updateModeActions()` 내부 fallback이 여전히 `m_displayMode`를 변경하고 있었다.
+  - `updateModeActions()`는 action availability/color menu 갱신만 담당하도록 변경하고, display mode 변경은 public setter/load fallback 경로로만 제한했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
