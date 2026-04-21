@@ -230,10 +230,7 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
             m_imageBackend->clearData();
         }
 
-        if (!hadImage)
-        {
-            updateModeActions();
-        }
+        updateModeActions();
         m_chrome->setSaveImageEnabled(m_imageBackend->hasDisplayableImage());
         refreshStatusBar();
 
@@ -418,7 +415,7 @@ void GraphicsEngine::setSceneData(const GraphicsScenePayload& sceneData)
         const bool availabilityChanged = previousHasImage != hasValidImage(m_sceneData)
             || previousHasRange != hasValidRangeFrame(m_sceneData)
             || previousHasPointCloud != hasValidPointCloud(m_sceneData);
-        if (availabilityChanged)
+        if (availabilityChanged || m_displayMode == GraphicsDisplayMode::Image2D)
         {
             updateModeActions();
         }

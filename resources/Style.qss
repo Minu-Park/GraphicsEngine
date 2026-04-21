@@ -176,6 +176,10 @@ QCameraWidget QComboBox::item:selected {
 
 QCameraWidget QLabel {
     background: transparent;
+    min-height: 22px;
+    max-height: 22px;
+    padding: 0 6px;
+    margin: 0;
 }
 
 QCameraWidget QLabel:hover {

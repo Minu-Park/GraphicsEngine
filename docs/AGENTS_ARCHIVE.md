@@ -408,3 +408,22 @@
   - VTK surface mesh 생성 시 X/Y 좌표가 있으면 픽셀 index/scale 대신 원본 world 좌표를 사용하게 수정했다. Z-only RangeFrame은 기존 scale/offset path를 유지한다.
   - Surface3D와 PointCloud3D가 같은 blaze `Coord3D_ABC32f` 좌표계를 공유하므로, mode 전환/이동 시 같은 위치를 바라보는 구조로 맞췄다.
   - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Camera QLabel QSS Size`
+  - `QCameraWidget QLabel`에 22px min/max height, horizontal padding, zero margin을 지정해 Camera feature value widget들과 기본 높이를 맞췄다.
+  - 검증: QSS diff 확인.
+
+- `2026-04-21` `Camera Rebuild Debug Message`
+  - dynamic node 갱신 fallback에서 `Rebuilding feature tree for dynamic node` qDebug 출력을 제거했다.
+  - 검증: 문구 검색에서 출력 문자열 없음.
+
+- `2026-04-21` `Camera UserSetLoad Crash Guard`
+  - Camera node update queued callback이 `GenApi::INode*` raw pointer를 보관하지 않고 node name만 전달한 뒤 GUI thread에서 현재 node map 기준으로 다시 resolve하도록 변경했다.
+  - command 실행 성공 후 feature tree rebuild를 예약해 `UserSetLoad(Default)` 이후 UI가 새 node map 기준으로 갱신되게 했다.
+  - 검증: `git -C Camera diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Image2D Color View Refresh`
+  - `GraphicsEngine::setImage()` fast path에서 새 frame의 pixel format이 바뀌어도 color view menu를 매번 현재 backend 상태로 갱신하게 했다.
+  - `setSceneData()` Image2D fast path도 image availability 변화와 무관하게 color view menu를 갱신한다.
+  - Mono12/16 계열 입력 후 Mono8 입력으로 전환될 때 stale Mono window control이 남는 문제를 차단했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
