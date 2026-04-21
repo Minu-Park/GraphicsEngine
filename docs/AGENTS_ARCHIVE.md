@@ -296,6 +296,26 @@
   - 구조 문서, 개발 가이드, README를 Range2D 원본값 hover/LineProfile과 VTK 3D 전용 정책 기준으로 최신화했다.
   - 검증: header 요약 누락 없음, `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
   - Camera submodule commit: `526019e`.
+- `2026-04-21` `Statusbar Bit Text`
+  - 2D statusbar 2번째 view text에 source image depth를 붙여 `RGB 32-bit`, `R 32-bit`, `Mono 16-bit` 형태로 표시한다.
+  - 3번째 summary는 해상도만 유지한다.
+  - 빌드 확인: `cmake --build cmake-build-debug` 성공.
+- `2026-04-21` `Gray8 Statusbar Fix`
+  - grayscale 이미지는 bit depth와 무관하게 Mono 모델과 `Mono N-bit` 표시로 통일했다.
+  - Mono 8-bit처럼 활성 context menu가 없는 view button은 흰색 일반 status text 스타일로 표시한다.
+  - 빌드 확인: `cmake --build cmake-build-debug` 성공.
+- `2026-04-21` `Status Pointer Variable Size`
+  - hover 좌표/픽셀 표시용 `EngineStatusPointer` label을 가변폭 size policy로 되돌렸다.
+  - statusbar hover text 변경 시 label 내용 폭에 맞춰 표시되도록 유지했다.
+  - 빌드 확인: `cmake --build cmake-build-debug` 성공.
+- `2026-04-21` `2D Follow-up Review`
+  - 2D fast path 완료 후 추가 고려 요소를 코드 기준으로 점검했다.
+  - 우선순위는 Range2D 변환 성능, hover 좌표/색상 정확도, graph/overlay 책임 분리, 스트림 중 viewport 안정성, 테스트/계측 보강으로 정리했다.
+  - 코드 변경 없음. 문서 로그만 기록.
+- `2026-04-21` `Mono Status Fast Path Update`
+  - grayscale source를 `Mono N-bit` status 표시로 통일하면서 8-bit 이하 mono display는 원본 image를 그대로 반환하도록 보강했다.
+  - Image2D statusbar view text는 source format/bit depth, summary text는 해상도만 표시하는 정책으로 문서를 갱신했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
 - 초기 단계에서 `Qt + VTK` 프로젝트 skeleton, `RangeFrame`, 샘플 앱, VTK 기본 위젯을 구성했다.
 - 이후 기존 2D 스택을 임시 포트했지만, 현재는 경량 2D 이미지 뷰로 다시 정리하는 방향으로 전환했다.
 - `Engine API`, `Backend Split` 단계에서 `GraphicsEngine` 상위 API와 2D/3D backend 분리의 기본 골격을 세웠다.

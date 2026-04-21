@@ -41,6 +41,7 @@
 - `src/engine/backends/ImageDisplayTransform.{h,cpp}`
   - source image와 display image 분리.
   - RGB/CMYK/HSL/HSV/YUV/Gray/Alpha layer view.
+  - 8-bit 이하 mono source fast path.
   - 16-bit mono window view.
 - `src/engine/range/RangeFrameImageConverter.{h,cpp}`
   - `RangeFrame` organized buffer를 `QImage::Format_Grayscale16`로 변환.
@@ -144,6 +145,7 @@
 - source image와 display image 분리.
 - hover는 가능하면 source image 기준.
 - color view는 display image만 바꿈.
+- 8-bit 이하 mono source는 별도 window 변환 없이 원본 image를 표시.
 - graph sampling은 `ImageViewBackend::graphImage()`가 반환하는 source image 기준.
 - 같은 해상도 스트리밍 중 manual pan/zoom은 유지.
 
@@ -232,6 +234,8 @@
 ## Chrome/UI
 - display mode 선택은 하단 statusbar mode popup.
 - image color view 선택은 하단 statusbar view popup.
+- `Image2D` view text는 `RGB 32-bit`, `R 32-bit`, `Mono 16-bit`처럼 source bit depth를 포함.
+- `Image2D` summary text는 해상도만 표시.
 - toolbar는 직접 조작 중심.
 - 2D toolbar: open, save, zoom in/out, 1:1, fit.
 - open은 folder 계열 아이콘을 사용하고, toolbar 첫 구분선은 두지 않음.
@@ -247,6 +251,7 @@
 - source hover image가 있으면 source 기준 pixel 표시.
 - `Grayscale16`이면 `Gray16` 표시.
 - 그 외 `Gray` 또는 `RGB` 표시.
+- grayscale source는 bit depth와 무관하게 statusbar에서 `Mono N-bit`로 표시.
 
 주의:
 - image color view 후에도 hover는 source image 기준.

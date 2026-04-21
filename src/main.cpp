@@ -23,14 +23,14 @@
  */
 static void applyApplicationStyleSheet(QApplication& app)
 {
-    QFile file(QStringLiteral(":/Resources/Style.qss"));
-    if (!file.open(QFile::ReadOnly | QFile::Text))
+    QFile file(QStringLiteral(":/Resources/Style.qss")); // 스타일시트 파일 열기
+    if (!file.open(QFile::ReadOnly | QFile::Text)) // 파일 열기 실패 시 리턴
     {
         return;
     }
 
-    QTextStream stream(&file);
-    app.setStyleSheet(stream.readAll());
+    QTextStream stream(&file); // 파일 스트림 생성
+    app.setStyleSheet(stream.readAll()); // 스타일시트 읽어 애플리케이션에 적용
 }
 
 /**
@@ -47,55 +47,55 @@ static void applyApplicationStyleSheet(QApplication& app)
  */
 int main(int argc, char* argv[])
 {
-    QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat());
+    QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat()); // 기본 서피스 포맷 설정
 
-    QApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("GraphicsEngine"));
-    app.setWindowIcon(QIcon(QStringLiteral(":/Resources/Icon.png")));
-    applyApplicationStyleSheet(app);
+    QApplication app(argc, argv); // QApplication 인스턴스 생성
+    app.setApplicationName(QStringLiteral("GraphicsEngine")); // 애플리케이션 이름 설정
+    app.setWindowIcon(QIcon(QStringLiteral(":/Resources/Icon.png"))); // 애플리케이션 아이콘 설정
+    applyApplicationStyleSheet(app); // 스타일시트 적용
 
-    CameraSystem sys;
-    sys.updateCameraList();
-    auto* cam = sys.addCamera();
+    CameraSystem sys; // CameraSystem 인스턴스 생성
+    sys.updateCameraList(); // 카메라 목록 업데이트
+    auto* cam = sys.addCamera(); // 카메라 추가
 
-    QMainWindow main;
-    auto* widget = new GraphicsEngine(&main);
-    widget->resize(1600, 900);
-    widget->setWindowTitle(QStringLiteral("GraphicsEngine"));
-    main.setCentralWidget(widget);
+    QMainWindow main; // QMainWindow 인스턴스 생성
+    auto* widget = new GraphicsEngine(&main); // GraphicsEngine 위젯 생성
+    widget->resize(1600, 900); // 위젯 크기 설정
+    widget->setWindowTitle(QStringLiteral("GraphicsEngine")); // 위젯 제목 설정
+    main.setCentralWidget(widget); // 중앙 위젯으로 설정
 
     // The dock owns camera controls only. All display state still flows through
     // the central GraphicsEngine widget.
-    auto* dock = new QDockWidget(QStringLiteral("Camera"), &main);
-    auto* cameraWidget = new QCameraWidget(dock, cam);
-    dock->setWidget(cameraWidget);
-    main.addDockWidget(Qt::RightDockWidgetArea, dock);
+    auto* dock = new QDockWidget(QStringLiteral("Camera"), &main); // QDockWidget 인스턴스 생성
+    auto* cameraWidget = new QCameraWidget(dock, cam); // QCameraWidget 인스턴스 생성
+    dock->setWidget(cameraWidget); // 도크 위젯으로 설정
+    main.addDockWidget(Qt::RightDockWidgetArea, dock); // 오른쪽 도킹 영역에 추가
 
-    QPointer<GraphicsEngine> engineGuard(widget);
-    const auto grabCallbackId = cam->registerGrabCallback([engineGuard, cam](const CPylonImage& pylonImage, size_t frameCnt) {
-        const QImage image = convertPylonImageToQImage(pylonImage);
-        if (engineGuard && !image.isNull())
+    QPointer<GraphicsEngine> engineGuard(widget); // GraphicsEngine 위젯 가드 설정
+    const auto grabCallbackId = cam->registerGrabCallback([engineGuard, cam](const CPylonImage& pylonImage, size_t frameCnt) { // 캡처 콜백 등록
+        const QImage image = convertPylonImageToQImage(pylonImage); // Pylon 이미지를 QImage로 변환
+        if (engineGuard && !image.isNull()) // 이미지가 유효한 경우
         {
             // Camera callbacks are not guaranteed to run on the GUI thread.
-            QMetaObject::invokeMethod(engineGuard, [engineGuard, image]() {
+            QMetaObject::invokeMethod(engineGuard, [engineGuard, image]() { // GUI 스레드에서 실행
                 if (!engineGuard)
                 {
                     return;
                 }
 
-                engineGuard->setImage(image);
+                engineGuard->setImage(image); // 이미지 설정
             }, Qt::QueuedConnection);
         }
 
-        cam->ready();
+        cam->ready(); // 카메라 준비 상태로 설정
     });
 
-    QObject::connect(&app, &QCoreApplication::aboutToQuit, [&]() {
-        cam->deregisterGrabCallback(grabCallbackId);
-        cam->stop();
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, [&]() { // 애플리케이션 종료 시 처리
+        cam->deregisterGrabCallback(grabCallbackId); // 캡처 콜백 해제
+        cam->stop(); // 카메라 중지
     });
 
-    main.show();
+    main.show(); // 메인 윈도우 표시
 
-    return app.exec();
+    return app.exec(); // 애플리케이션 이벤트 루프 실행
 }

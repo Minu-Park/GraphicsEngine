@@ -78,7 +78,8 @@ git diff --check
 - `ImageColorView` 기본값과 menu state 일치.
 - all-channel view는 source image 반환 가능.
 - mono window shift 범위 clamp.
-- statusbar `View:` 텍스트 갱신.
+- 8-bit 이하 mono source는 원본 image fast path 유지.
+- statusbar view text는 source bit depth 포함.
 
 ### Mode 전환 수정
 수정 위치:

@@ -313,8 +313,8 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     // The mode button itself shows the current state and opens the mode menu.
     // Keeping that text on the button makes the control self-describing.
     m_statusModeLabel->clear();
-    m_statusModeButton->setText(modeText.isEmpty() ? QString() : tr("Mode: %1").arg(modeText));
-    m_statusViewButton->setText(viewText.isEmpty() ? QString() : tr("View: %1").arg(viewText));
+    m_statusModeButton->setText(modeText.isEmpty() ? QString() : tr("%1").arg(modeText));
+    m_statusViewButton->setText(viewText.isEmpty() ? QString() : tr("%1").arg(viewText));
     m_statusSummaryLabel->setText(summaryText);
     m_statusPointerLabel->setText(pointerText);
     m_statusZoomLabel->setText(zoomText);

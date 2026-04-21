@@ -348,6 +348,12 @@ QToolButton#EngineStatusViewButton {
     font-weight: 700;
 }
 
+QToolButton#EngineStatusViewButton:disabled {
+    background: #ffffff;
+    border-color: #d7dee6;
+    color: #425467;
+}
+
 QToolButton#EngineStatusModeButton:hover,
 QToolButton#EngineStatusViewButton:hover {
     background: #eef3f8;

@@ -655,7 +655,7 @@ QString GraphicsEngine::colorViewText() const
         return {};
     }
 
-    return m_imageBackend->hasColorLayerView() ? m_imageBackend->colorViewText() : QString();
+    return m_imageBackend->colorViewText();
 }
 
 QString GraphicsEngine::zoomStatusText() const

@@ -30,6 +30,7 @@
 ## 현재 제약 / 미완료 항목
 - 2D hover 기반 `좌표 / 색상(또는 Gray)` 추출은 source image 기준이다. `Range2D` hover와 LineProfile은 원본 `RangeFrame` active channel 값을 사용한다.
 - 현재의 `Image 2D / Range 2D / Surface 3D / PointCloud 3D`는 상단 toolbar가 아니라 하단 statusbar의 mode popup에서 고르는 단일 scene view mode 전환이다.
+- `Image 2D` statusbar는 view 영역에 source format/bit depth를 표시하고, summary 영역은 해상도만 표시한다.
 - 2D toolbar에는 reset view 액션을 두지 않는다. zoom/fit/original 조작만 유지한다.
 - 2D view는 흰색 작업면과 중앙 정렬을 기본으로 유지한다.
 - VTK backend는 3D 전용이다. 2D image/sequence 처리는 `ImageViewBackend` 경로만 사용한다.

@@ -151,10 +151,9 @@ QString ImageViewBackend::statusSummary() const
         return tr("No 2D frame");
     }
 
-    return tr("%1x%2 | %3")
+    return tr("%1x%2")
         .arg(image.width())
-        .arg(image.height())
-        .arg(imageFormatSummary(image));
+        .arg(image.height());
 }
 
 ImageColorView ImageViewBackend::colorView() const noexcept
@@ -164,7 +163,25 @@ ImageColorView ImageViewBackend::colorView() const noexcept
 
 QString ImageViewBackend::colorViewText() const
 {
-    return m_viewTransform.viewText();
+    const QImage& image = !m_viewTransform.sourceImage().isNull() ? m_viewTransform.sourceImage() : m_widget->image();
+    if (image.isNull())
+    {
+        return m_viewTransform.viewText();
+    }
+
+    if (!m_viewTransform.hasViewControls())
+    {
+        return imageFormatSummary(image);
+    }
+
+    if (m_viewTransform.view().model == ColorLayerModel::Mono)
+    {
+        return tr("Mono %1-bit").arg(image.depth());
+    }
+
+    return tr("%1 %2-bit")
+        .arg(m_viewTransform.viewText())
+        .arg(image.depth());
 }
 
 ColorLayerModel ImageViewBackend::colorLayerModel() const
@@ -224,8 +241,12 @@ QString ImageViewBackend::imageFormatSummary(const QImage& image) const
         break;
     }
 
-    if (image.pixelFormat().colorModel() == QPixelFormat::Grayscale
-        || image.format() == QImage::Format_Indexed8)
+    if (image.pixelFormat().colorModel() == QPixelFormat::Grayscale)
+    {
+        return tr("Mono %1-bit").arg(image.depth());
+    }
+
+    if (image.format() == QImage::Format_Indexed8)
     {
         return tr("Mono %1-bit").arg(image.depth());
     }

@@ -67,11 +67,7 @@ ColorLayerModel ImageDisplayTransform::viewModel() const
     case QPixelFormat::YUV:
         return ColorLayerModel::YUV;
     case QPixelFormat::Grayscale:
-        if (m_sourceImage.depth() > 8)
-        {
-            return ColorLayerModel::Mono;
-        }
-        return ColorLayerModel::Grayscale;
+        return ColorLayerModel::Mono;
     case QPixelFormat::Alpha:
         return ColorLayerModel::Alpha;
     default:
@@ -83,16 +79,21 @@ ColorLayerModel ImageDisplayTransform::viewModel() const
 
 bool ImageDisplayTransform::hasViewControls() const
 {
-    return viewModel() != ColorLayerModel::Source;
+    const ColorLayerModel model = viewModel();
+    if (model == ColorLayerModel::Mono)
+    {
+        return monoSourceBits() > 8;
+    }
+
+    return model != ColorLayerModel::Source;
 }
 
 QString ImageDisplayTransform::viewText() const
 {
     if (m_view.model == ColorLayerModel::Mono)
     {
-        return QStringLiteral("Mono%1 8-bit LSB+%2")
-            .arg(m_view.monoSourceBits)
-            .arg(m_view.monoShift);
+        return QStringLiteral("Mono %1")
+            .arg(m_view.monoSourceBits);
     }
 
     const QStringList labels = ColorLayerCatalog::channelLabels(m_view.model);
@@ -139,6 +140,11 @@ QImage ImageDisplayTransform::displayImage()
     }
     if (m_view.model == ColorLayerModel::Mono)
     {
+        if (monoSourceBits() <= 8)
+        {
+            return m_sourceImage;
+        }
+
         return buildMonoWindowImage();
     }
     if (allMask != 0U)
