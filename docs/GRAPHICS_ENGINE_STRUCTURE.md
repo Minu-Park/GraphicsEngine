@@ -16,7 +16,9 @@
 - `src/main.cpp`
   - 앱 시작점.
   - `GraphicsEngine` 생성.
-  - 현재 Basler camera grab callback을 `setImage()`로 연결.
+  - Basler 2D grab callback을 `setImage()`로 연결.
+  - Basler blaze 3D grab callback을 `BlazeAdapter::toScenePayload()` 후 `setSceneData()`로 연결.
+  - camera `ready()`는 GUI queue 적용 완료 후 호출해 live frame backpressure를 유지.
 - `src/engine/GraphicsEngine.{h,cpp}`
   - public API.
   - scene data 보관.
@@ -134,7 +136,8 @@
 - mode action availability 갱신.
 - toolbar 재구성.
 - statusbar 갱신.
-- 2D + `fitOnUpdate`인 경우에만 fit 적용.
+- live setter 경로는 pan/zoom 유지.
+- 새 file load 경로에서만 view reset 적용.
 
 ## 2D Image Path
 1. `GraphicsEngine::setImage()`
@@ -279,6 +282,7 @@
 - graph rendering: `src/graphics/GraphViewWidget.cpp`
 - toolbar/statusbar: `src/engine/chrome/GraphicsEngineChrome.cpp`
 - QSS: `resources/Style.qss`
+- Camera dock/node UI: `Camera/C++/Utility/Qt/QCameraWidget.cpp`
 - Gocator CSV parse: `src/engine/adapters/LMI/Gocator/GocatorCsvRangeFrameLoader.cpp`
 - 3D range surface: `src/graphics/VtkViewWidget.cpp`
 - 3D adapter: `src/engine/backends/VtkViewBackend.cpp`

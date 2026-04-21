@@ -427,3 +427,9 @@
   - `setSceneData()` Image2D fast path도 image availability 변화와 무관하게 color view menu를 갱신한다.
   - Mono12/16 계열 입력 후 Mono8 입력으로 전환될 때 stale Mono window control이 남는 문제를 차단했다.
   - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Camera UserSetLoad UI Rebuild`
+  - Camera `QCameraWidget` node update queued callback이 raw `GenApi::INode*`를 GUI lambda에 보관하지 않고 node name만 전달하도록 정리했다.
+  - GUI thread에서 현재 node map 기준으로 node를 다시 resolve하고, unavailable/refresh 실패/예외 시 feature tree rebuild를 예약한다.
+  - command node 실행 성공 후 rebuild를 예약해 `UserSetLoad(Default)` 이후 feature UI가 새 node map 상태로 갱신되게 했다.
+  - 문서: `GRAPHICS_ENGINE_STRUCTURE.md`의 main camera ingest 경로, live view reset 정책, Camera dock 수정 위치를 최신화했다.
