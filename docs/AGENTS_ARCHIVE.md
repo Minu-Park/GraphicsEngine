@@ -384,3 +384,21 @@
   - 얇은 dispatch wrapper와 stream route text/helper wrapper, 미사용 `getSystem()` public accessor를 제거했다.
   - grab dispatch는 `StreamKind` enum 직접 분기로 단순화했다.
   - 검증: 제거 심볼 검색 없음, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Blaze Stream UI Fast Path`
+  - live `setSceneData()`/`setPointCloud()`에서 mode 유지 시 active backend payload만 갱신하고 toolbar rebuild를 피하는 fast path를 추가했다.
+  - chrome status/action 갱신은 동일 값이면 skip하도록 캐시했다.
+  - VTK surface/point cloud 갱신 시 기존 renderable content가 있으면 camera reset을 생략해 stream 중 zoom/viewport를 보존한다.
+  - 검증: `cmake --build cmake-build-debug` 성공. `build` 캐시는 다른 프로젝트 경로라 사용 불가.
+
+- `2026-04-21` `File Only View Reset`
+  - image/range stream setter와 `refreshVisibleBackend()`의 `fitOnUpdate` 기반 자동 reset을 제거했다.
+  - 새 파일 로드 경로(`image`, Gocator CSV, geometry)에서만 `resetView()`를 호출하도록 제한했다.
+  - 검증: `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Stream Render Path Check`
+  - live `setSceneData()` 경로를 재검증했다. `Range2D`는 `ImageViewBackend::setRangeFrame()`, `Surface3D`는 `VtkViewBackend::setRangeFrame()`, `PointCloud3D`는 `VtkViewBackend::setPointCloud()`만 호출한다.
+  - `VtkViewWidget::scheduleRender()`는 VTK surface/point cloud 경로에서만 호출되고, `Range2D`에서는 호출되지 않는다.
+  - 프레임 저하 후보는 렌더 중복보다 `BlazeAdapter::toScenePayload()`가 매 프레임 `RangeFrame`과 `PointCloudData`를 모두 생성하는 비용, 그리고 GUI 큐 적용 전 `cam->ready()`가 풀리던 backpressure 문제로 확인했다.
+  - `cam->ready()`를 queued GUI 적용 완료 후 호출하도록 이동해 GUI queue 적체를 줄였다.
+  - 검증: `cmake --build cmake-build-debug` 성공.

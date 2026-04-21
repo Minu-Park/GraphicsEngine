@@ -104,12 +104,16 @@ void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
         throw std::invalid_argument("VtkViewWidget::setFrame received an invalid RangeFrame.");
     }
 
+    const bool shouldResetCamera = !hasRenderableContent();
     m_frame = frame;
     m_pointCloud = {};
     m_pointCloudData->Initialize();
     rebuildSurfacePipeline();
     applyActiveActor();
-    resetCamera();
+    if (shouldResetCamera)
+    {
+        resetCamera();
+    }
     scheduleRender();
 }
 
@@ -120,6 +124,7 @@ void VtkViewWidget::setPointCloud(const PointCloudData& cloud)
         throw std::invalid_argument("VtkViewWidget::setPointCloud received an invalid PointCloudData.");
     }
 
+    const bool shouldResetCamera = !hasRenderableContent();
     // The current implementation treats point-cloud display as mutually exclusive
     // with RangeFrame surface display inside this widget instance.
     m_pointCloud = cloud;
@@ -187,7 +192,10 @@ void VtkViewWidget::setPointCloud(const PointCloudData& cloud)
     }
 
     applyActiveActor();
-    resetCamera();
+    if (shouldResetCamera)
+    {
+        resetCamera();
+    }
     scheduleRender();
 }
 

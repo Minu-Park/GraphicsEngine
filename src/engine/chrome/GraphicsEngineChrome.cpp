@@ -95,12 +95,19 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
     m_toolBar->addWidget(headerSpacer);
     m_toolBar->addWidget(m_toolbarTitleLabel);
 
+    m_saveImageEnabled = canSaveImage;
     m_actionSaveImage->setEnabled(canSaveImage);
     syncCheckedMode(mode);
 }
 
 void GraphicsEngineChrome::setSaveImageEnabled(const bool enabled)
 {
+    if (m_saveImageEnabled == enabled)
+    {
+        return;
+    }
+
+    m_saveImageEnabled = enabled;
     m_actionSaveImage->setEnabled(enabled);
 }
 
@@ -109,6 +116,19 @@ void GraphicsEngineChrome::updateModeAvailability(const bool hasImage,
                                                   const bool hasSurface,
                                                   const bool hasPointCloud)
 {
+    if (m_hasImageMode == hasImage
+        && m_hasRangeMode == hasRange
+        && m_hasSurfaceMode == hasSurface
+        && m_hasPointCloudMode == hasPointCloud)
+    {
+        return;
+    }
+
+    m_hasImageMode = hasImage;
+    m_hasRangeMode = hasRange;
+    m_hasSurfaceMode = hasSurface;
+    m_hasPointCloudMode = hasPointCloud;
+
     m_actionModeImage2D->setEnabled(hasImage);
     m_actionModeRange2D->setEnabled(hasRange);
     m_actionModeSurface3D->setEnabled(hasSurface);
@@ -310,6 +330,23 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
                                           const QString& zoomText,
                                           const QString& fpsText)
 {
+    if (m_statusModeText == modeText
+        && m_statusViewText == viewText
+        && m_statusSummaryText == summaryText
+        && m_statusPointerText == pointerText
+        && m_statusZoomText == zoomText
+        && m_statusFpsText == fpsText)
+    {
+        return;
+    }
+
+    m_statusModeText = modeText;
+    m_statusViewText = viewText;
+    m_statusSummaryText = summaryText;
+    m_statusPointerText = pointerText;
+    m_statusZoomText = zoomText;
+    m_statusFpsText = fpsText;
+
     // The mode button itself shows the current state and opens the mode menu.
     // Keeping that text on the button makes the control self-describing.
     m_statusModeLabel->clear();

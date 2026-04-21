@@ -93,4 +93,15 @@ private:
     ColorLayerModel m_activeViewModel = ColorLayerModel::Source;
     ImageColorView m_activeView;
     bool m_colorViewEnabled = false;
+    bool m_hasImageMode = false;
+    bool m_hasRangeMode = false;
+    bool m_hasSurfaceMode = false;
+    bool m_hasPointCloudMode = false;
+    bool m_saveImageEnabled = false;
+    QString m_statusModeText;
+    QString m_statusViewText;
+    QString m_statusSummaryText;
+    QString m_statusPointerText;
+    QString m_statusZoomText;
+    QString m_statusFpsText;
 };

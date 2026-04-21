@@ -80,14 +80,17 @@ int main(int argc, char* argv[])
         if (engineGuard && !image.isNull()) // 이미지가 유효한 경우
         {
             // Camera callbacks are not guaranteed to run on the GUI thread.
-            QMetaObject::invokeMethod(engineGuard, [engineGuard, image]() { // GUI 스레드에서 실행
+            QMetaObject::invokeMethod(engineGuard, [engineGuard, cam, image]() { // GUI 스레드에서 실행
                 if (!engineGuard)
                 {
+                    cam->ready();
                     return;
                 }
 
                 engineGuard->setImage(image); // 이미지 설정
+                cam->ready(); // GUI 적용 완료 후 다음 프레임 허용
             }, Qt::QueuedConnection);
+            return;
         }
 
         cam->ready(); // 카메라 준비 상태로 설정
@@ -96,14 +99,17 @@ int main(int argc, char* argv[])
         auto payload = BlazeAdapter::toScenePayload(container, frameCnt);
         if (engineGuard && payload.has_value())
         {
-            QMetaObject::invokeMethod(engineGuard, [engineGuard, payload = std::move(*payload)]() mutable {
+            QMetaObject::invokeMethod(engineGuard, [engineGuard, cam, payload = std::move(*payload)]() mutable {
                 if (!engineGuard)
                 {
+                    cam->ready();
                     return;
                 }
 
                 engineGuard->setSceneData(payload);
+                cam->ready();
             }, Qt::QueuedConnection);
+            return;
         }
 
         cam->ready();

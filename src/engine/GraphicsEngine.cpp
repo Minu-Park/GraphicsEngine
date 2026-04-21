@@ -149,6 +149,7 @@ void GraphicsEngine::loadFile(const QString& filePath)
     if (GraphicsInputFileLoader::isImageFile(filePath))
     {
         setImage(QImage(filePath));
+        resetView();
         return;
     }
 
@@ -159,6 +160,7 @@ void GraphicsEngine::loadFile(const QString& filePath)
         {
             setRangeFrame(*frame);
             setDisplayMode(GraphicsDisplayMode::Surface3D);
+            resetView();
         }
         return;
     }
@@ -171,12 +173,14 @@ void GraphicsEngine::loadFile(const QString& filePath)
             m_displayMode = GraphicsDisplayMode::Surface3D;
             noteFramePresented();
             refreshVisibleBackend();
+            resetView();
         }
     }
 }
 
 void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelText)
 {
+    const bool hadImage = hasValidImage(m_sceneData);
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
     m_hasStandaloneGeometryData = false;
     m_imageSourcePixelText = sourcePixelText;
@@ -226,22 +230,19 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
             m_imageBackend->clearData();
         }
 
-        updateModeActions();
+        if (!hadImage)
+        {
+            updateModeActions();
+        }
         m_chrome->setSaveImageEnabled(m_imageBackend->hasDisplayableImage());
         refreshStatusBar();
 
-        if (m_displayOptions.fitOnUpdate)
-        {
-            // ImageViewWidget::setImage already calls applyViewTransform,
-            // which handles fit mode if enabled.
-            // We only need to ensure the backend is aware of the fit request.
-            m_imageBackend->resetView(m_displayOptions);
-        }
     }
 }
 
 void GraphicsEngine::setRangeFrame(const RangeFrame& frame)
 {
+    const bool hadRange = hasValidRangeFrame(m_sceneData);
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Range2D);
     m_hasStandaloneGeometryData = false;
     m_imageSourcePixelText.clear();
@@ -285,19 +286,20 @@ void GraphicsEngine::setRangeFrame(const RangeFrame& frame)
             m_imageBackend->clearData();
         }
 
-        updateModeActions();
+        if (!hadRange)
+        {
+            updateModeActions();
+        }
         m_chrome->setSaveImageEnabled(m_imageBackend->hasDisplayableImage());
         refreshStatusBar();
 
-        if (m_displayOptions.fitOnUpdate)
-        {
-            m_imageBackend->resetView(m_displayOptions);
-        }
     }
 }
 
 void GraphicsEngine::setPointCloud(const PointCloudData& cloud)
 {
+    const bool wasPointCloudMode = (m_displayMode == GraphicsDisplayMode::PointCloud3D);
+    const bool hadPointCloud = hasValidPointCloud(m_sceneData);
     m_hasStandaloneGeometryData = false;
     m_imageSourcePixelText.clear();
     if (cloud.isValid())
@@ -321,11 +323,37 @@ void GraphicsEngine::setPointCloud(const PointCloudData& cloud)
     {
         m_displayMode = GraphicsDisplayMode::Image2D;
     }
+
+    if (wasPointCloudMode && m_displayMode == GraphicsDisplayMode::PointCloud3D)
+    {
+        if (hasValidPointCloud(m_sceneData))
+        {
+            m_vtkBackend->setPointCloud(*m_sceneData.pointCloud);
+        }
+        else
+        {
+            m_vtkBackend->clearData();
+        }
+
+        if (!hadPointCloud)
+        {
+            updateModeActions();
+        }
+        refreshStatusBar();
+        return;
+    }
+
     refreshVisibleBackend();
 }
 
 void GraphicsEngine::setSceneData(const GraphicsScenePayload& sceneData)
 {
+    const bool hadPayload = currentDisplayHasPayload();
+    const GraphicsDisplayMode previousMode = m_displayMode;
+    const bool previousHasImage = hasValidImage(m_sceneData);
+    const bool previousHasRange = hasValidRangeFrame(m_sceneData);
+    const bool previousHasPointCloud = hasValidPointCloud(m_sceneData);
+
     m_hasStandaloneGeometryData = false;
     m_imageSourcePixelText.clear();
     m_sceneData = sceneData;
@@ -350,6 +378,57 @@ void GraphicsEngine::setSceneData(const GraphicsScenePayload& sceneData)
     if (!sceneSupportsDisplayMode(m_sceneData, m_displayMode, m_hasStandaloneGeometryData))
     {
         m_displayMode = fallbackDisplayModeForScene(m_sceneData);
+    }
+
+    if (hadPayload && previousMode == m_displayMode && currentDisplayHasPayload())
+    {
+        switch (m_displayMode)
+        {
+        case GraphicsDisplayMode::Image2D:
+            if (hasValidImage(m_sceneData))
+            {
+                m_imageBackend->setImage(*m_sceneData.image, m_imageSourcePixelText);
+                m_imageBackend->setColorView(m_colorView);
+                m_colorView = m_imageBackend->colorView();
+            }
+            break;
+
+        case GraphicsDisplayMode::Range2D:
+            if (hasValidRangeFrame(m_sceneData))
+            {
+                m_imageBackend->setRangeFrame(*m_sceneData.rangeFrame, m_activeChannel);
+            }
+            break;
+
+        case GraphicsDisplayMode::Surface3D:
+            if (hasValidRangeFrame(m_sceneData))
+            {
+                m_vtkBackend->setRangeFrame(*m_sceneData.rangeFrame);
+            }
+            break;
+
+        case GraphicsDisplayMode::PointCloud3D:
+            if (hasValidPointCloud(m_sceneData))
+            {
+                m_vtkBackend->setPointCloud(*m_sceneData.pointCloud);
+            }
+            break;
+        }
+
+        const bool availabilityChanged = previousHasImage != hasValidImage(m_sceneData)
+            || previousHasRange != hasValidRangeFrame(m_sceneData)
+            || previousHasPointCloud != hasValidPointCloud(m_sceneData);
+        if (availabilityChanged)
+        {
+            updateModeActions();
+        }
+
+        if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
+        {
+            m_chrome->setSaveImageEnabled(m_imageBackend->hasDisplayableImage());
+        }
+        refreshStatusBar();
+        return;
     }
 
     refreshVisibleBackend();
@@ -552,14 +631,6 @@ void GraphicsEngine::refreshVisibleBackend()
     rebuildToolBar();
     refreshStatusBar();
 
-    if (m_displayMode == GraphicsDisplayMode::Image2D
-        || m_displayMode == GraphicsDisplayMode::Range2D)
-    {
-        if (m_displayOptions.fitOnUpdate)
-        {
-            m_imageBackend->resetView(m_displayOptions);
-        }
-    }
 }
 
 void GraphicsEngine::rebuildToolBar()
@@ -607,7 +678,6 @@ void GraphicsEngine::refreshStatusBar()
                              hasPayload ? m_pointerStatusText : QString(),
                              zoomStatusText(),
                              fpsText());
-    refreshToolBarSummary();
 }
 
 bool GraphicsEngine::currentDisplayHasPayload() const noexcept
