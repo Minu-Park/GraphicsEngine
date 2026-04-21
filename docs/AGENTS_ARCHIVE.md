@@ -352,3 +352,35 @@
   - live stream 중 2D/3D 화면이 오가는 원인을 재점검했다. `setSceneData()` 이후 `refreshVisibleBackend()`가 호출하는 `updateModeActions()` 내부 fallback이 여전히 `m_displayMode`를 변경하고 있었다.
   - `updateModeActions()`는 action availability/color menu 갱신만 담당하도록 변경하고, display mode 변경은 public setter/load fallback 경로로만 제한했다.
   - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Camera Route Recheck`
+  - blaze/stereo ace/STA는 `Camera::open()`에서 model name 기준으로 `_routeGrabResultsTo3DOnly=true`가 되고, grab loop에서 2D callback dispatch는 `!_routeGrabResultsTo3DOnly` 조건에서만 실행됨을 재확인했다.
+  - main/GraphicsEngine 쪽 임시 완화 패치는 제거했다. Camera `open()` 로그에 `model=<name> route=3D-only|2D`를 추가했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Blaze Callback Recheck`
+  - Camera open/grab route를 재점검했다. blaze/stereo ace/STA는 3D-only route로 설정되고, grab loop에서 2D callback fallback이 차단된 상태다.
+  - 현재 남은 Camera submodule 변경은 route 판별 로그 추가뿐이다.
+  - 검증: `git diff --check` 성공, `git -C Camera diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Camera Legacy Review`
+  - Camera/QCameraWidget/main blaze callback 경로에서 legacy API 문서, route 책임, 사용 변수 후보를 재점검했다.
+  - 코드 변경 없음. 정리 필요 후보는 README 구 API명, public API의 SDK 타입 노출, main의 2D/3D callback 동시 등록 구조, 3D route 판별/설정 결합으로 분류했다.
+
+- `2026-04-21` `Camera Cleanup`
+  - main wiring은 제외하고 Camera submodule 내부만 정리했다.
+  - `Camera::getNode()` 제거, `_routeGrabResultsTo3DOnly` bool을 `StreamKind`로 교체, blaze/stereo ace stream 설정을 별도 함수로 분리했다.
+  - Camera README의 legacy callback API명을 `register*Callback` 체계와 3D callback 설명으로 최신화했다.
+  - 검증: legacy 심볼 검색 없음, `git diff --check` 성공, `git -C Camera diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Camera StreamKind Dispatch`
+  - open 시 결정한 `StreamKind`를 grab callback dispatch의 단일 기준으로 사용하게 정리했다.
+  - per-frame `has3DComponents()` detector를 제거했다. 3D 전용 카메라는 항상 3D container callback, 2D 카메라는 항상 2D image callback으로 전달한다.
+  - 검증: `has3DComponents` 심볼 없음, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-21` `Camera Dispatch Cleanup`
+  - Camera submodule에서 main과 무관한 내부 정리를 추가했다.
+  - 3D component layout one-shot 로그와 관련 helper/state를 제거했다.
+  - 얇은 dispatch wrapper와 stream route text/helper wrapper, 미사용 `getSystem()` public accessor를 제거했다.
+  - grab dispatch는 `StreamKind` enum 직접 분기로 단순화했다.
+  - 검증: 제거 심볼 검색 없음, `cmake --build cmake-build-debug` 성공.
