@@ -485,3 +485,6 @@
   - `_deviceAvailable` guard를 추가해 제거된 장치의 node map/UI refresh 접근과 잔여 camera event 처리를 차단했다.
   - device removed/closed/grab stopped 로그에서 제거된 SDK 객체 직접 접근을 줄이기 위해 cached camera name fallback을 사용한다.
   - 검증: `git diff --check` 성공, `git -C Camera diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-22` `Module Responsibility Rule`
+  - `AGENTS.md` Hard Rules에 모듈별 독립 책임 경계 유지와 경계가 애매한 문제의 사용자 협의 원칙을 추가했다.
