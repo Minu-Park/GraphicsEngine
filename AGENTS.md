@@ -14,7 +14,7 @@
 5. 외부 라이브러리 타입을 public API에 필요 이상 노출 금지.
 6. GUI는 네이티브 앱 스타일 유지. 대형 리디자인은 별도 요청 전 금지.
 7. 토큰 효율 최우선. 필요한 문서만 추가로 읽기.
-
+8. Git 업로드 시, 변경 사항을 확인한 후 커밋시에 변경사항 함께 입력, 프로젝트 내 서브모듈은 변경사항만 반영
 ## Current Map
 - `src/engine`
   - `GraphicsEngine`: public API, backend orchestration

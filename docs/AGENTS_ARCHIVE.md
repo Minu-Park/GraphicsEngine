@@ -479,3 +479,9 @@
   - toolbar 순서를 `Zoom In / Zoom Out / Reset View // Rotate Left / Right / Up / Down`으로 맞췄다.
   - zoom은 VTK camera `Dolly`로 처리하고, reset은 저장된 초기 pose 복원을 유지한다.
   - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-22` `Blaze Disconnect Guard`
+  - Camera submodule에서 물리 연결 해제 이벤트 시 grab loop stop request, permit wake, grabbing/connection false status dispatch를 즉시 수행하게 했다.
+  - `_deviceAvailable` guard를 추가해 제거된 장치의 node map/UI refresh 접근과 잔여 camera event 처리를 차단했다.
+  - device removed/closed/grab stopped 로그에서 제거된 SDK 객체 직접 접근을 줄이기 위해 cached camera name fallback을 사용한다.
+  - 검증: `git diff --check` 성공, `git -C Camera diff --check` 성공, `cmake --build cmake-build-debug` 성공.
