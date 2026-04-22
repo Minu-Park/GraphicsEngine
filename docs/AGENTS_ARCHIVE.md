@@ -457,3 +457,14 @@
   - `GraphicsEngineChrome::rangeChannelRequested` signal을 추가하고 `GraphicsEngine::setActiveChannel()`에 연결했다.
   - 현재 `RangeFrame`에 없는 optional channel은 disabled 처리하고, 새 frame에서 active channel이 사라지면 `Range`로 fallback한다.
   - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-22` `3D View Control Proposal`
+  - Surface3D/PointCloud3D 공통 Reset View와 방향 회전 액션 추가 가능성을 검토했다.
+  - 현재 `GraphicsEngine::resetView()`와 `VtkViewBackend::resetView()`는 있으나 3D toolbar 노출과 방향 회전 API는 없다.
+  - 제안: VTK backend 전용 camera action 5개를 추가하고 Image2D/Range2D toolbar와 분리 유지.
+
+- `2026-04-22` `3D View Controls`
+  - Surface3D/PointCloud3D toolbar에 `Reset View`, `Rotate Left/Right/Up/Down` 공통 액션을 추가했다.
+  - 회전은 `VtkViewWidget::rotateCamera()`에서 VTK camera `Azimuth/Elevation`으로 처리하고 2D backend와 분리했다.
+  - `resetCamera()`가 clipping range 갱신과 render 예약까지 수행하게 맞췄다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.

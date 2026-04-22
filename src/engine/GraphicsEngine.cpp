@@ -671,6 +671,16 @@ void GraphicsEngine::rebuildToolBar()
             m_imageBackend->actionFit()
         };
     }
+    else if (m_displayMode == GraphicsDisplayMode::Surface3D || m_displayMode == GraphicsDisplayMode::PointCloud3D)
+    {
+        activeViewActions = {
+            m_vtkBackend->actionResetView(),
+            m_vtkBackend->actionRotateLeft(),
+            m_vtkBackend->actionRotateRight(),
+            m_vtkBackend->actionRotateUp(),
+            m_vtkBackend->actionRotateDown()
+        };
+    }
 
     m_chrome->rebuildToolBar(
         m_displayMode,

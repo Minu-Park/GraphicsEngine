@@ -83,6 +83,7 @@ public:
      * 새 프레임이 들어온 직후나, 사용자가 원래 시점으로 되돌아가고 싶을 때 호출한다.
      */
     void resetCamera();
+    void rotateCamera(double azimuthDegrees, double elevationDegrees);
 
     void setPointInspectionEnabled(bool enabled);
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;

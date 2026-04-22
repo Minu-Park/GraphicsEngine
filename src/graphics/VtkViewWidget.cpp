@@ -256,6 +256,23 @@ void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
 void VtkViewWidget::resetCamera()
 {
     m_renderer->ResetCamera();
+    m_renderer->ResetCameraClippingRange();
+    scheduleRender();
+}
+
+void VtkViewWidget::rotateCamera(const double azimuthDegrees, const double elevationDegrees)
+{
+    if (!hasRenderableContent())
+    {
+        return;
+    }
+
+    vtkCamera* camera = m_renderer->GetActiveCamera();
+    camera->Azimuth(azimuthDegrees);
+    camera->Elevation(elevationDegrees);
+    camera->OrthogonalizeViewUp();
+    m_renderer->ResetCameraClippingRange();
+    scheduleRender();
 }
 
 void VtkViewWidget::setPointInspectionEnabled(const bool enabled)

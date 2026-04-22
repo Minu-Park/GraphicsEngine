@@ -13,6 +13,7 @@
 #include <QString>
 #include <QWidget>
 
+class QAction;
 class VtkViewWidget;
 
 class VtkViewBackend final : public QWidget
@@ -32,6 +33,11 @@ public:
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
 
     [[nodiscard]] QString statusSummary() const;
+    [[nodiscard]] QAction* actionResetView() const noexcept;
+    [[nodiscard]] QAction* actionRotateLeft() const noexcept;
+    [[nodiscard]] QAction* actionRotateRight() const noexcept;
+    [[nodiscard]] QAction* actionRotateUp() const noexcept;
+    [[nodiscard]] QAction* actionRotateDown() const noexcept;
 
 signals:
     /**
@@ -44,6 +50,11 @@ signals:
 
 private:
     VtkViewWidget* m_widget = nullptr;
+    QAction* m_actionResetView = nullptr;
+    QAction* m_actionRotateLeft = nullptr;
+    QAction* m_actionRotateRight = nullptr;
+    QAction* m_actionRotateUp = nullptr;
+    QAction* m_actionRotateDown = nullptr;
     PointCloudData m_cloud;
     QString m_statusSummary;
 };

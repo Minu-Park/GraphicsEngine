@@ -82,6 +82,15 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
     {
         m_toolBar->addAction(m_actionSaveImage);
         m_toolBar->addSeparator();
+    }
+
+    if (!activeViewActions.isEmpty())
+    {
+        if (mode == GraphicsDisplayMode::Surface3D || mode == GraphicsDisplayMode::PointCloud3D)
+        {
+            m_toolBar->addSeparator();
+        }
+
         for (QAction* action : activeViewActions)
         {
             if (action != nullptr)

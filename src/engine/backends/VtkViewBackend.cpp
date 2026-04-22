@@ -2,7 +2,9 @@
 
 #include "graphics/VtkViewWidget.h"
 
+#include <QAction>
 #include <QFileInfo>
+#include <QIcon>
 #include <QVBoxLayout>
 
 #include <vtkOBJReader.h>
@@ -13,6 +15,21 @@
 VtkViewBackend::VtkViewBackend(QWidget* parent)
     : QWidget(parent)
     , m_widget(new VtkViewWidget(this))
+    , m_actionResetView(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-refresh-48.png")),
+                                    tr("Reset View"),
+                                    this))
+    , m_actionRotateLeft(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-chevron-left-48.png")),
+                                     tr("Rotate Left"),
+                                     this))
+    , m_actionRotateRight(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-chevron-right-48.png")),
+                                      tr("Rotate Right"),
+                                      this))
+    , m_actionRotateUp(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-chevron-up-48.png")),
+                                   tr("Rotate Up"),
+                                   this))
+    , m_actionRotateDown(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-chevron-down-48.png")),
+                                     tr("Rotate Down"),
+                                     this))
 {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -20,6 +37,23 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
 
     m_widget->setPointInspectionEnabled(true);
     connect(m_widget, &VtkViewWidget::hoverInfoChanged, this, &VtkViewBackend::hoverInfoChanged);
+    connect(m_actionResetView, &QAction::triggered, this, &VtkViewBackend::resetView);
+    connect(m_actionRotateLeft, &QAction::triggered, this, [this]()
+    {
+        m_widget->rotateCamera(-15.0, 0.0);
+    });
+    connect(m_actionRotateRight, &QAction::triggered, this, [this]()
+    {
+        m_widget->rotateCamera(15.0, 0.0);
+    });
+    connect(m_actionRotateUp, &QAction::triggered, this, [this]()
+    {
+        m_widget->rotateCamera(0.0, 15.0);
+    });
+    connect(m_actionRotateDown, &QAction::triggered, this, [this]()
+    {
+        m_widget->rotateCamera(0.0, -15.0);
+    });
 }
 
 void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
@@ -128,4 +162,29 @@ bool VtkViewBackend::isPointInspectionEnabled() const noexcept
 QString VtkViewBackend::statusSummary() const
 {
     return m_statusSummary.isEmpty() ? tr("No 3D frame") : m_statusSummary;
+}
+
+QAction* VtkViewBackend::actionResetView() const noexcept
+{
+    return m_actionResetView;
+}
+
+QAction* VtkViewBackend::actionRotateLeft() const noexcept
+{
+    return m_actionRotateLeft;
+}
+
+QAction* VtkViewBackend::actionRotateRight() const noexcept
+{
+    return m_actionRotateRight;
+}
+
+QAction* VtkViewBackend::actionRotateUp() const noexcept
+{
+    return m_actionRotateUp;
+}
+
+QAction* VtkViewBackend::actionRotateDown() const noexcept
+{
+    return m_actionRotateDown;
 }
