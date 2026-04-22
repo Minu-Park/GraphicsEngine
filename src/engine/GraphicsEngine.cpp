@@ -674,7 +674,10 @@ void GraphicsEngine::rebuildToolBar()
     else if (m_displayMode == GraphicsDisplayMode::Surface3D || m_displayMode == GraphicsDisplayMode::PointCloud3D)
     {
         activeViewActions = {
+            m_vtkBackend->actionZoomIn(),
+            m_vtkBackend->actionZoomOut(),
             m_vtkBackend->actionResetView(),
+            m_vtkBackend->actionRotationSeparator(),
             m_vtkBackend->actionRotateLeft(),
             m_vtkBackend->actionRotateRight(),
             m_vtkBackend->actionRotateUp(),

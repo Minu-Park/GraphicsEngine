@@ -15,9 +15,16 @@
 VtkViewBackend::VtkViewBackend(QWidget* parent)
     : QWidget(parent)
     , m_widget(new VtkViewWidget(this))
+    , m_actionZoomIn(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-zoom-in-48.png")),
+                                 tr("Zoom In"),
+                                 this))
+    , m_actionZoomOut(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-zoom-out-48.png")),
+                                  tr("Zoom Out"),
+                                  this))
     , m_actionResetView(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-refresh-48.png")),
                                     tr("Reset View"),
                                     this))
+    , m_actionRotationSeparator(new QAction(this))
     , m_actionRotateLeft(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-chevron-left-48.png")),
                                      tr("Rotate Left"),
                                      this))
@@ -35,24 +42,33 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_widget);
 
+    m_actionRotationSeparator->setSeparator(true);
     m_widget->setPointInspectionEnabled(true);
     connect(m_widget, &VtkViewWidget::hoverInfoChanged, this, &VtkViewBackend::hoverInfoChanged);
+    connect(m_actionZoomIn, &QAction::triggered, this, [this]()
+    {
+        m_widget->zoomCamera(1.25);
+    });
+    connect(m_actionZoomOut, &QAction::triggered, this, [this]()
+    {
+        m_widget->zoomCamera(0.8);
+    });
     connect(m_actionResetView, &QAction::triggered, this, &VtkViewBackend::resetView);
     connect(m_actionRotateLeft, &QAction::triggered, this, [this]()
     {
-        m_widget->rotateCamera(-15.0, 0.0);
+        m_widget->rotateCamera(15.0, 0.0);
     });
     connect(m_actionRotateRight, &QAction::triggered, this, [this]()
     {
-        m_widget->rotateCamera(15.0, 0.0);
+        m_widget->rotateCamera(-15.0, 0.0);
     });
     connect(m_actionRotateUp, &QAction::triggered, this, [this]()
     {
-        m_widget->rotateCamera(0.0, 15.0);
+        m_widget->rotateCamera(0.0, -15.0);
     });
     connect(m_actionRotateDown, &QAction::triggered, this, [this]()
     {
-        m_widget->rotateCamera(0.0, -15.0);
+        m_widget->rotateCamera(0.0, 15.0);
     });
 }
 
@@ -164,9 +180,24 @@ QString VtkViewBackend::statusSummary() const
     return m_statusSummary.isEmpty() ? tr("No 3D frame") : m_statusSummary;
 }
 
+QAction* VtkViewBackend::actionZoomIn() const noexcept
+{
+    return m_actionZoomIn;
+}
+
+QAction* VtkViewBackend::actionZoomOut() const noexcept
+{
+    return m_actionZoomOut;
+}
+
 QAction* VtkViewBackend::actionResetView() const noexcept
 {
     return m_actionResetView;
+}
+
+QAction* VtkViewBackend::actionRotationSeparator() const noexcept
+{
+    return m_actionRotationSeparator;
 }
 
 QAction* VtkViewBackend::actionRotateLeft() const noexcept

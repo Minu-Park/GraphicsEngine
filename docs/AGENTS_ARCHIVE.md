@@ -468,3 +468,14 @@
   - 회전은 `VtkViewWidget::rotateCamera()`에서 VTK camera `Azimuth/Elevation`으로 처리하고 2D backend와 분리했다.
   - `resetCamera()`가 clipping range 갱신과 render 예약까지 수행하게 맞췄다.
   - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-22` `3D Reset Pose Fix`
+  - 3D Reset View가 현재 bounds 기준 VTK reset을 반복하지 않고 데이터 로드 직후 초기 camera pose를 저장/복원하게 수정했다.
+  - toolbar의 좌/우/상/하 회전 방향 매핑을 반전했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-22` `3D Zoom Controls`
+  - Surface3D/PointCloud3D toolbar에 `Zoom In`, `Zoom Out`을 추가했다.
+  - toolbar 순서를 `Zoom In / Zoom Out / Reset View // Rotate Left / Right / Up / Down`으로 맞췄다.
+  - zoom은 VTK camera `Dolly`로 처리하고, reset은 저장된 초기 pose 복원을 유지한다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.

@@ -83,6 +83,7 @@ public:
      * 새 프레임이 들어온 직후나, 사용자가 원래 시점으로 되돌아가고 싶을 때 호출한다.
      */
     void resetCamera();
+    void zoomCamera(double factor);
     void rotateCamera(double azimuthDegrees, double elevationDegrees);
 
     void setPointInspectionEnabled(bool enabled);
@@ -98,6 +99,17 @@ signals:
     void hoverInfoChanged(const QString& text);
 
 private:
+    struct CameraState
+    {
+        std::array<double, 3> position{};
+        std::array<double, 3> focalPoint{};
+        std::array<double, 3> viewUp{};
+        double viewAngle = 30.0;
+        double parallelScale = 1.0;
+        bool parallelProjection = false;
+        bool valid = false;
+    };
+
     /**
      * @brief Qt 레이아웃과 VTK render window 연결을 구성한다.
      *
@@ -122,6 +134,8 @@ private:
     void scheduleRender(bool allowEmpty = false);
     void beginInteractiveResize();
     [[nodiscard]] bool hasRenderableContent() const noexcept;
+    void establishInitialCamera();
+    void captureInitialCamera();
 
     /**
      * @brief 프레임 전체의 유효한 Z 범위를 계산한다.
@@ -143,6 +157,7 @@ private:
     bool m_pointInspectionEnabled = true;
     bool m_renderQueued = false;
     bool m_resizeInProgress = false;
+    CameraState m_initialCamera;
 
     QVBoxLayout* m_layout = nullptr;
     QVTKOpenGLNativeWidget* m_vtkWidget = nullptr;

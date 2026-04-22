@@ -33,7 +33,10 @@ public:
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
 
     [[nodiscard]] QString statusSummary() const;
+    [[nodiscard]] QAction* actionZoomIn() const noexcept;
+    [[nodiscard]] QAction* actionZoomOut() const noexcept;
     [[nodiscard]] QAction* actionResetView() const noexcept;
+    [[nodiscard]] QAction* actionRotationSeparator() const noexcept;
     [[nodiscard]] QAction* actionRotateLeft() const noexcept;
     [[nodiscard]] QAction* actionRotateRight() const noexcept;
     [[nodiscard]] QAction* actionRotateUp() const noexcept;
@@ -50,7 +53,10 @@ signals:
 
 private:
     VtkViewWidget* m_widget = nullptr;
+    QAction* m_actionZoomIn = nullptr;
+    QAction* m_actionZoomOut = nullptr;
     QAction* m_actionResetView = nullptr;
+    QAction* m_actionRotationSeparator = nullptr;
     QAction* m_actionRotateLeft = nullptr;
     QAction* m_actionRotateRight = nullptr;
     QAction* m_actionRotateUp = nullptr;

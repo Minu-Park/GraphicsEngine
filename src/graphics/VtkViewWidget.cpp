@@ -118,6 +118,7 @@ void VtkViewWidget::clearData()
     m_surfaceData->Initialize();
     m_pointCloudData->Initialize();
     m_renderer->RemoveAllViewProps();
+    m_initialCamera = {};
     emit hoverInfoChanged(QString());
     scheduleRender(true);
 }
@@ -137,7 +138,7 @@ void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
     applyActiveActor();
     if (shouldResetCamera)
     {
-        resetCamera();
+        establishInitialCamera();
     }
     scheduleRender();
 }
@@ -219,7 +220,7 @@ void VtkViewWidget::setPointCloud(const PointCloudData& cloud)
     applyActiveActor();
     if (shouldResetCamera)
     {
-        resetCamera();
+        establishInitialCamera();
     }
     scheduleRender();
 }
@@ -249,13 +250,25 @@ void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
     }
 
     applyActiveActor();
-    resetCamera();
+    establishInitialCamera();
     scheduleRender();
 }
 
 void VtkViewWidget::resetCamera()
 {
-    m_renderer->ResetCamera();
+    if (!m_initialCamera.valid)
+    {
+        establishInitialCamera();
+        return;
+    }
+
+    vtkCamera* camera = m_renderer->GetActiveCamera();
+    camera->SetPosition(m_initialCamera.position.data());
+    camera->SetFocalPoint(m_initialCamera.focalPoint.data());
+    camera->SetViewUp(m_initialCamera.viewUp.data());
+    camera->SetViewAngle(m_initialCamera.viewAngle);
+    camera->SetParallelScale(m_initialCamera.parallelScale);
+    camera->SetParallelProjection(m_initialCamera.parallelProjection);
     m_renderer->ResetCameraClippingRange();
     scheduleRender();
 }
@@ -273,6 +286,39 @@ void VtkViewWidget::rotateCamera(const double azimuthDegrees, const double eleva
     camera->OrthogonalizeViewUp();
     m_renderer->ResetCameraClippingRange();
     scheduleRender();
+}
+
+void VtkViewWidget::zoomCamera(const double factor)
+{
+    if (!hasRenderableContent() || factor <= 0.0)
+    {
+        return;
+    }
+
+    vtkCamera* camera = m_renderer->GetActiveCamera();
+    camera->Dolly(factor);
+    m_renderer->ResetCameraClippingRange();
+    scheduleRender();
+}
+
+void VtkViewWidget::establishInitialCamera()
+{
+    m_renderer->ResetCamera();
+    m_renderer->ResetCameraClippingRange();
+    captureInitialCamera();
+    scheduleRender();
+}
+
+void VtkViewWidget::captureInitialCamera()
+{
+    vtkCamera* camera = m_renderer->GetActiveCamera();
+    camera->GetPosition(m_initialCamera.position.data());
+    camera->GetFocalPoint(m_initialCamera.focalPoint.data());
+    camera->GetViewUp(m_initialCamera.viewUp.data());
+    m_initialCamera.viewAngle = camera->GetViewAngle();
+    m_initialCamera.parallelScale = camera->GetParallelScale();
+    m_initialCamera.parallelProjection = camera->GetParallelProjection() != 0;
+    m_initialCamera.valid = true;
 }
 
 void VtkViewWidget::setPointInspectionEnabled(const bool enabled)
