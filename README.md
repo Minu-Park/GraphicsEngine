@@ -14,6 +14,7 @@
 - `ImageViewBackend`: 경량 `QGraphicsView` 기반 2D fast path
 - `ImageDisplayTransform`: 2D source/display image 분리와 color layer/mono view 변환
 - `RangeFrameImageConverter`: `RangeFrame -> Grayscale16 QImage` 변환
+- `Range2D`: statusbar view popup 기반 `Range / Intensity / Confidence` 채널 전환
 - `VtkViewBackend`: VTK 기반 3D backend
 - `ImageViewWidget`: 2D 전용 경량 뷰와 LineProfile overlay interaction
 - `GraphicsInputFileLoader`: 이미지, Gocator CSV, geometry 입력 분기
@@ -49,4 +50,3 @@
 - `Image2D backend` / `VTK 3D backend` 분리 안정화
 - geometry / point cloud file format 확장
 - 공용 chrome 내 `mode policy`, `status formatting`, `file action` 세분화
-- 2D hover 정보 신뢰성 검증

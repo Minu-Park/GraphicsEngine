@@ -343,8 +343,8 @@ QLabel#EngineStatusZoom {
 QToolButton#EngineStatusModeButton,
 QToolButton#EngineStatusViewButton {
     min-height: 22px;
-    padding: 0 12px;
-    margin: 0 3px 0 0;
+    padding: 0 6px;
+    margin: 0 2px 0 0;
     border: 1px solid #d3dce6;
     border-radius: 12px;
     background: #f4f7fa;

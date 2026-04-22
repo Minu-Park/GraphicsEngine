@@ -139,6 +139,7 @@ void GraphicsEngineChrome::updateColorViewMenu(const ColorLayerModel model,
                                                const ImageColorView activeView,
                                                const bool enabled)
 {
+    m_rangeChannelViewEnabled = false;
     if (isSameViewMenuState(model, activeView, enabled) && !m_viewMenu->isEmpty())
     {
         return;
@@ -259,10 +260,57 @@ void GraphicsEngineChrome::updateColorViewState(const ColorLayerModel model,
                                                 const ImageColorView activeView,
                                                 const bool enabled)
 {
+    m_rangeChannelViewEnabled = false;
     m_activeViewModel = model;
     m_activeView = activeView;
     m_colorViewEnabled = enabled;
     m_statusViewButton->setEnabled(enabled && !m_viewMenu->isEmpty());
+}
+
+void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel activeChannel,
+                                                  const bool hasIntensity,
+                                                  const bool hasConfidence,
+                                                  const bool enabled)
+{
+    if (m_rangeChannelViewEnabled == enabled
+        && m_activeRangeChannel == activeChannel
+        && m_hasRangeIntensityChannel == hasIntensity
+        && m_hasRangeConfidenceChannel == hasConfidence
+        && !m_viewMenu->isEmpty())
+    {
+        m_statusViewButton->setEnabled(enabled);
+        return;
+    }
+
+    m_viewMenu->clear();
+    auto* group = new QActionGroup(m_viewMenu);
+    group->setExclusive(true);
+
+    auto addChannelAction = [this, group, activeChannel](const QString& text,
+                                                        const RangeFrameChannel channel,
+                                                        const bool available)
+    {
+        auto* action = m_viewMenu->addAction(text);
+        action->setCheckable(true);
+        action->setChecked(activeChannel == channel);
+        action->setEnabled(available);
+        group->addAction(action);
+        connect(action, &QAction::triggered, this, [this, channel]()
+        {
+            emit rangeChannelRequested(channel);
+        });
+    };
+
+    addChannelAction(tr("Range"), RangeFrameChannel::Range, true);
+    addChannelAction(tr("Intensity"), RangeFrameChannel::Intensity, hasIntensity);
+    addChannelAction(tr("Confidence"), RangeFrameChannel::Confidence, hasConfidence);
+
+    m_activeRangeChannel = activeChannel;
+    m_hasRangeIntensityChannel = hasIntensity;
+    m_hasRangeConfidenceChannel = hasConfidence;
+    m_rangeChannelViewEnabled = enabled;
+    m_colorViewEnabled = false;
+    m_statusViewButton->setEnabled(enabled);
 }
 
 bool GraphicsEngineChrome::eventFilter(QObject* watched, QEvent* event)
@@ -283,7 +331,10 @@ bool GraphicsEngineChrome::eventFilter(QObject* watched, QEvent* event)
 
 bool GraphicsEngineChrome::shiftMonoView(const int delta)
 {
-    if (!m_colorViewEnabled || m_activeViewModel != ColorLayerModel::Mono || delta == 0)
+    if (m_rangeChannelViewEnabled
+        || !m_colorViewEnabled
+        || m_activeViewModel != ColorLayerModel::Mono
+        || delta == 0)
     {
         return false;
     }
@@ -321,6 +372,25 @@ void GraphicsEngineChrome::syncCheckedMode(const GraphicsDisplayMode mode)
     m_actionModeRange2D->setChecked(mode == GraphicsDisplayMode::Range2D);
     m_actionModeSurface3D->setChecked(mode == GraphicsDisplayMode::Surface3D);
     m_actionModePointCloud3D->setChecked(mode == GraphicsDisplayMode::PointCloud3D);
+
+    QAction* activeModeAction = nullptr;
+    switch (mode)
+    {
+    case GraphicsDisplayMode::Image2D:
+        activeModeAction = m_actionModeImage2D;
+        break;
+    case GraphicsDisplayMode::Range2D:
+        activeModeAction = m_actionModeRange2D;
+        break;
+    case GraphicsDisplayMode::Surface3D:
+        activeModeAction = m_actionModeSurface3D;
+        break;
+    case GraphicsDisplayMode::PointCloud3D:
+        activeModeAction = m_actionModePointCloud3D;
+        break;
+    }
+
+    m_statusModeButton->setIcon(activeModeAction != nullptr ? activeModeAction->icon() : QIcon());
 }
 
 void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
@@ -379,17 +449,17 @@ void GraphicsEngineChrome::buildActions()
 
     const QIcon openIcon(QStringLiteral(":/Resources/Icons/icons8-opened-folder-48.png"));
     const QIcon saveIcon(QStringLiteral(":/Resources/Icons/icons8-save-as-48.png"));
-    const QIcon imageIcon(QStringLiteral(":/Resources/Icons/icons8-photo-editor-48.png"));
-    const QIcon rangeIcon(QStringLiteral(":/Resources/Icons/icons8-view-48.png"));
-    const QIcon surfaceIcon(QStringLiteral(":/Resources/Icons/icons8-surface-48.png"));
-    const QIcon pointCloudIcon(QStringLiteral(":/Resources/Icons/icons8-network-card-48-3.png"));
+    const QIcon imageIcon(QStringLiteral(":/Resources/Icons/icons8-image-48.png"));
+    const QIcon rangeIcon(QStringLiteral(":/Resources/Icons/icons8-depth-48.png"));
+    const QIcon surfaceIcon(QStringLiteral(":/Resources/Icons/icons8-right-view-48.png"));
+    const QIcon pointCloudIcon(QStringLiteral(":/Resources/Icons/icons8-map-grid-48.png"));
 
     m_actionOpenFile = new QAction(openIcon, tr("Open"), this);
     m_actionSaveImage = new QAction(saveIcon, tr("Save"), this);
-    m_actionModeImage2D = new QAction(imageIcon, tr("Image 2D"), this);
-    m_actionModeRange2D = new QAction(rangeIcon, tr("Range 2D"), this);
-    m_actionModeSurface3D = new QAction(surfaceIcon, tr("Surface 3D"), this);
-    m_actionModePointCloud3D = new QAction(pointCloudIcon, tr("PointCloud 3D"), this);
+    m_actionModeImage2D = new QAction(imageIcon, tr("Image"), this);
+    m_actionModeRange2D = new QAction(rangeIcon, tr("Range"), this);
+    m_actionModeSurface3D = new QAction(surfaceIcon, tr("Surface"), this);
+    m_actionModePointCloud3D = new QAction(pointCloudIcon, tr("PointCloud"), this);
     m_actionModeImage2D->setCheckable(true);
     m_actionModeRange2D->setCheckable(true);
     m_actionModeSurface3D->setCheckable(true);
@@ -444,7 +514,8 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusViewButton->setObjectName(QStringLiteral("EngineStatusViewButton"));
     m_statusSummaryLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     m_statusPointerLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
-    m_statusModeButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_statusModeButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_statusModeButton->setIconSize(QSize(16, 16));
     m_statusModeButton->setPopupMode(QToolButton::InstantPopup);
     m_statusModeButton->setMenu(m_modeMenu);
     m_statusModeButton->setAutoRaise(false);

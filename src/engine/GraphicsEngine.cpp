@@ -34,6 +34,21 @@ namespace
     return sceneData.pointCloud.has_value() && sceneData.pointCloud->isValid();
 }
 
+[[nodiscard]] bool rangeFrameHasChannel(const RangeFrame& frame, const RangeFrameChannel channel) noexcept
+{
+    switch (channel)
+    {
+    case RangeFrameChannel::Range:
+        return frame.isValid();
+    case RangeFrameChannel::Intensity:
+        return frame.isValid() && !frame.intensity.empty();
+    case RangeFrameChannel::Confidence:
+        return frame.isValid() && !frame.confidence.empty();
+    }
+
+    return false;
+}
+
 [[nodiscard]] bool sceneSupportsDisplayMode(const GraphicsScenePayload& sceneData,
                                             const GraphicsDisplayMode mode,
                                             const bool hasStandaloneGeometryData) noexcept
@@ -101,6 +116,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     connect(m_chrome, &GraphicsEngineChrome::saveImageRequested, this, &GraphicsEngine::saveCurrent2DImage);
     connect(m_chrome, &GraphicsEngineChrome::displayModeRequested, this, &GraphicsEngine::setDisplayMode);
     connect(m_chrome, &GraphicsEngineChrome::colorViewRequested, this, &GraphicsEngine::setColorView);
+    connect(m_chrome, &GraphicsEngineChrome::rangeChannelRequested, this, &GraphicsEngine::setActiveChannel);
 
     connect(m_imageBackend, &ImageViewBackend::hoverInfoChanged, this, [this](const QString& text)
     {
@@ -246,6 +262,10 @@ void GraphicsEngine::setRangeFrame(const RangeFrame& frame)
     if (frame.isValid())
     {
         m_sceneData.rangeFrame = frame;
+        if (!rangeFrameHasChannel(*m_sceneData.rangeFrame, m_activeChannel))
+        {
+            m_activeChannel = RangeFrameChannel::Range;
+        }
         noteFramePresented();
     }
     else
@@ -366,6 +386,10 @@ void GraphicsEngine::setSceneData(const GraphicsScenePayload& sceneData)
     {
         m_sceneData.pointCloud.reset();
     }
+    if (hasValidRangeFrame(m_sceneData) && !rangeFrameHasChannel(*m_sceneData.rangeFrame, m_activeChannel))
+    {
+        m_activeChannel = RangeFrameChannel::Range;
+    }
 
     if (hasValidImage(m_sceneData) || hasValidRangeFrame(m_sceneData) || hasValidPointCloud(m_sceneData))
     {
@@ -471,6 +495,10 @@ void GraphicsEngine::setActiveChannel(const RangeFrameChannel channel)
     {
         return;
     }
+    if (hasValidRangeFrame(m_sceneData) && !rangeFrameHasChannel(*m_sceneData.rangeFrame, channel))
+    {
+        return;
+    }
 
     m_activeChannel = channel;
     if (m_displayMode == GraphicsDisplayMode::Range2D)
@@ -479,6 +507,7 @@ void GraphicsEngine::setActiveChannel(const RangeFrameChannel channel)
         {
             m_imageBackend->setRangeFrame(*m_sceneData.rangeFrame, m_activeChannel);
         }
+        updateModeActions();
         refreshStatusBar();
     }
 }
@@ -659,11 +688,22 @@ void GraphicsEngine::updateModeActions()
     const bool hasPointCloud = hasValidPointCloud(m_sceneData);
 
     m_chrome->updateModeAvailability(hasImage, hasRange, hasSurface, hasPointCloud);
-    m_chrome->updateColorViewMenu(m_imageBackend->colorLayerModel(),
-                                  m_imageBackend->colorView(),
-                                  m_displayMode == GraphicsDisplayMode::Image2D
-                                      && hasImage
-                                      && m_imageBackend->hasColorLayerView());
+    if (m_displayMode == GraphicsDisplayMode::Range2D && hasRange)
+    {
+        const RangeFrame& frame = *m_sceneData.rangeFrame;
+        m_chrome->updateRangeChannelMenu(m_activeChannel,
+                                         rangeFrameHasChannel(frame, RangeFrameChannel::Intensity),
+                                         rangeFrameHasChannel(frame, RangeFrameChannel::Confidence),
+                                         true);
+    }
+    else
+    {
+        m_chrome->updateColorViewMenu(m_imageBackend->colorLayerModel(),
+                                      m_imageBackend->colorView(),
+                                      m_displayMode == GraphicsDisplayMode::Image2D
+                                          && hasImage
+                                          && m_imageBackend->hasColorLayerView());
+    }
 }
 
 void GraphicsEngine::refreshStatusBar()
@@ -729,6 +769,19 @@ QString GraphicsEngine::statusSummaryText() const
 
 QString GraphicsEngine::colorViewText() const
 {
+    if (m_displayMode == GraphicsDisplayMode::Range2D && hasValidRangeFrame(m_sceneData))
+    {
+        switch (m_activeChannel)
+        {
+        case RangeFrameChannel::Range:
+            return tr("Range");
+        case RangeFrameChannel::Intensity:
+            return tr("Intensity");
+        case RangeFrameChannel::Confidence:
+            return tr("Confidence");
+        }
+    }
+
     if (m_displayMode != GraphicsDisplayMode::Image2D || !hasValidImage(m_sceneData))
     {
         return {};
@@ -929,13 +982,13 @@ QString GraphicsEngine::displayModeText() const
     switch (m_displayMode)
     {
     case GraphicsDisplayMode::Image2D:
-        return tr("Image 2D");
+        return tr("Image");
     case GraphicsDisplayMode::Range2D:
-        return tr("Range 2D");
+        return tr("Range");
     case GraphicsDisplayMode::Surface3D:
-        return tr("Surface 3D");
+        return tr("Surface");
     case GraphicsDisplayMode::PointCloud3D:
-        return tr("PointCloud 3D");
+        return tr("PointCloud");
     }
 
     return tr("Unknown");

@@ -100,5 +100,9 @@
         <file>Icons/icons8-delete-48.png</file>
         <file>Icons/icons8-toolbar-48.png</file>
         <file>Icons/icons8-bar-48.png</file>
+        <file>Icons/icons8-image-48.png</file>
+        <file>Icons/icons8-depth-48.png</file>
+        <file>Icons/icons8-right-view-48.png</file>
+        <file>Icons/icons8-map-grid-48.png</file>
     </qresource>
 </RCC>

@@ -183,6 +183,7 @@
 
 현재 상태:
 - `Range`, `Intensity`, `Confidence` 채널 지원.
+- statusbar view popup에서 사용 가능한 채널만 선택 가능.
 - invalid sample은 0으로 표시.
 - min/max normalize 후 `Grayscale16`로 표시.
 - hover는 표시용 gray 값이 아니라 원본 `RangeFrame` active channel 값 기준.
@@ -262,7 +263,7 @@
 주의:
 - image color view 후에도 hover는 source image 기준.
 - Range2D hover는 원본 `RangeFrame`의 active channel 값 기준.
-- 2D hover 좌표/색상 전체 검증은 계속 필요.
+- 2D hover 좌표/색상 검증은 완료 상태로 본다.
 
 ### 3D
 - `VtkViewWidget` mouse move.
@@ -298,7 +299,6 @@
 
 ## 현재 미완료
 - `setRangeFrame()` 2D 변환 성능 추가 최적화.
-- 2D hover 좌표/색상 검증.
 - `Surface3D`, `PointCloud3D` 기능 확장.
 - live 3D camera ingest.
 - sensor adapter 정식화.

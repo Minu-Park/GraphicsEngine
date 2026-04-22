@@ -433,3 +433,27 @@
   - GUI thread에서 현재 node map 기준으로 node를 다시 resolve하고, unavailable/refresh 실패/예외 시 feature tree rebuild를 예약한다.
   - command node 실행 성공 후 rebuild를 예약해 `UserSetLoad(Default)` 이후 feature UI가 새 node map 상태로 갱신되게 했다.
   - 문서: `GRAPHICS_ENGINE_STRUCTURE.md`의 main camera ingest 경로, live view reset 정책, Camera dock 수정 위치를 최신화했다.
+
+- `2026-04-22` `Display Mode Label Icons`
+  - status/mode popup 표시명을 `Image`, `Range`, `Surface`, `PointCloud`로 변경해 `2D/3D` 문구를 제거했다.
+  - mode popup QAction과 status mode button에 새 아이콘 리소스를 사용하게 맞췄다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-22` `Statusbar Button Spacing`
+  - 하단 statusbar 1/2번 버튼 좌우 여백을 일반 status widget과 맞추기 위해 padding 12px -> 6px, right margin 3px -> 2px로 줄였다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-22` `Project Goal Review`
+  - 현재 프로젝트 구조, README/structure 문서, 핵심 2D/3D backend 경로, dirty diff, 빌드 상태를 재확인했다.
+  - 다음 목표는 Range2D 변환 성능, 2D hover 정확도, backend routing 안정화, 3D surface/point cloud 확장, sensor adapter 정식화 순서가 적합한 것으로 정리했다.
+  - 검증: `cmake --build cmake-build-debug` no work 상태 확인.
+
+- `2026-04-22` `2D Hover Verification Closed`
+  - 사용자가 2D hover 좌표/색상 검증 완료 상태로 확인했다.
+  - AGENTS/README/structure 문서에서 2D hover 검증 미완료 항목을 제거하고, 다음 논의 대상을 Range2D 채널/성능으로 전환했다.
+
+- `2026-04-22` `Range2D Channel Popup`
+  - statusbar view popup을 Range2D에서 `Range`, `Intensity`, `Confidence` 채널 선택 UI로 재사용하게 했다.
+  - `GraphicsEngineChrome::rangeChannelRequested` signal을 추가하고 `GraphicsEngine::setActiveChannel()`에 연결했다.
+  - 현재 `RangeFrame`에 없는 optional channel은 disabled 처리하고, 새 frame에서 active channel이 사라지면 `Range`로 fallback한다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.

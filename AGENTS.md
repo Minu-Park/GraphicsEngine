@@ -38,21 +38,21 @@
 - `ImageDisplayTransform`으로 source/display image 분리.
 - color view 공통 모델 있음.
 - `RangeFrame -> Grayscale16 QImage` 재사용 fast path 있음.
+- Range2D statusbar view popup에서 `Range/Intensity/Confidence` 채널 전환 가능.
 - load file 분기: image / Gocator CSV / geometry.
 - 2D 작업면은 다크모드와 무관하게 흰색.
 - 2D toolbar reset view 없음. zoom/original/fit만 유지.
 - invalid payload/mode availability/point cloud 검증 1차 보강됨.
 - graph dialog ownership은 `GraphDialogManager`로 분리됨.
 - graph sampling은 display image가 아니라 source image 기준.
-- 2D hover 좌표/색상 추출은 아직 신뢰 불완전.
+- 2D hover 좌표/색상 추출은 검증 완료로 봄.
 
 ## Next
 1. `setRangeFrame()` 2D fast path 최적화.
 2. `Image2D backend` / `VTK backend` 분리 안정화.
 3. `Surface3D`, `PointCloud3D` backend 기능 확장.
 4. 센서별 adapter 추가.
-5. 2D hover 좌표/색상 검증.
-6. GUI/native style 정돈.
+5. GUI/native style 정돈.
 
 ## Read-On-Demand
 - 긴 작업 이력: `docs/AGENTS_ARCHIVE.md`

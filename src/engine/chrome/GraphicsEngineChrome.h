@@ -44,6 +44,10 @@ public:
     void updateModeAvailability(bool hasImage, bool hasRange, bool hasSurface, bool hasPointCloud);
     void updateColorViewMenu(ColorLayerModel model, ImageColorView activeView, bool enabled);
     void updateColorViewState(ColorLayerModel model, ImageColorView activeView, bool enabled);
+    void updateRangeChannelMenu(RangeFrameChannel activeChannel,
+                                bool hasIntensity,
+                                bool hasConfidence,
+                                bool enabled);
     void syncCheckedMode(GraphicsDisplayMode mode);
     void setStatusTexts(const QString& modeText,
                         const QString& viewText,
@@ -58,6 +62,7 @@ signals:
     void saveImageRequested();
     void displayModeRequested(GraphicsDisplayMode mode);
     void colorViewRequested(ImageColorView view);
+    void rangeChannelRequested(RangeFrameChannel channel);
 
 private:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -92,7 +97,11 @@ private:
     QAction* m_actionModePointCloud3D = nullptr;
     ColorLayerModel m_activeViewModel = ColorLayerModel::Source;
     ImageColorView m_activeView;
+    RangeFrameChannel m_activeRangeChannel = RangeFrameChannel::Range;
     bool m_colorViewEnabled = false;
+    bool m_rangeChannelViewEnabled = false;
+    bool m_hasRangeIntensityChannel = false;
+    bool m_hasRangeConfidenceChannel = false;
     bool m_hasImageMode = false;
     bool m_hasRangeMode = false;
     bool m_hasSurfaceMode = false;
