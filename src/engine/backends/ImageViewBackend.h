@@ -85,7 +85,7 @@ private:
     ImageViewWidget* m_widget = nullptr;
     ImageDisplayTransform m_viewTransform;
     RangeFrameImageConverter m_rangeImageConverter;
-    RangeFrame m_rangeHoverFrame;
+    const RangeFrame* m_rangeHoverFrame = nullptr;
     RangeFrameChannel m_rangeHoverChannel = RangeFrameChannel::Range;
     QString m_sourcePixelText;
 };

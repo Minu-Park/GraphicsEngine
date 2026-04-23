@@ -136,7 +136,7 @@ private:
      * @details
      * 정규 격자 데이터를 삼각형 표면으로 바꾸며, invalid 셀이 포함된 영역은 가능한 한 연결을 피한다.
      */
-    void rebuildSurfacePipeline();
+    void rebuildSurfacePipeline(const RangeFrame& frame);
     void rebuildPointCloudPipeline(const PointCloudData& cloud);
     void applyPointCloudData(const PointCloudData& cloud);
     void invalidateSurfaceCache();
@@ -152,23 +152,7 @@ private:
     void establishInitialCamera();
     void captureInitialCamera();
 
-    /**
-     * @brief 프레임 전체의 유효한 Z 범위를 계산한다.
-     *
-     * @param minValue
-     * 계산된 최소값이 저장될 출력 인자다.
-     *
-     * @param maxValue
-     * 계산된 최대값이 저장될 출력 인자다.
-     *
-     * @return
-     * 유효한 Z 값이 하나 이상 있으면 true를 반환한다.
-     */
-    bool computeScalarRange(double& minValue, double& maxValue, bool useWorldZ = false) const;
-
 private:
-    RangeFrame m_frame;
-    PointCloudData m_pointCloud;
     std::vector<vtkIdType> m_surfacePointIds;
     std::vector<std::uint8_t> m_surfaceValidMask;
     int m_surfaceCacheWidth = 0;

@@ -120,8 +120,6 @@ VtkViewWidget::VtkViewWidget(QWidget* parent)
 
 void VtkViewWidget::clearData()
 {
-    m_frame = {};
-    m_pointCloud = {};
     m_surfaceData->Initialize();
     m_pointCloudData->Initialize();
     invalidateSurfaceCache();
@@ -135,27 +133,25 @@ void VtkViewWidget::clearData()
 
 void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
 {
-    setRangeFrame(RangeFrame(frame));
-}
-
-void VtkViewWidget::setRangeFrame(RangeFrame&& frame)
-{
     if (!frame.isValid())
     {
         throw std::invalid_argument("VtkViewWidget::setFrame received an invalid RangeFrame.");
     }
 
     const bool shouldResetCamera = !hasRenderableContent();
-    m_frame = std::move(frame);
-    m_pointCloud = {};
     m_pointCloudData->Initialize();
-    rebuildSurfacePipeline();
+    rebuildSurfacePipeline(frame);
     applyActiveActor();
     if (shouldResetCamera)
     {
         establishInitialCamera();
     }
     scheduleRender();
+}
+
+void VtkViewWidget::setRangeFrame(RangeFrame&& frame)
+{
+    setRangeFrame(static_cast<const RangeFrame&>(frame));
 }
 
 void VtkViewWidget::setPointCloud(const PointCloudData& cloud)
@@ -181,8 +177,6 @@ void VtkViewWidget::setPointCloud(PointCloudData&& cloud)
 void VtkViewWidget::applyPointCloudData(const PointCloudData& cloud)
 {
     const bool shouldResetCamera = !hasRenderableContent();
-    m_pointCloud = {};
-    m_frame = {};
     m_surfaceData->Initialize();
     invalidateSurfaceCache();
 
@@ -213,8 +207,6 @@ void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
         return;
     }
 
-    m_pointCloud = {};
-    m_frame = {};
     m_pointCloudData->Initialize();
     invalidateSurfaceCache();
     m_surfaceData = polyData;
@@ -372,18 +364,18 @@ void VtkViewWidget::initializeWidget()
     applyActiveActor();
 }
 
-void VtkViewWidget::rebuildSurfacePipeline()
+void VtkViewWidget::rebuildSurfacePipeline(const RangeFrame& frame)
 {
-    const std::size_t expectedPoints = static_cast<std::size_t>(m_frame.width) * static_cast<std::size_t>(m_frame.height);
-    const bool hasValidMask = !m_frame.validMask.empty();
-    const bool topologyChanged = m_surfaceCacheWidth != m_frame.width
-        || m_surfaceCacheHeight != m_frame.height
+    const std::size_t expectedPoints = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
+    const bool hasValidMask = !frame.validMask.empty();
+    const bool topologyChanged = m_surfaceCacheWidth != frame.width
+        || m_surfaceCacheHeight != frame.height
         || m_surfaceCacheHasValidMask != hasValidMask
         || m_surfacePointIds.size() != expectedPoints
         || m_surfacePoints == nullptr
         || m_surfaceTriangles == nullptr
         || m_surfaceScalars == nullptr
-        || (hasValidMask && m_surfaceValidMask != m_frame.validMask);
+        || (hasValidMask && m_surfaceValidMask != frame.validMask);
 
     if (topologyChanged)
     {
@@ -407,21 +399,21 @@ void VtkViewWidget::rebuildSurfacePipeline()
     double minValue = std::numeric_limits<double>::max();
     double maxValue = std::numeric_limits<double>::lowest();
 
-    for (int y = 0; y < m_frame.height; ++y)
+    for (int y = 0; y < frame.height; ++y)
     {
-        for (int x = 0; x < m_frame.width; ++x)
+        for (int x = 0; x < frame.width; ++x)
         {
-            const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(m_frame.width)
+            const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width)
                                     + static_cast<std::size_t>(x);
-            const bool isValid = m_frame.validMask.empty() || m_frame.validMask[index] != 0U;
+            const bool isValid = frame.validMask.empty() || frame.validMask[index] != 0U;
             if (!isValid)
             {
                 continue;
             }
 
-            const double worldX = rangeFrameWorldX(m_frame, index, x);
-            const double worldY = rangeFrameWorldY(m_frame, index, y);
-            const double worldZ = rangeFrameWorldZ(m_frame, index);
+            const double worldX = rangeFrameWorldX(frame, index, x);
+            const double worldY = rangeFrameWorldY(frame, index, y);
+            const double worldZ = rangeFrameWorldZ(frame, index);
 
             const vtkIdType pointId = m_surfacePoints->InsertNextPoint(worldX, worldY, worldZ);
             m_surfaceScalars->InsertNextValue(static_cast<float>(worldZ));
@@ -434,14 +426,14 @@ void VtkViewWidget::rebuildSurfacePipeline()
 
     if (topologyChanged)
     {
-        for (int y = 0; y < m_frame.height - 1; ++y)
+        for (int y = 0; y < frame.height - 1; ++y)
         {
-            for (int x = 0; x < m_frame.width - 1; ++x)
+            for (int x = 0; x < frame.width - 1; ++x)
             {
-                const std::size_t index00 = static_cast<std::size_t>(y) * static_cast<std::size_t>(m_frame.width)
+                const std::size_t index00 = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width)
                                           + static_cast<std::size_t>(x);
                 const std::size_t index10 = index00 + 1U;
-                const std::size_t index01 = index00 + static_cast<std::size_t>(m_frame.width);
+                const std::size_t index01 = index00 + static_cast<std::size_t>(frame.width);
                 const std::size_t index11 = index01 + 1U;
 
                 const vtkIdType p00 = m_surfacePointIds[index00];
@@ -463,10 +455,10 @@ void VtkViewWidget::rebuildSurfacePipeline()
             }
         }
 
-        m_surfaceCacheWidth = m_frame.width;
-        m_surfaceCacheHeight = m_frame.height;
+        m_surfaceCacheWidth = frame.width;
+        m_surfaceCacheHeight = frame.height;
         m_surfaceCacheHasValidMask = hasValidMask;
-        m_surfaceValidMask = m_frame.validMask;
+        m_surfaceValidMask = frame.validMask;
     }
 
     m_surfacePoints->Modified();
@@ -591,37 +583,6 @@ void VtkViewWidget::applyActiveActor()
 
     vtkCamera* camera = m_renderer->GetActiveCamera();
     camera->ParallelProjectionOff();
-}
-
-bool VtkViewWidget::computeScalarRange(double& minValue, double& maxValue, const bool useWorldZ) const
-{
-    bool foundValue = false;
-    double localMin = std::numeric_limits<double>::max();
-    double localMax = std::numeric_limits<double>::lowest();
-
-    const std::size_t pixelCount = static_cast<std::size_t>(m_frame.width) * static_cast<std::size_t>(m_frame.height);
-    for (std::size_t index = 0; index < pixelCount; ++index)
-    {
-        const bool isValid = m_frame.validMask.empty() || m_frame.validMask[index] != 0U;
-        if (!isValid)
-        {
-            continue;
-        }
-
-        const double value = useWorldZ ? rangeFrameWorldZ(m_frame, index) : static_cast<double>(m_frame.zValues[index]);
-        localMin = std::min(localMin, value);
-        localMax = std::max(localMax, value);
-        foundValue = true;
-    }
-
-    if (!foundValue)
-    {
-        return false;
-    }
-
-    minValue = localMin;
-    maxValue = (localMax > localMin) ? localMax : (localMin + 1.0);
-    return true;
 }
 
 void VtkViewWidget::updateHoverInfo(const QPoint& widgetPosition)

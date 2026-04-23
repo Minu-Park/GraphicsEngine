@@ -12,8 +12,6 @@
 
 #include <QImage>
 
-#include <optional>
-
 class RangeFrameImageConverter final
 {
 public:
@@ -25,9 +23,6 @@ private:
                                            RangeFrameChannel channel,
                                            float& minValue,
                                            float& maxValue) const;
-    [[nodiscard]] std::optional<float> channelValueAt(const RangeFrame& frame,
-                                                      RangeFrameChannel channel,
-                                                      std::size_t index) const;
 
 private:
     QImage m_buffer;

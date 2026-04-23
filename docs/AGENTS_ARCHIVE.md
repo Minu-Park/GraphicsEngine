@@ -622,3 +622,29 @@
   - `AGENTS.md`, `docs/GRAPHICS_ENGINE_STRUCTURE.md`, `docs/DEVELOPMENT_GUIDE.md`를 현재 성능/scene content/rvalue/VTK cache 상태 기준으로 최신화했다.
   - 문서에 stream/render 갱신 주기 제한 제외 정책, Qt 6.4 요구, 3D payload content hint, Surface topology cache, PointCloud buffer/actor cache 상태를 반영했다.
   - git 반영 대상: Camera submodule 변경과 루트 변경을 각각 확인 후 반영한다.
+
+- `2026-04-23` `System Bottleneck Review`
+  - pointcloud/surface 작업 후 이미지 스트림 저하 원인을 adapter보다 공통 운영 경로 기준으로 재점검했다.
+  - 우선 후보는 GUI thread의 `QPixmap::fromImage()` 매 프레임 변환, image/range/pointcloud API의 lvalue 복사 진입, Range2D hover용 `RangeFrame` 전체 복사, VTK point/surface 전체 buffer insert 갱신, GUI 적용 완료 후 `cam->ready()` 호출 구조다.
+  - 코드 변경 없음. 분석 기록.
+
+- `2026-04-23` `Range Hover Surface Fast Path`
+  - Range2D hover 경로에서 `RangeFrame` 전체 복사를 제거하고 engine-owned frame을 비소유 참조로 조회하게 했다.
+  - Surface3D는 `VtkViewWidget`이 원본 `RangeFrame`을 멤버에 보관하지 않고 입력 frame으로 즉시 VTK buffer만 갱신하게 했다.
+  - Surface3D topology 유지 시 `vtkPoints`/scalar를 `vtkFloatArray::WritePointer()` raw buffer로 직접 갱신하고 `InsertNextPoint()`/`InsertNextValue()` 반복 호출을 제거했다.
+  - organized grid의 x/y scale/offset이 변하지 않으면 연속 frame에서 z/scalar만 갱신한다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-23` `Surface Raw Update Correction`
+  - raw VTK 갱신 후 기존보다 속도가 낮다는 피드백을 반영했다.
+  - Surface3D topology 유지 frame에서 매번 `SetNumberOfTuples()`/`WritePointer()`를 호출하지 않고, 기존 buffer의 `GetPointer(0)`만 사용해 덮어쓰도록 수정했다.
+  - topology 변경 frame에서만 tuple 크기 설정과 `WritePointer()`를 사용한다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-23` `Bottleneck Legacy Cleanup`
+  - 전체 성능 경로를 재점검하고, 기존보다 느려진 Surface3D raw VTK update 경로를 제거했다.
+  - Surface3D는 topology cache + 기존 VTK insert 경로로 되돌리되, `VtkViewWidget::setRangeFrame(const RangeFrame&)`의 전체 `RangeFrame` 복사를 제거했다.
+  - `VtkViewWidget`의 미사용 `m_frame`, `m_pointCloud`, `computeScalarRange()`, raw update용 cache 멤버를 제거했다.
+  - Range2D 변환에서 픽셀마다 `std::optional` helper를 호출하던 경로를 제거하고 channel buffer 직접 접근으로 바꿨다.
+  - untracked 빌드 산출물 `cmake-linux/`는 `.gitignore`에 추가했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.

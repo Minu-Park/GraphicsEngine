@@ -2,7 +2,9 @@
 .idea/
 build/
 cmake-build-*/
+cmake-*/
 /MQIT/
+autosync.sh
 
 # CMake
 CMakeCache.txt

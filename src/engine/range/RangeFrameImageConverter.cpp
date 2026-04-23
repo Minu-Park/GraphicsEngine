@@ -5,6 +5,25 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <vector>
+
+namespace
+{
+[[nodiscard]] const std::vector<float>* channelValues(const RangeFrame& frame, const RangeFrameChannel channel) noexcept
+{
+    switch (channel)
+    {
+    case RangeFrameChannel::Range:
+        return &frame.zValues;
+    case RangeFrameChannel::Intensity:
+        return frame.intensity.empty() ? nullptr : &frame.intensity;
+    case RangeFrameChannel::Confidence:
+        return frame.confidence.empty() ? nullptr : &frame.confidence;
+    }
+
+    return nullptr;
+}
+}
 
 QImage RangeFrameImageConverter::convert(const RangeFrame& frame, const RangeFrameChannel channel)
 {
@@ -15,6 +34,11 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame, const RangeFra
 
     ensureBuffer(frame.width, frame.height);
     m_buffer.fill(0);
+    const std::vector<float>* values = channelValues(frame, channel);
+    if (values == nullptr)
+    {
+        return m_buffer;
+    }
 
     float minValue = 0.0F;
     float maxValue = 0.0F;
@@ -35,18 +59,18 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame, const RangeFra
         for (int x = 0; x < frame.width; ++x)
         {
             const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-            const auto value = channelValueAt(frame, channel, index);
-            if (!value.has_value())
+            if ((!frame.validMask.empty() && frame.validMask[index] == 0U) || !std::isfinite((*values)[index]))
             {
                 line[x] = 0;
                 continue;
             }
 
+            const float value = (*values)[index];
             const float normalized = (invRange > 0.0F)
-                                   ? ((*value - minValue) * invRange)
+                                   ? ((value - minValue) * invRange)
                                    : 0.0F;
             const float clamped = std::clamp(normalized, 0.0F, 1.0F);
-            line[x] = static_cast<quint16>(std::lround(clamped * 65535.0F));
+            line[x] = static_cast<quint16>(clamped * 65535.0F + 0.5F);
         }
     }
 
@@ -69,6 +93,12 @@ bool RangeFrameImageConverter::computeChannelRange(const RangeFrame& frame,
                                                    float& minValue,
                                                    float& maxValue) const
 {
+    const std::vector<float>* values = channelValues(frame, channel);
+    if (values == nullptr)
+    {
+        return false;
+    }
+
     bool found = false;
     float localMin = std::numeric_limits<float>::max();
     float localMax = std::numeric_limits<float>::lowest();
@@ -76,14 +106,14 @@ bool RangeFrameImageConverter::computeChannelRange(const RangeFrame& frame,
     const std::size_t sampleCount = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
     for (std::size_t index = 0; index < sampleCount; ++index)
     {
-        const auto value = channelValueAt(frame, channel, index);
-        if (!value.has_value())
+        if ((!frame.validMask.empty() && frame.validMask[index] == 0U) || !std::isfinite((*values)[index]))
         {
             continue;
         }
 
-        localMin = std::min(localMin, *value);
-        localMax = std::max(localMax, *value);
+        const float value = (*values)[index];
+        localMin = std::min(localMin, value);
+        localMax = std::max(localMax, value);
         found = true;
     }
 
@@ -95,41 +125,4 @@ bool RangeFrameImageConverter::computeChannelRange(const RangeFrame& frame,
     minValue = localMin;
     maxValue = (localMax > localMin) ? localMax : (localMin + 1.0F);
     return true;
-}
-
-std::optional<float> RangeFrameImageConverter::channelValueAt(const RangeFrame& frame,
-                                                              const RangeFrameChannel channel,
-                                                              const std::size_t index) const
-{
-    const std::size_t sampleCount = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
-    if (index >= sampleCount)
-    {
-        return std::nullopt;
-    }
-
-    const bool valid = frame.validMask.empty() || frame.validMask[index] != 0U;
-    if (!valid)
-    {
-        return std::nullopt;
-    }
-
-    switch (channel)
-    {
-    case RangeFrameChannel::Range:
-        return frame.zValues[index];
-    case RangeFrameChannel::Intensity:
-        if (!frame.intensity.empty())
-        {
-            return frame.intensity[index];
-        }
-        break;
-    case RangeFrameChannel::Confidence:
-        if (!frame.confidence.empty())
-        {
-            return frame.confidence[index];
-        }
-        break;
-    }
-
-    return std::nullopt;
 }
