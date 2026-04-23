@@ -648,3 +648,9 @@
   - Range2D 변환에서 픽셀마다 `std::optional` helper를 호출하던 경로를 제거하고 channel buffer 직접 접근으로 바꿨다.
   - untracked 빌드 산출물 `cmake-linux/`는 `.gitignore`에 추가했다.
   - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-23` `Documentation Refresh`
+  - `AGENTS.md`는 루트에 유지하고 현재 성능/ignore/reference 상태를 갱신했다.
+  - `README.md`, `docs/GRAPHICS_ENGINE_STRUCTURE.md`, `docs/DEVELOPMENT_GUIDE.md`를 최신 구조와 병목 현황 기준으로 갱신했다.
+  - 문서에 `references/` 추적, `cmake-*`/`autosync.sh` 비추적, raw VTK update 제거, Range2D 변환/hover 복사 제거 상태를 반영했다.
+  - 검증 후 git 반영 예정.

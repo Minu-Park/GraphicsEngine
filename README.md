@@ -13,18 +13,21 @@
 - `GraphicsEngineChrome`: 공용 toolbar/statusbar와 mode popup/status telemetry 관리
 - `ImageViewBackend`: 경량 `QGraphicsView` 기반 2D fast path
 - `ImageDisplayTransform`: 2D source/display image 분리와 color layer/mono view 변환
-- `RangeFrameImageConverter`: `RangeFrame -> Grayscale16 QImage` 변환
+- `RangeFrameImageConverter`: 재사용 buffer 기반 `RangeFrame -> Grayscale16 QImage` 변환
 - `Range2D`: statusbar view popup 기반 `Range / Intensity / Confidence` 채널 전환
 - `VtkViewBackend`: VTK 기반 3D backend
+- `VtkViewWidget`: Surface3D / PointCloud3D / geometry 렌더링
 - `ImageViewWidget`: 2D 전용 경량 뷰와 LineProfile overlay interaction
 - `GraphicsInputFileLoader`: 이미지, Gocator CSV, geometry 입력 분기
 - `GocatorCsvRangeFrameLoader`: `LMI/Gocator` CSV adapter
 - `BlazeAdapter`: Basler blaze 3D grab container adapter
 - `Camera/`: Basler pylon camera 연동 submodule
 - `RangeFrame`: 공통 입력 데이터 구조
+- `references/`: 샘플 CSV/PCD reference data
 - `resources/`: 공용 아이콘셋, tooltip 톤, 스타일 리소스
 
 ## 문서
+- 에이전트 운영 가이드: `AGENTS.md`
 - 구조 문서: `docs/GRAPHICS_ENGINE_STRUCTURE.md`
 - 개발 가이드: `docs/DEVELOPMENT_GUIDE.md`
 - 긴 작업 이력: `docs/AGENTS_ARCHIVE.md`
@@ -36,17 +39,22 @@
 - 2D toolbar에는 reset view 액션을 두지 않는다. zoom/fit/original 조작만 유지한다.
 - 2D view는 흰색 작업면과 중앙 정렬을 기본으로 유지한다.
 - VTK backend는 3D 전용이다. 2D image/sequence 처리는 `ImageViewBackend` 경로만 사용한다.
+- `Surface3D`는 topology cache를 유지하되 point/scalar buffer는 매 frame 갱신한다.
+- `PointCloud3D`는 VTK buffer와 active actor cache를 재사용한다.
+- `cmake-*`, IDE 파일, `autosync.sh`는 git 추적 대상이 아니다.
 - 향후 한 이미지에서 여러 파생 결과를 동시에 다루려면 `document/layer/result-set` 계층이 추가로 필요하다.
 
 ## 빌드 전제
 - `Qt6 Widgets`
+- CMake 기준 Qt 최소 요구는 6.4
 - `VTK` with Qt support (`QVTKOpenGLNativeWidget`)
+- 로컬 `/opt/VTK` package는 별도 Qt 버전을 요구할 수 있음
 - `Camera` submodule 사용 시 Basler pylon SDK
 
 ## 다음 확장 포인트
 - 센서별 adapter
 - OpenCV 기반 전처리
-- `setRangeFrame()` 경로 추가 최적화
-- `Image2D backend` / `VTK 3D backend` 분리 안정화
+- 2D image stream `QPixmap::fromImage()` 비용 검토
+- PointCloud3D 대용량 buffer 갱신 최적화
 - geometry / point cloud file format 확장
 - 공용 chrome 내 `mode policy`, `status formatting`, `file action` 세분화

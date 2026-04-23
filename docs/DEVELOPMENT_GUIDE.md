@@ -19,13 +19,13 @@
 기본 확인:
 
 ```bash
-cmake --build build
+cmake --build cmake-build-debug --target GraphicsEngine -j 8
 ```
 
-CLion debug build 확인:
+대체 build directory를 쓸 때:
 
 ```bash
-cmake --build cmake-build-debug
+cmake --build <build-dir> --target GraphicsEngine -j 8
 ```
 
 현재 CMake는 Qt 6.4 이상을 요구한다. 단, 로컬 VTK package가 더 높은 Qt 버전을 요구할 수 있다.
@@ -43,6 +43,7 @@ git diff --check
 4. 수정 전 public API 변경 여부 판단.
 5. 수정 후 최소 빌드 실행.
 6. `docs/AGENTS_ARCHIVE.md`에 작업 로그 append.
+7. git 업로드 전 `git status --short --ignored`로 ignored/untracked 확인.
 
 ## 기능별 수정 가이드
 
@@ -68,7 +69,9 @@ git diff --check
 - `validMask` 반영.
 - `intensity/confidence` buffer size 방어.
 - 변환 버퍼 재사용 유지.
+- per-pixel `std::optional` 같은 helper 비용 재도입 금지.
 - 원본 물리값이 필요하면 표시 image가 아니라 `RangeFrame`에서 읽기.
+- hover용 원본 `RangeFrame` 전체 복사 금지. engine-owned frame 참조 유지.
 
 ### Color View 수정
 수정 위치:
@@ -120,7 +123,8 @@ git diff --check
 - invalid sample cell 생성 방지.
 - render 호출 과다 여부.
 - topology cache가 width/height/validMask 변경 시에만 무효화되는지 확인.
-- rvalue 입력 경로에서 moved-from frame을 다시 읽지 않음.
+- `setRangeFrame(const RangeFrame&)`에서 widget 내부 deep copy 금지.
+- raw VTK pointer update 재도입 시 기존 insert 경로보다 실제 빠른지 먼저 측정.
 - 2D backend와 의존성 섞이지 않음.
 - VTK에 2D image/sequence path를 다시 추가하지 않음.
 
@@ -151,6 +155,7 @@ git diff --check
 - sensor format parser는 adapter에 배치.
 - 실패 시 scene clear 정책 명확화.
 - geometry file은 VTK backend 내부에서 처리.
+- 샘플/참조 입력은 루트가 아니라 `references/`에 보관.
 
 ### GUI/QSS 수정
 수정 위치:
@@ -213,6 +218,7 @@ src/engine/adapters/<Vendor>/<Product>/
 ## 변경 전 판단 기준
 - 성능 경로인가: copy/allocation/render 호출 먼저 확인.
 - 성능 개선 후보에서 stream/render 갱신 주기 제한은 제외.
+- 체감 성능 저하 시 raw/low-level 최적화보다 copy 제거와 allocation 제거를 먼저 확인.
 - API 변경인가: `GraphicsSceneTypes.h`, public method signature 변경 여부 확인.
 - backend 경계 침범인가: 2D 코드에 VTK, 3D 코드에 image widget 정책이 들어가는지 확인.
 - VTK 2D 경로 부활인가: `vtkImageData`, `vtkImageActor`, `VtkViewMode::TwoD`류 추가 금지.
@@ -223,3 +229,8 @@ src/engine/adapters/<Vendor>/<Product>/
 - 루트 `AGENTS.md`는 세션 주입 비용 최소화.
 - 긴 상세는 `docs/AGENTS_ARCHIVE.md`에 append.
 - 남길 내용: 날짜, 주제, public API/구조/성능/git 여부.
+
+## Git 기준
+- `references/`는 추적 가능.
+- `cmake-*`, `.idea/`, `.DS_Store`, `autosync.sh`는 추적하지 않음.
+- Camera submodule은 실제 submodule 변경만 별도 확인 후 반영.

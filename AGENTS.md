@@ -31,6 +31,7 @@
   - `VtkViewWidget`: VTK 3D/range/surface experiments
   - `GraphViewWidget`, `StatisticViewWidget`: graph/statistics rendering
 - `resources`: icons, app icon, QSS
+- `references`: sample/reference CSV/PCD data
 - `Camera`: Basler pylon camera submodule
 - `docs/DEVELOPMENT_GUIDE.md`: 혼자 수정하기 위한 개발 가이드
 
@@ -51,12 +52,17 @@
 - graph sampling은 display image가 아니라 source image 기준.
 - 2D hover 좌표/색상 추출은 검증 완료로 봄.
 - Surface3D topology cache 있음. PointCloud3D VTK buffer 재사용 및 active actor cache 있음.
+- Range2D hover용 `RangeFrame` 전체 복사 제거됨.
+- Range2D 변환은 channel buffer 직접 접근 경로 사용.
+- Surface3D raw VTK pointer update는 체감 저하로 제거됨. 기존 insert 경로 + topology cache 유지.
+- `VtkViewWidget`은 원본 `RangeFrame`/`PointCloudData`를 중복 보관하지 않음.
 - stream/render 갱신 주기 제한은 성능 개선 후보에서 제외.
 - Qt 최소 요구는 6.4로 명시됨. 로컬 `/opt/VTK`는 별도 Qt 6.11 요구 가능.
+- `references/`는 추적 대상. `cmake-*`, `.idea`, `.DS_Store`, `autosync.sh`는 비추적.
 
 ## Next
-1. `setRangeFrame()` 2D fast path 최적화.
-2. 2D image stream `QPixmap::fromImage()` 비용 검토.
+1. 2D image stream `QPixmap::fromImage()` 비용 검토.
+2. PointCloud3D 대용량 buffer 갱신 최적화.
 3. `Surface3D`, `PointCloud3D` backend 기능 확장.
 4. 센서별 adapter 추가.
 5. GUI/native style 정돈.

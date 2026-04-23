@@ -51,6 +51,7 @@
   - `RangeFrame` organized buffer를 `QImage::Format_Grayscale16`로 변환.
   - 재사용 버퍼 보유.
   - `Range`, `Intensity`, `Confidence` 채널 선택.
+  - channel buffer 직접 접근으로 per-pixel optional helper 비용 제거.
 - `src/engine/color/ColorLayerCatalog.{h,cpp}`
   - color model 이름, channel label, mask, default view 정의.
 - `src/engine/backends/VtkViewBackend.{h,cpp}`
@@ -89,6 +90,7 @@
   - surface, point cloud, geometry 표시.
   - 3D point inspection.
   - Surface topology cache, PointCloud VTK buffer reuse, active actor cache 보유.
+  - 원본 `RangeFrame`/`PointCloudData`를 widget에 중복 보관하지 않음.
   - VTK 2D image pipeline 없음.
 - `src/graphics/GraphicsData.h`
   - `RangeFrame`
@@ -129,6 +131,7 @@
 - invalid payload는 scene state에 저장하지 않거나 mode 전환 대상에서 제외.
 - `GraphicsScenePayload::content`에 없는 modality는 기존 scene state를 유지.
 - live acquisition은 표시 mode 기준 필요한 content만 생성하는 방향.
+- `setSceneData(GraphicsScenePayload&&)`는 scene state로 move해 large payload 복사를 피함.
 
 ## Mode Routing
 핵심 함수: `GraphicsEngine::refreshVisibleBackend()`
@@ -202,6 +205,7 @@
 - invalid sample은 0으로 표시.
 - min/max normalize 후 `Grayscale16`로 표시.
 - hover는 표시용 gray 값이 아니라 원본 `RangeFrame` active channel 값 기준.
+- hover용 `RangeFrame`은 backend가 복사하지 않고 engine-owned frame을 참조.
 - Range2D LineProfile도 원본 `RangeFrame` active channel 값을 샘플링.
 
 ## 3D Surface Path
@@ -217,6 +221,8 @@
 - 기본 scalar coloring.
 - width/height/validMask가 같으면 triangle connectivity 재사용.
 - point/scalar buffer는 매 frame 갱신.
+- `setRangeFrame(const RangeFrame&)`에서 widget 내부 `RangeFrame` deep copy 없음.
+- raw VTK pointer update 경로는 체감 저하로 제거됨.
 - VTK 2D image/sequence path는 제거됨.
 
 미완:
@@ -237,6 +243,7 @@
 - `vtkPoints`, `vtkCellArray`, RGB scalar buffer 재사용.
 - 원본 `PointCloudData`를 widget에 중복 보관하지 않음.
 - actor 종류가 같으면 renderer actor/picker 재구성 생략.
+- point/vertex/color tuple은 매 frame reset/insert/Modified로 갱신.
 
 미완:
 - intensity coloring.
@@ -250,6 +257,7 @@
 - Gocator CSV: `GraphicsInputFileLoader::loadGocatorCsv()` 후 `setRangeFrame()`, `Surface3D`로 전환.
 - Gocator CSV local frame은 move 전달.
 - geometry: `VtkViewBackend::loadGeometryFile()`.
+- 샘플 CSV/PCD는 `references/`에 보관.
 
 현재 geometry 지원:
 - `ply`
@@ -316,10 +324,11 @@
 - GUI 대형 리디자인 금지. 작은 native-style 개선만.
 - 새 센서는 `adapter -> common data -> engine` 순서로 연결.
 - stream/render 갱신 주기 제한은 성능 개선 후보에서 제외.
+- `cmake-*`, IDE 파일, `autosync.sh`는 git 추적하지 않음.
 
 ## 현재 미완료
-- `setRangeFrame()` 2D 변환 성능 추가 최적화.
 - 2D image stream `QPixmap::fromImage()` 비용 검토.
+- PointCloud3D 대용량 buffer 갱신 최적화.
 - `Surface3D`, `PointCloud3D` 기능 확장.
 - sensor adapter 정식화.
 - `GraphicsScenePayload::intensityImage`, `confidenceImage` routing.
