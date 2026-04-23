@@ -28,6 +28,8 @@ CLion debug build 확인:
 cmake --build cmake-build-debug
 ```
 
+현재 CMake는 Qt 6.4 이상을 요구한다. 단, 로컬 VTK package가 더 높은 Qt 버전을 요구할 수 있다.
+
 diff 공백 확인:
 
 ```bash
@@ -91,6 +93,7 @@ git diff --check
 - 없는 payload로 전환 금지.
 - `refreshVisibleBackend()`에 routing 집중.
 - toolbar/action 상태와 statusbar 상태 동기화.
+- `preferredSceneContent()`가 현재 mode에 맞는 acquisition content hint를 반환하는지 확인.
 
 ### 2D Graph/Analysis 수정
 수정 위치:
@@ -116,6 +119,8 @@ git diff --check
 - `RangeFrame` scale/offset 반영.
 - invalid sample cell 생성 방지.
 - render 호출 과다 여부.
+- topology cache가 width/height/validMask 변경 시에만 무효화되는지 확인.
+- rvalue 입력 경로에서 moved-from frame을 다시 읽지 않음.
 - 2D backend와 의존성 섞이지 않음.
 - VTK에 2D image/sequence path를 다시 추가하지 않음.
 
@@ -131,6 +136,9 @@ git diff --check
 - intensity/validMask는 point count.
 - invalid input은 clear.
 - large cloud 정책 없는 상태에서 과한 copy 금지.
+- 매 frame VTK buffer reset/insert/Modified 유지로 stream 데이터 무결성 보장.
+- actor/picker 재구성은 actor 종류 변경 때만 수행.
+- rvalue 입력 경로에서도 원본 point cloud를 widget에 중복 보관하지 않음.
 
 ### 파일 로딩 수정
 수정 위치:
@@ -204,6 +212,7 @@ src/engine/adapters/<Vendor>/<Product>/
 
 ## 변경 전 판단 기준
 - 성능 경로인가: copy/allocation/render 호출 먼저 확인.
+- 성능 개선 후보에서 stream/render 갱신 주기 제한은 제외.
 - API 변경인가: `GraphicsSceneTypes.h`, public method signature 변경 여부 확인.
 - backend 경계 침범인가: 2D 코드에 VTK, 3D 코드에 image widget 정책이 들어가는지 확인.
 - VTK 2D 경로 부활인가: `vtkImageData`, `vtkImageActor`, `VtkViewMode::TwoD`류 추가 금지.

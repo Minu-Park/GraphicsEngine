@@ -36,9 +36,11 @@
 
 ## Active State
 - `setImage`, `setRangeFrame`, `setPointCloud`, `setSceneData` API 있음.
+- `setRangeFrame`, `setPointCloud`, `setSceneData` rvalue 경로 있음.
 - 2D/3D backend 분리 진행 중.
 - `ImageDisplayTransform`으로 source/display image 분리.
 - color view 공통 모델 있음.
+- `GraphicsSceneContent`로 표시 모드별 payload 생성 범위 제어함.
 - `RangeFrame -> Grayscale16 QImage` 재사용 fast path 있음.
 - Range2D statusbar view popup에서 `Range/Intensity/Confidence` 채널 전환 가능.
 - load file 분기: image / Gocator CSV / geometry.
@@ -48,10 +50,13 @@
 - graph dialog ownership은 `GraphDialogManager`로 분리됨.
 - graph sampling은 display image가 아니라 source image 기준.
 - 2D hover 좌표/색상 추출은 검증 완료로 봄.
+- Surface3D topology cache 있음. PointCloud3D VTK buffer 재사용 및 active actor cache 있음.
+- stream/render 갱신 주기 제한은 성능 개선 후보에서 제외.
+- Qt 최소 요구는 6.4로 명시됨. 로컬 `/opt/VTK`는 별도 Qt 6.11 요구 가능.
 
 ## Next
 1. `setRangeFrame()` 2D fast path 최적화.
-2. `Image2D backend` / `VTK backend` 분리 안정화.
+2. 2D image stream `QPixmap::fromImage()` 비용 검토.
 3. `Surface3D`, `PointCloud3D` backend 기능 확장.
 4. 센서별 adapter 추가.
 5. GUI/native style 정돈.

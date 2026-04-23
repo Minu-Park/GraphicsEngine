@@ -12,6 +12,7 @@
 
 #include <QImage>
 
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -42,6 +43,34 @@ enum class RangeFrameChannel
     Intensity,
     Confidence
 };
+
+enum class GraphicsSceneContent : std::uint8_t
+{
+    None = 0U,
+    Image = 1U << 0U,
+    RangeFrame = 1U << 1U,
+    PointCloud = 1U << 2U,
+    AuxiliaryImages = 1U << 3U,
+    All = (1U << 0U) | (1U << 1U) | (1U << 2U) | (1U << 3U)
+};
+
+[[nodiscard]] constexpr GraphicsSceneContent operator|(const GraphicsSceneContent lhs,
+                                                       const GraphicsSceneContent rhs) noexcept
+{
+    return static_cast<GraphicsSceneContent>(static_cast<std::uint8_t>(lhs) | static_cast<std::uint8_t>(rhs));
+}
+
+[[nodiscard]] constexpr GraphicsSceneContent operator&(const GraphicsSceneContent lhs,
+                                                       const GraphicsSceneContent rhs) noexcept
+{
+    return static_cast<GraphicsSceneContent>(static_cast<std::uint8_t>(lhs) & static_cast<std::uint8_t>(rhs));
+}
+
+[[nodiscard]] constexpr bool hasSceneContent(const GraphicsSceneContent content,
+                                             const GraphicsSceneContent flag) noexcept
+{
+    return (content & flag) != GraphicsSceneContent::None;
+}
 
 enum class ColorLayerModel
 {
@@ -74,6 +103,7 @@ struct ImageColorView
  */
 struct GraphicsScenePayload
 {
+    GraphicsSceneContent content = GraphicsSceneContent::All;
     std::optional<QImage> image;
     std::optional<RangeFrame> rangeFrame;
     std::optional<PointCloudData> pointCloud;

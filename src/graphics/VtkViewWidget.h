@@ -23,10 +23,13 @@ class QVBoxLayout;
 class QVTKOpenGLNativeWidget;
 class vtkActor;
 class vtkGenericOpenGLRenderWindow;
+class vtkCellArray;
+class vtkFloatArray;
 class vtkLookupTable;
 class vtkPointPicker;
 class vtkPolyData;
 class vtkPolyDataMapper;
+class vtkPoints;
 class vtkRenderer;
 class vtkUnsignedCharArray;
 
@@ -66,7 +69,9 @@ public:
      * 센서 어댑터가 정규화한 입력 프레임이다. width, height, zValues의 일관성이 맞아야 한다.
      */
     void setRangeFrame(const RangeFrame& frame);
+    void setRangeFrame(RangeFrame&& frame);
     void setPointCloud(const PointCloudData& cloud);
+    void setPointCloud(PointCloudData&& cloud);
 
     /**
      * @brief 외부 polydata를 현재 3D actor에 직접 연결한다.
@@ -110,6 +115,13 @@ private:
         bool valid = false;
     };
 
+    enum class ActiveActorKind
+    {
+        None,
+        Surface,
+        PointCloud
+    };
+
     /**
      * @brief Qt 레이아웃과 VTK render window 연결을 구성한다.
      *
@@ -125,6 +137,9 @@ private:
      * 정규 격자 데이터를 삼각형 표면으로 바꾸며, invalid 셀이 포함된 영역은 가능한 한 연결을 피한다.
      */
     void rebuildSurfacePipeline();
+    void rebuildPointCloudPipeline(const PointCloudData& cloud);
+    void applyPointCloudData(const PointCloudData& cloud);
+    void invalidateSurfaceCache();
 
     /**
      * @brief 현재 데이터 종류에 맞춰 actor와 pick list를 정리한다.
@@ -154,9 +169,15 @@ private:
 private:
     RangeFrame m_frame;
     PointCloudData m_pointCloud;
+    std::vector<vtkIdType> m_surfacePointIds;
+    std::vector<std::uint8_t> m_surfaceValidMask;
+    int m_surfaceCacheWidth = 0;
+    int m_surfaceCacheHeight = 0;
+    bool m_surfaceCacheHasValidMask = false;
     bool m_pointInspectionEnabled = true;
     bool m_renderQueued = false;
     bool m_resizeInProgress = false;
+    ActiveActorKind m_activeActorKind = ActiveActorKind::None;
     CameraState m_initialCamera;
 
     QVBoxLayout* m_layout = nullptr;
@@ -167,6 +188,12 @@ private:
     vtkSmartPointer<vtkRenderer> m_renderer;
     vtkSmartPointer<vtkPolyData> m_surfaceData;
     vtkSmartPointer<vtkPolyData> m_pointCloudData;
+    vtkSmartPointer<vtkPoints> m_surfacePoints;
+    vtkSmartPointer<vtkCellArray> m_surfaceTriangles;
+    vtkSmartPointer<vtkFloatArray> m_surfaceScalars;
+    vtkSmartPointer<vtkPoints> m_pointCloudPoints;
+    vtkSmartPointer<vtkCellArray> m_pointCloudVertices;
+    vtkSmartPointer<vtkUnsignedCharArray> m_pointCloudColors;
     vtkSmartPointer<vtkPolyDataMapper> m_surfaceMapper;
     vtkSmartPointer<vtkPolyDataMapper> m_pointCloudMapper;
     vtkSmartPointer<vtkActor> m_surfaceActor;

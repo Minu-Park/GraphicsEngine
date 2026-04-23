@@ -74,6 +74,17 @@ struct Coord3DPoint
         && static_cast<std::size_t>(component.GetHeight()) == height;
 }
 
+[[nodiscard]] std::size_t orientedIndex(const std::size_t x,
+                                        const std::size_t y,
+                                        const std::size_t width,
+                                        const std::size_t height,
+                                        const BlazeAdapter::Options& options) noexcept
+{
+    const std::size_t dstX = options.flipHorizontal ? (width - 1U - x) : x;
+    const std::size_t dstY = options.flipVertical ? (height - 1U - y) : y;
+    return dstY * width + dstX;
+}
+
 [[nodiscard]] float readScalar(const std::uint8_t* row,
                                const std::size_t x,
                                const Pylon::EPixelType pixelType) noexcept
@@ -114,7 +125,8 @@ struct Coord3DPoint
 void copyScalarComponent(const Pylon::CPylonDataComponent& component,
                          const std::size_t width,
                          const std::size_t height,
-                         std::vector<float>& values)
+                         std::vector<float>& values,
+                         const BlazeAdapter::Options& options)
 {
     const auto pixelType = component.GetPixelType();
     const std::size_t pixelBytes = bytesPerPixel(pixelType);
@@ -141,7 +153,7 @@ void copyScalarComponent(const Pylon::CPylonDataComponent& component,
         const auto* row = src + y * stride;
         for (std::size_t x = 0; x < width; ++x)
         {
-            values[y * width + x] = readScalar(row, x, pixelType);
+            values[orientedIndex(x, y, width, height, options)] = readScalar(row, x, pixelType);
         }
     }
 }
@@ -149,7 +161,8 @@ void copyScalarComponent(const Pylon::CPylonDataComponent& component,
 void copyPointColorsFromIntensity(const Pylon::CPylonDataComponent& component,
                                   const std::size_t width,
                                   const std::size_t height,
-                                  PointCloudData& cloud)
+                                  PointCloudData& cloud,
+                                  const BlazeAdapter::Options& options)
 {
     const auto pixelType = component.GetPixelType();
     const std::size_t pixelBytes = bytesPerPixel(pixelType);
@@ -177,7 +190,7 @@ void copyPointColorsFromIntensity(const Pylon::CPylonDataComponent& component,
         const auto* row = src + y * stride;
         for (std::size_t x = 0; x < width; ++x)
         {
-            const std::size_t index = y * width + x;
+            const std::size_t index = orientedIndex(x, y, width, height, options);
             const std::uint8_t gray = scalarToRgb8(readScalar(row, x, pixelType), pixelType);
             cloud.rgb[index * 3U] = gray;
             cloud.rgb[index * 3U + 1U] = gray;
@@ -195,7 +208,8 @@ void copyPointColorsFromIntensity(const Pylon::CPylonDataComponent& component,
 
 std::optional<GraphicsScenePayload> BlazeAdapter::toScenePayload(
     const Pylon::CPylonDataContainer& container,
-    const std::size_t frameIndex)
+    const std::size_t frameIndex,
+    const Options& options)
 {
     const auto range = findComponentByType(container, Pylon::ComponentType_Range);
     if (!range.IsValid() || range.GetPixelType() != Pylon::PixelType_Coord3D_ABC32f)
@@ -223,50 +237,81 @@ std::optional<GraphicsScenePayload> BlazeAdapter::toScenePayload(
     }
 
     const std::size_t pixelCount = width * height;
+    const bool wantsRangeFrame = hasSceneContent(options.content, GraphicsSceneContent::RangeFrame);
+    const bool wantsPointCloud = hasSceneContent(options.content, GraphicsSceneContent::PointCloud);
+    if (!wantsRangeFrame && !wantsPointCloud)
+    {
+        return std::nullopt;
+    }
 
     RangeFrame frame;
-    frame.width = static_cast<int>(width);
-    frame.height = static_cast<int>(height);
-    frame.sensorType = "Basler blaze";
-    frame.frameId = std::to_string(frameIndex);
-    frame.zValues.resize(pixelCount);
-    frame.xValues.resize(pixelCount);
-    frame.yValues.resize(pixelCount);
-    frame.validMask.resize(pixelCount);
+    if (wantsRangeFrame)
+    {
+        frame.width = static_cast<int>(width);
+        frame.height = static_cast<int>(height);
+        frame.zScaleMm = options.rotatePointCloudAroundX180 ? -1.0 : 1.0;
+        frame.sensorType = "Basler blaze";
+        frame.frameId = std::to_string(frameIndex);
+        frame.zValues.resize(pixelCount);
+        frame.xValues.resize(pixelCount);
+        frame.yValues.resize(pixelCount);
+        frame.validMask.resize(pixelCount);
+    }
 
     PointCloudData cloud;
-    cloud.xyz.resize(pixelCount * 3U);
-    cloud.validMask.resize(pixelCount);
+    if (wantsPointCloud)
+    {
+        cloud.xyz.resize(pixelCount * 3U);
+        cloud.validMask.resize(pixelCount);
+    }
 
     for (std::size_t y = 0; y < height; ++y)
     {
         const auto* row = reinterpret_cast<const Coord3DPoint*>(src + y * stride);
         for (std::size_t x = 0; x < width; ++x)
         {
-            const std::size_t index = y * width + x;
+            const std::size_t index = orientedIndex(x, y, width, height, options);
             const Coord3DPoint& point = row[x];
             const bool valid = isFinitePoint(point);
+            const float worldY = options.rotatePointCloudAroundX180 ? -point.y : point.y;
+            const float worldZ = options.rotatePointCloudAroundX180 ? -point.z : point.z;
 
-            frame.xValues[index] = point.x;
-            frame.yValues[index] = point.y;
-            frame.zValues[index] = point.z;
-            frame.validMask[index] = valid ? 1U : 0U;
+            if (wantsRangeFrame)
+            {
+                frame.xValues[index] = point.x;
+                frame.yValues[index] = worldY;
+                frame.zValues[index] = point.z;
+                frame.validMask[index] = valid ? 1U : 0U;
+            }
 
-            cloud.xyz[index * 3U] = point.x;
-            cloud.xyz[index * 3U + 1U] = point.y;
-            cloud.xyz[index * 3U + 2U] = point.z;
-            cloud.validMask[index] = valid ? 1U : 0U;
+            if (wantsPointCloud)
+            {
+                cloud.xyz[index * 3U] = point.x;
+                cloud.xyz[index * 3U + 1U] = worldY;
+                cloud.xyz[index * 3U + 2U] = worldZ;
+                cloud.validMask[index] = valid ? 1U : 0U;
+            }
         }
     }
 
     const auto intensity = findComponentByType(container, Pylon::ComponentType_Intensity);
-    copyScalarComponent(intensity, width, height, frame.intensity);
-    copyPointColorsFromIntensity(intensity, width, height, cloud);
+    if (wantsRangeFrame)
+    {
+        copyScalarComponent(intensity, width, height, frame.intensity, options);
+    }
+    if (wantsPointCloud)
+    {
+        copyPointColorsFromIntensity(intensity, width, height, cloud, options);
+    }
 
     const auto confidence = findComponentByType(container, Pylon::ComponentType_Confidence);
-    copyScalarComponent(confidence, width, height, frame.confidence);
+    if (wantsRangeFrame)
+    {
+        copyScalarComponent(confidence, width, height, frame.confidence, options);
+    }
 
     GraphicsScenePayload payload;
+    payload.content = options.content;
     if (frame.isValid())
     {
         payload.rangeFrame = std::move(frame);

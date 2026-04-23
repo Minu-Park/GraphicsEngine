@@ -17,6 +17,8 @@
 #include <QToolBar>
 #include <QVBoxLayout>
 
+#include <utility>
+
 namespace
 {
 [[nodiscard]] bool hasValidImage(const GraphicsScenePayload& sceneData) noexcept
@@ -174,7 +176,7 @@ void GraphicsEngine::loadFile(const QString& filePath)
         const auto frame = GraphicsInputFileLoader::loadGocatorCsv(filePath);
         if (frame.has_value())
         {
-            setRangeFrame(*frame);
+            setRangeFrame(std::move(*frame));
             setDisplayMode(GraphicsDisplayMode::Surface3D);
             resetView();
         }
@@ -255,13 +257,23 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
 
 void GraphicsEngine::setRangeFrame(const RangeFrame& frame)
 {
+    applyRangeFrame(RangeFrame(frame));
+}
+
+void GraphicsEngine::setRangeFrame(RangeFrame&& frame)
+{
+    applyRangeFrame(std::move(frame));
+}
+
+void GraphicsEngine::applyRangeFrame(RangeFrame&& frame)
+{
     const bool hadRange = hasValidRangeFrame(m_sceneData);
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Range2D);
     m_hasStandaloneGeometryData = false;
     m_imageSourcePixelText.clear();
     if (frame.isValid())
     {
-        m_sceneData.rangeFrame = frame;
+        m_sceneData.rangeFrame = std::move(frame);
         if (!rangeFrameHasChannel(*m_sceneData.rangeFrame, m_activeChannel))
         {
             m_activeChannel = RangeFrameChannel::Range;
@@ -315,13 +327,23 @@ void GraphicsEngine::setRangeFrame(const RangeFrame& frame)
 
 void GraphicsEngine::setPointCloud(const PointCloudData& cloud)
 {
+    applyPointCloud(PointCloudData(cloud));
+}
+
+void GraphicsEngine::setPointCloud(PointCloudData&& cloud)
+{
+    applyPointCloud(std::move(cloud));
+}
+
+void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
+{
     const bool wasPointCloudMode = (m_displayMode == GraphicsDisplayMode::PointCloud3D);
     const bool hadPointCloud = hasValidPointCloud(m_sceneData);
     m_hasStandaloneGeometryData = false;
     m_imageSourcePixelText.clear();
     if (cloud.isValid())
     {
-        m_sceneData.pointCloud = cloud;
+        m_sceneData.pointCloud = std::move(cloud);
         noteFramePresented();
     }
     else
@@ -365,6 +387,16 @@ void GraphicsEngine::setPointCloud(const PointCloudData& cloud)
 
 void GraphicsEngine::setSceneData(const GraphicsScenePayload& sceneData)
 {
+    applySceneData(GraphicsScenePayload(sceneData));
+}
+
+void GraphicsEngine::setSceneData(GraphicsScenePayload&& sceneData)
+{
+    applySceneData(std::move(sceneData));
+}
+
+void GraphicsEngine::applySceneData(GraphicsScenePayload&& sceneData)
+{
     const bool hadPayload = currentDisplayHasPayload();
     const GraphicsDisplayMode previousMode = m_displayMode;
     const bool previousHasImage = hasValidImage(m_sceneData);
@@ -373,7 +405,26 @@ void GraphicsEngine::setSceneData(const GraphicsScenePayload& sceneData)
 
     m_hasStandaloneGeometryData = false;
     m_imageSourcePixelText.clear();
-    m_sceneData = sceneData;
+    const GraphicsSceneContent content = sceneData.content;
+    GraphicsScenePayload mergedSceneData = std::move(sceneData);
+    if (!hasSceneContent(content, GraphicsSceneContent::Image))
+    {
+        mergedSceneData.image = std::move(m_sceneData.image);
+    }
+    if (!hasSceneContent(content, GraphicsSceneContent::RangeFrame))
+    {
+        mergedSceneData.rangeFrame = std::move(m_sceneData.rangeFrame);
+    }
+    if (!hasSceneContent(content, GraphicsSceneContent::PointCloud))
+    {
+        mergedSceneData.pointCloud = std::move(m_sceneData.pointCloud);
+    }
+    if (!hasSceneContent(content, GraphicsSceneContent::AuxiliaryImages))
+    {
+        mergedSceneData.intensityImage = std::move(m_sceneData.intensityImage);
+        mergedSceneData.confidenceImage = std::move(m_sceneData.confidenceImage);
+    }
+    m_sceneData = std::move(mergedSceneData);
     if (m_sceneData.image.has_value() && m_sceneData.image->isNull())
     {
         m_sceneData.image.reset();
@@ -457,6 +508,7 @@ void GraphicsEngine::setSceneData(const GraphicsScenePayload& sceneData)
 
 void GraphicsEngine::setDisplayMode(const GraphicsDisplayMode mode)
 {
+    const GraphicsDisplayMode previousMode = m_displayMode;
     switch (mode)
     {
     case GraphicsDisplayMode::Image2D:
@@ -487,6 +539,10 @@ void GraphicsEngine::setDisplayMode(const GraphicsDisplayMode mode)
 
     m_displayMode = mode;
     refreshVisibleBackend();
+    if (previousMode != m_displayMode)
+    {
+        emit displayModeChanged(m_displayMode);
+    }
 }
 
 void GraphicsEngine::setActiveChannel(const RangeFrameChannel channel)
@@ -570,6 +626,22 @@ void GraphicsEngine::resetView()
 GraphicsDisplayMode GraphicsEngine::displayMode() const noexcept
 {
     return m_displayMode;
+}
+
+GraphicsSceneContent GraphicsEngine::preferredSceneContent() const noexcept
+{
+    switch (m_displayMode)
+    {
+    case GraphicsDisplayMode::Image2D:
+        return GraphicsSceneContent::Image | GraphicsSceneContent::RangeFrame;
+    case GraphicsDisplayMode::Range2D:
+    case GraphicsDisplayMode::Surface3D:
+        return GraphicsSceneContent::RangeFrame;
+    case GraphicsDisplayMode::PointCloud3D:
+        return GraphicsSceneContent::PointCloud;
+    }
+
+    return GraphicsSceneContent::All;
 }
 
 RangeFrameChannel GraphicsEngine::activeChannel() const noexcept

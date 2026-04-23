@@ -10,6 +10,8 @@
 #include <vtkOBJReader.h>
 #include <vtkPLYReader.h>
 #include <vtkSTLReader.h>
+
+#include <utility>
 #include <vtkXMLPolyDataReader.h>
 
 VtkViewBackend::VtkViewBackend(QWidget* parent)
@@ -81,6 +83,22 @@ void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
         .arg(frame.height);
 }
 
+void VtkViewBackend::setRangeFrame(RangeFrame&& frame)
+{
+    if (!frame.isValid())
+    {
+        clearData();
+        return;
+    }
+
+    const int width = frame.width;
+    const int height = frame.height;
+    m_widget->setRangeFrame(std::move(frame));
+    m_statusSummary = tr("Surface %1x%2")
+        .arg(width)
+        .arg(height);
+}
+
 void VtkViewBackend::setPointCloud(const PointCloudData& cloud)
 {
     if (!cloud.isValid())
@@ -90,10 +108,25 @@ void VtkViewBackend::setPointCloud(const PointCloudData& cloud)
     }
 
     // Point clouds bypass surface generation and go straight into the VTK point path.
-    m_cloud = cloud;
     m_widget->setPointCloud(cloud);
 
     const std::size_t pointCount = cloud.xyz.size() / 3U;
+    m_statusSummary = tr("Point cloud %1 pts")
+        .arg(pointCount);
+}
+
+void VtkViewBackend::setPointCloud(PointCloudData&& cloud)
+{
+    if (!cloud.isValid())
+    {
+        clearData();
+        return;
+    }
+
+    // Point clouds bypass surface generation and go straight into the VTK point path.
+    const std::size_t pointCount = cloud.xyz.size() / 3U;
+    m_widget->setPointCloud(std::move(cloud));
+
     m_statusSummary = tr("Point cloud %1 pts")
         .arg(pointCount);
 }

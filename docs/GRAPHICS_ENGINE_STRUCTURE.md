@@ -18,6 +18,7 @@
   - `GraphicsEngine` 생성.
   - Basler 2D grab callback을 `setImage()`로 연결.
   - Basler blaze 3D grab callback을 `BlazeAdapter::toScenePayload()` 후 `setSceneData()`로 연결.
+  - 3D callback은 현재 display mode 기반 `GraphicsSceneContent` hint를 adapter에 전달.
   - camera `ready()`는 GUI queue 적용 완료 후 호출해 live frame backpressure를 유지.
 - `src/engine/GraphicsEngine.{h,cpp}`
   - public API.
@@ -27,6 +28,7 @@
 - `src/engine/GraphicsSceneTypes.h`
   - `GraphicsDisplayMode`
   - `RangeFrameChannel`
+  - `GraphicsSceneContent`
   - `ImageColorView`
   - `GraphicsScenePayload`
   - `GraphicsDisplayOptions`
@@ -54,6 +56,7 @@
 - `src/engine/backends/VtkViewBackend.{h,cpp}`
   - 3D backend adapter.
   - range surface, point cloud, geometry file을 `VtkViewWidget`으로 전달.
+  - `RangeFrame`/`PointCloudData` rvalue 전달 경로 보유.
   - 2D image/sequence 처리는 하지 않음.
 - `src/engine/graph/GraphTypes.h`
   - graph request/data/series/statistics 공통 구조.
@@ -71,6 +74,7 @@
   - sensor adapter 경로는 `adapters/<Vendor>/<Product>` 규칙 사용.
 - `src/engine/adapters/Basler/Blaze/BlazeAdapter.{h,cpp}`
   - blaze `CPylonDataContainer`를 `RangeFrame`/`PointCloudData`로 변환.
+  - `Options::content`로 display mode에 필요한 payload만 생성.
 - `src/graphics/ImageViewWidget.{h,cpp}`
   - 경량 2D 렌더러.
   - `QGraphicsView`, zoom, fit, hover text.
@@ -84,6 +88,7 @@
   - VTK 3D 렌더러.
   - surface, point cloud, geometry 표시.
   - 3D point inspection.
+  - Surface topology cache, PointCloud VTK buffer reuse, active actor cache 보유.
   - VTK 2D image pipeline 없음.
 - `src/graphics/GraphicsData.h`
   - `RangeFrame`
@@ -96,11 +101,19 @@
 - `GraphicsEngine::setRangeFrame(const RangeFrame&)`
   - organized range frame 입력.
   - `Range2D` 또는 `Surface3D`에서 사용.
+- `GraphicsEngine::setRangeFrame(RangeFrame&&)`
+  - owned range frame을 scene state로 move.
 - `GraphicsEngine::setPointCloud(const PointCloudData&)`
   - point cloud 입력.
   - `PointCloud3D`에서 사용.
+- `GraphicsEngine::setPointCloud(PointCloudData&&)`
+  - owned point cloud를 scene state로 move.
 - `GraphicsEngine::setSceneData(const GraphicsScenePayload&)`
   - image/range/point cloud 묶음 입력.
+- `GraphicsEngine::setSceneData(GraphicsScenePayload&&)`
+  - live acquisition payload를 scene state로 move.
+- `GraphicsEngine::preferredSceneContent()`
+  - 현재 display mode 기준 acquisition 쪽에 필요한 content hint 반환.
 - `GraphicsEngine::setDisplayMode(GraphicsDisplayMode)`
   - 현재 scene에서 사용 가능한 mode만 허용.
 - `GraphicsEngine::setActiveChannel(RangeFrameChannel)`
@@ -114,6 +127,8 @@
 - `RangeFrame` 원본과 `RangeFrame -> QImage` 결과를 섞지 않음.
 - `PointCloudData`는 외부 라이브러리 타입 없이 연속 buffer만 public API에 노출.
 - invalid payload는 scene state에 저장하지 않거나 mode 전환 대상에서 제외.
+- `GraphicsScenePayload::content`에 없는 modality는 기존 scene state를 유지.
+- live acquisition은 표시 mode 기준 필요한 content만 생성하는 방향.
 
 ## Mode Routing
 핵심 함수: `GraphicsEngine::refreshVisibleBackend()`
@@ -200,10 +215,11 @@
 - organized grid 기반 triangle surface 생성.
 - `xScaleMm`, `yScaleMm`, `zScaleMm`, offset 반영.
 - 기본 scalar coloring.
+- width/height/validMask가 같으면 triangle connectivity 재사용.
+- point/scalar buffer는 매 frame 갱신.
 - VTK 2D image/sequence path는 제거됨.
 
 미완:
-- large frame decimation 정책.
 - normal/shading 고도화.
 - texture/intensity overlay.
 
@@ -218,10 +234,12 @@
 - RGB optional.
 - intensity optional data 구조만 있음.
 - valid mask 검증 있음.
+- `vtkPoints`, `vtkCellArray`, RGB scalar buffer 재사용.
+- 원본 `PointCloudData`를 widget에 중복 보관하지 않음.
+- actor 종류가 같으면 renderer actor/picker 재구성 생략.
 
 미완:
 - intensity coloring.
-- large cloud streaming/downsample.
 - multi-cloud scene composition.
 
 ## File Loading
@@ -230,6 +248,7 @@
 분기:
 - image suffix: `QImage(filePath)` 후 `setImage()`.
 - Gocator CSV: `GraphicsInputFileLoader::loadGocatorCsv()` 후 `setRangeFrame()`, `Surface3D`로 전환.
+- Gocator CSV local frame은 move 전달.
 - geometry: `VtkViewBackend::loadGeometryFile()`.
 
 현재 geometry 지원:
@@ -296,11 +315,12 @@
 - 표시용 image와 측정 원본은 분리.
 - GUI 대형 리디자인 금지. 작은 native-style 개선만.
 - 새 센서는 `adapter -> common data -> engine` 순서로 연결.
+- stream/render 갱신 주기 제한은 성능 개선 후보에서 제외.
 
 ## 현재 미완료
 - `setRangeFrame()` 2D 변환 성능 추가 최적화.
+- 2D image stream `QPixmap::fromImage()` 비용 검토.
 - `Surface3D`, `PointCloud3D` 기능 확장.
-- live 3D camera ingest.
 - sensor adapter 정식화.
 - `GraphicsScenePayload::intensityImage`, `confidenceImage` routing.
 - ImageViewWidget analysis menu/overlay controller 추가 분리.

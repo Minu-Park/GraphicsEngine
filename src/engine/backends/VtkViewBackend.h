@@ -24,7 +24,9 @@ public:
     explicit VtkViewBackend(QWidget* parent = nullptr);
 
     void setRangeFrame(const RangeFrame& frame);
+    void setRangeFrame(RangeFrame&& frame);
     void setPointCloud(const PointCloudData& cloud);
+    void setPointCloud(PointCloudData&& cloud);
     bool loadGeometryFile(const QString& filePath);
     [[nodiscard]] static bool canLoadGeometryFile(const QString& filePath);
     void clearData();
@@ -61,6 +63,5 @@ private:
     QAction* m_actionRotateRight = nullptr;
     QAction* m_actionRotateUp = nullptr;
     QAction* m_actionRotateDown = nullptr;
-    PointCloudData m_cloud;
     QString m_statusSummary;
 };

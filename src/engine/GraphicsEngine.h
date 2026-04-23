@@ -62,6 +62,7 @@ public:
      * 센서 공통 내부 포맷으로 정규화된 range frame이다.
      */
     void setRangeFrame(const RangeFrame& frame);
+    void setRangeFrame(RangeFrame&& frame);
 
     /**
      * @brief point cloud 데이터를 받아 이후 3D backend가 사용할 현재 scene 상태를 갱신한다.
@@ -70,6 +71,7 @@ public:
      * engine 내부 공통 point cloud 구조다.
      */
     void setPointCloud(const PointCloudData& cloud);
+    void setPointCloud(PointCloudData&& cloud);
 
     /**
      * @brief 멀티모달 scene 데이터를 한 번에 전달한다.
@@ -78,6 +80,7 @@ public:
      * image, range, point cloud를 선택적으로 포함하는 상위 입력 컨테이너다.
      */
     void setSceneData(const GraphicsScenePayload& sceneData);
+    void setSceneData(GraphicsScenePayload&& sceneData);
 
     /**
      * @brief 현재 표시 모드를 변경한다.
@@ -121,6 +124,7 @@ public:
      * GraphicsEngine의 활성 표시 모드다.
      */
     [[nodiscard]] GraphicsDisplayMode displayMode() const noexcept;
+    [[nodiscard]] GraphicsSceneContent preferredSceneContent() const noexcept;
 
     /**
      * @brief 현재 활성 채널을 반환한다.
@@ -130,6 +134,9 @@ public:
      */
     [[nodiscard]] RangeFrameChannel activeChannel() const noexcept;
 
+signals:
+    void displayModeChanged(GraphicsDisplayMode mode);
+
 private:
     /**
      * @brief UI palette와 background를 성능 우선 2D 뷰에 맞게 흰색으로 고정한다.
@@ -138,6 +145,9 @@ private:
      * 시스템 다크모드 여부와 무관하게 2D 작업 화면은 흰색 배경을 유지한다.
      */
     void applyLightSurfacePolicy();
+    void applyRangeFrame(RangeFrame&& frame);
+    void applyPointCloud(PointCloudData&& cloud);
+    void applySceneData(GraphicsScenePayload&& sceneData);
 
     /**
      * @brief 현재 scene data와 display mode 조합에 맞는 backend 화면을 갱신한다.

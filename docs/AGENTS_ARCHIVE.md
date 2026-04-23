@@ -488,3 +488,137 @@
 
 - `2026-04-22` `Module Responsibility Rule`
   - `AGENTS.md` Hard Rules에 모듈별 독립 책임 경계 유지와 경계가 애매한 문제의 사용자 협의 원칙을 추가했다.
+
+- `2026-04-22` `Camera Close AccessException Guard`
+  - `QCameraWidget` feature editor 콜백이 `GenApi::INode*` raw pointer를 캡처하지 않고 node name으로 현재 node를 다시 resolve하도록 변경했다.
+  - camera close/disconnect 후 feature widget 정리 중 발생하는 Qt value changed signal이 detach된 GenApi node에 접근하지 않게 차단했다.
+  - Camera node update callback API도 raw `GenApi::INode*` 대신 node name을 전달하도록 바꿔 queued UI 경로의 dangling node 접근을 차단했다.
+  - queued status/rebuild 경로의 `getNodeMap()` 호출을 `rebuildFeaturesIfReady()`로 감싸 close 직후 남은 queued 작업에서 예외가 새지 않게 했다.
+  - `OnDetached()`/`OnDestroyed()`에서도 `_deviceAvailable=false`, stop request, grabbing false dispatch를 보강했다.
+  - `Camera::close()`에서 `DetachDevice()` 후 `DestroyDevice()` 중복 처리를 제거하고 attached device는 `DestroyDevice()` 한 번으로 정리하게 했다.
+  - 검증: `git diff --check` 성공, `git -C Camera diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-22` `Blaze Adapter Orientation Options`
+  - Basler 문서 기준 blaze는 y축이 아래를 향하므로 일반 y-up 3D view에서 뒤집혀 보인다.
+  - `BlazeAdapter::Options`에 2D row/column flip 옵션과 `rotatePointCloudAroundX180` 좌표 보정 옵션을 추가했다.
+  - blaze live 경로는 row flip이 아니라 X축 180도 좌표 보정으로 연결했다.
+  - `RangeFrame`의 range/intensity/confidence 2D 값은 기존 camera image row 순서를 유지하고, Surface/PointCloud geometry만 y-up view에 맞춘다.
+  - 별도 후처리 복사 없이 기존 frame copy 루프 안 destination index/좌표 부호만 조정해 성능 손실을 최소화했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug` 성공.
+
+- `2026-04-22` `Camera Legacy Cleanup`
+  - Camera submodule CMake에서 현재 GraphicsEngine 경로에 쓰이지 않는 PCL/OpenMP/pylonDataProcessing/OpenCV legacy 분기를 제거했다.
+  - 미사용 `Utility/PCL/PCLConverter` 파일을 삭제해 PCL 타입/의존성이 Camera 빌드에 들어오지 않게 했다.
+  - `CameraSystem::createDevice()`의 불필요한 factory 재조회 분기를 제거하고 보관 중인 `_tlFactory`를 직접 사용하게 정리했다.
+  - 검증: `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-22` `Camera Multi Camera Guard`
+  - 멀티카메라 사용 기준으로 CameraSystem/Camera open 경로를 점검했다.
+  - `open("")`이 첫 장치만 고정 시도하지 않고 현재 accessible 장치를 선택하게 했다.
+  - 이름 미매칭/접근 불가 장치가 빈 `CDeviceInfo` fallback으로 잘못 열리지 않게 명시 실패 처리했다.
+  - `addCamera()`가 제거 후에도 중복 allotted number를 만들지 않게 `_nextCameraNumber`를 사용하고, `getCamera()`는 vector index가 아니라 allotted number로 찾게 했다.
+  - 현재 앱 main은 여전히 1개 카메라 dock/1개 GraphicsEngine 표시 경로만 구성되어 있어, 다중 카메라 동시 표시 UI는 별도 확장 필요하다.
+  - 검증: `git diff --check` 성공, `git -C Camera diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-22` `CameraSystem List Accuracy`
+  - `CameraSystem`의 전체 camera list 조회 구조를 재점검했다.
+  - 기존 `getCameraList()`/`getCameraInfo()`는 `_devices` cache만 읽어 호출자가 `updateCameraList()`를 빠뜨리면 stale list가 될 수 있었다.
+  - public 조회/접근성/open 경로가 내부에서 enumerate를 수행하게 하고, `Camera::getUpdatedCameraList()`의 중복 enumerate를 제거했다.
+  - `_devices`/`_cameraList` 접근에 mutex를 추가해 다중 camera widget/refresh 확장 시 list 갱신 경합을 줄였다.
+  - 검증: `git diff --check` 성공, `git -C Camera diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-22` `Camera README Refresh`
+  - Camera submodule `README.md`를 현재 구조/API 기준으로 전면 재작성했다.
+  - `CameraSystem` 최신 enumerate 정책, 2D grab, 특정 카메라 연결, 멀티카메라, 3D multipart, Qt widget/converter, status/node callback, 종료 순서, GraphicsEngine 연결 예를 추가했다.
+  - PCL/OpenCV/pylonDataProcessing 제거 상태와 앱 레벨 다중 표시 제한을 명시했다.
+  - 검증: `git diff --check` 성공, `git -C Camera diff --check` 성공.
+
+- `2026-04-22` `Camera README Polish`
+  - Camera README 상단을 acquisition layer 소개, design goals, capability matrix 중심으로 다듬었다.
+  - 섹션명을 `Build`, `Layout`, `Device Selection`, `Multi-Camera Pattern`, `3D Multipart Acquisition`, `Qt Utilities`, `Constraints`, `GraphicsEngine Integration`으로 정리했다.
+  - 검증: `git diff --check` 성공, `git -C Camera diff --check` 성공.
+
+- `2026-04-23` `Qt Version Downgrade Review`
+  - Qt 6.1~6.4 하향 가능성을 정적 점검했다.
+  - 현재 프로젝트 CMake는 `find_package(Qt6 REQUIRED COMPONENTS Widgets Xml)`라 앱 자체 최소 버전 고정은 없지만, 설치된 `/opt/VTK` 9.6 CMake package가 `find_package(Qt6 6.11 ...)`를 요구해 현재 VTK 그대로는 Qt 6.11 미만 구성 불가로 확인했다.
+  - 코드상 Qt 6.1~6.4 차단 후보는 `QCheckBox::checkStateChanged`뿐이며 `stateChanged(int)`로 교체 가능하다. `QMouseEvent::position()`은 Qt 6.x 유지 시 문제 없음.
+  - Qt 5 하향은 `event->position()` 전부 `pos()` 호환 처리, CMake `qt_add_executable`/`Qt6::` 대상 정리, VTK Qt5 빌드 필요로 별도 작업 범위다.
+
+- `2026-04-23` `Qt 6.4 Target`
+  - 루트 CMake의 Qt 요구 버전을 `find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml)`로 명시했다.
+  - Qt 6.7+에서는 `QCheckBox::checkStateChanged`, Qt 6.4~6.6에서는 `QCheckBox::stateChanged(int)`를 쓰도록 조건부 연결했다.
+  - 현재 로컬 `/opt/VTK` 9.6은 Qt 6.11 package를 요구하므로 Qt 6.4 실제 구성에는 Qt 6.4로 빌드된 VTK package가 필요하다.
+
+- `2026-04-23` `3D Render Performance Review`
+  - blaze 3D 경로를 정적 점검했다.
+  - 현재 `BlazeAdapter::toScenePayload()`가 매 프레임 `RangeFrame`과 `PointCloudData`를 모두 생성하고, Surface3D 표시 중 `VtkViewWidget::rebuildSurfacePipeline()`이 전체 VTK points/cells/scalars를 매번 재생성한다.
+  - Surface3D는 organized grid connectivity까지 매 프레임 재생성하고 scalar range도 재스캔해 CPU 비용이 크다.
+  - PointCloud3D도 매 프레임 vtkPoints/vtkCellArray/colors를 새로 만들며, hover picking은 mouse move마다 VTK pick을 수행한다.
+  - 코드 변경 없음. 제안 중심 분석.
+
+- `2026-04-23` `Surface3D Topology Cache`
+  - `VtkViewWidget` Surface3D 경로에 RangeFrame topology cache를 추가했다.
+  - width/height/validMask가 동일한 연속 프레임에서는 `vtkCellArray` 삼각형 connectivity를 재생성하지 않고 `vtkPoints`와 scalar 값만 갱신한다.
+  - point 갱신 루프에서 scalar min/max를 같이 계산해 별도 `computeScalarRange()` 재스캔을 제거했다.
+  - `clearData()`, `setPointCloud()`, `setPolyData()`에서 surface cache를 무효화한다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-23` `Performance Direction Update`
+  - Surface3D topology cache 체감 개선이 제한적임을 확인했다.
+  - 이후 최적화는 blaze 등 개별 센서 파인튜닝보다 `RangeFrame`, `PointCloudData`, 2D range, 3D surface/point cloud 공통 시퀀스 기준으로 우선 검토한다.
+  - 다음 후보는 payload 생성 정책, 공통 buffer reuse, display mode별 필요 데이터만 생성, VTK point/surface 공통 갱신 경로 정리다.
+
+- `2026-04-23` `Scene Content Policy`
+  - 공통 `GraphicsSceneContent` 플래그를 추가해 payload 생성 요청 범위를 표현하게 했다.
+  - `GraphicsScenePayload`에 생성 content mask를 추가하고, `GraphicsEngine::setSceneData()`는 이번 payload에서 생성하지 않은 modality를 기존 scene state로 유지한다.
+  - `GraphicsEngine::preferredSceneContent()`와 `displayModeChanged` signal을 추가해 현재 표시 mode 기준 필요한 content를 외부 acquisition 경로가 참조할 수 있게 했다.
+  - blaze 3D adapter는 `Options::content`에 따라 `RangeFrame`/`PointCloudData`/intensity/confidence/color 복사를 필요한 경우에만 수행한다.
+  - `main.cpp`의 blaze 3D callback은 atomic content hint를 사용해 camera callback thread에서 GUI state 직접 접근 없이 payload 생성을 줄인다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-23` `PointCloud Buffer Reuse`
+  - `VtkViewWidget` PointCloud3D 경로에서 `vtkPoints`, `vtkCellArray`, `vtkUnsignedCharArray`를 멤버로 재사용하게 했다.
+  - 매 프레임 VTK 객체를 새로 만들지 않고 reset/allocate/insert로 갱신한다.
+  - `VtkViewWidget`/`VtkViewBackend`에 point cloud rvalue overload를 추가하고, backend의 미사용 `m_cloud` 보관 copy를 제거했다.
+  - `GraphicsEngine::setSceneData(GraphicsScenePayload&&)`와 내부 `applySceneData()`를 추가해 acquisition payload가 scene state로 들어올 때 불필요한 상위 payload copy를 줄였다.
+  - `main.cpp`의 3D callback은 GUI thread에서 `setSceneData(std::move(payload))`를 호출한다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-23` `PointCloud Surface Bottleneck Review`
+  - pointcloud/surface 작업 중 이미지 스트림 저하 원인을 공통 운영 경로 기준으로 정적 점검했다.
+  - 우선 후보: `GraphicsEngine::applySceneData()`의 미포함 modality 유지 복사, GUI thread에서 VTK polydata 전체 갱신/Render 수행, `QPixmap::fromImage()` 매 프레임 변환, 2D/3D callback별 `cam->ready()`가 GUI 적용 완료까지 지연되는 구조.
+  - 코드 변경 없음. 분석 기록.
+
+- `2026-04-23` `SceneData Retain Move`
+  - stream/render 갱신 주기 제한은 성능 개선 후보에서 제외하기로 `docs/DEVELOPMENT_GUIDE.md`에 기록했다.
+  - `GraphicsEngine::applySceneData()`에서 payload에 포함되지 않은 기존 image/range/pointcloud/auxiliary 데이터를 복사 유지하지 않고 move 유지하게 바꿨다.
+  - scene content policy 의미는 유지하면서 large vector/QImage optional 복사 비용을 줄였다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-23` `Next 3D Bottleneck Review`
+  - 갱신 주기 제한을 제외하고 다음 병목을 정적 점검했다.
+  - 우선 후보는 `VtkViewWidget::applyActiveActor()`가 Surface3D/PointCloud3D 연속 프레임마다 `RemoveAllViewProps()`, picker list 초기화, actor 재추가를 수행하는 구조다.
+  - `setPointCloud()`도 매 프레임 `m_pointCloudMapper->SetInputData(m_pointCloudData)`를 반복한다.
+  - 다음 개선 방향은 active actor/mode 변경 시에만 actor/picker/mapper 구조를 재설정하고, 연속 frame은 data object 내용만 갱신하는 것이다.
+  - 코드 변경 없음. 분석 기록.
+
+- `2026-04-23` `VTK Active Actor Cache`
+  - `VtkViewWidget`에 active actor kind cache를 추가했다.
+  - Surface3D/PointCloud3D 연속 frame에서 actor 종류가 같으면 `RemoveAllViewProps()`, picker list 초기화, actor 재추가를 건너뛴다.
+  - PointCloud3D는 초기화 때 연결된 mapper input을 유지하고, 연속 frame마다 `SetInputData()`를 반복하지 않게 했다.
+  - pointcloud 무결성 유지를 위해 매 frame `vtkPoints`, `vtkCellArray`, color scalar reset/insert/Modified와 `vtkPolyData` 갱신은 그대로 유지했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-23` `Range PointCloud Move Path`
+  - `GraphicsEngine::setRangeFrame(RangeFrame&&)`와 `setPointCloud(PointCloudData&&)`를 추가하고 내부 공통 적용 함수로 lvalue/rvalue 경로를 합쳤다.
+  - `VtkViewBackend`/`VtkViewWidget`에도 `RangeFrame&&` overload를 추가했다.
+  - Gocator CSV load 경로는 local optional frame을 move 전달한다.
+  - PointCloud3D widget은 원본 `PointCloudData`를 멤버에 중복 보관하지 않고, const/rvalue 입력 모두 현재 frame의 VTK points/verts/colors로 즉시 재구성한다.
+  - camera callback 내부에서 표시 전 추가 processing이 붙어도 마지막 전달 시점에만 move하면 되도록 const API는 유지했다.
+  - 무결성: pointcloud valid 검사와 매 frame VTK buffer reset/insert/Modified/SetScalars 갱신은 유지했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-23` `Current State Docs Refresh`
+  - `AGENTS.md`, `docs/GRAPHICS_ENGINE_STRUCTURE.md`, `docs/DEVELOPMENT_GUIDE.md`를 현재 성능/scene content/rvalue/VTK cache 상태 기준으로 최신화했다.
+  - 문서에 stream/render 갱신 주기 제한 제외 정책, Qt 6.4 요구, 3D payload content hint, Surface topology cache, PointCloud buffer/actor cache 상태를 반영했다.
+  - git 반영 대상: Camera submodule 변경과 루트 변경을 각각 확인 후 반영한다.
