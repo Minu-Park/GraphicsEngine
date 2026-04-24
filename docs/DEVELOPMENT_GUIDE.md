@@ -161,6 +161,8 @@ git diff --check
 - sensor format parser는 adapter에 배치.
 - 실패 시 scene clear 정책 명확화.
 - geometry file은 VTK backend 내부에서 처리.
+- 대용량 geometry file parse는 UI thread에서 직접 block하지 않음.
+- geometry reader worker 완료 후 VTK widget apply는 GUI thread에서만 수행.
 - 샘플/참조 입력은 루트가 아니라 `references/`에 보관.
 
 ### GUI/QSS 수정
@@ -233,6 +235,8 @@ src/engine/adapters/<Vendor>/<Product>/
 - blaze PointCloud3D adapter는 invalid/NaN point를 renderer payload에 넣지 않는다.
 - blaze PointCloud3D adapter가 point-only mode일 때 range image용 `orientedIndex()`를 매 pixel 계산하면 불필요 비용으로 본다.
 - blaze adapter의 per-frame `std::vector` allocation/reserve, RGB triplet 생성 비용은 다음 우선 측정 대상.
+- OpenMP는 optional dependency다. 없을 때도 동일 코드가 serial compile 되어야 한다.
+- VTK object method를 여러 thread에서 직접 두드리는 방식보다 raw buffer fill 후 `Modified()` 경로를 우선한다.
 - picker off 비교 후 주 성능 병목 후보에서 제외. 단, drag/rotate/pan 중 picker 호출 금지는 유지.
 - 3D interaction 끊김은 drag/rotate/pan 중 live VTK buffer apply가 끼어드는지도 확인.
 - API 변경인가: `GraphicsSceneTypes.h`, public method signature 변경 여부 확인.

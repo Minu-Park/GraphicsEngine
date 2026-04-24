@@ -34,6 +34,14 @@
 
 namespace
 {
+#if defined(GRAPHICSENGINE_HAS_OPENMP)
+#define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
+#define GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX _Pragma("omp parallel for reduction(min:minValue) reduction(max:maxValue)")
+#else
+#define GRAPHICSENGINE_OMP_PARALLEL_FOR
+#define GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
+#endif
+
 constexpr double kBackgroundRed = 0.11;
 constexpr double kBackgroundGreen = 0.12;
 constexpr double kBackgroundBlue = 0.14;
@@ -423,11 +431,14 @@ void VtkViewWidget::initializeWidget()
 
     m_surfaceActor->SetMapper(m_surfaceMapper);
     m_surfaceActor->GetProperty()->SetInterpolationToPhong();
+
+    // Enable better performance for large point clouds
     m_pointCloudMapper->SetInputData(m_pointCloudData);
     m_pointCloudMapper->SetColorModeToDirectScalars();
     m_pointCloudMapper->InterpolateScalarsBeforeMappingOff();
     m_pointCloudMapper->SetScaleFactor(0.0);
     m_pointCloudMapper->EmissiveOff();
+
     m_pointCloudActor->SetMapper(m_pointCloudMapper);
     m_pointCloudActor->GetProperty()->SetRepresentationToPoints();
     m_pointCloudActor->GetProperty()->SetPointSize(1.0);
@@ -465,41 +476,38 @@ void VtkViewWidget::rebuildSurfacePipeline(const RangeFrame& frame)
 {
     const std::size_t expectedPoints = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
     const bool hasValidMask = !frame.validMask.empty();
+
+    // Topology is considered changed if resolution or mask presence changes.
+    // Specific point-level topology changes are handled below during the update loop if necessary.
     bool topologyChanged = m_surfaceCacheWidth != frame.width
         || m_surfaceCacheHeight != frame.height
         || m_surfaceCacheHasValidMask != hasValidMask
         || m_surfacePointIds.size() != expectedPoints
         || m_surfacePoints == nullptr
         || m_surfaceTriangles == nullptr
-        || m_surfaceScalars == nullptr
-        || (hasValidMask && m_surfaceValidMask != frame.validMask);
+        || m_surfaceScalars == nullptr;
 
     if (!topologyChanged)
     {
-        const std::size_t nominalValidCount = hasValidMask
-            ? static_cast<std::size_t>(std::count_if(frame.validMask.begin(),
-                                                     frame.validMask.end(),
-                                                     [](const std::uint8_t value) { return value != 0U; }))
-            : expectedPoints;
-        if (m_surfaceValidIndices.size() != nominalValidCount)
+        // Check if any point's renderable status changed (e.g., mask value changed).
+        // If it did, we must rebuild the triangles.
+        for (int y = 0; y < frame.height; ++y)
         {
-            for (int y = 0; y < frame.height && !topologyChanged; ++y)
+            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
+            for (int x = 0; x < frame.width; ++x)
             {
-                for (int x = 0; x < frame.width; ++x)
+                const std::size_t index = rowOffset + static_cast<std::size_t>(x);
+                const bool renderable = isSurfacePointRenderable(frame, index, x, y);
+                const bool cachedRenderable = m_surfacePointIds[index] >= 0;
+                if (renderable != cachedRenderable)
                 {
-                    const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width)
-                                            + static_cast<std::size_t>(x);
-                    const bool renderable = isSurfacePointRenderable(frame, index, x, y);
-                    const bool cachedRenderable = m_surfacePointIds[index] >= 0;
-                    if (renderable != cachedRenderable)
-                    {
-                        topologyChanged = true;
-                        break;
-                    }
+                    topologyChanged = true;
+                    goto topologyCheckDone;
                 }
             }
         }
     }
+topologyCheckDone:
 
     if (topologyChanged)
     {
@@ -508,8 +516,8 @@ void VtkViewWidget::rebuildSurfacePipeline(const RangeFrame& frame)
         m_surfaceScalars = vtkSmartPointer<vtkFloatArray>::New();
         m_surfacePoints->SetDataTypeToFloat();
         m_surfaceScalars->SetName("Height");
-        m_surfacePoints->Allocate(expectedPoints);
-        m_surfaceScalars->Allocate(expectedPoints);
+        m_surfacePoints->Allocate(static_cast<vtkIdType>(expectedPoints));
+        m_surfaceScalars->Allocate(static_cast<vtkIdType>(expectedPoints));
         m_surfacePointIds.assign(expectedPoints, -1);
         m_surfaceValidIndices.clear();
         m_surfaceValidIndices.reserve(expectedPoints);
@@ -523,10 +531,10 @@ void VtkViewWidget::rebuildSurfacePipeline(const RangeFrame& frame)
     {
         for (int y = 0; y < frame.height; ++y)
         {
+            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
             for (int x = 0; x < frame.width; ++x)
             {
-                const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width)
-                                        + static_cast<std::size_t>(x);
+                const std::size_t index = rowOffset + static_cast<std::size_t>(x);
                 if (!isSurfacePointRenderable(frame, index, x, y))
                 {
                     continue;
@@ -545,41 +553,17 @@ void VtkViewWidget::rebuildSurfacePipeline(const RangeFrame& frame)
                 foundValue = true;
             }
         }
-    }
-    else
-    {
-        for (const std::size_t index : m_surfaceValidIndices)
-        {
-            const int x = static_cast<int>(index % static_cast<std::size_t>(frame.width));
-            const int y = static_cast<int>(index / static_cast<std::size_t>(frame.width));
-            const vtkIdType pointId = m_surfacePointIds[index];
-            if (pointId < 0)
-            {
-                continue;
-            }
 
-            const double worldX = rangeFrameWorldX(frame, index, x);
-            const double worldY = rangeFrameWorldY(frame, index, y);
-            const double worldZ = rangeFrameWorldZ(frame, index);
-
-            m_surfacePoints->SetPoint(pointId, worldX, worldY, worldZ);
-            m_surfaceScalars->SetValue(pointId, static_cast<float>(worldZ));
-            minValue = std::min(minValue, worldZ);
-            maxValue = std::max(maxValue, worldZ);
-            foundValue = true;
-        }
-    }
-
-    if (topologyChanged)
-    {
+        // Rebuild triangles only when topology changed
         for (int y = 0; y < frame.height - 1; ++y)
         {
+            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
+            const std::size_t nextRowOffset = rowOffset + static_cast<std::size_t>(frame.width);
             for (int x = 0; x < frame.width - 1; ++x)
             {
-                const std::size_t index00 = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width)
-                                          + static_cast<std::size_t>(x);
+                const std::size_t index00 = rowOffset + static_cast<std::size_t>(x);
                 const std::size_t index10 = index00 + 1U;
-                const std::size_t index01 = index00 + static_cast<std::size_t>(frame.width);
+                const std::size_t index01 = nextRowOffset + static_cast<std::size_t>(x);
                 const std::size_t index11 = index01 + 1U;
 
                 const vtkIdType p00 = m_surfacePointIds[index00];
@@ -590,13 +574,13 @@ void VtkViewWidget::rebuildSurfacePipeline(const RangeFrame& frame)
                 if (p00 >= 0 && p10 >= 0 && p11 >= 0)
                 {
                     const std::array<vtkIdType, 3> triangleA{p00, p10, p11};
-                    m_surfaceTriangles->InsertNextCell(static_cast<vtkIdType>(triangleA.size()), triangleA.data());
+                    m_surfaceTriangles->InsertNextCell(3, triangleA.data());
                 }
 
                 if (p00 >= 0 && p11 >= 0 && p01 >= 0)
                 {
                     const std::array<vtkIdType, 3> triangleB{p00, p11, p01};
-                    m_surfaceTriangles->InsertNextCell(static_cast<vtkIdType>(triangleB.size()), triangleB.data());
+                    m_surfaceTriangles->InsertNextCell(3, triangleB.data());
                 }
             }
         }
@@ -605,6 +589,40 @@ void VtkViewWidget::rebuildSurfacePipeline(const RangeFrame& frame)
         m_surfaceCacheHeight = frame.height;
         m_surfaceCacheHasValidMask = hasValidMask;
         m_surfaceValidMask = frame.validMask;
+    }
+    else
+    {
+        const vtkIdType validPointCount = static_cast<vtkIdType>(m_surfaceValidIndices.size());
+        auto* pointCoordinates = vtkFloatArray::SafeDownCast(m_surfacePoints->GetData());
+        float* pointData = pointCoordinates != nullptr
+            ? pointCoordinates->WritePointer(0, validPointCount * 3)
+            : nullptr;
+        float* scalarData = m_surfaceScalars->WritePointer(0, validPointCount);
+        const int width = frame.width;
+
+        if (pointData != nullptr && scalarData != nullptr)
+        {
+            GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
+            for (vtkIdType pointId = 0; pointId < validPointCount; ++pointId)
+            {
+                const std::size_t index = m_surfaceValidIndices[static_cast<std::size_t>(pointId)];
+                const int x = static_cast<int>(index % static_cast<std::size_t>(width));
+                const int y = static_cast<int>(index / static_cast<std::size_t>(width));
+                const double worldX = rangeFrameWorldX(frame, index, x);
+                const double worldY = rangeFrameWorldY(frame, index, y);
+                const double worldZ = rangeFrameWorldZ(frame, index);
+                const vtkIdType tupleOffset = pointId * 3;
+
+                pointData[tupleOffset] = static_cast<float>(worldX);
+                pointData[tupleOffset + 1] = static_cast<float>(worldY);
+                pointData[tupleOffset + 2] = static_cast<float>(worldZ);
+                scalarData[pointId] = static_cast<float>(worldZ);
+                minValue = std::min(minValue, worldZ);
+                maxValue = std::max(maxValue, worldZ);
+            }
+
+            foundValue = validPointCount > 0;
+        }
     }
 
     m_surfacePoints->Modified();
@@ -684,8 +702,12 @@ void VtkViewWidget::rebuildPointCloudPipeline(const PointCloudData& cloud)
             : nullptr;
         const float nan = std::numeric_limits<float>::quiet_NaN();
 
-        for (std::size_t index = 0; index < pointCount; ++index)
+        const vtkIdType pointCountSigned = static_cast<vtkIdType>(pointCount);
+
+        GRAPHICSENGINE_OMP_PARALLEL_FOR
+        for (vtkIdType pointId = 0; pointId < pointCountSigned; ++pointId)
         {
+            const std::size_t index = static_cast<std::size_t>(pointId);
             const bool valid = cloud.validMask[index] != 0U;
             coordinateData[index * 3U] = valid ? cloud.xyz[index * 3U] : nan;
             coordinateData[index * 3U + 1U] = valid ? cloud.xyz[index * 3U + 1U] : nan;
@@ -710,6 +732,9 @@ void VtkViewWidget::rebuildPointCloudPipeline(const PointCloudData& cloud)
         m_pointCloudColors->Modified();
     }
 }
+
+#undef GRAPHICSENGINE_OMP_PARALLEL_FOR
+#undef GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
 
 void VtkViewWidget::invalidateSurfaceCache()
 {

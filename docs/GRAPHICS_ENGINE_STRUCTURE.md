@@ -59,6 +59,8 @@
   - 3D backend adapter.
   - range surface, point cloud, geometry file을 `VtkViewWidget`으로 전달.
   - `RangeFrame`/`PointCloudData` rvalue 전달 경로 보유.
+  - geometry file은 `QtConcurrent::run`으로 worker thread에서 읽고 완료 시 GUI thread에 apply.
+  - geometry 비동기 로드 시작/완료 signal 보유.
   - 2D image/sequence 처리는 하지 않음.
 - `src/engine/graph/GraphTypes.h`
   - graph request/data/series/statistics 공통 구조.
@@ -221,9 +223,9 @@
 - `xScaleMm`, `yScaleMm`, `zScaleMm`, offset 반영.
 - 기본 scalar coloring.
 - width/height/validMask가 같으면 triangle connectivity 재사용.
-- point/scalar buffer는 topology 유지 시 cached point id 기준으로 갱신.
+- topology 유지 시 point/scalar buffer는 raw float buffer write 중심으로 갱신.
 - `setRangeFrame(const RangeFrame&)`에서 widget 내부 `RangeFrame` deep copy 없음.
-- raw VTK pointer update 경로는 체감 저하로 제거됨.
+- OpenMP는 선택 감지일 때만 surface fast path loop에 적용된다.
 - VTK 2D image/sequence path는 제거됨.
 
 미완:
@@ -274,6 +276,7 @@
 - `stl`
 - `obj`
 - `vtp`
+- geometry reader는 worker thread에서 파싱 후 GUI thread에서 actor apply.
 
 ## Chrome/UI
 - display mode 선택은 하단 statusbar mode popup.

@@ -13,6 +13,8 @@
 
 #include <utility>
 #include <vtkXMLPolyDataReader.h>
+#include <QtConcurrent/QtConcurrentRun>
+#include <QFutureWatcher>
 
 VtkViewBackend::VtkViewBackend(QWidget* parent)
     : QWidget(parent)
@@ -134,50 +136,68 @@ void VtkViewBackend::setPointCloud(PointCloudData&& cloud)
 bool VtkViewBackend::loadGeometryFile(const QString& filePath)
 {
     const QString suffix = QFileInfo(filePath).suffix().toLower();
-
-    vtkSmartPointer<vtkPolyData> polyData;
-    if (suffix == "ply")
-    {
-        auto plyReader = vtkSmartPointer<vtkPLYReader>::New();
-        plyReader->SetFileName(filePath.toUtf8().constData());
-        plyReader->Update();
-        polyData = plyReader->GetOutput();
-    }
-    else if (suffix == "stl")
-    {
-        auto stlReader = vtkSmartPointer<vtkSTLReader>::New();
-        stlReader->SetFileName(filePath.toUtf8().constData());
-        stlReader->Update();
-        polyData = stlReader->GetOutput();
-    }
-    else if (suffix == "obj")
-    {
-        auto objReader = vtkSmartPointer<vtkOBJReader>::New();
-        objReader->SetFileName(filePath.toUtf8().constData());
-        objReader->Update();
-        polyData = objReader->GetOutput();
-    }
-    else if (suffix == "vtp")
-    {
-        auto xmlReader = vtkSmartPointer<vtkXMLPolyDataReader>::New();
-        xmlReader->SetFileName(filePath.toUtf8().constData());
-        xmlReader->Update();
-        polyData = xmlReader->GetOutput();
-    }
-    else
+    if (!canLoadGeometryFile(filePath))
     {
         return false;
     }
 
-    if (polyData == nullptr || polyData->GetNumberOfPoints() == 0)
-    {
-        return false;
-    }
+    emit loadingStarted();
 
-    m_widget->setPolyData(polyData);
-    m_statusSummary = tr("Geometry %1 pts / %2 cells")
-        .arg(polyData->GetNumberOfPoints())
-        .arg(polyData->GetNumberOfCells());
+    auto* watcher = new QFutureWatcher<vtkSmartPointer<vtkPolyData>>(this);
+    connect(watcher, &QFutureWatcher<vtkSmartPointer<vtkPolyData>>::finished, this, [this, watcher, filePath]()
+    {
+        vtkSmartPointer<vtkPolyData> polyData = watcher->result();
+        watcher->deleteLater();
+
+        if (polyData == nullptr || polyData->GetNumberOfPoints() == 0)
+        {
+            emit loadingFinished(false);
+            return;
+        }
+
+        m_widget->setPolyData(polyData);
+        m_statusSummary = tr("Geometry %1 pts / %2 cells")
+            .arg(polyData->GetNumberOfPoints())
+            .arg(polyData->GetNumberOfCells());
+
+        emit loadingFinished(true);
+    });
+
+    auto future = QtConcurrent::run([filePath, suffix]() -> vtkSmartPointer<vtkPolyData>
+    {
+        vtkSmartPointer<vtkPolyData> polyData;
+        if (suffix == "ply")
+        {
+            auto plyReader = vtkSmartPointer<vtkPLYReader>::New();
+            plyReader->SetFileName(filePath.toUtf8().constData());
+            plyReader->Update();
+            polyData = plyReader->GetOutput();
+        }
+        else if (suffix == "stl")
+        {
+            auto stlReader = vtkSmartPointer<vtkSTLReader>::New();
+            stlReader->SetFileName(filePath.toUtf8().constData());
+            stlReader->Update();
+            polyData = stlReader->GetOutput();
+        }
+        else if (suffix == "obj")
+        {
+            auto objReader = vtkSmartPointer<vtkOBJReader>::New();
+            objReader->SetFileName(filePath.toUtf8().constData());
+            objReader->Update();
+            polyData = objReader->GetOutput();
+        }
+        else if (suffix == "vtp")
+        {
+            auto xmlReader = vtkSmartPointer<vtkXMLPolyDataReader>::New();
+            xmlReader->SetFileName(filePath.toUtf8().constData());
+            xmlReader->Update();
+            polyData = xmlReader->GetOutput();
+        }
+        return polyData;
+    });
+
+    watcher->setFuture(future);
     return true;
 }
 

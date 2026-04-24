@@ -40,11 +40,14 @@
 - 2D view는 흰색 작업면과 중앙 정렬을 기본으로 유지한다.
 - VTK backend는 3D 전용이다. 2D image/sequence 처리는 `ImageViewBackend` 경로만 사용한다.
 - `Surface3D`는 topology cache를 유지하되 point/scalar buffer는 매 frame 갱신한다.
+- `Surface3D` fast path는 topology 유지 시 raw float buffer 갱신 중심으로 동작한다.
 - `PointCloud3D`는 `vtkPointGaussianMapper`와 VTK raw array 갱신 경로를 사용한다.
 - `PointCloud3D`는 `Verts` cell topology를 만들지 않는다.
 - static point-only geometry 파일도 surface mapper가 아니라 PointCloud3D point mapper로 표시한다.
 - `PointCloud3D` apply는 surface cache를 clear/invalidate하지 않는다.
 - blaze PointCloud3D adapter는 finite point만 renderer payload로 전달한다.
+- geometry file load는 `VtkViewBackend`에서 `QtConcurrent::run` 기반 비동기 reader path를 사용한다.
+- `VtkViewBackend`는 geometry 비동기 로드 시작/완료 signal을 제공한다.
 - 3D point picking은 hover 전용이며 drag/rotate/pan 중에는 수행하지 않는다.
 - picker off 비교 후 주 성능 병목 후보에서 제외했다.
 - blaze 3D live는 stale frame을 쌓지 않고 최신 frame만 GUI thread에 적용한다.
@@ -55,8 +58,10 @@
 
 ## 빌드 전제
 - `Qt6 Widgets`
+- `Qt6 Concurrent`
 - CMake 기준 Qt 최소 요구는 6.4
 - `VTK` with Qt support (`QVTKOpenGLNativeWidget`)
+- OpenMP는 선택 사항이며, 감지될 때만 병렬 loop를 활성화한다
 - 로컬 `/opt/VTK` package는 별도 Qt 버전을 요구할 수 있음
 - `Camera` submodule 사용 시 Basler pylon SDK
 

@@ -52,6 +52,8 @@ signals:
      * point id, 좌표, scalar 요약 문자열이다.
      */
     void hoverInfoChanged(const QString& text);
+    void loadingStarted();
+    void loadingFinished(bool success);
 
 private:
     VtkViewWidget* m_widget = nullptr;

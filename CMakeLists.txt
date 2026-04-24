@@ -14,7 +14,9 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent)
+find_package(OpenMP QUIET)
+
 find_package(VTK REQUIRED COMPONENTS
     CommonCore
     CommonDataModel
@@ -84,6 +86,7 @@ target_include_directories(GraphicsEngine
 target_link_libraries(GraphicsEngine
     PRIVATE
         Qt6::Widgets
+        Qt6::Concurrent
         VTK::CommonCore
         VTK::CommonDataModel
         VTK::FiltersCore
@@ -97,6 +100,11 @@ target_link_libraries(GraphicsEngine
         VTK::RenderingContextOpenGL2
         VTK::GUISupportQt
 )
+
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(GraphicsEngine PRIVATE OpenMP::OpenMP_CXX)
+    target_compile_definitions(GraphicsEngine PRIVATE GRAPHICSENGINE_HAS_OPENMP=1)
+endif()
 
 if(TARGET VTK::GUISupportQt)
     vtk_module_autoinit(

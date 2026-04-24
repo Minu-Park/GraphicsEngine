@@ -772,3 +772,18 @@
   - 구조 문서의 PointCloud 경로 설명에서 이미 제거된 `vertices` 생성 표현을 실제 구현인 raw array 갱신 경로로 교체했다.
   - README의 PointCloud3D 설명 중 어색한 표현을 정리했다.
   - 문서 결함은 현재 기준으로 위 두 건이 명시적 오류였고, 나머지 주요 상태 서술은 코드와 대체로 일치함을 확인했다.
+
+- `2026-04-24` `Optional OpenMP Guard And Safe Buffer Update`
+  - `CMakeLists.txt`에 `find_package(OpenMP QUIET)`를 추가하고, 감지된 경우에만 `OpenMP::OpenMP_CXX` 링크와 `GRAPHICSENGINE_HAS_OPENMP` define을 넣었다.
+  - `VtkViewWidget.cpp`의 무조건 `omp.h` include를 제거하고 OpenMP pragma를 compile-time guard로 감쌌다.
+  - Surface3D topology 재사용 fast path는 `vtkPoints::SetPoint()`/`vtkFloatArray::SetValue()` 직접 병렬 호출 대신 raw float buffer를 받아 index별로 채우는 방식으로 정리했다.
+  - PointCloud3D valid-mask path도 같은 guard를 적용해 OpenMP 없는 툴체인에서 그대로 serial compile 되게 맞췄다.
+  - 현재 로컬 VTK 9.6에 없는 `vtkPointGaussianMapper::SetSplatDistance()` 호출을 제거했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine` 성공.
+
+- `2026-04-24` `Docs Refresh And Git`
+  - `README.md`, `docs/GRAPHICS_ENGINE_STRUCTURE.md`, `docs/DEVELOPMENT_GUIDE.md`, `AGENTS.md`, `docs/REPORT.md`를 현재 코드 상태 기준으로 최신화했다.
+  - 비동기 geometry load, optional OpenMP 연결, Surface3D raw buffer fast path, Vtk backend loading signal 상태를 문서에 반영했다.
+  - performance report는 이미 반영된 항목과 남은 후보를 구분하도록 정리했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine` 성공.
+  - git 반영함.
