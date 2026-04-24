@@ -19,7 +19,8 @@
   - Basler 2D grab callback을 `setImage()`로 연결.
   - Basler blaze 3D grab callback을 `BlazeAdapter::toScenePayload()` 후 `setSceneData()`로 연결.
   - 3D callback은 현재 display mode 기반 `GraphicsSceneContent` hint를 adapter에 전달.
-  - camera `ready()`는 GUI queue 적용 완료 후 호출해 live frame backpressure를 유지.
+  - 2D camera `ready()`는 GUI queue 적용 완료 후 호출해 live frame backpressure를 유지.
+  - blaze 3D live는 `LatestBlazeSceneDispatcher`가 최신 frame만 보관하고 stale pending frame을 교체한다. 이 경로는 enqueue 후 `cam->ready()`를 호출한다.
 - `src/engine/GraphicsEngine.{h,cpp}`
   - public API.
   - scene data 보관.
@@ -220,7 +221,7 @@
 - `xScaleMm`, `yScaleMm`, `zScaleMm`, offset 반영.
 - 기본 scalar coloring.
 - width/height/validMask가 같으면 triangle connectivity 재사용.
-- point/scalar buffer는 매 frame 갱신.
+- point/scalar buffer는 topology 유지 시 cached point id 기준으로 갱신.
 - `setRangeFrame(const RangeFrame&)`에서 widget 내부 `RangeFrame` deep copy 없음.
 - raw VTK pointer update 경로는 체감 저하로 제거됨.
 - VTK 2D image/sequence path는 제거됨.
@@ -233,17 +234,26 @@
 1. `GraphicsEngine::setPointCloud()`
 2. `VtkViewBackend::setPointCloud()`
 3. `VtkViewWidget::setPointCloud()`
-4. VTK points/vertices 생성.
+4. VTK point buffer/raw array 갱신.
 
 현재 상태:
 - XYZ 필수.
 - RGB optional.
 - intensity optional data 구조만 있음.
 - valid mask 검증 있음.
-- `vtkPoints`, `vtkCellArray`, RGB scalar buffer 재사용.
+- `vtkPointGaussianMapper` 기반.
+- `vtkPoints`, `vtkFloatArray`, RGB scalar buffer 재사용.
 - 원본 `PointCloudData`를 widget에 중복 보관하지 않음.
 - actor 종류가 같으면 renderer actor/picker 재구성 생략.
-- point/vertex/color tuple은 매 frame reset/insert/Modified로 갱신.
+- `Verts` cell topology는 만들지 않음.
+- point/color 값은 raw array copy로 갱신하고 point count/RGB 구성 변경 시 array tuple 수만 재설정.
+- static point-only `vtkPolyData`는 surface actor 대신 PointCloud3D actor로 라우팅.
+- invalid mask는 point count를 압축하지 않고 invalid coordinate를 NaN으로 갱신한다.
+- blaze adapter는 PointCloud3D payload 생성 시 finite point만 push해 VTK upload point count를 실제 valid point count로 줄인다.
+- PointCloud3D apply는 Surface3D data/cache를 clear/invalidate하지 않는다.
+- point picking은 버튼 없는 hover에서만 수행하고 drag/rotate/pan 중에는 건너뛴다.
+- picker off 비교 후 주 성능 병목 후보에서 제외.
+- drag/rotate/pan 중 live frame이 도착하면 heavy VTK buffer apply를 건너뛰고 interaction render를 우선한다.
 
 미완:
 - intensity coloring.
@@ -296,7 +306,8 @@
 - `VtkViewWidget` mouse move.
 - `vtkPointPicker` 기반.
 - XYZ, scalar/RGB 표시.
-- resize/render 중 pick 부담 주의.
+- point size 기본값은 1px.
+- picker는 주 성능 병목 후보에서 제외. drag/rotate/pan 중 picker 호출 금지는 유지.
 
 ## 자주 고치는 위치
 - live camera image 변환: `src/main.cpp`, `Camera/C++/Utility/Qt/QtConverter.h`
@@ -324,11 +335,17 @@
 - GUI 대형 리디자인 금지. 작은 native-style 개선만.
 - 새 센서는 `adapter -> common data -> engine` 순서로 연결.
 - stream/render 갱신 주기 제한은 성능 개선 후보에서 제외.
+- 2D `cam->ready()` 기반 permit/backpressure는 유지한다.
+- blaze 3D live는 최신 프레임 병합 큐로 stale GUI apply를 폐기한다.
+- `GRAPHICSENGINE_BLAZE_PROFILE=1` 로그는 adapter/apply 시간과 renderer 전달 point count를 함께 출력한다.
 - `cmake-*`, IDE 파일, `autosync.sh`는 git 추적하지 않음.
 
 ## 현재 미완료
 - 2D image stream `QPixmap::fromImage()` 비용 검토.
-- PointCloud3D 대용량 buffer 갱신 최적화.
+- blaze PointCloud3D adapter point-only mode에서 `orientedIndex()` 계산 제거.
+- blaze adapter `PointCloudData`/RGB vector per-frame allocation 재사용 구조 검토.
+- RGB triplet point color의 bandwidth 비용과 성능 모드 정책 검토.
+- Surface3D scalar range 갱신 정책 분리.
 - `Surface3D`, `PointCloud3D` 기능 확장.
 - sensor adapter 정식화.
 - `GraphicsScenePayload::intensityImage`, `confidenceImage` routing.

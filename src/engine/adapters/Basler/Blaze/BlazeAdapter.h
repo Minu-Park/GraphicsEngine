@@ -19,11 +19,15 @@ public:
         constexpr Options(const bool flipVertical = false,
                           const bool flipHorizontal = false,
                           const bool rotatePointCloudAroundX180 = false,
-                          const GraphicsSceneContent content = GraphicsSceneContent::All) noexcept
+                          const GraphicsSceneContent content = GraphicsSceneContent::All,
+                          const bool includeRangeAuxiliaryChannels = true,
+                          const bool includePointCloudColors = true) noexcept
             : flipVertical(flipVertical)
             , flipHorizontal(flipHorizontal)
             , rotatePointCloudAroundX180(rotatePointCloudAroundX180)
             , content(content)
+            , includeRangeAuxiliaryChannels(includeRangeAuxiliaryChannels)
+            , includePointCloudColors(includePointCloudColors)
         {
         }
 
@@ -31,6 +35,8 @@ public:
         bool flipHorizontal;
         bool rotatePointCloudAroundX180;
         GraphicsSceneContent content;
+        bool includeRangeAuxiliaryChannels;
+        bool includePointCloudColors;
     };
 
     [[nodiscard]] static std::optional<GraphicsScenePayload> toScenePayload(

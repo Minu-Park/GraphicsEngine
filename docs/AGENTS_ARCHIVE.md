@@ -654,3 +654,121 @@
   - `README.md`, `docs/GRAPHICS_ENGINE_STRUCTURE.md`, `docs/DEVELOPMENT_GUIDE.md`를 최신 구조와 병목 현황 기준으로 갱신했다.
   - 문서에 `references/` 추적, `cmake-*`/`autosync.sh` 비추적, raw VTK update 제거, Range2D 변환/hover 복사 제거 상태를 반영했다.
   - 검증 후 git 반영 예정.
+
+- `2026-04-24` `Surface Topology Fast Path Review`
+  - `VtkViewWidget::rebuildSurfacePipeline()`를 재점검한 결과, width/height/validMask 동일 frame에서도 `vtkCellArray`만 재사용하고 `vtkPoints`/scalar는 `Reset()+InsertNext...`로 다시 채우고 있음을 확인했다.
+  - topology 유지 frame에서는 캐시된 valid index/point-id 순서를 사용해 `vtkPoints::SetPoint()`와 `vtkFloatArray::SetValue()`만 수행하도록 수정했다.
+  - 삼각형 connectivity 재계산은 계속 width/height/validMask 변경 시에만 수행한다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-24` `Surface Finite Stability`
+  - `Surface3D` 공통 안정성 강화를 위해 surface renderable 조건에 `validMask`뿐 아니라 `world x/y/z` finite 여부를 포함했다.
+  - 정상 `validMask` 스트림은 기존 fast path를 유지하고, finite 제외점이 실제로 존재해 cached valid count와 nominal valid count가 어긋나는 경우에만 topology mismatch scan을 수행한다.
+  - 이를 통해 `NaN/Inf` 좌표가 VTK point/scalar로 직접 들어가는 경로를 막고, finite 분포 변화 시 surface topology를 다시 구성한다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-24` `Blaze Pipeline Trace`
+  - blaze 실시간 3D 경로를 정적 추적한 결과, `Camera::grab()`이 permit 1개로 acquisition thread를 직렬화하고 `cam->ready()`는 `BlazeAdapter::toScenePayload()`와 GUI thread `setSceneData()` 적용 이후에만 호출되는 구조임을 확인했다.
+  - 병목 실측을 위해 `GRAPHICSENGINE_BLAZE_PROFILE=1` 환경변수로 활성화되는 profiling log를 `src/main.cpp`에 추가했다.
+  - 로그는 30 frame마다 adapter 변환 시간, GUI queue 대기 시간, GUI apply 시간 평균을 `CameraSystem::syslog`로 출력한다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-24` `Blaze Profile Interpretation`
+  - 사용자 정책에 따라 `cam->ready()` 기반 permit/backpressure는 의도된 processing gate로 간주하고 이후 성능 개선 후보에서 제외하기로 문서화했다.
+  - blaze profile log 기준 초반 `avgAdapterMs` 약 8ms, `avgApplyMs` 약 7ms 수준이던 경로가 mode 순회 이후 `avgQueueMs` 약 74ms, `avgApplyMs` 약 21ms까지 상승했다.
+  - 해석상 현재 주 병목은 acquisition gate 자체가 아니라 GUI thread 대기와 3D apply 누적이며, 특히 `Surface3D`/`PointCloud3D` 적용 비용이 steady-state throughput을 누르고 있는 상태다.
+  - 다음 우선 후보는 `BlazeAdapter`의 mode별 불필요 channel 복사 축소와 `VtkViewWidget` point cloud/surface apply 비용 추가 절감이다.
+
+- `2026-04-24` `Blaze Surface Aux Copy Trim`
+  - blaze 3D callback에 현재 `GraphicsDisplayMode` atomic hint를 추가해 adapter가 `Range2D`와 `Surface3D`를 구분할 수 있게 했다.
+  - `BlazeAdapter::Options`에 `includeRangeAuxiliaryChannels`를 추가하고, `Surface3D`에서는 `RangeFrame`의 intensity/confidence 복사를 건너뛰게 수정했다.
+  - `Range2D`는 기존처럼 intensity/confidence 채널을 유지하고, `PointCloud3D`는 point color용 intensity 복사를 그대로 유지한다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-24` `3D Adapter Render Pipeline Review`
+  - 3D adapter/render 경로를 정적 점검했다.
+  - adapter는 SDK 타입을 `RangeFrame`/`PointCloudData`로 정규화하고, 현재 display mode hint로 필요한 payload만 생성한다.
+  - 남은 adapter 비용 후보는 blaze `RangeFrame`/`PointCloudData`의 per-frame vector resize/fill, validMask 생성, PointCloud3D intensity->RGB 복사다.
+  - render pipeline은 Surface3D topology cache, PointCloud3D VTK 객체 재사용, active actor cache가 적용되어 있으나, 매 frame CPU buffer 갱신과 VTK `Modified()`/render 적용 비용은 그대로 남아 있다.
+  - 다음 우선 후보는 all-valid organized frame의 validMask 생략/토폴로지 정책, PointCloud3D organized fast path, 색상 없는 point cloud 옵션, Surface3D scalar range 갱신 정책 분리다.
+
+- `2026-04-24` `PointCloud3D Speed First Path`
+  - 포인트 다운샘플링 없이 PointCloud3D 갱신 경로를 모듈 단위로 재점검하고 수정했다.
+  - blaze adapter는 all-valid frame에서 `validMask` 생성을 생략하고, invalid point가 실제로 나올 때만 mask를 materialize한다.
+  - PointCloud3D color는 유지한다. blaze live에서도 intensity 기반 RGB point color 생성을 유지한다.
+  - 느려진 cached point id + `SetPoint()`/`SetTypedTuple()` 경로를 버리고, `vtkFloatArray`/`vtkUnsignedCharArray` raw buffer copy 중심으로 바꿨다.
+  - `VtkViewWidget` PointCloud3D는 point count, mask, RGB 유무가 같으면 `vtkCellArray` vertex topology를 재생성하지 않는다.
+  - 연속 Surface3D/PointCloud3D frame에서는 반대쪽 VTK cache를 매번 무효화하지 않고 실제 actor 전환 시에만 정리한다.
+  - blaze profiling이 꺼져 있으면 frame별 `steady_clock::now()` 호출도 하지 않게 했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 성공.
+
+- `2026-04-24` `PointCloud Interaction Pick Trim`
+  - PointCloud3D drag/rotate 중 프레임 드랍 후보를 렌더 경로 기준으로 재점검했다.
+  - `TrackingVtkWidget::mouseMoveEvent()`가 VTK interactor 처리 후 매 mouse move마다 `vtkPointPicker::Pick()`을 수행해 interaction render와 picking 비용이 겹치는 구조를 확인했다.
+  - point picking은 버튼 없는 hover에서만 수행하고, drag/rotate/pan 중에는 picker 호출을 건너뛰도록 변경했다.
+  - 검증: `cmake --build cmake-build-debug --target GraphicsEngine` 성공.
+
+- `2026-04-24` `Blaze 3D Latest Frame Display`
+  - blaze 3D live가 GUI apply 완료까지 acquisition permit을 붙잡아 interaction 중 주기적 hitch를 만들 수 있는 구조를 수정했다.
+  - `LatestBlazeSceneDispatcher`를 추가해 GUI thread에는 최신 3D scene만 적용하고, 아직 적용 전인 stale pending scene은 새 frame으로 교체한다.
+  - blaze 3D callback은 payload enqueue 후 `cam->ready()`를 호출한다. 2D image callback의 GUI apply backpressure는 유지한다.
+  - `VtkViewWidget`은 drag/rotate/pan 중 도착한 live frame의 heavy VTK buffer apply를 건너뛰어 pointer interaction을 우선한다.
+  - 검증: `cmake --build cmake-build-debug --target GraphicsEngine` 성공.
+
+- `2026-04-24` `PointCloud Topology Mask Decoupling`
+  - blaze viewer 대비 느린 원인을 추가 점검해, invalid mask 변화가 PointCloud3D vertex topology 재생성으로 이어지는 구조를 수정했다.
+  - PointCloud3D는 point count/RGB 구성만 topology 변경 조건으로 사용하고, invalid mask는 point count를 압축하지 않고 invalid coordinate를 NaN으로 갱신한다.
+  - blaze PointCloud3D adapter는 point cloud validMask 생성을 생략해 mask materialize와 mask 비교 비용을 제거했다.
+  - point mapper는 direct scalar mode를 명시하고, topology 유지 frame에서는 `vtkPolyData::Modified()` 호출을 피한다.
+  - point size를 2px에서 1px로 낮춰 fill cost를 줄였다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine` 성공.
+
+- `2026-04-24` `PointCloud Surface Isolation`
+  - PointCloud3D apply 시 surface 쪽을 건드리는지 재점검했다.
+  - steady-state PointCloud3D는 surface rebuild를 수행하지 않았지만, `applyPointCloudData()`가 surface data/cache 잔존 여부를 검사해 `Initialize()`/`invalidateSurfaceCache()`를 호출하는 전환 비용이 있었다.
+  - PointCloud3D apply에서 surface clear/invalidate를 제거했다. actor 전환은 `applyActiveActor()`가 active actor kind 기준으로 처리한다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine` 성공.
+
+- `2026-04-24` `Blaze PointCloud Finite Payload`
+  - render pipeline/adapter 흐름을 재점검한 결과, viewport에 보이는 점이 적어도 blaze PointCloud3D adapter가 전체 `Coord3D_ABC32f` 픽셀을 `PointCloudData::xyz`로 만들어 VTK에 전체 buffer를 업로드하는 구조가 핵심 병목으로 판단됐다.
+  - PointCloud3D adapter는 finite point만 `PointCloudData`에 push하고, invalid/NaN point는 renderer payload 생성 단계에서 제외한다.
+  - point color는 intensity component를 같은 loop에서 읽어 finite point에만 RGB로 push한다.
+  - PointCloud3D용 기존 전체 intensity->RGB 복사 helper를 제거했다.
+  - `GRAPHICSENGINE_BLAZE_PROFILE=1` 로그에 renderer 전달 point count를 추가했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine` 성공.
+
+- `2026-04-24` `PointCloud Static Interaction Mapper`
+  - stream이 아닌 정적 point cloud 파일도 이동/회전 시 끊기는 문제를 렌더 path 기준으로 점검했다.
+  - 기존 point cloud path는 `vtkPolyDataMapper + Verts` cell topology를 사용해 단순 point 표시에도 cell geometry 비용이 붙었다.
+  - PointCloud3D mapper를 `vtkPointGaussianMapper`로 바꾸고 `SetScaleFactor(0.0)`로 단순 point 렌더링 경로를 사용하게 했다.
+  - PointCloud3D 갱신 path에서 `Verts` cell array 생성을 제거하고 `vtkFloatArray` 좌표/RGB scalar array만 갱신한다.
+  - static point-only `vtkPolyData` 파일은 Surface3D mapper가 아니라 PointCloud3D point mapper로 라우팅한다.
+  - 검증: `cmake --build cmake-build-debug --target GraphicsEngine` 성공.
+
+- `2026-04-24` `PointCloud Remaining Performance Candidates`
+  - 추가 개선 후보를 render pipeline/adapter 기준으로 점검했다.
+  - 1순위 후보는 blaze PointCloud3D adapter의 point-only mode에서도 `orientedIndex()`를 매 pixel 계산하는 불필요 비용이다. PointCloud3D만 생성할 때는 range image index가 필요 없다.
+  - 2순위 후보는 `BlazeAdapter::toScenePayload()`가 매 frame `PointCloudData::xyz`와 RGB vector를 새로 allocation/reserve하는 구조다. reusable payload buffer 또는 adapter-local scratch buffer가 필요하다.
+  - 3순위 후보는 point color RGB triplet 생성/업로드 bandwidth다. 현재는 color 유지가 요구사항이므로 제거하지 않았고, 향후 성능 모드 정책으로 분리할 수 있다.
+  - 4순위 후보는 버튼 없는 hover에서도 point 수가 많을 때 `vtkPointPicker::Pick()`가 빈번히 발생하는 비용이다. drag 중 pick은 제거됐지만, hover pick coalescing 또는 pixel movement threshold가 추가 후보다.
+  - 5순위 후보는 Surface3D의 frame별 scalar min/max scan과 `SetScalarRange()` 갱신 정책이다. PointCloud3D 직접 병목은 아니지만 mode 전환/복합 scene에서 GUI thread 시간을 계속 쓴다.
+  - `AGENTS.md`, `README.md`, `docs/GRAPHICS_ENGINE_STRUCTURE.md`, `docs/DEVELOPMENT_GUIDE.md`에 다음 작업 후보로 기록했다.
+
+- `2026-04-24` `Temporary Hover Picker Disable`
+  - 성능 비교를 위해 3D hover `vtkPointPicker::Pick()` 경로를 임시 비활성화했다.
+  - `VtkViewWidget.cpp`에 `kEnable3DHoverPointPicking = false` gate를 추가했다.
+  - `setPointInspectionEnabled(true)`가 호출되어도 gate가 꺼져 있으면 hover text를 비우고 pick은 수행하지 않는다.
+  - 재활성화는 `kEnable3DHoverPointPicking` 값을 true로 바꾸는 방식으로 제한했다.
+
+- `2026-04-24` `Hover Picker Candidate Excluded`
+  - picker off 비교 후 성능 문제가 여전히 발생해 hover picker를 주 병목 후보에서 제외했다.
+  - `kEnable3DHoverPointPicking` 임시 gate 변경은 되돌렸다.
+  - 기존 정책대로 point picking은 버튼 없는 hover에서만 수행하고, drag/rotate/pan 중 picker 호출 금지는 유지한다.
+  - 다음 성능 후보는 blaze PointCloud3D adapter의 point-only index 계산 제거, per-frame vector allocation 재사용, RGB bandwidth 정책, Surface3D scalar range 갱신 분리다.
+
+- `2026-04-24` `Documentation Sync and Defect Review`
+  - `README.md`, `docs/GRAPHICS_ENGINE_STRUCTURE.md`를 현재 코드 기준으로 다시 점검하고 문구를 정리했다.
+  - 구조 문서의 `src/main.cpp` 하위 bullet 들여쓰기 오류를 수정해 callback/ready 정책 소속이 명확하게 보이도록 정리했다.
+  - 구조 문서의 PointCloud 경로 설명에서 이미 제거된 `vertices` 생성 표현을 실제 구현인 raw array 갱신 경로로 교체했다.
+  - README의 PointCloud3D 설명 중 어색한 표현을 정리했다.
+  - 문서 결함은 현재 기준으로 위 두 건이 명시적 오류였고, 나머지 주요 상태 서술은 코드와 대체로 일치함을 확인했다.

@@ -7,6 +7,7 @@
 4. 필요한 소스 파일만 열기
 
 ## 개발 원칙
+- **이미지 스트림 뷰어 정체성**: 본 엔진은 정적 데이터 뷰어가 아닌 실시간 이미지 스트림 뷰어임. 매 프레임 갱신되는 데이터를 효율적으로 처리하는 것이 최우선 과제.
 - 먼저 2D fast path 성능 유지.
 - 2D backend와 3D backend 경계 유지.
 - 원본 데이터와 표시 변환 데이터 분리.
@@ -119,6 +120,7 @@ git diff --check
 - `src/graphics/VtkViewWidget.cpp`
 
 체크:
+- **스트림 성능 최적화**: 매 프레임 갱신되는 스트림 특성상, 토폴로지 변화가 없는 연속 프레임에 대한 최적화 필수. `InsertNextPoint` 남발 금지.
 - `RangeFrame` scale/offset 반영.
 - invalid sample cell 생성 방지.
 - render 호출 과다 여부.
@@ -135,12 +137,16 @@ git diff --check
 - `src/graphics/VtkViewWidget.cpp`
 
 체크:
+- **대용량 스트리밍 방어**: 점 개수가 수백만 개 단위인 스트리밍에서도 렌더링 루프가 멈추지 않아야 함. VTK array 직접 접근(SetTuple 등) 또는 버퍼 재사용 필수.
 - `xyz.size() % 3 == 0`.
 - RGB는 point count * 3.
 - intensity/validMask는 point count.
 - invalid input은 clear.
 - large cloud 정책 없는 상태에서 과한 copy 금지.
-- 매 frame VTK buffer reset/insert/Modified 유지로 stream 데이터 무결성 보장.
+- `vtkPointGaussianMapper` 기반 point path 유지. `vtkPolyDataMapper + Verts` cell path로 되돌리지 않음.
+- static point-only geometry 파일도 surface mapper가 아니라 PointCloud3D point mapper로 라우팅.
+- point count/RGB 구성이 같으면 `vtkFloatArray`/`vtkUnsignedCharArray` raw buffer copy 중심으로 갱신.
+- 포인트 다운샘플링 금지. point color 유지.
 - actor/picker 재구성은 actor 종류 변경 때만 수행.
 - rvalue 입력 경로에서도 원본 point cloud를 widget에 중복 보관하지 않음.
 
@@ -218,7 +224,17 @@ src/engine/adapters/<Vendor>/<Product>/
 ## 변경 전 판단 기준
 - 성능 경로인가: copy/allocation/render 호출 먼저 확인.
 - 성능 개선 후보에서 stream/render 갱신 주기 제한은 제외.
+- 2D `cam->ready()` 기반 permit/backpressure는 의도된 processing gate로 유지한다.
+- blaze 3D live는 최신 프레임 병합 큐를 사용하므로 GUI apply 완료 대기 backpressure로 되돌리지 않는다.
 - 체감 성능 저하 시 raw/low-level 최적화보다 copy 제거와 allocation 제거를 먼저 확인.
+- PointCloud3D에서 invalid mask 변화가 vertex topology 재생성으로 이어지면 안 된다.
+- PointCloud3D에서 `Verts` cell array를 다시 만들면 static/stream interaction 성능 회귀로 본다.
+- PointCloud3D live apply에서 surface data/cache를 건드리면 안 된다.
+- blaze PointCloud3D adapter는 invalid/NaN point를 renderer payload에 넣지 않는다.
+- blaze PointCloud3D adapter가 point-only mode일 때 range image용 `orientedIndex()`를 매 pixel 계산하면 불필요 비용으로 본다.
+- blaze adapter의 per-frame `std::vector` allocation/reserve, RGB triplet 생성 비용은 다음 우선 측정 대상.
+- picker off 비교 후 주 성능 병목 후보에서 제외. 단, drag/rotate/pan 중 picker 호출 금지는 유지.
+- 3D interaction 끊김은 drag/rotate/pan 중 live VTK buffer apply가 끼어드는지도 확인.
 - API 변경인가: `GraphicsSceneTypes.h`, public method signature 변경 여부 확인.
 - backend 경계 침범인가: 2D 코드에 VTK, 3D 코드에 image widget 정책이 들어가는지 확인.
 - VTK 2D 경로 부활인가: `vtkImageData`, `vtkImageActor`, `VtkViewMode::TwoD`류 추가 금지.

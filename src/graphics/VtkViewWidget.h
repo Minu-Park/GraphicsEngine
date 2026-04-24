@@ -27,6 +27,7 @@ class vtkCellArray;
 class vtkFloatArray;
 class vtkLookupTable;
 class vtkPointPicker;
+class vtkPointGaussianMapper;
 class vtkPolyData;
 class vtkPolyDataMapper;
 class vtkPoints;
@@ -70,6 +71,14 @@ public:
      */
     void setRangeFrame(const RangeFrame& frame);
     void setRangeFrame(RangeFrame&& frame);
+
+    /**
+     * @brief 공통 PointCloudData를 받아 3D point cloud 표현을 갱신한다.
+     *
+     * @param cloud
+     * 센서 어댑터가 정규화한 point buffer다. xyz는 point count * 3 float 배열이며,
+     * rgb가 있으면 같은 point count 기준의 RGB triplet 배열이어야 한다.
+     */
     void setPointCloud(const PointCloudData& cloud);
     void setPointCloud(PointCloudData&& cloud);
 
@@ -137,15 +146,50 @@ private:
      * 정규 격자 데이터를 삼각형 표면으로 바꾸며, invalid 셀이 포함된 영역은 가능한 한 연결을 피한다.
      */
     void rebuildSurfacePipeline(const RangeFrame& frame);
+
+    /**
+     * @brief PointCloudData를 VTK point array에 반영한다.
+     *
+     * @param cloud
+     * 표시할 point cloud다. point count와 RGB 구성 변화가 없으면 VTK 객체를 재생성하지 않고
+     * 좌표/RGB raw array만 갱신한다.
+     */
     void rebuildPointCloudPipeline(const PointCloudData& cloud);
+
+    /**
+     * @brief point cloud 적용 전후의 actor, color, camera, render scheduling을 처리한다.
+     *
+     * @param cloud
+     * 이미 검증된 point cloud 입력이다.
+     */
     void applyPointCloudData(const PointCloudData& cloud);
+
     void invalidateSurfaceCache();
+
+    /**
+     * @brief 내부 point cloud VTK array/cache를 빈 상태로 되돌린다.
+     */
+    void invalidatePointCloudCache();
+
+    /**
+     * @brief drag/rotate/pan 등 현재 포인터 interaction 중인지 반환한다.
+     */
+    [[nodiscard]] bool isPointerInteractionActive() const noexcept;
 
     /**
      * @brief 현재 데이터 종류에 맞춰 actor와 pick list를 정리한다.
      */
     void applyActiveActor();
-    void updateHoverInfo(const QPoint& widgetPosition);
+
+    /**
+     * @brief 버튼 없는 hover 위치에서만 3D point picking 정보를 갱신한다.
+     *
+     * @param widgetPosition
+     * QVTKOpenGLNativeWidget 기준 마우스 위치다.
+     * @param buttons
+     * 현재 눌린 마우스 버튼 상태다. 버튼이 눌린 drag/pan/rotate 중에는 picking을 건너뛴다.
+     */
+    void updateHoverInfo(const QPoint& widgetPosition, Qt::MouseButtons buttons);
     void scheduleRender(bool allowEmpty = false);
     void beginInteractiveResize();
     [[nodiscard]] bool hasRenderableContent() const noexcept;
@@ -154,13 +198,17 @@ private:
 
 private:
     std::vector<vtkIdType> m_surfacePointIds;
+    std::vector<std::size_t> m_surfaceValidIndices;
     std::vector<std::uint8_t> m_surfaceValidMask;
     int m_surfaceCacheWidth = 0;
     int m_surfaceCacheHeight = 0;
+    std::size_t m_pointCloudCachePointCount = 0;
     bool m_surfaceCacheHasValidMask = false;
+    bool m_pointCloudCacheHasRgb = false;
     bool m_pointInspectionEnabled = true;
     bool m_renderQueued = false;
     bool m_resizeInProgress = false;
+    bool m_pointerInteractionActive = false;
     ActiveActorKind m_activeActorKind = ActiveActorKind::None;
     CameraState m_initialCamera;
 
@@ -176,10 +224,10 @@ private:
     vtkSmartPointer<vtkCellArray> m_surfaceTriangles;
     vtkSmartPointer<vtkFloatArray> m_surfaceScalars;
     vtkSmartPointer<vtkPoints> m_pointCloudPoints;
-    vtkSmartPointer<vtkCellArray> m_pointCloudVertices;
+    vtkSmartPointer<vtkFloatArray> m_pointCloudCoordinates;
     vtkSmartPointer<vtkUnsignedCharArray> m_pointCloudColors;
     vtkSmartPointer<vtkPolyDataMapper> m_surfaceMapper;
-    vtkSmartPointer<vtkPolyDataMapper> m_pointCloudMapper;
+    vtkSmartPointer<vtkPointGaussianMapper> m_pointCloudMapper;
     vtkSmartPointer<vtkActor> m_surfaceActor;
     vtkSmartPointer<vtkActor> m_pointCloudActor;
     vtkSmartPointer<vtkLookupTable> m_lookupTable;

@@ -9,11 +9,16 @@
 #include <QPointer>
 #include <QSurfaceFormat>
 #include <QTextStream>
+#include <QTimer>
 #include <QVTKOpenGLNativeWidget.h>
 #include <QMainWindow>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <mutex>
+#include <optional>
+#include <string>
 #include <utility>
 
 #include "CameraSystem.h"
@@ -37,6 +42,150 @@ static void applyApplicationStyleSheet(QApplication& app)
     QTextStream stream(&file); // 파일 스트림 생성
     app.setStyleSheet(stream.readAll()); // 스타일시트 읽어 애플리케이션에 적용
 }
+
+struct BlazePipelineProfile
+{
+    std::atomic<std::uint64_t> frames{0};
+    std::atomic<std::uint64_t> adapterMicros{0};
+    std::atomic<std::uint64_t> queueMicros{0};
+    std::atomic<std::uint64_t> applyMicros{0};
+
+    void addSample(const std::uint64_t adapterUs,
+                   const std::uint64_t queueUs,
+                   const std::uint64_t applyUs) noexcept
+    {
+        adapterMicros.fetch_add(adapterUs, std::memory_order_relaxed);
+        queueMicros.fetch_add(queueUs, std::memory_order_relaxed);
+        applyMicros.fetch_add(applyUs, std::memory_order_relaxed);
+        frames.fetch_add(1, std::memory_order_relaxed);
+    }
+};
+
+struct PendingBlazeScene
+{
+    GraphicsScenePayload payload;
+    std::size_t frameIndex = 0;
+    std::size_t pointCount = 0;
+    std::chrono::steady_clock::time_point adapterStart;
+    std::chrono::steady_clock::time_point adapterEnd;
+};
+
+class LatestBlazeSceneDispatcher final : public QObject
+{
+public:
+    LatestBlazeSceneDispatcher(GraphicsEngine* engine,
+                               std::atomic<std::uint8_t>& sceneContentHint,
+                               std::atomic<std::uint8_t>& displayModeHint,
+                               const bool profilingEnabled,
+                               BlazePipelineProfile& profile,
+                               QObject* parent = nullptr)
+        : QObject(parent)
+        , m_engine(engine)
+        , m_sceneContentHint(sceneContentHint)
+        , m_displayModeHint(displayModeHint)
+        , m_profilingEnabled(profilingEnabled)
+        , m_profile(profile)
+    {
+    }
+
+    void submit(PendingBlazeScene&& scene)
+    {
+        bool shouldQueue = false;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_pendingScene = std::move(scene);
+            if (!m_applyQueued)
+            {
+                m_applyQueued = true;
+                shouldQueue = true;
+            }
+        }
+
+        if (shouldQueue)
+        {
+            QMetaObject::invokeMethod(this, [this]()
+            {
+                applyLatest();
+            }, Qt::QueuedConnection);
+        }
+    }
+
+private:
+    void applyLatest()
+    {
+        std::optional<PendingBlazeScene> scene;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            scene = std::move(m_pendingScene);
+            m_pendingScene.reset();
+            m_applyQueued = false;
+        }
+
+        if (!scene.has_value() || m_engine.isNull())
+        {
+            return;
+        }
+
+        const auto applyStart = m_profilingEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        m_engine->setSceneData(std::move(scene->payload));
+        m_sceneContentHint.store(static_cast<std::uint8_t>(m_engine->preferredSceneContent()), std::memory_order_relaxed);
+        m_displayModeHint.store(static_cast<std::uint8_t>(m_engine->displayMode()), std::memory_order_relaxed);
+        const auto applyEnd = m_profilingEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+
+        if (m_profilingEnabled)
+        {
+            const auto adapterUs = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(scene->adapterEnd - scene->adapterStart).count());
+            const auto queueUs = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(applyStart - scene->adapterEnd).count());
+            const auto applyUs = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(applyEnd - applyStart).count());
+            m_profile.addSample(adapterUs, queueUs, applyUs);
+
+            const std::uint64_t frames = m_profile.frames.load(std::memory_order_relaxed);
+            if ((frames % 30U) == 0U)
+            {
+                const double avgAdapterMs = static_cast<double>(m_profile.adapterMicros.load(std::memory_order_relaxed)) / 1000.0 / static_cast<double>(frames);
+                const double avgQueueMs = static_cast<double>(m_profile.queueMicros.load(std::memory_order_relaxed)) / 1000.0 / static_cast<double>(frames);
+                const double avgApplyMs = static_cast<double>(m_profile.applyMicros.load(std::memory_order_relaxed)) / 1000.0 / static_cast<double>(frames);
+                CameraSystem::syslog("[BlazeProfile] frames=" + std::to_string(frames)
+                                     + " lastFrame=" + std::to_string(scene->frameIndex)
+                                     + " points=" + std::to_string(scene->pointCount)
+                                     + " avgAdapterMs=" + std::to_string(avgAdapterMs)
+                                     + " avgQueueMs=" + std::to_string(avgQueueMs)
+                                     + " avgApplyMs=" + std::to_string(avgApplyMs));
+            }
+        }
+
+        bool shouldQueue = false;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_pendingScene.has_value() && !m_applyQueued)
+            {
+                m_applyQueued = true;
+                shouldQueue = true;
+            }
+        }
+
+        if (shouldQueue)
+        {
+            QTimer::singleShot(0, this, [this]()
+            {
+                applyLatest();
+            });
+        }
+    }
+
+private:
+    QPointer<GraphicsEngine> m_engine;
+    std::atomic<std::uint8_t>& m_sceneContentHint;
+    std::atomic<std::uint8_t>& m_displayModeHint;
+    bool m_profilingEnabled = false;
+    BlazePipelineProfile& m_profile;
+    std::mutex m_mutex;
+    std::optional<PendingBlazeScene> m_pendingScene;
+    bool m_applyQueued = false;
+};
 
 /**
  * @brief Qt 애플리케이션을 시작하고 `GraphicsEngine` 단독 위젯을 실행한다.
@@ -79,9 +228,20 @@ int main(int argc, char* argv[])
 
     QPointer<GraphicsEngine> engineGuard(widget); // GraphicsEngine 위젯 가드 설정
     std::atomic<std::uint8_t> sceneContentHint{static_cast<std::uint8_t>(GraphicsSceneContent::All)};
-    QObject::connect(widget, &GraphicsEngine::displayModeChanged, widget, [&sceneContentHint, widget]()
+    std::atomic<std::uint8_t> displayModeHint{static_cast<std::uint8_t>(widget->displayMode())};
+    const bool blazeProfilingEnabled = qEnvironmentVariableIsSet("GRAPHICSENGINE_BLAZE_PROFILE");
+    BlazePipelineProfile blazeProfile;
+    auto* blazeSceneDispatcher = new LatestBlazeSceneDispatcher(widget,
+                                                                sceneContentHint,
+                                                                displayModeHint,
+                                                                blazeProfilingEnabled,
+                                                                blazeProfile,
+                                                                widget);
+    QPointer<LatestBlazeSceneDispatcher> blazeSceneDispatcherGuard(blazeSceneDispatcher);
+    QObject::connect(widget, &GraphicsEngine::displayModeChanged, widget, [&sceneContentHint, &displayModeHint, widget]()
     {
         sceneContentHint.store(static_cast<std::uint8_t>(widget->preferredSceneContent()), std::memory_order_relaxed);
+        displayModeHint.store(static_cast<std::uint8_t>(widget->displayMode()), std::memory_order_relaxed);
     });
     const auto grabCallbackId = cam->registerGrabCallback([engineGuard, cam](const CPylonImage& pylonImage, size_t frameCnt) { // 캡처 콜백 등록
         const QImage image = convertPylonImageToQImage(pylonImage); // Pylon 이미지를 QImage로 변환
@@ -103,23 +263,27 @@ int main(int argc, char* argv[])
 
         cam->ready(); // 카메라 준비 상태로 설정
     });
-    const auto grab3DCallbackId = cam->registerGrab3DCallback([engineGuard, cam, &sceneContentHint](const Pylon::CPylonDataContainer& container, size_t frameCnt) {
+    const auto grab3DCallbackId = cam->registerGrab3DCallback([engineGuard, blazeSceneDispatcherGuard, cam, &sceneContentHint, &displayModeHint, blazeProfilingEnabled](const Pylon::CPylonDataContainer& container, size_t frameCnt) {
+        const auto adapterStart = blazeProfilingEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         BlazeAdapter::Options blazeViewOptions(false, false, true);
         blazeViewOptions.content = static_cast<GraphicsSceneContent>(sceneContentHint.load(std::memory_order_relaxed));
+        blazeViewOptions.includeRangeAuxiliaryChannels =
+            static_cast<GraphicsDisplayMode>(displayModeHint.load(std::memory_order_relaxed)) == GraphicsDisplayMode::Range2D;
         auto payload = BlazeAdapter::toScenePayload(container, frameCnt, blazeViewOptions);
-        if (engineGuard && payload.has_value())
+        const auto adapterEnd = blazeProfilingEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        if (engineGuard && blazeSceneDispatcherGuard && payload.has_value())
         {
-            QMetaObject::invokeMethod(engineGuard, [engineGuard, cam, &sceneContentHint, payload = std::move(*payload)]() mutable {
-                if (!engineGuard)
-                {
-                    cam->ready();
-                    return;
-                }
-
-                engineGuard->setSceneData(std::move(payload));
-                sceneContentHint.store(static_cast<std::uint8_t>(engineGuard->preferredSceneContent()), std::memory_order_relaxed);
-                cam->ready();
-            }, Qt::QueuedConnection);
+            PendingBlazeScene scene;
+            scene.payload = std::move(*payload);
+            scene.frameIndex = frameCnt;
+            if (scene.payload.pointCloud.has_value())
+            {
+                scene.pointCount = scene.payload.pointCloud->xyz.size() / 3U;
+            }
+            scene.adapterStart = adapterStart;
+            scene.adapterEnd = adapterEnd;
+            blazeSceneDispatcherGuard->submit(std::move(scene));
+            cam->ready();
             return;
         }
 
