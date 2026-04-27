@@ -42,16 +42,19 @@
 - `Surface3D`는 topology cache를 유지하되 point/scalar buffer는 매 frame 갱신한다.
 - `Surface3D` fast path는 topology 유지 시 raw float buffer 갱신 중심으로 동작한다.
 - `PointCloud3D`는 `vtkPointGaussianMapper`와 VTK raw array 갱신 경로를 사용한다.
+- `PointCloud3D`는 unlit/emissive point로 렌더링해 불필요한 조명 계산을 피한다.
 - `PointCloud3D`는 `Verts` cell topology를 만들지 않는다.
+- `PointCloud3D` contiguous XYZ/RGB upload는 `memcpy` 경로를 사용한다.
+- `PointCloud3D`는 camera interaction 중 actor를 교체하지 않고 기존 `vtkPointGaussianMapper` actor를 유지한다.
 - static point-only geometry 파일도 surface mapper가 아니라 PointCloud3D point mapper로 표시한다.
 - `PointCloud3D` apply는 surface cache를 clear/invalidate하지 않는다.
-- blaze PointCloud3D adapter는 finite point만 renderer payload로 전달한다.
+- blaze PointCloud3D adapter는 finite point만 renderer payload로 전달하고, all-finite frame은 compact offset 생성을 생략한다.
 - geometry file load는 `VtkViewBackend`에서 `QtConcurrent::run` 기반 비동기 reader path를 사용한다.
 - `VtkViewBackend`는 geometry 비동기 로드 시작/완료 signal을 제공한다.
-- 3D point picking은 hover 전용이며 drag/rotate/pan 중에는 수행하지 않는다.
+- 3D point picking은 hover 전용이며 drag/rotate/pan/wheel zoom 중에는 수행하지 않는다.
 - picker off 비교 후 주 성능 병목 후보에서 제외했다.
 - blaze 3D live는 stale frame을 쌓지 않고 최신 frame만 GUI thread에 적용한다.
-- 3D drag/rotate/pan 중에는 live VTK buffer apply보다 interaction을 우선한다.
+- 3D drag/rotate/pan/wheel zoom 중에는 live VTK buffer apply보다 interaction을 우선한다.
 - blaze live `PointCloud3D`는 point color를 유지하며, point 좌표는 다운샘플링하지 않는다.
 - `cmake-*`, IDE 파일, `autosync.sh`는 git 추적 대상이 아니다.
 - 향후 한 이미지에서 여러 파생 결과를 동시에 다루려면 `document/layer/result-set` 계층이 추가로 필요하다.
@@ -69,8 +72,8 @@
 - 센서별 adapter
 - OpenCV 기반 전처리
 - 2D image stream `QPixmap::fromImage()` 비용 검토
-- blaze PointCloud3D adapter point-only mode의 불필요 index 계산 제거
 - blaze adapter `PointCloudData`/RGB vector per-frame allocation 재사용 구조 검토
+- PointCloud3D live path의 engine scene-state 보관 비용 검토
 - Surface3D scalar range 갱신 정책 분리
 - geometry / point cloud file format 확장
 - 공용 chrome 내 `mode policy`, `status formatting`, `file action` 세분화

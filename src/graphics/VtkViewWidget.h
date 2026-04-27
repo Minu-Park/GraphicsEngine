@@ -192,6 +192,24 @@ private:
     void updateHoverInfo(const QPoint& widgetPosition, Qt::MouseButtons buttons);
     void scheduleRender(bool allowEmpty = false);
     void beginInteractiveResize();
+
+    /**
+     * @brief wheel zoom 같은 짧은 카메라 조작 동안 stream frame 적용을 일시 중지한다.
+     *
+     * @details
+     * QVTK interactor의 카메라 render와 live point-cloud VTK buffer 갱신이 같은 GUI/OpenGL
+     * thread에서 경쟁하지 않도록 transient interaction 상태를 켠다.
+     */
+    void beginTransientCameraInteraction();
+
+    /**
+     * @brief 짧은 카메라 조작이 끝난 뒤 live point-cloud 적용을 다시 허용한다.
+     *
+     * @details
+     * 마우스 버튼이 계속 눌린 drag/rotate/pan 상태면 interaction 상태를 유지하고,
+     * 버튼이 없는 wheel zoom settle 상태에서만 transient flag를 해제한다.
+     */
+    void finishTransientCameraInteraction();
     [[nodiscard]] bool hasRenderableContent() const noexcept;
     void establishInitialCamera();
     void captureInitialCamera();
@@ -215,6 +233,7 @@ private:
     QVBoxLayout* m_layout = nullptr;
     QVTKOpenGLNativeWidget* m_vtkWidget = nullptr;
     QTimer* m_resizeSettledTimer = nullptr;
+    QTimer* m_interactionSettledTimer = nullptr;
 
     vtkSmartPointer<vtkGenericOpenGLRenderWindow> m_renderWindow;
     vtkSmartPointer<vtkRenderer> m_renderer;

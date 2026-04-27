@@ -131,6 +131,23 @@ struct Coord3DPoint
     }
 }
 
+[[nodiscard]] std::uint8_t readScalarRgb8(const std::uint8_t* row,
+                                          const std::size_t x,
+                                          const Pylon::EPixelType pixelType) noexcept
+{
+    switch (pixelType)
+    {
+    case Pylon::PixelType_Mono8:
+    case Pylon::PixelType_Confidence8:
+        return row[x];
+    case Pylon::PixelType_Mono16:
+    case Pylon::PixelType_Confidence16:
+        return static_cast<std::uint8_t>(reinterpret_cast<const std::uint16_t*>(row)[x] >> 8U);
+    default:
+        return 255U;
+    }
+}
+
 void copyScalarComponent(const Pylon::CPylonDataComponent& component,
                          const std::size_t width,
                          const std::size_t height,
@@ -266,19 +283,47 @@ struct ScalarComponentView
         return cloud;
     }
 
+    const bool hasPointColor = pointColorSource.valid && options.includePointCloudColors;
+    cloud.xyz.resize(validPointCount * 3U);
+    if (hasPointColor)
+    {
+        cloud.rgb.resize(validPointCount * 3U);
+    }
+
+    if (validPointCount == width * height)
+    {
+        GRAPHICSENGINE_OMP_PARALLEL_FOR
+        for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
+        {
+            const auto y = static_cast<std::size_t>(ySigned);
+            const auto* row = reinterpret_cast<const Coord3DPoint*>(src + y * stride);
+            const auto* intensityRow = pointColorSource.valid ? pointColorSource.data + y * pointColorSource.stride : nullptr;
+            for (std::size_t x = 0; x < width; ++x)
+            {
+                const Coord3DPoint& point = row[x];
+                const std::size_t tupleOffset = (y * width + x) * 3U;
+                cloud.xyz[tupleOffset] = point.x;
+                cloud.xyz[tupleOffset + 1U] = options.rotatePointCloudAroundX180 ? -point.y : point.y;
+                cloud.xyz[tupleOffset + 2U] = options.rotatePointCloudAroundX180 ? -point.z : point.z;
+                if (hasPointColor && intensityRow != nullptr)
+                {
+                    const std::uint8_t gray = readScalarRgb8(intensityRow, x, pointColorSource.pixelType);
+                    cloud.rgb[tupleOffset] = gray;
+                    cloud.rgb[tupleOffset + 1U] = gray;
+                    cloud.rgb[tupleOffset + 2U] = gray;
+                }
+            }
+        }
+
+        return cloud;
+    }
+
     std::vector<std::size_t> rowOffsets(height, 0U);
     std::size_t offset = 0U;
     for (std::size_t y = 0; y < height; ++y)
     {
         rowOffsets[y] = offset;
         offset += rowValidCounts[y];
-    }
-
-    const bool hasPointColor = pointColorSource.valid && options.includePointCloudColors;
-    cloud.xyz.resize(validPointCount * 3U);
-    if (hasPointColor)
-    {
-        cloud.rgb.resize(validPointCount * 3U);
     }
 
     GRAPHICSENGINE_OMP_PARALLEL_FOR
@@ -302,8 +347,7 @@ struct ScalarComponentView
             cloud.xyz[tupleOffset + 2U] = options.rotatePointCloudAroundX180 ? -point.z : point.z;
             if (hasPointColor && intensityRow != nullptr)
             {
-                const std::uint8_t gray = scalarToRgb8(readScalar(intensityRow, x, pointColorSource.pixelType),
-                                                       pointColorSource.pixelType);
+                const std::uint8_t gray = readScalarRgb8(intensityRow, x, pointColorSource.pixelType);
                 cloud.rgb[tupleOffset] = gray;
                 cloud.rgb[tupleOffset + 1U] = gray;
                 cloud.rgb[tupleOffset + 2U] = gray;

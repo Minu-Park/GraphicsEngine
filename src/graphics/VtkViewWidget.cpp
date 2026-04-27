@@ -4,6 +4,7 @@
 #include <QMouseEvent>
 #include <QResizeEvent>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 #include <QVTKOpenGLNativeWidget.h>
 
@@ -27,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -110,6 +112,7 @@ public:
 signals:
     void mouseMoved(const QPoint& position, Qt::MouseButtons buttons);
     void pointerInteractionChanged(bool active);
+    void cameraInteractionPulse();
     void pointerLeft();
     void resized();
 
@@ -136,6 +139,13 @@ protected:
     {
         QVTKOpenGLNativeWidget::resizeEvent(event);
         emit resized();
+    }
+
+    void wheelEvent(QWheelEvent* event) override
+    {
+        emit cameraInteractionPulse();
+        QVTKOpenGLNativeWidget::wheelEvent(event);
+        emit cameraInteractionPulse();
     }
 
     void leaveEvent(QEvent* event) override
@@ -412,6 +422,9 @@ void VtkViewWidget::initializeWidget()
     m_resizeSettledTimer = new QTimer(this);
     m_resizeSettledTimer->setSingleShot(true);
     m_resizeSettledTimer->setInterval(120);
+    m_interactionSettledTimer = new QTimer(this);
+    m_interactionSettledTimer->setSingleShot(true);
+    m_interactionSettledTimer->setInterval(120);
 
     m_vtkWidget->setRenderWindow(m_renderWindow);
     m_renderWindow->AddRenderer(m_renderer);
@@ -437,11 +450,12 @@ void VtkViewWidget::initializeWidget()
     m_pointCloudMapper->SetColorModeToDirectScalars();
     m_pointCloudMapper->InterpolateScalarsBeforeMappingOff();
     m_pointCloudMapper->SetScaleFactor(0.0);
-    m_pointCloudMapper->EmissiveOff();
+    m_pointCloudMapper->EmissiveOn();
 
     m_pointCloudActor->SetMapper(m_pointCloudMapper);
     m_pointCloudActor->GetProperty()->SetRepresentationToPoints();
     m_pointCloudActor->GetProperty()->SetPointSize(1.0);
+    m_pointCloudActor->GetProperty()->LightingOff();
 
     connect(trackingWidget, &TrackingVtkWidget::mouseMoved, this, [this](const QPoint& position, const Qt::MouseButtons buttons)
     {
@@ -452,8 +466,20 @@ void VtkViewWidget::initializeWidget()
         m_pointerInteractionActive = active;
         if (active)
         {
+            if (m_interactionSettledTimer != nullptr)
+            {
+                m_interactionSettledTimer->stop();
+            }
             emit hoverInfoChanged(QString());
         }
+        else
+        {
+            scheduleRender();
+        }
+    });
+    connect(trackingWidget, &TrackingVtkWidget::cameraInteractionPulse, this, [this]()
+    {
+        beginTransientCameraInteraction();
     });
     connect(trackingWidget, &TrackingVtkWidget::pointerLeft, this, [this]()
     {
@@ -467,6 +493,10 @@ void VtkViewWidget::initializeWidget()
     {
         m_resizeInProgress = false;
         scheduleRender();
+    });
+    connect(m_interactionSettledTimer, &QTimer::timeout, this, [this]()
+    {
+        finishTransientCameraInteraction();
     });
 
     applyActiveActor();
@@ -681,14 +711,14 @@ void VtkViewWidget::rebuildPointCloudPipeline(const PointCloudData& cloud)
     {
         if (pointCount > 0U)
         {
-            std::copy(cloud.xyz.data(),
-                      cloud.xyz.data() + pointCount * 3U,
-                      m_pointCloudCoordinates->WritePointer(0, static_cast<vtkIdType>(pointCount * 3U)));
+            std::memcpy(m_pointCloudCoordinates->WritePointer(0, static_cast<vtkIdType>(pointCount * 3U)),
+                        cloud.xyz.data(),
+                        pointCount * 3U * sizeof(float));
             if (hasRgb)
             {
-                std::copy(cloud.rgb.data(),
-                          cloud.rgb.data() + pointCount * 3U,
-                          m_pointCloudColors->WritePointer(0, static_cast<vtkIdType>(pointCount * 3U)));
+                std::memcpy(m_pointCloudColors->WritePointer(0, static_cast<vtkIdType>(pointCount * 3U)),
+                            cloud.rgb.data(),
+                            pointCount * 3U * sizeof(std::uint8_t));
             }
         }
     }
@@ -765,6 +795,7 @@ void VtkViewWidget::invalidatePointCloudCache()
     m_pointCloudColors->SetNumberOfComponents(3);
     m_pointCloudData->SetPoints(m_pointCloudPoints);
     m_pointCloudData->GetPointData()->SetScalars(nullptr);
+    m_pointCloudActor->VisibilityOn();
 }
 
 bool VtkViewWidget::isPointerInteractionActive() const noexcept
@@ -816,6 +847,7 @@ void VtkViewWidget::updateHoverInfo(const QPoint& widgetPosition, const Qt::Mous
 {
     if (!m_pointInspectionEnabled
         || buttons != Qt::NoButton
+        || m_pointerInteractionActive
         || m_resizeInProgress
         || m_vtkWidget == nullptr
         || !m_vtkWidget->isVisible()
@@ -897,6 +929,15 @@ void VtkViewWidget::scheduleRender(const bool allowEmpty)
             return;
         }
 
+        if (!allowEmpty && isPointerInteractionActive())
+        {
+            if (m_interactionSettledTimer != nullptr)
+            {
+                m_interactionSettledTimer->start();
+            }
+            return;
+        }
+
         // Coalesce repeated mode/data/resize-triggered refreshes into one VTK render.
         m_renderWindow->Render();
     });
@@ -909,6 +950,25 @@ void VtkViewWidget::beginInteractiveResize()
     if (m_resizeSettledTimer != nullptr)
     {
         m_resizeSettledTimer->start();
+    }
+}
+
+void VtkViewWidget::beginTransientCameraInteraction()
+{
+    m_pointerInteractionActive = true;
+    emit hoverInfoChanged(QString());
+    if (m_interactionSettledTimer != nullptr)
+    {
+        m_interactionSettledTimer->start();
+    }
+}
+
+void VtkViewWidget::finishTransientCameraInteraction()
+{
+    if (QApplication::mouseButtons() == Qt::NoButton)
+    {
+        m_pointerInteractionActive = false;
+        scheduleRender();
     }
 }
 
