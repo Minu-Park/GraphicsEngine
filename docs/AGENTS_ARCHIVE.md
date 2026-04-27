@@ -787,3 +787,15 @@
   - performance report는 이미 반영된 항목과 남은 후보를 구분하도록 정리했다.
   - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine` 성공.
   - git 반영함.
+
+- `2026-04-27` `PointCloud Frame Drop Pipeline Review`
+  - `docs/REPORT.md`, blaze live callback, `LatestBlazeSceneDispatcher`, `BlazeAdapter::toScenePayload()`, `GraphicsEngine::setSceneData()`, `VtkViewWidget::applyPointCloudData()/rebuildPointCloudPipeline()/scheduleRender()`를 점검했다.
+  - PointCloud3D 프레임 저하는 adapter의 per-frame vector allocation/fill, point-only 모드에서도 `orientedIndex()` 계산, RGB triplet 생성, GUI thread VTK array copy/Modified/render가 누적되는 구조로 정리했다.
+  - 카메라 시점 변경 중 저하는 QVTK interactor render와 stream apply/render가 같은 GUI/OpenGL thread에서 경쟁하고, interaction 중 payload 생성은 계속 진행되는 구조가 원인 후보로 확인됐다.
+  - 코드 수정은 하지 않았고, 분석만 수행했다.
+
+- `2026-04-27` `Blaze PointCloud Adapter Fast Path`
+  - `BlazeAdapter::toScenePayload()`에 RangeFrame 없는 PointCloud3D 전용 fast path를 추가했다.
+  - PointCloud 전용 경로에서 `orientedIndex()` 계산을 제거하고, row valid count + prefix offset 기반 compact fill로 바꿨다.
+  - OpenMP 감지 시 valid count scan, point/RGB fill, auxiliary scalar copy loop가 병렬 실행되도록 guard macro를 추가했다.
+  - 검증: `git diff --check` 성공, `cmake --build cmake-build-debug --target GraphicsEngine` 성공.

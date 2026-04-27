@@ -1,12 +1,21 @@
 #include "BlazeAdapter.h"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
+#if defined(GRAPHICSENGINE_HAS_OPENMP)
+#define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
+#define GRAPHICSENGINE_OMP_PARALLEL_FOR_REDUCTION_SUM _Pragma("omp parallel for reduction(+:validPointCount)")
+#else
+#define GRAPHICSENGINE_OMP_PARALLEL_FOR
+#define GRAPHICSENGINE_OMP_PARALLEL_FOR_REDUCTION_SUM
+#endif
 
 struct Coord3DPoint
 {
@@ -148,8 +157,10 @@ void copyScalarComponent(const Pylon::CPylonDataComponent& component,
     }
 
     values.resize(width * height);
-    for (std::size_t y = 0; y < height; ++y)
+    GRAPHICSENGINE_OMP_PARALLEL_FOR
+    for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
     {
+        const auto y = static_cast<std::size_t>(ySigned);
         const auto* row = src + y * stride;
         for (std::size_t x = 0; x < width; ++x)
         {
@@ -200,6 +211,108 @@ struct ScalarComponentView
 [[nodiscard]] bool isFinitePoint(const Coord3DPoint& point) noexcept
 {
     return std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z);
+}
+
+/**
+ * @brief RangeFrame 생성이 필요 없는 PointCloud3D 전용 payload를 생성한다.
+ *
+ * @details
+ * organized range index 보존이 필요 없는 경로이므로 `orientedIndex()` 계산을 생략한다.
+ * 행별 valid point 수를 먼저 계산한 뒤 prefix offset으로 출력 위치를 고정해 병렬 fill을 수행한다.
+ *
+ * @param src
+ * blaze Coord3D_ABC32f range component의 시작 주소다.
+ * @param stride
+ * range component 한 행의 byte stride다.
+ * @param width
+ * range component의 pixel width다.
+ * @param height
+ * range component의 pixel height다.
+ * @param pointColorSource
+ * point color로 사용할 intensity/confidence류 scalar view다. invalid이면 RGB 생성은 생략한다.
+ * @param options
+ * 좌표 회전, 색상 포함 여부 등 blaze 변환 옵션이다.
+ *
+ * @return
+ * finite point만 compact하게 담은 `PointCloudData`다. 유효 point가 없으면 invalid cloud가 반환된다.
+ */
+[[nodiscard]] PointCloudData buildPointCloudOnly(const std::uint8_t* src,
+                                                 const std::size_t stride,
+                                                 const std::size_t width,
+                                                 const std::size_t height,
+                                                 const ScalarComponentView& pointColorSource,
+                                                 const BlazeAdapter::Options& options)
+{
+    std::vector<std::size_t> rowValidCounts(height, 0U);
+    std::size_t validPointCount = 0U;
+
+    GRAPHICSENGINE_OMP_PARALLEL_FOR_REDUCTION_SUM
+    for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
+    {
+        const auto y = static_cast<std::size_t>(ySigned);
+        const auto* row = reinterpret_cast<const Coord3DPoint*>(src + y * stride);
+        std::size_t rowCount = 0U;
+        for (std::size_t x = 0; x < width; ++x)
+        {
+            rowCount += isFinitePoint(row[x]) ? 1U : 0U;
+        }
+        rowValidCounts[y] = rowCount;
+        validPointCount += rowCount;
+    }
+
+    PointCloudData cloud;
+    if (validPointCount == 0U)
+    {
+        return cloud;
+    }
+
+    std::vector<std::size_t> rowOffsets(height, 0U);
+    std::size_t offset = 0U;
+    for (std::size_t y = 0; y < height; ++y)
+    {
+        rowOffsets[y] = offset;
+        offset += rowValidCounts[y];
+    }
+
+    const bool hasPointColor = pointColorSource.valid && options.includePointCloudColors;
+    cloud.xyz.resize(validPointCount * 3U);
+    if (hasPointColor)
+    {
+        cloud.rgb.resize(validPointCount * 3U);
+    }
+
+    GRAPHICSENGINE_OMP_PARALLEL_FOR
+    for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
+    {
+        const auto y = static_cast<std::size_t>(ySigned);
+        const auto* row = reinterpret_cast<const Coord3DPoint*>(src + y * stride);
+        const auto* intensityRow = pointColorSource.valid ? pointColorSource.data + y * pointColorSource.stride : nullptr;
+        std::size_t out = rowOffsets[y];
+        for (std::size_t x = 0; x < width; ++x)
+        {
+            const Coord3DPoint& point = row[x];
+            if (!isFinitePoint(point))
+            {
+                continue;
+            }
+
+            const std::size_t tupleOffset = out * 3U;
+            cloud.xyz[tupleOffset] = point.x;
+            cloud.xyz[tupleOffset + 1U] = options.rotatePointCloudAroundX180 ? -point.y : point.y;
+            cloud.xyz[tupleOffset + 2U] = options.rotatePointCloudAroundX180 ? -point.z : point.z;
+            if (hasPointColor && intensityRow != nullptr)
+            {
+                const std::uint8_t gray = scalarToRgb8(readScalar(intensityRow, x, pointColorSource.pixelType),
+                                                       pointColorSource.pixelType);
+                cloud.rgb[tupleOffset] = gray;
+                cloud.rgb[tupleOffset + 1U] = gray;
+                cloud.rgb[tupleOffset + 2U] = gray;
+            }
+            ++out;
+        }
+    }
+
+    return cloud;
 }
 
 }
@@ -256,7 +369,7 @@ std::optional<GraphicsScenePayload> BlazeAdapter::toScenePayload(
     }
 
     PointCloudData cloud;
-    if (wantsPointCloud)
+    if (wantsPointCloud && wantsRangeFrame)
     {
         cloud.xyz.reserve(pixelCount * 3U);
     }
@@ -266,25 +379,30 @@ std::optional<GraphicsScenePayload> BlazeAdapter::toScenePayload(
     const ScalarComponentView pointColorSource = (wantsPointCloud && options.includePointCloudColors)
         ? scalarComponentView(intensity, width, height)
         : ScalarComponentView{};
-    if (pointColorSource.valid)
+    if (pointColorSource.valid && wantsRangeFrame)
     {
         cloud.rgb.reserve(pixelCount * 3U);
     }
 
-    for (std::size_t y = 0; y < height; ++y)
+    if (wantsPointCloud && !wantsRangeFrame)
     {
-        const auto* row = reinterpret_cast<const Coord3DPoint*>(src + y * stride);
-        const auto* intensityRow = pointColorSource.valid ? pointColorSource.data + y * pointColorSource.stride : nullptr;
-        for (std::size_t x = 0; x < width; ++x)
-        {
-            const std::size_t index = orientedIndex(x, y, width, height, options);
-            const Coord3DPoint& point = row[x];
-            const bool valid = isFinitePoint(point);
-            const float worldY = options.rotatePointCloudAroundX180 ? -point.y : point.y;
-            const float worldZ = options.rotatePointCloudAroundX180 ? -point.z : point.z;
+        cloud = buildPointCloudOnly(src, stride, width, height, pointColorSource, options);
+    }
 
-            if (wantsRangeFrame)
+    if (wantsRangeFrame)
+    {
+        for (std::size_t y = 0; y < height; ++y)
+        {
+            const auto* row = reinterpret_cast<const Coord3DPoint*>(src + y * stride);
+            const auto* intensityRow = pointColorSource.valid ? pointColorSource.data + y * pointColorSource.stride : nullptr;
+            for (std::size_t x = 0; x < width; ++x)
             {
+                const std::size_t index = orientedIndex(x, y, width, height, options);
+                const Coord3DPoint& point = row[x];
+                const bool valid = isFinitePoint(point);
+                const float worldY = options.rotatePointCloudAroundX180 ? -point.y : point.y;
+                const float worldZ = options.rotatePointCloudAroundX180 ? -point.z : point.z;
+
                 frame.xValues[index] = point.x;
                 frame.yValues[index] = worldY;
                 frame.zValues[index] = point.z;
@@ -297,25 +415,25 @@ std::optional<GraphicsScenePayload> BlazeAdapter::toScenePayload(
                     }
                     frame.validMask[index] = 0U;
                 }
-            }
 
-            if (wantsPointCloud)
-            {
-                if (!valid)
+                if (wantsPointCloud)
                 {
-                    continue;
-                }
+                    if (!valid)
+                    {
+                        continue;
+                    }
 
-                cloud.xyz.push_back(point.x);
-                cloud.xyz.push_back(worldY);
-                cloud.xyz.push_back(worldZ);
-                if (intensityRow != nullptr)
-                {
-                    const std::uint8_t gray = scalarToRgb8(readScalar(intensityRow, x, pointColorSource.pixelType),
-                                                           pointColorSource.pixelType);
-                    cloud.rgb.push_back(gray);
-                    cloud.rgb.push_back(gray);
-                    cloud.rgb.push_back(gray);
+                    cloud.xyz.push_back(point.x);
+                    cloud.xyz.push_back(worldY);
+                    cloud.xyz.push_back(worldZ);
+                    if (intensityRow != nullptr)
+                    {
+                        const std::uint8_t gray = scalarToRgb8(readScalar(intensityRow, x, pointColorSource.pixelType),
+                                                               pointColorSource.pixelType);
+                        cloud.rgb.push_back(gray);
+                        cloud.rgb.push_back(gray);
+                        cloud.rgb.push_back(gray);
+                    }
                 }
             }
         }
@@ -350,3 +468,6 @@ std::optional<GraphicsScenePayload> BlazeAdapter::toScenePayload(
 
     return payload;
 }
+
+#undef GRAPHICSENGINE_OMP_PARALLEL_FOR
+#undef GRAPHICSENGINE_OMP_PARALLEL_FOR_REDUCTION_SUM
