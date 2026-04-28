@@ -133,8 +133,6 @@ struct PointCloudData
 {
     std::vector<float> xyz;
     std::vector<std::uint8_t> rgb;
-    std::vector<float> intensity;
-    std::vector<std::uint8_t> validMask;
 
     [[nodiscard]] bool isValid() const
     {
@@ -145,16 +143,6 @@ struct PointCloudData
 
         const std::size_t pointCount = xyz.size() / 3U;
         if (!rgb.empty() && rgb.size() != pointCount * 3U)
-        {
-            return false;
-        }
-
-        if (!intensity.empty() && intensity.size() != pointCount)
-        {
-            return false;
-        }
-
-        if (!validMask.empty() && validMask.size() != pointCount)
         {
             return false;
         }

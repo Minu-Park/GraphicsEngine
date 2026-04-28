@@ -16,6 +16,7 @@
 #include <QTimer>
 #include <QWidget>
 
+#include <cstddef>
 #include <deque>
 
 class QAction;
@@ -173,6 +174,9 @@ private:
      * @brief 현재 표시 모드에 실제로 표시 가능한 payload가 있는지 확인한다.
      */
     [[nodiscard]] bool currentDisplayHasPayload() const noexcept;
+    [[nodiscard]] bool hasPointCloudData() const noexcept;
+    [[nodiscard]] bool sceneSupportsDisplayMode(GraphicsDisplayMode mode) const noexcept;
+    [[nodiscard]] GraphicsDisplayMode fallbackDisplayMode() const noexcept;
 
     /**
      * @brief 새 payload가 화면 경로에 들어왔음을 FPS 샘플 윈도우에 기록한다.
@@ -253,6 +257,8 @@ private:
     ImageColorView m_colorView = {ColorLayerModel::RGB, 0x07U};
     GraphicsDisplayOptions m_displayOptions;
     bool m_hasStandaloneGeometryData = false;
+    bool m_hasLivePointCloudData = false;
+    std::size_t m_livePointCloudPointCount = 0;
 
     QVBoxLayout* m_rootLayout = nullptr;
     QStackedLayout* m_stackedLayout = nullptr;

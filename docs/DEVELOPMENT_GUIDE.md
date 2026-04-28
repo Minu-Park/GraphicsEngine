@@ -100,14 +100,21 @@ git diff --check
 ### PointCloud3D
 - 파일: `src/graphics/GraphicsData.h`, `src/engine/backends/VtkViewBackend.cpp`, `src/graphics/VtkViewWidget.cpp`
 - `xyz.size() % 3 == 0`.
-- RGB/intensity/validMask 크기 일치.
+- RGB 크기 일치.
 - invalid input은 clear.
 - 과한 copy/allocation 금지.
-- `vtkPointGaussianMapper` path 유지.
-- `Verts` cell path 복귀 금지.
-- point/color raw buffer reuse 유지.
+- live cloud를 engine scene state에 full 보관 금지.
+- `vtkPolyDataMapper + Verts` exact point path 유지.
+- `Verts` topology는 single poly-vertex cell로 유지, point count 변경 때만 재생성.
+- VBO shift/scale, point sphere rendering은 pointcloud path에서 끔.
+- VTK widget HiDPI framebuffer는 1x 고정.
+- rvalue point/color buffer direct bind 유지.
+- live hot frame에서 chrome/status 문자열 갱신 금지.
 - 포인트 다운샘플링 금지.
 - actor/picker 재구성은 actor 종류 변경 때만 허용.
+- picker는 left release에서만 호출. hover/move 호출 금지.
+- picked point red marker는 overlay renderer에 유지. camera move에서 clear 금지.
+- live pointcloud marker 추적은 pointId 고정 금지. 이전 marker 좌표 주변 nearest point 기준.
 
 ### 파일 로딩
 - 파일: `src/engine/io/GraphicsInputFileLoader.cpp`, `src/engine/adapters/...`, `src/engine/GraphicsEngine.cpp`

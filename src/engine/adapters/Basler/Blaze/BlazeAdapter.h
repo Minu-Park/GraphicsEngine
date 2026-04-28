@@ -9,11 +9,15 @@
 
 #include <pylon/PylonIncludes.h>
 
+#include <cstddef>
 #include <optional>
+#include <vector>
 
 class BlazeAdapter final
 {
 public:
+    BlazeAdapter() = default;
+
     struct Options
     {
         constexpr Options(const bool flipVertical = false,
@@ -39,8 +43,17 @@ public:
         bool includePointCloudColors;
     };
 
+    [[nodiscard]] std::optional<GraphicsScenePayload> convertScenePayload(
+        const Pylon::CPylonDataContainer& container,
+        std::size_t frameIndex = 0,
+        const Options& options = {});
+
     [[nodiscard]] static std::optional<GraphicsScenePayload> toScenePayload(
         const Pylon::CPylonDataContainer& container,
         std::size_t frameIndex = 0,
         const Options& options = {});
+
+private:
+    std::vector<std::size_t> m_rowValidCounts;
+    std::vector<std::size_t> m_rowOffsets;
 };

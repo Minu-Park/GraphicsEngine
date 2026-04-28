@@ -12,6 +12,8 @@
 
 #include <QImage>
 
+#include <vector>
+
 class RangeFrameImageConverter final
 {
 public:
@@ -19,8 +21,9 @@ public:
 
 private:
     void ensureBuffer(int width, int height);
+    void clearBuffer();
     [[nodiscard]] bool computeChannelRange(const RangeFrame& frame,
-                                           RangeFrameChannel channel,
+                                           const std::vector<float>& values,
                                            float& minValue,
                                            float& maxValue) const;
 

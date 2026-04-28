@@ -258,9 +258,11 @@ struct ScalarComponentView
                                                  const std::size_t width,
                                                  const std::size_t height,
                                                  const ScalarComponentView& pointColorSource,
+                                                 std::vector<std::size_t>& rowValidCounts,
+                                                 std::vector<std::size_t>& rowOffsets,
                                                  const BlazeAdapter::Options& options)
 {
-    std::vector<std::size_t> rowValidCounts(height, 0U);
+    rowValidCounts.assign(height, 0U);
     std::size_t validPointCount = 0U;
 
     GRAPHICSENGINE_OMP_PARALLEL_FOR_REDUCTION_SUM
@@ -318,7 +320,7 @@ struct ScalarComponentView
         return cloud;
     }
 
-    std::vector<std::size_t> rowOffsets(height, 0U);
+    rowOffsets.resize(height);
     std::size_t offset = 0U;
     for (std::size_t y = 0; y < height; ++y)
     {
@@ -361,7 +363,7 @@ struct ScalarComponentView
 
 }
 
-std::optional<GraphicsScenePayload> BlazeAdapter::toScenePayload(
+std::optional<GraphicsScenePayload> BlazeAdapter::convertScenePayload(
     const Pylon::CPylonDataContainer& container,
     const std::size_t frameIndex,
     const Options& options)
@@ -410,13 +412,18 @@ std::optional<GraphicsScenePayload> BlazeAdapter::toScenePayload(
         frame.zValues.resize(pixelCount);
         frame.xValues.resize(pixelCount);
         frame.yValues.resize(pixelCount);
+        frame.validMask.clear();
+        frame.intensity.clear();
+        frame.confidence.clear();
     }
 
     PointCloudData cloud;
     if (wantsPointCloud && wantsRangeFrame)
     {
         cloud.xyz.reserve(pixelCount * 3U);
+        cloud.xyz.clear();
     }
+    cloud.rgb.clear();
 
     bool rangeAllValid = true;
     const auto intensity = findComponentByType(container, Pylon::ComponentType_Intensity);
@@ -430,7 +437,14 @@ std::optional<GraphicsScenePayload> BlazeAdapter::toScenePayload(
 
     if (wantsPointCloud && !wantsRangeFrame)
     {
-        cloud = buildPointCloudOnly(src, stride, width, height, pointColorSource, options);
+        cloud = buildPointCloudOnly(src,
+                                    stride,
+                                    width,
+                                    height,
+                                    pointColorSource,
+                                    m_rowValidCounts,
+                                    m_rowOffsets,
+                                    options);
     }
 
     if (wantsRangeFrame)
@@ -511,6 +525,15 @@ std::optional<GraphicsScenePayload> BlazeAdapter::toScenePayload(
     }
 
     return payload;
+}
+
+std::optional<GraphicsScenePayload> BlazeAdapter::toScenePayload(
+    const Pylon::CPylonDataContainer& container,
+    const std::size_t frameIndex,
+    const Options& options)
+{
+    BlazeAdapter adapter;
+    return adapter.convertScenePayload(container, frameIndex, options);
 }
 
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR

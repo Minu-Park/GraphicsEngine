@@ -17,6 +17,7 @@
 - `Range2D`: statusbar view popup 기반 `Range / Intensity / Confidence` 채널 전환
 - `VtkViewBackend`: VTK 기반 3D backend
 - `VtkViewWidget`: Surface3D / PointCloud3D / geometry 렌더링
+- `PointCloudRenderPath`: PointCloud3D mapper/actor/array fast lane
 - `ImageViewWidget`: 2D 전용 경량 뷰와 LineProfile overlay interaction
 - `GraphicsInputFileLoader`: 이미지, Gocator CSV, geometry 입력 분기
 - `GocatorCsvRangeFrameLoader`: `LMI/Gocator` CSV adapter
@@ -41,18 +42,25 @@
 - VTK backend는 3D 전용이다. 2D image/sequence 처리는 `ImageViewBackend` 경로만 사용한다.
 - `Surface3D`는 topology cache를 유지하되 point/scalar buffer는 매 frame 갱신한다.
 - `Surface3D` fast path는 topology 유지 시 raw float buffer 갱신 중심으로 동작한다.
-- `PointCloud3D`는 `vtkPointGaussianMapper`와 VTK raw array 갱신 경로를 사용한다.
-- `PointCloud3D`는 unlit/emissive point로 렌더링해 불필요한 조명 계산을 피한다.
-- `PointCloud3D`는 `Verts` cell topology를 만들지 않는다.
-- `PointCloud3D` contiguous XYZ/RGB upload는 `memcpy` 경로를 사용한다.
-- `PointCloud3D`는 camera interaction 중 actor를 교체하지 않고 기존 `vtkPointGaussianMapper` actor를 유지한다.
+- `PointCloud3D`는 `vtkPolyDataMapper + Verts`와 전용 `PointCloudRenderPath` 경로를 사용한다.
+- `PointCloud3D`는 unlit exact point로 렌더링해 조명 계산과 splat overdraw 누적을 피한다.
+- `PointCloud3D`는 single poly-vertex cell을 쓰고 동일 point count에서 `Verts` topology를 재사용한다.
+- `PointCloud3D` mapper는 VBO shift/scale과 point sphere rendering을 끈다.
+- `PointCloud3D` rvalue 입력은 XYZ/RGB vector ownership move 후 VTK array에 직접 bind한다.
+- `PointCloud3D` live path는 같은 point/RGB layout에서 `vtkPolyData` 재수정을 피하고 array MTime만 갱신한다.
+- live `PointCloud3D` hot frame은 statusbar/toolbar 문자열 갱신을 500ms timer로 넘긴다.
+- VTK surface format은 pointcloud 성능 기준으로 MSAA 0, swap interval 0을 사용한다.
+- VTK widget은 pointcloud 성능 기준으로 HiDPI framebuffer를 1x로 고정한다.
+- live `PointCloud3D`는 engine scene-state에 full cloud를 보관하지 않는다.
+- `PointCloud3D`는 camera interaction 중 actor를 교체하지 않고 기존 point mapper actor를 유지한다.
 - static point-only geometry 파일도 surface mapper가 아니라 PointCloud3D point mapper로 표시한다.
 - `PointCloud3D` apply는 surface cache를 clear/invalidate하지 않는다.
 - blaze PointCloud3D adapter는 finite point만 renderer payload로 전달하고, all-finite frame은 compact offset 생성을 생략한다.
 - geometry file load는 `VtkViewBackend`에서 `QtConcurrent::run` 기반 비동기 reader path를 사용한다.
 - `VtkViewBackend`는 geometry 비동기 로드 시작/완료 signal을 제공한다.
-- 3D point picking은 hover 전용이며 drag/rotate/pan/wheel zoom 중에는 수행하지 않는다.
-- picker off 비교 후 주 성능 병목 후보에서 제외했다.
+- 3D point picking은 left release에서만 수행한다. hover/move 중 picker 호출 없음.
+- picked point는 overlay renderer의 고정 pixel red marker로 표시하고, camera 이동 중 유지한다.
+- live frame에서는 기존 pointId가 아니라 marker 좌표 주변 nearest point로 재추적하고 statusbar 좌표도 갱신한다.
 - blaze 3D live는 stale frame을 쌓지 않고 최신 frame만 GUI thread에 적용한다.
 - 3D drag/rotate/pan/wheel zoom 중에는 live VTK buffer apply보다 interaction을 우선한다.
 - blaze live `PointCloud3D`는 point color를 유지하며, point 좌표는 다운샘플링하지 않는다.
@@ -64,7 +72,10 @@
 - `Qt6 Concurrent`
 - CMake 기준 Qt 최소 요구는 6.4
 - `VTK` with Qt support (`QVTKOpenGLNativeWidget`)
-- OpenMP는 선택 사항이며, 감지될 때만 병렬 loop를 활성화한다
+- OpenMP는 필수 빌드 의존성이다
+- AppleClang + Homebrew `libomp`는 `/opt/homebrew/opt/libomp` 또는 `/usr/local/opt/libomp`에서 자동 감지한다
+- `GRAPHICSENGINE_BLAZE_PROFILE=1`은 adapter/queue/apply timing을 출력한다
+- `GRAPHICSENGINE_VTK_RENDER_PROFILE=1`은 VTK render timing을 출력한다
 - 로컬 `/opt/VTK` package는 별도 Qt 버전을 요구할 수 있음
 - `Camera` submodule 사용 시 Basler pylon SDK
 
@@ -72,8 +83,8 @@
 - 센서별 adapter
 - OpenCV 기반 전처리
 - 2D image stream `QPixmap::fromImage()` 비용 검토
-- blaze adapter `PointCloudData`/RGB vector per-frame allocation 재사용 구조 검토
-- PointCloud3D live path의 engine scene-state 보관 비용 검토
+- blaze adapter `PointCloudData`/RGB vector pool 검토
+- pointcloud render/apply 결과 기준 추가 병목 분리
 - Surface3D scalar range 갱신 정책 분리
 - geometry / point cloud file format 확장
 - 공용 chrome 내 `mode policy`, `status formatting`, `file action` 세분화

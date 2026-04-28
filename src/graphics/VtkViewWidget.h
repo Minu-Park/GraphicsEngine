@@ -9,6 +9,7 @@
  */
 
 #include "GraphicsData.h"
+#include "PointCloudRenderPath.h"
 
 #include <QTimer>
 #include <QWidget>
@@ -27,12 +28,10 @@ class vtkCellArray;
 class vtkFloatArray;
 class vtkLookupTable;
 class vtkPointPicker;
-class vtkPointGaussianMapper;
 class vtkPolyData;
 class vtkPolyDataMapper;
 class vtkPoints;
 class vtkRenderer;
-class vtkUnsignedCharArray;
 
 /**
  * @brief 범용 range/point cloud 데이터를 3D로 표시하는 재사용 가능한 Qt 위젯이다.
@@ -155,6 +154,7 @@ private:
      * 좌표/RGB raw array만 갱신한다.
      */
     void rebuildPointCloudPipeline(const PointCloudData& cloud);
+    void rebuildPointCloudPipeline(PointCloudData&& cloud);
 
     /**
      * @brief point cloud 적용 전후의 actor, color, camera, render scheduling을 처리한다.
@@ -163,13 +163,9 @@ private:
      * 이미 검증된 point cloud 입력이다.
      */
     void applyPointCloudData(const PointCloudData& cloud);
+    void applyPointCloudData(PointCloudData&& cloud);
 
     void invalidateSurfaceCache();
-
-    /**
-     * @brief 내부 point cloud VTK array/cache를 빈 상태로 되돌린다.
-     */
-    void invalidatePointCloudCache();
 
     /**
      * @brief drag/rotate/pan 등 현재 포인터 interaction 중인지 반환한다.
@@ -182,14 +178,13 @@ private:
     void applyActiveActor();
 
     /**
-     * @brief 버튼 없는 hover 위치에서만 3D point picking 정보를 갱신한다.
-     *
-     * @param widgetPosition
-     * QVTKOpenGLNativeWidget 기준 마우스 위치다.
-     * @param buttons
-     * 현재 눌린 마우스 버튼 상태다. 버튼이 눌린 drag/pan/rotate 중에는 picking을 건너뛴다.
+     * @brief 마우스 left release 위치에서만 3D point picking 정보를 갱신한다.
      */
-    void updateHoverInfo(const QPoint& widgetPosition, Qt::MouseButtons buttons);
+    void updatePickInfo(const QPoint& widgetPosition);
+    void clearPickInfo();
+    void setPickMarker(vtkIdType pointId, ActiveActorKind actorKind, const double point[3]);
+    void updatePickMarkerFromActiveData();
+    [[nodiscard]] QString pickInfoText(vtkPolyData* activeData, vtkIdType pointId, const double point[3]) const;
     void scheduleRender(bool allowEmpty = false);
     void beginInteractiveResize();
 
@@ -220,13 +215,16 @@ private:
     std::vector<std::uint8_t> m_surfaceValidMask;
     int m_surfaceCacheWidth = 0;
     int m_surfaceCacheHeight = 0;
-    std::size_t m_pointCloudCachePointCount = 0;
+    bool m_surfaceCacheUsesExplicitCoordinates = false;
     bool m_surfaceCacheHasValidMask = false;
-    bool m_pointCloudCacheHasRgb = false;
-    bool m_pointInspectionEnabled = true;
+    bool m_pointInspectionEnabled = false;
     bool m_renderQueued = false;
     bool m_resizeInProgress = false;
     bool m_pointerInteractionActive = false;
+    bool m_hasPickMarker = false;
+    vtkIdType m_pickMarkerPointId = -1;
+    ActiveActorKind m_pickMarkerActorKind = ActiveActorKind::None;
+    std::array<double, 3> m_pickMarkerPosition{};
     ActiveActorKind m_activeActorKind = ActiveActorKind::None;
     CameraState m_initialCamera;
 
@@ -234,21 +232,23 @@ private:
     QVTKOpenGLNativeWidget* m_vtkWidget = nullptr;
     QTimer* m_resizeSettledTimer = nullptr;
     QTimer* m_interactionSettledTimer = nullptr;
+    QString m_pickInfoText;
 
     vtkSmartPointer<vtkGenericOpenGLRenderWindow> m_renderWindow;
     vtkSmartPointer<vtkRenderer> m_renderer;
+    vtkSmartPointer<vtkRenderer> m_pickMarkerRenderer;
     vtkSmartPointer<vtkPolyData> m_surfaceData;
-    vtkSmartPointer<vtkPolyData> m_pointCloudData;
     vtkSmartPointer<vtkPoints> m_surfacePoints;
     vtkSmartPointer<vtkCellArray> m_surfaceTriangles;
     vtkSmartPointer<vtkFloatArray> m_surfaceScalars;
-    vtkSmartPointer<vtkPoints> m_pointCloudPoints;
-    vtkSmartPointer<vtkFloatArray> m_pointCloudCoordinates;
-    vtkSmartPointer<vtkUnsignedCharArray> m_pointCloudColors;
     vtkSmartPointer<vtkPolyDataMapper> m_surfaceMapper;
-    vtkSmartPointer<vtkPointGaussianMapper> m_pointCloudMapper;
     vtkSmartPointer<vtkActor> m_surfaceActor;
-    vtkSmartPointer<vtkActor> m_pointCloudActor;
+    vtkSmartPointer<vtkPolyData> m_pickMarkerData;
+    vtkSmartPointer<vtkPoints> m_pickMarkerPoints;
+    vtkSmartPointer<vtkCellArray> m_pickMarkerVerts;
+    vtkSmartPointer<vtkPolyDataMapper> m_pickMarkerMapper;
+    vtkSmartPointer<vtkActor> m_pickMarkerActor;
     vtkSmartPointer<vtkLookupTable> m_lookupTable;
     vtkSmartPointer<vtkPointPicker> m_pointPicker;
+    PointCloudRenderPath m_pointCloudPath;
 };

@@ -202,7 +202,10 @@ private:
 int main(int argc, char* argv[])
 {
 
-    QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat()); // 기본 서피스 포맷 설정
+    QSurfaceFormat surfaceFormat = QVTKOpenGLNativeWidget::defaultFormat();
+    surfaceFormat.setSamples(0);
+    surfaceFormat.setSwapInterval(0);
+    QSurfaceFormat::setDefaultFormat(surfaceFormat); // 기본 서피스 포맷 설정
 
     QApplication app(argc, argv); // QApplication 인스턴스 생성
     app.setApplicationName(QStringLiteral("GraphicsEngine")); // 애플리케이션 이름 설정
@@ -227,8 +230,9 @@ int main(int argc, char* argv[])
     main.addDockWidget(Qt::RightDockWidgetArea, dock); // 오른쪽 도킹 영역에 추가
 
     QPointer<GraphicsEngine> engineGuard(widget); // GraphicsEngine 위젯 가드 설정
-    std::atomic<std::uint8_t> sceneContentHint{static_cast<std::uint8_t>(GraphicsSceneContent::All)};
+    std::atomic<std::uint8_t> sceneContentHint{static_cast<std::uint8_t>(widget->preferredSceneContent())};
     std::atomic<std::uint8_t> displayModeHint{static_cast<std::uint8_t>(widget->displayMode())};
+    BlazeAdapter blazeAdapter;
     const bool blazeProfilingEnabled = qEnvironmentVariableIsSet("GRAPHICSENGINE_BLAZE_PROFILE");
     BlazePipelineProfile blazeProfile;
     auto* blazeSceneDispatcher = new LatestBlazeSceneDispatcher(widget,
@@ -243,7 +247,12 @@ int main(int argc, char* argv[])
         sceneContentHint.store(static_cast<std::uint8_t>(widget->preferredSceneContent()), std::memory_order_relaxed);
         displayModeHint.store(static_cast<std::uint8_t>(widget->displayMode()), std::memory_order_relaxed);
     });
-    const auto grabCallbackId = cam->registerGrabCallback([engineGuard, cam](const CPylonImage& pylonImage, size_t frameCnt) { // 캡처 콜백 등록
+    const auto grabCallbackId = cam->registerGrabCallback([engineGuard, cam, &sceneContentHint](const CPylonImage& pylonImage, size_t frameCnt) { // 캡처 콜백 등록
+        if (!hasSceneContent(static_cast<GraphicsSceneContent>(sceneContentHint.load(std::memory_order_relaxed)), GraphicsSceneContent::Image))
+        {
+            cam->ready();
+            return;
+        }
         const QImage image = convertPylonImageToQImage(pylonImage); // Pylon 이미지를 QImage로 변환
         if (engineGuard && !image.isNull()) // 이미지가 유효한 경우
         {
@@ -263,13 +272,13 @@ int main(int argc, char* argv[])
 
         cam->ready(); // 카메라 준비 상태로 설정
     });
-    const auto grab3DCallbackId = cam->registerGrab3DCallback([engineGuard, blazeSceneDispatcherGuard, cam, &sceneContentHint, &displayModeHint, blazeProfilingEnabled](const Pylon::CPylonDataContainer& container, size_t frameCnt) {
+    const auto grab3DCallbackId = cam->registerGrab3DCallback([engineGuard, blazeSceneDispatcherGuard, cam, &sceneContentHint, &displayModeHint, &blazeAdapter, blazeProfilingEnabled](const Pylon::CPylonDataContainer& container, size_t frameCnt) {
         const auto adapterStart = blazeProfilingEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         BlazeAdapter::Options blazeViewOptions(false, false, true);
         blazeViewOptions.content = static_cast<GraphicsSceneContent>(sceneContentHint.load(std::memory_order_relaxed));
         blazeViewOptions.includeRangeAuxiliaryChannels =
             static_cast<GraphicsDisplayMode>(displayModeHint.load(std::memory_order_relaxed)) == GraphicsDisplayMode::Range2D;
-        auto payload = BlazeAdapter::toScenePayload(container, frameCnt, blazeViewOptions);
+        auto payload = blazeAdapter.convertScenePayload(container, frameCnt, blazeViewOptions);
         const auto adapterEnd = blazeProfilingEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         if (engineGuard && blazeSceneDispatcherGuard && payload.has_value())
         {

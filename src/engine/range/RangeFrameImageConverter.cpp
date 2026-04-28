@@ -9,6 +9,14 @@
 
 namespace
 {
+#if defined(GRAPHICSENGINE_HAS_OPENMP)
+#define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
+#define GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX _Pragma("omp parallel for reduction(min:localMin) reduction(max:localMax)")
+#else
+#define GRAPHICSENGINE_OMP_PARALLEL_FOR
+#define GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
+#endif
+
 [[nodiscard]] const std::vector<float>* channelValues(const RangeFrame& frame, const RangeFrameChannel channel) noexcept
 {
     switch (channel)
@@ -33,17 +41,19 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame, const RangeFra
     }
 
     ensureBuffer(frame.width, frame.height);
-    m_buffer.fill(0);
+    m_buffer.detach();
     const std::vector<float>* values = channelValues(frame, channel);
     if (values == nullptr)
     {
+        clearBuffer();
         return m_buffer;
     }
 
     float minValue = 0.0F;
     float maxValue = 0.0F;
-    if (!computeChannelRange(frame, channel, minValue, maxValue))
+    if (!computeChannelRange(frame, *values, minValue, maxValue))
     {
+        clearBuffer();
         return m_buffer;
     }
 
@@ -51,6 +61,7 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame, const RangeFra
                          ? (1.0F / (maxValue - minValue))
                          : 0.0F;
 
+    GRAPHICSENGINE_OMP_PARALLEL_FOR
     for (int y = 0; y < frame.height; ++y)
     {
         auto* line = reinterpret_cast<quint16*>(m_buffer.scanLine(y));
@@ -88,34 +99,39 @@ void RangeFrameImageConverter::ensureBuffer(const int width, const int height)
     m_buffer = QImage(width, height, QImage::Format_Grayscale16);
 }
 
+void RangeFrameImageConverter::clearBuffer()
+{
+    if (!m_buffer.isNull())
+    {
+        m_buffer.fill(0);
+    }
+}
+
 bool RangeFrameImageConverter::computeChannelRange(const RangeFrame& frame,
-                                                   const RangeFrameChannel channel,
+                                                   const std::vector<float>& values,
                                                    float& minValue,
                                                    float& maxValue) const
 {
-    const std::vector<float>* values = channelValues(frame, channel);
-    if (values == nullptr)
-    {
-        return false;
-    }
-
     bool found = false;
     float localMin = std::numeric_limits<float>::max();
     float localMax = std::numeric_limits<float>::lowest();
 
     const std::size_t sampleCount = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
-    for (std::size_t index = 0; index < sampleCount; ++index)
+    GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
+    for (std::ptrdiff_t indexSigned = 0; indexSigned < static_cast<std::ptrdiff_t>(sampleCount); ++indexSigned)
     {
-        if ((!frame.validMask.empty() && frame.validMask[index] == 0U) || !std::isfinite((*values)[index]))
+        const std::size_t index = static_cast<std::size_t>(indexSigned);
+        if ((!frame.validMask.empty() && frame.validMask[index] == 0U) || !std::isfinite(values[index]))
         {
             continue;
         }
 
-        const float value = (*values)[index];
+        const float value = values[index];
         localMin = std::min(localMin, value);
         localMax = std::max(localMax, value);
-        found = true;
     }
+
+    found = localMax >= localMin;
 
     if (!found)
     {
@@ -126,3 +142,6 @@ bool RangeFrameImageConverter::computeChannelRange(const RangeFrame& frame,
     maxValue = (localMax > localMin) ? localMax : (localMin + 1.0F);
     return true;
 }
+
+#undef GRAPHICSENGINE_OMP_PARALLEL_FOR
+#undef GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX

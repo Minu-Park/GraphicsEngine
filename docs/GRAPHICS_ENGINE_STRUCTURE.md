@@ -45,7 +45,7 @@
 - `src/graphics/StatisticViewWidget.{h,cpp}`
   - statistics 표시.
 - `src/graphics/VtkViewWidget.{h,cpp}`
-  - surface, point cloud, geometry 렌더링, 3D hover/picking.
+  - surface, point cloud, geometry 렌더링, 3D release picking.
 - `src/graphics/GraphicsData.h`
   - `RangeFrame`, `PointCloudData`.
 
@@ -130,22 +130,34 @@
 - topology 불변 시 raw float buffer 갱신 중심 fast path 유지.
 - `setRangeFrame(const RangeFrame&)`에서 widget 내부 deep copy 없음.
 - raw VTK pointer update 실험은 제거, 기존 insert 경로 + topology cache 유지.
-- OpenMP는 선택 감지 시에만 사용.
+- OpenMP는 필수 빌드 의존성.
+- AppleClang + Homebrew `libomp` 감지 보정 있음.
 
 ## PointCloud3D Path
 1. `GraphicsEngine::setPointCloud()`
 2. `VtkViewBackend::setPointCloud()`
 3. `VtkViewWidget::setPointCloud()`
-4. VTK point/color buffer apply
+4. `PointCloudRenderPath` point/color array bind
 
 현재 메모:
-- `vtkPointGaussianMapper` 기반 path 유지.
-- `Verts` cell topology 생성 안 함.
-- point count/RGB 구성 변화 시 tuple 수만 재설정.
-- contiguous XYZ/RGB upload는 `memcpy` 사용.
-- unlit/emissive point rendering 유지.
+- live PointCloud3D는 `GraphicsEngine` scene state에 full cloud를 보관하지 않음.
+- `PointCloudRenderPath`가 point-only mapper/actor/array 소유.
+- `vtkPolyDataMapper + Verts` 기반 exact point path 유지.
+- `Verts` topology는 single poly-vertex cell이며 point count 변경 시에만 재생성.
+- pointcloud mapper는 VBO shift/scale과 point sphere rendering을 끔.
+- rvalue cloud는 vector ownership move 후 VTK array에 직접 bind.
+- const cloud만 내부 vector copy.
+- 같은 point/RGB layout에서는 `vtkPolyData` 재수정 없이 coordinate/color array MTime만 갱신.
+- live PointCloud3D hot frame은 statusbar/toolbar 문자열 갱신을 500ms timer로 넘김.
+- `PointCloudData`는 XYZ/RGB만 보유. invalid point는 adapter에서 compact 제거.
+- unlit exact point rendering 유지.
+- VTK surface format은 MSAA 0, swap interval 0.
+- VTK widget은 HiDPI framebuffer를 1x로 고정.
 - actor 종류가 같으면 actor/picker 재구성 생략.
 - camera interaction 중 actor 교체 금지.
+- point inspection은 left-release-only. hover/move 중 picker 호출 금지.
+- picked point는 overlay renderer의 red marker로 표시, camera 이동 중 유지.
+- live frame에서는 pointId 재사용 대신 marker 좌표 주변 nearest point로 재추적하고 statusbar 좌표 갱신.
 - drag/rotate/pan/wheel zoom 중 picker 호출 금지.
 - 3D interaction 중 live VTK buffer apply와 예약 render는 settle 이후로 미룸.
 - `VtkViewWidget`은 원본 `RangeFrame`/`PointCloudData` 중복 보관 안 함.
@@ -158,6 +170,8 @@
 - all-finite frame은 row offset compact path 생략.
 - live 3D는 최신 프레임 병합 큐 사용.
 - GUI apply 완료 대기 대신 enqueue 후 `cam->ready()` 호출.
+- `GRAPHICSENGINE_BLAZE_PROFILE`: adapter/queue/apply 평균 출력.
+- `GRAPHICSENGINE_VTK_RENDER_PROFILE`: VTK render 평균 출력.
 
 ## Graph / Analysis
 1. `ImageViewWidget` interaction 또는 context menu
@@ -182,7 +196,7 @@
 
 ## Current Focus
 1. 2D image stream `QPixmap::fromImage()` 비용 측정.
-2. blaze adapter `PointCloudData`/RGB vector 재사용 구조 검토.
-3. PointCloud3D live scene-state 보관 비용 검토.
+2. blaze adapter `PointCloudData`/RGB vector pool 검토.
+3. pointcloud render/apply 결과 기준 추가 병목 분리.
 4. Surface3D scalar range 갱신 정책 분리.
 5. `Surface3D`, `PointCloud3D` backend 기능 확장.

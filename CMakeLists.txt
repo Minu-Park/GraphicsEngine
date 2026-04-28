@@ -15,7 +15,19 @@ set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent)
-find_package(OpenMP QUIET)
+
+if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "AppleClang")
+    foreach(_graphicsengine_omp_prefix IN ITEMS /opt/homebrew/opt/libomp /usr/local/opt/libomp)
+        if(EXISTS "${_graphicsengine_omp_prefix}/include/omp.h"
+            AND EXISTS "${_graphicsengine_omp_prefix}/lib/libomp.dylib")
+            set(OpenMP_CXX_FLAGS "-Xpreprocessor -fopenmp -I${_graphicsengine_omp_prefix}/include" CACHE STRING "" FORCE)
+            set(OpenMP_CXX_LIB_NAMES "libomp" CACHE STRING "" FORCE)
+            set(OpenMP_libomp_LIBRARY "${_graphicsengine_omp_prefix}/lib/libomp.dylib" CACHE FILEPATH "" FORCE)
+            break()
+        endif()
+    endforeach()
+endif()
+find_package(OpenMP REQUIRED COMPONENTS CXX)
 
 find_package(VTK REQUIRED COMPONENTS
     CommonCore
@@ -62,6 +74,8 @@ qt_add_executable(GraphicsEngine
     src/engine/graph/GraphTypes.h
     src/graphics/VtkViewWidget.cpp
     src/graphics/VtkViewWidget.h
+    src/graphics/PointCloudRenderPath.cpp
+    src/graphics/PointCloudRenderPath.h
     src/graphics/ImageViewWidget.cpp
     src/graphics/ImageViewWidget.h
     src/graphics/GraphViewWidget.cpp
@@ -101,10 +115,8 @@ target_link_libraries(GraphicsEngine
         VTK::GUISupportQt
 )
 
-if(OpenMP_CXX_FOUND)
-    target_link_libraries(GraphicsEngine PRIVATE OpenMP::OpenMP_CXX)
-    target_compile_definitions(GraphicsEngine PRIVATE GRAPHICSENGINE_HAS_OPENMP=1)
-endif()
+target_link_libraries(GraphicsEngine PRIVATE OpenMP::OpenMP_CXX)
+target_compile_definitions(GraphicsEngine PRIVATE GRAPHICSENGINE_HAS_OPENMP=1)
 
 if(TARGET VTK::GUISupportQt)
     vtk_module_autoinit(

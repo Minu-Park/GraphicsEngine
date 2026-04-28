@@ -1,6 +1,8 @@
 #include "VtkViewWidget.h"
 
 #include <QApplication>
+#include <QDebug>
+#include <QElapsedTimer>
 #include <QMouseEvent>
 #include <QResizeEvent>
 #include <QVBoxLayout>
@@ -16,7 +18,6 @@
 #include <vtkGenericOpenGLRenderWindow.h>
 #include <vtkLookupTable.h>
 #include <vtkPointData.h>
-#include <vtkPointGaussianMapper.h>
 #include <vtkPointPicker.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
@@ -28,7 +29,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstring>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -37,16 +38,126 @@
 namespace
 {
 #if defined(GRAPHICSENGINE_HAS_OPENMP)
-#define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
 #define GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX _Pragma("omp parallel for reduction(min:minValue) reduction(max:maxValue)")
 #else
-#define GRAPHICSENGINE_OMP_PARALLEL_FOR
 #define GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
 #endif
 
 constexpr double kBackgroundRed = 0.11;
 constexpr double kBackgroundGreen = 0.12;
 constexpr double kBackgroundBlue = 0.14;
+
+struct RenderProfiler
+{
+    bool enabled = qEnvironmentVariableIsSet("GRAPHICSENGINE_VTK_RENDER_PROFILE");
+    std::uint64_t frames = 0;
+    std::uint64_t renderMicros = 0;
+};
+
+RenderProfiler& renderProfiler()
+{
+    static RenderProfiler profiler;
+    return profiler;
+}
+
+struct NearestPointResult
+{
+    vtkIdType pointId = -1;
+    double point[3]{};
+    double distance2 = std::numeric_limits<double>::max();
+};
+
+void updateNearest(const double x,
+                   const double y,
+                   const double z,
+                   const vtkIdType pointId,
+                   const std::array<double, 3>& anchor,
+                   NearestPointResult& result) noexcept
+{
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+    {
+        return;
+    }
+
+    const double dx = x - anchor[0];
+    const double dy = y - anchor[1];
+    const double dz = z - anchor[2];
+    const double distance2 = dx * dx + dy * dy + dz * dz;
+    if (distance2 < result.distance2)
+    {
+        result.pointId = pointId;
+        result.point[0] = x;
+        result.point[1] = y;
+        result.point[2] = z;
+        result.distance2 = distance2;
+    }
+}
+
+[[nodiscard]] NearestPointResult findNearestPoint(vtkPolyData* polyData,
+                                                  const std::array<double, 3>& anchor)
+{
+    NearestPointResult result;
+    if (polyData == nullptr || polyData->GetNumberOfPoints() <= 0 || polyData->GetPoints() == nullptr)
+    {
+        return result;
+    }
+
+    const vtkIdType pointCount = polyData->GetNumberOfPoints();
+    if (auto* coordinates = vtkFloatArray::SafeDownCast(polyData->GetPoints()->GetData());
+        coordinates != nullptr && coordinates->GetNumberOfComponents() == 3)
+    {
+        const float* pointData = coordinates->GetPointer(0);
+        if (pointData == nullptr)
+        {
+            return result;
+        }
+
+#if defined(GRAPHICSENGINE_HAS_OPENMP)
+#pragma omp parallel
+        {
+            NearestPointResult localResult;
+#pragma omp for nowait
+            for (vtkIdType pointId = 0; pointId < pointCount; ++pointId)
+            {
+                const vtkIdType tupleOffset = pointId * 3;
+                updateNearest(static_cast<double>(pointData[tupleOffset]),
+                              static_cast<double>(pointData[tupleOffset + 1]),
+                              static_cast<double>(pointData[tupleOffset + 2]),
+                              pointId,
+                              anchor,
+                              localResult);
+            }
+#pragma omp critical
+            {
+                if (localResult.distance2 < result.distance2)
+                {
+                    result = localResult;
+                }
+            }
+        }
+#else
+        for (vtkIdType pointId = 0; pointId < pointCount; ++pointId)
+        {
+            const vtkIdType tupleOffset = pointId * 3;
+            updateNearest(static_cast<double>(pointData[tupleOffset]),
+                          static_cast<double>(pointData[tupleOffset + 1]),
+                          static_cast<double>(pointData[tupleOffset + 2]),
+                          pointId,
+                          anchor,
+                          result);
+        }
+#endif
+        return result;
+    }
+
+    for (vtkIdType pointId = 0; pointId < pointCount; ++pointId)
+    {
+        double point[3]{};
+        polyData->GetPoint(pointId, point);
+        updateNearest(point[0], point[1], point[2], pointId, anchor, result);
+    }
+    return result;
+}
 
 [[nodiscard]] double rangeFrameWorldX(const RangeFrame& frame, const std::size_t index, const int x) noexcept
 {
@@ -110,15 +221,16 @@ public:
     }
 
 signals:
-    void mouseMoved(const QPoint& position, Qt::MouseButtons buttons);
+    void mouseReleased(const QPoint& position);
     void pointerInteractionChanged(bool active);
     void cameraInteractionPulse();
-    void pointerLeft();
     void resized();
 
 protected:
     void mousePressEvent(QMouseEvent* event) override
     {
+        m_pressPosition = event->position().toPoint();
+        m_pressMoved = false;
         QVTKOpenGLNativeWidget::mousePressEvent(event);
         emit pointerInteractionChanged(true);
     }
@@ -126,13 +238,22 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override
     {
         QVTKOpenGLNativeWidget::mouseMoveEvent(event);
-        emit mouseMoved(event->position().toPoint(), event->buttons());
+        if ((event->position().toPoint() - m_pressPosition).manhattanLength() > 3)
+        {
+            m_pressMoved = true;
+        }
     }
 
     void mouseReleaseEvent(QMouseEvent* event) override
     {
+        const bool leftClickRelease = event->button() == Qt::LeftButton && !m_pressMoved;
+        const QPoint releasePosition = event->position().toPoint();
         QVTKOpenGLNativeWidget::mouseReleaseEvent(event);
         emit pointerInteractionChanged(event->buttons() != Qt::NoButton);
+        if (leftClickRelease && event->buttons() == Qt::NoButton)
+        {
+            emit mouseReleased(releasePosition);
+        }
     }
 
     void resizeEvent(QResizeEvent* event) override
@@ -152,8 +273,11 @@ protected:
     {
         QVTKOpenGLNativeWidget::leaveEvent(event);
         emit pointerInteractionChanged(false);
-        emit pointerLeft();
     }
+
+private:
+    QPoint m_pressPosition;
+    bool m_pressMoved = false;
 };
 }
 
@@ -161,18 +285,18 @@ VtkViewWidget::VtkViewWidget(QWidget* parent)
     : QWidget(parent)
     , m_renderWindow(vtkSmartPointer<vtkGenericOpenGLRenderWindow>::New())
     , m_renderer(vtkSmartPointer<vtkRenderer>::New())
+    , m_pickMarkerRenderer(vtkSmartPointer<vtkRenderer>::New())
     , m_surfaceData(vtkSmartPointer<vtkPolyData>::New())
-    , m_pointCloudData(vtkSmartPointer<vtkPolyData>::New())
     , m_surfacePoints(vtkSmartPointer<vtkPoints>::New())
     , m_surfaceTriangles(vtkSmartPointer<vtkCellArray>::New())
     , m_surfaceScalars(vtkSmartPointer<vtkFloatArray>::New())
-    , m_pointCloudPoints(vtkSmartPointer<vtkPoints>::New())
-    , m_pointCloudCoordinates(vtkSmartPointer<vtkFloatArray>::New())
-    , m_pointCloudColors(vtkSmartPointer<vtkUnsignedCharArray>::New())
     , m_surfaceMapper(vtkSmartPointer<vtkPolyDataMapper>::New())
-    , m_pointCloudMapper(vtkSmartPointer<vtkPointGaussianMapper>::New())
     , m_surfaceActor(vtkSmartPointer<vtkActor>::New())
-    , m_pointCloudActor(vtkSmartPointer<vtkActor>::New())
+    , m_pickMarkerData(vtkSmartPointer<vtkPolyData>::New())
+    , m_pickMarkerPoints(vtkSmartPointer<vtkPoints>::New())
+    , m_pickMarkerVerts(vtkSmartPointer<vtkCellArray>::New())
+    , m_pickMarkerMapper(vtkSmartPointer<vtkPolyDataMapper>::New())
+    , m_pickMarkerActor(vtkSmartPointer<vtkActor>::New())
     , m_lookupTable(vtkSmartPointer<vtkLookupTable>::New())
     , m_pointPicker(vtkSmartPointer<vtkPointPicker>::New())
 {
@@ -182,14 +306,13 @@ VtkViewWidget::VtkViewWidget(QWidget* parent)
 void VtkViewWidget::clearData()
 {
     m_surfaceData->Initialize();
-    m_pointCloudData->Initialize();
+    m_pointCloudPath.clear();
     invalidateSurfaceCache();
-    invalidatePointCloudCache();
     m_renderer->RemoveAllViewProps();
     m_pointPicker->InitializePickList();
     m_activeActorKind = ActiveActorKind::None;
     m_initialCamera = {};
-    emit hoverInfoChanged(QString());
+    clearPickInfo();
     scheduleRender(true);
 }
 
@@ -206,12 +329,9 @@ void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
     }
 
     const bool shouldResetCamera = !hasRenderableContent();
-    if (m_pointCloudData->GetNumberOfPoints() > 0
-        || m_pointCloudCachePointCount != 0U
-        || m_activeActorKind == ActiveActorKind::PointCloud)
+    if (m_pointCloudPath.hasData() || m_activeActorKind == ActiveActorKind::PointCloud)
     {
-        m_pointCloudData->Initialize();
-        invalidatePointCloudCache();
+        m_pointCloudPath.clear();
     }
     rebuildSurfacePipeline(frame);
     applyActiveActor();
@@ -244,7 +364,7 @@ void VtkViewWidget::setPointCloud(PointCloudData&& cloud)
         throw std::invalid_argument("VtkViewWidget::setPointCloud received an invalid PointCloudData.");
     }
 
-    applyPointCloudData(cloud);
+    applyPointCloudData(std::move(cloud));
 }
 
 void VtkViewWidget::applyPointCloudData(const PointCloudData& cloud)
@@ -256,16 +376,23 @@ void VtkViewWidget::applyPointCloudData(const PointCloudData& cloud)
 
     const bool shouldResetCamera = !hasRenderableContent();
     rebuildPointCloudPipeline(cloud);
-    if (m_pointCloudData->GetPointData() != nullptr && m_pointCloudData->GetPointData()->GetScalars() != nullptr)
+    applyActiveActor();
+    if (shouldResetCamera)
     {
-        m_pointCloudMapper->ScalarVisibilityOn();
+        establishInitialCamera();
     }
-    else
+    scheduleRender();
+}
+
+void VtkViewWidget::applyPointCloudData(PointCloudData&& cloud)
+{
+    if (isPointerInteractionActive() && hasRenderableContent())
     {
-        m_pointCloudMapper->ScalarVisibilityOff();
-        m_pointCloudActor->GetProperty()->SetColor(0.90, 0.90, 0.95);
+        return;
     }
 
+    const bool shouldResetCamera = !hasRenderableContent();
+    rebuildPointCloudPipeline(std::move(cloud));
     applyActiveActor();
     if (shouldResetCamera)
     {
@@ -284,32 +411,16 @@ void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
 
     if (isPointOnlyPolyData(polyData))
     {
-        m_pointCloudData = polyData;
-        m_pointCloudCachePointCount = 0;
-        m_pointCloudCacheHasRgb = false;
-        m_pointCloudMapper->SetInputData(m_pointCloudData);
-        if (m_pointCloudData->GetPointData() != nullptr && m_pointCloudData->GetPointData()->GetScalars() != nullptr)
-        {
-            m_pointCloudMapper->ScalarVisibilityOn();
-        }
-        else
-        {
-            m_pointCloudMapper->ScalarVisibilityOff();
-            m_pointCloudActor->GetProperty()->SetColor(0.90, 0.90, 0.95);
-        }
-
+        m_pointCloudPath.setPolyData(std::move(polyData));
         applyActiveActor();
         establishInitialCamera();
         scheduleRender();
         return;
     }
 
-    if (m_pointCloudData->GetNumberOfPoints() > 0
-        || m_pointCloudCachePointCount != 0U
-        || m_activeActorKind == ActiveActorKind::PointCloud)
+    if (m_pointCloudPath.hasData() || m_activeActorKind == ActiveActorKind::PointCloud)
     {
-        m_pointCloudData->Initialize();
-        invalidatePointCloudCache();
+        m_pointCloudPath.clear();
     }
     invalidateSurfaceCache();
     m_surfaceData = polyData;
@@ -399,10 +510,27 @@ void VtkViewWidget::captureInitialCamera()
 
 void VtkViewWidget::setPointInspectionEnabled(const bool enabled)
 {
-    m_pointInspectionEnabled = enabled;
-    if (!enabled)
+    if (m_pointInspectionEnabled == enabled)
     {
-        emit hoverInfoChanged(QString());
+        return;
+    }
+
+    m_pointInspectionEnabled = enabled;
+    m_pointPicker->InitializePickList();
+    if (enabled)
+    {
+        if (m_activeActorKind == ActiveActorKind::PointCloud && m_pointCloudPath.hasData())
+        {
+            m_pointPicker->AddPickList(m_pointCloudPath.actor());
+        }
+        else if (m_activeActorKind == ActiveActorKind::Surface && m_surfaceData->GetNumberOfPoints() > 0)
+        {
+            m_pointPicker->AddPickList(m_surfaceActor);
+        }
+    }
+    else
+    {
+        clearPickInfo();
     }
 }
 
@@ -417,6 +545,8 @@ void VtkViewWidget::initializeWidget()
     m_layout->setContentsMargins(0, 0, 0, 0);
 
     auto* trackingWidget = new TrackingVtkWidget(this);
+    trackingWidget->setEnableHiDPI(false);
+    trackingWidget->setCustomDevicePixelRatio(1.0);
     m_vtkWidget = trackingWidget;
     m_layout->addWidget(m_vtkWidget);
     m_resizeSettledTimer = new QTimer(this);
@@ -427,9 +557,18 @@ void VtkViewWidget::initializeWidget()
     m_interactionSettledTimer->setInterval(120);
 
     m_vtkWidget->setRenderWindow(m_renderWindow);
+    m_renderWindow->SetNumberOfLayers(2);
     m_renderWindow->AddRenderer(m_renderer);
+    m_renderWindow->AddRenderer(m_pickMarkerRenderer);
+    m_renderWindow->SetMultiSamples(0);
 
+    m_renderer->SetLayer(0);
     m_renderer->SetBackground(kBackgroundRed, kBackgroundGreen, kBackgroundBlue);
+    m_pickMarkerRenderer->SetLayer(1);
+    m_pickMarkerRenderer->InteractiveOff();
+    m_pickMarkerRenderer->SetBackgroundAlpha(0.0);
+    m_pickMarkerRenderer->SetActiveCamera(m_renderer->GetActiveCamera());
+
     m_pointPicker->SetTolerance(0.01);
     m_pointPicker->PickFromListOn();
 
@@ -445,21 +584,28 @@ void VtkViewWidget::initializeWidget()
     m_surfaceActor->SetMapper(m_surfaceMapper);
     m_surfaceActor->GetProperty()->SetInterpolationToPhong();
 
-    // Enable better performance for large point clouds
-    m_pointCloudMapper->SetInputData(m_pointCloudData);
-    m_pointCloudMapper->SetColorModeToDirectScalars();
-    m_pointCloudMapper->InterpolateScalarsBeforeMappingOff();
-    m_pointCloudMapper->SetScaleFactor(0.0);
-    m_pointCloudMapper->EmissiveOn();
+    vtkIdType pickMarkerId = 0;
+    m_pickMarkerPoints->SetDataTypeToDouble();
+    m_pickMarkerPoints->SetNumberOfPoints(1);
+    m_pickMarkerPoints->SetPoint(0, 0.0, 0.0, 0.0);
+    m_pickMarkerVerts->InsertNextCell(1, &pickMarkerId);
+    m_pickMarkerData->SetPoints(m_pickMarkerPoints);
+    m_pickMarkerData->SetVerts(m_pickMarkerVerts);
+    m_pickMarkerMapper->SetInputData(m_pickMarkerData);
+    m_pickMarkerMapper->ScalarVisibilityOff();
+    m_pickMarkerActor->SetMapper(m_pickMarkerMapper);
+    m_pickMarkerActor->GetProperty()->SetRepresentationToPoints();
+    m_pickMarkerActor->GetProperty()->SetPointSize(18.0);
+    m_pickMarkerActor->GetProperty()->SetColor(1.0, 0.0, 0.0);
+    m_pickMarkerActor->GetProperty()->LightingOff();
+    m_pickMarkerActor->PickableOff();
+    m_pickMarkerActor->UseBoundsOff();
+    m_pickMarkerActor->VisibilityOff();
+    m_pickMarkerRenderer->AddActor(m_pickMarkerActor);
 
-    m_pointCloudActor->SetMapper(m_pointCloudMapper);
-    m_pointCloudActor->GetProperty()->SetRepresentationToPoints();
-    m_pointCloudActor->GetProperty()->SetPointSize(1.0);
-    m_pointCloudActor->GetProperty()->LightingOff();
-
-    connect(trackingWidget, &TrackingVtkWidget::mouseMoved, this, [this](const QPoint& position, const Qt::MouseButtons buttons)
+    connect(trackingWidget, &TrackingVtkWidget::mouseReleased, this, [this](const QPoint& position)
     {
-        updateHoverInfo(position, buttons);
+        updatePickInfo(position);
     });
     connect(trackingWidget, &TrackingVtkWidget::pointerInteractionChanged, this, [this](const bool active)
     {
@@ -470,7 +616,6 @@ void VtkViewWidget::initializeWidget()
             {
                 m_interactionSettledTimer->stop();
             }
-            emit hoverInfoChanged(QString());
         }
         else
         {
@@ -480,10 +625,6 @@ void VtkViewWidget::initializeWidget()
     connect(trackingWidget, &TrackingVtkWidget::cameraInteractionPulse, this, [this]()
     {
         beginTransientCameraInteraction();
-    });
-    connect(trackingWidget, &TrackingVtkWidget::pointerLeft, this, [this]()
-    {
-        emit hoverInfoChanged(QString());
     });
     connect(trackingWidget, &TrackingVtkWidget::resized, this, [this]()
     {
@@ -506,38 +647,21 @@ void VtkViewWidget::rebuildSurfacePipeline(const RangeFrame& frame)
 {
     const std::size_t expectedPoints = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
     const bool hasValidMask = !frame.validMask.empty();
+    const bool usesExplicitCoordinates = !frame.xValues.empty() || !frame.yValues.empty();
 
-    // Topology is considered changed if resolution or mask presence changes.
-    // Specific point-level topology changes are handled below during the update loop if necessary.
     bool topologyChanged = m_surfaceCacheWidth != frame.width
         || m_surfaceCacheHeight != frame.height
         || m_surfaceCacheHasValidMask != hasValidMask
+        || m_surfaceCacheUsesExplicitCoordinates != usesExplicitCoordinates
         || m_surfacePointIds.size() != expectedPoints
         || m_surfacePoints == nullptr
         || m_surfaceTriangles == nullptr
         || m_surfaceScalars == nullptr;
 
-    if (!topologyChanged)
+    if (!topologyChanged && hasValidMask)
     {
-        // Check if any point's renderable status changed (e.g., mask value changed).
-        // If it did, we must rebuild the triangles.
-        for (int y = 0; y < frame.height; ++y)
-        {
-            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
-            for (int x = 0; x < frame.width; ++x)
-            {
-                const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-                const bool renderable = isSurfacePointRenderable(frame, index, x, y);
-                const bool cachedRenderable = m_surfacePointIds[index] >= 0;
-                if (renderable != cachedRenderable)
-                {
-                    topologyChanged = true;
-                    goto topologyCheckDone;
-                }
-            }
-        }
+        topologyChanged = (m_surfaceValidMask != frame.validMask);
     }
-topologyCheckDone:
 
     if (topologyChanged)
     {
@@ -618,6 +742,7 @@ topologyCheckDone:
         m_surfaceCacheWidth = frame.width;
         m_surfaceCacheHeight = frame.height;
         m_surfaceCacheHasValidMask = hasValidMask;
+        m_surfaceCacheUsesExplicitCoordinates = usesExplicitCoordinates;
         m_surfaceValidMask = frame.validMask;
     }
     else
@@ -667,103 +792,21 @@ topologyCheckDone:
         maxValue = (maxValue > minValue) ? maxValue : (minValue + 1.0);
         m_surfaceMapper->SetScalarRange(minValue, maxValue);
     }
+    updatePickMarkerFromActiveData();
 }
 
 void VtkViewWidget::rebuildPointCloudPipeline(const PointCloudData& cloud)
 {
-    const std::size_t pointCount = cloud.xyz.size() / 3U;
-    const bool hasValidMask = !cloud.validMask.empty();
-    const bool hasRgb = cloud.rgb.size() >= pointCount * 3U;
-    const bool topologyChanged = m_pointCloudCachePointCount != pointCount
-        || m_pointCloudCacheHasRgb != hasRgb
-        || m_pointCloudPoints == nullptr
-        || m_pointCloudCoordinates == nullptr
-        || m_pointCloudColors == nullptr;
-
-    if (topologyChanged)
-    {
-        const vtkIdType visiblePointCount = static_cast<vtkIdType>(pointCount);
-
-        m_pointCloudCoordinates->SetName("XYZ");
-        m_pointCloudCoordinates->SetNumberOfComponents(3);
-        m_pointCloudCoordinates->SetNumberOfTuples(visiblePointCount);
-        m_pointCloudPoints->SetData(m_pointCloudCoordinates);
-
-        m_pointCloudColors->SetName("RGB");
-        m_pointCloudColors->SetNumberOfComponents(3);
-        if (hasRgb)
-        {
-            m_pointCloudColors->SetNumberOfTuples(visiblePointCount);
-            m_pointCloudData->GetPointData()->SetScalars(m_pointCloudColors);
-        }
-        else
-        {
-            m_pointCloudColors->SetNumberOfTuples(0);
-            m_pointCloudData->GetPointData()->SetScalars(nullptr);
-        }
-
-        m_pointCloudData->SetPoints(m_pointCloudPoints);
-        m_pointCloudCachePointCount = pointCount;
-        m_pointCloudCacheHasRgb = hasRgb;
-    }
-
-    if (!hasValidMask)
-    {
-        if (pointCount > 0U)
-        {
-            std::memcpy(m_pointCloudCoordinates->WritePointer(0, static_cast<vtkIdType>(pointCount * 3U)),
-                        cloud.xyz.data(),
-                        pointCount * 3U * sizeof(float));
-            if (hasRgb)
-            {
-                std::memcpy(m_pointCloudColors->WritePointer(0, static_cast<vtkIdType>(pointCount * 3U)),
-                            cloud.rgb.data(),
-                            pointCount * 3U * sizeof(std::uint8_t));
-            }
-        }
-    }
-    else
-    {
-        float* coordinateData = m_pointCloudCoordinates->WritePointer(
-            0,
-            static_cast<vtkIdType>(pointCount * 3U));
-        unsigned char* colorData = hasRgb
-            ? m_pointCloudColors->WritePointer(0, static_cast<vtkIdType>(pointCount * 3U))
-            : nullptr;
-        const float nan = std::numeric_limits<float>::quiet_NaN();
-
-        const vtkIdType pointCountSigned = static_cast<vtkIdType>(pointCount);
-
-        GRAPHICSENGINE_OMP_PARALLEL_FOR
-        for (vtkIdType pointId = 0; pointId < pointCountSigned; ++pointId)
-        {
-            const std::size_t index = static_cast<std::size_t>(pointId);
-            const bool valid = cloud.validMask[index] != 0U;
-            coordinateData[index * 3U] = valid ? cloud.xyz[index * 3U] : nan;
-            coordinateData[index * 3U + 1U] = valid ? cloud.xyz[index * 3U + 1U] : nan;
-            coordinateData[index * 3U + 2U] = valid ? cloud.xyz[index * 3U + 2U] : nan;
-            if (colorData != nullptr)
-            {
-                colorData[index * 3U] = valid ? cloud.rgb[index * 3U] : 0U;
-                colorData[index * 3U + 1U] = valid ? cloud.rgb[index * 3U + 1U] : 0U;
-                colorData[index * 3U + 2U] = valid ? cloud.rgb[index * 3U + 2U] : 0U;
-            }
-        }
-    }
-
-    m_pointCloudCoordinates->Modified();
-    m_pointCloudPoints->Modified();
-    if (topologyChanged)
-    {
-        m_pointCloudData->Modified();
-    }
-    if (hasRgb)
-    {
-        m_pointCloudColors->Modified();
-    }
+    m_pointCloudPath.setPointCloud(cloud);
+    updatePickMarkerFromActiveData();
 }
 
-#undef GRAPHICSENGINE_OMP_PARALLEL_FOR
+void VtkViewWidget::rebuildPointCloudPipeline(PointCloudData&& cloud)
+{
+    m_pointCloudPath.setPointCloud(std::move(cloud));
+    updatePickMarkerFromActiveData();
+}
+
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
 
 void VtkViewWidget::invalidateSurfaceCache()
@@ -774,28 +817,12 @@ void VtkViewWidget::invalidateSurfaceCache()
     m_surfaceCacheWidth = 0;
     m_surfaceCacheHeight = 0;
     m_surfaceCacheHasValidMask = false;
+    m_surfaceCacheUsesExplicitCoordinates = false;
     m_surfacePoints = vtkSmartPointer<vtkPoints>::New();
     m_surfaceTriangles = vtkSmartPointer<vtkCellArray>::New();
     m_surfaceScalars = vtkSmartPointer<vtkFloatArray>::New();
     m_surfacePoints->SetDataTypeToFloat();
     m_surfaceScalars->SetName("Height");
-}
-
-void VtkViewWidget::invalidatePointCloudCache()
-{
-    m_pointCloudCachePointCount = 0;
-    m_pointCloudCacheHasRgb = false;
-    m_pointCloudPoints = vtkSmartPointer<vtkPoints>::New();
-    m_pointCloudCoordinates = vtkSmartPointer<vtkFloatArray>::New();
-    m_pointCloudColors = vtkSmartPointer<vtkUnsignedCharArray>::New();
-    m_pointCloudCoordinates->SetName("XYZ");
-    m_pointCloudCoordinates->SetNumberOfComponents(3);
-    m_pointCloudPoints->SetData(m_pointCloudCoordinates);
-    m_pointCloudColors->SetName("RGB");
-    m_pointCloudColors->SetNumberOfComponents(3);
-    m_pointCloudData->SetPoints(m_pointCloudPoints);
-    m_pointCloudData->GetPointData()->SetScalars(nullptr);
-    m_pointCloudActor->VisibilityOn();
 }
 
 bool VtkViewWidget::isPointerInteractionActive() const noexcept
@@ -809,7 +836,7 @@ bool VtkViewWidget::isPointerInteractionActive() const noexcept
 void VtkViewWidget::applyActiveActor()
 {
     ActiveActorKind nextActorKind = ActiveActorKind::None;
-    if (m_pointCloudData->GetNumberOfPoints() > 0)
+    if (m_pointCloudPath.hasData())
     {
         nextActorKind = ActiveActorKind::PointCloud;
     }
@@ -823,17 +850,24 @@ void VtkViewWidget::applyActiveActor()
         return;
     }
 
+    clearPickInfo();
     m_renderer->RemoveAllViewProps();
     m_pointPicker->InitializePickList();
 
     if (nextActorKind == ActiveActorKind::PointCloud)
     {
-        m_pointPicker->AddPickList(m_pointCloudActor);
-        m_renderer->AddActor(m_pointCloudActor);
+        if (m_pointInspectionEnabled)
+        {
+            m_pointPicker->AddPickList(m_pointCloudPath.actor());
+        }
+        m_renderer->AddActor(m_pointCloudPath.actor());
     }
     else if (nextActorKind == ActiveActorKind::Surface)
     {
-        m_pointPicker->AddPickList(m_surfaceActor);
+        if (m_pointInspectionEnabled)
+        {
+            m_pointPicker->AddPickList(m_surfaceActor);
+        }
         m_renderer->AddActor(m_surfaceActor);
     }
 
@@ -843,10 +877,9 @@ void VtkViewWidget::applyActiveActor()
     camera->ParallelProjectionOff();
 }
 
-void VtkViewWidget::updateHoverInfo(const QPoint& widgetPosition, const Qt::MouseButtons buttons)
+void VtkViewWidget::updatePickInfo(const QPoint& widgetPosition)
 {
     if (!m_pointInspectionEnabled
-        || buttons != Qt::NoButton
         || m_pointerInteractionActive
         || m_resizeInProgress
         || m_vtkWidget == nullptr
@@ -861,15 +894,15 @@ void VtkViewWidget::updateHoverInfo(const QPoint& widgetPosition, const Qt::Mous
     const int pickY = m_vtkWidget->height() - widgetPosition.y() - 1;
     if (!m_pointPicker->Pick(pickX, pickY, 0.0, m_renderer))
     {
-        emit hoverInfoChanged(QString());
+        clearPickInfo();
         return;
     }
 
     const vtkIdType pointId = m_pointPicker->GetPointId();
     vtkPolyData* activeData = nullptr;
-    if (m_pointCloudData->GetNumberOfPoints() > 0)
+    if (m_pointCloudPath.hasData())
     {
-        activeData = m_pointCloudData;
+        activeData = m_pointCloudPath.polyData();
     }
     else if (m_surfaceData->GetNumberOfPoints() > 0)
     {
@@ -878,18 +911,125 @@ void VtkViewWidget::updateHoverInfo(const QPoint& widgetPosition, const Qt::Mous
 
     if (activeData == nullptr || pointId < 0 || pointId >= activeData->GetNumberOfPoints())
     {
-        emit hoverInfoChanged(QString());
+        clearPickInfo();
         return;
     }
 
     double point[3]{};
     activeData->GetPoint(pointId, point);
+    setPickMarker(pointId, m_activeActorKind, point);
 
+    const QString detail = pickInfoText(activeData, pointId, point);
+    if (m_pickInfoText == detail)
+    {
+        return;
+    }
+
+    m_pickInfoText = detail;
+    emit hoverInfoChanged(detail);
+}
+
+void VtkViewWidget::clearPickInfo()
+{
+    const bool hadPickMarker = m_hasPickMarker;
+    m_hasPickMarker = false;
+    m_pickMarkerPointId = -1;
+    m_pickMarkerActorKind = ActiveActorKind::None;
+    m_pickMarkerPosition = {};
+    if (m_pickMarkerActor != nullptr)
+    {
+        m_pickMarkerActor->VisibilityOff();
+    }
+
+    if (m_pickInfoText.isEmpty())
+    {
+        if (hadPickMarker)
+        {
+            scheduleRender(true);
+        }
+        return;
+    }
+
+    m_pickInfoText.clear();
+    emit hoverInfoChanged(QString());
+    if (hadPickMarker)
+    {
+        scheduleRender(true);
+    }
+}
+
+void VtkViewWidget::setPickMarker(const vtkIdType pointId,
+                                  const ActiveActorKind actorKind,
+                                  const double point[3])
+{
+    if (m_pickMarkerPoints == nullptr || m_pickMarkerActor == nullptr)
+    {
+        return;
+    }
+
+    m_pickMarkerPointId = pointId;
+    m_pickMarkerActorKind = actorKind;
+    m_hasPickMarker = true;
+    m_pickMarkerPosition = {point[0], point[1], point[2]};
+    m_pickMarkerPoints->SetPoint(0, point);
+    m_pickMarkerPoints->Modified();
+    m_pickMarkerData->Modified();
+    m_pickMarkerActor->VisibilityOn();
+    scheduleRender(true);
+}
+
+void VtkViewWidget::updatePickMarkerFromActiveData()
+{
+    if (!m_hasPickMarker || m_pickMarkerPointId < 0 || m_pickMarkerActorKind != m_activeActorKind)
+    {
+        return;
+    }
+
+    vtkPolyData* activeData = nullptr;
+    if (m_pickMarkerActorKind == ActiveActorKind::PointCloud && m_pointCloudPath.hasData())
+    {
+        activeData = m_pointCloudPath.polyData();
+    }
+    else if (m_pickMarkerActorKind == ActiveActorKind::Surface && m_surfaceData->GetNumberOfPoints() > 0)
+    {
+        activeData = m_surfaceData;
+    }
+
+    if (activeData == nullptr)
+    {
+        return;
+    }
+
+    const NearestPointResult nearest = findNearestPoint(activeData, m_pickMarkerPosition);
+    if (nearest.pointId < 0)
+    {
+        return;
+    }
+
+    setPickMarker(nearest.pointId, m_pickMarkerActorKind, nearest.point);
+
+    const QString detail = pickInfoText(activeData, nearest.pointId, nearest.point);
+    if (m_pickInfoText == detail)
+    {
+        return;
+    }
+
+    m_pickInfoText = detail;
+    emit hoverInfoChanged(detail);
+}
+
+QString VtkViewWidget::pickInfoText(vtkPolyData* activeData, const vtkIdType pointId, const double point[3]) const
+{
     QString detail = tr("Point %1  X %2  Y %3  Z %4")
         .arg(pointId)
         .arg(point[0], 0, 'f', 3)
         .arg(point[1], 0, 'f', 3)
         .arg(point[2], 0, 'f', 3);
+
+    if (activeData == nullptr || activeData->GetPointData() == nullptr)
+    {
+        return detail;
+    }
 
     if (vtkDataArray* scalars = activeData->GetPointData()->GetScalars();
         scalars != nullptr && scalars->GetNumberOfComponents() == 1)
@@ -904,7 +1044,7 @@ void VtkViewWidget::updateHoverInfo(const QPoint& widgetPosition, const Qt::Mous
         detail += tr("  RGB [%1, %2, %3]").arg(rgb[0]).arg(rgb[1]).arg(rgb[2]);
     }
 
-    emit hoverInfoChanged(detail);
+    return detail;
 }
 
 void VtkViewWidget::scheduleRender(const bool allowEmpty)
@@ -938,15 +1078,33 @@ void VtkViewWidget::scheduleRender(const bool allowEmpty)
             return;
         }
 
-        // Coalesce repeated mode/data/resize-triggered refreshes into one VTK render.
+        RenderProfiler& profiler = renderProfiler();
+        QElapsedTimer renderTimer;
+        if (profiler.enabled)
+        {
+            renderTimer.start();
+        }
+
         m_renderWindow->Render();
+
+        if (profiler.enabled)
+        {
+            profiler.renderMicros += static_cast<std::uint64_t>(renderTimer.nsecsElapsed() / 1000);
+            ++profiler.frames;
+            if ((profiler.frames % 30U) == 0U)
+            {
+                const double avgRenderMs = static_cast<double>(profiler.renderMicros) / 1000.0 / static_cast<double>(profiler.frames);
+                qInfo().noquote() << QStringLiteral("[VtkRenderProfile] frames=%1 avgRenderMs=%2")
+                    .arg(profiler.frames)
+                    .arg(avgRenderMs, 0, 'f', 3);
+            }
+        }
     });
 }
 
 void VtkViewWidget::beginInteractiveResize()
 {
     m_resizeInProgress = true;
-    emit hoverInfoChanged(QString());
     if (m_resizeSettledTimer != nullptr)
     {
         m_resizeSettledTimer->start();
@@ -956,7 +1114,6 @@ void VtkViewWidget::beginInteractiveResize()
 void VtkViewWidget::beginTransientCameraInteraction()
 {
     m_pointerInteractionActive = true;
-    emit hoverInfoChanged(QString());
     if (m_interactionSettledTimer != nullptr)
     {
         m_interactionSettledTimer->start();
@@ -974,7 +1131,7 @@ void VtkViewWidget::finishTransientCameraInteraction()
 
 bool VtkViewWidget::hasRenderableContent() const noexcept
 {
-    return (m_pointCloudData != nullptr && m_pointCloudData->GetNumberOfPoints() > 0)
+    return m_pointCloudPath.hasData()
         || (m_surfaceData != nullptr && m_surfaceData->GetNumberOfPoints() > 0);
 }
 

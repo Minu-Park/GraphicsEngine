@@ -13,6 +13,8 @@
 #include <QString>
 #include <QWidget>
 
+#include <cstddef>
+
 class QAction;
 class VtkViewWidget;
 
@@ -66,4 +68,6 @@ private:
     QAction* m_actionRotateUp = nullptr;
     QAction* m_actionRotateDown = nullptr;
     QString m_statusSummary;
+    std::size_t m_statusPointCount = 0;
+    bool m_statusIsPointCloud = false;
 };

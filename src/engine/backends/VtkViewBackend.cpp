@@ -80,6 +80,7 @@ void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
 {
     // Structured range data enters the 3D backend as a surface reconstruction request.
     m_widget->setRangeFrame(frame);
+    m_statusIsPointCloud = false;
     m_statusSummary = tr("Surface %1x%2")
         .arg(frame.width)
         .arg(frame.height);
@@ -96,6 +97,7 @@ void VtkViewBackend::setRangeFrame(RangeFrame&& frame)
     const int width = frame.width;
     const int height = frame.height;
     m_widget->setRangeFrame(std::move(frame));
+    m_statusIsPointCloud = false;
     m_statusSummary = tr("Surface %1x%2")
         .arg(width)
         .arg(height);
@@ -113,8 +115,13 @@ void VtkViewBackend::setPointCloud(const PointCloudData& cloud)
     m_widget->setPointCloud(cloud);
 
     const std::size_t pointCount = cloud.xyz.size() / 3U;
-    m_statusSummary = tr("Point cloud %1 pts")
-        .arg(pointCount);
+    if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
+    {
+        m_statusSummary = tr("Point cloud %1 pts")
+            .arg(pointCount);
+        m_statusPointCount = pointCount;
+        m_statusIsPointCloud = true;
+    }
 }
 
 void VtkViewBackend::setPointCloud(PointCloudData&& cloud)
@@ -129,8 +136,13 @@ void VtkViewBackend::setPointCloud(PointCloudData&& cloud)
     const std::size_t pointCount = cloud.xyz.size() / 3U;
     m_widget->setPointCloud(std::move(cloud));
 
-    m_statusSummary = tr("Point cloud %1 pts")
-        .arg(pointCount);
+    if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
+    {
+        m_statusSummary = tr("Point cloud %1 pts")
+            .arg(pointCount);
+        m_statusPointCount = pointCount;
+        m_statusIsPointCloud = true;
+    }
 }
 
 bool VtkViewBackend::loadGeometryFile(const QString& filePath)
@@ -156,6 +168,7 @@ bool VtkViewBackend::loadGeometryFile(const QString& filePath)
         }
 
         m_widget->setPolyData(polyData);
+        m_statusIsPointCloud = false;
         m_statusSummary = tr("Geometry %1 pts / %2 cells")
             .arg(polyData->GetNumberOfPoints())
             .arg(polyData->GetNumberOfCells());
@@ -210,6 +223,8 @@ bool VtkViewBackend::canLoadGeometryFile(const QString& filePath)
 void VtkViewBackend::clearData()
 {
     m_widget->clearData();
+    m_statusIsPointCloud = false;
+    m_statusPointCount = 0;
     m_statusSummary = tr("No 3D frame");
 }
 
