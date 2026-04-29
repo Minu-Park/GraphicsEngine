@@ -20,6 +20,7 @@ class QStatusBar;
 class QToolButton;
 class QToolBar;
 class QWidget;
+class QWidgetAction;
 
 /**
  * @brief GraphicsEngine의 공용 chrome을 캡슐화하는 UI 모듈이다.
@@ -79,6 +80,7 @@ private:
 private:
     QToolBar* m_toolBar = nullptr;
     QStatusBar* m_statusBar = nullptr;
+    QWidget* m_toolbarBrandWidget = nullptr;
     QLabel* m_toolbarTitleLabel = nullptr;
     QLabel* m_statusModeLabel = nullptr;
     QLabel* m_statusSummaryLabel = nullptr;
@@ -89,6 +91,7 @@ private:
     QToolButton* m_statusViewButton = nullptr;
     QMenu* m_modeMenu = nullptr;
     QMenu* m_viewMenu = nullptr;
+    QWidgetAction* m_toolbarBrandAction = nullptr;
     QAction* m_actionOpenFile = nullptr;
     QAction* m_actionSaveImage = nullptr;
     QAction* m_actionModeImage2D = nullptr;

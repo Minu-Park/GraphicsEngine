@@ -35,11 +35,12 @@
 - 상세 상태와 과거 변경 이력은 `docs/GRAPHICS_ENGINE_STRUCTURE.md`, `docs/AGENTS_ARCHIVE.md` 참조.
 
 ## Current Focus
-1. 2D image stream `QPixmap::fromImage()` 비용 검토.
-2. blaze adapter per-frame allocation 재사용 검토.
-3. PointCloud3D live scene-state 보관 비용 검토.
+1. 2D image stream `QPixmap::fromImage()` 비용 측정.
+2. blaze adapter `PointCloudData`/RGB vector pool 검토.
+3. live frame policy 정리: 현재 latest-frame + interaction 중 renderer skip/drop.
 4. Surface3D scalar range 갱신 정책 분리.
-5. `Surface3D`, `PointCloud3D` backend 기능 확장.
+5. geometry async loading status/cancel 정책.
+6. `Surface3D`, `PointCloud3D` backend 기능 확장.
 
 ## Read-On-Demand
 - 구조 상세: `docs/GRAPHICS_ENGINE_STRUCTURE.md`

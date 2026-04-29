@@ -115,6 +115,7 @@ git diff --check
 - picker는 left release에서만 호출. hover/move 호출 금지.
 - picked point red marker는 overlay renderer에 유지. camera move에서 clear 금지.
 - live pointcloud marker 추적은 pointId 고정 금지. 이전 marker 좌표 주변 nearest point 기준.
+- interaction guard는 현재 payload skip/drop 동작. pending-latest/all-frames 변경은 수정 전 경계 확인.
 
 ### 파일 로딩
 - 파일: `src/engine/io/GraphicsInputFileLoader.cpp`, `src/engine/adapters/...`, `src/engine/GraphicsEngine.cpp`
@@ -123,6 +124,7 @@ git diff --check
 - 실패 시 scene clear 정책 명확화.
 - geometry parse는 UI thread 직접 block 금지.
 - GUI thread에서만 VTK apply.
+- `loadingStarted`/`loadingFinished`를 chrome/status에 노출할지 여부는 UI 정책 확정 후 수정.
 
 ### GUI / QSS
 - 파일: `src/engine/chrome/GraphicsEngineChrome.cpp`, `resources/Style.qss`

@@ -6,6 +6,8 @@ project(GraphicsEngine
     LANGUAGES CXX
 )
 
+include(CheckCXXSourceCompiles)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -88,8 +90,32 @@ qt_add_executable(GraphicsEngine
 
 find_package(TIFF QUIET)
 if(TIFF_FOUND)
-    target_compile_definitions(GraphicsEngine PRIVATE TIFF_ENABLED)
-    target_link_libraries(GraphicsEngine PRIVATE TIFF::TIFF)
+    set(CMAKE_REQUIRED_LIBRARIES TIFF::TIFF)
+    set(CMAKE_REQUIRED_INCLUDES ${TIFF_INCLUDE_DIRS})
+    check_cxx_source_compiles("
+        #include <tiffio.h>
+        int main()
+        {
+            TIFF* tiff = TIFFOpen(\"__graphicsengine_tiff_probe_missing__.tiff\", \"r\");
+            if (tiff != nullptr)
+            {
+                TIFFClose(tiff);
+            }
+            return 0;
+        }
+    " GRAPHICSENGINE_TIFF_LINKS)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    unset(CMAKE_REQUIRED_INCLUDES)
+
+    if(GRAPHICSENGINE_TIFF_LINKS)
+        target_compile_definitions(GraphicsEngine PRIVATE GRAPHICSENGINE_HAS_TIFF=1)
+        target_link_libraries(GraphicsEngine PRIVATE TIFF::TIFF)
+        message(STATUS "TIFF image loading enabled")
+    else()
+        message(WARNING "TIFF found but link probe failed; TIFF image loading disabled")
+    endif()
+else()
+    message(STATUS "TIFF not found; TIFF image loading disabled")
 endif()
 
 target_include_directories(GraphicsEngine

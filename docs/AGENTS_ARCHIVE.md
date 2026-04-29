@@ -73,6 +73,12 @@
 
 ## Condensed Milestones
 
+### 2026-04-29
+- `TIFF Image Load Mode`
+  - 원인: image 확장자 파일이 `QImage` 로딩 실패 시 기존 `Surface3D` 모드가 유지됨. 결과: TIFF 실패 케이스가 surface로 보임.
+  - 수정: CMake `TIFFOpen` link probe 통과 시에만 `GRAPHICSENGINE_HAS_TIFF` 활성. 실패 시 `*.tif/*.tiff` image routing/open filter 제외. 활성 시 libtiff fallback으로 16-bit grayscale TIFF를 `Image2D`로 로딩. null image는 `Image2D` 모드로 고정.
+  - 확인: `cmake -S . -B cmake-build-debug`에서 `TIFF image loading enabled`. `cmake --build cmake-build-debug --target GraphicsEngine -j 8` 통과. git 미반영.
+
 ### 2026-04-16
 - 카메라 스트림 경로 정리. 2D Basler는 `setImage()`, blaze 3D는 별도 scene payload 경로로 안정화.
 - 공용 chrome, statusbar, toolbar, tree/widget 스타일 반복 조정.
@@ -180,4 +186,16 @@
   - 수정: live frame에서 pointId 재사용 금지. 기존 marker 좌표 주변 nearest point로 재추적하고 statusbar 좌표/RGB/scalar 갱신.
   - 결과: 실시간 렌더 hot path 비용 없음, release 시 point/RGB/scalar 정보 표시. camera 이동/drag 중 red marker 유지.
   - 검증: `cmake --build cmake-build-debug --target GraphicsEngine -j 8`, `git diff --check`.
+  - git 반영 여부: 미반영.
+- `2026-04-29` `Code / Docs Audit`
+  - 전체 tracked source/doc 기준 구조 대조.
+  - 확인: public API/backend split/source-display 분리/PointCloud3D exact point path/OpenMP required/live scene-state metadata/Blaze point-only fast path는 문서와 일치.
+  - 불일치: old `docs/REPORT.md`, `Camera/README.md` integration 예시, interaction 중 apply defer 표현.
+  - 정리: report/current focus/structure/development guide/Camera README를 현재 코드 기준으로 갱신.
+  - 남은 결정: latest/drop 유지 vs pending-latest vs all-frames queue는 acquisition/dispatcher/renderer 책임 경계 확정 필요.
+  - git 반영 여부: 미반영.
+- `2026-04-29` `Toolbar Brand Stability`
+  - 원인: `GRAPHICSENGINE / powered by Basler`가 toolbar 끝 fixed-width rich text라 3D action 증가 시 overflow되고 OS별 font metric 차이로 clipping 가능.
+  - 수정: `GraphicsEngineChrome`에서 브랜드를 toolbar 우측 plain-label block으로 분리. fixed rich text 제거. 2D/3D backend 미변경.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
   - git 반영 여부: 미반영.

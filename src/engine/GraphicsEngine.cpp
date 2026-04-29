@@ -131,7 +131,7 @@ void GraphicsEngine::loadFile(const QString& filePath)
 
     if (GraphicsInputFileLoader::isImageFile(filePath))
     {
-        setImage(QImage(filePath));
+        setImage(GraphicsInputFileLoader::loadImage(filePath));
         resetView();
         return;
     }
@@ -188,6 +188,10 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
         else if (hasPointCloudData())
         {
             m_displayMode = GraphicsDisplayMode::PointCloud3D;
+        }
+        else
+        {
+            m_displayMode = GraphicsDisplayMode::Image2D;
         }
         refreshVisibleBackend();
         return;
@@ -1011,13 +1015,20 @@ void GraphicsEngine::setPointerStatusText(const QString& text)
 
 void GraphicsEngine::openFileFromDialog()
 {
+    const QString imagePatterns = QStringLiteral(
+#ifdef GRAPHICSENGINE_HAS_TIFF
+        "*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.webp"
+#else
+        "*.png *.jpg *.jpeg *.bmp *.webp"
+#endif
+    );
     const QString fileName = QFileDialog::getOpenFileName(
         this,
         tr("Load a file"),
         QDir::currentPath(),
-        tr("Supported (*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.csv *.ply *.stl *.obj *.vtp);;"
-           "Image (*.png *.jpg *.jpeg *.bmp *.tiff *.tif);;"
-           "3D (*.csv *.ply *.stl *.obj *.vtp)"));
+        tr("Supported (%1 *.csv *.ply *.stl *.obj *.vtp);;"
+           "Image (%1);;"
+           "3D (*.csv *.ply *.stl *.obj *.vtp)").arg(imagePatterns));
 
     if (fileName.isEmpty())
     {

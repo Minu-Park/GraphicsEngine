@@ -18,7 +18,8 @@
   - 2D Basler callback은 `setImage()` 연결.
   - blaze 3D callback은 adapter 변환 후 `setSceneData()` 연결.
   - 2D는 GUI apply 완료 후 `cam->ready()` 호출.
-  - blaze 3D live는 latest-frame dispatcher 사용.
+  - blaze 3D live는 single-slot latest-frame dispatcher 사용.
+  - blaze 3D는 dispatcher enqueue 후 `cam->ready()` 호출.
 - `src/engine/GraphicsEngine.{h,cpp}`
   - public API, scene state, mode routing, backend stack orchestration.
 - `src/engine/GraphicsSceneTypes.h`
@@ -67,6 +68,7 @@
 - 표시 변환 결과는 backend/widget 내부 캐시에 보관.
 - `RangeFrame` 원본과 표시용 `QImage` 혼합 금지.
 - `PointCloudData`는 외부 라이브러리 타입 없이 연속 buffer로 유지.
+- live `PointCloudData` full buffer는 scene state에 보관하지 않고 availability/point count만 보관.
 - invalid payload는 저장/전환 대상에서 제외.
 - `GraphicsScenePayload::content`에 없는 modality는 기존 상태 유지.
 - live setter의 rvalue 경로는 대용량 복사 회피 목적.
@@ -159,7 +161,9 @@
 - picked point는 overlay renderer의 red marker로 표시, camera 이동 중 유지.
 - live frame에서는 pointId 재사용 대신 marker 좌표 주변 nearest point로 재추적하고 statusbar 좌표 갱신.
 - drag/rotate/pan/wheel zoom 중 picker 호출 금지.
-- 3D interaction 중 live VTK buffer apply와 예약 render는 settle 이후로 미룸.
+- 3D interaction 중 `VtkViewWidget`은 live VTK buffer apply를 즉시 return하며 payload를 widget 내부에 보관하지 않음.
+- interaction 중 들어온 frame은 현재 정책상 renderer 경계에서 skip/drop될 수 있음.
+- all-frames 보장 또는 pending-latest 재적용은 dispatcher/engine/renderer 책임 경계 확정 후 수정 필요.
 - `VtkViewWidget`은 원본 `RangeFrame`/`PointCloudData` 중복 보관 안 함.
 - static point-only geometry도 PointCloud3D mapper로 라우팅.
 
@@ -193,10 +197,12 @@
 - copy 제거, allocation 제거, render 호출 억제가 1차 우선순위.
 - stream/render 갱신 주기 제한은 주 개선 후보 아님.
 - 3D interaction 우선. drag 중 live apply가 camera render를 끊지 않게 유지.
+- frame admission/drop policy는 `LatestBlazeSceneDispatcher`와 renderer guard에 분산된 상태. 정책 변경 전 경계 확인 필요.
 
 ## Current Focus
 1. 2D image stream `QPixmap::fromImage()` 비용 측정.
 2. blaze adapter `PointCloudData`/RGB vector pool 검토.
-3. pointcloud render/apply 결과 기준 추가 병목 분리.
+3. live frame admission/drop policy 모듈화.
 4. Surface3D scalar range 갱신 정책 분리.
-5. `Surface3D`, `PointCloud3D` backend 기능 확장.
+5. geometry async loading status/cancel 정책.
+6. `Surface3D`, `PointCloud3D` backend 기능 확장.

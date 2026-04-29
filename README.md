@@ -62,7 +62,8 @@
 - picked point는 overlay renderer의 고정 pixel red marker로 표시하고, camera 이동 중 유지한다.
 - live frame에서는 기존 pointId가 아니라 marker 좌표 주변 nearest point로 재추적하고 statusbar 좌표도 갱신한다.
 - blaze 3D live는 stale frame을 쌓지 않고 최신 frame만 GUI thread에 적용한다.
-- 3D drag/rotate/pan/wheel zoom 중에는 live VTK buffer apply보다 interaction을 우선한다.
+- 3D drag/rotate/pan/wheel zoom 중에는 live VTK buffer apply보다 interaction을 우선하며, 현재 renderer 경계에서 해당 frame은 보관 없이 skip/drop될 수 있다.
+- all-frames 보장 또는 pending-latest 보관은 acquisition/dispatcher/renderer 책임 경계 확정 후 수정한다.
 - blaze live `PointCloud3D`는 point color를 유지하며, point 좌표는 다운샘플링하지 않는다.
 - `cmake-*`, IDE 파일, `autosync.sh`는 git 추적 대상이 아니다.
 - 향후 한 이미지에서 여러 파생 결과를 동시에 다루려면 `document/layer/result-set` 계층이 추가로 필요하다.
@@ -85,6 +86,8 @@
 - 2D image stream `QPixmap::fromImage()` 비용 검토
 - blaze adapter `PointCloudData`/RGB vector pool 검토
 - pointcloud render/apply 결과 기준 추가 병목 분리
+- live frame admission/drop policy 모듈화
 - Surface3D scalar range 갱신 정책 분리
+- geometry async loading status/cancel
 - geometry / point cloud file format 확장
 - 공용 chrome 내 `mode policy`, `status formatting`, `file action` 세분화

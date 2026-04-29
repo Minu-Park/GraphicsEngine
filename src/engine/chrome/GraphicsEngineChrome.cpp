@@ -18,6 +18,7 @@
 #include <QWidgetAction>
 #include <QWidget>
 #include <QHBoxLayout>
+#include <QVBoxLayout>
 
 #include <algorithm>
 
@@ -34,7 +35,8 @@ GraphicsEngineChrome::GraphicsEngineChrome(QWidget* parent)
     : QObject(parent)
     , m_toolBar(new QToolBar(parent))
     , m_statusBar(new QStatusBar(parent))
-    , m_toolbarTitleLabel(new QLabel(m_toolBar))
+    , m_toolbarBrandWidget(new QWidget())
+    , m_toolbarTitleLabel(new QLabel(m_toolbarBrandWidget))
     , m_statusModeLabel(new QLabel(m_statusBar))
     , m_statusSummaryLabel(new QLabel(m_statusBar))
     , m_statusPointerLabel(new QLabel(m_statusBar))
@@ -44,6 +46,7 @@ GraphicsEngineChrome::GraphicsEngineChrome(QWidget* parent)
     , m_statusViewButton(new QToolButton(m_statusBar))
     , m_modeMenu(new QMenu(m_statusModeButton))
     , m_viewMenu(new QMenu(m_statusViewButton))
+    , m_toolbarBrandAction(new QWidgetAction(this))
 {
     buildActions();
     buildWidgets();
@@ -71,9 +74,6 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
 {
     m_toolBar->clear();
 
-    auto* headerSpacer = new QWidget(m_toolBar);
-    headerSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-
     m_toolBar->addAction(m_actionOpenFile);
 
     // View mode switching moved to the statusbar popup. The toolbar keeps only
@@ -100,9 +100,11 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
         }
     }
 
+    auto* headerSpacer = new QWidget(m_toolBar);
+    headerSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_toolBar->addSeparator();
     m_toolBar->addWidget(headerSpacer);
-    m_toolBar->addWidget(m_toolbarTitleLabel);
+    m_toolBar->addAction(m_toolbarBrandAction);
 
     m_saveImageEnabled = canSaveImage;
     m_actionSaveImage->setEnabled(canSaveImage);
@@ -505,15 +507,20 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusBar->setContentsMargins(0, 0, 0, 0);
     m_statusBar->setObjectName(QStringLiteral("EngineStatusBar"));
 
+    auto* brandLayout = new QVBoxLayout(m_toolbarBrandWidget);
+    brandLayout->setContentsMargins(0, 0, 0, 0);
+    brandLayout->setSpacing(0);
+    m_toolbarBrandWidget->setObjectName(QStringLiteral("EngineToolbarBrand"));
+    m_toolbarBrandWidget->setMinimumWidth(88);
+    m_toolbarBrandWidget->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
     m_toolbarTitleLabel->setObjectName(QStringLiteral("EngineToolbarTitle"));
     m_toolbarTitleLabel->setTextFormat(Qt::RichText);
     m_toolbarTitleLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    m_toolbarTitleLabel->setFixedWidth(132);
     m_toolbarTitleLabel->setText(QStringLiteral(
-        "<p align=\"right\" style=\"margin:0; color:#15487f; font-size:13px; font-weight:700; line-height:14px;\">"
-        "GRAPHICS ENGINE</p>"
-        "<p align=\"right\" style=\"margin:0; color:#5f7891; font-size:9px; font-weight:600; line-height:10px;\">"
-        "powered by Basler</p>"));
+        "<span style=\"color:#00457C;\">GRAPH</span>"
+        "<span style=\"color:#F59D21;\">INE</span>"));
+    brandLayout->addWidget(m_toolbarTitleLabel);
+    m_toolbarBrandAction->setDefaultWidget(m_toolbarBrandWidget);
     m_statusModeLabel->setObjectName(QStringLiteral("EngineStatusMode"));
     m_statusSummaryLabel->setObjectName(QStringLiteral("EngineStatusSummary"));
     m_statusPointerLabel->setObjectName(QStringLiteral("EngineStatusPointer"));
