@@ -8,6 +8,7 @@
 #include <QLabel>
 #include <QMenu>
 #include <QPalette>
+#include <QPixmap>
 #include <QSlider>
 #include <QSize>
 #include <QSizePolicy>
@@ -36,7 +37,7 @@ GraphicsEngineChrome::GraphicsEngineChrome(QWidget* parent)
     , m_toolBar(new QToolBar(parent))
     , m_statusBar(new QStatusBar(parent))
     , m_toolbarBrandWidget(new QWidget())
-    , m_toolbarTitleLabel(new QLabel(m_toolbarBrandWidget))
+    , m_toolbarLogoLabel(new QLabel(m_toolbarBrandWidget))
     , m_statusModeLabel(new QLabel(m_statusBar))
     , m_statusSummaryLabel(new QLabel(m_statusBar))
     , m_statusPointerLabel(new QLabel(m_statusBar))
@@ -513,13 +514,13 @@ void GraphicsEngineChrome::buildWidgets()
     m_toolbarBrandWidget->setObjectName(QStringLiteral("EngineToolbarBrand"));
     m_toolbarBrandWidget->setMinimumWidth(88);
     m_toolbarBrandWidget->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
-    m_toolbarTitleLabel->setObjectName(QStringLiteral("EngineToolbarTitle"));
-    m_toolbarTitleLabel->setTextFormat(Qt::RichText);
-    m_toolbarTitleLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    m_toolbarTitleLabel->setText(QStringLiteral(
-        "<span style=\"color:#00457C;\">GRAPH</span>"
-        "<span style=\"color:#F59D21;\">INE</span>"));
-    brandLayout->addWidget(m_toolbarTitleLabel);
+    m_toolbarLogoLabel->setObjectName(QStringLiteral("EngineToolbarLogo"));
+    m_toolbarLogoLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_toolbarLogoLabel->setFixedSize(88, 20);
+    m_toolbarLogoLabel->setScaledContents(false);
+    const QPixmap baslerLogo(QStringLiteral(":/Resources/BASLER_Logo.png"));
+    m_toolbarLogoLabel->setPixmap(baslerLogo.scaled(QSize(82, 18), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    brandLayout->addWidget(m_toolbarLogoLabel);
     m_toolbarBrandAction->setDefaultWidget(m_toolbarBrandWidget);
     m_statusModeLabel->setObjectName(QStringLiteral("EngineStatusMode"));
     m_statusSummaryLabel->setObjectName(QStringLiteral("EngineStatusSummary"));

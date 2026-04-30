@@ -27,6 +27,11 @@
 - current frame policy는 latest-frame 우선, interaction 중 renderer apply skip/drop 가능.
 
 ## Recent Work Log
+- `2026-04-30` `Basler Brand Swap`
+  - 수정: toolbar legacy rich-text brand 제거, `BASLER_Logo.png` 비율 유지 표시로 대체.
+  - 정리: legacy brand image qrc/files 제거.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 반영.
 - `2026-04-29` `Code / Docs Audit`
   - 확인: public API/backend split/source-display 분리/PointCloud3D exact point path/OpenMP required/live scene-state metadata 일치.
   - 정리: report/current focus/structure/development guide 갱신.

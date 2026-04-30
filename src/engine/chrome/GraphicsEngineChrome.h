@@ -81,7 +81,7 @@ private:
     QToolBar* m_toolBar = nullptr;
     QStatusBar* m_statusBar = nullptr;
     QWidget* m_toolbarBrandWidget = nullptr;
-    QLabel* m_toolbarTitleLabel = nullptr;
+    QLabel* m_toolbarLogoLabel = nullptr;
     QLabel* m_statusModeLabel = nullptr;
     QLabel* m_statusSummaryLabel = nullptr;
     QLabel* m_statusPointerLabel = nullptr;

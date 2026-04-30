@@ -1,8 +1,6 @@
 <RCC>
     <qresource prefix="/Resources">
         <file>Icon.ico</file>
-        <file>logo.png</file>
-        <file>Icon_white.png</file>
         <file>Icon.png</file>
         <file>Resources.rc</file>
         <file>Style.qss</file>
