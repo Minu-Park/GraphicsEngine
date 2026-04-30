@@ -20,13 +20,19 @@
 - Public API: `setImage`, `setRangeFrame`, `setPointCloud`, `setSceneData` 유지.
 - Source/display data 분리 유지.
 - `RangeFrame -> Grayscale16 QImage` reusable buffer 유지.
-- Surface3D는 topology cache와 raw float update fast path 유지.
+- Surface3D는 `SurfaceRenderPath`에서 topology cache와 raw float update fast path 유지.
 - PointCloud3D는 `vtkPolyDataMapper + single Verts cell + direct XYZ/RGB bind`.
 - OpenMP는 필수 빌드 의존성.
 - live PointCloud3D full buffer는 engine scene state에 보관하지 않음.
 - current frame policy는 latest-frame 우선, interaction 중 renderer apply skip/drop 가능.
 
 ## Recent Work Log
+- `2026-04-30` `Surface Render Path Split`
+  - 원인: Surface3D VTK 객체/cache/build/update가 `VtkViewWidget` 내부에 남아 PointCloud3D와 render path 경계 불균형.
+  - 수정: `SurfaceRenderPath` 신설. Surface/geometry polydata 소유권 분리. `VtkViewWidget`은 actor 전환/render/picking만 유지.
+  - 범위: main/camera 변경 없음. public API 변경 없음.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 미반영.
 - `2026-04-30` `Graphics Folder Split`
   - 원인: `src/graphics`에 data/2D/3D/pointcloud/plot widget 파일이 평면 배치되어 책임 구분 약함.
   - 수정: `data`, `image`, `vtk`, `vtk/pointcloud`, `plot` 하위 폴더로 파일 이동. include/CMake/구조 문서 갱신.

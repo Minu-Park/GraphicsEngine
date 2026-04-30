@@ -37,12 +37,6 @@
 
 namespace
 {
-#if defined(GRAPHICSENGINE_HAS_OPENMP)
-#define GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX _Pragma("omp parallel for reduction(min:minValue) reduction(max:maxValue)")
-#else
-#define GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
-#endif
-
 constexpr double kBackgroundRed = 0.11;
 constexpr double kBackgroundGreen = 0.12;
 constexpr double kBackgroundBlue = 0.14;
@@ -159,47 +153,6 @@ void updateNearest(const double x,
     return result;
 }
 
-[[nodiscard]] double rangeFrameWorldX(const RangeFrame& frame, const std::size_t index, const int x) noexcept
-{
-    if (!frame.xValues.empty())
-    {
-        return frame.xValues[index];
-    }
-
-    return frame.xOffsetMm + static_cast<double>(x) * frame.xScaleMm;
-}
-
-[[nodiscard]] double rangeFrameWorldY(const RangeFrame& frame, const std::size_t index, const int y) noexcept
-{
-    if (!frame.yValues.empty())
-    {
-        return frame.yValues[index];
-    }
-
-    return frame.yOffsetMm + static_cast<double>(y) * frame.yScaleMm;
-}
-
-[[nodiscard]] double rangeFrameWorldZ(const RangeFrame& frame, const std::size_t index) noexcept
-{
-    return frame.zOffsetMm + static_cast<double>(frame.zValues[index]) * frame.zScaleMm;
-}
-
-[[nodiscard]] bool isSurfacePointRenderable(const RangeFrame& frame,
-                                            const std::size_t index,
-                                            const int x,
-                                            const int y) noexcept
-{
-    if (!frame.validMask.empty() && frame.validMask[index] == 0U)
-    {
-        return false;
-    }
-
-    const double worldX = rangeFrameWorldX(frame, index, x);
-    const double worldY = rangeFrameWorldY(frame, index, y);
-    const double worldZ = rangeFrameWorldZ(frame, index);
-    return std::isfinite(worldX) && std::isfinite(worldY) && std::isfinite(worldZ);
-}
-
 [[nodiscard]] bool isPointOnlyPolyData(vtkPolyData* polyData) noexcept
 {
     return polyData != nullptr
@@ -286,18 +239,11 @@ VtkViewWidget::VtkViewWidget(QWidget* parent)
     , m_renderWindow(vtkSmartPointer<vtkGenericOpenGLRenderWindow>::New())
     , m_renderer(vtkSmartPointer<vtkRenderer>::New())
     , m_pickMarkerRenderer(vtkSmartPointer<vtkRenderer>::New())
-    , m_surfaceData(vtkSmartPointer<vtkPolyData>::New())
-    , m_surfacePoints(vtkSmartPointer<vtkPoints>::New())
-    , m_surfaceTriangles(vtkSmartPointer<vtkCellArray>::New())
-    , m_surfaceScalars(vtkSmartPointer<vtkFloatArray>::New())
-    , m_surfaceMapper(vtkSmartPointer<vtkPolyDataMapper>::New())
-    , m_surfaceActor(vtkSmartPointer<vtkActor>::New())
     , m_pickMarkerData(vtkSmartPointer<vtkPolyData>::New())
     , m_pickMarkerPoints(vtkSmartPointer<vtkPoints>::New())
     , m_pickMarkerVerts(vtkSmartPointer<vtkCellArray>::New())
     , m_pickMarkerMapper(vtkSmartPointer<vtkPolyDataMapper>::New())
     , m_pickMarkerActor(vtkSmartPointer<vtkActor>::New())
-    , m_lookupTable(vtkSmartPointer<vtkLookupTable>::New())
     , m_pointPicker(vtkSmartPointer<vtkPointPicker>::New())
 {
     initializeWidget();
@@ -305,9 +251,8 @@ VtkViewWidget::VtkViewWidget(QWidget* parent)
 
 void VtkViewWidget::clearData()
 {
-    m_surfaceData->Initialize();
+    m_surfacePath.clear();
     m_pointCloudPath.clear();
-    invalidateSurfaceCache();
     m_renderer->RemoveAllViewProps();
     m_pointPicker->InitializePickList();
     m_activeActorKind = ActiveActorKind::None;
@@ -333,7 +278,8 @@ void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
     {
         m_pointCloudPath.clear();
     }
-    rebuildSurfacePipeline(frame);
+    m_surfacePath.setRangeFrame(frame);
+    updatePickMarkerFromActiveData();
     applyActiveActor();
     if (shouldResetCamera)
     {
@@ -422,19 +368,8 @@ void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
     {
         m_pointCloudPath.clear();
     }
-    invalidateSurfaceCache();
-    m_surfaceData = polyData;
-    m_surfaceMapper->SetInputData(m_surfaceData);
-
-    if (m_surfaceData->GetPointData() == nullptr || m_surfaceData->GetPointData()->GetScalars() == nullptr)
-    {
-        m_surfaceMapper->ScalarVisibilityOff();
-        m_surfaceActor->GetProperty()->SetColor(0.82, 0.82, 0.86);
-    }
-    else
-    {
-        m_surfaceMapper->ScalarVisibilityOn();
-    }
+    m_surfacePath.setPolyData(std::move(polyData));
+    updatePickMarkerFromActiveData();
 
     applyActiveActor();
     establishInitialCamera();
@@ -523,9 +458,9 @@ void VtkViewWidget::setPointInspectionEnabled(const bool enabled)
         {
             m_pointPicker->AddPickList(m_pointCloudPath.actor());
         }
-        else if (m_activeActorKind == ActiveActorKind::Surface && m_surfaceData->GetNumberOfPoints() > 0)
+        else if (m_activeActorKind == ActiveActorKind::Surface && m_surfacePath.hasData())
         {
-            m_pointPicker->AddPickList(m_surfaceActor);
+            m_pointPicker->AddPickList(m_surfacePath.actor());
         }
     }
     else
@@ -571,18 +506,6 @@ void VtkViewWidget::initializeWidget()
 
     m_pointPicker->SetTolerance(0.01);
     m_pointPicker->PickFromListOn();
-
-    m_lookupTable->SetNumberOfTableValues(256);
-    m_lookupTable->SetHueRange(0.667, 0.0);
-    m_lookupTable->Build();
-
-    m_surfaceMapper->SetInputData(m_surfaceData);
-    m_surfaceMapper->ScalarVisibilityOn();
-    m_surfaceMapper->SetLookupTable(m_lookupTable);
-    m_surfaceMapper->UseLookupTableScalarRangeOn();
-
-    m_surfaceActor->SetMapper(m_surfaceMapper);
-    m_surfaceActor->GetProperty()->SetInterpolationToPhong();
 
     vtkIdType pickMarkerId = 0;
     m_pickMarkerPoints->SetDataTypeToDouble();
@@ -643,158 +566,6 @@ void VtkViewWidget::initializeWidget()
     applyActiveActor();
 }
 
-void VtkViewWidget::rebuildSurfacePipeline(const RangeFrame& frame)
-{
-    const std::size_t expectedPoints = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
-    const bool hasValidMask = !frame.validMask.empty();
-    const bool usesExplicitCoordinates = !frame.xValues.empty() || !frame.yValues.empty();
-
-    bool topologyChanged = m_surfaceCacheWidth != frame.width
-        || m_surfaceCacheHeight != frame.height
-        || m_surfaceCacheHasValidMask != hasValidMask
-        || m_surfaceCacheUsesExplicitCoordinates != usesExplicitCoordinates
-        || m_surfacePointIds.size() != expectedPoints
-        || m_surfacePoints == nullptr
-        || m_surfaceTriangles == nullptr
-        || m_surfaceScalars == nullptr;
-
-    if (!topologyChanged && hasValidMask)
-    {
-        topologyChanged = (m_surfaceValidMask != frame.validMask);
-    }
-
-    if (topologyChanged)
-    {
-        m_surfacePoints = vtkSmartPointer<vtkPoints>::New();
-        m_surfaceTriangles = vtkSmartPointer<vtkCellArray>::New();
-        m_surfaceScalars = vtkSmartPointer<vtkFloatArray>::New();
-        m_surfacePoints->SetDataTypeToFloat();
-        m_surfaceScalars->SetName("Height");
-        m_surfacePoints->Allocate(static_cast<vtkIdType>(expectedPoints));
-        m_surfaceScalars->Allocate(static_cast<vtkIdType>(expectedPoints));
-        m_surfacePointIds.assign(expectedPoints, -1);
-        m_surfaceValidIndices.clear();
-        m_surfaceValidIndices.reserve(expectedPoints);
-    }
-
-    bool foundValue = false;
-    double minValue = std::numeric_limits<double>::max();
-    double maxValue = std::numeric_limits<double>::lowest();
-
-    if (topologyChanged)
-    {
-        for (int y = 0; y < frame.height; ++y)
-        {
-            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
-            for (int x = 0; x < frame.width; ++x)
-            {
-                const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-                if (!isSurfacePointRenderable(frame, index, x, y))
-                {
-                    continue;
-                }
-
-                const double worldX = rangeFrameWorldX(frame, index, x);
-                const double worldY = rangeFrameWorldY(frame, index, y);
-                const double worldZ = rangeFrameWorldZ(frame, index);
-
-                const vtkIdType pointId = m_surfacePoints->InsertNextPoint(worldX, worldY, worldZ);
-                m_surfaceScalars->InsertNextValue(static_cast<float>(worldZ));
-                m_surfacePointIds[index] = pointId;
-                m_surfaceValidIndices.push_back(index);
-                minValue = std::min(minValue, worldZ);
-                maxValue = std::max(maxValue, worldZ);
-                foundValue = true;
-            }
-        }
-
-        // Rebuild triangles only when topology changed
-        for (int y = 0; y < frame.height - 1; ++y)
-        {
-            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
-            const std::size_t nextRowOffset = rowOffset + static_cast<std::size_t>(frame.width);
-            for (int x = 0; x < frame.width - 1; ++x)
-            {
-                const std::size_t index00 = rowOffset + static_cast<std::size_t>(x);
-                const std::size_t index10 = index00 + 1U;
-                const std::size_t index01 = nextRowOffset + static_cast<std::size_t>(x);
-                const std::size_t index11 = index01 + 1U;
-
-                const vtkIdType p00 = m_surfacePointIds[index00];
-                const vtkIdType p10 = m_surfacePointIds[index10];
-                const vtkIdType p01 = m_surfacePointIds[index01];
-                const vtkIdType p11 = m_surfacePointIds[index11];
-
-                if (p00 >= 0 && p10 >= 0 && p11 >= 0)
-                {
-                    const std::array<vtkIdType, 3> triangleA{p00, p10, p11};
-                    m_surfaceTriangles->InsertNextCell(3, triangleA.data());
-                }
-
-                if (p00 >= 0 && p11 >= 0 && p01 >= 0)
-                {
-                    const std::array<vtkIdType, 3> triangleB{p00, p11, p01};
-                    m_surfaceTriangles->InsertNextCell(3, triangleB.data());
-                }
-            }
-        }
-
-        m_surfaceCacheWidth = frame.width;
-        m_surfaceCacheHeight = frame.height;
-        m_surfaceCacheHasValidMask = hasValidMask;
-        m_surfaceCacheUsesExplicitCoordinates = usesExplicitCoordinates;
-        m_surfaceValidMask = frame.validMask;
-    }
-    else
-    {
-        const vtkIdType validPointCount = static_cast<vtkIdType>(m_surfaceValidIndices.size());
-        auto* pointCoordinates = vtkFloatArray::SafeDownCast(m_surfacePoints->GetData());
-        float* pointData = pointCoordinates != nullptr
-            ? pointCoordinates->WritePointer(0, validPointCount * 3)
-            : nullptr;
-        float* scalarData = m_surfaceScalars->WritePointer(0, validPointCount);
-        const int width = frame.width;
-
-        if (pointData != nullptr && scalarData != nullptr)
-        {
-            GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
-            for (vtkIdType pointId = 0; pointId < validPointCount; ++pointId)
-            {
-                const std::size_t index = m_surfaceValidIndices[static_cast<std::size_t>(pointId)];
-                const int x = static_cast<int>(index % static_cast<std::size_t>(width));
-                const int y = static_cast<int>(index / static_cast<std::size_t>(width));
-                const double worldX = rangeFrameWorldX(frame, index, x);
-                const double worldY = rangeFrameWorldY(frame, index, y);
-                const double worldZ = rangeFrameWorldZ(frame, index);
-                const vtkIdType tupleOffset = pointId * 3;
-
-                pointData[tupleOffset] = static_cast<float>(worldX);
-                pointData[tupleOffset + 1] = static_cast<float>(worldY);
-                pointData[tupleOffset + 2] = static_cast<float>(worldZ);
-                scalarData[pointId] = static_cast<float>(worldZ);
-                minValue = std::min(minValue, worldZ);
-                maxValue = std::max(maxValue, worldZ);
-            }
-
-            foundValue = validPointCount > 0;
-        }
-    }
-
-    m_surfacePoints->Modified();
-    m_surfaceScalars->Modified();
-    m_surfaceData->SetPoints(m_surfacePoints);
-    m_surfaceData->SetPolys(m_surfaceTriangles);
-    m_surfaceData->GetPointData()->SetScalars(m_surfaceScalars);
-    m_surfaceData->Modified();
-
-    if (foundValue)
-    {
-        maxValue = (maxValue > minValue) ? maxValue : (minValue + 1.0);
-        m_surfaceMapper->SetScalarRange(minValue, maxValue);
-    }
-    updatePickMarkerFromActiveData();
-}
-
 void VtkViewWidget::rebuildPointCloudPipeline(const PointCloudData& cloud)
 {
     m_pointCloudPath.setPointCloud(cloud);
@@ -805,24 +576,6 @@ void VtkViewWidget::rebuildPointCloudPipeline(PointCloudData&& cloud)
 {
     m_pointCloudPath.setPointCloud(std::move(cloud));
     updatePickMarkerFromActiveData();
-}
-
-#undef GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
-
-void VtkViewWidget::invalidateSurfaceCache()
-{
-    m_surfacePointIds.clear();
-    m_surfaceValidIndices.clear();
-    m_surfaceValidMask.clear();
-    m_surfaceCacheWidth = 0;
-    m_surfaceCacheHeight = 0;
-    m_surfaceCacheHasValidMask = false;
-    m_surfaceCacheUsesExplicitCoordinates = false;
-    m_surfacePoints = vtkSmartPointer<vtkPoints>::New();
-    m_surfaceTriangles = vtkSmartPointer<vtkCellArray>::New();
-    m_surfaceScalars = vtkSmartPointer<vtkFloatArray>::New();
-    m_surfacePoints->SetDataTypeToFloat();
-    m_surfaceScalars->SetName("Height");
 }
 
 bool VtkViewWidget::isPointerInteractionActive() const noexcept
@@ -840,7 +593,7 @@ void VtkViewWidget::applyActiveActor()
     {
         nextActorKind = ActiveActorKind::PointCloud;
     }
-    else if (m_surfaceData->GetNumberOfPoints() > 0)
+    else if (m_surfacePath.hasData())
     {
         nextActorKind = ActiveActorKind::Surface;
     }
@@ -866,9 +619,9 @@ void VtkViewWidget::applyActiveActor()
     {
         if (m_pointInspectionEnabled)
         {
-            m_pointPicker->AddPickList(m_surfaceActor);
+            m_pointPicker->AddPickList(m_surfacePath.actor());
         }
-        m_renderer->AddActor(m_surfaceActor);
+        m_renderer->AddActor(m_surfacePath.actor());
     }
 
     m_activeActorKind = nextActorKind;
@@ -904,9 +657,9 @@ void VtkViewWidget::updatePickInfo(const QPoint& widgetPosition)
     {
         activeData = m_pointCloudPath.polyData();
     }
-    else if (m_surfaceData->GetNumberOfPoints() > 0)
+    else if (m_surfacePath.hasData())
     {
-        activeData = m_surfaceData;
+        activeData = m_surfacePath.polyData();
     }
 
     if (activeData == nullptr || pointId < 0 || pointId >= activeData->GetNumberOfPoints())
@@ -990,9 +743,9 @@ void VtkViewWidget::updatePickMarkerFromActiveData()
     {
         activeData = m_pointCloudPath.polyData();
     }
-    else if (m_pickMarkerActorKind == ActiveActorKind::Surface && m_surfaceData->GetNumberOfPoints() > 0)
+    else if (m_pickMarkerActorKind == ActiveActorKind::Surface && m_surfacePath.hasData())
     {
-        activeData = m_surfaceData;
+        activeData = m_surfacePath.polyData();
     }
 
     if (activeData == nullptr)
@@ -1132,7 +885,7 @@ void VtkViewWidget::finishTransientCameraInteraction()
 bool VtkViewWidget::hasRenderableContent() const noexcept
 {
     return m_pointCloudPath.hasData()
-        || (m_surfaceData != nullptr && m_surfaceData->GetNumberOfPoints() > 0);
+        || m_surfacePath.hasData();
 }
 
 #include "VtkViewWidget.moc"

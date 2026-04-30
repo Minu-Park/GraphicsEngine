@@ -37,7 +37,8 @@
 - `src/engine/backends/VtkViewBackend.*`: 3D adapter, geometry async load.
 - `src/graphics/data/GraphicsData.h`: sensor-independent `RangeFrame` / `PointCloudData`.
 - `src/graphics/image/ImageViewWidget.*`: 2D display and interaction widget.
-- `src/graphics/vtk/VtkViewWidget.*`: surface, point cloud, geometry, release picking.
+- `src/graphics/vtk/VtkViewWidget.*`: 3D actor 전환, render scheduling, release picking.
+- `src/graphics/vtk/surface/SurfaceRenderPath.*`: surface/geometry VTK path.
 - `src/graphics/vtk/pointcloud/PointCloudRenderPath.*`: point-only VTK path.
 - `src/engine/analysis/*`: analysis request/data build and dialog ownership.
 - `src/graphics/plot/*`: plot/statistics widgets.
@@ -51,7 +52,8 @@
 - 같은 해상도 stream에서 manual pan/zoom 유지.
 
 ## Surface3D
-- 현재 핵심 구현: `VtkViewWidget::rebuildSurfacePipeline()`.
+- 현재 핵심 구현: `SurfaceRenderPath`.
+- `SurfaceRenderPath`: mapper/actor/polydata/points/triangles/scalars/topology cache 소유.
 - organized grid 기반 triangle surface.
 - Topology cache key: width, height, validMask 유무/내용, explicit x/y 좌표 사용 여부.
 - Topology 변경 시 points/triangles/scalars 재생성.
@@ -60,6 +62,7 @@
 - finite/NaN 패턴 자체는 cache key가 아님. hole 변화는 `validMask` 변화로 표현해야 함.
 - scalar range는 현재 frame min/max auto 갱신. 정책 분리 예정.
 - `setRangeFrame(const RangeFrame&)`에서 widget 내부 deep copy 없음.
+- non-point geometry 파일도 Surface path로 라우팅.
 
 ## PointCloud3D
 - `PointCloudData::isValid()`: XYZ/RGB 크기만 검증. finite 여부는 강제하지 않음.

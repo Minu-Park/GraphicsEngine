@@ -85,6 +85,8 @@ qt_add_executable(GraphicsEngine
     src/graphics/vtk/VtkViewWidget.h
     src/graphics/vtk/pointcloud/PointCloudRenderPath.cpp
     src/graphics/vtk/pointcloud/PointCloudRenderPath.h
+    src/graphics/vtk/surface/SurfaceRenderPath.cpp
+    src/graphics/vtk/surface/SurfaceRenderPath.h
     resources/Resources.qrc
 )
 

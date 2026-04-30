@@ -10,6 +10,7 @@
 
 #include "graphics/data/GraphicsData.h"
 #include "graphics/vtk/pointcloud/PointCloudRenderPath.h"
+#include "graphics/vtk/surface/SurfaceRenderPath.h"
 
 #include <QTimer>
 #include <QWidget>
@@ -25,8 +26,6 @@ class QVTKOpenGLNativeWidget;
 class vtkActor;
 class vtkGenericOpenGLRenderWindow;
 class vtkCellArray;
-class vtkFloatArray;
-class vtkLookupTable;
 class vtkPointPicker;
 class vtkPolyData;
 class vtkPolyDataMapper;
@@ -139,14 +138,6 @@ private:
     void initializeWidget();
 
     /**
-     * @brief 3D용 surface polydata를 현재 RangeFrame 기준으로 다시 생성한다.
-     *
-     * @details
-     * 정규 격자 데이터를 삼각형 표면으로 바꾸며, invalid 셀이 포함된 영역은 가능한 한 연결을 피한다.
-     */
-    void rebuildSurfacePipeline(const RangeFrame& frame);
-
-    /**
      * @brief PointCloudData를 VTK point array에 반영한다.
      *
      * @param cloud
@@ -164,8 +155,6 @@ private:
      */
     void applyPointCloudData(const PointCloudData& cloud);
     void applyPointCloudData(PointCloudData&& cloud);
-
-    void invalidateSurfaceCache();
 
     /**
      * @brief drag/rotate/pan 등 현재 포인터 interaction 중인지 반환한다.
@@ -210,13 +199,6 @@ private:
     void captureInitialCamera();
 
 private:
-    std::vector<vtkIdType> m_surfacePointIds;
-    std::vector<std::size_t> m_surfaceValidIndices;
-    std::vector<std::uint8_t> m_surfaceValidMask;
-    int m_surfaceCacheWidth = 0;
-    int m_surfaceCacheHeight = 0;
-    bool m_surfaceCacheUsesExplicitCoordinates = false;
-    bool m_surfaceCacheHasValidMask = false;
     bool m_pointInspectionEnabled = false;
     bool m_renderQueued = false;
     bool m_resizeInProgress = false;
@@ -237,18 +219,12 @@ private:
     vtkSmartPointer<vtkGenericOpenGLRenderWindow> m_renderWindow;
     vtkSmartPointer<vtkRenderer> m_renderer;
     vtkSmartPointer<vtkRenderer> m_pickMarkerRenderer;
-    vtkSmartPointer<vtkPolyData> m_surfaceData;
-    vtkSmartPointer<vtkPoints> m_surfacePoints;
-    vtkSmartPointer<vtkCellArray> m_surfaceTriangles;
-    vtkSmartPointer<vtkFloatArray> m_surfaceScalars;
-    vtkSmartPointer<vtkPolyDataMapper> m_surfaceMapper;
-    vtkSmartPointer<vtkActor> m_surfaceActor;
     vtkSmartPointer<vtkPolyData> m_pickMarkerData;
     vtkSmartPointer<vtkPoints> m_pickMarkerPoints;
     vtkSmartPointer<vtkCellArray> m_pickMarkerVerts;
     vtkSmartPointer<vtkPolyDataMapper> m_pickMarkerMapper;
     vtkSmartPointer<vtkActor> m_pickMarkerActor;
-    vtkSmartPointer<vtkLookupTable> m_lookupTable;
     vtkSmartPointer<vtkPointPicker> m_pointPicker;
+    SurfaceRenderPath m_surfacePath;
     PointCloudRenderPath m_pointCloudPath;
 };

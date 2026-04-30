@@ -34,8 +34,8 @@
 - 성능 관련 계획은 측정 지점과 회귀 방지 조건을 같이 적기.
 
 ## Surface Feature Extraction Plan
-1. `SurfaceRenderPath.{h,cpp}` 신설.
-2. `VtkViewWidget::rebuildSurfacePipeline()`에서 surface VTK 객체/cache/build/update 책임 분리.
+1. 완료: `SurfaceRenderPath.{h,cpp}` 신설.
+2. 완료: `VtkViewWidget`에서 surface VTK 객체/cache/build/update 책임 분리.
 3. 내부 `SurfaceOptions` 도입. public API 확장은 보류.
 4. scalar range: auto/fixed/manual/rolling 후보 분리.
 5. style: solid/wireframe/edges/lighting 후보 분리.

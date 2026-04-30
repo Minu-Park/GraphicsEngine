@@ -61,7 +61,7 @@ Notes:
 - line 좌표 clamp 후 overlay/plot 동기화.
 
 ### Surface3D
-- Files: `VtkViewBackend`, `VtkViewWidget`.
+- Files: `VtkViewBackend`, `VtkViewWidget`, `SurfaceRenderPath`.
 - topology 불변 stream에서 VTK 재할당 금지.
 - scale/offset 반영.
 - invalid sample cell 생성 금지.
@@ -110,7 +110,7 @@ Notes:
 - mode 비활성: `GraphicsEngine::updateModeActions()`
 - 2D 색: `ImageDisplayTransform::displayImage()`
 - Range2D 명암: `RangeFrameImageConverter::computeChannelRange()`
-- Surface3D 깨짐: `VtkViewWidget::rebuildSurfacePipeline()`
+- Surface3D 깨짐: `SurfaceRenderPath::setRangeFrame()`
 - PointCloud3D 미표시: `PointCloudData::isValid()`, `VtkViewBackend::setPointCloud()`
 - analysis 값: `AnalysisDataBuilder`, `ImageViewBackend::analysisSourceImage()`
 - statusbar: `GraphicsEngine::refreshStatusBar()`, `GraphicsEngineChrome::setStatusTexts()`
