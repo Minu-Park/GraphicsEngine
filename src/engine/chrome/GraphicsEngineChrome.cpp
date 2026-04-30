@@ -4,11 +4,13 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QGuiApplication>
 #include <QIcon>
 #include <QLabel>
 #include <QMenu>
 #include <QPalette>
 #include <QPixmap>
+#include <QScreen>
 #include <QSlider>
 #include <QSize>
 #include <QSizePolicy>
@@ -22,12 +24,35 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 
 namespace
 {
+constexpr QSize kToolbarLogoLogicalSize(82, 18);
+
 [[nodiscard]] QString monoWindowText(const ImageColorView& view)
 {
     return QStringLiteral("8-bit @ LSB+%1").arg(view.monoShift);
+}
+
+[[nodiscard]] qreal devicePixelRatioFor(const QWidget* widget)
+{
+    qreal ratio = widget != nullptr ? widget->devicePixelRatioF() : 1.0;
+    if (ratio <= 1.0)
+    {
+        if (const QScreen* screen = QGuiApplication::primaryScreen())
+        {
+            ratio = std::max(ratio, screen->devicePixelRatio());
+        }
+    }
+
+    return std::max<qreal>(1.0, ratio);
+}
+
+[[nodiscard]] QSize scaledPhysicalSize(const QSize& logicalSize, const qreal devicePixelRatio)
+{
+    return QSize(static_cast<int>(std::lround(logicalSize.width() * devicePixelRatio)),
+                 static_cast<int>(std::lround(logicalSize.height() * devicePixelRatio)));
 }
 
 }
@@ -327,6 +352,11 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel active
 
 bool GraphicsEngineChrome::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == m_toolbarLogoLabel && event->type() == QEvent::Show)
+    {
+        refreshToolbarLogoPixmap();
+    }
+
     if ((watched == m_statusViewButton || watched == m_viewMenu)
         && event->type() == QEvent::Wheel)
     {
@@ -518,8 +548,8 @@ void GraphicsEngineChrome::buildWidgets()
     m_toolbarLogoLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     m_toolbarLogoLabel->setFixedSize(88, 20);
     m_toolbarLogoLabel->setScaledContents(false);
-    const QPixmap baslerLogo(QStringLiteral(":/Resources/BASLER_Logo.png"));
-    m_toolbarLogoLabel->setPixmap(baslerLogo.scaled(QSize(82, 18), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+    refreshToolbarLogoPixmap();
+    m_toolbarLogoLabel->installEventFilter(this);
     brandLayout->addWidget(m_toolbarLogoLabel);
     m_toolbarBrandAction->setDefaultWidget(m_toolbarBrandWidget);
     m_statusModeLabel->setObjectName(QStringLiteral("EngineStatusMode"));
@@ -551,4 +581,15 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusBar->addPermanentWidget(m_statusPointerLabel);
     m_statusBar->addPermanentWidget(m_statusFpsLabel);
     m_statusBar->addPermanentWidget(m_statusZoomLabel);
+}
+
+void GraphicsEngineChrome::refreshToolbarLogoPixmap()
+{
+    const qreal devicePixelRatio = devicePixelRatioFor(m_toolbarLogoLabel);
+    const QPixmap baslerLogo(QStringLiteral(":/Resources/BASLER_Logo.png"));
+    QPixmap scaledLogo = baslerLogo.scaled(scaledPhysicalSize(kToolbarLogoLogicalSize, devicePixelRatio),
+                                           Qt::KeepAspectRatio,
+                                           Qt::SmoothTransformation);
+    scaledLogo.setDevicePixelRatio(devicePixelRatio);
+    m_toolbarLogoLabel->setPixmap(scaledLogo);
 }

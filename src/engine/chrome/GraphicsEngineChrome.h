@@ -72,6 +72,7 @@ private:
     // live here so toolbar/statusbar can share one enable/checked state.
     void buildActions();
     void buildWidgets();
+    void refreshToolbarLogoPixmap();
     bool shiftMonoView(int delta);
     [[nodiscard]] bool isSameViewMenuState(ColorLayerModel model,
                                            const ImageColorView& activeView,
