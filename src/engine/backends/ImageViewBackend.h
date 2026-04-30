@@ -5,12 +5,12 @@
  * @brief 2D backend adapter for GraphicsEngine.
  *
  * Bridges QImage and RangeFrame input to ImageViewWidget and owns color view,
- * Range2D hover, graph request forwarding, and zoom/status integration.
+ * Range2D hover, analysis request forwarding, and zoom/status integration.
  */
 
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/backends/ImageDisplayTransform.h"
-#include "engine/graph/GraphTypes.h"
+#include "engine/analysis/AnalysisTypes.h"
 #include "engine/range/RangeFrameImageConverter.h"
 
 #include <QImage>
@@ -45,7 +45,7 @@ public:
     [[nodiscard]] ColorLayerModel colorLayerModel() const;
     [[nodiscard]] bool hasColorLayerView() const;
     [[nodiscard]] bool hasDisplayableImage() const;
-    [[nodiscard]] QImage graphImage() const;
+    [[nodiscard]] QImage analysisSourceImage() const;
     [[nodiscard]] qreal zoomPercent() const noexcept;
 
     [[nodiscard]] ImageViewWidget* widget() const noexcept;
@@ -55,8 +55,8 @@ public:
     [[nodiscard]] QAction* actionFit() const noexcept;
 
 signals:
-    void graphRequestCreated(GraphRequest request);
-    void graphClearRequested();
+    void analysisRequestCreated(AnalysisRequest request);
+    void analysisViewsClearRequested();
 
     /**
      * @brief 현재 2D 마우스 hover 정보를 상위 엔진에 전달한다.

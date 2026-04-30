@@ -1,14 +1,14 @@
 #pragma once
 
 /**
- * @file GraphViewWidget.h
- * @brief Renders GraphData with Qt painter and provides LineProfile coordinate editing.
+ * @file PlotViewWidget.h
+ * @brief Renders AnalysisData with Qt painter and provides LineProfile coordinate editing.
  *
  * Handles Histogram, LineProfile, ProjectionProfile rendering, hover tooltips,
  * projection X/Y toggles, and mean baseline display.
  */
 
-#include "engine/graph/GraphTypes.h"
+#include "engine/analysis/AnalysisTypes.h"
 
 #include <QMarginsF>
 #include <QWidget>
@@ -16,14 +16,14 @@
 class QLabel;
 class QSpinBox;
 
-class GraphViewWidget final : public QWidget
+class PlotViewWidget final : public QWidget
 {
     Q_OBJECT
 
 public:
-    explicit GraphViewWidget(QWidget* parent = nullptr);
+    explicit PlotViewWidget(QWidget* parent = nullptr);
 
-    void setGraphData(const GraphData& data);
+    void setAnalysisData(const AnalysisData& data);
 
 signals:
     void lineProfileLineEdited(QLine line);
@@ -62,7 +62,7 @@ private:
     [[nodiscard]] QRectF plotRect() const;
     [[nodiscard]] LayoutMetrics layoutMetrics() const;
     [[nodiscard]] AxisRange axisRange() const;
-    [[nodiscard]] QVector<const GraphSeries*> activeSeries() const;
+    [[nodiscard]] QVector<const AnalysisSeries*> activeSeries() const;
     [[nodiscard]] QPointF mapToPlot(double x, double y, const QRectF& plot, const AxisRange& range) const;
     [[nodiscard]] double plotToX(double plotX, const QRectF& plot, const AxisRange& range) const;
     [[nodiscard]] QString formatAxisValue(double value) const;
@@ -74,12 +74,12 @@ private:
     void emitLineProfileLineEdited();
     void updateHover(const QPoint& position);
 
-    GraphData m_data;
+    AnalysisData m_data;
     QPoint m_hoverPosition;
     int m_hoverIndex = -1;
     Qt::Orientation m_projectionAxis = Qt::Horizontal;
     mutable AxisRange m_cachedAxisRange;
-    mutable GraphSeriesRole m_cachedAxisRole = GraphSeriesRole::Default;
+    mutable AnalysisSeriesRole m_cachedAxisRole = AnalysisSeriesRole::Default;
     mutable bool m_axisRangeDirty = true;
     QSpinBox* m_lineX1 = nullptr;
     QSpinBox* m_lineY1 = nullptr;

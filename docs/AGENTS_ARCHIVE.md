@@ -27,6 +27,16 @@
 - current frame policy는 latest-frame 우선, interaction 중 renderer apply skip/drop 가능.
 
 ## Recent Work Log
+- `2026-04-30` `Graphics Folder Split`
+  - 원인: `src/graphics`에 data/2D/3D/pointcloud/plot widget 파일이 평면 배치되어 책임 구분 약함.
+  - 수정: `data`, `image`, `vtk`, `vtk/pointcloud`, `plot` 하위 폴더로 파일 이동. include/CMake/구조 문서 갱신.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 미반영.
+- `2026-04-30` `Analysis / Plot Rename`
+  - 원인: `engine/graph`와 `graphics/graph`가 계산/표시 책임을 같은 graph 이름으로 표현.
+  - 수정: engine 쪽은 `analysis`, graphics 쪽은 `plot`으로 분리. `AnalysisDataBuilder`, `AnalysisDialogManager`, `AnalysisTypes`, `PlotViewWidget`, `StatisticsTableWidget`로 rename.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 미반영.
 - `2026-04-30` `Basler Logo DPR Sharpness`
   - 원인: toolbar logo를 1x pixmap으로 82x18 축소해 Retina 표시에서 재확대 가능.
   - 수정: logical scale 유지, device pixel ratio 기반 physical pixmap 생성.

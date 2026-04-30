@@ -1,11 +1,11 @@
 #pragma once
 
 /**
- * @file GraphTypes.h
- * @brief Defines graph request, series, statistics, and render data structures.
+ * @file AnalysisTypes.h
+ * @brief Defines analysis request, plot series, statistics, and render data structures.
  *
- * This is the analysis data contract between ImageViewWidget, GraphDataBuilder,
- * GraphViewWidget, and GraphDialogManager.
+ * This is the analysis data contract between ImageViewWidget, AnalysisDataBuilder,
+ * PlotViewWidget, StatisticsTableWidget, and AnalysisDialogManager.
  */
 
 #include "engine/GraphicsSceneTypes.h"
@@ -16,40 +16,40 @@
 #include <QString>
 #include <QVector>
 
-enum class GraphMode
+enum class AnalysisMode
 {
     LineProfile,
     Histogram,
     ProjectionProfile,
-    StatisticsBar
+    Statistics
 };
 
-struct GraphRequest
+struct AnalysisRequest
 {
-    GraphMode mode = GraphMode::LineProfile;
+    AnalysisMode mode = AnalysisMode::LineProfile;
     QRect roi;
     QLine line;
     ImageColorView colorView;
     int bins = 256;
 };
 
-enum class GraphSeriesRole
+enum class AnalysisSeriesRole
 {
     Default,
     ProjectionX,
     ProjectionY
 };
 
-struct GraphSeries
+struct AnalysisSeries
 {
     QString name;
     QColor color;
-    GraphSeriesRole role = GraphSeriesRole::Default;
+    AnalysisSeriesRole role = AnalysisSeriesRole::Default;
     QVector<double> x;
     QVector<double> y;
 };
 
-struct GraphStatistics
+struct AnalysisStatistics
 {
     QString name;
     int count = 0;
@@ -59,9 +59,9 @@ struct GraphStatistics
     double stddev = 0.0;
 };
 
-struct GraphData
+struct AnalysisData
 {
-    GraphMode mode = GraphMode::LineProfile;
+    AnalysisMode mode = AnalysisMode::LineProfile;
     QString title;
     QString xLabel;
     QString yLabel;
@@ -70,6 +70,6 @@ struct GraphData
     double maxX = 0.0;
     bool hasLine = false;
     QLine line;
-    QVector<GraphSeries> series;
-    QVector<GraphStatistics> statistics;
+    QVector<AnalysisSeries> series;
+    QVector<AnalysisStatistics> statistics;
 };

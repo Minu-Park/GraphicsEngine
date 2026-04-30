@@ -4,8 +4,8 @@
 #include "engine/backends/VtkViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/color/ColorLayerCatalog.h"
-#include "engine/graph/GraphDataBuilder.h"
-#include "engine/graph/GraphDialogManager.h"
+#include "engine/analysis/AnalysisDataBuilder.h"
+#include "engine/analysis/AnalysisDialogManager.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 
 #include <QDir>
@@ -61,7 +61,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     , m_chrome(new GraphicsEngineChrome(this))
     , m_imageBackend(new ImageViewBackend(this))
     , m_vtkBackend(new VtkViewBackend(this))
-    , m_graphDialogManager(new GraphDialogManager(this, this))
+    , m_analysisDialogManager(new AnalysisDialogManager(this, this))
     , m_statusRefreshTimer(new QTimer(this))
 {
     m_rootLayout->setSpacing(0);
@@ -99,12 +99,12 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             refreshStatusBar();
         }
     });
-    connect(m_imageBackend, &ImageViewBackend::graphRequestCreated, this, &GraphicsEngine::showGraphFromRequest);
-    connect(m_imageBackend, &ImageViewBackend::graphClearRequested, this, &GraphicsEngine::closeActiveGraphViews);
-    connect(m_graphDialogManager,
-            &GraphDialogManager::lineProfileLineEdited,
+    connect(m_imageBackend, &ImageViewBackend::analysisRequestCreated, this, &GraphicsEngine::showAnalysisFromRequest);
+    connect(m_imageBackend, &ImageViewBackend::analysisViewsClearRequested, this, &GraphicsEngine::closeActiveAnalysisViews);
+    connect(m_analysisDialogManager,
+            &AnalysisDialogManager::lineProfileLineEdited,
             this,
-            &GraphicsEngine::updateLineProfileFromGraph);
+            &GraphicsEngine::updateLineProfileFromAnalysis);
     connect(m_vtkBackend, &VtkViewBackend::hoverInfoChanged, this, [this](const QString& text)
     {
         if (m_displayMode == GraphicsDisplayMode::Surface3D || m_displayMode == GraphicsDisplayMode::PointCloud3D)
@@ -1044,7 +1044,7 @@ void GraphicsEngine::saveCurrent2DImage()
     refreshStatusBar();
 }
 
-void GraphicsEngine::showGraphFromRequest(GraphRequest request)
+void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
 {
     if (m_displayMode != GraphicsDisplayMode::Image2D && m_displayMode != GraphicsDisplayMode::Range2D)
     {
@@ -1052,7 +1052,7 @@ void GraphicsEngine::showGraphFromRequest(GraphRequest request)
     }
 
     if (m_displayMode == GraphicsDisplayMode::Range2D
-        && request.mode == GraphMode::LineProfile
+        && request.mode == AnalysisMode::LineProfile
         && hasValidRangeFrame(m_sceneData))
     {
         const RangeFrame& frame = *m_sceneData.rangeFrame;
@@ -1061,11 +1061,11 @@ void GraphicsEngine::showGraphFromRequest(GraphRequest request)
             request.roi = QRect(0, 0, frame.width, frame.height);
         }
 
-        m_graphDialogManager->show(GraphDataBuilder::fromRangeFrame(frame, m_activeChannel, request));
+        m_analysisDialogManager->show(AnalysisDataBuilder::fromRangeFrame(frame, m_activeChannel, request));
         return;
     }
 
-    const QImage image = m_imageBackend->graphImage();
+    const QImage image = m_imageBackend->analysisSourceImage();
     if (image.isNull())
     {
         return;
@@ -1076,48 +1076,48 @@ void GraphicsEngine::showGraphFromRequest(GraphRequest request)
         request.roi = QRect(QPoint(0, 0), image.size());
     }
 
-    m_graphDialogManager->show(GraphDataBuilder::fromImage(image, request));
+    m_analysisDialogManager->show(AnalysisDataBuilder::fromImage(image, request));
 }
 
-void GraphicsEngine::updateLineProfileFromGraph(const QLine line)
+void GraphicsEngine::updateLineProfileFromAnalysis(const QLine line)
 {
     if (m_displayMode == GraphicsDisplayMode::Range2D && hasValidRangeFrame(m_sceneData))
     {
         const RangeFrame& frame = *m_sceneData.rangeFrame;
-        GraphRequest request;
-        request.mode = GraphMode::LineProfile;
+        AnalysisRequest request;
+        request.mode = AnalysisMode::LineProfile;
         request.roi = QRect(0, 0, frame.width, frame.height);
         request.line = line;
-        const GraphData data = GraphDataBuilder::fromRangeFrame(frame, m_activeChannel, request);
+        const AnalysisData data = AnalysisDataBuilder::fromRangeFrame(frame, m_activeChannel, request);
         if (data.hasLine)
         {
             m_imageBackend->setLineProfileLine(data.line);
         }
-        m_graphDialogManager->show(data);
+        m_analysisDialogManager->show(data);
         return;
     }
 
-    const QImage image = m_imageBackend->graphImage();
+    const QImage image = m_imageBackend->analysisSourceImage();
     if (image.isNull())
     {
         return;
     }
 
-    GraphRequest request;
-    request.mode = GraphMode::LineProfile;
+    AnalysisRequest request;
+    request.mode = AnalysisMode::LineProfile;
     request.roi = QRect(QPoint(0, 0), image.size());
     request.line = line;
-    const GraphData data = GraphDataBuilder::fromImage(image, request);
+    const AnalysisData data = AnalysisDataBuilder::fromImage(image, request);
     if (data.hasLine)
     {
         m_imageBackend->setLineProfileLine(data.line);
     }
-    m_graphDialogManager->show(data);
+    m_analysisDialogManager->show(data);
 }
 
-void GraphicsEngine::closeActiveGraphViews()
+void GraphicsEngine::closeActiveAnalysisViews()
 {
-    m_graphDialogManager->closeAll();
+    m_analysisDialogManager->closeAll();
 }
 
 bool GraphicsEngine::has2DData() const noexcept

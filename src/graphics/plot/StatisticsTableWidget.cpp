@@ -1,11 +1,11 @@
-#include "StatisticViewWidget.h"
+#include "StatisticsTableWidget.h"
 
 #include <QAbstractItemView>
 #include <QHeaderView>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
-StatisticViewWidget::StatisticViewWidget(QWidget* parent)
+StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
     : QWidget(parent)
     , m_table(new QTableWidget(this))
 {
@@ -28,13 +28,13 @@ StatisticViewWidget::StatisticViewWidget(QWidget* parent)
     m_table->setSelectionMode(QAbstractItemView::NoSelection);
 }
 
-void StatisticViewWidget::setGraphData(const GraphData& data)
+void StatisticsTableWidget::setAnalysisData(const AnalysisData& data)
 {
     m_table->setRowCount(data.statistics.size());
 
     for (int row = 0; row < data.statistics.size(); ++row)
     {
-        const GraphStatistics& stats = data.statistics[row];
+        const AnalysisStatistics& stats = data.statistics[row];
         const QStringList values = {
             stats.name,
             QString::number(stats.count),

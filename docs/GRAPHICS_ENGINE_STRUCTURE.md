@@ -35,15 +35,18 @@
 - `src/engine/backends/ImageDisplayTransform.*`: source/display image split, color/layer view.
 - `src/engine/range/RangeFrameImageConverter.*`: `RangeFrame` to reusable `Grayscale16 QImage`.
 - `src/engine/backends/VtkViewBackend.*`: 3D adapter, geometry async load.
-- `src/graphics/VtkViewWidget.*`: surface, point cloud, geometry, release picking.
-- `src/graphics/PointCloudRenderPath.*`: point-only VTK path.
-- `src/engine/graph/*`: graph/statistics build and dialog ownership.
+- `src/graphics/data/GraphicsData.h`: sensor-independent `RangeFrame` / `PointCloudData`.
+- `src/graphics/image/ImageViewWidget.*`: 2D display and interaction widget.
+- `src/graphics/vtk/VtkViewWidget.*`: surface, point cloud, geometry, release picking.
+- `src/graphics/vtk/pointcloud/PointCloudRenderPath.*`: point-only VTK path.
+- `src/engine/analysis/*`: analysis request/data build and dialog ownership.
+- `src/graphics/plot/*`: plot/statistics widgets.
 - `src/engine/adapters/*`: sensor/file conversion into common data.
 
 ## 2D / Range2D
 - Source image와 display image 분리 유지.
-- Image graph/hover는 source 기준.
-- Range graph/hover는 원본 `RangeFrame` active channel 기준.
+- Image analysis/hover는 source 기준.
+- Range analysis/hover는 원본 `RangeFrame` active channel 기준.
 - `RangeFrameImageConverter`는 reusable buffer, detach, channel direct access, OpenMP scan/convert 경로 유지.
 - 같은 해상도 stream에서 manual pan/zoom 유지.
 
@@ -89,10 +92,10 @@
 - geometry 파일은 `VtkViewBackend`에서 `QtConcurrent::run`으로 async load.
 - GUI thread에서만 VTK apply.
 
-## Graph / Analysis
-- interaction request -> backend forwarding -> `GraphicsEngine::showGraphFromRequest()` -> `GraphDataBuilder` -> `GraphDialogManager`.
-- dialog ownership은 `GraphDialogManager`.
-- line 좌표는 engine이 clamp 후 overlay/graph에 재반영.
+## Analysis / Plot
+- interaction request -> backend forwarding -> `GraphicsEngine::showAnalysisFromRequest()` -> `AnalysisDataBuilder` -> `AnalysisDialogManager`.
+- dialog ownership은 `AnalysisDialogManager`.
+- line 좌표는 engine이 clamp 후 overlay/plot에 재반영.
 
 ## Performance Rules
 - 2D fast path 우선.

@@ -69,22 +69,22 @@ qt_add_executable(GraphicsEngine
     src/engine/backends/VtkViewBackend.h
     src/engine/io/GraphicsInputFileLoader.cpp
     src/engine/io/GraphicsInputFileLoader.h
-    src/engine/graph/GraphDataBuilder.cpp
-    src/engine/graph/GraphDataBuilder.h
-    src/engine/graph/GraphDialogManager.cpp
-    src/engine/graph/GraphDialogManager.h
-    src/engine/graph/GraphTypes.h
-    src/graphics/VtkViewWidget.cpp
-    src/graphics/VtkViewWidget.h
-    src/graphics/PointCloudRenderPath.cpp
-    src/graphics/PointCloudRenderPath.h
-    src/graphics/ImageViewWidget.cpp
-    src/graphics/ImageViewWidget.h
-    src/graphics/GraphViewWidget.cpp
-    src/graphics/GraphViewWidget.h
-    src/graphics/StatisticViewWidget.cpp
-    src/graphics/StatisticViewWidget.h
-    src/graphics/GraphicsData.h
+    src/engine/analysis/AnalysisDataBuilder.cpp
+    src/engine/analysis/AnalysisDataBuilder.h
+    src/engine/analysis/AnalysisDialogManager.cpp
+    src/engine/analysis/AnalysisDialogManager.h
+    src/engine/analysis/AnalysisTypes.h
+    src/graphics/data/GraphicsData.h
+    src/graphics/plot/PlotViewWidget.cpp
+    src/graphics/plot/PlotViewWidget.h
+    src/graphics/plot/StatisticsTableWidget.cpp
+    src/graphics/plot/StatisticsTableWidget.h
+    src/graphics/image/ImageViewWidget.cpp
+    src/graphics/image/ImageViewWidget.h
+    src/graphics/vtk/VtkViewWidget.cpp
+    src/graphics/vtk/VtkViewWidget.h
+    src/graphics/vtk/pointcloud/PointCloudRenderPath.cpp
+    src/graphics/vtk/pointcloud/PointCloudRenderPath.h
     resources/Resources.qrc
 )
 

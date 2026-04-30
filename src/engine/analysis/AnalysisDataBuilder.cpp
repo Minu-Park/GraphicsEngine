@@ -1,4 +1,4 @@
-#include "GraphDataBuilder.h"
+#include "AnalysisDataBuilder.h"
 
 #include <QColor>
 #include <QPoint>
@@ -37,9 +37,9 @@ struct StatisticsAccumulator
         sumSquares += value * value;
     }
 
-    [[nodiscard]] GraphStatistics toStatistics(const QString& name) const
+    [[nodiscard]] AnalysisStatistics toStatistics(const QString& name) const
     {
-        GraphStatistics stats;
+        AnalysisStatistics stats;
         stats.name = name;
         stats.count = count;
         if (count <= 0)
@@ -242,7 +242,7 @@ struct StatisticsAccumulator
     return std::pair<double, double>(0.0, 255.0);
 }
 
-void appendStatisticsFromValues(GraphData& data, const QString& name, const QVector<double>& values)
+void appendStatisticsFromValues(AnalysisData& data, const QString& name, const QVector<double>& values)
 {
     if (values.isEmpty())
     {
@@ -258,15 +258,15 @@ void appendStatisticsFromValues(GraphData& data, const QString& name, const QVec
     data.statistics.push_back(accumulator.toStatistics(name));
 }
 
-void appendStatistics(GraphData& data, const GraphSeries& series)
+void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
 {
     appendStatisticsFromValues(data, series.name, series.y);
 }
 
-[[nodiscard]] GraphData buildLineProfile(const QImage& image, const GraphRequest& request)
+[[nodiscard]] AnalysisData buildLineProfile(const QImage& image, const AnalysisRequest& request)
 {
-    GraphData data;
-    data.mode = GraphMode::LineProfile;
+    AnalysisData data;
+    data.mode = AnalysisMode::LineProfile;
     data.title = QStringLiteral("Line Profile");
     data.yLabel = QStringLiteral("Value");
 
@@ -300,7 +300,7 @@ void appendStatistics(GraphData& data, const GraphSeries& series)
     const QVector<SampleChannel> channels = channelsForImage(image, request.colorView);
     for (const SampleChannel& channel : channels)
     {
-        GraphSeries series;
+        AnalysisSeries series;
         series.name = channel.name;
         series.color = channel.color;
         series.x.reserve(steps);
@@ -328,12 +328,12 @@ void appendStatistics(GraphData& data, const GraphSeries& series)
     return data;
 }
 
-[[nodiscard]] GraphData buildLineProfile(const RangeFrame& frame,
+[[nodiscard]] AnalysisData buildLineProfile(const RangeFrame& frame,
                                          const RangeFrameChannel channel,
-                                         const GraphRequest& request)
+                                         const AnalysisRequest& request)
 {
-    GraphData data;
-    data.mode = GraphMode::LineProfile;
+    AnalysisData data;
+    data.mode = AnalysisMode::LineProfile;
     data.title = QStringLiteral("Line Profile");
     data.yLabel = channel == RangeFrameChannel::Range ? QStringLiteral("Range (mm)") : rangeChannelName(channel);
 
@@ -370,7 +370,7 @@ void appendStatistics(GraphData& data, const GraphSeries& series)
         return data;
     }
 
-    GraphSeries series;
+    AnalysisSeries series;
     series.name = rangeChannelName(channel);
     series.color = QColor(40, 40, 40);
     series.x.reserve(steps);
@@ -397,10 +397,10 @@ void appendStatistics(GraphData& data, const GraphSeries& series)
     return data;
 }
 
-[[nodiscard]] GraphData buildHistogram(const QImage& image, const GraphRequest& request)
+[[nodiscard]] AnalysisData buildHistogram(const QImage& image, const AnalysisRequest& request)
 {
-    GraphData data;
-    data.mode = GraphMode::Histogram;
+    AnalysisData data;
+    data.mode = AnalysisMode::Histogram;
     data.title = QStringLiteral("Histogram");
     data.xLabel = QStringLiteral("Pixel Value");
     data.yLabel = QStringLiteral("Pixel Count");
@@ -423,7 +423,7 @@ void appendStatistics(GraphData& data, const GraphSeries& series)
             maximum = minimum + 1.0;
         }
 
-        GraphSeries series;
+        AnalysisSeries series;
         series.name = channel.name;
         series.color = channel.color;
         series.x.resize(bins);
@@ -498,10 +498,10 @@ void appendStatistics(GraphData& data, const GraphSeries& series)
     return data;
 }
 
-[[nodiscard]] GraphData buildProjectionProfile(const QImage& image, const GraphRequest& request)
+[[nodiscard]] AnalysisData buildProjectionProfile(const QImage& image, const AnalysisRequest& request)
 {
-    GraphData data;
-    data.mode = GraphMode::ProjectionProfile;
+    AnalysisData data;
+    data.mode = AnalysisMode::ProjectionProfile;
     data.title = QStringLiteral("Projection Profile");
     data.xLabel = QStringLiteral("Coordinate");
     data.yLabel = QStringLiteral("Mean Pixel Value");
@@ -529,10 +529,10 @@ void appendStatistics(GraphData& data, const GraphSeries& series)
             ySums[y - roi.top()] = rowSum;
         }
 
-        GraphSeries xSeries;
+        AnalysisSeries xSeries;
         xSeries.name = QStringLiteral("%1 X").arg(channel.name);
         xSeries.color = channel.color;
-        xSeries.role = GraphSeriesRole::ProjectionX;
+        xSeries.role = AnalysisSeriesRole::ProjectionX;
         xSeries.x.reserve(roi.width());
         xSeries.y.reserve(roi.width());
         for (int x = roi.left(); x <= roi.right(); ++x)
@@ -541,10 +541,10 @@ void appendStatistics(GraphData& data, const GraphSeries& series)
             xSeries.y.push_back(xSums[x - roi.left()] / static_cast<double>(roi.height()));
         }
 
-        GraphSeries ySeries;
+        AnalysisSeries ySeries;
         ySeries.name = QStringLiteral("%1 Y").arg(channel.name);
         ySeries.color = channel.color.lighter(135);
-        ySeries.role = GraphSeriesRole::ProjectionY;
+        ySeries.role = AnalysisSeriesRole::ProjectionY;
         ySeries.x.reserve(roi.height());
         ySeries.y.reserve(roi.height());
         for (int y = roi.top(); y <= roi.bottom(); ++y)
@@ -562,10 +562,10 @@ void appendStatistics(GraphData& data, const GraphSeries& series)
     return data;
 }
 
-[[nodiscard]] GraphData buildStatistics(const QImage& image, const GraphRequest& request)
+[[nodiscard]] AnalysisData buildStatistics(const QImage& image, const AnalysisRequest& request)
 {
-    GraphData data;
-    data.mode = GraphMode::StatisticsBar;
+    AnalysisData data;
+    data.mode = AnalysisMode::Statistics;
     data.title = QStringLiteral("Statistics");
 
     const QRect roi = normalizedRoi(image, request.roi);
@@ -592,54 +592,54 @@ void appendStatistics(GraphData& data, const GraphSeries& series)
 }
 }
 
-GraphData GraphDataBuilder::fromImage(const QImage& image, const GraphRequest& request)
+AnalysisData AnalysisDataBuilder::fromImage(const QImage& image, const AnalysisRequest& request)
 {
     if (image.isNull())
     {
-        GraphData data;
+        AnalysisData data;
         data.mode = request.mode;
         return data;
     }
 
     switch (request.mode)
     {
-    case GraphMode::LineProfile:
+    case AnalysisMode::LineProfile:
         return buildLineProfile(image, request);
-    case GraphMode::Histogram:
+    case AnalysisMode::Histogram:
         return buildHistogram(image, request);
-    case GraphMode::ProjectionProfile:
+    case AnalysisMode::ProjectionProfile:
         return buildProjectionProfile(image, request);
-    case GraphMode::StatisticsBar:
+    case AnalysisMode::Statistics:
         return buildStatistics(image, request);
     }
 
-    GraphData data;
+    AnalysisData data;
     data.mode = request.mode;
     return data;
 }
 
-GraphData GraphDataBuilder::fromRangeFrame(const RangeFrame& frame,
+AnalysisData AnalysisDataBuilder::fromRangeFrame(const RangeFrame& frame,
                                            const RangeFrameChannel channel,
-                                           const GraphRequest& request)
+                                           const AnalysisRequest& request)
 {
     if (!frame.isValid())
     {
-        GraphData data;
+        AnalysisData data;
         data.mode = request.mode;
         return data;
     }
 
     switch (request.mode)
     {
-    case GraphMode::LineProfile:
+    case AnalysisMode::LineProfile:
         return buildLineProfile(frame, channel, request);
-    case GraphMode::Histogram:
-    case GraphMode::ProjectionProfile:
-    case GraphMode::StatisticsBar:
+    case AnalysisMode::Histogram:
+    case AnalysisMode::ProjectionProfile:
+    case AnalysisMode::Statistics:
         break;
     }
 
-    GraphData data;
+    AnalysisData data;
     data.mode = request.mode;
     return data;
 }

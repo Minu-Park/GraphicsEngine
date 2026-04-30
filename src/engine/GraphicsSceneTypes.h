@@ -8,7 +8,7 @@
  * payload structures shared by backends and UI.
  */
 
-#include "graphics/GraphicsData.h"
+#include "graphics/data/GraphicsData.h"
 
 #include <QImage>
 

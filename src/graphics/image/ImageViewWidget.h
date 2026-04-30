@@ -5,10 +5,10 @@
  * @brief QGraphicsView-based widget for the 2D fast path.
  *
  * Handles image display, zoom/fit/original, source-based hover, Range2D pixel
- * aspect, LineProfile overlay interaction, and graph request context menus.
+ * aspect, LineProfile overlay interaction, and analysis request context menus.
  */
 
-#include "engine/graph/GraphTypes.h"
+#include "engine/analysis/AnalysisTypes.h"
 
 #include <QImage>
 #include <QPoint>
@@ -28,7 +28,7 @@ class QGraphicsView;
  *
  * @details
  * 기존 임시 2D 스택 의존을 제거하고 `GraphicsEngine`의 2D fast path를 단순화하기 위해 추가했다.
- * 파일 로딩과 graph data 계산은 포함하지 않고, view interaction과 graph request emit까지만 담당한다.
+ * 파일 로딩과 analysis data 계산은 포함하지 않고, view interaction과 analysis request emit까지만 담당한다.
  */
 class ImageViewWidget final : public QWidget
 {
@@ -129,8 +129,8 @@ public:
     [[nodiscard]] QAction* actionFit() const noexcept;
 
 signals:
-    void graphRequestCreated(GraphRequest request);
-    void graphClearRequested();
+    void analysisRequestCreated(AnalysisRequest request);
+    void analysisViewsClearRequested();
 
     /**
      * @brief 현재 마우스 위치가 가리키는 2D 픽셀 정보를 전달한다.

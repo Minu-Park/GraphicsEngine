@@ -8,8 +8,8 @@
  * 3D point inspection. It does not include a 2D image/sequence display path.
  */
 
-#include "GraphicsData.h"
-#include "PointCloudRenderPath.h"
+#include "graphics/data/GraphicsData.h"
+#include "graphics/vtk/pointcloud/PointCloudRenderPath.h"
 
 #include <QTimer>
 #include <QWidget>

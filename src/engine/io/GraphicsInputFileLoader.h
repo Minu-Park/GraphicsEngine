@@ -8,7 +8,7 @@
  * CSV, and geometry input.
  */
 
-#include "graphics/GraphicsData.h"
+#include "graphics/data/GraphicsData.h"
 
 #include <QImage>
 #include <QString>

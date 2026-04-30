@@ -1,75 +1,75 @@
-#include "GraphDialogManager.h"
+#include "AnalysisDialogManager.h"
 
-#include "graphics/GraphViewWidget.h"
-#include "graphics/StatisticViewWidget.h"
+#include "graphics/plot/PlotViewWidget.h"
+#include "graphics/plot/StatisticsTableWidget.h"
 
 #include <QDialog>
 #include <QVBoxLayout>
 
 #include <algorithm>
 
-GraphDialogManager::GraphDialogManager(QWidget* dialogParent, QObject* parent)
+AnalysisDialogManager::AnalysisDialogManager(QWidget* dialogParent, QObject* parent)
     : QObject(parent)
     , m_dialogParent(dialogParent)
 {
 }
 
-void GraphDialogManager::show(const GraphData& data)
+void AnalysisDialogManager::show(const AnalysisData& data)
 {
-    if (data.mode == GraphMode::StatisticsBar)
+    if (data.mode == AnalysisMode::Statistics)
     {
         showStatisticsData(data);
     }
-    else if (data.mode == GraphMode::LineProfile)
+    else if (data.mode == AnalysisMode::LineProfile)
     {
         showLineProfileData(data);
     }
     else
     {
-        showGraphData(data);
+        showPlotData(data);
     }
 }
 
-void GraphDialogManager::closeAll()
+void AnalysisDialogManager::closeAll()
 {
     if (!m_lineProfileDialog.isNull())
     {
         m_lineProfileDialog->close();
     }
-    for (const QPointer<QDialog>& dialog : m_graphDialogs)
+    for (const QPointer<QDialog>& dialog : m_plotDialogs)
     {
         if (!dialog.isNull())
         {
             dialog->close();
         }
     }
-    m_graphDialogs.clear();
-    for (const QPointer<QDialog>& dialog : m_statisticDialogs)
+    m_plotDialogs.clear();
+    for (const QPointer<QDialog>& dialog : m_statisticsDialogs)
     {
         if (!dialog.isNull())
         {
             dialog->close();
         }
     }
-    m_statisticDialogs.clear();
+    m_statisticsDialogs.clear();
 }
 
-void GraphDialogManager::showGraphData(const GraphData& data)
+void AnalysisDialogManager::showPlotData(const AnalysisData& data)
 {
     auto* dialog = new QDialog(m_dialogParent);
     dialog->setAttribute(Qt::WA_DeleteOnClose, true);
-    dialog->setWindowTitle(data.title.isEmpty() ? tr("Graph View") : data.title);
+    dialog->setWindowTitle(data.title.isEmpty() ? tr("Plot View") : data.title);
 
     auto* layout = new QVBoxLayout(dialog);
     layout->setContentsMargins(4, 4, 4, 4);
-    auto* graph = new GraphViewWidget(dialog);
-    graph->setGraphData(data);
-    layout->addWidget(graph);
+    auto* plot = new PlotViewWidget(dialog);
+    plot->setAnalysisData(data);
+    layout->addWidget(plot);
 
-    m_graphDialogs.push_back(dialog);
+    m_plotDialogs.push_back(dialog);
     connect(dialog, &QObject::destroyed, this, [this, dialog]()
     {
-        std::erase_if(m_graphDialogs, [dialog](const QPointer<QDialog>& candidate)
+        std::erase_if(m_plotDialogs, [dialog](const QPointer<QDialog>& candidate)
         {
             return candidate.isNull() || candidate == dialog;
         });
@@ -79,9 +79,9 @@ void GraphDialogManager::showGraphData(const GraphData& data)
     dialog->show();
 }
 
-void GraphDialogManager::showLineProfileData(const GraphData& data)
+void AnalysisDialogManager::showLineProfileData(const AnalysisData& data)
 {
-    if (m_lineProfileDialog.isNull() || m_lineProfileGraph.isNull())
+    if (m_lineProfileDialog.isNull() || m_lineProfilePlot.isNull())
     {
         auto* dialog = new QDialog(m_dialogParent);
         dialog->setAttribute(Qt::WA_DeleteOnClose, true);
@@ -89,47 +89,47 @@ void GraphDialogManager::showLineProfileData(const GraphData& data)
 
         auto* layout = new QVBoxLayout(dialog);
         layout->setContentsMargins(4, 4, 4, 4);
-        auto* graph = new GraphViewWidget(dialog);
-        layout->addWidget(graph);
+        auto* plot = new PlotViewWidget(dialog);
+        layout->addWidget(plot);
 
-        connect(graph, &GraphViewWidget::lineProfileLineEdited, this, &GraphDialogManager::lineProfileLineEdited);
+        connect(plot, &PlotViewWidget::lineProfileLineEdited, this, &AnalysisDialogManager::lineProfileLineEdited);
         connect(dialog, &QObject::destroyed, this, [this]()
         {
             m_lineProfileDialog = nullptr;
-            m_lineProfileGraph = nullptr;
+            m_lineProfilePlot = nullptr;
         });
 
         m_lineProfileDialog = dialog;
-        m_lineProfileGraph = graph;
-        graph->setGraphData(data);
+        m_lineProfilePlot = plot;
+        plot->setAnalysisData(data);
         dialog->adjustSize();
         dialog->show();
         return;
     }
 
     m_lineProfileDialog->setWindowTitle(data.title.isEmpty() ? tr("Line Profile") : data.title);
-    m_lineProfileGraph->setGraphData(data);
+    m_lineProfilePlot->setAnalysisData(data);
     m_lineProfileDialog->show();
     m_lineProfileDialog->raise();
 }
 
-void GraphDialogManager::showStatisticsData(const GraphData& data)
+void AnalysisDialogManager::showStatisticsData(const AnalysisData& data)
 {
     auto* dialog = new QDialog(m_dialogParent);
     dialog->setAttribute(Qt::WA_DeleteOnClose, true);
-    dialog->setWindowTitle(data.title.isEmpty() ? tr("Statistic View") : data.title);
+    dialog->setWindowTitle(data.title.isEmpty() ? tr("Statistics") : data.title);
     dialog->resize(560, 220);
 
     auto* layout = new QVBoxLayout(dialog);
     layout->setContentsMargins(8, 8, 8, 8);
-    auto* statistics = new StatisticViewWidget(dialog);
-    statistics->setGraphData(data);
+    auto* statistics = new StatisticsTableWidget(dialog);
+    statistics->setAnalysisData(data);
     layout->addWidget(statistics);
 
-    m_statisticDialogs.push_back(dialog);
+    m_statisticsDialogs.push_back(dialog);
     connect(dialog, &QObject::destroyed, this, [this, dialog]()
     {
-        std::erase_if(m_statisticDialogs, [dialog](const QPointer<QDialog>& candidate)
+        std::erase_if(m_statisticsDialogs, [dialog](const QPointer<QDialog>& candidate)
         {
             return candidate.isNull() || candidate == dialog;
         });

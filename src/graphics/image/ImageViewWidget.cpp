@@ -473,13 +473,13 @@ void ImageViewWidget::showContextMenu(const QPointF& scenePosition, const QPoint
     if (selected == deleteLineProfileAction)
     {
         clearLineProfileLine();
-        emit graphClearRequested();
+        emit analysisViewsClearRequested();
         return;
     }
     if (selected == clearLineProfileAction)
     {
         clearLineProfileLine();
-        emit graphClearRequested();
+        emit analysisViewsClearRequested();
         return;
     }
 
@@ -489,23 +489,23 @@ void ImageViewWidget::showContextMenu(const QPointF& scenePosition, const QPoint
         return;
     }
 
-    GraphRequest request;
+    AnalysisRequest request;
     request.roi = QRect(QPoint(0, 0), m_image.size());
 
     if (selected == histogramAction)
     {
-        request.mode = GraphMode::Histogram;
+        request.mode = AnalysisMode::Histogram;
     }
     else if (selected == projectionAction)
     {
-        request.mode = GraphMode::ProjectionProfile;
+        request.mode = AnalysisMode::ProjectionProfile;
     }
     else if (selected == statisticsAction)
     {
-        request.mode = GraphMode::StatisticsBar;
+        request.mode = AnalysisMode::Statistics;
     }
 
-    emit graphRequestCreated(request);
+    emit analysisRequestCreated(request);
 }
 
 void ImageViewWidget::handleSceneClick(const QPointF& scenePosition, const Qt::MouseButton button)
@@ -673,11 +673,11 @@ void ImageViewWidget::emitLineProfileRequest()
         return;
     }
 
-    GraphRequest request;
-    request.mode = GraphMode::LineProfile;
+    AnalysisRequest request;
+    request.mode = AnalysisMode::LineProfile;
     request.roi = QRect(QPoint(0, 0), m_image.size());
     request.line = QLine(m_lineProfileStart, m_lineProfileEnd);
-    emit graphRequestCreated(request);
+    emit analysisRequestCreated(request);
 }
 
 bool ImageViewWidget::isNearLineProfileEndpoint(const QPointF& scenePosition, int* endpointIndex) const

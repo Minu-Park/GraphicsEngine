@@ -29,7 +29,7 @@ Notes:
 ### 2D Image
 - Files: `ImageViewBackend`, `ImageDisplayTransform`, `ImageViewWidget`.
 - source/display image 혼합 금지.
-- hover/graph는 source 기준.
+- hover/analysis는 source 기준.
 - 8-bit 이하 mono source fast path 유지.
 - 같은 해상도 stream pan/zoom 흔들림 금지.
 
@@ -54,11 +54,11 @@ Notes:
 - availability/action/statusbar 동기화.
 - `preferredSceneContent()` hint 일관성 확인.
 
-### Graph / Analysis
-- Files: `engine/graph/*`, `ImageViewWidget`.
+### Analysis / Plot
+- Files: `engine/analysis/*`, `graphics/plot/*`, `ImageViewWidget`.
 - sampling은 source image 또는 원본 `RangeFrame` 기준.
 - dialog ownership을 `GraphicsEngine`으로 되돌리지 않기.
-- line 좌표 clamp 후 overlay/graph 동기화.
+- line 좌표 clamp 후 overlay/plot 동기화.
 
 ### Surface3D
 - Files: `VtkViewBackend`, `VtkViewWidget`.
@@ -112,7 +112,7 @@ Notes:
 - Range2D 명암: `RangeFrameImageConverter::computeChannelRange()`
 - Surface3D 깨짐: `VtkViewWidget::rebuildSurfacePipeline()`
 - PointCloud3D 미표시: `PointCloudData::isValid()`, `VtkViewBackend::setPointCloud()`
-- graph 값: `GraphDataBuilder`, `ImageViewBackend::graphImage()`
+- analysis 값: `AnalysisDataBuilder`, `ImageViewBackend::analysisSourceImage()`
 - statusbar: `GraphicsEngine::refreshStatusBar()`, `GraphicsEngineChrome::setStatusTexts()`
 
 ## Minimal Test Matrix

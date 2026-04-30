@@ -4,7 +4,7 @@
  * @file ImageDisplayTransform.h
  * @brief Separates 2D source image storage from display-image transforms.
  *
- * Preserves the source QImage for hover, graph, and save paths while generating
+ * Preserves the source QImage for hover, analysis, and save paths while generating
  * RGB/CMYK/HSL/HSV/YUV/Gray/Alpha/Mono display views on demand.
  */
 

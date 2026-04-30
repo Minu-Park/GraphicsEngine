@@ -1,6 +1,6 @@
 #include "VtkViewBackend.h"
 
-#include "graphics/VtkViewWidget.h"
+#include "graphics/vtk/VtkViewWidget.h"
 
 #include <QAction>
 #include <QFileInfo>

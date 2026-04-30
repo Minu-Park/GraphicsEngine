@@ -1,6 +1,6 @@
 #include "ImageViewBackend.h"
 
-#include "graphics/ImageViewWidget.h"
+#include "graphics/image/ImageViewWidget.h"
 
 #include <QDir>
 #include <QFileDialog>
@@ -20,8 +20,8 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
 
     connect(m_widget, &ImageViewWidget::hoverInfoChanged, this, &ImageViewBackend::hoverInfoChanged);
     connect(m_widget, &ImageViewWidget::zoomChanged, this, &ImageViewBackend::zoomChanged);
-    connect(m_widget, &ImageViewWidget::graphRequestCreated, this, &ImageViewBackend::graphRequestCreated);
-    connect(m_widget, &ImageViewWidget::graphClearRequested, this, &ImageViewBackend::graphClearRequested);
+    connect(m_widget, &ImageViewWidget::analysisRequestCreated, this, &ImageViewBackend::analysisRequestCreated);
+    connect(m_widget, &ImageViewWidget::analysisViewsClearRequested, this, &ImageViewBackend::analysisViewsClearRequested);
 }
 
 void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelText)
@@ -349,7 +349,7 @@ bool ImageViewBackend::hasDisplayableImage() const
     return !m_widget->image().isNull();
 }
 
-QImage ImageViewBackend::graphImage() const
+QImage ImageViewBackend::analysisSourceImage() const
 {
     return !m_viewTransform.sourceImage().isNull() ? m_viewTransform.sourceImage() : m_widget->image();
 }
