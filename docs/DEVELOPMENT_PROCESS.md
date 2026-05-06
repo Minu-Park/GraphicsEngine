@@ -14,7 +14,7 @@
 
 ## Current Focus
 1. request-driven `GraphicsScene3D` adapter 경계 검증.
-2. frame admission/drop 책임 경계 확정.
+2. frame admission/drop 책임 경계와 interaction 예외 관리.
 3. Surface3D scalar range 정책 분리.
 4. geometry async loading status/cancel 정책.
 5. sensor별 `GraphicsScene3D` adapter 추가.
@@ -37,7 +37,8 @@
 - 성능 관련 계획은 측정 지점과 회귀 방지 조건을 같이 적기.
 
 ## Decision Queue
-- frame admission/drop: 현재 renderer interaction guard가 live apply skip 가능. 성능/전체 프레임 표시 기준 중 우선순위 재확인 필요.
+- frame admission/drop: `cam->ready()` backpressure와 current context 기준. interaction 중 skip/drop은 성능상 허용.
+- non-interaction frame path: 불필요한 drop gate 추가 금지. 변경 전 측정 필요.
 - Surface3D scalar range: 현재 frame min/max auto. flicker/per-frame 비용 분리 필요.
 - Surface3D style/invalid-gap 옵션: 내부 옵션부터. public API 승격은 보류.
 - geometry async UX: loading status/cancel 정책 미연결.

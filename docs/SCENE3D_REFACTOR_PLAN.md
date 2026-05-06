@@ -44,6 +44,7 @@
 - source-specific engine API
 
 ## Open Decisions
-- frame admission/drop: 현재 renderer interaction guard가 live apply skip 가능.
+- frame admission/drop: `cam->ready()` backpressure와 current display request 기준.
+- interaction exception: GUI/OpenGL contention 방지를 위한 renderer apply skip/drop 허용.
 - Surface3D scalar range: 현재 frame min/max auto.
 - request snapshot cost: worker thread에서 GUI blocking 호출.

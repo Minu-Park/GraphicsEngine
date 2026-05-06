@@ -69,8 +69,10 @@
 - picked point는 overlay renderer의 고정 pixel red marker로 표시하고, view 이동 중 유지한다.
 - live frame에서는 기존 pointId가 아니라 marker 좌표 주변 nearest point로 재추적하고 statusbar 좌표도 갱신한다.
 - sensor별 3D 초기 view는 첫 3D payload 진입 또는 Reset View에만 적용한다. Surface/PointCloud 전환 시 camera reset 금지.
-- 현재 renderer interaction guard는 drag/rotate/pan/wheel 중 live VTK apply를 skip할 수 있다.
-- frame admission/drop 정책은 결정 대기다. renderer/engine 경계 변경 전 확인 필요.
+- live frame policy는 `cam->ready()` 기반 acquisition/backpressure와 현재 표시 모드를 전제로 한다.
+- `모든 프레임`은 sensor가 낸 모든 raw frame이 아니라, 현재 context에서 처리하기로 admission된 frame 기준이다.
+- 3D drag/rotate/pan/wheel 중에는 GUI/OpenGL contention 방지를 위해 일부 live VTK apply skip/drop을 허용한다.
+- interaction 외 경로에서는 불필요한 drop gate 추가 금지. 변경 시 renderer/engine 경계 확인 필요.
 - `cmake-*`, IDE 파일, `autosync.sh`는 git 추적 대상이 아니다.
 - 향후 한 이미지에서 여러 파생 결과를 동시에 다루려면 `document/layer/result-set` 계층이 추가로 필요하다.
 
@@ -89,7 +91,7 @@
 - OpenCV 기반 전처리
 - 2D image stream `QPixmap::fromImage()` 비용 검토
 - pointcloud render/apply 결과 기준 추가 병목 분리
-- live frame admission/drop policy 확정
+- live frame admission/backpressure 측정
 - Surface3D scalar range 갱신 정책 분리
 - geometry async loading status/cancel
 - geometry / point cloud file format 확장

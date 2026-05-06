@@ -58,6 +58,7 @@ Notes:
 ### Live 3D
 - Files: `GraphicsEngine`, adapter, `main.cpp`.
 - `main.cpp`는 raw callback을 `QImage` 또는 `GraphicsScene3D`로 변환 후 public setter만 호출.
+- `cam->ready()`는 acquisition backpressure 경계다. 처리/폐기 결정 뒤 호출.
 - 3D callback은 `GraphicsEngine::scene3DRequest()`로 현재 표시 모드 payload만 요청.
 - adapter가 지원하지 않는 request content fallback은 adapter 안에서 처리.
 - `setScene3D(GraphicsScene3D&&)` 내부에서 mode별 backend 분기.
@@ -65,6 +66,7 @@ Notes:
 - live point cloud full buffer engine scene state 보관 금지.
 - live surface mesh full buffer engine scene state 보관 금지. 정적 재표시는 `meta.retainSurfaceMesh=true`.
 - worker thread에서 `scene3DRequest()`/public setter 호출 시 GUI blocking 비용 확인.
+- 3D interaction 중 renderer apply skip/drop은 허용. interaction 외 drop gate 추가는 측정 후 진행.
 
 ### Analysis / Plot
 - Files: `engine/analysis/*`, `graphics/plot/*`, `ImageViewWidget`.
@@ -96,7 +98,7 @@ Notes:
 - actor/picker 재구성은 actor 종류 변경 때만 허용.
 - picker는 left release only.
 - marker 추적은 nearest point 기준, pointId 고정 금지.
-- interaction guard policy 변경은 경계 확정 후 진행.
+- interaction guard는 성능 보호 장치로 유지. non-interaction frame drop과 분리해서 판단.
 - `InitialView3D` 적용은 첫 3D payload 또는 Reset View 한정. Surface 전환 중 camera reset 금지.
 
 ### File Loading

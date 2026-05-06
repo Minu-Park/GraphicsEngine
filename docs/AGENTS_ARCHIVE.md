@@ -27,6 +27,7 @@
 - `2026-05-06`: live/static surface mesh 보관 정책 분리.
 - `2026-05-06`: request-driven Scene3D adapter 경계 추가.
 - `2026-05-06`: docs/current structure boundary audit.
+- `2026-05-06`: frame policy philosophy 정정.
 
 ## Current Facts Snapshot
 - Public API: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D` 유지.
@@ -37,13 +38,20 @@
 - OpenMP는 필수 빌드 의존성.
 - live PointCloud3D full buffer는 engine scene state에 보관하지 않음.
 - current frame policy는 `setScene3D` 직접 apply, interaction 중 renderer apply skip/drop 가능.
+- `모든 프레임`은 `cam->ready()` backpressure와 current display/request context에서 admission된 frame 기준.
 
 ## Recent Work Log
+- `2026-05-06` `Frame Policy Philosophy Update`
+  - 원인: 이전 문서가 `모든 프레임`을 raw sensor frame 전체로 읽힐 수 있게 표현.
+  - 정정: `cam->ready()` backpressure와 current context 기준의 admission frame으로 정의.
+  - 정정: 3D interaction 중 renderer apply skip/drop은 GUI/OpenGL contention 방지를 위해 허용.
+  - 범위: 문서 정책만. 코드 변경 없음.
+  - git 반영 여부: 미반영.
 - `2026-05-06` `Docs Current Structure Boundary Audit`
   - 원인: 문서에 완료된 Scene3D refactor checklist, 오래된 뼈대/향후 표현, frame-policy 후보 문장이 남음.
   - 수정: README/process/structure/guide/Scene3D plan을 current keyword 중심으로 압축.
   - 확인: public API는 neutral 유지. source/display 분리 유지. live 3D full buffer는 engine 미보관 방향 유지.
-  - 보고 필요: renderer interaction guard의 frame skip/drop 가능성은 all-frame 우선 철학과 충돌 후보.
+  - 정정 전 보고: renderer interaction guard의 frame skip/drop 가능성을 all-frame 우선 철학과 충돌 후보로 분류.
   - 검증: `git diff --check`.
   - git 반영 여부: 미반영.
 - `2026-05-06` `Request-Driven Scene3D Adapter Boundary`

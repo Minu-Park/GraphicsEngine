@@ -106,12 +106,13 @@
 - live 3D adapter는 `GraphicsEngine::scene3DRequest()` snapshot 기준으로 필요한 payload만 생성.
 - `scene3DRequest()`는 worker thread 호출 시 GUI thread에서 blocking snapshot 생성.
 - request content는 adapter가 지원하지 않는 payload면 `std::nullopt` 가능. source별 fallback은 adapter 책임.
+- acquisition cadence는 `cam->ready()` backpressure가 조절한다. `모든 프레임`은 current request/display context에서 admission된 frame 기준이다.
 - `setScene3D(surfaceMesh)`는 기본적으로 backend move apply 후 engine에는 availability/count만 유지.
 - 정적 surface mesh 재표시가 필요하면 adapter/caller가 `meta.retainSurfaceMesh=true` 설정.
 - `surfaceMesh + rangeFrame` 동시 입력은 mesh를 explicit display source로 선택.
 - worker thread 호출 시 `GraphicsEngine` public setter가 GUI thread apply를 처리.
-- 3D interaction 중 `VtkViewWidget`은 live VTK buffer apply를 skip/drop 가능.
-- frame admission/drop 정책 변경은 `GraphicsEngine`/renderer 내부 책임으로만 수정.
+- 3D interaction 중 `VtkViewWidget`은 GUI/OpenGL contention 방지를 위해 live VTK buffer apply skip/drop 가능.
+- interaction 외 추가 drop/admission gate는 측정과 경계 확인 후 `GraphicsEngine`/renderer 내부에서만 수정.
 
 ## Geometry / Files
 - image, Gocator CSV, geometry routing은 `GraphicsInputFileLoader`.
