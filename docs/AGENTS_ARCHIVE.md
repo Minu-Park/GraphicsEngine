@@ -22,6 +22,11 @@
 - `2026-05-06`: Resources icon qrc 전체 대조.
 - `2026-05-06`: 모듈 경계/구조 비효율 감사.
 - `2026-05-06`: Camera UserSetLoad crash 방어.
+- `2026-05-06`: Range analysis raw 채널 기준 수정.
+- `2026-05-06`: SurfaceMeshData move 경로 추가.
+- `2026-05-06`: live/static surface mesh 보관 정책 분리.
+- `2026-05-06`: request-driven Scene3D adapter 경계 추가.
+- `2026-05-06`: docs/current structure boundary audit.
 
 ## Current Facts Snapshot
 - Public API: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D` 유지.
@@ -34,6 +39,41 @@
 - current frame policy는 `setScene3D` 직접 apply, interaction 중 renderer apply skip/drop 가능.
 
 ## Recent Work Log
+- `2026-05-06` `Docs Current Structure Boundary Audit`
+  - 원인: 문서에 완료된 Scene3D refactor checklist, 오래된 뼈대/향후 표현, frame-policy 후보 문장이 남음.
+  - 수정: README/process/structure/guide/Scene3D plan을 current keyword 중심으로 압축.
+  - 확인: public API는 neutral 유지. source/display 분리 유지. live 3D full buffer는 engine 미보관 방향 유지.
+  - 보고 필요: renderer interaction guard의 frame skip/drop 가능성은 all-frame 우선 철학과 충돌 후보.
+  - 검증: `git diff --check`.
+  - git 반영 여부: 미반영.
+- `2026-05-06` `Request-Driven Scene3D Adapter Boundary`
+  - 원인: `main.cpp`가 `convertScene3D(..., All)` 기본 호출. 표시 모드와 무관하게 range/point cloud/aux channel 동시 생성.
+  - 수정: `GraphicsScene3DRequest`, `GraphicsEngine::scene3DRequest()`, `Scene3DAdapter` CRTP 규격 추가.
+  - 수정: Blaze converter request overload 추가, `main.cpp` 3D callback을 request 기반 호출로 변경.
+  - 정책: bootstrap은 availability 발견을 위해 `All`, 이후 current display mode 기준 최소 payload 생성.
+  - 문서: `docs/SCENE3D_REFACTOR_PLAN.md`, `docs/GRAPHICS_ENGINE_STRUCTURE.md`, `docs/DEVELOPMENT_PROCESS.md` 갱신.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 미반영.
+- `2026-05-06` `Surface Mesh Retention Policy`
+  - 원인: engine이 `SurfaceMeshData`를 항상 보관해 backend move 경로가 live surface에서 무효화.
+  - 수정: `GraphicsScene3DMeta::retainSurfaceMesh` 추가. 기본 false면 live mesh는 backend move apply 후 engine에 availability/count만 유지.
+  - 수정: Surface3D 표시 source를 `RangeFrame`/`SurfaceMesh`/geometry 중 last-applied source로 고정. live mesh refresh가 range로 되돌아가지 않음.
+  - 정책: `surfaceMesh + rangeFrame` 동시 입력이면 explicit `surfaceMesh`가 Surface3D 표시 source.
+  - 문서: `docs/GRAPHICS_ENGINE_STRUCTURE.md` 갱신.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 미반영.
+- `2026-05-06` `SurfaceMeshData Move Path`
+  - 수정: `VtkViewBackend::setSurfaceMesh(SurfaceMeshData&&)`가 const 변환으로 우회하지 않고 `VtkViewWidget`/`SurfaceRenderPath`까지 move 전달.
+  - 수정: `SurfaceRenderPath`가 mesh xyz/scalar/rgb buffer를 소유하고 VTK array에 bind. triangle id 변환은 유지.
+  - 결정: frame-policy 후보(`LatestImageOnly`/renderer drop)는 사용자 지시로 후보군에서 제외.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 미반영.
+- `2026-05-06` `Range Analysis Raw Channel`
+  - 원인: Range2D Histogram/Projection/Statistics가 display QImage 기준으로 계산되어 raw `RangeFrame` 값과 불일치.
+  - 수정: `AnalysisDataBuilder::fromRangeFrame`에서 LineProfile 외 Histogram/Projection/Statistics도 raw channel 값 사용.
+  - 범위: analysis 계산 경로만. 표시 변환/adapter/backend 변경 없음.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 미반영.
 - `2026-05-06` `Camera UserSetLoad Crash Guard`
   - 원인: pylon camera event callback에서 GenApi node 값을 즉시 읽음. `UserSetLoad` 실행 중 node availability/value 변동과 충돌 가능.
   - 수정: `Camera::OnCameraEvent`는 node name 전달만 수행. `QCameraWidget` command execute는 writable 재확인과 예외 방어 추가.

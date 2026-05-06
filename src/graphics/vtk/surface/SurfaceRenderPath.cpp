@@ -3,12 +3,14 @@
 #include <vtkActor.h>
 #include <vtkCellArray.h>
 #include <vtkFloatArray.h>
+#include <vtkIdTypeArray.h>
 #include <vtkLookupTable.h>
 #include <vtkPointData.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
 #include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
+#include <vtkUnsignedCharArray.h>
 
 #include <algorithm>
 #include <array>
@@ -91,6 +93,7 @@ SurfaceRenderPath::SurfaceRenderPath()
     m_mapper->ScalarVisibilityOn();
     m_mapper->SetLookupTable(m_lookupTable);
     m_mapper->UseLookupTableScalarRangeOn();
+    m_mapper->SetColorModeToMapScalars();
 
     m_actor->SetMapper(m_mapper);
     m_actor->GetProperty()->SetInterpolationToPhong();
@@ -104,7 +107,7 @@ void SurfaceRenderPath::clear()
 
 void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
 {
-    if (m_usingExternalPolyData)
+    if (m_usingExternalPolyData || !m_meshXyz.empty() || !m_meshTriangleCells.empty())
     {
         resetOwnedData();
     }
@@ -258,7 +261,36 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
     m_mapper->ScalarVisibilityOn();
     m_mapper->SetLookupTable(m_lookupTable);
     m_mapper->UseLookupTableScalarRangeOn();
+    m_mapper->SetColorModeToMapScalars();
     m_usingExternalPolyData = false;
+}
+
+void SurfaceRenderPath::setSurfaceMesh(const SurfaceMeshData& mesh)
+{
+    if (!mesh.isValid())
+    {
+        clear();
+        return;
+    }
+
+    setSurfaceMeshBuffers(std::vector<float>(mesh.xyz),
+                          std::vector<std::uint32_t>(mesh.triangles),
+                          std::vector<float>(mesh.scalars),
+                          std::vector<std::uint8_t>(mesh.rgb));
+}
+
+void SurfaceRenderPath::setSurfaceMesh(SurfaceMeshData&& mesh)
+{
+    if (!mesh.isValid())
+    {
+        clear();
+        return;
+    }
+
+    setSurfaceMeshBuffers(std::move(mesh.xyz),
+                          std::move(mesh.triangles),
+                          std::move(mesh.scalars),
+                          std::move(mesh.rgb));
 }
 
 void SurfaceRenderPath::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
@@ -316,6 +348,7 @@ void SurfaceRenderPath::resetOwnedData()
     m_mapper->SetLookupTable(m_lookupTable);
     m_mapper->UseLookupTableScalarRangeOn();
     invalidateCache();
+    clearMeshBuffers();
     m_usingExternalPolyData = false;
 }
 
@@ -328,6 +361,92 @@ void SurfaceRenderPath::invalidateCache()
     m_cacheHeight = 0;
     m_cacheHasValidMask = false;
     m_cacheUsesExplicitCoordinates = false;
+}
+
+void SurfaceRenderPath::clearMeshBuffers()
+{
+    m_meshXyz.clear();
+    m_meshScalars.clear();
+    m_meshRgb.clear();
+    m_meshTriangleCells.clear();
+}
+
+void SurfaceRenderPath::setSurfaceMeshBuffers(std::vector<float>&& xyz,
+                                              std::vector<std::uint32_t>&& triangles,
+                                              std::vector<float>&& scalars,
+                                              std::vector<std::uint8_t>&& rgb)
+{
+    resetOwnedData();
+
+    m_meshXyz = std::move(xyz);
+    m_meshScalars = std::move(scalars);
+    m_meshRgb = std::move(rgb);
+
+    const std::size_t pointCount = m_meshXyz.size() / 3U;
+    const std::size_t triangleCount = triangles.size() / 3U;
+
+    auto coordinates = vtkSmartPointer<vtkFloatArray>::New();
+    coordinates->SetName("XYZ");
+    coordinates->SetNumberOfComponents(3);
+    coordinates->SetArray(m_meshXyz.data(), static_cast<vtkIdType>(m_meshXyz.size()), 1);
+
+    m_points = vtkSmartPointer<vtkPoints>::New();
+    m_points->SetData(coordinates);
+
+    m_meshTriangleCells.resize(triangleCount * 4U);
+    for (std::size_t triangleIndex = 0; triangleIndex < triangleCount; ++triangleIndex)
+    {
+        const std::size_t sourceOffset = triangleIndex * 3U;
+        const std::size_t targetOffset = triangleIndex * 4U;
+        m_meshTriangleCells[targetOffset] = 3;
+        m_meshTriangleCells[targetOffset + 1U] = static_cast<vtkIdType>(triangles[sourceOffset]);
+        m_meshTriangleCells[targetOffset + 2U] = static_cast<vtkIdType>(triangles[sourceOffset + 1U]);
+        m_meshTriangleCells[targetOffset + 3U] = static_cast<vtkIdType>(triangles[sourceOffset + 2U]);
+    }
+
+    auto cellArray = vtkSmartPointer<vtkIdTypeArray>::New();
+    cellArray->SetArray(m_meshTriangleCells.data(), static_cast<vtkIdType>(m_meshTriangleCells.size()), 1);
+    m_triangles = vtkSmartPointer<vtkCellArray>::New();
+    m_triangles->ImportLegacyFormat(cellArray);
+
+    m_data = vtkSmartPointer<vtkPolyData>::New();
+    m_data->SetPoints(m_points);
+    m_data->SetPolys(m_triangles);
+
+    if (m_meshRgb.size() == pointCount * 3U)
+    {
+        auto colors = vtkSmartPointer<vtkUnsignedCharArray>::New();
+        colors->SetName("RGB");
+        colors->SetNumberOfComponents(3);
+        colors->SetArray(m_meshRgb.data(), static_cast<vtkIdType>(m_meshRgb.size()), 1);
+        m_data->GetPointData()->SetScalars(colors);
+        m_mapper->ScalarVisibilityOn();
+        m_mapper->SetColorModeToDirectScalars();
+    }
+    else if (m_meshScalars.size() == pointCount)
+    {
+        m_scalars = vtkSmartPointer<vtkFloatArray>::New();
+        m_scalars->SetName("Scalar");
+        m_scalars->SetNumberOfComponents(1);
+        m_scalars->SetArray(m_meshScalars.data(), static_cast<vtkIdType>(m_meshScalars.size()), 1);
+        m_data->GetPointData()->SetScalars(m_scalars);
+        const auto minmax = std::minmax_element(m_meshScalars.begin(), m_meshScalars.end());
+        m_mapper->SetScalarRange(*minmax.first, *minmax.second > *minmax.first ? *minmax.second : *minmax.first + 1.0);
+        m_mapper->ScalarVisibilityOn();
+        m_mapper->SetLookupTable(m_lookupTable);
+        m_mapper->UseLookupTableScalarRangeOn();
+        m_mapper->SetColorModeToMapScalars();
+    }
+    else
+    {
+        m_mapper->ScalarVisibilityOff();
+        m_actor->GetProperty()->SetColor(0.82, 0.82, 0.86);
+    }
+
+    m_mapper->SetInputData(m_data);
+    m_data->Modified();
+    m_usingExternalPolyData = false;
+    invalidateCache();
 }
 
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX

@@ -5,6 +5,7 @@
  * @brief Converts Basler blaze 3D grab containers into GraphicsEngine scene data.
  */
 
+#include "engine/adapters/Scene3DAdapter.h"
 #include "engine/GraphicsSceneTypes.h"
 
 #include <pylon/PylonIncludes.h>
@@ -36,6 +37,37 @@ struct BlazeScene3DOptions
     bool includeRangeAuxiliaryChannels;
     bool includePointCloudColors;
 };
+
+[[nodiscard]] constexpr BlazeScene3DOptions blazeScene3DOptionsFromRequest(
+    const GraphicsScene3DRequest& request,
+    const bool flipVertical = false,
+    const bool flipHorizontal = false,
+    const bool rotatePointCloudAroundX180 = false) noexcept
+{
+    return BlazeScene3DOptions(flipVertical,
+                               flipHorizontal,
+                               rotatePointCloudAroundX180,
+                               request.content,
+                               request.includeRangeAuxiliaryChannels,
+                               request.includePointCloudColors);
+}
+
+class BlazeScene3DConverter final
+    : public Scene3DAdapter<BlazeScene3DConverter, Pylon::CPylonDataContainer>
+{
+public:
+    using Scene3DAdapter<BlazeScene3DConverter, Pylon::CPylonDataContainer>::convert;
+
+    [[nodiscard]] std::optional<GraphicsScene3D> convertScene3D(
+        const Pylon::CPylonDataContainer& container,
+        std::size_t frameIndex,
+        const GraphicsScene3DRequest& request) const;
+};
+
+[[nodiscard]] std::optional<GraphicsScene3D> convertScene3D(
+    const Pylon::CPylonDataContainer& container,
+    std::size_t frameIndex,
+    const GraphicsScene3DRequest& request);
 
 [[nodiscard]] std::optional<GraphicsScene3D> convertScene3D(
     const Pylon::CPylonDataContainer& container,

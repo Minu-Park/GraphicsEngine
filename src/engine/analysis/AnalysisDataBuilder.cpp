@@ -115,6 +115,11 @@ struct StatisticsAccumulator
     return QStringLiteral("Range");
 }
 
+[[nodiscard]] QString rangeChannelValueLabel(const RangeFrameChannel channel)
+{
+    return channel == RangeFrameChannel::Range ? QStringLiteral("Range (mm)") : rangeChannelName(channel);
+}
+
 [[nodiscard]] std::optional<double> rangeChannelValueAt(const RangeFrame& frame,
                                                         const RangeFrameChannel channel,
                                                         const int x,
@@ -498,6 +503,84 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     return data;
 }
 
+[[nodiscard]] AnalysisData buildHistogram(const RangeFrame& frame,
+                                          const RangeFrameChannel channel,
+                                          const AnalysisRequest& request)
+{
+    AnalysisData data;
+    data.mode = AnalysisMode::Histogram;
+    data.title = QStringLiteral("Histogram");
+    data.xLabel = rangeChannelValueLabel(channel);
+    data.yLabel = QStringLiteral("Sample Count");
+
+    const QRect roi = normalizedRoi(frame, request.roi);
+    const int bins = std::clamp(request.bins, 2, 65536);
+    if (roi.isEmpty())
+    {
+        return data;
+    }
+
+    StatisticsAccumulator accumulator;
+    for (int y = roi.top(); y <= roi.bottom(); ++y)
+    {
+        for (int x = roi.left(); x <= roi.right(); ++x)
+        {
+            const auto value = rangeChannelValueAt(frame, channel, x, y);
+            if (value.has_value())
+            {
+                accumulator.add(*value);
+            }
+        }
+    }
+
+    if (accumulator.count <= 0)
+    {
+        return data;
+    }
+
+    double minimum = accumulator.minimum;
+    double maximum = accumulator.maximum;
+    if (qFuzzyCompare(minimum, maximum))
+    {
+        maximum = minimum + 1.0;
+    }
+
+    AnalysisSeries series;
+    series.name = rangeChannelName(channel);
+    series.color = QColor(40, 40, 40);
+    series.x.resize(bins);
+    series.y.fill(0.0, bins);
+
+    const double width = (maximum - minimum) / static_cast<double>(bins);
+    for (int bin = 0; bin < bins; ++bin)
+    {
+        series.x[bin] = minimum + static_cast<double>(bin) * width;
+    }
+
+    for (int y = roi.top(); y <= roi.bottom(); ++y)
+    {
+        for (int x = roi.left(); x <= roi.right(); ++x)
+        {
+            const auto value = rangeChannelValueAt(frame, channel, x, y);
+            if (!value.has_value())
+            {
+                continue;
+            }
+
+            int bin = static_cast<int>((*value - minimum) / width);
+            bin = std::clamp(bin, 0, bins - 1);
+            series.y[bin] += 1.0;
+        }
+    }
+
+    data.minX = minimum;
+    data.maxX = maximum;
+    data.hasXRange = true;
+    data.statistics.push_back(accumulator.toStatistics(series.name));
+    data.series.push_back(series);
+    return data;
+}
+
 [[nodiscard]] AnalysisData buildProjectionProfile(const QImage& image, const AnalysisRequest& request)
 {
     AnalysisData data;
@@ -562,6 +645,95 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     return data;
 }
 
+[[nodiscard]] AnalysisData buildProjectionProfile(const RangeFrame& frame,
+                                                  const RangeFrameChannel channel,
+                                                  const AnalysisRequest& request)
+{
+    AnalysisData data;
+    data.mode = AnalysisMode::ProjectionProfile;
+    data.title = QStringLiteral("Projection Profile");
+    data.xLabel = QStringLiteral("Coordinate");
+    data.yLabel = QStringLiteral("Mean %1").arg(rangeChannelValueLabel(channel));
+
+    const QRect roi = normalizedRoi(frame, request.roi);
+    if (roi.isEmpty())
+    {
+        return data;
+    }
+
+    QVector<double> xSums(roi.width(), 0.0);
+    QVector<double> ySums(roi.height(), 0.0);
+    QVector<int> xCounts(roi.width(), 0);
+    QVector<int> yCounts(roi.height(), 0);
+
+    for (int y = roi.top(); y <= roi.bottom(); ++y)
+    {
+        for (int x = roi.left(); x <= roi.right(); ++x)
+        {
+            const auto value = rangeChannelValueAt(frame, channel, x, y);
+            if (!value.has_value())
+            {
+                continue;
+            }
+
+            const int xOffset = x - roi.left();
+            const int yOffset = y - roi.top();
+            xSums[xOffset] += *value;
+            ySums[yOffset] += *value;
+            ++xCounts[xOffset];
+            ++yCounts[yOffset];
+        }
+    }
+
+    AnalysisSeries xSeries;
+    xSeries.name = QStringLiteral("%1 X").arg(rangeChannelName(channel));
+    xSeries.color = QColor(40, 40, 40);
+    xSeries.role = AnalysisSeriesRole::ProjectionX;
+    xSeries.x.reserve(roi.width());
+    xSeries.y.reserve(roi.width());
+    for (int x = roi.left(); x <= roi.right(); ++x)
+    {
+        const int offset = x - roi.left();
+        if (xCounts[offset] <= 0)
+        {
+            continue;
+        }
+
+        xSeries.x.push_back(static_cast<double>(x));
+        xSeries.y.push_back(xSums[offset] / static_cast<double>(xCounts[offset]));
+    }
+
+    AnalysisSeries ySeries;
+    ySeries.name = QStringLiteral("%1 Y").arg(rangeChannelName(channel));
+    ySeries.color = QColor(95, 95, 95);
+    ySeries.role = AnalysisSeriesRole::ProjectionY;
+    ySeries.x.reserve(roi.height());
+    ySeries.y.reserve(roi.height());
+    for (int y = roi.top(); y <= roi.bottom(); ++y)
+    {
+        const int offset = y - roi.top();
+        if (yCounts[offset] <= 0)
+        {
+            continue;
+        }
+
+        ySeries.x.push_back(static_cast<double>(y));
+        ySeries.y.push_back(ySums[offset] / static_cast<double>(yCounts[offset]));
+    }
+
+    appendStatistics(data, xSeries);
+    appendStatistics(data, ySeries);
+    if (!xSeries.x.isEmpty())
+    {
+        data.series.push_back(xSeries);
+    }
+    if (!ySeries.x.isEmpty())
+    {
+        data.series.push_back(ySeries);
+    }
+    return data;
+}
+
 [[nodiscard]] AnalysisData buildStatistics(const QImage& image, const AnalysisRequest& request)
 {
     AnalysisData data;
@@ -588,6 +760,40 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         data.statistics.push_back(accumulator.toStatistics(channel.name));
     }
 
+    return data;
+}
+
+[[nodiscard]] AnalysisData buildStatistics(const RangeFrame& frame,
+                                           const RangeFrameChannel channel,
+                                           const AnalysisRequest& request)
+{
+    AnalysisData data;
+    data.mode = AnalysisMode::Statistics;
+    data.title = QStringLiteral("Statistics");
+
+    const QRect roi = normalizedRoi(frame, request.roi);
+    if (roi.isEmpty())
+    {
+        return data;
+    }
+
+    StatisticsAccumulator accumulator;
+    for (int y = roi.top(); y <= roi.bottom(); ++y)
+    {
+        for (int x = roi.left(); x <= roi.right(); ++x)
+        {
+            const auto value = rangeChannelValueAt(frame, channel, x, y);
+            if (value.has_value())
+            {
+                accumulator.add(*value);
+            }
+        }
+    }
+
+    if (accumulator.count > 0)
+    {
+        data.statistics.push_back(accumulator.toStatistics(rangeChannelName(channel)));
+    }
     return data;
 }
 }
@@ -634,9 +840,11 @@ AnalysisData AnalysisDataBuilder::fromRangeFrame(const RangeFrame& frame,
     case AnalysisMode::LineProfile:
         return buildLineProfile(frame, channel, request);
     case AnalysisMode::Histogram:
+        return buildHistogram(frame, channel, request);
     case AnalysisMode::ProjectionProfile:
+        return buildProjectionProfile(frame, channel, request);
     case AnalysisMode::Statistics:
-        break;
+        return buildStatistics(frame, channel, request);
     }
 
     AnalysisData data;

@@ -1,12 +1,12 @@
 # GraphicsEngine
 
-이 프로젝트는 `Qt + VTK` 기반의 범용 2D/3D 시각화 엔진 `GraphicsEngine`의 뼈대를 제공합니다.
+이 프로젝트는 `Qt + VTK` 기반의 범용 2D/3D 시각화 엔진 `GraphicsEngine`입니다.
 
 ## 목표
 - 어느 `Qt` 윈도우에도 붙일 수 있는 재사용 가능한 엔진 위젯
 - `RangeFrame` 공통 데이터 모델 기반 멀티모달 2D/3D 전환
-- 향후 센서별 adapter 확장
-- 성능 우선의 `2D fast path` 확보
+- sensor별 adapter는 engine 외부에서 neutral data로 변환
+- 실제 stream 성능 우선
 
 ## 현재 포함 내용
 - `GraphicsEngine`: 상위 public API와 scene orchestration
@@ -15,9 +15,13 @@
 - `ImageDisplayTransform`: 2D source/display image 분리와 color layer/mono view 변환
 - `RangeFrameImageConverter`: 재사용 buffer 기반 low-8bit raw `RangeFrame -> Grayscale16 QImage` 변환
 - `Range2D`: statusbar view popup 기반 `Range / Intensity / Confidence` 채널 전환
+- `GraphicsScene3D`: sensor-neutral 3D 입력 계약
+- `GraphicsScene3DRequest`: 현재 표시 모드 기반 adapter payload 요청
+- `Scene3DAdapter`: source-specific 3D converter의 thin compile-time 규격
 - `VtkViewBackend`: VTK 기반 3D backend
 - `VtkViewWidget`: Surface3D / PointCloud3D / geometry 렌더링
 - `InitialView3D`: adapter가 전달하는 sensor-neutral 3D 초기 카메라 hint
+- `SurfaceRenderPath`: Surface3D / geometry mapper/actor/cache 경로
 - `PointCloudRenderPath`: PointCloud3D mapper/actor/array fast lane
 - `ImageViewWidget`: 2D 전용 경량 뷰와 LineProfile overlay interaction
 - `GraphicsInputFileLoader`: 이미지, Gocator CSV, geometry 입력 분기
@@ -39,8 +43,13 @@
 - 2D toolbar에는 reset view 액션을 두지 않는다. zoom/fit/original 조작만 유지한다.
 - 2D view는 흰색 작업면과 중앙 정렬을 기본으로 유지한다.
 - VTK backend는 3D 전용이다. 2D image/sequence 처리는 `ImageViewBackend` 경로만 사용한다.
+- live 3D adapter는 `scene3DRequest()` 기준으로 현재 표시 모드에 필요한 payload만 생성한다.
+- `GraphicsEngine` public API는 SDK/VTK/PCL 타입을 노출하지 않는다.
 - `Surface3D`는 topology cache를 유지하되 point/scalar buffer는 매 frame 갱신한다.
 - `Surface3D` fast path는 topology 유지 시 raw float buffer 갱신 중심으로 동작한다.
+- `SurfaceMeshData` live 입력은 기본적으로 backend/render path로 move하고 engine scene-state에는 full buffer를 보관하지 않는다.
+- `SurfaceMeshData` 정적 재표시가 필요하면 `meta.retainSurfaceMesh=true`를 사용한다.
+- Surface3D source 전환은 새 payload가 명시적으로 들어올 때만 한다.
 - `PointCloud3D`는 `vtkPolyDataMapper + Verts`와 전용 `PointCloudRenderPath` 경로를 사용한다.
 - `PointCloud3D`는 unlit exact point로 렌더링해 조명 계산과 splat overdraw 누적을 피한다.
 - `PointCloud3D`는 single poly-vertex cell을 쓰고 동일 point count에서 `Verts` topology를 재사용한다.
@@ -60,8 +69,8 @@
 - picked point는 overlay renderer의 고정 pixel red marker로 표시하고, view 이동 중 유지한다.
 - live frame에서는 기존 pointId가 아니라 marker 좌표 주변 nearest point로 재추적하고 statusbar 좌표도 갱신한다.
 - sensor별 3D 초기 view는 첫 3D payload 진입 또는 Reset View에만 적용한다. Surface/PointCloud 전환 시 camera reset 금지.
-- 3D drag/rotate/pan/wheel zoom 중에는 live VTK buffer apply보다 interaction을 우선하며, 현재 renderer 경계에서 해당 frame은 보관 없이 skip/drop될 수 있다.
-- all-frames 보장 또는 pending-latest 보관은 dispatcher/renderer 책임 경계 확정 후 수정한다.
+- 현재 renderer interaction guard는 drag/rotate/pan/wheel 중 live VTK apply를 skip할 수 있다.
+- frame admission/drop 정책은 결정 대기다. renderer/engine 경계 변경 전 확인 필요.
 - `cmake-*`, IDE 파일, `autosync.sh`는 git 추적 대상이 아니다.
 - 향후 한 이미지에서 여러 파생 결과를 동시에 다루려면 `document/layer/result-set` 계층이 추가로 필요하다.
 
@@ -79,9 +88,8 @@
 - 센서별 adapter
 - OpenCV 기반 전처리
 - 2D image stream `QPixmap::fromImage()` 비용 검토
-- 3D adapter `PointCloudData`/RGB vector pool 검토
 - pointcloud render/apply 결과 기준 추가 병목 분리
-- live frame admission/drop policy 모듈화
+- live frame admission/drop policy 확정
 - Surface3D scalar range 갱신 정책 분리
 - geometry async loading status/cancel
 - geometry / point cloud file format 확장

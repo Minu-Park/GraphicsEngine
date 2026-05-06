@@ -77,6 +77,7 @@ public:
 
     void setScene3D(const GraphicsScene3D& scene);
     void setScene3D(GraphicsScene3D&& scene);
+    [[nodiscard]] GraphicsScene3DRequest scene3DRequest() const noexcept;
 
     /**
      * @brief 현재 표시 모드를 변경한다.
@@ -169,6 +170,7 @@ private:
      */
     [[nodiscard]] bool currentDisplayHasPayload() const noexcept;
     [[nodiscard]] bool hasPointCloudData() const noexcept;
+    [[nodiscard]] bool hasSurfaceMeshPayload() const noexcept;
     [[nodiscard]] bool sceneSupportsDisplayMode(GraphicsDisplayMode mode) const noexcept;
     [[nodiscard]] GraphicsDisplayMode fallbackDisplayMode() const noexcept;
 
@@ -245,6 +247,14 @@ private:
     [[nodiscard]] QString displayModeText() const;
 
 private:
+    enum class SurfaceDisplaySource
+    {
+        None,
+        RangeFrame,
+        SurfaceMesh,
+        StandaloneGeometry
+    };
+
     GraphicsSceneState m_sceneState;
     GraphicsDisplayMode m_displayMode = GraphicsDisplayMode::Image2D;
     RangeFrameChannel m_activeChannel = RangeFrameChannel::Range;
@@ -252,8 +262,10 @@ private:
     GraphicsDisplayOptions m_displayOptions;
     bool m_hasStandaloneGeometryData = false;
     bool m_hasLivePointCloudData = false;
+    bool m_hasLiveSurfaceMeshData = false;
     std::size_t m_livePointCloudPointCount = 0;
     std::optional<SurfaceMeshData> m_surfaceMeshData;
+    SurfaceDisplaySource m_surfaceDisplaySource = SurfaceDisplaySource::None;
     std::optional<InitialView3D> m_surfaceInitialView;
     std::optional<InitialView3D> m_pointCloudInitialView;
     std::size_t m_surfaceMeshPointCount = 0;

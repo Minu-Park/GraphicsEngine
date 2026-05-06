@@ -332,6 +332,50 @@ void VtkViewWidget::setPointCloud(PointCloudData&& cloud)
     applyPointCloudData(std::move(cloud));
 }
 
+void VtkViewWidget::setSurfaceMesh(const SurfaceMeshData& mesh)
+{
+    if (!mesh.isValid())
+    {
+        throw std::invalid_argument("VtkViewWidget::setSurfaceMesh received an invalid SurfaceMeshData.");
+    }
+
+    const bool shouldResetCamera = !hasRenderableContent();
+    if (m_pointCloudPath.hasData() || m_activeActorKind == ActiveActorKind::PointCloud)
+    {
+        m_pointCloudPath.clear();
+    }
+    m_surfacePath.setSurfaceMesh(mesh);
+    updatePickMarkerFromActiveData();
+    applyActiveActor();
+    if (shouldResetCamera)
+    {
+        establishInitialCamera();
+    }
+    scheduleRender();
+}
+
+void VtkViewWidget::setSurfaceMesh(SurfaceMeshData&& mesh)
+{
+    if (!mesh.isValid())
+    {
+        throw std::invalid_argument("VtkViewWidget::setSurfaceMesh received an invalid SurfaceMeshData.");
+    }
+
+    const bool shouldResetCamera = !hasRenderableContent();
+    if (m_pointCloudPath.hasData() || m_activeActorKind == ActiveActorKind::PointCloud)
+    {
+        m_pointCloudPath.clear();
+    }
+    m_surfacePath.setSurfaceMesh(std::move(mesh));
+    updatePickMarkerFromActiveData();
+    applyActiveActor();
+    if (shouldResetCamera)
+    {
+        establishInitialCamera();
+    }
+    scheduleRender();
+}
+
 void VtkViewWidget::applyPointCloudData(const PointCloudData& cloud)
 {
     if (isPointerInteractionActive() && hasRenderableContent())

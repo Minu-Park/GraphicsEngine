@@ -155,6 +155,7 @@ void GraphicsEngine::loadFile(const QString& filePath)
         if (m_vtkBackend->loadGeometryFile(filePath))
         {
             m_hasStandaloneGeometryData = true;
+            m_surfaceDisplaySource = SurfaceDisplaySource::StandaloneGeometry;
             m_displayMode = GraphicsDisplayMode::Surface3D;
             noteFramePresented();
             refreshVisibleBackend();
@@ -268,7 +269,9 @@ void GraphicsEngine::applyRangeFrame(RangeFrame&& frame)
     const bool hadRange = hasValidRangeFrame(m_sceneState);
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Range2D);
     m_hasStandaloneGeometryData = false;
+    m_hasLiveSurfaceMeshData = false;
     m_surfaceMeshData.reset();
+    m_surfaceDisplaySource = SurfaceDisplaySource::None;
     m_surfaceInitialView.reset();
     m_surfaceMeshPointCount = 0;
     m_surfaceMeshTriangleCount = 0;
@@ -276,6 +279,7 @@ void GraphicsEngine::applyRangeFrame(RangeFrame&& frame)
     if (frame.isValid())
     {
         m_sceneState.rangeFrame = std::move(frame);
+        m_surfaceDisplaySource = SurfaceDisplaySource::RangeFrame;
         if (!rangeFrameHasChannel(*m_sceneState.rangeFrame, m_activeChannel))
         {
             m_activeChannel = RangeFrameChannel::Range;
@@ -285,6 +289,10 @@ void GraphicsEngine::applyRangeFrame(RangeFrame&& frame)
     else
     {
         m_sceneState.rangeFrame.reset();
+        if (m_surfaceDisplaySource == SurfaceDisplaySource::RangeFrame)
+        {
+            m_surfaceDisplaySource = SurfaceDisplaySource::None;
+        }
     }
 
     if (!hasValidRangeFrame(m_sceneState))
@@ -360,7 +368,9 @@ void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
     const bool wasPointCloudMode = (m_displayMode == GraphicsDisplayMode::PointCloud3D);
     const bool hadPointCloud = hasPointCloudData();
     m_hasStandaloneGeometryData = false;
+    m_hasLiveSurfaceMeshData = false;
     m_surfaceMeshData.reset();
+    m_surfaceDisplaySource = SurfaceDisplaySource::None;
     m_pointCloudInitialView.reset();
     m_surfaceMeshPointCount = 0;
     m_surfaceMeshTriangleCount = 0;
@@ -457,7 +467,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
     const GraphicsDisplayMode previousMode = m_displayMode;
     const bool previousHasRange = hasValidRangeFrame(m_sceneState);
     const bool previousHasPointCloud = hasPointCloudData();
-    const bool previousHasSurfaceMesh = hasSurfaceMeshData(m_surfaceMeshData);
+    const bool previousHasSurfaceMesh = hasSurfaceMeshPayload();
     const bool previousHasIntensity = previousHasRange
         && rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Intensity);
     const bool previousHasConfidence = previousHasRange
@@ -466,6 +476,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
     const bool updatesRange = hasScene3DContent(scene.content, GraphicsScene3DContent::RangeFrame);
     const bool updatesPointCloud = hasScene3DContent(scene.content, GraphicsScene3DContent::PointCloud);
     const bool updatesSurfaceMesh = hasScene3DContent(scene.content, GraphicsScene3DContent::SurfaceMesh);
+    const bool retainSurfaceMesh = scene.meta.retainSurfaceMesh;
     const bool activeRangeUpdated = updatesRange
         && scene.rangeFrame.has_value()
         && scene.rangeFrame->isValid();
@@ -473,6 +484,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         && scene.surfaceMesh.has_value()
         && scene.surfaceMesh->isValid();
     std::optional<PointCloudData> livePointCloud;
+    std::optional<SurfaceMeshData> liveSurfaceMesh;
 
     m_hasStandaloneGeometryData = false;
     m_imageSourcePixelText.clear();
@@ -491,6 +503,10 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         if (activeRangeUpdated)
         {
             m_sceneState.rangeFrame = std::move(scene.rangeFrame);
+            if (!activeSurfaceMeshUpdated)
+            {
+                m_surfaceDisplaySource = SurfaceDisplaySource::RangeFrame;
+            }
             if (!rangeFrameHasChannel(*m_sceneState.rangeFrame, m_activeChannel))
             {
                 m_activeChannel = RangeFrameChannel::Range;
@@ -499,6 +515,10 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         else
         {
             m_sceneState.rangeFrame.reset();
+            if (m_surfaceDisplaySource == SurfaceDisplaySource::RangeFrame)
+            {
+                m_surfaceDisplaySource = SurfaceDisplaySource::None;
+            }
             m_surfaceInitialView.reset();
         }
     }
@@ -525,11 +545,27 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         {
             m_surfaceMeshPointCount = scene.surfaceMesh->xyz.size() / 3U;
             m_surfaceMeshTriangleCount = scene.surfaceMesh->triangles.size() / 3U;
-            m_surfaceMeshData = std::move(scene.surfaceMesh);
+            m_surfaceDisplaySource = SurfaceDisplaySource::SurfaceMesh;
+            if (retainSurfaceMesh)
+            {
+                m_surfaceMeshData = std::move(scene.surfaceMesh);
+                m_hasLiveSurfaceMeshData = false;
+            }
+            else
+            {
+                m_surfaceMeshData.reset();
+                m_hasLiveSurfaceMeshData = true;
+                liveSurfaceMesh = std::move(scene.surfaceMesh);
+            }
         }
         else
         {
             m_surfaceMeshData.reset();
+            m_hasLiveSurfaceMeshData = false;
+            if (m_surfaceDisplaySource == SurfaceDisplaySource::SurfaceMesh)
+            {
+                m_surfaceDisplaySource = SurfaceDisplaySource::None;
+            }
             m_surfaceInitialView.reset();
             m_surfaceMeshPointCount = 0;
             m_surfaceMeshTriangleCount = 0;
@@ -561,10 +597,17 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
             break;
 
         case GraphicsDisplayMode::Surface3D:
-            if (activeSurfaceMeshUpdated && hasSurfaceMeshData(m_surfaceMeshData))
+            if (activeSurfaceMeshUpdated && (liveSurfaceMesh.has_value() || hasSurfaceMeshData(m_surfaceMeshData)))
             {
                 m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-                m_vtkBackend->setSurfaceMesh(*m_surfaceMeshData);
+                if (liveSurfaceMesh.has_value())
+                {
+                    m_vtkBackend->setSurfaceMesh(std::move(*liveSurfaceMesh));
+                }
+                else
+                {
+                    m_vtkBackend->setSurfaceMesh(*m_surfaceMeshData);
+                }
             }
             else if (activeRangeUpdated && hasValidRangeFrame(m_sceneState))
             {
@@ -584,7 +627,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
 
         const bool availabilityChanged = previousHasRange != hasValidRangeFrame(m_sceneState)
             || previousHasPointCloud != hasPointCloudData()
-            || previousHasSurfaceMesh != hasSurfaceMeshData(m_surfaceMeshData);
+            || previousHasSurfaceMesh != hasSurfaceMeshPayload();
         const bool rangeChannelAvailabilityChanged = hasValidRangeFrame(m_sceneState)
             && (previousHasIntensity != rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Intensity)
                 || previousHasConfidence != rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Confidence));
@@ -618,10 +661,17 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
     }
     else if (m_displayMode == GraphicsDisplayMode::Surface3D)
     {
-        if (activeSurfaceMeshUpdated && hasSurfaceMeshData(m_surfaceMeshData))
+        if (activeSurfaceMeshUpdated && (liveSurfaceMesh.has_value() || hasSurfaceMeshData(m_surfaceMeshData)))
         {
             m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-            m_vtkBackend->setSurfaceMesh(*m_surfaceMeshData);
+            if (liveSurfaceMesh.has_value())
+            {
+                m_vtkBackend->setSurfaceMesh(std::move(*liveSurfaceMesh));
+            }
+            else
+            {
+                m_vtkBackend->setSurfaceMesh(*m_surfaceMeshData);
+            }
             refreshToolBarSummary();
             refreshStatusBar();
         }
@@ -653,7 +703,7 @@ void GraphicsEngine::setDisplayMode(const GraphicsDisplayMode mode)
         }
         break;
     case GraphicsDisplayMode::Surface3D:
-        if (!hasValidRangeFrame(m_sceneState) && !m_hasStandaloneGeometryData && !hasSurfaceMeshData(m_surfaceMeshData))
+        if (!hasValidRangeFrame(m_sceneState) && !m_hasStandaloneGeometryData && !hasSurfaceMeshPayload())
         {
             return;
         }
@@ -729,8 +779,10 @@ void GraphicsEngine::clearData()
     m_sceneState = {};
     m_hasStandaloneGeometryData = false;
     m_hasLivePointCloudData = false;
+    m_hasLiveSurfaceMeshData = false;
     m_livePointCloudPointCount = 0;
     m_surfaceMeshData.reset();
+    m_surfaceDisplaySource = SurfaceDisplaySource::None;
     m_surfaceInitialView.reset();
     m_pointCloudInitialView.reset();
     m_surfaceMeshPointCount = 0;
@@ -757,6 +809,57 @@ void GraphicsEngine::resetView()
     {
         m_imageBackend->resetView(m_displayOptions);
     }
+}
+
+GraphicsScene3DRequest GraphicsEngine::scene3DRequest() const noexcept
+{
+    if (thread() != QThread::currentThread())
+    {
+        GraphicsScene3DRequest request;
+        QMetaObject::invokeMethod(const_cast<GraphicsEngine*>(this), [this, &request]()
+        {
+            request = scene3DRequest();
+        }, Qt::BlockingQueuedConnection);
+        return request;
+    }
+
+    GraphicsScene3DRequest request;
+    request.content = GraphicsScene3DContent::None;
+    request.includeRangeAuxiliaryChannels = false;
+    request.includePointCloudColors = false;
+    request.retainSurfaceMesh = false;
+
+    if (!has3DData())
+    {
+        request.content = GraphicsScene3DContent::All;
+        request.includeRangeAuxiliaryChannels = true;
+        request.includePointCloudColors = true;
+        return request;
+    }
+
+    switch (m_displayMode)
+    {
+    case GraphicsDisplayMode::Image2D:
+        break;
+
+    case GraphicsDisplayMode::Range2D:
+        request.content = GraphicsScene3DContent::RangeFrame;
+        request.includeRangeAuxiliaryChannels = true;
+        break;
+
+    case GraphicsDisplayMode::Surface3D:
+        request.content = (m_surfaceDisplaySource == SurfaceDisplaySource::SurfaceMesh)
+            ? GraphicsScene3DContent::SurfaceMesh
+            : GraphicsScene3DContent::RangeFrame;
+        break;
+
+    case GraphicsDisplayMode::PointCloud3D:
+        request.content = GraphicsScene3DContent::PointCloud;
+        request.includePointCloudColors = true;
+        break;
+    }
+
+    return request;
 }
 
 GraphicsDisplayMode GraphicsEngine::displayMode() const noexcept
@@ -822,7 +925,24 @@ void GraphicsEngine::refreshVisibleBackend()
 
     case GraphicsDisplayMode::Surface3D:
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
-        if (hasValidRangeFrame(m_sceneState))
+        if (m_surfaceDisplaySource == SurfaceDisplaySource::SurfaceMesh)
+        {
+            if (hasSurfaceMeshData(m_surfaceMeshData))
+            {
+                m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
+                m_vtkBackend->setSurfaceMesh(*m_surfaceMeshData);
+            }
+            else if (!m_hasLiveSurfaceMeshData)
+            {
+                m_vtkBackend->clearData();
+            }
+        }
+        else if (m_surfaceDisplaySource == SurfaceDisplaySource::RangeFrame && hasValidRangeFrame(m_sceneState))
+        {
+            m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
+            m_vtkBackend->setRangeFrame(*m_sceneState.rangeFrame);
+        }
+        else if (hasValidRangeFrame(m_sceneState))
         {
             m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
             m_vtkBackend->setRangeFrame(*m_sceneState.rangeFrame);
@@ -832,7 +952,7 @@ void GraphicsEngine::refreshVisibleBackend()
             m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
             m_vtkBackend->setSurfaceMesh(*m_surfaceMeshData);
         }
-        else if (!m_hasStandaloneGeometryData)
+        else if (!m_hasLiveSurfaceMeshData && !m_hasStandaloneGeometryData)
         {
             m_vtkBackend->clearData();
         }
@@ -892,7 +1012,7 @@ void GraphicsEngine::updateModeActions()
 {
     const bool hasImage = hasValidImage(m_sceneState);
     const bool hasRange = hasValidRangeFrame(m_sceneState);
-    const bool hasSurface = hasRange || m_hasStandaloneGeometryData || hasSurfaceMeshData(m_surfaceMeshData);
+    const bool hasSurface = hasRange || m_hasStandaloneGeometryData || hasSurfaceMeshPayload();
     const bool hasPointCloud = hasPointCloudData();
 
     m_chrome->updateModeAvailability(hasImage, hasRange, hasSurface, hasPointCloud);
@@ -934,7 +1054,7 @@ bool GraphicsEngine::currentDisplayHasPayload() const noexcept
     case GraphicsDisplayMode::Range2D:
         return hasValidRangeFrame(m_sceneState);
     case GraphicsDisplayMode::Surface3D:
-        return hasValidRangeFrame(m_sceneState) || m_hasStandaloneGeometryData || hasSurfaceMeshData(m_surfaceMeshData);
+        return hasValidRangeFrame(m_sceneState) || m_hasStandaloneGeometryData || hasSurfaceMeshPayload();
     case GraphicsDisplayMode::PointCloud3D:
         return hasPointCloudData();
     }
@@ -947,6 +1067,11 @@ bool GraphicsEngine::hasPointCloudData() const noexcept
     return m_hasLivePointCloudData;
 }
 
+bool GraphicsEngine::hasSurfaceMeshPayload() const noexcept
+{
+    return m_hasLiveSurfaceMeshData || hasSurfaceMeshData(m_surfaceMeshData);
+}
+
 bool GraphicsEngine::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) const noexcept
 {
     switch (mode)
@@ -956,7 +1081,7 @@ bool GraphicsEngine::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) co
     case GraphicsDisplayMode::Range2D:
         return hasValidRangeFrame(m_sceneState);
     case GraphicsDisplayMode::Surface3D:
-        return hasValidRangeFrame(m_sceneState) || m_hasStandaloneGeometryData || hasSurfaceMeshData(m_surfaceMeshData);
+        return hasValidRangeFrame(m_sceneState) || m_hasStandaloneGeometryData || hasSurfaceMeshPayload();
     case GraphicsDisplayMode::PointCloud3D:
         return hasPointCloudData();
     }
@@ -974,7 +1099,7 @@ GraphicsDisplayMode GraphicsEngine::fallbackDisplayMode() const noexcept
     {
         return GraphicsDisplayMode::Range2D;
     }
-    if (hasSurfaceMeshData(m_surfaceMeshData) || m_hasStandaloneGeometryData)
+    if (hasSurfaceMeshPayload() || m_hasStandaloneGeometryData)
     {
         return GraphicsDisplayMode::Surface3D;
     }
@@ -1019,7 +1144,9 @@ QString GraphicsEngine::statusSummaryText() const
     {
         return tr("Point cloud %1 pts").arg(m_livePointCloudPointCount);
     }
-    if (m_displayMode == GraphicsDisplayMode::Surface3D && hasSurfaceMeshData(m_surfaceMeshData))
+    if (m_displayMode == GraphicsDisplayMode::Surface3D
+        && m_surfaceDisplaySource == SurfaceDisplaySource::SurfaceMesh
+        && hasSurfaceMeshPayload())
     {
         return tr("Surface mesh %1 pts / %2 tris")
             .arg(m_surfaceMeshPointCount)
@@ -1246,7 +1373,7 @@ bool GraphicsEngine::has3DData() const noexcept
     return hasValidRangeFrame(m_sceneState)
         || hasPointCloudData()
         || m_hasStandaloneGeometryData
-        || hasSurfaceMeshData(m_surfaceMeshData);
+        || hasSurfaceMeshPayload();
 }
 
 QString GraphicsEngine::displayModeText() const

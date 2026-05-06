@@ -58,9 +58,13 @@ Notes:
 ### Live 3D
 - Files: `GraphicsEngine`, adapter, `main.cpp`.
 - `main.cpp`는 raw callback을 `QImage` 또는 `GraphicsScene3D`로 변환 후 public setter만 호출.
+- 3D callback은 `GraphicsEngine::scene3DRequest()`로 현재 표시 모드 payload만 요청.
+- adapter가 지원하지 않는 request content fallback은 adapter 안에서 처리.
 - `setScene3D(GraphicsScene3D&&)` 내부에서 mode별 backend 분기.
 - 별도 dispatcher/bridge로 engine routing 책임 분산 금지.
 - live point cloud full buffer engine scene state 보관 금지.
+- live surface mesh full buffer engine scene state 보관 금지. 정적 재표시는 `meta.retainSurfaceMesh=true`.
+- worker thread에서 `scene3DRequest()`/public setter 호출 시 GUI blocking 비용 확인.
 
 ### Analysis / Plot
 - Files: `engine/analysis/*`, `graphics/plot/*`, `ImageViewWidget`.
@@ -78,6 +82,7 @@ Notes:
 - widget 내부 `RangeFrame` deep copy 금지.
 - scalar range 정책 변경 시 flicker/per-frame minmax 비용 확인.
 - `InitialView3D` 적용은 첫 3D payload 또는 Reset View 한정. PointCloud 전환 중 camera reset 금지.
+- live `SurfaceMeshData` rvalue는 backend/render path까지 move 전달 유지.
 
 ### PointCloud3D
 - Files: `GraphicsData`, `VtkViewBackend`, `VtkViewWidget`, `PointCloudRenderPath`.

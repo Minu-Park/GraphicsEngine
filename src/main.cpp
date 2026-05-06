@@ -66,7 +66,8 @@ int main(int argc, char* argv[])
     });
 
     const auto grab3DCallbackId = cam->registerGrab3DCallback([widget, cam](const Pylon::CPylonDataContainer& container, size_t frameCnt) {
-        auto scene = convertScene3D(container, frameCnt);
+        const GraphicsScene3DRequest request = widget->scene3DRequest();
+        auto scene = convertScene3D(container, frameCnt, request);
         if (scene.has_value())
         {
             widget->setScene3D(std::move(*scene));

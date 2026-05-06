@@ -12,10 +12,12 @@
 class vtkActor;
 class vtkCellArray;
 class vtkFloatArray;
+class vtkIdTypeArray;
 class vtkLookupTable;
 class vtkPolyData;
 class vtkPolyDataMapper;
 class vtkPoints;
+class vtkUnsignedCharArray;
 
 class SurfaceRenderPath final
 {
@@ -24,6 +26,8 @@ public:
 
     void clear();
     void setRangeFrame(const RangeFrame& frame);
+    void setSurfaceMesh(const SurfaceMeshData& mesh);
+    void setSurfaceMesh(SurfaceMeshData&& mesh);
     void setPolyData(vtkSmartPointer<vtkPolyData> polyData);
 
     [[nodiscard]] bool hasData() const noexcept;
@@ -33,11 +37,20 @@ public:
 private:
     void resetOwnedData();
     void invalidateCache();
+    void clearMeshBuffers();
+    void setSurfaceMeshBuffers(std::vector<float>&& xyz,
+                               std::vector<std::uint32_t>&& triangles,
+                               std::vector<float>&& scalars,
+                               std::vector<std::uint8_t>&& rgb);
 
 private:
     std::vector<vtkIdType> m_pointIds;
     std::vector<std::size_t> m_validIndices;
     std::vector<std::uint8_t> m_validMask;
+    std::vector<float> m_meshXyz;
+    std::vector<float> m_meshScalars;
+    std::vector<std::uint8_t> m_meshRgb;
+    std::vector<vtkIdType> m_meshTriangleCells;
     int m_cacheWidth = 0;
     int m_cacheHeight = 0;
     bool m_cacheUsesExplicitCoordinates = false;

@@ -13,14 +13,14 @@
 - `AGENTS_ARCHIVE.md`: 압축 이력. 현재 구현 판단용으로 기본 읽기 금지.
 
 ## Current Focus
-1. `GraphicsScene3D` neutral 3D input contract 정착.
-2. `setScene3D(GraphicsScene3D&&)` 내부 mode routing 검증.
+1. request-driven `GraphicsScene3D` adapter 경계 검증.
+2. frame admission/drop 책임 경계 확정.
 3. Surface3D scalar range 정책 분리.
 4. geometry async loading status/cancel 정책.
-5. adapter별 `GraphicsScene3D` 변환 추가.
+5. sensor별 `GraphicsScene3D` adapter 추가.
 
 ## Active Plan Documents
-- `SCENE3D_REFACTOR_PLAN.md`: neutral 3D scene API, adapter boundary, checklist.
+- `SCENE3D_REFACTOR_PLAN.md`: current neutral 3D contract, request policy, boundary keywords.
 
 ## Process
 - 시작 전 `git status --short`.
@@ -36,11 +36,8 @@
 - backend 기능은 우선 내부 모듈/옵션 구조로 격리하고, 필요할 때만 public API 승격.
 - 성능 관련 계획은 측정 지점과 회귀 방지 조건을 같이 적기.
 
-## Surface Feature Extraction Plan
-1. 완료: `SurfaceRenderPath.{h,cpp}` 신설.
-2. 완료: `VtkViewWidget`에서 surface VTK 객체/cache/build/update 책임 분리.
-3. 내부 `SurfaceOptions` 도입. public API 확장은 보류.
-4. scalar range: auto/fixed/manual/rolling 후보 분리.
-5. style: solid/wireframe/edges/lighting 후보 분리.
-6. invalid/gap: valid mask, finite check, max edge length 기준 분리.
-7. 검증: topology 불변 스트림에서 VTK 재할당 없음, scalar flicker 제어, 원본/표시 데이터 분리 유지.
+## Decision Queue
+- frame admission/drop: 현재 renderer interaction guard가 live apply skip 가능. 성능/전체 프레임 표시 기준 중 우선순위 재확인 필요.
+- Surface3D scalar range: 현재 frame min/max auto. flicker/per-frame 비용 분리 필요.
+- Surface3D style/invalid-gap 옵션: 내부 옵션부터. public API 승격은 보류.
+- geometry async UX: loading status/cancel 정책 미연결.

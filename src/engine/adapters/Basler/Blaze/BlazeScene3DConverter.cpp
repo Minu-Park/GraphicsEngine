@@ -376,6 +376,13 @@ std::optional<GraphicsScene3D> convertScene3D(
     const std::size_t frameIndex,
     const BlazeScene3DOptions& options)
 {
+    const bool wantsRangeFrame = hasScene3DContent(options.content, GraphicsScene3DContent::RangeFrame);
+    const bool wantsPointCloud = hasScene3DContent(options.content, GraphicsScene3DContent::PointCloud);
+    if (!wantsRangeFrame && !wantsPointCloud)
+    {
+        return std::nullopt;
+    }
+
     const auto range = findComponentByType(container, Pylon::ComponentType_Range);
     if (!range.IsValid() || range.GetPixelType() != Pylon::PixelType_Coord3D_ABC32f)
     {
@@ -402,13 +409,6 @@ std::optional<GraphicsScene3D> convertScene3D(
     }
 
     const std::size_t pixelCount = width * height;
-    const bool wantsRangeFrame = hasScene3DContent(options.content, GraphicsScene3DContent::RangeFrame);
-    const bool wantsPointCloud = hasScene3DContent(options.content, GraphicsScene3DContent::PointCloud);
-    if (!wantsRangeFrame && !wantsPointCloud)
-    {
-        return std::nullopt;
-    }
-
     RangeFrame frame;
     if (wantsRangeFrame)
     {
@@ -538,6 +538,27 @@ std::optional<GraphicsScene3D> convertScene3D(
     }
 
     return scene;
+}
+
+std::optional<GraphicsScene3D> convertScene3D(
+    const Pylon::CPylonDataContainer& container,
+    const std::size_t frameIndex,
+    const GraphicsScene3DRequest& request)
+{
+    auto scene = convertScene3D(container, frameIndex, blazeScene3DOptionsFromRequest(request));
+    if (scene.has_value())
+    {
+        scene->meta.retainSurfaceMesh = request.retainSurfaceMesh;
+    }
+    return scene;
+}
+
+std::optional<GraphicsScene3D> BlazeScene3DConverter::convertScene3D(
+    const Pylon::CPylonDataContainer& container,
+    const std::size_t frameIndex,
+    const GraphicsScene3DRequest& request) const
+{
+    return ::convertScene3D(container, frameIndex, request);
 }
 
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR

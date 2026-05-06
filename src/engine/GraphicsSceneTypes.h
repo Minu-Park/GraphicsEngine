@@ -104,6 +104,15 @@ struct GraphicsScene3DMeta
     std::string sourceName;
     std::string frameId;
     std::uint64_t frameIndex = 0;
+    bool retainSurfaceMesh = false;
+};
+
+struct GraphicsScene3DRequest
+{
+    GraphicsScene3DContent content = GraphicsScene3DContent::All;
+    bool includeRangeAuxiliaryChannels = true;
+    bool includePointCloudColors = true;
+    bool retainSurfaceMesh = false;
 };
 
 /**

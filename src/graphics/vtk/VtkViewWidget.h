@@ -79,6 +79,8 @@ public:
      */
     void setPointCloud(const PointCloudData& cloud);
     void setPointCloud(PointCloudData&& cloud);
+    void setSurfaceMesh(const SurfaceMeshData& mesh);
+    void setSurfaceMesh(SurfaceMeshData&& mesh);
 
     /**
      * @brief 외부 polydata를 현재 3D actor에 직접 연결한다.

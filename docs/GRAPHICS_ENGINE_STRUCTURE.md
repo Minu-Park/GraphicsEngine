@@ -7,16 +7,21 @@
 ## Entry Points
 - `GraphicsEngine`: public API, scene state, mode routing.
 - Public input: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D`.
+- Adapter request: `scene3DRequest`.
 - Mode control: `setDisplayMode`, `setActiveChannel`, `setColorView`.
 
 ## Data Ownership
-- 원본 측정 데이터는 `GraphicsEngine` scene state가 소유.
+- image/range 원본 측정 데이터는 `GraphicsEngine` scene state가 소유.
+- live 3D full buffer는 기본적으로 backend/render path로 이동하고 engine은 availability/count만 유지.
 - 표시 변환 결과는 backend/widget 내부 cache가 소유.
 - `GraphicsSceneState`는 image/range engine state만 보관.
 - `GraphicsScene3D`는 sensor-neutral 3D resource container.
+- `GraphicsScene3DRequest`는 current display mode 기반 adapter 변환 요청 snapshot.
 - `InitialView3D`는 adapter가 제공하는 sensor-neutral 초기 camera hint.
 - `SurfaceMeshData`는 engine common mesh buffer이며 VTK/PCL/SDK 타입을 노출하지 않음.
 - live `PointCloudData` full buffer는 scene state에 보관하지 않음. availability/count만 유지.
+- live `SurfaceMeshData` full buffer는 기본 미보관. `meta.retainSurfaceMesh=true`일 때만 scene state에 보관.
+- Surface3D 표시 source는 last-applied source(`RangeFrame`/`SurfaceMesh`/geometry)로 고정.
 - `VtkViewWidget`은 원본 `RangeFrame`/`PointCloudData` 중복 보관 금지.
 - public API는 Qt/basic STL/common data만 노출.
 
@@ -33,7 +38,7 @@
 핵심 함수: `GraphicsEngine::refreshVisibleBackend()`.
 
 ## Module Map
-- `src/main.cpp`: app start, camera callback wiring, QImage conversion, `GraphicsScene3D` adapter invocation.
+- `src/main.cpp`: app start, camera callback wiring, QImage conversion, request 기반 `GraphicsScene3D` adapter invocation.
 - `src/engine/GraphicsEngine.*`: API, scene state, routing, chrome/backend orchestration.
 - `src/engine/GraphicsSceneTypes.h`: modes, channels, 2D/3D scene payload/options.
 - `src/engine/backends/ImageViewBackend.*`: image/range 2D adapter.
@@ -47,6 +52,7 @@
 - `src/graphics/vtk/pointcloud/PointCloudRenderPath.*`: point-only VTK path.
 - `src/engine/analysis/*`: analysis request/data build and dialog ownership.
 - `src/graphics/plot/*`: plot/statistics widgets.
+- `src/engine/adapters/Scene3DAdapter.h`: source-specific 3D adapter의 thin CRTP 규격.
 - `src/engine/adapters/*`: sensor/file conversion into common data.
 
 ## 2D / Range2D
@@ -58,8 +64,11 @@
 
 ## Surface3D
 - 현재 핵심 구현: `SurfaceRenderPath`.
-- `SurfaceMeshData`는 `VtkViewBackend`에서 `vtkPolyData`로 변환 후 Surface path에 연결.
+- `SurfaceMeshData`는 backend/widget을 거쳐 `SurfaceRenderPath`가 직접 소유/bind.
 - `SurfaceRenderPath`: mapper/actor/polydata/points/triangles/scalars/topology cache 소유.
+- Surface3D source 선택 기준: last-applied explicit source(`SurfaceMeshData` / `RangeFrame` / standalone geometry).
+- 같은 `GraphicsScene3D`에 `surfaceMesh`와 `rangeFrame`이 같이 있으면 Surface3D는 `surfaceMesh` 표시.
+- source 전환은 새 payload가 명시적으로 들어올 때만 수행. refresh/mode 전환만으로 source 변경 금지.
 - organized grid 기반 triangle surface.
 - Topology cache key: width, height, validMask 유무/내용, explicit x/y 좌표 사용 여부.
 - Topology 변경 시 points/triangles/scalars 재생성.
@@ -94,9 +103,15 @@
 ## Live Policy
 - `GraphicsScene3D`에 여러 resource가 있어도 현재 display mode resource만 backend apply.
 - live 3D는 `GraphicsEngine::setScene3D(GraphicsScene3D&&)`로 진입.
+- live 3D adapter는 `GraphicsEngine::scene3DRequest()` snapshot 기준으로 필요한 payload만 생성.
+- `scene3DRequest()`는 worker thread 호출 시 GUI thread에서 blocking snapshot 생성.
+- request content는 adapter가 지원하지 않는 payload면 `std::nullopt` 가능. source별 fallback은 adapter 책임.
+- `setScene3D(surfaceMesh)`는 기본적으로 backend move apply 후 engine에는 availability/count만 유지.
+- 정적 surface mesh 재표시가 필요하면 adapter/caller가 `meta.retainSurfaceMesh=true` 설정.
+- `surfaceMesh + rangeFrame` 동시 입력은 mesh를 explicit display source로 선택.
 - worker thread 호출 시 `GraphicsEngine` public setter가 GUI thread apply를 처리.
 - 3D interaction 중 `VtkViewWidget`은 live VTK buffer apply를 skip/drop 가능.
-- all-frames/latest 정책 변경은 `GraphicsEngine`/renderer 내부 책임으로만 수정.
+- frame admission/drop 정책 변경은 `GraphicsEngine`/renderer 내부 책임으로만 수정.
 
 ## Geometry / Files
 - image, Gocator CSV, geometry routing은 `GraphicsInputFileLoader`.
