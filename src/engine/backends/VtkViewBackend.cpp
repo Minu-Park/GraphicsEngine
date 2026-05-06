@@ -106,16 +106,16 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
                                     tr("Reset View"),
                                     this))
     , m_actionRotationSeparator(new QAction(this))
-    , m_actionRotateLeft(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-chevron-left-48.png")),
+    , m_actionRotateLeft(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-arrow-48-3.png")),
                                      tr("Rotate Left"),
                                      this))
-    , m_actionRotateRight(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-chevron-right-48.png")),
+    , m_actionRotateRight(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-arrow-48-2.png")),
                                       tr("Rotate Right"),
                                       this))
-    , m_actionRotateUp(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-chevron-up-48.png")),
+    , m_actionRotateUp(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-collapse-arrow-48.png")),
                                    tr("Rotate Up"),
                                    this))
-    , m_actionRotateDown(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-chevron-down-48.png")),
+    , m_actionRotateDown(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-expand-arrow-48.png")),
                                      tr("Rotate Down"),
                                      this))
 {

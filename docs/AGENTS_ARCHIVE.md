@@ -18,6 +18,8 @@
 - `2026-05-01`: Scene3D cleanup, dead scene hint/API removal, scratch removal.
 - `2026-05-06`: Blaze Range2D flicker 원인 확인.
 - `2026-05-06`: Blaze 3D initial camera hint 추가.
+- `2026-05-06`: VTK rotate toolbar icon qrc 누락 수정.
+- `2026-05-06`: Resources icon qrc 전체 대조.
 
 ## Current Facts Snapshot
 - Public API: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D` 유지.
@@ -30,6 +32,15 @@
 - current frame policy는 `setScene3D` 직접 apply, interaction 중 renderer apply skip/drop 가능.
 
 ## Recent Work Log
+- `2026-05-06` `Resources Icon QRC Audit`
+  - 확인: `resources/Icons` 100개와 `Resources.qrc` icon entry 대조.
+  - 수정: `icons8-export-48.png` qrc 등록.
+  - 검증: icon 누락/초과 0개, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 반영.
+- `2026-05-06` `VTK Rotate Toolbar Icons`
+  - 수정: `icons8-arrow-48-2.png`, `icons8-arrow-48-3.png` qrc 등록. rotate up 아이콘 `.png` 경로 보정.
+  - 검증: `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 반영.
 - `2026-05-06` `Blaze Range2D Flicker Check`
   - 원인: `RangeFrameImageConverter`가 매 frame valid sample 전체 min/max로 Grayscale16 정규화. blaze range noise/outlier/invalid mask 변화가 전체 밝기 변화로 증폭.
   - 결과: 센서 원본 정상 여부와 별개로 현재 Range2D 표시 정책상 깜박임 발생 가능. raw 직접 16bit/고정 scale 기록은 화면에서 어둡게 보임.
