@@ -6,13 +6,15 @@
 
 ## Entry Points
 - `GraphicsEngine`: public API, scene state, mode routing.
-- Public input: `setImage`, `setRangeFrame`, `setPointCloud`, `setSceneData`.
+- Public input: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D`.
 - Mode control: `setDisplayMode`, `setActiveChannel`, `setColorView`.
-- Content hint: `preferredSceneContent()`.
 
 ## Data Ownership
 - 원본 측정 데이터는 `GraphicsEngine` scene state가 소유.
 - 표시 변환 결과는 backend/widget 내부 cache가 소유.
+- `GraphicsSceneState`는 image/range engine state만 보관.
+- `GraphicsScene3D`는 sensor-neutral 3D resource container.
+- `SurfaceMeshData`는 engine common mesh buffer이며 VTK/PCL/SDK 타입을 노출하지 않음.
 - live `PointCloudData` full buffer는 scene state에 보관하지 않음. availability/count만 유지.
 - `VtkViewWidget`은 원본 `RangeFrame`/`PointCloudData` 중복 보관 금지.
 - public API는 Qt/basic STL/common data만 노출.
@@ -23,19 +25,21 @@
 | `Image2D` | `setImage` | `ImageViewBackend::setImage` | `ImageViewWidget` |
 | `Range2D` | `setRangeFrame` | `ImageViewBackend::setRangeFrame` | `ImageViewWidget` |
 | `Surface3D` | `setRangeFrame` | `VtkViewBackend::setRangeFrame` | `VtkViewWidget` |
+| `Surface3D` | `setScene3D(surfaceMesh)` | `VtkViewBackend::setSurfaceMesh` | `VtkViewWidget` |
 | `PointCloud3D` | `setPointCloud` | `VtkViewBackend::setPointCloud` | `VtkViewWidget` |
+| `PointCloud3D` | `setScene3D(pointCloud)` | `VtkViewBackend::setPointCloud` | `VtkViewWidget` |
 
 핵심 함수: `GraphicsEngine::refreshVisibleBackend()`.
 
 ## Module Map
-- `src/main.cpp`: app start, live-frame dispatcher.
+- `src/main.cpp`: app start, camera callback wiring, QImage conversion, `GraphicsScene3D` adapter invocation.
 - `src/engine/GraphicsEngine.*`: API, scene state, routing, chrome/backend orchestration.
-- `src/engine/GraphicsSceneTypes.h`: modes, channels, payload/options.
+- `src/engine/GraphicsSceneTypes.h`: modes, channels, 2D/3D scene payload/options.
 - `src/engine/backends/ImageViewBackend.*`: image/range 2D adapter.
 - `src/engine/backends/ImageDisplayTransform.*`: source/display image split, color/layer view.
 - `src/engine/range/RangeFrameImageConverter.*`: `RangeFrame` to reusable `Grayscale16 QImage`.
 - `src/engine/backends/VtkViewBackend.*`: 3D adapter, geometry async load.
-- `src/graphics/data/GraphicsData.h`: sensor-independent `RangeFrame` / `PointCloudData`.
+- `src/graphics/data/GraphicsData.h`: sensor-independent `RangeFrame` / `PointCloudData` / `SurfaceMeshData`.
 - `src/graphics/image/ImageViewWidget.*`: 2D display and interaction widget.
 - `src/graphics/vtk/VtkViewWidget.*`: 3D actor 전환, render scheduling, release picking.
 - `src/graphics/vtk/surface/SurfaceRenderPath.*`: surface/geometry VTK path.
@@ -53,6 +57,7 @@
 
 ## Surface3D
 - 현재 핵심 구현: `SurfaceRenderPath`.
+- `SurfaceMeshData`는 `VtkViewBackend`에서 `vtkPolyData`로 변환 후 Surface path에 연결.
 - `SurfaceRenderPath`: mapper/actor/polydata/points/triangles/scalars/topology cache 소유.
 - organized grid 기반 triangle surface.
 - Topology cache key: width, height, validMask 유무/내용, explicit x/y 좌표 사용 여부.
@@ -84,10 +89,11 @@
 - 3D view interaction 중 actor 교체 금지.
 
 ## Live Policy
-- live 3D는 single-slot latest-frame dispatcher 사용.
-- GUI apply 완료 대기 없이 latest frame만 유지할 수 있음.
+- `GraphicsScene3D`에 여러 resource가 있어도 현재 display mode resource만 backend apply.
+- live 3D는 `GraphicsEngine::setScene3D(GraphicsScene3D&&)`로 진입.
+- worker thread 호출 시 `GraphicsEngine` public setter가 GUI thread apply를 처리.
 - 3D interaction 중 `VtkViewWidget`은 live VTK buffer apply를 skip/drop 가능.
-- all-frames 보장 또는 pending-latest 재적용은 dispatcher/engine/renderer 책임 경계 확정 후 수정.
+- all-frames/latest 정책 변경은 `GraphicsEngine`/renderer 내부 책임으로만 수정.
 
 ## Geometry / Files
 - image, Gocator CSV, geometry routing은 `GraphicsInputFileLoader`.

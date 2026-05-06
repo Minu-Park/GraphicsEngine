@@ -7,14 +7,91 @@
 #include <QIcon>
 #include <QVBoxLayout>
 
+#include <vtkCellArray.h>
+#include <vtkFloatArray.h>
 #include <vtkOBJReader.h>
 #include <vtkPLYReader.h>
+#include <vtkPointData.h>
+#include <vtkPoints.h>
+#include <vtkPolyData.h>
 #include <vtkSTLReader.h>
+#include <vtkUnsignedCharArray.h>
 
+#include <array>
 #include <utility>
 #include <vtkXMLPolyDataReader.h>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QFutureWatcher>
+
+namespace
+{
+[[nodiscard]] vtkSmartPointer<vtkPolyData> toPolyData(const SurfaceMeshData& mesh)
+{
+    if (!mesh.isValid())
+    {
+        return {};
+    }
+
+    const std::size_t pointCount = mesh.xyz.size() / 3U;
+    const std::size_t triangleCount = mesh.triangles.size() / 3U;
+
+    auto points = vtkSmartPointer<vtkPoints>::New();
+    points->SetDataTypeToFloat();
+    points->SetNumberOfPoints(static_cast<vtkIdType>(pointCount));
+    for (std::size_t pointIndex = 0; pointIndex < pointCount; ++pointIndex)
+    {
+        const std::size_t offset = pointIndex * 3U;
+        points->SetPoint(static_cast<vtkIdType>(pointIndex),
+                         mesh.xyz[offset],
+                         mesh.xyz[offset + 1U],
+                         mesh.xyz[offset + 2U]);
+    }
+
+    auto cells = vtkSmartPointer<vtkCellArray>::New();
+    cells->AllocateEstimate(static_cast<vtkIdType>(triangleCount), 3);
+    for (std::size_t triangleIndex = 0; triangleIndex < triangleCount; ++triangleIndex)
+    {
+        const std::size_t offset = triangleIndex * 3U;
+        const std::array<vtkIdType, 3> triangle{
+            static_cast<vtkIdType>(mesh.triangles[offset]),
+            static_cast<vtkIdType>(mesh.triangles[offset + 1U]),
+            static_cast<vtkIdType>(mesh.triangles[offset + 2U])
+        };
+        cells->InsertNextCell(3, triangle.data());
+    }
+
+    auto polyData = vtkSmartPointer<vtkPolyData>::New();
+    polyData->SetPoints(points);
+    polyData->SetPolys(cells);
+
+    if (!mesh.rgb.empty())
+    {
+        auto colors = vtkSmartPointer<vtkUnsignedCharArray>::New();
+        colors->SetName("RGB");
+        colors->SetNumberOfComponents(3);
+        colors->SetNumberOfTuples(static_cast<vtkIdType>(pointCount));
+        for (std::size_t pointIndex = 0; pointIndex < pointCount; ++pointIndex)
+        {
+            colors->SetTypedTuple(static_cast<vtkIdType>(pointIndex), &mesh.rgb[pointIndex * 3U]);
+        }
+        polyData->GetPointData()->SetScalars(colors);
+    }
+    else if (!mesh.scalars.empty())
+    {
+        auto scalars = vtkSmartPointer<vtkFloatArray>::New();
+        scalars->SetName("Scalar");
+        scalars->SetNumberOfComponents(1);
+        scalars->SetNumberOfTuples(static_cast<vtkIdType>(pointCount));
+        for (std::size_t pointIndex = 0; pointIndex < pointCount; ++pointIndex)
+        {
+            scalars->SetValue(static_cast<vtkIdType>(pointIndex), mesh.scalars[pointIndex]);
+        }
+        polyData->GetPointData()->SetScalars(scalars);
+    }
+
+    return polyData;
+}
+}
 
 VtkViewBackend::VtkViewBackend(QWidget* parent)
     : QWidget(parent)
@@ -143,6 +220,28 @@ void VtkViewBackend::setPointCloud(PointCloudData&& cloud)
         m_statusPointCount = pointCount;
         m_statusIsPointCloud = true;
     }
+}
+
+void VtkViewBackend::setSurfaceMesh(const SurfaceMeshData& mesh)
+{
+    vtkSmartPointer<vtkPolyData> polyData = toPolyData(mesh);
+    if (polyData == nullptr)
+    {
+        clearData();
+        return;
+    }
+
+    m_widget->setPolyData(polyData);
+    m_statusIsPointCloud = false;
+    m_statusPointCount = 0;
+    m_statusSummary = tr("Surface mesh %1 pts / %2 tris")
+        .arg(mesh.xyz.size() / 3U)
+        .arg(mesh.triangles.size() / 3U);
+}
+
+void VtkViewBackend::setSurfaceMesh(SurfaceMeshData&& mesh)
+{
+    setSurfaceMesh(static_cast<const SurfaceMeshData&>(mesh));
 }
 
 bool VtkViewBackend::loadGeometryFile(const QString& filePath)

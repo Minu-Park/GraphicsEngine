@@ -1,4 +1,4 @@
-#include "BlazeAdapter.h"
+#include "BlazeScene3DConverter.h"
 
 #include <cmath>
 #include <cstddef>
@@ -87,7 +87,7 @@ struct Coord3DPoint
                                         const std::size_t y,
                                         const std::size_t width,
                                         const std::size_t height,
-                                        const BlazeAdapter::Options& options) noexcept
+                                        const BlazeScene3DOptions& options) noexcept
 {
     const std::size_t dstX = options.flipHorizontal ? (width - 1U - x) : x;
     const std::size_t dstY = options.flipVertical ? (height - 1U - y) : y;
@@ -152,7 +152,7 @@ void copyScalarComponent(const Pylon::CPylonDataComponent& component,
                          const std::size_t width,
                          const std::size_t height,
                          std::vector<float>& values,
-                         const BlazeAdapter::Options& options)
+                         const BlazeScene3DOptions& options)
 {
     const auto pixelType = component.GetPixelType();
     const std::size_t pixelBytes = bytesPerPixel(pixelType);
@@ -258,11 +258,9 @@ struct ScalarComponentView
                                                  const std::size_t width,
                                                  const std::size_t height,
                                                  const ScalarComponentView& pointColorSource,
-                                                 std::vector<std::size_t>& rowValidCounts,
-                                                 std::vector<std::size_t>& rowOffsets,
-                                                 const BlazeAdapter::Options& options)
+                                                 const BlazeScene3DOptions& options)
 {
-    rowValidCounts.assign(height, 0U);
+    std::vector<std::size_t> rowValidCounts(height, 0U);
     std::size_t validPointCount = 0U;
 
     GRAPHICSENGINE_OMP_PARALLEL_FOR_REDUCTION_SUM
@@ -320,7 +318,7 @@ struct ScalarComponentView
         return cloud;
     }
 
-    rowOffsets.resize(height);
+    std::vector<std::size_t> rowOffsets(height);
     std::size_t offset = 0U;
     for (std::size_t y = 0; y < height; ++y)
     {
@@ -363,10 +361,10 @@ struct ScalarComponentView
 
 }
 
-std::optional<GraphicsScenePayload> BlazeAdapter::convertScenePayload(
+std::optional<GraphicsScene3D> convertScene3D(
     const Pylon::CPylonDataContainer& container,
     const std::size_t frameIndex,
-    const Options& options)
+    const BlazeScene3DOptions& options)
 {
     const auto range = findComponentByType(container, Pylon::ComponentType_Range);
     if (!range.IsValid() || range.GetPixelType() != Pylon::PixelType_Coord3D_ABC32f)
@@ -394,8 +392,8 @@ std::optional<GraphicsScenePayload> BlazeAdapter::convertScenePayload(
     }
 
     const std::size_t pixelCount = width * height;
-    const bool wantsRangeFrame = hasSceneContent(options.content, GraphicsSceneContent::RangeFrame);
-    const bool wantsPointCloud = hasSceneContent(options.content, GraphicsSceneContent::PointCloud);
+    const bool wantsRangeFrame = hasScene3DContent(options.content, GraphicsScene3DContent::RangeFrame);
+    const bool wantsPointCloud = hasScene3DContent(options.content, GraphicsScene3DContent::PointCloud);
     if (!wantsRangeFrame && !wantsPointCloud)
     {
         return std::nullopt;
@@ -442,8 +440,6 @@ std::optional<GraphicsScenePayload> BlazeAdapter::convertScenePayload(
                                     width,
                                     height,
                                     pointColorSource,
-                                    m_rowValidCounts,
-                                    m_rowOffsets,
                                     options);
     }
 
@@ -508,32 +504,28 @@ std::optional<GraphicsScenePayload> BlazeAdapter::convertScenePayload(
         copyScalarComponent(confidence, width, height, frame.confidence, options);
     }
 
-    GraphicsScenePayload payload;
-    payload.content = options.content;
+    GraphicsScene3D scene;
+    scene.content = GraphicsScene3DContent::None;
+    scene.meta.sourceName = "Basler blaze";
+    scene.meta.frameIndex = static_cast<std::uint64_t>(frameIndex);
+    scene.meta.frameId = std::to_string(frameIndex);
     if (frame.isValid())
     {
-        payload.rangeFrame = std::move(frame);
+        scene.content = scene.content | GraphicsScene3DContent::RangeFrame;
+        scene.rangeFrame = std::move(frame);
     }
     if (cloud.isValid())
     {
-        payload.pointCloud = std::move(cloud);
+        scene.content = scene.content | GraphicsScene3DContent::PointCloud;
+        scene.pointCloud = std::move(cloud);
     }
 
-    if (!payload.rangeFrame.has_value() && !payload.pointCloud.has_value())
+    if (scene.content == GraphicsScene3DContent::None)
     {
         return std::nullopt;
     }
 
-    return payload;
-}
-
-std::optional<GraphicsScenePayload> BlazeAdapter::toScenePayload(
-    const Pylon::CPylonDataContainer& container,
-    const std::size_t frameIndex,
-    const Options& options)
-{
-    BlazeAdapter adapter;
-    return adapter.convertScenePayload(container, frameIndex, options);
+    return scene;
 }
 
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR

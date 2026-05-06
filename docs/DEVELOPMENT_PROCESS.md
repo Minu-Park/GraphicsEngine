@@ -13,11 +13,14 @@
 - `AGENTS_ARCHIVE.md`: 압축 이력. 현재 구현 판단용으로 기본 읽기 금지.
 
 ## Current Focus
-1. 3D adapter `PointCloudData`/RGB vector pool 검토.
-2. live frame policy 정리: latest-frame + interaction 중 renderer skip/drop.
+1. `GraphicsScene3D` neutral 3D input contract 정착.
+2. `setScene3D(GraphicsScene3D&&)` 내부 mode routing 검증.
 3. Surface3D scalar range 정책 분리.
 4. geometry async loading status/cancel 정책.
-5. `Surface3D`, `PointCloud3D` backend 기능 확장.
+5. adapter별 `GraphicsScene3D` 변환 추가.
+
+## Active Plan Documents
+- `SCENE3D_REFACTOR_PLAN.md`: neutral 3D scene API, adapter boundary, checklist.
 
 ## Process
 - 시작 전 `git status --short`.

@@ -29,6 +29,8 @@ public:
     void setRangeFrame(RangeFrame&& frame);
     void setPointCloud(const PointCloudData& cloud);
     void setPointCloud(PointCloudData&& cloud);
+    void setSurfaceMesh(const SurfaceMeshData& mesh);
+    void setSurfaceMesh(SurfaceMeshData&& mesh);
     bool loadGeometryFile(const QString& filePath);
     [[nodiscard]] static bool canLoadGeometryFile(const QString& filePath);
     void clearData();

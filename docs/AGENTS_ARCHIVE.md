@@ -15,18 +15,39 @@
 - `2026-04-28`: single Verts cell, HiDPI 1x, release picker red marker.
 - `2026-04-29`: TIFF load mode, code/docs audit, toolbar brand stability, PCL PLY warning triage.
 - `2026-04-30`: process doc split, Surface feature extraction plan, docs token-budget redesign.
+- `2026-05-01`: Scene3D cleanup, dead scene hint/API removal, scratch removal.
 
 ## Current Facts Snapshot
-- Public API: `setImage`, `setRangeFrame`, `setPointCloud`, `setSceneData` 유지.
+- Public API: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D` 유지.
 - Source/display data 분리 유지.
 - `RangeFrame -> Grayscale16 QImage` reusable buffer 유지.
 - Surface3D는 `SurfaceRenderPath`에서 topology cache와 raw float update fast path 유지.
 - PointCloud3D는 `vtkPolyDataMapper + single Verts cell + direct XYZ/RGB bind`.
 - OpenMP는 필수 빌드 의존성.
 - live PointCloud3D full buffer는 engine scene state에 보관하지 않음.
-- current frame policy는 latest-frame 우선, interaction 중 renderer apply skip/drop 가능.
+- current frame policy는 `setScene3D` 직접 apply, interaction 중 renderer apply skip/drop 가능.
 
 ## Recent Work Log
+- `2026-05-01` `Scene3D Cleanup`
+  - 원인: `setSceneData`, `preferredSceneContent`, `GraphicsSceneContent`, scratch buffer가 current `setScene3D(GraphicsScene3D&&)` 구조와 중복.
+  - 수정: dead public API/hint 제거. `GraphicsSceneState`는 image/range state만 보관.
+  - 수정: blaze point-cloud-only scratch buffer 제거. main 주석 노이즈 제거.
+  - 성능: scratch 제거 영향은 640x480 point-cloud-only microbench 기준 full conversion 0.0~0.9%, row vector 관리 단독 0.04us/frame.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 미반영.
+- `2026-04-30` `Scene3D Neutral Contract Start`
+  - 원인: `main.cpp` 3D 경로가 Blaze adapter/dispatcher/content hint까지 알아 sensor-neutral engine 경계 약화.
+  - 수정: `docs/SCENE3D_REFACTOR_PLAN.md` 신설. `GraphicsScene3DContent`, `GraphicsScene3D`, `SurfaceMeshData`, `GraphicsEngine::setScene3D` 1차 추가.
+  - 수정: `VtkViewBackend::setSurfaceMesh` 추가. `SurfaceMeshData`는 VTK polydata로 변환 후 Surface path에 연결.
+  - 수정: free `convertScene3D(Pylon::CPylonDataContainer)` 추가. current main 3D apply 경로를 `setSceneData`에서 `setScene3D`로 이동.
+  - 수정: `LiveScene3DDispatcher` 시도 제거. 외부 dispatcher 없이 `GraphicsEngine::setScene3D(GraphicsScene3D&&)` 직접 진입.
+  - 수정: `BlazeAdapter` class 제거. `BlazeScene3DConverter` free function으로 전환.
+  - 수정: `BlazeLiveSceneBridge` 시도는 책임 경계가 이상해 제거.
+  - 수정: `GraphicsEngine` public setters는 worker thread 호출 시 blocking queued apply로 전환. main의 `QPointer`/manual invoke guard 제거.
+  - 정책: `setImage(QImage)`는 2D 경로 유지. 3D는 vendor SDK 타입 없이 `GraphicsScene3D`로 수렴.
+  - 남음: future performance hint는 외부 dispatcher가 아니라 `GraphicsEngine`/adapter contract로 다시 설계 필요.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 미반영.
 - `2026-04-30` `Surface Render Path Split`
   - 원인: Surface3D VTK 객체/cache/build/update가 `VtkViewWidget` 내부에 남아 PointCloud3D와 render path 경계 불균형.
   - 수정: `SurfaceRenderPath` 신설. Surface/geometry polydata 소유권 분리. `VtkViewWidget`은 actor 전환/render/picking만 유지.

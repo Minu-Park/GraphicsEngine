@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <deque>
+#include <optional>
 
 class QAction;
 class QStackedLayout;
@@ -74,14 +75,8 @@ public:
     void setPointCloud(const PointCloudData& cloud);
     void setPointCloud(PointCloudData&& cloud);
 
-    /**
-     * @brief 멀티모달 scene 데이터를 한 번에 전달한다.
-     *
-     * @param sceneData
-     * image, range, point cloud를 선택적으로 포함하는 상위 입력 컨테이너다.
-     */
-    void setSceneData(const GraphicsScenePayload& sceneData);
-    void setSceneData(GraphicsScenePayload&& sceneData);
+    void setScene3D(const GraphicsScene3D& scene);
+    void setScene3D(GraphicsScene3D&& scene);
 
     /**
      * @brief 현재 표시 모드를 변경한다.
@@ -125,7 +120,6 @@ public:
      * GraphicsEngine의 활성 표시 모드다.
      */
     [[nodiscard]] GraphicsDisplayMode displayMode() const noexcept;
-    [[nodiscard]] GraphicsSceneContent preferredSceneContent() const noexcept;
 
     /**
      * @brief 현재 활성 채널을 반환한다.
@@ -148,7 +142,7 @@ private:
     void applyLightSurfacePolicy();
     void applyRangeFrame(RangeFrame&& frame);
     void applyPointCloud(PointCloudData&& cloud);
-    void applySceneData(GraphicsScenePayload&& sceneData);
+    void applyScene3D(GraphicsScene3D&& scene);
 
     /**
      * @brief 현재 scene data와 display mode 조합에 맞는 backend 화면을 갱신한다.
@@ -251,7 +245,7 @@ private:
     [[nodiscard]] QString displayModeText() const;
 
 private:
-    GraphicsScenePayload m_sceneData;
+    GraphicsSceneState m_sceneState;
     GraphicsDisplayMode m_displayMode = GraphicsDisplayMode::Image2D;
     RangeFrameChannel m_activeChannel = RangeFrameChannel::Range;
     ImageColorView m_colorView = {ColorLayerModel::RGB, 0x07U};
@@ -259,6 +253,9 @@ private:
     bool m_hasStandaloneGeometryData = false;
     bool m_hasLivePointCloudData = false;
     std::size_t m_livePointCloudPointCount = 0;
+    std::optional<SurfaceMeshData> m_surfaceMeshData;
+    std::size_t m_surfaceMeshPointCount = 0;
+    std::size_t m_surfaceMeshTriangleCount = 0;
 
     QVBoxLayout* m_rootLayout = nullptr;
     QStackedLayout* m_stackedLayout = nullptr;

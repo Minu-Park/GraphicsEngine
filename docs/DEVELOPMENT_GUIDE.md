@@ -51,8 +51,15 @@ Notes:
 - Files: `GraphicsEngine`, `GraphicsEngineChrome`.
 - 없는 payload mode 전환 금지.
 - routing은 `refreshVisibleBackend()` 중심.
+- `setScene3D`는 현재 display mode resource만 backend apply.
 - availability/action/statusbar 동기화.
-- `preferredSceneContent()` hint 일관성 확인.
+
+### Live 3D
+- Files: `GraphicsEngine`, adapter, `main.cpp`.
+- `main.cpp`는 raw callback을 `QImage` 또는 `GraphicsScene3D`로 변환 후 public setter만 호출.
+- `setScene3D(GraphicsScene3D&&)` 내부에서 mode별 backend 분기.
+- 별도 dispatcher/bridge로 engine routing 책임 분산 금지.
+- live point cloud full buffer engine scene state 보관 금지.
 
 ### Analysis / Plot
 - Files: `engine/analysis/*`, `graphics/plot/*`, `ImageViewWidget`.
@@ -61,7 +68,8 @@ Notes:
 - line 좌표 clamp 후 overlay/plot 동기화.
 
 ### Surface3D
-- Files: `VtkViewBackend`, `VtkViewWidget`, `SurfaceRenderPath`.
+- Files: `GraphicsData`, `VtkViewBackend`, `VtkViewWidget`, `SurfaceRenderPath`.
+- `SurfaceMeshData`는 SDK/VTK 타입 없이 유지.
 - topology 불변 stream에서 VTK 재할당 금지.
 - scale/offset 반영.
 - invalid sample cell 생성 금지.
@@ -100,10 +108,11 @@ Notes:
 
 ## New Sensor
 1. SDK 타입은 adapter 내부에 가둠.
-2. SDK frame을 `QImage`, `RangeFrame`, `PointCloudData` 중 하나로 변환.
-3. `GraphicsEngine` public API로 전달.
-4. core/public header에 SDK include 금지.
-5. sample loader는 `src/engine/adapters/<Vendor>/<Product>` 아래 배치.
+2. 2D SDK frame은 `QImage`로 변환.
+3. 3D SDK frame은 `GraphicsScene3D`로 변환.
+4. `GraphicsEngine` public API로 전달: `setImage`, `setScene3D`.
+5. core/public header에 SDK include 금지.
+6. sample loader는 `src/engine/adapters/<Vendor>/<Product>` 아래 배치.
 
 ## Debug Pointers
 - 화면 미갱신: `GraphicsEngine::refreshVisibleBackend()`

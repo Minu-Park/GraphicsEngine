@@ -5,7 +5,7 @@
  * @brief Defines the public scene contract and display option types for GraphicsEngine.
  *
  * Centralizes display modes, RangeFrame channels, image color views, and scene
- * payload structures shared by backends and UI.
+ * structures shared by backends and UI.
  */
 
 #include "graphics/data/GraphicsData.h"
@@ -14,7 +14,7 @@
 
 #include <cstdint>
 #include <optional>
-#include <vector>
+#include <string>
 
 /**
  * @brief GraphicsEngine이 처리하는 기본 표시 모드를 정의한다.
@@ -44,32 +44,31 @@ enum class RangeFrameChannel
     Confidence
 };
 
-enum class GraphicsSceneContent : std::uint8_t
+enum class GraphicsScene3DContent : std::uint8_t
 {
     None = 0U,
-    Image = 1U << 0U,
-    RangeFrame = 1U << 1U,
-    PointCloud = 1U << 2U,
-    AuxiliaryImages = 1U << 3U,
-    All = (1U << 0U) | (1U << 1U) | (1U << 2U) | (1U << 3U)
+    RangeFrame = 1U << 0U,
+    PointCloud = 1U << 1U,
+    SurfaceMesh = 1U << 2U,
+    All = (1U << 0U) | (1U << 1U) | (1U << 2U)
 };
 
-[[nodiscard]] constexpr GraphicsSceneContent operator|(const GraphicsSceneContent lhs,
-                                                       const GraphicsSceneContent rhs) noexcept
+[[nodiscard]] constexpr GraphicsScene3DContent operator|(const GraphicsScene3DContent lhs,
+                                                         const GraphicsScene3DContent rhs) noexcept
 {
-    return static_cast<GraphicsSceneContent>(static_cast<std::uint8_t>(lhs) | static_cast<std::uint8_t>(rhs));
+    return static_cast<GraphicsScene3DContent>(static_cast<std::uint8_t>(lhs) | static_cast<std::uint8_t>(rhs));
 }
 
-[[nodiscard]] constexpr GraphicsSceneContent operator&(const GraphicsSceneContent lhs,
-                                                       const GraphicsSceneContent rhs) noexcept
+[[nodiscard]] constexpr GraphicsScene3DContent operator&(const GraphicsScene3DContent lhs,
+                                                         const GraphicsScene3DContent rhs) noexcept
 {
-    return static_cast<GraphicsSceneContent>(static_cast<std::uint8_t>(lhs) & static_cast<std::uint8_t>(rhs));
+    return static_cast<GraphicsScene3DContent>(static_cast<std::uint8_t>(lhs) & static_cast<std::uint8_t>(rhs));
 }
 
-[[nodiscard]] constexpr bool hasSceneContent(const GraphicsSceneContent content,
-                                             const GraphicsSceneContent flag) noexcept
+[[nodiscard]] constexpr bool hasScene3DContent(const GraphicsScene3DContent content,
+                                               const GraphicsScene3DContent flag) noexcept
 {
-    return (content & flag) != GraphicsSceneContent::None;
+    return (content & flag) != GraphicsScene3DContent::None;
 }
 
 enum class ColorLayerModel
@@ -94,21 +93,33 @@ struct ImageColorView
     quint8 monoShift = 0;
 };
 
-/**
- * @brief GraphicsEngine에 멀티모달 입력을 한 번에 전달하기 위한 상위 컨테이너다.
- *
- * @details
- * 하나의 frame에 image, range, point cloud, auxiliary image를 같이 포함할 수 있다.
- * blaze나 stereo처럼 여러 modality를 함께 전달하는 센서에서 사용한다.
- */
-struct GraphicsScenePayload
+struct GraphicsSceneState
 {
-    GraphicsSceneContent content = GraphicsSceneContent::All;
     std::optional<QImage> image;
     std::optional<RangeFrame> rangeFrame;
+};
+
+struct GraphicsScene3DMeta
+{
+    std::string sourceName;
+    std::string frameId;
+    std::uint64_t frameIndex = 0;
+};
+
+/**
+ * @brief sensor-neutral 3D scene 입력 컨테이너다.
+ *
+ * @details
+ * adapter는 raw SDK 데이터를 이 구조로 변환하고, engine은 현재 display mode에 필요한
+ * resource 하나만 backend에 적용한다.
+ */
+struct GraphicsScene3D
+{
+    GraphicsScene3DContent content = GraphicsScene3DContent::All;
+    std::optional<RangeFrame> rangeFrame;
     std::optional<PointCloudData> pointCloud;
-    std::optional<QImage> intensityImage;
-    std::optional<QImage> confidenceImage;
+    std::optional<SurfaceMeshData> surfaceMesh;
+    GraphicsScene3DMeta meta;
 };
 
 /**

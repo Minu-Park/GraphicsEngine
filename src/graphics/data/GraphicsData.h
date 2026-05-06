@@ -8,6 +8,7 @@
  * types in the public rendering API.
  */
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -145,6 +146,55 @@ struct PointCloudData
         if (!rgb.empty() && rgb.size() != pointCount * 3U)
         {
             return false;
+        }
+
+        return true;
+    }
+};
+
+/**
+ * @brief 외부 SDK 타입 없이 surface/mesh 리소스를 표현하는 공통 3D 구조다.
+ *
+ * @details
+ * xyz는 point count * 3 float 배열이고, triangles는 3개 인덱스가 하나의 삼각형을 이룬다.
+ * scalars/rgb는 선택 리소스이며 point count 기준 크기만 허용한다.
+ */
+struct SurfaceMeshData
+{
+    std::vector<float> xyz;
+    std::vector<std::uint32_t> triangles;
+    std::vector<float> scalars;
+    std::vector<std::uint8_t> rgb;
+
+    [[nodiscard]] bool isValid() const
+    {
+        if (xyz.empty() || (xyz.size() % 3U) != 0U)
+        {
+            return false;
+        }
+
+        if (triangles.empty() || (triangles.size() % 3U) != 0U)
+        {
+            return false;
+        }
+
+        const std::size_t pointCount = xyz.size() / 3U;
+        if (!scalars.empty() && scalars.size() != pointCount)
+        {
+            return false;
+        }
+
+        if (!rgb.empty() && rgb.size() != pointCount * 3U)
+        {
+            return false;
+        }
+
+        for (const std::uint32_t index : triangles)
+        {
+            if (static_cast<std::size_t>(index) >= pointCount)
+            {
+                return false;
+            }
         }
 
         return true;
