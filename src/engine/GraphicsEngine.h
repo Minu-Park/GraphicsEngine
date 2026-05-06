@@ -254,6 +254,8 @@ private:
     bool m_hasLivePointCloudData = false;
     std::size_t m_livePointCloudPointCount = 0;
     std::optional<SurfaceMeshData> m_surfaceMeshData;
+    std::optional<InitialView3D> m_surfaceInitialView;
+    std::optional<InitialView3D> m_pointCloudInitialView;
     std::size_t m_surfaceMeshPointCount = 0;
     std::size_t m_surfaceMeshTriangleCount = 0;
 

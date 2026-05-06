@@ -8,6 +8,7 @@
  * types in the public rendering API.
  */
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -199,4 +200,14 @@ struct SurfaceMeshData
 
         return true;
     }
+};
+
+struct InitialView3D
+{
+    std::array<double, 3> lookDirection{0.0, 0.0, 1.0};
+    std::array<double, 3> viewUp{0.0, 1.0, 0.0};
+    double distanceScale = 1.0;
+    bool parallelProjection = false;
+
+    [[nodiscard]] bool operator==(const InitialView3D&) const = default;
 };

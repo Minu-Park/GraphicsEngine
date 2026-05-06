@@ -269,6 +269,7 @@ void GraphicsEngine::applyRangeFrame(RangeFrame&& frame)
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Range2D);
     m_hasStandaloneGeometryData = false;
     m_surfaceMeshData.reset();
+    m_surfaceInitialView.reset();
     m_surfaceMeshPointCount = 0;
     m_surfaceMeshTriangleCount = 0;
     m_imageSourcePixelText.clear();
@@ -360,6 +361,7 @@ void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
     const bool hadPointCloud = hasPointCloudData();
     m_hasStandaloneGeometryData = false;
     m_surfaceMeshData.reset();
+    m_pointCloudInitialView.reset();
     m_surfaceMeshPointCount = 0;
     m_surfaceMeshTriangleCount = 0;
     m_imageSourcePixelText.clear();
@@ -391,6 +393,7 @@ void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
     {
         if (m_hasLivePointCloudData)
         {
+            m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
             m_vtkBackend->setPointCloud(std::move(cloud));
         }
         else
@@ -413,6 +416,7 @@ void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
     refreshVisibleBackend();
     if (m_displayMode == GraphicsDisplayMode::PointCloud3D && m_hasLivePointCloudData)
     {
+        m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
         m_vtkBackend->setPointCloud(std::move(cloud));
         refreshToolBarSummary();
         refreshStatusBar();
@@ -473,6 +477,15 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
     m_hasStandaloneGeometryData = false;
     m_imageSourcePixelText.clear();
 
+    if (scene.surfaceInitialView.has_value())
+    {
+        m_surfaceInitialView = scene.surfaceInitialView;
+    }
+    if (scene.pointCloudInitialView.has_value())
+    {
+        m_pointCloudInitialView = scene.pointCloudInitialView;
+    }
+
     if (updatesRange)
     {
         if (activeRangeUpdated)
@@ -486,6 +499,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         else
         {
             m_sceneState.rangeFrame.reset();
+            m_surfaceInitialView.reset();
         }
     }
 
@@ -501,6 +515,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         {
             m_hasLivePointCloudData = false;
             m_livePointCloudPointCount = 0;
+            m_pointCloudInitialView.reset();
         }
     }
 
@@ -515,6 +530,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         else
         {
             m_surfaceMeshData.reset();
+            m_surfaceInitialView.reset();
             m_surfaceMeshPointCount = 0;
             m_surfaceMeshTriangleCount = 0;
         }
@@ -547,10 +563,12 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         case GraphicsDisplayMode::Surface3D:
             if (activeSurfaceMeshUpdated && hasSurfaceMeshData(m_surfaceMeshData))
             {
+                m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
                 m_vtkBackend->setSurfaceMesh(*m_surfaceMeshData);
             }
             else if (activeRangeUpdated && hasValidRangeFrame(m_sceneState))
             {
+                m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
                 m_vtkBackend->setRangeFrame(*m_sceneState.rangeFrame);
             }
             break;
@@ -558,6 +576,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         case GraphicsDisplayMode::PointCloud3D:
             if (livePointCloud.has_value())
             {
+                m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
                 m_vtkBackend->setPointCloud(std::move(*livePointCloud));
             }
             break;
@@ -592,6 +611,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
     refreshVisibleBackend();
     if (m_displayMode == GraphicsDisplayMode::PointCloud3D && livePointCloud.has_value())
     {
+        m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
         m_vtkBackend->setPointCloud(std::move(*livePointCloud));
         refreshToolBarSummary();
         refreshStatusBar();
@@ -600,12 +620,14 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
     {
         if (activeSurfaceMeshUpdated && hasSurfaceMeshData(m_surfaceMeshData))
         {
+            m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
             m_vtkBackend->setSurfaceMesh(*m_surfaceMeshData);
             refreshToolBarSummary();
             refreshStatusBar();
         }
         else if (activeRangeUpdated && hasValidRangeFrame(m_sceneState))
         {
+            m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
             m_vtkBackend->setRangeFrame(*m_sceneState.rangeFrame);
             refreshToolBarSummary();
             refreshStatusBar();
@@ -709,6 +731,8 @@ void GraphicsEngine::clearData()
     m_hasLivePointCloudData = false;
     m_livePointCloudPointCount = 0;
     m_surfaceMeshData.reset();
+    m_surfaceInitialView.reset();
+    m_pointCloudInitialView.reset();
     m_surfaceMeshPointCount = 0;
     m_surfaceMeshTriangleCount = 0;
     m_pointerStatusText.clear();
@@ -800,10 +824,12 @@ void GraphicsEngine::refreshVisibleBackend()
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
         if (hasValidRangeFrame(m_sceneState))
         {
+            m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
             m_vtkBackend->setRangeFrame(*m_sceneState.rangeFrame);
         }
         else if (hasSurfaceMeshData(m_surfaceMeshData))
         {
+            m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
             m_vtkBackend->setSurfaceMesh(*m_surfaceMeshData);
         }
         else if (!m_hasStandaloneGeometryData)
@@ -814,6 +840,7 @@ void GraphicsEngine::refreshVisibleBackend()
 
     case GraphicsDisplayMode::PointCloud3D:
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
+        m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
         if (!m_hasLivePointCloudData)
         {
             m_vtkBackend->clearData();

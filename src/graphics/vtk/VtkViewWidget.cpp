@@ -41,6 +41,24 @@ constexpr double kBackgroundRed = 0.11;
 constexpr double kBackgroundGreen = 0.12;
 constexpr double kBackgroundBlue = 0.14;
 
+[[nodiscard]] double vectorNorm(const std::array<double, 3>& value) noexcept
+{
+    return std::sqrt(value[0] * value[0]
+                   + value[1] * value[1]
+                   + value[2] * value[2]);
+}
+
+[[nodiscard]] std::array<double, 3> normalizedVector(const std::array<double, 3>& value) noexcept
+{
+    const double norm = vectorNorm(value);
+    if (norm <= std::numeric_limits<double>::epsilon())
+    {
+        return {0.0, 0.0, 0.0};
+    }
+
+    return {value[0] / norm, value[1] / norm, value[2] / norm};
+}
+
 struct RenderProfiler
 {
     bool enabled = qEnvironmentVariableIsSet("GRAPHICSENGINE_VTK_RENDER_PROFILE");
@@ -257,6 +275,7 @@ void VtkViewWidget::clearData()
     m_pointPicker->InitializePickList();
     m_activeActorKind = ActiveActorKind::None;
     m_initialCamera = {};
+    m_initialViewHint.reset();
     clearPickInfo();
     scheduleRender(true);
 }
@@ -423,12 +442,66 @@ void VtkViewWidget::zoomCamera(const double factor)
     scheduleRender();
 }
 
+void VtkViewWidget::setInitialViewHint(std::optional<InitialView3D> view)
+{
+    if (m_initialViewHint == view)
+    {
+        return;
+    }
+
+    m_initialViewHint = std::move(view);
+    m_initialCamera = {};
+}
+
 void VtkViewWidget::establishInitialCamera()
 {
     m_renderer->ResetCamera();
+    applyInitialViewHint();
     m_renderer->ResetCameraClippingRange();
     captureInitialCamera();
     scheduleRender();
+}
+
+void VtkViewWidget::applyInitialViewHint()
+{
+    if (!m_initialViewHint.has_value())
+    {
+        return;
+    }
+
+    const std::array<double, 3> lookDirection = normalizedVector(m_initialViewHint->lookDirection);
+    const std::array<double, 3> viewUp = normalizedVector(m_initialViewHint->viewUp);
+    if (vectorNorm(lookDirection) <= 0.0 || vectorNorm(viewUp) <= 0.0)
+    {
+        return;
+    }
+
+    vtkCamera* camera = m_renderer->GetActiveCamera();
+    std::array<double, 3> position{};
+    std::array<double, 3> focalPoint{};
+    camera->GetPosition(position.data());
+    camera->GetFocalPoint(focalPoint.data());
+
+    const std::array<double, 3> currentDirection{
+        focalPoint[0] - position[0],
+        focalPoint[1] - position[1],
+        focalPoint[2] - position[2]
+    };
+    const double distanceScale = std::max(m_initialViewHint->distanceScale,
+                                          std::numeric_limits<double>::epsilon());
+    const double distance = std::max(vectorNorm(currentDirection) * distanceScale,
+                                     std::numeric_limits<double>::epsilon());
+    const std::array<double, 3> nextPosition{
+        focalPoint[0] - lookDirection[0] * distance,
+        focalPoint[1] - lookDirection[1] * distance,
+        focalPoint[2] - lookDirection[2] * distance
+    };
+
+    camera->SetPosition(nextPosition.data());
+    camera->SetFocalPoint(focalPoint.data());
+    camera->SetViewUp(viewUp.data());
+    camera->SetParallelProjection(m_initialViewHint->parallelProjection);
+    camera->OrthogonalizeViewUp();
 }
 
 void VtkViewWidget::captureInitialCamera()

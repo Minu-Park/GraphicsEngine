@@ -120,6 +120,8 @@ struct GraphicsScene3D
     std::optional<PointCloudData> pointCloud;
     std::optional<SurfaceMeshData> surfaceMesh;
     GraphicsScene3DMeta meta;
+    std::optional<InitialView3D> surfaceInitialView;
+    std::optional<InitialView3D> pointCloudInitialView;
 };
 
 /**

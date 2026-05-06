@@ -13,10 +13,11 @@
 - `GraphicsEngineChrome`: 공용 toolbar/statusbar와 mode popup/status telemetry 관리
 - `ImageViewBackend`: 경량 `QGraphicsView` 기반 2D fast path
 - `ImageDisplayTransform`: 2D source/display image 분리와 color layer/mono view 변환
-- `RangeFrameImageConverter`: 재사용 buffer 기반 `RangeFrame -> Grayscale16 QImage` 변환
+- `RangeFrameImageConverter`: 재사용 buffer 기반 low-8bit raw `RangeFrame -> Grayscale16 QImage` 변환
 - `Range2D`: statusbar view popup 기반 `Range / Intensity / Confidence` 채널 전환
 - `VtkViewBackend`: VTK 기반 3D backend
 - `VtkViewWidget`: Surface3D / PointCloud3D / geometry 렌더링
+- `InitialView3D`: adapter가 전달하는 sensor-neutral 3D 초기 카메라 hint
 - `PointCloudRenderPath`: PointCloud3D mapper/actor/array fast lane
 - `ImageViewWidget`: 2D 전용 경량 뷰와 LineProfile overlay interaction
 - `GraphicsInputFileLoader`: 이미지, Gocator CSV, geometry 입력 분기
@@ -58,6 +59,7 @@
 - 3D point picking은 left release에서만 수행한다. hover/move 중 picker 호출 없음.
 - picked point는 overlay renderer의 고정 pixel red marker로 표시하고, view 이동 중 유지한다.
 - live frame에서는 기존 pointId가 아니라 marker 좌표 주변 nearest point로 재추적하고 statusbar 좌표도 갱신한다.
+- sensor별 3D 초기 view는 첫 3D payload 진입 또는 Reset View에만 적용한다. Surface/PointCloud 전환 시 camera reset 금지.
 - 3D drag/rotate/pan/wheel zoom 중에는 live VTK buffer apply보다 interaction을 우선하며, 현재 renderer 경계에서 해당 frame은 보관 없이 skip/drop될 수 있다.
 - all-frames 보장 또는 pending-latest 보관은 dispatcher/renderer 책임 경계 확정 후 수정한다.
 - `cmake-*`, IDE 파일, `autosync.sh`는 git 추적 대상이 아니다.

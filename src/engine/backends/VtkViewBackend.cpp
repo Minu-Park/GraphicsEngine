@@ -244,6 +244,11 @@ void VtkViewBackend::setSurfaceMesh(SurfaceMeshData&& mesh)
     setSurfaceMesh(static_cast<const SurfaceMeshData&>(mesh));
 }
 
+void VtkViewBackend::setInitialViewHint(std::optional<InitialView3D> view)
+{
+    m_widget->setInitialViewHint(std::move(view));
+}
+
 bool VtkViewBackend::loadGeometryFile(const QString& filePath)
 {
     const QString suffix = QFileInfo(filePath).suffix().toLower();
@@ -266,6 +271,7 @@ bool VtkViewBackend::loadGeometryFile(const QString& filePath)
             return;
         }
 
+        m_widget->setInitialViewHint(std::nullopt);
         m_widget->setPolyData(polyData);
         m_statusIsPointCloud = false;
         m_statusSummary = tr("Geometry %1 pts / %2 cells")

@@ -230,6 +230,16 @@ struct ScalarComponentView
     return std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z);
 }
 
+[[nodiscard]] InitialView3D blazeInitialView(const double distanceScale) noexcept
+{
+    InitialView3D view;
+    view.lookDirection = {0.0, 0.0, 1.0};
+    view.viewUp = {0.0, -1.0, 0.0};
+    view.parallelProjection = false;
+    view.distanceScale = distanceScale;
+    return view;
+}
+
 /**
  * @brief RangeFrame 생성이 필요 없는 PointCloud3D 전용 payload를 생성한다.
  *
@@ -509,6 +519,8 @@ std::optional<GraphicsScene3D> convertScene3D(
     scene.meta.sourceName = "Basler blaze";
     scene.meta.frameIndex = static_cast<std::uint64_t>(frameIndex);
     scene.meta.frameId = std::to_string(frameIndex);
+    scene.surfaceInitialView = blazeInitialView(1.0);
+    scene.pointCloudInitialView = blazeInitialView(1.15);
     if (frame.isValid())
     {
         scene.content = scene.content | GraphicsScene3DContent::RangeFrame;

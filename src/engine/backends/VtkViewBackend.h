@@ -14,6 +14,7 @@
 #include <QWidget>
 
 #include <cstddef>
+#include <optional>
 
 class QAction;
 class VtkViewWidget;
@@ -31,6 +32,7 @@ public:
     void setPointCloud(PointCloudData&& cloud);
     void setSurfaceMesh(const SurfaceMeshData& mesh);
     void setSurfaceMesh(SurfaceMeshData&& mesh);
+    void setInitialViewHint(std::optional<InitialView3D> view);
     bool loadGeometryFile(const QString& filePath);
     [[nodiscard]] static bool canLoadGeometryFile(const QString& filePath);
     void clearData();

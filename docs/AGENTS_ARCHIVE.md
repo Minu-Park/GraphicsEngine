@@ -16,6 +16,8 @@
 - `2026-04-29`: TIFF load mode, code/docs audit, toolbar brand stability, PCL PLY warning triage.
 - `2026-04-30`: process doc split, Surface feature extraction plan, docs token-budget redesign.
 - `2026-05-01`: Scene3D cleanup, dead scene hint/API removal, scratch removal.
+- `2026-05-06`: Blaze Range2D flicker 원인 확인.
+- `2026-05-06`: Blaze 3D initial camera hint 추가.
 
 ## Current Facts Snapshot
 - Public API: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D` 유지.
@@ -28,6 +30,20 @@
 - current frame policy는 `setScene3D` 직접 apply, interaction 중 renderer apply skip/drop 가능.
 
 ## Recent Work Log
+- `2026-05-06` `Blaze Range2D Flicker Check`
+  - 원인: `RangeFrameImageConverter`가 매 frame valid sample 전체 min/max로 Grayscale16 정규화. blaze range noise/outlier/invalid mask 변화가 전체 밝기 변화로 증폭.
+  - 결과: 센서 원본 정상 여부와 별개로 현재 Range2D 표시 정책상 깜박임 발생 가능. raw 직접 16bit/고정 scale 기록은 화면에서 어둡게 보임.
+  - 수정: Range2D display 변환에서 per-frame min/max 제거. Range는 raw low 8bit를 16bit grayscale로 확장, auxiliary channel은 raw 16bit clamp 유지.
+  - 범위: raw `RangeFrame`, hover/analysis, adapter, engine scene state 변경 없음.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 미반영.
+- `2026-05-06` `Blaze Initial View Hint`
+  - 원인: blaze 좌표계는 Y down/Z away인데 VTK 기본 camera reset은 sensor별 기본 view를 모름.
+  - 수정: `InitialView3D` 추가. Blaze adapter가 surface/pointcloud별 hint를 `GraphicsScene3D`에 설정. Engine이 mode별 hint cache 후 `VtkViewBackend`로 전달. `VtkViewWidget`은 첫 3D payload 또는 Reset View 때만 hint 적용.
+  - 수정: Surface render 회귀 원인인 per-frame hint invalidation을 no-op guard로 제거. Surface hint는 parallel projection 대신 perspective 유지.
+  - 정책: Surface3D/PointCloud3D 전환 중 camera reset 금지. adapter는 VTK 타입 접근 금지.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 미반영.
 - `2026-05-01` `Scene3D Cleanup`
   - 원인: `setSceneData`, `preferredSceneContent`, `GraphicsSceneContent`, scratch buffer가 current `setScene3D(GraphicsScene3D&&)` 구조와 중복.
   - 수정: dead public API/hint 제거. `GraphicsSceneState`는 image/range state만 보관.

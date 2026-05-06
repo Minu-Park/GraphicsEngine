@@ -40,6 +40,7 @@ Notes:
 - reusable `Grayscale16` buffer 유지.
 - per-pixel helper 비용 재도입 금지.
 - 원본 물리값은 `RangeFrame`에서 읽기.
+- 표시 변환은 per-frame min/max 금지. Range는 raw low 8bit 확장, auxiliary는 raw 16-bit clamp.
 
 ### Color View
 - Files: `ColorLayerCatalog`, `ImageDisplayTransform`, `GraphicsEngineChrome`.
@@ -76,6 +77,7 @@ Notes:
 - topology cache invalidation 조건 확인. hole 변화는 `validMask` 변화로 표현.
 - widget 내부 `RangeFrame` deep copy 금지.
 - scalar range 정책 변경 시 flicker/per-frame minmax 비용 확인.
+- `InitialView3D` 적용은 첫 3D payload 또는 Reset View 한정. PointCloud 전환 중 camera reset 금지.
 
 ### PointCloud3D
 - Files: `GraphicsData`, `VtkViewBackend`, `VtkViewWidget`, `PointCloudRenderPath`.
@@ -90,6 +92,7 @@ Notes:
 - picker는 left release only.
 - marker 추적은 nearest point 기준, pointId 고정 금지.
 - interaction guard policy 변경은 경계 확정 후 진행.
+- `InitialView3D` 적용은 첫 3D payload 또는 Reset View 한정. Surface 전환 중 camera reset 금지.
 
 ### File Loading
 - Files: `GraphicsInputFileLoader`, adapters, `GraphicsEngine`, `VtkViewBackend`.
@@ -118,7 +121,7 @@ Notes:
 - 화면 미갱신: `GraphicsEngine::refreshVisibleBackend()`
 - mode 비활성: `GraphicsEngine::updateModeActions()`
 - 2D 색: `ImageDisplayTransform::displayImage()`
-- Range2D 명암: `RangeFrameImageConverter::computeChannelRange()`
+- Range2D raw 표시: `RangeFrameImageConverter::convert()`
 - Surface3D 깨짐: `SurfaceRenderPath::setRangeFrame()`
 - PointCloud3D 미표시: `PointCloudData::isValid()`, `VtkViewBackend::setPointCloud()`
 - analysis 값: `AnalysisDataBuilder`, `ImageViewBackend::analysisSourceImage()`

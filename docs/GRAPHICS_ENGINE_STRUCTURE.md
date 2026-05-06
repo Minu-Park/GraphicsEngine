@@ -14,6 +14,7 @@
 - 표시 변환 결과는 backend/widget 내부 cache가 소유.
 - `GraphicsSceneState`는 image/range engine state만 보관.
 - `GraphicsScene3D`는 sensor-neutral 3D resource container.
+- `InitialView3D`는 adapter가 제공하는 sensor-neutral 초기 camera hint.
 - `SurfaceMeshData`는 engine common mesh buffer이며 VTK/PCL/SDK 타입을 노출하지 않음.
 - live `PointCloudData` full buffer는 scene state에 보관하지 않음. availability/count만 유지.
 - `VtkViewWidget`은 원본 `RangeFrame`/`PointCloudData` 중복 보관 금지.
@@ -52,7 +53,7 @@
 - Source image와 display image 분리 유지.
 - Image analysis/hover는 source 기준.
 - Range analysis/hover는 원본 `RangeFrame` active channel 기준.
-- `RangeFrameImageConverter`는 reusable buffer, detach, channel direct access, OpenMP scan/convert 경로 유지.
+- `RangeFrameImageConverter`는 reusable buffer, detach, channel direct access, Range low-8bit-to-Grayscale16 경로 유지.
 - 같은 해상도 stream에서 manual pan/zoom 유지.
 
 ## Surface3D
@@ -87,6 +88,8 @@
 - picked point는 overlay renderer red marker로 유지.
 - live frame marker는 pointId 고정 대신 이전 marker 좌표 주변 nearest point로 재추적.
 - 3D view interaction 중 actor 교체 금지.
+- sensor별 initial view는 첫 3D payload 진입 또는 명시적 Reset View에만 적용.
+- Surface3D/PointCloud3D 전환 중 camera reset 금지.
 
 ## Live Policy
 - `GraphicsScene3D`에 여러 resource가 있어도 현재 display mode resource만 backend apply.

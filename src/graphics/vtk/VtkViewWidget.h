@@ -97,6 +97,7 @@ public:
     void resetCamera();
     void zoomCamera(double factor);
     void rotateCamera(double azimuthDegrees, double elevationDegrees);
+    void setInitialViewHint(std::optional<InitialView3D> view);
 
     void setPointInspectionEnabled(bool enabled);
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
@@ -196,6 +197,7 @@ private:
     void finishTransientCameraInteraction();
     [[nodiscard]] bool hasRenderableContent() const noexcept;
     void establishInitialCamera();
+    void applyInitialViewHint();
     void captureInitialCamera();
 
 private:
@@ -209,6 +211,7 @@ private:
     std::array<double, 3> m_pickMarkerPosition{};
     ActiveActorKind m_activeActorKind = ActiveActorKind::None;
     CameraState m_initialCamera;
+    std::optional<InitialView3D> m_initialViewHint;
 
     QVBoxLayout* m_layout = nullptr;
     QVTKOpenGLNativeWidget* m_vtkWidget = nullptr;
