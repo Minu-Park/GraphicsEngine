@@ -20,6 +20,8 @@
 - `2026-05-06`: Blaze 3D initial camera hint 추가.
 - `2026-05-06`: VTK rotate toolbar icon qrc 누락 수정.
 - `2026-05-06`: Resources icon qrc 전체 대조.
+- `2026-05-06`: 모듈 경계/구조 비효율 감사.
+- `2026-05-06`: Camera UserSetLoad crash 방어.
 
 ## Current Facts Snapshot
 - Public API: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D` 유지.
@@ -32,6 +34,17 @@
 - current frame policy는 `setScene3D` 직접 apply, interaction 중 renderer apply skip/drop 가능.
 
 ## Recent Work Log
+- `2026-05-06` `Camera UserSetLoad Crash Guard`
+  - 원인: pylon camera event callback에서 GenApi node 값을 즉시 읽음. `UserSetLoad` 실행 중 node availability/value 변동과 충돌 가능.
+  - 수정: `Camera::OnCameraEvent`는 node name 전달만 수행. `QCameraWidget` command execute는 writable 재확인과 예외 방어 추가.
+  - 범위: Camera submodule 내부. GraphicsEngine public API 변경 없음.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 미반영.
+- `2026-05-06` `Module Boundary And Efficiency Audit`
+  - 확인: `src/main.cpp`, `GraphicsEngine`, 2D/3D backend, render path, adapter, Camera, IO/analysis 경계 점검.
+  - 결과: engine public API는 neutral 유지. 주요 비효율은 full Scene3D 변환, worker->GUI blocking apply, renderer interaction drop, QPixmap 변환, SurfaceMeshData const 변환.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 미반영.
 - `2026-05-06` `Resources Icon QRC Audit`
   - 확인: `resources/Icons` 100개와 `Resources.qrc` icon entry 대조.
   - 수정: `icons8-export-48.png` qrc 등록.
