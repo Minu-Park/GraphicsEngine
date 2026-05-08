@@ -123,6 +123,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
 
     applyLightSurfacePolicy();
     setDisplayOptions(m_displayOptions);
+    setSurfaceRenderOptions(m_surfaceRenderOptions);
     refreshVisibleBackend();
 }
 
@@ -860,6 +861,21 @@ GraphicsScene3DRequest GraphicsEngine::scene3DRequest() const noexcept
     }
 
     return request;
+}
+
+void GraphicsEngine::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
+{
+    m_surfaceRenderOptions = options;
+    m_vtkBackend->setSurfaceRenderOptions(m_surfaceRenderOptions);
+    if (m_displayMode == GraphicsDisplayMode::Surface3D)
+    {
+        refreshStatusBar();
+    }
+}
+
+const SurfaceRenderOptions& GraphicsEngine::surfaceRenderOptions() const noexcept
+{
+    return m_surfaceRenderOptions;
 }
 
 GraphicsDisplayMode GraphicsEngine::displayMode() const noexcept

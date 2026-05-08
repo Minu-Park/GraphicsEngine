@@ -180,6 +180,16 @@ void VtkViewBackend::setSurfaceMesh(SurfaceMeshData&& mesh)
         .arg(triangleCount);
 }
 
+void VtkViewBackend::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
+{
+    m_widget->setSurfaceRenderOptions(options);
+}
+
+const SurfaceRenderOptions& VtkViewBackend::surfaceRenderOptions() const noexcept
+{
+    return m_widget->surfaceRenderOptions();
+}
+
 void VtkViewBackend::setInitialViewHint(std::optional<InitialView3D> view)
 {
     m_widget->setInitialViewHint(std::move(view));

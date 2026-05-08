@@ -10,6 +10,7 @@
 
 #include "GraphicsSceneTypes.h"
 #include "engine/analysis/AnalysisTypes.h"
+#include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QElapsedTimer>
 #include <QString>
@@ -78,6 +79,8 @@ public:
     void setScene3D(const GraphicsScene3D& scene);
     void setScene3D(GraphicsScene3D&& scene);
     [[nodiscard]] GraphicsScene3DRequest scene3DRequest() const noexcept;
+    void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
+    [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
 
     /**
      * @brief 현재 표시 모드를 변경한다.
@@ -260,6 +263,7 @@ private:
     RangeFrameChannel m_activeChannel = RangeFrameChannel::Range;
     ImageColorView m_colorView = {ColorLayerModel::RGB, 0x07U};
     GraphicsDisplayOptions m_displayOptions;
+    SurfaceRenderOptions m_surfaceRenderOptions;
     bool m_hasStandaloneGeometryData = false;
     bool m_hasLivePointCloudData = false;
     bool m_hasLiveSurfaceMeshData = false;

@@ -9,6 +9,7 @@
  */
 
 #include "engine/GraphicsSceneTypes.h"
+#include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QString>
 #include <QWidget>
@@ -32,6 +33,8 @@ public:
     void setPointCloud(PointCloudData&& cloud);
     void setSurfaceMesh(const SurfaceMeshData& mesh);
     void setSurfaceMesh(SurfaceMeshData&& mesh);
+    void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
+    [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
     void setInitialViewHint(std::optional<InitialView3D> view);
     bool loadGeometryFile(const QString& filePath);
     [[nodiscard]] static bool canLoadGeometryFile(const QString& filePath);

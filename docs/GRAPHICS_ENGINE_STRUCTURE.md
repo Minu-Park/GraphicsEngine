@@ -46,6 +46,7 @@
 - `src/engine/range/RangeFrameImageConverter.*`: `RangeFrame` to reusable `Grayscale16 QImage`.
 - `src/engine/backends/VtkViewBackend.*`: 3D adapter, geometry async load.
 - `src/graphics/data/GraphicsData.h`: sensor-independent `RangeFrame` / `PointCloudData` / `SurfaceMeshData`.
+- `src/graphics/data/GraphicsRenderOptions.h`: sensor-independent render option structs.
 - `src/graphics/image/ImageViewWidget.*`: 2D display and interaction widget.
 - `src/graphics/vtk/VtkViewWidget.*`: 3D actor 전환, render scheduling, release picking.
 - `src/graphics/vtk/surface/SurfaceRenderPath.*`: surface/geometry VTK path.
@@ -75,7 +76,12 @@
 - Topology 불변 시 point/scalar raw float buffer만 갱신.
 - Topology build 단계에서 invalid/NaN sample은 point/cell 생성 금지.
 - finite/NaN 패턴 자체는 cache key가 아님. hole 변화는 `validMask` 변화로 표현해야 함.
-- scalar range는 현재 frame min/max auto 갱신. 정책 분리 예정.
+- `SurfaceRenderOptions`는 code-level API만 제공. UI 연결은 보류.
+- option path: `GraphicsEngine::setSurfaceRenderOptions` -> `VtkViewBackend` -> `VtkViewWidget` -> `SurfaceRenderPath`.
+- scalar range mode: `FrameAuto`, `FirstFrame`, `Fixed`.
+- color mode: `Auto`, `Rgb`, `Scalar`, `Height`, `Solid`.
+- mesh actor option: shading, solid/edge color, edge visibility, wireframe, opacity, backface culling.
+- `FrameAuto`만 매 frame scalar min/max 갱신. `FirstFrame`/`Fixed`는 range 확정 후 min/max scan 생략.
 - `setRangeFrame(const RangeFrame&)`에서 widget 내부 deep copy 없음.
 - non-point geometry 파일도 Surface path로 라우팅.
 

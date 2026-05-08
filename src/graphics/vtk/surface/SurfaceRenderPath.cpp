@@ -2,6 +2,7 @@
 
 #include <vtkActor.h>
 #include <vtkCellArray.h>
+#include <vtkDataArray.h>
 #include <vtkFloatArray.h>
 #include <vtkIdTypeArray.h>
 #include <vtkLookupTable.h>
@@ -21,10 +22,22 @@
 namespace
 {
 #if defined(GRAPHICSENGINE_HAS_OPENMP)
+#define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
 #define GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX _Pragma("omp parallel for reduction(min:minValue) reduction(max:maxValue)")
 #else
+#define GRAPHICSENGINE_OMP_PARALLEL_FOR
 #define GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
 #endif
+
+[[nodiscard]] double clampUnit(const double value) noexcept
+{
+    return std::clamp(value, 0.0, 1.0);
+}
+
+[[nodiscard]] double scalarRangeMax(const double minValue, const double maxValue) noexcept
+{
+    return (maxValue > minValue) ? maxValue : (minValue + 1.0);
+}
 
 [[nodiscard]] double rangeFrameWorldX(const RangeFrame& frame, const std::size_t index, const int x) noexcept
 {
@@ -96,13 +109,31 @@ SurfaceRenderPath::SurfaceRenderPath()
     m_mapper->SetColorModeToMapScalars();
 
     m_actor->SetMapper(m_mapper);
-    m_actor->GetProperty()->SetInterpolationToPhong();
+    applyActorOptions();
 }
 
 void SurfaceRenderPath::clear()
 {
     resetOwnedData();
     m_data->Initialize();
+    resetScalarRangeState();
+}
+
+void SurfaceRenderPath::setRenderOptions(const SurfaceRenderOptions& options)
+{
+    const bool scalarPolicyChanged = m_renderOptions.scalarRangeMode != options.scalarRangeMode
+        || m_renderOptions.fixedScalarMin != options.fixedScalarMin
+        || m_renderOptions.fixedScalarMax != options.fixedScalarMax
+        || m_renderOptions.colorMode != options.colorMode;
+
+    m_renderOptions = options;
+    if (scalarPolicyChanged)
+    {
+        resetScalarRangeState();
+    }
+
+    applyActorOptions();
+    refreshColorMapping();
 }
 
 void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
@@ -144,6 +175,8 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
         m_validIndices.reserve(expectedPoints);
     }
 
+    const bool useHeightScalars = shouldUseRangeHeightScalars();
+    const bool scanScalarRange = useHeightScalars && needsScalarRangeScan();
     bool foundValue = false;
     double minValue = std::numeric_limits<double>::max();
     double maxValue = std::numeric_limits<double>::lowest();
@@ -169,9 +202,12 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
                 m_scalars->InsertNextValue(static_cast<float>(worldZ));
                 m_pointIds[index] = pointId;
                 m_validIndices.push_back(index);
-                minValue = std::min(minValue, worldZ);
-                maxValue = std::max(maxValue, worldZ);
-                foundValue = true;
+                if (scanScalarRange)
+                {
+                    minValue = std::min(minValue, worldZ);
+                    maxValue = std::max(maxValue, worldZ);
+                    foundValue = true;
+                }
             }
         }
 
@@ -223,26 +259,48 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
 
         if (pointData != nullptr && scalarData != nullptr)
         {
-            GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
-            for (vtkIdType pointId = 0; pointId < validPointCount; ++pointId)
+            if (scanScalarRange)
             {
-                const std::size_t index = m_validIndices[static_cast<std::size_t>(pointId)];
-                const int x = static_cast<int>(index % static_cast<std::size_t>(width));
-                const int y = static_cast<int>(index / static_cast<std::size_t>(width));
-                const double worldX = rangeFrameWorldX(frame, index, x);
-                const double worldY = rangeFrameWorldY(frame, index, y);
-                const double worldZ = rangeFrameWorldZ(frame, index);
-                const vtkIdType tupleOffset = pointId * 3;
+                GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
+                for (vtkIdType pointId = 0; pointId < validPointCount; ++pointId)
+                {
+                    const std::size_t index = m_validIndices[static_cast<std::size_t>(pointId)];
+                    const int x = static_cast<int>(index % static_cast<std::size_t>(width));
+                    const int y = static_cast<int>(index / static_cast<std::size_t>(width));
+                    const double worldX = rangeFrameWorldX(frame, index, x);
+                    const double worldY = rangeFrameWorldY(frame, index, y);
+                    const double worldZ = rangeFrameWorldZ(frame, index);
+                    const vtkIdType tupleOffset = pointId * 3;
 
-                pointData[tupleOffset] = static_cast<float>(worldX);
-                pointData[tupleOffset + 1] = static_cast<float>(worldY);
-                pointData[tupleOffset + 2] = static_cast<float>(worldZ);
-                scalarData[pointId] = static_cast<float>(worldZ);
-                minValue = std::min(minValue, worldZ);
-                maxValue = std::max(maxValue, worldZ);
+                    pointData[tupleOffset] = static_cast<float>(worldX);
+                    pointData[tupleOffset + 1] = static_cast<float>(worldY);
+                    pointData[tupleOffset + 2] = static_cast<float>(worldZ);
+                    scalarData[pointId] = static_cast<float>(worldZ);
+                    minValue = std::min(minValue, worldZ);
+                    maxValue = std::max(maxValue, worldZ);
+                }
+            }
+            else
+            {
+                GRAPHICSENGINE_OMP_PARALLEL_FOR
+                for (vtkIdType pointId = 0; pointId < validPointCount; ++pointId)
+                {
+                    const std::size_t index = m_validIndices[static_cast<std::size_t>(pointId)];
+                    const int x = static_cast<int>(index % static_cast<std::size_t>(width));
+                    const int y = static_cast<int>(index / static_cast<std::size_t>(width));
+                    const double worldX = rangeFrameWorldX(frame, index, x);
+                    const double worldY = rangeFrameWorldY(frame, index, y);
+                    const double worldZ = rangeFrameWorldZ(frame, index);
+                    const vtkIdType tupleOffset = pointId * 3;
+
+                    pointData[tupleOffset] = static_cast<float>(worldX);
+                    pointData[tupleOffset + 1] = static_cast<float>(worldY);
+                    pointData[tupleOffset + 2] = static_cast<float>(worldZ);
+                    scalarData[pointId] = static_cast<float>(worldZ);
+                }
             }
 
-            foundValue = validPointCount > 0;
+            foundValue = scanScalarRange && validPointCount > 0;
         }
     }
 
@@ -253,15 +311,14 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
     m_data->GetPointData()->SetScalars(m_scalars);
     m_data->Modified();
 
-    if (foundValue)
+    if (useHeightScalars)
     {
-        maxValue = (maxValue > minValue) ? maxValue : (minValue + 1.0);
-        m_mapper->SetScalarRange(minValue, maxValue);
+        applyMappedScalarMode(foundValue, minValue, maxValue);
     }
-    m_mapper->ScalarVisibilityOn();
-    m_mapper->SetLookupTable(m_lookupTable);
-    m_mapper->UseLookupTableScalarRangeOn();
-    m_mapper->SetColorModeToMapScalars();
+    else
+    {
+        applySolidColorMode();
+    }
     m_usingExternalPolyData = false;
 }
 
@@ -305,16 +362,8 @@ void SurfaceRenderPath::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
     m_data = std::move(polyData);
     m_mapper->SetInputData(m_data);
     m_usingExternalPolyData = true;
-
-    if (m_data->GetPointData() == nullptr || m_data->GetPointData()->GetScalars() == nullptr)
-    {
-        m_mapper->ScalarVisibilityOff();
-        m_actor->GetProperty()->SetColor(0.82, 0.82, 0.86);
-    }
-    else
-    {
-        m_mapper->ScalarVisibilityOn();
-    }
+    applyActorOptions();
+    applyExternalColorMapping();
 }
 
 bool SurfaceRenderPath::hasData() const noexcept
@@ -332,6 +381,284 @@ vtkPolyData* SurfaceRenderPath::polyData() const noexcept
     return m_data;
 }
 
+const SurfaceRenderOptions& SurfaceRenderPath::renderOptions() const noexcept
+{
+    return m_renderOptions;
+}
+
+void SurfaceRenderPath::resetScalarRangeState()
+{
+    m_hasPinnedScalarRange = false;
+}
+
+void SurfaceRenderPath::applyActorOptions()
+{
+    auto* property = m_actor->GetProperty();
+    if (property == nullptr)
+    {
+        return;
+    }
+
+    property->SetOpacity(clampUnit(m_renderOptions.opacity));
+    property->SetColor(clampUnit(m_renderOptions.solidColor[0]),
+                       clampUnit(m_renderOptions.solidColor[1]),
+                       clampUnit(m_renderOptions.solidColor[2]));
+    property->SetEdgeColor(clampUnit(m_renderOptions.edgeColor[0]),
+                           clampUnit(m_renderOptions.edgeColor[1]),
+                           clampUnit(m_renderOptions.edgeColor[2]));
+    property->SetEdgeVisibility(m_renderOptions.showEdges && !m_renderOptions.wireframe);
+    property->SetBackfaceCulling(m_renderOptions.backfaceCulling);
+    if (m_renderOptions.wireframe)
+    {
+        property->SetRepresentationToWireframe();
+    }
+    else
+    {
+        property->SetRepresentationToSurface();
+    }
+
+    switch (m_renderOptions.shadingMode)
+    {
+    case SurfaceShadingMode::Flat:
+        property->SetInterpolationToFlat();
+        break;
+
+    case SurfaceShadingMode::Gouraud:
+        property->SetInterpolationToGouraud();
+        break;
+
+    case SurfaceShadingMode::Phong:
+        property->SetInterpolationToPhong();
+        break;
+    }
+}
+
+void SurfaceRenderPath::refreshColorMapping()
+{
+    if (!hasData())
+    {
+        return;
+    }
+
+    if (m_usingExternalPolyData)
+    {
+        applyExternalColorMapping();
+        return;
+    }
+
+    if (!m_meshXyz.empty() || !m_meshTriangleCells.empty())
+    {
+        applyMeshColorMapping(m_meshXyz.size() / 3U);
+        return;
+    }
+
+    applyRangeColorMapping();
+}
+
+void SurfaceRenderPath::applySolidColorMode()
+{
+    m_mapper->ScalarVisibilityOff();
+}
+
+void SurfaceRenderPath::applyDirectRgbMode()
+{
+    m_mapper->ScalarVisibilityOn();
+    m_mapper->UseLookupTableScalarRangeOff();
+    m_mapper->SetColorModeToDirectScalars();
+}
+
+void SurfaceRenderPath::applyMappedScalarMode(const bool hasValues, const double minValue, const double maxValue)
+{
+    m_mapper->ScalarVisibilityOn();
+    m_mapper->SetLookupTable(m_lookupTable);
+    m_mapper->UseLookupTableScalarRangeOn();
+    m_mapper->SetColorModeToMapScalars();
+
+    if (m_renderOptions.scalarRangeMode == SurfaceScalarRangeMode::Fixed)
+    {
+        const double rangeMin = m_renderOptions.fixedScalarMin;
+        const double rangeMax = scalarRangeMax(rangeMin, m_renderOptions.fixedScalarMax);
+        m_lookupTable->SetRange(rangeMin, rangeMax);
+        m_mapper->SetScalarRange(rangeMin, rangeMax);
+        m_hasPinnedScalarRange = true;
+        return;
+    }
+
+    if (!hasValues || (m_renderOptions.scalarRangeMode == SurfaceScalarRangeMode::FirstFrame && m_hasPinnedScalarRange))
+    {
+        return;
+    }
+
+    const double rangeMax = scalarRangeMax(minValue, maxValue);
+    m_lookupTable->SetRange(minValue, rangeMax);
+    m_mapper->SetScalarRange(minValue, rangeMax);
+    if (m_renderOptions.scalarRangeMode == SurfaceScalarRangeMode::FirstFrame)
+    {
+        m_hasPinnedScalarRange = true;
+    }
+}
+
+void SurfaceRenderPath::applyExternalColorMapping()
+{
+    vtkDataArray* scalars = (m_data != nullptr && m_data->GetPointData() != nullptr)
+        ? m_data->GetPointData()->GetScalars()
+        : nullptr;
+    if (scalars == nullptr || m_renderOptions.colorMode == SurfaceColorMode::Solid)
+    {
+        applySolidColorMode();
+        return;
+    }
+
+    const bool hasDirectRgb = vtkUnsignedCharArray::SafeDownCast(scalars) != nullptr
+        && scalars->GetNumberOfComponents() >= 3;
+    if ((m_renderOptions.colorMode == SurfaceColorMode::Auto || m_renderOptions.colorMode == SurfaceColorMode::Rgb)
+        && hasDirectRgb)
+    {
+        applyDirectRgbMode();
+        return;
+    }
+
+    if (m_renderOptions.colorMode == SurfaceColorMode::Rgb)
+    {
+        applySolidColorMode();
+        return;
+    }
+
+    double range[2]{0.0, 1.0};
+    bool hasValues = false;
+    if (needsScalarRangeScan() && scalars->GetNumberOfComponents() == 1)
+    {
+        scalars->GetRange(range, 0);
+        hasValues = true;
+    }
+    applyMappedScalarMode(hasValues, range[0], range[1]);
+}
+
+void SurfaceRenderPath::applyRangeColorMapping()
+{
+    if (!shouldUseRangeHeightScalars())
+    {
+        applySolidColorMode();
+        return;
+    }
+
+    double range[2]{0.0, 1.0};
+    bool hasValues = false;
+    if (needsScalarRangeScan() && m_scalars != nullptr && m_scalars->GetNumberOfTuples() > 0)
+    {
+        m_scalars->GetRange(range, 0);
+        hasValues = true;
+    }
+    applyMappedScalarMode(hasValues, range[0], range[1]);
+}
+
+void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
+{
+    if (shouldUseMeshRgb(pointCount))
+    {
+        auto colors = vtkSmartPointer<vtkUnsignedCharArray>::New();
+        colors->SetName("RGB");
+        colors->SetNumberOfComponents(3);
+        colors->SetArray(m_meshRgb.data(), static_cast<vtkIdType>(m_meshRgb.size()), 1);
+        m_data->GetPointData()->SetScalars(colors);
+        applyDirectRgbMode();
+        return;
+    }
+
+    if (m_renderOptions.colorMode == SurfaceColorMode::Height)
+    {
+        ensureMeshHeightScalars(pointCount);
+    }
+
+    if (shouldUseMeshScalars(pointCount))
+    {
+        std::vector<float>& activeScalars = (m_renderOptions.colorMode == SurfaceColorMode::Height)
+            ? m_meshHeightScalars
+            : m_meshScalars;
+        m_scalars = vtkSmartPointer<vtkFloatArray>::New();
+        m_scalars->SetName("Scalar");
+        m_scalars->SetNumberOfComponents(1);
+        m_scalars->SetArray(activeScalars.data(), static_cast<vtkIdType>(activeScalars.size()), 1);
+        m_data->GetPointData()->SetScalars(m_scalars);
+
+        bool hasValues = false;
+        double minValue = 0.0;
+        double maxValue = 1.0;
+        if (needsScalarRangeScan() && !activeScalars.empty())
+        {
+            const auto minmax = std::minmax_element(activeScalars.begin(), activeScalars.end());
+            minValue = *minmax.first;
+            maxValue = *minmax.second;
+            hasValues = true;
+        }
+        applyMappedScalarMode(hasValues, minValue, maxValue);
+        return;
+    }
+
+    m_data->GetPointData()->SetScalars(nullptr);
+    applySolidColorMode();
+}
+
+void SurfaceRenderPath::ensureMeshHeightScalars(const std::size_t pointCount)
+{
+    if (m_meshHeightScalars.size() == pointCount)
+    {
+        return;
+    }
+
+    m_meshHeightScalars.resize(pointCount);
+    for (std::size_t pointIndex = 0; pointIndex < pointCount; ++pointIndex)
+    {
+        m_meshHeightScalars[pointIndex] = m_meshXyz[pointIndex * 3U + 2U];
+    }
+}
+
+bool SurfaceRenderPath::needsScalarRangeScan() const noexcept
+{
+    return m_renderOptions.scalarRangeMode == SurfaceScalarRangeMode::FrameAuto
+        || (m_renderOptions.scalarRangeMode == SurfaceScalarRangeMode::FirstFrame && !m_hasPinnedScalarRange);
+}
+
+bool SurfaceRenderPath::shouldUseRangeHeightScalars() const noexcept
+{
+    return m_renderOptions.colorMode == SurfaceColorMode::Auto
+        || m_renderOptions.colorMode == SurfaceColorMode::Scalar
+        || m_renderOptions.colorMode == SurfaceColorMode::Height;
+}
+
+bool SurfaceRenderPath::shouldUseMeshRgb(const std::size_t pointCount) const noexcept
+{
+    const bool hasRgb = m_meshRgb.size() == pointCount * 3U;
+    return hasRgb
+        && (m_renderOptions.colorMode == SurfaceColorMode::Auto
+            || m_renderOptions.colorMode == SurfaceColorMode::Rgb);
+}
+
+bool SurfaceRenderPath::shouldUseMeshScalars(const std::size_t pointCount) const noexcept
+{
+    const bool hasScalars = (m_renderOptions.colorMode == SurfaceColorMode::Height)
+        ? m_meshHeightScalars.size() == pointCount
+        : m_meshScalars.size() == pointCount;
+    if (!hasScalars)
+    {
+        return false;
+    }
+
+    switch (m_renderOptions.colorMode)
+    {
+    case SurfaceColorMode::Auto:
+        return !shouldUseMeshRgb(pointCount);
+    case SurfaceColorMode::Scalar:
+    case SurfaceColorMode::Height:
+        return true;
+    case SurfaceColorMode::Rgb:
+    case SurfaceColorMode::Solid:
+        return false;
+    }
+
+    return false;
+}
+
 void SurfaceRenderPath::resetOwnedData()
 {
     m_data = vtkSmartPointer<vtkPolyData>::New();
@@ -344,9 +671,8 @@ void SurfaceRenderPath::resetOwnedData()
     m_data->SetPolys(m_triangles);
     m_data->GetPointData()->SetScalars(m_scalars);
     m_mapper->SetInputData(m_data);
-    m_mapper->ScalarVisibilityOn();
-    m_mapper->SetLookupTable(m_lookupTable);
-    m_mapper->UseLookupTableScalarRangeOn();
+    applyActorOptions();
+    applyRangeColorMapping();
     invalidateCache();
     clearMeshBuffers();
     m_usingExternalPolyData = false;
@@ -367,6 +693,7 @@ void SurfaceRenderPath::clearMeshBuffers()
 {
     m_meshXyz.clear();
     m_meshScalars.clear();
+    m_meshHeightScalars.clear();
     m_meshRgb.clear();
     m_meshTriangleCells.clear();
 }
@@ -412,41 +739,13 @@ void SurfaceRenderPath::setSurfaceMeshBuffers(std::vector<float>&& xyz,
     m_data = vtkSmartPointer<vtkPolyData>::New();
     m_data->SetPoints(m_points);
     m_data->SetPolys(m_triangles);
-
-    if (m_meshRgb.size() == pointCount * 3U)
-    {
-        auto colors = vtkSmartPointer<vtkUnsignedCharArray>::New();
-        colors->SetName("RGB");
-        colors->SetNumberOfComponents(3);
-        colors->SetArray(m_meshRgb.data(), static_cast<vtkIdType>(m_meshRgb.size()), 1);
-        m_data->GetPointData()->SetScalars(colors);
-        m_mapper->ScalarVisibilityOn();
-        m_mapper->SetColorModeToDirectScalars();
-    }
-    else if (m_meshScalars.size() == pointCount)
-    {
-        m_scalars = vtkSmartPointer<vtkFloatArray>::New();
-        m_scalars->SetName("Scalar");
-        m_scalars->SetNumberOfComponents(1);
-        m_scalars->SetArray(m_meshScalars.data(), static_cast<vtkIdType>(m_meshScalars.size()), 1);
-        m_data->GetPointData()->SetScalars(m_scalars);
-        const auto minmax = std::minmax_element(m_meshScalars.begin(), m_meshScalars.end());
-        m_mapper->SetScalarRange(*minmax.first, *minmax.second > *minmax.first ? *minmax.second : *minmax.first + 1.0);
-        m_mapper->ScalarVisibilityOn();
-        m_mapper->SetLookupTable(m_lookupTable);
-        m_mapper->UseLookupTableScalarRangeOn();
-        m_mapper->SetColorModeToMapScalars();
-    }
-    else
-    {
-        m_mapper->ScalarVisibilityOff();
-        m_actor->GetProperty()->SetColor(0.82, 0.82, 0.86);
-    }
-
     m_mapper->SetInputData(m_data);
+    applyActorOptions();
+    applyMeshColorMapping(pointCount);
     m_data->Modified();
     m_usingExternalPolyData = false;
     invalidateCache();
 }
 
+#undef GRAPHICSENGINE_OMP_PARALLEL_FOR
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX

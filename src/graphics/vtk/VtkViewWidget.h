@@ -9,6 +9,7 @@
  */
 
 #include "graphics/data/GraphicsData.h"
+#include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/vtk/pointcloud/PointCloudRenderPath.h"
 #include "graphics/vtk/surface/SurfaceRenderPath.h"
 
@@ -80,6 +81,8 @@ public:
     void setPointCloud(PointCloudData&& cloud);
     void setSurfaceMesh(const SurfaceMeshData& mesh);
     void setSurfaceMesh(SurfaceMeshData&& mesh);
+    void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
+    [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
 
     /**
      * @brief 외부 polydata를 현재 3D actor에 직접 연결한다.

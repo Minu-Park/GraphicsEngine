@@ -75,14 +75,16 @@ Notes:
 - line 좌표 clamp 후 overlay/plot 동기화.
 
 ### Surface3D
-- Files: `GraphicsData`, `VtkViewBackend`, `VtkViewWidget`, `SurfaceRenderPath`.
+- Files: `GraphicsData`, `GraphicsRenderOptions`, `VtkViewBackend`, `VtkViewWidget`, `SurfaceRenderPath`.
 - `SurfaceMeshData`는 SDK/VTK 타입 없이 유지.
+- `SurfaceRenderOptions`는 SDK/VTK 타입 없이 유지.
 - topology 불변 stream에서 VTK 재할당 금지.
 - scale/offset 반영.
 - invalid sample cell 생성 금지.
 - topology cache invalidation 조건 확인. hole 변화는 `validMask` 변화로 표현.
 - widget 내부 `RangeFrame` deep copy 금지.
-- scalar range 정책 변경 시 flicker/per-frame minmax 비용 확인.
+- `FrameAuto` 외 scalar range mode에서 per-frame min/max scan 재도입 금지.
+- Surface option UI는 아직 미연결. UI 작업 전 option 책임 범위 확인.
 - `InitialView3D` 적용은 첫 3D payload 또는 Reset View 한정. PointCloud 전환 중 camera reset 금지.
 - live `SurfaceMeshData` rvalue는 backend/render path까지 move 전달 유지.
 

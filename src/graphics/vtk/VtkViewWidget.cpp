@@ -352,6 +352,17 @@ void VtkViewWidget::setSurfaceMesh(SurfaceMeshData&& mesh)
     scheduleRender();
 }
 
+void VtkViewWidget::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
+{
+    m_surfacePath.setRenderOptions(options);
+    scheduleRender();
+}
+
+const SurfaceRenderOptions& VtkViewWidget::surfaceRenderOptions() const noexcept
+{
+    return m_surfacePath.renderOptions();
+}
+
 void VtkViewWidget::applyPointCloudData(const PointCloudData& cloud)
 {
     const bool shouldResetCamera = !hasRenderableContent();

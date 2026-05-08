@@ -16,6 +16,9 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
+- `2026-05-08`: Camera live stop button은 GUI thread join 대신 `requestStop()`만 호출. 원인: grab callback의 GUI blocking apply와 stop join deadlock.
+- `2026-05-08`: `SurfaceRenderOptions` code-level API 추가. scalar range/color/mesh actor options는 Engine->Backend->Widget->SurfaceRenderPath 경로, UI는 보류.
+- `2026-05-08`: frame admission/apply 측정은 live 성능 저하 재현 또는 drop gate 검토 전까지 보류. 다음 focus는 Surface3D scalar range 정책.
 - `2026-05-08`: 문서/레거시 주석 압축. `SCENE3D_REFACTOR_PLAN.md` 삭제, Scene3D 계약은 structure 문서로 흡수.
 - `2026-05-08`: interaction 중 RangeFrame/PointCloud apply guard, scheduled render guard, pointer interaction state/timer 제거.
 - `2026-05-08`: `BlazeScene3DAdapter` template dispatch 적용. callback은 `scene3DAdapter.convert(...)`만 호출.

@@ -13,10 +13,12 @@
 - `AGENTS_ARCHIVE.md`: 압축 이력. 현재 구현 판단용으로 기본 읽기 금지.
 
 ## Current Focus
-1. frame admission/apply 측정.
-2. Surface3D scalar range 정책 분리.
-3. geometry async loading status/cancel 정책.
-4. sensor별 `GraphicsScene3D` adapter.
+1. geometry async loading status/cancel 정책.
+2. sensor별 `GraphicsScene3D` adapter.
+
+## Deferred Focus
+- frame admission/apply 측정: live 성능 저하 재현 또는 drop gate 검토 전까지 보류.
+- Surface3D option UI: code-level `SurfaceRenderOptions` 적용 이후로 보류.
 
 ## Process
 - 시작 전 `git status --short`.
@@ -33,8 +35,8 @@
 - 성능 관련 계획은 측정 지점과 회귀 방지 조건을 같이 적기.
 
 ## Decision Queue
-- frame admission/apply: `cam->ready()` backpressure와 current context 기준. interaction 중 live apply/render drop 없음.
+- frame admission/apply: 현재 보류. 필요 시 `cam->ready()` backpressure, adapter convert, GUI apply, VTK render 구간 분리 측정.
 - non-interaction frame path: 불필요한 drop gate 추가 금지. 변경 전 측정 필요.
-- Surface3D scalar range: 현재 frame min/max auto. flicker/per-frame 비용 분리 필요.
+- Surface3D scalar range: code-level `SurfaceRenderOptions`로 `FrameAuto`/`FirstFrame`/`Fixed` 분리. UI는 보류.
 - Surface3D style/invalid-gap 옵션: 내부 옵션부터. public API 승격은 보류.
 - geometry async UX: loading status/cancel 정책 미연결.

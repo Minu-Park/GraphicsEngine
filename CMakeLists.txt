@@ -75,6 +75,7 @@ qt_add_executable(GraphicsEngine
     src/engine/analysis/AnalysisDialogManager.h
     src/engine/analysis/AnalysisTypes.h
     src/graphics/data/GraphicsData.h
+    src/graphics/data/GraphicsRenderOptions.h
     src/graphics/plot/PlotViewWidget.cpp
     src/graphics/plot/PlotViewWidget.h
     src/graphics/plot/StatisticsTableWidget.cpp
