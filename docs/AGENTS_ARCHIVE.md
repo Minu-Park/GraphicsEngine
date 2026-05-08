@@ -29,6 +29,7 @@
 - `2026-05-06`: docs/current structure boundary audit.
 - `2026-05-06`: frame policy philosophy 정정.
 - `2026-05-08`: Scene3D adapter template 경유 완료.
+- `2026-05-08`: interaction 중 live VTK apply/render drop guard 제거.
 
 ## Current Facts Snapshot
 - Public API: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D` 유지.
@@ -38,10 +39,16 @@
 - PointCloud3D는 `vtkPolyDataMapper + single Verts cell + direct XYZ/RGB bind`.
 - OpenMP는 필수 빌드 의존성.
 - live PointCloud3D full buffer는 engine scene state에 보관하지 않음.
-- current frame policy는 `setScene3D` 직접 apply, interaction 중 renderer apply skip/drop 가능.
+- current frame policy는 `setScene3D` 직접 apply, interaction 중 live VTK apply/render drop guard 없음.
 - `모든 프레임`은 `cam->ready()` backpressure와 current display/request context에서 admission된 frame 기준.
 
 ## Recent Work Log
+- `2026-05-08` `Interaction Drop Guard Removal`
+  - 수정: `VtkViewWidget` interaction 중 RangeFrame/PointCloud apply guard, scheduled render guard, pointer interaction state/timer 제거.
+  - 원인: interaction 중 실제 render 안정성 확인 필요. renderer-side drop 정책 제거 지시.
+  - 결과: live apply/render가 interaction 중에도 진행. picker는 left release click 판정만 유지.
+  - public API: 변경 없음.
+  - git 반영 여부: 미반영.
 - `2026-05-08` `Scene3D Adapter Template Dispatch`
   - 원인: `main.cpp` 3D callback이 request-driven 변환은 쓰지만 sensor adapter 경계 없이 converter/free function을 직접 노출.
   - 수정: `BlazeScene3DAdapter`로 파일/class 정리. callback은 `scene3DAdapter.convert(...)`만 호출.
@@ -53,14 +60,14 @@
 - `2026-05-06` `Frame Policy Philosophy Update`
   - 원인: 이전 문서가 `모든 프레임`을 raw sensor frame 전체로 읽힐 수 있게 표현.
   - 정정: `cam->ready()` backpressure와 current context 기준의 admission frame으로 정의.
-  - 정정: 3D interaction 중 renderer apply skip/drop은 GUI/OpenGL contention 방지를 위해 허용.
+  - 정정 당시: 3D interaction 중 renderer apply skip/drop 허용. 2026-05-08 제거됨.
   - 범위: 문서 정책만. 코드 변경 없음.
   - git 반영 여부: 미반영.
 - `2026-05-06` `Docs Current Structure Boundary Audit`
   - 원인: 문서에 완료된 Scene3D refactor checklist, 오래된 뼈대/향후 표현, frame-policy 후보 문장이 남음.
   - 수정: README/process/structure/guide/Scene3D plan을 current keyword 중심으로 압축.
   - 확인: public API는 neutral 유지. source/display 분리 유지. live 3D full buffer는 engine 미보관 방향 유지.
-  - 정정 전 보고: renderer interaction guard의 frame skip/drop 가능성을 all-frame 우선 철학과 충돌 후보로 분류.
+  - 정정 전 보고: renderer interaction guard의 frame skip/drop 가능성을 all-frame 우선 철학과 충돌 후보로 분류. 2026-05-08 제거됨.
   - 검증: `git diff --check`.
   - git 반영 여부: 미반영.
 - `2026-05-06` `Request-Driven Scene3D Adapter Boundary`
@@ -99,7 +106,7 @@
   - git 반영 여부: 미반영.
 - `2026-05-06` `Module Boundary And Efficiency Audit`
   - 확인: `src/main.cpp`, `GraphicsEngine`, 2D/3D backend, render path, adapter, Camera, IO/analysis 경계 점검.
-  - 결과: engine public API는 neutral 유지. 주요 비효율은 full Scene3D 변환, worker->GUI blocking apply, renderer interaction drop, QPixmap 변환, SurfaceMeshData const 변환.
+  - 결과: engine public API는 neutral 유지. 당시 주요 비효율은 full Scene3D 변환, worker->GUI blocking apply, renderer interaction drop(2026-05-08 제거), QPixmap 변환, SurfaceMeshData const 변환.
   - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
   - git 반영 여부: 미반영.
 - `2026-05-06` `Resources Icon QRC Audit`

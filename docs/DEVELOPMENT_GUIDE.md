@@ -66,7 +66,7 @@ Notes:
 - live point cloud full buffer engine scene state 보관 금지.
 - live surface mesh full buffer engine scene state 보관 금지. 정적 재표시는 `meta.retainSurfaceMesh=true`.
 - worker thread에서 `scene3DRequest()`/public setter 호출 시 GUI blocking 비용 확인.
-- 3D interaction 중 renderer apply skip/drop은 허용. interaction 외 drop gate 추가는 측정 후 진행.
+- 3D interaction 중 renderer apply/render drop 없음. interaction 외 drop gate 추가는 측정 후 진행.
 
 ### Analysis / Plot
 - Files: `engine/analysis/*`, `graphics/plot/*`, `ImageViewWidget`.
@@ -98,7 +98,7 @@ Notes:
 - actor/picker 재구성은 actor 종류 변경 때만 허용.
 - picker는 left release only.
 - marker 추적은 nearest point 기준, pointId 고정 금지.
-- interaction guard는 성능 보호 장치로 유지. non-interaction frame drop과 분리해서 판단.
+- interaction apply/render guard 없음. non-interaction frame drop과 분리해서 판단.
 - `InitialView3D` 적용은 첫 3D payload 또는 Reset View 한정. Surface 전환 중 camera reset 금지.
 
 ### File Loading

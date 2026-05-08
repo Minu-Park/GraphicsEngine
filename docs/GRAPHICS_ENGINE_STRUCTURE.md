@@ -111,7 +111,7 @@
 - 정적 surface mesh 재표시가 필요하면 adapter/caller가 `meta.retainSurfaceMesh=true` 설정.
 - `surfaceMesh + rangeFrame` 동시 입력은 mesh를 explicit display source로 선택.
 - worker thread 호출 시 `GraphicsEngine` public setter가 GUI thread apply를 처리.
-- 3D interaction 중 `VtkViewWidget`은 GUI/OpenGL contention 방지를 위해 live VTK buffer apply skip/drop 가능.
+- 3D interaction 중 `VtkViewWidget`은 live VTK buffer apply/render를 진행한다. interaction 전용 apply/render drop 없음.
 - interaction 외 추가 drop/admission gate는 측정과 경계 확인 후 `GraphicsEngine`/renderer 내부에서만 수정.
 
 ## Geometry / Files

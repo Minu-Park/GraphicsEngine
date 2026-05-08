@@ -160,11 +160,6 @@ private:
     void applyPointCloudData(PointCloudData&& cloud);
 
     /**
-     * @brief drag/rotate/pan 등 현재 포인터 interaction 중인지 반환한다.
-     */
-    [[nodiscard]] bool isPointerInteractionActive() const noexcept;
-
-    /**
      * @brief 현재 데이터 종류에 맞춰 actor와 pick list를 정리한다.
      */
     void applyActiveActor();
@@ -179,24 +174,6 @@ private:
     [[nodiscard]] QString pickInfoText(vtkPolyData* activeData, vtkIdType pointId, const double point[3]) const;
     void scheduleRender(bool allowEmpty = false);
     void beginInteractiveResize();
-
-    /**
-     * @brief wheel zoom 같은 짧은 카메라 조작 동안 stream frame 적용을 일시 중지한다.
-     *
-     * @details
-     * QVTK interactor의 카메라 render와 live point-cloud VTK buffer 갱신이 같은 GUI/OpenGL
-     * thread에서 경쟁하지 않도록 transient interaction 상태를 켠다.
-     */
-    void beginTransientCameraInteraction();
-
-    /**
-     * @brief 짧은 카메라 조작이 끝난 뒤 live point-cloud 적용을 다시 허용한다.
-     *
-     * @details
-     * 마우스 버튼이 계속 눌린 drag/rotate/pan 상태면 interaction 상태를 유지하고,
-     * 버튼이 없는 wheel zoom settle 상태에서만 transient flag를 해제한다.
-     */
-    void finishTransientCameraInteraction();
     [[nodiscard]] bool hasRenderableContent() const noexcept;
     void establishInitialCamera();
     void applyInitialViewHint();
@@ -206,7 +183,6 @@ private:
     bool m_pointInspectionEnabled = false;
     bool m_renderQueued = false;
     bool m_resizeInProgress = false;
-    bool m_pointerInteractionActive = false;
     bool m_hasPickMarker = false;
     vtkIdType m_pickMarkerPointId = -1;
     ActiveActorKind m_pickMarkerActorKind = ActiveActorKind::None;
@@ -218,7 +194,6 @@ private:
     QVBoxLayout* m_layout = nullptr;
     QVTKOpenGLNativeWidget* m_vtkWidget = nullptr;
     QTimer* m_resizeSettledTimer = nullptr;
-    QTimer* m_interactionSettledTimer = nullptr;
     QString m_pickInfoText;
 
     vtkSmartPointer<vtkGenericOpenGLRenderWindow> m_renderWindow;

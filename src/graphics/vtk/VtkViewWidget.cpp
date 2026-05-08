@@ -1,12 +1,10 @@
 #include "VtkViewWidget.h"
 
-#include <QApplication>
 #include <QDebug>
 #include <QElapsedTimer>
 #include <QMouseEvent>
 #include <QResizeEvent>
 #include <QVBoxLayout>
-#include <QWheelEvent>
 
 #include <QVTKOpenGLNativeWidget.h>
 
@@ -193,8 +191,6 @@ public:
 
 signals:
     void mouseReleased(const QPoint& position);
-    void pointerInteractionChanged(bool active);
-    void cameraInteractionPulse();
     void resized();
 
 protected:
@@ -203,7 +199,6 @@ protected:
         m_pressPosition = event->position().toPoint();
         m_pressMoved = false;
         QVTKOpenGLNativeWidget::mousePressEvent(event);
-        emit pointerInteractionChanged(true);
     }
 
     void mouseMoveEvent(QMouseEvent* event) override
@@ -220,7 +215,6 @@ protected:
         const bool leftClickRelease = event->button() == Qt::LeftButton && !m_pressMoved;
         const QPoint releasePosition = event->position().toPoint();
         QVTKOpenGLNativeWidget::mouseReleaseEvent(event);
-        emit pointerInteractionChanged(event->buttons() != Qt::NoButton);
         if (leftClickRelease && event->buttons() == Qt::NoButton)
         {
             emit mouseReleased(releasePosition);
@@ -231,19 +225,6 @@ protected:
     {
         QVTKOpenGLNativeWidget::resizeEvent(event);
         emit resized();
-    }
-
-    void wheelEvent(QWheelEvent* event) override
-    {
-        emit cameraInteractionPulse();
-        QVTKOpenGLNativeWidget::wheelEvent(event);
-        emit cameraInteractionPulse();
-    }
-
-    void leaveEvent(QEvent* event) override
-    {
-        QVTKOpenGLNativeWidget::leaveEvent(event);
-        emit pointerInteractionChanged(false);
     }
 
 private:
@@ -285,11 +266,6 @@ void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
     if (!frame.isValid())
     {
         throw std::invalid_argument("VtkViewWidget::setFrame received an invalid RangeFrame.");
-    }
-
-    if (isPointerInteractionActive() && hasRenderableContent())
-    {
-        return;
     }
 
     const bool shouldResetCamera = !hasRenderableContent();
@@ -378,11 +354,6 @@ void VtkViewWidget::setSurfaceMesh(SurfaceMeshData&& mesh)
 
 void VtkViewWidget::applyPointCloudData(const PointCloudData& cloud)
 {
-    if (isPointerInteractionActive() && hasRenderableContent())
-    {
-        return;
-    }
-
     const bool shouldResetCamera = !hasRenderableContent();
     rebuildPointCloudPipeline(cloud);
     applyActiveActor();
@@ -395,11 +366,6 @@ void VtkViewWidget::applyPointCloudData(const PointCloudData& cloud)
 
 void VtkViewWidget::applyPointCloudData(PointCloudData&& cloud)
 {
-    if (isPointerInteractionActive() && hasRenderableContent())
-    {
-        return;
-    }
-
     const bool shouldResetCamera = !hasRenderableContent();
     rebuildPointCloudPipeline(std::move(cloud));
     applyActiveActor();
@@ -604,9 +570,6 @@ void VtkViewWidget::initializeWidget()
     m_resizeSettledTimer = new QTimer(this);
     m_resizeSettledTimer->setSingleShot(true);
     m_resizeSettledTimer->setInterval(120);
-    m_interactionSettledTimer = new QTimer(this);
-    m_interactionSettledTimer->setSingleShot(true);
-    m_interactionSettledTimer->setInterval(120);
 
     m_vtkWidget->setRenderWindow(m_renderWindow);
     m_renderWindow->SetNumberOfLayers(2);
@@ -647,25 +610,6 @@ void VtkViewWidget::initializeWidget()
     {
         updatePickInfo(position);
     });
-    connect(trackingWidget, &TrackingVtkWidget::pointerInteractionChanged, this, [this](const bool active)
-    {
-        m_pointerInteractionActive = active;
-        if (active)
-        {
-            if (m_interactionSettledTimer != nullptr)
-            {
-                m_interactionSettledTimer->stop();
-            }
-        }
-        else
-        {
-            scheduleRender();
-        }
-    });
-    connect(trackingWidget, &TrackingVtkWidget::cameraInteractionPulse, this, [this]()
-    {
-        beginTransientCameraInteraction();
-    });
     connect(trackingWidget, &TrackingVtkWidget::resized, this, [this]()
     {
         beginInteractiveResize();
@@ -674,10 +618,6 @@ void VtkViewWidget::initializeWidget()
     {
         m_resizeInProgress = false;
         scheduleRender();
-    });
-    connect(m_interactionSettledTimer, &QTimer::timeout, this, [this]()
-    {
-        finishTransientCameraInteraction();
     });
 
     applyActiveActor();
@@ -693,14 +633,6 @@ void VtkViewWidget::rebuildPointCloudPipeline(PointCloudData&& cloud)
 {
     m_pointCloudPath.setPointCloud(std::move(cloud));
     updatePickMarkerFromActiveData();
-}
-
-bool VtkViewWidget::isPointerInteractionActive() const noexcept
-{
-    return m_pointerInteractionActive
-        || (m_vtkWidget != nullptr
-            && m_vtkWidget->underMouse()
-            && QApplication::mouseButtons() != Qt::NoButton);
 }
 
 void VtkViewWidget::applyActiveActor()
@@ -750,7 +682,6 @@ void VtkViewWidget::applyActiveActor()
 void VtkViewWidget::updatePickInfo(const QPoint& widgetPosition)
 {
     if (!m_pointInspectionEnabled
-        || m_pointerInteractionActive
         || m_resizeInProgress
         || m_vtkWidget == nullptr
         || !m_vtkWidget->isVisible()
@@ -939,15 +870,6 @@ void VtkViewWidget::scheduleRender(const bool allowEmpty)
             return;
         }
 
-        if (!allowEmpty && isPointerInteractionActive())
-        {
-            if (m_interactionSettledTimer != nullptr)
-            {
-                m_interactionSettledTimer->start();
-            }
-            return;
-        }
-
         RenderProfiler& profiler = renderProfiler();
         QElapsedTimer renderTimer;
         if (profiler.enabled)
@@ -978,24 +900,6 @@ void VtkViewWidget::beginInteractiveResize()
     if (m_resizeSettledTimer != nullptr)
     {
         m_resizeSettledTimer->start();
-    }
-}
-
-void VtkViewWidget::beginTransientCameraInteraction()
-{
-    m_pointerInteractionActive = true;
-    if (m_interactionSettledTimer != nullptr)
-    {
-        m_interactionSettledTimer->start();
-    }
-}
-
-void VtkViewWidget::finishTransientCameraInteraction()
-{
-    if (QApplication::mouseButtons() == Qt::NoButton)
-    {
-        m_pointerInteractionActive = false;
-        scheduleRender();
     }
 }
 
