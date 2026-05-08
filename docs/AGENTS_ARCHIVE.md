@@ -28,6 +28,7 @@
 - `2026-05-06`: request-driven Scene3D adapter 경계 추가.
 - `2026-05-06`: docs/current structure boundary audit.
 - `2026-05-06`: frame policy philosophy 정정.
+- `2026-05-08`: Scene3D adapter template 경유 완료.
 
 ## Current Facts Snapshot
 - Public API: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D` 유지.
@@ -41,6 +42,14 @@
 - `모든 프레임`은 `cam->ready()` backpressure와 current display/request context에서 admission된 frame 기준.
 
 ## Recent Work Log
+- `2026-05-08` `Scene3D Adapter Template Dispatch`
+  - 원인: `main.cpp` 3D callback이 request-driven 변환은 쓰지만 sensor adapter 경계 없이 converter/free function을 직접 노출.
+  - 수정: `BlazeScene3DAdapter`로 파일/class 정리. callback은 `scene3DAdapter.convert(...)`만 호출.
+  - 수정: `Scene3DAdapter` CRTP public `convert(...)` 경로만 외부 노출. sensor별 구현 함수는 private + friend로 제한.
+  - 수정: 변환 입력에서 metadata 전용 `frameCnt` 제거.
+  - 결과: request snapshot -> sensor adapter -> neutral `GraphicsScene3D` -> `setScene3D` 경로 완료.
+  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
+  - git 반영 여부: 미반영.
 - `2026-05-06` `Frame Policy Philosophy Update`
   - 원인: 이전 문서가 `모든 프레임`을 raw sensor frame 전체로 읽힐 수 있게 표현.
   - 정정: `cam->ready()` backpressure와 current context 기준의 admission frame으로 정의.

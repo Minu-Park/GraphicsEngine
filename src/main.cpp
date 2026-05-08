@@ -1,5 +1,5 @@
 #include "engine/GraphicsEngine.h"
-#include "engine/adapters/Basler/Blaze/BlazeScene3DConverter.h"
+#include "engine/adapters/Basler/Blaze/BlazeScene3DAdapter.h"
 
 #include <QApplication>
 #include <QDockWidget>
@@ -65,15 +65,17 @@ int main(int argc, char* argv[])
         cam->ready();
     });
 
-    const auto grab3DCallbackId = cam->registerGrab3DCallback([widget, cam](const Pylon::CPylonDataContainer& container, size_t frameCnt) {
-        const GraphicsScene3DRequest request = widget->scene3DRequest();
-        auto scene = convertScene3D(container, frameCnt, request);
-        if (scene.has_value())
-        {
-            widget->setScene3D(std::move(*scene));
-        }
-        cam->ready();
-    });
+    const BlazeScene3DAdapter scene3DAdapter;
+    const auto grab3DCallbackId = cam->registerGrab3DCallback(
+        [widget, cam, scene3DAdapter](const Pylon::CPylonDataContainer& container, size_t) {
+            const GraphicsScene3DRequest request = widget->scene3DRequest();
+            auto scene = scene3DAdapter.convert(container, request);
+            if (scene.has_value())
+            {
+                widget->setScene3D(std::move(*scene));
+            }
+            cam->ready();
+        });
 
     QObject::connect(&app, &QCoreApplication::aboutToQuit, [&]() {
         cam->deregisterGrabCallback(grabCallbackId);

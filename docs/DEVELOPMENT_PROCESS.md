@@ -13,11 +13,10 @@
 - `AGENTS_ARCHIVE.md`: 압축 이력. 현재 구현 판단용으로 기본 읽기 금지.
 
 ## Current Focus
-1. request-driven `GraphicsScene3D` adapter 경계 검증.
-2. frame admission/drop 책임 경계와 interaction 예외 관리.
-3. Surface3D scalar range 정책 분리.
-4. geometry async loading status/cancel 정책.
-5. sensor별 `GraphicsScene3D` adapter 추가.
+1. frame admission/drop 책임 경계와 interaction 예외 관리.
+2. Surface3D scalar range 정책 분리.
+3. geometry async loading status/cancel 정책.
+4. sensor별 `GraphicsScene3D` adapter 추가.
 
 ## Active Plan Documents
 - `SCENE3D_REFACTOR_PLAN.md`: current neutral 3D contract, request policy, boundary keywords.

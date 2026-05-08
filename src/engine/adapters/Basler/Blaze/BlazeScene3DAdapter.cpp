@@ -1,10 +1,9 @@
-#include "BlazeScene3DConverter.h"
+#include "BlazeScene3DAdapter.h"
 
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -23,6 +22,45 @@ struct Coord3DPoint
     float y;
     float z;
 };
+
+struct BlazeScene3DOptions
+{
+    constexpr BlazeScene3DOptions(const bool flipVertical = false,
+                                  const bool flipHorizontal = false,
+                                  const bool rotatePointCloudAroundX180 = false,
+                                  const GraphicsScene3DContent content = GraphicsScene3DContent::All,
+                                  const bool includeRangeAuxiliaryChannels = true,
+                                  const bool includePointCloudColors = true) noexcept
+        : flipVertical(flipVertical)
+        , flipHorizontal(flipHorizontal)
+        , rotatePointCloudAroundX180(rotatePointCloudAroundX180)
+        , content(content)
+        , includeRangeAuxiliaryChannels(includeRangeAuxiliaryChannels)
+        , includePointCloudColors(includePointCloudColors)
+    {
+    }
+
+    bool flipVertical;
+    bool flipHorizontal;
+    bool rotatePointCloudAroundX180;
+    GraphicsScene3DContent content;
+    bool includeRangeAuxiliaryChannels;
+    bool includePointCloudColors;
+};
+
+[[nodiscard]] constexpr BlazeScene3DOptions blazeScene3DOptionsFromRequest(
+    const GraphicsScene3DRequest& request,
+    const bool flipVertical = false,
+    const bool flipHorizontal = false,
+    const bool rotatePointCloudAroundX180 = false) noexcept
+{
+    return BlazeScene3DOptions(flipVertical,
+                               flipHorizontal,
+                               rotatePointCloudAroundX180,
+                               request.content,
+                               request.includeRangeAuxiliaryChannels,
+                               request.includePointCloudColors);
+}
 
 [[nodiscard]] Pylon::CPylonDataComponent findComponentByType(
     const Pylon::CPylonDataContainer& container,
@@ -369,11 +407,8 @@ struct ScalarComponentView
     return cloud;
 }
 
-}
-
-std::optional<GraphicsScene3D> convertScene3D(
+std::optional<GraphicsScene3D> buildScene3D(
     const Pylon::CPylonDataContainer& container,
-    const std::size_t frameIndex,
     const BlazeScene3DOptions& options)
 {
     const bool wantsRangeFrame = hasScene3DContent(options.content, GraphicsScene3DContent::RangeFrame);
@@ -416,7 +451,6 @@ std::optional<GraphicsScene3D> convertScene3D(
         frame.height = static_cast<int>(height);
         frame.zScaleMm = options.rotatePointCloudAroundX180 ? -1.0 : 1.0;
         frame.sensorType = "Basler blaze";
-        frame.frameId = std::to_string(frameIndex);
         frame.zValues.resize(pixelCount);
         frame.xValues.resize(pixelCount);
         frame.yValues.resize(pixelCount);
@@ -517,8 +551,6 @@ std::optional<GraphicsScene3D> convertScene3D(
     GraphicsScene3D scene;
     scene.content = GraphicsScene3DContent::None;
     scene.meta.sourceName = "Basler blaze";
-    scene.meta.frameIndex = static_cast<std::uint64_t>(frameIndex);
-    scene.meta.frameId = std::to_string(frameIndex);
     scene.surfaceInitialView = blazeInitialView(1.0);
     scene.pointCloudInitialView = blazeInitialView(1.15);
     if (frame.isValid())
@@ -540,25 +572,18 @@ std::optional<GraphicsScene3D> convertScene3D(
     return scene;
 }
 
-std::optional<GraphicsScene3D> convertScene3D(
+}
+
+std::optional<GraphicsScene3D> BlazeScene3DAdapter::convertScene3D(
     const Pylon::CPylonDataContainer& container,
-    const std::size_t frameIndex,
-    const GraphicsScene3DRequest& request)
+    const GraphicsScene3DRequest& request) const
 {
-    auto scene = convertScene3D(container, frameIndex, blazeScene3DOptionsFromRequest(request));
+    auto scene = buildScene3D(container, blazeScene3DOptionsFromRequest(request));
     if (scene.has_value())
     {
         scene->meta.retainSurfaceMesh = request.retainSurfaceMesh;
     }
     return scene;
-}
-
-std::optional<GraphicsScene3D> BlazeScene3DConverter::convertScene3D(
-    const Pylon::CPylonDataContainer& container,
-    const std::size_t frameIndex,
-    const GraphicsScene3DRequest& request) const
-{
-    return ::convertScene3D(container, frameIndex, request);
 }
 
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR

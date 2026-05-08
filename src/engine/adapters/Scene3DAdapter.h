@@ -16,10 +16,9 @@ class Scene3DAdapter
 public:
     [[nodiscard]] std::optional<GraphicsScene3D> convert(
         const Source& source,
-        const std::size_t frameIndex,
         const GraphicsScene3DRequest& request) const
     {
-        return static_cast<const Derived&>(*this).convertScene3D(source, frameIndex, request);
+        return static_cast<const Derived&>(*this).convertScene3D(source, request);
     }
 
 protected:
