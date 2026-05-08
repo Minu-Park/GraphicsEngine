@@ -3,7 +3,7 @@
 ## Purpose
 - 개발 계획, current focus, 작업 프로세스의 source of truth.
 - 루트 `AGENTS.md`는 자동 주입용 최소 규칙만 유지.
-- 현재 구조는 `GRAPHICS_ENGINE_STRUCTURE.md`, 수정 체크리스트는 `DEVELOPMENT_GUIDE.md`, 과거 로그는 `AGENTS_ARCHIVE.md`.
+- 현재 구조는 `GRAPHICS_ENGINE_STRUCTURE.md`, 수정 체크리스트는 `DEVELOPMENT_GUIDE.md`, 압축 이력은 `AGENTS_ARCHIVE.md`.
 
 ## Documentation Architecture
 - `AGENTS.md`: 불변 규칙, 문서 라우팅, 사용자 응답 스타일.
@@ -13,13 +13,10 @@
 - `AGENTS_ARCHIVE.md`: 압축 이력. 현재 구현 판단용으로 기본 읽기 금지.
 
 ## Current Focus
-1. frame admission/apply 책임 경계와 실제 render 안정성 측정.
+1. frame admission/apply 측정.
 2. Surface3D scalar range 정책 분리.
 3. geometry async loading status/cancel 정책.
-4. sensor별 `GraphicsScene3D` adapter 추가.
-
-## Active Plan Documents
-- `SCENE3D_REFACTOR_PLAN.md`: current neutral 3D contract, request policy, boundary keywords.
+4. sensor별 `GraphicsScene3D` adapter.
 
 ## Process
 - 시작 전 `git status --short`.
@@ -27,7 +24,7 @@
 - public API 변경 여부 먼저 판단.
 - 책임 경계가 불명확하면 수정 전 협의.
 - 수정 후 `git diff --check`와 필요한 최소 빌드/검증 실행.
-- 턴 종료 전 `AGENTS_ARCHIVE.md`에 public API/구조/성능/git 여부 중심으로 기록.
+- 턴 종료 전 `AGENTS_ARCHIVE.md`에 고신호 변경만 1줄 기록.
 
 ## Planning Rules
 - 계획은 이 문서에만 기록.

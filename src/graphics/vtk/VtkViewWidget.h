@@ -36,9 +36,8 @@ class vtkRenderer;
  * @brief 범용 range/point cloud 데이터를 3D로 표시하는 재사용 가능한 Qt 위젯이다.
  *
  * @details
- * VtkViewWidget은 내부에 VTK render window를 보유한 QWidget이며,
- * QMainWindow, QDockWidget, custom panel 등 어느 Qt 컨테이너에도 붙일 수 있도록 설계한다.
- * 현재 단계에서는 최소 뼈대에 집중하고, 이후 센서별 adapter와 전처리 파이프라인을 연결한다.
+ * VtkViewWidget은 내부에 VTK render window를 보유한 QWidget이며
+ * actor 전환, render scheduling, release picking만 담당한다.
  */
 class VtkViewWidget final : public QWidget
 {

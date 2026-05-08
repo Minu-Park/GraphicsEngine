@@ -1,7 +1,7 @@
 # GraphicsEngine Agent Guide
 
 ## Core
-- 범용 멀티모달 시각화 엔진: image, range frame, point cloud, 향후 scene data.
+- 범용 멀티모달 시각화 엔진: image, range frame, point cloud, scene data.
 - 센서 종속 코드는 adapter에 격리.
 - 최우선은 실제 스트림 성능. 시각 완성도는 다음.
 
@@ -18,7 +18,7 @@
 - 계획/current focus/프로세스: `docs/DEVELOPMENT_PROCESS.md`
 - 구조/소유권/핫패스: `docs/GRAPHICS_ENGINE_STRUCTURE.md`
 - 수정 체크리스트/빌드: `docs/DEVELOPMENT_GUIDE.md`
-- 과거 로그: `docs/AGENTS_ARCHIVE.md`
+- 압축 이력: `docs/AGENTS_ARCHIVE.md`
 
 필요한 문서의 관련 섹션만 읽기. archive는 이력 확인 때만 읽기.
 
@@ -26,7 +26,7 @@
 - 시작: `git status --short`, 관련 파일 `rg`, public API 영향 확인.
 - 수정: 기존 backend/source-display/adapter 경계 유지.
 - 외부 subproject 문서/소스는 명시 요청 없이는 수정 금지.
-- 종료: 최소 검증 실행, `docs/AGENTS_ARCHIVE.md`에 짧게 기록.
+- 종료: 최소 검증 실행, 고신호 변경만 `docs/AGENTS_ARCHIVE.md`에 1줄 기록.
 - 루트 `AGENTS.md`에는 장기 계획/로그 누적 금지.
 
 ## User Style

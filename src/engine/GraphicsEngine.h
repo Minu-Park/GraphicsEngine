@@ -32,8 +32,8 @@ class VtkViewBackend;
  * @brief 멀티모달 2D/3D 시각화를 담당하는 상위 엔진 위젯이다.
  *
  * @details
- * 현재 구현은 2D 성능 경로를 우선하며, 경량 이미지 뷰 backend와 VTK 3D backend를 같은 상위 chrome 아래에 묶는다.
- * 이후 3D VTK backend를 같은 상위 API 뒤에 연결해도 public 시그니처를 유지하는 것이 목적이다.
+ * 경량 이미지 뷰 backend와 VTK 3D backend를 같은 상위 chrome 아래에 묶고,
+ * 외부에는 sensor-neutral public API만 노출한다.
  */
 class GraphicsEngine final : public QWidget
 {
@@ -67,7 +67,7 @@ public:
     void setRangeFrame(RangeFrame&& frame);
 
     /**
-     * @brief point cloud 데이터를 받아 이후 3D backend가 사용할 현재 scene 상태를 갱신한다.
+     * @brief point cloud 데이터를 받아 현재 3D backend 표시 상태를 갱신한다.
      *
      * @param cloud
      * engine 내부 공통 point cloud 구조다.

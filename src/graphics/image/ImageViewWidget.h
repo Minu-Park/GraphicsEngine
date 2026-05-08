@@ -27,8 +27,8 @@ class QGraphicsView;
  * @brief 경량 2D 이미지 표시와 overlay interaction을 담당하는 전용 위젯이다.
  *
  * @details
- * 기존 임시 2D 스택 의존을 제거하고 `GraphicsEngine`의 2D fast path를 단순화하기 위해 추가했다.
- * 파일 로딩과 analysis data 계산은 포함하지 않고, view interaction과 analysis request emit까지만 담당한다.
+ * 파일 로딩과 analysis data 계산은 포함하지 않고,
+ * view interaction과 analysis request emit까지만 담당한다.
  */
 class ImageViewWidget final : public QWidget
 {

@@ -105,6 +105,9 @@
 - live 3D는 `GraphicsEngine::setScene3D(GraphicsScene3D&&)`로 진입.
 - live 3D adapter는 `GraphicsEngine::scene3DRequest()` snapshot 기준으로 필요한 payload만 생성.
 - `scene3DRequest()`는 worker thread 호출 시 GUI thread에서 blocking snapshot 생성.
+- 3D payload 없음이면 request `All`. 원인: availability 발견.
+- `Image2D`에서 기존 3D payload가 있으면 request `None`. 원인: 표시 무관 3D 변환 제거.
+- `Range2D`는 `RangeFrame`, `Surface3D`는 active surface source 기준 `SurfaceMesh` 또는 `RangeFrame`, `PointCloud3D`는 `PointCloud`.
 - request content는 adapter가 지원하지 않는 payload면 `std::nullopt` 가능. source별 fallback은 adapter 책임.
 - acquisition cadence는 `cam->ready()` backpressure가 조절한다. `모든 프레임`은 current request/display context에서 admission된 frame 기준이다.
 - `setScene3D(surfaceMesh)`는 기본적으로 backend move apply 후 engine에는 availability/count만 유지.

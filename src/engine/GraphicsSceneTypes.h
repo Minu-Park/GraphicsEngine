@@ -20,8 +20,7 @@
  * @brief GraphicsEngine이 처리하는 기본 표시 모드를 정의한다.
  *
  * @details
- * 초기 구현은 2D 이미지 표시 성능을 우선하므로 Image2D와 Range2D를 먼저 사용한다.
- * Surface3D와 PointCloud3D는 이후 VTK backend를 연결할 때 같은 enum을 그대로 확장한다.
+ * 2D/3D backend routing과 statusbar mode selection이 공유하는 표시 모드다.
  */
 enum class GraphicsDisplayMode
 {

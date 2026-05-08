@@ -1,212 +1,30 @@
 # GraphicsEngine Archive
 
 ## Purpose
-- 압축 작업 이력.
-- 현재 구현 판단은 `GRAPHICS_ENGINE_STRUCTURE.md` 우선.
-- 이 문서는 기본 읽기 금지. 원인 추적이나 회귀 확인 때만 사용.
+- 압축 이력만 보관.
+- 현재 판단은 `GRAPHICS_ENGINE_STRUCTURE.md`, 작업 체크는 `DEVELOPMENT_GUIDE.md` 우선.
+- 상세 과거 로그는 git history 기준.
 
-## Milestone Index
-- `2026-04-16`: live stream 경로 정리. 2D image는 `setImage`, 3D는 scene payload 경로.
-- `2026-04-17`: image/range/pointcloud validation, mode availability, Qt converter 보강.
-- `2026-04-20`: graph/statistics/line profile 정리와 projection accumulator 최적화.
-- `2026-04-21`: Range2D 표시 병목 후보 정리.
-- `2026-04-22..26`: Surface3D topology cache, PointCloud3D buffer reuse, live dispatcher 정리.
-- `2026-04-27`: hot path 최적화, OpenMP required, PointCloud3D live fast lane, exact point path 전환.
-- `2026-04-28`: single Verts cell, HiDPI 1x, release picker red marker.
-- `2026-04-29`: TIFF load mode, code/docs audit, toolbar brand stability, PCL PLY warning triage.
-- `2026-04-30`: process doc split, Surface feature extraction plan, docs token-budget redesign.
-- `2026-05-01`: Scene3D cleanup, dead scene hint/API removal, scratch removal.
-- `2026-05-06`: Blaze Range2D flicker 원인 확인.
-- `2026-05-06`: Blaze 3D initial camera hint 추가.
-- `2026-05-06`: VTK rotate toolbar icon qrc 누락 수정.
-- `2026-05-06`: Resources icon qrc 전체 대조.
-- `2026-05-06`: 모듈 경계/구조 비효율 감사.
-- `2026-05-06`: Camera UserSetLoad crash 방어.
-- `2026-05-06`: Range analysis raw 채널 기준 수정.
-- `2026-05-06`: SurfaceMeshData move 경로 추가.
-- `2026-05-06`: live/static surface mesh 보관 정책 분리.
-- `2026-05-06`: request-driven Scene3D adapter 경계 추가.
-- `2026-05-06`: docs/current structure boundary audit.
-- `2026-05-06`: frame policy philosophy 정정.
-- `2026-05-08`: Scene3D adapter template 경유 완료.
-- `2026-05-08`: interaction 중 live VTK apply/render drop guard 제거.
-
-## Current Facts Snapshot
-- Public API: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D` 유지.
+## Current Snapshot
+- Public API: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D`.
 - Source/display data 분리 유지.
 - `RangeFrame -> Grayscale16 QImage` reusable buffer 유지.
-- Surface3D는 `SurfaceRenderPath`에서 topology cache와 raw float update fast path 유지.
-- PointCloud3D는 `vtkPolyDataMapper + single Verts cell + direct XYZ/RGB bind`.
-- OpenMP는 필수 빌드 의존성.
-- live PointCloud3D full buffer는 engine scene state에 보관하지 않음.
-- current frame policy는 `setScene3D` 직접 apply, interaction 중 live VTK apply/render drop guard 없음.
-- `모든 프레임`은 `cam->ready()` backpressure와 current display/request context에서 admission된 frame 기준.
+- Scene3D path: `scene3DRequest()` -> sensor adapter -> neutral `GraphicsScene3D` -> `setScene3D`.
+- Surface3D: `SurfaceRenderPath`, topology cache, live full mesh engine 미보관, static redisplay는 `retainSurfaceMesh`.
+- PointCloud3D: `PointCloudRenderPath`, single `Verts`, direct XYZ/RGB bind, full cloud engine 미보관.
+- Interaction 중 live VTK apply/render drop guard 없음.
+- `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
-## Recent Work Log
-- `2026-05-08` `Interaction Drop Guard Removal`
-  - 수정: `VtkViewWidget` interaction 중 RangeFrame/PointCloud apply guard, scheduled render guard, pointer interaction state/timer 제거.
-  - 원인: interaction 중 실제 render 안정성 확인 필요. renderer-side drop 정책 제거 지시.
-  - 결과: live apply/render가 interaction 중에도 진행. picker는 left release click 판정만 유지.
-  - public API: 변경 없음.
-  - git 반영 여부: 미반영.
-- `2026-05-08` `Scene3D Adapter Template Dispatch`
-  - 원인: `main.cpp` 3D callback이 request-driven 변환은 쓰지만 sensor adapter 경계 없이 converter/free function을 직접 노출.
-  - 수정: `BlazeScene3DAdapter`로 파일/class 정리. callback은 `scene3DAdapter.convert(...)`만 호출.
-  - 수정: `Scene3DAdapter` CRTP public `convert(...)` 경로만 외부 노출. sensor별 구현 함수는 private + friend로 제한.
-  - 수정: 변환 입력에서 metadata 전용 `frameCnt` 제거.
-  - 결과: request snapshot -> sensor adapter -> neutral `GraphicsScene3D` -> `setScene3D` 경로 완료.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-05-06` `Frame Policy Philosophy Update`
-  - 원인: 이전 문서가 `모든 프레임`을 raw sensor frame 전체로 읽힐 수 있게 표현.
-  - 정정: `cam->ready()` backpressure와 current context 기준의 admission frame으로 정의.
-  - 정정 당시: 3D interaction 중 renderer apply skip/drop 허용. 2026-05-08 제거됨.
-  - 범위: 문서 정책만. 코드 변경 없음.
-  - git 반영 여부: 미반영.
-- `2026-05-06` `Docs Current Structure Boundary Audit`
-  - 원인: 문서에 완료된 Scene3D refactor checklist, 오래된 뼈대/향후 표현, frame-policy 후보 문장이 남음.
-  - 수정: README/process/structure/guide/Scene3D plan을 current keyword 중심으로 압축.
-  - 확인: public API는 neutral 유지. source/display 분리 유지. live 3D full buffer는 engine 미보관 방향 유지.
-  - 정정 전 보고: renderer interaction guard의 frame skip/drop 가능성을 all-frame 우선 철학과 충돌 후보로 분류. 2026-05-08 제거됨.
-  - 검증: `git diff --check`.
-  - git 반영 여부: 미반영.
-- `2026-05-06` `Request-Driven Scene3D Adapter Boundary`
-  - 원인: `main.cpp`가 `convertScene3D(..., All)` 기본 호출. 표시 모드와 무관하게 range/point cloud/aux channel 동시 생성.
-  - 수정: `GraphicsScene3DRequest`, `GraphicsEngine::scene3DRequest()`, `Scene3DAdapter` CRTP 규격 추가.
-  - 수정: Blaze converter request overload 추가, `main.cpp` 3D callback을 request 기반 호출로 변경.
-  - 정책: bootstrap은 availability 발견을 위해 `All`, 이후 current display mode 기준 최소 payload 생성.
-  - 문서: `docs/SCENE3D_REFACTOR_PLAN.md`, `docs/GRAPHICS_ENGINE_STRUCTURE.md`, `docs/DEVELOPMENT_PROCESS.md` 갱신.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-05-06` `Surface Mesh Retention Policy`
-  - 원인: engine이 `SurfaceMeshData`를 항상 보관해 backend move 경로가 live surface에서 무효화.
-  - 수정: `GraphicsScene3DMeta::retainSurfaceMesh` 추가. 기본 false면 live mesh는 backend move apply 후 engine에 availability/count만 유지.
-  - 수정: Surface3D 표시 source를 `RangeFrame`/`SurfaceMesh`/geometry 중 last-applied source로 고정. live mesh refresh가 range로 되돌아가지 않음.
-  - 정책: `surfaceMesh + rangeFrame` 동시 입력이면 explicit `surfaceMesh`가 Surface3D 표시 source.
-  - 문서: `docs/GRAPHICS_ENGINE_STRUCTURE.md` 갱신.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-05-06` `SurfaceMeshData Move Path`
-  - 수정: `VtkViewBackend::setSurfaceMesh(SurfaceMeshData&&)`가 const 변환으로 우회하지 않고 `VtkViewWidget`/`SurfaceRenderPath`까지 move 전달.
-  - 수정: `SurfaceRenderPath`가 mesh xyz/scalar/rgb buffer를 소유하고 VTK array에 bind. triangle id 변환은 유지.
-  - 결정: frame-policy 후보(`LatestImageOnly`/renderer drop)는 사용자 지시로 후보군에서 제외.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-05-06` `Range Analysis Raw Channel`
-  - 원인: Range2D Histogram/Projection/Statistics가 display QImage 기준으로 계산되어 raw `RangeFrame` 값과 불일치.
-  - 수정: `AnalysisDataBuilder::fromRangeFrame`에서 LineProfile 외 Histogram/Projection/Statistics도 raw channel 값 사용.
-  - 범위: analysis 계산 경로만. 표시 변환/adapter/backend 변경 없음.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-05-06` `Camera UserSetLoad Crash Guard`
-  - 원인: pylon camera event callback에서 GenApi node 값을 즉시 읽음. `UserSetLoad` 실행 중 node availability/value 변동과 충돌 가능.
-  - 수정: `Camera::OnCameraEvent`는 node name 전달만 수행. `QCameraWidget` command execute는 writable 재확인과 예외 방어 추가.
-  - 범위: Camera submodule 내부. GraphicsEngine public API 변경 없음.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-05-06` `Module Boundary And Efficiency Audit`
-  - 확인: `src/main.cpp`, `GraphicsEngine`, 2D/3D backend, render path, adapter, Camera, IO/analysis 경계 점검.
-  - 결과: engine public API는 neutral 유지. 당시 주요 비효율은 full Scene3D 변환, worker->GUI blocking apply, renderer interaction drop(2026-05-08 제거), QPixmap 변환, SurfaceMeshData const 변환.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-05-06` `Resources Icon QRC Audit`
-  - 확인: `resources/Icons` 100개와 `Resources.qrc` icon entry 대조.
-  - 수정: `icons8-export-48.png` qrc 등록.
-  - 검증: icon 누락/초과 0개, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 반영.
-- `2026-05-06` `VTK Rotate Toolbar Icons`
-  - 수정: `icons8-arrow-48-2.png`, `icons8-arrow-48-3.png` qrc 등록. rotate up 아이콘 `.png` 경로 보정.
-  - 검증: `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 반영.
-- `2026-05-06` `Blaze Range2D Flicker Check`
-  - 원인: `RangeFrameImageConverter`가 매 frame valid sample 전체 min/max로 Grayscale16 정규화. blaze range noise/outlier/invalid mask 변화가 전체 밝기 변화로 증폭.
-  - 결과: 센서 원본 정상 여부와 별개로 현재 Range2D 표시 정책상 깜박임 발생 가능. raw 직접 16bit/고정 scale 기록은 화면에서 어둡게 보임.
-  - 수정: Range2D display 변환에서 per-frame min/max 제거. Range는 raw low 8bit를 16bit grayscale로 확장, auxiliary channel은 raw 16bit clamp 유지.
-  - 범위: raw `RangeFrame`, hover/analysis, adapter, engine scene state 변경 없음.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-05-06` `Blaze Initial View Hint`
-  - 원인: blaze 좌표계는 Y down/Z away인데 VTK 기본 camera reset은 sensor별 기본 view를 모름.
-  - 수정: `InitialView3D` 추가. Blaze adapter가 surface/pointcloud별 hint를 `GraphicsScene3D`에 설정. Engine이 mode별 hint cache 후 `VtkViewBackend`로 전달. `VtkViewWidget`은 첫 3D payload 또는 Reset View 때만 hint 적용.
-  - 수정: Surface render 회귀 원인인 per-frame hint invalidation을 no-op guard로 제거. Surface hint는 parallel projection 대신 perspective 유지.
-  - 정책: Surface3D/PointCloud3D 전환 중 camera reset 금지. adapter는 VTK 타입 접근 금지.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-05-01` `Scene3D Cleanup`
-  - 원인: `setSceneData`, `preferredSceneContent`, `GraphicsSceneContent`, scratch buffer가 current `setScene3D(GraphicsScene3D&&)` 구조와 중복.
-  - 수정: dead public API/hint 제거. `GraphicsSceneState`는 image/range state만 보관.
-  - 수정: blaze point-cloud-only scratch buffer 제거. main 주석 노이즈 제거.
-  - 성능: scratch 제거 영향은 640x480 point-cloud-only microbench 기준 full conversion 0.0~0.9%, row vector 관리 단독 0.04us/frame.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-04-30` `Scene3D Neutral Contract Start`
-  - 원인: `main.cpp` 3D 경로가 Blaze adapter/dispatcher/content hint까지 알아 sensor-neutral engine 경계 약화.
-  - 수정: `docs/SCENE3D_REFACTOR_PLAN.md` 신설. `GraphicsScene3DContent`, `GraphicsScene3D`, `SurfaceMeshData`, `GraphicsEngine::setScene3D` 1차 추가.
-  - 수정: `VtkViewBackend::setSurfaceMesh` 추가. `SurfaceMeshData`는 VTK polydata로 변환 후 Surface path에 연결.
-  - 수정: free `convertScene3D(Pylon::CPylonDataContainer)` 추가. current main 3D apply 경로를 `setSceneData`에서 `setScene3D`로 이동.
-  - 수정: `LiveScene3DDispatcher` 시도 제거. 외부 dispatcher 없이 `GraphicsEngine::setScene3D(GraphicsScene3D&&)` 직접 진입.
-  - 수정: `BlazeAdapter` class 제거. `BlazeScene3DConverter` free function으로 전환.
-  - 수정: `BlazeLiveSceneBridge` 시도는 책임 경계가 이상해 제거.
-  - 수정: `GraphicsEngine` public setters는 worker thread 호출 시 blocking queued apply로 전환. main의 `QPointer`/manual invoke guard 제거.
-  - 정책: `setImage(QImage)`는 2D 경로 유지. 3D는 vendor SDK 타입 없이 `GraphicsScene3D`로 수렴.
-  - 남음: future performance hint는 외부 dispatcher가 아니라 `GraphicsEngine`/adapter contract로 다시 설계 필요.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-04-30` `Surface Render Path Split`
-  - 원인: Surface3D VTK 객체/cache/build/update가 `VtkViewWidget` 내부에 남아 PointCloud3D와 render path 경계 불균형.
-  - 수정: `SurfaceRenderPath` 신설. Surface/geometry polydata 소유권 분리. `VtkViewWidget`은 actor 전환/render/picking만 유지.
-  - 범위: main/camera 변경 없음. public API 변경 없음.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-04-30` `Graphics Folder Split`
-  - 원인: `src/graphics`에 data/2D/3D/pointcloud/plot widget 파일이 평면 배치되어 책임 구분 약함.
-  - 수정: `data`, `image`, `vtk`, `vtk/pointcloud`, `plot` 하위 폴더로 파일 이동. include/CMake/구조 문서 갱신.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-04-30` `Analysis / Plot Rename`
-  - 원인: `engine/graph`와 `graphics/graph`가 계산/표시 책임을 같은 graph 이름으로 표현.
-  - 수정: engine 쪽은 `analysis`, graphics 쪽은 `plot`으로 분리. `AnalysisDataBuilder`, `AnalysisDialogManager`, `AnalysisTypes`, `PlotViewWidget`, `StatisticsTableWidget`로 rename.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-04-30` `Basler Logo DPR Sharpness`
-  - 원인: toolbar logo를 1x pixmap으로 82x18 축소해 Retina 표시에서 재확대 가능.
-  - 수정: logical scale 유지, device pixel ratio 기반 physical pixmap 생성.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 반영.
-- `2026-04-30` `Basler Brand Swap`
-  - 수정: toolbar legacy rich-text brand 제거, `BASLER_Logo.png` 비율 유지 표시로 대체.
-  - 정리: legacy brand image qrc/files 제거.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 반영.
-- `2026-04-29` `Code / Docs Audit`
-  - 확인: public API/backend split/source-display 분리/PointCloud3D exact point path/OpenMP required/live scene-state metadata 일치.
-  - 정리: report/current focus/structure/development guide 갱신.
-  - 남은 결정: latest/drop 유지 vs pending-latest vs all-frames queue.
-  - git 반영 여부: 미반영.
-- `2026-04-29` `Toolbar Brand Stability`
-  - 수정: toolbar 우측 plain-label brand block으로 분리. fixed rich text 제거.
-  - 검증: `git diff --check`, `cmake --build cmake-build-debug --target GraphicsEngine -j 8`.
-  - git 반영 여부: 미반영.
-- `2026-04-29` `PCL PLY Header Warning Triage`
-  - 확인: PCL organized PLY의 `range_grid` property 때문에 `vtkPLYReader` warning 발생. point vertex/RGB 로드는 가능.
-  - 수정: 없음. 필요 시 PCL point-cloud 전용 loader 또는 header 정규화.
-  - git 반영 여부: 미반영.
-- `2026-04-30` `Surface Feature Extraction Plan`
-  - 계획: `SurfaceRenderPath` 내부 모듈 추출, `SurfaceOptions`, scalar range 정책 분리.
-  - git 반영 여부: 미반영.
-- `2026-04-30` `Development Process Doc Split`
-  - 수정: `docs/DEVELOPMENT_PROCESS.md` 신설, `AGENTS.md`는 참조 중심으로 축소.
-  - git 반영 여부: 미반영.
-- `2026-04-30` `Docs Token Budget Redesign`
-  - 수정: 문서 source of truth를 4개로 재분배. `REPORT.md` 제거. archive 압축. `AGENTS.md` 자동 주입 토큰 축소.
-  - 검증: `git diff --check`.
-  - git 반영 여부: 미반영.
-- `2026-04-30` `Code / Docs Exact Match Audit`
-  - 확인: public API/routing/source-display split/live pointcloud state/PointCloudRenderPath/OpenMP/geometry async/picker 정책은 문서와 일치.
-  - 수정: Surface3D finite/NaN hole 처리는 topology build 단계 조건이며 cache key가 아님을 명시. `PointCloudData::isValid()`는 size/RGB만 검증하고 finite는 adapter 책임임을 명시.
-  - git 반영 여부: 미반영.
-- `2026-04-30` `Subproject Documentation Boundary`
-  - 수정: GraphicsEngine 문서의 외부 subproject 통합 언급 제거. 외부 subproject 문서/소스는 명시 요청 시에만 수정하도록 기록.
-  - 수정: 외부 subproject README를 standalone module 문서로 재작성.
-  - 검증: 문자열 검색, `git diff --check`.
-  - git 반영 여부: 미반영.
+## Decision Log
+- `2026-05-08`: 문서/레거시 주석 압축. `SCENE3D_REFACTOR_PLAN.md` 삭제, Scene3D 계약은 structure 문서로 흡수.
+- `2026-05-08`: interaction 중 RangeFrame/PointCloud apply guard, scheduled render guard, pointer interaction state/timer 제거.
+- `2026-05-08`: `BlazeScene3DAdapter` template dispatch 적용. callback은 `scene3DAdapter.convert(...)`만 호출.
+- `2026-05-06`: request-driven Scene3D 추가. bootstrap은 `All`, 이후 current display mode 기준 최소 payload.
+- `2026-05-06`: live/static surface mesh 보관 정책 분리. live mesh는 backend move apply 후 availability/count만 유지.
+- `2026-05-06`: `SurfaceMeshData` rvalue move path를 `VtkViewBackend -> VtkViewWidget -> SurfaceRenderPath`까지 연결.
+- `2026-05-06`: Range analysis를 display `QImage`가 아니라 raw `RangeFrame` channel 기준으로 수정.
+- `2026-05-06`: Camera `UserSetLoad` crash guard는 Camera submodule 내부 변경.
+- `2026-05-01`: legacy `setSceneData`, scene hint, scratch buffer 제거. current 3D entry는 `setScene3D`.
+- `2026-04-30`: `SurfaceRenderPath` 추출. `VtkViewWidget`은 actor 전환/render/picking 중심.
+- `2026-04-30`: `src/graphics`를 data/image/vtk/plot 계층으로 분리. explicit CMake source list 수동 갱신 필요.
+- `2026-04-27`: PointCloud3D live fast lane 기준 확정. OpenMP 필수, color 유지, downsample 우선 금지.
