@@ -147,6 +147,7 @@ private:
     void applyRangeFrame(RangeFrame&& frame);
     void applyPointCloud(PointCloudData&& cloud);
     void applyScene3D(GraphicsScene3D&& scene);
+    bool applyPointCloudFromRangeFrame();
 
     /**
      * @brief 현재 scene data와 display mode 조합에 맞는 backend 화면을 갱신한다.
@@ -265,9 +266,9 @@ private:
     GraphicsDisplayOptions m_displayOptions;
     SurfaceRenderOptions m_surfaceRenderOptions;
     bool m_hasStandaloneGeometryData = false;
-    bool m_hasLivePointCloudData = false;
+    bool m_hasDirectPointCloudData = false;
     bool m_hasLiveSurfaceMeshData = false;
-    std::size_t m_livePointCloudPointCount = 0;
+    std::size_t m_pointCloudPointCount = 0;
     std::optional<SurfaceMeshData> m_surfaceMeshData;
     SurfaceDisplaySource m_surfaceDisplaySource = SurfaceDisplaySource::None;
     std::optional<InitialView3D> m_surfaceInitialView;

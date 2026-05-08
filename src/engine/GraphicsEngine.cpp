@@ -7,6 +7,7 @@
 #include "engine/analysis/AnalysisDataBuilder.h"
 #include "engine/analysis/AnalysisDialogManager.h"
 #include "engine/io/GraphicsInputFileLoader.h"
+#include "engine/range/RangeFramePointCloudBuilder.h"
 
 #include <QDir>
 #include <QFileDialog>
@@ -270,12 +271,14 @@ void GraphicsEngine::applyRangeFrame(RangeFrame&& frame)
     const bool hadRange = hasValidRangeFrame(m_sceneState);
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Range2D);
     m_hasStandaloneGeometryData = false;
+    m_hasDirectPointCloudData = false;
     m_hasLiveSurfaceMeshData = false;
     m_surfaceMeshData.reset();
     m_surfaceDisplaySource = SurfaceDisplaySource::None;
     m_surfaceInitialView.reset();
     m_surfaceMeshPointCount = 0;
     m_surfaceMeshTriangleCount = 0;
+    m_pointCloudPointCount = 0;
     m_imageSourcePixelText.clear();
     if (frame.isValid())
     {
@@ -378,16 +381,16 @@ void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
     m_imageSourcePixelText.clear();
     if (cloud.isValid())
     {
-        m_livePointCloudPointCount = cloud.xyz.size() / 3U;
-        m_hasLivePointCloudData = true;
+        m_pointCloudPointCount = cloud.xyz.size() / 3U;
+        m_hasDirectPointCloudData = true;
         noteFramePresented();
     }
     else
     {
-        m_hasLivePointCloudData = false;
-        m_livePointCloudPointCount = 0;
+        m_hasDirectPointCloudData = false;
+        m_pointCloudPointCount = 0;
     }
-    if (m_hasLivePointCloudData)
+    if (m_hasDirectPointCloudData)
     {
         m_displayMode = GraphicsDisplayMode::PointCloud3D;
     }
@@ -402,7 +405,7 @@ void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
 
     if (wasPointCloudMode && m_displayMode == GraphicsDisplayMode::PointCloud3D)
     {
-        if (m_hasLivePointCloudData)
+        if (m_hasDirectPointCloudData)
         {
             m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
             m_vtkBackend->setPointCloud(std::move(cloud));
@@ -417,7 +420,7 @@ void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
             updateModeActions();
             refreshStatusBar();
         }
-        else if (!m_hasLivePointCloudData)
+        else if (!m_hasDirectPointCloudData)
         {
             refreshStatusBar();
         }
@@ -425,13 +428,35 @@ void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
     }
 
     refreshVisibleBackend();
-    if (m_displayMode == GraphicsDisplayMode::PointCloud3D && m_hasLivePointCloudData)
+    if (m_displayMode == GraphicsDisplayMode::PointCloud3D && m_hasDirectPointCloudData)
     {
         m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
         m_vtkBackend->setPointCloud(std::move(cloud));
         refreshToolBarSummary();
         refreshStatusBar();
     }
+}
+
+bool GraphicsEngine::applyPointCloudFromRangeFrame()
+{
+    if (!hasValidRangeFrame(m_sceneState))
+    {
+        m_pointCloudPointCount = 0;
+        return false;
+    }
+
+    PointCloudData cloud = RangeFramePointCloudBuilder::build(*m_sceneState.rangeFrame);
+    if (!cloud.isValid())
+    {
+        m_pointCloudPointCount = 0;
+        m_vtkBackend->clearData();
+        return false;
+    }
+
+    m_pointCloudPointCount = cloud.xyz.size() / 3U;
+    m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
+    m_vtkBackend->setPointCloud(std::move(cloud));
+    return true;
 }
 
 void GraphicsEngine::setScene3D(const GraphicsScene3D& scene)
@@ -504,6 +529,11 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         if (activeRangeUpdated)
         {
             m_sceneState.rangeFrame = std::move(scene.rangeFrame);
+            if (!updatesPointCloud)
+            {
+                m_hasDirectPointCloudData = false;
+                m_pointCloudPointCount = 0;
+            }
             if (!activeSurfaceMeshUpdated)
             {
                 m_surfaceDisplaySource = SurfaceDisplaySource::RangeFrame;
@@ -521,6 +551,11 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
                 m_surfaceDisplaySource = SurfaceDisplaySource::None;
             }
             m_surfaceInitialView.reset();
+            if (!updatesPointCloud)
+            {
+                m_hasDirectPointCloudData = false;
+                m_pointCloudPointCount = 0;
+            }
         }
     }
 
@@ -528,14 +563,14 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
     {
         if (scene.pointCloud.has_value() && scene.pointCloud->isValid())
         {
-            m_livePointCloudPointCount = scene.pointCloud->xyz.size() / 3U;
-            m_hasLivePointCloudData = true;
+            m_pointCloudPointCount = scene.pointCloud->xyz.size() / 3U;
+            m_hasDirectPointCloudData = true;
             livePointCloud = std::move(scene.pointCloud);
         }
         else
         {
-            m_hasLivePointCloudData = false;
-            m_livePointCloudPointCount = 0;
+            m_hasDirectPointCloudData = false;
+            m_pointCloudPointCount = 0;
             m_pointCloudInitialView.reset();
         }
     }
@@ -618,7 +653,11 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
             break;
 
         case GraphicsDisplayMode::PointCloud3D:
-            if (livePointCloud.has_value())
+            if (activeRangeUpdated && hasValidRangeFrame(m_sceneState))
+            {
+                applyPointCloudFromRangeFrame();
+            }
+            else if (livePointCloud.has_value())
             {
                 m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
                 m_vtkBackend->setPointCloud(std::move(*livePointCloud));
@@ -642,7 +681,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
             m_chrome->setSaveImageEnabled(m_imageBackend->hasDisplayableImage());
         }
         const bool pointCloudHotFrame = m_displayMode == GraphicsDisplayMode::PointCloud3D
-            && livePointCloud.has_value()
+            && (livePointCloud.has_value() || activeRangeUpdated)
             && !availabilityChanged
             && !rangeChannelAvailabilityChanged;
         if (!pointCloudHotFrame)
@@ -653,7 +692,9 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
     }
 
     refreshVisibleBackend();
-    if (m_displayMode == GraphicsDisplayMode::PointCloud3D && livePointCloud.has_value())
+    if (m_displayMode == GraphicsDisplayMode::PointCloud3D
+        && !hasValidRangeFrame(m_sceneState)
+        && livePointCloud.has_value())
     {
         m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
         m_vtkBackend->setPointCloud(std::move(*livePointCloud));
@@ -779,9 +820,9 @@ void GraphicsEngine::clearData()
 {
     m_sceneState = {};
     m_hasStandaloneGeometryData = false;
-    m_hasLivePointCloudData = false;
+    m_hasDirectPointCloudData = false;
     m_hasLiveSurfaceMeshData = false;
-    m_livePointCloudPointCount = 0;
+    m_pointCloudPointCount = 0;
     m_surfaceMeshData.reset();
     m_surfaceDisplaySource = SurfaceDisplaySource::None;
     m_surfaceInitialView.reset();
@@ -832,9 +873,8 @@ GraphicsScene3DRequest GraphicsEngine::scene3DRequest() const noexcept
 
     if (!has3DData())
     {
-        request.content = GraphicsScene3DContent::All;
+        request.content = GraphicsScene3DContent::RangeFrame;
         request.includeRangeAuxiliaryChannels = true;
-        request.includePointCloudColors = true;
         return request;
     }
 
@@ -852,11 +892,12 @@ GraphicsScene3DRequest GraphicsEngine::scene3DRequest() const noexcept
         request.content = (m_surfaceDisplaySource == SurfaceDisplaySource::SurfaceMesh)
             ? GraphicsScene3DContent::SurfaceMesh
             : GraphicsScene3DContent::RangeFrame;
+        request.includeRangeAuxiliaryChannels = true;
         break;
 
     case GraphicsDisplayMode::PointCloud3D:
-        request.content = GraphicsScene3DContent::PointCloud;
-        request.includePointCloudColors = true;
+        request.content = GraphicsScene3DContent::RangeFrame;
+        request.includeRangeAuxiliaryChannels = true;
         break;
     }
 
@@ -976,8 +1017,11 @@ void GraphicsEngine::refreshVisibleBackend()
 
     case GraphicsDisplayMode::PointCloud3D:
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
-        m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
-        if (!m_hasLivePointCloudData)
+        if (hasValidRangeFrame(m_sceneState))
+        {
+            applyPointCloudFromRangeFrame();
+        }
+        else if (!m_hasDirectPointCloudData)
         {
             m_vtkBackend->clearData();
         }
@@ -1080,7 +1124,7 @@ bool GraphicsEngine::currentDisplayHasPayload() const noexcept
 
 bool GraphicsEngine::hasPointCloudData() const noexcept
 {
-    return m_hasLivePointCloudData;
+    return m_hasDirectPointCloudData || hasValidRangeFrame(m_sceneState);
 }
 
 bool GraphicsEngine::hasSurfaceMeshPayload() const noexcept
@@ -1156,9 +1200,9 @@ QString GraphicsEngine::statusSummaryText() const
     {
         return m_imageBackend->statusSummary();
     }
-    if (m_displayMode == GraphicsDisplayMode::PointCloud3D && m_hasLivePointCloudData)
+    if (m_displayMode == GraphicsDisplayMode::PointCloud3D && hasPointCloudData())
     {
-        return tr("Point cloud %1 pts").arg(m_livePointCloudPointCount);
+        return tr("Point cloud %1 pts").arg(m_pointCloudPointCount);
     }
     if (m_displayMode == GraphicsDisplayMode::Surface3D
         && m_surfaceDisplaySource == SurfaceDisplaySource::SurfaceMesh

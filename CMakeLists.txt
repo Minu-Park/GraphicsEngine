@@ -65,6 +65,8 @@ qt_add_executable(GraphicsEngine
     src/engine/backends/ImageDisplayTransform.h
     src/engine/range/RangeFrameImageConverter.cpp
     src/engine/range/RangeFrameImageConverter.h
+    src/engine/range/RangeFramePointCloudBuilder.cpp
+    src/engine/range/RangeFramePointCloudBuilder.h
     src/engine/backends/VtkViewBackend.cpp
     src/engine/backends/VtkViewBackend.h
     src/engine/io/GraphicsInputFileLoader.cpp

@@ -16,6 +16,7 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
+- `2026-05-08`: PointCloud3D live source를 `RangeFrame` 기준 engine 변환으로 이동. 정지 중 Surface/PointCloud 전환은 마지막 neutral raw frame 기준 재표시.
 - `2026-05-08`: Camera live stop button은 GUI thread join 대신 `requestStop()`만 호출. 원인: grab callback의 GUI blocking apply와 stop join deadlock.
 - `2026-05-08`: `SurfaceRenderOptions` code-level API 추가. scalar range/color/mesh actor options는 Engine->Backend->Widget->SurfaceRenderPath 경로, UI는 보류.
 - `2026-05-08`: frame admission/apply 측정은 live 성능 저하 재현 또는 drop gate 검토 전까지 보류. 다음 focus는 Surface3D scalar range 정책.

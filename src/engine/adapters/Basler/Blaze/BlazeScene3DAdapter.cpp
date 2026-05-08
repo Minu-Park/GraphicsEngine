@@ -149,6 +149,21 @@ struct BlazeScene3DOptions
     }
 }
 
+[[nodiscard]] std::uint8_t scalarBits(const Pylon::EPixelType pixelType) noexcept
+{
+    switch (pixelType)
+    {
+    case Pylon::PixelType_Mono8:
+    case Pylon::PixelType_Confidence8:
+        return 8U;
+    case Pylon::PixelType_Mono16:
+    case Pylon::PixelType_Confidence16:
+        return 16U;
+    default:
+        return 0U;
+    }
+}
+
 [[nodiscard]] std::uint8_t scalarToRgb8(const float value, const Pylon::EPixelType pixelType) noexcept
 {
     if (!std::isfinite(value))
@@ -540,12 +555,14 @@ std::optional<GraphicsScene3D> buildScene3D(
     if (wantsRangeFrame && options.includeRangeAuxiliaryChannels)
     {
         copyScalarComponent(intensity, width, height, frame.intensity, options);
+        frame.intensityBits = frame.intensity.empty() ? 0U : scalarBits(intensity.GetPixelType());
     }
 
     const auto confidence = findComponentByType(container, Pylon::ComponentType_Confidence);
     if (wantsRangeFrame && options.includeRangeAuxiliaryChannels)
     {
         copyScalarComponent(confidence, width, height, frame.confidence, options);
+        frame.confidenceBits = frame.confidence.empty() ? 0U : scalarBits(confidence.GetPixelType());
     }
 
     GraphicsScene3D scene;

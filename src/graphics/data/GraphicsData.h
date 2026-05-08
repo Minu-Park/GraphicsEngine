@@ -42,6 +42,8 @@ struct RangeFrame
     std::vector<std::uint8_t> validMask;
     std::vector<float> intensity;
     std::vector<float> confidence;
+    std::uint8_t intensityBits = 0;
+    std::uint8_t confidenceBits = 0;
 
     std::string sensorType;
     std::string frameId;

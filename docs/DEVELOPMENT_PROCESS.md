@@ -13,8 +13,8 @@
 - `AGENTS_ARCHIVE.md`: 압축 이력. 현재 구현 판단용으로 기본 읽기 금지.
 
 ## Current Focus
-1. geometry async loading status/cancel 정책.
-2. sensor별 `GraphicsScene3D` adapter.
+1. neutral raw render: adapter는 `RangeFrame`, engine은 표시 변환.
+2. geometry async loading status/cancel 정책.
 
 ## Deferred Focus
 - frame admission/apply 측정: live 성능 저하 재현 또는 drop gate 검토 전까지 보류.

@@ -16,10 +16,12 @@
 - 표시 변환 결과는 backend/widget 내부 cache가 소유.
 - `GraphicsSceneState`는 image/range engine state만 보관.
 - `GraphicsScene3D`는 sensor-neutral 3D resource container.
-- `GraphicsScene3DRequest`는 current display mode 기반 adapter 변환 요청 snapshot.
+- `GraphicsScene3DRequest`는 current display mode 기반 neutral raw 요청 snapshot.
 - `InitialView3D`는 adapter가 제공하는 sensor-neutral 초기 camera hint.
 - `SurfaceMeshData`는 engine common mesh buffer이며 VTK/PCL/SDK 타입을 노출하지 않음.
-- live `PointCloudData` full buffer는 scene state에 보관하지 않음. availability/count만 유지.
+- `RangeFrame`은 Surface3D/PointCloud3D 공통 neutral raw frame.
+- `RangeFrame` auxiliary channel bit-depth metadata는 display RGB 변환용. 분석 raw 값은 그대로 유지.
+- live `PointCloudData` full buffer는 scene state에 보관하지 않음. `RangeFrame` 기준 display 변환으로 생성.
 - live `SurfaceMeshData` full buffer는 기본 미보관. `meta.retainSurfaceMesh=true`일 때만 scene state에 보관.
 - Surface3D 표시 source는 last-applied source(`RangeFrame`/`SurfaceMesh`/geometry)로 고정.
 - `VtkViewWidget`은 원본 `RangeFrame`/`PointCloudData` 중복 보관 금지.
@@ -32,6 +34,7 @@
 | `Range2D` | `setRangeFrame` | `ImageViewBackend::setRangeFrame` | `ImageViewWidget` |
 | `Surface3D` | `setRangeFrame` | `VtkViewBackend::setRangeFrame` | `VtkViewWidget` |
 | `Surface3D` | `setScene3D(surfaceMesh)` | `VtkViewBackend::setSurfaceMesh` | `VtkViewWidget` |
+| `PointCloud3D` | `setRangeFrame` / `setScene3D(rangeFrame)` | `RangeFramePointCloudBuilder` -> `VtkViewBackend::setPointCloud` | `VtkViewWidget` |
 | `PointCloud3D` | `setPointCloud` | `VtkViewBackend::setPointCloud` | `VtkViewWidget` |
 | `PointCloud3D` | `setScene3D(pointCloud)` | `VtkViewBackend::setPointCloud` | `VtkViewWidget` |
 
@@ -44,6 +47,7 @@
 - `src/engine/backends/ImageViewBackend.*`: image/range 2D adapter.
 - `src/engine/backends/ImageDisplayTransform.*`: source/display image split, color/layer view.
 - `src/engine/range/RangeFrameImageConverter.*`: `RangeFrame` to reusable `Grayscale16 QImage`.
+- `src/engine/range/RangeFramePointCloudBuilder.*`: `RangeFrame` to compact `PointCloudData`.
 - `src/engine/backends/VtkViewBackend.*`: 3D adapter, geometry async load.
 - `src/graphics/data/GraphicsData.h`: sensor-independent `RangeFrame` / `PointCloudData` / `SurfaceMeshData`.
 - `src/graphics/data/GraphicsRenderOptions.h`: sensor-independent render option structs.
@@ -87,7 +91,8 @@
 
 ## PointCloud3D
 - `PointCloudData::isValid()`: XYZ/RGB 크기만 검증. finite 여부는 강제하지 않음.
-- 3D adapter 출력은 compact finite XYZ, optional RGB. invalid point는 adapter에서 제거.
+- 기본 live source는 current `RangeFrame`. `GraphicsEngine`이 compact finite XYZ, optional RGB를 생성.
+- direct `PointCloudData` 입력은 public/static 호환 경로.
 - `PointCloudRenderPath`: mapper/actor/polydata/coordinate/color array 소유.
 - VTK path: `vtkPolyDataMapper + single Verts cell`.
 - rvalue cloud는 vector ownership move 후 VTK array direct bind.
@@ -109,11 +114,11 @@
 ## Live Policy
 - `GraphicsScene3D`에 여러 resource가 있어도 현재 display mode resource만 backend apply.
 - live 3D는 `GraphicsEngine::setScene3D(GraphicsScene3D&&)`로 진입.
-- live 3D adapter는 `GraphicsEngine::scene3DRequest()` snapshot 기준으로 필요한 payload만 생성.
+- live 3D adapter는 `GraphicsEngine::scene3DRequest()` snapshot 기준 neutral raw payload만 생성.
 - `scene3DRequest()`는 worker thread 호출 시 GUI thread에서 blocking snapshot 생성.
-- 3D payload 없음이면 request `All`. 원인: availability 발견.
+- 3D payload 없음이면 request `RangeFrame`. 원인: neutral raw availability 발견.
 - `Image2D`에서 기존 3D payload가 있으면 request `None`. 원인: 표시 무관 3D 변환 제거.
-- `Range2D`는 `RangeFrame`, `Surface3D`는 active surface source 기준 `SurfaceMesh` 또는 `RangeFrame`, `PointCloud3D`는 `PointCloud`.
+- `Range2D`는 `RangeFrame`, `Surface3D`는 active surface source 기준 `SurfaceMesh` 또는 `RangeFrame`, `PointCloud3D`는 `RangeFrame`.
 - request content는 adapter가 지원하지 않는 payload면 `std::nullopt` 가능. source별 fallback은 adapter 책임.
 - acquisition cadence는 `cam->ready()` backpressure가 조절한다. `모든 프레임`은 current request/display context에서 admission된 frame 기준이다.
 - `setScene3D(surfaceMesh)`는 기본적으로 backend move apply 후 engine에는 availability/count만 유지.
