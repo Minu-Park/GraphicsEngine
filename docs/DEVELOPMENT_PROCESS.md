@@ -10,10 +10,11 @@
 - `DEVELOPMENT_PROCESS.md`: 현재 focus, 결정 대기, feature 계획.
 - `GRAPHICS_ENGINE_STRUCTURE.md`: 현재 코드 구조, 데이터 소유권, 핫패스.
 - `DEVELOPMENT_GUIDE.md`: 작업별 체크리스트, 빌드/검증 명령.
+- `NEUTRAL_RAW_RENDER_CHECKLIST.md`: neutral raw 전환 완료 기록.
 - `AGENTS_ARCHIVE.md`: 압축 이력. 현재 구현 판단용으로 기본 읽기 금지.
 
 ## Current Focus
-1. neutral raw render: adapter는 `RangeFrame`, engine은 표시 변환.
+1. sensor별 neutral raw adapter 확장.
 2. geometry async loading status/cancel 정책.
 
 ## Deferred Focus

@@ -4,8 +4,9 @@
 
 ## 목표
 - 어느 `Qt` 윈도우에도 붙일 수 있는 재사용 가능한 엔진 위젯
-- `RangeFrame` 공통 데이터 모델 기반 멀티모달 2D/3D 전환
-- sensor별 adapter는 engine 외부에서 neutral data로 변환
+- `RangeFrame` neutral raw 모델 기반 멀티모달 2D/3D 전환
+- sensor별 adapter는 SDK raw를 engine-neutral raw data로만 변환
+- `GraphicsEngine`은 neutral raw에서 Range2D/Surface3D/PointCloud3D 표시 변환 수행
 - 실제 stream 성능 우선
 
 ## 현재 포함 내용
@@ -14,9 +15,10 @@
 - `ImageViewBackend`: 경량 `QGraphicsView` 기반 2D fast path
 - `ImageDisplayTransform`: 2D source/display image 분리와 color layer/mono view 변환
 - `RangeFrameImageConverter`: 재사용 buffer 기반 low-8bit raw `RangeFrame -> Grayscale16 QImage` 변환
+- `RangeFramePointCloudBuilder`: `RangeFrame -> PointCloudData` 표시 변환
 - `Range2D`: statusbar view popup 기반 `Range / Intensity / Confidence` 채널 전환
 - `GraphicsScene3D`: sensor-neutral 3D 입력 계약
-- `GraphicsScene3DRequest`: 현재 표시 모드 기반 adapter payload 요청
+- `GraphicsScene3DRequest`: 현재 표시 모드 기반 neutral raw 요청
 - `Scene3DAdapter`: source-specific 3D converter의 thin compile-time 규격
 - `VtkViewBackend`: VTK 기반 3D backend
 - `VtkViewWidget`: Surface3D / PointCloud3D / geometry 렌더링
@@ -35,17 +37,20 @@
 - 개발 프로세스/current focus: `docs/DEVELOPMENT_PROCESS.md`
 - 구조 문서: `docs/GRAPHICS_ENGINE_STRUCTURE.md`
 - 개발 가이드: `docs/DEVELOPMENT_GUIDE.md`
+- neutral raw 전환 기록: `docs/NEUTRAL_RAW_RENDER_CHECKLIST.md`
 - 압축 이력: `docs/AGENTS_ARCHIVE.md`
 
 ## 현재 계약 / 제약
 - 2D source/display 분리. hover/analysis는 source image 또는 원본 `RangeFrame` 기준.
 - mode 전환은 하단 statusbar popup 기준. toolbar 대형 리디자인 금지.
 - VTK backend는 3D 전용이다. 2D image/sequence 처리는 `ImageViewBackend` 경로만 사용한다.
-- live 3D adapter는 `scene3DRequest()` 기준으로 현재 표시 모드에 필요한 payload만 생성한다.
+- live 3D adapter는 `scene3DRequest()` 기준으로 neutral raw payload만 생성한다.
 - `GraphicsEngine` public API는 SDK/VTK/PCL 타입을 노출하지 않는다.
 - `Surface3D`: `SurfaceRenderPath`, topology cache, raw float point/scalar update, live full buffer engine 미보관.
-- `PointCloud3D`: `PointCloudRenderPath`, single `Verts`, direct XYZ/RGB bind, unlit exact point, full cloud engine 미보관.
+- `PointCloud3D`: current `RangeFrame`에서 compact `PointCloudData`를 생성하고 `PointCloudRenderPath`에 전달한다.
+- live `PointCloudData` full buffer는 engine scene state에 보관하지 않는다.
 - VTK format: pointcloud 성능 기준 MSAA 0, swap interval 0, HiDPI framebuffer 1x.
+- `PointCloud3D`는 Surface/PointCloud 전환 시 마지막 `RangeFrame` 기준으로 재표시한다.
 - `PointCloud3D`는 3D view interaction 중 actor를 교체하지 않고 기존 point mapper actor를 유지한다.
 - static point-only geometry 파일도 surface mapper가 아니라 PointCloud3D point mapper로 표시한다.
 - geometry file load는 `VtkViewBackend`의 `QtConcurrent::run` 기반 비동기 reader path.

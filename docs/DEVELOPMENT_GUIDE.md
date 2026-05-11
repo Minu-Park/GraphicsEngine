@@ -124,10 +124,11 @@ Notes:
 ## New Sensor
 1. SDK 타입은 adapter 내부에 가둠.
 2. 2D SDK frame은 `QImage`로 변환.
-3. 3D SDK frame은 `GraphicsScene3D`로 변환.
+3. 3D SDK frame은 neutral `RangeFrame` 중심 `GraphicsScene3D`로 변환.
 4. `GraphicsEngine` public API로 전달: `setImage`, `setScene3D`.
 5. core/public header에 SDK include 금지.
-6. sample loader는 `src/engine/adapters/<Vendor>/<Product>` 아래 배치.
+6. Surface/PointCloud 표시 payload를 adapter 기본 책임으로 만들지 않음.
+7. sample loader는 `src/engine/adapters/<Vendor>/<Product>` 아래 배치.
 
 ## Debug Pointers
 - 화면 미갱신: `GraphicsEngine::refreshVisibleBackend()`
@@ -135,7 +136,7 @@ Notes:
 - 2D 색: `ImageDisplayTransform::displayImage()`
 - Range2D raw 표시: `RangeFrameImageConverter::convert()`
 - Surface3D 깨짐: `SurfaceRenderPath::setRangeFrame()`
-- PointCloud3D 미표시: `PointCloudData::isValid()`, `VtkViewBackend::setPointCloud()`
+- PointCloud3D 미표시: `RangeFramePointCloudBuilder::build()`, `VtkViewBackend::setPointCloud()`
 - analysis 값: `AnalysisDataBuilder`, `ImageViewBackend::analysisSourceImage()`
 - statusbar: `GraphicsEngine::refreshStatusBar()`, `GraphicsEngineChrome::setStatusTexts()`
 

@@ -9,9 +9,9 @@
 - Public API: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D`.
 - Source/display data 분리 유지.
 - `RangeFrame -> Grayscale16 QImage` reusable buffer 유지.
-- Scene3D path: `scene3DRequest()` -> sensor adapter -> neutral `GraphicsScene3D` -> `setScene3D`.
+- Scene3D path: `scene3DRequest()` -> sensor adapter -> neutral `RangeFrame`/`GraphicsScene3D` -> `setScene3D`.
 - Surface3D: `SurfaceRenderPath`, topology cache, live full mesh engine 미보관, static redisplay는 `retainSurfaceMesh`.
-- PointCloud3D: `PointCloudRenderPath`, single `Verts`, direct XYZ/RGB bind, full cloud engine 미보관.
+- PointCloud3D: current `RangeFrame` -> `RangeFramePointCloudBuilder` -> `PointCloudRenderPath`, full cloud engine 미보관.
 - Interaction 중 live VTK apply/render drop guard 없음.
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 

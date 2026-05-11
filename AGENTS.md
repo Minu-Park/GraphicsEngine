@@ -2,7 +2,7 @@
 
 ## Core
 - 범용 멀티모달 시각화 엔진: image, range frame, point cloud, scene data.
-- 센서 종속 코드는 adapter에 격리.
+- 센서 종속 코드는 adapter에 격리. adapter는 SDK raw -> neutral `RangeFrame`, engine은 표시 변환.
 - 최우선은 실제 스트림 성능. 시각 완성도는 다음.
 
 ## Hard Rules
