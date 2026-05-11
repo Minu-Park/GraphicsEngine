@@ -25,6 +25,7 @@
 - 시작 전 `git status --short`.
 - 관련 파일은 `rg`로 좁혀서 읽기.
 - public API 변경 여부 먼저 판단.
+- build/configure는 root `cmake-*`가 아니라 `build/cmake-*`에서 실행.
 - 책임 경계가 불명확하면 수정 전 협의.
 - 수정 후 `git diff --check`와 필요한 최소 빌드/검증 실행.
 - 턴 종료 전 `AGENTS_ARCHIVE.md`에 고신호 변경만 1줄 기록.

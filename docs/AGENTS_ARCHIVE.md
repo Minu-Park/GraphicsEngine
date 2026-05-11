@@ -16,6 +16,7 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
+- `2026-05-11`: root `cmake-*` build dirs를 `build/` 아래로 이동. 기본 build command는 `cmake --build build/cmake-build-debug --target GraphicsEngine -j 8`.
 - `2026-05-08`: PointCloud3D live source를 `RangeFrame` 기준 engine 변환으로 이동. 정지 중 Surface/PointCloud 전환은 마지막 neutral raw frame 기준 재표시.
 - `2026-05-08`: Camera live stop button은 GUI thread join 대신 `requestStop()`만 호출. 원인: grab callback의 GUI blocking apply와 stop join deadlock.
 - `2026-05-08`: `SurfaceRenderOptions` code-level API 추가. scalar range/color/mesh actor options는 Engine->Backend->Widget->SurfaceRenderPath 경로, UI는 보류.

@@ -26,6 +26,7 @@
 - 시작: `git status --short`, 관련 파일 `rg`, public API 영향 확인.
 - 수정: 기존 backend/source-display/adapter 경계 유지.
 - 외부 subproject 문서/소스는 명시 요청 없이는 수정 금지.
+- 빌드: root `cmake-*` 금지. `build/cmake-*`만 사용.
 - 종료: 최소 검증 실행, 고신호 변경만 `docs/AGENTS_ARCHIVE.md`에 1줄 기록.
 - 루트 `AGENTS.md`에는 장기 계획/로그 누적 금지.
 
