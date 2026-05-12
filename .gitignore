@@ -1,12 +1,8 @@
 .DS_Store
 .idea/
 
-# Build dirs: use build/cmake-* as the active build root.
-build/
-
-# Legacy root-level CMake dirs: keep ignored if tools recreate them.
+# CMake build dirs.
 cmake-build-*/
-cmake-*/
 /MQIT/
 autosync.sh
 

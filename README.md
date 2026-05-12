@@ -60,11 +60,12 @@
 - `모든 프레임`은 sensor가 낸 모든 raw frame이 아니라, 현재 context에서 처리하기로 admission된 frame 기준이다.
 - 3D drag/rotate/pan/wheel 중에도 live VTK apply/render를 진행한다.
 - 불필요한 drop gate 추가 금지. 변경 시 renderer/engine 경계와 측정 기준 확인 필요.
-- `build/cmake-*`, IDE 파일, `autosync.sh`는 git 추적 대상이 아니다.
+- `cmake-build-*`, IDE 파일, `autosync.sh`는 git 추적 대상이 아니다.
 
 ## 빌드 전제
-- 기본 build root는 `build/cmake-*`만 사용한다.
-- Debug build dir: `build/cmake-build-debug`
+- 기본 build dir는 repo root의 `cmake-build-debug`, `cmake-build-release`.
+- Debug build dir: `cmake-build-debug`
+- Release build dir: `cmake-build-release`
 - `Qt6 Widgets`
 - `Qt6 Concurrent`
 - CMake 기준 Qt 최소 요구는 6.4

@@ -9,15 +9,15 @@
 ```bash
 git status --short
 rg -n "<symbol>" src docs
-cmake -S . -B build/cmake-build-debug
-cmake --build build/cmake-build-debug --target GraphicsEngine -j 8
+cmake -S . -B cmake-build-debug
+cmake --build cmake-build-debug --target GraphicsEngine -j 8
 git diff --check
 ```
 
 Notes:
 - CMake 최소 Qt 6.4.
 - 로컬 `/opt/VTK` 패키지는 별도 Qt 6.11 요구 가능.
-- root `cmake-*` 재생성 금지. 모든 configure/build는 `build/cmake-*`.
+- configure/build는 repo root `cmake-build-debug`, `cmake-build-release`.
 
 ## Start Checklist
 - 관련 파일만 읽기.
@@ -156,5 +156,5 @@ Notes:
 
 ## Repo Notes
 - `references/` 추적 대상.
-- `build/`, legacy root `cmake-*`, `.idea/`, `.DS_Store`, `autosync.sh` 비추적.
+- `cmake-build-*`, `.idea/`, `.DS_Store`, `autosync.sh` 비추적.
 - 외부 subproject 문서/소스는 명시 요청 없이는 수정 금지.

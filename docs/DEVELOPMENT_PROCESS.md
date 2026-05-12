@@ -14,18 +14,24 @@
 - `AGENTS_ARCHIVE.md`: 압축 이력. 현재 구현 판단용으로 기본 읽기 금지.
 
 ## Current Focus
-1. sensor별 neutral raw adapter 확장.
+1. Camera live lifecycle 검증.
+   - 원인: open/close/event 등록이 worker thread로 이동.
+   - 결과: connect/start/stop/close 반복에서 UI freeze 재발 여부 확정.
 2. geometry async loading status/cancel 정책.
+   - 원인: `VtkViewBackend` async reader는 있으나 chrome/status/cancel 책임 미확정.
+   - 범위: status text, cancel owner, stale load result 무시, 실패/취소 후 mode 유지.
+   - 결과: 구현 전 backend/chrome 경계 확정.
 
 ## Deferred Focus
 - frame admission/apply 측정: live 성능 저하 재현 또는 drop gate 검토 전까지 보류.
 - Surface3D option UI: code-level `SurfaceRenderOptions` 적용 이후로 보류.
+- sensor별 neutral raw adapter 확장: 신규 센서 사용 전까지 예비 후보.
 
 ## Process
 - 시작 전 `git status --short`.
 - 관련 파일은 `rg`로 좁혀서 읽기.
 - public API 변경 여부 먼저 판단.
-- build/configure는 root `cmake-*`가 아니라 `build/cmake-*`에서 실행.
+- build/configure는 repo root `cmake-build-debug`, `cmake-build-release`에서 실행.
 - 책임 경계가 불명확하면 수정 전 협의.
 - 수정 후 `git diff --check`와 필요한 최소 빌드/검증 실행.
 - 턴 종료 전 `AGENTS_ARCHIVE.md`에 고신호 변경만 1줄 기록.
@@ -37,8 +43,10 @@
 - 성능 관련 계획은 측정 지점과 회귀 방지 조건을 같이 적기.
 
 ## Decision Queue
+- Camera lifecycle: connect/start/stop/close 반복 검증 후 freeze 재발 시 `QCameraWidget` worker path와 GUI blocking invoke 경계부터 확인.
+- geometry async UX: `VtkViewBackend`는 async load 실행/완료 토큰/stale result discard만 담당. chrome은 status/cancel affordance 담당. `GraphicsEngine`은 mode 전환/실패 복구 조정 담당. 경계 수정 전 확정 필요.
+- new sensor adapter: 예비 후보. SDK raw는 adapter 내부, engine 입력은 `RangeFrame`/`GraphicsScene3D` 유지.
 - frame admission/apply: 현재 보류. 필요 시 `cam->ready()` backpressure, adapter convert, GUI apply, VTK render 구간 분리 측정.
 - non-interaction frame path: 불필요한 drop gate 추가 금지. 변경 전 측정 필요.
 - Surface3D scalar range: code-level `SurfaceRenderOptions`로 `FrameAuto`/`FirstFrame`/`Fixed` 분리. UI는 보류.
 - Surface3D style/invalid-gap 옵션: 내부 옵션부터. public API 승격은 보류.
-- geometry async UX: loading status/cancel 정책 미연결.

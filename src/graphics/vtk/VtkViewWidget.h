@@ -205,6 +205,8 @@ private:
     vtkSmartPointer<vtkPoints> m_pickMarkerPoints;
     vtkSmartPointer<vtkCellArray> m_pickMarkerVerts;
     vtkSmartPointer<vtkPolyDataMapper> m_pickMarkerMapper;
+    vtkSmartPointer<vtkActor> m_pickMarkerOuterActor;
+    vtkSmartPointer<vtkActor> m_pickMarkerHaloActor;
     vtkSmartPointer<vtkActor> m_pickMarkerActor;
     vtkSmartPointer<vtkPointPicker> m_pointPicker;
     SurfaceRenderPath m_surfacePath;

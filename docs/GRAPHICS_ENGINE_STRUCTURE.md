@@ -105,7 +105,7 @@
 ## 3D Interaction / Picking
 - Pick은 left release에서만 수행. hover/move pick 금지.
 - drag/rotate/pan/wheel 중 picker 호출 금지.
-- picked point는 overlay renderer red marker로 유지.
+- picked point는 overlay renderer high-contrast marker로 유지.
 - live frame marker는 pointId 고정 대신 이전 marker 좌표 주변 nearest point로 재추적.
 - 3D view interaction 중 actor 교체 금지.
 - sensor별 initial view는 첫 3D payload 진입 또는 명시적 Reset View에만 적용.
