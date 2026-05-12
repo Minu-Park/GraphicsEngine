@@ -16,6 +16,10 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
+- `2026-05-12`: Camera shutdown garbage name은 destructor에서 explicit `close()`로 정리. Feature tree widget column out-of-bounds는 value column `1`로 수정.
+- `2026-05-12`: startup camera enumerate 중복 제거. `main.cpp` 선행 update는 삭제, widget 초기 refresh와 open 직전 createDevice check만 유지.
+- `2026-05-12`: Camera feature tree 초기 표시는 camera root만 expand, feature category는 collapsed.
+- `2026-05-12`: Camera connect/open/close는 `QCameraWidget` worker thread에서 실행. 원인: pylon open/event 등록/close join의 UI thread blocking.
 - `2026-05-11`: root `cmake-*` build dirs를 `build/` 아래로 이동. 기본 build command는 `cmake --build build/cmake-build-debug --target GraphicsEngine -j 8`.
 - `2026-05-08`: PointCloud3D live source를 `RangeFrame` 기준 engine 변환으로 이동. 정지 중 Surface/PointCloud 전환은 마지막 neutral raw frame 기준 재표시.
 - `2026-05-08`: Camera live stop button은 GUI thread join 대신 `requestStop()`만 호출. 원인: grab callback의 GUI blocking apply와 stop join deadlock.

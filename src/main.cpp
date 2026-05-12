@@ -41,7 +41,6 @@ int main(int argc, char* argv[])
     applyApplicationStyleSheet(app);
 
     CameraSystem sys;
-    sys.updateCameraList();
     auto* cam = sys.addCamera();
 
     QMainWindow main;
