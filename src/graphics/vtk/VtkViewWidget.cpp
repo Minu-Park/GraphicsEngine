@@ -9,18 +9,23 @@
 #include <QVTKOpenGLNativeWidget.h>
 
 #include <vtkActor.h>
+#include <vtkActor2D.h>
 #include <vtkCamera.h>
+#include <vtkCallbackCommand.h>
 #include <vtkCellArray.h>
+#include <vtkCommand.h>
 #include <vtkDataArray.h>
 #include <vtkFloatArray.h>
 #include <vtkGenericOpenGLRenderWindow.h>
 #include <vtkLookupTable.h>
+#include <vtkObject.h>
+#include <vtkPolyDataMapper2D.h>
 #include <vtkPointData.h>
 #include <vtkPointPicker.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
-#include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
+#include <vtkProperty2D.h>
 #include <vtkRenderer.h>
 #include <vtkUnsignedCharArray.h>
 
@@ -38,6 +43,11 @@ namespace
 constexpr double kBackgroundRed = 0.11;
 constexpr double kBackgroundGreen = 0.12;
 constexpr double kBackgroundBlue = 0.14;
+constexpr int kPickMarkerSegments = 36;
+constexpr double kPickMarkerOuterRadiusPx = 6.0;
+constexpr double kPickMarkerHaloRadiusPx = 4.0;
+constexpr double kPickMarkerCoreRadiusPx = 2.35;
+constexpr double kPi = 3.14159265358979323846;
 
 [[nodiscard]] double vectorNorm(const std::array<double, 3>& value) noexcept
 {
@@ -178,6 +188,57 @@ void updateNearest(const double x,
         && polyData->GetNumberOfLines() == 0;
 }
 
+void initializePickMarkerDisk(vtkPolyData* data)
+{
+    if (data == nullptr)
+    {
+        return;
+    }
+
+    auto points = vtkSmartPointer<vtkPoints>::New();
+    points->SetDataTypeToFloat();
+    points->SetNumberOfPoints(kPickMarkerSegments + 1);
+
+    auto triangles = vtkSmartPointer<vtkCellArray>::New();
+    for (int segment = 0; segment < kPickMarkerSegments; ++segment)
+    {
+        const vtkIdType triangle[3] = {
+            0,
+            static_cast<vtkIdType>(segment + 1),
+            static_cast<vtkIdType>(((segment + 1) % kPickMarkerSegments) + 1)
+        };
+        triangles->InsertNextCell(3, triangle);
+    }
+
+    data->SetPoints(points);
+    data->SetPolys(triangles);
+}
+
+void updatePickMarkerDisk(vtkPolyData* data,
+                          const double centerX,
+                          const double centerY,
+                          const double radius)
+{
+    if (data == nullptr || data->GetPoints() == nullptr)
+    {
+        return;
+    }
+
+    vtkPoints* points = data->GetPoints();
+    points->SetPoint(0, centerX, centerY, 0.0);
+    for (int segment = 0; segment < kPickMarkerSegments; ++segment)
+    {
+        const double angle = (2.0 * kPi * static_cast<double>(segment))
+            / static_cast<double>(kPickMarkerSegments);
+        points->SetPoint(segment + 1,
+                         centerX + std::cos(angle) * radius,
+                         centerY + std::sin(angle) * radius,
+                         0.0);
+    }
+    points->Modified();
+    data->Modified();
+}
+
 class TrackingVtkWidget final : public QVTKOpenGLNativeWidget
 {
     Q_OBJECT
@@ -238,13 +299,16 @@ VtkViewWidget::VtkViewWidget(QWidget* parent)
     , m_renderWindow(vtkSmartPointer<vtkGenericOpenGLRenderWindow>::New())
     , m_renderer(vtkSmartPointer<vtkRenderer>::New())
     , m_pickMarkerRenderer(vtkSmartPointer<vtkRenderer>::New())
-    , m_pickMarkerData(vtkSmartPointer<vtkPolyData>::New())
-    , m_pickMarkerPoints(vtkSmartPointer<vtkPoints>::New())
-    , m_pickMarkerVerts(vtkSmartPointer<vtkCellArray>::New())
-    , m_pickMarkerMapper(vtkSmartPointer<vtkPolyDataMapper>::New())
-    , m_pickMarkerOuterActor(vtkSmartPointer<vtkActor>::New())
-    , m_pickMarkerHaloActor(vtkSmartPointer<vtkActor>::New())
-    , m_pickMarkerActor(vtkSmartPointer<vtkActor>::New())
+    , m_renderStartCallback(vtkSmartPointer<vtkCallbackCommand>::New())
+    , m_pickMarkerOuterData(vtkSmartPointer<vtkPolyData>::New())
+    , m_pickMarkerHaloData(vtkSmartPointer<vtkPolyData>::New())
+    , m_pickMarkerCoreData(vtkSmartPointer<vtkPolyData>::New())
+    , m_pickMarkerOuterMapper(vtkSmartPointer<vtkPolyDataMapper2D>::New())
+    , m_pickMarkerHaloMapper(vtkSmartPointer<vtkPolyDataMapper2D>::New())
+    , m_pickMarkerCoreMapper(vtkSmartPointer<vtkPolyDataMapper2D>::New())
+    , m_pickMarkerOuterActor(vtkSmartPointer<vtkActor2D>::New())
+    , m_pickMarkerHaloActor(vtkSmartPointer<vtkActor2D>::New())
+    , m_pickMarkerActor(vtkSmartPointer<vtkActor2D>::New())
     , m_pointPicker(vtkSmartPointer<vtkPointPicker>::New())
 {
     initializeWidget();
@@ -600,45 +664,34 @@ void VtkViewWidget::initializeWidget()
     m_pointPicker->SetTolerance(0.01);
     m_pointPicker->PickFromListOn();
 
-    vtkIdType pickMarkerId = 0;
-    m_pickMarkerPoints->SetDataTypeToDouble();
-    m_pickMarkerPoints->SetNumberOfPoints(1);
-    m_pickMarkerPoints->SetPoint(0, 0.0, 0.0, 0.0);
-    m_pickMarkerVerts->InsertNextCell(1, &pickMarkerId);
-    m_pickMarkerData->SetPoints(m_pickMarkerPoints);
-    m_pickMarkerData->SetVerts(m_pickMarkerVerts);
-    m_pickMarkerMapper->SetInputData(m_pickMarkerData);
-    m_pickMarkerMapper->ScalarVisibilityOff();
-    m_pickMarkerOuterActor->SetMapper(m_pickMarkerMapper);
-    m_pickMarkerOuterActor->GetProperty()->SetRepresentationToPoints();
-    m_pickMarkerOuterActor->GetProperty()->SetPointSize(10.0);
-    m_pickMarkerOuterActor->GetProperty()->SetRenderPointsAsSpheres(true);
+    initializePickMarkerDisk(m_pickMarkerOuterData);
+    initializePickMarkerDisk(m_pickMarkerHaloData);
+    initializePickMarkerDisk(m_pickMarkerCoreData);
+    m_pickMarkerOuterMapper->SetInputData(m_pickMarkerOuterData);
+    m_pickMarkerHaloMapper->SetInputData(m_pickMarkerHaloData);
+    m_pickMarkerCoreMapper->SetInputData(m_pickMarkerCoreData);
+    m_pickMarkerOuterActor->SetMapper(m_pickMarkerOuterMapper);
     m_pickMarkerOuterActor->GetProperty()->SetColor(0.0, 0.85, 1.0);
-    m_pickMarkerOuterActor->GetProperty()->LightingOff();
     m_pickMarkerOuterActor->PickableOff();
-    m_pickMarkerOuterActor->UseBoundsOff();
     m_pickMarkerOuterActor->VisibilityOff();
-    m_pickMarkerHaloActor->SetMapper(m_pickMarkerMapper);
-    m_pickMarkerHaloActor->GetProperty()->SetRepresentationToPoints();
-    m_pickMarkerHaloActor->GetProperty()->SetPointSize(6.5);
-    m_pickMarkerHaloActor->GetProperty()->SetRenderPointsAsSpheres(true);
+    m_pickMarkerHaloActor->SetMapper(m_pickMarkerHaloMapper);
     m_pickMarkerHaloActor->GetProperty()->SetColor(1.0, 1.0, 1.0);
-    m_pickMarkerHaloActor->GetProperty()->LightingOff();
     m_pickMarkerHaloActor->PickableOff();
-    m_pickMarkerHaloActor->UseBoundsOff();
     m_pickMarkerHaloActor->VisibilityOff();
-    m_pickMarkerActor->SetMapper(m_pickMarkerMapper);
-    m_pickMarkerActor->GetProperty()->SetRepresentationToPoints();
-    m_pickMarkerActor->GetProperty()->SetPointSize(3.5);
-    m_pickMarkerActor->GetProperty()->SetRenderPointsAsSpheres(true);
+    m_pickMarkerActor->SetMapper(m_pickMarkerCoreMapper);
     m_pickMarkerActor->GetProperty()->SetColor(1.0, 0.0, 0.78);
-    m_pickMarkerActor->GetProperty()->LightingOff();
     m_pickMarkerActor->PickableOff();
-    m_pickMarkerActor->UseBoundsOff();
     m_pickMarkerActor->VisibilityOff();
     m_pickMarkerRenderer->AddActor(m_pickMarkerOuterActor);
     m_pickMarkerRenderer->AddActor(m_pickMarkerHaloActor);
     m_pickMarkerRenderer->AddActor(m_pickMarkerActor);
+
+    m_renderStartCallback->SetClientData(this);
+    m_renderStartCallback->SetCallback([](vtkObject*, unsigned long, void* clientData, void*)
+    {
+        static_cast<VtkViewWidget*>(clientData)->updatePickMarkerGeometry();
+    });
+    m_renderWindow->AddObserver(vtkCommand::StartEvent, m_renderStartCallback);
 
     connect(trackingWidget, &TrackingVtkWidget::mouseReleased, this, [this](const QPoint& position)
     {
@@ -771,18 +824,7 @@ void VtkViewWidget::clearPickInfo()
     m_pickMarkerPointId = -1;
     m_pickMarkerActorKind = ActiveActorKind::None;
     m_pickMarkerPosition = {};
-    if (m_pickMarkerActor != nullptr)
-    {
-        m_pickMarkerActor->VisibilityOff();
-    }
-    if (m_pickMarkerOuterActor != nullptr)
-    {
-        m_pickMarkerOuterActor->VisibilityOff();
-    }
-    if (m_pickMarkerHaloActor != nullptr)
-    {
-        m_pickMarkerHaloActor->VisibilityOff();
-    }
+    setPickMarkerVisibility(false);
 
     if (m_pickInfoText.isEmpty())
     {
@@ -805,8 +847,7 @@ void VtkViewWidget::setPickMarker(const vtkIdType pointId,
                                   const ActiveActorKind actorKind,
                                   const double point[3])
 {
-    if (m_pickMarkerPoints == nullptr
-        || m_pickMarkerActor == nullptr
+    if (m_pickMarkerActor == nullptr
         || m_pickMarkerOuterActor == nullptr
         || m_pickMarkerHaloActor == nullptr)
     {
@@ -817,13 +858,55 @@ void VtkViewWidget::setPickMarker(const vtkIdType pointId,
     m_pickMarkerActorKind = actorKind;
     m_hasPickMarker = true;
     m_pickMarkerPosition = {point[0], point[1], point[2]};
-    m_pickMarkerPoints->SetPoint(0, point);
-    m_pickMarkerPoints->Modified();
-    m_pickMarkerData->Modified();
-    m_pickMarkerOuterActor->VisibilityOn();
-    m_pickMarkerHaloActor->VisibilityOn();
-    m_pickMarkerActor->VisibilityOn();
+    updatePickMarkerGeometry();
     scheduleRender(true);
+}
+
+void VtkViewWidget::updatePickMarkerGeometry()
+{
+    if (!m_hasPickMarker
+        || m_renderer == nullptr
+        || m_pickMarkerOuterData == nullptr
+        || m_pickMarkerHaloData == nullptr
+        || m_pickMarkerCoreData == nullptr)
+    {
+        setPickMarkerVisibility(false);
+        return;
+    }
+
+    m_renderer->SetWorldPoint(m_pickMarkerPosition[0],
+                              m_pickMarkerPosition[1],
+                              m_pickMarkerPosition[2],
+                              1.0);
+    m_renderer->WorldToDisplay();
+    double displayPoint[3]{};
+    m_renderer->GetDisplayPoint(displayPoint);
+    if (!std::isfinite(displayPoint[0]) || !std::isfinite(displayPoint[1]))
+    {
+        setPickMarkerVisibility(false);
+        return;
+    }
+
+    updatePickMarkerDisk(m_pickMarkerOuterData, displayPoint[0], displayPoint[1], kPickMarkerOuterRadiusPx);
+    updatePickMarkerDisk(m_pickMarkerHaloData, displayPoint[0], displayPoint[1], kPickMarkerHaloRadiusPx);
+    updatePickMarkerDisk(m_pickMarkerCoreData, displayPoint[0], displayPoint[1], kPickMarkerCoreRadiusPx);
+    setPickMarkerVisibility(true);
+}
+
+void VtkViewWidget::setPickMarkerVisibility(const bool visible)
+{
+    if (m_pickMarkerOuterActor != nullptr)
+    {
+        m_pickMarkerOuterActor->SetVisibility(visible);
+    }
+    if (m_pickMarkerHaloActor != nullptr)
+    {
+        m_pickMarkerHaloActor->SetVisibility(visible);
+    }
+    if (m_pickMarkerActor != nullptr)
+    {
+        m_pickMarkerActor->SetVisibility(visible);
+    }
 }
 
 void VtkViewWidget::updatePickMarkerFromActiveData()

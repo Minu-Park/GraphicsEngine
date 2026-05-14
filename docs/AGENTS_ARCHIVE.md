@@ -16,7 +16,10 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
-- `2026-05-12`: 3D picked-point marker는 red square GL point에서 cyan/white/magenta layered sphere point overlay로 변경. 원인: PC/Surface 공통 가시성/형태 문제.
+- `2026-05-14`: `ImageViewWidget`에서 2D overlay scrollbar와 line-profile overlay를 전용 controller로 분리. 원인: image/zoom, scrollbar, analysis overlay 책임 혼재.
+- `2026-05-14`: 2D initial view는 fit mode 기본 활성화. 원인: 이미지 진입 시 수동 zoom 시작보다 전체 프레임 가시성 우선.
+- `2026-05-14`: 2D scrollbars는 viewport 공간을 차지하지 않는 `ImageViewWidget` overlay auto-hide scrollbar로 전환. 원인: 기본 `QGraphicsView` scrollbar가 우하단 흰 여백 생성.
+- `2026-05-13`: 3D picked-point marker는 GL point-size 의존 제거, fixed-pixel 2D overlay disk로 변경. 원인: OS/driver별 point-size clamp/HiDPI 차이.
 - `2026-05-12`: sensor별 neutral raw adapter 확장은 신규 센서 사용 전까지 예비 후보로 강등. active focus는 Camera lifecycle 검증과 geometry async UX 경계 확정.
 - `2026-05-12`: next task는 Camera lifecycle 검증, geometry async UX 경계 확정, sensor별 neutral raw adapter 확장 순서.
 - `2026-05-12`: Camera shutdown garbage name은 destructor에서 explicit `close()`로 정리. Feature tree widget column out-of-bounds는 value column `1`로 수정.

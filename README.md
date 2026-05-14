@@ -25,7 +25,9 @@
 - `InitialView3D`: adapter가 전달하는 sensor-neutral 3D 초기 카메라 hint
 - `SurfaceRenderPath`: Surface3D / geometry mapper/actor/cache 경로
 - `PointCloudRenderPath`: PointCloud3D mapper/actor/array fast lane
-- `ImageViewWidget`: 2D 전용 경량 뷰와 LineProfile overlay interaction
+- `ImageViewWidget`: 2D image scene, zoom/fit, source hover orchestration
+- `ImageOverlayScrollBarController`: viewport 공간을 차지하지 않는 2D overlay scrollbar
+- `LineProfileOverlayController`: LineProfile overlay interaction, analysis context menu
 - `GraphicsInputFileLoader`: 이미지, Gocator CSV, geometry 입력 분기
 - `GocatorCsvRangeFrameLoader`: `LMI/Gocator` CSV adapter
 - `RangeFrame`: 공통 입력 데이터 구조
@@ -42,6 +44,9 @@
 
 ## 현재 계약 / 제약
 - 2D source/display 분리. hover/analysis는 source image 또는 원본 `RangeFrame` 기준.
+- 2D initial view는 fit mode 기본 활성화.
+- 2D scrollbar는 viewport 이동 시 나타나는 overlay handle이다. scrollbar track/layout 공간 생성 금지.
+- 2D line profile overlay와 context menu는 `LineProfileOverlayController`가 소유한다.
 - mode 전환은 하단 statusbar popup 기준. toolbar 대형 리디자인 금지.
 - VTK backend는 3D 전용이다. 2D image/sequence 처리는 `ImageViewBackend` 경로만 사용한다.
 - live 3D adapter는 `scene3DRequest()` 기준으로 neutral raw payload만 생성한다.

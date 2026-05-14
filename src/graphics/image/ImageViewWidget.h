@@ -17,11 +17,11 @@
 #include <functional>
 
 class QAction;
-class QGraphicsEllipseItem;
-class QGraphicsLineItem;
 class QGraphicsPixmapItem;
 class QGraphicsScene;
 class QGraphicsView;
+class ImageOverlayScrollBarController;
+class LineProfileOverlayController;
 
 /**
  * @brief 경량 2D 이미지 표시와 overlay interaction을 담당하는 전용 위젯이다.
@@ -166,31 +166,12 @@ private:
      * `QGraphicsView::mapToScene()` 기준 위치다.
      */
     void updateHoverInfo(const QPointF& scenePosition);
-    void showContextMenu(const QPoint& globalPosition);
-    void showContextMenu(const QPointF& scenePosition, const QPoint& globalPosition);
-    void handleSceneClick(const QPointF& scenePosition, Qt::MouseButton button);
-    void handleSceneDoubleClick(const QPointF& scenePosition, Qt::MouseButton button);
-    void handleSceneRelease(Qt::MouseButton button);
-    void updateLineProfilePreview(const QPointF& scenePosition);
-    void setLineProfileDrawMode(bool enabled);
-    void setLineProfileLine(const QPoint& start, const QPoint& end);
-    void updateLineProfileHandleRects();
-    void updateLineProfileItems();
-    void clearLineProfileLine();
-    void emitLineProfileRequest();
-    [[nodiscard]] bool isNearLineProfileEndpoint(const QPointF& scenePosition, int* endpointIndex = nullptr) const;
-    [[nodiscard]] bool isNearLineProfileLine(const QPointF& scenePosition) const;
-    [[nodiscard]] QPoint clampImagePoint(const QPointF& scenePosition) const;
 
     QGraphicsView* m_view = nullptr;
     QGraphicsScene* m_scene = nullptr;
     QGraphicsPixmapItem* m_pixmapItem = nullptr;
-    QGraphicsLineItem* m_lineProfileOutlineItem = nullptr;
-    QGraphicsLineItem* m_lineProfileInnerItem = nullptr;
-    QGraphicsLineItem* m_lineProfilePreviewOutlineItem = nullptr;
-    QGraphicsLineItem* m_lineProfilePreviewItem = nullptr;
-    QGraphicsEllipseItem* m_lineProfileStartHandle = nullptr;
-    QGraphicsEllipseItem* m_lineProfileEndHandle = nullptr;
+    ImageOverlayScrollBarController* m_overlayScrollBars = nullptr;
+    LineProfileOverlayController* m_lineProfileOverlay = nullptr;
 
     QAction* m_actionZoomIn = nullptr;
     QAction* m_actionZoomOut = nullptr;
@@ -202,13 +183,7 @@ private:
     std::function<QString(const QPoint&)> m_hoverTextProvider;
     qreal m_zoomFactor = 1.0;
     qreal m_pixelAspectRatio = 1.0;
-    bool m_fitMode = false;
-    bool m_lineProfileDrawMode = false;
-    bool m_hasLineProfileStart = false;
-    bool m_hasLineProfileLine = false;
-    int m_dragLineProfileEndpoint = -1;
-    QPoint m_lineProfileStart;
-    QPoint m_lineProfileEnd;
+    bool m_fitMode = true;
 
     int m_lastHoverX = -1;
     int m_lastHoverY = -1;

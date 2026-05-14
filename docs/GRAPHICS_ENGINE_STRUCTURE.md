@@ -51,7 +51,9 @@
 - `src/engine/backends/VtkViewBackend.*`: 3D adapter, geometry async load.
 - `src/graphics/data/GraphicsData.h`: sensor-independent `RangeFrame` / `PointCloudData` / `SurfaceMeshData`.
 - `src/graphics/data/GraphicsRenderOptions.h`: sensor-independent render option structs.
-- `src/graphics/image/ImageViewWidget.*`: 2D display and interaction widget.
+- `src/graphics/image/ImageViewWidget.*`: 2D display, zoom/fit, source hover, controller orchestration.
+- `src/graphics/image/ImageOverlayScrollBarController.*`: 2D viewport overlay scrollbar ownership/sync/auto-hide.
+- `src/graphics/image/LineProfileOverlayController.*`: 2D line-profile overlay items, context menu, analysis request creation.
 - `src/graphics/vtk/VtkViewWidget.*`: 3D actor 전환, render scheduling, release picking.
 - `src/graphics/vtk/surface/SurfaceRenderPath.*`: surface/geometry VTK path.
 - `src/graphics/vtk/pointcloud/PointCloudRenderPath.*`: point-only VTK path.
@@ -66,6 +68,7 @@
 - Range analysis/hover는 원본 `RangeFrame` active channel 기준.
 - `RangeFrameImageConverter`는 reusable buffer, detach, channel direct access, Range low-8bit-to-Grayscale16 경로 유지.
 - 같은 해상도 stream에서 manual pan/zoom 유지.
+- `ImageViewWidget`은 image scene/zoom/hover만 보유. scrollbar와 line-profile overlay는 전용 controller 보유.
 
 ## Surface3D
 - 현재 핵심 구현: `SurfaceRenderPath`.
@@ -105,7 +108,7 @@
 ## 3D Interaction / Picking
 - Pick은 left release에서만 수행. hover/move pick 금지.
 - drag/rotate/pan/wheel 중 picker 호출 금지.
-- picked point는 overlay renderer high-contrast marker로 유지.
+- picked point는 overlay renderer fixed-pixel high-contrast marker로 유지.
 - live frame marker는 pointId 고정 대신 이전 marker 좌표 주변 nearest point로 재추적.
 - 3D view interaction 중 actor 교체 금지.
 - sensor별 initial view는 첫 3D payload 진입 또는 명시적 Reset View에만 적용.
@@ -137,7 +140,8 @@
 ## Analysis / Plot
 - interaction request -> backend forwarding -> `GraphicsEngine::showAnalysisFromRequest()` -> `AnalysisDataBuilder` -> `AnalysisDialogManager`.
 - dialog ownership은 `AnalysisDialogManager`.
-- line 좌표는 engine이 clamp 후 overlay/plot에 재반영.
+- line-profile overlay/context menu/request 생성은 `LineProfileOverlayController` 책임.
+- line 좌표는 overlay controller가 image bounds로 clamp하고, 외부 반영은 `ImageViewWidget::setLineProfileLineFromExternal()` 경로 사용.
 
 ## Performance Rules
 - 2D fast path 우선.

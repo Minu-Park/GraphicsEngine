@@ -25,11 +25,12 @@
 class QVBoxLayout;
 class QVTKOpenGLNativeWidget;
 class vtkActor;
+class vtkActor2D;
+class vtkCallbackCommand;
 class vtkGenericOpenGLRenderWindow;
-class vtkCellArray;
 class vtkPointPicker;
 class vtkPolyData;
-class vtkPolyDataMapper;
+class vtkPolyDataMapper2D;
 class vtkPoints;
 class vtkRenderer;
 
@@ -173,6 +174,8 @@ private:
     void clearPickInfo();
     void setPickMarker(vtkIdType pointId, ActiveActorKind actorKind, const double point[3]);
     void updatePickMarkerFromActiveData();
+    void updatePickMarkerGeometry();
+    void setPickMarkerVisibility(bool visible);
     [[nodiscard]] QString pickInfoText(vtkPolyData* activeData, vtkIdType pointId, const double point[3]) const;
     void scheduleRender(bool allowEmpty = false);
     void beginInteractiveResize();
@@ -201,13 +204,16 @@ private:
     vtkSmartPointer<vtkGenericOpenGLRenderWindow> m_renderWindow;
     vtkSmartPointer<vtkRenderer> m_renderer;
     vtkSmartPointer<vtkRenderer> m_pickMarkerRenderer;
-    vtkSmartPointer<vtkPolyData> m_pickMarkerData;
-    vtkSmartPointer<vtkPoints> m_pickMarkerPoints;
-    vtkSmartPointer<vtkCellArray> m_pickMarkerVerts;
-    vtkSmartPointer<vtkPolyDataMapper> m_pickMarkerMapper;
-    vtkSmartPointer<vtkActor> m_pickMarkerOuterActor;
-    vtkSmartPointer<vtkActor> m_pickMarkerHaloActor;
-    vtkSmartPointer<vtkActor> m_pickMarkerActor;
+    vtkSmartPointer<vtkCallbackCommand> m_renderStartCallback;
+    vtkSmartPointer<vtkPolyData> m_pickMarkerOuterData;
+    vtkSmartPointer<vtkPolyData> m_pickMarkerHaloData;
+    vtkSmartPointer<vtkPolyData> m_pickMarkerCoreData;
+    vtkSmartPointer<vtkPolyDataMapper2D> m_pickMarkerOuterMapper;
+    vtkSmartPointer<vtkPolyDataMapper2D> m_pickMarkerHaloMapper;
+    vtkSmartPointer<vtkPolyDataMapper2D> m_pickMarkerCoreMapper;
+    vtkSmartPointer<vtkActor2D> m_pickMarkerOuterActor;
+    vtkSmartPointer<vtkActor2D> m_pickMarkerHaloActor;
+    vtkSmartPointer<vtkActor2D> m_pickMarkerActor;
     vtkSmartPointer<vtkPointPicker> m_pointPicker;
     SurfaceRenderPath m_surfacePath;
     PointCloudRenderPath m_pointCloudPath;

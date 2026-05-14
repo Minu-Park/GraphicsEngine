@@ -1,23 +1,24 @@
 #include "ImageViewWidget.h"
 
+#include "ImageOverlayScrollBarController.h"
+#include "LineProfileOverlayController.h"
+
 #include <QAction>
+#include <QColor>
 #include <QContextMenuEvent>
 #include <QFrame>
-#include <QGraphicsEllipseItem>
-#include <QGraphicsLineItem>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QHBoxLayout>
 #include <QIcon>
-#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPen>
 #include <QResizeEvent>
 #include <QString>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <utility>
 
@@ -26,18 +27,6 @@ namespace
 constexpr qreal kMinZoomFactor = 0.05;
 constexpr qreal kMaxZoomFactor = 64.0;
 constexpr qreal kSceneEdgeEpsilon = 0.01;
-constexpr qreal kLineProfileHitRadius = 6.0;
-const QColor kBaslerBlue(0, 111, 191);
-
-[[nodiscard]] QPen cosmeticPen(const QColor& color,
-                               const qreal width,
-                               const Qt::PenCapStyle cap = Qt::SquareCap,
-                               const Qt::PenJoinStyle join = Qt::BevelJoin)
-{
-    QPen pen(color, width, Qt::SolidLine, cap, join);
-    pen.setCosmetic(true);
-    return pen;
-}
 
 class ImageGraphicsView final : public QGraphicsView
 {
@@ -80,7 +69,12 @@ protected:
         {
             onMousePressed(mapToScene(event->position().toPoint()), event->button());
         }
+        const bool startsViewportPan = event->button() == Qt::LeftButton && dragMode() == QGraphicsView::ScrollHandDrag;
         QGraphicsView::mousePressEvent(event);
+        if (startsViewportPan)
+        {
+            viewport()->setCursor(Qt::ClosedHandCursor);
+        }
     }
 
     void mouseReleaseEvent(QMouseEvent* event) override
@@ -89,6 +83,10 @@ protected:
         if (onMouseReleased)
         {
             onMouseReleased(event->button());
+        }
+        if (event->button() == Qt::LeftButton && dragMode() == QGraphicsView::ScrollHandDrag)
+        {
+            viewport()->setCursor(Qt::CrossCursor);
         }
     }
 
@@ -127,12 +125,8 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     , m_view(new ImageGraphicsView(this))
     , m_scene(new QGraphicsScene(this))
     , m_pixmapItem(new QGraphicsPixmapItem())
-    , m_lineProfileOutlineItem(new QGraphicsLineItem())
-    , m_lineProfileInnerItem(new QGraphicsLineItem())
-    , m_lineProfilePreviewOutlineItem(new QGraphicsLineItem())
-    , m_lineProfilePreviewItem(new QGraphicsLineItem())
-    , m_lineProfileStartHandle(new QGraphicsEllipseItem())
-    , m_lineProfileEndHandle(new QGraphicsEllipseItem())
+    , m_overlayScrollBars(new ImageOverlayScrollBarController(m_view, this))
+    , m_lineProfileOverlay(new LineProfileOverlayController(m_scene, m_view, this, this))
     , m_actionZoomIn(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-zoom-in-48.png")),
                                  tr("Zoom In"),
                                  this))
@@ -151,33 +145,16 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     layout->addWidget(m_view);
 
     m_scene->addItem(m_pixmapItem);
-    m_scene->addItem(m_lineProfileOutlineItem);
-    m_scene->addItem(m_lineProfileInnerItem);
-    m_scene->addItem(m_lineProfilePreviewOutlineItem);
-    m_scene->addItem(m_lineProfilePreviewItem);
-    m_scene->addItem(m_lineProfileStartHandle);
-    m_scene->addItem(m_lineProfileEndHandle);
 
-    m_lineProfileOutlineItem->setPen(cosmeticPen(Qt::white, 5.0, Qt::RoundCap, Qt::RoundJoin));
-    m_lineProfileInnerItem->setPen(cosmeticPen(kBaslerBlue, 2.0, Qt::RoundCap, Qt::RoundJoin));
-    m_lineProfilePreviewOutlineItem->setPen(cosmeticPen(Qt::white, 5.0, Qt::RoundCap, Qt::RoundJoin));
-    m_lineProfilePreviewItem->setPen(cosmeticPen(kBaslerBlue, 2.0, Qt::RoundCap, Qt::RoundJoin));
-    updateLineProfileHandleRects();
-    for (QGraphicsEllipseItem* handle : {m_lineProfileStartHandle, m_lineProfileEndHandle})
+    m_lineProfileOverlay->setAnalysisRequestCallback([this](AnalysisRequest request)
     {
-        handle->setPen(cosmeticPen(Qt::white, 2.0));
-        handle->setBrush(kBaslerBlue);
-        handle->setZValue(12.0);
-        handle->setVisible(false);
-    }
-    m_lineProfileOutlineItem->setZValue(10.0);
-    m_lineProfileInnerItem->setZValue(11.0);
-    m_lineProfilePreviewOutlineItem->setZValue(10.0);
-    m_lineProfilePreviewItem->setZValue(11.0);
-    m_lineProfileOutlineItem->setVisible(false);
-    m_lineProfileInnerItem->setVisible(false);
-    m_lineProfilePreviewOutlineItem->setVisible(false);
-    m_lineProfilePreviewItem->setVisible(false);
+        emit analysisRequestCreated(std::move(request));
+    });
+    m_lineProfileOverlay->setClearViewsCallback([this]()
+    {
+        emit analysisViewsClearRequested();
+    });
+
     m_view->setScene(m_scene);
     m_view->setRenderHint(QPainter::Antialiasing, false);
     m_view->setRenderHint(QPainter::SmoothPixmapTransform, true); // Aspect ratio scaling benefits from smoothing
@@ -186,13 +163,14 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     m_view->setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     m_view->setResizeAnchor(QGraphicsView::AnchorViewCenter);
     m_view->setDragMode(QGraphicsView::ScrollHandDrag);
+    m_view->viewport()->setCursor(Qt::CrossCursor);
     m_view->setBackgroundBrush(Qt::white);
     m_view->setFrameShape(QFrame::NoFrame);
     m_view->setMouseTracking(true);
     m_view->viewport()->setMouseTracking(true);
 
     m_actionFit->setCheckable(true);
-    m_actionFit->setChecked(false);
+    m_actionFit->setChecked(true);
 
     connect(m_actionZoomIn, &QAction::triggered, this, [this]()
     {
@@ -217,23 +195,24 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
         {
             applyViewTransform();
         }
+        m_overlayScrollBars->sync();
     };
     static_cast<ImageGraphicsView*>(m_view)->onMouseMoved = [this](const QPointF& scenePosition)
     {
-        updateLineProfilePreview(scenePosition);
+        m_lineProfileOverlay->updatePreview(scenePosition);
         updateHoverInfo(scenePosition);
     };
     static_cast<ImageGraphicsView*>(m_view)->onMousePressed = [this](const QPointF& scenePosition, const Qt::MouseButton button)
     {
-        handleSceneClick(scenePosition, button);
+        m_lineProfileOverlay->handleSceneClick(scenePosition, button);
     };
     static_cast<ImageGraphicsView*>(m_view)->onMouseDoubleClicked = [this](const QPointF& scenePosition, const Qt::MouseButton button)
     {
-        handleSceneDoubleClick(scenePosition, button);
+        m_lineProfileOverlay->handleSceneDoubleClick(scenePosition, button);
     };
     static_cast<ImageGraphicsView*>(m_view)->onMouseReleased = [this](const Qt::MouseButton button)
     {
-        handleSceneRelease(button);
+        m_lineProfileOverlay->handleSceneRelease(button);
     };
     static_cast<ImageGraphicsView*>(m_view)->onMouseLeft = [this]()
     {
@@ -243,7 +222,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     };
     static_cast<ImageGraphicsView*>(m_view)->onContextMenu = [this](const QPointF& scenePosition, const QPoint& globalPosition)
     {
-        showContextMenu(scenePosition, globalPosition);
+        m_lineProfileOverlay->showContextMenu(scenePosition, globalPosition);
     };
 }
 
@@ -289,7 +268,7 @@ void ImageViewWidget::setLineProfileLineFromExternal(const QLine& line)
         return;
     }
 
-    setLineProfileLine(clampImagePoint(line.p1()), clampImagePoint(line.p2()));
+    m_lineProfileOverlay->setLineFromExternal(line);
 }
 
 void ImageViewWidget::setPixelAspectRatio(const qreal ratio)
@@ -300,7 +279,7 @@ void ImageViewWidget::setPixelAspectRatio(const qreal ratio)
     }
 
     m_pixelAspectRatio = ratio;
-    updateLineProfileHandleRects();
+    m_lineProfileOverlay->setPixelAspectRatio(ratio);
     applyViewTransform();
 }
 
@@ -368,6 +347,7 @@ void ImageViewWidget::applyViewTransform()
     if (m_image.isNull())
     {
         m_view->resetTransform();
+        m_overlayScrollBars->sync();
         emit zoomChanged(0.0);
         return;
     }
@@ -391,6 +371,7 @@ void ImageViewWidget::applyViewTransform()
 
         m_view->scale(fitScale, fitScale * m_pixelAspectRatio);
         m_view->centerOn(m_pixmapItem);
+        m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
     }
     else
@@ -399,6 +380,7 @@ void ImageViewWidget::applyViewTransform()
         // Manual zoom factor is applied to horizontal axis, and vertical axis is adjusted by aspect ratio
         m_view->scale(m_zoomFactor, m_zoomFactor * m_pixelAspectRatio);
         m_view->centerOn(m_pixmapItem);
+        m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
     }
 }
@@ -408,12 +390,7 @@ void ImageViewWidget::updateSceneContent()
     if (m_image.isNull())
     {
         m_pixmapItem->setPixmap(QPixmap());
-        m_lineProfileOutlineItem->setVisible(false);
-        m_lineProfileInnerItem->setVisible(false);
-        m_lineProfilePreviewOutlineItem->setVisible(false);
-        m_lineProfilePreviewItem->setVisible(false);
-        m_lineProfileStartHandle->setVisible(false);
-        m_lineProfileEndHandle->setVisible(false);
+        m_lineProfileOverlay->setImageSize(QSize());
         m_scene->setSceneRect(QRectF());
         return;
     }
@@ -422,314 +399,7 @@ void ImageViewWidget::updateSceneContent()
     QRectF sceneRect(m_pixmapItem->pixmap().rect());
     sceneRect.adjust(0.0, 0.0, -kSceneEdgeEpsilon, -kSceneEdgeEpsilon);
     m_scene->setSceneRect(sceneRect);
-    updateLineProfileItems();
-}
-
-void ImageViewWidget::showContextMenu(const QPoint& globalPosition)
-{
-    showContextMenu(QPointF(), globalPosition);
-}
-
-void ImageViewWidget::showContextMenu(const QPointF& scenePosition, const QPoint& globalPosition)
-{
-    if (m_image.isNull())
-    {
-        return;
-    }
-
-    QMenu menu(this);
-    QAction* openLineProfileAction = nullptr;
-    QAction* deleteLineProfileAction = nullptr;
-    QAction* clearLineProfileAction = nullptr;
-    if (m_hasLineProfileLine
-        && (isNearLineProfileEndpoint(scenePosition) || isNearLineProfileLine(scenePosition)))
-    {
-        openLineProfileAction = menu.addAction(tr("Open Line Profile"));
-        deleteLineProfileAction = menu.addAction(tr("Delete Line Profile"));
-        menu.addSeparator();
-    }
-    else if (m_hasLineProfileLine)
-    {
-        clearLineProfileAction = menu.addAction(tr("Clear"));
-        menu.addSeparator();
-    }
-
-    QAction* lineProfileAction = menu.addAction(tr("Line Profile"));
-    QAction* histogramAction = menu.addAction(tr("Histogram"));
-    QAction* projectionAction = menu.addAction(tr("Projection Profile"));
-    menu.addSeparator();
-    QAction* statisticsAction = menu.addAction(tr("Statistics"));
-
-    QAction* selected = menu.exec(globalPosition);
-    if (selected == nullptr)
-    {
-        return;
-    }
-    if (selected == openLineProfileAction)
-    {
-        emitLineProfileRequest();
-        return;
-    }
-    if (selected == deleteLineProfileAction)
-    {
-        clearLineProfileLine();
-        emit analysisViewsClearRequested();
-        return;
-    }
-    if (selected == clearLineProfileAction)
-    {
-        clearLineProfileLine();
-        emit analysisViewsClearRequested();
-        return;
-    }
-
-    if (selected == lineProfileAction)
-    {
-        setLineProfileDrawMode(true);
-        return;
-    }
-
-    AnalysisRequest request;
-    request.roi = QRect(QPoint(0, 0), m_image.size());
-
-    if (selected == histogramAction)
-    {
-        request.mode = AnalysisMode::Histogram;
-    }
-    else if (selected == projectionAction)
-    {
-        request.mode = AnalysisMode::ProjectionProfile;
-    }
-    else if (selected == statisticsAction)
-    {
-        request.mode = AnalysisMode::Statistics;
-    }
-
-    emit analysisRequestCreated(request);
-}
-
-void ImageViewWidget::handleSceneClick(const QPointF& scenePosition, const Qt::MouseButton button)
-{
-    if (button == Qt::LeftButton && !m_lineProfileDrawMode && m_hasLineProfileLine)
-    {
-        int endpointIndex = -1;
-        if (isNearLineProfileEndpoint(scenePosition, &endpointIndex))
-        {
-            m_dragLineProfileEndpoint = endpointIndex;
-            m_view->setDragMode(QGraphicsView::NoDrag);
-            m_view->viewport()->setCursor(Qt::SizeAllCursor);
-            return;
-        }
-    }
-
-    if (!m_lineProfileDrawMode || button != Qt::LeftButton || m_image.isNull())
-    {
-        return;
-    }
-
-    const int x = static_cast<int>(std::floor(scenePosition.x()));
-    const int y = static_cast<int>(std::floor(scenePosition.y()));
-    if (x < 0 || y < 0 || x >= m_image.width() || y >= m_image.height())
-    {
-        return;
-    }
-
-    if (!m_hasLineProfileStart)
-    {
-        m_lineProfileStart = QPoint(x, y);
-        m_hasLineProfileStart = true;
-        const QLineF line(m_lineProfileStart, m_lineProfileStart);
-        m_lineProfilePreviewOutlineItem->setLine(line);
-        m_lineProfilePreviewItem->setLine(line);
-        m_lineProfilePreviewOutlineItem->setVisible(true);
-        m_lineProfilePreviewItem->setVisible(true);
-        return;
-    }
-
-    setLineProfileLine(m_lineProfileStart, QPoint(x, y));
-
-    emitLineProfileRequest();
-
-    setLineProfileDrawMode(false);
-}
-
-void ImageViewWidget::handleSceneDoubleClick(const QPointF& scenePosition, const Qt::MouseButton button)
-{
-    if (button == Qt::LeftButton
-        && m_hasLineProfileLine
-        && (isNearLineProfileEndpoint(scenePosition) || isNearLineProfileLine(scenePosition)))
-    {
-        emitLineProfileRequest();
-    }
-}
-
-void ImageViewWidget::handleSceneRelease(const Qt::MouseButton button)
-{
-    if (button != Qt::LeftButton || m_dragLineProfileEndpoint < 0)
-    {
-        return;
-    }
-
-    m_dragLineProfileEndpoint = -1;
-    m_view->setDragMode(QGraphicsView::ScrollHandDrag);
-    m_view->viewport()->setCursor(Qt::ArrowCursor);
-    emitLineProfileRequest();
-}
-
-void ImageViewWidget::updateLineProfilePreview(const QPointF& scenePosition)
-{
-    if (m_dragLineProfileEndpoint >= 0 && m_hasLineProfileLine)
-    {
-        const QPoint point = clampImagePoint(scenePosition);
-        if (m_dragLineProfileEndpoint == 0)
-        {
-            m_lineProfileStart = point;
-        }
-        else
-        {
-            m_lineProfileEnd = point;
-        }
-        updateLineProfileItems();
-        return;
-    }
-
-    if (!m_lineProfileDrawMode || !m_hasLineProfileStart)
-    {
-        return;
-    }
-
-    const int x = std::clamp(static_cast<int>(std::floor(scenePosition.x())), 0, m_image.width() - 1);
-    const int y = std::clamp(static_cast<int>(std::floor(scenePosition.y())), 0, m_image.height() - 1);
-    const QLineF line(m_lineProfileStart, QPoint(x, y));
-    m_lineProfilePreviewOutlineItem->setLine(line);
-    m_lineProfilePreviewItem->setLine(line);
-    m_lineProfilePreviewOutlineItem->setVisible(true);
-    m_lineProfilePreviewItem->setVisible(true);
-}
-
-void ImageViewWidget::setLineProfileDrawMode(const bool enabled)
-{
-    m_lineProfileDrawMode = enabled;
-    m_hasLineProfileStart = false;
-    m_lineProfilePreviewOutlineItem->setVisible(false);
-    m_lineProfilePreviewItem->setVisible(false);
-    m_view->setDragMode(enabled ? QGraphicsView::NoDrag : QGraphicsView::ScrollHandDrag);
-    m_view->viewport()->setCursor(enabled ? Qt::CrossCursor : Qt::ArrowCursor);
-}
-
-void ImageViewWidget::setLineProfileLine(const QPoint& start, const QPoint& end)
-{
-    m_lineProfileStart = start;
-    m_lineProfileEnd = end;
-    m_hasLineProfileLine = true;
-    updateLineProfileItems();
-}
-
-void ImageViewWidget::updateLineProfileHandleRects()
-{
-    const qreal aspect = m_pixelAspectRatio > 0.0 ? m_pixelAspectRatio : 1.0;
-    const QRectF rect(-4.5, -4.5 / aspect, 9.0, 9.0 / aspect);
-    m_lineProfileStartHandle->setRect(rect);
-    m_lineProfileEndHandle->setRect(rect);
-}
-
-void ImageViewWidget::updateLineProfileItems()
-{
-    const bool visible = m_hasLineProfileLine && !m_image.isNull();
-    m_lineProfileOutlineItem->setVisible(visible);
-    m_lineProfileInnerItem->setVisible(visible);
-    m_lineProfileStartHandle->setVisible(visible);
-    m_lineProfileEndHandle->setVisible(visible);
-    if (!visible)
-    {
-        return;
-    }
-
-    m_lineProfileStart = clampImagePoint(m_lineProfileStart);
-    m_lineProfileEnd = clampImagePoint(m_lineProfileEnd);
-    const QLineF line(m_lineProfileStart, m_lineProfileEnd);
-    m_lineProfileOutlineItem->setLine(line);
-    m_lineProfileInnerItem->setLine(line);
-    m_lineProfileStartHandle->setPos(m_lineProfileStart);
-    m_lineProfileEndHandle->setPos(m_lineProfileEnd);
-}
-
-void ImageViewWidget::clearLineProfileLine()
-{
-    m_hasLineProfileLine = false;
-    m_dragLineProfileEndpoint = -1;
-    m_lineProfileOutlineItem->setVisible(false);
-    m_lineProfileInnerItem->setVisible(false);
-    m_lineProfilePreviewItem->setVisible(false);
-    m_lineProfilePreviewOutlineItem->setVisible(false);
-    m_lineProfileStartHandle->setVisible(false);
-    m_lineProfileEndHandle->setVisible(false);
-}
-
-void ImageViewWidget::emitLineProfileRequest()
-{
-    if (!m_hasLineProfileLine || m_image.isNull())
-    {
-        return;
-    }
-
-    AnalysisRequest request;
-    request.mode = AnalysisMode::LineProfile;
-    request.roi = QRect(QPoint(0, 0), m_image.size());
-    request.line = QLine(m_lineProfileStart, m_lineProfileEnd);
-    emit analysisRequestCreated(request);
-}
-
-bool ImageViewWidget::isNearLineProfileEndpoint(const QPointF& scenePosition, int* endpointIndex) const
-{
-    if (!m_hasLineProfileLine)
-    {
-        return false;
-    }
-
-    const qreal startDistance = QLineF(scenePosition, m_lineProfileStart).length();
-    const qreal endDistance = QLineF(scenePosition, m_lineProfileEnd).length();
-    const qreal bestDistance = std::min(startDistance, endDistance);
-    if (bestDistance > kLineProfileHitRadius)
-    {
-        return false;
-    }
-
-    if (endpointIndex != nullptr)
-    {
-        *endpointIndex = startDistance <= endDistance ? 0 : 1;
-    }
-    return true;
-}
-
-bool ImageViewWidget::isNearLineProfileLine(const QPointF& scenePosition) const
-{
-    if (!m_hasLineProfileLine)
-    {
-        return false;
-    }
-
-    const QLineF line(m_lineProfileStart, m_lineProfileEnd);
-    if (line.length() <= 0.0)
-    {
-        return false;
-    }
-
-    const QPointF a = line.p1();
-    const QPointF b = line.p2();
-    const QPointF p = scenePosition;
-    const QPointF ab = b - a;
-    const QPointF ap = p - a;
-    const qreal abLengthSquared = ab.x() * ab.x() + ab.y() * ab.y();
-    const qreal t = std::clamp((ap.x() * ab.x() + ap.y() * ab.y()) / abLengthSquared, 0.0, 1.0);
-    const QPointF nearest = a + ab * t;
-    return QLineF(p, nearest).length() <= kLineProfileHitRadius;
-}
-
-QPoint ImageViewWidget::clampImagePoint(const QPointF& scenePosition) const
-{
-    return QPoint(std::clamp(static_cast<int>(std::round(scenePosition.x())), 0, m_image.width() - 1),
-                  std::clamp(static_cast<int>(std::round(scenePosition.y())), 0, m_image.height() - 1));
+    m_lineProfileOverlay->setImageSize(m_image.size());
 }
 
 void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)

@@ -82,8 +82,12 @@ qt_add_executable(GraphicsEngine
     src/graphics/plot/PlotViewWidget.h
     src/graphics/plot/StatisticsTableWidget.cpp
     src/graphics/plot/StatisticsTableWidget.h
+    src/graphics/image/ImageOverlayScrollBarController.cpp
+    src/graphics/image/ImageOverlayScrollBarController.h
     src/graphics/image/ImageViewWidget.cpp
     src/graphics/image/ImageViewWidget.h
+    src/graphics/image/LineProfileOverlayController.cpp
+    src/graphics/image/LineProfileOverlayController.h
     src/graphics/vtk/VtkViewWidget.cpp
     src/graphics/vtk/VtkViewWidget.h
     src/graphics/vtk/pointcloud/PointCloudRenderPath.cpp

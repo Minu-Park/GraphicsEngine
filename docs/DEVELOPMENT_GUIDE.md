@@ -29,11 +29,13 @@ Notes:
 ## Area Checklist
 
 ### 2D Image
-- Files: `ImageViewBackend`, `ImageDisplayTransform`, `ImageViewWidget`.
+- Files: `ImageViewBackend`, `ImageDisplayTransform`, `ImageViewWidget`, `ImageOverlayScrollBarController`, `LineProfileOverlayController`.
 - source/display image 혼합 금지.
 - hover/analysis는 source 기준.
 - 8-bit 이하 mono source fast path 유지.
 - 같은 해상도 stream pan/zoom 흔들림 금지.
+- 기본 진입은 fit mode. manual zoom/pan은 사용자가 명시 조작한 뒤 유지.
+- overlay scrollbar는 layout 공간을 차지하지 않아야 함. 표시 기준은 hover가 아니라 viewport 이동.
 
 ### Range2D
 - Files: `RangeFrameImageConverter`, `ImageViewBackend`.
@@ -71,10 +73,11 @@ Notes:
 - 3D interaction 중 renderer apply/render drop 없음. interaction 외 drop gate 추가는 측정 후 진행.
 
 ### Analysis / Plot
-- Files: `engine/analysis/*`, `graphics/plot/*`, `ImageViewWidget`.
+- Files: `engine/analysis/*`, `graphics/plot/*`, `LineProfileOverlayController`, `ImageViewWidget`.
 - sampling은 source image 또는 원본 `RangeFrame` 기준.
 - dialog ownership을 `GraphicsEngine`으로 되돌리지 않기.
 - line 좌표 clamp 후 overlay/plot 동기화.
+- line-profile item/context menu는 `LineProfileOverlayController` 책임. `ImageViewWidget`으로 재흡수 금지.
 
 ### Surface3D
 - Files: `GraphicsData`, `GraphicsRenderOptions`, `VtkViewBackend`, `VtkViewWidget`, `SurfaceRenderPath`.
@@ -117,11 +120,12 @@ Notes:
 - loading status/cancel은 UI 정책 확정 후 연결.
 
 ### GUI / QSS
-- Files: `GraphicsEngineChrome`, `resources/Style.qss`.
+- Files: `GraphicsEngineChrome`, `ImageOverlayScrollBarController`, `resources/Style.qss`.
 - 2D toolbar reset view 추가 금지.
 - mode/color 선택은 statusbar popup 유지.
 - toolbar는 직접 조작 위주.
 - 대형 리디자인 금지.
+- 2D overlay scrollbar QSS는 `QScrollBar#ImageViewOverlayScrollBar` 범위만 수정. 전역 `QScrollBar` 변경 금지.
 
 ## New Sensor
 1. SDK 타입은 adapter 내부에 가둠.
@@ -136,6 +140,9 @@ Notes:
 - 화면 미갱신: `GraphicsEngine::refreshVisibleBackend()`
 - mode 비활성: `GraphicsEngine::updateModeActions()`
 - 2D 색: `ImageDisplayTransform::displayImage()`
+- 2D fit/hover: `ImageViewWidget`
+- 2D overlay scrollbar: `ImageOverlayScrollBarController`
+- 2D line-profile overlay/context menu: `LineProfileOverlayController`
 - Range2D raw 표시: `RangeFrameImageConverter::convert()`
 - Surface3D 깨짐: `SurfaceRenderPath::setRangeFrame()`
 - PointCloud3D 미표시: `RangeFramePointCloudBuilder::build()`, `VtkViewBackend::setPointCloud()`
@@ -151,6 +158,8 @@ Notes:
 - Histogram / LineProfile / ProjectionProfile source 값
 - Mono16 window shift
 - 2D zoom/pan 후 live update
+- 2D fit 기본 진입
+- 2D overlay scrollbar autohide, viewport 이동 기준 표시
 - invalid empty image/range/cloud
 - geometry `ply/stl/obj/vtp` 중 1개
 
