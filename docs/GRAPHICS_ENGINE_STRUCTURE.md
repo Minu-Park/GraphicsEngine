@@ -135,6 +135,7 @@
 - image, Gocator CSV, geometry routing은 `GraphicsInputFileLoader`.
 - sensor-specific parser는 adapter 아래 배치.
 - geometry 파일은 `VtkViewBackend`에서 `QtConcurrent::run`으로 async load.
+- `VtkViewBackend`가 PLY header와 loaded `vtkPolyData`를 point-only/geometry로 분류하고, `GraphicsEngine`은 완료 결과로 Surface3D/PointCloud3D state만 갱신.
 - GUI thread에서만 VTK apply.
 
 ## Analysis / Plot

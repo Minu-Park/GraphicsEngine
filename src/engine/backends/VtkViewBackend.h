@@ -14,6 +14,7 @@
 #include <QString>
 #include <QWidget>
 
+#include <cstdint>
 #include <cstddef>
 #include <optional>
 
@@ -25,6 +26,13 @@ class VtkViewBackend final : public QWidget
     Q_OBJECT
 
 public:
+    enum class GeometryFileKind
+    {
+        None,
+        Surface,
+        PointCloud
+    };
+
     explicit VtkViewBackend(QWidget* parent = nullptr);
 
     void setRangeFrame(const RangeFrame& frame);
@@ -62,7 +70,7 @@ signals:
      */
     void hoverInfoChanged(const QString& text);
     void loadingStarted();
-    void loadingFinished(bool success);
+    void loadingFinished(bool success, GeometryFileKind kind, qint64 pointCount, qint64 cellCount);
 
 private:
     VtkViewWidget* m_widget = nullptr;
@@ -76,5 +84,6 @@ private:
     QAction* m_actionRotateDown = nullptr;
     QString m_statusSummary;
     std::size_t m_statusPointCount = 0;
+    std::uint64_t m_geometryLoadSerial = 0;
     bool m_statusIsPointCloud = false;
 };

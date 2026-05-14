@@ -115,6 +115,48 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             setPointerStatusText(text);
         }
     });
+    connect(m_vtkBackend,
+            &VtkViewBackend::loadingFinished,
+            this,
+            [this](const bool success,
+                   const VtkViewBackend::GeometryFileKind kind,
+                   const qint64 pointCount,
+                   const qint64 cellCount)
+            {
+                m_hasStandaloneSurfaceGeometryData = success && kind == VtkViewBackend::GeometryFileKind::Surface;
+                m_hasStandalonePointCloudGeometryData = success && kind == VtkViewBackend::GeometryFileKind::PointCloud;
+                m_hasDirectPointCloudData = false;
+                m_surfaceDisplaySource = m_hasStandaloneSurfaceGeometryData
+                    ? SurfaceDisplaySource::StandaloneGeometry
+                    : SurfaceDisplaySource::None;
+                m_pointCloudPointCount = m_hasStandalonePointCloudGeometryData
+                    ? static_cast<std::size_t>(pointCount)
+                    : 0U;
+                m_surfaceMeshPointCount = m_hasStandaloneSurfaceGeometryData
+                    ? static_cast<std::size_t>(pointCount)
+                    : 0U;
+                m_surfaceMeshTriangleCount = m_hasStandaloneSurfaceGeometryData
+                    ? static_cast<std::size_t>(cellCount)
+                    : 0U;
+
+                if (success)
+                {
+                    m_displayMode = m_hasStandalonePointCloudGeometryData
+                        ? GraphicsDisplayMode::PointCloud3D
+                        : GraphicsDisplayMode::Surface3D;
+                    noteFramePresented();
+                }
+                else
+                {
+                    m_displayMode = fallbackDisplayMode();
+                }
+
+                refreshVisibleBackend();
+                if (success)
+                {
+                    resetView();
+                }
+            });
     m_statusRefreshTimer->setInterval(500);
     connect(m_statusRefreshTimer, &QTimer::timeout, this, [this]()
     {
@@ -156,12 +198,7 @@ void GraphicsEngine::loadFile(const QString& filePath)
     {
         if (m_vtkBackend->loadGeometryFile(filePath))
         {
-            m_hasStandaloneGeometryData = true;
-            m_surfaceDisplaySource = SurfaceDisplaySource::StandaloneGeometry;
-            m_displayMode = GraphicsDisplayMode::Surface3D;
-            noteFramePresented();
-            refreshVisibleBackend();
-            resetView();
+            refreshStatusBar();
         }
     }
 }
@@ -179,7 +216,8 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
 
     const bool hadImage = hasValidImage(m_sceneState);
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
-    m_hasStandaloneGeometryData = false;
+    m_hasStandaloneSurfaceGeometryData = false;
+    m_hasStandalonePointCloudGeometryData = false;
     m_hasDirectPointCloudData = false;
     m_hasLiveSurfaceMeshData = false;
     m_sceneState.rangeFrame.reset();
@@ -280,7 +318,8 @@ void GraphicsEngine::applyRangeFrame(RangeFrame&& frame)
 {
     const bool hadRange = hasValidRangeFrame(m_sceneState);
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Range2D);
-    m_hasStandaloneGeometryData = false;
+    m_hasStandaloneSurfaceGeometryData = false;
+    m_hasStandalonePointCloudGeometryData = false;
     m_hasDirectPointCloudData = false;
     m_hasLiveSurfaceMeshData = false;
     m_surfaceMeshData.reset();
@@ -381,7 +420,8 @@ void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
 {
     const bool wasPointCloudMode = (m_displayMode == GraphicsDisplayMode::PointCloud3D);
     const bool hadPointCloud = hasPointCloudData();
-    m_hasStandaloneGeometryData = false;
+    m_hasStandaloneSurfaceGeometryData = false;
+    m_hasStandalonePointCloudGeometryData = false;
     m_hasLiveSurfaceMeshData = false;
     m_surfaceMeshData.reset();
     m_surfaceDisplaySource = SurfaceDisplaySource::None;
@@ -522,7 +562,8 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
     std::optional<PointCloudData> livePointCloud;
     std::optional<SurfaceMeshData> liveSurfaceMesh;
 
-    m_hasStandaloneGeometryData = false;
+    m_hasStandaloneSurfaceGeometryData = false;
+    m_hasStandalonePointCloudGeometryData = false;
     m_sceneState.image.reset();
     m_imageSourcePixelText.clear();
 
@@ -779,7 +820,7 @@ void GraphicsEngine::setDisplayMode(const GraphicsDisplayMode mode)
         }
         break;
     case GraphicsDisplayMode::Surface3D:
-        if (!hasValidRangeFrame(m_sceneState) && !m_hasStandaloneGeometryData && !hasSurfaceMeshPayload())
+        if (!hasValidRangeFrame(m_sceneState) && !m_hasStandaloneSurfaceGeometryData && !hasSurfaceMeshPayload())
         {
             return;
         }
@@ -864,7 +905,8 @@ void GraphicsEngine::clearData()
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
     m_sceneState = {};
     m_displayMode = GraphicsDisplayMode::Image2D;
-    m_hasStandaloneGeometryData = false;
+    m_hasStandaloneSurfaceGeometryData = false;
+    m_hasStandalonePointCloudGeometryData = false;
     m_hasDirectPointCloudData = false;
     m_hasLiveSurfaceMeshData = false;
     m_pointCloudPointCount = 0;
@@ -1057,7 +1099,7 @@ void GraphicsEngine::refreshVisibleBackend()
             m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
             m_vtkBackend->setSurfaceMesh(*m_surfaceMeshData);
         }
-        else if (!m_hasLiveSurfaceMeshData && !m_hasStandaloneGeometryData)
+        else if (!m_hasLiveSurfaceMeshData && !m_hasStandaloneSurfaceGeometryData)
         {
             m_vtkBackend->clearData();
         }
@@ -1069,7 +1111,7 @@ void GraphicsEngine::refreshVisibleBackend()
         {
             applyPointCloudFromRangeFrame();
         }
-        else if (!m_hasDirectPointCloudData)
+        else if (!m_hasDirectPointCloudData && !m_hasStandalonePointCloudGeometryData)
         {
             m_vtkBackend->clearData();
         }
@@ -1120,7 +1162,7 @@ void GraphicsEngine::updateModeActions()
 {
     const bool hasImage = hasValidImage(m_sceneState);
     const bool hasRange = hasValidRangeFrame(m_sceneState);
-    const bool hasSurface = hasRange || m_hasStandaloneGeometryData || hasSurfaceMeshPayload();
+    const bool hasSurface = hasRange || m_hasStandaloneSurfaceGeometryData || hasSurfaceMeshPayload();
     const bool hasPointCloud = hasPointCloudData();
 
     m_chrome->updateModeAvailability(hasImage, hasRange, hasSurface, hasPointCloud);
@@ -1162,7 +1204,7 @@ bool GraphicsEngine::currentDisplayHasPayload() const noexcept
     case GraphicsDisplayMode::Range2D:
         return hasValidRangeFrame(m_sceneState);
     case GraphicsDisplayMode::Surface3D:
-        return hasValidRangeFrame(m_sceneState) || m_hasStandaloneGeometryData || hasSurfaceMeshPayload();
+        return hasValidRangeFrame(m_sceneState) || m_hasStandaloneSurfaceGeometryData || hasSurfaceMeshPayload();
     case GraphicsDisplayMode::PointCloud3D:
         return hasPointCloudData();
     }
@@ -1172,7 +1214,7 @@ bool GraphicsEngine::currentDisplayHasPayload() const noexcept
 
 bool GraphicsEngine::hasPointCloudData() const noexcept
 {
-    return m_hasDirectPointCloudData || hasValidRangeFrame(m_sceneState);
+    return m_hasDirectPointCloudData || m_hasStandalonePointCloudGeometryData || hasValidRangeFrame(m_sceneState);
 }
 
 bool GraphicsEngine::hasSurfaceMeshPayload() const noexcept
@@ -1189,7 +1231,7 @@ bool GraphicsEngine::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) co
     case GraphicsDisplayMode::Range2D:
         return hasValidRangeFrame(m_sceneState);
     case GraphicsDisplayMode::Surface3D:
-        return hasValidRangeFrame(m_sceneState) || m_hasStandaloneGeometryData || hasSurfaceMeshPayload();
+        return hasValidRangeFrame(m_sceneState) || m_hasStandaloneSurfaceGeometryData || hasSurfaceMeshPayload();
     case GraphicsDisplayMode::PointCloud3D:
         return hasPointCloudData();
     }
@@ -1207,7 +1249,7 @@ GraphicsDisplayMode GraphicsEngine::fallbackDisplayMode() const noexcept
     {
         return GraphicsDisplayMode::Range2D;
     }
-    if (hasSurfaceMeshPayload() || m_hasStandaloneGeometryData)
+    if (hasSurfaceMeshPayload() || m_hasStandaloneSurfaceGeometryData)
     {
         return GraphicsDisplayMode::Surface3D;
     }
@@ -1480,7 +1522,7 @@ bool GraphicsEngine::has3DData() const noexcept
 {
     return hasValidRangeFrame(m_sceneState)
         || hasPointCloudData()
-        || m_hasStandaloneGeometryData
+        || m_hasStandaloneSurfaceGeometryData
         || hasSurfaceMeshPayload();
 }
 

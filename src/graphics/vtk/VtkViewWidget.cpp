@@ -179,15 +179,6 @@ void updateNearest(const double x,
     return result;
 }
 
-[[nodiscard]] bool isPointOnlyPolyData(vtkPolyData* polyData) noexcept
-{
-    return polyData != nullptr
-        && polyData->GetNumberOfPoints() > 0
-        && polyData->GetNumberOfPolys() == 0
-        && polyData->GetNumberOfStrips() == 0
-        && polyData->GetNumberOfLines() == 0;
-}
-
 void initializePickMarkerDisk(vtkPolyData* data)
 {
     if (data == nullptr)
@@ -453,7 +444,7 @@ void VtkViewWidget::applyPointCloudData(PointCloudData&& cloud)
     scheduleRender();
 }
 
-void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
+void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData, const PolyDataRenderPath renderPath)
 {
     if (polyData == nullptr)
     {
@@ -461,8 +452,12 @@ void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
         return;
     }
 
-    if (isPointOnlyPolyData(polyData))
+    if (renderPath == PolyDataRenderPath::PointCloud)
     {
+        if (m_surfacePath.hasData() || m_activeActorKind == ActiveActorKind::Surface)
+        {
+            m_surfacePath.clear();
+        }
         m_pointCloudPath.setPolyData(std::move(polyData));
         applyActiveActor();
         establishInitialCamera();

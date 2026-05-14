@@ -18,9 +18,9 @@
    - 원인: open/close/event 등록이 worker thread로 이동.
    - 결과: connect/start/stop/close 반복에서 UI freeze 재발 여부 확정.
 2. geometry async loading status/cancel 정책.
-   - 원인: `VtkViewBackend` async reader는 있으나 chrome/status/cancel 책임 미확정.
-   - 범위: status text, cancel owner, stale load result 무시, 실패/취소 후 mode 유지.
-   - 결과: 구현 전 backend/chrome 경계 확정.
+   - 완료: `VtkViewBackend`가 loaded geometry kind 판정, stale result 폐기, `GraphicsEngine` 완료 결과 mode 갱신.
+   - 남음: status text, cancel owner, 실패/취소 후 mode 유지.
+   - 결과: chrome/status/cancel 경계 확정 후 구현.
 
 ## Deferred Focus
 - frame admission/apply 측정: live 성능 저하 재현 또는 drop gate 검토 전까지 보류.
@@ -44,7 +44,7 @@
 
 ## Decision Queue
 - Camera lifecycle: connect/start/stop/close 반복 검증 후 freeze 재발 시 `QCameraWidget` worker path와 GUI blocking invoke 경계부터 확인.
-- geometry async UX: `VtkViewBackend`는 async load 실행/완료 토큰/stale result discard만 담당. chrome은 status/cancel affordance 담당. `GraphicsEngine`은 mode 전환/실패 복구 조정 담당. 경계 수정 전 확정 필요.
+- geometry async UX: `VtkViewBackend` kind 판정/stale discard, `GraphicsEngine` mode 전환 경계 유지. 남은 chrome status/cancel affordance는 변경 전 확정.
 - new sensor adapter: 예비 후보. SDK raw는 adapter 내부, engine 입력은 `RangeFrame`/`GraphicsScene3D` 유지.
 - frame admission/apply: 현재 보류. 필요 시 `cam->ready()` backpressure, adapter convert, GUI apply, VTK render 구간 분리 측정.
 - non-interaction frame path: 불필요한 drop gate 추가 금지. 변경 전 측정 필요.

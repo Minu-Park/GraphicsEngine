@@ -265,7 +265,8 @@ private:
     ImageColorView m_colorView = {ColorLayerModel::RGB, 0x07U};
     GraphicsDisplayOptions m_displayOptions;
     SurfaceRenderOptions m_surfaceRenderOptions;
-    bool m_hasStandaloneGeometryData = false;
+    bool m_hasStandaloneSurfaceGeometryData = false;
+    bool m_hasStandalonePointCloudGeometryData = false;
     bool m_hasDirectPointCloudData = false;
     bool m_hasLiveSurfaceMeshData = false;
     std::size_t m_pointCloudPointCount = 0;

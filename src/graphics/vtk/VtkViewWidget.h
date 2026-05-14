@@ -46,6 +46,12 @@ class VtkViewWidget final : public QWidget
     Q_OBJECT
 
 public:
+    enum class PolyDataRenderPath
+    {
+        Surface,
+        PointCloud
+    };
+
     /**
      * @brief VtkViewWidget 인스턴스를 생성하고 VTK 렌더링 객체를 초기화한다.
      *
@@ -91,7 +97,7 @@ public:
      * @param polyData
      * 파일 로더나 다른 backend가 생성한 vtkPolyData다.
      */
-    void setPolyData(vtkSmartPointer<vtkPolyData> polyData);
+    void setPolyData(vtkSmartPointer<vtkPolyData> polyData, PolyDataRenderPath renderPath);
 
     /**
      * @brief 현재 카메라를 표시 대상에 맞춰 다시 정렬한다.

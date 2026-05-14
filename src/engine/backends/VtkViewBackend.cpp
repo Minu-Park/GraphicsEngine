@@ -4,8 +4,10 @@
 
 #include <QAction>
 #include <QFileInfo>
+#include <QFile>
 #include <QIcon>
 #include <QVBoxLayout>
+#include <QtGlobal>
 
 #include <vtkOBJReader.h>
 #include <vtkPLYReader.h>
@@ -16,6 +18,67 @@
 #include <vtkXMLPolyDataReader.h>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QFutureWatcher>
+
+namespace
+{
+struct GeometryLoadResult
+{
+    vtkSmartPointer<vtkPolyData> polyData;
+    VtkViewBackend::GeometryFileKind kind = VtkViewBackend::GeometryFileKind::None;
+};
+
+[[nodiscard]] bool isPointOnlyPolyData(vtkPolyData* polyData) noexcept
+{
+    return polyData != nullptr
+        && polyData->GetNumberOfPoints() > 0
+        && polyData->GetNumberOfPolys() == 0
+        && polyData->GetNumberOfStrips() == 0
+        && polyData->GetNumberOfLines() == 0;
+}
+
+[[nodiscard]] bool plyHeaderDeclaresPointCloud(const QString& filePath)
+{
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        return false;
+    }
+
+    bool hasRangeGrid = false;
+    bool declaresNonMesh = false;
+    while (!file.atEnd())
+    {
+        const QByteArray line = file.readLine(4096).trimmed();
+        if (line == "end_header")
+        {
+            break;
+        }
+        if (line == "element range_grid" || line.startsWith("element range_grid "))
+        {
+            hasRangeGrid = true;
+        }
+        else if (line == "obj_info is_mesh 0")
+        {
+            declaresNonMesh = true;
+        }
+    }
+
+    return hasRangeGrid || declaresNonMesh;
+}
+
+[[nodiscard]] VtkViewBackend::GeometryFileKind classifyGeometry(vtkPolyData* polyData,
+                                                               const bool forcePointCloud) noexcept
+{
+    if (polyData == nullptr || polyData->GetNumberOfPoints() <= 0)
+    {
+        return VtkViewBackend::GeometryFileKind::None;
+    }
+
+    return (forcePointCloud || isPointOnlyPolyData(polyData))
+        ? VtkViewBackend::GeometryFileKind::PointCloud
+        : VtkViewBackend::GeometryFileKind::Surface;
+}
+}
 
 VtkViewBackend::VtkViewBackend(QWidget* parent)
     : QWidget(parent)
@@ -203,62 +266,78 @@ bool VtkViewBackend::loadGeometryFile(const QString& filePath)
         return false;
     }
 
+    const std::uint64_t loadSerial = ++m_geometryLoadSerial;
     emit loadingStarted();
 
-    auto* watcher = new QFutureWatcher<vtkSmartPointer<vtkPolyData>>(this);
-    connect(watcher, &QFutureWatcher<vtkSmartPointer<vtkPolyData>>::finished, this, [this, watcher, filePath]()
+    auto* watcher = new QFutureWatcher<GeometryLoadResult>(this);
+    connect(watcher, &QFutureWatcher<GeometryLoadResult>::finished, this, [this, watcher, loadSerial]()
     {
-        vtkSmartPointer<vtkPolyData> polyData = watcher->result();
-        watcher->deleteLater();
-
-        if (polyData == nullptr || polyData->GetNumberOfPoints() == 0)
+        if (loadSerial != m_geometryLoadSerial)
         {
-            emit loadingFinished(false);
+            watcher->deleteLater();
             return;
         }
 
-        m_widget->setInitialViewHint(std::nullopt);
-        m_widget->setPolyData(polyData);
-        m_statusIsPointCloud = false;
-        m_statusSummary = tr("Geometry %1 pts / %2 cells")
-            .arg(polyData->GetNumberOfPoints())
-            .arg(polyData->GetNumberOfCells());
+        GeometryLoadResult result = watcher->result();
+        watcher->deleteLater();
 
-        emit loadingFinished(true);
+        if (result.kind == GeometryFileKind::None || result.polyData == nullptr)
+        {
+            emit loadingFinished(false, GeometryFileKind::None, 0, 0);
+            return;
+        }
+
+        const qint64 pointCount = result.polyData->GetNumberOfPoints();
+        const qint64 cellCount = result.polyData->GetNumberOfCells();
+        m_widget->setInitialViewHint(std::nullopt);
+        m_widget->setPolyData(result.polyData,
+                              result.kind == GeometryFileKind::PointCloud
+                                  ? VtkViewWidget::PolyDataRenderPath::PointCloud
+                                  : VtkViewWidget::PolyDataRenderPath::Surface);
+        m_statusIsPointCloud = (result.kind == GeometryFileKind::PointCloud);
+        m_statusPointCount = static_cast<std::size_t>(pointCount);
+        m_statusSummary = m_statusIsPointCloud
+            ? tr("Point cloud %1 pts").arg(pointCount)
+            : tr("Geometry %1 pts / %2 cells").arg(pointCount).arg(cellCount);
+
+        emit loadingFinished(true, result.kind, pointCount, cellCount);
     });
 
-    auto future = QtConcurrent::run([filePath, suffix]() -> vtkSmartPointer<vtkPolyData>
+    auto future = QtConcurrent::run([filePath, suffix]() -> GeometryLoadResult
     {
-        vtkSmartPointer<vtkPolyData> polyData;
+        GeometryLoadResult result;
+        bool forcePointCloud = false;
         if (suffix == "ply")
         {
+            forcePointCloud = plyHeaderDeclaresPointCloud(filePath);
             auto plyReader = vtkSmartPointer<vtkPLYReader>::New();
             plyReader->SetFileName(filePath.toUtf8().constData());
             plyReader->Update();
-            polyData = plyReader->GetOutput();
+            result.polyData = plyReader->GetOutput();
         }
         else if (suffix == "stl")
         {
             auto stlReader = vtkSmartPointer<vtkSTLReader>::New();
             stlReader->SetFileName(filePath.toUtf8().constData());
             stlReader->Update();
-            polyData = stlReader->GetOutput();
+            result.polyData = stlReader->GetOutput();
         }
         else if (suffix == "obj")
         {
             auto objReader = vtkSmartPointer<vtkOBJReader>::New();
             objReader->SetFileName(filePath.toUtf8().constData());
             objReader->Update();
-            polyData = objReader->GetOutput();
+            result.polyData = objReader->GetOutput();
         }
         else if (suffix == "vtp")
         {
             auto xmlReader = vtkSmartPointer<vtkXMLPolyDataReader>::New();
             xmlReader->SetFileName(filePath.toUtf8().constData());
             xmlReader->Update();
-            polyData = xmlReader->GetOutput();
+            result.polyData = xmlReader->GetOutput();
         }
-        return polyData;
+        result.kind = classifyGeometry(result.polyData, forcePointCloud);
+        return result;
     });
 
     watcher->setFuture(future);
@@ -273,6 +352,7 @@ bool VtkViewBackend::canLoadGeometryFile(const QString& filePath)
 
 void VtkViewBackend::clearData()
 {
+    ++m_geometryLoadSerial;
     m_widget->clearData();
     m_statusIsPointCloud = false;
     m_statusPointCount = 0;
