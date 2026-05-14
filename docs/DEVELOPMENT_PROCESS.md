@@ -25,7 +25,7 @@
 ## Deferred Focus
 - frame admission/apply 측정: live 성능 저하 재현 또는 drop gate 검토 전까지 보류.
 - Surface3D option UI: code-level `SurfaceRenderOptions` 적용 이후로 보류.
-- sensor별 neutral raw adapter 확장: 신규 센서 사용 전까지 예비 후보.
+- sensor별 neutral raw adapter 확장: stereo ace/Gocator/Heliotis 같은 organized depth/range 센서 우선.
 
 ## Process
 - 시작 전 `git status --short`.

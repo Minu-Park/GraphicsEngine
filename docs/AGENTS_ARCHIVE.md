@@ -16,6 +16,7 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
+- `2026-05-14`: sensor 확장 철학은 organized depth/range -> adapter `RangeFrame` 정규화 우선. 대상 후보: stereo ace, Gocator, Heliotis.
 - `2026-05-14`: geometry async load 완료 결과에 Surface/PointCloud kind와 stale-result 폐기 추가. PCL PLY는 header `range_grid`/`is_mesh 0`로 PointCloud 판정.
 - `2026-05-14`: 2D/3D source 전환은 `main.cpp` 조건문 없이 `GraphicsEngine::setImage`/`setScene3D` 입력 경계에서 stale opposite payload 정리 후 mode switch.
 - `2026-05-14`: `setScene3D(rangeFrame)` 최초 live 진입 기본은 Range2D. Surface/PointCloud는 사용자 선택 뒤 live frame에서만 유지.

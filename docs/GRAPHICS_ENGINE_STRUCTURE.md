@@ -20,6 +20,7 @@
 - `InitialView3D`는 adapter가 제공하는 sensor-neutral 초기 camera hint.
 - `SurfaceMeshData`는 engine common mesh buffer이며 VTK/PCL/SDK 타입을 노출하지 않음.
 - `RangeFrame`은 Surface3D/PointCloud3D 공통 neutral raw frame.
+- organized depth/range sensor(stereo ace, Gocator, Heliotis 등)는 adapter에서 `RangeFrame`으로 정규화하는 것이 기본 철학.
 - `RangeFrame` auxiliary channel bit-depth metadata는 display RGB 변환용. 분석 raw 값은 그대로 유지.
 - live `PointCloudData` full buffer는 scene state에 보관하지 않음. `RangeFrame` 기준 display 변환으로 생성.
 - live `SurfaceMeshData` full buffer는 기본 미보관. `meta.retainSurfaceMesh=true`일 때만 scene state에 보관.

@@ -5,6 +5,7 @@
 - `GraphicsEngine`: `RangeFrame` -> Range2D / Surface3D / PointCloud3D display 변환.
 - 정지 프레임 기준 Surface/PointCloud 전환 즉시 재표시.
 - intensity 색상은 neutral bit-depth metadata 기준 유지.
+- stereo ace/Gocator/Heliotis 등 organized depth/range 센서는 `RangeFrame` adapter를 기본 확장 방향으로 둠.
 
 ## Checklist
 - [x] ~~현재 live 3D 요청/표시 흐름 확인.~~
@@ -20,3 +21,4 @@
 - SDK/Pylon raw buffer는 `GraphicsEngine` 진입 금지.
 - `RangeFrame`이 engine-neutral raw frame.
 - live full `PointCloudData` scene-state 보관 금지.
+- direct pointcloud meshing은 fallback. organized depth/range가 있으면 adapter에서 `RangeFrame` 생성.

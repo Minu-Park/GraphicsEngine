@@ -130,11 +130,13 @@ Notes:
 ## New Sensor
 1. SDK 타입은 adapter 내부에 가둠.
 2. 2D SDK frame은 `QImage`로 변환.
-3. 3D SDK frame은 neutral `RangeFrame` 중심 `GraphicsScene3D`로 변환.
+3. organized depth/range/XYZ frame은 neutral `RangeFrame` 중심 `GraphicsScene3D`로 변환.
 4. `GraphicsEngine` public API로 전달: `setImage`, `setScene3D`.
 5. core/public header에 SDK include 금지.
-6. Surface/PointCloud 표시 payload를 adapter 기본 책임으로 만들지 않음.
-7. sample loader는 `src/engine/adapters/<Vendor>/<Product>` 아래 배치.
+6. Surface/PointCloud 표시 변환은 가능한 한 engine의 `RangeFrame` 경로가 담당.
+7. direct `PointCloudData`/`SurfaceMeshData`는 static compatibility 또는 sensor 특수 경로로 제한.
+8. stereo ace/Gocator/Heliotis 계열은 우선 depth/range adapter를 만들고 meshing 재구성으로 우회하지 않음.
+9. sample loader는 `src/engine/adapters/<Vendor>/<Product>` 아래 배치.
 
 ## Debug Pointers
 - 화면 미갱신: `GraphicsEngine::refreshVisibleBackend()`
