@@ -36,7 +36,6 @@ int main(int argc, char* argv[])
     QSurfaceFormat::setDefaultFormat(surfaceFormat);
 
     QApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("GraphicsEngine"));
     app.setWindowIcon(QIcon(QStringLiteral(":/Resources/Icon.png")));
     applyApplicationStyleSheet(app);
 
@@ -46,8 +45,8 @@ int main(int argc, char* argv[])
     QMainWindow main;
     auto* widget = new GraphicsEngine(&main);
     widget->resize(1600, 900);
-    widget->setWindowTitle(QStringLiteral("GraphicsEngine"));
     main.setCentralWidget(widget);
+    main.setWindowTitle(" ");
 
     auto* dock = new QDockWidget(QStringLiteral("Camera"), &main);
     auto* cameraWidget = new QCameraWidget(dock, cam);
