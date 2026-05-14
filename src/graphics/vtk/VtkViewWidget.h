@@ -179,7 +179,7 @@ private:
     void updatePickInfo(const QPoint& widgetPosition);
     void clearPickInfo();
     void setPickMarker(vtkIdType pointId, ActiveActorKind actorKind, const double point[3]);
-    void updatePickMarkerFromActiveData();
+    bool updatePickMarkerFromActiveData();
     void updatePickMarkerGeometry();
     void setPickMarkerVisibility(bool visible);
     [[nodiscard]] QString pickInfoText(vtkPolyData* activeData, vtkIdType pointId, const double point[3]) const;

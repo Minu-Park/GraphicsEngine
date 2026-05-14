@@ -734,7 +734,11 @@ void VtkViewWidget::applyActiveActor()
         return;
     }
 
-    clearPickInfo();
+    const bool shouldRetainPickMarker = m_hasPickMarker && nextActorKind != ActiveActorKind::None;
+    if (!shouldRetainPickMarker)
+    {
+        clearPickInfo();
+    }
     m_renderer->RemoveAllViewProps();
     m_pointPicker->InitializePickList();
 
@@ -759,6 +763,10 @@ void VtkViewWidget::applyActiveActor()
 
     vtkCamera* camera = m_renderer->GetActiveCamera();
     camera->ParallelProjectionOff();
+    if (shouldRetainPickMarker && !updatePickMarkerFromActiveData())
+    {
+        clearPickInfo();
+    }
 }
 
 void VtkViewWidget::updatePickInfo(const QPoint& widgetPosition)
@@ -904,44 +912,45 @@ void VtkViewWidget::setPickMarkerVisibility(const bool visible)
     }
 }
 
-void VtkViewWidget::updatePickMarkerFromActiveData()
+bool VtkViewWidget::updatePickMarkerFromActiveData()
 {
-    if (!m_hasPickMarker || m_pickMarkerPointId < 0 || m_pickMarkerActorKind != m_activeActorKind)
+    if (!m_hasPickMarker || m_pickMarkerPointId < 0 || m_activeActorKind == ActiveActorKind::None)
     {
-        return;
+        return false;
     }
 
     vtkPolyData* activeData = nullptr;
-    if (m_pickMarkerActorKind == ActiveActorKind::PointCloud && m_pointCloudPath.hasData())
+    if (m_activeActorKind == ActiveActorKind::PointCloud && m_pointCloudPath.hasData())
     {
         activeData = m_pointCloudPath.polyData();
     }
-    else if (m_pickMarkerActorKind == ActiveActorKind::Surface && m_surfacePath.hasData())
+    else if (m_activeActorKind == ActiveActorKind::Surface && m_surfacePath.hasData())
     {
         activeData = m_surfacePath.polyData();
     }
 
     if (activeData == nullptr)
     {
-        return;
+        return false;
     }
 
     const NearestPointResult nearest = findNearestPoint(activeData, m_pickMarkerPosition);
     if (nearest.pointId < 0)
     {
-        return;
+        return false;
     }
 
-    setPickMarker(nearest.pointId, m_pickMarkerActorKind, nearest.point);
+    setPickMarker(nearest.pointId, m_activeActorKind, nearest.point);
 
     const QString detail = pickInfoText(activeData, nearest.pointId, nearest.point);
     if (m_pickInfoText == detail)
     {
-        return;
+        return true;
     }
 
     m_pickInfoText = detail;
     emit hoverInfoChanged(detail);
+    return true;
 }
 
 QString VtkViewWidget::pickInfoText(vtkPolyData* activeData, const vtkIdType pointId, const double point[3]) const
