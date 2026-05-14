@@ -31,7 +31,7 @@
 | Mode | Engine Route | Backend | Widget |
 | --- | --- | --- | --- |
 | `Image2D` | `setImage` | `ImageViewBackend::setImage` | `ImageViewWidget` |
-| `Range2D` | `setRangeFrame` | `ImageViewBackend::setRangeFrame` | `ImageViewWidget` |
+| `Range2D` | `setRangeFrame` / `setScene3D(rangeFrame)` | `ImageViewBackend::setRangeFrame` | `ImageViewWidget` |
 | `Surface3D` | `setRangeFrame` | `VtkViewBackend::setRangeFrame` | `VtkViewWidget` |
 | `Surface3D` | `setScene3D(surfaceMesh)` | `VtkViewBackend::setSurfaceMesh` | `VtkViewWidget` |
 | `PointCloud3D` | `setRangeFrame` / `setScene3D(rangeFrame)` | `RangeFramePointCloudBuilder` -> `VtkViewBackend::setPointCloud` | `VtkViewWidget` |

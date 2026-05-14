@@ -180,6 +180,16 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
     const bool hadImage = hasValidImage(m_sceneState);
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
     m_hasStandaloneGeometryData = false;
+    m_hasDirectPointCloudData = false;
+    m_hasLiveSurfaceMeshData = false;
+    m_sceneState.rangeFrame.reset();
+    m_surfaceMeshData.reset();
+    m_surfaceDisplaySource = SurfaceDisplaySource::None;
+    m_surfaceInitialView.reset();
+    m_pointCloudInitialView.reset();
+    m_pointCloudPointCount = 0;
+    m_surfaceMeshPointCount = 0;
+    m_surfaceMeshTriangleCount = 0;
     m_imageSourcePixelText = sourcePixelText;
 
     m_sceneState.image = image;
@@ -513,6 +523,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
     std::optional<SurfaceMeshData> liveSurfaceMesh;
 
     m_hasStandaloneGeometryData = false;
+    m_sceneState.image.reset();
     m_imageSourcePixelText.clear();
 
     if (scene.surfaceInitialView.has_value())
@@ -613,7 +624,30 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         noteFramePresented();
     }
 
-    if (!sceneSupportsDisplayMode(m_displayMode))
+    if (activeSurfaceMeshUpdated)
+    {
+        m_displayMode = GraphicsDisplayMode::Surface3D;
+    }
+    else if (livePointCloud.has_value() && !activeRangeUpdated)
+    {
+        m_displayMode = GraphicsDisplayMode::PointCloud3D;
+    }
+    else if (activeRangeUpdated)
+    {
+        switch (previousMode)
+        {
+        case GraphicsDisplayMode::Range2D:
+        case GraphicsDisplayMode::Surface3D:
+        case GraphicsDisplayMode::PointCloud3D:
+            m_displayMode = previousMode;
+            break;
+
+        case GraphicsDisplayMode::Image2D:
+            m_displayMode = GraphicsDisplayMode::Range2D;
+            break;
+        }
+    }
+    else if (!sceneSupportsDisplayMode(m_displayMode))
     {
         m_displayMode = fallbackDisplayMode();
     }
@@ -818,7 +852,18 @@ void GraphicsEngine::setDisplayOptions(const GraphicsDisplayOptions& options)
 
 void GraphicsEngine::clearData()
 {
+    if (thread() != QThread::currentThread())
+    {
+        QMetaObject::invokeMethod(this, [this]()
+        {
+            clearData();
+        }, Qt::BlockingQueuedConnection);
+        return;
+    }
+
+    const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
     m_sceneState = {};
+    m_displayMode = GraphicsDisplayMode::Image2D;
     m_hasStandaloneGeometryData = false;
     m_hasDirectPointCloudData = false;
     m_hasLiveSurfaceMeshData = false;
@@ -836,8 +881,11 @@ void GraphicsEngine::clearData()
     m_framePresentationTimesMs.clear();
     m_cachedFpsText.clear();
     m_lastFpsRefreshMs = -1;
-    updateModeActions();
-    refreshStatusBar();
+    refreshVisibleBackend();
+    if (modeChanged)
+    {
+        emit displayModeChanged(m_displayMode);
+    }
 }
 
 void GraphicsEngine::resetView()

@@ -16,6 +16,9 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
+- `2026-05-14`: 2D/3D source 전환은 `main.cpp` 조건문 없이 `GraphicsEngine::setImage`/`setScene3D` 입력 경계에서 stale opposite payload 정리 후 mode switch.
+- `2026-05-14`: `setScene3D(rangeFrame)` 최초 live 진입 기본은 Range2D. Surface/PointCloud는 사용자 선택 뒤 live frame에서만 유지.
+- `2026-05-14`: ace→blaze 재연결 실패는 camera event handler 누적이 원인. close/open 전 deregister, 새 등록은 optional 처리.
 - `2026-05-14`: `ImageViewWidget`에서 2D overlay scrollbar와 line-profile overlay를 전용 controller로 분리. 원인: image/zoom, scrollbar, analysis overlay 책임 혼재.
 - `2026-05-14`: 2D initial view는 fit mode 기본 활성화. 원인: 이미지 진입 시 수동 zoom 시작보다 전체 프레임 가시성 우선.
 - `2026-05-14`: 2D scrollbars는 viewport 공간을 차지하지 않는 `ImageViewWidget` overlay auto-hide scrollbar로 전환. 원인: 기본 `QGraphicsView` scrollbar가 우하단 흰 여백 생성.
