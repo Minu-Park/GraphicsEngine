@@ -16,6 +16,8 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
+- `2026-05-18`: GoPxL/Gocator live source baseline 추가. 원인: LMI SDK 연결 필요. 결과: `--gocator`가 GDP dataset을 adapter 내부에서 neutral `RangeFrame`으로 변환.
+- `2026-05-18`: Gocator dock 추가. 원인: IP/start/stop 관리 필요. 결과: main dock에서 IP, scan length local option, profile output 관리.
 - `2026-05-14`: Surface3D/PointCloud3D display mode 전환 중 picked marker 유지. 원인: actor-kind 변경 시 `applyActiveActor()`가 marker를 clear.
 - `2026-05-14`: sensor 확장 철학은 organized depth/range -> adapter `RangeFrame` 정규화 우선. 대상 후보: stereo ace, Gocator, Heliotis.
 - `2026-05-14`: geometry async load 완료 결과에 Surface/PointCloud kind와 stale-result 폐기 추가. PCL PLY는 header `range_grid`/`is_mesh 0`로 PointCloud 판정.

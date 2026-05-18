@@ -25,7 +25,7 @@
 ## Deferred Focus
 - frame admission/apply 측정: live 성능 저하 재현 또는 drop gate 검토 전까지 보류.
 - Surface3D option UI: code-level `SurfaceRenderOptions` 적용 이후로 보류.
-- sensor별 neutral raw adapter 확장: stereo ace/Gocator/Heliotis 같은 organized depth/range 센서 우선.
+- sensor별 neutral raw adapter 확장: GoPxL/Gocator baseline 완료. 다음 후보는 stereo ace/Heliotis.
 
 ## Process
 - 시작 전 `git status --short`.
@@ -45,7 +45,7 @@
 ## Decision Queue
 - Camera lifecycle: connect/start/stop/close 반복 검증 후 freeze 재발 시 `QCameraWidget` worker path와 GUI blocking invoke 경계부터 확인.
 - geometry async UX: `VtkViewBackend` kind 판정/stale discard, `GraphicsEngine` mode 전환 경계 유지. 남은 chrome status/cancel affordance는 변경 전 확정.
-- new sensor adapter: 예비 후보. SDK raw는 adapter 내부, engine 입력은 `RangeFrame`/`GraphicsScene3D` 유지.
+- new sensor adapter: SDK raw는 adapter 내부, engine 입력은 `RangeFrame`/`GraphicsScene3D` 유지.
 - frame admission/apply: 현재 보류. 필요 시 `cam->ready()` backpressure, adapter convert, GUI apply, VTK render 구간 분리 측정.
 - non-interaction frame path: 불필요한 drop gate 추가 금지. 변경 전 측정 필요.
 - Surface3D scalar range: code-level `SurfaceRenderOptions`로 `FrameAuto`/`FirstFrame`/`Fixed` 분리. UI는 보류.

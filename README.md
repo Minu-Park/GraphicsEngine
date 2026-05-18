@@ -30,6 +30,9 @@
 - `LineProfileOverlayController`: LineProfile overlay interaction, analysis context menu
 - `GraphicsInputFileLoader`: 이미지, Gocator CSV, geometry 입력 분기
 - `GocatorCsvRangeFrameLoader`: `LMI/Gocator` CSV adapter
+- `GocatorLiveSource`: optional GoPxL SDK live input
+- `GocatorDataSetScene3DAdapter`: GDP dataset -> neutral `RangeFrame` 변환
+- Gocator dock: GoPxL enabled build에서 IP, scan length, profile output, start/stop 관리
 - `RangeFrame`: 공통 입력 데이터 구조
 - `references/`: 샘플 CSV/PCD reference data
 - `resources/`: 공용 아이콘셋, tooltip 톤, 스타일 리소스
@@ -50,6 +53,8 @@
 - mode 전환은 하단 statusbar popup 기준. toolbar 대형 리디자인 금지.
 - VTK backend는 3D 전용이다. 2D image/sequence 처리는 `ImageViewBackend` 경로만 사용한다.
 - live 3D adapter는 `scene3DRequest()` 기준으로 neutral raw payload만 생성한다.
+- GoPxL/Gocator live source는 SDK callback에서 GUI blocking을 피하기 위해 fixed `RangeFrame` 요청만 사용한다.
+- Gocator scan length UI 값은 현재 local option만 갱신한다. 실제 REST scan-length 적용은 sensor parameter 경로 확정 후 추가.
 - `GraphicsEngine` public API는 SDK/VTK/PCL 타입을 노출하지 않는다.
 - `Surface3D`: `SurfaceRenderPath`, topology cache, raw float point/scalar update, live full buffer engine 미보관.
 - `PointCloud3D`: current `RangeFrame`에서 compact `PointCloudData`를 생성하고 `PointCloudRenderPath`에 전달한다.
@@ -77,5 +82,6 @@
 - `VTK` with Qt support (`QVTKOpenGLNativeWidget`)
 - OpenMP는 필수 빌드 의존성이다
 - AppleClang + Homebrew `libomp`는 `/opt/homebrew/opt/libomp` 또는 `/usr/local/opt/libomp`에서 자동 감지한다
+- sibling `../GoPxL-SDK`가 있으면 GoPxL live source가 자동 빌드된다.
 - `GRAPHICSENGINE_VTK_RENDER_PROFILE=1`은 VTK render timing을 출력한다
 - 로컬 `/opt/VTK` package는 별도 Qt 버전을 요구할 수 있음

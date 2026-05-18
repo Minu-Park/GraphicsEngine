@@ -132,6 +132,58 @@ target_include_directories(GraphicsEngine
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
+set(GRAPHICSENGINE_GOPXL_SDK_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/../GoPxL-SDK"
+    CACHE PATH
+    "Path to GoPxL SDK."
+)
+
+if(EXISTS "${GRAPHICSENGINE_GOPXL_SDK_DIR}/include" AND EXISTS "${GRAPHICSENGINE_GOPXL_SDK_DIR}/lib")
+    find_library(GRAPHICSENGINE_GOPXL_KAPI_LIBRARY
+        NAMES kApi
+        PATHS "${GRAPHICSENGINE_GOPXL_SDK_DIR}/lib"
+        NO_DEFAULT_PATH
+    )
+    find_library(GRAPHICSENGINE_GOPXL_GOAPI_LIBRARY
+        NAMES GoApi
+        PATHS "${GRAPHICSENGINE_GOPXL_SDK_DIR}/lib"
+        NO_DEFAULT_PATH
+    )
+    find_library(GRAPHICSENGINE_GOPXL_SDK_LIBRARY
+        NAMES GoPxLSdk
+        PATHS "${GRAPHICSENGINE_GOPXL_SDK_DIR}/lib"
+        NO_DEFAULT_PATH
+    )
+
+    if(GRAPHICSENGINE_GOPXL_KAPI_LIBRARY
+        AND GRAPHICSENGINE_GOPXL_GOAPI_LIBRARY
+        AND GRAPHICSENGINE_GOPXL_SDK_LIBRARY)
+        target_sources(GraphicsEngine PRIVATE
+            src/engine/adapters/LMI/Gocator/GocatorDataSetScene3DAdapter.cpp
+            src/engine/adapters/LMI/Gocator/GocatorDataSetScene3DAdapter.h
+            src/engine/adapters/LMI/Gocator/GocatorLiveSource.cpp
+            src/engine/adapters/LMI/Gocator/GocatorLiveSource.h
+        )
+        target_compile_definitions(GraphicsEngine PRIVATE GRAPHICSENGINE_HAS_GOPXL=1)
+        target_include_directories(GraphicsEngine SYSTEM PRIVATE
+            "${GRAPHICSENGINE_GOPXL_SDK_DIR}/include/kApi"
+            "${GRAPHICSENGINE_GOPXL_SDK_DIR}/include/GoApi"
+            "${GRAPHICSENGINE_GOPXL_SDK_DIR}/include/GoPxLSdk"
+        )
+        target_link_libraries(GraphicsEngine PRIVATE
+            "${GRAPHICSENGINE_GOPXL_KAPI_LIBRARY}"
+            "${GRAPHICSENGINE_GOPXL_GOAPI_LIBRARY}"
+            "${GRAPHICSENGINE_GOPXL_SDK_LIBRARY}"
+        )
+        set_property(TARGET GraphicsEngine APPEND PROPERTY BUILD_RPATH "${GRAPHICSENGINE_GOPXL_SDK_DIR}/lib")
+        message(STATUS "GoPxL SDK support enabled: ${GRAPHICSENGINE_GOPXL_SDK_DIR}")
+    else()
+        message(WARNING "GoPxL SDK headers found but libraries missing; Gocator live source disabled")
+    endif()
+else()
+    message(STATUS "GoPxL SDK not found; Gocator live source disabled")
+endif()
+
 target_link_libraries(GraphicsEngine
     PRIVATE
         Qt6::Widgets
