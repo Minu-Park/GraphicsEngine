@@ -16,6 +16,7 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
+- `2026-05-19`: main Gocator runtime/dock 제거. 원인: runtime/UI는 side project 이동. 결과: main은 Camera 전용, `GocatorDataSetScene3DAdapter` 유지.
 - `2026-05-18`: GoPxL/Gocator live source baseline 추가. 원인: LMI SDK 연결 필요. 결과: `--gocator`가 GDP dataset을 adapter 내부에서 neutral `RangeFrame`으로 변환.
 - `2026-05-18`: Gocator dock 추가. 원인: IP/start/stop 관리 필요. 결과: main dock에서 IP, scan length local option, profile output 관리.
 - `2026-05-14`: Surface3D/PointCloud3D display mode 전환 중 picked marker 유지. 원인: actor-kind 변경 시 `applyActiveActor()`가 marker를 clear.

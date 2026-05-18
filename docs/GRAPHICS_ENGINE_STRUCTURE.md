@@ -42,7 +42,7 @@
 핵심 함수: `GraphicsEngine::refreshVisibleBackend()`.
 
 ## Module Map
-- `src/main.cpp`: app start, source selection, camera/Gocator dock wiring, request 기반 `GraphicsScene3D` adapter invocation.
+- `src/main.cpp`: app start, Camera dock wiring, request 기반 `GraphicsScene3D` adapter invocation.
 - `src/engine/GraphicsEngine.*`: API, scene state, routing, chrome/backend orchestration.
 - `src/engine/GraphicsSceneTypes.h`: modes, channels, 2D/3D scene payload/options.
 - `src/engine/backends/ImageViewBackend.*`: image/range 2D adapter.
@@ -62,7 +62,6 @@
 - `src/graphics/plot/*`: plot/statistics widgets.
 - `src/engine/adapters/Scene3DAdapter.h`: source-specific 3D adapter의 thin CRTP 규격.
 - `src/engine/adapters/LMI/Gocator/GocatorDataSetScene3DAdapter.*`: GoPxL GDP dataset -> neutral `RangeFrame`.
-- `src/engine/adapters/LMI/Gocator/GocatorLiveSource.*`: GoPxL discovery/connect/GDP receive wrapper.
 - `src/engine/adapters/*`: sensor/file conversion into common data.
 
 ## 2D / Range2D
@@ -123,9 +122,7 @@
 - live 3D는 `GraphicsEngine::setScene3D(GraphicsScene3D&&)`로 진입.
 - live 3D adapter는 `GraphicsEngine::scene3DRequest()` snapshot 기준 neutral raw payload만 생성.
 - `scene3DRequest()`는 worker thread 호출 시 GUI thread에서 blocking snapshot 생성.
-- GoPxL/Gocator live source는 SDK callback thread deadlock 회피를 위해 fixed `RangeFrame` request를 사용하고 GUI apply는 queued invoke로 전달.
-- Gocator dock의 scan length 값은 현재 UI/local option이다. 실제 REST parameter 적용은 sensor 경로 확정 전까지 금지.
-- Gocator dock은 GoPxL enabled build에서 항상 표시한다. `--gocator`는 자동 start와 Camera dock 미생성만 의미.
+- Gocator runtime/UI는 main app에 포함하지 않는다. GoPxL GDP dataset 변환은 `LMI/Gocator` adapter-only 경계로 유지한다.
 - 3D payload 없음이면 request `RangeFrame`. 원인: neutral raw availability 발견.
 - `Image2D`에서 기존 3D payload가 있으면 request `None`. 원인: 표시 무관 3D 변환 제거.
 - `Range2D`는 `RangeFrame`, `Surface3D`는 active surface source 기준 `SurfaceMesh` 또는 `RangeFrame`, `PointCloud3D`는 `RangeFrame`.
@@ -141,7 +138,7 @@
 ## Geometry / Files
 - image, Gocator CSV, geometry routing은 `GraphicsInputFileLoader`.
 - sensor-specific parser는 adapter 아래 배치.
-- GoPxL SDK live path는 `main.cpp --gocator`에서 선택, SDK type은 `LMI/Gocator` adapter 내부에 격리.
+- GoPxL SDK type은 `LMI/Gocator` adapter 내부에 격리. main app의 Gocator live/runtime 선택 경로 없음.
 - geometry 파일은 `VtkViewBackend`에서 `QtConcurrent::run`으로 async load.
 - `VtkViewBackend`가 PLY header와 loaded `vtkPolyData`를 point-only/geometry로 분류하고, `GraphicsEngine`은 완료 결과로 Surface3D/PointCloud3D state만 갱신.
 - GUI thread에서만 VTK apply.

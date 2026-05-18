@@ -161,8 +161,6 @@ if(EXISTS "${GRAPHICSENGINE_GOPXL_SDK_DIR}/include" AND EXISTS "${GRAPHICSENGINE
         target_sources(GraphicsEngine PRIVATE
             src/engine/adapters/LMI/Gocator/GocatorDataSetScene3DAdapter.cpp
             src/engine/adapters/LMI/Gocator/GocatorDataSetScene3DAdapter.h
-            src/engine/adapters/LMI/Gocator/GocatorLiveSource.cpp
-            src/engine/adapters/LMI/Gocator/GocatorLiveSource.h
         )
         target_compile_definitions(GraphicsEngine PRIVATE GRAPHICSENGINE_HAS_GOPXL=1)
         target_include_directories(GraphicsEngine SYSTEM PRIVATE
@@ -176,12 +174,12 @@ if(EXISTS "${GRAPHICSENGINE_GOPXL_SDK_DIR}/include" AND EXISTS "${GRAPHICSENGINE
             "${GRAPHICSENGINE_GOPXL_SDK_LIBRARY}"
         )
         set_property(TARGET GraphicsEngine APPEND PROPERTY BUILD_RPATH "${GRAPHICSENGINE_GOPXL_SDK_DIR}/lib")
-        message(STATUS "GoPxL SDK support enabled: ${GRAPHICSENGINE_GOPXL_SDK_DIR}")
+        message(STATUS "GoPxL Gocator adapter support enabled: ${GRAPHICSENGINE_GOPXL_SDK_DIR}")
     else()
-        message(WARNING "GoPxL SDK headers found but libraries missing; Gocator live source disabled")
+        message(WARNING "GoPxL SDK headers found but libraries missing; Gocator dataset adapter disabled")
     endif()
 else()
-    message(STATUS "GoPxL SDK not found; Gocator live source disabled")
+    message(STATUS "GoPxL SDK not found; Gocator dataset adapter disabled")
 endif()
 
 target_link_libraries(GraphicsEngine

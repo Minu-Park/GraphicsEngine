@@ -25,7 +25,7 @@
 ## Deferred Focus
 - frame admission/apply 측정: live 성능 저하 재현 또는 drop gate 검토 전까지 보류.
 - Surface3D option UI: code-level `SurfaceRenderOptions` 적용 이후로 보류.
-- sensor별 neutral raw adapter 확장: GoPxL/Gocator baseline 완료. 다음 후보는 stereo ace/Heliotis.
+- sensor별 neutral raw adapter 확장: GoPxL/Gocator는 adapter-only 유지. runtime/UI는 side project. 다음 후보는 stereo ace/Heliotis.
 
 ## Process
 - 시작 전 `git status --short`.
