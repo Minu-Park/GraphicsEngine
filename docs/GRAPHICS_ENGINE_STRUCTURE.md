@@ -10,6 +10,13 @@
 - Adapter request: `scene3DRequest`.
 - Mode control: `setDisplayMode`, `setActiveChannel`, `setColorView`.
 
+## Repository Boundaries
+- `Camera` and `Gocator` are side projects used by the sample integration layer.
+- GraphicsEngine owns neutral contracts, display conversion, routing, and rendering.
+- Side projects own SDK runtime access, device-control widgets, and device lifecycle details.
+- Integration fixes may touch side project code in this workspace, but commits/uploads are handled per repository.
+- `Gocator` is incomplete and should converge on the proven `Camera` sequence before broader feature work: discover/connect, configure, grab one/live, stop, close, and callback detach on shutdown.
+
 ## Data Ownership
 - image/range 원본 측정 데이터는 `GraphicsEngine` scene state가 소유.
 - live 3D full buffer는 기본적으로 backend/render path로 이동하고 engine은 availability/count만 유지.
@@ -124,7 +131,9 @@
 - live 3D adapter는 `GraphicsEngine::scene3DRequest()` snapshot 기준 neutral raw payload만 생성.
 - `scene3DRequest()`는 worker thread 호출 시 GUI thread에서 blocking snapshot 생성.
 - GoPxL/Gocator live source는 SDK callback thread deadlock 회피를 위해 fixed `RangeFrame` request를 사용하고 GUI apply는 queued invoke로 전달.
-- Gocator dock의 scan length 값은 현재 UI/local option이다. 실제 REST parameter 적용은 sensor 경로 확정 전까지 금지.
+- Gocator dock manages discovery/connect, scan mode, exposure, intensity, spacing, and the dynamic REST parameter tree through the Gocator subproject API.
+- Gocator dock shutdown order is status callback detach before SDK close. Disconnect/quit state updates must not trigger implicit rediscovery.
+- Camera dock shutdown order is widget callback detach before `CameraSystem` destroys `Camera` instances.
 - Gocator dock은 GoPxL enabled build에서 항상 표시한다. `--gocator`는 자동 start와 Camera dock 미생성만 의미.
 - 3D payload 없음이면 request `RangeFrame`. 원인: neutral raw availability 발견.
 - `Image2D`에서 기존 3D payload가 있으면 request `None`. 원인: 표시 무관 3D 변환 제거.

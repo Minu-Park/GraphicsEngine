@@ -24,6 +24,7 @@ Notes:
 - public API 변경 여부 확인.
 - source/display 데이터 분리 영향 확인.
 - stream hot path copy/allocation 증가 여부 확인.
+- `Camera`/`Gocator` 변경 시 side project repo 상태와 GraphicsEngine 변경 범위를 분리 확인.
 - 책임 경계 불명확 시 수정 전 협의.
 
 ## Area Checklist
@@ -71,6 +72,13 @@ Notes:
 - live surface mesh full buffer engine scene state 보관 금지. 정적 재표시는 `meta.retainSurfaceMesh=true`.
 - worker thread에서 `scene3DRequest()`/public setter 호출 시 GUI blocking 비용 확인.
 - 3D interaction 중 renderer apply/render drop 없음. interaction 외 drop gate 추가는 측정 후 진행.
+
+### Side Projects
+- `Camera` and `Gocator` are independent side projects, not GraphicsEngine-owned modules.
+- Touch side project code only for integration-required lifecycle/API/UI alignment.
+- Check and report nested repo status separately before upload.
+- `Gocator` is incomplete. Keep changes aligned with the `Camera` lifecycle sequence before adding new behavior.
+- App shutdown must detach widget callbacks before side project runtime objects are destroyed.
 
 ### Analysis / Plot
 - Files: `engine/analysis/*`, `graphics/plot/*`, `LineProfileOverlayController`, `ImageViewWidget`.
@@ -168,4 +176,4 @@ Notes:
 ## Repo Notes
 - `references/` 추적 대상.
 - `cmake-build-*`, `.idea/`, `.DS_Store`, `autosync.sh` 비추적.
-- 외부 subproject 문서/소스는 명시 요청 없이는 수정 금지.
+- `Camera`/`Gocator` are side project repositories. Integration fixes are allowed here, but git upload remains separate.

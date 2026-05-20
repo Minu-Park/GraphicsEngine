@@ -16,7 +16,7 @@
 ## Current Focus
 1. Camera live lifecycle 검증.
    - 원인: open/close/event 등록이 worker thread로 이동.
-   - 결과: connect/start/stop/close 반복에서 UI freeze 재발 여부 확정.
+   - 결과: connect/start/stop/close/app quit 반복에서 UI freeze/crash 재발 여부 확정.
 2. geometry async loading status/cancel 정책.
    - 완료: `VtkViewBackend`가 loaded geometry kind 판정, stale result 폐기, `GraphicsEngine` 완료 결과 mode 갱신.
    - 남음: status text, cancel owner, 실패/취소 후 mode 유지.
@@ -29,6 +29,7 @@
 
 ## Process
 - 시작 전 `git status --short`.
+- `Camera`/`Gocator`는 side project로 취급하고 repo 상태와 upload 단위를 GraphicsEngine과 분리 확인.
 - 관련 파일은 `rg`로 좁혀서 읽기.
 - public API 변경 여부 먼저 판단.
 - build/configure는 repo root `cmake-build-debug`, `cmake-build-release`에서 실행.
@@ -43,6 +44,9 @@
 - 성능 관련 계획은 측정 지점과 회귀 방지 조건을 같이 적기.
 
 ## Decision Queue
+- Branch direction: `feature/gocator-integration` keeps Gocator runtime/dock integration, while current `main` removed Gocator live runtime. Reconcile by user decision before merge.
+- Side project boundary: `Camera` and `Gocator` can be changed for integration fixes inside this workspace, but remain independent repositories for git upload.
+- Gocator maturity: incomplete; first target is Camera-like discovery/connect/configure/grab/stop/close/shutdown callback order.
 - Camera lifecycle: connect/start/stop/close 반복 검증 후 freeze 재발 시 `QCameraWidget` worker path와 GUI blocking invoke 경계부터 확인.
 - geometry async UX: `VtkViewBackend` kind 판정/stale discard, `GraphicsEngine` mode 전환 경계 유지. 남은 chrome status/cancel affordance는 변경 전 확정.
 - new sensor adapter: SDK raw는 adapter 내부, engine 입력은 `RangeFrame`/`GraphicsScene3D` 유지.

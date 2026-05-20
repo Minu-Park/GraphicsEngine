@@ -68,7 +68,7 @@ int main(int argc, char* argv[])
                                              QStringLiteral("ip"));
     const QCommandLineOption gocatorProfileOutputOption(
         QStringList{QStringLiteral("gocator-profile-output")},
-        QStringLiteral("Configure GDP profile output before streaming."));
+        QStringLiteral("Use profile scan mode before streaming. Default is surface scan mode."));
     const QCommandLineOption gocatorScanLengthOption(QStringList{QStringLiteral("gocator-scan-mm")},
                                                      QStringLiteral("Gocator scan length in millimeters."),
                                                      QStringLiteral("mm"),
@@ -97,7 +97,7 @@ int main(int argc, char* argv[])
 
     gocatorWidget->setIpAddress(parser.value(gocatorIpOption));
     gocatorWidget->setScanLengthMm(parser.value(gocatorScanLengthOption).toDouble());
-    gocatorWidget->setConfigureProfileOutput(parser.isSet(gocatorProfileOutputOption));
+    gocatorWidget->setScanMode(parser.isSet(gocatorProfileOutputOption) ? Gocator::ScanMode::ProfileMode : Gocator::ScanMode::SurfaceMode);
 
     gocatorDock->setWidget(gocatorWidget);
     main.addDockWidget(Qt::RightDockWidgetArea, gocatorDock);
@@ -130,13 +130,18 @@ int main(int argc, char* argv[])
         QTimer::singleShot(0, &main, [gocator = gocator.get(), gocatorWidget]() {
             if (gocator->open(gocatorWidget->ipAddress().toStdString()))
             {
-                gocator->configure(gocatorWidget->scanLengthMm(), gocatorWidget->configureProfileOutput());
+                gocator->configure(gocatorWidget->scanLengthMm(),
+                                   gocatorWidget->scanMode(),
+                                   gocatorWidget->intensityEnabled(),
+                                   gocatorWidget->uniformSpacingEnabled(),
+                                   gocatorWidget->exposureUs());
                 gocator->grab();
             }
         });
     }
 
-    QObject::connect(&app, &QCoreApplication::aboutToQuit, [gocator = gocator.get(), gocatorGrabId]() {
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, [gocator = gocator.get(), gocatorWidget, gocatorGrabId]() {
+        gocatorWidget->prepareForShutdown();
         gocator->deregisterGrabCallback(gocatorGrabId);
         gocator->close();
     });
@@ -177,7 +182,8 @@ int main(int argc, char* argv[])
             cam->ready();
         });
 
-    QObject::connect(&app, &QCoreApplication::aboutToQuit, [cam, grabCallbackId, grab3DCallbackId]() {
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, [cameraWidget, cam, grabCallbackId, grab3DCallbackId]() {
+        cameraWidget->prepareForShutdown();
         cam->deregisterGrabCallback(grabCallbackId);
         cam->deregisterGrab3DCallback(grab3DCallbackId);
         cam->stop();

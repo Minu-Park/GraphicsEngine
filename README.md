@@ -32,7 +32,7 @@
 - `GocatorCsvRangeFrameLoader`: `LMI/Gocator` CSV adapter
 - `GocatorLiveSource`: optional GoPxL SDK live input
 - `GocatorDataSetScene3DAdapter`: GDP dataset -> neutral `RangeFrame` 변환
-- Gocator dock: GoPxL enabled build에서 IP, scan length, profile output, start/stop 관리
+- Gocator dock: discovery/connect, scan mode, exposure, intensity, spacing, dynamic REST parameter tree, and grab controls in GoPxL enabled builds
 - `RangeFrame`: 공통 입력 데이터 구조
 - `references/`: 샘플 CSV/PCD reference data
 - `resources/`: 공용 아이콘셋, tooltip 톤, 스타일 리소스
@@ -54,7 +54,8 @@
 - VTK backend는 3D 전용이다. 2D image/sequence 처리는 `ImageViewBackend` 경로만 사용한다.
 - live 3D adapter는 `scene3DRequest()` 기준으로 neutral raw payload만 생성한다.
 - GoPxL/Gocator live source는 SDK callback에서 GUI blocking을 피하기 위해 fixed `RangeFrame` 요청만 사용한다.
-- Gocator scan length UI 값은 현재 local option만 갱신한다. 실제 REST scan-length 적용은 sensor parameter 경로 확정 후 추가.
+- Gocator dock parameter edits are applied through GoPxL REST JSON resources inside the Gocator subproject; engine input remains neutral `GraphicsScene3D`.
+- Gocator shutdown detaches widget status callbacks before SDK close. Disconnect/quit must not trigger implicit rediscovery or reopen-like network work.
 - `GraphicsEngine` public API는 SDK/VTK/PCL 타입을 노출하지 않는다.
 - `Surface3D`: `SurfaceRenderPath`, topology cache, raw float point/scalar update, live full buffer engine 미보관.
 - `PointCloud3D`: current `RangeFrame`에서 compact `PointCloudData`를 생성하고 `PointCloudRenderPath`에 전달한다.
@@ -71,6 +72,12 @@
 - 3D drag/rotate/pan/wheel 중에도 live VTK apply/render를 진행한다.
 - 불필요한 drop gate 추가 금지. 변경 시 renderer/engine 경계와 측정 기준 확인 필요.
 - `cmake-build-*`, IDE 파일, `autosync.sh`는 git 추적 대상이 아니다.
+
+## Repository Boundaries
+- `Camera` and `Gocator` are side projects embedded for integration work, not GraphicsEngine-owned modules.
+- Integration-required changes may be made inside this workspace, but upload/push/commit handling stays separate for each repository.
+- `Gocator` is incomplete. Its current target is to follow the same practical sequence as `Camera`: discover/connect, configure, grab one/live, stop, close, and detach callbacks before shutdown.
+- GraphicsEngine owns neutral input contracts and rendering. Side projects own SDK runtime details and device-control UI internals.
 
 ## 빌드 전제
 - 기본 build dir는 repo root의 `cmake-build-debug`, `cmake-build-release`.
