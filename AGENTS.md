@@ -5,7 +5,7 @@
 - 센서 종속 코드는 adapter에 격리. adapter는 SDK raw -> neutral `RangeFrame`, engine은 표시 변환.
 - 최우선은 실제 스트림 성능. 시각 완성도는 다음.
 - `Camera`, `Gocator`는 side project. 통합에 필요한 수정은 이 workspace에서 진행하되, git 업로드는 GraphicsEngine과 분리.
-- `Gocator`는 lifecycle baseline 구현됨. 남은 목표는 hardware 반복 검증과 edge-case hardening.
+- `Gocator`는 lifecycle baseline 구현됨. 남은 목표는 hardware 반복 검증과 edge-case hardening. (2026-05-20: UI/Discovery 개선 및 디자인 일관성 확보 완료)
 
 ## Hard Rules
 1. 측정 원본 데이터와 표시 변환 데이터 분리.
