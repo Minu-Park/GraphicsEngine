@@ -65,11 +65,13 @@ QDockWidget::float-button:hover {
     border-radius: 5px;
 }
 
-QCameraWidget {
+QCameraWidget,
+QGocatorWidget {
     background: #ffffff;
 }
 
-QCameraWidget QComboBox {
+QCameraWidget QComboBox,
+QGocatorWidget QComboBox {
     min-height: 22px;
     max-height: 22px;
     padding: 0 6px;
@@ -79,7 +81,8 @@ QCameraWidget QComboBox {
     color: #16202b;
 }
 
-QCameraWidget QToolButton {
+QCameraWidget QToolButton,
+QGocatorWidget QToolButton {
     min-width: 20px;
     min-height: 20px;
     max-width: 20px;
@@ -88,15 +91,18 @@ QCameraWidget QToolButton {
     border-radius: 8px;
 }
 
-QCameraWidget QToolButton:hover {
+QCameraWidget QToolButton:hover,
+QGocatorWidget QToolButton:hover {
     background: #f3f3f3;
 }
 
-QCameraWidget QToolButton:pressed {
+QCameraWidget QToolButton:pressed,
+QGocatorWidget QToolButton:pressed {
     background: #e8e8e8;
 }
 
-QCameraWidget QTreeWidget {
+QCameraWidget QTreeWidget,
+QGocatorWidget QTreeWidget {
     border: 1px solid #d9e1ea;
     border-radius: 10px;
     background: #ffffff;
@@ -107,38 +113,53 @@ QCameraWidget QTreeWidget {
     selection-color: #16202b;
 }
 
-QCameraWidget QTreeWidget::item {
+QCameraWidget QTreeWidget::item,
+QGocatorWidget QTreeWidget::item {
     min-height: 22px;
     padding: 0 6px;
 }
 
 QCameraWidget QTreeWidget QCheckBox,
-QCameraWidget QTreeWidget QRadioButton {
+QCameraWidget QTreeWidget QRadioButton,
+QGocatorWidget QTreeWidget QCheckBox,
+QGocatorWidget QTreeWidget QRadioButton {
     padding: 0;
     margin: 0;
 }
 
-QCameraWidget QTreeWidget::item:hover {
+QCameraWidget QTreeWidget::item:hover,
+QGocatorWidget QTreeWidget::item:hover {
     background: #ffffff;
 }
 
-QCameraWidget QTreeWidget::item:selected {
+QCameraWidget QTreeWidget::item:selected,
+QGocatorWidget QTreeWidget::item:selected {
     background: #ffffff;
     color: #16202b;
 }
 
-QCameraWidget QTreeWidget::branch:has-children:closed {
-    image: url(:/Resources/Icons/icons8-arrow-12.png);
+QCameraWidget QTreeWidget::branch:has-children:closed,
+QGocatorWidget QTreeWidget::branch:has-children:closed {
+    image: url(:/Resources/Icons/icons8-arrow-48-2.png);
+    width: 12px;
+    height: 12px;
 }
 
-QCameraWidget QTreeWidget::branch:has-children:open {
-    image: url(:/Resources/Icons/icons8-expand-arrow-12.png);
+QCameraWidget QTreeWidget::branch:has-children:open,
+QGocatorWidget QTreeWidget::branch:has-children:open {
+    image: url(:/Resources/Icons/icons8-expand-arrow-48.png);
+    width: 12px;
+    height: 12px;
 }
 
 QCameraWidget QTreeWidget::branch:hover,
 QCameraWidget QTreeWidget::branch:selected,
 QCameraWidget QTreeWidget::branch:open:hover,
-QCameraWidget QTreeWidget::branch:closed:hover {
+QCameraWidget QTreeWidget::branch:closed:hover,
+QGocatorWidget QTreeWidget::branch:hover,
+QGocatorWidget QTreeWidget::branch:selected,
+QGocatorWidget QTreeWidget::branch:open:hover,
+QGocatorWidget QTreeWidget::branch:closed:hover {
     background: transparent;
 }
 
