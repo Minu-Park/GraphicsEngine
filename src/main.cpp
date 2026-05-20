@@ -1,7 +1,9 @@
 #include "engine/GraphicsEngine.h"
 #include "engine/adapters/Basler/Blaze/BlazeScene3DAdapter.h"
 #if defined(GRAPHICSENGINE_HAS_GOPXL)
-#include "engine/adapters/LMI/Gocator/GocatorLiveSource.h"
+#include "gocator/Gocator.h"
+#include "gocator/QGocatorWidget.h"
+#include "engine/adapters/LMI/Gocator/GocatorDataSetScene3DAdapter.h"
 #endif
 
 #include <QApplication>
@@ -85,104 +87,58 @@ int main(int argc, char* argv[])
 
     std::unique_ptr<CameraSystem> cameraSystem;
 #if defined(GRAPHICSENGINE_HAS_GOPXL)
-    std::unique_ptr<GocatorLiveSource> gocatorSource;
+    std::unique_ptr<Gocator> gocator;
 #endif
 
 #if defined(GRAPHICSENGINE_HAS_GOPXL)
-    gocatorSource = std::make_unique<GocatorLiveSource>();
-    auto* dock = new QDockWidget(QStringLiteral("Gocator"), &main);
-    auto* panel = new QWidget(dock);
-    auto* layout = new QVBoxLayout(panel);
-    auto* form = new QFormLayout();
-    auto* ipEdit = new QLineEdit(panel);
-    auto* scanLengthSpin = new QDoubleSpinBox(panel);
-    auto* profileOutputCheck = new QCheckBox(panel);
-    auto* statusLabel = new QLabel(QStringLiteral("Idle"), panel);
-    auto* buttonRow = new QHBoxLayout();
-    auto* startButton = new QPushButton(QStringLiteral("Start"), panel);
-    auto* stopButton = new QPushButton(QStringLiteral("Stop"), panel);
+    gocator = std::make_unique<Gocator>();
+    auto* gocatorDock = new QDockWidget(QStringLiteral("Gocator"), &main);
+    auto* gocatorWidget = new QGocatorWidget(gocatorDock, gocator.get());
 
-    ipEdit->setText(parser.value(gocatorIpOption));
-    scanLengthSpin->setRange(0.1, 100000.0);
-    scanLengthSpin->setDecimals(3);
-    scanLengthSpin->setSuffix(QStringLiteral(" mm"));
-    scanLengthSpin->setValue(parser.value(gocatorScanLengthOption).toDouble());
-    profileOutputCheck->setChecked(parser.isSet(gocatorProfileOutputOption));
-    stopButton->setEnabled(false);
+    gocatorWidget->setIpAddress(parser.value(gocatorIpOption));
+    gocatorWidget->setScanLengthMm(parser.value(gocatorScanLengthOption).toDouble());
+    gocatorWidget->setConfigureProfileOutput(parser.isSet(gocatorProfileOutputOption));
 
-    form->addRow(QStringLiteral("IP"), ipEdit);
-    form->addRow(QStringLiteral("Length"), scanLengthSpin);
-    form->addRow(QStringLiteral("Profile output"), profileOutputCheck);
-    buttonRow->addWidget(startButton);
-    buttonRow->addWidget(stopButton);
-    layout->addLayout(form);
-    layout->addLayout(buttonRow);
-    layout->addWidget(statusLabel);
-    dock->setWidget(panel);
-    main.addDockWidget(Qt::RightDockWidgetArea, dock);
+    gocatorDock->setWidget(gocatorWidget);
+    main.addDockWidget(Qt::RightDockWidgetArea, gocatorDock);
 
-    const auto startGocator = [source = gocatorSource.get(),
-                               target = QPointer<GraphicsEngine>(widget),
-                               ipEdit,
-                               scanLengthSpin,
-                               profileOutputCheck,
-                               statusLabel,
-                               startButton,
-                               stopButton]() {
-        try
+    const auto gocatorGrabId = gocator->registerGrabCallback([widget](const GoPxLSdk::GoDataSet& dataSet, size_t) {
+        GocatorDataSetScene3DAdapter adapter;
+        GraphicsScene3DRequest request;
+        request.content = GraphicsScene3DContent::RangeFrame;
+        request.includeRangeAuxiliaryChannels = true;
+        request.includePointCloudColors = true;
+        request.retainSurfaceMesh = false;
+
+        auto scene = adapter.convert(dataSet, request);
+        if (scene.has_value())
         {
-            GocatorLiveSource::Options options;
-            options.ipAddress = ipEdit->text().trimmed().toStdString();
-            options.scanLengthMm = scanLengthSpin->value();
-            options.configureProfileOutput = profileOutputCheck->isChecked();
-
-            statusLabel->setText(QStringLiteral("Starting"));
-            startButton->setEnabled(false);
-            source->start(options, [target](GraphicsScene3D&& scene) mutable {
-                if (target.isNull())
-                {
-                    return;
-                }
-
-                QMetaObject::invokeMethod(target.data(),
-                                          [target, scene = std::move(scene)]() mutable {
-                                              if (!target.isNull())
-                                              {
-                                                  target->setScene3D(std::move(scene));
-                                              }
-                                          },
-                                          Qt::QueuedConnection);
-            });
-            statusLabel->setText(QStringLiteral("Running"));
-            stopButton->setEnabled(true);
+            QPointer<GraphicsEngine> target(widget);
+            QMetaObject::invokeMethod(target.data(),
+                                      [target, scene = std::move(*scene)]() mutable {
+                                          if (!target.isNull())
+                                          {
+                                              target->setScene3D(std::move(scene));
+                                          }
+                                      },
+                                      Qt::QueuedConnection);
         }
-        catch (const std::exception& error)
-        {
-            statusLabel->setText(QStringLiteral("Error"));
-            startButton->setEnabled(true);
-            stopButton->setEnabled(false);
-            qWarning() << "Gocator start failed:" << error.what();
-        }
-    };
-
-    QObject::connect(startButton, &QPushButton::clicked, &main, startGocator);
-    QObject::connect(stopButton, &QPushButton::clicked, &main, [source = gocatorSource.get(),
-                                                               statusLabel,
-                                                               startButton,
-                                                               stopButton]() {
-        source->stop();
-        statusLabel->setText(QStringLiteral("Stopped"));
-        startButton->setEnabled(true);
-        stopButton->setEnabled(false);
     });
 
     if (parser.isSet(gocatorOption))
     {
-        QTimer::singleShot(0, &main, startGocator);
+        QTimer::singleShot(0, &main, [gocator = gocator.get(), gocatorWidget]() {
+            if (gocator->open(gocatorWidget->ipAddress().toStdString()))
+            {
+                gocator->configure(gocatorWidget->scanLengthMm(), gocatorWidget->configureProfileOutput());
+                gocator->grab();
+            }
+        });
     }
 
-    QObject::connect(&app, &QCoreApplication::aboutToQuit, [source = gocatorSource.get()]() {
-        source->stop();
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, [gocator = gocator.get(), gocatorGrabId]() {
+        gocator->deregisterGrabCallback(gocatorGrabId);
+        gocator->close();
     });
 #else
     if (parser.isSet(gocatorOption))
@@ -191,44 +147,41 @@ int main(int argc, char* argv[])
     }
 #endif
 
-    if (!parser.isSet(gocatorOption))
-    {
-        cameraSystem = std::make_unique<CameraSystem>();
-        auto* cam = cameraSystem->addCamera();
+    cameraSystem = std::make_unique<CameraSystem>();
+    auto* cam = cameraSystem->addCamera();
 
-        auto* dock = new QDockWidget(QStringLiteral("Camera"), &main);
-        auto* cameraWidget = new QCameraWidget(dock, cam);
-        dock->setWidget(cameraWidget);
-        main.addDockWidget(Qt::RightDockWidgetArea, dock);
+    auto* cameraDock = new QDockWidget(QStringLiteral("Camera"), &main);
+    auto* cameraWidget = new QCameraWidget(cameraDock, cam);
+    cameraDock->setWidget(cameraWidget);
+    main.addDockWidget(Qt::RightDockWidgetArea, cameraDock);
 
-        const auto grabCallbackId = cam->registerGrabCallback([widget, cam](const CPylonImage& pylonImage, size_t) {
-            const QImage image = convertPylonImageToQImage(pylonImage);
-            if (!image.isNull())
+    const auto grabCallbackId = cam->registerGrabCallback([widget, cam](const CPylonImage& pylonImage, size_t) {
+        const QImage image = convertPylonImageToQImage(pylonImage);
+        if (!image.isNull())
+        {
+            widget->setImage(image);
+        }
+
+        cam->ready();
+    });
+
+    const BlazeScene3DAdapter scene3DAdapter;
+    const auto grab3DCallbackId = cam->registerGrab3DCallback(
+        [widget, cam, scene3DAdapter](const Pylon::CPylonDataContainer& container, size_t) {
+            const GraphicsScene3DRequest request = widget->scene3DRequest();
+            auto scene = scene3DAdapter.convert(container, request);
+            if (scene.has_value())
             {
-                widget->setImage(image);
+                widget->setScene3D(std::move(*scene));
             }
-
             cam->ready();
         });
 
-        const BlazeScene3DAdapter scene3DAdapter;
-        const auto grab3DCallbackId = cam->registerGrab3DCallback(
-            [widget, cam, scene3DAdapter](const Pylon::CPylonDataContainer& container, size_t) {
-                const GraphicsScene3DRequest request = widget->scene3DRequest();
-                auto scene = scene3DAdapter.convert(container, request);
-                if (scene.has_value())
-                {
-                    widget->setScene3D(std::move(*scene));
-                }
-                cam->ready();
-            });
-
-        QObject::connect(&app, &QCoreApplication::aboutToQuit, [cam, grabCallbackId, grab3DCallbackId]() {
-            cam->deregisterGrabCallback(grabCallbackId);
-            cam->deregisterGrab3DCallback(grab3DCallbackId);
-            cam->stop();
-        });
-    }
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, [cam, grabCallbackId, grab3DCallbackId]() {
+        cam->deregisterGrabCallback(grabCallbackId);
+        cam->deregisterGrab3DCallback(grab3DCallbackId);
+        cam->stop();
+    });
 
     main.show();
 

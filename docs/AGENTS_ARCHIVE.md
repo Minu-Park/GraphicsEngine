@@ -16,6 +16,10 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
+- `2026-05-20`: Gocator 클래스의 네임스페이스를 제거하여 전역 Gocator로 명칭 변경 및 연동 완료.
+- `2026-05-20`: Camera 서브프로젝트 구조를 본딴 gocator::Gocator 제어 클래스 구현 및 QGocatorWidget 바인딩 리팩토링 완료.
+- `2026-05-20`: Gocator 제어 위젯 QGocatorWidget 신규 구현 및 main.cpp에 Camera Dock과 함께 이중 도킹 구조 연동 완료.
+- `2026-05-20`: Gocator 서브모듈 추가 및 CMakeLists.txt 연동 완료. GoPxL SDK 경로를 Gocator 서브모듈 경로로 변경.
 - `2026-05-18`: GoPxL/Gocator live source baseline 추가. 원인: LMI SDK 연결 필요. 결과: `--gocator`가 GDP dataset을 adapter 내부에서 neutral `RangeFrame`으로 변환.
 - `2026-05-18`: Gocator dock 추가. 원인: IP/start/stop 관리 필요. 결과: main dock에서 IP, scan length local option, profile output 관리.
 - `2026-05-14`: Surface3D/PointCloud3D display mode 전환 중 picked marker 유지. 원인: actor-kind 변경 시 `applyActiveActor()`가 marker를 clear.

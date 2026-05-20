@@ -133,7 +133,7 @@ target_include_directories(GraphicsEngine
 )
 
 set(GRAPHICSENGINE_GOPXL_SDK_DIR
-    "${CMAKE_CURRENT_SOURCE_DIR}/../GoPxL-SDK"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Gocator/GoPxL-SDK"
     CACHE PATH
     "Path to GoPxL SDK."
 )
@@ -226,3 +226,6 @@ endif()
 
 add_subdirectory(Camera/C++)
 target_link_libraries(${PROJECT_NAME} PRIVATE Camera)
+
+add_subdirectory(Gocator)
+target_link_libraries(${PROJECT_NAME} PRIVATE gocator_core)
