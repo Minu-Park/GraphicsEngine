@@ -15,7 +15,7 @@
 - GraphicsEngine owns neutral contracts, display conversion, routing, and rendering.
 - Side projects own SDK runtime access, device-control widgets, and device lifecycle details.
 - Integration fixes may touch side project code in this workspace, but commits/uploads are handled per repository.
-- `Gocator` is incomplete and should converge on the proven `Camera` sequence before broader feature work: discover/connect, configure, grab one/live, stop, close, and callback detach on shutdown.
+- `Gocator` lifecycle baseline follows the `Camera` sequence. Remaining side-project work is hardware repeat validation, reconnect/unplug edge cases, and parameter coverage hardening.
 
 ## Data Ownership
 - image/range 원본 측정 데이터는 `GraphicsEngine` scene state가 소유.
@@ -69,7 +69,6 @@
 - `src/graphics/plot/*`: plot/statistics widgets.
 - `src/engine/adapters/Scene3DAdapter.h`: source-specific 3D adapter의 thin CRTP 규격.
 - `src/engine/adapters/LMI/Gocator/GocatorDataSetScene3DAdapter.*`: GoPxL GDP dataset -> neutral `RangeFrame`.
-- `src/engine/adapters/LMI/Gocator/GocatorLiveSource.*`: GoPxL discovery/connect/GDP receive wrapper.
 - `src/engine/adapters/*`: sensor/file conversion into common data.
 
 ## 2D / Range2D
@@ -104,7 +103,7 @@
 
 ## PointCloud3D
 - `PointCloudData::isValid()`: XYZ/RGB 크기만 검증. finite 여부는 강제하지 않음.
-- 기본 live source는 current `RangeFrame`. `GraphicsEngine`이 compact finite XYZ, optional RGB를 생성.
+- 기본 live input은 current `RangeFrame`. `GraphicsEngine`이 compact finite XYZ, optional RGB를 생성.
 - direct `PointCloudData` 입력은 public/static 호환 경로.
 - `PointCloudRenderPath`: mapper/actor/polydata/coordinate/color array 소유.
 - VTK path: `vtkPolyDataMapper + single Verts cell`.
@@ -130,7 +129,7 @@
 - live 3D는 `GraphicsEngine::setScene3D(GraphicsScene3D&&)`로 진입.
 - live 3D adapter는 `GraphicsEngine::scene3DRequest()` snapshot 기준 neutral raw payload만 생성.
 - `scene3DRequest()`는 worker thread 호출 시 GUI thread에서 blocking snapshot 생성.
-- GoPxL/Gocator live source는 SDK callback thread deadlock 회피를 위해 fixed `RangeFrame` request를 사용하고 GUI apply는 queued invoke로 전달.
+- GoPxL/Gocator live 입력은 side project `Gocator` 제어 클래스가 discovery/connect/GDP receive를 맡고, app layer가 fixed `RangeFrame` request로 adapter 변환 후 GUI apply를 queued invoke로 전달한다.
 - Gocator dock manages discovery/connect, scan mode, exposure, intensity, spacing, and the dynamic REST parameter tree through the Gocator subproject API.
 - Gocator dock shutdown order is status callback detach before SDK close. Disconnect/quit state updates must not trigger implicit rediscovery.
 - Camera dock shutdown order is widget callback detach before `CameraSystem` destroys `Camera` instances.
@@ -150,7 +149,7 @@
 ## Geometry / Files
 - image, Gocator CSV, geometry routing은 `GraphicsInputFileLoader`.
 - sensor-specific parser는 adapter 아래 배치.
-- GoPxL SDK live path는 `main.cpp --gocator`에서 선택, SDK type은 `LMI/Gocator` adapter 내부에 격리.
+- GoPxL SDK path 기본값은 `Gocator/GoPxL-SDK`. `--gocator`는 live input auto-start만 의미하고, SDK type은 side project `Gocator`와 `LMI/Gocator` adapter 내부에 격리.
 - geometry 파일은 `VtkViewBackend`에서 `QtConcurrent::run`으로 async load.
 - `VtkViewBackend`가 PLY header와 loaded `vtkPolyData`를 point-only/geometry로 분류하고, `GraphicsEngine`은 완료 결과로 Surface3D/PointCloud3D state만 갱신.
 - GUI thread에서만 VTK apply.

@@ -14,10 +14,14 @@
 - `AGENTS_ARCHIVE.md`: 압축 이력. 현재 구현 판단용으로 기본 읽기 금지.
 
 ## Current Focus
-1. Camera live lifecycle 검증.
+1. Gocator integration reconciliation.
+   - 원인: runtime/dock baseline은 유지하고 unused `GocatorLiveSource` wrapper는 제거.
+   - 남음: nested `Gocator` repo 상태 분리, hardware 반복 검증, reconnect/unplug edge case 확인.
+   - 결과: GraphicsEngine 문서/빌드 경계와 side project upload 단위 확정.
+2. Camera live lifecycle 검증.
    - 원인: open/close/event 등록이 worker thread로 이동.
    - 결과: connect/start/stop/close/app quit 반복에서 UI freeze/crash 재발 여부 확정.
-2. geometry async loading status/cancel 정책.
+3. geometry async loading status/cancel 정책.
    - 완료: `VtkViewBackend`가 loaded geometry kind 판정, stale result 폐기, `GraphicsEngine` 완료 결과 mode 갱신.
    - 남음: status text, cancel owner, 실패/취소 후 mode 유지.
    - 결과: chrome/status/cancel 경계 확정 후 구현.
@@ -44,9 +48,9 @@
 - 성능 관련 계획은 측정 지점과 회귀 방지 조건을 같이 적기.
 
 ## Decision Queue
-- Branch direction: `feature/gocator-integration` keeps Gocator runtime/dock integration, while current `main` removed Gocator live runtime. Reconcile by user decision before merge.
+- Branch direction: current worktree keeps Gocator runtime/dock integration but removes the unused `GocatorLiveSource` wrapper. Reconcile remaining side project changes and docs before commit/merge.
 - Side project boundary: `Camera` and `Gocator` can be changed for integration fixes inside this workspace, but remain independent repositories for git upload.
-- Gocator maturity: incomplete; first target is Camera-like discovery/connect/configure/grab/stop/close/shutdown callback order.
+- Gocator maturity: lifecycle baseline implemented; hardware repeat validation, reconnect/unplug handling, and parameter coverage hardening remain.
 - Camera lifecycle: connect/start/stop/close 반복 검증 후 freeze 재발 시 `QCameraWidget` worker path와 GUI blocking invoke 경계부터 확인.
 - geometry async UX: `VtkViewBackend` kind 판정/stale discard, `GraphicsEngine` mode 전환 경계 유지. 남은 chrome status/cancel affordance는 변경 전 확정.
 - new sensor adapter: SDK raw는 adapter 내부, engine 입력은 `RangeFrame`/`GraphicsScene3D` 유지.

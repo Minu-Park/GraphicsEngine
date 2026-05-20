@@ -62,7 +62,7 @@ int main(int argc, char* argv[])
     QCommandLineParser parser;
     parser.addHelpOption();
     const QCommandLineOption gocatorOption(QStringList{QStringLiteral("gocator")},
-                                           QStringLiteral("Use LMI Gocator/GoPxL live source."));
+                                           QStringLiteral("Use LMI Gocator/GoPxL live input."));
     const QCommandLineOption gocatorIpOption(QStringList{QStringLiteral("gocator-ip")},
                                              QStringLiteral("Gocator IPv4 address. Empty value uses discovery."),
                                              QStringLiteral("ip"));
