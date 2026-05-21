@@ -77,7 +77,7 @@ Notes:
 - `Camera` and `Gocator` are independent side projects, not GraphicsEngine-owned modules.
 - Touch side project code only for integration-required lifecycle/API/UI alignment.
 - Check and report nested repo status separately before upload.
-- `Gocator` lifecycle baseline exists. Keep further changes aligned with hardware validation, reconnect/unplug hardening, and parameter coverage.
+- `Gocator` lifecycle/async UI baseline exists. Keep further changes aligned with hardware validation and reconnect/unplug hardening.
 - App shutdown must detach widget callbacks before side project runtime objects are destroyed.
 
 ### Analysis / Plot

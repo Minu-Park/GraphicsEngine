@@ -10,13 +10,12 @@
 - `DEVELOPMENT_PROCESS.md`: 현재 focus, 결정 대기, feature 계획.
 - `GRAPHICS_ENGINE_STRUCTURE.md`: 현재 코드 구조, 데이터 소유권, 핫패스.
 - `DEVELOPMENT_GUIDE.md`: 작업별 체크리스트, 빌드/검증 명령.
-- `NEUTRAL_RAW_RENDER_CHECKLIST.md`: neutral raw 전환 완료 기록.
 - `AGENTS_ARCHIVE.md`: 압축 이력. 현재 구현 판단용으로 기본 읽기 금지.
 
 ## Current Focus
 1. Gocator integration stabilization.
-   - 완료: runtime/dock baseline, unused `GocatorLiveSource` 제거, discovery/connect/grab controls, dynamic REST parameter tree, Camera-style dock alignment.
-   - 남음: hardware 반복 검증, reconnect/unplug edge case 확인, parameter coverage hardening.
+   - 완료: runtime/dock baseline, unused `GocatorLiveSource` 제거, discovery/connect/grab controls, dynamic REST parameter tree, Camera-style dock alignment, 비동기(QtConcurrent) 연결/검색/설정 및 트리 증분 갱신(updateFeatureValues).
+   - 남음: hardware 반복 검증, reconnect/unplug edge case 확인.
    - 결과: feature branch를 main으로 통합하고 이후 작업은 안정화/검증 단위로 진행.
 2. Camera live lifecycle 검증.
    - 원인: open/close/event 등록이 worker thread로 이동.
@@ -50,7 +49,7 @@
 ## Decision Queue
 - Branch direction: merge `feature/gocator-integration` back to `main`; treat the integrated Gocator path as stabilization baseline.
 - Side project boundary: `Camera` and `Gocator` can be changed for integration fixes inside this workspace, but remain independent repositories for git upload.
-- Gocator maturity: lifecycle/UI/discovery baseline implemented; hardware repeat validation, reconnect/unplug handling, and parameter coverage hardening remain.
+- Gocator maturity: lifecycle/UI/discovery/async parameter sync baseline implemented; hardware repeat validation and reconnect/unplug handling remain.
 - Camera lifecycle: connect/start/stop/close 반복 검증 후 freeze 재발 시 `QCameraWidget` worker path와 GUI blocking invoke 경계부터 확인.
 - geometry async UX: `VtkViewBackend` kind 판정/stale discard, `GraphicsEngine` mode 전환 경계 유지. 남은 chrome status/cancel affordance는 변경 전 확정.
 - new sensor adapter: SDK raw는 adapter 내부, engine 입력은 `RangeFrame`/`GraphicsScene3D` 유지.
