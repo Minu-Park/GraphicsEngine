@@ -65,11 +65,13 @@ QDockWidget::float-button:hover {
     border-radius: 5px;
 }
 
-QCameraWidget {
+QCameraWidget,
+QGocatorWidget {
     background: #ffffff;
 }
 
-QCameraWidget QComboBox {
+QCameraWidget QComboBox,
+QGocatorWidget QComboBox {
     min-height: 22px;
     max-height: 22px;
     padding: 0 6px;
@@ -79,7 +81,8 @@ QCameraWidget QComboBox {
     color: #16202b;
 }
 
-QCameraWidget QToolButton {
+QCameraWidget QToolButton,
+QGocatorWidget QToolButton {
     min-width: 20px;
     min-height: 20px;
     max-width: 20px;
@@ -88,15 +91,18 @@ QCameraWidget QToolButton {
     border-radius: 8px;
 }
 
-QCameraWidget QToolButton:hover {
+QCameraWidget QToolButton:hover,
+QGocatorWidget QToolButton:hover {
     background: #f3f3f3;
 }
 
-QCameraWidget QToolButton:pressed {
+QCameraWidget QToolButton:pressed,
+QGocatorWidget QToolButton:pressed {
     background: #e8e8e8;
 }
 
-QCameraWidget QTreeWidget {
+QCameraWidget QTreeWidget,
+QGocatorWidget QTreeWidget {
     border: 1px solid #d9e1ea;
     border-radius: 10px;
     background: #ffffff;
@@ -107,42 +113,58 @@ QCameraWidget QTreeWidget {
     selection-color: #16202b;
 }
 
-QCameraWidget QTreeWidget::item {
+QCameraWidget QTreeWidget::item,
+QGocatorWidget QTreeWidget::item {
     min-height: 22px;
     padding: 0 6px;
 }
 
 QCameraWidget QTreeWidget QCheckBox,
-QCameraWidget QTreeWidget QRadioButton {
+QCameraWidget QTreeWidget QRadioButton,
+QGocatorWidget QTreeWidget QCheckBox,
+QGocatorWidget QTreeWidget QRadioButton {
     padding: 0;
     margin: 0;
 }
 
-QCameraWidget QTreeWidget::item:hover {
+QCameraWidget QTreeWidget::item:hover,
+QGocatorWidget QTreeWidget::item:hover {
     background: #ffffff;
 }
 
-QCameraWidget QTreeWidget::item:selected {
+QCameraWidget QTreeWidget::item:selected,
+QGocatorWidget QTreeWidget::item:selected {
     background: #ffffff;
     color: #16202b;
 }
 
-QCameraWidget QTreeWidget::branch:has-children:closed {
-    image: url(:/Resources/Icons/icons8-arrow-12.png);
+QCameraWidget QTreeWidget::branch:has-children:closed,
+QGocatorWidget QTreeWidget::branch:has-children:closed {
+    image: url(:/Resources/Icons/icons8-arrow-48-2.png);
+    width: 10px;
+    height: 10px;
 }
 
-QCameraWidget QTreeWidget::branch:has-children:open {
-    image: url(:/Resources/Icons/icons8-expand-arrow-12.png);
+QCameraWidget QTreeWidget::branch:has-children:open,
+QGocatorWidget QTreeWidget::branch:has-children:open {
+    image: url(:/Resources/Icons/icons8-expand-arrow-48.png);
+    width: 10px;
+    height: 10px;
 }
 
 QCameraWidget QTreeWidget::branch:hover,
 QCameraWidget QTreeWidget::branch:selected,
 QCameraWidget QTreeWidget::branch:open:hover,
-QCameraWidget QTreeWidget::branch:closed:hover {
+QCameraWidget QTreeWidget::branch:closed:hover,
+QGocatorWidget QTreeWidget::branch:hover,
+QGocatorWidget QTreeWidget::branch:selected,
+QGocatorWidget QTreeWidget::branch:open:hover,
+QGocatorWidget QTreeWidget::branch:closed:hover {
     background: transparent;
 }
 
-QCameraWidget QComboBox::drop-down {
+QCameraWidget QComboBox::drop-down,
+QGocatorWidget QComboBox::drop-down {
     width: 18px;
     border-left: 1px solid #d7e0ea;
     background: #fafafa;
@@ -150,18 +172,22 @@ QCameraWidget QComboBox::drop-down {
     border-bottom-right-radius: 8px;
 }
 
-QCameraWidget QComboBox::down-arrow {
+QCameraWidget QComboBox::down-arrow,
+QGocatorWidget QComboBox::down-arrow {
     image: url(:/Resources/Icons/icons8-expand-arrow-12.png);
     width: 12px;
     height: 8px;
 }
 
 QCameraWidget QComboBox:hover,
-QCameraWidget QComboBox:focus {
+QCameraWidget QComboBox:focus,
+QGocatorWidget QComboBox:hover,
+QGocatorWidget QComboBox:focus {
     border-color: #b8c6d5;
 }
 
-QCameraWidget QComboBox QAbstractItemView {
+QCameraWidget QComboBox QAbstractItemView,
+QGocatorWidget QComboBox QAbstractItemView {
     border: 1px solid #cfd9e4;
     border-radius: 8px;
     selection-background-color: #efefef;
@@ -169,7 +195,8 @@ QCameraWidget QComboBox QAbstractItemView {
     background: #ffffff;
 }
 
-QCameraWidget QComboBox::item:selected {
+QCameraWidget QComboBox::item:selected,
+QGocatorWidget QComboBox::item:selected {
     background: #efefef;
     color: #16202b;
 }

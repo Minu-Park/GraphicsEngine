@@ -9,6 +9,7 @@
  */
 
 #include "engine/GraphicsSceneTypes.h"
+#include "graphics/data/GraphicsRenderOptions.h"
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/analysis/AnalysisTypes.h"
 #include "engine/range/RangeFrameImageConverter.h"
@@ -32,6 +33,8 @@ public:
 
     void setImage(const QImage& image, const QString& sourcePixelText = QString());
     void setRangeFrame(const RangeFrame& frame, RangeFrameChannel channel);
+    void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
+    void resetRangeDisplayState();
     void setColorView(ImageColorView view);
     void setLineProfileLine(const QLine& line);
     void clearData();
@@ -87,5 +90,6 @@ private:
     RangeFrameImageConverter m_rangeImageConverter;
     const RangeFrame* m_rangeHoverFrame = nullptr;
     RangeFrameChannel m_rangeHoverChannel = RangeFrameChannel::Range;
+    RangeImageDisplayOptions m_rangeDisplayOptions;
     QString m_sourcePixelText;
 };

@@ -58,7 +58,7 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
     const qreal aspect = (frame.xScaleMm > 0.0) ? (frame.yScaleMm / frame.xScaleMm) : 1.0;
     m_widget->setPixelAspectRatio(aspect);
 
-    const QImage rangeImage = m_rangeImageConverter.convert(frame, channel);
+    const QImage rangeImage = m_rangeImageConverter.convert(frame, channel, m_rangeDisplayOptions);
     m_widget->setHoverSourceImage(rangeImage);
     m_widget->setImage(rangeImage);
 }
@@ -77,6 +77,16 @@ void ImageViewBackend::setColorView(const ImageColorView view)
     }
 
     refreshImageView();
+}
+
+void ImageViewBackend::setRangeDisplayOptions(const RangeImageDisplayOptions& options)
+{
+    m_rangeDisplayOptions = options;
+}
+
+void ImageViewBackend::resetRangeDisplayState()
+{
+    m_rangeImageConverter.resetPinnedRange();
 }
 
 void ImageViewBackend::setLineProfileLine(const QLine& line)

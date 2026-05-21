@@ -133,7 +133,7 @@ target_include_directories(GraphicsEngine
 )
 
 set(GRAPHICSENGINE_GOPXL_SDK_DIR
-    "${CMAKE_CURRENT_SOURCE_DIR}/../GoPxL-SDK"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Gocator/GoPxL-SDK"
     CACHE PATH
     "Path to GoPxL SDK."
 )
@@ -176,10 +176,10 @@ if(EXISTS "${GRAPHICSENGINE_GOPXL_SDK_DIR}/include" AND EXISTS "${GRAPHICSENGINE
         set_property(TARGET GraphicsEngine APPEND PROPERTY BUILD_RPATH "${GRAPHICSENGINE_GOPXL_SDK_DIR}/lib")
         message(STATUS "GoPxL Gocator adapter support enabled: ${GRAPHICSENGINE_GOPXL_SDK_DIR}")
     else()
-        message(WARNING "GoPxL SDK headers found but libraries missing; Gocator dataset adapter disabled")
+        message(WARNING "GoPxL SDK headers found but libraries missing; Gocator live input support disabled")
     endif()
 else()
-    message(STATUS "GoPxL SDK not found; Gocator dataset adapter disabled")
+    message(STATUS "GoPxL SDK not found; Gocator live input support disabled")
 endif()
 
 target_link_libraries(GraphicsEngine
@@ -224,3 +224,6 @@ endif()
 
 add_subdirectory(Camera/C++)
 target_link_libraries(${PROJECT_NAME} PRIVATE Camera)
+
+add_subdirectory(Gocator)
+target_link_libraries(${PROJECT_NAME} PRIVATE gocator_core)

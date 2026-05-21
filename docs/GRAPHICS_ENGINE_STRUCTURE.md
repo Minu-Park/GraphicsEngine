@@ -10,6 +10,13 @@
 - Adapter request: `scene3DRequest`.
 - Mode control: `setDisplayMode`, `setActiveChannel`, `setColorView`.
 
+## Repository Boundaries
+- `Camera` and `Gocator` are side projects used by the sample integration layer.
+- GraphicsEngine owns neutral contracts, display conversion, routing, and rendering.
+- Side projects own SDK runtime access, device-control widgets, and device lifecycle details.
+- Integration fixes may touch side project code in this workspace, but commits/uploads are handled per repository.
+- `Gocator` lifecycle baseline follows the `Camera` sequence. Remaining side-project work is hardware repeat validation, reconnect/unplug edge cases, and parameter coverage hardening.
+
 ## Data Ownership
 - image/range 원본 측정 데이터는 `GraphicsEngine` scene state가 소유.
 - live 3D full buffer는 기본적으로 backend/render path로 이동하고 engine은 availability/count만 유지.
@@ -47,11 +54,11 @@
 - `src/engine/GraphicsSceneTypes.h`: modes, channels, 2D/3D scene payload/options.
 - `src/engine/backends/ImageViewBackend.*`: image/range 2D adapter.
 - `src/engine/backends/ImageDisplayTransform.*`: source/display image split, color/layer view.
-- `src/engine/range/RangeFrameImageConverter.*`: `RangeFrame` to reusable `Grayscale16 QImage`.
+- `src/engine/range/RangeFrameImageConverter.*`: `RangeFrame` to reusable `Grayscale16 QImage`. Range channel uses `RangeImageDisplayOptions` scalar range mode.
 - `src/engine/range/RangeFramePointCloudBuilder.*`: `RangeFrame` to compact `PointCloudData`.
 - `src/engine/backends/VtkViewBackend.*`: 3D adapter, geometry async load.
 - `src/graphics/data/GraphicsData.h`: sensor-independent `RangeFrame` / `PointCloudData` / `SurfaceMeshData`.
-- `src/graphics/data/GraphicsRenderOptions.h`: sensor-independent render option structs.
+- `src/graphics/data/GraphicsRenderOptions.h`: sensor-independent render option structs (`SurfaceRenderOptions`, `RangeImageDisplayOptions`).
 - `src/graphics/image/ImageViewWidget.*`: 2D display, zoom/fit, source hover, controller orchestration.
 - `src/graphics/image/ImageOverlayScrollBarController.*`: 2D viewport overlay scrollbar ownership/sync/auto-hide.
 - `src/graphics/image/LineProfileOverlayController.*`: 2D line-profile overlay items, context menu, analysis request creation.
@@ -68,7 +75,10 @@
 - Source image와 display image 분리 유지.
 - Image analysis/hover는 source 기준.
 - Range analysis/hover는 원본 `RangeFrame` active channel 기준.
-- `RangeFrameImageConverter`는 reusable buffer, detach, channel direct access, Range low-8bit-to-Grayscale16 경로 유지.
+- `RangeFrameImageConverter`는 reusable buffer, detach, channel direct access 유지.
+- Range channel: `[displayMin, displayMax]` → `[0, 65535]` 선형 정규화. Intensity/Confidence는 raw uint16 pass-through.
+- `RangeImageDisplayOptions` scalar range mode: `FrameAuto`(매 프레임 min/max), `FirstFrame`(첫 프레임 고정), `Fixed`(사용자 지정).
+- option path: `ImageViewBackend::setRangeDisplayOptions` → `RangeFrameImageConverter`.
 - 같은 해상도 stream에서 manual pan/zoom 유지.
 - `ImageViewWidget`은 image scene/zoom/hover만 보유. scrollbar와 line-profile overlay는 전용 controller 보유.
 
@@ -96,7 +106,7 @@
 
 ## PointCloud3D
 - `PointCloudData::isValid()`: XYZ/RGB 크기만 검증. finite 여부는 강제하지 않음.
-- 기본 live source는 current `RangeFrame`. `GraphicsEngine`이 compact finite XYZ, optional RGB를 생성.
+- 기본 live input은 current `RangeFrame`. `GraphicsEngine`이 compact finite XYZ, optional RGB를 생성.
 - direct `PointCloudData` 입력은 public/static 호환 경로.
 - `PointCloudRenderPath`: mapper/actor/polydata/coordinate/color array 소유.
 - VTK path: `vtkPolyDataMapper + single Verts cell`.
@@ -122,7 +132,11 @@
 - live 3D는 `GraphicsEngine::setScene3D(GraphicsScene3D&&)`로 진입.
 - live 3D adapter는 `GraphicsEngine::scene3DRequest()` snapshot 기준 neutral raw payload만 생성.
 - `scene3DRequest()`는 worker thread 호출 시 GUI thread에서 blocking snapshot 생성.
-- Gocator runtime/UI는 main app에 포함하지 않는다. GoPxL GDP dataset 변환은 `LMI/Gocator` adapter-only 경계로 유지한다.
+- GoPxL/Gocator live 입력은 side project `Gocator` 제어 클래스가 discovery/connect/GDP receive를 맡고, app layer가 fixed `RangeFrame` request로 adapter 변환 후 GUI apply를 queued invoke로 전달한다.
+- Gocator dock manages discovery/connect, scan mode, exposure, intensity, spacing, and the dynamic REST parameter tree through the Gocator subproject API.
+- Gocator dock shutdown order is status callback detach before SDK close. Disconnect/quit state updates must not trigger implicit rediscovery.
+- Camera dock shutdown order is widget callback detach before `CameraSystem` destroys `Camera` instances.
+- Gocator dock은 GoPxL enabled build에서 항상 표시한다. `--gocator`는 자동 start와 Camera dock 미생성만 의미.
 - 3D payload 없음이면 request `RangeFrame`. 원인: neutral raw availability 발견.
 - `Image2D`에서 기존 3D payload가 있으면 request `None`. 원인: 표시 무관 3D 변환 제거.
 - `Range2D`는 `RangeFrame`, `Surface3D`는 active surface source 기준 `SurfaceMesh` 또는 `RangeFrame`, `PointCloud3D`는 `RangeFrame`.
@@ -138,7 +152,7 @@
 ## Geometry / Files
 - image, Gocator CSV, geometry routing은 `GraphicsInputFileLoader`.
 - sensor-specific parser는 adapter 아래 배치.
-- GoPxL SDK type은 `LMI/Gocator` adapter 내부에 격리. main app의 Gocator live/runtime 선택 경로 없음.
+- GoPxL SDK path 기본값은 `Gocator/GoPxL-SDK`. `--gocator`는 live input auto-start만 의미하고, SDK type은 side project `Gocator`와 `LMI/Gocator` adapter 내부에 격리.
 - geometry 파일은 `VtkViewBackend`에서 `QtConcurrent::run`으로 async load.
 - `VtkViewBackend`가 PLY header와 loaded `vtkPolyData`를 point-only/geometry로 분류하고, `GraphicsEngine`은 완료 결과로 Surface3D/PointCloud3D state만 갱신.
 - GUI thread에서만 VTK apply.

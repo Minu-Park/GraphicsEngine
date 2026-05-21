@@ -30,7 +30,8 @@
 - `LineProfileOverlayController`: LineProfile overlay interaction, analysis context menu
 - `GraphicsInputFileLoader`: 이미지, Gocator CSV, geometry 입력 분기
 - `GocatorCsvRangeFrameLoader`: `LMI/Gocator` CSV adapter
-- `GocatorDataSetScene3DAdapter`: optional GoPxL GDP dataset -> neutral `RangeFrame` 변환
+- `GocatorDataSetScene3DAdapter`: GDP dataset -> neutral `RangeFrame` 변환
+- Gocator dock: discovery/connect, scan mode, exposure, intensity, spacing, dynamic REST parameter tree, Camera-aligned UI metrics, and grab controls in GoPxL enabled builds
 - `RangeFrame`: 공통 입력 데이터 구조
 - `references/`: 샘플 CSV/PCD reference data
 - `resources/`: 공용 아이콘셋, tooltip 톤, 스타일 리소스
@@ -51,7 +52,9 @@
 - mode 전환은 하단 statusbar popup 기준. toolbar 대형 리디자인 금지.
 - VTK backend는 3D 전용이다. 2D image/sequence 처리는 `ImageViewBackend` 경로만 사용한다.
 - live 3D adapter는 `scene3DRequest()` 기준으로 neutral raw payload만 생성한다.
-- Gocator runtime/UI는 main app에 포함하지 않는다. GoPxL 연동은 adapter-only로 유지하고 side project에서 구성한다.
+- GoPxL/Gocator live 입력은 side project `Gocator` 제어 클래스가 GDP callback을 받고, app layer에서 adapter를 거쳐 neutral `GraphicsScene3D`만 engine에 전달한다.
+- Gocator dock parameter edits are applied through GoPxL REST JSON resources inside the Gocator subproject; engine input remains neutral `GraphicsScene3D`.
+- Gocator shutdown detaches widget status callbacks before SDK close. Disconnect/quit must not trigger implicit rediscovery or reopen-like network work.
 - `GraphicsEngine` public API는 SDK/VTK/PCL 타입을 노출하지 않는다.
 - `Surface3D`: `SurfaceRenderPath`, topology cache, raw float point/scalar update, live full buffer engine 미보관.
 - `PointCloud3D`: current `RangeFrame`에서 compact `PointCloudData`를 생성하고 `PointCloudRenderPath`에 전달한다.
@@ -69,6 +72,12 @@
 - 불필요한 drop gate 추가 금지. 변경 시 renderer/engine 경계와 측정 기준 확인 필요.
 - `cmake-build-*`, IDE 파일, `autosync.sh`는 git 추적 대상이 아니다.
 
+## Repository Boundaries
+- `Camera` and `Gocator` are side projects embedded for integration work, not GraphicsEngine-owned modules.
+- Integration-required changes may be made inside this workspace, but upload/push/commit handling stays separate for each repository.
+- `Gocator` lifecycle/discovery/UI baseline is implemented. Remaining work is hardware repeat validation, reconnect/unplug edge cases, and parameter coverage hardening.
+- GraphicsEngine owns neutral input contracts and rendering. Side projects own SDK runtime details and device-control UI internals.
+
 ## 빌드 전제
 - 기본 build dir는 repo root의 `cmake-build-debug`, `cmake-build-release`.
 - Debug build dir: `cmake-build-debug`
@@ -79,6 +88,6 @@
 - `VTK` with Qt support (`QVTKOpenGLNativeWidget`)
 - OpenMP는 필수 빌드 의존성이다
 - AppleClang + Homebrew `libomp`는 `/opt/homebrew/opt/libomp` 또는 `/usr/local/opt/libomp`에서 자동 감지한다
-- sibling `../GoPxL-SDK`가 있으면 GoPxL GDP dataset adapter가 자동 빌드된다.
+- `Gocator/GoPxL-SDK`가 있으면 GoPxL/Gocator live input support가 자동 빌드된다.
 - `GRAPHICSENGINE_VTK_RENDER_PROFILE=1`은 VTK render timing을 출력한다
 - 로컬 `/opt/VTK` package는 별도 Qt 버전을 요구할 수 있음

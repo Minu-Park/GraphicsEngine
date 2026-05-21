@@ -16,7 +16,24 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
-- `2026-05-19`: main Gocator runtime/dock 제거. 원인: runtime/UI는 side project 이동. 결과: main은 Camera 전용, `GocatorDataSetScene3DAdapter` 유지.
+- `2026-05-21`: `feature/gocator-integration` prepared for merge to main. Cause: Gocator runtime/dock/UI baseline reached stabilization stage. Effect: docs now mark the branch as integration baseline and remaining work as hardware/reconnect/parameter hardening.
+- `2026-05-21`: Camera/Gocator tree branch icons and row metrics aligned. Cause: native disclosure was unavailable under the current QSS and Gocator leaf rows added extra height. Effect: branch keeps the high-res PNG path with a smaller slot and Gocator rows follow Camera editor size hints.
+- `2026-05-21`: 2D Range 정규화 추가. 원인: 음수 zValues(Gocator 등)가 전부 검정 표시. 결과: `RangeImageDisplayOptions`(FrameAuto/FirstFrame/Fixed) 추가, `RangeFrameImageConverter`에 min/max 정규화 적용. 센서 무관 설계.
+- `2026-05-20`: Side project policy updated. Cause: Camera/Gocator are integration dependencies but independent repos. Effect: allow integration-required changes in workspace, keep git upload separate, and keep Gocator validation/hardening separate from GraphicsEngine commits.
+- `2026-05-20`: Documentation refreshed after Gocator lifecycle baseline. Cause: old docs still described Gocator as pre-lifecycle/incomplete and referenced removed live-source wrapper. Effect: docs now describe baseline implemented, hardware validation remaining, and side-project boundary.
+- `2026-05-20`: Camera dock shutdown path hardened. Cause: `CameraSystem` can destroy `Camera` before `QCameraWidget` QObject teardown. Effect: detach widget callbacks on app quit before Camera destruction.
+- `2026-05-20`: Gocator dock shutdown path hardened. Cause: Cmd+Q/close could turn status false into UI rediscovery/reopen-like network work. Effect: detach widget callbacks before SDK close and block implicit discovery on disconnect.
+- `2026-05-20`: Gocator REST JSON 스키마 기반 동적 파라미터 트리 파싱 및 JSON Merge Patch 연동 구현 완료. UI 리팩토링 및 정상 컴파일 빌드 확인.
+- `2026-05-20`: Gocator one-shot/lifecycle hardening. Cause: Grab One stopped immediately before frame delivery and finite-frame stop could run inside the GDP callback. Effect: one-shot uses `grab(1)`, stop is deferred off the callback, connection controls keep connected-state locking, and GoPxL runtime init uses the shared side-project runtime.
+- `2026-05-20`: Removed unused `GocatorLiveSource` wrapper. Cause: current app path uses side project `Gocator` for discovery/connect/GDP receive and adapter only for SDK dataset -> neutral scene conversion. Effect: duplicate live-source code and stale docs removed.
+- `2026-05-20`: Gocator side project dead helper cleanup. Cause: schemaFor/childUris/readTool wrappers had no caller after UI/CLI paths settled. Effect: unused public helper surface reduced without touching connect/configure/grab paths.
+- `2026-05-20`: Gocator UI 크기 및 레이아웃을 QCameraWidget과 100% 동일하게 일치시킴. 콤보박스 및 툴버튼에 전용 스타일시트를 주입하여 크기 보정 완료.
+- `2026-05-20`: QGocatorWidget 및 Gocator API 고도화 완료. 기기 Discover/Connect UI 분리 및 Scan Mode, Exposure, Intensity, Spacing 등 촬영 파라미터 제어 연동.
+- `2026-05-20`: Gocator 클래스의 네임스페이스를 제거하여 전역 Gocator로 명칭 변경 및 연동 완료.
+- `2026-05-20`: Camera 서브프로젝트 구조를 본딴 gocator::Gocator 제어 클래스 구현 및 QGocatorWidget 바인딩 리팩토링 완료.
+- `2026-05-20`: Gocator 제어 위젯 QGocatorWidget 신규 구현 및 main.cpp에 Camera Dock과 함께 이중 도킹 구조 연동 완료.
+- `2026-05-20`: Gocator 서브모듈 추가 및 CMakeLists.txt 연동 완료. GoPxL SDK 경로를 Gocator 서브모듈 경로로 변경.
+- `2026-05-19`: main Gocator runtime/dock 제거. 원인: runtime/UI는 side project 이동. 결과: main은 Camera 전용, `GocatorDataSetScene3DAdapter` 유지. 이후 `feature/gocator-integration`에서 dock baseline으로 재통합.
 - `2026-05-18`: GoPxL/Gocator live source baseline 추가. 원인: LMI SDK 연결 필요. 결과: `--gocator`가 GDP dataset을 adapter 내부에서 neutral `RangeFrame`으로 변환.
 - `2026-05-18`: Gocator dock 추가. 원인: IP/start/stop 관리 필요. 결과: main dock에서 IP, scan length local option, profile output 관리.
 - `2026-05-14`: Surface3D/PointCloud3D display mode 전환 중 picked marker 유지. 원인: actor-kind 변경 시 `applyActiveActor()`가 marker를 clear.
