@@ -12,11 +12,14 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Force DT_RPATH instead of DT_RUNPATH to resolve transitive dependencies (e.g. VTK -> Qt)
+add_link_options("-Wl,--disable-new-dtags")
+
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent OpenGL)
 
 if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "AppleClang")
     foreach(_graphicsengine_omp_prefix IN ITEMS /opt/homebrew/opt/libomp /usr/local/opt/libomp)
@@ -186,6 +189,9 @@ target_link_libraries(GraphicsEngine
     PRIVATE
         Qt6::Widgets
         Qt6::Concurrent
+        -Wl,--no-as-needed
+        Qt6::OpenGL
+        -Wl,--as-needed
         VTK::CommonCore
         VTK::CommonDataModel
         VTK::FiltersCore
@@ -227,3 +233,6 @@ target_link_libraries(${PROJECT_NAME} PRIVATE Camera)
 
 add_subdirectory(Gocator)
 target_link_libraries(${PROJECT_NAME} PRIVATE gocator_core)
+
+# Force DT_RPATH instead of DT_RUNPATH by placing disable-new-dtags at the very end of the link command
+target_link_libraries(${PROJECT_NAME} PRIVATE "-Wl,--disable-new-dtags")

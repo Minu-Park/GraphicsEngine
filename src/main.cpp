@@ -21,9 +21,16 @@
 #include "CameraSystem.h"
 #include "Utility/Qt/QCameraWidget.h"
 #include "Utility/Qt/QtConverter.h"
+#include <QOpenGLShaderProgram>
 
 int main(int argc, char* argv[])
 {
+    // Force runtime linker to load libQt6OpenGL.so.6 first so VTK transitively finds it
+    {
+        QOpenGLShaderProgram* dummyProgram = new QOpenGLShaderProgram();
+        delete dummyProgram;
+    }
+
     QApplication app(argc, argv);
     app.setWindowIcon(QIcon(QStringLiteral(":/Resources/Icon.png")));
     GraphicsEngine::installEngineApplicationStyle(&app);

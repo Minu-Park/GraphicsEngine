@@ -16,6 +16,7 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
+- `2026-05-21`: `libQt6OpenGL.so.6` 런타임 링크 누락 문제 해결. 원인: 직접 참조가 없어 DT_NEEDED에서 제외되었고, Pylon이 강제하던 `--enable-new-dtags`로 인해 RPATH가 무력화되어 간접 로드 시 실패함. 결과: Pylon의 dtags 플래그 제거 및 main.cpp에 `QOpenGLShaderProgram` 더미 참조 삽입하여 RPATH/DT_NEEDED 정상화 완료.
 - `2026-05-21`: Gocator hardware check reproduced discovery-vs-reachability split. Cause: `./cmake-build-debug/gocator discover 3000/10000` fails immediately with `Failed in discovering instances.` while `./cmake-build-debug/gocator 192.168.1.10 info` succeeds. Effect: treat current issue as SDK discovery path failure, not sensor reachability failure.
 - `2026-05-21`: `Style.qss` application moved behind `GraphicsEngine::installEngineApplicationStyle(&app)`. Cause: main held engine styling file-load detail. Effect: main keeps a one-line engine style install call and QSS resource loading lives in GraphicsEngine API.
 - `2026-05-21`: VTK default surface format install moved inside `GraphicsEngine` before `VtkViewBackend` construction. Cause: main exposed QVTK/OpenGL setup detail. Effect: `GraphicsEngine` installs MSAA 0/swap interval 0 before creating the VTK widget, and main no longer includes VTK surface setup.
