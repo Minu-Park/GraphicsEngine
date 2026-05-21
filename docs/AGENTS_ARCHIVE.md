@@ -16,6 +16,7 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
+- `2026-05-21`: Range2D channel popup disabled for Range-only frames. Cause: Gocator Range output without Intensity/Confidence still opened a no-op channel menu. Effect: status view remains text-only until at least one auxiliary channel exists.
 - `2026-05-21`: Gocator side-project source tree aligned with Camera-style layout. Cause: `src/gocator` mixed public facade, SDK internals, REST/GDP helpers, and Qt widget code. Effect: public facade moved to `Gocator/C++`, helpers to `Gocator/C++/Internal`, Qt widget to `Gocator/C++/Utility/Qt`, and duplicate direct SDK/resource access in `Gocator.cpp` now routes through internal helpers.
 - `2026-05-21`: Gocator Camera-style cleanup plan added. Cause: Gocator side-project source layout mixes core SDK helpers, REST/GDP internals, CLI/UI support, and Qt widget files under one folder. Effect: `docs/GOCATOR_CAMERA_ALIGNMENT_PLAN.md` defines a Camera-like `Gocator/C++` target layout, staged refactor, risk boundaries, and verification.
 - `2026-05-21`: `feature/gocator-integration` prepared for merge to main. Cause: Gocator runtime/dock/UI baseline reached stabilization stage. Effect: docs now mark the branch as integration baseline and remaining work as hardware/reconnect/parameter hardening.

@@ -309,13 +309,15 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel active
                                                   const bool hasConfidence,
                                                   const bool enabled)
 {
+    const bool hasSelectableChannel = hasIntensity || hasConfidence;
+    const bool buttonEnabled = enabled && hasSelectableChannel;
     if (m_rangeChannelViewEnabled == enabled
         && m_activeRangeChannel == activeChannel
         && m_hasRangeIntensityChannel == hasIntensity
         && m_hasRangeConfidenceChannel == hasConfidence
         && !m_viewMenu->isEmpty())
     {
-        m_statusViewButton->setEnabled(enabled);
+        m_statusViewButton->setEnabled(buttonEnabled);
         return;
     }
 
@@ -347,7 +349,7 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel active
     m_hasRangeConfidenceChannel = hasConfidence;
     m_rangeChannelViewEnabled = enabled;
     m_colorViewEnabled = false;
-    m_statusViewButton->setEnabled(enabled);
+    m_statusViewButton->setEnabled(buttonEnabled);
 }
 
 bool GraphicsEngineChrome::eventFilter(QObject* watched, QEvent* event)
