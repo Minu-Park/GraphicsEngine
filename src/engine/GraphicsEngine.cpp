@@ -9,16 +9,21 @@
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/range/RangeFramePointCloudBuilder.h"
 
+#include <QApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileDialog>
 #include <QMetaObject>
 #include <QPalette>
 #include <QStackedLayout>
 #include <QStatusBar>
+#include <QSurfaceFormat>
+#include <QTextStream>
 #include <QThread>
 #include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
+#include <QVTKOpenGLNativeWidget.h>
 
 #include <optional>
 #include <utility>
@@ -55,6 +60,37 @@ namespace
     return false;
 }
 
+[[nodiscard]] VtkViewBackend* createVtkBackend(QWidget* parent)
+{
+    GraphicsEngine::installDefaultSurfaceFormat();
+    return new VtkViewBackend(parent);
+}
+
+}
+
+void GraphicsEngine::installDefaultSurfaceFormat()
+{
+    QSurfaceFormat surfaceFormat = QVTKOpenGLNativeWidget::defaultFormat();
+    surfaceFormat.setSamples(0);
+    surfaceFormat.setSwapInterval(0);
+    QSurfaceFormat::setDefaultFormat(surfaceFormat);
+}
+
+void GraphicsEngine::installEngineApplicationStyle(QApplication* app)
+{
+    if (app == nullptr)
+    {
+        return;
+    }
+
+    QFile file(QStringLiteral(":/Resources/Style.qss"));
+    if (!file.open(QFile::ReadOnly | QFile::Text))
+    {
+        return;
+    }
+
+    QTextStream stream(&file);
+    app->setStyleSheet(stream.readAll());
 }
 
 GraphicsEngine::GraphicsEngine(QWidget* parent)
@@ -63,7 +99,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     , m_stackedLayout(new QStackedLayout())
     , m_chrome(new GraphicsEngineChrome(this))
     , m_imageBackend(new ImageViewBackend(this))
-    , m_vtkBackend(new VtkViewBackend(this))
+    , m_vtkBackend(createVtkBackend(this))
     , m_analysisDialogManager(new AnalysisDialogManager(this, this))
     , m_statusRefreshTimer(new QTimer(this))
 {

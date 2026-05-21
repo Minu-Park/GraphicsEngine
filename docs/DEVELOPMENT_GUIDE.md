@@ -18,6 +18,7 @@ Notes:
 - CMake 최소 Qt 6.4.
 - 로컬 `/opt/VTK` 패키지는 별도 Qt 6.11 요구 가능.
 - configure/build는 repo root `cmake-build-debug`, `cmake-build-release`.
+- QVTK surface format은 `GraphicsEngine` 내부에서 `VtkViewBackend` 생성 직전 설치한다. main에 중복 setup 추가 금지.
 
 ## Start Checklist
 - 관련 파일만 읽기.
@@ -25,6 +26,7 @@ Notes:
 - source/display 데이터 분리 영향 확인.
 - stream hot path copy/allocation 증가 여부 확인.
 - `Camera`/`Gocator` 변경 시 side project repo 상태와 GraphicsEngine 변경 범위를 분리 확인.
+- Gocator discovery 실패와 manual IP reachability는 분리 검증. 현재 known check는 `discover` 실패, `192.168.1.10 info` 성공.
 - 책임 경계 불명확 시 수정 전 협의.
 
 ## Area Checklist

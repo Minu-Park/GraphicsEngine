@@ -55,11 +55,12 @@
 - GoPxL/Gocator live 입력은 side project `Gocator` 제어 클래스가 GDP callback을 받고, app layer에서 adapter를 거쳐 neutral `GraphicsScene3D`만 engine에 전달한다.
 - Gocator dock parameter edits are applied through GoPxL REST JSON resources inside the Gocator subproject; engine input remains neutral `GraphicsScene3D`.
 - Gocator shutdown detaches widget status callbacks before SDK close. Disconnect/quit must not trigger implicit rediscovery or reopen-like network work.
+- Current Gocator hardware check: SDK discovery can fail while manual `192.168.1.10` info succeeds; treat this as discovery-path failure, not reachability failure.
 - `GraphicsEngine` public API는 SDK/VTK/PCL 타입을 노출하지 않는다.
 - `Surface3D`: `SurfaceRenderPath`, topology cache, raw float point/scalar update, live full buffer engine 미보관.
 - `PointCloud3D`: current `RangeFrame`에서 compact `PointCloudData`를 생성하고 `PointCloudRenderPath`에 전달한다.
 - live `PointCloudData` full buffer는 engine scene state에 보관하지 않는다.
-- VTK format: pointcloud 성능 기준 MSAA 0, swap interval 0, HiDPI framebuffer 1x.
+- VTK format: `GraphicsEngine` installs the default QVTK surface format before constructing `VtkViewBackend`; pointcloud performance defaults are MSAA 0 and swap interval 0.
 - `PointCloud3D`는 Surface/PointCloud 전환 시 마지막 `RangeFrame` 기준으로 재표시한다.
 - `PointCloud3D`는 3D view interaction 중 actor를 교체하지 않고 기존 point mapper actor를 유지한다.
 - static point-only geometry 파일도 surface mapper가 아니라 PointCloud3D point mapper로 표시한다.

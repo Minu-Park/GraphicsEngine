@@ -10,14 +10,10 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QDockWidget>
-#include <QFile>
 #include <QIcon>
 #include <QMainWindow>
 #include <QPointer>
-#include <QSurfaceFormat>
-#include <QTextStream>
 #include <QTimer>
-#include <QVTKOpenGLNativeWidget.h>
 
 #include <memory>
 #include <utility>
@@ -26,28 +22,11 @@
 #include "Utility/Qt/QCameraWidget.h"
 #include "Utility/Qt/QtConverter.h"
 
-static void applyApplicationStyleSheet(QApplication& app)
-{
-    QFile file(QStringLiteral(":/Resources/Style.qss"));
-    if (!file.open(QFile::ReadOnly | QFile::Text))
-    {
-        return;
-    }
-
-    QTextStream stream(&file);
-    app.setStyleSheet(stream.readAll());
-}
-
 int main(int argc, char* argv[])
 {
-    QSurfaceFormat surfaceFormat = QVTKOpenGLNativeWidget::defaultFormat();
-    surfaceFormat.setSamples(0);
-    surfaceFormat.setSwapInterval(0);
-    QSurfaceFormat::setDefaultFormat(surfaceFormat);
-
     QApplication app(argc, argv);
     app.setWindowIcon(QIcon(QStringLiteral(":/Resources/Icon.png")));
-    applyApplicationStyleSheet(app);
+    GraphicsEngine::installEngineApplicationStyle(&app);
 
     QCommandLineParser parser;
     parser.addHelpOption();

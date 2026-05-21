@@ -135,8 +135,9 @@
 - GoPxL/Gocator live 입력은 side project `Gocator` 제어 클래스가 discovery/connect/GDP receive를 맡고, app layer가 fixed `RangeFrame` request로 adapter 변환 후 GUI apply를 queued invoke로 전달한다.
 - Gocator dock manages discovery/connect, scan mode, exposure, intensity, spacing, and the dynamic REST parameter tree through the Gocator subproject API.
 - Gocator dock shutdown order is status callback detach before SDK close. Disconnect/quit state updates must not trigger implicit rediscovery.
+- Current hardware validation shows manual `192.168.1.10` info succeeds while SDK discovery fails immediately; keep discovery failure and direct reachability as separate states.
 - Camera dock shutdown order is widget callback detach before `CameraSystem` destroys `Camera` instances.
-- Gocator dock은 GoPxL enabled build에서 항상 표시한다. `--gocator`는 자동 start와 Camera dock 미생성만 의미.
+- Gocator dock은 GoPxL enabled build에서 항상 표시한다. `--gocator`는 Gocator 자동 start만 의미하고 Camera dock은 유지한다.
 - 3D payload 없음이면 request `RangeFrame`. 원인: neutral raw availability 발견.
 - `Image2D`에서 기존 3D payload가 있으면 request `None`. 원인: 표시 무관 3D 변환 제거.
 - `Range2D`는 `RangeFrame`, `Surface3D`는 active surface source 기준 `SurfaceMesh` 또는 `RangeFrame`, `PointCloud3D`는 `RangeFrame`.
@@ -156,6 +157,7 @@
 - geometry 파일은 `VtkViewBackend`에서 `QtConcurrent::run`으로 async load.
 - `VtkViewBackend`가 PLY header와 loaded `vtkPolyData`를 point-only/geometry로 분류하고, `GraphicsEngine`은 완료 결과로 Surface3D/PointCloud3D state만 갱신.
 - GUI thread에서만 VTK apply.
+- `GraphicsEngine` installs the QVTK default surface format before constructing `VtkViewBackend`; app `main` should not duplicate QVTK surface setup.
 
 ## Analysis / Plot
 - interaction request -> backend forwarding -> `GraphicsEngine::showAnalysisFromRequest()` -> `AnalysisDataBuilder` -> `AnalysisDialogManager`.
