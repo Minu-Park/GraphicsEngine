@@ -39,3 +39,18 @@ struct SurfaceRenderOptions
     bool wireframe = false;
     bool backfaceCulling = false;
 };
+
+enum class RangeImageScalarRangeMode
+{
+    FrameAuto,
+    FirstFrame,
+    Fixed
+};
+
+struct RangeImageDisplayOptions
+{
+    RangeImageScalarRangeMode scalarRangeMode = RangeImageScalarRangeMode::FrameAuto;
+    double fixedScalarMin = 0.0;
+    double fixedScalarMax = 1.0;
+};
+

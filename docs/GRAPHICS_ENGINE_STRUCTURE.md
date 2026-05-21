@@ -54,11 +54,11 @@
 - `src/engine/GraphicsSceneTypes.h`: modes, channels, 2D/3D scene payload/options.
 - `src/engine/backends/ImageViewBackend.*`: image/range 2D adapter.
 - `src/engine/backends/ImageDisplayTransform.*`: source/display image split, color/layer view.
-- `src/engine/range/RangeFrameImageConverter.*`: `RangeFrame` to reusable `Grayscale16 QImage`.
+- `src/engine/range/RangeFrameImageConverter.*`: `RangeFrame` to reusable `Grayscale16 QImage`. Range channel uses `RangeImageDisplayOptions` scalar range mode.
 - `src/engine/range/RangeFramePointCloudBuilder.*`: `RangeFrame` to compact `PointCloudData`.
 - `src/engine/backends/VtkViewBackend.*`: 3D adapter, geometry async load.
 - `src/graphics/data/GraphicsData.h`: sensor-independent `RangeFrame` / `PointCloudData` / `SurfaceMeshData`.
-- `src/graphics/data/GraphicsRenderOptions.h`: sensor-independent render option structs.
+- `src/graphics/data/GraphicsRenderOptions.h`: sensor-independent render option structs (`SurfaceRenderOptions`, `RangeImageDisplayOptions`).
 - `src/graphics/image/ImageViewWidget.*`: 2D display, zoom/fit, source hover, controller orchestration.
 - `src/graphics/image/ImageOverlayScrollBarController.*`: 2D viewport overlay scrollbar ownership/sync/auto-hide.
 - `src/graphics/image/LineProfileOverlayController.*`: 2D line-profile overlay items, context menu, analysis request creation.
@@ -75,7 +75,10 @@
 - Source image와 display image 분리 유지.
 - Image analysis/hover는 source 기준.
 - Range analysis/hover는 원본 `RangeFrame` active channel 기준.
-- `RangeFrameImageConverter`는 reusable buffer, detach, channel direct access, Range low-8bit-to-Grayscale16 경로 유지.
+- `RangeFrameImageConverter`는 reusable buffer, detach, channel direct access 유지.
+- Range channel: `[displayMin, displayMax]` → `[0, 65535]` 선형 정규화. Intensity/Confidence는 raw uint16 pass-through.
+- `RangeImageDisplayOptions` scalar range mode: `FrameAuto`(매 프레임 min/max), `FirstFrame`(첫 프레임 고정), `Fixed`(사용자 지정).
+- option path: `ImageViewBackend::setRangeDisplayOptions` → `RangeFrameImageConverter`.
 - 같은 해상도 stream에서 manual pan/zoom 유지.
 - `ImageViewWidget`은 image scene/zoom/hover만 보유. scrollbar와 line-profile overlay는 전용 controller 보유.
 

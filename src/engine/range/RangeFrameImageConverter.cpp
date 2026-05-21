@@ -29,7 +29,8 @@ namespace
 }
 }
 
-QImage RangeFrameImageConverter::convert(const RangeFrame& frame, const RangeFrameChannel channel)
+QImage RangeFrameImageConverter::convert(const RangeFrame& frame, const RangeFrameChannel channel,
+                                         const RangeImageDisplayOptions& displayOpts)
 {
     if (!frame.isValid())
     {
@@ -46,7 +47,48 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame, const RangeFra
     }
 
     const bool hasValidMask = !frame.validMask.empty();
-    const bool useLowByteRangeDisplay = channel == RangeFrameChannel::Range;
+    const bool normalizeRange = channel == RangeFrameChannel::Range;
+
+    // Determine display min/max for Range channel.
+    float displayMin = 0.0F;
+    float displayMax = 1.0F;
+
+    if (normalizeRange)
+    {
+        const auto mode = displayOpts.scalarRangeMode;
+        const std::size_t totalPixels = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
+
+        if (mode == RangeImageScalarRangeMode::Fixed)
+        {
+            displayMin = static_cast<float>(displayOpts.fixedScalarMin);
+            displayMax = static_cast<float>(displayOpts.fixedScalarMax);
+        }
+        else if (mode == RangeImageScalarRangeMode::FirstFrame && m_hasPinnedRange)
+        {
+            displayMin = m_pinnedMin;
+            displayMax = m_pinnedMax;
+        }
+        else
+        {
+            // FrameAuto, or FirstFrame on the first frame.
+            scanMinMax(*values, frame.validMask, totalPixels, displayMin, displayMax);
+
+            if (mode == RangeImageScalarRangeMode::FirstFrame)
+            {
+                m_pinnedMin = displayMin;
+                m_pinnedMax = displayMax;
+                m_hasPinnedRange = true;
+            }
+        }
+
+        // Guard against zero span.
+        if (displayMin >= displayMax)
+        {
+            displayMax = displayMin + 1.0F;
+        }
+    }
+
+    const float rangeSpan = displayMax - displayMin;
 
     GRAPHICSENGINE_OMP_PARALLEL_FOR
     for (int y = 0; y < frame.height; ++y)
@@ -64,28 +106,65 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame, const RangeFra
                 continue;
             }
 
-            if (value <= 0.0F)
+            if (normalizeRange)
             {
-                line[x] = 0U;
-            }
-            else if (value >= 65535.0F)
-            {
-                line[x] = 65535U;
-            }
-            else if (useLowByteRangeDisplay)
-            {
-                const auto raw = static_cast<quint16>(value + 0.5F);
-                const auto lowByte = static_cast<quint16>(raw & 0x00FFU);
-                line[x] = static_cast<quint16>(lowByte * 257U);
+                // Linear map [displayMin, displayMax] → [0, 65535]
+                const float normalized = (value - displayMin) / rangeSpan;
+                const float clamped = std::fmin(std::fmax(normalized, 0.0F), 1.0F);
+                line[x] = static_cast<quint16>(clamped * 65535.0F + 0.5F);
             }
             else
             {
-                line[x] = static_cast<quint16>(value + 0.5F);
+                // Intensity / Confidence: raw uint16 pass-through
+                if (value <= 0.0F)
+                    line[x] = 0U;
+                else if (value >= 65535.0F)
+                    line[x] = 65535U;
+                else
+                    line[x] = static_cast<quint16>(value + 0.5F);
             }
         }
     }
 
     return m_buffer;
+}
+
+void RangeFrameImageConverter::resetPinnedRange()
+{
+    m_pinnedMin = 0.0F;
+    m_pinnedMax = 1.0F;
+    m_hasPinnedRange = false;
+}
+
+void RangeFrameImageConverter::scanMinMax(const std::vector<float>& values,
+                                          const std::vector<uint8_t>& validMask,
+                                          const std::size_t count,
+                                          float& outMin, float& outMax)
+{
+    const bool hasValidMask = !validMask.empty();
+    float localMin = std::numeric_limits<float>::max();
+    float localMax = std::numeric_limits<float>::lowest();
+
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (hasValidMask && validMask[i] == 0U)
+            continue;
+        const float v = values[i];
+        if (!std::isfinite(v))
+            continue;
+        if (v < localMin) localMin = v;
+        if (v > localMax) localMax = v;
+    }
+
+    outMin = localMin;
+    outMax = localMax;
+
+    // All invalid — provide a safe fallback.
+    if (localMin > localMax)
+    {
+        outMin = 0.0F;
+        outMax = 1.0F;
+    }
 }
 
 void RangeFrameImageConverter::ensureBuffer(const int width, const int height)
