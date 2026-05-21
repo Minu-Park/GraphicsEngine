@@ -141,15 +141,15 @@ QGocatorWidget QTreeWidget::item:selected {
 QCameraWidget QTreeWidget::branch:has-children:closed,
 QGocatorWidget QTreeWidget::branch:has-children:closed {
     image: url(:/Resources/Icons/icons8-arrow-48-2.png);
-    width: 12px;
-    height: 12px;
+    width: 10px;
+    height: 10px;
 }
 
 QCameraWidget QTreeWidget::branch:has-children:open,
 QGocatorWidget QTreeWidget::branch:has-children:open {
     image: url(:/Resources/Icons/icons8-expand-arrow-48.png);
-    width: 12px;
-    height: 12px;
+    width: 10px;
+    height: 10px;
 }
 
 QCameraWidget QTreeWidget::branch:hover,
@@ -163,7 +163,8 @@ QGocatorWidget QTreeWidget::branch:closed:hover {
     background: transparent;
 }
 
-QCameraWidget QComboBox::drop-down {
+QCameraWidget QComboBox::drop-down,
+QGocatorWidget QComboBox::drop-down {
     width: 18px;
     border-left: 1px solid #d7e0ea;
     background: #fafafa;
@@ -171,18 +172,22 @@ QCameraWidget QComboBox::drop-down {
     border-bottom-right-radius: 8px;
 }
 
-QCameraWidget QComboBox::down-arrow {
+QCameraWidget QComboBox::down-arrow,
+QGocatorWidget QComboBox::down-arrow {
     image: url(:/Resources/Icons/icons8-expand-arrow-12.png);
     width: 12px;
     height: 8px;
 }
 
 QCameraWidget QComboBox:hover,
-QCameraWidget QComboBox:focus {
+QCameraWidget QComboBox:focus,
+QGocatorWidget QComboBox:hover,
+QGocatorWidget QComboBox:focus {
     border-color: #b8c6d5;
 }
 
-QCameraWidget QComboBox QAbstractItemView {
+QCameraWidget QComboBox QAbstractItemView,
+QGocatorWidget QComboBox QAbstractItemView {
     border: 1px solid #cfd9e4;
     border-radius: 8px;
     selection-background-color: #efefef;
@@ -190,7 +195,8 @@ QCameraWidget QComboBox QAbstractItemView {
     background: #ffffff;
 }
 
-QCameraWidget QComboBox::item:selected {
+QCameraWidget QComboBox::item:selected,
+QGocatorWidget QComboBox::item:selected {
     background: #efefef;
     color: #16202b;
 }

@@ -16,6 +16,8 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
+- `2026-05-21`: `feature/gocator-integration` prepared for merge to main. Cause: Gocator runtime/dock/UI baseline reached stabilization stage. Effect: docs now mark the branch as integration baseline and remaining work as hardware/reconnect/parameter hardening.
+- `2026-05-21`: Camera/Gocator tree branch icons and row metrics aligned. Cause: native disclosure was unavailable under the current QSS and Gocator leaf rows added extra height. Effect: branch keeps the high-res PNG path with a smaller slot and Gocator rows follow Camera editor size hints.
 - `2026-05-21`: 2D Range 정규화 추가. 원인: 음수 zValues(Gocator 등)가 전부 검정 표시. 결과: `RangeImageDisplayOptions`(FrameAuto/FirstFrame/Fixed) 추가, `RangeFrameImageConverter`에 min/max 정규화 적용. 센서 무관 설계.
 - `2026-05-20`: Side project policy updated. Cause: Camera/Gocator are integration dependencies but independent repos. Effect: allow integration-required changes in workspace, keep git upload separate, and keep Gocator validation/hardening separate from GraphicsEngine commits.
 - `2026-05-20`: Documentation refreshed after Gocator lifecycle baseline. Cause: old docs still described Gocator as pre-lifecycle/incomplete and referenced removed live-source wrapper. Effect: docs now describe baseline implemented, hardware validation remaining, and side-project boundary.

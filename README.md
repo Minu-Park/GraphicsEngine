@@ -31,7 +31,7 @@
 - `GraphicsInputFileLoader`: 이미지, Gocator CSV, geometry 입력 분기
 - `GocatorCsvRangeFrameLoader`: `LMI/Gocator` CSV adapter
 - `GocatorDataSetScene3DAdapter`: GDP dataset -> neutral `RangeFrame` 변환
-- Gocator dock: discovery/connect, scan mode, exposure, intensity, spacing, dynamic REST parameter tree, and grab controls in GoPxL enabled builds
+- Gocator dock: discovery/connect, scan mode, exposure, intensity, spacing, dynamic REST parameter tree, Camera-aligned UI metrics, and grab controls in GoPxL enabled builds
 - `RangeFrame`: 공통 입력 데이터 구조
 - `references/`: 샘플 CSV/PCD reference data
 - `resources/`: 공용 아이콘셋, tooltip 톤, 스타일 리소스
@@ -75,7 +75,7 @@
 ## Repository Boundaries
 - `Camera` and `Gocator` are side projects embedded for integration work, not GraphicsEngine-owned modules.
 - Integration-required changes may be made inside this workspace, but upload/push/commit handling stays separate for each repository.
-- `Gocator` lifecycle baseline is implemented. Remaining work is hardware repeat validation, reconnect/unplug edge cases, and parameter coverage hardening.
+- `Gocator` lifecycle/discovery/UI baseline is implemented. Remaining work is hardware repeat validation, reconnect/unplug edge cases, and parameter coverage hardening.
 - GraphicsEngine owns neutral input contracts and rendering. Side projects own SDK runtime details and device-control UI internals.
 
 ## 빌드 전제
