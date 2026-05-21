@@ -1,8 +1,8 @@
 #include "engine/GraphicsEngine.h"
 #include "engine/adapters/Basler/Blaze/BlazeScene3DAdapter.h"
 #if defined(GRAPHICSENGINE_HAS_GOPXL)
-#include "gocator/Gocator.h"
-#include "gocator/QGocatorWidget.h"
+#include "Gocator.h"
+#include "Utility/Qt/QGocatorWidget.h"
 #include "engine/adapters/LMI/Gocator/GocatorDataSetScene3DAdapter.h"
 #endif
 
