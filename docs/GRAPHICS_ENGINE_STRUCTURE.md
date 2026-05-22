@@ -133,7 +133,7 @@
 - live 3D adapter는 `GraphicsEngine::scene3DRequest()` snapshot 기준 neutral raw payload만 생성.
 - `scene3DRequest()`는 worker thread 호출 시 GUI thread에서 blocking snapshot 생성.
 - GoPxL/Gocator live 입력은 side project `Gocator` 제어 클래스가 discovery/connect/GDP receive를 맡고, app layer가 fixed `RangeFrame` request로 adapter 변환 후 GUI apply를 queued invoke로 전달한다.
-- Gocator dock manages discovery/connect, scan mode, exposure, intensity, spacing, and the dynamic REST parameter tree through the Gocator subproject API.
+- Gocator dock manages UI state and the dynamic REST parameter tree through the Gocator subproject API; `Gocator` facade owns discovery/connect/GDP receive, typed scan/exposure setters, and scanner/sensor parameter target mapping.
 - Gocator dock shutdown order is status callback detach before SDK close. Disconnect/quit state updates must not trigger implicit rediscovery.
 - Current hardware validation shows manual `192.168.1.10` info succeeds while SDK discovery fails immediately; keep discovery failure and direct reachability as separate states.
 - Camera dock shutdown order is widget callback detach before `CameraSystem` destroys `Camera` instances.
