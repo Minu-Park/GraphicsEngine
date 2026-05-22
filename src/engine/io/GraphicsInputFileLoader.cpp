@@ -1,6 +1,6 @@
 #include "GraphicsInputFileLoader.h"
 
-#include "engine/adapters/LMI/Gocator/GocatorCsvRangeFrameLoader.h"
+#include "engine/io/GocatorCsvRangeFrameLoader.h"
 
 #include <QByteArray>
 #include <QFile>

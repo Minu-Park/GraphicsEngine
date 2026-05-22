@@ -67,10 +67,8 @@
 - `src/graphics/vtk/pointcloud/PointCloudRenderPath.*`: point-only VTK path.
 - `src/engine/analysis/*`: analysis request/data build and dialog ownership.
 - `src/graphics/plot/*`: plot/statistics widgets.
-- `src/engine/adapters/Scene3DAdapter.h`: source-specific 3D adapter의 thin CRTP 규격.
-- `src/engine/adapters/Basler/Blaze/BlazeScene3DAdapter.*`: pylon 3D container -> neutral `RangeFrame` / `PointCloudData`; compiled by host apps that link the Camera/pylon module.
-- `src/engine/adapters/LMI/Gocator/GocatorDataSetScene3DAdapter.*`: GoPxL GDP dataset -> neutral `RangeFrame`; compiled by host apps that link the Gocator/GoPxL module.
-- `src/engine/adapters/*`: sensor/file conversion into common data.
+- `src/engine/Scene3DAdapter.h`: 소스 특정 3D 어댑터를 위한 thin CRTP 인터페이스 규격.
+
 
 ## 2D / Range2D
 - Source image와 display image 분리 유지.
@@ -150,10 +148,7 @@
 
 ## Geometry / Files
 - image, Gocator CSV, geometry routing은 `GraphicsInputFileLoader`.
-- sensor-specific parser는 adapter 아래 배치.
-- Basler blaze adapter uses pylon payload types directly, so it is not part of the base `GraphicsEngine` library target. Host apps compile it when they link Camera/pylon.
-- Gocator GDP adapter uses GoPxL payload types directly, so it is not part of the base `GraphicsEngine` library target. Host apps compile it when they link Gocator/GoPxL.
-- GoPxL SDK path defaults to `../Gocator/GoPxL-SDK` in the Playground sibling-project layout. Override `GRAPHICSENGINE_GOPXL_SDK_DIR` for standalone builds.
+- 외부 장치 SDK 데이터 형식은 호스트 애플리케이션 또는 각 센서 모듈에서 `GraphicsScene3D`로 변환하여 유입시킵니다.
 - geometry 파일은 `VtkViewBackend`에서 `QtConcurrent::run`으로 async load.
 - `VtkViewBackend`가 PLY header와 loaded `vtkPolyData`를 point-only/geometry로 분류하고, `GraphicsEngine`은 완료 결과로 Surface3D/PointCloud3D state만 갱신.
 - GUI thread에서만 VTK apply.

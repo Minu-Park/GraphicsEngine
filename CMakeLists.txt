@@ -57,8 +57,8 @@ qt_add_library(GraphicsEngine
     src/engine/GraphicsEngine.cpp
     src/engine/GraphicsEngine.h
     src/engine/GraphicsSceneTypes.h
-    src/engine/adapters/LMI/Gocator/GocatorCsvRangeFrameLoader.cpp
-    src/engine/adapters/LMI/Gocator/GocatorCsvRangeFrameLoader.h
+    src/engine/io/GocatorCsvRangeFrameLoader.cpp
+    src/engine/io/GocatorCsvRangeFrameLoader.h
     src/engine/chrome/GraphicsEngineChrome.cpp
     src/engine/chrome/GraphicsEngineChrome.h
     src/engine/color/ColorLayerCatalog.cpp
