@@ -177,6 +177,5 @@ Notes:
 - geometry `ply/stl/obj/vtp` 중 1개
 
 ## Repo Notes
-- `references/` 추적 대상.
 - `cmake-build-*`, `.idea/`, `.DS_Store`, `autosync.sh` 비추적.
 - `Camera`/`Gocator` are sibling repositories under the parent workspace. Do not re-embed them in this repo.
