@@ -102,6 +102,8 @@ qt_add_library(GraphicsEngine
 
 add_library(GraphicsEngine::GraphicsEngine ALIAS GraphicsEngine)
 
+target_compile_features(GraphicsEngine PUBLIC cxx_std_20)
+
 find_package(TIFF QUIET)
 if(TIFF_FOUND)
     set(CMAKE_REQUIRED_LIBRARIES TIFF::TIFF)

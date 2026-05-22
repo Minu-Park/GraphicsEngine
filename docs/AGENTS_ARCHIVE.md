@@ -16,6 +16,7 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
+- `2026-05-22`: GraphicsEngine now advertises `cxx_std_20` as a public CMake usage requirement. Cause: public headers use C++20 defaulted comparison operators. Effect: sibling adapter targets such as Camera and Gocator compile GraphicsEngine headers with the required language standard when they link `GraphicsEngine::GraphicsEngine`.
 - `2026-05-22`: Resource ownership moved to the sibling `Resources` repo. Cause: `Camera`, `Gocator`, and host styling now share the same qrc/icon/QSS contract. Effect: GraphicsEngine no longer builds `resources/Resources.qrc`; host apps link `Resources::Resources` and apply `:/Resources/Style.qss`.
 - `2026-05-22`: GraphicsEngine converted from app target to library target. Cause: `Camera` and `Gocator` now live as sibling repos under Playground. Effect: embedded submodule gitlinks, `.gitmodules`, and `src/main.cpp` were removed; CMake now builds `GraphicsEngine` as a reusable Qt library and leaves pylon/GoPxL SDK payload adapters for host app compilation.
 - `2026-05-22`: Gocator UI/control responsibility boundary tightened. Cause: `QGocatorWidget` held scanner/sensor target strings and wrote core scan/exposure parameters through generic REST paths. Effect: public `Gocator` facade now owns typed parameter setters and `ParameterTarget`; Qt widget keeps UI state/tree rendering and delegates device writes through facade APIs.
