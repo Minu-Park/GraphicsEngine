@@ -9,16 +9,13 @@
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/range/RangeFramePointCloudBuilder.h"
 
-#include <QApplication>
 #include <QDir>
-#include <QFile>
 #include <QFileDialog>
 #include <QMetaObject>
 #include <QPalette>
 #include <QStackedLayout>
 #include <QStatusBar>
 #include <QSurfaceFormat>
-#include <QTextStream>
 #include <QThread>
 #include <QTimer>
 #include <QToolBar>
@@ -74,23 +71,6 @@ void GraphicsEngine::installDefaultSurfaceFormat()
     surfaceFormat.setSamples(0);
     surfaceFormat.setSwapInterval(0);
     QSurfaceFormat::setDefaultFormat(surfaceFormat);
-}
-
-void GraphicsEngine::installEngineApplicationStyle(QApplication* app)
-{
-    if (app == nullptr)
-    {
-        return;
-    }
-
-    QFile file(QStringLiteral(":/Resources/Style.qss"));
-    if (!file.open(QFile::ReadOnly | QFile::Text))
-    {
-        return;
-    }
-
-    QTextStream stream(&file);
-    app->setStyleSheet(stream.readAll());
 }
 
 GraphicsEngine::GraphicsEngine(QWidget* parent)

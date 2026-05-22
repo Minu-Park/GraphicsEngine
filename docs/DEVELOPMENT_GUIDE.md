@@ -25,7 +25,7 @@ Notes:
 - public API 변경 여부 확인.
 - source/display 데이터 분리 영향 확인.
 - stream hot path copy/allocation 증가 여부 확인.
-- `Camera`/`Gocator` 변경 시 side project repo 상태와 GraphicsEngine 변경 범위를 분리 확인.
+- `Camera`/`Gocator` are external sibling repos. Check their status separately when host integration changes require them.
 - Gocator discovery 실패와 manual IP reachability는 분리 검증. 현재 known check는 `discover` 실패, `192.168.1.10 info` 성공.
 - 책임 경계 불명확 시 수정 전 협의.
 
@@ -63,8 +63,8 @@ Notes:
 - availability/action/statusbar 동기화.
 
 ### Live 3D
-- Files: `GraphicsEngine`, adapter, `main.cpp`.
-- `main.cpp`는 raw callback을 `QImage` 또는 `GraphicsScene3D`로 변환 후 public setter만 호출.
+- Files: `GraphicsEngine`, adapters, host application.
+- Host application code converts raw callbacks to `QImage` or `GraphicsScene3D`, then calls public setters.
 - `cam->ready()`는 acquisition backpressure 경계다. 처리/폐기 결정 뒤 호출.
 - 3D callback은 `GraphicsEngine::scene3DRequest()`로 neutral raw payload만 요청.
 - adapter가 지원하지 않는 request content fallback은 adapter 안에서 처리.
@@ -76,11 +76,11 @@ Notes:
 - 3D interaction 중 renderer apply/render drop 없음. interaction 외 drop gate 추가는 측정 후 진행.
 
 ### Side Projects
-- `Camera` and `Gocator` are independent side projects, not GraphicsEngine-owned modules.
-- Touch side project code only for integration-required lifecycle/API/UI alignment.
-- Check and report nested repo status separately before upload.
+- `Camera` and `Gocator` are independent sibling repositories, not GraphicsEngine-owned modules.
+- Touch side project code only in those repositories.
+- Check and report each repository status separately before upload.
 - `Gocator` lifecycle/async UI baseline exists. Keep further changes aligned with hardware validation and reconnect/unplug hardening.
-- App shutdown must detach widget callbacks before side project runtime objects are destroyed.
+- Host app shutdown must detach widget callbacks before side project runtime objects are destroyed.
 
 ### Analysis / Plot
 - Files: `engine/analysis/*`, `graphics/plot/*`, `LineProfileOverlayController`, `ImageViewWidget`.
@@ -130,12 +130,13 @@ Notes:
 - loading status/cancel은 UI 정책 확정 후 연결.
 
 ### GUI / QSS
-- Files: `GraphicsEngineChrome`, `ImageOverlayScrollBarController`, `resources/Style.qss`.
+- Files: `GraphicsEngineChrome`, `ImageOverlayScrollBarController`, sibling `Resources/Style.qss`.
 - 2D toolbar reset view 추가 금지.
 - mode/color 선택은 statusbar popup 유지.
 - toolbar는 직접 조작 위주.
 - 대형 리디자인 금지.
 - 2D overlay scrollbar QSS는 `QScrollBar#ImageViewOverlayScrollBar` 범위만 수정. 전역 `QScrollBar` 변경 금지.
+- Shared QSS/icons belong to sibling `Resources`; do not add qrc/style ownership back to this library.
 
 ## New Sensor
 1. SDK 타입은 adapter 내부에 가둠.
@@ -178,4 +179,4 @@ Notes:
 ## Repo Notes
 - `references/` 추적 대상.
 - `cmake-build-*`, `.idea/`, `.DS_Store`, `autosync.sh` 비추적.
-- `Camera`/`Gocator` are side project repositories. Integration fixes are allowed here, but git upload remains separate.
+- `Camera`/`Gocator` are sibling repositories under the parent workspace. Do not re-embed them in this repo.

@@ -1,6 +1,0 @@
-[submodule "Camera"]
-	path = Camera
-	url = git@github.com:baslerkr/Camera
-[submodule "Gocator"]
-	path = Gocator
-	url = git@github.com:minu-park/Gocator

@@ -4,7 +4,7 @@
 - 범용 멀티모달 시각화 엔진: image, range frame, point cloud, scene data.
 - 센서 종속 코드는 adapter에 격리. adapter는 SDK raw -> neutral `RangeFrame`, engine은 표시 변환.
 - 최우선은 실제 스트림 성능. 시각 완성도는 다음.
-- `Camera`, `Gocator`는 side project. 통합에 필요한 수정은 이 workspace에서 진행하되, git 업로드는 GraphicsEngine과 분리.
+- `Camera`, `Gocator`, and `Resources` are sibling repos. Do not re-embed them in GraphicsEngine; integration wiring and shared assets belong to a host app.
 - `Gocator`는 lifecycle baseline 구현됨. 남은 목표는 hardware 반복 검증과 edge-case hardening. (2026-05-20: UI/Discovery 개선 및 디자인 일관성 확보 완료)
 
 ## Hard Rules
@@ -27,7 +27,8 @@
 ## Work Loop
 - 시작: `git status --short`, 관련 파일 `rg`, public API 영향 확인.
 - 수정: 기존 backend/source-display/adapter 경계 유지.
-- side project 수정은 GraphicsEngine 통합 필요성 기준으로 제한. 완료 후 각 repo 상태를 따로 확인.
+- sibling project changes happen in their own repos. 완료 후 각 repo 상태를 따로 확인.
+- Shared QSS/icons live in sibling `Resources`; this library must not own qrc/style files.
 - 빌드: repo root `cmake-build-debug`, `cmake-build-release` 사용.
 - 종료: 최소 검증 실행, 고신호 변경만 `docs/AGENTS_ARCHIVE.md`에 1줄 기록.
 - 루트 `AGENTS.md`에는 장기 계획/로그 누적 금지.

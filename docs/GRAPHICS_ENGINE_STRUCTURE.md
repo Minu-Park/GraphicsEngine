@@ -11,11 +11,12 @@
 - Mode control: `setDisplayMode`, `setActiveChannel`, `setColorView`.
 
 ## Repository Boundaries
-- `Camera` and `Gocator` are side projects used by the sample integration layer.
+- `Camera` and `Gocator` are external sibling projects, not embedded GraphicsEngine modules.
+- `Resources` is an external sibling project that owns qrc, icons, QSS, and brand selectors.
 - GraphicsEngine owns neutral contracts, display conversion, routing, and rendering.
 - Side projects own SDK runtime access, device-control widgets, and device lifecycle details.
-- Integration fixes may touch side project code in this workspace, but commits/uploads are handled per repository.
-- `Gocator` lifecycle baseline follows the `Camera` sequence. Remaining side-project work is hardware repeat validation, reconnect/unplug edge cases, and parameter coverage hardening.
+- Host applications own the wiring between external device/resource projects and this library.
+- Commits/uploads are handled per repository.
 
 ## Data Ownership
 - image/range 원본 측정 데이터는 `GraphicsEngine` scene state가 소유.
@@ -49,7 +50,6 @@
 핵심 함수: `GraphicsEngine::refreshVisibleBackend()`.
 
 ## Module Map
-- `src/main.cpp`: app start, Camera dock wiring, request 기반 `GraphicsScene3D` adapter invocation.
 - `src/engine/GraphicsEngine.*`: API, scene state, routing, chrome/backend orchestration.
 - `src/engine/GraphicsSceneTypes.h`: modes, channels, 2D/3D scene payload/options.
 - `src/engine/backends/ImageViewBackend.*`: image/range 2D adapter.
@@ -68,7 +68,8 @@
 - `src/engine/analysis/*`: analysis request/data build and dialog ownership.
 - `src/graphics/plot/*`: plot/statistics widgets.
 - `src/engine/adapters/Scene3DAdapter.h`: source-specific 3D adapter의 thin CRTP 규격.
-- `src/engine/adapters/LMI/Gocator/GocatorDataSetScene3DAdapter.*`: GoPxL GDP dataset -> neutral `RangeFrame`.
+- `src/engine/adapters/Basler/Blaze/BlazeScene3DAdapter.*`: pylon 3D container -> neutral `RangeFrame` / `PointCloudData`; compiled by host apps that link the Camera/pylon module.
+- `src/engine/adapters/LMI/Gocator/GocatorDataSetScene3DAdapter.*`: GoPxL GDP dataset -> neutral `RangeFrame`; compiled by host apps that link the Gocator/GoPxL module.
 - `src/engine/adapters/*`: sensor/file conversion into common data.
 
 ## 2D / Range2D
@@ -132,12 +133,9 @@
 - live 3D는 `GraphicsEngine::setScene3D(GraphicsScene3D&&)`로 진입.
 - live 3D adapter는 `GraphicsEngine::scene3DRequest()` snapshot 기준 neutral raw payload만 생성.
 - `scene3DRequest()`는 worker thread 호출 시 GUI thread에서 blocking snapshot 생성.
-- GoPxL/Gocator live 입력은 side project `Gocator` 제어 클래스가 discovery/connect/GDP receive를 맡고, app layer가 fixed `RangeFrame` request로 adapter 변환 후 GUI apply를 queued invoke로 전달한다.
-- Gocator dock manages UI state and the dynamic REST parameter tree through the Gocator subproject API; `Gocator` facade owns discovery/connect/GDP receive, typed scan/exposure setters, and scanner/sensor parameter target mapping.
-- Gocator dock shutdown order is status callback detach before SDK close. Disconnect/quit state updates must not trigger implicit rediscovery.
+- GoPxL/Gocator live input is owned by the external `Gocator` project. The host app receives GDP data, converts it through the adapter, and queues neutral `GraphicsScene3D` into the engine.
+- Device-control UI, parameter writes, discovery/connect, and shutdown order stay outside this library.
 - Current hardware validation shows manual `192.168.1.10` info succeeds while SDK discovery fails immediately; keep discovery failure and direct reachability as separate states.
-- Camera dock shutdown order is widget callback detach before `CameraSystem` destroys `Camera` instances.
-- Gocator dock은 GoPxL enabled build에서 항상 표시한다. `--gocator`는 Gocator 자동 start만 의미하고 Camera dock은 유지한다.
 - 3D payload 없음이면 request `RangeFrame`. 원인: neutral raw availability 발견.
 - `Image2D`에서 기존 3D payload가 있으면 request `None`. 원인: 표시 무관 3D 변환 제거.
 - `Range2D`는 `RangeFrame`, `Surface3D`는 active surface source 기준 `SurfaceMesh` 또는 `RangeFrame`, `PointCloud3D`는 `RangeFrame`.
@@ -153,7 +151,9 @@
 ## Geometry / Files
 - image, Gocator CSV, geometry routing은 `GraphicsInputFileLoader`.
 - sensor-specific parser는 adapter 아래 배치.
-- GoPxL SDK path 기본값은 `Gocator/GoPxL-SDK`. `--gocator`는 live input auto-start만 의미하고, SDK type은 side project `Gocator`와 `LMI/Gocator` adapter 내부에 격리.
+- Basler blaze adapter uses pylon payload types directly, so it is not part of the base `GraphicsEngine` library target. Host apps compile it when they link Camera/pylon.
+- Gocator GDP adapter uses GoPxL payload types directly, so it is not part of the base `GraphicsEngine` library target. Host apps compile it when they link Gocator/GoPxL.
+- GoPxL SDK path defaults to `../Gocator/GoPxL-SDK` in the Playground sibling-project layout. Override `GRAPHICSENGINE_GOPXL_SDK_DIR` for standalone builds.
 - geometry 파일은 `VtkViewBackend`에서 `QtConcurrent::run`으로 async load.
 - `VtkViewBackend`가 PLY header와 loaded `vtkPolyData`를 point-only/geometry로 분류하고, `GraphicsEngine`은 완료 결과로 Surface3D/PointCloud3D state만 갱신.
 - GUI thread에서만 VTK apply.

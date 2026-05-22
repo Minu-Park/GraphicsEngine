@@ -12,8 +12,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Force DT_RPATH instead of DT_RUNPATH to resolve transitive dependencies (e.g. VTK -> Qt)
-add_link_options("-Wl,--disable-new-dtags")
+if(UNIX AND NOT APPLE)
+    # Force DT_RPATH instead of DT_RUNPATH to resolve transitive dependencies (e.g. VTK -> Qt)
+    add_link_options("-Wl,--disable-new-dtags")
+    set(GRAPHICSENGINE_NO_AS_NEEDED "-Wl,--no-as-needed")
+    set(GRAPHICSENGINE_AS_NEEDED "-Wl,--as-needed")
+endif()
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
@@ -49,13 +53,10 @@ find_package(VTK REQUIRED COMPONENTS
     GUISupportQt
 )
 
-qt_add_executable(GraphicsEngine
-    src/main.cpp
+qt_add_library(GraphicsEngine
     src/engine/GraphicsEngine.cpp
     src/engine/GraphicsEngine.h
     src/engine/GraphicsSceneTypes.h
-    src/engine/adapters/Basler/Blaze/BlazeScene3DAdapter.cpp
-    src/engine/adapters/Basler/Blaze/BlazeScene3DAdapter.h
     src/engine/adapters/LMI/Gocator/GocatorCsvRangeFrameLoader.cpp
     src/engine/adapters/LMI/Gocator/GocatorCsvRangeFrameLoader.h
     src/engine/chrome/GraphicsEngineChrome.cpp
@@ -97,8 +98,9 @@ qt_add_executable(GraphicsEngine
     src/graphics/vtk/pointcloud/PointCloudRenderPath.h
     src/graphics/vtk/surface/SurfaceRenderPath.cpp
     src/graphics/vtk/surface/SurfaceRenderPath.h
-    resources/Resources.qrc
 )
+
+add_library(GraphicsEngine::GraphicsEngine ALIAS GraphicsEngine)
 
 find_package(TIFF QUIET)
 if(TIFF_FOUND)
@@ -131,67 +133,18 @@ else()
 endif()
 
 target_include_directories(GraphicsEngine
-    PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
 )
-
-set(GRAPHICSENGINE_GOPXL_SDK_DIR
-    "${CMAKE_CURRENT_SOURCE_DIR}/Gocator/GoPxL-SDK"
-    CACHE PATH
-    "Path to GoPxL SDK."
-)
-
-if(EXISTS "${GRAPHICSENGINE_GOPXL_SDK_DIR}/include" AND EXISTS "${GRAPHICSENGINE_GOPXL_SDK_DIR}/lib")
-    find_library(GRAPHICSENGINE_GOPXL_KAPI_LIBRARY
-        NAMES kApi
-        PATHS "${GRAPHICSENGINE_GOPXL_SDK_DIR}/lib"
-        NO_DEFAULT_PATH
-    )
-    find_library(GRAPHICSENGINE_GOPXL_GOAPI_LIBRARY
-        NAMES GoApi
-        PATHS "${GRAPHICSENGINE_GOPXL_SDK_DIR}/lib"
-        NO_DEFAULT_PATH
-    )
-    find_library(GRAPHICSENGINE_GOPXL_SDK_LIBRARY
-        NAMES GoPxLSdk
-        PATHS "${GRAPHICSENGINE_GOPXL_SDK_DIR}/lib"
-        NO_DEFAULT_PATH
-    )
-
-    if(GRAPHICSENGINE_GOPXL_KAPI_LIBRARY
-        AND GRAPHICSENGINE_GOPXL_GOAPI_LIBRARY
-        AND GRAPHICSENGINE_GOPXL_SDK_LIBRARY)
-        target_sources(GraphicsEngine PRIVATE
-            src/engine/adapters/LMI/Gocator/GocatorDataSetScene3DAdapter.cpp
-            src/engine/adapters/LMI/Gocator/GocatorDataSetScene3DAdapter.h
-        )
-        target_compile_definitions(GraphicsEngine PRIVATE GRAPHICSENGINE_HAS_GOPXL=1)
-        target_include_directories(GraphicsEngine SYSTEM PRIVATE
-            "${GRAPHICSENGINE_GOPXL_SDK_DIR}/include/kApi"
-            "${GRAPHICSENGINE_GOPXL_SDK_DIR}/include/GoApi"
-            "${GRAPHICSENGINE_GOPXL_SDK_DIR}/include/GoPxLSdk"
-        )
-        target_link_libraries(GraphicsEngine PRIVATE
-            "${GRAPHICSENGINE_GOPXL_KAPI_LIBRARY}"
-            "${GRAPHICSENGINE_GOPXL_GOAPI_LIBRARY}"
-            "${GRAPHICSENGINE_GOPXL_SDK_LIBRARY}"
-        )
-        set_property(TARGET GraphicsEngine APPEND PROPERTY BUILD_RPATH "${GRAPHICSENGINE_GOPXL_SDK_DIR}/lib")
-        message(STATUS "GoPxL Gocator adapter support enabled: ${GRAPHICSENGINE_GOPXL_SDK_DIR}")
-    else()
-        message(WARNING "GoPxL SDK headers found but libraries missing; Gocator live input support disabled")
-    endif()
-else()
-    message(STATUS "GoPxL SDK not found; Gocator live input support disabled")
-endif()
 
 target_link_libraries(GraphicsEngine
-    PRIVATE
+    PUBLIC
         Qt6::Widgets
+    PRIVATE
         Qt6::Concurrent
-        -Wl,--no-as-needed
+        ${GRAPHICSENGINE_NO_AS_NEEDED}
         Qt6::OpenGL
-        -Wl,--as-needed
+        ${GRAPHICSENGINE_AS_NEEDED}
         VTK::CommonCore
         VTK::CommonDataModel
         VTK::FiltersCore
@@ -228,11 +181,7 @@ if(TARGET VTK::GUISupportQt)
     )
 endif()
 
-add_subdirectory(Camera/C++)
-target_link_libraries(${PROJECT_NAME} PRIVATE Camera)
-
-add_subdirectory(Gocator)
-target_link_libraries(${PROJECT_NAME} PRIVATE gocator_core)
-
-# Force DT_RPATH instead of DT_RUNPATH by placing disable-new-dtags at the very end of the link command
-target_link_libraries(${PROJECT_NAME} PRIVATE "-Wl,--disable-new-dtags")
+if(UNIX AND NOT APPLE)
+    # Force DT_RPATH instead of DT_RUNPATH by placing disable-new-dtags at the very end of the link command.
+    target_link_options(GraphicsEngine PRIVATE "-Wl,--disable-new-dtags")
+endif()

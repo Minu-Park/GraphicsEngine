@@ -22,7 +22,6 @@
 #include <optional>
 
 class QAction;
-class QApplication;
 class QStackedLayout;
 class QVBoxLayout;
 class GraphicsEngineChrome;
@@ -43,7 +42,6 @@ class GraphicsEngine final : public QWidget
 
 public:
     static void installDefaultSurfaceFormat();
-    static void installEngineApplicationStyle(QApplication* app);
 
     /**
      * @brief GraphicsEngine 인스턴스를 생성하고 기본 2D backend를 구성한다.

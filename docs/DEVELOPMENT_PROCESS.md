@@ -13,14 +13,11 @@
 - `AGENTS_ARCHIVE.md`: 압축 이력. 현재 구현 판단용으로 기본 읽기 금지.
 
 ## Current Focus
-1. Gocator integration stabilization.
-   - 완료: runtime/dock baseline, unused `GocatorLiveSource` 제거, discovery/connect/grab controls, dynamic REST parameter tree, Camera-style dock alignment, 비동기(QtConcurrent) 연결/검색/설정 및 트리 증분 갱신(updateFeatureValues).
-   - 남음: SDK discovery failure 원인 분리, hardware 반복 검증, reconnect/unplug edge case 확인.
-   - 결과: feature branch를 main으로 통합하고 이후 작업은 안정화/검증 단위로 진행.
-2. Camera live lifecycle 검증.
-   - 원인: open/close/event 등록이 worker thread로 이동.
-   - 결과: connect/start/stop/close/app quit 반복에서 UI freeze/crash 재발 여부 확정.
-3. geometry async loading status/cancel 정책.
+1. Library boundary stabilization.
+   - Done: `GraphicsEngine` builds as a library target, embedded `Camera`/`Gocator` gitlinks are removed, and device runtime/UI wiring is no longer part of this repo.
+   - Remaining: host application wiring policy, install/export packaging if external consumers need `find_package(GraphicsEngine)`.
+   - Result: this repo owns neutral visualization only; sibling repos own device runtime and UI.
+2. geometry async loading status/cancel 정책.
    - 완료: `VtkViewBackend`가 loaded geometry kind 판정, stale result 폐기, `GraphicsEngine` 완료 결과 mode 갱신.
    - 남음: status text, cancel owner, 실패/취소 후 mode 유지.
    - 결과: chrome/status/cancel 경계 확정 후 구현.
@@ -28,11 +25,11 @@
 ## Deferred Focus
 - frame admission/apply 측정: live 성능 저하 재현 또는 drop gate 검토 전까지 보류.
 - Surface3D option UI: code-level `SurfaceRenderOptions` 적용 이후로 보류.
-- sensor별 neutral raw adapter 확장: GoPxL/Gocator는 adapter-only 유지. runtime/UI는 side project. 다음 후보는 stereo ace/Heliotis.
+- sensor별 neutral raw adapter 확장: GoPxL/Gocator는 adapter-only 유지. runtime/UI는 sibling project. 다음 후보는 stereo ace/Heliotis.
 
 ## Process
 - 시작 전 `git status --short`.
-- `Camera`/`Gocator`는 side project로 취급하고 repo 상태와 upload 단위를 GraphicsEngine과 분리 확인.
+- `Camera`/`Gocator`는 sibling repo로 취급하고 repo 상태와 upload 단위를 GraphicsEngine과 분리 확인.
 - 관련 파일은 `rg`로 좁혀서 읽기.
 - public API 변경 여부 먼저 판단.
 - build/configure는 repo root `cmake-build-debug`, `cmake-build-release`에서 실행.
@@ -47,10 +44,10 @@
 - 성능 관련 계획은 측정 지점과 회귀 방지 조건을 같이 적기.
 
 ## Decision Queue
-- Branch direction: merge `feature/gocator-integration` back to `main`; treat the integrated Gocator path as stabilization baseline.
-- Side project boundary: `Camera` and `Gocator` can be changed for integration fixes inside this workspace, but remain independent repositories for git upload.
-- Gocator maturity: lifecycle/UI/discovery/async parameter sync baseline implemented; current hardware check has manual `192.168.1.10` reachability but SDK discovery failure, so discovery-path triage remains.
-- Camera lifecycle: connect/start/stop/close 반복 검증 후 freeze 재발 시 `QCameraWidget` worker path와 GUI blocking invoke 경계부터 확인.
+- Library packaging: add install/export config only when a real external consumer needs package discovery.
+- Sibling project boundary: `Camera` and `Gocator` are changed only in their own repositories. GraphicsEngine receives neutral data through public setters/adapters.
+- Gocator maturity: lifecycle/UI/discovery/async parameter sync belongs to the sibling `Gocator` repo; this repo keeps only neutral file/GDP adapters.
+- Camera lifecycle: live lifecycle 검증은 sibling `Camera` repo 또는 host app에서 수행.
 - geometry async UX: `VtkViewBackend` kind 판정/stale discard, `GraphicsEngine` mode 전환 경계 유지. 남은 chrome status/cancel affordance는 변경 전 확정.
 - new sensor adapter: SDK raw는 adapter 내부, engine 입력은 `RangeFrame`/`GraphicsScene3D` 유지.
 - frame admission/apply: 현재 보류. 필요 시 `cam->ready()` backpressure, adapter convert, GUI apply, VTK render 구간 분리 측정.
