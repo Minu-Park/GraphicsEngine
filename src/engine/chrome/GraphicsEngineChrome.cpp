@@ -433,7 +433,9 @@ void GraphicsEngineChrome::updateStatusPointerVisibility()
     if (m_statusPointerText.isEmpty())
     {
         m_statusPointerLabel->setMaximumWidth(0);
+        m_statusPointerLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         m_statusPointerLabel->setVisible(false);
+        m_statusPointerLabel->updateGeometry();
         return;
     }
 
@@ -463,7 +465,10 @@ void GraphicsEngineChrome::updateStatusPointerVisibility()
                             + kStatusPointerReservePx;
     const bool canShowPointer = m_statusBar->contentsRect().width() >= requiredWidth;
     m_statusPointerLabel->setMaximumWidth(canShowPointer ? QWIDGETSIZE_MAX : 0);
+    m_statusPointerLabel->setSizePolicy(canShowPointer ? QSizePolicy::Maximum : QSizePolicy::Ignored,
+                                        QSizePolicy::Preferred);
     m_statusPointerLabel->setVisible(canShowPointer);
+    m_statusPointerLabel->updateGeometry();
 }
 
 void GraphicsEngineChrome::syncCheckedMode(const GraphicsDisplayMode mode)
