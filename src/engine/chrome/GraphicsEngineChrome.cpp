@@ -432,6 +432,7 @@ void GraphicsEngineChrome::updateStatusPointerVisibility()
 {
     if (m_statusPointerText.isEmpty())
     {
+        m_statusPointerLabel->setMaximumWidth(0);
         m_statusPointerLabel->setVisible(false);
         return;
     }
@@ -460,7 +461,9 @@ void GraphicsEngineChrome::updateStatusPointerVisibility()
                             + pointerWidth
                             + visibleWidgetCount * kStatusWidgetGapPx
                             + kStatusPointerReservePx;
-    m_statusPointerLabel->setVisible(m_statusBar->contentsRect().width() >= requiredWidth);
+    const bool canShowPointer = m_statusBar->contentsRect().width() >= requiredWidth;
+    m_statusPointerLabel->setMaximumWidth(canShowPointer ? QWIDGETSIZE_MAX : 0);
+    m_statusPointerLabel->setVisible(canShowPointer);
 }
 
 void GraphicsEngineChrome::syncCheckedMode(const GraphicsDisplayMode mode)
@@ -615,7 +618,8 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusModeButton->setObjectName(QStringLiteral("EngineStatusModeButton"));
     m_statusViewButton->setObjectName(QStringLiteral("EngineStatusViewButton"));
     m_statusSummaryLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
-    m_statusPointerLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    m_statusPointerLabel->setMinimumWidth(0);
+    m_statusPointerLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_statusModeButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_statusModeButton->setIconSize(QSize(16, 16));
     m_statusModeButton->setPopupMode(QToolButton::InstantPopup);
