@@ -276,7 +276,7 @@ QString ImageViewBackend::rangeHoverText(const QPoint& pixel) const
     const auto value = rangeChannelValueAt(pixel);
     if (!value.has_value())
     {
-        return tr("X %1  Y %2  %3 Invalid")
+        return tr("X%1 Y%2 | %3 --")
             .arg(pixel.x())
             .arg(pixel.y())
             .arg(channelName);
@@ -284,14 +284,14 @@ QString ImageViewBackend::rangeHoverText(const QPoint& pixel) const
 
     if (m_rangeHoverChannel == RangeFrameChannel::Range)
     {
-        return tr("X %1  Y %2  %3 %4 mm")
+        return tr("X%1 Y%2 | %3 %4 mm")
             .arg(pixel.x())
             .arg(pixel.y())
             .arg(channelName)
             .arg(QString::number(*value, 'f', 3));
     }
 
-    return tr("X %1  Y %2  %3 %4")
+    return tr("X%1 Y%2 | %3 %4")
         .arg(pixel.x())
         .arg(pixel.y())
         .arg(channelName)
