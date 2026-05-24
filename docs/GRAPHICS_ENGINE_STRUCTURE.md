@@ -74,7 +74,7 @@
 - Source image와 display image 분리 유지.
 - Image analysis/hover는 source 기준.
 - Range analysis/hover는 원본 `RangeFrame` active channel 기준.
-- 2D pointer status uses compact readable text: `X192 Y300 | Mono 123`, `X192 Y300 | Mono 300 (012C)` for 16-bit mono, `X192 Y300 | RGB 12 34 56`, and `X192 Y300 | Range 12.345 mm`; invalid Range2D samples use `--`.
+- 2D pointer status uses compact readable text: `X192 Y300 | Mono 123`, `X192 Y300 | Mono 300 (012C)` for 16-bit mono, `X192 Y300 | RGB 12 34 56`, and `X192 Y300 | Range 12.345 mm`; invalid Range2D samples use `--`. The pointer label hides when the statusbar is too narrow and returns on resize.
 - `RangeFrameImageConverter`는 reusable buffer, detach, channel direct access 유지.
 - Range channel: `[displayMin, displayMax]` → `[0, 65535]` 선형 정규화. Intensity/Confidence는 raw uint16 pass-through.
 - `RangeImageDisplayOptions` scalar range mode: `FrameAuto`(매 프레임 min/max), `FirstFrame`(첫 프레임 고정), `Fixed`(사용자 지정).

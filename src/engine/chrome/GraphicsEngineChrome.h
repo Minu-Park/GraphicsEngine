@@ -74,6 +74,7 @@ private:
     void buildWidgets();
     void refreshToolbarLogoPixmap();
     bool shiftMonoView(int delta);
+    void updateStatusPointerVisibility();
     [[nodiscard]] bool isSameViewMenuState(ColorLayerModel model,
                                            const ImageColorView& activeView,
                                            bool enabled) const noexcept;

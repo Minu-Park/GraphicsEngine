@@ -4,6 +4,7 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QLabel>
@@ -29,6 +30,8 @@
 namespace
 {
 constexpr QSize kToolbarLogoLogicalSize(82, 18);
+constexpr int kStatusWidgetGapPx = 8;
+constexpr int kStatusPointerReservePx = 12;
 
 [[nodiscard]] QString monoWindowText(const ImageColorView& view)
 {
@@ -53,6 +56,16 @@ constexpr QSize kToolbarLogoLogicalSize(82, 18);
 {
     return QSize(static_cast<int>(std::lround(logicalSize.width() * devicePixelRatio)),
                  static_cast<int>(std::lround(logicalSize.height() * devicePixelRatio)));
+}
+
+[[nodiscard]] int statusWidgetWidth(const QWidget* widget, const QString& text)
+{
+    if (widget == nullptr || text.isEmpty())
+    {
+        return 0;
+    }
+
+    return widget->sizeHint().width();
 }
 
 }
@@ -370,6 +383,11 @@ bool GraphicsEngineChrome::eventFilter(QObject* watched, QEvent* event)
         }
     }
 
+    if (watched == m_statusBar && event->type() == QEvent::Resize)
+    {
+        updateStatusPointerVisibility();
+    }
+
     return QObject::eventFilter(watched, event);
 }
 
@@ -408,6 +426,41 @@ bool GraphicsEngineChrome::isSameViewMenuState(const ColorLayerModel model,
         && m_activeView.monoSourceBits == activeView.monoSourceBits
         && m_activeView.monoWindowBits == activeView.monoWindowBits
         && m_activeView.monoShift == activeView.monoShift;
+}
+
+void GraphicsEngineChrome::updateStatusPointerVisibility()
+{
+    if (m_statusPointerText.isEmpty())
+    {
+        m_statusPointerLabel->setVisible(false);
+        return;
+    }
+
+    const int fixedWidth = statusWidgetWidth(m_statusModeButton, m_statusModeText)
+                         + statusWidgetWidth(m_statusViewButton, m_statusViewText)
+                         + statusWidgetWidth(m_statusSummaryLabel, m_statusSummaryText)
+                         + statusWidgetWidth(m_statusFpsLabel, m_statusFpsText)
+                         + statusWidgetWidth(m_statusZoomLabel, m_statusZoomText);
+    const int pointerWidth = statusWidgetWidth(m_statusPointerLabel, m_statusPointerText);
+
+    int visibleWidgetCount = 1;
+    for (const QString& text : {m_statusModeText,
+                               m_statusViewText,
+                               m_statusSummaryText,
+                               m_statusFpsText,
+                               m_statusZoomText})
+    {
+        if (!text.isEmpty())
+        {
+            ++visibleWidgetCount;
+        }
+    }
+
+    const int requiredWidth = fixedWidth
+                            + pointerWidth
+                            + visibleWidgetCount * kStatusWidgetGapPx
+                            + kStatusPointerReservePx;
+    m_statusPointerLabel->setVisible(m_statusBar->contentsRect().width() >= requiredWidth);
 }
 
 void GraphicsEngineChrome::syncCheckedMode(const GraphicsDisplayMode mode)
@@ -475,7 +528,7 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     m_statusModeButton->setVisible(!modeText.isEmpty());
     m_statusViewButton->setVisible(!viewText.isEmpty());
     m_statusSummaryLabel->setVisible(!summaryText.isEmpty());
-    m_statusPointerLabel->setVisible(!pointerText.isEmpty());
+    updateStatusPointerVisibility();
     m_statusZoomLabel->setVisible(!zoomText.isEmpty());
     m_statusFpsLabel->setVisible(!fpsText.isEmpty());
 }
@@ -574,6 +627,7 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusViewButton->setAutoRaise(false);
     m_statusViewButton->installEventFilter(this);
     m_viewMenu->installEventFilter(this);
+    m_statusBar->installEventFilter(this);
 
     // Statusbar order is chosen so the mode popup stays at the far left and
     // hover/telemetry remain in the trailing permanent widgets.
