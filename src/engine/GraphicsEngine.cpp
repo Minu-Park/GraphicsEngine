@@ -247,6 +247,7 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
     m_imageSourcePixelText = sourcePixelText;
 
     m_sceneState.image = image;
+    m_sceneState.imageRegistration = GraphicsImageRegistration::Unspecified;
     if (image.isNull())
     {
         m_sceneState.image.reset();
@@ -558,30 +559,60 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
     const bool hadPayload = currentDisplayHasPayload();
     const GraphicsDisplayMode previousMode = m_displayMode;
     const bool previousHasRange = hasValidRangeFrame(m_sceneState);
+    const bool previousHasImage = hasValidImage(m_sceneState);
     const bool previousHasPointCloud = hasPointCloudData();
     const bool previousHasSurfaceMesh = hasSurfaceMeshPayload();
+    const bool previousHasGeometry = previousHasRange || previousHasPointCloud || previousHasSurfaceMesh;
     const bool previousHasIntensity = previousHasRange
         && rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Intensity);
     const bool previousHasConfidence = previousHasRange
         && rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Confidence);
 
+    const bool updatesImage = hasScene3DContent(scene.content, GraphicsScene3DContent::ColorImage);
     const bool updatesRange = hasScene3DContent(scene.content, GraphicsScene3DContent::RangeFrame);
     const bool updatesPointCloud = hasScene3DContent(scene.content, GraphicsScene3DContent::PointCloud);
     const bool updatesSurfaceMesh = hasScene3DContent(scene.content, GraphicsScene3DContent::SurfaceMesh);
     const bool retainSurfaceMesh = scene.meta.retainSurfaceMesh;
+    const bool activeImageUpdated = updatesImage
+        && scene.colorImage.has_value()
+        && !scene.colorImage->isNull();
     const bool activeRangeUpdated = updatesRange
         && scene.rangeFrame.has_value()
         && scene.rangeFrame->isValid();
+    const bool activePointCloudUpdated = updatesPointCloud
+        && scene.pointCloud.has_value()
+        && scene.pointCloud->isValid();
     const bool activeSurfaceMeshUpdated = updatesSurfaceMesh
         && scene.surfaceMesh.has_value()
         && scene.surfaceMesh->isValid();
+    const bool beginsGeometryScene = !previousHasGeometry
+        && (activeRangeUpdated || activePointCloudUpdated || activeSurfaceMeshUpdated);
     std::optional<PointCloudData> livePointCloud;
     std::optional<SurfaceMeshData> liveSurfaceMesh;
 
     m_hasStandaloneSurfaceGeometryData = false;
     m_hasStandalonePointCloudGeometryData = false;
-    m_sceneState.image.reset();
-    m_imageSourcePixelText.clear();
+
+    if (updatesImage)
+    {
+        if (activeImageUpdated)
+        {
+            m_sceneState.image = std::move(scene.colorImage);
+            m_sceneState.imageRegistration = scene.meta.colorRegistration;
+        }
+        else
+        {
+            m_sceneState.image.reset();
+            m_sceneState.imageRegistration = GraphicsImageRegistration::Unspecified;
+        }
+        m_imageSourcePixelText.clear();
+    }
+    else if (beginsGeometryScene)
+    {
+        m_sceneState.image.reset();
+        m_sceneState.imageRegistration = GraphicsImageRegistration::Unspecified;
+        m_imageSourcePixelText.clear();
+    }
 
     if (scene.surfaceInitialView.has_value())
     {
@@ -676,7 +707,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         }
     }
 
-    if (activeRangeUpdated || livePointCloud.has_value() || activeSurfaceMeshUpdated)
+    if (activeImageUpdated || activeRangeUpdated || livePointCloud.has_value() || activeSurfaceMeshUpdated)
     {
         noteFramePresented();
     }
@@ -700,9 +731,15 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
             break;
 
         case GraphicsDisplayMode::Image2D:
-            m_displayMode = GraphicsDisplayMode::Range2D;
+            m_displayMode = activeImageUpdated
+                ? GraphicsDisplayMode::Image2D
+                : GraphicsDisplayMode::Range2D;
             break;
         }
+    }
+    else if (activeImageUpdated)
+    {
+        m_displayMode = GraphicsDisplayMode::Image2D;
     }
     else if (!sceneSupportsDisplayMode(m_displayMode))
     {
@@ -714,6 +751,12 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         switch (m_displayMode)
         {
         case GraphicsDisplayMode::Image2D:
+            if (activeImageUpdated && hasValidImage(m_sceneState))
+            {
+                m_imageBackend->setImage(*m_sceneState.image, m_imageSourcePixelText);
+                m_imageBackend->setColorView(m_colorView);
+                m_colorView = m_imageBackend->colorView();
+            }
             break;
 
         case GraphicsDisplayMode::Range2D:
@@ -756,7 +799,8 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
             break;
         }
 
-        const bool availabilityChanged = previousHasRange != hasValidRangeFrame(m_sceneState)
+        const bool availabilityChanged = previousHasImage != hasValidImage(m_sceneState)
+            || previousHasRange != hasValidRangeFrame(m_sceneState)
             || previousHasPointCloud != hasPointCloudData()
             || previousHasSurfaceMesh != hasSurfaceMeshPayload();
         const bool rangeChannelAvailabilityChanged = hasValidRangeFrame(m_sceneState)
@@ -767,7 +811,8 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
             updateModeActions();
         }
 
-        if (m_displayMode == GraphicsDisplayMode::Range2D)
+        if (m_displayMode == GraphicsDisplayMode::Image2D
+            || m_displayMode == GraphicsDisplayMode::Range2D)
         {
             m_chrome->setSaveImageEnabled(m_imageBackend->hasDisplayableImage());
         }
@@ -979,14 +1024,16 @@ GraphicsScene3DRequest GraphicsEngine::scene3DRequest() const noexcept
 
     if (!has3DData())
     {
-        request.content = GraphicsScene3DContent::RangeFrame;
+        request.content = GraphicsScene3DContent::RangeFrame | GraphicsScene3DContent::ColorImage;
         request.includeRangeAuxiliaryChannels = true;
+        request.includePointCloudColors = true;
         return request;
     }
 
     switch (m_displayMode)
     {
     case GraphicsDisplayMode::Image2D:
+        request.content = GraphicsScene3DContent::ColorImage;
         break;
 
     case GraphicsDisplayMode::Range2D:
@@ -1004,6 +1051,7 @@ GraphicsScene3DRequest GraphicsEngine::scene3DRequest() const noexcept
     case GraphicsDisplayMode::PointCloud3D:
         request.content = GraphicsScene3DContent::RangeFrame;
         request.includeRangeAuxiliaryChannels = true;
+        request.includePointCloudColors = true;
         break;
     }
 

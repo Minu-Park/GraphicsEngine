@@ -85,7 +85,9 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
     const auto width = static_cast<std::size_t>(frame.width);
     const auto height = static_cast<std::size_t>(frame.height);
     const std::size_t pixelCount = width * height;
-    const bool hasIntensity = includeColors && frame.intensity.size() == pixelCount;
+    const bool hasRgb = includeColors && frame.rgb.size() == pixelCount * 3U;
+    const bool hasIntensity = includeColors && !hasRgb && frame.intensity.size() == pixelCount;
+    const bool hasColors = hasRgb || hasIntensity;
 
     std::vector<std::size_t> rowValidCounts(height, 0U);
     std::size_t validPointCount = 0U;
@@ -125,7 +127,7 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
     const bool useHighByteIntensity = frame.intensityBits > 8U
         || (frame.intensityBits == 0U && maxIntensity > 255.0F);
     cloud.xyz.resize(validPointCount * 3U);
-    if (hasIntensity)
+    if (hasColors)
     {
         cloud.rgb.resize(validPointCount * 3U);
     }
@@ -143,7 +145,13 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
                 cloud.xyz[tupleOffset] = rangeFrameWorldX(frame, index, static_cast<int>(x));
                 cloud.xyz[tupleOffset + 1U] = rangeFrameWorldY(frame, index, static_cast<int>(y));
                 cloud.xyz[tupleOffset + 2U] = rangeFrameWorldZ(frame, index);
-                if (hasIntensity)
+                if (hasRgb)
+                {
+                    cloud.rgb[tupleOffset] = frame.rgb[tupleOffset];
+                    cloud.rgb[tupleOffset + 1U] = frame.rgb[tupleOffset + 1U];
+                    cloud.rgb[tupleOffset + 2U] = frame.rgb[tupleOffset + 2U];
+                }
+                else if (hasIntensity)
                 {
                     const std::uint8_t gray = intensityToRgb8(frame.intensity[index], useHighByteIntensity);
                     cloud.rgb[tupleOffset] = gray;
@@ -181,7 +189,14 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
             cloud.xyz[tupleOffset] = rangeFrameWorldX(frame, index, static_cast<int>(x));
             cloud.xyz[tupleOffset + 1U] = rangeFrameWorldY(frame, index, static_cast<int>(y));
             cloud.xyz[tupleOffset + 2U] = rangeFrameWorldZ(frame, index);
-            if (hasIntensity)
+            if (hasRgb)
+            {
+                const std::size_t sourceOffset = index * 3U;
+                cloud.rgb[tupleOffset] = frame.rgb[sourceOffset];
+                cloud.rgb[tupleOffset + 1U] = frame.rgb[sourceOffset + 1U];
+                cloud.rgb[tupleOffset + 2U] = frame.rgb[sourceOffset + 2U];
+            }
+            else if (hasIntensity)
             {
                 const std::uint8_t gray = intensityToRgb8(frame.intensity[index], useHighByteIntensity);
                 cloud.rgb[tupleOffset] = gray;

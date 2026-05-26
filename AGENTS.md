@@ -20,9 +20,8 @@
 - 계획/current focus/프로세스: `docs/DEVELOPMENT_PROCESS.md`
 - 구조/소유권/핫패스: `docs/GRAPHICS_ENGINE_STRUCTURE.md`
 - 수정 체크리스트/빌드: `docs/DEVELOPMENT_GUIDE.md`
-- 압축 이력: `docs/AGENTS_ARCHIVE.md`
 
-필요한 문서의 관련 섹션만 읽기. archive는 이력 확인 때만 읽기.
+필요한 문서의 관련 섹션만 읽기. 과거 이력은 git history 기준.
 
 ## Work Loop
 - 시작: `git status --short`, 관련 파일 `rg`, public API 영향 확인.
@@ -30,7 +29,7 @@
 - sibling project changes happen in their own repos. 완료 후 각 repo 상태를 따로 확인.
 - Shared QSS/icons live in sibling `Resources`; this library must not own qrc/style files.
 - 빌드: repo root `cmake-build-debug`, `cmake-build-release` 사용.
-- 종료: 최소 검증 실행, 고신호 변경만 `docs/AGENTS_ARCHIVE.md`에 1줄 기록.
+- 종료: 최소 검증 실행, 현재 계약이 바뀐 경우에만 structure/process 문서 갱신.
 - 루트 `AGENTS.md`에는 장기 계획/로그 누적 금지.
 
 ## User Style

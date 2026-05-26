@@ -3,14 +3,13 @@
 ## Purpose
 - 개발 계획, current focus, 작업 프로세스의 source of truth.
 - 루트 `AGENTS.md`는 자동 주입용 최소 규칙만 유지.
-- 현재 구조는 `GRAPHICS_ENGINE_STRUCTURE.md`, 수정 체크리스트는 `DEVELOPMENT_GUIDE.md`, 압축 이력은 `AGENTS_ARCHIVE.md`.
+- 현재 구조는 `GRAPHICS_ENGINE_STRUCTURE.md`, 수정 체크리스트는 `DEVELOPMENT_GUIDE.md`가 소유한다.
 
 ## Documentation Architecture
 - `AGENTS.md`: 불변 규칙, 문서 라우팅, 사용자 응답 스타일.
 - `DEVELOPMENT_PROCESS.md`: 현재 focus, 결정 대기, feature 계획.
 - `GRAPHICS_ENGINE_STRUCTURE.md`: 현재 코드 구조, 데이터 소유권, 핫패스.
 - `DEVELOPMENT_GUIDE.md`: 작업별 체크리스트, 빌드/검증 명령.
-- `AGENTS_ARCHIVE.md`: 압축 이력. 현재 구현 판단용으로 기본 읽기 금지.
 
 ## Current Focus
 1. Library boundary stabilization.
@@ -21,6 +20,10 @@
    - 완료: `VtkViewBackend`가 loaded geometry kind 판정, stale result 폐기, `GraphicsEngine` 완료 결과 mode 갱신.
    - 남음: status text, cancel owner, 실패/취소 후 mode 유지.
    - 결과: chrome/status/cancel 경계 확정 후 구현.
+3. Stereo color Scene3D contract.
+   - Done: optional color image, registration metadata, and organized `RangeFrame::rgb` are available without retaining live point-cloud buffers.
+   - Remaining: live Stereo mini/Stereo ace hardware verification and any channel-selection UX required by the host.
+   - Result: color camera adapters can preserve RGB input and geometry-associated point colors through the neutral API.
 
 ## Deferred Focus
 - frame admission/apply 측정: live 성능 저하 재현 또는 drop gate 검토 전까지 보류.
@@ -35,7 +38,7 @@
 - build/configure는 repo root `cmake-build-debug`, `cmake-build-release`에서 실행.
 - 책임 경계가 불명확하면 수정 전 협의.
 - 수정 후 `git diff --check`와 필요한 최소 빌드/검증 실행.
-- 턴 종료 전 `AGENTS_ARCHIVE.md`에 고신호 변경만 1줄 기록.
+- 현재 계약 변경은 `GRAPHICS_ENGINE_STRUCTURE.md`, 활성 계획 변경은 이 문서에만 기록.
 
 ## Planning Rules
 - 계획은 이 문서에만 기록.

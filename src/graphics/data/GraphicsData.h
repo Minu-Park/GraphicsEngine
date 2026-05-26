@@ -42,6 +42,7 @@ struct RangeFrame
     std::vector<std::uint8_t> validMask;
     std::vector<float> intensity;
     std::vector<float> confidence;
+    std::vector<std::uint8_t> rgb;
     std::uint8_t intensityBits = 0;
     std::uint8_t confidenceBits = 0;
 
@@ -88,6 +89,11 @@ struct RangeFrame
         }
 
         if (!confidence.empty() && confidence.size() != expected)
+        {
+            return false;
+        }
+
+        if (!rgb.empty() && rgb.size() != expected * 3U)
         {
             return false;
         }

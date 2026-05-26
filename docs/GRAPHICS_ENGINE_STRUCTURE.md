@@ -23,14 +23,16 @@
 - image/range 원본 측정 데이터는 `GraphicsEngine` scene state가 소유.
 - live 3D full buffer는 기본적으로 backend/render path로 이동하고 engine은 availability/count만 유지.
 - 표시 변환 결과는 backend/widget 내부 cache가 소유.
-- `GraphicsSceneState`는 image/range engine state만 보관.
+- `GraphicsSceneState`는 image/range engine state와 image-to-range registration 의미만 보관.
 - `GraphicsScene3D`는 sensor-neutral 3D resource container.
-- `GraphicsScene3DRequest`는 current display mode 기반 neutral raw 요청 snapshot.
+- `GraphicsScene3DRequest`는 current display mode 기반 neutral raw 요청 snapshot이며, `content` bitmask가 요청 resource의 단일 기준이다.
 - `InitialView3D`는 adapter가 제공하는 sensor-neutral 초기 camera hint.
 - `SurfaceMeshData`는 engine common mesh buffer이며 VTK/PCL/SDK 타입을 노출하지 않음.
 - `RangeFrame`은 Surface3D/PointCloud3D 공통 neutral raw frame.
 - organized depth/range sensor(stereo ace, Gocator, Heliotis 등)는 adapter에서 `RangeFrame`으로 정규화하는 것이 기본 철학.
 - `RangeFrame` auxiliary channel bit-depth metadata는 display RGB 변환용. 분석 raw 값은 그대로 유지.
+- `RangeFrame::rgb`는 adapter가 geometry point와 대응시킨 organized RGB만 보관하며 live PointCloud 색 생성에 사용.
+- `GraphicsScene3D::colorImage`는 RGB/RGBA 원본 또는 등록 영상을 scalar intensity로 축약하지 않고 전달.
 - live `PointCloudData` full buffer는 scene state에 보관하지 않음. `RangeFrame` 기준 display 변환으로 생성.
 - live `SurfaceMeshData` full buffer는 기본 미보관. `meta.retainSurfaceMesh=true`일 때만 scene state에 보관.
 - Surface3D 표시 source는 last-applied source(`RangeFrame`/`SurfaceMesh`/geometry)로 고정.
@@ -47,6 +49,7 @@
 | `PointCloud3D` | `setRangeFrame` / `setScene3D(rangeFrame)` | `RangeFramePointCloudBuilder` -> `VtkViewBackend::setPointCloud` | `VtkViewWidget` |
 | `PointCloud3D` | `setPointCloud` | `VtkViewBackend::setPointCloud` | `VtkViewWidget` |
 | `PointCloud3D` | `setScene3D(pointCloud)` | `VtkViewBackend::setPointCloud` | `VtkViewWidget` |
+| `Image2D` | `setScene3D(colorImage)` | `ImageViewBackend::setImage` | `ImageViewWidget` |
 
 핵심 함수: `GraphicsEngine::refreshVisibleBackend()`.
 
@@ -137,8 +140,9 @@
 - Device-control UI, parameter writes, discovery/connect, and shutdown order stay outside this library.
 - Current hardware validation shows manual `192.168.1.10` info succeeds while SDK discovery fails immediately; keep discovery failure and direct reachability as separate states.
 - 3D payload 없음이면 request `RangeFrame`. 원인: neutral raw availability 발견.
-- `Image2D`에서 기존 3D payload가 있으면 request `None`. 원인: 표시 무관 3D 변환 제거.
-- `Range2D`는 `RangeFrame`, `Surface3D`는 active surface source 기준 `SurfaceMesh` 또는 `RangeFrame`, `PointCloud3D`는 `RangeFrame`.
+- `Image2D`에서 color scene payload가 있으면 request `ColorImage`만 요청. 원인: RGB 표시를 유지하면서 표시 무관 3D 변환 제거.
+- 최초 3D scene이 `ColorImage`와 `RangeFrame`을 함께 제공하면 `Image2D`를 초기 표시로 유지하고, color가 없을 때만 `Range2D`로 전환. 원인: Stereo color 입력이 depth 영상으로 가려지지 않아야 함.
+- `Range2D`는 `RangeFrame`, `Surface3D`는 active surface source 기준 `SurfaceMesh` 또는 `RangeFrame`, `PointCloud3D`는 RGB 포함 가능 `RangeFrame`.
 - request content는 adapter가 지원하지 않는 payload면 `std::nullopt` 가능. source별 fallback은 adapter 책임.
 - acquisition cadence는 `cam->ready()` backpressure가 조절한다. `모든 프레임`은 current request/display context에서 admission된 frame 기준이다.
 - `setScene3D(surfaceMesh)`는 기본적으로 backend move apply 후 engine에는 availability/count만 유지.

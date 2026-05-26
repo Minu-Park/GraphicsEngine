@@ -49,7 +49,8 @@ enum class GraphicsScene3DContent : std::uint8_t
     RangeFrame = 1U << 0U,
     PointCloud = 1U << 1U,
     SurfaceMesh = 1U << 2U,
-    All = (1U << 0U) | (1U << 1U) | (1U << 2U)
+    ColorImage = 1U << 3U,
+    All = (1U << 0U) | (1U << 1U) | (1U << 2U) | (1U << 3U)
 };
 
 [[nodiscard]] constexpr GraphicsScene3DContent operator|(const GraphicsScene3DContent lhs,
@@ -92,9 +93,18 @@ struct ImageColorView
     quint8 monoShift = 0;
 };
 
+enum class GraphicsImageRegistration : std::uint8_t
+{
+    Unspecified,
+    Unregistered,
+    RegisteredToRange,
+    RangeRegisteredToImage
+};
+
 struct GraphicsSceneState
 {
     std::optional<QImage> image;
+    GraphicsImageRegistration imageRegistration = GraphicsImageRegistration::Unspecified;
     std::optional<RangeFrame> rangeFrame;
 };
 
@@ -104,6 +114,7 @@ struct GraphicsScene3DMeta
     std::string frameId;
     std::uint64_t frameIndex = 0;
     bool retainSurfaceMesh = false;
+    GraphicsImageRegistration colorRegistration = GraphicsImageRegistration::Unspecified;
 };
 
 struct GraphicsScene3DRequest
@@ -124,6 +135,7 @@ struct GraphicsScene3DRequest
 struct GraphicsScene3D
 {
     GraphicsScene3DContent content = GraphicsScene3DContent::All;
+    std::optional<QImage> colorImage;
     std::optional<RangeFrame> rangeFrame;
     std::optional<PointCloudData> pointCloud;
     std::optional<SurfaceMeshData> surfaceMesh;
