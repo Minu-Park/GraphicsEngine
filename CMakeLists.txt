@@ -8,7 +8,7 @@ project(GraphicsEngine
 
 include(CheckCXXSourceCompiles)
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -102,7 +102,7 @@ qt_add_library(GraphicsEngine
 
 add_library(GraphicsEngine::GraphicsEngine ALIAS GraphicsEngine)
 
-target_compile_features(GraphicsEngine PUBLIC cxx_std_20)
+target_compile_features(GraphicsEngine PUBLIC cxx_std_17)
 
 find_package(TIFF QUIET)
 if(TIFF_FOUND)

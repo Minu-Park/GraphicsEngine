@@ -69,10 +69,12 @@ void AnalysisDialogManager::showPlotData(const AnalysisData& data)
     m_plotDialogs.push_back(dialog);
     connect(dialog, &QObject::destroyed, this, [this, dialog]()
     {
-        std::erase_if(m_plotDialogs, [dialog](const QPointer<QDialog>& candidate)
-        {
-            return candidate.isNull() || candidate == dialog;
-        });
+        m_plotDialogs.erase(
+            std::remove_if(m_plotDialogs.begin(), m_plotDialogs.end(), [dialog](const QPointer<QDialog>& candidate)
+            {
+                return candidate.isNull() || candidate == dialog;
+            }),
+            m_plotDialogs.end());
     });
 
     dialog->adjustSize();
@@ -129,10 +131,12 @@ void AnalysisDialogManager::showStatisticsData(const AnalysisData& data)
     m_statisticsDialogs.push_back(dialog);
     connect(dialog, &QObject::destroyed, this, [this, dialog]()
     {
-        std::erase_if(m_statisticsDialogs, [dialog](const QPointer<QDialog>& candidate)
-        {
-            return candidate.isNull() || candidate == dialog;
-        });
+        m_statisticsDialogs.erase(
+            std::remove_if(m_statisticsDialogs.begin(), m_statisticsDialogs.end(), [dialog](const QPointer<QDialog>& candidate)
+            {
+                return candidate.isNull() || candidate == dialog;
+            }),
+            m_statisticsDialogs.end());
     });
 
     dialog->show();

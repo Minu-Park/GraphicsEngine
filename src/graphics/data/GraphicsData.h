@@ -211,5 +211,16 @@ struct InitialView3D
     double distanceScale = 1.0;
     bool parallelProjection = false;
 
-    [[nodiscard]] bool operator==(const InitialView3D&) const = default;
+    [[nodiscard]] bool operator==(const InitialView3D& other) const noexcept
+    {
+        return lookDirection == other.lookDirection
+            && viewUp == other.viewUp
+            && distanceScale == other.distanceScale
+            && parallelProjection == other.parallelProjection;
+    }
+
+    [[nodiscard]] bool operator!=(const InitialView3D& other) const noexcept
+    {
+        return !(*this == other);
+    }
 };

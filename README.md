@@ -1,6 +1,6 @@
 # 📊 GraphicsEngine Module
 
-[![C++ Standard](https://img.shields.io/badge/C%2B%2B-20-blue.svg?style=flat-square)](https://en.cppreference.com/w/cpp/compiler_support)
+[![C++ Standard](https://img.shields.io/badge/C%2B%2B-17-blue.svg?style=flat-square)](https://en.cppreference.com/w/cpp/compiler_support)
 [![Qt Version](https://img.shields.io/badge/Qt-6.4%20%2B-green.svg?style=flat-square)](https://www.qt.io/)
 [![Rendering Engine](https://img.shields.io/badge/Visualization-VTK%209.x-red.svg?style=flat-square)](https://vtk.org/)
 [![Acceleration](https://img.shields.io/badge/Acceleration-OpenMP-blueviolet.svg?style=flat-square)](https://www.openmp.org/)
@@ -45,7 +45,7 @@ graph TD
 | Requirement | Description |
 | :--- | :--- |
 | **OS Support** | macOS 12+ / Windows 10+ |
-| **C++ Standard** | C++20 필수 |
+| **C++ Standard** | C++17 이상 필수 |
 | **Qt SDK** | Qt 6.4 이상 (Widgets, Concurrent 필수) |
 | **VTK Rendering** | VTK 9.0 이상 (`QVTKOpenGLNativeWidget` 컴포넌트 지원 필수) |
 | **OpenMP** | 대용량 포인트 변환 고속 가속화를 위해 컴파일러 레벨 지원 권장 |

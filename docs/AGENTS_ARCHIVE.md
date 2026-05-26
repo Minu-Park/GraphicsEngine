@@ -16,6 +16,7 @@
 - `모든 프레임`: raw sensor total 아님. `cam->ready()` backpressure와 current display/request 기준 admission frame.
 
 ## Decision Log
+- `2026-05-26`: GraphicsEngine public compilation baseline reduced to C++17. Cause: C++20 usage was limited to defaulted equality and `std::erase_if`, while shared scene contracts already require C++17 containers. Effect: explicit equality and erase-remove preserve behavior while Camera/Gocator consumers remain on their existing C++17 baseline.
 - `2026-05-24`: 2D pointer status text compacted. Cause: the previous `X 192  Y 300  Gray/RGB/...` strings consumed too much statusbar width. Effect: Image2D and Range2D hover now use `X192 Y300 | ...`, mono labels avoid `G`/green ambiguity, 16-bit mono keeps decimal plus uppercase hex, invalid Range2D values show `--`, and the pointer label hides until the statusbar is wide enough.
 - `2026-05-22`: GraphicsEngine now advertises `cxx_std_20` as a public CMake usage requirement. Cause: public headers use C++20 defaulted comparison operators. Effect: sibling adapter targets such as Camera and Gocator compile GraphicsEngine headers with the required language standard when they link `GraphicsEngine::GraphicsEngine`.
 - `2026-05-22`: Resource ownership moved to the sibling `Resources` repo. Cause: `Camera`, `Gocator`, and host styling now share the same qrc/icon/QSS contract. Effect: GraphicsEngine no longer builds `resources/Resources.qrc`; host apps link `Resources::Resources` and apply `:/Resources/Style.qss`.

@@ -16,6 +16,7 @@
 - GraphicsEngine owns neutral contracts, display conversion, routing, and rendering.
 - Side projects own SDK runtime access, device-control widgets, and device lifecycle details.
 - Host applications own the wiring between external device/resource projects and this library.
+- Public headers and target usage requirements use a C++17 baseline.
 - Commits/uploads are handled per repository.
 
 ## Data Ownership
