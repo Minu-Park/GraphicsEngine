@@ -41,6 +41,13 @@ class GraphicsEngine final : public QWidget
     Q_OBJECT
 
 public:
+    /**
+     * @brief QVTK OpenGL 기본 surface format을 프로세스 최초 한 번 설치한다.
+     *
+     * @details
+     * 호스트 애플리케이션은 표시되는 최상위 창을 만들기 전에 이 함수를 호출할 수 있다.
+     * 직접 GraphicsEngine만 생성하는 사용 경로에서는 생성자 내부 fallback이 동일 설치를 수행한다.
+     */
     static void installDefaultSurfaceFormat();
 
     /**

@@ -92,6 +92,22 @@ int main(int argc, char* argv[])
 }
 ```
 
+### 3. Host Startup Integration
+이미 표시된 host window에 나중에 `GraphicsEngine`을 추가하는 앱은 초기 GL session 생성 시점의 늦은 전역 surface-format 설치를 피하기 위해 startup에서 명시적으로 준비할 수 있습니다. `GraphicsEngine`을 처음부터 직접 생성하는 기본 예제는 내부 fallback만으로 동작합니다.
+
+```cpp
+#include "engine/GraphicsEngine.h"
+#include <QApplication>
+
+int main(int argc, char* argv[])
+{
+    GraphicsEngine::installDefaultSurfaceFormat(); // before QApplication
+    QApplication app(argc, argv);
+    // Create and show the host window.
+    return app.exec();
+}
+```
+
 ---
 
 ## ⚠️ Development Notes

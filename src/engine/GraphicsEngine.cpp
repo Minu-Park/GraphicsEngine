@@ -22,6 +22,7 @@
 #include <QVBoxLayout>
 #include <QVTKOpenGLNativeWidget.h>
 
+#include <mutex>
 #include <optional>
 #include <utility>
 
@@ -67,10 +68,14 @@ namespace
 
 void GraphicsEngine::installDefaultSurfaceFormat()
 {
-    QSurfaceFormat surfaceFormat = QVTKOpenGLNativeWidget::defaultFormat();
-    surfaceFormat.setSamples(0);
-    surfaceFormat.setSwapInterval(0);
-    QSurfaceFormat::setDefaultFormat(surfaceFormat);
+    static std::once_flag installOnce;
+    std::call_once(installOnce, []()
+    {
+        QSurfaceFormat surfaceFormat = QVTKOpenGLNativeWidget::defaultFormat();
+        surfaceFormat.setSamples(0);
+        surfaceFormat.setSwapInterval(0);
+        QSurfaceFormat::setDefaultFormat(surfaceFormat);
+    });
 }
 
 GraphicsEngine::GraphicsEngine(QWidget* parent)
