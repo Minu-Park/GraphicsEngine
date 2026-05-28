@@ -564,6 +564,15 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
+
+    // Clip drawing to bottom rounded corners (11px) matching parent container's borders
+    QPainterPath clipPath;
+    clipPath.setFillRule(Qt::WindingFill);
+    qreal r = 11.0; // Concentric offset matching 1px border margin (12px parent border - 1px margin)
+    clipPath.addRoundedRect(rect(), r, r);
+    clipPath.addRect(0, 0, width(), height() - r);
+    painter.setClipPath(clipPath.simplified());
+
     painter.fillRect(rect(), QColor(250, 251, 252));
 
     const LayoutMetrics layout = layoutMetrics();
