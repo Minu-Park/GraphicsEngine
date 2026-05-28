@@ -16,6 +16,7 @@
 #include <QPainter>
 #include <QResizeEvent>
 #include <QString>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -43,6 +44,7 @@ public:
     std::function<void(Qt::MouseButton)> onMouseReleased;
     std::function<void()> onMouseLeft;
     std::function<void(const QPointF&, const QPoint&)> onContextMenu;
+    std::function<void(const QPointF&, int)> onCtrlWheel;
 
 protected:
     void resizeEvent(QResizeEvent* event) override
@@ -116,6 +118,18 @@ protected:
         {
             onMouseLeft();
         }
+    }
+
+    void wheelEvent(QWheelEvent* event) override
+    {
+        if (event->modifiers() & Qt::ControlModifier && onCtrlWheel)
+        {
+            const QPointF scenePos = mapToScene(event->position().toPoint());
+            onCtrlWheel(scenePos, event->angleDelta().y());
+            event->accept();
+            return;
+        }
+        QGraphicsView::wheelEvent(event);
     }
 };
 }
@@ -224,6 +238,36 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     {
         m_lineProfileOverlay->showContextMenu(scenePosition, globalPosition);
     };
+    static_cast<ImageGraphicsView*>(m_view)->onCtrlWheel = [this](const QPointF& scenePos, const int angleDelta)
+    {
+        if (m_image.isNull())
+        {
+            return;
+        }
+
+        const qreal scaleFactor = (angleDelta > 0) ? 1.2 : (1.0 / 1.2);
+        const qreal newZoom = std::clamp(m_zoomFactor * scaleFactor, kMinZoomFactor, kMaxZoomFactor);
+        if (qFuzzyCompare(newZoom, m_zoomFactor))
+        {
+            return;
+        }
+
+        m_zoomFactor = newZoom;
+        m_fitMode = false;
+        m_actionFit->blockSignals(true);
+        m_actionFit->setChecked(false);
+        m_actionFit->blockSignals(false);
+
+        const QPoint viewportPos = m_view->mapFromScene(scenePos);
+        m_view->resetTransform();
+        m_view->scale(m_zoomFactor, m_zoomFactor * m_pixelAspectRatio);
+        const QPointF newScenePos = m_view->mapToScene(viewportPos);
+        m_view->translate((newScenePos.x() - scenePos.x()), (newScenePos.y() - scenePos.y()));
+
+        m_lastManualCenter = m_view->mapToScene(m_view->viewport()->rect().center());
+        m_overlayScrollBars->sync();
+        emit zoomChanged(zoomPercent());
+    };
 }
 
 void ImageViewWidget::setImage(const QImage& image)
@@ -290,6 +334,28 @@ const QImage& ImageViewWidget::image() const noexcept
 
 void ImageViewWidget::setFitMode(const bool enabled)
 {
+    if (m_fitMode && !enabled && !m_image.isNull())
+    {
+        m_fitMode = false;
+        m_actionFit->blockSignals(true);
+        m_actionFit->setChecked(false);
+        m_actionFit->blockSignals(false);
+
+        m_view->resetTransform();
+        m_view->scale(m_zoomFactor, m_zoomFactor * m_pixelAspectRatio);
+        if (!m_lastManualCenter.isNull())
+        {
+            m_view->centerOn(m_lastManualCenter);
+        }
+        else
+        {
+            m_view->centerOn(m_pixmapItem);
+        }
+        m_overlayScrollBars->sync();
+        emit zoomChanged(zoomPercent());
+        return;
+    }
+
     m_fitMode = enabled;
     m_actionFit->blockSignals(true);
     m_actionFit->setChecked(enabled);
@@ -305,15 +371,34 @@ bool ImageViewWidget::isFitMode() const noexcept
 void ImageViewWidget::resetZoom()
 {
     m_zoomFactor = 1.0;
+    m_lastManualCenter = QPointF();
     setFitMode(false);
-    applyViewTransform();
 }
 
 void ImageViewWidget::setZoomFactor(const qreal factor)
 {
+    const QPointF sceneCenter = m_view->mapToScene(m_view->viewport()->rect().center());
+
     m_zoomFactor = std::clamp(factor, kMinZoomFactor, kMaxZoomFactor);
-    setFitMode(false);
-    applyViewTransform();
+    m_fitMode = false;
+    m_actionFit->blockSignals(true);
+    m_actionFit->setChecked(false);
+    m_actionFit->blockSignals(false);
+
+    if (m_image.isNull())
+    {
+        m_view->resetTransform();
+        m_overlayScrollBars->sync();
+        emit zoomChanged(0.0);
+        return;
+    }
+
+    m_view->resetTransform();
+    m_view->scale(m_zoomFactor, m_zoomFactor * m_pixelAspectRatio);
+    m_view->centerOn(sceneCenter);
+    m_lastManualCenter = sceneCenter;
+    m_overlayScrollBars->sync();
+    emit zoomChanged(zoomPercent());
 }
 
 qreal ImageViewWidget::zoomPercent() const noexcept

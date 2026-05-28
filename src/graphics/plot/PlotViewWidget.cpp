@@ -75,23 +75,12 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
 
     for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
     {
+        spinBox->setObjectName(QStringLiteral("PlotLineProfileCoordinateSpinBox"));
         spinBox->setRange(0, 1000000);
         spinBox->setButtonSymbols(QAbstractSpinBox::NoButtons);
         spinBox->setAlignment(Qt::AlignCenter);
         spinBox->setVisible(false);
         spinBox->setMinimumWidth(54);
-        spinBox->setStyleSheet(QStringLiteral(
-            "QSpinBox {"
-            "  background: #ffffff;"
-            "  border: 1px solid #cfd9e4;"
-            "  border-radius: 6px;"
-            "  padding: 1px 5px;"
-            "  color: #16202b;"
-            "}"
-            "QSpinBox:focus {"
-            "  border-color: #7da7d9;"
-            "}"
-        ));
         connect(spinBox, qOverload<int>(&QSpinBox::valueChanged), this, [this]()
         {
             emitLineProfileLineEdited();
@@ -104,16 +93,10 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
 
     for (QLabel* label : {m_lineStartLabel, m_lineEndLabel})
     {
+        label->setObjectName(QStringLiteral("PlotLineProfilePointLabel"));
         label->setAlignment(Qt::AlignCenter);
         label->setVisible(false);
         label->setToolTip(label == m_lineStartLabel ? tr("Start point") : tr("End point"));
-        label->setStyleSheet(QStringLiteral(
-            "QLabel {"
-            "  background: transparent;"
-            "  color: #354657;"
-            "  font-weight: 700;"
-            "}"
-        ));
     }
 }
 

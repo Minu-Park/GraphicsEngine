@@ -184,6 +184,7 @@ private:
     qreal m_zoomFactor = 1.0;
     qreal m_pixelAspectRatio = 1.0;
     bool m_fitMode = true;
+    QPointF m_lastManualCenter;
 
     int m_lastHoverX = -1;
     int m_lastHoverY = -1;

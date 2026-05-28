@@ -130,7 +130,7 @@ Notes:
 - loading status/cancel은 UI 정책 확정 후 연결.
 
 ### GUI / QSS
-- Files: `GraphicsEngineChrome`, `ImageOverlayScrollBarController`, sibling `Resources/Style.qss`.
+- Files: `GraphicsEngineChrome`, `ImageOverlayScrollBarController`, sibling `Resources/theme/qss/*.qss`.
 - 2D toolbar reset view 추가 금지.
 - mode/color 선택은 statusbar popup 유지.
 - toolbar는 직접 조작 위주.
