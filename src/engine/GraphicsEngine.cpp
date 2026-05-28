@@ -185,6 +185,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     });
     m_statusRefreshTimer->start();
 
+    setMinimumSize(300, 200);
     applyLightSurfacePolicy();
     setDisplayOptions(m_displayOptions);
     setSurfaceRenderOptions(m_surfaceRenderOptions);
