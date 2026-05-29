@@ -29,10 +29,10 @@ public:
         , m_parentDialog(parentDialog)
     {
         setObjectName(QStringLiteral("AnalysisDialogTitleBar"));
-        setFixedHeight(28);
+        setFixedHeight(30);
 
         auto* layout = new QHBoxLayout(this);
-        layout->setContentsMargins(12, 0, 8, 0);
+        layout->setContentsMargins(12, 0, 12, 0);
         layout->setSpacing(6);
 
         auto* titleLabel = new QLabel(title, this);
@@ -45,13 +45,13 @@ public:
         auto* closeButton = new QPushButton(this);
         closeButton->setObjectName(QStringLiteral("AnalysisDialogCloseButton"));
         closeButton->setFocusPolicy(Qt::NoFocus);
-        closeButton->setFixedSize(18, 18);
+        closeButton->setFixedSize(20, 20);
 
         QIcon closeIcon(QStringLiteral(":/Resources/Icons/icons8-close-window-48.png"));
         if (!closeIcon.isNull())
         {
             closeButton->setIcon(closeIcon);
-            closeButton->setIconSize(QSize(12, 12));
+            closeButton->setIconSize(QSize(16, 16));
         }
         else
         {

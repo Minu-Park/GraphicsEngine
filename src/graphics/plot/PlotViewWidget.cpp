@@ -70,7 +70,6 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     , m_lineEndLabel(new QLabel(tr("P2"), this))
 {
     setMinimumSize(420, 210);
-    setAutoFillBackground(true);
     setMouseTracking(true);
 
     for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
