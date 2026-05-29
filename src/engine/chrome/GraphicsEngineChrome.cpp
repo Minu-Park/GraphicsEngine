@@ -183,6 +183,9 @@ void GraphicsEngineChrome::updateModeAvailability(const bool hasImage,
     m_actionModeRange2D->setEnabled(hasRange);
     m_actionModeSurface3D->setEnabled(hasSurface);
     m_actionModePointCloud3D->setEnabled(hasPointCloud);
+
+    const int availableCount = int(hasImage) + int(hasRange) + int(hasSurface) + int(hasPointCloud);
+    m_statusModeButton->setEnabled(availableCount > 1);
 }
 
 void GraphicsEngineChrome::updateColorViewMenu(const ColorLayerModel model,
