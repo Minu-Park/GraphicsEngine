@@ -104,6 +104,10 @@ add_library(GraphicsEngine::GraphicsEngine ALIAS GraphicsEngine)
 
 target_compile_features(GraphicsEngine PUBLIC cxx_std_17)
 
+if(WIN32)
+    target_compile_definitions(GraphicsEngine PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
 find_package(TIFF QUIET)
 if(TIFF_FOUND)
     set(CMAKE_REQUIRED_LIBRARIES TIFF::TIFF)

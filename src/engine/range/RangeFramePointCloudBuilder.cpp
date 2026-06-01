@@ -10,10 +10,8 @@ namespace
 {
 #if defined(GRAPHICSENGINE_HAS_OPENMP)
 #define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
-#define GRAPHICSENGINE_OMP_PARALLEL_FOR_REDUCTION_SUM_MAX _Pragma("omp parallel for reduction(+:validPointCount) reduction(max:maxIntensity)")
 #else
 #define GRAPHICSENGINE_OMP_PARALLEL_FOR
-#define GRAPHICSENGINE_OMP_PARALLEL_FOR_REDUCTION_SUM_MAX
 #endif
 
 [[nodiscard]] float rangeFrameWorldX(const RangeFrame& frame, const std::size_t index, const int x) noexcept
@@ -90,10 +88,11 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
     const bool hasColors = hasRgb || hasIntensity;
 
     std::vector<std::size_t> rowValidCounts(height, 0U);
+    std::vector<float> rowMaxIntensities(height, 0.0F);
     std::size_t validPointCount = 0U;
     float maxIntensity = 0.0F;
 
-    GRAPHICSENGINE_OMP_PARALLEL_FOR_REDUCTION_SUM_MAX
+    GRAPHICSENGINE_OMP_PARALLEL_FOR
     for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
     {
         const auto y = static_cast<std::size_t>(ySigned);
@@ -115,8 +114,13 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
         }
 
         rowValidCounts[y] = rowCount;
-        validPointCount += rowCount;
-        maxIntensity = std::max(maxIntensity, rowMaxIntensity);
+        rowMaxIntensities[y] = rowMaxIntensity;
+    }
+
+    for (std::size_t y = 0; y < height; ++y)
+    {
+        validPointCount += rowValidCounts[y];
+        maxIntensity = std::max(maxIntensity, rowMaxIntensities[y]);
     }
 
     if (validPointCount == 0U)
@@ -211,4 +215,3 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
 }
 
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR
-#undef GRAPHICSENGINE_OMP_PARALLEL_FOR_REDUCTION_SUM_MAX
