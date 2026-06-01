@@ -106,6 +106,7 @@ target_compile_features(GraphicsEngine PUBLIC cxx_std_17)
 
 if(WIN32)
     target_compile_definitions(GraphicsEngine PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    set_target_properties(GraphicsEngine PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endif()
 
 find_package(TIFF QUIET)
