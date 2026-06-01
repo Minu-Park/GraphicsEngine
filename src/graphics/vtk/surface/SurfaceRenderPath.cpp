@@ -23,10 +23,8 @@ namespace
 {
 #if defined(GRAPHICSENGINE_HAS_OPENMP)
 #define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
-#define GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX _Pragma("omp parallel for reduction(min:minValue) reduction(max:maxValue)")
 #else
 #define GRAPHICSENGINE_OMP_PARALLEL_FOR
-#define GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
 #endif
 
 [[nodiscard]] double clampUnit(const double value) noexcept
@@ -261,7 +259,7 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
         {
             if (scanScalarRange)
             {
-                GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
+                GRAPHICSENGINE_OMP_PARALLEL_FOR
                 for (vtkIdType pointId = 0; pointId < validPointCount; ++pointId)
                 {
                     const std::size_t index = m_validIndices[static_cast<std::size_t>(pointId)];
@@ -276,8 +274,13 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
                     pointData[tupleOffset + 1] = static_cast<float>(worldY);
                     pointData[tupleOffset + 2] = static_cast<float>(worldZ);
                     scalarData[pointId] = static_cast<float>(worldZ);
-                    minValue = std::min(minValue, worldZ);
-                    maxValue = std::max(maxValue, worldZ);
+                }
+
+                if (validPointCount > 0)
+                {
+                    const auto scalarRange = std::minmax_element(scalarData, scalarData + validPointCount);
+                    minValue = *scalarRange.first;
+                    maxValue = *scalarRange.second;
                 }
             }
             else
@@ -748,4 +751,3 @@ void SurfaceRenderPath::setSurfaceMeshBuffers(std::vector<float>&& xyz,
 }
 
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR
-#undef GRAPHICSENGINE_OMP_PARALLEL_FOR_MINMAX
