@@ -10,9 +10,6 @@
 #include <QHBoxLayout>
 #include <QMouseEvent>
 #include <QIcon>
-#include <QBitmap>
-#include <QPainter>
-#include <QPainterPath>
 #include <QGuiApplication>
 #include <QScreen>
 #include <QCursor>
@@ -29,6 +26,8 @@ public:
         , m_parentDialog(parentDialog)
     {
         setObjectName(QStringLiteral("AnalysisDialogTitleBar"));
+        setAttribute(Qt::WA_StyledBackground, true);
+        setAutoFillBackground(true);
         setFixedHeight(30);
 
         auto* layout = new QHBoxLayout(this);
@@ -89,26 +88,6 @@ protected:
         return QWidget::eventFilter(watched, event);
     }
 
-    void paintEvent(QPaintEvent* event) override
-    {
-        Q_UNUSED(event);
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(255, 255, 255));
-
-        QPainterPath path;
-        path.setFillRule(Qt::WindingFill);
-        qreal r = 11.0; // 1px border margin concentric offset (12px parent border - 1px margin)
-        path.addRoundedRect(rect(), r, r);
-        path.addRect(0, r, width(), height() - r);
-        painter.drawPath(path.simplified());
-
-        // Draw bottom border separator line
-        painter.setPen(QPen(QColor(0xd9, 0xe1, 0xea), 1));
-        painter.drawLine(0, height() - 1, width(), height() - 1);
-    }
-
     void mousePressEvent(QMouseEvent* event) override
     {
         if (event->button() == Qt::LeftButton)
@@ -153,23 +132,25 @@ public:
         setAttribute(Qt::WA_DeleteOnClose, true);
         setAttribute(Qt::WA_TranslucentBackground, true);
     }
-
-protected:
-    void paintEvent(QPaintEvent* event) override
-    {
-        Q_UNUSED(event);
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-
-        // Draw smooth rounded white background with light border #d9e1ea
-        painter.setPen(QPen(QColor(0xd9, 0xe1, 0xea), 1));
-        painter.setBrush(QBrush(Qt::white));
-
-        QRectF r = rect();
-        r.adjust(0.5, 0.5, -0.5, -0.5); // Align to grid boundary for crisp rendering
-        painter.drawRoundedRect(r, 12, 12);
-    }
 };
+
+QVBoxLayout* createAnalysisDialogContentLayout(QDialog* dialog)
+{
+    auto* rootLayout = new QVBoxLayout(dialog);
+    rootLayout->setContentsMargins(0, 0, 0, 0);
+    rootLayout->setSpacing(0);
+
+    auto* container = new QWidget(dialog);
+    container->setObjectName(QStringLiteral("AnalysisDialogContainer"));
+    container->setAttribute(Qt::WA_StyledBackground, true);
+    container->setAutoFillBackground(true);
+    rootLayout->addWidget(container);
+
+    auto* contentLayout = new QVBoxLayout(container);
+    contentLayout->setContentsMargins(1, 1, 1, 1);
+    contentLayout->setSpacing(0);
+    return contentLayout;
+}
 
 void positionDialogNearCursor(QDialog* dialog)
 {
@@ -257,9 +238,7 @@ void AnalysisDialogManager::showPlotData(const AnalysisData& data)
     dialog->setObjectName(QStringLiteral("AnalysisDialog"));
     dialog->setWindowTitle(data.title.isEmpty() ? tr("Plot View") : data.title);
 
-    auto* layout = new QVBoxLayout(dialog);
-    layout->setContentsMargins(1, 1, 1, 1);
-    layout->setSpacing(0);
+    auto* layout = createAnalysisDialogContentLayout(dialog);
 
     const QString title = data.title.isEmpty() ? tr("Plot View") : data.title;
     auto* titleBar = new AnalysisDialogTitleBar(dialog, title);
@@ -292,9 +271,7 @@ void AnalysisDialogManager::showLineProfileData(const AnalysisData& data)
         dialog->setObjectName(QStringLiteral("AnalysisDialog"));
         dialog->setWindowTitle(data.title.isEmpty() ? tr("Line Profile") : data.title);
 
-        auto* layout = new QVBoxLayout(dialog);
-        layout->setContentsMargins(1, 1, 1, 1);
-        layout->setSpacing(0);
+        auto* layout = createAnalysisDialogContentLayout(dialog);
 
         const QString title = data.title.isEmpty() ? tr("Line Profile") : data.title;
         auto* titleBar = new AnalysisDialogTitleBar(dialog, title);
@@ -331,9 +308,7 @@ void AnalysisDialogManager::showStatisticsData(const AnalysisData& data)
     dialog->setWindowTitle(data.title.isEmpty() ? tr("Statistics") : data.title);
     dialog->resize(560, 220);
 
-    auto* layout = new QVBoxLayout(dialog);
-    layout->setContentsMargins(1, 1, 1, 1);
-    layout->setSpacing(0);
+    auto* layout = createAnalysisDialogContentLayout(dialog);
 
     const QString title = data.title.isEmpty() ? tr("Statistics") : data.title;
     auto* titleBar = new AnalysisDialogTitleBar(dialog, title);
