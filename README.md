@@ -101,8 +101,8 @@ int main(int argc, char* argv[])
 
 int main(int argc, char* argv[])
 {
-    GraphicsEngine::installDefaultSurfaceFormat(); // before QApplication
     QApplication app(argc, argv);
+    GraphicsEngine::installDefaultSurfaceFormat(); // before visible widgets
     // Create and show the host window.
     return app.exec();
 }

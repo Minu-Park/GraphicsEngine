@@ -18,7 +18,7 @@ Notes:
 - CMake 최소 Qt 6.4.
 - 로컬 `/opt/VTK` 패키지는 별도 Qt 6.11 요구 가능.
 - configure/build는 repo root `cmake-build-debug`, `cmake-build-release`.
-- QVTK surface format은 `GraphicsEngine::installDefaultSurfaceFormat()`이 프로세스 최초 한 번 설치한다. 직접 위젯 생성은 내부 fallback을 사용하고, 이미 표시된 창에 나중에 engine을 추가하는 host는 `QApplication` 생성 전 같은 public API를 명시 호출할 수 있다.
+- QVTK surface format is installed once per process by `GraphicsEngine::installDefaultSurfaceFormat()`. Hosts that add the engine after showing another window should call this public API after `QApplication` construction and before creating visible widgets; direct `GraphicsEngine` construction keeps the same fallback.
 
 ## Start Checklist
 - 관련 파일만 읽기.
