@@ -158,7 +158,7 @@
 - geometry 파일은 `VtkViewBackend`에서 `QtConcurrent::run`으로 async load.
 - `VtkViewBackend`가 PLY header와 loaded `vtkPolyData`를 point-only/geometry로 분류하고, `GraphicsEngine`은 완료 결과로 Surface3D/PointCloud3D state만 갱신.
 - GUI thread에서만 VTK apply.
-- `GraphicsEngine::installDefaultSurfaceFormat()` installs the QVTK default once per process. Direct widget construction uses the internal fallback; host apps that can add the engine after showing another window may call the same public API before `QApplication` construction to avoid delayed global surface-format setup.
+- `GraphicsEngine::installDefaultSurfaceFormat()` installs the QVTK default once per process. Direct widget construction uses the internal fallback; host apps that can add the engine after showing another window should call the same public API after `QApplication` construction and before visible widgets are created.
 
 ## Analysis / Plot
 - interaction request -> backend forwarding -> `GraphicsEngine::showAnalysisFromRequest()` -> `AnalysisDataBuilder` -> `AnalysisDialogManager`.
