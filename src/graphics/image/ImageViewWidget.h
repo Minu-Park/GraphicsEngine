@@ -166,6 +166,7 @@ private:
      * `QGraphicsView::mapToScene()` 기준 위치다.
      */
     void updateHoverInfo(const QPointF& scenePosition);
+    void updateHoverInfoAtCursor();
 
     QGraphicsView* m_view = nullptr;
     QGraphicsScene* m_scene = nullptr;

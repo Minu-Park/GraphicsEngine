@@ -6,6 +6,7 @@
 #include <QAction>
 #include <QColor>
 #include <QContextMenuEvent>
+#include <QCursor>
 #include <QFrame>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsScene>
@@ -285,10 +286,12 @@ void ImageViewWidget::setImage(const QImage& image)
     if (!m_fitMode && !geometryChanged)
     {
         emit zoomChanged(zoomPercent());
+        updateHoverInfoAtCursor();
         return;
     }
 
     applyViewTransform();
+    updateHoverInfoAtCursor();
 }
 
 void ImageViewWidget::setHoverSourceImage(const QImage& image)
@@ -552,4 +555,21 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     }
 
     emit hoverInfoChanged(pixelText);
+}
+
+void ImageViewWidget::updateHoverInfoAtCursor()
+{
+    if (m_view == nullptr || m_image.isNull())
+    {
+        updateHoverInfo(QPointF());
+        return;
+    }
+
+    const QPoint viewportPosition = m_view->viewport()->mapFromGlobal(QCursor::pos());
+    if (!m_view->viewport()->rect().contains(viewportPosition))
+    {
+        return;
+    }
+
+    updateHoverInfo(m_view->mapToScene(viewportPosition));
 }
