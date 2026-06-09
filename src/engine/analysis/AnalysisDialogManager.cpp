@@ -13,6 +13,7 @@
 #include <QGuiApplication>
 #include <QScreen>
 #include <QCursor>
+#include <QWindow>
 
 #include <algorithm>
 
@@ -92,6 +93,15 @@ protected:
     {
         if (event->button() == Qt::LeftButton)
         {
+            if (QWindow* window = m_parentDialog->windowHandle())
+            {
+                if (window->startSystemMove())
+                {
+                    event->accept();
+                    return;
+                }
+            }
+
             m_dragPosition = event->globalPosition().toPoint() - m_parentDialog->frameGeometry().topLeft();
             m_isDragging = true;
             event->accept();
