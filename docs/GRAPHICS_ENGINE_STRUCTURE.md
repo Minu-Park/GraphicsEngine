@@ -163,6 +163,7 @@
 ## Analysis / Plot
 - interaction request -> backend forwarding -> `GraphicsEngine::showAnalysisFromRequest()` -> `AnalysisDataBuilder` -> `AnalysisDialogManager`.
 - dialog ownership은 `AnalysisDialogManager`.
+- analysis dialogs are frameless/translucent `QDialog` shells with a 1px inner border inset and native-first titlebar movement.
 - line-profile overlay/context menu/request 생성은 `LineProfileOverlayController` 책임.
 - line 좌표는 overlay controller가 image bounds로 clamp하고, 외부 반영은 `ImageViewWidget::setLineProfileLineFromExternal()` 경로 사용.
 
