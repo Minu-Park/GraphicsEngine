@@ -121,6 +121,7 @@ signals:
      * point id, 좌표, scalar 등을 포함한 사람이 읽을 수 있는 요약 문자열이다.
      */
     void hoverInfoChanged(const QString& text);
+    void renderFinished();
 
 private:
     struct CameraState

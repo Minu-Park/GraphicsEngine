@@ -18,6 +18,7 @@
 #include <QWidget>
 
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <optional>
 
@@ -144,6 +145,8 @@ public:
 
 signals:
     void displayModeChanged(GraphicsDisplayMode mode);
+    void longTaskStarted(const QString& text);
+    void longTaskFinished();
 
 private:
     /**
@@ -157,6 +160,14 @@ private:
     void applyPointCloud(PointCloudData&& cloud);
     void applyScene3D(GraphicsScene3D&& scene);
     bool applyPointCloudFromRangeFrame();
+    void presentSurfaceFromRangeFrame(const RangeFrame& frame);
+    void presentPointCloud(const PointCloudData& cloud);
+    void presentPointCloud(PointCloudData&& cloud);
+    void presentSurfaceMesh(const SurfaceMeshData& mesh);
+    void presentSurfaceMesh(SurfaceMeshData&& mesh);
+    void beginVtkRenderTask(const QString& text);
+    void beginLongTask(const QString& text);
+    void endLongTask();
 
     /**
      * @brief 현재 scene data와 display mode 조합에 맞는 backend 화면을 갱신한다.
@@ -300,4 +311,7 @@ private:
     QTimer* m_statusRefreshTimer = nullptr;
     QString m_cachedFpsText;
     qint64 m_lastFpsRefreshMs = -1;
+    std::uint64_t m_fileLoadSerial = 0;
+    int m_longTaskDepth = 0;
+    int m_pendingVtkRenderTasks = 0;
 };

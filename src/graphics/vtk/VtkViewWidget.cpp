@@ -1012,6 +1012,7 @@ void VtkViewWidget::scheduleRender(const bool allowEmpty)
         }
 
         m_renderWindow->Render();
+        emit renderFinished();
 
         if (profiler.enabled)
         {

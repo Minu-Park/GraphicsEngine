@@ -11,6 +11,8 @@
 
 #include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
+#include <QFutureWatcher>
 #include <QMetaObject>
 #include <QPalette>
 #include <QStackedLayout>
@@ -21,6 +23,7 @@
 #include <QToolBar>
 #include <QVBoxLayout>
 #include <QVTKOpenGLNativeWidget.h>
+#include <QtConcurrent>
 
 #include <mutex>
 #include <optional>
@@ -28,6 +31,20 @@
 
 namespace
 {
+enum class FileLoadKind
+{
+    None,
+    Image,
+    GocatorCsv
+};
+
+struct FileLoadResult
+{
+    FileLoadKind kind = FileLoadKind::None;
+    QImage image;
+    std::optional<RangeFrame> rangeFrame;
+};
+
 [[nodiscard]] bool hasValidImage(const GraphicsSceneState& sceneData) noexcept
 {
     return sceneData.image.has_value() && !sceneData.image->isNull();
@@ -136,6 +153,19 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             setPointerStatusText(text);
         }
     });
+    connect(m_vtkBackend, &VtkViewBackend::loadingStarted, this, [this]()
+    {
+        beginVtkRenderTask(tr("Loading 3D geometry..."));
+    });
+    connect(m_vtkBackend, &VtkViewBackend::renderFinished, this, [this]()
+    {
+        if (m_pendingVtkRenderTasks <= 0)
+        {
+            return;
+        }
+        --m_pendingVtkRenderTasks;
+        endLongTask();
+    });
     connect(m_vtkBackend,
             &VtkViewBackend::loadingFinished,
             this,
@@ -196,23 +226,60 @@ void GraphicsEngine::loadFile(const QString& filePath)
 {
     // Loading a new file replaces the current scene instead of merging payloads.
     clearData();
+    const std::uint64_t loadSerial = ++m_fileLoadSerial;
 
     if (GraphicsInputFileLoader::isImageFile(filePath))
     {
-        setImage(GraphicsInputFileLoader::loadImage(filePath));
-        resetView();
+        beginLongTask(tr("Loading image..."));
+        auto* watcher = new QFutureWatcher<FileLoadResult>(this);
+        connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this, [this, watcher, loadSerial]()
+        {
+            const FileLoadResult result = watcher->result();
+            watcher->deleteLater();
+
+            if (loadSerial == m_fileLoadSerial && result.kind == FileLoadKind::Image)
+            {
+                setImage(result.image);
+                resetView();
+            }
+            endLongTask();
+        });
+        watcher->setFuture(QtConcurrent::run([filePath]()
+        {
+            FileLoadResult result;
+            result.kind = FileLoadKind::Image;
+            result.image = GraphicsInputFileLoader::loadImage(filePath);
+            return result;
+        }));
         return;
     }
 
     if (GraphicsInputFileLoader::isGocatorCsvFile(filePath))
     {
-        const auto frame = GraphicsInputFileLoader::loadGocatorCsv(filePath);
-        if (frame.has_value())
+        beginLongTask(tr("Loading range data..."));
+        auto* watcher = new QFutureWatcher<FileLoadResult>(this);
+        connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this, [this, watcher, loadSerial]()
         {
-            setRangeFrame(std::move(*frame));
-            setDisplayMode(GraphicsDisplayMode::Surface3D);
-            resetView();
-        }
+            FileLoadResult result = watcher->result();
+            watcher->deleteLater();
+
+            if (loadSerial == m_fileLoadSerial
+                && result.kind == FileLoadKind::GocatorCsv
+                && result.rangeFrame.has_value())
+            {
+                setRangeFrame(std::move(*result.rangeFrame));
+                setDisplayMode(GraphicsDisplayMode::Surface3D);
+                resetView();
+            }
+            endLongTask();
+        });
+        watcher->setFuture(QtConcurrent::run([filePath]()
+        {
+            FileLoadResult result;
+            result.kind = FileLoadKind::GocatorCsv;
+            result.rangeFrame = GraphicsInputFileLoader::loadGocatorCsv(filePath);
+            return result;
+        }));
         return;
     }
 
@@ -481,7 +548,7 @@ void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
         if (m_hasDirectPointCloudData)
         {
             m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
-            m_vtkBackend->setPointCloud(std::move(cloud));
+            presentPointCloud(std::move(cloud));
         }
         else
         {
@@ -504,7 +571,7 @@ void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
     if (m_displayMode == GraphicsDisplayMode::PointCloud3D && m_hasDirectPointCloudData)
     {
         m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
-        m_vtkBackend->setPointCloud(std::move(cloud));
+        presentPointCloud(std::move(cloud));
         refreshToolBarSummary();
         refreshStatusBar();
     }
@@ -518,7 +585,9 @@ bool GraphicsEngine::applyPointCloudFromRangeFrame()
         return false;
     }
 
+    beginLongTask(tr("Building point cloud..."));
     PointCloudData cloud = RangeFramePointCloudBuilder::build(*m_sceneState.rangeFrame);
+    endLongTask();
     if (!cloud.isValid())
     {
         m_pointCloudPointCount = 0;
@@ -528,8 +597,71 @@ bool GraphicsEngine::applyPointCloudFromRangeFrame()
 
     m_pointCloudPointCount = cloud.xyz.size() / 3U;
     m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
-    m_vtkBackend->setPointCloud(std::move(cloud));
+    presentPointCloud(std::move(cloud));
     return true;
+}
+
+void GraphicsEngine::presentSurfaceFromRangeFrame(const RangeFrame& frame)
+{
+    beginVtkRenderTask(tr("Building surface..."));
+    m_vtkBackend->setRangeFrame(frame);
+}
+
+void GraphicsEngine::presentPointCloud(const PointCloudData& cloud)
+{
+    beginVtkRenderTask(tr("Displaying point cloud..."));
+    m_vtkBackend->setPointCloud(cloud);
+}
+
+void GraphicsEngine::presentPointCloud(PointCloudData&& cloud)
+{
+    beginVtkRenderTask(tr("Displaying point cloud..."));
+    m_vtkBackend->setPointCloud(std::move(cloud));
+}
+
+void GraphicsEngine::presentSurfaceMesh(const SurfaceMeshData& mesh)
+{
+    beginVtkRenderTask(tr("Displaying surface mesh..."));
+    m_vtkBackend->setSurfaceMesh(mesh);
+}
+
+void GraphicsEngine::presentSurfaceMesh(SurfaceMeshData&& mesh)
+{
+    beginVtkRenderTask(tr("Displaying surface mesh..."));
+    m_vtkBackend->setSurfaceMesh(std::move(mesh));
+}
+
+void GraphicsEngine::beginVtkRenderTask(const QString& text)
+{
+    if (m_pendingVtkRenderTasks > 0)
+    {
+        emit longTaskStarted(text);
+        return;
+    }
+
+    m_pendingVtkRenderTasks = 1;
+    beginLongTask(text);
+}
+
+void GraphicsEngine::beginLongTask(const QString& text)
+{
+    ++m_longTaskDepth;
+    emit longTaskStarted(text);
+}
+
+void GraphicsEngine::endLongTask()
+{
+    if (m_longTaskDepth <= 0)
+    {
+        m_longTaskDepth = 0;
+        return;
+    }
+
+    --m_longTaskDepth;
+    if (m_longTaskDepth == 0)
+    {
+        emit longTaskFinished();
+    }
 }
 
 void GraphicsEngine::setScene3D(const GraphicsScene3D& scene)
@@ -778,17 +910,17 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
                 m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
                 if (liveSurfaceMesh.has_value())
                 {
-                    m_vtkBackend->setSurfaceMesh(std::move(*liveSurfaceMesh));
+                    presentSurfaceMesh(std::move(*liveSurfaceMesh));
                 }
                 else
                 {
-                    m_vtkBackend->setSurfaceMesh(*m_surfaceMeshData);
+                    presentSurfaceMesh(*m_surfaceMeshData);
                 }
             }
             else if (activeRangeUpdated && hasValidRangeFrame(m_sceneState))
             {
                 m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-                m_vtkBackend->setRangeFrame(*m_sceneState.rangeFrame);
+                presentSurfaceFromRangeFrame(*m_sceneState.rangeFrame);
             }
             break;
 
@@ -800,7 +932,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
             else if (livePointCloud.has_value())
             {
                 m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
-                m_vtkBackend->setPointCloud(std::move(*livePointCloud));
+                presentPointCloud(std::move(*livePointCloud));
             }
             break;
         }
@@ -839,7 +971,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         && livePointCloud.has_value())
     {
         m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
-        m_vtkBackend->setPointCloud(std::move(*livePointCloud));
+        presentPointCloud(std::move(*livePointCloud));
         refreshToolBarSummary();
         refreshStatusBar();
     }
@@ -850,11 +982,11 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
             m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
             if (liveSurfaceMesh.has_value())
             {
-                m_vtkBackend->setSurfaceMesh(std::move(*liveSurfaceMesh));
+                presentSurfaceMesh(std::move(*liveSurfaceMesh));
             }
             else
             {
-                m_vtkBackend->setSurfaceMesh(*m_surfaceMeshData);
+                presentSurfaceMesh(*m_surfaceMeshData);
             }
             refreshToolBarSummary();
             refreshStatusBar();
@@ -862,7 +994,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         else if (activeRangeUpdated && hasValidRangeFrame(m_sceneState))
         {
             m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-            m_vtkBackend->setRangeFrame(*m_sceneState.rangeFrame);
+            presentSurfaceFromRangeFrame(*m_sceneState.rangeFrame);
             refreshToolBarSummary();
             refreshStatusBar();
         }
@@ -970,6 +1102,7 @@ void GraphicsEngine::clearData()
     }
 
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
+    ++m_fileLoadSerial;
     m_sceneState = {};
     m_displayMode = GraphicsDisplayMode::Image2D;
     m_hasStandaloneSurfaceGeometryData = false;
@@ -1147,7 +1280,7 @@ void GraphicsEngine::refreshVisibleBackend()
             if (hasSurfaceMeshData(m_surfaceMeshData))
             {
                 m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-                m_vtkBackend->setSurfaceMesh(*m_surfaceMeshData);
+                presentSurfaceMesh(*m_surfaceMeshData);
             }
             else if (!m_hasLiveSurfaceMeshData)
             {
@@ -1157,17 +1290,17 @@ void GraphicsEngine::refreshVisibleBackend()
         else if (m_surfaceDisplaySource == SurfaceDisplaySource::RangeFrame && hasValidRangeFrame(m_sceneState))
         {
             m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-            m_vtkBackend->setRangeFrame(*m_sceneState.rangeFrame);
+            presentSurfaceFromRangeFrame(*m_sceneState.rangeFrame);
         }
         else if (hasValidRangeFrame(m_sceneState))
         {
             m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-            m_vtkBackend->setRangeFrame(*m_sceneState.rangeFrame);
+            presentSurfaceFromRangeFrame(*m_sceneState.rangeFrame);
         }
         else if (hasSurfaceMeshData(m_surfaceMeshData))
         {
             m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-            m_vtkBackend->setSurfaceMesh(*m_surfaceMeshData);
+            presentSurfaceMesh(*m_surfaceMeshData);
         }
         else if (!m_hasLiveSurfaceMeshData && !m_hasStandaloneSurfaceGeometryData)
         {
