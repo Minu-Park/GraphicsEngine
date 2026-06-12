@@ -113,6 +113,7 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
     m_actionRotationSeparator->setSeparator(true);
     m_widget->setPointInspectionEnabled(true);
     connect(m_widget, &VtkViewWidget::hoverInfoChanged, this, &VtkViewBackend::hoverInfoChanged);
+    connect(m_widget, &VtkViewWidget::renderFinished, this, &VtkViewBackend::renderFinished);
     connect(m_actionZoomIn, &QAction::triggered, this, [this]()
     {
         m_widget->zoomCamera(1.25);

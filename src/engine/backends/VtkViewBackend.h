@@ -70,6 +70,7 @@ signals:
      */
     void hoverInfoChanged(const QString& text);
     void loadingStarted();
+    void renderFinished();
     void loadingFinished(bool success, GeometryFileKind kind, qint64 pointCount, qint64 cellCount);
 
 private:
