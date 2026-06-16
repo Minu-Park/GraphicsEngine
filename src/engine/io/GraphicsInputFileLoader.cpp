@@ -171,10 +171,7 @@ bool GraphicsInputFileLoader::isImageFile(const QString& filePath)
 {
     const QString suffix = QFileInfo(filePath).suffix().toLower();
     static const QStringList kImageSuffixes{
-        "png", "jpg", "jpeg", "bmp", "webp"
-#ifdef GRAPHICSENGINE_HAS_TIFF
-        , "tif", "tiff"
-#endif
+        "png", "jpg", "jpeg", "bmp", "webp", "tif", "tiff"
     };
     return kImageSuffixes.contains(suffix);
 }

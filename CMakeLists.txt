@@ -8,6 +8,8 @@ project(GraphicsEngine
 
 include(CheckCXXSourceCompiles)
 
+option(GRAPHICSENGINE_BUILD_SHARED "Build GraphicsEngine as a shared runtime library." ON)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -53,7 +55,13 @@ find_package(VTK REQUIRED COMPONENTS
     GUISupportQt
 )
 
-qt_add_library(GraphicsEngine
+if(GRAPHICSENGINE_BUILD_SHARED)
+    set(GRAPHICSENGINE_LIBRARY_TYPE SHARED)
+else()
+    set(GRAPHICSENGINE_LIBRARY_TYPE STATIC)
+endif()
+
+qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsEngine.cpp
     src/engine/GraphicsEngine.h
     src/engine/GraphicsSceneTypes.h
@@ -106,7 +114,9 @@ target_compile_features(GraphicsEngine PUBLIC cxx_std_17)
 
 if(WIN32)
     target_compile_definitions(GraphicsEngine PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-    set_target_properties(GraphicsEngine PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    if(GRAPHICSENGINE_BUILD_SHARED)
+        set_target_properties(GraphicsEngine PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    endif()
 endif()
 
 find_package(TIFF QUIET)

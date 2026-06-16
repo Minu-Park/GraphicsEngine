@@ -17,6 +17,7 @@
 - Side projects own SDK runtime access, device-control widgets, and device lifecycle details.
 - Host applications own the wiring between external device/resource projects and this library.
 - Public headers and target usage requirements use a C++17 baseline.
+- The CMake target builds as a shared runtime library by default. Set `GRAPHICSENGINE_BUILD_SHARED=OFF` when a host wants static integration.
 - Commits/uploads are handled per repository.
 
 ## Data Ownership
@@ -154,6 +155,7 @@
 
 ## Geometry / Files
 - image, Gocator CSV, geometry routing은 `GraphicsInputFileLoader`.
+- TIFF files are always routed as image input. Qt image plugins handle supported TIFF variants first; optional libtiff support provides an 8/16-bit grayscale and RGBA fallback.
 - 외부 장치 SDK 데이터 형식은 호스트 애플리케이션 또는 각 센서 모듈에서 `GraphicsScene3D`로 변환하여 유입시킵니다.
 - geometry 파일은 `VtkViewBackend`에서 `QtConcurrent::run`으로 async load.
 - `VtkViewBackend`가 PLY header와 loaded `vtkPolyData`를 point-only/geometry로 분류하고, `GraphicsEngine`은 완료 결과로 Surface3D/PointCloud3D state만 갱신.

@@ -16,6 +16,7 @@ git diff --check
 
 Notes:
 - CMake 최소 Qt 6.4.
+- Default target form is shared. Use `-DGRAPHICSENGINE_BUILD_SHARED=OFF` for static host integration.
 - 로컬 `/opt/VTK` 패키지는 별도 Qt 6.11 요구 가능.
 - configure/build는 repo root `cmake-build-debug`, `cmake-build-release`.
 - QVTK surface format is installed once per process by `GraphicsEngine::installDefaultSurfaceFormat()`. Hosts that add the engine after showing another window should call this public API after `QApplication` construction and before creating visible widgets; direct `GraphicsEngine` construction keeps the same fallback.
@@ -165,6 +166,7 @@ Notes:
 ## Minimal Test Matrix
 - RGB image load
 - 16-bit grayscale image load
+- TIFF image load, with Qt image plugin first and libtiff fallback when available
 - Gocator CSV load
 - Range2D / Surface3D 전환
 - color view toggle
