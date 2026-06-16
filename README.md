@@ -65,6 +65,9 @@ add_subdirectory(modules/GraphicsEngine)
 target_link_libraries(YourHostApp PRIVATE GraphicsEngine::GraphicsEngine)
 ```
 
+The target builds shared by default. Use `-DGRAPHICSENGINE_BUILD_SHARED=OFF`
+when the host wants static integration.
+
 ### 2. Basic Example
 ```cpp
 #include "engine/GraphicsEngine.h"

@@ -1611,11 +1611,7 @@ void GraphicsEngine::setPointerStatusText(const QString& text)
 
 void GraphicsEngine::openFileFromDialog()
 {
-#ifdef GRAPHICSENGINE_HAS_TIFF
     const QString imagePatterns = QStringLiteral("*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.webp");
-#else
-    const QString imagePatterns = QStringLiteral("*.png *.jpg *.jpeg *.bmp *.webp");
-#endif
     const QString fileName = QFileDialog::getOpenFileName(
         this,
         tr("Load a file"),
