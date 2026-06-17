@@ -91,6 +91,7 @@ void GraphicsEngine::installDefaultSurfaceFormat()
         QSurfaceFormat surfaceFormat = QVTKOpenGLNativeWidget::defaultFormat();
         surfaceFormat.setSamples(0);
         surfaceFormat.setSwapInterval(0);
+        surfaceFormat.setAlphaBufferSize(8);
         QSurfaceFormat::setDefaultFormat(surfaceFormat);
     });
 }
