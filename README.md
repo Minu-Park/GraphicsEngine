@@ -44,7 +44,7 @@ graph TD
 
 | Requirement | Description |
 | :--- | :--- |
-| **OS Support** | macOS 12+ / Windows 10+ |
+| **OS Support** | Windows 10+ / Linux / macOS 12+ |
 | **C++ Standard** | C++17 이상 필수 |
 | **Qt SDK** | Qt 6.4 이상 (Widgets, Concurrent 필수) |
 | **VTK Rendering** | VTK 9.0 이상 (`QVTKOpenGLNativeWidget` 컴포넌트 지원 필수) |
