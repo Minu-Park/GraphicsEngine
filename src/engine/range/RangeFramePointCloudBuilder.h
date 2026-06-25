@@ -10,5 +10,6 @@
 class RangeFramePointCloudBuilder final
 {
 public:
+    [[nodiscard]] static bool canBuild(const RangeFrame& frame) noexcept;
     [[nodiscard]] static PointCloudData build(const RangeFrame& frame, bool includeColors = true);
 };

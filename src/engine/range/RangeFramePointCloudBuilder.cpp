@@ -72,10 +72,41 @@ namespace
 }
 }
 
+bool RangeFramePointCloudBuilder::canBuild(const RangeFrame& frame) noexcept
+{
+    if (!frame.isValid())
+    {
+        return false;
+    }
+
+    if (!std::isfinite(frame.zScaleMm) || !std::isfinite(frame.zOffsetMm))
+    {
+        return false;
+    }
+
+    if (frame.xValues.empty())
+    {
+        if (!std::isfinite(frame.xScaleMm) || !std::isfinite(frame.xOffsetMm))
+        {
+            return false;
+        }
+    }
+
+    if (frame.yValues.empty())
+    {
+        if (!std::isfinite(frame.yScaleMm) || !std::isfinite(frame.yOffsetMm))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const bool includeColors)
 {
     PointCloudData cloud;
-    if (!frame.isValid())
+    if (!canBuild(frame))
     {
         return cloud;
     }

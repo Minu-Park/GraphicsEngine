@@ -479,21 +479,12 @@ void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData, const Pol
 
 void VtkViewWidget::resetCamera()
 {
-    if (!m_initialCamera.valid)
+    if (!hasRenderableContent())
     {
-        establishInitialCamera();
         return;
     }
 
-    vtkCamera* camera = m_renderer->GetActiveCamera();
-    camera->SetPosition(m_initialCamera.position.data());
-    camera->SetFocalPoint(m_initialCamera.focalPoint.data());
-    camera->SetViewUp(m_initialCamera.viewUp.data());
-    camera->SetViewAngle(m_initialCamera.viewAngle);
-    camera->SetParallelScale(m_initialCamera.parallelScale);
-    camera->SetParallelProjection(m_initialCamera.parallelProjection);
-    m_renderer->ResetCameraClippingRange();
-    scheduleRender();
+    establishInitialCamera();
 }
 
 void VtkViewWidget::rotateCamera(const double azimuthDegrees, const double elevationDegrees)

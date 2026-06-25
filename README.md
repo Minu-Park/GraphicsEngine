@@ -117,7 +117,7 @@ int main(int argc, char* argv[])
 
 > [!WARNING]
 > **비동기 스레드 렌더링**
-> GUI 메인 스레드 외부(Grab 스레드 등)에서 3D 씬을 업데이트할 때 레이스 컨디션을 방지하기 위해 `engine->scene3DRequest()`를 호출해 획득한 GUI 컨트롤 스냅샷 파라미터를 기반으로 데이터를 전처리할 것을 권장합니다.
+> GUI 메인 스레드 외부(Grab 스레드 등)에서 3D 씬을 업데이트할 때 host/controller가 camera-native `GraphicsScene3D`를 구성한 뒤 public setter로 전달해야 합니다. GraphicsEngine은 acquisition request를 만들지 않고, 보유 데이터에서 표시 가능한 view만 파생합니다.
 
 > [!TIP]
 > **OpenMP 가속화 활성화**
