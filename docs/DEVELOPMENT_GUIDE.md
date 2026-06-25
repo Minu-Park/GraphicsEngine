@@ -67,13 +67,13 @@ Notes:
 - Files: `GraphicsEngine`, adapters, host application.
 - Host application code converts raw callbacks to `QImage` or `GraphicsScene3D`, then calls public setters.
 - `cam->ready()`는 acquisition backpressure 경계다. 처리/폐기 결정 뒤 호출.
-- 3D callback은 `GraphicsEngine::scene3DRequest()`로 neutral raw payload만 요청.
+- 3D callback request composition is host/controller-owned. GraphicsEngine does not produce acquisition requests.
 - adapter가 지원하지 않는 request content fallback은 adapter 안에서 처리.
 - `setScene3D(GraphicsScene3D&&)` 내부에서 mode별 backend 분기.
 - 별도 dispatcher/bridge로 engine routing 책임 분산 금지.
-- live point cloud full buffer engine scene state 보관 금지. current `RangeFrame`에서 display 변환.
-- live surface mesh full buffer engine scene state 보관 금지. 정적 재표시는 `meta.retainSurfaceMesh=true`.
-- worker thread에서 `scene3DRequest()`/public setter 호출 시 GUI blocking 비용 확인.
+- direct `PointCloudData` and `SurfaceMeshData` may be retained as engine state when supplied; derived RangeFrame conversions remain lazy.
+- Live hot-frame PointCloud/Surface conversion and VTK refresh should update quietly; long-task overlays are for explicit mode changes, file loads, and one-shot work.
+- worker thread에서 public setter 호출 시 GUI blocking 비용 확인.
 - 3D interaction 중 renderer apply/render drop 없음. interaction 외 drop gate 추가는 측정 후 진행.
 
 ### Side Projects
@@ -102,6 +102,8 @@ Notes:
 - `FrameAuto` 외 scalar range mode에서 per-frame min/max scan 재도입 금지.
 - Surface option UI는 아직 미연결. UI 작업 전 option 책임 범위 확인.
 - `InitialView3D` 적용은 첫 3D payload 또는 Reset View 한정. PointCloud 전환 중 camera reset 금지.
+- scene이 initial-view hint를 제공하지 않으면 이전 센서 hint를 지워야 함.
+- Reset View는 저장된 과거 camera 복원이 아니라 current VTK data bounds 기준 재계산.
 - live `SurfaceMeshData` rvalue는 backend/render path까지 move 전달 유지.
 
 ### PointCloud3D

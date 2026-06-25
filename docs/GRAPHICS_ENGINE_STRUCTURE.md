@@ -7,7 +7,6 @@
 ## Entry Points
 - `GraphicsEngine`: public API, scene state, mode routing.
 - Public input: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D`.
-- Adapter request: `scene3DRequest`.
 - Mode control: `setDisplayMode`, `setActiveChannel`, `setColorView`.
 
 ## Repository Boundaries
@@ -22,11 +21,10 @@
 
 ## Data Ownership
 - image/range 원본 측정 데이터는 `GraphicsEngine` scene state가 소유.
-- live 3D full buffer는 기본적으로 backend/render path로 이동하고 engine은 availability/count만 유지.
+- live 3D native buffers may be retained in engine scene state when needed for later view derivation.
 - 표시 변환 결과는 backend/widget 내부 cache가 소유.
 - `GraphicsSceneState`는 image/range engine state와 image-to-range registration 의미만 보관.
 - `GraphicsScene3D`는 sensor-neutral 3D resource container.
-- `GraphicsScene3DRequest`는 current display mode 기반 neutral raw 요청 snapshot이며, `content` bitmask가 요청 resource의 단일 기준이다.
 - `InitialView3D`는 adapter가 제공하는 sensor-neutral 초기 camera hint.
 - `SurfaceMeshData`는 engine common mesh buffer이며 VTK/PCL/SDK 타입을 노출하지 않음.
 - `RangeFrame`은 Surface3D/PointCloud3D 공통 neutral raw frame.
@@ -34,8 +32,8 @@
 - `RangeFrame` auxiliary channel bit-depth metadata는 display RGB 변환용. 분석 raw 값은 그대로 유지.
 - `RangeFrame::rgb`는 adapter가 geometry point와 대응시킨 organized RGB만 보관하며 live PointCloud 색 생성에 사용.
 - `GraphicsScene3D::colorImage`는 RGB/RGBA 원본 또는 등록 영상을 scalar intensity로 축약하지 않고 전달.
-- live `PointCloudData` full buffer는 scene state에 보관하지 않음. `RangeFrame` 기준 display 변환으로 생성.
-- live `SurfaceMeshData` full buffer는 기본 미보관. `meta.retainSurfaceMesh=true`일 때만 scene state에 보관.
+- live `PointCloudData` full buffer is retained when supplied directly; otherwise PointCloud3D is derived from convertible `RangeFrame` or `SurfaceMeshData`.
+- live `SurfaceMeshData` full buffer is retained when supplied so Surface3D redisplay and PointCloud3D vertex fallback can use the same payload.
 - Surface3D 표시 source는 last-applied source(`RangeFrame`/`SurfaceMesh`/geometry)로 고정.
 - `VtkViewWidget`은 원본 `RangeFrame`/`PointCloudData` 중복 보관 금지.
 - public API는 Qt/basic STL/common data만 노출.
@@ -130,24 +128,24 @@
 - Surface3D/PointCloud3D 전환 중 picked marker는 유지하고 새 active data에서 nearest point로 재추적.
 - 3D view interaction 중 actor 교체 금지.
 - sensor별 initial view는 첫 3D payload 진입 또는 명시적 Reset View에만 적용.
+- Missing scene initial-view hints clear the previous sensor hint; stale Blaze/Stereo hints must not carry across sensor switches.
+- Reset View recomputes the camera from the current active VTK data bounds, then applies the current initial-view hint if present.
 - Surface3D/PointCloud3D 전환 중 camera reset 금지.
 
 ## Live Policy
 - `GraphicsScene3D`에 여러 resource가 있어도 현재 display mode resource만 backend apply.
 - live 3D는 `GraphicsEngine::setScene3D(GraphicsScene3D&&)`로 진입.
-- live 3D adapter는 `GraphicsEngine::scene3DRequest()` snapshot 기준 neutral raw payload만 생성.
-- `scene3DRequest()`는 worker thread 호출 시 GUI thread에서 blocking snapshot 생성.
+- live 3D adapter request는 host/controller 책임이다. GraphicsEngine은 acquisition request를 만들지 않는다.
+- host/controller는 camera-native `GraphicsScene3D` snapshot을 만든 뒤 `setScene3D`로 전달한다.
+- Live hot-frame updates must not emit long-task overlays for normal PointCloud/Surface conversion or VTK display refresh; overlays are reserved for explicit mode changes, file loads, and one-shot user-visible work.
 - GoPxL/Gocator live input is owned by the external `Gocator` project. The host app receives GDP data, converts it through the adapter, and queues neutral `GraphicsScene3D` into the engine.
 - Device-control UI, parameter writes, discovery/connect, and shutdown order stay outside this library.
 - Current hardware validation shows manual `192.168.1.10` info succeeds while SDK discovery fails immediately; keep discovery failure and direct reachability as separate states.
-- 3D payload 없음이면 request `RangeFrame`. 원인: neutral raw availability 발견.
-- `Image2D`에서 color scene payload가 있으면 request `ColorImage`만 요청. 원인: RGB 표시를 유지하면서 표시 무관 3D 변환 제거.
 - 최초 3D scene이 `ColorImage`와 `RangeFrame`을 함께 제공하면 `Image2D`를 초기 표시로 유지하고, color가 없을 때만 `Range2D`로 전환. 원인: Stereo color 입력이 depth 영상으로 가려지지 않아야 함.
-- `Range2D`는 `RangeFrame`, `Surface3D`는 active surface source 기준 `SurfaceMesh` 또는 `RangeFrame`, `PointCloud3D`는 RGB 포함 가능 `RangeFrame`.
-- request content는 adapter가 지원하지 않는 payload면 `std::nullopt` 가능. source별 fallback은 adapter 책임.
+- `Range2D`는 `RangeFrame`, `Surface3D`는 active surface source 기준 `SurfaceMesh` 또는 `RangeFrame`, `PointCloud3D`는 direct `PointCloudData`, convertible `RangeFrame`, or `SurfaceMesh` vertices.
+- adapter가 host/controller request content를 지원하지 못하면 `std::nullopt` 가능. source별 fallback은 adapter 책임.
 - acquisition cadence는 `cam->ready()` backpressure가 조절한다. `모든 프레임`은 current request/display context에서 admission된 frame 기준이다.
-- `setScene3D(surfaceMesh)`는 기본적으로 backend move apply 후 engine에는 availability/count만 유지.
-- 정적 surface mesh 재표시가 필요하면 adapter/caller가 `meta.retainSurfaceMesh=true` 설정.
+- `setScene3D(surfaceMesh)`는 engine state에 surface mesh를 보관하여 Surface3D 재표시와 PointCloud3D vertex fallback을 지원한다.
 - `surfaceMesh + rangeFrame` 동시 입력은 mesh를 explicit display source로 선택.
 - worker thread 호출 시 `GraphicsEngine` public setter가 GUI thread apply를 처리.
 - 3D interaction 중 `VtkViewWidget`은 live VTK buffer apply/render를 진행한다. interaction 전용 apply/render drop 없음.

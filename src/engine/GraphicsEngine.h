@@ -88,7 +88,6 @@ public:
 
     void setScene3D(const GraphicsScene3D& scene);
     void setScene3D(GraphicsScene3D&& scene);
-    [[nodiscard]] GraphicsScene3DRequest scene3DRequest() const noexcept;
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
 
@@ -159,12 +158,13 @@ private:
     void applyRangeFrame(RangeFrame&& frame);
     void applyPointCloud(PointCloudData&& cloud);
     void applyScene3D(GraphicsScene3D&& scene);
-    bool applyPointCloudFromRangeFrame();
-    void presentSurfaceFromRangeFrame(const RangeFrame& frame);
-    void presentPointCloud(const PointCloudData& cloud);
-    void presentPointCloud(PointCloudData&& cloud);
-    void presentSurfaceMesh(const SurfaceMeshData& mesh);
-    void presentSurfaceMesh(SurfaceMeshData&& mesh);
+    bool applyPointCloudFromRangeFrame(bool notifyTask = true);
+    bool applyPointCloudFromSurfaceMesh(bool notifyTask = true);
+    void presentSurfaceFromRangeFrame(const RangeFrame& frame, bool notifyTask = true);
+    void presentPointCloud(const PointCloudData& cloud, bool notifyTask = true);
+    void presentPointCloud(PointCloudData&& cloud, bool notifyTask = true);
+    void presentSurfaceMesh(const SurfaceMeshData& mesh, bool notifyTask = true);
+    void presentSurfaceMesh(SurfaceMeshData&& mesh, bool notifyTask = true);
     void beginVtkRenderTask(const QString& text);
     void beginLongTask(const QString& text);
     void endLongTask();
@@ -194,6 +194,8 @@ private:
      */
     [[nodiscard]] bool currentDisplayHasPayload() const noexcept;
     [[nodiscard]] bool hasPointCloudData() const noexcept;
+    [[nodiscard]] bool canBuildPointCloudFromRangeFrame() const noexcept;
+    [[nodiscard]] bool canBuildPointCloudFromSurfaceMesh() const noexcept;
     [[nodiscard]] bool hasSurfaceMeshPayload() const noexcept;
     [[nodiscard]] bool sceneSupportsDisplayMode(GraphicsDisplayMode mode) const noexcept;
     [[nodiscard]] GraphicsDisplayMode fallbackDisplayMode() const noexcept;
@@ -287,9 +289,9 @@ private:
     SurfaceRenderOptions m_surfaceRenderOptions;
     bool m_hasStandaloneSurfaceGeometryData = false;
     bool m_hasStandalonePointCloudGeometryData = false;
-    bool m_hasDirectPointCloudData = false;
     bool m_hasLiveSurfaceMeshData = false;
     std::size_t m_pointCloudPointCount = 0;
+    std::optional<PointCloudData> m_pointCloudData;
     std::optional<SurfaceMeshData> m_surfaceMeshData;
     SurfaceDisplaySource m_surfaceDisplaySource = SurfaceDisplaySource::None;
     std::optional<InitialView3D> m_surfaceInitialView;
