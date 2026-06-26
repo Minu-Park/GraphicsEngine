@@ -531,7 +531,7 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
             .arg(x)
             .arg(y)
             .arg(value)
-            .arg(value, 4, 16, QLatin1Char('0')).toUpper();
+            .arg(QString::number(value, 16).rightJustified(4, QLatin1Char('0')).toUpper());
     }
     else
     {
