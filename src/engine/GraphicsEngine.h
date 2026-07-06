@@ -13,6 +13,7 @@
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QString>
 #include <QTimer>
 #include <QWidget>
@@ -27,7 +28,7 @@ class QStackedLayout;
 class QVBoxLayout;
 class GraphicsEngineChrome;
 class AnalysisDialogManager;
-class ImageViewBackend;
+class MultiSourceImageBackend;
 class VtkViewBackend;
 
 /**
@@ -67,6 +68,25 @@ public:
      * 즉시 표시할 입력 이미지다. null image가 들어오면 현재 장면을 비운다.
      */
     void setImage(const QImage& image, const QString& sourcePixelText = QString());
+
+    /**
+     * Updates one named 2D source without exposing device-specific identity to
+     * the engine. The stable ID selects retained viewer state; title is display
+     * metadata and may change independently.
+     */
+    void setSourceImage(const QString& sourceId,
+                        const QImage& image,
+                        const QString& title = QString(),
+                        const QString& sourcePixelText = QString());
+
+    /** Removes one named source. An empty ID addresses the legacy default source. */
+    void removeSource(const QString& sourceId);
+    void setActiveSource(const QString& sourceId);
+    [[nodiscard]] QString activeSource() const;
+
+    /** Selects simultaneous grid presentation or a single-source selector. */
+    void setSourceLayout(GraphicsSourceLayout layout);
+    [[nodiscard]] GraphicsSourceLayout sourceLayout() const noexcept;
 
     /**
      * @brief organized range 데이터를 받아 현재 채널 기준 2D 이미지로 변환해 표시한다.
@@ -207,7 +227,7 @@ private:
      * 현재 FPS는 실제 render callback이 아니라 image/range/point cloud 같은
      * 새 입력 데이터가 engine에 유입된 시점을 기준으로 최근 1초 창에서 계산한다.
      */
-    void noteFramePresented();
+    void noteFramePresented(const QString& sourceId = QString());
 
     /**
      * @brief 최근 1초 입력 cadence를 사람이 읽는 FPS 문자열로 변환한다.
@@ -302,14 +322,14 @@ private:
     QVBoxLayout* m_rootLayout = nullptr;
     QStackedLayout* m_stackedLayout = nullptr;
     GraphicsEngineChrome* m_chrome = nullptr;
-    ImageViewBackend* m_imageBackend = nullptr;
+    MultiSourceImageBackend* m_imageBackend = nullptr;
     VtkViewBackend* m_vtkBackend = nullptr;
     AnalysisDialogManager* m_analysisDialogManager = nullptr;
     QString m_pointerStatusText;
     QString m_imageSourcePixelText;
-    // Sliding 1-second window for lightweight statusbar FPS reporting.
+    // Per-source sliding 1-second windows for active-view FPS reporting.
     QElapsedTimer m_frameRateTimer;
-    std::deque<qint64> m_framePresentationTimesMs;
+    QHash<QString, std::deque<qint64>> m_sourceFramePresentationTimesMs;
     QTimer* m_statusRefreshTimer = nullptr;
     QString m_cachedFpsText;
     qint64 m_lastFpsRefreshMs = -1;

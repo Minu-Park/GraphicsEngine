@@ -40,7 +40,10 @@ public:
     [[nodiscard]] QStatusBar* statusBar() const noexcept;
 
     void applyPalette(const QPalette& palette);
-    void rebuildToolBar(GraphicsDisplayMode mode, bool canSaveImage, const QList<QAction*>& activeViewActions);
+    void rebuildToolBar(GraphicsDisplayMode mode,
+                        bool canSaveImage,
+                        const QList<QAction*>& activeViewActions,
+                        QAction* groupEndViewAction = nullptr);
     void setSaveImageEnabled(bool enabled);
     void updateModeAvailability(bool hasImage, bool hasRange, bool hasSurface, bool hasPointCloud);
     void updateColorViewMenu(ColorLayerModel model, ImageColorView activeView, bool enabled);

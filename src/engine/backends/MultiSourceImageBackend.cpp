@@ -1,0 +1,679 @@
+#include "MultiSourceImageBackend.h"
+
+#include "engine/backends/ImageViewBackend.h"
+
+#include <QAction>
+#include <QEvent>
+#include <QGridLayout>
+#include <QLabel>
+#include <QMetaObject>
+#include <QSignalBlocker>
+#include <QSizePolicy>
+#include <QTabBar>
+#include <QVBoxLayout>
+
+#include <algorithm>
+#include <cmath>
+
+namespace
+{
+const QString kDefaultSourceId = QStringLiteral("__default__");
+
+QString normalizedSourceId(const QString& sourceId)
+{
+    const QString trimmed = sourceId.trimmed();
+    return trimmed.isEmpty() ? kDefaultSourceId : trimmed;
+}
+
+QString defaultTitle(const QString& sourceId)
+{
+    return sourceId == kDefaultSourceId ? QObject::tr("Default") : sourceId;
+}
+}
+
+MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
+    : QWidget(parent)
+{
+    auto* rootLayout = new QVBoxLayout(this);
+    rootLayout->setObjectName(QStringLiteral("GraphicsSourceRootLayout"));
+    rootLayout->setContentsMargins(0, 0, 0, 0);
+    rootLayout->setSpacing(0);
+
+    m_sourceControls = new QWidget(this);
+    m_sourceControls->setObjectName(QStringLiteral("GraphicsSourceControls"));
+    auto* sourceControlsLayout = new QVBoxLayout(m_sourceControls);
+    sourceControlsLayout->setObjectName(QStringLiteral("GraphicsSourceControlsLayout"));
+
+    m_tabBar = new QTabBar(m_sourceControls);
+    m_tabBar->setObjectName(QStringLiteral("GraphicsSourceTabBar"));
+    m_tabBar->setExpanding(false);
+    m_tabBar->setUsesScrollButtons(true);
+    m_tabBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    sourceControlsLayout->addWidget(m_tabBar);
+
+    m_sourceLayoutAction = new QAction(
+        QIcon(QStringLiteral(":/Resources/Icons/icons8-grid-48.png")),
+        tr("Grid view"),
+        this);
+    m_sourceLayoutAction->setObjectName(QStringLiteral("GraphicsSourceGridAction"));
+    m_sourceLayoutAction->setToolTip(tr("Grid view when checked; tab view when unchecked"));
+    m_sourceLayoutAction->setCheckable(true);
+    m_sourceLayoutAction->setChecked(true);
+    m_sourceLayoutAction->setVisible(false);
+
+    m_viewHost = new QWidget(this);
+    m_viewHost->setObjectName(QStringLiteral("GraphicsSourceViewHost"));
+    m_viewLayout = new QGridLayout(m_viewHost);
+    m_viewLayout->setObjectName(QStringLiteral("GraphicsSourceGridLayout"));
+    m_viewLayout->setContentsMargins(0, 0, 0, 0);
+    m_viewLayout->setSpacing(0);
+    rootLayout->addWidget(m_viewHost, 1);
+
+    SourceEntry& defaultSource = ensureSource(kDefaultSourceId, tr("Default"));
+    m_activeSourceId = defaultSource.id;
+
+    connect(m_sourceLayoutAction, &QAction::toggled, this, [this](const bool checked)
+    {
+        setSourceLayout(checked ? GraphicsSourceLayout::Grid : GraphicsSourceLayout::Tabs);
+    });
+    connect(m_tabBar, &QTabBar::currentChanged, this, [this](const int index)
+    {
+        if (index >= 0)
+        {
+            activate(m_tabBar->tabData(index).toString());
+        }
+    });
+
+    rebuildLayout();
+}
+
+void MultiSourceImageBackend::setImage(const QImage& image, const QString& sourcePixelText)
+{
+    SourceEntry& entry = ensureSource(kDefaultSourceId, tr("Default"));
+    const bool wasDisplayable = isDisplayable(entry);
+    entry.latestImage = image;
+    entry.latestSourcePixelText = sourcePixelText;
+    const bool shouldActivate = !image.isNull() && !isDisplayable(*activeEntry());
+    if (shouldActivate)
+    {
+        activate(entry.id);
+    }
+    else
+    {
+        if (m_sourceLayout == GraphicsSourceLayout::Grid || m_activeSourceId == entry.id)
+        {
+            applyLatestImage(entry);
+        }
+        if (wasDisplayable != isDisplayable(entry))
+        {
+            rebuildLayout();
+        }
+    }
+}
+
+void MultiSourceImageBackend::setSourceImage(const QString& sourceId,
+                                             const QString& title,
+                                             const QImage& image,
+                                             const QString& sourcePixelText)
+{
+    const QString id = normalizedSourceId(sourceId);
+    const SourceEntry* existing = source(id);
+    const bool isNewSource = existing == nullptr;
+    const bool wasDisplayable = existing != nullptr && isDisplayable(*existing);
+    const QString previousTitle = existing != nullptr ? existing->title : QString();
+    SourceEntry& entry = ensureSource(id, title.trimmed().isEmpty() ? defaultTitle(id) : title.trimmed());
+    entry.latestImage = image;
+    entry.latestSourcePixelText = sourcePixelText;
+    const bool shouldActivate = !image.isNull() && !isDisplayable(*activeEntry());
+    if (shouldActivate)
+    {
+        activate(id);
+    }
+    else
+    {
+        if (m_sourceLayout == GraphicsSourceLayout::Grid || m_activeSourceId == entry.id)
+        {
+            applyLatestImage(entry);
+        }
+        if (isNewSource
+            || wasDisplayable != isDisplayable(entry)
+            || previousTitle != entry.title)
+        {
+            rebuildLayout();
+        }
+    }
+}
+
+void MultiSourceImageBackend::removeSource(const QString& sourceId)
+{
+    const QString id = normalizedSourceId(sourceId);
+    for (qsizetype index = 0; index < m_sources.size(); ++index)
+    {
+        if (m_sources[index].id != id)
+        {
+            continue;
+        }
+
+        if (id == kDefaultSourceId)
+        {
+            m_sources[index].latestImage = {};
+            m_sources[index].latestSourcePixelText.clear();
+            m_sources[index].backend->clearData();
+        }
+        else
+        {
+            QWidget* page = m_sources[index].page;
+            m_viewLayout->removeWidget(page);
+            m_sources.removeAt(index);
+            delete page;
+        }
+
+        if (m_activeSourceId == id)
+        {
+            const auto visibleSources = displayableSources();
+            m_activeSourceId = visibleSources.isEmpty() ? kDefaultSourceId : visibleSources.front()->id;
+            applyLatestImage(*activeEntry());
+            emit activeSourceChanged(activeSource());
+        }
+        rebuildLayout();
+        return;
+    }
+}
+
+void MultiSourceImageBackend::setActiveSource(const QString& sourceId)
+{
+    activate(normalizedSourceId(sourceId));
+}
+
+QString MultiSourceImageBackend::activeSource() const
+{
+    return m_activeSourceId == kDefaultSourceId ? QString() : m_activeSourceId;
+}
+
+void MultiSourceImageBackend::setSourceLayout(const GraphicsSourceLayout layout)
+{
+    if (m_sourceLayout == layout)
+    {
+        return;
+    }
+    m_sourceLayout = layout;
+    if (m_sourceLayout == GraphicsSourceLayout::Grid)
+    {
+        for (SourceEntry& entry : m_sources)
+        {
+            applyLatestImage(entry);
+        }
+    }
+    else
+    {
+        applyLatestImage(*activeEntry());
+        releaseInactiveImageBackends();
+    }
+    rebuildLayout();
+}
+
+GraphicsSourceLayout MultiSourceImageBackend::sourceLayout() const noexcept
+{
+    return m_sourceLayout;
+}
+
+bool MultiSourceImageBackend::eventFilter(QObject* watched, QEvent* event)
+{
+    if (event && event->type() == QEvent::MouseButtonPress)
+    {
+        const QString sourceId = watched->property("graphicsSourceId").toString();
+        if (!sourceId.isEmpty() && sourceId != m_activeSourceId)
+        {
+            QMetaObject::invokeMethod(this, [this, sourceId]()
+            {
+                activate(sourceId);
+            }, Qt::QueuedConnection);
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+bool MultiSourceImageBackend::hasAnyDisplayableImage() const
+{
+    return !displayableSources().isEmpty();
+}
+
+QWidget* MultiSourceImageBackend::sourceControlsWidget() const noexcept
+{
+    return m_sourceControls;
+}
+
+void MultiSourceImageBackend::setSourceControlsAllowed(const bool allowed)
+{
+    if (m_sourceControlsAllowed == allowed)
+    {
+        return;
+    }
+    m_sourceControlsAllowed = allowed;
+    rebuildLayout();
+}
+
+void MultiSourceImageBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
+{
+    SourceEntry& entry = ensureSource(kDefaultSourceId, tr("Default"));
+    const bool wasDisplayable = isDisplayable(entry);
+    entry.latestImage = {};
+    entry.latestSourcePixelText.clear();
+    entry.backend->setRangeFrame(frame, channel);
+    if (m_activeSourceId != entry.id)
+    {
+        activate(entry.id);
+    }
+    else if (wasDisplayable != isDisplayable(entry))
+    {
+        rebuildLayout();
+    }
+}
+
+void MultiSourceImageBackend::setRangeDisplayOptions(const RangeImageDisplayOptions& options)
+{
+    activeBackend()->setRangeDisplayOptions(options);
+}
+
+void MultiSourceImageBackend::resetRangeDisplayState()
+{
+    activeBackend()->resetRangeDisplayState();
+}
+
+void MultiSourceImageBackend::setColorView(const ImageColorView view)
+{
+    activeBackend()->setColorView(view);
+}
+
+void MultiSourceImageBackend::setLineProfileLine(const QLine& line)
+{
+    activeBackend()->setLineProfileLine(line);
+}
+
+void MultiSourceImageBackend::clearData()
+{
+    while (m_sources.size() > 1)
+    {
+        QWidget* page = m_sources.back().page;
+        m_viewLayout->removeWidget(page);
+        m_sources.removeLast();
+        delete page;
+    }
+    m_sources.front().latestImage = {};
+    m_sources.front().latestSourcePixelText.clear();
+    m_sources.front().backend->clearData();
+    m_activeSourceId = kDefaultSourceId;
+    rebuildLayout();
+}
+
+void MultiSourceImageBackend::resetView(const GraphicsDisplayOptions& options)
+{
+    activeBackend()->resetView(options);
+}
+
+void MultiSourceImageBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
+{
+    m_displayOptions = options;
+    for (SourceEntry& entry : m_sources)
+    {
+        entry.backend->setDisplayOptions(options);
+    }
+}
+
+void MultiSourceImageBackend::saveCurrentImage(QWidget* dialogParent) const
+{
+    activeBackend()->saveCurrentImage(dialogParent);
+}
+
+QString MultiSourceImageBackend::statusSummary() const
+{
+    return activeBackend()->statusSummary();
+}
+
+ImageColorView MultiSourceImageBackend::colorView() const noexcept
+{
+    return activeBackend()->colorView();
+}
+
+QString MultiSourceImageBackend::colorViewText() const
+{
+    return activeBackend()->colorViewText();
+}
+
+ColorLayerModel MultiSourceImageBackend::colorLayerModel() const
+{
+    return activeBackend()->colorLayerModel();
+}
+
+bool MultiSourceImageBackend::hasColorLayerView() const
+{
+    return activeBackend()->hasColorLayerView();
+}
+
+bool MultiSourceImageBackend::hasDisplayableImage() const
+{
+    return activeBackend()->hasDisplayableImage();
+}
+
+QImage MultiSourceImageBackend::analysisSourceImage() const
+{
+    return activeBackend()->analysisSourceImage();
+}
+
+qreal MultiSourceImageBackend::zoomPercent() const noexcept
+{
+    return activeBackend()->zoomPercent();
+}
+
+ImageViewWidget* MultiSourceImageBackend::widget() const noexcept
+{
+    return activeBackend()->widget();
+}
+
+QAction* MultiSourceImageBackend::actionZoomIn() const noexcept
+{
+    return activeBackend()->actionZoomIn();
+}
+
+QAction* MultiSourceImageBackend::actionZoomOut() const noexcept
+{
+    return activeBackend()->actionZoomOut();
+}
+
+QAction* MultiSourceImageBackend::actionOriginal() const noexcept
+{
+    return activeBackend()->actionOriginal();
+}
+
+QAction* MultiSourceImageBackend::actionFit() const noexcept
+{
+    return activeBackend()->actionFit();
+}
+
+QAction* MultiSourceImageBackend::sourceLayoutAction() const noexcept
+{
+    return m_sourceLayoutAction;
+}
+
+MultiSourceImageBackend::SourceEntry* MultiSourceImageBackend::source(const QString& sourceId)
+{
+    const QString id = normalizedSourceId(sourceId);
+    for (SourceEntry& entry : m_sources)
+    {
+        if (entry.id == id)
+        {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+const MultiSourceImageBackend::SourceEntry* MultiSourceImageBackend::source(const QString& sourceId) const
+{
+    const QString id = normalizedSourceId(sourceId);
+    for (const SourceEntry& entry : m_sources)
+    {
+        if (entry.id == id)
+        {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::ensureSource(const QString& sourceId,
+                                                                            const QString& title)
+{
+    const QString id = normalizedSourceId(sourceId);
+    if (SourceEntry* existing = source(id))
+    {
+        if (!title.trimmed().isEmpty() && existing->title != title.trimmed())
+        {
+            existing->title = title.trimmed();
+            existing->titleLabel->setText(existing->title);
+        }
+        return *existing;
+    }
+
+    SourceEntry entry;
+    entry.id = id;
+    entry.title = title.trimmed().isEmpty() ? defaultTitle(id) : title.trimmed();
+    entry.page = new QWidget(m_viewHost);
+    entry.page->setObjectName(QStringLiteral("GraphicsSourcePage"));
+    auto* pageLayout = new QGridLayout(entry.page);
+    pageLayout->setObjectName(QStringLiteral("GraphicsSourcePageLayout"));
+    pageLayout->setContentsMargins(0, 0, 0, 0);
+    pageLayout->setSpacing(0);
+    entry.titleLabel = new QLabel(entry.title, entry.page);
+    entry.titleLabel->setObjectName(QStringLiteral("GraphicsSourceTitle"));
+    entry.backend = new ImageViewBackend(entry.page);
+    entry.backend->setDisplayOptions(m_displayOptions);
+    pageLayout->addWidget(entry.backend, 0, 0);
+    pageLayout->addWidget(entry.titleLabel, 0, 0, Qt::AlignLeft | Qt::AlignTop);
+    entry.titleLabel->raise();
+    m_sources.push_back(entry);
+    connectBackend(m_sources.back());
+    const QList<QObject*> sourceObjects = m_sources.back().page->findChildren<QObject*>();
+    m_sources.back().page->setProperty("graphicsSourceId", id);
+    m_sources.back().page->installEventFilter(this);
+    for (QObject* sourceObject : sourceObjects)
+    {
+        sourceObject->setProperty("graphicsSourceId", id);
+        sourceObject->installEventFilter(this);
+    }
+    return m_sources.back();
+}
+
+MultiSourceImageBackend::SourceEntry* MultiSourceImageBackend::activeEntry()
+{
+    if (SourceEntry* entry = source(m_activeSourceId))
+    {
+        return entry;
+    }
+    return &m_sources.front();
+}
+
+const MultiSourceImageBackend::SourceEntry* MultiSourceImageBackend::activeEntry() const
+{
+    if (const SourceEntry* entry = source(m_activeSourceId))
+    {
+        return entry;
+    }
+    return &m_sources.front();
+}
+
+ImageViewBackend* MultiSourceImageBackend::activeBackend()
+{
+    return activeEntry()->backend;
+}
+
+const ImageViewBackend* MultiSourceImageBackend::activeBackend() const
+{
+    return activeEntry()->backend;
+}
+
+QVector<MultiSourceImageBackend::SourceEntry*> MultiSourceImageBackend::displayableSources()
+{
+    QVector<SourceEntry*> result;
+    for (SourceEntry& entry : m_sources)
+    {
+        if (isDisplayable(entry))
+        {
+            result.push_back(&entry);
+        }
+    }
+    return result;
+}
+
+QVector<const MultiSourceImageBackend::SourceEntry*> MultiSourceImageBackend::displayableSources() const
+{
+    QVector<const SourceEntry*> result;
+    for (const SourceEntry& entry : m_sources)
+    {
+        if (isDisplayable(entry))
+        {
+            result.push_back(&entry);
+        }
+    }
+    return result;
+}
+
+bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
+{
+    return !entry.latestImage.isNull() || entry.backend->hasDisplayableImage();
+}
+
+void MultiSourceImageBackend::applyLatestImage(SourceEntry& entry)
+{
+    if (!entry.latestImage.isNull())
+    {
+        entry.backend->setImage(entry.latestImage, entry.latestSourcePixelText);
+    }
+    else if (entry.id != kDefaultSourceId)
+    {
+        entry.backend->clearData();
+    }
+}
+
+void MultiSourceImageBackend::releaseInactiveImageBackends()
+{
+    if (m_sourceLayout != GraphicsSourceLayout::Tabs)
+    {
+        return;
+    }
+    for (SourceEntry& entry : m_sources)
+    {
+        if (entry.id != m_activeSourceId && !entry.latestImage.isNull())
+        {
+            entry.backend->clearData();
+        }
+    }
+}
+
+void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
+{
+    const QString sourceId = entry.id;
+    connect(entry.backend, &ImageViewBackend::hoverInfoChanged, this, [this, sourceId](const QString& text)
+    {
+        if (m_activeSourceId == sourceId)
+        {
+            emit hoverInfoChanged(text);
+        }
+    });
+    connect(entry.backend, &ImageViewBackend::zoomChanged, this, [this, sourceId](const qreal zoom)
+    {
+        if (m_activeSourceId == sourceId)
+        {
+            emit zoomChanged(zoom);
+        }
+    });
+    connect(entry.backend,
+            &ImageViewBackend::analysisRequestCreated,
+            this,
+            [this, sourceId](const AnalysisRequest& request)
+            {
+                activate(sourceId);
+                emit analysisRequestCreated(request);
+            });
+    connect(entry.backend,
+            &ImageViewBackend::analysisViewsClearRequested,
+            this,
+            &MultiSourceImageBackend::analysisViewsClearRequested);
+}
+
+void MultiSourceImageBackend::rebuildLayout()
+{
+    QVector<SourceEntry*> visibleSources = displayableSources();
+    if (visibleSources.isEmpty())
+    {
+        visibleSources.push_back(&m_sources.front());
+    }
+
+    if (!source(m_activeSourceId) || !isDisplayable(*activeEntry()))
+    {
+        m_activeSourceId = visibleSources.front()->id;
+        applyLatestImage(*activeEntry());
+    }
+
+    for (SourceEntry& entry : m_sources)
+    {
+        m_viewLayout->removeWidget(entry.page);
+        entry.page->hide();
+    }
+
+    const bool multipleSources = visibleSources.size() > 1;
+    m_sourceControls->setVisible(
+        multipleSources
+        && m_sourceControlsAllowed
+        && m_sourceLayout == GraphicsSourceLayout::Tabs);
+    m_sourceLayoutAction->setVisible(multipleSources && m_sourceControlsAllowed);
+    m_tabBar->setVisible(multipleSources && m_sourceLayout == GraphicsSourceLayout::Tabs);
+    synchronizeSelectors(visibleSources);
+    if (m_hasMultipleSources != multipleSources)
+    {
+        m_hasMultipleSources = multipleSources;
+        emit multiSourceAvailabilityChanged(multipleSources);
+    }
+
+    if (multipleSources && m_sourceLayout == GraphicsSourceLayout::Grid)
+    {
+        const int columns = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(visibleSources.size()))));
+        for (int index = 0; index < visibleSources.size(); ++index)
+        {
+            SourceEntry* entry = visibleSources[index];
+            entry->titleLabel->show();
+            m_viewLayout->addWidget(entry->page, index / columns, index % columns);
+            entry->page->show();
+        }
+        return;
+    }
+
+    SourceEntry* entry = activeEntry();
+    entry->titleLabel->hide();
+    m_viewLayout->addWidget(entry->page, 0, 0);
+    entry->page->show();
+}
+
+void MultiSourceImageBackend::synchronizeSelectors(const QVector<SourceEntry*>& visibleSources)
+{
+    const QSignalBlocker tabBlocker(m_tabBar);
+    const QSignalBlocker layoutBlocker(m_sourceLayoutAction);
+
+    while (m_tabBar->count() > 0)
+    {
+        m_tabBar->removeTab(m_tabBar->count() - 1);
+    }
+    int activeIndex = 0;
+    for (int index = 0; index < visibleSources.size(); ++index)
+    {
+        SourceEntry* entry = visibleSources[index];
+        const int tabIndex = m_tabBar->addTab(entry->title);
+        m_tabBar->setTabData(tabIndex, entry->id);
+        if (entry->id == m_activeSourceId)
+        {
+            activeIndex = index;
+        }
+    }
+    m_tabBar->setCurrentIndex(activeIndex);
+    m_sourceLayoutAction->setChecked(m_sourceLayout == GraphicsSourceLayout::Grid);
+}
+
+void MultiSourceImageBackend::activate(const QString& sourceId)
+{
+    SourceEntry* entry = source(sourceId);
+    if (!entry || m_activeSourceId == entry->id)
+    {
+        return;
+    }
+    SourceEntry* previousEntry = activeEntry();
+    m_activeSourceId = entry->id;
+    if (m_sourceLayout == GraphicsSourceLayout::Tabs
+        && previousEntry != entry
+        && !previousEntry->latestImage.isNull())
+    {
+        previousEntry->backend->clearData();
+    }
+    applyLatestImage(*entry);
+    rebuildLayout();
+    emit activeSourceChanged(activeSource());
+}

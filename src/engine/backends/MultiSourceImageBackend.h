@@ -1,0 +1,118 @@
+#pragma once
+
+#include "engine/GraphicsSceneTypes.h"
+#include "engine/analysis/AnalysisTypes.h"
+#include "graphics/data/GraphicsRenderOptions.h"
+
+#include <QImage>
+#include <QString>
+#include <QVector>
+#include <QWidget>
+
+class QAction;
+class QEvent;
+class QGridLayout;
+class QLabel;
+class QTabBar;
+class ImageViewBackend;
+class ImageViewWidget;
+
+class MultiSourceImageBackend final : public QWidget
+{
+    Q_OBJECT
+
+public:
+    explicit MultiSourceImageBackend(QWidget* parent = nullptr);
+
+    void setImage(const QImage& image, const QString& sourcePixelText = QString());
+    void setSourceImage(const QString& sourceId,
+                        const QString& title,
+                        const QImage& image,
+                        const QString& sourcePixelText = QString());
+    void removeSource(const QString& sourceId);
+    void setActiveSource(const QString& sourceId);
+    [[nodiscard]] QString activeSource() const;
+    void setSourceLayout(GraphicsSourceLayout layout);
+    [[nodiscard]] GraphicsSourceLayout sourceLayout() const noexcept;
+    [[nodiscard]] bool hasAnyDisplayableImage() const;
+    [[nodiscard]] QWidget* sourceControlsWidget() const noexcept;
+    void setSourceControlsAllowed(bool allowed);
+
+    void setRangeFrame(const RangeFrame& frame, RangeFrameChannel channel);
+    void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
+    void resetRangeDisplayState();
+    void setColorView(ImageColorView view);
+    void setLineProfileLine(const QLine& line);
+    void clearData();
+    void resetView(const GraphicsDisplayOptions& options);
+    void setDisplayOptions(const GraphicsDisplayOptions& options);
+    void saveCurrentImage(QWidget* dialogParent = nullptr) const;
+
+    [[nodiscard]] QString statusSummary() const;
+    [[nodiscard]] ImageColorView colorView() const noexcept;
+    [[nodiscard]] QString colorViewText() const;
+    [[nodiscard]] ColorLayerModel colorLayerModel() const;
+    [[nodiscard]] bool hasColorLayerView() const;
+    [[nodiscard]] bool hasDisplayableImage() const;
+    [[nodiscard]] QImage analysisSourceImage() const;
+    [[nodiscard]] qreal zoomPercent() const noexcept;
+
+    [[nodiscard]] ImageViewWidget* widget() const noexcept;
+    [[nodiscard]] QAction* actionZoomIn() const noexcept;
+    [[nodiscard]] QAction* actionZoomOut() const noexcept;
+    [[nodiscard]] QAction* actionOriginal() const noexcept;
+    [[nodiscard]] QAction* actionFit() const noexcept;
+    [[nodiscard]] QAction* sourceLayoutAction() const noexcept;
+
+signals:
+    void analysisRequestCreated(AnalysisRequest request);
+    void analysisViewsClearRequested();
+    void hoverInfoChanged(const QString& text);
+    void zoomChanged(qreal zoomPercent);
+    void activeSourceChanged(const QString& sourceId);
+    void multiSourceAvailabilityChanged(bool available);
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    struct SourceEntry
+    {
+        QString id;
+        QString title;
+        QWidget* page = nullptr;
+        QLabel* titleLabel = nullptr;
+        ImageViewBackend* backend = nullptr;
+        QImage latestImage;
+        QString latestSourcePixelText;
+    };
+
+    SourceEntry* source(const QString& sourceId);
+    const SourceEntry* source(const QString& sourceId) const;
+    SourceEntry& ensureSource(const QString& sourceId, const QString& title);
+    SourceEntry* activeEntry();
+    const SourceEntry* activeEntry() const;
+    ImageViewBackend* activeBackend();
+    const ImageViewBackend* activeBackend() const;
+    QVector<SourceEntry*> displayableSources();
+    QVector<const SourceEntry*> displayableSources() const;
+    [[nodiscard]] bool isDisplayable(const SourceEntry& entry) const;
+    void applyLatestImage(SourceEntry& entry);
+    void releaseInactiveImageBackends();
+    void connectBackend(SourceEntry& entry);
+    void rebuildLayout();
+    void synchronizeSelectors(const QVector<SourceEntry*>& visibleSources);
+    void activate(const QString& sourceId);
+
+    QVector<SourceEntry> m_sources;
+    QString m_activeSourceId;
+    GraphicsSourceLayout m_sourceLayout = GraphicsSourceLayout::Grid;
+    GraphicsDisplayOptions m_displayOptions;
+    QAction* m_sourceLayoutAction = nullptr;
+    QTabBar* m_tabBar = nullptr;
+    QWidget* m_sourceControls = nullptr;
+    QWidget* m_viewHost = nullptr;
+    QGridLayout* m_viewLayout = nullptr;
+    bool m_sourceControlsAllowed = true;
+    bool m_hasMultipleSources = false;
+};

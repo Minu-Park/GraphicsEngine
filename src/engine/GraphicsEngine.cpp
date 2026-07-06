@@ -1,6 +1,6 @@
 #include "GraphicsEngine.h"
 
-#include "engine/backends/ImageViewBackend.h"
+#include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/VtkViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/color/ColorLayerCatalog.h"
@@ -101,7 +101,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     , m_rootLayout(new QVBoxLayout(this))
     , m_stackedLayout(new QStackedLayout())
     , m_chrome(new GraphicsEngineChrome(this))
-    , m_imageBackend(new ImageViewBackend(this))
+    , m_imageBackend(new MultiSourceImageBackend(this))
     , m_vtkBackend(createVtkBackend(this))
     , m_analysisDialogManager(new AnalysisDialogManager(this, this))
     , m_statusRefreshTimer(new QTimer(this))
@@ -119,6 +119,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     // stay focused on payload rendering and interaction only.
     m_rootLayout->addWidget(m_chrome->toolBar());
     m_rootLayout->addWidget(backendHost, 1);
+    m_rootLayout->addWidget(m_imageBackend->sourceControlsWidget());
     m_rootLayout->addWidget(m_chrome->statusBar());
 
     connect(m_chrome, &GraphicsEngineChrome::openFileRequested, this, &GraphicsEngine::openFileFromDialog);
@@ -127,22 +128,44 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     connect(m_chrome, &GraphicsEngineChrome::colorViewRequested, this, &GraphicsEngine::setColorView);
     connect(m_chrome, &GraphicsEngineChrome::rangeChannelRequested, this, &GraphicsEngine::setActiveChannel);
 
-    connect(m_imageBackend, &ImageViewBackend::hoverInfoChanged, this, [this](const QString& text)
+    connect(m_imageBackend, &MultiSourceImageBackend::hoverInfoChanged, this, [this](const QString& text)
     {
         if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
         {
             setPointerStatusText(text);
         }
     });
-    connect(m_imageBackend, &ImageViewBackend::zoomChanged, this, [this](const qreal)
+    connect(m_imageBackend, &MultiSourceImageBackend::zoomChanged, this, [this](const qreal)
     {
         if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
         {
             refreshStatusBar();
         }
     });
-    connect(m_imageBackend, &ImageViewBackend::analysisRequestCreated, this, &GraphicsEngine::showAnalysisFromRequest);
-    connect(m_imageBackend, &ImageViewBackend::analysisViewsClearRequested, this, &GraphicsEngine::closeActiveAnalysisViews);
+    connect(m_imageBackend, &MultiSourceImageBackend::analysisRequestCreated, this, &GraphicsEngine::showAnalysisFromRequest);
+    connect(m_imageBackend, &MultiSourceImageBackend::analysisViewsClearRequested, this, &GraphicsEngine::closeActiveAnalysisViews);
+    connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this]()
+    {
+        m_colorView = m_imageBackend->colorView();
+        m_cachedFpsText.clear();
+        m_lastFpsRefreshMs = -1;
+        rebuildToolBar();
+        updateModeActions();
+        refreshStatusBar();
+    });
+    connect(m_imageBackend,
+            &MultiSourceImageBackend::multiSourceAvailabilityChanged,
+            this,
+            [this]()
+            {
+                QMetaObject::invokeMethod(this, [this]()
+                {
+                    if (m_displayMode == GraphicsDisplayMode::Image2D)
+                    {
+                        rebuildToolBar();
+                    }
+                }, Qt::QueuedConnection);
+            });
     connect(m_analysisDialogManager,
             &AnalysisDialogManager::lineProfileLineEdited,
             this,
@@ -326,6 +349,7 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
     {
         m_sceneState.image.reset();
         m_imageSourcePixelText.clear();
+        m_imageBackend->setImage(QImage());
     }
     else
     {
@@ -367,7 +391,7 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
         }
         else
         {
-            m_imageBackend->clearData();
+            m_imageBackend->removeSource(QString());
         }
 
         updateModeActions();
@@ -375,6 +399,92 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
         refreshStatusBar();
 
     }
+}
+
+void GraphicsEngine::setSourceImage(const QString& sourceId,
+                                    const QImage& image,
+                                    const QString& title,
+                                    const QString& sourcePixelText)
+{
+    if (sourceId.trimmed().isEmpty())
+    {
+        setImage(image, sourcePixelText);
+        return;
+    }
+    if (thread() != QThread::currentThread())
+    {
+        QMetaObject::invokeMethod(this, [this, sourceId, image, title, sourcePixelText]()
+        {
+            setSourceImage(sourceId, image, title, sourcePixelText);
+        }, Qt::BlockingQueuedConnection);
+        return;
+    }
+
+    if (image.isNull())
+    {
+        removeSource(sourceId);
+        return;
+    }
+
+    const bool modeChanged = m_displayMode != GraphicsDisplayMode::Image2D;
+    m_hasStandaloneSurfaceGeometryData = false;
+    m_hasStandalonePointCloudGeometryData = false;
+    m_pointCloudData.reset();
+    m_hasLiveSurfaceMeshData = false;
+    m_sceneState.rangeFrame.reset();
+    m_surfaceMeshData.reset();
+    m_surfaceDisplaySource = SurfaceDisplaySource::None;
+    m_surfaceInitialView.reset();
+    m_pointCloudInitialView.reset();
+    m_pointCloudPointCount = 0;
+    m_surfaceMeshPointCount = 0;
+    m_surfaceMeshTriangleCount = 0;
+
+    const QString normalizedSourceId = sourceId.trimmed();
+    m_imageBackend->setSourceImage(normalizedSourceId, title, image, sourcePixelText);
+    noteFramePresented(normalizedSourceId);
+    m_displayMode = GraphicsDisplayMode::Image2D;
+    if (modeChanged)
+    {
+        refreshVisibleBackend();
+        emit displayModeChanged(m_displayMode);
+    }
+}
+
+void GraphicsEngine::removeSource(const QString& sourceId)
+{
+    if (thread() != QThread::currentThread())
+    {
+        QMetaObject::invokeMethod(this, [this, sourceId]()
+        {
+            removeSource(sourceId);
+        }, Qt::BlockingQueuedConnection);
+        return;
+    }
+    m_imageBackend->removeSource(sourceId);
+    m_sourceFramePresentationTimesMs.remove(sourceId.trimmed());
+    updateModeActions();
+    refreshStatusBar();
+}
+
+void GraphicsEngine::setActiveSource(const QString& sourceId)
+{
+    m_imageBackend->setActiveSource(sourceId);
+}
+
+QString GraphicsEngine::activeSource() const
+{
+    return m_imageBackend->activeSource();
+}
+
+void GraphicsEngine::setSourceLayout(const GraphicsSourceLayout layout)
+{
+    m_imageBackend->setSourceLayout(layout);
+}
+
+GraphicsSourceLayout GraphicsEngine::sourceLayout() const noexcept
+{
+    return m_imageBackend->sourceLayout();
 }
 
 void GraphicsEngine::setRangeFrame(const RangeFrame& frame)
@@ -467,7 +577,7 @@ void GraphicsEngine::applyRangeFrame(RangeFrame&& frame)
         }
         else
         {
-            m_imageBackend->clearData();
+            m_imageBackend->removeSource(QString());
         }
 
         if (!hadRange)
@@ -541,7 +651,7 @@ void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
     {
         m_displayMode = GraphicsDisplayMode::Surface3D;
     }
-    else if (hasValidImage(m_sceneState))
+    else if (m_imageBackend->hasAnyDisplayableImage())
     {
         m_displayMode = GraphicsDisplayMode::Image2D;
     }
@@ -1042,7 +1152,7 @@ void GraphicsEngine::setDisplayMode(const GraphicsDisplayMode mode)
     switch (mode)
     {
     case GraphicsDisplayMode::Image2D:
-        if (!hasValidImage(m_sceneState))
+        if (!m_imageBackend->hasAnyDisplayableImage())
         {
             return;
         }
@@ -1106,7 +1216,7 @@ void GraphicsEngine::setColorView(const ImageColorView view)
     }
 
     m_colorView = view;
-    if (m_displayMode == GraphicsDisplayMode::Image2D && hasValidImage(m_sceneState))
+    if (m_displayMode == GraphicsDisplayMode::Image2D && m_imageBackend->hasAnyDisplayableImage())
     {
         m_imageBackend->setColorView(m_colorView);
         m_colorView = m_imageBackend->colorView();
@@ -1155,7 +1265,7 @@ void GraphicsEngine::clearData()
     m_imageSourcePixelText.clear();
     m_imageBackend->clearData();
     m_vtkBackend->clearData();
-    m_framePresentationTimesMs.clear();
+    m_sourceFramePresentationTimesMs.clear();
     m_cachedFpsText.clear();
     m_lastFpsRefreshMs = -1;
     refreshVisibleBackend();
@@ -1229,6 +1339,7 @@ void GraphicsEngine::refreshVisibleBackend()
     switch (m_displayMode)
     {
     case GraphicsDisplayMode::Image2D:
+        m_imageBackend->setSourceControlsAllowed(true);
         m_stackedLayout->setCurrentWidget(m_imageBackend);
         if (hasValidImage(m_sceneState))
         {
@@ -1236,13 +1347,14 @@ void GraphicsEngine::refreshVisibleBackend()
             m_imageBackend->setColorView(m_colorView);
             m_colorView = m_imageBackend->colorView();
         }
-        else
+        else if (!m_imageBackend->hasAnyDisplayableImage())
         {
             m_imageBackend->clearData();
         }
         break;
 
     case GraphicsDisplayMode::Range2D:
+        m_imageBackend->setSourceControlsAllowed(false);
         m_stackedLayout->setCurrentWidget(m_imageBackend);
         if (hasValidRangeFrame(m_sceneState))
         {
@@ -1255,6 +1367,7 @@ void GraphicsEngine::refreshVisibleBackend()
         break;
 
     case GraphicsDisplayMode::Surface3D:
+        m_imageBackend->setSourceControlsAllowed(false);
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
         if (m_surfaceDisplaySource == SurfaceDisplaySource::SurfaceMesh)
         {
@@ -1290,6 +1403,7 @@ void GraphicsEngine::refreshVisibleBackend()
         break;
 
     case GraphicsDisplayMode::PointCloud3D:
+        m_imageBackend->setSourceControlsAllowed(false);
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
         if (m_pointCloudData.has_value())
         {
@@ -1320,7 +1434,16 @@ void GraphicsEngine::refreshVisibleBackend()
 void GraphicsEngine::rebuildToolBar()
 {
     QList<QAction*> activeViewActions;
-    if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
+    if (m_displayMode == GraphicsDisplayMode::Image2D)
+    {
+        activeViewActions = {
+            m_imageBackend->actionZoomIn(),
+            m_imageBackend->actionZoomOut(),
+            m_imageBackend->actionOriginal(),
+            m_imageBackend->actionFit()
+        };
+    }
+    else if (m_displayMode == GraphicsDisplayMode::Range2D)
     {
         activeViewActions = {
             m_imageBackend->actionZoomIn(),
@@ -1347,13 +1470,16 @@ void GraphicsEngine::rebuildToolBar()
         m_displayMode,
         (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
             && m_imageBackend->hasDisplayableImage(),
-        activeViewActions);
+        activeViewActions,
+        m_displayMode == GraphicsDisplayMode::Image2D
+            ? m_imageBackend->sourceLayoutAction()
+            : nullptr);
     refreshToolBarSummary();
 }
 
 void GraphicsEngine::updateModeActions()
 {
-    const bool hasImage = hasValidImage(m_sceneState);
+    const bool hasImage = hasValidImage(m_sceneState) || m_imageBackend->hasAnyDisplayableImage();
     const bool hasRange = hasValidRangeFrame(m_sceneState);
     const bool hasSurface = hasRange || m_hasStandaloneSurfaceGeometryData || hasSurfaceMeshPayload();
     const bool hasPointCloud = hasPointCloudData();
@@ -1393,7 +1519,7 @@ bool GraphicsEngine::currentDisplayHasPayload() const noexcept
     switch (m_displayMode)
     {
     case GraphicsDisplayMode::Image2D:
-        return hasValidImage(m_sceneState) && m_imageBackend->hasDisplayableImage();
+        return m_imageBackend->hasAnyDisplayableImage();
     case GraphicsDisplayMode::Range2D:
         return hasValidRangeFrame(m_sceneState);
     case GraphicsDisplayMode::Surface3D:
@@ -1434,7 +1560,7 @@ bool GraphicsEngine::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) co
     switch (mode)
     {
     case GraphicsDisplayMode::Image2D:
-        return hasValidImage(m_sceneState);
+        return m_imageBackend->hasAnyDisplayableImage();
     case GraphicsDisplayMode::Range2D:
         return hasValidRangeFrame(m_sceneState);
     case GraphicsDisplayMode::Surface3D:
@@ -1448,7 +1574,7 @@ bool GraphicsEngine::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) co
 
 GraphicsDisplayMode GraphicsEngine::fallbackDisplayMode() const noexcept
 {
-    if (hasValidImage(m_sceneState))
+    if (m_imageBackend->hasAnyDisplayableImage())
     {
         return GraphicsDisplayMode::Image2D;
     }
@@ -1468,7 +1594,7 @@ GraphicsDisplayMode GraphicsEngine::fallbackDisplayMode() const noexcept
     return GraphicsDisplayMode::Image2D;
 }
 
-void GraphicsEngine::noteFramePresented()
+void GraphicsEngine::noteFramePresented(const QString& sourceId)
 {
     if (!m_frameRateTimer.isValid())
     {
@@ -1476,13 +1602,14 @@ void GraphicsEngine::noteFramePresented()
     }
 
     const qint64 nowMs = m_frameRateTimer.elapsed();
-    m_framePresentationTimesMs.push_back(nowMs);
+    std::deque<qint64>& presentationTimes = m_sourceFramePresentationTimesMs[sourceId];
+    presentationTimes.push_back(nowMs);
 
     // Keep only the recent cadence window so the statusbar reflects live input
     // rate instead of a long-running average that reacts too slowly.
-    while (!m_framePresentationTimesMs.empty() && (nowMs - m_framePresentationTimesMs.front()) > 1000)
+    while (!presentationTimes.empty() && (nowMs - presentationTimes.front()) > 1000)
     {
-        m_framePresentationTimesMs.pop_front();
+        presentationTimes.pop_front();
     }
 }
 
@@ -1528,7 +1655,7 @@ QString GraphicsEngine::colorViewText() const
         }
     }
 
-    if (m_displayMode != GraphicsDisplayMode::Image2D || !hasValidImage(m_sceneState))
+    if (m_displayMode != GraphicsDisplayMode::Image2D || !m_imageBackend->hasAnyDisplayableImage())
     {
         return {};
     }
@@ -1557,9 +1684,20 @@ QString GraphicsEngine::fpsText()
     }
 
     const qint64 nowMs = m_frameRateTimer.elapsed();
-    while (!m_framePresentationTimesMs.empty() && (nowMs - m_framePresentationTimesMs.front()) > 1000)
+    const QString sourceId = m_displayMode == GraphicsDisplayMode::Image2D
+        ? m_imageBackend->activeSource()
+        : QString();
+    auto sourceTimes = m_sourceFramePresentationTimesMs.find(sourceId);
+    if (sourceTimes == m_sourceFramePresentationTimesMs.end())
     {
-        m_framePresentationTimesMs.pop_front();
+        m_cachedFpsText.clear();
+        return {};
+    }
+
+    std::deque<qint64>& presentationTimes = sourceTimes.value();
+    while (!presentationTimes.empty() && (nowMs - presentationTimes.front()) > 1000)
+    {
+        presentationTimes.pop_front();
     }
 
     if (m_lastFpsRefreshMs >= 0 && (nowMs - m_lastFpsRefreshMs) < 500)
@@ -1568,20 +1706,20 @@ QString GraphicsEngine::fpsText()
     }
 
     m_lastFpsRefreshMs = nowMs;
-    if (m_framePresentationTimesMs.size() < 2)
+    if (presentationTimes.size() < 2)
     {
         m_cachedFpsText.clear();
         return {};
     }
 
-    const qint64 durationMs = m_framePresentationTimesMs.back() - m_framePresentationTimesMs.front();
+    const qint64 durationMs = presentationTimes.back() - presentationTimes.front();
     if (durationMs <= 0)
     {
         m_cachedFpsText.clear();
         return {};
     }
 
-    const double frames = static_cast<double>(m_framePresentationTimesMs.size() - 1);
+    const double frames = static_cast<double>(presentationTimes.size() - 1);
     const double fps = frames * 1000.0 / static_cast<double>(durationMs);
     m_cachedFpsText = tr("FPS %1").arg(QString::number(fps, 'f', 1));
     return m_cachedFpsText;
@@ -1716,7 +1854,7 @@ void GraphicsEngine::closeActiveAnalysisViews()
 
 bool GraphicsEngine::has2DData() const noexcept
 {
-    return hasValidImage(m_sceneState) || hasValidRangeFrame(m_sceneState);
+    return m_imageBackend->hasAnyDisplayableImage() || hasValidRangeFrame(m_sceneState);
 }
 
 bool GraphicsEngine::has3DData() const noexcept
