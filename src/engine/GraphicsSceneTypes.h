@@ -30,6 +30,14 @@ enum class GraphicsDisplayMode
     PointCloud3D
 };
 
+enum class GraphicsSourceLayout
+{
+    /** Show every displayable source simultaneously. */
+    Grid,
+    /** Show one source selected by a tab bar. */
+    Tabs
+};
+
 /**
  * @brief RangeFrame에서 어떤 채널을 2D/3D 표시의 기준값으로 사용할지 정의한다.
  *

@@ -109,7 +109,8 @@ void GraphicsEngineChrome::applyPalette(const QPalette& palette)
 
 void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
                                           const bool canSaveImage,
-                                          const QList<QAction*>& activeViewActions)
+                                          const QList<QAction*>& activeViewActions,
+                                          QAction* groupEndViewAction)
 {
     m_toolBar->clear();
 
@@ -138,10 +139,15 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
             }
         }
     }
+    const bool hasGroupEndAction = groupEndViewAction != nullptr && groupEndViewAction->isVisible();
+    m_toolBar->addSeparator();
+    if (hasGroupEndAction)
+    {
+        m_toolBar->addAction(groupEndViewAction);
+    }
 
     auto* headerSpacer = new QWidget(m_toolBar);
     headerSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    m_toolBar->addSeparator();
     m_toolBar->addWidget(headerSpacer);
     m_toolBar->addAction(m_toolbarBrandAction);
 
@@ -621,13 +627,12 @@ void GraphicsEngineChrome::buildWidgets()
     m_toolbarBrandAction->setDefaultWidget(m_toolbarBrandWidget);
     m_statusModeLabel->setObjectName(QStringLiteral("EngineStatusMode"));
     m_statusSummaryLabel->setObjectName(QStringLiteral("EngineStatusSummary"));
-    m_statusSummaryLabel->setProperty("statusRole", QStringLiteral("message"));
     m_statusPointerLabel->setObjectName(QStringLiteral("EngineStatusPointer"));
     m_statusZoomLabel->setObjectName(QStringLiteral("EngineStatusZoom"));
     m_statusFpsLabel->setObjectName(QStringLiteral("EngineStatusFps"));
     m_statusModeButton->setObjectName(QStringLiteral("EngineStatusModeButton"));
     m_statusViewButton->setObjectName(QStringLiteral("EngineStatusViewButton"));
-    m_statusSummaryLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_statusSummaryLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     m_statusPointerLabel->setMinimumWidth(0);
     m_statusPointerLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_statusModeButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
@@ -647,7 +652,7 @@ void GraphicsEngineChrome::buildWidgets()
     // hover/telemetry remain in the trailing permanent widgets.
     m_statusBar->addWidget(m_statusModeButton);
     m_statusBar->addWidget(m_statusViewButton);
-    m_statusBar->addWidget(m_statusSummaryLabel, 1);
+    m_statusBar->addWidget(m_statusSummaryLabel);
     m_statusBar->addPermanentWidget(m_statusPointerLabel);
     m_statusBar->addPermanentWidget(m_statusFpsLabel);
     m_statusBar->addPermanentWidget(m_statusZoomLabel);
