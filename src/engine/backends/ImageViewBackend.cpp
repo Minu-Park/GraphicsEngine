@@ -23,7 +23,7 @@
 
 namespace
 {
-Q_LOGGING_CATEGORY(lcImageViewPerf, "graphicsengine.image.perf")
+Q_LOGGING_CATEGORY(lcImageViewPerf, "graphicsengine.image.perf", QtWarningMsg)
 
 constexpr int kOpenMpRowThreshold = 128;
 
