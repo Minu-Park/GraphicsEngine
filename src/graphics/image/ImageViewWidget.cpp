@@ -507,7 +507,7 @@ private:
             uniform bool mono;
             uniform int bayerPattern;
             uniform float valueScale;
-            uniform bool packed;
+            uniform bool packedUpload;
             uniform int packedBitDepth;
             uniform int packedComponents;
             uniform bool packedBgr;
@@ -549,7 +549,7 @@ private:
             float rawAt(ivec2 coord, ivec2 size)
             {
                 ivec2 clampedCoord = clamp(coord, ivec2(0), size - ivec2(1));
-                if (packed) {
+                if (packedUpload) {
                     return packedValueAt(clampedCoord, 0);
                 }
                 return clamp(texelFetch(frameTexture, clampedCoord, 0).r * valueScale, 0.0, 1.0);
@@ -557,9 +557,11 @@ private:
 
             vec3 bayerPreviewRgb()
             {
-                ivec2 size = packed
-                    ? ivec2(int(imageWidth), int(imageHeight))
-                    : textureSize(frameTexture, 0);
+                ivec2 imageSize = textureSize(frameTexture, 0);
+                if (packedUpload) {
+                    imageSize = ivec2(int(imageWidth), int(imageHeight));
+                }
+                ivec2 size = imageSize;
                 ivec2 coord = clamp(ivec2(floor(vTexCoord * vec2(size))), ivec2(0), size - ivec2(1));
                 ivec2 base = (coord / 2) * 2;
                 float topLeft = rawAt(base, size);
@@ -581,7 +583,7 @@ private:
 
             void main()
             {
-                if (packed && bayerPattern < 0 && packedComponents >= 3) {
+                if (packedUpload && bayerPattern < 0 && packedComponents >= 3) {
                     ivec2 size = textureSize(frameTexture, 0);
                     ivec2 coord = clamp(ivec2(floor(vTexCoord * vec2(imageWidth, float(size.y)))), ivec2(0), ivec2(int(imageWidth) - 1, size.y - 1));
                     float first = packedValueAt(coord, 0);
@@ -590,7 +592,7 @@ private:
                     fragColor = packedBgr ? vec4(third, green, first, 1.0) : vec4(first, green, third, 1.0);
                     return;
                 }
-                if (packed && bayerPattern < 0) {
+                if (packedUpload && bayerPattern < 0) {
                     ivec2 size = textureSize(frameTexture, 0);
                     ivec2 coord = clamp(ivec2(floor(vTexCoord * vec2(imageWidth, float(size.y)))), ivec2(0), ivec2(int(imageWidth) - 1, size.y - 1));
                     float value = packedValueAt(coord, 0);
@@ -621,7 +623,7 @@ private:
             uniform bool mono;
             uniform int bayerPattern;
             uniform float valueScale;
-            uniform bool packed;
+            uniform bool packedUpload;
             uniform int packedBitDepth;
             uniform int packedComponents;
             uniform bool packedBgr;
@@ -663,7 +665,7 @@ private:
             float rawAt(ivec2 coord, ivec2 size)
             {
                 ivec2 clampedCoord = clamp(coord, ivec2(0), size - ivec2(1));
-                if (packed) {
+                if (packedUpload) {
                     return packedValueAt(clampedCoord, 0);
                 }
                 return clamp(texelFetch(frameTexture, clampedCoord, 0).r * valueScale, 0.0, 1.0);
@@ -671,9 +673,11 @@ private:
 
             vec3 bayerPreviewRgb()
             {
-                ivec2 size = packed
-                    ? ivec2(int(imageWidth), int(imageHeight))
-                    : textureSize(frameTexture, 0);
+                ivec2 imageSize = textureSize(frameTexture, 0);
+                if (packedUpload) {
+                    imageSize = ivec2(int(imageWidth), int(imageHeight));
+                }
+                ivec2 size = imageSize;
                 ivec2 coord = clamp(ivec2(floor(vTexCoord * vec2(size))), ivec2(0), size - ivec2(1));
                 ivec2 base = (coord / 2) * 2;
                 float topLeft = rawAt(base, size);
@@ -695,7 +699,7 @@ private:
 
             void main()
             {
-                if (packed && bayerPattern < 0 && packedComponents >= 3) {
+                if (packedUpload && bayerPattern < 0 && packedComponents >= 3) {
                     ivec2 size = textureSize(frameTexture, 0);
                     ivec2 coord = clamp(ivec2(floor(vTexCoord * vec2(imageWidth, float(size.y)))), ivec2(0), ivec2(int(imageWidth) - 1, size.y - 1));
                     float first = packedValueAt(coord, 0);
@@ -704,7 +708,7 @@ private:
                     fragColor = packedBgr ? vec4(third, green, first, 1.0) : vec4(first, green, third, 1.0);
                     return;
                 }
-                if (packed && bayerPattern < 0) {
+                if (packedUpload && bayerPattern < 0) {
                     ivec2 size = textureSize(frameTexture, 0);
                     ivec2 coord = clamp(ivec2(floor(vTexCoord * vec2(imageWidth, float(size.y)))), ivec2(0), ivec2(int(imageWidth) - 1, size.y - 1));
                     float value = packedValueAt(coord, 0);
@@ -970,7 +974,7 @@ private:
         m_directProgram->setUniformValue("frameTexture", 0);
         m_directProgram->setUniformValue("mono", spec->mono);
         m_directProgram->setUniformValue("bayerPattern", spec->bayerPattern);
-        m_directProgram->setUniformValue("packed", spec->packed);
+        m_directProgram->setUniformValue("packedUpload", spec->packed);
         m_directProgram->setUniformValue("packedBitDepth", spec->valueBitDepth);
         m_directProgram->setUniformValue("packedComponents", spec->packedComponents);
         m_directProgram->setUniformValue("packedBgr", spec->packedBgr);
