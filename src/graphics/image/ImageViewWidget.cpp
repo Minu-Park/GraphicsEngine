@@ -1402,9 +1402,10 @@ void ImageViewWidget::setImage(const QImage& image)
     // geometry is stable and can double the live GL update workload.
     if (!geometryChanged)
     {
-        emit zoomChanged(zoomPercent());
-        updateHoverInfoAtCursor();
-        scheduleViewportRefresh();
+        if (shouldProcessPointerUpdate())
+        {
+            updateHoverInfoAtCursor();
+        }
         return;
     }
 
@@ -1434,9 +1435,10 @@ void ImageViewWidget::setImage(const GraphicsImage& image, const QImage& fallbac
 
     if (!geometryChanged)
     {
-        emit zoomChanged(zoomPercent());
-        updateHoverInfoAtCursor();
-        scheduleViewportRefresh();
+        if (shouldProcessPointerUpdate())
+        {
+            updateHoverInfoAtCursor();
+        }
         return;
     }
 
