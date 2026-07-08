@@ -39,7 +39,7 @@
 
 namespace
 {
-Q_LOGGING_CATEGORY(lcImageWidgetPerf, "graphicsengine.image.widget.perf")
+Q_LOGGING_CATEGORY(lcImageWidgetPerf, "graphicsengine.image.widget.perf", QtWarningMsg)
 
 constexpr qreal kMinZoomFactor = 0.05;
 constexpr qreal kMaxZoomFactor = 64.0;
