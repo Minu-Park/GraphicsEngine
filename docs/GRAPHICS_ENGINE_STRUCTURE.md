@@ -6,7 +6,10 @@
 
 ## Entry Points
 - `GraphicsEngine`: public API, scene state, mode routing.
-- Public input: `setImage`, `setRangeFrame`, `setPointCloud`, `setScene3D`.
+- Public input: `setImage(GraphicsEngine::Image)`, legacy `setImage(QImage)`, `setRangeFrame`, `setPointCloud`, `setScene3D`.
+- Native image display currently accepts `GraphicsEngine::Image`; the remaining Qt image adapter is a legacy presentation backend, not the canonical image contract. The adapter displays Mono 8/10/12/14/16/32-bit, binary, RGB/BGR/RGBA/BGRA/RGBX 8/10/12/14/16-bit, YUV422/YCbCr422 8-bit, Bayer GR/RG/GB/BG 8/10/12/14/16-bit through lightweight 2x2 Bayer-cell RGB reconstruction, and BiColor RGBG/GRGB/BGRG/GBGR 8/10/12-bit layouts. Raw and JPEG identities are not displayable pixel layouts.
+- The long-term 2D renderer contract is native-image first: use a GPU texture/shader path when available, and a CPU fallback path that converts only the visible or downsampled presentation workload where possible. `QImage` remains a compatibility/export/static-import type until those paths are migrated.
+- `setImage` and `setScene3D` accept an optional source frame sequence. When supplied, statusbar FPS uses sequence deltas so bounded or delayed presentation still reports source input cadence; calls without a sequence retain presentation-cadence behavior.
 - Mode control: `setDisplayMode`, `setActiveChannel`, `setColorView`.
 
 ## Repository Boundaries
@@ -42,6 +45,7 @@
 | Mode | Engine Route | Backend | Widget |
 | --- | --- | --- | --- |
 | `Image2D` | `setImage` | `ImageViewBackend::setImage` | `ImageViewWidget` |
+| `Image2D` | `setImage(GraphicsEngine::Image)` | `ImageViewBackend::setImage(GraphicsImage)` | `ImageViewWidget` |
 | `Range2D` | `setRangeFrame` / `setScene3D(rangeFrame)` | `ImageViewBackend::setRangeFrame` | `ImageViewWidget` |
 | `Surface3D` | `setRangeFrame` | `VtkViewBackend::setRangeFrame` | `VtkViewWidget` |
 | `Surface3D` | `setScene3D(surfaceMesh)` | `VtkViewBackend::setSurfaceMesh` | `VtkViewWidget` |
@@ -54,7 +58,8 @@
 
 ## Module Map
 - `src/engine/GraphicsEngine.*`: API, scene state, routing, chrome/backend orchestration.
-- `src/engine/GraphicsSceneTypes.h`: modes, channels, 2D/3D scene payload/options.
+- `src/engine/GraphicsImage.h`: lightweight native 2D image payload and pixel-format contract for external producers.
+- `src/engine/GraphicsSceneTypes.h`: modes, channels, 2D/3D scene payload/options; includes `GraphicsImage.h` for compatibility.
 - `src/engine/backends/ImageViewBackend.*`: image/range 2D adapter.
 - `src/engine/backends/ImageDisplayTransform.*`: source/display image split, color/layer view.
 - `src/engine/range/RangeFrameImageConverter.*`: `RangeFrame` to reusable `Grayscale16 QImage`. Range channel uses `RangeImageDisplayOptions` scalar range mode.

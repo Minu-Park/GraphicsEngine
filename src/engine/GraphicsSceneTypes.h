@@ -8,6 +8,7 @@
  * structures shared by backends and UI.
  */
 
+#include "GraphicsImage.h"
 #include "graphics/data/GraphicsData.h"
 
 #include <QImage>
@@ -112,6 +113,7 @@ enum class GraphicsImageRegistration : std::uint8_t
 struct GraphicsSceneState
 {
     std::optional<QImage> image;
+    std::optional<GraphicsImage> nativeImage;
     GraphicsImageRegistration imageRegistration = GraphicsImageRegistration::Unspecified;
     std::optional<RangeFrame> rangeFrame;
 };

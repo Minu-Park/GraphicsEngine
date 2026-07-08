@@ -95,6 +95,45 @@ int main(int argc, char* argv[])
 }
 ```
 
+### 2.1 Native Image Producer Example
+Device modules that only need the 2D image contract can include the lightweight
+native image header instead of the full scene type header.
+
+```cpp
+#include "engine/GraphicsImage.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+
+GraphicsImage makeMono8Image(const std::uint8_t* source, int width, int height)
+{
+    const int stride = width;
+    const std::size_t size = static_cast<std::size_t>(stride)
+        * static_cast<std::size_t>(height);
+
+    auto storage = std::shared_ptr<const std::uint8_t>(
+        new std::uint8_t[size],
+        std::default_delete<std::uint8_t[]>());
+    std::memcpy(const_cast<std::uint8_t*>(storage.get()), source, size);
+
+    GraphicsImage image;
+    image.storage = std::move(storage);
+    image.size = size;
+    image.width = width;
+    image.height = height;
+    image.stride = stride;
+    image.bitsPerPixel = 8;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    return image;
+}
+```
+
+Hosts that own a `GraphicsEngine` instance pass the resulting payload through
+`GraphicsEngine::setImage(const GraphicsEngine::Image&)`. Device modules should
+not include or depend on `GraphicsEngine` widgets unless they also own rendering.
+
 ### 3. Host Startup Integration
 이미 표시된 host window에 나중에 `GraphicsEngine`을 추가하는 앱은 초기 GL session 생성 시점의 늦은 전역 surface-format 설치를 피하기 위해 startup에서 명시적으로 준비할 수 있습니다. `GraphicsEngine`을 처음부터 직접 생성하는 기본 예제는 내부 fallback만으로 동작합니다.
 

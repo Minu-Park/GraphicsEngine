@@ -65,7 +65,7 @@ Notes:
 
 ### Live 3D
 - Files: `GraphicsEngine`, adapters, host application.
-- Host application code converts raw callbacks to `QImage` or `GraphicsScene3D`, then calls public setters.
+- Host application code converts raw 2D callbacks to `GraphicsEngine::Image` or native 3D callbacks to `GraphicsScene3D`, then calls public setters. `QImage` is a legacy import/export path.
 - `cam->ready()`는 acquisition backpressure 경계다. 처리/폐기 결정 뒤 호출.
 - 3D callback request composition is host/controller-owned. GraphicsEngine does not produce acquisition requests.
 - adapter가 지원하지 않는 request content fallback은 adapter 안에서 처리.
@@ -143,7 +143,7 @@ Notes:
 
 ## New Sensor
 1. SDK 타입은 adapter 내부에 가둠.
-2. 2D SDK frame은 `QImage`로 변환.
+2. Convert 2D SDK frames to `GraphicsEngine::Image` in host/controller code; sibling device modules must not depend on GraphicsEngine headers.
 3. organized depth/range/XYZ frame은 neutral `RangeFrame` 중심 `GraphicsScene3D`로 변환.
 4. `GraphicsEngine` public API로 전달: `setImage`, `setScene3D`.
 5. core/public header에 SDK include 금지.

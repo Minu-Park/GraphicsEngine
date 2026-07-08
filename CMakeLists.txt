@@ -64,6 +64,7 @@ endif()
 qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsEngine.cpp
     src/engine/GraphicsEngine.h
+    src/engine/GraphicsImage.h
     src/engine/GraphicsSceneTypes.h
     src/engine/io/GocatorCsvRangeFrameLoader.cpp
     src/engine/io/GocatorCsvRangeFrameLoader.h

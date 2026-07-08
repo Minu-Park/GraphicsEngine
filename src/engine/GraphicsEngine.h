@@ -43,6 +43,8 @@ class GraphicsEngine final : public QWidget
     Q_OBJECT
 
 public:
+    using Image = GraphicsImage;
+
     /**
      * @brief QVTK OpenGL 기본 surface format을 프로세스 최초 한 번 설치한다.
      *
@@ -67,7 +69,14 @@ public:
      * @param image
      * 즉시 표시할 입력 이미지다. null image가 들어오면 현재 장면을 비운다.
      */
-    void setImage(const QImage& image, const QString& sourcePixelText = QString());
+    void setImage(
+        const QImage& image,
+        const QString& sourcePixelText = QString(),
+        std::optional<std::uint64_t> sourceFrameSequence = std::nullopt);
+    void setImage(
+        const Image& image,
+        const QString& sourcePixelText = QString(),
+        std::optional<std::uint64_t> sourceFrameSequence = std::nullopt);
 
     /**
      * Updates one named 2D source without exposing device-specific identity to
@@ -106,8 +115,12 @@ public:
     void setPointCloud(const PointCloudData& cloud);
     void setPointCloud(PointCloudData&& cloud);
 
-    void setScene3D(const GraphicsScene3D& scene);
-    void setScene3D(GraphicsScene3D&& scene);
+    void setScene3D(
+        const GraphicsScene3D& scene,
+        std::optional<std::uint64_t> sourceFrameSequence = std::nullopt);
+    void setScene3D(
+        GraphicsScene3D&& scene,
+        std::optional<std::uint64_t> sourceFrameSequence = std::nullopt);
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
 
@@ -177,7 +190,9 @@ private:
     void applyLightSurfacePolicy();
     void applyRangeFrame(RangeFrame&& frame);
     void applyPointCloud(PointCloudData&& cloud);
-    void applyScene3D(GraphicsScene3D&& scene);
+    void applyScene3D(
+        GraphicsScene3D&& scene,
+        std::optional<std::uint64_t> sourceFrameSequence);
     bool applyPointCloudFromRangeFrame(bool notifyTask = true);
     bool applyPointCloudFromSurfaceMesh(bool notifyTask = true);
     void presentSurfaceFromRangeFrame(const RangeFrame& frame, bool notifyTask = true);
@@ -227,7 +242,9 @@ private:
      * 현재 FPS는 실제 render callback이 아니라 image/range/point cloud 같은
      * 새 입력 데이터가 engine에 유입된 시점을 기준으로 최근 1초 창에서 계산한다.
      */
-    void noteFramePresented(const QString& sourceId = QString());
+    void noteFramePresented(
+        const QString& sourceId = QString(),
+        std::optional<std::uint64_t> sourceFrameSequence = std::nullopt);
 
     /**
      * @brief 최근 1초 입력 cadence를 사람이 읽는 FPS 문자열로 변환한다.
@@ -327,9 +344,15 @@ private:
     AnalysisDialogManager* m_analysisDialogManager = nullptr;
     QString m_pointerStatusText;
     QString m_imageSourcePixelText;
-    // Per-source sliding 1-second windows for active-view FPS reporting.
+    struct FrameRateSample
+    {
+        qint64 timeMs = 0;
+        std::optional<std::uint64_t> sourceSequence;
+    };
+
+    // Per-source sliding 1-second windows for active-view input FPS reporting.
     QElapsedTimer m_frameRateTimer;
-    QHash<QString, std::deque<qint64>> m_sourceFramePresentationTimesMs;
+    QHash<QString, std::deque<FrameRateSample>> m_sourceFrameRateSamples;
     QTimer* m_statusRefreshTimer = nullptr;
     QString m_cachedFpsText;
     qint64 m_lastFpsRefreshMs = -1;
