@@ -25,7 +25,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent OpenGL)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent OpenGL OpenGLWidgets)
 
 if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "AppleClang")
     foreach(_graphicsengine_omp_prefix IN ITEMS /opt/homebrew/opt/libomp /usr/local/opt/libomp)
@@ -164,6 +164,7 @@ target_link_libraries(GraphicsEngine
         Qt6::Concurrent
         ${GRAPHICSENGINE_NO_AS_NEEDED}
         Qt6::OpenGL
+        Qt6::OpenGLWidgets
         ${GRAPHICSENGINE_AS_NEEDED}
         VTK::CommonCore
         VTK::CommonDataModel

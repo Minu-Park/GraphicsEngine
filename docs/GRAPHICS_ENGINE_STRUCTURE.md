@@ -7,9 +7,10 @@
 ## Entry Points
 - `GraphicsEngine`: public API, scene state, mode routing.
 - Public input: `setImage(GraphicsEngine::Image)`, legacy `setImage(QImage)`, `setRangeFrame`, `setPointCloud`, `setScene3D`.
-- Native image display currently accepts `GraphicsEngine::Image`; the remaining Qt image adapter is a legacy presentation backend, not the canonical image contract. The adapter displays Mono 8/10/12/14/16/32-bit, binary, RGB/BGR/RGBA/BGRA/RGBX 8/10/12/14/16-bit, YUV422/YCbCr422 8-bit, Bayer GR/RG/GB/BG 8/10/12/14/16-bit through lightweight 2x2 Bayer-cell RGB reconstruction, and BiColor RGBG/GRGB/BGRG/GBGR 8/10/12-bit layouts. Raw and JPEG identities are not displayable pixel layouts.
-- The long-term 2D renderer contract is native-image first: use a GPU texture/shader path when available, and a CPU fallback path that converts only the visible or downsampled presentation workload where possible. `QImage` remains a compatibility/export/static-import type until those paths are migrated.
-- `setImage` and `setScene3D` accept an optional source frame sequence. When supplied, statusbar FPS uses sequence deltas so bounded or delayed presentation still reports source input cadence; calls without a sequence retain presentation-cadence behavior.
+- Native image display accepts `GraphicsEngine::Image`; the default 2D presentation surface is OpenGL-backed. Tight-stride YUV422/YCbCr422, Mono8/Mono16, RGB/BGR/RGBA/BGRA/RGBX 8/16-bit, Basler-style packed Mono/RGB/BGR/RGBA/BGRA/RGBX 10/12/14-bit layouts, and Bayer GR/RG/GB/BG 8/10/12/14/16-bit live frames use a native GL texture/shader path. Bayer direct rendering is display-preview debayer only. The remaining Qt image adapter is a legacy/static-import/export and CPU fallback path, not the canonical image contract. The adapter displays Mono32, binary, BiColor RGBG/GRGB/BGRG/GBGR 8/10/12-bit layouts, JPEG decode fallback, and Raw byte-map fallback.
+- The 2D renderer contract is native-image first: use a GPU texture/shader path for live formats when available, and a CPU fallback path that converts only the visible or downsampled presentation workload where possible. `QImage` remains a compatibility/export/static-import type until those paths are migrated.
+- GraphicsEngine FPS counts view API inputs only. Acquisition callback cadence and processed-frame throughput belong to host/controller metrics.
+- The 2D statusbar render-path bubble reports the active presentation class: `GPU` for native texture/shader display and `CPU` for Qt image views or CPU conversion fallback. GPU direct falls back when the source has non-tight stride for fixed-byte formats, unsupported encoded layouts, or platform-specific texture upload support unavailable on the active OpenGL backend.
 - Mode control: `setDisplayMode`, `setActiveChannel`, `setColorView`.
 
 ## Repository Boundaries
@@ -67,7 +68,7 @@
 - `src/engine/backends/VtkViewBackend.*`: 3D adapter, geometry async load.
 - `src/graphics/data/GraphicsData.h`: sensor-independent `RangeFrame` / `PointCloudData` / `SurfaceMeshData`.
 - `src/graphics/data/GraphicsRenderOptions.h`: sensor-independent render option structs (`SurfaceRenderOptions`, `RangeImageDisplayOptions`).
-- `src/graphics/image/ImageViewWidget.*`: 2D display, zoom/fit, source hover, controller orchestration.
+- `src/graphics/image/ImageViewWidget.*`: OpenGL-backed 2D display, zoom/fit, source hover, controller orchestration.
 - `src/graphics/image/ImageOverlayScrollBarController.*`: 2D viewport overlay scrollbar ownership/sync/auto-hide.
 - `src/graphics/image/LineProfileOverlayController.*`: 2D line-profile overlay items, context menu, analysis request creation.
 - `src/graphics/vtk/VtkViewWidget.*`: 3D actor 전환, render scheduling, release picking.
@@ -82,7 +83,7 @@
 - Source image와 display image 분리 유지.
 - Image analysis/hover는 source 기준.
 - Range analysis/hover는 원본 `RangeFrame` active channel 기준.
-- 2D pointer status uses compact readable text: `X192 Y300 | Mono 123`, `X192 Y300 | Mono 300 (012C)` for 16-bit mono, `X192 Y300 | RGB 12 34 56`, and `X192 Y300 | Range 12.345 mm`; invalid Range2D samples use `--`. The pointer label hides when the statusbar is too narrow and returns on resize.
+- 2D pointer status uses compact readable text: `X192 Y300 | Mono 123`, `X192 Y300 | Mono 300 (012C)` for 16-bit mono, `X192 Y300 | RGB 12 34 56`, and `X192 Y300 | Range 12.345 mm`; invalid Range2D samples use `--`. Pointer/hover status updates are throttled to about 10 Hz to avoid UI churn during live GL rendering. The pointer label hides when the statusbar is too narrow and returns on resize.
 - `RangeFrameImageConverter`는 reusable buffer, detach, channel direct access 유지.
 - Range channel: `[displayMin, displayMax]` → `[0, 65535]` 선형 정규화. Intensity/Confidence는 raw uint16 pass-through.
 - `RangeImageDisplayOptions` scalar range mode: `FrameAuto`(매 프레임 min/max), `FirstFrame`(첫 프레임 고정), `Fixed`(사용자 지정).
@@ -173,6 +174,7 @@
 - line 좌표는 overlay controller가 image bounds로 clamp하고, 외부 반영은 `ImageViewWidget::setLineProfileLineFromExternal()` 경로 사용.
 
 ## Performance Rules
+- OpenMP is a required acceleration dependency for CPU fallback image conversion, Range2D conversion, and range-to-point-cloud builds.
 - 2D fast path 우선.
 - copy, allocation, render 호출 억제가 1차 목표.
 - topology 불변 VTK 재할당 금지.

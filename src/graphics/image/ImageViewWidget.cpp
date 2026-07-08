@@ -7,28 +7,1121 @@
 #include <QColor>
 #include <QContextMenuEvent>
 #include <QCursor>
+#include <QDebug>
+#include <QElapsedTimer>
 #include <QFrame>
-#include <QGraphicsPixmapItem>
+#include <QGraphicsItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QLoggingCategory>
 #include <QMouseEvent>
+#include <QOpenGLBuffer>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+#include <QOpenGLShaderProgram>
+#include <QOpenGLVertexArrayObject>
+#include <QOpenGLWidget>
 #include <QPainter>
+#include <QPaintDevice>
 #include <QResizeEvent>
+#include <QTimer>
 #include <QString>
 #include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <memory>
+#include <optional>
 #include <utility>
 
 namespace
 {
+Q_LOGGING_CATEGORY(lcImageWidgetPerf, "graphicsengine.image.widget.perf")
+
 constexpr qreal kMinZoomFactor = 0.05;
 constexpr qreal kMaxZoomFactor = 64.0;
 constexpr qreal kSceneEdgeEpsilon = 0.01;
+constexpr qint64 kPointerUpdateIntervalMs = 100;
+
+struct ImageWidgetPerfAggregate
+{
+    QElapsedTimer window;
+    int count = 0;
+    qint64 totalUpdateMs = 0;
+    qint64 maxUpdateMs = 0;
+};
+
+void recordImageWidgetPerf(
+    const qint64 updateMs,
+    const QImage::Format format,
+    const int width,
+    const int height)
+{
+    static ImageWidgetPerfAggregate aggregate;
+    if (!aggregate.window.isValid())
+    {
+        aggregate.window.start();
+    }
+
+    ++aggregate.count;
+    aggregate.totalUpdateMs += updateMs;
+    aggregate.maxUpdateMs = std::max(aggregate.maxUpdateMs, updateMs);
+
+    if (aggregate.window.elapsed() < 1000)
+    {
+        return;
+    }
+
+    const double samples = static_cast<double>(aggregate.count);
+    qCDebug(lcImageWidgetPerf).noquote()
+        << QStringLiteral("samples=%1 avgGlItemUpdateMs=%2 maxGlItemUpdateMs=%3 format=%4 size=%5x%6")
+               .arg(aggregate.count)
+               .arg(aggregate.totalUpdateMs / samples, 0, 'f', 2)
+               .arg(aggregate.maxUpdateMs)
+               .arg(static_cast<int>(format))
+               .arg(width)
+               .arg(height);
+
+    aggregate = {};
+    aggregate.window.start();
+}
+
+struct DirectTextureSpec
+{
+    GLint internalFormat = 0;
+    GLenum format = 0;
+    GLenum type = 0;
+    int bytesPerPixel = 0;
+    bool mono = false;
+    int bayerPattern = -1;
+    int valueBitDepth = 0;
+    bool packed = false;
+    int packedComponents = 0;
+    bool packedBgr = false;
+};
+
+[[nodiscard]] DirectTextureSpec directBayer8Spec(const int pattern)
+{
+    return DirectTextureSpec{GL_R8, GL_RED, GL_UNSIGNED_BYTE, 1, false, pattern, 8};
+}
+
+[[nodiscard]] DirectTextureSpec directPackedMonoSpec(const int bitDepth)
+{
+    return DirectTextureSpec{GL_R8, GL_RED, GL_UNSIGNED_BYTE, 0, true, -1, bitDepth, true, 1, false};
+}
+
+[[nodiscard]] DirectTextureSpec directPackedRgbSpec(
+    const int bitDepth,
+    const int components,
+    const bool bgr)
+{
+    return DirectTextureSpec{GL_R8, GL_RED, GL_UNSIGNED_BYTE, 0, false, -1, bitDepth, true, components, bgr};
+}
+
+[[nodiscard]] DirectTextureSpec directPackedBayerSpec(const int pattern, const int bitDepth)
+{
+    return DirectTextureSpec{GL_R8, GL_RED, GL_UNSIGNED_BYTE, 0, false, pattern, bitDepth, true, 1, false};
+}
+
+[[nodiscard]] DirectTextureSpec directBayer16LaneSpec(const int pattern)
+{
+    return DirectTextureSpec{GL_R16, GL_RED, GL_UNSIGNED_SHORT, 2, false, pattern, 16};
+}
+
+[[nodiscard]] std::optional<DirectTextureSpec> directTextureSpec(
+    const GraphicsImagePixelFormat format,
+    const bool openGles)
+{
+    constexpr GLenum kGlBgr = 0x80E0;
+    constexpr GLenum kGlBgra = 0x80E1;
+
+    switch (format)
+    {
+    case GraphicsImagePixelFormat::Mono10Packed:
+        return directPackedMonoSpec(10);
+    case GraphicsImagePixelFormat::Mono12Packed:
+        return directPackedMonoSpec(12);
+    case GraphicsImagePixelFormat::Mono14Packed:
+        return directPackedMonoSpec(14);
+    case GraphicsImagePixelFormat::Mono8:
+        return DirectTextureSpec{GL_R8, GL_RED, GL_UNSIGNED_BYTE, 1, true, -1, 8};
+    case GraphicsImagePixelFormat::Mono16:
+        return DirectTextureSpec{GL_R16, GL_RED, GL_UNSIGNED_SHORT, 2, true, -1, 16};
+    case GraphicsImagePixelFormat::RGB24:
+        return DirectTextureSpec{GL_RGB8, GL_RGB, GL_UNSIGNED_BYTE, 3, false, -1, 8};
+    case GraphicsImagePixelFormat::RGBA32:
+    case GraphicsImagePixelFormat::RGBX32:
+        return DirectTextureSpec{GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, 4, false, -1, 8};
+    case GraphicsImagePixelFormat::RGB48:
+        return DirectTextureSpec{GL_RGB16, GL_RGB, GL_UNSIGNED_SHORT, 6, false, -1, 16};
+    case GraphicsImagePixelFormat::RGBA64:
+    case GraphicsImagePixelFormat::RGBX64:
+        return DirectTextureSpec{GL_RGBA16, GL_RGBA, GL_UNSIGNED_SHORT, 8, false, -1, 16};
+    case GraphicsImagePixelFormat::RGB30:
+    case GraphicsImagePixelFormat::RGB10Packed:
+        return directPackedRgbSpec(10, 3, false);
+    case GraphicsImagePixelFormat::RGB12Packed:
+        return directPackedRgbSpec(12, 3, false);
+    case GraphicsImagePixelFormat::RGB14Packed:
+        return directPackedRgbSpec(14, 3, false);
+    case GraphicsImagePixelFormat::BGR10Packed:
+        return directPackedRgbSpec(10, 3, true);
+    case GraphicsImagePixelFormat::BGR12Packed:
+        return directPackedRgbSpec(12, 3, true);
+    case GraphicsImagePixelFormat::BGR14Packed:
+        return directPackedRgbSpec(14, 3, true);
+    case GraphicsImagePixelFormat::RGBA10Packed:
+    case GraphicsImagePixelFormat::RGBX10Packed:
+        return directPackedRgbSpec(10, 4, false);
+    case GraphicsImagePixelFormat::RGBA12Packed:
+    case GraphicsImagePixelFormat::RGBX12Packed:
+        return directPackedRgbSpec(12, 4, false);
+    case GraphicsImagePixelFormat::RGBA14Packed:
+    case GraphicsImagePixelFormat::RGBX14Packed:
+        return directPackedRgbSpec(14, 4, false);
+    case GraphicsImagePixelFormat::BGRA10Packed:
+        return directPackedRgbSpec(10, 4, true);
+    case GraphicsImagePixelFormat::BGRA12Packed:
+        return directPackedRgbSpec(12, 4, true);
+    case GraphicsImagePixelFormat::BGRA14Packed:
+        return directPackedRgbSpec(14, 4, true);
+    case GraphicsImagePixelFormat::BayerGR8:
+        return directBayer8Spec(0);
+    case GraphicsImagePixelFormat::BayerGR10:
+        return directPackedBayerSpec(0, 10);
+    case GraphicsImagePixelFormat::BayerGR12:
+        return directPackedBayerSpec(0, 12);
+    case GraphicsImagePixelFormat::BayerGR14:
+        return directPackedBayerSpec(0, 14);
+    case GraphicsImagePixelFormat::BayerGR16:
+        return directBayer16LaneSpec(0);
+    case GraphicsImagePixelFormat::BayerRG8:
+        return directBayer8Spec(1);
+    case GraphicsImagePixelFormat::BayerRG10:
+        return directPackedBayerSpec(1, 10);
+    case GraphicsImagePixelFormat::BayerRG12:
+        return directPackedBayerSpec(1, 12);
+    case GraphicsImagePixelFormat::BayerRG14:
+        return directPackedBayerSpec(1, 14);
+    case GraphicsImagePixelFormat::BayerRG16:
+        return directBayer16LaneSpec(1);
+    case GraphicsImagePixelFormat::BayerGB8:
+        return directBayer8Spec(2);
+    case GraphicsImagePixelFormat::BayerGB10:
+        return directPackedBayerSpec(2, 10);
+    case GraphicsImagePixelFormat::BayerGB12:
+        return directPackedBayerSpec(2, 12);
+    case GraphicsImagePixelFormat::BayerGB14:
+        return directPackedBayerSpec(2, 14);
+    case GraphicsImagePixelFormat::BayerGB16:
+        return directBayer16LaneSpec(2);
+    case GraphicsImagePixelFormat::BayerBG8:
+        return directBayer8Spec(3);
+    case GraphicsImagePixelFormat::BayerBG10:
+        return directPackedBayerSpec(3, 10);
+    case GraphicsImagePixelFormat::BayerBG12:
+        return directPackedBayerSpec(3, 12);
+    case GraphicsImagePixelFormat::BayerBG14:
+        return directPackedBayerSpec(3, 14);
+    case GraphicsImagePixelFormat::BayerBG16:
+        return directBayer16LaneSpec(3);
+    case GraphicsImagePixelFormat::BGR24:
+        if (!openGles)
+        {
+            return DirectTextureSpec{GL_RGB8, kGlBgr, GL_UNSIGNED_BYTE, 3, false, -1, 8};
+        }
+        break;
+    case GraphicsImagePixelFormat::BGRA32:
+        if (!openGles)
+        {
+            return DirectTextureSpec{GL_RGBA8, kGlBgra, GL_UNSIGNED_BYTE, 4, false, -1, 8};
+        }
+        break;
+    case GraphicsImagePixelFormat::BGR48:
+        if (!openGles)
+        {
+            return DirectTextureSpec{GL_RGB16, kGlBgr, GL_UNSIGNED_SHORT, 6, false, -1, 16};
+        }
+        break;
+    case GraphicsImagePixelFormat::BGRA64:
+        if (!openGles)
+        {
+            return DirectTextureSpec{GL_RGBA16, kGlBgra, GL_UNSIGNED_SHORT, 8, false, -1, 16};
+        }
+        break;
+    default:
+        break;
+    }
+    return std::nullopt;
+}
+
+class ImageGraphicsItem final : public QGraphicsItem
+{
+public:
+    QRectF boundingRect() const override
+    {
+        if (!m_displaySize.isValid())
+        {
+            return {};
+        }
+        return QRectF(0.0, 0.0, m_displaySize.width(), m_displaySize.height());
+    }
+
+    void setImage(const QImage& image)
+    {
+        prepareGeometryChange();
+        m_image = image;
+        m_nativeImage = {};
+        m_displaySize = image.size();
+        update();
+    }
+
+    void setImage(const GraphicsImage& image)
+    {
+        prepareGeometryChange();
+        m_image = {};
+        m_nativeImage = image;
+        m_displaySize = QSize(image.width, image.height);
+        update();
+    }
+
+    void setImage(const GraphicsImage& image, const QImage& fallbackImage)
+    {
+        prepareGeometryChange();
+        m_image = fallbackImage;
+        m_nativeImage = image;
+        m_displaySize = image.isValid() ? QSize(image.width, image.height) : fallbackImage.size();
+        update();
+    }
+
+    void paint(QPainter* painter, const QStyleOptionGraphicsItem*, QWidget*) override
+    {
+        if (m_displaySize.isEmpty())
+        {
+            return;
+        }
+        if (canPaintNativeYuv())
+        {
+            if (paintNativeYuv(painter))
+            {
+                return;
+            }
+        }
+        if (canPaintNativeDirect())
+        {
+            if (paintNativeDirect(painter))
+            {
+                return;
+            }
+        }
+        if (m_image.isNull())
+        {
+            return;
+        }
+        painter->drawImage(QPointF(0.0, 0.0), m_image);
+    }
+
+private:
+    [[nodiscard]] bool canPaintNativeYuv() const noexcept
+    {
+        if (!m_nativeImage.isValid()
+            || m_nativeImage.width <= 0
+            || m_nativeImage.height <= 0
+            || (m_nativeImage.width & 1) != 0
+            || m_nativeImage.stride < m_nativeImage.width * 2)
+        {
+            return false;
+        }
+
+        return m_nativeImage.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8
+            || m_nativeImage.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY;
+    }
+
+    [[nodiscard]] bool canPaintNativeDirect() const noexcept
+    {
+        if (!m_nativeImage.isValid()
+            || m_nativeImage.width <= 0
+            || m_nativeImage.height <= 0)
+        {
+            return false;
+        }
+        const QOpenGLContext* context = QOpenGLContext::currentContext();
+        const bool openGles = context != nullptr && context->isOpenGLES();
+        const std::optional<DirectTextureSpec> spec =
+            directTextureSpec(m_nativeImage.pixelFormat, openGles);
+        if (!spec.has_value())
+        {
+            return false;
+        }
+        if (spec->packed)
+        {
+            const int requiredBits = m_nativeImage.width * spec->valueBitDepth * spec->packedComponents;
+            return spec->valueBitDepth > 0
+                && spec->packedComponents > 0
+                && m_nativeImage.stride * 8 >= requiredBits;
+        }
+        return spec->bytesPerPixel > 0
+            && m_nativeImage.stride == m_nativeImage.width * spec->bytesPerPixel;
+    }
+
+    [[nodiscard]] bool ensureYuvProgram()
+    {
+        if (m_yuvProgram)
+        {
+            return true;
+        }
+
+        m_yuvProgram = std::make_unique<QOpenGLShaderProgram>();
+        static constexpr const char* kVertexShaderDesktop = R"(
+            #version 150 core
+            in vec2 position;
+            in vec2 texCoord;
+            out vec2 vTexCoord;
+            void main()
+            {
+                vTexCoord = texCoord;
+                gl_Position = vec4(position, 0.0, 1.0);
+            }
+        )";
+        static constexpr const char* kFragmentShaderDesktop = R"(
+            #version 150 core
+            uniform sampler2D frameTexture;
+            uniform float imageWidth;
+            uniform bool cbFirst;
+            in vec2 vTexCoord;
+            out vec4 fragColor;
+
+            vec3 ycbcrToRgb(float y, float cb, float cr)
+            {
+                float cbOffset = cb - 0.5;
+                float crOffset = cr - 0.5;
+                return clamp(vec3(
+                    y + 1.402 * crOffset,
+                    y - 0.344136 * cbOffset - 0.714136 * crOffset,
+                    y + 1.772 * cbOffset), 0.0, 1.0);
+            }
+
+            void main()
+            {
+                vec4 pair = texture(frameTexture, vTexCoord);
+                float pixelX = floor(vTexCoord.x * imageWidth);
+                bool secondPixel = mod(pixelX, 2.0) >= 1.0;
+
+                float y0 = cbFirst ? pair.g : pair.r;
+                float cb = cbFirst ? pair.r : pair.g;
+                float y1 = cbFirst ? pair.a : pair.b;
+                float cr = cbFirst ? pair.b : pair.a;
+                float y = secondPixel ? y1 : y0;
+                fragColor = vec4(ycbcrToRgb(y, cb, cr), 1.0);
+            }
+        )";
+        static constexpr const char* kVertexShaderGles = R"(
+            #version 300 es
+            in vec2 position;
+            in vec2 texCoord;
+            out vec2 vTexCoord;
+            void main()
+            {
+                vTexCoord = texCoord;
+                gl_Position = vec4(position, 0.0, 1.0);
+            }
+        )";
+        static constexpr const char* kFragmentShaderGles = R"(
+            #version 300 es
+            precision highp float;
+            uniform sampler2D frameTexture;
+            uniform float imageWidth;
+            uniform bool cbFirst;
+            in vec2 vTexCoord;
+            out vec4 fragColor;
+
+            vec3 ycbcrToRgb(float y, float cb, float cr)
+            {
+                float cbOffset = cb - 0.5;
+                float crOffset = cr - 0.5;
+                return clamp(vec3(
+                    y + 1.402 * crOffset,
+                    y - 0.344136 * cbOffset - 0.714136 * crOffset,
+                    y + 1.772 * cbOffset), 0.0, 1.0);
+            }
+
+            void main()
+            {
+                vec4 pair = texture(frameTexture, vTexCoord);
+                float pixelX = floor(vTexCoord.x * imageWidth);
+                bool secondPixel = mod(pixelX, 2.0) >= 1.0;
+
+                float y0 = cbFirst ? pair.g : pair.r;
+                float cb = cbFirst ? pair.r : pair.g;
+                float y1 = cbFirst ? pair.a : pair.b;
+                float cr = cbFirst ? pair.b : pair.a;
+                float y = secondPixel ? y1 : y0;
+                fragColor = vec4(ycbcrToRgb(y, cb, cr), 1.0);
+            }
+        )";
+
+        QOpenGLContext* context = QOpenGLContext::currentContext();
+        const bool gles = context != nullptr && context->isOpenGLES();
+        const char* vertexShader = gles ? kVertexShaderGles : kVertexShaderDesktop;
+        const char* fragmentShader = gles ? kFragmentShaderGles : kFragmentShaderDesktop;
+
+        const bool ok =
+            m_yuvProgram->addShaderFromSourceCode(QOpenGLShader::Vertex, vertexShader)
+            && m_yuvProgram->addShaderFromSourceCode(QOpenGLShader::Fragment, fragmentShader)
+            && m_yuvProgram->link();
+        if (!ok)
+        {
+            qCWarning(lcImageWidgetPerf).noquote()
+                << QStringLiteral("YUV shader failed: %1")
+                       .arg(m_yuvProgram->log().trimmed());
+            m_yuvProgram.reset();
+        }
+        return ok;
+    }
+
+    [[nodiscard]] bool ensureDirectProgram()
+    {
+        if (m_directProgram)
+        {
+            return true;
+        }
+
+        m_directProgram = std::make_unique<QOpenGLShaderProgram>();
+        static constexpr const char* kVertexShaderDesktop = R"(
+            #version 150 core
+            in vec2 position;
+            in vec2 texCoord;
+            out vec2 vTexCoord;
+            void main()
+            {
+                vTexCoord = texCoord;
+                gl_Position = vec4(position, 0.0, 1.0);
+            }
+        )";
+        static constexpr const char* kFragmentShaderDesktop = R"(
+            #version 150 core
+            uniform sampler2D frameTexture;
+            uniform bool mono;
+            uniform int bayerPattern;
+            uniform float valueScale;
+            uniform bool packed;
+            uniform int packedBitDepth;
+            uniform int packedComponents;
+            uniform bool packedBgr;
+            uniform float packedTextureWidth;
+            uniform float imageWidth;
+            uniform float imageHeight;
+            in vec2 vTexCoord;
+            out vec4 fragColor;
+
+            float byteAt(int byteIndex)
+            {
+                int x = byteIndex % int(packedTextureWidth);
+                int y = byteIndex / int(packedTextureWidth);
+                return texelFetch(frameTexture, ivec2(x, y), 0).r * 255.0;
+            }
+
+            float packedValueAt(ivec2 coord, int component)
+            {
+                int bitOffset = (coord.y * int(packedTextureWidth) * 8)
+                    + coord.x * packedBitDepth * packedComponents
+                    + component * packedBitDepth;
+                float value = 0.0;
+                float bitValue = 1.0;
+                for (int bit = 0; bit < 16; ++bit) {
+                    if (bit >= packedBitDepth) {
+                        break;
+                    }
+                    int sourceBit = bitOffset + bit;
+                    int byteIndex = sourceBit / 8;
+                    int bitIndex = sourceBit - byteIndex * 8;
+                    float currentByte = byteAt(byteIndex);
+                    float setBit = mod(floor(currentByte / exp2(float(bitIndex))), 2.0);
+                    value += setBit * bitValue;
+                    bitValue *= 2.0;
+                }
+                return value / (exp2(float(packedBitDepth)) - 1.0);
+            }
+
+            float rawAt(ivec2 coord, ivec2 size)
+            {
+                ivec2 clampedCoord = clamp(coord, ivec2(0), size - ivec2(1));
+                if (packed) {
+                    return packedValueAt(clampedCoord, 0);
+                }
+                return clamp(texelFetch(frameTexture, clampedCoord, 0).r * valueScale, 0.0, 1.0);
+            }
+
+            vec3 bayerPreviewRgb()
+            {
+                ivec2 size = packed
+                    ? ivec2(int(imageWidth), int(imageHeight))
+                    : textureSize(frameTexture, 0);
+                ivec2 coord = clamp(ivec2(floor(vTexCoord * vec2(size))), ivec2(0), size - ivec2(1));
+                ivec2 base = (coord / 2) * 2;
+                float topLeft = rawAt(base, size);
+                float topRight = rawAt(base + ivec2(1, 0), size);
+                float bottomLeft = rawAt(base + ivec2(0, 1), size);
+                float bottomRight = rawAt(base + ivec2(1, 1), size);
+
+                if (bayerPattern == 0) {
+                    return vec3(topRight, (topLeft + bottomRight) * 0.5, bottomLeft);
+                }
+                if (bayerPattern == 1) {
+                    return vec3(topLeft, (topRight + bottomLeft) * 0.5, bottomRight);
+                }
+                if (bayerPattern == 2) {
+                    return vec3(bottomLeft, (topLeft + bottomRight) * 0.5, topRight);
+                }
+                return vec3(bottomRight, (topRight + bottomLeft) * 0.5, topLeft);
+            }
+
+            void main()
+            {
+                if (packed && bayerPattern < 0 && packedComponents >= 3) {
+                    ivec2 size = textureSize(frameTexture, 0);
+                    ivec2 coord = clamp(ivec2(floor(vTexCoord * vec2(imageWidth, float(size.y)))), ivec2(0), ivec2(int(imageWidth) - 1, size.y - 1));
+                    float first = packedValueAt(coord, 0);
+                    float green = packedValueAt(coord, 1);
+                    float third = packedValueAt(coord, 2);
+                    fragColor = packedBgr ? vec4(third, green, first, 1.0) : vec4(first, green, third, 1.0);
+                    return;
+                }
+                if (packed && bayerPattern < 0) {
+                    ivec2 size = textureSize(frameTexture, 0);
+                    ivec2 coord = clamp(ivec2(floor(vTexCoord * vec2(imageWidth, float(size.y)))), ivec2(0), ivec2(int(imageWidth) - 1, size.y - 1));
+                    float value = packedValueAt(coord, 0);
+                    fragColor = vec4(value, value, value, 1.0);
+                    return;
+                }
+                vec4 sampleValue = texture(frameTexture, vTexCoord);
+                fragColor = mono
+                    ? vec4(clamp(sampleValue.r * valueScale, 0.0, 1.0) * vec3(1.0), 1.0)
+                    : vec4(bayerPattern >= 0 ? bayerPreviewRgb() : sampleValue.rgb, 1.0);
+            }
+        )";
+        static constexpr const char* kVertexShaderGles = R"(
+            #version 300 es
+            in vec2 position;
+            in vec2 texCoord;
+            out vec2 vTexCoord;
+            void main()
+            {
+                vTexCoord = texCoord;
+                gl_Position = vec4(position, 0.0, 1.0);
+            }
+        )";
+        static constexpr const char* kFragmentShaderGles = R"(
+            #version 300 es
+            precision highp float;
+            uniform sampler2D frameTexture;
+            uniform bool mono;
+            uniform int bayerPattern;
+            uniform float valueScale;
+            uniform bool packed;
+            uniform int packedBitDepth;
+            uniform int packedComponents;
+            uniform bool packedBgr;
+            uniform float packedTextureWidth;
+            uniform float imageWidth;
+            uniform float imageHeight;
+            in vec2 vTexCoord;
+            out vec4 fragColor;
+
+            float byteAt(int byteIndex)
+            {
+                int x = byteIndex % int(packedTextureWidth);
+                int y = byteIndex / int(packedTextureWidth);
+                return texelFetch(frameTexture, ivec2(x, y), 0).r * 255.0;
+            }
+
+            float packedValueAt(ivec2 coord, int component)
+            {
+                int bitOffset = (coord.y * int(packedTextureWidth) * 8)
+                    + coord.x * packedBitDepth * packedComponents
+                    + component * packedBitDepth;
+                float value = 0.0;
+                float bitValue = 1.0;
+                for (int bit = 0; bit < 16; ++bit) {
+                    if (bit >= packedBitDepth) {
+                        break;
+                    }
+                    int sourceBit = bitOffset + bit;
+                    int byteIndex = sourceBit / 8;
+                    int bitIndex = sourceBit - byteIndex * 8;
+                    float currentByte = byteAt(byteIndex);
+                    float setBit = mod(floor(currentByte / exp2(float(bitIndex))), 2.0);
+                    value += setBit * bitValue;
+                    bitValue *= 2.0;
+                }
+                return value / (exp2(float(packedBitDepth)) - 1.0);
+            }
+
+            float rawAt(ivec2 coord, ivec2 size)
+            {
+                ivec2 clampedCoord = clamp(coord, ivec2(0), size - ivec2(1));
+                if (packed) {
+                    return packedValueAt(clampedCoord, 0);
+                }
+                return clamp(texelFetch(frameTexture, clampedCoord, 0).r * valueScale, 0.0, 1.0);
+            }
+
+            vec3 bayerPreviewRgb()
+            {
+                ivec2 size = packed
+                    ? ivec2(int(imageWidth), int(imageHeight))
+                    : textureSize(frameTexture, 0);
+                ivec2 coord = clamp(ivec2(floor(vTexCoord * vec2(size))), ivec2(0), size - ivec2(1));
+                ivec2 base = (coord / 2) * 2;
+                float topLeft = rawAt(base, size);
+                float topRight = rawAt(base + ivec2(1, 0), size);
+                float bottomLeft = rawAt(base + ivec2(0, 1), size);
+                float bottomRight = rawAt(base + ivec2(1, 1), size);
+
+                if (bayerPattern == 0) {
+                    return vec3(topRight, (topLeft + bottomRight) * 0.5, bottomLeft);
+                }
+                if (bayerPattern == 1) {
+                    return vec3(topLeft, (topRight + bottomLeft) * 0.5, bottomRight);
+                }
+                if (bayerPattern == 2) {
+                    return vec3(bottomLeft, (topLeft + bottomRight) * 0.5, topRight);
+                }
+                return vec3(bottomRight, (topRight + bottomLeft) * 0.5, topLeft);
+            }
+
+            void main()
+            {
+                if (packed && bayerPattern < 0 && packedComponents >= 3) {
+                    ivec2 size = textureSize(frameTexture, 0);
+                    ivec2 coord = clamp(ivec2(floor(vTexCoord * vec2(imageWidth, float(size.y)))), ivec2(0), ivec2(int(imageWidth) - 1, size.y - 1));
+                    float first = packedValueAt(coord, 0);
+                    float green = packedValueAt(coord, 1);
+                    float third = packedValueAt(coord, 2);
+                    fragColor = packedBgr ? vec4(third, green, first, 1.0) : vec4(first, green, third, 1.0);
+                    return;
+                }
+                if (packed && bayerPattern < 0) {
+                    ivec2 size = textureSize(frameTexture, 0);
+                    ivec2 coord = clamp(ivec2(floor(vTexCoord * vec2(imageWidth, float(size.y)))), ivec2(0), ivec2(int(imageWidth) - 1, size.y - 1));
+                    float value = packedValueAt(coord, 0);
+                    fragColor = vec4(value, value, value, 1.0);
+                    return;
+                }
+                vec4 sampleValue = texture(frameTexture, vTexCoord);
+                fragColor = mono
+                    ? vec4(clamp(sampleValue.r * valueScale, 0.0, 1.0) * vec3(1.0), 1.0)
+                    : vec4(bayerPattern >= 0 ? bayerPreviewRgb() : sampleValue.rgb, 1.0);
+            }
+        )";
+
+        QOpenGLContext* context = QOpenGLContext::currentContext();
+        const bool gles = context != nullptr && context->isOpenGLES();
+        const char* vertexShader = gles ? kVertexShaderGles : kVertexShaderDesktop;
+        const char* fragmentShader = gles ? kFragmentShaderGles : kFragmentShaderDesktop;
+
+        const bool ok =
+            m_directProgram->addShaderFromSourceCode(QOpenGLShader::Vertex, vertexShader)
+            && m_directProgram->addShaderFromSourceCode(QOpenGLShader::Fragment, fragmentShader)
+            && m_directProgram->link();
+        if (!ok)
+        {
+            qCWarning(lcImageWidgetPerf).noquote()
+                << QStringLiteral("Direct image shader failed: %1")
+                       .arg(m_directProgram->log().trimmed());
+            m_directProgram.reset();
+        }
+        return ok;
+    }
+
+    [[nodiscard]] bool ensureYuvTexture(QOpenGLFunctions* gl)
+    {
+        if (m_nativeImage.stride != m_nativeImage.width * 2)
+        {
+            qCWarning(lcImageWidgetPerf).noquote()
+                << QStringLiteral("YUV GL upload rejected non-tight stride=%1 width=%2")
+                       .arg(m_nativeImage.stride)
+                       .arg(m_nativeImage.width);
+            return false;
+        }
+        GLint maxTextureSize = 0;
+        gl->glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
+        if (m_nativeImage.width / 2 > maxTextureSize || m_nativeImage.height > maxTextureSize)
+        {
+            qCWarning(lcImageWidgetPerf).noquote()
+                << QStringLiteral("YUV GL upload rejected size=%1x%2 maxTextureSize=%3")
+                       .arg(m_nativeImage.width / 2)
+                       .arg(m_nativeImage.height)
+                       .arg(maxTextureSize);
+            return false;
+        }
+        if (m_yuvTexture == 0)
+        {
+            gl->glGenTextures(1, &m_yuvTexture);
+        }
+
+        gl->glBindTexture(GL_TEXTURE_2D, m_yuvTexture);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl->glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        while (gl->glGetError() != GL_NO_ERROR)
+        {
+        }
+        gl->glTexImage2D(
+            GL_TEXTURE_2D,
+            0,
+            GL_RGBA8,
+            m_nativeImage.width / 2,
+            m_nativeImage.height,
+            0,
+            GL_RGBA,
+            GL_UNSIGNED_BYTE,
+            m_nativeImage.data());
+        GLenum error = gl->glGetError();
+        if (error != GL_NO_ERROR)
+        {
+            qCWarning(lcImageWidgetPerf).noquote()
+                << QStringLiteral("YUV GL texture upload RGBA8 failed: 0x%1")
+                       .arg(static_cast<unsigned int>(error), 0, 16);
+            while (gl->glGetError() != GL_NO_ERROR)
+            {
+            }
+            gl->glTexImage2D(
+                GL_TEXTURE_2D,
+                0,
+                GL_RGBA,
+                m_nativeImage.width / 2,
+                m_nativeImage.height,
+                0,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                m_nativeImage.data());
+            error = gl->glGetError();
+        }
+        if (error != GL_NO_ERROR)
+        {
+            qCWarning(lcImageWidgetPerf).noquote()
+                << QStringLiteral("YUV GL texture upload failed: 0x%1")
+                       .arg(static_cast<unsigned int>(error), 0, 16);
+            return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool ensureDirectTexture(QOpenGLFunctions* gl, const DirectTextureSpec& spec)
+    {
+        const int textureWidth = spec.packed ? m_nativeImage.stride : m_nativeImage.width;
+        GLint maxTextureSize = 0;
+        gl->glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
+        if (textureWidth > maxTextureSize || m_nativeImage.height > maxTextureSize)
+        {
+            qCWarning(lcImageWidgetPerf).noquote()
+                << QStringLiteral("Direct GL upload rejected size=%1x%2 maxTextureSize=%3")
+                       .arg(textureWidth)
+                       .arg(m_nativeImage.height)
+                       .arg(maxTextureSize);
+            return false;
+        }
+        if (m_directTexture == 0)
+        {
+            gl->glGenTextures(1, &m_directTexture);
+        }
+
+        gl->glBindTexture(GL_TEXTURE_2D, m_directTexture);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl->glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        while (gl->glGetError() != GL_NO_ERROR)
+        {
+        }
+        gl->glTexImage2D(
+            GL_TEXTURE_2D,
+            0,
+            spec.internalFormat,
+            textureWidth,
+            m_nativeImage.height,
+            0,
+            spec.format,
+            spec.type,
+            m_nativeImage.data());
+        const GLenum error = gl->glGetError();
+        if (error != GL_NO_ERROR)
+        {
+            qCWarning(lcImageWidgetPerf).noquote()
+                << QStringLiteral("Direct GL texture upload failed: 0x%1 format=%2")
+                       .arg(static_cast<unsigned int>(error), 0, 16)
+                       .arg(static_cast<int>(m_nativeImage.pixelFormat));
+            return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool ensureGeometryBuffers()
+    {
+        if (!m_yuvVbo.isCreated())
+        {
+            if (!m_yuvVbo.create())
+            {
+                qCWarning(lcImageWidgetPerf) << "YUV GL VBO creation failed.";
+                return false;
+            }
+        }
+        if (!m_yuvVao.isCreated())
+        {
+            if (!m_yuvVao.create())
+            {
+                qCWarning(lcImageWidgetPerf) << "YUV GL VAO creation failed.";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool paintNativeDirect(QPainter* painter)
+    {
+        QOpenGLContext* context = QOpenGLContext::currentContext();
+        if (context == nullptr || painter->device() == nullptr)
+        {
+            return false;
+        }
+
+        const bool openGles = context->isOpenGLES();
+        const std::optional<DirectTextureSpec> spec =
+            directTextureSpec(m_nativeImage.pixelFormat, openGles);
+        if (!spec.has_value())
+        {
+            return false;
+        }
+        if (spec->packed)
+        {
+            const int requiredBits = m_nativeImage.width * spec->valueBitDepth * spec->packedComponents;
+            if (spec->valueBitDepth <= 0
+                || spec->packedComponents <= 0
+                || m_nativeImage.stride * 8 < requiredBits)
+            {
+                return false;
+            }
+        }
+        else if (spec->bytesPerPixel <= 0
+            || m_nativeImage.stride != m_nativeImage.width * spec->bytesPerPixel)
+        {
+            return false;
+        }
+
+        auto* gl = context->functions();
+        const QTransform transform = painter->worldTransform();
+        const qreal devicePixelRatio = painter->device()->devicePixelRatioF();
+        const QSize deviceSize(
+            static_cast<int>(std::round(painter->device()->width() * devicePixelRatio)),
+            static_cast<int>(std::round(painter->device()->height() * devicePixelRatio)));
+        if (deviceSize.width() <= 0 || deviceSize.height() <= 0)
+        {
+            return false;
+        }
+
+        const QPointF topLeft = transform.map(QPointF(0.0, 0.0));
+        const QPointF topRight = transform.map(QPointF(m_displaySize.width(), 0.0));
+        const QPointF bottomLeft = transform.map(QPointF(0.0, m_displaySize.height()));
+        const QPointF bottomRight = transform.map(QPointF(m_displaySize.width(), m_displaySize.height()));
+        const auto toNdc = [&deviceSize, devicePixelRatio](const QPointF& point)
+        {
+            const QPointF devicePoint = point * devicePixelRatio;
+            return QPointF(
+                (2.0 * devicePoint.x() / static_cast<qreal>(deviceSize.width())) - 1.0,
+                1.0 - (2.0 * devicePoint.y() / static_cast<qreal>(deviceSize.height())));
+        };
+
+        const QPointF ndcTopLeft = toNdc(topLeft);
+        const QPointF ndcTopRight = toNdc(topRight);
+        const QPointF ndcBottomLeft = toNdc(bottomLeft);
+        const QPointF ndcBottomRight = toNdc(bottomRight);
+        const GLfloat vertices[] = {
+            static_cast<GLfloat>(ndcTopLeft.x()), static_cast<GLfloat>(ndcTopLeft.y()), 0.0F, 0.0F,
+            static_cast<GLfloat>(ndcBottomLeft.x()), static_cast<GLfloat>(ndcBottomLeft.y()), 0.0F, 1.0F,
+            static_cast<GLfloat>(ndcTopRight.x()), static_cast<GLfloat>(ndcTopRight.y()), 1.0F, 0.0F,
+            static_cast<GLfloat>(ndcBottomRight.x()), static_cast<GLfloat>(ndcBottomRight.y()), 1.0F, 1.0F,
+        };
+
+        painter->beginNativePainting();
+        if (!ensureDirectProgram() || !ensureGeometryBuffers())
+        {
+            painter->endNativePainting();
+            return false;
+        }
+        gl->glViewport(0, 0, deviceSize.width(), deviceSize.height());
+        gl->glDisable(GL_DEPTH_TEST);
+        gl->glDisable(GL_BLEND);
+        gl->glActiveTexture(GL_TEXTURE0);
+        if (!ensureDirectTexture(gl, *spec))
+        {
+            painter->endNativePainting();
+            return false;
+        }
+        m_directProgram->bind();
+        m_directProgram->setUniformValue("frameTexture", 0);
+        m_directProgram->setUniformValue("mono", spec->mono);
+        m_directProgram->setUniformValue("bayerPattern", spec->bayerPattern);
+        m_directProgram->setUniformValue("packed", spec->packed);
+        m_directProgram->setUniformValue("packedBitDepth", spec->valueBitDepth);
+        m_directProgram->setUniformValue("packedComponents", spec->packedComponents);
+        m_directProgram->setUniformValue("packedBgr", spec->packedBgr);
+        m_directProgram->setUniformValue("packedTextureWidth", static_cast<float>(m_nativeImage.stride));
+        m_directProgram->setUniformValue("imageWidth", static_cast<float>(m_nativeImage.width));
+        m_directProgram->setUniformValue("imageHeight", static_cast<float>(m_nativeImage.height));
+        const float valueScale = spec->type == GL_UNSIGNED_SHORT
+            && spec->valueBitDepth > 0
+            && spec->valueBitDepth < 16
+            ? 65535.0F / static_cast<float>((1U << spec->valueBitDepth) - 1U)
+            : 1.0F;
+        m_directProgram->setUniformValue("valueScale", valueScale);
+        const int positionLocation = m_directProgram->attributeLocation("position");
+        const int texCoordLocation = m_directProgram->attributeLocation("texCoord");
+        m_yuvVao.bind();
+        m_yuvVbo.bind();
+        m_yuvVbo.allocate(vertices, static_cast<int>(sizeof(vertices)));
+        m_directProgram->enableAttributeArray(positionLocation);
+        m_directProgram->enableAttributeArray(texCoordLocation);
+        m_directProgram->setAttributeBuffer(positionLocation, GL_FLOAT, 0, 2, 4 * sizeof(GLfloat));
+        m_directProgram->setAttributeBuffer(texCoordLocation, GL_FLOAT, 2 * sizeof(GLfloat), 2, 4 * sizeof(GLfloat));
+        while (gl->glGetError() != GL_NO_ERROR)
+        {
+        }
+        gl->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        const GLenum drawError = gl->glGetError();
+        if (drawError != GL_NO_ERROR)
+        {
+            qCWarning(lcImageWidgetPerf).noquote()
+                << QStringLiteral("Direct GL draw failed: 0x%1 format=%2")
+                       .arg(static_cast<unsigned int>(drawError), 0, 16)
+                       .arg(static_cast<int>(m_nativeImage.pixelFormat));
+        }
+        m_directProgram->disableAttributeArray(positionLocation);
+        m_directProgram->disableAttributeArray(texCoordLocation);
+        m_yuvVbo.release();
+        m_yuvVao.release();
+        m_directProgram->release();
+        gl->glBindTexture(GL_TEXTURE_2D, 0);
+        painter->endNativePainting();
+        return drawError == GL_NO_ERROR;
+    }
+
+    [[nodiscard]] bool paintNativeYuv(QPainter* painter)
+    {
+        QOpenGLContext* context = QOpenGLContext::currentContext();
+        if (context == nullptr || painter->device() == nullptr)
+        {
+            return false;
+        }
+
+        auto* gl = context->functions();
+        const QTransform transform = painter->worldTransform();
+        const qreal devicePixelRatio = painter->device()->devicePixelRatioF();
+        const QSize deviceSize(
+            static_cast<int>(std::round(painter->device()->width() * devicePixelRatio)),
+            static_cast<int>(std::round(painter->device()->height() * devicePixelRatio)));
+        if (deviceSize.width() <= 0 || deviceSize.height() <= 0)
+        {
+            return false;
+        }
+
+        const QPointF topLeft = transform.map(QPointF(0.0, 0.0));
+        const QPointF topRight = transform.map(QPointF(m_displaySize.width(), 0.0));
+        const QPointF bottomLeft = transform.map(QPointF(0.0, m_displaySize.height()));
+        const QPointF bottomRight = transform.map(QPointF(m_displaySize.width(), m_displaySize.height()));
+        const auto toNdc = [&deviceSize, devicePixelRatio](const QPointF& point)
+        {
+            const QPointF devicePoint = point * devicePixelRatio;
+            return QPointF(
+                (2.0 * devicePoint.x() / static_cast<qreal>(deviceSize.width())) - 1.0,
+                1.0 - (2.0 * devicePoint.y() / static_cast<qreal>(deviceSize.height())));
+        };
+
+        const QPointF ndcTopLeft = toNdc(topLeft);
+        const QPointF ndcTopRight = toNdc(topRight);
+        const QPointF ndcBottomLeft = toNdc(bottomLeft);
+        const QPointF ndcBottomRight = toNdc(bottomRight);
+        const GLfloat vertices[] = {
+            static_cast<GLfloat>(ndcTopLeft.x()), static_cast<GLfloat>(ndcTopLeft.y()), 0.0F, 0.0F,
+            static_cast<GLfloat>(ndcBottomLeft.x()), static_cast<GLfloat>(ndcBottomLeft.y()), 0.0F, 1.0F,
+            static_cast<GLfloat>(ndcTopRight.x()), static_cast<GLfloat>(ndcTopRight.y()), 1.0F, 0.0F,
+            static_cast<GLfloat>(ndcBottomRight.x()), static_cast<GLfloat>(ndcBottomRight.y()), 1.0F, 1.0F,
+        };
+
+        painter->beginNativePainting();
+        if (!ensureYuvProgram())
+        {
+            painter->endNativePainting();
+            return false;
+        }
+        if (!ensureGeometryBuffers())
+        {
+            painter->endNativePainting();
+            return false;
+        }
+        gl->glViewport(0, 0, deviceSize.width(), deviceSize.height());
+        gl->glDisable(GL_DEPTH_TEST);
+        gl->glDisable(GL_BLEND);
+        gl->glActiveTexture(GL_TEXTURE0);
+        if (!ensureYuvTexture(gl))
+        {
+            painter->endNativePainting();
+            return false;
+        }
+        m_yuvProgram->bind();
+        m_yuvProgram->setUniformValue("frameTexture", 0);
+        m_yuvProgram->setUniformValue("imageWidth", static_cast<float>(m_nativeImage.width));
+        m_yuvProgram->setUniformValue(
+            "cbFirst",
+            m_nativeImage.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY);
+        const int positionLocation = m_yuvProgram->attributeLocation("position");
+        const int texCoordLocation = m_yuvProgram->attributeLocation("texCoord");
+        m_yuvVao.bind();
+        m_yuvVbo.bind();
+        m_yuvVbo.allocate(vertices, static_cast<int>(sizeof(vertices)));
+        m_yuvProgram->enableAttributeArray(positionLocation);
+        m_yuvProgram->enableAttributeArray(texCoordLocation);
+        m_yuvProgram->setAttributeBuffer(positionLocation, GL_FLOAT, 0, 2, 4 * sizeof(GLfloat));
+        m_yuvProgram->setAttributeBuffer(texCoordLocation, GL_FLOAT, 2 * sizeof(GLfloat), 2, 4 * sizeof(GLfloat));
+        while (gl->glGetError() != GL_NO_ERROR)
+        {
+        }
+        gl->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        const GLenum drawError = gl->glGetError();
+        if (drawError != GL_NO_ERROR)
+        {
+            qCWarning(lcImageWidgetPerf).noquote()
+                << QStringLiteral("YUV GL draw failed: 0x%1")
+                       .arg(static_cast<unsigned int>(drawError), 0, 16);
+        }
+        m_yuvProgram->disableAttributeArray(positionLocation);
+        m_yuvProgram->disableAttributeArray(texCoordLocation);
+        m_yuvVbo.release();
+        m_yuvVao.release();
+        m_yuvProgram->release();
+        gl->glBindTexture(GL_TEXTURE_2D, 0);
+        painter->endNativePainting();
+        return drawError == GL_NO_ERROR;
+    }
+
+    QImage m_image;
+    GraphicsImage m_nativeImage;
+    QSize m_displaySize;
+    mutable GLuint m_yuvTexture = 0;
+    mutable GLuint m_directTexture = 0;
+    QOpenGLBuffer m_yuvVbo{QOpenGLBuffer::VertexBuffer};
+    QOpenGLVertexArrayObject m_yuvVao;
+    std::unique_ptr<QOpenGLShaderProgram> m_yuvProgram;
+    std::unique_ptr<QOpenGLShaderProgram> m_directProgram;
+};
 
 class ImageGraphicsView final : public QGraphicsView
 {
@@ -36,6 +1129,10 @@ public:
     explicit ImageGraphicsView(QWidget* parent = nullptr)
         : QGraphicsView(parent)
     {
+        auto* glViewport = new QOpenGLWidget(this);
+        glViewport->setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
+        setViewport(glViewport);
+        setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
     }
 
     std::function<void()> onResized;
@@ -55,6 +1152,16 @@ protected:
         {
             onResized();
         }
+    }
+
+    void showEvent(QShowEvent* event) override
+    {
+        QGraphicsView::showEvent(event);
+        if (onResized)
+        {
+            onResized();
+        }
+        viewport()->update();
     }
 
     void mouseMoveEvent(QMouseEvent* event) override
@@ -139,7 +1246,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     : QWidget(parent)
     , m_view(new ImageGraphicsView(this))
     , m_scene(new QGraphicsScene(this))
-    , m_pixmapItem(new QGraphicsPixmapItem())
+    , m_imageItem(new ImageGraphicsItem())
     , m_overlayScrollBars(new ImageOverlayScrollBarController(m_view, this))
     , m_lineProfileOverlay(new LineProfileOverlayController(m_scene, m_view, this, this))
     , m_actionZoomIn(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-zoom-in-48.png")),
@@ -159,7 +1266,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_view);
 
-    m_scene->addItem(m_pixmapItem);
+    m_scene->addItem(m_imageItem);
 
     m_lineProfileOverlay->setAnalysisRequestCallback([this](AnalysisRequest request)
     {
@@ -211,9 +1318,14 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
             applyViewTransform();
         }
         m_overlayScrollBars->sync();
+        scheduleViewportRefresh();
     };
     static_cast<ImageGraphicsView*>(m_view)->onMouseMoved = [this](const QPointF& scenePosition)
     {
+        if (!shouldProcessPointerUpdate())
+        {
+            return;
+        }
         m_lineProfileOverlay->updatePreview(scenePosition);
         updateHoverInfo(scenePosition);
     };
@@ -241,7 +1353,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     };
     static_cast<ImageGraphicsView*>(m_view)->onCtrlWheel = [this](const QPointF& scenePos, const int angleDelta)
     {
-        if (m_image.isNull())
+        if (!hasDisplayImage())
         {
             return;
         }
@@ -273,10 +1385,11 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
 
 void ImageViewWidget::setImage(const QImage& image)
 {
-    const QSize previousSize = m_image.size();
+    const QSize previousSize = m_displaySize;
     const bool geometryChanged = (previousSize != image.size());
 
     m_image = image;
+    m_displaySize = image.size();
     m_lastHoverX = -1;
     m_lastHoverY = -1;
     updateSceneContent();
@@ -287,11 +1400,45 @@ void ImageViewWidget::setImage(const QImage& image)
     {
         emit zoomChanged(zoomPercent());
         updateHoverInfoAtCursor();
+        scheduleViewportRefresh();
         return;
     }
 
     applyViewTransform();
     updateHoverInfoAtCursor();
+    scheduleViewportRefresh();
+}
+
+void ImageViewWidget::setImage(const GraphicsImage& image)
+{
+    setImage(image, QImage());
+}
+
+void ImageViewWidget::setImage(const GraphicsImage& image, const QImage& fallbackImage)
+{
+    const QSize nextSize(image.width, image.height);
+    const QSize previousSize = m_displaySize;
+    const bool geometryChanged = (previousSize != nextSize);
+
+    m_image = fallbackImage;
+    m_displaySize = image.isValid() ? nextSize : QSize();
+    m_lastHoverX = -1;
+    m_lastHoverY = -1;
+    static_cast<ImageGraphicsItem*>(m_imageItem)->setImage(image, fallbackImage);
+    m_scene->setSceneRect(QRectF(0.0, 0.0, m_displaySize.width(), m_displaySize.height()));
+    m_lineProfileOverlay->setImageSize(m_displaySize);
+
+    if (!m_fitMode && !geometryChanged)
+    {
+        emit zoomChanged(zoomPercent());
+        updateHoverInfoAtCursor();
+        scheduleViewportRefresh();
+        return;
+    }
+
+    applyViewTransform();
+    updateHoverInfoAtCursor();
+    scheduleViewportRefresh();
 }
 
 void ImageViewWidget::setHoverSourceImage(const QImage& image)
@@ -310,7 +1457,7 @@ void ImageViewWidget::setHoverTextProvider(std::function<QString(const QPoint&)>
 
 void ImageViewWidget::setLineProfileLineFromExternal(const QLine& line)
 {
-    if (m_image.isNull())
+    if (!hasDisplayImage())
     {
         return;
     }
@@ -335,9 +1482,14 @@ const QImage& ImageViewWidget::image() const noexcept
     return m_image;
 }
 
+QSize ImageViewWidget::displaySize() const noexcept
+{
+    return m_displaySize;
+}
+
 void ImageViewWidget::setFitMode(const bool enabled)
 {
-    if (m_fitMode && !enabled && !m_image.isNull())
+    if (m_fitMode && !enabled && hasDisplayImage())
     {
         m_fitMode = false;
         m_actionFit->blockSignals(true);
@@ -352,7 +1504,7 @@ void ImageViewWidget::setFitMode(const bool enabled)
         }
         else
         {
-            m_view->centerOn(m_pixmapItem);
+            m_view->centerOn(m_imageItem);
         }
         m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
@@ -388,7 +1540,7 @@ void ImageViewWidget::setZoomFactor(const qreal factor)
     m_actionFit->setChecked(false);
     m_actionFit->blockSignals(false);
 
-    if (m_image.isNull())
+    if (!hasDisplayImage())
     {
         m_view->resetTransform();
         m_overlayScrollBars->sync();
@@ -432,7 +1584,7 @@ QAction* ImageViewWidget::actionFit() const noexcept
 
 void ImageViewWidget::applyViewTransform()
 {
-    if (m_image.isNull())
+    if (!hasDisplayImage())
     {
         m_view->resetTransform();
         m_overlayScrollBars->sync();
@@ -450,15 +1602,15 @@ void ImageViewWidget::applyViewTransform()
 
         m_view->resetTransform();
         // Calculate fit scale considering physical aspect ratio
-        const qreal displayWidth = static_cast<qreal>(m_image.width());
-        const qreal displayHeight = static_cast<qreal>(m_image.height()) * m_pixelAspectRatio;
+        const qreal displayWidth = static_cast<qreal>(m_displaySize.width());
+        const qreal displayHeight = static_cast<qreal>(m_displaySize.height()) * m_pixelAspectRatio;
 
         const qreal scaleX = static_cast<qreal>(viewportSize.width()) / displayWidth;
         const qreal scaleY = static_cast<qreal>(viewportSize.height()) / displayHeight;
         const qreal fitScale = std::min(scaleX, scaleY);
 
         m_view->scale(fitScale, fitScale * m_pixelAspectRatio);
-        m_view->centerOn(m_pixmapItem);
+        m_view->centerOn(m_imageItem);
         m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
     }
@@ -467,7 +1619,7 @@ void ImageViewWidget::applyViewTransform()
         m_view->resetTransform();
         // Manual zoom factor is applied to horizontal axis, and vertical axis is adjusted by aspect ratio
         m_view->scale(m_zoomFactor, m_zoomFactor * m_pixelAspectRatio);
-        m_view->centerOn(m_pixmapItem);
+        m_view->centerOn(m_imageItem);
         m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
     }
@@ -477,14 +1629,28 @@ void ImageViewWidget::updateSceneContent()
 {
     if (m_image.isNull())
     {
-        m_pixmapItem->setPixmap(QPixmap());
+        static_cast<ImageGraphicsItem*>(m_imageItem)->setImage(QImage());
+        m_displaySize = {};
         m_lineProfileOverlay->setImageSize(QSize());
         m_scene->setSceneRect(QRectF());
         return;
     }
 
-    m_pixmapItem->setPixmap(QPixmap::fromImage(m_image));
-    QRectF sceneRect(m_pixmapItem->pixmap().rect());
+    QElapsedTimer updateTimer;
+    if (lcImageWidgetPerf().isDebugEnabled())
+    {
+        updateTimer.start();
+    }
+    static_cast<ImageGraphicsItem*>(m_imageItem)->setImage(m_image);
+    if (lcImageWidgetPerf().isDebugEnabled())
+    {
+        recordImageWidgetPerf(
+            updateTimer.elapsed(),
+            m_image.format(),
+            m_image.width(),
+            m_image.height());
+    }
+    QRectF sceneRect = m_imageItem->boundingRect();
     sceneRect.adjust(0.0, 0.0, -kSceneEdgeEpsilon, -kSceneEdgeEpsilon);
     m_scene->setSceneRect(sceneRect);
     m_lineProfileOverlay->setImageSize(m_image.size());
@@ -493,7 +1659,7 @@ void ImageViewWidget::updateSceneContent()
 void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
 {
     const QImage& hoverImage = !m_hoverSourceImage.isNull() ? m_hoverSourceImage : m_image;
-    if (m_image.isNull() || hoverImage.isNull())
+    if (!hasDisplayImage() || (hoverImage.isNull() && !m_hoverTextProvider))
     {
         m_lastHoverX = -1;
         m_lastHoverY = -1;
@@ -512,7 +1678,7 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     m_lastHoverX = x;
     m_lastHoverY = y;
 
-    if (x < 0 || y < 0 || x >= hoverImage.width() || y >= hoverImage.height())
+    if (x < 0 || y < 0 || x >= m_displaySize.width() || y >= m_displaySize.height())
     {
         emit hoverInfoChanged(QString());
         return;
@@ -522,6 +1688,10 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     if (m_hoverTextProvider)
     {
         pixelText = m_hoverTextProvider(QPoint(x, y));
+    }
+    else if (hoverImage.isNull())
+    {
+        pixelText = tr("X%1 Y%2").arg(x).arg(y);
     }
     else if (hoverImage.depth() == 16 && hoverImage.format() == QImage::Format_Grayscale16)
     {
@@ -559,7 +1729,7 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
 
 void ImageViewWidget::updateHoverInfoAtCursor()
 {
-    if (m_view == nullptr || m_image.isNull())
+    if (m_view == nullptr || !hasDisplayImage())
     {
         updateHoverInfo(QPointF());
         return;
@@ -572,4 +1742,68 @@ void ImageViewWidget::updateHoverInfoAtCursor()
     }
 
     updateHoverInfo(m_view->mapToScene(viewportPosition));
+}
+
+void ImageViewWidget::scheduleViewportRefresh()
+{
+    if (m_viewportRefreshPending || m_view == nullptr || m_scene == nullptr)
+    {
+        return;
+    }
+
+    m_viewportRefreshPending = true;
+    QTimer::singleShot(0, this, [this]()
+    {
+        m_viewportRefreshPending = false;
+        if (m_view == nullptr || m_scene == nullptr)
+        {
+            return;
+        }
+
+        if (m_fitMode)
+        {
+            applyViewTransform();
+        }
+        if (m_imageItem)
+        {
+            m_imageItem->update();
+        }
+        m_scene->update(m_scene->sceneRect());
+        m_view->viewport()->update();
+        m_view->update();
+
+        QTimer::singleShot(16, this, [this]()
+        {
+            if (m_view == nullptr || m_scene == nullptr)
+            {
+                return;
+            }
+            if (m_imageItem)
+            {
+                m_imageItem->update();
+            }
+            m_scene->update(m_scene->sceneRect());
+            m_view->viewport()->update();
+        });
+    });
+}
+
+bool ImageViewWidget::hasDisplayImage() const noexcept
+{
+    return m_displaySize.isValid() && !m_displaySize.isEmpty();
+}
+
+bool ImageViewWidget::shouldProcessPointerUpdate()
+{
+    if (!m_pointerUpdateTimer.isValid())
+    {
+        m_pointerUpdateTimer.start();
+        return true;
+    }
+    if (m_pointerUpdateTimer.elapsed() < kPointerUpdateIntervalMs)
+    {
+        return false;
+    }
+    m_pointerUpdateTimer.restart();
+    return true;
 }
