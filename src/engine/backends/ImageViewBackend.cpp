@@ -3,18 +3,81 @@
 #include "graphics/image/ImageViewWidget.h"
 
 #include <QDir>
+#include <QDebug>
 #include <QFileDialog>
+#include <QByteArray>
 #include <QMessageBox>
+#include <QElapsedTimer>
+#include <QLoggingCategory>
+#include <QOpenGLContext>
+#include <QSurfaceFormat>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <vector>
 
 namespace
 {
+Q_LOGGING_CATEGORY(lcImageViewPerf, "graphicsengine.image.perf")
+
+constexpr int kOpenMpRowThreshold = 128;
+
+struct ImageViewPerfAggregate
+{
+    QElapsedTimer window;
+    int count = 0;
+    qint64 totalConvertMs = 0;
+    qint64 totalViewMs = 0;
+    qint64 maxConvertMs = 0;
+    qint64 maxViewMs = 0;
+};
+
+void recordImageViewPerf(
+    const QString& formatText,
+    const int width,
+    const int height,
+    const qint64 convertMs,
+    const qint64 viewMs)
+{
+    static ImageViewPerfAggregate aggregate;
+    if (!aggregate.window.isValid())
+    {
+        aggregate.window.start();
+    }
+
+    ++aggregate.count;
+    aggregate.totalConvertMs += convertMs;
+    aggregate.totalViewMs += viewMs;
+    aggregate.maxConvertMs = std::max(aggregate.maxConvertMs, convertMs);
+    aggregate.maxViewMs = std::max(aggregate.maxViewMs, viewMs);
+
+    if (aggregate.window.elapsed() < 1000)
+    {
+        return;
+    }
+
+    const double samples = static_cast<double>(aggregate.count);
+    qCDebug(lcImageViewPerf).noquote()
+        << QStringLiteral(
+               "format=%1 size=%2x%3 samples=%4 avgConvertMs=%5 avgViewMs=%6 maxConvertMs=%7 maxViewMs=%8")
+               .arg(formatText)
+               .arg(width)
+               .arg(height)
+               .arg(aggregate.count)
+               .arg(aggregate.totalConvertMs / samples, 0, 'f', 2)
+               .arg(aggregate.totalViewMs / samples, 0, 'f', 2)
+               .arg(aggregate.maxConvertMs)
+               .arg(aggregate.maxViewMs);
+
+    aggregate = {};
+    aggregate.window.start();
+}
+
 [[nodiscard]] uchar clampToByte(const int value)
 {
     return static_cast<uchar>(std::clamp(value, 0, 255));
@@ -137,6 +200,313 @@ enum class BayerChannel
         && frame.size >= stride * height;
 }
 
+[[nodiscard]] bool supportsDesktopBgrTextureUpload()
+{
+    if (const QOpenGLContext* context = QOpenGLContext::globalShareContext())
+    {
+        return !context->isOpenGLES();
+    }
+    return QSurfaceFormat::defaultFormat().renderableType() != QSurfaceFormat::OpenGLES;
+}
+
+[[nodiscard]] int directBayerBitDepth(const GraphicsImagePixelFormat format) noexcept
+{
+    switch (format)
+    {
+    case GraphicsImagePixelFormat::BayerGR8:
+    case GraphicsImagePixelFormat::BayerRG8:
+    case GraphicsImagePixelFormat::BayerGB8:
+    case GraphicsImagePixelFormat::BayerBG8:
+        return 8;
+    case GraphicsImagePixelFormat::BayerGR10:
+    case GraphicsImagePixelFormat::BayerRG10:
+    case GraphicsImagePixelFormat::BayerGB10:
+    case GraphicsImagePixelFormat::BayerBG10:
+        return 10;
+    case GraphicsImagePixelFormat::BayerGR12:
+    case GraphicsImagePixelFormat::BayerRG12:
+    case GraphicsImagePixelFormat::BayerGB12:
+    case GraphicsImagePixelFormat::BayerBG12:
+        return 12;
+    case GraphicsImagePixelFormat::BayerGR14:
+    case GraphicsImagePixelFormat::BayerRG14:
+    case GraphicsImagePixelFormat::BayerGB14:
+    case GraphicsImagePixelFormat::BayerBG14:
+        return 14;
+    case GraphicsImagePixelFormat::BayerGR16:
+    case GraphicsImagePixelFormat::BayerRG16:
+    case GraphicsImagePixelFormat::BayerGB16:
+    case GraphicsImagePixelFormat::BayerBG16:
+        return 16;
+    default:
+        return 0;
+    }
+}
+
+[[nodiscard]] int directPackedMonoBitDepth(const GraphicsImagePixelFormat format) noexcept
+{
+    switch (format)
+    {
+    case GraphicsImagePixelFormat::Mono10Packed:
+        return 10;
+    case GraphicsImagePixelFormat::Mono12Packed:
+        return 12;
+    case GraphicsImagePixelFormat::Mono14Packed:
+        return 14;
+    default:
+        return 0;
+    }
+}
+
+[[nodiscard]] int directPackedRgbBitDepth(const GraphicsImagePixelFormat format) noexcept
+{
+    switch (format)
+    {
+    case GraphicsImagePixelFormat::RGB30:
+    case GraphicsImagePixelFormat::RGB10Packed:
+    case GraphicsImagePixelFormat::BGR10Packed:
+    case GraphicsImagePixelFormat::RGBA10Packed:
+    case GraphicsImagePixelFormat::BGRA10Packed:
+    case GraphicsImagePixelFormat::RGBX10Packed:
+        return 10;
+    case GraphicsImagePixelFormat::RGB12Packed:
+    case GraphicsImagePixelFormat::BGR12Packed:
+    case GraphicsImagePixelFormat::RGBA12Packed:
+    case GraphicsImagePixelFormat::BGRA12Packed:
+    case GraphicsImagePixelFormat::RGBX12Packed:
+        return 12;
+    case GraphicsImagePixelFormat::RGB14Packed:
+    case GraphicsImagePixelFormat::BGR14Packed:
+    case GraphicsImagePixelFormat::RGBA14Packed:
+    case GraphicsImagePixelFormat::BGRA14Packed:
+    case GraphicsImagePixelFormat::RGBX14Packed:
+        return 14;
+    default:
+        return 0;
+    }
+}
+
+[[nodiscard]] int directPackedRgbComponentCount(const GraphicsImagePixelFormat format) noexcept
+{
+    switch (format)
+    {
+    case GraphicsImagePixelFormat::RGB30:
+    case GraphicsImagePixelFormat::RGB10Packed:
+    case GraphicsImagePixelFormat::RGB12Packed:
+    case GraphicsImagePixelFormat::RGB14Packed:
+    case GraphicsImagePixelFormat::BGR10Packed:
+    case GraphicsImagePixelFormat::BGR12Packed:
+    case GraphicsImagePixelFormat::BGR14Packed:
+        return 3;
+    case GraphicsImagePixelFormat::RGBA10Packed:
+    case GraphicsImagePixelFormat::RGBA12Packed:
+    case GraphicsImagePixelFormat::RGBA14Packed:
+    case GraphicsImagePixelFormat::BGRA10Packed:
+    case GraphicsImagePixelFormat::BGRA12Packed:
+    case GraphicsImagePixelFormat::BGRA14Packed:
+    case GraphicsImagePixelFormat::RGBX10Packed:
+    case GraphicsImagePixelFormat::RGBX12Packed:
+    case GraphicsImagePixelFormat::RGBX14Packed:
+        return 4;
+    default:
+        return 0;
+    }
+}
+
+[[nodiscard]] bool isDirectPackedBgr(const GraphicsImagePixelFormat format) noexcept
+{
+    switch (format)
+    {
+    case GraphicsImagePixelFormat::BGR10Packed:
+    case GraphicsImagePixelFormat::BGR12Packed:
+    case GraphicsImagePixelFormat::BGR14Packed:
+    case GraphicsImagePixelFormat::BGRA10Packed:
+    case GraphicsImagePixelFormat::BGRA12Packed:
+    case GraphicsImagePixelFormat::BGRA14Packed:
+        return true;
+    default:
+        return false;
+    }
+}
+
+[[nodiscard]] QString graphicsImagePixelFormatName(
+    const GraphicsImagePixelFormat pixelFormat)
+{
+    switch (pixelFormat)
+    {
+    case GraphicsImagePixelFormat::Unknown: return QStringLiteral("Unknown");
+    case GraphicsImagePixelFormat::Mono8: return QStringLiteral("Mono8");
+    case GraphicsImagePixelFormat::Mono10Packed: return QStringLiteral("Mono10Packed");
+    case GraphicsImagePixelFormat::Mono12Packed: return QStringLiteral("Mono12Packed");
+    case GraphicsImagePixelFormat::Mono14Packed: return QStringLiteral("Mono14Packed");
+    case GraphicsImagePixelFormat::Mono16: return QStringLiteral("Mono16");
+    case GraphicsImagePixelFormat::Mono32: return QStringLiteral("Mono32");
+    case GraphicsImagePixelFormat::Binary: return QStringLiteral("Binary");
+    case GraphicsImagePixelFormat::RGB24: return QStringLiteral("RGB24");
+    case GraphicsImagePixelFormat::BGR24: return QStringLiteral("BGR24");
+    case GraphicsImagePixelFormat::YCbCr422_8: return QStringLiteral("YCbCr422_8");
+    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY: return QStringLiteral("YCbCr422_8_CbYCrY");
+    case GraphicsImagePixelFormat::RGBA32: return QStringLiteral("RGBA32");
+    case GraphicsImagePixelFormat::RGB30: return QStringLiteral("RGB30");
+    case GraphicsImagePixelFormat::RGB48: return QStringLiteral("RGB48");
+    case GraphicsImagePixelFormat::BGR48: return QStringLiteral("BGR48");
+    case GraphicsImagePixelFormat::RGB10Packed: return QStringLiteral("RGB10Packed");
+    case GraphicsImagePixelFormat::RGB12Packed: return QStringLiteral("RGB12Packed");
+    case GraphicsImagePixelFormat::RGB14Packed: return QStringLiteral("RGB14Packed");
+    case GraphicsImagePixelFormat::BGR10Packed: return QStringLiteral("BGR10Packed");
+    case GraphicsImagePixelFormat::BGR12Packed: return QStringLiteral("BGR12Packed");
+    case GraphicsImagePixelFormat::BGR14Packed: return QStringLiteral("BGR14Packed");
+    case GraphicsImagePixelFormat::RGBA10Packed: return QStringLiteral("RGBA10Packed");
+    case GraphicsImagePixelFormat::RGBA12Packed: return QStringLiteral("RGBA12Packed");
+    case GraphicsImagePixelFormat::RGBA14Packed: return QStringLiteral("RGBA14Packed");
+    case GraphicsImagePixelFormat::RGBA64: return QStringLiteral("RGBA64");
+    case GraphicsImagePixelFormat::BGRA32: return QStringLiteral("BGRA32");
+    case GraphicsImagePixelFormat::BGRA10Packed: return QStringLiteral("BGRA10Packed");
+    case GraphicsImagePixelFormat::BGRA12Packed: return QStringLiteral("BGRA12Packed");
+    case GraphicsImagePixelFormat::BGRA14Packed: return QStringLiteral("BGRA14Packed");
+    case GraphicsImagePixelFormat::BGRA64: return QStringLiteral("BGRA64");
+    case GraphicsImagePixelFormat::RGBX32: return QStringLiteral("RGBX32");
+    case GraphicsImagePixelFormat::RGBX10Packed: return QStringLiteral("RGBX10Packed");
+    case GraphicsImagePixelFormat::RGBX12Packed: return QStringLiteral("RGBX12Packed");
+    case GraphicsImagePixelFormat::RGBX14Packed: return QStringLiteral("RGBX14Packed");
+    case GraphicsImagePixelFormat::RGBX64: return QStringLiteral("RGBX64");
+    case GraphicsImagePixelFormat::BayerGR8: return QStringLiteral("BayerGR8");
+    case GraphicsImagePixelFormat::BayerGR10: return QStringLiteral("BayerGR10");
+    case GraphicsImagePixelFormat::BayerGR12: return QStringLiteral("BayerGR12");
+    case GraphicsImagePixelFormat::BayerGR14: return QStringLiteral("BayerGR14");
+    case GraphicsImagePixelFormat::BayerGR16: return QStringLiteral("BayerGR16");
+    case GraphicsImagePixelFormat::BayerRG8: return QStringLiteral("BayerRG8");
+    case GraphicsImagePixelFormat::BayerRG10: return QStringLiteral("BayerRG10");
+    case GraphicsImagePixelFormat::BayerRG12: return QStringLiteral("BayerRG12");
+    case GraphicsImagePixelFormat::BayerRG14: return QStringLiteral("BayerRG14");
+    case GraphicsImagePixelFormat::BayerRG16: return QStringLiteral("BayerRG16");
+    case GraphicsImagePixelFormat::BayerGB8: return QStringLiteral("BayerGB8");
+    case GraphicsImagePixelFormat::BayerGB10: return QStringLiteral("BayerGB10");
+    case GraphicsImagePixelFormat::BayerGB12: return QStringLiteral("BayerGB12");
+    case GraphicsImagePixelFormat::BayerGB14: return QStringLiteral("BayerGB14");
+    case GraphicsImagePixelFormat::BayerGB16: return QStringLiteral("BayerGB16");
+    case GraphicsImagePixelFormat::BayerBG8: return QStringLiteral("BayerBG8");
+    case GraphicsImagePixelFormat::BayerBG10: return QStringLiteral("BayerBG10");
+    case GraphicsImagePixelFormat::BayerBG12: return QStringLiteral("BayerBG12");
+    case GraphicsImagePixelFormat::BayerBG14: return QStringLiteral("BayerBG14");
+    case GraphicsImagePixelFormat::BayerBG16: return QStringLiteral("BayerBG16");
+    case GraphicsImagePixelFormat::BiColorRGBG8: return QStringLiteral("BiColorRGBG8");
+    case GraphicsImagePixelFormat::BiColorRGBG10: return QStringLiteral("BiColorRGBG10");
+    case GraphicsImagePixelFormat::BiColorRGBG12: return QStringLiteral("BiColorRGBG12");
+    case GraphicsImagePixelFormat::BiColorGRGB8: return QStringLiteral("BiColorGRGB8");
+    case GraphicsImagePixelFormat::BiColorGRGB10: return QStringLiteral("BiColorGRGB10");
+    case GraphicsImagePixelFormat::BiColorGRGB12: return QStringLiteral("BiColorGRGB12");
+    case GraphicsImagePixelFormat::BiColorBGRG8: return QStringLiteral("BiColorBGRG8");
+    case GraphicsImagePixelFormat::BiColorBGRG10: return QStringLiteral("BiColorBGRG10");
+    case GraphicsImagePixelFormat::BiColorBGRG12: return QStringLiteral("BiColorBGRG12");
+    case GraphicsImagePixelFormat::BiColorGBGR8: return QStringLiteral("BiColorGBGR8");
+    case GraphicsImagePixelFormat::BiColorGBGR10: return QStringLiteral("BiColorGBGR10");
+    case GraphicsImagePixelFormat::BiColorGBGR12: return QStringLiteral("BiColorGBGR12");
+    case GraphicsImagePixelFormat::Raw: return QStringLiteral("Raw");
+    case GraphicsImagePixelFormat::Jpeg: return QStringLiteral("Jpeg");
+    }
+    return QStringLiteral("Unknown");
+}
+
+[[nodiscard]] QString graphicsImageFormatSummary(const GraphicsImage& frame)
+{
+    QString text = graphicsImagePixelFormatName(frame.pixelFormat);
+    if (frame.bitsPerPixel > 0 && !text.contains(QString::number(frame.bitsPerPixel)))
+    {
+        text += QStringLiteral(" %1bpp").arg(frame.bitsPerPixel);
+    }
+    return text;
+}
+
+void releaseGraphicsImageStorage(void* info)
+{
+    delete static_cast<std::shared_ptr<const std::uint8_t>*>(info);
+}
+
+struct NativeQImageViewSpec
+{
+    QImage::Format format = QImage::Format_Invalid;
+    int bytesPerPixel = 0;
+};
+
+[[nodiscard]] std::optional<NativeQImageViewSpec> nativeQImageViewSpec(
+    const GraphicsImagePixelFormat pixelFormat)
+{
+    switch (pixelFormat)
+    {
+    case GraphicsImagePixelFormat::Mono8:
+        return NativeQImageViewSpec{QImage::Format_Grayscale8, 1};
+    case GraphicsImagePixelFormat::Mono16:
+        return NativeQImageViewSpec{QImage::Format_Grayscale16, 2};
+    case GraphicsImagePixelFormat::RGB24:
+        return NativeQImageViewSpec{QImage::Format_RGB888, 3};
+    case GraphicsImagePixelFormat::BGR24:
+        return NativeQImageViewSpec{QImage::Format_BGR888, 3};
+    case GraphicsImagePixelFormat::RGBA32:
+        return NativeQImageViewSpec{QImage::Format_RGBA8888, 4};
+    case GraphicsImagePixelFormat::RGBX32:
+        return NativeQImageViewSpec{QImage::Format_RGBX8888, 4};
+    case GraphicsImagePixelFormat::BGRA32:
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+        return NativeQImageViewSpec{QImage::Format_ARGB32, 4};
+#else
+        return std::nullopt;
+#endif
+    default:
+        return std::nullopt;
+    }
+}
+
+[[nodiscard]] QImage makeNativeQImageView(const GraphicsImage& frame)
+{
+    const std::optional<NativeQImageViewSpec> spec = nativeQImageViewSpec(frame.pixelFormat);
+    if (!spec.has_value() || !hasReadableRows(frame) || !frame.storage)
+    {
+        return {};
+    }
+    if (spec->bytesPerPixel <= 0 || frame.stride < frame.width * spec->bytesPerPixel)
+    {
+        return {};
+    }
+
+    auto* storageLease = new std::shared_ptr<const std::uint8_t>(frame.storage);
+    return QImage(
+        frame.data(),
+        frame.width,
+        frame.height,
+        frame.stride,
+        spec->format,
+        releaseGraphicsImageStorage,
+        storageLease);
+}
+
+[[nodiscard]] QImage decodeJpegImage(const GraphicsImage& frame)
+{
+    if (!frame.isValid() || !frame.data() || frame.size == 0)
+    {
+        return {};
+    }
+    const auto byteCount = static_cast<int>(
+        std::min<std::size_t>(frame.size, static_cast<std::size_t>((std::numeric_limits<int>::max)())));
+    const QByteArray encoded =
+        QByteArray::fromRawData(reinterpret_cast<const char*>(frame.data()), byteCount);
+    return QImage::fromData(encoded, "JPG");
+}
+
+[[nodiscard]] QImage convertRawByteImage(const GraphicsImage& frame)
+{
+    if (!hasReadableRows(frame) || frame.stride < frame.width)
+    {
+        return {};
+    }
+    return QImage(
+        frame.data(),
+        frame.width,
+        frame.height,
+        frame.stride,
+        QImage::Format_Grayscale8).copy();
+}
+
 void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr)
 {
     const int cbOffset = cb - 128;
@@ -145,6 +515,16 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
     destination[1] =
         clampToByte(y - ((88 * cbOffset + 183 * crOffset + 128) >> 8));
     destination[2] = clampToByte(y + ((454 * cbOffset + 128) >> 8));
+}
+
+[[nodiscard]] QRgb ycbcrToRgb32(const int y, const int cb, const int cr)
+{
+    const int cbOffset = cb - 128;
+    const int crOffset = cr - 128;
+    return qRgb(
+        clampToByte(y + ((359 * crOffset + 128) >> 8)),
+        clampToByte(y - ((88 * cbOffset + 183 * crOffset + 128) >> 8)),
+        clampToByte(y + ((454 * cbOffset + 128) >> 8)));
 }
 
 [[nodiscard]] QImage convertPackedMonoImage(
@@ -157,6 +537,9 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
     }
 
     QImage converted(frame.width, frame.height, QImage::Format_Grayscale8);
+#if defined(GRAPHICSENGINE_HAS_OPENMP)
+#pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
+#endif
     for (int y = 0; y < frame.height; ++y)
     {
         const auto* input =
@@ -183,6 +566,9 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
     }
 
     QImage converted(frame.width, frame.height, QImage::Format_Grayscale8);
+#if defined(GRAPHICSENGINE_HAS_OPENMP)
+#pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
+#endif
     for (int y = 0; y < frame.height; ++y)
     {
         const auto* input =
@@ -210,6 +596,9 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
     }
 
     QImage converted(frame.width, frame.height, QImage::Format_Grayscale8);
+#if defined(GRAPHICSENGINE_HAS_OPENMP)
+#pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
+#endif
     for (int y = 0; y < frame.height; ++y)
     {
         const auto* input =
@@ -236,6 +625,9 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
         return {};
     }
     QImage converted(frame.width, frame.height, QImage::Format_RGB888);
+#if defined(GRAPHICSENGINE_HAS_OPENMP)
+#pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
+#endif
     for (int y = 0; y < frame.height; ++y)
     {
         const auto* input =
@@ -274,6 +666,9 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
     }
 
     QImage converted(frame.width, frame.height, QImage::Format_RGB888);
+#if defined(GRAPHICSENGINE_HAS_OPENMP)
+#pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
+#endif
     for (int y = 0; y < frame.height; ++y)
     {
         const auto* input =
@@ -327,6 +722,9 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
         pixel[2] = blue;
     };
 
+#if defined(GRAPHICSENGINE_HAS_OPENMP)
+#pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
+#endif
     for (int y = 0; y < frame.height; y += 2)
     {
         for (int x = 0; x < frame.width; x += 2)
@@ -412,6 +810,9 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
         return count > 0 ? static_cast<uchar>(total / count) : sample(x, y);
     };
 
+#if defined(GRAPHICSENGINE_HAS_OPENMP)
+#pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
+#endif
     for (int y = 0; y < frame.height; ++y)
     {
         auto* output = converted.scanLine(y);
@@ -522,20 +923,23 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
         }
         const bool cbFirst =
             frame.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY;
-        QImage converted(frame.width, frame.height, QImage::Format_RGB888);
+        QImage converted(frame.width, frame.height, QImage::Format_RGB32);
+#if defined(GRAPHICSENGINE_HAS_OPENMP)
+#pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
+#endif
         for (int y = 0; y < frame.height; ++y)
         {
             const auto* input =
                 frame.data() + static_cast<std::size_t>(y) * frame.stride;
-            auto* output = converted.scanLine(y);
+            auto* output = reinterpret_cast<QRgb*>(converted.scanLine(y));
             for (int x = 0; x < frame.width; x += 2)
             {
                 const int y0 = cbFirst ? input[x * 2 + 1] : input[x * 2];
                 const int cb = cbFirst ? input[x * 2] : input[x * 2 + 1];
                 const int y1 = cbFirst ? input[x * 2 + 3] : input[x * 2 + 2];
                 const int cr = cbFirst ? input[x * 2 + 2] : input[x * 2 + 3];
-                writeYcbcrPixel(output + x * 3, y0, cb, cr);
-                writeYcbcrPixel(output + (x + 1) * 3, y1, cb, cr);
+                output[x] = ycbcrToRgb32(y0, cb, cr);
+                output[x + 1] = ycbcrToRgb32(y1, cb, cr);
             }
         }
         return converted;
@@ -618,9 +1022,290 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
         return convertBiColorImage(frame, BiColorPattern::GBGR, 10);
     case GraphicsImagePixelFormat::BiColorGBGR12:
         return convertBiColorImage(frame, BiColorPattern::GBGR, 12);
+    case GraphicsImagePixelFormat::Jpeg:
+        return decodeJpegImage(frame);
+    case GraphicsImagePixelFormat::Raw:
+        return convertRawByteImage(frame);
     default:
         return {};
     }
+}
+
+[[nodiscard]] bool canUseNativeOpenGlDisplay(const GraphicsImage& image) noexcept
+{
+    if (!image.isValid() || image.width <= 0 || image.height <= 0)
+    {
+        return false;
+    }
+
+    switch (image.pixelFormat)
+    {
+    case GraphicsImagePixelFormat::YCbCr422_8:
+    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY:
+        return (image.width & 1) == 0 && image.stride == image.width * 2;
+    case GraphicsImagePixelFormat::Mono8:
+        return image.stride == image.width;
+    case GraphicsImagePixelFormat::Mono16:
+        return image.stride == image.width * 2;
+    case GraphicsImagePixelFormat::RGB24:
+        return image.stride == image.width * 3;
+    case GraphicsImagePixelFormat::BGR24:
+        return supportsDesktopBgrTextureUpload() && image.stride == image.width * 3;
+    case GraphicsImagePixelFormat::RGBA32:
+    case GraphicsImagePixelFormat::RGBX32:
+        return image.stride == image.width * 4;
+    case GraphicsImagePixelFormat::BGRA32:
+        return supportsDesktopBgrTextureUpload() && image.stride == image.width * 4;
+    case GraphicsImagePixelFormat::RGB48:
+        return image.stride == image.width * 6;
+    case GraphicsImagePixelFormat::BGR48:
+        return supportsDesktopBgrTextureUpload() && image.stride == image.width * 6;
+    case GraphicsImagePixelFormat::RGBA64:
+    case GraphicsImagePixelFormat::RGBX64:
+        return image.stride == image.width * 8;
+    case GraphicsImagePixelFormat::BGRA64:
+        return supportsDesktopBgrTextureUpload() && image.stride == image.width * 8;
+    default:
+        break;
+    }
+    const int packedMonoBitDepth = directPackedMonoBitDepth(image.pixelFormat);
+    if (packedMonoBitDepth > 0)
+    {
+        return image.stride * 8 >= image.width * packedMonoBitDepth;
+    }
+    const int packedRgbBitDepth = directPackedRgbBitDepth(image.pixelFormat);
+    const int packedRgbComponents = directPackedRgbComponentCount(image.pixelFormat);
+    if (packedRgbBitDepth > 0 && packedRgbComponents > 0)
+    {
+        return image.stride * 8 >= image.width * packedRgbBitDepth * packedRgbComponents;
+    }
+    const int bayerBitDepth = directBayerBitDepth(image.pixelFormat);
+    if (bayerBitDepth == 8)
+    {
+        return image.stride == image.width;
+    }
+    if (bayerBitDepth > 8 && bayerBitDepth < 16)
+    {
+        return image.stride * 8 >= image.width * bayerBitDepth;
+    }
+    if (bayerBitDepth == 16)
+    {
+        return image.stride == image.width * 2;
+    }
+    return false;
+}
+
+[[nodiscard]] QString nativeYuvHoverText(const GraphicsImage& image, const QPoint& pixel)
+{
+    if (!canUseNativeOpenGlDisplay(image)
+        || pixel.x() < 0
+        || pixel.y() < 0
+        || pixel.x() >= image.width
+        || pixel.y() >= image.height)
+    {
+        return {};
+    }
+
+    const bool cbFirst = image.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY;
+    const auto* line = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
+    const int pairOffset = (pixel.x() & ~1) * 2;
+    const int y0 = cbFirst ? line[pairOffset + 1] : line[pairOffset];
+    const int cb = cbFirst ? line[pairOffset] : line[pairOffset + 1];
+    const int y1 = cbFirst ? line[pairOffset + 3] : line[pairOffset + 2];
+    const int cr = cbFirst ? line[pairOffset + 2] : line[pairOffset + 3];
+    const int y = (pixel.x() & 1) != 0 ? y1 : y0;
+    return QStringLiteral("X%1 Y%2 | YCbCr %3 %4 %5")
+        .arg(pixel.x())
+        .arg(pixel.y())
+        .arg(y)
+        .arg(cb)
+        .arg(cr);
+}
+
+[[nodiscard]] QString nativeDirectHoverText(const GraphicsImage& image, const QPoint& pixel)
+{
+    if (!canUseNativeOpenGlDisplay(image)
+        || pixel.x() < 0
+        || pixel.y() < 0
+        || pixel.x() >= image.width
+        || pixel.y() >= image.height)
+    {
+        return {};
+    }
+
+    const auto* line = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
+    const int packedMonoBitDepth = directPackedMonoBitDepth(image.pixelFormat);
+    if (packedMonoBitDepth > 0)
+    {
+        const std::uint32_t value = readPackedBits(
+            line,
+            static_cast<std::size_t>(pixel.x()) * static_cast<std::size_t>(packedMonoBitDepth),
+            packedMonoBitDepth);
+        return QStringLiteral("X%1 Y%2 | Mono %3")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(value);
+    }
+    const int packedRgbBitDepth = directPackedRgbBitDepth(image.pixelFormat);
+    const int packedRgbComponents = directPackedRgbComponentCount(image.pixelFormat);
+    if (packedRgbBitDepth > 0 && packedRgbComponents >= 3)
+    {
+        const std::size_t pixelBit =
+            static_cast<std::size_t>(pixel.x())
+            * static_cast<std::size_t>(packedRgbBitDepth)
+            * static_cast<std::size_t>(packedRgbComponents);
+        const std::uint32_t first = readPackedBits(line, pixelBit, packedRgbBitDepth);
+        const std::uint32_t green = readPackedBits(line, pixelBit + packedRgbBitDepth, packedRgbBitDepth);
+        const std::uint32_t third = readPackedBits(line, pixelBit + packedRgbBitDepth * 2U, packedRgbBitDepth);
+        const std::uint32_t red = isDirectPackedBgr(image.pixelFormat) ? third : first;
+        const std::uint32_t blue = isDirectPackedBgr(image.pixelFormat) ? first : third;
+        return QStringLiteral("X%1 Y%2 | RGB %3 %4 %5")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(red)
+            .arg(green)
+            .arg(blue);
+    }
+    switch (image.pixelFormat)
+    {
+    case GraphicsImagePixelFormat::Mono8:
+        return QStringLiteral("X%1 Y%2 | Mono %3")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(line[pixel.x()]);
+    case GraphicsImagePixelFormat::Mono16:
+    {
+        const auto* value = reinterpret_cast<const std::uint16_t*>(line + static_cast<std::size_t>(pixel.x()) * 2U);
+        return QStringLiteral("X%1 Y%2 | Mono %3")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(*value);
+    }
+    case GraphicsImagePixelFormat::RGB24:
+    {
+        const auto* value = line + static_cast<std::size_t>(pixel.x()) * 3U;
+        return QStringLiteral("X%1 Y%2 | RGB %3 %4 %5")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(value[0])
+            .arg(value[1])
+            .arg(value[2]);
+    }
+    case GraphicsImagePixelFormat::BGR24:
+    {
+        const auto* value = line + static_cast<std::size_t>(pixel.x()) * 3U;
+        return QStringLiteral("X%1 Y%2 | RGB %3 %4 %5")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(value[2])
+            .arg(value[1])
+            .arg(value[0]);
+    }
+    case GraphicsImagePixelFormat::RGBA32:
+    case GraphicsImagePixelFormat::RGBX32:
+    {
+        const auto* value = line + static_cast<std::size_t>(pixel.x()) * 4U;
+        return QStringLiteral("X%1 Y%2 | RGB %3 %4 %5")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(value[0])
+            .arg(value[1])
+            .arg(value[2]);
+    }
+    case GraphicsImagePixelFormat::BGRA32:
+    {
+        const auto* value = line + static_cast<std::size_t>(pixel.x()) * 4U;
+        return QStringLiteral("X%1 Y%2 | RGB %3 %4 %5")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(value[2])
+            .arg(value[1])
+            .arg(value[0]);
+    }
+    case GraphicsImagePixelFormat::RGB48:
+    {
+        const auto* value = reinterpret_cast<const std::uint16_t*>(line + static_cast<std::size_t>(pixel.x()) * 6U);
+        return QStringLiteral("X%1 Y%2 | RGB %3 %4 %5")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(value[0])
+            .arg(value[1])
+            .arg(value[2]);
+    }
+    case GraphicsImagePixelFormat::BGR48:
+    {
+        const auto* value = reinterpret_cast<const std::uint16_t*>(line + static_cast<std::size_t>(pixel.x()) * 6U);
+        return QStringLiteral("X%1 Y%2 | RGB %3 %4 %5")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(value[2])
+            .arg(value[1])
+            .arg(value[0]);
+    }
+    case GraphicsImagePixelFormat::RGBA64:
+    case GraphicsImagePixelFormat::RGBX64:
+    {
+        const auto* value = reinterpret_cast<const std::uint16_t*>(line + static_cast<std::size_t>(pixel.x()) * 8U);
+        return QStringLiteral("X%1 Y%2 | RGB %3 %4 %5")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(value[0])
+            .arg(value[1])
+            .arg(value[2]);
+    }
+    case GraphicsImagePixelFormat::BGRA64:
+    {
+        const auto* value = reinterpret_cast<const std::uint16_t*>(line + static_cast<std::size_t>(pixel.x()) * 8U);
+        return QStringLiteral("X%1 Y%2 | RGB %3 %4 %5")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(value[2])
+            .arg(value[1])
+            .arg(value[0]);
+    }
+    case GraphicsImagePixelFormat::YCbCr422_8:
+    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY:
+        return nativeYuvHoverText(image, pixel);
+    case GraphicsImagePixelFormat::BayerGR8:
+    case GraphicsImagePixelFormat::BayerGR10:
+    case GraphicsImagePixelFormat::BayerGR12:
+    case GraphicsImagePixelFormat::BayerGR14:
+    case GraphicsImagePixelFormat::BayerGR16:
+    case GraphicsImagePixelFormat::BayerRG8:
+    case GraphicsImagePixelFormat::BayerRG10:
+    case GraphicsImagePixelFormat::BayerRG12:
+    case GraphicsImagePixelFormat::BayerRG14:
+    case GraphicsImagePixelFormat::BayerRG16:
+    case GraphicsImagePixelFormat::BayerGB8:
+    case GraphicsImagePixelFormat::BayerGB10:
+    case GraphicsImagePixelFormat::BayerGB12:
+    case GraphicsImagePixelFormat::BayerGB14:
+    case GraphicsImagePixelFormat::BayerGB16:
+    case GraphicsImagePixelFormat::BayerBG8:
+    case GraphicsImagePixelFormat::BayerBG10:
+    case GraphicsImagePixelFormat::BayerBG12:
+    case GraphicsImagePixelFormat::BayerBG14:
+    case GraphicsImagePixelFormat::BayerBG16:
+    {
+        const int bayerBitDepth = directBayerBitDepth(image.pixelFormat);
+        const std::uint32_t value = bayerBitDepth == 8
+            ? line[pixel.x()]
+            : bayerBitDepth < 16
+                ? readPackedBits(
+                    line,
+                    static_cast<std::size_t>(pixel.x()) * static_cast<std::size_t>(bayerBitDepth),
+                    bayerBitDepth)
+                : *reinterpret_cast<const std::uint16_t*>(
+                    line + static_cast<std::size_t>(pixel.x()) * 2U);
+        return QStringLiteral("X%1 Y%2 | Bayer %3")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(value);
+    }
+    default:
+        break;
+    }
+    return QStringLiteral("X%1 Y%2").arg(pixel.x()).arg(pixel.y());
 }
 }
 
@@ -641,6 +1326,7 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
 void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelText)
 {
     m_sourcePixelText = sourcePixelText;
+    m_renderPathText = image.isNull() ? QString() : tr("CPU");
     m_rangeHoverFrame = nullptr;
     m_widget->setHoverTextProvider({});
     m_viewTransform.setSourceImage(image);
@@ -652,17 +1338,83 @@ void ImageViewBackend::setImage(
     const GraphicsImage& image,
     const QString& sourcePixelText)
 {
-    m_sourcePixelText = sourcePixelText;
+    m_sourcePixelText = sourcePixelText.isEmpty()
+        ? graphicsImageFormatSummary(image)
+        : sourcePixelText;
     m_rangeHoverFrame = nullptr;
     m_widget->setHoverTextProvider({});
-    m_viewTransform.setSourceImage(convertGraphicsImageToQImage(image));
+    if (canUseNativeOpenGlDisplay(image))
+    {
+        m_renderPathText = tr("GPU");
+        QElapsedTimer profileTimer;
+        if (lcImageViewPerf().isDebugEnabled())
+        {
+            profileTimer.start();
+        }
+        QImage zeroCopyFallback;
+        if (image.pixelFormat == GraphicsImagePixelFormat::BGR24
+            || image.pixelFormat == GraphicsImagePixelFormat::BGRA32)
+        {
+            zeroCopyFallback = makeNativeQImageView(image);
+        }
+        m_viewTransform.clear();
+        m_widget->setPixelAspectRatio(1.0);
+        m_widget->setHoverSourceImage(QImage());
+        m_widget->setHoverTextProvider([image](const QPoint& pixel)
+        {
+            return nativeDirectHoverText(image, pixel);
+        });
+        m_widget->setImage(image, zeroCopyFallback);
+        if (lcImageViewPerf().isDebugEnabled())
+        {
+            recordImageViewPerf(
+                m_sourcePixelText,
+                image.width,
+                image.height,
+                0,
+                profileTimer.elapsed());
+        }
+        return;
+    }
+
+    QElapsedTimer profileTimer;
+    if (lcImageViewPerf().isDebugEnabled())
+    {
+        profileTimer.start();
+    }
+    QImage viewImage = makeNativeQImageView(image);
+    if (viewImage.isNull())
+    {
+        viewImage = convertGraphicsImageToQImage(image);
+        m_renderPathText = viewImage.isNull() ? QString() : tr("CPU");
+    }
+    else
+    {
+        m_renderPathText = tr("CPU");
+    }
+    const qint64 convertMs = profileTimer.isValid() ? profileTimer.elapsed() : 0;
+    if (profileTimer.isValid())
+    {
+        profileTimer.restart();
+    }
+    m_viewTransform.setSourceImage(viewImage);
     m_widget->setPixelAspectRatio(1.0);
     refreshImageView();
+    if (lcImageViewPerf().isDebugEnabled())
+    {
+        recordImageViewPerf(
+            m_sourcePixelText,
+            image.width,
+            image.height,
+            convertMs,
+            profileTimer.elapsed());
+    }
 }
 
 void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
 {
     m_sourcePixelText.clear();
+    m_renderPathText.clear();
     m_viewTransform.clear();
     if (!frame.isValid())
     {
@@ -685,6 +1437,7 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
     m_widget->setPixelAspectRatio(aspect);
 
     const QImage rangeImage = m_rangeImageConverter.convert(frame, channel, m_rangeDisplayOptions);
+    m_renderPathText = rangeImage.isNull() ? QString() : tr("CPU");
     m_widget->setHoverSourceImage(rangeImage);
     m_widget->setImage(rangeImage);
 }
@@ -723,6 +1476,7 @@ void ImageViewBackend::setLineProfileLine(const QLine& line)
 void ImageViewBackend::clearData()
 {
     m_sourcePixelText.clear();
+    m_renderPathText.clear();
     m_rangeHoverFrame = nullptr;
     m_viewTransform.clear();
     m_widget->setHoverTextProvider({});
@@ -784,12 +1538,24 @@ QString ImageViewBackend::statusSummary() const
     const QImage& image = !m_viewTransform.sourceImage().isNull() ? m_viewTransform.sourceImage() : m_widget->image();
     if (image.isNull())
     {
+        const QSize displaySize = m_widget->displaySize();
+        if (displaySize.isValid() && !displaySize.isEmpty())
+        {
+            return tr("%1x%2")
+                .arg(displaySize.width())
+                .arg(displaySize.height());
+        }
         return tr("No 2D frame");
     }
 
     return tr("%1x%2")
         .arg(image.width())
         .arg(image.height());
+}
+
+QString ImageViewBackend::renderPathText() const
+{
+    return hasDisplayableImage() ? m_renderPathText : QString();
 }
 
 ImageColorView ImageViewBackend::colorView() const noexcept
@@ -802,7 +1568,16 @@ QString ImageViewBackend::colorViewText() const
     const QImage& image = !m_viewTransform.sourceImage().isNull() ? m_viewTransform.sourceImage() : m_widget->image();
     if (image.isNull())
     {
+        if (!m_sourcePixelText.isEmpty())
+        {
+            return m_sourcePixelText;
+        }
         return m_viewTransform.viewText();
+    }
+
+    if (!m_sourcePixelText.isEmpty())
+    {
+        return m_sourcePixelText;
     }
 
     if (!m_viewTransform.hasViewControls())
@@ -982,7 +1757,8 @@ QString ImageViewBackend::rangeChannelName() const
 
 bool ImageViewBackend::hasDisplayableImage() const
 {
-    return !m_widget->image().isNull();
+    const QSize displaySize = m_widget->displaySize();
+    return displaySize.isValid() && !displaySize.isEmpty();
 }
 
 QImage ImageViewBackend::analysisSourceImage() const

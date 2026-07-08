@@ -46,6 +46,7 @@ public:
     void saveCurrentImage(QWidget* dialogParent = nullptr) const;
 
     [[nodiscard]] QString statusSummary() const;
+    [[nodiscard]] QString renderPathText() const;
     [[nodiscard]] ImageColorView colorView() const noexcept;
     [[nodiscard]] QString colorViewText() const;
     [[nodiscard]] ColorLayerModel colorLayerModel() const;
@@ -95,4 +96,5 @@ private:
     RangeFrameChannel m_rangeHoverChannel = RangeFrameChannel::Range;
     RangeImageDisplayOptions m_rangeDisplayOptions;
     QString m_sourcePixelText;
+    QString m_renderPathText;
 };

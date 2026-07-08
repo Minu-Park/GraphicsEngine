@@ -52,6 +52,7 @@ public:
     void saveCurrentImage(QWidget* dialogParent = nullptr) const;
 
     [[nodiscard]] QString statusSummary() const;
+    [[nodiscard]] QString renderPathText() const;
     [[nodiscard]] ImageColorView colorView() const noexcept;
     [[nodiscard]] QString colorViewText() const;
     [[nodiscard]] ColorLayerModel colorLayerModel() const;

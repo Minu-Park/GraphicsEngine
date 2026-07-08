@@ -71,12 +71,10 @@ public:
      */
     void setImage(
         const QImage& image,
-        const QString& sourcePixelText = QString(),
-        std::optional<std::uint64_t> sourceFrameSequence = std::nullopt);
+        const QString& sourcePixelText = QString());
     void setImage(
         const Image& image,
-        const QString& sourcePixelText = QString(),
-        std::optional<std::uint64_t> sourceFrameSequence = std::nullopt);
+        const QString& sourcePixelText = QString());
 
     /**
      * Updates one named 2D source without exposing device-specific identity to
@@ -115,12 +113,8 @@ public:
     void setPointCloud(const PointCloudData& cloud);
     void setPointCloud(PointCloudData&& cloud);
 
-    void setScene3D(
-        const GraphicsScene3D& scene,
-        std::optional<std::uint64_t> sourceFrameSequence = std::nullopt);
-    void setScene3D(
-        GraphicsScene3D&& scene,
-        std::optional<std::uint64_t> sourceFrameSequence = std::nullopt);
+    void setScene3D(const GraphicsScene3D& scene);
+    void setScene3D(GraphicsScene3D&& scene);
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
 
@@ -190,9 +184,7 @@ private:
     void applyLightSurfacePolicy();
     void applyRangeFrame(RangeFrame&& frame);
     void applyPointCloud(PointCloudData&& cloud);
-    void applyScene3D(
-        GraphicsScene3D&& scene,
-        std::optional<std::uint64_t> sourceFrameSequence);
+    void applyScene3D(GraphicsScene3D&& scene);
     bool applyPointCloudFromRangeFrame(bool notifyTask = true);
     bool applyPointCloudFromSurfaceMesh(bool notifyTask = true);
     void presentSurfaceFromRangeFrame(const RangeFrame& frame, bool notifyTask = true);
@@ -236,15 +228,13 @@ private:
     [[nodiscard]] GraphicsDisplayMode fallbackDisplayMode() const noexcept;
 
     /**
-     * @brief 새 payload가 화면 경로에 들어왔음을 FPS 샘플 윈도우에 기록한다.
+     * @brief 새 payload가 view API에 들어왔음을 FPS 샘플 윈도우에 기록한다.
      *
      * @details
      * 현재 FPS는 실제 render callback이 아니라 image/range/point cloud 같은
-     * 새 입력 데이터가 engine에 유입된 시점을 기준으로 최근 1초 창에서 계산한다.
+     * 새 입력 데이터가 view API에 유입된 시점을 기준으로 최근 1초 창에서 계산한다.
      */
-    void noteFramePresented(
-        const QString& sourceId = QString(),
-        std::optional<std::uint64_t> sourceFrameSequence = std::nullopt);
+    void noteViewInput(const QString& sourceId = QString());
 
     /**
      * @brief 최근 1초 입력 cadence를 사람이 읽는 FPS 문자열로 변환한다.
@@ -256,6 +246,7 @@ private:
      */
     [[nodiscard]] QString statusSummaryText() const;
     [[nodiscard]] QString colorViewText() const;
+    [[nodiscard]] QString renderPathText() const;
 
     /**
      * @brief 현재 2D 화면에서만 zoom 상태 문구를 반환한다.
@@ -344,15 +335,14 @@ private:
     AnalysisDialogManager* m_analysisDialogManager = nullptr;
     QString m_pointerStatusText;
     QString m_imageSourcePixelText;
-    struct FrameRateSample
+    struct ViewRateSample
     {
         qint64 timeMs = 0;
-        std::optional<std::uint64_t> sourceSequence;
     };
 
-    // Per-source sliding 1-second windows for active-view input FPS reporting.
+    // Per-source sliding 1-second windows for active view-input FPS reporting.
     QElapsedTimer m_frameRateTimer;
-    QHash<QString, std::deque<FrameRateSample>> m_sourceFrameRateSamples;
+    QHash<QString, std::deque<ViewRateSample>> m_viewRateSamples;
     QTimer* m_statusRefreshTimer = nullptr;
     QString m_cachedFpsText;
     qint64 m_lastFpsRefreshMs = -1;

@@ -56,6 +56,7 @@ public:
     void setStatusTexts(const QString& modeText,
                         const QString& viewText,
                         const QString& summaryText,
+                        const QString& renderPathText,
                         const QString& pointerText,
                         const QString& zoomText,
                         const QString& fpsText);
@@ -89,6 +90,7 @@ private:
     QLabel* m_toolbarLogoLabel = nullptr;
     QLabel* m_statusModeLabel = nullptr;
     QLabel* m_statusSummaryLabel = nullptr;
+    QLabel* m_statusRenderLabel = nullptr;
     QLabel* m_statusPointerLabel = nullptr;
     QLabel* m_statusZoomLabel = nullptr;
     QLabel* m_statusFpsLabel = nullptr;
@@ -118,6 +120,7 @@ private:
     QString m_statusModeText;
     QString m_statusViewText;
     QString m_statusSummaryText;
+    QString m_statusRenderPathText;
     QString m_statusPointerText;
     QString m_statusZoomText;
     QString m_statusFpsText;
