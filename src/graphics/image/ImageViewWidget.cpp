@@ -1398,9 +1398,9 @@ void ImageViewWidget::setImage(const QImage& image)
     m_lastHoverY = -1;
     updateSceneContent();
 
-    // In manual mode, reapplying center/transform for every stream frame causes
-    // cumulative drift. If geometry is unchanged, keep the current viewport as-is.
-    if (!m_fitMode && !geometryChanged)
+    // Reapplying the view transform for every stream frame is unnecessary when
+    // geometry is stable and can double the live GL update workload.
+    if (!geometryChanged)
     {
         emit zoomChanged(zoomPercent());
         updateHoverInfoAtCursor();
@@ -1432,7 +1432,7 @@ void ImageViewWidget::setImage(const GraphicsImage& image, const QImage& fallbac
     m_scene->setSceneRect(QRectF(0.0, 0.0, m_displaySize.width(), m_displaySize.height()));
     m_lineProfileOverlay->setImageSize(m_displaySize);
 
-    if (!m_fitMode && !geometryChanged)
+    if (!geometryChanged)
     {
         emit zoomChanged(zoomPercent());
         updateHoverInfoAtCursor();
@@ -1764,10 +1764,6 @@ void ImageViewWidget::scheduleViewportRefresh()
             return;
         }
 
-        if (m_fitMode)
-        {
-            applyViewTransform();
-        }
         if (m_imageItem)
         {
             m_imageItem->update();
@@ -1776,19 +1772,6 @@ void ImageViewWidget::scheduleViewportRefresh()
         m_view->viewport()->update();
         m_view->update();
 
-        QTimer::singleShot(16, this, [this]()
-        {
-            if (m_view == nullptr || m_scene == nullptr)
-            {
-                return;
-            }
-            if (m_imageItem)
-            {
-                m_imageItem->update();
-            }
-            m_scene->update(m_scene->sceneRect());
-            m_view->viewport()->update();
-        });
     });
 }
 

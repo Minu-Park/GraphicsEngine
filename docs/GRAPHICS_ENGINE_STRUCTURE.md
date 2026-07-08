@@ -177,6 +177,7 @@
 - OpenMP is a required acceleration dependency for CPU fallback image conversion, Range2D conversion, and range-to-point-cloud builds.
 - 2D fast path 우선.
 - copy, allocation, render 호출 억제가 1차 목표.
+- Stable-size live 2D frames must not reapply view transforms or schedule delayed viewport refreshes. OpenGL MDI blank-frame prevention belongs to the host chrome compatibility path that disables ancestor masks/effects for `QOpenGLWidget` content.
 - topology 불변 VTK 재할당 금지.
 - stream/render 주기 제한보다 hot path 비용 제거 우선.
 - `GRAPHICSENGINE_VTK_RENDER_PROFILE`: VTK render 측정.
