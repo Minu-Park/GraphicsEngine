@@ -32,6 +32,9 @@ public:
     explicit ImageViewBackend(QWidget* parent = nullptr);
 
     void setImage(const QImage& image, const QString& sourcePixelText = QString());
+    void setImage(
+        const GraphicsImage& image,
+        const QString& sourcePixelText = QString());
     void setRangeFrame(const RangeFrame& frame, RangeFrameChannel channel);
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
     void resetRangeDisplayState();

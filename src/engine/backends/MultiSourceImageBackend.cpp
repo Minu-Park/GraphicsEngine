@@ -92,8 +92,34 @@ void MultiSourceImageBackend::setImage(const QImage& image, const QString& sourc
     SourceEntry& entry = ensureSource(kDefaultSourceId, tr("Default"));
     const bool wasDisplayable = isDisplayable(entry);
     entry.latestImage = image;
+    entry.latestNativeImage.reset();
     entry.latestSourcePixelText = sourcePixelText;
     const bool shouldActivate = !image.isNull() && !isDisplayable(*activeEntry());
+    if (shouldActivate)
+    {
+        activate(entry.id);
+    }
+    else
+    {
+        if (m_sourceLayout == GraphicsSourceLayout::Grid || m_activeSourceId == entry.id)
+        {
+            applyLatestImage(entry);
+        }
+        if (wasDisplayable != isDisplayable(entry))
+        {
+            rebuildLayout();
+        }
+    }
+}
+
+void MultiSourceImageBackend::setImage(const GraphicsImage& image, const QString& sourcePixelText)
+{
+    SourceEntry& entry = ensureSource(kDefaultSourceId, tr("Default"));
+    const bool wasDisplayable = isDisplayable(entry);
+    entry.latestImage = {};
+    entry.latestNativeImage = image;
+    entry.latestSourcePixelText = sourcePixelText;
+    const bool shouldActivate = image.isValid() && !isDisplayable(*activeEntry());
     if (shouldActivate)
     {
         activate(entry.id);
@@ -123,6 +149,7 @@ void MultiSourceImageBackend::setSourceImage(const QString& sourceId,
     const QString previousTitle = existing != nullptr ? existing->title : QString();
     SourceEntry& entry = ensureSource(id, title.trimmed().isEmpty() ? defaultTitle(id) : title.trimmed());
     entry.latestImage = image;
+    entry.latestNativeImage.reset();
     entry.latestSourcePixelText = sourcePixelText;
     const bool shouldActivate = !image.isNull() && !isDisplayable(*activeEntry());
     if (shouldActivate)
@@ -157,6 +184,7 @@ void MultiSourceImageBackend::removeSource(const QString& sourceId)
         if (id == kDefaultSourceId)
         {
             m_sources[index].latestImage = {};
+            m_sources[index].latestNativeImage.reset();
             m_sources[index].latestSourcePixelText.clear();
             m_sources[index].backend->clearData();
         }
@@ -258,6 +286,7 @@ void MultiSourceImageBackend::setRangeFrame(const RangeFrame& frame, const Range
     SourceEntry& entry = ensureSource(kDefaultSourceId, tr("Default"));
     const bool wasDisplayable = isDisplayable(entry);
     entry.latestImage = {};
+    entry.latestNativeImage.reset();
     entry.latestSourcePixelText.clear();
     entry.backend->setRangeFrame(frame, channel);
     if (m_activeSourceId != entry.id)
@@ -300,6 +329,7 @@ void MultiSourceImageBackend::clearData()
         delete page;
     }
     m_sources.front().latestImage = {};
+    m_sources.front().latestNativeImage.reset();
     m_sources.front().latestSourcePixelText.clear();
     m_sources.front().backend->clearData();
     m_activeSourceId = kDefaultSourceId;
@@ -520,12 +550,18 @@ QVector<const MultiSourceImageBackend::SourceEntry*> MultiSourceImageBackend::di
 
 bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
 {
-    return !entry.latestImage.isNull() || entry.backend->hasDisplayableImage();
+    return !entry.latestImage.isNull()
+        || (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
+        || entry.backend->hasDisplayableImage();
 }
 
 void MultiSourceImageBackend::applyLatestImage(SourceEntry& entry)
 {
-    if (!entry.latestImage.isNull())
+    if (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
+    {
+        entry.backend->setImage(*entry.latestNativeImage, entry.latestSourcePixelText);
+    }
+    else if (!entry.latestImage.isNull())
     {
         entry.backend->setImage(entry.latestImage, entry.latestSourcePixelText);
     }
@@ -543,7 +579,9 @@ void MultiSourceImageBackend::releaseInactiveImageBackends()
     }
     for (SourceEntry& entry : m_sources)
     {
-        if (entry.id != m_activeSourceId && !entry.latestImage.isNull())
+        if (entry.id != m_activeSourceId
+            && (!entry.latestImage.isNull()
+                || (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())))
         {
             entry.backend->clearData();
         }
@@ -669,7 +707,8 @@ void MultiSourceImageBackend::activate(const QString& sourceId)
     m_activeSourceId = entry->id;
     if (m_sourceLayout == GraphicsSourceLayout::Tabs
         && previousEntry != entry
-        && !previousEntry->latestImage.isNull())
+        && (!previousEntry->latestImage.isNull()
+            || (previousEntry->latestNativeImage.has_value() && previousEntry->latestNativeImage->isValid())))
     {
         previousEntry->backend->clearData();
     }

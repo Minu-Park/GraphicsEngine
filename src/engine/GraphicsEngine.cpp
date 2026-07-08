@@ -47,7 +47,8 @@ struct FileLoadResult
 
 [[nodiscard]] bool hasValidImage(const GraphicsSceneState& sceneData) noexcept
 {
-    return sceneData.image.has_value() && !sceneData.image->isNull();
+    return (sceneData.image.has_value() && !sceneData.image->isNull())
+        || (sceneData.nativeImage.has_value() && sceneData.nativeImage->isValid());
 }
 
 [[nodiscard]] bool hasValidRangeFrame(const GraphicsSceneState& sceneData) noexcept
@@ -316,13 +317,16 @@ void GraphicsEngine::loadFile(const QString& filePath)
     }
 }
 
-void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelText)
+void GraphicsEngine::setImage(
+    const QImage& image,
+    const QString& sourcePixelText,
+    const std::optional<std::uint64_t> sourceFrameSequence)
 {
     if (thread() != QThread::currentThread())
     {
-        QMetaObject::invokeMethod(this, [this, image, sourcePixelText]()
+        QMetaObject::invokeMethod(this, [this, image, sourcePixelText, sourceFrameSequence]()
         {
-            setImage(image, sourcePixelText);
+            setImage(image, sourcePixelText, sourceFrameSequence);
         }, Qt::BlockingQueuedConnection);
         return;
     }
@@ -344,6 +348,7 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
     m_imageSourcePixelText = sourcePixelText;
 
     m_sceneState.image = image;
+    m_sceneState.nativeImage.reset();
     m_sceneState.imageRegistration = GraphicsImageRegistration::Unspecified;
     if (image.isNull())
     {
@@ -353,7 +358,7 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
     }
     else
     {
-        noteFramePresented();
+        noteFramePresented(QString(), sourceFrameSequence);
     }
 
     if (!hasValidImage(m_sceneState))
@@ -398,6 +403,75 @@ void GraphicsEngine::setImage(const QImage& image, const QString& sourcePixelTex
         m_chrome->setSaveImageEnabled(m_imageBackend->hasDisplayableImage());
         refreshStatusBar();
 
+    }
+}
+
+void GraphicsEngine::setImage(
+    const Image& image,
+    const QString& sourcePixelText,
+    const std::optional<std::uint64_t> sourceFrameSequence)
+{
+    if (thread() != QThread::currentThread())
+    {
+        QMetaObject::invokeMethod(this, [this, image, sourcePixelText, sourceFrameSequence]()
+        {
+            setImage(image, sourcePixelText, sourceFrameSequence);
+        }, Qt::BlockingQueuedConnection);
+        return;
+    }
+
+    const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
+    m_hasStandaloneSurfaceGeometryData = false;
+    m_hasStandalonePointCloudGeometryData = false;
+    m_pointCloudData.reset();
+    m_hasLiveSurfaceMeshData = false;
+    m_sceneState.rangeFrame.reset();
+    m_surfaceMeshData.reset();
+    m_surfaceDisplaySource = SurfaceDisplaySource::None;
+    m_surfaceInitialView.reset();
+    m_pointCloudInitialView.reset();
+    m_pointCloudPointCount = 0;
+    m_surfaceMeshPointCount = 0;
+    m_surfaceMeshTriangleCount = 0;
+    m_imageSourcePixelText = sourcePixelText;
+    m_sceneState.image.reset();
+    m_sceneState.nativeImage = image;
+    m_sceneState.imageRegistration = GraphicsImageRegistration::Unspecified;
+
+    if (!image.isValid())
+    {
+        m_sceneState.nativeImage.reset();
+        m_imageSourcePixelText.clear();
+        m_imageBackend->setImage(QImage());
+    }
+    else
+    {
+        noteFramePresented(QString(), sourceFrameSequence);
+    }
+
+    if (!hasValidImage(m_sceneState))
+    {
+        m_displayMode = GraphicsDisplayMode::Image2D;
+        refreshVisibleBackend();
+        return;
+    }
+
+    if (modeChanged)
+    {
+        m_displayMode = GraphicsDisplayMode::Image2D;
+        refreshVisibleBackend();
+    }
+    else
+    {
+        if (m_sceneState.nativeImage.has_value())
+        {
+            m_imageBackend->setImage(*m_sceneState.nativeImage, m_imageSourcePixelText);
+            m_imageBackend->setColorView(m_colorView);
+            m_colorView = m_imageBackend->colorView();
+        }
+        updateModeActions();
+        m_chrome->setSaveImageEnabled(m_imageBackend->hasDisplayableImage());
+        refreshStatusBar();
     }
 }
 
@@ -462,7 +536,7 @@ void GraphicsEngine::removeSource(const QString& sourceId)
         return;
     }
     m_imageBackend->removeSource(sourceId);
-    m_sourceFramePresentationTimesMs.remove(sourceId.trimmed());
+    m_sourceFrameRateSamples.remove(sourceId.trimmed());
     updateModeActions();
     refreshStatusBar();
 }
@@ -826,35 +900,43 @@ void GraphicsEngine::endLongTask()
     }
 }
 
-void GraphicsEngine::setScene3D(const GraphicsScene3D& scene)
+void GraphicsEngine::setScene3D(
+    const GraphicsScene3D& scene,
+    const std::optional<std::uint64_t> sourceFrameSequence)
 {
     if (thread() != QThread::currentThread())
     {
-        QMetaObject::invokeMethod(this, [this, scene]()
+        QMetaObject::invokeMethod(this, [this, scene, sourceFrameSequence]()
         {
-            setScene3D(scene);
+            setScene3D(scene, sourceFrameSequence);
         }, Qt::BlockingQueuedConnection);
         return;
     }
 
-    applyScene3D(GraphicsScene3D(scene));
+    applyScene3D(GraphicsScene3D(scene), sourceFrameSequence);
 }
 
-void GraphicsEngine::setScene3D(GraphicsScene3D&& scene)
+void GraphicsEngine::setScene3D(
+    GraphicsScene3D&& scene,
+    const std::optional<std::uint64_t> sourceFrameSequence)
 {
     if (thread() != QThread::currentThread())
     {
-        QMetaObject::invokeMethod(this, [this, scene = std::move(scene)]() mutable
+        QMetaObject::invokeMethod(
+            this,
+            [this, scene = std::move(scene), sourceFrameSequence]() mutable
         {
-            setScene3D(std::move(scene));
+            setScene3D(std::move(scene), sourceFrameSequence);
         }, Qt::BlockingQueuedConnection);
         return;
     }
 
-    applyScene3D(std::move(scene));
+    applyScene3D(std::move(scene), sourceFrameSequence);
 }
 
-void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
+void GraphicsEngine::applyScene3D(
+    GraphicsScene3D&& scene,
+    const std::optional<std::uint64_t> sourceFrameSequence)
 {
     const bool hadPayload = currentDisplayHasPayload();
     const GraphicsDisplayMode previousMode = m_displayMode;
@@ -892,6 +974,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
 
     if (updatesImage)
     {
+        m_sceneState.nativeImage.reset();
         if (activeImageUpdated)
         {
             m_sceneState.image = std::move(scene.colorImage);
@@ -907,6 +990,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
     else if (beginsGeometryScene)
     {
         m_sceneState.image.reset();
+        m_sceneState.nativeImage.reset();
         m_sceneState.imageRegistration = GraphicsImageRegistration::Unspecified;
         m_imageSourcePixelText.clear();
     }
@@ -996,7 +1080,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
 
     if (activeImageUpdated || activeRangeUpdated || activePointCloudUpdated || activeSurfaceMeshUpdated)
     {
-        noteFramePresented();
+        noteFramePresented(QString(), sourceFrameSequence);
     }
 
     if (activeSurfaceMeshUpdated)
@@ -1265,7 +1349,7 @@ void GraphicsEngine::clearData()
     m_imageSourcePixelText.clear();
     m_imageBackend->clearData();
     m_vtkBackend->clearData();
-    m_sourceFramePresentationTimesMs.clear();
+    m_sourceFrameRateSamples.clear();
     m_cachedFpsText.clear();
     m_lastFpsRefreshMs = -1;
     refreshVisibleBackend();
@@ -1343,7 +1427,14 @@ void GraphicsEngine::refreshVisibleBackend()
         m_stackedLayout->setCurrentWidget(m_imageBackend);
         if (hasValidImage(m_sceneState))
         {
-            m_imageBackend->setImage(*m_sceneState.image, m_imageSourcePixelText);
+            if (m_sceneState.nativeImage.has_value())
+            {
+                m_imageBackend->setImage(*m_sceneState.nativeImage, m_imageSourcePixelText);
+            }
+            else
+            {
+                m_imageBackend->setImage(*m_sceneState.image, m_imageSourcePixelText);
+            }
             m_imageBackend->setColorView(m_colorView);
             m_colorView = m_imageBackend->colorView();
         }
@@ -1594,7 +1685,9 @@ GraphicsDisplayMode GraphicsEngine::fallbackDisplayMode() const noexcept
     return GraphicsDisplayMode::Image2D;
 }
 
-void GraphicsEngine::noteFramePresented(const QString& sourceId)
+void GraphicsEngine::noteFramePresented(
+    const QString& sourceId,
+    const std::optional<std::uint64_t> sourceFrameSequence)
 {
     if (!m_frameRateTimer.isValid())
     {
@@ -1602,14 +1695,23 @@ void GraphicsEngine::noteFramePresented(const QString& sourceId)
     }
 
     const qint64 nowMs = m_frameRateTimer.elapsed();
-    std::deque<qint64>& presentationTimes = m_sourceFramePresentationTimesMs[sourceId];
-    presentationTimes.push_back(nowMs);
+    std::deque<FrameRateSample>& samples = m_sourceFrameRateSamples[sourceId];
+    if (!samples.empty()) {
+        const std::optional<std::uint64_t>& previousSequence =
+            samples.back().sourceSequence;
+        if (sourceFrameSequence.has_value() != previousSequence.has_value()
+            || (sourceFrameSequence.has_value()
+                && *sourceFrameSequence <= *previousSequence)) {
+            samples.clear();
+        }
+    }
+    samples.push_back({nowMs, sourceFrameSequence});
 
     // Keep only the recent cadence window so the statusbar reflects live input
     // rate instead of a long-running average that reacts too slowly.
-    while (!presentationTimes.empty() && (nowMs - presentationTimes.front()) > 1000)
+    while (!samples.empty() && (nowMs - samples.front().timeMs) > 1000)
     {
-        presentationTimes.pop_front();
+        samples.pop_front();
     }
 }
 
@@ -1687,17 +1789,17 @@ QString GraphicsEngine::fpsText()
     const QString sourceId = m_displayMode == GraphicsDisplayMode::Image2D
         ? m_imageBackend->activeSource()
         : QString();
-    auto sourceTimes = m_sourceFramePresentationTimesMs.find(sourceId);
-    if (sourceTimes == m_sourceFramePresentationTimesMs.end())
+    auto sourceSamples = m_sourceFrameRateSamples.find(sourceId);
+    if (sourceSamples == m_sourceFrameRateSamples.end())
     {
         m_cachedFpsText.clear();
         return {};
     }
 
-    std::deque<qint64>& presentationTimes = sourceTimes.value();
-    while (!presentationTimes.empty() && (nowMs - presentationTimes.front()) > 1000)
+    std::deque<FrameRateSample>& samples = sourceSamples.value();
+    while (!samples.empty() && (nowMs - samples.front().timeMs) > 1000)
     {
-        presentationTimes.pop_front();
+        samples.pop_front();
     }
 
     if (m_lastFpsRefreshMs >= 0 && (nowMs - m_lastFpsRefreshMs) < 500)
@@ -1706,20 +1808,26 @@ QString GraphicsEngine::fpsText()
     }
 
     m_lastFpsRefreshMs = nowMs;
-    if (presentationTimes.size() < 2)
+    if (samples.size() < 2)
     {
         m_cachedFpsText.clear();
         return {};
     }
 
-    const qint64 durationMs = presentationTimes.back() - presentationTimes.front();
+    const qint64 durationMs = samples.back().timeMs - samples.front().timeMs;
     if (durationMs <= 0)
     {
         m_cachedFpsText.clear();
         return {};
     }
 
-    const double frames = static_cast<double>(presentationTimes.size() - 1);
+    double frames = static_cast<double>(samples.size() - 1);
+    if (samples.front().sourceSequence.has_value()
+        && samples.back().sourceSequence.has_value()
+        && *samples.back().sourceSequence > *samples.front().sourceSequence) {
+        frames = static_cast<double>(
+            *samples.back().sourceSequence - *samples.front().sourceSequence);
+    }
     const double fps = frames * 1000.0 / static_cast<double>(durationMs);
     m_cachedFpsText = tr("FPS %1").arg(QString::number(fps, 'f', 1));
     return m_cachedFpsText;

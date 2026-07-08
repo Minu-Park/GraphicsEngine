@@ -9,6 +9,8 @@
 #include <QVector>
 #include <QWidget>
 
+#include <optional>
+
 class QAction;
 class QEvent;
 class QGridLayout;
@@ -25,6 +27,7 @@ public:
     explicit MultiSourceImageBackend(QWidget* parent = nullptr);
 
     void setImage(const QImage& image, const QString& sourcePixelText = QString());
+    void setImage(const GraphicsImage& image, const QString& sourcePixelText = QString());
     void setSourceImage(const QString& sourceId,
                         const QString& title,
                         const QImage& image,
@@ -84,6 +87,7 @@ private:
         QLabel* titleLabel = nullptr;
         ImageViewBackend* backend = nullptr;
         QImage latestImage;
+        std::optional<GraphicsImage> latestNativeImage;
         QString latestSourcePixelText;
     };
 
