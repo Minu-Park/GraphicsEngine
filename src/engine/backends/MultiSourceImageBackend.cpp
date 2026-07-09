@@ -4,12 +4,15 @@
 
 #include <QAction>
 #include <QEvent>
+#include <QGuiApplication>
 #include <QGridLayout>
 #include <QLabel>
 #include <QMetaObject>
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QTabBar>
+#include <QScreen>
+#include <QWindow>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -69,6 +72,11 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
     m_viewLayout->setSpacing(0);
     rootLayout->addWidget(m_viewHost, 1);
 
+    m_presentationTimer = new QTimer(this);
+    m_presentationTimer->setSingleShot(true);
+    m_presentationTimer->setTimerType(Qt::PreciseTimer);
+    connect(m_presentationTimer, &QTimer::timeout, this, &MultiSourceImageBackend::presentPendingImages);
+
     SourceEntry& defaultSource = ensureSource(kDefaultSourceId, tr("Default"));
     m_activeSourceId = defaultSource.id;
 
@@ -94,6 +102,7 @@ void MultiSourceImageBackend::setImage(const QImage& image, const QString& sourc
     entry.latestImage = image;
     entry.latestNativeImage.reset();
     entry.latestSourcePixelText = sourcePixelText;
+    entry.presentationDirty = true;
     const bool shouldActivate = !image.isNull() && !isDisplayable(*activeEntry());
     if (shouldActivate)
     {
@@ -103,7 +112,7 @@ void MultiSourceImageBackend::setImage(const QImage& image, const QString& sourc
     {
         if (m_sourceLayout == GraphicsSourceLayout::Grid || m_activeSourceId == entry.id)
         {
-            applyLatestImage(entry);
+            schedulePresentation();
         }
         if (wasDisplayable != isDisplayable(entry))
         {
@@ -119,6 +128,7 @@ void MultiSourceImageBackend::setImage(const GraphicsImage& image, const QString
     entry.latestImage = {};
     entry.latestNativeImage = image;
     entry.latestSourcePixelText = sourcePixelText;
+    entry.presentationDirty = true;
     const bool shouldActivate = image.isValid() && !isDisplayable(*activeEntry());
     if (shouldActivate)
     {
@@ -128,7 +138,7 @@ void MultiSourceImageBackend::setImage(const GraphicsImage& image, const QString
     {
         if (m_sourceLayout == GraphicsSourceLayout::Grid || m_activeSourceId == entry.id)
         {
-            applyLatestImage(entry);
+            schedulePresentation();
         }
         if (wasDisplayable != isDisplayable(entry))
         {
@@ -151,6 +161,7 @@ void MultiSourceImageBackend::setSourceImage(const QString& sourceId,
     entry.latestImage = image;
     entry.latestNativeImage.reset();
     entry.latestSourcePixelText = sourcePixelText;
+    entry.presentationDirty = true;
     const bool shouldActivate = !image.isNull() && !isDisplayable(*activeEntry());
     if (shouldActivate)
     {
@@ -160,7 +171,7 @@ void MultiSourceImageBackend::setSourceImage(const QString& sourceId,
     {
         if (m_sourceLayout == GraphicsSourceLayout::Grid || m_activeSourceId == entry.id)
         {
-            applyLatestImage(entry);
+            schedulePresentation();
         }
         if (isNewSource
             || wasDisplayable != isDisplayable(entry)
@@ -186,6 +197,7 @@ void MultiSourceImageBackend::removeSource(const QString& sourceId)
             m_sources[index].latestImage = {};
             m_sources[index].latestNativeImage.reset();
             m_sources[index].latestSourcePixelText.clear();
+            m_sources[index].presentationDirty = false;
             m_sources[index].backend->clearData();
         }
         else
@@ -230,11 +242,13 @@ void MultiSourceImageBackend::setSourceLayout(const GraphicsSourceLayout layout)
         for (SourceEntry& entry : m_sources)
         {
             applyLatestImage(entry);
+            entry.presentationDirty = false;
         }
     }
     else
     {
         applyLatestImage(*activeEntry());
+        activeEntry()->presentationDirty = false;
         releaseInactiveImageBackends();
     }
     rebuildLayout();
@@ -288,6 +302,7 @@ void MultiSourceImageBackend::setRangeFrame(const RangeFrame& frame, const Range
     entry.latestImage = {};
     entry.latestNativeImage.reset();
     entry.latestSourcePixelText.clear();
+    entry.presentationDirty = false;
     entry.backend->setRangeFrame(frame, channel);
     if (m_activeSourceId != entry.id)
     {
@@ -331,6 +346,7 @@ void MultiSourceImageBackend::clearData()
     m_sources.front().latestImage = {};
     m_sources.front().latestNativeImage.reset();
     m_sources.front().latestSourcePixelText.clear();
+    m_sources.front().presentationDirty = false;
     m_sources.front().backend->clearData();
     m_activeSourceId = kDefaultSourceId;
     rebuildLayout();
@@ -565,10 +581,50 @@ void MultiSourceImageBackend::applyLatestImage(SourceEntry& entry)
     {
         entry.backend->setImage(entry.latestImage, entry.latestSourcePixelText);
     }
-    else if (entry.id != kDefaultSourceId)
+    else
     {
         entry.backend->clearData();
     }
+}
+
+void MultiSourceImageBackend::schedulePresentation()
+{
+    if (!m_presentationTimer->isActive())
+    {
+        m_presentationTimer->start(presentationIntervalMs());
+    }
+}
+
+void MultiSourceImageBackend::presentPendingImages()
+{
+    for (SourceEntry& entry : m_sources)
+    {
+        const bool visible = m_sourceLayout == GraphicsSourceLayout::Grid
+            || entry.id == m_activeSourceId;
+        if (!entry.presentationDirty || !visible)
+        {
+            continue;
+        }
+
+        applyLatestImage(entry);
+        entry.presentationDirty = false;
+    }
+}
+
+int MultiSourceImageBackend::presentationIntervalMs() const
+{
+    QScreen* screen = nullptr;
+    if (QWindow* window = this->window()->windowHandle())
+    {
+        screen = window->screen();
+    }
+    if (screen == nullptr)
+    {
+        screen = QGuiApplication::primaryScreen();
+    }
+
+    const qreal refreshRate = screen != nullptr ? screen->refreshRate() : 0.0;
+    return refreshRate > 1.0 ? std::max(1, qRound(1000.0 / refreshRate)) : 16;
 }
 
 void MultiSourceImageBackend::releaseInactiveImageBackends()
@@ -713,6 +769,7 @@ void MultiSourceImageBackend::activate(const QString& sourceId)
         previousEntry->backend->clearData();
     }
     applyLatestImage(*entry);
+    entry->presentationDirty = false;
     rebuildLayout();
     emit activeSourceChanged(activeSource());
 }

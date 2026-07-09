@@ -11,13 +11,14 @@
 #include "engine/analysis/AnalysisTypes.h"
 
 #include <QImage>
+#include <QElapsedTimer>
 #include <QPoint>
 #include <QWidget>
 
 #include <functional>
 
 class QAction;
-class QGraphicsPixmapItem;
+class QGraphicsItem;
 class QGraphicsScene;
 class QGraphicsView;
 class ImageOverlayScrollBarController;
@@ -170,7 +171,7 @@ private:
 
     QGraphicsView* m_view = nullptr;
     QGraphicsScene* m_scene = nullptr;
-    QGraphicsPixmapItem* m_pixmapItem = nullptr;
+    QGraphicsItem* m_imageItem = nullptr;
     ImageOverlayScrollBarController* m_overlayScrollBars = nullptr;
     LineProfileOverlayController* m_lineProfileOverlay = nullptr;
 
@@ -189,4 +190,5 @@ private:
 
     int m_lastHoverX = -1;
     int m_lastHoverY = -1;
+    QElapsedTimer m_hoverRefreshTimer;
 };
