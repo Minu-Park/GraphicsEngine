@@ -8,11 +8,7 @@
 
 namespace
 {
-#if defined(GRAPHICSENGINE_HAS_OPENMP)
 #define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
-#else
-#define GRAPHICSENGINE_OMP_PARALLEL_FOR
-#endif
 
 [[nodiscard]] float rangeFrameWorldX(const RangeFrame& frame, const std::size_t index, const int x) noexcept
 {

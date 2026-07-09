@@ -68,7 +68,7 @@
 - `src/engine/backends/VtkViewBackend.*`: 3D adapter, geometry async load.
 - `src/graphics/data/GraphicsData.h`: sensor-independent `RangeFrame` / `PointCloudData` / `SurfaceMeshData`.
 - `src/graphics/data/GraphicsRenderOptions.h`: sensor-independent render option structs (`SurfaceRenderOptions`, `RangeImageDisplayOptions`).
-- `src/graphics/image/ImageViewWidget.*`: OpenGL-backed 2D display, zoom/fit, source hover, controller orchestration.
+- `src/graphics/image/ImageViewWidget.*`: OpenGL-backed 2D display, zoom/fit, source hover, controller orchestration. The 2D image surface uses a dedicated `QOpenGLWidget` rather than a `QGraphicsView` OpenGL viewport so MDI chrome shadows do not blank the image.
 - `src/graphics/image/ImageOverlayScrollBarController.*`: 2D viewport overlay scrollbar ownership/sync/auto-hide.
 - `src/graphics/image/LineProfileOverlayController.*`: 2D line-profile overlay items, context menu, analysis request creation.
 - `src/graphics/vtk/VtkViewWidget.*`: 3D actor 전환, render scheduling, release picking.

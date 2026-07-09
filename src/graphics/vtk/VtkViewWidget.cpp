@@ -132,7 +132,6 @@ void updateNearest(const double x,
             return result;
         }
 
-#if defined(GRAPHICSENGINE_HAS_OPENMP)
 #pragma omp parallel
         {
             NearestPointResult localResult;
@@ -155,18 +154,6 @@ void updateNearest(const double x,
                 }
             }
         }
-#else
-        for (vtkIdType pointId = 0; pointId < pointCount; ++pointId)
-        {
-            const vtkIdType tupleOffset = pointId * 3;
-            updateNearest(static_cast<double>(pointData[tupleOffset]),
-                          static_cast<double>(pointData[tupleOffset + 1]),
-                          static_cast<double>(pointData[tupleOffset + 2]),
-                          pointId,
-                          anchor,
-                          result);
-        }
-#endif
         return result;
     }
 

@@ -537,9 +537,7 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
     }
 
     QImage converted(frame.width, frame.height, QImage::Format_Grayscale8);
-#if defined(GRAPHICSENGINE_HAS_OPENMP)
 #pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
-#endif
     for (int y = 0; y < frame.height; ++y)
     {
         const auto* input =
@@ -566,9 +564,7 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
     }
 
     QImage converted(frame.width, frame.height, QImage::Format_Grayscale8);
-#if defined(GRAPHICSENGINE_HAS_OPENMP)
 #pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
-#endif
     for (int y = 0; y < frame.height; ++y)
     {
         const auto* input =
@@ -596,9 +592,7 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
     }
 
     QImage converted(frame.width, frame.height, QImage::Format_Grayscale8);
-#if defined(GRAPHICSENGINE_HAS_OPENMP)
 #pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
-#endif
     for (int y = 0; y < frame.height; ++y)
     {
         const auto* input =
@@ -625,9 +619,7 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
         return {};
     }
     QImage converted(frame.width, frame.height, QImage::Format_RGB888);
-#if defined(GRAPHICSENGINE_HAS_OPENMP)
 #pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
-#endif
     for (int y = 0; y < frame.height; ++y)
     {
         const auto* input =
@@ -666,9 +658,7 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
     }
 
     QImage converted(frame.width, frame.height, QImage::Format_RGB888);
-#if defined(GRAPHICSENGINE_HAS_OPENMP)
 #pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
-#endif
     for (int y = 0; y < frame.height; ++y)
     {
         const auto* input =
@@ -722,9 +712,7 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
         pixel[2] = blue;
     };
 
-#if defined(GRAPHICSENGINE_HAS_OPENMP)
 #pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
-#endif
     for (int y = 0; y < frame.height; y += 2)
     {
         for (int x = 0; x < frame.width; x += 2)
@@ -810,9 +798,7 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
         return count > 0 ? static_cast<uchar>(total / count) : sample(x, y);
     };
 
-#if defined(GRAPHICSENGINE_HAS_OPENMP)
 #pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
-#endif
     for (int y = 0; y < frame.height; ++y)
     {
         auto* output = converted.scanLine(y);
@@ -924,9 +910,7 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
         const bool cbFirst =
             frame.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY;
         QImage converted(frame.width, frame.height, QImage::Format_RGB32);
-#if defined(GRAPHICSENGINE_HAS_OPENMP)
 #pragma omp parallel for if(frame.height >= kOpenMpRowThreshold)
-#endif
         for (int y = 0; y < frame.height; ++y)
         {
             const auto* input =

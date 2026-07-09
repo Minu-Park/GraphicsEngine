@@ -177,6 +177,7 @@ private:
     [[nodiscard]] bool shouldProcessPointerUpdate();
 
     QGraphicsView* m_view = nullptr;
+    QWidget* m_directView = nullptr;
     QGraphicsScene* m_scene = nullptr;
     QGraphicsItem* m_imageItem = nullptr;
     ImageOverlayScrollBarController* m_overlayScrollBars = nullptr;
