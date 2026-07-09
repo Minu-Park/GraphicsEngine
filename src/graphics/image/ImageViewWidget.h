@@ -195,6 +195,7 @@ private:
     qreal m_pixelAspectRatio = 1.0;
     bool m_fitMode = true;
     bool m_viewportRefreshPending = false;
+    bool m_hoverRefreshRequested = false;
     QPointF m_lastManualCenter;
     QElapsedTimer m_pointerUpdateTimer;
 

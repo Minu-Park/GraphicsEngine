@@ -84,6 +84,7 @@ signals:
 private:
     [[nodiscard]] QString imageFormatSummary(const QImage& image) const;
     [[nodiscard]] QString rangeHoverText(const QPoint& pixel) const;
+    [[nodiscard]] QString nativeHoverText(const QPoint& pixel) const;
     [[nodiscard]] std::optional<float> rangeChannelValueAt(const QPoint& pixel) const;
     [[nodiscard]] QString rangeChannelName() const;
     void refreshImageView();
@@ -97,4 +98,6 @@ private:
     RangeImageDisplayOptions m_rangeDisplayOptions;
     QString m_sourcePixelText;
     QString m_renderPathText;
+    GraphicsImage m_nativeHoverImage;
+    bool m_nativeHoverProviderActive = false;
 };

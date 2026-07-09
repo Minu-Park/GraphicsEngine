@@ -1328,6 +1328,8 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
     m_sourcePixelText = sourcePixelText;
     m_renderPathText = image.isNull() ? QString() : tr("CPU");
     m_rangeHoverFrame = nullptr;
+    m_nativeHoverImage = {};
+    m_nativeHoverProviderActive = false;
     m_widget->setHoverTextProvider({});
     m_viewTransform.setSourceImage(image);
     m_widget->setPixelAspectRatio(1.0); // Normal images use 1:1 pixel aspect
@@ -1342,10 +1344,10 @@ void ImageViewBackend::setImage(
         ? graphicsImageFormatSummary(image)
         : sourcePixelText;
     m_rangeHoverFrame = nullptr;
-    m_widget->setHoverTextProvider({});
     if (canUseNativeOpenGlDisplay(image))
     {
         m_renderPathText = tr("GPU");
+        m_nativeHoverImage = image;
         QElapsedTimer profileTimer;
         if (lcImageViewPerf().isDebugEnabled())
         {
@@ -1360,10 +1362,14 @@ void ImageViewBackend::setImage(
         m_viewTransform.clear();
         m_widget->setPixelAspectRatio(1.0);
         m_widget->setHoverSourceImage(QImage());
-        m_widget->setHoverTextProvider([image](const QPoint& pixel)
+        if (!m_nativeHoverProviderActive)
         {
-            return nativeDirectHoverText(image, pixel);
-        });
+            m_widget->setHoverTextProvider([this](const QPoint& pixel)
+            {
+                return nativeHoverText(pixel);
+            });
+            m_nativeHoverProviderActive = true;
+        }
         m_widget->setImage(image, zeroCopyFallback);
         if (lcImageViewPerf().isDebugEnabled())
         {
@@ -1398,6 +1404,9 @@ void ImageViewBackend::setImage(
         profileTimer.restart();
     }
     m_viewTransform.setSourceImage(viewImage);
+    m_nativeHoverImage = {};
+    m_nativeHoverProviderActive = false;
+    m_widget->setHoverTextProvider({});
     m_widget->setPixelAspectRatio(1.0);
     refreshImageView();
     if (lcImageViewPerf().isDebugEnabled())
@@ -1419,6 +1428,8 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
     if (!frame.isValid())
     {
         m_rangeHoverFrame = nullptr;
+        m_nativeHoverImage = {};
+        m_nativeHoverProviderActive = false;
         m_widget->setHoverTextProvider({});
         m_widget->setHoverSourceImage(QImage());
         m_widget->setImage(QImage());
@@ -1427,6 +1438,8 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
 
     m_rangeHoverFrame = &frame;
     m_rangeHoverChannel = channel;
+    m_nativeHoverImage = {};
+    m_nativeHoverProviderActive = false;
     m_widget->setHoverTextProvider([this](const QPoint& pixel)
     {
         return rangeHoverText(pixel);
@@ -1478,6 +1491,8 @@ void ImageViewBackend::clearData()
     m_sourcePixelText.clear();
     m_renderPathText.clear();
     m_rangeHoverFrame = nullptr;
+    m_nativeHoverImage = {};
+    m_nativeHoverProviderActive = false;
     m_viewTransform.clear();
     m_widget->setHoverTextProvider({});
     m_widget->setHoverSourceImage(QImage());
@@ -1697,6 +1712,11 @@ QString ImageViewBackend::rangeHoverText(const QPoint& pixel) const
         .arg(pixel.y())
         .arg(channelName)
         .arg(QString::number(*value, 'g', 6));
+}
+
+QString ImageViewBackend::nativeHoverText(const QPoint& pixel) const
+{
+    return nativeDirectHoverText(m_nativeHoverImage, pixel);
 }
 
 std::optional<float> ImageViewBackend::rangeChannelValueAt(const QPoint& pixel) const
