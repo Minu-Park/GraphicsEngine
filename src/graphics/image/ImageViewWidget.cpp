@@ -1352,6 +1352,7 @@ protected:
     {
         QOpenGLWidget::resizeEvent(event);
         applyViewTransform();
+        update();
         if (onResized)
         {
             onResized();
