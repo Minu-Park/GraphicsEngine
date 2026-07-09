@@ -390,6 +390,7 @@ private:
             #version 150 core
             uniform sampler2D frameTexture;
             uniform float imageWidth;
+            uniform float imageHeight;
             uniform bool cbFirst;
             in vec2 vTexCoord;
             out vec4 fragColor;
@@ -406,9 +407,11 @@ private:
 
             void main()
             {
-                vec4 pair = texture(frameTexture, vTexCoord);
-                float pixelX = floor(vTexCoord.x * imageWidth);
-                bool secondPixel = mod(pixelX, 2.0) >= 1.0;
+                int pixelX = clamp(int(floor(vTexCoord.x * imageWidth)), 0, int(imageWidth) - 1);
+                int pixelY = clamp(int(floor(vTexCoord.y * imageHeight)), 0, int(imageHeight) - 1);
+                int pairX = pixelX / 2;
+                vec4 pair = texelFetch(frameTexture, ivec2(pairX, pixelY), 0);
+                bool secondPixel = pixelX != pairX * 2;
 
                 float y0 = cbFirst ? pair.g : pair.r;
                 float cb = cbFirst ? pair.r : pair.g;
@@ -434,6 +437,7 @@ private:
             precision highp float;
             uniform sampler2D frameTexture;
             uniform float imageWidth;
+            uniform float imageHeight;
             uniform bool cbFirst;
             in vec2 vTexCoord;
             out vec4 fragColor;
@@ -450,9 +454,11 @@ private:
 
             void main()
             {
-                vec4 pair = texture(frameTexture, vTexCoord);
-                float pixelX = floor(vTexCoord.x * imageWidth);
-                bool secondPixel = mod(pixelX, 2.0) >= 1.0;
+                int pixelX = clamp(int(floor(vTexCoord.x * imageWidth)), 0, int(imageWidth) - 1);
+                int pixelY = clamp(int(floor(vTexCoord.y * imageHeight)), 0, int(imageHeight) - 1);
+                int pairX = pixelX / 2;
+                vec4 pair = texelFetch(frameTexture, ivec2(pairX, pixelY), 0);
+                bool secondPixel = pixelX != pairX * 2;
 
                 float y0 = cbFirst ? pair.g : pair.r;
                 float cb = cbFirst ? pair.r : pair.g;
@@ -768,8 +774,8 @@ private:
         }
 
         gl->glBindTexture(GL_TEXTURE_2D, m_yuvTexture);
-        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         gl->glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
@@ -1083,6 +1089,7 @@ private:
         m_yuvProgram->bind();
         m_yuvProgram->setUniformValue("frameTexture", 0);
         m_yuvProgram->setUniformValue("imageWidth", static_cast<float>(m_nativeImage.width));
+        m_yuvProgram->setUniformValue("imageHeight", static_cast<float>(m_nativeImage.height));
         m_yuvProgram->setUniformValue(
             "cbFirst",
             m_nativeImage.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY);
@@ -1394,8 +1401,15 @@ void ImageViewWidget::setImage(const QImage& image)
 
     m_image = image;
     m_displaySize = image.size();
-    m_lastHoverX = -1;
-    m_lastHoverY = -1;
+    if (geometryChanged)
+    {
+        m_lastHoverX = -1;
+        m_lastHoverY = -1;
+    }
+    else
+    {
+        m_hoverRefreshRequested = true;
+    }
     updateSceneContent();
 
     // Reapplying the view transform for every stream frame is unnecessary when
@@ -1427,8 +1441,15 @@ void ImageViewWidget::setImage(const GraphicsImage& image, const QImage& fallbac
 
     m_image = fallbackImage;
     m_displaySize = image.isValid() ? nextSize : QSize();
-    m_lastHoverX = -1;
-    m_lastHoverY = -1;
+    if (geometryChanged)
+    {
+        m_lastHoverX = -1;
+        m_lastHoverY = -1;
+    }
+    else
+    {
+        m_hoverRefreshRequested = true;
+    }
     static_cast<ImageGraphicsItem*>(m_imageItem)->setImage(image, fallbackImage);
     m_scene->setSceneRect(QRectF(0.0, 0.0, m_displaySize.width(), m_displaySize.height()));
     m_lineProfileOverlay->setImageSize(m_displaySize);
@@ -1452,6 +1473,7 @@ void ImageViewWidget::setHoverSourceImage(const QImage& image)
     m_hoverSourceImage = image;
     m_lastHoverX = -1;
     m_lastHoverY = -1;
+    m_hoverRefreshRequested = false;
 }
 
 void ImageViewWidget::setHoverTextProvider(std::function<QString(const QPoint&)> provider)
@@ -1459,6 +1481,7 @@ void ImageViewWidget::setHoverTextProvider(std::function<QString(const QPoint&)>
     m_hoverTextProvider = std::move(provider);
     m_lastHoverX = -1;
     m_lastHoverY = -1;
+    m_hoverRefreshRequested = false;
 }
 
 void ImageViewWidget::setLineProfileLineFromExternal(const QLine& line)
@@ -1676,13 +1699,14 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     const int x = static_cast<int>(std::floor(scenePosition.x()));
     const int y = static_cast<int>(std::floor(scenePosition.y()));
 
-    if (x == m_lastHoverX && y == m_lastHoverY)
+    if (x == m_lastHoverX && y == m_lastHoverY && !m_hoverRefreshRequested)
     {
         return;
     }
 
     m_lastHoverX = x;
     m_lastHoverY = y;
+    m_hoverRefreshRequested = false;
 
     if (x < 0 || y < 0 || x >= m_displaySize.width() || y >= m_displaySize.height())
     {
