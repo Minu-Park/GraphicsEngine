@@ -1251,6 +1251,301 @@ protected:
         QGraphicsView::wheelEvent(event);
     }
 };
+
+class DirectImageOpenGLWidget final : public QOpenGLWidget
+{
+public:
+    explicit DirectImageOpenGLWidget(QWidget* parent = nullptr)
+        : QOpenGLWidget(parent)
+    {
+        setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
+        setMouseTracking(true);
+        setCursor(Qt::CrossCursor);
+    }
+
+    void setImage(const QImage& image, const QSize& displaySize)
+    {
+        m_image = image;
+        m_item.setImage(image);
+        m_displaySize = displaySize;
+        applyViewTransform();
+        update();
+    }
+
+    void setImage(const GraphicsImage& image, const QImage& fallbackImage)
+    {
+        m_image = fallbackImage;
+        m_item.setImage(image, fallbackImage);
+        m_displaySize = image.isValid() ? QSize(image.width, image.height) : fallbackImage.size();
+        applyViewTransform();
+        update();
+    }
+
+    void setOverlayScene(QGraphicsScene* scene)
+    {
+        m_overlayScene = scene;
+        update();
+    }
+
+    void setPixelAspectRatio(const qreal ratio)
+    {
+        m_pixelAspectRatio = ratio;
+        applyViewTransform();
+        update();
+    }
+
+    void setFitMode(const bool enabled)
+    {
+        m_fitMode = enabled;
+        if (enabled)
+        {
+            m_lastManualOffset = {};
+        }
+        applyViewTransform();
+        update();
+    }
+
+    void resetZoom()
+    {
+        m_zoomFactor = 1.0;
+        m_fitMode = false;
+        m_lastManualOffset = {};
+        applyViewTransform();
+        update();
+    }
+
+    void setZoomFactor(const qreal factor, const QPointF& anchorImage = QPointF())
+    {
+        const QPointF previousAnchorWidget = imageToWidget(anchorImage.isNull() ? centerImagePoint() : anchorImage);
+        m_zoomFactor = std::clamp(factor, kMinZoomFactor, kMaxZoomFactor);
+        m_fitMode = false;
+        applyViewTransform();
+        if (!anchorImage.isNull())
+        {
+            const QPointF nextAnchorWidget = imageToWidget(anchorImage);
+            m_offset += previousAnchorWidget - nextAnchorWidget;
+        }
+        m_lastManualOffset = m_offset;
+        update();
+    }
+
+    [[nodiscard]] qreal zoomPercent() const noexcept
+    {
+        return m_scale * 100.0;
+    }
+
+    [[nodiscard]] QPointF imagePointAtGlobal(const QPoint& globalPosition) const
+    {
+        return widgetToImage(mapFromGlobal(globalPosition));
+    }
+
+    std::function<void()> onResized;
+    std::function<void(const QPointF&)> onMouseMoved;
+    std::function<void(const QPointF&, Qt::MouseButton)> onMousePressed;
+    std::function<void(const QPointF&, Qt::MouseButton)> onMouseDoubleClicked;
+    std::function<void(Qt::MouseButton)> onMouseReleased;
+    std::function<void(const QPointF&, const QPoint&)> onContextMenu;
+    std::function<void(const QPointF&, int)> onCtrlWheel;
+
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QOpenGLWidget::resizeEvent(event);
+        applyViewTransform();
+        if (onResized)
+        {
+            onResized();
+        }
+    }
+
+    void paintGL() override
+    {
+        QPainter painter(this);
+        painter.fillRect(rect(), Qt::white);
+        if (m_displaySize.isEmpty())
+        {
+            return;
+        }
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.translate(m_offset);
+        painter.scale(m_scale, m_scale * m_pixelAspectRatio);
+        m_item.paint(&painter, nullptr, this);
+        if (m_overlayScene)
+        {
+            m_overlayScene->render(
+                &painter,
+                QRectF(0.0, 0.0, m_displaySize.width(), m_displaySize.height()),
+                QRectF(0.0, 0.0, m_displaySize.width(), m_displaySize.height()));
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        if (m_panning && (event->buttons() & Qt::LeftButton))
+        {
+            m_fitMode = false;
+            m_offset = m_lastManualOffset + (event->position() - m_panStart);
+            update();
+        }
+        if (onMouseMoved)
+        {
+            onMouseMoved(widgetToImage(event->position()));
+        }
+    }
+
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (event->button() == Qt::LeftButton)
+        {
+            m_panning = true;
+            m_panStart = event->position();
+            m_lastManualOffset = m_offset;
+            setCursor(Qt::ClosedHandCursor);
+        }
+        if (onMousePressed)
+        {
+            onMousePressed(widgetToImage(event->position()), event->button());
+        }
+        QOpenGLWidget::mousePressEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        QOpenGLWidget::mouseReleaseEvent(event);
+        if (event->button() == Qt::LeftButton)
+        {
+            m_panning = false;
+            setCursor(Qt::CrossCursor);
+        }
+        if (onMouseReleased)
+        {
+            onMouseReleased(event->button());
+        }
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent* event) override
+    {
+        if (onMouseDoubleClicked)
+        {
+            onMouseDoubleClicked(widgetToImage(event->position()), event->button());
+        }
+        QOpenGLWidget::mouseDoubleClickEvent(event);
+    }
+
+    void contextMenuEvent(QContextMenuEvent* event) override
+    {
+        if (onContextMenu)
+        {
+            onContextMenu(widgetToImage(event->pos()), event->globalPos());
+            return;
+        }
+        QOpenGLWidget::contextMenuEvent(event);
+    }
+
+    void wheelEvent(QWheelEvent* event) override
+    {
+        if (event->modifiers() & Qt::ControlModifier && onCtrlWheel)
+        {
+            onCtrlWheel(widgetToImage(event->position()), event->angleDelta().y());
+            event->accept();
+            return;
+        }
+        QOpenGLWidget::wheelEvent(event);
+    }
+
+private:
+    [[nodiscard]] QPointF centerImagePoint() const
+    {
+        return QPointF(
+            static_cast<qreal>(m_displaySize.width()) / 2.0,
+            static_cast<qreal>(m_displaySize.height()) / 2.0);
+    }
+
+    [[nodiscard]] QRectF targetRect() const
+    {
+        return QRectF(
+            m_offset.x(),
+            m_offset.y(),
+            static_cast<qreal>(m_displaySize.width()) * m_scale,
+            static_cast<qreal>(m_displaySize.height()) * m_scale * m_pixelAspectRatio);
+    }
+
+    [[nodiscard]] QPointF widgetToImage(const QPointF& point) const
+    {
+        if (m_scale <= 0.0 || m_pixelAspectRatio <= 0.0)
+        {
+            return {};
+        }
+        return QPointF(
+            (point.x() - m_offset.x()) / m_scale,
+            (point.y() - m_offset.y()) / (m_scale * m_pixelAspectRatio));
+    }
+
+    [[nodiscard]] QPointF imageToWidget(const QPointF& point) const
+    {
+        return QPointF(
+            m_offset.x() + point.x() * m_scale,
+            m_offset.y() + point.y() * m_scale * m_pixelAspectRatio);
+    }
+
+    void applyViewTransform()
+    {
+        if (m_displaySize.isEmpty() || width() <= 0 || height() <= 0)
+        {
+            m_scale = 1.0;
+            m_offset = {};
+            return;
+        }
+
+        if (m_fitMode)
+        {
+            const qreal displayWidth = static_cast<qreal>(m_displaySize.width());
+            const qreal displayHeight = static_cast<qreal>(m_displaySize.height()) * m_pixelAspectRatio;
+            m_scale = std::min(static_cast<qreal>(width()) / displayWidth,
+                               static_cast<qreal>(height()) / displayHeight);
+        }
+        else
+        {
+            m_scale = m_zoomFactor;
+        }
+
+        const QSizeF targetSize(
+            static_cast<qreal>(m_displaySize.width()) * m_scale,
+            static_cast<qreal>(m_displaySize.height()) * m_scale * m_pixelAspectRatio);
+        if (m_fitMode || m_lastManualOffset.isNull())
+        {
+            m_offset = QPointF(
+                (static_cast<qreal>(width()) - targetSize.width()) / 2.0,
+                (static_cast<qreal>(height()) - targetSize.height()) / 2.0);
+            if (!m_fitMode)
+            {
+                m_lastManualOffset = m_offset;
+            }
+        }
+        else
+        {
+            m_offset = m_lastManualOffset;
+        }
+    }
+
+    QImage m_image;
+    ImageGraphicsItem m_item;
+    QGraphicsScene* m_overlayScene = nullptr;
+    QSize m_displaySize;
+    QPointF m_offset;
+    QPointF m_lastManualOffset;
+    QPointF m_panStart;
+    qreal m_scale = 1.0;
+    qreal m_zoomFactor = 1.0;
+    qreal m_pixelAspectRatio = 1.0;
+    bool m_fitMode = true;
+    bool m_panning = false;
+};
+
+[[nodiscard]] DirectImageOpenGLWidget* directImageView(QWidget* widget)
+{
+    return static_cast<DirectImageOpenGLWidget*>(widget);
+}
 }
 
 ImageViewWidget::ImageViewWidget(QWidget* parent)
@@ -1275,9 +1570,13 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
 {
     auto* layout = new QHBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->addWidget(m_view);
+    auto* directView = new DirectImageOpenGLWidget(this);
+    m_directView = directView;
+    directView->setOverlayScene(m_scene);
+    layout->addWidget(directView);
 
-    m_scene->addItem(m_imageItem);
+    delete m_imageItem;
+    m_imageItem = nullptr;
 
     m_lineProfileOverlay->setAnalysisRequestCallback([this](AnalysisRequest request)
     {
@@ -1392,6 +1691,67 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
         m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
     };
+
+    if (auto* directView = directImageView(m_directView))
+    {
+        directView->onResized = [this]()
+        {
+            emit zoomChanged(zoomPercent());
+        };
+        directView->onMouseMoved = [this](const QPointF& imagePosition)
+        {
+            if (!shouldProcessPointerUpdate())
+            {
+                return;
+            }
+            m_lineProfileOverlay->updatePreview(imagePosition);
+            m_directView->update();
+            updateHoverInfo(imagePosition);
+        };
+        directView->onMousePressed = [this](const QPointF& imagePosition, const Qt::MouseButton button)
+        {
+            m_lineProfileOverlay->handleSceneClick(imagePosition, button);
+            m_directView->update();
+        };
+        directView->onMouseDoubleClicked = [this](const QPointF& imagePosition, const Qt::MouseButton button)
+        {
+            m_lineProfileOverlay->handleSceneDoubleClick(imagePosition, button);
+            m_directView->update();
+        };
+        directView->onMouseReleased = [this](const Qt::MouseButton button)
+        {
+            m_lineProfileOverlay->handleSceneRelease(button);
+            m_directView->update();
+        };
+        directView->onContextMenu = [this](const QPointF& imagePosition, const QPoint& globalPosition)
+        {
+            m_lineProfileOverlay->showContextMenu(imagePosition, globalPosition);
+            m_directView->update();
+        };
+        directView->onCtrlWheel = [this](const QPointF& imagePosition, const int angleDelta)
+        {
+            if (!hasDisplayImage())
+            {
+                return;
+            }
+            const qreal scaleFactor = (angleDelta > 0) ? 1.2 : (1.0 / 1.2);
+            const qreal newZoom = std::clamp(m_zoomFactor * scaleFactor, kMinZoomFactor, kMaxZoomFactor);
+            if (qFuzzyCompare(newZoom, m_zoomFactor))
+            {
+                return;
+            }
+            m_zoomFactor = newZoom;
+            m_fitMode = false;
+            m_actionFit->blockSignals(true);
+            m_actionFit->setChecked(false);
+            m_actionFit->blockSignals(false);
+            if (auto* activeDirectView = directImageView(m_directView))
+            {
+                activeDirectView->setZoomFactor(m_zoomFactor, imagePosition);
+            }
+            emit zoomChanged(zoomPercent());
+        };
+    }
 }
 
 void ImageViewWidget::setImage(const QImage& image)
@@ -1409,6 +1769,22 @@ void ImageViewWidget::setImage(const QImage& image)
     else
     {
         m_hoverRefreshRequested = true;
+    }
+    if (auto* directView = directImageView(m_directView))
+    {
+        directView->setImage(m_image, m_displaySize);
+        if (!geometryChanged)
+        {
+            if (shouldProcessPointerUpdate())
+            {
+                updateHoverInfoAtCursor();
+            }
+            return;
+        }
+        applyViewTransform();
+        updateHoverInfoAtCursor();
+        scheduleViewportRefresh();
+        return;
     }
     updateSceneContent();
 
@@ -1449,6 +1825,23 @@ void ImageViewWidget::setImage(const GraphicsImage& image, const QImage& fallbac
     else
     {
         m_hoverRefreshRequested = true;
+    }
+    if (auto* directView = directImageView(m_directView))
+    {
+        directView->setImage(image, fallbackImage);
+        m_lineProfileOverlay->setImageSize(m_displaySize);
+        if (!geometryChanged)
+        {
+            if (shouldProcessPointerUpdate())
+            {
+                updateHoverInfoAtCursor();
+            }
+            return;
+        }
+        applyViewTransform();
+        updateHoverInfoAtCursor();
+        scheduleViewportRefresh();
+        return;
     }
     static_cast<ImageGraphicsItem*>(m_imageItem)->setImage(image, fallbackImage);
     m_scene->setSceneRect(QRectF(0.0, 0.0, m_displaySize.width(), m_displaySize.height()));
@@ -1492,6 +1885,10 @@ void ImageViewWidget::setLineProfileLineFromExternal(const QLine& line)
     }
 
     m_lineProfileOverlay->setLineFromExternal(line);
+    if (m_directView)
+    {
+        m_directView->update();
+    }
 }
 
 void ImageViewWidget::setPixelAspectRatio(const qreal ratio)
@@ -1503,6 +1900,10 @@ void ImageViewWidget::setPixelAspectRatio(const qreal ratio)
 
     m_pixelAspectRatio = ratio;
     m_lineProfileOverlay->setPixelAspectRatio(ratio);
+    if (auto* directView = directImageView(m_directView))
+    {
+        directView->setPixelAspectRatio(ratio);
+    }
     applyViewTransform();
 }
 
@@ -1518,6 +1919,17 @@ QSize ImageViewWidget::displaySize() const noexcept
 
 void ImageViewWidget::setFitMode(const bool enabled)
 {
+    if (auto* directView = directImageView(m_directView))
+    {
+        m_fitMode = enabled;
+        m_actionFit->blockSignals(true);
+        m_actionFit->setChecked(enabled);
+        m_actionFit->blockSignals(false);
+        directView->setFitMode(enabled);
+        emit zoomChanged(zoomPercent());
+        return;
+    }
+
     if (m_fitMode && !enabled && hasDisplayImage())
     {
         m_fitMode = false;
@@ -1556,11 +1968,33 @@ void ImageViewWidget::resetZoom()
 {
     m_zoomFactor = 1.0;
     m_lastManualCenter = QPointF();
+    if (auto* directView = directImageView(m_directView))
+    {
+        m_fitMode = false;
+        m_actionFit->blockSignals(true);
+        m_actionFit->setChecked(false);
+        m_actionFit->blockSignals(false);
+        directView->setZoomFactor(m_zoomFactor);
+        emit zoomChanged(zoomPercent());
+        return;
+    }
     setFitMode(false);
 }
 
 void ImageViewWidget::setZoomFactor(const qreal factor)
 {
+    if (auto* directView = directImageView(m_directView))
+    {
+        m_zoomFactor = std::clamp(factor, kMinZoomFactor, kMaxZoomFactor);
+        m_fitMode = false;
+        m_actionFit->blockSignals(true);
+        m_actionFit->setChecked(false);
+        m_actionFit->blockSignals(false);
+        directView->setZoomFactor(m_zoomFactor);
+        emit zoomChanged(hasDisplayImage() ? zoomPercent() : 0.0);
+        return;
+    }
+
     const QPointF sceneCenter = m_view->mapToScene(m_view->viewport()->rect().center());
 
     m_zoomFactor = std::clamp(factor, kMinZoomFactor, kMaxZoomFactor);
@@ -1588,6 +2022,10 @@ void ImageViewWidget::setZoomFactor(const qreal factor)
 qreal ImageViewWidget::zoomPercent() const noexcept
 {
     // Return horizontal zoom as the representative value
+    if (auto* directView = directImageView(m_directView))
+    {
+        return directView->zoomPercent();
+    }
     return m_view->transform().m11() * 100.0;
 }
 
@@ -1615,6 +2053,10 @@ void ImageViewWidget::applyViewTransform()
 {
     if (!hasDisplayImage())
     {
+        if (auto* directView = directImageView(m_directView))
+        {
+            directView->setFitMode(m_fitMode);
+        }
         m_view->resetTransform();
         m_overlayScrollBars->sync();
         emit zoomChanged(0.0);
@@ -1623,6 +2065,12 @@ void ImageViewWidget::applyViewTransform()
 
     if (m_fitMode)
     {
+        if (auto* directView = directImageView(m_directView))
+        {
+            directView->setFitMode(true);
+            emit zoomChanged(zoomPercent());
+            return;
+        }
         const QSize viewportSize = m_view->viewport()->size();
         if (viewportSize.width() <= 0 || viewportSize.height() <= 0)
         {
@@ -1645,6 +2093,12 @@ void ImageViewWidget::applyViewTransform()
     }
     else
     {
+        if (auto* directView = directImageView(m_directView))
+        {
+            directView->setZoomFactor(m_zoomFactor);
+            emit zoomChanged(zoomPercent());
+            return;
+        }
         m_view->resetTransform();
         // Manual zoom factor is applied to horizontal axis, and vertical axis is adjusted by aspect ratio
         m_view->scale(m_zoomFactor, m_zoomFactor * m_pixelAspectRatio);
@@ -1766,6 +2220,16 @@ void ImageViewWidget::updateHoverInfoAtCursor()
     }
 
     const QPoint viewportPosition = m_view->viewport()->mapFromGlobal(QCursor::pos());
+    if (auto* directView = directImageView(m_directView))
+    {
+        const QPoint directPosition = directView->mapFromGlobal(QCursor::pos());
+        if (!directView->rect().contains(directPosition))
+        {
+            return;
+        }
+        updateHoverInfo(directView->imagePointAtGlobal(QCursor::pos()));
+        return;
+    }
     if (!m_view->viewport()->rect().contains(viewportPosition))
     {
         return;
@@ -1793,6 +2257,11 @@ void ImageViewWidget::scheduleViewportRefresh()
         if (m_imageItem)
         {
             m_imageItem->update();
+        }
+        if (m_directView)
+        {
+            m_directView->update();
+            return;
         }
         m_scene->update(m_scene->sceneRect());
         m_view->viewport()->update();

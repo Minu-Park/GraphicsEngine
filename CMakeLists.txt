@@ -181,7 +181,6 @@ target_link_libraries(GraphicsEngine
 )
 
 target_link_libraries(GraphicsEngine PRIVATE OpenMP::OpenMP_CXX)
-target_compile_definitions(GraphicsEngine PRIVATE GRAPHICSENGINE_HAS_OPENMP=1)
 
 if(TARGET VTK::GUISupportQt)
     vtk_module_autoinit(

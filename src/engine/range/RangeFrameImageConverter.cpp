@@ -7,11 +7,7 @@
 
 namespace
 {
-#if defined(GRAPHICSENGINE_HAS_OPENMP)
 #define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
-#else
-#define GRAPHICSENGINE_OMP_PARALLEL_FOR
-#endif
 
 [[nodiscard]] const std::vector<float>* channelValues(const RangeFrame& frame, const RangeFrameChannel channel) noexcept
 {
