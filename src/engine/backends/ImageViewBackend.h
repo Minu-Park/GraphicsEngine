@@ -90,6 +90,7 @@ private:
 private:
     ImageViewWidget* m_widget = nullptr;
     ImageDisplayTransform m_viewTransform;
+    QImage m_nativeConversionBuffer;
     RangeFrameImageConverter m_rangeImageConverter;
     const RangeFrame* m_rangeHoverFrame = nullptr;
     RangeFrameChannel m_rangeHoverChannel = RangeFrameChannel::Range;

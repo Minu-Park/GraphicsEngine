@@ -137,6 +137,56 @@ enum class BayerChannel
         && frame.size >= stride * height;
 }
 
+[[nodiscard]] bool hasMinimumRowBytes(
+    const GraphicsImage& frame,
+    const std::size_t bytesPerPixel)
+{
+    const auto width = static_cast<std::size_t>(frame.width);
+    return bytesPerPixel != 0U
+        && width <= (std::numeric_limits<std::size_t>::max)() / bytesPerPixel
+        && static_cast<std::size_t>(frame.stride) >= width * bytesPerPixel;
+}
+
+struct ImageStorageLease
+{
+    std::shared_ptr<const std::uint8_t> storage;
+};
+
+void releaseImageStorage(void* lease)
+{
+    delete static_cast<ImageStorageLease*>(lease);
+}
+
+[[nodiscard]] QImage makeImageView(
+    const GraphicsImage& frame,
+    const QImage::Format format,
+    const std::size_t bytesPerPixel)
+{
+    if (!hasReadableRows(frame) || !hasMinimumRowBytes(frame, bytesPerPixel))
+    {
+        return {};
+    }
+
+    return QImage(
+        frame.data(),
+        frame.width,
+        frame.height,
+        frame.stride,
+        format,
+        releaseImageStorage,
+        new ImageStorageLease{frame.storage});
+}
+
+void ensureRgbBuffer(QImage& buffer, const QSize size)
+{
+    if (buffer.size() == size && buffer.format() == QImage::Format_RGB888)
+    {
+        return;
+    }
+
+    buffer = QImage(size, QImage::Format_RGB888);
+}
+
 void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr)
 {
     const int cbOffset = cb - 128;
@@ -432,7 +482,9 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
     return converted;
 }
 
-[[nodiscard]] QImage convertGraphicsImageToQImage(const GraphicsImage& frame)
+[[nodiscard]] QImage convertGraphicsImageToQImage(
+    const GraphicsImage& frame,
+    QImage& conversionBuffer)
 {
     if (!hasReadableRows(frame))
     {
@@ -442,12 +494,7 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
     switch (frame.pixelFormat)
     {
     case GraphicsImagePixelFormat::Mono8:
-        return QImage(
-            frame.data(),
-            frame.width,
-            frame.height,
-            frame.stride,
-            QImage::Format_Grayscale8).copy();
+        return makeImageView(frame, QImage::Format_Grayscale8, 1U);
     case GraphicsImagePixelFormat::Mono10Packed:
         return convertPackedMonoImage(frame, 10);
     case GraphicsImagePixelFormat::Mono12Packed:
@@ -455,30 +502,15 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
     case GraphicsImagePixelFormat::Mono14Packed:
         return convertPackedMonoImage(frame, 14);
     case GraphicsImagePixelFormat::Mono16:
-        return QImage(
-            frame.data(),
-            frame.width,
-            frame.height,
-            frame.stride,
-            QImage::Format_Grayscale16).copy();
+        return makeImageView(frame, QImage::Format_Grayscale16, 2U);
     case GraphicsImagePixelFormat::Mono32:
         return convertMono32Image(frame);
     case GraphicsImagePixelFormat::Binary:
         return convertBinaryImage(frame);
     case GraphicsImagePixelFormat::RGB24:
-        return QImage(
-            frame.data(),
-            frame.width,
-            frame.height,
-            frame.stride,
-            QImage::Format_RGB888).copy();
+        return makeImageView(frame, QImage::Format_RGB888, 3U);
     case GraphicsImagePixelFormat::BGR24:
-        return QImage(
-            frame.data(),
-            frame.width,
-            frame.height,
-            frame.stride,
-            QImage::Format_BGR888).copy();
+        return makeImageView(frame, QImage::Format_BGR888, 3U);
     case GraphicsImagePixelFormat::RGBA32:
         return convertInterleavedRgbImage(frame, 8, false, 4);
     case GraphicsImagePixelFormat::BGRA32:
@@ -522,12 +554,27 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
         }
         const bool cbFirst =
             frame.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY;
-        QImage converted(frame.width, frame.height, QImage::Format_RGB888);
+        ensureRgbBuffer(conversionBuffer, QSize(frame.width, frame.height));
+        if (conversionBuffer.isNull())
+        {
+            return {};
+        }
+
+        // QImage may detach when obtaining writable data. Complete that work on
+        // the caller thread before workers write independent output rows.
+        uchar* const outputBase = conversionBuffer.bits();
+        const qsizetype outputStride = conversionBuffer.bytesPerLine();
+        if (outputBase == nullptr || outputStride < frame.width * 3)
+        {
+            return {};
+        }
+
+#pragma omp parallel for schedule(static)
         for (int y = 0; y < frame.height; ++y)
         {
             const auto* input =
                 frame.data() + static_cast<std::size_t>(y) * frame.stride;
-            auto* output = converted.scanLine(y);
+            auto* output = outputBase + static_cast<qsizetype>(y) * outputStride;
             for (int x = 0; x < frame.width; x += 2)
             {
                 const int y0 = cbFirst ? input[x * 2 + 1] : input[x * 2];
@@ -538,7 +585,7 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
                 writeYcbcrPixel(output + (x + 1) * 3, y1, cb, cr);
             }
         }
-        return converted;
+        return conversionBuffer;
     }
     case GraphicsImagePixelFormat::RGB48:
     case GraphicsImagePixelFormat::BGR48:
@@ -655,7 +702,8 @@ void ImageViewBackend::setImage(
     m_sourcePixelText = sourcePixelText;
     m_rangeHoverFrame = nullptr;
     m_widget->setHoverTextProvider({});
-    m_viewTransform.setSourceImage(convertGraphicsImageToQImage(image));
+    m_viewTransform.setSourceImage(
+        convertGraphicsImageToQImage(image, m_nativeConversionBuffer));
     m_widget->setPixelAspectRatio(1.0);
     refreshImageView();
 }

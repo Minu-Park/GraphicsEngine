@@ -7,8 +7,9 @@
 ## Entry Points
 - `GraphicsEngine`: public API, scene state, mode routing.
 - Public input: `setImage(GraphicsEngine::Image)`, legacy `setImage(QImage)`, `setRangeFrame`, `setPointCloud`, `setScene3D`.
-- Native image display currently accepts `GraphicsEngine::Image`; the remaining Qt image adapter is a legacy presentation backend, not the canonical image contract. The adapter displays Mono 8/10/12/14/16/32-bit, binary, RGB/BGR/RGBA/BGRA/RGBX 8/10/12/14/16-bit, YUV422/YCbCr422 8-bit, Bayer GR/RG/GB/BG 8/10/12/14/16-bit through lightweight 2x2 Bayer-cell RGB reconstruction, and BiColor RGBG/GRGB/BGRG/GBGR 8/10/12-bit layouts. Raw and JPEG identities are not displayable pixel layouts.
-- The long-term 2D renderer contract is native-image first: use a GPU texture/shader path when available, and a CPU fallback path that converts only the visible or downsampled presentation workload where possible. `QImage` remains a compatibility/export/static-import type until those paths are migrated.
+- Native image display accepts `GraphicsEngine::Image` and uses the stable `QGraphicsView` interaction path. Live frames are painted directly from `QImage`; the 2D path does not create a `QPixmap` per frame and has no dedicated 2D GPU renderer.
+- 2D presentation is selected by format family: tightly-strided Mono8/Mono16/RGB24/BGR24 inputs are zero-copy `QImage` views that retain `GraphicsImage::storage`; YUV422/YCbCr422 uses a reusable RGB888 buffer with row-parallel OpenMP conversion; packed mono/RGB, Bayer, BiColor, Mono32, and 16-bit color retain CPU fallback conversion until each family has a measured fast path. Raw and JPEG identities are not displayable pixel layouts.
+- Live 2D presentation is monitor-rate latest-only: producers update retained source state immediately, while `MultiSourceImageBackend` applies only the newest visible image once per active screen refresh interval. Processing, acquisition, save/export, and source-FPS accounting are not display-throttled.
 - `setImage` and `setScene3D` accept an optional source frame sequence. When supplied, statusbar FPS uses sequence deltas so bounded or delayed presentation still reports source input cadence; calls without a sequence retain presentation-cadence behavior.
 - Mode control: `setDisplayMode`, `setActiveChannel`, `setColorView`.
 
@@ -173,7 +174,8 @@
 - line 좌표는 overlay controller가 image bounds로 clamp하고, 외부 반영은 `ImageViewWidget::setLineProfileLineFromExternal()` 경로 사용.
 
 ## Performance Rules
-- 2D fast path 우선.
+- 2D fast path priority: retain source storage for compatible Qt image views, paint live frames directly from `QImage` instead of recreating a `QPixmap`, reuse conversion buffers for live CPU conversion, and parallelize independent output rows with OpenMP.
+- Each format family must declare whether it is zero-copy, reusable-buffer conversion, one-shot fallback, or unsupported before adding its decoder. Do not add a 2D GPU presentation path without separately revalidating MDI composition and all QGraphicsView interactions.
 - copy, allocation, render 호출 억제가 1차 목표.
 - topology 불변 VTK 재할당 금지.
 - stream/render 주기 제한보다 hot path 비용 제거 우선.

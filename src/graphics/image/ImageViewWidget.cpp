@@ -8,7 +8,7 @@
 #include <QContextMenuEvent>
 #include <QCursor>
 #include <QFrame>
-#include <QGraphicsPixmapItem>
+#include <QGraphicsItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QHBoxLayout>
@@ -133,13 +133,50 @@ protected:
         QGraphicsView::wheelEvent(event);
     }
 };
+
+class ImageGraphicsItem final : public QGraphicsItem
+{
+public:
+    void setImage(const QImage& image)
+    {
+        const QRectF nextBounds(QPointF(), image.size());
+        if (nextBounds != m_bounds)
+        {
+            prepareGeometryChange();
+            m_bounds = nextBounds;
+        }
+
+        m_image = image;
+        update();
+    }
+
+    [[nodiscard]] QRectF boundingRect() const override
+    {
+        return m_bounds;
+    }
+
+    void paint(
+        QPainter* painter,
+        const QStyleOptionGraphicsItem*,
+        QWidget*) override
+    {
+        if (!m_image.isNull())
+        {
+            painter->drawImage(QPointF(), m_image);
+        }
+    }
+
+private:
+    QImage m_image;
+    QRectF m_bounds;
+};
 }
 
 ImageViewWidget::ImageViewWidget(QWidget* parent)
     : QWidget(parent)
     , m_view(new ImageGraphicsView(this))
     , m_scene(new QGraphicsScene(this))
-    , m_pixmapItem(new QGraphicsPixmapItem())
+    , m_imageItem(new ImageGraphicsItem())
     , m_overlayScrollBars(new ImageOverlayScrollBarController(m_view, this))
     , m_lineProfileOverlay(new LineProfileOverlayController(m_scene, m_view, this, this))
     , m_actionZoomIn(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-zoom-in-48.png")),
@@ -159,7 +196,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_view);
 
-    m_scene->addItem(m_pixmapItem);
+    m_scene->addItem(m_imageItem);
 
     m_lineProfileOverlay->setAnalysisRequestCallback([this](AnalysisRequest request)
     {
@@ -172,8 +209,9 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
 
     m_view->setScene(m_scene);
     m_view->setRenderHint(QPainter::Antialiasing, false);
-    m_view->setRenderHint(QPainter::SmoothPixmapTransform, true); // Aspect ratio scaling benefits from smoothing
+    m_view->setRenderHint(QPainter::SmoothPixmapTransform, false);
     m_view->setOptimizationFlag(QGraphicsView::DontAdjustForAntialiasing, true);
+    m_view->setViewportUpdateMode(QGraphicsView::MinimalViewportUpdate);
     m_view->setAlignment(Qt::AlignCenter);
     m_view->setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     m_view->setResizeAnchor(QGraphicsView::AnchorViewCenter);
@@ -277,15 +315,18 @@ void ImageViewWidget::setImage(const QImage& image)
     const bool geometryChanged = (previousSize != image.size());
 
     m_image = image;
-    m_lastHoverX = -1;
-    m_lastHoverY = -1;
+    if (geometryChanged)
+    {
+        m_lastHoverX = -1;
+        m_lastHoverY = -1;
+        m_hoverRefreshTimer.invalidate();
+    }
     updateSceneContent();
 
     // In manual mode, reapplying center/transform for every stream frame causes
     // cumulative drift. If geometry is unchanged, keep the current viewport as-is.
     if (!m_fitMode && !geometryChanged)
     {
-        emit zoomChanged(zoomPercent());
         updateHoverInfoAtCursor();
         return;
     }
@@ -352,7 +393,7 @@ void ImageViewWidget::setFitMode(const bool enabled)
         }
         else
         {
-            m_view->centerOn(m_pixmapItem);
+            m_view->centerOn(m_imageItem);
         }
         m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
@@ -458,7 +499,7 @@ void ImageViewWidget::applyViewTransform()
         const qreal fitScale = std::min(scaleX, scaleY);
 
         m_view->scale(fitScale, fitScale * m_pixelAspectRatio);
-        m_view->centerOn(m_pixmapItem);
+        m_view->centerOn(m_imageItem);
         m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
     }
@@ -467,7 +508,7 @@ void ImageViewWidget::applyViewTransform()
         m_view->resetTransform();
         // Manual zoom factor is applied to horizontal axis, and vertical axis is adjusted by aspect ratio
         m_view->scale(m_zoomFactor, m_zoomFactor * m_pixelAspectRatio);
-        m_view->centerOn(m_pixmapItem);
+        m_view->centerOn(m_imageItem);
         m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
     }
@@ -477,14 +518,15 @@ void ImageViewWidget::updateSceneContent()
 {
     if (m_image.isNull())
     {
-        m_pixmapItem->setPixmap(QPixmap());
+        static_cast<ImageGraphicsItem*>(m_imageItem)->setImage(QImage());
         m_lineProfileOverlay->setImageSize(QSize());
         m_scene->setSceneRect(QRectF());
         return;
     }
 
-    m_pixmapItem->setPixmap(QPixmap::fromImage(m_image));
-    QRectF sceneRect(m_pixmapItem->pixmap().rect());
+    auto* const imageItem = static_cast<ImageGraphicsItem*>(m_imageItem);
+    imageItem->setImage(m_image);
+    QRectF sceneRect = imageItem->boundingRect();
     sceneRect.adjust(0.0, 0.0, -kSceneEdgeEpsilon, -kSceneEdgeEpsilon);
     m_scene->setSceneRect(sceneRect);
     m_lineProfileOverlay->setImageSize(m_image.size());
@@ -504,7 +546,10 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     const int x = static_cast<int>(std::floor(scenePosition.x()));
     const int y = static_cast<int>(std::floor(scenePosition.y()));
 
-    if (x == m_lastHoverX && y == m_lastHoverY)
+    const bool samePixel = x == m_lastHoverX && y == m_lastHoverY;
+    if (samePixel
+        && m_hoverRefreshTimer.isValid()
+        && m_hoverRefreshTimer.elapsed() < 100)
     {
         return;
     }
@@ -515,6 +560,7 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     if (x < 0 || y < 0 || x >= hoverImage.width() || y >= hoverImage.height())
     {
         emit hoverInfoChanged(QString());
+        m_hoverRefreshTimer.restart();
         return;
     }
 
@@ -555,6 +601,7 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     }
 
     emit hoverInfoChanged(pixelText);
+    m_hoverRefreshTimer.restart();
 }
 
 void ImageViewWidget::updateHoverInfoAtCursor()
