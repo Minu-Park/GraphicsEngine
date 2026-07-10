@@ -50,7 +50,7 @@ public:
      * @param image
      * 표시할 입력 이미지다. null image면 scene을 비운다.
      */
-    void setImage(const QImage& image);
+    void setImage(const QImage& image, QSize logicalImageSize = QSize());
     void setHoverSourceImage(const QImage& image);
     void setHoverTextProvider(std::function<QString(const QPoint&)> provider);
     void setLineProfileLineFromExternal(const QLine& line);
@@ -87,6 +87,7 @@ public:
      * true면 resize 시 자동 fit이 유지된다.
      */
     [[nodiscard]] bool isFitMode() const noexcept;
+    [[nodiscard]] QSize fitPresentationSize(const QSize& logicalImageSize) const;
 
     /**
      * @brief 수동 줌 배율을 100% 기준으로 다시 맞춘다.
@@ -182,6 +183,7 @@ private:
 
     QImage m_image;
     QImage m_hoverSourceImage;
+    QSize m_logicalImageSize;
     std::function<QString(const QPoint&)> m_hoverTextProvider;
     qreal m_zoomFactor = 1.0;
     qreal m_pixelAspectRatio = 1.0;

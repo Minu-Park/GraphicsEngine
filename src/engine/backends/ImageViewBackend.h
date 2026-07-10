@@ -82,15 +82,20 @@ signals:
 
 private:
     [[nodiscard]] QString imageFormatSummary(const QImage& image) const;
+    [[nodiscard]] QString nativeImageFormatText() const;
     [[nodiscard]] QString rangeHoverText(const QPoint& pixel) const;
     [[nodiscard]] std::optional<float> rangeChannelValueAt(const QPoint& pixel) const;
     [[nodiscard]] QString rangeChannelName() const;
+    [[nodiscard]] QImage fullResolutionSourceImage() const;
     void refreshImageView();
 
 private:
     ImageViewWidget* m_widget = nullptr;
     ImageDisplayTransform m_viewTransform;
     QImage m_nativeConversionBuffer;
+    std::optional<GraphicsImage> m_nativeSourceImage;
+    mutable QImage m_nativeFullResolutionBuffer;
+    QSize m_displayLogicalSize;
     RangeFrameImageConverter m_rangeImageConverter;
     const RangeFrame* m_rangeHoverFrame = nullptr;
     RangeFrameChannel m_rangeHoverChannel = RangeFrameChannel::Range;
