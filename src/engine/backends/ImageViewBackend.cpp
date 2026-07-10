@@ -8,6 +8,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -177,24 +178,54 @@ void releaseImageStorage(void* lease)
         new ImageStorageLease{frame.storage});
 }
 
-void ensureRgbBuffer(QImage& buffer, const QSize size)
+void ensureRgbaBuffer(QImage& buffer, const QSize size)
 {
-    if (buffer.size() == size && buffer.format() == QImage::Format_RGB888)
+    if (buffer.size() == size && buffer.format() == QImage::Format_RGBA8888)
     {
         return;
     }
 
-    buffer = QImage(size, QImage::Format_RGB888);
+    buffer = QImage(size, QImage::Format_RGBA8888);
 }
 
-void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr)
+struct YcbcrLookup final
 {
-    const int cbOffset = cb - 128;
-    const int crOffset = cr - 128;
-    destination[0] = clampToByte(y + ((359 * crOffset + 128) >> 8));
-    destination[1] =
-        clampToByte(y - ((88 * cbOffset + 183 * crOffset + 128) >> 8));
-    destination[2] = clampToByte(y + ((454 * cbOffset + 128) >> 8));
+    YcbcrLookup()
+    {
+        for (int component = 0; component < 256; ++component)
+        {
+            const int offset = component - 128;
+            redFromCr[component] = (359 * offset + 128) >> 8;
+            greenFromCb[component] = 88 * offset;
+            greenFromCr[component] = 183 * offset;
+            blueFromCb[component] = (454 * offset + 128) >> 8;
+        }
+    }
+
+    std::array<int, 256> redFromCr;
+    std::array<int, 256> greenFromCb;
+    std::array<int, 256> greenFromCr;
+    std::array<int, 256> blueFromCb;
+};
+
+[[nodiscard]] const YcbcrLookup& ycbcrLookup()
+{
+    static const YcbcrLookup lookup;
+    return lookup;
+}
+
+inline void writeYcbcrPixel(
+    uchar* destination,
+    const int y,
+    const int cb,
+    const int cr,
+    const YcbcrLookup& lookup)
+{
+    destination[0] = clampToByte(y + lookup.redFromCr[cr]);
+    destination[1] = clampToByte(
+        y - ((lookup.greenFromCb[cb] + lookup.greenFromCr[cr] + 128) >> 8));
+    destination[2] = clampToByte(y + lookup.blueFromCb[cb]);
+    destination[3] = 255;
 }
 
 [[nodiscard]] QImage convertPackedMonoImage(
@@ -484,7 +515,8 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
 
 [[nodiscard]] QImage convertGraphicsImageToQImage(
     const GraphicsImage& frame,
-    QImage& conversionBuffer)
+    QImage& conversionBuffer,
+    const QSize& yuvPresentationSize)
 {
     if (!hasReadableRows(frame))
     {
@@ -554,7 +586,10 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
         }
         const bool cbFirst =
             frame.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY;
-        ensureRgbBuffer(conversionBuffer, QSize(frame.width, frame.height));
+        const QSize conversionSize = yuvPresentationSize.isValid()
+            ? yuvPresentationSize
+            : QSize(frame.width, frame.height);
+        ensureRgbaBuffer(conversionBuffer, conversionSize);
         if (conversionBuffer.isNull())
         {
             return {};
@@ -564,25 +599,37 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
         // the caller thread before workers write independent output rows.
         uchar* const outputBase = conversionBuffer.bits();
         const qsizetype outputStride = conversionBuffer.bytesPerLine();
-        if (outputBase == nullptr || outputStride < frame.width * 3)
+        if (outputBase == nullptr || outputStride < conversionSize.width() * 4)
         {
             return {};
         }
 
+        const YcbcrLookup& lookup = ycbcrLookup();
 #pragma omp parallel for schedule(static)
-        for (int y = 0; y < frame.height; ++y)
+        for (int y = 0; y < conversionSize.height(); ++y)
         {
+            const int sourceY = std::min(
+                frame.height - 1,
+                static_cast<int>(static_cast<qint64>(y) * frame.height / conversionSize.height()));
             const auto* input =
-                frame.data() + static_cast<std::size_t>(y) * frame.stride;
+                frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
             auto* output = outputBase + static_cast<qsizetype>(y) * outputStride;
-            for (int x = 0; x < frame.width; x += 2)
+            for (int x = 0; x < conversionSize.width(); ++x)
             {
-                const int y0 = cbFirst ? input[x * 2 + 1] : input[x * 2];
-                const int cb = cbFirst ? input[x * 2] : input[x * 2 + 1];
-                const int y1 = cbFirst ? input[x * 2 + 3] : input[x * 2 + 2];
-                const int cr = cbFirst ? input[x * 2 + 2] : input[x * 2 + 3];
-                writeYcbcrPixel(output + x * 3, y0, cb, cr);
-                writeYcbcrPixel(output + (x + 1) * 3, y1, cb, cr);
+                const int sourceX = std::min(
+                    frame.width - 1,
+                    static_cast<int>(static_cast<qint64>(x) * frame.width / conversionSize.width()));
+                const int pairOffset = (sourceX & ~1) * 2;
+                const int y0 = cbFirst ? input[pairOffset + 1] : input[pairOffset];
+                const int cb = cbFirst ? input[pairOffset] : input[pairOffset + 1];
+                const int y1 = cbFirst ? input[pairOffset + 3] : input[pairOffset + 2];
+                const int cr = cbFirst ? input[pairOffset + 2] : input[pairOffset + 3];
+                writeYcbcrPixel(
+                    output + x * 4,
+                    (sourceX & 1) != 0 ? y1 : y0,
+                    cb,
+                    cr,
+                    lookup);
             }
         }
         return conversionBuffer;
@@ -669,6 +716,85 @@ void writeYcbcrPixel(uchar* destination, const int y, const int cb, const int cr
         return {};
     }
 }
+
+[[nodiscard]] QString graphicsImageFormatName(const GraphicsImagePixelFormat format)
+{
+    switch (format)
+    {
+    case GraphicsImagePixelFormat::Mono8: return QStringLiteral("Mono 8-bit");
+    case GraphicsImagePixelFormat::Mono10Packed: return QStringLiteral("Mono 10-bit Packed");
+    case GraphicsImagePixelFormat::Mono12Packed: return QStringLiteral("Mono 12-bit Packed");
+    case GraphicsImagePixelFormat::Mono14Packed: return QStringLiteral("Mono 14-bit Packed");
+    case GraphicsImagePixelFormat::Mono16: return QStringLiteral("Mono 16-bit");
+    case GraphicsImagePixelFormat::Mono32: return QStringLiteral("Mono 32-bit");
+    case GraphicsImagePixelFormat::Binary: return QStringLiteral("Binary");
+    case GraphicsImagePixelFormat::RGB24: return QStringLiteral("RGB 24-bit");
+    case GraphicsImagePixelFormat::BGR24: return QStringLiteral("BGR 24-bit");
+    case GraphicsImagePixelFormat::YCbCr422_8: return QStringLiteral("YCbCr 4:2:2 8-bit");
+    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY: return QStringLiteral("YCbCr 4:2:2 8-bit (CbYCrY)");
+    case GraphicsImagePixelFormat::RGBA32: return QStringLiteral("RGBA 32-bit");
+    case GraphicsImagePixelFormat::RGB30: return QStringLiteral("RGB 30-bit");
+    case GraphicsImagePixelFormat::RGB48: return QStringLiteral("RGB 48-bit");
+    case GraphicsImagePixelFormat::BGR48: return QStringLiteral("BGR 48-bit");
+    case GraphicsImagePixelFormat::RGB10Packed: return QStringLiteral("RGB 10-bit Packed");
+    case GraphicsImagePixelFormat::RGB12Packed: return QStringLiteral("RGB 12-bit Packed");
+    case GraphicsImagePixelFormat::RGB14Packed: return QStringLiteral("RGB 14-bit Packed");
+    case GraphicsImagePixelFormat::BGR10Packed: return QStringLiteral("BGR 10-bit Packed");
+    case GraphicsImagePixelFormat::BGR12Packed: return QStringLiteral("BGR 12-bit Packed");
+    case GraphicsImagePixelFormat::BGR14Packed: return QStringLiteral("BGR 14-bit Packed");
+    case GraphicsImagePixelFormat::RGBA10Packed: return QStringLiteral("RGBA 10-bit Packed");
+    case GraphicsImagePixelFormat::RGBA12Packed: return QStringLiteral("RGBA 12-bit Packed");
+    case GraphicsImagePixelFormat::RGBA14Packed: return QStringLiteral("RGBA 14-bit Packed");
+    case GraphicsImagePixelFormat::RGBA64: return QStringLiteral("RGBA 64-bit");
+    case GraphicsImagePixelFormat::BGRA32: return QStringLiteral("BGRA 32-bit");
+    case GraphicsImagePixelFormat::BGRA10Packed: return QStringLiteral("BGRA 10-bit Packed");
+    case GraphicsImagePixelFormat::BGRA12Packed: return QStringLiteral("BGRA 12-bit Packed");
+    case GraphicsImagePixelFormat::BGRA14Packed: return QStringLiteral("BGRA 14-bit Packed");
+    case GraphicsImagePixelFormat::BGRA64: return QStringLiteral("BGRA 64-bit");
+    case GraphicsImagePixelFormat::RGBX32: return QStringLiteral("RGBX 32-bit");
+    case GraphicsImagePixelFormat::RGBX10Packed: return QStringLiteral("RGBX 10-bit Packed");
+    case GraphicsImagePixelFormat::RGBX12Packed: return QStringLiteral("RGBX 12-bit Packed");
+    case GraphicsImagePixelFormat::RGBX14Packed: return QStringLiteral("RGBX 14-bit Packed");
+    case GraphicsImagePixelFormat::RGBX64: return QStringLiteral("RGBX 64-bit");
+    case GraphicsImagePixelFormat::BayerGR8: return QStringLiteral("Bayer GR 8-bit");
+    case GraphicsImagePixelFormat::BayerGR10: return QStringLiteral("Bayer GR 10-bit");
+    case GraphicsImagePixelFormat::BayerGR12: return QStringLiteral("Bayer GR 12-bit");
+    case GraphicsImagePixelFormat::BayerGR14: return QStringLiteral("Bayer GR 14-bit");
+    case GraphicsImagePixelFormat::BayerGR16: return QStringLiteral("Bayer GR 16-bit");
+    case GraphicsImagePixelFormat::BayerRG8: return QStringLiteral("Bayer RG 8-bit");
+    case GraphicsImagePixelFormat::BayerRG10: return QStringLiteral("Bayer RG 10-bit");
+    case GraphicsImagePixelFormat::BayerRG12: return QStringLiteral("Bayer RG 12-bit");
+    case GraphicsImagePixelFormat::BayerRG14: return QStringLiteral("Bayer RG 14-bit");
+    case GraphicsImagePixelFormat::BayerRG16: return QStringLiteral("Bayer RG 16-bit");
+    case GraphicsImagePixelFormat::BayerGB8: return QStringLiteral("Bayer GB 8-bit");
+    case GraphicsImagePixelFormat::BayerGB10: return QStringLiteral("Bayer GB 10-bit");
+    case GraphicsImagePixelFormat::BayerGB12: return QStringLiteral("Bayer GB 12-bit");
+    case GraphicsImagePixelFormat::BayerGB14: return QStringLiteral("Bayer GB 14-bit");
+    case GraphicsImagePixelFormat::BayerGB16: return QStringLiteral("Bayer GB 16-bit");
+    case GraphicsImagePixelFormat::BayerBG8: return QStringLiteral("Bayer BG 8-bit");
+    case GraphicsImagePixelFormat::BayerBG10: return QStringLiteral("Bayer BG 10-bit");
+    case GraphicsImagePixelFormat::BayerBG12: return QStringLiteral("Bayer BG 12-bit");
+    case GraphicsImagePixelFormat::BayerBG14: return QStringLiteral("Bayer BG 14-bit");
+    case GraphicsImagePixelFormat::BayerBG16: return QStringLiteral("Bayer BG 16-bit");
+    case GraphicsImagePixelFormat::BiColorRGBG8: return QStringLiteral("BiColor RGBG 8-bit");
+    case GraphicsImagePixelFormat::BiColorRGBG10: return QStringLiteral("BiColor RGBG 10-bit");
+    case GraphicsImagePixelFormat::BiColorRGBG12: return QStringLiteral("BiColor RGBG 12-bit");
+    case GraphicsImagePixelFormat::BiColorGRGB8: return QStringLiteral("BiColor GRGB 8-bit");
+    case GraphicsImagePixelFormat::BiColorGRGB10: return QStringLiteral("BiColor GRGB 10-bit");
+    case GraphicsImagePixelFormat::BiColorGRGB12: return QStringLiteral("BiColor GRGB 12-bit");
+    case GraphicsImagePixelFormat::BiColorBGRG8: return QStringLiteral("BiColor BGRG 8-bit");
+    case GraphicsImagePixelFormat::BiColorBGRG10: return QStringLiteral("BiColor BGRG 10-bit");
+    case GraphicsImagePixelFormat::BiColorBGRG12: return QStringLiteral("BiColor BGRG 12-bit");
+    case GraphicsImagePixelFormat::BiColorGBGR8: return QStringLiteral("BiColor GBGR 8-bit");
+    case GraphicsImagePixelFormat::BiColorGBGR10: return QStringLiteral("BiColor GBGR 10-bit");
+    case GraphicsImagePixelFormat::BiColorGBGR12: return QStringLiteral("BiColor GBGR 12-bit");
+    case GraphicsImagePixelFormat::Raw: return QStringLiteral("Raw");
+    case GraphicsImagePixelFormat::Jpeg: return QStringLiteral("JPEG");
+    case GraphicsImagePixelFormat::Unknown: break;
+    }
+
+    return QStringLiteral("Unknown");
+}
 }
 
 ImageViewBackend::ImageViewBackend(QWidget* parent)
@@ -690,7 +816,9 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
     m_sourcePixelText = sourcePixelText;
     m_rangeHoverFrame = nullptr;
     m_widget->setHoverTextProvider({});
+    m_nativeSourceImage.reset();
     m_viewTransform.setSourceImage(image);
+    m_displayLogicalSize = image.size();
     m_widget->setPixelAspectRatio(1.0); // Normal images use 1:1 pixel aspect
     refreshImageView();
 }
@@ -702,8 +830,13 @@ void ImageViewBackend::setImage(
     m_sourcePixelText = sourcePixelText;
     m_rangeHoverFrame = nullptr;
     m_widget->setHoverTextProvider({});
+    m_nativeSourceImage = image;
+    m_displayLogicalSize = QSize(image.width, image.height);
     m_viewTransform.setSourceImage(
-        convertGraphicsImageToQImage(image, m_nativeConversionBuffer));
+        convertGraphicsImageToQImage(
+            image,
+            m_nativeConversionBuffer,
+            m_widget->fitPresentationSize(m_displayLogicalSize)));
     m_widget->setPixelAspectRatio(1.0);
     refreshImageView();
 }
@@ -712,6 +845,8 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
 {
     m_sourcePixelText.clear();
     m_viewTransform.clear();
+    m_nativeSourceImage.reset();
+    m_displayLogicalSize = frame.isValid() ? QSize(frame.width, frame.height) : QSize();
     if (!frame.isValid())
     {
         m_rangeHoverFrame = nullptr;
@@ -773,6 +908,9 @@ void ImageViewBackend::clearData()
     m_sourcePixelText.clear();
     m_rangeHoverFrame = nullptr;
     m_viewTransform.clear();
+    m_nativeSourceImage.reset();
+    m_nativeFullResolutionBuffer = QImage();
+    m_displayLogicalSize = QSize();
     m_widget->setHoverTextProvider({});
     m_widget->setHoverSourceImage(QImage());
     m_widget->setImage(QImage());
@@ -801,7 +939,7 @@ void ImageViewBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
 
 void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
 {
-    const QImage& image = !m_viewTransform.sourceImage().isNull() ? m_viewTransform.sourceImage() : m_widget->image();
+    const QImage image = fullResolutionSourceImage();
     if (image.isNull())
     {
         return;
@@ -835,9 +973,10 @@ QString ImageViewBackend::statusSummary() const
         return tr("No 2D frame");
     }
 
+    const QSize logicalSize = m_displayLogicalSize.isValid() ? m_displayLogicalSize : image.size();
     return tr("%1x%2")
-        .arg(image.width())
-        .arg(image.height());
+        .arg(logicalSize.width())
+        .arg(logicalSize.height());
 }
 
 ImageColorView ImageViewBackend::colorView() const noexcept
@@ -853,6 +992,11 @@ QString ImageViewBackend::colorViewText() const
         return m_viewTransform.viewText();
     }
 
+    if (m_nativeSourceImage.has_value() && m_nativeSourceImage->isValid())
+    {
+        return nativeImageFormatText();
+    }
+
     if (!m_viewTransform.hasViewControls())
     {
         return imageFormatSummary(image);
@@ -866,6 +1010,13 @@ QString ImageViewBackend::colorViewText() const
     return tr("%1 %2-bit")
         .arg(m_viewTransform.viewText())
         .arg(image.depth());
+}
+
+QString ImageViewBackend::nativeImageFormatText() const
+{
+    return m_nativeSourceImage.has_value()
+        ? graphicsImageFormatName(m_nativeSourceImage->pixelFormat)
+        : QString();
 }
 
 ColorLayerModel ImageViewBackend::colorLayerModel() const
@@ -1035,7 +1186,7 @@ bool ImageViewBackend::hasDisplayableImage() const
 
 QImage ImageViewBackend::analysisSourceImage() const
 {
-    return !m_viewTransform.sourceImage().isNull() ? m_viewTransform.sourceImage() : m_widget->image();
+    return fullResolutionSourceImage();
 }
 
 qreal ImageViewBackend::zoomPercent() const noexcept
@@ -1068,10 +1219,25 @@ QAction* ImageViewBackend::actionFit() const noexcept
     return m_widget->actionFit();
 }
 
+QImage ImageViewBackend::fullResolutionSourceImage() const
+{
+    if (m_nativeSourceImage.has_value() && m_nativeSourceImage->isValid())
+    {
+        return convertGraphicsImageToQImage(
+            *m_nativeSourceImage,
+            m_nativeFullResolutionBuffer,
+            QSize());
+    }
+
+    return !m_viewTransform.sourceImage().isNull()
+        ? m_viewTransform.sourceImage()
+        : m_widget->image();
+}
+
 void ImageViewBackend::refreshImageView()
 {
     m_rangeHoverFrame = nullptr;
     m_widget->setHoverTextProvider({});
     m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
-    m_widget->setImage(m_viewTransform.displayImage());
+    m_widget->setImage(m_viewTransform.displayImage(), m_displayLogicalSize);
 }

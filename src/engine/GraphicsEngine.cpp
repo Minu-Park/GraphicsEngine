@@ -397,6 +397,7 @@ void GraphicsEngine::setImage(
             m_imageBackend->removeSource(QString());
         }
 
+        updateModeActions();
     }
 }
 
@@ -461,6 +462,7 @@ void GraphicsEngine::setImage(
         {
             m_imageBackend->setImage(*m_sceneState.nativeImage, m_imageSourcePixelText);
         }
+        updateModeActions();
     }
 }
 

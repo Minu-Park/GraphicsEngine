@@ -29,6 +29,7 @@ namespace
 constexpr qreal kMinZoomFactor = 0.05;
 constexpr qreal kMaxZoomFactor = 64.0;
 constexpr qreal kSceneEdgeEpsilon = 0.01;
+constexpr qint64 kHoverUpdateIntervalMs = 100;
 
 class ImageGraphicsView final : public QGraphicsView
 {
@@ -137,9 +138,9 @@ protected:
 class ImageGraphicsItem final : public QGraphicsItem
 {
 public:
-    void setImage(const QImage& image)
+    void setImage(const QImage& image, const QSize& logicalImageSize)
     {
-        const QRectF nextBounds(QPointF(), image.size());
+        const QRectF nextBounds(QPointF(), logicalImageSize);
         if (nextBounds != m_bounds)
         {
             prepareGeometryChange();
@@ -162,7 +163,7 @@ public:
     {
         if (!m_image.isNull())
         {
-            painter->drawImage(QPointF(), m_image);
+            painter->drawImage(m_bounds, m_image);
         }
     }
 
@@ -309,17 +310,21 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     };
 }
 
-void ImageViewWidget::setImage(const QImage& image)
+void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
 {
-    const QSize previousSize = m_image.size();
-    const bool geometryChanged = (previousSize != image.size());
+    if (!logicalImageSize.isValid())
+    {
+        logicalImageSize = image.size();
+    }
+
+    const bool geometryChanged = m_logicalImageSize != logicalImageSize;
 
     m_image = image;
+    m_logicalImageSize = logicalImageSize;
     if (geometryChanged)
     {
         m_lastHoverX = -1;
         m_lastHoverY = -1;
-        m_hoverRefreshTimer.invalidate();
     }
     updateSceneContent();
 
@@ -344,6 +349,10 @@ void ImageViewWidget::setHoverSourceImage(const QImage& image)
 
 void ImageViewWidget::setHoverTextProvider(std::function<QString(const QPoint&)> provider)
 {
+    if (!provider && !m_hoverTextProvider)
+    {
+        return;
+    }
     m_hoverTextProvider = std::move(provider);
     m_lastHoverX = -1;
     m_lastHoverY = -1;
@@ -410,6 +419,22 @@ void ImageViewWidget::setFitMode(const bool enabled)
 bool ImageViewWidget::isFitMode() const noexcept
 {
     return m_fitMode;
+}
+
+QSize ImageViewWidget::fitPresentationSize(const QSize& logicalImageSize) const
+{
+    if (!m_fitMode || !logicalImageSize.isValid())
+    {
+        return logicalImageSize;
+    }
+
+    const QSize viewportSize = m_view->viewport()->size();
+    if (viewportSize.width() <= 0 || viewportSize.height() <= 0)
+    {
+        return logicalImageSize;
+    }
+
+    return logicalImageSize.scaled(viewportSize, Qt::KeepAspectRatio);
 }
 
 void ImageViewWidget::resetZoom()
@@ -491,8 +516,8 @@ void ImageViewWidget::applyViewTransform()
 
         m_view->resetTransform();
         // Calculate fit scale considering physical aspect ratio
-        const qreal displayWidth = static_cast<qreal>(m_image.width());
-        const qreal displayHeight = static_cast<qreal>(m_image.height()) * m_pixelAspectRatio;
+        const qreal displayWidth = static_cast<qreal>(m_logicalImageSize.width());
+        const qreal displayHeight = static_cast<qreal>(m_logicalImageSize.height()) * m_pixelAspectRatio;
 
         const qreal scaleX = static_cast<qreal>(viewportSize.width()) / displayWidth;
         const qreal scaleY = static_cast<qreal>(viewportSize.height()) / displayHeight;
@@ -518,18 +543,18 @@ void ImageViewWidget::updateSceneContent()
 {
     if (m_image.isNull())
     {
-        static_cast<ImageGraphicsItem*>(m_imageItem)->setImage(QImage());
+        static_cast<ImageGraphicsItem*>(m_imageItem)->setImage(QImage(), QSize());
         m_lineProfileOverlay->setImageSize(QSize());
         m_scene->setSceneRect(QRectF());
         return;
     }
 
     auto* const imageItem = static_cast<ImageGraphicsItem*>(m_imageItem);
-    imageItem->setImage(m_image);
+    imageItem->setImage(m_image, m_logicalImageSize);
     QRectF sceneRect = imageItem->boundingRect();
     sceneRect.adjust(0.0, 0.0, -kSceneEdgeEpsilon, -kSceneEdgeEpsilon);
     m_scene->setSceneRect(sceneRect);
-    m_lineProfileOverlay->setImageSize(m_image.size());
+    m_lineProfileOverlay->setImageSize(m_logicalImageSize);
 }
 
 void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
@@ -546,10 +571,8 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     const int x = static_cast<int>(std::floor(scenePosition.x()));
     const int y = static_cast<int>(std::floor(scenePosition.y()));
 
-    const bool samePixel = x == m_lastHoverX && y == m_lastHoverY;
-    if (samePixel
-        && m_hoverRefreshTimer.isValid()
-        && m_hoverRefreshTimer.elapsed() < 100)
+    if (m_hoverRefreshTimer.isValid()
+        && m_hoverRefreshTimer.elapsed() < kHoverUpdateIntervalMs)
     {
         return;
     }
@@ -557,12 +580,19 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     m_lastHoverX = x;
     m_lastHoverY = y;
 
-    if (x < 0 || y < 0 || x >= hoverImage.width() || y >= hoverImage.height())
+    if (x < 0 || y < 0 || x >= m_logicalImageSize.width() || y >= m_logicalImageSize.height())
     {
         emit hoverInfoChanged(QString());
         m_hoverRefreshTimer.restart();
         return;
     }
+
+    const int sampleX = std::min(
+        hoverImage.width() - 1,
+        static_cast<int>(static_cast<qint64>(x) * hoverImage.width() / m_logicalImageSize.width()));
+    const int sampleY = std::min(
+        hoverImage.height() - 1,
+        static_cast<int>(static_cast<qint64>(y) * hoverImage.height() / m_logicalImageSize.height()));
 
     QString pixelText;
     if (m_hoverTextProvider)
@@ -571,8 +601,8 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     }
     else if (hoverImage.depth() == 16 && hoverImage.format() == QImage::Format_Grayscale16)
     {
-        const auto* line = reinterpret_cast<const quint16*>(hoverImage.constScanLine(y));
-        const quint16 value = line[x];
+        const auto* line = reinterpret_cast<const quint16*>(hoverImage.constScanLine(sampleY));
+        const quint16 value = line[sampleX];
         pixelText = tr("X%1 Y%2 | Mono %3 (%4)")
             .arg(x)
             .arg(y)
@@ -581,7 +611,7 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     }
     else
     {
-        const QColor color = hoverImage.pixelColor(x, y);
+        const QColor color = hoverImage.pixelColor(sampleX, sampleY);
         if (hoverImage.isGrayscale())
         {
             pixelText = tr("X%1 Y%2 | Mono %3")
