@@ -7,10 +7,11 @@
 ## Entry Points
 - `GraphicsEngine`: public API, scene state, mode routing.
 - Public input: `setImage(GraphicsEngine::Image)`, legacy `setImage(QImage)`, `setRangeFrame`, `setPointCloud`, `setScene3D`.
-- Native image display accepts `GraphicsEngine::Image`; the default 2D presentation surface is OpenGL-backed. Tight-stride YUV422/YCbCr422, Mono8/Mono16, RGB/BGR/RGBA/BGRA/RGBX 8/16-bit, Basler-style packed Mono/RGB/BGR/RGBA/BGRA/RGBX 10/12/14-bit layouts, and Bayer GR/RG/GB/BG 8/10/12/14/16-bit live frames use a native GL texture/shader path. Bayer direct rendering is display-preview debayer only. The remaining Qt image adapter is a legacy/static-import/export and CPU fallback path, not the canonical image contract. The adapter displays Mono32, binary, BiColor RGBG/GRGB/BGRG/GBGR 8/10/12-bit layouts, JPEG decode fallback, and Raw byte-map fallback.
-- The 2D renderer contract is native-image first: use a GPU texture/shader path for live formats when available, and a CPU fallback path that converts only the visible or downsampled presentation workload where possible. `QImage` remains a compatibility/export/static-import type until those paths are migrated.
-- GraphicsEngine FPS counts view API inputs only. Acquisition callback cadence and processed-frame throughput belong to host/controller metrics.
-- The 2D statusbar render-path bubble reports the active presentation class: `GPU` for native texture/shader display and `CPU` for Qt image views or CPU conversion fallback. GPU direct falls back when the source has non-tight stride for fixed-byte formats, unsupported encoded layouts, or platform-specific texture upload support unavailable on the active OpenGL backend.
+- Native image display accepts `GraphicsEngine::Image` and uses the stable `QGraphicsView` interaction path. Live frames are painted directly from `QImage`; the 2D path does not create a `QPixmap` per frame and has no dedicated 2D GPU renderer.
+- 2D presentation is selected by format family: tightly-strided Mono8/Mono16/RGB24/BGR24 inputs are zero-copy `QImage` views that retain `GraphicsImage::storage`; YUV422/YCbCr422 converts into a reusable RGBA8888 buffer at the fit viewport resolution while preserving original scene coordinates, and converts at full resolution for 1:1/manual zoom; packed mono/RGB, Bayer, BiColor, Mono32, and 16-bit color retain CPU fallback conversion until each family has a measured fast path. Raw and JPEG identities are not displayable pixel layouts.
+- Live 2D presentation is monitor-rate latest-only: producers update retained source state immediately, while `MultiSourceImageBackend` applies only the newest visible image once per active screen refresh interval. Processing, acquisition, save/export, and source-FPS accounting are not display-throttled.
+- The statusbar image-format bubble reports `GraphicsImagePixelFormat` from the source payload, not the `QImage` format used by CPU presentation conversion. The mode menu exposes only modes whose current scene data can actually render.
+- `setImage` and `setScene3D` accept an optional source frame sequence. When supplied, statusbar FPS uses sequence deltas so bounded or delayed presentation still reports source input cadence; calls without a sequence retain presentation-cadence behavior.
 - Mode control: `setDisplayMode`, `setActiveChannel`, `setColorView`.
 
 ## Repository Boundaries
@@ -68,7 +69,7 @@
 - `src/engine/backends/VtkViewBackend.*`: 3D adapter, geometry async load.
 - `src/graphics/data/GraphicsData.h`: sensor-independent `RangeFrame` / `PointCloudData` / `SurfaceMeshData`.
 - `src/graphics/data/GraphicsRenderOptions.h`: sensor-independent render option structs (`SurfaceRenderOptions`, `RangeImageDisplayOptions`).
-- `src/graphics/image/ImageViewWidget.*`: OpenGL-backed 2D display, zoom/fit, source hover, controller orchestration. The 2D image surface uses a dedicated `QOpenGLWidget` rather than a `QGraphicsView` OpenGL viewport so MDI chrome shadows do not blank the image.
+- `src/graphics/image/ImageViewWidget.*`: 2D display, zoom/fit, source hover, controller orchestration.
 - `src/graphics/image/ImageOverlayScrollBarController.*`: 2D viewport overlay scrollbar ownership/sync/auto-hide.
 - `src/graphics/image/LineProfileOverlayController.*`: 2D line-profile overlay items, context menu, analysis request creation.
 - `src/graphics/vtk/VtkViewWidget.*`: 3D actor 전환, render scheduling, release picking.
@@ -83,7 +84,7 @@
 - Source image와 display image 분리 유지.
 - Image analysis/hover는 source 기준.
 - Range analysis/hover는 원본 `RangeFrame` active channel 기준.
-- 2D pointer status uses compact readable text: `X192 Y300 | Mono 123`, `X192 Y300 | Mono 300 (012C)` for 16-bit mono, `X192 Y300 | RGB 12 34 56`, and `X192 Y300 | Range 12.345 mm`; invalid Range2D samples use `--`. Pointer/hover status updates are throttled to about 10 Hz to avoid UI churn during live GL rendering. The pointer label hides when the statusbar is too narrow and returns on resize.
+- 2D pointer status uses compact readable text: `X192 Y300 | Mono 123`, `X192 Y300 | Mono 300 (012C)` for 16-bit mono, `X192 Y300 | RGB 12 34 56`, and `X192 Y300 | Range 12.345 mm`; invalid Range2D samples use `--`. The pointer label hides when the statusbar is too narrow and returns on resize.
 - `RangeFrameImageConverter`는 reusable buffer, detach, channel direct access 유지.
 - Range channel: `[displayMin, displayMax]` → `[0, 65535]` 선형 정규화. Intensity/Confidence는 raw uint16 pass-through.
 - `RangeImageDisplayOptions` scalar range mode: `FrameAuto`(매 프레임 min/max), `FirstFrame`(첫 프레임 고정), `Fixed`(사용자 지정).
@@ -174,10 +175,9 @@
 - line 좌표는 overlay controller가 image bounds로 clamp하고, 외부 반영은 `ImageViewWidget::setLineProfileLineFromExternal()` 경로 사용.
 
 ## Performance Rules
-- OpenMP is a required acceleration dependency for CPU fallback image conversion, Range2D conversion, and range-to-point-cloud builds.
-- 2D fast path 우선.
+- 2D fast path priority: retain source storage for compatible Qt image views, paint live frames directly from `QImage` instead of recreating a `QPixmap`, reuse conversion buffers for live CPU conversion, and parallelize independent output rows with OpenMP.
+- Each format family must declare whether it is zero-copy, reusable-buffer conversion, one-shot fallback, or unsupported before adding its decoder. Do not add a 2D GPU presentation path without separately revalidating MDI composition and all QGraphicsView interactions.
 - copy, allocation, render 호출 억제가 1차 목표.
-- Stable-size live 2D frames must not reapply view transforms, emit unchanged zoom state, or schedule explicit viewport refreshes. Hover/pointer status remains throttled to avoid driving statusbar updates at acquisition cadence. OpenGL MDI blank-frame prevention belongs to the host chrome compatibility path that disables ancestor masks/effects for `QOpenGLWidget` content.
 - topology 불변 VTK 재할당 금지.
 - stream/render 주기 제한보다 hot path 비용 제거 우선.
 - `GRAPHICSENGINE_VTK_RENDER_PROFILE`: VTK render 측정.

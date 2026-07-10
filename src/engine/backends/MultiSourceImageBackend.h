@@ -6,6 +6,7 @@
 
 #include <QImage>
 #include <QString>
+#include <QTimer>
 #include <QVector>
 #include <QWidget>
 
@@ -90,6 +91,7 @@ private:
         QImage latestImage;
         std::optional<GraphicsImage> latestNativeImage;
         QString latestSourcePixelText;
+        bool presentationDirty = false;
     };
 
     SourceEntry* source(const QString& sourceId);
@@ -103,6 +105,9 @@ private:
     QVector<const SourceEntry*> displayableSources() const;
     [[nodiscard]] bool isDisplayable(const SourceEntry& entry) const;
     void applyLatestImage(SourceEntry& entry);
+    void schedulePresentation();
+    void presentPendingImages();
+    [[nodiscard]] int presentationIntervalMs() const;
     void releaseInactiveImageBackends();
     void connectBackend(SourceEntry& entry);
     void rebuildLayout();
@@ -118,6 +123,7 @@ private:
     QWidget* m_sourceControls = nullptr;
     QWidget* m_viewHost = nullptr;
     QGridLayout* m_viewLayout = nullptr;
+    QTimer* m_presentationTimer = nullptr;
     bool m_sourceControlsAllowed = true;
     bool m_hasMultipleSources = false;
 };

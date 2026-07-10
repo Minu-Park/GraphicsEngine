@@ -9,10 +9,9 @@
  */
 
 #include "engine/analysis/AnalysisTypes.h"
-#include "engine/GraphicsImage.h"
 
-#include <QElapsedTimer>
 #include <QImage>
+#include <QElapsedTimer>
 #include <QPoint>
 #include <QWidget>
 
@@ -50,10 +49,8 @@ public:
      *
      * @param image
      * 표시할 입력 이미지다. null image면 scene을 비운다.
-    */
-    void setImage(const QImage& image);
-    void setImage(const GraphicsImage& image);
-    void setImage(const GraphicsImage& image, const QImage& fallbackImage);
+     */
+    void setImage(const QImage& image, QSize logicalImageSize = QSize());
     void setHoverSourceImage(const QImage& image);
     void setHoverTextProvider(std::function<QString(const QPoint&)> provider);
     void setLineProfileLineFromExternal(const QLine& line);
@@ -77,7 +74,6 @@ public:
      * 마지막으로 설정된 원본 이미지다.
      */
     [[nodiscard]] const QImage& image() const noexcept;
-    [[nodiscard]] QSize displaySize() const noexcept;
 
     /**
      * @brief 화면을 현재 이미지에 맞춰 fit 모드로 전환한다.
@@ -91,6 +87,7 @@ public:
      * true면 resize 시 자동 fit이 유지된다.
      */
     [[nodiscard]] bool isFitMode() const noexcept;
+    [[nodiscard]] QSize fitPresentationSize(const QSize& logicalImageSize) const;
 
     /**
      * @brief 수동 줌 배율을 100% 기준으로 다시 맞춘다.
@@ -158,7 +155,6 @@ private:
      * @brief 현재 fit/manual 상태에 맞는 변환을 view에 다시 적용한다.
      */
     void applyViewTransform();
-    void scheduleViewportRefresh();
 
     /**
      * @brief 이미지 교체나 resize 후 scene rect와 정렬 상태를 갱신한다.
@@ -173,11 +169,8 @@ private:
      */
     void updateHoverInfo(const QPointF& scenePosition);
     void updateHoverInfoAtCursor();
-    [[nodiscard]] bool hasDisplayImage() const noexcept;
-    [[nodiscard]] bool shouldProcessPointerUpdate();
 
     QGraphicsView* m_view = nullptr;
-    QWidget* m_directView = nullptr;
     QGraphicsScene* m_scene = nullptr;
     QGraphicsItem* m_imageItem = nullptr;
     ImageOverlayScrollBarController* m_overlayScrollBars = nullptr;
@@ -189,17 +182,15 @@ private:
     QAction* m_actionFit = nullptr;
 
     QImage m_image;
-    QSize m_displaySize;
     QImage m_hoverSourceImage;
+    QSize m_logicalImageSize;
     std::function<QString(const QPoint&)> m_hoverTextProvider;
     qreal m_zoomFactor = 1.0;
     qreal m_pixelAspectRatio = 1.0;
     bool m_fitMode = true;
-    bool m_viewportRefreshPending = false;
-    bool m_hoverRefreshRequested = false;
     QPointF m_lastManualCenter;
-    QElapsedTimer m_pointerUpdateTimer;
 
     int m_lastHoverX = -1;
     int m_lastHoverY = -1;
+    QElapsedTimer m_hoverRefreshTimer;
 };
