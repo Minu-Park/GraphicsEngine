@@ -57,8 +57,19 @@ struct RangeFrame
      */
     [[nodiscard]] bool isValid() const
     {
-        const std::size_t expected = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
-        if (width <= 0 || height <= 0 || zValues.size() != expected)
+        if (width <= 0 || height <= 0)
+        {
+            return false;
+        }
+
+        const auto unsignedWidth = static_cast<std::size_t>(width);
+        const auto unsignedHeight = static_cast<std::size_t>(height);
+        if (unsignedHeight > (std::numeric_limits<std::size_t>::max)() / unsignedWidth)
+        {
+            return false;
+        }
+        const std::size_t expected = unsignedWidth * unsignedHeight;
+        if (zValues.size() != expected)
         {
             return false;
         }
@@ -93,7 +104,9 @@ struct RangeFrame
             return false;
         }
 
-        if (!rgb.empty() && rgb.size() != expected * 3U)
+        if (!rgb.empty()
+            && (expected > (std::numeric_limits<std::size_t>::max)() / 3U
+                || rgb.size() != expected * 3U))
         {
             return false;
         }
