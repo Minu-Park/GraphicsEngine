@@ -190,6 +190,10 @@ void GraphicsEngineChrome::updateModeAvailability(const bool hasImage,
     m_actionModeRange2D->setEnabled(hasRange);
     m_actionModeSurface3D->setEnabled(hasSurface);
     m_actionModePointCloud3D->setEnabled(hasPointCloud);
+    m_actionModeImage2D->setVisible(hasImage);
+    m_actionModeRange2D->setVisible(hasRange);
+    m_actionModeSurface3D->setVisible(hasSurface);
+    m_actionModePointCloud3D->setVisible(hasPointCloud);
 
     const int availableCount = int(hasImage) + int(hasRange) + int(hasSurface) + int(hasPointCloud);
     m_statusModeButton->setEnabled(availableCount > 1);
@@ -642,6 +646,8 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusFpsLabel->setObjectName(QStringLiteral("EngineStatusFps"));
     m_statusModeButton->setObjectName(QStringLiteral("EngineStatusModeButton"));
     m_statusViewButton->setObjectName(QStringLiteral("EngineStatusViewButton"));
+    m_statusPointerLabel->setProperty("statusRole", QStringLiteral("coordinates"));
+    m_statusFpsLabel->setProperty("statusRole", QStringLiteral("fps"));
     m_statusSummaryLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     m_statusRenderLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     m_statusPointerLabel->setMinimumWidth(0);

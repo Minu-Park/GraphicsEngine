@@ -390,8 +390,6 @@ void GraphicsEngine::setImage(
         if (hasValidImage(m_sceneState))
         {
             m_imageBackend->setImage(*m_sceneState.image, m_imageSourcePixelText);
-            m_imageBackend->setColorView(m_colorView);
-            m_colorView = m_imageBackend->colorView();
         }
         else
         {
@@ -399,9 +397,6 @@ void GraphicsEngine::setImage(
         }
 
         updateModeActions();
-        m_chrome->setSaveImageEnabled(m_imageBackend->hasDisplayableImage());
-        refreshStatusBar();
-
     }
 }
 
@@ -464,12 +459,8 @@ void GraphicsEngine::setImage(
         if (m_sceneState.nativeImage.has_value())
         {
             m_imageBackend->setImage(*m_sceneState.nativeImage, m_imageSourcePixelText);
-            m_imageBackend->setColorView(m_colorView);
-            m_colorView = m_imageBackend->colorView();
         }
         updateModeActions();
-        m_chrome->setSaveImageEnabled(m_imageBackend->hasDisplayableImage());
-        refreshStatusBar();
     }
 }
 
