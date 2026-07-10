@@ -979,6 +979,11 @@ QString ImageViewBackend::statusSummary() const
         .arg(logicalSize.height());
 }
 
+QString ImageViewBackend::renderPathText() const
+{
+    return QStringLiteral("CPU");
+}
+
 ImageColorView ImageViewBackend::colorView() const noexcept
 {
     return m_viewTransform.view();
