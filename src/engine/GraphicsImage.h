@@ -86,6 +86,13 @@ enum class GraphicsImagePixelFormat
     Jpeg
 };
 
+enum class GraphicsImageBitAlignment
+{
+    Packed,
+    LeastSignificant,
+    MostSignificant
+};
+
 struct GraphicsImage
 {
     std::shared_ptr<const std::uint8_t> storage;
@@ -96,6 +103,7 @@ struct GraphicsImage
     int bitsPerPixel = 0;
     int sourceFormat = 0;
     GraphicsImagePixelFormat pixelFormat = GraphicsImagePixelFormat::Unknown;
+    GraphicsImageBitAlignment bitAlignment = GraphicsImageBitAlignment::Packed;
     std::uint64_t frameSequence = 0;
 
     [[nodiscard]] const std::uint8_t* data() const noexcept

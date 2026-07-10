@@ -434,6 +434,12 @@ QSize ImageViewWidget::fitPresentationSize(const QSize& logicalImageSize) const
         return logicalImageSize;
     }
 
+    if (logicalImageSize.width() <= viewportSize.width()
+        && logicalImageSize.height() <= viewportSize.height())
+    {
+        return logicalImageSize;
+    }
+
     return logicalImageSize.scaled(viewportSize, Qt::KeepAspectRatio);
 }
 

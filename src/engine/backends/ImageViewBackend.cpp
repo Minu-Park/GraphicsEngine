@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace
@@ -33,16 +34,15 @@ namespace
     const std::size_t bitOffset,
     const int bitCount)
 {
-    std::uint32_t value = 0;
-    for (int bit = 0; bit < bitCount; ++bit)
+    const std::size_t byteOffset = bitOffset / 8U;
+    const int bitShift = static_cast<int>(bitOffset % 8U);
+    const int byteCount = (bitShift + bitCount + 7) / 8;
+    std::uint32_t packed = 0;
+    for (int byte = 0; byte < byteCount; ++byte)
     {
-        const std::size_t sourceBit = bitOffset + static_cast<std::size_t>(bit);
-        if ((data[sourceBit / 8U] & (1U << (sourceBit % 8U))) != 0U)
-        {
-            value |= 1U << bit;
-        }
+        packed |= static_cast<std::uint32_t>(data[byteOffset + byte]) << (byte * 8);
     }
-    return value;
+    return (packed >> bitShift) & ((1U << bitCount) - 1U);
 }
 
 [[nodiscard]] uchar scaleToByte(const std::uint32_t value, const int bitCount)
@@ -57,7 +57,9 @@ namespace
 [[nodiscard]] std::uint32_t readComponent(
     const std::uint8_t* line,
     const int index,
-    const int bitCount)
+    const int bitCount,
+    const GraphicsImageBitAlignment alignment,
+    const bool wordAligned)
 {
     if (bitCount == 8)
     {
@@ -67,10 +69,58 @@ namespace
     {
         return readLittleEndian16(line + static_cast<std::size_t>(index) * 2U);
     }
+    if (wordAligned)
+    {
+        const std::uint32_t value = readLittleEndian16(
+            line + static_cast<std::size_t>(index) * 2U);
+        if (alignment == GraphicsImageBitAlignment::LeastSignificant)
+        {
+            return value & ((1U << bitCount) - 1U);
+        }
+        return value >> (16 - bitCount);
+    }
     return readPackedBits(
         line,
         static_cast<std::size_t>(index) * static_cast<std::size_t>(bitCount),
         bitCount);
+}
+
+[[nodiscard]] bool usesWordAlignedComponents(
+    const GraphicsImage& frame,
+    const int componentBits,
+    const int componentCount)
+{
+    if (frame.bitAlignment == GraphicsImageBitAlignment::Packed
+        || componentBits <= 8
+        || componentBits >= 16
+        || componentCount <= 0)
+    {
+        return false;
+    }
+    const std::size_t required = static_cast<std::size_t>(frame.width)
+                                 * static_cast<std::size_t>(componentCount)
+                                 * 2U;
+    return static_cast<std::size_t>(frame.stride) >= required;
+}
+
+[[nodiscard]] QSize conversionSizeFor(
+    const GraphicsImage& frame,
+    const QSize& presentationSize)
+{
+    return presentationSize.isValid()
+        ? presentationSize
+        : QSize(frame.width, frame.height);
+}
+
+[[nodiscard]] int sourceCoordinate(
+    const int outputCoordinate,
+    const int outputExtent,
+    const int sourceExtent)
+{
+    return std::min(
+        sourceExtent - 1,
+        static_cast<int>(
+            static_cast<qint64>(outputCoordinate) * sourceExtent / outputExtent));
 }
 
 enum class BayerPattern
@@ -188,6 +238,21 @@ void ensureRgbaBuffer(QImage& buffer, const QSize size)
     buffer = QImage(size, QImage::Format_RGBA8888);
 }
 
+[[nodiscard]] QImage decodeJpegImage(const GraphicsImage& frame)
+{
+    if (frame.data() == nullptr
+        || frame.size == 0U
+        || frame.size > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+    {
+        return {};
+    }
+
+    return QImage::fromData(
+        reinterpret_cast<const uchar*>(frame.data()),
+        static_cast<int>(frame.size),
+        "JPEG");
+}
+
 struct YcbcrLookup final
 {
     YcbcrLookup()
@@ -230,48 +295,66 @@ inline void writeYcbcrPixel(
 
 [[nodiscard]] QImage convertPackedMonoImage(
     const GraphicsImage& frame,
-    const int componentBits)
+    const int componentBits,
+    const QSize& presentationSize)
 {
     if (frame.stride * 8 < frame.width * componentBits)
     {
         return {};
     }
 
-    QImage converted(frame.width, frame.height, QImage::Format_Grayscale8);
-    for (int y = 0; y < frame.height; ++y)
+    const QSize conversionSize = conversionSizeFor(frame, presentationSize);
+    QImage converted(conversionSize, QImage::Format_Grayscale8);
+    const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
+#pragma omp parallel for
+    for (int y = 0; y < conversionSize.height(); ++y)
     {
+        const int sourceY = sourceCoordinate(
+            y, conversionSize.height(), frame.height);
         const auto* input =
-            frame.data() + static_cast<std::size_t>(y) * frame.stride;
+            frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
         auto* output = converted.scanLine(y);
-        for (int x = 0; x < frame.width; ++x)
+        for (int x = 0; x < conversionSize.width(); ++x)
         {
+            const int sourceX = sourceCoordinate(
+                x, conversionSize.width(), frame.width);
             output[x] = scaleToByte(
-                readPackedBits(
+                readComponent(
                     input,
-                    static_cast<std::size_t>(x) * static_cast<std::size_t>(componentBits),
-                    componentBits),
+                    sourceX,
+                    componentBits,
+                    frame.bitAlignment,
+                    wordAligned),
                 componentBits);
         }
     }
     return converted;
 }
 
-[[nodiscard]] QImage convertMono32Image(const GraphicsImage& frame)
+[[nodiscard]] QImage convertMono32Image(
+    const GraphicsImage& frame,
+    const QSize& presentationSize)
 {
     if (frame.stride < frame.width * 4)
     {
         return {};
     }
 
-    QImage converted(frame.width, frame.height, QImage::Format_Grayscale8);
-    for (int y = 0; y < frame.height; ++y)
+    const QSize conversionSize = conversionSizeFor(frame, presentationSize);
+    QImage converted(conversionSize, QImage::Format_Grayscale8);
+#pragma omp parallel for
+    for (int y = 0; y < conversionSize.height(); ++y)
     {
+        const int sourceY = sourceCoordinate(
+            y, conversionSize.height(), frame.height);
         const auto* input =
-            frame.data() + static_cast<std::size_t>(y) * frame.stride;
+            frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
         auto* output = converted.scanLine(y);
-        for (int x = 0; x < frame.width; ++x)
+        for (int x = 0; x < conversionSize.width(); ++x)
         {
-            const auto* pixel = input + static_cast<std::size_t>(x) * 4U;
+            const int sourceX = sourceCoordinate(
+                x, conversionSize.width(), frame.width);
+            const auto* pixel = input + static_cast<std::size_t>(sourceX) * 4U;
             const std::uint32_t value =
                 static_cast<std::uint32_t>(pixel[0])
                 | (static_cast<std::uint32_t>(pixel[1]) << 8)
@@ -283,22 +366,30 @@ inline void writeYcbcrPixel(
     return converted;
 }
 
-[[nodiscard]] QImage convertBinaryImage(const GraphicsImage& frame)
+[[nodiscard]] QImage convertBinaryImage(
+    const GraphicsImage& frame,
+    const QSize& presentationSize)
 {
     if (frame.stride * 8 < frame.width)
     {
         return {};
     }
 
-    QImage converted(frame.width, frame.height, QImage::Format_Grayscale8);
-    for (int y = 0; y < frame.height; ++y)
+    const QSize conversionSize = conversionSizeFor(frame, presentationSize);
+    QImage converted(conversionSize, QImage::Format_Grayscale8);
+#pragma omp parallel for
+    for (int y = 0; y < conversionSize.height(); ++y)
     {
+        const int sourceY = sourceCoordinate(
+            y, conversionSize.height(), frame.height);
         const auto* input =
-            frame.data() + static_cast<std::size_t>(y) * frame.stride;
+            frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
         auto* output = converted.scanLine(y);
-        for (int x = 0; x < frame.width; ++x)
+        for (int x = 0; x < conversionSize.width(); ++x)
         {
-            output[x] = readPackedBits(input, static_cast<std::size_t>(x), 1) != 0U
+            const int sourceX = sourceCoordinate(
+                x, conversionSize.width(), frame.width);
+            output[x] = readPackedBits(input, static_cast<std::size_t>(sourceX), 1) != 0U
                 ? 255
                 : 0;
         }
@@ -310,27 +401,38 @@ inline void writeYcbcrPixel(
     const GraphicsImage& frame,
     const int componentBits,
     const bool bgrOrder,
-    const int componentCount)
+    const int componentCount,
+    const QSize& presentationSize)
 {
     if (frame.stride * 8 < frame.width * componentBits * componentCount)
     {
         return {};
     }
-    QImage converted(frame.width, frame.height, QImage::Format_RGB888);
-    for (int y = 0; y < frame.height; ++y)
+    const QSize conversionSize = conversionSizeFor(frame, presentationSize);
+    QImage converted(conversionSize, QImage::Format_RGB888);
+    const bool wordAligned = usesWordAlignedComponents(
+        frame,
+        componentBits,
+        componentCount);
+#pragma omp parallel for
+    for (int y = 0; y < conversionSize.height(); ++y)
     {
+        const int sourceY = sourceCoordinate(
+            y, conversionSize.height(), frame.height);
         const auto* input =
-            frame.data() + static_cast<std::size_t>(y) * frame.stride;
+            frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
         auto* output = converted.scanLine(y);
-        for (int x = 0; x < frame.width; ++x)
+        for (int x = 0; x < conversionSize.width(); ++x)
         {
-            const std::size_t pixelBit =
-                static_cast<std::size_t>(x)
-                * static_cast<std::size_t>(componentBits)
-                * static_cast<std::size_t>(componentCount);
-            const auto first = readPackedBits(input, pixelBit, componentBits);
-            const auto g = readPackedBits(input, pixelBit + componentBits, componentBits);
-            const auto third = readPackedBits(input, pixelBit + componentBits * 2U, componentBits);
+            const int sourceX = sourceCoordinate(
+                x, conversionSize.width(), frame.width);
+            const int componentIndex = sourceX * componentCount;
+            const auto first = readComponent(
+                input, componentIndex, componentBits, frame.bitAlignment, wordAligned);
+            const auto g = readComponent(
+                input, componentIndex + 1, componentBits, frame.bitAlignment, wordAligned);
+            const auto third = readComponent(
+                input, componentIndex + 2, componentBits, frame.bitAlignment, wordAligned);
             const auto r = bgrOrder ? third : first;
             const auto b = bgrOrder ? first : third;
             output[x * 3] = scaleToByte(r, componentBits);
@@ -345,7 +447,8 @@ inline void writeYcbcrPixel(
     const GraphicsImage& frame,
     const int componentBits,
     const bool bgrOrder,
-    const int componentCount)
+    const int componentCount,
+    const QSize& presentationSize)
 {
     const int bytesPerComponent = componentBits / 8;
     const int bytesPerPixel = bytesPerComponent * componentCount;
@@ -354,19 +457,28 @@ inline void writeYcbcrPixel(
         return {};
     }
 
-    QImage converted(frame.width, frame.height, QImage::Format_RGB888);
-    for (int y = 0; y < frame.height; ++y)
+    const QSize conversionSize = conversionSizeFor(frame, presentationSize);
+    QImage converted(conversionSize, QImage::Format_RGB888);
+#pragma omp parallel for
+    for (int y = 0; y < conversionSize.height(); ++y)
     {
+        const int sourceY = sourceCoordinate(
+            y, conversionSize.height(), frame.height);
         const auto* input =
-            frame.data() + static_cast<std::size_t>(y) * frame.stride;
+            frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
         auto* output = converted.scanLine(y);
-        for (int x = 0; x < frame.width; ++x)
+        for (int x = 0; x < conversionSize.width(); ++x)
         {
+            const int sourceX = sourceCoordinate(
+                x, conversionSize.width(), frame.width);
             const auto* pixel =
-                input + static_cast<std::size_t>(x) * bytesPerPixel;
-            const auto first = readComponent(pixel, 0, componentBits);
-            const auto green = readComponent(pixel, 1, componentBits);
-            const auto third = readComponent(pixel, 2, componentBits);
+                input + static_cast<std::size_t>(sourceX) * bytesPerPixel;
+            const auto first = readComponent(
+                pixel, 0, componentBits, GraphicsImageBitAlignment::Packed, false);
+            const auto green = readComponent(
+                pixel, 1, componentBits, GraphicsImageBitAlignment::Packed, false);
+            const auto third = readComponent(
+                pixel, 2, componentBits, GraphicsImageBitAlignment::Packed, false);
             const auto red = bgrOrder ? third : first;
             const auto blue = bgrOrder ? first : third;
             output[x * 3] = scaleToByte(red, componentBits);
@@ -380,42 +492,52 @@ inline void writeYcbcrPixel(
 [[nodiscard]] QImage convertBayerImage(
     const GraphicsImage& frame,
     const BayerPattern pattern,
-    const int componentBits)
+    const int componentBits,
+    const QSize& presentationSize)
 {
     if (frame.stride * 8 < frame.width * componentBits)
     {
         return {};
     }
 
-    QImage converted(frame.width, frame.height, QImage::Format_RGB888);
+    const QSize conversionSize = presentationSize.isValid()
+        ? presentationSize
+        : QSize(frame.width, frame.height);
+    QImage converted(conversionSize, QImage::Format_RGB888);
+    const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
     const auto sample = [&](const int x, const int y) -> uchar
     {
         const int cx = clampedCoordinate(x, frame.width);
         const int cy = clampedCoordinate(y, frame.height);
         const auto* line =
             frame.data() + static_cast<std::size_t>(cy) * frame.stride;
-        return scaleToByte(readComponent(line, cx, componentBits), componentBits);
+        return scaleToByte(
+            readComponent(
+                line,
+                cx,
+                componentBits,
+                frame.bitAlignment,
+                wordAligned),
+            componentBits);
     };
-    const auto writePixel = [&](const int x, const int y, const uchar red, const uchar green, const uchar blue)
+#pragma omp parallel for
+    for (int y = 0; y < conversionSize.height(); ++y)
     {
-        if (x >= frame.width || y >= frame.height)
+        auto* output = converted.scanLine(y);
+        const int sourceY = std::min(
+            frame.height - 1,
+            static_cast<int>(static_cast<qint64>(y) * frame.height / conversionSize.height()));
+        const int cellY = sourceY & ~1;
+        for (int x = 0; x < conversionSize.width(); ++x)
         {
-            return;
-        }
-        auto* pixel = converted.scanLine(y) + x * 3;
-        pixel[0] = red;
-        pixel[1] = green;
-        pixel[2] = blue;
-    };
-
-    for (int y = 0; y < frame.height; y += 2)
-    {
-        for (int x = 0; x < frame.width; x += 2)
-        {
-            const uchar topLeft = sample(x, y);
-            const uchar topRight = sample(x + 1, y);
-            const uchar bottomLeft = sample(x, y + 1);
-            const uchar bottomRight = sample(x + 1, y + 1);
+            const int sourceX = std::min(
+                frame.width - 1,
+                static_cast<int>(static_cast<qint64>(x) * frame.width / conversionSize.width()));
+            const int cellX = sourceX & ~1;
+            const uchar topLeft = sample(cellX, cellY);
+            const uchar topRight = sample(cellX + 1, cellY);
+            const uchar bottomLeft = sample(cellX, cellY + 1);
+            const uchar bottomRight = sample(cellX + 1, cellY + 1);
 
             uchar red = 0;
             uchar green = 0;
@@ -444,10 +566,9 @@ inline void writeYcbcrPixel(
                 break;
             }
 
-            writePixel(x, y, red, green, blue);
-            writePixel(x + 1, y, red, green, blue);
-            writePixel(x, y + 1, red, green, blue);
-            writePixel(x + 1, y + 1, red, green, blue);
+            output[x * 3] = red;
+            output[x * 3 + 1] = green;
+            output[x * 3 + 2] = blue;
         }
     }
     return converted;
@@ -456,21 +577,33 @@ inline void writeYcbcrPixel(
 [[nodiscard]] QImage convertBiColorImage(
     const GraphicsImage& frame,
     const BiColorPattern pattern,
-    const int componentBits)
+    const int componentBits,
+    const QSize& presentationSize)
 {
     if (frame.stride * 8 < frame.width * componentBits)
     {
         return {};
     }
 
-    QImage converted(frame.width, frame.height, QImage::Format_RGB888);
+    const QSize conversionSize = presentationSize.isValid()
+        ? presentationSize
+        : QSize(frame.width, frame.height);
+    QImage converted(conversionSize, QImage::Format_RGB888);
+    const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
     const auto sample = [&](const int x, const int y) -> uchar
     {
         const int cx = clampedCoordinate(x, frame.width);
         const int cy = clampedCoordinate(y, frame.height);
         const auto* line =
             frame.data() + static_cast<std::size_t>(cy) * frame.stride;
-        return scaleToByte(readComponent(line, cx, componentBits), componentBits);
+        return scaleToByte(
+            readComponent(
+                line,
+                cx,
+                componentBits,
+                frame.bitAlignment,
+                wordAligned),
+            componentBits);
     };
     const auto averageChannel =
         [&](const int x, const int y, const BayerChannel channel) -> uchar
@@ -493,21 +626,28 @@ inline void writeYcbcrPixel(
         return count > 0 ? static_cast<uchar>(total / count) : sample(x, y);
     };
 
-    for (int y = 0; y < frame.height; ++y)
+#pragma omp parallel for
+    for (int y = 0; y < conversionSize.height(); ++y)
     {
         auto* output = converted.scanLine(y);
-        for (int x = 0; x < frame.width; ++x)
+        const int sourceY = std::min(
+            frame.height - 1,
+            static_cast<int>(static_cast<qint64>(y) * frame.height / conversionSize.height()));
+        for (int x = 0; x < conversionSize.width(); ++x)
         {
-            const BayerChannel channel = biColorChannelAt(pattern, x, y);
+            const int sourceX = std::min(
+                frame.width - 1,
+                static_cast<int>(static_cast<qint64>(x) * frame.width / conversionSize.width()));
+            const BayerChannel channel = biColorChannelAt(pattern, sourceX, sourceY);
             output[x * 3] = channel == BayerChannel::Red
-                ? sample(x, y)
-                : averageChannel(x, y, BayerChannel::Red);
+                ? sample(sourceX, sourceY)
+                : averageChannel(sourceX, sourceY, BayerChannel::Red);
             output[x * 3 + 1] = channel == BayerChannel::Green
-                ? sample(x, y)
-                : averageChannel(x, y, BayerChannel::Green);
+                ? sample(sourceX, sourceY)
+                : averageChannel(sourceX, sourceY, BayerChannel::Green);
             output[x * 3 + 2] = channel == BayerChannel::Blue
-                ? sample(x, y)
-                : averageChannel(x, y, BayerChannel::Blue);
+                ? sample(sourceX, sourceY)
+                : averageChannel(sourceX, sourceY, BayerChannel::Blue);
         }
     }
     return converted;
@@ -516,8 +656,13 @@ inline void writeYcbcrPixel(
 [[nodiscard]] QImage convertGraphicsImageToQImage(
     const GraphicsImage& frame,
     QImage& conversionBuffer,
-    const QSize& yuvPresentationSize)
+    const QSize& presentationSize)
 {
+    if (frame.pixelFormat == GraphicsImagePixelFormat::Jpeg)
+    {
+        return decodeJpegImage(frame);
+    }
+
     if (!hasReadableRows(frame))
     {
         return {};
@@ -528,55 +673,55 @@ inline void writeYcbcrPixel(
     case GraphicsImagePixelFormat::Mono8:
         return makeImageView(frame, QImage::Format_Grayscale8, 1U);
     case GraphicsImagePixelFormat::Mono10Packed:
-        return convertPackedMonoImage(frame, 10);
+        return convertPackedMonoImage(frame, 10, presentationSize);
     case GraphicsImagePixelFormat::Mono12Packed:
-        return convertPackedMonoImage(frame, 12);
+        return convertPackedMonoImage(frame, 12, presentationSize);
     case GraphicsImagePixelFormat::Mono14Packed:
-        return convertPackedMonoImage(frame, 14);
+        return convertPackedMonoImage(frame, 14, presentationSize);
     case GraphicsImagePixelFormat::Mono16:
         return makeImageView(frame, QImage::Format_Grayscale16, 2U);
     case GraphicsImagePixelFormat::Mono32:
-        return convertMono32Image(frame);
+        return convertMono32Image(frame, presentationSize);
     case GraphicsImagePixelFormat::Binary:
-        return convertBinaryImage(frame);
+        return convertBinaryImage(frame, presentationSize);
     case GraphicsImagePixelFormat::RGB24:
         return makeImageView(frame, QImage::Format_RGB888, 3U);
     case GraphicsImagePixelFormat::BGR24:
         return makeImageView(frame, QImage::Format_BGR888, 3U);
     case GraphicsImagePixelFormat::RGBA32:
-        return convertInterleavedRgbImage(frame, 8, false, 4);
+        return convertInterleavedRgbImage(frame, 8, false, 4, presentationSize);
     case GraphicsImagePixelFormat::BGRA32:
-        return convertInterleavedRgbImage(frame, 8, true, 4);
+        return convertInterleavedRgbImage(frame, 8, true, 4, presentationSize);
     case GraphicsImagePixelFormat::RGBX32:
-        return convertInterleavedRgbImage(frame, 8, false, 4);
+        return convertInterleavedRgbImage(frame, 8, false, 4, presentationSize);
     case GraphicsImagePixelFormat::RGB30:
     case GraphicsImagePixelFormat::RGB10Packed:
-        return convertPackedRgbImage(frame, 10, false, 3);
+        return convertPackedRgbImage(frame, 10, false, 3, presentationSize);
     case GraphicsImagePixelFormat::RGB12Packed:
-        return convertPackedRgbImage(frame, 12, false, 3);
+        return convertPackedRgbImage(frame, 12, false, 3, presentationSize);
     case GraphicsImagePixelFormat::RGB14Packed:
-        return convertPackedRgbImage(frame, 14, false, 3);
+        return convertPackedRgbImage(frame, 14, false, 3, presentationSize);
     case GraphicsImagePixelFormat::BGR10Packed:
-        return convertPackedRgbImage(frame, 10, true, 3);
+        return convertPackedRgbImage(frame, 10, true, 3, presentationSize);
     case GraphicsImagePixelFormat::BGR12Packed:
-        return convertPackedRgbImage(frame, 12, true, 3);
+        return convertPackedRgbImage(frame, 12, true, 3, presentationSize);
     case GraphicsImagePixelFormat::BGR14Packed:
-        return convertPackedRgbImage(frame, 14, true, 3);
+        return convertPackedRgbImage(frame, 14, true, 3, presentationSize);
     case GraphicsImagePixelFormat::RGBA10Packed:
     case GraphicsImagePixelFormat::RGBX10Packed:
-        return convertPackedRgbImage(frame, 10, false, 4);
+        return convertPackedRgbImage(frame, 10, false, 4, presentationSize);
     case GraphicsImagePixelFormat::RGBA12Packed:
     case GraphicsImagePixelFormat::RGBX12Packed:
-        return convertPackedRgbImage(frame, 12, false, 4);
+        return convertPackedRgbImage(frame, 12, false, 4, presentationSize);
     case GraphicsImagePixelFormat::RGBA14Packed:
     case GraphicsImagePixelFormat::RGBX14Packed:
-        return convertPackedRgbImage(frame, 14, false, 4);
+        return convertPackedRgbImage(frame, 14, false, 4, presentationSize);
     case GraphicsImagePixelFormat::BGRA10Packed:
-        return convertPackedRgbImage(frame, 10, true, 4);
+        return convertPackedRgbImage(frame, 10, true, 4, presentationSize);
     case GraphicsImagePixelFormat::BGRA12Packed:
-        return convertPackedRgbImage(frame, 12, true, 4);
+        return convertPackedRgbImage(frame, 12, true, 4, presentationSize);
     case GraphicsImagePixelFormat::BGRA14Packed:
-        return convertPackedRgbImage(frame, 14, true, 4);
+        return convertPackedRgbImage(frame, 14, true, 4, presentationSize);
     case GraphicsImagePixelFormat::YCbCr422_8:
     case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY:
     {
@@ -586,9 +731,7 @@ inline void writeYcbcrPixel(
         }
         const bool cbFirst =
             frame.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY;
-        const QSize conversionSize = yuvPresentationSize.isValid()
-            ? yuvPresentationSize
-            : QSize(frame.width, frame.height);
+        const QSize conversionSize = conversionSizeFor(frame, presentationSize);
         ensureRgbaBuffer(conversionBuffer, conversionSize);
         if (conversionBuffer.isNull())
         {
@@ -646,72 +789,73 @@ inline void writeYcbcrPixel(
         const int components =
             frame.pixelFormat == GraphicsImagePixelFormat::RGB48
             || frame.pixelFormat == GraphicsImagePixelFormat::BGR48 ? 3 : 4;
-        return convertInterleavedRgbImage(frame, 16, bgr, components);
+        return convertInterleavedRgbImage(
+            frame, 16, bgr, components, presentationSize);
     }
     case GraphicsImagePixelFormat::BayerGR8:
-        return convertBayerImage(frame, BayerPattern::GR, 8);
+        return convertBayerImage(frame, BayerPattern::GR, 8, presentationSize);
     case GraphicsImagePixelFormat::BayerGR10:
-        return convertBayerImage(frame, BayerPattern::GR, 10);
+        return convertBayerImage(frame, BayerPattern::GR, 10, presentationSize);
     case GraphicsImagePixelFormat::BayerGR12:
-        return convertBayerImage(frame, BayerPattern::GR, 12);
+        return convertBayerImage(frame, BayerPattern::GR, 12, presentationSize);
     case GraphicsImagePixelFormat::BayerGR14:
-        return convertBayerImage(frame, BayerPattern::GR, 14);
+        return convertBayerImage(frame, BayerPattern::GR, 14, presentationSize);
     case GraphicsImagePixelFormat::BayerGR16:
-        return convertBayerImage(frame, BayerPattern::GR, 16);
+        return convertBayerImage(frame, BayerPattern::GR, 16, presentationSize);
     case GraphicsImagePixelFormat::BayerRG8:
-        return convertBayerImage(frame, BayerPattern::RG, 8);
+        return convertBayerImage(frame, BayerPattern::RG, 8, presentationSize);
     case GraphicsImagePixelFormat::BayerRG10:
-        return convertBayerImage(frame, BayerPattern::RG, 10);
+        return convertBayerImage(frame, BayerPattern::RG, 10, presentationSize);
     case GraphicsImagePixelFormat::BayerRG12:
-        return convertBayerImage(frame, BayerPattern::RG, 12);
+        return convertBayerImage(frame, BayerPattern::RG, 12, presentationSize);
     case GraphicsImagePixelFormat::BayerRG14:
-        return convertBayerImage(frame, BayerPattern::RG, 14);
+        return convertBayerImage(frame, BayerPattern::RG, 14, presentationSize);
     case GraphicsImagePixelFormat::BayerRG16:
-        return convertBayerImage(frame, BayerPattern::RG, 16);
+        return convertBayerImage(frame, BayerPattern::RG, 16, presentationSize);
     case GraphicsImagePixelFormat::BayerGB8:
-        return convertBayerImage(frame, BayerPattern::GB, 8);
+        return convertBayerImage(frame, BayerPattern::GB, 8, presentationSize);
     case GraphicsImagePixelFormat::BayerGB10:
-        return convertBayerImage(frame, BayerPattern::GB, 10);
+        return convertBayerImage(frame, BayerPattern::GB, 10, presentationSize);
     case GraphicsImagePixelFormat::BayerGB12:
-        return convertBayerImage(frame, BayerPattern::GB, 12);
+        return convertBayerImage(frame, BayerPattern::GB, 12, presentationSize);
     case GraphicsImagePixelFormat::BayerGB14:
-        return convertBayerImage(frame, BayerPattern::GB, 14);
+        return convertBayerImage(frame, BayerPattern::GB, 14, presentationSize);
     case GraphicsImagePixelFormat::BayerGB16:
-        return convertBayerImage(frame, BayerPattern::GB, 16);
+        return convertBayerImage(frame, BayerPattern::GB, 16, presentationSize);
     case GraphicsImagePixelFormat::BayerBG8:
-        return convertBayerImage(frame, BayerPattern::BG, 8);
+        return convertBayerImage(frame, BayerPattern::BG, 8, presentationSize);
     case GraphicsImagePixelFormat::BayerBG10:
-        return convertBayerImage(frame, BayerPattern::BG, 10);
+        return convertBayerImage(frame, BayerPattern::BG, 10, presentationSize);
     case GraphicsImagePixelFormat::BayerBG12:
-        return convertBayerImage(frame, BayerPattern::BG, 12);
+        return convertBayerImage(frame, BayerPattern::BG, 12, presentationSize);
     case GraphicsImagePixelFormat::BayerBG14:
-        return convertBayerImage(frame, BayerPattern::BG, 14);
+        return convertBayerImage(frame, BayerPattern::BG, 14, presentationSize);
     case GraphicsImagePixelFormat::BayerBG16:
-        return convertBayerImage(frame, BayerPattern::BG, 16);
+        return convertBayerImage(frame, BayerPattern::BG, 16, presentationSize);
     case GraphicsImagePixelFormat::BiColorRGBG8:
-        return convertBiColorImage(frame, BiColorPattern::RGBG, 8);
+        return convertBiColorImage(frame, BiColorPattern::RGBG, 8, presentationSize);
     case GraphicsImagePixelFormat::BiColorRGBG10:
-        return convertBiColorImage(frame, BiColorPattern::RGBG, 10);
+        return convertBiColorImage(frame, BiColorPattern::RGBG, 10, presentationSize);
     case GraphicsImagePixelFormat::BiColorRGBG12:
-        return convertBiColorImage(frame, BiColorPattern::RGBG, 12);
+        return convertBiColorImage(frame, BiColorPattern::RGBG, 12, presentationSize);
     case GraphicsImagePixelFormat::BiColorGRGB8:
-        return convertBiColorImage(frame, BiColorPattern::GRGB, 8);
+        return convertBiColorImage(frame, BiColorPattern::GRGB, 8, presentationSize);
     case GraphicsImagePixelFormat::BiColorGRGB10:
-        return convertBiColorImage(frame, BiColorPattern::GRGB, 10);
+        return convertBiColorImage(frame, BiColorPattern::GRGB, 10, presentationSize);
     case GraphicsImagePixelFormat::BiColorGRGB12:
-        return convertBiColorImage(frame, BiColorPattern::GRGB, 12);
+        return convertBiColorImage(frame, BiColorPattern::GRGB, 12, presentationSize);
     case GraphicsImagePixelFormat::BiColorBGRG8:
-        return convertBiColorImage(frame, BiColorPattern::BGRG, 8);
+        return convertBiColorImage(frame, BiColorPattern::BGRG, 8, presentationSize);
     case GraphicsImagePixelFormat::BiColorBGRG10:
-        return convertBiColorImage(frame, BiColorPattern::BGRG, 10);
+        return convertBiColorImage(frame, BiColorPattern::BGRG, 10, presentationSize);
     case GraphicsImagePixelFormat::BiColorBGRG12:
-        return convertBiColorImage(frame, BiColorPattern::BGRG, 12);
+        return convertBiColorImage(frame, BiColorPattern::BGRG, 12, presentationSize);
     case GraphicsImagePixelFormat::BiColorGBGR8:
-        return convertBiColorImage(frame, BiColorPattern::GBGR, 8);
+        return convertBiColorImage(frame, BiColorPattern::GBGR, 8, presentationSize);
     case GraphicsImagePixelFormat::BiColorGBGR10:
-        return convertBiColorImage(frame, BiColorPattern::GBGR, 10);
+        return convertBiColorImage(frame, BiColorPattern::GBGR, 10, presentationSize);
     case GraphicsImagePixelFormat::BiColorGBGR12:
-        return convertBiColorImage(frame, BiColorPattern::GBGR, 12);
+        return convertBiColorImage(frame, BiColorPattern::GBGR, 12, presentationSize);
     default:
         return {};
     }
@@ -831,12 +975,15 @@ void ImageViewBackend::setImage(
     m_rangeHoverFrame = nullptr;
     m_widget->setHoverTextProvider({});
     m_nativeSourceImage = image;
-    m_displayLogicalSize = QSize(image.width, image.height);
-    m_viewTransform.setSourceImage(
-        convertGraphicsImageToQImage(
-            image,
-            m_nativeConversionBuffer,
-            m_widget->fitPresentationSize(m_displayLogicalSize)));
+    const QSize declaredSize(image.width, image.height);
+    QImage displayImage = convertGraphicsImageToQImage(
+        image,
+        m_nativeConversionBuffer,
+        m_widget->fitPresentationSize(declaredSize));
+    m_displayLogicalSize = image.pixelFormat == GraphicsImagePixelFormat::Jpeg
+        ? displayImage.size()
+        : declaredSize;
+    m_viewTransform.setSourceImage(std::move(displayImage));
     m_widget->setPixelAspectRatio(1.0);
     refreshImageView();
 }

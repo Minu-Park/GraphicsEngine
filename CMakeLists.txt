@@ -180,7 +180,7 @@ target_link_libraries(GraphicsEngine
         VTK::GUISupportQt
 )
 
-target_link_libraries(GraphicsEngine PRIVATE OpenMP::OpenMP_CXX)
+target_link_libraries(GraphicsEngine PUBLIC OpenMP::OpenMP_CXX)
 
 if(TARGET VTK::GUISupportQt)
     vtk_module_autoinit(
