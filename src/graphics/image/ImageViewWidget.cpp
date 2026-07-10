@@ -253,6 +253,8 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     };
     static_cast<ImageGraphicsView*>(m_view)->onMouseMoved = [this](const QPointF& scenePosition)
     {
+        m_lastSceneMousePos = scenePosition;
+        m_mouseInsideViewport = true;
         m_lineProfileOverlay->updatePreview(scenePosition);
         updateHoverInfo(scenePosition);
     };
@@ -270,6 +272,8 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     };
     static_cast<ImageGraphicsView*>(m_view)->onMouseLeft = [this]()
     {
+        m_mouseInsideViewport = false;
+        m_lastSceneMousePos = QPointF();
         m_lastHoverX = -1;
         m_lastHoverY = -1;
         emit hoverInfoChanged(QString());
@@ -642,17 +646,22 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
 
 void ImageViewWidget::updateHoverInfoAtCursor()
 {
+    if (m_hoverRefreshTimer.isValid()
+        && m_hoverRefreshTimer.elapsed() < kHoverUpdateIntervalMs)
+    {
+        return;
+    }
+
     if (m_view == nullptr || m_image.isNull())
     {
         updateHoverInfo(QPointF());
         return;
     }
 
-    const QPoint viewportPosition = m_view->viewport()->mapFromGlobal(QCursor::pos());
-    if (!m_view->viewport()->rect().contains(viewportPosition))
+    if (!m_mouseInsideViewport)
     {
         return;
     }
 
-    updateHoverInfo(m_view->mapToScene(viewportPosition));
+    updateHoverInfo(m_lastSceneMousePos);
 }

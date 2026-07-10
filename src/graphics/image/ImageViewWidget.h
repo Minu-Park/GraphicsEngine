@@ -190,6 +190,8 @@ private:
     bool m_fitMode = true;
     QPointF m_lastManualCenter;
 
+    QPointF m_lastSceneMousePos;
+    bool m_mouseInsideViewport = false;
     int m_lastHoverX = -1;
     int m_lastHoverY = -1;
     QElapsedTimer m_hoverRefreshTimer;
