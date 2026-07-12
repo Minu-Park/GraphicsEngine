@@ -7,7 +7,20 @@
 
 namespace
 {
-#define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
+constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
+
+[[nodiscard]] bool shouldParallelizeRows(const int width, const int height) noexcept
+{
+    if (width <= 0 || height <= 0)
+    {
+        return false;
+    }
+
+    const std::size_t unsignedWidth = static_cast<std::size_t>(width);
+    const std::size_t requiredRows =
+        (kRangeOpenMpPixelThreshold + unsignedWidth - 1U) / unsignedWidth;
+    return static_cast<std::size_t>(height) >= requiredRows;
+}
 
 [[nodiscard]] const std::vector<float>* channelValues(const RangeFrame& frame, const RangeFrameChannel channel) noexcept
 {
@@ -86,7 +99,7 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame, const RangeFra
 
     const float rangeSpan = displayMax - displayMin;
 
-    GRAPHICSENGINE_OMP_PARALLEL_FOR
+#pragma omp parallel for if(shouldParallelizeRows(frame.width, frame.height))
     for (int y = 0; y < frame.height; ++y)
     {
         auto* line = reinterpret_cast<quint16*>(m_buffer.scanLine(y));
@@ -181,5 +194,3 @@ void RangeFrameImageConverter::clearBuffer()
         m_buffer.fill(0);
     }
 }
-
-#undef GRAPHICSENGINE_OMP_PARALLEL_FOR

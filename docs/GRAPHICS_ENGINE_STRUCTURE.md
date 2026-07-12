@@ -175,7 +175,8 @@
 - line 좌표는 overlay controller가 image bounds로 clamp하고, 외부 반영은 `ImageViewWidget::setLineProfileLineFromExternal()` 경로 사용.
 
 ## Performance Rules
-- 2D fast path priority: retain source storage for compatible Qt image views, paint live frames directly from `QImage` instead of recreating a `QPixmap`, reuse conversion buffers for live CPU conversion, and parallelize independent output rows with OpenMP.
+- 2D fast path priority: retain source storage for compatible Qt image views, paint live frames directly from `QImage` instead of recreating a `QPixmap`, and reuse conversion buffers for live CPU conversion.
+- OpenMP row conversion is guarded by output pixel count: Mono/Binary below 1M pixels, ordinary RGB/YCbCr and Range below 512K pixels, and Bayer/BiColor below 256K pixels execute sequentially. Revalidate these starting thresholds with p50/p95 measurements before changing them.
 - Each format family must declare whether it is zero-copy, reusable-buffer conversion, one-shot fallback, or unsupported before adding its decoder. Do not add a 2D GPU presentation path without separately revalidating MDI composition and all QGraphicsView interactions.
 - copy, allocation, render 호출 억제가 1차 목표.
 - topology 불변 VTK 재할당 금지.
