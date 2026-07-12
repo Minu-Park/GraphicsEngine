@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QMessageBox>
+#include <QSize>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -17,6 +18,24 @@
 
 namespace
 {
+constexpr std::size_t kLightweightOpenMpPixelThreshold = 1024U * 1024U;
+constexpr std::size_t kStandardOpenMpPixelThreshold = 512U * 1024U;
+constexpr std::size_t kExpensiveOpenMpPixelThreshold = 256U * 1024U;
+
+[[nodiscard]] bool shouldParallelizeRows(
+    const QSize& size,
+    const std::size_t pixelThreshold) noexcept
+{
+    if (size.width() <= 0 || size.height() <= 0)
+    {
+        return false;
+    }
+
+    const std::size_t width = static_cast<std::size_t>(size.width());
+    const std::size_t requiredRows = (pixelThreshold + width - 1U) / width;
+    return static_cast<std::size_t>(size.height()) >= requiredRows;
+}
+
 [[nodiscard]] uchar clampToByte(const int value)
 {
     return static_cast<uchar>(std::clamp(value, 0, 255));
@@ -306,7 +325,7 @@ inline void writeYcbcrPixel(
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
     QImage converted(conversionSize, QImage::Format_Grayscale8);
     const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
-#pragma omp parallel for
+#pragma omp parallel for if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
         const int sourceY = sourceCoordinate(
@@ -342,7 +361,7 @@ inline void writeYcbcrPixel(
 
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
     QImage converted(conversionSize, QImage::Format_Grayscale8);
-#pragma omp parallel for
+#pragma omp parallel for if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
         const int sourceY = sourceCoordinate(
@@ -377,7 +396,7 @@ inline void writeYcbcrPixel(
 
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
     QImage converted(conversionSize, QImage::Format_Grayscale8);
-#pragma omp parallel for
+#pragma omp parallel for if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
         const int sourceY = sourceCoordinate(
@@ -414,7 +433,7 @@ inline void writeYcbcrPixel(
         frame,
         componentBits,
         componentCount);
-#pragma omp parallel for
+#pragma omp parallel for if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
         const int sourceY = sourceCoordinate(
@@ -459,7 +478,7 @@ inline void writeYcbcrPixel(
 
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
     QImage converted(conversionSize, QImage::Format_RGB888);
-#pragma omp parallel for
+#pragma omp parallel for if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
         const int sourceY = sourceCoordinate(
@@ -520,7 +539,7 @@ inline void writeYcbcrPixel(
                 wordAligned),
             componentBits);
     };
-#pragma omp parallel for
+#pragma omp parallel for if(shouldParallelizeRows(conversionSize, kExpensiveOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
         auto* output = converted.scanLine(y);
@@ -626,7 +645,7 @@ inline void writeYcbcrPixel(
         return count > 0 ? static_cast<uchar>(total / count) : sample(x, y);
     };
 
-#pragma omp parallel for
+#pragma omp parallel for if(shouldParallelizeRows(conversionSize, kExpensiveOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
         auto* output = converted.scanLine(y);
@@ -748,7 +767,7 @@ inline void writeYcbcrPixel(
         }
 
         const YcbcrLookup& lookup = ycbcrLookup();
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
         for (int y = 0; y < conversionSize.height(); ++y)
         {
             const int sourceY = std::min(
