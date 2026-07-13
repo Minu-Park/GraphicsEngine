@@ -11,6 +11,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <utility>
 
 namespace
 {
@@ -101,7 +102,11 @@ ImageOverlayScrollBarController::ImageOverlayScrollBarController(QGraphicsView* 
 
     connect(m_horizontalScrollBar, &QScrollBar::valueChanged, this, [this](const int value)
     {
-        m_view->horizontalScrollBar()->setValue(value);
+        if (!m_scrollRequestHandler
+            || !m_scrollRequestHandler(Qt::Horizontal, value))
+        {
+            m_view->horizontalScrollBar()->setValue(value);
+        }
         if (m_active)
         {
             m_hideTimer->start();
@@ -109,7 +114,11 @@ ImageOverlayScrollBarController::ImageOverlayScrollBarController(QGraphicsView* 
     });
     connect(m_verticalScrollBar, &QScrollBar::valueChanged, this, [this](const int value)
     {
-        m_view->verticalScrollBar()->setValue(value);
+        if (!m_scrollRequestHandler
+            || !m_scrollRequestHandler(Qt::Vertical, value))
+        {
+            m_view->verticalScrollBar()->setValue(value);
+        }
         if (m_active)
         {
             m_hideTimer->start();
@@ -147,6 +156,12 @@ ImageOverlayScrollBarController::ImageOverlayScrollBarController(QGraphicsView* 
     connect(m_view->verticalScrollBar(), &QScrollBar::valueChanged, this, revealOnViewportMoved);
 
     sync();
+}
+
+void ImageOverlayScrollBarController::setScrollRequestHandler(
+    std::function<bool(Qt::Orientation, int)> handler)
+{
+    m_scrollRequestHandler = std::move(handler);
 }
 
 void ImageOverlayScrollBarController::sync()
