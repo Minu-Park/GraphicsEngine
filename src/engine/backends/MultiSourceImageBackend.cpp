@@ -376,11 +376,6 @@ QString MultiSourceImageBackend::statusSummary() const
     return activeBackend()->statusSummary();
 }
 
-QString MultiSourceImageBackend::renderPathText() const
-{
-    return activeBackend()->renderPathText();
-}
-
 ImageColorView MultiSourceImageBackend::colorView() const noexcept
 {
     return activeBackend()->colorView();
