@@ -1583,7 +1583,6 @@ void GraphicsEngine::refreshStatusBar()
     m_chrome->setStatusTexts(displayModeText(),
                              colorViewText(),
                              statusSummaryText(),
-                             renderPathText(),
                              hasPayload ? m_pointerStatusText : QString(),
                              zoomStatusText(),
                              fpsText());
@@ -1736,20 +1735,6 @@ QString GraphicsEngine::colorViewText() const
     }
 
     return m_imageBackend->colorViewText();
-}
-
-QString GraphicsEngine::renderPathText() const
-{
-    if (!currentDisplayHasPayload())
-    {
-        return {};
-    }
-    if (m_displayMode == GraphicsDisplayMode::Image2D
-        || m_displayMode == GraphicsDisplayMode::Range2D)
-    {
-        return m_imageBackend->renderPathText();
-    }
-    return {};
 }
 
 QString GraphicsEngine::zoomStatusText() const

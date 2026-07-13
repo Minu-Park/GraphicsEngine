@@ -246,7 +246,6 @@ private:
      */
     [[nodiscard]] QString statusSummaryText() const;
     [[nodiscard]] QString colorViewText() const;
-    [[nodiscard]] QString renderPathText() const;
 
     /**
      * @brief 현재 2D 화면에서만 zoom 상태 문구를 반환한다.

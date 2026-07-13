@@ -78,7 +78,6 @@ GraphicsEngineChrome::GraphicsEngineChrome(QWidget* parent)
     , m_toolbarLogoLabel(new QLabel(m_toolbarBrandWidget))
     , m_statusModeLabel(new QLabel(m_statusBar))
     , m_statusSummaryLabel(new QLabel(m_statusBar))
-    , m_statusRenderLabel(new QLabel(m_statusBar))
     , m_statusPointerLabel(new QLabel(m_statusBar))
     , m_statusZoomLabel(new QLabel(m_statusBar))
     , m_statusFpsLabel(new QLabel(m_statusBar))
@@ -456,7 +455,6 @@ void GraphicsEngineChrome::updateStatusPointerVisibility()
     const int fixedWidth = statusWidgetWidth(m_statusModeButton, m_statusModeText)
                          + statusWidgetWidth(m_statusViewButton, m_statusViewText)
                          + statusWidgetWidth(m_statusSummaryLabel, m_statusSummaryText)
-                         + statusWidgetWidth(m_statusRenderLabel, m_statusRenderPathText)
                          + statusWidgetWidth(m_statusFpsLabel, m_statusFpsText)
                          + statusWidgetWidth(m_statusZoomLabel, m_statusZoomText);
     const int pointerWidth = statusWidgetWidth(m_statusPointerLabel, m_statusPointerText);
@@ -465,7 +463,6 @@ void GraphicsEngineChrome::updateStatusPointerVisibility()
     for (const QString& text : {m_statusModeText,
                                m_statusViewText,
                                m_statusSummaryText,
-                               m_statusRenderPathText,
                                m_statusFpsText,
                                m_statusZoomText})
     {
@@ -517,7 +514,6 @@ void GraphicsEngineChrome::syncCheckedMode(const GraphicsDisplayMode mode)
 void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
                                           const QString& viewText,
                                           const QString& summaryText,
-                                          const QString& renderPathText,
                                           const QString& pointerText,
                                           const QString& zoomText,
                                           const QString& fpsText)
@@ -525,7 +521,6 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     if (m_statusModeText == modeText
         && m_statusViewText == viewText
         && m_statusSummaryText == summaryText
-        && m_statusRenderPathText == renderPathText
         && m_statusPointerText == pointerText
         && m_statusZoomText == zoomText
         && m_statusFpsText == fpsText)
@@ -536,7 +531,6 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     m_statusModeText = modeText;
     m_statusViewText = viewText;
     m_statusSummaryText = summaryText;
-    m_statusRenderPathText = renderPathText;
     m_statusPointerText = pointerText;
     m_statusZoomText = zoomText;
     m_statusFpsText = fpsText;
@@ -548,8 +542,6 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     m_statusViewButton->setText(viewText.isEmpty() ? QString() : tr("%1").arg(viewText));
     m_statusSummaryLabel->setText(summaryText);
     m_statusSummaryLabel->setToolTip(summaryText);
-    m_statusRenderLabel->setText(renderPathText);
-    m_statusRenderLabel->setToolTip(renderPathText.isEmpty() ? QString() : tr("2D render path: %1").arg(renderPathText));
     m_statusPointerLabel->setText(pointerText);
     m_statusZoomLabel->setText(zoomText);
     m_statusFpsLabel->setText(fpsText);
@@ -558,7 +550,6 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     m_statusModeButton->setVisible(!modeText.isEmpty());
     m_statusViewButton->setVisible(!viewText.isEmpty());
     m_statusSummaryLabel->setVisible(!summaryText.isEmpty());
-    m_statusRenderLabel->setVisible(!renderPathText.isEmpty());
     updateStatusPointerVisibility();
     m_statusZoomLabel->setVisible(!zoomText.isEmpty());
     m_statusFpsLabel->setVisible(!fpsText.isEmpty());
@@ -640,7 +631,6 @@ void GraphicsEngineChrome::buildWidgets()
     m_toolbarBrandAction->setDefaultWidget(m_toolbarBrandWidget);
     m_statusModeLabel->setObjectName(QStringLiteral("EngineStatusMode"));
     m_statusSummaryLabel->setObjectName(QStringLiteral("EngineStatusSummary"));
-    m_statusRenderLabel->setObjectName(QStringLiteral("EngineStatusRenderPath"));
     m_statusPointerLabel->setObjectName(QStringLiteral("EngineStatusPointer"));
     m_statusZoomLabel->setObjectName(QStringLiteral("EngineStatusZoom"));
     m_statusFpsLabel->setObjectName(QStringLiteral("EngineStatusFps"));
@@ -649,7 +639,6 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusPointerLabel->setProperty("statusRole", QStringLiteral("coordinates"));
     m_statusFpsLabel->setProperty("statusRole", QStringLiteral("fps"));
     m_statusSummaryLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
-    m_statusRenderLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     m_statusPointerLabel->setMinimumWidth(0);
     m_statusPointerLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_statusModeButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
@@ -670,7 +659,6 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusBar->addWidget(m_statusModeButton);
     m_statusBar->addWidget(m_statusViewButton);
     m_statusBar->addWidget(m_statusSummaryLabel);
-    m_statusBar->addWidget(m_statusRenderLabel);
     m_statusBar->addPermanentWidget(m_statusPointerLabel);
     m_statusBar->addPermanentWidget(m_statusFpsLabel);
     m_statusBar->addPermanentWidget(m_statusZoomLabel);
