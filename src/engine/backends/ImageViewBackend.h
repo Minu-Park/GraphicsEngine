@@ -15,8 +15,12 @@
 #include "engine/range/RangeFrameImageConverter.h"
 
 #include <QImage>
+#include <QFutureWatcher>
 #include <QPoint>
+#include <QRect>
+#include <QSize>
 #include <QString>
+#include <QThreadPool>
 #include <QWidget>
 
 #include <optional>
@@ -81,6 +85,23 @@ signals:
     void zoomChanged(qreal zoomPercent);
 
 private:
+    struct NativeTileRequest
+    {
+        GraphicsImage source;
+        QRect sourceRect;
+        QSize presentationSize;
+        std::uint64_t generation = 0;
+        std::uint64_t sourceSerial = 0;
+    };
+
+    struct NativeTileResult
+    {
+        QImage image;
+        QRect sourceRect;
+        std::uint64_t generation = 0;
+        std::uint64_t sourceSerial = 0;
+    };
+
     [[nodiscard]] QString imageFormatSummary(const QImage& image) const;
     [[nodiscard]] QString nativeImageFormatText() const;
     [[nodiscard]] QString rangeHoverText(const QPoint& pixel) const;
@@ -88,6 +109,16 @@ private:
     [[nodiscard]] std::optional<float> rangeChannelValueAt(const QPoint& pixel) const;
     [[nodiscard]] QString rangeChannelName() const;
     [[nodiscard]] QImage fullResolutionSourceImage() const;
+    [[nodiscard]] static bool isNativeTileColorView(const ImageColorView& view);
+    [[nodiscard]] bool canUseNativeTiles() const;
+    void activateNativeTiles();
+    void deactivateNativeTiles();
+    void requestNativeTile(
+        const QRect& sourceRect,
+        const QSize& presentationSize,
+        bool forceRender = false);
+    void startNativeTile(NativeTileRequest request);
+    void handleNativeTileFinished();
     void refreshImageView();
 
 private:
@@ -104,4 +135,13 @@ private:
     QString m_sourcePixelText;
     GraphicsImage m_nativeHoverImage;
     bool m_nativeHoverProviderActive = false;
+    QThreadPool m_nativeTileThreadPool;
+    QFutureWatcher<NativeTileResult> m_nativeTileWatcher;
+    std::optional<NativeTileRequest> m_pendingNativeTile;
+    std::uint64_t m_nativeTileGeneration = 0;
+    std::uint64_t m_nativeSourceSerial = 0;
+    std::uint64_t m_displayedNativeTileSourceSerial = 0;
+    QRect m_displayedNativeTileRect;
+    bool m_nativeTilesActive = false;
+    ImageColorView m_nativeTileColorView;
 };

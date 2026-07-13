@@ -7,6 +7,8 @@
 
 #include <QObject>
 
+#include <functional>
+
 class QGraphicsView;
 class QPropertyAnimation;
 class QScrollBar;
@@ -21,6 +23,7 @@ public:
     void reveal();
     void hide();
     void updateGeometry();
+    void setScrollRequestHandler(std::function<bool(Qt::Orientation, int)> handler);
 
 private:
     QGraphicsView* m_view = nullptr;
@@ -30,4 +33,5 @@ private:
     QPropertyAnimation* m_verticalFadeAnimation = nullptr;
     QTimer* m_hideTimer = nullptr;
     bool m_active = false;
+    std::function<bool(Qt::Orientation, int)> m_scrollRequestHandler;
 };

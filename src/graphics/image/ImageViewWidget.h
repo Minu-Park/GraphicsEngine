@@ -13,9 +13,12 @@
 #include <QImage>
 #include <QElapsedTimer>
 #include <QPoint>
+#include <QRect>
+#include <QSize>
 #include <QWidget>
 
 #include <functional>
+#include <optional>
 
 class QAction;
 class QGraphicsItem;
@@ -51,6 +54,8 @@ public:
      * 표시할 입력 이미지다. null image면 scene을 비운다.
      */
     void setImage(const QImage& image, QSize logicalImageSize = QSize());
+    void beginTiledContent(QSize logicalImageSize);
+    [[nodiscard]] bool setTileImage(const QImage& image, const QRect& logicalTileRect);
     void setHoverSourceImage(const QImage& image);
     void setHoverTextProvider(std::function<QString(const QPoint&)> provider);
     void setLineProfileLineFromExternal(const QLine& line);
@@ -88,6 +93,8 @@ public:
      */
     [[nodiscard]] bool isFitMode() const noexcept;
     [[nodiscard]] QSize fitPresentationSize(const QSize& logicalImageSize) const;
+    [[nodiscard]] QRect visibleLogicalRect() const;
+    [[nodiscard]] QSize presentationSizeFor(const QRect& logicalRect) const;
 
     /**
      * @brief 수동 줌 배율을 100% 기준으로 다시 맞춘다.
@@ -150,11 +157,30 @@ signals:
      */
     void zoomChanged(qreal zoomPercent);
 
+    /**
+     * @brief Tiled native-image consumers receive the latest logical viewport.
+     *
+     * The signal is emitted only for tiled content. Consumers must coalesce
+     * requests because a live stream can update the source independently of
+     * viewport movement.
+     */
+    void tileViewportChanged(
+        const QRect& logicalRect,
+        const QSize& presentationSize,
+        bool forceRender);
+
 private:
     /**
      * @brief 현재 fit/manual 상태에 맞는 변환을 view에 다시 적용한다.
      */
     void applyViewTransform();
+    void notifyTileViewportChanged(bool forceRender = false);
+    [[nodiscard]] QRect logicalViewportRectAtCenter(const QPointF& center) const;
+    void requestDeferredPan(const QPointF& center);
+    void requestDeferredPanDelta(const QPointF& delta);
+    void requestDeferredScrollBarValue(Qt::Orientation orientation, int value);
+    void centerManualViewport(const QPointF& center);
+    [[nodiscard]] bool tileCoversViewport(const QRect& tileRect, const QRect& viewportRect) const;
 
     /**
      * @brief 이미지 교체나 resize 후 scene rect와 정렬 상태를 갱신한다.
@@ -182,13 +208,19 @@ private:
     QAction* m_actionFit = nullptr;
 
     QImage m_image;
+    QImage m_previousTileImage;
     QImage m_hoverSourceImage;
     QSize m_logicalImageSize;
+    QRect m_logicalTileRect;
+    QRect m_previousLogicalTileRect;
     std::function<QString(const QPoint&)> m_hoverTextProvider;
     qreal m_zoomFactor = 1.0;
     qreal m_pixelAspectRatio = 1.0;
     bool m_fitMode = true;
-    QPointF m_lastManualCenter;
+    bool m_hasContent = false;
+    bool m_tiledContent = false;
+    std::optional<QPointF> m_lastManualCenter;
+    std::optional<QPointF> m_pendingTileCenter;
 
     QPointF m_lastSceneMousePos;
     bool m_mouseInsideViewport = false;
