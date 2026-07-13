@@ -176,7 +176,9 @@ private:
     void applyViewTransform();
     void notifyTileViewportChanged(bool forceRender = false);
     [[nodiscard]] QRect logicalViewportRectAtCenter(const QPointF& center) const;
-    void requestDeferredPan(const QPointF& center);
+    void requestDeferredPan(
+        const QPointF& center,
+        std::optional<QPoint> scrollBarValues = std::nullopt);
     void requestDeferredPanDelta(const QPointF& delta);
     void requestDeferredScrollBarValue(Qt::Orientation orientation, int value);
     void centerManualViewport(const QPointF& center);
@@ -221,6 +223,8 @@ private:
     bool m_tiledContent = false;
     std::optional<QPointF> m_lastManualCenter;
     std::optional<QPointF> m_pendingTileCenter;
+    std::optional<QPoint> m_pendingScrollBarValues;
+    bool m_applyingCommittedScrollBarValues = false;
 
     QPointF m_lastSceneMousePos;
     bool m_mouseInsideViewport = false;
