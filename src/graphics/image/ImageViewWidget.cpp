@@ -437,6 +437,10 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
 
     connect(m_view->horizontalScrollBar(), &QScrollBar::valueChanged, this, [this](int)
     {
+        if (m_applyingCommittedScrollBarValues)
+        {
+            return;
+        }
         if (!m_fitMode && m_hasContent)
         {
             m_lastManualCenter = m_view->mapToScene(m_view->viewport()->rect().center());
@@ -445,6 +449,10 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     });
     connect(m_view->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int)
     {
+        if (m_applyingCommittedScrollBarValues)
+        {
+            return;
+        }
         if (!m_fitMode && m_hasContent)
         {
             m_lastManualCenter = m_view->mapToScene(m_view->viewport()->rect().center());
@@ -495,6 +503,7 @@ void ImageViewWidget::beginTiledContent(const QSize logicalImageSize)
     m_previousTileImage = QImage();
     m_logicalTileRect = QRect();
     m_previousLogicalTileRect = QRect();
+    m_pendingScrollBarValues.reset();
     m_logicalImageSize = logicalImageSize;
     m_hasContent = logicalImageSize.isValid();
     m_tiledContent = m_hasContent;
@@ -542,8 +551,24 @@ bool ImageViewWidget::setTileImage(const QImage& image, const QRect& logicalTile
     if (m_pendingTileCenter.has_value())
     {
         const QPointF center = *m_pendingTileCenter;
+        const std::optional<QPoint> scrollBarValues = m_pendingScrollBarValues;
         m_pendingTileCenter.reset();
-        centerManualViewport(center);
+        m_pendingScrollBarValues.reset();
+        if (scrollBarValues.has_value())
+        {
+            m_applyingCommittedScrollBarValues = true;
+            m_view->centerOn(center);
+            m_view->horizontalScrollBar()->setValue(scrollBarValues->x());
+            m_view->verticalScrollBar()->setValue(scrollBarValues->y());
+            m_applyingCommittedScrollBarValues = false;
+            m_lastManualCenter = m_view->mapToScene(m_view->viewport()->rect().center());
+            m_overlayScrollBars->sync();
+            notifyTileViewportChanged();
+        }
+        else
+        {
+            centerManualViewport(center);
+        }
     }
     m_view->viewport()->setUpdatesEnabled(true);
     m_view->viewport()->update();
@@ -704,7 +729,9 @@ QRect ImageViewWidget::logicalViewportRectAtCenter(const QPointF& center) const
     return QRect(left, top, width, height);
 }
 
-void ImageViewWidget::requestDeferredPan(const QPointF& center)
+void ImageViewWidget::requestDeferredPan(
+    const QPointF& center,
+    std::optional<QPoint> scrollBarValues)
 {
     if (!m_tiledContent || m_fitMode || !m_hasContent)
     {
@@ -722,6 +749,7 @@ void ImageViewWidget::requestDeferredPan(const QPointF& center)
     // one-axis scrollbar request (for example, horizontal scrolling drifting
     // the vertical position).
     m_pendingTileCenter = center;
+    m_pendingScrollBarValues = std::move(scrollBarValues);
     notifyTileViewportChanged(true);
 }
 
@@ -757,7 +785,10 @@ void ImageViewWidget::requestDeferredScrollBarValue(
     {
         targetCenter.setY(absoluteAxisCenter.y());
     }
-    requestDeferredPan(targetCenter);
+    const QPoint targetScrollBarValues(
+        orientation == Qt::Horizontal ? value : m_view->horizontalScrollBar()->value(),
+        orientation == Qt::Vertical ? value : m_view->verticalScrollBar()->value());
+    requestDeferredPan(targetCenter, targetScrollBarValues);
 }
 
 void ImageViewWidget::centerManualViewport(const QPointF& center)
