@@ -4,6 +4,7 @@
 #include "LineProfileOverlayController.h"
 
 #include <QAction>
+#include <QApplication>
 #include <QColor>
 #include <QContextMenuEvent>
 #include <QCursor>
@@ -16,6 +17,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QResizeEvent>
+#include <QScrollBar>
 #include <QString>
 #include <QWheelEvent>
 
@@ -30,6 +32,7 @@ constexpr qreal kMinZoomFactor = 0.05;
 constexpr qreal kMaxZoomFactor = 64.0;
 constexpr qreal kSceneEdgeEpsilon = 0.01;
 constexpr qint64 kHoverUpdateIntervalMs = 100;
+constexpr int kTileCoverageGuardPixels = 2;
 
 class ImageGraphicsView final : public QGraphicsView
 {
@@ -47,6 +50,9 @@ public:
     std::function<void()> onMouseLeft;
     std::function<void(const QPointF&, const QPoint&)> onContextMenu;
     std::function<void(const QPointF&, int)> onCtrlWheel;
+    std::function<bool()> usesDeferredPan;
+    std::function<void(const QPointF&)> onDeferredPanRequested;
+    std::function<void(const QPointF&)> onDeferredScrollRequested;
 
 protected:
     void resizeEvent(QResizeEvent* event) override
@@ -60,6 +66,23 @@ protected:
 
     void mouseMoveEvent(QMouseEvent* event) override
     {
+        if (m_deferredPanActive)
+        {
+            const QPointF viewDelta = event->position() - m_panStartPosition;
+            const QTransform inverseTransform = transform().inverted();
+            const QPointF sceneDelta = inverseTransform.map(viewDelta)
+                - inverseTransform.map(QPointF());
+            if (onDeferredPanRequested)
+            {
+                onDeferredPanRequested(m_panStartCenter - sceneDelta);
+            }
+            if (onMouseMoved)
+            {
+                onMouseMoved(mapToScene(event->position().toPoint()));
+            }
+            event->accept();
+            return;
+        }
         QGraphicsView::mouseMoveEvent(event);
         if (onMouseMoved)
         {
@@ -74,6 +97,15 @@ protected:
             onMousePressed(mapToScene(event->position().toPoint()), event->button());
         }
         const bool startsViewportPan = event->button() == Qt::LeftButton && dragMode() == QGraphicsView::ScrollHandDrag;
+        if (startsViewportPan && usesDeferredPan && usesDeferredPan())
+        {
+            m_deferredPanActive = true;
+            m_panStartPosition = event->position();
+            m_panStartCenter = mapToScene(viewport()->rect().center());
+            viewport()->setCursor(Qt::ClosedHandCursor);
+            event->accept();
+            return;
+        }
         QGraphicsView::mousePressEvent(event);
         if (startsViewportPan)
         {
@@ -83,6 +115,17 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent* event) override
     {
+        if (m_deferredPanActive && event->button() == Qt::LeftButton)
+        {
+            m_deferredPanActive = false;
+            if (onMouseReleased)
+            {
+                onMouseReleased(event->button());
+            }
+            viewport()->setCursor(Qt::CrossCursor);
+            event->accept();
+            return;
+        }
         QGraphicsView::mouseReleaseEvent(event);
         if (onMouseReleased)
         {
@@ -131,14 +174,55 @@ protected:
             event->accept();
             return;
         }
+        if (usesDeferredPan && usesDeferredPan() && onDeferredScrollRequested)
+        {
+            QPointF viewDelta;
+            if (!event->pixelDelta().isNull())
+            {
+                viewDelta = QPointF(-event->pixelDelta().x(), -event->pixelDelta().y());
+            }
+            else
+            {
+                const int scrollLines = QApplication::wheelScrollLines();
+                const QPoint angleDelta = event->angleDelta();
+                viewDelta = QPointF(
+                    -static_cast<qreal>(angleDelta.x()) / 120.0
+                        * scrollLines * horizontalScrollBar()->singleStep(),
+                    -static_cast<qreal>(angleDelta.y()) / 120.0
+                        * scrollLines * verticalScrollBar()->singleStep());
+                if ((event->modifiers() & Qt::ShiftModifier)
+                    && qFuzzyIsNull(viewDelta.x()))
+                {
+                    viewDelta.setX(viewDelta.y());
+                    viewDelta.setY(0.0);
+                }
+            }
+
+            const QTransform inverseTransform = transform().inverted();
+            const QPointF sceneDelta = inverseTransform.map(viewDelta)
+                - inverseTransform.map(QPointF());
+            onDeferredScrollRequested(sceneDelta);
+            event->accept();
+            return;
+        }
         QGraphicsView::wheelEvent(event);
     }
+
+private:
+    bool m_deferredPanActive = false;
+    QPointF m_panStartPosition;
+    QPointF m_panStartCenter;
 };
 
 class ImageGraphicsItem final : public QGraphicsItem
 {
 public:
-    void setImage(const QImage& image, const QSize& logicalImageSize)
+    void setImage(
+        const QImage& image,
+        const QSize& logicalImageSize,
+        const QRect& logicalTileRect = QRect(),
+        const QImage& previousTileImage = QImage(),
+        const QRect& previousTileRect = QRect())
     {
         const QRectF nextBounds(QPointF(), logicalImageSize);
         if (nextBounds != m_bounds)
@@ -148,6 +232,13 @@ public:
         }
 
         m_image = image;
+        m_previousImage = previousTileImage;
+        m_previousTileRect = previousTileRect.isValid()
+            ? QRectF(previousTileRect)
+            : QRectF();
+        m_tileRect = logicalTileRect.isValid()
+            ? QRectF(logicalTileRect)
+            : m_bounds;
         update();
     }
 
@@ -161,15 +252,22 @@ public:
         const QStyleOptionGraphicsItem*,
         QWidget*) override
     {
-        if (!m_image.isNull())
+        if (!m_previousImage.isNull() && m_previousTileRect.isValid())
         {
-            painter->drawImage(m_bounds, m_image);
+            painter->drawImage(m_previousTileRect, m_previousImage);
+        }
+        if (!m_image.isNull() && m_tileRect.isValid())
+        {
+            painter->drawImage(m_tileRect, m_image);
         }
     }
 
 private:
     QImage m_image;
+    QImage m_previousImage;
     QRectF m_bounds;
+    QRectF m_tileRect;
+    QRectF m_previousTileRect;
 };
 }
 
@@ -250,6 +348,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
             applyViewTransform();
         }
         m_overlayScrollBars->sync();
+        notifyTileViewportChanged();
     };
     static_cast<ImageGraphicsView*>(m_view)->onMouseMoved = [this](const QPointF& scenePosition)
     {
@@ -284,7 +383,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     };
     static_cast<ImageGraphicsView*>(m_view)->onCtrlWheel = [this](const QPointF& scenePos, const int angleDelta)
     {
-        if (m_image.isNull())
+        if (!m_hasContent)
         {
             return;
         }
@@ -311,7 +410,47 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
         m_lastManualCenter = m_view->mapToScene(m_view->viewport()->rect().center());
         m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
+        notifyTileViewportChanged();
     };
+    static_cast<ImageGraphicsView*>(m_view)->usesDeferredPan = [this]()
+    {
+        return m_tiledContent && !m_fitMode && m_hasContent;
+    };
+    static_cast<ImageGraphicsView*>(m_view)->onDeferredPanRequested = [this](const QPointF& center)
+    {
+        requestDeferredPan(center);
+    };
+    static_cast<ImageGraphicsView*>(m_view)->onDeferredScrollRequested = [this](const QPointF& delta)
+    {
+        requestDeferredPanDelta(delta);
+    };
+    m_overlayScrollBars->setScrollRequestHandler(
+        [this](const Qt::Orientation orientation, const int value)
+        {
+            if (!m_tiledContent || m_fitMode || !m_hasContent)
+            {
+                return false;
+            }
+            requestDeferredScrollBarValue(orientation, value);
+            return true;
+        });
+
+    connect(m_view->horizontalScrollBar(), &QScrollBar::valueChanged, this, [this](int)
+    {
+        if (!m_fitMode && m_hasContent)
+        {
+            m_lastManualCenter = m_view->mapToScene(m_view->viewport()->rect().center());
+        }
+        notifyTileViewportChanged();
+    });
+    connect(m_view->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int)
+    {
+        if (!m_fitMode && m_hasContent)
+        {
+            m_lastManualCenter = m_view->mapToScene(m_view->viewport()->rect().center());
+        }
+        notifyTileViewportChanged();
+    });
 }
 
 void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
@@ -324,7 +463,12 @@ void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
     const bool geometryChanged = m_logicalImageSize != logicalImageSize;
 
     m_image = image;
+    m_previousTileImage = QImage();
+    m_logicalTileRect = image.isNull() ? QRect() : QRect(QPoint(), logicalImageSize);
+    m_previousLogicalTileRect = QRect();
     m_logicalImageSize = logicalImageSize;
+    m_hasContent = !image.isNull();
+    m_tiledContent = false;
     if (geometryChanged)
     {
         m_lastHoverX = -1;
@@ -342,6 +486,69 @@ void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
 
     applyViewTransform();
     updateHoverInfoAtCursor();
+}
+
+void ImageViewWidget::beginTiledContent(const QSize logicalImageSize)
+{
+    const bool geometryChanged = m_logicalImageSize != logicalImageSize;
+    m_image = QImage();
+    m_previousTileImage = QImage();
+    m_logicalTileRect = QRect();
+    m_previousLogicalTileRect = QRect();
+    m_logicalImageSize = logicalImageSize;
+    m_hasContent = logicalImageSize.isValid();
+    m_tiledContent = m_hasContent;
+    if (geometryChanged)
+    {
+        m_lastHoverX = -1;
+        m_lastHoverY = -1;
+    }
+    updateSceneContent();
+    if (geometryChanged || m_fitMode)
+    {
+        applyViewTransform();
+    }
+    notifyTileViewportChanged();
+}
+
+bool ImageViewWidget::setTileImage(const QImage& image, const QRect& logicalTileRect)
+{
+    if (!m_tiledContent || !m_hasContent)
+    {
+        return false;
+    }
+
+    const QRect acceptedRect = logicalTileRect.intersected(QRect(QPoint(), m_logicalImageSize));
+    const QRect requiredRect = m_pendingTileCenter.has_value()
+        ? logicalViewportRectAtCenter(*m_pendingTileCenter)
+        : logicalViewportRectAtCenter(m_view->mapToScene(m_view->viewport()->rect().center()));
+    if (!tileCoversViewport(acceptedRect, requiredRect))
+    {
+        return false;
+    }
+
+    // Changing the tile before moving the scene center can expose the new
+    // tile's uncovered area for one paint. Suppress viewport paints until both
+    // states describe the same presentation.
+    m_view->viewport()->setUpdatesEnabled(false);
+    if (!m_image.isNull() && m_logicalTileRect != acceptedRect)
+    {
+        m_previousTileImage = m_image;
+        m_previousLogicalTileRect = m_logicalTileRect;
+    }
+    m_image = image;
+    m_logicalTileRect = acceptedRect;
+    updateSceneContent();
+    if (m_pendingTileCenter.has_value())
+    {
+        const QPointF center = *m_pendingTileCenter;
+        m_pendingTileCenter.reset();
+        centerManualViewport(center);
+    }
+    m_view->viewport()->setUpdatesEnabled(true);
+    m_view->viewport()->update();
+    updateHoverInfoAtCursor();
+    return true;
 }
 
 void ImageViewWidget::setHoverSourceImage(const QImage& image)
@@ -364,7 +571,7 @@ void ImageViewWidget::setHoverTextProvider(std::function<QString(const QPoint&)>
 
 void ImageViewWidget::setLineProfileLineFromExternal(const QLine& line)
 {
-    if (m_image.isNull())
+    if (!m_hasContent)
     {
         return;
     }
@@ -391,8 +598,11 @@ const QImage& ImageViewWidget::image() const noexcept
 
 void ImageViewWidget::setFitMode(const bool enabled)
 {
-    if (m_fitMode && !enabled && !m_image.isNull())
+    if (m_fitMode && !enabled && m_hasContent)
     {
+        // resetTransform() updates scroll bars. Preserve the manual center before
+        // those updates can overwrite it through the scrollbar callbacks.
+        const std::optional<QPointF> restoreCenter = m_lastManualCenter;
         m_fitMode = false;
         m_actionFit->blockSignals(true);
         m_actionFit->setChecked(false);
@@ -400,9 +610,9 @@ void ImageViewWidget::setFitMode(const bool enabled)
 
         m_view->resetTransform();
         m_view->scale(m_zoomFactor, m_zoomFactor * m_pixelAspectRatio);
-        if (!m_lastManualCenter.isNull())
+        if (restoreCenter.has_value())
         {
-            m_view->centerOn(m_lastManualCenter);
+            m_view->centerOn(*restoreCenter);
         }
         else
         {
@@ -410,9 +620,14 @@ void ImageViewWidget::setFitMode(const bool enabled)
         }
         m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
+        notifyTileViewportChanged();
         return;
     }
 
+    if (!m_fitMode && enabled && m_hasContent)
+    {
+        m_lastManualCenter = m_view->mapToScene(m_view->viewport()->rect().center());
+    }
     m_fitMode = enabled;
     m_actionFit->blockSignals(true);
     m_actionFit->setChecked(enabled);
@@ -447,10 +662,141 @@ QSize ImageViewWidget::fitPresentationSize(const QSize& logicalImageSize) const
     return logicalImageSize.scaled(viewportSize, Qt::KeepAspectRatio);
 }
 
+QRect ImageViewWidget::visibleLogicalRect() const
+{
+    if (!m_hasContent || m_logicalImageSize.isEmpty())
+    {
+        return {};
+    }
+
+    if (m_pendingTileCenter.has_value())
+    {
+        return logicalViewportRectAtCenter(*m_pendingTileCenter);
+    }
+
+    const QRectF visible = m_view->mapToScene(m_view->viewport()->rect()).boundingRect();
+    const QRect logical(
+        static_cast<int>(std::floor(visible.left())),
+        static_cast<int>(std::floor(visible.top())),
+        static_cast<int>(std::ceil(visible.right())) - static_cast<int>(std::floor(visible.left())) + 1,
+        static_cast<int>(std::ceil(visible.bottom())) - static_cast<int>(std::floor(visible.top())) + 1);
+    return logical.intersected(QRect(QPoint(), m_logicalImageSize));
+}
+
+QRect ImageViewWidget::logicalViewportRectAtCenter(const QPointF& center) const
+{
+    if (!m_hasContent || m_logicalImageSize.isEmpty())
+    {
+        return {};
+    }
+
+    const QRect currentVisible = m_view->mapToScene(m_view->viewport()->rect()).boundingRect().toAlignedRect();
+    const int width = std::min(currentVisible.width(), m_logicalImageSize.width());
+    const int height = std::min(currentVisible.height(), m_logicalImageSize.height());
+    const int left = std::clamp(
+        qRound(center.x()) - width / 2,
+        0,
+        std::max(0, m_logicalImageSize.width() - width));
+    const int top = std::clamp(
+        qRound(center.y()) - height / 2,
+        0,
+        std::max(0, m_logicalImageSize.height() - height));
+    return QRect(left, top, width, height);
+}
+
+void ImageViewWidget::requestDeferredPan(const QPointF& center)
+{
+    if (!m_tiledContent || m_fitMode || !m_hasContent)
+    {
+        return;
+    }
+
+    const QRect targetRect = logicalViewportRectAtCenter(center);
+    if (!targetRect.isValid())
+    {
+        return;
+    }
+
+    // Keep the requested center in scene coordinates. Replacing it with the
+    // integer tile-rectangle center subtly shifts the untouched axis on every
+    // one-axis scrollbar request (for example, horizontal scrolling drifting
+    // the vertical position).
+    m_pendingTileCenter = center;
+    notifyTileViewportChanged(true);
+}
+
+void ImageViewWidget::requestDeferredPanDelta(const QPointF& delta)
+{
+    const QPointF baseCenter = m_pendingTileCenter.value_or(
+        m_view->mapToScene(m_view->viewport()->rect().center()));
+    requestDeferredPan(baseCenter + delta);
+}
+
+void ImageViewWidget::requestDeferredScrollBarValue(
+    const Qt::Orientation orientation,
+    const int value)
+{
+    QScrollBar* const scrollBar = orientation == Qt::Horizontal
+        ? m_view->horizontalScrollBar()
+        : m_view->verticalScrollBar();
+    const int valueDelta = value - scrollBar->value();
+    const QPointF viewDelta = orientation == Qt::Horizontal
+        ? QPointF(valueDelta, 0.0)
+        : QPointF(0.0, valueDelta);
+    const QTransform inverseTransform = m_view->transform().inverted();
+    const QPointF sceneDelta = inverseTransform.map(viewDelta)
+        - inverseTransform.map(QPointF());
+    const QPointF actualCenter = m_view->mapToScene(m_view->viewport()->rect().center());
+    QPointF targetCenter = m_pendingTileCenter.value_or(actualCenter);
+    const QPointF absoluteAxisCenter = actualCenter + sceneDelta;
+    if (orientation == Qt::Horizontal)
+    {
+        targetCenter.setX(absoluteAxisCenter.x());
+    }
+    else
+    {
+        targetCenter.setY(absoluteAxisCenter.y());
+    }
+    requestDeferredPan(targetCenter);
+}
+
+void ImageViewWidget::centerManualViewport(const QPointF& center)
+{
+    m_view->centerOn(center);
+    m_lastManualCenter = m_view->mapToScene(m_view->viewport()->rect().center());
+    m_overlayScrollBars->sync();
+    notifyTileViewportChanged();
+}
+
+bool ImageViewWidget::tileCoversViewport(const QRect& tileRect, const QRect& viewportRect) const
+{
+    const QRect imageBounds(QPoint(), m_logicalImageSize);
+    const QRect guardedViewport = viewportRect
+        .adjusted(-kTileCoverageGuardPixels,
+                  -kTileCoverageGuardPixels,
+                  kTileCoverageGuardPixels,
+                  kTileCoverageGuardPixels)
+        .intersected(imageBounds);
+    return tileRect.contains(guardedViewport);
+}
+
+QSize ImageViewWidget::presentationSizeFor(const QRect& logicalRect) const
+{
+    if (!logicalRect.isValid())
+    {
+        return {};
+    }
+
+    const QTransform transform = m_view->transform();
+    const qreal deviceScale = m_view->viewport()->devicePixelRatioF();
+    return QSize(
+        std::max(1, qRound(logicalRect.width() * std::abs(transform.m11()) * deviceScale)),
+        std::max(1, qRound(logicalRect.height() * std::abs(transform.m22()) * deviceScale)));
+}
+
 void ImageViewWidget::resetZoom()
 {
     m_zoomFactor = 1.0;
-    m_lastManualCenter = QPointF();
     setFitMode(false);
 }
 
@@ -464,7 +810,7 @@ void ImageViewWidget::setZoomFactor(const qreal factor)
     m_actionFit->setChecked(false);
     m_actionFit->blockSignals(false);
 
-    if (m_image.isNull())
+    if (!m_hasContent)
     {
         m_view->resetTransform();
         m_overlayScrollBars->sync();
@@ -478,6 +824,7 @@ void ImageViewWidget::setZoomFactor(const qreal factor)
     m_lastManualCenter = sceneCenter;
     m_overlayScrollBars->sync();
     emit zoomChanged(zoomPercent());
+    notifyTileViewportChanged();
 }
 
 qreal ImageViewWidget::zoomPercent() const noexcept
@@ -508,7 +855,7 @@ QAction* ImageViewWidget::actionFit() const noexcept
 
 void ImageViewWidget::applyViewTransform()
 {
-    if (m_image.isNull())
+    if (!m_hasContent)
     {
         m_view->resetTransform();
         m_overlayScrollBars->sync();
@@ -547,11 +894,13 @@ void ImageViewWidget::applyViewTransform()
         m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
     }
+
+    notifyTileViewportChanged();
 }
 
 void ImageViewWidget::updateSceneContent()
 {
-    if (m_image.isNull())
+    if (!m_hasContent)
     {
         static_cast<ImageGraphicsItem*>(m_imageItem)->setImage(QImage(), QSize());
         m_lineProfileOverlay->setImageSize(QSize());
@@ -560,7 +909,12 @@ void ImageViewWidget::updateSceneContent()
     }
 
     auto* const imageItem = static_cast<ImageGraphicsItem*>(m_imageItem);
-    imageItem->setImage(m_image, m_logicalImageSize);
+    imageItem->setImage(
+        m_image,
+        m_logicalImageSize,
+        m_logicalTileRect,
+        m_tiledContent ? m_previousTileImage : QImage(),
+        m_tiledContent ? m_previousLogicalTileRect : QRect());
     QRectF sceneRect = imageItem->boundingRect();
     sceneRect.adjust(0.0, 0.0, -kSceneEdgeEpsilon, -kSceneEdgeEpsilon);
     m_scene->setSceneRect(sceneRect);
@@ -570,7 +924,7 @@ void ImageViewWidget::updateSceneContent()
 void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
 {
     const QImage& hoverImage = !m_hoverSourceImage.isNull() ? m_hoverSourceImage : m_image;
-    if (m_image.isNull() || hoverImage.isNull())
+    if (!m_hasContent || (hoverImage.isNull() && !m_hoverTextProvider))
     {
         m_lastHoverX = -1;
         m_lastHoverY = -1;
@@ -652,7 +1006,7 @@ void ImageViewWidget::updateHoverInfoAtCursor()
         return;
     }
 
-    if (m_view == nullptr || m_image.isNull())
+    if (m_view == nullptr || !m_hasContent)
     {
         updateHoverInfo(QPointF());
         return;
@@ -664,4 +1018,15 @@ void ImageViewWidget::updateHoverInfoAtCursor()
     }
 
     updateHoverInfo(m_lastSceneMousePos);
+}
+
+void ImageViewWidget::notifyTileViewportChanged(const bool forceRender)
+{
+    if (!m_tiledContent)
+    {
+        return;
+    }
+
+    const QRect logicalRect = visibleLogicalRect();
+    emit tileViewportChanged(logicalRect, presentationSizeFor(logicalRect), forceRender);
 }

@@ -1,17 +1,22 @@
 #include "ImageViewBackend.h"
 
+#include "engine/color/ColorLayerCatalog.h"
 #include "graphics/image/ImageViewWidget.h"
 
 #include <QDir>
+#include <QDebug>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QSize>
+#include <QThread>
 #include <QVBoxLayout>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -21,6 +26,9 @@ namespace
 constexpr std::size_t kLightweightOpenMpPixelThreshold = 1024U * 1024U;
 constexpr std::size_t kStandardOpenMpPixelThreshold = 512U * 1024U;
 constexpr std::size_t kExpensiveOpenMpPixelThreshold = 256U * 1024U;
+constexpr int kNativeTileConcurrentJobs = 1;
+constexpr int kNativeTileOpenMpThreadLimit = 2;
+constexpr qreal kNativeTileLinearOverscan = 1.1;
 
 [[nodiscard]] bool shouldParallelizeRows(
     const QSize& size,
@@ -34,6 +42,13 @@ constexpr std::size_t kExpensiveOpenMpPixelThreshold = 256U * 1024U;
     const std::size_t width = static_cast<std::size_t>(size.width());
     const std::size_t requiredRows = (pixelThreshold + width - 1U) / width;
     return static_cast<std::size_t>(size.height()) >= requiredRows;
+}
+
+[[nodiscard]] int conversionWorkerThreadCount(const int requestedLimit) noexcept
+{
+    return requestedLimit > 0
+        ? requestedLimit
+        : std::max(1, QThread::idealThreadCount());
 }
 
 [[nodiscard]] uchar clampToByte(const int value)
@@ -315,7 +330,8 @@ inline void writeYcbcrPixel(
 [[nodiscard]] QImage convertPackedMonoImage(
     const GraphicsImage& frame,
     const int componentBits,
-    const QSize& presentationSize)
+    const QSize& presentationSize,
+    const int maxWorkerThreads = 0)
 {
     if (frame.stride * 8 < frame.width * componentBits)
     {
@@ -325,7 +341,8 @@ inline void writeYcbcrPixel(
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
     QImage converted(conversionSize, QImage::Format_Grayscale8);
     const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
-#pragma omp parallel for if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
+    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
+#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
         const int sourceY = sourceCoordinate(
@@ -352,7 +369,8 @@ inline void writeYcbcrPixel(
 
 [[nodiscard]] QImage convertMono32Image(
     const GraphicsImage& frame,
-    const QSize& presentationSize)
+    const QSize& presentationSize,
+    const int maxWorkerThreads = 0)
 {
     if (frame.stride < frame.width * 4)
     {
@@ -361,7 +379,8 @@ inline void writeYcbcrPixel(
 
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
     QImage converted(conversionSize, QImage::Format_Grayscale8);
-#pragma omp parallel for if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
+    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
+#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
         const int sourceY = sourceCoordinate(
@@ -387,7 +406,8 @@ inline void writeYcbcrPixel(
 
 [[nodiscard]] QImage convertBinaryImage(
     const GraphicsImage& frame,
-    const QSize& presentationSize)
+    const QSize& presentationSize,
+    const int maxWorkerThreads = 0)
 {
     if (frame.stride * 8 < frame.width)
     {
@@ -396,7 +416,8 @@ inline void writeYcbcrPixel(
 
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
     QImage converted(conversionSize, QImage::Format_Grayscale8);
-#pragma omp parallel for if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
+    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
+#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
         const int sourceY = sourceCoordinate(
@@ -421,7 +442,8 @@ inline void writeYcbcrPixel(
     const int componentBits,
     const bool bgrOrder,
     const int componentCount,
-    const QSize& presentationSize)
+    const QSize& presentationSize,
+    const int maxWorkerThreads = 0)
 {
     if (frame.stride * 8 < frame.width * componentBits * componentCount)
     {
@@ -433,7 +455,8 @@ inline void writeYcbcrPixel(
         frame,
         componentBits,
         componentCount);
-#pragma omp parallel for if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
+    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
+#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
         const int sourceY = sourceCoordinate(
@@ -467,7 +490,8 @@ inline void writeYcbcrPixel(
     const int componentBits,
     const bool bgrOrder,
     const int componentCount,
-    const QSize& presentationSize)
+    const QSize& presentationSize,
+    const int maxWorkerThreads = 0)
 {
     const int bytesPerComponent = componentBits / 8;
     const int bytesPerPixel = bytesPerComponent * componentCount;
@@ -478,7 +502,8 @@ inline void writeYcbcrPixel(
 
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
     QImage converted(conversionSize, QImage::Format_RGB888);
-#pragma omp parallel for if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
+    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
+#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
         const int sourceY = sourceCoordinate(
@@ -512,7 +537,8 @@ inline void writeYcbcrPixel(
     const GraphicsImage& frame,
     const BayerPattern pattern,
     const int componentBits,
-    const QSize& presentationSize)
+    const QSize& presentationSize,
+    const int maxWorkerThreads = 0)
 {
     if (frame.stride * 8 < frame.width * componentBits)
     {
@@ -524,6 +550,7 @@ inline void writeYcbcrPixel(
         : QSize(frame.width, frame.height);
     QImage converted(conversionSize, QImage::Format_RGB888);
     const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
+    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
     const auto sample = [&](const int x, const int y) -> uchar
     {
         const int cx = clampedCoordinate(x, frame.width);
@@ -539,7 +566,7 @@ inline void writeYcbcrPixel(
                 wordAligned),
             componentBits);
     };
-#pragma omp parallel for if(shouldParallelizeRows(conversionSize, kExpensiveOpenMpPixelThreshold))
+#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kExpensiveOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
         auto* output = converted.scanLine(y);
@@ -597,7 +624,8 @@ inline void writeYcbcrPixel(
     const GraphicsImage& frame,
     const BiColorPattern pattern,
     const int componentBits,
-    const QSize& presentationSize)
+    const QSize& presentationSize,
+    const int maxWorkerThreads = 0)
 {
     if (frame.stride * 8 < frame.width * componentBits)
     {
@@ -609,6 +637,7 @@ inline void writeYcbcrPixel(
         : QSize(frame.width, frame.height);
     QImage converted(conversionSize, QImage::Format_RGB888);
     const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
+    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
     const auto sample = [&](const int x, const int y) -> uchar
     {
         const int cx = clampedCoordinate(x, frame.width);
@@ -645,7 +674,7 @@ inline void writeYcbcrPixel(
         return count > 0 ? static_cast<uchar>(total / count) : sample(x, y);
     };
 
-#pragma omp parallel for if(shouldParallelizeRows(conversionSize, kExpensiveOpenMpPixelThreshold))
+#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kExpensiveOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
         auto* output = converted.scanLine(y);
@@ -675,7 +704,8 @@ inline void writeYcbcrPixel(
 [[nodiscard]] QImage convertGraphicsImageToQImage(
     const GraphicsImage& frame,
     QImage& conversionBuffer,
-    const QSize& presentationSize)
+    const QSize& presentationSize,
+    const int maxWorkerThreads = 0)
 {
     if (frame.pixelFormat == GraphicsImagePixelFormat::Jpeg)
     {
@@ -692,55 +722,55 @@ inline void writeYcbcrPixel(
     case GraphicsImagePixelFormat::Mono8:
         return makeImageView(frame, QImage::Format_Grayscale8, 1U);
     case GraphicsImagePixelFormat::Mono10Packed:
-        return convertPackedMonoImage(frame, 10, presentationSize);
+        return convertPackedMonoImage(frame, 10, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::Mono12Packed:
-        return convertPackedMonoImage(frame, 12, presentationSize);
+        return convertPackedMonoImage(frame, 12, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::Mono14Packed:
-        return convertPackedMonoImage(frame, 14, presentationSize);
+        return convertPackedMonoImage(frame, 14, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::Mono16:
         return makeImageView(frame, QImage::Format_Grayscale16, 2U);
     case GraphicsImagePixelFormat::Mono32:
-        return convertMono32Image(frame, presentationSize);
+        return convertMono32Image(frame, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::Binary:
-        return convertBinaryImage(frame, presentationSize);
+        return convertBinaryImage(frame, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::RGB24:
         return makeImageView(frame, QImage::Format_RGB888, 3U);
     case GraphicsImagePixelFormat::BGR24:
         return makeImageView(frame, QImage::Format_BGR888, 3U);
     case GraphicsImagePixelFormat::RGBA32:
-        return convertInterleavedRgbImage(frame, 8, false, 4, presentationSize);
+        return convertInterleavedRgbImage(frame, 8, false, 4, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BGRA32:
-        return convertInterleavedRgbImage(frame, 8, true, 4, presentationSize);
+        return convertInterleavedRgbImage(frame, 8, true, 4, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::RGBX32:
-        return convertInterleavedRgbImage(frame, 8, false, 4, presentationSize);
+        return convertInterleavedRgbImage(frame, 8, false, 4, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::RGB30:
     case GraphicsImagePixelFormat::RGB10Packed:
-        return convertPackedRgbImage(frame, 10, false, 3, presentationSize);
+        return convertPackedRgbImage(frame, 10, false, 3, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::RGB12Packed:
-        return convertPackedRgbImage(frame, 12, false, 3, presentationSize);
+        return convertPackedRgbImage(frame, 12, false, 3, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::RGB14Packed:
-        return convertPackedRgbImage(frame, 14, false, 3, presentationSize);
+        return convertPackedRgbImage(frame, 14, false, 3, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BGR10Packed:
-        return convertPackedRgbImage(frame, 10, true, 3, presentationSize);
+        return convertPackedRgbImage(frame, 10, true, 3, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BGR12Packed:
-        return convertPackedRgbImage(frame, 12, true, 3, presentationSize);
+        return convertPackedRgbImage(frame, 12, true, 3, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BGR14Packed:
-        return convertPackedRgbImage(frame, 14, true, 3, presentationSize);
+        return convertPackedRgbImage(frame, 14, true, 3, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::RGBA10Packed:
     case GraphicsImagePixelFormat::RGBX10Packed:
-        return convertPackedRgbImage(frame, 10, false, 4, presentationSize);
+        return convertPackedRgbImage(frame, 10, false, 4, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::RGBA12Packed:
     case GraphicsImagePixelFormat::RGBX12Packed:
-        return convertPackedRgbImage(frame, 12, false, 4, presentationSize);
+        return convertPackedRgbImage(frame, 12, false, 4, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::RGBA14Packed:
     case GraphicsImagePixelFormat::RGBX14Packed:
-        return convertPackedRgbImage(frame, 14, false, 4, presentationSize);
+        return convertPackedRgbImage(frame, 14, false, 4, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BGRA10Packed:
-        return convertPackedRgbImage(frame, 10, true, 4, presentationSize);
+        return convertPackedRgbImage(frame, 10, true, 4, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BGRA12Packed:
-        return convertPackedRgbImage(frame, 12, true, 4, presentationSize);
+        return convertPackedRgbImage(frame, 12, true, 4, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BGRA14Packed:
-        return convertPackedRgbImage(frame, 14, true, 4, presentationSize);
+        return convertPackedRgbImage(frame, 14, true, 4, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::YCbCr422_8:
     case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY:
     {
@@ -767,8 +797,7 @@ inline void writeYcbcrPixel(
         }
 
         const YcbcrLookup& lookup = ycbcrLookup();
-#pragma omp parallel for schedule(static) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
-        for (int y = 0; y < conversionSize.height(); ++y)
+        const auto convertRow = [&](const int y)
         {
             const int sourceY = std::min(
                 frame.height - 1,
@@ -793,6 +822,22 @@ inline void writeYcbcrPixel(
                     cr,
                     lookup);
             }
+        };
+        if (maxWorkerThreads > 0)
+        {
+#pragma omp parallel for schedule(static) num_threads(maxWorkerThreads) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
+            for (int y = 0; y < conversionSize.height(); ++y)
+            {
+                convertRow(y);
+            }
+        }
+        else
+        {
+#pragma omp parallel for schedule(static) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
+        for (int y = 0; y < conversionSize.height(); ++y)
+        {
+            convertRow(y);
+        }
         }
         return conversionBuffer;
     }
@@ -809,75 +854,394 @@ inline void writeYcbcrPixel(
             frame.pixelFormat == GraphicsImagePixelFormat::RGB48
             || frame.pixelFormat == GraphicsImagePixelFormat::BGR48 ? 3 : 4;
         return convertInterleavedRgbImage(
-            frame, 16, bgr, components, presentationSize);
+            frame, 16, bgr, components, presentationSize, maxWorkerThreads);
     }
     case GraphicsImagePixelFormat::BayerGR8:
-        return convertBayerImage(frame, BayerPattern::GR, 8, presentationSize);
+        return convertBayerImage(frame, BayerPattern::GR, 8, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerGR10:
-        return convertBayerImage(frame, BayerPattern::GR, 10, presentationSize);
+        return convertBayerImage(frame, BayerPattern::GR, 10, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerGR12:
-        return convertBayerImage(frame, BayerPattern::GR, 12, presentationSize);
+        return convertBayerImage(frame, BayerPattern::GR, 12, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerGR14:
-        return convertBayerImage(frame, BayerPattern::GR, 14, presentationSize);
+        return convertBayerImage(frame, BayerPattern::GR, 14, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerGR16:
-        return convertBayerImage(frame, BayerPattern::GR, 16, presentationSize);
+        return convertBayerImage(frame, BayerPattern::GR, 16, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerRG8:
-        return convertBayerImage(frame, BayerPattern::RG, 8, presentationSize);
+        return convertBayerImage(frame, BayerPattern::RG, 8, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerRG10:
-        return convertBayerImage(frame, BayerPattern::RG, 10, presentationSize);
+        return convertBayerImage(frame, BayerPattern::RG, 10, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerRG12:
-        return convertBayerImage(frame, BayerPattern::RG, 12, presentationSize);
+        return convertBayerImage(frame, BayerPattern::RG, 12, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerRG14:
-        return convertBayerImage(frame, BayerPattern::RG, 14, presentationSize);
+        return convertBayerImage(frame, BayerPattern::RG, 14, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerRG16:
-        return convertBayerImage(frame, BayerPattern::RG, 16, presentationSize);
+        return convertBayerImage(frame, BayerPattern::RG, 16, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerGB8:
-        return convertBayerImage(frame, BayerPattern::GB, 8, presentationSize);
+        return convertBayerImage(frame, BayerPattern::GB, 8, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerGB10:
-        return convertBayerImage(frame, BayerPattern::GB, 10, presentationSize);
+        return convertBayerImage(frame, BayerPattern::GB, 10, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerGB12:
-        return convertBayerImage(frame, BayerPattern::GB, 12, presentationSize);
+        return convertBayerImage(frame, BayerPattern::GB, 12, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerGB14:
-        return convertBayerImage(frame, BayerPattern::GB, 14, presentationSize);
+        return convertBayerImage(frame, BayerPattern::GB, 14, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerGB16:
-        return convertBayerImage(frame, BayerPattern::GB, 16, presentationSize);
+        return convertBayerImage(frame, BayerPattern::GB, 16, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerBG8:
-        return convertBayerImage(frame, BayerPattern::BG, 8, presentationSize);
+        return convertBayerImage(frame, BayerPattern::BG, 8, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerBG10:
-        return convertBayerImage(frame, BayerPattern::BG, 10, presentationSize);
+        return convertBayerImage(frame, BayerPattern::BG, 10, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerBG12:
-        return convertBayerImage(frame, BayerPattern::BG, 12, presentationSize);
+        return convertBayerImage(frame, BayerPattern::BG, 12, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerBG14:
-        return convertBayerImage(frame, BayerPattern::BG, 14, presentationSize);
+        return convertBayerImage(frame, BayerPattern::BG, 14, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BayerBG16:
-        return convertBayerImage(frame, BayerPattern::BG, 16, presentationSize);
+        return convertBayerImage(frame, BayerPattern::BG, 16, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BiColorRGBG8:
-        return convertBiColorImage(frame, BiColorPattern::RGBG, 8, presentationSize);
+        return convertBiColorImage(frame, BiColorPattern::RGBG, 8, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BiColorRGBG10:
-        return convertBiColorImage(frame, BiColorPattern::RGBG, 10, presentationSize);
+        return convertBiColorImage(frame, BiColorPattern::RGBG, 10, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BiColorRGBG12:
-        return convertBiColorImage(frame, BiColorPattern::RGBG, 12, presentationSize);
+        return convertBiColorImage(frame, BiColorPattern::RGBG, 12, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BiColorGRGB8:
-        return convertBiColorImage(frame, BiColorPattern::GRGB, 8, presentationSize);
+        return convertBiColorImage(frame, BiColorPattern::GRGB, 8, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BiColorGRGB10:
-        return convertBiColorImage(frame, BiColorPattern::GRGB, 10, presentationSize);
+        return convertBiColorImage(frame, BiColorPattern::GRGB, 10, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BiColorGRGB12:
-        return convertBiColorImage(frame, BiColorPattern::GRGB, 12, presentationSize);
+        return convertBiColorImage(frame, BiColorPattern::GRGB, 12, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BiColorBGRG8:
-        return convertBiColorImage(frame, BiColorPattern::BGRG, 8, presentationSize);
+        return convertBiColorImage(frame, BiColorPattern::BGRG, 8, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BiColorBGRG10:
-        return convertBiColorImage(frame, BiColorPattern::BGRG, 10, presentationSize);
+        return convertBiColorImage(frame, BiColorPattern::BGRG, 10, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BiColorBGRG12:
-        return convertBiColorImage(frame, BiColorPattern::BGRG, 12, presentationSize);
+        return convertBiColorImage(frame, BiColorPattern::BGRG, 12, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BiColorGBGR8:
-        return convertBiColorImage(frame, BiColorPattern::GBGR, 8, presentationSize);
+        return convertBiColorImage(frame, BiColorPattern::GBGR, 8, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BiColorGBGR10:
-        return convertBiColorImage(frame, BiColorPattern::GBGR, 10, presentationSize);
+        return convertBiColorImage(frame, BiColorPattern::GBGR, 10, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::BiColorGBGR12:
-        return convertBiColorImage(frame, BiColorPattern::GBGR, 12, presentationSize);
+        return convertBiColorImage(frame, BiColorPattern::GBGR, 12, presentationSize, maxWorkerThreads);
     default:
         return {};
     }
+}
+
+struct NativeTileLayout
+{
+    int componentBits = 0;
+    int componentCount = 0;
+    bool phaseSensitive = false;
+    bool ycbcr422 = false;
+};
+
+[[nodiscard]] NativeTileLayout nativeTileLayout(const GraphicsImagePixelFormat format)
+{
+    switch (format)
+    {
+    case GraphicsImagePixelFormat::YCbCr422_8:
+    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY:
+        return {8, 2, false, true};
+    case GraphicsImagePixelFormat::Mono10Packed:
+        return {10, 1};
+    case GraphicsImagePixelFormat::Mono12Packed:
+        return {12, 1};
+    case GraphicsImagePixelFormat::Mono14Packed:
+        return {14, 1};
+    case GraphicsImagePixelFormat::Mono32:
+        return {32, 1};
+    case GraphicsImagePixelFormat::Binary:
+        return {1, 1};
+    case GraphicsImagePixelFormat::RGBA32:
+    case GraphicsImagePixelFormat::BGRA32:
+    case GraphicsImagePixelFormat::RGBX32:
+        return {8, 4};
+    case GraphicsImagePixelFormat::RGB30:
+    case GraphicsImagePixelFormat::RGB10Packed:
+    case GraphicsImagePixelFormat::BGR10Packed:
+        return {10, 3};
+    case GraphicsImagePixelFormat::RGB12Packed:
+    case GraphicsImagePixelFormat::BGR12Packed:
+        return {12, 3};
+    case GraphicsImagePixelFormat::RGB14Packed:
+    case GraphicsImagePixelFormat::BGR14Packed:
+        return {14, 3};
+    case GraphicsImagePixelFormat::RGBA10Packed:
+    case GraphicsImagePixelFormat::BGRA10Packed:
+    case GraphicsImagePixelFormat::RGBX10Packed:
+        return {10, 4};
+    case GraphicsImagePixelFormat::RGBA12Packed:
+    case GraphicsImagePixelFormat::BGRA12Packed:
+    case GraphicsImagePixelFormat::RGBX12Packed:
+        return {12, 4};
+    case GraphicsImagePixelFormat::RGBA14Packed:
+    case GraphicsImagePixelFormat::BGRA14Packed:
+    case GraphicsImagePixelFormat::RGBX14Packed:
+        return {14, 4};
+    case GraphicsImagePixelFormat::RGB48:
+    case GraphicsImagePixelFormat::BGR48:
+        return {16, 3};
+    case GraphicsImagePixelFormat::RGBA64:
+    case GraphicsImagePixelFormat::BGRA64:
+    case GraphicsImagePixelFormat::RGBX64:
+        return {16, 4};
+    case GraphicsImagePixelFormat::BayerGR8:
+    case GraphicsImagePixelFormat::BayerRG8:
+    case GraphicsImagePixelFormat::BayerGB8:
+    case GraphicsImagePixelFormat::BayerBG8:
+    case GraphicsImagePixelFormat::BiColorRGBG8:
+    case GraphicsImagePixelFormat::BiColorGRGB8:
+    case GraphicsImagePixelFormat::BiColorBGRG8:
+    case GraphicsImagePixelFormat::BiColorGBGR8:
+        return {8, 1, true};
+    case GraphicsImagePixelFormat::BayerGR10:
+    case GraphicsImagePixelFormat::BayerRG10:
+    case GraphicsImagePixelFormat::BayerGB10:
+    case GraphicsImagePixelFormat::BayerBG10:
+    case GraphicsImagePixelFormat::BiColorRGBG10:
+    case GraphicsImagePixelFormat::BiColorGRGB10:
+    case GraphicsImagePixelFormat::BiColorBGRG10:
+    case GraphicsImagePixelFormat::BiColorGBGR10:
+        return {10, 1, true};
+    case GraphicsImagePixelFormat::BayerGR12:
+    case GraphicsImagePixelFormat::BayerRG12:
+    case GraphicsImagePixelFormat::BayerGB12:
+    case GraphicsImagePixelFormat::BayerBG12:
+    case GraphicsImagePixelFormat::BiColorRGBG12:
+    case GraphicsImagePixelFormat::BiColorGRGB12:
+    case GraphicsImagePixelFormat::BiColorBGRG12:
+    case GraphicsImagePixelFormat::BiColorGBGR12:
+        return {12, 1, true};
+    case GraphicsImagePixelFormat::BayerGR14:
+    case GraphicsImagePixelFormat::BayerRG14:
+    case GraphicsImagePixelFormat::BayerGB14:
+    case GraphicsImagePixelFormat::BayerBG14:
+        return {14, 1, true};
+    case GraphicsImagePixelFormat::BayerGR16:
+    case GraphicsImagePixelFormat::BayerRG16:
+    case GraphicsImagePixelFormat::BayerGB16:
+    case GraphicsImagePixelFormat::BayerBG16:
+        return {16, 1, true};
+    default:
+        return {};
+    }
+}
+
+[[nodiscard]] int greatestCommonDivisor(int left, int right) noexcept
+{
+    while (right != 0)
+    {
+        const int remainder = left % right;
+        left = right;
+        right = remainder;
+    }
+    return std::max(left, 1);
+}
+
+[[nodiscard]] int leastCommonMultiple(const int left, const int right) noexcept
+{
+    return left / greatestCommonDivisor(left, right) * right;
+}
+
+[[nodiscard]] int tilePixelAlignment(
+    const GraphicsImage& source,
+    const NativeTileLayout& layout) noexcept
+{
+    if (layout.ycbcr422)
+    {
+        return 2;
+    }
+
+    const bool wordAligned = usesWordAlignedComponents(
+        source, layout.componentBits, layout.componentCount);
+    if (wordAligned)
+    {
+        return layout.phaseSensitive ? 2 : 1;
+    }
+
+    const int bitsPerPixel = layout.componentBits * layout.componentCount;
+    const int byteAlignment = 8 / greatestCommonDivisor(bitsPerPixel, 8);
+    return layout.phaseSensitive ? leastCommonMultiple(byteAlignment, 2) : byteAlignment;
+}
+
+[[nodiscard]] QRect normalizedNativeTileRect(const GraphicsImage& source, QRect rect)
+{
+    const NativeTileLayout layout = nativeTileLayout(source.pixelFormat);
+    if (layout.componentBits <= 0 || layout.componentCount <= 0)
+    {
+        return {};
+    }
+
+    rect = rect.intersected(QRect(0, 0, source.width, source.height));
+    if (!rect.isValid())
+    {
+        return {};
+    }
+
+    const int xAlignment = tilePixelAlignment(source, layout);
+    int left = rect.left() / xAlignment * xAlignment;
+    int right = ((rect.right() + 1 + xAlignment - 1) / xAlignment) * xAlignment;
+    right = std::min(right, source.width);
+    if (layout.ycbcr422 && ((right - left) & 1) != 0)
+    {
+        --right;
+    }
+
+    int top = rect.top();
+    int bottom = rect.bottom() + 1;
+    if (layout.phaseSensitive)
+    {
+        top &= ~1;
+        bottom = std::min(source.height, (bottom + 1) & ~1);
+    }
+    return right > left && bottom > top ? QRect(left, top, right - left, bottom - top) : QRect();
+}
+
+[[nodiscard]] QRect expandedNativeTileRect(const GraphicsImage& source, const QRect& visibleRect)
+{
+    const QRect clipped = visibleRect.intersected(QRect(0, 0, source.width, source.height));
+    if (!clipped.isValid())
+    {
+        return {};
+    }
+
+    const QSize expandedSize(
+        std::min(source.width, qCeil(clipped.width() * kNativeTileLinearOverscan)),
+        std::min(source.height, qCeil(clipped.height() * kNativeTileLinearOverscan)));
+    QRect expanded(
+        clipped.center().x() - expandedSize.width() / 2,
+        clipped.center().y() - expandedSize.height() / 2,
+        expandedSize.width(),
+        expandedSize.height());
+    expanded.moveLeft(std::clamp(expanded.left(), 0, source.width - expanded.width()));
+    expanded.moveTop(std::clamp(expanded.top(), 0, source.height - expanded.height()));
+    return normalizedNativeTileRect(source, expanded);
+}
+
+[[nodiscard]] QImage convertYcbcrTile(
+    const GraphicsImage& source,
+    const QRect& sourceRect,
+    const QSize& presentationSize,
+    const int maxWorkerThreads)
+{
+    const QRect rect = normalizedNativeTileRect(source, sourceRect);
+    if (!rect.isValid() || !source.storage)
+    {
+        return {};
+    }
+
+    const std::size_t byteOffset = static_cast<std::size_t>(rect.y())
+            * static_cast<std::size_t>(source.stride)
+        + static_cast<std::size_t>(rect.x()) * 2U;
+    if (byteOffset >= source.size)
+    {
+        return {};
+    }
+
+    GraphicsImage cropped = source;
+    cropped.storage = std::shared_ptr<const std::uint8_t>(
+        source.storage,
+        source.data() + byteOffset);
+    // `hasReadableRows()` measures complete stride rows from the virtual view
+    // start. The view begins inside each source row, while the converter only
+    // reads `rect.width()` pixels, so retain that skipped prefix in the
+    // advertised row capacity without extending the aliased memory access.
+    cropped.size = source.size - byteOffset + static_cast<std::size_t>(rect.x()) * 2U;
+    cropped.width = rect.width();
+    cropped.height = rect.height();
+
+    QImage conversionBuffer;
+    return convertGraphicsImageToQImage(
+        cropped,
+        conversionBuffer,
+        presentationSize,
+        maxWorkerThreads);
+}
+
+[[nodiscard]] std::optional<GraphicsImage> copyNativeTileSource(
+    const GraphicsImage& source,
+    const QRect& sourceRect)
+{
+    const NativeTileLayout layout = nativeTileLayout(source.pixelFormat);
+    const QRect rect = normalizedNativeTileRect(source, sourceRect);
+    if (!rect.isValid() || !hasReadableRows(source))
+    {
+        return std::nullopt;
+    }
+
+    const bool wordAligned = usesWordAlignedComponents(
+        source, layout.componentBits, layout.componentCount);
+    const int bitsPerPixel = wordAligned
+        ? layout.componentCount * 16
+        : layout.componentBits * layout.componentCount;
+    const std::size_t width = static_cast<std::size_t>(rect.width());
+    const std::size_t height = static_cast<std::size_t>(rect.height());
+    const std::size_t bitsPerPixelSize = static_cast<std::size_t>(bitsPerPixel);
+    if (bitsPerPixel <= 0
+        || width > (std::numeric_limits<std::size_t>::max)() / bitsPerPixelSize)
+    {
+        return std::nullopt;
+    }
+
+    const std::size_t rowBits = width * bitsPerPixelSize;
+    const std::size_t rowBytes = (rowBits + 7U) / 8U;
+    const std::size_t sourceBitOffset = static_cast<std::size_t>(rect.x()) * bitsPerPixelSize;
+    if ((sourceBitOffset & 7U) != 0U
+        || rowBytes == 0U
+        || rowBytes > static_cast<std::size_t>(source.stride)
+        || height > (std::numeric_limits<std::size_t>::max)() / rowBytes
+        || rowBytes > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+    {
+        return std::nullopt;
+    }
+
+    const std::size_t sourceByteOffset = sourceBitOffset / 8U;
+    if (sourceByteOffset > static_cast<std::size_t>(source.stride)
+        || rowBytes > static_cast<std::size_t>(source.stride) - sourceByteOffset)
+    {
+        return std::nullopt;
+    }
+
+    const std::size_t totalBytes = rowBytes * height;
+    auto bytes = std::make_shared<std::vector<std::uint8_t>>(totalBytes);
+    for (int y = 0; y < rect.height(); ++y)
+    {
+        const auto* sourceRow = source.data()
+            + static_cast<std::size_t>(rect.y() + y) * source.stride
+            + sourceByteOffset;
+        std::memcpy(
+            bytes->data() + static_cast<std::size_t>(y) * rowBytes,
+            sourceRow,
+            rowBytes);
+    }
+
+    GraphicsImage cropped = source;
+    cropped.storage = std::shared_ptr<const std::uint8_t>(bytes, bytes->data());
+    cropped.size = totalBytes;
+    cropped.width = rect.width();
+    cropped.height = rect.height();
+    cropped.stride = static_cast<int>(rowBytes);
+    return cropped;
+}
+
+[[nodiscard]] QImage convertNativeTile(
+    const GraphicsImage& source,
+    const QRect& sourceRect,
+    const QSize& presentationSize,
+    const int maxWorkerThreads)
+{
+    const NativeTileLayout layout = nativeTileLayout(source.pixelFormat);
+    if (layout.ycbcr422)
+    {
+        return convertYcbcrTile(source, sourceRect, presentationSize, maxWorkerThreads);
+    }
+
+    const std::optional<GraphicsImage> cropped = copyNativeTileSource(source, sourceRect);
+    if (!cropped.has_value())
+    {
+        return {};
+    }
+    QImage conversionBuffer;
+    return convertGraphicsImageToQImage(
+        *cropped, conversionBuffer, presentationSize, maxWorkerThreads);
 }
 
 [[nodiscard]] QString graphicsImageFormatName(const GraphicsImagePixelFormat format)
@@ -967,15 +1331,49 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_widget);
+    m_nativeTileThreadPool.setMaxThreadCount(kNativeTileConcurrentJobs);
 
     connect(m_widget, &ImageViewWidget::hoverInfoChanged, this, &ImageViewBackend::hoverInfoChanged);
     connect(m_widget, &ImageViewWidget::zoomChanged, this, &ImageViewBackend::zoomChanged);
     connect(m_widget, &ImageViewWidget::analysisRequestCreated, this, &ImageViewBackend::analysisRequestCreated);
     connect(m_widget, &ImageViewWidget::analysisViewsClearRequested, this, &ImageViewBackend::analysisViewsClearRequested);
+    connect(m_widget,
+            &ImageViewWidget::tileViewportChanged,
+            this,
+            [this](
+                const QRect& logicalRect,
+                const QSize& presentationSize,
+                const bool forceRender)
+            {
+                requestNativeTile(logicalRect, presentationSize, forceRender);
+            });
+    connect(m_widget, &ImageViewWidget::zoomChanged, this, [this](qreal)
+    {
+        if (!m_nativeSourceImage.has_value())
+        {
+            return;
+        }
+
+        if (canUseNativeTiles() && !m_nativeTilesActive)
+        {
+            activateNativeTiles();
+        }
+        else if (m_nativeTilesActive && !canUseNativeTiles())
+        {
+            deactivateNativeTiles();
+        }
+    });
+    connect(&m_nativeTileWatcher,
+            &QFutureWatcher<NativeTileResult>::finished,
+            this,
+            &ImageViewBackend::handleNativeTileFinished);
 }
 
 void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelText)
 {
+    m_nativeTilesActive = false;
+    ++m_nativeTileGeneration;
+    m_pendingNativeTile.reset();
     m_sourcePixelText = sourcePixelText;
     m_rangeHoverFrame = nullptr;
     m_widget->setHoverTextProvider({});
@@ -994,7 +1392,31 @@ void ImageViewBackend::setImage(
     m_rangeHoverFrame = nullptr;
     m_widget->setHoverTextProvider({});
     m_nativeSourceImage = image;
+    ++m_nativeSourceSerial;
     const QSize declaredSize(image.width, image.height);
+    m_displayLogicalSize = declaredSize;
+    m_widget->setPixelAspectRatio(1.0);
+
+    if (canUseNativeTiles())
+    {
+        if (!m_nativeTilesActive)
+        {
+            activateNativeTiles();
+        }
+        else
+        {
+            requestNativeTile(
+                m_widget->visibleLogicalRect(),
+                m_widget->presentationSizeFor(m_widget->visibleLogicalRect()));
+        }
+        return;
+    }
+
+    m_nativeTilesActive = false;
+    ++m_nativeTileGeneration;
+    m_pendingNativeTile.reset();
+    m_displayedNativeTileSourceSerial = 0;
+    m_displayedNativeTileRect = QRect();
     QImage displayImage = convertGraphicsImageToQImage(
         image,
         m_nativeConversionBuffer,
@@ -1003,12 +1425,186 @@ void ImageViewBackend::setImage(
         ? displayImage.size()
         : declaredSize;
     m_viewTransform.setSourceImage(std::move(displayImage));
-    m_widget->setPixelAspectRatio(1.0);
     refreshImageView();
+}
+
+bool ImageViewBackend::isNativeTileColorView(const ImageColorView& view)
+{
+    return (view.model == ColorLayerModel::Source && view.mask == 0U)
+        || (view.model == ColorLayerModel::RGB
+            && view.mask == ColorLayerCatalog::allMaskForModel(ColorLayerModel::RGB));
+}
+
+bool ImageViewBackend::canUseNativeTiles() const
+{
+    if (!m_nativeSourceImage.has_value()
+        || !m_nativeSourceImage->isValid()
+        || m_widget->isFitMode())
+    {
+        return false;
+    }
+
+    const ImageColorView view = m_nativeTilesActive
+        ? m_nativeTileColorView
+        : m_viewTransform.view();
+    if (!isNativeTileColorView(view))
+    {
+        return false;
+    }
+
+    const NativeTileLayout layout = nativeTileLayout(m_nativeSourceImage->pixelFormat);
+    return layout.componentBits > 0 && layout.componentCount > 0;
+}
+
+void ImageViewBackend::activateNativeTiles()
+{
+    if (!canUseNativeTiles() || m_nativeTilesActive)
+    {
+        return;
+    }
+
+    m_nativeTilesActive = true;
+    m_nativeTileColorView = m_viewTransform.view();
+    ++m_nativeTileGeneration;
+    m_pendingNativeTile.reset();
+    m_displayedNativeTileSourceSerial = 0;
+    m_displayedNativeTileRect = QRect();
+    m_viewTransform.clear();
+    m_widget->setHoverSourceImage(QImage());
+    m_widget->setHoverTextProvider([this](const QPoint& pixel)
+    {
+        return nativeHoverText(pixel);
+    });
+    qInfo().nospace() << "[ImageViewBackend] Native CPU tile presentation enabled for "
+                      << nativeImageFormatText() << ' '
+                      << m_displayLogicalSize.width() << 'x' << m_displayLogicalSize.height();
+    m_widget->beginTiledContent(m_displayLogicalSize);
+}
+
+void ImageViewBackend::deactivateNativeTiles()
+{
+    if (!m_nativeTilesActive)
+    {
+        return;
+    }
+
+    m_nativeTilesActive = false;
+    ++m_nativeTileGeneration;
+    m_pendingNativeTile.reset();
+    m_displayedNativeTileSourceSerial = 0;
+    m_displayedNativeTileRect = QRect();
+    m_widget->setHoverTextProvider({});
+    qInfo() << "[ImageViewBackend] Native CPU tile presentation disabled.";
+
+    if (!m_nativeSourceImage.has_value() || !m_nativeSourceImage->isValid())
+    {
+        m_widget->setImage(QImage());
+        return;
+    }
+
+    QImage displayImage = convertGraphicsImageToQImage(
+        *m_nativeSourceImage,
+        m_nativeConversionBuffer,
+        m_widget->fitPresentationSize(m_displayLogicalSize));
+    m_viewTransform.setSourceImage(std::move(displayImage));
+    refreshImageView();
+}
+
+void ImageViewBackend::requestNativeTile(
+    const QRect& sourceRect,
+    const QSize& presentationSize,
+    const bool forceRender)
+{
+    if (!m_nativeTilesActive
+        || !m_nativeSourceImage.has_value()
+        || !m_nativeSourceImage->isValid()
+        || !sourceRect.isValid()
+        || !presentationSize.isValid())
+    {
+        return;
+    }
+
+    if (!forceRender
+        && m_displayedNativeTileSourceSerial == m_nativeSourceSerial
+        && m_displayedNativeTileRect.contains(sourceRect))
+    {
+        return;
+    }
+    if (m_pendingNativeTile.has_value()
+        && m_pendingNativeTile->sourceSerial == m_nativeSourceSerial
+        && m_pendingNativeTile->sourceRect.contains(sourceRect))
+    {
+        return;
+    }
+
+    NativeTileRequest request;
+    request.source = *m_nativeSourceImage;
+    request.sourceRect = expandedNativeTileRect(request.source, sourceRect);
+    request.presentationSize = QSize(
+        std::max(1, qRound(static_cast<qreal>(presentationSize.width())
+                            * request.sourceRect.width() / sourceRect.width())),
+        std::max(1, qRound(static_cast<qreal>(presentationSize.height())
+                            * request.sourceRect.height() / sourceRect.height())));
+    request.generation = m_nativeTileGeneration;
+    request.sourceSerial = m_nativeSourceSerial;
+    if (!request.sourceRect.isValid())
+    {
+        return;
+    }
+
+    if (m_nativeTileWatcher.isRunning())
+    {
+        m_pendingNativeTile = std::move(request);
+        return;
+    }
+
+    startNativeTile(std::move(request));
+}
+
+void ImageViewBackend::startNativeTile(NativeTileRequest request)
+{
+    m_nativeTileWatcher.setFuture(QtConcurrent::run(&m_nativeTileThreadPool, [request = std::move(request)]() mutable
+    {
+        NativeTileResult result;
+        result.sourceRect = request.sourceRect;
+        result.generation = request.generation;
+        result.sourceSerial = request.sourceSerial;
+        result.image = convertNativeTile(
+            request.source,
+            request.sourceRect,
+            request.presentationSize,
+            kNativeTileOpenMpThreadLimit);
+        return result;
+    }));
+}
+
+void ImageViewBackend::handleNativeTileFinished()
+{
+    const NativeTileResult result = m_nativeTileWatcher.result();
+    if (m_nativeTilesActive
+        && result.generation == m_nativeTileGeneration
+        && !result.image.isNull()
+        && m_widget->setTileImage(result.image, result.sourceRect))
+    {
+        m_displayedNativeTileSourceSerial = result.sourceSerial;
+        m_displayedNativeTileRect = result.sourceRect;
+    }
+
+    if (m_pendingNativeTile.has_value())
+    {
+        NativeTileRequest next = std::move(*m_pendingNativeTile);
+        m_pendingNativeTile.reset();
+        startNativeTile(std::move(next));
+    }
 }
 
 void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
 {
+    m_nativeTilesActive = false;
+    ++m_nativeTileGeneration;
+    m_pendingNativeTile.reset();
+    m_displayedNativeTileSourceSerial = 0;
+    m_displayedNativeTileRect = QRect();
     m_sourcePixelText.clear();
     m_viewTransform.clear();
     m_nativeSourceImage.reset();
@@ -1040,6 +1636,16 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
 
 void ImageViewBackend::setColorView(const ImageColorView view)
 {
+    if (m_nativeTilesActive)
+    {
+        if (isNativeTileColorView(view))
+        {
+            m_nativeTileColorView = view;
+            return;
+        }
+        deactivateNativeTiles();
+    }
+
     const ImageColorView previousView = m_viewTransform.view();
     m_viewTransform.setView(view);
     const ImageColorView nextView = m_viewTransform.view();
@@ -1071,6 +1677,11 @@ void ImageViewBackend::setLineProfileLine(const QLine& line)
 
 void ImageViewBackend::clearData()
 {
+    m_nativeTilesActive = false;
+    ++m_nativeTileGeneration;
+    m_pendingNativeTile.reset();
+    m_displayedNativeTileSourceSerial = 0;
+    m_displayedNativeTileRect = QRect();
     m_sourcePixelText.clear();
     m_rangeHoverFrame = nullptr;
     m_viewTransform.clear();
@@ -1097,7 +1708,7 @@ void ImageViewBackend::resetView(const GraphicsDisplayOptions& options)
 
 void ImageViewBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
 {
-    if (options.fitOnUpdate && !m_widget->image().isNull())
+    if (options.fitOnUpdate && hasDisplayableImage())
     {
         m_widget->setFitMode(true);
     }
@@ -1147,7 +1758,7 @@ QString ImageViewBackend::statusSummary() const
 
 ImageColorView ImageViewBackend::colorView() const noexcept
 {
-    return m_viewTransform.view();
+    return m_nativeTilesActive ? m_nativeTileColorView : m_viewTransform.view();
 }
 
 QString ImageViewBackend::colorViewText() const
@@ -1183,6 +1794,50 @@ QString ImageViewBackend::nativeImageFormatText() const
     return m_nativeSourceImage.has_value()
         ? graphicsImageFormatName(m_nativeSourceImage->pixelFormat)
         : QString();
+}
+
+QString ImageViewBackend::nativeHoverText(const QPoint& pixel) const
+{
+    if (!m_nativeSourceImage.has_value()
+        || !m_nativeSourceImage->isValid()
+        || pixel.x() < 0
+        || pixel.y() < 0
+        || pixel.x() >= m_nativeSourceImage->width
+        || pixel.y() >= m_nativeSourceImage->height)
+    {
+        return QString();
+    }
+
+    const GraphicsImage& image = *m_nativeSourceImage;
+    if (image.pixelFormat != GraphicsImagePixelFormat::YCbCr422_8
+        && image.pixelFormat != GraphicsImagePixelFormat::YCbCr422_8_CbYCrY)
+    {
+        return tr("X%1 Y%2 | %3")
+            .arg(pixel.x())
+            .arg(pixel.y())
+            .arg(nativeImageFormatText());
+    }
+
+    const auto* row = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
+    const int pairOffset = (pixel.x() & ~1) * 2;
+    const bool cbFirst = image.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY;
+    const int y0 = cbFirst ? row[pairOffset + 1] : row[pairOffset];
+    const int cb = cbFirst ? row[pairOffset] : row[pairOffset + 1];
+    const int y1 = cbFirst ? row[pairOffset + 3] : row[pairOffset + 2];
+    const int cr = cbFirst ? row[pairOffset + 2] : row[pairOffset + 3];
+    std::array<uchar, 4> rgba{};
+    writeYcbcrPixel(
+        rgba.data(),
+        (pixel.x() & 1) != 0 ? y1 : y0,
+        cb,
+        cr,
+        ycbcrLookup());
+    return tr("X%1 Y%2 | RGB %3 %4 %5")
+        .arg(pixel.x())
+        .arg(pixel.y())
+        .arg(rgba[0])
+        .arg(rgba[1])
+        .arg(rgba[2]);
 }
 
 ColorLayerModel ImageViewBackend::colorLayerModel() const
@@ -1347,7 +2002,7 @@ QString ImageViewBackend::rangeChannelName() const
 
 bool ImageViewBackend::hasDisplayableImage() const
 {
-    return !m_widget->image().isNull();
+    return m_nativeTilesActive || !m_widget->image().isNull();
 }
 
 QImage ImageViewBackend::analysisSourceImage() const
