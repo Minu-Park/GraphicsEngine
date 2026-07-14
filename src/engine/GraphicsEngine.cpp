@@ -247,6 +247,30 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     refreshVisibleBackend();
 }
 
+void GraphicsEngine::setViewportOnly(const bool enabled)
+{
+    if (m_viewportOnly == enabled)
+    {
+        return;
+    }
+
+    m_viewportOnly = enabled;
+    if (m_viewportOnly)
+    {
+        applyViewportOnlyVisibility();
+        return;
+    }
+
+    // Rebuild the normal backend layout so source-control visibility follows
+    // the current display mode instead of a stale HMI-era widget state.
+    refreshVisibleBackend();
+}
+
+bool GraphicsEngine::isViewportOnly() const noexcept
+{
+    return m_viewportOnly;
+}
+
 void GraphicsEngine::loadFile(const QString& filePath)
 {
     // Loading a new file replaces the current scene instead of merging payloads.
@@ -1502,7 +1526,19 @@ void GraphicsEngine::refreshVisibleBackend()
     updateModeActions();
     rebuildToolBar();
     refreshStatusBar();
+    applyViewportOnlyVisibility();
 
+}
+
+void GraphicsEngine::applyViewportOnlyVisibility()
+{
+    const bool chromeVisible = !m_viewportOnly;
+    m_chrome->toolBar()->setVisible(chromeVisible);
+    m_chrome->statusBar()->setVisible(chromeVisible);
+    if (m_viewportOnly)
+    {
+        m_imageBackend->sourceControlsWidget()->setVisible(false);
+    }
 }
 
 void GraphicsEngine::rebuildToolBar()

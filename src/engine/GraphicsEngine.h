@@ -61,6 +61,14 @@ public:
      * Qt 부모 위젯이다. null이면 독립 위젯으로 생성된다.
      */
     explicit GraphicsEngine(QWidget* parent = nullptr);
+
+    /**
+     * Shows only the active 2D/3D viewport while retaining the engine object
+     * and its backend-owned interaction state.
+     */
+    void setViewportOnly(bool enabled);
+    [[nodiscard]] bool isViewportOnly() const noexcept;
+
     void loadFile(const QString& filePath);
 
     /**
@@ -200,6 +208,7 @@ private:
      * @brief 현재 scene data와 display mode 조합에 맞는 backend 화면을 갱신한다.
      */
     void refreshVisibleBackend();
+    void applyViewportOnlyVisibility();
 
     /**
      * @brief 현재 scene과 display mode 조합에 맞게 toolbar 구성을 다시 만든다.
@@ -343,6 +352,7 @@ private:
     QElapsedTimer m_frameRateTimer;
     QHash<QString, std::deque<ViewRateSample>> m_viewRateSamples;
     QTimer* m_statusRefreshTimer = nullptr;
+    bool m_viewportOnly = false;
     QString m_cachedFpsText;
     qint64 m_lastFpsRefreshMs = -1;
     std::uint64_t m_fileLoadSerial = 0;
