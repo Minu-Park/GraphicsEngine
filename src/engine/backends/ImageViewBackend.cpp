@@ -2,6 +2,7 @@
 
 #include "engine/color/ColorLayerCatalog.h"
 #include "graphics/image/ImageViewWidget.h"
+#include "engine/GraphicsFileDialog.h"
 
 #include <QDir>
 #include <QDebug>
@@ -1723,7 +1724,7 @@ void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
     }
 
     QWidget* parentWidget = dialogParent != nullptr ? dialogParent : m_widget;
-    const QString filePath = QFileDialog::getSaveFileName(parentWidget,
+    const QString filePath = GraphicsEngineFileDialog::saveFileName(parentWidget,
                                                           tr("Save current image"),
                                                           QDir::currentPath() + "/untitled.png",
                                                           tr("Image (*.png *.jpg *.bmp *.tif *.tiff)"));
