@@ -7,6 +7,7 @@
 #include "engine/analysis/AnalysisDataBuilder.h"
 #include "engine/analysis/AnalysisDialogManager.h"
 #include "engine/io/GraphicsInputFileLoader.h"
+#include "engine/GraphicsFileDialog.h"
 #include "engine/range/RangeFramePointCloudBuilder.h"
 
 #include <QDir>
@@ -1864,7 +1865,7 @@ void GraphicsEngine::setPointerStatusText(const QString& text)
 void GraphicsEngine::openFileFromDialog()
 {
     const QString imagePatterns = QStringLiteral("*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.webp");
-    const QString fileName = QFileDialog::getOpenFileName(
+    const QString fileName = GraphicsEngineFileDialog::openFileName(
         this,
         tr("Load a file"),
         QDir::currentPath(),
