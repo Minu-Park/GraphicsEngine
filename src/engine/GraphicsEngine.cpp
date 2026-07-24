@@ -1634,7 +1634,9 @@ bool GraphicsEngine::currentDisplayHasPayload() const noexcept
     case GraphicsDisplayMode::Range2D:
         return hasValidRangeFrame(m_sceneState);
     case GraphicsDisplayMode::Surface3D:
-        return hasValidRangeFrame(m_sceneState) || m_hasStandaloneSurfaceGeometryData || hasSurfaceMeshPayload();
+        return canBuildPointCloudFromRangeFrame()
+            || m_hasStandaloneSurfaceGeometryData
+            || hasSurfaceMeshPayload();
     case GraphicsDisplayMode::PointCloud3D:
         return hasPointCloudData();
     }
@@ -1675,7 +1677,9 @@ bool GraphicsEngine::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) co
     case GraphicsDisplayMode::Range2D:
         return hasValidRangeFrame(m_sceneState);
     case GraphicsDisplayMode::Surface3D:
-        return hasValidRangeFrame(m_sceneState) || m_hasStandaloneSurfaceGeometryData || hasSurfaceMeshPayload();
+        return canBuildPointCloudFromRangeFrame()
+            || m_hasStandaloneSurfaceGeometryData
+            || hasSurfaceMeshPayload();
     case GraphicsDisplayMode::PointCloud3D:
         return hasPointCloudData();
     }
