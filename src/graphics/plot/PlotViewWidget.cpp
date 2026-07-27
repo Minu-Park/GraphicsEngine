@@ -40,6 +40,13 @@ struct MeanAnnotation
     return QColor::fromHsv(color.hue(), std::min(220, color.saturation() + 20), std::max(120, color.value()));
 }
 
+[[nodiscard]] QColor plotStrokeColor(const QColor& color)
+{
+    QColor strokeColor = softenedLineColor(color);
+    strokeColor.setAlpha(200);
+    return strokeColor;
+}
+
 [[nodiscard]] std::optional<double> meanValue(const QVector<double>& values)
 {
     double sum = 0.0;
@@ -727,8 +734,6 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
     const LayoutMetrics layout = layoutMetrics();
     const QRectF plot = layout.plotRect;
 
-    drawProjectionAxisToggle(painter, layout);
-
     painter.setPen(Qt::NoPen);
     painter.setBrush(QColor(250, 251, 252));
     painter.drawRoundedRect(plot.adjusted(-0.5, -0.5, 0.5, 0.5), 3.0, 3.0);
@@ -779,7 +784,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
             }
 
             const QColor lineColor = softenedLineColor(plotLineColor(*series));
-            QPen meanPen(lineColor, 1.25, Qt::DashLine);
+            QPen meanPen(plotStrokeColor(plotLineColor(*series)), 1.25, Qt::DashLine);
             meanPen.setDashPattern({8.0, 5.0});
             meanPen.setCapStyle(Qt::RoundCap);
             painter.setPen(meanPen);
@@ -806,7 +811,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
             path.lineTo(mapToPlot(series->x[i], series->y[i], plot, range));
         }
 
-        QPen linePen(softenedLineColor(plotLineColor(*series)), 1.8);
+        QPen linePen(plotStrokeColor(plotLineColor(*series)), 1.8);
         linePen.setCapStyle(Qt::RoundCap);
         linePen.setJoinStyle(Qt::RoundJoin);
         painter.setPen(linePen);
@@ -841,6 +846,8 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
     }
 
     painter.restore();
+
+    drawProjectionAxisToggle(painter, layout);
 
     painter.setPen(QColor(86, 96, 106));
     painter.drawText(layout.minXRect,
