@@ -21,6 +21,7 @@ namespace
 {
 constexpr int kGridLineCount = 4;
 constexpr qreal kPlotVerticalStrokeInset = 2.0;
+constexpr qreal kMinimumXAxisLabelInset = 8.0;
 
 struct MeanAnnotation
 {
@@ -196,7 +197,7 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     const qreal minWidth = metrics.horizontalAdvance(minXText) + 12.0;
     const qreal maxWidth = metrics.horizontalAdvance(maxXText) + 12.0;
     const qreal axisY = layout.plotRect.bottom() + 5.0;
-    layout.minXRect = QRectF(layout.plotRect.left() - minWidth / 2.0,
+    layout.minXRect = QRectF(layout.plotRect.left() + kMinimumXAxisLabelInset - minWidth / 2.0,
                              axisY,
                              minWidth,
                              metrics.height());
