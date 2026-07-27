@@ -86,7 +86,9 @@ Notes:
 ### Analysis / Plot
 - Files: `engine/analysis/*`, `graphics/plot/*`, `LineProfileOverlayController`, `ImageViewWidget`.
 - sampling은 source image 또는 원본 `RangeFrame` 기준.
-- dialog ownership을 `GraphicsEngine`으로 되돌리지 않기.
+- `AnalysisPanelManager` owns embedded result tabs and visibility; keep `GraphicsEngine` focused on scene routing.
+- each new analysis request creates a comparison tab. Editing a Line Profile updates only its originating tab.
+- plot wheel zoom is X-axis by default; `Ctrl+wheel` is Y-axis. Drag-select zooms and `Fit`/double-click resets the range.
 - line 좌표 clamp 후 overlay/plot 동기화.
 - line-profile item/context menu는 `LineProfileOverlayController` 책임. `ImageViewWidget`으로 재흡수 금지.
 

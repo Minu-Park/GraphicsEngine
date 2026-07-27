@@ -168,9 +168,10 @@
 - `GraphicsEngine::installDefaultSurfaceFormat()` installs the QVTK default once per process. Direct widget construction uses the internal fallback; host apps that can add the engine after showing another window should call the same public API after `QApplication` construction and before visible widgets are created.
 
 ## Analysis / Plot
-- interaction request -> backend forwarding -> `GraphicsEngine::showAnalysisFromRequest()` -> `AnalysisDataBuilder` -> `AnalysisDialogManager`.
-- dialog ownership은 `AnalysisDialogManager`.
-- analysis dialogs are frameless/translucent `QDialog` shells with a 1px inner border inset and native-first titlebar movement.
+- interaction request -> backend forwarding -> `GraphicsEngine::showAnalysisFromRequest()` -> `AnalysisDataBuilder` -> `AnalysisPanelManager`.
+- `GraphicsEngine` composes the active backend and an initially hidden vertical-split `AnalysisPanel`; the panel remains inside the engine, above source controls and the statusbar.
+- `AnalysisPanelManager` owns dynamically created, closable result tabs. New analysis requests preserve prior results for comparison; Line Profile coordinate edits update their source tab only.
+- `PlotViewWidget` supports cursor-anchored X zoom with the wheel, Y zoom with `Ctrl+wheel`, drag-selection zoom, and `Fit`/double-click reset. Manual range selection survives incoming data updates.
 - line-profile overlay/context menu/request 생성은 `LineProfileOverlayController` 책임.
 - line 좌표는 overlay controller가 image bounds로 clamp하고, 외부 반영은 `ImageViewWidget::setLineProfileLineFromExternal()` 경로 사용.
 

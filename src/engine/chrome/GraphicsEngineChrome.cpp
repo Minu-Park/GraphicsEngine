@@ -12,6 +12,7 @@
 #include <QPalette>
 #include <QPixmap>
 #include <QScreen>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QSize>
 #include <QSizePolicy>
@@ -145,6 +146,7 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
     {
         m_toolBar->addAction(groupEndViewAction);
     }
+    m_toolBar->addAction(m_actionAnalysisPanel);
 
     auto* headerSpacer = new QWidget(m_toolBar);
     headerSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -561,6 +563,22 @@ void GraphicsEngineChrome::setToolbarSummary(const QString& modeText, const QStr
     Q_UNUSED(summaryText)
 }
 
+void GraphicsEngineChrome::setAnalysisPanelVisible(const bool visible)
+{
+    const QSignalBlocker blocker(m_actionAnalysisPanel);
+    m_actionAnalysisPanel->setChecked(visible);
+}
+
+void GraphicsEngineChrome::setAnalysisPanelAvailable(const bool available)
+{
+    const QSignalBlocker blocker(m_actionAnalysisPanel);
+    m_actionAnalysisPanel->setEnabled(available);
+    if (!available)
+    {
+        m_actionAnalysisPanel->setChecked(false);
+    }
+}
+
 void GraphicsEngineChrome::buildActions()
 {
     auto* modeActionGroup = new QActionGroup(this);
@@ -572,9 +590,11 @@ void GraphicsEngineChrome::buildActions()
     const QIcon rangeIcon(QStringLiteral(":/Resources/Icons/icons8-depth-48.png"));
     const QIcon surfaceIcon(QStringLiteral(":/Resources/Icons/icons8-right-view-48.png"));
     const QIcon pointCloudIcon(QStringLiteral(":/Resources/Icons/icons8-map-grid-48.png"));
+    const QIcon analysisIcon(QStringLiteral(":/Resources/Icons/icons8-statistics-48.png"));
 
     m_actionOpenFile = new QAction(openIcon, tr("Open"), this);
     m_actionSaveImage = new QAction(saveIcon, tr("Save"), this);
+    m_actionAnalysisPanel = new QAction(analysisIcon, tr("Analysis"), this);
     m_actionModeImage2D = new QAction(imageIcon, tr("Image"), this);
     m_actionModeRange2D = new QAction(rangeIcon, tr("Range"), this);
     m_actionModeSurface3D = new QAction(surfaceIcon, tr("Surface"), this);
@@ -583,6 +603,8 @@ void GraphicsEngineChrome::buildActions()
     m_actionModeRange2D->setCheckable(true);
     m_actionModeSurface3D->setCheckable(true);
     m_actionModePointCloud3D->setCheckable(true);
+    m_actionAnalysisPanel->setCheckable(true);
+    m_actionAnalysisPanel->setEnabled(false);
 
     modeActionGroup->addAction(m_actionModeImage2D);
     modeActionGroup->addAction(m_actionModeRange2D);
@@ -591,6 +613,10 @@ void GraphicsEngineChrome::buildActions()
 
     connect(m_actionOpenFile, &QAction::triggered, this, &GraphicsEngineChrome::openFileRequested);
     connect(m_actionSaveImage, &QAction::triggered, this, &GraphicsEngineChrome::saveImageRequested);
+    connect(m_actionAnalysisPanel,
+            &QAction::toggled,
+            this,
+            &GraphicsEngineChrome::analysisPanelVisibilityRequested);
     connect(m_actionModeImage2D, &QAction::triggered, this, [this]() { emit displayModeRequested(GraphicsDisplayMode::Image2D); });
     connect(m_actionModeRange2D, &QAction::triggered, this, [this]() { emit displayModeRequested(GraphicsDisplayMode::Range2D); });
     connect(m_actionModeSurface3D, &QAction::triggered, this, [this]() { emit displayModeRequested(GraphicsDisplayMode::Surface3D); });

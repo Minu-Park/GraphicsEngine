@@ -5,7 +5,7 @@
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/color/ColorLayerCatalog.h"
 #include "engine/analysis/AnalysisDataBuilder.h"
-#include "engine/analysis/AnalysisDialogManager.h"
+#include "engine/analysis/AnalysisPanelManager.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/range/RangeFramePointCloudBuilder.h"
@@ -17,6 +17,7 @@
 #include <QMetaObject>
 #include <QPalette>
 #include <QStackedLayout>
+#include <QSplitter>
 #include <QStatusBar>
 #include <QSurfaceFormat>
 #include <QThread>
@@ -105,7 +106,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     , m_chrome(new GraphicsEngineChrome(this))
     , m_imageBackend(new MultiSourceImageBackend(this))
     , m_vtkBackend(createVtkBackend(this))
-    , m_analysisDialogManager(new AnalysisDialogManager(this, this))
+    , m_analysisPanelManager(new AnalysisPanelManager(this, this))
     , m_statusRefreshTimer(new QTimer(this))
 {
     m_rootLayout->setSpacing(0);
@@ -119,8 +120,15 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     backendHost->setLayout(m_stackedLayout);
     // Chrome widgets are composed outside the backends so 2D/3D view modules
     // stay focused on payload rendering and interaction only.
+    m_viewSplitter = new QSplitter(Qt::Vertical, this);
+    m_viewSplitter->setObjectName(QStringLiteral("GraphicsEngineViewSplitter"));
+    m_viewSplitter->addWidget(backendHost);
+    m_viewSplitter->addWidget(m_analysisPanelManager->widget());
+    m_viewSplitter->setStretchFactor(0, 1);
+    m_viewSplitter->setStretchFactor(1, 0);
+
     m_rootLayout->addWidget(m_chrome->toolBar());
-    m_rootLayout->addWidget(backendHost, 1);
+    m_rootLayout->addWidget(m_viewSplitter, 1);
     m_rootLayout->addWidget(m_imageBackend->sourceControlsWidget());
     m_rootLayout->addWidget(m_chrome->statusBar());
 
@@ -168,10 +176,22 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
                     }
                 }, Qt::QueuedConnection);
             });
-    connect(m_analysisDialogManager,
-            &AnalysisDialogManager::lineProfileLineEdited,
+    connect(m_analysisPanelManager,
+            &AnalysisPanelManager::lineProfileLineEdited,
             this,
             &GraphicsEngine::updateLineProfileFromAnalysis);
+    connect(m_analysisPanelManager,
+            &AnalysisPanelManager::visibilityChanged,
+            m_chrome,
+            &GraphicsEngineChrome::setAnalysisPanelVisible);
+    connect(m_analysisPanelManager,
+            &AnalysisPanelManager::hasAnalysisChanged,
+            m_chrome,
+            &GraphicsEngineChrome::setAnalysisPanelAvailable);
+    connect(m_chrome,
+            &GraphicsEngineChrome::analysisPanelVisibilityRequested,
+            m_analysisPanelManager,
+            &AnalysisPanelManager::setPanelVisible);
     connect(m_vtkBackend, &VtkViewBackend::hoverInfoChanged, this, [this](const QString& text)
     {
         if (m_displayMode == GraphicsDisplayMode::Surface3D || m_displayMode == GraphicsDisplayMode::PointCloud3D)
@@ -1536,6 +1556,7 @@ void GraphicsEngine::applyViewportOnlyVisibility()
     const bool chromeVisible = !m_viewportOnly;
     m_chrome->toolBar()->setVisible(chromeVisible);
     m_chrome->statusBar()->setVisible(chromeVisible);
+    m_analysisPanelManager->setVisibilitySuppressed(m_viewportOnly);
     if (m_viewportOnly)
     {
         m_imageBackend->sourceControlsWidget()->setVisible(false);
@@ -1908,7 +1929,7 @@ void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
             request.roi = QRect(0, 0, frame.width, frame.height);
         }
 
-        m_analysisDialogManager->show(AnalysisDataBuilder::fromRangeFrame(frame, m_activeChannel, request));
+        m_analysisPanelManager->show(AnalysisDataBuilder::fromRangeFrame(frame, m_activeChannel, request));
         return;
     }
 
@@ -1923,7 +1944,7 @@ void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
         request.roi = QRect(QPoint(0, 0), image.size());
     }
 
-    m_analysisDialogManager->show(AnalysisDataBuilder::fromImage(image, request));
+    m_analysisPanelManager->show(AnalysisDataBuilder::fromImage(image, request));
 }
 
 void GraphicsEngine::updateLineProfileFromAnalysis(const QLine line)
@@ -1940,7 +1961,7 @@ void GraphicsEngine::updateLineProfileFromAnalysis(const QLine line)
         {
             m_imageBackend->setLineProfileLine(data.line);
         }
-        m_analysisDialogManager->show(data);
+        m_analysisPanelManager->show(data);
         return;
     }
 
@@ -1959,12 +1980,12 @@ void GraphicsEngine::updateLineProfileFromAnalysis(const QLine line)
     {
         m_imageBackend->setLineProfileLine(data.line);
     }
-    m_analysisDialogManager->show(data);
+    m_analysisPanelManager->show(data);
 }
 
 void GraphicsEngine::closeActiveAnalysisViews()
 {
-    m_analysisDialogManager->closeAll();
+    m_analysisPanelManager->closeAll();
 }
 
 bool GraphicsEngine::has2DData() const noexcept

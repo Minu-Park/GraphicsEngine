@@ -15,6 +15,7 @@
 
 class QLabel;
 class QSpinBox;
+class QWheelEvent;
 
 class PlotViewWidget final : public QWidget
 {
@@ -24,6 +25,7 @@ public:
     explicit PlotViewWidget(QWidget* parent = nullptr);
 
     void setAnalysisData(const AnalysisData& data);
+    void resetView();
 
 signals:
     void lineProfileLineEdited(QLine line);
@@ -32,6 +34,9 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void leaveEvent(QEvent* event) override;
 
@@ -65,6 +70,7 @@ private:
     [[nodiscard]] QVector<const AnalysisSeries*> activeSeries() const;
     [[nodiscard]] QPointF mapToPlot(double x, double y, const QRectF& plot, const AxisRange& range) const;
     [[nodiscard]] double plotToX(double plotX, const QRectF& plot, const AxisRange& range) const;
+    [[nodiscard]] double plotToY(double plotY, const QRectF& plot, const AxisRange& range) const;
     [[nodiscard]] QString formatAxisValue(double value) const;
     [[nodiscard]] bool hasProjectionAxisToggle() const noexcept;
     [[nodiscard]] bool hasLineProfileControls() const noexcept;
@@ -73,6 +79,7 @@ private:
     void updateLineProfileControlGeometry();
     void emitLineProfileLineEdited();
     void updateHover(const QPoint& position);
+    void setViewRange(AxisRange range);
 
     AnalysisData m_data;
     QPoint m_hoverPosition;
@@ -81,6 +88,11 @@ private:
     mutable AxisRange m_cachedAxisRange;
     mutable AnalysisSeriesRole m_cachedAxisRole = AnalysisSeriesRole::Default;
     mutable bool m_axisRangeDirty = true;
+    AxisRange m_viewRange;
+    mutable bool m_viewRangeActive = false;
+    QPoint m_zoomSelectionStart;
+    QPoint m_zoomSelectionEnd;
+    bool m_zoomSelectionActive = false;
     QSpinBox* m_lineX1 = nullptr;
     QSpinBox* m_lineY1 = nullptr;
     QSpinBox* m_lineX2 = nullptr;

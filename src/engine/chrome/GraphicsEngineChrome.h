@@ -60,6 +60,8 @@ public:
                         const QString& zoomText,
                         const QString& fpsText);
     void setToolbarSummary(const QString& modeText, const QString& summaryText);
+    void setAnalysisPanelVisible(bool visible);
+    void setAnalysisPanelAvailable(bool available);
 
 signals:
     void openFileRequested();
@@ -67,6 +69,7 @@ signals:
     void displayModeRequested(GraphicsDisplayMode mode);
     void colorViewRequested(ImageColorView view);
     void rangeChannelRequested(RangeFrameChannel channel);
+    void analysisPanelVisibilityRequested(bool visible);
 
 private:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -99,6 +102,7 @@ private:
     QWidgetAction* m_toolbarBrandAction = nullptr;
     QAction* m_actionOpenFile = nullptr;
     QAction* m_actionSaveImage = nullptr;
+    QAction* m_actionAnalysisPanel = nullptr;
     QAction* m_actionModeImage2D = nullptr;
     QAction* m_actionModeRange2D = nullptr;
     QAction* m_actionModeSurface3D = nullptr;

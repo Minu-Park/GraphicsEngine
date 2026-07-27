@@ -5,7 +5,7 @@
  * @brief Defines analysis request, plot series, statistics, and render data structures.
  *
  * This is the analysis data contract between ImageViewWidget, AnalysisDataBuilder,
- * PlotViewWidget, StatisticsTableWidget, and AnalysisDialogManager.
+ * PlotViewWidget, StatisticsTableWidget, and AnalysisPanelManager.
  */
 
 #include "engine/GraphicsSceneTypes.h"
