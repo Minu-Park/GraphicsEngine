@@ -25,9 +25,10 @@
 
 class QAction;
 class QStackedLayout;
+class QSplitter;
 class QVBoxLayout;
 class GraphicsEngineChrome;
-class AnalysisDialogManager;
+class AnalysisPanelManager;
 class MultiSourceImageBackend;
 class VtkViewBackend;
 
@@ -337,10 +338,11 @@ private:
 
     QVBoxLayout* m_rootLayout = nullptr;
     QStackedLayout* m_stackedLayout = nullptr;
+    QSplitter* m_viewSplitter = nullptr;
     GraphicsEngineChrome* m_chrome = nullptr;
     MultiSourceImageBackend* m_imageBackend = nullptr;
     VtkViewBackend* m_vtkBackend = nullptr;
-    AnalysisDialogManager* m_analysisDialogManager = nullptr;
+    AnalysisPanelManager* m_analysisPanelManager = nullptr;
     QString m_pointerStatusText;
     QString m_imageSourcePixelText;
     struct ViewRateSample

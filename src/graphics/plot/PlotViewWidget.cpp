@@ -9,6 +9,7 @@
 #include <QStringList>
 #include <QSpinBox>
 #include <QToolTip>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -110,6 +111,19 @@ void PlotViewWidget::setAnalysisData(const AnalysisData& data)
     update();
 }
 
+void PlotViewWidget::resetView()
+{
+    if (!m_viewRangeActive)
+    {
+        return;
+    }
+
+    m_viewRangeActive = false;
+    m_hoverIndex = -1;
+    QToolTip::hideText();
+    update();
+}
+
 QRectF PlotViewWidget::plotRect() const
 {
     return layoutMetrics().plotRect;
@@ -202,7 +216,7 @@ PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
         : AnalysisSeriesRole::Default;
     if (!m_axisRangeDirty && m_cachedAxisRole == activeRole)
     {
-        return m_cachedAxisRange;
+        return m_viewRangeActive ? m_viewRange : m_cachedAxisRange;
     }
 
     AxisRange range;
@@ -229,6 +243,7 @@ PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
         m_cachedAxisRange = {};
         m_cachedAxisRole = activeRole;
         m_axisRangeDirty = false;
+        m_viewRangeActive = false;
         return m_cachedAxisRange;
     }
     if (m_data.hasXRange)
@@ -249,7 +264,7 @@ PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
     m_cachedAxisRange = range;
     m_cachedAxisRole = activeRole;
     m_axisRangeDirty = false;
-    return m_cachedAxisRange;
+    return m_viewRangeActive ? m_viewRange : m_cachedAxisRange;
 }
 
 QVector<const AnalysisSeries*> PlotViewWidget::activeSeries() const
@@ -285,6 +300,11 @@ QPointF PlotViewWidget::mapToPlot(const double x,
 double PlotViewWidget::plotToX(const double plotX, const QRectF& plot, const AxisRange& range) const
 {
     return range.minX + (plotX - plot.left()) / plot.width() * (range.maxX - range.minX);
+}
+
+double PlotViewWidget::plotToY(const double plotY, const QRectF& plot, const AxisRange& range) const
+{
+    return range.minY + (plot.bottom() - plotY) / plot.height() * (range.maxY - range.minY);
 }
 
 QString PlotViewWidget::formatAxisValue(const double value) const
@@ -345,6 +365,14 @@ void PlotViewWidget::drawProjectionAxisToggle(QPainter& painter, const LayoutMet
 
 void PlotViewWidget::mouseMoveEvent(QMouseEvent* event)
 {
+    if (m_zoomSelectionActive)
+    {
+        m_zoomSelectionEnd = event->position().toPoint();
+        update();
+        event->accept();
+        return;
+    }
+
     updateHover(event->position().toPoint());
     QWidget::mouseMoveEvent(event);
 }
@@ -359,6 +387,7 @@ void PlotViewWidget::mousePressEvent(QMouseEvent* event)
             m_projectionAxis = Qt::Horizontal;
             m_hoverIndex = -1;
             m_axisRangeDirty = true;
+            m_viewRangeActive = false;
             QToolTip::hideText();
             update();
             return;
@@ -368,19 +397,125 @@ void PlotViewWidget::mousePressEvent(QMouseEvent* event)
             m_projectionAxis = Qt::Vertical;
             m_hoverIndex = -1;
             m_axisRangeDirty = true;
+            m_viewRangeActive = false;
             QToolTip::hideText();
             update();
             return;
         }
     }
 
+    if (event->button() == Qt::LeftButton && plotRect().contains(event->position()))
+    {
+        m_zoomSelectionStart = event->position().toPoint();
+        m_zoomSelectionEnd = m_zoomSelectionStart;
+        m_zoomSelectionActive = true;
+        QToolTip::hideText();
+        event->accept();
+        return;
+    }
+
     QWidget::mousePressEvent(event);
+}
+
+void PlotViewWidget::mouseReleaseEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton && m_zoomSelectionActive)
+    {
+        const QRectF plot = plotRect();
+        const QRect selection = QRect(m_zoomSelectionStart, m_zoomSelectionEnd).normalized();
+        m_zoomSelectionActive = false;
+
+        if (selection.width() >= 6 && selection.height() >= 6)
+        {
+            const AxisRange range = axisRange();
+            AxisRange selected = range;
+            selected.minX = plotToX(std::max(plot.left(), static_cast<qreal>(selection.left())), plot, range);
+            selected.maxX = plotToX(std::min(plot.right(), static_cast<qreal>(selection.right())), plot, range);
+            selected.minY = plotToY(std::min(plot.bottom(), static_cast<qreal>(selection.bottom())), plot, range);
+            selected.maxY = plotToY(std::max(plot.top(), static_cast<qreal>(selection.top())), plot, range);
+            setViewRange(selected);
+        }
+        updateHover(event->position().toPoint());
+        event->accept();
+        return;
+    }
+
+    QWidget::mouseReleaseEvent(event);
+}
+
+void PlotViewWidget::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    if (event->button() == Qt::LeftButton && plotRect().contains(event->position()))
+    {
+        resetView();
+        event->accept();
+        return;
+    }
+
+    QWidget::mouseDoubleClickEvent(event);
+}
+
+void PlotViewWidget::wheelEvent(QWheelEvent* event)
+{
+    const QRectF plot = plotRect();
+    if (!plot.contains(event->position()))
+    {
+        QWidget::wheelEvent(event);
+        return;
+    }
+
+    const int delta = event->angleDelta().y();
+    const AxisRange range = axisRange();
+    if (delta == 0 || !range.valid)
+    {
+        event->ignore();
+        return;
+    }
+
+    const double scale = std::pow(1.2, static_cast<double>(delta) / 120.0);
+    AxisRange zoomed = range;
+    if (event->modifiers().testFlag(Qt::ControlModifier))
+    {
+        const double anchor = plotToY(event->position().y(), plot, range);
+        const double span = (range.maxY - range.minY) / scale;
+        const double factor = (anchor - range.minY) / (range.maxY - range.minY);
+        zoomed.minY = anchor - (span * factor);
+        zoomed.maxY = zoomed.minY + span;
+    }
+    else
+    {
+        const double anchor = plotToX(event->position().x(), plot, range);
+        const double span = (range.maxX - range.minX) / scale;
+        const double factor = (anchor - range.minX) / (range.maxX - range.minX);
+        zoomed.minX = anchor - (span * factor);
+        zoomed.maxX = zoomed.minX + span;
+    }
+
+    setViewRange(zoomed);
+    event->accept();
 }
 
 void PlotViewWidget::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
     updateLineProfileControlGeometry();
+}
+
+void PlotViewWidget::setViewRange(AxisRange range)
+{
+    if (!std::isfinite(range.minX) || !std::isfinite(range.maxX)
+        || !std::isfinite(range.minY) || !std::isfinite(range.maxY)
+        || range.maxX <= range.minX || range.maxY <= range.minY)
+    {
+        return;
+    }
+
+    range.valid = true;
+    m_viewRange = range;
+    m_viewRangeActive = true;
+    m_hoverIndex = -1;
+    QToolTip::hideText();
+    update();
 }
 
 void PlotViewWidget::leaveEvent(QEvent* event)
@@ -665,6 +800,15 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         linePen.setJoinStyle(Qt::RoundJoin);
         painter.setPen(linePen);
         painter.drawPath(path);
+    }
+
+    if (m_zoomSelectionActive)
+    {
+        const QRect selection = QRect(m_zoomSelectionStart, m_zoomSelectionEnd).normalized();
+        const QRectF selectionRect = plot.intersected(QRectF(selection));
+        painter.setBrush(QColor(47, 98, 190, 32));
+        painter.setPen(QPen(QColor(47, 98, 190), 1, Qt::DashLine));
+        painter.drawRect(selectionRect);
     }
 
     if (m_hoverIndex >= 0 && plot.contains(m_hoverPosition))

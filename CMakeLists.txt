@@ -90,8 +90,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/io/GraphicsInputFileLoader.h
     src/engine/analysis/AnalysisDataBuilder.cpp
     src/engine/analysis/AnalysisDataBuilder.h
-    src/engine/analysis/AnalysisDialogManager.cpp
-    src/engine/analysis/AnalysisDialogManager.h
+    src/engine/analysis/AnalysisPanelManager.cpp
+    src/engine/analysis/AnalysisPanelManager.h
     src/engine/analysis/AnalysisTypes.h
     src/graphics/data/GraphicsData.h
     src/graphics/data/GraphicsRenderOptions.h
