@@ -4,6 +4,8 @@
 #include "graphics/plot/StatisticsTableWidget.h"
 
 #include <QTabWidget>
+#include <QTabBar>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 AnalysisPanelManager::AnalysisPanelManager(QWidget* panelParent, QObject* parent)
@@ -19,32 +21,8 @@ AnalysisPanelManager::AnalysisPanelManager(QWidget* panelParent, QObject* parent
     rootLayout->setObjectName(QStringLiteral("AnalysisPanelRootLayout"));
 
     m_tabs->setObjectName(QStringLiteral("AnalysisPanelTabs"));
-    m_tabs->setTabsClosable(true);
     m_tabs->setMovable(true);
     rootLayout->addWidget(m_tabs);
-
-    connect(m_tabs, &QTabWidget::tabCloseRequested, this, [this](const int index)
-    {
-        QWidget* const tab = m_tabs->widget(index);
-        if (tab == nullptr)
-        {
-            return;
-        }
-
-        if (tab == m_lineProfileUpdateTarget)
-        {
-            m_lineProfileUpdateTarget = nullptr;
-        }
-        m_tabs->removeTab(index);
-        delete tab;
-        if (m_tabs->count() == 0 && m_hasAnalysis)
-        {
-            m_hasAnalysis = false;
-            m_requestedVisible = false;
-            applyVisibility();
-            emit hasAnalysisChanged(false);
-        }
-    });
 }
 
 QWidget* AnalysisPanelManager::widget() const noexcept
@@ -166,11 +144,54 @@ QString AnalysisPanelManager::uniqueTabTitle(const QString& baseTitle) const
     }
 }
 
+void AnalysisPanelManager::addTabCloseButton(const int index, QWidget* const tab)
+{
+    auto* closeButton = new QToolButton(m_tabs->tabBar());
+    closeButton->setObjectName(QStringLiteral("AnalysisTabCloseButton"));
+    closeButton->setText(QStringLiteral("×"));
+    closeButton->setToolTip(tr("Close analysis"));
+    closeButton->setAutoRaise(true);
+    closeButton->setFocusPolicy(Qt::NoFocus);
+    connect(closeButton, &QToolButton::clicked, this, [this, tabPage = QPointer<QWidget>(tab)]
+    {
+        const int tabIndex = m_tabs->indexOf(tabPage);
+        if (tabIndex >= 0)
+        {
+            closeTab(tabIndex);
+        }
+    });
+    m_tabs->tabBar()->setTabButton(index, QTabBar::RightSide, closeButton);
+}
+
+void AnalysisPanelManager::closeTab(const int index)
+{
+    QWidget* const tab = m_tabs->widget(index);
+    if (tab == nullptr)
+    {
+        return;
+    }
+
+    if (tab == m_lineProfileUpdateTarget)
+    {
+        m_lineProfileUpdateTarget = nullptr;
+    }
+    m_tabs->removeTab(index);
+    delete tab;
+    if (m_tabs->count() == 0 && m_hasAnalysis)
+    {
+        m_hasAnalysis = false;
+        m_requestedVisible = false;
+        applyVisibility();
+        emit hasAnalysisChanged(false);
+    }
+}
+
 void AnalysisPanelManager::addPlotTab(const AnalysisData& data)
 {
     auto* plot = new PlotViewWidget(m_tabs);
     plot->setAnalysisData(data);
     const int index = m_tabs->addTab(plot, uniqueTabTitle(data.title));
+    addTabCloseButton(index, plot);
     m_tabs->setCurrentIndex(index);
 
     if (data.mode == AnalysisMode::LineProfile)
@@ -188,5 +209,6 @@ void AnalysisPanelManager::addStatisticsTab(const AnalysisData& data)
     auto* statistics = new StatisticsTableWidget(m_tabs);
     statistics->setAnalysisData(data);
     const int index = m_tabs->addTab(statistics, uniqueTabTitle(data.title));
+    addTabCloseButton(index, statistics);
     m_tabs->setCurrentIndex(index);
 }

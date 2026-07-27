@@ -36,6 +36,8 @@ signals:
 
 private:
     [[nodiscard]] QString uniqueTabTitle(const QString& baseTitle) const;
+    void addTabCloseButton(int index, QWidget* tab);
+    void closeTab(int index);
     void addPlotTab(const AnalysisData& data);
     void addStatisticsTab(const AnalysisData& data);
     void applyVisibility();
