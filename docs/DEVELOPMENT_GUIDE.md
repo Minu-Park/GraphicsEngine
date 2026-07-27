@@ -91,6 +91,7 @@ Notes:
 - plot wheel zoom is X-axis by default; `Ctrl+wheel` is Y-axis. Drag-select zooms and `Reset`/double-click resets the range.
 - plot titles are represented by result tabs, not repeated inside plot surfaces. Series legends occupy the plot's upper-left aligned with Reset; Line Profile coordinates use a compact `P1 X Y  P2 X Y` row.
 - plot strokes retain a 2px vertical inset while axis values remain exact, so extrema do not clip at the plot border.
+- the minimum X-axis label is inset from the plot edge to keep its text clear of the Y-axis area.
 - line 좌표 clamp 후 overlay/plot 동기화.
 - line-profile item/context menu는 `LineProfileOverlayController` 책임. `ImageViewWidget`으로 재흡수 금지.
 
