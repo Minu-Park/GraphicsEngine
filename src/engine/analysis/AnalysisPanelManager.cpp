@@ -9,40 +9,10 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
-#include <algorithm>
-
-namespace
-{
-class AnalysisTabBar final : public QTabBar
-{
-public:
-    using QTabBar::QTabBar;
-
-    [[nodiscard]] QSize tabSizeHint(const int index) const override
-    {
-        const QSize defaultSize = QTabBar::tabSizeHint(index);
-        const QWidget* const closeButton = tabButton(index, QTabBar::RightSide);
-        const int closeWidth = closeButton == nullptr ? 0 : closeButton->sizeHint().width();
-        const int contentWidth = fontMetrics().horizontalAdvance(tabText(index)) + closeWidth + 8;
-        return QSize(std::min(defaultSize.width(), contentWidth), defaultSize.height());
-    }
-};
-
-class AnalysisTabWidget final : public QTabWidget
-{
-public:
-    explicit AnalysisTabWidget(QWidget* const parent)
-        : QTabWidget(parent)
-    {
-        setTabBar(new AnalysisTabBar(this));
-    }
-};
-}
-
 AnalysisPanelManager::AnalysisPanelManager(QWidget* panelParent, QObject* parent)
     : QObject(parent)
     , m_panel(new QWidget(panelParent))
-    , m_tabs(new AnalysisTabWidget(m_panel))
+    , m_tabs(new QTabWidget(m_panel))
 {
     m_panel->setObjectName(QStringLiteral("AnalysisPanel"));
     m_panel->setMinimumHeight(120);
