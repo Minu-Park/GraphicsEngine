@@ -30,6 +30,7 @@ class QVBoxLayout;
 class GraphicsEngineChrome;
 class AnalysisPanelManager;
 class MultiSourceImageBackend;
+class PlotViewWidget;
 class VtkViewBackend;
 
 /**
@@ -282,7 +283,7 @@ private:
      */
     void saveCurrent2DImage();
     void showAnalysisFromRequest(AnalysisRequest request);
-    void updateLineProfileFromAnalysis(QLine line);
+    void updateLineProfileFromAnalysis(PlotViewWidget* source, QLine line);
     void closeActiveAnalysisViews();
 
     /**

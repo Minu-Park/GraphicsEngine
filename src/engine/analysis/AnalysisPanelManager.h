@@ -8,8 +8,6 @@
 #include "engine/analysis/AnalysisTypes.h"
 
 #include <QObject>
-#include <QPointer>
-
 class QTabWidget;
 class QWidget;
 class PlotViewWidget;
@@ -25,12 +23,13 @@ public:
     [[nodiscard]] bool isPanelVisible() const noexcept;
 
     void show(const AnalysisData& data);
+    void updateLineProfile(PlotViewWidget* target, const AnalysisData& data);
     void setPanelVisible(bool visible);
     void setVisibilitySuppressed(bool suppressed);
     void closeAll();
 
 signals:
-    void lineProfileLineEdited(QLine line);
+    void lineProfileLineEdited(PlotViewWidget* source, QLine line);
     void visibilityChanged(bool visible);
     void hasAnalysisChanged(bool available);
 
@@ -45,7 +44,6 @@ private:
 private:
     QWidget* m_panel = nullptr;
     QTabWidget* m_tabs = nullptr;
-    QPointer<PlotViewWidget> m_lineProfileUpdateTarget;
     bool m_hasAnalysis = false;
     bool m_requestedVisible = false;
     bool m_visibilitySuppressed = false;

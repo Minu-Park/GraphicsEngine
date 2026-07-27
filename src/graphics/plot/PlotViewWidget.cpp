@@ -395,10 +395,15 @@ void PlotViewWidget::drawProjectionAxisToggle(QPainter& painter, const LayoutMet
 
 void PlotViewWidget::mouseMoveEvent(QMouseEvent* event)
 {
-    if (m_zoomSelectionActive)
+    if (m_xPanActive)
     {
-        m_zoomSelectionEnd = event->position().toPoint();
-        update();
+        const QRectF plot = plotRect();
+        const double deltaX = (event->position().x() - m_xPanStart.x())
+            / plot.width() * (m_xPanRange.maxX - m_xPanRange.minX);
+        AxisRange panned = m_xPanRange;
+        panned.minX -= deltaX;
+        panned.maxX -= deltaX;
+        setViewRange(panned);
         event->accept();
         return;
     }
@@ -436,9 +441,9 @@ void PlotViewWidget::mousePressEvent(QMouseEvent* event)
 
     if (event->button() == Qt::LeftButton && plotRect().contains(event->position()))
     {
-        m_zoomSelectionStart = event->position().toPoint();
-        m_zoomSelectionEnd = m_zoomSelectionStart;
-        m_zoomSelectionActive = true;
+        m_xPanStart = event->position().toPoint();
+        m_xPanRange = axisRange();
+        m_xPanActive = m_xPanRange.valid;
         QToolTip::hideText();
         event->accept();
         return;
@@ -449,22 +454,9 @@ void PlotViewWidget::mousePressEvent(QMouseEvent* event)
 
 void PlotViewWidget::mouseReleaseEvent(QMouseEvent* event)
 {
-    if (event->button() == Qt::LeftButton && m_zoomSelectionActive)
+    if (event->button() == Qt::LeftButton && m_xPanActive)
     {
-        const QRectF plot = plotRect();
-        const QRect selection = QRect(m_zoomSelectionStart, m_zoomSelectionEnd).normalized();
-        m_zoomSelectionActive = false;
-
-        if (selection.width() >= 6 && selection.height() >= 6)
-        {
-            const AxisRange range = axisRange();
-            AxisRange selected = range;
-            selected.minX = plotToX(std::max(plot.left(), static_cast<qreal>(selection.left())), plot, range);
-            selected.maxX = plotToX(std::min(plot.right(), static_cast<qreal>(selection.right())), plot, range);
-            selected.minY = plotToY(std::min(plot.bottom(), static_cast<qreal>(selection.bottom())), plot, range);
-            selected.maxY = plotToY(std::max(plot.top(), static_cast<qreal>(selection.top())), plot, range);
-            setViewRange(selected);
-        }
+        m_xPanActive = false;
         updateHover(event->position().toPoint());
         event->accept();
         return;
@@ -503,23 +495,17 @@ void PlotViewWidget::wheelEvent(QWheelEvent* event)
     }
 
     const double scale = std::pow(1.2, static_cast<double>(delta) / 120.0);
+    const double anchorX = plotToX(event->position().x(), plot, range);
+    const double anchorY = plotToY(event->position().y(), plot, range);
+    const double spanX = (range.maxX - range.minX) / scale;
+    const double spanY = (range.maxY - range.minY) / scale;
+    const double factorX = (anchorX - range.minX) / (range.maxX - range.minX);
+    const double factorY = (anchorY - range.minY) / (range.maxY - range.minY);
     AxisRange zoomed = range;
-    if (event->modifiers().testFlag(Qt::ControlModifier))
-    {
-        const double anchor = plotToY(event->position().y(), plot, range);
-        const double span = (range.maxY - range.minY) / scale;
-        const double factor = (anchor - range.minY) / (range.maxY - range.minY);
-        zoomed.minY = anchor - (span * factor);
-        zoomed.maxY = zoomed.minY + span;
-    }
-    else
-    {
-        const double anchor = plotToX(event->position().x(), plot, range);
-        const double span = (range.maxX - range.minX) / scale;
-        const double factor = (anchor - range.minX) / (range.maxX - range.minX);
-        zoomed.minX = anchor - (span * factor);
-        zoomed.maxX = zoomed.minX + span;
-    }
+    zoomed.minX = anchorX - (spanX * factorX);
+    zoomed.maxX = zoomed.minX + spanX;
+    zoomed.minY = anchorY - (spanY * factorY);
+    zoomed.maxY = zoomed.minY + spanY;
 
     setViewRange(zoomed);
     event->accept();
@@ -816,15 +802,6 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         linePen.setJoinStyle(Qt::RoundJoin);
         painter.setPen(linePen);
         painter.drawPath(path);
-    }
-
-    if (m_zoomSelectionActive)
-    {
-        const QRect selection = QRect(m_zoomSelectionStart, m_zoomSelectionEnd).normalized();
-        const QRectF selectionRect = plot.intersected(QRectF(selection));
-        painter.setBrush(QColor(47, 98, 190, 32));
-        painter.setPen(QPen(QColor(47, 98, 190), 1, Qt::DashLine));
-        painter.drawRect(selectionRect);
     }
 
     if (m_hoverIndex >= 0 && plot.contains(m_hoverPosition))
