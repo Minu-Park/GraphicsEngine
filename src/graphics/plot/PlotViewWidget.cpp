@@ -871,6 +871,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                          Qt::AlignRight | Qt::AlignVCenter,
                          annotation.label);
     }
+    painter.setPen(QColor(86, 96, 106));
     painter.save();
     painter.translate(18, plot.center().y());
     painter.rotate(-90);
