@@ -144,7 +144,6 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
 {
     const QFontMetricsF metrics(font());
     const qreal bottomAxisHeight = metrics.height() + 8.0;
-    const qreal legendHeight = metrics.height() + 10.0;
     const qreal controlRowHeight = hasLineProfileControls() ? 30.0 : 0.0;
     const AxisRange range = axisRange();
     const QString minXText = formatAxisValue(range.minX);
@@ -168,7 +167,7 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     const qreal left = std::max<qreal>(58.0, yValueWidth + 34.0);
     const qreal right = 26.0;
     const qreal top = 8.0;
-    const qreal bottom = bottomAxisHeight + legendHeight + controlRowHeight + 8.0;
+    const qreal bottom = bottomAxisHeight + controlRowHeight + 8.0;
 
     LayoutMetrics layout;
     layout.plotRect = QRectF(left,
@@ -216,9 +215,10 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
                              layout.plotRect.bottom() - metrics.height() / 2.0,
                              yValueWidth,
                              metrics.height());
-    layout.legendRect = QRectF(layout.plotRect.left(),
-                               axisY + metrics.height() + 5.0,
-                               layout.plotRect.width(),
+    const qreal legendRight = layout.resetRect.left() - 8.0;
+    layout.legendRect = QRectF(layout.plotRect.left() + 8.0,
+                               layout.plotRect.top() + 3.0,
+                               std::max<qreal>(1.0, legendRight - layout.plotRect.left() - 8.0),
                                metrics.height() + 6.0);
     return layout;
 }
@@ -590,7 +590,8 @@ void PlotViewWidget::updateLineProfileControlGeometry()
     const int gap = 4;
     const int groupGap = 10;
     const int labelWidth = 24;
-    const int controlY = static_cast<int>(std::round(layout.legendRect.bottom() + 4.0));
+    const int controlY = static_cast<int>(std::round(layout.plotRect.bottom() +
+                                                      QFontMetricsF(font()).height() + 10.0));
     const int left = static_cast<int>(std::ceil(layout.plotRect.left()));
     const int availableWidth = std::max(1, static_cast<int>(std::floor(layout.plotRect.width())));
     const int fixedWidth = (gap * 2) + groupGap + (labelWidth * 2);
@@ -869,6 +870,8 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                      m_data.yLabel);
     painter.restore();
 
+    painter.save();
+    painter.setClipRect(layout.legendRect);
     qreal legendX = layout.legendRect.left();
     const qreal legendY = layout.legendRect.center().y();
     for (const AnalysisSeries* series : seriesList)
@@ -888,4 +891,5 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                          series->name);
         legendX += 24.0 + textWidth + 20.0;
     }
+    painter.restore();
 }

@@ -89,7 +89,7 @@ Notes:
 - `AnalysisPanelManager` owns embedded result tabs and visibility; keep `GraphicsEngine` focused on scene routing.
 - each new analysis request creates a comparison tab. Editing a Line Profile updates only its originating tab.
 - plot wheel zoom is X-axis by default; `Ctrl+wheel` is Y-axis. Drag-select zooms and `Reset`/double-click resets the range.
-- plot titles are represented by result tabs, not repeated inside plot surfaces. Line Profile coordinates use a compact `P1 X Y  P2 X Y` row.
+- plot titles are represented by result tabs, not repeated inside plot surfaces. Series legends occupy the plot's upper-left; Line Profile coordinates use a compact `P1 X Y  P2 X Y` row.
 - line 좌표 clamp 후 overlay/plot 동기화.
 - line-profile item/context menu는 `LineProfileOverlayController` 책임. `ImageViewWidget`으로 재흡수 금지.
 
