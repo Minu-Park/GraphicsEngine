@@ -20,6 +20,7 @@
 namespace
 {
 constexpr int kGridLineCount = 4;
+constexpr qreal kPlotVerticalStrokeInset = 2.0;
 
 struct MeanAnnotation
 {
@@ -307,7 +308,10 @@ QPointF PlotViewWidget::mapToPlot(const double x,
                                    const AxisRange& range) const
 {
     const double px = plot.left() + (x - range.minX) / (range.maxX - range.minX) * plot.width();
-    const double py = plot.bottom() - (y - range.minY) / (range.maxY - range.minY) * plot.height();
+    const qreal verticalInset = std::min(kPlotVerticalStrokeInset, plot.height() / 4.0);
+    const qreal dataTop = plot.top() + verticalInset;
+    const qreal dataBottom = plot.bottom() - verticalInset;
+    const double py = dataBottom - (y - range.minY) / (range.maxY - range.minY) * (dataBottom - dataTop);
     return QPointF(px, py);
 }
 
@@ -318,7 +322,11 @@ double PlotViewWidget::plotToX(const double plotX, const QRectF& plot, const Axi
 
 double PlotViewWidget::plotToY(const double plotY, const QRectF& plot, const AxisRange& range) const
 {
-    return range.minY + (plot.bottom() - plotY) / plot.height() * (range.maxY - range.minY);
+    const qreal verticalInset = std::min(kPlotVerticalStrokeInset, plot.height() / 4.0);
+    const qreal dataTop = plot.top() + verticalInset;
+    const qreal dataBottom = plot.bottom() - verticalInset;
+    const qreal boundedPlotY = std::clamp(static_cast<qreal>(plotY), dataTop, dataBottom);
+    return range.minY + (dataBottom - boundedPlotY) / (dataBottom - dataTop) * (range.maxY - range.minY);
 }
 
 QString PlotViewWidget::formatAxisValue(const double value) const
