@@ -92,9 +92,9 @@ private:
     mutable bool m_axisRangeDirty = true;
     AxisRange m_viewRange;
     mutable bool m_viewRangeActive = false;
-    QPoint m_zoomSelectionStart;
-    QPoint m_zoomSelectionEnd;
-    bool m_zoomSelectionActive = false;
+    QPoint m_xPanStart;
+    AxisRange m_xPanRange;
+    bool m_xPanActive = false;
     QSpinBox* m_lineX1 = nullptr;
     QSpinBox* m_lineY1 = nullptr;
     QSpinBox* m_lineX2 = nullptr;

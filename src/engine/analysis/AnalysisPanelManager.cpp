@@ -37,13 +37,7 @@ bool AnalysisPanelManager::isPanelVisible() const noexcept
 
 void AnalysisPanelManager::show(const AnalysisData& data)
 {
-    if (data.mode == AnalysisMode::LineProfile && !m_lineProfileUpdateTarget.isNull())
-    {
-        m_lineProfileUpdateTarget->setAnalysisData(data);
-        m_tabs->setCurrentWidget(m_lineProfileUpdateTarget);
-        m_lineProfileUpdateTarget = nullptr;
-    }
-    else if (data.mode == AnalysisMode::Statistics)
+    if (data.mode == AnalysisMode::Statistics)
     {
         addStatisticsTab(data);
     }
@@ -57,6 +51,20 @@ void AnalysisPanelManager::show(const AnalysisData& data)
         m_hasAnalysis = true;
         emit hasAnalysisChanged(true);
     }
+    m_requestedVisible = true;
+    applyVisibility();
+}
+
+void AnalysisPanelManager::updateLineProfile(PlotViewWidget* const target, const AnalysisData& data)
+{
+    if (target == nullptr || m_tabs->indexOf(target) < 0)
+    {
+        show(data);
+        return;
+    }
+
+    target->setAnalysisData(data);
+    m_tabs->setCurrentWidget(target);
     m_requestedVisible = true;
     applyVisibility();
 }
@@ -91,7 +99,6 @@ void AnalysisPanelManager::closeAll()
         return;
     }
 
-    m_lineProfileUpdateTarget = nullptr;
     while (m_tabs->count() > 0)
     {
         QWidget* const tab = m_tabs->widget(0);
@@ -171,10 +178,6 @@ void AnalysisPanelManager::closeTab(const int index)
         return;
     }
 
-    if (tab == m_lineProfileUpdateTarget)
-    {
-        m_lineProfileUpdateTarget = nullptr;
-    }
     m_tabs->removeTab(index);
     delete tab;
     if (m_tabs->count() == 0 && m_hasAnalysis)
@@ -198,8 +201,7 @@ void AnalysisPanelManager::addPlotTab(const AnalysisData& data)
     {
         connect(plot, &PlotViewWidget::lineProfileLineEdited, this, [this, plot](const QLine line)
         {
-            m_lineProfileUpdateTarget = plot;
-            emit lineProfileLineEdited(line);
+            emit lineProfileLineEdited(plot, line);
         });
     }
 }

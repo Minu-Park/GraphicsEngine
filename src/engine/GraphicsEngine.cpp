@@ -180,7 +180,10 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::lineProfileLineEdited,
             this,
-            &GraphicsEngine::updateLineProfileFromAnalysis);
+            [this](PlotViewWidget* const source, const QLine line)
+            {
+                updateLineProfileFromAnalysis(source, line);
+            });
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::visibilityChanged,
             this,
@@ -1971,7 +1974,7 @@ void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
     m_analysisPanelManager->show(AnalysisDataBuilder::fromImage(image, request));
 }
 
-void GraphicsEngine::updateLineProfileFromAnalysis(const QLine line)
+void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source, const QLine line)
 {
     if (m_displayMode == GraphicsDisplayMode::Range2D && hasValidRangeFrame(m_sceneState))
     {
@@ -1985,7 +1988,7 @@ void GraphicsEngine::updateLineProfileFromAnalysis(const QLine line)
         {
             m_imageBackend->setLineProfileLine(data.line);
         }
-        m_analysisPanelManager->show(data);
+        m_analysisPanelManager->updateLineProfile(source, data);
         return;
     }
 
@@ -2004,7 +2007,7 @@ void GraphicsEngine::updateLineProfileFromAnalysis(const QLine line)
     {
         m_imageBackend->setLineProfileLine(data.line);
     }
-    m_analysisPanelManager->show(data);
+    m_analysisPanelManager->updateLineProfile(source, data);
 }
 
 void GraphicsEngine::closeActiveAnalysisViews()

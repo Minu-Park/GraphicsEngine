@@ -88,7 +88,7 @@ Notes:
 - sampling은 source image 또는 원본 `RangeFrame` 기준.
 - `AnalysisPanelManager` owns embedded result tabs and visibility; keep `GraphicsEngine` focused on scene routing.
 - each new analysis request creates a comparison tab. Editing a Line Profile updates only its originating tab.
-- plot wheel zoom is X-axis by default; `Ctrl+wheel` is Y-axis. Drag-select zooms and `Reset`/double-click resets the range.
+- plot wheel zooms both axes around the cursor. Left drag pans the X-axis; `Reset`/double-click resets the range.
 - plot titles are represented by result tabs, not repeated inside plot surfaces. Series legends occupy the plot's upper-left aligned with Reset; Line Profile coordinates use a compact `P1 X Y  P2 X Y` row.
 - plot strokes retain a 2px vertical inset while axis values remain exact, so extrema do not clip at the plot border.
 - plot surfaces keep a 14px top inset below the embedded result tabbar.
