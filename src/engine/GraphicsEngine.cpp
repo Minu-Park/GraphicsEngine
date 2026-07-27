@@ -27,6 +27,7 @@
 #include <QVTKOpenGLNativeWidget.h>
 #include <QtConcurrent>
 
+#include <algorithm>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -182,8 +183,31 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             &GraphicsEngine::updateLineProfileFromAnalysis);
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::visibilityChanged,
-            m_chrome,
-            &GraphicsEngineChrome::setAnalysisPanelVisible);
+            this,
+            [this](const bool visible)
+            {
+                m_chrome->setAnalysisPanelVisible(visible);
+                if (!visible || m_viewportOnly || m_analysisPanelSizeInitialized)
+                {
+                    return;
+                }
+
+                QMetaObject::invokeMethod(this, [this]()
+                {
+                    const int splitterHeight = m_viewSplitter->height();
+                    if (splitterHeight <= 0)
+                    {
+                        return;
+                    }
+
+                    const int minimumPanelHeight = m_analysisPanelManager->widget()->minimumSizeHint().height();
+                    const int maximumPanelHeight = std::max(minimumPanelHeight, (splitterHeight * 2) / 5);
+                    const int panelHeight = std::min(m_analysisPanelManager->widget()->sizeHint().height(),
+                                                     maximumPanelHeight);
+                    m_viewSplitter->setSizes({std::max(1, splitterHeight - panelHeight), panelHeight});
+                    m_analysisPanelSizeInitialized = true;
+                }, Qt::QueuedConnection);
+            });
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::hasAnalysisChanged,
             m_chrome,

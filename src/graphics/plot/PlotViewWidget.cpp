@@ -699,14 +699,6 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    // Clip drawing to bottom rounded corners (11px) matching parent container's borders
-    QPainterPath clipPath;
-    clipPath.setFillRule(Qt::WindingFill);
-    qreal r = 11.0; // Concentric offset matching 1px border margin (12px parent border - 1px margin)
-    clipPath.addRoundedRect(rect(), r, r);
-    clipPath.addRect(0, 0, width(), height() - r);
-    painter.setClipPath(clipPath.simplified());
-
     painter.fillRect(rect(), QColor(250, 251, 252));
 
     const LayoutMetrics layout = layoutMetrics();
@@ -741,6 +733,8 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         return;
     }
 
+    painter.save();
+    painter.setClipRect(plot.adjusted(1.0, 1.0, -1.0, -1.0));
     painter.setPen(QPen(QColor(232, 236, 240), 1));
     for (int i = 1; i <= kGridLineCount; ++i)
     {
@@ -828,6 +822,8 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         painter.setPen(cursorPen);
         painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
     }
+
+    painter.restore();
 
     painter.setPen(QColor(86, 96, 106));
     painter.drawText(layout.minXRect,
