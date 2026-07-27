@@ -8,6 +8,7 @@
 #include <QResizeEvent>
 #include <QStringList>
 #include <QSpinBox>
+#include <QToolButton>
 #include <QToolTip>
 #include <QWheelEvent>
 
@@ -69,6 +70,7 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     , m_lineY2(new QSpinBox(this))
     , m_lineStartLabel(new QLabel(tr("P1"), this))
     , m_lineEndLabel(new QLabel(tr("P2"), this))
+    , m_resetButton(new QToolButton(this))
 {
     setMinimumSize(420, 210);
     setMouseTracking(true);
@@ -98,6 +100,13 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
         label->setVisible(false);
         label->setToolTip(label == m_lineStartLabel ? tr("Start point") : tr("End point"));
     }
+
+    m_resetButton->setObjectName(QStringLiteral("PlotResetButton"));
+    m_resetButton->setText(tr("Reset"));
+    m_resetButton->setToolTip(tr("Reset plot range"));
+    m_resetButton->setAutoRaise(true);
+    m_resetButton->setFocusPolicy(Qt::NoFocus);
+    connect(m_resetButton, &QToolButton::clicked, this, &PlotViewWidget::resetView);
 }
 
 void PlotViewWidget::setAnalysisData(const AnalysisData& data)
@@ -166,7 +175,8 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
                              std::max<qreal>(1.0, width() - left - right),
                              std::max<qreal>(1.0, height() - top - bottom));
     const qreal toggleWidth = hasProjectionAxisToggle() ? 64.0 : 0.0;
-    const qreal titleTrailingWidth = toggleWidth;
+    const qreal resetWidth = 52.0;
+    const qreal titleTrailingWidth = toggleWidth + resetWidth + 8.0;
     layout.titleRect = QRectF(layout.plotRect.left(),
                               6.0,
                               std::max<qreal>(1.0, layout.plotRect.width() - titleTrailingWidth - 8.0),
@@ -178,6 +188,13 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
         layout.projectionYRect = QRectF(toggleRight - 32.0, toggleY, 32.0, 18.0);
         layout.projectionXRect = QRectF(layout.projectionYRect.left() - 32.0, toggleY, 32.0, 18.0);
     }
+    const qreal resetRight = hasProjectionAxisToggle()
+        ? layout.projectionXRect.left() - 4.0
+        : std::floor(layout.plotRect.right()) + 0.5;
+    layout.resetRect = QRectF(resetRight - resetWidth,
+                              layout.titleRect.center().y() - 10.0,
+                              resetWidth,
+                              20.0);
 
     const qreal minWidth = metrics.horizontalAdvance(minXText) + 12.0;
     const qreal maxWidth = metrics.horizontalAdvance(maxXText) + 12.0;
@@ -553,6 +570,9 @@ void PlotViewWidget::updateLineProfileControls()
 
 void PlotViewWidget::updateLineProfileControlGeometry()
 {
+    const LayoutMetrics layout = layoutMetrics();
+    m_resetButton->setGeometry(layout.resetRect.toAlignedRect());
+
     const bool visible = hasLineProfileControls();
     for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
     {
@@ -567,7 +587,6 @@ void PlotViewWidget::updateLineProfileControlGeometry()
         return;
     }
 
-    const LayoutMetrics layout = layoutMetrics();
     const int minimumControlWidth = 54;
     const int preferredControlWidth = 64;
     const int controlHeight = 22;

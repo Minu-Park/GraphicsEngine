@@ -11,7 +11,6 @@
 #include <QPointer>
 
 class QTabWidget;
-class QToolButton;
 class QWidget;
 class PlotViewWidget;
 
@@ -40,12 +39,10 @@ private:
     void addPlotTab(const AnalysisData& data);
     void addStatisticsTab(const AnalysisData& data);
     void applyVisibility();
-    void resetActivePlotView();
 
 private:
     QWidget* m_panel = nullptr;
     QTabWidget* m_tabs = nullptr;
-    QToolButton* m_fitButton = nullptr;
     QPointer<PlotViewWidget> m_lineProfileUpdateTarget;
     bool m_hasAnalysis = false;
     bool m_requestedVisible = false;

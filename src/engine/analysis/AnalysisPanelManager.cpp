@@ -3,19 +3,13 @@
 #include "graphics/plot/PlotViewWidget.h"
 #include "graphics/plot/StatisticsTableWidget.h"
 
-#include <QHBoxLayout>
-#include <QIcon>
-#include <QLabel>
-#include <QSizePolicy>
 #include <QTabWidget>
-#include <QToolButton>
 #include <QVBoxLayout>
 
 AnalysisPanelManager::AnalysisPanelManager(QWidget* panelParent, QObject* parent)
     : QObject(parent)
     , m_panel(new QWidget(panelParent))
     , m_tabs(new QTabWidget(m_panel))
-    , m_fitButton(new QToolButton(m_panel))
 {
     m_panel->setObjectName(QStringLiteral("AnalysisPanel"));
     m_panel->setMinimumHeight(120);
@@ -24,30 +18,6 @@ AnalysisPanelManager::AnalysisPanelManager(QWidget* panelParent, QObject* parent
     auto* rootLayout = new QVBoxLayout(m_panel);
     rootLayout->setObjectName(QStringLiteral("AnalysisPanelRootLayout"));
 
-    auto* header = new QWidget(m_panel);
-    header->setObjectName(QStringLiteral("AnalysisPanelHeader"));
-    header->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    auto* headerLayout = new QHBoxLayout(header);
-    headerLayout->setObjectName(QStringLiteral("AnalysisPanelHeaderLayout"));
-
-    auto* title = new QLabel(tr("Analysis"), header);
-    title->setObjectName(QStringLiteral("AnalysisPanelTitle"));
-    headerLayout->addWidget(title);
-    headerLayout->addStretch();
-
-    m_fitButton->setObjectName(QStringLiteral("AnalysisPanelFitButton"));
-    m_fitButton->setText(tr("Fit"));
-    m_fitButton->setToolTip(tr("Reset plot range"));
-    m_fitButton->setEnabled(false);
-    headerLayout->addWidget(m_fitButton);
-
-    auto* closeButton = new QToolButton(header);
-    closeButton->setObjectName(QStringLiteral("AnalysisPanelCloseButton"));
-    closeButton->setIcon(QIcon(QStringLiteral(":/Resources/Icons/icons8-close-window-48.png")));
-    closeButton->setToolTip(tr("Hide analysis"));
-    headerLayout->addWidget(closeButton);
-
-    rootLayout->addWidget(header);
     m_tabs->setObjectName(QStringLiteral("AnalysisPanelTabs"));
     m_tabs->setTabsClosable(true);
     m_tabs->setMovable(true);
@@ -74,12 +44,6 @@ AnalysisPanelManager::AnalysisPanelManager(QWidget* panelParent, QObject* parent
             applyVisibility();
             emit hasAnalysisChanged(false);
         }
-    });
-    connect(closeButton, &QToolButton::clicked, this, [this]() { setPanelVisible(false); });
-    connect(m_fitButton, &QToolButton::clicked, this, &AnalysisPanelManager::resetActivePlotView);
-    connect(m_tabs, &QTabWidget::currentChanged, this, [this](const int)
-    {
-        m_fitButton->setEnabled(qobject_cast<PlotViewWidget*>(m_tabs->currentWidget()) != nullptr);
     });
 }
 
@@ -225,12 +189,4 @@ void AnalysisPanelManager::addStatisticsTab(const AnalysisData& data)
     statistics->setAnalysisData(data);
     const int index = m_tabs->addTab(statistics, uniqueTabTitle(data.title));
     m_tabs->setCurrentIndex(index);
-}
-
-void AnalysisPanelManager::resetActivePlotView()
-{
-    if (auto* plot = qobject_cast<PlotViewWidget*>(m_tabs->currentWidget()))
-    {
-        plot->resetView();
-    }
 }
