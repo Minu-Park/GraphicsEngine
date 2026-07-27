@@ -6,6 +6,7 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
+#include <QSizePolicy>
 #include <QTabWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -25,6 +26,7 @@ AnalysisPanelManager::AnalysisPanelManager(QWidget* panelParent, QObject* parent
 
     auto* header = new QWidget(m_panel);
     header->setObjectName(QStringLiteral("AnalysisPanelHeader"));
+    header->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto* headerLayout = new QHBoxLayout(header);
     headerLayout->setObjectName(QStringLiteral("AnalysisPanelHeaderLayout"));
 

@@ -355,6 +355,7 @@ private:
     QHash<QString, std::deque<ViewRateSample>> m_viewRateSamples;
     QTimer* m_statusRefreshTimer = nullptr;
     bool m_viewportOnly = false;
+    bool m_analysisPanelSizeInitialized = false;
     QString m_cachedFpsText;
     qint64 m_lastFpsRefreshMs = -1;
     std::uint64_t m_fileLoadSerial = 0;
