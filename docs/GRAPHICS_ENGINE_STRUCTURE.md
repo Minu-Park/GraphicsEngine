@@ -173,6 +173,7 @@
 - `AnalysisPanelManager` owns dynamically created, closable result tabs with right-aligned close actions. New analysis requests preserve prior results for comparison; Line Profile coordinate edits update their source tab only.
 - `PlotViewWidget` supports cursor-anchored X zoom with the wheel, Y zoom with `Ctrl+wheel`, drag-selection zoom, and Reset/double-click reset. Manual range selection survives incoming data updates. Result names belong to tabs; series legends occupy the plot's upper-left aligned with Reset; Line Profile points use one compact `P1 X Y  P2 X Y` row.
 - Plot strokes use a small vertical inset while axis extrema retain their actual values, preventing top/bottom clipping.
+- Plot surfaces keep a 14px top inset so the result tabbar and chart do not visually crowd each other.
 - The minimum X-axis label is inset from the plot edge to preserve separation from the Y-axis labels.
 - line-profile overlay/context menu/request 생성은 `LineProfileOverlayController` 책임.
 - line 좌표는 overlay controller가 image bounds로 clamp하고, 외부 반영은 `ImageViewWidget::setLineProfileLineFromExternal()` 경로 사용.
