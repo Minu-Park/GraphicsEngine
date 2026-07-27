@@ -217,9 +217,9 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
                              metrics.height());
     const qreal legendRight = layout.resetRect.left() - 8.0;
     layout.legendRect = QRectF(layout.plotRect.left() + 8.0,
-                               layout.plotRect.top() + 3.0,
+                               layout.resetRect.top(),
                                std::max<qreal>(1.0, legendRight - layout.plotRect.left() - 8.0),
-                               metrics.height() + 6.0);
+                               layout.resetRect.height());
     return layout;
 }
 
