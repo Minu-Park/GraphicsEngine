@@ -175,7 +175,7 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     }
     const qreal left = std::max<qreal>(58.0, yValueWidth + 34.0);
     const qreal right = 26.0;
-    const qreal top = 8.0;
+    const qreal top = 14.0;
     const qreal bottom = bottomAxisHeight + controlRowHeight + 8.0;
 
     LayoutMetrics layout;
