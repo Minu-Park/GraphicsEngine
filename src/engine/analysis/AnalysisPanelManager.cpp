@@ -5,6 +5,7 @@
 
 #include <QTabWidget>
 #include <QTabBar>
+#include <QPointer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -22,6 +23,7 @@ AnalysisPanelManager::AnalysisPanelManager(QWidget* panelParent, QObject* parent
 
     m_tabs->setObjectName(QStringLiteral("AnalysisPanelTabs"));
     m_tabs->setMovable(true);
+    m_tabs->tabBar()->setExpanding(false);
     rootLayout->addWidget(m_tabs);
 }
 
