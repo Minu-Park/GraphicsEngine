@@ -171,7 +171,7 @@
 - interaction request -> backend forwarding -> `GraphicsEngine::showAnalysisFromRequest()` -> `AnalysisDataBuilder` -> `AnalysisPanelManager`.
 - `GraphicsEngine` composes the active backend and an initially hidden vertical-split `AnalysisPanel`; the panel remains inside the engine, above source controls and the statusbar. Its top edge is the closable result tabbar, without a separate titlebar.
 - `AnalysisPanelManager` owns dynamically created, closable result tabs. New analysis requests preserve prior results for comparison; Line Profile coordinate edits update their source tab only.
-- `PlotViewWidget` supports cursor-anchored X zoom with the wheel, Y zoom with `Ctrl+wheel`, drag-selection zoom, and `Fit`/double-click reset. Manual range selection survives incoming data updates.
+- `PlotViewWidget` supports cursor-anchored X zoom with the wheel, Y zoom with `Ctrl+wheel`, drag-selection zoom, and Reset/double-click reset. Manual range selection survives incoming data updates. Result names belong to tabs; Line Profile points use one compact `P1 X Y  P2 X Y` row.
 - line-profile overlay/context menu/request 생성은 `LineProfileOverlayController` 책임.
 - line 좌표는 overlay controller가 image bounds로 clamp하고, 외부 반영은 `ImageViewWidget::setLineProfileLineFromExternal()` 경로 사용.
 

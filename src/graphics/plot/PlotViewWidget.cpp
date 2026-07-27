@@ -73,6 +73,8 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     , m_resetButton(new QToolButton(this))
 {
     setMinimumSize(420, 210);
+    setAttribute(Qt::WA_TranslucentBackground);
+    setAutoFillBackground(false);
     setMouseTracking(true);
 
     for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
@@ -88,10 +90,10 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
             emitLineProfileLineEdited();
         });
     }
-    m_lineX1->setPrefix(QStringLiteral("X1 "));
-    m_lineY1->setPrefix(QStringLiteral("Y1 "));
-    m_lineX2->setPrefix(QStringLiteral("X2 "));
-    m_lineY2->setPrefix(QStringLiteral("Y2 "));
+    m_lineX1->setPrefix(QStringLiteral("X "));
+    m_lineY1->setPrefix(QStringLiteral("Y "));
+    m_lineX2->setPrefix(QStringLiteral("X "));
+    m_lineY2->setPrefix(QStringLiteral("Y "));
 
     for (QLabel* label : {m_lineStartLabel, m_lineEndLabel})
     {
@@ -141,10 +143,9 @@ QRectF PlotViewWidget::plotRect() const
 PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
 {
     const QFontMetricsF metrics(font());
-    const qreal titleHeight = std::max<qreal>(20.0, metrics.height() + 4.0);
     const qreal bottomAxisHeight = metrics.height() + 8.0;
     const qreal legendHeight = metrics.height() + 10.0;
-    const qreal controlRowHeight = hasLineProfileControls() ? 44.0 : 0.0;
+    const qreal controlRowHeight = hasLineProfileControls() ? 30.0 : 0.0;
     const AxisRange range = axisRange();
     const QString minXText = formatAxisValue(range.minX);
     const QString maxXText = formatAxisValue(range.maxX);
@@ -166,7 +167,7 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     }
     const qreal left = std::max<qreal>(58.0, yValueWidth + 34.0);
     const qreal right = 26.0;
-    const qreal top = 8.0 + titleHeight;
+    const qreal top = 8.0;
     const qreal bottom = bottomAxisHeight + legendHeight + controlRowHeight + 8.0;
 
     LayoutMetrics layout;
@@ -176,14 +177,10 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
                              std::max<qreal>(1.0, height() - top - bottom));
     const qreal toggleWidth = hasProjectionAxisToggle() ? 64.0 : 0.0;
     const qreal resetWidth = 52.0;
-    const qreal titleTrailingWidth = toggleWidth + resetWidth + 8.0;
-    layout.titleRect = QRectF(layout.plotRect.left(),
-                              6.0,
-                              std::max<qreal>(1.0, layout.plotRect.width() - titleTrailingWidth - 8.0),
-                              titleHeight);
+    layout.titleRect = QRectF();
     if (hasProjectionAxisToggle())
     {
-        const qreal toggleY = layout.titleRect.center().y() - 9.0;
+        const qreal toggleY = layout.plotRect.top() + 3.0;
         const qreal toggleRight = std::floor(layout.plotRect.right()) + 0.5;
         layout.projectionYRect = QRectF(toggleRight - 32.0, toggleY, 32.0, 18.0);
         layout.projectionXRect = QRectF(layout.projectionYRect.left() - 32.0, toggleY, 32.0, 18.0);
@@ -192,7 +189,7 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
         ? layout.projectionXRect.left() - 4.0
         : std::floor(layout.plotRect.right()) + 0.5;
     layout.resetRect = QRectF(resetRight - resetWidth,
-                              layout.titleRect.center().y() - 10.0,
+                              layout.plotRect.top() + 2.0,
                               resetWidth,
                               20.0);
 
@@ -590,28 +587,27 @@ void PlotViewWidget::updateLineProfileControlGeometry()
     const int minimumControlWidth = 54;
     const int preferredControlWidth = 64;
     const int controlHeight = 22;
-    const int labelHeight = 16;
     const int gap = 4;
-    const int groupGap = 14;
-    const int labelY = static_cast<int>(std::round(layout.legendRect.bottom() + 2.0));
-    const int controlY = labelY + labelHeight + 2;
+    const int groupGap = 10;
+    const int labelWidth = 24;
+    const int controlY = static_cast<int>(std::round(layout.legendRect.bottom() + 4.0));
     const int left = static_cast<int>(std::ceil(layout.plotRect.left()));
     const int availableWidth = std::max(1, static_cast<int>(std::floor(layout.plotRect.width())));
-    const int fixedWidth = (gap * 2) + groupGap;
+    const int fixedWidth = (gap * 2) + groupGap + (labelWidth * 2);
     const int controlWidth = std::clamp((availableWidth - fixedWidth) / 4,
                                         minimumControlWidth,
                                         preferredControlWidth);
     const int totalWidth = fixedWidth + (controlWidth * 4);
     int x = left + std::max(0, (availableWidth - totalWidth) / 2);
-    const int groupWidth = (controlWidth * 2) + gap;
-
-    m_lineStartLabel->setGeometry(x, labelY, groupWidth, labelHeight);
+    m_lineStartLabel->setGeometry(x, controlY, labelWidth, controlHeight);
+    x += labelWidth;
     m_lineX1->setGeometry(x, controlY, controlWidth, controlHeight);
     x += controlWidth + gap;
     m_lineY1->setGeometry(x, controlY, controlWidth, controlHeight);
     x += controlWidth + groupGap;
 
-    m_lineEndLabel->setGeometry(x, labelY, groupWidth, labelHeight);
+    m_lineEndLabel->setGeometry(x, controlY, labelWidth, controlHeight);
+    x += labelWidth;
     m_lineX2->setGeometry(x, controlY, controlWidth, controlHeight);
     x += controlWidth + gap;
     m_lineY2->setGeometry(x, controlY, controlWidth, controlHeight);
@@ -718,21 +714,13 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
 
-    painter.fillRect(rect(), QColor(250, 251, 252));
-
     const LayoutMetrics layout = layoutMetrics();
     const QRectF plot = layout.plotRect;
 
-    QFont titleFont = font();
-    titleFont.setBold(true);
-    painter.setFont(titleFont);
-    painter.setPen(QColor(36, 41, 47));
-    painter.drawText(layout.titleRect, Qt::AlignLeft | Qt::AlignVCenter, m_data.title);
-    painter.setFont(font());
     drawProjectionAxisToggle(painter, layout);
 
     painter.setPen(Qt::NoPen);
-    painter.setBrush(Qt::white);
+    painter.setBrush(QColor(250, 251, 252));
     painter.drawRoundedRect(plot.adjusted(-0.5, -0.5, 0.5, 0.5), 3.0, 3.0);
     painter.setBrush(Qt::NoBrush);
     painter.setPen(QPen(QColor(210, 216, 222), 1));
