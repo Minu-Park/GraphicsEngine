@@ -496,16 +496,11 @@ void PlotViewWidget::wheelEvent(QWheelEvent* event)
 
     const double scale = std::pow(1.2, static_cast<double>(delta) / 120.0);
     const double anchorX = plotToX(event->position().x(), plot, range);
-    const double anchorY = plotToY(event->position().y(), plot, range);
     const double spanX = (range.maxX - range.minX) / scale;
-    const double spanY = (range.maxY - range.minY) / scale;
     const double factorX = (anchorX - range.minX) / (range.maxX - range.minX);
-    const double factorY = (anchorY - range.minY) / (range.maxY - range.minY);
     AxisRange zoomed = range;
     zoomed.minX = anchorX - (spanX * factorX);
     zoomed.maxX = zoomed.minX + spanX;
-    zoomed.minY = anchorY - (spanY * factorY);
-    zoomed.maxY = zoomed.minY + spanY;
 
     setViewRange(zoomed);
     event->accept();
