@@ -189,7 +189,7 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     if (hasProjectionAxisToggle())
     {
         const qreal toggleY = layout.plotRect.top() + 3.0;
-        const qreal toggleRight = std::floor(layout.plotRect.right()) - 7.5;
+        const qreal toggleRight = std::floor(layout.plotRect.right()) - 2.5;
         layout.projectionYRect = QRectF(toggleRight - 32.0, toggleY, 32.0, 18.0);
         layout.projectionXRect = QRectF(layout.projectionYRect.left() - 32.0, toggleY, 32.0, 18.0);
     }
