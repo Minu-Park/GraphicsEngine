@@ -15,6 +15,7 @@
 
 class QLabel;
 class QSpinBox;
+class QToolButton;
 class QWheelEvent;
 
 class PlotViewWidget final : public QWidget
@@ -60,6 +61,7 @@ private:
         QRectF minYRect;
         QRectF maxYRect;
         QRectF legendRect;
+        QRectF resetRect;
         QRectF projectionXRect;
         QRectF projectionYRect;
     };
@@ -99,5 +101,6 @@ private:
     QSpinBox* m_lineY2 = nullptr;
     QLabel* m_lineStartLabel = nullptr;
     QLabel* m_lineEndLabel = nullptr;
+    QToolButton* m_resetButton = nullptr;
     bool m_updatingLineControls = false;
 };

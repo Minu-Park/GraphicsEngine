@@ -169,7 +169,7 @@
 
 ## Analysis / Plot
 - interaction request -> backend forwarding -> `GraphicsEngine::showAnalysisFromRequest()` -> `AnalysisDataBuilder` -> `AnalysisPanelManager`.
-- `GraphicsEngine` composes the active backend and an initially hidden vertical-split `AnalysisPanel`; the panel remains inside the engine, above source controls and the statusbar.
+- `GraphicsEngine` composes the active backend and an initially hidden vertical-split `AnalysisPanel`; the panel remains inside the engine, above source controls and the statusbar. Its top edge is the closable result tabbar, without a separate titlebar.
 - `AnalysisPanelManager` owns dynamically created, closable result tabs. New analysis requests preserve prior results for comparison; Line Profile coordinate edits update their source tab only.
 - `PlotViewWidget` supports cursor-anchored X zoom with the wheel, Y zoom with `Ctrl+wheel`, drag-selection zoom, and `Fit`/double-click reset. Manual range selection survives incoming data updates.
 - line-profile overlay/context menu/request 생성은 `LineProfileOverlayController` 책임.
