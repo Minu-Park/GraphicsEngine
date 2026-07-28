@@ -9,6 +9,7 @@
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/range/RangeFramePointCloudBuilder.h"
+#include "graphics/image/ImageViewWidget.h"
 #include "graphics/plot/PlotViewWidget.h"
 
 #include <QDir>
