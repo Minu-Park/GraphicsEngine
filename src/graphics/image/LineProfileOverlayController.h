@@ -18,6 +18,7 @@
 
 class QGraphicsEllipseItem;
 class QGraphicsLineItem;
+class QGraphicsRectItem;
 class QGraphicsScene;
 class QGraphicsView;
 class QWidget;
@@ -41,10 +42,11 @@ public:
 
     void setAnalysisRequestCallback(std::function<void(AnalysisRequest)> callback);
     void setClearViewsCallback(std::function<void()> callback);
-    void setLineProfileRemovedCallback(std::function<void(std::uint64_t)> callback);
+    void setRegionRemovedCallback(std::function<void(std::uint64_t)> callback);
 
 private:
-    void setDrawMode(bool enabled);
+    enum class DrawShape { None, Line, Rectangle };
+    void setDrawMode(DrawShape shape, AnalysisMode analysisMode = AnalysisMode::LineProfile);
     struct LineProfileOverlay
     {
         std::uint64_t id = 0;
@@ -55,16 +57,32 @@ private:
         QGraphicsEllipseItem* startHandle = nullptr;
         QGraphicsEllipseItem* endHandle = nullptr;
     };
+    struct RectangleOverlay
+    {
+        AnalysisRegion region;
+        bool hasProfileResult = false;
+        bool hasProjectionResult = false;
+        QGraphicsRectItem* outline = nullptr;
+        QGraphicsRectItem* inner = nullptr;
+        QVector<QGraphicsEllipseItem*> handles;
+    };
 
     [[nodiscard]] int addLine(const QPoint& start, const QPoint& end);
+    [[nodiscard]] int addRectangle(const QPoint& start, const QPoint& end);
     void updateHandleRects();
     void updateItems();
     void removeLine(int index);
+    void removeRectangle(int index);
     void clearLines();
+    void clearRectangles();
     void emitLineProfileRequest(int index);
+    void emitRectangleRequest(int index, AnalysisMode mode);
     [[nodiscard]] bool hasImage() const noexcept;
     [[nodiscard]] int lineNearEndpoint(const QPointF& scenePosition, int* endpointIndex = nullptr) const;
     [[nodiscard]] int lineNearLine(const QPointF& scenePosition) const;
+    [[nodiscard]] int rectangleNearHandle(const QPointF& scenePosition, int* handleIndex = nullptr) const;
+    [[nodiscard]] int rectangleContaining(const QPointF& scenePosition) const;
+    [[nodiscard]] QRect clampedRectangle(QRect rectangle) const;
     [[nodiscard]] QPoint clampImagePoint(const QPointF& scenePosition) const;
 
     QGraphicsScene* m_scene = nullptr;
@@ -72,17 +90,25 @@ private:
     QWidget* m_menuParent = nullptr;
     QGraphicsLineItem* m_previewOutlineItem = nullptr;
     QGraphicsLineItem* m_previewItem = nullptr;
+    QGraphicsRectItem* m_previewRectangleOutline = nullptr;
+    QGraphicsRectItem* m_previewRectangle = nullptr;
 
     QSize m_imageSize;
     qreal m_pixelAspectRatio = 1.0;
-    bool m_drawMode = false;
+    DrawShape m_drawShape = DrawShape::None;
+    AnalysisMode m_drawAnalysisMode = AnalysisMode::LineProfile;
     bool m_hasStart = false;
     int m_dragLineIndex = -1;
     int m_dragEndpoint = -1;
+    int m_dragRectangleIndex = -1;
+    int m_dragRectangleHandle = -1;
+    QPoint m_rectangleDragStart;
+    QRect m_rectangleDragOrigin;
     QPoint m_lineStart;
-    std::uint64_t m_nextLineProfileId = 1;
+    std::uint64_t m_nextRegionId = 1;
     QVector<LineProfileOverlay> m_lines;
+    QVector<RectangleOverlay> m_rectangles;
     std::function<void(AnalysisRequest)> m_analysisRequestCallback;
     std::function<void()> m_clearViewsCallback;
-    std::function<void(std::uint64_t)> m_lineProfileRemovedCallback;
+    std::function<void(std::uint64_t)> m_regionRemovedCallback;
 };

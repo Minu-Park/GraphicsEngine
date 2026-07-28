@@ -39,9 +39,13 @@ bool AnalysisPanelManager::isPanelVisible() const noexcept
 
 void AnalysisPanelManager::show(const AnalysisData& data)
 {
-    if (data.mode == AnalysisMode::LineProfile && data.lineProfileId != 0)
+    const bool tracksRegion = data.region.id != 0
+        && (data.mode == AnalysisMode::LineProfile
+            || data.mode == AnalysisMode::RoiProfile
+            || data.mode == AnalysisMode::RoiProjection);
+    if (tracksRegion)
     {
-        const QPointer<PlotViewWidget> existing = m_lineProfileTabs.value(data.lineProfileId);
+        const QPointer<PlotViewWidget> existing = m_regionTabs.value(regionTabKey(data.mode, data.region.id));
         if (!existing.isNull() && m_tabs->indexOf(existing) >= 0)
         {
             existing->setAnalysisData(data);
@@ -70,13 +74,20 @@ void AnalysisPanelManager::show(const AnalysisData& data)
     applyVisibility();
 }
 
-void AnalysisPanelManager::closeLineProfile(const std::uint64_t lineProfileId)
+void AnalysisPanelManager::closeRegion(const std::uint64_t regionId)
 {
-    const QPointer<PlotViewWidget> plot = m_lineProfileTabs.value(lineProfileId);
-    const int index = plot.isNull() ? -1 : m_tabs->indexOf(plot);
-    if (index >= 0)
+    QVector<QWidget*> tabs;
+    for (auto it = m_regionTabs.cbegin(); it != m_regionTabs.cend(); ++it)
     {
-        closeTab(index);
+        if ((it.key() >> 8U) == regionId && !it.value().isNull())
+        {
+            tabs.push_back(it.value());
+        }
+    }
+    for (QWidget* tab : tabs)
+    {
+        const int index = m_tabs->indexOf(tab);
+        if (index >= 0) closeTab(index);
     }
 }
 
@@ -124,7 +135,7 @@ void AnalysisPanelManager::closeAll()
         return;
     }
 
-    m_lineProfileTabs.clear();
+    m_regionTabs.clear();
     while (m_tabs->count() > 0)
     {
         QWidget* const tab = m_tabs->widget(0);
@@ -204,7 +215,7 @@ void AnalysisPanelManager::closeTab(const int index)
         return;
     }
 
-    removeLineProfileTabReference(tab);
+    removeRegionTabReference(tab);
     m_tabs->removeTab(index);
     delete tab;
     if (m_tabs->count() == 0 && m_hasAnalysis)
@@ -224,12 +235,12 @@ void AnalysisPanelManager::addPlotTab(const AnalysisData& data)
     addTabCloseButton(index, plot);
     m_tabs->setCurrentIndex(index);
 
+    if (data.region.id != 0)
+    {
+        m_regionTabs.insert(regionTabKey(data.mode, data.region.id), plot);
+    }
     if (data.mode == AnalysisMode::LineProfile)
     {
-        if (data.lineProfileId != 0)
-        {
-            m_lineProfileTabs.insert(data.lineProfileId, plot);
-        }
         connect(plot, &PlotViewWidget::lineProfileLineEdited, this, [this, plot](const QLine line)
         {
             emit lineProfileLineEdited(plot, line);
@@ -237,19 +248,24 @@ void AnalysisPanelManager::addPlotTab(const AnalysisData& data)
     }
 }
 
-void AnalysisPanelManager::removeLineProfileTabReference(QWidget* const tab)
+void AnalysisPanelManager::removeRegionTabReference(QWidget* const tab)
 {
-    for (auto it = m_lineProfileTabs.begin(); it != m_lineProfileTabs.end();)
+    for (auto it = m_regionTabs.begin(); it != m_regionTabs.end();)
     {
         if (it.value() == tab)
         {
-            it = m_lineProfileTabs.erase(it);
+            it = m_regionTabs.erase(it);
         }
         else
         {
             ++it;
         }
     }
+}
+
+std::uint64_t AnalysisPanelManager::regionTabKey(const AnalysisMode mode, const std::uint64_t regionId) noexcept
+{
+    return (regionId << 8U) | static_cast<std::uint64_t>(mode);
 }
 
 void AnalysisPanelManager::addStatisticsTab(const AnalysisData& data)

@@ -146,7 +146,7 @@ void PlotViewWidget::resetView()
 
 std::uint64_t PlotViewWidget::lineProfileId() const noexcept
 {
-    return m_data.lineProfileId;
+    return m_data.region.id;
 }
 
 QRectF PlotViewWidget::plotRect() const
@@ -357,12 +357,14 @@ QString PlotViewWidget::formatAxisValue(const double value) const
 
 bool PlotViewWidget::hasProjectionAxisToggle() const noexcept
 {
-    return m_data.mode == AnalysisMode::ProjectionProfile;
+    return m_data.mode == AnalysisMode::ProjectionProfile
+        || m_data.mode == AnalysisMode::RoiProfile
+        || m_data.mode == AnalysisMode::RoiProjection;
 }
 
 bool PlotViewWidget::hasLineProfileControls() const noexcept
 {
-    return m_data.mode == AnalysisMode::LineProfile && m_data.hasLine;
+    return m_data.mode == AnalysisMode::LineProfile && !m_data.region.line.isNull();
 }
 
 void PlotViewWidget::drawProjectionAxisToggle(QPainter& painter, const LayoutMetrics& layout)
@@ -594,10 +596,10 @@ void PlotViewWidget::updateLineProfileControls()
     }
 
     m_updatingLineControls = true;
-    m_lineX1->setValue(m_data.line.x1());
-    m_lineY1->setValue(m_data.line.y1());
-    m_lineX2->setValue(m_data.line.x2());
-    m_lineY2->setValue(m_data.line.y2());
+    m_lineX1->setValue(m_data.region.line.x1());
+    m_lineY1->setValue(m_data.region.line.y1());
+    m_lineX2->setValue(m_data.region.line.x2());
+    m_lineY2->setValue(m_data.region.line.y2());
     m_updatingLineControls = false;
 }
 

@@ -274,15 +274,15 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.mode = AnalysisMode::LineProfile;
     data.title = QStringLiteral("Line Profile");
     data.yLabel = QStringLiteral("Value");
-    data.lineProfileId = request.lineProfileId;
+    data.region = request.region;
 
-    const QRect roi = normalizedRoi(image, request.roi);
+    const QRect roi = normalizedRoi(image, request.region.rectangle);
     if (roi.isEmpty())
     {
         return data;
     }
 
-    QLine line = request.line;
+    QLine line = request.region.line;
     if (line.isNull())
     {
         const int y = roi.center().y();
@@ -294,8 +294,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     }
     const bool useXCoordinate = std::abs(line.dx()) >= std::abs(line.dy());
     data.xLabel = useXCoordinate ? QStringLiteral("X") : QStringLiteral("Y");
-    data.hasLine = true;
-    data.line = line;
+    data.region.line = line;
 
     const int steps = std::max(std::abs(line.dx()), std::abs(line.dy())) + 1;
     if (steps <= 0)
@@ -342,20 +341,20 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.mode = AnalysisMode::LineProfile;
     data.title = QStringLiteral("Line Profile");
     data.yLabel = channel == RangeFrameChannel::Range ? QStringLiteral("Range (mm)") : rangeChannelName(channel);
-    data.lineProfileId = request.lineProfileId;
+    data.region = request.region;
 
     if (!frame.isValid())
     {
         return data;
     }
 
-    const QRect roi = normalizedRoi(frame, request.roi);
+    const QRect roi = normalizedRoi(frame, request.region.rectangle);
     if (roi.isEmpty())
     {
         return data;
     }
 
-    QLine line = request.line;
+    QLine line = request.region.line;
     if (line.isNull())
     {
         const int y = roi.center().y();
@@ -368,8 +367,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
 
     const bool useXCoordinate = std::abs(line.dx()) >= std::abs(line.dy());
     data.xLabel = useXCoordinate ? QStringLiteral("X") : QStringLiteral("Y");
-    data.hasLine = true;
-    data.line = line;
+    data.region.line = line;
 
     const int steps = std::max(std::abs(line.dx()), std::abs(line.dy())) + 1;
     if (steps <= 0)
@@ -412,7 +410,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.xLabel = QStringLiteral("Pixel Value");
     data.yLabel = QStringLiteral("Pixel Count");
 
-    const QRect roi = normalizedRoi(image, request.roi);
+    const QRect roi = normalizedRoi(image, request.region.rectangle);
     const int bins = std::clamp(request.bins, 2, 65536);
     if (roi.isEmpty())
     {
@@ -515,7 +513,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.xLabel = rangeChannelValueLabel(channel);
     data.yLabel = QStringLiteral("Sample Count");
 
-    const QRect roi = normalizedRoi(frame, request.roi);
+    const QRect roi = normalizedRoi(frame, request.region.rectangle);
     const int bins = std::clamp(request.bins, 2, 65536);
     if (roi.isEmpty())
     {
@@ -586,12 +584,16 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
 [[nodiscard]] AnalysisData buildProjectionProfile(const QImage& image, const AnalysisRequest& request)
 {
     AnalysisData data;
-    data.mode = AnalysisMode::ProjectionProfile;
-    data.title = QStringLiteral("Projection Profile");
+    data.mode = request.mode;
+    const bool summed = request.mode == AnalysisMode::RoiProjection;
+    data.title = summed ? QStringLiteral("ROI Projection")
+                        : (request.mode == AnalysisMode::RoiProfile ? QStringLiteral("ROI Profile")
+                                                                    : QStringLiteral("Projection Profile"));
     data.xLabel = QStringLiteral("Coordinate");
-    data.yLabel = QStringLiteral("Mean Pixel Value");
+    data.yLabel = summed ? QStringLiteral("Pixel Sum") : QStringLiteral("Mean Pixel Value");
+    data.region = request.region;
 
-    const QRect roi = normalizedRoi(image, request.roi);
+    const QRect roi = normalizedRoi(image, request.region.rectangle);
     if (roi.isEmpty())
     {
         return data;
@@ -623,7 +625,8 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         for (int x = roi.left(); x <= roi.right(); ++x)
         {
             xSeries.x.push_back(static_cast<double>(x));
-            xSeries.y.push_back(xSums[x - roi.left()] / static_cast<double>(roi.height()));
+            const double value = xSums[x - roi.left()];
+            xSeries.y.push_back(summed ? value : value / static_cast<double>(roi.height()));
         }
 
         AnalysisSeries ySeries;
@@ -635,7 +638,8 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         for (int y = roi.top(); y <= roi.bottom(); ++y)
         {
             ySeries.x.push_back(static_cast<double>(y));
-            ySeries.y.push_back(ySums[y - roi.top()] / static_cast<double>(roi.width()));
+            const double value = ySums[y - roi.top()];
+            ySeries.y.push_back(summed ? value : value / static_cast<double>(roi.width()));
         }
 
         appendStatistics(data, xSeries);
@@ -652,12 +656,17 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
                                                   const AnalysisRequest& request)
 {
     AnalysisData data;
-    data.mode = AnalysisMode::ProjectionProfile;
-    data.title = QStringLiteral("Projection Profile");
+    data.mode = request.mode;
+    const bool summed = request.mode == AnalysisMode::RoiProjection;
+    data.title = summed ? QStringLiteral("ROI Projection")
+                        : (request.mode == AnalysisMode::RoiProfile ? QStringLiteral("ROI Profile")
+                                                                    : QStringLiteral("Projection Profile"));
     data.xLabel = QStringLiteral("Coordinate");
-    data.yLabel = QStringLiteral("Mean %1").arg(rangeChannelValueLabel(channel));
+    data.yLabel = summed ? QStringLiteral("Sum %1").arg(rangeChannelValueLabel(channel))
+                         : QStringLiteral("Mean %1").arg(rangeChannelValueLabel(channel));
+    data.region = request.region;
 
-    const QRect roi = normalizedRoi(frame, request.roi);
+    const QRect roi = normalizedRoi(frame, request.region.rectangle);
     if (roi.isEmpty())
     {
         return data;
@@ -702,7 +711,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         }
 
         xSeries.x.push_back(static_cast<double>(x));
-        xSeries.y.push_back(xSums[offset] / static_cast<double>(xCounts[offset]));
+        xSeries.y.push_back(summed ? xSums[offset] : xSums[offset] / static_cast<double>(xCounts[offset]));
     }
 
     AnalysisSeries ySeries;
@@ -720,7 +729,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         }
 
         ySeries.x.push_back(static_cast<double>(y));
-        ySeries.y.push_back(ySums[offset] / static_cast<double>(yCounts[offset]));
+        ySeries.y.push_back(summed ? ySums[offset] : ySums[offset] / static_cast<double>(yCounts[offset]));
     }
 
     appendStatistics(data, xSeries);
@@ -742,7 +751,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.mode = AnalysisMode::Statistics;
     data.title = QStringLiteral("Statistics");
 
-    const QRect roi = normalizedRoi(image, request.roi);
+    const QRect roi = normalizedRoi(image, request.region.rectangle);
     if (roi.isEmpty())
     {
         return data;
@@ -773,7 +782,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.mode = AnalysisMode::Statistics;
     data.title = QStringLiteral("Statistics");
 
-    const QRect roi = normalizedRoi(frame, request.roi);
+    const QRect roi = normalizedRoi(frame, request.region.rectangle);
     if (roi.isEmpty())
     {
         return data;
@@ -817,6 +826,9 @@ AnalysisData AnalysisDataBuilder::fromImage(const QImage& image, const AnalysisR
         return buildHistogram(image, request);
     case AnalysisMode::ProjectionProfile:
         return buildProjectionProfile(image, request);
+    case AnalysisMode::RoiProfile:
+    case AnalysisMode::RoiProjection:
+        return buildProjectionProfile(image, request);
     case AnalysisMode::Statistics:
         return buildStatistics(image, request);
     }
@@ -844,6 +856,9 @@ AnalysisData AnalysisDataBuilder::fromRangeFrame(const RangeFrame& frame,
     case AnalysisMode::Histogram:
         return buildHistogram(frame, channel, request);
     case AnalysisMode::ProjectionProfile:
+        return buildProjectionProfile(frame, channel, request);
+    case AnalysisMode::RoiProfile:
+    case AnalysisMode::RoiProjection:
         return buildProjectionProfile(frame, channel, request);
     case AnalysisMode::Statistics:
         return buildStatistics(frame, channel, request);

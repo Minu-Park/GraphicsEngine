@@ -170,12 +170,12 @@
 ## Analysis / Plot
 - interaction request -> backend forwarding -> `GraphicsEngine::showAnalysisFromRequest()` -> `AnalysisDataBuilder` -> `AnalysisPanelManager`.
 - `GraphicsEngine` composes the active backend and an initially hidden vertical-split `AnalysisPanel`; the panel remains inside the engine, above source controls and the statusbar. Its top edge is the closable result tabbar, without a separate titlebar.
-- `AnalysisPanelManager` owns dynamically created, closable result tabs with right-aligned close actions. New analysis requests preserve prior results for comparison; multiple Line Profiles use stable overlay IDs so coordinate edits and deletion affect only their source tab.
+- `AnalysisPanelManager` owns dynamically created, closable result tabs with right-aligned close actions. `AnalysisRegion` carries stable ID, shape, and geometry for all analysis overlays; Line and Rectangle are active now, while Polygon and Ellipse retain the same expansion route. Region ID plus analysis mode reuses the correct result tab on updates.
 - `PlotViewWidget` supports cursor-anchored vertical-wheel X-axis zoom, horizontal-wheel (or Shift+wheel) X-axis panning, drag panning, and Reset/double-click reset. Manual ranges survive incoming data updates. Result names belong to tabs; series legends occupy the plot's upper-left aligned with Reset; Line Profile points use one compact `P1 X Y  P2 X Y` row.
 - Plot strokes use a small vertical inset while axis extrema retain their actual values, preventing top/bottom clipping.
 - Plot surfaces keep a 14px top inset so the result tabbar and chart do not visually crowd each other.
 - The minimum X-axis label is inset from the plot edge to preserve separation from the Y-axis labels.
-- line-profile overlay/context menu/request 생성은 `LineProfileOverlayController` 책임.
+- `LineProfileOverlayController` owns analysis-region overlay/context-menu/request creation. Rectangle ROI supports interior drag and four-corner resize; its Profile uses opposite-axis mean and Projection uses opposite-axis sum.
 - line 좌표는 overlay controller가 image bounds로 clamp하고, 외부 반영은 `ImageViewWidget::setLineProfileLineFromExternal()` 경로 사용.
 
 ## Performance Rules
