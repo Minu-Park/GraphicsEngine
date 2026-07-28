@@ -100,6 +100,8 @@ private:
     bool m_hasStart = false;
     int m_dragLineIndex = -1;
     int m_dragEndpoint = -1;
+    QPoint m_lineDragStart;
+    QLine m_lineDragOrigin;
     int m_dragRectangleIndex = -1;
     int m_dragRectangleHandle = -1;
     QPoint m_rectangleDragStart;
