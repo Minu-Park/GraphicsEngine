@@ -594,8 +594,9 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     const bool summed = request.mode == AnalysisMode::RoiProjection;
     data.title = summed ? QStringLiteral("ROI Projection")
                         : QStringLiteral("Projection Profile");
-    data.xLabel = QStringLiteral("Coordinate");
-    data.yLabel = summed ? QStringLiteral("Pixel Sum") : QStringLiteral("Mean Pixel Value");
+    data.yLabel = summed ? QStringLiteral("Pixel Sum")
+                         : (image.isGrayscale() ? QStringLiteral("Mean Gray Value")
+                                                : QStringLiteral("Mean Pixel Value"));
     data.region = request.region;
 
     const QRect roi = normalizedRoi(image, request.region.rectangle);
@@ -665,7 +666,6 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     const bool summed = request.mode == AnalysisMode::RoiProjection;
     data.title = summed ? QStringLiteral("ROI Projection")
                         : QStringLiteral("Projection Profile");
-    data.xLabel = QStringLiteral("Coordinate");
     data.yLabel = summed ? QStringLiteral("Sum %1").arg(rangeChannelValueLabel(channel))
                          : QStringLiteral("Mean %1").arg(rangeChannelValueLabel(channel));
     data.region = request.region;
