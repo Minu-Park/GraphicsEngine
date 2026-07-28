@@ -18,6 +18,7 @@ namespace
 constexpr int kOverlayScrollBarThickness = 12;
 constexpr int kOverlayScrollBarInset = 4;
 constexpr int kOverlayScrollBarHideDelayMs = 2000;
+constexpr int kOverlayScrollBarViewportLeaveHideDelayMs = 1000;
 constexpr int kOverlayScrollBarFadeMs = 140;
 
 void animateOverlayScrollBar(QScrollBar* scrollBar, QPropertyAnimation* animation, const qreal targetOpacity)
@@ -109,7 +110,7 @@ ImageOverlayScrollBarController::ImageOverlayScrollBarController(QGraphicsView* 
         }
         if (m_active)
         {
-            m_hideTimer->start();
+            m_hideTimer->start(kOverlayScrollBarHideDelayMs);
         }
     });
     connect(m_verticalScrollBar, &QScrollBar::valueChanged, this, [this](const int value)
@@ -121,7 +122,7 @@ ImageOverlayScrollBarController::ImageOverlayScrollBarController(QGraphicsView* 
         }
         if (m_active)
         {
-            m_hideTimer->start();
+            m_hideTimer->start(kOverlayScrollBarHideDelayMs);
         }
     });
 
@@ -134,7 +135,7 @@ ImageOverlayScrollBarController::ImageOverlayScrollBarController(QGraphicsView* 
     {
         if (m_active)
         {
-            m_hideTimer->start();
+            m_hideTimer->start(kOverlayScrollBarHideDelayMs);
         }
     };
     connect(m_horizontalScrollBar, &QScrollBar::sliderPressed, this, holdVisible);
@@ -244,7 +245,7 @@ void ImageOverlayScrollBarController::reveal()
     {
         animateOverlayScrollBar(m_verticalScrollBar, m_verticalFadeAnimation, 1.0);
     }
-    m_hideTimer->start();
+    m_hideTimer->start(kOverlayScrollBarHideDelayMs);
 }
 
 void ImageOverlayScrollBarController::hide()
@@ -253,6 +254,22 @@ void ImageOverlayScrollBarController::hide()
     m_hideTimer->stop();
     animateOverlayScrollBar(m_horizontalScrollBar, m_horizontalFadeAnimation, 0.0);
     animateOverlayScrollBar(m_verticalScrollBar, m_verticalFadeAnimation, 0.0);
+}
+
+void ImageOverlayScrollBarController::notifyViewportEntered()
+{
+    if (m_active)
+    {
+        m_hideTimer->start(kOverlayScrollBarHideDelayMs);
+    }
+}
+
+void ImageOverlayScrollBarController::notifyViewportLeft()
+{
+    if (m_active)
+    {
+        m_hideTimer->start(kOverlayScrollBarViewportLeaveHideDelayMs);
+    }
 }
 
 void ImageOverlayScrollBarController::updateGeometry()

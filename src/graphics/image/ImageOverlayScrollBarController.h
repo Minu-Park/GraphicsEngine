@@ -22,6 +22,8 @@ public:
     void sync();
     void reveal();
     void hide();
+    void notifyViewportEntered();
+    void notifyViewportLeft();
     void updateGeometry();
     void setScrollRequestHandler(std::function<bool(Qt::Orientation, int)> handler);
 

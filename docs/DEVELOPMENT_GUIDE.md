@@ -39,7 +39,7 @@ Notes:
 - 8-bit 이하 mono source fast path 유지.
 - 같은 해상도 stream pan/zoom 흔들림 금지.
 - 기본 진입은 fit mode. manual zoom/pan은 사용자가 명시 조작한 뒤 유지.
-- overlay scrollbar는 layout 공간을 차지하지 않아야 함. 표시 기준은 hover가 아니라 viewport 이동.
+- overlay scrollbar는 layout 공간을 차지하지 않아야 함. viewport 이동으로 표시하고, 포인터가 viewport를 떠나면 1초 뒤 숨김.
 
 ### Range2D
 - Files: `RangeFrameImageConverter`, `ImageViewBackend`.
@@ -186,7 +186,7 @@ Notes:
 - Mono16 window shift
 - 2D zoom/pan 후 live update
 - 2D fit 기본 진입
-- 2D overlay scrollbar autohide, viewport 이동 기준 표시
+- 2D overlay scrollbar: viewport 이동 시 표시, viewport leave 1초 뒤 숨김
 - invalid empty image/range/cloud
 - geometry `ply/stl/obj/vtp` 중 1개
 

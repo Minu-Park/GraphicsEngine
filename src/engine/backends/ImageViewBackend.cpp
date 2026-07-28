@@ -1249,73 +1249,73 @@ struct NativeTileLayout
 {
     switch (format)
     {
-    case GraphicsImagePixelFormat::Mono8: return QStringLiteral("Mono 8-bit");
-    case GraphicsImagePixelFormat::Mono10Packed: return QStringLiteral("Mono 10-bit Packed");
-    case GraphicsImagePixelFormat::Mono12Packed: return QStringLiteral("Mono 12-bit Packed");
-    case GraphicsImagePixelFormat::Mono14Packed: return QStringLiteral("Mono 14-bit Packed");
-    case GraphicsImagePixelFormat::Mono16: return QStringLiteral("Mono 16-bit");
-    case GraphicsImagePixelFormat::Mono32: return QStringLiteral("Mono 32-bit");
+    case GraphicsImagePixelFormat::Mono8: return QStringLiteral("Mono 8");
+    case GraphicsImagePixelFormat::Mono10Packed: return QStringLiteral("Mono 10 Packed");
+    case GraphicsImagePixelFormat::Mono12Packed: return QStringLiteral("Mono 12 Packed");
+    case GraphicsImagePixelFormat::Mono14Packed: return QStringLiteral("Mono 14 Packed");
+    case GraphicsImagePixelFormat::Mono16: return QStringLiteral("Mono 16");
+    case GraphicsImagePixelFormat::Mono32: return QStringLiteral("Mono 32");
     case GraphicsImagePixelFormat::Binary: return QStringLiteral("Binary");
-    case GraphicsImagePixelFormat::RGB24: return QStringLiteral("RGB 24-bit");
-    case GraphicsImagePixelFormat::BGR24: return QStringLiteral("BGR 24-bit");
-    case GraphicsImagePixelFormat::YCbCr422_8: return QStringLiteral("YCbCr 4:2:2 8-bit");
-    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY: return QStringLiteral("YCbCr 4:2:2 8-bit (CbYCrY)");
-    case GraphicsImagePixelFormat::RGBA32: return QStringLiteral("RGBA 32-bit");
-    case GraphicsImagePixelFormat::RGB30: return QStringLiteral("RGB 30-bit");
-    case GraphicsImagePixelFormat::RGB48: return QStringLiteral("RGB 48-bit");
-    case GraphicsImagePixelFormat::BGR48: return QStringLiteral("BGR 48-bit");
-    case GraphicsImagePixelFormat::RGB10Packed: return QStringLiteral("RGB 10-bit Packed");
-    case GraphicsImagePixelFormat::RGB12Packed: return QStringLiteral("RGB 12-bit Packed");
-    case GraphicsImagePixelFormat::RGB14Packed: return QStringLiteral("RGB 14-bit Packed");
-    case GraphicsImagePixelFormat::BGR10Packed: return QStringLiteral("BGR 10-bit Packed");
-    case GraphicsImagePixelFormat::BGR12Packed: return QStringLiteral("BGR 12-bit Packed");
-    case GraphicsImagePixelFormat::BGR14Packed: return QStringLiteral("BGR 14-bit Packed");
-    case GraphicsImagePixelFormat::RGBA10Packed: return QStringLiteral("RGBA 10-bit Packed");
-    case GraphicsImagePixelFormat::RGBA12Packed: return QStringLiteral("RGBA 12-bit Packed");
-    case GraphicsImagePixelFormat::RGBA14Packed: return QStringLiteral("RGBA 14-bit Packed");
-    case GraphicsImagePixelFormat::RGBA64: return QStringLiteral("RGBA 64-bit");
-    case GraphicsImagePixelFormat::BGRA32: return QStringLiteral("BGRA 32-bit");
-    case GraphicsImagePixelFormat::BGRA10Packed: return QStringLiteral("BGRA 10-bit Packed");
-    case GraphicsImagePixelFormat::BGRA12Packed: return QStringLiteral("BGRA 12-bit Packed");
-    case GraphicsImagePixelFormat::BGRA14Packed: return QStringLiteral("BGRA 14-bit Packed");
-    case GraphicsImagePixelFormat::BGRA64: return QStringLiteral("BGRA 64-bit");
-    case GraphicsImagePixelFormat::RGBX32: return QStringLiteral("RGBX 32-bit");
-    case GraphicsImagePixelFormat::RGBX10Packed: return QStringLiteral("RGBX 10-bit Packed");
-    case GraphicsImagePixelFormat::RGBX12Packed: return QStringLiteral("RGBX 12-bit Packed");
-    case GraphicsImagePixelFormat::RGBX14Packed: return QStringLiteral("RGBX 14-bit Packed");
-    case GraphicsImagePixelFormat::RGBX64: return QStringLiteral("RGBX 64-bit");
-    case GraphicsImagePixelFormat::BayerGR8: return QStringLiteral("Bayer GR 8-bit");
-    case GraphicsImagePixelFormat::BayerGR10: return QStringLiteral("Bayer GR 10-bit");
-    case GraphicsImagePixelFormat::BayerGR12: return QStringLiteral("Bayer GR 12-bit");
-    case GraphicsImagePixelFormat::BayerGR14: return QStringLiteral("Bayer GR 14-bit");
-    case GraphicsImagePixelFormat::BayerGR16: return QStringLiteral("Bayer GR 16-bit");
-    case GraphicsImagePixelFormat::BayerRG8: return QStringLiteral("Bayer RG 8-bit");
-    case GraphicsImagePixelFormat::BayerRG10: return QStringLiteral("Bayer RG 10-bit");
-    case GraphicsImagePixelFormat::BayerRG12: return QStringLiteral("Bayer RG 12-bit");
-    case GraphicsImagePixelFormat::BayerRG14: return QStringLiteral("Bayer RG 14-bit");
-    case GraphicsImagePixelFormat::BayerRG16: return QStringLiteral("Bayer RG 16-bit");
-    case GraphicsImagePixelFormat::BayerGB8: return QStringLiteral("Bayer GB 8-bit");
-    case GraphicsImagePixelFormat::BayerGB10: return QStringLiteral("Bayer GB 10-bit");
-    case GraphicsImagePixelFormat::BayerGB12: return QStringLiteral("Bayer GB 12-bit");
-    case GraphicsImagePixelFormat::BayerGB14: return QStringLiteral("Bayer GB 14-bit");
-    case GraphicsImagePixelFormat::BayerGB16: return QStringLiteral("Bayer GB 16-bit");
-    case GraphicsImagePixelFormat::BayerBG8: return QStringLiteral("Bayer BG 8-bit");
-    case GraphicsImagePixelFormat::BayerBG10: return QStringLiteral("Bayer BG 10-bit");
-    case GraphicsImagePixelFormat::BayerBG12: return QStringLiteral("Bayer BG 12-bit");
-    case GraphicsImagePixelFormat::BayerBG14: return QStringLiteral("Bayer BG 14-bit");
-    case GraphicsImagePixelFormat::BayerBG16: return QStringLiteral("Bayer BG 16-bit");
-    case GraphicsImagePixelFormat::BiColorRGBG8: return QStringLiteral("BiColor RGBG 8-bit");
-    case GraphicsImagePixelFormat::BiColorRGBG10: return QStringLiteral("BiColor RGBG 10-bit");
-    case GraphicsImagePixelFormat::BiColorRGBG12: return QStringLiteral("BiColor RGBG 12-bit");
-    case GraphicsImagePixelFormat::BiColorGRGB8: return QStringLiteral("BiColor GRGB 8-bit");
-    case GraphicsImagePixelFormat::BiColorGRGB10: return QStringLiteral("BiColor GRGB 10-bit");
-    case GraphicsImagePixelFormat::BiColorGRGB12: return QStringLiteral("BiColor GRGB 12-bit");
-    case GraphicsImagePixelFormat::BiColorBGRG8: return QStringLiteral("BiColor BGRG 8-bit");
-    case GraphicsImagePixelFormat::BiColorBGRG10: return QStringLiteral("BiColor BGRG 10-bit");
-    case GraphicsImagePixelFormat::BiColorBGRG12: return QStringLiteral("BiColor BGRG 12-bit");
-    case GraphicsImagePixelFormat::BiColorGBGR8: return QStringLiteral("BiColor GBGR 8-bit");
-    case GraphicsImagePixelFormat::BiColorGBGR10: return QStringLiteral("BiColor GBGR 10-bit");
-    case GraphicsImagePixelFormat::BiColorGBGR12: return QStringLiteral("BiColor GBGR 12-bit");
+    case GraphicsImagePixelFormat::RGB24: return QStringLiteral("RGB 24");
+    case GraphicsImagePixelFormat::BGR24: return QStringLiteral("BGR 24");
+    case GraphicsImagePixelFormat::YCbCr422_8: return QStringLiteral("YCbCr 422");
+    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY: return QStringLiteral("YCbCr 422 CbYCrY");
+    case GraphicsImagePixelFormat::RGBA32: return QStringLiteral("RGBA 32");
+    case GraphicsImagePixelFormat::RGB30: return QStringLiteral("RGB 30");
+    case GraphicsImagePixelFormat::RGB48: return QStringLiteral("RGB 48");
+    case GraphicsImagePixelFormat::BGR48: return QStringLiteral("BGR 48");
+    case GraphicsImagePixelFormat::RGB10Packed: return QStringLiteral("RGB 10 Packed");
+    case GraphicsImagePixelFormat::RGB12Packed: return QStringLiteral("RGB 12 Packed");
+    case GraphicsImagePixelFormat::RGB14Packed: return QStringLiteral("RGB 14 Packed");
+    case GraphicsImagePixelFormat::BGR10Packed: return QStringLiteral("BGR 10 Packed");
+    case GraphicsImagePixelFormat::BGR12Packed: return QStringLiteral("BGR 12 Packed");
+    case GraphicsImagePixelFormat::BGR14Packed: return QStringLiteral("BGR 14 Packed");
+    case GraphicsImagePixelFormat::RGBA10Packed: return QStringLiteral("RGBA 10 Packed");
+    case GraphicsImagePixelFormat::RGBA12Packed: return QStringLiteral("RGBA 12 Packed");
+    case GraphicsImagePixelFormat::RGBA14Packed: return QStringLiteral("RGBA 14 Packed");
+    case GraphicsImagePixelFormat::RGBA64: return QStringLiteral("RGBA 64");
+    case GraphicsImagePixelFormat::BGRA32: return QStringLiteral("BGRA 32");
+    case GraphicsImagePixelFormat::BGRA10Packed: return QStringLiteral("BGRA 10 Packed");
+    case GraphicsImagePixelFormat::BGRA12Packed: return QStringLiteral("BGRA 12 Packed");
+    case GraphicsImagePixelFormat::BGRA14Packed: return QStringLiteral("BGRA 14 Packed");
+    case GraphicsImagePixelFormat::BGRA64: return QStringLiteral("BGRA 64");
+    case GraphicsImagePixelFormat::RGBX32: return QStringLiteral("RGBX 32");
+    case GraphicsImagePixelFormat::RGBX10Packed: return QStringLiteral("RGBX 10 Packed");
+    case GraphicsImagePixelFormat::RGBX12Packed: return QStringLiteral("RGBX 12 Packed");
+    case GraphicsImagePixelFormat::RGBX14Packed: return QStringLiteral("RGBX 14 Packed");
+    case GraphicsImagePixelFormat::RGBX64: return QStringLiteral("RGBX 64");
+    case GraphicsImagePixelFormat::BayerGR8:
+    case GraphicsImagePixelFormat::BayerGR10:
+    case GraphicsImagePixelFormat::BayerGR12:
+    case GraphicsImagePixelFormat::BayerGR14:
+    case GraphicsImagePixelFormat::BayerGR16: return QStringLiteral("Bayer GR");
+    case GraphicsImagePixelFormat::BayerRG8:
+    case GraphicsImagePixelFormat::BayerRG10:
+    case GraphicsImagePixelFormat::BayerRG12:
+    case GraphicsImagePixelFormat::BayerRG14:
+    case GraphicsImagePixelFormat::BayerRG16: return QStringLiteral("Bayer RG");
+    case GraphicsImagePixelFormat::BayerGB8:
+    case GraphicsImagePixelFormat::BayerGB10:
+    case GraphicsImagePixelFormat::BayerGB12:
+    case GraphicsImagePixelFormat::BayerGB14:
+    case GraphicsImagePixelFormat::BayerGB16: return QStringLiteral("Bayer GB");
+    case GraphicsImagePixelFormat::BayerBG8:
+    case GraphicsImagePixelFormat::BayerBG10:
+    case GraphicsImagePixelFormat::BayerBG12:
+    case GraphicsImagePixelFormat::BayerBG14:
+    case GraphicsImagePixelFormat::BayerBG16: return QStringLiteral("Bayer BG");
+    case GraphicsImagePixelFormat::BiColorRGBG8: return QStringLiteral("BiColor RGBG 8");
+    case GraphicsImagePixelFormat::BiColorRGBG10: return QStringLiteral("BiColor RGBG 10");
+    case GraphicsImagePixelFormat::BiColorRGBG12: return QStringLiteral("BiColor RGBG 12");
+    case GraphicsImagePixelFormat::BiColorGRGB8: return QStringLiteral("BiColor GRGB 8");
+    case GraphicsImagePixelFormat::BiColorGRGB10: return QStringLiteral("BiColor GRGB 10");
+    case GraphicsImagePixelFormat::BiColorGRGB12: return QStringLiteral("BiColor GRGB 12");
+    case GraphicsImagePixelFormat::BiColorBGRG8: return QStringLiteral("BiColor BGRG 8");
+    case GraphicsImagePixelFormat::BiColorBGRG10: return QStringLiteral("BiColor BGRG 10");
+    case GraphicsImagePixelFormat::BiColorBGRG12: return QStringLiteral("BiColor BGRG 12");
+    case GraphicsImagePixelFormat::BiColorGBGR8: return QStringLiteral("BiColor GBGR 8");
+    case GraphicsImagePixelFormat::BiColorGBGR10: return QStringLiteral("BiColor GBGR 10");
+    case GraphicsImagePixelFormat::BiColorGBGR12: return QStringLiteral("BiColor GBGR 12");
     case GraphicsImagePixelFormat::Raw: return QStringLiteral("Raw");
     case GraphicsImagePixelFormat::Jpeg: return QStringLiteral("JPEG");
     case GraphicsImagePixelFormat::Unknown: break;
@@ -1783,10 +1783,10 @@ QString ImageViewBackend::colorViewText() const
 
     if (m_viewTransform.view().model == ColorLayerModel::Mono)
     {
-        return tr("Mono %1-bit").arg(image.depth());
+        return tr("Mono %1").arg(image.depth());
     }
 
-    return tr("%1 %2-bit")
+    return tr("%1 %2")
         .arg(m_viewTransform.viewText())
         .arg(image.depth());
 }
@@ -1901,18 +1901,18 @@ QString ImageViewBackend::imageFormatSummary(const QImage& image) const
 
     if (image.pixelFormat().colorModel() == QPixelFormat::Grayscale)
     {
-        return tr("Mono %1-bit").arg(image.depth());
+        return tr("Mono %1").arg(image.depth());
     }
 
     if (image.format() == QImage::Format_Indexed8)
     {
-        return tr("Mono %1-bit").arg(image.depth());
+        return tr("Mono %1").arg(image.depth());
     }
 
     const int channelCount = image.pixelFormat().channelCount();
     if (channelCount > 0)
     {
-        return tr("%1 %2-bit").arg(colorFormat).arg(image.depth());
+        return tr("%1 %2").arg(colorFormat).arg(image.depth());
     }
 
     return tr("%1").arg(colorFormat);
