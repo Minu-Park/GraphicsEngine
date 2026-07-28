@@ -763,16 +763,12 @@ int LineProfileOverlayController::rectangleNearHandle(const QPointF& scenePositi
 
 QPointF LineProfileOverlayController::rectangleHandlePosition(const QRect& rectangle, const int handleIndex) const
 {
-    const qreal aspect = m_pixelAspectRatio > 0.0 ? m_pixelAspectRatio : 1.0;
-    const qreal insetX = std::min<qreal>(5.0, std::max<qreal>(0.0, (rectangle.width() - 1) / 2.0));
-    const qreal insetY = std::min<qreal>(5.0 / aspect,
-                                         std::max<qreal>(0.0, (rectangle.height() - 1) / 2.0));
     switch (handleIndex)
     {
-    case 0: return QPointF(rectangle.left() + insetX, rectangle.top() + insetY);
-    case 1: return QPointF(rectangle.right() - insetX, rectangle.top() + insetY);
-    case 2: return QPointF(rectangle.right() - insetX, rectangle.bottom() - insetY);
-    default: return QPointF(rectangle.left() + insetX, rectangle.bottom() - insetY);
+    case 0: return rectangle.topLeft();
+    case 1: return rectangle.topRight();
+    case 2: return rectangle.bottomRight();
+    default: return rectangle.bottomLeft();
     }
 }
 
