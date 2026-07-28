@@ -491,15 +491,49 @@ void PlotViewWidget::wheelEvent(QWheelEvent* event)
         return;
     }
 
-    const int delta = event->angleDelta().y();
     const AxisRange range = axisRange();
-    if (delta == 0 || !range.valid)
+    if (!range.valid)
     {
         event->ignore();
         return;
     }
 
-    const double scale = std::pow(1.2, static_cast<double>(delta) / 120.0);
+    const QPoint pixelDelta = event->pixelDelta();
+    const QPoint angleDelta = event->angleDelta();
+    const qreal horizontalDelta = !qFuzzyIsNull(static_cast<qreal>(pixelDelta.x()))
+        ? static_cast<qreal>(pixelDelta.x())
+        : static_cast<qreal>(angleDelta.x());
+    const qreal verticalDelta = !qFuzzyIsNull(static_cast<qreal>(pixelDelta.y()))
+        ? static_cast<qreal>(pixelDelta.y())
+        : static_cast<qreal>(angleDelta.y());
+
+    if (!qFuzzyIsNull(horizontalDelta)
+        || (event->modifiers().testFlag(Qt::ShiftModifier) && !qFuzzyIsNull(verticalDelta)))
+    {
+        const qreal effectiveHorizontalDelta = !qFuzzyIsNull(horizontalDelta)
+            ? horizontalDelta
+            : verticalDelta;
+        const bool usesPixelDelta = !qFuzzyIsNull(static_cast<qreal>(pixelDelta.x()))
+            || (qFuzzyIsNull(horizontalDelta) && !qFuzzyIsNull(static_cast<qreal>(pixelDelta.y())));
+        const double span = range.maxX - range.minX;
+        const double shift = usesPixelDelta
+            ? -static_cast<double>(effectiveHorizontalDelta) / plot.width() * span
+            : -static_cast<double>(effectiveHorizontalDelta) / 120.0 * span * 0.1;
+        AxisRange panned = range;
+        panned.minX += shift;
+        panned.maxX += shift;
+        setViewRange(panned);
+        event->accept();
+        return;
+    }
+
+    if (qFuzzyIsNull(verticalDelta))
+    {
+        event->ignore();
+        return;
+    }
+
+    const double scale = std::pow(1.2, static_cast<double>(verticalDelta) / 120.0);
     const double anchorX = plotToX(event->position().x(), plot, range);
     const double spanX = (range.maxX - range.minX) / scale;
     const double factorX = (anchorX - range.minX) / (range.maxX - range.minX);
