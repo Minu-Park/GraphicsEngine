@@ -521,6 +521,7 @@ int LineProfileOverlayController::addLine(const QPoint& start, const QPoint& end
     {
         handle->setPen(cosmeticPen(Qt::white, 2.0));
         handle->setBrush(kBaslerBlue);
+        handle->setFlag(QGraphicsItem::ItemIgnoresTransformations);
         handle->setZValue(12.0);
     }
     overlay.outline->setZValue(10.0);
@@ -550,6 +551,7 @@ int LineProfileOverlayController::addRectangle(const QPoint& start, const QPoint
         auto* handle = new QGraphicsEllipseItem();
         handle->setPen(cosmeticPen(Qt::white, 2.0));
         handle->setBrush(kBaslerBlue);
+        handle->setFlag(QGraphicsItem::ItemIgnoresTransformations);
         handle->setZValue(12.0);
         m_scene->addItem(handle);
         overlay.handles.push_back(handle);
@@ -562,8 +564,7 @@ int LineProfileOverlayController::addRectangle(const QPoint& start, const QPoint
 
 void LineProfileOverlayController::updateHandleRects()
 {
-    const qreal aspect = m_pixelAspectRatio > 0.0 ? m_pixelAspectRatio : 1.0;
-    const QRectF rect(-4.5, -4.5 / aspect, 9.0, 9.0 / aspect);
+    const QRectF rect(-4.5, -4.5, 9.0, 9.0);
     for (LineProfileOverlay& overlay : m_lines)
     {
         overlay.startHandle->setRect(rect);
