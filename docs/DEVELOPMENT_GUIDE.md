@@ -87,7 +87,9 @@ Notes:
 - Files: `engine/analysis/*`, `graphics/plot/*`, `LineProfileOverlayController`, `ImageViewWidget`.
 - sampling은 source image 또는 원본 `RangeFrame` 기준.
 - `AnalysisPanelManager` owns embedded result tabs and visibility; keep `GraphicsEngine` focused on scene routing.
-- each new analysis request creates a comparison tab. Multiple Line Profiles retain independent overlays and tabs; editing or deleting one updates or closes only its originating tab.
+- `AnalysisRegion` is the shared overlay contract: stable ID, shape, and geometry. Line and Rectangle are active shapes; Polygon and Ellipse reserve the same path for later mask samplers.
+- Multiple regions retain independent overlays and tabs. A Line updates only its Line Profile; a Rectangle updates its existing ROI Profile (mean) and ROI Projection (sum) result tabs when moved or resized.
+- Rectangle ROI uses interior drag for movement and four corner handles for resize. Context actions create/open/delete ROI Profile and ROI Projection without creating a second geometry for the same ROI.
 - plot vertical wheel zooms the X-axis around the cursor; horizontal wheel (or Shift+wheel) pans the X-axis. Left drag also pans; `Reset`/double-click resets the range.
 - plot titles are represented by result tabs, not repeated inside plot surfaces. Series legends occupy the plot's upper-left aligned with Reset; Line Profile coordinates use a compact `P1 X Y  P2 X Y` row.
 - plot strokes retain a 2px vertical inset while axis values remain exact, so extrema do not clip at the plot border.

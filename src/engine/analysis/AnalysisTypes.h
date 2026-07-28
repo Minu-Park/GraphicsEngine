@@ -23,15 +23,37 @@ enum class AnalysisMode
     LineProfile,
     Histogram,
     ProjectionProfile,
+    RoiProfile,
+    RoiProjection,
     Statistics
+};
+
+/**
+ * One analysis geometry contract.  New shapes retain the same stable region
+ * ID, so overlays, result tabs, and later mask-based samplers do not need a
+ * second lifecycle path.
+ */
+enum class AnalysisRegionShape
+{
+    Line,
+    Rectangle,
+    Polygon,
+    Ellipse
+};
+
+struct AnalysisRegion
+{
+    std::uint64_t id = 0;
+    AnalysisRegionShape shape = AnalysisRegionShape::Rectangle;
+    QLine line;
+    QRect rectangle;
+    QVector<QPoint> vertices;
 };
 
 struct AnalysisRequest
 {
     AnalysisMode mode = AnalysisMode::LineProfile;
-    QRect roi;
-    QLine line;
-    std::uint64_t lineProfileId = 0;
+    AnalysisRegion region;
     ImageColorView colorView;
     int bins = 256;
 };
@@ -71,9 +93,7 @@ struct AnalysisData
     bool hasXRange = false;
     double minX = 0.0;
     double maxX = 0.0;
-    bool hasLine = false;
-    QLine line;
-    std::uint64_t lineProfileId = 0;
+    AnalysisRegion region;
     QVector<AnalysisSeries> series;
     QVector<AnalysisStatistics> statistics;
 };

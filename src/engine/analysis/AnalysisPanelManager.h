@@ -26,7 +26,7 @@ public:
 
     void show(const AnalysisData& data);
     void updateLineProfile(PlotViewWidget* target, const AnalysisData& data);
-    void closeLineProfile(std::uint64_t lineProfileId);
+    void closeRegion(std::uint64_t regionId);
     void setPanelVisible(bool visible);
     void setVisibilitySuppressed(bool suppressed);
     void closeAll();
@@ -43,12 +43,13 @@ private:
     void addPlotTab(const AnalysisData& data);
     void addStatisticsTab(const AnalysisData& data);
     void applyVisibility();
-    void removeLineProfileTabReference(QWidget* tab);
+    void removeRegionTabReference(QWidget* tab);
+    [[nodiscard]] static std::uint64_t regionTabKey(AnalysisMode mode, std::uint64_t regionId) noexcept;
 
 private:
     QWidget* m_panel = nullptr;
     QTabWidget* m_tabs = nullptr;
-    QHash<std::uint64_t, QPointer<PlotViewWidget>> m_lineProfileTabs;
+    QHash<std::uint64_t, QPointer<PlotViewWidget>> m_regionTabs;
     bool m_hasAnalysis = false;
     bool m_requestedVisible = false;
     bool m_visibilitySuppressed = false;

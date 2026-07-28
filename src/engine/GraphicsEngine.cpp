@@ -159,9 +159,9 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     connect(m_imageBackend,
             &MultiSourceImageBackend::lineProfileRemoved,
             this,
-            [this](const std::uint64_t lineProfileId)
+            [this](const std::uint64_t regionId)
             {
-                m_analysisPanelManager->closeLineProfile(lineProfileId);
+                m_analysisPanelManager->closeRegion(regionId);
             });
     connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this]()
     {
@@ -1954,14 +1954,12 @@ void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
         return;
     }
 
-    if (m_displayMode == GraphicsDisplayMode::Range2D
-        && request.mode == AnalysisMode::LineProfile
-        && hasValidRangeFrame(m_sceneState))
+    if (m_displayMode == GraphicsDisplayMode::Range2D && hasValidRangeFrame(m_sceneState))
     {
         const RangeFrame& frame = *m_sceneState.rangeFrame;
-        if (request.roi.isNull() || request.roi.isEmpty())
+        if (request.region.rectangle.isNull() || request.region.rectangle.isEmpty())
         {
-            request.roi = QRect(0, 0, frame.width, frame.height);
+            request.region.rectangle = QRect(0, 0, frame.width, frame.height);
         }
 
         m_analysisPanelManager->show(AnalysisDataBuilder::fromRangeFrame(frame, m_activeChannel, request));
@@ -1974,9 +1972,9 @@ void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
         return;
     }
 
-    if (request.roi.isNull() || request.roi.isEmpty())
+    if (request.region.rectangle.isNull() || request.region.rectangle.isEmpty())
     {
-        request.roi = QRect(QPoint(0, 0), image.size());
+        request.region.rectangle = QRect(QPoint(0, 0), image.size());
     }
 
     m_analysisPanelManager->show(AnalysisDataBuilder::fromImage(image, request));
@@ -1989,13 +1987,14 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
         const RangeFrame& frame = *m_sceneState.rangeFrame;
         AnalysisRequest request;
         request.mode = AnalysisMode::LineProfile;
-        request.lineProfileId = source == nullptr ? 0 : source->lineProfileId();
-        request.roi = QRect(0, 0, frame.width, frame.height);
-        request.line = line;
+        request.region.id = source == nullptr ? 0 : source->lineProfileId();
+        request.region.shape = AnalysisRegionShape::Line;
+        request.region.rectangle = QRect(0, 0, frame.width, frame.height);
+        request.region.line = line;
         const AnalysisData data = AnalysisDataBuilder::fromRangeFrame(frame, m_activeChannel, request);
-        if (data.hasLine)
+        if (!data.region.line.isNull())
         {
-            m_imageBackend->setLineProfileLine(data.lineProfileId, data.line);
+            m_imageBackend->setLineProfileLine(data.region.id, data.region.line);
         }
         m_analysisPanelManager->updateLineProfile(source, data);
         return;
@@ -2009,13 +2008,14 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
 
     AnalysisRequest request;
     request.mode = AnalysisMode::LineProfile;
-    request.lineProfileId = source == nullptr ? 0 : source->lineProfileId();
-    request.roi = QRect(QPoint(0, 0), image.size());
-    request.line = line;
+    request.region.id = source == nullptr ? 0 : source->lineProfileId();
+    request.region.shape = AnalysisRegionShape::Line;
+    request.region.rectangle = QRect(QPoint(0, 0), image.size());
+    request.region.line = line;
     const AnalysisData data = AnalysisDataBuilder::fromImage(image, request);
-    if (data.hasLine)
+    if (!data.region.line.isNull())
     {
-        m_imageBackend->setLineProfileLine(data.lineProfileId, data.line);
+        m_imageBackend->setLineProfileLine(data.region.id, data.region.line);
     }
     m_analysisPanelManager->updateLineProfile(source, data);
 }
