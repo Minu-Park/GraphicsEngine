@@ -610,6 +610,11 @@ void ImageViewWidget::setLineProfileLineFromExternal(const std::uint64_t linePro
     m_lineProfileOverlay->setLineFromExternal(lineProfileId, line);
 }
 
+void ImageViewWidget::setActiveAnalysisRegion(const std::uint64_t regionId)
+{
+    m_lineProfileOverlay->setActiveRegion(regionId);
+}
+
 void ImageViewWidget::setPixelAspectRatio(const qreal ratio)
 {
     if (qFuzzyCompare(m_pixelAspectRatio, ratio) || ratio <= 0.0)

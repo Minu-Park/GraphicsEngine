@@ -170,7 +170,7 @@
 ## Analysis / Plot
 - interaction request -> backend forwarding -> `GraphicsEngine::showAnalysisFromRequest()` -> `AnalysisDataBuilder` -> `AnalysisPanelManager`.
 - `GraphicsEngine` composes the active backend and an initially hidden vertical-split `AnalysisPanel`; the panel remains inside the engine, above source controls and the statusbar. Its top edge is the closable result tabbar, without a separate titlebar.
-- `AnalysisPanelManager` owns dynamically created, closable result tabs with right-aligned close actions. `AnalysisRegion` carries stable ID, shape, and geometry for all analysis overlays; Line and Rectangle are active now, while Polygon and Ellipse retain the same expansion route. Region ID plus analysis mode reuses the correct result tab on updates.
+- `AnalysisPanelManager` owns dynamically created, closable result tabs with right-aligned close actions and reports the active region ID to the 2D overlay. `AnalysisRegion` carries stable ID, shape, and geometry for all analysis overlays; Line and Rectangle are active now, while Polygon and Ellipse retain the same expansion route. Region ID plus analysis mode reuses the correct result tab on updates.
 - `PlotViewWidget` supports cursor-anchored vertical-wheel X-axis zoom, horizontal-wheel (or Shift+wheel) X-axis panning, drag panning, and Reset/double-click reset. Manual ranges survive incoming data updates. Result names belong to tabs; series legends occupy the plot's upper-left aligned with Reset; Line Profile points use one compact `P1 X Y  P2 X Y` row.
 - Plot strokes use a small vertical inset while axis extrema retain their actual values, preventing top/bottom clipping.
 - Plot surfaces keep a 14px top inset so the result tabbar and chart do not visually crowd each other.

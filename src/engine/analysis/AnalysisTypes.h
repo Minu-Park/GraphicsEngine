@@ -23,7 +23,7 @@ enum class AnalysisMode
     LineProfile,
     Histogram,
     ProjectionProfile,
-    RoiProfile,
+    RoiHistogram,
     RoiProjection,
     Statistics
 };

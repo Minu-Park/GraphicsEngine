@@ -88,8 +88,8 @@ Notes:
 - sampling은 source image 또는 원본 `RangeFrame` 기준.
 - `AnalysisPanelManager` owns embedded result tabs and visibility; keep `GraphicsEngine` focused on scene routing.
 - `AnalysisRegion` is the shared overlay contract: stable ID, shape, and geometry. Line and Rectangle are active shapes; Polygon and Ellipse reserve the same path for later mask samplers.
-- Multiple regions retain independent overlays and tabs. A Line updates only its Line Profile; a Rectangle updates its existing ROI Profile (mean) and ROI Projection (sum) result tabs when moved or resized.
-- Rectangle ROI uses interior drag for movement and four corner handles for resize. Context actions create/open/delete ROI Profile and ROI Projection without creating a second geometry for the same ROI.
+- Multiple regions retain independent overlays and tabs. A Line updates only its Line Profile; a Rectangle updates its existing ROI Histogram and ROI Projection (sum) result tabs when moved or resized.
+- Rectangle ROI uses interior drag for movement and four corner handles for resize. Context actions create/open/delete ROI Histogram and ROI Projection without creating a second geometry for the same ROI. The active result tab highlights its matching overlay with a slightly thicker halo; active ROI also receives a faint blue fill.
 - Overlay outlines use cosmetic pens. Line/Rectangle circular handles derive their geometry from the current viewport inverse X/Y scale, keeping their screen-space thickness and diameter constant through zoom, pan, and pixel-aspect changes. Hover changes only the targeted body or handle inner color to orange.
 - plot vertical wheel zooms the X-axis around the cursor; horizontal wheel (or Shift+wheel) pans the X-axis. Left drag also pans; `Reset`/double-click resets the range.
 - plot titles are represented by result tabs, not repeated inside plot surfaces. Series legends occupy the plot's upper-left aligned with Reset; Line Profile coordinates use a compact `P1 X Y  P2 X Y` row.

@@ -1,5 +1,6 @@
 #include "LineProfileOverlayController.h"
 
+#include <QBrush>
 #include <QGraphicsEllipseItem>
 #include <QGraphicsLineItem>
 #include <QGraphicsRectItem>
@@ -102,6 +103,17 @@ void LineProfileOverlayController::clearHover()
     m_hoverLineEndpoint = -1;
     m_hoverRectangleIndex = -1;
     m_hoverRectangleHandle = -1;
+    updateOverlayAppearance();
+}
+
+void LineProfileOverlayController::setActiveRegion(const std::uint64_t regionId)
+{
+    if (m_activeRegionId == regionId)
+    {
+        return;
+    }
+
+    m_activeRegionId = regionId;
     updateOverlayAppearance();
 }
 
@@ -317,7 +329,7 @@ void LineProfileOverlayController::handleSceneDoubleClick(const QPointF& scenePo
     const int rectangleIndex = rectangleContaining(scenePosition);
     if (button == Qt::LeftButton && rectangleIndex >= 0)
     {
-        emitRectangleRequest(rectangleIndex, AnalysisMode::RoiProfile);
+        emitRectangleRequest(rectangleIndex, AnalysisMode::RoiHistogram);
         return;
     }
     if (button == Qt::LeftButton
@@ -341,9 +353,9 @@ void LineProfileOverlayController::handleSceneRelease(const Qt::MouseButton butt
         m_dragRectangleHandle = -1;
         m_view->setDragMode(QGraphicsView::ScrollHandDrag);
         m_view->viewport()->setCursor(Qt::CrossCursor);
-        if (m_rectangles[rectangleIndex].hasProfileResult)
+        if (m_rectangles[rectangleIndex].hasHistogramResult)
         {
-            emitRectangleRequest(rectangleIndex, AnalysisMode::RoiProfile);
+            emitRectangleRequest(rectangleIndex, AnalysisMode::RoiHistogram);
         }
         if (m_rectangles[rectangleIndex].hasProjectionResult)
         {
@@ -377,12 +389,12 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
     QAction* clearLineProfileAction = nullptr;
     const int selectedRectangleIndex = rectangleContaining(scenePosition);
     const int selectedLineIndex = std::max(lineNearEndpoint(scenePosition), lineNearLine(scenePosition));
-    QAction* openRoiProfileAction = nullptr;
+    QAction* openRoiHistogramAction = nullptr;
     QAction* openRoiProjectionAction = nullptr;
     QAction* deleteRegionAction = nullptr;
     if (selectedRectangleIndex >= 0)
     {
-        openRoiProfileAction = menu.addAction(tr("Open ROI Profile"));
+        openRoiHistogramAction = menu.addAction(tr("Open ROI Histogram"));
         openRoiProjectionAction = menu.addAction(tr("Open ROI Projection"));
         deleteRegionAction = menu.addAction(tr("Delete ROI"));
         menu.addSeparator();
@@ -400,7 +412,7 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
     }
 
     QAction* lineProfileAction = menu.addAction(tr("Line Profile"));
-    QAction* roiProfileAction = menu.addAction(tr("ROI Profile"));
+    QAction* roiHistogramAction = menu.addAction(tr("ROI Histogram"));
     QAction* roiProjectionAction = menu.addAction(tr("ROI Projection"));
     QAction* histogramAction = menu.addAction(tr("Histogram"));
     QAction* projectionAction = menu.addAction(tr("Projection Profile"));
@@ -417,9 +429,9 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
         emitLineProfileRequest(selectedLineIndex);
         return;
     }
-    if (selected == openRoiProfileAction)
+    if (selected == openRoiHistogramAction)
     {
-        emitRectangleRequest(selectedRectangleIndex, AnalysisMode::RoiProfile);
+        emitRectangleRequest(selectedRectangleIndex, AnalysisMode::RoiHistogram);
         return;
     }
     if (selected == openRoiProjectionAction)
@@ -463,9 +475,9 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
         setDrawMode(DrawShape::Line);
         return;
     }
-    if (selected == roiProfileAction)
+    if (selected == roiHistogramAction)
     {
-        setDrawMode(DrawShape::Rectangle, AnalysisMode::RoiProfile);
+        setDrawMode(DrawShape::Rectangle, AnalysisMode::RoiHistogram);
         return;
     }
     if (selected == roiProjectionAction)
@@ -658,6 +670,11 @@ void LineProfileOverlayController::updateOverlayAppearance()
     {
         LineProfileOverlay& overlay = m_lines[index];
         const bool bodyHovered = index == m_hoverLineIndex && m_hoverLineEndpoint < 0;
+        const bool active = overlay.id == m_activeRegionId;
+        overlay.outline->setPen(cosmeticPen(Qt::white,
+                                            active ? 6.0 : 5.0,
+                                            Qt::RoundCap,
+                                            Qt::RoundJoin));
         overlay.inner->setPen(cosmeticPen(bodyHovered ? kAnalysisHoverOrange : kBaslerBlue,
                                           2.0,
                                           Qt::RoundCap,
@@ -674,6 +691,14 @@ void LineProfileOverlayController::updateOverlayAppearance()
     {
         RectangleOverlay& overlay = m_rectangles[index];
         const bool bodyHovered = index == m_hoverRectangleIndex && m_hoverRectangleHandle < 0;
+        const bool active = overlay.region.id == m_activeRegionId;
+        overlay.outline->setPen(cosmeticPen(Qt::white,
+                                            active ? 6.0 : 5.0,
+                                            Qt::SquareCap,
+                                            Qt::RoundJoin));
+        QColor fillColor = kBaslerBlue;
+        fillColor.setAlpha(32);
+        overlay.inner->setBrush(active ? QBrush(fillColor) : QBrush(Qt::NoBrush));
         overlay.inner->setPen(cosmeticPen(bodyHovered ? kAnalysisHoverOrange : kBaslerBlue,
                                           2.0,
                                           Qt::SquareCap,
@@ -794,9 +819,9 @@ void LineProfileOverlayController::emitRectangleRequest(const int index, const A
     {
         return;
     }
-    if (mode == AnalysisMode::RoiProfile)
+    if (mode == AnalysisMode::RoiHistogram)
     {
-        m_rectangles[index].hasProfileResult = true;
+        m_rectangles[index].hasHistogramResult = true;
     }
     else if (mode == AnalysisMode::RoiProjection)
     {

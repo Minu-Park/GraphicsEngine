@@ -59,6 +59,7 @@ public:
     void setHoverSourceImage(const QImage& image);
     void setHoverTextProvider(std::function<QString(const QPoint&)> provider);
     void setLineProfileLineFromExternal(std::uint64_t lineProfileId, const QLine& line);
+    void setActiveAnalysisRegion(std::uint64_t regionId);
 
     /**
      * @brief 픽셀 종횡비(Aspect Ratio)를 설정한다.

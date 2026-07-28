@@ -146,6 +146,11 @@ void PlotViewWidget::resetView()
 
 std::uint64_t PlotViewWidget::lineProfileId() const noexcept
 {
+    return analysisRegionId();
+}
+
+std::uint64_t PlotViewWidget::analysisRegionId() const noexcept
+{
     return m_data.region.id;
 }
 
@@ -358,7 +363,6 @@ QString PlotViewWidget::formatAxisValue(const double value) const
 bool PlotViewWidget::hasProjectionAxisToggle() const noexcept
 {
     return m_data.mode == AnalysisMode::ProjectionProfile
-        || m_data.mode == AnalysisMode::RoiProfile
         || m_data.mode == AnalysisMode::RoiProjection;
 }
 
