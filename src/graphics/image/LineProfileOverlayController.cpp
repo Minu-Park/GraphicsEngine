@@ -405,17 +405,18 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
         deleteLineProfileAction = menu.addAction(tr("Delete Line Profile"));
         menu.addSeparator();
     }
-    else if (!m_lines.isEmpty())
+    if (!m_lines.isEmpty() || !m_rectangles.isEmpty())
     {
         clearLineProfileAction = menu.addAction(tr("Clear"));
         menu.addSeparator();
     }
 
     QAction* lineProfileAction = menu.addAction(tr("Line Profile"));
-    QAction* roiHistogramAction = menu.addAction(tr("ROI Histogram"));
-    QAction* roiProjectionAction = menu.addAction(tr("ROI Projection"));
     QAction* histogramAction = menu.addAction(tr("Histogram"));
     QAction* projectionAction = menu.addAction(tr("Projection Profile"));
+    menu.addSeparator();
+    QAction* roiHistogramAction = menu.addAction(tr("ROI Histogram"));
+    QAction* roiProjectionAction = menu.addAction(tr("ROI Projection"));
     menu.addSeparator();
     QAction* statisticsAction = menu.addAction(tr("Statistics"));
 

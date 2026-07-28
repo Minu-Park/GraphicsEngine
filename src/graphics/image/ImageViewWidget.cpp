@@ -356,6 +356,10 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     };
     static_cast<ImageGraphicsView*>(m_view)->onMouseMoved = [this](const QPointF& scenePosition)
     {
+        if (!m_mouseInsideViewport)
+        {
+            m_overlayScrollBars->notifyViewportEntered();
+        }
         m_lastSceneMousePos = scenePosition;
         m_mouseInsideViewport = true;
         m_lineProfileOverlay->updatePreview(scenePosition);
@@ -376,6 +380,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     static_cast<ImageGraphicsView*>(m_view)->onMouseLeft = [this]()
     {
         m_lineProfileOverlay->clearHover();
+        m_overlayScrollBars->notifyViewportLeft();
         m_mouseInsideViewport = false;
         m_lastSceneMousePos = QPointF();
         m_lastHoverX = -1;
