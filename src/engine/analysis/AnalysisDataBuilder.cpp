@@ -405,10 +405,13 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
 [[nodiscard]] AnalysisData buildHistogram(const QImage& image, const AnalysisRequest& request)
 {
     AnalysisData data;
-    data.mode = AnalysisMode::Histogram;
-    data.title = QStringLiteral("Histogram");
+    data.mode = request.mode;
+    data.title = request.mode == AnalysisMode::RoiHistogram
+        ? QStringLiteral("ROI Histogram")
+        : QStringLiteral("Histogram");
     data.xLabel = QStringLiteral("Pixel Value");
     data.yLabel = QStringLiteral("Pixel Count");
+    data.region = request.region;
 
     const QRect roi = normalizedRoi(image, request.region.rectangle);
     const int bins = std::clamp(request.bins, 2, 65536);
@@ -508,10 +511,13 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
                                           const AnalysisRequest& request)
 {
     AnalysisData data;
-    data.mode = AnalysisMode::Histogram;
-    data.title = QStringLiteral("Histogram");
+    data.mode = request.mode;
+    data.title = request.mode == AnalysisMode::RoiHistogram
+        ? QStringLiteral("ROI Histogram")
+        : QStringLiteral("Histogram");
     data.xLabel = rangeChannelValueLabel(channel);
     data.yLabel = QStringLiteral("Sample Count");
+    data.region = request.region;
 
     const QRect roi = normalizedRoi(frame, request.region.rectangle);
     const int bins = std::clamp(request.bins, 2, 65536);
@@ -587,8 +593,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.mode = request.mode;
     const bool summed = request.mode == AnalysisMode::RoiProjection;
     data.title = summed ? QStringLiteral("ROI Projection")
-                        : (request.mode == AnalysisMode::RoiProfile ? QStringLiteral("ROI Profile")
-                                                                    : QStringLiteral("Projection Profile"));
+                        : QStringLiteral("Projection Profile");
     data.xLabel = QStringLiteral("Coordinate");
     data.yLabel = summed ? QStringLiteral("Pixel Sum") : QStringLiteral("Mean Pixel Value");
     data.region = request.region;
@@ -659,8 +664,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.mode = request.mode;
     const bool summed = request.mode == AnalysisMode::RoiProjection;
     data.title = summed ? QStringLiteral("ROI Projection")
-                        : (request.mode == AnalysisMode::RoiProfile ? QStringLiteral("ROI Profile")
-                                                                    : QStringLiteral("Projection Profile"));
+                        : QStringLiteral("Projection Profile");
     data.xLabel = QStringLiteral("Coordinate");
     data.yLabel = summed ? QStringLiteral("Sum %1").arg(rangeChannelValueLabel(channel))
                          : QStringLiteral("Mean %1").arg(rangeChannelValueLabel(channel));
@@ -823,10 +827,10 @@ AnalysisData AnalysisDataBuilder::fromImage(const QImage& image, const AnalysisR
     case AnalysisMode::LineProfile:
         return buildLineProfile(image, request);
     case AnalysisMode::Histogram:
+    case AnalysisMode::RoiHistogram:
         return buildHistogram(image, request);
     case AnalysisMode::ProjectionProfile:
         return buildProjectionProfile(image, request);
-    case AnalysisMode::RoiProfile:
     case AnalysisMode::RoiProjection:
         return buildProjectionProfile(image, request);
     case AnalysisMode::Statistics:
@@ -854,10 +858,10 @@ AnalysisData AnalysisDataBuilder::fromRangeFrame(const RangeFrame& frame,
     case AnalysisMode::LineProfile:
         return buildLineProfile(frame, channel, request);
     case AnalysisMode::Histogram:
+    case AnalysisMode::RoiHistogram:
         return buildHistogram(frame, channel, request);
     case AnalysisMode::ProjectionProfile:
         return buildProjectionProfile(frame, channel, request);
-    case AnalysisMode::RoiProfile:
     case AnalysisMode::RoiProjection:
         return buildProjectionProfile(frame, channel, request);
     case AnalysisMode::Statistics:

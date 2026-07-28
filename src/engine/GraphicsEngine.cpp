@@ -193,6 +193,13 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
                 updateLineProfileFromAnalysis(source, line);
             });
     connect(m_analysisPanelManager,
+            &AnalysisPanelManager::activeRegionChanged,
+            this,
+            [this](const std::uint64_t regionId)
+            {
+                m_imageBackend->widget()->setActiveAnalysisRegion(regionId);
+            });
+    connect(m_analysisPanelManager,
             &AnalysisPanelManager::visibilityChanged,
             this,
             [this](const bool visible)

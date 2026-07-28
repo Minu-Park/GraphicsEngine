@@ -25,6 +25,14 @@ AnalysisPanelManager::AnalysisPanelManager(QWidget* panelParent, QObject* parent
     m_tabs->setMovable(true);
     m_tabs->tabBar()->setExpanding(false);
     rootLayout->addWidget(m_tabs);
+
+    connect(m_tabs, &QTabWidget::currentChanged, this, [this](const int)
+    {
+        if (m_panel->isVisible())
+        {
+            emitActiveRegion();
+        }
+    });
 }
 
 QWidget* AnalysisPanelManager::widget() const noexcept
@@ -41,7 +49,7 @@ void AnalysisPanelManager::show(const AnalysisData& data)
 {
     const bool tracksRegion = data.region.id != 0
         && (data.mode == AnalysisMode::LineProfile
-            || data.mode == AnalysisMode::RoiProfile
+            || data.mode == AnalysisMode::RoiHistogram
             || data.mode == AnalysisMode::RoiProjection);
     if (tracksRegion)
     {
@@ -156,6 +164,13 @@ void AnalysisPanelManager::applyVisibility()
 
     m_panel->setVisible(visible);
     emit visibilityChanged(visible);
+    emitActiveRegion();
+}
+
+void AnalysisPanelManager::emitActiveRegion()
+{
+    const auto* const plot = qobject_cast<PlotViewWidget*>(m_tabs->currentWidget());
+    emit activeRegionChanged(m_panel->isVisible() && plot != nullptr ? plot->analysisRegionId() : 0);
 }
 
 QString AnalysisPanelManager::uniqueTabTitle(const QString& baseTitle) const

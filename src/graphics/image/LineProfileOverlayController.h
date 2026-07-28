@@ -35,6 +35,7 @@ public:
     void setPixelAspectRatio(qreal ratio);
     void syncViewportTransform();
     void clearHover();
+    void setActiveRegion(std::uint64_t regionId);
     void setLineFromExternal(std::uint64_t lineProfileId, const QLine& line);
     void updatePreview(const QPointF& scenePosition);
     void handleSceneClick(const QPointF& scenePosition, Qt::MouseButton button);
@@ -62,7 +63,7 @@ private:
     struct RectangleOverlay
     {
         AnalysisRegion region;
-        bool hasProfileResult = false;
+        bool hasHistogramResult = false;
         bool hasProjectionResult = false;
         QGraphicsRectItem* outline = nullptr;
         QGraphicsRectItem* inner = nullptr;
@@ -113,6 +114,7 @@ private:
     int m_hoverLineEndpoint = -1;
     int m_hoverRectangleIndex = -1;
     int m_hoverRectangleHandle = -1;
+    std::uint64_t m_activeRegionId = 0;
     QPoint m_rectangleDragStart;
     QRect m_rectangleDragOrigin;
     QPoint m_lineStart;

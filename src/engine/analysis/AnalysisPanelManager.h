@@ -33,6 +33,7 @@ public:
 
 signals:
     void lineProfileLineEdited(PlotViewWidget* source, QLine line);
+    void activeRegionChanged(std::uint64_t regionId);
     void visibilityChanged(bool visible);
     void hasAnalysisChanged(bool available);
 
@@ -43,6 +44,7 @@ private:
     void addPlotTab(const AnalysisData& data);
     void addStatisticsTab(const AnalysisData& data);
     void applyVisibility();
+    void emitActiveRegion();
     void removeRegionTabReference(QWidget* tab);
     [[nodiscard]] static std::uint64_t regionTabKey(AnalysisMode mode, std::uint64_t regionId) noexcept;
 
