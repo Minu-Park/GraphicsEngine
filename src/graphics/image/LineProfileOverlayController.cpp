@@ -33,42 +33,19 @@ LineProfileOverlayController::LineProfileOverlayController(QGraphicsScene* scene
                                                            QWidget* menuParent,
                                                            QObject* parent)
     : QObject(parent)
+    , m_scene(scene)
     , m_view(view)
     , m_menuParent(menuParent)
-    , m_lineOutlineItem(new QGraphicsLineItem())
-    , m_lineInnerItem(new QGraphicsLineItem())
     , m_previewOutlineItem(new QGraphicsLineItem())
     , m_previewItem(new QGraphicsLineItem())
-    , m_startHandle(new QGraphicsEllipseItem())
-    , m_endHandle(new QGraphicsEllipseItem())
 {
-    scene->addItem(m_lineOutlineItem);
-    scene->addItem(m_lineInnerItem);
     scene->addItem(m_previewOutlineItem);
     scene->addItem(m_previewItem);
-    scene->addItem(m_startHandle);
-    scene->addItem(m_endHandle);
 
-    m_lineOutlineItem->setPen(cosmeticPen(Qt::white, 5.0, Qt::RoundCap, Qt::RoundJoin));
-    m_lineInnerItem->setPen(cosmeticPen(kBaslerBlue, 2.0, Qt::RoundCap, Qt::RoundJoin));
     m_previewOutlineItem->setPen(cosmeticPen(Qt::white, 5.0, Qt::RoundCap, Qt::RoundJoin));
     m_previewItem->setPen(cosmeticPen(kBaslerBlue, 2.0, Qt::RoundCap, Qt::RoundJoin));
-    updateHandleRects();
-
-    for (QGraphicsEllipseItem* handle : {m_startHandle, m_endHandle})
-    {
-        handle->setPen(cosmeticPen(Qt::white, 2.0));
-        handle->setBrush(kBaslerBlue);
-        handle->setZValue(12.0);
-        handle->setVisible(false);
-    }
-
-    m_lineOutlineItem->setZValue(10.0);
-    m_lineInnerItem->setZValue(11.0);
     m_previewOutlineItem->setZValue(10.0);
     m_previewItem->setZValue(11.0);
-    m_lineOutlineItem->setVisible(false);
-    m_lineInnerItem->setVisible(false);
     m_previewOutlineItem->setVisible(false);
     m_previewItem->setVisible(false);
 }
@@ -78,7 +55,7 @@ void LineProfileOverlayController::setImageSize(const QSize& size)
     m_imageSize = size;
     if (!hasImage())
     {
-        clearLine();
+        clearLines();
         return;
     }
 
@@ -96,28 +73,37 @@ void LineProfileOverlayController::setPixelAspectRatio(const qreal ratio)
     updateHandleRects();
 }
 
-void LineProfileOverlayController::setLineFromExternal(const QLine& line)
+void LineProfileOverlayController::setLineFromExternal(const std::uint64_t lineProfileId, const QLine& line)
 {
     if (!hasImage())
     {
         return;
     }
 
-    setLine(clampImagePoint(line.p1()), clampImagePoint(line.p2()));
+    for (LineProfileOverlay& overlay : m_lines)
+    {
+        if (overlay.id == lineProfileId)
+        {
+            overlay.start = clampImagePoint(line.p1());
+            overlay.end = clampImagePoint(line.p2());
+            updateItems();
+            return;
+        }
+    }
 }
 
 void LineProfileOverlayController::updatePreview(const QPointF& scenePosition)
 {
-    if (m_dragEndpoint >= 0 && m_hasLine)
+    if (m_dragEndpoint >= 0 && m_dragLineIndex >= 0 && m_dragLineIndex < m_lines.size())
     {
         const QPoint point = clampImagePoint(scenePosition);
         if (m_dragEndpoint == 0)
         {
-            m_lineStart = point;
+            m_lines[m_dragLineIndex].start = point;
         }
         else
         {
-            m_lineEnd = point;
+            m_lines[m_dragLineIndex].end = point;
         }
         updateItems();
         return;
@@ -139,11 +125,13 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition)
 
 void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition, const Qt::MouseButton button)
 {
-    if (button == Qt::LeftButton && !m_drawMode && m_hasLine)
+    if (button == Qt::LeftButton && !m_drawMode)
     {
         int endpointIndex = -1;
-        if (isNearEndpoint(scenePosition, &endpointIndex))
+        const int lineIndex = lineNearEndpoint(scenePosition, &endpointIndex);
+        if (lineIndex >= 0)
         {
+            m_dragLineIndex = lineIndex;
             m_dragEndpoint = endpointIndex;
             m_view->setDragMode(QGraphicsView::NoDrag);
             m_view->viewport()->setCursor(Qt::SizeAllCursor);
@@ -175,32 +163,33 @@ void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition
         return;
     }
 
-    setLine(m_lineStart, QPoint(x, y));
-    emitLineProfileRequest();
+    const int lineIndex = addLine(m_lineStart, QPoint(x, y));
+    emitLineProfileRequest(lineIndex);
     setDrawMode(false);
 }
 
 void LineProfileOverlayController::handleSceneDoubleClick(const QPointF& scenePosition, const Qt::MouseButton button)
 {
     if (button == Qt::LeftButton
-        && m_hasLine
-        && (isNearEndpoint(scenePosition) || isNearLine(scenePosition)))
+        && (lineNearEndpoint(scenePosition) >= 0 || lineNearLine(scenePosition) >= 0))
     {
-        emitLineProfileRequest();
+        const int lineIndex = std::max(lineNearEndpoint(scenePosition), lineNearLine(scenePosition));
+        emitLineProfileRequest(lineIndex);
     }
 }
 
 void LineProfileOverlayController::handleSceneRelease(const Qt::MouseButton button)
 {
-    if (button != Qt::LeftButton || m_dragEndpoint < 0)
+    if (button != Qt::LeftButton || m_dragEndpoint < 0 || m_dragLineIndex < 0)
     {
         return;
     }
 
     m_dragEndpoint = -1;
+    const int lineIndex = std::exchange(m_dragLineIndex, -1);
     m_view->setDragMode(QGraphicsView::ScrollHandDrag);
     m_view->viewport()->setCursor(Qt::CrossCursor);
-    emitLineProfileRequest();
+    emitLineProfileRequest(lineIndex);
 }
 
 void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition, const QPoint& globalPosition)
@@ -214,14 +203,14 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
     QAction* openLineProfileAction = nullptr;
     QAction* deleteLineProfileAction = nullptr;
     QAction* clearLineProfileAction = nullptr;
-    if (m_hasLine
-        && (isNearEndpoint(scenePosition) || isNearLine(scenePosition)))
+    const int selectedLineIndex = std::max(lineNearEndpoint(scenePosition), lineNearLine(scenePosition));
+    if (selectedLineIndex >= 0)
     {
         openLineProfileAction = menu.addAction(tr("Open Line Profile"));
         deleteLineProfileAction = menu.addAction(tr("Delete Line Profile"));
         menu.addSeparator();
     }
-    else if (m_hasLine)
+    else if (!m_lines.isEmpty())
     {
         clearLineProfileAction = menu.addAction(tr("Clear"));
         menu.addSeparator();
@@ -240,21 +229,22 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
     }
     if (selected == openLineProfileAction)
     {
-        emitLineProfileRequest();
+        emitLineProfileRequest(selectedLineIndex);
         return;
     }
     if (selected == deleteLineProfileAction)
     {
-        clearLine();
-        if (m_clearViewsCallback)
+        const std::uint64_t lineProfileId = m_lines[selectedLineIndex].id;
+        removeLine(selectedLineIndex);
+        if (m_lineProfileRemovedCallback)
         {
-            m_clearViewsCallback();
+            m_lineProfileRemovedCallback(lineProfileId);
         }
         return;
     }
     if (selected == clearLineProfileAction)
     {
-        clearLine();
+        clearLines();
         if (m_clearViewsCallback)
         {
             m_clearViewsCallback();
@@ -300,6 +290,11 @@ void LineProfileOverlayController::setClearViewsCallback(std::function<void()> c
     m_clearViewsCallback = std::move(callback);
 }
 
+void LineProfileOverlayController::setLineProfileRemovedCallback(std::function<void(std::uint64_t)> callback)
+{
+    m_lineProfileRemovedCallback = std::move(callback);
+}
+
 void LineProfileOverlayController::setDrawMode(const bool enabled)
 {
     m_drawMode = enabled;
@@ -310,58 +305,91 @@ void LineProfileOverlayController::setDrawMode(const bool enabled)
     m_view->viewport()->setCursor(Qt::CrossCursor);
 }
 
-void LineProfileOverlayController::setLine(const QPoint& start, const QPoint& end)
+int LineProfileOverlayController::addLine(const QPoint& start, const QPoint& end)
 {
-    m_lineStart = start;
-    m_lineEnd = end;
-    m_hasLine = true;
+    LineProfileOverlay overlay;
+    overlay.id = m_nextLineProfileId++;
+    overlay.start = start;
+    overlay.end = end;
+    overlay.outline = new QGraphicsLineItem();
+    overlay.inner = new QGraphicsLineItem();
+    overlay.startHandle = new QGraphicsEllipseItem();
+    overlay.endHandle = new QGraphicsEllipseItem();
+    m_scene->addItem(overlay.outline);
+    m_scene->addItem(overlay.inner);
+    m_scene->addItem(overlay.startHandle);
+    m_scene->addItem(overlay.endHandle);
+    overlay.outline->setPen(cosmeticPen(Qt::white, 5.0, Qt::RoundCap, Qt::RoundJoin));
+    overlay.inner->setPen(cosmeticPen(kBaslerBlue, 2.0, Qt::RoundCap, Qt::RoundJoin));
+    for (QGraphicsEllipseItem* handle : {overlay.startHandle, overlay.endHandle})
+    {
+        handle->setPen(cosmeticPen(Qt::white, 2.0));
+        handle->setBrush(kBaslerBlue);
+        handle->setZValue(12.0);
+    }
+    overlay.outline->setZValue(10.0);
+    overlay.inner->setZValue(11.0);
+    m_lines.push_back(overlay);
+    updateHandleRects();
     updateItems();
+    return m_lines.size() - 1;
 }
 
 void LineProfileOverlayController::updateHandleRects()
 {
     const qreal aspect = m_pixelAspectRatio > 0.0 ? m_pixelAspectRatio : 1.0;
     const QRectF rect(-4.5, -4.5 / aspect, 9.0, 9.0 / aspect);
-    m_startHandle->setRect(rect);
-    m_endHandle->setRect(rect);
+    for (LineProfileOverlay& overlay : m_lines)
+    {
+        overlay.startHandle->setRect(rect);
+        overlay.endHandle->setRect(rect);
+    }
 }
 
 void LineProfileOverlayController::updateItems()
 {
-    const bool visible = m_hasLine && hasImage();
-    m_lineOutlineItem->setVisible(visible);
-    m_lineInnerItem->setVisible(visible);
-    m_startHandle->setVisible(visible);
-    m_endHandle->setVisible(visible);
-    if (!visible)
+    for (LineProfileOverlay& overlay : m_lines)
     {
-        return;
+        const bool visible = hasImage();
+        overlay.outline->setVisible(visible);
+        overlay.inner->setVisible(visible);
+        overlay.startHandle->setVisible(visible);
+        overlay.endHandle->setVisible(visible);
+        if (visible)
+        {
+            overlay.start = clampImagePoint(overlay.start);
+            overlay.end = clampImagePoint(overlay.end);
+            const QLineF line(overlay.start, overlay.end);
+            overlay.outline->setLine(line);
+            overlay.inner->setLine(line);
+            overlay.startHandle->setPos(overlay.start);
+            overlay.endHandle->setPos(overlay.end);
+        }
     }
-
-    m_lineStart = clampImagePoint(m_lineStart);
-    m_lineEnd = clampImagePoint(m_lineEnd);
-    const QLineF line(m_lineStart, m_lineEnd);
-    m_lineOutlineItem->setLine(line);
-    m_lineInnerItem->setLine(line);
-    m_startHandle->setPos(m_lineStart);
-    m_endHandle->setPos(m_lineEnd);
 }
 
-void LineProfileOverlayController::clearLine()
+void LineProfileOverlayController::removeLine(const int index)
 {
-    m_hasLine = false;
+    if (index < 0 || index >= m_lines.size()) return;
+    const LineProfileOverlay overlay = m_lines.takeAt(index);
+    delete overlay.outline;
+    delete overlay.inner;
+    delete overlay.startHandle;
+    delete overlay.endHandle;
+}
+
+void LineProfileOverlayController::clearLines()
+{
+    while (!m_lines.isEmpty()) removeLine(m_lines.size() - 1);
+    m_dragLineIndex = -1;
     m_dragEndpoint = -1;
-    m_lineOutlineItem->setVisible(false);
-    m_lineInnerItem->setVisible(false);
     m_previewItem->setVisible(false);
     m_previewOutlineItem->setVisible(false);
-    m_startHandle->setVisible(false);
-    m_endHandle->setVisible(false);
 }
 
-void LineProfileOverlayController::emitLineProfileRequest()
+void LineProfileOverlayController::emitLineProfileRequest(const int index)
 {
-    if (!m_hasLine || !hasImage() || !m_analysisRequestCallback)
+    if (index < 0 || index >= m_lines.size() || !hasImage() || !m_analysisRequestCallback)
     {
         return;
     }
@@ -369,7 +397,8 @@ void LineProfileOverlayController::emitLineProfileRequest()
     AnalysisRequest request;
     request.mode = AnalysisMode::LineProfile;
     request.roi = QRect(QPoint(0, 0), m_imageSize);
-    request.line = QLine(m_lineStart, m_lineEnd);
+    request.line = QLine(m_lines[index].start, m_lines[index].end);
+    request.lineProfileId = m_lines[index].id;
     m_analysisRequestCallback(std::move(request));
 }
 
@@ -378,50 +407,41 @@ bool LineProfileOverlayController::hasImage() const noexcept
     return m_imageSize.width() > 0 && m_imageSize.height() > 0;
 }
 
-bool LineProfileOverlayController::isNearEndpoint(const QPointF& scenePosition, int* endpointIndex) const
+int LineProfileOverlayController::lineNearEndpoint(const QPointF& scenePosition, int* endpointIndex) const
 {
-    if (!m_hasLine)
+    qreal bestDistance = kLineProfileHitRadius;
+    int bestLine = -1;
+    for (int index = 0; index < m_lines.size(); ++index)
     {
-        return false;
+        const qreal startDistance = QLineF(scenePosition, m_lines[index].start).length();
+        const qreal endDistance = QLineF(scenePosition, m_lines[index].end).length();
+        const qreal distance = std::min(startDistance, endDistance);
+        if (distance <= bestDistance)
+        {
+            bestDistance = distance;
+            bestLine = index;
+            if (endpointIndex != nullptr) *endpointIndex = startDistance <= endDistance ? 0 : 1;
+        }
     }
-
-    const qreal startDistance = QLineF(scenePosition, m_lineStart).length();
-    const qreal endDistance = QLineF(scenePosition, m_lineEnd).length();
-    const qreal bestDistance = std::min(startDistance, endDistance);
-    if (bestDistance > kLineProfileHitRadius)
-    {
-        return false;
-    }
-
-    if (endpointIndex != nullptr)
-    {
-        *endpointIndex = startDistance <= endDistance ? 0 : 1;
-    }
-    return true;
+    return bestLine;
 }
 
-bool LineProfileOverlayController::isNearLine(const QPointF& scenePosition) const
+int LineProfileOverlayController::lineNearLine(const QPointF& scenePosition) const
 {
-    if (!m_hasLine)
+    qreal bestDistance = kLineProfileHitRadius;
+    int bestLine = -1;
+    for (int index = 0; index < m_lines.size(); ++index)
     {
-        return false;
+        const QLineF line(m_lines[index].start, m_lines[index].end);
+        if (line.length() <= 0.0) continue;
+        const QPointF ab = line.p2() - line.p1();
+        const QPointF ap = scenePosition - line.p1();
+        const qreal abLengthSquared = ab.x() * ab.x() + ab.y() * ab.y();
+        const qreal t = std::clamp((ap.x() * ab.x() + ap.y() * ab.y()) / abLengthSquared, 0.0, 1.0);
+        const qreal distance = QLineF(scenePosition, line.p1() + ab * t).length();
+        if (distance <= bestDistance) { bestDistance = distance; bestLine = index; }
     }
-
-    const QLineF line(m_lineStart, m_lineEnd);
-    if (line.length() <= 0.0)
-    {
-        return false;
-    }
-
-    const QPointF a = line.p1();
-    const QPointF b = line.p2();
-    const QPointF p = scenePosition;
-    const QPointF ab = b - a;
-    const QPointF ap = p - a;
-    const qreal abLengthSquared = ab.x() * ab.x() + ab.y() * ab.y();
-    const qreal t = std::clamp((ap.x() * ab.x() + ap.y() * ab.y()) / abLengthSquared, 0.0, 1.0);
-    const QPointF nearest = a + ab * t;
-    return QLineF(p, nearest).length() <= kLineProfileHitRadius;
+    return bestLine;
 }
 
 QPoint LineProfileOverlayController::clampImagePoint(const QPointF& scenePosition) const

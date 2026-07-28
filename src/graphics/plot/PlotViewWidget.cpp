@@ -144,6 +144,11 @@ void PlotViewWidget::resetView()
     update();
 }
 
+std::uint64_t PlotViewWidget::lineProfileId() const noexcept
+{
+    return m_data.lineProfileId;
+}
+
 QRectF PlotViewWidget::plotRect() const
 {
     return layoutMetrics().plotRect;

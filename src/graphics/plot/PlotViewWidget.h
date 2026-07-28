@@ -27,6 +27,7 @@ public:
 
     void setAnalysisData(const AnalysisData& data);
     void resetView();
+    [[nodiscard]] std::uint64_t lineProfileId() const noexcept;
 
 signals:
     void lineProfileLineEdited(QLine line);

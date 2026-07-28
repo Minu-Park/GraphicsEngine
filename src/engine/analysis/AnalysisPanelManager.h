@@ -8,6 +8,8 @@
 #include "engine/analysis/AnalysisTypes.h"
 
 #include <QObject>
+#include <QHash>
+#include <QPointer>
 class QTabWidget;
 class QWidget;
 class PlotViewWidget;
@@ -24,6 +26,7 @@ public:
 
     void show(const AnalysisData& data);
     void updateLineProfile(PlotViewWidget* target, const AnalysisData& data);
+    void closeLineProfile(std::uint64_t lineProfileId);
     void setPanelVisible(bool visible);
     void setVisibilitySuppressed(bool suppressed);
     void closeAll();
@@ -40,10 +43,12 @@ private:
     void addPlotTab(const AnalysisData& data);
     void addStatisticsTab(const AnalysisData& data);
     void applyVisibility();
+    void removeLineProfileTabReference(QWidget* tab);
 
 private:
     QWidget* m_panel = nullptr;
     QTabWidget* m_tabs = nullptr;
+    QHash<std::uint64_t, QPointer<PlotViewWidget>> m_lineProfileTabs;
     bool m_hasAnalysis = false;
     bool m_requestedVisible = false;
     bool m_visibilitySuppressed = false;

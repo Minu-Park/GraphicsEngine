@@ -46,7 +46,7 @@ public:
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
     void resetRangeDisplayState();
     void setColorView(ImageColorView view);
-    void setLineProfileLine(const QLine& line);
+    void setLineProfileLine(std::uint64_t lineProfileId, const QLine& line);
     void clearData();
     void resetView(const GraphicsDisplayOptions& options);
     void setDisplayOptions(const GraphicsDisplayOptions& options);
@@ -71,6 +71,7 @@ public:
 signals:
     void analysisRequestCreated(AnalysisRequest request);
     void analysisViewsClearRequested();
+    void lineProfileRemoved(std::uint64_t lineProfileId);
     void hoverInfoChanged(const QString& text);
     void zoomChanged(qreal zoomPercent);
     void activeSourceChanged(const QString& sourceId);

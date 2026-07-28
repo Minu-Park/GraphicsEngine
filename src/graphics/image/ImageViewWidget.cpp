@@ -305,6 +305,10 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     {
         emit analysisViewsClearRequested();
     });
+    m_lineProfileOverlay->setLineProfileRemovedCallback([this](const std::uint64_t lineProfileId)
+    {
+        emit lineProfileRemoved(lineProfileId);
+    });
 
     m_view->setScene(m_scene);
     m_view->setRenderHint(QPainter::Antialiasing, false);
@@ -594,14 +598,14 @@ void ImageViewWidget::setHoverTextProvider(std::function<QString(const QPoint&)>
     m_lastHoverY = -1;
 }
 
-void ImageViewWidget::setLineProfileLineFromExternal(const QLine& line)
+void ImageViewWidget::setLineProfileLineFromExternal(const std::uint64_t lineProfileId, const QLine& line)
 {
     if (!m_hasContent)
     {
         return;
     }
 
-    m_lineProfileOverlay->setLineFromExternal(line);
+    m_lineProfileOverlay->setLineFromExternal(lineProfileId, line);
 }
 
 void ImageViewWidget::setPixelAspectRatio(const qreal ratio)

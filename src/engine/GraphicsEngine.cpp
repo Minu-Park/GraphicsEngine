@@ -9,6 +9,7 @@
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/range/RangeFramePointCloudBuilder.h"
+#include "graphics/plot/PlotViewWidget.h"
 
 #include <QDir>
 #include <QFileDialog>
@@ -155,6 +156,13 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     });
     connect(m_imageBackend, &MultiSourceImageBackend::analysisRequestCreated, this, &GraphicsEngine::showAnalysisFromRequest);
     connect(m_imageBackend, &MultiSourceImageBackend::analysisViewsClearRequested, this, &GraphicsEngine::closeActiveAnalysisViews);
+    connect(m_imageBackend,
+            &MultiSourceImageBackend::lineProfileRemoved,
+            this,
+            [this](const std::uint64_t lineProfileId)
+            {
+                m_analysisPanelManager->closeLineProfile(lineProfileId);
+            });
     connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this]()
     {
         m_colorView = m_imageBackend->colorView();
@@ -1981,12 +1989,13 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
         const RangeFrame& frame = *m_sceneState.rangeFrame;
         AnalysisRequest request;
         request.mode = AnalysisMode::LineProfile;
+        request.lineProfileId = source == nullptr ? 0 : source->lineProfileId();
         request.roi = QRect(0, 0, frame.width, frame.height);
         request.line = line;
         const AnalysisData data = AnalysisDataBuilder::fromRangeFrame(frame, m_activeChannel, request);
         if (data.hasLine)
         {
-            m_imageBackend->setLineProfileLine(data.line);
+            m_imageBackend->setLineProfileLine(data.lineProfileId, data.line);
         }
         m_analysisPanelManager->updateLineProfile(source, data);
         return;
@@ -2000,12 +2009,13 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
 
     AnalysisRequest request;
     request.mode = AnalysisMode::LineProfile;
+    request.lineProfileId = source == nullptr ? 0 : source->lineProfileId();
     request.roi = QRect(QPoint(0, 0), image.size());
     request.line = line;
     const AnalysisData data = AnalysisDataBuilder::fromImage(image, request);
     if (data.hasLine)
     {
-        m_imageBackend->setLineProfileLine(data.line);
+        m_imageBackend->setLineProfileLine(data.lineProfileId, data.line);
     }
     m_analysisPanelManager->updateLineProfile(source, data);
 }
