@@ -85,6 +85,11 @@ void LineProfileOverlayController::setPixelAspectRatio(const qreal ratio)
     updateHandleRects();
 }
 
+void LineProfileOverlayController::syncViewportTransform()
+{
+    updateHandleRects();
+}
+
 void LineProfileOverlayController::setLineFromExternal(const std::uint64_t lineProfileId, const QLine& line)
 {
     if (!hasImage())
@@ -521,7 +526,6 @@ int LineProfileOverlayController::addLine(const QPoint& start, const QPoint& end
     {
         handle->setPen(cosmeticPen(Qt::white, 2.0));
         handle->setBrush(kBaslerBlue);
-        handle->setFlag(QGraphicsItem::ItemIgnoresTransformations);
         handle->setZValue(12.0);
     }
     overlay.outline->setZValue(10.0);
@@ -551,7 +555,6 @@ int LineProfileOverlayController::addRectangle(const QPoint& start, const QPoint
         auto* handle = new QGraphicsEllipseItem();
         handle->setPen(cosmeticPen(Qt::white, 2.0));
         handle->setBrush(kBaslerBlue);
-        handle->setFlag(QGraphicsItem::ItemIgnoresTransformations);
         handle->setZValue(12.0);
         m_scene->addItem(handle);
         overlay.handles.push_back(handle);
@@ -564,7 +567,19 @@ int LineProfileOverlayController::addRectangle(const QPoint& start, const QPoint
 
 void LineProfileOverlayController::updateHandleRects()
 {
-    const QRectF rect(-4.5, -4.5, 9.0, 9.0);
+    const QTransform transform = m_view->transform();
+    const qreal scaleX = std::hypot(transform.m11(), transform.m12());
+    const qreal scaleY = std::hypot(transform.m21(), transform.m22());
+    if (scaleX <= 0.0 || scaleY <= 0.0)
+    {
+        return;
+    }
+
+    constexpr qreal kHandleDiameter = 9.0;
+    const QRectF rect(-kHandleDiameter / (2.0 * scaleX),
+                      -kHandleDiameter / (2.0 * scaleY),
+                      kHandleDiameter / scaleX,
+                      kHandleDiameter / scaleY);
     for (LineProfileOverlay& overlay : m_lines)
     {
         overlay.startHandle->setRect(rect);

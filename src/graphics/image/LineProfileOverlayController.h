@@ -33,6 +33,7 @@ public:
 
     void setImageSize(const QSize& size);
     void setPixelAspectRatio(qreal ratio);
+    void syncViewportTransform();
     void setLineFromExternal(std::uint64_t lineProfileId, const QLine& line);
     void updatePreview(const QPointF& scenePosition);
     void handleSceneClick(const QPointF& scenePosition, Qt::MouseButton button);
