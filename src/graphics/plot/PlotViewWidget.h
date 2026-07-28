@@ -78,6 +78,7 @@ private:
     [[nodiscard]] double plotToX(double plotX, const QRectF& plot, const AxisRange& range) const;
     [[nodiscard]] double plotToY(double plotY, const QRectF& plot, const AxisRange& range) const;
     [[nodiscard]] QString formatAxisValue(double value) const;
+    [[nodiscard]] QString xAxisLabel() const;
     [[nodiscard]] bool hasProjectionAxisToggle() const noexcept;
     [[nodiscard]] bool hasLineProfileControls() const noexcept;
     void drawProjectionAxisToggle(QPainter& painter, const LayoutMetrics& layout);

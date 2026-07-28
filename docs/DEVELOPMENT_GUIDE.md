@@ -92,6 +92,7 @@ Notes:
 - Rectangle ROI uses interior drag for movement and four corner handles for resize. Context actions create/open/delete ROI Histogram and ROI Projection without creating a second geometry for the same ROI. The active result tab highlights its matching overlay with a slightly thicker halo; active ROI also receives a faint blue fill.
 - Overlay outlines use cosmetic pens. Line/Rectangle circular handles derive their geometry from the current viewport inverse X/Y scale, keeping their screen-space thickness and diameter constant through zoom, pan, and pixel-aspect changes. Hover changes only the targeted body or handle inner color to orange.
 - plot vertical wheel zooms the X-axis around the cursor; horizontal wheel (or Shift+wheel) pans the X-axis. Left drag also pans; toolbar-style Zoom In/Out and one-shot Fit actions use the GraphicsEngine icons, while double-click also fits the data range.
+- Projection labels and hover tooltips use `Coordinate X` or `Coordinate Y` according to the selected axis; single-channel gray projections use `Mean Gray Value`.
 - plot titles are represented by result tabs, not repeated inside plot surfaces. Series legends occupy the plot's upper-left aligned with Reset; Line Profile coordinates use a compact `P1 X Y  P2 X Y` row.
 - plot strokes retain a 2px vertical inset while axis values remain exact, so extrema do not clip at the plot border.
 - plot surfaces keep a 14px top inset below the embedded result tabbar.

@@ -382,6 +382,18 @@ QString PlotViewWidget::formatAxisValue(const double value) const
     return QString::number(value, 'f', 2);
 }
 
+QString PlotViewWidget::xAxisLabel() const
+{
+    if (hasProjectionAxisToggle())
+    {
+        return m_projectionAxis == Qt::Horizontal
+            ? tr("Coordinate X")
+            : tr("Coordinate Y");
+    }
+
+    return m_data.xLabel.isEmpty() ? QStringLiteral("X") : m_data.xLabel;
+}
+
 bool PlotViewWidget::hasProjectionAxisToggle() const noexcept
 {
     return m_data.mode == AnalysisMode::ProjectionProfile
@@ -758,8 +770,7 @@ void PlotViewWidget::updateHover(const QPoint& position)
             break;
         }
     }
-    const QString xName = m_data.xLabel.isEmpty() ? QStringLiteral("X") : m_data.xLabel;
-    lines.push_back(QStringLiteral("%1 %2").arg(xName, formatAxisValue(anchorX)));
+    lines.push_back(QStringLiteral("%1: %2").arg(xAxisLabel(), formatAxisValue(anchorX)));
 
     for (const AnalysisSeries* series : seriesList)
     {
@@ -781,8 +792,11 @@ void PlotViewWidget::updateHover(const QPoint& position)
             }
         }
 
-        lines.push_back(QStringLiteral("%1 %2")
-                            .arg(series->name)
+        const QString valueLabel = hasProjectionAxisToggle() && seriesList.size() == 1
+            ? m_data.yLabel
+            : series->name;
+        lines.push_back(QStringLiteral("%1: %2")
+                            .arg(valueLabel)
                             .arg(QString::number(series->y[nearest], 'f', 3)));
     }
 
@@ -915,7 +929,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                      formatAxisValue(range.maxX));
     painter.drawText(layout.xLabelRect,
                      Qt::AlignCenter,
-                     m_data.xLabel);
+                     xAxisLabel());
     painter.drawText(layout.maxYRect,
                      Qt::AlignRight | Qt::AlignVCenter,
                      formatAxisValue(range.maxY));
