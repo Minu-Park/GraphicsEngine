@@ -148,7 +148,12 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition)
                 : m_dragRectangleHandle == 1 ? origin.bottomLeft()
                 : m_dragRectangleHandle == 2 ? origin.topLeft()
                                                 : origin.topRight();
-            overlay.region.rectangle = clampedRectangle(QRect(anchor, point).normalized());
+            const QPoint movingCorner = m_dragRectangleHandle == 0 ? origin.topLeft()
+                : m_dragRectangleHandle == 1 ? origin.topRight()
+                : m_dragRectangleHandle == 2 ? origin.bottomRight()
+                                                : origin.bottomLeft();
+            overlay.region.rectangle = clampedRectangle(QRect(anchor,
+                                                               movingCorner + (point - m_rectangleDragStart)).normalized());
         }
         else
         {
@@ -514,8 +519,8 @@ int LineProfileOverlayController::addLine(const QPoint& start, const QPoint& end
     overlay.inner->setPen(cosmeticPen(kBaslerBlue, 2.0, Qt::RoundCap, Qt::RoundJoin));
     for (QGraphicsEllipseItem* handle : {overlay.startHandle, overlay.endHandle})
     {
-        handle->setPen(cosmeticPen(kBaslerBlue, 2.0));
-        handle->setBrush(Qt::white);
+        handle->setPen(cosmeticPen(Qt::white, 2.0));
+        handle->setBrush(kBaslerBlue);
         handle->setZValue(12.0);
     }
     overlay.outline->setZValue(10.0);
@@ -543,8 +548,8 @@ int LineProfileOverlayController::addRectangle(const QPoint& start, const QPoint
     for (int index = 0; index < 4; ++index)
     {
         auto* handle = new QGraphicsEllipseItem();
-        handle->setPen(cosmeticPen(kBaslerBlue, 2.0));
-        handle->setBrush(Qt::white);
+        handle->setPen(cosmeticPen(Qt::white, 2.0));
+        handle->setBrush(kBaslerBlue);
         handle->setZValue(12.0);
         m_scene->addItem(handle);
         overlay.handles.push_back(handle);
@@ -608,13 +613,9 @@ void LineProfileOverlayController::updateItems()
             const QRectF rect(overlay.region.rectangle);
             overlay.outline->setRect(rect.adjusted(0.0, 0.0, 1.0, 1.0));
             overlay.inner->setRect(rect.adjusted(0.0, 0.0, 1.0, 1.0));
-            const QVector<QPoint> corners = {overlay.region.rectangle.topLeft(),
-                                             overlay.region.rectangle.topRight(),
-                                             overlay.region.rectangle.bottomRight(),
-                                             overlay.region.rectangle.bottomLeft()};
             for (int index = 0; index < overlay.handles.size(); ++index)
             {
-                overlay.handles[index]->setPos(corners[index]);
+                overlay.handles[index]->setPos(rectangleHandlePosition(overlay.region.rectangle, index));
             }
         }
     }
@@ -746,11 +747,9 @@ int LineProfileOverlayController::rectangleNearHandle(const QPointF& scenePositi
     for (int index = 0; index < m_rectangles.size(); ++index)
     {
         const QRect& rectangle = m_rectangles[index].region.rectangle;
-        const QVector<QPoint> corners = {rectangle.topLeft(), rectangle.topRight(),
-                                         rectangle.bottomRight(), rectangle.bottomLeft()};
-        for (int corner = 0; corner < corners.size(); ++corner)
+        for (int corner = 0; corner < 4; ++corner)
         {
-            const qreal distance = QLineF(scenePosition, corners[corner]).length();
+            const qreal distance = QLineF(scenePosition, rectangleHandlePosition(rectangle, corner)).length();
             if (distance <= bestDistance)
             {
                 bestDistance = distance;
@@ -760,6 +759,21 @@ int LineProfileOverlayController::rectangleNearHandle(const QPointF& scenePositi
         }
     }
     return bestRectangle;
+}
+
+QPointF LineProfileOverlayController::rectangleHandlePosition(const QRect& rectangle, const int handleIndex) const
+{
+    const qreal aspect = m_pixelAspectRatio > 0.0 ? m_pixelAspectRatio : 1.0;
+    const qreal insetX = std::min<qreal>(5.0, std::max<qreal>(0.0, (rectangle.width() - 1) / 2.0));
+    const qreal insetY = std::min<qreal>(5.0 / aspect,
+                                         std::max<qreal>(0.0, (rectangle.height() - 1) / 2.0));
+    switch (handleIndex)
+    {
+    case 0: return QPointF(rectangle.left() + insetX, rectangle.top() + insetY);
+    case 1: return QPointF(rectangle.right() - insetX, rectangle.top() + insetY);
+    case 2: return QPointF(rectangle.right() - insetX, rectangle.bottom() - insetY);
+    default: return QPointF(rectangle.left() + insetX, rectangle.bottom() - insetY);
+    }
 }
 
 int LineProfileOverlayController::rectangleContaining(const QPointF& scenePosition) const

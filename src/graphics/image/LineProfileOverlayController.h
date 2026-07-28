@@ -82,6 +82,7 @@ private:
     [[nodiscard]] int lineNearLine(const QPointF& scenePosition) const;
     [[nodiscard]] int rectangleNearHandle(const QPointF& scenePosition, int* handleIndex = nullptr) const;
     [[nodiscard]] int rectangleContaining(const QPointF& scenePosition) const;
+    [[nodiscard]] QPointF rectangleHandlePosition(const QRect& rectangle, int handleIndex) const;
     [[nodiscard]] QRect clampedRectangle(QRect rectangle) const;
     [[nodiscard]] QPoint clampImagePoint(const QPointF& scenePosition) const;
 
