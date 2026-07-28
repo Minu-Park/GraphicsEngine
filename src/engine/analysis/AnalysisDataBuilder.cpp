@@ -274,6 +274,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.mode = AnalysisMode::LineProfile;
     data.title = QStringLiteral("Line Profile");
     data.yLabel = QStringLiteral("Value");
+    data.lineProfileId = request.lineProfileId;
 
     const QRect roi = normalizedRoi(image, request.roi);
     if (roi.isEmpty())
@@ -341,6 +342,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.mode = AnalysisMode::LineProfile;
     data.title = QStringLiteral("Line Profile");
     data.yLabel = channel == RangeFrameChannel::Range ? QStringLiteral("Range (mm)") : rangeChannelName(channel);
+    data.lineProfileId = request.lineProfileId;
 
     if (!frame.isValid())
     {

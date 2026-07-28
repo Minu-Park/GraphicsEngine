@@ -1338,6 +1338,7 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
     connect(m_widget, &ImageViewWidget::zoomChanged, this, &ImageViewBackend::zoomChanged);
     connect(m_widget, &ImageViewWidget::analysisRequestCreated, this, &ImageViewBackend::analysisRequestCreated);
     connect(m_widget, &ImageViewWidget::analysisViewsClearRequested, this, &ImageViewBackend::analysisViewsClearRequested);
+    connect(m_widget, &ImageViewWidget::lineProfileRemoved, this, &ImageViewBackend::lineProfileRemoved);
     connect(m_widget,
             &ImageViewWidget::tileViewportChanged,
             this,
@@ -1671,9 +1672,9 @@ void ImageViewBackend::resetRangeDisplayState()
     m_rangeImageConverter.resetPinnedRange();
 }
 
-void ImageViewBackend::setLineProfileLine(const QLine& line)
+void ImageViewBackend::setLineProfileLine(const std::uint64_t lineProfileId, const QLine& line)
 {
-    m_widget->setLineProfileLineFromExternal(line);
+    m_widget->setLineProfileLineFromExternal(lineProfileId, line);
 }
 
 void ImageViewBackend::clearData()

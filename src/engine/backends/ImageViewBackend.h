@@ -43,7 +43,7 @@ public:
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
     void resetRangeDisplayState();
     void setColorView(ImageColorView view);
-    void setLineProfileLine(const QLine& line);
+    void setLineProfileLine(std::uint64_t lineProfileId, const QLine& line);
     void clearData();
     void resetView(const GraphicsDisplayOptions& options);
     void setDisplayOptions(const GraphicsDisplayOptions& options);
@@ -67,6 +67,7 @@ public:
 signals:
     void analysisRequestCreated(AnalysisRequest request);
     void analysisViewsClearRequested();
+    void lineProfileRemoved(std::uint64_t lineProfileId);
 
     /**
      * @brief 현재 2D 마우스 hover 정보를 상위 엔진에 전달한다.

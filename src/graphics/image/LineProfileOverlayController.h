@@ -11,8 +11,10 @@
 #include <QLine>
 #include <QPoint>
 #include <QSize>
+#include <QVector>
 
 #include <functional>
+#include <cstdint>
 
 class QGraphicsEllipseItem;
 class QGraphicsLineItem;
@@ -30,7 +32,7 @@ public:
 
     void setImageSize(const QSize& size);
     void setPixelAspectRatio(qreal ratio);
-    void setLineFromExternal(const QLine& line);
+    void setLineFromExternal(std::uint64_t lineProfileId, const QLine& line);
     void updatePreview(const QPointF& scenePosition);
     void handleSceneClick(const QPointF& scenePosition, Qt::MouseButton button);
     void handleSceneDoubleClick(const QPointF& scenePosition, Qt::MouseButton button);
@@ -39,36 +41,48 @@ public:
 
     void setAnalysisRequestCallback(std::function<void(AnalysisRequest)> callback);
     void setClearViewsCallback(std::function<void()> callback);
+    void setLineProfileRemovedCallback(std::function<void(std::uint64_t)> callback);
 
 private:
     void setDrawMode(bool enabled);
-    void setLine(const QPoint& start, const QPoint& end);
+    struct LineProfileOverlay
+    {
+        std::uint64_t id = 0;
+        QPoint start;
+        QPoint end;
+        QGraphicsLineItem* outline = nullptr;
+        QGraphicsLineItem* inner = nullptr;
+        QGraphicsEllipseItem* startHandle = nullptr;
+        QGraphicsEllipseItem* endHandle = nullptr;
+    };
+
+    [[nodiscard]] int addLine(const QPoint& start, const QPoint& end);
     void updateHandleRects();
     void updateItems();
-    void clearLine();
-    void emitLineProfileRequest();
+    void removeLine(int index);
+    void clearLines();
+    void emitLineProfileRequest(int index);
     [[nodiscard]] bool hasImage() const noexcept;
-    [[nodiscard]] bool isNearEndpoint(const QPointF& scenePosition, int* endpointIndex = nullptr) const;
-    [[nodiscard]] bool isNearLine(const QPointF& scenePosition) const;
+    [[nodiscard]] int lineNearEndpoint(const QPointF& scenePosition, int* endpointIndex = nullptr) const;
+    [[nodiscard]] int lineNearLine(const QPointF& scenePosition) const;
     [[nodiscard]] QPoint clampImagePoint(const QPointF& scenePosition) const;
 
+    QGraphicsScene* m_scene = nullptr;
     QGraphicsView* m_view = nullptr;
     QWidget* m_menuParent = nullptr;
-    QGraphicsLineItem* m_lineOutlineItem = nullptr;
-    QGraphicsLineItem* m_lineInnerItem = nullptr;
     QGraphicsLineItem* m_previewOutlineItem = nullptr;
     QGraphicsLineItem* m_previewItem = nullptr;
-    QGraphicsEllipseItem* m_startHandle = nullptr;
-    QGraphicsEllipseItem* m_endHandle = nullptr;
 
     QSize m_imageSize;
     qreal m_pixelAspectRatio = 1.0;
     bool m_drawMode = false;
     bool m_hasStart = false;
-    bool m_hasLine = false;
+    int m_dragLineIndex = -1;
     int m_dragEndpoint = -1;
     QPoint m_lineStart;
-    QPoint m_lineEnd;
+    std::uint64_t m_nextLineProfileId = 1;
+    QVector<LineProfileOverlay> m_lines;
     std::function<void(AnalysisRequest)> m_analysisRequestCallback;
     std::function<void()> m_clearViewsCallback;
+    std::function<void(std::uint64_t)> m_lineProfileRemovedCallback;
 };

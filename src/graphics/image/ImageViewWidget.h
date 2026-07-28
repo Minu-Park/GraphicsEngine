@@ -58,7 +58,7 @@ public:
     [[nodiscard]] bool setTileImage(const QImage& image, const QRect& logicalTileRect);
     void setHoverSourceImage(const QImage& image);
     void setHoverTextProvider(std::function<QString(const QPoint&)> provider);
-    void setLineProfileLineFromExternal(const QLine& line);
+    void setLineProfileLineFromExternal(std::uint64_t lineProfileId, const QLine& line);
 
     /**
      * @brief 픽셀 종횡비(Aspect Ratio)를 설정한다.
@@ -140,6 +140,7 @@ public:
 signals:
     void analysisRequestCreated(AnalysisRequest request);
     void analysisViewsClearRequested();
+    void lineProfileRemoved(std::uint64_t lineProfileId);
 
     /**
      * @brief 현재 마우스 위치가 가리키는 2D 픽셀 정보를 전달한다.

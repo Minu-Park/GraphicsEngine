@@ -329,9 +329,9 @@ void MultiSourceImageBackend::setColorView(const ImageColorView view)
     activeBackend()->setColorView(view);
 }
 
-void MultiSourceImageBackend::setLineProfileLine(const QLine& line)
+void MultiSourceImageBackend::setLineProfileLine(const std::uint64_t lineProfileId, const QLine& line)
 {
-    activeBackend()->setLineProfileLine(line);
+    activeBackend()->setLineProfileLine(lineProfileId, line);
 }
 
 void MultiSourceImageBackend::clearData()
@@ -673,6 +673,7 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
             &ImageViewBackend::analysisViewsClearRequested,
             this,
             &MultiSourceImageBackend::analysisViewsClearRequested);
+    connect(entry.backend, &ImageViewBackend::lineProfileRemoved, this, &MultiSourceImageBackend::lineProfileRemoved);
 }
 
 void MultiSourceImageBackend::rebuildLayout()

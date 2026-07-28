@@ -39,7 +39,20 @@ bool AnalysisPanelManager::isPanelVisible() const noexcept
 
 void AnalysisPanelManager::show(const AnalysisData& data)
 {
-    if (data.mode == AnalysisMode::Statistics)
+    if (data.mode == AnalysisMode::LineProfile && data.lineProfileId != 0)
+    {
+        const QPointer<PlotViewWidget> existing = m_lineProfileTabs.value(data.lineProfileId);
+        if (!existing.isNull() && m_tabs->indexOf(existing) >= 0)
+        {
+            existing->setAnalysisData(data);
+            m_tabs->setCurrentWidget(existing);
+        }
+        else
+        {
+            addPlotTab(data);
+        }
+    }
+    else if (data.mode == AnalysisMode::Statistics)
     {
         addStatisticsTab(data);
     }
@@ -55,6 +68,16 @@ void AnalysisPanelManager::show(const AnalysisData& data)
     }
     m_requestedVisible = true;
     applyVisibility();
+}
+
+void AnalysisPanelManager::closeLineProfile(const std::uint64_t lineProfileId)
+{
+    const QPointer<PlotViewWidget> plot = m_lineProfileTabs.value(lineProfileId);
+    const int index = plot.isNull() ? -1 : m_tabs->indexOf(plot);
+    if (index >= 0)
+    {
+        closeTab(index);
+    }
 }
 
 void AnalysisPanelManager::updateLineProfile(PlotViewWidget* const target, const AnalysisData& data)
@@ -101,6 +124,7 @@ void AnalysisPanelManager::closeAll()
         return;
     }
 
+    m_lineProfileTabs.clear();
     while (m_tabs->count() > 0)
     {
         QWidget* const tab = m_tabs->widget(0);
@@ -180,6 +204,7 @@ void AnalysisPanelManager::closeTab(const int index)
         return;
     }
 
+    removeLineProfileTabReference(tab);
     m_tabs->removeTab(index);
     delete tab;
     if (m_tabs->count() == 0 && m_hasAnalysis)
@@ -201,10 +226,29 @@ void AnalysisPanelManager::addPlotTab(const AnalysisData& data)
 
     if (data.mode == AnalysisMode::LineProfile)
     {
+        if (data.lineProfileId != 0)
+        {
+            m_lineProfileTabs.insert(data.lineProfileId, plot);
+        }
         connect(plot, &PlotViewWidget::lineProfileLineEdited, this, [this, plot](const QLine line)
         {
             emit lineProfileLineEdited(plot, line);
         });
+    }
+}
+
+void AnalysisPanelManager::removeLineProfileTabReference(QWidget* const tab)
+{
+    for (auto it = m_lineProfileTabs.begin(); it != m_lineProfileTabs.end();)
+    {
+        if (it.value() == tab)
+        {
+            it = m_lineProfileTabs.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
     }
 }
 

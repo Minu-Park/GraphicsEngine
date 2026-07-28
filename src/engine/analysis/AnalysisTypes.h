@@ -16,6 +16,8 @@
 #include <QString>
 #include <QVector>
 
+#include <cstdint>
+
 enum class AnalysisMode
 {
     LineProfile,
@@ -29,6 +31,7 @@ struct AnalysisRequest
     AnalysisMode mode = AnalysisMode::LineProfile;
     QRect roi;
     QLine line;
+    std::uint64_t lineProfileId = 0;
     ImageColorView colorView;
     int bins = 256;
 };
@@ -70,6 +73,7 @@ struct AnalysisData
     double maxX = 0.0;
     bool hasLine = false;
     QLine line;
+    std::uint64_t lineProfileId = 0;
     QVector<AnalysisSeries> series;
     QVector<AnalysisStatistics> statistics;
 };
