@@ -610,9 +610,10 @@ void LineProfileOverlayController::updateItems()
         if (visible)
         {
             overlay.region.rectangle = clampedRectangle(overlay.region.rectangle);
-            const QRectF rect(overlay.region.rectangle);
-            overlay.outline->setRect(rect.adjusted(0.0, 0.0, 1.0, 1.0));
-            overlay.inner->setRect(rect.adjusted(0.0, 0.0, 1.0, 1.0));
+            const QRectF rect(QPointF(overlay.region.rectangle.topLeft()),
+                              QPointF(overlay.region.rectangle.bottomRight()));
+            overlay.outline->setRect(rect);
+            overlay.inner->setRect(rect);
             for (int index = 0; index < overlay.handles.size(); ++index)
             {
                 overlay.handles[index]->setPos(rectangleHandlePosition(overlay.region.rectangle, index));
