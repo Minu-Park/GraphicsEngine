@@ -17,6 +17,7 @@ namespace
 {
 constexpr qreal kLineProfileHitRadius = 6.0;
 const QColor kBaslerBlue(0, 111, 191);
+const QColor kAnalysisHoverOrange(255, 140, 0);
 
 [[nodiscard]] QPen cosmeticPen(const QColor& color,
                                const qreal width,
@@ -90,6 +91,20 @@ void LineProfileOverlayController::syncViewportTransform()
     updateHandleRects();
 }
 
+void LineProfileOverlayController::clearHover()
+{
+    if (m_hoverLineIndex < 0 && m_hoverRectangleIndex < 0)
+    {
+        return;
+    }
+
+    m_hoverLineIndex = -1;
+    m_hoverLineEndpoint = -1;
+    m_hoverRectangleIndex = -1;
+    m_hoverRectangleHandle = -1;
+    updateOverlayAppearance();
+}
+
 void LineProfileOverlayController::setLineFromExternal(const std::uint64_t lineProfileId, const QLine& line)
 {
     if (!hasImage())
@@ -111,6 +126,8 @@ void LineProfileOverlayController::setLineFromExternal(const std::uint64_t lineP
 
 void LineProfileOverlayController::updatePreview(const QPointF& scenePosition)
 {
+    updateHover(scenePosition);
+
     if (m_dragEndpoint >= 0 && m_dragLineIndex >= 0 && m_dragLineIndex < m_lines.size())
     {
         const QPoint point = clampImagePoint(scenePosition);
@@ -197,6 +214,8 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition)
 
 void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition, const Qt::MouseButton button)
 {
+    updateHover(scenePosition);
+
     if (button == Qt::LeftButton && m_drawShape == DrawShape::None)
     {
         int handleIndex = -1;
@@ -575,7 +594,7 @@ void LineProfileOverlayController::updateHandleRects()
         return;
     }
 
-    constexpr qreal kHandleDiameter = 9.0;
+    constexpr qreal kHandleDiameter = 8.0;
     const QRectF rect(-kHandleDiameter / (2.0 * scaleX),
                       -kHandleDiameter / (2.0 * scaleY),
                       kHandleDiameter / scaleX,
@@ -590,6 +609,81 @@ void LineProfileOverlayController::updateHandleRects()
         for (QGraphicsEllipseItem* handle : overlay.handles)
         {
             handle->setRect(rect);
+        }
+    }
+}
+
+void LineProfileOverlayController::updateHover(const QPointF& scenePosition)
+{
+    int hoveredLineIndex = -1;
+    int hoveredLineEndpoint = -1;
+    int hoveredRectangleIndex = -1;
+    int hoveredRectangleHandle = -1;
+
+    if (hasImage() && m_drawShape == DrawShape::None)
+    {
+        hoveredRectangleIndex = rectangleNearHandle(scenePosition, &hoveredRectangleHandle);
+        if (hoveredRectangleIndex < 0)
+        {
+            hoveredRectangleIndex = rectangleContaining(scenePosition);
+            if (hoveredRectangleIndex < 0)
+            {
+                hoveredLineIndex = lineNearEndpoint(scenePosition, &hoveredLineEndpoint);
+                if (hoveredLineIndex < 0)
+                {
+                    hoveredLineIndex = lineNearLine(scenePosition);
+                }
+            }
+        }
+    }
+
+    if (m_hoverLineIndex == hoveredLineIndex
+        && m_hoverLineEndpoint == hoveredLineEndpoint
+        && m_hoverRectangleIndex == hoveredRectangleIndex
+        && m_hoverRectangleHandle == hoveredRectangleHandle)
+    {
+        return;
+    }
+
+    m_hoverLineIndex = hoveredLineIndex;
+    m_hoverLineEndpoint = hoveredLineEndpoint;
+    m_hoverRectangleIndex = hoveredRectangleIndex;
+    m_hoverRectangleHandle = hoveredRectangleHandle;
+    updateOverlayAppearance();
+}
+
+void LineProfileOverlayController::updateOverlayAppearance()
+{
+    for (int index = 0; index < m_lines.size(); ++index)
+    {
+        LineProfileOverlay& overlay = m_lines[index];
+        const bool bodyHovered = index == m_hoverLineIndex && m_hoverLineEndpoint < 0;
+        overlay.inner->setPen(cosmeticPen(bodyHovered ? kAnalysisHoverOrange : kBaslerBlue,
+                                          2.0,
+                                          Qt::RoundCap,
+                                          Qt::RoundJoin));
+        overlay.startHandle->setBrush(index == m_hoverLineIndex && m_hoverLineEndpoint == 0
+                                          ? kAnalysisHoverOrange
+                                          : kBaslerBlue);
+        overlay.endHandle->setBrush(index == m_hoverLineIndex && m_hoverLineEndpoint == 1
+                                        ? kAnalysisHoverOrange
+                                        : kBaslerBlue);
+    }
+
+    for (int index = 0; index < m_rectangles.size(); ++index)
+    {
+        RectangleOverlay& overlay = m_rectangles[index];
+        const bool bodyHovered = index == m_hoverRectangleIndex && m_hoverRectangleHandle < 0;
+        overlay.inner->setPen(cosmeticPen(bodyHovered ? kAnalysisHoverOrange : kBaslerBlue,
+                                          2.0,
+                                          Qt::SquareCap,
+                                          Qt::RoundJoin));
+        for (int handleIndex = 0; handleIndex < overlay.handles.size(); ++handleIndex)
+        {
+            overlay.handles[handleIndex]->setBrush(index == m_hoverRectangleIndex
+                                                       && handleIndex == m_hoverRectangleHandle
+                                                   ? kAnalysisHoverOrange
+                                                   : kBaslerBlue);
         }
     }
 }
