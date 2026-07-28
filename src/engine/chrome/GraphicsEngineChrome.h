@@ -20,7 +20,6 @@ class QStatusBar;
 class QToolButton;
 class QToolBar;
 class QWidget;
-class QWidgetAction;
 
 /**
  * @brief GraphicsEngine의 공용 chrome을 캡슐화하는 UI 모듈이다.
@@ -78,7 +77,6 @@ private:
     // live here so toolbar/statusbar can share one enable/checked state.
     void buildActions();
     void buildWidgets();
-    void refreshToolbarLogoPixmap();
     bool shiftMonoView(int delta);
     void updateStatusPointerVisibility();
     [[nodiscard]] bool isSameViewMenuState(ColorLayerModel model,
@@ -88,8 +86,6 @@ private:
 private:
     QToolBar* m_toolBar = nullptr;
     QStatusBar* m_statusBar = nullptr;
-    QWidget* m_toolbarBrandWidget = nullptr;
-    QLabel* m_toolbarLogoLabel = nullptr;
     QLabel* m_statusModeLabel = nullptr;
     QLabel* m_statusSummaryLabel = nullptr;
     QLabel* m_statusPointerLabel = nullptr;
@@ -99,7 +95,6 @@ private:
     QToolButton* m_statusViewButton = nullptr;
     QMenu* m_modeMenu = nullptr;
     QMenu* m_viewMenu = nullptr;
-    QWidgetAction* m_toolbarBrandAction = nullptr;
     QAction* m_actionOpenFile = nullptr;
     QAction* m_actionSaveImage = nullptr;
     QAction* m_actionAnalysisPanel = nullptr;

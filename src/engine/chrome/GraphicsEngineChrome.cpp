@@ -5,13 +5,10 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QEvent>
-#include <QGuiApplication>
 #include <QIcon>
 #include <QLabel>
 #include <QMenu>
 #include <QPalette>
-#include <QPixmap>
-#include <QScreen>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSize>
@@ -23,40 +20,17 @@
 #include <QWidgetAction>
 #include <QWidget>
 #include <QHBoxLayout>
-#include <QVBoxLayout>
 
 #include <algorithm>
-#include <cmath>
 
 namespace
 {
-constexpr QSize kToolbarLogoLogicalSize(82, 18);
 constexpr int kStatusWidgetGapPx = 8;
 constexpr int kStatusPointerReservePx = 12;
 
 [[nodiscard]] QString monoWindowText(const ImageColorView& view)
 {
     return QStringLiteral("8-bit @ LSB+%1").arg(view.monoShift);
-}
-
-[[nodiscard]] qreal devicePixelRatioFor(const QWidget* widget)
-{
-    qreal ratio = widget != nullptr ? widget->devicePixelRatioF() : 1.0;
-    if (ratio <= 1.0)
-    {
-        if (const QScreen* screen = QGuiApplication::primaryScreen())
-        {
-            ratio = std::max(ratio, screen->devicePixelRatio());
-        }
-    }
-
-    return std::max<qreal>(1.0, ratio);
-}
-
-[[nodiscard]] QSize scaledPhysicalSize(const QSize& logicalSize, const qreal devicePixelRatio)
-{
-    return QSize(static_cast<int>(std::lround(logicalSize.width() * devicePixelRatio)),
-                 static_cast<int>(std::lround(logicalSize.height() * devicePixelRatio)));
 }
 
 [[nodiscard]] int statusWidgetWidth(const QWidget* widget, const QString& text)
@@ -75,8 +49,6 @@ GraphicsEngineChrome::GraphicsEngineChrome(QWidget* parent)
     : QObject(parent)
     , m_toolBar(new QToolBar(parent))
     , m_statusBar(new QStatusBar(parent))
-    , m_toolbarBrandWidget(new QWidget())
-    , m_toolbarLogoLabel(new QLabel(m_toolbarBrandWidget))
     , m_statusModeLabel(new QLabel(m_statusBar))
     , m_statusSummaryLabel(new QLabel(m_statusBar))
     , m_statusPointerLabel(new QLabel(m_statusBar))
@@ -86,7 +58,6 @@ GraphicsEngineChrome::GraphicsEngineChrome(QWidget* parent)
     , m_statusViewButton(new QToolButton(m_statusBar))
     , m_modeMenu(new QMenu(m_statusModeButton))
     , m_viewMenu(new QMenu(m_statusViewButton))
-    , m_toolbarBrandAction(new QWidgetAction(this))
 {
     buildActions();
     buildWidgets();
@@ -147,11 +118,6 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
         m_toolBar->addAction(groupEndViewAction);
     }
     m_toolBar->addAction(m_actionAnalysisPanel);
-
-    auto* headerSpacer = new QWidget(m_toolBar);
-    headerSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    m_toolBar->addWidget(headerSpacer);
-    m_toolBar->addAction(m_toolbarBrandAction);
 
     m_saveImageEnabled = canSaveImage;
     m_actionSaveImage->setEnabled(canSaveImage);
@@ -382,11 +348,6 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel active
 
 bool GraphicsEngineChrome::eventFilter(QObject* watched, QEvent* event)
 {
-    if (watched == m_toolbarLogoLabel && event->type() == QEvent::Show)
-    {
-        refreshToolbarLogoPixmap();
-    }
-
     if ((watched == m_statusViewButton || watched == m_viewMenu)
         && event->type() == QEvent::Wheel)
     {
@@ -641,20 +602,6 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusBar->setContentsMargins(0, 0, 0, 0);
     m_statusBar->setObjectName(QStringLiteral("EngineStatusBar"));
 
-    auto* brandLayout = new QVBoxLayout(m_toolbarBrandWidget);
-    brandLayout->setContentsMargins(0, 0, 0, 0);
-    brandLayout->setSpacing(0);
-    m_toolbarBrandWidget->setObjectName(QStringLiteral("EngineToolbarBrand"));
-    m_toolbarBrandWidget->setMinimumWidth(88);
-    m_toolbarBrandWidget->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
-    m_toolbarLogoLabel->setObjectName(QStringLiteral("EngineToolbarLogo"));
-    m_toolbarLogoLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    m_toolbarLogoLabel->setFixedSize(88, 20);
-    m_toolbarLogoLabel->setScaledContents(false);
-    refreshToolbarLogoPixmap();
-    m_toolbarLogoLabel->installEventFilter(this);
-    brandLayout->addWidget(m_toolbarLogoLabel);
-    m_toolbarBrandAction->setDefaultWidget(m_toolbarBrandWidget);
     m_statusModeLabel->setObjectName(QStringLiteral("EngineStatusMode"));
     m_statusSummaryLabel->setObjectName(QStringLiteral("EngineStatusSummary"));
     m_statusPointerLabel->setObjectName(QStringLiteral("EngineStatusPointer"));
@@ -688,15 +635,4 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusBar->addPermanentWidget(m_statusPointerLabel);
     m_statusBar->addPermanentWidget(m_statusFpsLabel);
     m_statusBar->addPermanentWidget(m_statusZoomLabel);
-}
-
-void GraphicsEngineChrome::refreshToolbarLogoPixmap()
-{
-    const qreal devicePixelRatio = devicePixelRatioFor(m_toolbarLogoLabel);
-    const QPixmap baslerLogo(QStringLiteral(":/Resources/BASLER_Logo.png"));
-    QPixmap scaledLogo = baslerLogo.scaled(scaledPhysicalSize(kToolbarLogoLogicalSize, devicePixelRatio),
-                                           Qt::KeepAspectRatio,
-                                           Qt::SmoothTransformation);
-    scaledLogo.setDevicePixelRatio(devicePixelRatio);
-    m_toolbarLogoLabel->setPixmap(scaledLogo);
 }
