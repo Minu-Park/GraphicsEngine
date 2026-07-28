@@ -26,7 +26,7 @@ public:
     explicit PlotViewWidget(QWidget* parent = nullptr);
 
     void setAnalysisData(const AnalysisData& data);
-    void resetView();
+    void fitToData();
     [[nodiscard]] std::uint64_t lineProfileId() const noexcept;
     [[nodiscard]] std::uint64_t analysisRegionId() const noexcept;
 
@@ -63,7 +63,9 @@ private:
         QRectF minYRect;
         QRectF maxYRect;
         QRectF legendRect;
-        QRectF resetRect;
+        QRectF zoomInRect;
+        QRectF zoomOutRect;
+        QRectF fitRect;
         QRectF projectionXRect;
         QRectF projectionYRect;
     };
@@ -82,6 +84,7 @@ private:
     void updateLineProfileControls();
     void updateLineProfileControlGeometry();
     void emitLineProfileLineEdited();
+    void zoomX(double scale);
     void updateHover(const QPoint& position);
     void setViewRange(AxisRange range);
 
@@ -103,6 +106,8 @@ private:
     QSpinBox* m_lineY2 = nullptr;
     QLabel* m_lineStartLabel = nullptr;
     QLabel* m_lineEndLabel = nullptr;
-    QToolButton* m_resetButton = nullptr;
+    QToolButton* m_zoomInButton = nullptr;
+    QToolButton* m_zoomOutButton = nullptr;
+    QToolButton* m_fitButton = nullptr;
     bool m_updatingLineControls = false;
 };

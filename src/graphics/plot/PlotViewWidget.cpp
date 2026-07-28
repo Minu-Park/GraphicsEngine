@@ -1,6 +1,7 @@
 #include "PlotViewWidget.h"
 
 #include <QLabel>
+#include <QIcon>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPaintEvent>
@@ -79,7 +80,9 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     , m_lineY2(new QSpinBox(this))
     , m_lineStartLabel(new QLabel(tr("P1"), this))
     , m_lineEndLabel(new QLabel(tr("P2"), this))
-    , m_resetButton(new QToolButton(this))
+    , m_zoomInButton(new QToolButton(this))
+    , m_zoomOutButton(new QToolButton(this))
+    , m_fitButton(new QToolButton(this))
 {
     setMinimumSize(420, 210);
     setAttribute(Qt::WA_TranslucentBackground);
@@ -112,12 +115,29 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
         label->setToolTip(label == m_lineStartLabel ? tr("Start point") : tr("End point"));
     }
 
-    m_resetButton->setObjectName(QStringLiteral("PlotResetButton"));
-    m_resetButton->setText(tr("Reset"));
-    m_resetButton->setToolTip(tr("Reset plot range"));
-    m_resetButton->setAutoRaise(true);
-    m_resetButton->setFocusPolicy(Qt::NoFocus);
-    connect(m_resetButton, &QToolButton::clicked, this, &PlotViewWidget::resetView);
+    const auto configureActionButton = [](QToolButton* const button,
+                                          const QString& iconPath,
+                                          const QString& tooltip)
+    {
+        button->setObjectName(QStringLiteral("PlotViewActionButton"));
+        button->setIcon(QIcon(iconPath));
+        button->setIconSize(QSize(16, 16));
+        button->setToolTip(tooltip);
+        button->setAutoRaise(true);
+        button->setFocusPolicy(Qt::NoFocus);
+    };
+    configureActionButton(m_zoomInButton,
+                          QStringLiteral(":/Resources/Icons/icons8-zoom-in-48.png"),
+                          tr("Zoom In"));
+    configureActionButton(m_zoomOutButton,
+                          QStringLiteral(":/Resources/Icons/icons8-zoom-out-48.png"),
+                          tr("Zoom Out"));
+    configureActionButton(m_fitButton,
+                          QStringLiteral(":/Resources/Icons/icons8-expand-48.png"),
+                          tr("Fit plot to data"));
+    connect(m_zoomInButton, &QToolButton::clicked, this, [this]() { zoomX(1.2); });
+    connect(m_zoomOutButton, &QToolButton::clicked, this, [this]() { zoomX(1.0 / 1.2); });
+    connect(m_fitButton, &QToolButton::clicked, this, &PlotViewWidget::fitToData);
 }
 
 void PlotViewWidget::setAnalysisData(const AnalysisData& data)
@@ -131,7 +151,7 @@ void PlotViewWidget::setAnalysisData(const AnalysisData& data)
     update();
 }
 
-void PlotViewWidget::resetView()
+void PlotViewWidget::fitToData()
 {
     if (!m_viewRangeActive)
     {
@@ -193,8 +213,8 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
                              top,
                              std::max<qreal>(1.0, width() - left - right),
                              std::max<qreal>(1.0, height() - top - bottom));
-    const qreal toggleWidth = hasProjectionAxisToggle() ? 64.0 : 0.0;
-    const qreal resetWidth = 52.0;
+    constexpr qreal kActionButtonSize = 20.0;
+    constexpr qreal kActionButtonGap = 2.0;
     layout.titleRect = QRectF();
     if (hasProjectionAxisToggle())
     {
@@ -203,13 +223,15 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
         layout.projectionYRect = QRectF(toggleRight - 32.0, toggleY, 32.0, 18.0);
         layout.projectionXRect = QRectF(layout.projectionYRect.left() - 32.0, toggleY, 32.0, 18.0);
     }
-    const qreal resetRight = hasProjectionAxisToggle()
+    const qreal actionsRight = hasProjectionAxisToggle()
         ? layout.projectionXRect.left() - 4.0
         : std::floor(layout.plotRect.right()) + 0.5;
-    layout.resetRect = QRectF(resetRight - resetWidth,
-                              layout.plotRect.top() + 2.0,
-                              resetWidth,
-                              20.0);
+    layout.fitRect = QRectF(actionsRight - kActionButtonSize,
+                            layout.plotRect.top() + 2.0,
+                            kActionButtonSize,
+                            kActionButtonSize);
+    layout.zoomOutRect = layout.fitRect.translated(-(kActionButtonSize + kActionButtonGap), 0.0);
+    layout.zoomInRect = layout.zoomOutRect.translated(-(kActionButtonSize + kActionButtonGap), 0.0);
 
     const qreal minWidth = metrics.horizontalAdvance(minXText) + 12.0;
     const qreal maxWidth = metrics.horizontalAdvance(maxXText) + 12.0;
@@ -234,11 +256,11 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
                              layout.plotRect.bottom() - metrics.height() / 2.0,
                              yValueWidth,
                              metrics.height());
-    const qreal legendRight = layout.resetRect.left() - 8.0;
+    const qreal legendRight = layout.zoomInRect.left() - 8.0;
     layout.legendRect = QRectF(layout.plotRect.left() + 8.0,
-                               layout.resetRect.top(),
+                               layout.zoomInRect.top(),
                                std::max<qreal>(1.0, legendRight - layout.plotRect.left() - 8.0),
-                               layout.resetRect.height());
+                               layout.zoomInRect.height());
     return layout;
 }
 
@@ -480,7 +502,7 @@ void PlotViewWidget::mouseDoubleClickEvent(QMouseEvent* event)
 {
     if (event->button() == Qt::LeftButton && plotRect().contains(event->position()))
     {
-        resetView();
+        fitToData();
         event->accept();
         return;
     }
@@ -574,6 +596,22 @@ void PlotViewWidget::setViewRange(AxisRange range)
     update();
 }
 
+void PlotViewWidget::zoomX(const double scale)
+{
+    const AxisRange range = axisRange();
+    if (!range.valid || scale <= 0.0)
+    {
+        return;
+    }
+
+    const double centerX = (range.minX + range.maxX) * 0.5;
+    const double spanX = (range.maxX - range.minX) / scale;
+    AxisRange zoomed = range;
+    zoomed.minX = centerX - (spanX * 0.5);
+    zoomed.maxX = centerX + (spanX * 0.5);
+    setViewRange(zoomed);
+}
+
 void PlotViewWidget::leaveEvent(QEvent* event)
 {
     m_hoverIndex = -1;
@@ -610,7 +648,9 @@ void PlotViewWidget::updateLineProfileControls()
 void PlotViewWidget::updateLineProfileControlGeometry()
 {
     const LayoutMetrics layout = layoutMetrics();
-    m_resetButton->setGeometry(layout.resetRect.toAlignedRect());
+    m_zoomInButton->setGeometry(layout.zoomInRect.toAlignedRect());
+    m_zoomOutButton->setGeometry(layout.zoomOutRect.toAlignedRect());
+    m_fitButton->setGeometry(layout.fitRect.toAlignedRect());
 
     const bool visible = hasLineProfileControls();
     for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
