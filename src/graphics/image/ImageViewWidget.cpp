@@ -375,6 +375,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     };
     static_cast<ImageGraphicsView*>(m_view)->onMouseLeft = [this]()
     {
+        m_lineProfileOverlay->clearHover();
         m_mouseInsideViewport = false;
         m_lastSceneMousePos = QPointF();
         m_lastHoverX = -1;

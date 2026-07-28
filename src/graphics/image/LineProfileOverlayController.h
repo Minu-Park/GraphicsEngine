@@ -34,6 +34,7 @@ public:
     void setImageSize(const QSize& size);
     void setPixelAspectRatio(qreal ratio);
     void syncViewportTransform();
+    void clearHover();
     void setLineFromExternal(std::uint64_t lineProfileId, const QLine& line);
     void updatePreview(const QPointF& scenePosition);
     void handleSceneClick(const QPointF& scenePosition, Qt::MouseButton button);
@@ -71,6 +72,8 @@ private:
     [[nodiscard]] int addLine(const QPoint& start, const QPoint& end);
     [[nodiscard]] int addRectangle(const QPoint& start, const QPoint& end);
     void updateHandleRects();
+    void updateHover(const QPointF& scenePosition);
+    void updateOverlayAppearance();
     void updateItems();
     void removeLine(int index);
     void removeRectangle(int index);
@@ -106,6 +109,10 @@ private:
     QLine m_lineDragOrigin;
     int m_dragRectangleIndex = -1;
     int m_dragRectangleHandle = -1;
+    int m_hoverLineIndex = -1;
+    int m_hoverLineEndpoint = -1;
+    int m_hoverRectangleIndex = -1;
+    int m_hoverRectangleHandle = -1;
     QPoint m_rectangleDragStart;
     QRect m_rectangleDragOrigin;
     QPoint m_lineStart;
