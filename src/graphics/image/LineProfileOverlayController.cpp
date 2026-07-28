@@ -121,6 +121,22 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition)
         return;
     }
 
+    if (m_dragLineIndex >= 0 && m_dragLineIndex < m_lines.size())
+    {
+        const QPoint point = clampImagePoint(scenePosition);
+        const QPoint delta = point - m_lineDragStart;
+        QLine moved = m_lineDragOrigin.translated(delta);
+        const QRect bounds(QPoint(0, 0), m_imageSize);
+        if (moved.x1() < bounds.left() || moved.x2() < bounds.left()) moved.translate(bounds.left() - std::min(moved.x1(), moved.x2()), 0);
+        if (moved.y1() < bounds.top() || moved.y2() < bounds.top()) moved.translate(0, bounds.top() - std::min(moved.y1(), moved.y2()));
+        if (moved.x1() > bounds.right() || moved.x2() > bounds.right()) moved.translate(bounds.right() - std::max(moved.x1(), moved.x2()), 0);
+        if (moved.y1() > bounds.bottom() || moved.y2() > bounds.bottom()) moved.translate(0, bounds.bottom() - std::max(moved.y1(), moved.y2()));
+        m_lines[m_dragLineIndex].start = moved.p1();
+        m_lines[m_dragLineIndex].end = moved.p2();
+        updateItems();
+        return;
+    }
+
     if (m_dragRectangleIndex >= 0 && m_dragRectangleIndex < m_rectangles.size())
     {
         RectangleOverlay& overlay = m_rectangles[m_dragRectangleIndex];
@@ -202,6 +218,17 @@ void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition
         {
             m_dragLineIndex = lineIndex;
             m_dragEndpoint = endpointIndex;
+            m_view->setDragMode(QGraphicsView::NoDrag);
+            m_view->viewport()->setCursor(Qt::SizeAllCursor);
+            return;
+        }
+        const int lineBodyIndex = lineNearLine(scenePosition);
+        if (lineBodyIndex >= 0)
+        {
+            m_dragLineIndex = lineBodyIndex;
+            m_dragEndpoint = -1;
+            m_lineDragStart = clampImagePoint(scenePosition);
+            m_lineDragOrigin = QLine(m_lines[lineBodyIndex].start, m_lines[lineBodyIndex].end);
             m_view->setDragMode(QGraphicsView::NoDrag);
             m_view->viewport()->setCursor(Qt::SizeAllCursor);
             return;
@@ -296,7 +323,7 @@ void LineProfileOverlayController::handleSceneRelease(const Qt::MouseButton butt
         return;
     }
 
-    if (m_dragEndpoint < 0 || m_dragLineIndex < 0)
+    if (m_dragLineIndex < 0)
     {
         return;
     }
@@ -487,8 +514,8 @@ int LineProfileOverlayController::addLine(const QPoint& start, const QPoint& end
     overlay.inner->setPen(cosmeticPen(kBaslerBlue, 2.0, Qt::RoundCap, Qt::RoundJoin));
     for (QGraphicsEllipseItem* handle : {overlay.startHandle, overlay.endHandle})
     {
-        handle->setPen(cosmeticPen(Qt::white, 2.0));
-        handle->setBrush(kBaslerBlue);
+        handle->setPen(cosmeticPen(kBaslerBlue, 2.0));
+        handle->setBrush(Qt::white);
         handle->setZValue(12.0);
     }
     overlay.outline->setZValue(10.0);
@@ -516,8 +543,8 @@ int LineProfileOverlayController::addRectangle(const QPoint& start, const QPoint
     for (int index = 0; index < 4; ++index)
     {
         auto* handle = new QGraphicsEllipseItem();
-        handle->setPen(cosmeticPen(Qt::white, 2.0));
-        handle->setBrush(kBaslerBlue);
+        handle->setPen(cosmeticPen(kBaslerBlue, 2.0));
+        handle->setBrush(Qt::white);
         handle->setZValue(12.0);
         m_scene->addItem(handle);
         overlay.handles.push_back(handle);
