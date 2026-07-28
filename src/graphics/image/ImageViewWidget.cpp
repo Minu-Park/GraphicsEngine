@@ -411,6 +411,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
         const QPointF newScenePos = m_view->mapToScene(viewportPos);
         m_view->translate((newScenePos.x() - scenePos.x()), (newScenePos.y() - scenePos.y()));
 
+        m_lineProfileOverlay->syncViewportTransform();
         m_lastManualCenter = m_view->mapToScene(m_view->viewport()->rect().center());
         m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
@@ -647,6 +648,7 @@ void ImageViewWidget::setFitMode(const bool enabled)
         {
             m_view->centerOn(m_imageItem);
         }
+        m_lineProfileOverlay->syncViewportTransform();
         m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
         notifyTileViewportChanged();
@@ -856,6 +858,7 @@ void ImageViewWidget::setZoomFactor(const qreal factor)
     m_view->resetTransform();
     m_view->scale(m_zoomFactor, m_zoomFactor * m_pixelAspectRatio);
     m_view->centerOn(sceneCenter);
+    m_lineProfileOverlay->syncViewportTransform();
     m_lastManualCenter = sceneCenter;
     m_overlayScrollBars->sync();
     emit zoomChanged(zoomPercent());
@@ -930,6 +933,7 @@ void ImageViewWidget::applyViewTransform()
         emit zoomChanged(zoomPercent());
     }
 
+    m_lineProfileOverlay->syncViewportTransform();
     notifyTileViewportChanged();
 }
 
