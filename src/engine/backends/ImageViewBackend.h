@@ -91,6 +91,8 @@ private:
         GraphicsImage source;
         QRect sourceRect;
         QSize presentationSize;
+        ImageColorView colorView;
+        quint8 monoSourceBits = 0;
         std::uint64_t generation = 0;
         std::uint64_t sourceSerial = 0;
     };

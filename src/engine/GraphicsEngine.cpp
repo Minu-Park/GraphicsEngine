@@ -13,6 +13,7 @@
 #include "graphics/plot/PlotViewWidget.h"
 
 #include <QDir>
+#include <QDebug>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -948,7 +949,6 @@ void GraphicsEngine::beginVtkRenderTask(const QString& text)
 {
     if (m_pendingVtkRenderTasks > 0)
     {
-        emit longTaskStarted(text);
         return;
     }
 
@@ -1173,9 +1173,15 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
             break;
 
         case GraphicsDisplayMode::Image2D:
+            // A newly arriving organized frame with renderable X/Y/Z is a 3D
+            // measurement, not merely a 2D Range preview.  Keep Range2D as
+            // an explicit user-selectable view and preserve an already
+            // selected mode on subsequent live frames.
             m_displayMode = activeImageUpdated
                 ? GraphicsDisplayMode::Image2D
-                : GraphicsDisplayMode::Range2D;
+                : (canBuildPointCloudFromRangeFrame()
+                    ? GraphicsDisplayMode::Surface3D
+                    : GraphicsDisplayMode::Range2D);
             break;
         }
     }
@@ -1184,6 +1190,14 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         m_displayMode = GraphicsDisplayMode::Image2D;
     }
     else if (!sceneSupportsDisplayMode(m_displayMode))
+    {
+        m_displayMode = fallbackDisplayMode();
+    }
+
+    // A RangeFrame can be valid for the 2D Range view while still lacking
+    // physical X/Y coordinates.  Do not carry a previously selected Surface
+    // mode into that frame: the VTK path requires renderable 3D coordinates.
+    if (!sceneSupportsDisplayMode(m_displayMode))
     {
         m_displayMode = fallbackDisplayMode();
     }
@@ -1214,7 +1228,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
                 m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
                 presentSurfaceMesh(*m_surfaceMeshData, false);
             }
-            else if (activeRangeUpdated && hasValidRangeFrame(m_sceneState))
+            else if (activeRangeUpdated && canBuildPointCloudFromRangeFrame())
             {
                 m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
                 presentSurfaceFromRangeFrame(*m_sceneState.rangeFrame, false);
@@ -1286,7 +1300,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
             refreshToolBarSummary();
             refreshStatusBar();
         }
-        else if (activeRangeUpdated && hasValidRangeFrame(m_sceneState))
+        else if (activeRangeUpdated && canBuildPointCloudFromRangeFrame())
         {
             m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
             presentSurfaceFromRangeFrame(*m_sceneState.rangeFrame);
@@ -1307,7 +1321,7 @@ void GraphicsEngine::setDisplayMode(const GraphicsDisplayMode mode)
     switch (mode)
     {
     case GraphicsDisplayMode::Image2D:
-        if (!m_imageBackend->hasAnyDisplayableImage())
+        if (hasThreeDimensionalPayload() || !m_imageBackend->hasAnyDisplayableImage())
         {
             return;
         }
@@ -1319,7 +1333,7 @@ void GraphicsEngine::setDisplayMode(const GraphicsDisplayMode mode)
         }
         break;
     case GraphicsDisplayMode::Surface3D:
-        if (!hasValidRangeFrame(m_sceneState) && !m_hasStandaloneSurfaceGeometryData && !hasSurfaceMeshPayload())
+        if (!sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D))
         {
             return;
         }
@@ -1378,6 +1392,13 @@ void GraphicsEngine::setColorView(const ImageColorView view)
         m_chrome->updateColorViewState(m_imageBackend->colorLayerModel(),
                                        m_colorView,
                                        m_imageBackend->hasColorLayerView());
+        refreshStatusBar();
+    }
+    else if (m_displayMode == GraphicsDisplayMode::Range2D && hasValidRangeFrame(m_sceneState))
+    {
+        m_imageBackend->setColorView(view);
+        m_colorView = m_imageBackend->colorView();
+        updateModeActions();
         refreshStatusBar();
     }
 }
@@ -1496,7 +1517,13 @@ void GraphicsEngine::refreshVisibleBackend()
     case GraphicsDisplayMode::Image2D:
         m_imageBackend->setSourceControlsAllowed(true);
         m_stackedLayout->setCurrentWidget(m_imageBackend);
-        if (hasValidImage(m_sceneState))
+        if (hasThreeDimensionalPayload())
+        {
+            // Range is rendered through this backend too.  It must never be
+            // presented as an independent Image while a 3D scene is active.
+            m_imageBackend->clearData();
+        }
+        else if (hasValidImage(m_sceneState))
         {
             if (m_sceneState.nativeImage.has_value())
             {
@@ -1654,9 +1681,13 @@ void GraphicsEngine::rebuildToolBar()
 
 void GraphicsEngine::updateModeActions()
 {
-    const bool hasImage = hasValidImage(m_sceneState) || m_imageBackend->hasAnyDisplayableImage();
+    const bool hasThreeDimensionalPayload = this->hasThreeDimensionalPayload();
+    const bool hasImage = !hasThreeDimensionalPayload
+        && (hasValidImage(m_sceneState) || m_imageBackend->hasAnyDisplayableImage());
     const bool hasRange = hasValidRangeFrame(m_sceneState);
-    const bool hasSurface = hasRange || m_hasStandaloneSurfaceGeometryData || hasSurfaceMeshPayload();
+    const bool hasSurface = canBuildPointCloudFromRangeFrame()
+        || m_hasStandaloneSurfaceGeometryData
+        || hasSurfaceMeshPayload();
     const bool hasPointCloud = hasPointCloudData();
 
     m_chrome->updateModeAvailability(hasImage, hasRange, hasSurface, hasPointCloud);
@@ -1666,6 +1697,7 @@ void GraphicsEngine::updateModeActions()
         m_chrome->updateRangeChannelMenu(m_activeChannel,
                                          rangeFrameHasChannel(frame, RangeFrameChannel::Intensity),
                                          rangeFrameHasChannel(frame, RangeFrameChannel::Confidence),
+                                         m_imageBackend->colorView(),
                                          true);
     }
     else
@@ -1694,7 +1726,7 @@ bool GraphicsEngine::currentDisplayHasPayload() const noexcept
     switch (m_displayMode)
     {
     case GraphicsDisplayMode::Image2D:
-        return m_imageBackend->hasAnyDisplayableImage();
+        return !hasThreeDimensionalPayload() && m_imageBackend->hasAnyDisplayableImage();
     case GraphicsDisplayMode::Range2D:
         return hasValidRangeFrame(m_sceneState);
     case GraphicsDisplayMode::Surface3D:
@@ -1706,6 +1738,15 @@ bool GraphicsEngine::currentDisplayHasPayload() const noexcept
     }
 
     return false;
+}
+
+bool GraphicsEngine::hasThreeDimensionalPayload() const noexcept
+{
+    return hasValidRangeFrame(m_sceneState)
+        || m_pointCloudData.has_value()
+        || m_hasStandaloneSurfaceGeometryData
+        || m_hasStandalonePointCloudGeometryData
+        || hasSurfaceMeshPayload();
 }
 
 bool GraphicsEngine::hasPointCloudData() const noexcept
@@ -1805,7 +1846,20 @@ QString GraphicsEngine::statusSummaryText() const
     }
     if (m_displayMode == GraphicsDisplayMode::PointCloud3D && hasPointCloudData())
     {
+        if (m_sceneState.rangeFrame.has_value()
+            && m_sceneState.rangeFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::ImagePixels)
+        {
+            return tr("Point cloud %1 pts (1 um pixel grid)").arg(m_pointCloudPointCount);
+        }
         return tr("Point cloud %1 pts").arg(m_pointCloudPointCount);
+    }
+    if (m_displayMode == GraphicsDisplayMode::Surface3D
+        && m_sceneState.rangeFrame.has_value()
+        && m_sceneState.rangeFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::ImagePixels)
+    {
+        return tr("Surface %1x%2 (1 um pixel grid)")
+            .arg(m_sceneState.rangeFrame->width)
+            .arg(m_sceneState.rangeFrame->height);
     }
     if (m_displayMode == GraphicsDisplayMode::Surface3D
         && m_surfaceDisplaySource == SurfaceDisplaySource::SurfaceMesh
@@ -1826,11 +1880,11 @@ QString GraphicsEngine::colorViewText() const
         switch (m_activeChannel)
         {
         case RangeFrameChannel::Range:
-            return tr("Range");
+            return tr("Range 16");
         case RangeFrameChannel::Intensity:
-            return tr("Intensity");
+            return tr("Intensity 16");
         case RangeFrameChannel::Confidence:
-            return tr("Confidence");
+            return tr("Confidence 16");
         }
     }
 
@@ -1964,13 +2018,35 @@ void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
 
     if (m_displayMode == GraphicsDisplayMode::Range2D && hasValidRangeFrame(m_sceneState))
     {
-        const RangeFrame& frame = *m_sceneState.rangeFrame;
+        // The source may be replaced by the next live frame while the popup
+        // that requested analysis is still unwinding. Keep this calculation
+        // wholly on an immutable RangeFrame snapshot.
+        const RangeFrame frame = *m_sceneState.rangeFrame;
         if (request.region.rectangle.isNull() || request.region.rectangle.isEmpty())
         {
             request.region.rectangle = QRect(0, 0, frame.width, frame.height);
         }
 
-        m_analysisPanelManager->show(AnalysisDataBuilder::fromRangeFrame(frame, m_activeChannel, request));
+        try
+        {
+            qInfo().nospace() << "[GraphicsEngine] Range analysis requested: mode="
+                              << static_cast<int>(request.mode)
+                              << ", channel=" << static_cast<int>(m_activeChannel)
+                              << ", frame=" << frame.width << 'x' << frame.height
+                              << ", roi=" << request.region.rectangle;
+            AnalysisData data = AnalysisDataBuilder::fromRangeFrame(frame, m_activeChannel, request);
+            qInfo().nospace() << "[GraphicsEngine] Range analysis calculated: series="
+                              << data.series.size() << ", statistics=" << data.statistics.size();
+            queueAnalysisResult(std::move(data));
+        }
+        catch (const std::exception& exception)
+        {
+            qWarning().noquote() << "[GraphicsEngine] Range analysis failed:" << exception.what();
+        }
+        catch (...)
+        {
+            qWarning() << "[GraphicsEngine] Range analysis failed with an unknown exception.";
+        }
         return;
     }
 
@@ -1985,7 +2061,45 @@ void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
         request.region.rectangle = QRect(QPoint(0, 0), image.size());
     }
 
-    m_analysisPanelManager->show(AnalysisDataBuilder::fromImage(image, request));
+    try
+    {
+        queueAnalysisResult(AnalysisDataBuilder::fromImage(image, request));
+    }
+    catch (const std::exception& exception)
+    {
+        qWarning().noquote() << "[GraphicsEngine] Image analysis failed:" << exception.what();
+    }
+    catch (...)
+    {
+        qWarning() << "[GraphicsEngine] Image analysis failed with an unknown exception.";
+    }
+}
+
+void GraphicsEngine::queueAnalysisResult(AnalysisData data)
+{
+    if (data.series.isEmpty() && data.statistics.isEmpty())
+    {
+        qWarning() << "[GraphicsEngine] Ignored analysis request with no valid samples.";
+        return;
+    }
+
+    // Opening an analysis tab changes the splitter layout. Queue that work so
+    // a context-menu/overlay event finishes before it can resize the active
+    // Range2D view or receive another live frame.
+    QMetaObject::invokeMethod(this, [this, data = std::move(data)]() mutable
+    {
+        if (m_displayMode != GraphicsDisplayMode::Image2D
+            && m_displayMode != GraphicsDisplayMode::Range2D)
+        {
+            return;
+        }
+        qInfo().nospace() << "[GraphicsEngine] Presenting analysis panel: mode="
+                          << static_cast<int>(data.mode)
+                          << ", series=" << data.series.size()
+                          << ", statistics=" << data.statistics.size();
+        m_analysisPanelManager->show(data);
+        qInfo() << "[GraphicsEngine] Analysis panel presentation completed.";
+    }, Qt::QueuedConnection);
 }
 
 void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source, const QLine line)

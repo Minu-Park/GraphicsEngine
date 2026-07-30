@@ -231,6 +231,7 @@ private:
      * @brief 현재 표시 모드에 실제로 표시 가능한 payload가 있는지 확인한다.
      */
     [[nodiscard]] bool currentDisplayHasPayload() const noexcept;
+    [[nodiscard]] bool hasThreeDimensionalPayload() const noexcept;
     [[nodiscard]] bool hasPointCloudData() const noexcept;
     [[nodiscard]] bool canBuildPointCloudFromRangeFrame() const noexcept;
     [[nodiscard]] bool canBuildPointCloudFromSurfaceMesh() const noexcept;
@@ -283,6 +284,7 @@ private:
      */
     void saveCurrent2DImage();
     void showAnalysisFromRequest(AnalysisRequest request);
+    void queueAnalysisResult(AnalysisData data);
     void updateLineProfileFromAnalysis(PlotViewWidget* source, QLine line);
     void closeActiveAnalysisViews();
 

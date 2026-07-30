@@ -101,6 +101,9 @@ struct GraphicsImage
     int height = 0;
     int stride = 0;
     int bitsPerPixel = 0;
+    // The storage container can be wider than the sensor's mono code.  For
+    // example, a Mono12 camera frame may be expanded into 16-bit samples.
+    std::uint8_t declaredMonoSourceBits = 0;
     int sourceFormat = 0;
     GraphicsImagePixelFormat pixelFormat = GraphicsImagePixelFormat::Unknown;
     GraphicsImageBitAlignment bitAlignment = GraphicsImageBitAlignment::Packed;

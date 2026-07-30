@@ -5,6 +5,7 @@
 
 #include <QTabWidget>
 #include <QTabBar>
+#include <QDebug>
 #include <QPointer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -47,6 +48,10 @@ bool AnalysisPanelManager::isPanelVisible() const noexcept
 
 void AnalysisPanelManager::show(const AnalysisData& data)
 {
+    qInfo().nospace() << "[AnalysisPanelManager] Applying analysis result: mode="
+                      << static_cast<int>(data.mode)
+                      << ", series=" << data.series.size()
+                      << ", statistics=" << data.statistics.size();
     const bool tracksRegion = data.region.id != 0
         && (data.mode == AnalysisMode::LineProfile
             || data.mode == AnalysisMode::RoiHistogram
@@ -80,6 +85,7 @@ void AnalysisPanelManager::show(const AnalysisData& data)
     }
     m_requestedVisible = true;
     applyVisibility();
+    qInfo() << "[AnalysisPanelManager] Analysis result applied.";
 }
 
 void AnalysisPanelManager::closeRegion(const std::uint64_t regionId)

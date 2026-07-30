@@ -89,6 +89,28 @@ constexpr qreal kNativeTileLinearOverscan = 1.1;
     return static_cast<uchar>(value >> (bitCount - 8));
 }
 
+[[nodiscard]] quint8 declaredMonoSourceBitsFor(const GraphicsImage& image) noexcept
+{
+    if (image.declaredMonoSourceBits > 0U && image.declaredMonoSourceBits <= 16U)
+    {
+        return image.declaredMonoSourceBits;
+    }
+
+    switch (image.pixelFormat)
+    {
+    case GraphicsImagePixelFormat::Mono10Packed:
+        return 10U;
+    case GraphicsImagePixelFormat::Mono12Packed:
+        return 12U;
+    case GraphicsImagePixelFormat::Mono14Packed:
+        return 14U;
+    case GraphicsImagePixelFormat::Mono16:
+        return 16U;
+    default:
+        return 0U;
+    }
+}
+
 [[nodiscard]] std::uint32_t readComponent(
     const std::uint8_t* line,
     const int index,
@@ -340,7 +362,7 @@ inline void writeYcbcrPixel(
     }
 
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
-    QImage converted(conversionSize, QImage::Format_Grayscale8);
+    QImage converted(conversionSize, QImage::Format_Grayscale16);
     const bool wordAligned = usesWordAlignedComponents(frame, componentBits, 1);
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
 #pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
@@ -350,19 +372,17 @@ inline void writeYcbcrPixel(
             y, conversionSize.height(), frame.height);
         const auto* input =
             frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
-        auto* output = converted.scanLine(y);
+        auto* output = reinterpret_cast<quint16*>(converted.scanLine(y));
         for (int x = 0; x < conversionSize.width(); ++x)
         {
             const int sourceX = sourceCoordinate(
                 x, conversionSize.width(), frame.width);
-            output[x] = scaleToByte(
-                readComponent(
-                    input,
-                    sourceX,
-                    componentBits,
-                    frame.bitAlignment,
-                    wordAligned),
-                componentBits);
+            output[x] = static_cast<quint16>(readComponent(
+                input,
+                sourceX,
+                componentBits,
+                frame.bitAlignment,
+                wordAligned));
         }
     }
     return converted;
@@ -1227,6 +1247,8 @@ struct NativeTileLayout
     const GraphicsImage& source,
     const QRect& sourceRect,
     const QSize& presentationSize,
+    const ImageColorView& colorView,
+    const quint8 monoSourceBits,
     const int maxWorkerThreads)
 {
     const NativeTileLayout layout = nativeTileLayout(source.pixelFormat);
@@ -1241,8 +1263,17 @@ struct NativeTileLayout
         return {};
     }
     QImage conversionBuffer;
-    return convertGraphicsImageToQImage(
+    QImage image = convertGraphicsImageToQImage(
         *cropped, conversionBuffer, presentationSize, maxWorkerThreads);
+    if (image.isNull())
+    {
+        return {};
+    }
+
+    ImageDisplayTransform transform;
+    transform.setSourceImage(image, monoSourceBits);
+    transform.setView(colorView);
+    return transform.displayImage();
 }
 
 [[nodiscard]] QString graphicsImageFormatName(const GraphicsImagePixelFormat format)
@@ -1394,6 +1425,7 @@ void ImageViewBackend::setImage(
     m_rangeHoverFrame = nullptr;
     m_widget->setHoverTextProvider({});
     m_nativeSourceImage = image;
+    const quint8 monoSourceBits = declaredMonoSourceBitsFor(image);
     ++m_nativeSourceSerial;
     const QSize declaredSize(image.width, image.height);
     m_displayLogicalSize = declaredSize;
@@ -1426,13 +1458,14 @@ void ImageViewBackend::setImage(
     m_displayLogicalSize = image.pixelFormat == GraphicsImagePixelFormat::Jpeg
         ? displayImage.size()
         : declaredSize;
-    m_viewTransform.setSourceImage(std::move(displayImage));
+    m_viewTransform.setSourceImage(std::move(displayImage), monoSourceBits);
     refreshImageView();
 }
 
 bool ImageViewBackend::isNativeTileColorView(const ImageColorView& view)
 {
     return (view.model == ColorLayerModel::Source && view.mask == 0U)
+        || view.model == ColorLayerModel::Mono
         || (view.model == ColorLayerModel::RGB
             && view.mask == ColorLayerCatalog::allMaskForModel(ColorLayerModel::RGB));
 }
@@ -1467,6 +1500,22 @@ void ImageViewBackend::activateNativeTiles()
 
     m_nativeTilesActive = true;
     m_nativeTileColorView = m_viewTransform.view();
+    // On the first frame in Original/manual zoom mode there is no converted
+    // QImage yet, so ImageDisplayTransform still reports Source.  Preserve
+    // the Mono window contract from the native frame itself; otherwise the
+    // status "Mono 12" button is disabled and its MSB/LSB slider cannot open.
+    if (m_nativeTileColorView.model == ColorLayerModel::Source
+        && m_nativeSourceImage.has_value())
+    {
+        const quint8 sourceBits = declaredMonoSourceBitsFor(*m_nativeSourceImage);
+        if (sourceBits > 8U)
+        {
+            m_nativeTileColorView = ColorLayerCatalog::defaultViewForModel(ColorLayerModel::Mono);
+            m_nativeTileColorView.monoSourceBits = sourceBits;
+            m_nativeTileColorView.monoWindowBits = 8U;
+            m_nativeTileColorView.monoShift = static_cast<quint8>(sourceBits - 8U);
+        }
+    }
     ++m_nativeTileGeneration;
     m_pendingNativeTile.reset();
     m_displayedNativeTileSourceSerial = 0;
@@ -1490,6 +1539,7 @@ void ImageViewBackend::deactivateNativeTiles()
         return;
     }
 
+    const ImageColorView activeView = m_nativeTileColorView;
     m_nativeTilesActive = false;
     ++m_nativeTileGeneration;
     m_pendingNativeTile.reset();
@@ -1508,7 +1558,13 @@ void ImageViewBackend::deactivateNativeTiles()
         *m_nativeSourceImage,
         m_nativeConversionBuffer,
         m_widget->fitPresentationSize(m_displayLogicalSize));
-    m_viewTransform.setSourceImage(std::move(displayImage));
+    m_viewTransform.setSourceImage(
+        std::move(displayImage),
+        declaredMonoSourceBitsFor(*m_nativeSourceImage));
+    // Fit, Original, and manual zoom are presentation choices only.  A Mono
+    // window selected while native tiles were active must survive the return
+    // to the full-image path.
+    m_viewTransform.setView(activeView);
     refreshImageView();
 }
 
@@ -1547,6 +1603,8 @@ void ImageViewBackend::requestNativeTile(
                             * request.sourceRect.width() / sourceRect.width())),
         std::max(1, qRound(static_cast<qreal>(presentationSize.height())
                             * request.sourceRect.height() / sourceRect.height())));
+    request.colorView = m_nativeTileColorView;
+    request.monoSourceBits = declaredMonoSourceBitsFor(request.source);
     request.generation = m_nativeTileGeneration;
     request.sourceSerial = m_nativeSourceSerial;
     if (!request.sourceRect.isValid())
@@ -1575,6 +1633,8 @@ void ImageViewBackend::startNativeTile(NativeTileRequest request)
             request.source,
             request.sourceRect,
             request.presentationSize,
+            request.colorView,
+            request.monoSourceBits,
             kNativeTileOpenMpThreadLimit);
         return result;
     }));
@@ -1608,7 +1668,6 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
     m_displayedNativeTileSourceSerial = 0;
     m_displayedNativeTileRect = QRect();
     m_sourcePixelText.clear();
-    m_viewTransform.clear();
     m_nativeSourceImage.reset();
     m_displayLogicalSize = frame.isValid() ? QSize(frame.width, frame.height) : QSize();
     if (!frame.isValid())
@@ -1632,8 +1691,42 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
     m_widget->setPixelAspectRatio(aspect);
 
     const QImage rangeImage = m_rangeImageConverter.convert(frame, channel, m_rangeDisplayOptions);
-    m_widget->setHoverSourceImage(rangeImage);
-    m_widget->setImage(rangeImage);
+    // A float-only channel is scalar-converted into our Grayscale16 buffer.
+    // Its source representation is therefore 16 bits, not the SDK's float
+    // container width (for example Coord3D_C32f currently arrives through
+    // the Heliotis adapter as 64-bit doubles).  Passing that container width
+    // to the Mono MSB/LSB transform can produce an invalid shift on quint16
+    // pixels.
+    const bool hasNativeRawChannel = [&frame, channel]()
+    {
+        switch (channel)
+        {
+        case RangeFrameChannel::Range: return !frame.rangeRaw.empty();
+        case RangeFrameChannel::Intensity: return !frame.intensityRaw.empty();
+        case RangeFrameChannel::Confidence: return !frame.confidenceRaw.empty();
+        }
+        return false;
+    }();
+    const quint8 sourceBits = [&frame, channel, hasNativeRawChannel]()
+    {
+        if (!hasNativeRawChannel)
+        {
+            // There is no native integer bit depth for a float channel.
+            // Leave it unspecified; ImageDisplayTransform will derive the
+            // 16-bit storage width from its Grayscale16 display buffer.
+            return static_cast<quint8>(0U);
+        }
+        switch (channel)
+        {
+        case RangeFrameChannel::Range: return frame.rangeBits;
+        case RangeFrameChannel::Intensity: return frame.intensityBits;
+        case RangeFrameChannel::Confidence: return frame.confidenceBits;
+        }
+        return static_cast<quint8>(0U);
+    }();
+    m_viewTransform.setSourceImage(rangeImage, sourceBits);
+    m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
+    m_widget->setImage(m_viewTransform.displayImage());
 }
 
 void ImageViewBackend::setColorView(const ImageColorView view)
@@ -1643,6 +1736,10 @@ void ImageViewBackend::setColorView(const ImageColorView view)
         if (isNativeTileColorView(view))
         {
             m_nativeTileColorView = view;
+            requestNativeTile(
+                m_widget->visibleLogicalRect(),
+                m_widget->presentationSizeFor(m_widget->visibleLogicalRect()),
+                true);
             return;
         }
         deactivateNativeTiles();
@@ -1656,6 +1753,21 @@ void ImageViewBackend::setColorView(const ImageColorView view)
         && previousView.monoShift == nextView.monoShift
         && previousView.monoWindowBits == nextView.monoWindowBits)
     {
+        return;
+    }
+
+    if (nextView.model == ColorLayerModel::Mono)
+    {
+        qInfo().nospace() << "[ImageViewBackend] Mono display window: sourceBits="
+                          << nextView.monoSourceBits
+                          << ", windowBits=" << nextView.monoWindowBits
+                          << ", shift=" << nextView.monoShift;
+    }
+
+    if (m_rangeHoverFrame != nullptr)
+    {
+        m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
+        m_widget->setImage(m_viewTransform.displayImage());
         return;
     }
 
@@ -1773,6 +1885,11 @@ QString ImageViewBackend::colorViewText() const
 
     if (m_nativeSourceImage.has_value() && m_nativeSourceImage->isValid())
     {
+        const ImageColorView view = colorView();
+        if (view.model == ColorLayerModel::Mono && view.monoSourceBits > 0U)
+        {
+            return tr("Mono %1").arg(view.monoSourceBits);
+        }
         return nativeImageFormatText();
     }
 
@@ -1844,11 +1961,19 @@ QString ImageViewBackend::nativeHoverText(const QPoint& pixel) const
 
 ColorLayerModel ImageViewBackend::colorLayerModel() const
 {
-    return m_viewTransform.viewModel();
+    return m_nativeTilesActive
+        ? m_nativeTileColorView.model
+        : m_viewTransform.viewModel();
 }
 
 bool ImageViewBackend::hasColorLayerView() const
 {
+    if (m_nativeTilesActive)
+    {
+        return m_nativeTileColorView.model == ColorLayerModel::Mono
+            ? m_nativeTileColorView.monoSourceBits > 8U
+            : m_nativeTileColorView.model != ColorLayerModel::Source;
+    }
     return m_viewTransform.hasViewControls();
 }
 

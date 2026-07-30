@@ -48,7 +48,7 @@ Notes:
 - reusable `Grayscale16` buffer 유지.
 - per-pixel helper 비용 재도입 금지.
 - 원본 물리값은 `RangeFrame`에서 읽기.
-- 표시 변환은 per-frame min/max 금지. Range는 raw low 8bit 확장, auxiliary는 raw 16-bit clamp.
+- For native uint16 Range/Intensity/Confidence channels, preserve every source code in `Grayscale16` and let the shared Mono MSB/LSB window create the visible 8-bit view. Do not add auto or per-frame normalization. Float-only frames retain their explicit scalar display policy.
 
 ### Color View
 - Files: `ColorLayerCatalog`, `ImageDisplayTransform`, `GraphicsEngineChrome`.
