@@ -34,7 +34,7 @@
 - `SurfaceMeshData`는 engine common mesh buffer이며 VTK/PCL/SDK 타입을 노출하지 않음.
 - `RangeFrame`은 Surface3D/PointCloud3D 공통 neutral raw frame.
 - organized depth/range sensor(stereo ace, Gocator, Heliotis 등)는 adapter에서 `RangeFrame`으로 정규화하는 것이 기본 철학.
-- `RangeFrame` auxiliary channel bit-depth metadata는 display RGB 변환용. 분석 raw 값은 그대로 유지.
+- `RangeFrame` may retain optional native `uint16` codes for range, intensity, and confidence. They preserve the device's original 16-bit samples for Range2D; physical float values remain the analysis and 3D contract. `RangeFrameXYCoordinateMode::ImagePixels` is an explicitly labelled preview-only exception: its X/Y values are an adapter-defined image grid while Z remains physical, so it must not be presented as metrically calibrated data.
 - `RangeFrame::rgb`는 adapter가 geometry point와 대응시킨 organized RGB만 보관하며 live PointCloud 색 생성에 사용.
 - `GraphicsScene3D::colorImage`는 RGB/RGBA 원본 또는 등록 영상을 scalar intensity로 축약하지 않고 전달.
 - live `PointCloudData` full buffer is retained when supplied directly; otherwise PointCloud3D is derived from convertible `RangeFrame` or `SurfaceMeshData`.
@@ -64,7 +64,7 @@
 - `src/engine/GraphicsSceneTypes.h`: modes, channels, 2D/3D scene payload/options; includes `GraphicsImage.h` for compatibility.
 - `src/engine/backends/ImageViewBackend.*`: image/range 2D adapter.
 - `src/engine/backends/ImageDisplayTransform.*`: source/display image split, color/layer view.
-- `src/engine/range/RangeFrameImageConverter.*`: `RangeFrame` to reusable `Grayscale16 QImage`. Range channel uses `RangeImageDisplayOptions` scalar range mode.
+- `src/engine/range/RangeFrameImageConverter.*`: `RangeFrame` to reusable `Grayscale16 QImage`. Native uint16 channels pass through unchanged; float-only inputs retain `RangeImageDisplayOptions` scalar conversion.
 - `src/engine/range/RangeFramePointCloudBuilder.*`: `RangeFrame` to compact `PointCloudData`.
 - `src/engine/backends/VtkViewBackend.*`: 3D adapter, geometry async load.
 - `src/graphics/data/GraphicsData.h`: sensor-independent `RangeFrame` / `PointCloudData` / `SurfaceMeshData`.
@@ -86,13 +86,18 @@
 - Range analysis/hover는 원본 `RangeFrame` active channel 기준.
 - 2D pointer status uses compact readable text: `X192 Y300 | Mono 123`, `X192 Y300 | Mono 300 (012C)` for 16-bit mono, `X192 Y300 | RGB 12 34 56`, and `X192 Y300 | Range 12.345 mm`; invalid Range2D samples use `--`. The pointer label hides when the statusbar is too narrow and returns on resize.
 - `RangeFrameImageConverter`는 reusable buffer, detach, channel direct access 유지.
-- Range channel: `[displayMin, displayMax]` → `[0, 65535]` 선형 정규화. Intensity/Confidence는 raw uint16 pass-through.
-- `RangeImageDisplayOptions` scalar range mode: `FrameAuto`(매 프레임 min/max), `FirstFrame`(첫 프레임 고정), `Fixed`(사용자 지정).
-- option path: `ImageViewBackend::setRangeDisplayOptions` → `RangeFrameImageConverter`.
+- Native Range, Intensity, and Confidence codes are retained as `Grayscale16`, without per-frame normalization. Their declared 12/16-bit depth constrains the same selectable MSB/LSB 8-bit window used by Mono images.
+- `RangeImageDisplayOptions` scalar range modes apply only when a frame has no native uint16 display channel. Float-only channels are scalar-converted into a `Grayscale16` buffer and therefore use a 16-bit Mono window; an external float container width is never passed to Mono MSB/LSB shifting.
+- Range channel selection and the MSB/LSB window share the Range2D View menu; analysis and hover continue to read the original `RangeFrame` values.
 - 같은 해상도 stream에서 manual pan/zoom 유지.
 - `ImageViewWidget`은 image scene/zoom/hover만 보유. scrollbar와 line-profile overlay는 전용 controller 보유.
 
 ## Surface3D
+
+- Organized `RangeFrame` surface presentation keeps the original frame intact
+  and dynamically samples only the display mesh when a frame exceeds 150,000
+  points. This bounds VTK triangle and GPU upload pressure without changing
+  acquisition data or the 2D/analysis payload.
 - 현재 핵심 구현: `SurfaceRenderPath`.
 - `SurfaceMeshData`는 backend/widget을 거쳐 `SurfaceRenderPath`가 직접 소유/bind.
 - `SurfaceRenderPath`: mapper/actor/polydata/points/triangles/scalars/topology cache 소유.

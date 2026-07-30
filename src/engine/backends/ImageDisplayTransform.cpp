@@ -15,9 +15,10 @@ namespace
 }
 }
 
-void ImageDisplayTransform::setSourceImage(const QImage& image)
+void ImageDisplayTransform::setSourceImage(const QImage& image, const quint8 monoSourceBits)
 {
     m_sourceImage = image;
+    m_declaredMonoSourceBits = monoSourceBits <= 16U ? monoSourceBits : 0U;
     normalizeView();
 }
 
@@ -27,6 +28,7 @@ void ImageDisplayTransform::clear()
     m_argbBuffer = QImage();
     m_monoBuffer = QImage();
     m_view = {};
+    m_declaredMonoSourceBits = 0;
 }
 
 void ImageDisplayTransform::setView(const ImageColorView view)
@@ -163,7 +165,8 @@ void ImageDisplayTransform::normalizeView()
         m_view = {};
         return;
     }
-    if (m_view.model != model)
+    const bool modelChanged = m_view.model != model;
+    if (modelChanged)
     {
         m_view = ColorLayerCatalog::defaultViewForModel(model);
     }
@@ -185,7 +188,10 @@ void ImageDisplayTransform::normalizeView()
         m_view.monoSourceBits = sourceBits;
         m_view.monoWindowBits = std::clamp<quint8>(m_view.monoWindowBits, 1U, std::min<quint8>(8U, sourceBits));
         const quint8 maxShift = static_cast<quint8>(sourceBits - m_view.monoWindowBits);
-        m_view.monoShift = std::min(m_view.monoShift, maxShift);
+        // Mono10/12/16 is retained as Grayscale16 source data.  The first
+        // presentation must still be an 8-bit image, using the significant
+        // (MSB) window.  Subsequent frames preserve a user-selected shift.
+        m_view.monoShift = modelChanged ? maxShift : std::min(m_view.monoShift, maxShift);
     }
 }
 
@@ -321,6 +327,13 @@ QImage ImageDisplayTransform::buildMonoWindowImage()
 
 int ImageDisplayTransform::monoSourceBits() const noexcept
 {
+    if (m_declaredMonoSourceBits != 0U)
+    {
+        // The Mono window consumes QImage::Format_Grayscale16 samples.  A
+        // producer's external container width must never authorize a shift
+        // beyond the 16-bit storage width.
+        return std::clamp<int>(m_declaredMonoSourceBits, 1, 16);
+    }
     if (m_sourceImage.format() == QImage::Format_Grayscale16)
     {
         return 16;

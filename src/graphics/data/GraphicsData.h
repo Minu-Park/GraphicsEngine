@@ -23,6 +23,12 @@
  * VtkViewWidget에 전달하는 것을 기본 원칙으로 한다.
  * 값 단위는 기본적으로 millimeter를 가정한다.
  */
+enum class RangeFrameXYCoordinateMode
+{
+    PhysicalMillimeters,
+    ImagePixels
+};
+
 struct RangeFrame
 {
     int width = 0;
@@ -35,6 +41,8 @@ struct RangeFrame
     double xOffsetMm = 0.0;
     double yOffsetMm = 0.0;
     double zOffsetMm = 0.0;
+    // ImagePixels is a renderable, uncalibrated grid. Z remains physical.
+    RangeFrameXYCoordinateMode xyCoordinateMode = RangeFrameXYCoordinateMode::PhysicalMillimeters;
 
     std::vector<float> zValues;
     std::vector<float> xValues;
@@ -42,7 +50,14 @@ struct RangeFrame
     std::vector<std::uint8_t> validMask;
     std::vector<float> intensity;
     std::vector<float> confidence;
+    // Optional unscaled sensor codes for Mono-style Range2D presentation.
+    // Geometry, hover, analysis, and 3D rendering continue to use the float
+    // values above; these samples only preserve a native integer view path.
+    std::vector<std::uint16_t> rangeRaw;
+    std::vector<std::uint16_t> intensityRaw;
+    std::vector<std::uint16_t> confidenceRaw;
     std::vector<std::uint8_t> rgb;
+    std::uint8_t rangeBits = 0;
     std::uint8_t intensityBits = 0;
     std::uint8_t confidenceBits = 0;
 
@@ -100,6 +115,13 @@ struct RangeFrame
         }
 
         if (!confidence.empty() && confidence.size() != expected)
+        {
+            return false;
+        }
+
+        if ((!rangeRaw.empty() && rangeRaw.size() != expected)
+            || (!intensityRaw.empty() && intensityRaw.size() != expected)
+            || (!confidenceRaw.empty() && confidenceRaw.size() != expected))
         {
             return false;
         }

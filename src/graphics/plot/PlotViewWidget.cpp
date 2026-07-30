@@ -286,6 +286,10 @@ PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
         const int count = std::min(series->x.size(), series->y.size());
         for (int i = 0; i < count; ++i)
         {
+            if (!std::isfinite(series->x[i]) || !std::isfinite(series->y[i]))
+            {
+                continue;
+            }
             range.minX = std::min(range.minX, series->x[i]);
             range.maxX = std::max(range.maxX, series->x[i]);
             range.minY = std::min(range.minY, series->y[i]);
@@ -885,10 +889,30 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         }
 
         QPainterPath path;
-        path.moveTo(mapToPlot(series->x[0], series->y[0], plot, range));
-        for (int i = 1; i < count; ++i)
+        bool hasPoint = false;
+        for (int i = 0; i < count; ++i)
         {
-            path.lineTo(mapToPlot(series->x[i], series->y[i], plot, range));
+            if (!std::isfinite(series->x[i]) || !std::isfinite(series->y[i]))
+            {
+                hasPoint = false;
+                continue;
+            }
+
+            const QPointF point = mapToPlot(series->x[i], series->y[i], plot, range);
+            if (!hasPoint)
+            {
+                path.moveTo(point);
+                hasPoint = true;
+            }
+            else
+            {
+                path.lineTo(point);
+            }
+        }
+
+        if (path.isEmpty())
+        {
+            continue;
         }
 
         QPen linePen(plotStrokeColor(plotLineColor(*series)), 1.8);

@@ -50,6 +50,7 @@ public:
     void updateRangeChannelMenu(RangeFrameChannel activeChannel,
                                 bool hasIntensity,
                                 bool hasConfidence,
+                                ImageColorView activeView,
                                 bool enabled);
     void syncCheckedMode(GraphicsDisplayMode mode);
     void setStatusTexts(const QString& modeText,

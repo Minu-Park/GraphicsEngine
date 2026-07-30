@@ -544,11 +544,20 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         return data;
     }
 
-    double minimum = accumulator.minimum;
+    const double minimum = accumulator.minimum;
     double maximum = accumulator.maximum;
-    if (qFuzzyCompare(minimum, maximum))
+    double span = maximum - minimum;
+    if (!std::isfinite(span) || span <= 0.0 || qFuzzyCompare(minimum, maximum))
     {
-        maximum = minimum + 1.0;
+        // Never feed an infinite/zero bin width to the cast below.  This can
+        // happen when a valid float RangeFrame contains values near opposite
+        // float extremes; the plot can still represent the samples safely.
+        maximum = std::nextafter(minimum, std::numeric_limits<double>::infinity());
+        span = maximum - minimum;
+        if (!std::isfinite(span) || span <= 0.0)
+        {
+            return data;
+        }
     }
 
     AnalysisSeries series;
@@ -557,7 +566,11 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     series.x.resize(bins);
     series.y.fill(0.0, bins);
 
-    const double width = (maximum - minimum) / static_cast<double>(bins);
+    const double width = span / static_cast<double>(bins);
+    if (!std::isfinite(width) || width <= 0.0)
+    {
+        return data;
+    }
     for (int bin = 0; bin < bins; ++bin)
     {
         series.x[bin] = minimum + static_cast<double>(bin) * width;
@@ -573,8 +586,14 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
                 continue;
             }
 
-            int bin = static_cast<int>((*value - minimum) / width);
-            bin = std::clamp(bin, 0, bins - 1);
+            const double normalized = (*value - minimum) / width;
+            if (!std::isfinite(normalized))
+            {
+                continue;
+            }
+            int bin = static_cast<int>(std::clamp(normalized,
+                                                   0.0,
+                                                   static_cast<double>(bins - 1)));
             series.y[bin] += 1.0;
         }
     }

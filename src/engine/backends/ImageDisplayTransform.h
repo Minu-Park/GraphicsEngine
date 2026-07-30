@@ -16,7 +16,7 @@
 class ImageDisplayTransform final
 {
 public:
-    void setSourceImage(const QImage& image);
+    void setSourceImage(const QImage& image, quint8 monoSourceBits = 0);
     void clear();
 
     void setView(ImageColorView view);
@@ -43,4 +43,5 @@ private:
     QImage m_argbBuffer;
     QImage m_monoBuffer;
     ImageColorView m_view;
+    quint8 m_declaredMonoSourceBits = 0;
 };

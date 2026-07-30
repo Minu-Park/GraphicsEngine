@@ -23,6 +23,22 @@ namespace
 {
 #define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
 
+constexpr std::size_t kMaxSurfaceDisplayPoints = 150000U;
+
+[[nodiscard]] int surfaceSampleStep(const int width, const int height) noexcept
+{
+    int step = 1;
+    while (((static_cast<std::size_t>(width) + static_cast<std::size_t>(step) - 1U)
+                / static_cast<std::size_t>(step))
+               * ((static_cast<std::size_t>(height) + static_cast<std::size_t>(step) - 1U)
+                  / static_cast<std::size_t>(step))
+           > kMaxSurfaceDisplayPoints)
+    {
+        ++step;
+    }
+    return step;
+}
+
 [[nodiscard]] double clampUnit(const double value) noexcept
 {
     return std::clamp(value, 0.0, 1.0);
@@ -138,11 +154,13 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
     }
 
     const std::size_t expectedPoints = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
+    const int sampleStep = surfaceSampleStep(frame.width, frame.height);
     const bool hasValidMask = !frame.validMask.empty();
     const bool usesExplicitCoordinates = !frame.xValues.empty() || !frame.yValues.empty();
 
     bool topologyChanged = m_cacheWidth != frame.width
         || m_cacheHeight != frame.height
+        || m_cacheSampleStep != sampleStep
         || m_cacheHasValidMask != hasValidMask
         || m_cacheUsesExplicitCoordinates != usesExplicitCoordinates
         || m_pointIds.size() != expectedPoints
@@ -177,10 +195,10 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
 
     if (topologyChanged)
     {
-        for (int y = 0; y < frame.height; ++y)
+        for (int y = 0; y < frame.height; y += sampleStep)
         {
             const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
-            for (int x = 0; x < frame.width; ++x)
+            for (int x = 0; x < frame.width; x += sampleStep)
             {
                 const std::size_t index = rowOffset + static_cast<std::size_t>(x);
                 if (!isSurfacePointRenderable(frame, index, x, y))
@@ -205,16 +223,29 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
             }
         }
 
-        for (int y = 0; y < frame.height - 1; ++y)
+        const std::size_t sampledWidth =
+            (static_cast<std::size_t>(frame.width) + static_cast<std::size_t>(sampleStep) - 1U)
+            / static_cast<std::size_t>(sampleStep);
+        const std::size_t sampledHeight =
+            (static_cast<std::size_t>(frame.height) + static_cast<std::size_t>(sampleStep) - 1U)
+            / static_cast<std::size_t>(sampleStep);
+        const std::size_t maximumTriangleCount =
+            sampledWidth > 1U && sampledHeight > 1U
+            ? (sampledWidth - 1U) * (sampledHeight - 1U) * 2U
+            : 0U;
+        m_triangles->AllocateEstimate(static_cast<vtkIdType>(maximumTriangleCount), 3);
+
+        for (int y = 0; y + sampleStep < frame.height; y += sampleStep)
         {
             const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
-            const std::size_t nextRowOffset = rowOffset + static_cast<std::size_t>(frame.width);
-            for (int x = 0; x < frame.width - 1; ++x)
+            const std::size_t nextRowOffset =
+                rowOffset + static_cast<std::size_t>(sampleStep) * static_cast<std::size_t>(frame.width);
+            for (int x = 0; x + sampleStep < frame.width; x += sampleStep)
             {
                 const std::size_t index00 = rowOffset + static_cast<std::size_t>(x);
-                const std::size_t index10 = index00 + 1U;
+                const std::size_t index10 = index00 + static_cast<std::size_t>(sampleStep);
                 const std::size_t index01 = nextRowOffset + static_cast<std::size_t>(x);
-                const std::size_t index11 = index01 + 1U;
+                const std::size_t index11 = index01 + static_cast<std::size_t>(sampleStep);
 
                 const vtkIdType p00 = m_pointIds[index00];
                 const vtkIdType p10 = m_pointIds[index10];
@@ -237,6 +268,7 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
 
         m_cacheWidth = frame.width;
         m_cacheHeight = frame.height;
+        m_cacheSampleStep = sampleStep;
         m_cacheHasValidMask = hasValidMask;
         m_cacheUsesExplicitCoordinates = usesExplicitCoordinates;
         m_validMask = frame.validMask;
@@ -684,6 +716,7 @@ void SurfaceRenderPath::invalidateCache()
     m_validMask.clear();
     m_cacheWidth = 0;
     m_cacheHeight = 0;
+    m_cacheSampleStep = 1;
     m_cacheHasValidMask = false;
     m_cacheUsesExplicitCoordinates = false;
 }

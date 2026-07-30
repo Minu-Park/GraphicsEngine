@@ -974,11 +974,13 @@ void VtkViewWidget::scheduleRender(const bool allowEmpty)
 
         if (m_renderWindow == nullptr || m_vtkWidget == nullptr || !m_vtkWidget->isVisible())
         {
+            emit renderFinished();
             return;
         }
 
         if (!allowEmpty && !hasRenderableContent())
         {
+            emit renderFinished();
             return;
         }
 

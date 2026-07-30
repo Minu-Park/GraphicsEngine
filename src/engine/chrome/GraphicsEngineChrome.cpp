@@ -301,14 +301,16 @@ void GraphicsEngineChrome::updateColorViewState(const ColorLayerModel model,
 void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel activeChannel,
                                                   const bool hasIntensity,
                                                   const bool hasConfidence,
+                                                  const ImageColorView activeView,
                                                   const bool enabled)
 {
     const bool hasSelectableChannel = hasIntensity || hasConfidence;
-    const bool buttonEnabled = enabled && hasSelectableChannel;
+    const bool buttonEnabled = enabled;
     if (m_rangeChannelViewEnabled == enabled
         && m_activeRangeChannel == activeChannel
         && m_hasRangeIntensityChannel == hasIntensity
         && m_hasRangeConfidenceChannel == hasConfidence
+        && ColorLayerCatalog::sameView(m_activeView, activeView)
         && !m_viewMenu->isEmpty())
     {
         m_statusViewButton->setEnabled(buttonEnabled);
@@ -338,9 +340,55 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel active
     addChannelAction(tr("Intensity"), RangeFrameChannel::Intensity, hasIntensity);
     addChannelAction(tr("Confidence"), RangeFrameChannel::Confidence, hasConfidence);
 
+    // RangeFrame channels can carry native Mono16 samples too. Reuse the
+    // regular Mono window control so users select the displayed 8-bit window
+    // without changing the retained source samples or analysis values.
+    m_viewMenu->addSeparator();
+    auto* host = new QWidget(m_viewMenu);
+    auto* layout = new QHBoxLayout(host);
+    auto* label = new QLabel(QStringLiteral("MSB"), host);
+    auto* slider = new QSlider(Qt::Horizontal, host);
+    auto* rightLabel = new QLabel(QStringLiteral("LSB"), host);
+    auto* valueLabel = new QLabel(host);
+    const int maxShift = std::max(0, static_cast<int>(activeView.monoSourceBits)
+                                      - static_cast<int>(activeView.monoWindowBits));
+    const int sliderValue = maxShift - std::min<int>(activeView.monoShift, maxShift);
+
+    layout->setContentsMargins(10, 4, 10, 4);
+    layout->setSpacing(8);
+    slider->setMinimum(0);
+    slider->setMaximum(maxShift);
+    slider->setSingleStep(1);
+    slider->setPageStep(1);
+    slider->setValue(sliderValue);
+    valueLabel->setMinimumWidth(96);
+    valueLabel->setText(monoWindowText(activeView));
+
+    layout->addWidget(label);
+    layout->addWidget(slider, 1);
+    layout->addWidget(rightLabel);
+    layout->addWidget(valueLabel);
+
+    auto* action = new QWidgetAction(m_viewMenu);
+    action->setDefaultWidget(host);
+    m_viewMenu->addAction(action);
+    connect(slider, &QSlider::valueChanged, this, [this, valueLabel](const int value)
+    {
+        ImageColorView nextView = m_activeView;
+        nextView.model = ColorLayerModel::Mono;
+        const int maximumShift = std::max(0, static_cast<int>(nextView.monoSourceBits)
+                                              - static_cast<int>(nextView.monoWindowBits));
+        nextView.monoShift = static_cast<quint8>(maximumShift - value);
+        m_activeView = nextView;
+        valueLabel->setText(monoWindowText(nextView));
+        emit colorViewRequested(nextView);
+    });
+
     m_activeRangeChannel = activeChannel;
     m_hasRangeIntensityChannel = hasIntensity;
     m_hasRangeConfidenceChannel = hasConfidence;
+    m_activeViewModel = ColorLayerModel::Mono;
+    m_activeView = activeView;
     m_rangeChannelViewEnabled = enabled;
     m_colorViewEnabled = false;
     m_statusViewButton->setEnabled(buttonEnabled);

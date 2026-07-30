@@ -36,6 +36,23 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
 
     return nullptr;
 }
+
+[[nodiscard]] const std::vector<std::uint16_t>* rawChannelValues(
+    const RangeFrame& frame,
+    const RangeFrameChannel channel) noexcept
+{
+    switch (channel)
+    {
+    case RangeFrameChannel::Range:
+        return frame.rangeRaw.empty() ? nullptr : &frame.rangeRaw;
+    case RangeFrameChannel::Intensity:
+        return frame.intensityRaw.empty() ? nullptr : &frame.intensityRaw;
+    case RangeFrameChannel::Confidence:
+        return frame.confidenceRaw.empty() ? nullptr : &frame.confidenceRaw;
+    }
+
+    return nullptr;
+}
 }
 
 QImage RangeFrameImageConverter::convert(const RangeFrame& frame, const RangeFrameChannel channel,
@@ -56,6 +73,25 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame, const RangeFra
     }
 
     const bool hasValidMask = !frame.validMask.empty();
+    if (const auto* rawValues = rawChannelValues(frame, channel))
+    {
+#pragma omp parallel for if(shouldParallelizeRows(frame.width, frame.height))
+        for (int y = 0; y < frame.height; ++y)
+        {
+            auto* line = reinterpret_cast<quint16*>(m_buffer.scanLine(y));
+            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
+            for (int x = 0; x < frame.width; ++x)
+            {
+                const std::size_t index = rowOffset + static_cast<std::size_t>(x);
+                line[x] = hasValidMask && frame.validMask[index] == 0U ? 0U : rawValues->at(index);
+            }
+        }
+        return m_buffer;
+    }
+
+    // Float-only sources have no native integer codes. Keep the existing
+    // physical-value fallback until their adapters provide an explicit raw
+    // channel, rather than inventing a 16-bit quantization policy here.
     const bool normalizeRange = channel == RangeFrameChannel::Range;
 
     // Determine display min/max for Range channel.
