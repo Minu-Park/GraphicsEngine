@@ -89,6 +89,8 @@
 - Native Range, Intensity, and Confidence codes are retained as `Grayscale16`, without per-frame normalization. Their declared 12/16-bit depth constrains the same selectable MSB/LSB 8-bit window used by Mono images.
 - `RangeImageDisplayOptions` scalar range modes apply only when a frame has no native uint16 display channel. Float-only channels are scalar-converted into a `Grayscale16` buffer and therefore use a 16-bit Mono window; an external float container width is never passed to Mono MSB/LSB shifting.
 - Range channel selection and the MSB/LSB window share the Range2D View menu; analysis and hover continue to read the original `RangeFrame` values.
+- Each `ImageViewBackend` owns one authoritative `ImageColorView` for its source. `ImageDisplayTransform` keeps only a synchronized rendering mirror, while native CPU tiles consume snapshots of the backend state; Fit, Original, and manual-zoom transitions never create an independent view state.
+- Native tile requests carry the current presentation generation. A tile completed for an older Mono window or source is discarded before it can update the viewport.
 - 같은 해상도 stream에서 manual pan/zoom 유지.
 - `ImageViewWidget`은 image scene/zoom/hover만 보유. scrollbar와 line-profile overlay는 전용 controller 보유.
 

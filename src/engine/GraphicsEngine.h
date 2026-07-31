@@ -324,7 +324,6 @@ private:
     GraphicsSceneState m_sceneState;
     GraphicsDisplayMode m_displayMode = GraphicsDisplayMode::Image2D;
     RangeFrameChannel m_activeChannel = RangeFrameChannel::Range;
-    ImageColorView m_colorView = {ColorLayerModel::RGB, 0x07U};
     GraphicsDisplayOptions m_displayOptions;
     SurfaceRenderOptions m_surfaceRenderOptions;
     bool m_hasStandaloneSurfaceGeometryData = false;

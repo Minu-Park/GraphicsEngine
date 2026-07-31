@@ -55,6 +55,9 @@ Notes:
 - `ImageColorView` 기본값/menu state 일치.
 - mono window shift clamp 확인.
 - status text에 source bit depth 반영.
+- `ImageViewBackend` is the single owner of `ImageColorView`; the transform may retain only a synchronized rendering mirror, and the native tile path must not retain independent presentation state.
+- Native tile presentation generations must invalidate completed work after a view/source change.
+- `MultiSourceImageBackend` defers live-image presentation; refresh the active Image2D chrome after that presentation completes, not only when the frame enters its mailbox.
 
 ### Mode Routing
 - Files: `GraphicsEngine`, `GraphicsEngineChrome`.

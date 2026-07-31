@@ -167,12 +167,23 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             });
     connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this]()
     {
-        m_colorView = m_imageBackend->colorView();
         m_cachedFpsText.clear();
         m_lastFpsRefreshMs = -1;
         rebuildToolBar();
         updateModeActions();
         refreshStatusBar();
+    });
+    connect(m_imageBackend, &MultiSourceImageBackend::activeImagePresented, this, [this]()
+    {
+        // Latest frames are coalesced and applied by MultiSourceImageBackend
+        // on its presentation timer.  Refreshing chrome at enqueue time reads
+        // the previous backend view, which hides a first Mono10/12/14 window
+        // until a later frame happens to arrive.
+        if (m_displayMode == GraphicsDisplayMode::Image2D)
+        {
+            updateModeActions();
+            refreshStatusBar();
+        }
     });
     connect(m_imageBackend,
             &MultiSourceImageBackend::multiSourceAvailabilityChanged,
@@ -1210,8 +1221,6 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
             if (activeImageUpdated && hasValidImage(m_sceneState))
             {
                 m_imageBackend->setImage(*m_sceneState.image, m_imageSourcePixelText);
-                m_imageBackend->setColorView(m_colorView);
-                m_colorView = m_imageBackend->colorView();
             }
             break;
 
@@ -1379,25 +1388,21 @@ void GraphicsEngine::setActiveChannel(const RangeFrameChannel channel)
 
 void GraphicsEngine::setColorView(const ImageColorView view)
 {
-    if (ColorLayerCatalog::sameView(m_colorView, view))
-    {
-        return;
-    }
-
-    m_colorView = view;
     if (m_displayMode == GraphicsDisplayMode::Image2D && m_imageBackend->hasAnyDisplayableImage())
     {
-        m_imageBackend->setColorView(m_colorView);
-        m_colorView = m_imageBackend->colorView();
+        if (ColorLayerCatalog::sameView(m_imageBackend->colorView(), view))
+        {
+            return;
+        }
+        m_imageBackend->setColorView(view);
         m_chrome->updateColorViewState(m_imageBackend->colorLayerModel(),
-                                       m_colorView,
+                                       m_imageBackend->colorView(),
                                        m_imageBackend->hasColorLayerView());
         refreshStatusBar();
     }
     else if (m_displayMode == GraphicsDisplayMode::Range2D && hasValidRangeFrame(m_sceneState))
     {
         m_imageBackend->setColorView(view);
-        m_colorView = m_imageBackend->colorView();
         updateModeActions();
         refreshStatusBar();
     }
@@ -1533,8 +1538,6 @@ void GraphicsEngine::refreshVisibleBackend()
             {
                 m_imageBackend->setImage(*m_sceneState.image, m_imageSourcePixelText);
             }
-            m_imageBackend->setColorView(m_colorView);
-            m_colorView = m_imageBackend->colorView();
         }
         else if (!m_imageBackend->hasAnyDisplayableImage())
         {

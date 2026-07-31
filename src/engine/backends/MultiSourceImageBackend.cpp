@@ -597,6 +597,7 @@ void MultiSourceImageBackend::schedulePresentation()
 
 void MultiSourceImageBackend::presentPendingImages()
 {
+    bool didPresentActiveImage = false;
     for (SourceEntry& entry : m_sources)
     {
         const bool visible = m_sourceLayout == GraphicsSourceLayout::Grid
@@ -608,6 +609,12 @@ void MultiSourceImageBackend::presentPendingImages()
 
         applyLatestImage(entry);
         entry.presentationDirty = false;
+        didPresentActiveImage = didPresentActiveImage || entry.id == m_activeSourceId;
+    }
+
+    if (didPresentActiveImage)
+    {
+        emit activeImagePresented();
     }
 }
 
