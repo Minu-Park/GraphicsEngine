@@ -75,6 +75,9 @@ signals:
     void hoverInfoChanged(const QString& text);
     void zoomChanged(qreal zoomPercent);
     void activeSourceChanged(const QString& sourceId);
+    // Emitted after the active backend, rather than only its latest-frame
+    // mailbox, has received a deferred image presentation.
+    void activeImagePresented();
     void multiSourceAvailabilityChanged(bool available);
 
 protected:

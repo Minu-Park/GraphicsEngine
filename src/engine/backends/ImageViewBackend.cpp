@@ -1412,6 +1412,7 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
     m_widget->setHoverTextProvider({});
     m_nativeSourceImage.reset();
     m_viewTransform.setSourceImage(image);
+    m_colorView = m_viewTransform.view();
     m_displayLogicalSize = image.size();
     m_widget->setPixelAspectRatio(1.0); // Normal images use 1:1 pixel aspect
     refreshImageView();
@@ -1426,7 +1427,12 @@ void ImageViewBackend::setImage(
     m_widget->setHoverTextProvider({});
     m_nativeSourceImage = image;
     const quint8 monoSourceBits = declaredMonoSourceBitsFor(image);
+    normalizeNativeColorView(monoSourceBits);
     ++m_nativeSourceSerial;
+    ++m_nativeTileGeneration;
+    m_pendingNativeTile.reset();
+    m_displayedNativeTileSourceSerial = 0;
+    m_displayedNativeTileRect = QRect();
     const QSize declaredSize(image.width, image.height);
     m_displayLogicalSize = declaredSize;
     m_widget->setPixelAspectRatio(1.0);
@@ -1447,10 +1453,6 @@ void ImageViewBackend::setImage(
     }
 
     m_nativeTilesActive = false;
-    ++m_nativeTileGeneration;
-    m_pendingNativeTile.reset();
-    m_displayedNativeTileSourceSerial = 0;
-    m_displayedNativeTileRect = QRect();
     QImage displayImage = convertGraphicsImageToQImage(
         image,
         m_nativeConversionBuffer,
@@ -1459,6 +1461,8 @@ void ImageViewBackend::setImage(
         ? displayImage.size()
         : declaredSize;
     m_viewTransform.setSourceImage(std::move(displayImage), monoSourceBits);
+    m_viewTransform.setView(m_colorView);
+    m_colorView = m_viewTransform.view();
     refreshImageView();
 }
 
@@ -1470,6 +1474,30 @@ bool ImageViewBackend::isNativeTileColorView(const ImageColorView& view)
             && view.mask == ColorLayerCatalog::allMaskForModel(ColorLayerModel::RGB));
 }
 
+void ImageViewBackend::normalizeNativeColorView(const quint8 monoSourceBits)
+{
+    if (monoSourceBits > 8U)
+    {
+        if (m_colorView.model != ColorLayerModel::Mono)
+        {
+            m_colorView = ColorLayerCatalog::defaultViewForModel(ColorLayerModel::Mono);
+        }
+        m_colorView.monoSourceBits = monoSourceBits;
+        m_colorView.monoWindowBits = 8U;
+        m_colorView.monoShift = static_cast<quint8>(std::min<int>(
+            m_colorView.monoShift,
+            static_cast<int>(monoSourceBits) - 8));
+        return;
+    }
+
+    // A Mono window cannot be applied to an 8-bit source.  Keep the source
+    // view so the status/menu correctly hides the Mono shift control.
+    if (m_colorView.model == ColorLayerModel::Mono)
+    {
+        m_colorView = {};
+    }
+}
+
 bool ImageViewBackend::canUseNativeTiles() const
 {
     if (!m_nativeSourceImage.has_value()
@@ -1479,9 +1507,7 @@ bool ImageViewBackend::canUseNativeTiles() const
         return false;
     }
 
-    const ImageColorView view = m_nativeTilesActive
-        ? m_nativeTileColorView
-        : m_viewTransform.view();
+    const ImageColorView view = m_colorView;
     if (!isNativeTileColorView(view))
     {
         return false;
@@ -1499,23 +1525,6 @@ void ImageViewBackend::activateNativeTiles()
     }
 
     m_nativeTilesActive = true;
-    m_nativeTileColorView = m_viewTransform.view();
-    // On the first frame in Original/manual zoom mode there is no converted
-    // QImage yet, so ImageDisplayTransform still reports Source.  Preserve
-    // the Mono window contract from the native frame itself; otherwise the
-    // status "Mono 12" button is disabled and its MSB/LSB slider cannot open.
-    if (m_nativeTileColorView.model == ColorLayerModel::Source
-        && m_nativeSourceImage.has_value())
-    {
-        const quint8 sourceBits = declaredMonoSourceBitsFor(*m_nativeSourceImage);
-        if (sourceBits > 8U)
-        {
-            m_nativeTileColorView = ColorLayerCatalog::defaultViewForModel(ColorLayerModel::Mono);
-            m_nativeTileColorView.monoSourceBits = sourceBits;
-            m_nativeTileColorView.monoWindowBits = 8U;
-            m_nativeTileColorView.monoShift = static_cast<quint8>(sourceBits - 8U);
-        }
-    }
     ++m_nativeTileGeneration;
     m_pendingNativeTile.reset();
     m_displayedNativeTileSourceSerial = 0;
@@ -1539,7 +1548,7 @@ void ImageViewBackend::deactivateNativeTiles()
         return;
     }
 
-    const ImageColorView activeView = m_nativeTileColorView;
+    const ImageColorView activeView = m_colorView;
     m_nativeTilesActive = false;
     ++m_nativeTileGeneration;
     m_pendingNativeTile.reset();
@@ -1603,7 +1612,7 @@ void ImageViewBackend::requestNativeTile(
                             * request.sourceRect.width() / sourceRect.width())),
         std::max(1, qRound(static_cast<qreal>(presentationSize.height())
                             * request.sourceRect.height() / sourceRect.height())));
-    request.colorView = m_nativeTileColorView;
+    request.colorView = m_colorView;
     request.monoSourceBits = declaredMonoSourceBitsFor(request.source);
     request.generation = m_nativeTileGeneration;
     request.sourceSerial = m_nativeSourceSerial;
@@ -1645,6 +1654,7 @@ void ImageViewBackend::handleNativeTileFinished()
     const NativeTileResult result = m_nativeTileWatcher.result();
     if (m_nativeTilesActive
         && result.generation == m_nativeTileGeneration
+        && result.sourceSerial == m_nativeSourceSerial
         && !result.image.isNull()
         && m_widget->setTileImage(result.image, result.sourceRect))
     {
@@ -1725,17 +1735,21 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
         return static_cast<quint8>(0U);
     }();
     m_viewTransform.setSourceImage(rangeImage, sourceBits);
+    m_colorView = m_viewTransform.view();
     m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
     m_widget->setImage(m_viewTransform.displayImage());
 }
 
 void ImageViewBackend::setColorView(const ImageColorView view)
 {
+    const ImageColorView previousView = m_colorView;
+    m_colorView = view;
+
     if (m_nativeTilesActive)
     {
-        if (isNativeTileColorView(view))
+        if (isNativeTileColorView(m_colorView))
         {
-            m_nativeTileColorView = view;
+            ++m_nativeTileGeneration;
             requestNativeTile(
                 m_widget->visibleLogicalRect(),
                 m_widget->presentationSizeFor(m_widget->visibleLogicalRect()),
@@ -1745,9 +1759,9 @@ void ImageViewBackend::setColorView(const ImageColorView view)
         deactivateNativeTiles();
     }
 
-    const ImageColorView previousView = m_viewTransform.view();
-    m_viewTransform.setView(view);
+    m_viewTransform.setView(m_colorView);
     const ImageColorView nextView = m_viewTransform.view();
+    m_colorView = nextView;
     if (previousView.model == nextView.model
         && previousView.mask == nextView.mask
         && previousView.monoShift == nextView.monoShift
@@ -1799,6 +1813,7 @@ void ImageViewBackend::clearData()
     m_sourcePixelText.clear();
     m_rangeHoverFrame = nullptr;
     m_viewTransform.clear();
+    m_colorView = {};
     m_nativeSourceImage.reset();
     m_nativeFullResolutionBuffer = QImage();
     m_displayLogicalSize = QSize();
@@ -1872,7 +1887,7 @@ QString ImageViewBackend::statusSummary() const
 
 ImageColorView ImageViewBackend::colorView() const noexcept
 {
-    return m_nativeTilesActive ? m_nativeTileColorView : m_viewTransform.view();
+    return m_colorView;
 }
 
 QString ImageViewBackend::colorViewText() const
@@ -1961,20 +1976,14 @@ QString ImageViewBackend::nativeHoverText(const QPoint& pixel) const
 
 ColorLayerModel ImageViewBackend::colorLayerModel() const
 {
-    return m_nativeTilesActive
-        ? m_nativeTileColorView.model
-        : m_viewTransform.viewModel();
+    return m_colorView.model;
 }
 
 bool ImageViewBackend::hasColorLayerView() const
 {
-    if (m_nativeTilesActive)
-    {
-        return m_nativeTileColorView.model == ColorLayerModel::Mono
-            ? m_nativeTileColorView.monoSourceBits > 8U
-            : m_nativeTileColorView.model != ColorLayerModel::Source;
-    }
-    return m_viewTransform.hasViewControls();
+    return m_colorView.model == ColorLayerModel::Mono
+        ? m_colorView.monoSourceBits > 8U
+        : m_colorView.model != ColorLayerModel::Source;
 }
 
 QString ImageViewBackend::imageFormatSummary(const QImage& image) const
