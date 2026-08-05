@@ -5,11 +5,12 @@
 - 계획/이력은 제외. 수정 지점, 소유권, 성능 경계만 기록.
 
 ## Entry Points
-- `GraphicsEngine`: public API, scene state, mode routing.
-- Public input: `setImage(GraphicsEngine::Image)`, legacy `setImage(QImage)`, `setRangeFrame`, `setPointCloud`, `setScene3D`.
+- `GraphicsEngine`: public API, scene state, mode routing, and live presentation ingress.
+- Public input: `setImage(GraphicsEngine::Image)`, legacy/static `setImage(QImage)`, `setRangeFrame`, `setPointCloud`, `setScene3D`, and the worker-safe `submitPresentation` contract. The QImage overload is retained for decoded files and compatibility callers; it has no native pixel-format/stride metadata and therefore cannot use native ROI tiles. Live/native producers use `GraphicsEngine::Image`.
 - Native image display accepts `GraphicsEngine::Image` and uses the stable `QGraphicsView` interaction path. Live frames are painted directly from `QImage`; the 2D path does not create a `QPixmap` per frame and has no dedicated 2D GPU renderer.
-- 2D presentation is selected by format family: tightly-strided Mono8/Mono16/RGB24/BGR24 inputs are zero-copy `QImage` views that retain `GraphicsImage::storage`; YUV422/YCbCr422 converts into a reusable RGBA8888 buffer at the fit viewport resolution while preserving original scene coordinates, and converts at full resolution for 1:1/manual zoom; packed mono/RGB, Bayer, BiColor, Mono32, and 16-bit color retain CPU fallback conversion until each family has a measured fast path. Raw and JPEG identities are not displayable pixel layouts.
-- Live 2D presentation is monitor-rate latest-only: producers update retained source state immediately, while `MultiSourceImageBackend` applies only the newest visible image once per active screen refresh interval. Processing, acquisition, save/export, and source-FPS accounting are not display-throttled.
+- 2D presentation is selected by format family: tightly-strided Mono8/Mono16/RGB24/BGR24 inputs use zero-copy `QImage` views that retain `GraphicsImage::storage`; in manual zoom, native CPU tiles cover YCbCr422, packed mono/RGB/BGR/RGBA/BGRA/RGBX, Mono32/Binary, RGB48/64, Bayer, and BiColor when the view is Source, Mono, or all RGB channels. Tile requests use the visible logical ROI with 1.1x overscan and format-specific byte/phase alignment. Fit mode uses viewport-sized conversion rather than source-ROI tiling. Mono16 windows, partial color-layer views, JPEG, RangeFrame, save, and analysis retain full-image fallback paths. Raw is not a displayable pixel layout.
+- `GraphicsImage::isValid()` is the single storage/layout gate: it checks overflow-safe `size >= stride * height`, the format-specific minimum row bytes, and the even-width requirement for YCbCr422. JPEG is validated as a compressed byte stream, while Raw still requires its advertised rows to be backed by storage. Native tiles, conversion, hover, and export must consume only images that pass this gate.
+- Live 2D/3D presentation is latest-only by default: `GraphicsEngine::enqueuePresentation()` owns a bounded one-slot ingress and `MultiSourceImageBackend`/VTK apply only the newest pending frame when the GUI is available. Explicit admission-gated workflows use `GraphicsEngine::submitPresentationAndWait()`; each such frame is posted without coalescing and completes only after the active paint/native-tile or VTK render. Processing and acquisition policy remain outside this module.
 - The statusbar image-format bubble reports `GraphicsImagePixelFormat` from the source payload, not the `QImage` format used by CPU presentation conversion. Labels omit the `-bit` suffix, abbreviate YCbCr 4:2:2 as `YCbCr 422`, and identify Bayer only by its GR/RG/GB/BG pattern. The mode menu exposes only modes whose current scene data can actually render.
 - `setImage` and `setScene3D` accept an optional source frame sequence. When supplied, statusbar FPS uses sequence deltas so bounded or delayed presentation still reports source input cadence; calls without a sequence retain presentation-cadence behavior.
 - Mode control: `setDisplayMode`, `setActiveChannel`, `setColorView`.
@@ -28,8 +29,13 @@
 - image/range 원본 측정 데이터는 `GraphicsEngine` scene state가 소유.
 - live 3D native buffers may be retained in engine scene state when needed for later view derivation.
 - 표시 변환 결과는 backend/widget 내부 cache가 소유.
-- `GraphicsSceneState`는 image/range engine state와 image-to-range registration 의미만 보관.
+- `GraphicsSceneState`는 image/range engine state, image-to-range registration, scene identity를 보관.
 - `GraphicsScene3D`는 sensor-neutral 3D resource container.
+- `GraphicsScene3D`는 기본적으로 `Snapshot`이다. `content`에 없는 color/range/point/mesh는
+  새 frame에서 명시적으로 제거되며, 이전 resource를 유지하려면 `Patch`와 함께 Set(`content`),
+  Keep(두 mask 모두 제외), Clear(`clearContent`)를 사용한다. Set/Clear 중복 patch는 폐기한다.
+- `GraphicsScene3DMeta`의 source/cohort/frame identity는 engine scene state에 함께 보관한다.
+  Patch는 기존 source/cohort/frame과 불일치하거나 더 오래된 `frameIndex`이면 적용하지 않는다.
 - `InitialView3D`는 adapter가 제공하는 sensor-neutral 초기 camera hint.
 - `SurfaceMeshData`는 engine common mesh buffer이며 VTK/PCL/SDK 타입을 노출하지 않음.
 - `RangeFrame`은 Surface3D/PointCloud3D 공통 neutral raw frame.
@@ -39,6 +45,7 @@
 - `GraphicsScene3D::colorImage`는 RGB/RGBA 원본 또는 등록 영상을 scalar intensity로 축약하지 않고 전달.
 - live `PointCloudData` full buffer is retained when supplied directly; otherwise PointCloud3D is derived from convertible `RangeFrame` or `SurfaceMeshData`.
 - live `SurfaceMeshData` full buffer is retained when supplied so Surface3D redisplay and PointCloud3D vertex fallback can use the same payload.
+- Scene3D snapshot replacement and patch updates are explicit: omitted snapshot resources clear, patch resources keep unless Set/Clear masks select them.
 - Surface3D 표시 source는 last-applied source(`RangeFrame`/`SurfaceMesh`/geometry)로 고정.
 - `VtkViewWidget`은 원본 `RangeFrame`/`PointCloudData` 중복 보관 금지.
 - public API는 Qt/basic STL/common data만 노출.
@@ -60,6 +67,7 @@
 
 ## Module Map
 - `src/engine/GraphicsEngine.*`: API, scene state, routing, chrome/backend orchestration.
+- `src/engine/GraphicsPresentation.h`: sensor-neutral live presentation payload, policy, and mailbox statistics contract.
 - `src/engine/GraphicsImage.h`: lightweight native 2D image payload and pixel-format contract for external producers.
 - `src/engine/GraphicsSceneTypes.h`: modes, channels, 2D/3D scene payload/options; includes `GraphicsImage.h` for compatibility.
 - `src/engine/backends/ImageViewBackend.*`: image/range 2D adapter.
@@ -91,7 +99,7 @@
 - Range channel selection and the MSB/LSB window share the Range2D View menu; analysis and hover continue to read the original `RangeFrame` values.
 - Each `ImageViewBackend` owns one authoritative `ImageColorView` for its source. `ImageDisplayTransform` keeps only a synchronized rendering mirror, while native CPU tiles consume snapshots of the backend state; Fit, Original, and manual-zoom transitions never create an independent view state.
 - Native tile requests carry the current presentation generation. A tile completed for an older Mono window or source is discarded before it can update the viewport.
-- 같은 해상도 stream에서 manual pan/zoom 유지.
+- 같은 해상도 stream에서 manual pan/zoom 유지. Native tiled content is restarted when a live source changes logical width or height, so an old scene rectangle or tile cannot survive a resolution/ROI change.
 - `ImageViewWidget`은 image scene/zoom/hover만 보유. scrollbar와 line-profile overlay는 전용 controller 보유.
 
 ## Surface3D
@@ -148,20 +156,22 @@
 
 ## Live Policy
 - `GraphicsScene3D`에 여러 resource가 있어도 현재 display mode resource만 backend apply.
-- live 3D는 `GraphicsEngine::setScene3D(GraphicsScene3D&&)`로 진입.
+- live 3D는 `GraphicsEngine::enqueuePresentation()`의 `GraphicsScene3D` payload로 진입하며, `setScene3D()`는 GUI/one-shot compatibility setter다.
+- `GraphicsEngine` is the live presentation ingress. `enqueuePresentation()` owns the one-slot latest-only mailbox for default live input; `submitPresentationAndWait()` is an explicit strict path that posts one frame without coalescing and waits for active 2D paint/native-tile or VTK render completion. `presentationStats()` exposes mailbox input, coalesced, presented, stale-event, and queue-depth counters. File loads and explicit one-shot setters do not use either live ingress path.
 - live 3D adapter request는 host/controller 책임이다. GraphicsEngine은 acquisition request를 만들지 않는다.
-- host/controller는 camera-native `GraphicsScene3D` snapshot을 만든 뒤 `setScene3D`로 전달한다.
+- host/controller는 camera-native `GraphicsScene3D` snapshot을 만든 뒤 `enqueuePresentation()`으로 live 전달한다. `setScene3D()`는 GUI/one-shot compatibility setter다.
 - Live hot-frame updates must not emit long-task overlays for normal PointCloud/Surface conversion or VTK display refresh; overlays are reserved for explicit mode changes, file loads, and one-shot user-visible work.
 - GoPxL/Gocator live input is owned by the external `Gocator` project. The host app receives GDP data, converts it through the adapter, and queues neutral `GraphicsScene3D` into the engine.
 - Device-control UI, parameter writes, discovery/connect, and shutdown order stay outside this library.
 - Current hardware validation shows manual `192.168.1.10` info succeeds while SDK discovery fails immediately; keep discovery failure and direct reachability as separate states.
 - 최초 3D scene이 `ColorImage`와 `RangeFrame`을 함께 제공하면 `Image2D`를 초기 표시로 유지하고, color가 없을 때만 `Range2D`로 전환. 원인: Stereo color 입력이 depth 영상으로 가려지지 않아야 함.
+- Image2D availability follows the scene snapshot first. The multi-source backend may satisfy availability only for named legacy sources that have no active scene geometry; a RangeFrame/3D payload cannot make a stale backend image selectable.
 - `Range2D`는 `RangeFrame`, `Surface3D`는 active surface source 기준 `SurfaceMesh` 또는 `RangeFrame`, `PointCloud3D`는 direct `PointCloudData`, convertible `RangeFrame`, or `SurfaceMesh` vertices.
 - adapter가 host/controller request content를 지원하지 못하면 `std::nullopt` 가능. source별 fallback은 adapter 책임.
-- acquisition cadence는 `cam->ready()` backpressure가 조절한다. `모든 프레임`은 current request/display context에서 admission된 frame 기준이다.
+- The host/controller owns the device admission boundary: default worker callbacks return to a Camera/Framegrabber ready guard after `GraphicsEngine` accepts the frame into its bounded mailbox. GraphicsEngine remains device-agnostic and does not call `ready()`; strict completion is explicit.
 - `setScene3D(surfaceMesh)`는 engine state에 surface mesh를 보관하여 Surface3D 재표시와 PointCloud3D vertex fallback을 지원한다.
 - `surfaceMesh + rangeFrame` 동시 입력은 mesh를 explicit display source로 선택.
-- worker thread 호출 시 `GraphicsEngine` public setter가 GUI thread apply를 처리.
+- `GraphicsEngineSink` is a thin host adapter: it maps `ProcessingFrame` to `GraphicsPresentationFrame`, supplies the output-mode hint and auxiliary-image callback, and delegates latest-only queue policy, GUI marshalling, shutdown cancellation, and optional strict completion to `GraphicsEngine`. Direct public setters remain GUI mutators and do not themselves define device admission.
 - 3D interaction 중 `VtkViewWidget`은 live VTK buffer apply/render를 진행한다. interaction 전용 apply/render drop 없음.
 - interaction 외 추가 drop/admission gate는 측정과 경계 확인 후 `GraphicsEngine`/renderer 내부에서만 수정.
 
@@ -170,6 +180,7 @@
 - TIFF files are always routed as image input. Qt image plugins handle supported TIFF variants first; optional libtiff support provides an 8/16-bit grayscale and RGBA fallback.
 - 외부 장치 SDK 데이터 형식은 호스트 애플리케이션 또는 각 센서 모듈에서 `GraphicsScene3D`로 변환하여 유입시킵니다.
 - geometry 파일은 `VtkViewBackend`에서 `QtConcurrent::run`으로 async load.
+- Geometry load owns a token and a `Success`/`Failure`/`Cancelled` completion. A newer geometry request or any replacement/clear cancels the old token; `VtkViewWidget::renderFinished` completes only an independent render task and never closes a geometry-load operation.
 - `VtkViewBackend`가 PLY header와 loaded `vtkPolyData`를 point-only/geometry로 분류하고, `GraphicsEngine`은 완료 결과로 Surface3D/PointCloud3D state만 갱신.
 - GUI thread에서만 VTK apply.
 - `GraphicsEngine::installDefaultSurfaceFormat()` installs the QVTK default once per process. Direct widget construction uses the internal fallback; host apps that can add the engine after showing another window should call the same public API after `QApplication` construction and before visible widgets are created.

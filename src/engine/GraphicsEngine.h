@@ -8,7 +8,7 @@
  * backend, while Surface3D/PointCloud3D go to the VTK backend.
  */
 
-#include "GraphicsSceneTypes.h"
+#include "GraphicsPresentation.h"
 #include "engine/analysis/AnalysisTypes.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
@@ -20,10 +20,16 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <condition_variable>
 #include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
+#include <unordered_set>
 
 class QAction;
+class QEvent;
 class QStackedLayout;
 class QSplitter;
 class QVBoxLayout;
@@ -32,6 +38,7 @@ class AnalysisPanelManager;
 class MultiSourceImageBackend;
 class PlotViewWidget;
 class VtkViewBackend;
+struct GraphicsPresentationWaiter;
 
 /**
  * @brief 멀티모달 2D/3D 시각화를 담당하는 상위 엔진 위젯이다.
@@ -63,6 +70,7 @@ public:
      * Qt 부모 위젯이다. null이면 독립 위젯으로 생성된다.
      */
     explicit GraphicsEngine(QWidget* parent = nullptr);
+    ~GraphicsEngine() override;
 
     /**
      * Shows only the active 2D/3D viewport while retaining the engine object
@@ -74,7 +82,11 @@ public:
     void loadFile(const QString& filePath);
 
     /**
-     * @brief 단일 2D 이미지를 바로 표시한다.
+     * @brief 이미 변환된 QImage를 표시한다.
+     *
+     * This is the legacy/static import path: QImage does not carry the native
+     * pixel-format, packing, and source-stride contract needed for ROI tiles.
+     * Live/native producers should use the GraphicsEngine::Image overload.
      *
      * @param image
      * 즉시 표시할 입력 이미지다. null image가 들어오면 현재 장면을 비운다.
@@ -82,6 +94,13 @@ public:
     void setImage(
         const QImage& image,
         const QString& sourcePixelText = QString());
+
+    /**
+     * @brief 원본 포맷 메타데이터를 유지한 native 2D 이미지를 표시한다.
+     *
+     * Live camera, frame-grabber, and script-native outputs use this overload.
+     * Its GraphicsImage layout enables validation and manual-zoom ROI tiles.
+     */
     void setImage(
         const Image& image,
         const QString& sourcePixelText = QString());
@@ -125,6 +144,29 @@ public:
 
     void setScene3D(const GraphicsScene3D& scene);
     void setScene3D(GraphicsScene3D&& scene);
+
+    /**
+     * Submits a sensor-neutral live frame through the engine-owned ingress.
+     * LatestOnly is the default bounded one-slot live mailbox policy.
+     * Strict completion is available through submitPresentationAndWait().
+     */
+    bool submitPresentation(
+        GraphicsPresentationFrame&& frame,
+        GraphicsPresentationPolicy policy = GraphicsPresentationPolicy::LatestOnly);
+    bool enqueuePresentation(GraphicsPresentationFrame&& frame);
+    bool submitPresentationAndWait(GraphicsPresentationFrame&& frame);
+    /** Stops new submissions and releases workers waiting for presentation. */
+    void beginPresentationShutdown();
+    /** Clears only pending latest-only input, then clears the visible scene. */
+    void enqueuePresentationClear();
+    [[nodiscard]] GraphicsPresentationStats presentationStats() const;
+    void resetPresentationStats();
+
+    /**
+     * Completes after the active 2D paint or 3D VTK render for the current
+     * presentation has returned. The callback is delivered on the GUI thread.
+     */
+    void whenPresentationFinished(std::function<void()> completion);
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
 
@@ -184,6 +226,9 @@ signals:
     void longTaskStarted(const QString& text);
     void longTaskFinished();
 
+protected:
+    bool event(QEvent* event) override;
+
 private:
     /**
      * @brief UI palette와 background를 성능 우선 2D 뷰에 맞게 흰색으로 고정한다.
@@ -202,9 +247,14 @@ private:
     void presentPointCloud(PointCloudData&& cloud, bool notifyTask = true);
     void presentSurfaceMesh(const SurfaceMeshData& mesh, bool notifyTask = true);
     void presentSurfaceMesh(SurfaceMeshData&& mesh, bool notifyTask = true);
+    /** Starts an explicit presentation task; geometry-file loads use their own token. */
     void beginVtkRenderTask(const QString& text);
     void beginLongTask(const QString& text);
     void endLongTask();
+    void applyPresentation(
+        GraphicsPresentationFrame&& frame,
+        const std::shared_ptr<GraphicsPresentationWaiter>& waiter = nullptr);
+    bool applyPresentationPayload(GraphicsPresentationFrame&& frame);
 
     /**
      * @brief 현재 scene data와 display mode 조합에 맞는 backend 화면을 갱신한다.
@@ -231,6 +281,11 @@ private:
      * @brief 현재 표시 모드에 실제로 표시 가능한 payload가 있는지 확인한다.
      */
     [[nodiscard]] bool currentDisplayHasPayload() const noexcept;
+    /**
+     * @brief Scene image is authoritative; backend-only images are legacy named sources.
+     */
+    [[nodiscard]] bool hasImageDisplayResource() const noexcept;
+    [[nodiscard]] bool acceptsScenePatch(const GraphicsScene3D& scene) const;
     [[nodiscard]] bool hasThreeDimensionalPayload() const noexcept;
     [[nodiscard]] bool hasPointCloudData() const noexcept;
     [[nodiscard]] bool canBuildPointCloudFromRangeFrame() const noexcept;
@@ -363,4 +418,14 @@ private:
     std::uint64_t m_fileLoadSerial = 0;
     int m_longTaskDepth = 0;
     int m_pendingVtkRenderTasks = 0;
+    std::optional<std::uint64_t> m_activeGeometryLoadToken;
+
+    mutable std::mutex m_presentationMutex;
+    std::optional<GraphicsPresentationFrame> m_latestPresentation;
+    bool m_presentationEventPosted = false;
+    std::uint64_t m_presentationGeneration = 0;
+    GraphicsPresentationStats m_presentationStats;
+    std::unordered_set<GraphicsPresentationWaiter*> m_activePresentationWaiters;
+    bool m_presentationShuttingDown = false;
+    std::optional<GraphicsDisplayMode> m_lastAutomaticPresentationMode;
 };

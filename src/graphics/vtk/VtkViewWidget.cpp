@@ -975,12 +975,14 @@ void VtkViewWidget::scheduleRender(const bool allowEmpty)
         if (m_renderWindow == nullptr || m_vtkWidget == nullptr || !m_vtkWidget->isVisible())
         {
             emit renderFinished();
+            completeRenderWaiters();
             return;
         }
 
         if (!allowEmpty && !hasRenderableContent())
         {
             emit renderFinished();
+            completeRenderWaiters();
             return;
         }
 
@@ -993,6 +995,7 @@ void VtkViewWidget::scheduleRender(const bool allowEmpty)
 
         m_renderWindow->Render();
         emit renderFinished();
+        completeRenderWaiters();
 
         if (profiler.enabled)
         {
@@ -1007,6 +1010,34 @@ void VtkViewWidget::scheduleRender(const bool allowEmpty)
             }
         }
     });
+}
+
+void VtkViewWidget::whenRendered(std::function<void()> completion)
+{
+    if (!completion)
+    {
+        return;
+    }
+    if (m_renderWindow == nullptr || m_vtkWidget == nullptr || !isVisible())
+    {
+        completion();
+        return;
+    }
+    m_renderCompletions.push_back(std::move(completion));
+    scheduleRender(true);
+}
+
+void VtkViewWidget::completeRenderWaiters()
+{
+    auto completions = std::move(m_renderCompletions);
+    m_renderCompletions.clear();
+    for (auto& completion : completions)
+    {
+        if (completion)
+        {
+            completion();
+        }
+    }
 }
 
 void VtkViewWidget::beginInteractiveResize()

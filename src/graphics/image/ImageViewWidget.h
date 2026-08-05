@@ -54,6 +54,8 @@ public:
      * 표시할 입력 이미지다. null image면 scene을 비운다.
      */
     void setImage(const QImage& image, QSize logicalImageSize = QSize());
+    /** Completes after the current image viewport has painted once. */
+    void whenPresented(std::function<void()> completion);
     void beginTiledContent(QSize logicalImageSize);
     [[nodiscard]] bool setTileImage(const QImage& image, const QRect& logicalTileRect);
     void setHoverSourceImage(const QImage& image);

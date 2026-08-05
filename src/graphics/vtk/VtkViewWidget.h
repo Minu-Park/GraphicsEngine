@@ -17,6 +17,8 @@
 #include <QWidget>
 
 #include <optional>
+#include <deque>
+#include <functional>
 #include <vector>
 
 #include <vtkNew.h>
@@ -112,6 +114,8 @@ public:
 
     void setPointInspectionEnabled(bool enabled);
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
+    /** Completes after the next VTK render has returned. */
+    void whenRendered(std::function<void()> completion);
 
 signals:
     /**
@@ -185,6 +189,7 @@ private:
     void setPickMarkerVisibility(bool visible);
     [[nodiscard]] QString pickInfoText(vtkPolyData* activeData, vtkIdType pointId, const double point[3]) const;
     void scheduleRender(bool allowEmpty = false);
+    void completeRenderWaiters();
     void beginInteractiveResize();
     [[nodiscard]] bool hasRenderableContent() const noexcept;
     void establishInitialCamera();
@@ -194,6 +199,7 @@ private:
 private:
     bool m_pointInspectionEnabled = false;
     bool m_renderQueued = false;
+    std::deque<std::function<void()>> m_renderCompletions;
     bool m_resizeInProgress = false;
     bool m_hasPickMarker = false;
     vtkIdType m_pickMarkerPointId = -1;

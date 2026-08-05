@@ -15,6 +15,7 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QResizeEvent>
 #include <QScrollBar>
@@ -23,6 +24,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <functional>
 #include <utility>
 
@@ -54,7 +56,30 @@ public:
     std::function<void(const QPointF&)> onDeferredPanRequested;
     std::function<void(const QPointF&)> onDeferredScrollRequested;
 
+    void whenPainted(std::function<void()> completion)
+    {
+        if (completion)
+        {
+            m_presentationCompletions.push_back(std::move(completion));
+            viewport()->update();
+        }
+    }
+
 protected:
+    void paintEvent(QPaintEvent* event) override
+    {
+        QGraphicsView::paintEvent(event);
+        auto completions = std::move(m_presentationCompletions);
+        m_presentationCompletions.clear();
+        for (auto& completion : completions)
+        {
+            if (completion)
+            {
+                completion();
+            }
+        }
+    }
+
     void resizeEvent(QResizeEvent* event) override
     {
         QGraphicsView::resizeEvent(event);
@@ -212,6 +237,7 @@ private:
     bool m_deferredPanActive = false;
     QPointF m_panStartPosition;
     QPointF m_panStartCenter;
+    std::deque<std::function<void()>> m_presentationCompletions;
 };
 
 class ImageGraphicsItem final : public QGraphicsItem
@@ -505,6 +531,21 @@ void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
 
     applyViewTransform();
     updateHoverInfoAtCursor();
+}
+
+void ImageViewWidget::whenPresented(std::function<void()> completion)
+{
+    if (!completion)
+    {
+        return;
+    }
+    if (!m_hasContent || m_view == nullptr || !isVisible() || !m_view->isVisible())
+    {
+        completion();
+        return;
+    }
+
+    static_cast<ImageGraphicsView*>(m_view)->whenPainted(std::move(completion));
 }
 
 void ImageViewWidget::beginTiledContent(const QSize logicalImageSize)

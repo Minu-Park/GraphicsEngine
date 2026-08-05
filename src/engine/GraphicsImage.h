@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 
 enum class GraphicsImagePixelFormat
@@ -93,6 +94,190 @@ enum class GraphicsImageBitAlignment
     MostSignificant
 };
 
+namespace GraphicsImageValidation
+{
+/**
+ * Return the minimum number of source bits required for one logical row.
+ *
+ * A packed layout may use additional padding bytes in `stride`; this function
+ * only describes the bytes that the declared pixel format can address.
+ */
+[[nodiscard]] constexpr int packedBitsPerPixel(
+    const GraphicsImagePixelFormat format) noexcept
+{
+    switch (format)
+    {
+    case GraphicsImagePixelFormat::Mono8:
+    case GraphicsImagePixelFormat::BayerGR8:
+    case GraphicsImagePixelFormat::BayerRG8:
+    case GraphicsImagePixelFormat::BayerGB8:
+    case GraphicsImagePixelFormat::BayerBG8:
+    case GraphicsImagePixelFormat::BiColorRGBG8:
+    case GraphicsImagePixelFormat::BiColorGRGB8:
+    case GraphicsImagePixelFormat::BiColorBGRG8:
+    case GraphicsImagePixelFormat::BiColorGBGR8:
+        return 8;
+    case GraphicsImagePixelFormat::Mono10Packed:
+    case GraphicsImagePixelFormat::BayerGR10:
+    case GraphicsImagePixelFormat::BayerRG10:
+    case GraphicsImagePixelFormat::BayerGB10:
+    case GraphicsImagePixelFormat::BayerBG10:
+    case GraphicsImagePixelFormat::BiColorRGBG10:
+    case GraphicsImagePixelFormat::BiColorGRGB10:
+    case GraphicsImagePixelFormat::BiColorBGRG10:
+    case GraphicsImagePixelFormat::BiColorGBGR10:
+        return 10;
+    case GraphicsImagePixelFormat::Mono12Packed:
+    case GraphicsImagePixelFormat::BayerGR12:
+    case GraphicsImagePixelFormat::BayerRG12:
+    case GraphicsImagePixelFormat::BayerGB12:
+    case GraphicsImagePixelFormat::BayerBG12:
+    case GraphicsImagePixelFormat::BiColorRGBG12:
+    case GraphicsImagePixelFormat::BiColorGRGB12:
+    case GraphicsImagePixelFormat::BiColorBGRG12:
+    case GraphicsImagePixelFormat::BiColorGBGR12:
+        return 12;
+    case GraphicsImagePixelFormat::Mono14Packed:
+    case GraphicsImagePixelFormat::BayerGR14:
+    case GraphicsImagePixelFormat::BayerRG14:
+    case GraphicsImagePixelFormat::BayerGB14:
+    case GraphicsImagePixelFormat::BayerBG14:
+        return 14;
+    case GraphicsImagePixelFormat::Mono16:
+    case GraphicsImagePixelFormat::BayerGR16:
+    case GraphicsImagePixelFormat::BayerRG16:
+    case GraphicsImagePixelFormat::BayerGB16:
+    case GraphicsImagePixelFormat::BayerBG16:
+    case GraphicsImagePixelFormat::YCbCr422_8:
+    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY:
+        return 16;
+    case GraphicsImagePixelFormat::Mono32:
+    case GraphicsImagePixelFormat::RGBA32:
+    case GraphicsImagePixelFormat::BGRA32:
+    case GraphicsImagePixelFormat::RGBX32:
+        return 32;
+    case GraphicsImagePixelFormat::RGB24:
+    case GraphicsImagePixelFormat::BGR24:
+        return 24;
+    case GraphicsImagePixelFormat::RGB30:
+    case GraphicsImagePixelFormat::RGB10Packed:
+    case GraphicsImagePixelFormat::BGR10Packed:
+        return 30;
+    case GraphicsImagePixelFormat::RGB48:
+    case GraphicsImagePixelFormat::BGR48:
+        return 48;
+    case GraphicsImagePixelFormat::RGB12Packed:
+    case GraphicsImagePixelFormat::BGR12Packed:
+        return 36;
+    case GraphicsImagePixelFormat::RGB14Packed:
+    case GraphicsImagePixelFormat::BGR14Packed:
+        return 42;
+    case GraphicsImagePixelFormat::RGBA10Packed:
+    case GraphicsImagePixelFormat::BGRA10Packed:
+    case GraphicsImagePixelFormat::RGBX10Packed:
+        return 40;
+    case GraphicsImagePixelFormat::RGBA12Packed:
+    case GraphicsImagePixelFormat::BGRA12Packed:
+    case GraphicsImagePixelFormat::RGBX12Packed:
+        return 48;
+    case GraphicsImagePixelFormat::RGBA14Packed:
+    case GraphicsImagePixelFormat::BGRA14Packed:
+    case GraphicsImagePixelFormat::RGBX14Packed:
+        return 56;
+    case GraphicsImagePixelFormat::RGBA64:
+    case GraphicsImagePixelFormat::BGRA64:
+    case GraphicsImagePixelFormat::RGBX64:
+        return 64;
+    case GraphicsImagePixelFormat::Binary:
+        return 1;
+    case GraphicsImagePixelFormat::Unknown:
+    case GraphicsImagePixelFormat::Raw:
+    case GraphicsImagePixelFormat::Jpeg:
+        return 0;
+    }
+    return 0;
+}
+
+[[nodiscard]] constexpr bool requiresEvenWidth(
+    const GraphicsImagePixelFormat format) noexcept
+{
+    return format == GraphicsImagePixelFormat::YCbCr422_8
+        || format == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY;
+}
+
+[[nodiscard]] constexpr std::size_t minimumRowBytes(
+    const GraphicsImagePixelFormat format,
+    const int width) noexcept
+{
+    if (width <= 0)
+    {
+        return 0U;
+    }
+
+    const auto bitsPerPixel = static_cast<std::size_t>(packedBitsPerPixel(format));
+    const auto widthValue = static_cast<std::size_t>(width);
+    if (bitsPerPixel == 0U
+        || widthValue > (std::numeric_limits<std::size_t>::max)() / bitsPerPixel)
+    {
+        return 0U;
+    }
+
+    const std::size_t rowBits = widthValue * bitsPerPixel;
+    if (rowBits > (std::numeric_limits<std::size_t>::max)() - 7U)
+    {
+        return 0U;
+    }
+    return (rowBits + 7U) / 8U;
+}
+
+[[nodiscard]] constexpr bool hasValidLayout(
+    const GraphicsImagePixelFormat format,
+    const int width,
+    const int height,
+    const int stride,
+    const std::size_t size) noexcept
+{
+    if (format == GraphicsImagePixelFormat::Unknown
+        || width <= 0
+        || height <= 0
+        || stride <= 0
+        || size == 0U)
+    {
+        return false;
+    }
+
+    // JPEG stores one compressed byte stream, not `height` addressable rows.
+    if (format == GraphicsImagePixelFormat::Jpeg)
+    {
+        return true;
+    }
+
+    const auto strideValue = static_cast<std::size_t>(stride);
+    const auto heightValue = static_cast<std::size_t>(height);
+    if (heightValue > (std::numeric_limits<std::size_t>::max)() / strideValue
+        || size < strideValue * heightValue)
+    {
+        return false;
+    }
+
+    // Raw is intentionally non-displayable, but its advertised rows must still
+    // be backed by storage so a future explicit decoder cannot inherit a stale
+    // out-of-bounds contract.
+    if (format == GraphicsImagePixelFormat::Raw)
+    {
+        return true;
+    }
+
+    if (requiresEvenWidth(format) && (width & 1) != 0)
+    {
+        return false;
+    }
+
+    const std::size_t rowBytes = minimumRowBytes(format, width);
+    return rowBytes != 0U && strideValue >= rowBytes;
+}
+}
+
 struct GraphicsImage
 {
     std::shared_ptr<const std::uint8_t> storage;
@@ -117,10 +302,11 @@ struct GraphicsImage
     [[nodiscard]] bool isValid() const noexcept
     {
         return data() != nullptr
-            && width > 0
-            && height > 0
-            && stride > 0
-            && size > 0
-            && pixelFormat != GraphicsImagePixelFormat::Unknown;
+            && GraphicsImageValidation::hasValidLayout(
+                pixelFormat,
+                width,
+                height,
+                stride,
+                size);
     }
 };
