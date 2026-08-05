@@ -9,6 +9,7 @@ project(GraphicsEngine
 include(CheckCXXSourceCompiles)
 
 option(GRAPHICSENGINE_BUILD_SHARED "Build GraphicsEngine as a shared runtime library." ON)
+option(GRAPHICSENGINE_BUILD_TESTS "Build GraphicsEngine contract tests." OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -67,6 +68,7 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsFileDialog.cpp
     src/engine/GraphicsFileDialog.h
     src/engine/GraphicsImage.h
+    src/engine/GraphicsPresentation.h
     src/engine/GraphicsSceneTypes.h
     src/engine/io/GocatorCsvRangeFrameLoader.cpp
     src/engine/io/GocatorCsvRangeFrameLoader.h
@@ -206,4 +208,66 @@ endif()
 if(UNIX AND NOT APPLE)
     # Force DT_RPATH instead of DT_RUNPATH by placing disable-new-dtags at the very end of the link command.
     target_link_options(GraphicsEngine PRIVATE "-Wl,--disable-new-dtags")
+endif()
+
+if(GRAPHICSENGINE_BUILD_TESTS)
+    enable_testing()
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
+
+    qt_add_executable(GraphicsEngineImageValidationTests
+        tests/GraphicsImageValidationTests.cpp
+    )
+    target_include_directories(GraphicsEngineImageValidationTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(GraphicsEngineImageValidationTests PRIVATE Qt6::Test)
+    add_test(
+        NAME GraphicsEngineImageValidationTests
+        COMMAND GraphicsEngineImageValidationTests
+    )
+
+    qt_add_executable(GraphicsEngineSceneRoutingTests
+        tests/GraphicsEngineSceneRoutingTests.cpp
+    )
+    target_include_directories(GraphicsEngineSceneRoutingTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineSceneRoutingTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEngineSceneRoutingTests
+        COMMAND GraphicsEngineSceneRoutingTests
+    )
+    set_tests_properties(
+        GraphicsEngineSceneRoutingTests
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+
+    qt_add_executable(GraphicsEngineImageViewBackendRoiTests
+        tests/ImageViewBackendRoiTests.cpp
+    )
+    target_include_directories(GraphicsEngineImageViewBackendRoiTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineImageViewBackendRoiTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEngineImageViewBackendRoiTests
+        COMMAND GraphicsEngineImageViewBackendRoiTests
+    )
+    set_tests_properties(
+        GraphicsEngineImageViewBackendRoiTests
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
 endif()

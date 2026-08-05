@@ -144,11 +144,24 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
 void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
 {
     // Structured range data enters the 3D backend as a surface reconstruction request.
+    cancelGeometryLoad();
     m_widget->setRangeFrame(frame);
     m_statusIsPointCloud = false;
     m_statusSummary = tr("Surface %1x%2")
         .arg(frame.width)
         .arg(frame.height);
+}
+
+void VtkViewBackend::whenPresented(std::function<void()> completion)
+{
+    if (m_widget != nullptr)
+    {
+        m_widget->whenRendered(std::move(completion));
+    }
+    else if (completion)
+    {
+        completion();
+    }
 }
 
 void VtkViewBackend::setRangeFrame(RangeFrame&& frame)
@@ -159,6 +172,7 @@ void VtkViewBackend::setRangeFrame(RangeFrame&& frame)
         return;
     }
 
+    cancelGeometryLoad();
     const int width = frame.width;
     const int height = frame.height;
     m_widget->setRangeFrame(std::move(frame));
@@ -177,6 +191,7 @@ void VtkViewBackend::setPointCloud(const PointCloudData& cloud)
     }
 
     // Point clouds bypass surface generation and go straight into the VTK point path.
+    cancelGeometryLoad();
     m_widget->setPointCloud(cloud);
 
     const std::size_t pointCount = cloud.xyz.size() / 3U;
@@ -198,6 +213,7 @@ void VtkViewBackend::setPointCloud(PointCloudData&& cloud)
     }
 
     // Point clouds bypass surface generation and go straight into the VTK point path.
+    cancelGeometryLoad();
     const std::size_t pointCount = cloud.xyz.size() / 3U;
     m_widget->setPointCloud(std::move(cloud));
 
@@ -218,6 +234,7 @@ void VtkViewBackend::setSurfaceMesh(const SurfaceMeshData& mesh)
         return;
     }
 
+    cancelGeometryLoad();
     m_widget->setSurfaceMesh(mesh);
     m_statusIsPointCloud = false;
     m_statusPointCount = 0;
@@ -234,6 +251,7 @@ void VtkViewBackend::setSurfaceMesh(SurfaceMeshData&& mesh)
         return;
     }
 
+    cancelGeometryLoad();
     const std::size_t pointCount = mesh.xyz.size() / 3U;
     const std::size_t triangleCount = mesh.triangles.size() / 3U;
     m_widget->setSurfaceMesh(std::move(mesh));
@@ -267,8 +285,10 @@ bool VtkViewBackend::loadGeometryFile(const QString& filePath)
         return false;
     }
 
+    cancelGeometryLoad();
     const std::uint64_t loadSerial = ++m_geometryLoadSerial;
-    emit loadingStarted();
+    m_activeGeometryLoadToken = loadSerial;
+    emit loadingStarted(loadSerial);
 
     auto* watcher = new QFutureWatcher<GeometryLoadResult>(this);
     connect(watcher, &QFutureWatcher<GeometryLoadResult>::finished, this, [this, watcher, loadSerial]()
@@ -284,7 +304,8 @@ bool VtkViewBackend::loadGeometryFile(const QString& filePath)
 
         if (result.kind == GeometryFileKind::None || result.polyData == nullptr)
         {
-            emit loadingFinished(false, GeometryFileKind::None, 0, 0);
+            m_activeGeometryLoadToken.reset();
+            emit loadingFinished(loadSerial, GeometryLoadStatus::Failure, GeometryFileKind::None, 0, 0);
             return;
         }
 
@@ -301,7 +322,8 @@ bool VtkViewBackend::loadGeometryFile(const QString& filePath)
             ? tr("Point cloud %1 pts").arg(pointCount)
             : tr("Geometry %1 pts / %2 cells").arg(pointCount).arg(cellCount);
 
-        emit loadingFinished(true, result.kind, pointCount, cellCount);
+        m_activeGeometryLoadToken.reset();
+        emit loadingFinished(loadSerial, GeometryLoadStatus::Success, result.kind, pointCount, cellCount);
     });
 
     auto future = QtConcurrent::run([filePath, suffix]() -> GeometryLoadResult
@@ -353,11 +375,24 @@ bool VtkViewBackend::canLoadGeometryFile(const QString& filePath)
 
 void VtkViewBackend::clearData()
 {
-    ++m_geometryLoadSerial;
+    cancelGeometryLoad();
     m_widget->clearData();
     m_statusIsPointCloud = false;
     m_statusPointCount = 0;
     m_statusSummary = tr("No 3D frame");
+}
+
+void VtkViewBackend::cancelGeometryLoad()
+{
+    ++m_geometryLoadSerial;
+    if (!m_activeGeometryLoadToken.has_value())
+    {
+        return;
+    }
+
+    const std::uint64_t token = *m_activeGeometryLoadToken;
+    m_activeGeometryLoadToken.reset();
+    emit loadingFinished(token, GeometryLoadStatus::Cancelled, GeometryFileKind::None, 0, 0);
 }
 
 void VtkViewBackend::resetView()

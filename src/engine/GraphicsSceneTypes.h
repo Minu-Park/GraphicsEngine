@@ -62,6 +62,19 @@ enum class GraphicsScene3DContent : std::uint8_t
     All = (1U << 0U) | (1U << 1U) | (1U << 2U) | (1U << 3U)
 };
 
+/**
+ * @brief Defines whether a GraphicsScene3D replaces the scene or patches it.
+ *
+ * Snapshot is the default so existing adapters cannot accidentally retain a
+ * resource that was not produced for the current frame. Patch is opt-in and
+ * requires explicit Set/Keep/Clear semantics through content and clearContent.
+ */
+enum class GraphicsScene3DUpdateMode : std::uint8_t
+{
+    Snapshot,
+    Patch
+};
+
 [[nodiscard]] constexpr GraphicsScene3DContent operator|(const GraphicsScene3DContent lhs,
                                                          const GraphicsScene3DContent rhs) noexcept
 {
@@ -110,21 +123,23 @@ enum class GraphicsImageRegistration : std::uint8_t
     RangeRegisteredToImage
 };
 
+struct GraphicsScene3DMeta
+{
+    std::string sourceName;
+    std::string cohortId;
+    std::string frameId;
+    std::uint64_t frameIndex = 0;
+    bool retainSurfaceMesh = false;
+    GraphicsImageRegistration colorRegistration = GraphicsImageRegistration::Unspecified;
+};
+
 struct GraphicsSceneState
 {
     std::optional<QImage> image;
     std::optional<GraphicsImage> nativeImage;
     GraphicsImageRegistration imageRegistration = GraphicsImageRegistration::Unspecified;
     std::optional<RangeFrame> rangeFrame;
-};
-
-struct GraphicsScene3DMeta
-{
-    std::string sourceName;
-    std::string frameId;
-    std::uint64_t frameIndex = 0;
-    bool retainSurfaceMesh = false;
-    GraphicsImageRegistration colorRegistration = GraphicsImageRegistration::Unspecified;
+    std::optional<GraphicsScene3DMeta> sceneMeta;
 };
 
 struct GraphicsScene3DRequest
@@ -144,7 +159,12 @@ struct GraphicsScene3DRequest
  */
 struct GraphicsScene3D
 {
-    GraphicsScene3DContent content = GraphicsScene3DContent::All;
+    GraphicsScene3DUpdateMode updateMode = GraphicsScene3DUpdateMode::Snapshot;
+    // Snapshot ignores this mask and replaces all resources. Patch treats it
+    // as the explicit Set mask, so None is the safe default for Keep.
+    GraphicsScene3DContent content = GraphicsScene3DContent::None;
+    /** In Patch mode, resources in neither mask are retained. */
+    GraphicsScene3DContent clearContent = GraphicsScene3DContent::None;
     std::optional<QImage> colorImage;
     std::optional<RangeFrame> rangeFrame;
     std::optional<PointCloudData> pointCloud;

@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <optional>
+#include <functional>
 
 class QAction;
 class VtkViewWidget;
@@ -33,6 +34,13 @@ public:
         PointCloud
     };
 
+    enum class GeometryLoadStatus
+    {
+        Success,
+        Failure,
+        Cancelled
+    };
+
     explicit VtkViewBackend(QWidget* parent = nullptr);
 
     void setRangeFrame(const RangeFrame& frame);
@@ -41,6 +49,8 @@ public:
     void setPointCloud(PointCloudData&& cloud);
     void setSurfaceMesh(const SurfaceMeshData& mesh);
     void setSurfaceMesh(SurfaceMeshData&& mesh);
+    /** Completes after the next VTK render has returned. */
+    void whenPresented(std::function<void()> completion);
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
     void setInitialViewHint(std::optional<InitialView3D> view);
@@ -69,11 +79,17 @@ signals:
      * point id, 좌표, scalar 요약 문자열이다.
      */
     void hoverInfoChanged(const QString& text);
-    void loadingStarted();
+    void loadingStarted(std::uint64_t token);
     void renderFinished();
-    void loadingFinished(bool success, GeometryFileKind kind, qint64 pointCount, qint64 cellCount);
+    void loadingFinished(std::uint64_t token,
+                         GeometryLoadStatus status,
+                         GeometryFileKind kind,
+                         qint64 pointCount,
+                         qint64 cellCount);
 
 private:
+    void cancelGeometryLoad();
+
     VtkViewWidget* m_widget = nullptr;
     QAction* m_actionZoomIn = nullptr;
     QAction* m_actionZoomOut = nullptr;
@@ -86,5 +102,6 @@ private:
     QString m_statusSummary;
     std::size_t m_statusPointCount = 0;
     std::uint64_t m_geometryLoadSerial = 0;
+    std::optional<std::uint64_t> m_activeGeometryLoadToken;
     bool m_statusIsPointCloud = false;
 };

@@ -11,6 +11,8 @@
 #include <QWidget>
 
 #include <optional>
+#include <functional>
+#include <deque>
 
 class QAction;
 class QEvent;
@@ -29,6 +31,8 @@ public:
 
     void setImage(const QImage& image, const QString& sourcePixelText = QString());
     void setImage(const GraphicsImage& image, const QString& sourcePixelText = QString());
+    /** Completes after the active source's pending image has been painted. */
+    void whenPresented(std::function<void()> completion);
     void setSourceImage(const QString& sourceId,
                         const QString& title,
                         const QImage& image,
@@ -116,6 +120,8 @@ private:
     void rebuildLayout();
     void synchronizeSelectors(const QVector<SourceEntry*>& visibleSources);
     void activate(const QString& sourceId);
+    void completePendingPresentations();
+    void cancelPendingPresentations();
 
     QVector<SourceEntry> m_sources;
     QString m_activeSourceId;
@@ -129,4 +135,5 @@ private:
     QTimer* m_presentationTimer = nullptr;
     bool m_sourceControlsAllowed = true;
     bool m_hasMultipleSources = false;
+    std::deque<std::function<void()>> m_presentationCompletions;
 };

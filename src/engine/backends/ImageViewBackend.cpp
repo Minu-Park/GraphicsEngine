@@ -235,14 +235,9 @@ enum class BayerChannel
 
 [[nodiscard]] bool hasReadableRows(const GraphicsImage& frame)
 {
-    if (!frame.isValid())
-    {
-        return false;
-    }
-    const auto stride = static_cast<std::size_t>(frame.stride);
-    const auto height = static_cast<std::size_t>(frame.height);
-    return height <= (std::numeric_limits<std::size_t>::max)() / stride
-        && frame.size >= stride * height;
+    // GraphicsImage owns the single format-aware, overflow-safe storage and
+    // row-layout contract. Keep this local name for the conversion call sites.
+    return frame.isValid();
 }
 
 [[nodiscard]] bool hasMinimumRowBytes(
@@ -728,6 +723,11 @@ inline void writeYcbcrPixel(
     const QSize& presentationSize,
     const int maxWorkerThreads = 0)
 {
+    if (!frame.isValid())
+    {
+        return {};
+    }
+
     if (frame.pixelFormat == GraphicsImagePixelFormat::Jpeg)
     {
         return decodeJpegImage(frame);
@@ -1404,6 +1404,7 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
 
 void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelText)
 {
+    cancelPresentationWaiters();
     m_nativeTilesActive = false;
     ++m_nativeTileGeneration;
     m_pendingNativeTile.reset();
@@ -1422,9 +1423,17 @@ void ImageViewBackend::setImage(
     const GraphicsImage& image,
     const QString& sourcePixelText)
 {
+    cancelPresentationWaiters();
+    if (!image.isValid())
+    {
+        clearData();
+        return;
+    }
+
     m_sourcePixelText = sourcePixelText;
     m_rangeHoverFrame = nullptr;
     m_widget->setHoverTextProvider({});
+    const QSize previousDisplayLogicalSize = m_displayLogicalSize;
     m_nativeSourceImage = image;
     const quint8 monoSourceBits = declaredMonoSourceBitsFor(image);
     normalizeNativeColorView(monoSourceBits);
@@ -1445,6 +1454,14 @@ void ImageViewBackend::setImage(
         }
         else
         {
+            if (previousDisplayLogicalSize != declaredSize)
+            {
+                // A live source can change ROI/resolution while the previous
+                // native tile is still visible. Reset the widget scene bounds
+                // before calculating the next viewport request so old tiles
+                // cannot be accepted against the new geometry.
+                m_widget->beginTiledContent(declaredSize);
+            }
             requestNativeTile(
                 m_widget->visibleLogicalRect(),
                 m_widget->presentationSizeFor(m_widget->visibleLogicalRect()));
@@ -1472,6 +1489,20 @@ bool ImageViewBackend::isNativeTileColorView(const ImageColorView& view)
         || view.model == ColorLayerModel::Mono
         || (view.model == ColorLayerModel::RGB
             && view.mask == ColorLayerCatalog::allMaskForModel(ColorLayerModel::RGB));
+}
+
+void ImageViewBackend::whenPresented(std::function<void()> completion)
+{
+    if (!completion)
+    {
+        return;
+    }
+    if (m_nativeTileWatcher.isRunning() || m_pendingNativeTile.has_value())
+    {
+        m_presentationCompletions.push_back(std::move(completion));
+        return;
+    }
+    m_widget->whenPresented(std::move(completion));
 }
 
 void ImageViewBackend::normalizeNativeColorView(const quint8 monoSourceBits)
@@ -1668,10 +1699,15 @@ void ImageViewBackend::handleNativeTileFinished()
         m_pendingNativeTile.reset();
         startNativeTile(std::move(next));
     }
+    else
+    {
+        completePresentationWaiters();
+    }
 }
 
 void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
 {
+    cancelPresentationWaiters();
     m_nativeTilesActive = false;
     ++m_nativeTileGeneration;
     m_pendingNativeTile.reset();
@@ -1745,6 +1781,14 @@ void ImageViewBackend::setColorView(const ImageColorView view)
     const ImageColorView previousView = m_colorView;
     m_colorView = view;
 
+    if (!m_nativeTilesActive && canUseNativeTiles())
+    {
+        // Returning from a non-tiled layer view must restore the native ROI
+        // path immediately. No new frame or zoom event is required.
+        activateNativeTiles();
+        return;
+    }
+
     if (m_nativeTilesActive)
     {
         if (isNativeTileColorView(m_colorView))
@@ -1805,6 +1849,7 @@ void ImageViewBackend::setLineProfileLine(const std::uint64_t lineProfileId, con
 
 void ImageViewBackend::clearData()
 {
+    cancelPresentationWaiters();
     m_nativeTilesActive = false;
     ++m_nativeTileGeneration;
     m_pendingNativeTile.reset();
@@ -2197,4 +2242,27 @@ void ImageViewBackend::refreshImageView()
     m_widget->setHoverTextProvider({});
     m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
     m_widget->setImage(m_viewTransform.displayImage(), m_displayLogicalSize);
+}
+
+void ImageViewBackend::completePresentationWaiters()
+{
+    auto completions = std::move(m_presentationCompletions);
+    m_presentationCompletions.clear();
+    for (auto& completion : completions)
+    {
+        m_widget->whenPresented(std::move(completion));
+    }
+}
+
+void ImageViewBackend::cancelPresentationWaiters()
+{
+    auto completions = std::move(m_presentationCompletions);
+    m_presentationCompletions.clear();
+    for (auto& completion : completions)
+    {
+        if (completion)
+        {
+            completion();
+        }
+    }
 }

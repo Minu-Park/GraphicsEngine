@@ -1,0 +1,245 @@
+#include "engine/GraphicsEngine.h"
+
+#include <QFile>
+#include <QLabel>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QtTest/QtTest>
+
+#include <limits>
+
+namespace
+{
+RangeFrame makeRangeFrame()
+{
+    RangeFrame frame;
+    frame.width = 2;
+    frame.height = 2;
+    frame.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+    return frame;
+}
+
+RangeFrame makeRange2DOnlyFrame()
+{
+    RangeFrame frame = makeRangeFrame();
+    frame.xScaleMm = std::numeric_limits<double>::quiet_NaN();
+    return frame;
+}
+
+QImage makeColorImage()
+{
+    QImage image(2, 2, QImage::Format_RGB888);
+    image.fill(Qt::red);
+    return image;
+}
+}
+
+class GraphicsEngineSceneRoutingTests final : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void colorImageRemainsInitialImageViewWhenRangeArrives()
+    {
+        GraphicsEngine engine;
+        GraphicsScene3D scene;
+        scene.colorImage = makeColorImage();
+        scene.rangeFrame = makeRangeFrame();
+
+        engine.setScene3D(std::move(scene));
+
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+        const auto* summary = engine.findChild<QLabel*>(QStringLiteral("EngineStatusSummary"));
+        QVERIFY(summary != nullptr);
+        QTRY_COMPARE(summary->text(), QStringLiteral("2x2"));
+    }
+
+    void explicitRangeViewRemainsAvailable()
+    {
+        GraphicsEngine engine;
+        GraphicsScene3D scene;
+        scene.colorImage = makeColorImage();
+        scene.rangeFrame = makeRangeFrame();
+        engine.setScene3D(std::move(scene));
+
+        engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+        const auto* summary = engine.findChild<QLabel*>(QStringLiteral("EngineStatusSummary"));
+        QVERIFY(summary != nullptr);
+        QCOMPARE(summary->text(), QStringLiteral("2x2"));
+    }
+
+    void snapshotClearsResourceOmittedByNewFrame()
+    {
+        GraphicsEngine engine;
+        GraphicsScene3D initial;
+        initial.content = GraphicsScene3DContent::ColorImage | GraphicsScene3DContent::RangeFrame;
+        initial.colorImage = makeColorImage();
+        initial.rangeFrame = makeRangeFrame();
+        engine.setScene3D(std::move(initial));
+
+        GraphicsScene3D nextFrame;
+        nextFrame.content = GraphicsScene3DContent::RangeFrame;
+        nextFrame.rangeFrame = makeRange2DOnlyFrame();
+        engine.setScene3D(std::move(nextFrame));
+
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+    }
+
+    void patchKeepsResourceOutsideSetAndClearMasks()
+    {
+        GraphicsEngine engine;
+        GraphicsScene3D initial;
+        initial.content = GraphicsScene3DContent::ColorImage | GraphicsScene3DContent::RangeFrame;
+        initial.colorImage = makeColorImage();
+        initial.rangeFrame = makeRange2DOnlyFrame();
+        engine.setScene3D(std::move(initial));
+
+        GraphicsScene3D patch;
+        patch.updateMode = GraphicsScene3DUpdateMode::Patch;
+        patch.content = GraphicsScene3DContent::RangeFrame;
+        patch.rangeFrame = makeRangeFrame();
+        engine.setScene3D(std::move(patch));
+
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+    }
+
+    void patchClearExplicitlyRemovesResource()
+    {
+        GraphicsEngine engine;
+        GraphicsScene3D initial;
+        initial.content = GraphicsScene3DContent::ColorImage | GraphicsScene3DContent::RangeFrame;
+        initial.colorImage = makeColorImage();
+        initial.rangeFrame = makeRange2DOnlyFrame();
+        engine.setScene3D(std::move(initial));
+
+        GraphicsScene3D patch;
+        patch.updateMode = GraphicsScene3DUpdateMode::Patch;
+        patch.clearContent = GraphicsScene3DContent::ColorImage;
+        patch.colorImage = makeColorImage();
+        engine.setScene3D(std::move(patch));
+
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+    }
+
+    void stalePatchIdentityIsIgnored()
+    {
+        GraphicsEngine engine;
+        GraphicsScene3D initial;
+        initial.content = GraphicsScene3DContent::ColorImage | GraphicsScene3DContent::RangeFrame;
+        initial.colorImage = makeColorImage();
+        initial.rangeFrame = makeRangeFrame();
+        initial.meta.sourceName = "Camera";
+        initial.meta.cohortId = "capture";
+        initial.meta.frameId = "frame-10";
+        initial.meta.frameIndex = 10;
+        engine.setScene3D(std::move(initial));
+
+        RangeFrame staleFrame;
+        staleFrame.width = 3;
+        staleFrame.height = 1;
+        staleFrame.zValues = {5.0F, 6.0F, 7.0F};
+        GraphicsScene3D stalePatch;
+        stalePatch.updateMode = GraphicsScene3DUpdateMode::Patch;
+        stalePatch.content = GraphicsScene3DContent::RangeFrame;
+        stalePatch.rangeFrame = staleFrame;
+        stalePatch.meta.sourceName = "Camera";
+        stalePatch.meta.cohortId = "capture";
+        stalePatch.meta.frameId = "frame-10";
+        stalePatch.meta.frameIndex = 9;
+        engine.setScene3D(std::move(stalePatch));
+
+        engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+        const auto* summary = engine.findChild<QLabel*>(QStringLiteral("EngineStatusSummary"));
+        QVERIFY(summary != nullptr);
+        QCOMPARE(summary->text(), QStringLiteral("2x2"));
+    }
+
+    void geometryLoadCancellationCompletesItsOwnOperationOnce()
+    {
+        QTemporaryDir temporaryDir;
+        QVERIFY(temporaryDir.isValid());
+
+        const QString path = temporaryDir.filePath(QStringLiteral("cancelled.ply"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write("not a valid ply") > 0);
+        file.close();
+
+        GraphicsEngine engine;
+        QSignalSpy started(&engine, &GraphicsEngine::longTaskStarted);
+        QSignalSpy finished(&engine, &GraphicsEngine::longTaskFinished);
+
+        engine.loadFile(path);
+        QTRY_COMPARE(started.count(), 1);
+
+        engine.clearData();
+        QTRY_COMPARE(finished.count(), 1);
+        QTest::qWait(100);
+        QCOMPARE(finished.count(), 1);
+    }
+
+    void geometryLoadFailureCompletesItsOwnOperationOnce()
+    {
+        QTemporaryDir temporaryDir;
+        QVERIFY(temporaryDir.isValid());
+
+        const QString path = temporaryDir.filePath(QStringLiteral("failed.ply"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write("not a valid ply") > 0);
+        file.close();
+
+        GraphicsEngine engine;
+        QSignalSpy started(&engine, &GraphicsEngine::longTaskStarted);
+        QSignalSpy finished(&engine, &GraphicsEngine::longTaskFinished);
+
+        engine.loadFile(path);
+        QTRY_COMPARE(started.count(), 1);
+        QTRY_COMPARE(finished.count(), 1);
+        QTest::qWait(100);
+        QCOMPARE(finished.count(), 1);
+    }
+
+    void geometryLoadSuccessCompletesBeforeRenderSignal()
+    {
+        QTemporaryDir temporaryDir;
+        QVERIFY(temporaryDir.isValid());
+
+        const QString path = temporaryDir.filePath(QStringLiteral("triangle.ply"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const QByteArray ply =
+            "ply\n"
+            "format ascii 1.0\n"
+            "element vertex 3\n"
+            "property float x\n"
+            "property float y\n"
+            "property float z\n"
+            "element face 1\n"
+            "property list uchar int vertex_indices\n"
+            "end_header\n"
+            "0 0 0\n"
+            "1 0 0\n"
+            "0 1 0\n"
+            "3 0 1 2\n";
+        QVERIFY(file.write(ply) == ply.size());
+        file.close();
+
+        GraphicsEngine engine;
+        QSignalSpy started(&engine, &GraphicsEngine::longTaskStarted);
+        QSignalSpy finished(&engine, &GraphicsEngine::longTaskFinished);
+
+        engine.loadFile(path);
+        QTRY_COMPARE(started.count(), 1);
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+        QTest::qWait(100);
+        QCOMPARE(finished.count(), 1);
+    }
+};
+
+QTEST_MAIN(GraphicsEngineSceneRoutingTests)
+
+#include "GraphicsEngineSceneRoutingTests.moc"

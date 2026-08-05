@@ -24,6 +24,8 @@
 #include <QWidget>
 
 #include <optional>
+#include <deque>
+#include <functional>
 
 class QAction;
 class ImageViewWidget;
@@ -35,10 +37,14 @@ class ImageViewBackend final : public QWidget
 public:
     explicit ImageViewBackend(QWidget* parent = nullptr);
 
+    /** Static/compatibility import; native layout metadata is unavailable. */
     void setImage(const QImage& image, const QString& sourcePixelText = QString());
+    /** Native source path; preserves layout metadata for validation and ROI tiles. */
     void setImage(
         const GraphicsImage& image,
         const QString& sourcePixelText = QString());
+    /** Completes after the active image content has been converted and painted. */
+    void whenPresented(std::function<void()> completion);
     void setRangeFrame(const RangeFrame& frame, RangeFrameChannel channel);
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
     void resetRangeDisplayState();
@@ -123,6 +129,8 @@ private:
         bool forceRender = false);
     void startNativeTile(NativeTileRequest request);
     void handleNativeTileFinished();
+    void completePresentationWaiters();
+    void cancelPresentationWaiters();
     void refreshImageView();
 
 private:
@@ -137,10 +145,9 @@ private:
     RangeFrameChannel m_rangeHoverChannel = RangeFrameChannel::Range;
     RangeImageDisplayOptions m_rangeDisplayOptions;
     QString m_sourcePixelText;
-    GraphicsImage m_nativeHoverImage;
-    bool m_nativeHoverProviderActive = false;
     QThreadPool m_nativeTileThreadPool;
     QFutureWatcher<NativeTileResult> m_nativeTileWatcher;
+    std::deque<std::function<void()>> m_presentationCompletions;
     std::optional<NativeTileRequest> m_pendingNativeTile;
     std::uint64_t m_nativeTileGeneration = 0;
     std::uint64_t m_nativeSourceSerial = 0;

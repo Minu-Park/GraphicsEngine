@@ -121,15 +121,32 @@ void MultiSourceImageBackend::setImage(const QImage& image, const QString& sourc
     }
 }
 
+void MultiSourceImageBackend::whenPresented(std::function<void()> completion)
+{
+    if (!completion)
+    {
+        return;
+    }
+
+    if (m_presentationTimer->isActive())
+    {
+        m_presentationCompletions.push_back(std::move(completion));
+        return;
+    }
+
+    activeBackend()->whenPresented(std::move(completion));
+}
+
 void MultiSourceImageBackend::setImage(const GraphicsImage& image, const QString& sourcePixelText)
 {
     SourceEntry& entry = ensureSource(kDefaultSourceId, tr("Default"));
     const bool wasDisplayable = isDisplayable(entry);
+    const bool valid = image.isValid();
     entry.latestImage = {};
-    entry.latestNativeImage = image;
-    entry.latestSourcePixelText = sourcePixelText;
+    entry.latestNativeImage = valid ? std::optional<GraphicsImage>(image) : std::nullopt;
+    entry.latestSourcePixelText = valid ? sourcePixelText : QString();
     entry.presentationDirty = true;
-    const bool shouldActivate = image.isValid() && !isDisplayable(*activeEntry());
+    const bool shouldActivate = valid && !isDisplayable(*activeEntry());
     if (shouldActivate)
     {
         activate(entry.id);
@@ -336,6 +353,7 @@ void MultiSourceImageBackend::setLineProfileLine(const std::uint64_t lineProfile
 
 void MultiSourceImageBackend::clearData()
 {
+    cancelPendingPresentations();
     while (m_sources.size() > 1)
     {
         QWidget* page = m_sources.back().page;
@@ -616,6 +634,7 @@ void MultiSourceImageBackend::presentPendingImages()
     {
         emit activeImagePresented();
     }
+    completePendingPresentations();
 }
 
 int MultiSourceImageBackend::presentationIntervalMs() const
@@ -681,6 +700,34 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
             this,
             &MultiSourceImageBackend::analysisViewsClearRequested);
     connect(entry.backend, &ImageViewBackend::lineProfileRemoved, this, &MultiSourceImageBackend::lineProfileRemoved);
+}
+
+void MultiSourceImageBackend::completePendingPresentations()
+{
+    if (m_presentationCompletions.empty())
+    {
+        return;
+    }
+
+    auto completions = std::move(m_presentationCompletions);
+    m_presentationCompletions.clear();
+    for (auto& completion : completions)
+    {
+        activeBackend()->whenPresented(std::move(completion));
+    }
+}
+
+void MultiSourceImageBackend::cancelPendingPresentations()
+{
+    auto completions = std::move(m_presentationCompletions);
+    m_presentationCompletions.clear();
+    for (auto& completion : completions)
+    {
+        if (completion)
+        {
+            completion();
+        }
+    }
 }
 
 void MultiSourceImageBackend::rebuildLayout()
