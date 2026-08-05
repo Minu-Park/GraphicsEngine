@@ -104,10 +104,10 @@
 
 ## Surface3D
 
-- Organized `RangeFrame` surface presentation keeps the original frame intact
-  and dynamically samples only the display mesh when a frame exceeds 150,000
-  points. This bounds VTK triangle and GPU upload pressure without changing
-  acquisition data or the 2D/analysis payload.
+- Organized `RangeFrame` surface presentation keeps the complete input frame
+  and builds the display mesh at the same spatial resolution. Surface3D must
+  not silently downsample the geometry; acquisition, display, and analysis
+  remain aligned for the same `RangeFrame`.
 - 현재 핵심 구현: `SurfaceRenderPath`.
 - `SurfaceMeshData`는 backend/widget을 거쳐 `SurfaceRenderPath`가 직접 소유/bind.
 - `SurfaceRenderPath`: mapper/actor/polydata/points/triangles/scalars/topology cache 소유.

@@ -71,7 +71,6 @@ private:
     std::vector<vtkIdType> m_meshTriangleCells;
     int m_cacheWidth = 0;
     int m_cacheHeight = 0;
-    int m_cacheSampleStep = 1;
     bool m_cacheUsesExplicitCoordinates = false;
     bool m_cacheHasValidMask = false;
     bool m_usingExternalPolyData = false;
