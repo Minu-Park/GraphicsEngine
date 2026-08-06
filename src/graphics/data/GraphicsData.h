@@ -174,10 +174,22 @@ struct RangeFrame
  * @details
  * public API가 특정 외부 라이브러리 타입에 직접 의존하지 않도록 연속 버퍼 기반 구조로 유지한다.
  */
+struct ScalarField
+{
+    std::string name;
+    std::vector<float> values;
+
+    [[nodiscard]] bool isValidFor(const std::size_t pointCount) const noexcept
+    {
+        return !values.empty() && values.size() == pointCount;
+    }
+};
+
 struct PointCloudData
 {
     std::vector<float> xyz;
     std::vector<std::uint8_t> rgb;
+    std::vector<ScalarField> scalarFields;
 
     [[nodiscard]] bool isValid() const
     {
@@ -190,6 +202,14 @@ struct PointCloudData
         if (!rgb.empty() && rgb.size() != pointCount * 3U)
         {
             return false;
+        }
+
+        for (const ScalarField& field : scalarFields)
+        {
+            if (!field.isValidFor(pointCount))
+            {
+                return false;
+            }
         }
 
         return true;
@@ -209,6 +229,7 @@ struct SurfaceMeshData
     std::vector<std::uint32_t> triangles;
     std::vector<float> scalars;
     std::vector<std::uint8_t> rgb;
+    std::vector<ScalarField> scalarFields;
 
     [[nodiscard]] bool isValid() const
     {
@@ -231,6 +252,14 @@ struct SurfaceMeshData
         if (!rgb.empty() && rgb.size() != pointCount * 3U)
         {
             return false;
+        }
+
+        for (const ScalarField& field : scalarFields)
+        {
+            if (!field.isValidFor(pointCount))
+            {
+                return false;
+            }
         }
 
         for (const std::uint32_t index : triangles)

@@ -272,6 +272,16 @@ const SurfaceRenderOptions& VtkViewBackend::surfaceRenderOptions() const noexcep
     return m_widget->surfaceRenderOptions();
 }
 
+void VtkViewBackend::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
+{
+    m_widget->setPointCloudRenderOptions(options);
+}
+
+const PointCloudRenderOptions& VtkViewBackend::pointCloudRenderOptions() const noexcept
+{
+    return m_widget->pointCloudRenderOptions();
+}
+
 void VtkViewBackend::setInitialViewHint(std::optional<InitialView3D> view)
 {
     m_widget->setInitialViewHint(std::move(view));

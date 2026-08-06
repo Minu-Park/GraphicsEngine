@@ -118,6 +118,7 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
         m_toolBar->addAction(groupEndViewAction);
     }
     m_toolBar->addAction(m_actionAnalysisPanel);
+    m_toolBar->addAction(m_actionSettings);
 
     m_saveImageEnabled = canSaveImage;
     m_actionSaveImage->setEnabled(canSaveImage);
@@ -588,6 +589,12 @@ void GraphicsEngineChrome::setAnalysisPanelAvailable(const bool available)
     }
 }
 
+void GraphicsEngineChrome::setSettingsPanelVisible(const bool visible)
+{
+    const QSignalBlocker blocker(m_actionSettings);
+    m_actionSettings->setChecked(visible);
+}
+
 void GraphicsEngineChrome::buildActions()
 {
     auto* modeActionGroup = new QActionGroup(this);
@@ -600,9 +607,11 @@ void GraphicsEngineChrome::buildActions()
     const QIcon surfaceIcon(QStringLiteral(":/Resources/Icons/icons8-right-view-48.png"));
     const QIcon pointCloudIcon(QStringLiteral(":/Resources/Icons/icons8-map-grid-48.png"));
     const QIcon analysisIcon(QStringLiteral(":/Resources/Icons/icons8-statistics-48.png"));
+    const QIcon settingsIcon(QStringLiteral(":/Resources/Icons/icons8-setting-48.png"));
 
     m_actionOpenFile = new QAction(openIcon, tr("Open"), this);
     m_actionSaveImage = new QAction(saveIcon, tr("Save"), this);
+    m_actionSettings = new QAction(settingsIcon, tr("Settings"), this);
     m_actionAnalysisPanel = new QAction(analysisIcon, tr("Analysis"), this);
     m_actionModeImage2D = new QAction(imageIcon, tr("Image"), this);
     m_actionModeRange2D = new QAction(rangeIcon, tr("Range"), this);
@@ -614,6 +623,7 @@ void GraphicsEngineChrome::buildActions()
     m_actionModePointCloud3D->setCheckable(true);
     m_actionAnalysisPanel->setCheckable(true);
     m_actionAnalysisPanel->setEnabled(false);
+    m_actionSettings->setCheckable(true);
 
     modeActionGroup->addAction(m_actionModeImage2D);
     modeActionGroup->addAction(m_actionModeRange2D);
@@ -622,6 +632,10 @@ void GraphicsEngineChrome::buildActions()
 
     connect(m_actionOpenFile, &QAction::triggered, this, &GraphicsEngineChrome::openFileRequested);
     connect(m_actionSaveImage, &QAction::triggered, this, &GraphicsEngineChrome::saveImageRequested);
+    connect(m_actionSettings,
+            &QAction::toggled,
+            this,
+            &GraphicsEngineChrome::settingsPanelVisibilityRequested);
     connect(m_actionAnalysisPanel,
             &QAction::toggled,
             this,

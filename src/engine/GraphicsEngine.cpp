@@ -9,6 +9,7 @@
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/range/RangeFramePointCloudBuilder.h"
+#include "engine/settings/GraphicsSettingsPanel.h"
 #include "graphics/image/ImageViewWidget.h"
 #include "graphics/plot/PlotViewWidget.h"
 
@@ -199,9 +200,40 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     m_viewSplitter->addWidget(m_analysisPanelManager->widget());
     m_viewSplitter->setStretchFactor(0, 1);
     m_viewSplitter->setStretchFactor(1, 0);
+    m_viewSplitter->setCollapsible(0, false);
+    m_viewSplitter->setCollapsible(1, false);
+
+    m_settingsPanel = new GraphicsSettingsPanel(m_displayOptions,
+                                                 m_rangeDisplayOptions,
+                                                 m_surfaceRenderOptions,
+                                                 m_pointCloudRenderOptions,
+                                                 this);
+    m_settingsPanel->setVisible(false);
+
+    m_contentSplitter = new QSplitter(Qt::Horizontal, this);
+    m_contentSplitter->setObjectName(QStringLiteral("GraphicsEngineContentSplitter"));
+    m_contentSplitter->addWidget(m_viewSplitter);
+    m_contentSplitter->addWidget(m_settingsPanel);
+    m_contentSplitter->setStretchFactor(0, 1);
+    m_contentSplitter->setStretchFactor(1, 0);
+    m_contentSplitter->setCollapsible(0, false);
+    m_contentSplitter->setCollapsible(1, true);
+    connect(m_contentSplitter, &QSplitter::splitterMoved, this, [this](const int, const int)
+    {
+        if (!m_settingsPanelRequested || !m_settingsPanel->isVisible())
+        {
+            return;
+        }
+
+        const QList<int> sizes = m_contentSplitter->sizes();
+        if (sizes.size() > 1 && sizes.at(1) <= 1)
+        {
+            setSettingsPanelVisible(false);
+        }
+    });
 
     m_rootLayout->addWidget(m_chrome->toolBar());
-    m_rootLayout->addWidget(m_viewSplitter, 1);
+    m_rootLayout->addWidget(m_contentSplitter, 1);
     m_rootLayout->addWidget(m_imageBackend->sourceControlsWidget());
     m_rootLayout->addWidget(m_chrome->statusBar());
 
@@ -210,6 +242,27 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     connect(m_chrome, &GraphicsEngineChrome::displayModeRequested, this, &GraphicsEngine::setDisplayMode);
     connect(m_chrome, &GraphicsEngineChrome::colorViewRequested, this, &GraphicsEngine::setColorView);
     connect(m_chrome, &GraphicsEngineChrome::rangeChannelRequested, this, &GraphicsEngine::setActiveChannel);
+    connect(m_chrome,
+            &GraphicsEngineChrome::settingsPanelVisibilityRequested,
+            this,
+            &GraphicsEngine::setSettingsPanelVisible);
+    connect(m_settingsPanel,
+            &GraphicsSettingsPanel::closeRequested,
+            this,
+            [this]() { setSettingsPanelVisible(false); });
+    connect(m_settingsPanel,
+            &GraphicsSettingsPanel::settingsApplied,
+            this,
+            [this](const GraphicsDisplayOptions& displayOptions,
+                   const RangeImageDisplayOptions& rangeOptions,
+                   const SurfaceRenderOptions& surfaceOptions,
+                   const PointCloudRenderOptions& pointCloudOptions)
+            {
+                setDisplayOptions(displayOptions);
+                setRangeDisplayOptions(rangeOptions);
+                setSurfaceRenderOptions(surfaceOptions);
+                setPointCloudRenderOptions(pointCloudOptions);
+            });
 
     connect(m_imageBackend, &MultiSourceImageBackend::hoverInfoChanged, this, [this](const QString& text)
     {
@@ -300,7 +353,9 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
                         return;
                     }
 
-                    const int minimumPanelHeight = m_analysisPanelManager->widget()->minimumSizeHint().height();
+                    const QWidget* const analysisPanel = m_analysisPanelManager->widget();
+                    const int minimumPanelHeight = std::max(analysisPanel->minimumSizeHint().height(),
+                                                            analysisPanel->minimumHeight());
                     const int maximumPanelHeight = std::max(minimumPanelHeight, (splitterHeight * 2) / 5);
                     const int panelHeight = std::min(m_analysisPanelManager->widget()->sizeHint().height(),
                                                      maximumPanelHeight);
@@ -407,13 +462,49 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     setMinimumSize(300, 200);
     applyLightSurfacePolicy();
     setDisplayOptions(m_displayOptions);
+    setRangeDisplayOptions(m_rangeDisplayOptions);
     setSurfaceRenderOptions(m_surfaceRenderOptions);
+    setPointCloudRenderOptions(m_pointCloudRenderOptions);
     refreshVisibleBackend();
 }
 
 GraphicsEngine::~GraphicsEngine()
 {
     beginPresentationShutdown();
+}
+
+void GraphicsEngine::setSettingsPanelVisible(const bool visible)
+{
+    m_settingsPanelRequested = visible;
+    applySettingsPanelVisibility();
+
+    if (!visible || m_viewportOnly)
+    {
+        return;
+    }
+
+    QMetaObject::invokeMethod(this, [this]()
+    {
+        if (!m_settingsPanel->isVisible() || m_contentSplitter->width() <= 0)
+        {
+            return;
+        }
+
+        const int totalWidth = m_contentSplitter->width();
+        const int panelWidth = std::min(m_settingsPanel->sizeHint().width(),
+                                        std::max(1, totalWidth / 2));
+        if (panelWidth > 0)
+        {
+            m_contentSplitter->setSizes({std::max(1, totalWidth - panelWidth), panelWidth});
+        }
+    }, Qt::QueuedConnection);
+}
+
+void GraphicsEngine::applySettingsPanelVisibility()
+{
+    const bool visible = m_settingsPanelRequested && !m_viewportOnly;
+    m_settingsPanel->setVisible(visible);
+    m_chrome->setSettingsPanelVisible(visible);
 }
 
 void GraphicsEngine::setViewportOnly(const bool enabled)
@@ -1912,6 +2003,10 @@ void GraphicsEngine::setDisplayOptions(const GraphicsDisplayOptions& options)
     m_displayOptions = options;
 
     m_imageBackend->setDisplayOptions(options);
+    m_settingsPanel->setOptions(m_displayOptions,
+                                m_rangeDisplayOptions,
+                                m_surfaceRenderOptions,
+                                m_pointCloudRenderOptions);
     refreshStatusBar();
 }
 
@@ -1972,6 +2067,10 @@ void GraphicsEngine::setSurfaceRenderOptions(const SurfaceRenderOptions& options
 {
     m_surfaceRenderOptions = options;
     m_vtkBackend->setSurfaceRenderOptions(m_surfaceRenderOptions);
+    m_settingsPanel->setOptions(m_displayOptions,
+                                m_rangeDisplayOptions,
+                                m_surfaceRenderOptions,
+                                m_pointCloudRenderOptions);
     if (m_displayMode == GraphicsDisplayMode::Surface3D)
     {
         refreshStatusBar();
@@ -1981,6 +2080,40 @@ void GraphicsEngine::setSurfaceRenderOptions(const SurfaceRenderOptions& options
 const SurfaceRenderOptions& GraphicsEngine::surfaceRenderOptions() const noexcept
 {
     return m_surfaceRenderOptions;
+}
+
+void GraphicsEngine::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
+{
+    m_pointCloudRenderOptions = options;
+    m_vtkBackend->setPointCloudRenderOptions(m_pointCloudRenderOptions);
+    m_settingsPanel->setOptions(m_displayOptions,
+                                m_rangeDisplayOptions,
+                                m_surfaceRenderOptions,
+                                m_pointCloudRenderOptions);
+    if (m_displayMode == GraphicsDisplayMode::PointCloud3D)
+    {
+        refreshStatusBar();
+    }
+}
+
+const PointCloudRenderOptions& GraphicsEngine::pointCloudRenderOptions() const noexcept
+{
+    return m_pointCloudRenderOptions;
+}
+
+void GraphicsEngine::setRangeDisplayOptions(const RangeImageDisplayOptions& options)
+{
+    m_rangeDisplayOptions = options;
+    m_imageBackend->setRangeDisplayOptions(m_rangeDisplayOptions);
+    m_settingsPanel->setOptions(m_displayOptions,
+                                m_rangeDisplayOptions,
+                                m_surfaceRenderOptions,
+                                m_pointCloudRenderOptions);
+}
+
+const RangeImageDisplayOptions& GraphicsEngine::rangeDisplayOptions() const noexcept
+{
+    return m_rangeDisplayOptions;
 }
 
 GraphicsDisplayMode GraphicsEngine::displayMode() const noexcept
@@ -2122,6 +2255,7 @@ void GraphicsEngine::applyViewportOnlyVisibility()
     const bool chromeVisible = !m_viewportOnly;
     m_chrome->toolBar()->setVisible(chromeVisible);
     m_chrome->statusBar()->setVisible(chromeVisible);
+    applySettingsPanelVisibility();
     m_analysisPanelManager->setVisibilitySuppressed(m_viewportOnly);
     if (m_viewportOnly)
     {

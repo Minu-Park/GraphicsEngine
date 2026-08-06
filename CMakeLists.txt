@@ -86,6 +86,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/range/RangeFrameImageConverter.h
     src/engine/range/RangeFramePointCloudBuilder.cpp
     src/engine/range/RangeFramePointCloudBuilder.h
+    src/engine/settings/GraphicsSettingsPanel.cpp
+    src/engine/settings/GraphicsSettingsPanel.h
     src/engine/backends/VtkViewBackend.cpp
     src/engine/backends/VtkViewBackend.h
     src/engine/io/GraphicsInputFileLoader.cpp
@@ -268,6 +270,50 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     )
     set_tests_properties(
         GraphicsEngineImageViewBackendRoiTests
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+
+    qt_add_executable(GraphicsEngineRenderOptionsTests
+        tests/GraphicsRenderOptionsTests.cpp
+    )
+    target_include_directories(GraphicsEngineRenderOptionsTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineRenderOptionsTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEngineRenderOptionsTests
+        COMMAND GraphicsEngineRenderOptionsTests
+    )
+    set_tests_properties(
+        GraphicsEngineRenderOptionsTests
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+
+    qt_add_executable(GraphicsEngineSettingsPanelTests
+        tests/GraphicsSettingsPanelTests.cpp
+    )
+    target_include_directories(GraphicsEngineSettingsPanelTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineSettingsPanelTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEngineSettingsPanelTests
+        COMMAND GraphicsEngineSettingsPanelTests
+    )
+    set_tests_properties(
+        GraphicsEngineSettingsPanelTests
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     )
 endif()

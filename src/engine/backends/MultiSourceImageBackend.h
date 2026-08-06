@@ -127,6 +127,7 @@ private:
     QString m_activeSourceId;
     GraphicsSourceLayout m_sourceLayout = GraphicsSourceLayout::Grid;
     GraphicsDisplayOptions m_displayOptions;
+    RangeImageDisplayOptions m_rangeDisplayOptions;
     QAction* m_sourceLayoutAction = nullptr;
     QTabBar* m_tabBar = nullptr;
     QWidget* m_sourceControls = nullptr;

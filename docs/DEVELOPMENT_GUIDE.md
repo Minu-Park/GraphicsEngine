@@ -113,7 +113,7 @@ Notes:
 - topology cache invalidation 조건 확인. hole 변화는 `validMask` 변화로 표현.
 - widget 내부 `RangeFrame` deep copy 금지.
 - `FrameAuto` 외 scalar range mode에서 per-frame min/max scan 재도입 금지.
-- Surface option UI는 아직 미연결. UI 작업 전 option 책임 범위 확인.
+- Surface, PointCloud, and Range2D option UI is connected through the right-side `GraphicsSettingsPanel`; verify each path's independent settings and common color-map vocabulary when changing the panel.
 - `InitialView3D` 적용은 첫 3D payload 또는 Reset View 한정. PointCloud 전환 중 camera reset 금지.
 - scene이 initial-view hint를 제공하지 않으면 이전 센서 hint를 지워야 함.
 - Reset View는 저장된 과거 camera 복원이 아니라 current VTK data bounds 기준 재계산.
@@ -125,7 +125,7 @@ Notes:
 - invalid input은 clear. finite 여부는 `PointCloudData::isValid()`가 강제하지 않음.
 - live cloud full buffer를 engine scene state에 보관 금지.
 - live PointCloud3D는 current `RangeFrame` 기준으로 lazy build.
-- intensity RGB는 `RangeFrame::intensityBits` 기준으로 8/16bit 유지.
+- RangeFrame intensity and confidence remain named scalar fields for PointCloud mapping; they are not silently converted to grayscale RGB. RGB, intensity, confidence, height, and fallback behavior are selected through `PointCloudRenderOptions`.
 - 정지 중 Surface3D/PointCloud3D 전환은 마지막 `RangeFrame` 기준 재표시.
 - `vtkPolyDataMapper + single Verts cell` 유지.
 - rvalue point/color direct bind 유지.

@@ -796,7 +796,10 @@ void PlotViewWidget::updateHover(const QPoint& position)
             }
         }
 
-        const QString valueLabel = hasProjectionAxisToggle() && seriesList.size() == 1
+        const bool usesYAxisLabel = m_data.mode == AnalysisMode::Histogram
+            || m_data.mode == AnalysisMode::RoiHistogram
+            || (hasProjectionAxisToggle() && seriesList.size() == 1);
+        const QString valueLabel = usesYAxisLabel && !m_data.yLabel.isEmpty()
             ? m_data.yLabel
             : series->name;
         lines.push_back(QStringLiteral("%1: %2")

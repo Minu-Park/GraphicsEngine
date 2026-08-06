@@ -2,7 +2,7 @@
 
 /**
  * @file RangeFrameImageConverter.h
- * @brief Converts organized RangeFrame channels into Grayscale16 QImage frames for 2D display.
+ * @brief Converts organized RangeFrame channels into scalar or color QImage frames for 2D display.
  *
  * Keeps a reusable QImage buffer for the Range2D fast path.
  * Range channel is linearly normalized to [0, 65535] using the scalar range mode
@@ -25,7 +25,7 @@ public:
     void resetPinnedRange();
 
 private:
-    void ensureBuffer(int width, int height);
+    void ensureBuffer(int width, int height, QImage::Format format);
     void clearBuffer();
     static void scanMinMax(const std::vector<float>& values, const std::vector<uint8_t>& validMask,
                            std::size_t count, float& outMin, float& outMax);

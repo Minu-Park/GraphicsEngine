@@ -407,6 +407,17 @@ const SurfaceRenderOptions& VtkViewWidget::surfaceRenderOptions() const noexcept
     return m_surfacePath.renderOptions();
 }
 
+void VtkViewWidget::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
+{
+    m_pointCloudPath.setRenderOptions(options);
+    scheduleRender();
+}
+
+const PointCloudRenderOptions& VtkViewWidget::pointCloudRenderOptions() const noexcept
+{
+    return m_pointCloudPath.renderOptions();
+}
+
 void VtkViewWidget::applyPointCloudData(const PointCloudData& cloud)
 {
     const bool shouldResetCamera = !hasRenderableContent();

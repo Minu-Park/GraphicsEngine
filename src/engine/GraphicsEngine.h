@@ -35,6 +35,7 @@ class QSplitter;
 class QVBoxLayout;
 class GraphicsEngineChrome;
 class AnalysisPanelManager;
+class GraphicsSettingsPanel;
 class MultiSourceImageBackend;
 class PlotViewWidget;
 class VtkViewBackend;
@@ -169,6 +170,10 @@ public:
     void whenPresentationFinished(std::function<void()> completion);
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
+    void setPointCloudRenderOptions(const PointCloudRenderOptions& options);
+    [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept;
+    void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
+    [[nodiscard]] const RangeImageDisplayOptions& rangeDisplayOptions() const noexcept;
 
     /**
      * @brief 현재 표시 모드를 변경한다.
@@ -271,6 +276,8 @@ private:
      * @brief 현재 scene 가용성에 따라 2D/3D 모드 전환 액션의 enable 상태를 갱신한다.
      */
     void updateModeActions();
+    void setSettingsPanelVisible(bool visible);
+    void applySettingsPanelVisibility();
 
     /**
      * @brief 현재 backend 상태를 공용 statusbar에 반영한다.
@@ -381,6 +388,8 @@ private:
     RangeFrameChannel m_activeChannel = RangeFrameChannel::Range;
     GraphicsDisplayOptions m_displayOptions;
     SurfaceRenderOptions m_surfaceRenderOptions;
+    PointCloudRenderOptions m_pointCloudRenderOptions;
+    RangeImageDisplayOptions m_rangeDisplayOptions;
     bool m_hasStandaloneSurfaceGeometryData = false;
     bool m_hasStandalonePointCloudGeometryData = false;
     bool m_hasLiveSurfaceMeshData = false;
@@ -395,11 +404,13 @@ private:
 
     QVBoxLayout* m_rootLayout = nullptr;
     QStackedLayout* m_stackedLayout = nullptr;
+    QSplitter* m_contentSplitter = nullptr;
     QSplitter* m_viewSplitter = nullptr;
     GraphicsEngineChrome* m_chrome = nullptr;
     MultiSourceImageBackend* m_imageBackend = nullptr;
     VtkViewBackend* m_vtkBackend = nullptr;
     AnalysisPanelManager* m_analysisPanelManager = nullptr;
+    GraphicsSettingsPanel* m_settingsPanel = nullptr;
     QString m_pointerStatusText;
     QString m_imageSourcePixelText;
     struct ViewRateSample
@@ -412,6 +423,7 @@ private:
     QHash<QString, std::deque<ViewRateSample>> m_viewRateSamples;
     QTimer* m_statusRefreshTimer = nullptr;
     bool m_viewportOnly = false;
+    bool m_settingsPanelRequested = false;
     bool m_analysisPanelSizeInitialized = false;
     QString m_cachedFpsText;
     qint64 m_lastFpsRefreshMs = -1;

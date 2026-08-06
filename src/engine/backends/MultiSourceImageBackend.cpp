@@ -333,7 +333,14 @@ void MultiSourceImageBackend::setRangeFrame(const RangeFrame& frame, const Range
 
 void MultiSourceImageBackend::setRangeDisplayOptions(const RangeImageDisplayOptions& options)
 {
-    activeBackend()->setRangeDisplayOptions(options);
+    m_rangeDisplayOptions = options;
+    for (SourceEntry& entry : m_sources)
+    {
+        if (entry.backend != nullptr)
+        {
+            entry.backend->setRangeDisplayOptions(m_rangeDisplayOptions);
+        }
+    }
 }
 
 void MultiSourceImageBackend::resetRangeDisplayState()
@@ -512,6 +519,7 @@ MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::ensureSource(cons
     entry.titleLabel->setObjectName(QStringLiteral("GraphicsSourceTitle"));
     entry.backend = new ImageViewBackend(entry.page);
     entry.backend->setDisplayOptions(m_displayOptions);
+    entry.backend->setRangeDisplayOptions(m_rangeDisplayOptions);
     pageLayout->addWidget(entry.backend, 0, 0);
     pageLayout->addWidget(entry.titleLabel, 0, 0, Qt::AlignLeft | Qt::AlignTop);
     entry.titleLabel->raise();
