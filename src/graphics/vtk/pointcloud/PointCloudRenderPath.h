@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graphics/data/GraphicsData.h"
+#include "graphics/data/GraphicsRenderOptions.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -11,7 +12,9 @@
 
 class vtkActor;
 class vtkCellArray;
+class vtkDataArray;
 class vtkFloatArray;
+class vtkLookupTable;
 class vtkPolyData;
 class vtkPolyDataMapper;
 class vtkPoints;
@@ -26,21 +29,35 @@ public:
     void setPointCloud(const PointCloudData& cloud);
     void setPointCloud(PointCloudData&& cloud);
     void setPolyData(vtkSmartPointer<vtkPolyData> polyData);
+    void setRenderOptions(const PointCloudRenderOptions& options);
 
     [[nodiscard]] bool hasData() const noexcept;
     [[nodiscard]] std::size_t pointCount() const noexcept;
     [[nodiscard]] vtkActor* actor() const noexcept;
     [[nodiscard]] vtkPolyData* polyData() const noexcept;
+    [[nodiscard]] const PointCloudRenderOptions& renderOptions() const noexcept;
 
 private:
     void resetLiveData();
     void bindOwnedArrays(std::size_t pointCount, bool hasRgb);
     void rebuildVertexCells(std::size_t pointCount);
-    void updateScalarVisibility(bool hasRgb);
+    void refreshColorMapping();
+    void refreshLookupTable();
+    void applyActorOptions();
+    void applySolidColor(bool invalidFallback);
+    void applyDirectRgb();
+    void applyMappedScalars(const std::vector<float>& values);
+    void applyMappedScalars(vtkDataArray* values);
+    void applyScalarRange(double minValue, double maxValue, bool hasValues);
+    void rebuildHeightScalars();
+    [[nodiscard]] const std::vector<float>* selectedScalarValues() const noexcept;
+    [[nodiscard]] bool hasSelectedScalarValues() const noexcept;
 
 private:
     std::vector<float> m_xyz;
     std::vector<std::uint8_t> m_rgb;
+    std::vector<ScalarField> m_scalarFields;
+    std::vector<float> m_heightScalars;
     std::vector<vtkIdType> m_vertexIds;
     std::size_t m_pointCount = 0;
     std::size_t m_boundPointCount = 0;
@@ -51,7 +68,12 @@ private:
     vtkSmartPointer<vtkPoints> m_points;
     vtkSmartPointer<vtkFloatArray> m_coordinates;
     vtkSmartPointer<vtkUnsignedCharArray> m_colors;
+    vtkSmartPointer<vtkFloatArray> m_scalars;
     vtkSmartPointer<vtkCellArray> m_vertices;
+    vtkSmartPointer<vtkDataArray> m_externalScalars;
     vtkSmartPointer<vtkPolyDataMapper> m_mapper;
     vtkSmartPointer<vtkActor> m_actor;
+    vtkSmartPointer<vtkLookupTable> m_lookupTable;
+    PointCloudRenderOptions m_renderOptions;
+    bool m_hasPinnedScalarRange = false;
 };

@@ -53,6 +53,8 @@ public:
     void whenPresented(std::function<void()> completion);
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
+    void setPointCloudRenderOptions(const PointCloudRenderOptions& options);
+    [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept;
     void setInitialViewHint(std::optional<InitialView3D> view);
     bool loadGeometryFile(const QString& filePath);
     [[nodiscard]] static bool canLoadGeometryFile(const QString& filePath);

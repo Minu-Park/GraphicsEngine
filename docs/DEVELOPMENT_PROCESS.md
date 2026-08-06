@@ -27,7 +27,7 @@
 
 ## Deferred Focus
 - frame admission/apply 측정: live 성능 저하 재현 또는 drop gate 검토 전까지 보류.
-- Surface3D option UI: code-level `SurfaceRenderOptions` 적용 이후로 보류.
+- Surface3D/PointCloud3D/Range2D option UI: connected through the toolbar Settings action and a right-side `GraphicsSettingsPanel` beside the view/analysis splitter. Every control applies directly; there is no modal dialog or OK/Apply/Cancel staging. Each display path owns independent color-mapping settings and shares only the common enum/LUT sampler.
 - sensor별 neutral raw adapter 확장: GoPxL/Gocator는 adapter-only 유지. runtime/UI는 sibling project. 다음 후보는 stereo ace/Heliotis.
 
 ## Process
@@ -55,5 +55,5 @@
 - new sensor adapter: SDK raw는 adapter 내부, engine 입력은 `RangeFrame`/`GraphicsScene3D` 유지.
 - frame admission/apply: 현재 보류. 필요 시 `cam->ready()` backpressure, adapter convert, GUI apply, VTK render 구간 분리 측정.
 - non-interaction frame path: 불필요한 drop gate 추가 금지. 변경 전 측정 필요.
-- Surface3D scalar range: code-level `SurfaceRenderOptions`로 `FrameAuto`/`FirstFrame`/`Fixed` 분리. UI는 보류.
+- Surface3D scalar range: `FrameAuto`/`FirstFrame`/`Fixed` are editable in Settings, and frames without RGB/intensity/scalar data follow the explicit fallback policy.
 - Surface3D style/invalid-gap 옵션: 내부 옵션부터. public API 승격은 보류.

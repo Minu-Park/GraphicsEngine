@@ -50,22 +50,6 @@ namespace
         && std::isfinite(rangeFrameWorldZ(frame, index));
 }
 
-[[nodiscard]] std::uint8_t intensityToRgb8(const float value, const bool useHighByte) noexcept
-{
-    if (!std::isfinite(value))
-    {
-        return 0U;
-    }
-
-    if (useHighByte)
-    {
-        const auto clamped = static_cast<std::uint16_t>(
-            std::clamp(value, 0.0F, static_cast<float>(std::numeric_limits<std::uint16_t>::max())));
-        return static_cast<std::uint8_t>(clamped >> 8U);
-    }
-
-    return static_cast<std::uint8_t>(std::clamp(value, 0.0F, 255.0F));
-}
 }
 
 bool RangeFramePointCloudBuilder::canBuild(const RangeFrame& frame) noexcept
@@ -111,20 +95,17 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
     const auto height = static_cast<std::size_t>(frame.height);
     const std::size_t pixelCount = width * height;
     const bool hasRgb = includeColors && frame.rgb.size() == pixelCount * 3U;
-    const bool hasIntensity = includeColors && !hasRgb && frame.intensity.size() == pixelCount;
-    const bool hasColors = hasRgb || hasIntensity;
+    const bool hasIntensity = includeColors && frame.intensity.size() == pixelCount;
+    const bool hasConfidence = includeColors && frame.confidence.size() == pixelCount;
 
     std::vector<std::size_t> rowValidCounts(height, 0U);
-    std::vector<float> rowMaxIntensities(height, 0.0F);
     std::size_t validPointCount = 0U;
-    float maxIntensity = 0.0F;
 
     GRAPHICSENGINE_OMP_PARALLEL_FOR
     for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
     {
         const auto y = static_cast<std::size_t>(ySigned);
         std::size_t rowCount = 0U;
-        float rowMaxIntensity = 0.0F;
         for (std::size_t x = 0; x < width; ++x)
         {
             const std::size_t index = y * width + x;
@@ -134,20 +115,14 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
             }
 
             ++rowCount;
-            if (hasIntensity && std::isfinite(frame.intensity[index]))
-            {
-                rowMaxIntensity = std::max(rowMaxIntensity, frame.intensity[index]);
-            }
         }
 
         rowValidCounts[y] = rowCount;
-        rowMaxIntensities[y] = rowMaxIntensity;
     }
 
     for (std::size_t y = 0; y < height; ++y)
     {
         validPointCount += rowValidCounts[y];
-        maxIntensity = std::max(maxIntensity, rowMaxIntensities[y]);
     }
 
     if (validPointCount == 0U)
@@ -155,12 +130,18 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
         return cloud;
     }
 
-    const bool useHighByteIntensity = frame.intensityBits > 8U
-        || (frame.intensityBits == 0U && maxIntensity > 255.0F);
     cloud.xyz.resize(validPointCount * 3U);
-    if (hasColors)
+    if (hasRgb)
     {
         cloud.rgb.resize(validPointCount * 3U);
+    }
+    if (hasIntensity)
+    {
+        cloud.scalarFields.push_back({"Intensity", std::vector<float>(validPointCount)});
+    }
+    if (hasConfidence)
+    {
+        cloud.scalarFields.push_back({"Confidence", std::vector<float>(validPointCount)});
     }
 
     if (validPointCount == pixelCount)
@@ -182,12 +163,12 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
                     cloud.rgb[tupleOffset + 1U] = frame.rgb[tupleOffset + 1U];
                     cloud.rgb[tupleOffset + 2U] = frame.rgb[tupleOffset + 2U];
                 }
-                else if (hasIntensity)
+                for (ScalarField& field : cloud.scalarFields)
                 {
-                    const std::uint8_t gray = intensityToRgb8(frame.intensity[index], useHighByteIntensity);
-                    cloud.rgb[tupleOffset] = gray;
-                    cloud.rgb[tupleOffset + 1U] = gray;
-                    cloud.rgb[tupleOffset + 2U] = gray;
+                    const auto& sourceValues = field.name == "Intensity"
+                        ? frame.intensity
+                        : frame.confidence;
+                    field.values[index] = sourceValues[index];
                 }
             }
         }
@@ -227,12 +208,12 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
                 cloud.rgb[tupleOffset + 1U] = frame.rgb[sourceOffset + 1U];
                 cloud.rgb[tupleOffset + 2U] = frame.rgb[sourceOffset + 2U];
             }
-            else if (hasIntensity)
+            for (ScalarField& field : cloud.scalarFields)
             {
-                const std::uint8_t gray = intensityToRgb8(frame.intensity[index], useHighByteIntensity);
-                cloud.rgb[tupleOffset] = gray;
-                cloud.rgb[tupleOffset + 1U] = gray;
-                cloud.rgb[tupleOffset + 2U] = gray;
+                const auto& sourceValues = field.name == "Intensity"
+                    ? frame.intensity
+                    : frame.confidence;
+                field.values[out] = sourceValues[index];
             }
             ++out;
         }

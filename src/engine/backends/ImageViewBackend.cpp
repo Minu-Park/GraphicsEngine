@@ -1737,12 +1737,11 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
     m_widget->setPixelAspectRatio(aspect);
 
     const QImage rangeImage = m_rangeImageConverter.convert(frame, channel, m_rangeDisplayOptions);
-    // A float-only channel is scalar-converted into our Grayscale16 buffer.
-    // Its source representation is therefore 16 bits, not the SDK's float
-    // container width (for example Coord3D_C32f currently arrives through
-    // the Heliotis adapter as 64-bit doubles).  Passing that container width
-    // to the Mono MSB/LSB transform can produce an invalid shift on quint16
-    // pixels.
+    // Float-only grayscale channels are converted into our Grayscale16 buffer.
+    // Color-mapped Range2D presentations are RGB images and do not enter the
+    // Mono MSB/LSB transform. The grayscale source representation is 16 bits,
+    // not the SDK's float container width (for example Coord3D_C32f may arrive
+    // through an adapter as 64-bit doubles).
     const bool hasNativeRawChannel = [&frame, channel]()
     {
         switch (channel)
@@ -1835,6 +1834,11 @@ void ImageViewBackend::setColorView(const ImageColorView view)
 void ImageViewBackend::setRangeDisplayOptions(const RangeImageDisplayOptions& options)
 {
     m_rangeDisplayOptions = options;
+    m_rangeImageConverter.resetPinnedRange();
+    if (m_rangeHoverFrame != nullptr)
+    {
+        setRangeFrame(*m_rangeHoverFrame, m_rangeHoverChannel);
+    }
 }
 
 void ImageViewBackend::resetRangeDisplayState()

@@ -72,11 +72,12 @@
 - `src/engine/GraphicsSceneTypes.h`: modes, channels, 2D/3D scene payload/options; includes `GraphicsImage.h` for compatibility.
 - `src/engine/backends/ImageViewBackend.*`: image/range 2D adapter.
 - `src/engine/backends/ImageDisplayTransform.*`: source/display image split, color/layer view.
-- `src/engine/range/RangeFrameImageConverter.*`: `RangeFrame` to reusable `Grayscale16 QImage`. Native uint16 channels pass through unchanged; float-only inputs retain `RangeImageDisplayOptions` scalar conversion.
+- `src/engine/range/RangeFrameImageConverter.*`: `RangeFrame` to reusable scalar or RGB `QImage`. Native uint16 channels retain their grayscale fast path when no color mapping is requested; scalar color maps and explicit RGB/fallback modes use an RGB presentation buffer.
 - `src/engine/range/RangeFramePointCloudBuilder.*`: `RangeFrame` to compact `PointCloudData`.
+- `src/engine/settings/GraphicsSettingsPanel.*`: right-side QWidget for Display, Surface3D, PointCloud3D, and Range2D options. It uses scrollable tabs without nested `QGroupBox` cards, exposes a close signal for the panel toggle, and applies every control change directly; it remains usable when Resources is not installed.
 - `src/engine/backends/VtkViewBackend.*`: 3D adapter, geometry async load.
 - `src/graphics/data/GraphicsData.h`: sensor-independent `RangeFrame` / `PointCloudData` / `SurfaceMeshData`.
-- `src/graphics/data/GraphicsRenderOptions.h`: sensor-independent render option structs (`SurfaceRenderOptions`, `RangeImageDisplayOptions`).
+- `src/graphics/data/GraphicsRenderOptions.h`: shared color-source, scalar-range, fallback, and color-map vocabulary plus independent `SurfaceRenderOptions`, `PointCloudRenderOptions`, and `RangeImageDisplayOptions` values.
 - `src/graphics/image/ImageViewWidget.*`: 2D display, zoom/fit, source hover, controller orchestration.
 - `src/graphics/image/ImageOverlayScrollBarController.*`: 2D viewport overlay scrollbar ownership/sync/auto-hide.
 - `src/graphics/image/LineProfileOverlayController.*`: 2D line-profile overlay items, context menu, analysis request creation.
@@ -95,7 +96,8 @@
 - 2D pointer status uses compact readable text: `X192 Y300 | Mono 123`, `X192 Y300 | Mono 300 (012C)` for 16-bit mono, `X192 Y300 | RGB 12 34 56`, and `X192 Y300 | Range 12.345 mm`; invalid Range2D samples use `--`. The pointer label hides when the statusbar is too narrow and returns on resize.
 - `RangeFrameImageConverter`는 reusable buffer, detach, channel direct access 유지.
 - Native Range, Intensity, and Confidence codes are retained as `Grayscale16`, without per-frame normalization. Their declared 12/16-bit depth constrains the same selectable MSB/LSB 8-bit window used by Mono images.
-- `RangeImageDisplayOptions` scalar range modes apply only when a frame has no native uint16 display channel. Float-only channels are scalar-converted into a `Grayscale16` buffer and therefore use a 16-bit Mono window; an external float container width is never passed to Mono MSB/LSB shifting.
+- Native uint16 channels use their direct `Grayscale16` path by default. Float-only channels are scalar-converted into a `Grayscale16` buffer and therefore use a 16-bit Mono window; an external float container width is never passed to Mono MSB/LSB shifting. Non-grayscale maps and explicit RGB/fallback choices use the scalar values and their configured range.
+- Selecting a non-grayscale map or an explicit RGB/fallback mode switches Range2D to an RGB `QImage`; the Mono MSB/LSB window remains limited to the native grayscale presentation path.
 - Range channel selection and the MSB/LSB window share the Range2D View menu; analysis and hover continue to read the original `RangeFrame` values.
 - Each `ImageViewBackend` owns one authoritative `ImageColorView` for its source. `ImageDisplayTransform` keeps only a synchronized rendering mirror, while native CPU tiles consume snapshots of the backend state; Fit, Original, and manual-zoom transitions never create an independent view state.
 - Native tile requests carry the current presentation generation. A tile completed for an older Mono window or source is discarded before it can update the viewport.
@@ -120,20 +122,23 @@
 - Topology 불변 시 point/scalar raw float buffer만 갱신.
 - Topology build 단계에서 invalid/NaN sample은 point/cell 생성 금지.
 - finite/NaN 패턴 자체는 cache key가 아님. hole 변화는 `validMask` 변화로 표현해야 함.
-- `SurfaceRenderOptions`는 code-level API만 제공. UI 연결은 보류.
-- option path: `GraphicsEngine::setSurfaceRenderOptions` -> `VtkViewBackend` -> `VtkViewWidget` -> `SurfaceRenderPath`.
+- `SurfaceRenderOptions` is editable in `GraphicsSettingsPanel` and follows `GraphicsEngine::setSurfaceRenderOptions` -> `VtkViewBackend` -> `VtkViewWidget` -> `SurfaceRenderPath`.
+- `PointCloudRenderOptions` is independent from Surface settings and shares only the color-map enum/sampler. RGB, scalar, height, and solid color selection plus point size and opacity are exposed in the primary Settings panel; sphere rendering and lighting remain API-level advanced options.
+- `RangeImageDisplayOptions` is independent from the 3D settings. The existing View menu selects the active Range/Intensity/Confidence channel; Settings controls that channel's source, color map, range, and fallback.
+- `MissingColorDataFallback` provides `Auto`, `Height`, `Solid`, and `Invalid`. When a new frame lacks the requested RGB/intensity/scalar source, the path does not retain the previous color array and applies the selected fallback immediately.
 - scalar range mode: `FrameAuto`, `FirstFrame`, `Fixed`.
-- color mode: `Auto`, `Rgb`, `Scalar`, `Height`, `Solid`.
+- color source: `Auto`, `Rgb`, `Scalar`, `Height`, `Solid`; color map: `Rainbow`, `Turbo`, `Viridis`, `Grayscale`.
 - mesh actor option: shading, solid/edge color, edge visibility, wireframe, opacity, backface culling.
 - `FrameAuto`만 매 frame scalar min/max 갱신. `FirstFrame`/`Fixed`는 range 확정 후 min/max scan 생략.
 - `setRangeFrame(const RangeFrame&)`에서 widget 내부 deep copy 없음.
 - non-point geometry 파일도 Surface path로 라우팅.
 
 ## PointCloud3D
-- `PointCloudData::isValid()`: XYZ/RGB 크기만 검증. finite 여부는 강제하지 않음.
+- `PointCloudData::isValid()`: XYZ/RGB와 optional named scalar-field 크기를 검증. finite 여부는 강제하지 않음.
 - 기본 live input은 current `RangeFrame`. `GraphicsEngine`이 compact finite XYZ, optional RGB를 생성.
 - direct `PointCloudData` 입력은 public/static 호환 경로.
-- `PointCloudRenderPath`: mapper/actor/polydata/coordinate/color array 소유.
+- `PointCloudRenderPath`: mapper/actor/polydata/coordinate/color/scalar arrays와 independent `PointCloudRenderOptions`를 소유.
+- `RangeFramePointCloudBuilder`는 RGB가 없을 때 intensity를 임의 grayscale RGB로 변환하지 않는다. 유효한 intensity/confidence는 named scalar field로 보존하여 PointCloud Settings의 color map 입력으로 선택할 수 있다.
 - VTK path: `vtkPolyDataMapper + single Verts cell`.
 - rvalue cloud는 vector ownership move 후 VTK array direct bind.
 - const cloud만 내부 vector copy.

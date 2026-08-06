@@ -10,13 +10,20 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+namespace
+{
+constexpr int kAnalysisPanelMinimumHeight = 240;
+}
+
 AnalysisPanelManager::AnalysisPanelManager(QWidget* panelParent, QObject* parent)
     : QObject(parent)
     , m_panel(new QWidget(panelParent))
     , m_tabs(new QTabWidget(m_panel))
 {
     m_panel->setObjectName(QStringLiteral("AnalysisPanel"));
-    m_panel->setMinimumHeight(120);
+    // PlotViewWidget needs 210px for its plot surface. Keep enough room for
+    // the result tab bar and its divider so the profiling UI remains usable.
+    m_panel->setMinimumHeight(kAnalysisPanelMinimumHeight);
     m_panel->setVisible(false);
 
     auto* rootLayout = new QVBoxLayout(m_panel);

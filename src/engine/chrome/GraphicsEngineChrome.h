@@ -62,6 +62,7 @@ public:
     void setToolbarSummary(const QString& modeText, const QString& summaryText);
     void setAnalysisPanelVisible(bool visible);
     void setAnalysisPanelAvailable(bool available);
+    void setSettingsPanelVisible(bool visible);
 
 signals:
     void openFileRequested();
@@ -69,6 +70,7 @@ signals:
     void displayModeRequested(GraphicsDisplayMode mode);
     void colorViewRequested(ImageColorView view);
     void rangeChannelRequested(RangeFrameChannel channel);
+    void settingsPanelVisibilityRequested(bool visible);
     void analysisPanelVisibilityRequested(bool visible);
 
 private:
@@ -98,6 +100,7 @@ private:
     QMenu* m_viewMenu = nullptr;
     QAction* m_actionOpenFile = nullptr;
     QAction* m_actionSaveImage = nullptr;
+    QAction* m_actionSettings = nullptr;
     QAction* m_actionAnalysisPanel = nullptr;
     QAction* m_actionModeImage2D = nullptr;
     QAction* m_actionModeRange2D = nullptr;
