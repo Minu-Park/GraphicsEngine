@@ -1,7 +1,8 @@
 # GraphicsEngine Release Note
 
-## Playground v0.4.0-beta.1 integration
+## v1.1.0
 
-- Added bounded ordered FIFO presentation admission with backpressure and explicit `LatestOnly` and `Strict` policies.
+- Added bounded ordered FIFO presentation admission with backpressure.
+- Added explicit `LatestOnly` and `Strict` presentation policies.
 - Added producer-route generation validation so stale asynchronous output is rejected without clearing the current view.
 - Updated the presentation contract and documentation for deterministic host-side frame delivery.
