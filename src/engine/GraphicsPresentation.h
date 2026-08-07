@@ -6,14 +6,16 @@
  *
  * The contract is deliberately independent of DeviceSession, processing
  * nodes, and device SDKs. Producers submit a neutral payload; GraphicsEngine
- * owns GUI-thread marshalling, bounded mailbox policy, and optional strict
- * presentation completion.
+ * owns GUI-thread marshalling, bounded ordered/latest admission, and optional
+ * strict presentation completion.
  */
 
 #include "GraphicsSceneTypes.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <variant>
 
@@ -22,10 +24,49 @@ enum class GraphicsPresentationPolicy
     /** Every admitted frame is applied; worker callers wait for completion. */
     Strict,
     /** Keep one pending frame and replace it with the newest input. */
-    LatestOnly
+    LatestOnly,
+    /** Keep one pending frame, preserve FIFO order, and block when it is full. */
+    Ordered
 };
 
-/** Statistics for the bounded latest-only GraphicsEngine presentation mailbox. */
+/**
+ * Shared generation state for one producer-to-view presentation route.
+ *
+ * Advancing the generation invalidates every token issued for the previous
+ * producer instance without clearing the view's currently applied content.
+ */
+class GraphicsPresentationRouteState final
+{
+public:
+    [[nodiscard]] std::uint64_t advanceGeneration() noexcept
+    {
+        return _generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+    }
+
+    [[nodiscard]] std::uint64_t currentGeneration() const noexcept
+    {
+        return _generation.load(std::memory_order_acquire);
+    }
+
+private:
+    std::atomic<std::uint64_t> _generation{0};
+};
+
+/** Identifies the producer generation that created one presentation frame. */
+struct GraphicsPresentationRouteToken
+{
+    std::shared_ptr<const GraphicsPresentationRouteState> state;
+    std::uint64_t generation = 0;
+
+    [[nodiscard]] bool isCurrent() const noexcept
+    {
+        return state != nullptr
+            && generation != 0
+            && state->currentGeneration() == generation;
+    }
+};
+
+/** Statistics for the bounded GraphicsEngine presentation ingress. */
 struct GraphicsPresentationStats
 {
     std::uint64_t input = 0;
@@ -45,12 +86,20 @@ struct GraphicsPresentationStats
  * preserved during a same-type stream. `onApplied` is a GUI-thread adapter
  * hook for host-owned side outputs; it runs after the primary setter has been
  * applied (or intentionally skipped for a hidden target) and before strict
- * presentation completion is acknowledged.
+ * presentation completion is acknowledged. `routeToken` is optional; when
+ * present, GraphicsEngine rejects the frame if its producer generation has
+ * been invalidated before admission or GUI-thread application.
  */
 struct GraphicsPresentationFrame
 {
     std::variant<QImage, GraphicsImage, GraphicsScene3D> payload;
     std::optional<GraphicsDisplayMode> automaticDisplayMode;
+    std::optional<GraphicsPresentationRouteToken> routeToken;
     std::uint64_t frameSequence = 0;
     std::function<void()> onApplied;
+
+    [[nodiscard]] bool isRouteCurrent() const noexcept
+    {
+        return !routeToken.has_value() || routeToken->isCurrent();
+    }
 };

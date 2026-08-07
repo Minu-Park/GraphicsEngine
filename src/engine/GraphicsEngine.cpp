@@ -34,6 +34,7 @@
 #include <QtConcurrent>
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
@@ -74,6 +75,9 @@ constexpr QEvent::Type kLatestPresentationEventType =
     static_cast<QEvent::Type>(QEvent::User + 10);
 constexpr QEvent::Type kStrictPresentationEventType =
     static_cast<QEvent::Type>(QEvent::User + 11);
+constexpr QEvent::Type kOrderedPresentationEventType =
+    static_cast<QEvent::Type>(QEvent::User + 12);
+constexpr std::size_t kOrderedPresentationCapacity = 1;
 
 class LatestPresentationEvent final : public QEvent
 {
@@ -105,6 +109,13 @@ public:
 
     GraphicsPresentationFrame frame;
     std::shared_ptr<GraphicsPresentationWaiter> waiter;
+};
+
+class OrderedPresentationEvent final : public QEvent
+{
+public:
+    OrderedPresentationEvent()
+        : QEvent(kOrderedPresentationEventType) {}
 };
 
 enum class FileLoadKind
@@ -1258,16 +1269,18 @@ bool GraphicsEngine::submitPresentation(
             }
 
             ++m_presentationStats.input;
+            if (!frame.isRouteCurrent())
+            {
+                ++m_presentationStats.staleDiscarded;
+                return false;
+            }
             if (m_latestPresentation.has_value())
             {
                 ++m_presentationStats.coalesced;
             }
             m_latestPresentation = std::move(frame);
             generation = ++m_presentationGeneration;
-            m_presentationStats.queueDepth = 1;
-            m_presentationStats.maxQueueDepth = std::max<std::uint64_t>(
-                m_presentationStats.maxQueueDepth,
-                1);
+            updatePresentationQueueStatsLocked();
             if (!m_presentationEventPosted)
             {
                 m_presentationEventPosted = true;
@@ -1285,10 +1298,87 @@ bool GraphicsEngine::submitPresentation(
         return true;
     }
 
+    if (policy == GraphicsPresentationPolicy::Ordered)
+    {
+        if (QThread::currentThread() == thread())
+        {
+            {
+                std::lock_guard<std::mutex> lock(m_presentationMutex);
+                if (m_presentationShuttingDown)
+                {
+                    return false;
+                }
+                ++m_presentationStats.input;
+                if (!frame.isRouteCurrent())
+                {
+                    ++m_presentationStats.staleDiscarded;
+                    return false;
+                }
+            }
+
+            // GUI-thread one-shot/static submissions cannot wait for their own
+            // event loop. Applying directly preserves deterministic behavior.
+            applyPresentation(std::move(frame));
+            return true;
+        }
+
+        bool postEvent = false;
+        {
+            using namespace std::chrono_literals;
+            std::unique_lock<std::mutex> lock(m_presentationMutex);
+            if (m_presentationShuttingDown || QCoreApplication::instance() == nullptr)
+            {
+                return false;
+            }
+
+            ++m_presentationStats.input;
+            while (!m_presentationShuttingDown
+                   && frame.isRouteCurrent()
+                   && m_orderedPresentations.size() >= kOrderedPresentationCapacity)
+            {
+                // Producer generations are lock-free. Periodic rechecking
+                // releases an Unload-blocked producer without a GUI callback.
+                m_presentationQueueChanged.wait_for(lock, 10ms);
+            }
+            if (m_presentationShuttingDown)
+            {
+                return false;
+            }
+            if (!frame.isRouteCurrent())
+            {
+                ++m_presentationStats.staleDiscarded;
+                return false;
+            }
+
+            m_orderedPresentations.push_back(std::move(frame));
+            updatePresentationQueueStatsLocked();
+            if (!m_orderedPresentationEventPosted)
+            {
+                m_orderedPresentationEventPosted = true;
+                postEvent = true;
+            }
+        }
+
+        if (postEvent)
+        {
+            QCoreApplication::postEvent(
+                this,
+                new OrderedPresentationEvent(),
+                Qt::LowEventPriority);
+        }
+        return true;
+    }
+
     {
         std::lock_guard<std::mutex> lock(m_presentationMutex);
         if (m_presentationShuttingDown)
         {
+            return false;
+        }
+        ++m_presentationStats.input;
+        if (!frame.isRouteCurrent())
+        {
+            ++m_presentationStats.staleDiscarded;
             return false;
         }
     }
@@ -1345,23 +1435,28 @@ bool GraphicsEngine::submitPresentationAndWait(GraphicsPresentationFrame&& frame
 
 void GraphicsEngine::beginPresentationShutdown()
 {
-    std::lock_guard<std::mutex> lock(m_presentationMutex);
-    if (m_presentationShuttingDown)
     {
-        return;
-    }
-
-    m_presentationShuttingDown = true;
-    m_latestPresentation.reset();
-    ++m_presentationGeneration;
-    m_presentationStats.queueDepth = 0;
-    for (GraphicsPresentationWaiter* waiter : m_activePresentationWaiters)
-    {
-        if (waiter != nullptr)
+        std::lock_guard<std::mutex> lock(m_presentationMutex);
+        if (m_presentationShuttingDown)
         {
-            waiter->complete(false);
+            return;
+        }
+
+        m_presentationShuttingDown = true;
+        m_orderedPresentations.clear();
+        m_latestPresentation.reset();
+        m_orderedPresentationEventPosted = false;
+        ++m_presentationGeneration;
+        updatePresentationQueueStatsLocked();
+        for (GraphicsPresentationWaiter* waiter : m_activePresentationWaiters)
+        {
+            if (waiter != nullptr)
+            {
+                waiter->complete(false);
+            }
         }
     }
+    m_presentationQueueChanged.notify_all();
 }
 
 void GraphicsEngine::enqueuePresentationClear()
@@ -1373,11 +1468,14 @@ void GraphicsEngine::enqueuePresentationClear()
         {
             return;
         }
+        m_orderedPresentations.clear();
         m_latestPresentation.reset();
+        m_orderedPresentationEventPosted = false;
         ++m_presentationGeneration;
         generation = m_presentationGeneration;
-        m_presentationStats.queueDepth = 0;
+        updatePresentationQueueStatsLocked();
     }
+    m_presentationQueueChanged.notify_all();
 
     QMetaObject::invokeMethod(this, [this, generation]()
     {
@@ -1386,7 +1484,8 @@ void GraphicsEngine::enqueuePresentationClear()
             std::lock_guard<std::mutex> lock(m_presentationMutex);
             applyClear = !m_presentationShuttingDown
                 && generation == m_presentationGeneration
-                && !m_latestPresentation.has_value();
+                && !m_latestPresentation.has_value()
+                && m_orderedPresentations.empty();
         }
         if (!applyClear)
         {
@@ -1408,6 +1507,18 @@ void GraphicsEngine::resetPresentationStats()
 {
     std::lock_guard<std::mutex> lock(m_presentationMutex);
     m_presentationStats = {};
+    updatePresentationQueueStatsLocked();
+}
+
+void GraphicsEngine::updatePresentationQueueStatsLocked()
+{
+    const std::uint64_t queueDepth =
+        static_cast<std::uint64_t>(m_orderedPresentations.size())
+        + (m_latestPresentation.has_value() ? 1U : 0U);
+    m_presentationStats.queueDepth = queueDepth;
+    m_presentationStats.maxQueueDepth = std::max(
+        m_presentationStats.maxQueueDepth,
+        queueDepth);
 }
 
 bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
@@ -1473,13 +1584,26 @@ void GraphicsEngine::applyPresentation(
     GraphicsPresentationFrame&& frame,
     const std::shared_ptr<GraphicsPresentationWaiter>& waiter)
 {
-    const bool completionArmed = applyPresentationPayload(std::move(frame));
-    if (!waiter)
+    if (!frame.isRouteCurrent())
     {
         {
             std::lock_guard<std::mutex> lock(m_presentationMutex);
-            ++m_presentationStats.presented;
+            ++m_presentationStats.staleDiscarded;
         }
+        if (waiter)
+        {
+            waiter->complete(false);
+        }
+        return;
+    }
+
+    const bool completionArmed = applyPresentationPayload(std::move(frame));
+    {
+        std::lock_guard<std::mutex> lock(m_presentationMutex);
+        ++m_presentationStats.presented;
+    }
+    if (!waiter)
+    {
         return;
     }
 
@@ -1520,6 +1644,42 @@ bool GraphicsEngine::event(QEvent* event)
         return true;
     }
 
+    if (event != nullptr && event->type() == kOrderedPresentationEventType)
+    {
+        std::optional<GraphicsPresentationFrame> frame;
+        bool postNextEvent = false;
+        {
+            std::lock_guard<std::mutex> lock(m_presentationMutex);
+            if (m_presentationShuttingDown)
+            {
+                return true;
+            }
+
+            if (!m_orderedPresentations.empty())
+            {
+                frame = std::move(m_orderedPresentations.front());
+                m_orderedPresentations.pop_front();
+            }
+            postNextEvent = !m_orderedPresentations.empty();
+            m_orderedPresentationEventPosted = postNextEvent;
+            updatePresentationQueueStatsLocked();
+        }
+        m_presentationQueueChanged.notify_all();
+
+        if (frame.has_value())
+        {
+            applyPresentation(std::move(*frame));
+        }
+        if (postNextEvent)
+        {
+            QCoreApplication::postEvent(
+                this,
+                new OrderedPresentationEvent(),
+                Qt::LowEventPriority);
+        }
+        return true;
+    }
+
     if (event != nullptr && event->type() == kLatestPresentationEventType)
     {
         std::optional<GraphicsPresentationFrame> frame;
@@ -1543,7 +1703,7 @@ bool GraphicsEngine::event(QEvent* event)
                 m_latestPresentation.reset();
             }
             m_presentationEventPosted = false;
-            m_presentationStats.queueDepth = 0;
+            updatePresentationQueueStatsLocked();
         }
 
         if (frame.has_value())

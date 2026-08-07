@@ -148,17 +148,17 @@ public:
 
     /**
      * Submits a sensor-neutral live frame through the engine-owned ingress.
-     * LatestOnly is the default bounded one-slot live mailbox policy.
-     * Strict completion is available through submitPresentationAndWait().
+     * Ordered preserves every frame in a bounded FIFO and applies backpressure;
+     * LatestOnly coalesces live input; Strict additionally waits for rendering.
      */
     bool submitPresentation(
         GraphicsPresentationFrame&& frame,
-        GraphicsPresentationPolicy policy = GraphicsPresentationPolicy::LatestOnly);
+        GraphicsPresentationPolicy policy = GraphicsPresentationPolicy::Ordered);
     bool enqueuePresentation(GraphicsPresentationFrame&& frame);
     bool submitPresentationAndWait(GraphicsPresentationFrame&& frame);
     /** Stops new submissions and releases workers waiting for presentation. */
     void beginPresentationShutdown();
-    /** Clears only pending latest-only input, then clears the visible scene. */
+    /** Cancels pending ingress, then clears the visible scene. */
     void enqueuePresentationClear();
     [[nodiscard]] GraphicsPresentationStats presentationStats() const;
     void resetPresentationStats();
@@ -260,6 +260,7 @@ private:
         GraphicsPresentationFrame&& frame,
         const std::shared_ptr<GraphicsPresentationWaiter>& waiter = nullptr);
     bool applyPresentationPayload(GraphicsPresentationFrame&& frame);
+    void updatePresentationQueueStatsLocked();
 
     /**
      * @brief 현재 scene data와 display mode 조합에 맞는 backend 화면을 갱신한다.
@@ -433,7 +434,10 @@ private:
     std::optional<std::uint64_t> m_activeGeometryLoadToken;
 
     mutable std::mutex m_presentationMutex;
+    std::condition_variable m_presentationQueueChanged;
+    std::deque<GraphicsPresentationFrame> m_orderedPresentations;
     std::optional<GraphicsPresentationFrame> m_latestPresentation;
+    bool m_orderedPresentationEventPosted = false;
     bool m_presentationEventPosted = false;
     std::uint64_t m_presentationGeneration = 0;
     GraphicsPresentationStats m_presentationStats;
