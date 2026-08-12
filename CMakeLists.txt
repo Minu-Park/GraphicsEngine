@@ -46,6 +46,7 @@ find_package(VTK REQUIRED COMPONENTS
     CommonDataModel
     FiltersCore
     IOGeometry
+    IOImage
     IOPLY
     IOXML
     InteractionStyle
@@ -72,6 +73,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsSceneTypes.h
     src/engine/io/GocatorCsvRangeFrameLoader.cpp
     src/engine/io/GocatorCsvRangeFrameLoader.h
+    src/engine/io/GraphicsSceneFileLoader.cpp
+    src/engine/io/GraphicsSceneFileLoader.h
     src/engine/chrome/GraphicsEngineChrome.cpp
     src/engine/chrome/GraphicsEngineChrome.h
     src/engine/color/ColorLayerCatalog.cpp
@@ -176,6 +179,7 @@ target_link_libraries(GraphicsEngine
         VTK::CommonDataModel
         VTK::FiltersCore
         VTK::IOGeometry
+        VTK::IOImage
         VTK::IOPLY
         VTK::IOXML
         VTK::InteractionStyle
@@ -196,6 +200,7 @@ if(TARGET VTK::GUISupportQt)
             VTK::CommonDataModel
             VTK::FiltersCore
             VTK::IOGeometry
+            VTK::IOImage
             VTK::IOPLY
             VTK::IOXML
             VTK::InteractionStyle
@@ -248,6 +253,28 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     )
     set_tests_properties(
         GraphicsEngineSceneRoutingTests
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+
+    qt_add_executable(GraphicsEngineSceneFileLoaderTests
+        tests/GraphicsSceneFileLoaderTests.cpp
+    )
+    target_include_directories(GraphicsEngineSceneFileLoaderTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineSceneFileLoaderTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEngineSceneFileLoaderTests
+        COMMAND GraphicsEngineSceneFileLoaderTests
+    )
+    set_tests_properties(
+        GraphicsEngineSceneFileLoaderTests
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     )
 

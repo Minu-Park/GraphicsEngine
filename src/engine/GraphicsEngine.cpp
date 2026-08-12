@@ -445,9 +445,13 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
 
                 if (success)
                 {
-                    m_displayMode = m_hasStandalonePointCloudGeometryData
+                    const GraphicsDisplayMode automaticMode = m_hasStandalonePointCloudGeometryData
                         ? GraphicsDisplayMode::PointCloud3D
                         : GraphicsDisplayMode::Surface3D;
+                    m_displayMode = m_displayModePreference.has_value()
+                        && sceneSupportsDisplayMode(*m_displayModePreference)
+                        ? *m_displayModePreference
+                        : automaticMode;
                     noteViewInput();
                 }
                 else
@@ -588,7 +592,15 @@ void GraphicsEngine::loadFile(const QString& filePath)
                 && result.rangeFrame.has_value())
             {
                 setRangeFrame(std::move(*result.rangeFrame));
-                setDisplayMode(GraphicsDisplayMode::Surface3D);
+                if (m_displayModePreference.has_value()
+                    && sceneSupportsDisplayMode(*m_displayModePreference))
+                {
+                    setDisplayModeInternal(*m_displayModePreference, false);
+                }
+                else
+                {
+                    setDisplayModeInternal(GraphicsDisplayMode::Surface3D, false);
+                }
                 resetView();
             }
             endLongTask();
@@ -1564,12 +1576,15 @@ bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
         completionArmed = true;
     }
 
-    if (frame.automaticDisplayMode.has_value()
+    const bool automaticModeAllowed = !m_displayModePreference.has_value()
+        || !sceneSupportsDisplayMode(*m_displayModePreference);
+    if (automaticModeAllowed
+        && frame.automaticDisplayMode.has_value()
         && (!m_lastAutomaticPresentationMode.has_value()
             || *m_lastAutomaticPresentationMode != *frame.automaticDisplayMode))
     {
         m_lastAutomaticPresentationMode = frame.automaticDisplayMode;
-        setDisplayMode(*frame.automaticDisplayMode);
+        setDisplayModeInternal(*frame.automaticDisplayMode, false);
     }
 
     if (frame.onApplied)
@@ -1915,7 +1930,13 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         noteViewInput();
     }
 
-    if (activeSurfaceMeshUpdated)
+    const bool preferredModeSupported = m_displayModePreference.has_value()
+        && sceneSupportsDisplayMode(*m_displayModePreference);
+    if (preferredModeSupported)
+    {
+        m_displayMode = *m_displayModePreference;
+    }
+    else if (activeSurfaceMeshUpdated)
     {
         m_displayMode = GraphicsDisplayMode::Surface3D;
     }
@@ -2069,48 +2090,61 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
     }
 }
 
-void GraphicsEngine::setDisplayMode(const GraphicsDisplayMode mode)
+bool GraphicsEngine::setDisplayModeInternal(const GraphicsDisplayMode mode,
+                                             const bool rememberPreference)
 {
-    if (m_displayMode == mode)
-    {
-        return;
-    }
-
-    const GraphicsDisplayMode previousMode = m_displayMode;
     switch (mode)
     {
     case GraphicsDisplayMode::Image2D:
         if (!hasImageDisplayResource())
         {
-            return;
+            return false;
         }
         break;
     case GraphicsDisplayMode::Range2D:
         if (!hasValidRangeFrame(m_sceneState))
         {
-            return;
+            return false;
         }
         break;
     case GraphicsDisplayMode::Surface3D:
         if (!sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D))
         {
-            return;
+            return false;
         }
         break;
     case GraphicsDisplayMode::PointCloud3D:
         if (!hasPointCloudData())
         {
-            return;
+            return false;
         }
         break;
     }
 
+    if (rememberPreference)
+    {
+        m_displayModePreference = mode;
+    }
+
+    if (m_displayMode == mode)
+    {
+        return true;
+    }
+
+    const GraphicsDisplayMode previousMode = m_displayMode;
     m_displayMode = mode;
     refreshVisibleBackend();
     if (previousMode != m_displayMode)
     {
         emit displayModeChanged(m_displayMode);
     }
+
+    return true;
+}
+
+void GraphicsEngine::setDisplayMode(const GraphicsDisplayMode mode)
+{
+    setDisplayModeInternal(mode, true);
 }
 
 void GraphicsEngine::setActiveChannel(const RangeFrameChannel channel)

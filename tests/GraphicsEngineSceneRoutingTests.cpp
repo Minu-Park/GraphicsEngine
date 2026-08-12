@@ -26,6 +26,16 @@ RangeFrame makeRange2DOnlyFrame()
     return frame;
 }
 
+SurfaceMeshData makeSurfaceMesh()
+{
+    SurfaceMeshData mesh;
+    mesh.xyz = {0.0F, 0.0F, 0.0F,
+                1.0F, 0.0F, 0.0F,
+                0.0F, 1.0F, 0.0F};
+    mesh.triangles = {0U, 1U, 2U};
+    return mesh;
+}
+
 QImage makeColorImage()
 {
     QImage image(2, 2, QImage::Format_RGB888);
@@ -68,6 +78,28 @@ private slots:
         const auto* summary = engine.findChild<QLabel*>(QStringLiteral("EngineStatusSummary"));
         QVERIFY(summary != nullptr);
         QCOMPARE(summary->text(), QStringLiteral("2x2"));
+    }
+
+    void pointCloudPreferenceSurvivesSurfaceMeshSnapshot()
+    {
+        GraphicsEngine engine;
+
+        GraphicsScene3D rangeScene;
+        rangeScene.rangeFrame = makeRangeFrame();
+        engine.setScene3D(std::move(rangeScene));
+        engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+
+        GraphicsScene3D range2DScene;
+        range2DScene.rangeFrame = makeRange2DOnlyFrame();
+        engine.setScene3D(std::move(range2DScene));
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+
+        GraphicsScene3D meshScene;
+        meshScene.surfaceMesh = makeSurfaceMesh();
+        engine.setScene3D(std::move(meshScene));
+
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
     }
 
     void snapshotClearsResourceOmittedByNewFrame()
