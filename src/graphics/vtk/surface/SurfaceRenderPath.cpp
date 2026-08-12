@@ -23,6 +23,8 @@ namespace
 {
 #define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
 
+constexpr std::array<double, 3> kNeutralColor{0.82, 0.82, 0.86};
+
 [[nodiscard]] double clampUnit(const double value) noexcept
 {
     return std::clamp(value, 0.0, 1.0);
@@ -101,7 +103,7 @@ namespace
 
 [[nodiscard]] double rangeFrameWorldZ(const RangeFrame& frame, const std::size_t index) noexcept
 {
-    return frame.zOffsetMm + static_cast<double>(frame.zValues[index]) * frame.zScaleMm;
+    return static_cast<double>(frame.worldZAt(index));
 }
 
 [[nodiscard]] bool isSurfacePointRenderable(const RangeFrame& frame,
@@ -166,11 +168,9 @@ void SurfaceRenderPath::clear()
 void SurfaceRenderPath::setRenderOptions(const SurfaceRenderOptions& options)
 {
     const bool scalarPolicyChanged = m_renderOptions.scalarRangeMode != options.scalarRangeMode
-        || m_renderOptions.fixedScalarMin != options.fixedScalarMin
-        || m_renderOptions.fixedScalarMax != options.fixedScalarMax
+        || m_renderOptions.rainbowRanges != options.rainbowRanges
         || m_renderOptions.colorMode != options.colorMode
-        || m_renderOptions.scalarSource != options.scalarSource
-        || m_renderOptions.colorMap != options.colorMap;
+        || m_renderOptions.scalarSource != options.scalarSource;
 
     m_renderOptions = options;
     if (scalarPolicyChanged)
@@ -451,9 +451,9 @@ void SurfaceRenderPath::applyActorOptions()
     }
 
     property->SetOpacity(clampUnit(m_renderOptions.opacity));
-    property->SetColor(clampUnit(m_renderOptions.solidColor[0]),
-                       clampUnit(m_renderOptions.solidColor[1]),
-                       clampUnit(m_renderOptions.solidColor[2]));
+    property->SetColor(clampUnit(kNeutralColor[0]),
+                       clampUnit(kNeutralColor[1]),
+                       clampUnit(kNeutralColor[2]));
     property->SetEdgeColor(clampUnit(m_renderOptions.edgeColor[0]),
                            clampUnit(m_renderOptions.edgeColor[1]),
                            clampUnit(m_renderOptions.edgeColor[2]));
@@ -506,10 +506,10 @@ void SurfaceRenderPath::refreshColorMapping()
     applyRangeColorMapping();
 }
 
-void SurfaceRenderPath::applySolidColorMode(const bool invalidFallback)
+void SurfaceRenderPath::applyUnavailableColorMode()
 {
     m_mapper->ScalarVisibilityOff();
-    const auto& color = invalidFallback ? m_renderOptions.invalidColor : m_renderOptions.solidColor;
+    const auto& color = kInvalidDataColor;
     m_actor->GetProperty()->SetColor(clampUnit(color[0]),
                                      clampUnit(color[1]),
                                      clampUnit(color[2]));
@@ -532,9 +532,7 @@ void SurfaceRenderPath::refreshLookupTable()
     m_lookupTable->SetNumberOfTableValues(256);
     for (int index = 0; index < 256; ++index)
     {
-        const auto color = sampleGraphicsColorMap(
-            m_renderOptions.colorMap,
-            static_cast<double>(index) / 255.0);
+        const auto color = sampleRainbow(static_cast<double>(index) / 255.0);
         m_lookupTable->SetTableValue(index, color[0], color[1], color[2], 1.0);
     }
     m_lookupTable->Build();
@@ -542,7 +540,8 @@ void SurfaceRenderPath::refreshLookupTable()
 
 void SurfaceRenderPath::applyMappedScalarMode(const bool hasValues,
                                               const double minValue,
-                                              const double maxValue)
+                                              const double maxValue,
+                                              const RainbowRangeKey rangeKey)
 {
     m_mapper->ScalarVisibilityOn();
     m_mapper->SetLookupTable(m_lookupTable);
@@ -551,8 +550,9 @@ void SurfaceRenderPath::applyMappedScalarMode(const bool hasValues,
 
     if (m_renderOptions.scalarRangeMode == SurfaceScalarRangeMode::Fixed)
     {
-        const double rangeMin = m_renderOptions.fixedScalarMin;
-        const double rangeMax = scalarRangeMax(rangeMin, m_renderOptions.fixedScalarMax);
+        const auto& manualRange = m_renderOptions.rainbowRanges.at(rangeKey);
+        const double rangeMin = manualRange.minimum;
+        const double rangeMax = scalarRangeMax(rangeMin, manualRange.maximum);
         m_lookupTable->SetRange(rangeMin, rangeMax);
         m_mapper->SetScalarRange(rangeMin, rangeMax);
         m_hasPinnedScalarRange = true;
@@ -581,30 +581,24 @@ void SurfaceRenderPath::applyExternalColorMapping()
         && values->GetNumberOfComponents() >= 3;
     const bool hasScalar = values != nullptr && !hasRgb && values->GetNumberOfComponents() == 1;
     const bool hasHeight = m_data != nullptr && m_data->GetNumberOfPoints() > 0;
-    const ColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
-    const bool invalidFallback = !isColorSourceAvailable(m_renderOptions.colorMode,
-                                                           hasRgb,
-                                                           hasScalar,
-                                                           hasHeight)
-        && m_renderOptions.missingDataFallback == MissingColorDataFallback::Invalid;
-
-    if (resolved == ColorSource::Rgb && hasRgb)
+    const ResolvedColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
+    if (resolved == ResolvedColorSource::Rgb && hasRgb)
     {
         m_data->GetPointData()->SetScalars(values);
         applyDirectRgbMode();
         return;
     }
 
-    if (resolved == ColorSource::Scalar && hasScalar)
+    if (resolved == ResolvedColorSource::Scalar && hasScalar)
     {
         m_data->GetPointData()->SetScalars(values);
         double range[2]{0.0, 1.0};
         const bool hasValues = scanFiniteRange(values, range[0], range[1]);
-        applyMappedScalarMode(hasValues, range[0], range[1]);
+        applyMappedScalarMode(hasValues, range[0], range[1], RainbowRangeKey::Scalar);
         return;
     }
 
-    if (resolved == ColorSource::Height && hasHeight)
+    if (resolved == ResolvedColorSource::Height && hasHeight)
     {
         m_meshHeightScalars.resize(static_cast<std::size_t>(m_data->GetNumberOfPoints()));
         double point[3]{};
@@ -622,11 +616,11 @@ void SurfaceRenderPath::applyExternalColorMapping()
         m_data->GetPointData()->SetScalars(m_mappingScalars);
         double range[2]{0.0, 1.0};
         const bool hasValues = scanFiniteRange(m_meshHeightScalars, range[0], range[1]);
-        applyMappedScalarMode(hasValues, range[0], range[1]);
+        applyMappedScalarMode(hasValues, range[0], range[1], RainbowRangeKey::Height);
         return;
     }
 
-    applySolidColorMode(invalidFallback);
+    applyUnavailableColorMode();
 }
 
 void SurfaceRenderPath::applyRangeColorMapping()
@@ -637,16 +631,9 @@ void SurfaceRenderPath::applyRangeColorMapping()
     const bool hasRgb = m_rangeRgb.size() == pointCount * 3U;
     const std::vector<float>* scalarValues = selectedRangeScalarValues();
     const bool hasHeight = pointCount > 0;
-    const bool hasScalar = (scalarValues != nullptr && scalarValues->size() == pointCount)
-        || (m_renderOptions.scalarSource == ScalarFieldSource::Scalar && hasHeight);
-    const ColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
-    const bool invalidFallback = !isColorSourceAvailable(m_renderOptions.colorMode,
-                                                           hasRgb,
-                                                           hasScalar,
-                                                           hasHeight)
-        && m_renderOptions.missingDataFallback == MissingColorDataFallback::Invalid;
-
-    if (resolved == ColorSource::Rgb && hasRgb)
+    const bool hasScalar = scalarValues != nullptr && scalarValues->size() == pointCount;
+    const ResolvedColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
+    if (resolved == ResolvedColorSource::Rgb && hasRgb)
     {
         m_colors->SetName("RGB");
         m_colors->SetNumberOfComponents(3);
@@ -656,15 +643,14 @@ void SurfaceRenderPath::applyRangeColorMapping()
         return;
     }
 
-    const bool useExplicitScalar = resolved == ColorSource::Scalar
+    const bool useExplicitScalar = resolved == ResolvedColorSource::Scalar
         && scalarValues != nullptr
         && scalarValues->size() == pointCount;
-    if (resolved == ColorSource::Scalar || resolved == ColorSource::Height)
+    if (resolved == ResolvedColorSource::Scalar || resolved == ResolvedColorSource::Height)
     {
-        if (resolved == ColorSource::Scalar && !useExplicitScalar
-            && m_renderOptions.scalarSource != ScalarFieldSource::Scalar)
+        if (resolved == ResolvedColorSource::Scalar && !useExplicitScalar)
         {
-            applySolidColorMode(invalidFallback);
+            applyUnavailableColorMode();
             return;
         }
 
@@ -678,21 +664,29 @@ void SurfaceRenderPath::applyRangeColorMapping()
             m_data->GetPointData()->SetScalars(m_mappingScalars);
             double range[2]{0.0, 1.0};
             const bool hasValues = scanFiniteRange(*scalarValues, range[0], range[1]);
-            applyMappedScalarMode(hasValues, range[0], range[1]);
+            applyMappedScalarMode(hasValues,
+                                  range[0],
+                                  range[1],
+                                  rainbowRangeKeyFor(m_renderOptions.scalarSource));
             return;
         }
 
-        if (m_scalars != nullptr && m_scalars->GetNumberOfTuples() == static_cast<vtkIdType>(pointCount))
+        if (resolved == ResolvedColorSource::Height
+            && m_scalars != nullptr
+            && m_scalars->GetNumberOfTuples() == static_cast<vtkIdType>(pointCount))
         {
             m_data->GetPointData()->SetScalars(m_scalars);
             double range[2]{0.0, 1.0};
             m_scalars->GetRange(range, 0);
-            applyMappedScalarMode(true, range[0], range[1]);
+            applyMappedScalarMode(true,
+                                  range[0],
+                                  range[1],
+                                  RainbowRangeKey::Height);
             return;
         }
     }
 
-    applySolidColorMode(invalidFallback);
+    applyUnavailableColorMode();
 }
 
 void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
@@ -703,14 +697,8 @@ void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
     const std::vector<float>* scalarValues = selectedMeshScalarValues();
     const bool hasScalar = scalarValues != nullptr && scalarValues->size() == pointCount;
     const bool hasHeight = m_meshHeightScalars.size() == pointCount;
-    const ColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
-    const bool invalidFallback = !isColorSourceAvailable(m_renderOptions.colorMode,
-                                                           hasRgb,
-                                                           hasScalar,
-                                                           hasHeight)
-        && m_renderOptions.missingDataFallback == MissingColorDataFallback::Invalid;
-
-    if (resolved == ColorSource::Rgb && hasRgb)
+    const ResolvedColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
+    if (resolved == ResolvedColorSource::Rgb && hasRgb)
     {
         m_colors->SetName("RGB");
         m_colors->SetNumberOfComponents(3);
@@ -720,7 +708,7 @@ void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
         return;
     }
 
-    if (resolved == ColorSource::Scalar && hasScalar)
+    if (resolved == ResolvedColorSource::Scalar && hasScalar)
     {
         m_mappingScalars->SetName("Scalar");
         m_mappingScalars->SetNumberOfComponents(1);
@@ -730,11 +718,14 @@ void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
         m_data->GetPointData()->SetScalars(m_mappingScalars);
         double range[2]{0.0, 1.0};
         const bool hasValues = scanFiniteRange(*scalarValues, range[0], range[1]);
-        applyMappedScalarMode(hasValues, range[0], range[1]);
+        applyMappedScalarMode(hasValues,
+                              range[0],
+                              range[1],
+                              rainbowRangeKeyFor(m_renderOptions.scalarSource));
         return;
     }
 
-    if (resolved == ColorSource::Height && hasHeight)
+    if (resolved == ResolvedColorSource::Height && hasHeight)
     {
         m_mappingScalars->SetName("Height");
         m_mappingScalars->SetNumberOfComponents(1);
@@ -744,11 +735,11 @@ void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
         m_data->GetPointData()->SetScalars(m_mappingScalars);
         double range[2]{0.0, 1.0};
         const bool hasValues = scanFiniteRange(m_meshHeightScalars, range[0], range[1]);
-        applyMappedScalarMode(hasValues, range[0], range[1]);
+        applyMappedScalarMode(hasValues, range[0], range[1], RainbowRangeKey::Height);
         return;
     }
 
-    applySolidColorMode(invalidFallback);
+    applyUnavailableColorMode();
 }
 
 void SurfaceRenderPath::updateRangeColorBuffers(const RangeFrame& frame)
@@ -893,22 +884,20 @@ bool SurfaceRenderPath::needsScalarRangeScan() const noexcept
 
 bool SurfaceRenderPath::shouldUseRangeHeightScalars() const noexcept
 {
-    return m_renderOptions.colorMode == SurfaceColorMode::Auto
-        || m_renderOptions.colorMode == SurfaceColorMode::Scalar
-        || m_renderOptions.colorMode == SurfaceColorMode::Height;
+    return m_renderOptions.colorMode != SurfaceColorMode::Original;
 }
 
 bool SurfaceRenderPath::shouldUseMeshRgb(const std::size_t pointCount) const noexcept
 {
     const bool hasRgb = m_meshRgb.size() == pointCount * 3U;
     return hasRgb
-        && (m_renderOptions.colorMode == SurfaceColorMode::Auto
-            || m_renderOptions.colorMode == SurfaceColorMode::Rgb);
+        && (m_renderOptions.colorMode == SurfaceColorMode::Automatic
+            || m_renderOptions.colorMode == SurfaceColorMode::Original);
 }
 
 bool SurfaceRenderPath::shouldUseMeshScalars(const std::size_t pointCount) const noexcept
 {
-    const bool hasScalars = (m_renderOptions.colorMode == SurfaceColorMode::Height)
+    const bool hasScalars = (m_renderOptions.scalarSource == ScalarFieldSource::Height)
         ? m_meshHeightScalars.size() == pointCount
         : m_meshScalars.size() == pointCount;
     if (!hasScalars)
@@ -918,13 +907,11 @@ bool SurfaceRenderPath::shouldUseMeshScalars(const std::size_t pointCount) const
 
     switch (m_renderOptions.colorMode)
     {
-    case SurfaceColorMode::Auto:
+    case SurfaceColorMode::Automatic:
         return !shouldUseMeshRgb(pointCount);
-    case SurfaceColorMode::Scalar:
-    case SurfaceColorMode::Height:
+    case SurfaceColorMode::Rainbow:
         return true;
-    case SurfaceColorMode::Rgb:
-    case SurfaceColorMode::Solid:
+    case SurfaceColorMode::Original:
         return false;
     }
 

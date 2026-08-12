@@ -341,9 +341,8 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel active
     addChannelAction(tr("Intensity"), RangeFrameChannel::Intensity, hasIntensity);
     addChannelAction(tr("Confidence"), RangeFrameChannel::Confidence, hasConfidence);
 
-    // RangeFrame channels can carry native Mono16 samples too. Reuse the
-    // regular Mono window control so users select the displayed 8-bit window
-    // without changing the retained source samples or analysis values.
+    // Keep the Mono window control visible for layout compatibility, but the
+    // Range2D renderer presents an RGB image and does not use the Mono window.
     m_viewMenu->addSeparator();
     auto* host = new QWidget(m_viewMenu);
     auto* layout = new QHBoxLayout(host);
@@ -369,6 +368,8 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel active
     layout->addWidget(slider, 1);
     layout->addWidget(rightLabel);
     layout->addWidget(valueLabel);
+
+    host->setEnabled(false);
 
     auto* action = new QWidgetAction(m_viewMenu);
     action->setDefaultWidget(host);

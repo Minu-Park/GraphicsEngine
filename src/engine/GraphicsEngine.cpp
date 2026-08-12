@@ -491,6 +491,13 @@ GraphicsEngine::~GraphicsEngine()
 void GraphicsEngine::setSettingsPanelVisible(const bool visible)
 {
     m_settingsPanelRequested = visible;
+    if (visible)
+    {
+        // Opening Settings is an explicit resynchronization point. The user
+        // may have browsed another tab while the panel was previously open.
+        m_settingsPanel->setActiveDisplayMode(m_displayMode);
+        m_lastSettingsPanelDisplayMode = m_displayMode;
+    }
     applySettingsPanelVisibility();
 
     if (!visible || m_viewportOnly)
@@ -2197,6 +2204,7 @@ void GraphicsEngine::setDisplayOptions(const GraphicsDisplayOptions& options)
     m_displayOptions = options;
 
     m_imageBackend->setDisplayOptions(options);
+    applyGlobalRainbowRange();
     m_settingsPanel->setOptions(m_displayOptions,
                                 m_rangeDisplayOptions,
                                 m_surfaceRenderOptions,
@@ -2260,7 +2268,7 @@ void GraphicsEngine::resetView()
 void GraphicsEngine::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
 {
     m_surfaceRenderOptions = options;
-    m_vtkBackend->setSurfaceRenderOptions(m_surfaceRenderOptions);
+    applyGlobalRainbowRange();
     m_settingsPanel->setOptions(m_displayOptions,
                                 m_rangeDisplayOptions,
                                 m_surfaceRenderOptions,
@@ -2279,7 +2287,7 @@ const SurfaceRenderOptions& GraphicsEngine::surfaceRenderOptions() const noexcep
 void GraphicsEngine::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
 {
     m_pointCloudRenderOptions = options;
-    m_vtkBackend->setPointCloudRenderOptions(m_pointCloudRenderOptions);
+    applyGlobalRainbowRange();
     m_settingsPanel->setOptions(m_displayOptions,
                                 m_rangeDisplayOptions,
                                 m_surfaceRenderOptions,
@@ -2298,7 +2306,7 @@ const PointCloudRenderOptions& GraphicsEngine::pointCloudRenderOptions() const n
 void GraphicsEngine::setRangeDisplayOptions(const RangeImageDisplayOptions& options)
 {
     m_rangeDisplayOptions = options;
-    m_imageBackend->setRangeDisplayOptions(m_rangeDisplayOptions);
+    applyGlobalRainbowRange();
     m_settingsPanel->setOptions(m_displayOptions,
                                 m_rangeDisplayOptions,
                                 m_surfaceRenderOptions,
@@ -2308,6 +2316,31 @@ void GraphicsEngine::setRangeDisplayOptions(const RangeImageDisplayOptions& opti
 const RangeImageDisplayOptions& GraphicsEngine::rangeDisplayOptions() const noexcept
 {
     return m_rangeDisplayOptions;
+}
+
+void GraphicsEngine::applyGlobalRainbowRange()
+{
+    const auto mode = m_displayOptions.rainbowRangeMode
+            == GraphicsDisplayOptions::RainbowRangeMode::Manual
+        ? ScalarRangeMode::Fixed
+        : (m_displayOptions.rainbowRangeFirstFrame
+               ? ScalarRangeMode::FirstFrame
+               : ScalarRangeMode::FrameAuto);
+
+    const auto apply = [this, mode](ColorMappingSettings& mapping)
+    {
+        mapping.colorMode = m_displayOptions.colorOptions.colorMode;
+        mapping.scalarSource = m_displayOptions.colorOptions.scalarSource;
+        mapping.scalarRangeMode = mode;
+        mapping.rainbowRanges = m_displayOptions.rainbowManualRanges;
+    };
+
+    apply(m_rangeDisplayOptions);
+    apply(m_surfaceRenderOptions);
+    apply(m_pointCloudRenderOptions);
+    m_imageBackend->setRangeDisplayOptions(m_rangeDisplayOptions);
+    m_vtkBackend->setSurfaceRenderOptions(m_surfaceRenderOptions);
+    m_vtkBackend->setPointCloudRenderOptions(m_pointCloudRenderOptions);
 }
 
 GraphicsDisplayMode GraphicsEngine::displayMode() const noexcept
@@ -2341,6 +2374,12 @@ void GraphicsEngine::refreshVisibleBackend()
 {
     // Every public scene setter converges here. This function decides which
     // backend is visible and which payload is pushed into that backend.
+    if (!m_lastSettingsPanelDisplayMode.has_value()
+        || *m_lastSettingsPanelDisplayMode != m_displayMode)
+    {
+        m_settingsPanel->setActiveDisplayMode(m_displayMode);
+        m_lastSettingsPanelDisplayMode = m_displayMode;
+    }
     setPointerStatusText(QString());
 
     switch (m_displayMode)
@@ -2761,14 +2800,28 @@ QString GraphicsEngine::colorViewText() const
 {
     if (m_displayMode == GraphicsDisplayMode::Range2D && hasValidRangeFrame(m_sceneState))
     {
+        const QString colorMode = [&]()
+        {
+            switch (m_rangeDisplayOptions.colorMode)
+            {
+            case ColorMode::Automatic:
+                return tr("Auto");
+            case ColorMode::Original:
+                return tr("RGB");
+            case ColorMode::Rainbow:
+                return tr("Rainbow");
+            }
+
+            return tr("Auto");
+        }();
         switch (m_activeChannel)
         {
         case RangeFrameChannel::Range:
-            return tr("Range 16");
+            return tr("Range / %1").arg(colorMode);
         case RangeFrameChannel::Intensity:
-            return tr("Intensity 16");
+            return tr("Intensity / %1").arg(colorMode);
         case RangeFrameChannel::Confidence:
-            return tr("Confidence 16");
+            return tr("Confidence / %1").arg(colorMode);
         }
     }
 

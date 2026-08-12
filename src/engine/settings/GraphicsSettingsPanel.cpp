@@ -1,8 +1,6 @@
 #include "GraphicsSettingsPanel.h"
 
 #include <QCheckBox>
-#include <QColor>
-#include <QColorDialog>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFrame>
@@ -10,7 +8,6 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
-#include <QPushButton>
 #include <QScrollArea>
 #include <QSizePolicy>
 #include <QTabWidget>
@@ -22,6 +19,13 @@
 namespace
 {
 constexpr int kGraphicsSettingsPanelMinimumWidth = 288;
+
+enum class ColorByChoice
+{
+    Automatic,
+    OriginalRgb,
+    Rainbow
+};
 
 template <typename Enum>
 void setComboValue(QComboBox* combo, const Enum value)
@@ -45,39 +49,25 @@ template <typename Enum>
     return value.isValid() ? static_cast<Enum>(value.toInt()) : fallback;
 }
 
-void setColorButton(QPushButton* button, const std::array<double, 3>& color)
+void addEnumItem(QComboBox* combo, const QString& label, const int value)
 {
-    if (button == nullptr)
+    combo->addItem(label, value);
+}
+
+void configureFormCombo(QComboBox* combo)
+{
+    if (combo == nullptr)
     {
         return;
     }
 
-    const QColor value = QColor::fromRgbF(std::clamp(color[0], 0.0, 1.0),
-                                          std::clamp(color[1], 0.0, 1.0),
-                                          std::clamp(color[2], 0.0, 1.0));
-    button->setProperty("colorValue", value);
-    button->setText(value.name(QColor::HexRgb));
-}
-
-[[nodiscard]] std::array<double, 3> colorButtonValue(const QPushButton* button,
-                                                      const std::array<double, 3>& fallback)
-{
-    if (button == nullptr)
-    {
-        return fallback;
-    }
-
-    const QColor value = button->property("colorValue").value<QColor>();
-    if (!value.isValid())
-    {
-        return fallback;
-    }
-    return {value.redF(), value.greenF(), value.blueF()};
-}
-
-void addEnumItem(QComboBox* combo, const QString& label, const int value)
-{
-    combo->addItem(label, value);
+    // A long item label must not become the minimum width of the scroll page.
+    // The form gives the combo the available width instead.
+    combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    combo->setMinimumContentsLength(0);
+    QSizePolicy policy = combo->sizePolicy();
+    policy.setHorizontalPolicy(QSizePolicy::Ignored);
+    combo->setSizePolicy(policy);
 }
 
 QDoubleSpinBox* createScalarSpinBox(QWidget* parent)
@@ -113,6 +103,61 @@ void setFormRowVisible(QFormLayout* form, QWidget* field, const bool visible)
         label->setVisible(visible);
     }
 }
+
+[[nodiscard]] ColorByChoice colorByChoice(const GraphicsColorOptions& settings)
+{
+    switch (settings.colorMode)
+    {
+    case ColorMode::Automatic:
+        return ColorByChoice::Automatic;
+    case ColorMode::Original:
+        return ColorByChoice::OriginalRgb;
+    case ColorMode::Rainbow:
+        return ColorByChoice::Rainbow;
+    }
+
+    return ColorByChoice::Automatic;
+}
+
+[[nodiscard]] QString rainbowRangeFieldLabel(const RainbowRangeKey key)
+{
+    switch (key)
+    {
+    case RainbowRangeKey::Height:
+        return QObject::tr("Height / Z (mm)");
+    case RainbowRangeKey::Scalar:
+        return QObject::tr("Scalar field (native)");
+    case RainbowRangeKey::Intensity:
+        return QObject::tr("Intensity (native)");
+    case RainbowRangeKey::Confidence:
+        return QObject::tr("Confidence (native)");
+    }
+
+    return QObject::tr("Scalar field (native)");
+}
+
+[[nodiscard]] QString rainbowRangeUnit(const RainbowRangeKey key)
+{
+    return key == RainbowRangeKey::Height
+        ? QObject::tr("mm")
+        : QObject::tr("native");
+}
+
+[[nodiscard]] int displayModeTabIndex(const GraphicsDisplayMode mode)
+{
+    switch (mode)
+    {
+    case GraphicsDisplayMode::Image2D:
+    case GraphicsDisplayMode::Range2D:
+        return 0;
+    case GraphicsDisplayMode::Surface3D:
+        return 1;
+    case GraphicsDisplayMode::PointCloud3D:
+        return 2;
+    }
+
+    return 0;
+}
 }
 
 GraphicsSettingsPanel::GraphicsSettingsPanel(
@@ -130,6 +175,7 @@ GraphicsSettingsPanel::GraphicsSettingsPanel(
     setObjectName(QStringLiteral("GraphicsSettingsPanel"));
     setMinimumWidth(kGraphicsSettingsPanelMinimumWidth);
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    m_updatingControls = true;
 
     auto* rootLayout = new QVBoxLayout(this);
     rootLayout->setObjectName(QStringLiteral("GraphicsSettingsPanelRootLayout"));
@@ -184,10 +230,10 @@ GraphicsSettingsPanel::GraphicsSettingsPanel(
         m_tabs->addTab(scrollArea, title);
     };
     addScrollablePage(createGeneralPage(m_tabs), tr("Display"));
-    addScrollablePage(createRangePage(m_tabs), tr("Range 2D"));
     addScrollablePage(createSurfacePage(m_tabs), tr("Surface"));
     addScrollablePage(createPointCloudPage(m_tabs), tr("Point Cloud"));
     rootLayout->addWidget(m_tabs, 1);
+    m_updatingControls = false;
 }
 
 void GraphicsSettingsPanel::setOptions(
@@ -203,19 +249,37 @@ void GraphicsSettingsPanel::setOptions(
 
     m_updatingControls = true;
     m_fitOnUpdate->setChecked(m_displayOptions.fitOnUpdate);
-    populateMappingControls(m_surfaceOptions, m_surfaceMapping);
+    setComboValue(m_rainbowRangeMode, m_displayOptions.rainbowRangeMode);
+    setComboValue(m_rainbowRangeField, m_selectedRainbowRangeKey);
+    populateRainbowRangeControls();
+    m_rainbowFirstFrame->setChecked(m_displayOptions.rainbowRangeFirstFrame);
+    populateMappingControls(m_displayOptions.colorOptions, m_colorMapping);
     setComboValue(m_surfaceShading, m_surfaceOptions.shadingMode);
     m_surfaceOpacity->setValue(m_surfaceOptions.opacity);
     m_surfaceShowEdges->setChecked(m_surfaceOptions.showEdges);
     m_surfaceWireframe->setChecked(m_surfaceOptions.wireframe);
-    populateMappingControls(m_pointCloudOptions, m_pointCloudMapping);
+    m_surfaceBackfaceCulling->setChecked(m_surfaceOptions.backfaceCulling);
     m_pointSize->setValue(m_pointCloudOptions.pointSize);
     m_pointOpacity->setValue(m_pointCloudOptions.opacity);
-    populateMappingControls(m_rangeOptions, m_rangeMapping);
-    updateMappingEnabled(m_surfaceMapping);
-    updateMappingEnabled(m_pointCloudMapping);
-    updateMappingEnabled(m_rangeMapping);
+    m_pointSpheres->setChecked(m_pointCloudOptions.renderPointsAsSpheres);
+    m_pointLighting->setChecked(m_pointCloudOptions.lighting);
+    updateMappingControls(m_colorMapping);
+    updateRainbowRangeEnabled();
     m_updatingControls = false;
+}
+
+void GraphicsSettingsPanel::setActiveDisplayMode(const GraphicsDisplayMode mode)
+{
+    if (m_tabs == nullptr)
+    {
+        return;
+    }
+
+    const int tabIndex = displayModeTabIndex(mode);
+    if (m_tabs->currentIndex() != tabIndex)
+    {
+        m_tabs->setCurrentIndex(tabIndex);
+    }
 }
 
 QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
@@ -224,18 +288,109 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     page->setObjectName(QStringLiteral("GraphicsSettingsDisplayPage"));
     auto* layout = new QVBoxLayout(page);
     layout->setObjectName(QStringLiteral("GraphicsSettingsDisplayPageLayout"));
+
     m_fitOnUpdate = new QCheckBox(tr("Fit view when data updates"), page);
     m_fitOnUpdate->setObjectName(QStringLiteral("GraphicsSettingsFitOnUpdate"));
     m_fitOnUpdate->setChecked(m_displayOptions.fitOnUpdate);
     connect(m_fitOnUpdate, &QCheckBox::toggled,
             this, [this](bool) { applySettings(); });
     layout->addWidget(m_fitOnUpdate);
+    layout->addWidget(createMappingEditor(QStringLiteral("GraphicsSettingsColorMapping"),
+                                           m_displayOptions.colorOptions,
+                                           m_colorMapping,
+                                           page));
+
+    auto* rainbowSection = new QWidget(page);
+    rainbowSection->setObjectName(QStringLiteral("GraphicsSettingsRainbowRange"));
+    auto* rainbowLayout = new QVBoxLayout(rainbowSection);
+    rainbowLayout->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeLayout"));
+    auto* title = new QLabel(tr("Rainbow range"), rainbowSection);
+    title->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle"));
+    rainbowLayout->addWidget(title);
+
+    m_rainbowRangeForm = new QFormLayout();
+    m_rainbowRangeForm->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeFormLayout"));
+    rainbowLayout->addLayout(m_rainbowRangeForm);
+    m_rainbowRangeMode = new QComboBox(rainbowSection);
+    m_rainbowRangeMode->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeMode"));
+    configureFormCombo(m_rainbowRangeMode);
+    addEnumItem(m_rainbowRangeMode,
+                tr("Automatic"),
+                static_cast<int>(GraphicsDisplayOptions::RainbowRangeMode::Automatic));
+    addEnumItem(m_rainbowRangeMode,
+                tr("Manual"),
+                static_cast<int>(GraphicsDisplayOptions::RainbowRangeMode::Manual));
+    m_rainbowRangeForm->addRow(tr("Range"), m_rainbowRangeMode);
+
+    m_rainbowRangeField = new QComboBox(rainbowSection);
+    m_rainbowRangeField->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeField"));
+    configureFormCombo(m_rainbowRangeField);
+    for (const RainbowRangeKey key : {RainbowRangeKey::Height,
+                                      RainbowRangeKey::Intensity,
+                                      RainbowRangeKey::Confidence})
+    {
+        m_rainbowRangeField->addItem(rainbowRangeFieldLabel(key), static_cast<int>(key));
+    }
+    m_rainbowRangeForm->addRow(tr("Field"), m_rainbowRangeField);
+
+    m_rainbowRangeMin = createScalarSpinBox(rainbowSection);
+    m_rainbowRangeMin->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeMinimum"));
+    m_rainbowRangeMax = createScalarSpinBox(rainbowSection);
+    m_rainbowRangeMax->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeMaximum"));
+    m_rainbowRangeMinLabel = new QLabel(rainbowSection);
+    m_rainbowRangeMaxLabel = new QLabel(rainbowSection);
+    m_rainbowRangeForm->addRow(m_rainbowRangeMinLabel, m_rainbowRangeMin);
+    m_rainbowRangeForm->addRow(m_rainbowRangeMaxLabel, m_rainbowRangeMax);
+
+    auto* note = new QLabel(tr("Ranges are stored per field; Height / Z uses mm, other fields use native units."),
+                            rainbowSection);
+    note->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeNote"));
+    note->setWordWrap(true);
+    rainbowLayout->addWidget(note);
+
+    m_rainbowFirstFrame = new QCheckBox(tr("Lock range to first frame"),
+                                        rainbowSection);
+    m_rainbowFirstFrame->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeFirstFrame"));
+    rainbowLayout->addWidget(m_rainbowFirstFrame);
+
+    connect(m_rainbowRangeMode,
+            QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this,
+            [this](int)
+            {
+                updateRainbowRangeEnabled();
+                applySettings();
+            });
+    connect(m_rainbowRangeMin,
+            qOverload<double>(&QDoubleSpinBox::valueChanged),
+            this, [this](double) { applySettings(); });
+    connect(m_rainbowRangeMax,
+            qOverload<double>(&QDoubleSpinBox::valueChanged),
+            this, [this](double) { applySettings(); });
+    connect(m_rainbowRangeField,
+            QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this,
+            [this](int)
+            {
+                m_selectedRainbowRangeKey = comboValue(m_rainbowRangeField,
+                                                        RainbowRangeKey::Height);
+                m_updatingControls = true;
+                populateRainbowRangeControls();
+                m_updatingControls = false;
+                applySettings();
+            });
+    connect(m_rainbowFirstFrame, &QCheckBox::toggled,
+            this, [this](bool) { applySettings(); });
+
+    layout->addWidget(rainbowSection);
     layout->addStretch(1);
+    populateRainbowRangeControls();
+    updateRainbowRangeEnabled();
     return page;
 }
 
 QWidget* GraphicsSettingsPanel::createMappingEditor(const QString& objectName,
-                                                    const ColorMappingSettings& settings,
+                                                    const GraphicsColorOptions& settings,
                                                     MappingControls& controls,
                                                     QWidget* parent)
 {
@@ -243,121 +398,69 @@ QWidget* GraphicsSettingsPanel::createMappingEditor(const QString& objectName,
     section->setObjectName(objectName);
     auto* layout = new QVBoxLayout(section);
     layout->setObjectName(objectName + QStringLiteral("Layout"));
-    auto* sectionTitle = new QLabel(tr("Color mapping"), section);
+    auto* sectionTitle = new QLabel(tr("Color"), section);
     sectionTitle->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle"));
     layout->addWidget(sectionTitle);
-    auto* form = new QFormLayout();
-    form->setObjectName(objectName + QStringLiteral("FormLayout"));
-    controls.form = form;
-    layout->addLayout(form);
 
-    controls.colorSource = new QComboBox(section);
-    controls.colorSource->setObjectName(objectName + QStringLiteral("ColorSource"));
-    addEnumItem(controls.colorSource, tr("Automatic"), static_cast<int>(ColorSource::Auto));
-    addEnumItem(controls.colorSource, tr("RGB"), static_cast<int>(ColorSource::Rgb));
-    addEnumItem(controls.colorSource, tr("Scalar"), static_cast<int>(ColorSource::Scalar));
-    addEnumItem(controls.colorSource, tr("Height"), static_cast<int>(ColorSource::Height));
-    addEnumItem(controls.colorSource, tr("Solid"), static_cast<int>(ColorSource::Solid));
-    form->addRow(tr("Color source"), controls.colorSource);
+    auto* colorForm = new QFormLayout();
+    colorForm->setObjectName(objectName + QStringLiteral("FormLayout"));
+    layout->addLayout(colorForm);
+    controls.form = colorForm;
+    controls.colorBy = new QComboBox(section);
+    controls.colorBy->setObjectName(objectName + QStringLiteral("ColorBy"));
+    configureFormCombo(controls.colorBy);
+    addEnumItem(controls.colorBy,
+                tr("Automatic"),
+                static_cast<int>(ColorByChoice::Automatic));
+    addEnumItem(controls.colorBy,
+                tr("Original RGB"),
+                static_cast<int>(ColorByChoice::OriginalRgb));
+    addEnumItem(controls.colorBy,
+                tr("Rainbow"),
+                static_cast<int>(ColorByChoice::Rainbow));
+    controls.colorBy->setToolTip(
+        tr("Automatic uses RGB when available; otherwise it uses the selected Rainbow field."));
+    colorForm->addRow(tr("Color by"), controls.colorBy);
 
-    controls.scalarSource = new QComboBox(section);
-    controls.scalarSource->setObjectName(objectName + QStringLiteral("ScalarSource"));
-    addEnumItem(controls.scalarSource, tr("Selected scalar"), static_cast<int>(ScalarFieldSource::Scalar));
-    addEnumItem(controls.scalarSource, tr("Intensity"), static_cast<int>(ScalarFieldSource::Intensity));
-    addEnumItem(controls.scalarSource, tr("Confidence"), static_cast<int>(ScalarFieldSource::Confidence));
-    form->addRow(tr("Scalar field"), controls.scalarSource);
+    controls.rainbowField = new QComboBox(section);
+    controls.rainbowField->setObjectName(objectName + QStringLiteral("RainbowField"));
+    configureFormCombo(controls.rainbowField);
+    addEnumItem(controls.rainbowField,
+                tr("Height / Z"),
+                static_cast<int>(ScalarFieldSource::Height));
+    addEnumItem(controls.rainbowField,
+                tr("Intensity"),
+                static_cast<int>(ScalarFieldSource::Intensity));
+    addEnumItem(controls.rainbowField,
+                tr("Confidence"),
+                static_cast<int>(ScalarFieldSource::Confidence));
+    colorForm->addRow(tr("Rainbow field"), controls.rainbowField);
 
-    controls.colorMap = new QComboBox(section);
-    controls.colorMap->setObjectName(objectName + QStringLiteral("ColorMap"));
-    addEnumItem(controls.colorMap, tr("Rainbow"), static_cast<int>(ColorMap::Rainbow));
-    addEnumItem(controls.colorMap, tr("Turbo"), static_cast<int>(ColorMap::Turbo));
-    addEnumItem(controls.colorMap, tr("Viridis"), static_cast<int>(ColorMap::Viridis));
-    addEnumItem(controls.colorMap, tr("Grayscale"), static_cast<int>(ColorMap::Grayscale));
-    form->addRow(tr("Color map"), controls.colorMap);
-
-    controls.scalarRangeMode = new QComboBox(section);
-    controls.scalarRangeMode->setObjectName(objectName + QStringLiteral("ScalarRangeMode"));
-    addEnumItem(controls.scalarRangeMode, tr("Per frame"), static_cast<int>(ScalarRangeMode::FrameAuto));
-    addEnumItem(controls.scalarRangeMode, tr("First frame"), static_cast<int>(ScalarRangeMode::FirstFrame));
-    addEnumItem(controls.scalarRangeMode, tr("Fixed"), static_cast<int>(ScalarRangeMode::Fixed));
-    form->addRow(tr("Scalar range"), controls.scalarRangeMode);
-
-    controls.fixedMin = createScalarSpinBox(section);
-    controls.fixedMin->setObjectName(objectName + QStringLiteral("FixedMin"));
-    controls.fixedMax = createScalarSpinBox(section);
-    controls.fixedMax->setObjectName(objectName + QStringLiteral("FixedMax"));
-    form->addRow(tr("Fixed minimum"), controls.fixedMin);
-    form->addRow(tr("Fixed maximum"), controls.fixedMax);
-
-    controls.missingDataFallback = new QComboBox(section);
-    controls.missingDataFallback->setObjectName(objectName + QStringLiteral("MissingDataFallback"));
-    addEnumItem(controls.missingDataFallback, tr("Automatic"), static_cast<int>(MissingColorDataFallback::Auto));
-    addEnumItem(controls.missingDataFallback, tr("Height"), static_cast<int>(MissingColorDataFallback::Height));
-    addEnumItem(controls.missingDataFallback, tr("Solid color"), static_cast<int>(MissingColorDataFallback::Solid));
-    addEnumItem(controls.missingDataFallback, tr("Invalid color"), static_cast<int>(MissingColorDataFallback::Invalid));
-    form->addRow(tr("Missing data fallback"), controls.missingDataFallback);
-
-    controls.solidColor = new QPushButton(section);
-    controls.solidColor->setObjectName(objectName + QStringLiteral("SolidColor"));
-    controls.invalidColor = new QPushButton(section);
-    controls.invalidColor->setObjectName(objectName + QStringLiteral("InvalidColor"));
-    form->addRow(tr("Solid color"), controls.solidColor);
-    form->addRow(tr("Invalid color"), controls.invalidColor);
+    auto* note = new QLabel(
+        tr("Shared by Range 2D, Surface, and Point Cloud. Automatic uses RGB when available; otherwise it uses the selected Rainbow field."),
+        section);
+    note->setObjectName(objectName + QStringLiteral("Note"));
+    note->setWordWrap(true);
+    layout->addWidget(note);
 
     populateMappingControls(settings, controls);
-    connect(controls.colorSource,
+    connect(controls.colorBy,
             QOverload<int>::of(&QComboBox::currentIndexChanged),
             this,
             [this, &controls](int)
             {
-                if (comboValue(controls.colorSource, ColorSource::Auto) == ColorSource::Scalar
-                    && controls.scalarSourceValue == ScalarFieldSource::Height)
-                {
-                    controls.scalarSourceValue = ScalarFieldSource::Scalar;
-                }
-                updateMappingEnabled(controls);
+                updateMappingControls(controls);
                 applySettings();
             });
-    connect(controls.scalarSource,
+    connect(controls.rainbowField,
             QOverload<int>::of(&QComboBox::currentIndexChanged),
             this,
             [this, &controls](int)
             {
-                controls.scalarSourceValue = comboValue(controls.scalarSource,
-                                                        controls.scalarSourceValue);
-                updateMappingEnabled(controls);
+                updateMappingControls(controls);
                 applySettings();
             });
-    connect(controls.colorMap,
-            QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, [this](int) { applySettings(); });
-    connect(controls.scalarRangeMode,
-            QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this,
-            [this, &controls](int)
-            {
-                updateMappingEnabled(controls);
-                applySettings();
-            });
-    connect(controls.fixedMin,
-            qOverload<double>(&QDoubleSpinBox::valueChanged),
-            this, [this](double) { applySettings(); });
-    connect(controls.fixedMax,
-            qOverload<double>(&QDoubleSpinBox::valueChanged),
-            this, [this](double) { applySettings(); });
-    connect(controls.missingDataFallback,
-            QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this,
-            [this, &controls](int)
-            {
-                updateMappingEnabled(controls);
-                applySettings();
-            });
-    connect(controls.solidColor, &QPushButton::clicked, this,
-            [this, button = controls.solidColor]() { chooseColor(button); });
-    connect(controls.invalidColor, &QPushButton::clicked, this,
-            [this, button = controls.invalidColor]() { chooseColor(button); });
-    updateMappingEnabled(controls);
+    updateMappingControls(controls);
     return section;
 }
 
@@ -367,10 +470,6 @@ QWidget* GraphicsSettingsPanel::createSurfacePage(QWidget* parent)
     page->setObjectName(QStringLiteral("GraphicsSettingsSurfacePage"));
     auto* layout = new QVBoxLayout(page);
     layout->setObjectName(QStringLiteral("GraphicsSettingsSurfacePageLayout"));
-    layout->addWidget(createMappingEditor(QStringLiteral("GraphicsSettingsSurfaceMapping"),
-                                           m_surfaceOptions,
-                                           m_surfaceMapping,
-                                           page));
 
     auto* rendering = new QWidget(page);
     rendering->setObjectName(QStringLiteral("GraphicsSettingsSurfaceRendering"));
@@ -402,6 +501,10 @@ QWidget* GraphicsSettingsPanel::createSurfacePage(QWidget* parent)
     m_surfaceWireframe->setObjectName(QStringLiteral("GraphicsSettingsSurfaceWireframe"));
     m_surfaceWireframe->setChecked(m_surfaceOptions.wireframe);
     form->addRow(m_surfaceWireframe);
+    m_surfaceBackfaceCulling = new QCheckBox(tr("Backface culling"), rendering);
+    m_surfaceBackfaceCulling->setObjectName(QStringLiteral("GraphicsSettingsSurfaceBackfaceCulling"));
+    m_surfaceBackfaceCulling->setChecked(m_surfaceOptions.backfaceCulling);
+    form->addRow(m_surfaceBackfaceCulling);
     connect(m_surfaceShading,
             QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int) { applySettings(); });
@@ -411,6 +514,8 @@ QWidget* GraphicsSettingsPanel::createSurfacePage(QWidget* parent)
     connect(m_surfaceShowEdges, &QCheckBox::toggled,
             this, [this](bool) { applySettings(); });
     connect(m_surfaceWireframe, &QCheckBox::toggled,
+            this, [this](bool) { applySettings(); });
+    connect(m_surfaceBackfaceCulling, &QCheckBox::toggled,
             this, [this](bool) { applySettings(); });
     layout->addWidget(rendering);
     layout->addStretch(1);
@@ -423,10 +528,6 @@ QWidget* GraphicsSettingsPanel::createPointCloudPage(QWidget* parent)
     page->setObjectName(QStringLiteral("GraphicsSettingsPointCloudPage"));
     auto* layout = new QVBoxLayout(page);
     layout->setObjectName(QStringLiteral("GraphicsSettingsPointCloudPageLayout"));
-    layout->addWidget(createMappingEditor(QStringLiteral("GraphicsSettingsPointCloudMapping"),
-                                           m_pointCloudOptions,
-                                           m_pointCloudMapping,
-                                           page));
 
     auto* rendering = new QWidget(page);
     rendering->setObjectName(QStringLiteral("GraphicsSettingsPointCloudRendering"));
@@ -447,102 +548,98 @@ QWidget* GraphicsSettingsPanel::createPointCloudPage(QWidget* parent)
     m_pointOpacity->setObjectName(QStringLiteral("GraphicsSettingsPointCloudOpacity"));
     m_pointOpacity->setValue(m_pointCloudOptions.opacity);
     form->addRow(tr("Opacity"), m_pointOpacity);
+    m_pointSpheres = new QCheckBox(tr("Render points as spheres"), rendering);
+    m_pointSpheres->setObjectName(QStringLiteral("GraphicsSettingsPointCloudSpheres"));
+    m_pointSpheres->setChecked(m_pointCloudOptions.renderPointsAsSpheres);
+    form->addRow(m_pointSpheres);
+    m_pointLighting = new QCheckBox(tr("Lighting"), rendering);
+    m_pointLighting->setObjectName(QStringLiteral("GraphicsSettingsPointCloudLighting"));
+    m_pointLighting->setChecked(m_pointCloudOptions.lighting);
+    form->addRow(m_pointLighting);
     connect(m_pointSize,
             qOverload<double>(&QDoubleSpinBox::valueChanged),
             this, [this](double) { applySettings(); });
     connect(m_pointOpacity,
             qOverload<double>(&QDoubleSpinBox::valueChanged),
             this, [this](double) { applySettings(); });
+    connect(m_pointSpheres, &QCheckBox::toggled,
+            this, [this](bool) { applySettings(); });
+    connect(m_pointLighting, &QCheckBox::toggled,
+            this, [this](bool) { applySettings(); });
     layout->addWidget(rendering);
     layout->addStretch(1);
     return page;
 }
 
-QWidget* GraphicsSettingsPanel::createRangePage(QWidget* parent)
-{
-    auto* page = new QWidget(parent);
-    page->setObjectName(QStringLiteral("GraphicsSettingsRangePage"));
-    auto* layout = new QVBoxLayout(page);
-    layout->setObjectName(QStringLiteral("GraphicsSettingsRangePageLayout"));
-    layout->addWidget(createMappingEditor(QStringLiteral("GraphicsSettingsRangeMapping"),
-                                           m_rangeOptions,
-                                           m_rangeMapping,
-                                           page));
-    auto* note = new QLabel(tr("The active Range, Intensity, or Confidence channel is selected from the view menu."),
-                            page);
-    note->setObjectName(QStringLiteral("GraphicsSettingsRangeChannelNote"));
-    note->setWordWrap(true);
-    layout->addWidget(note);
-    layout->addStretch(1);
-    return page;
-}
-
-void GraphicsSettingsPanel::populateMappingControls(const ColorMappingSettings& settings,
+void GraphicsSettingsPanel::populateMappingControls(const GraphicsColorOptions& settings,
                                                     MappingControls& controls)
 {
-    setComboValue(controls.colorSource, settings.colorMode);
-    setComboValue(controls.scalarSource, settings.scalarSource);
-    controls.scalarSourceValue = settings.scalarSource;
-    setComboValue(controls.colorMap, settings.colorMap);
-    setComboValue(controls.scalarRangeMode, settings.scalarRangeMode);
-    controls.fixedMin->setValue(settings.fixedScalarMin);
-    controls.fixedMax->setValue(settings.fixedScalarMax);
-    setComboValue(controls.missingDataFallback, settings.missingDataFallback);
-    setColorButton(controls.solidColor, settings.solidColor);
-    setColorButton(controls.invalidColor, settings.invalidColor);
+    setComboValue(controls.colorBy, colorByChoice(settings));
+    setComboValue(controls.rainbowField, settings.scalarSource);
 }
 
 void GraphicsSettingsPanel::readMappingControls(const MappingControls& controls,
-                                                ColorMappingSettings& settings) const
+                                                GraphicsColorOptions& settings) const
 {
-    settings.colorMode = comboValue(controls.colorSource, settings.colorMode);
-    settings.scalarSource = controls.scalarSourceValue;
-    settings.colorMap = comboValue(controls.colorMap, settings.colorMap);
-    settings.scalarRangeMode = comboValue(controls.scalarRangeMode, settings.scalarRangeMode);
-    settings.fixedScalarMin = controls.fixedMin->value();
-    settings.fixedScalarMax = controls.fixedMax->value();
-    settings.missingDataFallback = comboValue(controls.missingDataFallback,
-                                              settings.missingDataFallback);
-    settings.solidColor = colorButtonValue(controls.solidColor, settings.solidColor);
-    settings.invalidColor = colorButtonValue(controls.invalidColor, settings.invalidColor);
+    const ColorByChoice choice = comboValue(controls.colorBy, ColorByChoice::Automatic);
+    switch (choice)
+    {
+    case ColorByChoice::Automatic:
+        settings.colorMode = ColorMode::Automatic;
+        break;
+    case ColorByChoice::OriginalRgb:
+        settings.colorMode = ColorMode::Original;
+        break;
+    case ColorByChoice::Rainbow:
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarSource = comboValue(controls.rainbowField, settings.scalarSource);
+        break;
+    }
 }
 
-void GraphicsSettingsPanel::updateMappingEnabled(const MappingControls& controls) const
+void GraphicsSettingsPanel::updateMappingControls(const MappingControls& controls) const
 {
-    const ColorSource source = comboValue(controls.colorSource, ColorSource::Auto);
-    const ScalarRangeMode rangeMode = comboValue(controls.scalarRangeMode, ScalarRangeMode::FrameAuto);
-    const MissingColorDataFallback fallback = comboValue(
-        controls.missingDataFallback,
-        MissingColorDataFallback::Auto);
-    controls.scalarSource->setEnabled(source != ColorSource::Rgb && source != ColorSource::Solid);
-    setFormRowVisible(controls.form, controls.fixedMin, rangeMode == ScalarRangeMode::Fixed);
-    setFormRowVisible(controls.form, controls.fixedMax, rangeMode == ScalarRangeMode::Fixed);
-    setFormRowVisible(controls.form,
-                      controls.solidColor,
-                      source == ColorSource::Solid || fallback == MissingColorDataFallback::Solid);
-    setFormRowVisible(controls.form,
-                      controls.invalidColor,
-                      fallback == MissingColorDataFallback::Invalid);
-    controls.colorMap->setEnabled(source != ColorSource::Rgb && source != ColorSource::Solid);
+    const bool rainbow = comboValue(controls.colorBy, ColorByChoice::Automatic)
+        == ColorByChoice::Rainbow;
+    setFormRowVisible(controls.form, controls.rainbowField, rainbow);
 }
 
-void GraphicsSettingsPanel::chooseColor(QPushButton* button)
+void GraphicsSettingsPanel::populateRainbowRangeControls()
 {
-    if (button == nullptr)
+    if (m_rainbowRangeField == nullptr || m_rainbowRangeMin == nullptr
+        || m_rainbowRangeMax == nullptr)
     {
         return;
     }
 
-    const QColor current = button->property("colorValue").value<QColor>();
-    const QColor selected = QColorDialog::getColor(current,
-                                                   this,
-                                                   tr("Select color"),
-                                                   QColorDialog::ShowAlphaChannel);
-    if (selected.isValid())
+    m_selectedRainbowRangeKey = comboValue(m_rainbowRangeField,
+                                           RainbowRangeKey::Height);
+    const auto& range = m_displayOptions.rainbowManualRanges.at(m_selectedRainbowRangeKey);
+    m_rainbowRangeMin->setValue(range.minimum);
+    m_rainbowRangeMax->setValue(range.maximum);
+    if (m_rainbowRangeMinLabel != nullptr)
     {
-        button->setProperty("colorValue", selected);
-        button->setText(selected.name(QColor::HexRgb));
-        applySettings();
+        m_rainbowRangeMinLabel->setText(tr("Minimum (%1)")
+                                            .arg(rainbowRangeUnit(m_selectedRainbowRangeKey)));
+    }
+    if (m_rainbowRangeMaxLabel != nullptr)
+    {
+        m_rainbowRangeMaxLabel->setText(tr("Maximum (%1)")
+                                            .arg(rainbowRangeUnit(m_selectedRainbowRangeKey)));
+    }
+}
+
+void GraphicsSettingsPanel::updateRainbowRangeEnabled() const
+{
+    const auto mode = comboValue(m_rainbowRangeMode,
+                                 GraphicsDisplayOptions::RainbowRangeMode::Automatic);
+    const bool manual = mode == GraphicsDisplayOptions::RainbowRangeMode::Manual;
+    setFormRowVisible(m_rainbowRangeForm, m_rainbowRangeField, manual);
+    setFormRowVisible(m_rainbowRangeForm, m_rainbowRangeMin, manual);
+    setFormRowVisible(m_rainbowRangeForm, m_rainbowRangeMax, manual);
+    if (m_rainbowFirstFrame != nullptr)
+    {
+        m_rainbowFirstFrame->setEnabled(!manual);
     }
 }
 
@@ -554,16 +651,37 @@ void GraphicsSettingsPanel::applySettings()
     }
 
     m_displayOptions.fitOnUpdate = m_fitOnUpdate->isChecked();
-    readMappingControls(m_surfaceMapping, m_surfaceOptions);
+    m_displayOptions.rainbowRangeMode = comboValue(
+        m_rainbowRangeMode,
+        GraphicsDisplayOptions::RainbowRangeMode::Automatic);
+    m_selectedRainbowRangeKey = comboValue(m_rainbowRangeField,
+                                           RainbowRangeKey::Height);
+    auto& manualRange = m_displayOptions.rainbowManualRanges.at(m_selectedRainbowRangeKey);
+    manualRange.minimum = m_rainbowRangeMin->value();
+    manualRange.maximum = m_rainbowRangeMax->value();
+    m_displayOptions.rainbowRangeFirstFrame = m_rainbowFirstFrame->isChecked();
+
+    readMappingControls(m_colorMapping, m_displayOptions.colorOptions);
+    const auto applyColorOptions = [this](ColorMappingSettings& options)
+    {
+        options.colorMode = m_displayOptions.colorOptions.colorMode;
+        options.scalarSource = m_displayOptions.colorOptions.scalarSource;
+    };
+    applyColorOptions(m_rangeOptions);
+    applyColorOptions(m_surfaceOptions);
+    applyColorOptions(m_pointCloudOptions);
+
     m_surfaceOptions.shadingMode = comboValue(m_surfaceShading, m_surfaceOptions.shadingMode);
     m_surfaceOptions.opacity = m_surfaceOpacity->value();
     m_surfaceOptions.showEdges = m_surfaceShowEdges->isChecked();
     m_surfaceOptions.wireframe = m_surfaceWireframe->isChecked();
-    readMappingControls(m_pointCloudMapping, m_pointCloudOptions);
+    m_surfaceOptions.backfaceCulling = m_surfaceBackfaceCulling->isChecked();
+
     m_pointCloudOptions.pointSize = m_pointSize->value();
     m_pointCloudOptions.opacity = m_pointOpacity->value();
+    m_pointCloudOptions.renderPointsAsSpheres = m_pointSpheres->isChecked();
+    m_pointCloudOptions.lighting = m_pointLighting->isChecked();
 
-    readMappingControls(m_rangeMapping, m_rangeOptions);
     emit settingsApplied(m_displayOptions,
                           m_rangeOptions,
                           m_surfaceOptions,

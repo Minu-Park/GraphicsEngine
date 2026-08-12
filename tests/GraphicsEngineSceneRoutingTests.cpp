@@ -1,8 +1,10 @@
 #include "engine/GraphicsEngine.h"
 
+#include <QAction>
 #include <QFile>
 #include <QLabel>
 #include <QSignalSpy>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -78,6 +80,40 @@ private slots:
         const auto* summary = engine.findChild<QLabel*>(QStringLiteral("EngineStatusSummary"));
         QVERIFY(summary != nullptr);
         QCOMPARE(summary->text(), QStringLiteral("2x2"));
+    }
+
+    void settingsPanelFollowsActiveDisplayMode()
+    {
+        GraphicsEngine engine;
+        GraphicsScene3D scene;
+        scene.colorImage = makeColorImage();
+        scene.rangeFrame = makeRangeFrame();
+        engine.setScene3D(std::move(scene));
+        engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+
+        auto* tabs = engine.findChild<QTabWidget*>(QStringLiteral("GraphicsSettingsPanelTabs"));
+        QVERIFY(tabs != nullptr);
+        tabs->setCurrentIndex(2);
+
+        QAction* settingsAction = nullptr;
+        for (auto* action : engine.findChildren<QAction*>())
+        {
+            if (action->text() == QStringLiteral("Settings"))
+            {
+                settingsAction = action;
+                break;
+            }
+        }
+        QVERIFY(settingsAction != nullptr);
+        settingsAction->trigger();
+        auto* settingsPanel = engine.findChild<QWidget*>(QStringLiteral("GraphicsSettingsPanel"));
+        QVERIFY(settingsPanel != nullptr);
+        QVERIFY(!settingsPanel->isHidden());
+        QCOMPARE(tabs->currentIndex(), 0);
+
+        tabs->setCurrentIndex(2);
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+        QCOMPARE(tabs->currentIndex(), 0);
     }
 
     void pointCloudPreferenceSurvivesSurfaceMeshSnapshot()

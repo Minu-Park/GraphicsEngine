@@ -97,6 +97,35 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     return nullptr;
 }
 
+[[nodiscard]] RainbowRangeKey rainbowRangeKeyFor(
+    const RangeFrameChannel channel,
+    const RangeImageDisplayOptions& options) noexcept
+{
+    switch (options.scalarSource)
+    {
+    case ScalarFieldSource::Height:
+        return RainbowRangeKey::Height;
+    case ScalarFieldSource::Intensity:
+        return RainbowRangeKey::Intensity;
+    case ScalarFieldSource::Confidence:
+        return RainbowRangeKey::Confidence;
+    case ScalarFieldSource::Scalar:
+        switch (channel)
+        {
+        case RangeFrameChannel::Range:
+            // Range2D's range/depth channel shares the canonical Z domain
+            // used by Surface3D and PointCloud3D Height coloring.
+            return RainbowRangeKey::Height;
+        case RangeFrameChannel::Intensity:
+            return RainbowRangeKey::Intensity;
+        case RangeFrameChannel::Confidence:
+            return RainbowRangeKey::Confidence;
+        }
+    }
+
+    return RainbowRangeKey::Scalar;
+}
+
 [[nodiscard]] bool hasRgb(const RangeFrame& frame, const std::size_t pixelCount) noexcept
 {
     return frame.rgb.size() == pixelCount * 3U;
@@ -142,12 +171,6 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
         || !std::isfinite(value);
 }
 
-[[nodiscard]] std::array<double, 3> invalidOrSolidColor(
-    const RangeImageDisplayOptions& options,
-    const bool invalid) noexcept
-{
-    return invalid ? options.invalidColor : options.solidColor;
-}
 }
 
 QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
@@ -161,6 +184,12 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
 
     const std::size_t pixelCount = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
+    const RainbowRangeKey rangeKey = rainbowRangeKeyFor(channel, displayOpts);
+    if (m_hasPinnedRange && m_pinnedRangeKey != rangeKey)
+    {
+        m_hasPinnedRange = false;
+    }
+    m_pinnedRangeKey = rangeKey;
     const std::vector<float>* selectedValues = scalarValuesForOptions(frame, channel, displayOpts);
     std::vector<float> rawScalarFallback;
     if ((selectedValues == nullptr || selectedValues->size() != pixelCount)
@@ -183,67 +212,46 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
         && selectedValues->size() == pixelCount;
     const bool heightHasValues = frame.zValues.size() == pixelCount;
     const bool rgbAvailable = hasRgb(frame, pixelCount);
-    const ColorSource resolved = resolveColorSource(displayOpts,
-                                                    rgbAvailable,
-                                                    selectedHasValues,
-                                                    heightHasValues);
-    const bool invalidFallback = !isColorSourceAvailable(displayOpts.colorMode,
-                                                           rgbAvailable,
-                                                           selectedHasValues,
-                                                           heightHasValues)
-        && displayOpts.missingDataFallback == MissingColorDataFallback::Invalid;
-
+    const ResolvedColorSource resolved = resolveColorSource(displayOpts,
+                                                            rgbAvailable,
+                                                            selectedHasValues,
+                                                            heightHasValues);
     const std::vector<float>* mappedValues = selectedValues;
-    if (resolved == ColorSource::Height)
+    const bool rangeChannelUsesHeight = displayOpts.scalarSource == ScalarFieldSource::Scalar
+        && channel == RangeFrameChannel::Range;
+    if (resolved == ResolvedColorSource::Height
+        || (resolved == ResolvedColorSource::Scalar && rangeChannelUsesHeight))
     {
-        mappedValues = &frame.zValues;
+        rebuildHeightValues(frame, pixelCount);
+        mappedValues = &m_heightValues;
     }
 
     const bool mappedValuesAvailable = mappedValues != nullptr
         && mappedValues->size() == pixelCount;
-    const auto* rawValues = rawValuesForOptions(frame, channel, displayOpts);
-    const bool preserveAuxiliaryGrayscale = displayOpts.scalarSource == ScalarFieldSource::Scalar
-        && channel != RangeFrameChannel::Range;
-    const bool preserveNativeGrayscale = resolved == ColorSource::Scalar
-        && displayOpts.colorMap == ColorMap::Grayscale
-        && displayOpts.scalarRangeMode == ScalarRangeMode::FrameAuto
-        && mappedValuesAvailable
-        && ((rawValues != nullptr && rawValues->size() == pixelCount)
-            || preserveAuxiliaryGrayscale);
-    const bool useColorImage = resolved == ColorSource::Rgb
-        || (mappedValuesAvailable && displayOpts.colorMap != ColorMap::Grayscale)
-        || resolved == ColorSource::Solid;
+    const bool useColorImage = true;
 
-    ensureBuffer(frame.width,
-                 frame.height,
-                 useColorImage ? QImage::Format_RGB888 : QImage::Format_Grayscale16);
+    ensureBuffer(frame.width, frame.height, QImage::Format_RGB888);
     m_buffer.detach();
 
-    if (resolved == ColorSource::Solid || !mappedValuesAvailable)
+    if (resolved == ResolvedColorSource::Unavailable
+        || (resolved != ResolvedColorSource::Rgb && !mappedValuesAvailable))
     {
-        const auto color = invalidOrSolidColor(displayOpts, invalidFallback);
-        if (useColorImage)
-        {
+        const auto color = kInvalidDataColor;
 #pragma omp parallel for if(shouldParallelizeRows(frame.width, frame.height))
-            for (int y = 0; y < frame.height; ++y)
-            {
-                auto* line = m_buffer.scanLine(y);
-                for (int x = 0; x < frame.width; ++x)
-                {
-                    line[x * 3] = static_cast<uchar>(std::clamp(color[0], 0.0, 1.0) * 255.0 + 0.5);
-                    line[x * 3 + 1] = static_cast<uchar>(std::clamp(color[1], 0.0, 1.0) * 255.0 + 0.5);
-                    line[x * 3 + 2] = static_cast<uchar>(std::clamp(color[2], 0.0, 1.0) * 255.0 + 0.5);
-                }
-            }
-        }
-        else
+        for (int y = 0; y < frame.height; ++y)
         {
-            m_buffer.fill(0);
+            auto* line = m_buffer.scanLine(y);
+            for (int x = 0; x < frame.width; ++x)
+            {
+                line[x * 3] = static_cast<uchar>(std::clamp(color[0], 0.0, 1.0) * 255.0 + 0.5);
+                line[x * 3 + 1] = static_cast<uchar>(std::clamp(color[1], 0.0, 1.0) * 255.0 + 0.5);
+                line[x * 3 + 2] = static_cast<uchar>(std::clamp(color[2], 0.0, 1.0) * 255.0 + 0.5);
+            }
         }
         return m_buffer;
     }
 
-    if (resolved == ColorSource::Rgb && rgbAvailable)
+    if (resolved == ResolvedColorSource::Rgb && rgbAvailable)
     {
 #pragma omp parallel for if(shouldParallelizeRows(frame.width, frame.height))
         for (int y = 0; y < frame.height; ++y)
@@ -257,7 +265,7 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
                 const bool invalid = !frame.validMask.empty() && frame.validMask[index] == 0U;
                 if (invalid)
                 {
-                    const auto color = displayOpts.invalidColor;
+                    const auto color = kInvalidDataColor;
                     line[x * 3] = static_cast<uchar>(std::clamp(color[0], 0.0, 1.0) * 255.0 + 0.5);
                     line[x * 3 + 1] = static_cast<uchar>(std::clamp(color[1], 0.0, 1.0) * 255.0 + 0.5);
                     line[x * 3 + 2] = static_cast<uchar>(std::clamp(color[2], 0.0, 1.0) * 255.0 + 0.5);
@@ -276,8 +284,9 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     double displayMax = 1.0;
     if (displayOpts.scalarRangeMode == ScalarRangeMode::Fixed)
     {
-        displayMin = displayOpts.fixedScalarMin;
-        displayMax = displayOpts.fixedScalarMax;
+        const auto& range = displayOpts.rainbowRanges.at(rangeKey);
+        displayMin = range.minimum;
+        displayMax = range.maximum;
     }
     else if (displayOpts.scalarRangeMode == ScalarRangeMode::FirstFrame && m_hasPinnedRange)
     {
@@ -301,37 +310,6 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     displayMax = safeRangeMax(displayMin, displayMax);
     const double rangeSpan = displayMax - displayMin;
 
-    if (preserveNativeGrayscale)
-    {
-#pragma omp parallel for if(shouldParallelizeRows(frame.width, frame.height))
-        for (int y = 0; y < frame.height; ++y)
-        {
-            auto* line = reinterpret_cast<quint16*>(m_buffer.scanLine(y));
-            const std::size_t rowOffset = static_cast<std::size_t>(y)
-                * static_cast<std::size_t>(frame.width);
-            for (int x = 0; x < frame.width; ++x)
-            {
-                const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-                const float value = (*mappedValues)[index];
-                if (isInvalidSample(frame, index, value))
-                {
-                    line[x] = 0U;
-                }
-                else if (rawValues != nullptr && rawValues->size() == pixelCount)
-                {
-                    line[x] = rawValues->at(index);
-                }
-                else
-                {
-                    line[x] = static_cast<quint16>(std::clamp(static_cast<double>(value),
-                                                               0.0,
-                                                               65535.0));
-                }
-            }
-        }
-        return m_buffer;
-    }
-
     if (useColorImage)
     {
 #pragma omp parallel for if(shouldParallelizeRows(frame.width, frame.height))
@@ -346,35 +324,14 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
                 const float value = (*mappedValues)[index];
                 const bool invalid = isInvalidSample(frame, index, value);
                 const auto color = invalid
-                    ? displayOpts.invalidColor
-                    : sampleGraphicsColorMap(displayOpts.colorMap,
-                                             (static_cast<double>(value) - displayMin) / rangeSpan);
+                    ? kInvalidDataColor
+                    : sampleRainbow((static_cast<double>(value) - displayMin) / rangeSpan);
                 line[x * 3] = static_cast<uchar>(std::clamp(color[0], 0.0, 1.0) * 255.0 + 0.5);
                 line[x * 3 + 1] = static_cast<uchar>(std::clamp(color[1], 0.0, 1.0) * 255.0 + 0.5);
                 line[x * 3 + 2] = static_cast<uchar>(std::clamp(color[2], 0.0, 1.0) * 255.0 + 0.5);
             }
         }
         return m_buffer;
-    }
-
-#pragma omp parallel for if(shouldParallelizeRows(frame.width, frame.height))
-    for (int y = 0; y < frame.height; ++y)
-    {
-        auto* line = reinterpret_cast<quint16*>(m_buffer.scanLine(y));
-        const std::size_t rowOffset = static_cast<std::size_t>(y)
-            * static_cast<std::size_t>(frame.width);
-        for (int x = 0; x < frame.width; ++x)
-        {
-            const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-            const float value = (*mappedValues)[index];
-            if (isInvalidSample(frame, index, value))
-            {
-                line[x] = 0U;
-                continue;
-            }
-            const double normalized = (static_cast<double>(value) - displayMin) / rangeSpan;
-            line[x] = static_cast<quint16>(std::clamp(normalized, 0.0, 1.0) * 65535.0 + 0.5);
-        }
     }
 
     return m_buffer;
@@ -385,6 +342,16 @@ void RangeFrameImageConverter::resetPinnedRange()
     m_pinnedMin = 0.0F;
     m_pinnedMax = 1.0F;
     m_hasPinnedRange = false;
+}
+
+void RangeFrameImageConverter::rebuildHeightValues(const RangeFrame& frame,
+                                                   const std::size_t count)
+{
+    m_heightValues.resize(count);
+    for (std::size_t index = 0; index < count; ++index)
+    {
+        m_heightValues[index] = frame.worldZAt(index);
+    }
 }
 
 void RangeFrameImageConverter::scanMinMax(const std::vector<float>& values,

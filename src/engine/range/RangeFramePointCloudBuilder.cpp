@@ -32,7 +32,7 @@ namespace
 
 [[nodiscard]] float rangeFrameWorldZ(const RangeFrame& frame, const std::size_t index) noexcept
 {
-    return static_cast<float>(frame.zOffsetMm + static_cast<double>(frame.zValues[index]) * frame.zScaleMm);
+    return frame.worldZAt(index);
 }
 
 [[nodiscard]] bool isRenderablePoint(const RangeFrame& frame,

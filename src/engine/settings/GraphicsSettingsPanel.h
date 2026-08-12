@@ -9,8 +9,9 @@ class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
-class QPushButton;
+class QLabel;
 class QTabWidget;
+class QToolButton;
 
 class GraphicsSettingsPanel final : public QWidget
 {
@@ -28,6 +29,9 @@ public:
                     const SurfaceRenderOptions& surfaceOptions,
                     const PointCloudRenderOptions& pointCloudOptions);
 
+    /** Selects the settings tab associated with the active display mode. */
+    void setActiveDisplayMode(GraphicsDisplayMode mode);
+
 signals:
     void settingsApplied(GraphicsDisplayOptions displayOptions,
                           RangeImageDisplayOptions rangeOptions,
@@ -39,32 +43,24 @@ private:
     struct MappingControls
     {
         QFormLayout* form = nullptr;
-        QComboBox* colorSource = nullptr;
-        QComboBox* scalarSource = nullptr;
-        ScalarFieldSource scalarSourceValue = ScalarFieldSource::Scalar;
-        QComboBox* colorMap = nullptr;
-        QComboBox* scalarRangeMode = nullptr;
-        QDoubleSpinBox* fixedMin = nullptr;
-        QDoubleSpinBox* fixedMax = nullptr;
-        QComboBox* missingDataFallback = nullptr;
-        QPushButton* solidColor = nullptr;
-        QPushButton* invalidColor = nullptr;
+        QComboBox* colorBy = nullptr;
+        QComboBox* rainbowField = nullptr;
     };
 
     QWidget* createMappingEditor(const QString& objectName,
-                                 const ColorMappingSettings& settings,
+                                 const GraphicsColorOptions& settings,
                                  MappingControls& controls,
                                  QWidget* parent);
     QWidget* createGeneralPage(QWidget* parent);
     QWidget* createSurfacePage(QWidget* parent);
     QWidget* createPointCloudPage(QWidget* parent);
-    QWidget* createRangePage(QWidget* parent);
-    void populateMappingControls(const ColorMappingSettings& settings,
+    void populateMappingControls(const GraphicsColorOptions& settings,
                                  MappingControls& controls);
     void readMappingControls(const MappingControls& controls,
-                             ColorMappingSettings& settings) const;
-    void updateMappingEnabled(const MappingControls& controls) const;
-    void chooseColor(QPushButton* button);
+                             GraphicsColorOptions& settings) const;
+    void updateMappingControls(const MappingControls& controls) const;
+    void populateRainbowRangeControls();
+    void updateRainbowRangeEnabled() const;
     void applySettings();
 
     GraphicsDisplayOptions m_displayOptions;
@@ -73,15 +69,25 @@ private:
     PointCloudRenderOptions m_pointCloudOptions;
 
     QCheckBox* m_fitOnUpdate = nullptr;
+    QFormLayout* m_rainbowRangeForm = nullptr;
+    QComboBox* m_rainbowRangeMode = nullptr;
+    QComboBox* m_rainbowRangeField = nullptr;
+    QDoubleSpinBox* m_rainbowRangeMin = nullptr;
+    QDoubleSpinBox* m_rainbowRangeMax = nullptr;
+    QLabel* m_rainbowRangeMinLabel = nullptr;
+    QLabel* m_rainbowRangeMaxLabel = nullptr;
+    QCheckBox* m_rainbowFirstFrame = nullptr;
+    RainbowRangeKey m_selectedRainbowRangeKey = RainbowRangeKey::Height;
     QTabWidget* m_tabs = nullptr;
-    MappingControls m_surfaceMapping;
-    MappingControls m_pointCloudMapping;
-    MappingControls m_rangeMapping;
+    MappingControls m_colorMapping;
     QComboBox* m_surfaceShading = nullptr;
     QDoubleSpinBox* m_surfaceOpacity = nullptr;
     QCheckBox* m_surfaceShowEdges = nullptr;
     QCheckBox* m_surfaceWireframe = nullptr;
+    QCheckBox* m_surfaceBackfaceCulling = nullptr;
     QDoubleSpinBox* m_pointSize = nullptr;
     QDoubleSpinBox* m_pointOpacity = nullptr;
+    QCheckBox* m_pointSpheres = nullptr;
+    QCheckBox* m_pointLighting = nullptr;
     bool m_updatingControls = false;
 };

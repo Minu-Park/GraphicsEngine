@@ -137,12 +137,18 @@ struct StatisticsAccumulator
         return std::nullopt;
     }
 
+    if (channel == RangeFrameChannel::Range)
+    {
+        const float value = frame.worldZAt(index);
+        return std::isfinite(value) ? std::optional<double>(static_cast<double>(value))
+                                    : std::nullopt;
+    }
+
     const std::vector<float>* values = nullptr;
     switch (channel)
     {
     case RangeFrameChannel::Range:
-        values = &frame.zValues;
-        break;
+        return std::nullopt;
     case RangeFrameChannel::Intensity:
         values = &frame.intensity;
         break;

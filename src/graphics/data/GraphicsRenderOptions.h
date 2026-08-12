@@ -1,39 +1,38 @@
 #pragma once
 
+#include "graphics/data/GraphicsRainbowRange.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 
-enum class ColorSource
+/**
+ * @brief Selects whether color comes from the original RGB payload or a scalar
+ * field mapped through the shared Rainbow ramp.
+ */
+enum class ColorMode
 {
-    Auto,
+    Automatic,
+    Original,
+    Rainbow
+};
+
+/**
+ * @brief The source selected after the availability/fallback policy is resolved.
+ */
+enum class ResolvedColorSource
+{
+    Unavailable,
     Rgb,
     Scalar,
-    Height,
-    Solid
-};
-
-enum class ColorMap
-{
-    Rainbow,
-    Turbo,
-    Viridis,
-    Grayscale
-};
-
-enum class MissingColorDataFallback
-{
-    Auto,
-    Height,
-    Solid,
-    Invalid
+    Height
 };
 
 enum class ScalarFieldSource
 {
     Height,
-    Scalar,
+    Scalar, // Named/active scalar field; retained for generic and Range2D compatibility.
     Intensity,
     Confidence
 };
@@ -45,159 +44,148 @@ enum class ScalarRangeMode
     Fixed
 };
 
-using SurfaceColorMode = ColorSource;
+using SurfaceColorMode = ColorMode;
 using SurfaceScalarRangeMode = ScalarRangeMode;
 using RangeImageScalarRangeMode = ScalarRangeMode;
 
 /**
- * @brief Shared color-selection policy used independently by each display path.
+ * @brief Color policy shared by Range2D, Surface3D, and PointCloud3D.
  *
- * The containing Surface, PointCloud, or Range2D options own separate instances
- * of this value. Only the policy vocabulary and color-map sampler are shared.
+ * Range policy and field availability are synchronized by GraphicsEngine;
+ * this type contains only the user-facing source selection.
  */
-struct ColorMappingSettings
+struct GraphicsColorOptions
 {
-    ColorSource colorMode = ColorSource::Auto;
+    ColorMode colorMode = ColorMode::Automatic;
     ScalarFieldSource scalarSource = ScalarFieldSource::Height;
-    ColorMap colorMap = ColorMap::Rainbow;
-    ScalarRangeMode scalarRangeMode = ScalarRangeMode::FrameAuto;
-    MissingColorDataFallback missingDataFallback = MissingColorDataFallback::Auto;
-    double fixedScalarMin = 0.0;
-    double fixedScalarMax = 1.0;
-    std::array<double, 3> solidColor{0.82, 0.82, 0.86};
-    std::array<double, 3> invalidColor{0.95, 0.15, 0.75};
 };
 
-[[nodiscard]] inline bool isColorSourceAvailable(const ColorSource source,
-                                                  const bool hasRgb,
-                                                  const bool hasScalar,
-                                                  const bool hasHeight) noexcept
+/**
+ * @brief Render-path mirror of the shared color-selection policy.
+ *
+ * Rainbow is the only numeric color ramp. GraphicsDisplayOptions owns the
+ * public source selection and GraphicsEngine synchronizes this mirror into
+ * each render path together with the global range policy.
+ */
+struct ColorMappingSettings : GraphicsColorOptions
 {
-    switch (source)
+    ScalarRangeMode scalarRangeMode = ScalarRangeMode::FrameAuto;
+    RainbowRangeSet rainbowRanges;
+};
+
+inline constexpr std::array<double, 3> kInvalidDataColor{0.0, 0.0, 0.0};
+
+[[nodiscard]] inline bool isColorModeAvailable(const ColorMappingSettings& settings,
+                                                const bool hasRgb,
+                                                const bool hasScalar,
+                                                const bool hasHeight) noexcept
+{
+    switch (settings.colorMode)
     {
-    case ColorSource::Auto:
+    case ColorMode::Automatic:
         return hasRgb || hasScalar || hasHeight;
-    case ColorSource::Rgb:
+    case ColorMode::Original:
         return hasRgb;
-    case ColorSource::Scalar:
-        return hasScalar;
-    case ColorSource::Height:
-        return hasHeight;
-    case ColorSource::Solid:
-        return true;
+    case ColorMode::Rainbow:
+        return settings.scalarSource == ScalarFieldSource::Height ? hasHeight : hasScalar;
     }
 
     return false;
 }
 
 /**
- * @brief Resolves the actual source without retaining a stale source from a prior frame.
+ * @brief Resolves a display source without retaining a stale source from a prior frame.
+ *
+ * Explicit Rainbow never falls back to RGB. When the selected scalar is
+ * unavailable, Automatic chooses another available numeric field while
+ * explicit Original/Rainbow choices resolve to the black invalid-data color.
  */
-[[nodiscard]] inline ColorSource resolveColorSource(const ColorMappingSettings& settings,
-                                                    const bool hasRgb,
-                                                    const bool hasScalar,
-                                                    const bool hasHeight) noexcept
+[[nodiscard]] inline ResolvedColorSource resolveColorSource(const ColorMappingSettings& settings,
+                                                              const bool hasRgb,
+                                                              const bool hasScalar,
+                                                              const bool hasHeight) noexcept
 {
-    const auto resolveAutomatically = [=]() noexcept
+    const auto resolveNumeric = [=]() noexcept
     {
-        if (hasRgb)
-        {
-            return ColorSource::Rgb;
-        }
         if (hasScalar)
         {
-            return ColorSource::Scalar;
+            return ResolvedColorSource::Scalar;
         }
         if (hasHeight)
         {
-            return ColorSource::Height;
+            return ResolvedColorSource::Height;
         }
-        return ColorSource::Solid;
+        return ResolvedColorSource::Unavailable;
     };
 
-    if (isColorSourceAvailable(settings.colorMode, hasRgb, hasScalar, hasHeight))
+    switch (settings.colorMode)
     {
-        if (settings.colorMode == ColorSource::Auto)
+    case ColorMode::Automatic:
+        if (hasRgb)
         {
-            return resolveAutomatically();
+            return ResolvedColorSource::Rgb;
         }
-        return settings.colorMode;
+        return resolveNumeric();
+
+    case ColorMode::Original:
+        if (hasRgb)
+        {
+            return ResolvedColorSource::Rgb;
+        }
+        break;
+
+    case ColorMode::Rainbow:
+        if (settings.scalarSource == ScalarFieldSource::Height)
+        {
+            if (hasHeight)
+            {
+                return ResolvedColorSource::Height;
+            }
+        }
+        else if (hasScalar)
+        {
+            return ResolvedColorSource::Scalar;
+        }
+        break;
     }
 
-    switch (settings.missingDataFallback)
-    {
-    case MissingColorDataFallback::Auto:
-        return resolveAutomatically();
-    case MissingColorDataFallback::Height:
-        return hasHeight ? ColorSource::Height : ColorSource::Solid;
-    case MissingColorDataFallback::Solid:
-    case MissingColorDataFallback::Invalid:
-        return ColorSource::Solid;
-    }
-
-    return ColorSource::Solid;
+    return ResolvedColorSource::Unavailable;
 }
 
-[[nodiscard]] inline std::array<double, 3> sampleGraphicsColorMap(const ColorMap colorMap,
-                                                                    const double normalized) noexcept
+[[nodiscard]] inline RainbowRangeKey rainbowRangeKeyFor(
+    const ScalarFieldSource source) noexcept
+{
+    switch (source)
+    {
+    case ScalarFieldSource::Height:
+        return RainbowRangeKey::Height;
+    case ScalarFieldSource::Scalar:
+        return RainbowRangeKey::Scalar;
+    case ScalarFieldSource::Intensity:
+        return RainbowRangeKey::Intensity;
+    case ScalarFieldSource::Confidence:
+        return RainbowRangeKey::Confidence;
+    }
+
+    return RainbowRangeKey::Scalar;
+}
+
+[[nodiscard]] inline std::array<double, 3> sampleRainbow(const double normalized) noexcept
 {
     const double value = std::clamp(normalized, 0.0, 1.0);
-
-    if (colorMap == ColorMap::Grayscale)
+    const double hue = (2.0 / 3.0) * (1.0 - value);
+    const double scaledHue = hue * 6.0;
+    const int sector = static_cast<int>(std::floor(scaledHue)) % 6;
+    const double fraction = scaledHue - std::floor(scaledHue);
+    switch (sector)
     {
-        return {value, value, value};
+    case 0: return {1.0, fraction, 0.0};
+    case 1: return {1.0 - fraction, 1.0, 0.0};
+    case 2: return {0.0, 1.0, fraction};
+    case 3: return {0.0, 1.0 - fraction, 1.0};
+    case 4: return {fraction, 0.0, 1.0};
+    default: return {1.0, 0.0, 1.0 - fraction};
     }
-
-    if (colorMap == ColorMap::Rainbow)
-    {
-        const double hue = (2.0 / 3.0) * (1.0 - value);
-        const double scaledHue = hue * 6.0;
-        const int sector = static_cast<int>(std::floor(scaledHue)) % 6;
-        const double fraction = scaledHue - std::floor(scaledHue);
-        switch (sector)
-        {
-        case 0: return {1.0, fraction, 0.0};
-        case 1: return {1.0 - fraction, 1.0, 0.0};
-        case 2: return {0.0, 1.0, fraction};
-        case 3: return {0.0, 1.0 - fraction, 1.0};
-        case 4: return {fraction, 0.0, 1.0};
-        default: return {1.0, 0.0, 1.0 - fraction};
-        }
-    }
-
-    const auto interpolate = [value](const auto& points) noexcept
-    {
-        const double scaled = value * static_cast<double>(points.size() - 1U);
-        const std::size_t index = std::min<std::size_t>(
-            static_cast<std::size_t>(scaled), points.size() - 2U);
-        const double fraction = scaled - static_cast<double>(index);
-        return std::array<double, 3>{
-            points[index][0] + (points[index + 1U][0] - points[index][0]) * fraction,
-            points[index][1] + (points[index + 1U][1] - points[index][1]) * fraction,
-            points[index][2] + (points[index + 1U][2] - points[index][2]) * fraction};
-    };
-
-    if (colorMap == ColorMap::Viridis)
-    {
-        static constexpr std::array<std::array<double, 3>, 6> points{{
-            {0.267, 0.005, 0.329},
-            {0.283, 0.141, 0.458},
-            {0.254, 0.265, 0.530},
-            {0.163, 0.471, 0.558},
-            {0.478, 0.715, 0.518},
-            {0.993, 0.906, 0.144}}};
-        return interpolate(points);
-    }
-
-    static constexpr std::array<std::array<double, 3>, 7> points{{
-        {0.190, 0.071, 0.232},
-        {0.276, 0.264, 0.553},
-        {0.146, 0.529, 0.761},
-        {0.116, 0.745, 0.678},
-        {0.478, 0.820, 0.318},
-        {0.906, 0.706, 0.196},
-        {0.941, 0.145, 0.102}}};
-    return interpolate(points);
 }
 
 enum class SurfaceShadingMode
@@ -221,9 +209,8 @@ struct PointCloudRenderOptions : ColorMappingSettings
 {
     PointCloudRenderOptions()
     {
-        colorMode = ColorSource::Auto;
+        colorMode = ColorMode::Automatic;
         scalarSource = ScalarFieldSource::Intensity;
-        solidColor = {0.90, 0.90, 0.95};
     }
 
     double pointSize = 1.0;
@@ -236,8 +223,7 @@ struct RangeImageDisplayOptions : ColorMappingSettings
 {
     RangeImageDisplayOptions()
     {
-        colorMode = ColorSource::Scalar;
-        colorMap = ColorMap::Grayscale;
-        scalarSource = ScalarFieldSource::Scalar;
+        colorMode = ColorMode::Rainbow;
+        scalarSource = ScalarFieldSource::Height;
     }
 };

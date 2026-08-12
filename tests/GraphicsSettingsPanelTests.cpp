@@ -1,5 +1,6 @@
 #include "engine/settings/GraphicsSettingsPanel.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -30,26 +31,51 @@ private slots:
         auto* tabs = panel.findChild<QTabWidget*>(QStringLiteral("GraphicsSettingsPanelTabs"));
         QVERIFY(tabs != nullptr);
         QCOMPARE(tabs->tabText(0), QStringLiteral("Display"));
-        QCOMPARE(tabs->tabText(1), QStringLiteral("Range 2D"));
-        QCOMPARE(tabs->tabText(2), QStringLiteral("Surface"));
-        QCOMPARE(tabs->tabText(3), QStringLiteral("Point Cloud"));
+        QCOMPARE(tabs->count(), 3);
+        QCOMPARE(tabs->tabText(1), QStringLiteral("Surface"));
+        QCOMPARE(tabs->tabText(2), QStringLiteral("Point Cloud"));
         QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsRangeMappingScalarFieldName")) == nullptr);
         QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsSurfaceMappingScalarFieldName")) == nullptr);
         QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsPointCloudMappingScalarFieldName")) == nullptr);
 
-        const QStringList mappingNames{
-            QStringLiteral("GraphicsSettingsRangeMappingScalarSource"),
-            QStringLiteral("GraphicsSettingsSurfaceMappingScalarSource"),
-            QStringLiteral("GraphicsSettingsPointCloudMappingScalarSource")};
-        for (const QString& name : mappingNames)
-        {
-            auto* scalarSource = panel.findChild<QComboBox*>(name);
-            QVERIFY(scalarSource != nullptr);
-            QVERIFY(scalarSource->findData(static_cast<int>(ScalarFieldSource::Height)) < 0);
-        }
-        QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsSurfaceBackfaceCulling")) == nullptr);
-        QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsPointCloudSpheres")) == nullptr);
-        QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsPointCloudLighting")) == nullptr);
+        auto* colorBy = panel.findChild<QComboBox*>(
+            QStringLiteral("GraphicsSettingsColorMappingColorBy"));
+        QVERIFY(colorBy != nullptr);
+        QCOMPARE(colorBy->count(), 3);
+        QVERIFY(colorBy->findText(QStringLiteral("Automatic")) >= 0);
+        QVERIFY(colorBy->findText(QStringLiteral("Original RGB")) >= 0);
+        QVERIFY(colorBy->findText(QStringLiteral("Rainbow")) >= 0);
+        QVERIFY(colorBy->toolTip().contains(QStringLiteral("otherwise")));
+        auto* rainbowField = panel.findChild<QComboBox*>(
+            QStringLiteral("GraphicsSettingsColorMappingRainbowField"));
+        QVERIFY(rainbowField != nullptr);
+        QCOMPARE(rainbowField->count(), 3);
+        QVERIFY(rainbowField->findText(QStringLiteral("Height / Z")) >= 0);
+        QVERIFY(rainbowField->findText(QStringLiteral("Intensity")) >= 0);
+        QVERIFY(rainbowField->findText(QStringLiteral("Confidence")) >= 0);
+        QVERIFY(rainbowField->findText(QStringLiteral("Current channel")) < 0);
+        QVERIFY(rainbowField->findText(QStringLiteral("Scalar field")) < 0);
+        QVERIFY(rainbowField->isHidden());
+        QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsColorMappingMissingDataFallback")) == nullptr);
+        QVERIFY(panel.findChild<QToolButton*>(QStringLiteral("GraphicsSettingsColorMappingAdvancedToggle")) == nullptr);
+        QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsColorMappingInvalidColor")) == nullptr);
+        auto* firstFrame = panel.findChild<QCheckBox*>(
+            QStringLiteral("GraphicsSettingsRainbowRangeFirstFrame"));
+        QVERIFY(firstFrame != nullptr);
+        QVERIFY(!firstFrame->isHidden());
+        QVERIFY(panel.findChild<QComboBox*>(
+                     QStringLiteral("GraphicsSettingsRainbowRangeField")) != nullptr);
+        QVERIFY(panel.findChild<QComboBox*>(
+                     QStringLiteral("GraphicsSettingsRainbowRangeField"))
+                    ->findText(QStringLiteral("Range (mm)")) < 0);
+        QVERIFY(panel.findChild<QComboBox*>(
+                     QStringLiteral("GraphicsSettingsRainbowRangeField"))
+                    ->findText(QStringLiteral("Scalar field (native)")) < 0);
+        QVERIFY(panel.findChild<QToolButton*>(
+                     QStringLiteral("GraphicsSettingsRainbowRangeAdvancedToggle")) == nullptr);
+        QVERIFY(panel.findChild<QCheckBox*>(QStringLiteral("GraphicsSettingsSurfaceBackfaceCulling")) != nullptr);
+        QVERIFY(panel.findChild<QCheckBox*>(QStringLiteral("GraphicsSettingsPointCloudSpheres")) != nullptr);
+        QVERIFY(panel.findChild<QCheckBox*>(QStringLiteral("GraphicsSettingsPointCloudLighting")) != nullptr);
         QCOMPARE(panel.minimumWidth(), 288);
 
         const auto scalarSpinBoxes = panel.findChildren<QDoubleSpinBox*>();
@@ -65,23 +91,40 @@ private slots:
         QCOMPARE(closeSpy.count(), 1);
     }
 
-    void fixedRangeRowsDoNotInflatePanelWidth()
+    void activeDisplayModeSelectsTab()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        auto* tabs = panel.findChild<QTabWidget*>(QStringLiteral("GraphicsSettingsPanelTabs"));
+        QVERIFY(tabs != nullptr);
+
+        panel.setActiveDisplayMode(GraphicsDisplayMode::Range2D);
+        QCOMPARE(tabs->currentIndex(), 0);
+        panel.setActiveDisplayMode(GraphicsDisplayMode::Surface3D);
+        QCOMPARE(tabs->currentIndex(), 1);
+        panel.setActiveDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        QCOMPARE(tabs->currentIndex(), 2);
+        panel.setActiveDisplayMode(GraphicsDisplayMode::Image2D);
+        QCOMPARE(tabs->currentIndex(), 0);
+    }
+
+    void manualRainbowRangeRowsDoNotInflatePanelWidth()
     {
         GraphicsSettingsPanel panel({}, {}, {}, {});
         const int beforeWidth = panel.sizeHint().width();
 
         auto* rangeMode = panel.findChild<QComboBox*>(
-            QStringLiteral("GraphicsSettingsRangeMappingScalarRangeMode"));
+            QStringLiteral("GraphicsSettingsRainbowRangeMode"));
         QVERIFY(rangeMode != nullptr);
-        const int fixedIndex = rangeMode->findData(static_cast<int>(ScalarRangeMode::Fixed));
+        const int fixedIndex = rangeMode->findData(
+            static_cast<int>(GraphicsDisplayOptions::RainbowRangeMode::Manual));
         QVERIFY(fixedIndex >= 0);
         rangeMode->setCurrentIndex(fixedIndex);
         QCoreApplication::processEvents();
 
         QVERIFY(!panel.findChild<QDoubleSpinBox*>(
-                      QStringLiteral("GraphicsSettingsRangeMappingFixedMin"))->isHidden());
+                      QStringLiteral("GraphicsSettingsRainbowRangeMinimum"))->isHidden());
         QVERIFY(!panel.findChild<QDoubleSpinBox*>(
-                      QStringLiteral("GraphicsSettingsRangeMappingFixedMax"))->isHidden());
+                      QStringLiteral("GraphicsSettingsRainbowRangeMaximum"))->isHidden());
         QCOMPARE(panel.sizeHint().width(), beforeWidth);
     }
 
@@ -89,30 +132,138 @@ private slots:
     {
         GraphicsSettingsPanel panel({}, {}, {}, {});
         int applyCount = 0;
+        SurfaceRenderOptions latestSurface;
+        PointCloudRenderOptions latestPointCloud;
         connect(&panel,
                 &GraphicsSettingsPanel::settingsApplied,
                 &panel,
-                [&applyCount](const GraphicsDisplayOptions&,
+                [&applyCount, &latestSurface, &latestPointCloud](const GraphicsDisplayOptions&,
                               const RangeImageDisplayOptions&,
-                              const SurfaceRenderOptions&,
-                              const PointCloudRenderOptions&)
+                              const SurfaceRenderOptions& surface,
+                              const PointCloudRenderOptions& pointCloud)
                 {
                     ++applyCount;
+                    latestSurface = surface;
+                    latestPointCloud = pointCloud;
                 });
 
-        auto* colorMap = panel.findChild<QComboBox*>(
-            QStringLiteral("GraphicsSettingsSurfaceMappingColorMap"));
-        QVERIFY(colorMap != nullptr);
-        const int turboIndex = colorMap->findData(static_cast<int>(ColorMap::Turbo));
-        QVERIFY(turboIndex >= 0);
-        colorMap->setCurrentIndex(turboIndex);
+        auto* colorBy = panel.findChild<QComboBox*>(
+            QStringLiteral("GraphicsSettingsColorMappingColorBy"));
+        QVERIFY(colorBy != nullptr);
+        const int rainbowIndex = colorBy->findText(QStringLiteral("Rainbow"));
+        QVERIFY(rainbowIndex >= 0);
+        colorBy->setCurrentIndex(rainbowIndex);
+        auto* rainbowField = panel.findChild<QComboBox*>(
+            QStringLiteral("GraphicsSettingsColorMappingRainbowField"));
+        QVERIFY(rainbowField != nullptr);
+        QVERIFY(!rainbowField->isHidden());
 
         auto* opacity = panel.findChild<QDoubleSpinBox*>(
             QStringLiteral("GraphicsSettingsSurfaceOpacity"));
         QVERIFY(opacity != nullptr);
         opacity->setValue(0.5);
 
+        auto* backfaceCulling = panel.findChild<QCheckBox*>(
+            QStringLiteral("GraphicsSettingsSurfaceBackfaceCulling"));
+        auto* spheres = panel.findChild<QCheckBox*>(
+            QStringLiteral("GraphicsSettingsPointCloudSpheres"));
+        auto* lighting = panel.findChild<QCheckBox*>(
+            QStringLiteral("GraphicsSettingsPointCloudLighting"));
+        QVERIFY(backfaceCulling != nullptr);
+        QVERIFY(spheres != nullptr);
+        QVERIFY(lighting != nullptr);
+        backfaceCulling->setChecked(true);
+        spheres->setChecked(true);
+        lighting->setChecked(true);
+
         QVERIFY(applyCount >= 2);
+        QVERIFY(latestSurface.backfaceCulling);
+        QVERIFY(latestPointCloud.renderPointsAsSpheres);
+        QVERIFY(latestPointCloud.lighting);
+    }
+
+    void sharedRainbowFieldAppliesToAllDisplayOptions()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        GraphicsDisplayOptions latestDisplay;
+        RangeImageDisplayOptions latestRange;
+        SurfaceRenderOptions latestSurface;
+        PointCloudRenderOptions latestPointCloud;
+        connect(&panel,
+                &GraphicsSettingsPanel::settingsApplied,
+                &panel,
+                [&latestDisplay, &latestRange, &latestSurface, &latestPointCloud](
+                    const GraphicsDisplayOptions& display,
+                    const RangeImageDisplayOptions& range,
+                    const SurfaceRenderOptions& surface,
+                    const PointCloudRenderOptions& pointCloud)
+                {
+                    latestDisplay = display;
+                    latestRange = range;
+                    latestSurface = surface;
+                    latestPointCloud = pointCloud;
+                });
+
+        auto* colorBy = panel.findChild<QComboBox*>(
+            QStringLiteral("GraphicsSettingsColorMappingColorBy"));
+        QVERIFY(colorBy != nullptr);
+        colorBy->setCurrentIndex(colorBy->findText(QStringLiteral("Rainbow")));
+
+        auto* rainbowField = panel.findChild<QComboBox*>(
+            QStringLiteral("GraphicsSettingsColorMappingRainbowField"));
+        QVERIFY(rainbowField != nullptr);
+        const int intensityIndex = rainbowField->findData(
+            static_cast<int>(ScalarFieldSource::Intensity));
+        QVERIFY(intensityIndex >= 0);
+        rainbowField->setCurrentIndex(intensityIndex);
+        QCOMPARE(latestDisplay.colorOptions.scalarSource, ScalarFieldSource::Intensity);
+        QCOMPARE(latestRange.scalarSource, ScalarFieldSource::Intensity);
+        QCOMPARE(latestSurface.scalarSource, ScalarFieldSource::Intensity);
+        QCOMPARE(latestPointCloud.scalarSource, ScalarFieldSource::Intensity);
+
+        const int confidenceIndex = rainbowField->findData(
+            static_cast<int>(ScalarFieldSource::Confidence));
+        QVERIFY(confidenceIndex >= 0);
+        rainbowField->setCurrentIndex(confidenceIndex);
+        QCOMPARE(latestDisplay.colorOptions.scalarSource, ScalarFieldSource::Confidence);
+        QCOMPARE(latestRange.scalarSource, ScalarFieldSource::Confidence);
+        QCOMPARE(latestSurface.scalarSource, ScalarFieldSource::Confidence);
+        QCOMPARE(latestPointCloud.scalarSource, ScalarFieldSource::Confidence);
+    }
+
+    void rainbowRangeIsPerField()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        GraphicsDisplayOptions latest;
+        connect(&panel,
+                &GraphicsSettingsPanel::settingsApplied,
+                &panel,
+                [&latest](const GraphicsDisplayOptions& displayOptions,
+                          const RangeImageDisplayOptions&,
+                          const SurfaceRenderOptions&,
+                          const PointCloudRenderOptions&)
+                {
+                    latest = displayOptions;
+                });
+
+        auto* rangeMode = panel.findChild<QComboBox*>(
+            QStringLiteral("GraphicsSettingsRainbowRangeMode"));
+        QVERIFY(rangeMode != nullptr);
+        rangeMode->setCurrentIndex(rangeMode->findData(
+            static_cast<int>(GraphicsDisplayOptions::RainbowRangeMode::Manual)));
+        auto* rangeField = panel.findChild<QComboBox*>(
+            QStringLiteral("GraphicsSettingsRainbowRangeField"));
+        QVERIFY(rangeField != nullptr);
+        rangeField->setCurrentIndex(rangeField->findData(
+            static_cast<int>(RainbowRangeKey::Intensity)));
+        panel.findChild<QDoubleSpinBox*>(QStringLiteral("GraphicsSettingsRainbowRangeMinimum"))
+            ->setValue(-5.0);
+        panel.findChild<QDoubleSpinBox*>(QStringLiteral("GraphicsSettingsRainbowRangeMaximum"))
+            ->setValue(25.0);
+
+        QCOMPARE(latest.rainbowRangeMode, GraphicsDisplayOptions::RainbowRangeMode::Manual);
+        QCOMPARE(latest.rainbowManualRanges.at(RainbowRangeKey::Intensity).minimum, -5.0);
+        QCOMPARE(latest.rainbowManualRanges.at(RainbowRangeKey::Intensity).maximum, 25.0);
     }
 
 };

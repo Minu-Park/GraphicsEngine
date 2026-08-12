@@ -10,6 +10,7 @@
 
 #include "GraphicsImage.h"
 #include "graphics/data/GraphicsData.h"
+#include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QImage>
 
@@ -183,4 +184,15 @@ struct GraphicsScene3D
 struct GraphicsDisplayOptions
 {
     bool fitOnUpdate = false;
+    /** Shared color source for Range2D, Surface3D, and PointCloud3D. */
+    GraphicsColorOptions colorOptions;
+    enum class RainbowRangeMode
+    {
+        Automatic,
+        Manual
+    };
+
+    RainbowRangeMode rainbowRangeMode = RainbowRangeMode::Automatic;
+    bool rainbowRangeFirstFrame = false;
+    RainbowRangeSet rainbowManualRanges;
 };

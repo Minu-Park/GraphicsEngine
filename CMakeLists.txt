@@ -101,6 +101,7 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/analysis/AnalysisPanelManager.h
     src/engine/analysis/AnalysisTypes.h
     src/graphics/data/GraphicsData.h
+    src/graphics/data/GraphicsRainbowRange.h
     src/graphics/data/GraphicsRenderOptions.h
     src/graphics/plot/PlotViewWidget.cpp
     src/graphics/plot/PlotViewWidget.h

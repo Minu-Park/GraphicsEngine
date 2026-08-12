@@ -44,6 +44,8 @@ struct RangeFrame
     // ImagePixels is a renderable, uncalibrated grid. Z remains physical.
     RangeFrameXYCoordinateMode xyCoordinateMode = RangeFrameXYCoordinateMode::PhysicalMillimeters;
 
+    // Adapter-provided depth/range samples. worldZAt() is the canonical
+    // physical Z domain consumed by Range2D and derived 3D views.
     std::vector<float> zValues;
     std::vector<float> xValues;
     std::vector<float> yValues;
@@ -146,8 +148,8 @@ struct RangeFrame
      * 프레임 내부 Y 인덱스다. 범위는 0 이상 height 미만이어야 한다.
      *
      * @return
-     * 좌표가 유효하고 validMask가 허용하는 경우 높이값을 반환하고,
-     * 그렇지 않으면 quiet NaN을 반환한다.
+     * 좌표가 유효하고 validMask가 허용하는 경우 canonical physical Z를
+     * 반환하고, 그렇지 않으면 quiet NaN을 반환한다.
      */
     [[nodiscard]] float valueAt(const int x, const int y) const
     {
@@ -164,7 +166,25 @@ struct RangeFrame
             return std::numeric_limits<float>::quiet_NaN();
         }
 
-        return zValues[index];
+        return worldZAt(index);
+    }
+
+    /**
+     * @brief Returns the canonical physical Z value used by all display paths.
+     *
+     * Vendor-specific calibration and coordinate transforms belong to the
+     * producing adapter. The neutral scale/offset metadata is applied here so
+     * Range2D and derived Surface3D/PointCloud3D views share one Z domain.
+     */
+    [[nodiscard]] float worldZAt(const std::size_t index) const noexcept
+    {
+        if (index >= zValues.size())
+        {
+            return std::numeric_limits<float>::quiet_NaN();
+        }
+
+        return static_cast<float>(zOffsetMm
+                                  + static_cast<double>(zValues[index]) * zScaleMm);
     }
 };
 
