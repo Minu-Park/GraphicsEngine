@@ -21,11 +21,73 @@
  * @details
  * 서로 다른 센서 포맷을 직접 렌더러에 넘기지 않고, 먼저 RangeFrame으로 정규화한 뒤
  * VtkViewWidget에 전달하는 것을 기본 원칙으로 한다.
- * 값 단위는 기본적으로 millimeter를 가정한다.
+ * `lengthUnit` identifies the adapter-native unit; render paths convert to
+ * their required coordinate unit explicitly and numeric presentation may
+ * select millimeters or micrometers.
  */
+/** Identifies the physical unit used by RangeFrame geometry and samples. */
+enum class GraphicsLengthUnit : std::uint8_t
+{
+    Millimeter,
+    Micrometer,
+    Nanometer
+};
+
+/** Selects the unit used for numeric measurement presentation. */
+enum class GraphicsLengthDisplayUnit : std::uint8_t
+{
+    Automatic,
+    Millimeter,
+    Micrometer
+};
+
+[[nodiscard]] constexpr double convertGraphicsLength(
+    const double value,
+    const GraphicsLengthUnit sourceUnit,
+    const GraphicsLengthUnit targetUnit) noexcept
+{
+    if (sourceUnit == targetUnit)
+    {
+        return value;
+    }
+
+    const double millimeters = sourceUnit == GraphicsLengthUnit::Nanometer
+        ? value * 0.000001
+        : (sourceUnit == GraphicsLengthUnit::Micrometer ? value * 0.001 : value);
+    return targetUnit == GraphicsLengthUnit::Nanometer
+        ? millimeters * 1000000.0
+        : (targetUnit == GraphicsLengthUnit::Micrometer ? millimeters * 1000.0 : millimeters);
+}
+
+[[nodiscard]] constexpr GraphicsLengthUnit resolveGraphicsLengthUnit(
+    const GraphicsLengthDisplayUnit displayUnit,
+    const GraphicsLengthUnit sourceUnit) noexcept
+{
+    switch (displayUnit)
+    {
+    case GraphicsLengthDisplayUnit::Automatic:
+        return sourceUnit;
+    case GraphicsLengthDisplayUnit::Millimeter:
+        return GraphicsLengthUnit::Millimeter;
+    case GraphicsLengthDisplayUnit::Micrometer:
+        return GraphicsLengthUnit::Micrometer;
+    }
+
+    return sourceUnit;
+}
+
+[[nodiscard]] constexpr const char* graphicsLengthUnitSymbol(const GraphicsLengthUnit unit) noexcept
+{
+    return unit == GraphicsLengthUnit::Nanometer
+        ? "nm"
+        : (unit == GraphicsLengthUnit::Micrometer ? "\xC2\xB5m" : "mm");
+}
+
 enum class RangeFrameXYCoordinateMode
 {
-    PhysicalMillimeters,
+    Physical,
+    // Retained as a source-compatible alias for existing callers.
+    PhysicalMillimeters = Physical,
     ImagePixels
 };
 
@@ -34,15 +96,17 @@ struct RangeFrame
     int width = 0;
     int height = 0;
 
-    double xScaleMm = 1.0;
-    double yScaleMm = 1.0;
-    double zScaleMm = 1.0;
+    GraphicsLengthUnit lengthUnit = GraphicsLengthUnit::Millimeter;
 
-    double xOffsetMm = 0.0;
-    double yOffsetMm = 0.0;
-    double zOffsetMm = 0.0;
+    double xScale = 1.0;
+    double yScale = 1.0;
+    double zScale = 1.0;
+
+    double xOffset = 0.0;
+    double yOffset = 0.0;
+    double zOffset = 0.0;
     // ImagePixels is a renderable, uncalibrated grid. Z remains physical.
-    RangeFrameXYCoordinateMode xyCoordinateMode = RangeFrameXYCoordinateMode::PhysicalMillimeters;
+    RangeFrameXYCoordinateMode xyCoordinateMode = RangeFrameXYCoordinateMode::Physical;
 
     // Adapter-provided depth/range samples. worldZAt() is the canonical
     // physical Z domain consumed by Range2D and derived 3D views.
@@ -178,13 +242,58 @@ struct RangeFrame
      */
     [[nodiscard]] float worldZAt(const std::size_t index) const noexcept
     {
+        // Preserve the historical canonical render-space result for callers
+        // that do not need a presentation-specific unit.
+        return worldZAt(index, GraphicsLengthUnit::Millimeter);
+    }
+
+    /** Returns the physical Z value converted to the requested unit. */
+    [[nodiscard]] float worldZAt(const std::size_t index,
+                                 const GraphicsLengthUnit outputUnit) const noexcept
+    {
         if (index >= zValues.size())
         {
             return std::numeric_limits<float>::quiet_NaN();
         }
 
-        return static_cast<float>(zOffsetMm
-                                  + static_cast<double>(zValues[index]) * zScaleMm);
+        const double value = zOffset + static_cast<double>(zValues[index]) * zScale;
+        return static_cast<float>(convertGraphicsLength(value, lengthUnit, outputUnit));
+    }
+
+    /** Returns the physical X coordinate converted to the requested unit. */
+    [[nodiscard]] float worldXAt(const std::size_t index,
+                                 const int x,
+                                 const GraphicsLengthUnit outputUnit) const noexcept
+    {
+        if (!xValues.empty())
+        {
+            if (index >= xValues.size())
+            {
+                return std::numeric_limits<float>::quiet_NaN();
+            }
+            return static_cast<float>(convertGraphicsLength(xValues[index], lengthUnit, outputUnit));
+        }
+
+        const double value = xOffset + static_cast<double>(x) * xScale;
+        return static_cast<float>(convertGraphicsLength(value, lengthUnit, outputUnit));
+    }
+
+    /** Returns the physical Y coordinate converted to the requested unit. */
+    [[nodiscard]] float worldYAt(const std::size_t index,
+                                 const int y,
+                                 const GraphicsLengthUnit outputUnit) const noexcept
+    {
+        if (!yValues.empty())
+        {
+            if (index >= yValues.size())
+            {
+                return std::numeric_limits<float>::quiet_NaN();
+            }
+            return static_cast<float>(convertGraphicsLength(yValues[index], lengthUnit, outputUnit));
+        }
+
+        const double value = yOffset + static_cast<double>(y) * yScale;
+        return static_cast<float>(convertGraphicsLength(value, lengthUnit, outputUnit));
     }
 };
 

@@ -26,6 +26,7 @@ public:
     explicit PlotViewWidget(QWidget* parent = nullptr);
 
     void setAnalysisData(const AnalysisData& data);
+    void setLengthDisplayUnit(GraphicsLengthDisplayUnit unit);
     void fitToData();
     [[nodiscard]] std::uint64_t lineProfileId() const noexcept;
     [[nodiscard]] std::uint64_t analysisRegionId() const noexcept;
@@ -79,6 +80,8 @@ private:
     [[nodiscard]] double plotToY(double plotY, const QRectF& plot, const AxisRange& range) const;
     [[nodiscard]] QString formatAxisValue(double value) const;
     [[nodiscard]] QString xAxisLabel() const;
+    [[nodiscard]] QString yAxisLabel() const;
+    void rebuildDisplayedData();
     [[nodiscard]] bool hasProjectionAxisToggle() const noexcept;
     [[nodiscard]] bool hasLineProfileControls() const noexcept;
     void drawProjectionAxisToggle(QPainter& painter, const LayoutMetrics& layout);
@@ -89,7 +92,9 @@ private:
     void updateHover(const QPoint& position);
     void setViewRange(AxisRange range);
 
+    AnalysisData m_sourceData;
     AnalysisData m_data;
+    GraphicsLengthDisplayUnit m_lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
     QPoint m_hoverPosition;
     int m_hoverIndex = -1;
     Qt::Orientation m_projectionAxis = Qt::Horizontal;

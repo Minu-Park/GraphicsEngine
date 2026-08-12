@@ -249,6 +249,7 @@ void GraphicsSettingsPanel::setOptions(
 
     m_updatingControls = true;
     m_fitOnUpdate->setChecked(m_displayOptions.fitOnUpdate);
+    setComboValue(m_lengthDisplayUnit, m_displayOptions.lengthDisplayUnit);
     setComboValue(m_rainbowRangeMode, m_displayOptions.rainbowRangeMode);
     setComboValue(m_rainbowRangeField, m_selectedRainbowRangeKey);
     populateRainbowRangeControls();
@@ -295,6 +296,28 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     connect(m_fitOnUpdate, &QCheckBox::toggled,
             this, [this](bool) { applySettings(); });
     layout->addWidget(m_fitOnUpdate);
+
+    auto* measurementForm = new QFormLayout();
+    measurementForm->setObjectName(QStringLiteral("GraphicsSettingsMeasurementFormLayout"));
+    m_lengthDisplayUnit = new QComboBox(page);
+    m_lengthDisplayUnit->setObjectName(QStringLiteral("GraphicsSettingsLengthDisplayUnit"));
+    configureFormCombo(m_lengthDisplayUnit);
+    addEnumItem(m_lengthDisplayUnit,
+                tr("Automatic"),
+                static_cast<int>(GraphicsLengthDisplayUnit::Automatic));
+    addEnumItem(m_lengthDisplayUnit,
+                tr("Millimeter (mm)"),
+                static_cast<int>(GraphicsLengthDisplayUnit::Millimeter));
+    addEnumItem(m_lengthDisplayUnit,
+                tr("Micrometer (µm)"),
+                static_cast<int>(GraphicsLengthDisplayUnit::Micrometer));
+    connect(m_lengthDisplayUnit,
+            qOverload<int>(&QComboBox::currentIndexChanged),
+            this,
+            [this](int) { applySettings(); });
+    measurementForm->addRow(tr("Measurement unit"), m_lengthDisplayUnit);
+    layout->addLayout(measurementForm);
+
     layout->addWidget(createMappingEditor(QStringLiteral("GraphicsSettingsColorMapping"),
                                            m_displayOptions.colorOptions,
                                            m_colorMapping,
@@ -651,6 +674,9 @@ void GraphicsSettingsPanel::applySettings()
     }
 
     m_displayOptions.fitOnUpdate = m_fitOnUpdate->isChecked();
+    m_displayOptions.lengthDisplayUnit = comboValue(
+        m_lengthDisplayUnit,
+        GraphicsLengthDisplayUnit::Automatic);
     m_displayOptions.rainbowRangeMode = comboValue(
         m_rainbowRangeMode,
         GraphicsDisplayOptions::RainbowRangeMode::Automatic);

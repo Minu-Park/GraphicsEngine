@@ -1733,7 +1733,7 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
     });
 
     // Apply physical aspect ratio (yScale / xScale)
-    const qreal aspect = (frame.xScaleMm > 0.0) ? (frame.yScaleMm / frame.xScaleMm) : 1.0;
+    const qreal aspect = (frame.xScale > 0.0) ? (frame.yScale / frame.xScale) : 1.0;
     m_widget->setPixelAspectRatio(aspect);
 
     const QImage rangeImage = m_rangeImageConverter.convert(frame, channel, m_rangeDisplayOptions);
@@ -1856,6 +1856,7 @@ void ImageViewBackend::resetView(const GraphicsDisplayOptions& options)
 
 void ImageViewBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
 {
+    m_lengthDisplayUnit = options.lengthDisplayUnit;
     if (options.fitOnUpdate && hasDisplayableImage())
     {
         m_widget->setFitMode(true);
@@ -2074,8 +2075,12 @@ QString ImageViewBackend::imageFormatSummary(const QImage& image) const
 QString ImageViewBackend::rangeHoverText(const QPoint& pixel) const
 {
     const QString channelName = rangeChannelName();
-    const auto value = rangeChannelValueAt(pixel);
-    if (!value.has_value())
+    if (m_rangeHoverFrame == nullptr
+        || !m_rangeHoverFrame->isValid()
+        || pixel.x() < 0
+        || pixel.y() < 0
+        || pixel.x() >= m_rangeHoverFrame->width
+        || pixel.y() >= m_rangeHoverFrame->height)
     {
         return tr("X%1 Y%2 | %3 --")
             .arg(pixel.x())
@@ -2083,20 +2088,49 @@ QString ImageViewBackend::rangeHoverText(const QPoint& pixel) const
             .arg(channelName);
     }
 
-    if (m_rangeHoverChannel == RangeFrameChannel::Range)
+    const std::size_t index = static_cast<std::size_t>(pixel.y())
+        * static_cast<std::size_t>(m_rangeHoverFrame->width)
+        + static_cast<std::size_t>(pixel.x());
+    const GraphicsLengthUnit displayUnit = resolveGraphicsLengthUnit(
+        m_lengthDisplayUnit,
+        m_rangeHoverFrame->lengthUnit);
+    QString coordinateText = tr("X%1 Y%2")
+        .arg(pixel.x())
+        .arg(pixel.y());
+    if (m_rangeHoverFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::Physical)
     {
-        return tr("X%1 Y%2 | %3 %4 mm")
-            .arg(pixel.x())
-            .arg(pixel.y())
-            .arg(channelName)
-            .arg(QString::number(*value, 'f', 3));
+        const float x = m_rangeHoverFrame->worldXAt(index, pixel.x(), displayUnit);
+        const float y = m_rangeHoverFrame->worldYAt(index, pixel.y(), displayUnit);
+        if (std::isfinite(x) && std::isfinite(y))
+        {
+            const QString symbol = QString::fromUtf8(graphicsLengthUnitSymbol(displayUnit));
+            coordinateText = tr("X%1 %2 Y%3 %2")
+                .arg(QString::number(x, 'g', 8),
+                     symbol,
+                     QString::number(y, 'g', 8));
+        }
     }
 
-    return tr("X%1 Y%2 | %3 %4")
-        .arg(pixel.x())
-        .arg(pixel.y())
-        .arg(channelName)
-        .arg(QString::number(*value, 'g', 6));
+    const auto value = rangeChannelValueAt(pixel);
+    if (!value.has_value())
+    {
+        return tr("%1 | %2 --").arg(coordinateText, channelName);
+    }
+
+    if (m_rangeHoverChannel == RangeFrameChannel::Range)
+    {
+        const float displayValue = m_rangeHoverFrame->worldZAt(
+            index,
+            displayUnit);
+        return tr("%1 | %2 %3 %4")
+            .arg(coordinateText,
+                 channelName,
+                 QString::number(displayValue, 'g', 8),
+                 QString::fromUtf8(graphicsLengthUnitSymbol(displayUnit)));
+    }
+
+    return tr("%1 | %2 %3")
+        .arg(coordinateText, channelName, QString::number(*value, 'g', 6));
 }
 
 std::optional<float> ImageViewBackend::rangeChannelValueAt(const QPoint& pixel) const

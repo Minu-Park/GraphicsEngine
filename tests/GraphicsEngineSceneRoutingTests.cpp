@@ -24,7 +24,7 @@ RangeFrame makeRangeFrame()
 RangeFrame makeRange2DOnlyFrame()
 {
     RangeFrame frame = makeRangeFrame();
-    frame.xScaleMm = std::numeric_limits<double>::quiet_NaN();
+    frame.xScale = std::numeric_limits<double>::quiet_NaN();
     return frame;
 }
 

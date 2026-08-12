@@ -184,6 +184,8 @@ struct GraphicsScene3D
 struct GraphicsDisplayOptions
 {
     bool fitOnUpdate = false;
+    /** Unit used by Range2D hover and analysis value presentation. */
+    GraphicsLengthDisplayUnit lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
     /** Shared color source for Range2D, Surface3D, and PointCloud3D. */
     GraphicsColorOptions colorOptions;
     enum class RainbowRangeMode

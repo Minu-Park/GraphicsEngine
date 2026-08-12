@@ -350,7 +350,8 @@ void RangeFrameImageConverter::rebuildHeightValues(const RangeFrame& frame,
     m_heightValues.resize(count);
     for (std::size_t index = 0; index < count; ++index)
     {
-        m_heightValues[index] = frame.worldZAt(index);
+        // Rainbow/manual ranges retain the engine's canonical rendering unit.
+        m_heightValues[index] = frame.worldZAt(index, GraphicsLengthUnit::Millimeter);
     }
 }
 

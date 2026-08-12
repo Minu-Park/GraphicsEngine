@@ -2204,6 +2204,7 @@ void GraphicsEngine::setDisplayOptions(const GraphicsDisplayOptions& options)
     m_displayOptions = options;
 
     m_imageBackend->setDisplayOptions(options);
+    m_analysisPanelManager->setLengthDisplayUnit(options.lengthDisplayUnit);
     applyGlobalRainbowRange();
     m_settingsPanel->setOptions(m_displayOptions,
                                 m_rangeDisplayOptions,
@@ -2772,7 +2773,7 @@ QString GraphicsEngine::statusSummaryText() const
         if (m_sceneState.rangeFrame.has_value()
             && m_sceneState.rangeFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::ImagePixels)
         {
-            return tr("Point cloud %1 pts (1 um pixel grid)").arg(m_pointCloudPointCount);
+            return tr("Point cloud %1 pts (1 µm pixel grid)").arg(m_pointCloudPointCount);
         }
         return tr("Point cloud %1 pts").arg(m_pointCloudPointCount);
     }
@@ -2780,7 +2781,7 @@ QString GraphicsEngine::statusSummaryText() const
         && m_sceneState.rangeFrame.has_value()
         && m_sceneState.rangeFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::ImagePixels)
     {
-        return tr("Surface %1x%2 (1 um pixel grid)")
+        return tr("Surface %1x%2 (1 µm pixel grid)")
             .arg(m_sceneState.rangeFrame->width)
             .arg(m_sceneState.rangeFrame->height);
     }
@@ -2971,7 +2972,11 @@ void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
                               << ", channel=" << static_cast<int>(m_activeChannel)
                               << ", frame=" << frame.width << 'x' << frame.height
                               << ", roi=" << request.region.rectangle;
-            AnalysisData data = AnalysisDataBuilder::fromRangeFrame(frame, m_activeChannel, request);
+            AnalysisData data = AnalysisDataBuilder::fromRangeFrame(
+                frame,
+                m_activeChannel,
+                request,
+                m_displayOptions.lengthDisplayUnit);
             qInfo().nospace() << "[GraphicsEngine] Range analysis calculated: series="
                               << data.series.size() << ", statistics=" << data.statistics.size();
             queueAnalysisResult(std::move(data));
@@ -3050,7 +3055,11 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
         request.region.shape = AnalysisRegionShape::Line;
         request.region.rectangle = QRect(0, 0, frame.width, frame.height);
         request.region.line = line;
-        const AnalysisData data = AnalysisDataBuilder::fromRangeFrame(frame, m_activeChannel, request);
+        const AnalysisData data = AnalysisDataBuilder::fromRangeFrame(
+            frame,
+            m_activeChannel,
+            request,
+            m_displayOptions.lengthDisplayUnit);
         if (!data.region.line.isNull())
         {
             m_imageBackend->setLineProfileLine(data.region.id, data.region.line);

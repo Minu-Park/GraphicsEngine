@@ -12,11 +12,13 @@
 
 #include <QColor>
 #include <QLine>
+#include <QPointF>
 #include <QRect>
 #include <QString>
 #include <QVector>
 
 #include <cstdint>
+#include <optional>
 
 enum class AnalysisMode
 {
@@ -90,6 +92,17 @@ struct AnalysisData
     QString title;
     QString xLabel;
     QString yLabel;
+    // Series/statistics values are stored in these units when present. The
+    // plot/table may convert them again when the display preference changes.
+    std::optional<GraphicsLengthUnit> xUnit;
+    std::optional<GraphicsLengthUnit> yUnit;
+    std::optional<GraphicsLengthUnit> statisticsUnit;
+    // Line Profile controls edit the source pixel geometry. When calibrated
+    // coordinates are available, these fields expose the corresponding
+    // physical endpoints for display and tooltip consumers.
+    std::optional<GraphicsLengthUnit> lineCoordinateUnit;
+    std::optional<QPointF> lineStartCoordinate;
+    std::optional<QPointF> lineEndCoordinate;
     bool hasXRange = false;
     double minX = 0.0;
     double maxX = 0.0;

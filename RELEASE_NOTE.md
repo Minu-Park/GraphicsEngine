@@ -1,6 +1,6 @@
 # GraphicsEngine Release Note
 
-## Unreleased
+## v1.2.0
 
 - Simplified display color settings to Automatic/Original RGB/Rainbow choices and removed alternate color maps and user-selectable solid mapping.
 - Added a global Rainbow range policy with automatic, first-frame, and manual minimum/maximum modes; explicit Rainbow now overrides available RGB data.
@@ -12,6 +12,10 @@
 - Consolidated shared color and Rainbow controls into the Display tab; removed the redundant Range 2D settings tab while retaining Range channel selection in the View menu.
 - Shortened Automatic and Rainbow range labels and made form combos shrink to the available panel width so Graphics Settings does not require horizontal scrolling for long labels.
 - Unified Range2D Range coloring with Surface3D/PointCloud3D Height/Z coloring through one canonical physical-mm range; adapter calibration remains outside the renderer.
+- Added unit-tagged organized range geometry, millimeter render normalization, and Automatic/micrometer/millimeter presentation for hover, plots, and statistics.
+- Updated Range2D Line Profile to use calibrated physical X/Y coordinates as well as unit-tagged Range values, with explicit pixel fallback when calibration is unavailable.
+- Applied the same native-unit and display-unit contract to Range2D Projection Profile and ROI Projection X/Y axes, including physical-coordinate fallback for uncalibrated pixel-grid previews and all RangeFrame channels.
+- Updated calibrated Range2D hover coordinates and Line Profile endpoint tooltips to follow the selected unit and display the SI micrometer symbol (µm).
 
 ## v1.1.0
 

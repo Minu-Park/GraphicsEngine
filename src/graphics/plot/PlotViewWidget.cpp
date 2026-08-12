@@ -70,6 +70,36 @@ struct MeanAnnotation
 
     return sum / static_cast<double>(count);
 }
+
+[[nodiscard]] QString axisLabelWithUnit(const QString& label,
+                                        const std::optional<GraphicsLengthUnit>& unit)
+{
+    if (!unit.has_value() || label.isEmpty())
+    {
+        return label;
+    }
+
+    return QStringLiteral("%1 (%2)")
+        .arg(label, QString::fromUtf8(graphicsLengthUnitSymbol(*unit)));
+}
+
+[[nodiscard]] QString physicalEndpointTooltip(
+    const QString& pointName,
+    const std::optional<QPointF>& point,
+    const std::optional<GraphicsLengthUnit>& unit)
+{
+    if (!point.has_value() || !unit.has_value())
+    {
+        return QString();
+    }
+
+    const QString symbol = QString::fromUtf8(graphicsLengthUnitSymbol(*unit));
+    return QObject::tr("%1 physical endpoint: X %2 %3, Y %4 %3. Pixel coordinates remain editable.")
+        .arg(pointName,
+             QString::number(point->x(), 'g', 8),
+             symbol,
+             QString::number(point->y(), 'g', 8));
+}
 }
 
 PlotViewWidget::PlotViewWidget(QWidget* parent)
@@ -142,13 +172,100 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
 
 void PlotViewWidget::setAnalysisData(const AnalysisData& data)
 {
-    m_data = data;
+    m_sourceData = data;
+    rebuildDisplayedData();
     m_hoverIndex = -1;
     m_projectionAxis = Qt::Horizontal;
     m_axisRangeDirty = true;
     updateLineProfileControls();
     updateLineProfileControlGeometry();
     update();
+}
+
+void PlotViewWidget::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
+{
+    if (m_lengthDisplayUnit == unit)
+    {
+        return;
+    }
+
+    m_lengthDisplayUnit = unit;
+    rebuildDisplayedData();
+    m_hoverIndex = -1;
+    m_axisRangeDirty = true;
+    updateLineProfileControls();
+    updateLineProfileControlGeometry();
+    update();
+}
+
+void PlotViewWidget::rebuildDisplayedData()
+{
+    m_data = m_sourceData;
+
+    if (m_sourceData.xUnit.has_value())
+    {
+        const GraphicsLengthUnit targetUnit = resolveGraphicsLengthUnit(
+            m_lengthDisplayUnit,
+            *m_sourceData.xUnit);
+        for (AnalysisSeries& series : m_data.series)
+        {
+            if (targetUnit != *m_sourceData.xUnit)
+            {
+                for (double& value : series.x)
+                {
+                    value = convertGraphicsLength(value, *m_sourceData.xUnit, targetUnit);
+                }
+            }
+        }
+        if (m_sourceData.hasXRange && targetUnit != *m_sourceData.xUnit)
+        {
+            m_data.minX = convertGraphicsLength(m_sourceData.minX, *m_sourceData.xUnit, targetUnit);
+            m_data.maxX = convertGraphicsLength(m_sourceData.maxX, *m_sourceData.xUnit, targetUnit);
+        }
+        m_data.xUnit = targetUnit;
+    }
+
+    if (m_sourceData.yUnit.has_value())
+    {
+        const GraphicsLengthUnit targetUnit = resolveGraphicsLengthUnit(
+            m_lengthDisplayUnit,
+            *m_sourceData.yUnit);
+        for (AnalysisSeries& series : m_data.series)
+        {
+            if (targetUnit != *m_sourceData.yUnit)
+            {
+                for (double& value : series.y)
+                {
+                    value = convertGraphicsLength(value, *m_sourceData.yUnit, targetUnit);
+                }
+            }
+        }
+        m_data.yUnit = targetUnit;
+    }
+
+    if (m_sourceData.lineCoordinateUnit.has_value())
+    {
+        const GraphicsLengthUnit targetUnit = resolveGraphicsLengthUnit(
+            m_lengthDisplayUnit,
+            *m_sourceData.lineCoordinateUnit);
+        if (targetUnit != *m_sourceData.lineCoordinateUnit)
+        {
+            const auto convertPoint = [this, targetUnit](const std::optional<QPointF>& point)
+                -> std::optional<QPointF>
+            {
+                if (!point.has_value())
+                {
+                    return std::nullopt;
+                }
+                return QPointF(
+                    convertGraphicsLength(point->x(), *m_sourceData.lineCoordinateUnit, targetUnit),
+                    convertGraphicsLength(point->y(), *m_sourceData.lineCoordinateUnit, targetUnit));
+            };
+            m_data.lineStartCoordinate = convertPoint(m_sourceData.lineStartCoordinate);
+            m_data.lineEndCoordinate = convertPoint(m_sourceData.lineEndCoordinate);
+        }
+        m_data.lineCoordinateUnit = targetUnit;
+    }
 }
 
 void PlotViewWidget::fitToData()
@@ -375,27 +492,35 @@ double PlotViewWidget::plotToY(const double plotY, const QRectF& plot, const Axi
 
 QString PlotViewWidget::formatAxisValue(const double value) const
 {
-    if (std::abs(value) >= 1000.0)
-    {
-        return QString::number(value, 'f', 0);
-    }
-    if (std::abs(value - std::round(value)) < 0.001)
-    {
-        return QString::number(value, 'f', 0);
-    }
-    return QString::number(value, 'f', 2);
+    const double magnitude = std::abs(value);
+    const int decimals = magnitude >= 1000.0 ? 0
+        : magnitude >= 100.0 ? 1
+        : magnitude >= 10.0 ? 2
+        : magnitude >= 1.0 ? 3
+        : magnitude >= 0.1 ? 4
+        : magnitude >= 0.01 ? 5
+        : 6;
+    return QString::number(value, 'f', decimals);
 }
 
 QString PlotViewWidget::xAxisLabel() const
 {
     if (hasProjectionAxisToggle())
     {
-        return m_projectionAxis == Qt::Horizontal
-            ? tr("Coordinate X")
-            : tr("Coordinate Y");
+        const bool physicalAxis = m_data.xUnit.has_value();
+        return axisLabelWithUnit(m_projectionAxis == Qt::Horizontal
+                                     ? (physicalAxis ? tr("Coordinate X") : tr("Pixel X"))
+                                     : (physicalAxis ? tr("Coordinate Y") : tr("Pixel Y")),
+                                 m_data.xUnit);
     }
 
-    return m_data.xLabel.isEmpty() ? QStringLiteral("X") : m_data.xLabel;
+    return axisLabelWithUnit(m_data.xLabel.isEmpty() ? QStringLiteral("X") : m_data.xLabel,
+                             m_data.xUnit);
+}
+
+QString PlotViewWidget::yAxisLabel() const
+{
+    return axisLabelWithUnit(m_data.yLabel, m_data.yUnit);
 }
 
 bool PlotViewWidget::hasProjectionAxisToggle() const noexcept
@@ -658,6 +783,16 @@ void PlotViewWidget::updateLineProfileControls()
     m_lineY1->setValue(m_data.region.line.y1());
     m_lineX2->setValue(m_data.region.line.x2());
     m_lineY2->setValue(m_data.region.line.y2());
+    const QString startTooltip = physicalEndpointTooltip(
+        tr("P1"), m_data.lineStartCoordinate, m_data.lineCoordinateUnit);
+    const QString endTooltip = physicalEndpointTooltip(
+        tr("P2"), m_data.lineEndCoordinate, m_data.lineCoordinateUnit);
+    m_lineStartLabel->setToolTip(startTooltip.isEmpty() ? tr("Start point") : startTooltip);
+    m_lineEndLabel->setToolTip(endTooltip.isEmpty() ? tr("End point") : endTooltip);
+    m_lineX1->setToolTip(tr("Pixel X coordinate editor"));
+    m_lineY1->setToolTip(tr("Pixel Y coordinate editor"));
+    m_lineX2->setToolTip(tr("Pixel X coordinate editor"));
+    m_lineY2->setToolTip(tr("Pixel Y coordinate editor"));
     m_updatingLineControls = false;
 }
 
@@ -799,12 +934,12 @@ void PlotViewWidget::updateHover(const QPoint& position)
         const bool usesYAxisLabel = m_data.mode == AnalysisMode::Histogram
             || m_data.mode == AnalysisMode::RoiHistogram
             || (hasProjectionAxisToggle() && seriesList.size() == 1);
-        const QString valueLabel = usesYAxisLabel && !m_data.yLabel.isEmpty()
-            ? m_data.yLabel
-            : series->name;
+        const QString valueLabel = axisLabelWithUnit(
+            usesYAxisLabel && !m_data.yLabel.isEmpty() ? m_data.yLabel : series->name,
+            m_data.yUnit);
         lines.push_back(QStringLiteral("%1: %2")
                             .arg(valueLabel)
-                            .arg(QString::number(series->y[nearest], 'f', 3)));
+                            .arg(formatAxisValue(series->y[nearest])));
     }
 
     QToolTip::showText(mapToGlobal(position + QPoint(12, 12)), lines.join(QLatin1Char('\n')), this);
@@ -982,7 +1117,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
     painter.rotate(-90);
     painter.drawText(QRectF(-plot.height() / 2.0, 0, plot.height(), 18),
                      Qt::AlignCenter,
-                     m_data.yLabel);
+                     yAxisLabel());
     painter.restore();
 
     painter.save();

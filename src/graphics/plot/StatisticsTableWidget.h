@@ -22,7 +22,13 @@ public:
     explicit StatisticsTableWidget(QWidget* parent = nullptr);
 
     void setAnalysisData(const AnalysisData& data);
+    void setLengthDisplayUnit(GraphicsLengthDisplayUnit unit);
 
 private:
+    void rebuildDisplayedData();
+
     QTableWidget* m_table = nullptr;
+    AnalysisData m_sourceData;
+    AnalysisData m_data;
+    GraphicsLengthDisplayUnit m_lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
 };

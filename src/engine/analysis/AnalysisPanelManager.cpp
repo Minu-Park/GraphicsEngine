@@ -126,6 +126,22 @@ void AnalysisPanelManager::updateLineProfile(PlotViewWidget* const target, const
     applyVisibility();
 }
 
+void AnalysisPanelManager::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
+{
+    for (int index = 0; index < m_tabs->count(); ++index)
+    {
+        QWidget* const tab = m_tabs->widget(index);
+        if (auto* const plot = qobject_cast<PlotViewWidget*>(tab))
+        {
+            plot->setLengthDisplayUnit(unit);
+        }
+        else if (auto* const statistics = qobject_cast<StatisticsTableWidget*>(tab))
+        {
+            statistics->setLengthDisplayUnit(unit);
+        }
+    }
+}
+
 void AnalysisPanelManager::setPanelVisible(const bool visible)
 {
     if (visible && !m_hasAnalysis)
