@@ -156,8 +156,7 @@ void PointCloudRenderPath::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
 void PointCloudRenderPath::setRenderOptions(const PointCloudRenderOptions& options)
 {
     const bool scalarPolicyChanged = m_renderOptions.scalarRangeMode != options.scalarRangeMode
-        || m_renderOptions.fixedScalarMin != options.fixedScalarMin
-        || m_renderOptions.fixedScalarMax != options.fixedScalarMax
+        || m_renderOptions.rainbowRanges != options.rainbowRanges
         || m_renderOptions.colorMode != options.colorMode
         || m_renderOptions.scalarSource != options.scalarSource;
     m_renderOptions = options;
@@ -293,31 +292,25 @@ void PointCloudRenderPath::refreshColorMapping()
         const bool hasScalar = values != nullptr && !hasRgb;
         const bool hasHeight = m_data->GetPoints() != nullptr
             && m_data->GetNumberOfPoints() > 0;
-        const ColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
-        const bool invalidFallback = !isColorSourceAvailable(m_renderOptions.colorMode,
-                                                               hasRgb,
-                                                               hasScalar,
-                                                               hasHeight)
-            && m_renderOptions.missingDataFallback == MissingColorDataFallback::Invalid;
-
-        if (resolved == ColorSource::Rgb && hasRgb)
+        const ResolvedColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
+        if (resolved == ResolvedColorSource::Rgb && hasRgb)
         {
             m_data->GetPointData()->SetScalars(values);
             m_mapper->SetColorModeToDirectScalars();
             m_mapper->ScalarVisibilityOn();
         }
-        else if (resolved == ColorSource::Scalar && hasScalar)
+        else if (resolved == ResolvedColorSource::Scalar && hasScalar)
         {
-            applyMappedScalars(values);
+            applyMappedScalars(values, RainbowRangeKey::Scalar);
         }
-        else if (resolved == ColorSource::Height && hasHeight)
+        else if (resolved == ResolvedColorSource::Height && hasHeight)
         {
             rebuildHeightScalars();
-            applyMappedScalars(m_heightScalars);
+            applyMappedScalars(m_heightScalars, RainbowRangeKey::Height);
         }
         else
         {
-            applySolidColor(invalidFallback);
+            applyUnavailableColor();
         }
         return;
     }
@@ -327,46 +320,40 @@ void PointCloudRenderPath::refreshColorMapping()
     const bool hasRgb = m_rgb.size() == m_pointCount * 3U;
     const bool hasScalar = scalarValues != nullptr && hasSelectedScalarValues();
     const bool hasHeight = m_heightScalars.size() == m_pointCount;
-    const ColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
-    const bool invalidFallback = !isColorSourceAvailable(m_renderOptions.colorMode,
-                                                           hasRgb,
-                                                           hasScalar,
-                                                           hasHeight)
-        && m_renderOptions.missingDataFallback == MissingColorDataFallback::Invalid;
-
+    const ResolvedColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
     switch (resolved)
     {
-    case ColorSource::Rgb:
+    case ResolvedColorSource::Rgb:
         if (hasRgb)
         {
             m_data->GetPointData()->SetScalars(m_colors);
             applyDirectRgb();
             break;
         }
-        applySolidColor(invalidFallback);
+        applyUnavailableColor();
         break;
 
-    case ColorSource::Scalar:
+    case ResolvedColorSource::Scalar:
         if (hasScalar)
         {
-            applyMappedScalars(*scalarValues);
+            applyMappedScalars(*scalarValues,
+                               rainbowRangeKeyFor(m_renderOptions.scalarSource));
             break;
         }
-        applySolidColor(invalidFallback);
+        applyUnavailableColor();
         break;
 
-    case ColorSource::Height:
+    case ResolvedColorSource::Height:
         if (hasHeight)
         {
-            applyMappedScalars(m_heightScalars);
+            applyMappedScalars(m_heightScalars, RainbowRangeKey::Height);
             break;
         }
-        applySolidColor(invalidFallback);
+        applyUnavailableColor();
         break;
 
-    case ColorSource::Auto:
-    case ColorSource::Solid:
-        applySolidColor(invalidFallback);
+    case ResolvedColorSource::Unavailable:
+        applyUnavailableColor();
         break;
     }
 
@@ -383,9 +370,7 @@ void PointCloudRenderPath::refreshLookupTable()
     m_lookupTable->SetNumberOfTableValues(256);
     for (int index = 0; index < 256; ++index)
     {
-        const auto color = sampleGraphicsColorMap(
-            m_renderOptions.colorMap,
-            static_cast<double>(index) / 255.0);
+        const auto color = sampleRainbow(static_cast<double>(index) / 255.0);
         m_lookupTable->SetTableValue(index, color[0], color[1], color[2], 1.0);
     }
     m_lookupTable->Build();
@@ -413,10 +398,10 @@ void PointCloudRenderPath::applyActorOptions()
     }
 }
 
-void PointCloudRenderPath::applySolidColor(const bool invalidFallback)
+void PointCloudRenderPath::applyUnavailableColor()
 {
     m_mapper->ScalarVisibilityOff();
-    const auto& color = invalidFallback ? m_renderOptions.invalidColor : m_renderOptions.solidColor;
+    const auto& color = kInvalidDataColor;
     m_actor->GetProperty()->SetColor(clampUnit(color[0]), clampUnit(color[1]), clampUnit(color[2]));
 }
 
@@ -426,7 +411,8 @@ void PointCloudRenderPath::applyDirectRgb()
     m_mapper->ScalarVisibilityOn();
 }
 
-void PointCloudRenderPath::applyMappedScalars(const std::vector<float>& values)
+void PointCloudRenderPath::applyMappedScalars(const std::vector<float>& values,
+                                              const RainbowRangeKey rangeKey)
 {
     m_scalars->SetName("Scalar");
     m_scalars->SetNumberOfComponents(1);
@@ -435,26 +421,28 @@ void PointCloudRenderPath::applyMappedScalars(const std::vector<float>& values)
     double minValue = 0.0;
     double maxValue = 1.0;
     const bool hasValues = scanFiniteRange(values, minValue, maxValue);
-    applyScalarRange(minValue, maxValue, hasValues);
+    applyScalarRange(minValue, maxValue, hasValues, rangeKey);
 }
 
-void PointCloudRenderPath::applyMappedScalars(vtkDataArray* values)
+void PointCloudRenderPath::applyMappedScalars(vtkDataArray* values,
+                                              const RainbowRangeKey rangeKey)
 {
     if (values == nullptr)
     {
-        applySolidColor(false);
+        applyUnavailableColor();
         return;
     }
 
     m_data->GetPointData()->SetScalars(values);
     double range[2]{0.0, 1.0};
     values->GetRange(range, 0);
-    applyScalarRange(range[0], range[1], true);
+    applyScalarRange(range[0], range[1], true, rangeKey);
 }
 
 void PointCloudRenderPath::applyScalarRange(const double minValue,
                                             const double maxValue,
-                                            const bool hasValues)
+                                            const bool hasValues,
+                                            const RainbowRangeKey rangeKey)
 {
     m_mapper->SetLookupTable(m_lookupTable);
     m_mapper->UseLookupTableScalarRangeOn();
@@ -463,8 +451,9 @@ void PointCloudRenderPath::applyScalarRange(const double minValue,
 
     if (m_renderOptions.scalarRangeMode == ScalarRangeMode::Fixed)
     {
-        const double rangeMin = m_renderOptions.fixedScalarMin;
-        const double rangeMax = scalarRangeMax(rangeMin, m_renderOptions.fixedScalarMax);
+        const auto& manualRange = m_renderOptions.rainbowRanges.at(rangeKey);
+        const double rangeMin = manualRange.minimum;
+        const double rangeMax = scalarRangeMax(rangeMin, manualRange.maximum);
         m_lookupTable->SetRange(rangeMin, rangeMax);
         m_mapper->SetScalarRange(rangeMin, rangeMax);
         return;

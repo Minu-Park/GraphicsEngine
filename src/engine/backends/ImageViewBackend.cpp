@@ -1737,39 +1737,9 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
     m_widget->setPixelAspectRatio(aspect);
 
     const QImage rangeImage = m_rangeImageConverter.convert(frame, channel, m_rangeDisplayOptions);
-    // Float-only grayscale channels are converted into our Grayscale16 buffer.
-    // Color-mapped Range2D presentations are RGB images and do not enter the
-    // Mono MSB/LSB transform. The grayscale source representation is 16 bits,
-    // not the SDK's float container width (for example Coord3D_C32f may arrive
-    // through an adapter as 64-bit doubles).
-    const bool hasNativeRawChannel = [&frame, channel]()
-    {
-        switch (channel)
-        {
-        case RangeFrameChannel::Range: return !frame.rangeRaw.empty();
-        case RangeFrameChannel::Intensity: return !frame.intensityRaw.empty();
-        case RangeFrameChannel::Confidence: return !frame.confidenceRaw.empty();
-        }
-        return false;
-    }();
-    const quint8 sourceBits = [&frame, channel, hasNativeRawChannel]()
-    {
-        if (!hasNativeRawChannel)
-        {
-            // There is no native integer bit depth for a float channel.
-            // Leave it unspecified; ImageDisplayTransform will derive the
-            // 16-bit storage width from its Grayscale16 display buffer.
-            return static_cast<quint8>(0U);
-        }
-        switch (channel)
-        {
-        case RangeFrameChannel::Range: return frame.rangeBits;
-        case RangeFrameChannel::Intensity: return frame.intensityBits;
-        case RangeFrameChannel::Confidence: return frame.confidenceBits;
-        }
-        return static_cast<quint8>(0U);
-    }();
-    m_viewTransform.setSourceImage(rangeImage, sourceBits);
+    // Range2D color mapping always produces RGB; the Mono MSB/LSB transform
+    // remains available only for ordinary Image2D sources.
+    m_viewTransform.setSourceImage(rangeImage, 0U);
     m_colorView = m_viewTransform.view();
     m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
     m_widget->setImage(m_viewTransform.displayImage());
@@ -2148,12 +2118,17 @@ std::optional<float> ImageViewBackend::rangeChannelValueAt(const QPoint& pixel) 
         return std::nullopt;
     }
 
+    if (m_rangeHoverChannel == RangeFrameChannel::Range)
+    {
+        const float value = m_rangeHoverFrame->worldZAt(index);
+        return std::isfinite(value) ? std::optional<float>(value) : std::nullopt;
+    }
+
     const std::vector<float>* values = nullptr;
     switch (m_rangeHoverChannel)
     {
     case RangeFrameChannel::Range:
-        values = &m_rangeHoverFrame->zValues;
-        break;
+        return std::nullopt;
     case RangeFrameChannel::Intensity:
         values = &m_rangeHoverFrame->intensity;
         break;

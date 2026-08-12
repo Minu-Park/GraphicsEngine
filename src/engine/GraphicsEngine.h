@@ -196,7 +196,7 @@ public:
      * @brief 표시 옵션을 변경한다.
      *
      * @param options
-     * 현재는 fit 동작 중심의 경량 표시 옵션 집합이다.
+     * fit 및 Global Rainbow range 동작을 포함하는 경량 표시 옵션 집합이다.
      */
     void setDisplayOptions(const GraphicsDisplayOptions& options);
 
@@ -375,6 +375,7 @@ private:
      * toolbar/statusbar에 재사용할 표시 모드 텍스트다.
      */
     [[nodiscard]] QString displayModeText() const;
+    void applyGlobalRainbowRange();
 
 private:
     enum class SurfaceDisplaySource
@@ -417,6 +418,7 @@ private:
     VtkViewBackend* m_vtkBackend = nullptr;
     AnalysisPanelManager* m_analysisPanelManager = nullptr;
     GraphicsSettingsPanel* m_settingsPanel = nullptr;
+    std::optional<GraphicsDisplayMode> m_lastSettingsPanelDisplayMode;
     QString m_pointerStatusText;
     QString m_imageSourcePixelText;
     struct ViewRateSample

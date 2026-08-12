@@ -27,7 +27,7 @@
 
 ## Deferred Focus
 - frame admission/apply 측정: live 성능 저하 재현 또는 drop gate 검토 전까지 보류.
-- Surface3D/PointCloud3D/Range2D option UI: connected through the toolbar Settings action and a right-side `GraphicsSettingsPanel` beside the view/analysis splitter. Every control applies directly; there is no modal dialog or OK/Apply/Cancel staging. Each display path owns independent color-mapping settings and shares only the common enum/LUT sampler.
+- Surface3D/PointCloud3D/Range2D option UI: connected through the toolbar Settings action and a right-side `GraphicsSettingsPanel` beside the view/analysis splitter. Every control applies directly; there is no modal dialog or OK/Apply/Cancel staging. Display owns one shared color/Rainbow policy, while Surface and Point Cloud tabs retain only their rendering-specific controls; Range2D channel selection remains in the View menu.
 - sensor별 neutral raw adapter 확장: GoPxL/Gocator는 adapter-only 유지. runtime/UI는 sibling project. 다음 후보는 stereo ace/Heliotis.
 
 ## Process

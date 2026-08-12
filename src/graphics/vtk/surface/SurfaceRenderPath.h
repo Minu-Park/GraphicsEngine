@@ -47,9 +47,10 @@ private:
     void applyActorOptions();
     void refreshColorMapping();
     void refreshLookupTable();
-    void applySolidColorMode(bool invalidFallback = false);
+    void applyUnavailableColorMode();
     void applyDirectRgbMode();
-    void applyMappedScalarMode(bool hasValues, double minValue, double maxValue);
+    void applyMappedScalarMode(bool hasValues, double minValue, double maxValue,
+                               RainbowRangeKey rangeKey);
     void applyExternalColorMapping();
     void applyRangeColorMapping();
     void applyMeshColorMapping(std::size_t pointCount);

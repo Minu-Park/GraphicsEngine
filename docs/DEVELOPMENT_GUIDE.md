@@ -45,10 +45,10 @@ Notes:
 - Files: `RangeFrameImageConverter`, `ImageViewBackend`.
 - `RangeFrame::isValid()` 기준 유지.
 - `validMask`, `intensity`, `confidence` size 방어.
-- reusable `Grayscale16` buffer 유지.
+- reusable RGB presentation buffer 유지.
 - per-pixel helper 비용 재도입 금지.
 - 원본 물리값은 `RangeFrame`에서 읽기.
-- For native uint16 Range/Intensity/Confidence channels, preserve every source code in `Grayscale16` and let the shared Mono MSB/LSB window create the visible 8-bit view. Do not add auto or per-frame normalization. Float-only frames retain their explicit scalar display policy.
+- Range2D presentation always uses an RGB image. Preserve the original uint16/float channel values in `RangeFrame` for raw-source compatibility, but use `RangeFrame::worldZAt()` for the Range channel's display, hover, and analysis so it matches Surface3D/PointCloud3D Height/Z. Do not route numeric values through the Mono MSB/LSB window; Rainbow mapping uses the global per-field range policy for current-frame, first-frame, or manual normalization. Graphics Settings exposes a short Automatic label with tooltip help, shared Height/Z/Intensity/Confidence Rainbow sources, and the first-frame lock directly; invalid and unavailable requested sources are fixed black and have no custom color picker or fallback selector.
 
 ### Color View
 - Files: `ColorLayerCatalog`, `ImageDisplayTransform`, `GraphicsEngineChrome`.
@@ -113,7 +113,7 @@ Notes:
 - topology cache invalidation 조건 확인. hole 변화는 `validMask` 변화로 표현.
 - widget 내부 `RangeFrame` deep copy 금지.
 - `FrameAuto` 외 scalar range mode에서 per-frame min/max scan 재도입 금지.
-- Surface, PointCloud, and Range2D option UI is connected through the right-side `GraphicsSettingsPanel`; verify each path's independent settings and common color-map vocabulary when changing the panel.
+- Surface and PointCloud rendering controls remain in the right-side `GraphicsSettingsPanel` tabs, while the shared Range2D/Surface/PointCloud color and Rainbow policy is edited once in Display. Range2D channel selection remains in the View menu; verify that mode changes select Display for Image2D/Range2D and the corresponding 3D rendering tab.
 - `InitialView3D` 적용은 첫 3D payload 또는 Reset View 한정. PointCloud 전환 중 camera reset 금지.
 - scene이 initial-view hint를 제공하지 않으면 이전 센서 hint를 지워야 함.
 - Reset View는 저장된 과거 camera 복원이 아니라 current VTK data bounds 기준 재계산.
@@ -125,7 +125,7 @@ Notes:
 - invalid input은 clear. finite 여부는 `PointCloudData::isValid()`가 강제하지 않음.
 - live cloud full buffer를 engine scene state에 보관 금지.
 - live PointCloud3D는 current `RangeFrame` 기준으로 lazy build.
-- RangeFrame intensity and confidence remain named scalar fields for PointCloud mapping; they are not silently converted to grayscale RGB. RGB, intensity, confidence, height, and fallback behavior are selected through `PointCloudRenderOptions`.
+- RangeFrame intensity and confidence remain named scalar fields for PointCloud mapping; they are not silently converted to grayscale RGB. RGB, intensity, confidence, and canonical height/Z are selected through the shared `GraphicsDisplayOptions::colorOptions`; invalid or unavailable requested sources render black. Range2D Range and PointCloud/Surface Height/Z use the same physical-mm Rainbow range.
 - 정지 중 Surface3D/PointCloud3D 전환은 마지막 `RangeFrame` 기준 재표시.
 - `vtkPolyDataMapper + single Verts cell` 유지.
 - rvalue point/color direct bind 유지.

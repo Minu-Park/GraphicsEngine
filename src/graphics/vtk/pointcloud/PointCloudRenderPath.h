@@ -44,11 +44,12 @@ private:
     void refreshColorMapping();
     void refreshLookupTable();
     void applyActorOptions();
-    void applySolidColor(bool invalidFallback);
+    void applyUnavailableColor();
     void applyDirectRgb();
-    void applyMappedScalars(const std::vector<float>& values);
-    void applyMappedScalars(vtkDataArray* values);
-    void applyScalarRange(double minValue, double maxValue, bool hasValues);
+    void applyMappedScalars(const std::vector<float>& values, RainbowRangeKey rangeKey);
+    void applyMappedScalars(vtkDataArray* values, RainbowRangeKey rangeKey);
+    void applyScalarRange(double minValue, double maxValue, bool hasValues,
+                          RainbowRangeKey rangeKey);
     void rebuildHeightScalars();
     [[nodiscard]] const std::vector<float>* selectedScalarValues() const noexcept;
     [[nodiscard]] bool hasSelectedScalarValues() const noexcept;

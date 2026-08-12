@@ -1,5 +1,18 @@
 # GraphicsEngine Release Note
 
+## Unreleased
+
+- Simplified display color settings to Automatic/Original RGB/Rainbow choices and removed alternate color maps and user-selectable solid mapping.
+- Added a global Rainbow range policy with automatic, first-frame, and manual minimum/maximum modes; explicit Rainbow now overrides available RGB data.
+- Updated Range2D to emit RGB presentation images, keep the Mono MSB/LSB control disabled, and allow Rainbow to be selected independently from original RGB.
+- Exposed the active Rainbow field and first-frame controls directly, stored manual ranges per field with explicit units, and made invalid or unavailable requested sources black without a fallback or custom invalid-color setting.
+- Range2D Rainbow field selection is now independent from the displayed channel, with direct Height/Z, Intensity, and Confidence choices.
+- Exposed Surface backface culling and Point Cloud sphere/lighting controls directly in Graphics Settings.
+- Synchronized the Settings tab with the current display mode when the panel opens and when the active mode changes.
+- Consolidated shared color and Rainbow controls into the Display tab; removed the redundant Range 2D settings tab while retaining Range channel selection in the View menu.
+- Shortened Automatic and Rainbow range labels and made form combos shrink to the available panel width so Graphics Settings does not require horizontal scrolling for long labels.
+- Unified Range2D Range coloring with Surface3D/PointCloud3D Height/Z coloring through one canonical physical-mm range; adapter calibration remains outside the renderer.
+
 ## v1.1.0
 
 - Added bounded ordered FIFO presentation admission with backpressure.
