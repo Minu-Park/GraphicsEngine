@@ -76,6 +76,10 @@ private slots:
         QVERIFY(panel.findChild<QCheckBox*>(QStringLiteral("GraphicsSettingsSurfaceBackfaceCulling")) != nullptr);
         QVERIFY(panel.findChild<QCheckBox*>(QStringLiteral("GraphicsSettingsPointCloudSpheres")) != nullptr);
         QVERIFY(panel.findChild<QCheckBox*>(QStringLiteral("GraphicsSettingsPointCloudLighting")) != nullptr);
+        auto* lengthUnit = panel.findChild<QComboBox*>(QStringLiteral("GraphicsSettingsLengthDisplayUnit"));
+        QVERIFY(lengthUnit != nullptr);
+        QVERIFY(lengthUnit->findText(QStringLiteral("Millimeter (mm)")) >= 0);
+        QVERIFY(lengthUnit->findText(QStringLiteral("Micrometer (µm)")) >= 0);
         QCOMPARE(panel.minimumWidth(), 288);
 
         const auto scalarSpinBoxes = panel.findChildren<QDoubleSpinBox*>();

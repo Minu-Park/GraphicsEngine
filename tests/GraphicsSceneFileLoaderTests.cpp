@@ -85,8 +85,8 @@ void GraphicsSceneFileLoaderTests::loadsDepthPgmWithOptions()
     const RangeFrame& frame = *result.scene.rangeFrame;
     QCOMPARE(frame.width, 2);
     QCOMPARE(frame.height, 2);
-    QCOMPARE(frame.xScaleMm, 0.5);
-    QCOMPARE(frame.yScaleMm, 0.75);
+    QCOMPARE(frame.xScale, 0.5);
+    QCOMPARE(frame.yScale, 0.75);
     QCOMPARE(frame.zValues[0], 5.0F);
     QCOMPARE(frame.zValues[1], 7.0F);
     QCOMPARE(frame.validMask[2], std::uint8_t(1));
@@ -134,8 +134,8 @@ void GraphicsSceneFileLoaderTests::samplesLargeGocatorCsvWithoutRetainingFileLin
     QVERIFY(frame.has_value());
     QCOMPARE(frame->width, 2);
     QCOMPARE(frame->height, 2);
-    QCOMPARE(frame->xScaleMm, 3.0);
-    QCOMPARE(frame->yScaleMm, 3.0);
+    QCOMPARE(frame->xScale, 3.0);
+    QCOMPARE(frame->yScale, 3.0);
     QCOMPARE(frame->zValues[0], 1.0F);
     QCOMPARE(frame->zValues[1], 4.0F);
     QCOMPARE(frame->zValues[2], 13.0F);

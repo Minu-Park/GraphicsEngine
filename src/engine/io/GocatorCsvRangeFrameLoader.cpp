@@ -235,17 +235,17 @@ std::optional<RangeFrame> GocatorCsvRangeFrameLoader::load(
 
     bool okX0 = false;
     const double x0 = layout.xHeader[1].toDouble(&okX0);
-    frame.xOffsetMm = okX0 ? x0 : 0.0;
+    frame.xOffset = okX0 ? x0 : 0.0;
     const int xStepColumn = std::min(sampling.columnStride, layout.width - 1);
     if (xStepColumn > 0 && xStepColumn + 1 < layout.xHeader.size())
     {
         bool okX1 = false;
         const double x1 = layout.xHeader[xStepColumn + 1].toDouble(&okX1);
-        frame.xScaleMm = (okX0 && okX1) ? x1 - x0 : static_cast<double>(sampling.columnStride);
+        frame.xScale = (okX0 && okX1) ? x1 - x0 : static_cast<double>(sampling.columnStride);
     }
     else
     {
-        frame.xScaleMm = static_cast<double>(sampling.columnStride);
+        frame.xScale = static_cast<double>(sampling.columnStride);
     }
 
     if (!file.seek(layout.dataOffset))
@@ -273,11 +273,11 @@ std::optional<RangeFrame> GocatorCsvRangeFrameLoader::load(
             const double y = values[0].toDouble(&okY);
             if (outputRow == 0 && okY)
             {
-                frame.yOffsetMm = y;
+                frame.yOffset = y;
             }
             else if (outputRow == 1 && okY)
             {
-                frame.yScaleMm = y - frame.yOffsetMm;
+                frame.yScale = y - frame.yOffset;
             }
 
             for (int outputColumn = 0; outputColumn < frame.width; ++outputColumn)
@@ -310,13 +310,13 @@ std::optional<RangeFrame> GocatorCsvRangeFrameLoader::load(
     {
         return std::nullopt;
     }
-    if (frame.xScaleMm == 0.0)
+    if (frame.xScale == 0.0)
     {
-        frame.xScaleMm = static_cast<double>(sampling.columnStride);
+        frame.xScale = static_cast<double>(sampling.columnStride);
     }
-    if (frame.yScaleMm == 0.0)
+    if (frame.yScale == 0.0)
     {
-        frame.yScaleMm = static_cast<double>(sampling.rowStride);
+        frame.yScale = static_cast<double>(sampling.rowStride);
     }
 
     const int frameIndex = layout.metadataHeaders.indexOf("Frame");

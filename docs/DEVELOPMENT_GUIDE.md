@@ -49,6 +49,7 @@ Notes:
 - per-pixel helper 비용 재도입 금지.
 - 원본 물리값은 `RangeFrame`에서 읽기.
 - Range2D presentation always uses an RGB image. Preserve the original uint16/float channel values in `RangeFrame` for raw-source compatibility, but use `RangeFrame::worldZAt()` for the Range channel's display, hover, and analysis so it matches Surface3D/PointCloud3D Height/Z. Do not route numeric values through the Mono MSB/LSB window; Rainbow mapping uses the global per-field range policy for current-frame, first-frame, or manual normalization. Graphics Settings exposes a short Automatic label with tooltip help, shared Height/Z/Intensity/Confidence Rainbow sources, and the first-frame lock directly; invalid and unavailable requested sources are fixed black and have no custom color picker or fallback selector.
+- `RangeFrame::lengthUnit` remains the adapter-native unit for organized geometry and samples. Rendering converts coordinates to the engine's millimeter space, while `GraphicsDisplayOptions::lengthDisplayUnit` selects `Automatic` (source unit), millimeter, or micrometer formatting for Range2D hover, line profiles, histograms, projections, and statistics.
 
 ### Color View
 - Files: `ColorLayerCatalog`, `ImageDisplayTransform`, `GraphicsEngineChrome`.
@@ -90,13 +91,14 @@ Notes:
 - Files: `engine/analysis/*`, `graphics/plot/*`, `LineProfileOverlayController`, `ImageViewWidget`.
 - sampling은 source image 또는 원본 `RangeFrame` 기준.
 - `AnalysisPanelManager` owns embedded result tabs and visibility; keep `GraphicsEngine` focused on scene routing.
+- Range2D Line Profile uses `RangeFrame::worldXAt()` or `worldYAt()` for the horizontal coordinate and `worldZAt()` for the Range value; use the selected display unit for all available physical axes and label pixel fallback explicitly.
 - `AnalysisRegion` is the shared overlay contract: stable ID, shape, and geometry. Line and Rectangle are active shapes; Polygon and Ellipse reserve the same path for later mask samplers.
 - Multiple regions retain independent overlays and tabs. A Line updates only its Line Profile; a Rectangle updates its existing ROI Histogram and ROI Projection (sum) result tabs when moved or resized.
 - Rectangle ROI uses interior drag for movement and four corner handles for resize. Context actions create/open/delete ROI Histogram and ROI Projection without creating a second geometry for the same ROI. The active result tab highlights its matching overlay with a slightly thicker halo; active ROI also receives a faint blue fill.
 - Overlay outlines use cosmetic pens. Line/Rectangle circular handles derive their geometry from the current viewport inverse X/Y scale, keeping their screen-space thickness and diameter constant through zoom, pan, and pixel-aspect changes. Hover changes only the targeted body or handle inner color to orange.
 - plot vertical wheel zooms the X-axis around the cursor; horizontal wheel (or Shift+wheel) pans the X-axis. Left drag also pans; toolbar-style Zoom In/Out and one-shot Fit actions use the GraphicsEngine icons, while double-click also fits the data range.
-- Projection labels and hover tooltips use `Coordinate X` or `Coordinate Y` according to the selected axis; single-channel gray projections use `Mean Gray Value`.
-- plot titles are represented by result tabs, not repeated inside plot surfaces. Series legends occupy the plot's upper-left aligned with Reset; Line Profile coordinates use a compact `P1 X Y  P2 X Y` row.
+- Projection labels and hover tooltips use `Coordinate X` or `Coordinate Y` with the selected physical unit when calibrated X/Y axes exist; otherwise they use `Pixel X` or `Pixel Y`. Single-channel gray projections use `Mean Gray Value`.
+- plot titles are represented by result tabs, not repeated inside plot surfaces. Series legends occupy the plot's upper-left aligned with Reset; Line Profile coordinates use a compact `P1 X Y  P2 X Y` pixel-editor row, with calibrated physical endpoints shown in unit-tagged point tooltips.
 - plot strokes retain a 2px vertical inset while axis values remain exact, so extrema do not clip at the plot border.
 - plot surfaces keep a 14px top inset below the embedded result tabbar.
 - the minimum X-axis label is inset from the plot edge to keep its text clear of the Y-axis area.

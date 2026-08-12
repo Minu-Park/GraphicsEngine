@@ -26,6 +26,7 @@ public:
 
     void show(const AnalysisData& data);
     void updateLineProfile(PlotViewWidget* target, const AnalysisData& data);
+    void setLengthDisplayUnit(GraphicsLengthDisplayUnit unit);
     void closeRegion(std::uint64_t regionId);
     void setPanelVisible(bool visible);
     void setVisibilitySuppressed(bool suppressed);

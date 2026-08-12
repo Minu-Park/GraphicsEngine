@@ -12,27 +12,17 @@ namespace
 
 [[nodiscard]] float rangeFrameWorldX(const RangeFrame& frame, const std::size_t index, const int x) noexcept
 {
-    if (!frame.xValues.empty())
-    {
-        return frame.xValues[index];
-    }
-
-    return static_cast<float>(frame.xOffsetMm + static_cast<double>(x) * frame.xScaleMm);
+    return frame.worldXAt(index, x, GraphicsLengthUnit::Millimeter);
 }
 
 [[nodiscard]] float rangeFrameWorldY(const RangeFrame& frame, const std::size_t index, const int y) noexcept
 {
-    if (!frame.yValues.empty())
-    {
-        return frame.yValues[index];
-    }
-
-    return static_cast<float>(frame.yOffsetMm + static_cast<double>(y) * frame.yScaleMm);
+    return frame.worldYAt(index, y, GraphicsLengthUnit::Millimeter);
 }
 
 [[nodiscard]] float rangeFrameWorldZ(const RangeFrame& frame, const std::size_t index) noexcept
 {
-    return frame.worldZAt(index);
+    return frame.worldZAt(index, GraphicsLengthUnit::Millimeter);
 }
 
 [[nodiscard]] bool isRenderablePoint(const RangeFrame& frame,
@@ -59,14 +49,14 @@ bool RangeFramePointCloudBuilder::canBuild(const RangeFrame& frame) noexcept
         return false;
     }
 
-    if (!std::isfinite(frame.zScaleMm) || !std::isfinite(frame.zOffsetMm))
+    if (!std::isfinite(frame.zScale) || !std::isfinite(frame.zOffset))
     {
         return false;
     }
 
     if (frame.xValues.empty())
     {
-        if (!std::isfinite(frame.xScaleMm) || !std::isfinite(frame.xOffsetMm))
+        if (!std::isfinite(frame.xScale) || !std::isfinite(frame.xOffset))
         {
             return false;
         }
@@ -74,7 +64,7 @@ bool RangeFramePointCloudBuilder::canBuild(const RangeFrame& frame) noexcept
 
     if (frame.yValues.empty())
     {
-        if (!std::isfinite(frame.yScaleMm) || !std::isfinite(frame.yOffsetMm))
+        if (!std::isfinite(frame.yScale) || !std::isfinite(frame.yOffset))
         {
             return false;
         }

@@ -83,27 +83,17 @@ constexpr std::array<double, 3> kNeutralColor{0.82, 0.82, 0.86};
 
 [[nodiscard]] double rangeFrameWorldX(const RangeFrame& frame, const std::size_t index, const int x) noexcept
 {
-    if (!frame.xValues.empty())
-    {
-        return frame.xValues[index];
-    }
-
-    return frame.xOffsetMm + static_cast<double>(x) * frame.xScaleMm;
+    return frame.worldXAt(index, x, GraphicsLengthUnit::Millimeter);
 }
 
 [[nodiscard]] double rangeFrameWorldY(const RangeFrame& frame, const std::size_t index, const int y) noexcept
 {
-    if (!frame.yValues.empty())
-    {
-        return frame.yValues[index];
-    }
-
-    return frame.yOffsetMm + static_cast<double>(y) * frame.yScaleMm;
+    return frame.worldYAt(index, y, GraphicsLengthUnit::Millimeter);
 }
 
 [[nodiscard]] double rangeFrameWorldZ(const RangeFrame& frame, const std::size_t index) noexcept
 {
-    return static_cast<double>(frame.worldZAt(index));
+    return static_cast<double>(frame.worldZAt(index, GraphicsLengthUnit::Millimeter));
 }
 
 [[nodiscard]] bool isSurfacePointRenderable(const RangeFrame& frame,

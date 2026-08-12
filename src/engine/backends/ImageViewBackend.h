@@ -154,6 +154,7 @@ private:
     std::uint64_t m_displayedNativeTileSourceSerial = 0;
     QRect m_displayedNativeTileRect;
     bool m_nativeTilesActive = false;
+    GraphicsLengthDisplayUnit m_lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
     // The backend owns the presentation view.  ImageDisplayTransform and
     // native tiles only consume a copy of this state for rendering.
     ImageColorView m_colorView;
