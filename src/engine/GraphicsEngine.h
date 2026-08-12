@@ -260,6 +260,7 @@ private:
         GraphicsPresentationFrame&& frame,
         const std::shared_ptr<GraphicsPresentationWaiter>& waiter = nullptr);
     bool applyPresentationPayload(GraphicsPresentationFrame&& frame);
+    bool setDisplayModeInternal(GraphicsDisplayMode mode, bool rememberPreference);
     void updatePresentationQueueStatsLocked();
 
     /**
@@ -386,6 +387,10 @@ private:
 
     GraphicsSceneState m_sceneState;
     GraphicsDisplayMode m_displayMode = GraphicsDisplayMode::Image2D;
+    // A user-selected mode is retained across scene snapshots.  If a later
+    // scene cannot render it, routing falls back temporarily and restores the
+    // preference when a compatible scene arrives.
+    std::optional<GraphicsDisplayMode> m_displayModePreference;
     RangeFrameChannel m_activeChannel = RangeFrameChannel::Range;
     GraphicsDisplayOptions m_displayOptions;
     SurfaceRenderOptions m_surfaceRenderOptions;

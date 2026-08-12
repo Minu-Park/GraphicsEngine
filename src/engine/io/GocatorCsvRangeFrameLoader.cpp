@@ -4,6 +4,11 @@
 #include <QFileInfo>
 #include <QStringList>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+
 namespace
 {
 QStringList splitCsvLine(const QString& line)
@@ -11,17 +16,156 @@ QStringList splitCsvLine(const QString& line)
     return line.split(',', Qt::KeepEmptyParts);
 }
 
-int findTrimmedLine(const QStringList& lines, const QString& value, const int from = 0)
+bool readTrimmedLine(QFile& file, QString& line)
 {
-    for (int index = from; index < lines.size(); ++index)
+    if (file.atEnd())
     {
-        if (lines[index].trimmed() == value)
+        line.clear();
+        return false;
+    }
+    line = QString::fromUtf8(file.readLine()).trimmed();
+    return true;
+}
+
+struct PartLayout
+{
+    QStringList metadataHeaders;
+    QStringList metadataValues;
+    QStringList xHeader;
+    qint64 dataOffset = -1;
+    int width = 0;
+    int height = 0;
+};
+
+bool inspectFirstPart(QFile& file, PartLayout& layout)
+{
+    if (!file.seek(0))
+    {
+        return false;
+    }
+
+    QString line;
+    while (readTrimmedLine(file, line))
+    {
+        if (line != QStringLiteral("Part"))
         {
-            return index;
+            continue;
+        }
+
+        QString metadataHeader;
+        QString metadataValue;
+        QString xHeader;
+        if (!readTrimmedLine(file, metadataHeader)
+            || !readTrimmedLine(file, metadataValue)
+            || !readTrimmedLine(file, xHeader))
+        {
+            return false;
+        }
+
+        layout.metadataHeaders = splitCsvLine(metadataHeader);
+        layout.metadataValues = splitCsvLine(metadataValue);
+        layout.xHeader = splitCsvLine(xHeader);
+        if (layout.xHeader.size() < 2)
+        {
+            return false;
+        }
+
+        layout.width = layout.xHeader.size() - 1;
+        layout.dataOffset = file.pos();
+        while (readTrimmedLine(file, line))
+        {
+            if (line == QStringLiteral("End"))
+            {
+                return layout.height > 0;
+            }
+            ++layout.height;
+        }
+        return false;
+    }
+
+    return false;
+}
+
+int sampledDimension(const int dimension, const int stride) noexcept
+{
+    if (dimension <= 1)
+    {
+        return dimension;
+    }
+    return (dimension - 1) / stride + 1 + ((dimension - 1) % stride != 0 ? 1 : 0);
+}
+
+struct SamplingPlan
+{
+    int rowStride = 1;
+    int columnStride = 1;
+    int width = 0;
+    int height = 0;
+    bool downsampled = false;
+};
+
+SamplingPlan makeSamplingPlan(const int sourceWidth,
+                              const int sourceHeight,
+                              const std::size_t maxSamples)
+{
+    SamplingPlan plan;
+    plan.width = sourceWidth;
+    plan.height = sourceHeight;
+    if (sourceWidth <= 0 || sourceHeight <= 0 || maxSamples == 0)
+    {
+        return plan;
+    }
+
+    const std::size_t sourceSamples = static_cast<std::size_t>(sourceWidth)
+        * static_cast<std::size_t>(sourceHeight);
+    const std::size_t minimumSamples = static_cast<std::size_t>(sourceWidth > 1 ? 2 : 1)
+        * static_cast<std::size_t>(sourceHeight > 1 ? 2 : 1);
+    const std::size_t effectiveMaxSamples = std::max(maxSamples, minimumSamples);
+    if (sourceSamples <= effectiveMaxSamples)
+    {
+        return plan;
+    }
+
+    const double reduction = std::sqrt(static_cast<double>(sourceSamples)
+                                       / static_cast<double>(effectiveMaxSamples));
+    plan.rowStride = std::max(1, static_cast<int>(std::ceil(reduction)));
+    plan.columnStride = plan.rowStride;
+
+    auto sampledCount = [&plan]() {
+        return static_cast<std::size_t>(sampledDimension(plan.width, plan.columnStride))
+            * static_cast<std::size_t>(sampledDimension(plan.height, plan.rowStride));
+    };
+
+    while (sampledCount() > effectiveMaxSamples)
+    {
+        const int sampledWidth = sampledDimension(sourceWidth, plan.columnStride);
+        const int sampledHeight = sampledDimension(sourceHeight, plan.rowStride);
+        if (sampledHeight >= sampledWidth)
+        {
+            ++plan.rowStride;
+        }
+        else
+        {
+            ++plan.columnStride;
         }
     }
 
-    return -1;
+    plan.width = sampledDimension(sourceWidth, plan.columnStride);
+    plan.height = sampledDimension(sourceHeight, plan.rowStride);
+    plan.downsampled = plan.rowStride > 1 || plan.columnStride > 1;
+    return plan;
+}
+
+bool parseFiniteFloat(const QString& value, float& output)
+{
+    bool ok = false;
+    const float parsed = value.toFloat(&ok);
+    if (!ok || !std::isfinite(parsed))
+    {
+        return false;
+    }
+    output = parsed;
+    return true;
 }
 }
 
@@ -33,7 +177,7 @@ bool GocatorCsvRangeFrameLoader::canLoad(const QString& filePath)
     }
 
     QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+    if (!file.open(QIODevice::ReadOnly))
     {
         return false;
     }
@@ -50,121 +194,145 @@ bool GocatorCsvRangeFrameLoader::canLoad(const QString& filePath)
     return false;
 }
 
-std::optional<RangeFrame> GocatorCsvRangeFrameLoader::load(const QString& filePath)
+std::optional<RangeFrame> GocatorCsvRangeFrameLoader::load(
+    const QString& filePath,
+    const std::size_t maxSamples,
+    QString* diagnostic)
 {
+    if (diagnostic)
+    {
+        diagnostic->clear();
+    }
+
     QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+    if (!file.open(QIODevice::ReadOnly))
     {
         return std::nullopt;
     }
 
-    QStringList lines;
-    while (!file.atEnd())
-    {
-        lines.push_back(QString::fromUtf8(file.readLine()).trimmed());
-    }
-
-    const int partIndex = findTrimmedLine(lines, "Part");
-    if (partIndex < 0 || partIndex + 4 >= lines.size())
+    PartLayout layout;
+    if (!inspectFirstPart(file, layout)
+        || layout.width <= 0 || layout.height <= 0
+        || layout.width > (std::numeric_limits<int>::max)()
+        || layout.height > (std::numeric_limits<int>::max)())
     {
         return std::nullopt;
     }
 
-    const QStringList metadataHeaders = splitCsvLine(lines[partIndex + 1]);
-    const QStringList metadataValues = splitCsvLine(lines[partIndex + 2]);
-    const QStringList xHeader = splitCsvLine(lines[partIndex + 3]);
-    const int endIndex = findTrimmedLine(lines, "End", partIndex + 4);
-    if (endIndex < 0 || xHeader.size() < 2)
-    {
-        return std::nullopt;
-    }
-
-    const int width = xHeader.size() - 1;
-    const int height = endIndex - (partIndex + 4);
-    if (width <= 0 || height <= 0)
-    {
-        return std::nullopt;
-    }
+    const std::size_t sampleBudget = maxSamples == 0
+        ? DefaultMaxSamples
+        : maxSamples;
+    const SamplingPlan sampling = makeSamplingPlan(layout.width, layout.height, sampleBudget);
 
     RangeFrame frame;
-    frame.width = width;
-    frame.height = height;
-    frame.zValues.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height), 0.0F);
-    frame.validMask.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height), 0U);
+    frame.width = sampling.width;
+    frame.height = sampling.height;
+    frame.zValues.resize(static_cast<std::size_t>(frame.width)
+                         * static_cast<std::size_t>(frame.height), 0.0F);
+    frame.validMask.resize(frame.zValues.size(), 0U);
     frame.sensorType = "Gocator CSV";
     frame.frameId = QFileInfo(filePath).baseName().toStdString();
 
-    bool okX = false;
-    frame.xOffsetMm = xHeader[1].toDouble(&okX);
-    if (!okX)
-    {
-        frame.xOffsetMm = 0.0;
-    }
-
-    if (xHeader.size() >= 3)
+    bool okX0 = false;
+    const double x0 = layout.xHeader[1].toDouble(&okX0);
+    frame.xOffsetMm = okX0 ? x0 : 0.0;
+    const int xStepColumn = std::min(sampling.columnStride, layout.width - 1);
+    if (xStepColumn > 0 && xStepColumn + 1 < layout.xHeader.size())
     {
         bool okX1 = false;
-        bool okX2 = false;
-        const double x1 = xHeader[1].toDouble(&okX1);
-        const double x2 = xHeader[2].toDouble(&okX2);
-        frame.xScaleMm = (okX1 && okX2) ? (x2 - x1) : 1.0;
+        const double x1 = layout.xHeader[xStepColumn + 1].toDouble(&okX1);
+        frame.xScaleMm = (okX0 && okX1) ? x1 - x0 : static_cast<double>(sampling.columnStride);
+    }
+    else
+    {
+        frame.xScaleMm = static_cast<double>(sampling.columnStride);
     }
 
-    for (int row = 0; row < height; ++row)
+    if (!file.seek(layout.dataOffset))
     {
-        const QStringList values = splitCsvLine(lines[partIndex + 4 + row]);
-        if (values.isEmpty())
+        return std::nullopt;
+    }
+
+    QString line;
+    int outputRow = 0;
+    for (int sourceRow = 0; sourceRow < layout.height && readTrimmedLine(file, line); ++sourceRow)
+    {
+        if (line == QStringLiteral("End"))
+        {
+            break;
+        }
+        if (sourceRow % sampling.rowStride != 0 && sourceRow != layout.height - 1)
         {
             continue;
         }
 
-        bool okY = false;
-        const double y = values[0].toDouble(&okY);
-        if (row == 0 && okY)
+        const QStringList values = splitCsvLine(line);
+        if (!values.isEmpty())
         {
-            frame.yOffsetMm = y;
-        }
-        else if (row == 1 && okY)
-        {
-            frame.yScaleMm = y - frame.yOffsetMm;
-        }
-
-        for (int column = 0; column < width; ++column)
-        {
-            const int csvColumn = column + 1;
-            if (csvColumn >= values.size() || values[csvColumn].isEmpty())
+            bool okY = false;
+            const double y = values[0].toDouble(&okY);
+            if (outputRow == 0 && okY)
             {
-                continue;
+                frame.yOffsetMm = y;
+            }
+            else if (outputRow == 1 && okY)
+            {
+                frame.yScaleMm = y - frame.yOffsetMm;
             }
 
-            bool okValue = false;
-            const float z = values[csvColumn].toFloat(&okValue);
-            if (!okValue)
+            for (int outputColumn = 0; outputColumn < frame.width; ++outputColumn)
             {
-                continue;
-            }
+                const int sourceColumn = std::min(outputColumn * sampling.columnStride,
+                                                  layout.width - 1);
+                const int csvColumn = sourceColumn + 1;
+                if (csvColumn >= values.size() || values[csvColumn].isEmpty())
+                {
+                    continue;
+                }
 
-            const std::size_t index = static_cast<std::size_t>(row) * static_cast<std::size_t>(width)
-                                    + static_cast<std::size_t>(column);
-            frame.zValues[index] = z;
-            frame.validMask[index] = 1U;
+                float z = 0.0F;
+                if (!parseFiniteFloat(values[csvColumn], z))
+                {
+                    continue;
+                }
+
+                const std::size_t index = static_cast<std::size_t>(outputRow)
+                    * static_cast<std::size_t>(frame.width)
+                    + static_cast<std::size_t>(outputColumn);
+                frame.zValues[index] = z;
+                frame.validMask[index] = 1U;
+            }
         }
+        ++outputRow;
     }
 
-    const int frameIndex = metadataHeaders.indexOf("Frame");
-    if (frameIndex >= 0 && frameIndex < metadataValues.size())
+    if (outputRow != frame.height)
     {
-        frame.frameId = metadataValues[frameIndex].toStdString();
+        return std::nullopt;
     }
-
     if (frame.xScaleMm == 0.0)
     {
-        frame.xScaleMm = 1.0;
+        frame.xScaleMm = static_cast<double>(sampling.columnStride);
     }
     if (frame.yScaleMm == 0.0)
     {
-        frame.yScaleMm = 1.0;
+        frame.yScaleMm = static_cast<double>(sampling.rowStride);
     }
 
-    return frame.isValid() ? std::optional<RangeFrame>(frame) : std::nullopt;
+    const int frameIndex = layout.metadataHeaders.indexOf("Frame");
+    if (frameIndex >= 0 && frameIndex < layout.metadataValues.size())
+    {
+        frame.frameId = layout.metadataValues[frameIndex].toStdString();
+    }
+
+    if (sampling.downsampled && diagnostic)
+    {
+        *diagnostic = QStringLiteral("Large Gocator CSV sampled from %1x%2 to %3x%4 points.")
+                          .arg(layout.width)
+                          .arg(layout.height)
+                          .arg(frame.width)
+                          .arg(frame.height);
+    }
+
+    return frame.isValid() ? std::optional<RangeFrame>(std::move(frame)) : std::nullopt;
 }

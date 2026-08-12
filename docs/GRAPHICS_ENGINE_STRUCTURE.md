@@ -14,6 +14,7 @@
 - The statusbar image-format bubble reports `GraphicsImagePixelFormat` from the source payload, not the `QImage` format used by CPU presentation conversion. Labels omit the `-bit` suffix, abbreviate YCbCr 4:2:2 as `YCbCr 422`, and identify Bayer only by its GR/RG/GB/BG pattern. The mode menu exposes only modes whose current scene data can actually render.
 - `setImage` and `setScene3D` accept an optional source frame sequence. When supplied, statusbar FPS uses sequence deltas so bounded or delayed presentation still reports source input cadence; calls without a sequence retain presentation-cadence behavior.
 - Mode control: `setDisplayMode`, `setActiveChannel`, `setColorView`.
+- `setDisplayMode` records an explicit user preference independently from the active mode. Snapshot routing keeps that preference whenever the new scene supports it, falls back only for incompatible scenes, and restores it when a compatible RangeFrame, PointCloudData, or SurfaceMeshData arrives.
 
 ## Repository Boundaries
 - `Camera` and `Gocator` are external sibling projects, not embedded GraphicsEngine modules.
@@ -38,6 +39,7 @@
   Patch는 기존 source/cohort/frame과 불일치하거나 더 오래된 `frameIndex`이면 적용하지 않는다.
 - `InitialView3D`는 adapter가 제공하는 sensor-neutral 초기 camera hint.
 - `SurfaceMeshData`는 engine common mesh buffer이며 VTK/PCL/SDK 타입을 노출하지 않음.
+- Offline geometry import installs a non-interactive VTK output window adapter; reader warnings/errors are routed through the host logging channel and never open a native `vtkOutputWindow` dialog.
 - `RangeFrame`은 Surface3D/PointCloud3D 공통 neutral raw frame.
 - organized depth/range sensor(stereo ace, Gocator, Heliotis 등)는 adapter에서 `RangeFrame`으로 정규화하는 것이 기본 철학.
 - `RangeFrame` may retain optional native `uint16` codes for range, intensity, and confidence. They preserve the device's original 16-bit samples for Range2D; physical float values remain the analysis and 3D contract. `RangeFrameXYCoordinateMode::ImagePixels` is an explicitly labelled preview-only exception: its X/Y values are an adapter-defined image grid while Z remains physical, so it must not be presented as metrically calibrated data.
@@ -183,6 +185,8 @@
 ## Geometry / Files
 - image, Gocator CSV, geometry routing은 `GraphicsInputFileLoader`.
 - TIFF files are always routed as image input. Qt image plugins handle supported TIFF variants first; optional libtiff support provides an 8/16-bit grayscale and RGBA fallback.
+- `GraphicsSceneFileLoader` is a separate neutral import contract for offline consumers: it supports recognized range CSV, PLY/STL/OBJ/VTP geometry, and single-plane single-channel TIFF/PNG depth rasters plus grayscale PGM input. This does not change the existing `GraphicsEngine::loadFile()` rule that treats TIFF as a 2D image.
+- Range CSV import is streamed and bounded to two million `RangeFrame` samples; large files are regularly sampled before the scene reaches the renderer, and the loader returns a diagnostic describing the source and sampled dimensions. This import-time sampling does not change the full-resolution `RangeFrame` rendering contract for already-materialized live or one-shot scene data.
 - 외부 장치 SDK 데이터 형식은 호스트 애플리케이션 또는 각 센서 모듈에서 `GraphicsScene3D`로 변환하여 유입시킵니다.
 - geometry 파일은 `VtkViewBackend`에서 `QtConcurrent::run`으로 async load.
 - Geometry load owns a token and a `Success`/`Failure`/`Cancelled` completion. A newer geometry request or any replacement/clear cancels the old token; `VtkViewWidget::renderFinished` completes only an independent render task and never closes a geometry-load operation.
