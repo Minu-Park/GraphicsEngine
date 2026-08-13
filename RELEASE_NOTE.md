@@ -1,5 +1,19 @@
 # GraphicsEngine Release Note
 
+## Unreleased
+
+- Added the renderer-free `GraphicsEngine::Contracts` CMake target for neutral image, scene, presentation, and option headers; the full visualization target retains Qt Widgets, VTK, and OpenGL presentation dependencies.
+- Replaced corrupted, consumer-specific, and duplicated documentation with standalone architecture and validation contracts; removed the completed development-process history document.
+- Combined each plotted axis value, reference (`ref`), and delta into one line to remove duplicate comparison labels.
+- Reduced both comparison markers to a compact size while retaining their filled/hollow visual distinction.
+- Aligned profile and comparison tooltip labels with the plotted Y-axis label, adding the series name only when multiple series need disambiguation.
+- Standardized Histogram and ROI Histogram axis labels to `Value` and `Count`, including comparison tooltip labels.
+- Added temporary plot-point comparison: a simple click pins a reference sample, while hover reports the current sample and X/Y deltas.
+- Removed redundant 3D type labels from status summaries so Surface shows dimensions and Point Cloud shows its point count.
+- Restored the complete captured 3D camera view on Reset View, including rotation, position, viewport center, and projection state.
+- Removed the configurable fit-on-update control from Graphics Settings while preserving the existing display option contract.
+- Reorganized the measurement unit control into a dedicated Display section consistent with the Color and Rainbow range sections.
+
 ## v1.2.0
 
 - Simplified display color settings to Automatic/Original RGB/Rainbow choices and removed alternate color maps and user-selectable solid mapping.

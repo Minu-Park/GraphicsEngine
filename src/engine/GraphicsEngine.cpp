@@ -2773,15 +2773,15 @@ QString GraphicsEngine::statusSummaryText() const
         if (m_sceneState.rangeFrame.has_value()
             && m_sceneState.rangeFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::ImagePixels)
         {
-            return tr("Point cloud %1 pts (1 µm pixel grid)").arg(m_pointCloudPointCount);
+            return tr("%1 pts (1 µm pixel grid)").arg(m_pointCloudPointCount);
         }
-        return tr("Point cloud %1 pts").arg(m_pointCloudPointCount);
+        return tr("%1 pts").arg(m_pointCloudPointCount);
     }
     if (m_displayMode == GraphicsDisplayMode::Surface3D
         && m_sceneState.rangeFrame.has_value()
         && m_sceneState.rangeFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::ImagePixels)
     {
-        return tr("Surface %1x%2 (1 µm pixel grid)")
+        return tr("%1x%2 (1 µm pixel grid)")
             .arg(m_sceneState.rangeFrame->width)
             .arg(m_sceneState.rangeFrame->height);
     }
@@ -2789,7 +2789,7 @@ QString GraphicsEngine::statusSummaryText() const
         && m_surfaceDisplaySource == SurfaceDisplaySource::SurfaceMesh
         && hasSurfaceMeshPayload())
     {
-        return tr("Surface mesh %1 pts / %2 tris")
+        return tr("%1 pts / %2 tris")
             .arg(m_surfaceMeshPointCount)
             .arg(m_surfaceMeshTriangleCount);
     }

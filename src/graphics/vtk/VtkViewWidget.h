@@ -135,9 +135,12 @@ private:
         std::array<double, 3> position{};
         std::array<double, 3> focalPoint{};
         std::array<double, 3> viewUp{};
+        std::array<double, 2> windowCenter{};
+        std::array<double, 3> viewShear{};
         double viewAngle = 30.0;
         double parallelScale = 1.0;
         bool parallelProjection = false;
+        bool useHorizontalViewAngle = false;
         bool valid = false;
     };
 

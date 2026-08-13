@@ -482,7 +482,27 @@ void VtkViewWidget::resetCamera()
         return;
     }
 
-    establishInitialCamera();
+    if (!m_initialCamera.valid)
+    {
+        establishInitialCamera();
+        return;
+    }
+
+    // ResetCamera() only fits the scene using the current camera direction. It
+    // therefore preserves a user's tilt/rotation instead of returning to the
+    // initial view captured when the data was first presented.
+    vtkCamera* camera = m_renderer->GetActiveCamera();
+    camera->SetPosition(m_initialCamera.position.data());
+    camera->SetFocalPoint(m_initialCamera.focalPoint.data());
+    camera->SetViewUp(m_initialCamera.viewUp.data());
+    camera->SetWindowCenter(m_initialCamera.windowCenter[0], m_initialCamera.windowCenter[1]);
+    camera->SetViewShear(m_initialCamera.viewShear.data());
+    camera->SetViewAngle(m_initialCamera.viewAngle);
+    camera->SetParallelScale(m_initialCamera.parallelScale);
+    camera->SetParallelProjection(m_initialCamera.parallelProjection);
+    camera->SetUseHorizontalViewAngle(m_initialCamera.useHorizontalViewAngle);
+    m_renderer->ResetCameraClippingRange();
+    scheduleRender();
 }
 
 void VtkViewWidget::rotateCamera(const double azimuthDegrees, const double elevationDegrees)
@@ -581,9 +601,12 @@ void VtkViewWidget::captureInitialCamera()
     camera->GetPosition(m_initialCamera.position.data());
     camera->GetFocalPoint(m_initialCamera.focalPoint.data());
     camera->GetViewUp(m_initialCamera.viewUp.data());
+    camera->GetWindowCenter(m_initialCamera.windowCenter.data());
+    camera->GetViewShear(m_initialCamera.viewShear.data());
     m_initialCamera.viewAngle = camera->GetViewAngle();
     m_initialCamera.parallelScale = camera->GetParallelScale();
     m_initialCamera.parallelProjection = camera->GetParallelProjection() != 0;
+    m_initialCamera.useHorizontalViewAngle = camera->GetUseHorizontalViewAngle() != 0;
     m_initialCamera.valid = true;
 }
 

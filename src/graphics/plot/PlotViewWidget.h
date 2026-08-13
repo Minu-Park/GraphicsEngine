@@ -5,13 +5,16 @@
  * @brief Renders AnalysisData with Qt painter and provides LineProfile coordinate editing.
  *
  * Handles Histogram, LineProfile, ProjectionProfile rendering, hover tooltips,
- * projection X/Y toggles, and mean baseline display.
+ * temporary two-point comparison, projection X/Y toggles, and mean baseline
+ * display.
  */
 
 #include "engine/analysis/AnalysisTypes.h"
 
 #include <QMarginsF>
 #include <QWidget>
+
+#include <optional>
 
 class QLabel;
 class QSpinBox;
@@ -97,6 +100,8 @@ private:
     GraphicsLengthDisplayUnit m_lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
     QPoint m_hoverPosition;
     int m_hoverIndex = -1;
+    std::optional<double> m_hoverX;
+    std::optional<double> m_comparisonReferenceX;
     Qt::Orientation m_projectionAxis = Qt::Horizontal;
     mutable AxisRange m_cachedAxisRange;
     mutable AnalysisSeriesRole m_cachedAxisRole = AnalysisSeriesRole::Default;
@@ -106,6 +111,7 @@ private:
     QPoint m_xPanStart;
     AxisRange m_xPanRange;
     bool m_xPanActive = false;
+    bool m_xPanMoved = false;
     QSpinBox* m_lineX1 = nullptr;
     QSpinBox* m_lineY1 = nullptr;
     QSpinBox* m_lineX2 = nullptr;

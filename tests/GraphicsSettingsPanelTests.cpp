@@ -27,6 +27,15 @@ private slots:
         QVERIFY(panel.findChild<QToolButton*>(QStringLiteral("GraphicsSettingsPanelCloseButton")) != nullptr);
         QVERIFY(panel.findChildren<QGroupBox*>().isEmpty());
         QVERIFY(panel.findChildren<QDialogButtonBox*>().isEmpty());
+        QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsFitOnUpdate")) == nullptr);
+
+        auto* measurementSection = panel.findChild<QWidget*>(
+            QStringLiteral("GraphicsSettingsMeasurementUnit"));
+        QVERIFY(measurementSection != nullptr);
+        auto* measurementTitle = measurementSection->findChild<QLabel*>(
+            QStringLiteral("GraphicsSettingsSectionTitle"));
+        QVERIFY(measurementTitle != nullptr);
+        QCOMPARE(measurementTitle->text(), QStringLiteral("Measurement unit"));
 
         auto* tabs = panel.findChild<QTabWidget*>(QStringLiteral("GraphicsSettingsPanelTabs"));
         QVERIFY(tabs != nullptr);
@@ -78,6 +87,7 @@ private slots:
         QVERIFY(panel.findChild<QCheckBox*>(QStringLiteral("GraphicsSettingsPointCloudLighting")) != nullptr);
         auto* lengthUnit = panel.findChild<QComboBox*>(QStringLiteral("GraphicsSettingsLengthDisplayUnit"));
         QVERIFY(lengthUnit != nullptr);
+        QCOMPARE(lengthUnit->parentWidget(), measurementSection);
         QVERIFY(lengthUnit->findText(QStringLiteral("Millimeter (mm)")) >= 0);
         QVERIFY(lengthUnit->findText(QStringLiteral("Micrometer (µm)")) >= 0);
         QCOMPARE(panel.minimumWidth(), 288);

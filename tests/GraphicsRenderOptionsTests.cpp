@@ -4,6 +4,7 @@
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QColor>
+#include <QImage>
 #include <QSize>
 #include <QtTest/QtTest>
 
@@ -306,6 +307,37 @@ private slots:
         QCOMPARE(histogramMillimeters.maxX, 2.0);
         QCOMPARE(histogramMillimeters.series.front().x.front(), 1.0);
         QCOMPARE(histogramMillimeters.series.front().x.back(), 1.5);
+    }
+
+    void histogramAxisLabelsUseValueAndCount()
+    {
+        QImage image(QSize(2, 1), QImage::Format_Grayscale8);
+        image.fill(42);
+
+        AnalysisRequest request;
+        request.region.rectangle = image.rect();
+        request.bins = 4;
+        for (const AnalysisMode mode : {AnalysisMode::Histogram, AnalysisMode::RoiHistogram})
+        {
+            request.mode = mode;
+            const AnalysisData imageHistogram = AnalysisDataBuilder::fromImage(image, request);
+            QCOMPARE(imageHistogram.xLabel, QStringLiteral("Value"));
+            QCOMPARE(imageHistogram.yLabel, QStringLiteral("Count"));
+        }
+
+        RangeFrame frame = makeRangeFrame();
+        request.region.rectangle = QRect(0, 0, frame.width, frame.height);
+        for (const AnalysisMode mode : {AnalysisMode::Histogram, AnalysisMode::RoiHistogram})
+        {
+            request.mode = mode;
+            const AnalysisData rangeHistogram = AnalysisDataBuilder::fromRangeFrame(
+                frame,
+                RangeFrameChannel::Range,
+                request,
+                GraphicsLengthDisplayUnit::Automatic);
+            QCOMPARE(rangeHistogram.xLabel, QStringLiteral("Value"));
+            QCOMPARE(rangeHistogram.yLabel, QStringLiteral("Count"));
+        }
     }
 
     void physicalUnitsApplyToAllRangeProfiles()
