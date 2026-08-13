@@ -38,6 +38,15 @@ SurfaceMeshData makeSurfaceMesh()
     return mesh;
 }
 
+PointCloudData makePointCloud()
+{
+    PointCloudData cloud;
+    cloud.xyz = {0.0F, 0.0F, 0.0F,
+                 1.0F, 0.0F, 0.0F,
+                 0.0F, 1.0F, 0.0F};
+    return cloud;
+}
+
 QImage makeColorImage()
 {
     QImage image(2, 2, QImage::Format_RGB888);
@@ -80,6 +89,28 @@ private slots:
         const auto* summary = engine.findChild<QLabel*>(QStringLiteral("EngineStatusSummary"));
         QVERIFY(summary != nullptr);
         QCOMPARE(summary->text(), QStringLiteral("2x2"));
+    }
+
+    void surfaceSummaryContainsOnlyResolution()
+    {
+        GraphicsEngine engine;
+        engine.setRangeFrame(makeRangeFrame());
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+
+        const auto* summary = engine.findChild<QLabel*>(QStringLiteral("EngineStatusSummary"));
+        QVERIFY(summary != nullptr);
+        QTRY_COMPARE(summary->text(), QStringLiteral("2x2"));
+    }
+
+    void pointCloudSummaryContainsOnlyPointCount()
+    {
+        GraphicsEngine engine;
+        engine.setPointCloud(makePointCloud());
+
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+        const auto* summary = engine.findChild<QLabel*>(QStringLiteral("EngineStatusSummary"));
+        QVERIFY(summary != nullptr);
+        QTRY_COMPARE(summary->text(), QStringLiteral("3 pts"));
     }
 
     void settingsPanelFollowsActiveDisplayMode()

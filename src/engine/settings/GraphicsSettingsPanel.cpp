@@ -248,7 +248,6 @@ void GraphicsSettingsPanel::setOptions(
     m_pointCloudOptions = pointCloudOptions;
 
     m_updatingControls = true;
-    m_fitOnUpdate->setChecked(m_displayOptions.fitOnUpdate);
     setComboValue(m_lengthDisplayUnit, m_displayOptions.lengthDisplayUnit);
     setComboValue(m_rainbowRangeMode, m_displayOptions.rainbowRangeMode);
     setComboValue(m_rainbowRangeField, m_selectedRainbowRangeKey);
@@ -290,16 +289,18 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     auto* layout = new QVBoxLayout(page);
     layout->setObjectName(QStringLiteral("GraphicsSettingsDisplayPageLayout"));
 
-    m_fitOnUpdate = new QCheckBox(tr("Fit view when data updates"), page);
-    m_fitOnUpdate->setObjectName(QStringLiteral("GraphicsSettingsFitOnUpdate"));
-    m_fitOnUpdate->setChecked(m_displayOptions.fitOnUpdate);
-    connect(m_fitOnUpdate, &QCheckBox::toggled,
-            this, [this](bool) { applySettings(); });
-    layout->addWidget(m_fitOnUpdate);
+    auto* measurementSection = new QWidget(page);
+    measurementSection->setObjectName(QStringLiteral("GraphicsSettingsMeasurementUnit"));
+    auto* measurementLayout = new QVBoxLayout(measurementSection);
+    measurementLayout->setObjectName(QStringLiteral("GraphicsSettingsMeasurementUnitLayout"));
+    auto* measurementTitle = new QLabel(tr("Measurement unit"), measurementSection);
+    measurementTitle->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle"));
+    measurementLayout->addWidget(measurementTitle);
 
     auto* measurementForm = new QFormLayout();
-    measurementForm->setObjectName(QStringLiteral("GraphicsSettingsMeasurementFormLayout"));
-    m_lengthDisplayUnit = new QComboBox(page);
+    measurementForm->setObjectName(QStringLiteral("GraphicsSettingsMeasurementUnitFormLayout"));
+    measurementLayout->addLayout(measurementForm);
+    m_lengthDisplayUnit = new QComboBox(measurementSection);
     m_lengthDisplayUnit->setObjectName(QStringLiteral("GraphicsSettingsLengthDisplayUnit"));
     configureFormCombo(m_lengthDisplayUnit);
     addEnumItem(m_lengthDisplayUnit,
@@ -315,8 +316,8 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
             qOverload<int>(&QComboBox::currentIndexChanged),
             this,
             [this](int) { applySettings(); });
-    measurementForm->addRow(tr("Measurement unit"), m_lengthDisplayUnit);
-    layout->addLayout(measurementForm);
+    measurementForm->addRow(tr("Unit"), m_lengthDisplayUnit);
+    layout->addWidget(measurementSection);
 
     layout->addWidget(createMappingEditor(QStringLiteral("GraphicsSettingsColorMapping"),
                                            m_displayOptions.colorOptions,
@@ -673,7 +674,6 @@ void GraphicsSettingsPanel::applySettings()
         return;
     }
 
-    m_displayOptions.fitOnUpdate = m_fitOnUpdate->isChecked();
     m_displayOptions.lengthDisplayUnit = comboValue(
         m_lengthDisplayUnit,
         GraphicsLengthDisplayUnit::Automatic);

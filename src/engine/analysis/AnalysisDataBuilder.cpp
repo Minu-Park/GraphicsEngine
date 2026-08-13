@@ -535,8 +535,8 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.title = request.mode == AnalysisMode::RoiHistogram
         ? QStringLiteral("ROI Histogram")
         : QStringLiteral("Histogram");
-    data.xLabel = QStringLiteral("Pixel Value");
-    data.yLabel = QStringLiteral("Pixel Count");
+    data.xLabel = QStringLiteral("Value");
+    data.yLabel = QStringLiteral("Count");
     data.region = request.region;
 
     const QRect roi = normalizedRoi(image, request.region.rectangle);
@@ -642,13 +642,13 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.title = request.mode == AnalysisMode::RoiHistogram
         ? QStringLiteral("ROI Histogram")
         : QStringLiteral("Histogram");
-    data.xLabel = channel == RangeFrameChannel::Range ? QStringLiteral("Range") : rangeChannelName(channel);
+    data.xLabel = QStringLiteral("Value");
     if (channel == RangeFrameChannel::Range)
     {
         data.xUnit = outputUnit;
         data.statisticsUnit = outputUnit;
     }
-    data.yLabel = QStringLiteral("Sample Count");
+    data.yLabel = QStringLiteral("Count");
     data.region = request.region;
 
     const QRect roi = normalizedRoi(frame, request.region.rectangle);

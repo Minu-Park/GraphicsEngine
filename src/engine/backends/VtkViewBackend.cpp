@@ -147,7 +147,7 @@ void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
     cancelGeometryLoad();
     m_widget->setRangeFrame(frame);
     m_statusIsPointCloud = false;
-    m_statusSummary = tr("Surface %1x%2")
+    m_statusSummary = tr("%1x%2")
         .arg(frame.width)
         .arg(frame.height);
 }
@@ -177,7 +177,7 @@ void VtkViewBackend::setRangeFrame(RangeFrame&& frame)
     const int height = frame.height;
     m_widget->setRangeFrame(std::move(frame));
     m_statusIsPointCloud = false;
-    m_statusSummary = tr("Surface %1x%2")
+    m_statusSummary = tr("%1x%2")
         .arg(width)
         .arg(height);
 }
@@ -197,7 +197,7 @@ void VtkViewBackend::setPointCloud(const PointCloudData& cloud)
     const std::size_t pointCount = cloud.xyz.size() / 3U;
     if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
     {
-        m_statusSummary = tr("Point cloud %1 pts")
+        m_statusSummary = tr("%1 pts")
             .arg(pointCount);
         m_statusPointCount = pointCount;
         m_statusIsPointCloud = true;
@@ -219,7 +219,7 @@ void VtkViewBackend::setPointCloud(PointCloudData&& cloud)
 
     if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
     {
-        m_statusSummary = tr("Point cloud %1 pts")
+        m_statusSummary = tr("%1 pts")
             .arg(pointCount);
         m_statusPointCount = pointCount;
         m_statusIsPointCloud = true;
@@ -238,7 +238,7 @@ void VtkViewBackend::setSurfaceMesh(const SurfaceMeshData& mesh)
     m_widget->setSurfaceMesh(mesh);
     m_statusIsPointCloud = false;
     m_statusPointCount = 0;
-    m_statusSummary = tr("Surface mesh %1 pts / %2 tris")
+    m_statusSummary = tr("%1 pts / %2 tris")
         .arg(mesh.xyz.size() / 3U)
         .arg(mesh.triangles.size() / 3U);
 }
@@ -257,7 +257,7 @@ void VtkViewBackend::setSurfaceMesh(SurfaceMeshData&& mesh)
     m_widget->setSurfaceMesh(std::move(mesh));
     m_statusIsPointCloud = false;
     m_statusPointCount = 0;
-    m_statusSummary = tr("Surface mesh %1 pts / %2 tris")
+    m_statusSummary = tr("%1 pts / %2 tris")
         .arg(pointCount)
         .arg(triangleCount);
 }
@@ -329,8 +329,8 @@ bool VtkViewBackend::loadGeometryFile(const QString& filePath)
         m_statusIsPointCloud = (result.kind == GeometryFileKind::PointCloud);
         m_statusPointCount = static_cast<std::size_t>(pointCount);
         m_statusSummary = m_statusIsPointCloud
-            ? tr("Point cloud %1 pts").arg(pointCount)
-            : tr("Geometry %1 pts / %2 cells").arg(pointCount).arg(cellCount);
+            ? tr("%1 pts").arg(pointCount)
+            : tr("%1 pts / %2 cells").arg(pointCount).arg(cellCount);
 
         m_activeGeometryLoadToken.reset();
         emit loadingFinished(loadSerial, GeometryLoadStatus::Success, result.kind, pointCount, cellCount);

@@ -26,7 +26,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent OpenGL OpenGLWidgets)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Gui Widgets Xml Concurrent OpenGL OpenGLWidgets)
 
 if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "AppleClang")
     foreach(_graphicsengine_omp_prefix IN ITEMS /opt/homebrew/opt/libomp /usr/local/opt/libomp)
@@ -56,6 +56,26 @@ find_package(VTK REQUIRED COMPONENTS
     RenderingContextOpenGL2
     GUISupportQt
 )
+
+set(GRAPHICSENGINE_CONTRACT_HEADERS
+    src/engine/GraphicsImage.h
+    src/engine/GraphicsPresentation.h
+    src/engine/GraphicsSceneTypes.h
+    src/engine/Scene3DAdapter.h
+    src/graphics/data/GraphicsData.h
+    src/graphics/data/GraphicsRainbowRange.h
+    src/graphics/data/GraphicsRenderOptions.h
+)
+
+add_library(GraphicsEngineContracts INTERFACE)
+add_library(GraphicsEngine::Contracts ALIAS GraphicsEngineContracts)
+target_compile_features(GraphicsEngineContracts INTERFACE cxx_std_17)
+target_include_directories(GraphicsEngineContracts
+    INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+)
+target_sources(GraphicsEngineContracts INTERFACE ${GRAPHICSENGINE_CONTRACT_HEADERS})
+target_link_libraries(GraphicsEngineContracts INTERFACE Qt6::Gui)
 
 if(GRAPHICSENGINE_BUILD_SHARED)
     set(GRAPHICSENGINE_LIBRARY_TYPE SHARED)
@@ -169,6 +189,7 @@ target_include_directories(GraphicsEngine
 
 target_link_libraries(GraphicsEngine
     PUBLIC
+        GraphicsEngine::Contracts
         Qt6::Widgets
     PRIVATE
         Qt6::Concurrent
@@ -191,7 +212,7 @@ target_link_libraries(GraphicsEngine
         VTK::GUISupportQt
 )
 
-target_link_libraries(GraphicsEngine PUBLIC OpenMP::OpenMP_CXX)
+target_link_libraries(GraphicsEngine PRIVATE OpenMP::OpenMP_CXX)
 
 if(TARGET VTK::GUISupportQt)
     vtk_module_autoinit(
@@ -342,6 +363,53 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     )
     set_tests_properties(
         GraphicsEngineSettingsPanelTests
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+
+    qt_add_executable(GraphicsEnginePlotViewWidgetTests
+        tests/PlotViewWidgetTests.cpp
+    )
+    target_include_directories(GraphicsEnginePlotViewWidgetTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEnginePlotViewWidgetTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEnginePlotViewWidgetTests
+        COMMAND GraphicsEnginePlotViewWidgetTests
+    )
+    set_tests_properties(
+        GraphicsEnginePlotViewWidgetTests
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+
+    qt_add_executable(GraphicsEngineVtkViewWidgetTests
+        tests/VtkViewWidgetTests.cpp
+    )
+    target_include_directories(GraphicsEngineVtkViewWidgetTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineVtkViewWidgetTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+            VTK::CommonCore
+            VTK::RenderingCore
+            VTK::GUISupportQt
+    )
+    add_test(
+        NAME GraphicsEngineVtkViewWidgetTests
+        COMMAND GraphicsEngineVtkViewWidgetTests
+    )
+    set_tests_properties(
+        GraphicsEngineVtkViewWidgetTests
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     )
 endif()

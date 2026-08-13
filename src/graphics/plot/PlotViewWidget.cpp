@@ -1,5 +1,6 @@
 #include "PlotViewWidget.h"
 
+#include <QApplication>
 #include <QLabel>
 #include <QIcon>
 #include <QPainter>
@@ -69,6 +70,29 @@ struct MeanAnnotation
     }
 
     return sum / static_cast<double>(count);
+}
+
+[[nodiscard]] int nearestFiniteSampleIndex(const AnalysisSeries& series, const double x)
+{
+    const int count = std::min(series.x.size(), series.y.size());
+    int nearest = -1;
+    double nearestDistance = std::numeric_limits<double>::max();
+    for (int index = 0; index < count; ++index)
+    {
+        if (!std::isfinite(series.x[index]) || !std::isfinite(series.y[index]))
+        {
+            continue;
+        }
+
+        const double distance = std::abs(series.x[index] - x);
+        if (distance < nearestDistance)
+        {
+            nearestDistance = distance;
+            nearest = index;
+        }
+    }
+
+    return nearest;
 }
 
 [[nodiscard]] QString axisLabelWithUnit(const QString& label,
@@ -175,6 +199,9 @@ void PlotViewWidget::setAnalysisData(const AnalysisData& data)
     m_sourceData = data;
     rebuildDisplayedData();
     m_hoverIndex = -1;
+    m_hoverX.reset();
+    m_comparisonReferenceX.reset();
+    QToolTip::hideText();
     m_projectionAxis = Qt::Horizontal;
     m_axisRangeDirty = true;
     updateLineProfileControls();
@@ -192,6 +219,9 @@ void PlotViewWidget::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
     m_lengthDisplayUnit = unit;
     rebuildDisplayedData();
     m_hoverIndex = -1;
+    m_hoverX.reset();
+    m_comparisonReferenceX.reset();
+    QToolTip::hideText();
     m_axisRangeDirty = true;
     updateLineProfileControls();
     updateLineProfileControlGeometry();
@@ -277,6 +307,7 @@ void PlotViewWidget::fitToData()
 
     m_viewRangeActive = false;
     m_hoverIndex = -1;
+    m_hoverX.reset();
     QToolTip::hideText();
     update();
 }
@@ -571,8 +602,22 @@ void PlotViewWidget::mouseMoveEvent(QMouseEvent* event)
 {
     if (m_xPanActive)
     {
+        const QPoint position = event->position().toPoint();
+        if (!m_xPanMoved
+            && (position - m_xPanStart).manhattanLength() >= QApplication::startDragDistance())
+        {
+            m_xPanMoved = true;
+        }
+
+        if (!m_xPanMoved)
+        {
+            updateHover(position);
+            event->accept();
+            return;
+        }
+
         const QRectF plot = plotRect();
-        const double deltaX = (event->position().x() - m_xPanStart.x())
+        const double deltaX = (position.x() - m_xPanStart.x())
             / plot.width() * (m_xPanRange.maxX - m_xPanRange.minX);
         AxisRange panned = m_xPanRange;
         panned.minX -= deltaX;
@@ -595,6 +640,8 @@ void PlotViewWidget::mousePressEvent(QMouseEvent* event)
         {
             m_projectionAxis = Qt::Horizontal;
             m_hoverIndex = -1;
+            m_hoverX.reset();
+            m_comparisonReferenceX.reset();
             m_axisRangeDirty = true;
             m_viewRangeActive = false;
             QToolTip::hideText();
@@ -605,6 +652,8 @@ void PlotViewWidget::mousePressEvent(QMouseEvent* event)
         {
             m_projectionAxis = Qt::Vertical;
             m_hoverIndex = -1;
+            m_hoverX.reset();
+            m_comparisonReferenceX.reset();
             m_axisRangeDirty = true;
             m_viewRangeActive = false;
             QToolTip::hideText();
@@ -618,7 +667,12 @@ void PlotViewWidget::mousePressEvent(QMouseEvent* event)
         m_xPanStart = event->position().toPoint();
         m_xPanRange = axisRange();
         m_xPanActive = m_xPanRange.valid;
+        m_xPanMoved = false;
         QToolTip::hideText();
+        if (m_xPanActive)
+        {
+            updateHover(m_xPanStart);
+        }
         event->accept();
         return;
     }
@@ -630,8 +684,15 @@ void PlotViewWidget::mouseReleaseEvent(QMouseEvent* event)
 {
     if (event->button() == Qt::LeftButton && m_xPanActive)
     {
+        const bool wasDragged = m_xPanMoved;
         m_xPanActive = false;
+        m_xPanMoved = false;
         updateHover(event->position().toPoint());
+        if (!wasDragged && m_hoverX.has_value())
+        {
+            m_comparisonReferenceX = m_hoverX;
+            updateHover(event->position().toPoint());
+        }
         event->accept();
         return;
     }
@@ -643,6 +704,9 @@ void PlotViewWidget::mouseDoubleClickEvent(QMouseEvent* event)
 {
     if (event->button() == Qt::LeftButton && plotRect().contains(event->position()))
     {
+        m_xPanActive = false;
+        m_xPanMoved = false;
+        m_comparisonReferenceX.reset();
         fitToData();
         event->accept();
         return;
@@ -733,6 +797,7 @@ void PlotViewWidget::setViewRange(AxisRange range)
     m_viewRange = range;
     m_viewRangeActive = true;
     m_hoverIndex = -1;
+    m_hoverX.reset();
     QToolTip::hideText();
     update();
 }
@@ -756,6 +821,7 @@ void PlotViewWidget::zoomX(const double scale)
 void PlotViewWidget::leaveEvent(QEvent* event)
 {
     m_hoverIndex = -1;
+    m_hoverX.reset();
     QToolTip::hideText();
     update();
     QWidget::leaveEvent(event);
@@ -864,6 +930,7 @@ void PlotViewWidget::updateHover(const QPoint& position)
 {
     m_hoverPosition = position;
     m_hoverIndex = -1;
+    m_hoverX.reset();
 
     const QRectF plot = plotRect();
     const AxisRange range = axisRange();
@@ -883,11 +950,17 @@ void PlotViewWidget::updateHover(const QPoint& position)
         const int count = std::min(series->x.size(), series->y.size());
         for (int i = 0; i < count; ++i)
         {
+            if (!std::isfinite(series->x[i]) || !std::isfinite(series->y[i]))
+            {
+                continue;
+            }
+
             const double distance = std::abs(series->x[i] - xValue);
             if (distance < bestDistance)
             {
                 bestDistance = distance;
                 m_hoverIndex = i;
+                m_hoverX = series->x[i];
             }
         }
     }
@@ -900,46 +973,90 @@ void PlotViewWidget::updateHover(const QPoint& position)
     }
 
     QStringList lines;
-    double anchorX = xValue;
-    for (const AnalysisSeries* series : seriesList)
+    const double anchorX = m_hoverX.value_or(xValue);
+    const QString xValueLabel = xAxisLabel().isEmpty() ? tr("Value") : xAxisLabel();
+
+    const auto valueLabelForSeries = [this, &seriesList](const AnalysisSeries* series)
     {
-        if (m_hoverIndex < series->x.size())
+        const QString yValueLabel = yAxisLabel();
+        if (yValueLabel.isEmpty())
         {
-            anchorX = series->x[m_hoverIndex];
-            break;
+            return series->name;
+        }
+
+        if (seriesList.size() <= 1 || series->name.isEmpty() || series->name == yValueLabel)
+        {
+            return yValueLabel;
+        }
+
+        return QStringLiteral("%1 (%2)").arg(yValueLabel, series->name);
+    };
+
+    const auto comparisonLine = [this](const QString& label,
+                                       const std::optional<double>& current,
+                                       const std::optional<double>& reference)
+    {
+        QStringList values;
+        if (current.has_value())
+        {
+            values.push_back(formatAxisValue(*current));
+        }
+        if (reference.has_value())
+        {
+            values.push_back(tr("ref %1").arg(formatAxisValue(*reference)));
+        }
+        if (current.has_value() && reference.has_value())
+        {
+            values.push_back(tr("delta %1").arg(formatAxisValue(*current - *reference)));
+        }
+        return QStringLiteral("%1: %2").arg(label, values.join(QStringLiteral(", ")));
+    };
+
+    if (m_comparisonReferenceX.has_value())
+    {
+        const double referenceX = *m_comparisonReferenceX;
+        lines.push_back(comparisonLine(xValueLabel, anchorX, referenceX));
+
+        for (const AnalysisSeries* series : seriesList)
+        {
+            const int referenceIndex = nearestFiniteSampleIndex(*series, referenceX);
+            const int currentIndex = nearestFiniteSampleIndex(*series, anchorX);
+            if (referenceIndex < 0 && currentIndex < 0)
+            {
+                continue;
+            }
+
+            const QString valueLabel = valueLabelForSeries(series);
+            std::optional<double> referenceValue;
+            if (referenceIndex >= 0)
+            {
+                referenceValue = series->y[referenceIndex];
+            }
+
+            std::optional<double> currentValue;
+            if (currentIndex >= 0)
+            {
+                currentValue = series->y[currentIndex];
+            }
+
+            lines.push_back(comparisonLine(valueLabel, currentValue, referenceValue));
         }
     }
-    lines.push_back(QStringLiteral("%1: %2").arg(xAxisLabel(), formatAxisValue(anchorX)));
-
-    for (const AnalysisSeries* series : seriesList)
+    else
     {
-        const int count = std::min(series->x.size(), series->y.size());
-        if (count <= 0)
+        lines.push_back(QStringLiteral("%1: %2").arg(xValueLabel, formatAxisValue(anchorX)));
+        for (const AnalysisSeries* series : seriesList)
         {
-            continue;
-        }
-
-        int nearest = 0;
-        double nearestDistance = std::numeric_limits<double>::max();
-        for (int i = 0; i < count; ++i)
-        {
-            const double distance = std::abs(series->x[i] - anchorX);
-            if (distance < nearestDistance)
+            const int nearest = nearestFiniteSampleIndex(*series, anchorX);
+            if (nearest < 0)
             {
-                nearestDistance = distance;
-                nearest = i;
+                continue;
             }
-        }
 
-        const bool usesYAxisLabel = m_data.mode == AnalysisMode::Histogram
-            || m_data.mode == AnalysisMode::RoiHistogram
-            || (hasProjectionAxisToggle() && seriesList.size() == 1);
-        const QString valueLabel = axisLabelWithUnit(
-            usesYAxisLabel && !m_data.yLabel.isEmpty() ? m_data.yLabel : series->name,
-            m_data.yUnit);
-        lines.push_back(QStringLiteral("%1: %2")
-                            .arg(valueLabel)
-                            .arg(formatAxisValue(series->y[nearest])));
+            lines.push_back(QStringLiteral("%1: %2")
+                                .arg(valueLabelForSeries(series))
+                                .arg(formatAxisValue(series->y[nearest])));
+        }
     }
 
     QToolTip::showText(mapToGlobal(position + QPoint(12, 12)), lines.join(QLatin1Char('\n')), this);
@@ -1060,22 +1177,45 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         painter.drawPath(path);
     }
 
-    if (m_hoverIndex >= 0 && plot.contains(m_hoverPosition))
+    const auto drawComparisonMarkers = [&](const double targetX,
+                                           const QColor& color,
+                                           const bool filled)
     {
-        double anchorX = plotToX(m_hoverPosition.x(), plot, range);
         for (const AnalysisSeries* series : seriesList)
         {
-            if (m_hoverIndex < series->x.size())
+            const int index = nearestFiniteSampleIndex(*series, targetX);
+            if (index < 0)
             {
-                anchorX = series->x[m_hoverIndex];
-                break;
+                continue;
             }
+
+            const QPointF point = mapToPlot(series->x[index], series->y[index], plot, range);
+            painter.setPen(QPen(color, 1.25));
+            painter.setBrush(filled ? color : QColor(250, 251, 252));
+            const qreal markerRadius = 3.0;
+            painter.drawEllipse(point, markerRadius, markerRadius);
         }
-        const qreal x = mapToPlot(anchorX, range.minY, plot, range).x();
-        QPen cursorPen(QColor(44, 62, 80, 170), 1, Qt::DashLine);
-        cursorPen.setDashPattern({4.0, 4.0});
-        painter.setPen(cursorPen);
+    };
+
+    const auto drawComparisonLine = [&](const double targetX, const QColor& color)
+    {
+        const qreal x = mapToPlot(targetX, range.minY, plot, range).x();
+        QPen linePen(color, 1, Qt::DashLine);
+        linePen.setDashPattern({4.0, 4.0});
+        painter.setPen(linePen);
         painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
+    };
+
+    if (m_comparisonReferenceX.has_value())
+    {
+        drawComparisonLine(*m_comparisonReferenceX, QColor(214, 102, 0, 220));
+        drawComparisonMarkers(*m_comparisonReferenceX, QColor(214, 102, 0, 230), false);
+    }
+
+    if (m_hoverX.has_value() && plot.contains(m_hoverPosition))
+    {
+        drawComparisonLine(*m_hoverX, QColor(44, 62, 80, 170));
+        drawComparisonMarkers(*m_hoverX, QColor(44, 62, 80, 210), true);
     }
 
     painter.restore();

@@ -68,7 +68,6 @@ private:
     SurfaceRenderOptions m_surfaceOptions;
     PointCloudRenderOptions m_pointCloudOptions;
 
-    QCheckBox* m_fitOnUpdate = nullptr;
     QComboBox* m_lengthDisplayUnit = nullptr;
     QFormLayout* m_rainbowRangeForm = nullptr;
     QComboBox* m_rainbowRangeMode = nullptr;
