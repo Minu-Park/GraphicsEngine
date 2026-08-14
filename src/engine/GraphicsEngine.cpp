@@ -248,6 +248,11 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     m_rootLayout->addWidget(m_imageBackend->sourceControlsWidget());
     m_rootLayout->addWidget(m_chrome->statusBar());
 
+    m_imageBackend->setAnalysisAvailabilityCallback([this]()
+    {
+        return m_analysisPanelManager->hasAnalysis();
+    });
+
     connect(m_chrome, &GraphicsEngineChrome::openFileRequested, this, &GraphicsEngine::openFileFromDialog);
     connect(m_chrome, &GraphicsEngineChrome::saveImageRequested, this, &GraphicsEngine::saveCurrent2DImage);
     connect(m_chrome, &GraphicsEngineChrome::displayModeRequested, this, &GraphicsEngine::setDisplayMode);
@@ -294,9 +299,9 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     connect(m_imageBackend,
             &MultiSourceImageBackend::lineProfileRemoved,
             this,
-            [this](const std::uint64_t regionId)
+            [this](const AnalysisRegionKey& regionKey)
             {
-                m_analysisPanelManager->closeRegion(regionId);
+                m_analysisPanelManager->closeRegion(regionKey);
             });
     connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this]()
     {
@@ -341,9 +346,9 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::activeRegionChanged,
             this,
-            [this](const std::uint64_t regionId)
+            [this](const AnalysisRegionKey& regionKey)
             {
-                m_imageBackend->widget()->setActiveAnalysisRegion(regionId);
+                m_imageBackend->setActiveAnalysisRegion(regionKey);
             });
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::visibilityChanged,
@@ -1098,13 +1103,6 @@ void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
     }
 
     refreshVisibleBackend();
-    if (m_displayMode == GraphicsDisplayMode::PointCloud3D && m_pointCloudData.has_value())
-    {
-        m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
-        presentPointCloud(*m_pointCloudData);
-        refreshToolBarSummary();
-        refreshStatusBar();
-    }
 }
 
 bool GraphicsEngine::applyPointCloudFromRangeFrame(const bool notifyTask)
@@ -2068,33 +2066,6 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
     }
 
     refreshVisibleBackend();
-    if (m_displayMode == GraphicsDisplayMode::PointCloud3D
-        && !hasValidRangeFrame(m_sceneState)
-        && activePointCloudUpdated
-        && m_pointCloudData.has_value())
-    {
-        m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
-        presentPointCloud(*m_pointCloudData);
-        refreshToolBarSummary();
-        refreshStatusBar();
-    }
-    else if (m_displayMode == GraphicsDisplayMode::Surface3D)
-    {
-        if (activeSurfaceMeshUpdated && hasSurfaceMeshData(m_surfaceMeshData))
-        {
-            m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-            presentSurfaceMesh(*m_surfaceMeshData);
-            refreshToolBarSummary();
-            refreshStatusBar();
-        }
-        else if (activeRangeUpdated && canBuildPointCloudFromRangeFrame())
-        {
-            m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-            presentSurfaceFromRangeFrame(*m_sceneState.rangeFrame);
-            refreshToolBarSummary();
-            refreshStatusBar();
-        }
-    }
 }
 
 bool GraphicsEngine::setDisplayModeInternal(const GraphicsDisplayMode mode,
@@ -2960,9 +2931,14 @@ void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
         // that requested analysis is still unwinding. Keep this calculation
         // wholly on an immutable RangeFrame snapshot.
         const RangeFrame frame = *m_sceneState.rangeFrame;
-        if (request.region.rectangle.isNull() || request.region.rectangle.isEmpty())
+        if (request.region.shape == AnalysisRegionShape::Rectangle
+            && (request.region.width <= 0.0 || request.region.height <= 0.0))
         {
-            request.region.rectangle = QRect(0, 0, frame.width, frame.height);
+            request.region.center = QPointF((static_cast<double>(frame.width) - 1.0) / 2.0,
+                                            (static_cast<double>(frame.height) - 1.0) / 2.0);
+            request.region.width = static_cast<double>(frame.width);
+            request.region.height = static_cast<double>(frame.height);
+            request.region.angle = 0.0;
         }
 
         try
@@ -2971,7 +2947,9 @@ void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
                               << static_cast<int>(request.mode)
                               << ", channel=" << static_cast<int>(m_activeChannel)
                               << ", frame=" << frame.width << 'x' << frame.height
-                              << ", roi=" << request.region.rectangle;
+                              << ", center=" << request.region.center
+                              << ", size=" << request.region.width << 'x' << request.region.height
+                              << ", angle=" << request.region.angle;
             AnalysisData data = AnalysisDataBuilder::fromRangeFrame(
                 frame,
                 m_activeChannel,
@@ -2998,9 +2976,14 @@ void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
         return;
     }
 
-    if (request.region.rectangle.isNull() || request.region.rectangle.isEmpty())
+    if (request.region.shape == AnalysisRegionShape::Rectangle
+        && (request.region.width <= 0.0 || request.region.height <= 0.0))
     {
-        request.region.rectangle = QRect(QPoint(0, 0), image.size());
+        request.region.center = QPointF((static_cast<double>(image.width()) - 1.0) / 2.0,
+                                         (static_cast<double>(image.height()) - 1.0) / 2.0);
+        request.region.width = static_cast<double>(image.width());
+        request.region.height = static_cast<double>(image.height());
+        request.region.angle = 0.0;
     }
 
     try
@@ -3051,9 +3034,15 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
         const RangeFrame& frame = *m_sceneState.rangeFrame;
         AnalysisRequest request;
         request.mode = AnalysisMode::LineProfile;
-        request.region.id = source == nullptr ? 0 : source->lineProfileId();
+        const AnalysisRegionKey sourceKey = source == nullptr
+            ? AnalysisRegionKey{m_imageBackend->activeSource().isEmpty()
+                    ? QStringLiteral("__default__")
+                    : m_imageBackend->activeSource(),
+                0}
+            : source->analysisRegionKey();
+        request.region.sourceId = sourceKey.sourceId.isEmpty() ? QStringLiteral("__default__") : sourceKey.sourceId;
+        request.region.id = sourceKey.regionId;
         request.region.shape = AnalysisRegionShape::Line;
-        request.region.rectangle = QRect(0, 0, frame.width, frame.height);
         request.region.line = line;
         const AnalysisData data = AnalysisDataBuilder::fromRangeFrame(
             frame,
@@ -3062,7 +3051,7 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
             m_displayOptions.lengthDisplayUnit);
         if (!data.region.line.isNull())
         {
-            m_imageBackend->setLineProfileLine(data.region.id, data.region.line);
+            m_imageBackend->setLineProfileLine(data.region.sourceId, data.region.id, data.region.line);
         }
         m_analysisPanelManager->updateLineProfile(source, data);
         return;
@@ -3076,14 +3065,20 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
 
     AnalysisRequest request;
     request.mode = AnalysisMode::LineProfile;
-    request.region.id = source == nullptr ? 0 : source->lineProfileId();
+    const AnalysisRegionKey sourceKey = source == nullptr
+        ? AnalysisRegionKey{m_imageBackend->activeSource().isEmpty()
+                ? QStringLiteral("__default__")
+                : m_imageBackend->activeSource(),
+            0}
+        : source->analysisRegionKey();
+    request.region.sourceId = sourceKey.sourceId.isEmpty() ? QStringLiteral("__default__") : sourceKey.sourceId;
+    request.region.id = sourceKey.regionId;
     request.region.shape = AnalysisRegionShape::Line;
-    request.region.rectangle = QRect(QPoint(0, 0), image.size());
     request.region.line = line;
     const AnalysisData data = AnalysisDataBuilder::fromImage(image, request);
     if (!data.region.line.isNull())
     {
-        m_imageBackend->setLineProfileLine(data.region.id, data.region.line);
+        m_imageBackend->setLineProfileLine(data.region.sourceId, data.region.id, data.region.line);
     }
     m_analysisPanelManager->updateLineProfile(source, data);
 }

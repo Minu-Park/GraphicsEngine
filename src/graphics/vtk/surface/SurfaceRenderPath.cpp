@@ -183,6 +183,21 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
     const std::size_t expectedPoints = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
     const bool hasValidMask = !frame.validMask.empty();
     const bool usesExplicitCoordinates = !frame.xValues.empty() || !frame.yValues.empty();
+    std::vector<std::uint8_t> currentRenderableMask;
+    if (!hasValidMask)
+    {
+        currentRenderableMask.resize(expectedPoints, 0U);
+        for (int y = 0; y < frame.height; ++y)
+        {
+            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
+            for (int x = 0; x < frame.width; ++x)
+            {
+                const std::size_t index = rowOffset + static_cast<std::size_t>(x);
+                currentRenderableMask[index] = isSurfacePointRenderable(frame, index, x, y) ? 1U : 0U;
+            }
+        }
+
+    }
 
     bool topologyChanged = m_cacheWidth != frame.width
         || m_cacheHeight != frame.height
@@ -196,6 +211,10 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
     if (!topologyChanged && hasValidMask)
     {
         topologyChanged = (m_validMask != frame.validMask);
+    }
+    else if (!topologyChanged)
+    {
+        topologyChanged = (m_renderableMask != currentRenderableMask);
     }
 
     if (topologyChanged)
@@ -226,7 +245,10 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
             for (int x = 0; x < frame.width; ++x)
             {
                 const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-                if (!isSurfacePointRenderable(frame, index, x, y))
+                const bool renderable = hasValidMask
+                    ? isSurfacePointRenderable(frame, index, x, y)
+                    : currentRenderableMask[index] != 0U;
+                if (!renderable)
                 {
                     continue;
                 }
@@ -283,6 +305,7 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
         m_cacheHasValidMask = hasValidMask;
         m_cacheUsesExplicitCoordinates = usesExplicitCoordinates;
         m_validMask = frame.validMask;
+        m_renderableMask = std::move(currentRenderableMask);
     }
     else
     {
@@ -938,6 +961,7 @@ void SurfaceRenderPath::invalidateCache()
     m_pointIds.clear();
     m_validIndices.clear();
     m_validMask.clear();
+    m_renderableMask.clear();
     m_cacheWidth = 0;
     m_cacheHeight = 0;
     m_cacheHasValidMask = false;

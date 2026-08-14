@@ -40,6 +40,17 @@ RangeFrame makePhysicalRangeFrame()
     frame.confidence = {0.1F, 0.2F, 0.3F, 0.4F};
     return frame;
 }
+
+void setRectangle(AnalysisRegion& region, const QRect& rectangle, const double angle = 0.0)
+{
+    const QRect normalized = rectangle.normalized();
+    region.shape = AnalysisRegionShape::Rectangle;
+    region.center = QPointF(normalized.left() + (normalized.width() - 1.0) / 2.0,
+                            normalized.top() + (normalized.height() - 1.0) / 2.0);
+    region.width = normalized.width();
+    region.height = normalized.height();
+    region.angle = angle;
+}
 }
 
 class GraphicsRenderOptionsTests final : public QObject
@@ -251,7 +262,7 @@ private slots:
 
         AnalysisRequest request;
         request.mode = AnalysisMode::LineProfile;
-        request.region.rectangle = QRect(0, 0, 2, 1);
+        setRectangle(request.region, QRect(0, 0, 2, 1));
         request.region.line = QLine(0, 0, 1, 0);
 
         const AnalysisData millimeters = AnalysisDataBuilder::fromRangeFrame(
@@ -315,29 +326,165 @@ private slots:
         image.fill(42);
 
         AnalysisRequest request;
-        request.region.rectangle = image.rect();
+        setRectangle(request.region, image.rect());
         request.bins = 4;
-        for (const AnalysisMode mode : {AnalysisMode::Histogram, AnalysisMode::RoiHistogram})
-        {
-            request.mode = mode;
-            const AnalysisData imageHistogram = AnalysisDataBuilder::fromImage(image, request);
-            QCOMPARE(imageHistogram.xLabel, QStringLiteral("Value"));
-            QCOMPARE(imageHistogram.yLabel, QStringLiteral("Count"));
-        }
+        request.mode = AnalysisMode::Histogram;
+        const AnalysisData imageHistogram = AnalysisDataBuilder::fromImage(image, request);
+        QCOMPARE(imageHistogram.xLabel, QStringLiteral("Value"));
+        QCOMPARE(imageHistogram.yLabel, QStringLiteral("Count"));
 
         RangeFrame frame = makeRangeFrame();
-        request.region.rectangle = QRect(0, 0, frame.width, frame.height);
-        for (const AnalysisMode mode : {AnalysisMode::Histogram, AnalysisMode::RoiHistogram})
+        setRectangle(request.region, QRect(0, 0, frame.width, frame.height));
+        const AnalysisData rangeHistogram = AnalysisDataBuilder::fromRangeFrame(
+            frame,
+            RangeFrameChannel::Range,
+            request,
+            GraphicsLengthDisplayUnit::Automatic);
+        QCOMPARE(rangeHistogram.xLabel, QStringLiteral("Value"));
+        QCOMPARE(rangeHistogram.yLabel, QStringLiteral("Count"));
+    }
+
+    void rectangleProjectionUsesMeanValues()
+    {
+        QImage image(QSize(2, 2), QImage::Format_Grayscale8);
+        image.setPixelColor(0, 0, QColor(10, 10, 10));
+        image.setPixelColor(1, 0, QColor(20, 20, 20));
+        image.setPixelColor(0, 1, QColor(30, 30, 30));
+        image.setPixelColor(1, 1, QColor(40, 40, 40));
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::ProjectionProfile;
+        request.region.id = 7;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        setRectangle(request.region, image.rect());
+        const AnalysisData projection = AnalysisDataBuilder::fromImage(image, request);
+
+        QCOMPARE(projection.title, QStringLiteral("Projection"));
+        QCOMPARE(projection.region.id, std::uint64_t(7));
+        QCOMPARE(projection.series.size(), 2);
+        for (const AnalysisSeries& series : projection.series)
         {
-            request.mode = mode;
-            const AnalysisData rangeHistogram = AnalysisDataBuilder::fromRangeFrame(
-                frame,
-                RangeFrameChannel::Range,
-                request,
-                GraphicsLengthDisplayUnit::Automatic);
-            QCOMPARE(rangeHistogram.xLabel, QStringLiteral("Value"));
-            QCOMPARE(rangeHistogram.yLabel, QStringLiteral("Count"));
+            if (series.role == AnalysisSeriesRole::ProjectionX)
+            {
+                QCOMPARE(series.y, QVector<double>({20.0, 30.0}));
+            }
+            else if (series.role == AnalysisSeriesRole::ProjectionY)
+            {
+                QCOMPARE(series.y, QVector<double>({15.0, 35.0}));
+            }
         }
+    }
+
+    void rectangleStatisticsUseSelectedRegion()
+    {
+        QImage image(QSize(3, 2), QImage::Format_Grayscale8);
+        for (int y = 0; y < image.height(); ++y)
+        {
+            for (int x = 0; x < image.width(); ++x)
+            {
+                const int value = y * image.width() + x + 1;
+                image.setPixelColor(x, y, QColor(value, value, value));
+            }
+        }
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Statistics;
+        request.region.id = 11;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        setRectangle(request.region, QRect(1, 0, 2, 2));
+        const AnalysisData statistics = AnalysisDataBuilder::fromImage(image, request);
+
+        QCOMPARE(statistics.title, QStringLiteral("Statistics"));
+        QCOMPARE(statistics.region.id, std::uint64_t(11));
+        QCOMPARE(statistics.statistics.size(), 1);
+        const AnalysisStatistics& result = statistics.statistics.front();
+        QCOMPARE(result.count, 4);
+        QCOMPARE(result.minimum, 2.0);
+        QCOMPARE(result.maximum, 6.0);
+        QCOMPARE(result.mean, 4.0);
+    }
+
+    void rotatedRectangleUsesPixelCenterSamplesAndLocalAxes()
+    {
+        QImage image(QSize(5, 5), QImage::Format_Grayscale8);
+        for (int y = 0; y < image.height(); ++y)
+        {
+            for (int x = 0; x < image.width(); ++x)
+            {
+                const int value = y * 10 + x;
+                image.setPixelColor(x, y, QColor(value, value, value));
+            }
+        }
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::ProjectionProfile;
+        request.region.id = 12;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        request.region.center = QPointF(2.0, 2.0);
+        request.region.width = 3.0;
+        request.region.height = 1.0;
+        request.region.angle = 90.0;
+        const AnalysisData projection = AnalysisDataBuilder::fromImage(image, request);
+
+        const AnalysisSeries* projectionX = nullptr;
+        const AnalysisSeries* projectionY = nullptr;
+        for (const AnalysisSeries& series : projection.series)
+        {
+            if (series.role == AnalysisSeriesRole::ProjectionX)
+            {
+                projectionX = &series;
+            }
+            else if (series.role == AnalysisSeriesRole::ProjectionY)
+            {
+                projectionY = &series;
+            }
+        }
+        QVERIFY(projectionX != nullptr);
+        QVERIFY(projectionY != nullptr);
+        QCOMPARE(projectionX->x, QVector<double>({1.0, 2.0, 3.0}));
+        QCOMPARE(projectionX->y, QVector<double>({12.0, 22.0, 32.0}));
+        QCOMPARE(projectionY->x, QVector<double>({2.0}));
+        QCOMPARE(projectionY->y, QVector<double>({22.0}));
+
+        request.mode = AnalysisMode::Statistics;
+        const AnalysisData statistics = AnalysisDataBuilder::fromImage(image, request);
+        QCOMPARE(statistics.statistics.size(), 1);
+        QCOMPARE(statistics.statistics.front().count, 3);
+        QCOMPARE(statistics.statistics.front().minimum, 12.0);
+        QCOMPARE(statistics.statistics.front().maximum, 32.0);
+    }
+
+    void lineHistogramAndStatisticsUseSampledLineValues()
+    {
+        QImage image(QSize(5, 1), QImage::Format_Grayscale8);
+        for (int x = 0; x < image.width(); ++x)
+        {
+            image.setPixelColor(x, 0, QColor(x + 1, x + 1, x + 1));
+        }
+
+        AnalysisRequest request;
+        request.region.id = 13;
+        request.region.shape = AnalysisRegionShape::Line;
+        request.region.line = QLine(1, 0, 3, 0);
+        request.mode = AnalysisMode::Histogram;
+        request.bins = 8;
+        const AnalysisData histogram = AnalysisDataBuilder::fromImage(image, request);
+        QCOMPARE(histogram.statistics.size(), 1);
+        QCOMPARE(histogram.statistics.front().count, 3);
+        double histogramCount = 0.0;
+        for (const double count : histogram.series.front().y)
+        {
+            histogramCount += count;
+        }
+        QCOMPARE(histogramCount, 3.0);
+
+        request.mode = AnalysisMode::Statistics;
+        const AnalysisData statistics = AnalysisDataBuilder::fromImage(image, request);
+        QCOMPARE(statistics.statistics.size(), 1);
+        QCOMPARE(statistics.statistics.front().count, 3);
+        QCOMPARE(statistics.statistics.front().minimum, 2.0);
+        QCOMPARE(statistics.statistics.front().maximum, 4.0);
+        QCOMPARE(statistics.statistics.front().mean, 3.0);
     }
 
     void physicalUnitsApplyToAllRangeProfiles()
@@ -345,7 +492,7 @@ private slots:
         const RangeFrame frame = makePhysicalRangeFrame();
 
         AnalysisRequest request;
-        request.region.rectangle = QRect(0, 0, 2, 2);
+        setRectangle(request.region, QRect(0, 0, 2, 2));
         request.region.line = QLine(0, 0, 1, 0);
 
         request.mode = AnalysisMode::LineProfile;
@@ -395,19 +542,6 @@ private slots:
         QCOMPARE(projectionX->x, QVector<double>({100.0, 102.0}));
         QCOMPARE(projectionY->x, QVector<double>({50.0, 53.0}));
 
-        request.mode = AnalysisMode::RoiProjection;
-        const AnalysisData roiProjection = AnalysisDataBuilder::fromRangeFrame(
-            frame,
-            RangeFrameChannel::Range,
-            request,
-            GraphicsLengthDisplayUnit::Millimeter);
-        QCOMPARE(roiProjection.xUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Millimeter));
-        QCOMPARE(roiProjection.yUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Millimeter));
-        QCOMPARE(roiProjection.statisticsUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Millimeter));
-        QCOMPARE(roiProjection.series.size(), 2);
-        QVERIFY(std::abs(roiProjection.series.front().x.front() - 0.1) < 0.000001);
-        QVERIFY(std::abs(roiProjection.series.front().x.back() - 0.102) < 0.000001);
-
         request.mode = AnalysisMode::LineProfile;
         const AnalysisData intensityLine = AnalysisDataBuilder::fromRangeFrame(
             frame,
@@ -426,7 +560,7 @@ private slots:
         frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ImagePixels;
 
         AnalysisRequest request;
-        request.region.rectangle = QRect(0, 0, 2, 2);
+        setRectangle(request.region, QRect(0, 0, 2, 2));
         request.region.line = QLine(0, 0, 1, 0);
         request.mode = AnalysisMode::LineProfile;
         const AnalysisData line = AnalysisDataBuilder::fromRangeFrame(

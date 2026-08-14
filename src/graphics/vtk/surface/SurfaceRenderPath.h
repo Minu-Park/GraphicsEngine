@@ -72,6 +72,10 @@ private:
     std::vector<vtkIdType> m_pointIds;
     std::vector<std::size_t> m_validIndices;
     std::vector<std::uint8_t> m_validMask;
+    // When no explicit mask is supplied, finite XYZ/Z occupancy is still part
+    // of the cached topology.  This prevents a NaN-to-finite change from
+    // reusing a stale point/cell layout.
+    std::vector<std::uint8_t> m_renderableMask;
     std::vector<float> m_meshXyz;
     std::vector<float> m_meshScalars;
     std::vector<float> m_meshHeightScalars;

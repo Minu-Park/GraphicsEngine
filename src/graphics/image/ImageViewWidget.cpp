@@ -14,6 +14,7 @@
 #include <QGraphicsView>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
@@ -51,6 +52,7 @@ public:
     std::function<void(Qt::MouseButton)> onMouseReleased;
     std::function<void()> onMouseLeft;
     std::function<void(const QPointF&, const QPoint&)> onContextMenu;
+    std::function<bool(QKeyEvent*)> onKeyPressed;
     std::function<void(const QPointF&, int)> onCtrlWheel;
     std::function<bool()> usesDeferredPan;
     std::function<void(const QPointF&)> onDeferredPanRequested;
@@ -117,6 +119,7 @@ protected:
 
     void mousePressEvent(QMouseEvent* event) override
     {
+        setFocus(Qt::MouseFocusReason);
         if (onMousePressed)
         {
             onMousePressed(mapToScene(event->position().toPoint()), event->button());
@@ -138,6 +141,15 @@ protected:
         }
     }
 
+    void keyPressEvent(QKeyEvent* event) override
+    {
+        if (onKeyPressed && onKeyPressed(event))
+        {
+            return;
+        }
+        QGraphicsView::keyPressEvent(event);
+    }
+
     void mouseReleaseEvent(QMouseEvent* event) override
     {
         if (m_deferredPanActive && event->button() == Qt::LeftButton)
@@ -147,7 +159,6 @@ protected:
             {
                 onMouseReleased(event->button());
             }
-            viewport()->setCursor(Qt::CrossCursor);
             event->accept();
             return;
         }
@@ -155,10 +166,6 @@ protected:
         if (onMouseReleased)
         {
             onMouseReleased(event->button());
-        }
-        if (event->button() == Qt::LeftButton && dragMode() == QGraphicsView::ScrollHandDrag)
-        {
-            viewport()->setCursor(Qt::CrossCursor);
         }
     }
 
@@ -345,6 +352,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     m_view->setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     m_view->setResizeAnchor(QGraphicsView::AnchorViewCenter);
     m_view->setDragMode(QGraphicsView::ScrollHandDrag);
+    m_view->setFocusPolicy(Qt::StrongFocus);
     m_view->viewport()->setCursor(Qt::CrossCursor);
     m_view->setBackgroundBrush(Qt::white);
     m_view->setFrameShape(QFrame::NoFrame);
@@ -388,12 +396,15 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
         }
         m_lastSceneMousePos = scenePosition;
         m_mouseInsideViewport = true;
-        m_lineProfileOverlay->updatePreview(scenePosition);
+        const Qt::KeyboardModifiers modifiers = QApplication::keyboardModifiers();
+        m_lineProfileOverlay->updatePreview(scenePosition, modifiers);
         updateHoverInfo(scenePosition);
     };
     static_cast<ImageGraphicsView*>(m_view)->onMousePressed = [this](const QPointF& scenePosition, const Qt::MouseButton button)
     {
-        m_lineProfileOverlay->handleSceneClick(scenePosition, button);
+        m_lineProfileOverlay->handleSceneClick(scenePosition,
+                                                button,
+                                                QApplication::keyboardModifiers());
     };
     static_cast<ImageGraphicsView*>(m_view)->onMouseDoubleClicked = [this](const QPointF& scenePosition, const Qt::MouseButton button)
     {
@@ -416,6 +427,10 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     static_cast<ImageGraphicsView*>(m_view)->onContextMenu = [this](const QPointF& scenePosition, const QPoint& globalPosition)
     {
         m_lineProfileOverlay->showContextMenu(scenePosition, globalPosition);
+    };
+    static_cast<ImageGraphicsView*>(m_view)->onKeyPressed = [this](QKeyEvent* event)
+    {
+        return m_lineProfileOverlay->handleKeyPress(event);
     };
     static_cast<ImageGraphicsView*>(m_view)->onCtrlWheel = [this](const QPointF& scenePos, const int angleDelta)
     {
@@ -644,6 +659,11 @@ void ImageViewWidget::setHoverTextProvider(std::function<QString(const QPoint&)>
     m_hoverTextProvider = std::move(provider);
     m_lastHoverX = -1;
     m_lastHoverY = -1;
+}
+
+void ImageViewWidget::setAnalysisAvailabilityCallback(std::function<bool()> callback)
+{
+    m_lineProfileOverlay->setAnalysisAvailabilityCallback(std::move(callback));
 }
 
 void ImageViewWidget::setLineProfileLineFromExternal(const std::uint64_t lineProfileId, const QLine& line)

@@ -10,6 +10,7 @@ include(CheckCXXSourceCompiles)
 
 option(GRAPHICSENGINE_BUILD_SHARED "Build GraphicsEngine as a shared runtime library." ON)
 option(GRAPHICSENGINE_BUILD_TESTS "Build GraphicsEngine contract tests." OFF)
+option(GRAPHICSENGINE_BUILD_RENDERER "Build the Qt Widgets/VTK/OpenGL GraphicsEngine target." ON)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,7 +27,34 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Gui Widgets Xml Concurrent OpenGL OpenGLWidgets)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Gui)
+
+set(GRAPHICSENGINE_CONTRACT_HEADERS
+    src/engine/GraphicsImage.h
+    src/engine/GraphicsPresentation.h
+    src/engine/GraphicsSceneTypes.h
+    src/engine/Scene3DAdapter.h
+    src/graphics/data/GraphicsData.h
+    src/graphics/data/GraphicsRainbowRange.h
+    src/graphics/data/GraphicsRenderOptions.h
+)
+
+add_library(GraphicsEngineContracts INTERFACE)
+add_library(GraphicsEngine::Contracts ALIAS GraphicsEngineContracts)
+target_compile_features(GraphicsEngineContracts INTERFACE cxx_std_17)
+target_include_directories(GraphicsEngineContracts
+    INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+)
+target_sources(GraphicsEngineContracts INTERFACE ${GRAPHICSENGINE_CONTRACT_HEADERS})
+target_link_libraries(GraphicsEngineContracts INTERFACE Qt6::Gui)
+
+if(NOT GRAPHICSENGINE_BUILD_RENDERER)
+    message(STATUS "[GraphicsEngine] Renderer target disabled; configuring GraphicsEngine::Contracts only.")
+    return()
+endif()
+
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent OpenGL OpenGLWidgets)
 
 if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "AppleClang")
     foreach(_graphicsengine_omp_prefix IN ITEMS /opt/homebrew/opt/libomp /usr/local/opt/libomp)
@@ -56,26 +84,6 @@ find_package(VTK REQUIRED COMPONENTS
     RenderingContextOpenGL2
     GUISupportQt
 )
-
-set(GRAPHICSENGINE_CONTRACT_HEADERS
-    src/engine/GraphicsImage.h
-    src/engine/GraphicsPresentation.h
-    src/engine/GraphicsSceneTypes.h
-    src/engine/Scene3DAdapter.h
-    src/graphics/data/GraphicsData.h
-    src/graphics/data/GraphicsRainbowRange.h
-    src/graphics/data/GraphicsRenderOptions.h
-)
-
-add_library(GraphicsEngineContracts INTERFACE)
-add_library(GraphicsEngine::Contracts ALIAS GraphicsEngineContracts)
-target_compile_features(GraphicsEngineContracts INTERFACE cxx_std_17)
-target_include_directories(GraphicsEngineContracts
-    INTERFACE
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
-)
-target_sources(GraphicsEngineContracts INTERFACE ${GRAPHICSENGINE_CONTRACT_HEADERS})
-target_link_libraries(GraphicsEngineContracts INTERFACE Qt6::Gui)
 
 if(GRAPHICSENGINE_BUILD_SHARED)
     set(GRAPHICSENGINE_LIBRARY_TYPE SHARED)
@@ -410,6 +418,64 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     )
     set_tests_properties(
         GraphicsEngineVtkViewWidgetTests
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+
+    qt_add_executable(GraphicsEngineSurfaceRenderPathTests
+        tests/SurfaceRenderPathTests.cpp
+    )
+    target_include_directories(GraphicsEngineSurfaceRenderPathTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineSurfaceRenderPathTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+            VTK::CommonCore
+    )
+    add_test(
+        NAME GraphicsEngineSurfaceRenderPathTests
+        COMMAND GraphicsEngineSurfaceRenderPathTests
+    )
+    set_tests_properties(
+        GraphicsEngineSurfaceRenderPathTests
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+
+    qt_add_executable(GraphicsEngineAnalysisIdentityTests
+        tests/AnalysisIdentityTests.cpp
+    )
+    target_include_directories(GraphicsEngineAnalysisIdentityTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(GraphicsEngineAnalysisIdentityTests PRIVATE Qt6::Test Qt6::Gui)
+    add_test(
+        NAME GraphicsEngineAnalysisIdentityTests
+        COMMAND GraphicsEngineAnalysisIdentityTests
+    )
+
+    qt_add_executable(GraphicsEngineAnalysisPanelManagerTests
+        tests/AnalysisPanelManagerTests.cpp
+    )
+    target_include_directories(GraphicsEngineAnalysisPanelManagerTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineAnalysisPanelManagerTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEngineAnalysisPanelManagerTests
+        COMMAND GraphicsEngineAnalysisPanelManagerTests
+    )
+    set_tests_properties(
+        GraphicsEngineAnalysisPanelManagerTests
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     )
 endif()

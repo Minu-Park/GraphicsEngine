@@ -11,7 +11,7 @@ GraphicsEngine owns visualization and analysis of neutral data. It does not disc
 - `PointCloudData` and `SurfaceMeshData`: owned 3D geometry.
 - `GraphicsScene3D`: Snapshot or explicit Patch updates over color, range, point-cloud, and mesh resources.
 - `GraphicsPresentationFrame`: a neutral payload, optional mode hint, route-generation token, sequence, and GUI-thread completion hook.
-- `GraphicsPresentationPolicy`: bounded Ordered, coalescing LatestOnly, or render-completing Strict admission.
+- `GraphicsPresentationPolicy`: bounded Ordered, coalescing LatestOnly, or Strict admission. Strict waits for the corresponding 2D paint/3D render only for non-GUI callers; GUI-thread callers apply directly and must use `whenPresentationFinished()` when they need a separate render-completion callback.
 
 The `GraphicsEngine` widget is the façade for presentation, file loading, settings, and analysis.
 
@@ -36,7 +36,7 @@ The ingress is the concurrency authority for live data:
 
 - Ordered keeps one pending frame, preserves FIFO order, and blocks a worker while full.
 - LatestOnly keeps one pending frame and replaces it with the newest frame.
-- Strict preserves order and waits until the corresponding 2D paint or 3D render returns.
+- Strict preserves order. A non-GUI caller waits until the corresponding 2D paint or 3D render returns; a GUI-thread caller applies directly and does not block its own event loop.
 - A route token invalidates stale producer generations before admission or GUI application.
 - Shutdown rejects new frames and releases blocked waiters.
 
@@ -60,7 +60,7 @@ An automatic mode hint may select a mode when the payload kind changes, but repe
 
 ### Analysis
 
-`AnalysisDataBuilder` derives line, projection, histogram, and statistics values. `AnalysisPanelManager`, `PlotViewWidget`, and `StatisticsTableWidget` own presentation. Analysis must use the same calibration and selected field as hover/render presentation.
+`AnalysisDataBuilder` derives line, projection, histogram, and statistics values. `AnalysisPanelManager`, `PlotViewWidget`, and `StatisticsTableWidget` own presentation. `StatisticsTableWidget` is one shared tab keyed by source, region, tool, and channel; deleting a region removes its entries and Clear empties the table. Profiling plots expose `Default` and `Range` drag modes through compact 20px actions aligned at the upper right in the order Default, Range, Clear, gap, Zoom In, Zoom Out, Fit. `Default` pans the X axis, while `Range` retains only the two most recent X intervals, labels them A/B in the plot with distinct colors, and reports each interval's X-axis distance, Y-axis average, and `Delta (A - B)` using the plotted axis labels. After a third selection, the former B becomes A and the new interval becomes B. The overlay model supports Line and one rotatable Rectangle geometry (`center`, `width`, `height`, `angle`); no separate rotated-rectangle shape is exposed. Rectangle rotation uses four invisible outside-corner rotation zones; the existing resize points remain unchanged, and dragging a zone uses the standard open/closed-hand interaction while rotating around the center. `Shift` snaps interactive Line directions and Rectangle rotation to absolute 45-degree axes. Stable overlay labels use `L<id>` and `R<id>` and ignore the viewport transform so their screen size remains constant; Clear removes all shapes and results and resets the source-local label sequence. Region-scoped result tabs use the same suffix, such as `Histogram (R2)`. `[`/`]` and `Shift+[`/`]` provide snapped +/-45 and +/-90 degree keyboard rotation. Creating either shape initially opens a Statistics result for that shape. Moving or resizing a Line changes only its geometry; Line Profile is requested explicitly through the `Profile` context action or double-click. Later context actions target the hovered Line or Rectangle, or the full image; Delete removes the hovered shape and its result tabs, while Clear removes all shapes and results. Line Histogram/Statistics use the sampled line values, while Rectangle sampling uses pixel centers and Projection bins follow the Rectangle's local axes. Range2D profile axes use calibrated physical coordinates when available and pixel axes otherwise; Script Editor image/frame access remains pixel-indexed.
 
 ### File I/O
 
@@ -73,7 +73,7 @@ An automatic mode hint may select a mode when the payload kind changes, but repe
 ## Active High-Impact Debt
 
 1. The VTK/OpenGL backend is preinitialized intentionally to move native context creation out of a visible 2D-to-3D switch and prevent flicker. Keep one child and verify reuse; this is not a lazy-creation optimization.
-2. Surface conversion materializes full-grid point and cell arrays without a renderer-owned sampling or tiling gate.
+2. Surface conversion materializes the full organized source grid in VTK to preserve exact geometry; representative 2 MP/12 MP RSS and apply-time measurements remain required before choosing a lossless memory strategy.
 3. Conversion and rendering contain unbounded OpenMP regions without a library-wide concurrency budget.
 4. Complete range frames can be copied and analyzed synchronously on the GUI thread.
 5. Scene authority is divided between neutral scene state and backend-retained representations, increasing mixed-cohort and memory-retention risk.

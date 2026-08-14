@@ -1,22 +1,32 @@
 #include "LineProfileOverlayController.h"
 
+#include <QApplication>
 #include <QBrush>
+#include <QFont>
 #include <QGraphicsEllipseItem>
 #include <QGraphicsLineItem>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
+#include <QGraphicsSimpleTextItem>
 #include <QGraphicsView>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QPen>
 #include <QWidget>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace
 {
 constexpr qreal kLineProfileHitRadius = 6.0;
+constexpr qreal kRectangleRotationHitRadius = 12.0;
+constexpr qreal kRectangleRotationOffsetPixels = 18.0;
+constexpr qreal kMinimumRectangleSize = 1.0;
+constexpr int kRectangleRotationHandleFirst = 4;
+constexpr int kRectangleRotationHandleLast = 7;
 const QColor kBaslerBlue(0, 111, 191);
 const QColor kAnalysisHoverOrange(255, 140, 0);
 
@@ -28,6 +38,68 @@ const QColor kAnalysisHoverOrange(255, 140, 0);
     QPen pen(color, width, Qt::SolidLine, cap, join);
     pen.setCosmetic(true);
     return pen;
+}
+
+/**
+ * @brief Formats the stable overlay ID shown beside an analysis shape.
+ * @param shape Shape owning the ID.
+ * @param id Stable source-local region ID.
+ * @return A shape-prefixed label such as `L1` or `R2`.
+ */
+[[nodiscard]] QString overlayIdLabel(const AnalysisRegionShape shape,
+                                     const std::uint64_t id)
+{
+    const QChar prefix = shape == AnalysisRegionShape::Line ? QLatin1Char('L') : QLatin1Char('R');
+    return QStringLiteral("%1%2").arg(prefix).arg(static_cast<qulonglong>(id));
+}
+
+/**
+ * @brief Initializes a screen-fixed ID label and its readable background.
+ * @param label Text item that displays the overlay ID.
+ * @param background Background item placed behind the text.
+ * @param text Shape-prefixed stable overlay ID.
+ */
+void initializeOverlayLabel(QGraphicsSimpleTextItem* const label,
+                            QGraphicsRectItem* const background,
+                            const QString& text)
+{
+    const QPalette palette = QApplication::palette();
+    QFont font = QApplication::font();
+    font.setBold(true);
+
+    label->setText(text);
+    label->setFont(font);
+    label->setBrush(palette.color(QPalette::ToolTipText));
+    label->setFlag(QGraphicsItem::ItemIgnoresTransformations);
+    label->setAcceptedMouseButtons(Qt::NoButton);
+    label->setZValue(14.0);
+
+    QColor backgroundColor = palette.color(QPalette::ToolTipBase);
+    backgroundColor.setAlpha(220);
+    background->setRect(label->boundingRect().adjusted(-3.0, -2.0, 3.0, 2.0));
+    background->setPen(Qt::NoPen);
+    background->setBrush(backgroundColor);
+    background->setFlag(QGraphicsItem::ItemIgnoresTransformations);
+    background->setAcceptedMouseButtons(Qt::NoButton);
+    background->setZValue(13.0);
+}
+
+/**
+ * @brief Converts a viewport-pixel offset into an image-scene offset.
+ * @param view Image graphics view whose current transform is applied.
+ * @param viewportOffset Offset measured in screen pixels.
+ * @return Equivalent scene-space offset, or the input when the transform is singular.
+ */
+[[nodiscard]] QPointF sceneOffsetForViewportPixels(QGraphicsView* const view,
+                                                    const QPointF& viewportOffset)
+{
+    bool invertible = false;
+    const QTransform inverse = view->transform().inverted(&invertible);
+    if (!invertible)
+    {
+        return viewportOffset;
+    }
+    return inverse.map(viewportOffset) - inverse.map(QPointF());
 }
 }
 
@@ -85,17 +157,20 @@ void LineProfileOverlayController::setPixelAspectRatio(const qreal ratio)
 
     m_pixelAspectRatio = ratio;
     updateHandleRects();
+    updateItems();
 }
 
 void LineProfileOverlayController::syncViewportTransform()
 {
     updateHandleRects();
+    updateItems();
 }
 
 void LineProfileOverlayController::clearHover()
 {
     if (m_hoverLineIndex < 0 && m_hoverRectangleIndex < 0)
     {
+        updateCursor();
         return;
     }
 
@@ -104,6 +179,7 @@ void LineProfileOverlayController::clearHover()
     m_hoverRectangleIndex = -1;
     m_hoverRectangleHandle = -1;
     updateOverlayAppearance();
+    updateCursor();
 }
 
 void LineProfileOverlayController::setActiveRegion(const std::uint64_t regionId)
@@ -136,13 +212,16 @@ void LineProfileOverlayController::setLineFromExternal(const std::uint64_t lineP
     }
 }
 
-void LineProfileOverlayController::updatePreview(const QPointF& scenePosition)
+void LineProfileOverlayController::updatePreview(const QPointF& scenePosition,
+                                                 const Qt::KeyboardModifiers modifiers)
 {
     updateHover(scenePosition);
 
     if (m_dragEndpoint >= 0 && m_dragLineIndex >= 0 && m_dragLineIndex < m_lines.size())
     {
-        const QPoint point = clampImagePoint(scenePosition);
+        const QPoint point = m_dragEndpoint == 0
+            ? snappedLineEndpoint(scenePosition, m_lines[m_dragLineIndex].end, modifiers)
+            : snappedLineEndpoint(scenePosition, m_lines[m_dragLineIndex].start, modifiers);
         if (m_dragEndpoint == 0)
         {
             m_lines[m_dragLineIndex].start = point;
@@ -174,26 +253,49 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition)
     if (m_dragRectangleIndex >= 0 && m_dragRectangleIndex < m_rectangles.size())
     {
         RectangleOverlay& overlay = m_rectangles[m_dragRectangleIndex];
-        const QPoint point = clampImagePoint(scenePosition);
-        if (m_dragRectangleHandle >= 0)
+        const QPointF point = m_dragRectangleHandle >= kRectangleRotationHandleFirst
+            ? scenePosition
+            : QPointF(clampImagePoint(scenePosition));
+        if (m_dragRectangleHandle >= kRectangleRotationHandleFirst)
         {
-            const QRect& origin = m_rectangleDragOrigin;
-            const QPoint anchor = m_dragRectangleHandle == 0 ? origin.bottomRight()
-                : m_dragRectangleHandle == 1 ? origin.bottomLeft()
-                : m_dragRectangleHandle == 2 ? origin.topLeft()
-                                                : origin.topRight();
-            const QPoint movingCorner = m_dragRectangleHandle == 0 ? origin.topLeft()
-                : m_dragRectangleHandle == 1 ? origin.topRight()
-                : m_dragRectangleHandle == 2 ? origin.bottomRight()
-                                                : origin.bottomLeft();
-            overlay.region.rectangle = clampedRectangle(QRect(anchor,
-                                                               movingCorner + (point - m_rectangleDragStart)).normalized());
+            constexpr double kPi = 3.14159265358979323846;
+            const QPointF delta = point - m_rectangleDragOrigin.center;
+            if (QLineF(m_rectangleDragOrigin.center, point).length() > 0.0)
+            {
+                const double currentAngle = std::atan2(delta.y(), delta.x()) * 180.0 / kPi;
+                const double angleDelta = normalizedRectangleAngle(
+                    currentAngle - m_rectangleDragStartAngle);
+                double targetAngle = m_rectangleDragOrigin.angle + angleDelta;
+                if ((modifiers & Qt::ShiftModifier) != Qt::NoModifier)
+                {
+                    targetAngle = std::round(targetAngle / 45.0) * 45.0;
+                }
+                overlay.region.angle = normalizedRectangleAngle(targetAngle);
+            }
+        }
+        else if (m_dragRectangleHandle >= 0)
+        {
+            const AnalysisRegion& origin = m_rectangleDragOrigin;
+            const QPointF localPoint = rectangleLocalPoint(origin, point);
+            const QPointF anchor = m_dragRectangleHandle == 0
+                ? QPointF(origin.width / 2.0, origin.height / 2.0)
+                : m_dragRectangleHandle == 1
+                    ? QPointF(-origin.width / 2.0, origin.height / 2.0)
+                    : m_dragRectangleHandle == 2
+                        ? QPointF(-origin.width / 2.0, -origin.height / 2.0)
+                        : QPointF(origin.width / 2.0, -origin.height / 2.0);
+            const QPointF localCenter = (anchor + localPoint) / 2.0;
+            overlay.region.center = rectangleScenePoint(origin, localCenter);
+            overlay.region.width = std::max(kMinimumRectangleSize,
+                                            std::abs(localPoint.x() - anchor.x()));
+            overlay.region.height = std::max(kMinimumRectangleSize,
+                                             std::abs(localPoint.y() - anchor.y()));
+            overlay.region.angle = origin.angle;
         }
         else
         {
-            QRect moved = m_rectangleDragOrigin;
-            moved.translate(point - m_rectangleDragStart);
-            overlay.region.rectangle = clampedRectangle(moved);
+            overlay.region.center = m_rectangleDragOrigin.center
+                + (point - m_rectangleDragStart);
         }
         updateItems();
         return;
@@ -208,7 +310,7 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition)
     const int y = std::clamp(static_cast<int>(std::floor(scenePosition.y())), 0, m_imageSize.height() - 1);
     if (m_drawShape == DrawShape::Line)
     {
-        const QLineF line(m_lineStart, QPoint(x, y));
+        const QLineF line(m_lineStart, snappedLineEndpoint(scenePosition, m_lineStart, modifiers));
         m_previewOutlineItem->setLine(line);
         m_previewItem->setLine(line);
         m_previewOutlineItem->setVisible(true);
@@ -224,7 +326,9 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition)
     }
 }
 
-void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition, const Qt::MouseButton button)
+void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition,
+                                                    const Qt::MouseButton button,
+                                                    const Qt::KeyboardModifiers modifiers)
 {
     updateHover(scenePosition);
 
@@ -236,10 +340,20 @@ void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition
         {
             m_dragRectangleIndex = rectangleIndex;
             m_dragRectangleHandle = handleIndex;
-            m_rectangleDragStart = clampImagePoint(scenePosition);
-            m_rectangleDragOrigin = m_rectangles[rectangleIndex].region.rectangle;
+            m_rectangleDragStart = handleIndex >= kRectangleRotationHandleFirst
+                ? scenePosition
+                : clampImagePoint(scenePosition);
+            m_rectangleDragOrigin = m_rectangles[rectangleIndex].region;
+            if (handleIndex >= kRectangleRotationHandleFirst)
+            {
+                constexpr double kPi = 3.14159265358979323846;
+                const QPointF delta = m_rectangleDragStart - m_rectangleDragOrigin.center;
+                m_rectangleDragStartAngle = std::atan2(delta.y(), delta.x()) * 180.0 / kPi;
+            }
             m_view->setDragMode(QGraphicsView::NoDrag);
-            m_view->viewport()->setCursor(Qt::SizeAllCursor);
+            m_view->viewport()->setCursor(handleIndex >= kRectangleRotationHandleFirst
+                                              ? Qt::ClosedHandCursor
+                                              : Qt::SizeAllCursor);
             return;
         }
         const int containingRectangle = rectangleContaining(scenePosition);
@@ -248,7 +362,7 @@ void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition
             m_dragRectangleIndex = containingRectangle;
             m_dragRectangleHandle = -1;
             m_rectangleDragStart = clampImagePoint(scenePosition);
-            m_rectangleDragOrigin = m_rectangles[containingRectangle].region.rectangle;
+            m_rectangleDragOrigin = m_rectangles[containingRectangle].region;
             m_view->setDragMode(QGraphicsView::NoDrag);
             m_view->viewport()->setCursor(Qt::SizeAllCursor);
             return;
@@ -313,25 +427,20 @@ void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition
 
     if (m_drawShape == DrawShape::Line)
     {
-        const int lineIndex = addLine(m_lineStart, QPoint(x, y));
-        emitLineProfileRequest(lineIndex);
+        const int lineIndex = addLine(m_lineStart,
+                                      snappedLineEndpoint(scenePosition, m_lineStart, modifiers));
+        emitLineAnalysisRequest(lineIndex, AnalysisMode::Statistics);
     }
     else
     {
         const int rectangleIndex = addRectangle(m_lineStart, QPoint(x, y));
-        emitRectangleRequest(rectangleIndex, m_drawAnalysisMode);
+        emitRectangleAnalysisRequest(rectangleIndex, AnalysisMode::Statistics);
     }
     setDrawMode(DrawShape::None);
 }
 
 void LineProfileOverlayController::handleSceneDoubleClick(const QPointF& scenePosition, const Qt::MouseButton button)
 {
-    const int rectangleIndex = rectangleContaining(scenePosition);
-    if (button == Qt::LeftButton && rectangleIndex >= 0)
-    {
-        emitRectangleRequest(rectangleIndex, AnalysisMode::RoiHistogram);
-        return;
-    }
     if (button == Qt::LeftButton
         && (lineNearEndpoint(scenePosition) >= 0 || lineNearLine(scenePosition) >= 0))
     {
@@ -349,31 +458,93 @@ void LineProfileOverlayController::handleSceneRelease(const Qt::MouseButton butt
 
     if (m_dragRectangleIndex >= 0)
     {
-        const int rectangleIndex = std::exchange(m_dragRectangleIndex, -1);
+        m_dragRectangleIndex = -1;
         m_dragRectangleHandle = -1;
         m_view->setDragMode(QGraphicsView::ScrollHandDrag);
-        m_view->viewport()->setCursor(Qt::CrossCursor);
-        if (m_rectangles[rectangleIndex].hasHistogramResult)
-        {
-            emitRectangleRequest(rectangleIndex, AnalysisMode::RoiHistogram);
-        }
-        if (m_rectangles[rectangleIndex].hasProjectionResult)
-        {
-            emitRectangleRequest(rectangleIndex, AnalysisMode::RoiProjection);
-        }
+        updateOverlayAppearance();
+        updateCursor();
         return;
     }
 
     if (m_dragLineIndex < 0)
     {
+        updateCursor();
         return;
     }
 
     m_dragEndpoint = -1;
-    const int lineIndex = std::exchange(m_dragLineIndex, -1);
+    m_dragLineIndex = -1;
     m_view->setDragMode(QGraphicsView::ScrollHandDrag);
-    m_view->viewport()->setCursor(Qt::CrossCursor);
-    emitLineProfileRequest(lineIndex);
+    updateCursor();
+}
+
+bool LineProfileOverlayController::handleKeyPress(QKeyEvent* const event)
+{
+    if (event == nullptr || !hasImage() || event->isAutoRepeat())
+    {
+        return false;
+    }
+
+    const Qt::KeyboardModifiers unsupportedModifiers = Qt::ControlModifier
+        | Qt::AltModifier
+        | Qt::MetaModifier;
+    if ((event->modifiers() & unsupportedModifiers) != Qt::NoModifier)
+    {
+        return false;
+    }
+
+    const bool left = event->key() == Qt::Key_BracketLeft
+        || event->key() == Qt::Key_BraceLeft;
+    const bool right = event->key() == Qt::Key_BracketRight
+        || event->key() == Qt::Key_BraceRight;
+    if (!left && !right)
+    {
+        return false;
+    }
+    if (shortcutRectangleIndex() < 0)
+    {
+        return false;
+    }
+
+    const bool ninetyDegrees = event->key() == Qt::Key_BraceLeft
+        || event->key() == Qt::Key_BraceRight
+        || (event->modifiers() & Qt::ShiftModifier) != Qt::NoModifier;
+    rotateRectangleByShortcut(left ? -1 : 1, ninetyDegrees ? 90.0 : 45.0);
+    event->accept();
+    return true;
+}
+
+void LineProfileOverlayController::rotateRectangleByShortcut(const int direction,
+                                                              const double step)
+{
+    const int index = shortcutRectangleIndex();
+    if (index < 0 || index >= m_rectangles.size())
+    {
+        return;
+    }
+
+    RectangleOverlay& overlay = m_rectangles[index];
+    const double target = overlay.region.angle + static_cast<double>(direction) * step;
+    overlay.region.angle = normalizedRectangleAngle(
+        std::round(target / step) * step);
+    updateItems();
+}
+
+int LineProfileOverlayController::shortcutRectangleIndex() const
+{
+    if (m_hoverRectangleIndex >= 0 && m_hoverRectangleIndex < m_rectangles.size())
+    {
+        return m_hoverRectangleIndex;
+    }
+
+    for (int index = m_rectangles.size() - 1; index >= 0; --index)
+    {
+        if (m_rectangles[index].region.id == m_activeRegionId)
+        {
+            return index;
+        }
+    }
+    return -1;
 }
 
 void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition, const QPoint& globalPosition)
@@ -383,84 +554,43 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
         return;
     }
 
-    QMenu menu(m_menuParent);
-    QAction* openLineProfileAction = nullptr;
-    QAction* deleteLineProfileAction = nullptr;
-    QAction* clearLineProfileAction = nullptr;
-    const int selectedRectangleIndex = rectangleContaining(scenePosition);
-    const int selectedLineIndex = std::max(lineNearEndpoint(scenePosition), lineNearLine(scenePosition));
-    QAction* openRoiHistogramAction = nullptr;
-    QAction* openRoiProjectionAction = nullptr;
-    QAction* deleteRegionAction = nullptr;
-    if (selectedRectangleIndex >= 0)
-    {
-        openRoiHistogramAction = menu.addAction(tr("Open ROI Histogram"));
-        openRoiProjectionAction = menu.addAction(tr("Open ROI Projection"));
-        deleteRegionAction = menu.addAction(tr("Delete ROI"));
-        menu.addSeparator();
-    }
-    else if (selectedLineIndex >= 0)
-    {
-        openLineProfileAction = menu.addAction(tr("Open Line Profile"));
-        deleteLineProfileAction = menu.addAction(tr("Delete Line Profile"));
-        menu.addSeparator();
-    }
-    if (!m_lines.isEmpty() || !m_rectangles.isEmpty())
-    {
-        clearLineProfileAction = menu.addAction(tr("Clear"));
-        menu.addSeparator();
-    }
+    updateHover(scenePosition);
 
-    QAction* lineProfileAction = menu.addAction(tr("Line Profile"));
-    QAction* histogramAction = menu.addAction(tr("Histogram"));
-    QAction* projectionAction = menu.addAction(tr("Projection Profile"));
+    QMenu menu(m_menuParent);
+    QAction* lineAction = nullptr;
+    QAction* rectangleAction = nullptr;
+    QAction* histogramAction = nullptr;
+    QAction* projectionAction = nullptr;
+    QAction* statisticsAction = nullptr;
+    QAction* deleteAction = nullptr;
+    QAction* clearAction = nullptr;
+    const int selectedRectangleIndex = m_hoverRectangleIndex;
+    const int selectedLineIndex = m_hoverLineIndex;
+
+    lineAction = menu.addAction(tr("Line"));
+    rectangleAction = menu.addAction(tr("Rectangle"));
     menu.addSeparator();
-    QAction* roiHistogramAction = menu.addAction(tr("ROI Histogram"));
-    QAction* roiProjectionAction = menu.addAction(tr("ROI Projection"));
-    menu.addSeparator();
-    QAction* statisticsAction = menu.addAction(tr("Statistics"));
+    histogramAction = menu.addAction(tr("Histogram"));
+    projectionAction = menu.addAction(selectedLineIndex >= 0 ? tr("Profile") : tr("Projection"));
+    statisticsAction = menu.addAction(tr("Statistics"));
+    if (selectedRectangleIndex >= 0 || selectedLineIndex >= 0)
+    {
+        menu.addSeparator();
+        deleteAction = menu.addAction(tr("Delete"));
+    }
+    const bool hasAnalysis = m_analysisAvailabilityCallback && m_analysisAvailabilityCallback();
+    if (!m_lines.isEmpty() || !m_rectangles.isEmpty() || hasAnalysis)
+    {
+        menu.addSeparator();
+        clearAction = menu.addAction(tr("Clear"));
+    }
 
     QAction* selected = menu.exec(globalPosition);
     if (selected == nullptr)
     {
         return;
     }
-    if (selected == openLineProfileAction)
-    {
-        emitLineProfileRequest(selectedLineIndex);
-        return;
-    }
-    if (selected == openRoiHistogramAction)
-    {
-        emitRectangleRequest(selectedRectangleIndex, AnalysisMode::RoiHistogram);
-        return;
-    }
-    if (selected == openRoiProjectionAction)
-    {
-        emitRectangleRequest(selectedRectangleIndex, AnalysisMode::RoiProjection);
-        return;
-    }
-    if (selected == deleteRegionAction)
-    {
-        const std::uint64_t regionId = m_rectangles[selectedRectangleIndex].region.id;
-        removeRectangle(selectedRectangleIndex);
-        if (m_regionRemovedCallback)
-        {
-            m_regionRemovedCallback(regionId);
-        }
-        return;
-    }
-    if (selected == deleteLineProfileAction)
-    {
-        const std::uint64_t lineProfileId = m_lines[selectedLineIndex].id;
-        removeLine(selectedLineIndex);
-        if (m_regionRemovedCallback)
-        {
-            m_regionRemovedCallback(lineProfileId);
-        }
-        return;
-    }
-    if (selected == clearLineProfileAction)
+    if (selected == clearAction)
     {
         clearLines();
         clearRectangles();
@@ -470,43 +600,90 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
         }
         return;
     }
-
-    if (selected == lineProfileAction)
+    if (selected == rectangleAction)
+    {
+        setDrawMode(DrawShape::Rectangle);
+        return;
+    }
+    if (selected == lineAction)
     {
         setDrawMode(DrawShape::Line);
         return;
     }
-    if (selected == roiHistogramAction)
-    {
-        setDrawMode(DrawShape::Rectangle, AnalysisMode::RoiHistogram);
-        return;
-    }
-    if (selected == roiProjectionAction)
-    {
-        setDrawMode(DrawShape::Rectangle, AnalysisMode::RoiProjection);
-        return;
-    }
-
-    AnalysisRequest request;
-    request.region.shape = AnalysisRegionShape::Rectangle;
-    request.region.rectangle = QRect(QPoint(0, 0), m_imageSize);
-
     if (selected == histogramAction)
     {
-        request.mode = AnalysisMode::Histogram;
+        if (selectedRectangleIndex >= 0)
+        {
+            emitRectangleAnalysisRequest(selectedRectangleIndex, AnalysisMode::Histogram);
+        }
+        else if (selectedLineIndex >= 0)
+        {
+            emitLineAnalysisRequest(selectedLineIndex, AnalysisMode::Histogram);
+        }
+        else
+        {
+            emitFullImageAnalysisRequest(AnalysisMode::Histogram);
+        }
+        return;
     }
-    else if (selected == projectionAction)
+    if (selected == projectionAction)
     {
-        request.mode = AnalysisMode::ProjectionProfile;
+        if (selectedRectangleIndex >= 0)
+        {
+            emitRectangleAnalysisRequest(selectedRectangleIndex, AnalysisMode::ProjectionProfile);
+        }
+        else if (selectedLineIndex >= 0)
+        {
+            emitLineProfileRequest(selectedLineIndex);
+        }
+        else
+        {
+            emitFullImageAnalysisRequest(AnalysisMode::ProjectionProfile);
+        }
+        return;
     }
-    else if (selected == statisticsAction)
+    if (selected == statisticsAction)
     {
-        request.mode = AnalysisMode::Statistics;
+        if (selectedRectangleIndex >= 0)
+        {
+            emitRectangleAnalysisRequest(selectedRectangleIndex, AnalysisMode::Statistics);
+        }
+        else if (selectedLineIndex >= 0)
+        {
+            emitLineAnalysisRequest(selectedLineIndex, AnalysisMode::Statistics);
+        }
+        else
+        {
+            emitFullImageAnalysisRequest(AnalysisMode::Statistics);
+        }
+        return;
     }
-
-    if (m_analysisRequestCallback)
+    if (selected == deleteAction)
     {
-        m_analysisRequestCallback(std::move(request));
+        if (selectedRectangleIndex >= 0)
+        {
+            const std::uint64_t regionId = m_rectangles[selectedRectangleIndex].region.id;
+            removeRectangle(selectedRectangleIndex);
+            if (m_regionRemovedCallback)
+            {
+                m_regionRemovedCallback(regionId);
+            }
+        }
+        else if (selectedLineIndex >= 0)
+        {
+            const std::uint64_t regionId = m_lines[selectedLineIndex].id;
+            removeLine(selectedLineIndex);
+            if (m_regionRemovedCallback)
+            {
+                m_regionRemovedCallback(regionId);
+            }
+        }
+        m_hoverLineIndex = -1;
+        m_hoverLineEndpoint = -1;
+        m_hoverRectangleIndex = -1;
+        m_hoverRectangleHandle = -1;
+        updateOverlayAppearance();
+        updateCursor();
     }
 }
 
@@ -520,22 +697,27 @@ void LineProfileOverlayController::setClearViewsCallback(std::function<void()> c
     m_clearViewsCallback = std::move(callback);
 }
 
+void LineProfileOverlayController::setAnalysisAvailabilityCallback(std::function<bool()> callback)
+{
+    m_analysisAvailabilityCallback = std::move(callback);
+}
+
 void LineProfileOverlayController::setRegionRemovedCallback(std::function<void(std::uint64_t)> callback)
 {
     m_regionRemovedCallback = std::move(callback);
 }
 
-void LineProfileOverlayController::setDrawMode(const DrawShape shape, const AnalysisMode analysisMode)
+void LineProfileOverlayController::setDrawMode(const DrawShape shape)
 {
     m_drawShape = shape;
-    m_drawAnalysisMode = analysisMode;
     m_hasStart = false;
     m_previewOutlineItem->setVisible(false);
     m_previewItem->setVisible(false);
     m_previewRectangleOutline->setVisible(false);
     m_previewRectangle->setVisible(false);
     m_view->setDragMode(shape != DrawShape::None ? QGraphicsView::NoDrag : QGraphicsView::ScrollHandDrag);
-    m_view->viewport()->setCursor(Qt::CrossCursor);
+    updateOverlayAppearance();
+    updateCursor();
 }
 
 int LineProfileOverlayController::addLine(const QPoint& start, const QPoint& end)
@@ -548,10 +730,17 @@ int LineProfileOverlayController::addLine(const QPoint& start, const QPoint& end
     overlay.inner = new QGraphicsLineItem();
     overlay.startHandle = new QGraphicsEllipseItem();
     overlay.endHandle = new QGraphicsEllipseItem();
+    overlay.labelBackground = new QGraphicsRectItem();
+    overlay.label = new QGraphicsSimpleTextItem();
     m_scene->addItem(overlay.outline);
     m_scene->addItem(overlay.inner);
     m_scene->addItem(overlay.startHandle);
     m_scene->addItem(overlay.endHandle);
+    m_scene->addItem(overlay.labelBackground);
+    m_scene->addItem(overlay.label);
+    initializeOverlayLabel(overlay.label,
+                           overlay.labelBackground,
+                           overlayIdLabel(AnalysisRegionShape::Line, overlay.id));
     overlay.outline->setPen(cosmeticPen(Qt::white, 5.0, Qt::RoundCap, Qt::RoundJoin));
     overlay.inner->setPen(cosmeticPen(kBaslerBlue, 2.0, Qt::RoundCap, Qt::RoundJoin));
     for (QGraphicsEllipseItem* handle : {overlay.startHandle, overlay.endHandle})
@@ -573,11 +762,21 @@ int LineProfileOverlayController::addRectangle(const QPoint& start, const QPoint
     RectangleOverlay overlay;
     overlay.region.id = m_nextRegionId++;
     overlay.region.shape = AnalysisRegionShape::Rectangle;
-    overlay.region.rectangle = clampedRectangle(QRect(start, end).normalized());
+    overlay.region.center = (QPointF(start) + QPointF(end)) / 2.0;
+    overlay.region.width = std::abs(end.x() - start.x()) + 1.0;
+    overlay.region.height = std::abs(end.y() - start.y()) + 1.0;
+    overlay.region.angle = 0.0;
     overlay.outline = new QGraphicsRectItem();
     overlay.inner = new QGraphicsRectItem();
+    overlay.labelBackground = new QGraphicsRectItem();
+    overlay.label = new QGraphicsSimpleTextItem();
     m_scene->addItem(overlay.outline);
     m_scene->addItem(overlay.inner);
+    m_scene->addItem(overlay.labelBackground);
+    m_scene->addItem(overlay.label);
+    initializeOverlayLabel(overlay.label,
+                           overlay.labelBackground,
+                           overlayIdLabel(AnalysisRegionShape::Rectangle, overlay.region.id));
     overlay.outline->setPen(cosmeticPen(Qt::white, 5.0, Qt::SquareCap, Qt::RoundJoin));
     overlay.inner->setPen(cosmeticPen(kBaslerBlue, 2.0, Qt::SquareCap, Qt::RoundJoin));
     overlay.outline->setZValue(10.0);
@@ -663,6 +862,60 @@ void LineProfileOverlayController::updateHover(const QPointF& scenePosition)
     m_hoverRectangleIndex = hoveredRectangleIndex;
     m_hoverRectangleHandle = hoveredRectangleHandle;
     updateOverlayAppearance();
+    updateCursor();
+}
+
+void LineProfileOverlayController::updateCursor()
+{
+    if (m_dragRectangleIndex >= 0)
+    {
+        m_view->viewport()->setCursor(Qt::ClosedHandCursor);
+        return;
+    }
+
+    if (m_dragLineIndex >= 0)
+    {
+        m_view->viewport()->setCursor(Qt::ClosedHandCursor);
+        return;
+    }
+
+    if (m_drawShape != DrawShape::None)
+    {
+        m_view->viewport()->setCursor(Qt::CrossCursor);
+        return;
+    }
+
+    if (m_hoverRectangleIndex >= 0)
+    {
+        switch (m_hoverRectangleHandle)
+        {
+        case kRectangleRotationHandleFirst:
+        case kRectangleRotationHandleFirst + 1:
+        case kRectangleRotationHandleFirst + 2:
+        case kRectangleRotationHandleLast:
+            m_view->viewport()->setCursor(Qt::OpenHandCursor);
+            return;
+        case 0:
+        case 2:
+            m_view->viewport()->setCursor(Qt::SizeFDiagCursor);
+            return;
+        case 1:
+        case 3:
+            m_view->viewport()->setCursor(Qt::SizeBDiagCursor);
+            return;
+        default:
+            m_view->viewport()->setCursor(Qt::SizeAllCursor);
+            return;
+        }
+    }
+
+    if (m_hoverLineIndex >= 0)
+    {
+        m_view->viewport()->setCursor(Qt::SizeAllCursor);
+        return;
+    }
+
+    m_view->viewport()->setCursor(Qt::CrossCursor);
 }
 
 void LineProfileOverlayController::updateOverlayAppearance()
@@ -692,6 +945,8 @@ void LineProfileOverlayController::updateOverlayAppearance()
     {
         RectangleOverlay& overlay = m_rectangles[index];
         const bool bodyHovered = index == m_hoverRectangleIndex && m_hoverRectangleHandle < 0;
+        const bool rotationZoneHovered = index == m_hoverRectangleIndex
+            && m_hoverRectangleHandle >= kRectangleRotationHandleFirst;
         const bool active = overlay.region.id == m_activeRegionId;
         overlay.outline->setPen(cosmeticPen(Qt::white,
                                             active ? 6.0 : 5.0,
@@ -700,7 +955,9 @@ void LineProfileOverlayController::updateOverlayAppearance()
         QColor fillColor = kBaslerBlue;
         fillColor.setAlpha(32);
         overlay.inner->setBrush(active ? QBrush(fillColor) : QBrush(Qt::NoBrush));
-        overlay.inner->setPen(cosmeticPen(bodyHovered ? kAnalysisHoverOrange : kBaslerBlue,
+        overlay.inner->setPen(cosmeticPen(bodyHovered || rotationZoneHovered
+                                              ? kAnalysisHoverOrange
+                                              : kBaslerBlue,
                                           2.0,
                                           Qt::SquareCap,
                                           Qt::RoundJoin));
@@ -723,6 +980,8 @@ void LineProfileOverlayController::updateItems()
         overlay.inner->setVisible(visible);
         overlay.startHandle->setVisible(visible);
         overlay.endHandle->setVisible(visible);
+        overlay.labelBackground->setVisible(visible);
+        overlay.label->setVisible(visible);
         if (visible)
         {
             overlay.start = clampImagePoint(overlay.start);
@@ -732,6 +991,10 @@ void LineProfileOverlayController::updateItems()
             overlay.inner->setLine(line);
             overlay.startHandle->setPos(overlay.start);
             overlay.endHandle->setPos(overlay.end);
+            const QPointF labelPosition = (QPointF(overlay.start) + QPointF(overlay.end)) / 2.0
+                + sceneOffsetForViewportPixels(m_view, QPointF(6.0, -16.0));
+            overlay.labelBackground->setPos(labelPosition);
+            overlay.label->setPos(labelPosition);
         }
     }
     for (RectangleOverlay& overlay : m_rectangles)
@@ -739,21 +1002,35 @@ void LineProfileOverlayController::updateItems()
         const bool visible = hasImage();
         overlay.outline->setVisible(visible);
         overlay.inner->setVisible(visible);
+        overlay.labelBackground->setVisible(visible);
+        overlay.label->setVisible(visible);
         for (QGraphicsEllipseItem* handle : overlay.handles)
         {
             handle->setVisible(visible);
         }
         if (visible)
         {
-            overlay.region.rectangle = clampedRectangle(overlay.region.rectangle);
-            const QRectF rect(QPointF(overlay.region.rectangle.topLeft()),
-                              QPointF(overlay.region.rectangle.bottomRight()));
+            const QRectF rect(-overlay.region.width / 2.0,
+                              -overlay.region.height / 2.0,
+                              overlay.region.width,
+                              overlay.region.height);
             overlay.outline->setRect(rect);
             overlay.inner->setRect(rect);
+            overlay.outline->setPos(overlay.region.center);
+            overlay.inner->setPos(overlay.region.center);
+            overlay.outline->setRotation(overlay.region.angle);
+            overlay.inner->setRotation(overlay.region.angle);
             for (int index = 0; index < overlay.handles.size(); ++index)
             {
-                overlay.handles[index]->setPos(rectangleHandlePosition(overlay.region.rectangle, index));
+                overlay.handles[index]->setPos(rectangleHandlePosition(overlay.region, index));
             }
+            const QPointF labelAnchor = rectangleScenePoint(
+                overlay.region,
+                QPointF(-overlay.region.width / 2.0, -overlay.region.height / 2.0));
+            const QPointF labelPosition = labelAnchor
+                + sceneOffsetForViewportPixels(m_view, QPointF(5.0, 5.0));
+            overlay.labelBackground->setPos(labelPosition);
+            overlay.label->setPos(labelPosition);
         }
     }
 }
@@ -766,6 +1043,8 @@ void LineProfileOverlayController::removeLine(const int index)
     delete overlay.inner;
     delete overlay.startHandle;
     delete overlay.endHandle;
+    delete overlay.label;
+    delete overlay.labelBackground;
 }
 
 void LineProfileOverlayController::clearLines()
@@ -775,6 +1054,10 @@ void LineProfileOverlayController::clearLines()
     m_dragEndpoint = -1;
     m_previewItem->setVisible(false);
     m_previewOutlineItem->setVisible(false);
+    if (m_rectangles.isEmpty())
+    {
+        m_nextRegionId = 1;
+    }
 }
 
 void LineProfileOverlayController::removeRectangle(const int index)
@@ -783,6 +1066,8 @@ void LineProfileOverlayController::removeRectangle(const int index)
     const RectangleOverlay overlay = m_rectangles.takeAt(index);
     delete overlay.outline;
     delete overlay.inner;
+    delete overlay.label;
+    delete overlay.labelBackground;
     for (QGraphicsEllipseItem* handle : overlay.handles)
     {
         delete handle;
@@ -796,6 +1081,10 @@ void LineProfileOverlayController::clearRectangles()
     m_dragRectangleHandle = -1;
     m_previewRectangle->setVisible(false);
     m_previewRectangleOutline->setVisible(false);
+    if (m_lines.isEmpty())
+    {
+        m_nextRegionId = 1;
+    }
 }
 
 void LineProfileOverlayController::emitLineProfileRequest(const int index)
@@ -809,29 +1098,52 @@ void LineProfileOverlayController::emitLineProfileRequest(const int index)
     request.mode = AnalysisMode::LineProfile;
     request.region.id = m_lines[index].id;
     request.region.shape = AnalysisRegionShape::Line;
-    request.region.rectangle = QRect(QPoint(0, 0), m_imageSize);
     request.region.line = QLine(m_lines[index].start, m_lines[index].end);
     m_analysisRequestCallback(std::move(request));
 }
 
-void LineProfileOverlayController::emitRectangleRequest(const int index, const AnalysisMode mode)
+void LineProfileOverlayController::emitLineAnalysisRequest(const int index, const AnalysisMode mode)
+{
+    if (index < 0 || index >= m_lines.size() || !hasImage() || !m_analysisRequestCallback)
+    {
+        return;
+    }
+
+    AnalysisRequest request;
+    request.mode = mode;
+    request.region.id = m_lines[index].id;
+    request.region.shape = AnalysisRegionShape::Line;
+    request.region.line = QLine(m_lines[index].start, m_lines[index].end);
+    m_analysisRequestCallback(std::move(request));
+}
+
+void LineProfileOverlayController::emitRectangleAnalysisRequest(const int index, const AnalysisMode mode)
 {
     if (index < 0 || index >= m_rectangles.size() || !hasImage() || !m_analysisRequestCallback)
     {
         return;
     }
-    if (mode == AnalysisMode::RoiHistogram)
+    AnalysisRequest request;
+    request.mode = mode;
+    request.region = m_rectangles[index].region;
+    m_analysisRequestCallback(std::move(request));
+}
+
+void LineProfileOverlayController::emitFullImageAnalysisRequest(const AnalysisMode mode)
+{
+    if (!hasImage() || !m_analysisRequestCallback)
     {
-        m_rectangles[index].hasHistogramResult = true;
-    }
-    else if (mode == AnalysisMode::RoiProjection)
-    {
-        m_rectangles[index].hasProjectionResult = true;
+        return;
     }
 
     AnalysisRequest request;
     request.mode = mode;
-    request.region = m_rectangles[index].region;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.center = QPointF((static_cast<double>(m_imageSize.width()) - 1.0) / 2.0,
+                                    (static_cast<double>(m_imageSize.height()) - 1.0) / 2.0);
+    request.region.width = static_cast<double>(m_imageSize.width());
+    request.region.height = static_cast<double>(m_imageSize.height());
+    request.region.angle = 0.0;
     m_analysisRequestCallback(std::move(request));
 }
 
@@ -879,33 +1191,62 @@ int LineProfileOverlayController::lineNearLine(const QPointF& scenePosition) con
 
 int LineProfileOverlayController::rectangleNearHandle(const QPointF& scenePosition, int* handleIndex) const
 {
-    qreal bestDistance = kLineProfileHitRadius;
+    qreal bestDistance = std::numeric_limits<qreal>::max();
     int bestRectangle = -1;
     for (int index = 0; index < m_rectangles.size(); ++index)
     {
-        const QRect& rectangle = m_rectangles[index].region.rectangle;
-        for (int corner = 0; corner < 4; ++corner)
+        const AnalysisRegion& region = m_rectangles[index].region;
+        for (int handle = 0; handle <= kRectangleRotationHandleLast; ++handle)
         {
-            const qreal distance = QLineF(scenePosition, rectangleHandlePosition(rectangle, corner)).length();
-            if (distance <= bestDistance)
+            const QPointF viewPosition = m_view->transform().map(scenePosition);
+            const QPointF handleViewPosition = m_view->transform().map(
+                rectangleHandlePosition(region, handle));
+            const qreal distance = QLineF(viewPosition, handleViewPosition).length();
+            const qreal hitRadius = handle >= kRectangleRotationHandleFirst
+                ? kRectangleRotationHitRadius
+                : kLineProfileHitRadius;
+            if (distance <= hitRadius && distance < bestDistance)
             {
                 bestDistance = distance;
                 bestRectangle = index;
-                if (handleIndex != nullptr) *handleIndex = corner;
+                if (handleIndex != nullptr) *handleIndex = handle;
             }
         }
     }
     return bestRectangle;
 }
 
-QPointF LineProfileOverlayController::rectangleHandlePosition(const QRect& rectangle, const int handleIndex) const
+QPointF LineProfileOverlayController::rectangleHandlePosition(const AnalysisRegion& region,
+                                                              const int handleIndex) const
 {
+    if (handleIndex >= kRectangleRotationHandleFirst
+        && handleIndex <= kRectangleRotationHandleLast)
+    {
+        const int cornerIndex = handleIndex - kRectangleRotationHandleFirst;
+        const QPointF corner = rectangleHandlePosition(region, cornerIndex);
+        const QTransform viewTransform = m_view->transform();
+        const QPointF viewCenter = viewTransform.map(region.center);
+        const QPointF viewCorner = viewTransform.map(corner);
+        QPointF outward = viewCorner - viewCenter;
+        const qreal outwardLength = std::hypot(outward.x(), outward.y());
+        bool invertible = false;
+        const QTransform inverse = viewTransform.inverted(&invertible);
+        if (outwardLength <= 0.0 || !invertible)
+        {
+            return corner;
+        }
+        outward /= outwardLength;
+        return inverse.map(viewCorner + outward * kRectangleRotationOffsetPixels);
+    }
+
+    const double halfWidth = region.width / 2.0;
+    const double halfHeight = region.height / 2.0;
     switch (handleIndex)
     {
-    case 0: return rectangle.topLeft();
-    case 1: return rectangle.topRight();
-    case 2: return rectangle.bottomRight();
-    default: return rectangle.bottomLeft();
+    case 0: return rectangleScenePoint(region, QPointF(-halfWidth, -halfHeight));
+    case 1: return rectangleScenePoint(region, QPointF(halfWidth, -halfHeight));
+    case 2: return rectangleScenePoint(region, QPointF(halfWidth, halfHeight));
+    default: return rectangleScenePoint(region, QPointF(-halfWidth, halfHeight));
     }
 }
 
@@ -913,7 +1254,9 @@ int LineProfileOverlayController::rectangleContaining(const QPointF& scenePositi
 {
     for (int index = m_rectangles.size() - 1; index >= 0; --index)
     {
-        if (m_rectangles[index].region.rectangle.contains(scenePosition.toPoint()))
+        const QPointF local = rectangleLocalPoint(m_rectangles[index].region, scenePosition);
+        if (std::abs(local.x()) <= m_rectangles[index].region.width / 2.0
+            && std::abs(local.y()) <= m_rectangles[index].region.height / 2.0)
         {
             return index;
         }
@@ -921,23 +1264,69 @@ int LineProfileOverlayController::rectangleContaining(const QPointF& scenePositi
     return -1;
 }
 
-QRect LineProfileOverlayController::clampedRectangle(QRect rectangle) const
+double LineProfileOverlayController::normalizedRectangleAngle(const double angle) noexcept
 {
-    if (!hasImage())
+    if (!std::isfinite(angle))
     {
-        return {};
+        return 0.0;
     }
-    rectangle = rectangle.normalized();
-    const QRect bounds(QPoint(0, 0), m_imageSize);
-    if (rectangle.width() > bounds.width() || rectangle.height() > bounds.height())
+
+    double normalized = std::fmod(angle + 180.0, 360.0);
+    if (normalized < 0.0)
     {
-        return bounds;
+        normalized += 360.0;
     }
-    if (rectangle.left() < bounds.left()) rectangle.moveLeft(bounds.left());
-    if (rectangle.top() < bounds.top()) rectangle.moveTop(bounds.top());
-    if (rectangle.right() > bounds.right()) rectangle.moveRight(bounds.right());
-    if (rectangle.bottom() > bounds.bottom()) rectangle.moveBottom(bounds.bottom());
-    return rectangle.intersected(bounds);
+    return normalized - 180.0;
+}
+
+QPointF LineProfileOverlayController::rectangleLocalPoint(const AnalysisRegion& region,
+                                                          const QPointF& scenePosition) const
+{
+    constexpr double kPi = 3.14159265358979323846;
+    const double angle = normalizedRectangleAngle(region.angle) * kPi / 180.0;
+    const double cosine = std::cos(angle);
+    const double sine = std::sin(angle);
+    const QPointF delta = scenePosition - region.center;
+    return QPointF(delta.x() * cosine + delta.y() * sine,
+                   -delta.x() * sine + delta.y() * cosine);
+}
+
+QPointF LineProfileOverlayController::rectangleScenePoint(const AnalysisRegion& region,
+                                                          const QPointF& localPosition) const
+{
+    constexpr double kPi = 3.14159265358979323846;
+    const double angle = normalizedRectangleAngle(region.angle) * kPi / 180.0;
+    const double cosine = std::cos(angle);
+    const double sine = std::sin(angle);
+    return region.center + QPointF(localPosition.x() * cosine - localPosition.y() * sine,
+                                   localPosition.x() * sine + localPosition.y() * cosine);
+}
+
+QPoint LineProfileOverlayController::snappedLineEndpoint(const QPointF& scenePosition,
+                                                         const QPoint& origin,
+                                                         const Qt::KeyboardModifiers modifiers) const
+{
+    const QPoint rawPoint = clampImagePoint(scenePosition);
+    if ((modifiers & Qt::ShiftModifier) == Qt::NoModifier)
+    {
+        return rawPoint;
+    }
+
+    constexpr double kPi = 3.14159265358979323846;
+    const QPointF delta = QPointF(rawPoint) - QPointF(origin);
+    const double length = std::hypot(delta.x(), delta.y());
+    if (length <= 0.0)
+    {
+        return origin;
+    }
+
+    const double angle = std::atan2(delta.y(), delta.x());
+    const double step = kPi / 4.0;
+    const double snappedAngle = std::round(angle / step) * step;
+    const QPoint snappedPoint = origin + QPoint(
+        qRound(length * std::cos(snappedAngle)),
+        qRound(length * std::sin(snappedAngle)));
+    return clampImagePoint(snappedPoint);
 }
 
 QPoint LineProfileOverlayController::clampImagePoint(const QPointF& scenePosition) const

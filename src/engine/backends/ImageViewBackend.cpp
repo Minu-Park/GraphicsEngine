@@ -1816,9 +1816,19 @@ void ImageViewBackend::resetRangeDisplayState()
     m_rangeImageConverter.resetPinnedRange();
 }
 
+void ImageViewBackend::setAnalysisAvailabilityCallback(std::function<bool()> callback)
+{
+    m_widget->setAnalysisAvailabilityCallback(std::move(callback));
+}
+
 void ImageViewBackend::setLineProfileLine(const std::uint64_t lineProfileId, const QLine& line)
 {
     m_widget->setLineProfileLineFromExternal(lineProfileId, line);
+}
+
+void ImageViewBackend::setActiveAnalysisRegion(const std::uint64_t regionId)
+{
+    m_widget->setActiveAnalysisRegion(regionId);
 }
 
 void ImageViewBackend::clearData()

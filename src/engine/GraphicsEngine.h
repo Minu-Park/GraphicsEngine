@@ -149,12 +149,18 @@ public:
     /**
      * Submits a sensor-neutral live frame through the engine-owned ingress.
      * Ordered preserves every frame in a bounded FIFO and applies backpressure;
-     * LatestOnly coalesces live input; Strict additionally waits for rendering.
+     * LatestOnly coalesces live input; Strict waits for paint/render completion
+     * only for non-GUI callers. GUI-thread Strict applies directly so it does
+     * not block its own event loop.
      */
     bool submitPresentation(
         GraphicsPresentationFrame&& frame,
         GraphicsPresentationPolicy policy = GraphicsPresentationPolicy::Ordered);
     bool enqueuePresentation(GraphicsPresentationFrame&& frame);
+    /**
+     * Submits with Strict policy. A non-GUI caller waits for paint/render
+     * completion; a GUI-thread caller returns after direct application.
+     */
     bool submitPresentationAndWait(GraphicsPresentationFrame&& frame);
     /** Stops new submissions and releases workers waiting for presentation. */
     void beginPresentationShutdown();

@@ -9,12 +9,12 @@ GraphicsEngine is a C++17 Qt 6 visualization library for native 2D images, organ
 - Accept snapshot or explicit patch updates through `GraphicsScene3D`.
 - Admit live frames through bounded Ordered, LatestOnly, or Strict presentation policies.
 - Load supported image, point-cloud, mesh, CSV range, and scalar depth files.
-- Provide line profile, projection, histogram, statistics, ROI, color, and render controls.
+- Provide line profile, projection, histogram, statistics, and one rotatable Rectangle analysis region model, plus color and render controls.
 
 ## Requirements
 
 - CMake 3.21 or newer and a C++17 compiler.
-- Qt 6.4 or newer with Widgets, Xml, Concurrent, OpenGL, and OpenGLWidgets.
+- Qt 6.4 or newer with Gui for the contracts target; the full visualization target additionally requires Widgets, Xml, Concurrent, OpenGL, and OpenGLWidgets.
 - VTK with the Qt/OpenGL, data-model, rendering, and geometry/image I/O modules requested by `CMakeLists.txt`.
 - OpenMP C++ support for the full visualization target. The contracts target does not export OpenMP.
 - Optional TIFF development files for TIFF loading.
@@ -27,6 +27,14 @@ target_link_libraries(consumer PRIVATE GraphicsEngine::GraphicsEngine)
 ```
 
 Consumers that only convert SDK payloads into neutral image or scene values can link `GraphicsEngine::Contracts` instead. It exposes the contract headers and their Qt Core/Gui requirements, but not Qt Widgets, VTK, OpenGL, or OpenMP. The full visualization target consumes the contracts target and retains the presentation dependencies.
+
+The contracts-only configuration does not discover renderer dependencies:
+
+```cmake
+set(GRAPHICSENGINE_BUILD_RENDERER OFF CACHE BOOL "" FORCE)
+add_subdirectory(path/to/GraphicsEngine GraphicsEngine-contracts-build)
+target_link_libraries(consumer PRIVATE GraphicsEngine::Contracts)
+```
 
 The library is shared by default. Set `GRAPHICSENGINE_BUILD_SHARED=OFF` for a static build. Call `GraphicsEngine::installDefaultSurfaceFormat()` before creating visible widgets when 3D presentation may be used.
 
@@ -50,7 +58,7 @@ Live producers should submit `GraphicsImage` or `GraphicsScene3D` through `Graph
 ## Current Performance Boundaries
 
 - The VTK/OpenGL child is preinitialized with every engine instance so a later 2D-to-3D switch does not create a native context during the visible transition; reuse that child rather than recreating it.
-- Surface conversion allocates full-grid VTK points and cell identifiers unless the caller has already reduced the data.
+- Surface conversion materializes the full organized `RangeFrame` grid in VTK so rendered geometry remains exact; peak-memory and apply-time measurement remain open performance work.
 - Several conversion/render loops use OpenMP without a module-owned concurrency budget.
 - Range analysis can copy and process a complete frame on the GUI thread.
 

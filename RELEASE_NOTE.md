@@ -2,12 +2,31 @@
 
 ## Unreleased
 
+- Statistics table columns now keep the content columns compact while the `Standard Deviation` column expands across remaining width, keeping the header and body section boundaries aligned.
+- Added one shared Statistics tab that aggregates statistics from each analysis tool by source, region, tool, and channel; region removal and Clear now remove the corresponding retained entries.
+- Added compact upper-right `Default` and `Range` profiling actions with A/B interval labels, distinct range colors, and axis-labeled interval distance/average comparison using `Delta (A - B)`; the two most recent intervals remain active.
+- Clear now resets the source-local `L`/`R` overlay label numbering after all line and rectangle regions are removed.
+- Added a themed content inset around statistics table pages so their tables do not touch the surrounding widget boundary.
+- Added a conditional context-menu `Delete` action for hovered Line and Rectangle regions; deleting a region also closes its analysis tabs.
+- Added invisible outside-corner Rectangle rotation zones that preserve the existing resize points and use standard open/closed-hand dragging; holding `Shift` snaps interactive Line directions and Rectangle rotation to absolute 45-degree axes.
+- Added screen-fixed `L<id>`/`R<id>` overlay labels and region-qualified result titles such as `Histogram (R2)`.
+- New Line and Rectangle regions now open their Statistics result automatically when drawing completes.
+- Moving or resizing a Line no longer creates a Line Profile implicitly; Profile remains an explicit context-menu or double-click action.
+- Added a single rotatable Rectangle analysis geometry with center/width/height/angle state, outside-corner point-handle rotation, +/-45 and +/-90 degree keyboard snapping, local-axis Projection sampling, direct Line Histogram/Statistics sampling, and calibrated Range2D profile coordinates with pixel fallback.
+- Clarified the Strict presentation contract: non-GUI callers wait for paint/render completion, while GUI-thread callers apply directly; documented `whenPresentationFinished()` for an explicit GUI-thread completion callback.
+- Removed ROI-specific Histogram and Projection modes. Rectangle regions are created independently, and context actions apply the generic Histogram, Projection, or Statistics mode to the hovered Rectangle or the full image.
+- Qualify analysis region lifecycle and edit routing with the owning image source so identical overlay IDs cannot close, activate, or update another source's plot.
+- Track finite XYZ/Z occupancy when a range frame has no explicit valid mask, rebuilding cached surface topology when NaN samples become renderable or invalid.
+- Added an offscreen regression test for finite occupancy topology changes.
+- Centralized first-frame 3D presentation in `refreshVisibleBackend()` so a mode transition presents each Surface/Point Cloud payload once.
+- Added an explicit `GRAPHICSENGINE_BUILD_RENDERER` option; the real project now configures `GraphicsEngine::Contracts` with Qt Gui alone before discovering Widgets, OpenMP, or VTK for the full renderer.
+- Preserved full-resolution organized RangeFrame surface materialization in the renderer; added regression coverage that rejects implicit display downsampling while retaining the finite-occupancy topology checks.
 - Added the renderer-free `GraphicsEngine::Contracts` CMake target for neutral image, scene, presentation, and option headers; the full visualization target retains Qt Widgets, VTK, and OpenGL presentation dependencies.
 - Replaced corrupted, consumer-specific, and duplicated documentation with standalone architecture and validation contracts; removed the completed development-process history document.
 - Combined each plotted axis value, reference (`ref`), and delta into one line to remove duplicate comparison labels.
 - Reduced both comparison markers to a compact size while retaining their filled/hollow visual distinction.
 - Aligned profile and comparison tooltip labels with the plotted Y-axis label, adding the series name only when multiple series need disambiguation.
-- Standardized Histogram and ROI Histogram axis labels to `Value` and `Count`, including comparison tooltip labels.
+- Standardized Histogram axis labels to `Value` and `Count`, including comparison tooltip labels.
 - Added temporary plot-point comparison: a simple click pins a reference sample, while hover reports the current sample and X/Y deltas.
 - Removed redundant 3D type labels from status summaries so Surface shows dimensions and Point Cloud shows its point count.
 - Restored the complete captured 3D camera view on Reset View, including rotation, position, viewport center, and projection state.
@@ -28,7 +47,7 @@
 - Unified Range2D Range coloring with Surface3D/PointCloud3D Height/Z coloring through one canonical physical-mm range; adapter calibration remains outside the renderer.
 - Added unit-tagged organized range geometry, millimeter render normalization, and Automatic/micrometer/millimeter presentation for hover, plots, and statistics.
 - Updated Range2D Line Profile to use calibrated physical X/Y coordinates as well as unit-tagged Range values, with explicit pixel fallback when calibration is unavailable.
-- Applied the same native-unit and display-unit contract to Range2D Projection Profile and ROI Projection X/Y axes, including physical-coordinate fallback for uncalibrated pixel-grid previews and all RangeFrame channels.
+- Applied the same native-unit and display-unit contract to Range2D Projection X/Y axes, including physical-coordinate fallback for uncalibrated pixel-grid previews and all RangeFrame channels.
 - Updated calibrated Range2D hover coordinates and Line Profile endpoint tooltips to follow the selected unit and display the SI micrometer symbol (µm).
 
 ## v1.1.0

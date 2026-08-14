@@ -12,8 +12,9 @@
 
 #include <QColor>
 #include <QLine>
+#include <QMetaType>
+#include <QPoint>
 #include <QPointF>
-#include <QRect>
 #include <QString>
 #include <QVector>
 
@@ -25,8 +26,6 @@ enum class AnalysisMode
     LineProfile,
     Histogram,
     ProjectionProfile,
-    RoiHistogram,
-    RoiProjection,
     Statistics
 };
 
@@ -43,13 +42,78 @@ enum class AnalysisRegionShape
     Ellipse
 };
 
+/**
+ * Identifies an analysis overlay without assuming that region IDs are global.
+ * Each image source owns its own overlay ID sequence, so the source identity
+ * must travel with lifecycle, panel, and edit callbacks.
+ */
+struct AnalysisRegionKey
+{
+    QString sourceId;
+    std::uint64_t regionId = 0;
+};
+
+inline bool operator==(const AnalysisRegionKey& left, const AnalysisRegionKey& right) noexcept
+{
+    return left.regionId == right.regionId && left.sourceId == right.sourceId;
+}
+
+inline bool operator!=(const AnalysisRegionKey& left, const AnalysisRegionKey& right) noexcept
+{
+    return !(left == right);
+}
+
+inline size_t qHash(const AnalysisRegionKey& key, const size_t seed = 0) noexcept
+{
+    return qHash(key.sourceId, seed)
+        ^ qHash(QString::number(static_cast<qulonglong>(key.regionId)), seed << 1U);
+}
+
+struct AnalysisTabKey
+{
+    AnalysisMode mode = AnalysisMode::LineProfile;
+    AnalysisRegionKey region;
+};
+
+Q_DECLARE_METATYPE(AnalysisRegionKey)
+
+inline bool operator==(const AnalysisTabKey& left, const AnalysisTabKey& right) noexcept
+{
+    return left.mode == right.mode && left.region == right.region;
+}
+
+inline bool operator!=(const AnalysisTabKey& left, const AnalysisTabKey& right) noexcept
+{
+    return !(left == right);
+}
+
+inline size_t qHash(const AnalysisTabKey& key, const size_t seed = 0) noexcept
+{
+    return qHash(key.region, seed)
+        ^ qHash(static_cast<int>(key.mode), seed << 1U);
+}
+
 struct AnalysisRegion
 {
     std::uint64_t id = 0;
     AnalysisRegionShape shape = AnalysisRegionShape::Rectangle;
     QLine line;
-    QRect rectangle;
+    // Rectangle geometry is expressed in source-image pixel coordinates. The
+    // center may be fractional because even-sized regions are centered between
+    // pixel centers. Positive angle follows the screen convention: clockwise
+    // in the image (X right, Y down). The rectangle is sampled by pixel center.
+    QPointF center;
+    double width = 0.0;
+    double height = 0.0;
+    double angle = 0.0;
     QVector<QPoint> vertices;
+    QString sourceId;
+
+    /** @brief Returns the source-qualified identity used by overlays and result tabs. */
+    [[nodiscard]] AnalysisRegionKey key() const
+    {
+        return {sourceId, id};
+    }
 };
 
 struct AnalysisRequest

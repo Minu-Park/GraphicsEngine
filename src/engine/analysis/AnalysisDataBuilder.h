@@ -17,7 +17,22 @@
 class AnalysisDataBuilder final
 {
 public:
+    /**
+     * @brief Builds image analysis data for the requested mode and region.
+     * @param image Source image to sample.
+     * @param request Analysis mode, region, color view, and histogram bin request.
+     * @return Plot or statistics data carrying the requested region identity.
+     */
     [[nodiscard]] static AnalysisData fromImage(const QImage& image, const AnalysisRequest& request);
+
+    /**
+     * @brief Builds calibrated RangeFrame analysis data for the requested mode and region.
+     * @param frame Original range frame to sample.
+     * @param channel RangeFrame channel to analyze.
+     * @param request Analysis mode, region, color view, and histogram bin request.
+     * @param displayUnit Unit used for displayed physical values.
+     * @return Plot or statistics data carrying the requested region identity.
+     */
     [[nodiscard]] static AnalysisData fromRangeFrame(const RangeFrame& frame,
                                                      RangeFrameChannel channel,
                                                      const AnalysisRequest& request,

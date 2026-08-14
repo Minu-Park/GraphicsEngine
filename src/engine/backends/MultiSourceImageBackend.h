@@ -50,7 +50,15 @@ public:
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
     void resetRangeDisplayState();
     void setColorView(ImageColorView view);
+    /**
+     * @brief Supplies the current result-panel state to every source view.
+     * @param callback Returns true when an analysis result can be cleared.
+     */
+    void setAnalysisAvailabilityCallback(std::function<bool()> callback);
+    void setLineProfileLine(const QString& sourceId, std::uint64_t lineProfileId, const QLine& line);
+    /** Compatibility path for callers that intentionally target the active source. */
     void setLineProfileLine(std::uint64_t lineProfileId, const QLine& line);
+    void setActiveAnalysisRegion(const AnalysisRegionKey& regionKey);
     void clearData();
     void resetView(const GraphicsDisplayOptions& options);
     void setDisplayOptions(const GraphicsDisplayOptions& options);
@@ -75,7 +83,7 @@ public:
 signals:
     void analysisRequestCreated(AnalysisRequest request);
     void analysisViewsClearRequested();
-    void lineProfileRemoved(std::uint64_t lineProfileId);
+    void lineProfileRemoved(AnalysisRegionKey regionKey);
     void hoverInfoChanged(const QString& text);
     void zoomChanged(qreal zoomPercent);
     void activeSourceChanged(const QString& sourceId);
@@ -136,5 +144,6 @@ private:
     QTimer* m_presentationTimer = nullptr;
     bool m_sourceControlsAllowed = true;
     bool m_hasMultipleSources = false;
+    std::function<bool()> m_analysisAvailabilityCallback;
     std::deque<std::function<void()>> m_presentationCompletions;
 };

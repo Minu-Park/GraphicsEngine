@@ -49,7 +49,13 @@ public:
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
     void resetRangeDisplayState();
     void setColorView(ImageColorView view);
+    /**
+     * @brief Supplies the current result-panel state to the image context menu.
+     * @param callback Returns true when an analysis result can be cleared.
+     */
+    void setAnalysisAvailabilityCallback(std::function<bool()> callback);
     void setLineProfileLine(std::uint64_t lineProfileId, const QLine& line);
+    void setActiveAnalysisRegion(std::uint64_t regionId);
     void clearData();
     void resetView(const GraphicsDisplayOptions& options);
     void setDisplayOptions(const GraphicsDisplayOptions& options);
