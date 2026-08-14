@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Profiling mode controls now use the shared cursor, text-cursor, and clear icons; Range mode keeps the text cursor while selecting an interval.
 - Statistics table columns now keep the content columns compact while the `Standard Deviation` column expands across remaining width, keeping the header and body section boundaries aligned.
 - Added one shared Statistics tab that aggregates statistics from each analysis tool by source, region, tool, and channel; region removal and Clear now remove the corresponding retained entries.
 - Added compact upper-right `Default` and `Range` profiling actions with A/B interval labels, distinct range colors, and axis-labeled interval distance/average comparison using `Delta (A - B)`; the two most recent intervals remain active.

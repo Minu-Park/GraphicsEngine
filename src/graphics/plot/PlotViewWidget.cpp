@@ -234,15 +234,20 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     const auto configureModeButton = [](QToolButton* const button,
                                          const QString& objectName,
                                          const QString& fallbackText,
+                                         const QString& iconPath,
                                          const QString& accessibleName,
                                          const QString& tooltip)
     {
         button->setObjectName(objectName);
         button->setProperty("plotActionRole", QStringLiteral("action"));
         button->setText(fallbackText);
+        const QIcon icon(iconPath);
+        button->setIcon(icon);
+        button->setIconSize(QSize(16, 16));
         button->setAccessibleName(accessibleName);
         button->setToolTip(tooltip);
-        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        button->setToolButtonStyle(icon.isNull() ? Qt::ToolButtonTextOnly
+                                                 : Qt::ToolButtonIconOnly);
         button->setCheckable(true);
         button->setAutoRaise(true);
         button->setFocusPolicy(Qt::NoFocus);
@@ -250,20 +255,27 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     configureModeButton(m_moveModeButton,
                         QStringLiteral("PlotViewDefaultModeButton"),
                         QStringLiteral("D"),
+                        QStringLiteral(":/Resources/Icons/icons8-cursor-48.png"),
                         tr("Default"),
                         tr("Default: drag to move the X axis"));
     configureModeButton(m_rangeCompareModeButton,
                         QStringLiteral("PlotViewRangeModeButton"),
                         QStringLiteral("R"),
+                        QStringLiteral(":/Resources/Icons/icons8-text-cursor-48.png"),
                         tr("Range"),
                         tr("Range: drag to compare interval distances and plotted-axis averages"));
 
     m_clearComparisonButton->setObjectName(QStringLiteral("PlotViewClearComparisonButton"));
     m_clearComparisonButton->setProperty("plotActionRole", QStringLiteral("action"));
     m_clearComparisonButton->setText(QStringLiteral("C"));
+    const QIcon clearIcon(QStringLiteral(":/Resources/Icons/icons8-clear-48.png"));
+    m_clearComparisonButton->setIcon(clearIcon);
+    m_clearComparisonButton->setIconSize(QSize(16, 16));
     m_clearComparisonButton->setAccessibleName(tr("Clear"));
     m_clearComparisonButton->setToolTip(tr("Clear range and point comparisons"));
-    m_clearComparisonButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_clearComparisonButton->setToolButtonStyle(clearIcon.isNull()
+                                                    ? Qt::ToolButtonTextOnly
+                                                    : Qt::ToolButtonIconOnly);
     m_clearComparisonButton->setAutoRaise(true);
     m_clearComparisonButton->setFocusPolicy(Qt::NoFocus);
 
@@ -745,7 +757,7 @@ void PlotViewWidget::updateInteractionModeControls()
     m_clearComparisonButton->setVisible(true);
     m_clearComparisonButton->setEnabled(m_comparisonReferenceX.has_value()
                                        || !m_rangeSelections.isEmpty());
-    setCursor(rangeCompare ? Qt::CrossCursor : Qt::OpenHandCursor);
+    setCursor(rangeCompare ? Qt::IBeamCursor : Qt::OpenHandCursor);
 }
 
 void PlotViewWidget::clearComparisons()
@@ -914,7 +926,7 @@ void PlotViewWidget::mouseReleaseEvent(QMouseEvent* event)
         m_rangeDragMoved = false;
         m_rangeDragStartX.reset();
         m_rangeDragCurrentX.reset();
-        setCursor(Qt::CrossCursor);
+        setCursor(Qt::IBeamCursor);
 
         if (wasDragged && startX.has_value() && currentX.has_value())
         {

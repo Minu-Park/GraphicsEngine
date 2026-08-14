@@ -125,10 +125,12 @@ private slots:
         QVERIFY(rangeButton->x() < clearButton->x());
         QVERIFY(moveButton->isChecked());
         QVERIFY(!rangeButton->isChecked());
+        QCOMPARE(widget.cursor().shape(), Qt::OpenHandCursor);
 
         QTest::mouseClick(rangeButton, Qt::LeftButton);
         QVERIFY(!moveButton->isChecked());
         QVERIFY(rangeButton->isChecked());
+        QCOMPARE(widget.cursor().shape(), Qt::IBeamCursor);
 
         const auto dragRange = [&widget](const QPoint start, const QPoint end)
         {
@@ -164,6 +166,9 @@ private slots:
         QVERIFY(clearButton->isEnabled());
         QTest::mouseClick(clearButton, Qt::LeftButton);
         QVERIFY(!clearButton->isEnabled());
+
+        QTest::mouseClick(moveButton, Qt::LeftButton);
+        QCOMPARE(widget.cursor().shape(), Qt::OpenHandCursor);
     }
 
     void histogramComparisonUsesValueAndCountLabels()
