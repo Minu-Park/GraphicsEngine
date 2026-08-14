@@ -60,6 +60,11 @@ public:
     [[nodiscard]] bool setTileImage(const QImage& image, const QRect& logicalTileRect);
     void setHoverSourceImage(const QImage& image);
     void setHoverTextProvider(std::function<QString(const QPoint&)> provider);
+    /**
+     * @brief Supplies the current result-panel state for context-menu Clear availability.
+     * @param callback Returns true when an analysis result can be cleared.
+     */
+    void setAnalysisAvailabilityCallback(std::function<bool()> callback);
     void setLineProfileLineFromExternal(std::uint64_t lineProfileId, const QLine& line);
     void setActiveAnalysisRegion(std::uint64_t regionId);
 

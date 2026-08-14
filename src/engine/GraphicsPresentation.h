@@ -21,7 +21,11 @@
 
 enum class GraphicsPresentationPolicy
 {
-    /** Every admitted frame is applied; worker callers wait for completion. */
+    /**
+     * Every admitted frame is applied. A non-GUI caller waits until the
+     * corresponding paint/render completes; a GUI-thread caller applies
+     * directly and returns without blocking its own event loop.
+     */
     Strict,
     /** Keep one pending frame and replace it with the newest input. */
     LatestOnly,

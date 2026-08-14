@@ -72,6 +72,40 @@ struct MeanAnnotation
     return sum / static_cast<double>(count);
 }
 
+/**
+ * @brief Computes the finite Y mean for samples whose X values fall in a range.
+ * @param series Series to sample.
+ * @param minX Inclusive lower X bound.
+ * @param maxX Inclusive upper X bound.
+ * @return The finite sample mean, or no value when the range has no finite samples.
+ */
+[[nodiscard]] std::optional<double> meanValueInRange(const AnalysisSeries& series,
+                                                     const double minX,
+                                                     const double maxX)
+{
+    const int count = std::min(series.x.size(), series.y.size());
+    double sum = 0.0;
+    int finiteCount = 0;
+    for (int index = 0; index < count; ++index)
+    {
+        if (!std::isfinite(series.x[index]) || !std::isfinite(series.y[index])
+            || series.x[index] < minX || series.x[index] > maxX)
+        {
+            continue;
+        }
+
+        sum += series.y[index];
+        ++finiteCount;
+    }
+
+    if (finiteCount <= 0)
+    {
+        return std::nullopt;
+    }
+
+    return sum / static_cast<double>(finiteCount);
+}
+
 [[nodiscard]] int nearestFiniteSampleIndex(const AnalysisSeries& series, const double x)
 {
     const int count = std::min(series.x.size(), series.y.size());
@@ -137,6 +171,9 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     , m_zoomInButton(new QToolButton(this))
     , m_zoomOutButton(new QToolButton(this))
     , m_fitButton(new QToolButton(this))
+    , m_moveModeButton(new QToolButton(this))
+    , m_rangeCompareModeButton(new QToolButton(this))
+    , m_clearComparisonButton(new QToolButton(this))
 {
     setMinimumSize(420, 210);
     setAttribute(Qt::WA_TranslucentBackground);
@@ -174,6 +211,7 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
                                           const QString& tooltip)
     {
         button->setObjectName(QStringLiteral("PlotViewActionButton"));
+        button->setProperty("plotActionRole", QStringLiteral("action"));
         button->setIcon(QIcon(iconPath));
         button->setIconSize(QSize(16, 16));
         button->setToolTip(tooltip);
@@ -192,6 +230,53 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     connect(m_zoomInButton, &QToolButton::clicked, this, [this]() { zoomX(1.2); });
     connect(m_zoomOutButton, &QToolButton::clicked, this, [this]() { zoomX(1.0 / 1.2); });
     connect(m_fitButton, &QToolButton::clicked, this, &PlotViewWidget::fitToData);
+
+    const auto configureModeButton = [](QToolButton* const button,
+                                         const QString& objectName,
+                                         const QString& fallbackText,
+                                         const QString& accessibleName,
+                                         const QString& tooltip)
+    {
+        button->setObjectName(objectName);
+        button->setProperty("plotActionRole", QStringLiteral("action"));
+        button->setText(fallbackText);
+        button->setAccessibleName(accessibleName);
+        button->setToolTip(tooltip);
+        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        button->setCheckable(true);
+        button->setAutoRaise(true);
+        button->setFocusPolicy(Qt::NoFocus);
+    };
+    configureModeButton(m_moveModeButton,
+                        QStringLiteral("PlotViewDefaultModeButton"),
+                        QStringLiteral("D"),
+                        tr("Default"),
+                        tr("Default: drag to move the X axis"));
+    configureModeButton(m_rangeCompareModeButton,
+                        QStringLiteral("PlotViewRangeModeButton"),
+                        QStringLiteral("R"),
+                        tr("Range"),
+                        tr("Range: drag to compare interval distances and plotted-axis averages"));
+
+    m_clearComparisonButton->setObjectName(QStringLiteral("PlotViewClearComparisonButton"));
+    m_clearComparisonButton->setProperty("plotActionRole", QStringLiteral("action"));
+    m_clearComparisonButton->setText(QStringLiteral("C"));
+    m_clearComparisonButton->setAccessibleName(tr("Clear"));
+    m_clearComparisonButton->setToolTip(tr("Clear range and point comparisons"));
+    m_clearComparisonButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_clearComparisonButton->setAutoRaise(true);
+    m_clearComparisonButton->setFocusPolicy(Qt::NoFocus);
+
+    connect(m_moveModeButton, &QToolButton::clicked, this, [this]()
+    {
+        setInteractionMode(InteractionMode::Move);
+    });
+    connect(m_rangeCompareModeButton, &QToolButton::clicked, this, [this]()
+    {
+        setInteractionMode(InteractionMode::RangeCompare);
+    });
+    connect(m_clearComparisonButton, &QToolButton::clicked, this, &PlotViewWidget::clearComparisons);
+    updateInteractionModeControls();
 }
 
 void PlotViewWidget::setAnalysisData(const AnalysisData& data)
@@ -201,11 +286,17 @@ void PlotViewWidget::setAnalysisData(const AnalysisData& data)
     m_hoverIndex = -1;
     m_hoverX.reset();
     m_comparisonReferenceX.reset();
+    m_rangeSelections.clear();
+    m_rangeDragActive = false;
+    m_rangeDragMoved = false;
+    m_rangeDragStartX.reset();
+    m_rangeDragCurrentX.reset();
     QToolTip::hideText();
     m_projectionAxis = Qt::Horizontal;
     m_axisRangeDirty = true;
     updateLineProfileControls();
     updateLineProfileControlGeometry();
+    updateInteractionModeControls();
     update();
 }
 
@@ -221,10 +312,16 @@ void PlotViewWidget::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
     m_hoverIndex = -1;
     m_hoverX.reset();
     m_comparisonReferenceX.reset();
+    m_rangeSelections.clear();
+    m_rangeDragActive = false;
+    m_rangeDragMoved = false;
+    m_rangeDragStartX.reset();
+    m_rangeDragCurrentX.reset();
     QToolTip::hideText();
     m_axisRangeDirty = true;
     updateLineProfileControls();
     updateLineProfileControlGeometry();
+    updateInteractionModeControls();
     update();
 }
 
@@ -322,6 +419,11 @@ std::uint64_t PlotViewWidget::analysisRegionId() const noexcept
     return m_data.region.id;
 }
 
+AnalysisRegionKey PlotViewWidget::analysisRegionKey() const
+{
+    return m_data.region.key();
+}
+
 QRectF PlotViewWidget::plotRect() const
 {
     return layoutMetrics().plotRect;
@@ -374,12 +476,26 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     const qreal actionsRight = hasProjectionAxisToggle()
         ? layout.projectionXRect.left() - 4.0
         : std::floor(layout.plotRect.right()) + 0.5;
+    const qreal actionY = layout.plotRect.top() + 2.0;
     layout.fitRect = QRectF(actionsRight - kActionButtonSize,
-                            layout.plotRect.top() + 2.0,
+                            actionY,
                             kActionButtonSize,
                             kActionButtonSize);
     layout.zoomOutRect = layout.fitRect.translated(-(kActionButtonSize + kActionButtonGap), 0.0);
     layout.zoomInRect = layout.zoomOutRect.translated(-(kActionButtonSize + kActionButtonGap), 0.0);
+
+    // Keep the mode/clear actions in the same compact action group as zoom.
+    // The larger gap separates comparison state from view navigation.
+    constexpr qreal kComparisonActionGap = 8.0;
+    layout.clearComparisonRect = QRectF(
+        layout.zoomInRect.left() - kComparisonActionGap - kActionButtonSize,
+        actionY,
+        kActionButtonSize,
+        kActionButtonSize);
+    layout.rangeCompareModeRect = layout.clearComparisonRect.translated(
+        -(kActionButtonSize + kActionButtonGap), 0.0);
+    layout.moveModeRect = layout.rangeCompareModeRect.translated(
+        -(kActionButtonSize + kActionButtonGap), 0.0);
 
     const qreal minWidth = metrics.horizontalAdvance(minXText) + 12.0;
     const qreal maxWidth = metrics.horizontalAdvance(maxXText) + 12.0;
@@ -404,10 +520,11 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
                              layout.plotRect.bottom() - metrics.height() / 2.0,
                              yValueWidth,
                              metrics.height());
-    const qreal legendRight = layout.zoomInRect.left() - 8.0;
-    layout.legendRect = QRectF(layout.plotRect.left() + 8.0,
+    const qreal legendLeft = layout.plotRect.left() + 8.0;
+    const qreal legendRight = layout.moveModeRect.left() - 8.0;
+    layout.legendRect = QRectF(legendLeft,
                                layout.zoomInRect.top(),
-                               std::max<qreal>(1.0, legendRight - layout.plotRect.left() - 8.0),
+                               std::max<qreal>(1.0, legendRight - legendLeft),
                                layout.zoomInRect.height());
     return layout;
 }
@@ -556,8 +673,7 @@ QString PlotViewWidget::yAxisLabel() const
 
 bool PlotViewWidget::hasProjectionAxisToggle() const noexcept
 {
-    return m_data.mode == AnalysisMode::ProjectionProfile
-        || m_data.mode == AnalysisMode::RoiProjection;
+    return m_data.mode == AnalysisMode::ProjectionProfile;
 }
 
 bool PlotViewWidget::hasLineProfileControls() const noexcept
@@ -598,8 +714,81 @@ void PlotViewWidget::drawProjectionAxisToggle(QPainter& painter, const LayoutMet
     drawSegmentText(layout.projectionYRect, QStringLiteral("Y"), m_projectionAxis == Qt::Vertical);
 }
 
+void PlotViewWidget::setInteractionMode(const InteractionMode mode)
+{
+    if (m_interactionMode == mode)
+    {
+        updateInteractionModeControls();
+        return;
+    }
+
+    m_interactionMode = mode;
+    m_xPanActive = false;
+    m_xPanMoved = false;
+    m_rangeDragActive = false;
+    m_rangeDragMoved = false;
+    m_rangeDragStartX.reset();
+    m_rangeDragCurrentX.reset();
+    m_comparisonReferenceX.reset();
+    m_hoverIndex = -1;
+    m_hoverX.reset();
+    QToolTip::hideText();
+    updateInteractionModeControls();
+    update();
+}
+
+void PlotViewWidget::updateInteractionModeControls()
+{
+    const bool rangeCompare = m_interactionMode == InteractionMode::RangeCompare;
+    m_moveModeButton->setChecked(!rangeCompare);
+    m_rangeCompareModeButton->setChecked(rangeCompare);
+    m_clearComparisonButton->setVisible(true);
+    m_clearComparisonButton->setEnabled(m_comparisonReferenceX.has_value()
+                                       || !m_rangeSelections.isEmpty());
+    setCursor(rangeCompare ? Qt::CrossCursor : Qt::OpenHandCursor);
+}
+
+void PlotViewWidget::clearComparisons()
+{
+    m_comparisonReferenceX.reset();
+    m_rangeSelections.clear();
+    m_rangeDragActive = false;
+    m_rangeDragMoved = false;
+    m_rangeDragStartX.reset();
+    m_rangeDragCurrentX.reset();
+    m_hoverIndex = -1;
+    m_hoverX.reset();
+    QToolTip::hideText();
+    updateInteractionModeControls();
+    update();
+}
+
 void PlotViewWidget::mouseMoveEvent(QMouseEvent* event)
 {
+    if (m_rangeDragActive)
+    {
+        const QPoint position = event->position().toPoint();
+        if (!m_rangeDragMoved
+            && (position - m_rangeDragStartPosition).manhattanLength() >= QApplication::startDragDistance())
+        {
+            m_rangeDragMoved = true;
+        }
+
+        const QRectF plot = plotRect();
+        const AxisRange range = axisRange();
+        if (range.valid && plot.width() > 0.0)
+        {
+            m_rangeDragCurrentX = std::clamp(plotToX(position.x(), plot, range), range.minX, range.maxX);
+        }
+        m_hoverPosition = position;
+        m_hoverIndex = -1;
+        m_hoverX.reset();
+        QToolTip::hideText();
+        update();
+        event->accept();
+        return;
+    }
+
     if (m_xPanActive)
     {
         const QPoint position = event->position().toPoint();
@@ -642,9 +831,11 @@ void PlotViewWidget::mousePressEvent(QMouseEvent* event)
             m_hoverIndex = -1;
             m_hoverX.reset();
             m_comparisonReferenceX.reset();
+            m_rangeSelections.clear();
             m_axisRangeDirty = true;
             m_viewRangeActive = false;
             QToolTip::hideText();
+            updateInteractionModeControls();
             update();
             return;
         }
@@ -654,9 +845,11 @@ void PlotViewWidget::mousePressEvent(QMouseEvent* event)
             m_hoverIndex = -1;
             m_hoverX.reset();
             m_comparisonReferenceX.reset();
+            m_rangeSelections.clear();
             m_axisRangeDirty = true;
             m_viewRangeActive = false;
             QToolTip::hideText();
+            updateInteractionModeControls();
             update();
             return;
         }
@@ -664,11 +857,41 @@ void PlotViewWidget::mousePressEvent(QMouseEvent* event)
 
     if (event->button() == Qt::LeftButton && plotRect().contains(event->position()))
     {
+        if (m_interactionMode == InteractionMode::RangeCompare)
+        {
+            const QRectF plot = plotRect();
+            const AxisRange range = axisRange();
+            m_rangeDragActive = range.valid && plot.width() > 0.0;
+            m_rangeDragMoved = false;
+            m_rangeDragStartPosition = event->position().toPoint();
+            if (m_rangeDragActive)
+            {
+                const double startX = plotToX(m_rangeDragStartPosition.x(), plot, range);
+                m_rangeDragStartX = std::clamp(startX, range.minX, range.maxX);
+                m_rangeDragCurrentX = m_rangeDragStartX;
+            }
+            else
+            {
+                m_rangeDragStartX.reset();
+                m_rangeDragCurrentX.reset();
+            }
+            m_hoverIndex = -1;
+            m_hoverX.reset();
+            QToolTip::hideText();
+            update();
+            event->accept();
+            return;
+        }
+
         m_xPanStart = event->position().toPoint();
         m_xPanRange = axisRange();
         m_xPanActive = m_xPanRange.valid;
         m_xPanMoved = false;
         QToolTip::hideText();
+        if (m_xPanActive)
+        {
+            setCursor(Qt::ClosedHandCursor);
+        }
         if (m_xPanActive)
         {
             updateHover(m_xPanStart);
@@ -682,16 +905,47 @@ void PlotViewWidget::mousePressEvent(QMouseEvent* event)
 
 void PlotViewWidget::mouseReleaseEvent(QMouseEvent* event)
 {
+    if (event->button() == Qt::LeftButton && m_rangeDragActive)
+    {
+        const bool wasDragged = m_rangeDragMoved;
+        const std::optional<double> startX = m_rangeDragStartX;
+        const std::optional<double> currentX = m_rangeDragCurrentX;
+        m_rangeDragActive = false;
+        m_rangeDragMoved = false;
+        m_rangeDragStartX.reset();
+        m_rangeDragCurrentX.reset();
+        setCursor(Qt::CrossCursor);
+
+        if (wasDragged && startX.has_value() && currentX.has_value())
+        {
+            XRangeSelection selection;
+            selection.minX = std::min(*startX, *currentX);
+            selection.maxX = std::max(*startX, *currentX);
+            if (m_rangeSelections.size() >= 2)
+            {
+                m_rangeSelections.remove(0);
+            }
+            m_rangeSelections.push_back(selection);
+            updateInteractionModeControls();
+        }
+
+        updateHover(event->position().toPoint());
+        event->accept();
+        return;
+    }
+
     if (event->button() == Qt::LeftButton && m_xPanActive)
     {
         const bool wasDragged = m_xPanMoved;
         m_xPanActive = false;
         m_xPanMoved = false;
+        setCursor(Qt::OpenHandCursor);
         updateHover(event->position().toPoint());
         if (!wasDragged && m_hoverX.has_value())
         {
             m_comparisonReferenceX = m_hoverX;
             updateHover(event->position().toPoint());
+            updateInteractionModeControls();
         }
         event->accept();
         return;
@@ -707,6 +961,7 @@ void PlotViewWidget::mouseDoubleClickEvent(QMouseEvent* event)
         m_xPanActive = false;
         m_xPanMoved = false;
         m_comparisonReferenceX.reset();
+        updateInteractionModeControls();
         fitToData();
         event->accept();
         return;
@@ -865,9 +1120,17 @@ void PlotViewWidget::updateLineProfileControls()
 void PlotViewWidget::updateLineProfileControlGeometry()
 {
     const LayoutMetrics layout = layoutMetrics();
-    m_zoomInButton->setGeometry(layout.zoomInRect.toAlignedRect());
-    m_zoomOutButton->setGeometry(layout.zoomOutRect.toAlignedRect());
-    m_fitButton->setGeometry(layout.fitRect.toAlignedRect());
+    const auto compactActionGeometry = [](const QRectF& rect)
+    {
+        const QPoint center(qRound(rect.center().x()), qRound(rect.center().y()));
+        return QRect(center - QPoint(10, 10), QSize(20, 20));
+    };
+    m_zoomInButton->setGeometry(compactActionGeometry(layout.zoomInRect));
+    m_zoomOutButton->setGeometry(compactActionGeometry(layout.zoomOutRect));
+    m_fitButton->setGeometry(compactActionGeometry(layout.fitRect));
+    m_moveModeButton->setGeometry(compactActionGeometry(layout.moveModeRect));
+    m_rangeCompareModeButton->setGeometry(compactActionGeometry(layout.rangeCompareModeRect));
+    m_clearComparisonButton->setGeometry(compactActionGeometry(layout.clearComparisonRect));
 
     const bool visible = hasLineProfileControls();
     for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
@@ -963,6 +1226,12 @@ void PlotViewWidget::updateHover(const QPoint& position)
                 m_hoverX = series->x[i];
             }
         }
+    }
+
+    if (m_interactionMode == InteractionMode::RangeCompare && !m_rangeSelections.isEmpty())
+    {
+        updateRangeComparisonTooltip(position);
+        return;
     }
 
     if (m_hoverIndex < 0)
@@ -1063,6 +1332,93 @@ void PlotViewWidget::updateHover(const QPoint& position)
     update();
 }
 
+void PlotViewWidget::updateRangeComparisonTooltip(const QPoint& position)
+{
+    if (m_rangeSelections.isEmpty())
+    {
+        QToolTip::hideText();
+        return;
+    }
+
+    const QVector<const AnalysisSeries*> seriesList = activeSeries();
+    if (seriesList.isEmpty())
+    {
+        QToolTip::hideText();
+        return;
+    }
+
+    const auto valueLabelForSeries = [this, &seriesList](const AnalysisSeries* series)
+    {
+        const QString yValueLabel = yAxisLabel();
+        if (yValueLabel.isEmpty())
+        {
+            return series->name.isEmpty() ? tr("Mean") : series->name;
+        }
+
+        if (seriesList.size() <= 1 || series->name.isEmpty() || series->name == yValueLabel)
+        {
+            return yValueLabel;
+        }
+
+        return QStringLiteral("%1 (%2)").arg(yValueLabel, series->name);
+    };
+
+    const QString xValueLabel = xAxisLabel().isEmpty() ? tr("X") : xAxisLabel();
+    const auto rangeDistanceText = [this](const XRangeSelection& selection)
+    {
+        return formatAxisValue(std::abs(selection.maxX - selection.minX));
+    };
+
+    const auto rangeSummary = [&](const QString& label,
+                                  const XRangeSelection& selection,
+                                  const AnalysisSeries* series,
+                                  const std::optional<double>& mean)
+    {
+        const QString value = mean.has_value() ? formatAxisValue(*mean) : tr("n/a");
+        return QStringLiteral("%1: distance (%2) %3, %4 average %5")
+            .arg(label)
+            .arg(xValueLabel)
+            .arg(rangeDistanceText(selection))
+            .arg(valueLabelForSeries(series))
+            .arg(value);
+    };
+
+    QStringList lines;
+    if (m_rangeSelections.size() == 1)
+    {
+        const XRangeSelection& selection = m_rangeSelections.front();
+        for (const AnalysisSeries* series : seriesList)
+        {
+            const std::optional<double> mean = meanValueInRange(*series, selection.minX, selection.maxX);
+            lines.push_back(rangeSummary(QStringLiteral("A"), selection, series, mean));
+        }
+    }
+    else
+    {
+        const XRangeSelection& rangeA = m_rangeSelections[m_rangeSelections.size() - 2];
+        const XRangeSelection& rangeB = m_rangeSelections.back();
+
+        for (const AnalysisSeries* series : seriesList)
+        {
+            const std::optional<double> meanA = meanValueInRange(
+                *series, rangeA.minX, rangeA.maxX);
+            const std::optional<double> meanB = meanValueInRange(
+                *series, rangeB.minX, rangeB.maxX);
+            lines.push_back(rangeSummary(QStringLiteral("A"), rangeA, series, meanA));
+            lines.push_back(rangeSummary(QStringLiteral("B"), rangeB, series, meanB));
+            if (meanA.has_value() && meanB.has_value())
+            {
+                lines.push_back(QStringLiteral("Delta (A - B): %1 %2")
+                                    .arg(valueLabelForSeries(series))
+                                    .arg(formatAxisValue(*meanA - *meanB)));
+            }
+        }
+    }
+
+    QToolTip::showText(mapToGlobal(position + QPoint(12, 12)), lines.join(QLatin1Char('\n')), this);
+    update();
+}
+
 void PlotViewWidget::paintEvent(QPaintEvent* event)
 {
     QWidget::paintEvent(event);
@@ -1103,6 +1459,77 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         const double y = plot.top() + plot.height() * static_cast<double>(i) / static_cast<double>(kGridLineCount + 1);
         painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
         painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
+    }
+
+    if (m_interactionMode == InteractionMode::RangeCompare)
+    {
+        const auto drawRangeSelection = [&](const XRangeSelection& selection,
+                                             const int selectionIndex,
+                                             const bool showLabel)
+        {
+            painter.save();
+
+            const double leftX = std::clamp(selection.minX, range.minX, range.maxX);
+            const double rightX = std::clamp(selection.maxX, range.minX, range.maxX);
+            const qreal left = mapToPlot(leftX, range.minY, plot, range).x();
+            const qreal right = mapToPlot(rightX, range.minY, plot, range).x();
+            const QColor color = selectionIndex == 0
+                ? QColor(214, 102, 0, 220)
+                : QColor(44, 62, 80, 210);
+            QColor fill = color;
+            fill.setAlpha(28);
+            painter.fillRect(QRectF(QPointF(left, plot.top()),
+                                    QPointF(std::max(left, right), plot.bottom())),
+                             fill);
+            QPen border(color, 1, Qt::DashLine);
+            border.setDashPattern({4.0, 4.0});
+            painter.setPen(border);
+            painter.drawLine(QPointF(left, plot.top()), QPointF(left, plot.bottom()));
+            painter.drawLine(QPointF(right, plot.top()), QPointF(right, plot.bottom()));
+
+            if (showLabel)
+            {
+                const QString label = selectionIndex == 0 ? QStringLiteral("A") : QStringLiteral("B");
+                const qreal labelCenter = std::clamp((left + right) * 0.5,
+                                                     plot.left() + 10.0,
+                                                     plot.right() - 10.0);
+                const QRectF labelRect(labelCenter - 10.0, plot.top() + 5.0, 20.0, 18.0);
+                QColor labelFill = color;
+                labelFill.setAlpha(225);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(labelFill);
+                painter.drawRoundedRect(labelRect, 4.0, 4.0);
+                painter.setPen(Qt::white);
+                painter.drawText(labelRect, Qt::AlignCenter, label);
+            }
+
+            painter.restore();
+        };
+
+        const bool hasLiveRange = m_rangeDragActive && m_rangeDragMoved
+            && m_rangeDragStartX.has_value() && m_rangeDragCurrentX.has_value();
+        if (hasLiveRange)
+        {
+            if (!m_rangeSelections.isEmpty())
+            {
+                // While replacing the oldest range, the previous B becomes the new A.
+                drawRangeSelection(m_rangeSelections.back(), 0, true);
+            }
+
+            drawRangeSelection({std::min(*m_rangeDragStartX, *m_rangeDragCurrentX),
+                                std::max(*m_rangeDragStartX, *m_rangeDragCurrentX)},
+                               m_rangeSelections.isEmpty() ? 0 : 1,
+                               false);
+        }
+        else if (m_rangeSelections.size() == 1)
+        {
+            drawRangeSelection(m_rangeSelections.front(), 0, true);
+        }
+        else if (m_rangeSelections.size() >= 2)
+        {
+            drawRangeSelection(m_rangeSelections[m_rangeSelections.size() - 2], 0, true);
+            drawRangeSelection(m_rangeSelections.back(), 1, true);
+        }
     }
 
     QVector<MeanAnnotation> meanAnnotations;
@@ -1206,13 +1633,14 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
     };
 
-    if (m_comparisonReferenceX.has_value())
+    if (m_interactionMode == InteractionMode::Move && m_comparisonReferenceX.has_value())
     {
         drawComparisonLine(*m_comparisonReferenceX, QColor(214, 102, 0, 220));
         drawComparisonMarkers(*m_comparisonReferenceX, QColor(214, 102, 0, 230), false);
     }
 
-    if (m_hoverX.has_value() && plot.contains(m_hoverPosition))
+    if (m_interactionMode == InteractionMode::Move
+        && m_hoverX.has_value() && plot.contains(m_hoverPosition))
     {
         drawComparisonLine(*m_hoverX, QColor(44, 62, 80, 170));
         drawComparisonMarkers(*m_hoverX, QColor(44, 62, 80, 210), true);

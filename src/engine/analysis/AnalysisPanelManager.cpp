@@ -10,9 +10,44 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 namespace
 {
 constexpr int kAnalysisPanelMinimumHeight = 240;
+
+/**
+ * @brief Formats the stable ID suffix used by analysis result tabs.
+ * @param region Region represented by the result.
+ * @return A shape-prefixed label such as `L1` or `R2`, or an empty string for full-image results.
+ */
+[[nodiscard]] QString analysisRegionLabel(const AnalysisRegion& region)
+{
+    if (region.id == 0)
+    {
+        return {};
+    }
+
+    const QChar prefix = region.shape == AnalysisRegionShape::Line
+        ? QLatin1Char('L')
+        : QLatin1Char('R');
+    return QStringLiteral("%1%2").arg(prefix).arg(static_cast<qulonglong>(region.id));
+}
+
+/**
+ * @brief Adds the source-region ID to a retained analysis result title.
+ * @param data Analysis result whose title is displayed in the tab bar.
+ * @return Base title followed by the region ID when the result is region-scoped.
+ */
+[[nodiscard]] QString analysisTabTitle(const AnalysisData& data)
+{
+    const QString regionLabel = analysisRegionLabel(data.region);
+    if (regionLabel.isEmpty())
+    {
+        return data.title;
+    }
+    return QStringLiteral("%1 (%2)").arg(data.title, regionLabel);
+}
 }
 
 AnalysisPanelManager::AnalysisPanelManager(QWidget* panelParent, QObject* parent)
@@ -53,32 +88,46 @@ bool AnalysisPanelManager::isPanelVisible() const noexcept
     return m_panel->isVisible();
 }
 
+bool AnalysisPanelManager::hasAnalysis() const noexcept
+{
+    return m_hasAnalysis;
+}
+
 void AnalysisPanelManager::show(const AnalysisData& data)
 {
     qInfo().nospace() << "[AnalysisPanelManager] Applying analysis result: mode="
                       << static_cast<int>(data.mode)
                       << ", series=" << data.series.size()
                       << ", statistics=" << data.statistics.size();
-    const bool tracksRegion = data.region.id != 0
-        && (data.mode == AnalysisMode::LineProfile
-            || data.mode == AnalysisMode::RoiHistogram
-            || data.mode == AnalysisMode::RoiProjection);
-    if (tracksRegion)
+    upsertStatisticsEntry(data);
+
+    const bool tracksRegion = data.region.id != 0;
+    if (data.mode == AnalysisMode::Statistics)
     {
-        const QPointer<PlotViewWidget> existing = m_regionTabs.value(regionTabKey(data.mode, data.region.id));
+        if (!m_statisticsWidget.isNull())
+        {
+            m_tabs->setCurrentWidget(m_statisticsWidget);
+        }
+    }
+    else if (tracksRegion)
+    {
+        const QPointer<QWidget> existing = m_regionTabs.value(regionTabKey(data.mode, data.region.key()));
         if (!existing.isNull() && m_tabs->indexOf(existing) >= 0)
         {
-            existing->setAnalysisData(data);
+            if (auto* const plot = qobject_cast<PlotViewWidget*>(existing.data()))
+            {
+                plot->setAnalysisData(data);
+            }
+            else if (auto* const statistics = qobject_cast<StatisticsTableWidget*>(existing.data()))
+            {
+                statistics->setAnalysisData(data);
+            }
             m_tabs->setCurrentWidget(existing);
         }
         else
         {
             addPlotTab(data);
         }
-    }
-    else if (data.mode == AnalysisMode::Statistics)
-    {
-        addStatisticsTab(data);
     }
     else
     {
@@ -95,12 +144,14 @@ void AnalysisPanelManager::show(const AnalysisData& data)
     qInfo() << "[AnalysisPanelManager] Analysis result applied.";
 }
 
-void AnalysisPanelManager::closeRegion(const std::uint64_t regionId)
+void AnalysisPanelManager::closeRegion(const AnalysisRegionKey& regionKey)
 {
+    removeStatisticsEntries(regionKey);
+
     QVector<QWidget*> tabs;
     for (auto it = m_regionTabs.cbegin(); it != m_regionTabs.cend(); ++it)
     {
-        if ((it.key() >> 8U) == regionId && !it.value().isNull())
+        if (it.key().region == regionKey && !it.value().isNull())
         {
             tabs.push_back(it.value());
         }
@@ -114,6 +165,8 @@ void AnalysisPanelManager::closeRegion(const std::uint64_t regionId)
 
 void AnalysisPanelManager::updateLineProfile(PlotViewWidget* const target, const AnalysisData& data)
 {
+    upsertStatisticsEntry(data);
+
     if (target == nullptr || m_tabs->indexOf(target) < 0)
     {
         show(data);
@@ -165,20 +218,24 @@ void AnalysisPanelManager::setVisibilitySuppressed(const bool suppressed)
 
 void AnalysisPanelManager::closeAll()
 {
+    const bool hadAnalysis = m_hasAnalysis;
     m_requestedVisible = false;
     applyVisibility();
-    if (!m_hasAnalysis)
-    {
-        return;
-    }
 
     m_regionTabs.clear();
+    m_statisticsEntries.clear();
+    m_statisticsWidget.clear();
     while (m_tabs->count() > 0)
     {
         QWidget* const tab = m_tabs->widget(0);
         m_tabs->removeTab(0);
         delete tab;
     }
+    if (!hadAnalysis)
+    {
+        return;
+    }
+
     m_hasAnalysis = false;
     emit hasAnalysisChanged(false);
 }
@@ -198,8 +255,25 @@ void AnalysisPanelManager::applyVisibility()
 
 void AnalysisPanelManager::emitActiveRegion()
 {
-    const auto* const plot = qobject_cast<PlotViewWidget*>(m_tabs->currentWidget());
-    emit activeRegionChanged(m_panel->isVisible() && plot != nullptr ? plot->analysisRegionId() : 0);
+    if (!m_panel->isVisible())
+    {
+        emit activeRegionChanged(AnalysisRegionKey{});
+        return;
+    }
+
+    if (const auto* const plot = qobject_cast<PlotViewWidget*>(m_tabs->currentWidget()))
+    {
+        emit activeRegionChanged(plot->analysisRegionKey());
+        return;
+    }
+
+    if (const auto* const statistics = qobject_cast<StatisticsTableWidget*>(m_tabs->currentWidget()))
+    {
+        emit activeRegionChanged(statistics->analysisRegionKey());
+        return;
+    }
+
+    emit activeRegionChanged(AnalysisRegionKey{});
 }
 
 QString AnalysisPanelManager::uniqueTabTitle(const QString& baseTitle) const
@@ -259,6 +333,11 @@ void AnalysisPanelManager::closeTab(const int index)
         return;
     }
 
+    if (m_statisticsWidget.data() == tab)
+    {
+        m_statisticsWidget.clear();
+        m_statisticsEntries.clear();
+    }
     removeRegionTabReference(tab);
     m_tabs->removeTab(index);
     delete tab;
@@ -275,13 +354,13 @@ void AnalysisPanelManager::addPlotTab(const AnalysisData& data)
 {
     auto* plot = new PlotViewWidget(m_tabs);
     plot->setAnalysisData(data);
-    const int index = m_tabs->addTab(plot, uniqueTabTitle(data.title));
+    const int index = m_tabs->addTab(plot, uniqueTabTitle(analysisTabTitle(data)));
     addTabCloseButton(index, plot);
     m_tabs->setCurrentIndex(index);
 
     if (data.region.id != 0)
     {
-        m_regionTabs.insert(regionTabKey(data.mode, data.region.id), plot);
+        m_regionTabs.insert(regionTabKey(data.mode, data.region.key()), plot);
     }
     if (data.mode == AnalysisMode::LineProfile)
     {
@@ -307,16 +386,136 @@ void AnalysisPanelManager::removeRegionTabReference(QWidget* const tab)
     }
 }
 
-std::uint64_t AnalysisPanelManager::regionTabKey(const AnalysisMode mode, const std::uint64_t regionId) noexcept
+AnalysisTabKey AnalysisPanelManager::regionTabKey(const AnalysisMode mode,
+                                                  const AnalysisRegionKey& regionKey) noexcept
 {
-    return (regionId << 8U) | static_cast<std::uint64_t>(mode);
+    return {mode, regionKey};
 }
 
-void AnalysisPanelManager::addStatisticsTab(const AnalysisData& data)
+QVector<AnalysisData> AnalysisPanelManager::statisticsEntries() const
 {
+    QVector<AnalysisData> entries;
+    entries.reserve(m_statisticsEntries.size());
+    for (const AnalysisData& data : m_statisticsEntries)
+    {
+        entries.push_back(data);
+    }
+
+    std::sort(entries.begin(), entries.end(), [](const AnalysisData& left, const AnalysisData& right)
+    {
+        if (left.region.sourceId != right.region.sourceId)
+        {
+            return left.region.sourceId < right.region.sourceId;
+        }
+        if (left.region.id != right.region.id)
+        {
+            return left.region.id < right.region.id;
+        }
+        return static_cast<int>(left.mode) < static_cast<int>(right.mode);
+    });
+    return entries;
+}
+
+void AnalysisPanelManager::ensureStatisticsTab()
+{
+    if (!m_statisticsWidget.isNull())
+    {
+        return;
+    }
+
     auto* statistics = new StatisticsTableWidget(m_tabs);
-    statistics->setAnalysisData(data);
-    const int index = m_tabs->addTab(statistics, uniqueTabTitle(data.title));
+    const int index = m_tabs->addTab(statistics, uniqueTabTitle(tr("Statistics")));
     addTabCloseButton(index, statistics);
-    m_tabs->setCurrentIndex(index);
+    m_statisticsWidget = statistics;
+}
+
+void AnalysisPanelManager::upsertStatisticsEntry(const AnalysisData& data)
+{
+    const AnalysisTabKey key = regionTabKey(data.mode, data.region.key());
+    if (data.statistics.isEmpty())
+    {
+        m_statisticsEntries.remove(key);
+        if (m_statisticsEntries.isEmpty())
+        {
+            closeStatisticsTab();
+        }
+        else
+        {
+            refreshStatisticsWidget({});
+        }
+        return;
+    }
+
+    m_statisticsEntries.insert(key, data);
+    ensureStatisticsTab();
+    refreshStatisticsWidget(data.region.key());
+}
+
+void AnalysisPanelManager::refreshStatisticsWidget(const AnalysisRegionKey& preferredRegionKey)
+{
+    if (m_statisticsEntries.isEmpty())
+    {
+        closeStatisticsTab();
+        return;
+    }
+
+    ensureStatisticsTab();
+    const QVector<AnalysisData> entries = statisticsEntries();
+    AnalysisRegionKey activeRegionKey = preferredRegionKey;
+    const auto activeEntry = std::find_if(
+        entries.cbegin(),
+        entries.cend(),
+        [&activeRegionKey](const AnalysisData& data)
+        {
+            return data.region.key() == activeRegionKey;
+        });
+    if (activeEntry == entries.cend())
+    {
+        activeRegionKey = entries.front().region.key();
+    }
+    m_statisticsWidget->setEntries(entries, activeRegionKey);
+}
+
+void AnalysisPanelManager::removeStatisticsEntries(const AnalysisRegionKey& regionKey)
+{
+    for (auto it = m_statisticsEntries.begin(); it != m_statisticsEntries.end();)
+    {
+        if (it.key().region == regionKey)
+        {
+            it = m_statisticsEntries.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
+    if (m_statisticsEntries.isEmpty())
+    {
+        closeStatisticsTab();
+    }
+    else
+    {
+        refreshStatisticsWidget({});
+    }
+}
+
+void AnalysisPanelManager::closeStatisticsTab()
+{
+    if (m_statisticsWidget.isNull())
+    {
+        m_statisticsEntries.clear();
+        return;
+    }
+
+    const int index = m_tabs->indexOf(m_statisticsWidget);
+    if (index >= 0)
+    {
+        closeTab(index);
+    }
+    else
+    {
+        m_statisticsWidget.clear();
+        m_statisticsEntries.clear();
+    }
 }

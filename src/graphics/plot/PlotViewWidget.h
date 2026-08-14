@@ -5,8 +5,8 @@
  * @brief Renders AnalysisData with Qt painter and provides LineProfile coordinate editing.
  *
  * Handles Histogram, LineProfile, ProjectionProfile rendering, hover tooltips,
- * temporary two-point comparison, projection X/Y toggles, and mean baseline
- * display.
+ * temporary point comparison, recent range-mean comparison, projection X/Y
+ * toggles, and mean baseline display.
  */
 
 #include "engine/analysis/AnalysisTypes.h"
@@ -33,6 +33,8 @@ public:
     void fitToData();
     [[nodiscard]] std::uint64_t lineProfileId() const noexcept;
     [[nodiscard]] std::uint64_t analysisRegionId() const noexcept;
+    /** @brief Returns the source-qualified region identity represented by this plot. */
+    [[nodiscard]] AnalysisRegionKey analysisRegionKey() const;
 
 signals:
     void lineProfileLineEdited(QLine line);
@@ -48,6 +50,18 @@ protected:
     void leaveEvent(QEvent* event) override;
 
 private:
+    enum class InteractionMode
+    {
+        Move,
+        RangeCompare
+    };
+
+    struct XRangeSelection
+    {
+        double minX = 0.0;
+        double maxX = 0.0;
+    };
+
     struct AxisRange
     {
         double minX = 0.0;
@@ -70,6 +84,9 @@ private:
         QRectF zoomInRect;
         QRectF zoomOutRect;
         QRectF fitRect;
+        QRectF moveModeRect;
+        QRectF rangeCompareModeRect;
+        QRectF clearComparisonRect;
         QRectF projectionXRect;
         QRectF projectionYRect;
     };
@@ -88,11 +105,19 @@ private:
     [[nodiscard]] bool hasProjectionAxisToggle() const noexcept;
     [[nodiscard]] bool hasLineProfileControls() const noexcept;
     void drawProjectionAxisToggle(QPainter& painter, const LayoutMetrics& layout);
+    /** @brief Changes the meaning of a primary plot drag. */
+    void setInteractionMode(InteractionMode mode);
+    /** @brief Synchronizes the mode controls and cursor with the active mode. */
+    void updateInteractionModeControls();
+    /** @brief Removes the point and range comparison state without changing the view range. */
+    void clearComparisons();
     void updateLineProfileControls();
     void updateLineProfileControlGeometry();
     void emitLineProfileLineEdited();
     void zoomX(double scale);
     void updateHover(const QPoint& position);
+    /** @brief Shows the selected range means and their delta at the pointer location. */
+    void updateRangeComparisonTooltip(const QPoint& position);
     void setViewRange(AxisRange range);
 
     AnalysisData m_sourceData;
@@ -102,6 +127,8 @@ private:
     int m_hoverIndex = -1;
     std::optional<double> m_hoverX;
     std::optional<double> m_comparisonReferenceX;
+    QVector<XRangeSelection> m_rangeSelections;
+    InteractionMode m_interactionMode = InteractionMode::Move;
     Qt::Orientation m_projectionAxis = Qt::Horizontal;
     mutable AxisRange m_cachedAxisRange;
     mutable AnalysisSeriesRole m_cachedAxisRole = AnalysisSeriesRole::Default;
@@ -112,6 +139,11 @@ private:
     AxisRange m_xPanRange;
     bool m_xPanActive = false;
     bool m_xPanMoved = false;
+    QPoint m_rangeDragStartPosition;
+    std::optional<double> m_rangeDragStartX;
+    std::optional<double> m_rangeDragCurrentX;
+    bool m_rangeDragActive = false;
+    bool m_rangeDragMoved = false;
     QSpinBox* m_lineX1 = nullptr;
     QSpinBox* m_lineY1 = nullptr;
     QSpinBox* m_lineX2 = nullptr;
@@ -121,5 +153,8 @@ private:
     QToolButton* m_zoomInButton = nullptr;
     QToolButton* m_zoomOutButton = nullptr;
     QToolButton* m_fitButton = nullptr;
+    QToolButton* m_moveModeButton = nullptr;
+    QToolButton* m_rangeCompareModeButton = nullptr;
+    QToolButton* m_clearComparisonButton = nullptr;
     bool m_updatingLineControls = false;
 };

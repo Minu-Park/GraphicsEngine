@@ -56,6 +56,13 @@ struct StatisticsAccumulator
     }
 };
 
+struct RectanglePixelSample
+{
+    QPoint point;
+    int column = 0;
+    int row = 0;
+};
+
 [[nodiscard]] QRect imageRect(const QImage& image)
 {
     return QRect(0, 0, image.width(), image.height());
@@ -66,26 +73,200 @@ struct StatisticsAccumulator
     return QRect(0, 0, frame.width, frame.height);
 }
 
-[[nodiscard]] QRect normalizedRoi(const QImage& image, const QRect& roi)
+/** @brief Resolves a Rectangle center, falling back to the complete source image. */
+[[nodiscard]] QPointF rectangleCenterForSource(const AnalysisRegion& region,
+                                               const int width,
+                                               const int height)
 {
-    const QRect bounds = imageRect(image);
-    if (roi.isNull() || roi.isEmpty())
+    if (std::isfinite(region.center.x()) && std::isfinite(region.center.y())
+        && region.width > 0.0 && region.height > 0.0)
     {
-        return bounds;
+        return region.center;
     }
 
-    return roi.normalized().intersected(bounds);
+    return QPointF((static_cast<double>(width) - 1.0) / 2.0,
+                   (static_cast<double>(height) - 1.0) / 2.0);
 }
 
-[[nodiscard]] QRect normalizedRoi(const RangeFrame& frame, const QRect& roi)
+/** @brief Resolves a positive Rectangle width in source-pixel units. */
+[[nodiscard]] double rectangleWidthForSource(const AnalysisRegion& region, const int width)
 {
-    const QRect bounds = rangeFrameRect(frame);
-    if (roi.isNull() || roi.isEmpty())
+    return std::isfinite(region.width) && region.width > 0.0
+        ? region.width
+        : static_cast<double>(width);
+}
+
+/** @brief Resolves a positive Rectangle height in source-pixel units. */
+[[nodiscard]] double rectangleHeightForSource(const AnalysisRegion& region, const int height)
+{
+    return std::isfinite(region.height) && region.height > 0.0
+        ? region.height
+        : static_cast<double>(height);
+}
+
+/** @brief Normalizes a screen-clockwise Rectangle angle to [-180, 180) degrees. */
+[[nodiscard]] double normalizedRectangleAngle(const AnalysisRegion& region) noexcept
+{
+    if (!std::isfinite(region.angle))
     {
-        return bounds;
+        return 0.0;
     }
 
-    return roi.normalized().intersected(bounds);
+    double angle = std::fmod(region.angle + 180.0, 360.0);
+    if (angle < 0.0)
+    {
+        angle += 360.0;
+    }
+    return angle - 180.0;
+}
+
+/** @brief Collects source pixel centers inside a rotated Rectangle and assigns local bins. */
+[[nodiscard]] QVector<RectanglePixelSample> rectangleSamples(const AnalysisRegion& region,
+                                                              const int width,
+                                                              const int height)
+{
+    QVector<RectanglePixelSample> samples;
+    if (width <= 0 || height <= 0)
+    {
+        return samples;
+    }
+
+    const QPointF center = rectangleCenterForSource(region, width, height);
+    const double rectangleWidth = rectangleWidthForSource(region, width);
+    const double rectangleHeight = rectangleHeightForSource(region, height);
+    constexpr double kPi = 3.14159265358979323846;
+    const double angle = normalizedRectangleAngle(region) * (kPi / 180.0);
+    const double cosine = std::cos(angle);
+    const double sine = std::sin(angle);
+    const double halfWidth = rectangleWidth / 2.0;
+    const double halfHeight = rectangleHeight / 2.0;
+    const int columnCount = std::max(1, static_cast<int>(std::ceil(rectangleWidth)));
+    const int rowCount = std::max(1, static_cast<int>(std::ceil(rectangleHeight)));
+    const double tolerance = 1.0e-9;
+
+    samples.reserve(width * height);
+    for (int y = 0; y < height; ++y)
+    {
+        for (int x = 0; x < width; ++x)
+        {
+            const double deltaX = static_cast<double>(x) - center.x();
+            const double deltaY = static_cast<double>(y) - center.y();
+            // Positive angle is clockwise because image Y grows downward.
+            const double localX = deltaX * cosine + deltaY * sine;
+            const double localY = -deltaX * sine + deltaY * cosine;
+            if (std::abs(localX) > halfWidth + tolerance
+                || std::abs(localY) > halfHeight + tolerance)
+            {
+                continue;
+            }
+
+            const int column = std::clamp(
+                static_cast<int>(std::floor(localX + halfWidth)), 0, columnCount - 1);
+            const int row = std::clamp(
+                static_cast<int>(std::floor(localY + halfHeight)), 0, rowCount - 1);
+            samples.push_back({QPoint(x, y), column, row});
+        }
+    }
+    return samples;
+}
+
+/** @brief Collects the rounded source-pixel samples along a Line region. */
+[[nodiscard]] QVector<QPoint> lineSamples(const QLine& sourceLine,
+                                           const int width,
+                                           const int height)
+{
+    QVector<QPoint> samples;
+    if (width <= 0 || height <= 0)
+    {
+        return samples;
+    }
+
+    QLine line = sourceLine;
+    if (line.isNull())
+    {
+        const int y = (height - 1) / 2;
+        line = QLine(0, y, width - 1, y);
+    }
+    line = QLine(QPoint(std::clamp(line.x1(), 0, width - 1),
+                       std::clamp(line.y1(), 0, height - 1)),
+                 QPoint(std::clamp(line.x2(), 0, width - 1),
+                       std::clamp(line.y2(), 0, height - 1)));
+
+    const int steps = std::max(std::abs(line.dx()), std::abs(line.dy())) + 1;
+    samples.reserve(steps);
+    for (int index = 0; index < steps; ++index)
+    {
+        const double t = steps == 1
+            ? 0.0
+            : static_cast<double>(index) / static_cast<double>(steps - 1);
+        const QPoint point(
+            static_cast<int>(std::round(static_cast<double>(line.x1())
+                                        + static_cast<double>(line.dx()) * t)),
+            static_cast<int>(std::round(static_cast<double>(line.y1())
+                                        + static_cast<double>(line.dy()) * t)));
+        if (QRect(0, 0, width, height).contains(point))
+        {
+            samples.push_back(point);
+        }
+    }
+    return samples;
+}
+
+/** @brief Visits line or rotated-Rectangle samples without materializing a full-image list. */
+template <typename Callback>
+void visitAnalysisSamples(const AnalysisRegion& region,
+                          const int width,
+                          const int height,
+                          Callback&& callback)
+{
+    if (region.shape == AnalysisRegionShape::Line)
+    {
+        for (const QPoint& point : lineSamples(region.line, width, height))
+        {
+            callback(point, 0, 0);
+        }
+        return;
+    }
+
+    if (width <= 0 || height <= 0)
+    {
+        return;
+    }
+
+    const QPointF center = rectangleCenterForSource(region, width, height);
+    const double rectangleWidth = rectangleWidthForSource(region, width);
+    const double rectangleHeight = rectangleHeightForSource(region, height);
+    constexpr double kPi = 3.14159265358979323846;
+    const double angle = normalizedRectangleAngle(region) * (kPi / 180.0);
+    const double cosine = std::cos(angle);
+    const double sine = std::sin(angle);
+    const double halfWidth = rectangleWidth / 2.0;
+    const double halfHeight = rectangleHeight / 2.0;
+    const int columnCount = std::max(1, static_cast<int>(std::ceil(rectangleWidth)));
+    const int rowCount = std::max(1, static_cast<int>(std::ceil(rectangleHeight)));
+    constexpr double kTolerance = 1.0e-9;
+
+    for (int y = 0; y < height; ++y)
+    {
+        for (int x = 0; x < width; ++x)
+        {
+            const double deltaX = static_cast<double>(x) - center.x();
+            const double deltaY = static_cast<double>(y) - center.y();
+            const double localX = deltaX * cosine + deltaY * sine;
+            const double localY = -deltaX * sine + deltaY * cosine;
+            if (std::abs(localX) > halfWidth + kTolerance
+                || std::abs(localY) > halfHeight + kTolerance)
+            {
+                continue;
+            }
+
+            const int column = std::clamp(
+                static_cast<int>(std::floor(localX + halfWidth)), 0, columnCount - 1);
+            const int row = std::clamp(
+                static_cast<int>(std::floor(localY + halfHeight)), 0, rowCount - 1);
+            callback(QPoint(x, y), column, row);
+        }
+    }
 }
 
 [[nodiscard]] QPoint clampImagePoint(const QImage& image, const QPoint& point)
@@ -175,48 +356,81 @@ struct StatisticsAccumulator
         : frame.worldYAt(index, y, outputUnit);
 }
 
-[[nodiscard]] std::optional<double> rangeProjectionAxisValue(
-    const RangeFrame& frame,
-    const QRect& roi,
-    const int coordinate,
-    const bool useXCoordinate,
-    const GraphicsLengthUnit outputUnit) noexcept
+/** @brief Reads calibrated X/Y coordinates at one RangeFrame pixel. */
+[[nodiscard]] std::optional<QPointF> rangeXYAt(const RangeFrame& frame,
+                                               const QPoint& point,
+                                               const GraphicsLengthUnit outputUnit) noexcept
 {
-    const int orthogonalStart = useXCoordinate ? roi.top() : roi.left();
-    const int orthogonalEnd = useXCoordinate ? roi.bottom() : roi.right();
-    double sum = 0.0;
-    int count = 0;
-    for (int orthogonal = orthogonalStart; orthogonal <= orthogonalEnd; ++orthogonal)
-    {
-        const int x = useXCoordinate ? coordinate : orthogonal;
-        const int y = useXCoordinate ? orthogonal : coordinate;
-        const std::size_t index = static_cast<std::size_t>(y)
-            * static_cast<std::size_t>(frame.width)
-            + static_cast<std::size_t>(x);
-        if (!frame.validMask.empty() && frame.validMask[index] == 0U)
-        {
-            continue;
-        }
-        const float value = useXCoordinate
-            ? frame.worldXAt(index, x, outputUnit)
-            : frame.worldYAt(index, y, outputUnit);
-        if (std::isfinite(value))
-        {
-            sum += static_cast<double>(value);
-            ++count;
-        }
-    }
-
-    if (count <= 0 || !std::isfinite(sum))
+    const QPoint clamped = clampRangeFramePoint(frame, point);
+    if (clamped.x() < 0 || clamped.y() < 0)
     {
         return std::nullopt;
     }
 
-    // A projection may combine rows/columns whose calibrated coordinate is
-    // not identical (for example, perspective geometry). Represent that
-    // aggregate with the mean physical coordinate rather than silently using
-    // a pixel index or an arbitrary first sample.
-    return sum / static_cast<double>(count);
+    const std::size_t index = static_cast<std::size_t>(clamped.y())
+        * static_cast<std::size_t>(frame.width)
+        + static_cast<std::size_t>(clamped.x());
+    const float x = frame.worldXAt(index, clamped.x(), outputUnit);
+    const float y = frame.worldYAt(index, clamped.y(), outputUnit);
+    if (!std::isfinite(x) || !std::isfinite(y))
+    {
+        return std::nullopt;
+    }
+    return QPointF(static_cast<double>(x), static_cast<double>(y));
+}
+
+/** @brief Projects a calibrated sample onto a Rectangle-local physical axis. */
+[[nodiscard]] std::optional<double> rangeLocalAxisValue(
+    const RangeFrame& frame,
+    const AnalysisRegion& region,
+    const QPoint& point,
+    const bool useXCoordinate,
+    const GraphicsLengthUnit outputUnit) noexcept
+{
+    const QPointF center = rectangleCenterForSource(region, frame.width, frame.height);
+    const QPoint centerPoint = clampRangeFramePoint(
+        frame,
+        QPoint(static_cast<int>(std::round(center.x())),
+               static_cast<int>(std::round(center.y()))));
+    const std::optional<QPointF> centerPhysical = rangeXYAt(frame, centerPoint, outputUnit);
+    const std::optional<QPointF> samplePhysical = rangeXYAt(frame, point, outputUnit);
+    if (!centerPhysical.has_value() || !samplePhysical.has_value())
+    {
+        return std::nullopt;
+    }
+
+    constexpr double kPi = 3.14159265358979323846;
+    const double angle = normalizedRectangleAngle(region) * (kPi / 180.0);
+    const double cosine = std::cos(angle);
+    const double sine = std::sin(angle);
+    const QPointF pixelAxis = useXCoordinate
+        ? QPointF(cosine, sine)
+        : QPointF(-sine, cosine);
+    const QPoint axisPoint = clampRangeFramePoint(
+        frame,
+        QPoint(static_cast<int>(std::round(center.x() + pixelAxis.x())),
+               static_cast<int>(std::round(center.y() + pixelAxis.y()))));
+    const std::optional<QPointF> axisPhysical = rangeXYAt(frame, axisPoint, outputUnit);
+
+    QPointF physicalAxis = pixelAxis;
+    if (axisPhysical.has_value())
+    {
+        physicalAxis = *axisPhysical - *centerPhysical;
+    }
+    const double axisLength = std::hypot(physicalAxis.x(), physicalAxis.y());
+    if (!std::isfinite(axisLength) || axisLength <= 1.0e-12)
+    {
+        physicalAxis = pixelAxis;
+    }
+    else
+    {
+        physicalAxis /= axisLength;
+    }
+
+    const QPointF delta = *samplePhysical - *centerPhysical;
+    const double origin = useXCoordinate ? centerPhysical->x() : centerPhysical->y();
+    const double value = origin + delta.x() * physicalAxis.x() + delta.y() * physicalAxis.y();
+    return std::isfinite(value) ? std::optional<double>(value) : std::nullopt;
 }
 
 [[nodiscard]] bool isMonoImage(const QImage& image)
@@ -336,7 +550,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.yLabel = QStringLiteral("Value");
     data.region = request.region;
 
-    const QRect roi = normalizedRoi(image, request.region.rectangle);
+    const QRect roi = imageRect(image);
     if (roi.isEmpty())
     {
         return data;
@@ -356,8 +570,8 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.xLabel = useXCoordinate ? QStringLiteral("X") : QStringLiteral("Y");
     data.region.line = line;
 
-    const int steps = std::max(std::abs(line.dx()), std::abs(line.dy())) + 1;
-    if (steps <= 0)
+    const QVector<QPoint> samples = lineSamples(line, image.width(), image.height());
+    if (samples.isEmpty())
     {
         return data;
     }
@@ -368,22 +582,16 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         AnalysisSeries series;
         series.name = channel.name;
         series.color = channel.color;
-        series.x.reserve(steps);
-        series.y.reserve(steps);
+        series.x.reserve(samples.size());
+        series.y.reserve(samples.size());
 
-        for (int i = 0; i < steps; ++i)
+        for (const QPoint& point : samples)
         {
-            const double t = steps == 1 ? 0.0 : static_cast<double>(i) / static_cast<double>(steps - 1);
-            const int x = static_cast<int>(std::round(static_cast<double>(line.x1()) + static_cast<double>(line.dx()) * t));
-            const int y = static_cast<int>(std::round(static_cast<double>(line.y1()) + static_cast<double>(line.dy()) * t));
-            if (!imageRect(image).contains(x, y))
-            {
-                continue;
-            }
-
-            const double axisValue = useXCoordinate ? static_cast<double>(x) : static_cast<double>(y);
+            const double axisValue = useXCoordinate
+                ? static_cast<double>(point.x())
+                : static_cast<double>(point.y());
             series.x.push_back(axisValue);
-            series.y.push_back(valueAt(image, x, y, channel));
+            series.y.push_back(valueAt(image, point.x(), point.y(), channel));
         }
 
         appendStatistics(data, series);
@@ -416,7 +624,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         return data;
     }
 
-    const QRect roi = normalizedRoi(frame, request.region.rectangle);
+    const QRect roi = rangeFrameRect(frame);
     if (roi.isEmpty())
     {
         return data;
@@ -433,8 +641,8 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         line = QLine(clampRangeFramePoint(frame, line.p1()), clampRangeFramePoint(frame, line.p2()));
     }
 
-    const int steps = std::max(std::abs(line.dx()), std::abs(line.dy())) + 1;
-    if (steps <= 0)
+    const QVector<QPoint> samples = lineSamples(line, frame.width, frame.height);
+    if (samples.isEmpty())
     {
         return data;
     }
@@ -443,12 +651,13 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     bool usePhysicalAxis = false;
     if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::Physical)
     {
-        for (int i = 0; i < steps; ++i)
+        for (const QPoint& point : samples)
         {
-            const double t = steps == 1 ? 0.0 : static_cast<double>(i) / static_cast<double>(steps - 1);
-            const int x = static_cast<int>(std::round(static_cast<double>(line.x1()) + static_cast<double>(line.dx()) * t));
-            const int y = static_cast<int>(std::round(static_cast<double>(line.y1()) + static_cast<double>(line.dy()) * t));
-            if (std::isfinite(rangeLineAxisValue(frame, x, y, useXCoordinate, outputUnit)))
+            if (std::isfinite(rangeLineAxisValue(frame,
+                                                 point.x(),
+                                                 point.y(),
+                                                 useXCoordinate,
+                                                 outputUnit)))
             {
                 usePhysicalAxis = true;
                 break;
@@ -491,27 +700,26 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     AnalysisSeries series;
     series.name = rangeChannelName(channel);
     series.color = QColor(40, 40, 40);
-    series.x.reserve(steps);
-    series.y.reserve(steps);
+    series.x.reserve(samples.size());
+    series.y.reserve(samples.size());
 
-    for (int i = 0; i < steps; ++i)
+    for (const QPoint& point : samples)
     {
-        const double t = steps == 1 ? 0.0 : static_cast<double>(i) / static_cast<double>(steps - 1);
-        const int x = static_cast<int>(std::round(static_cast<double>(line.x1()) + static_cast<double>(line.dx()) * t));
-        const int y = static_cast<int>(std::round(static_cast<double>(line.y1()) + static_cast<double>(line.dy()) * t));
-        const auto value = rangeChannelValueAt(frame, channel, x, y, outputUnit);
+        const auto value = rangeChannelValueAt(frame, channel, point.x(), point.y(), outputUnit);
         if (!value.has_value())
         {
             continue;
         }
 
-        double axisValue = useXCoordinate ? static_cast<double>(x) : static_cast<double>(y);
+        double axisValue = useXCoordinate
+            ? static_cast<double>(point.x())
+            : static_cast<double>(point.y());
         if (usePhysicalAxis)
         {
             axisValue = static_cast<double>(rangeLineAxisValue(
                 frame,
-                x,
-                y,
+                point.x(),
+                point.y(),
                 useXCoordinate,
                 outputUnit));
             if (!std::isfinite(axisValue))
@@ -532,19 +740,12 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
 {
     AnalysisData data;
     data.mode = request.mode;
-    data.title = request.mode == AnalysisMode::RoiHistogram
-        ? QStringLiteral("ROI Histogram")
-        : QStringLiteral("Histogram");
+    data.title = QStringLiteral("Histogram");
     data.xLabel = QStringLiteral("Value");
     data.yLabel = QStringLiteral("Count");
     data.region = request.region;
 
-    const QRect roi = normalizedRoi(image, request.region.rectangle);
     const int bins = std::clamp(request.bins, 2, 65536);
-    if (roi.isEmpty())
-    {
-        return data;
-    }
 
     const QVector<SampleChannel> channels = channelsForImage(image, request.colorView);
     for (const SampleChannel& channel : channels)
@@ -570,18 +771,17 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         }
 
         StatisticsAccumulator accumulator;
-        for (int y = roi.top(); y <= roi.bottom(); ++y)
+        visitAnalysisSamples(request.region, image.width(), image.height(),
+                             [&image, &channel, &accumulator, &series, minimum, width, bins](
+                                 const QPoint& point, const int, const int)
         {
-            for (int x = roi.left(); x <= roi.right(); ++x)
-            {
-                const double value = valueAt(image, x, y, channel);
-                accumulator.add(value);
+            const double value = valueAt(image, point.x(), point.y(), channel);
+            accumulator.add(value);
 
-                int bin = static_cast<int>((value - minimum) / width);
-                bin = std::clamp(bin, 0, bins - 1);
-                series.y[bin] += 1.0;
-            }
-        }
+            int bin = static_cast<int>((value - minimum) / width);
+            bin = std::clamp(bin, 0, bins - 1);
+            series.y[bin] += 1.0;
+        });
 
         if (accumulator.count <= 0)
         {
@@ -639,9 +839,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
 {
     AnalysisData data;
     data.mode = request.mode;
-    data.title = request.mode == AnalysisMode::RoiHistogram
-        ? QStringLiteral("ROI Histogram")
-        : QStringLiteral("Histogram");
+    data.title = QStringLiteral("Histogram");
     data.xLabel = QStringLiteral("Value");
     if (channel == RangeFrameChannel::Range)
     {
@@ -651,25 +849,23 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     data.yLabel = QStringLiteral("Count");
     data.region = request.region;
 
-    const QRect roi = normalizedRoi(frame, request.region.rectangle);
     const int bins = std::clamp(request.bins, 2, 65536);
-    if (roi.isEmpty())
-    {
-        return data;
-    }
 
     StatisticsAccumulator accumulator;
-    for (int y = roi.top(); y <= roi.bottom(); ++y)
+    visitAnalysisSamples(request.region, frame.width, frame.height,
+                         [&frame, channel, outputUnit, &accumulator](
+                             const QPoint& point, const int, const int)
     {
-        for (int x = roi.left(); x <= roi.right(); ++x)
+        const auto value = rangeChannelValueAt(frame,
+                                               channel,
+                                               point.x(),
+                                               point.y(),
+                                               outputUnit);
+        if (value.has_value())
         {
-            const auto value = rangeChannelValueAt(frame, channel, x, y, outputUnit);
-            if (value.has_value())
-            {
-                accumulator.add(*value);
-            }
+            accumulator.add(*value);
         }
-    }
+    });
 
     if (accumulator.count <= 0)
     {
@@ -708,27 +904,30 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         series.x[bin] = minimum + static_cast<double>(bin) * width;
     }
 
-    for (int y = roi.top(); y <= roi.bottom(); ++y)
+    visitAnalysisSamples(request.region, frame.width, frame.height,
+                         [&frame, channel, outputUnit, &series, minimum, width, bins](
+                             const QPoint& point, const int, const int)
     {
-        for (int x = roi.left(); x <= roi.right(); ++x)
+        const auto value = rangeChannelValueAt(frame,
+                                               channel,
+                                               point.x(),
+                                               point.y(),
+                                               outputUnit);
+        if (!value.has_value())
         {
-            const auto value = rangeChannelValueAt(frame, channel, x, y, outputUnit);
-            if (!value.has_value())
-            {
-                continue;
-            }
-
-            const double normalized = (*value - minimum) / width;
-            if (!std::isfinite(normalized))
-            {
-                continue;
-            }
-            int bin = static_cast<int>(std::clamp(normalized,
-                                                   0.0,
-                                                   static_cast<double>(bins - 1)));
-            series.y[bin] += 1.0;
+            return;
         }
-    }
+
+        const double normalized = (*value - minimum) / width;
+        if (!std::isfinite(normalized))
+        {
+            return;
+        }
+        int bin = static_cast<int>(std::clamp(normalized,
+                                               0.0,
+                                               static_cast<double>(bins - 1)));
+        series.y[bin] += 1.0;
+    });
 
     data.minX = minimum;
     data.maxX = maximum;
@@ -742,61 +941,79 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
 {
     AnalysisData data;
     data.mode = request.mode;
-    const bool summed = request.mode == AnalysisMode::RoiProjection;
-    data.title = summed ? QStringLiteral("ROI Projection")
-                        : QStringLiteral("Projection Profile");
-    data.yLabel = summed ? QStringLiteral("Pixel Sum")
-                         : (image.isGrayscale() ? QStringLiteral("Mean Gray Value")
-                                                : QStringLiteral("Mean Pixel Value"));
+    data.title = QStringLiteral("Projection");
+    data.yLabel = image.isGrayscale() ? QStringLiteral("Mean Gray Value")
+                                      : QStringLiteral("Mean Pixel Value");
     data.region = request.region;
 
-    const QRect roi = normalizedRoi(image, request.region.rectangle);
-    if (roi.isEmpty())
+    if (image.isNull())
     {
         return data;
     }
 
+    const QVector<RectanglePixelSample> samples = rectangleSamples(
+        request.region, image.width(), image.height());
+    if (samples.isEmpty())
+    {
+        return data;
+    }
+
+    const QPointF center = rectangleCenterForSource(request.region, image.width(), image.height());
+    const double rectangleWidth = rectangleWidthForSource(request.region, image.width());
+    const double rectangleHeight = rectangleHeightForSource(request.region, image.height());
+    const int columnCount = std::max(1, static_cast<int>(std::ceil(rectangleWidth)));
+    const int rowCount = std::max(1, static_cast<int>(std::ceil(rectangleHeight)));
+
     const QVector<SampleChannel> channels = channelsForImage(image, request.colorView);
     for (const SampleChannel& channel : channels)
     {
-        QVector<double> xSums(roi.width(), 0.0);
-        QVector<double> ySums(roi.height(), 0.0);
-        for (int y = roi.top(); y <= roi.bottom(); ++y)
+        QVector<double> xSums(columnCount, 0.0);
+        QVector<double> ySums(rowCount, 0.0);
+        QVector<int> xCounts(columnCount, 0);
+        QVector<int> yCounts(rowCount, 0);
+        for (const RectanglePixelSample& sample : samples)
         {
-            double rowSum = 0.0;
-            for (int x = roi.left(); x <= roi.right(); ++x)
-            {
-                const double value = valueAt(image, x, y, channel);
-                xSums[x - roi.left()] += value;
-                rowSum += value;
-            }
-            ySums[y - roi.top()] = rowSum;
+            const double value = valueAt(image, sample.point.x(), sample.point.y(), channel);
+            xSums[sample.column] += value;
+            ySums[sample.row] += value;
+            ++xCounts[sample.column];
+            ++yCounts[sample.row];
         }
 
         AnalysisSeries xSeries;
         xSeries.name = QStringLiteral("%1 X").arg(channel.name);
         xSeries.color = channel.color;
         xSeries.role = AnalysisSeriesRole::ProjectionX;
-        xSeries.x.reserve(roi.width());
-        xSeries.y.reserve(roi.width());
-        for (int x = roi.left(); x <= roi.right(); ++x)
+        xSeries.x.reserve(columnCount);
+        xSeries.y.reserve(columnCount);
+        for (int column = 0; column < columnCount; ++column)
         {
-            xSeries.x.push_back(static_cast<double>(x));
-            const double value = xSums[x - roi.left()];
-            xSeries.y.push_back(summed ? value : value / static_cast<double>(roi.height()));
+            if (xCounts[column] <= 0)
+            {
+                continue;
+            }
+            // The axis is the local rectangle axis expressed in global pixel
+            // coordinates. At angle zero this is the ordinary image X axis.
+            xSeries.x.push_back(center.x() - rectangleWidth / 2.0
+                                + static_cast<double>(column) + 0.5);
+            xSeries.y.push_back(xSums[column] / static_cast<double>(xCounts[column]));
         }
 
         AnalysisSeries ySeries;
         ySeries.name = QStringLiteral("%1 Y").arg(channel.name);
         ySeries.color = channel.color.lighter(135);
         ySeries.role = AnalysisSeriesRole::ProjectionY;
-        ySeries.x.reserve(roi.height());
-        ySeries.y.reserve(roi.height());
-        for (int y = roi.top(); y <= roi.bottom(); ++y)
+        ySeries.x.reserve(rowCount);
+        ySeries.y.reserve(rowCount);
+        for (int row = 0; row < rowCount; ++row)
         {
-            ySeries.x.push_back(static_cast<double>(y));
-            const double value = ySums[y - roi.top()];
-            ySeries.y.push_back(summed ? value : value / static_cast<double>(roi.width()));
+            if (yCounts[row] <= 0)
+            {
+                continue;
+            }
+            ySeries.x.push_back(center.y() - rectangleHeight / 2.0
+                                + static_cast<double>(row) + 0.5);
+            ySeries.y.push_back(ySums[row] / static_cast<double>(yCounts[row]));
         }
 
         appendStatistics(data, xSeries);
@@ -815,11 +1032,8 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
 {
     AnalysisData data;
     data.mode = request.mode;
-    const bool summed = request.mode == AnalysisMode::RoiProjection;
-    data.title = summed ? QStringLiteral("ROI Projection")
-                        : QStringLiteral("Projection Profile");
-    data.yLabel = summed ? QStringLiteral("Sum %1").arg(rangeChannelName(channel))
-                         : QStringLiteral("Mean %1").arg(rangeChannelName(channel));
+    data.title = QStringLiteral("Projection");
+    data.yLabel = QStringLiteral("Mean %1").arg(rangeChannelName(channel));
     if (channel == RangeFrameChannel::Range)
     {
         data.yUnit = outputUnit;
@@ -827,99 +1041,127 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     }
     data.region = request.region;
 
-    const QRect roi = normalizedRoi(frame, request.region.rectangle);
-    if (roi.isEmpty())
+    const QVector<RectanglePixelSample> samples = rectangleSamples(
+        request.region, frame.width, frame.height);
+    if (samples.isEmpty())
     {
         return data;
     }
 
-    QVector<std::optional<double>> xCoordinates;
-    QVector<std::optional<double>> yCoordinates;
+    const QPointF center = rectangleCenterForSource(request.region, frame.width, frame.height);
+    const double rectangleWidth = rectangleWidthForSource(request.region, frame.width);
+    const double rectangleHeight = rectangleHeightForSource(request.region, frame.height);
+    const int columnCount = std::max(1, static_cast<int>(std::ceil(rectangleWidth)));
+    const int rowCount = std::max(1, static_cast<int>(std::ceil(rectangleHeight)));
+    QVector<double> xSums(columnCount, 0.0);
+    QVector<double> ySums(rowCount, 0.0);
+    QVector<int> xCounts(columnCount, 0);
+    QVector<int> yCounts(rowCount, 0);
+    QVector<double> xCoordinateSums(columnCount, 0.0);
+    QVector<double> yCoordinateSums(rowCount, 0.0);
+    QVector<int> xCoordinateCounts(columnCount, 0);
+    QVector<int> yCoordinateCounts(rowCount, 0);
+
+    for (const RectanglePixelSample& sample : samples)
+    {
+        const auto value = rangeChannelValueAt(frame,
+                                               channel,
+                                               sample.point.x(),
+                                               sample.point.y(),
+                                               outputUnit);
+        if (!value.has_value())
+        {
+            continue;
+        }
+
+        xSums[sample.column] += *value;
+        ySums[sample.row] += *value;
+        ++xCounts[sample.column];
+        ++yCounts[sample.row];
+
+        if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::Physical)
+        {
+            const std::optional<double> xCoordinate = rangeLocalAxisValue(
+                frame, request.region, sample.point, true, outputUnit);
+            const std::optional<double> yCoordinate = rangeLocalAxisValue(
+                frame, request.region, sample.point, false, outputUnit);
+            if (xCoordinate.has_value())
+            {
+                xCoordinateSums[sample.column] += *xCoordinate;
+                ++xCoordinateCounts[sample.column];
+            }
+            if (yCoordinate.has_value())
+            {
+                yCoordinateSums[sample.row] += *yCoordinate;
+                ++yCoordinateCounts[sample.row];
+            }
+        }
+    }
+
     bool usePhysicalAxes = frame.xyCoordinateMode == RangeFrameXYCoordinateMode::Physical;
     if (usePhysicalAxes)
     {
-        xCoordinates.reserve(roi.width());
-        yCoordinates.reserve(roi.height());
-        for (int x = roi.left(); x <= roi.right(); ++x)
+        for (int column = 0; column < columnCount; ++column)
         {
-            xCoordinates.push_back(rangeProjectionAxisValue(frame, roi, x, true, outputUnit));
+            if (xCounts[column] > 0 && xCoordinateCounts[column] != xCounts[column])
+            {
+                usePhysicalAxes = false;
+                break;
+            }
         }
-        for (int y = roi.top(); y <= roi.bottom(); ++y)
+        for (int row = 0; usePhysicalAxes && row < rowCount; ++row)
         {
-            yCoordinates.push_back(rangeProjectionAxisValue(frame, roi, y, false, outputUnit));
+            if (yCounts[row] > 0 && yCoordinateCounts[row] != yCounts[row])
+            {
+                usePhysicalAxes = false;
+            }
         }
-        usePhysicalAxes = std::all_of(xCoordinates.cbegin(), xCoordinates.cend(),
-                                      [](const std::optional<double>& value) { return value.has_value(); })
-            && std::all_of(yCoordinates.cbegin(), yCoordinates.cend(),
-                           [](const std::optional<double>& value) { return value.has_value(); });
     }
     if (usePhysicalAxes)
     {
         data.xUnit = outputUnit;
     }
 
-    QVector<double> xSums(roi.width(), 0.0);
-    QVector<double> ySums(roi.height(), 0.0);
-    QVector<int> xCounts(roi.width(), 0);
-    QVector<int> yCounts(roi.height(), 0);
-
-    for (int y = roi.top(); y <= roi.bottom(); ++y)
-    {
-        for (int x = roi.left(); x <= roi.right(); ++x)
-        {
-            const auto value = rangeChannelValueAt(frame, channel, x, y, outputUnit);
-            if (!value.has_value())
-            {
-                continue;
-            }
-
-            const int xOffset = x - roi.left();
-            const int yOffset = y - roi.top();
-            xSums[xOffset] += *value;
-            ySums[yOffset] += *value;
-            ++xCounts[xOffset];
-            ++yCounts[yOffset];
-        }
-    }
-
     AnalysisSeries xSeries;
     xSeries.name = QStringLiteral("%1 X").arg(rangeChannelName(channel));
     xSeries.color = QColor(40, 40, 40);
     xSeries.role = AnalysisSeriesRole::ProjectionX;
-    xSeries.x.reserve(roi.width());
-    xSeries.y.reserve(roi.width());
-    for (int x = roi.left(); x <= roi.right(); ++x)
+    xSeries.x.reserve(columnCount);
+    xSeries.y.reserve(columnCount);
+    for (int column = 0; column < columnCount; ++column)
     {
-        const int offset = x - roi.left();
-        if (xCounts[offset] <= 0)
+        if (xCounts[column] <= 0)
         {
             continue;
         }
 
         xSeries.x.push_back(usePhysicalAxes
-                                ? *xCoordinates[offset]
-                                : static_cast<double>(x));
-        xSeries.y.push_back(summed ? xSums[offset] : xSums[offset] / static_cast<double>(xCounts[offset]));
+                                ? xCoordinateSums[column]
+                                    / static_cast<double>(xCoordinateCounts[column])
+                                : center.x() - rectangleWidth / 2.0
+                                    + static_cast<double>(column) + 0.5);
+        xSeries.y.push_back(xSums[column] / static_cast<double>(xCounts[column]));
     }
 
     AnalysisSeries ySeries;
     ySeries.name = QStringLiteral("%1 Y").arg(rangeChannelName(channel));
     ySeries.color = QColor(95, 95, 95);
     ySeries.role = AnalysisSeriesRole::ProjectionY;
-    ySeries.x.reserve(roi.height());
-    ySeries.y.reserve(roi.height());
-    for (int y = roi.top(); y <= roi.bottom(); ++y)
+    ySeries.x.reserve(rowCount);
+    ySeries.y.reserve(rowCount);
+    for (int row = 0; row < rowCount; ++row)
     {
-        const int offset = y - roi.top();
-        if (yCounts[offset] <= 0)
+        if (yCounts[row] <= 0)
         {
             continue;
         }
 
         ySeries.x.push_back(usePhysicalAxes
-                                ? *yCoordinates[offset]
-                                : static_cast<double>(y));
-        ySeries.y.push_back(summed ? ySums[offset] : ySums[offset] / static_cast<double>(yCounts[offset]));
+                                ? yCoordinateSums[row]
+                                    / static_cast<double>(yCoordinateCounts[row])
+                                : center.y() - rectangleHeight / 2.0
+                                    + static_cast<double>(row) + 0.5);
+        ySeries.y.push_back(ySums[row] / static_cast<double>(yCounts[row]));
     }
 
     appendStatistics(data, xSeries);
@@ -940,24 +1182,19 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     AnalysisData data;
     data.mode = AnalysisMode::Statistics;
     data.title = QStringLiteral("Statistics");
-
-    const QRect roi = normalizedRoi(image, request.region.rectangle);
-    if (roi.isEmpty())
-    {
-        return data;
-    }
+    data.region = request.region;
 
     const QVector<SampleChannel> channels = channelsForImage(image, request.colorView);
     for (const SampleChannel& channel : channels)
     {
         StatisticsAccumulator accumulator;
-        for (int y = roi.top(); y <= roi.bottom(); ++y)
+        visitAnalysisSamples(request.region, image.width(), image.height(),
+                             [&image, &channel, &accumulator](const QPoint& point,
+                                                              const int,
+                                                              const int)
         {
-            for (int x = roi.left(); x <= roi.right(); ++x)
-            {
-                accumulator.add(valueAt(image, x, y, channel));
-            }
-        }
+            accumulator.add(valueAt(image, point.x(), point.y(), channel));
+        });
         data.statistics.push_back(accumulator.toStatistics(channel.name));
     }
 
@@ -972,25 +1209,24 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     AnalysisData data;
     data.mode = AnalysisMode::Statistics;
     data.title = QStringLiteral("Statistics");
-
-    const QRect roi = normalizedRoi(frame, request.region.rectangle);
-    if (roi.isEmpty())
-    {
-        return data;
-    }
+    data.region = request.region;
 
     StatisticsAccumulator accumulator;
-    for (int y = roi.top(); y <= roi.bottom(); ++y)
+    visitAnalysisSamples(request.region, frame.width, frame.height,
+                         [&frame, channel, outputUnit, &accumulator](const QPoint& point,
+                                                                      const int,
+                                                                      const int)
     {
-        for (int x = roi.left(); x <= roi.right(); ++x)
+        const auto value = rangeChannelValueAt(frame,
+                                               channel,
+                                               point.x(),
+                                               point.y(),
+                                               outputUnit);
+        if (value.has_value())
         {
-            const auto value = rangeChannelValueAt(frame, channel, x, y, outputUnit);
-            if (value.has_value())
-            {
-                accumulator.add(*value);
-            }
+            accumulator.add(*value);
         }
-    }
+    });
 
     if (accumulator.count > 0)
     {
@@ -1018,11 +1254,8 @@ AnalysisData AnalysisDataBuilder::fromImage(const QImage& image, const AnalysisR
     case AnalysisMode::LineProfile:
         return buildLineProfile(image, request);
     case AnalysisMode::Histogram:
-    case AnalysisMode::RoiHistogram:
         return buildHistogram(image, request);
     case AnalysisMode::ProjectionProfile:
-        return buildProjectionProfile(image, request);
-    case AnalysisMode::RoiProjection:
         return buildProjectionProfile(image, request);
     case AnalysisMode::Statistics:
         return buildStatistics(image, request);
@@ -1051,11 +1284,8 @@ AnalysisData AnalysisDataBuilder::fromRangeFrame(const RangeFrame& frame,
     case AnalysisMode::LineProfile:
         return buildLineProfile(frame, channel, request, outputUnit);
     case AnalysisMode::Histogram:
-    case AnalysisMode::RoiHistogram:
         return buildHistogram(frame, channel, request, outputUnit);
     case AnalysisMode::ProjectionProfile:
-        return buildProjectionProfile(frame, channel, request, outputUnit);
-    case AnalysisMode::RoiProjection:
         return buildProjectionProfile(frame, channel, request, outputUnit);
     case AnalysisMode::Statistics:
         return buildStatistics(frame, channel, request, outputUnit);

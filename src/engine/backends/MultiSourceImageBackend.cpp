@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace
 {
@@ -353,9 +354,42 @@ void MultiSourceImageBackend::setColorView(const ImageColorView view)
     activeBackend()->setColorView(view);
 }
 
+void MultiSourceImageBackend::setAnalysisAvailabilityCallback(std::function<bool()> callback)
+{
+    m_analysisAvailabilityCallback = std::move(callback);
+    for (SourceEntry& entry : m_sources)
+    {
+        entry.backend->setAnalysisAvailabilityCallback(m_analysisAvailabilityCallback);
+    }
+}
+
+void MultiSourceImageBackend::setLineProfileLine(const QString& sourceId,
+                                                 const std::uint64_t lineProfileId,
+                                                 const QLine& line)
+{
+    if (SourceEntry* const entry = source(sourceId); entry != nullptr && entry->backend != nullptr)
+    {
+        entry->backend->setLineProfileLine(lineProfileId, line);
+    }
+}
+
 void MultiSourceImageBackend::setLineProfileLine(const std::uint64_t lineProfileId, const QLine& line)
 {
     activeBackend()->setLineProfileLine(lineProfileId, line);
+}
+
+void MultiSourceImageBackend::setActiveAnalysisRegion(const AnalysisRegionKey& regionKey)
+{
+    if (regionKey.regionId == 0)
+    {
+        activeBackend()->setActiveAnalysisRegion(0);
+        return;
+    }
+
+    if (SourceEntry* const entry = source(regionKey.sourceId); entry != nullptr && entry->backend != nullptr)
+    {
+        entry->backend->setActiveAnalysisRegion(regionKey.regionId);
+    }
 }
 
 void MultiSourceImageBackend::clearData()
@@ -520,6 +554,7 @@ MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::ensureSource(cons
     entry.backend = new ImageViewBackend(entry.page);
     entry.backend->setDisplayOptions(m_displayOptions);
     entry.backend->setRangeDisplayOptions(m_rangeDisplayOptions);
+    entry.backend->setAnalysisAvailabilityCallback(m_analysisAvailabilityCallback);
     pageLayout->addWidget(entry.backend, 0, 0);
     pageLayout->addWidget(entry.titleLabel, 0, 0, Qt::AlignLeft | Qt::AlignTop);
     entry.titleLabel->raise();
@@ -701,13 +736,21 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
             [this, sourceId](const AnalysisRequest& request)
             {
                 activate(sourceId);
-                emit analysisRequestCreated(request);
+                AnalysisRequest qualifiedRequest = request;
+                qualifiedRequest.region.sourceId = sourceId;
+                emit analysisRequestCreated(std::move(qualifiedRequest));
             });
     connect(entry.backend,
             &ImageViewBackend::analysisViewsClearRequested,
             this,
             &MultiSourceImageBackend::analysisViewsClearRequested);
-    connect(entry.backend, &ImageViewBackend::lineProfileRemoved, this, &MultiSourceImageBackend::lineProfileRemoved);
+    connect(entry.backend,
+            &ImageViewBackend::lineProfileRemoved,
+            this,
+            [this, sourceId](const std::uint64_t lineProfileId)
+            {
+                emit lineProfileRemoved({sourceId, lineProfileId});
+            });
 }
 
 void MultiSourceImageBackend::completePendingPresentations()

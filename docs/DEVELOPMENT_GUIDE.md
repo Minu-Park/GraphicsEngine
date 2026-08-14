@@ -58,7 +58,7 @@ Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offs
 
 - `Ordered` preserves admitted frames with one pending slot and backpressure.
 - `LatestOnly` coalesces pending input and is valid only when newest-frame latency is the explicit policy.
-- `Strict` waits for paint/render completion and must not be confused with ordinary GUI application.
+- `Strict` waits for paint/render completion for non-GUI callers. A GUI-thread call applies directly and returns without waiting on its own event loop; use `whenPresentationFinished()` when an explicit GUI-thread completion callback is required.
 - Call `beginPresentationShutdown()` before destroying a route that can have blocked producers.
 
 ### VTK and OpenGL

@@ -1,5 +1,6 @@
 #include "graphics/plot/PlotViewWidget.h"
 
+#include <QToolButton>
 #include <QToolTip>
 #include <QtTest/QtTest>
 
@@ -84,6 +85,85 @@ private slots:
         QTest::mouseMove(&widget, QPoint(600, 150));
         QTest::qWait(10);
         QVERIFY(!QToolTip::text().contains(QStringLiteral(", ref ")));
+    }
+
+    void rangeCompareKeepsTheTwoMostRecentSelections()
+    {
+        PlotViewWidget widget;
+        widget.resize(640, 360);
+
+        AnalysisData data;
+        data.mode = AnalysisMode::LineProfile;
+        data.xLabel = QStringLiteral("Coordinate");
+        data.yLabel = QStringLiteral("Value");
+        data.hasXRange = true;
+        data.minX = 0.0;
+        data.maxX = 2.0;
+
+        AnalysisSeries series;
+        series.name = QStringLiteral("Range");
+        series.x = {0.0, 0.5, 1.0, 1.5, 2.0};
+        series.y = {0.0, 10.0, 20.0, 30.0, 40.0};
+        data.series.push_back(series);
+
+        widget.setAnalysisData(data);
+        widget.show();
+        QTest::qWait(10);
+        QToolTip::hideText();
+
+        auto* moveButton = widget.findChild<QToolButton*>(QStringLiteral("PlotViewDefaultModeButton"));
+        auto* rangeButton = widget.findChild<QToolButton*>(QStringLiteral("PlotViewRangeModeButton"));
+        auto* clearButton = widget.findChild<QToolButton*>(
+            QStringLiteral("PlotViewClearComparisonButton"));
+        QVERIFY(moveButton != nullptr);
+        QVERIFY(rangeButton != nullptr);
+        QVERIFY(clearButton != nullptr);
+        QCOMPARE(moveButton->size(), QSize(20, 20));
+        QCOMPARE(rangeButton->size(), QSize(20, 20));
+        QCOMPARE(clearButton->size(), QSize(20, 20));
+        QVERIFY(moveButton->x() < rangeButton->x());
+        QVERIFY(rangeButton->x() < clearButton->x());
+        QVERIFY(moveButton->isChecked());
+        QVERIFY(!rangeButton->isChecked());
+
+        QTest::mouseClick(rangeButton, Qt::LeftButton);
+        QVERIFY(!moveButton->isChecked());
+        QVERIFY(rangeButton->isChecked());
+
+        const auto dragRange = [&widget](const QPoint start, const QPoint end)
+        {
+            QTest::mousePress(&widget, Qt::LeftButton, Qt::NoModifier, start);
+            QTest::mouseMove(&widget, end);
+            QTest::mouseRelease(&widget, Qt::LeftButton, Qt::NoModifier, end);
+            QTest::qWait(10);
+        };
+
+        dragRange(QPoint(300, 150), QPoint(400, 150));
+        const QString firstComparison = QToolTip::text();
+        QVERIFY(firstComparison.contains(QStringLiteral("A: distance (Coordinate)")));
+        QVERIFY(firstComparison.contains(QStringLiteral("Value average 20.00")));
+        QVERIFY(!firstComparison.contains(QStringLiteral("A range:")));
+
+        dragRange(QPoint(500, 150), QPoint(614, 150));
+        const QString secondComparison = QToolTip::text();
+        QVERIFY(secondComparison.contains(QStringLiteral("A: distance (Coordinate)")));
+        QVERIFY(secondComparison.contains(QStringLiteral("B: distance (Coordinate)")));
+        QVERIFY(secondComparison.contains(QStringLiteral("Value average 20.00")));
+        QVERIFY(secondComparison.contains(QStringLiteral("Value average 40.00")));
+        QVERIFY2(secondComparison.contains(QStringLiteral("Delta (A - B): Value -20.00")),
+                 qPrintable(secondComparison));
+        QVERIFY(!secondComparison.contains(QStringLiteral("delta (B-A)")));
+
+        dragRange(QPoint(170, 150), QPoint(270, 150));
+        const QString thirdComparison = QToolTip::text();
+        QVERIFY(thirdComparison.contains(QStringLiteral("Value average 40.00")));
+        QVERIFY(thirdComparison.contains(QStringLiteral("Value average 10.00")));
+        QVERIFY(thirdComparison.contains(QStringLiteral("Delta (A - B): Value 30.00")));
+        QVERIFY(!thirdComparison.contains(QStringLiteral("Value average 20.00")));
+
+        QVERIFY(clearButton->isEnabled());
+        QTest::mouseClick(clearButton, Qt::LeftButton);
+        QVERIFY(!clearButton->isEnabled());
     }
 
     void histogramComparisonUsesValueAndCountLabels()
