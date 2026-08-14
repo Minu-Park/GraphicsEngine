@@ -11,7 +11,7 @@ class AnalysisPanelManagerTests final : public QObject
     Q_OBJECT
 
 private slots:
-    void sharedStatisticsLifecycle()
+    void statisticsLifecycle()
     {
         QWidget host;
         AnalysisPanelManager manager(&host);
@@ -35,6 +35,18 @@ private slots:
         manager.show(line);
         manager.show(histogram);
 
+        QVERIFY(manager.widget()->findChild<StatisticsTableWidget*>() == nullptr);
+
+        AnalysisData statisticsData = line;
+        statisticsData.mode = AnalysisMode::Statistics;
+        statisticsData.title = QStringLiteral("Statistics");
+        manager.show(statisticsData);
+
+        AnalysisData secondStatisticsData = histogram;
+        secondStatisticsData.mode = AnalysisMode::Statistics;
+        secondStatisticsData.title = QStringLiteral("Statistics");
+        manager.show(secondStatisticsData);
+
         auto* const statistics = manager.widget()->findChild<StatisticsTableWidget*>();
         QVERIFY(statistics != nullptr);
         QCOMPARE(manager.widget()->findChildren<StatisticsTableWidget*>().size(), 1);
@@ -43,12 +55,12 @@ private slots:
         QVERIFY(table != nullptr);
         QCOMPARE(table->rowCount(), 2);
         QCOMPARE(table->item(0, 0)->text(), QStringLiteral("camera / L1"));
-        QCOMPARE(table->item(0, 1)->text(), QStringLiteral("Line Profile"));
+        QCOMPARE(table->item(0, 1)->text(), QStringLiteral("Statistics"));
         QCOMPARE(table->item(1, 0)->text(), QStringLiteral("camera / R2"));
-        QCOMPARE(table->item(1, 1)->text(), QStringLiteral("Histogram"));
+        QCOMPARE(table->item(1, 1)->text(), QStringLiteral("Statistics"));
 
-        line.statistics[0].mean = 9.0;
-        manager.show(line);
+        statisticsData.statistics[0].mean = 9.0;
+        manager.show(statisticsData);
         QCOMPARE(table->rowCount(), 2);
         QCOMPARE(table->item(0, 6)->text(), QStringLiteral("9"));
 
@@ -59,6 +71,33 @@ private slots:
         manager.closeAll();
         QVERIFY(manager.widget()->findChild<StatisticsTableWidget*>() == nullptr);
         QVERIFY(!manager.hasAnalysis());
+    }
+
+    void defaultSourceAliasesReplaceRectangleStatistics()
+    {
+        QWidget host;
+        AnalysisPanelManager manager(&host);
+
+        AnalysisData first;
+        first.mode = AnalysisMode::Statistics;
+        first.title = QStringLiteral("Statistics");
+        first.region.id = 1;
+        first.region.shape = AnalysisRegionShape::Rectangle;
+        first.statistics.push_back({QStringLiteral("Gray"), 4, 1.0, 8.0, 3.0, 2.0});
+        manager.show(first);
+
+        AnalysisData repeated = first;
+        repeated.region.sourceId = QStringLiteral("__default__");
+        repeated.statistics[0].mean = 6.0;
+        manager.show(repeated);
+
+        auto* const statistics = manager.widget()->findChild<StatisticsTableWidget*>();
+        QVERIFY(statistics != nullptr);
+        auto* const table = statistics->findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
+        QVERIFY(table != nullptr);
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->item(0, 0)->text(), QStringLiteral("R1"));
+        QCOMPARE(table->item(0, 6)->text(), QStringLiteral("6"));
     }
 
     void standardDeviationColumnFillsRemainingWidth()

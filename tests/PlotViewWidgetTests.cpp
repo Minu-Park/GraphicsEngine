@@ -118,6 +118,13 @@ private slots:
         QVERIFY(moveButton != nullptr);
         QVERIFY(rangeButton != nullptr);
         QVERIFY(clearButton != nullptr);
+        const auto actionButtons = widget.findChildren<QToolButton*>(QStringLiteral("PlotViewActionButton"));
+        QCOMPARE(actionButtons.size(), 3);
+        for (QToolButton* const actionButton : actionButtons)
+            QCOMPARE(actionButton->cursor().shape(), Qt::ArrowCursor);
+        QCOMPARE(moveButton->cursor().shape(), Qt::ArrowCursor);
+        QCOMPARE(rangeButton->cursor().shape(), Qt::ArrowCursor);
+        QCOMPARE(clearButton->cursor().shape(), Qt::ArrowCursor);
         QCOMPARE(moveButton->size(), QSize(20, 20));
         QCOMPARE(rangeButton->size(), QSize(20, 20));
         QCOMPARE(clearButton->size(), QSize(20, 20));
@@ -125,7 +132,7 @@ private slots:
         QVERIFY(rangeButton->x() < clearButton->x());
         QVERIFY(moveButton->isChecked());
         QVERIFY(!rangeButton->isChecked());
-        QCOMPARE(widget.cursor().shape(), Qt::OpenHandCursor);
+        QCOMPARE(widget.cursor().shape(), Qt::CrossCursor);
 
         QTest::mouseClick(rangeButton, Qt::LeftButton);
         QVERIFY(!moveButton->isChecked());
@@ -168,7 +175,15 @@ private slots:
         QVERIFY(!clearButton->isEnabled());
 
         QTest::mouseClick(moveButton, Qt::LeftButton);
-        QCOMPARE(widget.cursor().shape(), Qt::OpenHandCursor);
+        QCOMPARE(widget.cursor().shape(), Qt::CrossCursor);
+
+        const QPoint panStart(300, 150);
+        const QPoint panEnd(360, 150);
+        QTest::mousePress(&widget, Qt::LeftButton, Qt::NoModifier, panStart);
+        QCOMPARE(widget.cursor().shape(), Qt::ClosedHandCursor);
+        QTest::mouseMove(&widget, panEnd);
+        QTest::mouseRelease(&widget, Qt::LeftButton, Qt::NoModifier, panEnd);
+        QCOMPARE(widget.cursor().shape(), Qt::CrossCursor);
     }
 
     void histogramComparisonUsesValueAndCountLabels()

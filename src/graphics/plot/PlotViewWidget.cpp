@@ -217,6 +217,7 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
         button->setToolTip(tooltip);
         button->setAutoRaise(true);
         button->setFocusPolicy(Qt::NoFocus);
+        button->setCursor(Qt::ArrowCursor);
     };
     configureActionButton(m_zoomInButton,
                           QStringLiteral(":/Resources/Icons/icons8-zoom-in-48.png"),
@@ -251,6 +252,7 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
         button->setCheckable(true);
         button->setAutoRaise(true);
         button->setFocusPolicy(Qt::NoFocus);
+        button->setCursor(Qt::ArrowCursor);
     };
     configureModeButton(m_moveModeButton,
                         QStringLiteral("PlotViewDefaultModeButton"),
@@ -278,6 +280,7 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
                                                     : Qt::ToolButtonIconOnly);
     m_clearComparisonButton->setAutoRaise(true);
     m_clearComparisonButton->setFocusPolicy(Qt::NoFocus);
+    m_clearComparisonButton->setCursor(Qt::ArrowCursor);
 
     connect(m_moveModeButton, &QToolButton::clicked, this, [this]()
     {
@@ -757,7 +760,7 @@ void PlotViewWidget::updateInteractionModeControls()
     m_clearComparisonButton->setVisible(true);
     m_clearComparisonButton->setEnabled(m_comparisonReferenceX.has_value()
                                        || !m_rangeSelections.isEmpty());
-    setCursor(rangeCompare ? Qt::IBeamCursor : Qt::OpenHandCursor);
+    setCursor(rangeCompare ? Qt::IBeamCursor : Qt::CrossCursor);
 }
 
 void PlotViewWidget::clearComparisons()
@@ -951,7 +954,7 @@ void PlotViewWidget::mouseReleaseEvent(QMouseEvent* event)
         const bool wasDragged = m_xPanMoved;
         m_xPanActive = false;
         m_xPanMoved = false;
-        setCursor(Qt::OpenHandCursor);
+        setCursor(Qt::CrossCursor);
         updateHover(event->position().toPoint());
         if (!wasDragged && m_hoverX.has_value())
         {

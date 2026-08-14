@@ -109,10 +109,18 @@ struct AnalysisRegion
     QVector<QPoint> vertices;
     QString sourceId;
 
-    /** @brief Returns the source-qualified identity used by overlays and result tabs. */
+    /**
+     * @brief Returns the canonical source-qualified identity used by overlays and result tabs.
+     *
+     * Empty source IDs represent the default image source and therefore use the same
+     * canonical token as the multi-source backend. This keeps repeated requests for
+     * one default-source region on the same lifecycle key.
+     * @return Canonical source identity and source-local region ID.
+     */
     [[nodiscard]] AnalysisRegionKey key() const
     {
-        return {sourceId, id};
+        const QString trimmedSourceId = sourceId.trimmed();
+        return {trimmedSourceId.isEmpty() ? QStringLiteral("__default__") : trimmedSourceId, id};
     }
 };
 
