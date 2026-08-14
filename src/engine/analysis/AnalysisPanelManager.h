@@ -51,7 +51,7 @@ private:
     void addPlotTab(const AnalysisData& data);
     /** @brief Creates the shared Statistics tab when the first statistics entry arrives. */
     void ensureStatisticsTab();
-    /** @brief Adds or replaces the statistics entry produced by one analysis tool. */
+    /** @brief Adds or replaces the entry produced by the Statistics tool. */
     void upsertStatisticsEntry(const AnalysisData& data);
     /** @brief Refreshes the shared Statistics table and keeps a useful active region. */
     void refreshStatisticsWidget(const AnalysisRegionKey& preferredRegionKey);

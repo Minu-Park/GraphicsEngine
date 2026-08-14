@@ -99,7 +99,10 @@ void AnalysisPanelManager::show(const AnalysisData& data)
                       << static_cast<int>(data.mode)
                       << ", series=" << data.series.size()
                       << ", statistics=" << data.statistics.size();
-    upsertStatisticsEntry(data);
+    if (data.mode == AnalysisMode::Statistics)
+    {
+        upsertStatisticsEntry(data);
+    }
 
     const bool tracksRegion = data.region.id != 0;
     if (data.mode == AnalysisMode::Statistics)
@@ -165,8 +168,6 @@ void AnalysisPanelManager::closeRegion(const AnalysisRegionKey& regionKey)
 
 void AnalysisPanelManager::updateLineProfile(PlotViewWidget* const target, const AnalysisData& data)
 {
-    upsertStatisticsEntry(data);
-
     if (target == nullptr || m_tabs->indexOf(target) < 0)
     {
         show(data);
@@ -431,6 +432,11 @@ void AnalysisPanelManager::ensureStatisticsTab()
 
 void AnalysisPanelManager::upsertStatisticsEntry(const AnalysisData& data)
 {
+    if (data.mode != AnalysisMode::Statistics)
+    {
+        return;
+    }
+
     const AnalysisTabKey key = regionTabKey(data.mode, data.region.key());
     if (data.statistics.isEmpty())
     {
