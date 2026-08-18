@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Replaced the Range comparison native tooltip with a fixed in-plot A/B summary panel; the panel shares the action group's right edge, separates A/B/Delta groups with readable spacing, preserves a decimal place for large Delta values, and hovering a selected range now emphasizes only that range and its matching summary rows while Range mode no longer shows point tooltips.
+- Made the visible vertical Y-axis title clickable and opened a compact adjacent range editor with `Automatic` and `Manual` modes; Manual enables validated minimum and maximum values while Automatic restores data-derived bounds and X navigation/comparison state remain independent.
+- Removed the native popup frame and shadow from the Y-axis range editor and simplified its shell to one light translucent rounded surface with a thin neutral border.
+- Sized the Y-axis range editor from its form content and removed the redundant Apply action; valid Manual edits now update the plot as values change while invalid pairs keep the last valid range.
+- Added light translucent rounded backgrounds inside the plot behind legends and action controls, with matched panel height, balanced legend edge padding, smaller icon glyphs, and an inset edge margin to separate overlay content from chart data while retaining context.
+- Range comparison intervals now remain visible and available after switching back to Default navigation; Clear remains enabled while comparison state exists.
 - Profiling mode controls now use the shared cursor, text-cursor, and clear icons; Range mode keeps the text cursor while selecting an interval.
 - Profiling plots use a crosshair cursor by default, a closed-hand cursor only while panning, and the standard arrow cursor over action controls.
 - Statistics table columns now keep the content columns compact while the `Standard Deviation` column expands across remaining width, keeping the header and body section boundaries aligned.
