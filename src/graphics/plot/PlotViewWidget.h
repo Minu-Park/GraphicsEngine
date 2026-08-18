@@ -17,6 +17,9 @@
 #include <optional>
 
 class QLabel;
+class QComboBox;
+class QDoubleSpinBox;
+class QFrame;
 class QSpinBox;
 class QToolButton;
 class QWheelEvent;
@@ -62,6 +65,12 @@ private:
         double maxX = 0.0;
     };
 
+    struct YRangeSelection
+    {
+        double minY = 0.0;
+        double maxY = 1.0;
+    };
+
     struct AxisRange
     {
         double minX = 0.0;
@@ -80,6 +89,7 @@ private:
         QRectF maxXRect;
         QRectF minYRect;
         QRectF maxYRect;
+        QRectF yAxisLabelRect;
         QRectF legendRect;
         QRectF zoomInRect;
         QRectF zoomOutRect;
@@ -87,6 +97,7 @@ private:
         QRectF moveModeRect;
         QRectF rangeCompareModeRect;
         QRectF clearComparisonRect;
+        QRectF actionGroupRect;
         QRectF projectionXRect;
         QRectF projectionYRect;
     };
@@ -111,13 +122,30 @@ private:
     void updateInteractionModeControls();
     /** @brief Removes the point and range comparison state without changing the view range. */
     void clearComparisons();
+    /** @brief Opens or closes the compact Y-axis range editor beside the axis title. */
+    void toggleYRangePopup();
+    /** @brief Synchronizes the Y-axis popup controls with the current range state. */
+    void updateYRangePopupControls();
+    /** @brief Enables manual Y fields only when the popup is in Manual mode. */
+    void updateYRangeModeControls();
+    /** @brief Commits a valid automatic or manual Y-axis range without closing the popup. */
+    void commitYRangeSettings();
+    /** @brief Updates presentation that depends on whether Y is manually bounded. */
+    void updateYRangePresentation();
+    /** @brief Returns whether the visible Y-axis title was clicked or hovered. */
+    [[nodiscard]] bool isYAxisRangeControlHit(const QPointF& position) const;
     void updateLineProfileControls();
     void updateLineProfileControlGeometry();
     void emitLineProfileLineEdited();
     void zoomX(double scale);
     void updateHover(const QPoint& position);
-    /** @brief Shows the selected range means and their delta at the pointer location. */
-    void updateRangeComparisonTooltip(const QPoint& position);
+    /**
+     * @brief Updates the hovered A/B range without creating a native tooltip.
+     * @param position Current plot-local pointer position.
+     */
+    void updateRangeComparisonHover(const QPoint& position);
+    /** @brief Builds the fixed in-plot A/B comparison summary. */
+    [[nodiscard]] QStringList rangeComparisonSummaryLines() const;
     void setViewRange(AxisRange range);
 
     AnalysisData m_sourceData;
@@ -128,6 +156,10 @@ private:
     std::optional<double> m_hoverX;
     std::optional<double> m_comparisonReferenceX;
     QVector<XRangeSelection> m_rangeSelections;
+    YRangeSelection m_manualYRange;
+    bool m_manualYRangeActive = false;
+    bool m_yAxisRangeHovered = false;
+    int m_hoveredRangeIndex = -1;
     InteractionMode m_interactionMode = InteractionMode::Move;
     Qt::Orientation m_projectionAxis = Qt::Horizontal;
     mutable AxisRange m_cachedAxisRange;
@@ -156,5 +188,9 @@ private:
     QToolButton* m_moveModeButton = nullptr;
     QToolButton* m_rangeCompareModeButton = nullptr;
     QToolButton* m_clearComparisonButton = nullptr;
+    QFrame* m_yRangePopup = nullptr;
+    QComboBox* m_yRangeModeComboBox = nullptr;
+    QDoubleSpinBox* m_yRangeMinimumSpinBox = nullptr;
+    QDoubleSpinBox* m_yRangeMaximumSpinBox = nullptr;
     bool m_updatingLineControls = false;
 };

@@ -1,5 +1,7 @@
 #include "graphics/plot/PlotViewWidget.h"
 
+#include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QToolButton>
 #include <QToolTip>
 #include <QtTest/QtTest>
@@ -148,34 +150,33 @@ private slots:
         };
 
         dragRange(QPoint(300, 150), QPoint(400, 150));
-        const QString firstComparison = QToolTip::text();
-        QVERIFY(firstComparison.contains(QStringLiteral("A: distance (Coordinate)")));
-        QVERIFY(firstComparison.contains(QStringLiteral("Value average 20.00")));
-        QVERIFY(!firstComparison.contains(QStringLiteral("A range:")));
+        QVERIFY(QToolTip::text().isEmpty());
+        QTest::mouseMove(&widget, QPoint(420, 150));
+        QTest::qWait(10);
+        QVERIFY(QToolTip::text().isEmpty());
 
         dragRange(QPoint(500, 150), QPoint(614, 150));
-        const QString secondComparison = QToolTip::text();
-        QVERIFY(secondComparison.contains(QStringLiteral("A: distance (Coordinate)")));
-        QVERIFY(secondComparison.contains(QStringLiteral("B: distance (Coordinate)")));
-        QVERIFY(secondComparison.contains(QStringLiteral("Value average 20.00")));
-        QVERIFY(secondComparison.contains(QStringLiteral("Value average 40.00")));
-        QVERIFY2(secondComparison.contains(QStringLiteral("Delta (A - B): Value -20.00")),
-                 qPrintable(secondComparison));
-        QVERIFY(!secondComparison.contains(QStringLiteral("delta (B-A)")));
+        QVERIFY(QToolTip::text().isEmpty());
+        QTest::mouseMove(&widget, QPoint(560, 150));
+        QTest::qWait(10);
+        QVERIFY(QToolTip::text().isEmpty());
 
         dragRange(QPoint(170, 150), QPoint(270, 150));
-        const QString thirdComparison = QToolTip::text();
-        QVERIFY(thirdComparison.contains(QStringLiteral("Value average 40.00")));
-        QVERIFY(thirdComparison.contains(QStringLiteral("Value average 10.00")));
-        QVERIFY(thirdComparison.contains(QStringLiteral("Delta (A - B): Value 30.00")));
-        QVERIFY(!thirdComparison.contains(QStringLiteral("Value average 20.00")));
+        QVERIFY(QToolTip::text().isEmpty());
 
         QVERIFY(clearButton->isEnabled());
-        QTest::mouseClick(clearButton, Qt::LeftButton);
-        QVERIFY(!clearButton->isEnabled());
-
         QTest::mouseClick(moveButton, Qt::LeftButton);
         QCOMPARE(widget.cursor().shape(), Qt::CrossCursor);
+        QVERIFY(clearButton->isEnabled());
+
+        QTest::mouseClick(rangeButton, Qt::LeftButton);
+        QTest::mouseMove(&widget, QPoint(350, 150));
+        QTest::qWait(10);
+        QVERIFY(QToolTip::text().isEmpty());
+
+        QTest::mouseClick(moveButton, Qt::LeftButton);
+        QTest::mouseClick(clearButton, Qt::LeftButton);
+        QVERIFY(!clearButton->isEnabled());
 
         const QPoint panStart(300, 150);
         const QPoint panEnd(360, 150);
@@ -220,6 +221,78 @@ private slots:
             "Count: 30.00, ref 30.00, delta 0.000")));
         QVERIFY(!comparisonText.contains(QStringLiteral("current ")));
         QVERIFY(!comparisonText.contains(QStringLiteral("reference ")));
+    }
+
+    void manualYAxisRangeIsAppliedThroughPopup()
+    {
+        PlotViewWidget widget;
+        widget.resize(640, 360);
+
+        AnalysisData data;
+        data.mode = AnalysisMode::LineProfile;
+        data.yLabel = QStringLiteral("Value");
+        data.hasXRange = true;
+        data.minX = 0.0;
+        data.maxX = 2.0;
+
+        AnalysisSeries series;
+        series.name = QStringLiteral("Gray");
+        series.x = {0.0, 1.0, 2.0};
+        series.y = {-3.0, 0.0, 3.0};
+        data.series.push_back(series);
+
+        widget.setAnalysisData(data);
+        widget.show();
+        QTest::qWait(10);
+
+        auto* minimumSpinBox = widget.findChild<QDoubleSpinBox*>(
+            QStringLiteral("PlotViewYRangeMinimumSpinBox"));
+        auto* maximumSpinBox = widget.findChild<QDoubleSpinBox*>(
+            QStringLiteral("PlotViewYRangeMaximumSpinBox"));
+        auto* modeComboBox = widget.findChild<QComboBox*>(
+            QStringLiteral("PlotViewYRangeModeComboBox"));
+        QVERIFY(minimumSpinBox != nullptr);
+        QVERIFY(maximumSpinBox != nullptr);
+        QVERIFY(modeComboBox != nullptr);
+
+        const QPoint yAxisTitle(18, 180);
+        QTest::mouseMove(&widget, yAxisTitle);
+        QCOMPARE(widget.cursor().shape(), Qt::PointingHandCursor);
+        QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, yAxisTitle);
+        QCOMPARE(modeComboBox->currentData().toBool(), false);
+        QVERIFY(!minimumSpinBox->isEnabled());
+        QVERIFY(!maximumSpinBox->isEnabled());
+        QCOMPARE(minimumSpinBox->value(), -3.0);
+        QCOMPARE(maximumSpinBox->value(), 3.0);
+
+        modeComboBox->setCurrentIndex(1);
+        QVERIFY(minimumSpinBox->isEnabled());
+        QVERIFY(maximumSpinBox->isEnabled());
+        minimumSpinBox->setValue(-10.0);
+        maximumSpinBox->setValue(10.0);
+
+        auto* popup = minimumSpinBox->parentWidget();
+        QVERIFY(popup != nullptr);
+        popup->hide();
+        QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, yAxisTitle);
+        QCOMPARE(modeComboBox->currentData().toBool(), true);
+        QCOMPARE(minimumSpinBox->value(), -10.0);
+        QCOMPARE(maximumSpinBox->value(), 10.0);
+
+        minimumSpinBox->setValue(12.0);
+        maximumSpinBox->setValue(10.0);
+        QVERIFY(!minimumSpinBox->toolTip().isEmpty());
+        modeComboBox->setCurrentIndex(0);
+        QVERIFY(!minimumSpinBox->isEnabled());
+        QVERIFY(!maximumSpinBox->isEnabled());
+        popup->hide();
+
+        QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, yAxisTitle);
+        QCOMPARE(modeComboBox->currentData().toBool(), false);
+        QVERIFY(!minimumSpinBox->isEnabled());
+        QVERIFY(!maximumSpinBox->isEnabled());
+        QCOMPARE(minimumSpinBox->value(), -3.0);
+        QCOMPARE(maximumSpinBox->value(), 3.0);
     }
 
     void multiSeriesTooltipKeepsYAxisLabelAndSeriesIdentity()
