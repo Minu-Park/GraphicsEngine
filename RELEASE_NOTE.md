@@ -1,6 +1,6 @@
 # GraphicsEngine Release Note
 
-## Unreleased
+## v1.3.0
 
 - Replaced the Range comparison native tooltip with a fixed in-plot A/B summary panel; the panel shares the action group's right edge, separates A/B/Delta groups with readable spacing, preserves a decimal place for large Delta values, and hovering a selected range now emphasizes only that range and its matching summary rows while Range mode no longer shows point tooltips.
 - Made the visible vertical Y-axis title clickable and opened a compact adjacent range editor with `Automatic` and `Manual` modes; Manual enables validated minimum and maximum values while Automatic restores data-derived bounds and X navigation/comparison state remain independent.
