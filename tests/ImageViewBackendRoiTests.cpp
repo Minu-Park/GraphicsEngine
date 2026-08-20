@@ -1,6 +1,7 @@
 #include "engine/backends/ImageViewBackend.h"
 #include "graphics/image/ImageViewWidget.h"
 
+#include <QGraphicsView>
 #include <QImage>
 #include <QtTest/QtTest>
 
@@ -73,6 +74,16 @@ private slots:
         QVERIFY(visible.isValid());
         QVERIFY(visible.width() <= nextSize.width());
         QVERIFY(visible.height() <= nextSize.height());
+    }
+
+    void movingOverlaysKeepAntialiasingDirtyPadding()
+    {
+        ImageViewBackend backend;
+        const auto* view = backend.widget()->findChild<QGraphicsView*>();
+
+        QVERIFY(view != nullptr);
+        QVERIFY(!view->optimizationFlags().testFlag(QGraphicsView::DontAdjustForAntialiasing));
+        QCOMPARE(view->viewportUpdateMode(), QGraphicsView::MinimalViewportUpdate);
     }
 };
 
