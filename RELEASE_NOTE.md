@@ -1,5 +1,9 @@
 # GraphicsEngine Release Note
 
+## Unreleased
+
+- Restored Qt's default dirty-region padding for 2D cosmetic Line and Rectangle overlays while retaining minimal viewport updates, preventing prior edge pixels from remaining visible after movement.
+
 ## v1.3.0
 
 - Replaced the Range comparison native tooltip with a fixed in-plot A/B summary panel; the panel shares the action group's right edge, separates A/B/Delta groups with readable spacing, preserves a decimal place for large Delta values, and hovering a selected range now emphasizes only that range and its matching summary rows while Range mode no longer shows point tooltips.

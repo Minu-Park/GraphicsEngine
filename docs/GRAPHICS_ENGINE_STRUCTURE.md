@@ -52,7 +52,7 @@ An automatic mode hint may select a mode when the payload kind changes, but repe
 
 ### 2D
 
-`ImageViewBackend` and `ImageViewWidget` own image presentation, zoom, ROI, overlay scrollbars, hover data, and color-channel views. `MultiSourceImageBackend` retains independent source state for grid or tab layouts. `RangeFrameImageConverter` derives Range2D display pixels without changing the source measurement values.
+`ImageViewBackend` and `ImageViewWidget` own image presentation, zoom, ROI, overlay scrollbars, hover data, and color-channel views. `ImageViewWidget` retains Qt's default antialiasing dirty-region padding while using minimal viewport updates, so moving cosmetic overlay strokes repaint their former edge pixels. `MultiSourceImageBackend` retains independent source state for grid or tab layouts. `RangeFrameImageConverter` derives Range2D display pixels without changing the source measurement values.
 
 ### 3D
 

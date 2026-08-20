@@ -346,7 +346,8 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     m_view->setScene(m_scene);
     m_view->setRenderHint(QPainter::Antialiasing, false);
     m_view->setRenderHint(QPainter::SmoothPixmapTransform, false);
-    m_view->setOptimizationFlag(QGraphicsView::DontAdjustForAntialiasing, true);
+    // Cosmetic overlay strokes need Qt's default dirty-region padding while moving.
+    m_view->setOptimizationFlag(QGraphicsView::DontAdjustForAntialiasing, false);
     m_view->setViewportUpdateMode(QGraphicsView::MinimalViewportUpdate);
     m_view->setAlignment(Qt::AlignCenter);
     m_view->setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
