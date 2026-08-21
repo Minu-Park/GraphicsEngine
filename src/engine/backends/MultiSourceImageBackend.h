@@ -69,6 +69,10 @@ public:
     [[nodiscard]] QString colorViewText() const;
     [[nodiscard]] ColorLayerModel colorLayerModel() const;
     [[nodiscard]] bool hasColorLayerView() const;
+    /**
+     * @brief Reports whether the active source has current or pending image data.
+     * @note Pending images count before the deferred presentation timer applies them.
+     */
     [[nodiscard]] bool hasDisplayableImage() const;
     [[nodiscard]] QImage analysisSourceImage() const;
     [[nodiscard]] qreal zoomPercent() const noexcept;

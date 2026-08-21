@@ -3,11 +3,11 @@
 #include "engine/color/ColorLayerCatalog.h"
 #include "graphics/image/ImageViewWidget.h"
 #include "engine/GraphicsFileDialog.h"
+#include "engine/GraphicsMessageBox.h"
+#include "engine/io/GraphicsImageFileWriter.h"
 
 #include <QDir>
-#include <QDebug>
 #include <QFileDialog>
-#include <QMessageBox>
 #include <QSize>
 #include <QThread>
 #include <QVBoxLayout>
@@ -1566,9 +1566,6 @@ void ImageViewBackend::activateNativeTiles()
     {
         return nativeHoverText(pixel);
     });
-    qInfo().nospace() << "[ImageViewBackend] Native CPU tile presentation enabled for "
-                      << nativeImageFormatText() << ' '
-                      << m_displayLogicalSize.width() << 'x' << m_displayLogicalSize.height();
     m_widget->beginTiledContent(m_displayLogicalSize);
 }
 
@@ -1586,8 +1583,6 @@ void ImageViewBackend::deactivateNativeTiles()
     m_displayedNativeTileSourceSerial = 0;
     m_displayedNativeTileRect = QRect();
     m_widget->setHoverTextProvider({});
-    qInfo() << "[ImageViewBackend] Native CPU tile presentation disabled.";
-
     if (!m_nativeSourceImage.has_value() || !m_nativeSourceImage->isValid())
     {
         m_widget->setImage(QImage());
@@ -1783,14 +1778,6 @@ void ImageViewBackend::setColorView(const ImageColorView view)
         return;
     }
 
-    if (nextView.model == ColorLayerModel::Mono)
-    {
-        qInfo().nospace() << "[ImageViewBackend] Mono display window: sourceBits="
-                          << nextView.monoSourceBits
-                          << ", windowBits=" << nextView.monoWindowBits
-                          << ", shift=" << nextView.monoShift;
-    }
-
     if (m_rangeHoverFrame != nullptr)
     {
         m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
@@ -1882,22 +1869,34 @@ void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
     }
 
     QWidget* parentWidget = dialogParent != nullptr ? dialogParent : m_widget;
-    const QString filePath = GraphicsEngineFileDialog::saveFileName(parentWidget,
-                                                          tr("Save current image"),
-                                                          QDir::currentPath() + "/untitled.png",
-                                                          tr("Image (*.png *.jpg *.bmp *.tif *.tiff)"));
+    const QString filePath = GraphicsEngineFileDialog::saveFileName(
+        parentWidget,
+        tr("Save current image"),
+        QDir::current().filePath(QStringLiteral("untitled.png")),
+        GraphicsImageFileWriter::saveFileFilter());
     if (filePath.isEmpty())
     {
         return;
     }
 
-    if (image.save(filePath))
+    const GraphicsImageFileWriter::SaveResult result =
+        GraphicsImageFileWriter::saveImage(image, filePath);
+    if (result.success)
     {
-        QMessageBox::information(parentWidget, parentWidget->windowTitle(), tr("The current image was saved."));
+        GraphicsEngineMessageBox::information(
+            parentWidget,
+            tr("Image Saved"),
+            tr("The current image was saved to:\n%1").arg(result.filePath));
     }
     else
     {
-        QMessageBox::critical(parentWidget, parentWidget->windowTitle(), tr("Failed to save the current image."));
+        const QString detail = result.error.isEmpty()
+            ? tr("The image writer rejected the image.")
+            : result.error;
+        GraphicsEngineMessageBox::critical(
+            parentWidget,
+            tr("Save Failed"),
+            tr("Failed to save the current image.\n%1").arg(detail));
     }
 }
 

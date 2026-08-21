@@ -1,0 +1,47 @@
+#pragma once
+
+/**
+ * @file GraphicsMessageBox.h
+ * @brief Host-overridable message presentation for GraphicsEngine.
+ */
+
+#include <QString>
+#include <QWidget>
+
+#include <functional>
+
+namespace GraphicsEngineMessageBox
+{
+/**
+ * @brief Supplies host-owned message box implementations.
+ * @note When a callback is not installed, the module uses Qt's standard
+ *       message box as a standalone fallback.
+ */
+struct Presenter
+{
+    std::function<void(QWidget*, const QString&, const QString&)> information;
+    std::function<void(QWidget*, const QString&, const QString&)> critical;
+};
+
+/**
+ * @brief Installs host callbacks for GraphicsEngine message presentation.
+ * @param presenter Host-owned information and critical message callbacks.
+ */
+void setPresenter(Presenter presenter);
+
+/**
+ * @brief Shows an information message through the installed presenter.
+ * @param parent Parent widget for the message.
+ * @param title Message title.
+ * @param text Message body.
+ */
+void information(QWidget* parent, const QString& title, const QString& text);
+
+/**
+ * @brief Shows a critical message through the installed presenter.
+ * @param parent Parent widget for the message.
+ * @param title Message title.
+ * @param text Message body.
+ */
+void critical(QWidget* parent, const QString& title, const QString& text);
+}

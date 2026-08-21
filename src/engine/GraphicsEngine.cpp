@@ -869,6 +869,11 @@ void GraphicsEngine::setSourceImage(const QString& sourceId,
         refreshVisibleBackend();
         emit displayModeChanged(m_displayMode);
     }
+    else
+    {
+        updateModeActions();
+        refreshStatusBar();
+    }
 }
 
 void GraphicsEngine::removeSource(const QString& sourceId)
@@ -2541,6 +2546,11 @@ void GraphicsEngine::updateModeActions()
                                           && hasImage
                                           && m_imageBackend->hasColorLayerView());
     }
+
+    m_chrome->setSaveImageEnabled(
+        (m_displayMode == GraphicsDisplayMode::Image2D
+         || m_displayMode == GraphicsDisplayMode::Range2D)
+        && m_imageBackend->hasDisplayableImage());
 }
 
 void GraphicsEngine::refreshStatusBar()

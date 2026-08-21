@@ -96,6 +96,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsEngine.h
     src/engine/GraphicsFileDialog.cpp
     src/engine/GraphicsFileDialog.h
+    src/engine/GraphicsMessageBox.cpp
+    src/engine/GraphicsMessageBox.h
     src/engine/GraphicsImage.h
     src/engine/GraphicsPresentation.h
     src/engine/GraphicsSceneTypes.h
@@ -103,6 +105,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/io/GocatorCsvRangeFrameLoader.h
     src/engine/io/GraphicsSceneFileLoader.cpp
     src/engine/io/GraphicsSceneFileLoader.h
+    src/engine/io/GraphicsImageFileWriter.cpp
+    src/engine/io/GraphicsImageFileWriter.h
     src/engine/chrome/GraphicsEngineChrome.cpp
     src/engine/chrome/GraphicsEngineChrome.h
     src/engine/color/ColorLayerCatalog.cpp
@@ -262,6 +266,24 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_test(
         NAME GraphicsEngineImageValidationTests
         COMMAND GraphicsEngineImageValidationTests
+    )
+
+    qt_add_executable(GraphicsEngineImageFileWriterTests
+        tests/GraphicsImageFileWriterTests.cpp
+    )
+    target_include_directories(GraphicsEngineImageFileWriterTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineImageFileWriterTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEngineImageFileWriterTests
+        COMMAND GraphicsEngineImageFileWriterTests
     )
 
     qt_add_executable(GraphicsEngineSceneRoutingTests

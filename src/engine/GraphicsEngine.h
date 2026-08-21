@@ -281,7 +281,9 @@ private:
     void rebuildToolBar();
 
     /**
-     * @brief 현재 scene 가용성에 따라 2D/3D 모드 전환 액션의 enable 상태를 갱신한다.
+     * @brief Synchronizes mode and Save action availability with current scene data.
+     * @note Save becomes enabled as soon as the image backend owns a displayable
+     *       2D image, before deferred presentation finishes.
      */
     void updateModeActions();
     void setSettingsPanelVisible(bool visible);

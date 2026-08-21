@@ -457,7 +457,7 @@ bool MultiSourceImageBackend::hasColorLayerView() const
 
 bool MultiSourceImageBackend::hasDisplayableImage() const
 {
-    return activeBackend()->hasDisplayableImage();
+    return isDisplayable(*activeEntry());
 }
 
 QImage MultiSourceImageBackend::analysisSourceImage() const

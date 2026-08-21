@@ -1,0 +1,188 @@
+#include "engine/io/GraphicsImageFileWriter.h"
+#include "engine/io/GraphicsInputFileLoader.h"
+
+#include <QFileInfo>
+#include <QImage>
+#include <QTemporaryDir>
+#include <QtTest/QtTest>
+
+namespace
+{
+QImage makeRgbImage()
+{
+    QImage image(7, 5, QImage::Format_RGB888);
+    for (int y = 0; y < image.height(); ++y)
+    {
+        for (int x = 0; x < image.width(); ++x)
+        {
+            image.setPixelColor(
+                x,
+                y,
+                QColor((x * 31 + y * 7) & 0xff,
+                       (x * 11 + y * 19) & 0xff,
+                       (x * 23 + y * 13) & 0xff));
+        }
+    }
+    return image;
+}
+
+QImage makeGray16Image()
+{
+    QImage image(4, 3, QImage::Format_Grayscale16);
+    const quint16 values[] = {
+        0U, 1U, 1023U, 65535U,
+        4095U, 16384U, 32768U, 49152U,
+        7U, 255U, 50000U, 60000U};
+    for (int y = 0; y < image.height(); ++y)
+    {
+        auto* row = reinterpret_cast<quint16*>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x)
+        {
+            row[x] = values[y * image.width() + x];
+        }
+    }
+    return image;
+}
+
+void compareGray16Images(const QImage& expected, const QImage& actual)
+{
+    QCOMPARE(actual.size(), expected.size());
+    for (int y = 0; y < expected.height(); ++y)
+    {
+        const auto* expectedRow = reinterpret_cast<const quint16*>(expected.constScanLine(y));
+        const auto* actualRow = reinterpret_cast<const quint16*>(actual.constScanLine(y));
+        for (int x = 0; x < expected.width(); ++x)
+        {
+            QCOMPARE(actualRow[x], expectedRow[x]);
+        }
+    }
+}
+}
+
+class GraphicsImageFileWriterTests final : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void savesCommonFormats()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QImage image = makeRgbImage();
+
+        for (const QString& extension : {QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("bmp")})
+        {
+            if (!GraphicsImageFileWriter::isSupportedExtension(extension))
+            {
+                QSKIP(qPrintable(QStringLiteral("The runtime has no %1 writer.").arg(extension)));
+            }
+
+            const QString path = directory.filePath(QStringLiteral("sample.%1").arg(extension));
+            const GraphicsImageFileWriter::SaveResult result =
+                GraphicsImageFileWriter::saveImage(image, path);
+            QVERIFY2(result.success, qPrintable(result.error));
+            QVERIFY(QFileInfo::exists(result.filePath));
+            QVERIFY(QFileInfo(result.filePath).size() > 0);
+
+            const QImage loaded = GraphicsInputFileLoader::loadImage(result.filePath);
+            QVERIFY(!loaded.isNull());
+            QCOMPARE(loaded.size(), image.size());
+        }
+    }
+
+    void preservesGray16ForLosslessFormats()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QImage image = makeGray16Image();
+
+        for (const QString& extension : {QStringLiteral("png"), QStringLiteral("tiff")})
+        {
+            if (!GraphicsImageFileWriter::isSupportedExtension(extension))
+            {
+                QSKIP(qPrintable(QStringLiteral("The runtime has no %1 writer.").arg(extension)));
+            }
+
+            const QString path = directory.filePath(QStringLiteral("gray.%1").arg(extension));
+            const GraphicsImageFileWriter::SaveResult result =
+                GraphicsImageFileWriter::saveImage(image, path);
+            QVERIFY2(result.success, qPrintable(result.error));
+
+            const QImage loaded = GraphicsInputFileLoader::loadImage(result.filePath);
+            QVERIFY(!loaded.isNull());
+            QCOMPARE(loaded.format(), QImage::Format_Grayscale16);
+            compareGray16Images(image, loaded);
+        }
+    }
+
+    void writesSixteenBitColorTiff()
+    {
+        if (!GraphicsImageFileWriter::isSupportedExtension(QStringLiteral("tiff")))
+        {
+            QSKIP("The runtime has no TIFF writer.");
+        }
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QImage image(2, 1, QImage::Format_RGBA64);
+        image.setPixelColor(0, 0, QColor::fromRgba64(0x1234U, 0x5678U, 0x9ABCU, 0xDEF0U));
+        image.setPixelColor(1, 0, QColor::fromRgba64(0xFFFFU, 0x1111U, 0x2222U, 0x3333U));
+
+        const GraphicsImageFileWriter::SaveResult result =
+            GraphicsImageFileWriter::saveImage(image, directory.filePath(QStringLiteral("color.tiff")));
+        QVERIFY2(result.success, qPrintable(result.error));
+
+        const QImage loaded = GraphicsInputFileLoader::loadImage(result.filePath);
+        QVERIFY(!loaded.isNull());
+        QCOMPARE(loaded.size(), image.size());
+    }
+
+    void defaultsMissingExtensionToPng()
+    {
+        if (!GraphicsImageFileWriter::isSupportedExtension(QStringLiteral("png")))
+        {
+            QSKIP("The runtime has no PNG writer.");
+        }
+
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString requestedPath = directory.filePath(QStringLiteral("without-extension"));
+        const GraphicsImageFileWriter::SaveResult result =
+            GraphicsImageFileWriter::saveImage(makeRgbImage(), requestedPath);
+
+        QVERIFY2(result.success, qPrintable(result.error));
+        QCOMPARE(result.filePath, requestedPath + QStringLiteral(".png"));
+        QVERIFY(QFileInfo::exists(result.filePath));
+    }
+
+    void rejectsUnknownExtension()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("sample.unknown"));
+        const GraphicsImageFileWriter::SaveResult result =
+            GraphicsImageFileWriter::saveImage(makeRgbImage(), path);
+
+        QVERIFY(!result.success);
+        QVERIFY(result.error.contains(QStringLiteral("Unsupported image extension")));
+        QVERIFY(!QFileInfo::exists(path));
+    }
+
+    void exposesAvailableSaveFilters()
+    {
+        const QString filter = GraphicsImageFileWriter::saveFileFilter();
+        QVERIFY(filter.contains(QStringLiteral("All Files (*)")));
+        QVERIFY(filter.contains(QStringLiteral("PNG"))
+                || !GraphicsImageFileWriter::isSupportedExtension(QStringLiteral("png")));
+        QVERIFY(filter.contains(QStringLiteral("JPEG"))
+                || !GraphicsImageFileWriter::isSupportedExtension(QStringLiteral("jpg")));
+        QVERIFY(filter.contains(QStringLiteral("BMP"))
+                || !GraphicsImageFileWriter::isSupportedExtension(QStringLiteral("bmp")));
+        QVERIFY(filter.contains(QStringLiteral("TIFF"))
+                || !GraphicsImageFileWriter::isSupportedExtension(QStringLiteral("tiff")));
+    }
+};
+
+QTEST_GUILESS_MAIN(GraphicsImageFileWriterTests)
+
+#include "GraphicsImageFileWriterTests.moc"

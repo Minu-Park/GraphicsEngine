@@ -59,6 +59,11 @@ public:
     void clearData();
     void resetView(const GraphicsDisplayOptions& options);
     void setDisplayOptions(const GraphicsDisplayOptions& options);
+    /**
+     * @brief Opens the image Save dialog and writes the current full-resolution image.
+     * @param dialogParent Optional parent for the file dialog and result message.
+     * @note The selected color-layer display view and zoom are not exported.
+     */
     void saveCurrentImage(QWidget* dialogParent = nullptr) const;
 
     [[nodiscard]] QString statusSummary() const;

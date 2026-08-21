@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Enabled the 2D Save action immediately when `setImage()` accepts a displayable QImage or native image, including deferred presentation paths.
+- Routed 2D save result messages through a host presenter, retaining a plain Qt fallback for standalone module use.
+- Added explicit titles to themed save success and failure messages.
+- Implemented full-resolution 2D image saving with explicit PNG, TIFF, BMP, JPEG, portable-map, and runtime-available WebP/GIF writers; TIFF uses libtiff when available and missing file extensions default to PNG.
+- Removed repetitive ImageViewBackend informational logs from normal image presentation transitions.
 - Restored Qt's default dirty-region padding for 2D cosmetic Line and Rectangle overlays while retaining minimal viewport updates, preventing prior edge pixels from remaining visible after movement.
 
 ## v1.3.0
