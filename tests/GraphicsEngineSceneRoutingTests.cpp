@@ -8,7 +8,9 @@
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
+#include <cstdint>
 #include <limits>
+#include <memory>
 
 namespace
 {
@@ -52,6 +54,34 @@ QImage makeColorImage()
     QImage image(2, 2, QImage::Format_RGB888);
     image.fill(Qt::red);
     return image;
+}
+
+GraphicsImage makeMono16Image()
+{
+    constexpr std::size_t kSize = 2U;
+    GraphicsImage image;
+    image.storage = std::shared_ptr<const std::uint8_t>(
+        new std::uint8_t[kSize](),
+        std::default_delete<std::uint8_t[]>());
+    image.size = kSize;
+    image.width = 1;
+    image.height = 1;
+    image.stride = 2;
+    image.bitsPerPixel = 16;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono16;
+    return image;
+}
+
+QAction* findSaveAction(GraphicsEngine& engine)
+{
+    for (QAction* action : engine.findChildren<QAction*>())
+    {
+        if (action->text() == QStringLiteral("Save"))
+        {
+            return action;
+        }
+    }
+    return nullptr;
 }
 }
 
@@ -145,6 +175,26 @@ private slots:
         tabs->setCurrentIndex(2);
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
         QCOMPARE(tabs->currentIndex(), 0);
+    }
+
+    void saveActionFollowsImageSetters()
+    {
+        GraphicsEngine engine;
+        QAction* saveAction = findSaveAction(engine);
+        QVERIFY(saveAction != nullptr);
+        QVERIFY(!saveAction->isEnabled());
+
+        engine.setImage(makeColorImage());
+        QVERIFY(saveAction->isEnabled());
+
+        engine.setImage(QImage());
+        QVERIFY(!saveAction->isEnabled());
+
+        engine.setImage(makeMono16Image());
+        QVERIFY(saveAction->isEnabled());
+
+        engine.setImage(GraphicsEngine::Image());
+        QVERIFY(!saveAction->isEnabled());
     }
 
     void pointCloudPreferenceSurvivesSurfaceMeshSnapshot()

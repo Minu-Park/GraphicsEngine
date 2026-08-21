@@ -21,6 +21,7 @@ Single-config generators must also set `-DCMAKE_BUILD_TYPE=Release`. Use `CMAKE_
 Focused test targets are:
 
 - `GraphicsEngineImageValidationTests`
+- `GraphicsEngineImageFileWriterTests`
 - `GraphicsEngineSceneRoutingTests`
 - `GraphicsEngineSceneFileLoaderTests`
 - `GraphicsEngineImageViewBackendRoiTests`

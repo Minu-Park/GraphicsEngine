@@ -1,0 +1,49 @@
+#pragma once
+
+/**
+ * @file GraphicsImageFileWriter.h
+ * @brief Writes the full-resolution 2D image representation used by GraphicsEngine.
+ */
+
+#include <QImage>
+#include <QString>
+
+namespace GraphicsImageFileWriter
+{
+/**
+ * @brief Describes the result of one image save attempt.
+ * @note `filePath` contains the PNG-defaulted path when the request omitted an
+ *       extension.
+ */
+struct SaveResult
+{
+    bool success = false;
+    QString filePath;
+    QString error;
+};
+
+/**
+ * @brief Returns the image formats exposed by the Save dialog.
+ *
+ * @return A Qt file-dialog filter containing formats available in the current
+ *         runtime. TIFF is included when libtiff or a Qt TIFF writer is present.
+ */
+[[nodiscard]] QString saveFileFilter();
+
+/**
+ * @brief Reports whether an image file extension has a usable writer.
+ * @param extension An extension with or without a leading period.
+ * @return `true` when the extension is supported by the current runtime.
+ */
+[[nodiscard]] bool isSupportedExtension(const QString& extension);
+
+/**
+ * @brief Saves an image using the writer selected by its file extension.
+ * @param image Full-resolution source image to write.
+ * @param filePath Destination path; a missing extension defaults to PNG.
+ * @return The actual path and an error message when writing fails.
+ * @note JPEG uses a high-quality lossy encode. PNG, TIFF, PGM, and PPM retain
+ *       their supported source precision without display-view transforms.
+ */
+[[nodiscard]] SaveResult saveImage(const QImage& image, const QString& filePath);
+}

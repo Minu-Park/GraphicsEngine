@@ -68,6 +68,8 @@ The visible vertical Y-axis title (`Count`, `Value`, or the data label) is the c
 
 `GraphicsInputFileLoader` and `GraphicsSceneFileLoader` load supported images, CSV ranges, scalar depth rasters, point clouds, and meshes. Long-running loads use worker execution and stale-result rejection. File parsing preserves topology and invalid values and must bound allocation before materializing large input.
 
+`GraphicsImageFileWriter` owns the 2D Save path. It writes the full-resolution source representation rather than the zoomed or color-layer display view. PNG, TIFF, PGM, and PPM are lossless where their source precision is representable; BMP is uncompressed, and JPEG uses a high-quality lossy encode. TIFF uses libtiff when available and otherwise falls back to a Qt TIFF writer. `MultiSourceImageBackend::hasDisplayableImage()` includes pending active-source input, so the toolbar Save action becomes available as soon as `setImage()` accepts an image, before deferred presentation applies it. Save result messages use the host-installed `GraphicsEngineMessageBox` presenter and fall back to Qt message boxes when no host presenter is installed.
+
 ## Dependency Boundary
 
 `GraphicsEngine::Contracts` is an `INTERFACE` target over the neutral headers and their Qt6::Gui requirement. It has no Qt Widgets, VTK, OpenGL, or OpenMP link edge. Full `GraphicsEngine::GraphicsEngine` consumes the contracts target and retains the presentation dependencies; its renderer OpenMP runtime is private. Optional device adapters link the contracts target, and adapters that contain their own OpenMP conversion loops declare that requirement privately.

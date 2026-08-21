@@ -9,6 +9,7 @@ GraphicsEngine is a C++17 Qt 6 visualization library for native 2D images, organ
 - Accept snapshot or explicit patch updates through `GraphicsScene3D`.
 - Admit live frames through bounded Ordered, LatestOnly, or Strict presentation policies.
 - Load supported image, point-cloud, mesh, CSV range, and scalar depth files.
+- Save full-resolution 2D images as PNG, TIFF, BMP, JPEG, and available portable-map/WebP/GIF formats.
 - Provide line profile, projection, histogram, statistics, and one rotatable Rectangle analysis region model, plus color and render controls.
 
 ## Requirements
@@ -17,7 +18,7 @@ GraphicsEngine is a C++17 Qt 6 visualization library for native 2D images, organ
 - Qt 6.4 or newer with Gui for the contracts target; the full visualization target additionally requires Widgets, Xml, Concurrent, OpenGL, and OpenGLWidgets.
 - VTK with the Qt/OpenGL, data-model, rendering, and geometry/image I/O modules requested by `CMakeLists.txt`.
 - OpenMP C++ support for the full visualization target. The contracts target does not export OpenMP.
-- Optional TIFF development files for TIFF loading.
+- Optional TIFF development files for TIFF loading and lossless TIFF saving.
 
 ## Integration
 
