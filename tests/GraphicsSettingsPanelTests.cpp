@@ -4,10 +4,12 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QGroupBox>
 #include <QLabel>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QSizePolicy>
 #include <QTabWidget>
 #include <QToolButton>
 #include <QtTest/QtTest>
@@ -91,6 +93,34 @@ private slots:
         QVERIFY(lengthUnit->findText(QStringLiteral("Millimeter (mm)")) >= 0);
         QVERIFY(lengthUnit->findText(QStringLiteral("Micrometer (µm)")) >= 0);
         QCOMPARE(panel.minimumWidth(), 288);
+
+        const auto formLayoutNames = {
+            QStringLiteral("GraphicsSettingsMeasurementUnitFormLayout"),
+            QStringLiteral("GraphicsSettingsColorMappingFormLayout"),
+            QStringLiteral("GraphicsSettingsRainbowRangeFormLayout"),
+            QStringLiteral("GraphicsSettingsSurfaceRenderingFormLayout"),
+            QStringLiteral("GraphicsSettingsPointCloudRenderingFormLayout")
+        };
+        for (const QString& name : formLayoutNames)
+        {
+            const auto* form = panel.findChild<QFormLayout*>(name);
+            QVERIFY2(form != nullptr, qPrintable(name));
+            QCOMPARE(form->fieldGrowthPolicy(), QFormLayout::AllNonFixedFieldsGrow);
+        }
+
+        const auto formComboNames = {
+            QStringLiteral("GraphicsSettingsLengthDisplayUnit"),
+            QStringLiteral("GraphicsSettingsColorMappingColorBy"),
+            QStringLiteral("GraphicsSettingsColorMappingRainbowField"),
+            QStringLiteral("GraphicsSettingsRainbowRangeMode"),
+            QStringLiteral("GraphicsSettingsRainbowRangeField")
+        };
+        for (const QString& name : formComboNames)
+        {
+            const auto* combo = panel.findChild<QComboBox*>(name);
+            QVERIFY2(combo != nullptr, qPrintable(name));
+            QCOMPARE(combo->sizePolicy().horizontalPolicy(), QSizePolicy::Expanding);
+        }
 
         const auto scalarSpinBoxes = panel.findChildren<QDoubleSpinBox*>();
         QVERIFY(!scalarSpinBoxes.isEmpty());

@@ -54,6 +54,11 @@ void addEnumItem(QComboBox* combo, const QString& label, const int value)
     combo->addItem(label, value);
 }
 
+/**
+ * @brief Configures a form combo box to consume the available horizontal width.
+ * @param combo Combo box whose size policy and content sizing are configured.
+ * @note The form layout controls the final width so long labels do not widen the scroll page.
+ */
 void configureFormCombo(QComboBox* combo)
 {
     if (combo == nullptr)
@@ -66,8 +71,22 @@ void configureFormCombo(QComboBox* combo)
     combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     combo->setMinimumContentsLength(0);
     QSizePolicy policy = combo->sizePolicy();
-    policy.setHorizontalPolicy(QSizePolicy::Ignored);
+    policy.setHorizontalPolicy(QSizePolicy::Expanding);
     combo->setSizePolicy(policy);
+}
+
+/**
+ * @brief Configures a form layout to grow non-fixed field widgets horizontally.
+ * @param form Form layout whose field growth policy is configured.
+ */
+void configureFormLayout(QFormLayout* form)
+{
+    if (form == nullptr)
+    {
+        return;
+    }
+
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
 }
 
 QDoubleSpinBox* createScalarSpinBox(QWidget* parent)
@@ -299,6 +318,7 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
 
     auto* measurementForm = new QFormLayout();
     measurementForm->setObjectName(QStringLiteral("GraphicsSettingsMeasurementUnitFormLayout"));
+    configureFormLayout(measurementForm);
     measurementLayout->addLayout(measurementForm);
     m_lengthDisplayUnit = new QComboBox(measurementSection);
     m_lengthDisplayUnit->setObjectName(QStringLiteral("GraphicsSettingsLengthDisplayUnit"));
@@ -334,6 +354,7 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
 
     m_rainbowRangeForm = new QFormLayout();
     m_rainbowRangeForm->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeFormLayout"));
+    configureFormLayout(m_rainbowRangeForm);
     rainbowLayout->addLayout(m_rainbowRangeForm);
     m_rainbowRangeMode = new QComboBox(rainbowSection);
     m_rainbowRangeMode->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeMode"));
@@ -428,6 +449,7 @@ QWidget* GraphicsSettingsPanel::createMappingEditor(const QString& objectName,
 
     auto* colorForm = new QFormLayout();
     colorForm->setObjectName(objectName + QStringLiteral("FormLayout"));
+    configureFormLayout(colorForm);
     layout->addLayout(colorForm);
     controls.form = colorForm;
     controls.colorBy = new QComboBox(section);
@@ -504,6 +526,7 @@ QWidget* GraphicsSettingsPanel::createSurfacePage(QWidget* parent)
     renderingLayout->addWidget(sectionTitle);
     auto* form = new QFormLayout();
     form->setObjectName(QStringLiteral("GraphicsSettingsSurfaceRenderingFormLayout"));
+    configureFormLayout(form);
     renderingLayout->addLayout(form);
     m_surfaceShading = new QComboBox(rendering);
     m_surfaceShading->setObjectName(QStringLiteral("GraphicsSettingsSurfaceShading"));
@@ -562,6 +585,7 @@ QWidget* GraphicsSettingsPanel::createPointCloudPage(QWidget* parent)
     renderingLayout->addWidget(sectionTitle);
     auto* form = new QFormLayout();
     form->setObjectName(QStringLiteral("GraphicsSettingsPointCloudRenderingFormLayout"));
+    configureFormLayout(form);
     renderingLayout->addLayout(form);
     m_pointSize = createScalarSpinBox(rendering);
     m_pointSize->setObjectName(QStringLiteral("GraphicsSettingsPointCloudPointSize"));
