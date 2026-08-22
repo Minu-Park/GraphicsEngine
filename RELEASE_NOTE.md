@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Made Graphics Settings form controls expand into the available panel width when no camera data is present.
 - Enabled the 2D Save action immediately when `setImage()` accepts a displayable QImage or native image, including deferred presentation paths.
 - Routed 2D save result messages through a host presenter, retaining a plain Qt fallback for standalone module use.
 - Added explicit titles to themed save success and failure messages.
