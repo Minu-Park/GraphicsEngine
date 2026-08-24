@@ -11,6 +11,7 @@
 #include "engine/GraphicsSceneTypes.h"
 
 #include <QColor>
+#include <QDateTime>
 #include <QLine>
 #include <QMetaType>
 #include <QPoint>
@@ -162,6 +163,9 @@ struct AnalysisData
 {
     AnalysisMode mode = AnalysisMode::LineProfile;
     QString title;
+    // Local time when a result was accepted for presentation. This is used by
+    // retained Statistics rows and may remain invalid for other analysis data.
+    QDateTime resultTime;
     QString xLabel;
     QString yLabel;
     // Series/statistics values are stored in these units when present. The

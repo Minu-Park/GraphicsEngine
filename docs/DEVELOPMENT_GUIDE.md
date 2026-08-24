@@ -28,6 +28,7 @@ Focused test targets are:
 - `GraphicsEngineRenderOptionsTests`
 - `GraphicsEngineSettingsPanelTests`
 - `GraphicsEnginePlotViewWidgetTests`
+- `GraphicsEngineAnalysisPanelManagerTests`
 - `GraphicsEngineVtkViewWidgetTests`
 
 Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offscreen suite does not establish native OpenGL composition, GPU-driver behavior, or visual acceptance.

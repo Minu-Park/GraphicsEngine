@@ -1,7 +1,12 @@
 #include "StatisticsTableWidget.h"
 
 #include <QAbstractItemView>
+#include <QAction>
+#include <QContextMenuEvent>
+#include <QDateTime>
+#include <QEvent>
 #include <QHeaderView>
+#include <QMenu>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
@@ -10,6 +15,8 @@
 
 namespace
 {
+constexpr int kStandardDeviationColumn = 7;
+
 /**
  * @brief Formats the source-qualified region label shown in the shared table.
  * @param data Analysis result owning the displayed region.
@@ -60,6 +67,20 @@ namespace
     }
     return QStringLiteral("Analysis");
 }
+
+/**
+ * @brief Formats the time at which a retained result entered the table.
+ * @param data Analysis result containing the presentation time.
+ * @return Local date and time with millisecond precision, or an empty string when unavailable.
+ */
+[[nodiscard]] QString resultTimeLabel(const AnalysisData& data)
+{
+    if (!data.resultTime.isValid())
+    {
+        return {};
+    }
+    return data.resultTime.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+}
 }
 
 StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
@@ -67,12 +88,35 @@ StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
     , m_table(new QTableWidget(this))
 {
     m_table->setObjectName(QStringLiteral("AnalysisStatisticsTable"));
+    m_table->viewport()->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_table->installEventFilter(this);
+    m_table->viewport()->installEventFilter(this);
+
+    connect(m_table,
+            &QTableWidget::cellPressed,
+            this,
+            [this](const int row, const int column)
+            {
+                if (row < 0)
+                {
+                    return;
+                }
+                m_table->setCurrentCell(row, column);
+                m_table->selectRow(row);
+            });
+
+    m_clearAction = new QAction(tr("Clear"), m_table);
+    m_clearAction->setObjectName(QStringLiteral("AnalysisStatisticsClearAction"));
+
+    m_deleteAction = new QAction(tr("Delete"), m_table);
+    m_deleteAction->setObjectName(QStringLiteral("AnalysisStatisticsDeleteAction"));
+
     auto* layout = new QVBoxLayout(this);
     layout->setObjectName(QStringLiteral("AnalysisStatisticsTableLayout"));
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_table);
 
-    m_table->setColumnCount(8);
+    m_table->setColumnCount(9);
     m_table->setHorizontalHeaderLabels({
         tr("Region"),
         tr("Tool"),
@@ -81,12 +125,14 @@ StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
         tr("Min"),
         tr("Max"),
         tr("Average"),
-        tr("Standard Deviation")
+        tr("Standard Deviation"),
+        tr("Time")
     });
     m_table->horizontalHeader()->setStretchLastSection(false);
     m_table->verticalHeader()->setVisible(false);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_table->setSelectionMode(QAbstractItemView::NoSelection);
+    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_table->setSelectionMode(QAbstractItemView::SingleSelection);
 }
 
 void StatisticsTableWidget::setAnalysisData(const AnalysisData& data)
@@ -97,7 +143,26 @@ void StatisticsTableWidget::setAnalysisData(const AnalysisData& data)
 void StatisticsTableWidget::setEntries(const QVector<AnalysisData>& entries,
                                        const AnalysisRegionKey& activeRegionKey)
 {
-    m_sourceEntries = entries;
+    const QDateTime fallbackResultTime = QDateTime::currentDateTime();
+    QVector<AnalysisData> rowEntries;
+    for (const AnalysisData& entry : entries)
+    {
+        AnalysisData baseEntry = entry;
+        if (!baseEntry.resultTime.isValid())
+        {
+            baseEntry.resultTime = fallbackResultTime;
+        }
+
+        for (const AnalysisStatistics& statistic : entry.statistics)
+        {
+            AnalysisData rowEntry = baseEntry;
+            rowEntry.statistics.clear();
+            rowEntry.statistics.push_back(statistic);
+            rowEntries.push_back(rowEntry);
+        }
+    }
+    m_sourceEntries = rowEntries;
+
     m_activeRegionKey = activeRegionKey;
     if (m_sourceEntries.isEmpty())
     {
@@ -118,6 +183,46 @@ void StatisticsTableWidget::setEntries(const QVector<AnalysisData>& entries,
         }
     }
     rebuildDisplayedData();
+}
+
+void StatisticsTableWidget::clearEntries()
+{
+    m_sourceEntries.clear();
+    m_displayEntries.clear();
+    m_activeRegionKey = {};
+    rebuildDisplayedData();
+    emit clearRequested();
+}
+
+void StatisticsTableWidget::removeEntryAt(const int row)
+{
+    if (row < 0 || row >= static_cast<int>(m_sourceEntries.size()))
+    {
+        return;
+    }
+
+    m_sourceEntries.removeAt(row);
+    if (m_sourceEntries.isEmpty())
+    {
+        m_activeRegionKey = {};
+    }
+    else
+    {
+        const auto activeEntry = std::find_if(
+            m_sourceEntries.cbegin(),
+            m_sourceEntries.cend(),
+            [this](const AnalysisData& data)
+            {
+                return data.region.key() == m_activeRegionKey;
+            });
+        if (activeEntry == m_sourceEntries.cend())
+        {
+            m_activeRegionKey = m_sourceEntries.front().region.key();
+        }
+    }
+
+    rebuildDisplayedData();
+    emit entryRemoved(row);
 }
 
 void StatisticsTableWidget::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
@@ -179,7 +284,8 @@ void StatisticsTableWidget::rebuildDisplayedData()
                 QString::number(stats.minimum, 'g', 8),
                 QString::number(stats.maximum, 'g', 8),
                 QString::number(stats.mean, 'g', 8),
-                QString::number(stats.stddev, 'g', 8)
+                QString::number(stats.stddev, 'g', 8),
+                resultTimeLabel(data)
             };
 
             m_table->insertRow(row);
@@ -194,5 +300,68 @@ void StatisticsTableWidget::rebuildDisplayedData()
     auto* const header = m_table->horizontalHeader();
     header->setStretchLastSection(false);
     m_table->resizeColumnsToContents();
-    header->setSectionResizeMode(m_table->columnCount() - 1, QHeaderView::Stretch);
+    header->setSectionResizeMode(kStandardDeviationColumn, QHeaderView::Stretch);
+    updateClearActionState();
+}
+
+void StatisticsTableWidget::updateClearActionState()
+{
+    if (m_clearAction != nullptr)
+    {
+        m_clearAction->setEnabled(m_table->rowCount() > 0);
+    }
+    if (m_deleteAction != nullptr)
+    {
+        m_deleteAction->setEnabled(false);
+    }
+}
+
+bool StatisticsTableWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    if ((watched == m_table || watched == m_table->viewport())
+        && event != nullptr
+        && event->type() == QEvent::ContextMenu)
+    {
+        const auto* const contextEvent = static_cast<const QContextMenuEvent*>(event);
+        const QPoint globalPosition = contextEvent->globalPos();
+        const QPoint viewportPosition = m_table->viewport()->mapFromGlobal(globalPosition);
+        showContextMenu(viewportPosition, globalPosition);
+        return true;
+    }
+
+    return QWidget::eventFilter(watched, event);
+}
+
+void StatisticsTableWidget::showContextMenu(const QPoint& position, const QPoint& globalPosition)
+{
+    const int contextRow = m_table->rowAt(position.y());
+    if (contextRow >= 0)
+    {
+        const int contextColumn = m_table->columnAt(position.x());
+        m_table->setCurrentCell(contextRow, contextColumn >= 0 ? contextColumn : 0);
+        m_table->selectRow(contextRow);
+    }
+    else
+    {
+        m_table->clearSelection();
+        m_table->setCurrentCell(-1, -1);
+    }
+
+    m_deleteAction->setEnabled(contextRow >= 0);
+    m_clearAction->setEnabled(m_table->rowCount() > 0);
+
+    QMenu menu(m_table);
+    menu.addAction(m_deleteAction);
+    menu.addAction(m_clearAction);
+    const QAction* const selectedAction = menu.exec(globalPosition);
+    if (selectedAction == m_deleteAction)
+    {
+        removeEntryAt(contextRow);
+    }
+    else if (selectedAction == m_clearAction)
+    {
+        clearEntries();
+    }
+
+    updateClearActionState();
 }

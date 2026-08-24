@@ -3,6 +3,7 @@
 #include "graphics/plot/PlotViewWidget.h"
 #include "graphics/plot/StatisticsTableWidget.h"
 
+#include <QDateTime>
 #include <QTabWidget>
 #include <QTabBar>
 #include <QDebug>
@@ -101,7 +102,11 @@ void AnalysisPanelManager::show(const AnalysisData& data)
                       << ", statistics=" << data.statistics.size();
     if (data.mode == AnalysisMode::Statistics)
     {
-        upsertStatisticsEntry(data);
+        if (data.statistics.isEmpty())
+        {
+            return;
+        }
+        appendStatisticsEntry(data);
     }
 
     const bool tracksRegion = data.region.id != 0;
@@ -395,26 +400,7 @@ AnalysisTabKey AnalysisPanelManager::regionTabKey(const AnalysisMode mode,
 
 QVector<AnalysisData> AnalysisPanelManager::statisticsEntries() const
 {
-    QVector<AnalysisData> entries;
-    entries.reserve(m_statisticsEntries.size());
-    for (const AnalysisData& data : m_statisticsEntries)
-    {
-        entries.push_back(data);
-    }
-
-    std::sort(entries.begin(), entries.end(), [](const AnalysisData& left, const AnalysisData& right)
-    {
-        if (left.region.sourceId != right.region.sourceId)
-        {
-            return left.region.sourceId < right.region.sourceId;
-        }
-        if (left.region.id != right.region.id)
-        {
-            return left.region.id < right.region.id;
-        }
-        return static_cast<int>(left.mode) < static_cast<int>(right.mode);
-    });
-    return entries;
+    return m_statisticsEntries;
 }
 
 void AnalysisPanelManager::ensureStatisticsTab()
@@ -427,32 +413,38 @@ void AnalysisPanelManager::ensureStatisticsTab()
     auto* statistics = new StatisticsTableWidget(m_tabs);
     const int index = m_tabs->addTab(statistics, uniqueTabTitle(tr("Statistics")));
     addTabCloseButton(index, statistics);
+    connect(statistics,
+            &StatisticsTableWidget::clearRequested,
+            this,
+            &AnalysisPanelManager::clearStatisticsEntries);
+    connect(statistics,
+            &StatisticsTableWidget::entryRemoved,
+            this,
+            &AnalysisPanelManager::removeStatisticsEntryAt);
     m_statisticsWidget = statistics;
 }
 
-void AnalysisPanelManager::upsertStatisticsEntry(const AnalysisData& data)
+void AnalysisPanelManager::appendStatisticsEntry(const AnalysisData& data)
 {
     if (data.mode != AnalysisMode::Statistics)
     {
         return;
     }
 
-    const AnalysisTabKey key = regionTabKey(data.mode, data.region.key());
     if (data.statistics.isEmpty())
     {
-        m_statisticsEntries.remove(key);
-        if (m_statisticsEntries.isEmpty())
-        {
-            closeStatisticsTab();
-        }
-        else
-        {
-            refreshStatisticsWidget({});
-        }
         return;
     }
 
-    m_statisticsEntries.insert(key, data);
+    const QDateTime resultTime = QDateTime::currentDateTime();
+    for (const AnalysisStatistics& statistic : data.statistics)
+    {
+        AnalysisData retainedData = data;
+        retainedData.resultTime = resultTime;
+        retainedData.statistics.clear();
+        retainedData.statistics.push_back(statistic);
+        m_statisticsEntries.push_back(retainedData);
+    }
     ensureStatisticsTab();
     refreshStatisticsWidget(data.region.key());
 }
@@ -486,7 +478,7 @@ void AnalysisPanelManager::removeStatisticsEntries(const AnalysisRegionKey& regi
 {
     for (auto it = m_statisticsEntries.begin(); it != m_statisticsEntries.end();)
     {
-        if (it.key().region == regionKey)
+        if (it->region.key() == regionKey)
         {
             it = m_statisticsEntries.erase(it);
         }
@@ -504,6 +496,29 @@ void AnalysisPanelManager::removeStatisticsEntries(const AnalysisRegionKey& regi
     {
         refreshStatisticsWidget({});
     }
+}
+
+void AnalysisPanelManager::clearStatisticsEntries()
+{
+    m_statisticsEntries.clear();
+    emitActiveRegion();
+}
+
+void AnalysisPanelManager::removeStatisticsEntryAt(const int row)
+{
+    if (row < 0 || row >= static_cast<int>(m_statisticsEntries.size()))
+    {
+        return;
+    }
+
+    m_statisticsEntries.removeAt(row);
+    if (m_statisticsEntries.isEmpty())
+    {
+        emitActiveRegion();
+        return;
+    }
+
+    refreshStatisticsWidget({});
 }
 
 void AnalysisPanelManager::closeStatisticsTab()

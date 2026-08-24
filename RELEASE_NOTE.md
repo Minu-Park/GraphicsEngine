@@ -1,14 +1,16 @@
 # GraphicsEngine Release Note
 
-## Unreleased
+## v1.4.0
 
+- Made libtiff a required GraphicsEngine build dependency so 8/16-bit TIFF input and lossless TIFF output cannot be silently disabled.
+- Statistics results are now retained in output order as new rows with their local result time; left-click and right-click target the full output row, right-clicking a row provides Delete for that row, and Clear removes all retained entries.
 - Exposed completed native-tile presentation state to the status chrome so consumers can distinguish the active tiled path from Fit and full-image presentation without introducing a mode toggle.
 - Added deterministic offscreen coverage for source-qualified analysis tabs and statistics entries with equal region IDs, plus a mixed scene patch that sets, keeps, and clears distinct resources atomically.
 - Made Graphics Settings form controls expand into the available panel width when no camera data is present.
 - Enabled the 2D Save action immediately when `setImage()` accepts a displayable QImage or native image, including deferred presentation paths.
 - Routed 2D save result messages through a host presenter, retaining a plain Qt fallback for standalone module use.
 - Added explicit titles to themed save success and failure messages.
-- Implemented full-resolution 2D image saving with explicit PNG, TIFF, BMP, JPEG, portable-map, and runtime-available WebP/GIF writers; TIFF uses libtiff when available and missing file extensions default to PNG.
+- Implemented full-resolution 2D image saving with explicit PNG, TIFF, BMP, JPEG, portable-map, and runtime-available WebP/GIF writers; TIFF uses the required libtiff dependency and missing file extensions default to PNG.
 - Removed repetitive ImageViewBackend informational logs from normal image presentation transitions.
 - Restored Qt's default dirty-region padding for 2D cosmetic Line and Rectangle overlays while retaining minimal viewport updates, preventing prior edge pixels from remaining visible after movement.
 
