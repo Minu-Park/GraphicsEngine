@@ -13,6 +13,8 @@
 #include <QWidget>
 
 class QTableWidget;
+class QAction;
+class QEvent;
 
 class StatisticsTableWidget final : public QWidget
 {
@@ -33,14 +35,57 @@ public:
      */
     void setEntries(const QVector<AnalysisData>& entries,
                     const AnalysisRegionKey& activeRegionKey = {});
+    /**
+     * @brief Clears the locally retained statistics entries.
+     *
+     * Emits clearRequested so an owning panel can discard its source entries
+     * as well.
+     */
+    void clearEntries();
+    /**
+     * @brief Removes one retained table row.
+     * @param row Zero-based row index to remove.
+     *
+     * Emits entryRemoved after the local table state is updated so an owning
+     * panel can remove the matching retained result.
+     */
+    void removeEntryAt(int row);
     void setLengthDisplayUnit(GraphicsLengthDisplayUnit unit);
     /** @brief Returns the source-qualified region identity of the active table entry. */
     [[nodiscard]] AnalysisRegionKey analysisRegionKey() const;
 
+protected:
+    /**
+     * @brief Intercepts viewport context-menu events before Qt's default handling.
+     * @param watched Object receiving the event.
+     * @param event Event to inspect.
+     * @return True when the Statistics context menu consumed the event.
+     */
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+signals:
+    /** @brief Requests that the owner discard all retained Statistics results. */
+    void clearRequested();
+    /**
+     * @brief Reports the retained row removed from the local table.
+     * @param row Zero-based output-order row that was removed.
+     */
+    void entryRemoved(int row);
+
 private:
     void rebuildDisplayedData();
+    /** @brief Enables or disables the table's context-menu Clear action. */
+    void updateClearActionState();
+    /**
+     * @brief Shows row-scoped Delete and table-scoped Clear actions.
+     * @param position Viewport position at which the context menu was requested.
+     * @param globalPosition Screen position at which the context menu should open.
+     */
+    void showContextMenu(const QPoint& position, const QPoint& globalPosition);
 
     QTableWidget* m_table = nullptr;
+    QAction* m_clearAction = nullptr;
+    QAction* m_deleteAction = nullptr;
     QVector<AnalysisData> m_sourceEntries;
     QVector<AnalysisData> m_displayEntries;
     AnalysisRegionKey m_activeRegionKey;

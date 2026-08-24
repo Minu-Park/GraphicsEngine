@@ -164,35 +164,47 @@ if(WIN32)
     endif()
 endif()
 
-find_package(TIFF QUIET)
-if(TIFF_FOUND)
-    set(CMAKE_REQUIRED_LIBRARIES TIFF::TIFF)
-    set(CMAKE_REQUIRED_INCLUDES ${TIFF_INCLUDE_DIRS})
-    check_cxx_source_compiles("
-        #include <tiffio.h>
-        int main()
-        {
-            TIFF* tiff = TIFFOpen(\"__graphicsengine_tiff_probe_missing__.tiff\", \"r\");
-            if (tiff != nullptr)
-            {
-                TIFFClose(tiff);
-            }
-            return 0;
-        }
-    " GRAPHICSENGINE_TIFF_LINKS)
-    unset(CMAKE_REQUIRED_LIBRARIES)
-    unset(CMAKE_REQUIRED_INCLUDES)
-
-    if(GRAPHICSENGINE_TIFF_LINKS)
-        target_compile_definitions(GraphicsEngine PRIVATE GRAPHICSENGINE_HAS_TIFF=1)
-        target_link_libraries(GraphicsEngine PRIVATE TIFF::TIFF)
-        message(STATUS "TIFF image loading enabled")
-    else()
-        message(WARNING "TIFF found but link probe failed; TIFF image loading disabled")
-    endif()
-else()
-    message(STATUS "TIFF not found; TIFF image loading disabled")
+set(GRAPHICSENGINE_TIFF_ROOT "" CACHE PATH
+    "Root directory of the required libtiff installation.")
+if(GRAPHICSENGINE_TIFF_ROOT)
+    list(PREPEND CMAKE_PREFIX_PATH "${GRAPHICSENGINE_TIFF_ROOT}")
 endif()
+
+find_package(TIFF REQUIRED)
+if(NOT TIFF_FOUND OR NOT TARGET TIFF::TIFF)
+    message(FATAL_ERROR
+        "[GraphicsEngine] libtiff was not provided a usable TIFF::TIFF target.")
+endif()
+set(CMAKE_REQUIRED_LIBRARIES TIFF::TIFF)
+if(TIFF_INCLUDE_DIRS)
+    set(CMAKE_REQUIRED_INCLUDES ${TIFF_INCLUDE_DIRS})
+elseif(TIFF_INCLUDE_DIR)
+    set(CMAKE_REQUIRED_INCLUDES ${TIFF_INCLUDE_DIR})
+endif()
+check_cxx_source_compiles("
+    #include <tiffio.h>
+    int main()
+    {
+        TIFF* tiff = TIFFOpen(\"__graphicsengine_tiff_probe_missing__.tiff\", \"r\");
+        if (tiff != nullptr)
+        {
+            TIFFClose(tiff);
+        }
+        return 0;
+    }
+" GRAPHICSENGINE_TIFF_LINKS)
+unset(CMAKE_REQUIRED_LIBRARIES)
+unset(CMAKE_REQUIRED_INCLUDES)
+
+if(NOT GRAPHICSENGINE_TIFF_LINKS)
+    message(FATAL_ERROR
+        "[GraphicsEngine] libtiff was found but could not be compiled and linked. "
+        "Provide a compatible TIFF installation through GRAPHICSENGINE_TIFF_ROOT or CMAKE_PREFIX_PATH.")
+endif()
+
+target_compile_definitions(GraphicsEngine PRIVATE GRAPHICSENGINE_HAS_TIFF=1)
+target_link_libraries(GraphicsEngine PRIVATE TIFF::TIFF)
+message(STATUS "TIFF image loading enabled")
 
 target_include_directories(GraphicsEngine
     PUBLIC

@@ -18,7 +18,8 @@ GraphicsEngine is a C++17 Qt 6 visualization library for native 2D images, organ
 - Qt 6.4 or newer with Gui for the contracts target; the full visualization target additionally requires Widgets, Xml, Concurrent, OpenGL, and OpenGLWidgets.
 - VTK with the Qt/OpenGL, data-model, rendering, and geometry/image I/O modules requested by `CMakeLists.txt`.
 - OpenMP C++ support for the full visualization target. The contracts target does not export OpenMP.
-- Optional TIFF development files for TIFF loading and lossless TIFF saving.
+- libtiff development files are required for TIFF loading and lossless TIFF saving.
+  Set `GRAPHICSENGINE_TIFF_ROOT` or add the installation prefix to `CMAKE_PREFIX_PATH`.
 
 ## Integration
 

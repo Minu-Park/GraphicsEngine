@@ -2,9 +2,16 @@
 #include "graphics/plot/PlotViewWidget.h"
 #include "graphics/plot/StatisticsTableWidget.h"
 
+#include <QAction>
+#include <QAbstractItemView>
+#include <QApplication>
+#include <QContextMenuEvent>
+#include <QDateTime>
 #include <QHeaderView>
+#include <QMenu>
 #include <QTableWidget>
 #include <QTabWidget>
+#include <QTimer>
 #include <QWidget>
 #include <QtTest/QtTest>
 
@@ -60,11 +67,16 @@ private slots:
         QCOMPARE(table->item(0, 1)->text(), QStringLiteral("Statistics"));
         QCOMPARE(table->item(1, 0)->text(), QStringLiteral("camera / R2"));
         QCOMPARE(table->item(1, 1)->text(), QStringLiteral("Statistics"));
+        QCOMPARE(table->horizontalHeaderItem(8)->text(), QStringLiteral("Time"));
+        QVERIFY(QDateTime::fromString(
+                    table->item(0, 8)->text(), QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"))
+                    .isValid());
 
         statisticsData.statistics[0].mean = 9.0;
         manager.show(statisticsData);
-        QCOMPARE(table->rowCount(), 2);
-        QCOMPARE(table->item(0, 6)->text(), QStringLiteral("9"));
+        QCOMPARE(table->rowCount(), 3);
+        QCOMPARE(table->item(2, 0)->text(), QStringLiteral("camera / L1"));
+        QCOMPARE(table->item(2, 6)->text(), QStringLiteral("9"));
 
         manager.closeRegion({QStringLiteral("camera"), 1});
         QCOMPARE(table->rowCount(), 1);
@@ -141,9 +153,10 @@ private slots:
 
         left.statistics[0].mean = 9.0;
         manager.show(left);
-        QCOMPARE(table->rowCount(), 2);
-        QCOMPARE(table->item(0, 6)->text(), QStringLiteral("9"));
+        QCOMPARE(table->rowCount(), 3);
+        QCOMPARE(table->item(0, 6)->text(), QStringLiteral("2"));
         QCOMPARE(table->item(1, 6)->text(), QStringLiteral("3"));
+        QCOMPARE(table->item(2, 6)->text(), QStringLiteral("9"));
 
         manager.closeRegion(left.region.key());
         QCOMPARE(table->rowCount(), 1);
@@ -151,7 +164,7 @@ private slots:
         QCOMPARE(table->item(0, 6)->text(), QStringLiteral("3"));
     }
 
-    void defaultSourceAliasesReplaceRectangleStatistics()
+    void defaultSourceAliasesAccumulateRectangleStatistics()
     {
         QWidget host;
         AnalysisPanelManager manager(&host);
@@ -173,9 +186,11 @@ private slots:
         QVERIFY(statistics != nullptr);
         auto* const table = statistics->findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
         QVERIFY(table != nullptr);
-        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->rowCount(), 2);
         QCOMPARE(table->item(0, 0)->text(), QStringLiteral("R1"));
-        QCOMPARE(table->item(0, 6)->text(), QStringLiteral("6"));
+        QCOMPARE(table->item(1, 0)->text(), QStringLiteral("R1"));
+        QCOMPARE(table->item(0, 6)->text(), QStringLiteral("3"));
+        QCOMPARE(table->item(1, 6)->text(), QStringLiteral("6"));
     }
 
     void standardDeviationColumnFillsRemainingWidth()
@@ -194,10 +209,152 @@ private slots:
 
         auto* const table = widget.findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
         QVERIFY(table != nullptr);
-        const int lastColumn = table->columnCount() - 1;
-        QVERIFY(table->columnWidth(lastColumn) > 300);
-        QVERIFY(table->columnWidth(lastColumn) > table->columnWidth(lastColumn - 1));
-        QCOMPARE(table->horizontalHeader()->sectionSize(lastColumn), table->columnWidth(lastColumn));
+        const int standardDeviationColumn = table->columnCount() - 2;
+        QVERIFY(table->columnWidth(standardDeviationColumn) > 300);
+        QVERIFY(table->columnWidth(standardDeviationColumn) > table->columnWidth(standardDeviationColumn - 1));
+        QCOMPARE(table->horizontalHeader()->sectionSize(standardDeviationColumn),
+                 table->columnWidth(standardDeviationColumn));
+    }
+
+    void statisticsContextClearRemovesRetainedEntries()
+    {
+        QWidget host;
+        AnalysisPanelManager manager(&host);
+
+        AnalysisData data;
+        data.mode = AnalysisMode::Statistics;
+        data.title = QStringLiteral("Statistics");
+        data.region.id = 1;
+        data.region.shape = AnalysisRegionShape::Rectangle;
+        data.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5});
+        manager.show(data);
+
+        auto* const statistics = manager.widget()->findChild<StatisticsTableWidget*>();
+        QVERIFY(statistics != nullptr);
+        auto* const table = statistics->findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
+        QVERIFY(table != nullptr);
+        auto* const clearAction = table->findChild<QAction*>(QStringLiteral("AnalysisStatisticsClearAction"));
+        QVERIFY(clearAction != nullptr);
+        auto* const deleteAction = table->findChild<QAction*>(QStringLiteral("AnalysisStatisticsDeleteAction"));
+        QVERIFY(deleteAction != nullptr);
+        QCOMPARE(table->viewport()->contextMenuPolicy(), Qt::CustomContextMenu);
+        QCOMPARE(table->selectionBehavior(), QAbstractItemView::SelectRows);
+        QCOMPARE(table->selectionMode(), QAbstractItemView::SingleSelection);
+        QVERIFY(clearAction->isEnabled());
+        QVERIFY(!deleteAction->isEnabled());
+
+        statistics->clearEntries();
+        QCOMPARE(table->rowCount(), 0);
+        QVERIFY(manager.widget()->findChild<StatisticsTableWidget*>() == statistics);
+
+        manager.show(data);
+        QCOMPARE(table->rowCount(), 1);
+    }
+
+    void statisticsDeleteRemovesOneRetainedEntry()
+    {
+        QWidget host;
+        AnalysisPanelManager manager(&host);
+
+        AnalysisData first;
+        first.mode = AnalysisMode::Statistics;
+        first.title = QStringLiteral("Statistics");
+        first.region.id = 1;
+        first.region.shape = AnalysisRegionShape::Rectangle;
+        first.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5});
+        manager.show(first);
+
+        AnalysisData second = first;
+        second.statistics[0].mean = 6.0;
+        manager.show(second);
+
+        auto* const statistics = manager.widget()->findChild<StatisticsTableWidget*>();
+        QVERIFY(statistics != nullptr);
+        auto* const table = statistics->findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
+        QVERIFY(table != nullptr);
+        QCOMPARE(table->rowCount(), 2);
+
+        manager.widget()->resize(800, 400);
+        manager.widget()->show();
+        QApplication::processEvents();
+
+        const QRect firstCell = table->visualItemRect(table->item(0, 0));
+        QVERIFY(firstCell.isValid());
+        QTest::mouseClick(
+            table->viewport(),
+            Qt::LeftButton,
+            Qt::NoModifier,
+            table->visualItemRect(table->item(1, 0)).center());
+        QCOMPARE(table->selectionModel()->selectedRows().size(), 1);
+        QCOMPARE(table->selectionModel()->selectedRows().front().row(), 1);
+        QCOMPARE(table->selectedItems().size(), table->columnCount());
+
+        bool menuOpened = false;
+        bool deleteRequested = false;
+        QTimer::singleShot(0,
+                           [&]
+                           {
+                               auto* const menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                               if (menu == nullptr)
+                               {
+                                   return;
+                               }
+                               menuOpened = true;
+                               for (QAction* const action : menu->actions())
+                               {
+                                   if (action->objectName() == QStringLiteral("AnalysisStatisticsDeleteAction"))
+                                   {
+                                       menu->setActiveAction(action);
+                                       QTest::keyClick(menu, Qt::Key_Return);
+                                       deleteRequested = true;
+                                       return;
+                                   }
+                               }
+                           });
+        const QPoint globalPosition = table->viewport()->mapToGlobal(firstCell.center());
+        QContextMenuEvent contextEvent(
+            QContextMenuEvent::Mouse,
+            firstCell.center(),
+            globalPosition);
+        QApplication::sendEvent(table->viewport(), &contextEvent);
+        QVERIFY(menuOpened);
+        QVERIFY(deleteRequested);
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->item(0, 6)->text(), QStringLiteral("6"));
+
+        const QRect remainingCell = table->visualItemRect(table->item(0, 0));
+        QVERIFY(remainingCell.isValid());
+        bool clearRequested = false;
+        QTimer::singleShot(0,
+                           [&]
+                           {
+                               auto* const menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                               if (menu == nullptr)
+                               {
+                                   return;
+                               }
+                               for (QAction* const action : menu->actions())
+                               {
+                                   if (action->objectName() == QStringLiteral("AnalysisStatisticsClearAction"))
+                                   {
+                                       menu->setActiveAction(action);
+                                       QTest::keyClick(menu, Qt::Key_Return);
+                                       clearRequested = true;
+                                       return;
+                                   }
+                               }
+                           });
+        const QPoint remainingGlobalPosition = table->viewport()->mapToGlobal(remainingCell.center());
+        QContextMenuEvent clearContextEvent(
+            QContextMenuEvent::Mouse,
+            remainingCell.center(),
+            remainingGlobalPosition);
+        QApplication::sendEvent(table->viewport(), &clearContextEvent);
+        QVERIFY(clearRequested);
+        QCOMPARE(table->rowCount(), 0);
+        manager.show(first);
+        QCOMPARE(table->rowCount(), 1);
+        manager.widget()->close();
     }
 };
 
