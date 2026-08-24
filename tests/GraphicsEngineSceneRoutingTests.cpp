@@ -1,11 +1,14 @@
 #include "engine/GraphicsEngine.h"
+#include "engine/chrome/GraphicsEngineChrome.h"
 
 #include <QAction>
 #include <QFile>
 #include <QLabel>
 #include <QSignalSpy>
+#include <QStatusBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QWidget>
 #include <QtTest/QtTest>
 
 #include <cstdint>
@@ -100,6 +103,20 @@ class GraphicsEngineSceneRoutingTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void nativeTileStatusPropertyTracksChromeState()
+    {
+        QWidget host;
+        GraphicsEngineChrome chrome(&host);
+        auto* summary = chrome.statusBar()->findChild<QLabel*>(QStringLiteral("EngineStatusSummary"));
+        QVERIFY(summary != nullptr);
+
+        chrome.setNativeTileDisplayed(true);
+        QCOMPARE(summary->property("performancePath").toString(), QStringLiteral("native-tile"));
+
+        chrome.setNativeTileDisplayed(false);
+        QVERIFY(!summary->property("performancePath").isValid());
+    }
+
     void colorImageRemainsInitialImageViewWhenRangeArrives()
     {
         GraphicsEngine engine;

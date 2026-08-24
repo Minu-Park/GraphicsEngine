@@ -460,6 +460,11 @@ bool MultiSourceImageBackend::hasDisplayableImage() const
     return isDisplayable(*activeEntry());
 }
 
+bool MultiSourceImageBackend::nativeTileDisplayed() const noexcept
+{
+    return activeBackend()->nativeTileDisplayed();
+}
+
 QImage MultiSourceImageBackend::analysisSourceImage() const
 {
     return activeBackend()->analysisSourceImage();
@@ -730,6 +735,16 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
             emit zoomChanged(zoom);
         }
     });
+    connect(entry.backend,
+            &ImageViewBackend::nativeTileDisplayedChanged,
+            this,
+            [this, sourceId](const bool displayed)
+            {
+                if (m_activeSourceId == sourceId)
+                {
+                    emit nativeTileDisplayedChanged(displayed);
+                }
+            });
     connect(entry.backend,
             &ImageViewBackend::analysisRequestCreated,
             this,

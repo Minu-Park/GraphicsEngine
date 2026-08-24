@@ -1405,6 +1405,7 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
 void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelText)
 {
     cancelPresentationWaiters();
+    setNativeTileDisplayed(false);
     m_nativeTilesActive = false;
     ++m_nativeTileGeneration;
     m_pendingNativeTile.reset();
@@ -1440,6 +1441,7 @@ void ImageViewBackend::setImage(
     ++m_nativeSourceSerial;
     ++m_nativeTileGeneration;
     m_pendingNativeTile.reset();
+    setNativeTileDisplayed(false);
     m_displayedNativeTileSourceSerial = 0;
     m_displayedNativeTileRect = QRect();
     const QSize declaredSize(image.width, image.height);
@@ -1558,6 +1560,7 @@ void ImageViewBackend::activateNativeTiles()
     m_nativeTilesActive = true;
     ++m_nativeTileGeneration;
     m_pendingNativeTile.reset();
+    setNativeTileDisplayed(false);
     m_displayedNativeTileSourceSerial = 0;
     m_displayedNativeTileRect = QRect();
     m_viewTransform.clear();
@@ -1580,6 +1583,7 @@ void ImageViewBackend::deactivateNativeTiles()
     m_nativeTilesActive = false;
     ++m_nativeTileGeneration;
     m_pendingNativeTile.reset();
+    setNativeTileDisplayed(false);
     m_displayedNativeTileSourceSerial = 0;
     m_displayedNativeTileRect = QRect();
     m_widget->setHoverTextProvider({});
@@ -1686,6 +1690,7 @@ void ImageViewBackend::handleNativeTileFinished()
     {
         m_displayedNativeTileSourceSerial = result.sourceSerial;
         m_displayedNativeTileRect = result.sourceRect;
+        setNativeTileDisplayed(true);
     }
 
     if (m_pendingNativeTile.has_value())
@@ -1703,6 +1708,7 @@ void ImageViewBackend::handleNativeTileFinished()
 void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
 {
     cancelPresentationWaiters();
+    setNativeTileDisplayed(false);
     m_nativeTilesActive = false;
     ++m_nativeTileGeneration;
     m_pendingNativeTile.reset();
@@ -1821,6 +1827,7 @@ void ImageViewBackend::setActiveAnalysisRegion(const std::uint64_t regionId)
 void ImageViewBackend::clearData()
 {
     cancelPresentationWaiters();
+    setNativeTileDisplayed(false);
     m_nativeTilesActive = false;
     ++m_nativeTileGeneration;
     m_pendingNativeTile.reset();
@@ -2206,6 +2213,22 @@ QString ImageViewBackend::rangeChannelName() const
 bool ImageViewBackend::hasDisplayableImage() const
 {
     return m_nativeTilesActive || !m_widget->image().isNull();
+}
+
+bool ImageViewBackend::nativeTileDisplayed() const noexcept
+{
+    return m_nativeTileDisplayed;
+}
+
+void ImageViewBackend::setNativeTileDisplayed(const bool displayed)
+{
+    if (m_nativeTileDisplayed == displayed)
+    {
+        return;
+    }
+
+    m_nativeTileDisplayed = displayed;
+    emit nativeTileDisplayedChanged(displayed);
 }
 
 QImage ImageViewBackend::analysisSourceImage() const

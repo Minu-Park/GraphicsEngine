@@ -74,6 +74,11 @@ public:
      * @note Pending images count before the deferred presentation timer applies them.
      */
     [[nodiscard]] bool hasDisplayableImage() const;
+    /**
+     * @brief Reports whether the active source has a completed native tile displayed.
+     * @return True only for the active source's accepted native-tile presentation.
+     */
+    [[nodiscard]] bool nativeTileDisplayed() const noexcept;
     [[nodiscard]] QImage analysisSourceImage() const;
     [[nodiscard]] qreal zoomPercent() const noexcept;
 
@@ -94,6 +99,8 @@ signals:
     // Emitted after the active backend, rather than only its latest-frame
     // mailbox, has received a deferred image presentation.
     void activeImagePresented();
+    /** Reports native-tile display changes from the active source backend. */
+    void nativeTileDisplayedChanged(bool displayed);
     void multiSourceAvailabilityChanged(bool available);
 
 protected:

@@ -72,6 +72,12 @@ public:
     [[nodiscard]] ColorLayerModel colorLayerModel() const;
     [[nodiscard]] bool hasColorLayerView() const;
     [[nodiscard]] bool hasDisplayableImage() const;
+    /**
+     * @brief Reports whether a completed native tile is currently displayed.
+     * @return True only after the current source has accepted a native tile.
+     * @note Fit mode, unsupported formats, and non-native color views return false.
+     */
+    [[nodiscard]] bool nativeTileDisplayed() const noexcept;
     [[nodiscard]] QImage analysisSourceImage() const;
     [[nodiscard]] qreal zoomPercent() const noexcept;
 
@@ -101,6 +107,12 @@ signals:
      * 100 기준 퍼센트 값이다.
      */
     void zoomChanged(qreal zoomPercent);
+
+    /**
+     * @brief Notifies observers when the displayed native-tile state changes.
+     * @param displayed True after a current native tile has been accepted by the view.
+     */
+    void nativeTileDisplayedChanged(bool displayed);
 
 private:
     struct NativeTileRequest
@@ -142,6 +154,8 @@ private:
     void handleNativeTileFinished();
     void completePresentationWaiters();
     void cancelPresentationWaiters();
+    /** Updates the native-tile display state and emits its change signal once. */
+    void setNativeTileDisplayed(bool displayed);
     void refreshImageView();
 
 private:
@@ -165,6 +179,7 @@ private:
     std::uint64_t m_displayedNativeTileSourceSerial = 0;
     QRect m_displayedNativeTileRect;
     bool m_nativeTilesActive = false;
+    bool m_nativeTileDisplayed = false;
     GraphicsLengthDisplayUnit m_lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
     // The backend owns the presentation view.  ImageDisplayTransform and
     // native tiles only consume a copy of this state for rendering.
