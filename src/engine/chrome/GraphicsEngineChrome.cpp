@@ -13,10 +13,12 @@
 #include <QSlider>
 #include <QSize>
 #include <QSizePolicy>
+#include <QStyle>
 #include <QStatusBar>
 #include <QToolButton>
 #include <QToolBar>
 #include <QWheelEvent>
+#include <QVariant>
 #include <QWidgetAction>
 #include <QWidget>
 #include <QHBoxLayout>
@@ -566,6 +568,25 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     updateStatusPointerVisibility();
     m_statusZoomLabel->setVisible(!zoomText.isEmpty());
     m_statusFpsLabel->setVisible(!fpsText.isEmpty());
+}
+
+void GraphicsEngineChrome::setNativeTileDisplayed(const bool displayed)
+{
+    if (m_nativeTileDisplayed == displayed)
+    {
+        return;
+    }
+
+    m_nativeTileDisplayed = displayed;
+    m_statusSummaryLabel->setProperty(
+        "performancePath",
+        displayed ? QVariant(QStringLiteral("native-tile")) : QVariant());
+    if (QStyle* style = m_statusSummaryLabel->style())
+    {
+        style->unpolish(m_statusSummaryLabel);
+        style->polish(m_statusSummaryLabel);
+    }
+    m_statusSummaryLabel->update();
 }
 
 void GraphicsEngineChrome::setToolbarSummary(const QString& modeText, const QString& summaryText)

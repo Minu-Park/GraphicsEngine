@@ -294,6 +294,16 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             refreshStatusBar();
         }
     });
+    connect(m_imageBackend,
+            &MultiSourceImageBackend::nativeTileDisplayedChanged,
+            this,
+            [this](const bool)
+            {
+                if (m_displayMode == GraphicsDisplayMode::Image2D)
+                {
+                    refreshStatusBar();
+                }
+            });
     connect(m_imageBackend, &MultiSourceImageBackend::analysisRequestCreated, this, &GraphicsEngine::showAnalysisFromRequest);
     connect(m_imageBackend, &MultiSourceImageBackend::analysisViewsClearRequested, this, &GraphicsEngine::closeActiveAnalysisViews);
     connect(m_imageBackend,
@@ -2556,6 +2566,10 @@ void GraphicsEngine::updateModeActions()
 void GraphicsEngine::refreshStatusBar()
 {
     const bool hasPayload = currentDisplayHasPayload();
+    m_chrome->setNativeTileDisplayed(
+        m_displayMode == GraphicsDisplayMode::Image2D
+        && hasPayload
+        && m_imageBackend->nativeTileDisplayed());
     m_chrome->setStatusTexts(displayModeText(),
                              colorViewText(),
                              statusSummaryText(),

@@ -3,6 +3,7 @@
 
 #include <QGraphicsView>
 #include <QImage>
+#include <QSignalSpy>
 #include <QtTest/QtTest>
 
 #include <cstdint>
@@ -74,6 +75,25 @@ private slots:
         QVERIFY(visible.isValid());
         QVERIFY(visible.width() <= nextSize.width());
         QVERIFY(visible.height() <= nextSize.height());
+    }
+
+    void nativeTileStateTracksDisplayedTile()
+    {
+        ImageViewBackend backend;
+        backend.resize(640, 480);
+        backend.show();
+        backend.widget()->setFitMode(false);
+
+        QSignalSpy stateSpy(&backend, &ImageViewBackend::nativeTileDisplayedChanged);
+        backend.setImage(makeBayerImage(640, 480));
+
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        QVERIFY(!stateSpy.isEmpty());
+        QCOMPARE(stateSpy.last().at(0).toBool(), true);
+
+        backend.widget()->setFitMode(true);
+        QTRY_VERIFY(!backend.nativeTileDisplayed());
+        QCOMPARE(stateSpy.last().at(0).toBool(), false);
     }
 
     void movingOverlaysKeepAntialiasingDirtyPadding()

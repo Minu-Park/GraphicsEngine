@@ -59,6 +59,11 @@ public:
                         const QString& pointerText,
                         const QString& zoomText,
                         const QString& fpsText);
+    /**
+     * @brief Marks the summary bubble when a completed native tile is displayed.
+     * @param displayed True to expose the native-tile semantic style state.
+     */
+    void setNativeTileDisplayed(bool displayed);
     void setToolbarSummary(const QString& modeText, const QString& summaryText);
     void setAnalysisPanelVisible(bool visible);
     void setAnalysisPanelAvailable(bool available);
@@ -124,4 +129,5 @@ private:
     QString m_statusPointerText;
     QString m_statusZoomText;
     QString m_statusFpsText;
+    bool m_nativeTileDisplayed = false;
 };
