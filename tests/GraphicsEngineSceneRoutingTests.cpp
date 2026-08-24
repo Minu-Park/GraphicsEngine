@@ -30,6 +30,16 @@ RangeFrame makeRange2DOnlyFrame()
     return frame;
 }
 
+RangeFrame makeWideRange2DOnlyFrame()
+{
+    RangeFrame frame;
+    frame.width = 3;
+    frame.height = 1;
+    frame.zValues = {5.0F, 6.0F, 7.0F};
+    frame.xScale = std::numeric_limits<double>::quiet_NaN();
+    return frame;
+}
+
 SurfaceMeshData makeSurfaceMesh()
 {
     SurfaceMeshData mesh;
@@ -269,6 +279,41 @@ private slots:
         patch.colorImage = makeColorImage();
         engine.setScene3D(std::move(patch));
 
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+    }
+
+    void mixedPatchSetsKeepsAndClearsResources()
+    {
+        GraphicsEngine engine;
+        GraphicsScene3D initial;
+        initial.content = GraphicsScene3DContent::ColorImage | GraphicsScene3DContent::PointCloud;
+        initial.colorImage = makeColorImage();
+        initial.pointCloud = makePointCloud();
+        engine.setScene3D(std::move(initial));
+
+        // A scene that provides only a point cloud starts in the 3D mode so
+        // the payload is immediately visible. The retained color image can
+        // still be selected explicitly before the mixed patch is applied.
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+        engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        GraphicsScene3D patch;
+        patch.updateMode = GraphicsScene3DUpdateMode::Patch;
+        patch.content = GraphicsScene3DContent::RangeFrame;
+        patch.clearContent = GraphicsScene3DContent::PointCloud;
+        patch.rangeFrame = makeWideRange2DOnlyFrame();
+        engine.setScene3D(std::move(patch));
+
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+        engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+        const auto* const summary = engine.findChild<QLabel*>(QStringLiteral("EngineStatusSummary"));
+        QVERIFY(summary != nullptr);
+        QTRY_COMPARE(summary->text(), QStringLiteral("3x1"));
+
+        engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
     }
 
