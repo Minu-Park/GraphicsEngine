@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added deterministic offscreen coverage for source-qualified analysis tabs and statistics entries with equal region IDs, plus a mixed scene patch that sets, keeps, and clears distinct resources atomically.
 - Made Graphics Settings form controls expand into the available panel width when no camera data is present.
 - Enabled the 2D Save action immediately when `setImage()` accepts a displayable QImage or native image, including deferred presentation paths.
 - Routed 2D save result messages through a host presenter, retaining a plain Qt fallback for standalone module use.

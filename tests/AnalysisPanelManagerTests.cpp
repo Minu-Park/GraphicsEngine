@@ -1,8 +1,10 @@
 #include "engine/analysis/AnalysisPanelManager.h"
+#include "graphics/plot/PlotViewWidget.h"
 #include "graphics/plot/StatisticsTableWidget.h"
 
 #include <QHeaderView>
 #include <QTableWidget>
+#include <QTabWidget>
 #include <QWidget>
 #include <QtTest/QtTest>
 
@@ -71,6 +73,82 @@ private slots:
         manager.closeAll();
         QVERIFY(manager.widget()->findChild<StatisticsTableWidget*>() == nullptr);
         QVERIFY(!manager.hasAnalysis());
+    }
+
+    void equalRegionIdsKeepIndependentPlotTabs()
+    {
+        QWidget host;
+        AnalysisPanelManager manager(&host);
+
+        AnalysisData left;
+        left.mode = AnalysisMode::LineProfile;
+        left.title = QStringLiteral("Line Profile");
+        left.region.id = 7;
+        left.region.shape = AnalysisRegionShape::Line;
+        left.region.sourceId = QStringLiteral("camera-left");
+        left.series.push_back({QStringLiteral("Gray"), {}, AnalysisSeriesRole::Default, {0.0, 1.0}, {1.0, 2.0}});
+
+        AnalysisData right = left;
+        right.region.sourceId = QStringLiteral("camera-right");
+        right.series[0].y = {3.0, 4.0};
+
+        manager.show(left);
+        manager.show(right);
+
+        auto* const tabs = manager.widget()->findChild<QTabWidget*>(QStringLiteral("AnalysisPanelTabs"));
+        QVERIFY(tabs != nullptr);
+        QCOMPARE(tabs->count(), 2);
+
+        manager.closeRegion(left.region.key());
+        QCOMPARE(tabs->count(), 1);
+        auto* const remaining = qobject_cast<PlotViewWidget*>(tabs->widget(0));
+        QVERIFY(remaining != nullptr);
+        QCOMPARE(remaining->analysisRegionKey().sourceId, QStringLiteral("camera-right"));
+        QCOMPARE(remaining->analysisRegionKey().regionId, std::uint64_t{7});
+
+        manager.closeRegion(right.region.key());
+        QCOMPARE(tabs->count(), 0);
+        QVERIFY(!manager.hasAnalysis());
+    }
+
+    void equalRegionIdsKeepIndependentStatisticsEntries()
+    {
+        QWidget host;
+        AnalysisPanelManager manager(&host);
+
+        AnalysisData left;
+        left.mode = AnalysisMode::Statistics;
+        left.title = QStringLiteral("Statistics");
+        left.region.id = 7;
+        left.region.shape = AnalysisRegionShape::Rectangle;
+        left.region.sourceId = QStringLiteral("camera-left");
+        left.statistics.push_back({QStringLiteral("Gray"), 4, 1.0, 4.0, 2.0, 1.0});
+
+        AnalysisData right = left;
+        right.region.sourceId = QStringLiteral("camera-right");
+        right.statistics[0].mean = 3.0;
+
+        manager.show(left);
+        manager.show(right);
+
+        auto* const statistics = manager.widget()->findChild<StatisticsTableWidget*>();
+        QVERIFY(statistics != nullptr);
+        auto* const table = statistics->findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
+        QVERIFY(table != nullptr);
+        QCOMPARE(table->rowCount(), 2);
+        QCOMPARE(table->item(0, 0)->text(), QStringLiteral("camera-left / R7"));
+        QCOMPARE(table->item(1, 0)->text(), QStringLiteral("camera-right / R7"));
+
+        left.statistics[0].mean = 9.0;
+        manager.show(left);
+        QCOMPARE(table->rowCount(), 2);
+        QCOMPARE(table->item(0, 6)->text(), QStringLiteral("9"));
+        QCOMPARE(table->item(1, 6)->text(), QStringLiteral("3"));
+
+        manager.closeRegion(left.region.key());
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->item(0, 0)->text(), QStringLiteral("camera-right / R7"));
+        QCOMPARE(table->item(0, 6)->text(), QStringLiteral("3"));
     }
 
     void defaultSourceAliasesReplaceRectangleStatistics()
