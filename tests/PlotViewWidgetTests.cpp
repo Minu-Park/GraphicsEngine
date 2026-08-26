@@ -2,9 +2,20 @@
 
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QTextDocument>
 #include <QToolButton>
 #include <QToolTip>
 #include <QtTest/QtTest>
+
+namespace
+{
+[[nodiscard]] QString tooltipPlainText()
+{
+    QTextDocument document;
+    document.setHtml(QToolTip::text());
+    return document.toPlainText();
+}
+}
 
 class PlotViewWidgetTests final : public QObject
 {
@@ -27,7 +38,7 @@ private slots:
         AnalysisSeries series;
         series.name = QStringLiteral("Range");
         series.x = {0.0, 1.0, 2.0};
-        series.y = {10.0, 20.0, 30.0};
+        series.y = {10.0, 20.123456, 30.234567};
         data.series.push_back(series);
 
         widget.setAnalysisData(data);
@@ -37,21 +48,22 @@ private slots:
 
         QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, QPoint(350, 150));
         QTest::qWait(10);
-        QVERIFY(QToolTip::text().contains(QStringLiteral(
+        QVERIFY(tooltipPlainText().contains(QStringLiteral(
             "Coordinate: 1.000, ref 1.000, delta 0.000")));
 
         QTest::mouseMove(&widget, QPoint(600, 150));
         QTest::qWait(10);
-        const QString comparisonText = QToolTip::text();
+        const QString comparisonText = tooltipPlainText();
         QVERIFY(comparisonText.contains(QStringLiteral(
             "Coordinate: 2.000, ref 1.000, delta 1.000")));
         QVERIFY(comparisonText.contains(QStringLiteral(
-            "Value: 30.00, ref 20.00, delta 10.00")));
-        QVERIFY(!comparisonText.contains(QStringLiteral("Range: 30.00")));
+            "Value: 30.2346, ref 20.1235, delta 10.1111")));
+        QVERIFY(!comparisonText.contains(QStringLiteral("Range: 30.2346")));
+        QVERIFY(QToolTip::text().contains(QStringLiteral("color:#D66600")));
 
         QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, QPoint(600, 150));
         QTest::qWait(10);
-        QVERIFY(QToolTip::text().contains(QStringLiteral(
+        QVERIFY(tooltipPlainText().contains(QStringLiteral(
             "Coordinate: 2.000, ref 2.000, delta 0.000")));
     }
 
@@ -214,7 +226,7 @@ private slots:
         QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, QPoint(600, 150));
         QTest::qWait(10);
 
-        const QString comparisonText = QToolTip::text();
+        const QString comparisonText = tooltipPlainText();
         QVERIFY(comparisonText.contains(QStringLiteral(
             "Value: 2.000, ref 2.000, delta 0.000")));
         QVERIFY(comparisonText.contains(QStringLiteral(
@@ -328,11 +340,12 @@ private slots:
         QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, QPoint(600, 150));
         QTest::qWait(10);
 
-        const QString comparisonText = QToolTip::text();
+        const QString comparisonText = tooltipPlainText();
         QVERIFY(comparisonText.contains(QStringLiteral(
-            "Value (Red): 30.00, ref 30.00, delta 0.000")));
+            "Value (Red): 30.00, ref 30.00, delta 0.000000")));
         QVERIFY(comparisonText.contains(QStringLiteral(
-            "Value (Green): 60.00, ref 60.00, delta 0.000")));
+            "Value (Green): 60.00, ref 60.00, delta 0.000000")));
+        QVERIFY(QToolTip::text().contains(QStringLiteral("color:#D66600")));
     }
 };
 

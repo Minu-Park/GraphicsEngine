@@ -1,5 +1,11 @@
 # GraphicsEngine Release Note
 
+## Unreleased
+
+- Range comparison profile values now retain at least four decimal places of precision when needed, preserve higher precision for small magnitudes, and omit unnecessary trailing places.
+- Each profile request now creates an independent result tab; titles use `<function> (<region>)` and duplicate requests use `- 2`, `- 3`, and later suffixes.
+- Point-comparison tooltips now display values from the orange reference marker in orange across all profiling plots.
+
 ## v1.4.0
 
 - Made libtiff a required GraphicsEngine build dependency so 8/16-bit TIFF input and lossless TIFF output cannot be silently disabled.

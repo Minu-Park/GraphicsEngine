@@ -109,6 +109,13 @@ private:
     [[nodiscard]] QPointF mapToPlot(double x, double y, const QRectF& plot, const AxisRange& range) const;
     [[nodiscard]] double plotToX(double plotX, const QRectF& plot, const AxisRange& range) const;
     [[nodiscard]] double plotToY(double plotY, const QRectF& plot, const AxisRange& range) const;
+    /**
+     * @brief Formats a plotted value with adaptive precision and a four-place minimum when needed.
+     * @param value Numeric axis, tooltip, or comparison value.
+     * @return The formatted value with unnecessary trailing places omitted.
+     * @note Small magnitudes retain their existing higher precision, while integer values are not
+     *       padded with unnecessary fractional zeros.
+     */
     [[nodiscard]] QString formatAxisValue(double value) const;
     [[nodiscard]] QString xAxisLabel() const;
     [[nodiscard]] QString yAxisLabel() const;
