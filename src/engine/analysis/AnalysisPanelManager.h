@@ -28,8 +28,18 @@ public:
     /** @brief Returns whether any analysis result tab is retained. */
     [[nodiscard]] bool hasAnalysis() const noexcept;
 
-    /** @brief Shows or updates the result tab for an analysis result. */
+    /**
+     * @brief Shows an analysis result in a new result tab.
+     * @note Statistics results remain in the shared Statistics tab; plot results are never
+     *       replaced by a later request with the same mode and region.
+     */
     void show(const AnalysisData& data);
+    /**
+     * @brief Updates the line geometry represented by an existing profile tab.
+     * @param target Existing line-profile plot tab being edited.
+     * @param data Recomputed profile data for the edited line.
+     * @note This explicit edit path updates the selected tab; new analysis requests use show().
+     */
     void updateLineProfile(PlotViewWidget* target, const AnalysisData& data);
     void setLengthDisplayUnit(GraphicsLengthDisplayUnit unit);
     /** @brief Closes all result tabs associated with one source-qualified region. */
@@ -45,6 +55,7 @@ signals:
     void hasAnalysisChanged(bool available);
 
 private:
+    /** @brief Returns a non-conflicting result-tab title using a dash-number suffix. */
     [[nodiscard]] QString uniqueTabTitle(const QString& baseTitle) const;
     void addTabCloseButton(int index, QWidget* tab);
     void closeTab(int index);
@@ -79,7 +90,7 @@ private:
 private:
     QWidget* m_panel = nullptr;
     QTabWidget* m_tabs = nullptr;
-    QHash<AnalysisTabKey, QPointer<QWidget>> m_regionTabs;
+    QMultiHash<AnalysisTabKey, QPointer<QWidget>> m_regionTabs;
     QPointer<StatisticsTableWidget> m_statisticsWidget;
     QVector<AnalysisData> m_statisticsEntries;
     bool m_hasAnalysis = false;

@@ -36,18 +36,22 @@ constexpr int kAnalysisPanelMinimumHeight = 240;
 }
 
 /**
- * @brief Adds the source-region ID to a retained analysis result title.
+ * @brief Builds the profile result title from the analysis function and region ID.
  * @param data Analysis result whose title is displayed in the tab bar.
- * @return Base title followed by the region ID when the result is region-scoped.
+ * @return A title such as `Histogram (R1)` before duplicate numbering.
  */
 [[nodiscard]] QString analysisTabTitle(const AnalysisData& data)
 {
+    const QString functionName = data.title.trimmed().isEmpty()
+        ? QStringLiteral("Analysis")
+        : data.title.trimmed();
+    QString title = functionName;
     const QString regionLabel = analysisRegionLabel(data.region);
-    if (regionLabel.isEmpty())
+    if (!regionLabel.isEmpty())
     {
-        return data.title;
+        title += QStringLiteral(" (%1)").arg(regionLabel);
     }
-    return QStringLiteral("%1 (%2)").arg(data.title, regionLabel);
+    return title;
 }
 }
 
@@ -109,32 +113,11 @@ void AnalysisPanelManager::show(const AnalysisData& data)
         appendStatisticsEntry(data);
     }
 
-    const bool tracksRegion = data.region.id != 0;
     if (data.mode == AnalysisMode::Statistics)
     {
         if (!m_statisticsWidget.isNull())
         {
             m_tabs->setCurrentWidget(m_statisticsWidget);
-        }
-    }
-    else if (tracksRegion)
-    {
-        const QPointer<QWidget> existing = m_regionTabs.value(regionTabKey(data.mode, data.region.key()));
-        if (!existing.isNull() && m_tabs->indexOf(existing) >= 0)
-        {
-            if (auto* const plot = qobject_cast<PlotViewWidget*>(existing.data()))
-            {
-                plot->setAnalysisData(data);
-            }
-            else if (auto* const statistics = qobject_cast<StatisticsTableWidget*>(existing.data()))
-            {
-                statistics->setAnalysisData(data);
-            }
-            m_tabs->setCurrentWidget(existing);
-        }
-        else
-        {
-            addPlotTab(data);
         }
     }
     else
@@ -304,7 +287,7 @@ QString AnalysisPanelManager::uniqueTabTitle(const QString& baseTitle) const
 
     for (int suffix = 2;; ++suffix)
     {
-        const QString candidate = QStringLiteral("%1 (%2)").arg(title).arg(suffix);
+        const QString candidate = QStringLiteral("%1 - %2").arg(title).arg(suffix);
         if (!hasTitle(candidate))
         {
             return candidate;

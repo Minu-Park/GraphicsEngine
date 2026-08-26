@@ -810,14 +810,28 @@ double PlotViewWidget::plotToY(const double plotY, const QRectF& plot, const Axi
 QString PlotViewWidget::formatAxisValue(const double value) const
 {
     const double magnitude = std::abs(value);
-    const int decimals = magnitude >= 1000.0 ? 0
+    const int adaptiveDecimals = magnitude >= 1000.0 ? 0
         : magnitude >= 100.0 ? 1
         : magnitude >= 10.0 ? 2
         : magnitude >= 1.0 ? 3
         : magnitude >= 0.1 ? 4
         : magnitude >= 0.01 ? 5
         : 6;
-    return QString::number(value, 'f', decimals);
+    constexpr int kMinimumPrecision = 4;
+    const int precision = std::max(adaptiveDecimals, kMinimumPrecision);
+    QString formatted = QString::number(value, 'f', precision);
+    const int decimalPoint = formatted.indexOf(QLatin1Char('.'));
+    while (decimalPoint >= 0
+           && formatted.endsWith(QLatin1Char('0'))
+           && formatted.size() - decimalPoint - 1 > adaptiveDecimals)
+    {
+        formatted.chop(1);
+    }
+    if (decimalPoint >= 0 && adaptiveDecimals == 0 && formatted.endsWith(QLatin1Char('.')))
+    {
+        formatted.chop(1);
+    }
+    return formatted;
 }
 
 QString PlotViewWidget::xAxisLabel() const
@@ -1676,13 +1690,17 @@ void PlotViewWidget::updateHover(const QPoint& position)
         }
         if (reference.has_value())
         {
-            values.push_back(tr("ref %1").arg(formatAxisValue(*reference)));
+            const QString referenceText = tr("ref %1").arg(formatAxisValue(*reference));
+            // Match the orange reference comparison line in the custom plot.
+            values.push_back(QStringLiteral("<span style=\"color:#D66600\">%1</span>")
+                                 .arg(referenceText.toHtmlEscaped()));
         }
         if (current.has_value() && reference.has_value())
         {
             values.push_back(tr("delta %1").arg(formatAxisValue(*current - *reference)));
         }
-        return QStringLiteral("%1: %2").arg(label, values.join(QStringLiteral(", ")));
+        return QStringLiteral("%1: %2")
+            .arg(label.toHtmlEscaped(), values.join(QStringLiteral(", ")));
     };
 
     if (m_comparisonReferenceX.has_value())
@@ -1717,7 +1735,8 @@ void PlotViewWidget::updateHover(const QPoint& position)
     }
     else
     {
-        lines.push_back(QStringLiteral("%1: %2").arg(xValueLabel, formatAxisValue(anchorX)));
+        lines.push_back(QStringLiteral("%1: %2")
+                            .arg(xValueLabel.toHtmlEscaped(), formatAxisValue(anchorX)));
         for (const AnalysisSeries* series : seriesList)
         {
             const int nearest = nearestFiniteSampleIndex(*series, anchorX);
@@ -1727,12 +1746,15 @@ void PlotViewWidget::updateHover(const QPoint& position)
             }
 
             lines.push_back(QStringLiteral("%1: %2")
-                                .arg(valueLabelForSeries(series))
+                                .arg(valueLabelForSeries(series).toHtmlEscaped())
                                 .arg(formatAxisValue(series->y[nearest])));
         }
     }
 
-    QToolTip::showText(mapToGlobal(position + QPoint(12, 12)), lines.join(QLatin1Char('\n')), this);
+    const QString tooltipText = m_comparisonReferenceX.has_value()
+        ? lines.join(QStringLiteral("<br>"))
+        : lines.join(QLatin1Char('\n'));
+    QToolTip::showText(mapToGlobal(position + QPoint(12, 12)), tooltipText, this);
     update();
 }
 
@@ -1806,10 +1828,6 @@ QStringList PlotViewWidget::rangeComparisonSummaryLines() const
     };
     const auto rangeDeltaText = [this](const double value)
     {
-        if (std::abs(value) >= 1000.0)
-        {
-            return QString::number(value, 'f', 1);
-        }
         return formatAxisValue(value);
     };
 

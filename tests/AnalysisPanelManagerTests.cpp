@@ -123,6 +123,42 @@ private slots:
         QVERIFY(!manager.hasAnalysis());
     }
 
+    void repeatedRegionProfilesCreateIndependentTabs()
+    {
+        QWidget host;
+        AnalysisPanelManager manager(&host);
+
+        AnalysisData histogram;
+        histogram.mode = AnalysisMode::Histogram;
+        histogram.title = QStringLiteral("Histogram");
+        histogram.region.id = 1;
+        histogram.region.shape = AnalysisRegionShape::Rectangle;
+        histogram.region.sourceId = QStringLiteral("camera");
+        histogram.series.push_back({QStringLiteral("Gray"), {}, AnalysisSeriesRole::Default,
+                                    {0.0, 1.0}, {2.0, 4.0}});
+
+        manager.show(histogram);
+        AnalysisData second = histogram;
+        second.series[0].y = {5.0, 7.0};
+        manager.show(second);
+        AnalysisData third = second;
+        third.series[0].y = {8.0, 10.0};
+        manager.show(third);
+
+        auto* const tabs = manager.widget()->findChild<QTabWidget*>(QStringLiteral("AnalysisPanelTabs"));
+        QVERIFY(tabs != nullptr);
+        QCOMPARE(tabs->count(), 3);
+        QCOMPARE(tabs->tabText(0), QStringLiteral("Histogram (R1)"));
+        QCOMPARE(tabs->tabText(1), QStringLiteral("Histogram (R1) - 2"));
+        QCOMPARE(tabs->tabText(2), QStringLiteral("Histogram (R1) - 3"));
+        QVERIFY(tabs->widget(0) != tabs->widget(1));
+        QVERIFY(tabs->widget(1) != tabs->widget(2));
+
+        manager.closeRegion(histogram.region.key());
+        QCOMPARE(tabs->count(), 0);
+        QVERIFY(!manager.hasAnalysis());
+    }
+
     void equalRegionIdsKeepIndependentStatisticsEntries()
     {
         QWidget host;
