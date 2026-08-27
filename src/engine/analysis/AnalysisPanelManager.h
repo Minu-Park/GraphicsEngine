@@ -5,12 +5,15 @@
  * @brief Owns the embedded analysis panel and its data/visibility lifecycle.
  */
 
-#include "engine/analysis/AnalysisTypes.h"
+#include "engine/analysis/AnalysisResult.h"
 
 #include <QObject>
 #include <QHash>
 #include <QPointer>
 #include <QVector>
+
+#include <memory>
+
 class QTabWidget;
 class QWidget;
 class PlotViewWidget;
@@ -29,27 +32,46 @@ public:
     [[nodiscard]] bool hasAnalysis() const noexcept;
 
     /**
-     * @brief Shows an analysis result in a new result tab.
-     * @note Statistics results remain in the shared Statistics tab; plot results are never
-     *       replaced by a later request with the same mode and region.
+     * @brief Shows an analysis result in a result tab.
+     * @note Measure results remain in the shared Measure tab; plot results are never
+     *       replaced by a later independent request with the same mode and region.
+     *       A Histogram recalculation explicitly linked to a visible parent result
+     *       refreshes that parent's plot view while retaining both immutable records.
+     *       Legacy Statistics data is accepted only through the compatibility boundary.
      */
     void show(const AnalysisData& data);
     /**
-     * @brief Updates the line geometry represented by an existing profile tab.
+     * @brief Shows a published immutable result, including Empty/Error states.
+     * @param result Result record whose payload or diagnostic is presented.
+     * @note Non-ready results create a visible status tab instead of being dropped.
+     */
+    void show(const AnalysisResultPtr& result);
+    /**
+     * @brief Publishes a recalculated line profile without mutating an old tab.
      * @param target Existing line-profile plot tab being edited.
      * @param data Recomputed profile data for the edited line.
-     * @note This explicit edit path updates the selected tab; new analysis requests use show().
+     * @note target is retained for source compatibility. The old result remains immutable
+     *       and the recalculation is presented as a new result tab.
      */
     void updateLineProfile(PlotViewWidget* target, const AnalysisData& data);
     void setLengthDisplayUnit(GraphicsLengthDisplayUnit unit);
-    /** @brief Closes all result tabs associated with one source-qualified region. */
+    /**
+     * @brief Closes visible result views associated with one source-qualified region.
+     * @note This is a view operation; the immutable result store is not modified.
+     */
     void closeRegion(const AnalysisRegionKey& regionKey);
     void setPanelVisible(bool visible);
     void setVisibilitySuppressed(bool suppressed);
+    /**
+     * @brief Closes visible result views and clears the panel's compatibility rows.
+     * @note The owning result store must be cleared separately for a full Results action.
+     */
     void closeAll();
 
 signals:
     void lineProfileLineEdited(PlotViewWidget* source, QLine line);
+    /** Requests a Histogram rebuild from the original source snapshot. */
+    void histogramBinSettingsRequested(const QUuid& resultId, AnalysisRequest request);
     void activeRegionChanged(AnalysisRegionKey regionKey);
     void visibilityChanged(bool visible);
     void hasAnalysisChanged(bool available);
@@ -59,32 +81,46 @@ private:
     [[nodiscard]] QString uniqueTabTitle(const QString& baseTitle) const;
     void addTabCloseButton(int index, QWidget* tab);
     void closeTab(int index);
-    void addPlotTab(const AnalysisData& data);
-    /** @brief Creates the shared Statistics tab when the first statistics entry arrives. */
+    void addPlotTab(const AnalysisData& data,
+                    const QUuid& resultId = QUuid(),
+                    const AnalysisRequest& request = {});
+    /** @brief Creates the shared Measure tab when the first scalar result arrives. */
     void ensureStatisticsTab();
     /**
-     * @brief Appends the entries produced by the Statistics tool with their output time.
-     * @param data Statistics result whose channel rows should be retained.
+     * @brief Appends the entries produced by Measure with their output time.
+     * @param data Measurement result whose channel rows should be retained.
      */
     void appendStatisticsEntry(const AnalysisData& data);
-    /** @brief Refreshes the shared Statistics table and keeps a useful active region. */
+    /** @brief Refreshes the shared Measure table and keeps a useful active region. */
     void refreshStatisticsWidget(const AnalysisRegionKey& preferredRegionKey);
-    /** @brief Discards all retained Statistics entries while keeping the shared tab available. */
+    /** @brief Discards all retained Measure entries while keeping the shared tab available. */
     void clearStatisticsEntries();
     /**
-     * @brief Removes one retained Statistics row by its output-order index.
+     * @brief Removes one retained Measure row by its output-order index.
      * @param row Zero-based retained row index to remove.
      */
     void removeStatisticsEntryAt(int row);
-    /** @brief Removes all shared Statistics entries belonging to one region. */
+    /** @brief Removes all shared Measure entries belonging to one region. */
     void removeStatisticsEntries(const AnalysisRegionKey& regionKey);
-    /** @brief Closes the shared Statistics tab after its last entry is removed. */
+    /** @brief Closes the shared Measure tab after its last entry is removed. */
     void closeStatisticsTab();
-    /** @brief Returns shared Statistics entries in their retained output order. */
+    /** @brief Returns shared Measure entries in their retained output order. */
     [[nodiscard]] QVector<AnalysisData> statisticsEntries() const;
     void applyVisibility();
     void emitActiveRegion();
     void removeRegionTabReference(QWidget* tab);
+    /**
+     * @brief Shows one ready result, refreshing a linked Histogram view in place when applicable.
+     * @param data Compatibility payload to present.
+     * @param resultId Immutable result identity represented by the view.
+     * @param request Request metadata used by the plot controls.
+     * @param parentResultId Optional visible result that this result recalculates.
+     */
+    void showReadyData(const AnalysisData& data,
+                       const QUuid& resultId,
+                       const AnalysisRequest& request,
+                       const std::optional<QUuid>& parentResultId);
+    void addStatusTab(const AnalysisResult& result);
     [[nodiscard]] static AnalysisTabKey regionTabKey(AnalysisMode mode, const AnalysisRegionKey& regionKey) noexcept;
 
 private:

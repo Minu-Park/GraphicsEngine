@@ -2,8 +2,10 @@
 
 #include "graphics/plot/PlotViewWidget.h"
 #include "graphics/plot/StatisticsTableWidget.h"
+#include "engine/analysis/AnalysisCompatibilityAdapter.h"
 
 #include <QDateTime>
+#include <QLabel>
 #include <QTabWidget>
 #include <QTabBar>
 #include <QDebug>
@@ -12,6 +14,8 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <memory>
+#include <utility>
 
 namespace
 {
@@ -100,29 +104,42 @@ bool AnalysisPanelManager::hasAnalysis() const noexcept
 
 void AnalysisPanelManager::show(const AnalysisData& data)
 {
-    qInfo().nospace() << "[AnalysisPanelManager] Applying analysis result: mode="
-                      << static_cast<int>(data.mode)
-                      << ", series=" << data.series.size()
-                      << ", statistics=" << data.statistics.size();
-    if (data.mode == AnalysisMode::Statistics)
+    AnalysisRequest request;
+    request.mode = data.mode;
+    request.region = data.region;
+    MeasurementSnapshot snapshot;
+    AnalysisResult result = AnalysisCompatibilityAdapter::fromLegacy(
+        data,
+        request,
+        snapshot);
+    show(std::make_shared<const AnalysisResult>(std::move(result)));
+}
+
+void AnalysisPanelManager::show(const AnalysisResultPtr& result)
+{
+    if (result == nullptr)
     {
-        if (data.statistics.isEmpty())
-        {
-            return;
-        }
-        appendStatisticsEntry(data);
+        return;
     }
 
-    if (data.mode == AnalysisMode::Statistics)
+    const bool lacksRequiredPayload = !result->isReady()
+        || (isMeasurementMode(result->mode)
+                ? result->compatibilityData->statistics.isEmpty()
+                : result->compatibilityData->series.isEmpty());
+    if (!result->isReady() || lacksRequiredPayload)
     {
-        if (!m_statisticsWidget.isNull())
-        {
-            m_tabs->setCurrentWidget(m_statisticsWidget);
-        }
+        qWarning().nospace() << "[AnalysisPanelManager] Presenting non-ready analysis result: state="
+                             << static_cast<int>(result->state)
+                             << ", code=" << static_cast<int>(result->errorCode)
+                             << ", diagnostic=" << result->diagnostic;
+        addStatusTab(*result);
     }
     else
     {
-        addPlotTab(data);
+        showReadyData(*result->compatibilityData,
+                      result->resultId,
+                      result->request,
+                      result->parentResultId);
     }
 
     if (!m_hasAnalysis)
@@ -133,6 +150,52 @@ void AnalysisPanelManager::show(const AnalysisData& data)
     m_requestedVisible = true;
     applyVisibility();
     qInfo() << "[AnalysisPanelManager] Analysis result applied.";
+}
+
+void AnalysisPanelManager::showReadyData(const AnalysisData& data,
+                                         const QUuid& resultId,
+                                         const AnalysisRequest& request,
+                                         const std::optional<QUuid>& parentResultId)
+{
+    qInfo().nospace() << "[AnalysisPanelManager] Applying analysis result: mode="
+                      << static_cast<int>(data.mode)
+                      << ", series=" << data.series.size()
+                      << ", statistics=" << data.statistics.size();
+    if (isMeasurementMode(data.mode))
+    {
+        appendStatisticsEntry(data);
+    }
+
+    if (isMeasurementMode(data.mode))
+    {
+        if (!m_statisticsWidget.isNull())
+        {
+            m_tabs->setCurrentWidget(m_statisticsWidget);
+        }
+    }
+    else
+    {
+        if (data.mode == AnalysisMode::Histogram && parentResultId.has_value())
+        {
+            for (int index = 0; index < m_tabs->count(); ++index)
+            {
+                auto* const plot = qobject_cast<PlotViewWidget*>(m_tabs->widget(index));
+                if (plot == nullptr || plot->analysisResultId() != *parentResultId)
+                {
+                    continue;
+                }
+
+                // The result record stays immutable, but a linked Histogram
+                // recalculation is a display-setting change for this visible view.
+                plot->setAnalysisData(data);
+                plot->setAnalysisRequest(request);
+                plot->setAnalysisResultId(resultId);
+                m_tabs->setCurrentIndex(index);
+                return;
+            }
+        }
+        addPlotTab(data, resultId, request);
+    }
 }
 
 void AnalysisPanelManager::closeRegion(const AnalysisRegionKey& regionKey)
@@ -156,16 +219,10 @@ void AnalysisPanelManager::closeRegion(const AnalysisRegionKey& regionKey)
 
 void AnalysisPanelManager::updateLineProfile(PlotViewWidget* const target, const AnalysisData& data)
 {
-    if (target == nullptr || m_tabs->indexOf(target) < 0)
-    {
-        show(data);
-        return;
-    }
-
-    target->setAnalysisData(data);
-    m_tabs->setCurrentWidget(target);
-    m_requestedVisible = true;
-    applyVisibility();
+    Q_UNUSED(target);
+    // A retained result is an audit record. Recalculation publishes another
+    // record instead of mutating the plot that represented the old sample.
+    show(data);
 }
 
 void AnalysisPanelManager::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
@@ -339,10 +396,14 @@ void AnalysisPanelManager::closeTab(const int index)
     }
 }
 
-void AnalysisPanelManager::addPlotTab(const AnalysisData& data)
+void AnalysisPanelManager::addPlotTab(const AnalysisData& data,
+                                      const QUuid& resultId,
+                                      const AnalysisRequest& request)
 {
     auto* plot = new PlotViewWidget(m_tabs);
     plot->setAnalysisData(data);
+    plot->setAnalysisRequest(request);
+    plot->setAnalysisResultId(resultId);
     const int index = m_tabs->addTab(plot, uniqueTabTitle(analysisTabTitle(data)));
     addTabCloseButton(index, plot);
     m_tabs->setCurrentIndex(index);
@@ -357,6 +418,73 @@ void AnalysisPanelManager::addPlotTab(const AnalysisData& data)
         {
             emit lineProfileLineEdited(plot, line);
         });
+    }
+    if (data.mode == AnalysisMode::Histogram)
+    {
+        connect(plot,
+                &PlotViewWidget::histogramBinSettingsRequested,
+                this,
+                [this, resultId](const AnalysisRequest& updatedRequest)
+                {
+                    emit histogramBinSettingsRequested(resultId, updatedRequest);
+                });
+    }
+}
+
+void AnalysisPanelManager::addStatusTab(const AnalysisResult& result)
+{
+    auto* status = new QWidget(m_tabs);
+    status->setObjectName(QStringLiteral("AnalysisResultStatus"));
+    status->setProperty("messageState", result.state == AnalysisResultState::Error
+            ? QStringLiteral("error")
+            : QStringLiteral("empty"));
+
+    auto* layout = new QVBoxLayout(status);
+    auto* label = new QLabel(status);
+    label->setObjectName(QStringLiteral("AnalysisResultStatusLabel"));
+    label->setWordWrap(true);
+
+    QString stateText;
+    switch (result.state)
+    {
+    case AnalysisResultState::Empty:
+        stateText = tr("No measurable samples");
+        break;
+    case AnalysisResultState::Error:
+        stateText = tr("Analysis failed");
+        break;
+    case AnalysisResultState::Cancelled:
+        stateText = tr("Analysis cancelled");
+        break;
+    case AnalysisResultState::Ready:
+        stateText = tr("Analysis result");
+        break;
+    }
+
+    const QString reason = result.diagnostic.trimmed().isEmpty()
+        ? tr("The operation did not produce a result.")
+        : result.diagnostic.trimmed();
+    const QString source = result.source.sourceId.trimmed().isEmpty()
+        ? tr("Default")
+        : result.source.sourceId;
+    const QString sampleText = tr("Valid / total samples: %1 / %2")
+        .arg(QString::number(static_cast<qulonglong>(result.sampleCounts.valid)),
+             QString::number(static_cast<qulonglong>(result.sampleCounts.total)));
+    label->setText(QStringLiteral("%1\n%2\n%3\n%4")
+                       .arg(stateText, reason, tr("Source: %1").arg(source), sampleText));
+    layout->addWidget(label);
+    layout->addStretch(1);
+
+    AnalysisData titleData;
+    titleData.mode = result.mode;
+    titleData.title = result.title.isEmpty() ? tr("Analysis") : result.title;
+    titleData.region = result.region;
+    const int index = m_tabs->addTab(status, uniqueTabTitle(analysisTabTitle(titleData)));
+    addTabCloseButton(index, status);
+    m_tabs->setCurrentIndex(index);
+    if (result.region.id != 0)
+    {
+        m_regionTabs.insert(regionTabKey(result.mode, result.region.key()), status);
     }
 }
 
@@ -394,7 +522,7 @@ void AnalysisPanelManager::ensureStatisticsTab()
     }
 
     auto* statistics = new StatisticsTableWidget(m_tabs);
-    const int index = m_tabs->addTab(statistics, uniqueTabTitle(tr("Statistics")));
+    const int index = m_tabs->addTab(statistics, uniqueTabTitle(tr("Measure")));
     addTabCloseButton(index, statistics);
     connect(statistics,
             &StatisticsTableWidget::clearRequested,
@@ -409,7 +537,7 @@ void AnalysisPanelManager::ensureStatisticsTab()
 
 void AnalysisPanelManager::appendStatisticsEntry(const AnalysisData& data)
 {
-    if (data.mode != AnalysisMode::Statistics)
+    if (!isMeasurementMode(data.mode))
     {
         return;
     }

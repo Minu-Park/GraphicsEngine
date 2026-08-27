@@ -334,9 +334,9 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     {
         emit analysisRequestCreated(std::move(request));
     });
-    m_lineProfileOverlay->setClearViewsCallback([this]()
+    m_lineProfileOverlay->setClearResultsCallback([this]()
     {
-        emit analysisViewsClearRequested();
+        emit analysisResultsClearRequested();
     });
     m_lineProfileOverlay->setRegionRemovedCallback([this](const std::uint64_t regionId)
     {

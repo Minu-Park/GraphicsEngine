@@ -1367,8 +1367,19 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
 
     connect(m_widget, &ImageViewWidget::hoverInfoChanged, this, &ImageViewBackend::hoverInfoChanged);
     connect(m_widget, &ImageViewWidget::zoomChanged, this, &ImageViewBackend::zoomChanged);
-    connect(m_widget, &ImageViewWidget::analysisRequestCreated, this, &ImageViewBackend::analysisRequestCreated);
-    connect(m_widget, &ImageViewWidget::analysisViewsClearRequested, this, &ImageViewBackend::analysisViewsClearRequested);
+    connect(m_widget,
+            &ImageViewWidget::analysisRequestCreated,
+            this,
+            [this](AnalysisRequest request)
+            {
+                // Capture the channel/model that was visible when the region action was invoked.
+                request.colorView = colorView();
+                emit analysisRequestCreated(std::move(request));
+            });
+    connect(m_widget,
+            &ImageViewWidget::analysisResultsClearRequested,
+            this,
+            &ImageViewBackend::analysisResultsClearRequested);
     connect(m_widget, &ImageViewWidget::lineProfileRemoved, this, &ImageViewBackend::lineProfileRemoved);
     connect(m_widget,
             &ImageViewWidget::tileViewportChanged,
@@ -2163,40 +2174,57 @@ std::optional<float> ImageViewBackend::rangeChannelValueAt(const QPoint& pixel) 
 
     const std::size_t index = static_cast<std::size_t>(pixel.y()) * static_cast<std::size_t>(m_rangeHoverFrame->width)
                             + static_cast<std::size_t>(pixel.x());
-    if (!m_rangeHoverFrame->validMask.empty() && m_rangeHoverFrame->validMask[index] == 0U)
-    {
-        return std::nullopt;
-    }
-
     if (m_rangeHoverChannel == RangeFrameChannel::Range)
     {
+        if (!m_rangeHoverFrame->rangeSampleIsValid(index))
+        {
+            return std::nullopt;
+        }
         const float value = m_rangeHoverFrame->worldZAt(index);
         return std::isfinite(value) ? std::optional<float>(value) : std::nullopt;
     }
 
-    const std::vector<float>* values = nullptr;
     switch (m_rangeHoverChannel)
     {
     case RangeFrameChannel::Range:
         return std::nullopt;
     case RangeFrameChannel::Intensity:
-        values = &m_rangeHoverFrame->intensity;
-        break;
+        return m_rangeHoverFrame->intensitySampleIsValid(index)
+            ? std::optional<float>(m_rangeHoverFrame->intensity[index])
+            : std::nullopt;
     case RangeFrameChannel::Confidence:
-        values = &m_rangeHoverFrame->confidence;
-        break;
+        return m_rangeHoverFrame->confidenceSampleIsValid(index)
+            ? std::optional<float>(m_rangeHoverFrame->confidence[index])
+            : std::nullopt;
     }
 
-    if (values == nullptr || values->empty() || index >= values->size() || !std::isfinite((*values)[index]))
-    {
-        return std::nullopt;
-    }
-
-    return (*values)[index];
+    return std::nullopt;
 }
 
 QString ImageViewBackend::rangeChannelName() const
 {
+    if (m_rangeHoverFrame != nullptr)
+    {
+        const MeasurementFieldDescriptor* descriptor = nullptr;
+        switch (m_rangeHoverChannel)
+        {
+        case RangeFrameChannel::Range:
+            descriptor = &m_rangeHoverFrame->rangeField;
+            break;
+        case RangeFrameChannel::Intensity:
+            descriptor = &m_rangeHoverFrame->intensityField;
+            break;
+        case RangeFrameChannel::Confidence:
+            descriptor = &m_rangeHoverFrame->confidenceField;
+            break;
+        }
+
+        if (descriptor != nullptr && !descriptor->displayName.empty())
+        {
+            return QString::fromStdString(descriptor->displayName);
+        }
+    }
+
     switch (m_rangeHoverChannel)
     {
     case RangeFrameChannel::Range:
@@ -2234,6 +2262,16 @@ void ImageViewBackend::setNativeTileDisplayed(const bool displayed)
 QImage ImageViewBackend::analysisSourceImage() const
 {
     return fullResolutionSourceImage();
+}
+
+std::optional<GraphicsImage> ImageViewBackend::analysisSourceNativeImage() const
+{
+    if (m_nativeSourceImage.has_value() && m_nativeSourceImage->isValid())
+    {
+        return m_nativeSourceImage;
+    }
+
+    return std::nullopt;
 }
 
 qreal ImageViewBackend::zoomPercent() const noexcept

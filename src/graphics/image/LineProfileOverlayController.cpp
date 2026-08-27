@@ -427,14 +427,15 @@ void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition
 
     if (m_drawShape == DrawShape::Line)
     {
-        const int lineIndex = addLine(m_lineStart,
-                                      snappedLineEndpoint(scenePosition, m_lineStart, modifiers));
-        emitLineAnalysisRequest(lineIndex, AnalysisMode::Statistics);
+        const int lineIndex = addLine(
+            m_lineStart,
+            snappedLineEndpoint(scenePosition, m_lineStart, modifiers));
+        Q_UNUSED(lineIndex);
     }
     else
     {
         const int rectangleIndex = addRectangle(m_lineStart, QPoint(x, y));
-        emitRectangleAnalysisRequest(rectangleIndex, AnalysisMode::Statistics);
+        Q_UNUSED(rectangleIndex);
     }
     setDrawMode(DrawShape::None);
 }
@@ -561,9 +562,10 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
     QAction* rectangleAction = nullptr;
     QAction* histogramAction = nullptr;
     QAction* projectionAction = nullptr;
-    QAction* statisticsAction = nullptr;
+    QAction* measureAction = nullptr;
     QAction* deleteAction = nullptr;
-    QAction* clearAction = nullptr;
+    QAction* clearRoisAction = nullptr;
+    QAction* clearResultsAction = nullptr;
     const int selectedRectangleIndex = m_hoverRectangleIndex;
     const int selectedLineIndex = m_hoverLineIndex;
 
@@ -572,17 +574,26 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
     menu.addSeparator();
     histogramAction = menu.addAction(tr("Histogram"));
     projectionAction = menu.addAction(selectedLineIndex >= 0 ? tr("Profile") : tr("Projection"));
-    statisticsAction = menu.addAction(tr("Statistics"));
+    measureAction = menu.addAction(tr("Measure"));
     if (selectedRectangleIndex >= 0 || selectedLineIndex >= 0)
     {
         menu.addSeparator();
         deleteAction = menu.addAction(tr("Delete"));
     }
+    const bool hasRois = !m_lines.isEmpty() || !m_rectangles.isEmpty();
     const bool hasAnalysis = m_analysisAvailabilityCallback && m_analysisAvailabilityCallback();
-    if (!m_lines.isEmpty() || !m_rectangles.isEmpty() || hasAnalysis)
+    if (hasRois)
     {
         menu.addSeparator();
-        clearAction = menu.addAction(tr("Clear"));
+        clearRoisAction = menu.addAction(tr("Clear ROIs"));
+    }
+    if (hasAnalysis)
+    {
+        if (!hasRois)
+        {
+            menu.addSeparator();
+        }
+        clearResultsAction = menu.addAction(tr("Clear Results"));
     }
 
     QAction* selected = menu.exec(globalPosition);
@@ -590,13 +601,17 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
     {
         return;
     }
-    if (selected == clearAction)
+    if (selected == clearRoisAction)
     {
         clearLines();
         clearRectangles();
-        if (m_clearViewsCallback)
+        return;
+    }
+    if (selected == clearResultsAction)
+    {
+        if (m_clearResultsCallback)
         {
-            m_clearViewsCallback();
+            m_clearResultsCallback();
         }
         return;
     }
@@ -642,19 +657,19 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
         }
         return;
     }
-    if (selected == statisticsAction)
+    if (selected == measureAction)
     {
         if (selectedRectangleIndex >= 0)
         {
-            emitRectangleAnalysisRequest(selectedRectangleIndex, AnalysisMode::Statistics);
+            emitRectangleAnalysisRequest(selectedRectangleIndex, AnalysisMode::Measure);
         }
         else if (selectedLineIndex >= 0)
         {
-            emitLineAnalysisRequest(selectedLineIndex, AnalysisMode::Statistics);
+            emitLineAnalysisRequest(selectedLineIndex, AnalysisMode::Measure);
         }
         else
         {
-            emitFullImageAnalysisRequest(AnalysisMode::Statistics);
+            emitFullImageAnalysisRequest(AnalysisMode::Measure);
         }
         return;
     }
@@ -692,9 +707,9 @@ void LineProfileOverlayController::setAnalysisRequestCallback(std::function<void
     m_analysisRequestCallback = std::move(callback);
 }
 
-void LineProfileOverlayController::setClearViewsCallback(std::function<void()> callback)
+void LineProfileOverlayController::setClearResultsCallback(std::function<void()> callback)
 {
-    m_clearViewsCallback = std::move(callback);
+    m_clearResultsCallback = std::move(callback);
 }
 
 void LineProfileOverlayController::setAnalysisAvailabilityCallback(std::function<bool()> callback)

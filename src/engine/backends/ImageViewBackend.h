@@ -79,6 +79,8 @@ public:
      */
     [[nodiscard]] bool nativeTileDisplayed() const noexcept;
     [[nodiscard]] QImage analysisSourceImage() const;
+    /** Returns the current native source so analysis can preserve its payload values. */
+    [[nodiscard]] std::optional<GraphicsImage> analysisSourceNativeImage() const;
     [[nodiscard]] qreal zoomPercent() const noexcept;
 
     [[nodiscard]] ImageViewWidget* widget() const noexcept;
@@ -89,7 +91,8 @@ public:
 
 signals:
     void analysisRequestCreated(AnalysisRequest request);
-    void analysisViewsClearRequested();
+    /** @brief Forwards the explicit Clear Results command from the image view. */
+    void analysisResultsClearRequested();
     void lineProfileRemoved(std::uint64_t lineProfileId);
 
     /**

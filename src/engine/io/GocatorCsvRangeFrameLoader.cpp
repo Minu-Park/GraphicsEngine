@@ -230,6 +230,13 @@ std::optional<RangeFrame> GocatorCsvRangeFrameLoader::load(
     frame.zValues.resize(static_cast<std::size_t>(frame.width)
                          * static_cast<std::size_t>(frame.height), 0.0F);
     frame.validMask.resize(frame.zValues.size(), 0U);
+    frame.rangeField = {
+        "gocator.csv.range",
+        "Range",
+        "",
+        MeasurementValueDomain::Calibrated,
+        MeasurementSampleKind::GridSample,
+        0U};
     frame.sensorType = "Gocator CSV";
     frame.frameId = QFileInfo(filePath).baseName().toStdString();
 

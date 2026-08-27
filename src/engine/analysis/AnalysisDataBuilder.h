@@ -11,6 +11,7 @@
  */
 
 #include "engine/analysis/AnalysisTypes.h"
+#include "engine/GraphicsImage.h"
 
 #include <QImage>
 
@@ -24,6 +25,18 @@ public:
      * @return Plot or statistics data carrying the requested region identity.
      */
     [[nodiscard]] static AnalysisData fromImage(const QImage& image, const AnalysisRequest& request);
+
+    /**
+     * @brief Builds analysis data directly from a native image payload.
+     * @param image Original producer payload, including its pixel layout metadata.
+     * @param request Analysis mode, region, color view, and histogram bin request.
+     * @return Plot or statistics data calculated from decoded native samples.
+     * @note Display conversion is not used, so packed and wider source values
+     *       remain available to metrology.
+     */
+    [[nodiscard]] static AnalysisData fromGraphicsImage(
+        const GraphicsImage& image,
+        const AnalysisRequest& request);
 
     /**
      * @brief Builds calibrated RangeFrame analysis data for the requested mode and region.

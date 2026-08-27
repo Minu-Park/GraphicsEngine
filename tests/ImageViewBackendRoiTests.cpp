@@ -1,13 +1,19 @@
 #include "engine/backends/ImageViewBackend.h"
+#include "graphics/image/LineProfileOverlayController.h"
 #include "graphics/image/ImageViewWidget.h"
 
+#include <QApplication>
+#include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QImage>
+#include <QMenu>
 #include <QSignalSpy>
+#include <QTimer>
 #include <QtTest/QtTest>
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace
 {
@@ -104,6 +110,186 @@ private slots:
         QVERIFY(view != nullptr);
         QVERIFY(!view->optimizationFlags().testFlag(QGraphicsView::DontAdjustForAntialiasing));
         QCOMPARE(view->viewportUpdateMode(), QGraphicsView::MinimalViewportUpdate);
+    }
+
+    void analysisRequestCapturesActiveColorView()
+    {
+        ImageViewBackend backend;
+        QImage image(QSize(2, 1), QImage::Format_RGB888);
+        image.fill(Qt::black);
+        backend.setImage(image);
+        const ImageColorView greenView{ColorLayerModel::RGB, 0x02U};
+        backend.setColorView(greenView);
+
+        std::optional<AnalysisRequest> captured;
+        connect(&backend,
+                &ImageViewBackend::analysisRequestCreated,
+                this,
+                [&captured](const AnalysisRequest& request)
+                {
+                    captured = request;
+                });
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        backend.widget()->analysisRequestCreated(request);
+
+        QVERIFY(captured.has_value());
+        QCOMPARE(captured->colorView.model, greenView.model);
+        QCOMPARE(captured->colorView.mask, greenView.mask);
+    }
+
+    void analysisSourceRetainsNativePayload()
+    {
+        ImageViewBackend backend;
+        const GraphicsImage source = makeBayerImage(4, 3);
+        backend.setImage(source);
+
+        const std::optional<GraphicsImage> captured = backend.analysisSourceNativeImage();
+        QVERIFY(captured.has_value());
+        QCOMPARE(captured->width, source.width);
+        QCOMPARE(captured->height, source.height);
+        QCOMPARE(captured->stride, source.stride);
+        QCOMPARE(captured->pixelFormat, source.pixelFormat);
+    }
+
+    void creatingRoiDoesNotRunAnalysis()
+    {
+        QGraphicsScene scene;
+        QGraphicsView view(&scene);
+        QWidget menuParent;
+        LineProfileOverlayController controller(&scene, &view, &menuParent);
+        controller.setImageSize(QSize(20, 20));
+
+        int analysisRequests = 0;
+        controller.setAnalysisRequestCallback([&analysisRequests](AnalysisRequest)
+        {
+            ++analysisRequests;
+        });
+
+        bool lineActionSelected = false;
+        QTimer::singleShot(0,
+                           [&]
+                           {
+                               auto* const menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                               if (menu == nullptr)
+                               {
+                                   return;
+                               }
+                               for (QAction* const action : menu->actions())
+                               {
+                                   if (action->text() == QStringLiteral("Line"))
+                                   {
+                                       menu->setActiveAction(action);
+                                       QTest::keyClick(menu, Qt::Key_Return);
+                                       lineActionSelected = true;
+                                       return;
+                                   }
+                               }
+                           });
+        controller.showContextMenu(QPointF(1.0, 1.0), view.mapToGlobal(QPoint(10, 10)));
+        QVERIFY(lineActionSelected);
+
+        controller.handleSceneClick(QPointF(2.0, 2.0), Qt::LeftButton);
+        controller.handleSceneClick(QPointF(12.0, 12.0), Qt::LeftButton);
+
+        QCOMPARE(analysisRequests, 0);
+    }
+
+    void clearResultsIsSeparateFromClearRois()
+    {
+        QGraphicsScene scene;
+        QGraphicsView view(&scene);
+        QWidget menuParent;
+        LineProfileOverlayController controller(&scene, &view, &menuParent);
+        controller.setImageSize(QSize(20, 20));
+
+        int analysisRequests = 0;
+        controller.setAnalysisRequestCallback([&analysisRequests](AnalysisRequest)
+        {
+            ++analysisRequests;
+        });
+        int clearResultsRequests = 0;
+        controller.setClearResultsCallback([&clearResultsRequests]
+        {
+            ++clearResultsRequests;
+        });
+        controller.setAnalysisAvailabilityCallback([] { return true; });
+
+        bool lineActionSelected = false;
+        QTimer::singleShot(0,
+                           [&]
+                           {
+                               auto* const menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                               if (menu == nullptr)
+                               {
+                                   return;
+                               }
+                               for (QAction* const action : menu->actions())
+                               {
+                                   if (action->text() == QStringLiteral("Line"))
+                                   {
+                                       menu->setActiveAction(action);
+                                       QTest::keyClick(menu, Qt::Key_Return);
+                                       lineActionSelected = true;
+                                       return;
+                                   }
+                               }
+                           });
+        controller.showContextMenu(QPointF(1.0, 1.0), view.mapToGlobal(QPoint(10, 10)));
+        QVERIFY(lineActionSelected);
+
+        controller.handleSceneClick(QPointF(2.0, 2.0), Qt::LeftButton);
+        controller.handleSceneClick(QPointF(12.0, 12.0), Qt::LeftButton);
+        QCOMPARE(analysisRequests, 0);
+
+        bool clearRoisSelected = false;
+        QTimer::singleShot(0,
+                           [&]
+                           {
+                               auto* const menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                               if (menu == nullptr)
+                               {
+                                   return;
+                               }
+                               for (QAction* const action : menu->actions())
+                               {
+                                   if (action->text() == QStringLiteral("Clear ROIs"))
+                                   {
+                                       menu->setActiveAction(action);
+                                       QTest::keyClick(menu, Qt::Key_Return);
+                                       clearRoisSelected = true;
+                                       return;
+                                   }
+                               }
+                           });
+        controller.showContextMenu(QPointF(7.0, 7.0), view.mapToGlobal(QPoint(10, 10)));
+        QVERIFY(clearRoisSelected);
+        QCOMPARE(clearResultsRequests, 0);
+
+        bool clearResultsSelected = false;
+        QTimer::singleShot(0,
+                           [&]
+                           {
+                               auto* const menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                               if (menu == nullptr)
+                               {
+                                   return;
+                               }
+                               for (QAction* const action : menu->actions())
+                               {
+                                   if (action->text() == QStringLiteral("Clear Results"))
+                                   {
+                                       menu->setActiveAction(action);
+                                       QTest::keyClick(menu, Qt::Key_Return);
+                                       clearResultsSelected = true;
+                                       return;
+                                   }
+                               }
+                           });
+        controller.showContextMenu(QPointF(1.0, 1.0), view.mapToGlobal(QPoint(10, 10)));
+        QVERIFY(clearResultsSelected);
+        QCOMPARE(clearResultsRequests, 1);
     }
 };
 

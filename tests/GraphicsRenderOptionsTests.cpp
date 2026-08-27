@@ -8,7 +8,10 @@
 #include <QSize>
 #include <QtTest/QtTest>
 
+#include <algorithm>
+#include <cstdint>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace
@@ -50,6 +53,43 @@ void setRectangle(AnalysisRegion& region, const QRect& rectangle, const double a
     region.width = normalized.width();
     region.height = normalized.height();
     region.angle = angle;
+}
+
+GraphicsImage makeNativeImage(
+    const GraphicsImagePixelFormat format,
+    const int width,
+    const int height,
+    const int stride,
+    const std::vector<std::uint8_t>& bytes,
+    const std::uint8_t declaredBits = 0U,
+    const GraphicsImageBitAlignment alignment = GraphicsImageBitAlignment::Packed)
+{
+    auto storage = std::make_shared<std::vector<std::uint8_t>>(bytes);
+    GraphicsImage image;
+    image.storage = std::shared_ptr<const std::uint8_t>(storage, storage->data());
+    image.size = storage->size();
+    image.width = width;
+    image.height = height;
+    image.stride = stride;
+    image.bitsPerPixel = GraphicsImageValidation::packedBitsPerPixel(format);
+    image.declaredMonoSourceBits = declaredBits;
+    image.pixelFormat = format;
+    image.bitAlignment = alignment;
+    return image;
+}
+
+void appendLittleEndian16(std::vector<std::uint8_t>& bytes, const std::uint16_t value)
+{
+    bytes.push_back(static_cast<std::uint8_t>(value & 0xFFU));
+    bytes.push_back(static_cast<std::uint8_t>(value >> 8U));
+}
+
+void appendLittleEndian32(std::vector<std::uint8_t>& bytes, const std::uint32_t value)
+{
+    bytes.push_back(static_cast<std::uint8_t>(value & 0xFFU));
+    bytes.push_back(static_cast<std::uint8_t>((value >> 8U) & 0xFFU));
+    bytes.push_back(static_cast<std::uint8_t>((value >> 16U) & 0xFFU));
+    bytes.push_back(static_cast<std::uint8_t>(value >> 24U));
 }
 }
 
@@ -147,6 +187,73 @@ private slots:
         QVERIFY(confidenceImage.pixelColor(0, 0) != confidenceImage.pixelColor(1, 0));
     }
 
+    void auxiliaryAnalysisUsesItsOwnValidityMask()
+    {
+        RangeFrame frame = makeRangeFrame();
+        frame.validMask = {0U, 1U};
+        frame.intensityValidMask = {1U, 1U};
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        setRectangle(request.region, QRect(0, 0, 2, 1));
+
+        const AnalysisData intensity = AnalysisDataBuilder::fromRangeFrame(
+            frame,
+            RangeFrameChannel::Intensity,
+            request);
+        QCOMPARE(intensity.statistics.size(), 1);
+        QCOMPARE(intensity.statistics.front().count, std::uint64_t(2));
+        QCOMPARE(intensity.statistics.front().total, std::uint64_t(2));
+        QCOMPARE(intensity.statistics.front().minimum, 10.0);
+        QCOMPARE(intensity.statistics.front().maximum, 20.0);
+
+        const AnalysisData range = AnalysisDataBuilder::fromRangeFrame(
+            frame,
+            RangeFrameChannel::Range,
+            request);
+        QCOMPARE(range.statistics.size(), 1);
+        QCOMPARE(range.statistics.front().count, std::uint64_t(1));
+        QCOMPARE(range.statistics.front().total, std::uint64_t(2));
+        QCOMPARE(range.statistics.front().minimum, 2.0);
+    }
+
+    void zeroRangeHistogramRemainsVisibleAndExact()
+    {
+        RangeFrame frame = makeRangeFrame();
+        frame.zValues = {0.0F, 0.0F};
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        request.bins = 4;
+        setRectangle(request.region, QRect(0, 0, 2, 1));
+
+        const AnalysisData histogram = AnalysisDataBuilder::fromRangeFrame(
+            frame,
+            RangeFrameChannel::Range,
+            request);
+        QCOMPARE(histogram.statistics.size(), 1);
+        QCOMPARE(histogram.statistics.front().count, std::uint64_t(2));
+        QCOMPARE(histogram.statistics.front().total, std::uint64_t(2));
+        QVERIFY(histogram.hasXRange);
+        QVERIFY(histogram.minX < 0.0);
+        QVERIFY(histogram.maxX > 0.0);
+        QVERIFY(histogram.series.front().hasExactBins);
+        QCOMPARE(histogram.series.front().binCounts.size(), 4);
+        QCOMPARE(histogram.series.front().x.size(), 4);
+        for (int bin = 0; bin < histogram.series.front().x.size(); ++bin)
+        {
+            QCOMPARE(histogram.series.front().x[bin],
+                     (histogram.series.front().binEdges[bin]
+                      + histogram.series.front().binEdges[bin + 1]) * 0.5);
+        }
+        std::uint64_t total = 0U;
+        for (const std::uint64_t count : histogram.series.front().binCounts)
+        {
+            total += count;
+        }
+        QCOMPARE(total, std::uint64_t(2));
+    }
+
     void rangeRainbowProducesColorImage()
     {
         RangeFrameImageConverter converter;
@@ -205,7 +312,7 @@ private slots:
     void invalidSamplesAreBlack()
     {
         RangeFrame frame = makeRangeFrame();
-        frame.validMask = {1U, 0U};
+        frame.intensityValidMask = {1U, 0U};
         RangeFrameImageConverter converter;
         RangeImageDisplayOptions options;
         options.colorMode = ColorMode::Rainbow;
@@ -274,8 +381,8 @@ private slots:
         QCOMPARE(millimeters.xUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Millimeter));
         QCOMPARE(millimeters.series.front().y.front(), 1.0);
         QCOMPARE(millimeters.series.front().y.back(), 2.0);
-        QVERIFY(std::abs(millimeters.series.front().x.front() - 0.1) < 0.000001);
-        QVERIFY(std::abs(millimeters.series.front().x.back() - 0.102) < 0.000001);
+        QVERIFY(std::abs(millimeters.series.front().x.front() - 0.0) < 0.000001);
+        QVERIFY(std::abs(millimeters.series.front().x.back() - 0.002) < 0.000001);
 
         const AnalysisData micrometers = AnalysisDataBuilder::fromRangeFrame(
             frame,
@@ -286,8 +393,8 @@ private slots:
         QCOMPARE(micrometers.xUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Micrometer));
         QCOMPARE(micrometers.series.front().y.front(), 1000.0);
         QCOMPARE(micrometers.series.front().y.back(), 2000.0);
-        QVERIFY(std::abs(micrometers.series.front().x.front() - 100.0) < 0.000001);
-        QVERIFY(std::abs(micrometers.series.front().x.back() - 102.0) < 0.000001);
+        QVERIFY(std::abs(micrometers.series.front().x.front() - 0.0) < 0.000001);
+        QVERIFY(std::abs(micrometers.series.front().x.back() - 2.0) < 0.000001);
 
         request.mode = AnalysisMode::Histogram;
         request.bins = 2;
@@ -302,8 +409,8 @@ private slots:
                  std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Micrometer));
         QCOMPARE(histogramMicrometers.minX, 1000.0);
         QCOMPARE(histogramMicrometers.maxX, 2000.0);
-        QCOMPARE(histogramMicrometers.series.front().x.front(), 1000.0);
-        QCOMPARE(histogramMicrometers.series.front().x.back(), 1500.0);
+        QCOMPARE(histogramMicrometers.series.front().x.front(), 1250.0);
+        QCOMPARE(histogramMicrometers.series.front().x.back(), 1750.0);
 
         const AnalysisData histogramMillimeters = AnalysisDataBuilder::fromRangeFrame(
             frame,
@@ -316,11 +423,11 @@ private slots:
                  std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Millimeter));
         QCOMPARE(histogramMillimeters.minX, 1.0);
         QCOMPARE(histogramMillimeters.maxX, 2.0);
-        QCOMPARE(histogramMillimeters.series.front().x.front(), 1.0);
-        QCOMPARE(histogramMillimeters.series.front().x.back(), 1.5);
+        QCOMPARE(histogramMillimeters.series.front().x.front(), 1.25);
+        QCOMPARE(histogramMillimeters.series.front().x.back(), 1.75);
     }
 
-    void histogramAxisLabelsUseValueAndCount()
+    void histogramAxisLabelsUseSourceFieldAndSampleCount()
     {
         QImage image(QSize(2, 1), QImage::Format_Grayscale8);
         image.fill(42);
@@ -330,8 +437,10 @@ private slots:
         request.bins = 4;
         request.mode = AnalysisMode::Histogram;
         const AnalysisData imageHistogram = AnalysisDataBuilder::fromImage(image, request);
-        QCOMPARE(imageHistogram.xLabel, QStringLiteral("Value"));
-        QCOMPARE(imageHistogram.yLabel, QStringLiteral("Count"));
+        QCOMPARE(imageHistogram.xLabel, QStringLiteral("Gray value"));
+        QCOMPARE(imageHistogram.yLabel, QStringLiteral("Pixel count"));
+        QCOMPARE(imageHistogram.xField.displayName, std::string("Gray value"));
+        QCOMPARE(imageHistogram.yField.displayName, std::string("Pixel count"));
 
         RangeFrame frame = makeRangeFrame();
         setRectangle(request.region, QRect(0, 0, frame.width, frame.height));
@@ -340,8 +449,10 @@ private slots:
             RangeFrameChannel::Range,
             request,
             GraphicsLengthDisplayUnit::Automatic);
-        QCOMPARE(rangeHistogram.xLabel, QStringLiteral("Value"));
-        QCOMPARE(rangeHistogram.yLabel, QStringLiteral("Count"));
+        QCOMPARE(rangeHistogram.xLabel, QStringLiteral("Range"));
+        QCOMPARE(rangeHistogram.yLabel, QStringLiteral("Sample count"));
+        QCOMPARE(rangeHistogram.xField.displayName, std::string("Range"));
+        QCOMPARE(rangeHistogram.yField.displayName, std::string("Sample count"));
     }
 
     void rectangleProjectionUsesMeanValues()
@@ -398,10 +509,314 @@ private slots:
         QCOMPARE(statistics.region.id, std::uint64_t(11));
         QCOMPARE(statistics.statistics.size(), 1);
         const AnalysisStatistics& result = statistics.statistics.front();
-        QCOMPARE(result.count, 4);
+        QCOMPARE(result.count, std::uint64_t(4));
         QCOMPARE(result.minimum, 2.0);
         QCOMPARE(result.maximum, 6.0);
         QCOMPARE(result.mean, 4.0);
+    }
+
+    void measureUsesSharedReducerAndKeepsMeasureMode()
+    {
+        QImage image(QSize(3, 1), QImage::Format_Grayscale8);
+        image.setPixelColor(0, 0, QColor(2, 2, 2));
+        image.setPixelColor(1, 0, QColor(4, 4, 4));
+        image.setPixelColor(2, 0, QColor(6, 6, 6));
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        setRectangle(request.region, QRect(0, 0, 3, 1));
+        const AnalysisData measure = AnalysisDataBuilder::fromImage(image, request);
+
+        QCOMPARE(measure.mode, AnalysisMode::Measure);
+        QCOMPARE(measure.title, QStringLiteral("Measure"));
+        QCOMPARE(measure.statistics.size(), 1);
+        QCOMPARE(measure.statistics.front().count, std::uint64_t(3));
+        QCOMPARE(measure.statistics.front().minimum, 2.0);
+        QCOMPARE(measure.statistics.front().maximum, 6.0);
+        QCOMPARE(measure.statistics.front().mean, 4.0);
+    }
+
+    void flatMono16StatisticsRetainOneCodeDifference()
+    {
+        constexpr int width = 2048;
+        constexpr int height = 2048;
+        QImage image(QSize(width, height), QImage::Format_Grayscale16);
+        QVERIFY(!image.isNull());
+        for (int y = 0; y < image.height(); ++y)
+        {
+            auto* const row = reinterpret_cast<quint16*>(image.scanLine(y));
+            std::fill(row, row + image.width(), std::numeric_limits<quint16>::max());
+        }
+        auto* const finalRow = reinterpret_cast<quint16*>(image.scanLine(image.height() - 1));
+        finalRow[image.width() - 1] = std::numeric_limits<quint16>::max() - 1U;
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Statistics;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        setRectangle(request.region, image.rect());
+        const AnalysisData statistics = AnalysisDataBuilder::fromImage(image, request);
+
+        QCOMPARE(statistics.statistics.size(), 1);
+        const AnalysisStatistics& result = statistics.statistics.front();
+        const std::uint64_t sampleCount = static_cast<std::uint64_t>(width)
+            * static_cast<std::uint64_t>(height);
+        const double expectedPopulationStdDev = std::sqrt(
+            static_cast<double>(sampleCount - 1U)) / static_cast<double>(sampleCount);
+        QCOMPARE(result.count, sampleCount);
+        QVERIFY(std::abs(result.mean
+                         - (65535.0 - 1.0 / static_cast<double>(sampleCount)))
+                < 1.0e-9);
+        QVERIFY(std::abs(result.stddev - expectedPopulationStdDev) < 1.0e-12);
+    }
+
+    void zeroMono16StatisticsAndHistogramRemainExact()
+    {
+        QImage image(QSize(32, 32), QImage::Format_Grayscale16);
+        QVERIFY(!image.isNull());
+        image.fill(0);
+
+        AnalysisRequest request;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        setRectangle(request.region, image.rect());
+        request.mode = AnalysisMode::Statistics;
+        const AnalysisData statistics = AnalysisDataBuilder::fromImage(image, request);
+
+        QCOMPARE(statistics.statistics.size(), 1);
+        const AnalysisStatistics& result = statistics.statistics.front();
+        QCOMPARE(result.count, std::uint64_t(1024));
+        QCOMPARE(result.total, std::uint64_t(1024));
+        QCOMPARE(result.minimum, 0.0);
+        QCOMPARE(result.maximum, 0.0);
+        QCOMPARE(result.mean, 0.0);
+        QCOMPARE(result.stddev, 0.0);
+
+        request.mode = AnalysisMode::Histogram;
+        request.bins = 256;
+        const AnalysisData histogram = AnalysisDataBuilder::fromImage(image, request);
+        QCOMPARE(histogram.statistics.size(), 1);
+        QCOMPARE(histogram.statistics.front().count, std::uint64_t(1024));
+        QCOMPARE(histogram.statistics.front().total, std::uint64_t(1024));
+        QCOMPARE(histogram.series.size(), 1);
+        QVERIFY(histogram.series.front().hasExactBins);
+        QVERIFY(histogram.series.front().hasIntegralSourceValues);
+        QVERIFY(histogram.series.front().hasDiscreteUnitBins);
+        QCOMPARE(histogram.series.front().binEdges.size(), 65537);
+        QCOMPARE(histogram.series.front().binCounts.size(), 65536);
+        QCOMPARE(histogram.series.front().x.front(),
+                 (histogram.series.front().binEdges[0]
+                  + histogram.series.front().binEdges[1]) * 0.5);
+        QCOMPARE(histogram.series.front().x.back(),
+                 (histogram.series.front().binEdges[65535]
+                  + histogram.series.front().binEdges[65536]) * 0.5);
+        QCOMPARE(histogram.series.front().binCounts.front(), std::uint64_t(1024));
+        QCOMPARE(histogram.series.front().binCounts.mid(1).count(0U), 65535);
+        double histogramSampleCount = 0.0;
+        for (const double count : histogram.series.front().y)
+        {
+            histogramSampleCount += count;
+        }
+        QCOMPARE(histogramSampleCount, 1024.0);
+    }
+
+    void nativePackedMonoKeepsSourceCodesAndMetadata()
+    {
+        std::vector<std::uint8_t> bytes;
+        appendLittleEndian16(bytes, 0x0123U);
+        appendLittleEndian16(bytes, 0x0ABCU);
+        const GraphicsImage image = makeNativeImage(
+            GraphicsImagePixelFormat::Mono12Packed,
+            2,
+            1,
+            4,
+            bytes,
+            12U,
+            GraphicsImageBitAlignment::LeastSignificant);
+        QVERIFY(image.isValid());
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        setRectangle(request.region, QRect(0, 0, 2, 1));
+        const AnalysisData result = AnalysisDataBuilder::fromGraphicsImage(image, request);
+
+        QCOMPARE(result.statistics.size(), 1);
+        const AnalysisStatistics& statistics = result.statistics.front();
+        QCOMPARE(statistics.field.displayName, std::string("Gray value"));
+        QCOMPARE(statistics.field.domain, MeasurementValueDomain::Native);
+        QCOMPARE(statistics.field.bitsPerSample, std::uint8_t(12));
+        QCOMPARE(statistics.count, std::uint64_t(2));
+        QCOMPARE(statistics.minimum, 0x0123);
+        QCOMPARE(statistics.maximum, 0x0ABC);
+        QCOMPARE(statistics.mean, (0x0123 + 0x0ABCU) / 2.0);
+    }
+
+    void nativeMono32KeepsWideMeasurementValues()
+    {
+        std::vector<std::uint8_t> bytes;
+        appendLittleEndian32(bytes, 0x01020304U);
+        appendLittleEndian32(bytes, 0xF1020304U);
+        const GraphicsImage image = makeNativeImage(
+            GraphicsImagePixelFormat::Mono32,
+            2,
+            1,
+            8,
+            bytes);
+        QVERIFY(image.isValid());
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Statistics;
+        setRectangle(request.region, QRect(0, 0, 2, 1));
+        const AnalysisData result = AnalysisDataBuilder::fromGraphicsImage(image, request);
+
+        QCOMPARE(result.statistics.size(), 1);
+        const AnalysisStatistics& statistics = result.statistics.front();
+        QCOMPARE(statistics.field.domain, MeasurementValueDomain::Native);
+        QCOMPARE(statistics.field.bitsPerSample, std::uint8_t(32));
+        QCOMPARE(statistics.minimum, static_cast<double>(0x01020304U));
+        QCOMPARE(statistics.maximum, static_cast<double>(0xF1020304U));
+    }
+
+    void nativeMono32UsesObservedExactBinsWhenTheSpanIsMaterializable()
+    {
+        std::vector<std::uint8_t> bytes;
+        appendLittleEndian32(bytes, 100U);
+        appendLittleEndian32(bytes, 102U);
+        appendLittleEndian32(bytes, 100U);
+        const GraphicsImage image = makeNativeImage(
+            GraphicsImagePixelFormat::Mono32,
+            3,
+            1,
+            12,
+            bytes);
+        QVERIFY(image.isValid());
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        setRectangle(request.region, QRect(0, 0, 3, 1));
+        const AnalysisData result = AnalysisDataBuilder::fromGraphicsImage(image, request);
+
+        QCOMPARE(result.series.size(), 1);
+        const AnalysisSeries& series = result.series.front();
+        QVERIFY(series.hasExactBins);
+        QVERIFY(series.hasIntegralSourceValues);
+        QVERIFY(series.hasDiscreteUnitBins);
+        QCOMPARE(series.binEdges, QVector<double>({100.0, 101.0, 102.0, 103.0}));
+        QCOMPARE(series.binCounts,
+                 QVector<std::uint64_t>({2U, 0U, 1U}));
+        QCOMPARE(series.x, QVector<double>({100.5, 101.5, 102.5}));
+    }
+
+    void nativeMono32AggregatesAnUnmaterializableObservedSpan()
+    {
+        std::vector<std::uint8_t> bytes;
+        appendLittleEndian32(bytes, 0U);
+        appendLittleEndian32(bytes, std::numeric_limits<std::uint32_t>::max());
+        const GraphicsImage image = makeNativeImage(
+            GraphicsImagePixelFormat::Mono32,
+            2,
+            1,
+            8,
+            bytes);
+        QVERIFY(image.isValid());
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        setRectangle(request.region, QRect(0, 0, 2, 1));
+        const AnalysisData result = AnalysisDataBuilder::fromGraphicsImage(image, request);
+
+        QCOMPARE(result.series.size(), 1);
+        const AnalysisSeries& series = result.series.front();
+        QVERIFY(series.hasExactBins);
+        QVERIFY(series.hasIntegralSourceValues);
+        QVERIFY(!series.hasDiscreteUnitBins);
+        QCOMPARE(series.binCounts.size(), 256);
+        std::uint64_t sampleCount = 0U;
+        for (const std::uint64_t count : series.binCounts)
+        {
+            sampleCount += count;
+        }
+        QCOMPARE(sampleCount, std::uint64_t(2));
+        QCOMPARE(series.binEdges.front(), 0.0);
+        QCOMPARE(series.binEdges.back(), static_cast<double>(std::numeric_limits<std::uint32_t>::max()) + 1.0);
+    }
+
+    void nativeRgb48KeepsPerComponentExactBins()
+    {
+        std::vector<std::uint8_t> bytes;
+        appendLittleEndian16(bytes, 1U);
+        appendLittleEndian16(bytes, 65535U);
+        appendLittleEndian16(bytes, 42U);
+        const GraphicsImage image = makeNativeImage(
+            GraphicsImagePixelFormat::RGB48,
+            1,
+            1,
+            6,
+            bytes);
+        QVERIFY(image.isValid());
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        setRectangle(request.region, QRect(0, 0, 1, 1));
+        const AnalysisData result = AnalysisDataBuilder::fromGraphicsImage(image, request);
+
+        QCOMPARE(result.series.size(), 3);
+        for (const AnalysisSeries& series : result.series)
+        {
+            QVERIFY(series.hasIntegralSourceValues);
+            QVERIFY(series.hasDiscreteUnitBins);
+            QCOMPARE(series.binEdges.size(), 65537);
+            QCOMPARE(series.binCounts.size(), 65536);
+        }
+        QCOMPARE(result.series.at(0).binCounts.at(1), std::uint64_t(1));
+        QCOMPARE(result.series.at(1).binCounts.at(65535), std::uint64_t(1));
+        QCOMPARE(result.series.at(2).binCounts.at(42), std::uint64_t(1));
+    }
+
+    void decodedRgba64KeepsPerComponentValues()
+    {
+        QImage image(QSize(1, 1), QImage::Format_RGBA64);
+        QVERIFY(!image.isNull());
+        image.setPixelColor(0, 0, QColor::fromRgba64(1U, 32768U, 65535U, 4660U));
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        setRectangle(request.region, image.rect());
+        const AnalysisData result = AnalysisDataBuilder::fromImage(image, request);
+
+        QCOMPARE(result.statistics.size(), 3);
+        QCOMPARE(result.statistics.at(0).field.displayName, std::string("Red value"));
+        QCOMPARE(result.statistics.at(0).field.bitsPerSample, std::uint8_t(16));
+        QCOMPARE(result.statistics.at(0).mean, 1.0);
+        QCOMPARE(result.statistics.at(1).mean, 32768.0);
+        QCOMPARE(result.statistics.at(2).mean, 65535.0);
+    }
+
+    void nativePackedColorKeepsComponentValues()
+    {
+        // RGB10 packed stores R, G, and B at bit offsets 0, 10, and 20.
+        const std::uint32_t packed = 1023U | (512U << 10U) | (1U << 20U);
+        std::vector<std::uint8_t> bytes;
+        appendLittleEndian32(bytes, packed);
+        const GraphicsImage image = makeNativeImage(
+            GraphicsImagePixelFormat::RGB10Packed,
+            1,
+            1,
+            4,
+            bytes);
+        QVERIFY(image.isValid());
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        setRectangle(request.region, QRect(0, 0, 1, 1));
+        const AnalysisData result = AnalysisDataBuilder::fromGraphicsImage(image, request);
+
+        QCOMPARE(result.statistics.size(), 3);
+        QCOMPARE(result.statistics.at(0).field.displayName, std::string("Red value"));
+        QCOMPARE(result.statistics.at(0).field.domain, MeasurementValueDomain::Native);
+        QCOMPARE(result.statistics.at(0).field.bitsPerSample, std::uint8_t(10));
+        QCOMPARE(result.statistics.at(0).mean, 1023.0);
+        QCOMPARE(result.statistics.at(1).mean, 512.0);
+        QCOMPARE(result.statistics.at(2).mean, 1.0);
     }
 
     void rotatedRectangleUsesPixelCenterSamplesAndLocalAxes()
@@ -441,15 +856,15 @@ private slots:
         }
         QVERIFY(projectionX != nullptr);
         QVERIFY(projectionY != nullptr);
-        QCOMPARE(projectionX->x, QVector<double>({1.0, 2.0, 3.0}));
+        QCOMPARE(projectionX->x, QVector<double>({0.5, 1.5, 2.5}));
         QCOMPARE(projectionX->y, QVector<double>({12.0, 22.0, 32.0}));
-        QCOMPARE(projectionY->x, QVector<double>({2.0}));
+        QCOMPARE(projectionY->x, QVector<double>({0.5}));
         QCOMPARE(projectionY->y, QVector<double>({22.0}));
 
         request.mode = AnalysisMode::Statistics;
         const AnalysisData statistics = AnalysisDataBuilder::fromImage(image, request);
         QCOMPARE(statistics.statistics.size(), 1);
-        QCOMPARE(statistics.statistics.front().count, 3);
+        QCOMPARE(statistics.statistics.front().count, std::uint64_t(3));
         QCOMPARE(statistics.statistics.front().minimum, 12.0);
         QCOMPARE(statistics.statistics.front().maximum, 32.0);
     }
@@ -470,7 +885,7 @@ private slots:
         request.bins = 8;
         const AnalysisData histogram = AnalysisDataBuilder::fromImage(image, request);
         QCOMPARE(histogram.statistics.size(), 1);
-        QCOMPARE(histogram.statistics.front().count, 3);
+        QCOMPARE(histogram.statistics.front().count, std::uint64_t(3));
         double histogramCount = 0.0;
         for (const double count : histogram.series.front().y)
         {
@@ -481,7 +896,7 @@ private slots:
         request.mode = AnalysisMode::Statistics;
         const AnalysisData statistics = AnalysisDataBuilder::fromImage(image, request);
         QCOMPARE(statistics.statistics.size(), 1);
-        QCOMPARE(statistics.statistics.front().count, 3);
+        QCOMPARE(statistics.statistics.front().count, std::uint64_t(3));
         QCOMPARE(statistics.statistics.front().minimum, 2.0);
         QCOMPARE(statistics.statistics.front().maximum, 4.0);
         QCOMPARE(statistics.statistics.front().mean, 3.0);
@@ -501,7 +916,7 @@ private slots:
             RangeFrameChannel::Range,
             request,
             GraphicsLengthDisplayUnit::Automatic);
-        QCOMPARE(line.xLabel, QStringLiteral("X"));
+        QCOMPARE(line.xLabel, QStringLiteral("Distance from start"));
         QCOMPARE(line.xUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Micrometer));
         QCOMPARE(line.yUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Micrometer));
         QCOMPARE(line.statisticsUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Micrometer));
@@ -511,8 +926,8 @@ private slots:
         QVERIFY(line.lineEndCoordinate.has_value());
         QCOMPARE(*line.lineStartCoordinate, QPointF(100.0, 50.0));
         QCOMPARE(*line.lineEndCoordinate, QPointF(102.0, 50.0));
-        QVERIFY(std::abs(line.series.front().x.front() - 100.0) < 0.000001);
-        QVERIFY(std::abs(line.series.front().x.back() - 102.0) < 0.000001);
+        QVERIFY(std::abs(line.series.front().x.front() - 0.0) < 0.000001);
+        QVERIFY(std::abs(line.series.front().x.back() - 2.0) < 0.000001);
 
         request.mode = AnalysisMode::ProjectionProfile;
         const AnalysisData projection = AnalysisDataBuilder::fromRangeFrame(
@@ -539,8 +954,8 @@ private slots:
         }
         QVERIFY(projectionX != nullptr);
         QVERIFY(projectionY != nullptr);
-        QCOMPARE(projectionX->x, QVector<double>({100.0, 102.0}));
-        QCOMPARE(projectionY->x, QVector<double>({50.0, 53.0}));
+        QCOMPARE(projectionX->x, QVector<double>({1.0, 3.0}));
+        QCOMPARE(projectionY->x, QVector<double>({1.5, 4.5}));
 
         request.mode = AnalysisMode::LineProfile;
         const AnalysisData intensityLine = AnalysisDataBuilder::fromRangeFrame(
@@ -551,7 +966,7 @@ private slots:
         QCOMPARE(intensityLine.xUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Micrometer));
         QVERIFY(!intensityLine.yUnit.has_value());
         QVERIFY(!intensityLine.statisticsUnit.has_value());
-        QCOMPARE(intensityLine.series.front().x, QVector<double>({100.0, 102.0}));
+        QCOMPARE(intensityLine.series.front().x, QVector<double>({0.0, 2.0}));
     }
 
     void uncalibratedRangeProfilesUsePixelAxes()
@@ -568,7 +983,7 @@ private slots:
             RangeFrameChannel::Range,
             request,
             GraphicsLengthDisplayUnit::Micrometer);
-        QCOMPARE(line.xLabel, QStringLiteral("Pixel X"));
+        QCOMPARE(line.xLabel, QStringLiteral("Distance from start"));
         QVERIFY(!line.xUnit.has_value());
         QVERIFY(!line.lineCoordinateUnit.has_value());
         QVERIFY(!line.lineStartCoordinate.has_value());
@@ -583,8 +998,8 @@ private slots:
             GraphicsLengthDisplayUnit::Micrometer);
         QVERIFY(!projection.xUnit.has_value());
         QCOMPARE(projection.series.size(), 2);
-        QCOMPARE(projection.series.front().x, QVector<double>({0.0, 1.0}));
-        QCOMPARE(projection.series.back().x, QVector<double>({0.0, 1.0}));
+        QCOMPARE(projection.series.front().x, QVector<double>({0.5, 1.5}));
+        QCOMPARE(projection.series.back().x, QVector<double>({0.5, 1.5}));
     }
 
     void micrometerUsesSiSymbol()

@@ -8,12 +8,15 @@
 #include <QContextMenuEvent>
 #include <QDateTime>
 #include <QHeaderView>
+#include <QLabel>
 #include <QMenu>
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QTimer>
 #include <QWidget>
 #include <QtTest/QtTest>
+
+#include <memory>
 
 class AnalysisPanelManagerTests final : public QObject
 {
@@ -64,9 +67,11 @@ private slots:
         QVERIFY(table != nullptr);
         QCOMPARE(table->rowCount(), 2);
         QCOMPARE(table->item(0, 0)->text(), QStringLiteral("camera / L1"));
-        QCOMPARE(table->item(0, 1)->text(), QStringLiteral("Statistics"));
+        QCOMPARE(table->item(0, 1)->text(), QStringLiteral("Gray"));
         QCOMPARE(table->item(1, 0)->text(), QStringLiteral("camera / R2"));
-        QCOMPARE(table->item(1, 1)->text(), QStringLiteral("Statistics"));
+        QCOMPARE(table->item(1, 1)->text(), QStringLiteral("Gray"));
+        QCOMPARE(table->horizontalHeaderItem(6)->text(), QStringLiteral("Mean"));
+        QCOMPARE(table->horizontalHeaderItem(7)->text(), QStringLiteral("StdDev (population)"));
         QCOMPARE(table->horizontalHeaderItem(8)->text(), QStringLiteral("Time"));
         QVERIFY(QDateTime::fromString(
                     table->item(0, 8)->text(), QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"))
@@ -85,6 +90,35 @@ private slots:
         manager.closeAll();
         QVERIFY(manager.widget()->findChild<StatisticsTableWidget*>() == nullptr);
         QVERIFY(!manager.hasAnalysis());
+    }
+
+    void measureUsesTheSharedResultsTable()
+    {
+        QWidget host;
+        AnalysisPanelManager manager(&host);
+
+        AnalysisData data;
+        data.mode = AnalysisMode::Measure;
+        data.title = QStringLiteral("Measure");
+        data.region.id = 3;
+        data.region.shape = AnalysisRegionShape::Rectangle;
+        data.region.sourceId = QStringLiteral("depth");
+        data.statistics.push_back({QStringLiteral("Range"), 2, 1.0, 3.0, 2.0, 1.0});
+
+        manager.show(data);
+
+        auto* const statistics = manager.widget()->findChild<StatisticsTableWidget*>();
+        QVERIFY(statistics != nullptr);
+        auto* const table = statistics->findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
+        QVERIFY(table != nullptr);
+        QCOMPARE(table->property("interactionMode").toString(), QStringLiteral("row"));
+        QVERIFY(!table->wordWrap());
+        QCOMPARE(table->textElideMode(), Qt::ElideRight);
+        QCOMPARE(table->verticalHeader()->sectionResizeMode(0), QHeaderView::Fixed);
+        QCOMPARE(table->item(0, 0)->text(), QStringLiteral("depth / R3"));
+        QCOMPARE(table->item(0, 1)->text(), QStringLiteral("Range"));
+        QCOMPARE(table->item(0, 2)->text(), QStringLiteral("—"));
+        QCOMPARE(table->item(0, 3)->text(), QStringLiteral("2 / 2"));
     }
 
     void equalRegionIdsKeepIndependentPlotTabs()
@@ -157,6 +191,51 @@ private slots:
         manager.closeRegion(histogram.region.key());
         QCOMPARE(tabs->count(), 0);
         QVERIFY(!manager.hasAnalysis());
+    }
+
+    void linkedHistogramRecalculationRefreshesItsExistingTab()
+    {
+        QWidget host;
+        AnalysisPanelManager manager(&host);
+
+        AnalysisData firstData;
+        firstData.mode = AnalysisMode::Histogram;
+        firstData.title = QStringLiteral("Histogram");
+        firstData.region.id = 4;
+        firstData.region.shape = AnalysisRegionShape::Rectangle;
+        firstData.region.sourceId = QStringLiteral("camera");
+        AnalysisSeries firstSeries;
+        firstSeries.name = QStringLiteral("Gray");
+        firstSeries.x = {0.5, 1.5};
+        firstSeries.y = {2.0, 4.0};
+        firstData.series.push_back(firstSeries);
+
+        AnalysisResult firstResult;
+        firstResult.resultId = QUuid::createUuid();
+        firstResult.mode = AnalysisMode::Histogram;
+        firstResult.region = firstData.region;
+        firstResult.compatibilityData = std::make_shared<const AnalysisData>(firstData);
+        manager.show(std::make_shared<const AnalysisResult>(firstResult));
+
+        auto* const tabs = manager.widget()->findChild<QTabWidget*>(QStringLiteral("AnalysisPanelTabs"));
+        QVERIFY(tabs != nullptr);
+        QCOMPARE(tabs->count(), 1);
+        auto* const originalPlot = qobject_cast<PlotViewWidget*>(tabs->widget(0));
+        QVERIFY(originalPlot != nullptr);
+        QCOMPARE(originalPlot->analysisResultId(), firstResult.resultId);
+
+        AnalysisData recalculatedData = firstData;
+        recalculatedData.series[0].y = {8.0, 16.0};
+        AnalysisResult recalculatedResult = firstResult;
+        recalculatedResult.resultId = QUuid::createUuid();
+        recalculatedResult.parentResultId = firstResult.resultId;
+        recalculatedResult.compatibilityData = std::make_shared<const AnalysisData>(recalculatedData);
+        manager.show(std::make_shared<const AnalysisResult>(recalculatedResult));
+
+        QCOMPARE(tabs->count(), 1);
+        QCOMPARE(tabs->widget(0), static_cast<QWidget*>(originalPlot));
+        QCOMPARE(originalPlot->analysisResultId(), recalculatedResult.resultId);
+        QCOMPARE(tabs->tabText(0), QStringLiteral("Histogram (R4)"));
     }
 
     void equalRegionIdsKeepIndependentStatisticsEntries()
@@ -391,6 +470,69 @@ private slots:
         manager.show(first);
         QCOMPARE(table->rowCount(), 1);
         manager.widget()->close();
+    }
+
+    void nonReadyResultIsVisible()
+    {
+        QWidget host;
+        AnalysisPanelManager manager(&host);
+
+        AnalysisResult result;
+        result.resultId = QUuid::createUuid();
+        result.state = AnalysisResultState::Empty;
+        result.errorCode = AnalysisErrorCode::NoValidSamples;
+        result.mode = AnalysisMode::Histogram;
+        result.title = QStringLiteral("Histogram");
+        result.diagnostic = QStringLiteral("No finite samples");
+        result.source.sourceId = QStringLiteral("__default__");
+
+        manager.show(std::make_shared<const AnalysisResult>(result));
+
+        auto* const tabs = manager.widget()->findChild<QTabWidget*>(
+            QStringLiteral("AnalysisPanelTabs"));
+        QVERIFY(tabs != nullptr);
+        QCOMPARE(tabs->count(), 1);
+        auto* const status = tabs->widget(0);
+        QVERIFY(status != nullptr);
+        QCOMPARE(status->objectName(), QStringLiteral("AnalysisResultStatus"));
+        auto* const label = status->findChild<QLabel*>(
+            QStringLiteral("AnalysisResultStatusLabel"));
+        QVERIFY(label != nullptr);
+        QVERIFY(label->text().contains(QStringLiteral("No finite samples")));
+        QVERIFY(manager.hasAnalysis());
+    }
+
+    void lineProfileRecalculationKeepsOldTab()
+    {
+        QWidget host;
+        AnalysisPanelManager manager(&host);
+
+        AnalysisData original;
+        original.mode = AnalysisMode::LineProfile;
+        original.title = QStringLiteral("Line Profile");
+        original.region.id = 3;
+        original.region.shape = AnalysisRegionShape::Line;
+        original.series.push_back({
+            QStringLiteral("Gray"),
+            {},
+            AnalysisSeriesRole::Default,
+            {0.0, 1.0},
+            {1.0, 2.0}});
+        manager.show(original);
+
+        auto* const tabs = manager.widget()->findChild<QTabWidget*>(
+            QStringLiteral("AnalysisPanelTabs"));
+        QVERIFY(tabs != nullptr);
+        auto* const oldPlot = qobject_cast<PlotViewWidget*>(tabs->widget(0));
+        QVERIFY(oldPlot != nullptr);
+
+        AnalysisData recalculated = original;
+        recalculated.series[0].y = {9.0, 10.0};
+        manager.updateLineProfile(oldPlot, recalculated);
+
+        QCOMPARE(tabs->count(), 2);
+        QVERIFY(tabs->widget(0) == oldPlot);
+        QVERIFY(tabs->widget(1) != oldPlot);
     }
 };
 

@@ -91,6 +91,8 @@ void GraphicsSceneFileLoaderTests::loadsDepthPgmWithOptions()
     QCOMPARE(frame.zValues[1], 7.0F);
     QCOMPARE(frame.validMask[2], std::uint8_t(1));
     QCOMPARE(frame.validMask[3], std::uint8_t(0));
+    QCOMPARE(frame.rangeField.displayName, std::string("Depth"));
+    QCOMPARE(frame.rangeField.unitSymbol, std::string("mm"));
 }
 
 void GraphicsSceneFileLoaderTests::loadsDepthPng()
@@ -110,6 +112,7 @@ void GraphicsSceneFileLoaderTests::loadsDepthPng()
     QVERIFY(result.scene.rangeFrame.has_value());
     QCOMPARE(result.scene.rangeFrame->zValues[0], 3.5F);
     QCOMPARE(result.scene.rangeFrame->zValues[1], 4.5F);
+    QCOMPARE(result.scene.rangeFrame->rangeField.displayName, std::string("Depth"));
 }
 
 void GraphicsSceneFileLoaderTests::samplesLargeGocatorCsvWithoutRetainingFileLines()
@@ -140,6 +143,7 @@ void GraphicsSceneFileLoaderTests::samplesLargeGocatorCsvWithoutRetainingFileLin
     QCOMPARE(frame->zValues[1], 4.0F);
     QCOMPARE(frame->zValues[2], 13.0F);
     QCOMPARE(frame->zValues[3], 16.0F);
+    QCOMPARE(frame->rangeField.displayName, std::string("Range"));
     QVERIFY(!diagnostic.isEmpty());
 
     const std::optional<RangeFrame> endpointFrame = GocatorCsvRangeFrameLoader::load(path, 1);

@@ -2,7 +2,7 @@
 
 /**
  * @file StatisticsTableWidget.h
- * @brief Displays AnalysisData statistics in a table widget.
+ * @brief Displays scalar Measure results in a table widget.
  *
  * Lightweight native Qt table view for count/min/max/mean/stddev values
  * calculated by AnalysisDataBuilder.
@@ -30,13 +30,13 @@ public:
     void setAnalysisData(const AnalysisData& data);
     /**
      * @brief Replaces the shared table contents with entries from all analysis tools.
-     * @param entries Statistics-bearing analysis results to display.
+     * @param entries Measurement-bearing analysis results to display.
      * @param activeRegionKey Region that should remain the active analysis target.
      */
     void setEntries(const QVector<AnalysisData>& entries,
                     const AnalysisRegionKey& activeRegionKey = {});
     /**
-     * @brief Clears the locally retained statistics entries.
+     * @brief Clears the locally retained Measure entries.
      *
      * Emits clearRequested so an owning panel can discard its source entries
      * as well.
@@ -59,12 +59,12 @@ protected:
      * @brief Intercepts viewport context-menu events before Qt's default handling.
      * @param watched Object receiving the event.
      * @param event Event to inspect.
-     * @return True when the Statistics context menu consumed the event.
+     * @return True when the Measure context menu consumed the event.
      */
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 signals:
-    /** @brief Requests that the owner discard all retained Statistics results. */
+    /** @brief Requests that the owner discard all retained Measure results. */
     void clearRequested();
     /**
      * @brief Reports the retained row removed from the local table.
@@ -74,7 +74,7 @@ signals:
 
 private:
     void rebuildDisplayedData();
-    /** @brief Enables or disables the table's context-menu Clear action. */
+    /** @brief Enables or disables the table's context-menu row-clear action. */
     void updateClearActionState();
     /**
      * @brief Shows row-scoped Delete and table-scoped Clear actions.
