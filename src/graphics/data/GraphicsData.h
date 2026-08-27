@@ -8,7 +8,10 @@
  * types in the public rendering API.
  */
 
+#include "graphics/data/MeasurementField.h"
+
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -113,7 +116,14 @@ struct RangeFrame
     std::vector<float> zValues;
     std::vector<float> xValues;
     std::vector<float> yValues;
+    // Range/depth geometry validity mask. It is intentionally scoped to the
+    // range field; auxiliary channel masks below are independent.
     std::vector<std::uint8_t> validMask;
+    // Optional field-specific validity masks. Auxiliary channels must not be
+    // rejected merely because the range/depth sample at the same pixel is
+    // invalid; their own mask (or finite sample value) is authoritative.
+    std::vector<std::uint8_t> intensityValidMask;
+    std::vector<std::uint8_t> confidenceValidMask;
     std::vector<float> intensity;
     std::vector<float> confidence;
     // Optional unscaled sensor codes for Mono-style Range2D presentation.
@@ -126,6 +136,31 @@ struct RangeFrame
     std::uint8_t rangeBits = 0;
     std::uint8_t intensityBits = 0;
     std::uint8_t confidenceBits = 0;
+
+    /** Semantic descriptor for z/range samples. */
+    MeasurementFieldDescriptor rangeField{
+        "range",
+        "Range",
+        "",
+        MeasurementValueDomain::Calibrated,
+        MeasurementSampleKind::GridSample,
+        0};
+    /** Semantic descriptor for the optional intensity samples. */
+    MeasurementFieldDescriptor intensityField{
+        "intensity",
+        "Intensity",
+        "",
+        MeasurementValueDomain::Native,
+        MeasurementSampleKind::GridSample,
+        0};
+    /** Semantic descriptor for the optional confidence samples. */
+    MeasurementFieldDescriptor confidenceField{
+        "confidence",
+        "Confidence",
+        "",
+        MeasurementValueDomain::Native,
+        MeasurementSampleKind::GridSample,
+        0};
 
     std::string sensorType;
     std::string frameId;
@@ -156,6 +191,12 @@ struct RangeFrame
         }
 
         if (!validMask.empty() && validMask.size() != expected)
+        {
+            return false;
+        }
+
+        if ((!intensityValidMask.empty() && intensityValidMask.size() != expected)
+            || (!confidenceValidMask.empty() && confidenceValidMask.size() != expected))
         {
             return false;
         }
@@ -225,12 +266,85 @@ struct RangeFrame
         const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
                                 + static_cast<std::size_t>(x);
 
-        if (!validMask.empty() && validMask[index] == 0U)
+        if (!rangeSampleIsValid(index))
         {
             return std::numeric_limits<float>::quiet_NaN();
         }
 
         return worldZAt(index);
+    }
+
+    /**
+     * @brief Returns whether the range/depth sample is valid at an index.
+     *
+     * @param index
+     * Row-major sample index.
+     *
+     */
+    [[nodiscard]] bool rangeSampleIsValid(const std::size_t index) const noexcept
+    {
+        if (index >= zValues.size())
+        {
+            return false;
+        }
+
+        return validMask.empty() || (index < validMask.size() && validMask[index] != 0U);
+    }
+
+    /**
+     * @brief Checks an optional field-specific validity mask.
+     *
+     * @param mask
+     * Mask whose entries correspond to row-major samples.
+     * @param index
+     * Row-major sample index.
+     *
+     * @return True when no mask is supplied or the indexed entry is valid.
+     */
+    [[nodiscard]] static bool fieldSampleIsValid(const std::vector<std::uint8_t>& mask,
+                                                 const std::size_t index) noexcept
+    {
+        return mask.empty() || (index < mask.size() && mask[index] != 0U);
+    }
+
+    /**
+     * @brief Returns whether an intensity sample is valid at an index.
+     *
+     * @param index
+     * Row-major sample index.
+     *
+     * @note The range/depth validity mask is intentionally not consulted.
+     *       This keeps independent intensity measurements available when
+     *       geometry is missing at the same pixel.
+     */
+    [[nodiscard]] bool intensitySampleIsValid(const std::size_t index) const noexcept
+    {
+        if (index >= intensity.size())
+        {
+            return false;
+        }
+
+        return fieldSampleIsValid(intensityValidMask, index)
+            && std::isfinite(static_cast<double>(intensity[index]));
+    }
+
+    /**
+     * @brief Returns whether a confidence sample is valid at an index.
+     *
+     * @param index
+     * Row-major sample index.
+     *
+     * @note The range/depth validity mask is intentionally not consulted.
+     */
+    [[nodiscard]] bool confidenceSampleIsValid(const std::size_t index) const noexcept
+    {
+        if (index >= confidence.size())
+        {
+            return false;
+        }
+
+        return fieldSampleIsValid(confidenceValidMask, index)
+            && std::isfinite(static_cast<double>(confidence[index]));
     }
 
     /**
@@ -307,6 +421,8 @@ struct ScalarField
 {
     std::string name;
     std::vector<float> values;
+    /** Optional semantic metadata for the scalar field. */
+    MeasurementFieldDescriptor descriptor;
 
     [[nodiscard]] bool isValidFor(const std::size_t pointCount) const noexcept
     {

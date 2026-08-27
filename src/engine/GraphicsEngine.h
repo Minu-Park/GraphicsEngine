@@ -9,7 +9,9 @@
  */
 
 #include "GraphicsPresentation.h"
+#include "engine/analysis/AnalysisResultStore.h"
 #include "engine/analysis/AnalysisTypes.h"
+#include "engine/analysis/MeasurementSnapshot.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QElapsedTimer>
@@ -356,9 +358,47 @@ private:
      */
     void saveCurrent2DImage();
     void showAnalysisFromRequest(AnalysisRequest request);
-    void queueAnalysisResult(AnalysisData data);
+    /**
+     * @brief Rebuilds a Histogram from the same accepted source after bin editing.
+     * @param resultId Published result whose source provenance must still match.
+     * @param request Updated Histogram request from the plot editor.
+     */
+    void recalculateHistogramFromPlot(const QUuid& resultId, AnalysisRequest request);
+    void queueAnalysisResult(AnalysisResult result);
     void updateLineProfileFromAnalysis(PlotViewWidget* source, QLine line);
-    void closeActiveAnalysisViews();
+    /** Clears retained analysis results and their currently open views. */
+    void clearAnalysisResults();
+
+    /**
+     * @brief Captures the currently accepted 2D source for one analysis request.
+     * @return An owned snapshot, or nullopt when no source payload exists.
+     * @note The renderer is not consulted after this snapshot is returned.
+     */
+    [[nodiscard]] std::optional<MeasurementSnapshot> captureAnalysisSnapshot() const;
+    /**
+     * @brief Builds analysis data from one immutable snapshot and normalized request.
+     * @param snapshot Source payload retained for this calculation.
+     * @param request Request to normalize and execute.
+     * @return Calculated plot or measurement data.
+     * @throws std::runtime_error when the snapshot has no supported payload.
+     */
+    [[nodiscard]] AnalysisData calculateAnalysisData(
+        const MeasurementSnapshot& snapshot,
+        AnalysisRequest& request) const;
+
+    /**
+     * @brief Advances the accepted-payload generation for one source.
+     * @param sourceId Source identity; empty means the default source.
+     * @return The new source generation.
+     */
+    [[nodiscard]] std::uint64_t advanceMeasurementGeneration(const QString& sourceId);
+
+    /**
+     * @brief Returns the accepted-payload generation for one source.
+     * @param sourceId Source identity; empty means the default source.
+     * @return Current source generation, or zero before the first payload.
+     */
+    [[nodiscard]] std::uint64_t measurementGeneration(const QString& sourceId) const noexcept;
 
     /**
      * @brief 현재 scene에서 사용 가능한 2D 계열 데이터가 있는지 확인한다.
@@ -425,10 +465,12 @@ private:
     MultiSourceImageBackend* m_imageBackend = nullptr;
     VtkViewBackend* m_vtkBackend = nullptr;
     AnalysisPanelManager* m_analysisPanelManager = nullptr;
+    AnalysisResultStore m_analysisResultStore;
     GraphicsSettingsPanel* m_settingsPanel = nullptr;
     std::optional<GraphicsDisplayMode> m_lastSettingsPanelDisplayMode;
     QString m_pointerStatusText;
     QString m_imageSourcePixelText;
+    QHash<QString, std::uint64_t> m_measurementGenerations;
     struct ViewRateSample
     {
         qint64 timeMs = 0;

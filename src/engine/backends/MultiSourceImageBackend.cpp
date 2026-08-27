@@ -470,6 +470,11 @@ QImage MultiSourceImageBackend::analysisSourceImage() const
     return activeBackend()->analysisSourceImage();
 }
 
+std::optional<GraphicsImage> MultiSourceImageBackend::analysisSourceNativeImage() const
+{
+    return activeBackend()->analysisSourceNativeImage();
+}
+
 qreal MultiSourceImageBackend::zoomPercent() const noexcept
 {
     return activeBackend()->zoomPercent();
@@ -756,9 +761,9 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
                 emit analysisRequestCreated(std::move(qualifiedRequest));
             });
     connect(entry.backend,
-            &ImageViewBackend::analysisViewsClearRequested,
+            &ImageViewBackend::analysisResultsClearRequested,
             this,
-            &MultiSourceImageBackend::analysisViewsClearRequested);
+            &MultiSourceImageBackend::analysisResultsClearRequested);
     connect(entry.backend,
             &ImageViewBackend::lineProfileRemoved,
             this,

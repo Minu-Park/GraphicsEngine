@@ -4,6 +4,7 @@
 #include "engine/backends/VtkViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/color/ColorLayerCatalog.h"
+#include "engine/analysis/AnalysisCompatibilityAdapter.h"
 #include "engine/analysis/AnalysisDataBuilder.h"
 #include "engine/analysis/AnalysisPanelManager.h"
 #include "engine/io/GraphicsInputFileLoader.h"
@@ -36,8 +37,10 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <limits>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 struct GraphicsPresentationWaiter
@@ -161,6 +164,12 @@ struct FileLoadResult
     }
 
     return false;
+}
+
+[[nodiscard]] QString canonicalAnalysisSourceId(const QString& sourceId)
+{
+    const QString trimmed = sourceId.trimmed();
+    return trimmed.isEmpty() ? QStringLiteral("__default__") : trimmed;
 }
 
 [[nodiscard]] VtkViewBackend* createVtkBackend(QWidget* parent)
@@ -305,14 +314,10 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
                 }
             });
     connect(m_imageBackend, &MultiSourceImageBackend::analysisRequestCreated, this, &GraphicsEngine::showAnalysisFromRequest);
-    connect(m_imageBackend, &MultiSourceImageBackend::analysisViewsClearRequested, this, &GraphicsEngine::closeActiveAnalysisViews);
     connect(m_imageBackend,
-            &MultiSourceImageBackend::lineProfileRemoved,
+            &MultiSourceImageBackend::analysisResultsClearRequested,
             this,
-            [this](const AnalysisRegionKey& regionKey)
-            {
-                m_analysisPanelManager->closeRegion(regionKey);
-            });
+            &GraphicsEngine::clearAnalysisResults);
     connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this]()
     {
         m_cachedFpsText.clear();
@@ -352,6 +357,13 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             [this](PlotViewWidget* const source, const QLine line)
             {
                 updateLineProfileFromAnalysis(source, line);
+            });
+    connect(m_analysisPanelManager,
+            &AnalysisPanelManager::histogramBinSettingsRequested,
+            this,
+            [this](const QUuid& resultId, AnalysisRequest request)
+            {
+                recalculateHistogramFromPlot(resultId, std::move(request));
             });
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::activeRegionChanged,
@@ -659,6 +671,7 @@ void GraphicsEngine::setImage(
         return;
     }
 
+    (void)advanceMeasurementGeneration(QString());
     const bool hadImage = hasValidImage(m_sceneState);
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
     m_hasStandaloneSurfaceGeometryData = false;
@@ -743,6 +756,7 @@ void GraphicsEngine::setImage(
         return;
     }
 
+    (void)advanceMeasurementGeneration(QString());
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
     m_hasStandaloneSurfaceGeometryData = false;
     m_hasStandalonePointCloudGeometryData = false;
@@ -871,6 +885,7 @@ void GraphicsEngine::setSourceImage(const QString& sourceId,
     m_surfaceMeshTriangleCount = 0;
 
     const QString normalizedSourceId = sourceId.trimmed();
+    (void)advanceMeasurementGeneration(normalizedSourceId);
     m_imageBackend->setSourceImage(normalizedSourceId, title, image, sourcePixelText);
     noteViewInput(normalizedSourceId);
     m_displayMode = GraphicsDisplayMode::Image2D;
@@ -896,6 +911,7 @@ void GraphicsEngine::removeSource(const QString& sourceId)
         }, Qt::BlockingQueuedConnection);
         return;
     }
+    (void)advanceMeasurementGeneration(sourceId);
     m_imageBackend->removeSource(sourceId);
     m_viewRateSamples.remove(sourceId.trimmed());
     updateModeActions();
@@ -952,6 +968,7 @@ void GraphicsEngine::setRangeFrame(RangeFrame&& frame)
 
 void GraphicsEngine::applyRangeFrame(RangeFrame&& frame)
 {
+    (void)advanceMeasurementGeneration(QString());
     const bool hadRange = hasValidRangeFrame(m_sceneState);
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Range2D);
     m_hasStandaloneSurfaceGeometryData = false;
@@ -2210,6 +2227,7 @@ void GraphicsEngine::clearData()
         return;
     }
 
+    (void)advanceMeasurementGeneration(QString());
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
     ++m_fileLoadSerial;
     m_sceneState = {};
@@ -2942,19 +2960,72 @@ void GraphicsEngine::saveCurrent2DImage()
     refreshStatusBar();
 }
 
-void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
+std::uint64_t GraphicsEngine::advanceMeasurementGeneration(const QString& sourceId)
 {
-    if (m_displayMode != GraphicsDisplayMode::Image2D && m_displayMode != GraphicsDisplayMode::Range2D)
+    const QString key = canonicalAnalysisSourceId(sourceId);
+    std::uint64_t& generation = m_measurementGenerations[key];
+    if (generation < (std::numeric_limits<std::uint64_t>::max)())
     {
-        return;
+        ++generation;
+    }
+    return generation;
+}
+
+std::uint64_t GraphicsEngine::measurementGeneration(const QString& sourceId) const noexcept
+{
+    const auto it = m_measurementGenerations.constFind(canonicalAnalysisSourceId(sourceId));
+    return it == m_measurementGenerations.cend() ? 0 : it.value();
+}
+
+std::optional<MeasurementSnapshot> GraphicsEngine::captureAnalysisSnapshot() const
+{
+    const QString sourceId = canonicalAnalysisSourceId(m_imageBackend->activeSource());
+    const std::uint64_t generation = measurementGeneration(sourceId);
+    if (m_sceneState.rangeFrame.has_value())
+    {
+        const RangeFrame& frame = *m_sceneState.rangeFrame;
+        const QString sourceFormat = frame.sensorType.empty()
+            ? QStringLiteral("RangeFrame")
+            : QString::fromStdString(frame.sensorType);
+        return MeasurementSnapshot::fromRangeFrame(
+            sourceId,
+            generation,
+            frame,
+            sourceFormat);
     }
 
-    if (m_displayMode == GraphicsDisplayMode::Range2D && hasValidRangeFrame(m_sceneState))
+    const std::optional<GraphicsImage> nativeImage =
+        m_imageBackend->analysisSourceNativeImage();
+    if (nativeImage.has_value())
     {
-        // The source may be replaced by the next live frame while the popup
-        // that requested analysis is still unwinding. Keep this calculation
-        // wholly on an immutable RangeFrame snapshot.
-        const RangeFrame frame = *m_sceneState.rangeFrame;
+        return MeasurementSnapshot::fromGraphicsImage(
+            sourceId,
+            generation,
+            *nativeImage,
+            m_imageSourcePixelText);
+    }
+
+    const QImage image = m_imageBackend->analysisSourceImage();
+    if (!image.isNull())
+    {
+        return MeasurementSnapshot::fromImage(
+            sourceId,
+            generation,
+            image,
+            m_imageSourcePixelText);
+    }
+
+    return std::nullopt;
+}
+
+AnalysisData GraphicsEngine::calculateAnalysisData(
+    const MeasurementSnapshot& snapshot,
+    AnalysisRequest& request) const
+{
+    if (snapshot.kind == MeasurementSnapshotKind::RangeFrame
+        && snapshot.rangeFrame.has_value())
+    {
+        const RangeFrame& frame = *snapshot.rangeFrame;
         if (request.region.shape == AnalysisRegionShape::Rectangle
             && (request.region.width <= 0.0 || request.region.height <= 0.0))
         {
@@ -2965,151 +3036,337 @@ void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
             request.region.angle = 0.0;
         }
 
-        try
+        qInfo().nospace() << "[GraphicsEngine] Range analysis requested: mode="
+                          << static_cast<int>(request.mode)
+                          << ", channel=" << static_cast<int>(m_activeChannel)
+                          << ", frame=" << frame.width << 'x' << frame.height
+                          << ", center=" << request.region.center
+                          << ", size=" << request.region.width << 'x' << request.region.height
+                          << ", angle=" << request.region.angle
+                          << ", generation=" << snapshot.generation;
+        return AnalysisDataBuilder::fromRangeFrame(
+            frame,
+            m_activeChannel,
+            request,
+            m_displayOptions.lengthDisplayUnit);
+    }
+
+    if (snapshot.kind == MeasurementSnapshotKind::Image
+        && snapshot.nativeImage.has_value())
+    {
+        const GraphicsImage& image = *snapshot.nativeImage;
+        if (request.region.shape == AnalysisRegionShape::Rectangle
+            && (request.region.width <= 0.0 || request.region.height <= 0.0))
         {
-            qInfo().nospace() << "[GraphicsEngine] Range analysis requested: mode="
-                              << static_cast<int>(request.mode)
-                              << ", channel=" << static_cast<int>(m_activeChannel)
-                              << ", frame=" << frame.width << 'x' << frame.height
-                              << ", center=" << request.region.center
-                              << ", size=" << request.region.width << 'x' << request.region.height
-                              << ", angle=" << request.region.angle;
-            AnalysisData data = AnalysisDataBuilder::fromRangeFrame(
-                frame,
-                m_activeChannel,
-                request,
-                m_displayOptions.lengthDisplayUnit);
-            qInfo().nospace() << "[GraphicsEngine] Range analysis calculated: series="
-                              << data.series.size() << ", statistics=" << data.statistics.size();
-            queueAnalysisResult(std::move(data));
+            request.region.center = QPointF((static_cast<double>(image.width) - 1.0) / 2.0,
+                                            (static_cast<double>(image.height) - 1.0) / 2.0);
+            request.region.width = static_cast<double>(image.width);
+            request.region.height = static_cast<double>(image.height);
+            request.region.angle = 0.0;
         }
-        catch (const std::exception& exception)
+        return AnalysisDataBuilder::fromGraphicsImage(image, request);
+    }
+
+    if (snapshot.kind == MeasurementSnapshotKind::Image
+        && snapshot.image.has_value())
+    {
+        const QImage& image = *snapshot.image;
+        if (request.region.shape == AnalysisRegionShape::Rectangle
+            && (request.region.width <= 0.0 || request.region.height <= 0.0))
         {
-            qWarning().noquote() << "[GraphicsEngine] Range analysis failed:" << exception.what();
+            request.region.center = QPointF((static_cast<double>(image.width()) - 1.0) / 2.0,
+                                            (static_cast<double>(image.height()) - 1.0) / 2.0);
+            request.region.width = static_cast<double>(image.width());
+            request.region.height = static_cast<double>(image.height());
+            request.region.angle = 0.0;
         }
-        catch (...)
-        {
-            qWarning() << "[GraphicsEngine] Range analysis failed with an unknown exception.";
-        }
+        return AnalysisDataBuilder::fromImage(image, request);
+    }
+
+    throw std::runtime_error("The captured source payload is not valid for analysis.");
+}
+
+void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
+{
+    const std::optional<MeasurementSnapshot> snapshot = captureAnalysisSnapshot();
+    if (!snapshot.has_value())
+    {
+        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+            request,
+            std::nullopt,
+            AnalysisErrorCode::EmptySource,
+            QStringLiteral("No accepted 2D source is available for this analysis.")));
         return;
     }
 
-    const QImage image = m_imageBackend->analysisSourceImage();
-    if (image.isNull())
+    if (request.region.sourceId.trimmed().isEmpty())
     {
-        return;
+        request.region.sourceId = snapshot->sourceId;
     }
-
-    if (request.region.shape == AnalysisRegionShape::Rectangle
-        && (request.region.width <= 0.0 || request.region.height <= 0.0))
+    else if (canonicalAnalysisSourceId(request.region.sourceId) != snapshot->sourceId)
     {
-        request.region.center = QPointF((static_cast<double>(image.width()) - 1.0) / 2.0,
-                                         (static_cast<double>(image.height()) - 1.0) / 2.0);
-        request.region.width = static_cast<double>(image.width());
-        request.region.height = static_cast<double>(image.height());
-        request.region.angle = 0.0;
+        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+            request,
+            snapshot,
+            AnalysisErrorCode::UnsupportedSource,
+            QStringLiteral("The requested source is not the active accepted source.")));
+        return;
     }
 
     try
     {
-        queueAnalysisResult(AnalysisDataBuilder::fromImage(image, request));
+        AnalysisData data = calculateAnalysisData(*snapshot, request);
+
+        qInfo().nospace() << "[GraphicsEngine] Analysis calculated: mode="
+                          << static_cast<int>(data.mode)
+                          << ", series=" << data.series.size()
+                          << ", statistics=" << data.statistics.size()
+                          << ", generation=" << snapshot->generation;
+        queueAnalysisResult(AnalysisCompatibilityAdapter::fromLegacy(
+            std::move(data),
+            request,
+            *snapshot));
     }
     catch (const std::exception& exception)
     {
-        qWarning().noquote() << "[GraphicsEngine] Image analysis failed:" << exception.what();
+        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+            request,
+            snapshot,
+            AnalysisErrorCode::CalculationFailed,
+            QStringLiteral("Analysis calculation failed: %1").arg(QString::fromUtf8(exception.what()))));
     }
     catch (...)
     {
-        qWarning() << "[GraphicsEngine] Image analysis failed with an unknown exception.";
+        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+            request,
+            snapshot,
+            AnalysisErrorCode::CalculationFailed,
+            QStringLiteral("Analysis calculation failed with an unknown error.")));
     }
 }
 
-void GraphicsEngine::queueAnalysisResult(AnalysisData data)
+void GraphicsEngine::recalculateHistogramFromPlot(const QUuid& resultId,
+                                                  AnalysisRequest request)
 {
-    if (data.series.isEmpty() && data.statistics.isEmpty())
+    const AnalysisResultPtr sourceResult = [&]() -> AnalysisResultPtr
     {
-        qWarning() << "[GraphicsEngine] Ignored analysis request with no valid samples.";
+        for (const AnalysisResultPtr& result : m_analysisResultStore.results())
+        {
+            if (result != nullptr && result->resultId == resultId)
+            {
+                return result;
+            }
+        }
+        return nullptr;
+    }();
+    if (sourceResult == nullptr || sourceResult->mode != AnalysisMode::Histogram)
+    {
         return;
     }
+
+    const std::optional<MeasurementSnapshot> snapshot = captureAnalysisSnapshot();
+    if (!snapshot.has_value())
+    {
+        AnalysisResult result = AnalysisCompatibilityAdapter::error(
+            request,
+            std::nullopt,
+            AnalysisErrorCode::EmptySource,
+            QStringLiteral("No accepted 2D source is available for Histogram recalculation."));
+        result.parentResultId = resultId;
+        queueAnalysisResult(std::move(result));
+        return;
+    }
+
+    if (sourceResult->source.sourceId != snapshot->sourceId
+        || sourceResult->source.generation != snapshot->generation)
+    {
+        AnalysisResult result = AnalysisCompatibilityAdapter::error(
+            request,
+            snapshot,
+            AnalysisErrorCode::UnsupportedSource,
+            QStringLiteral("The source frame changed; Histogram recalculation was not applied to a different frame."));
+        result.parentResultId = resultId;
+        queueAnalysisResult(std::move(result));
+        return;
+    }
+
+    if (request.region.sourceId.trimmed().isEmpty())
+    {
+        request.region.sourceId = snapshot->sourceId;
+    }
+    else if (canonicalAnalysisSourceId(request.region.sourceId) != snapshot->sourceId)
+    {
+        AnalysisResult result = AnalysisCompatibilityAdapter::error(
+            request,
+            snapshot,
+            AnalysisErrorCode::UnsupportedSource,
+            QStringLiteral("The requested Histogram source is not the accepted source of the original result."));
+        result.parentResultId = resultId;
+        queueAnalysisResult(std::move(result));
+        return;
+    }
+
+    try
+    {
+        AnalysisData data = calculateAnalysisData(*snapshot, request);
+        qInfo().nospace() << "[GraphicsEngine] Histogram recalculated: bins="
+                          << (data.series.isEmpty() ? 0 : data.series.front().x.size())
+                          << ", generation=" << snapshot->generation;
+        queueAnalysisResult(AnalysisCompatibilityAdapter::fromLegacy(
+            std::move(data),
+            request,
+            *snapshot,
+            resultId));
+    }
+    catch (const std::exception& exception)
+    {
+        AnalysisResult result = AnalysisCompatibilityAdapter::error(
+            request,
+            snapshot,
+            AnalysisErrorCode::CalculationFailed,
+            QStringLiteral("Histogram recalculation failed: %1").arg(QString::fromUtf8(exception.what())));
+        result.parentResultId = resultId;
+        queueAnalysisResult(std::move(result));
+    }
+    catch (...)
+    {
+        AnalysisResult result = AnalysisCompatibilityAdapter::error(
+            request,
+            snapshot,
+            AnalysisErrorCode::CalculationFailed,
+            QStringLiteral("Histogram recalculation failed with an unknown error."));
+        result.parentResultId = resultId;
+        queueAnalysisResult(std::move(result));
+    }
+}
+
+void GraphicsEngine::queueAnalysisResult(AnalysisResult result)
+{
+    const AnalysisResultPtr published = m_analysisResultStore.append(std::move(result));
 
     // Opening an analysis tab changes the splitter layout. Queue that work so
     // a context-menu/overlay event finishes before it can resize the active
     // Range2D view or receive another live frame.
-    QMetaObject::invokeMethod(this, [this, data = std::move(data)]() mutable
+    QMetaObject::invokeMethod(this, [this, published]()
     {
-        if (m_displayMode != GraphicsDisplayMode::Image2D
-            && m_displayMode != GraphicsDisplayMode::Range2D)
+        if (!m_analysisResultStore.contains(published->resultId))
         {
+            qInfo().nospace() << "[GraphicsEngine] Skipping removed analysis result: result="
+                              << published->resultId.toString(QUuid::WithoutBraces);
             return;
         }
         qInfo().nospace() << "[GraphicsEngine] Presenting analysis panel: mode="
-                          << static_cast<int>(data.mode)
-                          << ", series=" << data.series.size()
-                          << ", statistics=" << data.statistics.size();
-        m_analysisPanelManager->show(data);
+                          << static_cast<int>(published->mode)
+                          << ", state=" << static_cast<int>(published->state)
+                          << ", result=" << published->resultId.toString(QUuid::WithoutBraces);
+        m_analysisPanelManager->show(published);
         qInfo() << "[GraphicsEngine] Analysis panel presentation completed.";
     }, Qt::QueuedConnection);
 }
 
 void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source, const QLine line)
 {
-    if (m_displayMode == GraphicsDisplayMode::Range2D && hasValidRangeFrame(m_sceneState))
+    AnalysisRequest request;
+    request.mode = AnalysisMode::LineProfile;
+    request.colorView = m_imageBackend->colorView();
+    const AnalysisRegionKey sourceKey = source == nullptr
+        ? AnalysisRegionKey{canonicalAnalysisSourceId(m_imageBackend->activeSource()), 0}
+        : source->analysisRegionKey();
+    request.region.sourceId = sourceKey.sourceId.isEmpty()
+        ? canonicalAnalysisSourceId(m_imageBackend->activeSource())
+        : sourceKey.sourceId;
+    request.region.id = sourceKey.regionId;
+    request.region.shape = AnalysisRegionShape::Line;
+    request.region.line = line;
+
+    const std::optional<MeasurementSnapshot> snapshot = captureAnalysisSnapshot();
+    const std::optional<QUuid> parentResultId = source == nullptr || source->analysisResultId().isNull()
+        ? std::nullopt
+        : std::optional<QUuid>(source->analysisResultId());
+    if (!snapshot.has_value())
     {
-        const RangeFrame& frame = *m_sceneState.rangeFrame;
-        AnalysisRequest request;
-        request.mode = AnalysisMode::LineProfile;
-        const AnalysisRegionKey sourceKey = source == nullptr
-            ? AnalysisRegionKey{m_imageBackend->activeSource().isEmpty()
-                    ? QStringLiteral("__default__")
-                    : m_imageBackend->activeSource(),
-                0}
-            : source->analysisRegionKey();
-        request.region.sourceId = sourceKey.sourceId.isEmpty() ? QStringLiteral("__default__") : sourceKey.sourceId;
-        request.region.id = sourceKey.regionId;
-        request.region.shape = AnalysisRegionShape::Line;
-        request.region.line = line;
-        const AnalysisData data = AnalysisDataBuilder::fromRangeFrame(
-            frame,
-            m_activeChannel,
+        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
             request,
-            m_displayOptions.lengthDisplayUnit);
+            std::nullopt,
+            AnalysisErrorCode::EmptySource,
+            QStringLiteral("No accepted 2D source is available for this line profile.")));
+        return;
+    }
+
+    if (canonicalAnalysisSourceId(request.region.sourceId) != snapshot->sourceId)
+    {
+        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+            request,
+            snapshot,
+            AnalysisErrorCode::UnsupportedSource,
+            QStringLiteral("The line profile source is no longer the active accepted source.")));
+        return;
+    }
+
+    try
+    {
+        AnalysisData data;
+        if (snapshot->kind == MeasurementSnapshotKind::RangeFrame
+            && snapshot->rangeFrame.has_value())
+        {
+            data = AnalysisDataBuilder::fromRangeFrame(
+                *snapshot->rangeFrame,
+                m_activeChannel,
+                request,
+                m_displayOptions.lengthDisplayUnit);
+        }
+        else if (snapshot->kind == MeasurementSnapshotKind::Image
+                 && snapshot->nativeImage.has_value())
+        {
+            data = AnalysisDataBuilder::fromGraphicsImage(*snapshot->nativeImage, request);
+        }
+        else if (snapshot->kind == MeasurementSnapshotKind::Image
+                 && snapshot->image.has_value())
+        {
+            data = AnalysisDataBuilder::fromImage(*snapshot->image, request);
+        }
+        else
+        {
+            queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+                request,
+                snapshot,
+                AnalysisErrorCode::EmptySource,
+                QStringLiteral("The captured source payload is not valid for this line profile.")));
+            return;
+        }
+
         if (!data.region.line.isNull())
         {
             m_imageBackend->setLineProfileLine(data.region.sourceId, data.region.id, data.region.line);
         }
-        m_analysisPanelManager->updateLineProfile(source, data);
-        return;
+        queueAnalysisResult(AnalysisCompatibilityAdapter::fromLegacy(
+            std::move(data),
+            request,
+            *snapshot,
+            parentResultId));
     }
-
-    const QImage image = m_imageBackend->analysisSourceImage();
-    if (image.isNull())
+    catch (const std::exception& exception)
     {
-        return;
+        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+            request,
+            snapshot,
+            AnalysisErrorCode::CalculationFailed,
+            QStringLiteral("Line profile calculation failed: %1").arg(QString::fromUtf8(exception.what()))));
     }
-
-    AnalysisRequest request;
-    request.mode = AnalysisMode::LineProfile;
-    const AnalysisRegionKey sourceKey = source == nullptr
-        ? AnalysisRegionKey{m_imageBackend->activeSource().isEmpty()
-                ? QStringLiteral("__default__")
-                : m_imageBackend->activeSource(),
-            0}
-        : source->analysisRegionKey();
-    request.region.sourceId = sourceKey.sourceId.isEmpty() ? QStringLiteral("__default__") : sourceKey.sourceId;
-    request.region.id = sourceKey.regionId;
-    request.region.shape = AnalysisRegionShape::Line;
-    request.region.line = line;
-    const AnalysisData data = AnalysisDataBuilder::fromImage(image, request);
-    if (!data.region.line.isNull())
+    catch (...)
     {
-        m_imageBackend->setLineProfileLine(data.region.sourceId, data.region.id, data.region.line);
+        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+            request,
+            snapshot,
+            AnalysisErrorCode::CalculationFailed,
+            QStringLiteral("Line profile calculation failed with an unknown error.")));
     }
-    m_analysisPanelManager->updateLineProfile(source, data);
 }
 
-void GraphicsEngine::closeActiveAnalysisViews()
+void GraphicsEngine::clearAnalysisResults()
 {
     m_analysisPanelManager->closeAll();
+    m_analysisResultStore.clear();
 }
 
 bool GraphicsEngine::has2DData() const noexcept

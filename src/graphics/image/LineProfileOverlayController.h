@@ -65,7 +65,12 @@ public:
     void showContextMenu(const QPointF& scenePosition, const QPoint& globalPosition);
 
     void setAnalysisRequestCallback(std::function<void(AnalysisRequest)> callback);
-    void setClearViewsCallback(std::function<void()> callback);
+    /**
+     * @brief Installs the callback used only by the explicit Clear Results action.
+     * @param callback Result-store action owned by the parent presentation layer.
+     * @note ROI clearing remains local to this controller and never invokes this callback.
+     */
+    void setClearResultsCallback(std::function<void()> callback);
     void setAnalysisAvailabilityCallback(std::function<bool()> callback);
     void setRegionRemovedCallback(std::function<void(std::uint64_t)> callback);
 
@@ -119,20 +124,20 @@ private:
     void clearRectangles();
     void emitLineProfileRequest(int index);
     /**
-     * @brief Requests Histogram or Statistics for the sampled pixels of a line.
+     * @brief Requests Histogram or Measure for the sampled pixels of a line.
      * @param index Line overlay index.
-     * @param mode Histogram or Statistics mode.
+     * @param mode Histogram or Measure mode.
      */
     void emitLineAnalysisRequest(int index, AnalysisMode mode);
     /**
      * @brief Requests generic analysis for a persistent Rectangle region.
      * @param index Rectangle overlay index.
-     * @param mode Generic Histogram, Projection, or Statistics mode.
+     * @param mode Generic Histogram, Projection, or Measure mode.
      */
     void emitRectangleAnalysisRequest(int index, AnalysisMode mode);
     /**
      * @brief Requests generic analysis for the complete current image.
-     * @param mode Generic Histogram, Projection, or Statistics mode.
+     * @param mode Generic Histogram, Projection, or Measure mode.
      */
     void emitFullImageAnalysisRequest(AnalysisMode mode);
     [[nodiscard]] bool hasImage() const noexcept;
@@ -190,7 +195,7 @@ private:
     QVector<LineProfileOverlay> m_lines;
     QVector<RectangleOverlay> m_rectangles;
     std::function<void(AnalysisRequest)> m_analysisRequestCallback;
-    std::function<void()> m_clearViewsCallback;
+    std::function<void()> m_clearResultsCallback;
     std::function<bool()> m_analysisAvailabilityCallback;
     std::function<void(std::uint64_t)> m_regionRemovedCallback;
 };

@@ -34,7 +34,12 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/engine/GraphicsPresentation.h
     src/engine/GraphicsSceneTypes.h
     src/engine/Scene3DAdapter.h
+    src/engine/analysis/AnalysisResult.h
+    src/engine/analysis/AnalysisTypes.h
+    src/engine/analysis/MeasurementSnapshot.h
+    src/engine/analysis/PlotDataset.h
     src/graphics/data/GraphicsData.h
+    src/graphics/data/MeasurementField.h
     src/graphics/data/GraphicsRainbowRange.h
     src/graphics/data/GraphicsRenderOptions.h
 )
@@ -48,6 +53,25 @@ target_include_directories(GraphicsEngineContracts
 )
 target_sources(GraphicsEngineContracts INTERFACE ${GRAPHICSENGINE_CONTRACT_HEADERS})
 target_link_libraries(GraphicsEngineContracts INTERFACE Qt6::Gui)
+
+add_library(GraphicsEngineAnalysisCore STATIC
+    src/engine/analysis/AnalysisCompatibilityAdapter.cpp
+    src/engine/analysis/AnalysisCompatibilityAdapter.h
+    src/engine/analysis/AnalysisResult.h
+    src/engine/analysis/AnalysisResultStore.cpp
+    src/engine/analysis/AnalysisResultStore.h
+    src/engine/analysis/AnalysisTypes.h
+    src/engine/analysis/MeasurementSnapshot.cpp
+    src/engine/analysis/MeasurementSnapshot.h
+    src/engine/analysis/PlotDataset.h
+)
+add_library(GraphicsEngine::AnalysisCore ALIAS GraphicsEngineAnalysisCore)
+target_compile_features(GraphicsEngineAnalysisCore PUBLIC cxx_std_17)
+target_include_directories(GraphicsEngineAnalysisCore
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+)
+target_link_libraries(GraphicsEngineAnalysisCore PUBLIC GraphicsEngine::Contracts Qt6::Gui)
 
 if(NOT GRAPHICSENGINE_BUILD_RENDERER)
     message(STATUS "[GraphicsEngine] Renderer target disabled; configuring GraphicsEngine::Contracts only.")
@@ -129,14 +153,22 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/io/GraphicsInputFileLoader.h
     src/engine/analysis/AnalysisDataBuilder.cpp
     src/engine/analysis/AnalysisDataBuilder.h
+    src/engine/analysis/AnalysisCompatibilityAdapter.h
     src/engine/analysis/AnalysisPanelManager.cpp
     src/engine/analysis/AnalysisPanelManager.h
+    src/engine/analysis/AnalysisResult.h
+    src/engine/analysis/AnalysisResultStore.h
     src/engine/analysis/AnalysisTypes.h
+    src/engine/analysis/MeasurementSnapshot.h
+    src/engine/analysis/PlotDataset.h
     src/graphics/data/GraphicsData.h
+    src/graphics/data/MeasurementField.h
     src/graphics/data/GraphicsRainbowRange.h
     src/graphics/data/GraphicsRenderOptions.h
     src/graphics/plot/PlotViewWidget.cpp
     src/graphics/plot/PlotViewWidget.h
+    src/graphics/plot/PlotReadoutWidget.cpp
+    src/graphics/plot/PlotReadoutWidget.h
     src/graphics/plot/StatisticsTableWidget.cpp
     src/graphics/plot/StatisticsTableWidget.h
     src/graphics/image/ImageOverlayScrollBarController.cpp
@@ -214,6 +246,7 @@ target_include_directories(GraphicsEngine
 target_link_libraries(GraphicsEngine
     PUBLIC
         GraphicsEngine::Contracts
+        GraphicsEngine::AnalysisCore
         Qt6::Widgets
     PRIVATE
         Qt6::Concurrent
@@ -510,6 +543,28 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     )
     set_tests_properties(
         GraphicsEngineAnalysisPanelManagerTests
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
+
+    qt_add_executable(GraphicsEngineAnalysisResultTests
+        tests/AnalysisResultTests.cpp
+    )
+    target_include_directories(GraphicsEngineAnalysisResultTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineAnalysisResultTests
+        PRIVATE
+            GraphicsEngine::AnalysisCore
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEngineAnalysisResultTests
+        COMMAND GraphicsEngineAnalysisResultTests
+    )
+    set_tests_properties(
+        GraphicsEngineAnalysisResultTests
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     )
 endif()

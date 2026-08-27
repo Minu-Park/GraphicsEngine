@@ -245,6 +245,14 @@ void appendScalarFields(
         ScalarField field;
         const char* name = array->GetName();
         field.name = name && *name ? name : ("scalar_" + std::to_string(index));
+        const int bitsPerSample = std::clamp(array->GetDataTypeSize() * 8, 0, 255);
+        field.descriptor = {
+            "geometry." + field.name,
+            field.name,
+            "",
+            MeasurementValueDomain::Decoded,
+            MeasurementSampleKind::Point,
+            static_cast<std::uint8_t>(bitsPerSample)};
         field.values.resize(static_cast<std::size_t>(pointCount));
         for (vtkIdType point = 0; point < pointCount; ++point)
         {
@@ -516,6 +524,13 @@ GraphicsSceneFileLoadResult loadPgmRaster(
     frame.zValues.resize(sampleCount, std::numeric_limits<float>::quiet_NaN());
     frame.validMask.resize(sampleCount, 0U);
     frame.rangeBits = maximum > 255 ? 16U : 8U;
+    frame.rangeField = {
+        "file.depth",
+        "Depth",
+        "mm",
+        MeasurementValueDomain::Calibrated,
+        MeasurementSampleKind::GridSample,
+        frame.rangeBits};
     frame.rangeRaw.resize(sampleCount, 0U);
     frame.sensorType = "Depth raster";
     frame.frameId = QFileInfo(filePath).baseName().toStdString();
@@ -655,6 +670,13 @@ GraphicsSceneFileLoadResult loadDepthRaster(
     frame.sensorType = "Depth raster";
     frame.frameId = QFileInfo(filePath).baseName().toStdString();
     frame.rangeBits = bitsForScalarType(image->GetScalarType());
+    frame.rangeField = {
+        "file.depth",
+        "Depth",
+        "mm",
+        MeasurementValueDomain::Calibrated,
+        MeasurementSampleKind::GridSample,
+        frame.rangeBits};
     if (image->GetScalarType() == VTK_UNSIGNED_CHAR
         || image->GetScalarType() == VTK_UNSIGNED_SHORT)
     {

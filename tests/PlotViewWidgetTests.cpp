@@ -2,18 +2,16 @@
 
 #include <QComboBox>
 #include <QDoubleSpinBox>
-#include <QTextDocument>
+#include <QLabel>
 #include <QToolButton>
-#include <QToolTip>
 #include <QtTest/QtTest>
 
 namespace
 {
-[[nodiscard]] QString tooltipPlainText()
+[[nodiscard]] QString readoutText(const PlotViewWidget& widget)
 {
-    QTextDocument document;
-    document.setHtml(QToolTip::text());
-    return document.toPlainText();
+    const auto* readout = widget.findChild<QLabel*>(QStringLiteral("PlotViewReadoutText"));
+    return readout == nullptr ? QString() : readout->text();
 }
 }
 
@@ -22,7 +20,7 @@ class PlotViewWidgetTests final : public QObject
     Q_OBJECT
 
 private slots:
-    void clickPinsReferenceAndHoverCompares()
+    void clickPinsReferenceAndKeepsLiveInspection()
     {
         PlotViewWidget widget;
         widget.resize(640, 360);
@@ -44,27 +42,49 @@ private slots:
         widget.setAnalysisData(data);
         widget.show();
         QTest::qWait(10);
-        QToolTip::hideText();
 
         QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, QPoint(350, 150));
         QTest::qWait(10);
-        QVERIFY(tooltipPlainText().contains(QStringLiteral(
-            "Coordinate: 1.000, ref 1.000, delta 0.000")));
+        QVERIFY(widget.m_pinnedInspectX.has_value());
+        QCOMPARE(*widget.m_pinnedInspectX, 1.0);
+        const QStringList zeroDelta{
+            QStringLiteral("Delta (B - A)"),
+            QStringLiteral("X: 0.000000"),
+            QStringLiteral("Y: 0.000000")};
+        QCOMPARE(widget.inspectComparisonDeltaLines(), zeroDelta);
+        QCOMPARE(readoutText(widget), zeroDelta.join(QLatin1Char('\n')));
+        QCOMPARE(widget.inspectXAnnotation(*widget.m_pinnedInspectX),
+                 QStringLiteral("X: 1.000"));
+        QCOMPARE(widget.inspectYAnnotation(widget.m_data.series.front(),
+                                            *widget.m_pinnedInspectX),
+                 QStringLiteral("Y: 20.1235"));
+        QCOMPARE(widget.inspectXYAnnotation(widget.m_data.series.front(),
+                                             *widget.m_pinnedInspectX,
+                                             QStringLiteral("A")),
+                 QStringLiteral("A\tX: 1.000\n\tY: 20.1235"));
 
         QTest::mouseMove(&widget, QPoint(600, 150));
         QTest::qWait(10);
-        const QString comparisonText = tooltipPlainText();
-        QVERIFY(comparisonText.contains(QStringLiteral(
-            "Coordinate: 2.000, ref 1.000, delta 1.000")));
-        QVERIFY(comparisonText.contains(QStringLiteral(
-            "Value: 30.2346, ref 20.1235, delta 10.1111")));
-        QVERIFY(!comparisonText.contains(QStringLiteral("Range: 30.2346")));
-        QVERIFY(QToolTip::text().contains(QStringLiteral("color:#D66600")));
+        QVERIFY(widget.m_hoverX.has_value());
+        QCOMPARE(*widget.m_hoverX, 2.0);
+        QCOMPARE(*widget.m_pinnedInspectX, 1.0);
+        const QStringList movedDelta{
+            QStringLiteral("Delta (B - A)"),
+            QStringLiteral("X: 1.000"),
+            QStringLiteral("Y: 10.1111")};
+        QCOMPARE(widget.inspectComparisonDeltaLines(), movedDelta);
+        QCOMPARE(readoutText(widget), movedDelta.join(QLatin1Char('\n')));
 
         QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, QPoint(600, 150));
         QTest::qWait(10);
-        QVERIFY(tooltipPlainText().contains(QStringLiteral(
-            "Coordinate: 2.000, ref 2.000, delta 0.000")));
+        QCOMPARE(*widget.m_pinnedInspectX, 2.0);
+        QCOMPARE(widget.inspectXAnnotation(*widget.m_pinnedInspectX),
+                 QStringLiteral("X: 2.000"));
+
+        widget.setInteractionMode(PlotViewWidget::InteractionMode::IntervalCompare);
+        QCOMPARE(*widget.m_pinnedInspectX, 2.0);
+        widget.setInteractionMode(PlotViewWidget::InteractionMode::Inspect);
+        QCOMPARE(*widget.m_pinnedInspectX, 2.0);
     }
 
     void dragKeepsPanWithoutCreatingReference()
@@ -87,7 +107,6 @@ private slots:
         widget.setAnalysisData(data);
         widget.show();
         QTest::qWait(10);
-        QToolTip::hideText();
 
         const QPoint start(350, 150);
         const QPoint end(430, 150);
@@ -98,7 +117,8 @@ private slots:
 
         QTest::mouseMove(&widget, QPoint(600, 150));
         QTest::qWait(10);
-        QVERIFY(!QToolTip::text().contains(QStringLiteral(", ref ")));
+        QVERIFY(!widget.m_pinnedInspectX.has_value());
+        QVERIFY(readoutText(widget).isEmpty());
     }
 
     void rangeCompareKeepsTheTwoMostRecentSelections()
@@ -123,10 +143,9 @@ private slots:
         widget.setAnalysisData(data);
         widget.show();
         QTest::qWait(10);
-        QToolTip::hideText();
 
-        auto* moveButton = widget.findChild<QToolButton*>(QStringLiteral("PlotViewDefaultModeButton"));
-        auto* rangeButton = widget.findChild<QToolButton*>(QStringLiteral("PlotViewRangeModeButton"));
+        auto* moveButton = widget.findChild<QToolButton*>(QStringLiteral("PlotViewInspectModeButton"));
+        auto* rangeButton = widget.findChild<QToolButton*>(QStringLiteral("PlotViewIntervalCompareModeButton"));
         auto* clearButton = widget.findChild<QToolButton*>(
             QStringLiteral("PlotViewClearComparisonButton"));
         QVERIFY(moveButton != nullptr);
@@ -162,19 +181,36 @@ private slots:
         };
 
         dragRange(QPoint(300, 150), QPoint(400, 150));
-        QVERIFY(QToolTip::text().isEmpty());
+        QVERIFY(readoutText(widget).isEmpty());
+        QCOMPARE(widget.m_rangeSelections.size(), 1);
+        const QStringList rangeALines = widget.rangeAnnotationLines(
+            widget.m_rangeSelections.front(), QStringLiteral("A"));
+        QCOMPARE(rangeALines.front(), QStringLiteral("A"));
+        QVERIFY(rangeALines.at(1).startsWith(QStringLiteral("X: ")));
+        QVERIFY(rangeALines.at(1).contains(QStringLiteral("≤ x ≤")));
+        QVERIFY(rangeALines.at(2).startsWith(QStringLiteral("Y (Mean): ")));
+        const QString rangeAAnnotation = widget.rangeXYAnnotation(
+            widget.m_rangeSelections.front(), QStringLiteral("A"));
+        QVERIFY(rangeAAnnotation.startsWith(QStringLiteral("A\tX: ")));
+        QVERIFY(rangeAAnnotation.contains(QStringLiteral("≤ x ≤")));
+        QVERIFY(rangeAAnnotation.contains(QStringLiteral("\n\tY (Mean): ")));
         QTest::mouseMove(&widget, QPoint(420, 150));
         QTest::qWait(10);
-        QVERIFY(QToolTip::text().isEmpty());
+        QVERIFY(readoutText(widget).isEmpty());
 
         dragRange(QPoint(500, 150), QPoint(614, 150));
-        QVERIFY(QToolTip::text().isEmpty());
+        QVERIFY(readoutText(widget).contains(QStringLiteral("Delta (B - A)")));
+        QVERIFY(readoutText(widget).contains(QStringLiteral("Y (Mean):")));
+        QVERIFY(!readoutText(widget).contains(QStringLiteral("|")));
+        QVERIFY(!readoutText(widget).contains(QStringLiteral("A: Coordinate")));
+        QVERIFY(!readoutText(widget).contains(QStringLiteral("B: Coordinate")));
         QTest::mouseMove(&widget, QPoint(560, 150));
         QTest::qWait(10);
-        QVERIFY(QToolTip::text().isEmpty());
+        QVERIFY(readoutText(widget).contains(QStringLiteral("Delta (B - A)")));
 
         dragRange(QPoint(170, 150), QPoint(270, 150));
-        QVERIFY(QToolTip::text().isEmpty());
+        QCOMPARE(widget.m_rangeSelections.size(), 2);
+        QVERIFY(readoutText(widget).contains(QStringLiteral("Delta (B - A)")));
 
         QVERIFY(clearButton->isEnabled());
         QTest::mouseClick(moveButton, Qt::LeftButton);
@@ -184,7 +220,7 @@ private slots:
         QTest::mouseClick(rangeButton, Qt::LeftButton);
         QTest::mouseMove(&widget, QPoint(350, 150));
         QTest::qWait(10);
-        QVERIFY(QToolTip::text().isEmpty());
+        QVERIFY(readoutText(widget).contains(QStringLiteral("Delta (B - A)")));
 
         QTest::mouseClick(moveButton, Qt::LeftButton);
         QTest::mouseClick(clearButton, Qt::LeftButton);
@@ -199,15 +235,17 @@ private slots:
         QCOMPARE(widget.cursor().shape(), Qt::CrossCursor);
     }
 
-    void histogramComparisonUsesValueAndCountLabels()
+    void histogramInspectionUsesValueAndCountLabels()
     {
         PlotViewWidget widget;
         widget.resize(640, 360);
 
         AnalysisData data;
         data.mode = AnalysisMode::Histogram;
-        data.xLabel = QStringLiteral("Value");
-        data.yLabel = QStringLiteral("Count");
+        data.xField = {"image.gray", "Gray value", "", MeasurementValueDomain::Decoded,
+                       MeasurementSampleKind::Pixel, 8};
+        data.yField = {"histogram.pixel-count", "Pixel count", "", MeasurementValueDomain::Derived,
+                       MeasurementSampleKind::Scalar, 0};
         data.hasXRange = true;
         data.minX = 0.0;
         data.maxX = 2.0;
@@ -221,18 +259,156 @@ private slots:
         widget.setAnalysisData(data);
         widget.show();
         QTest::qWait(10);
-        QToolTip::hideText();
 
-        QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, QPoint(600, 150));
+        const QString inclusiveRange = widget.rangeAnnotationLines(
+            {0.0, 2.0}, QStringLiteral("A")).at(1);
+        QVERIFY(inclusiveRange.startsWith(QStringLiteral("X: ")));
+        QVERIFY(inclusiveRange.contains(QStringLiteral("≤ x ≤")));
+        QCOMPARE(widget.inspectXAnnotation(2.0), QStringLiteral("X: 2.000"));
+        QCOMPARE(widget.inspectYAnnotation(widget.m_data.series.front(), 2.0),
+                 QStringLiteral("Y: 30"));
+        QVERIFY(readoutText(widget).isEmpty());
+    }
+
+    void histogramInspectShowsTheSelectedBinInterval()
+    {
+        PlotViewWidget widget;
+        widget.resize(640, 360);
+
+        AnalysisData data;
+        data.mode = AnalysisMode::Histogram;
+        data.xField = {"image.gray", "Gray value", "", MeasurementValueDomain::Decoded,
+                       MeasurementSampleKind::Pixel, 8};
+        data.yField = {"histogram.pixel-count", "Pixel count", "", MeasurementValueDomain::Derived,
+                       MeasurementSampleKind::Scalar, 0};
+        data.hasXRange = true;
+        data.minX = 0.0;
+        data.maxX = 2.0;
+
+        AnalysisSeries series;
+        series.name = QStringLiteral("Gray");
+        series.x = {0.5, 1.5};
+        series.y = {4.0, 7.0};
+        series.binEdges = {0.0, 1.0, 2.0};
+        series.hasExactBins = true;
+        series.hasIntegralSourceValues = true;
+        series.hasDiscreteUnitBins = true;
+        data.series.push_back(series);
+
+        widget.setAnalysisData(data);
+        widget.show();
         QTest::qWait(10);
 
-        const QString comparisonText = tooltipPlainText();
-        QVERIFY(comparisonText.contains(QStringLiteral(
-            "Value: 2.000, ref 2.000, delta 0.000")));
-        QVERIFY(comparisonText.contains(QStringLiteral(
-            "Count: 30.00, ref 30.00, delta 0.000")));
-        QVERIFY(!comparisonText.contains(QStringLiteral("current ")));
-        QVERIFY(!comparisonText.contains(QStringLiteral("reference ")));
+        QCOMPARE(widget.rangeAnnotationLines({0.0, 2.0}, QStringLiteral("A")).at(1),
+                 QStringLiteral("X: 0 ≤ x < 2"));
+        const QRectF plot = widget.plotRect();
+        const PlotViewWidget::AxisRange range = widget.axisRange();
+        const QPoint firstBinHover(
+            qRound(widget.mapToPlot(0.1, 0.0, plot, range).x()),
+            qRound(plot.center().y()));
+        widget.updateHover(firstBinHover);
+        QCOMPARE(widget.m_hoverIndex, 0);
+        QVERIFY(widget.m_hoverX.has_value());
+        QCOMPARE(*widget.m_hoverX, 0.5);
+
+        const QPoint secondBinHover(
+            qRound(widget.mapToPlot(1.1, 0.0, plot, range).x()),
+            qRound(plot.center().y()));
+        widget.updateHover(secondBinHover);
+        QCOMPARE(widget.m_hoverIndex, 1);
+        QVERIFY(widget.m_hoverX.has_value());
+        QCOMPARE(*widget.m_hoverX, 1.5);
+
+        QCOMPARE(widget.inspectXAnnotation(*widget.m_hoverX),
+                 QStringLiteral("X: 1"));
+        QCOMPARE(widget.inspectYAnnotation(widget.m_data.series.front(), *widget.m_hoverX),
+                 QStringLiteral("Y: 7"));
+        QCOMPARE(widget.inspectXYAnnotation(widget.m_data.series.front(),
+                                             *widget.m_hoverX,
+                                             QStringLiteral("B")),
+                 QStringLiteral("B\tX: 1\n\tY: 7"));
+        widget.m_pinnedInspectX = 0.5;
+        widget.m_hoverX = 1.5;
+        QCOMPARE(widget.inspectComparisonDeltaLines(),
+                 QStringList({QStringLiteral("Delta (B - A)"),
+                              QStringLiteral("X: 1"),
+                              QStringLiteral("Y: 3")}));
+        QVERIFY(readoutText(widget).isEmpty());
+    }
+
+    void histogramRangeAnnotationsSeparateSourceAndDeltaValues()
+    {
+        PlotViewWidget widget;
+        widget.resize(900, 420);
+
+        AnalysisData data;
+        data.mode = AnalysisMode::Histogram;
+        data.xField = {"image.gray", "Gray value", "", MeasurementValueDomain::Decoded,
+                       MeasurementSampleKind::Pixel, 16};
+        data.yField = {"histogram.pixel-count", "Pixel count", "", MeasurementValueDomain::Derived,
+                       MeasurementSampleKind::Scalar, 0};
+        data.hasXRange = true;
+        data.minX = 0.0;
+        data.maxX = 65535.0;
+
+        AnalysisSeries series;
+        series.name = QStringLiteral("Gray");
+        series.x.reserve(256);
+        series.y.fill(0.0, 256);
+        for (int bin = 0; bin < 256; ++bin)
+        {
+            series.x.push_back((static_cast<double>(bin) + 0.5) * 256.0);
+        }
+        series.binEdges.reserve(257);
+        for (int edge = 0; edge <= 256; ++edge)
+        {
+            series.binEdges.push_back(static_cast<double>(edge * 256));
+        }
+        series.hasExactBins = true;
+        series.y[42] = 1000.0;
+        series.y[89] = 1.0;
+        series.y[93] = 1.0;
+        series.y[127] = 1.0;
+        series.y[165] = 1.0;
+        data.series.push_back(series);
+
+        widget.setAnalysisData(data);
+        PlotViewWidget::AxisRange visibleRange;
+        visibleRange.minX = -321.6447;
+        visibleRange.maxX = 12379.4;
+        visibleRange.minY = 0.0;
+        visibleRange.maxY = 1.0;
+        widget.setViewRange(visibleRange);
+        widget.m_rangeSelections = {
+            {18688.0, 48628.3501},
+            {1536.0, 5911.8973}
+        };
+
+        const QStringList rangeA = widget.rangeAnnotationLines(
+            widget.m_rangeSelections.front(), QStringLiteral("A"));
+        QCOMPARE(rangeA.size(), 3);
+        QCOMPARE(rangeA.at(0), QStringLiteral("A"));
+        QCOMPARE(rangeA.at(1), QStringLiteral("X: 18688 ≤ x < 48628.3501"));
+        QCOMPARE(rangeA.at(2), QStringLiteral("Y (Mean): 0.03419"));
+        QCOMPARE(widget.rangeXYAnnotation(widget.m_rangeSelections.front(),
+                                          QStringLiteral("A")),
+                 QStringLiteral("A\tX: 18688 ≤ x < 48628.3501"
+                                "\n\tY (Mean): 0.03419"));
+
+        const QStringList rangeB = widget.rangeAnnotationLines(
+            widget.m_rangeSelections.back(), QStringLiteral("B"));
+        QCOMPARE(rangeB.size(), 3);
+        QCOMPARE(rangeB.at(0), QStringLiteral("B"));
+        QCOMPARE(rangeB.at(2), QStringLiteral("Y (Mean): 0.000000"));
+
+        const QStringList comparison = widget.rangeComparisonDeltaLines();
+        QCOMPARE(comparison.size(), 4);
+        QCOMPARE(comparison.at(0), QStringLiteral("Delta (B - A)"));
+        QCOMPARE(comparison.at(1), QStringLiteral("Y (Mean): -0.03419"));
+        QCOMPARE(comparison.at(2), QStringLiteral("Pixel count: -4"));
+        QCOMPARE(comparison.at(3), QStringLiteral("Share (pp): -0.398406"));
+        QVERIFY(!comparison.join(QLatin1Char('\n')).contains(QStringLiteral("A: Gray value")));
+        QVERIFY(widget.isYRangeClipped(widget.axisRange()));
     }
 
     void manualYAxisRangeIsAppliedThroughPopup()
@@ -307,15 +483,48 @@ private slots:
         QCOMPARE(maximumSpinBox->value(), 3.0);
     }
 
-    void multiSeriesTooltipKeepsYAxisLabelAndSeriesIdentity()
+    void endpointAxisLabelsStayInsideThePlotSpan()
     {
         PlotViewWidget widget;
         widget.resize(640, 360);
 
         AnalysisData data;
         data.mode = AnalysisMode::LineProfile;
-        data.xLabel = QStringLiteral("Coordinate");
-        data.yLabel = QStringLiteral("Value");
+        data.hasXRange = true;
+        data.minX = -123456.789;
+        data.maxX = 987654.321;
+
+        AnalysisSeries series;
+        series.name = QStringLiteral("Range");
+        series.x = {data.minX, data.maxX};
+        series.y = {-98765.4321, 123456.789};
+        data.series.push_back(series);
+
+        widget.setAnalysisData(data);
+        const PlotViewWidget::LayoutMetrics layout = widget.layoutMetrics();
+        constexpr qreal tolerance = 0.001;
+
+        QVERIFY(qAbs(layout.minXRect.left() - layout.plotRect.left()) < tolerance);
+        QVERIFY(qAbs(layout.maxXRect.right() - layout.plotRect.right()) < tolerance);
+        QVERIFY(qAbs(layout.maxYRect.top() - layout.plotRect.top()) < tolerance);
+        QVERIFY(qAbs(layout.minYRect.bottom() - layout.plotRect.bottom()) < tolerance);
+        QVERIFY(layout.minXRect.left() >= layout.plotRect.left() - tolerance);
+        QVERIFY(layout.maxXRect.right() <= layout.plotRect.right() + tolerance);
+        QVERIFY(layout.maxYRect.top() >= layout.plotRect.top() - tolerance);
+        QVERIFY(layout.minYRect.bottom() <= layout.plotRect.bottom() + tolerance);
+    }
+
+    void multiSeriesAnnotationsKeepYAxisLabelAndSeriesIdentity()
+    {
+        PlotViewWidget widget;
+        widget.resize(640, 360);
+
+        AnalysisData data;
+        data.mode = AnalysisMode::LineProfile;
+        data.xField = {"profile.distance", "Distance from start", "px",
+                       MeasurementValueDomain::Decoded, MeasurementSampleKind::Pixel, 0};
+        data.yField = {"image.value", "Intensity", "counts", MeasurementValueDomain::Decoded,
+                       MeasurementSampleKind::Pixel, 8};
         data.hasXRange = true;
         data.minX = 0.0;
         data.maxX = 2.0;
@@ -335,17 +544,30 @@ private slots:
         widget.setAnalysisData(data);
         widget.show();
         QTest::qWait(10);
-        QToolTip::hideText();
 
-        QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, QPoint(600, 150));
-        QTest::qWait(10);
-
-        const QString comparisonText = tooltipPlainText();
-        QVERIFY(comparisonText.contains(QStringLiteral(
-            "Value (Red): 30.00, ref 30.00, delta 0.000000")));
-        QVERIFY(comparisonText.contains(QStringLiteral(
-            "Value (Green): 60.00, ref 60.00, delta 0.000000")));
-        QVERIFY(QToolTip::text().contains(QStringLiteral("color:#D66600")));
+        QCOMPARE(widget.inspectYAnnotation(widget.m_data.series.at(0), 2.0),
+                 QStringLiteral("Y (counts) [Red]: 30.00"));
+        QCOMPARE(widget.inspectYAnnotation(widget.m_data.series.at(1), 2.0),
+                 QStringLiteral("Y (counts) [Green]: 60.00"));
+        const QString rangeAnnotation = widget.rangeXYAnnotation(
+            {0.0, 2.0}, QStringLiteral("A"));
+        QCOMPARE(rangeAnnotation.count(QLatin1Char('\n')), 2);
+        QVERIFY(rangeAnnotation.startsWith(QStringLiteral("A\tX (px): ")));
+        QVERIFY(rangeAnnotation.contains(QStringLiteral("≤ x ≤")));
+        QVERIFY(rangeAnnotation.contains(
+            QStringLiteral("\n\tY (Mean) (counts) [Red]: 20.00")));
+        QVERIFY(rangeAnnotation.contains(
+            QStringLiteral("\n\tY (Mean) (counts) [Green]: 50.00")));
+        widget.m_pinnedInspectX = 0.0;
+        widget.m_hoverX = 2.0;
+        QCOMPARE(widget.inspectComparisonDeltaLines(),
+                 QStringList({QStringLiteral("Delta (B - A)"),
+                              QStringLiteral("X (px): 2.000"),
+                              QStringLiteral("Red"),
+                              QStringLiteral("  Y (counts): 20.00"),
+                              QStringLiteral("Green"),
+                              QStringLiteral("  Y (counts): 20.00")}));
+        QVERIFY(readoutText(widget).isEmpty());
     }
 };
 

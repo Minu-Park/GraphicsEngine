@@ -147,7 +147,8 @@ public:
 
 signals:
     void analysisRequestCreated(AnalysisRequest request);
-    void analysisViewsClearRequested();
+    /** @brief Requests explicit removal of all retained analysis results. */
+    void analysisResultsClearRequested();
     void lineProfileRemoved(std::uint64_t lineProfileId);
 
     /**

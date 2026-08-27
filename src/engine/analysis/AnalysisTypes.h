@@ -9,6 +9,7 @@
  */
 
 #include "engine/GraphicsSceneTypes.h"
+#include "graphics/data/MeasurementField.h"
 
 #include <QColor>
 #include <QDateTime>
@@ -22,13 +23,33 @@
 #include <cstdint>
 #include <optional>
 
+/**
+ * @brief Identifies the compatibility operation used to produce analysis data.
+ *
+ * The long-term metrology contract will separate field, target, operation, and
+ * result presentation.  These values remain the temporary operation boundary
+ * while existing renderer-facing consumers migrate.
+ */
 enum class AnalysisMode
 {
-    LineProfile,
-    Histogram,
-    ProjectionProfile,
-    Statistics
+    LineProfile = 0,
+    Histogram = 1,
+    ProjectionProfile = 2,
+    /** @brief Legacy name retained for source compatibility during migration. */
+    Statistics = 3,
+    /** @brief Computes scalar measurements for the selected field and target. */
+    Measure = 4
 };
+
+/**
+ * @brief Returns whether an analysis mode produces scalar measurement rows.
+ * @param mode Mode to classify.
+ * @return True for the current Measure operation and its legacy Statistics alias.
+ */
+[[nodiscard]] inline bool isMeasurementMode(const AnalysisMode mode) noexcept
+{
+    return mode == AnalysisMode::Measure || mode == AnalysisMode::Statistics;
+}
 
 /**
  * One analysis geometry contract.  New shapes retain the same stable region
@@ -42,6 +63,24 @@ enum class AnalysisRegionShape
     Polygon,
     Ellipse
 };
+
+/**
+ * @brief Selects how Histogram bins are constructed from the source values.
+ *
+ * Automatic selects one source-code bin for representable integer image fields
+ * and keeps the requested count for continuous fields. Exact is an explicit
+ * one-source-code request, Width uses histogramBinWidth, and FixedCount keeps
+ * the legacy fixed-bin-count behavior.
+ */
+enum class HistogramBinMode : std::uint8_t
+{
+    Automatic,
+    Exact,
+    Width,
+    FixedCount
+};
+
+Q_DECLARE_METATYPE(HistogramBinMode)
 
 /**
  * Identifies an analysis overlay without assuming that region IDs are global.
@@ -131,6 +170,12 @@ struct AnalysisRequest
     AnalysisRegion region;
     ImageColorView colorView;
     int bins = 256;
+    /** Construction policy used when mode is Histogram. */
+    HistogramBinMode histogramBinMode = HistogramBinMode::Automatic;
+    /** Requested width in histogramBinUnit, or in the builder output unit when unset. */
+    double histogramBinWidth = 0.0;
+    /** Unit of histogramBinWidth for calibrated RangeFrame values. */
+    std::optional<GraphicsLengthUnit> histogramBinUnit;
 };
 
 enum class AnalysisSeriesRole
@@ -147,16 +192,35 @@ struct AnalysisSeries
     AnalysisSeriesRole role = AnalysisSeriesRole::Default;
     QVector<double> x;
     QVector<double> y;
+    /** Semantic field represented by this series. */
+    MeasurementFieldDescriptor field;
+    /** Exact histogram boundaries, when this series is a histogram. */
+    QVector<double> binEdges;
+    /** Integral histogram counts corresponding to binEdges. */
+    QVector<std::uint64_t> binCounts;
+    /** True only when binEdges/binCounts are authoritative source counts. */
+    bool hasExactBins = false;
+    /** True when source samples are integral even if the domain is too wide for unit bins. */
+    bool hasIntegralSourceValues = false;
+    /** True when each bin represents one discrete source code, not a range aggregate. */
+    bool hasDiscreteUnitBins = false;
+    /** Optional source-observation weights for projected mean samples. */
+    QVector<std::uint64_t> sampleCounts;
 };
 
 struct AnalysisStatistics
 {
     QString name;
-    int count = 0;
+    std::uint64_t count = 0;
     double minimum = 0.0;
     double maximum = 0.0;
     double mean = 0.0;
+    // Population standard deviation over the complete set of valid samples.
     double stddev = 0.0;
+    /** Semantic field summarized by this row. */
+    MeasurementFieldDescriptor field;
+    /** Number of source observations offered to the reducer. */
+    std::uint64_t total = 0;
 };
 
 struct AnalysisData
@@ -168,6 +232,12 @@ struct AnalysisData
     QDateTime resultTime;
     QString xLabel;
     QString yLabel;
+    /** Semantic independent-axis field, when available. */
+    MeasurementFieldDescriptor xField;
+    /** Alternate independent-axis field used when a Projection axis is toggled. */
+    MeasurementFieldDescriptor projectionYField;
+    /** Shared semantic dependent-axis field, when available. */
+    MeasurementFieldDescriptor yField;
     // Series/statistics values are stored in these units when present. The
     // plot/table may convert them again when the display preference changes.
     std::optional<GraphicsLengthUnit> xUnit;

@@ -4,14 +4,14 @@
  * @file PlotViewWidget.h
  * @brief Renders AnalysisData with Qt painter and provides LineProfile coordinate editing.
  *
- * Handles Histogram, LineProfile, ProjectionProfile rendering, hover tooltips,
- * temporary point comparison, recent range-mean comparison, projection X/Y
- * toggles, and mean baseline display.
+ * Handles Histogram, LineProfile, ProjectionProfile rendering, direct Inspect
+ * annotations, interval comparison output, projection X/Y toggles, and mean baselines.
  */
 
 #include "engine/analysis/AnalysisTypes.h"
 
 #include <QMarginsF>
+#include <QUuid>
 #include <QWidget>
 
 #include <optional>
@@ -20,6 +20,7 @@ class QLabel;
 class QComboBox;
 class QDoubleSpinBox;
 class QFrame;
+class PlotReadoutWidget;
 class QSpinBox;
 class QToolButton;
 class QWheelEvent;
@@ -32,6 +33,18 @@ public:
     explicit PlotViewWidget(QWidget* parent = nullptr);
 
     void setAnalysisData(const AnalysisData& data);
+    /**
+     * @brief Stores the request metadata needed for safe Histogram recalculation.
+     * @param request Request that produced the current immutable result.
+     */
+    void setAnalysisRequest(const AnalysisRequest& request);
+    /**
+     * @brief Associates the immutable result identity with this plot tab.
+     * @param resultId Published result ID; a null ID clears the association.
+     */
+    void setAnalysisResultId(const QUuid& resultId);
+    /** @brief Returns the published result identity represented by this tab. */
+    [[nodiscard]] QUuid analysisResultId() const;
     void setLengthDisplayUnit(GraphicsLengthDisplayUnit unit);
     void fitToData();
     [[nodiscard]] std::uint64_t lineProfileId() const noexcept;
@@ -41,6 +54,8 @@ public:
 
 signals:
     void lineProfileLineEdited(QLine line);
+    /** Requests a new immutable Histogram result using edited bin settings. */
+    void histogramBinSettingsRequested(AnalysisRequest request);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -55,8 +70,8 @@ protected:
 private:
     enum class InteractionMode
     {
-        Move,
-        RangeCompare
+        Inspect,
+        IntervalCompare
     };
 
     struct XRangeSelection
@@ -94,8 +109,8 @@ private:
         QRectF zoomInRect;
         QRectF zoomOutRect;
         QRectF fitRect;
-        QRectF moveModeRect;
-        QRectF rangeCompareModeRect;
+        QRectF inspectModeRect;
+        QRectF intervalCompareModeRect;
         QRectF clearComparisonRect;
         QRectF actionGroupRect;
         QRectF projectionXRect;
@@ -103,22 +118,52 @@ private:
     };
 
     [[nodiscard]] QRectF plotRect() const;
+    /** @brief Computes plot geometry with endpoint tick labels kept inside the axis span. */
     [[nodiscard]] LayoutMetrics layoutMetrics() const;
     [[nodiscard]] AxisRange axisRange() const;
     [[nodiscard]] QVector<const AnalysisSeries*> activeSeries() const;
     [[nodiscard]] QPointF mapToPlot(double x, double y, const QRectF& plot, const AxisRange& range) const;
     [[nodiscard]] double plotToX(double plotX, const QRectF& plot, const AxisRange& range) const;
     [[nodiscard]] double plotToY(double plotY, const QRectF& plot, const AxisRange& range) const;
+    /** @brief Snaps an interval endpoint to an authoritative histogram edge. */
+    [[nodiscard]] double snapHistogramX(double x) const;
     /**
      * @brief Formats a plotted value with adaptive precision and a four-place minimum when needed.
      * @param value Numeric axis, tooltip, or comparison value.
      * @return The formatted value with unnecessary trailing places omitted.
      * @note Small magnitudes retain their existing higher precision, while integer values are not
      *       padded with unnecessary fractional zeros.
-     */
+    */
     [[nodiscard]] QString formatAxisValue(double value) const;
+    /** @brief Formats an integral source code without fractional padding. */
+    [[nodiscard]] QString formatSourceCodeValue(double value) const;
+    /** @brief Formats Histogram counts as integral values whenever possible. */
+    [[nodiscard]] QString formatCountValue(double value) const;
+    /** @brief Formats a plotted Y value according to the active analysis mode. */
+    [[nodiscard]] QString formatYValue(double value) const;
     [[nodiscard]] QString xAxisLabel() const;
     [[nodiscard]] QString yAxisLabel() const;
+    /** @brief Returns compact `X` text with only its declared unit appended. */
+    [[nodiscard]] QString compactXAxisValueLabel() const;
+    /**
+     * @brief Returns compact `Y` or `Y (Mean)` text with unit and series identity when required.
+     * @param series Series whose identity disambiguates a multi-series plot.
+     * @param mean True to append the `Mean` qualifier.
+     * @param includeSeries True to append the series identity on multi-series plots.
+     */
+    [[nodiscard]] QString compactYAxisValueLabel(const AnalysisSeries& series,
+                                                 bool mean = false,
+                                                 bool includeSeries = true) const;
+    /**
+     * @brief Formats an X interval with its actual inclusive or exclusive boundaries.
+     * @param selection Selected data-domain X interval.
+     * @param exactHistogramBins True when the upper histogram edge is exclusive.
+     * @param discreteSource True when source-code formatting is appropriate.
+     * @return A compact inequality expression that matches the range calculation.
+     */
+    [[nodiscard]] QString formatXRangeAnnotation(const XRangeSelection& selection,
+                                                 bool exactHistogramBins,
+                                                 bool discreteSource) const;
     void rebuildDisplayedData();
     [[nodiscard]] bool hasProjectionAxisToggle() const noexcept;
     [[nodiscard]] bool hasLineProfileControls() const noexcept;
@@ -127,7 +172,7 @@ private:
     void setInteractionMode(InteractionMode mode);
     /** @brief Synchronizes the mode controls and cursor with the active mode. */
     void updateInteractionModeControls();
-    /** @brief Removes the point and range comparison state without changing the view range. */
+    /** @brief Removes the pinned inspection point and range selections without changing the view range. */
     void clearComparisons();
     /** @brief Opens or closes the compact Y-axis range editor beside the axis title. */
     void toggleYRangePopup();
@@ -141,6 +186,16 @@ private:
     void updateYRangePresentation();
     /** @brief Returns whether the visible Y-axis title was clicked or hovered. */
     [[nodiscard]] bool isYAxisRangeControlHit(const QPointF& position) const;
+    /** @brief Returns whether the Histogram X-axis title opens the bin editor. */
+    [[nodiscard]] bool isXAxisHistogramControlHit(const QPointF& position) const;
+    /** @brief Opens or closes the compact Histogram bin editor beside the X-axis title. */
+    void toggleHistogramBinPopup();
+    /** @brief Synchronizes the Histogram bin popup with the current result and unit. */
+    void updateHistogramBinPopupControls();
+    /** @brief Enables only the controls for the selected Histogram bin mode. */
+    void updateHistogramBinModeControls();
+    /** @brief Emits a safe Histogram recalculation request from popup values. */
+    void commitHistogramBinSettings();
     void updateLineProfileControls();
     void updateLineProfileControlGeometry();
     void emitLineProfileLineEdited();
@@ -151,23 +206,64 @@ private:
      * @param position Current plot-local pointer position.
      */
     void updateRangeComparisonHover(const QPoint& position);
-    /** @brief Builds the fixed in-plot A/B comparison summary. */
-    [[nodiscard]] QStringList rangeComparisonSummaryLines() const;
+    /** @brief Builds a compact X-value annotation for an inspected coordinate. */
+    [[nodiscard]] QString inspectXAnnotation(double x) const;
+    /** @brief Builds a compact Y-value annotation for one inspected series marker. */
+    [[nodiscard]] QString inspectYAnnotation(const AnalysisSeries& series, double x) const;
+    /**
+     * @brief Builds one combined X/Y annotation for an inspected series marker.
+     * @param series Series that owns the inspected point.
+     * @param x Inspected data-domain X coordinate.
+     * @param prefix Optional A/B inspection identity shown on the X line.
+     * @return Two-line annotation text attached to the inspected data point.
+     */
+    [[nodiscard]] QString inspectXYAnnotation(const AnalysisSeries& series,
+                                              double x,
+                                              const QString& prefix = {}) const;
+    /**
+     * @brief Builds comparison-only Delta lines for pinned A and live B inspection points.
+     * @return X and per-series Y `B - A` values, or no lines until both points exist.
+     */
+    [[nodiscard]] QStringList inspectComparisonDeltaLines() const;
+    /** @brief Builds the source range and mean-value annotation attached to an A/B band. */
+    [[nodiscard]] QStringList rangeAnnotationLines(const XRangeSelection& selection,
+                                                   const QString& label) const;
+    /**
+     * @brief Builds one combined X-range/Y-mean annotation for an A/B interval.
+     * @param selection Selected data-domain X interval.
+     * @param label Optional A/B interval identity shown on the X line.
+     * @return Multiline annotation text containing the X range and every series mean.
+     */
+    [[nodiscard]] QString rangeXYAnnotation(const XRangeSelection& selection,
+                                            const QString& label) const;
+    /** @brief Builds comparison-only delta lines after both A/B intervals exist. */
+    [[nodiscard]] QStringList rangeComparisonDeltaLines() const;
+    /** @brief Updates the comparison-only readout used by Inspect and Interval Compare. */
+    void updateReadout();
+    /** @brief Positions the readout below the plot action group. */
+    void updateReadoutGeometry();
+    /** @brief Returns true when finite plotted Y data lies outside the visible Y range. */
+    [[nodiscard]] bool isYRangeClipped(const AxisRange& range) const;
     void setViewRange(AxisRange range);
+
+    friend class PlotViewWidgetTests;
 
     AnalysisData m_sourceData;
     AnalysisData m_data;
+    AnalysisRequest m_analysisRequest;
+    bool m_hasAnalysisRequest = false;
+    QUuid m_analysisResultId;
     GraphicsLengthDisplayUnit m_lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
     QPoint m_hoverPosition;
     int m_hoverIndex = -1;
     std::optional<double> m_hoverX;
-    std::optional<double> m_comparisonReferenceX;
+    std::optional<double> m_pinnedInspectX;
     QVector<XRangeSelection> m_rangeSelections;
     YRangeSelection m_manualYRange;
     bool m_manualYRangeActive = false;
     bool m_yAxisRangeHovered = false;
     int m_hoveredRangeIndex = -1;
-    InteractionMode m_interactionMode = InteractionMode::Move;
+    InteractionMode m_interactionMode = InteractionMode::Inspect;
     Qt::Orientation m_projectionAxis = Qt::Horizontal;
     mutable AxisRange m_cachedAxisRange;
     mutable AnalysisSeriesRole m_cachedAxisRole = AnalysisSeriesRole::Default;
@@ -192,12 +288,19 @@ private:
     QToolButton* m_zoomInButton = nullptr;
     QToolButton* m_zoomOutButton = nullptr;
     QToolButton* m_fitButton = nullptr;
-    QToolButton* m_moveModeButton = nullptr;
-    QToolButton* m_rangeCompareModeButton = nullptr;
+    QToolButton* m_inspectModeButton = nullptr;
+    QToolButton* m_intervalCompareModeButton = nullptr;
     QToolButton* m_clearComparisonButton = nullptr;
+    PlotReadoutWidget* m_readout = nullptr;
     QFrame* m_yRangePopup = nullptr;
     QComboBox* m_yRangeModeComboBox = nullptr;
     QDoubleSpinBox* m_yRangeMinimumSpinBox = nullptr;
     QDoubleSpinBox* m_yRangeMaximumSpinBox = nullptr;
+    QFrame* m_histogramBinPopup = nullptr;
+    QComboBox* m_histogramBinModeComboBox = nullptr;
+    QDoubleSpinBox* m_histogramBinWidthSpinBox = nullptr;
+    QSpinBox* m_histogramBinCountSpinBox = nullptr;
+    QLabel* m_histogramBinSummaryLabel = nullptr;
+    bool m_updatingHistogramBinControls = false;
     bool m_updatingLineControls = false;
 };

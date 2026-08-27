@@ -127,11 +127,23 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
     }
     if (hasIntensity)
     {
-        cloud.scalarFields.push_back({"Intensity", std::vector<float>(validPointCount)});
+        MeasurementFieldDescriptor field = frame.intensityField;
+        if (!field.isValid())
+        {
+            field = {"intensity", "Intensity", "", MeasurementValueDomain::Native,
+                     MeasurementSampleKind::Point, 0U};
+        }
+        cloud.scalarFields.push_back({"Intensity", std::vector<float>(validPointCount), field});
     }
     if (hasConfidence)
     {
-        cloud.scalarFields.push_back({"Confidence", std::vector<float>(validPointCount)});
+        MeasurementFieldDescriptor field = frame.confidenceField;
+        if (!field.isValid())
+        {
+            field = {"confidence", "Confidence", "", MeasurementValueDomain::Native,
+                     MeasurementSampleKind::Point, 0U};
+        }
+        cloud.scalarFields.push_back({"Confidence", std::vector<float>(validPointCount), field});
     }
 
     if (validPointCount == pixelCount)

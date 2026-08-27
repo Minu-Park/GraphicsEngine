@@ -1,0 +1,91 @@
+#pragma once
+
+/**
+ * @file MeasurementSnapshot.h
+ * @brief Defines the bounded source snapshot passed to analysis calculation.
+ */
+
+#include "engine/GraphicsImage.h"
+#include "graphics/data/GraphicsData.h"
+
+#include <QDateTime>
+#include <QImage>
+#include <QString>
+
+#include <cstdint>
+#include <optional>
+
+enum class MeasurementSnapshotKind
+{
+    Image,
+    RangeFrame
+};
+
+/**
+ * @brief Owns the exact source payload captured for one analysis request.
+ *
+ * A snapshot is created at request time and never points at the renderer's
+ * mutable frame. It is intentionally short-lived: published results retain
+ * provenance, not the full image or range frame.
+ */
+struct MeasurementSnapshot
+{
+    MeasurementSnapshotKind kind = MeasurementSnapshotKind::Image;
+    QString sourceId;
+    std::uint64_t generation = 0;
+    QDateTime capturedAtUtc;
+    QString sourceFormat;
+    QString producerFrameId;
+    std::optional<QImage> image;
+    std::optional<GraphicsImage> nativeImage;
+    std::optional<RangeFrame> rangeFrame;
+
+    /**
+     * @brief Captures a QImage source by value.
+     * @param sourceId Canonical source identity.
+     * @param generation Monotonic accepted-payload generation.
+     * @param image Source image to retain for calculation.
+     * @param sourceFormat Optional producer pixel-format description.
+     * @return An owned image snapshot.
+     */
+    [[nodiscard]] static MeasurementSnapshot fromImage(
+        const QString& sourceId,
+        std::uint64_t generation,
+        const QImage& image,
+        const QString& sourceFormat = QString());
+
+    /**
+     * @brief Captures a native image payload without reducing it to display pixels.
+     * @param sourceId Canonical source identity.
+     * @param generation Monotonic accepted-payload generation.
+     * @param image Native image payload and layout metadata.
+     * @param sourceFormat Optional producer pixel-format description.
+     * @return An owned native image snapshot.
+     * @note The payload storage remains shared through GraphicsImage ownership.
+     */
+    [[nodiscard]] static MeasurementSnapshot fromGraphicsImage(
+        const QString& sourceId,
+        std::uint64_t generation,
+        const GraphicsImage& image,
+        const QString& sourceFormat = QString());
+
+    /**
+     * @brief Captures a RangeFrame source by deep value copy.
+     * @param sourceId Canonical source identity.
+     * @param generation Monotonic accepted-payload generation.
+     * @param frame RangeFrame to retain for calculation.
+     * @param sourceFormat Optional producer/source description.
+     * @return An owned range snapshot.
+     */
+    [[nodiscard]] static MeasurementSnapshot fromRangeFrame(
+        const QString& sourceId,
+        std::uint64_t generation,
+        const RangeFrame& frame,
+        const QString& sourceFormat = QString());
+
+    /**
+     * @brief Checks whether the captured payload can be used by an analysis builder.
+     * @return true when the selected image or range frame is valid.
+     */
+    [[nodiscard]] bool isValid() const noexcept;
+};

@@ -48,27 +48,6 @@ constexpr int kStandardDeviationColumn = 7;
 }
 
 /**
- * @brief Returns the user-facing analysis tool name for a table row.
- * @param mode Analysis mode that produced the row.
- * @return Short tool label suitable for the shared Statistics table.
- */
-[[nodiscard]] QString analysisModeLabel(const AnalysisMode mode)
-{
-    switch (mode)
-    {
-    case AnalysisMode::LineProfile:
-        return QStringLiteral("Line Profile");
-    case AnalysisMode::Histogram:
-        return QStringLiteral("Histogram");
-    case AnalysisMode::ProjectionProfile:
-        return QStringLiteral("Projection");
-    case AnalysisMode::Statistics:
-        return QStringLiteral("Statistics");
-    }
-    return QStringLiteral("Analysis");
-}
-
-/**
  * @brief Formats the time at which a retained result entered the table.
  * @param data Analysis result containing the presentation time.
  * @return Local date and time with millisecond precision, or an empty string when unavailable.
@@ -88,6 +67,9 @@ StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
     , m_table(new QTableWidget(this))
 {
     m_table->setObjectName(QStringLiteral("AnalysisStatisticsTable"));
+    m_table->setProperty("interactionMode", QStringLiteral("row"));
+    m_table->setMouseTracking(true);
+    m_table->viewport()->setMouseTracking(true);
     m_table->viewport()->setContextMenuPolicy(Qt::CustomContextMenu);
     m_table->installEventFilter(this);
     m_table->viewport()->installEventFilter(this);
@@ -105,10 +87,10 @@ StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
                 m_table->selectRow(row);
             });
 
-    m_clearAction = new QAction(tr("Clear"), m_table);
+    m_clearAction = new QAction(tr("Clear Measure Rows"), m_table);
     m_clearAction->setObjectName(QStringLiteral("AnalysisStatisticsClearAction"));
 
-    m_deleteAction = new QAction(tr("Delete"), m_table);
+    m_deleteAction = new QAction(tr("Delete Measure Row"), m_table);
     m_deleteAction->setObjectName(QStringLiteral("AnalysisStatisticsDeleteAction"));
 
     auto* layout = new QVBoxLayout(this);
@@ -118,18 +100,23 @@ StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
 
     m_table->setColumnCount(9);
     m_table->setHorizontalHeaderLabels({
-        tr("Region"),
-        tr("Tool"),
-        tr("Channel"),
-        tr("Count"),
+        tr("Target"),
+        tr("Field"),
+        tr("Unit"),
+        tr("Valid / Total samples"),
         tr("Min"),
         tr("Max"),
-        tr("Average"),
-        tr("Standard Deviation"),
+        tr("Mean"),
+        tr("StdDev (population)"),
         tr("Time")
     });
     m_table->horizontalHeader()->setStretchLastSection(false);
     m_table->verticalHeader()->setVisible(false);
+    m_table->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    m_table->verticalHeader()->setDefaultSectionSize(QFontMetrics(m_table->font()).height() + 8);
+    m_table->setWordWrap(false);
+    m_table->setTextElideMode(Qt::ElideRight);
+    m_table->setShowGrid(false);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -255,10 +242,13 @@ void StatisticsTableWidget::rebuildDisplayedData()
             {
                 for (AnalysisStatistics& stats : data.statistics)
                 {
-                    stats.minimum = convertGraphicsLength(stats.minimum, *data.statisticsUnit, targetUnit);
-                    stats.maximum = convertGraphicsLength(stats.maximum, *data.statisticsUnit, targetUnit);
-                    stats.mean = convertGraphicsLength(stats.mean, *data.statisticsUnit, targetUnit);
-                    stats.stddev = convertGraphicsLength(stats.stddev, *data.statisticsUnit, targetUnit);
+                    if (stats.count > 0U)
+                    {
+                        stats.minimum = convertGraphicsLength(stats.minimum, *data.statisticsUnit, targetUnit);
+                        stats.maximum = convertGraphicsLength(stats.maximum, *data.statisticsUnit, targetUnit);
+                        stats.mean = convertGraphicsLength(stats.mean, *data.statisticsUnit, targetUnit);
+                        stats.stddev = convertGraphicsLength(stats.stddev, *data.statisticsUnit, targetUnit);
+                    }
                 }
             }
             data.statisticsUnit = targetUnit;
@@ -271,20 +261,33 @@ void StatisticsTableWidget::rebuildDisplayedData()
     {
         for (const AnalysisStatistics& stats : data.statistics)
         {
-            const QString name = data.statisticsUnit.has_value()
-                ? QStringLiteral("%1 (%2)")
-                      .arg(stats.name,
-                           QString::fromUtf8(graphicsLengthUnitSymbol(*data.statisticsUnit)))
+            const QString fieldName = stats.field.isValid()
+                ? QString::fromStdString(stats.field.displayName)
                 : stats.name;
+            const QString unit = data.statisticsUnit.has_value()
+                ? QString::fromUtf8(graphicsLengthUnitSymbol(*data.statisticsUnit))
+                : (!stats.field.unitSymbol.empty()
+                       ? QString::fromStdString(stats.field.unitSymbol)
+                       : QStringLiteral("—"));
+            const std::uint64_t total = stats.total == 0U ? stats.count : stats.total;
+            const QString validTotal = QStringLiteral("%1 / %2")
+                .arg(QString::number(static_cast<qulonglong>(stats.count)),
+                     QString::number(static_cast<qulonglong>(total)));
+            const auto valueOrNotAvailable = [&stats](const double value)
+            {
+                return stats.count > 0U
+                    ? QString::number(value, 'g', 8)
+                    : QStringLiteral("n/a");
+            };
             const QStringList values = {
                 regionLabel(data),
-                analysisModeLabel(data.mode),
-                name,
-                QString::number(stats.count),
-                QString::number(stats.minimum, 'g', 8),
-                QString::number(stats.maximum, 'g', 8),
-                QString::number(stats.mean, 'g', 8),
-                QString::number(stats.stddev, 'g', 8),
+                fieldName,
+                unit,
+                validTotal,
+                valueOrNotAvailable(stats.minimum),
+                valueOrNotAvailable(stats.maximum),
+                valueOrNotAvailable(stats.mean),
+                valueOrNotAvailable(stats.stddev),
                 resultTimeLabel(data)
             };
 

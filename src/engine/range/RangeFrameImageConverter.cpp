@@ -132,17 +132,17 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
 }
 
 [[nodiscard]] bool hasFiniteRange(const std::vector<float>& values,
-                                  const std::vector<std::uint8_t>& validMask,
+                                  const std::vector<std::uint8_t>* validMask,
                                   double& outMin,
                                   double& outMax) noexcept
 {
-    const bool hasValidMask = !validMask.empty();
+    const bool hasValidMask = validMask != nullptr && !validMask->empty();
     bool foundValue = false;
     outMin = std::numeric_limits<double>::max();
     outMax = std::numeric_limits<double>::lowest();
     for (std::size_t index = 0; index < values.size(); ++index)
     {
-        if (hasValidMask && validMask[index] == 0U)
+        if (hasValidMask && (index >= validMask->size() || (*validMask)[index] == 0U))
         {
             continue;
         }
@@ -158,16 +158,53 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     return foundValue;
 }
 
+[[nodiscard]] const std::vector<std::uint8_t>* validityMaskFor(
+    const RangeFrame& frame,
+    const RangeFrameChannel channel,
+    const ScalarFieldSource scalarSource,
+    const ResolvedColorSource resolved) noexcept
+{
+    if (resolved == ResolvedColorSource::Rgb || resolved == ResolvedColorSource::Unavailable)
+    {
+        return nullptr;
+    }
+
+    if (resolved == ResolvedColorSource::Height
+        || scalarSource == ScalarFieldSource::Height)
+    {
+        return frame.validMask.empty() ? nullptr : &frame.validMask;
+    }
+
+    const RangeFrameChannel selectedChannel = scalarSource == ScalarFieldSource::Scalar
+        ? channel
+        : (scalarSource == ScalarFieldSource::Intensity
+               ? RangeFrameChannel::Intensity
+               : RangeFrameChannel::Confidence);
+    switch (selectedChannel)
+    {
+    case RangeFrameChannel::Range:
+        return frame.validMask.empty() ? nullptr : &frame.validMask;
+    case RangeFrameChannel::Intensity:
+        return frame.intensityValidMask.empty() ? nullptr : &frame.intensityValidMask;
+    case RangeFrameChannel::Confidence:
+        return frame.confidenceValidMask.empty() ? nullptr : &frame.confidenceValidMask;
+    }
+
+    return nullptr;
+}
+
 [[nodiscard]] double safeRangeMax(const double minValue, const double maxValue) noexcept
 {
     return maxValue > minValue ? maxValue : minValue + 1.0;
 }
 
-[[nodiscard]] bool isInvalidSample(const RangeFrame& frame,
-                                   const std::size_t index,
-                                   const float value) noexcept
+[[nodiscard]] bool isInvalidSample(const std::size_t index,
+                                   const float value,
+                                   const std::vector<std::uint8_t>* validMask) noexcept
 {
-    return (!frame.validMask.empty() && frame.validMask[index] == 0U)
+    return (validMask != nullptr
+            && !validMask->empty()
+            && (index >= validMask->size() || (*validMask)[index] == 0U))
         || !std::isfinite(value);
 }
 
@@ -228,6 +265,11 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
 
     const bool mappedValuesAvailable = mappedValues != nullptr
         && mappedValues->size() == pixelCount;
+    const std::vector<std::uint8_t>* mappedValidityMask = validityMaskFor(
+        frame,
+        channel,
+        displayOpts.scalarSource,
+        resolved);
     const bool useColorImage = true;
 
     ensureBuffer(frame.width, frame.height, QImage::Format_RGB888);
@@ -262,15 +304,6 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
             for (int x = 0; x < frame.width; ++x)
             {
                 const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-                const bool invalid = !frame.validMask.empty() && frame.validMask[index] == 0U;
-                if (invalid)
-                {
-                    const auto color = kInvalidDataColor;
-                    line[x * 3] = static_cast<uchar>(std::clamp(color[0], 0.0, 1.0) * 255.0 + 0.5);
-                    line[x * 3 + 1] = static_cast<uchar>(std::clamp(color[1], 0.0, 1.0) * 255.0 + 0.5);
-                    line[x * 3 + 2] = static_cast<uchar>(std::clamp(color[2], 0.0, 1.0) * 255.0 + 0.5);
-                    continue;
-                }
                 const std::size_t sourceOffset = index * 3U;
                 line[x * 3] = frame.rgb[sourceOffset];
                 line[x * 3 + 1] = frame.rgb[sourceOffset + 1U];
@@ -295,7 +328,7 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     }
     else
     {
-        if (!hasFiniteRange(*mappedValues, frame.validMask, displayMin, displayMax))
+        if (!hasFiniteRange(*mappedValues, mappedValidityMask, displayMin, displayMax))
         {
             displayMin = 0.0;
             displayMax = 1.0;
@@ -322,7 +355,7 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
             {
                 const std::size_t index = rowOffset + static_cast<std::size_t>(x);
                 const float value = (*mappedValues)[index];
-                const bool invalid = isInvalidSample(frame, index, value);
+                const bool invalid = isInvalidSample(index, value, mappedValidityMask);
                 const auto color = invalid
                     ? kInvalidDataColor
                     : sampleRainbow((static_cast<double>(value) - displayMin) / rangeSpan);
@@ -364,7 +397,10 @@ void RangeFrameImageConverter::scanMinMax(const std::vector<float>& values,
     double minValue = 0.0;
     double maxValue = 1.0;
     const std::vector<float> limited(values.begin(), values.begin() + std::min(count, values.size()));
-    if (hasFiniteRange(limited, validMask, minValue, maxValue))
+    if (hasFiniteRange(limited,
+                       validMask.empty() ? nullptr : &validMask,
+                       minValue,
+                       maxValue))
     {
         outMin = static_cast<float>(minValue);
         outMax = static_cast<float>(maxValue);

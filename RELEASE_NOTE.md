@@ -2,9 +2,29 @@
 
 ## Unreleased
 
+- Propagate producer-defined measurement field names, domains, declared units, and source bit depth through image, RangeFrame, and adapter-backed analysis inputs without treating `native` as a unit.
+- Analyze known native image payload layouts directly so packed, wide, Bayer, BiColor, YCbCr, and component samples retain their source values and metadata instead of using display-converted pixels; untyped Raw payloads remain decoder-gated.
+- Attach one combined Inspect X/Y annotation to each data marker with A/B in a separate leading identity column and aligned X/Y rows, shorten plot labels to `X`, `Y`, and `Y (Mean)` with declared units such as `X (px)` and optional series qualifiers such as `Y [Red]`, keep a clicked A reference while B follows the pointer, restore comparison-only point `Delta (B - A)` output in the upper-right Readout, combine each Interval Compare X range and all series Y means into the same two-column A/B band layout, and reserve the Readout for comparison-only interval deltas.
+- Anchor exact Histogram inspection guides and markers at the center of the containing bin instead of its first/left-edge sample coordinate.
+- Standardize Histogram labels and exact accounting: `Pixel count` for exact image samples, `Sample count` for RangeFrame samples, plus explicit `Bin count` and `Mean bin count` interval metrics.
+- Mark non-finite-only analysis output as visible `Empty` results and report invalid samples in the `Valid / Total samples` status accounting.
+- Keep long axis endpoint values inside the plot by edge-aligning X minimum/maximum labels and Y maximum/minimum labels.
+- Make interval boundaries explicit in annotations (`a ≤ x < b` for authoritative Histogram bins and `a ≤ x ≤ b` for inclusive sampled ranges), rename compact mean fields to `Y (Mean)`, and format comparison Readouts as one labeled metric per line instead of pipe-packed text.
+
+- ROI creation is now selection-only: Measure no longer runs implicitly, `Clear ROIs` does not touch retained results, and `Clear Results` is an explicit separate command; deleting an ROI no longer removes prior measurement records.
+- Added the user-facing `Measure` operation and shared Measure result tab; legacy Statistics requests remain accepted only at the compatibility boundary while the exact metrology result inventory is migrated.
+- Histogram interval summaries now use `Sample count`, `Share`, `Bin count`, and `Mean bin count`; bin metrics remain distinct from the source-field mean and preserve zero-count and flat-field cases.
+- Measure result rows now use one continuous single-line row surface with fixed height and elided text instead of separate rounded cell surfaces.
+- Added an analysis-core result seam with request-time image/range snapshots, source-generation provenance, explicit Ready/Empty/Error/Cancelled states, immutable result storage, and visible status tabs for non-ready results; line-profile edits now publish a new result instead of mutating an existing plot.
+- Range comparison now shows explicit interval endpoints, span, plotted sample/bin count, and offscreen state instead of presenting a hidden interval as a visible `distance`; Histogram comparisons report selected Samples, Share, and Bins.
+- Histogram count axes and direct point annotations now render integral counts without misleading decimal padding, and manually bounded plots display a `Y clipped` warning whenever finite data lies outside the visible range.
+- Histogram bin construction now distinguishes per-component bit depth from packed pixel width: bounded integer fields use source-code bins, wide integer fields preserve source values with observed-domain exact or explicitly aggregate bins, and decoded 16-bit color components remain measurable without narrowing to 8-bit values.
+- Changing Histogram bin mode, width, or count from the X-axis editor now refreshes the visible linked plot in place; the immutable recalculated result remains retained without opening a duplicate tab.
+- Statistics now use a stable Welford population-variance accumulator with 64-bit sample counts; table headers identify `Mean` and `Population StdDev` explicitly.
+- Image analysis requests now capture the active color-layer model and channel mask at request time, including later Line Profile coordinate edits.
 - Range comparison profile values now retain at least four decimal places of precision when needed, preserve higher precision for small magnitudes, and omit unnecessary trailing places.
 - Each profile request now creates an independent result tab; titles use `<function> (<region>)` and duplicate requests use `- 2`, `- 3`, and later suffixes.
-- Point-comparison tooltips now display values from the orange reference marker in orange across all profiling plots.
+- Replaced native plot tooltips with direct data annotations and a comparison-only in-plot Readout.
 
 ## v1.4.0
 
