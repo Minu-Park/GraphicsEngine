@@ -69,6 +69,15 @@ QImage makeColorImage()
     return image;
 }
 
+void setFullRectangle(AnalysisRegion& region, const int width, const int height)
+{
+    region.shape = AnalysisRegionShape::Rectangle;
+    region.center = QPointF((static_cast<double>(width) - 1.0) / 2.0,
+                            (static_cast<double>(height) - 1.0) / 2.0);
+    region.width = static_cast<double>(width);
+    region.height = static_cast<double>(height);
+}
+
 GraphicsImage makeMono16Image()
 {
     constexpr std::size_t kSize = 2U;
@@ -332,6 +341,138 @@ private slots:
 
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+    }
+
+    void mixedSceneAnalysisUsesOnlyTheDisplayedPayload()
+    {
+        GraphicsEngine engine;
+        GraphicsScene3D scene;
+        scene.content = GraphicsScene3DContent::ColorImage | GraphicsScene3DContent::RangeFrame;
+        scene.colorImage = makeColorImage();
+        scene.rangeFrame = makeRangeFrame();
+        engine.setScene3D(std::move(scene));
+
+        AnalysisRequest imageRequest;
+        imageRequest.mode = AnalysisMode::Measure;
+        imageRequest.sourceKind = AnalysisSourceKind::Image;
+        imageRequest.colorView.model = ColorLayerModel::RGB;
+        imageRequest.colorView.mask = 0x07U;
+        setFullRectangle(imageRequest.region, 2, 2);
+        QTRY_VERIFY_WITH_TIMEOUT(engine.captureAnalysisSnapshot(imageRequest).has_value(), 1000);
+        const std::optional<MeasurementSnapshot> imageSnapshot =
+            engine.captureAnalysisSnapshot(imageRequest);
+        QVERIFY(imageSnapshot.has_value());
+        QCOMPARE(imageSnapshot->kind, AnalysisSourceKind::Image);
+        QVERIFY(imageSnapshot->image.has_value());
+        QVERIFY(!imageSnapshot->rangeFrame.has_value());
+        AnalysisData imageData = engine.calculateAnalysisData(*imageSnapshot, imageRequest);
+        QCOMPARE(imageData.statistics.size(), 3);
+        QCOMPARE(imageData.statistics.front().field.id, std::string("image.r"));
+        QCOMPARE(imageData.statistics.front().mean, 255.0);
+
+        AnalysisRequest wrongRangeRequest = imageRequest;
+        wrongRangeRequest.sourceKind = AnalysisSourceKind::RangeFrame;
+        wrongRangeRequest.rangeChannel = RangeFrameChannel::Range;
+        QVERIFY(!engine.captureAnalysisSnapshot(wrongRangeRequest).has_value());
+
+        engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+        AnalysisRequest rangeRequest;
+        rangeRequest.mode = AnalysisMode::Measure;
+        rangeRequest.sourceKind = AnalysisSourceKind::RangeFrame;
+        rangeRequest.rangeChannel = RangeFrameChannel::Range;
+        setFullRectangle(rangeRequest.region, 2, 2);
+        QTRY_VERIFY_WITH_TIMEOUT(engine.captureAnalysisSnapshot(rangeRequest).has_value(), 1000);
+        const std::optional<MeasurementSnapshot> rangeSnapshot =
+            engine.captureAnalysisSnapshot(rangeRequest);
+        QVERIFY(rangeSnapshot.has_value());
+        QCOMPARE(rangeSnapshot->kind, AnalysisSourceKind::RangeFrame);
+        QCOMPARE(rangeSnapshot->rangeChannel,
+                 std::optional<RangeFrameChannel>(RangeFrameChannel::Range));
+        QVERIFY(rangeSnapshot->rangeFrame.has_value());
+        QVERIFY(!rangeSnapshot->image.has_value());
+        AnalysisData rangeData = engine.calculateAnalysisData(*rangeSnapshot, rangeRequest);
+        QCOMPARE(rangeData.statistics.size(), 1);
+        QCOMPARE(rangeData.statistics.front().field.id, std::string("range"));
+        QCOMPARE(rangeData.statistics.front().mean, 2.5);
+
+        AnalysisRequest wrongImageRequest = rangeRequest;
+        wrongImageRequest.sourceKind = AnalysisSourceKind::Image;
+        wrongImageRequest.rangeChannel.reset();
+        QVERIFY(!engine.captureAnalysisSnapshot(wrongImageRequest).has_value());
+    }
+
+    void histogramRecalculationRejectsChangedFrameAndField()
+    {
+        GraphicsEngine engine;
+        engine.setImage(makeColorImage());
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        request.sourceKind = AnalysisSourceKind::Image;
+        request.colorView.model = ColorLayerModel::RGB;
+        request.colorView.mask = 0x07U;
+        setFullRectangle(request.region, 2, 2);
+        QTRY_VERIFY_WITH_TIMEOUT(engine.captureAnalysisSnapshot(request).has_value(), 1000);
+        engine.showAnalysisFromRequest(request);
+        QCOMPARE(engine.m_analysisResultStore.size(), 1);
+        const AnalysisResultPtr original = engine.m_analysisResultStore.results().front();
+        QVERIFY(original != nullptr);
+        QCOMPARE(original->state, AnalysisResultState::Ready);
+
+        AnalysisRequest changedField = request;
+        changedField.colorView.mask = 0x01U;
+        engine.recalculateHistogramFromPlot(original->resultId, changedField);
+        QCOMPARE(engine.m_analysisResultStore.size(), 2);
+        const AnalysisResultPtr fieldError = engine.m_analysisResultStore.results().back();
+        QCOMPARE(fieldError->state, AnalysisResultState::Error);
+        QCOMPARE(fieldError->errorCode, AnalysisErrorCode::UnsupportedSource);
+        QCOMPARE(fieldError->parentResultId, std::optional<QUuid>(original->resultId));
+        QVERIFY(fieldError->diagnostic.contains(QStringLiteral("source field changed")));
+
+        QImage nextImage = makeColorImage();
+        nextImage.fill(Qt::green);
+        engine.setImage(nextImage);
+        engine.recalculateHistogramFromPlot(original->resultId, request);
+        QCOMPARE(engine.m_analysisResultStore.size(), 3);
+        const AnalysisResultPtr frameError = engine.m_analysisResultStore.results().back();
+        QCOMPARE(frameError->state, AnalysisResultState::Error);
+        QCOMPARE(frameError->errorCode, AnalysisErrorCode::UnsupportedSource);
+        QCOMPARE(frameError->parentResultId, std::optional<QUuid>(original->resultId));
+        QVERIFY(frameError->diagnostic.contains(QStringLiteral("source frame changed")));
+    }
+
+    void unsupportedShapeAndStandalone3dRequestsPublishTerminalErrors()
+    {
+        GraphicsEngine engine;
+        engine.setImage(makeColorImage());
+
+        AnalysisRequest polygonRequest;
+        polygonRequest.mode = AnalysisMode::Measure;
+        polygonRequest.sourceKind = AnalysisSourceKind::Image;
+        polygonRequest.region.shape = AnalysisRegionShape::Polygon;
+        QTRY_VERIFY_WITH_TIMEOUT(engine.captureAnalysisSnapshot(polygonRequest).has_value(), 1000);
+        engine.showAnalysisFromRequest(polygonRequest);
+        QCOMPARE(engine.m_analysisResultStore.size(), 1);
+        const AnalysisResultPtr shapeError = engine.m_analysisResultStore.results().back();
+        QCOMPARE(shapeError->state, AnalysisResultState::Error);
+        QCOMPARE(shapeError->errorCode, AnalysisErrorCode::InvalidRequest);
+        QVERIFY(shapeError->diagnostic.contains(QStringLiteral("Polygon")));
+
+        GraphicsScene3D scene;
+        scene.content = GraphicsScene3DContent::PointCloud;
+        scene.pointCloud = makePointCloud();
+        engine.setScene3D(std::move(scene));
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+
+        AnalysisRequest pointCloudRequest;
+        pointCloudRequest.mode = AnalysisMode::Measure;
+        pointCloudRequest.region.shape = AnalysisRegionShape::Rectangle;
+        engine.showAnalysisFromRequest(pointCloudRequest);
+        QCOMPARE(engine.m_analysisResultStore.size(), 2);
+        const AnalysisResultPtr sourceError = engine.m_analysisResultStore.results().back();
+        QCOMPARE(sourceError->state, AnalysisResultState::Error);
+        QCOMPARE(sourceError->errorCode, AnalysisErrorCode::UnsupportedSource);
+        QVERIFY(sourceError->diagnostic.contains(QStringLiteral("PointCloud")));
     }
 
     void stalePatchIdentityIsIgnored()

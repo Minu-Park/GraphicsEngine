@@ -424,9 +424,12 @@ void AnalysisPanelManager::addPlotTab(const AnalysisData& data,
         connect(plot,
                 &PlotViewWidget::histogramBinSettingsRequested,
                 this,
-                [this, resultId](const AnalysisRequest& updatedRequest)
+                [this, plot](const AnalysisRequest& updatedRequest)
                 {
-                    emit histogramBinSettingsRequested(resultId, updatedRequest);
+                    // A linked recalculation replaces the view's represented result ID.
+                    // Resolve it at emission time so a second bin edit still targets the
+                    // latest visible result instead of opening a duplicate tab.
+                    emit histogramBinSettingsRequested(plot->analysisResultId(), updatedRequest);
                 });
     }
 }

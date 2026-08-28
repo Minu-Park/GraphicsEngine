@@ -1374,6 +1374,8 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
             {
                 // Capture the channel/model that was visible when the region action was invoked.
                 request.colorView = colorView();
+                request.sourceKind = analysisSourceKind();
+                request.rangeChannel = analysisRangeChannel();
                 emit analysisRequestCreated(std::move(request));
             });
     connect(m_widget,
@@ -2272,6 +2274,22 @@ std::optional<GraphicsImage> ImageViewBackend::analysisSourceNativeImage() const
     }
 
     return std::nullopt;
+}
+
+AnalysisSourceKind ImageViewBackend::analysisSourceKind() const noexcept
+{
+    return m_rangeHoverFrame != nullptr
+        ? AnalysisSourceKind::RangeFrame
+        : AnalysisSourceKind::Image;
+}
+
+std::optional<RangeFrameChannel> ImageViewBackend::analysisRangeChannel() const noexcept
+{
+    if (m_rangeHoverFrame == nullptr)
+    {
+        return std::nullopt;
+    }
+    return m_rangeHoverChannel;
 }
 
 qreal ImageViewBackend::zoomPercent() const noexcept

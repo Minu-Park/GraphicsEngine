@@ -11,6 +11,7 @@
 #include <QDateTime>
 #include <QString>
 #include <QUuid>
+#include <QVector>
 
 #include <cstdint>
 #include <memory>
@@ -61,6 +62,12 @@ struct AnalysisSampleCounts
 struct AnalysisSourceIdentity
 {
     QString sourceId;
+    /** Accepted payload kind used by the result. */
+    AnalysisSourceKind kind = AnalysisSourceKind::Image;
+    /** RangeFrame field used by the result, when applicable. */
+    std::optional<RangeFrameChannel> rangeChannel;
+    /** Ordered field descriptor IDs represented by the result payload. */
+    QVector<QString> fieldIds;
     std::uint64_t generation = 0;
     QString producerFrameId;
     QDateTime capturedAtUtc;

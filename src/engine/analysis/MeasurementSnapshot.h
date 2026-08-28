@@ -6,6 +6,7 @@
  */
 
 #include "engine/GraphicsImage.h"
+#include "engine/analysis/AnalysisTypes.h"
 #include "graphics/data/GraphicsData.h"
 
 #include <QDateTime>
@@ -15,11 +16,7 @@
 #include <cstdint>
 #include <optional>
 
-enum class MeasurementSnapshotKind
-{
-    Image,
-    RangeFrame
-};
+using MeasurementSnapshotKind = AnalysisSourceKind;
 
 /**
  * @brief Owns the exact source payload captured for one analysis request.
@@ -36,6 +33,8 @@ struct MeasurementSnapshot
     QDateTime capturedAtUtc;
     QString sourceFormat;
     QString producerFrameId;
+    /** RangeFrame field captured for this snapshot, when applicable. */
+    std::optional<RangeFrameChannel> rangeChannel;
     std::optional<QImage> image;
     std::optional<GraphicsImage> nativeImage;
     std::optional<RangeFrame> rangeFrame;
@@ -75,13 +74,15 @@ struct MeasurementSnapshot
      * @param generation Monotonic accepted-payload generation.
      * @param frame RangeFrame to retain for calculation.
      * @param sourceFormat Optional producer/source description.
+     * @param rangeChannel RangeFrame field selected for this snapshot.
      * @return An owned range snapshot.
      */
     [[nodiscard]] static MeasurementSnapshot fromRangeFrame(
         const QString& sourceId,
         std::uint64_t generation,
         const RangeFrame& frame,
-        const QString& sourceFormat = QString());
+        const QString& sourceFormat = QString(),
+        std::optional<RangeFrameChannel> rangeChannel = std::nullopt);
 
     /**
      * @brief Checks whether the captured payload can be used by an analysis builder.

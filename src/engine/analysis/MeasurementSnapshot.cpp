@@ -38,7 +38,8 @@ MeasurementSnapshot MeasurementSnapshot::fromRangeFrame(
     const QString& sourceId,
     const std::uint64_t generation,
     const RangeFrame& frame,
-    const QString& sourceFormat)
+    const QString& sourceFormat,
+    const std::optional<RangeFrameChannel> rangeChannel)
 {
     MeasurementSnapshot snapshot;
     snapshot.kind = MeasurementSnapshotKind::RangeFrame;
@@ -47,6 +48,7 @@ MeasurementSnapshot MeasurementSnapshot::fromRangeFrame(
     snapshot.capturedAtUtc = QDateTime::currentDateTimeUtc();
     snapshot.sourceFormat = sourceFormat;
     snapshot.producerFrameId = QString::fromStdString(frame.frameId);
+    snapshot.rangeChannel = rangeChannel;
     snapshot.rangeFrame = frame;
     return snapshot;
 }

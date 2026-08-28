@@ -243,6 +243,8 @@ protected:
     bool event(QEvent* event) override;
 
 private:
+    friend class GraphicsEngineSceneRoutingTests;
+
     /**
      * @brief UI palette와 background를 성능 우선 2D 뷰에 맞게 흰색으로 고정한다.
      *
@@ -374,7 +376,8 @@ private:
      * @return An owned snapshot, or nullopt when no source payload exists.
      * @note The renderer is not consulted after this snapshot is returned.
      */
-    [[nodiscard]] std::optional<MeasurementSnapshot> captureAnalysisSnapshot() const;
+    [[nodiscard]] std::optional<MeasurementSnapshot> captureAnalysisSnapshot(
+        const AnalysisRequest& request) const;
     /**
      * @brief Builds analysis data from one immutable snapshot and normalized request.
      * @param snapshot Source payload retained for this calculation.

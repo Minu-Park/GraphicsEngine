@@ -60,6 +60,18 @@ public:
         const QString& diagnostic);
 
     /**
+     * @brief Builds an explicit cancelled-result record.
+     * @param request Request that was cancelled.
+     * @param snapshot Source snapshot, when one was captured.
+     * @param diagnostic User-facing cancellation reason.
+     * @return A Cancelled result with provenance when available.
+     */
+    [[nodiscard]] static AnalysisResult cancelled(
+        const AnalysisRequest& request,
+        const std::optional<MeasurementSnapshot>& snapshot,
+        const QString& diagnostic);
+
+    /**
      * @brief Converts legacy series into a non-authoritative typed dataset.
      * @param data Legacy analysis output.
      * @return Dataset preserving legacy x/y values and explicit histogram limits.

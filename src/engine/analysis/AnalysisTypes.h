@@ -65,6 +65,18 @@ enum class AnalysisRegionShape
 };
 
 /**
+ * @brief Identifies the accepted payload kind bound to an analysis request.
+ *
+ * The kind is part of source identity: an image and an organized RangeFrame
+ * may coexist in one scene but must never be interchangeable analysis inputs.
+ */
+enum class AnalysisSourceKind : std::uint8_t
+{
+    Image,
+    RangeFrame
+};
+
+/**
  * @brief Selects how Histogram bins are constructed from the source values.
  *
  * Automatic selects one source-code bin for representable integer image fields
@@ -168,6 +180,10 @@ struct AnalysisRequest
 {
     AnalysisMode mode = AnalysisMode::LineProfile;
     AnalysisRegion region;
+    /** Payload kind captured when the request was created. */
+    std::optional<AnalysisSourceKind> sourceKind;
+    /** RangeFrame field captured when the request was created. */
+    std::optional<RangeFrameChannel> rangeChannel;
     ImageColorView colorView;
     int bins = 256;
     /** Construction policy used when mode is Histogram. */
@@ -206,6 +222,8 @@ struct AnalysisSeries
     bool hasDiscreteUnitBins = false;
     /** Optional source-observation weights for projected mean samples. */
     QVector<std::uint64_t> sampleCounts;
+    /** Total source locations represented by each projected mean sample. */
+    QVector<std::uint64_t> totalSampleCounts;
 };
 
 struct AnalysisStatistics
@@ -253,6 +271,12 @@ struct AnalysisData
     double minX = 0.0;
     double maxX = 0.0;
     AnalysisRegion region;
+    /** True when sourceSampleTotal/sourceSampleValid are authoritative source observations. */
+    bool hasExactSourceSampleCounts = false;
+    /** Number of source observations addressed by this result before validity filtering. */
+    std::uint64_t sourceSampleTotal = 0;
+    /** Number of source observations accepted by the field validity rule. */
+    std::uint64_t sourceSampleValid = 0;
     QVector<AnalysisSeries> series;
     QVector<AnalysisStatistics> statistics;
 };

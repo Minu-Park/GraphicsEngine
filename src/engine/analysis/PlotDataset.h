@@ -40,7 +40,10 @@ struct PlotDatasetSeries
     QVector<double> y;
     QVector<double> binEdges;
     QVector<std::uint64_t> binCounts;
+    /** Valid source-observation weights for projected mean samples. */
     QVector<std::uint64_t> sampleCounts;
+    /** Total source locations represented by each projected mean sample. */
+    QVector<std::uint64_t> totalSampleCounts;
     bool hasExactBins = false;
     /** True when source samples are integral but bins may aggregate a wide domain. */
     bool hasIntegralSourceValues = false;

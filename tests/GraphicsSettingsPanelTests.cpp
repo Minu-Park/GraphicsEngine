@@ -92,6 +92,7 @@ private slots:
         QCOMPARE(lengthUnit->parentWidget(), measurementSection);
         QVERIFY(lengthUnit->findText(QStringLiteral("Millimeter (mm)")) >= 0);
         QVERIFY(lengthUnit->findText(QStringLiteral("Micrometer (µm)")) >= 0);
+        QVERIFY(lengthUnit->findText(QStringLiteral("Nanometer (nm)")) >= 0);
         QCOMPARE(panel.minimumWidth(), 288);
 
         const auto formLayoutNames = {
