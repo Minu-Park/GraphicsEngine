@@ -10,6 +10,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QMenu>
+#include <QSignalSpy>
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QTimer>
@@ -236,6 +237,34 @@ private slots:
         QCOMPARE(tabs->widget(0), static_cast<QWidget*>(originalPlot));
         QCOMPARE(originalPlot->analysisResultId(), recalculatedResult.resultId);
         QCOMPARE(tabs->tabText(0), QStringLiteral("Histogram (R4)"));
+
+        QSignalSpy requestSpy(&manager,
+                              &AnalysisPanelManager::histogramBinSettingsRequested);
+        AnalysisRequest updatedRequest = recalculatedResult.request;
+        updatedRequest.histogramBinMode = HistogramBinMode::FixedCount;
+        updatedRequest.bins = 32;
+        emit originalPlot->histogramBinSettingsRequested(updatedRequest);
+        QCOMPARE(requestSpy.count(), 1);
+        const QList<QVariant> signalArguments = requestSpy.takeFirst();
+        QCOMPARE(signalArguments.at(0).toUuid(), recalculatedResult.resultId);
+
+        AnalysisData secondRecalculatedData = recalculatedData;
+        secondRecalculatedData.series[0].y = {18.0, 32.0};
+        AnalysisResult secondRecalculatedResult = recalculatedResult;
+        secondRecalculatedResult.resultId = QUuid::createUuid();
+        secondRecalculatedResult.parentResultId = recalculatedResult.resultId;
+        secondRecalculatedResult.compatibilityData =
+            std::make_shared<const AnalysisData>(secondRecalculatedData);
+        manager.show(std::make_shared<const AnalysisResult>(secondRecalculatedResult));
+
+        QCOMPARE(tabs->count(), 1);
+        QCOMPARE(tabs->widget(0), static_cast<QWidget*>(originalPlot));
+        QCOMPARE(originalPlot->analysisResultId(), secondRecalculatedResult.resultId);
+
+        requestSpy.clear();
+        emit originalPlot->histogramBinSettingsRequested(updatedRequest);
+        QCOMPARE(requestSpy.count(), 1);
+        QCOMPARE(requestSpy.takeFirst().at(0).toUuid(), secondRecalculatedResult.resultId);
     }
 
     void equalRegionIdsKeepIndependentStatisticsEntries()
@@ -500,6 +529,19 @@ private slots:
         QVERIFY(label != nullptr);
         QVERIFY(label->text().contains(QStringLiteral("No finite samples")));
         QVERIFY(manager.hasAnalysis());
+
+        AnalysisResult cancelled = result;
+        cancelled.resultId = QUuid::createUuid();
+        cancelled.state = AnalysisResultState::Cancelled;
+        cancelled.errorCode = AnalysisErrorCode::Cancelled;
+        cancelled.diagnostic = QStringLiteral("Cancelled by the caller");
+        manager.show(std::make_shared<const AnalysisResult>(cancelled));
+        QCOMPARE(tabs->count(), 2);
+        auto* const cancelledLabel = tabs->currentWidget()->findChild<QLabel*>(
+            QStringLiteral("AnalysisResultStatusLabel"));
+        QVERIFY(cancelledLabel != nullptr);
+        QVERIFY(cancelledLabel->text().contains(QStringLiteral("Analysis cancelled")));
+        QVERIFY(cancelledLabel->text().contains(QStringLiteral("Cancelled by the caller")));
     }
 
     void lineProfileRecalculationKeepsOldTab()

@@ -86,6 +86,13 @@ private:
         double maxY = 1.0;
     };
 
+    /** @brief Stores Inspect and Interval Compare selections for one Projection axis. */
+    struct ProjectionSelectionState
+    {
+        std::optional<double> pinnedInspectX;
+        QVector<XRangeSelection> ranges;
+    };
+
     struct AxisRange
     {
         double minX = 0.0;
@@ -155,6 +162,18 @@ private:
                                                  bool mean = false,
                                                  bool includeSeries = true) const;
     /**
+     * @brief Returns plot-bounded annotation placements in preferred collision order.
+     * @param anchor Plotted data point that owns the annotation.
+     * @param width Annotation width in widget pixels.
+     * @param height Annotation height in widget pixels.
+     * @param plot Active plot rectangle.
+     * @return Candidate rectangles, with Projection annotations centered on their marker first.
+     */
+    [[nodiscard]] QVector<QRectF> dataAnnotationCandidates(const QPointF& anchor,
+                                                           qreal width,
+                                                           qreal height,
+                                                           const QRectF& plot) const;
+    /**
      * @brief Formats an X interval with its actual inclusive or exclusive boundaries.
      * @param selection Selected data-domain X interval.
      * @param exactHistogramBins True when the upper histogram edge is exclusive.
@@ -166,6 +185,8 @@ private:
                                                  bool discreteSource) const;
     void rebuildDisplayedData();
     [[nodiscard]] bool hasProjectionAxisToggle() const noexcept;
+    /** @brief Switches Projection axes while preserving independent X/Y selections. */
+    void setProjectionAxis(Qt::Orientation axis);
     [[nodiscard]] bool hasLineProfileControls() const noexcept;
     void drawProjectionAxisToggle(QPainter& painter, const LayoutMetrics& layout);
     /** @brief Changes the meaning of a primary plot drag. */
@@ -240,7 +261,7 @@ private:
     [[nodiscard]] QStringList rangeComparisonDeltaLines() const;
     /** @brief Updates the comparison-only readout used by Inspect and Interval Compare. */
     void updateReadout();
-    /** @brief Positions the readout below the plot action group. */
+    /** @brief Positions the readout below the common right-anchored action set. */
     void updateReadoutGeometry();
     /** @brief Returns true when finite plotted Y data lies outside the visible Y range. */
     [[nodiscard]] bool isYRangeClipped(const AxisRange& range) const;
@@ -265,6 +286,8 @@ private:
     int m_hoveredRangeIndex = -1;
     InteractionMode m_interactionMode = InteractionMode::Inspect;
     Qt::Orientation m_projectionAxis = Qt::Horizontal;
+    ProjectionSelectionState m_projectionXSelections;
+    ProjectionSelectionState m_projectionYSelections;
     mutable AxisRange m_cachedAxisRange;
     mutable AnalysisSeriesRole m_cachedAxisRole = AnalysisSeriesRole::Default;
     mutable bool m_axisRangeDirty = true;

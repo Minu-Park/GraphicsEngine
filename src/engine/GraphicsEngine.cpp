@@ -968,7 +968,7 @@ void GraphicsEngine::setRangeFrame(RangeFrame&& frame)
 
 void GraphicsEngine::applyRangeFrame(RangeFrame&& frame)
 {
-    (void)advanceMeasurementGeneration(QString());
+    (void)advanceMeasurementGeneration(m_imageBackend->activeSource());
     const bool hadRange = hasValidRangeFrame(m_sceneState);
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Range2D);
     m_hasStandaloneSurfaceGeometryData = false;
@@ -1960,6 +1960,14 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
             m_surfaceMeshPointCount = 0;
             m_surfaceMeshTriangleCount = 0;
         }
+    }
+
+    if (updatesImage || updatesRange)
+    {
+        // A scene patch can replace an accepted 2D payload without changing
+        // the selected display mode. Advance the analysis identity for every
+        // set/clear of image or RangeFrame data, including mixed scenes.
+        (void)advanceMeasurementGeneration(m_imageBackend->activeSource());
     }
 
     if (activeImageUpdated || activeRangeUpdated || activePointCloudUpdated || activeSurfaceMeshUpdated)
@@ -2977,13 +2985,28 @@ std::uint64_t GraphicsEngine::measurementGeneration(const QString& sourceId) con
     return it == m_measurementGenerations.cend() ? 0 : it.value();
 }
 
-std::optional<MeasurementSnapshot> GraphicsEngine::captureAnalysisSnapshot() const
+std::optional<MeasurementSnapshot> GraphicsEngine::captureAnalysisSnapshot(
+    const AnalysisRequest& request) const
 {
     const QString sourceId = canonicalAnalysisSourceId(m_imageBackend->activeSource());
     const std::uint64_t generation = measurementGeneration(sourceId);
-    if (m_sceneState.rangeFrame.has_value())
+    const AnalysisSourceKind sourceKind = request.sourceKind.value_or(
+        m_imageBackend->analysisSourceKind());
+    if (sourceKind == AnalysisSourceKind::RangeFrame)
     {
+        if (!m_sceneState.rangeFrame.has_value()
+            || m_imageBackend->analysisSourceKind() != AnalysisSourceKind::RangeFrame)
+        {
+            return std::nullopt;
+        }
         const RangeFrame& frame = *m_sceneState.rangeFrame;
+        const std::optional<RangeFrameChannel> channel = request.rangeChannel.has_value()
+            ? request.rangeChannel
+            : m_imageBackend->analysisRangeChannel();
+        if (!channel.has_value() || !rangeFrameHasChannel(frame, *channel))
+        {
+            return std::nullopt;
+        }
         const QString sourceFormat = frame.sensorType.empty()
             ? QStringLiteral("RangeFrame")
             : QString::fromStdString(frame.sensorType);
@@ -2991,7 +3014,13 @@ std::optional<MeasurementSnapshot> GraphicsEngine::captureAnalysisSnapshot() con
             sourceId,
             generation,
             frame,
-            sourceFormat);
+            sourceFormat,
+            channel);
+    }
+
+    if (m_imageBackend->analysisSourceKind() != AnalysisSourceKind::Image)
+    {
+        return std::nullopt;
     }
 
     const std::optional<GraphicsImage> nativeImage =
@@ -3022,10 +3051,23 @@ AnalysisData GraphicsEngine::calculateAnalysisData(
     const MeasurementSnapshot& snapshot,
     AnalysisRequest& request) const
 {
+    if (request.sourceKind.has_value()
+        && *request.sourceKind != snapshot.kind)
+    {
+        throw std::runtime_error("The analysis request payload kind does not match its captured source.");
+    }
+
     if (snapshot.kind == MeasurementSnapshotKind::RangeFrame
         && snapshot.rangeFrame.has_value())
     {
         const RangeFrame& frame = *snapshot.rangeFrame;
+        if (!snapshot.rangeChannel.has_value()
+            || !request.rangeChannel.has_value()
+            || snapshot.rangeChannel != request.rangeChannel
+            || !rangeFrameHasChannel(frame, *snapshot.rangeChannel))
+        {
+            throw std::runtime_error("The RangeFrame analysis field is not bound to the captured source.");
+        }
         if (request.region.shape == AnalysisRegionShape::Rectangle
             && (request.region.width <= 0.0 || request.region.height <= 0.0))
         {
@@ -3046,7 +3088,7 @@ AnalysisData GraphicsEngine::calculateAnalysisData(
                           << ", generation=" << snapshot.generation;
         return AnalysisDataBuilder::fromRangeFrame(
             frame,
-            m_activeChannel,
+            *snapshot.rangeChannel,
             request,
             m_displayOptions.lengthDisplayUnit);
     }
@@ -3088,7 +3130,29 @@ AnalysisData GraphicsEngine::calculateAnalysisData(
 
 void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
 {
-    const std::optional<MeasurementSnapshot> snapshot = captureAnalysisSnapshot();
+    if (m_displayMode == GraphicsDisplayMode::Surface3D
+        || m_displayMode == GraphicsDisplayMode::PointCloud3D)
+    {
+        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+            request,
+            std::nullopt,
+            AnalysisErrorCode::UnsupportedSource,
+            QStringLiteral("Standalone SurfaceMesh and PointCloud analysis is not defined.")));
+        return;
+    }
+
+    const QString unsupportedReason = AnalysisDataBuilder::unsupportedReason(request);
+    if (!unsupportedReason.isEmpty())
+    {
+        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+            request,
+            std::nullopt,
+            AnalysisErrorCode::InvalidRequest,
+            unsupportedReason));
+        return;
+    }
+
+    const std::optional<MeasurementSnapshot> snapshot = captureAnalysisSnapshot(request);
     if (!snapshot.has_value())
     {
         queueAnalysisResult(AnalysisCompatibilityAdapter::error(
@@ -3127,6 +3191,15 @@ void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
             request,
             *snapshot));
     }
+    catch (const std::invalid_argument& exception)
+    {
+        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+            request,
+            snapshot,
+            AnalysisErrorCode::InvalidRequest,
+            QStringLiteral("Analysis request is unsupported: %1").arg(
+                QString::fromUtf8(exception.what()))));
+    }
     catch (const std::exception& exception)
     {
         queueAnalysisResult(AnalysisCompatibilityAdapter::error(
@@ -3164,7 +3237,33 @@ void GraphicsEngine::recalculateHistogramFromPlot(const QUuid& resultId,
         return;
     }
 
-    const std::optional<MeasurementSnapshot> snapshot = captureAnalysisSnapshot();
+    const QString unsupportedReason = AnalysisDataBuilder::unsupportedReason(request);
+    if (!unsupportedReason.isEmpty())
+    {
+        AnalysisResult result = AnalysisCompatibilityAdapter::error(
+            request,
+            std::nullopt,
+            AnalysisErrorCode::InvalidRequest,
+            unsupportedReason);
+        result.parentResultId = resultId;
+        queueAnalysisResult(std::move(result));
+        return;
+    }
+
+    if (!request.sourceKind.has_value())
+    {
+        request.sourceKind = sourceResult->request.sourceKind.has_value()
+            ? sourceResult->request.sourceKind
+            : std::optional<AnalysisSourceKind>(sourceResult->source.kind);
+    }
+    if (!request.rangeChannel.has_value())
+    {
+        request.rangeChannel = sourceResult->request.rangeChannel.has_value()
+            ? sourceResult->request.rangeChannel
+            : sourceResult->source.rangeChannel;
+    }
+
+    const std::optional<MeasurementSnapshot> snapshot = captureAnalysisSnapshot(request);
     if (!snapshot.has_value())
     {
         AnalysisResult result = AnalysisCompatibilityAdapter::error(
@@ -3177,8 +3276,14 @@ void GraphicsEngine::recalculateHistogramFromPlot(const QUuid& resultId,
         return;
     }
 
+    const AnalysisSourceKind expectedKind = sourceResult->request.sourceKind.value_or(sourceResult->source.kind);
+    const std::optional<RangeFrameChannel> expectedChannel = sourceResult->request.rangeChannel.has_value()
+        ? sourceResult->request.rangeChannel
+        : sourceResult->source.rangeChannel;
     if (sourceResult->source.sourceId != snapshot->sourceId
-        || sourceResult->source.generation != snapshot->generation)
+        || sourceResult->source.generation != snapshot->generation
+        || expectedKind != snapshot->kind
+        || expectedChannel != snapshot->rangeChannel)
     {
         AnalysisResult result = AnalysisCompatibilityAdapter::error(
             request,
@@ -3212,11 +3317,35 @@ void GraphicsEngine::recalculateHistogramFromPlot(const QUuid& resultId,
         qInfo().nospace() << "[GraphicsEngine] Histogram recalculated: bins="
                           << (data.series.isEmpty() ? 0 : data.series.front().x.size())
                           << ", generation=" << snapshot->generation;
-        queueAnalysisResult(AnalysisCompatibilityAdapter::fromLegacy(
+        AnalysisResult recalculated = AnalysisCompatibilityAdapter::fromLegacy(
             std::move(data),
             request,
             *snapshot,
-            resultId));
+            resultId);
+        if (!sourceResult->source.fieldIds.isEmpty()
+            && sourceResult->source.fieldIds != recalculated.source.fieldIds)
+        {
+            AnalysisResult result = AnalysisCompatibilityAdapter::error(
+                request,
+                snapshot,
+                AnalysisErrorCode::UnsupportedSource,
+                QStringLiteral("The source field changed; Histogram recalculation was not applied to a different field."));
+            result.parentResultId = resultId;
+            queueAnalysisResult(std::move(result));
+            return;
+        }
+        queueAnalysisResult(std::move(recalculated));
+    }
+    catch (const std::invalid_argument& exception)
+    {
+        AnalysisResult result = AnalysisCompatibilityAdapter::error(
+            request,
+            snapshot,
+            AnalysisErrorCode::InvalidRequest,
+            QStringLiteral("Histogram request is unsupported: %1").arg(
+                QString::fromUtf8(exception.what())));
+        result.parentResultId = resultId;
+        queueAnalysisResult(std::move(result));
     }
     catch (const std::exception& exception)
     {
@@ -3268,7 +3397,24 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
 {
     AnalysisRequest request;
     request.mode = AnalysisMode::LineProfile;
-    request.colorView = m_imageBackend->colorView();
+    const AnalysisResultPtr parentResult = [&]() -> AnalysisResultPtr
+    {
+        if (source == nullptr || source->analysisResultId().isNull())
+        {
+            return nullptr;
+        }
+        for (const AnalysisResultPtr& result : m_analysisResultStore.results())
+        {
+            if (result != nullptr && result->resultId == source->analysisResultId())
+            {
+                return result;
+            }
+        }
+        return nullptr;
+    }();
+    request.colorView = parentResult != nullptr
+        ? parentResult->request.colorView
+        : m_imageBackend->colorView();
     const AnalysisRegionKey sourceKey = source == nullptr
         ? AnalysisRegionKey{canonicalAnalysisSourceId(m_imageBackend->activeSource()), 0}
         : source->analysisRegionKey();
@@ -3278,8 +3424,14 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
     request.region.id = sourceKey.regionId;
     request.region.shape = AnalysisRegionShape::Line;
     request.region.line = line;
+    request.sourceKind = parentResult != nullptr && parentResult->request.sourceKind.has_value()
+        ? parentResult->request.sourceKind
+        : std::optional<AnalysisSourceKind>(m_imageBackend->analysisSourceKind());
+    request.rangeChannel = parentResult != nullptr && parentResult->request.rangeChannel.has_value()
+        ? parentResult->request.rangeChannel
+        : m_imageBackend->analysisRangeChannel();
 
-    const std::optional<MeasurementSnapshot> snapshot = captureAnalysisSnapshot();
+    const std::optional<MeasurementSnapshot> snapshot = captureAnalysisSnapshot(request);
     const std::optional<QUuid> parentResultId = source == nullptr || source->analysisResultId().isNull()
         ? std::nullopt
         : std::optional<QUuid>(source->analysisResultId());

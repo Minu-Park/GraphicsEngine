@@ -475,11 +475,12 @@ void visitAnalysisSamples(const AnalysisRegion& region,
     return std::isfinite(value) ? std::optional<double>(value) : std::nullopt;
 }
 
+/** @brief Returns whether the QImage storage contract is monochrome, independent of pixel content. */
 [[nodiscard]] bool isMonoImage(const QImage& image)
 {
-    return image.isGrayscale()
-        || image.format() == QImage::Format_Grayscale16
-        || image.format() == QImage::Format_Indexed8;
+    return image.pixelFormat().colorModel() == QPixelFormat::Grayscale
+        || image.format() == QImage::Format_Mono
+        || image.format() == QImage::Format_MonoLSB;
 }
 
 /** @brief Returns whether a QImage stores integer color components at 16 bits. */
@@ -527,11 +528,17 @@ void visitAnalysisSamples(const AnalysisRegion& region,
     return 8;
 }
 
+/** @brief Creates decoded measurement fields for the requested QImage color view. */
 [[nodiscard]] QVector<SampleChannel> channelsForImage(const QImage& image, const ImageColorView& view)
 {
     if (isMonoImage(image) || view.model == ColorLayerModel::Mono || view.model == ColorLayerModel::Grayscale)
     {
         return {{QStringLiteral("Gray"), QColor(40, 40, 40), 0, SampleChannel::Kind::Gray}};
+    }
+    if (view.model == ColorLayerModel::Alpha && image.hasAlphaChannel())
+    {
+        return {{QStringLiteral("A"), QColor(100, 100, 100), 3,
+                 SampleChannel::Kind::Component}};
     }
 
     quint8 mask = view.mask == 0U ? 0x07U : view.mask;
@@ -839,13 +846,29 @@ struct NativeImageFormatInfo
 
     if (info.ycbcr)
     {
-        return {
-            {QStringLiteral("Y"), QColor(80, 80, 80), 0, SampleChannel::Kind::Luma,
-             nativeImageField("image.y", "Luma Y", bits)},
-            {QStringLiteral("Cb"), QColor(55, 95, 210), 0, SampleChannel::Kind::ChromaBlue,
-             nativeImageField("image.cb", "Chroma Cb", bits)},
-            {QStringLiteral("Cr"), QColor(210, 55, 55), 0, SampleChannel::Kind::ChromaRed,
-             nativeImageField("image.cr", "Chroma Cr", bits)}};
+        const quint8 mask = view.mask == 0U ? 0x07U : view.mask;
+        QVector<SampleChannel> channels;
+        if ((mask & 0x01U) != 0U)
+        {
+            channels.push_back(
+                {QStringLiteral("Y"), QColor(80, 80, 80), 0, SampleChannel::Kind::Luma,
+                 nativeImageField("image.y", "Luma Y", bits)});
+        }
+        if ((mask & 0x02U) != 0U)
+        {
+            channels.push_back(
+                {QStringLiteral("Cb"), QColor(55, 95, 210), 0,
+                 SampleChannel::Kind::ChromaBlue,
+                 nativeImageField("image.cb", "Chroma Cb", bits)});
+        }
+        if ((mask & 0x04U) != 0U)
+        {
+            channels.push_back(
+                {QStringLiteral("Cr"), QColor(210, 55, 55), 0,
+                 SampleChannel::Kind::ChromaRed,
+                 nativeImageField("image.cr", "Chroma Cr", bits)});
+        }
+        return channels;
     }
 
     if (info.monochrome)
@@ -1641,6 +1664,8 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         {
             bins = exactBinCount;
             width = 1.0;
+            histogramMinimum -= 0.5;
+            histogramMaximum += 0.5;
             discreteBins = true;
         }
         else if (request.histogramBinMode == HistogramBinMode::Width
@@ -1716,9 +1741,13 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
 
             int bin = static_cast<int>((value - histogramMinimum) / width);
             bin = std::clamp(bin, 0, bins - 1);
-            series.y[bin] += 1.0;
             ++series.binCounts[bin];
         });
+
+        for (int bin = 0; bin < bins; ++bin)
+        {
+            series.y[bin] = static_cast<double>(series.binCounts[bin]);
+        }
 
         if (accumulator.count <= 0)
         {
@@ -1916,9 +1945,13 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         int bin = static_cast<int>(std::clamp(normalized,
                                                0.0,
                                                static_cast<double>(bins - 1)));
-        series.y[bin] += 1.0;
         ++series.binCounts[bin];
     });
+
+    for (int bin = 0; bin < bins; ++bin)
+    {
+        series.y[bin] = static_cast<double>(series.binCounts[bin]);
+    }
 
     data.minX = series.binEdges.front();
     data.maxX = series.binEdges.back();
@@ -1954,6 +1987,9 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     const int rowCount = std::max(1, static_cast<int>(std::ceil(rectangleHeight)));
 
     const QVector<SampleChannel>& channels = source.channels;
+    data.hasExactSourceSampleCounts = true;
+    data.sourceSampleTotal = static_cast<std::uint64_t>(samples.size())
+        * static_cast<std::uint64_t>(channels.size());
     data.xField = imageRoiAxisField(true);
     data.projectionYField = imageRoiAxisField(false);
     data.xLabel = QString::fromStdString(data.xField.displayName);
@@ -1966,13 +2002,18 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         QVector<double> ySums(rowCount, 0.0);
         QVector<int> xCounts(columnCount, 0);
         QVector<int> yCounts(rowCount, 0);
+        QVector<int> xTotals(columnCount, 0);
+        QVector<int> yTotals(rowCount, 0);
         for (const RectanglePixelSample& sample : samples)
         {
+            ++xTotals[sample.column];
+            ++yTotals[sample.row];
             const double value = source.valueAt(sample.point.x(), sample.point.y(), channel);
             if (!std::isfinite(value))
             {
                 continue;
             }
+            ++data.sourceSampleValid;
             xSums[sample.column] += value;
             ySums[sample.row] += value;
             ++xCounts[sample.column];
@@ -1987,15 +2028,15 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         xSeries.x.reserve(columnCount);
         xSeries.y.reserve(columnCount);
         xSeries.sampleCounts.reserve(columnCount);
+        xSeries.totalSampleCounts.reserve(columnCount);
         for (int column = 0; column < columnCount; ++column)
         {
-            if (xCounts[column] <= 0)
-            {
-                continue;
-            }
             xSeries.x.push_back(static_cast<double>(column) + 0.5);
-            xSeries.y.push_back(xSums[column] / static_cast<double>(xCounts[column]));
+            xSeries.y.push_back(xCounts[column] > 0
+                                    ? xSums[column] / static_cast<double>(xCounts[column])
+                                    : std::numeric_limits<double>::quiet_NaN());
             xSeries.sampleCounts.push_back(static_cast<std::uint64_t>(xCounts[column]));
+            xSeries.totalSampleCounts.push_back(static_cast<std::uint64_t>(xTotals[column]));
         }
 
         AnalysisSeries ySeries;
@@ -2006,15 +2047,15 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         ySeries.x.reserve(rowCount);
         ySeries.y.reserve(rowCount);
         ySeries.sampleCounts.reserve(rowCount);
+        ySeries.totalSampleCounts.reserve(rowCount);
         for (int row = 0; row < rowCount; ++row)
         {
-            if (yCounts[row] <= 0)
-            {
-                continue;
-            }
             ySeries.x.push_back(static_cast<double>(row) + 0.5);
-            ySeries.y.push_back(ySums[row] / static_cast<double>(yCounts[row]));
+            ySeries.y.push_back(yCounts[row] > 0
+                                    ? ySums[row] / static_cast<double>(yCounts[row])
+                                    : std::numeric_limits<double>::quiet_NaN());
             ySeries.sampleCounts.push_back(static_cast<std::uint64_t>(yCounts[row]));
+            ySeries.totalSampleCounts.push_back(static_cast<std::uint64_t>(yTotals[row]));
         }
 
         appendStatistics(data, xSeries);
@@ -2060,28 +2101,19 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     QVector<double> ySums(rowCount, 0.0);
     QVector<int> xCounts(columnCount, 0);
     QVector<int> yCounts(rowCount, 0);
+    QVector<int> xTotals(columnCount, 0);
+    QVector<int> yTotals(rowCount, 0);
     QVector<double> xCoordinateSums(columnCount, 0.0);
     QVector<double> yCoordinateSums(rowCount, 0.0);
     QVector<int> xCoordinateCounts(columnCount, 0);
     QVector<int> yCoordinateCounts(rowCount, 0);
+    data.hasExactSourceSampleCounts = true;
+    data.sourceSampleTotal = static_cast<std::uint64_t>(samples.size());
 
     for (const RectanglePixelSample& sample : samples)
     {
-        const auto value = rangeChannelValueAt(frame,
-                                               channel,
-                                               sample.point.x(),
-                                               sample.point.y(),
-                                               outputUnit);
-        if (!value.has_value())
-        {
-            continue;
-        }
-
-        xSums[sample.column] += *value;
-        ySums[sample.row] += *value;
-        ++xCounts[sample.column];
-        ++yCounts[sample.row];
-
+        ++xTotals[sample.column];
+        ++yTotals[sample.row];
         if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::Physical)
         {
             const std::optional<double> xCoordinate = rangeLocalAxisValue(
@@ -2099,6 +2131,23 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
                 ++yCoordinateCounts[sample.row];
             }
         }
+
+        const auto value = rangeChannelValueAt(frame,
+                                               channel,
+                                               sample.point.x(),
+                                               sample.point.y(),
+                                               outputUnit);
+        if (!value.has_value())
+        {
+            continue;
+        }
+        ++data.sourceSampleValid;
+
+        xSums[sample.column] += *value;
+        ySums[sample.row] += *value;
+        ++xCounts[sample.column];
+        ++yCounts[sample.row];
+
     }
 
     bool usePhysicalAxes = frame.xyCoordinateMode == RangeFrameXYCoordinateMode::Physical;
@@ -2106,7 +2155,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     {
         for (int column = 0; column < columnCount; ++column)
         {
-            if (xCounts[column] > 0 && xCoordinateCounts[column] != xCounts[column])
+            if (xTotals[column] > 0 && xCoordinateCounts[column] != xTotals[column])
             {
                 usePhysicalAxes = false;
                 break;
@@ -2114,7 +2163,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         }
         for (int row = 0; usePhysicalAxes && row < rowCount; ++row)
         {
-            if (yCounts[row] > 0 && yCoordinateCounts[row] != yCounts[row])
+            if (yTotals[row] > 0 && yCoordinateCounts[row] != yTotals[row])
             {
                 usePhysicalAxes = false;
             }
@@ -2186,19 +2235,20 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     xSeries.x.reserve(columnCount);
     xSeries.y.reserve(columnCount);
     xSeries.sampleCounts.reserve(columnCount);
+    xSeries.totalSampleCounts.reserve(columnCount);
     for (int column = 0; column < columnCount; ++column)
     {
-        if (xCounts[column] <= 0)
-        {
-            continue;
-        }
-
         xSeries.x.push_back(usePhysicalAxes
-                                ? xCoordinateSums[column]
-                                    / static_cast<double>(xCoordinateCounts[column])
+                                ? (xCoordinateCounts[column] > 0
+                                       ? xCoordinateSums[column]
+                                           / static_cast<double>(xCoordinateCounts[column])
+                                       : std::numeric_limits<double>::quiet_NaN())
                                 : static_cast<double>(column) + 0.5);
-        xSeries.y.push_back(xSums[column] / static_cast<double>(xCounts[column]));
+        xSeries.y.push_back(xCounts[column] > 0
+                                ? xSums[column] / static_cast<double>(xCounts[column])
+                                : std::numeric_limits<double>::quiet_NaN());
         xSeries.sampleCounts.push_back(static_cast<std::uint64_t>(xCounts[column]));
+        xSeries.totalSampleCounts.push_back(static_cast<std::uint64_t>(xTotals[column]));
     }
 
     AnalysisSeries ySeries;
@@ -2209,19 +2259,20 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     ySeries.x.reserve(rowCount);
     ySeries.y.reserve(rowCount);
     ySeries.sampleCounts.reserve(rowCount);
+    ySeries.totalSampleCounts.reserve(rowCount);
     for (int row = 0; row < rowCount; ++row)
     {
-        if (yCounts[row] <= 0)
-        {
-            continue;
-        }
-
         ySeries.x.push_back(usePhysicalAxes
-                                ? yCoordinateSums[row]
-                                    / static_cast<double>(yCoordinateCounts[row])
+                                ? (yCoordinateCounts[row] > 0
+                                       ? yCoordinateSums[row]
+                                           / static_cast<double>(yCoordinateCounts[row])
+                                       : std::numeric_limits<double>::quiet_NaN())
                                 : static_cast<double>(row) + 0.5);
-        ySeries.y.push_back(ySums[row] / static_cast<double>(yCounts[row]));
+        ySeries.y.push_back(yCounts[row] > 0
+                                ? ySums[row] / static_cast<double>(yCounts[row])
+                                : std::numeric_limits<double>::quiet_NaN());
         ySeries.sampleCounts.push_back(static_cast<std::uint64_t>(yCounts[row]));
+        ySeries.totalSampleCounts.push_back(static_cast<std::uint64_t>(yTotals[row]));
     }
 
     appendStatistics(data, xSeries);
@@ -2305,8 +2356,35 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
 }
 }
 
+QString AnalysisDataBuilder::unsupportedReason(const AnalysisRequest& request)
+{
+    if (request.region.shape == AnalysisRegionShape::Polygon
+        || request.region.shape == AnalysisRegionShape::Ellipse)
+    {
+        return QStringLiteral(
+            "Polygon and Ellipse analysis are unsupported until exact mask sampling is defined.");
+    }
+    if (request.mode == AnalysisMode::ProjectionProfile
+        && request.region.shape != AnalysisRegionShape::Rectangle)
+    {
+        return QStringLiteral("Projection requires a Rectangle analysis region.");
+    }
+    if (request.mode == AnalysisMode::LineProfile
+        && request.region.shape != AnalysisRegionShape::Line)
+    {
+        return QStringLiteral("Line Profile requires a Line analysis region.");
+    }
+    return {};
+}
+
 AnalysisData AnalysisDataBuilder::fromImage(const QImage& image, const AnalysisRequest& request)
 {
+    if (!unsupportedReason(request).isEmpty())
+    {
+        AnalysisData data;
+        data.mode = request.mode;
+        return data;
+    }
     const ImageAnalysisSource source = makeImageAnalysisSource(image, request.colorView);
     if (!source.isValid())
     {
@@ -2337,6 +2415,12 @@ AnalysisData AnalysisDataBuilder::fromGraphicsImage(
     const GraphicsImage& image,
     const AnalysisRequest& request)
 {
+    if (!unsupportedReason(request).isEmpty())
+    {
+        AnalysisData data;
+        data.mode = request.mode;
+        return data;
+    }
     const ImageAnalysisSource source = makeImageAnalysisSource(image, request.colorView);
     if (!source.isValid())
     {
@@ -2368,6 +2452,12 @@ AnalysisData AnalysisDataBuilder::fromRangeFrame(const RangeFrame& frame,
                                            const AnalysisRequest& request,
                                            const GraphicsLengthDisplayUnit displayUnit)
 {
+    if (!unsupportedReason(request).isEmpty())
+    {
+        AnalysisData data;
+        data.mode = request.mode;
+        return data;
+    }
     if (!frame.isValid())
     {
         AnalysisData data;

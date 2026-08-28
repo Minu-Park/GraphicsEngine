@@ -6,6 +6,8 @@
 #include <QToolButton>
 #include <QtTest/QtTest>
 
+#include <limits>
+
 namespace
 {
 [[nodiscard]] QString readoutText(const PlotViewWidget& widget)
@@ -266,7 +268,7 @@ private slots:
         QVERIFY(inclusiveRange.contains(QStringLiteral("≤ x ≤")));
         QCOMPARE(widget.inspectXAnnotation(2.0), QStringLiteral("X: 2.000"));
         QCOMPARE(widget.inspectYAnnotation(widget.m_data.series.front(), 2.0),
-                 QStringLiteral("Y: 30"));
+                 QStringLiteral("Y (Pixel count): 30"));
         QVERIFY(readoutText(widget).isEmpty());
     }
 
@@ -282,14 +284,15 @@ private slots:
         data.yField = {"histogram.pixel-count", "Pixel count", "", MeasurementValueDomain::Derived,
                        MeasurementSampleKind::Scalar, 0};
         data.hasXRange = true;
-        data.minX = 0.0;
-        data.maxX = 2.0;
+        data.minX = -0.5;
+        data.maxX = 1.5;
 
         AnalysisSeries series;
         series.name = QStringLiteral("Gray");
-        series.x = {0.5, 1.5};
-        series.y = {4.0, 7.0};
-        series.binEdges = {0.0, 1.0, 2.0};
+        series.x = {0.0, 1.0};
+        series.y = {400.0, 700.0};
+        series.binEdges = {-0.5, 0.5, 1.5};
+        series.binCounts = {4U, 7U};
         series.hasExactBins = true;
         series.hasIntegralSourceValues = true;
         series.hasDiscreteUnitBins = true;
@@ -299,41 +302,91 @@ private slots:
         widget.show();
         QTest::qWait(10);
 
-        QCOMPARE(widget.rangeAnnotationLines({0.0, 2.0}, QStringLiteral("A")).at(1),
-                 QStringLiteral("X: 0 ≤ x < 2"));
+        QCOMPARE(widget.rangeAnnotationLines({-0.5, 1.5}, QStringLiteral("A")).at(1),
+                 QStringLiteral("X: -0.5000 ≤ x < 1.500"));
         const QRectF plot = widget.plotRect();
         const PlotViewWidget::AxisRange range = widget.axisRange();
         const QPoint firstBinHover(
-            qRound(widget.mapToPlot(0.1, 0.0, plot, range).x()),
+            qRound(widget.mapToPlot(-0.4, 0.0, plot, range).x()),
             qRound(plot.center().y()));
         widget.updateHover(firstBinHover);
         QCOMPARE(widget.m_hoverIndex, 0);
         QVERIFY(widget.m_hoverX.has_value());
-        QCOMPARE(*widget.m_hoverX, 0.5);
+        QCOMPARE(*widget.m_hoverX, 0.0);
 
         const QPoint secondBinHover(
-            qRound(widget.mapToPlot(1.1, 0.0, plot, range).x()),
+            qRound(widget.mapToPlot(0.6, 0.0, plot, range).x()),
             qRound(plot.center().y()));
         widget.updateHover(secondBinHover);
         QCOMPARE(widget.m_hoverIndex, 1);
         QVERIFY(widget.m_hoverX.has_value());
-        QCOMPARE(*widget.m_hoverX, 1.5);
+        QCOMPARE(*widget.m_hoverX, 1.0);
 
         QCOMPARE(widget.inspectXAnnotation(*widget.m_hoverX),
-                 QStringLiteral("X: 1"));
+                 QStringLiteral("X (center): 1"));
+        QCOMPARE(widget.inspectXAnnotation(0.5), QStringLiteral("X (center): 1"));
+        QCOMPARE(widget.inspectXAnnotation(1.5), QStringLiteral("X (center): 1"));
+        const QStringList internalBoundaryRange = widget.rangeAnnotationLines(
+            {0.5, 0.5}, QStringLiteral("A"));
+        QCOMPARE(internalBoundaryRange.at(2), QStringLiteral("Pixel count: 7"));
+        QCOMPARE(internalBoundaryRange.at(3), QStringLiteral("Bin count: 1"));
+        const QStringList finalBoundaryRange = widget.rangeAnnotationLines(
+            {1.5, 1.5}, QStringLiteral("B"));
+        QCOMPARE(finalBoundaryRange.at(2), QStringLiteral("Pixel count: 7"));
         QCOMPARE(widget.inspectYAnnotation(widget.m_data.series.front(), *widget.m_hoverX),
-                 QStringLiteral("Y: 7"));
+                 QStringLiteral("Y (Pixel count): 7"));
         QCOMPARE(widget.inspectXYAnnotation(widget.m_data.series.front(),
                                              *widget.m_hoverX,
                                              QStringLiteral("B")),
-                 QStringLiteral("B\tX: 1\n\tY: 7"));
-        widget.m_pinnedInspectX = 0.5;
-        widget.m_hoverX = 1.5;
+                 QStringLiteral("B\tX (center): 1\n\tBin: 1"
+                                "\n\tY (Pixel count): 7"));
+        widget.m_pinnedInspectX = 0.0;
+        widget.m_hoverX = 1.0;
         QCOMPARE(widget.inspectComparisonDeltaLines(),
                  QStringList({QStringLiteral("Delta (B - A)"),
                               QStringLiteral("X: 1"),
-                              QStringLiteral("Y: 3")}));
+                              QStringLiteral("Y (Pixel count): 3")}));
+        widget.m_rangeSelections = {{-0.5, 0.5}};
+        AnalysisData recalculated = data;
+        recalculated.series.front().binCounts = {8U, 9U};
+        widget.setAnalysisData(recalculated);
+        QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(0.0));
+        QCOMPARE(widget.m_rangeSelections.size(), 1);
+        QCOMPARE(widget.m_rangeSelections.front().minX, -0.5);
         QVERIFY(readoutText(widget).isEmpty());
+    }
+
+    void histogramGroupedInspectKeepsIntervalBounds()
+    {
+        PlotViewWidget widget;
+        AnalysisData data;
+        data.mode = AnalysisMode::Histogram;
+        data.xField = {"image.gray", "Gray value", "",
+                       MeasurementValueDomain::Decoded,
+                       MeasurementSampleKind::Pixel,
+                       8};
+        data.yField = {"histogram.pixel-count", "Pixel count", "",
+                       MeasurementValueDomain::Derived,
+                       MeasurementSampleKind::Scalar,
+                       0};
+
+        AnalysisSeries series;
+        series.name = QStringLiteral("Gray");
+        series.x = {1.0};
+        series.y = {7.0};
+        series.binEdges = {0.5, 1.5};
+        series.binCounts = {7U};
+        series.hasExactBins = true;
+        series.hasIntegralSourceValues = true;
+        series.hasDiscreteUnitBins = false;
+        data.series.push_back(series);
+        widget.setAnalysisData(data);
+
+        QCOMPARE(widget.inspectXYAnnotation(widget.m_data.series.front(),
+                                             1.0,
+                                             QStringLiteral("A")),
+                 QStringLiteral("A\tX: 1.000\n\tBin: 0.5000 ≤ X < 1.500"
+                                "\n\tY (Pixel count): 7"));
     }
 
     void histogramRangeAnnotationsSeparateSourceAndDeltaValues()
@@ -360,16 +413,17 @@ private slots:
             series.x.push_back((static_cast<double>(bin) + 0.5) * 256.0);
         }
         series.binEdges.reserve(257);
+        series.binCounts.fill(0U, 256);
         for (int edge = 0; edge <= 256; ++edge)
         {
             series.binEdges.push_back(static_cast<double>(edge * 256));
         }
         series.hasExactBins = true;
-        series.y[42] = 1000.0;
-        series.y[89] = 1.0;
-        series.y[93] = 1.0;
-        series.y[127] = 1.0;
-        series.y[165] = 1.0;
+        series.binCounts[42] = 1000U;
+        series.binCounts[89] = 1U;
+        series.binCounts[93] = 1U;
+        series.binCounts[127] = 1U;
+        series.binCounts[165] = 1U;
         data.series.push_back(series);
 
         widget.setAnalysisData(data);
@@ -386,26 +440,31 @@ private slots:
 
         const QStringList rangeA = widget.rangeAnnotationLines(
             widget.m_rangeSelections.front(), QStringLiteral("A"));
-        QCOMPARE(rangeA.size(), 3);
+        QCOMPARE(rangeA.size(), 5);
         QCOMPARE(rangeA.at(0), QStringLiteral("A"));
         QCOMPARE(rangeA.at(1), QStringLiteral("X: 18688 ≤ x < 48628.3501"));
-        QCOMPARE(rangeA.at(2), QStringLiteral("Y (Mean): 0.03419"));
+        QCOMPARE(rangeA.at(2), QStringLiteral("Pixel count: 4"));
+        QCOMPARE(rangeA.at(3), QStringLiteral("Bin count: 117"));
+        QCOMPARE(rangeA.at(4), QStringLiteral("Mean bin count: 0.03419"));
         QCOMPARE(widget.rangeXYAnnotation(widget.m_rangeSelections.front(),
                                           QStringLiteral("A")),
                  QStringLiteral("A\tX: 18688 ≤ x < 48628.3501"
-                                "\n\tY (Mean): 0.03419"));
+                                "\n\tPixel count: 4"
+                                "\n\tBin count: 117"
+                                "\n\tMean bin count: 0.03419"));
 
         const QStringList rangeB = widget.rangeAnnotationLines(
             widget.m_rangeSelections.back(), QStringLiteral("B"));
-        QCOMPARE(rangeB.size(), 3);
+        QCOMPARE(rangeB.size(), 5);
         QCOMPARE(rangeB.at(0), QStringLiteral("B"));
-        QCOMPARE(rangeB.at(2), QStringLiteral("Y (Mean): 0.000000"));
+        QCOMPARE(rangeB.at(2), QStringLiteral("Pixel count: 0"));
+        QCOMPARE(rangeB.at(4), QStringLiteral("Mean bin count: 0.000000"));
 
         const QStringList comparison = widget.rangeComparisonDeltaLines();
         QCOMPARE(comparison.size(), 4);
         QCOMPARE(comparison.at(0), QStringLiteral("Delta (B - A)"));
-        QCOMPARE(comparison.at(1), QStringLiteral("Y (Mean): -0.03419"));
-        QCOMPARE(comparison.at(2), QStringLiteral("Pixel count: -4"));
+        QCOMPARE(comparison.at(1), QStringLiteral("Pixel count: -4"));
+        QCOMPARE(comparison.at(2), QStringLiteral("Mean bin count: -0.03419"));
         QCOMPARE(comparison.at(3), QStringLiteral("Share (pp): -0.398406"));
         QVERIFY(!comparison.join(QLatin1Char('\n')).contains(QStringLiteral("A: Gray value")));
         QVERIFY(widget.isYRangeClipped(widget.axisRange()));
@@ -568,6 +627,117 @@ private slots:
                               QStringLiteral("Green"),
                               QStringLiteral("  Y (counts): 20.00")}));
         QVERIFY(readoutText(widget).isEmpty());
+    }
+
+    void projectionInspectUsesMeanLabelsAndCenteredAnnotations()
+    {
+        PlotViewWidget widget;
+        AnalysisData data;
+        data.mode = AnalysisMode::ProjectionProfile;
+        data.xField = {"projection.x", "Position along ROI width", "px",
+                       MeasurementValueDomain::Derived, MeasurementSampleKind::Pixel, 0};
+        data.yField = {"image.gray.mean", "Mean Gray value", "",
+                       MeasurementValueDomain::Derived, MeasurementSampleKind::Pixel, 8};
+        AnalysisSeries series;
+        series.name = QStringLiteral("Gray X");
+        series.role = AnalysisSeriesRole::ProjectionX;
+        series.x = {0.5, 1.5, 2.5};
+        series.y = {10.0, 12.0, std::numeric_limits<double>::quiet_NaN()};
+        series.sampleCounts = {3U, 2U, 0U};
+        series.totalSampleCounts = {4U, 2U, 5U};
+        data.series.push_back(series);
+        widget.setAnalysisData(data);
+
+        QCOMPARE(widget.inspectYAnnotation(widget.m_data.series.front(), 0.5),
+                 QStringLiteral("Y (Mean): 10.00"));
+        QCOMPARE(widget.inspectXYAnnotation(widget.m_data.series.front(),
+                                             0.5,
+                                             QStringLiteral("A")),
+                 QStringLiteral("A\tX (px): 0.5000\n\tY (Mean): 10.00"
+                                "\n\tN (valid/total): 3/4"));
+        QCOMPARE(widget.inspectXYAnnotation(widget.m_data.series.front(),
+                                             2.5,
+                                             QStringLiteral("B")),
+                 QStringLiteral("B\tX (px): 2.500\n\tY (Mean): n/a"
+                                "\n\tN (valid/total): 0/5"));
+        QCOMPARE(widget.axisRange().maxX, 2.5);
+        widget.m_pinnedInspectX = 0.5;
+        widget.m_rangeSelections = {{0.5, 1.5}};
+        widget.setProjectionAxis(Qt::Vertical);
+        QVERIFY(!widget.m_pinnedInspectX.has_value());
+        QVERIFY(widget.m_rangeSelections.isEmpty());
+        widget.m_pinnedInspectX = 1.5;
+        widget.m_rangeSelections = {{1.5, 2.5}};
+        widget.setProjectionAxis(Qt::Horizontal);
+        QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(0.5));
+        QCOMPARE(widget.m_rangeSelections.size(), 1);
+        QCOMPARE(widget.m_rangeSelections.front().minX, 0.5);
+        widget.setProjectionAxis(Qt::Vertical);
+        QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(1.5));
+        QCOMPARE(widget.m_rangeSelections.front().minX, 1.5);
+        widget.setProjectionAxis(Qt::Horizontal);
+        widget.m_pinnedInspectX = 0.5;
+        widget.m_hoverX = 1.5;
+        QVERIFY(widget.inspectComparisonDeltaLines().contains(QStringLiteral("Y (Mean): 2.000")));
+
+        const QRectF plot(10.0, 10.0, 200.0, 100.0);
+        const QPointF anchor(100.0, 60.0);
+        const QVector<QRectF> candidates = widget.dataAnnotationCandidates(
+            anchor, 80.0, 30.0, plot);
+        QCOMPARE(candidates.size(), 4);
+        QCOMPARE(candidates.front().center().x(), anchor.x());
+        for (const QRectF& candidate : candidates)
+        {
+            QVERIFY(candidate.left() >= plot.left() + 5.0);
+            QVERIFY(candidate.right() <= plot.right() - 5.0);
+        }
+    }
+
+    void comparisonReadoutUsesCommonRightAnchor()
+    {
+        const auto verify = [](const AnalysisData& data, const bool projection)
+        {
+            PlotViewWidget widget;
+            widget.resize(900, 420);
+            widget.setAnalysisData(data);
+            widget.show();
+            widget.m_pinnedInspectX = 0.0;
+            widget.m_hoverX = 1.0;
+            widget.updateReadout();
+            QTest::qWait(10);
+
+            auto* const readout = widget.findChild<QWidget*>(QStringLiteral("PlotViewReadout"));
+            QVERIFY(readout != nullptr);
+            const PlotViewWidget::LayoutMetrics layout = widget.layoutMetrics();
+            QCOMPARE(readout->geometry().right(), qRound(layout.actionGroupRect.right()) - 1);
+            if (projection)
+            {
+                QVERIFY(layout.projectionXRect.right() < layout.actionGroupRect.left());
+                QVERIFY(layout.projectionYRect.right() < layout.actionGroupRect.left());
+            }
+        };
+
+        AnalysisData line;
+        line.mode = AnalysisMode::LineProfile;
+        line.series.push_back({QStringLiteral("Gray"), {}, AnalysisSeriesRole::Default,
+                               {0.0, 1.0}, {1.0, 2.0}});
+        verify(line, false);
+
+        AnalysisData histogram;
+        histogram.mode = AnalysisMode::Histogram;
+        histogram.series.push_back({QStringLiteral("Gray"), {}, AnalysisSeriesRole::Default,
+                                    {0.0, 1.0}, {1.0, 2.0}});
+        verify(histogram, false);
+
+        AnalysisData projectionData;
+        projectionData.mode = AnalysisMode::ProjectionProfile;
+        AnalysisSeries projectionSeries;
+        projectionSeries.name = QStringLiteral("Gray X");
+        projectionSeries.role = AnalysisSeriesRole::ProjectionX;
+        projectionSeries.x = {0.0, 1.0};
+        projectionSeries.y = {1.0, 2.0};
+        projectionData.series.push_back(projectionSeries);
+        verify(projectionData, true);
     }
 };
 

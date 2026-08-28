@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Bind analysis requests and snapshots to the displayed payload kind, RangeFrame field, result field-descriptor IDs, and source generation so mixed image/RangeFrame scenes and frame patches cannot silently change the measured source during calculation or Histogram recalculation.
+- Keep authoritative source valid/total counts for Projection results so axis summaries cannot replace or double-count the contributing observations.
+- Label Projection Inspect and Delta values as `Y (Mean)` and center their annotations on the sampled marker while keeping them inside the plot.
+- Keep all-zero native Mono8/16/32 and decoded float histograms Ready, and surface validity/null-rule diagnostics with exact `0 / N` accounting for invalid-only RangeFrame analyses.
+- Preserve RGB component fields for gray-valued RGB and palette-backed Indexed8 images, and honor the selected Y/Cb/Cr mask when analyzing native YCbCr 4:2:2 payloads.
+- Measure decoded alpha-only images through the `Alpha value` field instead of falling back to a red component.
+- Keep unused decoded CMYK/HSL/HSV/YUV, Bayer/BiColor decoded fields, and Mono64 outside the approved measurement matrix until a producer contract defines their semantics and precision.
+- Add mixed Image2D/Range2D integration coverage proving analysis snapshots follow the displayed payload, and reject Histogram recalculation after its source frame or measured field changes.
+- Center exact integer Histogram bins on their source codes with `k - 0.5 <= X < k + 0.5` edges, use integral bin counts as the plot/query authority, and label source count, bin count, and mean bin count as distinct metrics.
+- Retain Projection bins with zero valid support as explicit NaN gaps and carry per-bin valid/total source counts through analysis and typed plot datasets.
+- Preserve independent Inspect and Interval Compare selections when switching Projection axes, and retain Histogram selections when a linked bin-setting recalculation refreshes the same view.
+- Show exact integer Histogram bins as source-code values (`Bin: k`), reserve edge inequalities for aggregate bins, and route every linked bin-setting edit through the currently represented result ID so repeated edits refresh one tab.
+- Align the comparison Readout with the shared right edge and panel treatment of the profiling action set for Histogram, Projection, and Line Profile, placing the Projection X/Y selector immediately to its left without an internal separator.
+- Reject unsupported Polygon, Ellipse, and mismatched operation/ROI geometry instead of sampling them as rectangles; publish explicit errors for standalone PointCloud/SurfaceMesh analysis and provide an explicit Cancelled terminal-result factory.
+- Add nanometer as an explicit measurement display unit alongside Automatic, millimeter, and micrometer.
 - Propagate producer-defined measurement field names, domains, declared units, and source bit depth through image, RangeFrame, and adapter-backed analysis inputs without treating `native` as a unit.
 - Analyze known native image payload layouts directly so packed, wide, Bayer, BiColor, YCbCr, and component samples retain their source values and metadata instead of using display-converted pixels; untyped Raw payloads remain decoder-gated.
 - Attach one combined Inspect X/Y annotation to each data marker with A/B in a separate leading identity column and aligned X/Y rows, shorten plot labels to `X`, `Y`, and `Y (Mean)` with declared units such as `X (px)` and optional series qualifiers such as `Y [Red]`, keep a clicked A reference while B follows the pointer, restore comparison-only point `Delta (B - A)` output in the upper-right Readout, combine each Interval Compare X range and all series Y means into the same two-column A/B band layout, and reserve the Readout for comparison-only interval deltas.

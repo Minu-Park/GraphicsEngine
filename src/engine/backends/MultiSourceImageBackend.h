@@ -82,6 +82,10 @@ public:
     [[nodiscard]] QImage analysisSourceImage() const;
     /** Returns the active source's native payload when one is available. */
     [[nodiscard]] std::optional<GraphicsImage> analysisSourceNativeImage() const;
+    /** Returns the payload kind currently displayed by the active backend. */
+    [[nodiscard]] AnalysisSourceKind analysisSourceKind() const noexcept;
+    /** Returns the displayed RangeFrame field, when applicable. */
+    [[nodiscard]] std::optional<RangeFrameChannel> analysisRangeChannel() const noexcept;
     [[nodiscard]] qreal zoomPercent() const noexcept;
 
     [[nodiscard]] ImageViewWidget* widget() const noexcept;

@@ -332,6 +332,9 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     addEnumItem(m_lengthDisplayUnit,
                 tr("Micrometer (µm)"),
                 static_cast<int>(GraphicsLengthDisplayUnit::Micrometer));
+    addEnumItem(m_lengthDisplayUnit,
+                tr("Nanometer (nm)"),
+                static_cast<int>(GraphicsLengthDisplayUnit::Nanometer));
     connect(m_lengthDisplayUnit,
             qOverload<int>(&QComboBox::currentIndexChanged),
             this,

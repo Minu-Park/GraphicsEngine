@@ -45,6 +45,7 @@ struct SeriesRangeSummary
 {
     std::uint64_t pointCount = 0;
     std::uint64_t sampleCount = 0;
+    std::uint64_t totalSampleCount = 0;
     long double sum = 0.0L;
 
     /** @brief Returns the arithmetic or source-weighted mean of the selected values. */
@@ -57,6 +58,35 @@ struct SeriesRangeSummary
         return static_cast<double>(sum / static_cast<long double>(sampleCount));
     }
 };
+
+/** @brief Returns whether integral histogram counts are the authoritative ordinates. */
+[[nodiscard]] bool hasAuthoritativeHistogramCounts(const AnalysisSeries& series)
+{
+    return series.hasExactBins
+        && !series.binCounts.isEmpty()
+        && series.x.size() == series.binCounts.size()
+        && series.binEdges.size() == series.binCounts.size() + 1;
+}
+
+/** @brief Returns the number of addressable plot values in a series. */
+[[nodiscard]] int seriesValueCount(const AnalysisSeries& series)
+{
+    return hasAuthoritativeHistogramCounts(series)
+        ? std::min(series.x.size(), series.binCounts.size())
+        : std::min(series.x.size(), series.y.size());
+}
+
+/** @brief Returns a plot ordinate, preferring authoritative integral histogram counts. */
+[[nodiscard]] double seriesOrdinate(const AnalysisSeries& series, const int index)
+{
+    if (index < 0 || index >= seriesValueCount(series))
+    {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    return hasAuthoritativeHistogramCounts(series)
+        ? static_cast<double>(series.binCounts[index])
+        : series.y[index];
+}
 
 [[nodiscard]] QColor plotLineColor(const AnalysisSeries& series)
 {
@@ -122,8 +152,9 @@ struct SeriesRangeSummary
                                                          const double minX,
                                                          const double maxX)
 {
-    const int count = std::min(series.x.size(), series.y.size());
+    const int count = seriesValueCount(series);
     const bool hasWeights = series.sampleCounts.size() == count;
+    const bool hasTotals = series.totalSampleCounts.size() == count;
     SeriesRangeSummary summary;
     long double compensation = 0.0L;
     for (int index = 0; index < count; ++index)
@@ -132,21 +163,29 @@ struct SeriesRangeSummary
             && series.binEdges.size() == count + 1;
         const bool outsideRange = exactHistogram
             ? (minX == maxX
-                   ? series.x[index] != minX
+                   ? (minX == series.binEdges.back()
+                          ? index != count - 1
+                          : minX < series.binEdges[index]
+                              || minX >= series.binEdges[index + 1])
                    : series.x[index] < minX || series.x[index] >= maxX)
             : (series.x[index] < minX || series.x[index] > maxX);
-        if (!std::isfinite(series.x[index]) || !std::isfinite(series.y[index])
-            || outsideRange)
+        if (!std::isfinite(series.x[index]) || outsideRange)
         {
             continue;
         }
 
         const std::uint64_t weight = hasWeights ? series.sampleCounts[index] : 1U;
+        summary.totalSampleCount += hasTotals ? series.totalSampleCounts[index] : weight;
+        const double ordinate = seriesOrdinate(series, index);
+        if (!std::isfinite(ordinate))
+        {
+            continue;
+        }
         if (weight == 0U)
         {
             continue;
         }
-        const long double value = static_cast<long double>(series.y[index])
+        const long double value = static_cast<long double>(ordinate)
             * static_cast<long double>(weight);
         const long double adjusted = value - compensation;
         const long double next = summary.sum + adjusted;
@@ -161,12 +200,12 @@ struct SeriesRangeSummary
 
 [[nodiscard]] int nearestFiniteSampleIndex(const AnalysisSeries& series, const double x)
 {
-    const int count = std::min(series.x.size(), series.y.size());
+    const int count = seriesValueCount(series);
     int nearest = -1;
     double nearestDistance = std::numeric_limits<double>::max();
     for (int index = 0; index < count; ++index)
     {
-        if (!std::isfinite(series.x[index]) || !std::isfinite(series.y[index]))
+        if (!std::isfinite(series.x[index]) || !std::isfinite(seriesOrdinate(series, index)))
         {
             continue;
         }
@@ -182,6 +221,28 @@ struct SeriesRangeSummary
     return nearest;
 }
 
+/** @brief Returns the nearest finite X sample while allowing an explicit NaN Y gap. */
+[[nodiscard]] int nearestSampleIndexByX(const AnalysisSeries& series, const double x)
+{
+    const int count = seriesValueCount(series);
+    int nearest = -1;
+    double nearestDistance = std::numeric_limits<double>::max();
+    for (int index = 0; index < count; ++index)
+    {
+        if (!std::isfinite(series.x[index]))
+        {
+            continue;
+        }
+        const double distance = std::abs(series.x[index] - x);
+        if (distance < nearestDistance)
+        {
+            nearestDistance = distance;
+            nearest = index;
+        }
+    }
+    return nearest;
+}
+
 /**
  * @brief Returns the exact histogram bin containing an X value.
  * @param series Histogram series with authoritative bin edges.
@@ -190,7 +251,7 @@ struct SeriesRangeSummary
  */
 [[nodiscard]] int histogramBinIndexAtX(const AnalysisSeries& series, const double x)
 {
-    const int count = std::min(series.x.size(), series.y.size());
+    const int count = seriesValueCount(series);
     if (!series.hasExactBins || count <= 0 || series.binEdges.size() != count + 1
         || !std::isfinite(x) || !std::isfinite(series.binEdges.front())
         || !std::isfinite(series.binEdges.back())
@@ -595,6 +656,11 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
 
 void PlotViewWidget::setAnalysisData(const AnalysisData& data)
 {
+    const bool preserveHistogramSelections = m_sourceData.mode == AnalysisMode::Histogram
+        && data.mode == AnalysisMode::Histogram
+        && !m_sourceData.series.isEmpty();
+    const std::optional<double> previousPinnedInspectX = m_pinnedInspectX;
+    const QVector<XRangeSelection> previousRanges = m_rangeSelections;
     m_sourceData = data;
     if (!m_hasAnalysisRequest)
     {
@@ -606,6 +672,13 @@ void PlotViewWidget::setAnalysisData(const AnalysisData& data)
     m_hoverX.reset();
     m_pinnedInspectX.reset();
     m_rangeSelections.clear();
+    m_projectionXSelections = {};
+    m_projectionYSelections = {};
+    if (preserveHistogramSelections)
+    {
+        m_pinnedInspectX = previousPinnedInspectX;
+        m_rangeSelections = previousRanges;
+    }
     m_hoveredRangeIndex = -1;
     m_rangeDragActive = false;
     m_rangeDragMoved = false;
@@ -656,6 +729,8 @@ void PlotViewWidget::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
     m_hoverX.reset();
     m_pinnedInspectX.reset();
     m_rangeSelections.clear();
+    m_projectionXSelections = {};
+    m_projectionYSelections = {};
     m_hoveredRangeIndex = -1;
     m_rangeDragActive = false;
     m_rangeDragMoved = false;
@@ -817,20 +892,14 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     constexpr qreal kActionButtonGap = 2.0;
     constexpr qreal kPlotOverlayInset = 8.0;
     constexpr qreal kOverlayPanelPadding = 5.0;
-    constexpr qreal kActionGroupRightShift = 3.0;
+    constexpr qreal kProjectionToggleGap = 5.0;
     layout.titleRect = QRectF();
-    if (hasProjectionAxisToggle())
-    {
-        const qreal toggleY = layout.plotRect.top() + kPlotOverlayInset;
-        const qreal toggleRight = std::floor(layout.plotRect.right()) - kPlotOverlayInset;
-        layout.projectionYRect = QRectF(toggleRight - 32.0, toggleY, 32.0, 18.0);
-        layout.projectionXRect = QRectF(layout.projectionYRect.left() - 32.0, toggleY, 32.0, 18.0);
-    }
-    const qreal actionsRight = hasProjectionAxisToggle()
-        ? layout.projectionXRect.left() - kPlotOverlayInset - kOverlayPanelPadding
-            + kActionGroupRightShift
-        : std::floor(layout.plotRect.right()) - kPlotOverlayInset - kOverlayPanelPadding
-            + kActionGroupRightShift;
+    // Keep the action set at one right anchor for every plot mode. Projection's
+    // X/Y selector is a left-hand extension of that same overlay, so the
+    // Readout can use one right-alignment rule for Histogram, Projection, and
+    // Line Profile.
+    const qreal actionsRight = std::floor(layout.plotRect.right()) - kPlotOverlayInset
+        - kOverlayPanelPadding;
     const qreal actionY = layout.plotRect.top() + kPlotOverlayInset;
     layout.fitRect = QRectF(actionsRight - kActionButtonSize,
                             actionY,
@@ -855,6 +924,13 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
                                     actionY - 3.0,
                                     layout.fitRect.right() - layout.inspectModeRect.left() + 10.0,
                                     26.0);
+    if (hasProjectionAxisToggle())
+    {
+        const qreal toggleY = layout.plotRect.top() + kPlotOverlayInset;
+        const qreal toggleRight = layout.actionGroupRect.left() - kProjectionToggleGap;
+        layout.projectionYRect = QRectF(toggleRight - 32.0, toggleY, 32.0, 18.0);
+        layout.projectionXRect = QRectF(layout.projectionYRect.left() - 32.0, toggleY, 32.0, 18.0);
+    }
 
     const qreal minWidth = metrics.horizontalAdvance(minXText) + 12.0;
     const qreal maxWidth = metrics.horizontalAdvance(maxXText) + 12.0;
@@ -889,7 +965,9 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     // Keep the legend panel close to the plot edge while retaining enough room
     // for the series labels before the action group begins.
     const qreal legendLeft = layout.plotRect.left() + 12.0;
-    const qreal legendRight = layout.inspectModeRect.left() - 8.0;
+    const qreal legendRight = hasProjectionAxisToggle()
+        ? layout.projectionXRect.left() - 8.0
+        : layout.inspectModeRect.left() - 8.0;
     layout.legendRect = QRectF(legendLeft,
                                layout.zoomInRect.top(),
                                std::max<qreal>(1.0, legendRight - legendLeft),
@@ -916,17 +994,21 @@ PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
     const QVector<const AnalysisSeries*> seriesList = activeSeries();
     for (const AnalysisSeries* series : seriesList)
     {
-        const int count = std::min(series->x.size(), series->y.size());
+        const int count = seriesValueCount(*series);
         for (int i = 0; i < count; ++i)
         {
-            if (!std::isfinite(series->x[i]) || !std::isfinite(series->y[i]))
+            const double ordinate = seriesOrdinate(*series, i);
+            if (!std::isfinite(series->x[i]))
             {
                 continue;
             }
             range.minX = std::min(range.minX, series->x[i]);
             range.maxX = std::max(range.maxX, series->x[i]);
-            range.minY = std::min(range.minY, series->y[i]);
-            range.maxY = std::max(range.maxY, series->y[i]);
+            if (std::isfinite(ordinate))
+            {
+                range.minY = std::min(range.minY, ordinate);
+                range.maxY = std::max(range.maxY, ordinate);
+            }
         }
     }
 
@@ -937,6 +1019,11 @@ PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
         m_axisRangeDirty = false;
         m_viewRangeActive = false;
         return m_cachedAxisRange;
+    }
+    if (range.minY == std::numeric_limits<double>::max())
+    {
+        range.minY = 0.0;
+        range.maxY = 1.0;
     }
     if (m_data.hasXRange)
     {
@@ -1172,6 +1259,15 @@ QString PlotViewWidget::compactYAxisValueLabel(const AnalysisSeries& series,
                                                const bool mean,
                                                const bool includeSeries) const
 {
+    if (m_data.mode == AnalysisMode::Histogram)
+    {
+        if (mean)
+        {
+            return tr("Mean bin count");
+        }
+        return QStringLiteral("Y (%1)").arg(yAxisLabel());
+    }
+
     QString unit;
     if (m_data.yUnit.has_value())
     {
@@ -1212,6 +1308,40 @@ QString PlotViewWidget::compactYAxisValueLabel(const AnalysisSeries& series,
     return label;
 }
 
+QVector<QRectF> PlotViewWidget::dataAnnotationCandidates(const QPointF& anchor,
+                                                         const qreal width,
+                                                         const qreal height,
+                                                         const QRectF& plot) const
+{
+    const qreal minLeft = plot.left() + 5.0;
+    const qreal maxLeft = plot.right() - width - 5.0;
+    const qreal minTop = plot.top() + 5.0;
+    const qreal maxTop = plot.bottom() - height - 5.0;
+    const auto clampedRect = [&](const qreal left, const qreal top)
+    {
+        return QRectF(std::clamp(left, minLeft, maxLeft),
+                      std::clamp(top, minTop, maxTop),
+                      width,
+                      height);
+    };
+    const qreal upper = anchor.y() - height - 8.0;
+    const qreal lower = anchor.y() + 8.0;
+    const qreal right = anchor.x() + 8.0;
+    const qreal left = anchor.x() - width - 8.0;
+    if (m_data.mode == AnalysisMode::ProjectionProfile)
+    {
+        const qreal centered = anchor.x() - width * 0.5;
+        return {clampedRect(centered, upper),
+                clampedRect(centered, lower),
+                clampedRect(left, upper),
+                clampedRect(right, upper)};
+    }
+    return {clampedRect(right, upper),
+            clampedRect(right, lower),
+            clampedRect(left, upper),
+            clampedRect(left, lower)};
+}
+
 QString PlotViewWidget::formatXRangeAnnotation(const XRangeSelection& selection,
                                                const bool exactHistogramBins,
                                                const bool discreteSource) const
@@ -1241,11 +1371,11 @@ bool PlotViewWidget::isYRangeClipped(const AxisRange& range) const
 
     for (const AnalysisSeries* series : activeSeries())
     {
-        const int count = std::min(series->x.size(), series->y.size());
+        const int count = seriesValueCount(*series);
         for (int index = 0; index < count; ++index)
         {
             const double xValue = series->x[index];
-            const double value = series->y[index];
+            const double value = seriesOrdinate(*series, index);
             if (std::isfinite(xValue) && std::isfinite(value)
                 && xValue >= range.minX && xValue <= range.maxX
                 && (value < range.minY || value > range.maxY))
@@ -1262,6 +1392,35 @@ bool PlotViewWidget::hasProjectionAxisToggle() const noexcept
     return m_data.mode == AnalysisMode::ProjectionProfile;
 }
 
+void PlotViewWidget::setProjectionAxis(const Qt::Orientation axis)
+{
+    if (!hasProjectionAxisToggle() || axis == m_projectionAxis)
+    {
+        return;
+    }
+
+    ProjectionSelectionState& current = m_projectionAxis == Qt::Horizontal
+        ? m_projectionXSelections
+        : m_projectionYSelections;
+    current.pinnedInspectX = m_pinnedInspectX;
+    current.ranges = m_rangeSelections;
+
+    m_projectionAxis = axis;
+    const ProjectionSelectionState& next = m_projectionAxis == Qt::Horizontal
+        ? m_projectionXSelections
+        : m_projectionYSelections;
+    m_pinnedInspectX = next.pinnedInspectX;
+    m_rangeSelections = next.ranges;
+    m_hoverIndex = -1;
+    m_hoverX.reset();
+    m_hoveredRangeIndex = -1;
+    m_axisRangeDirty = true;
+    m_viewRangeActive = false;
+    m_readout->clearReadout();
+    updateInteractionModeControls();
+    update();
+}
+
 bool PlotViewWidget::hasLineProfileControls() const noexcept
 {
     return m_data.mode == AnalysisMode::LineProfile && !m_data.region.line.isNull();
@@ -1275,20 +1434,18 @@ void PlotViewWidget::drawProjectionAxisToggle(QPainter& painter, const LayoutMet
     }
 
     const QRectF groupRect = layout.projectionXRect.united(layout.projectionYRect);
-    painter.setPen(QPen(QColor(199, 207, 215), 1));
-    painter.setBrush(QColor(244, 247, 250));
-    painter.drawRoundedRect(groupRect, 5.0, 5.0);
+    // Match the common action-panel fallback so Projection does not introduce
+    // a second visual treatment for the same profiling controls.
+    painter.setPen(QPen(QColor(215, 222, 230, 190), 1.0));
+    painter.setBrush(QColor(255, 255, 255, 220));
+    painter.drawRoundedRect(groupRect, 9.0, 9.0);
 
     const QRectF activeRect = m_projectionAxis == Qt::Horizontal
         ? layout.projectionXRect
         : layout.projectionYRect;
-    painter.setPen(QPen(QColor(188, 198, 208), 1));
-    painter.setBrush(Qt::white);
-    painter.drawRoundedRect(activeRect.adjusted(1.5, 1.5, -1.5, -1.5), 4.0, 4.0);
-
-    painter.setPen(QPen(QColor(210, 218, 226), 1));
-    painter.drawLine(QPointF(layout.projectionYRect.left(), groupRect.top() + 3.0),
-                     QPointF(layout.projectionYRect.left(), groupRect.bottom() - 3.0));
+    painter.setPen(QPen(QColor(191, 209, 226, 210), 1.0));
+    painter.setBrush(QColor(232, 240, 248, 210));
+    painter.drawRoundedRect(activeRect.adjusted(1.0, 1.0, -1.0, -1.0), 6.0, 6.0);
 
     const auto drawSegmentText = [&](const QRectF& rect, const QString& text, const bool active)
     {
@@ -1338,6 +1495,8 @@ void PlotViewWidget::clearComparisons()
 {
     m_pinnedInspectX.reset();
     m_rangeSelections.clear();
+    m_projectionXSelections = {};
+    m_projectionYSelections = {};
     m_hoveredRangeIndex = -1;
     m_rangeDragActive = false;
     m_rangeDragMoved = false;
@@ -1505,7 +1664,7 @@ void PlotViewWidget::updateHistogramBinPopupControls()
     bool integralSource = false;
     for (const AnalysisSeries* series : activeSeries())
     {
-        const int count = std::min(series->x.size(), series->y.size());
+        const int count = seriesValueCount(*series);
         if (count <= 0 || !series->hasExactBins || series->binEdges.size() != count + 1)
         {
             continue;
@@ -1791,32 +1950,12 @@ void PlotViewWidget::mousePressEvent(QMouseEvent* event)
         const LayoutMetrics layout = layoutMetrics();
         if (layout.projectionXRect.contains(event->position()))
         {
-            m_projectionAxis = Qt::Horizontal;
-            m_hoverIndex = -1;
-            m_hoverX.reset();
-            m_pinnedInspectX.reset();
-            m_rangeSelections.clear();
-            m_hoveredRangeIndex = -1;
-            m_axisRangeDirty = true;
-            m_viewRangeActive = false;
-            m_readout->clearReadout();
-            updateInteractionModeControls();
-            update();
+            setProjectionAxis(Qt::Horizontal);
             return;
         }
         if (layout.projectionYRect.contains(event->position()))
         {
-            m_projectionAxis = Qt::Vertical;
-            m_hoverIndex = -1;
-            m_hoverX.reset();
-            m_pinnedInspectX.reset();
-            m_rangeSelections.clear();
-            m_hoveredRangeIndex = -1;
-            m_axisRangeDirty = true;
-            m_viewRangeActive = false;
-            m_readout->clearReadout();
-            updateInteractionModeControls();
-            update();
+            setProjectionAxis(Qt::Vertical);
             return;
         }
     }
@@ -2262,7 +2401,8 @@ void PlotViewWidget::updateHover(const QPoint& position)
         {
             const int index = histogramBinIndexAtX(*series, xValue);
             const std::optional<double> center = histogramBinCenter(*series, index);
-            if (index < 0 || !center.has_value() || !std::isfinite(series->y[index]))
+            if (index < 0 || !center.has_value()
+                || !std::isfinite(seriesOrdinate(*series, index)))
             {
                 continue;
             }
@@ -2277,10 +2417,12 @@ void PlotViewWidget::updateHover(const QPoint& position)
             continue;
         }
 
-        const int count = std::min(series->x.size(), series->y.size());
+        const int count = seriesValueCount(*series);
         for (int i = 0; i < count; ++i)
         {
-            if (!std::isfinite(series->x[i]) || !std::isfinite(series->y[i]))
+            if (!std::isfinite(series->x[i])
+                || (m_data.mode != AnalysisMode::ProjectionProfile
+                    && !std::isfinite(seriesOrdinate(*series, i))))
             {
                 continue;
             }
@@ -2332,7 +2474,7 @@ QString PlotViewWidget::inspectXAnnotation(const double x) const
         for (const AnalysisSeries* series : activeSeries())
         {
             const int index = histogramBinIndexAtX(*series, x);
-            const int count = std::min(series->x.size(), series->y.size());
+            const int count = seriesValueCount(*series);
             if (index < 0 || !series->hasExactBins || series->binEdges.size() != count + 1
                 || index + 1 >= series->binEdges.size()
                 || !std::isfinite(series->binEdges[index])
@@ -2343,8 +2485,10 @@ QString PlotViewWidget::inspectXAnnotation(const double x) const
 
             if (series->hasDiscreteUnitBins)
             {
+                const std::optional<double> center = histogramBinCenter(*series, index);
                 return QStringLiteral("%1: %2")
-                    .arg(label, formatSourceCodeValue(std::round(series->binEdges[index])));
+                    .arg(tr("X (center)"),
+                         center.has_value() ? formatSourceCodeValue(*center) : tr("n/a"));
             }
 
             const std::optional<double> center = histogramBinCenter(*series, index);
@@ -2363,16 +2507,24 @@ QString PlotViewWidget::inspectYAnnotation(const AnalysisSeries& series, const d
 {
     const int index = m_data.mode == AnalysisMode::Histogram && series.hasExactBins
         ? histogramBinIndexAtX(series, x)
-        : nearestFiniteSampleIndex(series, x);
+        : (m_data.mode == AnalysisMode::ProjectionProfile
+               ? nearestSampleIndexByX(series, x)
+               : nearestFiniteSampleIndex(series, x));
     if (index < 0)
     {
         return {};
     }
 
-    const QString value = m_data.mode == AnalysisMode::Histogram
-        ? formatCountValue(series.y[index])
-        : formatAxisValue(series.y[index]);
-    return QStringLiteral("%1: %2").arg(compactYAxisValueLabel(series), value);
+    const double ordinate = seriesOrdinate(series, index);
+    const QString value = !std::isfinite(ordinate)
+        ? tr("n/a")
+        : (m_data.mode == AnalysisMode::Histogram
+               ? formatCountValue(ordinate)
+               : formatAxisValue(ordinate));
+    return QStringLiteral("%1: %2")
+        .arg(compactYAxisValueLabel(series,
+                                    m_data.mode == AnalysisMode::ProjectionProfile),
+             value);
 }
 
 QString PlotViewWidget::inspectXYAnnotation(const AnalysisSeries& series,
@@ -2398,6 +2550,48 @@ QString PlotViewWidget::inspectXYAnnotation(const AnalysisSeries& series,
         lines.push_back(prefix.isEmpty()
                             ? yAnnotation
                             : QStringLiteral("\t%1").arg(yAnnotation));
+    }
+    const int index = m_data.mode == AnalysisMode::Histogram && series.hasExactBins
+        ? histogramBinIndexAtX(series, x)
+        : (m_data.mode == AnalysisMode::ProjectionProfile
+               ? nearestSampleIndexByX(series, x)
+               : nearestFiniteSampleIndex(series, x));
+    if (m_data.mode == AnalysisMode::Histogram
+        && index >= 0
+        && index + 1 < series.binEdges.size())
+    {
+        QString binLine;
+        if (series.hasDiscreteUnitBins)
+        {
+            // Exact integer bins are source-code bins. Their internal half-code
+            // edges are needed for hit testing, but are not user-facing bin values.
+            const std::optional<double> center = histogramBinCenter(series, index);
+            binLine = QStringLiteral("Bin: %1")
+                .arg(center.has_value() ? formatSourceCodeValue(*center) : tr("n/a"));
+        }
+        else
+        {
+            const QString lessThanOrEqual = QString(QChar(0x2264));
+            binLine = QStringLiteral("Bin: %1 %2 X < %3")
+                .arg(formatAxisValue(series.binEdges[index]),
+                     lessThanOrEqual,
+                     formatAxisValue(series.binEdges[index + 1]));
+        }
+        lines.insert(lines.isEmpty() ? 0 : 1,
+                     prefix.isEmpty() ? binLine
+                                      : QStringLiteral("\t%1").arg(binLine));
+    }
+    if (m_data.mode == AnalysisMode::ProjectionProfile
+        && index >= 0
+        && series.sampleCounts.size() == seriesValueCount(series)
+        && series.totalSampleCounts.size() == seriesValueCount(series))
+    {
+        const QString supportLine = QStringLiteral("N (valid/total): %1/%2")
+            .arg(QString::number(static_cast<qulonglong>(series.sampleCounts[index])),
+                 QString::number(static_cast<qulonglong>(series.totalSampleCounts[index])));
+        lines.push_back(prefix.isEmpty()
+                            ? supportLine
+                            : QStringLiteral("\t%1").arg(supportLine));
     }
     return lines.join('\n');
 }
@@ -2445,16 +2639,21 @@ QStringList PlotViewWidget::inspectComparisonDeltaLines() const
         const int referenceIndex = m_data.mode == AnalysisMode::Histogram
                 && series->hasExactBins
             ? histogramBinIndexAtX(*series, referenceX)
-            : nearestFiniteSampleIndex(*series, referenceX);
+            : (m_data.mode == AnalysisMode::ProjectionProfile
+                   ? nearestSampleIndexByX(*series, referenceX)
+                   : nearestFiniteSampleIndex(*series, referenceX));
         const int currentIndex = m_data.mode == AnalysisMode::Histogram
                 && series->hasExactBins
             ? histogramBinIndexAtX(*series, currentX)
-            : nearestFiniteSampleIndex(*series, currentX);
+            : (m_data.mode == AnalysisMode::ProjectionProfile
+                   ? nearestSampleIndexByX(*series, currentX)
+                   : nearestFiniteSampleIndex(*series, currentX));
 
         QString deltaText = tr("n/a");
         if (referenceIndex >= 0 && currentIndex >= 0)
         {
-            const double delta = series->y[currentIndex] - series->y[referenceIndex];
+            const double delta = seriesOrdinate(*series, currentIndex)
+                - seriesOrdinate(*series, referenceIndex);
             if (std::isfinite(delta))
             {
                 deltaText = m_data.mode == AnalysisMode::Histogram
@@ -2468,8 +2667,11 @@ QStringList PlotViewWidget::inspectComparisonDeltaLines() const
         }
         lines.push_back(QStringLiteral("%1%2: %3")
                             .arg(multipleSeries ? QStringLiteral("  ") : QString(),
-                                 compactYAxisValueLabel(*series, false, false),
-                                 deltaText));
+                                  compactYAxisValueLabel(
+                                      *series,
+                                      m_data.mode == AnalysisMode::ProjectionProfile,
+                                      false),
+                                  deltaText));
     }
     return lines;
 }
@@ -2548,9 +2750,34 @@ QStringList PlotViewWidget::rangeAnnotationLines(const XRangeSelection& selectio
         const SeriesRangeSummary selected = summarizeSeriesInRange(
             *series, selection.minX, selection.maxX);
         const std::optional<double> mean = selected.mean();
-        lines.push_back(QStringLiteral("%1: %2")
-                            .arg(compactYAxisValueLabel(*series, true),
-                                 mean.has_value() ? formatAxisValue(*mean) : tr("n/a")));
+        if (m_data.mode == AnalysisMode::Histogram)
+        {
+            lines.push_back(QStringLiteral("%1: %2")
+                                .arg(yAxisLabel(), formatCountValue(
+                                    static_cast<double>(selected.sum))));
+            lines.push_back(QStringLiteral("%1: %2")
+                                .arg(tr("Bin count"),
+                                     QString::number(static_cast<qulonglong>(
+                                         selected.pointCount))));
+            lines.push_back(QStringLiteral("%1: %2")
+                                .arg(tr("Mean bin count"),
+                                     mean.has_value() ? formatAxisValue(*mean) : tr("n/a")));
+        }
+        else
+        {
+            lines.push_back(QStringLiteral("%1: %2")
+                                .arg(compactYAxisValueLabel(*series, true),
+                                     mean.has_value() ? formatAxisValue(*mean) : tr("n/a")));
+            if (m_data.mode == AnalysisMode::ProjectionProfile
+                && series->totalSampleCounts.size() == seriesValueCount(*series))
+            {
+                lines.push_back(QStringLiteral("N (valid/total): %1/%2")
+                                    .arg(QString::number(static_cast<qulonglong>(
+                                             selected.sampleCount)),
+                                         QString::number(static_cast<qulonglong>(
+                                             selected.totalSampleCount))));
+            }
+        }
     }
     return lines;
 }
@@ -2640,9 +2867,9 @@ QStringList PlotViewWidget::rangeComparisonDeltaLines() const
             {
                 lines.push_back(seriesIdentity(*series));
             }
-            appendMetric(compactYAxisValueLabel(*series, true, false), meanDelta);
             appendMetric(yAxisLabel(),
                          formatCountValue(static_cast<double>(summaryB.sum - summaryA.sum)));
+            appendMetric(tr("Mean bin count"), meanDelta);
             appendMetric(tr("Share (pp)"), shareDelta);
             continue;
         }
@@ -2797,7 +3024,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
 
     for (const AnalysisSeries* series : seriesList)
     {
-        const int count = std::min(series->x.size(), series->y.size());
+        const int count = seriesValueCount(*series);
         if (count <= 0)
         {
             continue;
@@ -2817,7 +3044,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
             {
                 if (!std::isfinite(series->binEdges[i])
                     || !std::isfinite(series->binEdges[i + 1])
-                    || !std::isfinite(series->y[i]))
+                    || !std::isfinite(seriesOrdinate(*series, i)))
                 {
                     continue;
                 }
@@ -2833,13 +3060,14 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         bool hasPoint = false;
         for (int i = 0; i < count; ++i)
         {
-            if (!std::isfinite(series->x[i]) || !std::isfinite(series->y[i]))
+            const double ordinate = seriesOrdinate(*series, i);
+            if (!std::isfinite(series->x[i]) || !std::isfinite(ordinate))
             {
                 hasPoint = false;
                 continue;
             }
 
-            const QPointF point = mapToPlot(series->x[i], series->y[i], plot, range);
+            const QPointF point = mapToPlot(series->x[i], ordinate, plot, range);
             if (!hasPoint)
             {
                 path.moveTo(point);
@@ -2895,23 +3123,8 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         const qreal width = std::min(plot.width() - 12.0,
                                      identityWidth + columnGap + valueWidth + 16.0);
         const qreal height = annotationMetrics.lineSpacing() * textLines.size() + 8.0;
-        const qreal minLeft = plot.left() + 5.0;
-        const qreal maxLeft = plot.right() - width - 5.0;
-        const qreal minTop = plot.top() + 5.0;
-        const qreal maxTop = plot.bottom() - height - 5.0;
-        const auto clampedRect = [&](const qreal left, const qreal top)
-        {
-            return QRectF(std::clamp(left, minLeft, maxLeft),
-                          std::clamp(top, minTop, maxTop),
-                          width,
-                          height);
-        };
-
-        const QVector<QRectF> candidates = {
-            clampedRect(anchor.x() + 8.0, anchor.y() - height - 8.0),
-            clampedRect(anchor.x() + 8.0, anchor.y() + 8.0),
-            clampedRect(anchor.x() - width - 8.0, anchor.y() - height - 8.0),
-            clampedRect(anchor.x() - width - 8.0, anchor.y() + 8.0)};
+        const QVector<QRectF> candidates = dataAnnotationCandidates(
+            anchor, width, height, plot);
         QRectF rect = candidates.front();
         if (occupied != nullptr)
         {
@@ -2939,9 +3152,13 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
             {
                 for (int attempt = 0; attempt < 8; ++attempt)
                 {
-                    const QRectF shifted = clampedRect(rect.left(),
-                                                       rect.top() + (height + 3.0)
-                                                           * (attempt + 1));
+                    const QRectF shifted = QRectF(
+                        rect.left(),
+                        std::clamp(rect.top() + (height + 3.0) * (attempt + 1),
+                                   plot.top() + 5.0,
+                                   plot.bottom() - height - 5.0),
+                        width,
+                        height);
                     bool intersects = false;
                     for (const QRectF& existing : *occupied)
                     {
@@ -3101,7 +3318,9 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
             {
                 const int index = m_data.mode == AnalysisMode::Histogram && series->hasExactBins
                     ? histogramBinIndexAtX(*series, inspectedX)
-                    : nearestFiniteSampleIndex(*series, inspectedX);
+                    : (m_data.mode == AnalysisMode::ProjectionProfile
+                           ? nearestSampleIndexByX(*series, inspectedX)
+                           : nearestFiniteSampleIndex(*series, inspectedX));
                 if (index < 0)
                 {
                     continue;
@@ -3109,10 +3328,15 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                 const double markerX = m_data.mode == AnalysisMode::Histogram
                     ? histogramBinCenter(*series, index).value_or(series->x[index])
                     : series->x[index];
-                const QPointF point = mapToPlot(markerX, series->y[index], plot, range);
-                painter.setPen(QPen(annotationColor, 1.25));
-                painter.setBrush(annotationColor);
-                painter.drawEllipse(point, 3.0, 3.0);
+                const double ordinate = seriesOrdinate(*series, index);
+                const QPointF point = mapToPlot(
+                    markerX, std::isfinite(ordinate) ? ordinate : range.minY, plot, range);
+                if (std::isfinite(ordinate))
+                {
+                    painter.setPen(QPen(annotationColor, 1.25));
+                    painter.setBrush(annotationColor);
+                    painter.drawEllipse(point, 3.0, 3.0);
+                }
                 drawDataAnnotation(inspectXYAnnotation(*series, inspectedX, prefix),
                                    point,
                                    annotationColor,

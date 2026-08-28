@@ -11,6 +11,31 @@ namespace
 {
 constexpr auto kLegacyAdapterVersion = "legacy-analysis-adapter-1";
 
+/** @brief Collects the descriptor IDs represented by one compatibility result. */
+[[nodiscard]] QVector<QString> fieldIdsFor(const AnalysisData& data)
+{
+    QVector<QString> ids;
+    const auto append = [&ids](const MeasurementFieldDescriptor& field)
+    {
+        if (!field.id.empty())
+        {
+            ids.push_back(QString::fromStdString(field.id));
+        }
+    };
+    append(data.xField);
+    append(data.projectionYField);
+    append(data.yField);
+    for (const AnalysisSeries& series : data.series)
+    {
+        append(series.field);
+    }
+    for (const AnalysisStatistics& statistic : data.statistics)
+    {
+        append(statistic.field);
+    }
+    return ids;
+}
+
 /** @brief Adds two sample counts without wrapping at the unsigned limit. */
 [[nodiscard]] std::uint64_t saturatingAdd(const std::uint64_t left, const std::uint64_t right)
 {
@@ -42,6 +67,13 @@ constexpr auto kLegacyAdapterVersion = "legacy-analysis-adapter-1";
                        data.series.cend(),
                        [](const AnalysisSeries& series)
                        {
+                           if (series.hasExactBins
+                               && !series.binCounts.isEmpty()
+                               && series.x.size() == series.binCounts.size()
+                               && series.binEdges.size() == series.binCounts.size() + 1)
+                           {
+                               return true;
+                           }
                            const int count = std::min(series.x.size(), series.y.size());
                            for (int index = 0; index < count; ++index)
                            {
@@ -68,6 +100,7 @@ AnalysisResult AnalysisCompatibilityAdapter::fromLegacy(
     result.mode = data.mode;
     result.region = data.region;
     result.compatibilityData = std::make_shared<const AnalysisData>(std::move(data));
+    result.source.fieldIds = fieldIdsFor(*result.compatibilityData);
     result.plotDataset = toPlotDataset(*result.compatibilityData);
     populateSampleCounts(*result.compatibilityData, result.sampleCounts);
 
@@ -75,9 +108,21 @@ AnalysisResult AnalysisCompatibilityAdapter::fromLegacy(
     {
         result.state = AnalysisResultState::Empty;
         result.errorCode = AnalysisErrorCode::NoValidSamples;
-        result.diagnostic = isMeasurementMode(result.mode)
-            ? QStringLiteral("The selected field has no valid measurement samples.")
-            : QStringLiteral("The selected field produced no plottable samples.");
+        const bool rejectedByValidityRule = result.sampleCounts.exact
+            && result.sampleCounts.total > 0U
+            && result.sampleCounts.valid == 0U;
+        if (rejectedByValidityRule)
+        {
+            result.diagnostic = isMeasurementMode(result.mode)
+                ? QStringLiteral("The selected field has no valid measurement samples under its validity/null rule.")
+                : QStringLiteral("The selected field has no plottable samples under its validity/null rule.");
+        }
+        else
+        {
+            result.diagnostic = isMeasurementMode(result.mode)
+                ? QStringLiteral("The selected field has no valid measurement samples.")
+                : QStringLiteral("The selected field produced no plottable samples.");
+        }
     }
 
     return result;
@@ -104,6 +149,18 @@ AnalysisResult AnalysisCompatibilityAdapter::error(
     AnalysisResult result = baseResult(request, snapshot);
     result.state = AnalysisResultState::Error;
     result.errorCode = errorCode;
+    result.diagnostic = diagnostic;
+    return result;
+}
+
+AnalysisResult AnalysisCompatibilityAdapter::cancelled(
+    const AnalysisRequest& request,
+    const std::optional<MeasurementSnapshot>& snapshot,
+    const QString& diagnostic)
+{
+    AnalysisResult result = baseResult(request, snapshot);
+    result.state = AnalysisResultState::Cancelled;
+    result.errorCode = AnalysisErrorCode::Cancelled;
     result.diagnostic = diagnostic;
     return result;
 }
@@ -135,6 +192,7 @@ std::shared_ptr<const PlotDataset> AnalysisCompatibilityAdapter::toPlotDataset(
         series.binEdges = sourceSeries.binEdges;
         series.binCounts = sourceSeries.binCounts;
         series.sampleCounts = sourceSeries.sampleCounts;
+        series.totalSampleCounts = sourceSeries.totalSampleCounts;
         series.hasExactBins = sourceSeries.hasExactBins;
         series.hasIntegralSourceValues = sourceSeries.hasIntegralSourceValues;
         series.hasDiscreteUnitBins = sourceSeries.hasDiscreteUnitBins;
@@ -158,6 +216,8 @@ AnalysisResult AnalysisCompatibilityAdapter::baseResult(
     if (snapshot.has_value())
     {
         result.source.sourceId = snapshot->sourceId;
+        result.source.kind = snapshot->kind;
+        result.source.rangeChannel = snapshot->rangeChannel;
         result.source.generation = snapshot->generation;
         result.source.producerFrameId = snapshot->producerFrameId;
         result.source.capturedAtUtc = snapshot->capturedAtUtc;
@@ -170,6 +230,15 @@ void AnalysisCompatibilityAdapter::populateSampleCounts(
     const AnalysisData& data,
     AnalysisSampleCounts& counts)
 {
+    if (data.hasExactSourceSampleCounts)
+    {
+        counts.exact = true;
+        counts.total = data.sourceSampleTotal;
+        counts.valid = std::min(data.sourceSampleValid, data.sourceSampleTotal);
+        counts.invalid = counts.total - counts.valid;
+        return;
+    }
+
     if (!data.statistics.isEmpty())
     {
         counts.exact = true;

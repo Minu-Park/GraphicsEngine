@@ -41,7 +41,8 @@ enum class GraphicsLengthDisplayUnit : std::uint8_t
 {
     Automatic,
     Millimeter,
-    Micrometer
+    Micrometer,
+    Nanometer
 };
 
 [[nodiscard]] constexpr double convertGraphicsLength(
@@ -74,6 +75,8 @@ enum class GraphicsLengthDisplayUnit : std::uint8_t
         return GraphicsLengthUnit::Millimeter;
     case GraphicsLengthDisplayUnit::Micrometer:
         return GraphicsLengthUnit::Micrometer;
+    case GraphicsLengthDisplayUnit::Nanometer:
+        return GraphicsLengthUnit::Nanometer;
     }
 
     return sourceUnit;

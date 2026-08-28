@@ -19,6 +19,13 @@ class AnalysisDataBuilder final
 {
 public:
     /**
+     * @brief Returns the reason an analysis mode/ROI-shape combination is unsupported.
+     * @param request Analysis request to validate.
+     * @return Empty text when supported, otherwise a stable user-facing reason.
+     */
+    [[nodiscard]] static QString unsupportedReason(const AnalysisRequest& request);
+
+    /**
      * @brief Builds image analysis data for the requested mode and region.
      * @param image Source image to sample.
      * @param request Analysis mode, region, color view, and histogram bin request.
