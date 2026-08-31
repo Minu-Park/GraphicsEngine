@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Remove an unused image-state probe from the image presentation path without changing display-mode selection.
 - Bind analysis requests and snapshots to the displayed payload kind, RangeFrame field, result field-descriptor IDs, and source generation so mixed image/RangeFrame scenes and frame patches cannot silently change the measured source during calculation or Histogram recalculation.
 - Keep authoritative source valid/total counts for Projection results so axis summaries cannot replace or double-count the contributing observations.
 - Label Projection Inspect and Delta values as `Y (Mean)` and center their annotations on the sampled marker while keeping them inside the plot.
