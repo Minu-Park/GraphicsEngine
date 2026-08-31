@@ -290,6 +290,23 @@ void GraphicsSceneFileLoaderTests::roundTripsPG3D()
     QVERIFY(loadedSurface.scene.surfaceMesh.has_value());
     QCOMPARE(loadedSurface.scene.surfaceMesh->triangles.size(), std::size_t(6));
 
+    SurfaceMeshData storedSurfaceMesh;
+    storedSurfaceMesh.xyz = {0.0F, 0.0F, 10.0F, 1.0F, 0.0F, 20.0F, 0.0F, 1.0F, 30.0F};
+    storedSurfaceMesh.triangles = {0U, 1U, 2U};
+    GraphicsScene3D mixedSurfaceScene = surfaceScene;
+    mixedSurfaceScene.surfaceMesh = storedSurfaceMesh;
+    const GraphicsSceneFileIO::SaveResult mixedSurfacePly = GraphicsSceneFileIO::savePly(
+        mixedSurfaceScene,
+        directory.filePath(QStringLiteral("mixed-surface.ply")),
+        GraphicsDisplayMode::Surface3D);
+    QVERIFY2(mixedSurfacePly.success, qPrintable(mixedSurfacePly.error));
+    const GraphicsSceneFileLoadResult loadedMixedSurface =
+        GraphicsSceneFileLoader::load(mixedSurfacePly.filePath);
+    QVERIFY2(loadedMixedSurface.succeeded(), qPrintable(loadedMixedSurface.diagnostic));
+    QVERIFY(loadedMixedSurface.scene.surfaceMesh.has_value());
+    QCOMPARE(loadedMixedSurface.scene.surfaceMesh->xyz, storedSurfaceMesh.xyz);
+    QCOMPARE(loadedMixedSurface.scene.surfaceMesh->triangles, storedSurfaceMesh.triangles);
+
     surfaceScene.meta.savedDisplayMode = GraphicsDisplayMode::Surface3D;
     const GraphicsSceneFileIO::SaveResult surfaceSceneFile = GraphicsSceneFileIO::savePG3D(
         surfaceScene,

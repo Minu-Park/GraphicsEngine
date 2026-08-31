@@ -1338,6 +1338,10 @@ SaveResult savePly(const GraphicsScene3D& scene,
     {
         return failure(QStringLiteral("The destination path is empty."));
     }
+    if (scene.surfaceMesh.has_value() && scene.surfaceMesh->isValid())
+    {
+        return saveSurfacePly(*scene.surfaceMesh, filePath);
+    }
     if (displayMode == GraphicsDisplayMode::Surface3D
         && scene.rangeFrame.has_value()
         && scene.rangeFrame->isValid())
@@ -1346,10 +1350,6 @@ SaveResult savePly(const GraphicsScene3D& scene,
         {
             return saveSurfacePly(*mesh, filePath);
         }
-    }
-    if (scene.surfaceMesh.has_value() && scene.surfaceMesh->isValid())
-    {
-        return saveSurfacePly(*scene.surfaceMesh, filePath);
     }
     if (displayMode == GraphicsDisplayMode::PointCloud3D
         && scene.rangeFrame.has_value()
