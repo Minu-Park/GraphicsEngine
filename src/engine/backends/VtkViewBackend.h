@@ -12,6 +12,7 @@
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QString>
+#include <QImage>
 #include <QWidget>
 
 #include <cstdint>
@@ -56,6 +57,9 @@ public:
     void setPointCloudRenderOptions(const PointCloudRenderOptions& options);
     [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept;
     void setInitialViewHint(std::optional<InitialView3D> view);
+    [[nodiscard]] std::optional<PointCloudData> currentPointCloudData() const;
+    [[nodiscard]] std::optional<SurfaceMeshData> currentSurfaceMeshData() const;
+    [[nodiscard]] QImage captureImage() const;
     bool loadGeometryFile(const QString& filePath);
     [[nodiscard]] static bool canLoadGeometryFile(const QString& filePath);
     void clearData();

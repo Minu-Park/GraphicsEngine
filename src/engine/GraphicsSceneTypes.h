@@ -132,6 +132,10 @@ struct GraphicsScene3DMeta
     std::uint64_t frameIndex = 0;
     bool retainSurfaceMesh = false;
     GraphicsImageRegistration colorRegistration = GraphicsImageRegistration::Unspecified;
+    /** Display mode restored when this snapshot is loaded from PG3D. */
+    std::optional<GraphicsDisplayMode> savedDisplayMode;
+    /** Payloads generated from another saved resource during export. */
+    GraphicsScene3DContent derivedContent = GraphicsScene3DContent::None;
 };
 
 struct GraphicsSceneState

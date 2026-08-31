@@ -70,6 +70,8 @@ The visible vertical Y-axis title is the producer-defined field label, with a de
 
 `GraphicsInputFileLoader` and `GraphicsSceneFileLoader` load supported images, CSV ranges, scalar depth rasters, point clouds, and meshes. Long-running loads use worker execution and stale-result rejection. File parsing preserves topology and invalid values and must bound allocation before materializing large input.
 
+`GraphicsSceneFileIO` owns the Playground-native PG3D round-trip container. It retains organized RangeFrame coordinates, calibration, masks, auxiliary channels, optional point cloud/mesh resources, scene metadata, and a PNG companion image. PG3D is an application format, not an external interchange standard; VTP is the loss-preserving geometry interchange choice, while VTI and VTS preserve organized RangeFrame data for regular and explicit-coordinate grids. ASCII PLY and the existing image writers remain explicit export choices.
+
 `GraphicsImageFileWriter` owns the 2D Save path. It writes the full-resolution source representation rather than the zoomed or color-layer display view. PNG, TIFF, PGM, and PPM are lossless where their source precision is representable; BMP is uncompressed, and JPEG uses a high-quality lossy encode. TIFF uses libtiff when available and otherwise falls back to a Qt TIFF writer. `MultiSourceImageBackend::hasDisplayableImage()` includes pending active-source input, so the toolbar Save action becomes available as soon as `setImage()` accepts an image, before deferred presentation applies it. Save result messages use the host-installed `GraphicsEngineMessageBox` presenter and fall back to Qt message boxes when no host presenter is installed.
 
 ## Dependency Boundary

@@ -13,6 +13,7 @@
 #include "graphics/vtk/pointcloud/PointCloudRenderPath.h"
 #include "graphics/vtk/surface/SurfaceRenderPath.h"
 
+#include <QImage>
 #include <QTimer>
 #include <QWidget>
 
@@ -102,6 +103,8 @@ public:
      * 파일 로더나 다른 backend가 생성한 vtkPolyData다.
      */
     void setPolyData(vtkSmartPointer<vtkPolyData> polyData, PolyDataRenderPath renderPath);
+    [[nodiscard]] vtkPolyData* currentPolyData() const noexcept;
+    [[nodiscard]] QImage captureImage() const;
 
     /**
      * @brief 현재 카메라를 표시 대상에 맞춰 다시 정렬한다.

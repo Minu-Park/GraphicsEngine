@@ -1,6 +1,7 @@
 #include "GraphicsSceneFileLoader.h"
 
 #include "GocatorCsvRangeFrameLoader.h"
+#include "GraphicsSceneFileIO.h"
 
 #include <QDebug>
 #include <QFile>
@@ -357,6 +358,17 @@ GraphicsSceneFileLoadResult loadGeometry(const QString& filePath)
     vtkDataArray* colorArray = nullptr;
     appendPointColors(triangles->GetPointData(), surfacePointCount, mesh.rgb, colorArray);
     appendScalarFields(triangles->GetPointData(), surfacePointCount, colorArray, mesh.scalarFields);
+    vtkDataArray* heightArray = triangles->GetPointData()->GetArray("Height");
+    if (heightArray && heightArray->GetNumberOfTuples() == surfacePointCount
+        && heightArray->GetNumberOfComponents() == 1)
+    {
+        mesh.scalars.resize(static_cast<std::size_t>(surfacePointCount));
+        for (vtkIdType point = 0; point < surfacePointCount; ++point)
+        {
+            mesh.scalars[static_cast<std::size_t>(point)] = static_cast<float>(
+                heightArray->GetComponent(point, 0));
+        }
+    }
     if (!mesh.isValid())
     {
         return failure(GraphicsSceneFileError::InvalidData,
@@ -725,8 +737,9 @@ GraphicsSceneFileLoadResult loadDepthRaster(
 
 QStringList GraphicsSceneFileLoader::supportedExtensions()
 {
-    return {QStringLiteral("*.csv"), QStringLiteral("*.ply"), QStringLiteral("*.stl"),
-            QStringLiteral("*.obj"), QStringLiteral("*.vtp"), QStringLiteral("*.tif"),
+    return {QStringLiteral("*.pg3d"), QStringLiteral("*.csv"), QStringLiteral("*.ply"), QStringLiteral("*.stl"),
+            QStringLiteral("*.obj"), QStringLiteral("*.vtp"), QStringLiteral("*.vti"),
+            QStringLiteral("*.vts"), QStringLiteral("*.tif"),
             QStringLiteral("*.tiff"), QStringLiteral("*.png"), QStringLiteral("*.pgm"),
             QStringLiteral("*.pnm")};
 }
@@ -734,9 +747,10 @@ QStringList GraphicsSceneFileLoader::supportedExtensions()
 bool GraphicsSceneFileLoader::supportsFile(const QString& filePath)
 {
     const QString extension = extensionOf(filePath);
-    return extension == QStringLiteral("csv") || extension == QStringLiteral("ply")
+    return extension == QStringLiteral("pg3d") || extension == QStringLiteral("csv") || extension == QStringLiteral("ply")
         || extension == QStringLiteral("stl") || extension == QStringLiteral("obj")
-        || extension == QStringLiteral("vtp") || extension == QStringLiteral("tif")
+        || extension == QStringLiteral("vtp") || extension == QStringLiteral("vti")
+        || extension == QStringLiteral("vts") || extension == QStringLiteral("tif")
         || extension == QStringLiteral("tiff") || extension == QStringLiteral("png")
         || extension == QStringLiteral("pgm") || extension == QStringLiteral("pnm");
 }
@@ -755,6 +769,10 @@ GraphicsSceneFileLoadResult GraphicsSceneFileLoader::load(
     }
 
     const QString extension = extensionOf(filePath);
+    if (extension == QStringLiteral("pg3d"))
+    {
+        return GraphicsSceneFileIO::loadPG3D(filePath);
+    }
     if (extension == QStringLiteral("csv"))
     {
         if (!GocatorCsvRangeFrameLoader::canLoad(filePath))
@@ -780,6 +798,14 @@ GraphicsSceneFileLoadResult GraphicsSceneFileLoader::load(
         result.diagnostic = std::move(diagnostic);
         setSceneMetadata(result.scene, filePath);
         return result;
+    }
+    if (extension == QStringLiteral("vti"))
+    {
+        return GraphicsSceneFileIO::loadVti(filePath);
+    }
+    if (extension == QStringLiteral("vts"))
+    {
+        return GraphicsSceneFileIO::loadVts(filePath);
     }
     if (extension == QStringLiteral("tif") || extension == QStringLiteral("tiff")
         || extension == QStringLiteral("png") || extension == QStringLiteral("pgm")

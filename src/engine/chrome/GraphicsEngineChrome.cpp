@@ -92,11 +92,8 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
 
     // View mode switching moved to the statusbar popup. The toolbar keeps only
     // direct manipulation actions for the active backend.
-    if (mode == GraphicsDisplayMode::Image2D || mode == GraphicsDisplayMode::Range2D)
-    {
-        m_toolBar->addAction(m_actionSaveImage);
-        m_toolBar->addSeparator();
-    }
+    m_toolBar->addAction(m_actionSaveImage);
+    m_toolBar->addSeparator();
 
     if (!activeViewActions.isEmpty())
     {

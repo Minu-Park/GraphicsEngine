@@ -8,7 +8,11 @@
 #include "engine/analysis/AnalysisDataBuilder.h"
 #include "engine/analysis/AnalysisPanelManager.h"
 #include "engine/io/GraphicsInputFileLoader.h"
+#include "engine/io/GraphicsSceneFileIO.h"
+#include "engine/io/GraphicsSceneFileLoader.h"
+#include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/GraphicsFileDialog.h"
+#include "engine/GraphicsMessageBox.h"
 #include "engine/range/RangeFramePointCloudBuilder.h"
 #include "engine/settings/GraphicsSettingsPanel.h"
 #include "graphics/image/ImageViewWidget.h"
@@ -24,6 +28,7 @@
 #include <QMetaObject>
 #include <QPalette>
 #include <QStackedLayout>
+#include <QStringList>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QSurfaceFormat>
@@ -125,7 +130,9 @@ enum class FileLoadKind
 {
     None,
     Image,
-    GocatorCsv
+    GocatorCsv,
+    RangeScene,
+    PG3D
 };
 
 struct FileLoadResult
@@ -133,6 +140,7 @@ struct FileLoadResult
     FileLoadKind kind = FileLoadKind::None;
     QImage image;
     std::optional<RangeFrame> rangeFrame;
+    GraphicsSceneFileLoadResult sceneResult;
 };
 
 [[nodiscard]] bool hasValidImage(const GraphicsSceneState& sceneData) noexcept
@@ -263,7 +271,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     });
 
     connect(m_chrome, &GraphicsEngineChrome::openFileRequested, this, &GraphicsEngine::openFileFromDialog);
-    connect(m_chrome, &GraphicsEngineChrome::saveImageRequested, this, &GraphicsEngine::saveCurrent2DImage);
+    connect(m_chrome, &GraphicsEngineChrome::saveImageRequested, this, &GraphicsEngine::saveCurrentData);
     connect(m_chrome, &GraphicsEngineChrome::displayModeRequested, this, &GraphicsEngine::setDisplayMode);
     connect(m_chrome, &GraphicsEngineChrome::colorViewRequested, this, &GraphicsEngine::setColorView);
     connect(m_chrome, &GraphicsEngineChrome::rangeChannelRequested, this, &GraphicsEngine::setActiveChannel);
@@ -586,6 +594,39 @@ void GraphicsEngine::loadFile(const QString& filePath)
     clearData();
     const std::uint64_t loadSerial = ++m_fileLoadSerial;
 
+    if (QFileInfo(filePath).suffix().compare(QStringLiteral("pg3d"), Qt::CaseInsensitive) == 0)
+    {
+        beginLongTask(tr("Loading PG3D scene..."));
+        auto* watcher = new QFutureWatcher<FileLoadResult>(this);
+        connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this, [this, watcher, loadSerial]()
+        {
+            FileLoadResult result = watcher->result();
+            watcher->deleteLater();
+            if (loadSerial == m_fileLoadSerial
+                && result.kind == FileLoadKind::PG3D
+                && result.sceneResult.succeeded())
+            {
+                const std::optional<GraphicsDisplayMode> savedDisplayMode =
+                    result.sceneResult.scene.meta.savedDisplayMode;
+                setScene3D(std::move(result.sceneResult.scene));
+                if (savedDisplayMode.has_value() && sceneSupportsDisplayMode(*savedDisplayMode))
+                {
+                    setDisplayModeInternal(*savedDisplayMode, false);
+                }
+                resetView();
+            }
+            endLongTask();
+        });
+        watcher->setFuture(QtConcurrent::run([filePath]()
+        {
+            FileLoadResult result;
+            result.kind = FileLoadKind::PG3D;
+            result.sceneResult = GraphicsSceneFileLoader::load(filePath);
+            return result;
+        }));
+        return;
+    }
+
     if (GraphicsInputFileLoader::isImageFile(filePath))
     {
         beginLongTask(tr("Loading image..."));
@@ -644,6 +685,44 @@ void GraphicsEngine::loadFile(const QString& filePath)
             FileLoadResult result;
             result.kind = FileLoadKind::GocatorCsv;
             result.rangeFrame = GraphicsInputFileLoader::loadGocatorCsv(filePath);
+            return result;
+        }));
+        return;
+    }
+
+    const QString extension = QFileInfo(filePath).suffix().toLower();
+    if (extension == QStringLiteral("vti") || extension == QStringLiteral("vts"))
+    {
+        beginLongTask(tr("Loading range data..."));
+        auto* watcher = new QFutureWatcher<FileLoadResult>(this);
+        connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this, [this, watcher, loadSerial]()
+        {
+            FileLoadResult result = watcher->result();
+            watcher->deleteLater();
+            if (loadSerial == m_fileLoadSerial
+                && result.kind == FileLoadKind::RangeScene
+                && result.sceneResult.succeeded()
+                && result.sceneResult.scene.rangeFrame.has_value())
+            {
+                setRangeFrame(std::move(*result.sceneResult.scene.rangeFrame));
+                if (m_displayModePreference.has_value()
+                    && sceneSupportsDisplayMode(*m_displayModePreference))
+                {
+                    setDisplayModeInternal(*m_displayModePreference, false);
+                }
+                else
+                {
+                    setDisplayModeInternal(GraphicsDisplayMode::Surface3D, false);
+                }
+                resetView();
+            }
+            endLongTask();
+        });
+        watcher->setFuture(QtConcurrent::run([filePath]()
+        {
+            FileLoadResult result;
+            result.kind = FileLoadKind::RangeScene;
+            result.sceneResult = GraphicsSceneFileLoader::load(filePath);
             return result;
         }));
         return;
@@ -1036,7 +1115,7 @@ void GraphicsEngine::applyRangeFrame(RangeFrame&& frame)
         {
             updateModeActions();
         }
-        m_chrome->setSaveImageEnabled(m_imageBackend->hasDisplayableImage());
+        m_chrome->setSaveImageEnabled(has2DData() || has3DData());
         refreshStatusBar();
 
     }
@@ -2091,7 +2170,7 @@ void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
         if (m_displayMode == GraphicsDisplayMode::Image2D
             || m_displayMode == GraphicsDisplayMode::Range2D)
         {
-            m_chrome->setSaveImageEnabled(m_imageBackend->hasDisplayableImage());
+            m_chrome->setSaveImageEnabled(has2DData() || has3DData());
         }
         const bool pointCloudHotFrame = m_displayMode == GraphicsDisplayMode::PointCloud3D
             && (activePointCloudUpdated || activeRangeUpdated || activeSurfaceMeshUpdated)
@@ -2545,8 +2624,7 @@ void GraphicsEngine::rebuildToolBar()
 
     m_chrome->rebuildToolBar(
         m_displayMode,
-        (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
-            && m_imageBackend->hasDisplayableImage(),
+        has2DData() || has3DData(),
         activeViewActions,
         m_displayMode == GraphicsDisplayMode::Image2D
             ? m_imageBackend->sourceLayoutAction()
@@ -2583,9 +2661,7 @@ void GraphicsEngine::updateModeActions()
     }
 
     m_chrome->setSaveImageEnabled(
-        (m_displayMode == GraphicsDisplayMode::Image2D
-         || m_displayMode == GraphicsDisplayMode::Range2D)
-        && m_imageBackend->hasDisplayableImage());
+        has2DData() || has3DData());
 }
 
 void GraphicsEngine::refreshStatusBar()
@@ -2949,9 +3025,9 @@ void GraphicsEngine::openFileFromDialog()
         this,
         tr("Load a file"),
         QDir::currentPath(),
-        tr("Supported (%1 *.csv *.ply *.stl *.obj *.vtp);;"
+        tr("Supported (%1 *.pg3d *.csv *.ply *.stl *.obj *.vtp *.vti *.vts);;"
            "Image (%1);;"
-           "3D (*.csv *.ply *.stl *.obj *.vtp)").arg(imagePatterns));
+           "3D (*.pg3d *.csv *.ply *.stl *.obj *.vtp *.vti *.vts)").arg(imagePatterns));
 
     if (fileName.isEmpty())
     {
@@ -2961,9 +3037,193 @@ void GraphicsEngine::openFileFromDialog()
     loadFile(fileName);
 }
 
-void GraphicsEngine::saveCurrent2DImage()
+GraphicsScene3D GraphicsEngine::sceneSnapshotForSave() const
 {
-    m_imageBackend->saveCurrentImage(this);
+    GraphicsScene3D scene;
+    scene.content = GraphicsScene3DContent::None;
+    scene.meta = m_sceneState.sceneMeta.value_or(GraphicsScene3DMeta{});
+    scene.meta.savedDisplayMode = m_displayMode;
+    scene.surfaceInitialView = m_surfaceInitialView;
+    scene.pointCloudInitialView = m_pointCloudInitialView;
+    if (m_sceneState.rangeFrame.has_value() && m_sceneState.rangeFrame->isValid())
+    {
+        scene.rangeFrame = m_sceneState.rangeFrame;
+        scene.content = scene.content | GraphicsScene3DContent::RangeFrame;
+    }
+    if (m_pointCloudData.has_value() && m_pointCloudData->isValid())
+    {
+        scene.pointCloud = m_pointCloudData;
+        scene.content = scene.content | GraphicsScene3DContent::PointCloud;
+    }
+    if (m_surfaceMeshData.has_value() && m_surfaceMeshData->isValid())
+    {
+        scene.surfaceMesh = m_surfaceMeshData;
+        scene.content = scene.content | GraphicsScene3DContent::SurfaceMesh;
+    }
+    if (m_hasStandalonePointCloudGeometryData)
+    {
+        if (const auto cloud = m_vtkBackend->currentPointCloudData(); cloud.has_value())
+        {
+            scene.pointCloud = cloud;
+            scene.content = scene.content | GraphicsScene3DContent::PointCloud;
+        }
+    }
+    if (m_hasStandaloneSurfaceGeometryData)
+    {
+        if (const auto mesh = m_vtkBackend->currentSurfaceMeshData(); mesh.has_value())
+        {
+            scene.surfaceMesh = mesh;
+            scene.content = scene.content | GraphicsScene3DContent::SurfaceMesh;
+        }
+    }
+    return scene;
+}
+
+QImage GraphicsEngine::sourceImageForSave() const
+{
+    if (m_sceneState.image.has_value() && !m_sceneState.image->isNull())
+    {
+        return *m_sceneState.image;
+    }
+    if (m_imageBackend->hasDisplayableImage())
+    {
+        const QImage image = m_imageBackend->analysisSourceImage();
+        if (!image.isNull())
+        {
+            return image;
+        }
+    }
+    return {};
+}
+
+QImage GraphicsEngine::imageForSave() const
+{
+    if (m_displayMode == GraphicsDisplayMode::Surface3D
+        || m_displayMode == GraphicsDisplayMode::PointCloud3D)
+    {
+        return m_vtkBackend->captureImage();
+    }
+    if ((m_displayMode == GraphicsDisplayMode::Image2D
+         || m_displayMode == GraphicsDisplayMode::Range2D)
+        && m_imageBackend->hasDisplayableImage())
+    {
+        const QImage image = m_imageBackend->analysisSourceImage();
+        if (!image.isNull())
+        {
+            return image;
+        }
+    }
+    const QImage sourceImage = sourceImageForSave();
+    return !sourceImage.isNull()
+        ? sourceImage
+        : (hasThreeDimensionalPayload() ? m_vtkBackend->captureImage() : QImage{});
+}
+
+void GraphicsEngine::saveCurrentData()
+{
+    const GraphicsScene3D scene = sceneSnapshotForSave();
+    const QImage image = imageForSave();
+    const QImage sourceImage = sourceImageForSave();
+    const QImage companionImage = sourceImage.isNull()
+        ? image
+        : sourceImage;
+    if (scene.content == GraphicsScene3DContent::None && image.isNull())
+    {
+        return;
+    }
+
+    QStringList filters;
+    filters << tr("PG3D (Playground 3D Format) (*.pg3d)");
+    if (!image.isNull())
+    {
+        const QString imageFilter = GraphicsImageFileWriter::saveFileFilter();
+        if (!imageFilter.isEmpty())
+        {
+            filters << imageFilter;
+        }
+    }
+    const bool hasPlyExport = scene.surfaceMesh.has_value()
+        || scene.pointCloud.has_value()
+        || (scene.rangeFrame.has_value() && canBuildPointCloudFromRangeFrame());
+    if (hasPlyExport)
+    {
+        filters << tr("PLY (ASCII 3D) (*.ply)");
+        filters << tr("VTP (VTK XML PolyData) (*.vtp)");
+    }
+    const bool hasRangeExport = scene.rangeFrame.has_value()
+        && scene.rangeFrame->isValid()
+        && RangeFramePointCloudBuilder::canBuild(*scene.rangeFrame);
+    if (hasRangeExport)
+    {
+        filters << tr("VTS (VTK XML StructuredGrid) (*.vts)");
+        if (scene.rangeFrame->xValues.empty() && scene.rangeFrame->yValues.empty()
+            && std::isfinite(scene.rangeFrame->xScale)
+            && std::isfinite(scene.rangeFrame->yScale)
+            && scene.rangeFrame->xScale > 0.0 && scene.rangeFrame->yScale > 0.0)
+        {
+            filters << tr("VTI (VTK XML ImageData) (*.vti)");
+        }
+    }
+
+    const QString selectedPath = GraphicsEngineFileDialog::saveFileName(
+        this,
+        tr("Save data"),
+        QDir::current().filePath(QStringLiteral("untitled.pg3d")),
+        filters.join(QStringLiteral(";;")));
+    if (selectedPath.isEmpty())
+    {
+        return;
+    }
+
+    const QString extension = QFileInfo(selectedPath).suffix().toLower();
+    GraphicsSceneFileIO::SaveResult sceneResult;
+    GraphicsImageFileWriter::SaveResult imageResult;
+    if (extension.isEmpty() || extension == QStringLiteral("pg3d"))
+    {
+        sceneResult = GraphicsSceneFileIO::savePG3D(scene, companionImage, selectedPath);
+    }
+    else if (extension == QStringLiteral("ply"))
+    {
+        sceneResult = GraphicsSceneFileIO::savePly(scene, selectedPath, m_displayMode);
+    }
+    else if (extension == QStringLiteral("vtp"))
+    {
+        sceneResult = GraphicsSceneFileIO::saveVtp(scene, selectedPath, m_displayMode);
+    }
+    else if (extension == QStringLiteral("vti"))
+    {
+        sceneResult = GraphicsSceneFileIO::saveVti(scene, selectedPath);
+    }
+    else if (extension == QStringLiteral("vts"))
+    {
+        sceneResult = GraphicsSceneFileIO::saveVts(scene, selectedPath);
+    }
+    else if (!image.isNull() && GraphicsImageFileWriter::isSupportedExtension(extension))
+    {
+        imageResult = GraphicsImageFileWriter::saveImage(image, selectedPath);
+    }
+    else
+    {
+        sceneResult.error = tr("The selected format is not available for the current data.");
+    }
+
+    const bool success = sceneResult.success || imageResult.success;
+    const QString savedPath = sceneResult.success ? sceneResult.filePath : imageResult.filePath;
+    const QString error = sceneResult.success ? QString{} : (sceneResult.error.isEmpty() ? imageResult.error : sceneResult.error);
+    if (success)
+    {
+        GraphicsEngineMessageBox::information(
+            this,
+            tr("Data Saved"),
+            tr("The data was saved to:\n%1").arg(savedPath));
+    }
+    else
+    {
+        GraphicsEngineMessageBox::critical(
+            this,
+            tr("Save Failed"),
+            tr("Failed to save the data.\n%1").arg(error));
+    }
     refreshStatusBar();
 }
 

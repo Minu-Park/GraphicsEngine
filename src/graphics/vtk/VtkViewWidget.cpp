@@ -475,6 +475,24 @@ void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData, const Pol
     scheduleRender();
 }
 
+vtkPolyData* VtkViewWidget::currentPolyData() const noexcept
+{
+    if (m_pointCloudPath.hasData())
+    {
+        return m_pointCloudPath.polyData();
+    }
+    if (m_surfacePath.hasData())
+    {
+        return m_surfacePath.polyData();
+    }
+    return nullptr;
+}
+
+QImage VtkViewWidget::captureImage() const
+{
+    return m_vtkWidget == nullptr ? QImage{} : m_vtkWidget->grabFramebuffer();
+}
+
 void VtkViewWidget::resetCamera()
 {
     if (!hasRenderableContent())
