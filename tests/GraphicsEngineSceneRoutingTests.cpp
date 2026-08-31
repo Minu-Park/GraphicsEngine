@@ -290,6 +290,79 @@ private slots:
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
     }
 
+    void snapshotsLoadedVtpAttributes()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+
+        PointCloudData cloud;
+        cloud.xyz = {4.0F, 5.0F, 6.0F, 7.0F, 8.0F, 9.0F};
+        cloud.rgb = {10U, 20U, 30U, 40U, 50U, 60U};
+        cloud.scalarFields.push_back({"confidence", {0.25F, 0.75F},
+                                      {"confidence", "Confidence", "",
+                                       MeasurementValueDomain::Native,
+                                       MeasurementSampleKind::Point, 16U}});
+        GraphicsScene3D cloudScene;
+        cloudScene.pointCloud = cloud;
+        const GraphicsSceneFileIO::SaveResult savedCloud = GraphicsSceneFileIO::saveVtp(
+            cloudScene, directory.filePath(QStringLiteral("cloud.vtp")),
+            GraphicsDisplayMode::PointCloud3D);
+        QVERIFY2(savedCloud.success, qPrintable(savedCloud.error));
+
+        GraphicsEngine engine;
+        QSignalSpy finished(&engine, &GraphicsEngine::longTaskFinished);
+        engine.loadFile(savedCloud.filePath);
+        QTRY_COMPARE(finished.count(), 1);
+        const GraphicsScene3D snapshot = engine.sceneSnapshotForSave();
+        QVERIFY(snapshot.pointCloud.has_value());
+        QCOMPARE(snapshot.pointCloud->xyz, cloud.xyz);
+        QCOMPARE(snapshot.pointCloud->rgb, cloud.rgb);
+        QCOMPARE(snapshot.pointCloud->scalarFields.size(), std::size_t(1));
+        QCOMPARE(snapshot.pointCloud->scalarFields[0].values,
+                 cloud.scalarFields[0].values);
+
+        PointCloudData uncoloredCloud;
+        uncoloredCloud.xyz = cloud.xyz;
+        GraphicsScene3D uncoloredScene;
+        uncoloredScene.pointCloud = uncoloredCloud;
+        const GraphicsSceneFileIO::SaveResult savedUncolored = GraphicsSceneFileIO::saveVtp(
+            uncoloredScene, directory.filePath(QStringLiteral("uncolored.vtp")),
+            GraphicsDisplayMode::PointCloud3D);
+        QVERIFY2(savedUncolored.success, qPrintable(savedUncolored.error));
+
+        GraphicsEngine uncoloredEngine;
+        QSignalSpy uncoloredFinished(&uncoloredEngine, &GraphicsEngine::longTaskFinished);
+        uncoloredEngine.loadFile(savedUncolored.filePath);
+        QTRY_COMPARE(uncoloredFinished.count(), 1);
+        const GraphicsScene3D uncoloredSnapshot = uncoloredEngine.sceneSnapshotForSave();
+        QVERIFY(uncoloredSnapshot.pointCloud.has_value());
+        QVERIFY(uncoloredSnapshot.pointCloud->scalarFields.empty());
+
+        SurfaceMeshData mesh;
+        mesh.xyz = {0.0F, 0.0F, 1.0F, 1.0F, 0.0F, 2.0F, 0.0F, 1.0F, 3.0F};
+        mesh.triangles = {0U, 1U, 2U};
+        mesh.rgb = {255U, 0U, 0U, 0U, 255U, 0U, 0U, 0U, 255U};
+        mesh.scalars = {1.0F, 2.0F, 3.0F};
+        GraphicsScene3D meshScene;
+        meshScene.surfaceMesh = mesh;
+        const GraphicsSceneFileIO::SaveResult savedMesh = GraphicsSceneFileIO::saveVtp(
+            meshScene, directory.filePath(QStringLiteral("mesh.vtp")),
+            GraphicsDisplayMode::Surface3D);
+        QVERIFY2(savedMesh.success, qPrintable(savedMesh.error));
+
+        GraphicsEngine meshEngine;
+        QSignalSpy meshFinished(&meshEngine, &GraphicsEngine::longTaskFinished);
+        meshEngine.loadFile(savedMesh.filePath);
+        QTRY_COMPARE(meshFinished.count(), 1);
+        const GraphicsScene3D meshSnapshot = meshEngine.sceneSnapshotForSave();
+        QVERIFY(meshSnapshot.surfaceMesh.has_value());
+        QCOMPARE(meshSnapshot.surfaceMesh->xyz, mesh.xyz);
+        QCOMPARE(meshSnapshot.surfaceMesh->triangles, mesh.triangles);
+        QCOMPARE(meshSnapshot.surfaceMesh->rgb, mesh.rgb);
+        QCOMPARE(meshSnapshot.surfaceMesh->scalars, mesh.scalars);
+        QVERIFY(meshSnapshot.surfaceMesh->scalarFields.empty());
+    }
+
     void pointCloudPreferenceSurvivesSurfaceMeshSnapshot()
     {
         GraphicsEngine engine;

@@ -4,8 +4,10 @@
 
 #include <QBuffer>
 #include <QDataStream>
+#include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QTemporaryFile>
 #include <QTextStream>
 
 #include <vtkCellArray.h>
@@ -560,6 +562,7 @@ constexpr char kVtkFormatField[] = "PlaygroundFormat";
 constexpr char kVtkLengthUnitField[] = "PlaygroundLengthUnit";
 constexpr char kVtkCoordinateModeField[] = "PlaygroundCoordinateMode";
 constexpr char kVtkExplicitCoordinatesField[] = "PlaygroundExplicitCoordinates";
+constexpr char kVtkValidMaskModeField[] = "PlaygroundValidMaskMode";
 constexpr char kVtkSensorTypeField[] = "PlaygroundSensorType";
 constexpr char kVtkFrameIdField[] = "PlaygroundFrameId";
 constexpr char kVtkRangeFieldName[] = "PlaygroundRangeFieldName";
@@ -602,6 +605,8 @@ void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
                       std::to_string(static_cast<int>(frame.xyCoordinateMode)));
     addVtkStringField(fieldData, kVtkExplicitCoordinatesField,
                       frame.xValues.empty() && frame.yValues.empty() ? "0" : "1");
+    addVtkStringField(fieldData, kVtkValidMaskModeField,
+                      frame.validMask.empty() ? "implicit-all" : "explicit");
     addVtkStringField(fieldData, kVtkSensorTypeField, frame.sensorType);
     addVtkStringField(fieldData, kVtkFrameIdField, frame.frameId);
     addVtkStringField(fieldData, kVtkRangeFieldName, frame.rangeField.displayName);
@@ -711,47 +716,20 @@ void addScalarFields(vtkPointData* pointData, const std::vector<ScalarField>& fi
     }
 }
 
-std::vector<std::uint8_t> rangeValidity(const RangeFrame& frame, const bool includeCoordinates)
+void addRangePointData(vtkPointData* pointData,
+                       vtkFieldData* fieldData,
+                       const RangeFrame& frame)
 {
     const std::size_t count = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
-    std::vector<std::uint8_t> valid(count, 0U);
-    for (int y = 0; y < frame.height; ++y)
-    {
-        for (int x = 0; x < frame.width; ++x)
-        {
-            const std::size_t index = static_cast<std::size_t>(y)
-                * static_cast<std::size_t>(frame.width) + static_cast<std::size_t>(x);
-            if (!frame.validMask.empty() && frame.validMask[index] == 0U)
-            {
-                continue;
-            }
-            const float xValue = frame.worldXAt(index, x, GraphicsLengthUnit::Millimeter);
-            const float yValue = frame.worldYAt(index, y, GraphicsLengthUnit::Millimeter);
-            const float zValue = frame.worldZAt(index, GraphicsLengthUnit::Millimeter);
-            valid[index] = std::isfinite(zValue)
-                && (!includeCoordinates || (std::isfinite(xValue) && std::isfinite(yValue)))
-                ? 1U
-                : 0U;
-        }
-    }
-    return valid;
-}
-
-void addRangePointData(vtkPointData* pointData,
-                       vtkFieldData* fieldData,
-                       const RangeFrame& frame,
-                       const bool includeCoordinates)
-{
-    const std::vector<std::uint8_t> valid = rangeValidity(frame, includeCoordinates);
-    std::vector<float> worldZ(valid.size(), std::numeric_limits<float>::quiet_NaN());
-    for (std::size_t index = 0; index < valid.size(); ++index)
+    std::vector<float> worldZ(count, std::numeric_limits<float>::quiet_NaN());
+    for (std::size_t index = 0; index < count; ++index)
     {
         worldZ[index] = frame.worldZAt(index, GraphicsLengthUnit::Millimeter);
     }
     addFloatArray(pointData, "Range", frame.zValues);
     addFloatArray(pointData, "Z", worldZ);
-    addByteArray(pointData, "ValidMask", valid);
+    addByteArray(pointData, "ValidMask", frame.validMask);
     addFloatArray(pointData, "Intensity", frame.intensity);
     addFloatArray(pointData, "Confidence", frame.confidence);
     addByteArray(pointData, "IntensityValidMask", frame.intensityValidMask);
@@ -774,7 +752,22 @@ GraphicsSceneFileIO::SaveResult writeVtkData(Writer* writer,
         return failure(QStringLiteral("The destination path is empty."));
     }
     const QString filePath = withExtension(requestedFilePath, extension);
-    const QByteArray encodedPath = QFile::encodeName(filePath);
+    QSaveFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly))
+    {
+        return failure(file.errorString().isEmpty()
+                           ? QStringLiteral("Could not open the VTK XML destination.")
+                           : file.errorString());
+    }
+    QTemporaryFile staging(filePath + QStringLiteral(".XXXXXX"));
+    staging.setAutoRemove(true);
+    if (!staging.open())
+    {
+        return failure(QStringLiteral("Could not create a temporary VTK XML file."));
+    }
+    const QString stagingPath = staging.fileName();
+    staging.close();
+    const QByteArray encodedPath = QFile::encodeName(stagingPath);
     writer->SetFileName(encodedPath.constData());
     writer->SetInputData(data);
     writer->SetDataModeToAppended();
@@ -782,6 +775,29 @@ GraphicsSceneFileIO::SaveResult writeVtkData(Writer* writer,
     if (writer->Write() == 0)
     {
         return failure(QStringLiteral("Could not write the VTK XML file."));
+    }
+    QFile staged(stagingPath);
+    if (!staged.open(QIODevice::ReadOnly))
+    {
+        return failure(QStringLiteral("Could not read the temporary VTK XML file."));
+    }
+    while (!staged.atEnd())
+    {
+        const QByteArray chunk = staged.read(1 << 20);
+        if (file.write(chunk) != static_cast<qint64>(chunk.size()))
+        {
+            return failure(QStringLiteral("Could not write the VTK XML file."));
+        }
+    }
+    if (staged.error() != QFileDevice::NoError)
+    {
+        return failure(QStringLiteral("Could not read the temporary VTK XML file."));
+    }
+    if (!file.commit())
+    {
+        return failure(file.errorString().isEmpty()
+                           ? QStringLiteral("Could not commit the VTK XML file.")
+                           : file.errorString());
     }
     GraphicsSceneFileIO::SaveResult result;
     result.success = true;
@@ -1021,7 +1037,9 @@ GraphicsSceneFileLoadResult loadStructuredRange(vtkDataSet* data,
     frame.zOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundZOffset").value_or(0.0);
     frame.zValues = range.empty() ? worldZ : range;
     frame.validMask = vtkByteValues(pointData, "ValidMask", count);
-    if (frame.validMask.empty())
+    const QString validMaskMode = vtkStringField(
+        data->GetFieldData(), kVtkValidMaskModeField).value_or(QString());
+    if (frame.validMask.empty() && validMaskMode != QStringLiteral("implicit-all"))
     {
         frame.validMask.resize(static_cast<std::size_t>(count), 0U);
         for (vtkIdType index = 0; index < count; ++index)
@@ -1067,10 +1085,6 @@ GraphicsSceneFileLoadResult loadStructuredRange(vtkDataSet* data,
                 convertGraphicsLength(coordinates[0], GraphicsLengthUnit::Millimeter, frame.lengthUnit));
             frame.yValues[static_cast<std::size_t>(index)] = static_cast<float>(
                 convertGraphicsLength(coordinates[1], GraphicsLengthUnit::Millimeter, frame.lengthUnit));
-            if (!std::isfinite(coordinates[0]) || !std::isfinite(coordinates[1]))
-            {
-                frame.validMask[static_cast<std::size_t>(index)] = 0U;
-            }
         }
         const QString explicitCoordinates = vtkStringField(
             data->GetFieldData(), kVtkExplicitCoordinatesField).value_or(QStringLiteral("1"));
@@ -1442,7 +1456,7 @@ SaveResult saveVti(const GraphicsScene3D& scene, const QString& filePath)
     }
     image->SetOrigin(originX, originY, 0.0);
     image->SetSpacing(spacingX, spacingY, 1.0);
-    addRangePointData(image->GetPointData(), image->GetFieldData(), frame, false);
+    addRangePointData(image->GetPointData(), image->GetFieldData(), frame);
 
     auto writer = vtkSmartPointer<vtkXMLImageDataWriter>::New();
     return writeVtkData(writer.GetPointer(), image.GetPointer(), filePath,
@@ -1475,13 +1489,13 @@ SaveResult saveVts(const GraphicsScene3D& scene, const QString& filePath)
             const bool finite = std::isfinite(worldX) && std::isfinite(worldY)
                 && std::isfinite(worldZ);
             points->SetPoint(static_cast<vtkIdType>(index),
-                             finite ? worldX : 0.0,
-                             finite ? worldY : 0.0,
-                             finite ? worldZ : 0.0);
+                             finite ? worldX : std::numeric_limits<double>::quiet_NaN(),
+                             finite ? worldY : std::numeric_limits<double>::quiet_NaN(),
+                             finite ? worldZ : std::numeric_limits<double>::quiet_NaN());
         }
     }
     grid->SetPoints(points);
-    addRangePointData(grid->GetPointData(), grid->GetFieldData(), frame, true);
+    addRangePointData(grid->GetPointData(), grid->GetFieldData(), frame);
 
     auto writer = vtkSmartPointer<vtkXMLStructuredGridWriter>::New();
     return writeVtkData(writer.GetPointer(), grid.GetPointer(), filePath,

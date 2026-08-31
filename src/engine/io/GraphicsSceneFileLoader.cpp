@@ -2,14 +2,13 @@
 
 #include "GocatorCsvRangeFrameLoader.h"
 #include "GraphicsSceneFileIO.h"
+#include "VtkPolyDataGeometry.h"
 
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
 #include <QList>
 
-#include <vtkCellArray.h>
-#include <vtkDataArray.h>
 #include <vtkImageData.h>
 #include <vtkImageReader2.h>
 #include <vtkOBJReader.h>
@@ -17,13 +16,11 @@
 #include <vtkOutputWindow.h>
 #include <vtkPLYReader.h>
 #include <vtkPNGReader.h>
-#include <vtkPointData.h>
 #include <vtkPNMReader.h>
 #include <vtkPolyData.h>
 #include <vtkSmartPointer.h>
 #include <vtkSTLReader.h>
 #include <vtkTIFFReader.h>
-#include <vtkTriangleFilter.h>
 #include <vtkType.h>
 #include <vtkXMLPolyDataReader.h>
 
@@ -31,7 +28,6 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
-#include <string>
 
 namespace
 {
@@ -187,83 +183,6 @@ vtkSmartPointer<vtkPolyData> readGeometry(
     return output;
 }
 
-void appendPointColors(
-    vtkPointData* pointData,
-    const vtkIdType pointCount,
-    std::vector<std::uint8_t>& colors,
-    vtkDataArray*& colorArray)
-{
-    colorArray = nullptr;
-    if (!pointData)
-    {
-        return;
-    }
-
-    for (int index = 0; index < pointData->GetNumberOfArrays(); ++index)
-    {
-        vtkDataArray* array = pointData->GetArray(index);
-        if (!array || array->GetNumberOfTuples() != pointCount
-            || array->GetNumberOfComponents() < 3
-            || array->GetNumberOfComponents() > 4
-            || array->GetDataType() != VTK_UNSIGNED_CHAR)
-        {
-            continue;
-        }
-
-        colors.resize(static_cast<std::size_t>(pointCount) * 3U);
-        for (vtkIdType point = 0; point < pointCount; ++point)
-        {
-            const std::size_t base = static_cast<std::size_t>(point) * 3U;
-            colors[base] = static_cast<std::uint8_t>(array->GetComponent(point, 0));
-            colors[base + 1U] = static_cast<std::uint8_t>(array->GetComponent(point, 1));
-            colors[base + 2U] = static_cast<std::uint8_t>(array->GetComponent(point, 2));
-        }
-        colorArray = array;
-        return;
-    }
-}
-
-void appendScalarFields(
-    vtkPointData* pointData,
-    const vtkIdType pointCount,
-    const vtkDataArray* colorArray,
-    std::vector<ScalarField>& fields)
-{
-    if (!pointData)
-    {
-        return;
-    }
-
-    for (int index = 0; index < pointData->GetNumberOfArrays(); ++index)
-    {
-        vtkDataArray* array = pointData->GetArray(index);
-        if (!array || array == colorArray || array->GetNumberOfTuples() != pointCount
-            || array->GetNumberOfComponents() != 1)
-        {
-            continue;
-        }
-
-        ScalarField field;
-        const char* name = array->GetName();
-        field.name = name && *name ? name : ("scalar_" + std::to_string(index));
-        const int bitsPerSample = std::clamp(array->GetDataTypeSize() * 8, 0, 255);
-        field.descriptor = {
-            "geometry." + field.name,
-            field.name,
-            "",
-            MeasurementValueDomain::Decoded,
-            MeasurementSampleKind::Point,
-            static_cast<std::uint8_t>(bitsPerSample)};
-        field.values.resize(static_cast<std::size_t>(pointCount));
-        for (vtkIdType point = 0; point < pointCount; ++point)
-        {
-            field.values[static_cast<std::size_t>(point)] =
-                static_cast<float>(array->GetComponent(point, 0));
-        }
-        fields.push_back(std::move(field));
-    }
-}
-
 GraphicsSceneFileLoadResult loadGeometry(const QString& filePath)
 {
     GraphicsSceneFileError readError = GraphicsSceneFileError::None;
@@ -277,25 +196,11 @@ GraphicsSceneFileLoadResult loadGeometry(const QString& filePath)
     const bool forcePointCloud = extensionOf(filePath) == QStringLiteral("ply")
         && plyHeaderDeclaresPointCloud(filePath);
     const bool pointOnly = forcePointCloud || isPointOnly(polyData);
-    const vtkIdType pointCount = polyData->GetNumberOfPoints();
 
     if (pointOnly)
     {
-        PointCloudData cloud;
-        cloud.xyz.resize(static_cast<std::size_t>(pointCount) * 3U);
-        for (vtkIdType point = 0; point < pointCount; ++point)
-        {
-            double coordinates[3]{};
-            polyData->GetPoint(point, coordinates);
-            const std::size_t base = static_cast<std::size_t>(point) * 3U;
-            cloud.xyz[base] = static_cast<float>(coordinates[0]);
-            cloud.xyz[base + 1U] = static_cast<float>(coordinates[1]);
-            cloud.xyz[base + 2U] = static_cast<float>(coordinates[2]);
-        }
-        vtkDataArray* colorArray = nullptr;
-        appendPointColors(polyData->GetPointData(), pointCount, cloud.rgb, colorArray);
-        appendScalarFields(polyData->GetPointData(), pointCount, colorArray, cloud.scalarFields);
-        if (!cloud.isValid())
+        std::optional<PointCloudData> cloud = VtkPolyDataGeometry::pointCloudFrom(polyData);
+        if (!cloud.has_value())
         {
             return failure(GraphicsSceneFileError::InvalidData,
                             QStringLiteral("The point cloud contains invalid point data."),
@@ -305,81 +210,29 @@ GraphicsSceneFileLoadResult loadGeometry(const QString& filePath)
         GraphicsSceneFileLoadResult result;
         result.kind = GraphicsSceneFileKind::PointCloud;
         result.scene.content = GraphicsScene3DContent::PointCloud;
-        result.scene.pointCloud = std::move(cloud);
+        result.scene.pointCloud = std::move(*cloud);
         setSceneMetadata(result.scene, filePath);
         return result;
     }
 
-    if (polyData->GetNumberOfPolys() == 0 && polyData->GetNumberOfStrips() == 0)
+    std::optional<SurfaceMeshData> mesh = VtkPolyDataGeometry::surfaceMeshFrom(polyData);
+    if (!mesh.has_value())
     {
-        return failure(GraphicsSceneFileError::UnsupportedTopology,
-                        QStringLiteral("Line-only geometry is not supported as a surface."),
-                        GraphicsSceneFileKind::SurfaceMesh);
-    }
-
-    auto triangulator = vtkSmartPointer<vtkTriangleFilter>::New();
-    triangulator->SetInputData(polyData);
-    triangulator->Update();
-    vtkPolyData* triangles = triangulator->GetOutput();
-    if (!triangles || triangles->GetNumberOfPoints() <= 0 || triangles->GetNumberOfPolys() <= 0)
-    {
-        return failure(GraphicsSceneFileError::UnsupportedTopology,
-                        QStringLiteral("The geometry does not contain a triangulatable surface."),
-                        GraphicsSceneFileKind::SurfaceMesh);
-    }
-
-    SurfaceMeshData mesh;
-    const vtkIdType surfacePointCount = triangles->GetNumberOfPoints();
-    mesh.xyz.resize(static_cast<std::size_t>(surfacePointCount) * 3U);
-    for (vtkIdType point = 0; point < surfacePointCount; ++point)
-    {
-        double coordinates[3]{};
-        triangles->GetPoint(point, coordinates);
-        const std::size_t base = static_cast<std::size_t>(point) * 3U;
-        mesh.xyz[base] = static_cast<float>(coordinates[0]);
-        mesh.xyz[base + 1U] = static_cast<float>(coordinates[1]);
-        mesh.xyz[base + 2U] = static_cast<float>(coordinates[2]);
-    }
-
-    vtkCellArray* cells = triangles->GetPolys();
-    vtkIdType count = 0;
-    const vtkIdType* points = nullptr;
-    while (cells && cells->GetNextCell(count, points))
-    {
-        if (count != 3 || !points)
-        {
-            continue;
-        }
-        mesh.triangles.push_back(static_cast<std::uint32_t>(points[0]));
-        mesh.triangles.push_back(static_cast<std::uint32_t>(points[1]));
-        mesh.triangles.push_back(static_cast<std::uint32_t>(points[2]));
-    }
-
-    vtkDataArray* colorArray = nullptr;
-    appendPointColors(triangles->GetPointData(), surfacePointCount, mesh.rgb, colorArray);
-    appendScalarFields(triangles->GetPointData(), surfacePointCount, colorArray, mesh.scalarFields);
-    vtkDataArray* heightArray = triangles->GetPointData()->GetArray("Height");
-    if (heightArray && heightArray->GetNumberOfTuples() == surfacePointCount
-        && heightArray->GetNumberOfComponents() == 1)
-    {
-        mesh.scalars.resize(static_cast<std::size_t>(surfacePointCount));
-        for (vtkIdType point = 0; point < surfacePointCount; ++point)
-        {
-            mesh.scalars[static_cast<std::size_t>(point)] = static_cast<float>(
-                heightArray->GetComponent(point, 0));
-        }
-    }
-    if (!mesh.isValid())
-    {
-        return failure(GraphicsSceneFileError::InvalidData,
-                        QStringLiteral("The surface mesh contains invalid point or triangle data."),
+        const GraphicsSceneFileError error =
+            (polyData->GetNumberOfPolys() == 0 && polyData->GetNumberOfStrips() == 0)
+            ? GraphicsSceneFileError::UnsupportedTopology
+            : GraphicsSceneFileError::InvalidData;
+        return failure(error,
+                        error == GraphicsSceneFileError::UnsupportedTopology
+                            ? QStringLiteral("Line-only geometry is not supported as a surface.")
+                            : QStringLiteral("The surface mesh contains invalid point or triangle data."),
                         GraphicsSceneFileKind::SurfaceMesh);
     }
 
     GraphicsSceneFileLoadResult result;
     result.kind = GraphicsSceneFileKind::SurfaceMesh;
     result.scene.content = GraphicsScene3DContent::SurfaceMesh;
-    result.scene.surfaceMesh = std::move(mesh);
+    result.scene.surfaceMesh = std::move(*mesh);
     result.scene.meta.retainSurfaceMesh = true;
     setSceneMetadata(result.scene, filePath);
     return result;

@@ -131,6 +131,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/io/GraphicsSceneFileLoader.h
     src/engine/io/GraphicsSceneFileIO.cpp
     src/engine/io/GraphicsSceneFileIO.h
+    src/engine/io/VtkPolyDataGeometry.cpp
+    src/engine/io/VtkPolyDataGeometry.h
     src/engine/io/GraphicsImageFileWriter.cpp
     src/engine/io/GraphicsImageFileWriter.h
     src/engine/chrome/GraphicsEngineChrome.cpp
@@ -367,6 +369,9 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             GraphicsEngine::GraphicsEngine
             Qt6::Test
+            VTK::CommonCore
+            VTK::CommonDataModel
+            VTK::IOXML
     )
     add_test(
         NAME GraphicsEngineSceneFileLoaderTests
