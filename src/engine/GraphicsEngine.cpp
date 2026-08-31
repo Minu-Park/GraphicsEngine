@@ -672,7 +672,6 @@ void GraphicsEngine::setImage(
     }
 
     (void)advanceMeasurementGeneration(QString());
-    const bool hadImage = hasValidImage(m_sceneState);
     const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
     m_hasStandaloneSurfaceGeometryData = false;
     m_hasStandalonePointCloudGeometryData = false;
