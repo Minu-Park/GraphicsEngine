@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add a PG3D (Playground 3D Format) scene save/load path with a format chooser, exact RangeFrame metadata and masks, saved display-mode restoration, optional 3D resources, and an accompanying image; add VTP geometry interchange plus VTI/VTS organized RangeFrame save/load, and export organized Surface3D RangeFrames as triangle PLY when requested.
 - Remove an unused image-state probe from the image presentation path without changing display-mode selection.
 - Bind analysis requests and snapshots to the displayed payload kind, RangeFrame field, result field-descriptor IDs, and source generation so mixed image/RangeFrame scenes and frame patches cannot silently change the measured source during calculation or Histogram recalculation.
 - Keep authoritative source valid/total counts for Projection results so axis summaries cannot replace or double-count the contributing observations.

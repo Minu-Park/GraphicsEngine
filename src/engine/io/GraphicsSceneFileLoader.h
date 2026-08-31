@@ -13,6 +13,7 @@
 enum class GraphicsSceneFileKind
 {
     Unknown,
+    PG3D,
     DepthRaster,
     GocatorRangeCsv,
     PointCloud,

@@ -1,5 +1,6 @@
 #include "engine/GraphicsEngine.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
+#include "engine/io/GraphicsSceneFileIO.h"
 
 #include <QAction>
 #include <QFile>
@@ -231,6 +232,62 @@ private slots:
 
         engine.setImage(GraphicsEngine::Image());
         QVERIFY(!saveAction->isEnabled());
+
+        engine.setPointCloud(makePointCloud());
+        QVERIFY(saveAction->isEnabled());
+
+        engine.clearData();
+        QVERIFY(!saveAction->isEnabled());
+
+        engine.setRangeFrame(makeRangeFrame());
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QVERIFY(saveAction->isEnabled());
+    }
+
+    void loadsPG3DThroughEngine()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+
+        GraphicsScene3D scene;
+        scene.rangeFrame = makeRangeFrame();
+        scene.colorImage = makeColorImage();
+        scene.meta.savedDisplayMode = GraphicsDisplayMode::PointCloud3D;
+        const QString path = directory.filePath(QStringLiteral("scene.pg3d"));
+        const GraphicsSceneFileIO::SaveResult saved = GraphicsSceneFileIO::savePG3D(
+            scene,
+            *scene.colorImage,
+            path);
+        QVERIFY2(saved.success, qPrintable(saved.error));
+
+        GraphicsEngine engine;
+        QSignalSpy finished(&engine, &GraphicsEngine::longTaskFinished);
+        engine.loadFile(saved.filePath);
+        QTRY_COMPARE(finished.count(), 1);
+        QVERIFY(engine.has2DData());
+        QVERIFY(engine.has3DData());
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+        engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+    }
+
+    void loadsVtiThroughEngine()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+
+        GraphicsScene3D scene;
+        scene.rangeFrame = makeRangeFrame();
+        const GraphicsSceneFileIO::SaveResult saved = GraphicsSceneFileIO::saveVti(
+            scene, directory.filePath(QStringLiteral("range.vti")));
+        QVERIFY2(saved.success, qPrintable(saved.error));
+
+        GraphicsEngine engine;
+        QSignalSpy finished(&engine, &GraphicsEngine::longTaskFinished);
+        engine.loadFile(saved.filePath);
+        QTRY_COMPARE(finished.count(), 1);
+        QVERIFY(engine.has3DData());
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
     }
 
     void pointCloudPreferenceSurvivesSurfaceMeshSnapshot()

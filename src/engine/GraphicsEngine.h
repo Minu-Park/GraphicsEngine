@@ -286,8 +286,8 @@ private:
 
     /**
      * @brief Synchronizes mode and Save action availability with current scene data.
-     * @note Save becomes enabled as soon as the image backend owns a displayable
-     *       2D image, before deferred presentation finishes.
+     * @note Save becomes enabled as soon as a saveable 2D or 3D resource is
+     *       accepted, before deferred presentation finishes.
      */
     void updateModeActions();
     void setSettingsPanelVisible(bool visible);
@@ -358,7 +358,10 @@ private:
     /**
      * @brief 현재 활성 2D 화면을 이미지 파일로 저장한다.
      */
-    void saveCurrent2DImage();
+    void saveCurrentData();
+    [[nodiscard]] GraphicsScene3D sceneSnapshotForSave() const;
+    [[nodiscard]] QImage sourceImageForSave() const;
+    [[nodiscard]] QImage imageForSave() const;
     void showAnalysisFromRequest(AnalysisRequest request);
     /**
      * @brief Rebuilds a Histogram from the same accepted source after bin editing.

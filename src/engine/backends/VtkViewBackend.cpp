@@ -13,6 +13,7 @@
 #include <vtkPLYReader.h>
 #include <vtkPolyData.h>
 #include <vtkSTLReader.h>
+#include <vtkCellArray.h>
 
 #include <utility>
 #include <vtkXMLPolyDataReader.h>
@@ -285,6 +286,76 @@ const PointCloudRenderOptions& VtkViewBackend::pointCloudRenderOptions() const n
 void VtkViewBackend::setInitialViewHint(std::optional<InitialView3D> view)
 {
     m_widget->setInitialViewHint(std::move(view));
+}
+
+std::optional<PointCloudData> VtkViewBackend::currentPointCloudData() const
+{
+    if (!m_statusIsPointCloud)
+    {
+        return std::nullopt;
+    }
+    vtkPolyData* data = m_widget->currentPolyData();
+    if (data == nullptr || data->GetNumberOfPoints() <= 0)
+    {
+        return std::nullopt;
+    }
+    PointCloudData cloud;
+    const vtkIdType pointCount = data->GetNumberOfPoints();
+    cloud.xyz.resize(static_cast<std::size_t>(pointCount) * 3U);
+    for (vtkIdType point = 0; point < pointCount; ++point)
+    {
+        double coordinates[3]{};
+        data->GetPoint(point, coordinates);
+        const std::size_t base = static_cast<std::size_t>(point) * 3U;
+        cloud.xyz[base] = static_cast<float>(coordinates[0]);
+        cloud.xyz[base + 1U] = static_cast<float>(coordinates[1]);
+        cloud.xyz[base + 2U] = static_cast<float>(coordinates[2]);
+    }
+    return cloud.isValid() ? std::optional<PointCloudData>(std::move(cloud)) : std::nullopt;
+}
+
+std::optional<SurfaceMeshData> VtkViewBackend::currentSurfaceMeshData() const
+{
+    if (m_statusIsPointCloud)
+    {
+        return std::nullopt;
+    }
+    vtkPolyData* data = m_widget->currentPolyData();
+    if (data == nullptr || data->GetNumberOfPoints() <= 0 || data->GetNumberOfPolys() <= 0)
+    {
+        return std::nullopt;
+    }
+    SurfaceMeshData mesh;
+    const vtkIdType pointCount = data->GetNumberOfPoints();
+    mesh.xyz.resize(static_cast<std::size_t>(pointCount) * 3U);
+    for (vtkIdType point = 0; point < pointCount; ++point)
+    {
+        double coordinates[3]{};
+        data->GetPoint(point, coordinates);
+        const std::size_t base = static_cast<std::size_t>(point) * 3U;
+        mesh.xyz[base] = static_cast<float>(coordinates[0]);
+        mesh.xyz[base + 1U] = static_cast<float>(coordinates[1]);
+        mesh.xyz[base + 2U] = static_cast<float>(coordinates[2]);
+    }
+    vtkIdType count = 0;
+    const vtkIdType* points = nullptr;
+    vtkCellArray* cells = data->GetPolys();
+    while (cells != nullptr && cells->GetNextCell(count, points))
+    {
+        if (count != 3 || points == nullptr)
+        {
+            continue;
+        }
+        mesh.triangles.push_back(static_cast<std::uint32_t>(points[0]));
+        mesh.triangles.push_back(static_cast<std::uint32_t>(points[1]));
+        mesh.triangles.push_back(static_cast<std::uint32_t>(points[2]));
+    }
+    return mesh.isValid() ? std::optional<SurfaceMeshData>(std::move(mesh)) : std::nullopt;
+}
+
+QImage VtkViewBackend::captureImage() const
+{
+    return m_widget->captureImage();
 }
 
 bool VtkViewBackend::loadGeometryFile(const QString& filePath)
