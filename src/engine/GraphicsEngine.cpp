@@ -3021,13 +3021,12 @@ void GraphicsEngine::setPointerStatusText(const QString& text)
 void GraphicsEngine::openFileFromDialog()
 {
     const QString imagePatterns = QStringLiteral("*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.webp");
+    const QString scenePatterns = GraphicsSceneFileLoader::supportedExtensions().join(QLatin1Char(' '));
     const QString fileName = GraphicsEngineFileDialog::openFileName(
         this,
         tr("Load a file"),
         QDir::currentPath(),
-        tr("Supported (%1 *.pg3d *.csv *.ply *.stl *.obj *.vtp *.vti *.vts);;"
-           "Image (%1);;"
-           "3D (*.pg3d *.csv *.ply *.stl *.obj *.vtp *.vti *.vts)").arg(imagePatterns));
+        tr("Supported (%1 %2);;Image (%1);;3D (%2)").arg(imagePatterns, scenePatterns));
 
     if (fileName.isEmpty())
     {

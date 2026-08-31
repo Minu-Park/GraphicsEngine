@@ -20,8 +20,11 @@
 #include <optional>
 #include <functional>
 
+#include <vtkSmartPointer.h>
+
 class QAction;
 class VtkViewWidget;
+class vtkPolyData;
 
 class VtkViewBackend final : public QWidget
 {
@@ -109,5 +112,6 @@ private:
     std::size_t m_statusPointCount = 0;
     std::uint64_t m_geometryLoadSerial = 0;
     std::optional<std::uint64_t> m_activeGeometryLoadToken;
+    vtkSmartPointer<vtkPolyData> m_loadedSourcePolyData;
     bool m_statusIsPointCloud = false;
 };

@@ -1,12 +1,25 @@
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GocatorCsvRangeFrameLoader.h"
+#include "engine/io/VtkPolyDataGeometry.h"
 
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QTemporaryDir>
 #include <QtTest>
+
+#include <vtkCellArray.h>
+#include <vtkFloatArray.h>
+#include <vtkImageData.h>
+#include <vtkPointData.h>
+#include <vtkPoints.h>
+#include <vtkPolyData.h>
+#include <vtkSmartPointer.h>
+#include <vtkXMLImageDataWriter.h>
+
+#include <cmath>
+#include <limits>
 
 class GraphicsSceneFileLoaderTests final : public QObject
 {
@@ -329,6 +342,25 @@ void GraphicsSceneFileLoaderTests::roundTripsVtkXml()
     QCOMPARE(loadedVtp.scene.surfaceMesh->triangles, mesh.triangles);
     QCOMPARE(loadedVtp.scene.surfaceMesh->rgb, mesh.rgb);
     QCOMPARE(loadedVtp.scene.surfaceMesh->scalars, mesh.scalars);
+    QVERIFY(loadedVtp.scene.surfaceMesh->scalarFields.empty());
+
+    auto traversedPolyData = vtkSmartPointer<vtkPolyData>::New();
+    auto traversedPoints = vtkSmartPointer<vtkPoints>::New();
+    traversedPoints->InsertNextPoint(0.0, 0.0, 0.0);
+    traversedPoints->InsertNextPoint(1.0, 0.0, 0.0);
+    traversedPoints->InsertNextPoint(0.0, 1.0, 0.0);
+    traversedPolyData->SetPoints(traversedPoints);
+    auto traversedCells = vtkSmartPointer<vtkCellArray>::New();
+    const vtkIdType triangle[] = {0, 1, 2};
+    traversedCells->InsertNextCell(3, triangle);
+    traversedPolyData->SetPolys(traversedCells);
+    vtkIdType traversedCount = 0;
+    const vtkIdType* traversedIds = nullptr;
+    QVERIFY(traversedCells->GetNextCell(traversedCount, traversedIds) != 0);
+    const std::optional<SurfaceMeshData> traversedMesh =
+        VtkPolyDataGeometry::surfaceMeshFrom(traversedPolyData);
+    QVERIFY(traversedMesh.has_value());
+    QCOMPARE(traversedMesh->triangles, std::vector<std::uint32_t>({0U, 1U, 2U}));
 
     PointCloudData cloud;
     cloud.xyz = {4.0F, 5.0F, 6.0F, 7.0F, 8.0F, 9.0F};
@@ -405,6 +437,67 @@ void GraphicsSceneFileLoaderTests::roundTripsVtkXml()
     QCOMPARE(loadedVts.scene.rangeFrame->xValues, explicitFrame.xValues);
     QCOMPARE(loadedVts.scene.rangeFrame->yValues, explicitFrame.yValues);
     QCOMPARE(loadedVts.scene.rangeFrame->validMask, explicitFrame.validMask);
+
+    RangeFrame emptyMaskFrame = regularFrame;
+    emptyMaskFrame.validMask.clear();
+    GraphicsScene3D emptyMaskScene;
+    emptyMaskScene.rangeFrame = emptyMaskFrame;
+    const GraphicsSceneFileIO::SaveResult savedEmptyMask = GraphicsSceneFileIO::saveVti(
+        emptyMaskScene, directory.filePath(QStringLiteral("empty-mask.vti")));
+    QVERIFY2(savedEmptyMask.success, qPrintable(savedEmptyMask.error));
+    const GraphicsSceneFileLoadResult loadedEmptyMask =
+        GraphicsSceneFileLoader::load(savedEmptyMask.filePath);
+    QVERIFY2(loadedEmptyMask.succeeded(), qPrintable(loadedEmptyMask.diagnostic));
+    QVERIFY(loadedEmptyMask.scene.rangeFrame.has_value());
+    QVERIFY(loadedEmptyMask.scene.rangeFrame->validMask.empty());
+
+    emptyMaskFrame.xValues = explicitFrame.xValues;
+    emptyMaskFrame.yValues = explicitFrame.yValues;
+    emptyMaskScene.rangeFrame = emptyMaskFrame;
+    const GraphicsSceneFileIO::SaveResult savedEmptyVtsMask = GraphicsSceneFileIO::saveVts(
+        emptyMaskScene, directory.filePath(QStringLiteral("empty-mask.vts")));
+    QVERIFY2(savedEmptyVtsMask.success, qPrintable(savedEmptyVtsMask.error));
+    const GraphicsSceneFileLoadResult loadedEmptyVtsMask =
+        GraphicsSceneFileLoader::load(savedEmptyVtsMask.filePath);
+    QVERIFY2(loadedEmptyVtsMask.succeeded(), qPrintable(loadedEmptyVtsMask.diagnostic));
+    QVERIFY(loadedEmptyVtsMask.scene.rangeFrame.has_value());
+    QVERIFY(loadedEmptyVtsMask.scene.rangeFrame->validMask.empty());
+
+    const QString externalVtiPath = directory.filePath(QStringLiteral("external.vti"));
+    auto externalImage = vtkSmartPointer<vtkImageData>::New();
+    externalImage->SetDimensions(2, 1, 1);
+    auto externalRange = vtkSmartPointer<vtkFloatArray>::New();
+    externalRange->SetName("Range");
+    externalRange->InsertNextValue(1.0F);
+    externalRange->InsertNextValue(std::numeric_limits<float>::quiet_NaN());
+    externalImage->GetPointData()->AddArray(externalRange);
+    auto externalWriter = vtkSmartPointer<vtkXMLImageDataWriter>::New();
+    externalWriter->SetFileName(QFile::encodeName(externalVtiPath).constData());
+    externalWriter->SetInputData(externalImage);
+    QVERIFY(externalWriter->Write() != 0);
+    const GraphicsSceneFileLoadResult loadedExternalVti =
+        GraphicsSceneFileLoader::load(externalVtiPath);
+    QVERIFY2(loadedExternalVti.succeeded(), qPrintable(loadedExternalVti.diagnostic));
+    QVERIFY(loadedExternalVti.scene.rangeFrame.has_value());
+    QCOMPARE(loadedExternalVti.scene.rangeFrame->validMask,
+             std::vector<std::uint8_t>({1U, 0U}));
+
+    RangeFrame invalidCoordinateFrame = explicitFrame;
+    invalidCoordinateFrame.xValues[3] = std::numeric_limits<float>::quiet_NaN();
+    invalidCoordinateFrame.yValues[3] = std::numeric_limits<float>::quiet_NaN();
+    GraphicsScene3D invalidCoordinateScene;
+    invalidCoordinateScene.rangeFrame = invalidCoordinateFrame;
+    const GraphicsSceneFileIO::SaveResult savedInvalidCoordinates = GraphicsSceneFileIO::saveVts(
+        invalidCoordinateScene, directory.filePath(QStringLiteral("invalid-xy.vts")));
+    QVERIFY2(savedInvalidCoordinates.success, qPrintable(savedInvalidCoordinates.error));
+    const GraphicsSceneFileLoadResult loadedInvalidCoordinates =
+        GraphicsSceneFileLoader::load(savedInvalidCoordinates.filePath);
+    QVERIFY2(loadedInvalidCoordinates.succeeded(), qPrintable(loadedInvalidCoordinates.diagnostic));
+    QVERIFY(loadedInvalidCoordinates.scene.rangeFrame.has_value());
+    QVERIFY(std::isnan(loadedInvalidCoordinates.scene.rangeFrame->xValues[3]));
+    QVERIFY(std::isnan(loadedInvalidCoordinates.scene.rangeFrame->yValues[3]));
+    QCOMPARE(loadedInvalidCoordinates.scene.rangeFrame->xValues[0],
+             invalidCoordinateFrame.xValues[0]);
 }
 
 void GraphicsSceneFileLoaderTests::rejectsUnsupportedFile()
