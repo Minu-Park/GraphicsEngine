@@ -101,25 +101,6 @@ public:
     [[nodiscard]] const GraphicsFrame& currentFrame() const noexcept;
 
     /**
-     * Updates one named 2D source without exposing device-specific identity to
-     * the engine. The stable ID selects retained viewer state; title is display
-     * metadata and may change independently.
-     */
-    void setSourceImage(const QString& sourceId,
-                        const QImage& image,
-                        const QString& title = QString(),
-                        const QString& sourcePixelText = QString());
-
-    /** Removes one named source. An empty ID addresses the legacy default source. */
-    void removeSource(const QString& sourceId);
-    void setActiveSource(const QString& sourceId);
-    [[nodiscard]] QString activeSource() const;
-
-    /** Selects simultaneous grid presentation or a single-source selector. */
-    void setSourceLayout(GraphicsSourceLayout layout);
-    [[nodiscard]] GraphicsSourceLayout sourceLayout() const noexcept;
-
-    /**
      * @brief organized range 데이터를 받아 현재 채널 기준 2D 이미지로 변환해 표시한다.
      *
      * @param frame
@@ -346,8 +327,6 @@ private:
      */
     void saveCurrentData();
     [[nodiscard]] GraphicsFrame frameSnapshotForSave() const;
-    [[nodiscard]] QImage sourceImageForSave() const;
-    [[nodiscard]] QImage imageForSave() const;
     void showAnalysisFromRequest(AnalysisRequest request);
     /**
      * @brief Rebuilds a Histogram from the same accepted source after bin editing.
