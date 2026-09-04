@@ -77,6 +77,7 @@ private slots:
     void roundTripsGraphicsFrameCombinations_data();
     void roundTripsGraphicsFrameCombinations();
     void derivesSelectedRangeGeometry();
+    void exportsSupportedDerivedFormats();
     void rejectsUnsupportedFile();
 };
 
@@ -192,6 +193,31 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations()
     QCOMPARE(loaded.frame.hasPointCloud(), hasComponent(componentMask, 4));
     QCOMPARE(loaded.frame.hasSurfaceMesh(), hasComponent(componentMask, 8));
     QCOMPARE(loaded.frame.metadata.sourceName, std::string("combination"));
+    if (frame.hasImage())
+    {
+        QVERIFY(loaded.frame.hasImage());
+        QCOMPARE(loaded.frame.image->width, frame.image->width);
+        QCOMPARE(loaded.frame.image->height, frame.image->height);
+        QVERIFY(loaded.frame.image->isValid());
+    }
+    if (frame.hasRangeFrame())
+    {
+        QCOMPARE(loaded.frame.rangeFrame->width, frame.rangeFrame->width);
+        QCOMPARE(loaded.frame.rangeFrame->height, frame.rangeFrame->height);
+        QCOMPARE(loaded.frame.rangeFrame->lengthUnit, frame.rangeFrame->lengthUnit);
+        QVERIFY(loaded.frame.rangeFrame->zValues == frame.rangeFrame->zValues);
+    }
+    if (frame.hasPointCloud())
+    {
+        QCOMPARE(loaded.frame.pointCloud->coordinateUnit, frame.pointCloud->coordinateUnit);
+        QVERIFY(loaded.frame.pointCloud->xyz == frame.pointCloud->xyz);
+    }
+    if (frame.hasSurfaceMesh())
+    {
+        QCOMPARE(loaded.frame.surfaceMesh->coordinateUnit, frame.surfaceMesh->coordinateUnit);
+        QVERIFY(loaded.frame.surfaceMesh->xyz == frame.surfaceMesh->xyz);
+        QVERIFY(loaded.frame.surfaceMesh->triangles == frame.surfaceMesh->triangles);
+    }
 }
 
 void GraphicsSceneFileLoaderTests::derivesSelectedRangeGeometry()
@@ -220,6 +246,80 @@ void GraphicsSceneFileLoaderTests::derivesSelectedRangeGeometry()
     QVERIFY(loadedSurface.frame.hasRangeFrame());
     QVERIFY(loadedSurface.frame.hasSurfaceMesh());
     QVERIFY(!loadedSurface.frame.hasPointCloud());
+}
+
+void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    GraphicsFrame rangeFrame;
+    rangeFrame.setRange(makeRange());
+    const auto vti = GraphicsSceneFileIO::saveVti(
+        rangeFrame, directory.filePath(QStringLiteral("range.vti")));
+    QVERIFY2(vti.success, qPrintable(vti.error));
+    const auto loadedVti = GraphicsSceneFileLoader::load(vti.filePath);
+    QVERIFY(loadedVti.succeeded());
+    QCOMPARE(loadedVti.kind, GraphicsSceneFileKind::DepthRaster);
+    QVERIFY(loadedVti.frame.hasRangeFrame());
+    QVERIFY(loadedVti.frame.rangeFrame->zValues == rangeFrame.rangeFrame->zValues);
+
+    const auto vts = GraphicsSceneFileIO::saveVts(
+        rangeFrame, directory.filePath(QStringLiteral("range.vts")));
+    QVERIFY2(vts.success, qPrintable(vts.error));
+    const auto loadedVts = GraphicsSceneFileLoader::load(vts.filePath);
+    QVERIFY(loadedVts.succeeded());
+    QVERIFY(loadedVts.frame.hasRangeFrame());
+
+    GraphicsFrame pointFrame;
+    pointFrame.setPointCloud(makePointCloud());
+    const auto vtpPoint = GraphicsSceneFileIO::saveVtp(
+        pointFrame, directory.filePath(QStringLiteral("points.vtp")),
+        GraphicsDisplayMode::PointCloud3D);
+    QVERIFY2(vtpPoint.success, qPrintable(vtpPoint.error));
+    const auto loadedPoint = GraphicsSceneFileLoader::load(vtpPoint.filePath);
+    QVERIFY(loadedPoint.succeeded());
+    QCOMPARE(loadedPoint.kind, GraphicsSceneFileKind::PointCloud);
+    QVERIFY(loadedPoint.frame.hasPointCloud());
+    QVERIFY(loadedPoint.frame.pointCloud->xyz == pointFrame.pointCloud->xyz);
+
+    const auto plyPoint = GraphicsSceneFileIO::savePly(
+        pointFrame, directory.filePath(QStringLiteral("points.ply")),
+        GraphicsDisplayMode::PointCloud3D);
+    QVERIFY2(plyPoint.success, qPrintable(plyPoint.error));
+    const auto loadedPlyPoint = GraphicsSceneFileLoader::load(plyPoint.filePath);
+    QVERIFY(loadedPlyPoint.succeeded());
+    QCOMPARE(loadedPlyPoint.kind, GraphicsSceneFileKind::PointCloud);
+    QVERIFY(loadedPlyPoint.frame.hasPointCloud());
+    QVERIFY(loadedPlyPoint.frame.pointCloud->xyz == pointFrame.pointCloud->xyz);
+
+    GraphicsFrame surfaceFrame;
+    surfaceFrame.setSurface(makeSurface());
+    const auto vtpSurface = GraphicsSceneFileIO::saveVtp(
+        surfaceFrame, directory.filePath(QStringLiteral("surface.vtp")),
+        GraphicsDisplayMode::Surface3D);
+    QVERIFY2(vtpSurface.success, qPrintable(vtpSurface.error));
+    const auto loadedSurface = GraphicsSceneFileLoader::load(vtpSurface.filePath);
+    QVERIFY(loadedSurface.succeeded());
+    QCOMPARE(loadedSurface.kind, GraphicsSceneFileKind::SurfaceMesh);
+    QVERIFY(loadedSurface.frame.hasSurfaceMesh());
+    QVERIFY(loadedSurface.frame.surfaceMesh->xyz == surfaceFrame.surfaceMesh->xyz);
+    QVERIFY(loadedSurface.frame.surfaceMesh->triangles == surfaceFrame.surfaceMesh->triangles);
+
+    const auto plySurface = GraphicsSceneFileIO::savePly(
+        surfaceFrame, directory.filePath(QStringLiteral("surface.ply")),
+        GraphicsDisplayMode::Surface3D);
+    QVERIFY2(plySurface.success, qPrintable(plySurface.error));
+    const auto loadedPlySurface = GraphicsSceneFileLoader::load(plySurface.filePath);
+    QVERIFY(loadedPlySurface.succeeded());
+    QCOMPARE(loadedPlySurface.kind, GraphicsSceneFileKind::SurfaceMesh);
+    QVERIFY(loadedPlySurface.frame.hasSurfaceMesh());
+    QVERIFY(loadedPlySurface.frame.surfaceMesh->xyz == surfaceFrame.surfaceMesh->xyz);
+    QVERIFY(loadedPlySurface.frame.surfaceMesh->triangles == surfaceFrame.surfaceMesh->triangles);
+
+    const auto noGeometry = GraphicsSceneFileIO::saveVtp(
+        GraphicsFrame{}, directory.filePath(QStringLiteral("empty.vtp")));
+    QVERIFY(!noGeometry.success);
 }
 
 void GraphicsSceneFileLoaderTests::rejectsUnsupportedFile()
