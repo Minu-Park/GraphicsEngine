@@ -30,6 +30,7 @@ set(CMAKE_AUTOUIC ON)
 set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/engine/GraphicsImage.h
     src/engine/GraphicsFrame.h
+    src/engine/GraphicsFrameAdapter.h
     src/engine/GraphicsPresentation.h
     src/graphics/data/GraphicsData.h
     src/graphics/data/MeasurementField.h
@@ -46,13 +47,15 @@ target_include_directories(GraphicsEngineContracts
 target_sources(GraphicsEngineContracts INTERFACE ${GRAPHICSENGINE_CONTRACT_HEADERS})
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
+    find_package(Threads REQUIRED)
     add_executable(GraphicsEngineFrameContractCompileTests
         tests/GraphicsFrameContractCompileTests.cpp
     )
     target_include_directories(GraphicsEngineFrameContractCompileTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(GraphicsEngineFrameContractCompileTests PRIVATE GraphicsEngine::Contracts)
+    target_link_libraries(GraphicsEngineFrameContractCompileTests
+        PRIVATE GraphicsEngine::Contracts Threads::Threads)
     target_compile_features(GraphicsEngineFrameContractCompileTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineFrameContractCompileTests
         COMMAND GraphicsEngineFrameContractCompileTests)

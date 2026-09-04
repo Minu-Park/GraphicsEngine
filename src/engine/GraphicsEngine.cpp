@@ -653,27 +653,6 @@ void GraphicsEngine::loadFile(const QString& filePath)
     }));
 }
 
-void GraphicsEngine::setImage(
-    const Image& image,
-    const QString& sourcePixelText)
-{
-    if (thread() != QThread::currentThread())
-    {
-        QMetaObject::invokeMethod(this, [this, image, sourcePixelText]()
-        {
-            setImage(image, sourcePixelText);
-        }, Qt::BlockingQueuedConnection);
-        return;
-    }
-    m_imageSourcePixelText = sourcePixelText;
-    GraphicsFrame frame;
-    if (image.isValid())
-    {
-        frame.setImage(image);
-    }
-    setFrame(std::move(frame));
-}
-
 void GraphicsEngine::whenPresentationFinished(std::function<void()> completion)
 {
     if (!completion)
@@ -707,82 +686,6 @@ void GraphicsEngine::whenPresentationFinished(std::function<void()> completion)
     }
 
     m_imageBackend->whenPresented(std::move(completion));
-}
-
-void GraphicsEngine::setRangeFrame(const RangeFrame& frame)
-{
-    if (thread() != QThread::currentThread())
-    {
-        QMetaObject::invokeMethod(this, [this, frame]()
-        {
-            setRangeFrame(frame);
-        }, Qt::BlockingQueuedConnection);
-        return;
-    }
-
-    applyRangeFrame(RangeFrame(frame));
-}
-
-void GraphicsEngine::setRangeFrame(RangeFrame&& frame)
-{
-    if (thread() != QThread::currentThread())
-    {
-        QMetaObject::invokeMethod(this, [this, frame = std::move(frame)]() mutable
-        {
-            setRangeFrame(std::move(frame));
-        }, Qt::BlockingQueuedConnection);
-        return;
-    }
-
-    applyRangeFrame(std::move(frame));
-}
-
-void GraphicsEngine::applyRangeFrame(RangeFrame&& frame)
-{
-    GraphicsFrame next;
-    if (frame.isValid())
-    {
-        next.setRange(std::move(frame));
-    }
-    applyFrame(std::move(next));
-}
-
-void GraphicsEngine::setPointCloud(const PointCloudData& cloud)
-{
-    if (thread() != QThread::currentThread())
-    {
-        QMetaObject::invokeMethod(this, [this, cloud]()
-        {
-            setPointCloud(cloud);
-        }, Qt::BlockingQueuedConnection);
-        return;
-    }
-
-    applyPointCloud(PointCloudData(cloud));
-}
-
-void GraphicsEngine::setPointCloud(PointCloudData&& cloud)
-{
-    if (thread() != QThread::currentThread())
-    {
-        QMetaObject::invokeMethod(this, [this, cloud = std::move(cloud)]() mutable
-        {
-            setPointCloud(std::move(cloud));
-        }, Qt::BlockingQueuedConnection);
-        return;
-    }
-
-    applyPointCloud(std::move(cloud));
-}
-
-void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
-{
-    GraphicsFrame next;
-    if (cloud.isValid())
-    {
-        next.setPointCloud(std::move(cloud));
-    }
-    applyFrame(std::move(next));
 }
 
 bool GraphicsEngine::applyPointCloudFromRangeFrame(const bool notifyTask)

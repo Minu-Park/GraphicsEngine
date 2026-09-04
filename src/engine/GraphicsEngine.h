@@ -85,38 +85,10 @@ public:
 
     void loadFile(const QString& filePath);
 
-    /**
-     * @brief 원본 포맷 메타데이터를 유지한 native 2D 이미지를 표시한다.
-     *
-     * Live camera, frame-grabber, and script-native outputs use this overload.
-     * Its GraphicsImage layout enables validation and manual-zoom ROI tiles.
-     */
-    void setImage(
-        const Image& image,
-        const QString& sourcePixelText = QString());
-
     /** Replaces the complete authoritative payload for the current frame. */
     void setFrame(const GraphicsFrame& frame);
     void setFrame(GraphicsFrame&& frame);
     [[nodiscard]] const GraphicsFrame& currentFrame() const noexcept;
-
-    /**
-     * @brief organized range 데이터를 받아 현재 채널 기준 2D 이미지로 변환해 표시한다.
-     *
-     * @param frame
-     * 센서 공통 내부 포맷으로 정규화된 range frame이다.
-     */
-    void setRangeFrame(const RangeFrame& frame);
-    void setRangeFrame(RangeFrame&& frame);
-
-    /**
-     * @brief point cloud 데이터를 받아 현재 3D backend 표시 상태를 갱신한다.
-     *
-     * @param cloud
-     * engine 내부 공통 point cloud 구조다.
-     */
-    void setPointCloud(const PointCloudData& cloud);
-    void setPointCloud(PointCloudData&& cloud);
 
     /**
      * Submits a sensor-neutral live frame through the engine-owned ingress.
@@ -222,9 +194,7 @@ private:
      * 시스템 다크모드 여부와 무관하게 2D 작업 화면은 흰색 배경을 유지한다.
      */
     void applyLightSurfacePolicy();
-    void applyRangeFrame(RangeFrame&& frame);
     void applyFrame(GraphicsFrame&& frame);
-    void applyPointCloud(PointCloudData&& cloud);
     bool applyPointCloudFromRangeFrame(bool notifyTask = true);
     void presentSurfaceFromRangeFrame(const RangeFrame& frame, bool notifyTask = true);
     void presentPointCloud(const PointCloudData& cloud, bool notifyTask = true);
