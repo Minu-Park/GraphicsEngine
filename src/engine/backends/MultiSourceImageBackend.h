@@ -29,14 +29,9 @@ class MultiSourceImageBackend final : public QWidget
 public:
     explicit MultiSourceImageBackend(QWidget* parent = nullptr);
 
-    void setImage(const QImage& image, const QString& sourcePixelText = QString());
     void setImage(const GraphicsImage& image, const QString& sourcePixelText = QString());
     /** Completes after the active source's pending image has been painted. */
     void whenPresented(std::function<void()> completion);
-    void setSourceImage(const QString& sourceId,
-                        const QString& title,
-                        const QImage& image,
-                        const QString& sourcePixelText = QString());
     void removeSource(const QString& sourceId);
     void setActiveSource(const QString& sourceId);
     [[nodiscard]] QString activeSource() const;
@@ -121,7 +116,6 @@ private:
         QWidget* page = nullptr;
         QLabel* titleLabel = nullptr;
         ImageViewBackend* backend = nullptr;
-        QImage latestImage;
         std::optional<GraphicsImage> latestNativeImage;
         QString latestSourcePixelText;
         bool presentationDirty = false;

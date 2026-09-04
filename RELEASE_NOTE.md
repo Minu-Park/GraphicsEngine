@@ -9,6 +9,8 @@
 - Add a Qt-owned `QImage` adapter that preserves supported native formats and padded row strides, plus explicit coordinate units for point clouds and surface meshes.
 - Write and read PG3D version 3 only; older PG3D versions are rejected.
 - Remove the legacy GraphicsScene3D snapshot/patch bridge; adapters, file loading, processing, and presentation now exchange GraphicsFrame only.
+- Remove the unused named-source image API and QImage ingress; the GraphicsEngine public header is Qt-image-free and image input enters through GraphicsImage/GraphicsFrame.
+- Validate adapter results centrally before they cross the GraphicsFrame publication boundary.
 - Preserve stored surface topology when exporting PLY from mixed scenes.
 - Add a PG3D (Playground 3D Format) scene save/load path with a format chooser, exact RangeFrame metadata and masks, saved display-mode restoration, optional 3D resources, and an accompanying image; add VTP geometry interchange plus VTI/VTS organized RangeFrame save/load, and export organized Surface3D RangeFrames as triangle PLY when requested. Engine Save of a loaded PLY/VTP/OBJ/STL copies RGB, Height, scalar fields, and a complete triangle list from the loaded source polydata without retaining duplicate point or cell arrays. VTI/VTS keep the source ValidMask (including an empty mask) and write invalid VTS samples as NaN; VTK XML writes commit through QSaveFile.
 - Remove an unused image-state probe from the image presentation path without changing display-mode selection.

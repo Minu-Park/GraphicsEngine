@@ -709,92 +709,6 @@ void GraphicsEngine::whenPresentationFinished(std::function<void()> completion)
     m_imageBackend->whenPresented(std::move(completion));
 }
 
-void GraphicsEngine::setSourceImage(const QString& sourceId,
-                                    const QImage& image,
-                                    const QString& title,
-                                    const QString& sourcePixelText)
-{
-    if (sourceId.trimmed().isEmpty())
-    {
-        m_imageSourcePixelText = sourcePixelText;
-        GraphicsFrame frame;
-        frame.setImage(graphicsImageFromQImage(image));
-        setFrame(std::move(frame));
-        return;
-    }
-    if (thread() != QThread::currentThread())
-    {
-        QMetaObject::invokeMethod(this, [this, sourceId, image, title, sourcePixelText]()
-        {
-            setSourceImage(sourceId, image, title, sourcePixelText);
-        }, Qt::BlockingQueuedConnection);
-        return;
-    }
-
-    if (image.isNull())
-    {
-        removeSource(sourceId);
-        return;
-    }
-
-    m_hasStandaloneSurfaceGeometryData = false;
-    m_hasStandalonePointCloudGeometryData = false;
-    m_pointCloudData.reset();
-    m_hasLiveSurfaceMeshData = false;
-    m_sceneState.rangeFrame.reset();
-    m_sceneState.frameMetadata.reset();
-    m_surfaceMeshData.reset();
-    m_surfaceDisplaySource = SurfaceDisplaySource::None;
-    m_surfaceInitialView.reset();
-    m_pointCloudInitialView.reset();
-    m_pointCloudPointCount = 0;
-    m_surfaceMeshPointCount = 0;
-    m_surfaceMeshTriangleCount = 0;
-
-    const QString normalizedSourceId = sourceId.trimmed();
-    (void)advanceMeasurementGeneration(normalizedSourceId);
-    m_imageBackend->setSourceImage(normalizedSourceId, title, image, sourcePixelText);
-    noteViewInput(normalizedSourceId);
-    refreshVisibleBackend();
-}
-
-void GraphicsEngine::removeSource(const QString& sourceId)
-{
-    if (thread() != QThread::currentThread())
-    {
-        QMetaObject::invokeMethod(this, [this, sourceId]()
-        {
-            removeSource(sourceId);
-        }, Qt::BlockingQueuedConnection);
-        return;
-    }
-    (void)advanceMeasurementGeneration(sourceId);
-    m_imageBackend->removeSource(sourceId);
-    m_viewRateSamples.remove(sourceId.trimmed());
-    updateModeActions();
-    refreshStatusBar();
-}
-
-void GraphicsEngine::setActiveSource(const QString& sourceId)
-{
-    m_imageBackend->setActiveSource(sourceId);
-}
-
-QString GraphicsEngine::activeSource() const
-{
-    return m_imageBackend->activeSource();
-}
-
-void GraphicsEngine::setSourceLayout(const GraphicsSourceLayout layout)
-{
-    m_imageBackend->setSourceLayout(layout);
-}
-
-GraphicsSourceLayout GraphicsEngine::sourceLayout() const noexcept
-{
-    return m_imageBackend->sourceLayout();
-}
-
 void GraphicsEngine::setRangeFrame(const RangeFrame& frame)
 {
     if (thread() != QThread::currentThread())
@@ -2335,47 +2249,30 @@ GraphicsFrame GraphicsEngine::frameSnapshotForSave() const
     return frame;
 }
 
-QImage GraphicsEngine::sourceImageForSave() const
-{
-    if (m_imageBackend->hasDisplayableImage())
-    {
-        const QImage image = m_imageBackend->analysisSourceImage();
-        if (!image.isNull())
-        {
-            return image;
-        }
-    }
-    return {};
-}
-
-QImage GraphicsEngine::imageForSave() const
-{
-    if (m_displayMode == GraphicsDisplayMode::Surface3D
-        || m_displayMode == GraphicsDisplayMode::PointCloud3D)
-    {
-        return m_vtkBackend->captureImage();
-    }
-    if ((m_displayMode == GraphicsDisplayMode::Image2D
-         || m_displayMode == GraphicsDisplayMode::Range2D)
-        && m_imageBackend->hasDisplayableImage())
-    {
-        const QImage image = m_imageBackend->analysisSourceImage();
-        if (!image.isNull())
-        {
-            return image;
-        }
-    }
-    const QImage sourceImage = sourceImageForSave();
-    return !sourceImage.isNull()
-        ? sourceImage
-        : (hasThreeDimensionalPayload() ? m_vtkBackend->captureImage() : QImage{});
-}
-
 void GraphicsEngine::saveCurrentData()
 {
     const GraphicsFrame frame = frameSnapshotForSave();
-    const QImage image = imageForSave();
-    const QImage sourceImage = sourceImageForSave();
+    const QImage sourceImage = m_imageBackend->hasDisplayableImage()
+        ? m_imageBackend->analysisSourceImage()
+        : QImage{};
+    QImage image;
+    if (m_displayMode == GraphicsDisplayMode::Surface3D
+        || m_displayMode == GraphicsDisplayMode::PointCloud3D)
+    {
+        image = m_vtkBackend->captureImage();
+    }
+    else if ((m_displayMode == GraphicsDisplayMode::Image2D
+              || m_displayMode == GraphicsDisplayMode::Range2D)
+             && !sourceImage.isNull())
+    {
+        image = sourceImage;
+    }
+    else
+    {
+        image = !sourceImage.isNull()
+            ? sourceImage
+            : (hasThreeDimensionalPayload() ? m_vtkBackend->captureImage() : QImage{});
+    }
     const QImage companionImage = sourceImage.isNull()
         ? image
         : sourceImage;
