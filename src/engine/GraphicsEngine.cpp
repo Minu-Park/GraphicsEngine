@@ -12,6 +12,7 @@
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/GraphicsFileDialog.h"
+#include "engine/GraphicsImageQtAdapter.h"
 #include "engine/GraphicsMessageBox.h"
 #include "engine/range/RangeFramePointCloudBuilder.h"
 #include "engine/settings/GraphicsSettingsPanel.h"
@@ -130,23 +131,19 @@ enum class FileLoadKind
 {
     None,
     Image,
-    GocatorCsv,
-    RangeScene,
-    PG3D
+    Frame
 };
 
 struct FileLoadResult
 {
     FileLoadKind kind = FileLoadKind::None;
     QImage image;
-    std::optional<RangeFrame> rangeFrame;
-    GraphicsSceneFileLoadResult sceneResult;
+    GraphicsFrameFileLoadResult frameResult;
 };
 
 [[nodiscard]] bool hasValidImage(const GraphicsSceneState& sceneData) noexcept
 {
-    return (sceneData.image.has_value() && !sceneData.image->isNull())
-        || (sceneData.nativeImage.has_value() && sceneData.nativeImage->isValid());
+    return sceneData.nativeImage.has_value() && sceneData.nativeImage->isValid();
 }
 
 [[nodiscard]] bool hasValidRangeFrame(const GraphicsSceneState& sceneData) noexcept
@@ -480,18 +477,12 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
 
                 if (success)
                 {
-                    const GraphicsDisplayMode automaticMode = m_hasStandalonePointCloudGeometryData
-                        ? GraphicsDisplayMode::PointCloud3D
-                        : GraphicsDisplayMode::Surface3D;
-                    m_displayMode = m_displayModePreference.has_value()
-                        && sceneSupportsDisplayMode(*m_displayModePreference)
-                        ? *m_displayModePreference
-                        : automaticMode;
+                    applyDisplayModeFallback();
                     noteViewInput();
                 }
                 else
                 {
-                    m_displayMode = fallbackDisplayMode();
+                    qWarning() << "GraphicsEngine geometry load failed; retaining the selected display mode.";
                 }
 
                 refreshVisibleBackend();
@@ -594,39 +585,6 @@ void GraphicsEngine::loadFile(const QString& filePath)
     clearData();
     const std::uint64_t loadSerial = ++m_fileLoadSerial;
 
-    if (QFileInfo(filePath).suffix().compare(QStringLiteral("pg3d"), Qt::CaseInsensitive) == 0)
-    {
-        beginLongTask(tr("Loading PG3D scene..."));
-        auto* watcher = new QFutureWatcher<FileLoadResult>(this);
-        connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this, [this, watcher, loadSerial]()
-        {
-            FileLoadResult result = watcher->result();
-            watcher->deleteLater();
-            if (loadSerial == m_fileLoadSerial
-                && result.kind == FileLoadKind::PG3D
-                && result.sceneResult.succeeded())
-            {
-                const std::optional<GraphicsDisplayMode> savedDisplayMode =
-                    result.sceneResult.scene.meta.savedDisplayMode;
-                setScene3D(std::move(result.sceneResult.scene));
-                if (savedDisplayMode.has_value() && sceneSupportsDisplayMode(*savedDisplayMode))
-                {
-                    setDisplayModeInternal(*savedDisplayMode, false);
-                }
-                resetView();
-            }
-            endLongTask();
-        });
-        watcher->setFuture(QtConcurrent::run([filePath]()
-        {
-            FileLoadResult result;
-            result.kind = FileLoadKind::PG3D;
-            result.sceneResult = GraphicsSceneFileLoader::load(filePath);
-            return result;
-        }));
-        return;
-    }
-
     if (GraphicsInputFileLoader::isImageFile(filePath))
     {
         beginLongTask(tr("Loading image..."));
@@ -638,7 +596,9 @@ void GraphicsEngine::loadFile(const QString& filePath)
 
             if (loadSerial == m_fileLoadSerial && result.kind == FileLoadKind::Image)
             {
-                setImage(result.image);
+                GraphicsFrame frame;
+                frame.setImage(graphicsImageFromQImage(result.image));
+                setFrame(std::move(frame));
                 resetView();
             }
             endLongTask();
@@ -653,172 +613,44 @@ void GraphicsEngine::loadFile(const QString& filePath)
         return;
     }
 
-    if (GraphicsInputFileLoader::isGocatorCsvFile(filePath))
+    if (!GraphicsSceneFileLoader::supportsFile(filePath))
     {
-        beginLongTask(tr("Loading range data..."));
-        auto* watcher = new QFutureWatcher<FileLoadResult>(this);
-        connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this, [this, watcher, loadSerial]()
-        {
-            FileLoadResult result = watcher->result();
-            watcher->deleteLater();
+        qWarning() << "GraphicsEngine cannot load the selected file format." << filePath;
+        return;
+    }
 
-            if (loadSerial == m_fileLoadSerial
-                && result.kind == FileLoadKind::GocatorCsv
-                && result.rangeFrame.has_value())
+    beginLongTask(tr("Loading data..."));
+    auto* watcher = new QFutureWatcher<FileLoadResult>(this);
+    connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this, [this, watcher, loadSerial]()
+    {
+        FileLoadResult result = watcher->result();
+        watcher->deleteLater();
+        if (loadSerial == m_fileLoadSerial
+            && result.kind == FileLoadKind::Frame
+            && result.frameResult.succeeded())
+        {
+            setFrame(std::move(result.frameResult.frame));
+            if (result.frameResult.suggestedDisplayMode.has_value()
+                && sceneSupportsDisplayMode(*result.frameResult.suggestedDisplayMode))
             {
-                setRangeFrame(std::move(*result.rangeFrame));
-                if (m_displayModePreference.has_value()
-                    && sceneSupportsDisplayMode(*m_displayModePreference))
-                {
-                    setDisplayModeInternal(*m_displayModePreference, false);
-                }
-                else
-                {
-                    setDisplayModeInternal(GraphicsDisplayMode::Surface3D, false);
-                }
-                resetView();
+                setDisplayModeInternal(*result.frameResult.suggestedDisplayMode, false);
             }
-            endLongTask();
-        });
-        watcher->setFuture(QtConcurrent::run([filePath]()
-        {
-            FileLoadResult result;
-            result.kind = FileLoadKind::GocatorCsv;
-            result.rangeFrame = GraphicsInputFileLoader::loadGocatorCsv(filePath);
-            return result;
-        }));
-        return;
-    }
-
-    const QString extension = QFileInfo(filePath).suffix().toLower();
-    if (extension == QStringLiteral("vti") || extension == QStringLiteral("vts"))
-    {
-        beginLongTask(tr("Loading range data..."));
-        auto* watcher = new QFutureWatcher<FileLoadResult>(this);
-        connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this, [this, watcher, loadSerial]()
-        {
-            FileLoadResult result = watcher->result();
-            watcher->deleteLater();
-            if (loadSerial == m_fileLoadSerial
-                && result.kind == FileLoadKind::RangeScene
-                && result.sceneResult.succeeded()
-                && result.sceneResult.scene.rangeFrame.has_value())
-            {
-                setRangeFrame(std::move(*result.sceneResult.scene.rangeFrame));
-                if (m_displayModePreference.has_value()
-                    && sceneSupportsDisplayMode(*m_displayModePreference))
-                {
-                    setDisplayModeInternal(*m_displayModePreference, false);
-                }
-                else
-                {
-                    setDisplayModeInternal(GraphicsDisplayMode::Surface3D, false);
-                }
-                resetView();
-            }
-            endLongTask();
-        });
-        watcher->setFuture(QtConcurrent::run([filePath]()
-        {
-            FileLoadResult result;
-            result.kind = FileLoadKind::RangeScene;
-            result.sceneResult = GraphicsSceneFileLoader::load(filePath);
-            return result;
-        }));
-        return;
-    }
-
-    if (VtkViewBackend::canLoadGeometryFile(filePath))
-    {
-        if (m_vtkBackend->loadGeometryFile(filePath))
-        {
-            refreshStatusBar();
+            resetView();
         }
-    }
-}
-
-void GraphicsEngine::setImage(
-    const QImage& image,
-    const QString& sourcePixelText)
-{
-    if (thread() != QThread::currentThread())
-    {
-        QMetaObject::invokeMethod(this, [this, image, sourcePixelText]()
+        else if (loadSerial == m_fileLoadSerial)
         {
-            setImage(image, sourcePixelText);
-        }, Qt::BlockingQueuedConnection);
-        return;
-    }
-
-    (void)advanceMeasurementGeneration(QString());
-    const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
-    m_hasStandaloneSurfaceGeometryData = false;
-    m_hasStandalonePointCloudGeometryData = false;
-    m_pointCloudData.reset();
-    m_hasLiveSurfaceMeshData = false;
-    m_sceneState.rangeFrame.reset();
-    m_sceneState.sceneMeta.reset();
-    m_surfaceMeshData.reset();
-    m_surfaceDisplaySource = SurfaceDisplaySource::None;
-    m_surfaceInitialView.reset();
-    m_pointCloudInitialView.reset();
-    m_pointCloudPointCount = 0;
-    m_surfaceMeshPointCount = 0;
-    m_surfaceMeshTriangleCount = 0;
-    m_imageSourcePixelText = sourcePixelText;
-
-    m_sceneState.image = image;
-    m_sceneState.nativeImage.reset();
-    m_sceneState.imageRegistration = GraphicsImageRegistration::Unspecified;
-    if (image.isNull())
-    {
-        m_sceneState.image.reset();
-        m_imageSourcePixelText.clear();
-        m_imageBackend->setImage(QImage());
-    }
-    else
-    {
-        noteViewInput();
-    }
-
-    if (!hasValidImage(m_sceneState))
-    {
-        if (hasValidRangeFrame(m_sceneState))
-        {
-            m_displayMode = GraphicsDisplayMode::Range2D;
+            qWarning() << "GraphicsEngine failed to load the selected file."
+                       << result.frameResult.diagnostic;
         }
-        else if (hasPointCloudData())
-        {
-            m_displayMode = GraphicsDisplayMode::PointCloud3D;
-        }
-        else
-        {
-            m_displayMode = GraphicsDisplayMode::Image2D;
-        }
-        refreshVisibleBackend();
-        return;
-    }
-
-    if (modeChanged)
+        endLongTask();
+    });
+    watcher->setFuture(QtConcurrent::run([filePath]()
     {
-        m_displayMode = GraphicsDisplayMode::Image2D;
-        refreshVisibleBackend();
-    }
-    else
-    {
-        // Fast path: when the visible mode is already Image2D, update only the
-        // active 2D backend instead of rebuilding the whole engine chrome.
-        if (hasValidImage(m_sceneState))
-        {
-            m_imageBackend->setImage(*m_sceneState.image, m_imageSourcePixelText);
-        }
-        else
-        {
-            m_imageBackend->removeSource(QString());
-        }
-
-        updateModeActions();
-    }
+        FileLoadResult result;
+        result.kind = FileLoadKind::Frame;
+        result.frameResult = GraphicsSceneFileLoader::load(filePath);
+        return result;
+    }));
 }
 
 void GraphicsEngine::setImage(
@@ -833,58 +665,13 @@ void GraphicsEngine::setImage(
         }, Qt::BlockingQueuedConnection);
         return;
     }
-
-    (void)advanceMeasurementGeneration(QString());
-    const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
-    m_hasStandaloneSurfaceGeometryData = false;
-    m_hasStandalonePointCloudGeometryData = false;
-    m_pointCloudData.reset();
-    m_hasLiveSurfaceMeshData = false;
-    m_sceneState.rangeFrame.reset();
-    m_sceneState.sceneMeta.reset();
-    m_surfaceMeshData.reset();
-    m_surfaceDisplaySource = SurfaceDisplaySource::None;
-    m_surfaceInitialView.reset();
-    m_pointCloudInitialView.reset();
-    m_pointCloudPointCount = 0;
-    m_surfaceMeshPointCount = 0;
-    m_surfaceMeshTriangleCount = 0;
-    m_sceneState.image.reset();
-    m_sceneState.nativeImage.reset();
-    m_sceneState.imageRegistration = GraphicsImageRegistration::Unspecified;
-
+    m_imageSourcePixelText = sourcePixelText;
+    GraphicsFrame frame;
     if (image.isValid())
     {
-        m_imageSourcePixelText = sourcePixelText;
-        m_sceneState.nativeImage = image;
-        noteViewInput();
+        frame.setImage(image);
     }
-    else
-    {
-        m_imageSourcePixelText.clear();
-        m_imageBackend->setImage(QImage());
-    }
-
-    if (!hasValidImage(m_sceneState))
-    {
-        m_displayMode = GraphicsDisplayMode::Image2D;
-        refreshVisibleBackend();
-        return;
-    }
-
-    if (modeChanged)
-    {
-        m_displayMode = GraphicsDisplayMode::Image2D;
-        refreshVisibleBackend();
-    }
-    else
-    {
-        if (m_sceneState.nativeImage.has_value())
-        {
-            m_imageBackend->setImage(*m_sceneState.nativeImage, m_imageSourcePixelText);
-        }
-        updateModeActions();
-    }
+    setFrame(std::move(frame));
 }
 
 void GraphicsEngine::whenPresentationFinished(std::function<void()> completion)
@@ -929,7 +716,10 @@ void GraphicsEngine::setSourceImage(const QString& sourceId,
 {
     if (sourceId.trimmed().isEmpty())
     {
-        setImage(image, sourcePixelText);
+        m_imageSourcePixelText = sourcePixelText;
+        GraphicsFrame frame;
+        frame.setImage(graphicsImageFromQImage(image));
+        setFrame(std::move(frame));
         return;
     }
     if (thread() != QThread::currentThread())
@@ -947,13 +737,12 @@ void GraphicsEngine::setSourceImage(const QString& sourceId,
         return;
     }
 
-    const bool modeChanged = m_displayMode != GraphicsDisplayMode::Image2D;
     m_hasStandaloneSurfaceGeometryData = false;
     m_hasStandalonePointCloudGeometryData = false;
     m_pointCloudData.reset();
     m_hasLiveSurfaceMeshData = false;
     m_sceneState.rangeFrame.reset();
-    m_sceneState.sceneMeta.reset();
+    m_sceneState.frameMetadata.reset();
     m_surfaceMeshData.reset();
     m_surfaceDisplaySource = SurfaceDisplaySource::None;
     m_surfaceInitialView.reset();
@@ -966,17 +755,7 @@ void GraphicsEngine::setSourceImage(const QString& sourceId,
     (void)advanceMeasurementGeneration(normalizedSourceId);
     m_imageBackend->setSourceImage(normalizedSourceId, title, image, sourcePixelText);
     noteViewInput(normalizedSourceId);
-    m_displayMode = GraphicsDisplayMode::Image2D;
-    if (modeChanged)
-    {
-        refreshVisibleBackend();
-        emit displayModeChanged(m_displayMode);
-    }
-    else
-    {
-        updateModeActions();
-        refreshStatusBar();
-    }
+    refreshVisibleBackend();
 }
 
 void GraphicsEngine::removeSource(const QString& sourceId)
@@ -1046,79 +825,12 @@ void GraphicsEngine::setRangeFrame(RangeFrame&& frame)
 
 void GraphicsEngine::applyRangeFrame(RangeFrame&& frame)
 {
-    (void)advanceMeasurementGeneration(m_imageBackend->activeSource());
-    const bool hadRange = hasValidRangeFrame(m_sceneState);
-    const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Range2D);
-    m_hasStandaloneSurfaceGeometryData = false;
-    m_hasStandalonePointCloudGeometryData = false;
-    m_pointCloudData.reset();
-    m_hasLiveSurfaceMeshData = false;
-    m_surfaceMeshData.reset();
-    m_surfaceDisplaySource = SurfaceDisplaySource::None;
-    m_surfaceInitialView.reset();
-    m_pointCloudInitialView.reset();
-    m_surfaceMeshPointCount = 0;
-    m_surfaceMeshTriangleCount = 0;
-    m_pointCloudPointCount = 0;
-    m_imageSourcePixelText.clear();
-    m_sceneState.sceneMeta.reset();
+    GraphicsFrame next;
     if (frame.isValid())
     {
-        m_sceneState.rangeFrame = std::move(frame);
-        m_surfaceDisplaySource = SurfaceDisplaySource::RangeFrame;
-        if (!rangeFrameHasChannel(*m_sceneState.rangeFrame, m_activeChannel))
-        {
-            m_activeChannel = RangeFrameChannel::Range;
-        }
-        noteViewInput();
+        next.setRange(std::move(frame));
     }
-    else
-    {
-        m_sceneState.rangeFrame.reset();
-        if (m_surfaceDisplaySource == SurfaceDisplaySource::RangeFrame)
-        {
-            m_surfaceDisplaySource = SurfaceDisplaySource::None;
-        }
-    }
-
-    if (!hasValidRangeFrame(m_sceneState))
-    {
-        if (hasValidImage(m_sceneState))
-        {
-            m_displayMode = GraphicsDisplayMode::Image2D;
-        }
-        else if (hasPointCloudData())
-        {
-            m_displayMode = GraphicsDisplayMode::PointCloud3D;
-        }
-        refreshVisibleBackend();
-        return;
-    }
-
-    if (modeChanged)
-    {
-        m_displayMode = GraphicsDisplayMode::Range2D;
-        refreshVisibleBackend();
-    }
-    else
-    {
-        if (hasValidRangeFrame(m_sceneState))
-        {
-            m_imageBackend->setRangeFrame(*m_sceneState.rangeFrame, m_activeChannel);
-        }
-        else
-        {
-            m_imageBackend->removeSource(QString());
-        }
-
-        if (!hadRange)
-        {
-            updateModeActions();
-        }
-        m_chrome->setSaveImageEnabled(has2DData() || has3DData());
-        refreshStatusBar();
-
-    }
+    applyFrame(std::move(next));
 }
 
 void GraphicsEngine::setPointCloud(const PointCloudData& cloud)
@@ -1151,68 +863,12 @@ void GraphicsEngine::setPointCloud(PointCloudData&& cloud)
 
 void GraphicsEngine::applyPointCloud(PointCloudData&& cloud)
 {
-    const bool wasPointCloudMode = (m_displayMode == GraphicsDisplayMode::PointCloud3D);
-    const bool hadPointCloud = hasPointCloudData();
-    m_hasStandaloneSurfaceGeometryData = false;
-    m_hasStandalonePointCloudGeometryData = false;
-    m_hasLiveSurfaceMeshData = false;
-    m_pointCloudData.reset();
-    m_surfaceMeshData.reset();
-    m_surfaceDisplaySource = SurfaceDisplaySource::None;
-    m_pointCloudInitialView.reset();
-    m_surfaceMeshPointCount = 0;
-    m_surfaceMeshTriangleCount = 0;
-    m_imageSourcePixelText.clear();
-    m_sceneState.sceneMeta.reset();
+    GraphicsFrame next;
     if (cloud.isValid())
     {
-        m_pointCloudPointCount = cloud.xyz.size() / 3U;
-        m_pointCloudData = std::move(cloud);
-        noteViewInput();
+        next.setPointCloud(std::move(cloud));
     }
-    else
-    {
-        m_pointCloudData.reset();
-        m_pointCloudPointCount = 0;
-    }
-    if (m_pointCloudData.has_value())
-    {
-        m_displayMode = GraphicsDisplayMode::PointCloud3D;
-    }
-    else if (hasValidRangeFrame(m_sceneState))
-    {
-        m_displayMode = GraphicsDisplayMode::Surface3D;
-    }
-    else if (hasImageDisplayResource())
-    {
-        m_displayMode = GraphicsDisplayMode::Image2D;
-    }
-
-    if (wasPointCloudMode && m_displayMode == GraphicsDisplayMode::PointCloud3D)
-    {
-        if (m_pointCloudData.has_value())
-        {
-            m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
-            presentPointCloud(*m_pointCloudData);
-        }
-        else
-        {
-            m_vtkBackend->clearData();
-        }
-
-        if (!hadPointCloud)
-        {
-            updateModeActions();
-            refreshStatusBar();
-        }
-        else if (!m_pointCloudData.has_value())
-        {
-            refreshStatusBar();
-        }
-        return;
-    }
-
-    refreshVisibleBackend();
+    applyFrame(std::move(next));
 }
 
 bool GraphicsEngine::applyPointCloudFromRangeFrame(const bool notifyTask)
@@ -1232,34 +888,6 @@ bool GraphicsEngine::applyPointCloudFromRangeFrame(const bool notifyTask)
     {
         endLongTask();
     }
-    if (!cloud.isValid())
-    {
-        m_pointCloudPointCount = 0;
-        m_vtkBackend->clearData();
-        return false;
-    }
-
-    m_pointCloudPointCount = cloud.xyz.size() / 3U;
-    m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
-    presentPointCloud(std::move(cloud), notifyTask);
-    return true;
-}
-
-bool GraphicsEngine::applyPointCloudFromSurfaceMesh(const bool notifyTask)
-{
-    if (!canBuildPointCloudFromSurfaceMesh())
-    {
-        m_pointCloudPointCount = 0;
-        return false;
-    }
-
-    PointCloudData cloud;
-    cloud.xyz = m_surfaceMeshData->xyz;
-    if (!m_surfaceMeshData->rgb.empty())
-    {
-        cloud.rgb = m_surfaceMeshData->rgb;
-    }
-
     if (!cloud.isValid())
     {
         m_pointCloudPointCount = 0;
@@ -1350,34 +978,105 @@ void GraphicsEngine::endLongTask()
     }
 }
 
-void GraphicsEngine::setScene3D(const GraphicsScene3D& scene)
+void GraphicsEngine::setFrame(const GraphicsFrame& frame)
 {
     if (thread() != QThread::currentThread())
     {
-        QMetaObject::invokeMethod(this, [this, scene]()
+        QMetaObject::invokeMethod(this, [this, frame]()
         {
-            setScene3D(scene);
+            setFrame(frame);
         }, Qt::BlockingQueuedConnection);
         return;
     }
 
-    applyScene3D(GraphicsScene3D(scene));
+    applyFrame(GraphicsFrame(frame));
 }
 
-void GraphicsEngine::setScene3D(GraphicsScene3D&& scene)
+void GraphicsEngine::setFrame(GraphicsFrame&& frame)
 {
     if (thread() != QThread::currentThread())
     {
-        QMetaObject::invokeMethod(
-            this,
-            [this, scene = std::move(scene)]() mutable
+        QMetaObject::invokeMethod(this, [this, frame = std::move(frame)]() mutable
         {
-            setScene3D(std::move(scene));
+            setFrame(std::move(frame));
         }, Qt::BlockingQueuedConnection);
         return;
     }
 
-    applyScene3D(std::move(scene));
+    applyFrame(std::move(frame));
+}
+
+const GraphicsFrame& GraphicsEngine::currentFrame() const noexcept
+{
+    return m_currentFrame;
+}
+
+void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
+{
+    if (!frame.isValid())
+    {
+        qWarning() << "GraphicsEngine rejected an invalid GraphicsFrame.";
+        return;
+    }
+
+    const bool hadPayload = currentDisplayHasPayload();
+    const bool previousHasImage = hasValidImage(m_sceneState);
+    const bool previousHasRange = hasValidRangeFrame(m_sceneState);
+    const bool previousHasPointCloud = hasPointCloudData();
+    const bool previousHasSurfaceMesh = hasSurfaceMeshPayload();
+    const bool previousHasIntensity = previousHasRange
+        && rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Intensity);
+    const bool previousHasConfidence = previousHasRange
+        && rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Confidence);
+
+    m_currentFrame = std::move(frame);
+    m_sceneState.frameMetadata = m_currentFrame.metadata;
+    m_sceneState.nativeImage.reset();
+    if (m_currentFrame.image.has_value() && m_currentFrame.image->isValid())
+    {
+        m_sceneState.nativeImage = m_currentFrame.image;
+    }
+
+    m_sceneState.rangeFrame = m_currentFrame.rangeFrame;
+    m_pointCloudData = m_currentFrame.pointCloud;
+    m_surfaceMeshData = m_currentFrame.surfaceMesh;
+    m_pointCloudPointCount = m_pointCloudData.has_value()
+        ? m_pointCloudData->xyz.size() / 3U : 0U;
+    m_surfaceMeshPointCount = m_surfaceMeshData.has_value()
+        ? m_surfaceMeshData->xyz.size() / 3U : 0U;
+    m_surfaceMeshTriangleCount = m_surfaceMeshData.has_value()
+        ? m_surfaceMeshData->triangles.size() / 3U : 0U;
+    m_surfaceDisplaySource = m_surfaceMeshData.has_value()
+        ? SurfaceDisplaySource::SurfaceMesh
+        : (m_sceneState.rangeFrame.has_value()
+            ? SurfaceDisplaySource::RangeFrame
+            : SurfaceDisplaySource::None);
+    m_hasStandaloneSurfaceGeometryData = false;
+    m_hasStandalonePointCloudGeometryData = false;
+    m_hasLiveSurfaceMeshData = false;
+    m_surfaceInitialView = m_currentFrame.surfaceInitialView;
+    m_pointCloudInitialView = m_currentFrame.pointCloudInitialView;
+    m_imageSourcePixelText.clear();
+
+    if (m_sceneState.nativeImage.has_value() || m_sceneState.rangeFrame.has_value())
+    {
+        (void)advanceMeasurementGeneration(m_imageBackend->activeSource());
+    }
+    noteViewInput();
+    applyDisplayModeFallback();
+    refreshVisibleBackend();
+
+    const bool availabilityChanged = previousHasImage != hasValidImage(m_sceneState)
+        || previousHasRange != hasValidRangeFrame(m_sceneState)
+        || previousHasPointCloud != hasPointCloudData()
+        || previousHasSurfaceMesh != hasSurfaceMeshPayload();
+    const bool rangeChannelAvailabilityChanged = hasValidRangeFrame(m_sceneState)
+        && (previousHasIntensity != rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Intensity)
+            || previousHasConfidence != rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Confidence));
+    if (hadPayload && (availabilityChanged || rangeChannelAvailabilityChanged))
+    {
+        updateModeActions();
+    }
 }
 
 bool GraphicsEngine::submitPresentation(
@@ -1619,7 +1318,6 @@ void GraphicsEngine::enqueuePresentationClear()
             return;
         }
 
-        m_lastAutomaticPresentationMode.reset();
         clearData();
     }, Qt::QueuedConnection);
 }
@@ -1652,11 +1350,6 @@ bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
 {
     if (!isVisible())
     {
-        if (std::holds_alternative<QImage>(frame.payload)
-            || std::holds_alternative<GraphicsImage>(frame.payload))
-        {
-            m_lastAutomaticPresentationMode.reset();
-        }
         if (frame.onApplied)
         {
             frame.onApplied();
@@ -1665,41 +1358,14 @@ bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
     }
 
     bool completionArmed = false;
-    if (std::holds_alternative<QImage>(frame.payload))
+    if (frame.payload.isValid())
     {
-        m_lastAutomaticPresentationMode.reset();
-        const QImage& image = std::get<QImage>(frame.payload);
-        if (!image.isNull())
-        {
-            setImage(image);
-            completionArmed = true;
-        }
-    }
-    else if (std::holds_alternative<GraphicsImage>(frame.payload))
-    {
-        m_lastAutomaticPresentationMode.reset();
-        const GraphicsImage& image = std::get<GraphicsImage>(frame.payload);
-        if (image.isValid())
-        {
-            setImage(image);
-            completionArmed = true;
-        }
+        setFrame(std::move(frame.payload));
+        completionArmed = true;
     }
     else
     {
-        setScene3D(std::move(std::get<GraphicsScene3D>(frame.payload)));
-        completionArmed = true;
-    }
-
-    const bool automaticModeAllowed = !m_displayModePreference.has_value()
-        || !sceneSupportsDisplayMode(*m_displayModePreference);
-    if (automaticModeAllowed
-        && frame.automaticDisplayMode.has_value()
-        && (!m_lastAutomaticPresentationMode.has_value()
-            || *m_lastAutomaticPresentationMode != *frame.automaticDisplayMode))
-    {
-        m_lastAutomaticPresentationMode = frame.automaticDisplayMode;
-        setDisplayModeInternal(*frame.automaticDisplayMode, false);
+        qWarning() << "GraphicsEngine rejected an invalid presentation frame.";
     }
 
     if (frame.onApplied)
@@ -1847,345 +1513,6 @@ bool GraphicsEngine::event(QEvent* event)
     return QWidget::event(event);
 }
 
-void GraphicsEngine::applyScene3D(GraphicsScene3D&& scene)
-{
-    if (!acceptsScenePatch(scene))
-    {
-        return;
-    }
-
-    const bool snapshot = scene.updateMode == GraphicsScene3DUpdateMode::Snapshot;
-    const bool hadPayload = currentDisplayHasPayload();
-    const GraphicsDisplayMode previousMode = m_displayMode;
-    const bool previousHasRange = hasValidRangeFrame(m_sceneState);
-    const bool previousHasImage = hasValidImage(m_sceneState);
-    const bool previousHasPointCloud = hasPointCloudData();
-    const bool previousHasSurfaceMesh = hasSurfaceMeshPayload();
-    const bool previousHasGeometry = previousHasRange || previousHasPointCloud || previousHasSurfaceMesh;
-    const bool previousHasIntensity = previousHasRange
-        && rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Intensity);
-    const bool previousHasConfidence = previousHasRange
-        && rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Confidence);
-
-    const bool setsImage = snapshot
-        || hasScene3DContent(scene.content, GraphicsScene3DContent::ColorImage);
-    const bool setsRange = snapshot
-        || hasScene3DContent(scene.content, GraphicsScene3DContent::RangeFrame);
-    const bool setsPointCloud = snapshot
-        || hasScene3DContent(scene.content, GraphicsScene3DContent::PointCloud);
-    const bool setsSurfaceMesh = snapshot
-        || hasScene3DContent(scene.content, GraphicsScene3DContent::SurfaceMesh);
-    const bool updatesImage = setsImage
-        || hasScene3DContent(scene.clearContent, GraphicsScene3DContent::ColorImage);
-    const bool updatesRange = setsRange
-        || hasScene3DContent(scene.clearContent, GraphicsScene3DContent::RangeFrame);
-    const bool updatesPointCloud = setsPointCloud
-        || hasScene3DContent(scene.clearContent, GraphicsScene3DContent::PointCloud);
-    const bool updatesSurfaceMesh = setsSurfaceMesh
-        || hasScene3DContent(scene.clearContent, GraphicsScene3DContent::SurfaceMesh);
-    const bool activeImageUpdated = setsImage
-        && scene.colorImage.has_value()
-        && !scene.colorImage->isNull();
-    const bool activeRangeUpdated = setsRange
-        && scene.rangeFrame.has_value()
-        && scene.rangeFrame->isValid();
-    const bool activePointCloudUpdated = setsPointCloud
-        && scene.pointCloud.has_value()
-        && scene.pointCloud->isValid();
-    const bool activeSurfaceMeshUpdated = setsSurfaceMesh
-        && scene.surfaceMesh.has_value()
-        && scene.surfaceMesh->isValid();
-    const bool beginsGeometryScene = !previousHasGeometry
-        && (activeRangeUpdated || activePointCloudUpdated || activeSurfaceMeshUpdated);
-
-    if (snapshot)
-    {
-        m_sceneState.sceneMeta = scene.meta;
-    }
-    else
-    {
-        if (!m_sceneState.sceneMeta.has_value())
-        {
-            m_sceneState.sceneMeta = GraphicsScene3DMeta{};
-        }
-        GraphicsScene3DMeta& currentMeta = *m_sceneState.sceneMeta;
-        if (!scene.meta.sourceName.empty())
-        {
-            currentMeta.sourceName = scene.meta.sourceName;
-        }
-        if (!scene.meta.cohortId.empty())
-        {
-            currentMeta.cohortId = scene.meta.cohortId;
-        }
-        if (!scene.meta.frameId.empty())
-        {
-            currentMeta.frameId = scene.meta.frameId;
-        }
-        if (scene.meta.frameIndex != 0)
-        {
-            currentMeta.frameIndex = scene.meta.frameIndex;
-        }
-        if (scene.meta.colorRegistration != GraphicsImageRegistration::Unspecified)
-        {
-            currentMeta.colorRegistration = scene.meta.colorRegistration;
-        }
-    }
-
-    m_hasStandaloneSurfaceGeometryData = false;
-    m_hasStandalonePointCloudGeometryData = false;
-
-    if (updatesImage)
-    {
-        m_sceneState.nativeImage.reset();
-        if (activeImageUpdated)
-        {
-            m_sceneState.image = std::move(scene.colorImage);
-            m_sceneState.imageRegistration = scene.meta.colorRegistration;
-        }
-        else
-        {
-            m_sceneState.image.reset();
-            m_sceneState.imageRegistration = GraphicsImageRegistration::Unspecified;
-        }
-        m_imageSourcePixelText.clear();
-    }
-    else if (beginsGeometryScene)
-    {
-        m_sceneState.image.reset();
-        m_sceneState.nativeImage.reset();
-        m_sceneState.imageRegistration = GraphicsImageRegistration::Unspecified;
-        m_imageSourcePixelText.clear();
-    }
-
-    if (updatesRange || updatesSurfaceMesh)
-    {
-        m_surfaceInitialView = scene.surfaceInitialView;
-    }
-    if (updatesRange || updatesPointCloud || updatesSurfaceMesh)
-    {
-        m_pointCloudInitialView = scene.pointCloudInitialView;
-    }
-
-    if (updatesRange)
-    {
-        if (activeRangeUpdated)
-        {
-            m_sceneState.rangeFrame = std::move(scene.rangeFrame);
-            if (!updatesPointCloud)
-            {
-                m_pointCloudData.reset();
-                m_pointCloudPointCount = 0;
-            }
-            if (!activeSurfaceMeshUpdated)
-            {
-                m_surfaceDisplaySource = SurfaceDisplaySource::RangeFrame;
-            }
-            if (!rangeFrameHasChannel(*m_sceneState.rangeFrame, m_activeChannel))
-            {
-                m_activeChannel = RangeFrameChannel::Range;
-            }
-        }
-        else
-        {
-            m_sceneState.rangeFrame.reset();
-            if (m_surfaceDisplaySource == SurfaceDisplaySource::RangeFrame)
-            {
-                m_surfaceDisplaySource = SurfaceDisplaySource::None;
-            }
-            m_surfaceInitialView.reset();
-            if (!updatesPointCloud)
-            {
-                m_pointCloudData.reset();
-                m_pointCloudPointCount = 0;
-            }
-        }
-    }
-
-    if (updatesPointCloud)
-    {
-        if (scene.pointCloud.has_value() && scene.pointCloud->isValid())
-        {
-            m_pointCloudPointCount = scene.pointCloud->xyz.size() / 3U;
-            m_pointCloudData = std::move(scene.pointCloud);
-        }
-        else
-        {
-            m_pointCloudData.reset();
-            m_pointCloudPointCount = 0;
-            m_pointCloudInitialView.reset();
-        }
-    }
-
-    if (updatesSurfaceMesh)
-    {
-        if (activeSurfaceMeshUpdated)
-        {
-            m_surfaceMeshPointCount = scene.surfaceMesh->xyz.size() / 3U;
-            m_surfaceMeshTriangleCount = scene.surfaceMesh->triangles.size() / 3U;
-            m_surfaceDisplaySource = SurfaceDisplaySource::SurfaceMesh;
-            m_surfaceMeshData = std::move(scene.surfaceMesh);
-            m_hasLiveSurfaceMeshData = false;
-        }
-        else
-        {
-            m_surfaceMeshData.reset();
-            m_hasLiveSurfaceMeshData = false;
-            if (m_surfaceDisplaySource == SurfaceDisplaySource::SurfaceMesh)
-            {
-                m_surfaceDisplaySource = SurfaceDisplaySource::None;
-            }
-            m_surfaceInitialView.reset();
-            m_surfaceMeshPointCount = 0;
-            m_surfaceMeshTriangleCount = 0;
-        }
-    }
-
-    if (updatesImage || updatesRange)
-    {
-        // A scene patch can replace an accepted 2D payload without changing
-        // the selected display mode. Advance the analysis identity for every
-        // set/clear of image or RangeFrame data, including mixed scenes.
-        (void)advanceMeasurementGeneration(m_imageBackend->activeSource());
-    }
-
-    if (activeImageUpdated || activeRangeUpdated || activePointCloudUpdated || activeSurfaceMeshUpdated)
-    {
-        noteViewInput();
-    }
-
-    const bool preferredModeSupported = m_displayModePreference.has_value()
-        && sceneSupportsDisplayMode(*m_displayModePreference);
-    if (preferredModeSupported)
-    {
-        m_displayMode = *m_displayModePreference;
-    }
-    else if (activeSurfaceMeshUpdated)
-    {
-        m_displayMode = GraphicsDisplayMode::Surface3D;
-    }
-    else if (activePointCloudUpdated && !activeRangeUpdated)
-    {
-        m_displayMode = GraphicsDisplayMode::PointCloud3D;
-    }
-    else if (activeRangeUpdated)
-    {
-        switch (previousMode)
-        {
-        case GraphicsDisplayMode::Range2D:
-        case GraphicsDisplayMode::Surface3D:
-        case GraphicsDisplayMode::PointCloud3D:
-            m_displayMode = previousMode;
-            break;
-
-        case GraphicsDisplayMode::Image2D:
-            // A newly arriving organized frame with renderable X/Y/Z is a 3D
-            // measurement, not merely a 2D Range preview.  Keep Range2D as
-            // an explicit user-selectable view and preserve an already
-            // selected mode on subsequent live frames.
-            m_displayMode = hasValidImage(m_sceneState)
-                ? GraphicsDisplayMode::Image2D
-                : (canBuildPointCloudFromRangeFrame()
-                    ? GraphicsDisplayMode::Surface3D
-                    : GraphicsDisplayMode::Range2D);
-            break;
-        }
-    }
-    else if (activeImageUpdated)
-    {
-        m_displayMode = GraphicsDisplayMode::Image2D;
-    }
-    else if (!sceneSupportsDisplayMode(m_displayMode))
-    {
-        m_displayMode = fallbackDisplayMode();
-    }
-
-    // A RangeFrame can be valid for the 2D Range view while still lacking
-    // physical X/Y coordinates.  Do not carry a previously selected Surface
-    // mode into that frame: the VTK path requires renderable 3D coordinates.
-    if (!sceneSupportsDisplayMode(m_displayMode))
-    {
-        m_displayMode = fallbackDisplayMode();
-    }
-
-    if (hadPayload && previousMode == m_displayMode && currentDisplayHasPayload())
-    {
-        switch (m_displayMode)
-        {
-        case GraphicsDisplayMode::Image2D:
-            if (activeImageUpdated && hasValidImage(m_sceneState))
-            {
-                m_imageBackend->setImage(*m_sceneState.image, m_imageSourcePixelText);
-            }
-            break;
-
-        case GraphicsDisplayMode::Range2D:
-            if (activeRangeUpdated && hasValidRangeFrame(m_sceneState))
-            {
-                m_imageBackend->setRangeFrame(*m_sceneState.rangeFrame, m_activeChannel);
-            }
-            break;
-
-        case GraphicsDisplayMode::Surface3D:
-            if (activeSurfaceMeshUpdated && hasSurfaceMeshData(m_surfaceMeshData))
-            {
-                m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-                presentSurfaceMesh(*m_surfaceMeshData, false);
-            }
-            else if (activeRangeUpdated && canBuildPointCloudFromRangeFrame())
-            {
-                m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-                presentSurfaceFromRangeFrame(*m_sceneState.rangeFrame, false);
-            }
-            break;
-
-        case GraphicsDisplayMode::PointCloud3D:
-            if (activePointCloudUpdated && m_pointCloudData.has_value())
-            {
-                m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
-                presentPointCloud(*m_pointCloudData, false);
-            }
-            else if (activeRangeUpdated && canBuildPointCloudFromRangeFrame())
-            {
-                applyPointCloudFromRangeFrame(false);
-            }
-            else if (activeSurfaceMeshUpdated && canBuildPointCloudFromSurfaceMesh())
-            {
-                applyPointCloudFromSurfaceMesh(false);
-            }
-            break;
-        }
-
-        const bool availabilityChanged = previousHasImage != hasValidImage(m_sceneState)
-            || previousHasRange != hasValidRangeFrame(m_sceneState)
-            || previousHasPointCloud != hasPointCloudData()
-            || previousHasSurfaceMesh != hasSurfaceMeshPayload();
-        const bool rangeChannelAvailabilityChanged = hasValidRangeFrame(m_sceneState)
-            && (previousHasIntensity != rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Intensity)
-                || previousHasConfidence != rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Confidence));
-        if (availabilityChanged || rangeChannelAvailabilityChanged)
-        {
-            updateModeActions();
-        }
-
-        if (m_displayMode == GraphicsDisplayMode::Image2D
-            || m_displayMode == GraphicsDisplayMode::Range2D)
-        {
-            m_chrome->setSaveImageEnabled(has2DData() || has3DData());
-        }
-        const bool pointCloudHotFrame = m_displayMode == GraphicsDisplayMode::PointCloud3D
-            && (activePointCloudUpdated || activeRangeUpdated || activeSurfaceMeshUpdated)
-            && !availabilityChanged
-            && !rangeChannelAvailabilityChanged;
-        if (!pointCloudHotFrame)
-        {
-            refreshStatusBar();
-        }
-        return;
-    }
-
-    refreshVisibleBackend();
-}
-
 bool GraphicsEngine::setDisplayModeInternal(const GraphicsDisplayMode mode,
                                              const bool rememberPreference)
 {
@@ -2314,10 +1641,9 @@ void GraphicsEngine::clearData()
     }
 
     (void)advanceMeasurementGeneration(QString());
-    const bool modeChanged = (m_displayMode != GraphicsDisplayMode::Image2D);
     ++m_fileLoadSerial;
+    m_currentFrame = {};
     m_sceneState = {};
-    m_displayMode = GraphicsDisplayMode::Image2D;
     m_hasStandaloneSurfaceGeometryData = false;
     m_hasStandalonePointCloudGeometryData = false;
     m_pointCloudData.reset();
@@ -2337,10 +1663,6 @@ void GraphicsEngine::clearData()
     m_cachedFpsText.clear();
     m_lastFpsRefreshMs = -1;
     refreshVisibleBackend();
-    if (modeChanged)
-    {
-        emit displayModeChanged(m_displayMode);
-    }
 }
 
 void GraphicsEngine::resetView()
@@ -2484,10 +1806,6 @@ void GraphicsEngine::refreshVisibleBackend()
             {
                 m_imageBackend->setImage(*m_sceneState.nativeImage, m_imageSourcePixelText);
             }
-            else
-            {
-                m_imageBackend->setImage(*m_sceneState.image, m_imageSourcePixelText);
-            }
         }
         else if (!hasImageDisplayResource())
         {
@@ -2555,10 +1873,6 @@ void GraphicsEngine::refreshVisibleBackend()
         else if (canBuildPointCloudFromRangeFrame())
         {
             applyPointCloudFromRangeFrame();
-        }
-        else if (canBuildPointCloudFromSurfaceMesh())
-        {
-            applyPointCloudFromSurfaceMesh();
         }
         else if (!m_hasStandalonePointCloudGeometryData)
         {
@@ -2709,83 +2023,23 @@ bool GraphicsEngine::hasThreeDimensionalPayload() const noexcept
 
 bool GraphicsEngine::hasImageDisplayResource() const noexcept
 {
-    if (hasValidImage(m_sceneState))
-    {
-        return true;
-    }
-
-    // Named source images are intentionally backend-owned for compatibility.
-    // A scene geometry payload suppresses that cache so stale image state cannot
-    // make Image2D appear available after a scene replacement.
-    return !hasThreeDimensionalPayload() && m_imageBackend->hasAnyDisplayableImage();
-}
-
-bool GraphicsEngine::acceptsScenePatch(const GraphicsScene3D& scene) const
-{
-    if (scene.updateMode != GraphicsScene3DUpdateMode::Patch)
-    {
-        return true;
-    }
-
-    // A resource cannot be both Set and Clear in one patch. Rejecting the
-    // ambiguous operation keeps a malformed producer from partially mutating
-    // a previously accepted frame.
-    if ((scene.content & scene.clearContent) != GraphicsScene3DContent::None)
-    {
-        return false;
-    }
-
-    if (!m_sceneState.sceneMeta.has_value())
-    {
-        return true;
-    }
-
-    const GraphicsScene3DMeta& currentMeta = *m_sceneState.sceneMeta;
-    if (!currentMeta.sourceName.empty()
-        && !scene.meta.sourceName.empty()
-        && currentMeta.sourceName != scene.meta.sourceName)
-    {
-        return false;
-    }
-    if (!currentMeta.cohortId.empty()
-        && !scene.meta.cohortId.empty()
-        && currentMeta.cohortId != scene.meta.cohortId)
-    {
-        return false;
-    }
-    if (!currentMeta.frameId.empty()
-        && !scene.meta.frameId.empty()
-        && currentMeta.frameId != scene.meta.frameId)
-    {
-        return false;
-    }
-    if (currentMeta.frameIndex != 0
-        && scene.meta.frameIndex != 0
-        && scene.meta.frameIndex < currentMeta.frameIndex)
-    {
-        return false;
-    }
-
-    return true;
+    // Image2D is available only when the current scene/frame owns an image.
+    // Backend-retained named sources are not frame assets and must not affect
+    // statusbar mode selection after a frame replacement or clear patch.
+    return hasValidImage(m_sceneState);
 }
 
 bool GraphicsEngine::hasPointCloudData() const noexcept
 {
     return m_pointCloudData.has_value()
         || m_hasStandalonePointCloudGeometryData
-        || canBuildPointCloudFromRangeFrame()
-        || canBuildPointCloudFromSurfaceMesh();
+        || canBuildPointCloudFromRangeFrame();
 }
 
 bool GraphicsEngine::canBuildPointCloudFromRangeFrame() const noexcept
 {
     return m_sceneState.rangeFrame.has_value()
         && RangeFramePointCloudBuilder::canBuild(*m_sceneState.rangeFrame);
-}
-
-bool GraphicsEngine::canBuildPointCloudFromSurfaceMesh() const noexcept
-{
-    return hasSurfaceMeshData(m_surfaceMeshData);
 }
 
 bool GraphicsEngine::hasSurfaceMeshPayload() const noexcept
@@ -2812,26 +2066,37 @@ bool GraphicsEngine::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) co
     return false;
 }
 
-GraphicsDisplayMode GraphicsEngine::fallbackDisplayMode() const noexcept
+void GraphicsEngine::applyDisplayModeFallback()
 {
-    if (hasImageDisplayResource())
+    if (sceneSupportsDisplayMode(m_displayMode))
     {
-        return GraphicsDisplayMode::Image2D;
-    }
-    if (hasValidRangeFrame(m_sceneState))
-    {
-        return GraphicsDisplayMode::Range2D;
-    }
-    if (hasSurfaceMeshPayload() || m_hasStandaloneSurfaceGeometryData)
-    {
-        return GraphicsDisplayMode::Surface3D;
-    }
-    if (hasPointCloudData())
-    {
-        return GraphicsDisplayMode::PointCloud3D;
+        return;
     }
 
-    return GraphicsDisplayMode::Image2D;
+    const GraphicsDisplayMode previousMode = m_displayMode;
+    constexpr GraphicsDisplayMode priority[] = {
+        GraphicsDisplayMode::Image2D,
+        GraphicsDisplayMode::Range2D,
+        GraphicsDisplayMode::PointCloud3D,
+        GraphicsDisplayMode::Surface3D};
+    for (const GraphicsDisplayMode candidate : priority)
+    {
+        if (sceneSupportsDisplayMode(candidate))
+        {
+            m_displayMode = candidate;
+            qWarning() << "GraphicsEngine selected the first available display mode after the current mode became unavailable."
+                       << "previous=" << static_cast<int>(previousMode)
+                       << "selected=" << static_cast<int>(candidate);
+            if (previousMode != candidate)
+            {
+                emit displayModeChanged(candidate);
+            }
+            return;
+        }
+    }
+
+    qWarning() << "GraphicsEngine has no displayable payload for the selected display mode."
+               << static_cast<int>(previousMode);
 }
 
 void GraphicsEngine::noteViewInput(const QString& sourceId)
@@ -2867,7 +2132,7 @@ QString GraphicsEngine::statusSummaryText() const
     if (m_displayMode == GraphicsDisplayMode::PointCloud3D && hasPointCloudData())
     {
         if (m_sceneState.rangeFrame.has_value()
-            && m_sceneState.rangeFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::ImagePixels)
+            && m_sceneState.rangeFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid)
         {
             return tr("%1 pts (1 µm pixel grid)").arg(m_pointCloudPointCount);
         }
@@ -2875,7 +2140,7 @@ QString GraphicsEngine::statusSummaryText() const
     }
     if (m_displayMode == GraphicsDisplayMode::Surface3D
         && m_sceneState.rangeFrame.has_value()
-        && m_sceneState.rangeFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::ImagePixels)
+        && m_sceneState.rangeFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid)
     {
         return tr("%1x%2 (1 µm pixel grid)")
             .arg(m_sceneState.rangeFrame->width)
@@ -3036,54 +2301,42 @@ void GraphicsEngine::openFileFromDialog()
     loadFile(fileName);
 }
 
-GraphicsScene3D GraphicsEngine::sceneSnapshotForSave() const
+GraphicsFrame GraphicsEngine::frameSnapshotForSave() const
 {
-    GraphicsScene3D scene;
-    scene.content = GraphicsScene3DContent::None;
-    scene.meta = m_sceneState.sceneMeta.value_or(GraphicsScene3DMeta{});
-    scene.meta.savedDisplayMode = m_displayMode;
-    scene.surfaceInitialView = m_surfaceInitialView;
-    scene.pointCloudInitialView = m_pointCloudInitialView;
+    GraphicsFrame frame = m_currentFrame;
+    frame.surfaceInitialView = m_surfaceInitialView;
+    frame.pointCloudInitialView = m_pointCloudInitialView;
     if (m_sceneState.rangeFrame.has_value() && m_sceneState.rangeFrame->isValid())
     {
-        scene.rangeFrame = m_sceneState.rangeFrame;
-        scene.content = scene.content | GraphicsScene3DContent::RangeFrame;
+        frame.rangeFrame = m_sceneState.rangeFrame;
     }
     if (m_pointCloudData.has_value() && m_pointCloudData->isValid())
     {
-        scene.pointCloud = m_pointCloudData;
-        scene.content = scene.content | GraphicsScene3DContent::PointCloud;
+        frame.pointCloud = m_pointCloudData;
     }
     if (m_surfaceMeshData.has_value() && m_surfaceMeshData->isValid())
     {
-        scene.surfaceMesh = m_surfaceMeshData;
-        scene.content = scene.content | GraphicsScene3DContent::SurfaceMesh;
+        frame.surfaceMesh = m_surfaceMeshData;
     }
     if (m_hasStandalonePointCloudGeometryData)
     {
         if (const auto cloud = m_vtkBackend->currentPointCloudData(); cloud.has_value())
         {
-            scene.pointCloud = cloud;
-            scene.content = scene.content | GraphicsScene3DContent::PointCloud;
+            frame.pointCloud = cloud;
         }
     }
     if (m_hasStandaloneSurfaceGeometryData)
     {
         if (const auto mesh = m_vtkBackend->currentSurfaceMeshData(); mesh.has_value())
         {
-            scene.surfaceMesh = mesh;
-            scene.content = scene.content | GraphicsScene3DContent::SurfaceMesh;
+            frame.surfaceMesh = mesh;
         }
     }
-    return scene;
+    return frame;
 }
 
 QImage GraphicsEngine::sourceImageForSave() const
 {
-    if (m_sceneState.image.has_value() && !m_sceneState.image->isNull())
-    {
-        return *m_sceneState.image;
-    }
     if (m_imageBackend->hasDisplayableImage())
     {
         const QImage image = m_imageBackend->analysisSourceImage();
@@ -3120,13 +2373,13 @@ QImage GraphicsEngine::imageForSave() const
 
 void GraphicsEngine::saveCurrentData()
 {
-    const GraphicsScene3D scene = sceneSnapshotForSave();
+    const GraphicsFrame frame = frameSnapshotForSave();
     const QImage image = imageForSave();
     const QImage sourceImage = sourceImageForSave();
     const QImage companionImage = sourceImage.isNull()
         ? image
         : sourceImage;
-    if (scene.content == GraphicsScene3DContent::None && image.isNull())
+    if (!frame.isValid() && image.isNull())
     {
         return;
     }
@@ -3141,24 +2394,24 @@ void GraphicsEngine::saveCurrentData()
             filters << imageFilter;
         }
     }
-    const bool hasPlyExport = scene.surfaceMesh.has_value()
-        || scene.pointCloud.has_value()
-        || (scene.rangeFrame.has_value() && canBuildPointCloudFromRangeFrame());
+    const bool hasPlyExport = frame.surfaceMesh.has_value()
+        || frame.pointCloud.has_value()
+        || (frame.rangeFrame.has_value() && canBuildPointCloudFromRangeFrame());
     if (hasPlyExport)
     {
         filters << tr("PLY (ASCII 3D) (*.ply)");
         filters << tr("VTP (VTK XML PolyData) (*.vtp)");
     }
-    const bool hasRangeExport = scene.rangeFrame.has_value()
-        && scene.rangeFrame->isValid()
-        && RangeFramePointCloudBuilder::canBuild(*scene.rangeFrame);
+    const bool hasRangeExport = frame.rangeFrame.has_value()
+        && frame.rangeFrame->isValid()
+        && RangeFramePointCloudBuilder::canBuild(*frame.rangeFrame);
     if (hasRangeExport)
     {
         filters << tr("VTS (VTK XML StructuredGrid) (*.vts)");
-        if (scene.rangeFrame->xValues.empty() && scene.rangeFrame->yValues.empty()
-            && std::isfinite(scene.rangeFrame->xScale)
-            && std::isfinite(scene.rangeFrame->yScale)
-            && scene.rangeFrame->xScale > 0.0 && scene.rangeFrame->yScale > 0.0)
+        if (frame.rangeFrame->xValues.empty() && frame.rangeFrame->yValues.empty()
+            && std::isfinite(frame.rangeFrame->xScale)
+            && std::isfinite(frame.rangeFrame->yScale)
+            && frame.rangeFrame->xScale > 0.0 && frame.rangeFrame->yScale > 0.0)
         {
             filters << tr("VTI (VTK XML ImageData) (*.vti)");
         }
@@ -3179,23 +2432,23 @@ void GraphicsEngine::saveCurrentData()
     GraphicsImageFileWriter::SaveResult imageResult;
     if (extension.isEmpty() || extension == QStringLiteral("pg3d"))
     {
-        sceneResult = GraphicsSceneFileIO::savePG3D(scene, companionImage, selectedPath);
+        sceneResult = GraphicsSceneFileIO::savePG3D(frame, companionImage, selectedPath, m_displayMode);
     }
     else if (extension == QStringLiteral("ply"))
     {
-        sceneResult = GraphicsSceneFileIO::savePly(scene, selectedPath, m_displayMode);
+        sceneResult = GraphicsSceneFileIO::savePly(frame, selectedPath, m_displayMode);
     }
     else if (extension == QStringLiteral("vtp"))
     {
-        sceneResult = GraphicsSceneFileIO::saveVtp(scene, selectedPath, m_displayMode);
+        sceneResult = GraphicsSceneFileIO::saveVtp(frame, selectedPath, m_displayMode);
     }
     else if (extension == QStringLiteral("vti"))
     {
-        sceneResult = GraphicsSceneFileIO::saveVti(scene, selectedPath);
+        sceneResult = GraphicsSceneFileIO::saveVti(frame, selectedPath);
     }
     else if (extension == QStringLiteral("vts"))
     {
-        sceneResult = GraphicsSceneFileIO::saveVts(scene, selectedPath);
+        sceneResult = GraphicsSceneFileIO::saveVts(frame, selectedPath);
     }
     else if (!image.isNull() && GraphicsImageFileWriter::isSupportedExtension(extension))
     {
@@ -3252,8 +2505,8 @@ std::optional<MeasurementSnapshot> GraphicsEngine::captureAnalysisSnapshot(
         m_imageBackend->analysisSourceKind());
     if (sourceKind == AnalysisSourceKind::RangeFrame)
     {
-        if (!m_sceneState.rangeFrame.has_value()
-            || m_imageBackend->analysisSourceKind() != AnalysisSourceKind::RangeFrame)
+        if (m_displayMode != GraphicsDisplayMode::Range2D
+            || !hasValidRangeFrame(m_sceneState))
         {
             return std::nullopt;
         }
@@ -3276,29 +2529,17 @@ std::optional<MeasurementSnapshot> GraphicsEngine::captureAnalysisSnapshot(
             channel);
     }
 
-    if (m_imageBackend->analysisSourceKind() != AnalysisSourceKind::Image)
+    if (m_displayMode != GraphicsDisplayMode::Image2D || !hasValidImage(m_sceneState))
     {
         return std::nullopt;
     }
 
-    const std::optional<GraphicsImage> nativeImage =
-        m_imageBackend->analysisSourceNativeImage();
-    if (nativeImage.has_value())
+    if (m_sceneState.nativeImage.has_value() && m_sceneState.nativeImage->isValid())
     {
         return MeasurementSnapshot::fromGraphicsImage(
             sourceId,
             generation,
-            *nativeImage,
-            m_imageSourcePixelText);
-    }
-
-    const QImage image = m_imageBackend->analysisSourceImage();
-    if (!image.isNull())
-    {
-        return MeasurementSnapshot::fromImage(
-            sourceId,
-            generation,
-            image,
+            *m_sceneState.nativeImage,
             m_imageSourcePixelText);
     }
 

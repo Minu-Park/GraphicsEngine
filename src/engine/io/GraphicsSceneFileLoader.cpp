@@ -1,6 +1,8 @@
 #include "GraphicsSceneFileLoader.h"
 
-#include "GocatorCsvRangeFrameLoader.h"
+#include "engine/GraphicsImageQtAdapter.h"
+
+#include "engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.h"
 #include "GraphicsSceneFileIO.h"
 #include "VtkPolyDataGeometry.h"
 
@@ -71,24 +73,24 @@ QString extensionOf(const QString& path)
     return QFileInfo(path).suffix().toLower();
 }
 
-GraphicsSceneFileLoadResult failure(
+GraphicsFrameFileLoadResult failure(
     const GraphicsSceneFileError error,
     const QString& diagnostic,
     const GraphicsSceneFileKind kind = GraphicsSceneFileKind::Unknown)
 {
-    GraphicsSceneFileLoadResult result;
+    GraphicsFrameFileLoadResult result;
     result.error = error;
     result.kind = kind;
     result.diagnostic = diagnostic;
     return result;
 }
 
-void setSceneMetadata(GraphicsScene3D& scene, const QString& path)
+void setFrameMetadata(GraphicsFrame& frame, const QString& path)
 {
     const QFileInfo info(path);
-    scene.meta.sourceName = info.absoluteFilePath().toStdString();
-    scene.meta.cohortId = info.absoluteFilePath().toStdString();
-    scene.meta.frameId = info.baseName().toStdString();
+    frame.metadata.sourceName = info.absoluteFilePath().toStdString();
+    frame.metadata.cohortId = info.absoluteFilePath().toStdString();
+    frame.metadata.frameId = info.baseName().toStdString();
 }
 
 bool plyHeaderDeclaresPointCloud(const QString& filePath)
@@ -183,7 +185,7 @@ vtkSmartPointer<vtkPolyData> readGeometry(
     return output;
 }
 
-GraphicsSceneFileLoadResult loadGeometry(const QString& filePath)
+GraphicsFrameFileLoadResult loadGeometry(const QString& filePath)
 {
     GraphicsSceneFileError readError = GraphicsSceneFileError::None;
     QString diagnostic;
@@ -207,11 +209,10 @@ GraphicsSceneFileLoadResult loadGeometry(const QString& filePath)
                             GraphicsSceneFileKind::PointCloud);
         }
 
-        GraphicsSceneFileLoadResult result;
+        GraphicsFrameFileLoadResult result;
         result.kind = GraphicsSceneFileKind::PointCloud;
-        result.scene.content = GraphicsScene3DContent::PointCloud;
-        result.scene.pointCloud = std::move(*cloud);
-        setSceneMetadata(result.scene, filePath);
+        result.frame.pointCloud = std::move(*cloud);
+        setFrameMetadata(result.frame, filePath);
         return result;
     }
 
@@ -229,12 +230,10 @@ GraphicsSceneFileLoadResult loadGeometry(const QString& filePath)
                         GraphicsSceneFileKind::SurfaceMesh);
     }
 
-    GraphicsSceneFileLoadResult result;
+    GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::SurfaceMesh;
-    result.scene.content = GraphicsScene3DContent::SurfaceMesh;
-    result.scene.surfaceMesh = std::move(*mesh);
-    result.scene.meta.retainSurfaceMesh = true;
-    setSceneMetadata(result.scene, filePath);
+    result.frame.surfaceMesh = std::move(*mesh);
+    setFrameMetadata(result.frame, filePath);
     return result;
 }
 
@@ -275,7 +274,7 @@ bool readPgmToken(QFile& file, QByteArray& token)
     return true;
 }
 
-GraphicsSceneFileLoadResult loadPgmRaster(
+GraphicsFrameFileLoadResult loadPgmRaster(
     const QString& filePath,
     const DepthRasterImportOptions& options)
 {
@@ -418,11 +417,10 @@ GraphicsSceneFileLoadResult loadPgmRaster(
         frame.rangeRaw[index] = static_cast<std::uint16_t>(raw);
     }
 
-    GraphicsSceneFileLoadResult result;
+    GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::DepthRaster;
-    result.scene.content = GraphicsScene3DContent::RangeFrame;
-    result.scene.rangeFrame = std::move(frame);
-    setSceneMetadata(result.scene, filePath);
+    result.frame.rangeFrame = std::move(frame);
+    setFrameMetadata(result.frame, filePath);
     return result;
 }
 
@@ -462,7 +460,7 @@ std::uint8_t bitsForScalarType(const int scalarType) noexcept
     }
 }
 
-GraphicsSceneFileLoadResult loadDepthRaster(
+GraphicsFrameFileLoadResult loadDepthRaster(
     const QString& filePath,
     const DepthRasterImportOptions& options)
 {
@@ -579,11 +577,10 @@ GraphicsSceneFileLoadResult loadDepthRaster(
         }
     }
 
-    GraphicsSceneFileLoadResult result;
+    GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::DepthRaster;
-    result.scene.content = GraphicsScene3DContent::RangeFrame;
-    result.scene.rangeFrame = std::move(frame);
-    setSceneMetadata(result.scene, filePath);
+    result.frame.rangeFrame = std::move(frame);
+    setFrameMetadata(result.frame, filePath);
     return result;
 }
 }
@@ -608,7 +605,7 @@ bool GraphicsSceneFileLoader::supportsFile(const QString& filePath)
         || extension == QStringLiteral("pgm") || extension == QStringLiteral("pnm");
 }
 
-GraphicsSceneFileLoadResult GraphicsSceneFileLoader::load(
+GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
     const QString& filePath,
     const DepthRasterImportOptions& depthOptions)
 {
@@ -628,28 +625,27 @@ GraphicsSceneFileLoadResult GraphicsSceneFileLoader::load(
     }
     if (extension == QStringLiteral("csv"))
     {
-        if (!GocatorCsvRangeFrameLoader::canLoad(filePath))
+        if (!GraphicsThirdPartyRangeCsvAdapter::canLoad(filePath))
         {
             return failure(GraphicsSceneFileError::UnsupportedExtension,
-                            QStringLiteral("Only recognized Gocator range CSV exports are supported."));
+                            QStringLiteral("Only recognized third-party range CSV exports are supported."));
         }
         QString diagnostic;
-        std::optional<RangeFrame> frame = GocatorCsvRangeFrameLoader::load(
+        std::optional<RangeFrame> frame = GraphicsThirdPartyRangeCsvAdapter::load(
             filePath,
-            GocatorCsvRangeFrameLoader::DefaultMaxSamples,
+            GraphicsThirdPartyRangeCsvAdapter::DefaultMaxSamples,
             &diagnostic);
         if (!frame.has_value())
         {
             return failure(GraphicsSceneFileError::DecodeFailed,
-                            QStringLiteral("The Gocator range CSV could not be decoded."),
-                            GraphicsSceneFileKind::GocatorRangeCsv);
+                            QStringLiteral("The third-party range CSV could not be decoded."),
+                            GraphicsSceneFileKind::ThirdPartyRangeCsv);
         }
-        GraphicsSceneFileLoadResult result;
-        result.kind = GraphicsSceneFileKind::GocatorRangeCsv;
-        result.scene.content = GraphicsScene3DContent::RangeFrame;
-        result.scene.rangeFrame = std::move(*frame);
+        GraphicsFrameFileLoadResult result;
+        result.kind = GraphicsSceneFileKind::ThirdPartyRangeCsv;
+        result.frame.rangeFrame = std::move(*frame);
         result.diagnostic = std::move(diagnostic);
-        setSceneMetadata(result.scene, filePath);
+        setFrameMetadata(result.frame, filePath);
         return result;
     }
     if (extension == QStringLiteral("vti"))

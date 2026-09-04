@@ -1,0 +1,1 @@
+#include "GraphicsImageQtAdapter.h"

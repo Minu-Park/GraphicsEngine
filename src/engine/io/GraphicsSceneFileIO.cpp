@@ -1,5 +1,6 @@
 #include "GraphicsSceneFileIO.h"
 
+#include "engine/GraphicsImageQtAdapter.h"
 #include "engine/range/RangeFramePointCloudBuilder.h"
 
 #include <QBuffer>
@@ -41,7 +42,7 @@
 namespace
 {
 constexpr char kMagic[] = "PG3D\0";
-constexpr quint16 kVersion = 2;
+constexpr quint16 kVersion = 3;
 constexpr quint8 kImageFlag = 1U << 0U;
 constexpr quint8 kRangeFlag = 1U << 1U;
 constexpr quint8 kPointCloudFlag = 1U << 2U;
@@ -58,11 +59,11 @@ GraphicsSceneFileIO::SaveResult failure(const QString& error)
     return result;
 }
 
-GraphicsSceneFileLoadResult loadFailure(const GraphicsSceneFileError error,
+GraphicsFrameFileLoadResult loadFailure(const GraphicsSceneFileError error,
                                         const QString& diagnostic,
                                         const GraphicsSceneFileKind kind = GraphicsSceneFileKind::Unknown)
 {
-    GraphicsSceneFileLoadResult result;
+    GraphicsFrameFileLoadResult result;
     result.error = error;
     result.kind = kind;
     result.diagnostic = diagnostic;
@@ -232,7 +233,7 @@ bool readRangeFrame(QDataStream& stream, RangeFrame& frame)
            >> coordinateMode;
     if (stream.status() != QDataStream::Ok || width <= 0 || height <= 0
         || lengthUnit > static_cast<quint8>(GraphicsLengthUnit::Nanometer)
-        || coordinateMode > static_cast<quint8>(RangeFrameXYCoordinateMode::ImagePixels))
+        || coordinateMode > static_cast<quint8>(RangeFrameXYCoordinateMode::ExplicitXY))
     {
         return false;
     }
@@ -427,52 +428,60 @@ bool readView(QDataStream& stream, std::optional<InitialView3D>& view)
     return true;
 }
 
-bool writeMeta(QDataStream& stream, const GraphicsScene3DMeta& meta)
+struct FileMetadata
+{
+    GraphicsFrameMetadata frame;
+    bool retainSurfaceMesh = false;
+    std::optional<GraphicsDisplayMode> savedDisplayMode;
+    quint8 derivedContent = 0U;
+};
+
+bool writeMeta(QDataStream& stream, const FileMetadata& meta)
 {
     const bool hasSavedDisplayMode = meta.savedDisplayMode.has_value();
-    return writeString(stream, meta.sourceName)
-        && writeString(stream, meta.cohortId)
-        && writeString(stream, meta.frameId)
-        && (stream << meta.frameIndex,
+    return writeString(stream, meta.frame.sourceName)
+        && writeString(stream, meta.frame.cohortId)
+        && writeString(stream, meta.frame.frameId)
+        && (stream << meta.frame.frameIndex,
             stream << static_cast<quint8>(meta.retainSurfaceMesh ? 1U : 0U),
-            stream << static_cast<quint8>(meta.colorRegistration),
+            stream << static_cast<quint8>(meta.frame.colorRegistration),
             stream << static_cast<quint8>(hasSavedDisplayMode ? 1U : 0U),
             stream << static_cast<quint8>(hasSavedDisplayMode
                                               ? *meta.savedDisplayMode
                                               : GraphicsDisplayMode::Image2D),
-            stream << static_cast<quint8>(meta.derivedContent),
+            stream << meta.derivedContent,
             stream.status() == QDataStream::Ok);
 }
 
-bool readMeta(QDataStream& stream, GraphicsScene3DMeta& meta)
+bool readMeta(QDataStream& stream, FileMetadata& meta)
 {
     quint8 retainSurfaceMesh = 0;
     quint8 colorRegistration = 0;
     quint8 hasSavedDisplayMode = 0;
     quint8 savedDisplayMode = 0;
     quint8 derivedContent = 0;
-    if (!readString(stream, meta.sourceName)
-        || !readString(stream, meta.cohortId)
-        || !readString(stream, meta.frameId))
+    if (!readString(stream, meta.frame.sourceName)
+        || !readString(stream, meta.frame.cohortId)
+        || !readString(stream, meta.frame.frameId))
     {
         return false;
     }
-    stream >> meta.frameIndex >> retainSurfaceMesh >> colorRegistration
+    stream >> meta.frame.frameIndex >> retainSurfaceMesh >> colorRegistration
            >> hasSavedDisplayMode >> savedDisplayMode >> derivedContent;
     if (stream.status() != QDataStream::Ok || retainSurfaceMesh > 1U
         || colorRegistration > static_cast<quint8>(GraphicsImageRegistration::RangeRegisteredToImage)
         || hasSavedDisplayMode > 1U
         || savedDisplayMode > static_cast<quint8>(GraphicsDisplayMode::PointCloud3D)
-        || (derivedContent & ~static_cast<quint8>(GraphicsScene3DContent::All)) != 0U)
+        || (derivedContent & ~static_cast<quint8>(GraphicsFrameComponent::All)) != 0U)
     {
         return false;
     }
     meta.retainSurfaceMesh = retainSurfaceMesh != 0U;
-    meta.colorRegistration = static_cast<GraphicsImageRegistration>(colorRegistration);
+    meta.frame.colorRegistration = static_cast<GraphicsImageRegistration>(colorRegistration);
     meta.savedDisplayMode = hasSavedDisplayMode
         ? std::optional<GraphicsDisplayMode>(static_cast<GraphicsDisplayMode>(savedDisplayMode))
         : std::nullopt;
-    meta.derivedContent = static_cast<GraphicsScene3DContent>(derivedContent);
+    meta.derivedContent = derivedContent;
     return true;
 }
 
@@ -806,31 +815,31 @@ GraphicsSceneFileIO::SaveResult writeVtkData(Writer* writer,
 }
 
 std::optional<PointCloudData> pointCloudForExport(
-    const GraphicsScene3D& scene,
+    const GraphicsFrame& frame,
     const std::optional<GraphicsDisplayMode> displayMode)
 {
     if (displayMode == GraphicsDisplayMode::Surface3D)
     {
         return std::nullopt;
     }
-    if (scene.pointCloud.has_value() && scene.pointCloud->isValid())
+    if (frame.pointCloud.has_value() && frame.pointCloud->isValid())
     {
-        return scene.pointCloud;
+        return frame.pointCloud;
     }
-    if (scene.rangeFrame.has_value() && scene.rangeFrame->isValid())
+    if (frame.rangeFrame.has_value() && frame.rangeFrame->isValid())
     {
-        PointCloudData cloud = RangeFramePointCloudBuilder::build(*scene.rangeFrame);
+        PointCloudData cloud = RangeFramePointCloudBuilder::build(*frame.rangeFrame);
         if (cloud.isValid())
         {
             return cloud;
         }
     }
-    if (scene.surfaceMesh.has_value() && scene.surfaceMesh->isValid())
+    if (frame.surfaceMesh.has_value() && frame.surfaceMesh->isValid())
     {
         PointCloudData cloud;
-        cloud.xyz = scene.surfaceMesh->xyz;
-        cloud.rgb = scene.surfaceMesh->rgb;
-        cloud.scalarFields = scene.surfaceMesh->scalarFields;
+        cloud.xyz = frame.surfaceMesh->xyz;
+        cloud.rgb = frame.surfaceMesh->rgb;
+        cloud.scalarFields = frame.surfaceMesh->scalarFields;
         if (cloud.isValid())
         {
             return cloud;
@@ -840,20 +849,20 @@ std::optional<PointCloudData> pointCloudForExport(
 }
 
 std::optional<SurfaceMeshData> surfaceForExport(
-    const GraphicsScene3D& scene,
+    const GraphicsFrame& frame,
     const std::optional<GraphicsDisplayMode> displayMode)
 {
     if (displayMode == GraphicsDisplayMode::PointCloud3D)
     {
         return std::nullopt;
     }
-    if (scene.surfaceMesh.has_value() && scene.surfaceMesh->isValid())
+    if (frame.surfaceMesh.has_value() && frame.surfaceMesh->isValid())
     {
-        return scene.surfaceMesh;
+        return frame.surfaceMesh;
     }
-    if (scene.rangeFrame.has_value() && scene.rangeFrame->isValid())
+    if (frame.rangeFrame.has_value() && frame.rangeFrame->isValid())
     {
-        return buildSurfaceMesh(*scene.rangeFrame);
+        return buildSurfaceMesh(*frame.rangeFrame);
     }
     return std::nullopt;
 }
@@ -986,7 +995,7 @@ std::vector<std::uint8_t> vtkRgbValues(vtkPointData* pointData,
     return values;
 }
 
-GraphicsSceneFileLoadResult loadStructuredRange(vtkDataSet* data,
+GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                                                 const int width,
                                                 const int height,
                                                 const double fallbackXScale,
@@ -1025,9 +1034,9 @@ GraphicsSceneFileLoadResult loadStructuredRange(vtkDataSet* data,
     }
     frame.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(static_cast<int>(
         vtkStringField(data->GetFieldData(), kVtkCoordinateModeField).value_or(QStringLiteral("0")).toInt()));
-    if (static_cast<int>(frame.xyCoordinateMode) > static_cast<int>(RangeFrameXYCoordinateMode::ImagePixels))
+    if (static_cast<int>(frame.xyCoordinateMode) > static_cast<int>(RangeFrameXYCoordinateMode::ExplicitXY))
     {
-        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::Physical;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     }
     frame.xScale = vtkDoubleField(data->GetFieldData(), "PlaygroundXScale").value_or(fallbackXScale);
     frame.yScale = vtkDoubleField(data->GetFieldData(), "PlaygroundYScale").value_or(fallbackYScale);
@@ -1100,13 +1109,12 @@ GraphicsSceneFileLoadResult loadStructuredRange(vtkDataSet* data,
                            QStringLiteral("The VTK structured data does not contain a valid RangeFrame."),
                            GraphicsSceneFileKind::DepthRaster);
     }
-    GraphicsSceneFileLoadResult result;
+    GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::DepthRaster;
-    result.scene.content = GraphicsScene3DContent::RangeFrame;
-    result.scene.rangeFrame = std::move(frame);
-    result.scene.meta.sourceName = QFileInfo(filePath).absoluteFilePath().toStdString();
-    result.scene.meta.cohortId = result.scene.meta.sourceName;
-    result.scene.meta.frameId = result.scene.rangeFrame->frameId;
+    result.frame.rangeFrame = std::move(frame);
+    result.frame.metadata.sourceName = QFileInfo(filePath).absoluteFilePath().toStdString();
+    result.frame.metadata.cohortId = result.frame.metadata.sourceName;
+    result.frame.metadata.frameId = result.frame.rangeFrame->frameId;
     return result;
 }
 
@@ -1232,47 +1240,44 @@ GraphicsSceneFileIO::SaveResult saveSurfacePly(const SurfaceMeshData& mesh,
 
 namespace GraphicsSceneFileIO
 {
-SaveResult savePG3D(const GraphicsScene3D& scene, const QImage& colorImage,
-                    const QString& requestedFilePath)
+SaveResult savePG3D(const GraphicsFrame& frame, const QImage& colorImage,
+                    const QString& requestedFilePath,
+                    const std::optional<GraphicsDisplayMode> displayMode)
 {
     if (requestedFilePath.trimmed().isEmpty())
     {
         return failure(QStringLiteral("The destination path is empty."));
     }
 
-    const bool hasRange = scene.rangeFrame.has_value();
-    const bool hasPointCloud = scene.pointCloud.has_value();
-    const bool hasSurfaceMesh = scene.surfaceMesh.has_value();
+    const bool hasRange = frame.rangeFrame.has_value();
+    const bool hasPointCloud = frame.pointCloud.has_value();
+    const bool hasSurfaceMesh = frame.surfaceMesh.has_value();
     std::optional<PointCloudData> derivedPointCloud;
     std::optional<SurfaceMeshData> derivedSurfaceMesh;
-    if (!hasPointCloud && scene.meta.savedDisplayMode == GraphicsDisplayMode::PointCloud3D
-        && hasRange && RangeFramePointCloudBuilder::canBuild(*scene.rangeFrame))
+    if (!hasPointCloud && displayMode == GraphicsDisplayMode::PointCloud3D
+        && hasRange && RangeFramePointCloudBuilder::canBuild(*frame.rangeFrame))
     {
-        PointCloudData cloud = RangeFramePointCloudBuilder::build(*scene.rangeFrame);
+        PointCloudData cloud = RangeFramePointCloudBuilder::build(*frame.rangeFrame);
         if (cloud.isValid())
         {
             derivedPointCloud = std::move(cloud);
         }
     }
-    if (!hasSurfaceMesh && scene.meta.savedDisplayMode == GraphicsDisplayMode::Surface3D
+    if (!hasSurfaceMesh && displayMode == GraphicsDisplayMode::Surface3D
         && hasRange)
     {
-        derivedSurfaceMesh = buildSurfaceMesh(*scene.rangeFrame);
+        derivedSurfaceMesh = buildSurfaceMesh(*frame.rangeFrame);
     }
     const bool writesPointCloud = hasPointCloud || derivedPointCloud.has_value();
     const bool writesSurfaceMesh = hasSurfaceMesh || derivedSurfaceMesh.has_value();
-    GraphicsScene3DMeta meta = scene.meta;
-    if (derivedPointCloud.has_value())
-    {
-        meta.derivedContent = meta.derivedContent | GraphicsScene3DContent::PointCloud;
-    }
-    if (derivedSurfaceMesh.has_value())
-    {
-        meta.derivedContent = meta.derivedContent | GraphicsScene3DContent::SurfaceMesh;
-    }
-    if ((hasRange && !scene.rangeFrame->isValid())
-        || (hasPointCloud && !scene.pointCloud->isValid())
-        || (hasSurfaceMesh && !scene.surfaceMesh->isValid())
+    FileMetadata meta;
+    meta.frame = frame.metadata;
+    meta.savedDisplayMode = displayMode;
+    meta.derivedContent = (derivedPointCloud.has_value() ? kPointCloudFlag : 0U)
+        | (derivedSurfaceMesh.has_value() ? kSurfaceMeshFlag : 0U);
+    if ((hasRange && !frame.rangeFrame->isValid())
+        || (hasPointCloud && !frame.pointCloud->isValid())
+        || (hasSurfaceMesh && !frame.surfaceMesh->isValid())
         || (!hasRange && !writesPointCloud && !writesSurfaceMesh && colorImage.isNull()))
     {
         return failure(QStringLiteral("The scene contains no valid data to save."));
@@ -1307,15 +1312,15 @@ SaveResult savePG3D(const GraphicsScene3D& scene, const QImage& colorImage,
         | (writesSurfaceMesh ? kSurfaceMeshFlag : 0U);
     stream << kVersion << flags;
     if (!writeMeta(stream, meta)
-        || !writeView(stream, scene.surfaceInitialView)
-        || !writeView(stream, scene.pointCloudInitialView)
+        || !writeView(stream, frame.surfaceInitialView)
+        || !writeView(stream, frame.pointCloudInitialView)
         || !writeBlob(stream, imageData, kMaxBlobBytes)
-        || (hasRange && !writeRangeFrame(stream, *scene.rangeFrame))
+        || (hasRange && !writeRangeFrame(stream, *frame.rangeFrame))
         || (writesPointCloud && !writePointCloud(stream, hasPointCloud
-                                                     ? *scene.pointCloud
+                                                     ? *frame.pointCloud
                                                      : *derivedPointCloud))
         || (writesSurfaceMesh && !writeSurfaceMesh(stream, hasSurfaceMesh
-                                                       ? *scene.surfaceMesh
+                                                       ? *frame.surfaceMesh
                                                        : *derivedSurfaceMesh))
         || stream.status() != QDataStream::Ok
         || !file.commit())
@@ -1330,7 +1335,7 @@ SaveResult savePG3D(const GraphicsScene3D& scene, const QImage& colorImage,
     return result;
 }
 
-SaveResult savePly(const GraphicsScene3D& scene,
+SaveResult savePly(const GraphicsFrame& frame,
                    const QString& filePath,
                    const std::optional<GraphicsDisplayMode> displayMode)
 {
@@ -1338,45 +1343,45 @@ SaveResult savePly(const GraphicsScene3D& scene,
     {
         return failure(QStringLiteral("The destination path is empty."));
     }
-    if (scene.surfaceMesh.has_value() && scene.surfaceMesh->isValid())
+    if (frame.surfaceMesh.has_value() && frame.surfaceMesh->isValid())
     {
-        return saveSurfacePly(*scene.surfaceMesh, filePath);
+        return saveSurfacePly(*frame.surfaceMesh, filePath);
     }
     if (displayMode == GraphicsDisplayMode::Surface3D
-        && scene.rangeFrame.has_value()
-        && scene.rangeFrame->isValid())
+        && frame.rangeFrame.has_value()
+        && frame.rangeFrame->isValid())
     {
-        if (const auto mesh = buildSurfaceMesh(*scene.rangeFrame); mesh.has_value())
+        if (const auto mesh = buildSurfaceMesh(*frame.rangeFrame); mesh.has_value())
         {
             return saveSurfacePly(*mesh, filePath);
         }
     }
     if (displayMode == GraphicsDisplayMode::PointCloud3D
-        && scene.rangeFrame.has_value()
-        && scene.rangeFrame->isValid()
-        && !scene.pointCloud.has_value())
+        && frame.rangeFrame.has_value()
+        && frame.rangeFrame->isValid()
+        && !frame.pointCloud.has_value())
     {
-        const PointCloudData cloud = RangeFramePointCloudBuilder::build(*scene.rangeFrame);
+        const PointCloudData cloud = RangeFramePointCloudBuilder::build(*frame.rangeFrame);
         return savePointCloudPly(cloud, filePath);
     }
-    if (scene.pointCloud.has_value() && scene.pointCloud->isValid())
+    if (frame.pointCloud.has_value() && frame.pointCloud->isValid())
     {
-        return savePointCloudPly(*scene.pointCloud, filePath);
+        return savePointCloudPly(*frame.pointCloud, filePath);
     }
-    if (scene.rangeFrame.has_value() && scene.rangeFrame->isValid())
+    if (frame.rangeFrame.has_value() && frame.rangeFrame->isValid())
     {
-        const PointCloudData cloud = RangeFramePointCloudBuilder::build(*scene.rangeFrame);
+        const PointCloudData cloud = RangeFramePointCloudBuilder::build(*frame.rangeFrame);
         return savePointCloudPly(cloud, filePath);
     }
     return failure(QStringLiteral("No exportable 3D geometry is available."));
 }
 
-SaveResult saveVtp(const GraphicsScene3D& scene,
+SaveResult saveVtp(const GraphicsFrame& frame,
                    const QString& filePath,
                    const std::optional<GraphicsDisplayMode> displayMode)
 {
-    const auto mesh = surfaceForExport(scene, displayMode);
-    const auto cloud = pointCloudForExport(scene, displayMode);
+    const auto mesh = surfaceForExport(frame, displayMode);
+    const auto cloud = pointCloudForExport(frame, displayMode);
     if (!mesh.has_value() && !cloud.has_value())
     {
         return failure(QStringLiteral("No exportable 3D geometry is available."));
@@ -1425,14 +1430,14 @@ SaveResult saveVtp(const GraphicsScene3D& scene,
                         QStringLiteral("vtp"));
 }
 
-SaveResult saveVti(const GraphicsScene3D& scene, const QString& filePath)
+SaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& filePath)
 {
-    if (!scene.rangeFrame.has_value() || !scene.rangeFrame->isValid()
-        || !RangeFramePointCloudBuilder::canBuild(*scene.rangeFrame))
+    if (!sourceFrame.rangeFrame.has_value() || !sourceFrame.rangeFrame->isValid()
+        || !RangeFramePointCloudBuilder::canBuild(*sourceFrame.rangeFrame))
     {
         return failure(QStringLiteral("A valid RangeFrame is required for VTI export."));
     }
-    const RangeFrame& frame = *scene.rangeFrame;
+    const RangeFrame& frame = *sourceFrame.rangeFrame;
     if (!frame.xValues.empty() || !frame.yValues.empty()
         || !std::isfinite(frame.xScale) || !std::isfinite(frame.yScale)
         || frame.xScale <= 0.0 || frame.yScale <= 0.0)
@@ -1463,14 +1468,14 @@ SaveResult saveVti(const GraphicsScene3D& scene, const QString& filePath)
                         QStringLiteral("vti"));
 }
 
-SaveResult saveVts(const GraphicsScene3D& scene, const QString& filePath)
+SaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& filePath)
 {
-    if (!scene.rangeFrame.has_value() || !scene.rangeFrame->isValid()
-        || !RangeFramePointCloudBuilder::canBuild(*scene.rangeFrame))
+    if (!sourceFrame.rangeFrame.has_value() || !sourceFrame.rangeFrame->isValid()
+        || !RangeFramePointCloudBuilder::canBuild(*sourceFrame.rangeFrame))
     {
         return failure(QStringLiteral("A valid RangeFrame is required for VTS export."));
     }
-    const RangeFrame& frame = *scene.rangeFrame;
+    const RangeFrame& frame = *sourceFrame.rangeFrame;
     const std::size_t count = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
     auto grid = vtkSmartPointer<vtkStructuredGrid>::New();
@@ -1502,7 +1507,7 @@ SaveResult saveVts(const GraphicsScene3D& scene, const QString& filePath)
                         QStringLiteral("vts"));
 }
 
-GraphicsSceneFileLoadResult loadVti(const QString& filePath)
+GraphicsFrameFileLoadResult loadVti(const QString& filePath)
 {
     auto reader = vtkSmartPointer<vtkXMLImageDataReader>::New();
     const QByteArray encodedPath = QFile::encodeName(filePath);
@@ -1531,7 +1536,7 @@ GraphicsSceneFileLoadResult loadVti(const QString& filePath)
                                spacing[0], spacing[1], origin[0], origin[1], false, filePath);
 }
 
-GraphicsSceneFileLoadResult loadVts(const QString& filePath)
+GraphicsFrameFileLoadResult loadVts(const QString& filePath)
 {
     auto reader = vtkSmartPointer<vtkXMLStructuredGridReader>::New();
     const QByteArray encodedPath = QFile::encodeName(filePath);
@@ -1556,7 +1561,7 @@ GraphicsSceneFileLoadResult loadVts(const QString& filePath)
                                1.0, 1.0, 0.0, 0.0, true, filePath);
 }
 
-GraphicsSceneFileLoadResult loadPG3D(const QString& filePath)
+GraphicsFrameFileLoadResult loadPG3D(const QString& filePath)
 {
     const QFileInfo info(filePath);
     if (!info.exists() || !info.isFile())
@@ -1588,14 +1593,13 @@ GraphicsSceneFileLoadResult loadPG3D(const QString& filePath)
                            QStringLiteral("The PG3D version or flags are unsupported."));
     }
 
-    GraphicsSceneFileLoadResult result;
+    GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::PG3D;
-    result.scene.updateMode = GraphicsScene3DUpdateMode::Snapshot;
-    result.scene.content = GraphicsScene3DContent::None;
+    FileMetadata meta;
     QByteArray imageData;
-    if (!readMeta(stream, result.scene.meta)
-        || !readView(stream, result.scene.surfaceInitialView)
-        || !readView(stream, result.scene.pointCloudInitialView)
+    if (!readMeta(stream, meta)
+        || !readView(stream, result.frame.surfaceInitialView)
+        || !readView(stream, result.frame.pointCloudInitialView)
         || !readBlob(stream, imageData, kMaxBlobBytes))
     {
         return loadFailure(GraphicsSceneFileError::DecodeFailed,
@@ -1614,8 +1618,13 @@ GraphicsSceneFileLoadResult loadPG3D(const QString& filePath)
             return loadFailure(GraphicsSceneFileError::DecodeFailed,
                                QStringLiteral("The PG3D image payload could not be decoded."));
         }
-        result.scene.colorImage = image;
-        result.scene.content = result.scene.content | GraphicsScene3DContent::ColorImage;
+        result.frame.image = graphicsImageFromQImage(image);
+        if (!result.frame.image->isValid())
+        {
+            return loadFailure(GraphicsSceneFileError::InvalidData,
+                               QStringLiteral("The PG3D image payload is invalid."),
+                               GraphicsSceneFileKind::PG3D);
+        }
     }
     if ((flags & kRangeFlag) != 0U)
     {
@@ -1626,8 +1635,7 @@ GraphicsSceneFileLoadResult loadPG3D(const QString& filePath)
                                QStringLiteral("The PG3D RangeFrame payload is invalid."),
                                GraphicsSceneFileKind::PG3D);
         }
-        result.scene.rangeFrame = std::move(frame);
-        result.scene.content = result.scene.content | GraphicsScene3DContent::RangeFrame;
+        result.frame.rangeFrame = std::move(frame);
     }
     if ((flags & kPointCloudFlag) != 0U)
     {
@@ -1638,8 +1646,7 @@ GraphicsSceneFileLoadResult loadPG3D(const QString& filePath)
                                QStringLiteral("The PG3D point-cloud payload is invalid."),
                                GraphicsSceneFileKind::PG3D);
         }
-        result.scene.pointCloud = std::move(cloud);
-        result.scene.content = result.scene.content | GraphicsScene3DContent::PointCloud;
+        result.frame.pointCloud = std::move(cloud);
     }
     if ((flags & kSurfaceMeshFlag) != 0U)
     {
@@ -1650,10 +1657,11 @@ GraphicsSceneFileLoadResult loadPG3D(const QString& filePath)
                                QStringLiteral("The PG3D surface-mesh payload is invalid."),
                                GraphicsSceneFileKind::PG3D);
         }
-        result.scene.surfaceMesh = std::move(mesh);
-        result.scene.content = result.scene.content | GraphicsScene3DContent::SurfaceMesh;
+        result.frame.surfaceMesh = std::move(mesh);
     }
-    if (stream.status() != QDataStream::Ok || result.scene.content == GraphicsScene3DContent::None)
+    result.frame.metadata = std::move(meta.frame);
+    result.suggestedDisplayMode = meta.savedDisplayMode;
+    if (stream.status() != QDataStream::Ok || !result.frame.isValid())
     {
         return loadFailure(GraphicsSceneFileError::InvalidData,
                            QStringLiteral("The PG3D scene contains no valid resources."),

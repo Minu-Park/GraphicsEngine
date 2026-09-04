@@ -6,20 +6,23 @@ GraphicsEngine is a C++17 Qt 6 visualization library for native 2D images, organ
 
 - Validate and display stride-aware `GraphicsImage` payloads.
 - Preserve calibrated `RangeFrame` values while deriving Range2D, point-cloud, or surface presentation.
-- Accept snapshot or explicit patch updates through `GraphicsScene3D`.
+- Accept complete `GraphicsFrame` payloads containing image, range, point-cloud,
+  and surface resources.
 - Admit live frames through bounded Ordered, LatestOnly, or Strict presentation policies.
-- Load supported image, point-cloud, mesh, CSV range, and scalar depth files.
+- Load supported image, point-cloud, mesh, third-party CSV range, and scalar depth files into `GraphicsFrame` values.
 - Save full-resolution 2D images as PNG, TIFF, BMP, JPEG, and available portable-map/WebP/GIF formats.
 - Provide line profile, projection, histogram, statistics, and one rotatable Rectangle analysis region model, plus color and render controls.
 
 ## Requirements
 
 - CMake 3.21 or newer and a C++17 compiler.
-- Qt 6.4 or newer with Gui for the contracts target; the full visualization target additionally requires Widgets, Xml, Concurrent, OpenGL, and OpenGLWidgets.
+- Qt 6.4 or newer for the full visualization target, with Widgets, Xml, Concurrent, OpenGL, and OpenGLWidgets.
 - VTK with the Qt/OpenGL, data-model, rendering, and geometry/image I/O modules requested by `CMakeLists.txt`.
 - OpenMP C++ support for the full visualization target. The contracts target does not export OpenMP.
 - libtiff development files are required for TIFF loading and lossless TIFF saving.
   Set `GRAPHICSENGINE_TIFF_ROOT` or add the installation prefix to `CMAKE_PREFIX_PATH`.
+  If no `TIFF::TIFF` target is found, CMake fetches and builds libtiff v4.7.1 from
+  the official repository under the build tree.
 
 ## Integration
 
@@ -28,7 +31,7 @@ add_subdirectory(path/to/GraphicsEngine GraphicsEngine-build)
 target_link_libraries(consumer PRIVATE GraphicsEngine::GraphicsEngine)
 ```
 
-Consumers that only convert SDK payloads into neutral image or scene values can link `GraphicsEngine::Contracts` instead. It exposes the contract headers and their Qt Core/Gui requirements, but not Qt Widgets, VTK, OpenGL, or OpenMP. The full visualization target consumes the contracts target and retains the presentation dependencies.
+Consumers that only convert SDK payloads into neutral frame values can link `GraphicsEngine::Contracts` instead. It has no Qt, VTK, OpenGL, or OpenMP dependency. The full visualization target consumes the contracts target and retains the presentation dependencies.
 
 The contracts-only configuration does not discover renderer dependencies:
 
@@ -55,7 +58,9 @@ int main(int argc, char* argv[])
 }
 ```
 
-Live producers should submit `GraphicsImage` or `GraphicsScene3D` through `GraphicsPresentationFrame`. `QImage` and direct setter overloads remain available for static imports and compatibility, but they do not carry the complete native layout or admission contract.
+Live producers should submit a `GraphicsFrame` through `GraphicsPresentationFrame`.
+`QImage` remains a file/Qt adapter type; native producers use the Qt-free
+`GraphicsImage` contract.
 
 ## Current Performance Boundaries
 

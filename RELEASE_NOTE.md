@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Build the official libtiff v4.7.1 source automatically only when no usable `TIFF::TIFF` installation is available.
+- Select the first available display mode in deterministic Image2D → Range2D → PointCloud3D → Surface3D order when a replacement frame removes the current mode's source; do not derive PointCloud3D from a surface mesh.
+- Add the Qt-free authoritative `GraphicsFrame` payload and frame-only live presentation contract; derived 3D resources remain caches of an accepted `RangeFrame`.
+- Route file loads through `GraphicsFrameFileLoadResult` and isolate third-party range CSV compatibility under `engine/thirdparty`; `GraphicsEngine` no longer contains vendor-specific file branches.
+- Add a Qt-owned `QImage` adapter that preserves supported native formats and padded row strides, plus explicit coordinate units for point clouds and surface meshes.
+- Write and read PG3D version 3 only; older PG3D versions are rejected.
+- Remove the legacy GraphicsScene3D snapshot/patch bridge; adapters, file loading, processing, and presentation now exchange GraphicsFrame only.
 - Preserve stored surface topology when exporting PLY from mixed scenes.
 - Add a PG3D (Playground 3D Format) scene save/load path with a format chooser, exact RangeFrame metadata and masks, saved display-mode restoration, optional 3D resources, and an accompanying image; add VTP geometry interchange plus VTI/VTS organized RangeFrame save/load, and export organized Surface3D RangeFrames as triangle PLY when requested. Engine Save of a loaded PLY/VTP/OBJ/STL copies RGB, Height, scalar fields, and a complete triangle list from the loaded source polydata without retaining duplicate point or cell arrays. VTI/VTS keep the source ValidMask (including an empty mask) and write invalid VTS samples as NaN; VTK XML writes commit through QSaveFile.
 - Remove an unused image-state probe from the image presentation path without changing display-mode selection.
@@ -49,7 +56,7 @@
 - Made libtiff a required GraphicsEngine build dependency so 8/16-bit TIFF input and lossless TIFF output cannot be silently disabled.
 - Statistics results are now retained in output order as new rows with their local result time; left-click and right-click target the full output row, right-clicking a row provides Delete for that row, and Clear removes all retained entries.
 - Exposed completed native-tile presentation state to the status chrome so consumers can distinguish the active tiled path from Fit and full-image presentation without introducing a mode toggle.
-- Added deterministic offscreen coverage for source-qualified analysis tabs and statistics entries with equal region IDs, plus a mixed scene patch that sets, keeps, and clears distinct resources atomically.
+- Added deterministic offscreen coverage for source-qualified analysis tabs and statistics entries with equal region IDs, plus complete GraphicsFrame replacement coverage that clears omitted resources atomically.
 - Made Graphics Settings form controls expand into the available panel width when no camera data is present.
 - Enabled the 2D Save action immediately when `setImage()` accepts a displayable QImage or native image, including deferred presentation paths.
 - Routed 2D save result messages through a host presenter, retaining a plain Qt fallback for standalone module use.
@@ -130,4 +137,4 @@
 - Depth raster import applies explicit XY pitch and Z scale/offset parameters, rejects multi-plane or multi-channel input, and preserves invalid samples through the neutral `RangeFrame` contract.
 - Range CSV import now streams rows instead of retaining the complete text file, and caps offline range scenes at two million samples with a diagnostic when large input is sampled.
 - VTK file-loader diagnostics are routed through the host logging channel instead of opening a native output window during geometry import.
-- Display-mode routing now preserves an explicit user-selected mode across offline scene snapshots; an incompatible file uses a temporary fallback and restores the preference when a compatible payload returns.
+- Display-mode routing preserves an explicit user-selected mode across offline GraphicsFrame loads and applies the fixed Image2D → Range2D → PointCloud3D → Surface3D fallback when the selected source disappears.

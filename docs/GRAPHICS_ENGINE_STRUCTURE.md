@@ -6,11 +6,11 @@ GraphicsEngine owns visualization and analysis of neutral data. It does not disc
 
 ## Public Contracts
 
+- `GraphicsFrame`: the Qt-free authoritative payload containing optional `GraphicsImage`, `RangeFrame`, `PointCloudData`, and `SurfaceMeshData` plus shared metadata.
 - `GraphicsImage`: shared storage plus validated dimensions, stride, bit depth, and pixel format for native 2D input.
 - `RangeFrame`: organized range values, optional auxiliary channels, invalid semantics, and physical calibration metadata.
 - `PointCloudData` and `SurfaceMeshData`: owned 3D geometry.
-- `GraphicsScene3D`: Snapshot or explicit Patch updates over color, range, point-cloud, and mesh resources.
-- `GraphicsPresentationFrame`: a neutral payload, optional mode hint, route-generation token, sequence, and GUI-thread completion hook.
+- `GraphicsPresentationFrame`: a `GraphicsFrame`, optional mode hint, route-generation token, sequence, and GUI-thread completion hook.
 - `GraphicsPresentationPolicy`: bounded Ordered, coalescing LatestOnly, or Strict admission. Strict waits for the corresponding 2D paint/3D render only for non-GUI callers; GUI-thread callers apply directly and must use `whenPresentationFinished()` when they need a separate render-completion callback.
 
 The `GraphicsEngine` widget is the façade for presentation, file loading, settings, and analysis.
@@ -22,7 +22,7 @@ producer-owned SDK buffer
     -> external decoder/adapter
     -> owned neutral payload
     -> GraphicsEngine presentation ingress
-    -> scene state
+    -> one GraphicsFrame state
        |-- ImageViewBackend / MultiSourceImageBackend
        |-- VtkViewBackend
        `-- AnalysisPanelManager
@@ -40,13 +40,15 @@ The ingress is the concurrency authority for live data:
 - A route token invalidates stale producer generations before admission or GUI application.
 - Shutdown rejects new frames and releases blocked waiters.
 
-Direct `setImage`, `setRangeFrame`, `setPointCloud`, and `setScene3D` methods remain compatibility paths. New worker-driven streams should use presentation admission so ordering, backpressure, stale rejection, and teardown share one contract.
+All accepted visual data enters through `GraphicsFrame`; worker-driven streams use presentation admission so ordering, backpressure, stale rejection, and teardown share one contract.
 
 ## Scene Routing
 
-`GraphicsScene3DUpdateMode::Snapshot` replaces the complete resource cohort and is the safe default. `Patch` requires explicit Set and Clear masks; resources named by neither mask are retained. Display routing selects Image2D, Range2D, Surface3D, or PointCloud3D only when the scene contains a compatible resource.
+Each accepted `GraphicsFrame` replaces the complete resource cohort. Display routing selects Image2D, Range2D, Surface3D, or PointCloud3D only when the current frame contains a compatible resource; when the selected source disappears, the engine warns and uses the fixed Image2D → Range2D → PointCloud3D → Surface3D order.
 
-An automatic mode hint may select a mode when the payload kind changes, but repeated hints do not override a user's manual choice. File-load fallback is temporary and must restore the previous compatible preference.
+The selected mode remains active while its source exists. When a replacement has no source for that mode, the engine warns and selects the first available source in the fixed Image2D → Range2D → PointCloud3D → Surface3D order; with no source, it clears the selected backend.
+The statusbar mode menu lists only modes backed by the current frame; retained
+backend images and prior-frame render caches do not make a mode available.
 
 ## Backends
 
@@ -68,7 +70,13 @@ The visible vertical Y-axis title is the producer-defined field label, with a de
 
 ### File I/O
 
-`GraphicsInputFileLoader` and `GraphicsSceneFileLoader` load supported images, CSV ranges, scalar depth rasters, point clouds, and meshes. Long-running loads use worker execution and stale-result rejection. File parsing preserves topology and invalid values and must bound allocation before materializing large input.
+`GraphicsInputFileLoader` owns neutral image decoding. `GraphicsSceneFileLoader`
+returns owned `GraphicsFrame` values for native scene, range, depth, point-cloud,
+and mesh files; third-party format compatibility lives under
+`engine/thirdparty` and is not referenced by `GraphicsEngine`. Long-running
+loads use worker execution and stale-result rejection. File parsing preserves
+topology and invalid values and must bound allocation before materializing large
+input.
 
 `GraphicsSceneFileIO` owns the Playground-native PG3D round-trip container. It retains organized RangeFrame coordinates, calibration, masks, auxiliary channels, optional point cloud/mesh resources, scene metadata, and a PNG companion image. PG3D is an application format, not an external interchange standard; VTP is the loss-preserving geometry interchange choice, while VTI and VTS preserve organized RangeFrame data for regular and explicit-coordinate grids. ASCII PLY and the existing image writers remain explicit export choices. Engine Save of standalone geometry loaded through VTK copies the same RGB, Height, scalar, and triangle snapshot used by `GraphicsSceneFileLoader`; the backend keeps a shallow source-polydata view so renderer-only arrays are excluded without duplicating point or cell buffers.
 
@@ -84,15 +92,15 @@ The visible vertical Y-axis title is the producer-defined field label, with a de
 2. Surface conversion materializes the full organized source grid in VTK to preserve exact geometry; representative 2 MP/12 MP RSS and apply-time measurements remain required before choosing a lossless memory strategy.
 3. Conversion and rendering contain unbounded OpenMP regions without a library-wide concurrency budget.
 4. Complete range frames can be copied and analyzed synchronously on the GUI thread.
-5. Scene authority is divided between neutral scene state and backend-retained representations, increasing mixed-cohort and memory-retention risk.
+5. Frame authority is divided between the accepted GraphicsFrame and backend-retained representations, increasing memory-retention risk.
 
 Resolve these in that order only with representative 2 MP and 12 MP inputs, allocation/peak-memory evidence, queue statistics, and p95 presentation latency. Lazy representations must remain request-driven; a performance change must not discard calibration, invalid values, topology, or deterministic admission.
 
 ## Compatibility Debt
 
 - `QImage` input cannot express all native packing and stride semantics.
-- Named-source APIs preserve older multi-view behavior outside the scene snapshot contract.
-- Direct setters marshal compatibility calls but do not define a producer route lifecycle.
+- Named-source APIs preserve multi-view behavior outside the single-frame payload.
+- Direct setters are not part of the live producer contract; producers submit complete GraphicsFrame values.
 - The contracts target no longer exposes OpenMP; the full renderer keeps its runtime policy private, while adapter conversion targets declare any own OpenMP requirement explicitly.
 
 Do not remove a compatibility API without a replacement, call-site inventory, and deprecation window. Do not extend it for new live producers.

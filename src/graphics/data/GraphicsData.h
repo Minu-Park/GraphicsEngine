@@ -19,11 +19,11 @@
 #include <vector>
 
 /**
- * @brief 범용 range/depth/height 프레임을 표현하는 공통 데이터 구조다.
+ * @brief Shared data structure for range/depth/height frames.
  *
  * @details
- * 서로 다른 센서 포맷을 직접 렌더러에 넘기지 않고, 먼저 RangeFrame으로 정규화한 뒤
- * VtkViewWidget에 전달하는 것을 기본 원칙으로 한다.
+ * Sensor-specific formats are normalized to RangeFrame before they reach the
+ * renderer or VtkViewWidget.
  * `lengthUnit` identifies the adapter-native unit; render paths convert to
  * their required coordinate unit explicitly and numeric presentation may
  * select millimeters or micrometers.
@@ -91,10 +91,12 @@ enum class GraphicsLengthDisplayUnit : std::uint8_t
 
 enum class RangeFrameXYCoordinateMode
 {
-    Physical,
-    // Retained as a source-compatible alias for existing callers.
-    PhysicalMillimeters = Physical,
-    ImagePixels
+    /** Uncalibrated image grid; X/Y are pixel indices. */
+    PixelGrid,
+    /** Uniform X/Y calibration described by scale and offset. */
+    UniformPhysical,
+    /** Per-sample X/Y coordinates supplied by the producer. */
+    ExplicitXY
 };
 
 struct RangeFrame
@@ -111,8 +113,8 @@ struct RangeFrame
     double xOffset = 0.0;
     double yOffset = 0.0;
     double zOffset = 0.0;
-    // ImagePixels is a renderable, uncalibrated grid. Z remains physical.
-    RangeFrameXYCoordinateMode xyCoordinateMode = RangeFrameXYCoordinateMode::Physical;
+    // PixelGrid is a renderable, uncalibrated grid. Z remains physical.
+    RangeFrameXYCoordinateMode xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
 
     // Adapter-provided depth/range samples. worldZAt() is the canonical
     // physical Z domain consumed by Range2D and derived 3D views.
@@ -169,10 +171,10 @@ struct RangeFrame
     std::string frameId;
 
     /**
-     * @brief 내부 버퍼 크기와 width/height의 일관성을 점검한다.
+     * @brief Validates buffer sizes against width and height.
      *
      * @return
-     * 버퍼 크기가 width * height와 일치하고, 최소한 zValues가 존재하면 true를 반환한다.
+     * Returns true when zValues and all optional buffers have valid sizes.
      */
     [[nodiscard]] bool isValid() const
     {
@@ -247,17 +249,17 @@ struct RangeFrame
     }
 
     /**
-     * @brief 지정한 좌표의 유효한 높이값을 반환한다.
+     * @brief Returns the valid height value at a coordinate.
      *
      * @param x
-     * 프레임 내부 X 인덱스다. 범위는 0 이상 width 미만이어야 한다.
+     * Row-local X index in the range [0, width).
      *
      * @param y
-     * 프레임 내부 Y 인덱스다. 범위는 0 이상 height 미만이어야 한다.
+     * Row-local Y index in the range [0, height).
      *
      * @return
-     * 좌표가 유효하고 validMask가 허용하는 경우 canonical physical Z를
-     * 반환하고, 그렇지 않으면 quiet NaN을 반환한다.
+     * Returns canonical physical Z when the coordinate and mask are valid;
+     * otherwise returns a quiet NaN.
      */
     [[nodiscard]] float valueAt(const int x, const int y) const
     {
@@ -415,10 +417,10 @@ struct RangeFrame
 };
 
 /**
- * @brief 렌더러와 상위 엔진이 공유하는 공통 포인트클라우드 입력 구조다.
+ * @brief Shared point-cloud input structure for renderers and the host engine.
  *
  * @details
- * public API가 특정 외부 라이브러리 타입에 직접 의존하지 않도록 연속 버퍼 기반 구조로 유지한다.
+ * The contiguous buffers keep the public API independent of external libraries.
  */
 struct ScalarField
 {
@@ -435,6 +437,8 @@ struct ScalarField
 
 struct PointCloudData
 {
+    /** Unit of the XYZ coordinates. */
+    GraphicsLengthUnit coordinateUnit = GraphicsLengthUnit::Millimeter;
     std::vector<float> xyz;
     std::vector<std::uint8_t> rgb;
     std::vector<ScalarField> scalarFields;
@@ -465,14 +469,16 @@ struct PointCloudData
 };
 
 /**
- * @brief 외부 SDK 타입 없이 surface/mesh 리소스를 표현하는 공통 3D 구조다.
+ * @brief Shared 3D surface/mesh structure without SDK-specific types.
  *
  * @details
- * xyz는 point count * 3 float 배열이고, triangles는 3개 인덱스가 하나의 삼각형을 이룬다.
- * scalars/rgb는 선택 리소스이며 point count 기준 크기만 허용한다.
+ * xyz contains point count * 3 floats; every three triangle indices form one
+ * triangle. Scalars and RGB are optional and must match the point count.
  */
 struct SurfaceMeshData
 {
+    /** Unit of the XYZ coordinates. */
+    GraphicsLengthUnit coordinateUnit = GraphicsLengthUnit::Millimeter;
     std::vector<float> xyz;
     std::vector<std::uint32_t> triangles;
     std::vector<float> scalars;

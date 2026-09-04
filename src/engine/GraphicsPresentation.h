@@ -10,7 +10,7 @@
  * strict presentation completion.
  */
 
-#include "GraphicsSceneTypes.h"
+#include "GraphicsFrame.h"
 
 #include <atomic>
 #include <cstdint>
@@ -85,9 +85,7 @@ struct GraphicsPresentationStats
  * A sensor-neutral frame accepted by GraphicsEngine's live presentation
  * ingress.
  *
- * `automaticDisplayMode` is an optional output-kind hint. GraphicsEngine
- * applies it only when the hint changes, so a user's manual mode selection is
- * preserved during a same-type stream. `onApplied` is a GUI-thread adapter
+ * `onApplied` is a GUI-thread adapter
  * hook for host-owned side outputs; it runs after the primary setter has been
  * applied (or intentionally skipped for a hidden target) and before strict
  * presentation completion is acknowledged. `routeToken` is optional; when
@@ -96,8 +94,7 @@ struct GraphicsPresentationStats
  */
 struct GraphicsPresentationFrame
 {
-    std::variant<QImage, GraphicsImage, GraphicsScene3D> payload;
-    std::optional<GraphicsDisplayMode> automaticDisplayMode;
+    GraphicsFrame payload;
     std::optional<GraphicsPresentationRouteToken> routeToken;
     std::uint64_t frameSequence = 0;
     std::function<void()> onApplied;

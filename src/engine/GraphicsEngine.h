@@ -9,6 +9,7 @@
  */
 
 #include "GraphicsPresentation.h"
+#include "GraphicsSceneTypes.h"
 #include "engine/analysis/AnalysisResultStore.h"
 #include "engine/analysis/AnalysisTypes.h"
 #include "engine/analysis/MeasurementSnapshot.h"
@@ -62,7 +63,7 @@ public:
      *
      * @details
      * 호스트 애플리케이션은 표시되는 최상위 창을 만들기 전에 이 함수를 호출할 수 있다.
-     * 직접 GraphicsEngine만 생성하는 사용 경로에서는 생성자 내부 fallback이 동일 설치를 수행한다.
+     * 직접 GraphicsEngine만 생성하는 사용 경로에서는 생성자 내부 기본 경로가 동일 설치를 수행한다.
      */
     static void installDefaultSurfaceFormat();
 
@@ -85,20 +86,6 @@ public:
     void loadFile(const QString& filePath);
 
     /**
-     * @brief 이미 변환된 QImage를 표시한다.
-     *
-     * This is the legacy/static import path: QImage does not carry the native
-     * pixel-format, packing, and source-stride contract needed for ROI tiles.
-     * Live/native producers should use the GraphicsEngine::Image overload.
-     *
-     * @param image
-     * 즉시 표시할 입력 이미지다. null image가 들어오면 현재 장면을 비운다.
-     */
-    void setImage(
-        const QImage& image,
-        const QString& sourcePixelText = QString());
-
-    /**
      * @brief 원본 포맷 메타데이터를 유지한 native 2D 이미지를 표시한다.
      *
      * Live camera, frame-grabber, and script-native outputs use this overload.
@@ -107,6 +94,11 @@ public:
     void setImage(
         const Image& image,
         const QString& sourcePixelText = QString());
+
+    /** Replaces the complete authoritative payload for the current frame. */
+    void setFrame(const GraphicsFrame& frame);
+    void setFrame(GraphicsFrame&& frame);
+    [[nodiscard]] const GraphicsFrame& currentFrame() const noexcept;
 
     /**
      * Updates one named 2D source without exposing device-specific identity to
@@ -144,9 +136,6 @@ public:
      */
     void setPointCloud(const PointCloudData& cloud);
     void setPointCloud(PointCloudData&& cloud);
-
-    void setScene3D(const GraphicsScene3D& scene);
-    void setScene3D(GraphicsScene3D&& scene);
 
     /**
      * Submits a sensor-neutral live frame through the engine-owned ingress.
@@ -243,7 +232,7 @@ protected:
     bool event(QEvent* event) override;
 
 private:
-    friend class GraphicsEngineSceneRoutingTests;
+    friend class GraphicsEngineFrameRoutingTests;
 
     /**
      * @brief UI palette와 background를 성능 우선 2D 뷰에 맞게 흰색으로 고정한다.
@@ -253,10 +242,9 @@ private:
      */
     void applyLightSurfacePolicy();
     void applyRangeFrame(RangeFrame&& frame);
+    void applyFrame(GraphicsFrame&& frame);
     void applyPointCloud(PointCloudData&& cloud);
-    void applyScene3D(GraphicsScene3D&& scene);
     bool applyPointCloudFromRangeFrame(bool notifyTask = true);
-    bool applyPointCloudFromSurfaceMesh(bool notifyTask = true);
     void presentSurfaceFromRangeFrame(const RangeFrame& frame, bool notifyTask = true);
     void presentPointCloud(const PointCloudData& cloud, bool notifyTask = true);
     void presentPointCloud(PointCloudData&& cloud, bool notifyTask = true);
@@ -303,17 +291,15 @@ private:
      */
     [[nodiscard]] bool currentDisplayHasPayload() const noexcept;
     /**
-     * @brief Scene image is authoritative; backend-only images are legacy named sources.
+     * @brief Returns whether the current scene/frame owns a valid image.
      */
     [[nodiscard]] bool hasImageDisplayResource() const noexcept;
-    [[nodiscard]] bool acceptsScenePatch(const GraphicsScene3D& scene) const;
     [[nodiscard]] bool hasThreeDimensionalPayload() const noexcept;
     [[nodiscard]] bool hasPointCloudData() const noexcept;
     [[nodiscard]] bool canBuildPointCloudFromRangeFrame() const noexcept;
-    [[nodiscard]] bool canBuildPointCloudFromSurfaceMesh() const noexcept;
     [[nodiscard]] bool hasSurfaceMeshPayload() const noexcept;
     [[nodiscard]] bool sceneSupportsDisplayMode(GraphicsDisplayMode mode) const noexcept;
-    [[nodiscard]] GraphicsDisplayMode fallbackDisplayMode() const noexcept;
+    void applyDisplayModeFallback();
 
     /**
      * @brief 새 payload가 view API에 들어왔음을 FPS 샘플 윈도우에 기록한다.
@@ -359,7 +345,7 @@ private:
      * @brief 현재 활성 2D 화면을 이미지 파일로 저장한다.
      */
     void saveCurrentData();
-    [[nodiscard]] GraphicsScene3D sceneSnapshotForSave() const;
+    [[nodiscard]] GraphicsFrame frameSnapshotForSave() const;
     [[nodiscard]] QImage sourceImageForSave() const;
     [[nodiscard]] QImage imageForSave() const;
     void showAnalysisFromRequest(AnalysisRequest request);
@@ -440,11 +426,13 @@ private:
         StandaloneGeometry
     };
 
+    GraphicsFrame m_currentFrame;
+    // Kept as a backend compatibility mirror while the remaining file/UI
+    // helpers migrate to GraphicsFrame.
     GraphicsSceneState m_sceneState;
     GraphicsDisplayMode m_displayMode = GraphicsDisplayMode::Image2D;
-    // A user-selected mode is retained across scene snapshots.  If a later
-    // scene cannot render it, routing falls back temporarily and restores the
-    // preference when a compatible scene arrives.
+    // A user-selected mode is retained across complete frame replacements.
+    // Incompatible frames leave that mode selected and clear its backend.
     std::optional<GraphicsDisplayMode> m_displayModePreference;
     RangeFrameChannel m_activeChannel = RangeFrameChannel::Range;
     GraphicsDisplayOptions m_displayOptions;
@@ -506,5 +494,4 @@ private:
     GraphicsPresentationStats m_presentationStats;
     std::unordered_set<GraphicsPresentationWaiter*> m_activePresentationWaiters;
     bool m_presentationShuttingDown = false;
-    std::optional<GraphicsDisplayMode> m_lastAutomaticPresentationMode;
 };
