@@ -2126,7 +2126,7 @@ QString ImageViewBackend::rangeHoverText(const QPoint& pixel) const
     QString coordinateText = tr("X%1 Y%2")
         .arg(pixel.x())
         .arg(pixel.y());
-    if (m_rangeHoverFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::Physical)
+    if (m_rangeHoverFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical)
     {
         const float x = m_rangeHoverFrame->worldXAt(index, pixel.x(), displayUnit);
         const float y = m_rangeHoverFrame->worldYAt(index, pixel.y(), displayUnit);

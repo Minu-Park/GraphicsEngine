@@ -8,22 +8,13 @@
  * structures shared by backends and UI.
  */
 
-#include "GraphicsImage.h"
-#include "graphics/data/GraphicsData.h"
+#include "GraphicsFrame.h"
 #include "graphics/data/GraphicsRenderOptions.h"
-
-#include <QImage>
 
 #include <cstdint>
 #include <optional>
 #include <string>
 
-/**
- * @brief GraphicsEngine이 처리하는 기본 표시 모드를 정의한다.
- *
- * @details
- * 2D/3D backend routing과 statusbar mode selection이 공유하는 표시 모드다.
- */
 enum class GraphicsDisplayMode
 {
     Image2D,
@@ -32,6 +23,12 @@ enum class GraphicsDisplayMode
     PointCloud3D
 };
 
+/**
+ * @brief GraphicsEngine이 처리하는 기본 표시 모드를 정의한다.
+ *
+ * @details
+ * 2D/3D backend routing과 statusbar mode selection이 공유하는 표시 모드다.
+ */
 enum class GraphicsSourceLayout
 {
     /** Show every displayable source simultaneously. */
@@ -53,47 +50,6 @@ enum class RangeFrameChannel
     Confidence
 };
 
-enum class GraphicsScene3DContent : std::uint8_t
-{
-    None = 0U,
-    RangeFrame = 1U << 0U,
-    PointCloud = 1U << 1U,
-    SurfaceMesh = 1U << 2U,
-    ColorImage = 1U << 3U,
-    All = (1U << 0U) | (1U << 1U) | (1U << 2U) | (1U << 3U)
-};
-
-/**
- * @brief Defines whether a GraphicsScene3D replaces the scene or patches it.
- *
- * Snapshot is the default so existing adapters cannot accidentally retain a
- * resource that was not produced for the current frame. Patch is opt-in and
- * requires explicit Set/Keep/Clear semantics through content and clearContent.
- */
-enum class GraphicsScene3DUpdateMode : std::uint8_t
-{
-    Snapshot,
-    Patch
-};
-
-[[nodiscard]] constexpr GraphicsScene3DContent operator|(const GraphicsScene3DContent lhs,
-                                                         const GraphicsScene3DContent rhs) noexcept
-{
-    return static_cast<GraphicsScene3DContent>(static_cast<std::uint8_t>(lhs) | static_cast<std::uint8_t>(rhs));
-}
-
-[[nodiscard]] constexpr GraphicsScene3DContent operator&(const GraphicsScene3DContent lhs,
-                                                         const GraphicsScene3DContent rhs) noexcept
-{
-    return static_cast<GraphicsScene3DContent>(static_cast<std::uint8_t>(lhs) & static_cast<std::uint8_t>(rhs));
-}
-
-[[nodiscard]] constexpr bool hasScene3DContent(const GraphicsScene3DContent content,
-                                               const GraphicsScene3DContent flag) noexcept
-{
-    return (content & flag) != GraphicsScene3DContent::None;
-}
-
 enum class ColorLayerModel
 {
     Source,
@@ -110,73 +66,17 @@ enum class ColorLayerModel
 struct ImageColorView
 {
     ColorLayerModel model = ColorLayerModel::Source;
-    quint8 mask = 0;
-    quint8 monoSourceBits = 16;
-    quint8 monoWindowBits = 8;
-    quint8 monoShift = 0;
-};
-
-enum class GraphicsImageRegistration : std::uint8_t
-{
-    Unspecified,
-    Unregistered,
-    RegisteredToRange,
-    RangeRegisteredToImage
-};
-
-struct GraphicsScene3DMeta
-{
-    std::string sourceName;
-    std::string cohortId;
-    std::string frameId;
-    std::uint64_t frameIndex = 0;
-    bool retainSurfaceMesh = false;
-    GraphicsImageRegistration colorRegistration = GraphicsImageRegistration::Unspecified;
-    /** Display mode restored when this snapshot is loaded from PG3D. */
-    std::optional<GraphicsDisplayMode> savedDisplayMode;
-    /** Payloads generated from another saved resource during export. */
-    GraphicsScene3DContent derivedContent = GraphicsScene3DContent::None;
+    std::uint8_t mask = 0;
+    std::uint8_t monoSourceBits = 16;
+    std::uint8_t monoWindowBits = 8;
+    std::uint8_t monoShift = 0;
 };
 
 struct GraphicsSceneState
 {
-    std::optional<QImage> image;
     std::optional<GraphicsImage> nativeImage;
-    GraphicsImageRegistration imageRegistration = GraphicsImageRegistration::Unspecified;
     std::optional<RangeFrame> rangeFrame;
-    std::optional<GraphicsScene3DMeta> sceneMeta;
-};
-
-struct GraphicsScene3DRequest
-{
-    GraphicsScene3DContent content = GraphicsScene3DContent::All;
-    bool includeRangeAuxiliaryChannels = true;
-    bool includePointCloudColors = true;
-    bool retainSurfaceMesh = false;
-};
-
-/**
- * @brief sensor-neutral 3D scene 입력 컨테이너다.
- *
- * @details
- * adapter는 raw SDK 데이터를 이 구조로 변환하고, engine은 현재 display mode에 필요한
- * resource 하나만 backend에 적용한다.
- */
-struct GraphicsScene3D
-{
-    GraphicsScene3DUpdateMode updateMode = GraphicsScene3DUpdateMode::Snapshot;
-    // Snapshot ignores this mask and replaces all resources. Patch treats it
-    // as the explicit Set mask, so None is the safe default for Keep.
-    GraphicsScene3DContent content = GraphicsScene3DContent::None;
-    /** In Patch mode, resources in neither mask are retained. */
-    GraphicsScene3DContent clearContent = GraphicsScene3DContent::None;
-    std::optional<QImage> colorImage;
-    std::optional<RangeFrame> rangeFrame;
-    std::optional<PointCloudData> pointCloud;
-    std::optional<SurfaceMeshData> surfaceMesh;
-    GraphicsScene3DMeta meta;
-    std::optional<InitialView3D> surfaceInitialView;
-    std::optional<InitialView3D> pointCloudInitialView;
+    std::optional<GraphicsFrameMetadata> frameMetadata;
 };
 
 /**

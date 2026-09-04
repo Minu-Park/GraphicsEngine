@@ -27,21 +27,13 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Gui)
-
 set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/engine/GraphicsImage.h
+    src/engine/GraphicsFrame.h
     src/engine/GraphicsPresentation.h
-    src/engine/GraphicsSceneTypes.h
-    src/engine/Scene3DAdapter.h
-    src/engine/analysis/AnalysisResult.h
-    src/engine/analysis/AnalysisTypes.h
-    src/engine/analysis/MeasurementSnapshot.h
-    src/engine/analysis/PlotDataset.h
     src/graphics/data/GraphicsData.h
     src/graphics/data/MeasurementField.h
     src/graphics/data/GraphicsRainbowRange.h
-    src/graphics/data/GraphicsRenderOptions.h
 )
 
 add_library(GraphicsEngineContracts INTERFACE)
@@ -52,7 +44,26 @@ target_include_directories(GraphicsEngineContracts
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
 )
 target_sources(GraphicsEngineContracts INTERFACE ${GRAPHICSENGINE_CONTRACT_HEADERS})
-target_link_libraries(GraphicsEngineContracts INTERFACE Qt6::Gui)
+if(GRAPHICSENGINE_BUILD_TESTS)
+    enable_testing()
+    add_executable(GraphicsEngineFrameContractCompileTests
+        tests/GraphicsFrameContractCompileTests.cpp
+    )
+    target_include_directories(GraphicsEngineFrameContractCompileTests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(GraphicsEngineFrameContractCompileTests PRIVATE GraphicsEngine::Contracts)
+    target_compile_features(GraphicsEngineFrameContractCompileTests PRIVATE cxx_std_17)
+    add_test(NAME GraphicsEngineFrameContractCompileTests
+        COMMAND GraphicsEngineFrameContractCompileTests)
+endif()
+
+if(NOT GRAPHICSENGINE_BUILD_RENDERER)
+    message(STATUS "[GraphicsEngine] Renderer target disabled; configuring GraphicsEngine::Contracts only.")
+    return()
+endif()
+
+find_package(Qt6 6.4 REQUIRED COMPONENTS Gui)
 
 add_library(GraphicsEngineAnalysisCore STATIC
     src/engine/analysis/AnalysisCompatibilityAdapter.cpp
@@ -72,11 +83,6 @@ target_include_directories(GraphicsEngineAnalysisCore
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
 )
 target_link_libraries(GraphicsEngineAnalysisCore PUBLIC GraphicsEngine::Contracts Qt6::Gui)
-
-if(NOT GRAPHICSENGINE_BUILD_RENDERER)
-    message(STATUS "[GraphicsEngine] Renderer target disabled; configuring GraphicsEngine::Contracts only.")
-    return()
-endif()
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent OpenGL OpenGLWidgets)
 
@@ -123,10 +129,14 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsMessageBox.cpp
     src/engine/GraphicsMessageBox.h
     src/engine/GraphicsImage.h
+    src/engine/GraphicsImageQtAdapter.cpp
+    src/engine/GraphicsImageQtAdapter.h
+    src/engine/GraphicsFrame.h
+    src/engine/GraphicsFrameAdapter.h
     src/engine/GraphicsPresentation.h
     src/engine/GraphicsSceneTypes.h
-    src/engine/io/GocatorCsvRangeFrameLoader.cpp
-    src/engine/io/GocatorCsvRangeFrameLoader.h
+    src/engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.cpp
+    src/engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.h
     src/engine/io/GraphicsSceneFileLoader.cpp
     src/engine/io/GraphicsSceneFileLoader.h
     src/engine/io/GraphicsSceneFileIO.cpp
@@ -206,31 +216,57 @@ if(GRAPHICSENGINE_TIFF_ROOT)
     list(PREPEND CMAKE_PREFIX_PATH "${GRAPHICSENGINE_TIFF_ROOT}")
 endif()
 
-find_package(TIFF REQUIRED)
-if(NOT TIFF_FOUND OR NOT TARGET TIFF::TIFF)
+find_package(TIFF QUIET)
+set(graphicsengine_tiff_fetched OFF)
+if(NOT TARGET TIFF::TIFF)
+    include(FetchContent)
+
+    set(tiff-tools OFF CACHE BOOL "Build libtiff command-line tools." FORCE)
+    set(tiff-tests OFF CACHE BOOL "Build libtiff tests." FORCE)
+    set(tiff-contrib OFF CACHE BOOL "Build libtiff contributed utilities." FORCE)
+    set(tiff-docs OFF CACHE BOOL "Build libtiff documentation." FORCE)
+    FetchContent_Declare(libtiff
+        GIT_REPOSITORY https://gitlab.com/libtiff/libtiff.git
+        GIT_TAG v4.7.1
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(libtiff)
+
+    if(TARGET tiff AND NOT TARGET TIFF::TIFF)
+        add_library(TIFF::TIFF ALIAS tiff)
+        set(graphicsengine_tiff_fetched ON)
+    endif()
+endif()
+
+if(NOT TARGET TIFF::TIFF)
     message(FATAL_ERROR
-        "[GraphicsEngine] libtiff was not provided a usable TIFF::TIFF target.")
+        "[GraphicsEngine] libtiff was not provided a usable TIFF::TIFF target, "
+        "and the official source build did not create one.")
 endif()
-set(CMAKE_REQUIRED_LIBRARIES TIFF::TIFF)
-if(TIFF_INCLUDE_DIRS)
-    set(CMAKE_REQUIRED_INCLUDES ${TIFF_INCLUDE_DIRS})
-elseif(TIFF_INCLUDE_DIR)
-    set(CMAKE_REQUIRED_INCLUDES ${TIFF_INCLUDE_DIR})
-endif()
-check_cxx_source_compiles("
-    #include <tiffio.h>
-    int main()
-    {
-        TIFF* tiff = TIFFOpen(\"__graphicsengine_tiff_probe_missing__.tiff\", \"r\");
-        if (tiff != nullptr)
+if(graphicsengine_tiff_fetched)
+    set(GRAPHICSENGINE_TIFF_LINKS TRUE)
+else()
+    set(CMAKE_REQUIRED_LIBRARIES TIFF::TIFF)
+    if(TIFF_INCLUDE_DIRS)
+        set(CMAKE_REQUIRED_INCLUDES ${TIFF_INCLUDE_DIRS})
+    elseif(TIFF_INCLUDE_DIR)
+        set(CMAKE_REQUIRED_INCLUDES ${TIFF_INCLUDE_DIR})
+    endif()
+    check_cxx_source_compiles("
+        #include <tiffio.h>
+        int main()
         {
-            TIFFClose(tiff);
+            TIFF* tiff = TIFFOpen(\"__graphicsengine_tiff_probe_missing__.tiff\", \"r\");
+            if (tiff != nullptr)
+            {
+                TIFFClose(tiff);
+            }
+            return 0;
         }
-        return 0;
-    }
-" GRAPHICSENGINE_TIFF_LINKS)
-unset(CMAKE_REQUIRED_LIBRARIES)
-unset(CMAKE_REQUIRED_INCLUDES)
+    " GRAPHICSENGINE_TIFF_LINKS)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    unset(CMAKE_REQUIRED_INCLUDES)
+endif()
 
 if(NOT GRAPHICSENGINE_TIFF_LINKS)
     message(FATAL_ERROR
@@ -304,6 +340,15 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
     find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
 
+    function(graphicsengine_set_test_runtime test_name)
+        set_tests_properties(${test_name}
+            PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+                ENVIRONMENT_MODIFICATION
+                    "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:VTK::CommonCore>"
+        )
+    endfunction()
+
     qt_add_executable(GraphicsEngineImageValidationTests
         tests/GraphicsImageValidationTests.cpp
     )
@@ -316,6 +361,20 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         NAME GraphicsEngineImageValidationTests
         COMMAND GraphicsEngineImageValidationTests
     )
+
+    qt_add_executable(GraphicsEngineImageQtAdapterTests
+        tests/GraphicsImageQtAdapterTests.cpp
+    )
+    target_include_directories(GraphicsEngineImageQtAdapterTests
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(GraphicsEngineImageQtAdapterTests
+        PRIVATE GraphicsEngine::GraphicsEngine Qt6::Test
+    )
+    add_test(NAME GraphicsEngineImageQtAdapterTests
+        COMMAND GraphicsEngineImageQtAdapterTests)
+    graphicsengine_set_test_runtime(GraphicsEngineImageValidationTests)
+    graphicsengine_set_test_runtime(GraphicsEngineImageQtAdapterTests)
 
     qt_add_executable(GraphicsEngineImageFileWriterTests
         tests/GraphicsImageFileWriterTests.cpp
@@ -334,28 +393,26 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         NAME GraphicsEngineImageFileWriterTests
         COMMAND GraphicsEngineImageFileWriterTests
     )
+    graphicsengine_set_test_runtime(GraphicsEngineImageFileWriterTests)
 
-    qt_add_executable(GraphicsEngineSceneRoutingTests
-        tests/GraphicsEngineSceneRoutingTests.cpp
+    qt_add_executable(GraphicsEngineFrameRoutingTests
+        tests/GraphicsEngineFrameRoutingTests.cpp
     )
-    target_include_directories(GraphicsEngineSceneRoutingTests
+    target_include_directories(GraphicsEngineFrameRoutingTests
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     target_link_libraries(
-        GraphicsEngineSceneRoutingTests
+        GraphicsEngineFrameRoutingTests
         PRIVATE
             GraphicsEngine::GraphicsEngine
             Qt6::Test
     )
     add_test(
-        NAME GraphicsEngineSceneRoutingTests
-        COMMAND GraphicsEngineSceneRoutingTests
+        NAME GraphicsEngineFrameRoutingTests
+        COMMAND GraphicsEngineFrameRoutingTests
     )
-    set_tests_properties(
-        GraphicsEngineSceneRoutingTests
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    )
+    graphicsengine_set_test_runtime(GraphicsEngineFrameRoutingTests)
 
     qt_add_executable(GraphicsEngineSceneFileLoaderTests
         tests/GraphicsSceneFileLoaderTests.cpp
@@ -377,10 +434,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         NAME GraphicsEngineSceneFileLoaderTests
         COMMAND GraphicsEngineSceneFileLoaderTests
     )
-    set_tests_properties(
-        GraphicsEngineSceneFileLoaderTests
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    )
+    graphicsengine_set_test_runtime(GraphicsEngineSceneFileLoaderTests)
 
     qt_add_executable(GraphicsEngineImageViewBackendRoiTests
         tests/ImageViewBackendRoiTests.cpp
@@ -399,10 +453,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         NAME GraphicsEngineImageViewBackendRoiTests
         COMMAND GraphicsEngineImageViewBackendRoiTests
     )
-    set_tests_properties(
-        GraphicsEngineImageViewBackendRoiTests
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    )
+    graphicsengine_set_test_runtime(GraphicsEngineImageViewBackendRoiTests)
 
     qt_add_executable(GraphicsEngineRenderOptionsTests
         tests/GraphicsRenderOptionsTests.cpp
@@ -421,10 +472,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         NAME GraphicsEngineRenderOptionsTests
         COMMAND GraphicsEngineRenderOptionsTests
     )
-    set_tests_properties(
-        GraphicsEngineRenderOptionsTests
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    )
+    graphicsengine_set_test_runtime(GraphicsEngineRenderOptionsTests)
 
     qt_add_executable(GraphicsEngineSettingsPanelTests
         tests/GraphicsSettingsPanelTests.cpp
@@ -443,10 +491,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         NAME GraphicsEngineSettingsPanelTests
         COMMAND GraphicsEngineSettingsPanelTests
     )
-    set_tests_properties(
-        GraphicsEngineSettingsPanelTests
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    )
+    graphicsengine_set_test_runtime(GraphicsEngineSettingsPanelTests)
 
     qt_add_executable(GraphicsEnginePlotViewWidgetTests
         tests/PlotViewWidgetTests.cpp
@@ -465,10 +510,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         NAME GraphicsEnginePlotViewWidgetTests
         COMMAND GraphicsEnginePlotViewWidgetTests
     )
-    set_tests_properties(
-        GraphicsEnginePlotViewWidgetTests
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    )
+    graphicsengine_set_test_runtime(GraphicsEnginePlotViewWidgetTests)
 
     qt_add_executable(GraphicsEngineVtkViewWidgetTests
         tests/VtkViewWidgetTests.cpp
@@ -490,10 +532,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         NAME GraphicsEngineVtkViewWidgetTests
         COMMAND GraphicsEngineVtkViewWidgetTests
     )
-    set_tests_properties(
-        GraphicsEngineVtkViewWidgetTests
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    )
+    graphicsengine_set_test_runtime(GraphicsEngineVtkViewWidgetTests)
 
     qt_add_executable(GraphicsEngineSurfaceRenderPathTests
         tests/SurfaceRenderPathTests.cpp
@@ -513,10 +552,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         NAME GraphicsEngineSurfaceRenderPathTests
         COMMAND GraphicsEngineSurfaceRenderPathTests
     )
-    set_tests_properties(
-        GraphicsEngineSurfaceRenderPathTests
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    )
+    graphicsengine_set_test_runtime(GraphicsEngineSurfaceRenderPathTests)
 
     qt_add_executable(GraphicsEngineAnalysisIdentityTests
         tests/AnalysisIdentityTests.cpp
@@ -530,6 +566,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         NAME GraphicsEngineAnalysisIdentityTests
         COMMAND GraphicsEngineAnalysisIdentityTests
     )
+    graphicsengine_set_test_runtime(GraphicsEngineAnalysisIdentityTests)
 
     qt_add_executable(GraphicsEngineAnalysisPanelManagerTests
         tests/AnalysisPanelManagerTests.cpp
@@ -548,10 +585,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         NAME GraphicsEngineAnalysisPanelManagerTests
         COMMAND GraphicsEngineAnalysisPanelManagerTests
     )
-    set_tests_properties(
-        GraphicsEngineAnalysisPanelManagerTests
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    )
+    graphicsengine_set_test_runtime(GraphicsEngineAnalysisPanelManagerTests)
 
     qt_add_executable(GraphicsEngineAnalysisResultTests
         tests/AnalysisResultTests.cpp
@@ -570,8 +604,5 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         NAME GraphicsEngineAnalysisResultTests
         COMMAND GraphicsEngineAnalysisResultTests
     )
-    set_tests_properties(
-        GraphicsEngineAnalysisResultTests
-        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-    )
+    graphicsengine_set_test_runtime(GraphicsEngineAnalysisResultTests)
 endif()

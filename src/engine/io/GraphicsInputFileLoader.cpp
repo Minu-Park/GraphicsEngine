@@ -1,7 +1,5 @@
 #include "GraphicsInputFileLoader.h"
 
-#include "engine/io/GocatorCsvRangeFrameLoader.h"
-
 #include <QByteArray>
 #include <QFile>
 #include <QFileInfo>
@@ -194,14 +192,4 @@ QImage GraphicsInputFileLoader::loadImage(const QString& filePath)
 #endif
 
     return {};
-}
-
-bool GraphicsInputFileLoader::isGocatorCsvFile(const QString& filePath)
-{
-    return GocatorCsvRangeFrameLoader::canLoad(filePath);
-}
-
-std::optional<RangeFrame> GraphicsInputFileLoader::loadGocatorCsv(const QString& filePath)
-{
-    return GocatorCsvRangeFrameLoader::load(filePath);
 }

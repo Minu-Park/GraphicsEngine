@@ -1505,7 +1505,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         return data;
     }
 
-    bool usePhysicalAxis = frame.xyCoordinateMode == RangeFrameXYCoordinateMode::Physical;
+    bool usePhysicalAxis = frame.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical;
     QVector<std::optional<QPointF>> physicalCoordinates;
     if (usePhysicalAxis)
     {
@@ -2114,7 +2114,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     {
         ++xTotals[sample.column];
         ++yTotals[sample.row];
-        if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::Physical)
+        if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical)
         {
             const std::optional<double> xCoordinate = rangeLocalAxisValue(
                 frame, request.region, sample.point, true, outputUnit);
@@ -2150,7 +2150,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
 
     }
 
-    bool usePhysicalAxes = frame.xyCoordinateMode == RangeFrameXYCoordinateMode::Physical;
+    bool usePhysicalAxes = frame.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical;
     if (usePhysicalAxes)
     {
         for (int column = 0; column < columnCount; ++column)

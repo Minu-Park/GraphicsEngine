@@ -1,10 +1,10 @@
 #pragma once
 
 /**
- * @file GocatorCsvRangeFrameLoader.h
- * @brief Sensor adapter that converts Gocator CSV range exports into RangeFrame.
+ * @file GraphicsThirdPartyRangeCsvAdapter.h
+ * @brief Third-party compatibility adapter for organized range CSV exports.
  *
- * Keeps Gocator-specific file detection and parsing outside engine core so the
+ * Keeps vendor-specific file detection and parsing outside engine core so the
  * public rendering API stays sensor-independent.
  */
 
@@ -15,7 +15,7 @@
 
 #include <optional>
 
-class GocatorCsvRangeFrameLoader
+class GraphicsThirdPartyRangeCsvAdapter final
 {
 public:
     static constexpr std::size_t DefaultMaxSamples = 2'000'000U;

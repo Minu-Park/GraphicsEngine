@@ -1267,7 +1267,7 @@ private slots:
     void uncalibratedRangeProfilesUsePixelAxes()
     {
         RangeFrame frame = makePhysicalRangeFrame();
-        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ImagePixels;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
 
         AnalysisRequest request;
         setRectangle(request.region, QRect(0, 0, 2, 2));

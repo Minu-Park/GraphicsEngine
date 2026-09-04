@@ -2,10 +2,11 @@
 
 /**
  * @file GraphicsSceneFileLoader.h
- * @brief Converts supported offline 3D files into owned neutral scene data.
+ * @brief Converts supported offline files into owned GraphicsFrame data.
  */
 
 #include "engine/GraphicsSceneTypes.h"
+#include "engine/GraphicsFrame.h"
 
 #include <QString>
 #include <QStringList>
@@ -15,7 +16,7 @@ enum class GraphicsSceneFileKind
     Unknown,
     PG3D,
     DepthRaster,
-    GocatorRangeCsv,
+    ThirdPartyRangeCsv,
     PointCloud,
     SurfaceMesh
 };
@@ -43,9 +44,10 @@ struct DepthRasterImportOptions
     double invalidRawValue = 0.0;
 };
 
-struct GraphicsSceneFileLoadResult
+struct GraphicsFrameFileLoadResult
 {
-    GraphicsScene3D scene;
+    GraphicsFrame frame;
+    std::optional<GraphicsDisplayMode> suggestedDisplayMode;
     GraphicsSceneFileKind kind = GraphicsSceneFileKind::Unknown;
     GraphicsSceneFileError error = GraphicsSceneFileError::None;
     QString diagnostic;
@@ -61,7 +63,7 @@ class GraphicsSceneFileLoader final
 public:
     [[nodiscard]] static QStringList supportedExtensions();
     [[nodiscard]] static bool supportsFile(const QString& filePath);
-    [[nodiscard]] static GraphicsSceneFileLoadResult load(
+    [[nodiscard]] static GraphicsFrameFileLoadResult load(
         const QString& filePath,
         const DepthRasterImportOptions& depthOptions = {});
 };

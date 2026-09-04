@@ -1,4 +1,4 @@
-#include "GocatorCsvRangeFrameLoader.h"
+#include "GraphicsThirdPartyRangeCsvAdapter.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -169,7 +169,7 @@ bool parseFiniteFloat(const QString& value, float& output)
 }
 }
 
-bool GocatorCsvRangeFrameLoader::canLoad(const QString& filePath)
+bool GraphicsThirdPartyRangeCsvAdapter::canLoad(const QString& filePath)
 {
     if (QFileInfo(filePath).suffix().compare("csv", Qt::CaseInsensitive) != 0)
     {
@@ -194,7 +194,7 @@ bool GocatorCsvRangeFrameLoader::canLoad(const QString& filePath)
     return false;
 }
 
-std::optional<RangeFrame> GocatorCsvRangeFrameLoader::load(
+std::optional<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
     const QString& filePath,
     const std::size_t maxSamples,
     QString* diagnostic)
@@ -237,7 +237,7 @@ std::optional<RangeFrame> GocatorCsvRangeFrameLoader::load(
         MeasurementValueDomain::Calibrated,
         MeasurementSampleKind::GridSample,
         0U};
-    frame.sensorType = "Gocator CSV";
+    frame.sensorType = "Third-party range CSV";
     frame.frameId = QFileInfo(filePath).baseName().toStdString();
 
     bool okX0 = false;
@@ -334,7 +334,7 @@ std::optional<RangeFrame> GocatorCsvRangeFrameLoader::load(
 
     if (sampling.downsampled && diagnostic)
     {
-        *diagnostic = QStringLiteral("Large Gocator CSV sampled from %1x%2 to %3x%4 points.")
+        *diagnostic = QStringLiteral("Large third-party range CSV sampled from %1x%2 to %3x%4 points.")
                           .arg(layout.width)
                           .arg(layout.height)
                           .arg(frame.width)
