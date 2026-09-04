@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a shared callback lifetime gate and concurrent drain coverage for third-party GraphicsFrame adapters.
+- Remove legacy direct image/range/point-cloud engine setters; complete GraphicsFrame is the sole live payload entry.
 - Build the official libtiff v4.7.1 source automatically only when no usable `TIFF::TIFF` installation is available.
 - Select the first available display mode in deterministic Image2D → Range2D → PointCloud3D → Surface3D order when a replacement frame removes the current mode's source; do not derive PointCloud3D from a surface mesh.
 - Add the Qt-free authoritative `GraphicsFrame` payload and frame-only live presentation contract; derived 3D resources remain caches of an accepted `RangeFrame`.
