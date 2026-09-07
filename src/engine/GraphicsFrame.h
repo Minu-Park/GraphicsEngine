@@ -52,7 +52,6 @@ struct GraphicsFrameRequest
     GraphicsFrameComponent components = GraphicsFrameComponent::All;
     bool includeRangeAuxiliaryChannels = true;
     bool includePointCloudColors = true;
-    bool retainSurfaceMesh = false;
 };
 
 /** Metadata shared by all resources in a frame. */
@@ -68,8 +67,11 @@ struct GraphicsFrameMetadata
 /**
  * The complete payload accepted by GraphicsEngine.
  *
- * Optional point-cloud and surface resources derived from a RangeFrame are
- * caches; the RangeFrame remains the source of truth for those views.
+ * Explicit `pointCloud` and `surfaceMesh` values are producer-owned
+ * components. Point clouds and surfaces derived from a RangeFrame are
+ * renderer caches for the current revision; they are discarded with that
+ * revision and are never written back into this frame. The RangeFrame
+ * remains the source of truth for those derived views.
  */
 struct GraphicsFrame
 {

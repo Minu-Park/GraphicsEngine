@@ -11,6 +11,7 @@
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/io/GraphicsImageFileWriter.h"
+#include "engine/io/GraphicsSaveFormatPlan.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/GraphicsMessageBox.h"
@@ -2184,55 +2185,50 @@ void GraphicsEngine::saveCurrentData()
         return;
     }
 
-    QStringList filters;
-    filters << tr("PG3D (Playground 3D Format) (*.pg3d)");
-    if (!image.isNull())
-    {
-        const QString imageFilter = GraphicsImageFileWriter::saveFileFilter();
-        if (!imageFilter.isEmpty())
-        {
-            filters << imageFilter;
-        }
-    }
     const bool hasPlyExport = frame.surfaceMesh.has_value()
         || frame.pointCloud.has_value()
         || (frame.rangeFrame.has_value() && canBuildPointCloudFromRangeFrame());
-    if (hasPlyExport)
-    {
-        filters << tr("PLY (ASCII 3D) (*.ply)");
-        filters << tr("VTP (VTK XML PolyData) (*.vtp)");
-    }
     const bool hasRangeExport = frame.rangeFrame.has_value()
         && frame.rangeFrame->isValid()
         && RangeFramePointCloudBuilder::canBuild(*frame.rangeFrame);
-    if (hasRangeExport)
-    {
-        filters << tr("VTS (VTK XML StructuredGrid) (*.vts)");
-        if (frame.rangeFrame->xValues.empty() && frame.rangeFrame->yValues.empty()
-            && std::isfinite(frame.rangeFrame->xScale)
-            && std::isfinite(frame.rangeFrame->yScale)
-            && frame.rangeFrame->xScale > 0.0 && frame.rangeFrame->yScale > 0.0)
-        {
-            filters << tr("VTI (VTK XML ImageData) (*.vti)");
-        }
-    }
+    const bool hasRegularVti = hasRangeExport
+        && frame.rangeFrame->xValues.empty() && frame.rangeFrame->yValues.empty()
+        && std::isfinite(frame.rangeFrame->xScale)
+        && std::isfinite(frame.rangeFrame->yScale)
+        && frame.rangeFrame->xScale > 0.0 && frame.rangeFrame->yScale > 0.0;
+    const QStringList imageFilters = image.isNull()
+        ? QStringList{}
+        : GraphicsImageFileWriter::saveFileFilterEntries();
 
+    GraphicsSaveFormatPlan::Offer offer;
+    offer.hasGraphicsFrame = frame.isValid();
+    offer.hasImage = !imageFilters.isEmpty();
+    offer.hasPly = hasPlyExport;
+    offer.hasVtp = hasPlyExport;
+    offer.hasVts = hasRangeExport;
+    offer.hasVti = hasRegularVti;
+
+    const QString defaultExtension = GraphicsSaveFormatPlan::defaultExtension(m_displayMode, offer);
     const QString selectedPath = GraphicsEngineFileDialog::saveFileName(
         this,
         tr("Save data"),
-        QDir::current().filePath(QStringLiteral("untitled.pg3d")),
-        filters.join(QStringLiteral(";;")));
+        QDir::current().filePath(QStringLiteral("untitled.%1").arg(defaultExtension)),
+        GraphicsSaveFormatPlan::filters(m_displayMode, offer, imageFilters).join(QStringLiteral(";;")));
     if (selectedPath.isEmpty())
     {
         return;
     }
 
-    const QString extension = QFileInfo(selectedPath).suffix().toLower();
+    QString extension = QFileInfo(selectedPath).suffix().toLower();
+    if (extension.isEmpty())
+    {
+        extension = defaultExtension;
+    }
     GraphicsSceneFileIO::SaveResult sceneResult;
     GraphicsImageFileWriter::SaveResult imageResult;
-    if (extension.isEmpty() || extension == QStringLiteral("pg3d"))
+    if (extension == QStringLiteral("gfd"))
     {
-        sceneResult = GraphicsSceneFileIO::savePG3D(frame, companionImage, selectedPath, m_displayMode);
+        sceneResult = GraphicsSceneFileIO::saveGraphicsFrame(frame, selectedPath);
     }
     else if (extension == QStringLiteral("ply"))
     {

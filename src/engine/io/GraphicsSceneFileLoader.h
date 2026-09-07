@@ -14,7 +14,7 @@
 enum class GraphicsSceneFileKind
 {
     Unknown,
-    PG3D,
+    GraphicsFrameFile,
     DepthRaster,
     ThirdPartyRangeCsv,
     PointCloud,

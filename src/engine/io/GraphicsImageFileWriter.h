@@ -7,6 +7,7 @@
 
 #include <QImage>
 #include <QString>
+#include <QStringList>
 
 namespace GraphicsImageFileWriter
 {
@@ -21,6 +22,14 @@ struct SaveResult
     QString filePath;
     QString error;
 };
+
+/**
+ * @brief Returns the image-writer entries for a Save dialog.
+ *
+ * @return Format-specific filters without an All Files fallback. TIFF is
+ *         included when libtiff or a Qt TIFF writer is present.
+ */
+[[nodiscard]] QStringList saveFileFilterEntries();
 
 /**
  * @brief Returns the image formats exposed by the Save dialog.

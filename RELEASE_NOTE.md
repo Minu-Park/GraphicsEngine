@@ -2,21 +2,25 @@
 
 ## Unreleased
 
+- Order Engine Save by display mode: Image2D/Range2D default to PNG and other image writers with `.gfd` later; Surface3D/PointCloud3D default to `.gfd`, then PLY/VTP/VTI/VTS, then an optional screenshot.
+- Rename the native GraphicsFrame container from PG3D/`.pg3d` to GraphicsFrame/`.gfd` (magic `GFRM`). The file is dimension-neutral and is not a Playground product format.
+- Store `.gfd` version 3 as a native `GraphicsFrame` snapshot: exact `GraphicsImage` rows, no PNG companion, no saved display mode, and no Range-derived point-cloud or surface bake.
+- Remove the unused `GraphicsFrameRequest::retainSurfaceMesh` keep flag.
 - Add a shared callback lifetime gate and concurrent drain coverage for third-party GraphicsFrame adapters.
 - Remove legacy direct image/range/point-cloud engine setters; complete GraphicsFrame is the sole live payload entry.
 - Build the official libtiff v4.7.1 source automatically only when no usable `TIFF::TIFF` installation is available.
 - Select the first available display mode in deterministic Image2D → Range2D → PointCloud3D → Surface3D order when a replacement frame removes the current mode's source; do not derive PointCloud3D from a surface mesh.
-- Add the Qt-free authoritative `GraphicsFrame` payload and frame-only live presentation contract; derived 3D resources remain caches of an accepted `RangeFrame`.
+- Add the Qt-free authoritative `GraphicsFrame` payload and frame-only live presentation contract; Range-derived 3D views remain renderer caches and are not written back into `GraphicsFrame`.
 - Route file loads through `GraphicsFrameFileLoadResult` and isolate third-party range CSV compatibility under `engine/thirdparty`; `GraphicsEngine` no longer contains vendor-specific file branches.
 - Add a Qt-owned `QImage` adapter that preserves supported native formats and padded row strides, plus explicit coordinate units for point clouds and surface meshes.
-- Write and read PG3D version 3 only; older PG3D versions are rejected.
+- Write and read `.gfd` version 3 only; older container versions and `.pg3d` files are rejected.
 - Remove the legacy GraphicsScene3D snapshot/patch bridge; adapters, file loading, processing, and presentation now exchange GraphicsFrame only.
 - Remove the unused named-source image API and QImage ingress; the GraphicsEngine public header is Qt-image-free and image input enters through GraphicsImage/GraphicsFrame.
 - Validate adapter results centrally before they cross the GraphicsFrame publication boundary.
 - Preserve stored surface topology when exporting PLY from mixed scenes.
-- Add a PG3D (Playground 3D Format) scene save/load path with a format chooser, exact RangeFrame metadata and masks, saved display-mode restoration, optional 3D resources, and an accompanying image; add VTP geometry interchange plus VTI/VTS organized RangeFrame save/load, and export organized Surface3D RangeFrames as triangle PLY when requested. Engine Save of a loaded PLY/VTP/OBJ/STL copies RGB, Height, scalar fields, and a complete triangle list from the loaded source polydata without retaining duplicate point or cell arrays. VTI/VTS keep the source ValidMask (including an empty mask) and write invalid VTS samples as NaN; VTK XML writes commit through QSaveFile.
+- Add a PG3D (Playground 3D Format) scene save/load path with a format chooser and exact RangeFrame metadata and masks; add VTP geometry interchange plus VTI/VTS organized RangeFrame save/load, and export organized Surface3D RangeFrames as triangle PLY when requested. Engine Save of a loaded PLY/VTP/OBJ/STL copies RGB, Height, scalar fields, and a complete triangle list from the loaded source polydata without retaining duplicate point or cell arrays. VTI/VTS keep the source ValidMask (including an empty mask) and write invalid VTS samples as NaN; VTK XML writes commit through QSaveFile.
 - Remove an unused image-state probe from the image presentation path without changing display-mode selection.
-- Extend PG3D tests across all 15 Image/Range/PointCloud/Surface component combinations and selected Range-derived 3D exports.
+- Extend GraphicsFrame file tests across all 15 Image/Range/PointCloud/Surface component combinations.
 - Exercise GraphicsEngine's Image, Range, PointCloud, Surface, and deterministic fallback display routes directly.
 - Bind analysis requests and snapshots to the displayed payload kind, RangeFrame field, result field-descriptor IDs, and source generation so mixed image/RangeFrame scenes and frame patches cannot silently change the measured source during calculation or Histogram recalculation.
 - Keep authoritative source valid/total counts for Projection results so axis summaries cannot replace or double-count the contributing observations.
