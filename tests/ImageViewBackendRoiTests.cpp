@@ -1,4 +1,7 @@
 #include "engine/backends/ImageViewBackend.h"
+#include "engine/chrome/GraphicsEngineChrome.h"
+#include "engine/GraphicsEngine.h"
+#include "engine/GraphicsImage.h"
 #include "graphics/image/LineProfileOverlayController.h"
 #include "graphics/image/ImageViewWidget.h"
 
@@ -6,8 +9,10 @@
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QImage>
+#include <QLabel>
 #include <QMenu>
 #include <QSignalSpy>
+#include <QStatusBar>
 #include <QTimer>
 #include <QtTest/QtTest>
 
@@ -17,9 +22,13 @@
 
 namespace
 {
-GraphicsImage makeBayerImage(const int width, const int height)
+GraphicsImage makeNativeImage(
+    const GraphicsImagePixelFormat format,
+    const int width,
+    const int height)
 {
-    const std::size_t size = static_cast<std::size_t>(width)
+    const int stride = GraphicsImageValidation::minimumRowBytes(format, width);
+    const std::size_t size = static_cast<std::size_t>(stride)
         * static_cast<std::size_t>(height);
     GraphicsImage image;
     image.storage = std::shared_ptr<const std::uint8_t>(
@@ -28,9 +37,22 @@ GraphicsImage makeBayerImage(const int width, const int height)
     image.size = size;
     image.width = width;
     image.height = height;
-    image.stride = width;
-    image.pixelFormat = GraphicsImagePixelFormat::BayerRG8;
+    image.stride = stride;
+    image.pixelFormat = format;
     return image;
+}
+
+GraphicsImage makeBayerImage(const int width, const int height)
+{
+    return makeNativeImage(GraphicsImagePixelFormat::BayerRG8, width, height);
+}
+
+void prepareManualZoomView(ImageViewBackend& backend)
+{
+    backend.resize(160, 120);
+    backend.show();
+    backend.widget()->setFitMode(false);
+    backend.widget()->setZoomFactor(1.0);
 }
 
 QImage makeTile(const QSize size)
@@ -81,6 +103,60 @@ private slots:
         QVERIFY(visible.isValid());
         QVERIFY(visible.width() <= nextSize.width());
         QVERIFY(visible.height() <= nextSize.height());
+    }
+
+    void nativeTileCropsHighResolutionBayerInsteadOfFullFrame()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+
+        const GraphicsImage source = makeBayerImage(800, 600);
+        backend.setImage(source);
+
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        const QRect tile = backend.displayedNativeTileRect();
+        QVERIFY(tile.isValid());
+        QVERIFY(tile.width() < source.width);
+        QVERIFY(tile.height() < source.height);
+        QCOMPARE(tile.left() % 2, 0);
+        QCOMPARE(tile.top() % 2, 0);
+        QVERIFY(tile.intersects(backend.widget()->visibleLogicalRect()));
+        QVERIFY(backend.widget()->image().width() < source.width);
+        QVERIFY(backend.widget()->image().height() < source.height);
+    }
+
+    void nativeTileCropsYcbcrAndPackedRgbColorConversion()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+
+        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::YCbCr422_8, 800, 600));
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        QRect tile = backend.displayedNativeTileRect();
+        QVERIFY(tile.isValid());
+        QVERIFY(tile.width() < 800);
+        QVERIFY(tile.height() < 600);
+        QCOMPARE(tile.left() % 2, 0);
+        QCOMPARE(tile.width() % 2, 0);
+
+        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::RGB10Packed, 800, 600));
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        tile = backend.displayedNativeTileRect();
+        QVERIFY(tile.isValid());
+        QVERIFY(tile.width() < 800);
+        QVERIFY(tile.height() < 600);
+        QCOMPARE(tile.left() % 4, 0);
+    }
+
+    void directRgb24KeepsFullFramePathWithoutNativeTiles()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+
+        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::RGB24, 800, 600));
+        QTest::qWait(80);
+        QVERIFY(!backend.nativeTileDisplayed());
+        QVERIFY(backend.displayedNativeTileRect().isNull());
     }
 
     void nativeTileStateTracksDisplayedTile()
@@ -320,6 +396,50 @@ private slots:
         controller.showContextMenu(QPointF(1.0, 1.0), view.mapToGlobal(QPoint(10, 10)));
         QVERIFY(clearResultsSelected);
         QCOMPARE(clearResultsRequests, 1);
+    }
+
+    void statusSummaryPropertyMarksNativeTilePath()
+    {
+        QWidget host;
+        GraphicsEngineChrome chrome(&host);
+        auto* summary = chrome.statusBar()->findChild<QLabel*>(
+            QStringLiteral("EngineStatusSummary"));
+        QVERIFY(summary != nullptr);
+        QVERIFY(summary->property("performancePath").toString().isEmpty());
+
+        chrome.setNativeTileDisplayed(true);
+        QCOMPARE(
+            summary->property("performancePath").toString(),
+            QStringLiteral("native-tile"));
+
+        chrome.setNativeTileDisplayed(false);
+        QVERIFY(summary->property("performancePath").toString().isEmpty());
+    }
+
+    void graphicsEngineStatusSummaryTracksNativeTilePath()
+    {
+        GraphicsEngine engine;
+        engine.resize(240, 180);
+        engine.show();
+
+        GraphicsFrame frame;
+        frame.setImage(makeBayerImage(800, 600));
+        engine.setFrame(std::move(frame));
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+
+        auto* view = engine.findChild<ImageViewWidget*>();
+        QVERIFY(view != nullptr);
+        view->setFitMode(false);
+        view->setZoomFactor(1.0);
+
+        auto* summary = engine.findChild<QLabel*>(QStringLiteral("EngineStatusSummary"));
+        QVERIFY(summary != nullptr);
+        QTRY_COMPARE(
+            summary->property("performancePath").toString(),
+            QStringLiteral("native-tile"));
+
+        view->setFitMode(true);
+        QTRY_VERIFY(summary->property("performancePath").toString().isEmpty());
     }
 };
 
