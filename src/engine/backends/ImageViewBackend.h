@@ -78,6 +78,11 @@ public:
      * @note Fit mode, unsupported formats, and non-native color views return false.
      */
     [[nodiscard]] bool nativeTileDisplayed() const noexcept;
+    /**
+     * @brief Returns the source rectangle of the currently displayed native tile.
+     * @return A valid crop in source pixels after a native tile is accepted; empty otherwise.
+     */
+    [[nodiscard]] QRect displayedNativeTileRect() const noexcept;
     [[nodiscard]] QImage analysisSourceImage() const;
     /** Returns the current native source so analysis can preserve its payload values. */
     [[nodiscard]] std::optional<GraphicsImage> analysisSourceNativeImage() const;

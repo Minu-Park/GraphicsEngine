@@ -2250,6 +2250,11 @@ bool ImageViewBackend::nativeTileDisplayed() const noexcept
     return m_nativeTileDisplayed;
 }
 
+QRect ImageViewBackend::displayedNativeTileRect() const noexcept
+{
+    return m_nativeTileDisplayed ? m_displayedNativeTileRect : QRect();
+}
+
 void ImageViewBackend::setNativeTileDisplayed(const bool displayed)
 {
     if (m_nativeTileDisplayed == displayed)
