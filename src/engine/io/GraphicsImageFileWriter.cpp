@@ -350,7 +350,7 @@ QString joinFilters(const QStringList& filters)
 
 namespace GraphicsImageFileWriter
 {
-QString saveFileFilter()
+QStringList saveFileFilterEntries()
 {
     QStringList filters;
     if (hasQtWriter("png"))
@@ -381,7 +381,12 @@ QString saveFileFilter()
     {
         filters << QStringLiteral("GIF (*.gif)");
     }
-    return joinFilters(filters);
+    return filters;
+}
+
+QString saveFileFilter()
+{
+    return joinFilters(saveFileFilterEntries());
 }
 
 bool isSupportedExtension(const QString& extension)

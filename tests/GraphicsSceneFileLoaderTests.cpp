@@ -2,13 +2,17 @@
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 
+#include <QDataStream>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -40,23 +44,6 @@ bool hasComponent(const int mask, const int bit)
     return (mask & bit) != 0;
 }
 
-GraphicsDisplayMode displayModeForMask(const int mask)
-{
-    if (hasComponent(mask, 8))
-    {
-        return GraphicsDisplayMode::Surface3D;
-    }
-    if (hasComponent(mask, 4))
-    {
-        return GraphicsDisplayMode::PointCloud3D;
-    }
-    if (hasComponent(mask, 2))
-    {
-        return GraphicsDisplayMode::Range2D;
-    }
-    return GraphicsDisplayMode::Image2D;
-}
-
 SurfaceMeshData makeSurface()
 {
     SurfaceMeshData mesh;
@@ -76,7 +63,10 @@ private slots:
     void roundTripsGraphicsFrame();
     void roundTripsGraphicsFrameCombinations_data();
     void roundTripsGraphicsFrameCombinations();
-    void derivesSelectedRangeGeometry();
+    void roundTripsNativeMono16Image();
+    void keepsRangeWithoutDerivedGeometry();
+    void rejectsOlderGraphicsFrameVersion();
+    void rejectsPg3dExtension();
     void exportsSupportedDerivedFormats();
     void rejectsUnsupportedFile();
 };
@@ -131,17 +121,18 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     image.fill(Qt::red);
     frame.setImage(graphicsImageFromQImage(image));
 
-    const auto saved = GraphicsSceneFileIO::savePG3D(
-        frame, image, directory.filePath(QStringLiteral("frame.pg3d")), GraphicsDisplayMode::Surface3D);
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(
+        frame, directory.filePath(QStringLiteral("frame.gfd")));
     QVERIFY(saved.success);
 
     const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath);
     QVERIFY(loaded.succeeded());
+    QCOMPARE(loaded.kind, GraphicsSceneFileKind::GraphicsFrameFile);
     QVERIFY(loaded.frame.hasImage());
     QVERIFY(loaded.frame.hasRangeFrame());
     QVERIFY(loaded.frame.hasSurfaceMesh());
     QCOMPARE(loaded.frame.metadata.sourceName, std::string("test-source"));
-    QCOMPARE(loaded.suggestedDisplayMode, std::optional<GraphicsDisplayMode>(GraphicsDisplayMode::Surface3D));
+    QVERIFY(!loaded.suggestedDisplayMode.has_value());
 }
 
 void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations_data()
@@ -160,11 +151,9 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations()
     QVERIFY(directory.isValid());
 
     GraphicsFrame frame;
-    QImage image;
     if (hasComponent(componentMask, 1))
     {
-        image = makeImage();
-        frame.setImage(graphicsImageFromQImage(image));
+        frame.setImage(graphicsImageFromQImage(makeImage()));
     }
     if (hasComponent(componentMask, 2))
     {
@@ -180,14 +169,13 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations()
     }
     frame.metadata.sourceName = "combination";
 
-    const QString path = directory.filePath(QStringLiteral("frame-%1.pg3d").arg(componentMask));
-    const GraphicsDisplayMode mode = displayModeForMask(componentMask);
-    const auto saved = GraphicsSceneFileIO::savePG3D(frame, image, path, mode);
+    const QString path = directory.filePath(QStringLiteral("frame-%1.gfd").arg(componentMask));
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, path);
     QVERIFY2(saved.success, qPrintable(saved.error));
 
     const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath);
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
-    QCOMPARE(loaded.suggestedDisplayMode, std::optional<GraphicsDisplayMode>(mode));
+    QVERIFY(!loaded.suggestedDisplayMode.has_value());
     QCOMPARE(loaded.frame.hasImage(), hasComponent(componentMask, 1));
     QCOMPARE(loaded.frame.hasRangeFrame(), hasComponent(componentMask, 2));
     QCOMPARE(loaded.frame.hasPointCloud(), hasComponent(componentMask, 4));
@@ -220,32 +208,88 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations()
     }
 }
 
-void GraphicsSceneFileLoaderTests::derivesSelectedRangeGeometry()
+void GraphicsSceneFileLoaderTests::roundTripsNativeMono16Image()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    auto bytes = std::make_shared<std::vector<std::uint8_t>>(8U);
+    auto* samples = reinterpret_cast<std::uint16_t*>(bytes->data());
+    samples[0] = 16U;
+    samples[1] = 32U;
+    samples[2] = 48U;
+    samples[3] = 64U;
+
+    GraphicsImage image;
+    image.storage = std::shared_ptr<const std::uint8_t>(bytes, bytes->data());
+    image.size = bytes->size();
+    image.width = 2;
+    image.height = 2;
+    image.stride = 4;
+    image.bitsPerPixel = 16;
+    image.declaredMonoSourceBits = 12;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono16;
+    image.frameSequence = 7U;
+
+    GraphicsFrame frame;
+    frame.setImage(std::move(image));
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(
+        frame, directory.filePath(QStringLiteral("mono16.gfd")));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+
+    const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath);
+    QVERIFY(loaded.succeeded());
+    QVERIFY(loaded.frame.hasImage());
+    QCOMPARE(loaded.frame.image->pixelFormat, GraphicsImagePixelFormat::Mono16);
+    QCOMPARE(loaded.frame.image->declaredMonoSourceBits, std::uint8_t(12));
+    QCOMPARE(loaded.frame.image->frameSequence, std::uint64_t(7));
+    QCOMPARE(loaded.frame.image->stride, 4);
+    const auto* loadedSamples = reinterpret_cast<const std::uint16_t*>(loaded.frame.image->data());
+    QCOMPARE(loadedSamples[0], std::uint16_t(16));
+    QCOMPARE(loadedSamples[3], std::uint16_t(64));
+}
+
+void GraphicsSceneFileLoaderTests::keepsRangeWithoutDerivedGeometry()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     GraphicsFrame frame;
     frame.setRange(makeRange());
 
-    const auto pointCloudPath = directory.filePath(QStringLiteral("derived-cloud.pg3d"));
-    const auto savedCloud = GraphicsSceneFileIO::savePG3D(
-        frame, QImage(), pointCloudPath, GraphicsDisplayMode::PointCloud3D);
-    QVERIFY2(savedCloud.success, qPrintable(savedCloud.error));
-    const auto loadedCloud = GraphicsSceneFileLoader::load(savedCloud.filePath);
-    QVERIFY(loadedCloud.succeeded());
-    QVERIFY(loadedCloud.frame.hasRangeFrame());
-    QVERIFY(loadedCloud.frame.hasPointCloud());
-    QVERIFY(!loadedCloud.frame.hasSurfaceMesh());
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(
+        frame, directory.filePath(QStringLiteral("range-only.gfd")));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath);
+    QVERIFY(loaded.succeeded());
+    QVERIFY(loaded.frame.hasRangeFrame());
+    QVERIFY(!loaded.frame.hasPointCloud());
+    QVERIFY(!loaded.frame.hasSurfaceMesh());
+    QVERIFY(!loaded.frame.hasImage());
+}
 
-    const auto surfacePath = directory.filePath(QStringLiteral("derived-surface.pg3d"));
-    const auto savedSurface = GraphicsSceneFileIO::savePG3D(
-        frame, QImage(), surfacePath, GraphicsDisplayMode::Surface3D);
-    QVERIFY2(savedSurface.success, qPrintable(savedSurface.error));
-    const auto loadedSurface = GraphicsSceneFileLoader::load(savedSurface.filePath);
-    QVERIFY(loadedSurface.succeeded());
-    QVERIFY(loadedSurface.frame.hasRangeFrame());
-    QVERIFY(loadedSurface.frame.hasSurfaceMesh());
-    QVERIFY(!loadedSurface.frame.hasPointCloud());
+void GraphicsSceneFileLoaderTests::rejectsOlderGraphicsFrameVersion()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("old.gfd"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QDataStream stream(&file);
+    stream.setVersion(QDataStream::Qt_6_4);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    const char magic[] = {'G', 'F', 'R', 'M', '\0'};
+    stream.writeRawData(magic, 5);
+    stream << quint16(2) << quint8(0);
+    file.close();
+
+    const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(path);
+    QVERIFY(!loaded.succeeded());
+    QCOMPARE(loaded.error, GraphicsSceneFileError::DecodeFailed);
+}
+
+void GraphicsSceneFileLoaderTests::rejectsPg3dExtension()
+{
+    QVERIFY(!GraphicsSceneFileLoader::supportsFile(QStringLiteral("legacy.pg3d")));
 }
 
 void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()

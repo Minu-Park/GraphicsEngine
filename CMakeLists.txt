@@ -144,6 +144,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/io/GraphicsSceneFileLoader.h
     src/engine/io/GraphicsSceneFileIO.cpp
     src/engine/io/GraphicsSceneFileIO.h
+    src/engine/io/GraphicsSaveFormatPlan.cpp
+    src/engine/io/GraphicsSaveFormatPlan.h
     src/engine/io/VtkPolyDataGeometry.cpp
     src/engine/io/VtkPolyDataGeometry.h
     src/engine/io/GraphicsImageFileWriter.cpp
@@ -438,6 +440,25 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         COMMAND GraphicsEngineSceneFileLoaderTests
     )
     graphicsengine_set_test_runtime(GraphicsEngineSceneFileLoaderTests)
+
+    qt_add_executable(GraphicsEngineSaveFormatPlanTests
+        tests/GraphicsSaveFormatPlanTests.cpp
+    )
+    target_include_directories(GraphicsEngineSaveFormatPlanTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineSaveFormatPlanTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEngineSaveFormatPlanTests
+        COMMAND GraphicsEngineSaveFormatPlanTests
+    )
+    graphicsengine_set_test_runtime(GraphicsEngineSaveFormatPlanTests)
 
     qt_add_executable(GraphicsEngineImageViewBackendRoiTests
         tests/ImageViewBackendRoiTests.cpp

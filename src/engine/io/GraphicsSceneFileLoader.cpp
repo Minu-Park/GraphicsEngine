@@ -587,7 +587,7 @@ GraphicsFrameFileLoadResult loadDepthRaster(
 
 QStringList GraphicsSceneFileLoader::supportedExtensions()
 {
-    return {QStringLiteral("*.pg3d"), QStringLiteral("*.csv"), QStringLiteral("*.ply"), QStringLiteral("*.stl"),
+    return {QStringLiteral("*.gfd"), QStringLiteral("*.csv"), QStringLiteral("*.ply"), QStringLiteral("*.stl"),
             QStringLiteral("*.obj"), QStringLiteral("*.vtp"), QStringLiteral("*.vti"),
             QStringLiteral("*.vts"), QStringLiteral("*.tif"),
             QStringLiteral("*.tiff"), QStringLiteral("*.png"), QStringLiteral("*.pgm"),
@@ -597,7 +597,7 @@ QStringList GraphicsSceneFileLoader::supportedExtensions()
 bool GraphicsSceneFileLoader::supportsFile(const QString& filePath)
 {
     const QString extension = extensionOf(filePath);
-    return extension == QStringLiteral("pg3d") || extension == QStringLiteral("csv") || extension == QStringLiteral("ply")
+    return extension == QStringLiteral("gfd") || extension == QStringLiteral("csv") || extension == QStringLiteral("ply")
         || extension == QStringLiteral("stl") || extension == QStringLiteral("obj")
         || extension == QStringLiteral("vtp") || extension == QStringLiteral("vti")
         || extension == QStringLiteral("vts") || extension == QStringLiteral("tif")
@@ -619,9 +619,9 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
     }
 
     const QString extension = extensionOf(filePath);
-    if (extension == QStringLiteral("pg3d"))
+    if (extension == QStringLiteral("gfd"))
     {
-        return GraphicsSceneFileIO::loadPG3D(filePath);
+        return GraphicsSceneFileIO::loadGraphicsFrame(filePath);
     }
     if (extension == QStringLiteral("csv"))
     {
