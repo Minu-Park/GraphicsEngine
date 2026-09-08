@@ -10,6 +10,7 @@
 
 #include "engine/GraphicsSceneTypes.h"
 
+#include <QList>
 #include <QObject>
 
 class QAction;
@@ -123,6 +124,12 @@ private:
     bool m_hasSurfaceMode = false;
     bool m_hasPointCloudMode = false;
     bool m_saveImageEnabled = false;
+    bool m_toolBarBuilt = false;
+    GraphicsDisplayMode m_rebuiltToolBarMode = GraphicsDisplayMode::Image2D;
+    bool m_rebuiltCanSave = false;
+    QList<QAction*> m_rebuiltViewActions;
+    QAction* m_rebuiltGroupEndAction = nullptr;
+    bool m_rebuiltGroupEndVisible = false;
     QString m_statusModeText;
     QString m_statusViewText;
     QString m_statusSummaryText;
