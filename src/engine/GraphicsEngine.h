@@ -213,13 +213,19 @@ private:
     void updatePresentationQueueStatsLocked();
 
     /**
-     * @brief 현재 scene data와 display mode 조합에 맞는 backend 화면을 갱신한다.
+     * @brief Pushes the current scene into the visible backend and refreshes chrome.
+     * @note Live frames call payload application only; chrome rebuild is reserved
+     *       for mode, availability, and layout changes.
      */
     void refreshVisibleBackend();
+    /** @brief Pushes the current scene payload into the visible backend. */
+    void applyVisibleBackendPayload();
+    /** @brief Rebuilds mode actions, toolbar, status, and viewport-only visibility. */
+    void refreshPresentationChrome();
     void applyViewportOnlyVisibility();
 
     /**
-     * @brief 현재 scene과 display mode 조합에 맞게 toolbar 구성을 다시 만든다.
+     * @brief Rebuilds the toolbar for the current scene and display mode.
      */
     void rebuildToolBar();
 

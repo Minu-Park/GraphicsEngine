@@ -334,10 +334,8 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     });
     connect(m_imageBackend, &MultiSourceImageBackend::activeImagePresented, this, [this]()
     {
-        // Latest frames are coalesced and applied by MultiSourceImageBackend
-        // on its presentation timer.  Refreshing chrome at enqueue time reads
-        // the previous backend view, which hides a first Mono10/12/14 window
-        // until a later frame happens to arrive.
+        // Presentation finishes after conversion. Refresh mode/status text
+        // so the first Mono window appears, but do not rebuild the toolbar.
         if (m_displayMode == GraphicsDisplayMode::Image2D)
         {
             updateModeActions();
@@ -881,8 +879,9 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
         (void)advanceMeasurementGeneration(m_imageBackend->activeSource());
     }
     noteViewInput();
+    const GraphicsDisplayMode modeBeforeFallback = m_displayMode;
     applyDisplayModeFallback();
-    refreshVisibleBackend();
+    applyVisibleBackendPayload();
 
     const bool availabilityChanged = previousHasImage != hasValidImage(m_sceneState)
         || previousHasRange != hasValidRangeFrame(m_sceneState)
@@ -891,9 +890,12 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
     const bool rangeChannelAvailabilityChanged = hasValidRangeFrame(m_sceneState)
         && (previousHasIntensity != rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Intensity)
             || previousHasConfidence != rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Confidence));
-    if (hadPayload && (availabilityChanged || rangeChannelAvailabilityChanged))
+    if (!hadPayload
+        || availabilityChanged
+        || rangeChannelAvailabilityChanged
+        || modeBeforeFallback != m_displayMode)
     {
-        updateModeActions();
+        refreshPresentationChrome();
     }
 }
 
@@ -1374,6 +1376,7 @@ bool GraphicsEngine::setDisplayModeInternal(const GraphicsDisplayMode mode,
 
     const GraphicsDisplayMode previousMode = m_displayMode;
     m_displayMode = mode;
+    setPointerStatusText(QString());
     refreshVisibleBackend();
     if (previousMode != m_displayMode)
     {
@@ -1603,15 +1606,18 @@ void GraphicsEngine::applyLightSurfacePolicy()
 
 void GraphicsEngine::refreshVisibleBackend()
 {
-    // Every public scene setter converges here. This function decides which
-    // backend is visible and which payload is pushed into that backend.
+    applyVisibleBackendPayload();
+    refreshPresentationChrome();
+}
+
+void GraphicsEngine::applyVisibleBackendPayload()
+{
     if (!m_lastSettingsPanelDisplayMode.has_value()
         || *m_lastSettingsPanelDisplayMode != m_displayMode)
     {
         m_settingsPanel->setActiveDisplayMode(m_displayMode);
         m_lastSettingsPanelDisplayMode = m_displayMode;
     }
-    setPointerStatusText(QString());
 
     switch (m_displayMode)
     {
@@ -1698,19 +1704,27 @@ void GraphicsEngine::refreshVisibleBackend()
         }
         break;
     }
+}
 
+void GraphicsEngine::refreshPresentationChrome()
+{
     updateModeActions();
     rebuildToolBar();
     refreshStatusBar();
     applyViewportOnlyVisibility();
-
 }
 
 void GraphicsEngine::applyViewportOnlyVisibility()
 {
     const bool chromeVisible = !m_viewportOnly;
-    m_chrome->toolBar()->setVisible(chromeVisible);
-    m_chrome->statusBar()->setVisible(chromeVisible);
+    if (m_chrome->toolBar()->isVisible() != chromeVisible)
+    {
+        m_chrome->toolBar()->setVisible(chromeVisible);
+    }
+    if (m_chrome->statusBar()->isVisible() != chromeVisible)
+    {
+        m_chrome->statusBar()->setVisible(chromeVisible);
+    }
     applySettingsPanelVisibility();
     m_analysisPanelManager->setVisibilitySuppressed(m_viewportOnly);
     if (m_viewportOnly)

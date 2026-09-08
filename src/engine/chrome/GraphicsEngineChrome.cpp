@@ -86,6 +86,24 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
                                           const QList<QAction*>& activeViewActions,
                                           QAction* groupEndViewAction)
 {
+    const bool groupEndVisible = groupEndViewAction != nullptr && groupEndViewAction->isVisible();
+    if (m_toolBarBuilt
+        && m_rebuiltToolBarMode == mode
+        && m_rebuiltCanSave == canSaveImage
+        && m_rebuiltViewActions == activeViewActions
+        && m_rebuiltGroupEndAction == groupEndViewAction
+        && m_rebuiltGroupEndVisible == groupEndVisible)
+    {
+        return;
+    }
+
+    m_toolBarBuilt = true;
+    m_rebuiltToolBarMode = mode;
+    m_rebuiltCanSave = canSaveImage;
+    m_rebuiltViewActions = activeViewActions;
+    m_rebuiltGroupEndAction = groupEndViewAction;
+    m_rebuiltGroupEndVisible = groupEndVisible;
+
     m_toolBar->clear();
 
     m_toolBar->addAction(m_actionOpenFile);
