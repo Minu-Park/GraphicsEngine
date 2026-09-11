@@ -2223,11 +2223,13 @@ void GraphicsEngine::saveCurrentData()
     offer.hasVti = hasRegularVti;
 
     const QString defaultExtension = GraphicsSaveFormatPlan::defaultExtension(m_displayMode, offer);
+    QString selectedFilter;
     const QString selectedPath = GraphicsEngineFileDialog::saveFileName(
         this,
         tr("Save data"),
         QDir::current().filePath(QStringLiteral("untitled.%1").arg(defaultExtension)),
-        GraphicsSaveFormatPlan::filters(m_displayMode, offer, imageFilters).join(QStringLiteral(";;")));
+        GraphicsSaveFormatPlan::filters(m_displayMode, offer, imageFilters).join(QStringLiteral(";;")),
+        &selectedFilter);
     if (selectedPath.isEmpty())
     {
         return;
@@ -2236,7 +2238,11 @@ void GraphicsEngine::saveCurrentData()
     QString extension = QFileInfo(selectedPath).suffix().toLower();
     if (extension.isEmpty())
     {
-        extension = defaultExtension;
+        extension = GraphicsSaveFormatPlan::extensionForFilter(selectedFilter);
+        if (extension.isEmpty())
+        {
+            extension = defaultExtension;
+        }
     }
     GraphicsSceneFileIO::SaveResult sceneResult;
     GraphicsImageFileWriter::SaveResult imageResult;

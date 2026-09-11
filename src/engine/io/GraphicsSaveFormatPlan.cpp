@@ -1,6 +1,7 @@
 #include "GraphicsSaveFormatPlan.h"
 
 #include <QCoreApplication>
+#include <QRegularExpression>
 
 namespace
 {
@@ -87,6 +88,12 @@ QString defaultExtension(const GraphicsDisplayMode mode, const Offer& offer)
         return QStringLiteral("vti");
     }
     return {};
+}
+
+QString extensionForFilter(const QString& filter)
+{
+    static const QRegularExpression pattern(QStringLiteral(R"(\*\.([A-Za-z0-9]+))"));
+    return pattern.match(filter).captured(1).toLower();
 }
 
 QStringList filters(const GraphicsDisplayMode mode,

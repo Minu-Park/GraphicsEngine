@@ -29,6 +29,9 @@ struct Offer
 /** Extension used when the dialog path has none. */
 [[nodiscard]] QString defaultExtension(GraphicsDisplayMode mode, const Offer& offer);
 
+/** @brief Returns the first extension advertised by a Save-dialog filter. */
+[[nodiscard]] QString extensionForFilter(const QString& filter);
+
 /**
  * Ordered Save filters for the current display mode.
  * @param imageFilters Image-writer entries without an All Files fallback.

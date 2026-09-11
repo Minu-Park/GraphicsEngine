@@ -5,6 +5,7 @@
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsMessageBox.h"
 #include "engine/io/GraphicsImageFileWriter.h"
+#include "engine/io/GraphicsSaveFormatPlan.h"
 
 #include <QDir>
 #include <QFileDialog>
@@ -1889,14 +1890,21 @@ void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
     }
 
     QWidget* parentWidget = dialogParent != nullptr ? dialogParent : m_widget;
-    const QString filePath = GraphicsEngineFileDialog::saveFileName(
+    QString selectedFilter;
+    QString filePath = GraphicsEngineFileDialog::saveFileName(
         parentWidget,
         tr("Save current image"),
         QDir::current().filePath(QStringLiteral("untitled.png")),
-        GraphicsImageFileWriter::saveFileFilter());
+        GraphicsImageFileWriter::saveFileFilter(),
+        &selectedFilter);
     if (filePath.isEmpty())
     {
         return;
+    }
+    const QString selectedExtension = GraphicsSaveFormatPlan::extensionForFilter(selectedFilter);
+    if (QFileInfo(filePath).suffix().isEmpty() && !selectedExtension.isEmpty())
+    {
+        filePath += QStringLiteral(".%1").arg(selectedExtension);
     }
 
     const GraphicsImageFileWriter::SaveResult result =
