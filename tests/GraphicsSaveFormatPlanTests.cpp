@@ -10,6 +10,7 @@ private slots:
     void twoDDefaultsToPngAndKeepsGfdLater();
     void threeDDefaultsToGfdThenInterchange();
     void twoDWithoutImageFallsBackToGfd();
+    void resolvesSelectedFilterExtension();
 };
 
 void GraphicsSaveFormatPlanTests::twoDDefaultsToPngAndKeepsGfdLater()
@@ -70,6 +71,15 @@ void GraphicsSaveFormatPlanTests::twoDWithoutImageFallsBackToGfd()
     const QStringList filters = GraphicsSaveFormatPlan::filters(
         GraphicsDisplayMode::Range2D, offer, {});
     QCOMPARE(filters.constFirst(), QStringLiteral("GraphicsFrame (*.gfd)"));
+}
+
+void GraphicsSaveFormatPlanTests::resolvesSelectedFilterExtension()
+{
+    QCOMPARE(GraphicsSaveFormatPlan::extensionForFilter(QStringLiteral("GraphicsFrame (*.gfd)")),
+             QStringLiteral("gfd"));
+    QCOMPARE(GraphicsSaveFormatPlan::extensionForFilter(QStringLiteral("JPEG (*.jpg *.jpeg)")),
+             QStringLiteral("jpg"));
+    QVERIFY(GraphicsSaveFormatPlan::extensionForFilter(QStringLiteral("All Files (*)")).isEmpty());
 }
 
 QTEST_GUILESS_MAIN(GraphicsSaveFormatPlanTests)

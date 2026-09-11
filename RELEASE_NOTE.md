@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve the selected Save format when the filename extension is removed, including GraphicsFrame and image formats.
 - Keep the Engine toolbar and status chrome stable during live frames so tool buttons are not rebuilt on every presented image.
 - Order Engine Save by display mode: Image2D/Range2D default to PNG and other image writers with `.gfd` later; Surface3D/PointCloud3D default to `.gfd`, then PLY/VTP/VTI/VTS, then an optional screenshot.
 - Rename the native GraphicsFrame container from PG3D/`.pg3d` to GraphicsFrame/`.gfd` (magic `GFRM`). The file is dimension-neutral and is not a Playground product format.

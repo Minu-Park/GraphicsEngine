@@ -28,9 +28,10 @@ QString GraphicsEngineFileDialog::saveFileName(
     QWidget* parent,
     const QString& title,
     const QString& filePath,
-    const QString& filter) {
+    const QString& filter,
+    QString* selectedFilter) {
     if (presenter.saveFileName) {
-        return presenter.saveFileName(parent, title, filePath, filter);
+        return presenter.saveFileName(parent, title, filePath, filter, selectedFilter);
     }
 
     QFileDialog dialog(parent, title, filePath, filter);
@@ -38,5 +39,11 @@ QString GraphicsEngineFileDialog::saveFileName(
     dialog.setFileMode(QFileDialog::AnyFile);
     dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setOption(QFileDialog::DontConfirmOverwrite, false);
-    return dialog.exec() == QDialog::Accepted ? dialog.selectedFiles().value(0) : QString{};
+    if (dialog.exec() != QDialog::Accepted) {
+        return {};
+    }
+    if (selectedFilter) {
+        *selectedFilter = dialog.selectedNameFilter();
+    }
+    return dialog.selectedFiles().value(0);
 }
