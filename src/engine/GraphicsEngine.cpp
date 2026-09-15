@@ -328,7 +328,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     {
         m_cachedFpsText.clear();
         m_lastFpsRefreshMs = -1;
-        rebuildToolBar();
+        m_pointerStatusText.clear();
         updateModeActions();
         refreshStatusBar();
     });
@@ -827,6 +827,32 @@ const GraphicsFrame& GraphicsEngine::currentFrame() const noexcept
     return m_currentFrame;
 }
 
+bool GraphicsEngine::setPreviewSourceFrame(const QString& sourceId,
+                                           const QString& sourceTitle,
+                                           const GraphicsFrame& frame)
+{
+    if (thread() != QThread::currentThread()
+        || sourceId.trimmed().isEmpty()
+        || !frame.hasImage()
+        || frame.hasRangeFrame()
+        || frame.hasPointCloud()
+        || frame.hasSurfaceMesh())
+    {
+        return false;
+    }
+
+    m_displayMode = GraphicsDisplayMode::Image2D;
+    m_displayModePreference = m_displayMode;
+    m_namedImagePreviewActive = true;
+    m_imageBackend->setSourceControlsAllowed(true);
+    m_stackedLayout->setCurrentWidget(m_imageBackend);
+    m_imageBackend->setImage(*frame.image, sourceId, sourceTitle);
+    rebuildToolBar();
+    updateModeActions();
+    refreshStatusBar();
+    return true;
+}
+
 void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
 {
     if (!frame.isValid())
@@ -844,6 +870,12 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
         && rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Intensity);
     const bool previousHasConfidence = previousHasRange
         && rangeFrameHasChannel(*m_sceneState.rangeFrame, RangeFrameChannel::Confidence);
+
+    if (m_namedImagePreviewActive)
+    {
+        m_namedImagePreviewActive = false;
+        m_imageBackend->clearData();
+    }
 
     m_currentFrame = std::move(frame);
     m_sceneState.frameMetadata = m_currentFrame.metadata;
@@ -1465,6 +1497,7 @@ void GraphicsEngine::clearData()
     ++m_fileLoadSerial;
     m_currentFrame = {};
     m_sceneState = {};
+    m_namedImagePreviewActive = false;
     m_hasStandaloneSurfaceGeometryData = false;
     m_hasStandalonePointCloudGeometryData = false;
     m_pointCloudData.reset();
@@ -1830,7 +1863,8 @@ bool GraphicsEngine::currentDisplayHasPayload() const noexcept
     switch (m_displayMode)
     {
     case GraphicsDisplayMode::Image2D:
-        return hasImageDisplayResource();
+        return hasImageDisplayResource()
+            || (m_namedImagePreviewActive && m_imageBackend->hasDisplayableImage());
     case GraphicsDisplayMode::Range2D:
         return hasValidRangeFrame(m_sceneState);
     case GraphicsDisplayMode::Surface3D:

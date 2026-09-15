@@ -30,6 +30,11 @@ public:
     explicit MultiSourceImageBackend(QWidget* parent = nullptr);
 
     void setImage(const GraphicsImage& image, const QString& sourcePixelText = QString());
+    /** Adds or replaces one named image source for the multi-source preview. */
+    void setImage(const GraphicsImage& image,
+                  const QString& sourceId,
+                  const QString& sourceTitle,
+                  const QString& sourcePixelText = QString());
     /** Completes after the active source's pending image has been painted. */
     void whenPresented(std::function<void()> completion);
     void removeSource(const QString& sourceId);
@@ -139,6 +144,7 @@ private:
     void connectBackend(SourceEntry& entry);
     void rebuildLayout();
     void synchronizeSelectors(const QVector<SourceEntry*>& visibleSources);
+    void synchronizeActiveActions();
     void activate(const QString& sourceId);
     void completePendingPresentations();
     void cancelPendingPresentations();
@@ -148,6 +154,10 @@ private:
     GraphicsSourceLayout m_sourceLayout = GraphicsSourceLayout::Grid;
     GraphicsDisplayOptions m_displayOptions;
     RangeImageDisplayOptions m_rangeDisplayOptions;
+    QAction* m_actionZoomIn = nullptr;
+    QAction* m_actionZoomOut = nullptr;
+    QAction* m_actionOriginal = nullptr;
+    QAction* m_actionFit = nullptr;
     QAction* m_sourceLayoutAction = nullptr;
     QTabBar* m_tabBar = nullptr;
     QWidget* m_sourceControls = nullptr;

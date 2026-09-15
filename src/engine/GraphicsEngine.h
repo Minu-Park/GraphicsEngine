@@ -89,6 +89,16 @@ public:
     void setFrame(const GraphicsFrame& frame);
     void setFrame(GraphicsFrame&& frame);
     [[nodiscard]] const GraphicsFrame& currentFrame() const noexcept;
+    /**
+     * Adds one named image-only frame to the multi-source GUI prototype.
+     *
+     * @return `true` when the frame contains exactly one valid image.
+     * @note GUI-thread preview API only; live producers continue to use bounded
+     *       presentation ingress until the source-aware contract is complete.
+     */
+    bool setPreviewSourceFrame(const QString& sourceId,
+                               const QString& sourceTitle,
+                               const GraphicsFrame& frame);
 
     /**
      * Submits a sensor-neutral live frame through the engine-owned ingress.
@@ -397,6 +407,7 @@ private:
     bool m_hasStandaloneSurfaceGeometryData = false;
     bool m_hasStandalonePointCloudGeometryData = false;
     bool m_hasLiveSurfaceMeshData = false;
+    bool m_namedImagePreviewActive = false;
     std::size_t m_pointCloudPointCount = 0;
     std::optional<PointCloudData> m_pointCloudData;
     std::optional<SurfaceMeshData> m_surfaceMeshData;
