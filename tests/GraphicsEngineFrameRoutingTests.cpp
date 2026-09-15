@@ -1,7 +1,10 @@
 #include "engine/GraphicsEngine.h"
 #include "engine/GraphicsImageQtAdapter.h"
-
+#include <QGraphicsView>
 #include <QImage>
+#include <QLabel>
+#include <QTabBar>
+#include <QToolBar>
 #include <QtTest/QtTest>
 
 #include <string>
@@ -73,6 +76,7 @@ private slots:
     void fallbackUsesFirstAvailableComponent();
     void selectsFirstAvailableModeForAllCombinations_data();
     void selectsFirstAvailableModeForAllCombinations();
+    void buildsThreeIndependentPreviewSources();
 };
 
 void GraphicsEngineFrameRoutingTests::selectsImageModeForImageOnlyFrame()
@@ -200,6 +204,65 @@ void GraphicsEngineFrameRoutingTests::selectsFirstAvailableModeForAllCombination
     GraphicsEngine engine;
     engine.setFrame(frameForMask(componentMask));
     QCOMPARE(engine.displayMode(), expectedMode(componentMask));
+}
+
+void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
+{
+    GraphicsEngine engine;
+    for (int index = 0; index < 3; ++index)
+    {
+        QImage image(2, 2, QImage::Format_RGB888);
+        image.fill(QColor::fromHsv(index * 80, 255, 255));
+        GraphicsFrame frame;
+        frame.setImage(graphicsImageFromQImage(image));
+        QVERIFY(engine.setPreviewSourceFrame(
+            QStringLiteral("input-%1").arg(index + 1),
+            QStringLiteral("Input %1").arg(index + 1),
+            frame));
+    }
+
+    auto* tabs = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+    QVERIFY(tabs);
+    QCOMPARE(tabs->count(), 3);
+    QCOMPARE(tabs->tabText(0), QStringLiteral("Input 1"));
+    QCOMPARE(tabs->tabText(2), QStringLiteral("Input 3"));
+
+    auto* pointerStatus = engine.findChild<QLabel*>(QStringLiteral("EngineStatusPointer"));
+    QVERIFY(pointerStatus);
+    engine.resize(700, 600);
+    engine.show();
+    QTest::qWait(50);
+    const auto moveOverSource = [&engine](const QString& sourceId)
+    {
+        for (QWidget* page : engine.findChildren<QWidget*>(QStringLiteral("GraphicsSourcePage")))
+        {
+            if (page->property("graphicsSourceId").toString() == sourceId)
+            {
+                auto* imageView = page->findChild<QGraphicsView*>();
+                QVERIFY(imageView);
+                QTest::mouseMove(imageView->viewport(), imageView->viewport()->rect().center());
+                QCoreApplication::processEvents();
+                return;
+            }
+        }
+        QFAIL("Named preview source page was not found");
+    };
+    moveOverSource(QStringLiteral("input-2"));
+    const QString input2Hover = pointerStatus->text();
+    QVERIFY2(!input2Hover.isEmpty(), "Grid hover must report the second source");
+    moveOverSource(QStringLiteral("input-3"));
+    QVERIFY2(!pointerStatus->text().isEmpty(), "Grid hover must report the third source");
+    QVERIFY(pointerStatus->text() != input2Hover);
+    QVERIFY2(pointerStatus->isVisible(), "Grid hover must remain visible at the default session width");
+
+    auto* gridAction = engine.findChild<QAction*>(QStringLiteral("GraphicsSourceGridAction"));
+    auto* toolBar = engine.findChild<QToolBar*>();
+    QVERIFY(gridAction);
+    QVERIFY(toolBar);
+    gridAction->setChecked(false);
+    const QList<QAction*> actionsBeforeTabChange = toolBar->actions();
+    tabs->setCurrentIndex(2);
+    QCOMPARE(toolBar->actions(), actionsBeforeTabChange);
 }
 
 QTEST_MAIN(GraphicsEngineFrameRoutingTests)

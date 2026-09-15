@@ -81,6 +81,37 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
     SourceEntry& defaultSource = ensureSource(kDefaultSourceId, tr("Default"));
     m_activeSourceId = defaultSource.id;
 
+    m_actionZoomIn = new QAction(defaultSource.backend->actionZoomIn()->icon(),
+                                 defaultSource.backend->actionZoomIn()->text(),
+                                 this);
+    m_actionZoomOut = new QAction(defaultSource.backend->actionZoomOut()->icon(),
+                                  defaultSource.backend->actionZoomOut()->text(),
+                                  this);
+    m_actionOriginal = new QAction(defaultSource.backend->actionOriginal()->icon(),
+                                   defaultSource.backend->actionOriginal()->text(),
+                                   this);
+    m_actionFit = new QAction(defaultSource.backend->actionFit()->icon(),
+                              defaultSource.backend->actionFit()->text(),
+                              this);
+    m_actionFit->setCheckable(true);
+    connect(m_actionZoomIn, &QAction::triggered, this, [this]()
+    {
+        activeBackend()->actionZoomIn()->trigger();
+    });
+    connect(m_actionZoomOut, &QAction::triggered, this, [this]()
+    {
+        activeBackend()->actionZoomOut()->trigger();
+    });
+    connect(m_actionOriginal, &QAction::triggered, this, [this]()
+    {
+        activeBackend()->actionOriginal()->trigger();
+    });
+    connect(m_actionFit, &QAction::toggled, this, [this](const bool checked)
+    {
+        activeBackend()->actionFit()->setChecked(checked);
+    });
+    synchronizeActiveActions();
+
     connect(m_sourceLayoutAction, &QAction::toggled, this, [this](const bool checked)
     {
         setSourceLayout(checked ? GraphicsSourceLayout::Grid : GraphicsSourceLayout::Tabs);
@@ -114,7 +145,15 @@ void MultiSourceImageBackend::whenPresented(std::function<void()> completion)
 
 void MultiSourceImageBackend::setImage(const GraphicsImage& image, const QString& sourcePixelText)
 {
-    SourceEntry& entry = ensureSource(kDefaultSourceId, tr("Default"));
+    setImage(image, kDefaultSourceId, tr("Default"), sourcePixelText);
+}
+
+void MultiSourceImageBackend::setImage(const GraphicsImage& image,
+                                       const QString& sourceId,
+                                       const QString& sourceTitle,
+                                       const QString& sourcePixelText)
+{
+    SourceEntry& entry = ensureSource(sourceId, sourceTitle);
     const bool wasDisplayable = isDisplayable(entry);
     const bool valid = image.isValid();
     entry.latestNativeImage = valid ? std::optional<GraphicsImage>(image) : std::nullopt;
@@ -432,22 +471,22 @@ ImageViewWidget* MultiSourceImageBackend::widget() const noexcept
 
 QAction* MultiSourceImageBackend::actionZoomIn() const noexcept
 {
-    return activeBackend()->actionZoomIn();
+    return m_actionZoomIn;
 }
 
 QAction* MultiSourceImageBackend::actionZoomOut() const noexcept
 {
-    return activeBackend()->actionZoomOut();
+    return m_actionZoomOut;
 }
 
 QAction* MultiSourceImageBackend::actionOriginal() const noexcept
 {
-    return activeBackend()->actionOriginal();
+    return m_actionOriginal;
 }
 
 QAction* MultiSourceImageBackend::actionFit() const noexcept
 {
-    return activeBackend()->actionFit();
+    return m_actionFit;
 }
 
 QAction* MultiSourceImageBackend::sourceLayoutAction() const noexcept
@@ -668,7 +707,7 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
     const QString sourceId = entry.id;
     connect(entry.backend, &ImageViewBackend::hoverInfoChanged, this, [this, sourceId](const QString& text)
     {
-        if (m_activeSourceId == sourceId)
+        if (m_sourceLayout == GraphicsSourceLayout::Grid || m_activeSourceId == sourceId)
         {
             emit hoverInfoChanged(text);
         }
@@ -677,6 +716,7 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
     {
         if (m_activeSourceId == sourceId)
         {
+            synchronizeActiveActions();
             emit zoomChanged(zoom);
         }
     });
@@ -818,6 +858,12 @@ void MultiSourceImageBackend::synchronizeSelectors(const QVector<SourceEntry*>& 
     m_sourceLayoutAction->setChecked(m_sourceLayout == GraphicsSourceLayout::Grid);
 }
 
+void MultiSourceImageBackend::synchronizeActiveActions()
+{
+    const QSignalBlocker fitBlocker(m_actionFit);
+    m_actionFit->setChecked(activeBackend()->actionFit()->isChecked());
+}
+
 void MultiSourceImageBackend::activate(const QString& sourceId)
 {
     SourceEntry* entry = source(sourceId);
@@ -837,5 +883,6 @@ void MultiSourceImageBackend::activate(const QString& sourceId)
     applyLatestImage(*entry);
     entry->presentationDirty = false;
     rebuildLayout();
+    synchronizeActiveActions();
     emit activeSourceChanged(activeSource());
 }
