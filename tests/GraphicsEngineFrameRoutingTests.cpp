@@ -77,7 +77,35 @@ private slots:
     void selectsFirstAvailableModeForAllCombinations_data();
     void selectsFirstAvailableModeForAllCombinations();
     void buildsThreeIndependentPreviewSources();
+    void waitsForFullInputFpsWindowAndRestartsAfterPause();
 };
+
+void GraphicsEngineFrameRoutingTests::waitsForFullInputFpsWindowAndRestartsAfterPause()
+{
+    GraphicsEngine engine;
+    QImage image(2, 2, QImage::Format_RGB888);
+    image.fill(Qt::red);
+    GraphicsFrame frame;
+    frame.setImage(graphicsImageFromQImage(image));
+    engine.setFrame(std::move(frame));
+    QVERIFY(!engine.m_viewRateSamples.isEmpty());
+    const auto source = engine.m_viewRateSamples.begin().key();
+    const auto now = engine.m_frameRateTimer.elapsed();
+    auto& samples = engine.m_viewRateSamples[source];
+    samples = {{now - 14}, {now}};
+    engine.m_viewRateStartedMs[source] = now - 14;
+    engine.m_lastFpsRefreshMs = -1;
+    QVERIFY(engine.fpsText().isEmpty());
+    samples.clear();
+    for (int index = 0; index <= 68; ++index)
+        samples.push_back({now - 1000 + qRound(index * 1000.0 / 68.0)});
+    engine.m_viewRateStartedMs[source] = now - 1000;
+    QCOMPARE(engine.fpsText(), QStringLiteral("FPS 68.0"));
+    samples.back().timeMs = engine.m_frameRateTimer.elapsed() - 1001;
+    engine.noteViewInput(source);
+    QCOMPARE(samples.size(), std::size_t{1});
+    QVERIFY(engine.fpsText().isEmpty());
+}
 
 void GraphicsEngineFrameRoutingTests::selectsImageModeForImageOnlyFrame()
 {

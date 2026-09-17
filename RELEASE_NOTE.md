@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Wait for one second of view-input samples before displaying FPS, including after an input pause longer than one second.
+
 - Add a GUI-only named image-source preview path that exercises the existing Grid/Tab multi-source controls before live source-aware admission is implemented, with stable toolbar commands and pixel hover details from every visible Grid source or the active Tab source.
 - Preserve the selected Save format when the filename extension is removed, including GraphicsFrame and image formats.
 - Keep the Engine toolbar and status chrome stable during live frames so tool buttons are not rebuilt on every presented image.

@@ -439,6 +439,7 @@ private:
     // Per-source sliding 1-second windows for active view-input FPS reporting.
     QElapsedTimer m_frameRateTimer;
     QHash<QString, std::deque<ViewRateSample>> m_viewRateSamples;
+    QHash<QString, qint64> m_viewRateStartedMs;
     QTimer* m_statusRefreshTimer = nullptr;
     bool m_viewportOnly = false;
     bool m_settingsPanelRequested = false;

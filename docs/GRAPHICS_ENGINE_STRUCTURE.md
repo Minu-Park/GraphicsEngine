@@ -44,6 +44,10 @@ All accepted visual data enters through `GraphicsFrame`; worker-driven streams u
 
 ## Scene Routing
 
+Input FPS remains hidden until a source has accumulated one second of input.
+A pause longer than one second restarts this warm-up. The displayed rate measures
+accepted view inputs, rather than the camera's hardware frame clock.
+
 Each accepted `GraphicsFrame` replaces the complete resource cohort. Display routing selects Image2D, Range2D, Surface3D, or PointCloud3D only when the current frame contains a compatible resource; when the selected source disappears, the engine warns and uses the fixed Image2D → Range2D → PointCloud3D → Surface3D order.
 
 The selected mode remains active while its source exists. When a replacement has no source for that mode, the engine warns and selects the first available source in the fixed Image2D → Range2D → PointCloud3D → Surface3D order; with no source, it clears the selected backend.
