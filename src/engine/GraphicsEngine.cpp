@@ -1974,6 +1974,12 @@ void GraphicsEngine::noteViewInput(const QString& sourceId)
 
     const qint64 nowMs = m_frameRateTimer.elapsed();
     std::deque<ViewRateSample>& samples = m_viewRateSamples[sourceId];
+    if (samples.empty() || nowMs - samples.back().timeMs > 1000) {
+        samples.clear();
+        m_viewRateStartedMs[sourceId] = nowMs;
+        m_cachedFpsText.clear();
+        m_lastFpsRefreshMs = -1;
+    }
     samples.push_back({nowMs});
 
     // Keep only the recent cadence window so the statusbar reflects live input
@@ -2093,6 +2099,11 @@ QString GraphicsEngine::fpsText()
     }
 
     std::deque<ViewRateSample>& samples = sourceSamples.value();
+    // Wait for a full observation window instead of reporting a short startup burst.
+    if (nowMs - m_viewRateStartedMs.value(sourceId, nowMs) < 1000) {
+        m_cachedFpsText.clear();
+        return {};
+    }
     while (!samples.empty() && (nowMs - samples.front().timeMs) > 1000)
     {
         samples.pop_front();
