@@ -81,21 +81,6 @@ constexpr std::array<double, 3> kNeutralColor{0.82, 0.82, 0.86};
     return foundValue;
 }
 
-[[nodiscard]] double rangeFrameWorldX(const RangeFrame& frame, const std::size_t index, const int x) noexcept
-{
-    return frame.worldXAt(index, x, GraphicsLengthUnit::Millimeter);
-}
-
-[[nodiscard]] double rangeFrameWorldY(const RangeFrame& frame, const std::size_t index, const int y) noexcept
-{
-    return frame.worldYAt(index, y, GraphicsLengthUnit::Millimeter);
-}
-
-[[nodiscard]] double rangeFrameWorldZ(const RangeFrame& frame, const std::size_t index) noexcept
-{
-    return static_cast<double>(frame.worldZAt(index, GraphicsLengthUnit::Millimeter));
-}
-
 [[nodiscard]] bool isSurfacePointRenderable(const RangeFrame& frame,
                                             const std::size_t index,
                                             const int x,
@@ -106,10 +91,9 @@ constexpr std::array<double, 3> kNeutralColor{0.82, 0.82, 0.86};
         return false;
     }
 
-    const double worldX = rangeFrameWorldX(frame, index, x);
-    const double worldY = rangeFrameWorldY(frame, index, y);
-    const double worldZ = rangeFrameWorldZ(frame, index);
-    return std::isfinite(worldX) && std::isfinite(worldY) && std::isfinite(worldZ);
+    return std::isfinite(frame.heightMapXAt(index, x))
+        && std::isfinite(frame.heightMapYAt(index, y))
+        && std::isfinite(frame.physicalZAt(index));
 }
 
 }
@@ -253,9 +237,9 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
                     continue;
                 }
 
-                const double worldX = rangeFrameWorldX(frame, index, x);
-                const double worldY = rangeFrameWorldY(frame, index, y);
-                const double worldZ = rangeFrameWorldZ(frame, index);
+                const double worldX = frame.heightMapXAt(index, x);
+                const double worldY = frame.heightMapYAt(index, y);
+                const double worldZ = frame.physicalZAt(index);
 
                 const vtkIdType pointId = m_points->InsertNextPoint(worldX, worldY, worldZ);
                 m_scalars->InsertNextValue(static_cast<float>(worldZ));
@@ -327,9 +311,9 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
                     const std::size_t index = m_validIndices[static_cast<std::size_t>(pointId)];
                     const int x = static_cast<int>(index % static_cast<std::size_t>(width));
                     const int y = static_cast<int>(index / static_cast<std::size_t>(width));
-                    const double worldX = rangeFrameWorldX(frame, index, x);
-                    const double worldY = rangeFrameWorldY(frame, index, y);
-                    const double worldZ = rangeFrameWorldZ(frame, index);
+                    const double worldX = frame.heightMapXAt(index, x);
+                    const double worldY = frame.heightMapYAt(index, y);
+                    const double worldZ = frame.physicalZAt(index);
                     const vtkIdType tupleOffset = pointId * 3;
 
                     pointData[tupleOffset] = static_cast<float>(worldX);
@@ -353,9 +337,9 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
                     const std::size_t index = m_validIndices[static_cast<std::size_t>(pointId)];
                     const int x = static_cast<int>(index % static_cast<std::size_t>(width));
                     const int y = static_cast<int>(index / static_cast<std::size_t>(width));
-                    const double worldX = rangeFrameWorldX(frame, index, x);
-                    const double worldY = rangeFrameWorldY(frame, index, y);
-                    const double worldZ = rangeFrameWorldZ(frame, index);
+                    const double worldX = frame.heightMapXAt(index, x);
+                    const double worldY = frame.heightMapYAt(index, y);
+                    const double worldZ = frame.physicalZAt(index);
                     const vtkIdType tupleOffset = pointId * 3;
 
                     pointData[tupleOffset] = static_cast<float>(worldX);

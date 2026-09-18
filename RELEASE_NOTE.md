@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Treat PixelGrid RangeFrame X/Y as column/row indices: Surface3D uses that grid with physical Z, PointCloud/VTI/VTS stay on UniformPhysical or ExplicitXY, and `physicalXAt` ignores leftover `xScale`.
+- Collapse RangeFrame XY/derive predicates, physical geometry conversion, and GraphicsFrame analysis admission into `RangeFrame`, `RangeFrameGeometryBuilder`, and `AnalysisSourceResolver`.
+- Rename RangeFrame sample accessors to `physicalXAt`/`physicalYAt`/`physicalZAt` and move scene validity/derive queries onto `GraphicsSceneState`.
+- Use physical Range2D hover, line-profile, and projection axes for ExplicitXY as well as UniformPhysical; pixel aspect still follows UniformPhysical `xScale`/`yScale` only.
+- Record that GraphicsEngine is a GraphicsFrame viewer: display modes only choose presentation, and analysis tools measure the accepted frame.
+- Admit Histogram/Measure/Profile from the accepted GraphicsFrame in Surface3D and PointCloud3D when a RangeFrame or GraphicsImage is present; keep explicit mesh/cloud analysis undefined.
+- Remove the unused 2D `analysisSourceKind` wrappers after analysis admission moved to the accepted GraphicsFrame.
 - Wait for one second of view-input samples before displaying FPS, including after an input pause longer than one second.
 
 - Add a GUI-only named image-source preview path that exercises the existing Grid/Tab multi-source controls before live source-aware admission is implemented, with stable toolbar commands and pixel hover details from every visible Grid source or the active Tab source.

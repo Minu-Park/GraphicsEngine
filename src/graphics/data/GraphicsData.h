@@ -113,10 +113,10 @@ struct RangeFrame
     double xOffset = 0.0;
     double yOffset = 0.0;
     double zOffset = 0.0;
-    // PixelGrid is a renderable, uncalibrated grid. Z remains physical.
+    // PixelGrid: X/Y are pixel indices and xScale is unused. Z remains physical.
     RangeFrameXYCoordinateMode xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
 
-    // Adapter-provided depth/range samples. worldZAt() is the canonical
+    // Adapter-provided depth/range samples. physicalZAt() is the canonical
     // physical Z domain consumed by Range2D and derived 3D views.
     std::vector<float> zValues;
     std::vector<float> xValues;
@@ -248,8 +248,53 @@ struct RangeFrame
         return true;
     }
 
+    /** True when Surface3D/world X/Y must use column/row indices. */
+    [[nodiscard]] bool usesPixelGridXY() const noexcept
+    {
+        return xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
+            && xValues.empty() && yValues.empty();
+    }
+
+    /** True when X/Y are a regular UniformPhysical pitch in `lengthUnit`. */
+    [[nodiscard]] bool hasUniformPhysicalXY() const noexcept
+    {
+        return xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical
+            && xValues.empty() && yValues.empty()
+            && std::isfinite(xScale) && std::isfinite(yScale)
+            && std::isfinite(xOffset) && std::isfinite(yOffset)
+            && xScale > 0.0 && yScale > 0.0;
+    }
+
+    /** True when X/Y are physical coordinates rather than pixel indices. */
+    [[nodiscard]] bool hasPhysicalXY() const noexcept
+    {
+        if (xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid)
+        {
+            return false;
+        }
+        if (!xValues.empty())
+        {
+            return xValues.size() == yValues.size();
+        }
+        return std::isfinite(xScale) && std::isfinite(yScale)
+            && std::isfinite(xOffset) && std::isfinite(yOffset);
+    }
+
+    /** True when this grid may derive a physical PointCloudData cache. */
+    [[nodiscard]] bool canDerivePointCloud() const noexcept
+    {
+        return isValid() && std::isfinite(zScale) && std::isfinite(zOffset) && hasPhysicalXY();
+    }
+
+    /** True when this grid may be shown as a Surface3D height map. */
+    [[nodiscard]] bool canDeriveSurface() const noexcept
+    {
+        return isValid() && std::isfinite(zScale) && std::isfinite(zOffset)
+            && (usesPixelGridXY() || hasPhysicalXY());
+    }
+
     /**
-     * @brief Returns the valid height value at a coordinate.
+     * @brief Returns the valid physical height at a coordinate.
      *
      * @param x
      * Row-local X index in the range [0, width).
@@ -258,10 +303,10 @@ struct RangeFrame
      * Row-local Y index in the range [0, height).
      *
      * @return
-     * Returns canonical physical Z when the coordinate and mask are valid;
-     * otherwise returns a quiet NaN.
+     * Canonical physical Z in millimetres when the coordinate and mask are valid;
+     * otherwise a quiet NaN.
      */
-    [[nodiscard]] float valueAt(const int x, const int y) const
+    [[nodiscard]] float physicalZAt(const int x, const int y) const
     {
         if (x < 0 || y < 0 || x >= width || y >= height)
         {
@@ -276,7 +321,7 @@ struct RangeFrame
             return std::numeric_limits<float>::quiet_NaN();
         }
 
-        return worldZAt(index);
+        return physicalZAt(index);
     }
 
     /**
@@ -359,16 +404,15 @@ struct RangeFrame
      * producing adapter. The neutral scale/offset metadata is applied here so
      * Range2D and derived Surface3D/PointCloud3D views share one Z domain.
      */
-    [[nodiscard]] float worldZAt(const std::size_t index) const noexcept
+    [[nodiscard]] float physicalZAt(const std::size_t index) const noexcept
     {
-        // Preserve the historical canonical render-space result for callers
-        // that do not need a presentation-specific unit.
-        return worldZAt(index, GraphicsLengthUnit::Millimeter);
+        return physicalZAt(index, GraphicsLengthUnit::Millimeter);
     }
 
     /** Returns the physical Z value converted to the requested unit. */
-    [[nodiscard]] float worldZAt(const std::size_t index,
-                                 const GraphicsLengthUnit outputUnit) const noexcept
+    [[nodiscard]] float physicalZAt(
+        const std::size_t index,
+        const GraphicsLengthUnit outputUnit) const noexcept
     {
         if (index >= zValues.size())
         {
@@ -380,10 +424,15 @@ struct RangeFrame
     }
 
     /** Returns the physical X coordinate converted to the requested unit. */
-    [[nodiscard]] float worldXAt(const std::size_t index,
-                                 const int x,
-                                 const GraphicsLengthUnit outputUnit) const noexcept
+    [[nodiscard]] float physicalXAt(
+        const std::size_t index,
+        const int x,
+        const GraphicsLengthUnit outputUnit = GraphicsLengthUnit::Millimeter) const noexcept
     {
+        if (usesPixelGridXY())
+        {
+            return std::numeric_limits<float>::quiet_NaN();
+        }
         if (!xValues.empty())
         {
             if (index >= xValues.size())
@@ -398,10 +447,15 @@ struct RangeFrame
     }
 
     /** Returns the physical Y coordinate converted to the requested unit. */
-    [[nodiscard]] float worldYAt(const std::size_t index,
-                                 const int y,
-                                 const GraphicsLengthUnit outputUnit) const noexcept
+    [[nodiscard]] float physicalYAt(
+        const std::size_t index,
+        const int y,
+        const GraphicsLengthUnit outputUnit = GraphicsLengthUnit::Millimeter) const noexcept
     {
+        if (usesPixelGridXY())
+        {
+            return std::numeric_limits<float>::quiet_NaN();
+        }
         if (!yValues.empty())
         {
             if (index >= yValues.size())
@@ -413,6 +467,36 @@ struct RangeFrame
 
         const double value = yOffset + static_cast<double>(y) * yScale;
         return static_cast<float>(convertGraphicsLength(value, lengthUnit, outputUnit));
+    }
+
+    /**
+     * @brief Returns Surface3D height-map X: column index for PixelGrid, else physical X.
+     */
+    [[nodiscard]] float heightMapXAt(
+        const std::size_t index,
+        const int x,
+        const GraphicsLengthUnit outputUnit = GraphicsLengthUnit::Millimeter) const noexcept
+    {
+        if (usesPixelGridXY())
+        {
+            return static_cast<float>(x);
+        }
+        return physicalXAt(index, x, outputUnit);
+    }
+
+    /**
+     * @brief Returns Surface3D height-map Y: row index for PixelGrid, else physical Y.
+     */
+    [[nodiscard]] float heightMapYAt(
+        const std::size_t index,
+        const int y,
+        const GraphicsLengthUnit outputUnit = GraphicsLengthUnit::Millimeter) const noexcept
+    {
+        if (usesPixelGridXY())
+        {
+            return static_cast<float>(y);
+        }
+        return physicalYAt(index, y, outputUnit);
     }
 };
 

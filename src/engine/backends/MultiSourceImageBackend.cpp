@@ -449,11 +449,6 @@ std::optional<GraphicsImage> MultiSourceImageBackend::analysisSourceNativeImage(
     return activeBackend()->analysisSourceNativeImage();
 }
 
-AnalysisSourceKind MultiSourceImageBackend::analysisSourceKind() const noexcept
-{
-    return activeBackend()->analysisSourceKind();
-}
-
 std::optional<RangeFrameChannel> MultiSourceImageBackend::analysisRangeChannel() const noexcept
 {
     return activeBackend()->analysisRangeChannel();

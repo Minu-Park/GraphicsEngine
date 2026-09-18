@@ -50,6 +50,22 @@ enum class RangeFrameChannel
     Confidence
 };
 
+[[nodiscard]] inline bool rangeFrameHasChannel(
+    const RangeFrame& frame,
+    const RangeFrameChannel channel) noexcept
+{
+    switch (channel)
+    {
+    case RangeFrameChannel::Range:
+        return frame.isValid();
+    case RangeFrameChannel::Intensity:
+        return frame.isValid() && !frame.intensity.empty();
+    case RangeFrameChannel::Confidence:
+        return frame.isValid() && !frame.confidence.empty();
+    }
+    return false;
+}
+
 enum class ColorLayerModel
 {
     Source,
@@ -77,6 +93,31 @@ struct GraphicsSceneState
     std::optional<GraphicsImage> nativeImage;
     std::optional<RangeFrame> rangeFrame;
     std::optional<GraphicsFrameMetadata> frameMetadata;
+
+    [[nodiscard]] bool hasValidImage() const noexcept
+    {
+        return nativeImage.has_value() && nativeImage->isValid();
+    }
+
+    [[nodiscard]] bool hasValidRangeFrame() const noexcept
+    {
+        return rangeFrame.has_value() && rangeFrame->isValid();
+    }
+
+    [[nodiscard]] bool canDeriveSurface() const noexcept
+    {
+        return rangeFrame.has_value() && rangeFrame->canDeriveSurface();
+    }
+
+    [[nodiscard]] bool canDerivePointCloud() const noexcept
+    {
+        return rangeFrame.has_value() && rangeFrame->canDerivePointCloud();
+    }
+
+    [[nodiscard]] bool hasRangeChannel(const RangeFrameChannel channel) const noexcept
+    {
+        return hasValidRangeFrame() && rangeFrameHasChannel(*rangeFrame, channel);
+    }
 };
 
 /**

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-GraphicsEngine owns visualization and analysis of neutral data. It does not discover devices, decode vendor SDK buffers, install a global theme, or own a consumer's session lifecycle.
+GraphicsEngine owns visualization and analysis of one accepted `GraphicsFrame`. Display modes are views of that frame, not separate data. Analysis tools measure the frame's components and fields. It does not discover devices, decode vendor SDK buffers, install a global theme, or own a consumer's session lifecycle.
 
 ## Public Contracts
 
@@ -62,9 +62,11 @@ backend images and prior-frame render caches do not make a mode available.
 
 ### 3D
 
-`VtkViewBackend` and `VtkViewWidget` own VTK renderers, actors, interaction, reset-view state, and completion. `RangeFramePointCloudBuilder`, `SurfaceRenderPath`, and `PointCloudRenderPath` derive backend-native geometry from neutral inputs. Derived point-cloud and surface views stay in the current renderer revision; they are not written back into `GraphicsFrame`.
+`VtkViewBackend` and `VtkViewWidget` own VTK renderers, actors, interaction, reset-view state, and completion. `RangeFrameGeometryBuilder`, `SurfaceRenderPath`, and `PointCloudRenderPath` derive backend-native geometry from `RangeFrame` predicates (`hasPhysicalXY`, `hasUniformPhysicalXY`, `canDerivePointCloud`, `canDeriveSurface`). A `PixelGrid` `RangeFrame` is a Range2D source and a Surface3D height map via `heightMapXAt`/`heightMapYAt` (column/row + physical Z); `xScale` is not a pixel pitch. Range2D hover and analysis use physical X/Y when `hasPhysicalXY()` is true (UniformPhysical or ExplicitXY). Pixel aspect still uses UniformPhysical pitch only. Derived point-cloud views from UniformPhysical/ExplicitXY stay in the current renderer revision; they are not written back into `GraphicsFrame`. Physical sample coordinates are `physicalXAt` / `physicalYAt` / `physicalZAt`.
 
 ### Analysis
+
+Analysis measures the accepted `GraphicsFrame`. `AnalysisSourceResolver` binds Histogram/Measure/Profile to a present `RangeFrame` or `GraphicsImage`; display mode only supplies the default component. Explicit mesh/cloud operations stay undefined.
 
 - Measure table interaction selects a complete output row for both left-click and right-click. The table exposes `interactionMode="row"`, disables wrapping, and uses a fixed single-line row height; Resources paints one continuous row surface instead of independent selected-cell pills. The row contract is `Target | Field | Unit | Valid / Total samples | Min | Max | Mean | StdDev (population) | Time`; units appear only when declared, and `native` remains a value domain rather than a unit. The viewport handles the context-menu event directly so row-scoped Delete and table-scoped Clear Measure Rows remain available when the host applies a custom table style.
 

@@ -1,5 +1,5 @@
 #include "engine/range/RangeFrameImageConverter.h"
-#include "engine/range/RangeFramePointCloudBuilder.h"
+#include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/analysis/AnalysisCompatibilityAdapter.h"
 #include "engine/analysis/AnalysisDataBuilder.h"
 #include "graphics/data/GraphicsRenderOptions.h"
@@ -326,7 +326,7 @@ private slots:
 
     void rangePointCloudPreservesScalarFields()
     {
-        const PointCloudData cloud = RangeFramePointCloudBuilder::build(makeRangeFrame());
+        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(makeRangeFrame());
         QVERIFY(cloud.isValid());
         QVERIFY(cloud.rgb.empty());
         QCOMPARE(cloud.scalarFields.size(), std::size_t(1));
@@ -354,9 +354,9 @@ private slots:
         QCOMPARE(pixel.green(), static_cast<int>(expected[1] * 255.0 + 0.5));
         QCOMPARE(pixel.blue(), static_cast<int>(expected[2] * 255.0 + 0.5));
 
-        const PointCloudData cloud = RangeFramePointCloudBuilder::build(frame);
+        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(frame);
         QVERIFY(cloud.isValid());
-        QCOMPARE(frame.valueAt(0, 0), 12.0F);
+        QCOMPARE(frame.physicalZAt(0, 0), 12.0F);
         QCOMPARE(cloud.xyz.at(2), 12.0F);
         QCOMPARE(cloud.xyz.at(5), 14.0F);
     }
@@ -1297,6 +1297,96 @@ private slots:
         QCOMPARE(projection.series.size(), 2);
         QCOMPARE(projection.series.front().x, QVector<double>({0.5, 1.5}));
         QCOMPARE(projection.series.back().x, QVector<double>({0.5, 1.5}));
+    }
+
+    void explicitXyRangeProfilesUsePhysicalAxes()
+    {
+        RangeFrame frame = makePhysicalRangeFrame();
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+        frame.xValues = {100.0F, 102.0F, 100.0F, 102.0F};
+        frame.yValues = {50.0F, 50.0F, 53.0F, 53.0F};
+        frame.xScale = std::numeric_limits<double>::quiet_NaN();
+        frame.yScale = std::numeric_limits<double>::quiet_NaN();
+        frame.xOffset = std::numeric_limits<double>::quiet_NaN();
+        frame.yOffset = std::numeric_limits<double>::quiet_NaN();
+
+        AnalysisRequest request;
+        setRectangle(request.region, QRect(0, 0, 2, 2));
+        request.region.line = QLine(0, 0, 1, 0);
+        request.mode = AnalysisMode::LineProfile;
+        request.region.shape = AnalysisRegionShape::Line;
+        const AnalysisData line = AnalysisDataBuilder::fromRangeFrame(
+            frame,
+            RangeFrameChannel::Range,
+            request,
+            GraphicsLengthDisplayUnit::Automatic);
+        QCOMPARE(line.xUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Micrometer));
+        QCOMPARE(*line.lineStartCoordinate, QPointF(100.0, 50.0));
+        QCOMPARE(*line.lineEndCoordinate, QPointF(102.0, 50.0));
+        QVERIFY(std::abs(line.series.front().x.back() - 2.0) < 0.000001);
+
+        request.mode = AnalysisMode::ProjectionProfile;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        const AnalysisData projection = AnalysisDataBuilder::fromRangeFrame(
+            frame,
+            RangeFrameChannel::Range,
+            request,
+            GraphicsLengthDisplayUnit::Automatic);
+        QCOMPARE(projection.xUnit, std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Micrometer));
+        const AnalysisSeries* projectionX = nullptr;
+        const AnalysisSeries* projectionY = nullptr;
+        for (const AnalysisSeries& series : projection.series)
+        {
+            if (series.role == AnalysisSeriesRole::ProjectionX)
+            {
+                projectionX = &series;
+            }
+            else if (series.role == AnalysisSeriesRole::ProjectionY)
+            {
+                projectionY = &series;
+            }
+        }
+        QVERIFY(projectionX != nullptr);
+        QVERIFY(projectionY != nullptr);
+        QCOMPARE(projectionX->x, QVector<double>({1.0, 3.0}));
+        QCOMPARE(projectionY->x, QVector<double>({1.5, 4.5}));
+    }
+
+    void pixelGridIgnoresStoredPitchAndKeepsPhysicalZ()
+    {
+        RangeFrame frame = makePhysicalRangeFrame();
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
+        frame.xScale = std::numeric_limits<double>::quiet_NaN();
+        frame.yScale = std::numeric_limits<double>::quiet_NaN();
+        frame.xOffset = std::numeric_limits<double>::quiet_NaN();
+        frame.yOffset = std::numeric_limits<double>::quiet_NaN();
+
+        QVERIFY(frame.usesPixelGridXY());
+        QVERIFY(!frame.hasUniformPhysicalXY());
+        QVERIFY(!frame.hasPhysicalXY());
+        QVERIFY(frame.canDeriveSurface());
+        QVERIFY(!frame.canDerivePointCloud());
+        QVERIFY(!std::isfinite(frame.physicalXAt(0, 0, GraphicsLengthUnit::Millimeter)));
+        QVERIFY(!std::isfinite(frame.physicalYAt(0, 0, GraphicsLengthUnit::Millimeter)));
+        QCOMPARE(frame.heightMapXAt(0, 3, GraphicsLengthUnit::Millimeter), 3.0F);
+        QCOMPARE(frame.heightMapYAt(0, 1, GraphicsLengthUnit::Millimeter), 1.0F);
+        QCOMPARE(frame.physicalZAt(0, GraphicsLengthUnit::Millimeter), 1.0F);
+
+        frame.xScale = 2.0;
+        frame.yScale = 3.0;
+        QVERIFY(!std::isfinite(frame.physicalXAt(0, 0, GraphicsLengthUnit::Millimeter)));
+        QVERIFY(!frame.hasPhysicalXY());
+        QVERIFY(!frame.canDerivePointCloud());
+        QVERIFY(frame.canDeriveSurface());
+
+        RangeFrame physical = makePhysicalRangeFrame();
+        QVERIFY(physical.hasPhysicalXY());
+        QVERIFY(physical.hasUniformPhysicalXY());
+        QVERIFY(!physical.usesPixelGridXY());
+        QVERIFY(physical.canDerivePointCloud());
+        QVERIFY(physical.canDeriveSurface());
+        QCOMPARE(physical.physicalXAt(3, 1, GraphicsLengthUnit::Millimeter), 0.102F);
+        QCOMPARE(physical.heightMapXAt(3, 1, GraphicsLengthUnit::Millimeter), 0.102F);
     }
 
     void micrometerUsesSiSymbol()

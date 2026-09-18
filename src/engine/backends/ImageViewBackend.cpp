@@ -1375,7 +1375,6 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
             {
                 // Capture the channel/model that was visible when the region action was invoked.
                 request.colorView = colorView();
-                request.sourceKind = analysisSourceKind();
                 request.rangeChannel = analysisRangeChannel();
                 emit analysisRequestCreated(std::move(request));
             });
@@ -1748,7 +1747,8 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
     });
 
     // Apply physical aspect ratio (yScale / xScale)
-    const qreal aspect = (frame.xScale > 0.0) ? (frame.yScale / frame.xScale) : 1.0;
+    const qreal aspect = frame.hasUniformPhysicalXY()
+        ? (frame.yScale / frame.xScale) : 1.0;
     m_widget->setPixelAspectRatio(aspect);
 
     const QImage rangeImage = m_rangeImageConverter.convert(frame, channel, m_rangeDisplayOptions);
@@ -2134,10 +2134,10 @@ QString ImageViewBackend::rangeHoverText(const QPoint& pixel) const
     QString coordinateText = tr("X%1 Y%2")
         .arg(pixel.x())
         .arg(pixel.y());
-    if (m_rangeHoverFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical)
+    if (m_rangeHoverFrame->hasPhysicalXY())
     {
-        const float x = m_rangeHoverFrame->worldXAt(index, pixel.x(), displayUnit);
-        const float y = m_rangeHoverFrame->worldYAt(index, pixel.y(), displayUnit);
+        const float x = m_rangeHoverFrame->physicalXAt(index, pixel.x(), displayUnit);
+        const float y = m_rangeHoverFrame->physicalYAt(index, pixel.y(), displayUnit);
         if (std::isfinite(x) && std::isfinite(y))
         {
             const QString symbol = QString::fromUtf8(graphicsLengthUnitSymbol(displayUnit));
@@ -2156,7 +2156,7 @@ QString ImageViewBackend::rangeHoverText(const QPoint& pixel) const
 
     if (m_rangeHoverChannel == RangeFrameChannel::Range)
     {
-        const float displayValue = m_rangeHoverFrame->worldZAt(
+        const float displayValue = m_rangeHoverFrame->physicalZAt(
             index,
             displayUnit);
         return tr("%1 | %2 %3 %4")
@@ -2190,7 +2190,7 @@ std::optional<float> ImageViewBackend::rangeChannelValueAt(const QPoint& pixel) 
         {
             return std::nullopt;
         }
-        const float value = m_rangeHoverFrame->worldZAt(index);
+        const float value = m_rangeHoverFrame->physicalZAt(index);
         return std::isfinite(value) ? std::optional<float>(value) : std::nullopt;
     }
 
@@ -2287,13 +2287,6 @@ std::optional<GraphicsImage> ImageViewBackend::analysisSourceNativeImage() const
     }
 
     return std::nullopt;
-}
-
-AnalysisSourceKind ImageViewBackend::analysisSourceKind() const noexcept
-{
-    return m_rangeHoverFrame != nullptr
-        ? AnalysisSourceKind::RangeFrame
-        : AnalysisSourceKind::Image;
 }
 
 std::optional<RangeFrameChannel> ImageViewBackend::analysisRangeChannel() const noexcept

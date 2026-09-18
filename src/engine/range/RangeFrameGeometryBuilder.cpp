@@ -1,29 +1,15 @@
-#include "RangeFramePointCloudBuilder.h"
+#include "RangeFrameGeometryBuilder.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <vector>
 
 namespace
 {
 #define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
-
-[[nodiscard]] float rangeFrameWorldX(const RangeFrame& frame, const std::size_t index, const int x) noexcept
-{
-    return frame.worldXAt(index, x, GraphicsLengthUnit::Millimeter);
-}
-
-[[nodiscard]] float rangeFrameWorldY(const RangeFrame& frame, const std::size_t index, const int y) noexcept
-{
-    return frame.worldYAt(index, y, GraphicsLengthUnit::Millimeter);
-}
-
-[[nodiscard]] float rangeFrameWorldZ(const RangeFrame& frame, const std::size_t index) noexcept
-{
-    return frame.worldZAt(index, GraphicsLengthUnit::Millimeter);
-}
 
 [[nodiscard]] bool isRenderablePoint(const RangeFrame& frame,
                                      const std::size_t index,
@@ -35,48 +21,19 @@ namespace
         return false;
     }
 
-    return std::isfinite(rangeFrameWorldX(frame, index, x))
-        && std::isfinite(rangeFrameWorldY(frame, index, y))
-        && std::isfinite(rangeFrameWorldZ(frame, index));
+    return std::isfinite(frame.physicalXAt(index, x))
+        && std::isfinite(frame.physicalYAt(index, y))
+        && std::isfinite(frame.physicalZAt(index));
 }
 
 }
 
-bool RangeFramePointCloudBuilder::canBuild(const RangeFrame& frame) noexcept
-{
-    if (!frame.isValid())
-    {
-        return false;
-    }
-
-    if (!std::isfinite(frame.zScale) || !std::isfinite(frame.zOffset))
-    {
-        return false;
-    }
-
-    if (frame.xValues.empty())
-    {
-        if (!std::isfinite(frame.xScale) || !std::isfinite(frame.xOffset))
-        {
-            return false;
-        }
-    }
-
-    if (frame.yValues.empty())
-    {
-        if (!std::isfinite(frame.yScale) || !std::isfinite(frame.yOffset))
-        {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const bool includeColors)
+PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
+    const RangeFrame& frame,
+    const bool includeColors)
 {
     PointCloudData cloud;
-    if (!canBuild(frame))
+    if (!frame.canDerivePointCloud())
     {
         return cloud;
     }
@@ -156,9 +113,9 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
             {
                 const std::size_t index = y * width + x;
                 const std::size_t tupleOffset = index * 3U;
-                cloud.xyz[tupleOffset] = rangeFrameWorldX(frame, index, static_cast<int>(x));
-                cloud.xyz[tupleOffset + 1U] = rangeFrameWorldY(frame, index, static_cast<int>(y));
-                cloud.xyz[tupleOffset + 2U] = rangeFrameWorldZ(frame, index);
+                cloud.xyz[tupleOffset] = frame.physicalXAt(index, static_cast<int>(x));
+                cloud.xyz[tupleOffset + 1U] = frame.physicalYAt(index, static_cast<int>(y));
+                cloud.xyz[tupleOffset + 2U] = frame.physicalZAt(index);
                 if (hasRgb)
                 {
                     cloud.rgb[tupleOffset] = frame.rgb[tupleOffset];
@@ -200,9 +157,9 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
             }
 
             const std::size_t tupleOffset = out * 3U;
-            cloud.xyz[tupleOffset] = rangeFrameWorldX(frame, index, static_cast<int>(x));
-            cloud.xyz[tupleOffset + 1U] = rangeFrameWorldY(frame, index, static_cast<int>(y));
-            cloud.xyz[tupleOffset + 2U] = rangeFrameWorldZ(frame, index);
+            cloud.xyz[tupleOffset] = frame.physicalXAt(index, static_cast<int>(x));
+            cloud.xyz[tupleOffset + 1U] = frame.physicalYAt(index, static_cast<int>(y));
+            cloud.xyz[tupleOffset + 2U] = frame.physicalZAt(index);
             if (hasRgb)
             {
                 const std::size_t sourceOffset = index * 3U;
@@ -222,6 +179,88 @@ PointCloudData RangeFramePointCloudBuilder::build(const RangeFrame& frame, const
     }
 
     return cloud;
+}
+
+std::optional<SurfaceMeshData> RangeFrameGeometryBuilder::buildSurfaceMesh(const RangeFrame& frame)
+{
+    if (!frame.canDerivePointCloud())
+    {
+        return std::nullopt;
+    }
+
+    const std::size_t width = static_cast<std::size_t>(frame.width);
+    const std::size_t height = static_cast<std::size_t>(frame.height);
+    const std::size_t pointCount = width * height;
+    const bool hasRgb = frame.rgb.size() == pointCount * 3U;
+    std::vector<std::int64_t> pointIds(pointCount, -1);
+    SurfaceMeshData mesh;
+    mesh.xyz.reserve(pointCount * 3U);
+    mesh.scalars.reserve(pointCount);
+    if (hasRgb)
+    {
+        mesh.rgb.reserve(pointCount * 3U);
+    }
+
+    for (int y = 0; y < frame.height; ++y)
+    {
+        for (int x = 0; x < frame.width; ++x)
+        {
+            const std::size_t index = static_cast<std::size_t>(y) * width
+                + static_cast<std::size_t>(x);
+            if (!frame.validMask.empty() && frame.validMask[index] == 0U)
+            {
+                continue;
+            }
+            const float physicalX = frame.physicalXAt(index, x);
+            const float physicalY = frame.physicalYAt(index, y);
+            const float physicalZ = frame.physicalZAt(index);
+            if (!std::isfinite(physicalX) || !std::isfinite(physicalY) || !std::isfinite(physicalZ))
+            {
+                continue;
+            }
+
+            pointIds[index] = static_cast<std::int64_t>(mesh.xyz.size() / 3U);
+            mesh.xyz.insert(mesh.xyz.end(), {physicalX, physicalY, physicalZ});
+            mesh.scalars.push_back(physicalZ);
+            if (hasRgb)
+            {
+                const std::size_t colorOffset = index * 3U;
+                mesh.rgb.insert(mesh.rgb.end(), frame.rgb.begin() + static_cast<std::ptrdiff_t>(colorOffset),
+                                frame.rgb.begin() + static_cast<std::ptrdiff_t>(colorOffset + 3U));
+            }
+        }
+    }
+
+    for (std::size_t y = 0; y + 1U < height; ++y)
+    {
+        for (std::size_t x = 0; x + 1U < width; ++x)
+        {
+            const std::size_t p00Index = y * width + x;
+            const std::size_t p10Index = p00Index + 1U;
+            const std::size_t p01Index = p00Index + width;
+            const std::size_t p11Index = p01Index + 1U;
+            const std::int64_t p00 = pointIds[p00Index];
+            const std::int64_t p10 = pointIds[p10Index];
+            const std::int64_t p01 = pointIds[p01Index];
+            const std::int64_t p11 = pointIds[p11Index];
+            if (p00 >= 0 && p10 >= 0 && p11 >= 0)
+            {
+                mesh.triangles.insert(mesh.triangles.end(), {
+                    static_cast<std::uint32_t>(p00),
+                    static_cast<std::uint32_t>(p10),
+                    static_cast<std::uint32_t>(p11)});
+            }
+            if (p00 >= 0 && p11 >= 0 && p01 >= 0)
+            {
+                mesh.triangles.insert(mesh.triangles.end(), {
+                    static_cast<std::uint32_t>(p00),
+                    static_cast<std::uint32_t>(p11),
+                    static_cast<std::uint32_t>(p01)});
+            }
+        }
+    }
+
+    return mesh.isValid() ? std::optional<SurfaceMeshData>(std::move(mesh)) : std::nullopt;
 }
 
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR

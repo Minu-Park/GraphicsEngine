@@ -11,6 +11,7 @@
 #include "GraphicsPresentation.h"
 #include "GraphicsSceneTypes.h"
 #include "engine/analysis/AnalysisResultStore.h"
+#include "engine/analysis/AnalysisSourceResolver.h"
 #include "engine/analysis/AnalysisTypes.h"
 #include "engine/analysis/MeasurementSnapshot.h"
 #include "graphics/data/GraphicsRenderOptions.h"
@@ -263,7 +264,6 @@ private:
     [[nodiscard]] bool hasImageDisplayResource() const noexcept;
     [[nodiscard]] bool hasThreeDimensionalPayload() const noexcept;
     [[nodiscard]] bool hasPointCloudData() const noexcept;
-    [[nodiscard]] bool canBuildPointCloudFromRangeFrame() const noexcept;
     [[nodiscard]] bool hasSurfaceMeshPayload() const noexcept;
     [[nodiscard]] bool sceneSupportsDisplayMode(GraphicsDisplayMode mode) const noexcept;
     void applyDisplayModeFallback();
@@ -324,14 +324,7 @@ private:
     void updateLineProfileFromAnalysis(PlotViewWidget* source, QLine line);
     /** Clears retained analysis results and their currently open views. */
     void clearAnalysisResults();
-
-    /**
-     * @brief Captures the currently accepted 2D source for one analysis request.
-     * @return An owned snapshot, or nullopt when no source payload exists.
-     * @note The renderer is not consulted after this snapshot is returned.
-     */
-    [[nodiscard]] std::optional<MeasurementSnapshot> captureAnalysisSnapshot(
-        const AnalysisRequest& request) const;
+    [[nodiscard]] AnalysisSourceResolver analysisSourceResolver() const;
     /**
      * @brief Builds analysis data from one immutable snapshot and normalized request.
      * @param snapshot Source payload retained for this calculation.
