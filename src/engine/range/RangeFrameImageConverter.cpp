@@ -384,7 +384,7 @@ void RangeFrameImageConverter::rebuildHeightValues(const RangeFrame& frame,
     for (std::size_t index = 0; index < count; ++index)
     {
         // Rainbow/manual ranges retain the engine's canonical rendering unit.
-        m_heightValues[index] = frame.worldZAt(index, GraphicsLengthUnit::Millimeter);
+        m_heightValues[index] = frame.physicalZAt(index, GraphicsLengthUnit::Millimeter);
     }
 }
 

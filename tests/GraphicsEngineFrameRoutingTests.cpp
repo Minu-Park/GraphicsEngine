@@ -78,6 +78,9 @@ private slots:
     void selectsFirstAvailableModeForAllCombinations();
     void buildsThreeIndependentPreviewSources();
     void waitsForFullInputFpsWindowAndRestartsAfterPause();
+    void analyzesRangeFrameFromSurfaceDisplay();
+    void analyzesRangeFrameFromPointCloudDisplay();
+    void rejectsStandaloneMeshAnalysis();
 };
 
 void GraphicsEngineFrameRoutingTests::waitsForFullInputFpsWindowAndRestartsAfterPause()
@@ -291,6 +294,69 @@ void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
     const QList<QAction*> actionsBeforeTabChange = toolBar->actions();
     tabs->setCurrentIndex(2);
     QCOMPARE(toolBar->actions(), actionsBeforeTabChange);
+}
+
+void GraphicsEngineFrameRoutingTests::analyzesRangeFrameFromSurfaceDisplay()
+{
+    GraphicsEngine engine;
+    GraphicsFrame frame;
+    frame.setRange(makeRange());
+    engine.setFrame(std::move(frame));
+    engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Histogram;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    engine.showAnalysisFromRequest(request);
+
+    QCOMPARE(engine.m_analysisResultStore.size(), 1);
+    const AnalysisResultPtr result = engine.m_analysisResultStore.results().front();
+    QVERIFY(result != nullptr);
+    QCOMPARE(result->state, AnalysisResultState::Ready);
+    QCOMPARE(result->source.kind, AnalysisSourceKind::RangeFrame);
+    QCOMPARE(result->errorCode, AnalysisErrorCode::None);
+}
+
+void GraphicsEngineFrameRoutingTests::analyzesRangeFrameFromPointCloudDisplay()
+{
+    GraphicsEngine engine;
+    GraphicsFrame frame;
+    frame.setRange(makeRange());
+    engine.setFrame(std::move(frame));
+    engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Measure;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    engine.showAnalysisFromRequest(request);
+
+    QCOMPARE(engine.m_analysisResultStore.size(), 1);
+    const AnalysisResultPtr result = engine.m_analysisResultStore.results().front();
+    QVERIFY(result != nullptr);
+    QCOMPARE(result->state, AnalysisResultState::Ready);
+    QCOMPARE(result->source.kind, AnalysisSourceKind::RangeFrame);
+}
+
+void GraphicsEngineFrameRoutingTests::rejectsStandaloneMeshAnalysis()
+{
+    GraphicsEngine engine;
+    GraphicsFrame frame;
+    frame.setSurface(makeSurface());
+    engine.setFrame(std::move(frame));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Histogram;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    engine.showAnalysisFromRequest(request);
+
+    QCOMPARE(engine.m_analysisResultStore.size(), 1);
+    const AnalysisResultPtr result = engine.m_analysisResultStore.results().front();
+    QVERIFY(result != nullptr);
+    QCOMPARE(result->state, AnalysisResultState::Error);
+    QCOMPARE(result->errorCode, AnalysisErrorCode::UnsupportedSource);
 }
 
 QTEST_MAIN(GraphicsEngineFrameRoutingTests)

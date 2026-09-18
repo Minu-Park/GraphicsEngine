@@ -363,7 +363,7 @@ void visitAnalysisSamples(const AnalysisRegion& region,
         }
 
         {
-            const float value = frame.worldZAt(index, outputUnit);
+            const float value = frame.physicalZAt(index, outputUnit);
             return std::isfinite(value) ? std::optional<double>(static_cast<double>(value))
                                         : std::nullopt;
         }
@@ -394,8 +394,8 @@ void visitAnalysisSamples(const AnalysisRegion& region,
         * static_cast<std::size_t>(frame.width)
         + static_cast<std::size_t>(x);
     return useXCoordinate
-        ? frame.worldXAt(index, x, outputUnit)
-        : frame.worldYAt(index, y, outputUnit);
+        ? frame.physicalXAt(index, x, outputUnit)
+        : frame.physicalYAt(index, y, outputUnit);
 }
 
 /** @brief Reads calibrated X/Y coordinates at one RangeFrame pixel. */
@@ -412,8 +412,8 @@ void visitAnalysisSamples(const AnalysisRegion& region,
     const std::size_t index = static_cast<std::size_t>(clamped.y())
         * static_cast<std::size_t>(frame.width)
         + static_cast<std::size_t>(clamped.x());
-    const float x = frame.worldXAt(index, clamped.x(), outputUnit);
-    const float y = frame.worldYAt(index, clamped.y(), outputUnit);
+    const float x = frame.physicalXAt(index, clamped.x(), outputUnit);
+    const float y = frame.physicalYAt(index, clamped.y(), outputUnit);
     if (!std::isfinite(x) || !std::isfinite(y))
     {
         return std::nullopt;
@@ -1505,7 +1505,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         return data;
     }
 
-    bool usePhysicalAxis = frame.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical;
+    bool usePhysicalAxis = frame.hasPhysicalXY();
     QVector<std::optional<QPointF>> physicalCoordinates;
     if (usePhysicalAxis)
     {
@@ -2114,7 +2114,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     {
         ++xTotals[sample.column];
         ++yTotals[sample.row];
-        if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical)
+        if (frame.hasPhysicalXY())
         {
             const std::optional<double> xCoordinate = rangeLocalAxisValue(
                 frame, request.region, sample.point, true, outputUnit);
@@ -2150,7 +2150,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
 
     }
 
-    bool usePhysicalAxes = frame.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical;
+    bool usePhysicalAxes = frame.hasPhysicalXY();
     if (usePhysicalAxes)
     {
         for (int column = 0; column < columnCount; ++column)

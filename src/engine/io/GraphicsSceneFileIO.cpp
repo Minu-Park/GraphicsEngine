@@ -1,6 +1,6 @@
 #include "GraphicsSceneFileIO.h"
 
-#include "engine/range/RangeFramePointCloudBuilder.h"
+#include "engine/range/RangeFrameGeometryBuilder.h"
 
 #include <QDataStream>
 #include <QFile>
@@ -520,88 +520,6 @@ bool readGraphicsImage(QDataStream& stream, GraphicsImage& image)
     return image.isValid();
 }
 
-std::optional<SurfaceMeshData> buildSurfaceMesh(const RangeFrame& frame)
-{
-    if (!RangeFramePointCloudBuilder::canBuild(frame))
-    {
-        return std::nullopt;
-    }
-
-    const std::size_t width = static_cast<std::size_t>(frame.width);
-    const std::size_t height = static_cast<std::size_t>(frame.height);
-    const std::size_t pointCount = width * height;
-    const bool hasRgb = frame.rgb.size() == pointCount * 3U;
-    std::vector<std::int64_t> pointIds(pointCount, -1);
-    SurfaceMeshData mesh;
-    mesh.xyz.reserve(pointCount * 3U);
-    mesh.scalars.reserve(pointCount);
-    if (hasRgb)
-    {
-        mesh.rgb.reserve(pointCount * 3U);
-    }
-
-    for (int y = 0; y < frame.height; ++y)
-    {
-        for (int x = 0; x < frame.width; ++x)
-        {
-            const std::size_t index = static_cast<std::size_t>(y) * width
-                + static_cast<std::size_t>(x);
-            if (!frame.validMask.empty() && frame.validMask[index] == 0U)
-            {
-                continue;
-            }
-            const float worldX = frame.worldXAt(index, x, GraphicsLengthUnit::Millimeter);
-            const float worldY = frame.worldYAt(index, y, GraphicsLengthUnit::Millimeter);
-            const float worldZ = frame.worldZAt(index, GraphicsLengthUnit::Millimeter);
-            if (!std::isfinite(worldX) || !std::isfinite(worldY) || !std::isfinite(worldZ))
-            {
-                continue;
-            }
-
-            pointIds[index] = static_cast<std::int64_t>(mesh.xyz.size() / 3U);
-            mesh.xyz.insert(mesh.xyz.end(), {worldX, worldY, worldZ});
-            mesh.scalars.push_back(worldZ);
-            if (hasRgb)
-            {
-                const std::size_t colorOffset = index * 3U;
-                mesh.rgb.insert(mesh.rgb.end(), frame.rgb.begin() + static_cast<std::ptrdiff_t>(colorOffset),
-                                frame.rgb.begin() + static_cast<std::ptrdiff_t>(colorOffset + 3U));
-            }
-        }
-    }
-
-    for (std::size_t y = 0; y + 1U < height; ++y)
-    {
-        for (std::size_t x = 0; x + 1U < width; ++x)
-        {
-            const std::size_t p00Index = y * width + x;
-            const std::size_t p10Index = p00Index + 1U;
-            const std::size_t p01Index = p00Index + width;
-            const std::size_t p11Index = p01Index + 1U;
-            const std::int64_t p00 = pointIds[p00Index];
-            const std::int64_t p10 = pointIds[p10Index];
-            const std::int64_t p01 = pointIds[p01Index];
-            const std::int64_t p11 = pointIds[p11Index];
-            if (p00 >= 0 && p10 >= 0 && p11 >= 0)
-            {
-                mesh.triangles.insert(mesh.triangles.end(), {
-                    static_cast<std::uint32_t>(p00),
-                    static_cast<std::uint32_t>(p10),
-                    static_cast<std::uint32_t>(p11)});
-            }
-            if (p00 >= 0 && p11 >= 0 && p01 >= 0)
-            {
-                mesh.triangles.insert(mesh.triangles.end(), {
-                    static_cast<std::uint32_t>(p00),
-                    static_cast<std::uint32_t>(p11),
-                    static_cast<std::uint32_t>(p01)});
-            }
-        }
-    }
-
-    return mesh.isValid() ? std::optional<SurfaceMeshData>(std::move(mesh)) : std::nullopt;
-}
-
 constexpr char kVtkFormatField[] = "PlaygroundFormat";
 constexpr char kVtkLengthUnitField[] = "PlaygroundLengthUnit";
 constexpr char kVtkCoordinateModeField[] = "PlaygroundCoordinateMode";
@@ -769,7 +687,7 @@ void addRangePointData(vtkPointData* pointData,
     std::vector<float> worldZ(count, std::numeric_limits<float>::quiet_NaN());
     for (std::size_t index = 0; index < count; ++index)
     {
-        worldZ[index] = frame.worldZAt(index, GraphicsLengthUnit::Millimeter);
+        worldZ[index] = frame.physicalZAt(index, GraphicsLengthUnit::Millimeter);
     }
     addFloatArray(pointData, "Range", frame.zValues);
     addFloatArray(pointData, "Z", worldZ);
@@ -863,7 +781,7 @@ std::optional<PointCloudData> pointCloudForExport(
     }
     if (frame.rangeFrame.has_value() && frame.rangeFrame->isValid())
     {
-        PointCloudData cloud = RangeFramePointCloudBuilder::build(*frame.rangeFrame);
+        PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(*frame.rangeFrame);
         if (cloud.isValid())
         {
             return cloud;
@@ -897,7 +815,7 @@ std::optional<SurfaceMeshData> surfaceForExport(
     }
     if (frame.rangeFrame.has_value() && frame.rangeFrame->isValid())
     {
-        return buildSurfaceMesh(*frame.rangeFrame);
+        return RangeFrameGeometryBuilder::buildSurfaceMesh(*frame.rangeFrame);
     }
     return std::nullopt;
 }
@@ -1344,7 +1262,7 @@ SaveResult savePly(const GraphicsFrame& frame,
         && frame.rangeFrame.has_value()
         && frame.rangeFrame->isValid())
     {
-        if (const auto mesh = buildSurfaceMesh(*frame.rangeFrame); mesh.has_value())
+        if (const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(*frame.rangeFrame); mesh.has_value())
         {
             return saveSurfacePly(*mesh, filePath);
         }
@@ -1354,7 +1272,7 @@ SaveResult savePly(const GraphicsFrame& frame,
         && frame.rangeFrame->isValid()
         && !frame.pointCloud.has_value())
     {
-        const PointCloudData cloud = RangeFramePointCloudBuilder::build(*frame.rangeFrame);
+        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(*frame.rangeFrame);
         return savePointCloudPly(cloud, filePath);
     }
     if (frame.pointCloud.has_value() && frame.pointCloud->isValid())
@@ -1363,7 +1281,7 @@ SaveResult savePly(const GraphicsFrame& frame,
     }
     if (frame.rangeFrame.has_value() && frame.rangeFrame->isValid())
     {
-        const PointCloudData cloud = RangeFramePointCloudBuilder::build(*frame.rangeFrame);
+        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(*frame.rangeFrame);
         return savePointCloudPly(cloud, filePath);
     }
     return failure(QStringLiteral("No exportable 3D geometry is available."));
@@ -1425,23 +1343,18 @@ SaveResult saveVtp(const GraphicsFrame& frame,
 
 SaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& filePath)
 {
-    if (!sourceFrame.rangeFrame.has_value() || !sourceFrame.rangeFrame->isValid()
-        || !RangeFramePointCloudBuilder::canBuild(*sourceFrame.rangeFrame))
+    if (!sourceFrame.rangeFrame.has_value()
+        || !sourceFrame.rangeFrame->canDerivePointCloud()
+        || !sourceFrame.rangeFrame->hasUniformPhysicalXY())
     {
         return failure(QStringLiteral("A valid RangeFrame is required for VTI export."));
     }
     const RangeFrame& frame = *sourceFrame.rangeFrame;
-    if (!frame.xValues.empty() || !frame.yValues.empty()
-        || !std::isfinite(frame.xScale) || !std::isfinite(frame.yScale)
-        || frame.xScale <= 0.0 || frame.yScale <= 0.0)
-    {
-        return failure(QStringLiteral("VTI export requires a regular RangeFrame grid."));
-    }
 
     auto image = vtkSmartPointer<vtkImageData>::New();
     image->SetDimensions(frame.width, frame.height, 1);
-    const double originX = frame.worldXAt(0U, 0, GraphicsLengthUnit::Millimeter);
-    const double originY = frame.worldYAt(0U, 0, GraphicsLengthUnit::Millimeter);
+    const double originX = frame.physicalXAt(0U, 0, GraphicsLengthUnit::Millimeter);
+    const double originY = frame.physicalYAt(0U, 0, GraphicsLengthUnit::Millimeter);
     const double spacingX = convertGraphicsLength(
         frame.xScale, frame.lengthUnit, GraphicsLengthUnit::Millimeter);
     const double spacingY = convertGraphicsLength(
@@ -1463,8 +1376,8 @@ SaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& filePath)
 
 SaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& filePath)
 {
-    if (!sourceFrame.rangeFrame.has_value() || !sourceFrame.rangeFrame->isValid()
-        || !RangeFramePointCloudBuilder::canBuild(*sourceFrame.rangeFrame))
+    if (!sourceFrame.rangeFrame.has_value()
+        || !sourceFrame.rangeFrame->canDerivePointCloud())
     {
         return failure(QStringLiteral("A valid RangeFrame is required for VTS export."));
     }
@@ -1481,9 +1394,9 @@ SaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& filePath)
         {
             const std::size_t index = static_cast<std::size_t>(y)
                 * static_cast<std::size_t>(frame.width) + static_cast<std::size_t>(x);
-            const double worldX = frame.worldXAt(index, x, GraphicsLengthUnit::Millimeter);
-            const double worldY = frame.worldYAt(index, y, GraphicsLengthUnit::Millimeter);
-            const double worldZ = frame.worldZAt(index, GraphicsLengthUnit::Millimeter);
+            const double worldX = frame.physicalXAt(index, x, GraphicsLengthUnit::Millimeter);
+            const double worldY = frame.physicalYAt(index, y, GraphicsLengthUnit::Millimeter);
+            const double worldZ = frame.physicalZAt(index, GraphicsLengthUnit::Millimeter);
             const bool finite = std::isfinite(worldX) && std::isfinite(worldY)
                 && std::isfinite(worldZ);
             points->SetPoint(static_cast<vtkIdType>(index),

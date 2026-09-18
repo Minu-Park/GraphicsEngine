@@ -215,7 +215,7 @@ private slots:
         QCOMPARE(captured->colorView.mask, greenView.mask);
     }
 
-    void analysisRequestCapturesRangeFieldAndPayloadKind()
+    void analysisRequestCapturesRangeField()
     {
         ImageViewBackend backend;
         RangeFrame frame;
@@ -239,8 +239,7 @@ private slots:
         backend.widget()->analysisRequestCreated(request);
 
         QVERIFY(captured.has_value());
-        QCOMPARE(captured->sourceKind,
-                 std::optional<AnalysisSourceKind>(AnalysisSourceKind::RangeFrame));
+        QVERIFY(!captured->sourceKind.has_value());
         QCOMPARE(captured->rangeChannel,
                  std::optional<RangeFrameChannel>(RangeFrameChannel::Confidence));
     }

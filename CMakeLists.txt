@@ -162,8 +162,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/backends/ImageDisplayTransform.h
     src/engine/range/RangeFrameImageConverter.cpp
     src/engine/range/RangeFrameImageConverter.h
-    src/engine/range/RangeFramePointCloudBuilder.cpp
-    src/engine/range/RangeFramePointCloudBuilder.h
+    src/engine/range/RangeFrameGeometryBuilder.cpp
+    src/engine/range/RangeFrameGeometryBuilder.h
     src/engine/settings/GraphicsSettingsPanel.cpp
     src/engine/settings/GraphicsSettingsPanel.h
     src/engine/backends/VtkViewBackend.cpp
@@ -172,6 +172,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/io/GraphicsInputFileLoader.h
     src/engine/analysis/AnalysisDataBuilder.cpp
     src/engine/analysis/AnalysisDataBuilder.h
+    src/engine/analysis/AnalysisSourceResolver.cpp
+    src/engine/analysis/AnalysisSourceResolver.h
     src/engine/analysis/AnalysisCompatibilityAdapter.h
     src/engine/analysis/AnalysisPanelManager.cpp
     src/engine/analysis/AnalysisPanelManager.h
