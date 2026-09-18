@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.5.0
+
 - Treat PixelGrid RangeFrame X/Y as column/row indices: Surface3D uses that grid with physical Z, PointCloud/VTI/VTS stay on UniformPhysical or ExplicitXY, and `physicalXAt` ignores leftover `xScale`.
 - Collapse RangeFrame XY/derive predicates, physical geometry conversion, and GraphicsFrame analysis admission into `RangeFrame`, `RangeFrameGeometryBuilder`, and `AnalysisSourceResolver`.
 - Rename RangeFrame sample accessors to `physicalXAt`/`physicalYAt`/`physicalZAt` and move scene validity/derive queries onto `GraphicsSceneState`.
