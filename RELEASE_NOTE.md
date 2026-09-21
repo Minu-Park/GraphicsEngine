@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Align Line and Rectangle overlays with source pixel centers and boundaries, keep preview/final Rectangle geometry identical, and preserve screen-sized Line endpoint/body hit zones at high zoom.
+
 ## v1.5.0
 
 - Treat PixelGrid RangeFrame X/Y as column/row indices: Surface3D uses that grid with physical Z, PointCloud/VTI/VTS stay on UniformPhysical or ExplicitXY, and `physicalXAt` ignores leftover `xScale`.

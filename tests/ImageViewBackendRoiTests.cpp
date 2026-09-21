@@ -6,6 +6,8 @@
 #include "graphics/image/ImageViewWidget.h"
 
 #include <QApplication>
+#include <QGraphicsLineItem>
+#include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QImage>
@@ -60,6 +62,34 @@ QImage makeTile(const QSize size)
     QImage image(size, QImage::Format_RGB888);
     image.fill(Qt::black);
     return image;
+}
+
+bool selectContextAction(LineProfileOverlayController& controller,
+                         QGraphicsView& view,
+                         const QString& text)
+{
+    bool selected = false;
+    QTimer::singleShot(0,
+                       [&]
+                       {
+                           auto* const menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                           if (menu == nullptr)
+                           {
+                               return;
+                           }
+                           for (QAction* const action : menu->actions())
+                           {
+                               if (action->text() == text)
+                               {
+                                   menu->setActiveAction(action);
+                                   QTest::keyClick(menu, Qt::Key_Return);
+                                   selected = true;
+                                   return;
+                               }
+                           }
+                       });
+    controller.showContextMenu(QPointF(1.0, 1.0), view.mapToGlobal(QPoint(10, 10)));
+    return selected;
 }
 }
 
@@ -299,6 +329,92 @@ private slots:
         controller.handleSceneClick(QPointF(12.0, 12.0), Qt::LeftButton);
 
         QCOMPARE(analysisRequests, 0);
+    }
+
+    void overlaysUsePixelGeometryAndLineBodyDragStaysScreenSized()
+    {
+        QGraphicsScene scene;
+        QGraphicsView view(&scene);
+        view.setTransform(QTransform::fromScale(64.0, 64.0));
+        QWidget menuParent;
+        LineProfileOverlayController controller(&scene, &view, &menuParent);
+        controller.setImageSize(QSize(20, 20));
+
+        std::optional<AnalysisRequest> request;
+        controller.setAnalysisRequestCallback([&request](AnalysisRequest value)
+        {
+            request = std::move(value);
+        });
+
+        QVERIFY(selectContextAction(controller, view, QStringLiteral("Line")));
+        controller.handleSceneClick(QPointF(2.2, 2.2), Qt::LeftButton);
+        controller.handleSceneClick(QPointF(12.2, 2.2), Qt::LeftButton);
+
+        QGraphicsLineItem* lineItem = nullptr;
+        for (QGraphicsItem* const item : scene.items())
+        {
+            if (auto* const line = qgraphicsitem_cast<QGraphicsLineItem*>(item);
+                line != nullptr && line->isVisible() && qFuzzyCompare(line->zValue(), 11.0))
+            {
+                lineItem = line;
+                break;
+            }
+        }
+        QVERIFY(lineItem != nullptr);
+        QCOMPARE(lineItem->line(), QLineF(2.5, 2.5, 12.5, 2.5));
+
+        controller.handleSceneClick(QPointF(7.5, 2.5), Qt::LeftButton);
+        controller.updatePreview(QPointF(8.5, 3.5));
+        controller.handleSceneRelease(Qt::LeftButton);
+        controller.handleSceneDoubleClick(QPointF(8.5, 3.5), Qt::LeftButton);
+        QVERIFY(request.has_value());
+        QCOMPARE(request->region.line, QLine(3, 3, 13, 3));
+
+        QVERIFY(selectContextAction(controller, view, QStringLiteral("Rectangle")));
+        controller.handleSceneClick(QPointF(4.2, 5.2), Qt::LeftButton);
+        controller.updatePreview(QPointF(8.2, 9.2));
+
+        QRectF previewRect;
+        for (QGraphicsItem* const item : scene.items())
+        {
+            if (auto* const rectangle = qgraphicsitem_cast<QGraphicsRectItem*>(item);
+                rectangle != nullptr && rectangle->isVisible()
+                && qFuzzyCompare(rectangle->zValue(), 11.0))
+            {
+                previewRect = rectangle->mapRectToScene(rectangle->rect());
+                break;
+            }
+        }
+        QCOMPARE(previewRect, QRectF(4.0, 5.0, 5.0, 5.0));
+
+        controller.handleSceneClick(QPointF(8.2, 9.2), Qt::LeftButton);
+        QRectF finalRect;
+        for (QGraphicsItem* const item : scene.items())
+        {
+            if (auto* const rectangle = qgraphicsitem_cast<QGraphicsRectItem*>(item);
+                rectangle != nullptr && rectangle->isVisible()
+                && qFuzzyCompare(rectangle->zValue(), 11.0))
+            {
+                finalRect = rectangle->mapRectToScene(rectangle->rect());
+                break;
+            }
+        }
+        QCOMPARE(finalRect, previewRect);
+
+        controller.handleSceneClick(QPointF(9.0, 10.0), Qt::LeftButton);
+        controller.updatePreview(QPointF(12.2, 13.2));
+        controller.handleSceneRelease(Qt::LeftButton);
+        for (QGraphicsItem* const item : scene.items())
+        {
+            if (auto* const rectangle = qgraphicsitem_cast<QGraphicsRectItem*>(item);
+                rectangle != nullptr && rectangle->isVisible()
+                && qFuzzyCompare(rectangle->zValue(), 11.0))
+            {
+                finalRect = rectangle->mapRectToScene(rectangle->rect());
+                break;
+            }
+        }
+        QCOMPARE(finalRect, QRectF(4.0, 5.0, 9.0, 9.0));
     }
 
     void clearResultsIsSeparateFromClearRois()
