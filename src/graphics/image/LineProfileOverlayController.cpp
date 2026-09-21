@@ -22,6 +22,7 @@
 namespace
 {
 constexpr qreal kLineProfileHitRadius = 6.0;
+constexpr qreal kPixelCenterOffset = 0.5;
 constexpr qreal kRectangleRotationHitRadius = 12.0;
 constexpr qreal kRectangleRotationOffsetPixels = 18.0;
 constexpr qreal kMinimumRectangleSize = 1.0;
@@ -100,6 +101,18 @@ void initializeOverlayLabel(QGraphicsSimpleTextItem* const label,
         return viewportOffset;
     }
     return inverse.map(viewportOffset) - inverse.map(QPointF());
+}
+
+/** @brief Converts pixel-index coordinates to their scene-space pixel centers. */
+[[nodiscard]] QPointF pixelCenterInScene(const QPointF& pixelPosition)
+{
+    return pixelPosition + QPointF(kPixelCenterOffset, kPixelCenterOffset);
+}
+
+/** @brief Converts a scene position to the pixel-index coordinate space. */
+[[nodiscard]] QPointF pixelPositionInScene(const QPointF& scenePosition)
+{
+    return scenePosition - QPointF(kPixelCenterOffset, kPixelCenterOffset);
 }
 }
 
@@ -253,11 +266,9 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition,
     if (m_dragRectangleIndex >= 0 && m_dragRectangleIndex < m_rectangles.size())
     {
         RectangleOverlay& overlay = m_rectangles[m_dragRectangleIndex];
-        const QPointF point = m_dragRectangleHandle >= kRectangleRotationHandleFirst
-            ? scenePosition
-            : QPointF(clampImagePoint(scenePosition));
         if (m_dragRectangleHandle >= kRectangleRotationHandleFirst)
         {
+            const QPointF point = pixelPositionInScene(scenePosition);
             constexpr double kPi = 3.14159265358979323846;
             const QPointF delta = point - m_rectangleDragOrigin.center;
             if (QLineF(m_rectangleDragOrigin.center, point).length() > 0.0)
@@ -276,6 +287,14 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition,
         else if (m_dragRectangleHandle >= 0)
         {
             const AnalysisRegion& origin = m_rectangleDragOrigin;
+            const QPointF cornerDirection(
+                m_dragRectangleHandle == 0 || m_dragRectangleHandle == 3 ? -1.0 : 1.0,
+                m_dragRectangleHandle < 2 ? -1.0 : 1.0);
+            const QPointF outward = rectangleScenePoint(origin, cornerDirection) - origin.center;
+            const QPoint pixel = clampImagePoint(scenePosition);
+            const QPointF point = QPointF(pixel)
+                + QPointF(outward.x() < 0.0 ? -0.5 : 0.5,
+                          outward.y() < 0.0 ? -0.5 : 0.5);
             const QPointF localPoint = rectangleLocalPoint(origin, point);
             const QPointF anchor = m_dragRectangleHandle == 0
                 ? QPointF(origin.width / 2.0, origin.height / 2.0)
@@ -294,6 +313,7 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition,
         }
         else
         {
+            const QPointF point = clampImagePoint(scenePosition);
             overlay.region.center = m_rectangleDragOrigin.center
                 + (point - m_rectangleDragStart);
         }
@@ -310,7 +330,10 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition,
     const int y = std::clamp(static_cast<int>(std::floor(scenePosition.y())), 0, m_imageSize.height() - 1);
     if (m_drawShape == DrawShape::Line)
     {
-        const QLineF line(m_lineStart, snappedLineEndpoint(scenePosition, m_lineStart, modifiers));
+        const QLineF line(pixelCenterInScene(m_lineStart),
+                          pixelCenterInScene(snappedLineEndpoint(scenePosition,
+                                                                m_lineStart,
+                                                                modifiers)));
         m_previewOutlineItem->setLine(line);
         m_previewItem->setLine(line);
         m_previewOutlineItem->setVisible(true);
@@ -319,8 +342,8 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition,
     else
     {
         const QRectF rect(QRect(m_lineStart, QPoint(x, y)).normalized());
-        m_previewRectangleOutline->setRect(rect.adjusted(0.0, 0.0, 1.0, 1.0));
-        m_previewRectangle->setRect(rect.adjusted(0.0, 0.0, 1.0, 1.0));
+        m_previewRectangleOutline->setRect(rect);
+        m_previewRectangle->setRect(rect);
         m_previewRectangleOutline->setVisible(true);
         m_previewRectangle->setVisible(true);
     }
@@ -341,7 +364,7 @@ void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition
             m_dragRectangleIndex = rectangleIndex;
             m_dragRectangleHandle = handleIndex;
             m_rectangleDragStart = handleIndex >= kRectangleRotationHandleFirst
-                ? scenePosition
+                ? pixelPositionInScene(scenePosition)
                 : clampImagePoint(scenePosition);
             m_rectangleDragOrigin = m_rectangles[rectangleIndex].region;
             if (handleIndex >= kRectangleRotationHandleFirst)
@@ -408,7 +431,7 @@ void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition
         m_hasStart = true;
         if (m_drawShape == DrawShape::Line)
         {
-            const QLineF line(m_lineStart, m_lineStart);
+            const QLineF line(pixelCenterInScene(m_lineStart), pixelCenterInScene(m_lineStart));
             m_previewOutlineItem->setLine(line);
             m_previewItem->setLine(line);
             m_previewOutlineItem->setVisible(true);
@@ -417,8 +440,8 @@ void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition
         else
         {
             const QRectF rect(QRect(m_lineStart, m_lineStart));
-            m_previewRectangleOutline->setRect(rect.adjusted(0.0, 0.0, 1.0, 1.0));
-            m_previewRectangle->setRect(rect.adjusted(0.0, 0.0, 1.0, 1.0));
+            m_previewRectangleOutline->setRect(rect);
+            m_previewRectangle->setRect(rect);
             m_previewRectangleOutline->setVisible(true);
             m_previewRectangle->setVisible(true);
         }
@@ -1001,12 +1024,12 @@ void LineProfileOverlayController::updateItems()
         {
             overlay.start = clampImagePoint(overlay.start);
             overlay.end = clampImagePoint(overlay.end);
-            const QLineF line(overlay.start, overlay.end);
+            const QLineF line(pixelCenterInScene(overlay.start), pixelCenterInScene(overlay.end));
             overlay.outline->setLine(line);
             overlay.inner->setLine(line);
-            overlay.startHandle->setPos(overlay.start);
-            overlay.endHandle->setPos(overlay.end);
-            const QPointF labelPosition = (QPointF(overlay.start) + QPointF(overlay.end)) / 2.0
+            overlay.startHandle->setPos(pixelCenterInScene(overlay.start));
+            overlay.endHandle->setPos(pixelCenterInScene(overlay.end));
+            const QPointF labelPosition = (line.p1() + line.p2()) / 2.0
                 + sceneOffsetForViewportPixels(m_view, QPointF(6.0, -16.0));
             overlay.labelBackground->setPos(labelPosition);
             overlay.label->setPos(labelPosition);
@@ -1031,18 +1054,19 @@ void LineProfileOverlayController::updateItems()
                               overlay.region.height);
             overlay.outline->setRect(rect);
             overlay.inner->setRect(rect);
-            overlay.outline->setPos(overlay.region.center);
-            overlay.inner->setPos(overlay.region.center);
+            overlay.outline->setPos(pixelCenterInScene(overlay.region.center));
+            overlay.inner->setPos(pixelCenterInScene(overlay.region.center));
             overlay.outline->setRotation(overlay.region.angle);
             overlay.inner->setRotation(overlay.region.angle);
             for (int index = 0; index < overlay.handles.size(); ++index)
             {
-                overlay.handles[index]->setPos(rectangleHandlePosition(overlay.region, index));
+                overlay.handles[index]->setPos(
+                    pixelCenterInScene(rectangleHandlePosition(overlay.region, index)));
             }
             const QPointF labelAnchor = rectangleScenePoint(
                 overlay.region,
                 QPointF(-overlay.region.width / 2.0, -overlay.region.height / 2.0));
-            const QPointF labelPosition = labelAnchor
+            const QPointF labelPosition = pixelCenterInScene(labelAnchor)
                 + sceneOffsetForViewportPixels(m_view, QPointF(5.0, 5.0));
             overlay.labelBackground->setPos(labelPosition);
             overlay.label->setPos(labelPosition);
@@ -1171,10 +1195,15 @@ int LineProfileOverlayController::lineNearEndpoint(const QPointF& scenePosition,
 {
     qreal bestDistance = kLineProfileHitRadius;
     int bestLine = -1;
+    const QPointF viewPosition = m_view->transform().map(scenePosition);
     for (int index = 0; index < m_lines.size(); ++index)
     {
-        const qreal startDistance = QLineF(scenePosition, m_lines[index].start).length();
-        const qreal endDistance = QLineF(scenePosition, m_lines[index].end).length();
+        const qreal startDistance = QLineF(
+            viewPosition,
+            m_view->transform().map(pixelCenterInScene(m_lines[index].start))).length();
+        const qreal endDistance = QLineF(
+            viewPosition,
+            m_view->transform().map(pixelCenterInScene(m_lines[index].end))).length();
         const qreal distance = std::min(startDistance, endDistance);
         if (distance <= bestDistance)
         {
@@ -1190,15 +1219,18 @@ int LineProfileOverlayController::lineNearLine(const QPointF& scenePosition) con
 {
     qreal bestDistance = kLineProfileHitRadius;
     int bestLine = -1;
+    const QPointF viewPosition = m_view->transform().map(scenePosition);
     for (int index = 0; index < m_lines.size(); ++index)
     {
-        const QLineF line(m_lines[index].start, m_lines[index].end);
+        const QLineF line(
+            m_view->transform().map(pixelCenterInScene(m_lines[index].start)),
+            m_view->transform().map(pixelCenterInScene(m_lines[index].end)));
         if (line.length() <= 0.0) continue;
         const QPointF ab = line.p2() - line.p1();
-        const QPointF ap = scenePosition - line.p1();
+        const QPointF ap = viewPosition - line.p1();
         const qreal abLengthSquared = ab.x() * ab.x() + ab.y() * ab.y();
         const qreal t = std::clamp((ap.x() * ab.x() + ap.y() * ab.y()) / abLengthSquared, 0.0, 1.0);
-        const qreal distance = QLineF(scenePosition, line.p1() + ab * t).length();
+        const qreal distance = QLineF(viewPosition, line.p1() + ab * t).length();
         if (distance <= bestDistance) { bestDistance = distance; bestLine = index; }
     }
     return bestLine;
@@ -1215,7 +1247,7 @@ int LineProfileOverlayController::rectangleNearHandle(const QPointF& scenePositi
         {
             const QPointF viewPosition = m_view->transform().map(scenePosition);
             const QPointF handleViewPosition = m_view->transform().map(
-                rectangleHandlePosition(region, handle));
+                pixelCenterInScene(rectangleHandlePosition(region, handle)));
             const qreal distance = QLineF(viewPosition, handleViewPosition).length();
             const qreal hitRadius = handle >= kRectangleRotationHandleFirst
                 ? kRectangleRotationHitRadius
@@ -1269,7 +1301,8 @@ int LineProfileOverlayController::rectangleContaining(const QPointF& scenePositi
 {
     for (int index = m_rectangles.size() - 1; index >= 0; --index)
     {
-        const QPointF local = rectangleLocalPoint(m_rectangles[index].region, scenePosition);
+        const QPointF local = rectangleLocalPoint(m_rectangles[index].region,
+                                                  pixelPositionInScene(scenePosition));
         if (std::abs(local.x()) <= m_rectangles[index].region.width / 2.0
             && std::abs(local.y()) <= m_rectangles[index].region.height / 2.0)
         {
@@ -1346,6 +1379,11 @@ QPoint LineProfileOverlayController::snappedLineEndpoint(const QPointF& scenePos
 
 QPoint LineProfileOverlayController::clampImagePoint(const QPointF& scenePosition) const
 {
-    return QPoint(std::clamp(static_cast<int>(std::round(scenePosition.x())), 0, m_imageSize.width() - 1),
-                  std::clamp(static_cast<int>(std::round(scenePosition.y())), 0, m_imageSize.height() - 1));
+    const QPointF pixelPosition = pixelPositionInScene(scenePosition);
+    return QPoint(std::clamp(static_cast<int>(std::round(pixelPosition.x())),
+                             0,
+                             m_imageSize.width() - 1),
+                  std::clamp(static_cast<int>(std::round(pixelPosition.y())),
+                             0,
+                             m_imageSize.height() - 1));
 }
