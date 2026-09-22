@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Add an explicit source registry and source-aware bounded presentation ingress; one source stays in the single view, multiple sources use Tabs, and an explicit Grid choice persists.
+- Default multiple 2D resources to Tabs so only the selected source converts; preserve an explicit Grid choice across later frame revisions.
+- Keep the pointer coordinate/value readout while a live source replaces frames: native tiled sources retain their hover provider instead of clearing it on every frame.
+- Keep a stationary pointer readout across live frames. Unchanged source sets do not hide and reshow their pages, and a viewport Leave under a pointer that is still inside the view does not clear the readout.
+- Add the manual `GraphicsEngineLiveHarness` window for a sequential high-resolution Bayer stream and a three-source 2D stream. A Playground checkout installs the shared Resources theme for that window only.
+- Keep the last native tile visible while the next same-size live frame converts, preventing white-frame starvation and performance-status flicker under sequential high-resolution input.
+- Report FPS for the active registered 2D source in single-source and tab layouts.
+- Mark actual downsampled Fit presentation with an orange resolution border, distinct from the blue native-tile path.
+- Let the single native-tile conversion job use the available OpenMP worker pool instead of limiting it to two workers.
+- Remove native-tile overscan and use one viewport-rectangle calculation for both tile requests and acceptance.
+- Advance analysis revisions for every updated 2D resource, wait for every presented Grid backend before completing a frame, and emit canonical display-mode changes when source selection crosses image/range kinds.
+- Preserve source backend instances across same-ID frame revisions, update only the active source in Tabs, and keep Grid conversion limited to visible source pages.
+- Keep hover sampling at a bounded 10 Hz with a trailing update, classify QImage color models without scanning full RGB images, and decode native-tile hover values from one alignment-sized crop.
+- Key native-tile reuse and pending replacement by generation, source, color view, mono window, crop, and presentation scale so a forced view change cannot strand an obsolete tile.
+- Replace singular frame components with stable multi-resource image, range, point-cloud, and surface collections; keep active selection within the exact resource, its explicit registration edge, and its source group.
+- Store complete resource collections in `.gfd` version 4 while leaf exports follow the active resource cohort.
 - Align Line and Rectangle overlays with source pixel centers and boundaries, keep preview/final Rectangle geometry identical, and preserve screen-sized Line endpoint/body hit zones at high zoom.
 
 ## v1.5.0

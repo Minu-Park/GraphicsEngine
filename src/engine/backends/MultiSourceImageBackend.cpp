@@ -1,8 +1,10 @@
 #include "MultiSourceImageBackend.h"
 
 #include "engine/backends/ImageViewBackend.h"
+#include "graphics/image/ImageViewWidget.h"
 
 #include <QAction>
+#include <QCursor>
 #include <QEvent>
 #include <QGuiApplication>
 #include <QGridLayout>
@@ -17,6 +19,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <utility>
 
 namespace
@@ -62,7 +65,7 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
     m_sourceLayoutAction->setObjectName(QStringLiteral("GraphicsSourceGridAction"));
     m_sourceLayoutAction->setToolTip(tr("Grid view when checked; tab view when unchecked"));
     m_sourceLayoutAction->setCheckable(true);
-    m_sourceLayoutAction->setChecked(true);
+    m_sourceLayoutAction->setChecked(false);
     m_sourceLayoutAction->setVisible(false);
 
     m_viewHost = new QWidget(this);
@@ -157,8 +160,14 @@ void MultiSourceImageBackend::setImage(const GraphicsImage& image,
     const bool wasDisplayable = isDisplayable(entry);
     const bool valid = image.isValid();
     entry.latestNativeImage = valid ? std::optional<GraphicsImage>(image) : std::nullopt;
+    entry.latestRangeFrame.reset();
     entry.latestSourcePixelText = valid ? sourcePixelText : QString();
     entry.presentationDirty = true;
+    if (m_sourceUpdateActive)
+    {
+        m_updatedSourceIds.insert(entry.id);
+        return;
+    }
     const bool shouldActivate = valid && !isDisplayable(*activeEntry());
     if (shouldActivate)
     {
@@ -190,6 +199,7 @@ void MultiSourceImageBackend::removeSource(const QString& sourceId)
         if (id == kDefaultSourceId)
         {
             m_sources[index].latestNativeImage.reset();
+            m_sources[index].latestRangeFrame.reset();
             m_sources[index].latestSourcePixelText.clear();
             m_sources[index].presentationDirty = false;
             m_sources[index].backend->clearData();
@@ -206,7 +216,7 @@ void MultiSourceImageBackend::removeSource(const QString& sourceId)
         {
             const auto visibleSources = displayableSources();
             m_activeSourceId = visibleSources.isEmpty() ? kDefaultSourceId : visibleSources.front()->id;
-            applyLatestImage(*activeEntry());
+            applyLatestPayload(*activeEntry());
             emit activeSourceChanged(activeSource());
         }
         rebuildLayout();
@@ -235,13 +245,13 @@ void MultiSourceImageBackend::setSourceLayout(const GraphicsSourceLayout layout)
     {
         for (SourceEntry& entry : m_sources)
         {
-            applyLatestImage(entry);
+            applyLatestPayload(entry);
             entry.presentationDirty = false;
         }
     }
     else
     {
-        applyLatestImage(*activeEntry());
+        applyLatestPayload(*activeEntry());
         activeEntry()->presentationDirty = false;
         releaseInactiveImageBackends();
     }
@@ -289,21 +299,124 @@ void MultiSourceImageBackend::setSourceControlsAllowed(const bool allowed)
     rebuildLayout();
 }
 
+void MultiSourceImageBackend::setSources(const QVector<QPair<QString, QString>>& sources)
+{
+    clearData();
+    for (const auto& source : sources)
+    {
+        ensureSource(source.first, source.second);
+    }
+}
+
+void MultiSourceImageBackend::beginSourceUpdate(const QString& preferredActiveSourceId)
+{
+    m_sourceUpdateActive = true;
+    m_preferredActiveSourceId = normalizedSourceId(preferredActiveSourceId);
+    m_updatedSourceIds.clear();
+}
+
+void MultiSourceImageBackend::endSourceUpdate()
+{
+    if (!m_sourceUpdateActive)
+    {
+        return;
+    }
+    m_sourceUpdateActive = false;
+
+    for (qsizetype index = m_sources.size() - 1; index > 0; --index)
+    {
+        if (m_updatedSourceIds.contains(m_sources[index].id))
+        {
+            continue;
+        }
+        QWidget* page = m_sources[index].page;
+        m_viewLayout->removeWidget(page);
+        m_sources.removeAt(index);
+        delete page;
+    }
+    SourceEntry& defaultEntry = m_sources.front();
+    if (!m_updatedSourceIds.contains(defaultEntry.id)
+        && (defaultEntry.latestNativeImage.has_value()
+            || defaultEntry.latestRangeFrame.has_value()))
+    {
+        defaultEntry.latestNativeImage.reset();
+        defaultEntry.latestRangeFrame.reset();
+        defaultEntry.latestSourcePixelText.clear();
+        defaultEntry.presentationDirty = false;
+        defaultEntry.backend->clearData();
+    }
+
+    QString desiredId = m_preferredActiveSourceId;
+    const SourceEntry* desired = source(desiredId);
+    if (desired == nullptr || !isDisplayable(*desired))
+    {
+        const SourceEntry* current = source(m_activeSourceId);
+        if (current != nullptr && isDisplayable(*current))
+        {
+            desiredId = current->id;
+        }
+        else
+        {
+            const auto visibleSources = displayableSources();
+            desiredId = visibleSources.isEmpty() ? kDefaultSourceId : visibleSources.front()->id;
+        }
+    }
+
+    const bool sourceChanged = m_activeSourceId != desiredId;
+    if (sourceChanged)
+    {
+        activate(desiredId);
+    }
+    else if (SourceEntry* active = source(desiredId); active != nullptr && active->presentationDirty)
+    {
+        schedulePresentation();
+    }
+    if (m_sourceLayout == GraphicsSourceLayout::Grid)
+    {
+        schedulePresentation();
+    }
+    rebuildLayout();
+    m_preferredActiveSourceId.clear();
+    m_updatedSourceIds.clear();
+}
+
 void MultiSourceImageBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
 {
-    SourceEntry& entry = ensureSource(kDefaultSourceId, tr("Default"));
+    setRangeFrame(frame, channel, kDefaultSourceId, tr("Default"));
+}
+
+void MultiSourceImageBackend::setRangeFrame(const RangeFrame& frame,
+                                            const RangeFrameChannel channel,
+                                            const QString& sourceId,
+                                            const QString& sourceTitle)
+{
+    SourceEntry& entry = ensureSource(sourceId, sourceTitle);
     const bool wasDisplayable = isDisplayable(entry);
     entry.latestNativeImage.reset();
+    entry.latestRangeFrame = frame.isValid() ? std::optional<RangeFrame>(frame) : std::nullopt;
+    entry.latestRangeChannel = channel;
     entry.latestSourcePixelText.clear();
-    entry.presentationDirty = false;
-    entry.backend->setRangeFrame(frame, channel);
-    if (m_activeSourceId != entry.id)
+    entry.presentationDirty = true;
+    if (m_sourceUpdateActive)
+    {
+        m_updatedSourceIds.insert(entry.id);
+        return;
+    }
+    const bool shouldActivate = frame.isValid() && !isDisplayable(*activeEntry());
+    if (shouldActivate)
     {
         activate(entry.id);
     }
-    else if (wasDisplayable != isDisplayable(entry))
+    else
     {
-        rebuildLayout();
+        if (m_sourceLayout == GraphicsSourceLayout::Grid || m_activeSourceId == entry.id)
+        {
+            schedulePresentation();
+        }
+        if (wasDisplayable != isDisplayable(entry))
+        {
+            rebuildLayout();
+        }
     }
 }
 
@@ -316,6 +429,27 @@ void MultiSourceImageBackend::setRangeDisplayOptions(const RangeImageDisplayOpti
         {
             entry.backend->setRangeDisplayOptions(m_rangeDisplayOptions);
         }
+    }
+}
+
+void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel)
+{
+    bool visibleRangeChanged = false;
+    for (SourceEntry& entry : m_sources)
+    {
+        if (!entry.latestRangeFrame.has_value() || !entry.latestRangeFrame->isValid())
+        {
+            continue;
+        }
+        entry.latestRangeChannel = channel;
+        entry.presentationDirty = true;
+        visibleRangeChanged = visibleRangeChanged
+            || m_sourceLayout == GraphicsSourceLayout::Grid
+            || entry.id == m_activeSourceId;
+    }
+    if (visibleRangeChanged)
+    {
+        schedulePresentation();
     }
 }
 
@@ -370,6 +504,10 @@ void MultiSourceImageBackend::setActiveAnalysisRegion(const AnalysisRegionKey& r
 void MultiSourceImageBackend::clearData()
 {
     cancelPendingPresentations();
+    m_layoutApplied = false;
+    m_sourceUpdateActive = false;
+    m_preferredActiveSourceId.clear();
+    m_updatedSourceIds.clear();
     while (m_sources.size() > 1)
     {
         QWidget* page = m_sources.back().page;
@@ -378,6 +516,7 @@ void MultiSourceImageBackend::clearData()
         delete page;
     }
     m_sources.front().latestNativeImage.reset();
+    m_sources.front().latestRangeFrame.reset();
     m_sources.front().latestSourcePixelText.clear();
     m_sources.front().presentationDirty = false;
     m_sources.front().backend->clearData();
@@ -437,6 +576,11 @@ bool MultiSourceImageBackend::hasDisplayableImage() const
 bool MultiSourceImageBackend::nativeTileDisplayed() const noexcept
 {
     return activeBackend()->nativeTileDisplayed();
+}
+
+bool MultiSourceImageBackend::fitSamplingDisplayed() const noexcept
+{
+    return activeBackend()->fitSamplingDisplayed();
 }
 
 QImage MultiSourceImageBackend::analysisSourceImage() const
@@ -617,14 +761,19 @@ QVector<const MultiSourceImageBackend::SourceEntry*> MultiSourceImageBackend::di
 bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
 {
     return (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
+        || (entry.latestRangeFrame.has_value() && entry.latestRangeFrame->isValid())
         || entry.backend->hasDisplayableImage();
 }
 
-void MultiSourceImageBackend::applyLatestImage(SourceEntry& entry)
+void MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry)
 {
     if (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
     {
         entry.backend->setImage(*entry.latestNativeImage, entry.latestSourcePixelText);
+    }
+    else if (entry.latestRangeFrame.has_value() && entry.latestRangeFrame->isValid())
+    {
+        entry.backend->setRangeFrame(*entry.latestRangeFrame, entry.latestRangeChannel);
     }
     else
     {
@@ -643,6 +792,7 @@ void MultiSourceImageBackend::schedulePresentation()
 void MultiSourceImageBackend::presentPendingImages()
 {
     bool didPresentActiveImage = false;
+    QVector<ImageViewBackend*> presentedBackends;
     for (SourceEntry& entry : m_sources)
     {
         const bool visible = m_sourceLayout == GraphicsSourceLayout::Grid
@@ -652,8 +802,9 @@ void MultiSourceImageBackend::presentPendingImages()
             continue;
         }
 
-        applyLatestImage(entry);
+        applyLatestPayload(entry);
         entry.presentationDirty = false;
+        presentedBackends.push_back(entry.backend);
         didPresentActiveImage = didPresentActiveImage || entry.id == m_activeSourceId;
     }
 
@@ -661,7 +812,7 @@ void MultiSourceImageBackend::presentPendingImages()
     {
         emit activeImagePresented();
     }
-    completePendingPresentations();
+    completePendingPresentations(presentedBackends);
 }
 
 int MultiSourceImageBackend::presentationIntervalMs() const
@@ -748,7 +899,8 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
             });
 }
 
-void MultiSourceImageBackend::completePendingPresentations()
+void MultiSourceImageBackend::completePendingPresentations(
+    const QVector<ImageViewBackend*>& presentedBackends)
 {
     if (m_presentationCompletions.empty())
     {
@@ -757,9 +909,36 @@ void MultiSourceImageBackend::completePendingPresentations()
 
     auto completions = std::move(m_presentationCompletions);
     m_presentationCompletions.clear();
+    if (presentedBackends.isEmpty())
+    {
+        for (auto& completion : completions)
+        {
+            if (completion) completion();
+        }
+        return;
+    }
+
+    struct CompletionGroup
+    {
+        qsizetype remaining = 0;
+        std::function<void()> completion;
+    };
     for (auto& completion : completions)
     {
-        activeBackend()->whenPresented(std::move(completion));
+        auto group = std::make_shared<CompletionGroup>();
+        group->remaining = presentedBackends.size();
+        group->completion = std::move(completion);
+        for (ImageViewBackend* backend : presentedBackends)
+        {
+            backend->whenPresented([group]()
+            {
+                --group->remaining;
+                if (group->remaining == 0 && group->completion)
+                {
+                    group->completion();
+                }
+            });
+        }
     }
 }
 
@@ -787,8 +966,31 @@ void MultiSourceImageBackend::rebuildLayout()
     if (!source(m_activeSourceId) || !isDisplayable(*activeEntry()))
     {
         m_activeSourceId = visibleSources.front()->id;
-        applyLatestImage(*activeEntry());
+        applyLatestPayload(*activeEntry());
     }
+
+    QStringList visibleSourceIds;
+    visibleSourceIds.reserve(visibleSources.size());
+    for (const SourceEntry* entry : visibleSources)
+    {
+        visibleSourceIds.push_back(entry->id);
+    }
+    // Hiding and re-adding pages sends Leave/Enter to the viewport under the
+    // pointer. A live source must not repeat that per frame, because it would
+    // clear the hover readout and mark the pointer as outside the view.
+    if (m_layoutApplied
+        && m_appliedVisibleSourceIds == visibleSourceIds
+        && m_appliedActiveSourceId == m_activeSourceId
+        && m_appliedLayout == m_sourceLayout
+        && m_appliedSourceControlsAllowed == m_sourceControlsAllowed)
+    {
+        return;
+    }
+    m_layoutApplied = true;
+    m_appliedVisibleSourceIds = visibleSourceIds;
+    m_appliedActiveSourceId = m_activeSourceId;
+    m_appliedLayout = m_sourceLayout;
+    m_appliedSourceControlsAllowed = m_sourceControlsAllowed;
 
     for (SourceEntry& entry : m_sources)
     {
@@ -820,13 +1022,34 @@ void MultiSourceImageBackend::rebuildLayout()
             m_viewLayout->addWidget(entry->page, index / columns, index % columns);
             entry->page->show();
         }
+    }
+    else
+    {
+        SourceEntry* entry = activeEntry();
+        entry->titleLabel->hide();
+        m_viewLayout->addWidget(entry->page, 0, 0);
+        entry->page->show();
+    }
+    restoreHoverUnderPointer();
+}
+
+void MultiSourceImageBackend::restoreHoverUnderPointer()
+{
+    const QPoint global = QCursor::pos();
+    for (SourceEntry& entry : m_sources)
+    {
+        if (entry.page == nullptr || !entry.page->isVisible())
+        {
+            continue;
+        }
+        const QPoint local = entry.page->mapFromGlobal(global);
+        if (!entry.page->rect().contains(local))
+        {
+            continue;
+        }
+        entry.backend->widget()->republishHover();
         return;
     }
-
-    SourceEntry* entry = activeEntry();
-    entry->titleLabel->hide();
-    m_viewLayout->addWidget(entry->page, 0, 0);
-    entry->page->show();
 }
 
 void MultiSourceImageBackend::synchronizeSelectors(const QVector<SourceEntry*>& visibleSources)
@@ -870,12 +1093,14 @@ void MultiSourceImageBackend::activate(const QString& sourceId)
     m_activeSourceId = entry->id;
     if (m_sourceLayout == GraphicsSourceLayout::Tabs
         && previousEntry != entry
-        && previousEntry->latestNativeImage.has_value()
-        && previousEntry->latestNativeImage->isValid())
+        && ((previousEntry->latestNativeImage.has_value()
+             && previousEntry->latestNativeImage->isValid())
+            || (previousEntry->latestRangeFrame.has_value()
+                && previousEntry->latestRangeFrame->isValid())))
     {
         previousEntry->backend->clearData();
     }
-    applyLatestImage(*entry);
+    applyLatestPayload(*entry);
     entry->presentationDirty = false;
     rebuildLayout();
     synchronizeActiveActions();

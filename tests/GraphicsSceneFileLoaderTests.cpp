@@ -85,7 +85,7 @@ void GraphicsSceneFileLoaderTests::loadsPointOnlyObj()
     QVERIFY(result.succeeded());
     QCOMPARE(result.kind, GraphicsSceneFileKind::PointCloud);
     QVERIFY(result.frame.hasPointCloud());
-    QCOMPARE(result.frame.pointCloud->xyz.size(), std::size_t(6));
+    QCOMPARE(result.frame.pointClouds.front().payload.xyz.size(), std::size_t(6));
 }
 
 void GraphicsSceneFileLoaderTests::loadsTrianglePly()
@@ -107,7 +107,7 @@ void GraphicsSceneFileLoaderTests::loadsTrianglePly()
     QVERIFY(result.succeeded());
     QCOMPARE(result.kind, GraphicsSceneFileKind::SurfaceMesh);
     QVERIFY(result.frame.hasSurfaceMesh());
-    QCOMPARE(result.frame.surfaceMesh->triangles.size(), std::size_t(3));
+    QCOMPARE(result.frame.surfaces.front().payload.triangles.size(), std::size_t(3));
 }
 
 void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
@@ -115,11 +115,18 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     GraphicsFrame frame;
-    frame.setRange(makeRange()).setSurface(makeSurface());
+    frame.addRange("range.a", makeRange(), "Range A", "a")
+        .addRange("range.b", makeRange(), "Range B", "b")
+        .addSurface("surface.a", makeSurface(), "Surface A", "a");
+    InitialView3D view;
+    view.distanceScale = 2.5;
+    frame.surfaces.front().initialView = view;
     frame.metadata.sourceName = "test-source";
     QImage image(2, 2, QImage::Format_RGB888);
     image.fill(Qt::red);
-    frame.setImage(graphicsImageFromQImage(image));
+    frame.addImage("image.a", graphicsImageFromQImage(image), "Image A", "a");
+    frame.images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
+    frame.images.front().descriptor.registeredResourceId = "range.a";
 
     const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(
         frame, directory.filePath(QStringLiteral("frame.gfd")));
@@ -131,6 +138,16 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     QVERIFY(loaded.frame.hasImage());
     QVERIFY(loaded.frame.hasRangeFrame());
     QVERIFY(loaded.frame.hasSurfaceMesh());
+    QCOMPARE(loaded.frame.images.size(), std::size_t(1));
+    QCOMPARE(loaded.frame.ranges.size(), std::size_t(2));
+    QCOMPARE(loaded.frame.images.front().descriptor.id, std::string("image.a"));
+    QCOMPARE(loaded.frame.images.front().descriptor.groupId, std::string("a"));
+    QCOMPARE(loaded.frame.images.front().descriptor.registeredResourceId, std::string("range.a"));
+    QCOMPARE(loaded.frame.images.front().descriptor.registration,
+             GraphicsImageRegistration::RegisteredToRange);
+    QCOMPARE(loaded.frame.ranges.back().descriptor.id, std::string("range.b"));
+    QVERIFY(loaded.frame.surfaces.front().initialView.has_value());
+    QCOMPARE(loaded.frame.surfaces.front().initialView->distanceScale, 2.5);
     QCOMPARE(loaded.frame.metadata.sourceName, std::string("test-source"));
     QVERIFY(!loaded.suggestedDisplayMode.has_value());
 }
@@ -153,19 +170,19 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations()
     GraphicsFrame frame;
     if (hasComponent(componentMask, 1))
     {
-        frame.setImage(graphicsImageFromQImage(makeImage()));
+        frame.addImage("image", graphicsImageFromQImage(makeImage()), "Image");
     }
     if (hasComponent(componentMask, 2))
     {
-        frame.setRange(makeRange());
+        frame.addRange("range", makeRange(), "Range");
     }
     if (hasComponent(componentMask, 4))
     {
-        frame.setPointCloud(makePointCloud());
+        frame.addPointCloud("point-cloud", makePointCloud(), "Point Cloud");
     }
     if (hasComponent(componentMask, 8))
     {
-        frame.setSurface(makeSurface());
+        frame.addSurface("surface", makeSurface(), "Surface");
     }
     frame.metadata.sourceName = "combination";
 
@@ -184,27 +201,27 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations()
     if (frame.hasImage())
     {
         QVERIFY(loaded.frame.hasImage());
-        QCOMPARE(loaded.frame.image->width, frame.image->width);
-        QCOMPARE(loaded.frame.image->height, frame.image->height);
-        QVERIFY(loaded.frame.image->isValid());
+        QCOMPARE(loaded.frame.images.front().payload.width, frame.images.front().payload.width);
+        QCOMPARE(loaded.frame.images.front().payload.height, frame.images.front().payload.height);
+        QVERIFY(loaded.frame.images.front().payload.isValid());
     }
     if (frame.hasRangeFrame())
     {
-        QCOMPARE(loaded.frame.rangeFrame->width, frame.rangeFrame->width);
-        QCOMPARE(loaded.frame.rangeFrame->height, frame.rangeFrame->height);
-        QCOMPARE(loaded.frame.rangeFrame->lengthUnit, frame.rangeFrame->lengthUnit);
-        QVERIFY(loaded.frame.rangeFrame->zValues == frame.rangeFrame->zValues);
+        QCOMPARE(loaded.frame.ranges.front().payload.width, frame.ranges.front().payload.width);
+        QCOMPARE(loaded.frame.ranges.front().payload.height, frame.ranges.front().payload.height);
+        QCOMPARE(loaded.frame.ranges.front().payload.lengthUnit, frame.ranges.front().payload.lengthUnit);
+        QVERIFY(loaded.frame.ranges.front().payload.zValues == frame.ranges.front().payload.zValues);
     }
     if (frame.hasPointCloud())
     {
-        QCOMPARE(loaded.frame.pointCloud->coordinateUnit, frame.pointCloud->coordinateUnit);
-        QVERIFY(loaded.frame.pointCloud->xyz == frame.pointCloud->xyz);
+        QCOMPARE(loaded.frame.pointClouds.front().payload.coordinateUnit, frame.pointClouds.front().payload.coordinateUnit);
+        QVERIFY(loaded.frame.pointClouds.front().payload.xyz == frame.pointClouds.front().payload.xyz);
     }
     if (frame.hasSurfaceMesh())
     {
-        QCOMPARE(loaded.frame.surfaceMesh->coordinateUnit, frame.surfaceMesh->coordinateUnit);
-        QVERIFY(loaded.frame.surfaceMesh->xyz == frame.surfaceMesh->xyz);
-        QVERIFY(loaded.frame.surfaceMesh->triangles == frame.surfaceMesh->triangles);
+        QCOMPARE(loaded.frame.surfaces.front().payload.coordinateUnit, frame.surfaces.front().payload.coordinateUnit);
+        QVERIFY(loaded.frame.surfaces.front().payload.xyz == frame.surfaces.front().payload.xyz);
+        QVERIFY(loaded.frame.surfaces.front().payload.triangles == frame.surfaces.front().payload.triangles);
     }
 }
 
@@ -232,7 +249,7 @@ void GraphicsSceneFileLoaderTests::roundTripsNativeMono16Image()
     image.frameSequence = 7U;
 
     GraphicsFrame frame;
-    frame.setImage(std::move(image));
+    frame.addImage("image", std::move(image), "Image");
     const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(
         frame, directory.filePath(QStringLiteral("mono16.gfd")));
     QVERIFY2(saved.success, qPrintable(saved.error));
@@ -240,11 +257,11 @@ void GraphicsSceneFileLoaderTests::roundTripsNativeMono16Image()
     const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath);
     QVERIFY(loaded.succeeded());
     QVERIFY(loaded.frame.hasImage());
-    QCOMPARE(loaded.frame.image->pixelFormat, GraphicsImagePixelFormat::Mono16);
-    QCOMPARE(loaded.frame.image->declaredMonoSourceBits, std::uint8_t(12));
-    QCOMPARE(loaded.frame.image->frameSequence, std::uint64_t(7));
-    QCOMPARE(loaded.frame.image->stride, 4);
-    const auto* loadedSamples = reinterpret_cast<const std::uint16_t*>(loaded.frame.image->data());
+    QCOMPARE(loaded.frame.images.front().payload.pixelFormat, GraphicsImagePixelFormat::Mono16);
+    QCOMPARE(loaded.frame.images.front().payload.declaredMonoSourceBits, std::uint8_t(12));
+    QCOMPARE(loaded.frame.images.front().payload.frameSequence, std::uint64_t(7));
+    QCOMPARE(loaded.frame.images.front().payload.stride, 4);
+    const auto* loadedSamples = reinterpret_cast<const std::uint16_t*>(loaded.frame.images.front().payload.data());
     QCOMPARE(loadedSamples[0], std::uint16_t(16));
     QCOMPARE(loadedSamples[3], std::uint16_t(64));
 }
@@ -254,7 +271,7 @@ void GraphicsSceneFileLoaderTests::keepsRangeWithoutDerivedGeometry()
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     GraphicsFrame frame;
-    frame.setRange(makeRange());
+    frame.addRange("range", makeRange(), "Range");
 
     const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(
         frame, directory.filePath(QStringLiteral("range-only.gfd")));
@@ -298,7 +315,7 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     QVERIFY(directory.isValid());
 
     GraphicsFrame rangeFrame;
-    rangeFrame.setRange(makeRange());
+    rangeFrame.addRange("range", makeRange(), "Range");
     const auto vti = GraphicsSceneFileIO::saveVti(
         rangeFrame, directory.filePath(QStringLiteral("range.vti")));
     QVERIFY2(vti.success, qPrintable(vti.error));
@@ -306,7 +323,7 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     QVERIFY(loadedVti.succeeded());
     QCOMPARE(loadedVti.kind, GraphicsSceneFileKind::DepthRaster);
     QVERIFY(loadedVti.frame.hasRangeFrame());
-    QVERIFY(loadedVti.frame.rangeFrame->zValues == rangeFrame.rangeFrame->zValues);
+    QVERIFY(loadedVti.frame.ranges.front().payload.zValues == rangeFrame.ranges.front().payload.zValues);
 
     const auto vts = GraphicsSceneFileIO::saveVts(
         rangeFrame, directory.filePath(QStringLiteral("range.vts")));
@@ -316,7 +333,7 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     QVERIFY(loadedVts.frame.hasRangeFrame());
 
     GraphicsFrame pointFrame;
-    pointFrame.setPointCloud(makePointCloud());
+    pointFrame.addPointCloud("point-cloud", makePointCloud(), "Point Cloud");
     const auto vtpPoint = GraphicsSceneFileIO::saveVtp(
         pointFrame, directory.filePath(QStringLiteral("points.vtp")),
         GraphicsDisplayMode::PointCloud3D);
@@ -325,7 +342,7 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     QVERIFY(loadedPoint.succeeded());
     QCOMPARE(loadedPoint.kind, GraphicsSceneFileKind::PointCloud);
     QVERIFY(loadedPoint.frame.hasPointCloud());
-    QVERIFY(loadedPoint.frame.pointCloud->xyz == pointFrame.pointCloud->xyz);
+    QVERIFY(loadedPoint.frame.pointClouds.front().payload.xyz == pointFrame.pointClouds.front().payload.xyz);
 
     const auto plyPoint = GraphicsSceneFileIO::savePly(
         pointFrame, directory.filePath(QStringLiteral("points.ply")),
@@ -335,10 +352,10 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     QVERIFY(loadedPlyPoint.succeeded());
     QCOMPARE(loadedPlyPoint.kind, GraphicsSceneFileKind::PointCloud);
     QVERIFY(loadedPlyPoint.frame.hasPointCloud());
-    QVERIFY(loadedPlyPoint.frame.pointCloud->xyz == pointFrame.pointCloud->xyz);
+    QVERIFY(loadedPlyPoint.frame.pointClouds.front().payload.xyz == pointFrame.pointClouds.front().payload.xyz);
 
     GraphicsFrame surfaceFrame;
-    surfaceFrame.setSurface(makeSurface());
+    surfaceFrame.addSurface("surface", makeSurface(), "Surface");
     const auto vtpSurface = GraphicsSceneFileIO::saveVtp(
         surfaceFrame, directory.filePath(QStringLiteral("surface.vtp")),
         GraphicsDisplayMode::Surface3D);
@@ -347,8 +364,8 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     QVERIFY(loadedSurface.succeeded());
     QCOMPARE(loadedSurface.kind, GraphicsSceneFileKind::SurfaceMesh);
     QVERIFY(loadedSurface.frame.hasSurfaceMesh());
-    QVERIFY(loadedSurface.frame.surfaceMesh->xyz == surfaceFrame.surfaceMesh->xyz);
-    QVERIFY(loadedSurface.frame.surfaceMesh->triangles == surfaceFrame.surfaceMesh->triangles);
+    QVERIFY(loadedSurface.frame.surfaces.front().payload.xyz == surfaceFrame.surfaces.front().payload.xyz);
+    QVERIFY(loadedSurface.frame.surfaces.front().payload.triangles == surfaceFrame.surfaces.front().payload.triangles);
 
     const auto plySurface = GraphicsSceneFileIO::savePly(
         surfaceFrame, directory.filePath(QStringLiteral("surface.ply")),
@@ -358,8 +375,8 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     QVERIFY(loadedPlySurface.succeeded());
     QCOMPARE(loadedPlySurface.kind, GraphicsSceneFileKind::SurfaceMesh);
     QVERIFY(loadedPlySurface.frame.hasSurfaceMesh());
-    QVERIFY(loadedPlySurface.frame.surfaceMesh->xyz == surfaceFrame.surfaceMesh->xyz);
-    QVERIFY(loadedPlySurface.frame.surfaceMesh->triangles == surfaceFrame.surfaceMesh->triangles);
+    QVERIFY(loadedPlySurface.frame.surfaces.front().payload.xyz == surfaceFrame.surfaces.front().payload.xyz);
+    QVERIFY(loadedPlySurface.frame.surfaces.front().payload.triangles == surfaceFrame.surfaces.front().payload.triangles);
 
     const auto noGeometry = GraphicsSceneFileIO::saveVtp(
         GraphicsFrame{}, directory.filePath(QStringLiteral("empty.vtp")));

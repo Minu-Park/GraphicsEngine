@@ -17,7 +17,17 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <variant>
+#include <vector>
+
+/** Stable identity and title for one independently updating presentation source. */
+struct GraphicsSourceDescriptor
+{
+    unsigned int index = 0;
+    std::string id;
+    std::string displayName;
+};
 
 enum class GraphicsPresentationPolicy
 {
@@ -95,6 +105,8 @@ struct GraphicsPresentationStats
 struct GraphicsPresentationFrame
 {
     GraphicsFrame payload;
+    /** Empty targets the backward-compatible implicit single source. */
+    std::string sourceId;
     std::optional<GraphicsPresentationRouteToken> routeToken;
     std::uint64_t frameSequence = 0;
     std::function<void()> onApplied;

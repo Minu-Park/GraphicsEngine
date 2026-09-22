@@ -2,8 +2,10 @@
 
 #include <cassert>
 #include <atomic>
+#include <memory>
 #include <thread>
 #include <utility>
+#include <vector>
 
 int main()
 {
@@ -11,13 +13,53 @@ int main()
     RangeFrame range;
     PointCloudData cloud;
     SurfaceMeshData surface;
-    frame.setRange(std::move(range))
-        .setPointCloud(std::move(cloud))
-        .setSurface(std::move(surface));
-    assert(frame.rangeFrame.has_value());
-    assert(frame.pointCloud.has_value());
-    assert(frame.surfaceMesh.has_value());
+    frame.addRange("range", std::move(range))
+        .addPointCloud("point-cloud", std::move(cloud))
+        .addSurface("surface", std::move(surface));
+    assert(frame.hasRangeFrame());
+    assert(frame.hasPointCloud());
+    assert(frame.hasSurfaceMesh());
     assert(!frame.isValid());
+
+    auto imageBytes = std::make_shared<std::vector<std::uint8_t>>(4U, 1U);
+    GraphicsImage image;
+    image.storage = std::shared_ptr<const std::uint8_t>(imageBytes, imageBytes->data());
+    image.size = imageBytes->size();
+    image.width = 2;
+    image.height = 2;
+    image.stride = 2;
+    image.bitsPerPixel = 8;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    RangeFrame validRange;
+    validRange.width = 2;
+    validRange.height = 2;
+    validRange.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+
+    GraphicsFrame registered;
+    registered.addImage("image", image, "Image", "primary")
+        .addRange("range", validRange, "Range", "primary");
+    registered.images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
+    registered.images.front().descriptor.registeredResourceId = "range";
+    assert(registered.isValid());
+
+    GraphicsFrame dangling = registered;
+    dangling.images.front().descriptor.registeredResourceId = "missing";
+    assert(!dangling.isValid());
+    GraphicsFrame inconsistent = registered;
+    inconsistent.images.front().descriptor.registration = GraphicsImageRegistration::Unregistered;
+    assert(!inconsistent.isValid());
+    GraphicsFrame duplicate = registered;
+    duplicate.ranges.front().descriptor.id = "image";
+    assert(!duplicate.isValid());
+    GraphicsFrame invalidRangeRelationship = registered;
+    invalidRangeRelationship.ranges.front().descriptor.registration =
+        GraphicsImageRegistration::Unregistered;
+    assert(!invalidRangeRelationship.isValid());
+    GraphicsFrame invalidRegistrationValue = registered;
+    invalidRegistrationValue.images.front().descriptor.registration =
+        static_cast<GraphicsImageRegistration>(255U);
+    invalidRegistrationValue.images.front().descriptor.registeredResourceId.clear();
+    assert(!invalidRegistrationValue.isValid());
 
     GraphicsFrameCallbackGate gate;
     const auto token = gate.token();

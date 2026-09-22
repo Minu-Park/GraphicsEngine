@@ -15,6 +15,7 @@
 #include <QPoint>
 #include <QRect>
 #include <QSize>
+#include <QTimer>
 #include <QWidget>
 
 #include <functional>
@@ -60,6 +61,8 @@ public:
     [[nodiscard]] bool setTileImage(const QImage& image, const QRect& logicalTileRect);
     void setHoverSourceImage(const QImage& image);
     void setHoverTextProvider(std::function<QString(const QPoint&)> provider);
+    /** Republishes the coordinate readout when the pointer is still inside this view. */
+    void republishHover();
     /**
      * @brief Supplies the current result-panel state for context-menu Clear availability.
      * @param callback Returns true when an analysis result can be cleared.
@@ -229,6 +232,7 @@ private:
     qreal m_zoomFactor = 1.0;
     qreal m_pixelAspectRatio = 1.0;
     bool m_fitMode = true;
+    QSize m_fitViewportSize;
     bool m_hasContent = false;
     bool m_tiledContent = false;
     std::optional<QPointF> m_lastManualCenter;
@@ -240,5 +244,7 @@ private:
     bool m_mouseInsideViewport = false;
     int m_lastHoverX = -1;
     int m_lastHoverY = -1;
+    bool m_hoverSourceIsGrayscale = false;
     QElapsedTimer m_hoverRefreshTimer;
+    QTimer m_hoverUpdateTimer;
 };

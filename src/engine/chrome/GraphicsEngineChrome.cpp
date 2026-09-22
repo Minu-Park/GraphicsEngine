@@ -593,9 +593,27 @@ void GraphicsEngineChrome::setNativeTileDisplayed(const bool displayed)
     }
 
     m_nativeTileDisplayed = displayed;
+    updateSummaryPresentationPath();
+}
+
+void GraphicsEngineChrome::setFitSamplingDisplayed(const bool displayed)
+{
+    if (m_fitSamplingDisplayed == displayed)
+    {
+        return;
+    }
+    m_fitSamplingDisplayed = displayed;
+    updateSummaryPresentationPath();
+}
+
+void GraphicsEngineChrome::updateSummaryPresentationPath()
+{
     m_statusSummaryLabel->setProperty(
         "performancePath",
-        displayed ? QVariant(QStringLiteral("native-tile")) : QVariant());
+        m_nativeTileDisplayed
+            ? QVariant(QStringLiteral("native-tile"))
+            : (m_fitSamplingDisplayed
+                ? QVariant(QStringLiteral("fit-sampling")) : QVariant()));
     if (QStyle* style = m_statusSummaryLabel->style())
     {
         style->unpolish(m_statusSummaryLabel);

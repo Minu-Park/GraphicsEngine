@@ -78,6 +78,8 @@ public:
      * @note Fit mode, unsupported formats, and non-native color views return false.
      */
     [[nodiscard]] bool nativeTileDisplayed() const noexcept;
+    /** Returns true while Fit presents a downsampled native source. */
+    [[nodiscard]] bool fitSamplingDisplayed() const noexcept;
     /**
      * @brief Returns the source rectangle of the currently displayed native tile.
      * @return A valid crop in source pixels after a native tile is accepted; empty otherwise.
@@ -140,6 +142,9 @@ private:
     {
         QImage image;
         QRect sourceRect;
+        QSize presentationSize;
+        ImageColorView colorView;
+        quint8 monoSourceBits = 0;
         std::uint64_t generation = 0;
         std::uint64_t sourceSerial = 0;
     };
@@ -154,6 +159,10 @@ private:
     [[nodiscard]] static bool isNativeTileColorView(const ImageColorView& view);
     void normalizeNativeColorView(quint8 monoSourceBits);
     [[nodiscard]] bool canUseNativeTiles() const;
+    /** Installs the native per-pixel hover provider once while tiles stay active. */
+    void installNativeHoverProvider();
+    /** Removes any installed hover provider and forgets its kind. */
+    void clearHoverProvider();
     void activateNativeTiles();
     void deactivateNativeTiles();
     void requestNativeTile(
@@ -187,9 +196,14 @@ private:
     std::uint64_t m_nativeTileGeneration = 0;
     std::uint64_t m_nativeSourceSerial = 0;
     std::uint64_t m_displayedNativeTileSourceSerial = 0;
+    std::uint64_t m_displayedNativeTileGeneration = 0;
     QRect m_displayedNativeTileRect;
+    QSize m_displayedNativeTilePresentationSize;
+    ImageColorView m_displayedNativeTileColorView;
+    quint8 m_displayedNativeTileMonoSourceBits = 0;
     bool m_nativeTilesActive = false;
     bool m_nativeTileDisplayed = false;
+    bool m_nativeHoverProviderInstalled = false;
     GraphicsLengthDisplayUnit m_lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
     // The backend owns the presentation view.  ImageDisplayTransform and
     // native tiles only consume a copy of this state for rendering.
