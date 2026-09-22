@@ -631,4 +631,19 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         COMMAND GraphicsEngineAnalysisResultTests
     )
     graphicsengine_set_test_runtime(GraphicsEngineAnalysisResultTests)
+
+    # Manual live-frame window. Not registered with ctest.
+    qt_add_executable(GraphicsEngineLiveHarness
+        tests/GraphicsEngineLiveHarness.cpp
+    )
+    target_link_libraries(GraphicsEngineLiveHarness PRIVATE GraphicsEngine::GraphicsEngine Qt6::Widgets)
+    if(PROJECT_IS_TOP_LEVEL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../Resources/CMakeLists.txt")
+        add_subdirectory(
+            "${CMAKE_CURRENT_SOURCE_DIR}/../Resources"
+            "${CMAKE_CURRENT_BINARY_DIR}/Resources")
+    endif()
+    if(TARGET Resources::Resources)
+        target_compile_definitions(GraphicsEngineLiveHarness PRIVATE GRAPHICSENGINE_LIVE_HARNESS_HAS_RESOURCES=1)
+        target_link_libraries(GraphicsEngineLiveHarness PRIVATE Resources::Resources)
+    endif()
 endif()

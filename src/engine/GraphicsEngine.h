@@ -31,6 +31,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_set>
+#include <unordered_map>
 
 class QAction;
 class QEvent;
@@ -90,6 +91,11 @@ public:
     void setFrame(const GraphicsFrame& frame);
     void setFrame(GraphicsFrame&& frame);
     [[nodiscard]] const GraphicsFrame& currentFrame() const noexcept;
+    /** Selects a resource by its stable frame-local identifier. */
+    bool setActiveFrameResource(const QString& resourceId);
+    [[nodiscard]] QString activeFrameResource() const;
+    /** Replaces the fixed source registry used by source-aware presentation ingress. */
+    bool setSources(std::vector<GraphicsSourceDescriptor> sources);
     /**
      * Adds one named image-only frame to the multi-source GUI prototype.
      *
@@ -365,6 +371,8 @@ private:
      * range frame, point cloud, geometry file 중 하나라도 존재하면 true다.
      */
     [[nodiscard]] bool has3DData() const noexcept;
+    /** Selects one frame resource and updates the backend compatibility mirrors. */
+    void activateFrameResource(const QString& resourceId);
 
     /**
      * @brief 현재 표시 모드를 사람 친화적인 짧은 이름으로 변환한다.
@@ -385,6 +393,11 @@ private:
     };
 
     GraphicsFrame m_currentFrame;
+    QString m_activeFrameResourceId;
+    QString m_activeImageResourceId;
+    QString m_activeRangeResourceId;
+    QString m_activePointCloudResourceId;
+    QString m_activeSurfaceResourceId;
     // Kept as a backend compatibility mirror while the remaining file/UI
     // helpers migrate to GraphicsFrame.
     GraphicsSceneState m_sceneState;
@@ -401,10 +414,13 @@ private:
     bool m_hasStandalonePointCloudGeometryData = false;
     bool m_hasLiveSurfaceMeshData = false;
     bool m_namedImagePreviewActive = false;
+    QHash<QString, QString> m_registeredSourceTitles;
+    QHash<QString, GraphicsFrame> m_sourceFrames;
     std::size_t m_pointCloudPointCount = 0;
     std::optional<PointCloudData> m_pointCloudData;
     std::optional<SurfaceMeshData> m_surfaceMeshData;
     SurfaceDisplaySource m_surfaceDisplaySource = SurfaceDisplaySource::None;
+    std::optional<InitialView3D> m_rangeInitialView;
     std::optional<InitialView3D> m_surfaceInitialView;
     std::optional<InitialView3D> m_pointCloudInitialView;
     std::size_t m_surfaceMeshPointCount = 0;
@@ -447,7 +463,7 @@ private:
     mutable std::mutex m_presentationMutex;
     std::condition_variable m_presentationQueueChanged;
     std::deque<GraphicsPresentationFrame> m_orderedPresentations;
-    std::optional<GraphicsPresentationFrame> m_latestPresentation;
+    std::unordered_map<std::string, GraphicsPresentationFrame> m_latestPresentations;
     bool m_orderedPresentationEventPosted = false;
     bool m_presentationEventPosted = false;
     std::uint64_t m_presentationGeneration = 0;

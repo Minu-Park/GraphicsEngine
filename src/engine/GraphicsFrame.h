@@ -8,10 +8,12 @@
 #include "GraphicsImage.h"
 #include "graphics/data/GraphicsData.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 enum class GraphicsImageRegistration : std::uint8_t
 {
@@ -61,13 +63,41 @@ struct GraphicsFrameMetadata
     std::string cohortId;
     std::string frameId;
     std::uint64_t frameIndex = 0;
-    GraphicsImageRegistration colorRegistration = GraphicsImageRegistration::Unspecified;
 };
+
+/** Stable, sensor-neutral identity and relationship metadata for one frame resource. */
+struct GraphicsResourceDescriptor
+{
+    std::string id;
+    std::string displayName;
+    std::string groupId;
+    std::string registeredResourceId;
+    GraphicsImageRegistration registration = GraphicsImageRegistration::Unspecified;
+};
+
+/** One independently selectable resource owned by a GraphicsFrame revision. */
+template <typename Payload>
+struct GraphicsResource
+{
+    GraphicsResourceDescriptor descriptor;
+    Payload payload;
+    std::optional<InitialView3D> initialView;
+
+    [[nodiscard]] bool isValid() const
+    {
+        return !descriptor.id.empty() && payload.isValid();
+    }
+};
+
+using GraphicsImageResource = GraphicsResource<GraphicsImage>;
+using GraphicsRangeResource = GraphicsResource<RangeFrame>;
+using GraphicsPointCloudResource = GraphicsResource<PointCloudData>;
+using GraphicsSurfaceResource = GraphicsResource<SurfaceMeshData>;
 
 /**
  * The complete payload accepted by GraphicsEngine.
  *
- * Explicit `pointCloud` and `surfaceMesh` values are producer-owned
+ * Explicit point-cloud and surface resources are producer-owned
  * components. Point clouds and surfaces derived from a RangeFrame are
  * renderer caches for the current revision; they are discarded with that
  * revision and are never written back into this frame. The RangeFrame
@@ -75,76 +105,157 @@ struct GraphicsFrameMetadata
  */
 struct GraphicsFrame
 {
-    std::optional<GraphicsImage> image;
-    std::optional<RangeFrame> rangeFrame;
-    std::optional<PointCloudData> pointCloud;
-    std::optional<SurfaceMeshData> surfaceMesh;
+    std::vector<GraphicsImageResource> images;
+    std::vector<GraphicsRangeResource> ranges;
+    std::vector<GraphicsPointCloudResource> pointClouds;
+    std::vector<GraphicsSurfaceResource> surfaces;
     GraphicsFrameMetadata metadata;
-    std::optional<InitialView3D> surfaceInitialView;
-    std::optional<InitialView3D> pointCloudInitialView;
 
     [[nodiscard]] bool hasImage() const noexcept
     {
-        return image.has_value() && image->isValid();
+        return !images.empty();
     }
 
     [[nodiscard]] bool hasRangeFrame() const noexcept
     {
-        return rangeFrame.has_value() && rangeFrame->isValid();
+        return !ranges.empty();
     }
 
     [[nodiscard]] bool hasPointCloud() const noexcept
     {
-        return pointCloud.has_value() && pointCloud->isValid();
+        return !pointClouds.empty();
     }
 
     [[nodiscard]] bool hasSurfaceMesh() const noexcept
     {
-        return surfaceMesh.has_value() && surfaceMesh->isValid();
+        return !surfaces.empty();
     }
 
-    [[nodiscard]] bool isValid() const noexcept
+    [[nodiscard]] const GraphicsImageResource* firstImage() const noexcept
     {
-        if (image.has_value() && !image->isValid())
-        {
-            return false;
-        }
-        if (rangeFrame.has_value() && !rangeFrame->isValid())
-        {
-            return false;
-        }
-        if (pointCloud.has_value() && !pointCloud->isValid())
-        {
-            return false;
-        }
-        if (surfaceMesh.has_value() && !surfaceMesh->isValid())
-        {
-            return false;
-        }
-        return hasImage() || hasRangeFrame() || hasPointCloud() || hasSurfaceMesh();
+        return images.empty() ? nullptr : &images.front();
     }
 
-    GraphicsFrame& setImage(GraphicsImage value)
+    [[nodiscard]] const GraphicsRangeResource* firstRange() const noexcept
     {
-        image = std::move(value);
+        return ranges.empty() ? nullptr : &ranges.front();
+    }
+
+    [[nodiscard]] const GraphicsPointCloudResource* firstPointCloud() const noexcept
+    {
+        return pointClouds.empty() ? nullptr : &pointClouds.front();
+    }
+
+    [[nodiscard]] const GraphicsSurfaceResource* firstSurface() const noexcept
+    {
+        return surfaces.empty() ? nullptr : &surfaces.front();
+    }
+
+    [[nodiscard]] bool isValid() const
+    {
+        std::vector<std::string> ids;
+        ids.reserve(images.size() + ranges.size() + pointClouds.size() + surfaces.size());
+        const auto collect = [&ids](const auto& resources)
+        {
+            for (const auto& resource : resources)
+            {
+                if (!resource.isValid()
+                    || std::find(ids.begin(), ids.end(), resource.descriptor.id) != ids.end())
+                {
+                    return false;
+                }
+                ids.push_back(resource.descriptor.id);
+            }
+            return true;
+        };
+        if (!collect(images) || !collect(ranges) || !collect(pointClouds) || !collect(surfaces)
+            || ids.empty())
+        {
+            return false;
+        }
+        const auto hasUnsupportedRegistration = [](const auto& resources)
+        {
+            return std::any_of(resources.begin(), resources.end(), [](const auto& resource)
+            {
+                return !resource.descriptor.registeredResourceId.empty()
+                    || resource.descriptor.registration != GraphicsImageRegistration::Unspecified;
+            });
+        };
+        if (hasUnsupportedRegistration(ranges)
+            || hasUnsupportedRegistration(pointClouds)
+            || hasUnsupportedRegistration(surfaces))
+        {
+            return false;
+        }
+        for (const auto& image : images)
+        {
+            const auto& descriptor = image.descriptor;
+            if (static_cast<std::uint8_t>(descriptor.registration)
+                > static_cast<std::uint8_t>(GraphicsImageRegistration::RangeRegisteredToImage))
+            {
+                return false;
+            }
+            const bool declaresRegistration = descriptor.registration
+                    == GraphicsImageRegistration::RegisteredToRange
+                || descriptor.registration == GraphicsImageRegistration::RangeRegisteredToImage;
+            if (!declaresRegistration)
+            {
+                if (!descriptor.registeredResourceId.empty())
+                {
+                    return false;
+                }
+                continue;
+            }
+            if (descriptor.registeredResourceId.empty())
+            {
+                return false;
+            }
+            const auto target = std::find_if(
+                ranges.begin(), ranges.end(), [&descriptor](const GraphicsRangeResource& range)
+                {
+                    return range.descriptor.id == descriptor.registeredResourceId;
+                });
+            if (target == ranges.end())
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    GraphicsFrame& addImage(std::string id, GraphicsImage value,
+                            std::string displayName = {}, std::string groupId = {})
+    {
+        images.push_back({{std::move(id), std::move(displayName), std::move(groupId), {},
+                           GraphicsImageRegistration::Unspecified}, std::move(value), {}});
         return *this;
     }
 
-    GraphicsFrame& setRange(RangeFrame value)
+    GraphicsFrame& addRange(std::string id, RangeFrame value,
+                            std::string displayName = {}, std::string groupId = {})
     {
-        rangeFrame = std::move(value);
+        ranges.push_back({{std::move(id), std::move(displayName), std::move(groupId), {},
+                           GraphicsImageRegistration::Unspecified}, std::move(value), {}});
         return *this;
     }
 
-    GraphicsFrame& setPointCloud(PointCloudData value)
+    GraphicsFrame& addPointCloud(std::string id, PointCloudData value,
+                                 std::string displayName = {}, std::string groupId = {},
+                                 std::optional<InitialView3D> initialView = {})
     {
-        pointCloud = std::move(value);
+        pointClouds.push_back({{std::move(id), std::move(displayName), std::move(groupId), {},
+                                GraphicsImageRegistration::Unspecified},
+                               std::move(value), std::move(initialView)});
         return *this;
     }
 
-    GraphicsFrame& setSurface(SurfaceMeshData value)
+    GraphicsFrame& addSurface(std::string id, SurfaceMeshData value,
+                              std::string displayName = {}, std::string groupId = {},
+                              std::optional<InitialView3D> initialView = {})
     {
-        surfaceMesh = std::move(value);
+        surfaces.push_back({{std::move(id), std::move(displayName), std::move(groupId), {},
+                             GraphicsImageRegistration::Unspecified},
+                            std::move(value), std::move(initialView)});
         return *this;
     }
 

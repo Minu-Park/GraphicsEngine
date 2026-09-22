@@ -294,8 +294,46 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             &MultiSourceImageBackend::analysisResultsClearRequested,
             this,
             &GraphicsEngine::clearAnalysisResults);
-    connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this]()
+    connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this](const QString& sourceId)
     {
+        if (m_namedImagePreviewActive)
+        {
+            const auto sourceFrame = m_sourceFrames.constFind(sourceId);
+            if (sourceFrame != m_sourceFrames.cend() && sourceFrame->hasImage())
+            {
+                m_currentFrame = *sourceFrame;
+                m_sceneState.frameMetadata = m_currentFrame.metadata;
+                m_sceneState.nativeImage = m_currentFrame.images.front().payload;
+                m_activeFrameResourceId = QString::fromStdString(
+                    m_currentFrame.images.front().descriptor.id);
+                m_activeImageResourceId = m_activeFrameResourceId;
+            }
+            m_cachedFpsText.clear();
+            m_lastFpsRefreshMs = -1;
+            m_pointerStatusText.clear();
+            updateModeActions();
+            refreshStatusBar();
+            return;
+        }
+        const std::string id = sourceId.toStdString();
+        const auto matches = [&id](const auto& resource) { return resource.descriptor.id == id; };
+        std::optional<GraphicsDisplayMode> sourceMode;
+        if (std::any_of(m_currentFrame.images.begin(), m_currentFrame.images.end(), matches))
+        {
+            sourceMode = GraphicsDisplayMode::Image2D;
+        }
+        else if (std::any_of(m_currentFrame.ranges.begin(), m_currentFrame.ranges.end(), matches))
+        {
+            sourceMode = GraphicsDisplayMode::Range2D;
+        }
+        if (m_activeFrameResourceId != sourceId)
+        {
+            activateFrameResource(sourceId);
+        }
+        if (sourceMode.has_value())
+        {
+            (void)setDisplayModeInternal(*sourceMode, true);
+        }
         m_cachedFpsText.clear();
         m_lastFpsRefreshMs = -1;
         m_pointerStatusText.clear();
@@ -566,7 +604,7 @@ void GraphicsEngine::loadFile(const QString& filePath)
             if (loadSerial == m_fileLoadSerial && result.kind == FileLoadKind::Image)
             {
                 GraphicsFrame frame;
-                frame.setImage(graphicsImageFromQImage(result.image));
+                frame.addImage("image", graphicsImageFromQImage(result.image), "Image");
                 setFrame(std::move(frame));
                 resetView();
             }
@@ -797,13 +835,94 @@ const GraphicsFrame& GraphicsEngine::currentFrame() const noexcept
     return m_currentFrame;
 }
 
+bool GraphicsEngine::setActiveFrameResource(const QString& resourceId)
+{
+    const std::string id = resourceId.toStdString();
+    const auto matches = [&id](const auto& resource) { return resource.descriptor.id == id; };
+    const bool isImage = std::any_of(m_currentFrame.images.begin(), m_currentFrame.images.end(), matches);
+    const bool isRange = std::any_of(m_currentFrame.ranges.begin(), m_currentFrame.ranges.end(), matches);
+    const bool isPointCloud = std::any_of(
+        m_currentFrame.pointClouds.begin(), m_currentFrame.pointClouds.end(), matches);
+    const bool isSurface = std::any_of(
+        m_currentFrame.surfaces.begin(), m_currentFrame.surfaces.end(), matches);
+    if (!isImage && !isRange && !isPointCloud && !isSurface) return false;
+
+    const GraphicsDisplayMode resourceMode = isImage ? GraphicsDisplayMode::Image2D
+        : (isRange ? GraphicsDisplayMode::Range2D
+            : (isPointCloud ? GraphicsDisplayMode::PointCloud3D
+                            : GraphicsDisplayMode::Surface3D));
+    const bool modeChanged = m_displayMode != resourceMode;
+    activateFrameResource(resourceId);
+    if (isImage || isRange)
+    {
+        m_imageBackend->setActiveSource(resourceId);
+    }
+    (void)setDisplayModeInternal(resourceMode, true);
+    if (!modeChanged)
+    {
+        applyVisibleBackendPayload();
+    }
+    updateModeActions();
+    refreshStatusBar();
+    return true;
+}
+
+QString GraphicsEngine::activeFrameResource() const
+{
+    return m_activeFrameResourceId;
+}
+
+bool GraphicsEngine::setSources(std::vector<GraphicsSourceDescriptor> sources)
+{
+    if (thread() != QThread::currentThread() || sources.empty()) return false;
+
+    QHash<QString, QString> titles;
+    QSet<unsigned int> indices;
+    for (const GraphicsSourceDescriptor& source : sources)
+    {
+        const QString id = QString::fromStdString(source.id).trimmed();
+        if (id.isEmpty() || titles.contains(id) || indices.contains(source.index)) return false;
+        indices.insert(source.index);
+        const QString title = QString::fromStdString(source.displayName).trimmed();
+        titles.insert(id, title.isEmpty() ? id : title);
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_presentationMutex);
+        if (m_presentationShuttingDown) return false;
+        m_orderedPresentations.clear();
+        m_latestPresentations.clear();
+        m_orderedPresentationEventPosted = false;
+        m_presentationEventPosted = false;
+        ++m_presentationGeneration;
+        m_registeredSourceTitles = titles;
+        updatePresentationQueueStatsLocked();
+    }
+    m_presentationQueueChanged.notify_all();
+    m_sourceFrames.clear();
+    m_namedImagePreviewActive = true;
+    m_currentFrame = {};
+    QVector<QPair<QString, QString>> backendSources;
+    backendSources.reserve(static_cast<qsizetype>(sources.size()));
+    for (const GraphicsSourceDescriptor& source : sources)
+    {
+        const QString id = QString::fromStdString(source.id).trimmed();
+        backendSources.push_back({id, m_registeredSourceTitles.value(id)});
+    }
+    m_imageBackend->setSources(backendSources);
+    m_imageBackend->setSourceControlsAllowed(m_registeredSourceTitles.size() > 1);
+    return true;
+}
+
 bool GraphicsEngine::setPreviewSourceFrame(const QString& sourceId,
                                            const QString& sourceTitle,
                                            const GraphicsFrame& frame)
 {
     if (thread() != QThread::currentThread()
         || sourceId.trimmed().isEmpty()
-        || !frame.hasImage()
+        || (!m_registeredSourceTitles.isEmpty()
+            && !m_registeredSourceTitles.contains(sourceId.trimmed()))
+        || frame.images.size() != 1U
+        || !frame.isValid()
         || frame.hasRangeFrame()
         || frame.hasPointCloud()
         || frame.hasSurfaceMesh())
@@ -814,13 +933,142 @@ bool GraphicsEngine::setPreviewSourceFrame(const QString& sourceId,
     m_displayMode = GraphicsDisplayMode::Image2D;
     m_displayModePreference = m_displayMode;
     m_namedImagePreviewActive = true;
+    m_sourceFrames.insert(sourceId.trimmed(), frame);
     m_imageBackend->setSourceControlsAllowed(true);
     m_stackedLayout->setCurrentWidget(m_imageBackend);
-    m_imageBackend->setImage(*frame.image, sourceId, sourceTitle);
+    const QString registeredTitle = m_registeredSourceTitles.value(sourceId.trimmed(), sourceTitle);
+    m_imageBackend->setImage(frame.images.front().payload, sourceId, registeredTitle);
+    noteViewInput(sourceId.trimmed());
+    if (m_imageBackend->activeSource() == sourceId.trimmed()
+        || (m_currentFrame.images.empty() && m_currentFrame.ranges.empty()))
+    {
+        m_currentFrame = frame;
+        m_sceneState.frameMetadata = frame.metadata;
+        m_sceneState.nativeImage = frame.images.front().payload;
+        m_activeFrameResourceId = QString::fromStdString(frame.images.front().descriptor.id);
+        m_activeImageResourceId = m_activeFrameResourceId;
+    }
     rebuildToolBar();
     updateModeActions();
     refreshStatusBar();
     return true;
+}
+
+void GraphicsEngine::activateFrameResource(const QString& resourceId)
+{
+    if (m_currentFrame.images.empty() && m_currentFrame.ranges.empty()
+        && m_currentFrame.pointClouds.empty() && m_currentFrame.surfaces.empty())
+    {
+        return;
+    }
+
+    const std::string id = resourceId.toStdString();
+    const auto findById = [&id](const auto& resources)
+        -> const typename std::decay_t<decltype(resources)>::value_type*
+    {
+        const auto it = std::find_if(resources.begin(), resources.end(), [&id](const auto& resource)
+        {
+            return resource.descriptor.id == id;
+        });
+        return it == resources.end() ? nullptr : &*it;
+    };
+    const GraphicsImageResource* image = findById(m_currentFrame.images);
+    const GraphicsRangeResource* range = findById(m_currentFrame.ranges);
+    const GraphicsPointCloudResource* cloud = findById(m_currentFrame.pointClouds);
+    const GraphicsSurfaceResource* surface = findById(m_currentFrame.surfaces);
+    if (image == nullptr && range == nullptr && cloud == nullptr && surface == nullptr)
+    {
+        return;
+    }
+
+    std::string groupId;
+    const auto inheritGroup = [&groupId](const auto* resource)
+    {
+        if (resource != nullptr && groupId.empty())
+        {
+            groupId = resource->descriptor.groupId;
+        }
+    };
+    inheritGroup(image);
+    inheritGroup(range);
+    inheritGroup(cloud);
+    inheritGroup(surface);
+
+    if (image != nullptr && !image->descriptor.registeredResourceId.empty())
+    {
+        const std::string& targetId = image->descriptor.registeredResourceId;
+        const auto target = std::find_if(
+            m_currentFrame.ranges.begin(), m_currentFrame.ranges.end(), [&targetId](const auto& resource)
+            {
+                return resource.descriptor.id == targetId;
+            });
+        if (target != m_currentFrame.ranges.end())
+        {
+            range = &*target;
+            inheritGroup(range);
+        }
+    }
+    if (range != nullptr && image == nullptr)
+    {
+        const auto registered = std::find_if(
+            m_currentFrame.images.begin(), m_currentFrame.images.end(), [range](const auto& resource)
+            {
+                return resource.descriptor.registeredResourceId == range->descriptor.id;
+            });
+        if (registered != m_currentFrame.images.end())
+        {
+            image = &*registered;
+            inheritGroup(image);
+        }
+    }
+
+    const auto chooseGroup = [&groupId](const auto& resources)
+        -> const typename std::decay_t<decltype(resources)>::value_type*
+    {
+        if (groupId.empty())
+        {
+            return nullptr;
+        }
+        const auto it = std::find_if(resources.begin(), resources.end(), [&groupId](const auto& resource)
+        {
+            return resource.descriptor.groupId == groupId;
+        });
+        return it == resources.end() ? nullptr : &*it;
+    };
+    if (image == nullptr) image = chooseGroup(m_currentFrame.images);
+    if (range == nullptr) range = chooseGroup(m_currentFrame.ranges);
+    if (cloud == nullptr) cloud = chooseGroup(m_currentFrame.pointClouds);
+    if (surface == nullptr) surface = chooseGroup(m_currentFrame.surfaces);
+
+    const auto resourceIdOf = [](const auto* resource)
+    {
+        return resource == nullptr
+            ? QString{} : QString::fromStdString(resource->descriptor.id);
+    };
+    m_activeFrameResourceId = resourceId;
+    m_activeImageResourceId = resourceIdOf(image);
+    m_activeRangeResourceId = resourceIdOf(range);
+    m_activePointCloudResourceId = resourceIdOf(cloud);
+    m_activeSurfaceResourceId = resourceIdOf(surface);
+    m_sceneState.nativeImage = image ? std::optional<GraphicsImage>(image->payload) : std::nullopt;
+    m_sceneState.rangeFrame = range ? std::optional<RangeFrame>(range->payload) : std::nullopt;
+    m_pointCloudData = cloud ? std::optional<PointCloudData>(cloud->payload) : std::nullopt;
+    m_surfaceMeshData = surface ? std::optional<SurfaceMeshData>(surface->payload) : std::nullopt;
+    m_pointCloudInitialView = cloud ? cloud->initialView : std::nullopt;
+    m_rangeInitialView = range ? range->initialView : std::nullopt;
+    m_surfaceInitialView = surface ? surface->initialView
+        : m_rangeInitialView;
+    m_pointCloudPointCount = m_pointCloudData.has_value()
+        ? m_pointCloudData->xyz.size() / 3U : 0U;
+    m_surfaceMeshPointCount = m_surfaceMeshData.has_value()
+        ? m_surfaceMeshData->xyz.size() / 3U : 0U;
+    m_surfaceMeshTriangleCount = m_surfaceMeshData.has_value()
+        ? m_surfaceMeshData->triangles.size() / 3U : 0U;
+    m_surfaceDisplaySource = m_surfaceMeshData.has_value()
+        ? SurfaceDisplaySource::SurfaceMesh
+        : (m_sceneState.rangeFrame.has_value()
+            ? SurfaceDisplaySource::RangeFrame
+            : SurfaceDisplaySource::None);
 }
 
 void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
@@ -849,38 +1097,81 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
 
     m_currentFrame = std::move(frame);
     m_sceneState.frameMetadata = m_currentFrame.metadata;
-    m_sceneState.nativeImage.reset();
-    if (m_currentFrame.image.has_value() && m_currentFrame.image->isValid())
+    const QString previousResourceId = m_activeFrameResourceId;
+    const auto hasResourceId = [this](const QString& id)
     {
-        m_sceneState.nativeImage = m_currentFrame.image;
+        const std::string value = id.toStdString();
+        const auto matches = [&value](const auto& resource)
+        {
+            return resource.descriptor.id == value;
+        };
+        return std::any_of(m_currentFrame.images.begin(), m_currentFrame.images.end(), matches)
+            || std::any_of(m_currentFrame.ranges.begin(), m_currentFrame.ranges.end(), matches)
+            || std::any_of(m_currentFrame.pointClouds.begin(), m_currentFrame.pointClouds.end(), matches)
+            || std::any_of(m_currentFrame.surfaces.begin(), m_currentFrame.surfaces.end(), matches);
+    };
+    QString selectedResourceId;
+    if (hasResourceId(previousResourceId))
+    {
+        selectedResourceId = previousResourceId;
     }
+    else if (!m_currentFrame.images.empty())
+    {
+        selectedResourceId = QString::fromStdString(m_currentFrame.images.front().descriptor.id);
+    }
+    else if (!m_currentFrame.ranges.empty())
+    {
+        selectedResourceId = QString::fromStdString(m_currentFrame.ranges.front().descriptor.id);
+    }
+    else if (!m_currentFrame.pointClouds.empty())
+    {
+        selectedResourceId = QString::fromStdString(m_currentFrame.pointClouds.front().descriptor.id);
+    }
+    else
+    {
+        selectedResourceId = QString::fromStdString(m_currentFrame.surfaces.front().descriptor.id);
+    }
+    activateFrameResource(selectedResourceId);
 
-    m_sceneState.rangeFrame = m_currentFrame.rangeFrame;
-    m_pointCloudData = m_currentFrame.pointCloud;
-    m_surfaceMeshData = m_currentFrame.surfaceMesh;
-    m_pointCloudPointCount = m_pointCloudData.has_value()
-        ? m_pointCloudData->xyz.size() / 3U : 0U;
-    m_surfaceMeshPointCount = m_surfaceMeshData.has_value()
-        ? m_surfaceMeshData->xyz.size() / 3U : 0U;
-    m_surfaceMeshTriangleCount = m_surfaceMeshData.has_value()
-        ? m_surfaceMeshData->triangles.size() / 3U : 0U;
-    m_surfaceDisplaySource = m_surfaceMeshData.has_value()
-        ? SurfaceDisplaySource::SurfaceMesh
-        : (m_sceneState.rangeFrame.has_value()
-            ? SurfaceDisplaySource::RangeFrame
-            : SurfaceDisplaySource::None);
+    const QString preferred2DSource = m_displayMode == GraphicsDisplayMode::Range2D
+        ? m_activeRangeResourceId
+        : (m_displayMode == GraphicsDisplayMode::Image2D
+            ? m_activeImageResourceId
+            : (!m_activeImageResourceId.isEmpty()
+                ? m_activeImageResourceId : m_activeRangeResourceId));
+    m_imageBackend->beginSourceUpdate(preferred2DSource);
+    for (const GraphicsImageResource& resource : m_currentFrame.images)
+    {
+        const QString id = QString::fromStdString(resource.descriptor.id);
+        const QString title = resource.descriptor.displayName.empty()
+            ? id : QString::fromStdString(resource.descriptor.displayName);
+        m_imageBackend->setImage(resource.payload, id, title);
+    }
+    for (const GraphicsRangeResource& resource : m_currentFrame.ranges)
+    {
+        const QString id = QString::fromStdString(resource.descriptor.id);
+        const QString title = resource.descriptor.displayName.empty()
+            ? id : QString::fromStdString(resource.descriptor.displayName);
+        m_imageBackend->setRangeFrame(resource.payload, m_activeChannel, id, title);
+    }
+    m_imageBackend->endSourceUpdate();
     m_hasStandaloneSurfaceGeometryData = false;
     m_hasStandalonePointCloudGeometryData = false;
     m_hasLiveSurfaceMeshData = false;
-    m_surfaceInitialView = m_currentFrame.surfaceInitialView;
-    m_pointCloudInitialView = m_currentFrame.pointCloudInitialView;
     m_imageSourcePixelText.clear();
 
-    if (m_sceneState.nativeImage.has_value() || m_sceneState.rangeFrame.has_value())
+    for (const GraphicsImageResource& resource : m_currentFrame.images)
     {
-        (void)advanceMeasurementGeneration(m_imageBackend->activeSource());
+        (void)advanceMeasurementGeneration(QString::fromStdString(resource.descriptor.id));
     }
-    noteViewInput();
+    for (const GraphicsRangeResource& resource : m_currentFrame.ranges)
+    {
+        (void)advanceMeasurementGeneration(QString::fromStdString(resource.descriptor.id));
+    }
+    noteViewInput((m_displayMode == GraphicsDisplayMode::Image2D
+                   || m_displayMode == GraphicsDisplayMode::Range2D)
+                      ? m_imageBackend->activeSource()
+                      : QString{});
     const GraphicsDisplayMode modeBeforeFallback = m_displayMode;
     applyDisplayModeFallback();
     applyVisibleBackendPayload();
@@ -905,6 +1196,15 @@ bool GraphicsEngine::submitPresentation(
     GraphicsPresentationFrame&& frame,
     const GraphicsPresentationPolicy policy)
 {
+    if (!frame.sourceId.empty())
+    {
+        const QString sourceId = QString::fromStdString(frame.sourceId);
+        std::lock_guard<std::mutex> lock(m_presentationMutex);
+        if (m_registeredSourceTitles.isEmpty() || !m_registeredSourceTitles.contains(sourceId))
+        {
+            return false;
+        }
+    }
     if (policy == GraphicsPresentationPolicy::LatestOnly)
     {
         bool postEvent = false;
@@ -922,12 +1222,13 @@ bool GraphicsEngine::submitPresentation(
                 ++m_presentationStats.staleDiscarded;
                 return false;
             }
-            if (m_latestPresentation.has_value())
+            const std::string sourceKey = frame.sourceId;
+            if (m_latestPresentations.find(sourceKey) != m_latestPresentations.end())
             {
                 ++m_presentationStats.coalesced;
             }
-            m_latestPresentation = std::move(frame);
-            generation = ++m_presentationGeneration;
+            m_latestPresentations.insert_or_assign(sourceKey, std::move(frame));
+            generation = m_presentationGeneration;
             updatePresentationQueueStatsLocked();
             if (!m_presentationEventPosted)
             {
@@ -1092,7 +1393,7 @@ void GraphicsEngine::beginPresentationShutdown()
 
         m_presentationShuttingDown = true;
         m_orderedPresentations.clear();
-        m_latestPresentation.reset();
+        m_latestPresentations.clear();
         m_orderedPresentationEventPosted = false;
         ++m_presentationGeneration;
         updatePresentationQueueStatsLocked();
@@ -1117,7 +1418,7 @@ void GraphicsEngine::enqueuePresentationClear()
             return;
         }
         m_orderedPresentations.clear();
-        m_latestPresentation.reset();
+        m_latestPresentations.clear();
         m_orderedPresentationEventPosted = false;
         ++m_presentationGeneration;
         generation = m_presentationGeneration;
@@ -1132,7 +1433,7 @@ void GraphicsEngine::enqueuePresentationClear()
             std::lock_guard<std::mutex> lock(m_presentationMutex);
             applyClear = !m_presentationShuttingDown
                 && generation == m_presentationGeneration
-                && !m_latestPresentation.has_value()
+                && m_latestPresentations.empty()
                 && m_orderedPresentations.empty();
         }
         if (!applyClear)
@@ -1161,7 +1462,7 @@ void GraphicsEngine::updatePresentationQueueStatsLocked()
 {
     const std::uint64_t queueDepth =
         static_cast<std::uint64_t>(m_orderedPresentations.size())
-        + (m_latestPresentation.has_value() ? 1U : 0U);
+        + static_cast<std::uint64_t>(m_latestPresentations.size());
     m_presentationStats.queueDepth = queueDepth;
     m_presentationStats.maxQueueDepth = std::max(
         m_presentationStats.maxQueueDepth,
@@ -1182,8 +1483,17 @@ bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
     bool completionArmed = false;
     if (frame.payload.isValid())
     {
-        setFrame(std::move(frame.payload));
-        completionArmed = true;
+        if (frame.sourceId.empty())
+        {
+            setFrame(std::move(frame.payload));
+            completionArmed = true;
+        }
+        else
+        {
+            const QString sourceId = QString::fromStdString(frame.sourceId);
+            completionArmed = setPreviewSourceFrame(
+                sourceId, m_registeredSourceTitles.value(sourceId), frame.payload);
+        }
     }
     else
     {
@@ -1315,18 +1625,26 @@ bool GraphicsEngine::event(QEvent* event)
             {
                 ++m_presentationStats.staleDiscarded;
             }
-            if (m_latestPresentation.has_value())
+            if (!m_latestPresentations.empty())
             {
-                frame = std::move(m_latestPresentation);
-                m_latestPresentation.reset();
+                auto first = m_latestPresentations.begin();
+                frame = std::move(first->second);
+                m_latestPresentations.erase(first);
             }
-            m_presentationEventPosted = false;
+            m_presentationEventPosted = !m_latestPresentations.empty();
             updatePresentationQueueStatsLocked();
         }
 
         if (frame.has_value())
         {
             applyPresentation(std::move(*frame));
+        }
+        if (m_presentationEventPosted)
+        {
+            QCoreApplication::postEvent(
+                this,
+                new LatestPresentationEvent(m_presentationGeneration),
+                Qt::LowEventPriority);
         }
         Q_UNUSED(staleDiscarded);
         return true;
@@ -1409,7 +1727,7 @@ void GraphicsEngine::setActiveChannel(const RangeFrameChannel channel)
     {
         if (m_sceneState.hasValidRangeFrame())
         {
-            m_imageBackend->setRangeFrame(*m_sceneState.rangeFrame, m_activeChannel);
+            m_imageBackend->setRangeChannel(m_activeChannel);
         }
         updateModeActions();
         refreshStatusBar();
@@ -1627,12 +1945,9 @@ void GraphicsEngine::applyVisibleBackendPayload()
     case GraphicsDisplayMode::Image2D:
         m_imageBackend->setSourceControlsAllowed(true);
         m_stackedLayout->setCurrentWidget(m_imageBackend);
-        if (m_sceneState.hasValidImage())
+        if (m_sceneState.hasValidImage() && !m_activeImageResourceId.isEmpty())
         {
-            if (m_sceneState.nativeImage.has_value())
-            {
-                m_imageBackend->setImage(*m_sceneState.nativeImage, m_imageSourcePixelText);
-            }
+            m_imageBackend->setActiveSource(m_activeImageResourceId);
         }
         else if (!hasImageDisplayResource())
         {
@@ -1641,11 +1956,11 @@ void GraphicsEngine::applyVisibleBackendPayload()
         break;
 
     case GraphicsDisplayMode::Range2D:
-        m_imageBackend->setSourceControlsAllowed(false);
+        m_imageBackend->setSourceControlsAllowed(true);
         m_stackedLayout->setCurrentWidget(m_imageBackend);
-        if (m_sceneState.hasValidRangeFrame())
+        if (m_sceneState.hasValidRangeFrame() && !m_activeRangeResourceId.isEmpty())
         {
-            m_imageBackend->setRangeFrame(*m_sceneState.rangeFrame, m_activeChannel);
+            m_imageBackend->setActiveSource(m_activeRangeResourceId);
         }
         else
         {
@@ -1815,6 +2130,10 @@ void GraphicsEngine::refreshStatusBar()
         m_displayMode == GraphicsDisplayMode::Image2D
         && hasPayload
         && m_imageBackend->nativeTileDisplayed());
+    m_chrome->setFitSamplingDisplayed(
+        m_displayMode == GraphicsDisplayMode::Image2D
+        && hasPayload
+        && m_imageBackend->fitSamplingDisplayed());
     m_chrome->setStatusTexts(displayModeText(),
                              colorViewText(),
                              statusSummaryText(),
@@ -2135,32 +2454,61 @@ void GraphicsEngine::openFileFromDialog()
 GraphicsFrame GraphicsEngine::frameSnapshotForSave() const
 {
     GraphicsFrame frame = m_currentFrame;
-    frame.surfaceInitialView = m_surfaceInitialView;
-    frame.pointCloudInitialView = m_pointCloudInitialView;
-    if (m_sceneState.rangeFrame.has_value() && m_sceneState.rangeFrame->isValid())
+    const auto replaceActive = [](auto& resources, const QString& activeResourceId,
+                                  const auto& payload,
+                                  const std::optional<InitialView3D>& view)
     {
-        frame.rangeFrame = m_sceneState.rangeFrame;
-    }
-    if (m_pointCloudData.has_value() && m_pointCloudData->isValid())
+        if (activeResourceId.isEmpty() || !payload.has_value() || !payload->isValid()) return;
+        const std::string activeId = activeResourceId.toStdString();
+        const auto it = std::find_if(resources.begin(), resources.end(), [&activeId](const auto& resource)
+        {
+            return resource.descriptor.id == activeId;
+        });
+        if (it != resources.end())
+        {
+            it->payload = *payload;
+            it->initialView = view;
+        }
+    };
+    replaceActive(frame.ranges, m_activeRangeResourceId,
+                  m_sceneState.rangeFrame, m_rangeInitialView);
+    replaceActive(frame.pointClouds, m_activePointCloudResourceId,
+                  m_pointCloudData, m_pointCloudInitialView);
+    replaceActive(frame.surfaces, m_activeSurfaceResourceId,
+                  m_surfaceMeshData, m_surfaceInitialView);
+
+    const auto containsId = [&frame](const std::string& id)
     {
-        frame.pointCloud = m_pointCloudData;
-    }
-    if (m_surfaceMeshData.has_value() && m_surfaceMeshData->isValid())
+        const auto matches = [&id](const auto& resource)
+        {
+            return resource.descriptor.id == id;
+        };
+        return std::any_of(frame.images.begin(), frame.images.end(), matches)
+            || std::any_of(frame.ranges.begin(), frame.ranges.end(), matches)
+            || std::any_of(frame.pointClouds.begin(), frame.pointClouds.end(), matches)
+            || std::any_of(frame.surfaces.begin(), frame.surfaces.end(), matches);
+    };
+    const auto uniqueId = [&containsId](const std::string& base)
     {
-        frame.surfaceMesh = m_surfaceMeshData;
-    }
+        if (!containsId(base)) return base;
+        for (std::size_t suffix = 2U;; ++suffix)
+        {
+            const std::string candidate = base + "." + std::to_string(suffix);
+            if (!containsId(candidate)) return candidate;
+        }
+    };
     if (m_hasStandalonePointCloudGeometryData)
     {
         if (const auto cloud = m_vtkBackend->currentPointCloudData(); cloud.has_value())
         {
-            frame.pointCloud = cloud;
+            frame.addPointCloud(uniqueId("generated.point-cloud"), *cloud, "Point Cloud");
         }
     }
     if (m_hasStandaloneSurfaceGeometryData)
     {
         if (const auto mesh = m_vtkBackend->currentSurfaceMeshData(); mesh.has_value())
         {
-            frame.surfaceMesh = mesh;
+            frame.addSurface(uniqueId("generated.surface"), *mesh, "Surface");
         }
     }
     return frame;
@@ -2169,6 +2517,22 @@ GraphicsFrame GraphicsEngine::frameSnapshotForSave() const
 void GraphicsEngine::saveCurrentData()
 {
     const GraphicsFrame frame = frameSnapshotForSave();
+    GraphicsFrame selectedFrame;
+    selectedFrame.metadata = frame.metadata;
+    const auto appendSelected = [](const auto& source, const QString& activeResourceId, auto& destination)
+    {
+        if (activeResourceId.isEmpty()) return;
+        const std::string id = activeResourceId.toStdString();
+        const auto it = std::find_if(source.begin(), source.end(), [&id](const auto& resource)
+        {
+            return resource.descriptor.id == id;
+        });
+        if (it != source.end()) destination.push_back(*it);
+    };
+    appendSelected(frame.images, m_activeImageResourceId, selectedFrame.images);
+    appendSelected(frame.ranges, m_activeRangeResourceId, selectedFrame.ranges);
+    appendSelected(frame.pointClouds, m_activePointCloudResourceId, selectedFrame.pointClouds);
+    appendSelected(frame.surfaces, m_activeSurfaceResourceId, selectedFrame.surfaces);
     const QImage sourceImage = m_imageBackend->hasDisplayableImage()
         ? m_imageBackend->analysisSourceImage()
         : QImage{};
@@ -2198,12 +2562,12 @@ void GraphicsEngine::saveCurrentData()
         return;
     }
 
-    const bool hasPlyExport = frame.surfaceMesh.has_value()
-        || frame.pointCloud.has_value()
-        || (frame.rangeFrame.has_value() && frame.rangeFrame->canDerivePointCloud());
-    const bool hasRangeExport = frame.rangeFrame.has_value()
-        && frame.rangeFrame->canDerivePointCloud();
-    const bool hasRegularVti = hasRangeExport && frame.rangeFrame->hasUniformPhysicalXY();
+    const GraphicsRangeResource* range = selectedFrame.firstRange();
+    const bool hasPlyExport = selectedFrame.hasSurfaceMesh()
+        || selectedFrame.hasPointCloud()
+        || (range != nullptr && range->payload.canDerivePointCloud());
+    const bool hasRangeExport = range != nullptr && range->payload.canDerivePointCloud();
+    const bool hasRegularVti = hasRangeExport && range->payload.hasUniformPhysicalXY();
     const QStringList imageFilters = image.isNull()
         ? QStringList{}
         : GraphicsImageFileWriter::saveFileFilterEntries();
@@ -2246,19 +2610,19 @@ void GraphicsEngine::saveCurrentData()
     }
     else if (extension == QStringLiteral("ply"))
     {
-        sceneResult = GraphicsSceneFileIO::savePly(frame, selectedPath, m_displayMode);
+        sceneResult = GraphicsSceneFileIO::savePly(selectedFrame, selectedPath, m_displayMode);
     }
     else if (extension == QStringLiteral("vtp"))
     {
-        sceneResult = GraphicsSceneFileIO::saveVtp(frame, selectedPath, m_displayMode);
+        sceneResult = GraphicsSceneFileIO::saveVtp(selectedFrame, selectedPath, m_displayMode);
     }
     else if (extension == QStringLiteral("vti"))
     {
-        sceneResult = GraphicsSceneFileIO::saveVti(frame, selectedPath);
+        sceneResult = GraphicsSceneFileIO::saveVti(selectedFrame, selectedPath);
     }
     else if (extension == QStringLiteral("vts"))
     {
-        sceneResult = GraphicsSceneFileIO::saveVts(frame, selectedPath);
+        sceneResult = GraphicsSceneFileIO::saveVts(selectedFrame, selectedPath);
     }
     else if (!image.isNull() && GraphicsImageFileWriter::isSupportedExtension(extension))
     {

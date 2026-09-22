@@ -211,7 +211,7 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath)
 
         GraphicsFrameFileLoadResult result;
         result.kind = GraphicsSceneFileKind::PointCloud;
-        result.frame.pointCloud = std::move(*cloud);
+        result.frame.addPointCloud("point-cloud", std::move(*cloud), "Point Cloud");
         setFrameMetadata(result.frame, filePath);
         return result;
     }
@@ -232,7 +232,7 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath)
 
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::SurfaceMesh;
-    result.frame.surfaceMesh = std::move(*mesh);
+    result.frame.addSurface("surface", std::move(*mesh), "Surface");
     setFrameMetadata(result.frame, filePath);
     return result;
 }
@@ -419,7 +419,7 @@ GraphicsFrameFileLoadResult loadPgmRaster(
 
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::DepthRaster;
-    result.frame.rangeFrame = std::move(frame);
+    result.frame.addRange("range", std::move(frame), "Range");
     setFrameMetadata(result.frame, filePath);
     return result;
 }
@@ -579,7 +579,7 @@ GraphicsFrameFileLoadResult loadDepthRaster(
 
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::DepthRaster;
-    result.frame.rangeFrame = std::move(frame);
+    result.frame.addRange("range", std::move(frame), "Range");
     setFrameMetadata(result.frame, filePath);
     return result;
 }
@@ -643,7 +643,7 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
         }
         GraphicsFrameFileLoadResult result;
         result.kind = GraphicsSceneFileKind::ThirdPartyRangeCsv;
-        result.frame.rangeFrame = std::move(*frame);
+        result.frame.addRange("range", std::move(*frame), "Range");
         result.diagnostic = std::move(diagnostic);
         setFrameMetadata(result.frame, filePath);
         return result;

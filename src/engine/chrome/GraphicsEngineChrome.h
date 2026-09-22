@@ -65,6 +65,8 @@ public:
      * @param displayed True to expose the native-tile semantic style state.
      */
     void setNativeTileDisplayed(bool displayed);
+    /** Marks the summary bubble while Fit displays a downsampled native source. */
+    void setFitSamplingDisplayed(bool displayed);
     void setToolbarSummary(const QString& modeText, const QString& summaryText);
     void setAnalysisPanelVisible(bool visible);
     void setAnalysisPanelAvailable(bool available);
@@ -88,6 +90,7 @@ private:
     void buildWidgets();
     bool shiftMonoView(int delta);
     void updateStatusPointerVisibility();
+    void updateSummaryPresentationPath();
     [[nodiscard]] bool isSameViewMenuState(ColorLayerModel model,
                                            const ImageColorView& activeView,
                                            bool enabled) const noexcept;
@@ -137,4 +140,5 @@ private:
     QString m_statusZoomText;
     QString m_statusFpsText;
     bool m_nativeTileDisplayed = false;
+    bool m_fitSamplingDisplayed = false;
 };

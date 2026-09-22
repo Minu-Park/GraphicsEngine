@@ -37,21 +37,18 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace
 {
 constexpr char kMagic[] = "GFRM\0";
-constexpr quint16 kVersion = 3;
-constexpr quint8 kImageFlag = 1U << 0U;
-constexpr quint8 kRangeFlag = 1U << 1U;
-constexpr quint8 kPointCloudFlag = 1U << 2U;
-constexpr quint8 kSurfaceMeshFlag = 1U << 3U;
-constexpr quint8 kKnownFlags = kImageFlag | kRangeFlag | kPointCloudFlag | kSurfaceMeshFlag;
+constexpr quint16 kVersion = 4;
 constexpr std::size_t kMaxElements = 50U * 1000U * 1000U;
 constexpr quint64 kMaxBlobBytes = 1024ULL * 1024ULL * 1024ULL;
 constexpr quint64 kMaxStringBytes = 1024ULL * 1024ULL;
+constexpr quint32 kMaxResourcesPerType = 65535U;
 
 GraphicsSceneFileIO::SaveResult failure(const QString& error)
 {
@@ -434,27 +431,47 @@ bool writeFrameMetadata(QDataStream& stream, const GraphicsFrameMetadata& metada
     return writeString(stream, metadata.sourceName)
         && writeString(stream, metadata.cohortId)
         && writeString(stream, metadata.frameId)
-        && (stream << metadata.frameIndex,
-            stream << static_cast<quint8>(metadata.colorRegistration),
-            stream.status() == QDataStream::Ok);
+        && (stream << metadata.frameIndex, stream.status() == QDataStream::Ok);
 }
 
 bool readFrameMetadata(QDataStream& stream, GraphicsFrameMetadata& metadata)
 {
-    quint8 colorRegistration = 0;
     if (!readString(stream, metadata.sourceName)
         || !readString(stream, metadata.cohortId)
         || !readString(stream, metadata.frameId))
     {
         return false;
     }
-    stream >> metadata.frameIndex >> colorRegistration;
-    if (stream.status() != QDataStream::Ok
-        || colorRegistration > static_cast<quint8>(GraphicsImageRegistration::RangeRegisteredToImage))
+    stream >> metadata.frameIndex;
+    return stream.status() == QDataStream::Ok;
+}
+
+bool writeResourceDescriptor(QDataStream& stream, const GraphicsResourceDescriptor& descriptor)
+{
+    return writeString(stream, descriptor.id)
+        && writeString(stream, descriptor.displayName)
+        && writeString(stream, descriptor.groupId)
+        && writeString(stream, descriptor.registeredResourceId)
+        && (stream << static_cast<quint8>(descriptor.registration), stream.status() == QDataStream::Ok);
+}
+
+bool readResourceDescriptor(QDataStream& stream, GraphicsResourceDescriptor& descriptor)
+{
+    quint8 registration = 0;
+    if (!readString(stream, descriptor.id)
+        || !readString(stream, descriptor.displayName)
+        || !readString(stream, descriptor.groupId)
+        || !readString(stream, descriptor.registeredResourceId))
     {
         return false;
     }
-    metadata.colorRegistration = static_cast<GraphicsImageRegistration>(colorRegistration);
+    stream >> registration;
+    if (stream.status() != QDataStream::Ok
+        || registration > static_cast<quint8>(GraphicsImageRegistration::RangeRegisteredToImage))
+    {
+        return false;
+    }
+    descriptor.registration = static_cast<GraphicsImageRegistration>(registration);
     return true;
 }
 
@@ -775,24 +792,24 @@ std::optional<PointCloudData> pointCloudForExport(
     {
         return std::nullopt;
     }
-    if (frame.pointCloud.has_value() && frame.pointCloud->isValid())
+    if (const auto* resource = frame.firstPointCloud(); resource != nullptr)
     {
-        return frame.pointCloud;
+        return resource->payload;
     }
-    if (frame.rangeFrame.has_value() && frame.rangeFrame->isValid())
+    if (const auto* resource = frame.firstRange(); resource != nullptr)
     {
-        PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(*frame.rangeFrame);
+        PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(resource->payload);
         if (cloud.isValid())
         {
             return cloud;
         }
     }
-    if (frame.surfaceMesh.has_value() && frame.surfaceMesh->isValid())
+    if (const auto* resource = frame.firstSurface(); resource != nullptr)
     {
         PointCloudData cloud;
-        cloud.xyz = frame.surfaceMesh->xyz;
-        cloud.rgb = frame.surfaceMesh->rgb;
-        cloud.scalarFields = frame.surfaceMesh->scalarFields;
+        cloud.xyz = resource->payload.xyz;
+        cloud.rgb = resource->payload.rgb;
+        cloud.scalarFields = resource->payload.scalarFields;
         if (cloud.isValid())
         {
             return cloud;
@@ -809,13 +826,13 @@ std::optional<SurfaceMeshData> surfaceForExport(
     {
         return std::nullopt;
     }
-    if (frame.surfaceMesh.has_value() && frame.surfaceMesh->isValid())
+    if (const auto* resource = frame.firstSurface(); resource != nullptr)
     {
-        return frame.surfaceMesh;
+        return resource->payload;
     }
-    if (frame.rangeFrame.has_value() && frame.rangeFrame->isValid())
+    if (const auto* resource = frame.firstRange(); resource != nullptr)
     {
-        return RangeFrameGeometryBuilder::buildSurfaceMesh(*frame.rangeFrame);
+        return RangeFrameGeometryBuilder::buildSurfaceMesh(resource->payload);
     }
     return std::nullopt;
 }
@@ -1064,10 +1081,10 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     }
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::DepthRaster;
-    result.frame.rangeFrame = std::move(frame);
+    result.frame.addRange("range", std::move(frame), "Range");
     result.frame.metadata.sourceName = QFileInfo(filePath).absoluteFilePath().toStdString();
     result.frame.metadata.cohortId = result.frame.metadata.sourceName;
-    result.frame.metadata.frameId = result.frame.rangeFrame->frameId;
+    result.frame.metadata.frameId = result.frame.ranges.front().payload.frameId;
     return result;
 }
 
@@ -1204,10 +1221,6 @@ SaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& requeste
         return failure(QStringLiteral("The scene contains no valid data to save."));
     }
 
-    const bool hasImage = frame.hasImage();
-    const bool hasRange = frame.hasRangeFrame();
-    const bool hasPointCloud = frame.hasPointCloud();
-    const bool hasSurfaceMesh = frame.hasSurfaceMesh();
     const QString filePath = withExtension(requestedFilePath, QStringLiteral("gfd"));
     QSaveFile file(filePath);
     if (!file.open(QIODevice::WriteOnly))
@@ -1221,19 +1234,27 @@ SaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& requeste
     {
         return failure(QStringLiteral("Could not write the GraphicsFrame header."));
     }
-    const quint8 flags = (hasImage ? kImageFlag : 0U)
-        | (hasRange ? kRangeFlag : 0U)
-        | (hasPointCloud ? kPointCloudFlag : 0U)
-        | (hasSurfaceMesh ? kSurfaceMeshFlag : 0U);
-    stream << kVersion << flags;
+    stream << kVersion;
+    const auto writeResources = [&stream](const auto& resources, const auto& writePayload)
+    {
+        if (resources.size() > kMaxResourcesPerType) return false;
+        stream << static_cast<quint32>(resources.size());
+        for (const auto& resource : resources)
+        {
+            if (!writeResourceDescriptor(stream, resource.descriptor)
+                || !writeView(stream, resource.initialView)
+                || !writePayload(stream, resource.payload))
+            {
+                return false;
+            }
+        }
+        return stream.status() == QDataStream::Ok;
+    };
     if (!writeFrameMetadata(stream, frame.metadata)
-        || !writeView(stream, frame.surfaceInitialView)
-        || !writeView(stream, frame.pointCloudInitialView)
-        || (hasImage && !writeGraphicsImage(stream, *frame.image))
-        || (hasRange && !writeRangeFrame(stream, *frame.rangeFrame))
-        || (hasPointCloud && !writePointCloud(stream, *frame.pointCloud))
-        || (hasSurfaceMesh && !writeSurfaceMesh(stream, *frame.surfaceMesh))
-        || stream.status() != QDataStream::Ok
+        || !writeResources(frame.images, writeGraphicsImage)
+        || !writeResources(frame.ranges, writeRangeFrame)
+        || !writeResources(frame.pointClouds, writePointCloud)
+        || !writeResources(frame.surfaces, writeSurfaceMesh)
         || !file.commit())
     {
         return failure(file.errorString().isEmpty()
@@ -1254,34 +1275,33 @@ SaveResult savePly(const GraphicsFrame& frame,
     {
         return failure(QStringLiteral("The destination path is empty."));
     }
-    if (frame.surfaceMesh.has_value() && frame.surfaceMesh->isValid())
+    if (const auto* surface = frame.firstSurface(); surface != nullptr)
     {
-        return saveSurfacePly(*frame.surfaceMesh, filePath);
+        return saveSurfacePly(surface->payload, filePath);
     }
+    const auto* range = frame.firstRange();
     if (displayMode == GraphicsDisplayMode::Surface3D
-        && frame.rangeFrame.has_value()
-        && frame.rangeFrame->isValid())
+        && range != nullptr)
     {
-        if (const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(*frame.rangeFrame); mesh.has_value())
+        if (const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(range->payload); mesh.has_value())
         {
             return saveSurfacePly(*mesh, filePath);
         }
     }
     if (displayMode == GraphicsDisplayMode::PointCloud3D
-        && frame.rangeFrame.has_value()
-        && frame.rangeFrame->isValid()
-        && !frame.pointCloud.has_value())
+        && range != nullptr
+        && !frame.hasPointCloud())
     {
-        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(*frame.rangeFrame);
+        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(range->payload);
         return savePointCloudPly(cloud, filePath);
     }
-    if (frame.pointCloud.has_value() && frame.pointCloud->isValid())
+    if (const auto* cloud = frame.firstPointCloud(); cloud != nullptr)
     {
-        return savePointCloudPly(*frame.pointCloud, filePath);
+        return savePointCloudPly(cloud->payload, filePath);
     }
-    if (frame.rangeFrame.has_value() && frame.rangeFrame->isValid())
+    if (range != nullptr)
     {
-        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(*frame.rangeFrame);
+        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(range->payload);
         return savePointCloudPly(cloud, filePath);
     }
     return failure(QStringLiteral("No exportable 3D geometry is available."));
@@ -1343,13 +1363,14 @@ SaveResult saveVtp(const GraphicsFrame& frame,
 
 SaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& filePath)
 {
-    if (!sourceFrame.rangeFrame.has_value()
-        || !sourceFrame.rangeFrame->canDerivePointCloud()
-        || !sourceFrame.rangeFrame->hasUniformPhysicalXY())
+    const auto* range = sourceFrame.firstRange();
+    if (range == nullptr
+        || !range->payload.canDerivePointCloud()
+        || !range->payload.hasUniformPhysicalXY())
     {
         return failure(QStringLiteral("A valid RangeFrame is required for VTI export."));
     }
-    const RangeFrame& frame = *sourceFrame.rangeFrame;
+    const RangeFrame& frame = range->payload;
 
     auto image = vtkSmartPointer<vtkImageData>::New();
     image->SetDimensions(frame.width, frame.height, 1);
@@ -1376,12 +1397,13 @@ SaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& filePath)
 
 SaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& filePath)
 {
-    if (!sourceFrame.rangeFrame.has_value()
-        || !sourceFrame.rangeFrame->canDerivePointCloud())
+    const auto* range = sourceFrame.firstRange();
+    if (range == nullptr
+        || !range->payload.canDerivePointCloud())
     {
         return failure(QStringLiteral("A valid RangeFrame is required for VTS export."));
     }
-    const RangeFrame& frame = *sourceFrame.rangeFrame;
+    const RangeFrame& frame = range->payload;
     const std::size_t count = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
     auto grid = vtkSmartPointer<vtkStructuredGrid>::New();
@@ -1491,9 +1513,8 @@ GraphicsFrameFileLoadResult loadGraphicsFrame(const QString& filePath)
                            QStringLiteral("The file is not a GraphicsFrame file."));
     }
     quint16 version = 0;
-    quint8 flags = 0;
-    stream >> version >> flags;
-    if (stream.status() != QDataStream::Ok || version != kVersion || (flags & ~kKnownFlags) != 0U)
+    stream >> version;
+    if (stream.status() != QDataStream::Ok || version != kVersion)
     {
         return loadFailure(GraphicsSceneFileError::DecodeFailed,
                            QStringLiteral("The GraphicsFrame version or flags are unsupported."));
@@ -1501,56 +1522,38 @@ GraphicsFrameFileLoadResult loadGraphicsFrame(const QString& filePath)
 
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::GraphicsFrameFile;
-    if (!readFrameMetadata(stream, result.frame.metadata)
-        || !readView(stream, result.frame.surfaceInitialView)
-        || !readView(stream, result.frame.pointCloudInitialView))
+    if (!readFrameMetadata(stream, result.frame.metadata))
     {
         return loadFailure(GraphicsSceneFileError::DecodeFailed,
                            QStringLiteral("The GraphicsFrame metadata is invalid."));
     }
-    if ((flags & kImageFlag) != 0U)
+    const auto readResources = [&stream](auto& resources, const auto& readPayload)
     {
-        GraphicsImage image;
-        if (!readGraphicsImage(stream, image))
+        quint32 count = 0;
+        stream >> count;
+        if (stream.status() != QDataStream::Ok || count > kMaxResourcesPerType) return false;
+        resources.reserve(count);
+        for (quint32 index = 0; index < count; ++index)
         {
-            return loadFailure(GraphicsSceneFileError::InvalidData,
-                               QStringLiteral("The GraphicsFrame image payload is invalid."),
-                               GraphicsSceneFileKind::GraphicsFrameFile);
+            typename std::decay_t<decltype(resources)>::value_type resource;
+            if (!readResourceDescriptor(stream, resource.descriptor)
+                || !readView(stream, resource.initialView)
+                || !readPayload(stream, resource.payload))
+            {
+                return false;
+            }
+            resources.push_back(std::move(resource));
         }
-        result.frame.image = std::move(image);
-    }
-    if ((flags & kRangeFlag) != 0U)
+        return true;
+    };
+    if (!readResources(result.frame.images, readGraphicsImage)
+        || !readResources(result.frame.ranges, readRangeFrame)
+        || !readResources(result.frame.pointClouds, readPointCloud)
+        || !readResources(result.frame.surfaces, readSurfaceMesh))
     {
-        RangeFrame range;
-        if (!readRangeFrame(stream, range))
-        {
-            return loadFailure(GraphicsSceneFileError::InvalidData,
-                               QStringLiteral("The GraphicsFrame RangeFrame payload is invalid."),
-                               GraphicsSceneFileKind::GraphicsFrameFile);
-        }
-        result.frame.rangeFrame = std::move(range);
-    }
-    if ((flags & kPointCloudFlag) != 0U)
-    {
-        PointCloudData cloud;
-        if (!readPointCloud(stream, cloud))
-        {
-            return loadFailure(GraphicsSceneFileError::InvalidData,
-                               QStringLiteral("The GraphicsFrame point-cloud payload is invalid."),
-                               GraphicsSceneFileKind::GraphicsFrameFile);
-        }
-        result.frame.pointCloud = std::move(cloud);
-    }
-    if ((flags & kSurfaceMeshFlag) != 0U)
-    {
-        SurfaceMeshData mesh;
-        if (!readSurfaceMesh(stream, mesh))
-        {
-            return loadFailure(GraphicsSceneFileError::InvalidData,
-                               QStringLiteral("The GraphicsFrame surface-mesh payload is invalid."),
-                               GraphicsSceneFileKind::GraphicsFrameFile);
-        }
-        result.frame.surfaceMesh = std::move(mesh);
+        return loadFailure(GraphicsSceneFileError::InvalidData,
+                           QStringLiteral("The GraphicsFrame resources are invalid."),
+                           GraphicsSceneFileKind::GraphicsFrameFile);
     }
     if (stream.status() != QDataStream::Ok || !result.frame.isValid())
     {

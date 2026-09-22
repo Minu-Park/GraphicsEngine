@@ -29,8 +29,7 @@ constexpr std::size_t kLightweightOpenMpPixelThreshold = 1024U * 1024U;
 constexpr std::size_t kStandardOpenMpPixelThreshold = 512U * 1024U;
 constexpr std::size_t kExpensiveOpenMpPixelThreshold = 256U * 1024U;
 constexpr int kNativeTileConcurrentJobs = 1;
-constexpr int kNativeTileOpenMpThreadLimit = 2;
-constexpr qreal kNativeTileLinearOverscan = 1.1;
+constexpr int kNativeTileOpenMpThreadLimit = 0;
 
 [[nodiscard]] bool shouldParallelizeRows(
     const QSize& size,
@@ -1117,27 +1116,6 @@ struct NativeTileLayout
     return right > left && bottom > top ? QRect(left, top, right - left, bottom - top) : QRect();
 }
 
-[[nodiscard]] QRect expandedNativeTileRect(const GraphicsImage& source, const QRect& visibleRect)
-{
-    const QRect clipped = visibleRect.intersected(QRect(0, 0, source.width, source.height));
-    if (!clipped.isValid())
-    {
-        return {};
-    }
-
-    const QSize expandedSize(
-        std::min(source.width, qCeil(clipped.width() * kNativeTileLinearOverscan)),
-        std::min(source.height, qCeil(clipped.height() * kNativeTileLinearOverscan)));
-    QRect expanded(
-        clipped.center().x() - expandedSize.width() / 2,
-        clipped.center().y() - expandedSize.height() / 2,
-        expandedSize.width(),
-        expandedSize.height());
-    expanded.moveLeft(std::clamp(expanded.left(), 0, source.width - expanded.width()));
-    expanded.moveTop(std::clamp(expanded.top(), 0, source.height - expanded.height()));
-    return normalizedNativeTileRect(source, expanded);
-}
-
 [[nodiscard]] QImage convertYcbcrTile(
     const GraphicsImage& source,
     const QRect& sourceRect,
@@ -1424,7 +1402,7 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
     m_pendingNativeTile.reset();
     m_sourcePixelText = sourcePixelText;
     m_rangeHoverFrame = nullptr;
-    m_widget->setHoverTextProvider({});
+    clearHoverProvider();
     m_nativeSourceImage.reset();
     m_viewTransform.setSourceImage(image);
     m_colorView = m_viewTransform.view();
@@ -1446,18 +1424,15 @@ void ImageViewBackend::setImage(
 
     m_sourcePixelText = sourcePixelText;
     m_rangeHoverFrame = nullptr;
-    m_widget->setHoverTextProvider({});
     const QSize previousDisplayLogicalSize = m_displayLogicalSize;
+    const bool nativeTilesWereActive = m_nativeTilesActive;
     m_nativeSourceImage = image;
     const quint8 monoSourceBits = declaredMonoSourceBitsFor(image);
     normalizeNativeColorView(monoSourceBits);
     ++m_nativeSourceSerial;
-    ++m_nativeTileGeneration;
     m_pendingNativeTile.reset();
-    setNativeTileDisplayed(false);
-    m_displayedNativeTileSourceSerial = 0;
-    m_displayedNativeTileRect = QRect();
     const QSize declaredSize(image.width, image.height);
+    const bool geometryChanged = previousDisplayLogicalSize != declaredSize;
     m_displayLogicalSize = declaredSize;
     m_widget->setPixelAspectRatio(1.0);
 
@@ -1469,12 +1444,20 @@ void ImageViewBackend::setImage(
         }
         else
         {
-            if (previousDisplayLogicalSize != declaredSize)
+            // A live source must not drop its hover provider on every frame;
+            // otherwise the pointer readout is cleared until the next mouse
+            // move and then samples the tile instead of the source pixel.
+            installNativeHoverProvider();
+            if (geometryChanged)
             {
                 // A live source can change ROI/resolution while the previous
                 // native tile is still visible. Reset the widget scene bounds
                 // before calculating the next viewport request so old tiles
                 // cannot be accepted against the new geometry.
+                ++m_nativeTileGeneration;
+                setNativeTileDisplayed(false);
+                m_displayedNativeTileSourceSerial = 0;
+                m_displayedNativeTileRect = QRect();
                 m_widget->beginTiledContent(declaredSize);
             }
             requestNativeTile(
@@ -1484,7 +1467,14 @@ void ImageViewBackend::setImage(
         return;
     }
 
+    if (nativeTilesWereActive)
+    {
+        ++m_nativeTileGeneration;
+    }
     m_nativeTilesActive = false;
+    setNativeTileDisplayed(false);
+    m_displayedNativeTileSourceSerial = 0;
+    m_displayedNativeTileRect = QRect();
     QImage displayImage = convertGraphicsImageToQImage(
         image,
         m_nativeConversionBuffer,
@@ -1563,6 +1553,25 @@ bool ImageViewBackend::canUseNativeTiles() const
     return layout.componentBits > 0 && layout.componentCount > 0;
 }
 
+void ImageViewBackend::installNativeHoverProvider()
+{
+    if (m_nativeHoverProviderInstalled)
+    {
+        return;
+    }
+    m_nativeHoverProviderInstalled = true;
+    m_widget->setHoverTextProvider([this](const QPoint& pixel)
+    {
+        return nativeHoverText(pixel);
+    });
+}
+
+void ImageViewBackend::clearHoverProvider()
+{
+    m_nativeHoverProviderInstalled = false;
+    m_widget->setHoverTextProvider({});
+}
+
 void ImageViewBackend::activateNativeTiles()
 {
     if (!canUseNativeTiles() || m_nativeTilesActive)
@@ -1578,10 +1587,7 @@ void ImageViewBackend::activateNativeTiles()
     m_displayedNativeTileRect = QRect();
     m_viewTransform.clear();
     m_widget->setHoverSourceImage(QImage());
-    m_widget->setHoverTextProvider([this](const QPoint& pixel)
-    {
-        return nativeHoverText(pixel);
-    });
+    installNativeHoverProvider();
     m_widget->beginTiledContent(m_displayLogicalSize);
 }
 
@@ -1599,7 +1605,7 @@ void ImageViewBackend::deactivateNativeTiles()
     setNativeTileDisplayed(false);
     m_displayedNativeTileSourceSerial = 0;
     m_displayedNativeTileRect = QRect();
-    m_widget->setHoverTextProvider({});
+    clearHoverProvider();
     if (!m_nativeSourceImage.has_value() || !m_nativeSourceImage->isValid())
     {
         m_widget->setImage(QImage());
@@ -1634,32 +1640,49 @@ void ImageViewBackend::requestNativeTile(
         return;
     }
 
-    if (!forceRender
-        && m_displayedNativeTileSourceSerial == m_nativeSourceSerial
-        && m_displayedNativeTileRect.contains(sourceRect))
-    {
-        return;
-    }
-    if (m_pendingNativeTile.has_value()
-        && m_pendingNativeTile->sourceSerial == m_nativeSourceSerial
-        && m_pendingNativeTile->sourceRect.contains(sourceRect))
-    {
-        return;
-    }
-
     NativeTileRequest request;
     request.source = *m_nativeSourceImage;
-    request.sourceRect = expandedNativeTileRect(request.source, sourceRect);
-    request.presentationSize = QSize(
-        std::max(1, qRound(static_cast<qreal>(presentationSize.width())
-                            * request.sourceRect.width() / sourceRect.width())),
-        std::max(1, qRound(static_cast<qreal>(presentationSize.height())
-                            * request.sourceRect.height() / sourceRect.height())));
+    request.sourceRect = normalizedNativeTileRect(request.source, sourceRect);
+    request.presentationSize = presentationSize;
     request.colorView = m_colorView;
     request.monoSourceBits = declaredMonoSourceBitsFor(request.source);
     request.generation = m_nativeTileGeneration;
     request.sourceSerial = m_nativeSourceSerial;
     if (!request.sourceRect.isValid())
+    {
+        return;
+    }
+
+    const auto sameScale = [](const QRect& leftRect, const QSize& leftSize,
+                              const QRect& rightRect, const QSize& rightSize)
+    {
+        return static_cast<qint64>(leftSize.width()) * rightRect.width()
+                == static_cast<qint64>(rightSize.width()) * leftRect.width()
+            && static_cast<qint64>(leftSize.height()) * rightRect.height()
+                == static_cast<qint64>(rightSize.height()) * leftRect.height();
+    };
+    const bool displayedMatches =
+        m_displayedNativeTileGeneration == request.generation
+        && m_displayedNativeTileSourceSerial == request.sourceSerial
+        && ColorLayerCatalog::sameView(m_displayedNativeTileColorView, request.colorView)
+        && m_displayedNativeTileMonoSourceBits == request.monoSourceBits
+        && m_displayedNativeTileRect.contains(sourceRect)
+        && sameScale(m_displayedNativeTileRect, m_displayedNativeTilePresentationSize,
+                     request.sourceRect, request.presentationSize);
+    if (!forceRender && displayedMatches)
+    {
+        return;
+    }
+
+    const bool pendingMatches = m_pendingNativeTile.has_value()
+        && m_pendingNativeTile->generation == request.generation
+        && m_pendingNativeTile->sourceSerial == request.sourceSerial
+        && ColorLayerCatalog::sameView(m_pendingNativeTile->colorView, request.colorView)
+        && m_pendingNativeTile->monoSourceBits == request.monoSourceBits
+        && m_pendingNativeTile->sourceRect.contains(sourceRect)
+        && sameScale(m_pendingNativeTile->sourceRect, m_pendingNativeTile->presentationSize,
+                     request.sourceRect, request.presentationSize);
+    if (!forceRender && pendingMatches)
     {
         return;
     }
@@ -1679,6 +1702,9 @@ void ImageViewBackend::startNativeTile(NativeTileRequest request)
     {
         NativeTileResult result;
         result.sourceRect = request.sourceRect;
+        result.presentationSize = request.presentationSize;
+        result.colorView = request.colorView;
+        result.monoSourceBits = request.monoSourceBits;
         result.generation = request.generation;
         result.sourceSerial = request.sourceSerial;
         result.image = convertNativeTile(
@@ -1697,12 +1723,15 @@ void ImageViewBackend::handleNativeTileFinished()
     const NativeTileResult result = m_nativeTileWatcher.result();
     if (m_nativeTilesActive
         && result.generation == m_nativeTileGeneration
-        && result.sourceSerial == m_nativeSourceSerial
         && !result.image.isNull()
         && m_widget->setTileImage(result.image, result.sourceRect))
     {
         m_displayedNativeTileSourceSerial = result.sourceSerial;
+        m_displayedNativeTileGeneration = result.generation;
         m_displayedNativeTileRect = result.sourceRect;
+        m_displayedNativeTilePresentationSize = result.presentationSize;
+        m_displayedNativeTileColorView = result.colorView;
+        m_displayedNativeTileMonoSourceBits = result.monoSourceBits;
         setNativeTileDisplayed(true);
     }
 
@@ -1733,7 +1762,7 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
     if (!frame.isValid())
     {
         m_rangeHoverFrame = nullptr;
-        m_widget->setHoverTextProvider({});
+        clearHoverProvider();
         m_widget->setHoverSourceImage(QImage());
         m_widget->setImage(QImage());
         return;
@@ -1741,6 +1770,7 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
 
     m_rangeHoverFrame = &frame;
     m_rangeHoverChannel = channel;
+    m_nativeHoverProviderInstalled = false;
     m_widget->setHoverTextProvider([this](const QPoint& pixel)
     {
         return rangeHoverText(pixel);
@@ -1854,7 +1884,7 @@ void ImageViewBackend::clearData()
     m_nativeSourceImage.reset();
     m_nativeFullResolutionBuffer = QImage();
     m_displayLogicalSize = QSize();
-    m_widget->setHoverTextProvider({});
+    clearHoverProvider();
     m_widget->setHoverSourceImage(QImage());
     m_widget->setImage(QImage());
     m_widget->setPixelAspectRatio(1.0);
@@ -2003,10 +2033,52 @@ QString ImageViewBackend::nativeHoverText(const QPoint& pixel) const
     if (image.pixelFormat != GraphicsImagePixelFormat::YCbCr422_8
         && image.pixelFormat != GraphicsImagePixelFormat::YCbCr422_8_CbYCrY)
     {
-        return tr("X%1 Y%2 | %3")
+        const QRect sampleRect = normalizedNativeTileRect(
+            image, QRect(pixel, QSize(1, 1)));
+        const std::optional<GraphicsImage> cropped = copyNativeTileSource(image, sampleRect);
+        if (!cropped.has_value())
+        {
+            return QString();
+        }
+        QImage conversionBuffer;
+        const QImage sampleImage = convertGraphicsImageToQImage(
+            *cropped, conversionBuffer, QSize(), 1);
+        const QPoint localPixel = pixel - sampleRect.topLeft();
+        if (sampleImage.isNull()
+            || localPixel.x() < 0 || localPixel.y() < 0
+            || localPixel.x() >= sampleImage.width() || localPixel.y() >= sampleImage.height())
+        {
+            return tr("X%1 Y%2 | %3")
+                .arg(pixel.x())
+                .arg(pixel.y())
+                .arg(nativeImageFormatText());
+        }
+        const NativeTileLayout layout = nativeTileLayout(image.pixelFormat);
+        if (sampleImage.format() == QImage::Format_Grayscale16)
+        {
+            const auto* row = reinterpret_cast<const quint16*>(
+                sampleImage.constScanLine(localPixel.y()));
+            const quint16 value = row[localPixel.x()];
+            return tr("X%1 Y%2 | Mono %3 (%4)")
+                .arg(pixel.x())
+                .arg(pixel.y())
+                .arg(value)
+                .arg(QString::number(value, 16).rightJustified(4, QLatin1Char('0')).toUpper());
+        }
+        const QColor color = sampleImage.pixelColor(localPixel);
+        if (layout.componentCount == 1 && !layout.phaseSensitive)
+        {
+            return tr("X%1 Y%2 | Mono %3")
+                .arg(pixel.x())
+                .arg(pixel.y())
+                .arg(color.value());
+        }
+        return tr("X%1 Y%2 | RGB %3 %4 %5")
             .arg(pixel.x())
             .arg(pixel.y())
-            .arg(nativeImageFormatText());
+            .arg(color.red())
+            .arg(color.green())
+            .arg(color.blue());
     }
 
     const auto* row = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
@@ -2258,6 +2330,18 @@ bool ImageViewBackend::nativeTileDisplayed() const noexcept
     return m_nativeTileDisplayed;
 }
 
+bool ImageViewBackend::fitSamplingDisplayed() const noexcept
+{
+    if (!m_nativeSourceImage.has_value()
+        || !m_nativeSourceImage->isValid()
+        || !m_widget->isFitMode())
+    {
+        return false;
+    }
+    const QSize sourceSize(m_nativeSourceImage->width, m_nativeSourceImage->height);
+    return m_widget->fitPresentationSize(sourceSize) != sourceSize;
+}
+
 QRect ImageViewBackend::displayedNativeTileRect() const noexcept
 {
     return m_nativeTileDisplayed ? m_displayedNativeTileRect : QRect();
@@ -2346,7 +2430,7 @@ QImage ImageViewBackend::fullResolutionSourceImage() const
 void ImageViewBackend::refreshImageView()
 {
     m_rangeHoverFrame = nullptr;
-    m_widget->setHoverTextProvider({});
+    clearHoverProvider();
     m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
     m_widget->setImage(m_viewTransform.displayImage(), m_displayLogicalSize);
 }

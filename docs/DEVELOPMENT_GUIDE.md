@@ -32,6 +32,8 @@ Focused test targets are:
 - `GraphicsEngineAnalysisPanelManagerTests`
 - `GraphicsEngineVtkViewWidgetTests`
 
+`GraphicsEngineLiveHarness` is a manual live-frame window built with these tests. It is not part of `ctest`.
+
 Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offscreen suite does not establish native OpenGL composition, GPU-driver behavior, or visual acceptance.
 
 ## Change Checklist

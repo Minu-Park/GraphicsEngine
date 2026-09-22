@@ -5,7 +5,10 @@
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QImage>
+#include <QPair>
+#include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QVector>
 #include <QWidget>
@@ -45,9 +48,22 @@ public:
     [[nodiscard]] bool hasAnyDisplayableImage() const;
     [[nodiscard]] QWidget* sourceControlsWidget() const noexcept;
     void setSourceControlsAllowed(bool allowed);
+    /** Pre-registers stable source order and titles before payload arrival. */
+    void setSources(const QVector<QPair<QString, QString>>& sources);
+    /** Starts an ID-keyed frame update without presenting intermediate sources. */
+    void beginSourceUpdate(const QString& preferredActiveSourceId);
+    /** Removes missing sources, restores the preferred source, and schedules one presentation pass. */
+    void endSourceUpdate();
 
     void setRangeFrame(const RangeFrame& frame, RangeFrameChannel channel);
+    /** Adds or replaces one named range resource for the multi-resource preview. */
+    void setRangeFrame(const RangeFrame& frame,
+                       RangeFrameChannel channel,
+                       const QString& sourceId,
+                       const QString& sourceTitle);
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
+    /** Changes the displayed range channel without copying retained range payloads. */
+    void setRangeChannel(RangeFrameChannel channel);
     void resetRangeDisplayState();
     void setColorView(ImageColorView view);
     /**
@@ -79,6 +95,7 @@ public:
      * @return True only for the active source's accepted native-tile presentation.
      */
     [[nodiscard]] bool nativeTileDisplayed() const noexcept;
+    [[nodiscard]] bool fitSamplingDisplayed() const noexcept;
     [[nodiscard]] QImage analysisSourceImage() const;
     /** Returns the active source's native payload when one is available. */
     [[nodiscard]] std::optional<GraphicsImage> analysisSourceNativeImage() const;
@@ -120,6 +137,8 @@ private:
         QLabel* titleLabel = nullptr;
         ImageViewBackend* backend = nullptr;
         std::optional<GraphicsImage> latestNativeImage;
+        std::optional<RangeFrame> latestRangeFrame;
+        RangeFrameChannel latestRangeChannel = RangeFrameChannel::Range;
         QString latestSourcePixelText;
         bool presentationDirty = false;
     };
@@ -134,22 +153,23 @@ private:
     QVector<SourceEntry*> displayableSources();
     QVector<const SourceEntry*> displayableSources() const;
     [[nodiscard]] bool isDisplayable(const SourceEntry& entry) const;
-    void applyLatestImage(SourceEntry& entry);
+    void applyLatestPayload(SourceEntry& entry);
     void schedulePresentation();
     void presentPendingImages();
     [[nodiscard]] int presentationIntervalMs() const;
     void releaseInactiveImageBackends();
     void connectBackend(SourceEntry& entry);
     void rebuildLayout();
+    void restoreHoverUnderPointer();
     void synchronizeSelectors(const QVector<SourceEntry*>& visibleSources);
     void synchronizeActiveActions();
     void activate(const QString& sourceId);
-    void completePendingPresentations();
+    void completePendingPresentations(const QVector<ImageViewBackend*>& presentedBackends);
     void cancelPendingPresentations();
 
     QVector<SourceEntry> m_sources;
     QString m_activeSourceId;
-    GraphicsSourceLayout m_sourceLayout = GraphicsSourceLayout::Grid;
+    GraphicsSourceLayout m_sourceLayout = GraphicsSourceLayout::Tabs;
     GraphicsDisplayOptions m_displayOptions;
     RangeImageDisplayOptions m_rangeDisplayOptions;
     QAction* m_actionZoomIn = nullptr;
@@ -164,6 +184,14 @@ private:
     QTimer* m_presentationTimer = nullptr;
     bool m_sourceControlsAllowed = true;
     bool m_hasMultipleSources = false;
+    bool m_sourceUpdateActive = false;
+    bool m_layoutApplied = false;
+    QStringList m_appliedVisibleSourceIds;
+    QString m_appliedActiveSourceId;
+    GraphicsSourceLayout m_appliedLayout = GraphicsSourceLayout::Tabs;
+    bool m_appliedSourceControlsAllowed = true;
+    QString m_preferredActiveSourceId;
+    QSet<QString> m_updatedSourceIds;
     std::function<bool()> m_analysisAvailabilityCallback;
     std::deque<std::function<void()>> m_presentationCompletions;
 };

@@ -35,7 +35,29 @@ constexpr qreal kMinZoomFactor = 0.05;
 constexpr qreal kMaxZoomFactor = 64.0;
 constexpr qreal kSceneEdgeEpsilon = 0.01;
 constexpr qint64 kHoverUpdateIntervalMs = 100;
-constexpr int kTileCoverageGuardPixels = 2;
+
+[[nodiscard]] bool isDeclaredGrayscale(const QImage& image)
+{
+    if (image.isNull())
+    {
+        return false;
+    }
+    if (image.pixelFormat().colorModel() == QPixelFormat::Grayscale
+        || image.format() == QImage::Format_Mono
+        || image.format() == QImage::Format_MonoLSB)
+    {
+        return true;
+    }
+    if (image.format() != QImage::Format_Indexed8)
+    {
+        return false;
+    }
+    const QVector<QRgb> table = image.colorTable();
+    return std::all_of(table.begin(), table.end(), [](const QRgb color)
+    {
+        return qRed(color) == qGreen(color) && qGreen(color) == qBlue(color);
+    });
+}
 
 class ImageGraphicsView final : public QGraphicsView
 {
@@ -93,6 +115,7 @@ protected:
 
     void mouseMoveEvent(QMouseEvent* event) override
     {
+        m_lastViewportPointerPosition = event->position().toPoint();
         if (m_deferredPanActive)
         {
             const QPointF viewDelta = event->position() - m_panStartPosition;
@@ -191,10 +214,46 @@ protected:
     void leaveEvent(QEvent* event) override
     {
         QGraphicsView::leaveEvent(event);
-        if (onMouseLeft)
+        if (!onMouseLeft || pointerRemainsInsideViewport())
         {
-            onMouseLeft();
+            return;
         }
+        onMouseLeft();
+    }
+
+    /**
+     * A live frame can make Qt deliver Leave while the pointer is still inside
+     * the viewport: fit transforms and overlay children move under a stationary
+     * cursor. That Leave must not clear the readout.
+     */
+    [[nodiscard]] bool pointerRemainsInsideViewport() const
+    {
+        if (viewport()->underMouse() || pointerOverViewportChild())
+        {
+            return true;
+        }
+        const QPoint local = viewport()->mapFromGlobal(QCursor::pos());
+        return viewport()->rect().contains(local);
+    }
+
+    /** Reports whether a visible viewport child covers the last pointer position. */
+    [[nodiscard]] bool pointerOverViewportChild() const
+    {
+        if (m_lastViewportPointerPosition.isNull())
+        {
+            return false;
+        }
+        const QPoint local = m_lastViewportPointerPosition;
+        if (!viewport()->rect().contains(local))
+        {
+            return false;
+        }
+        const QList<QWidget*> children = viewport()->findChildren<QWidget*>(
+            QString(), Qt::FindDirectChildrenOnly);
+        return std::any_of(children.begin(), children.end(), [&local](const QWidget* child)
+        {
+            return child->isVisible() && child->geometry().contains(local);
+        });
     }
 
     void wheelEvent(QWheelEvent* event) override
@@ -244,6 +303,7 @@ private:
     bool m_deferredPanActive = false;
     QPointF m_panStartPosition;
     QPointF m_panStartCenter;
+    QPoint m_lastViewportPointerPosition;
     std::deque<std::function<void()>> m_presentationCompletions;
 };
 
@@ -379,6 +439,14 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     {
         setFitMode(enabled);
     });
+    m_hoverUpdateTimer.setSingleShot(true);
+    connect(&m_hoverUpdateTimer, &QTimer::timeout, this, [this]()
+    {
+        if (m_mouseInsideViewport)
+        {
+            updateHoverInfo(m_lastSceneMousePos);
+        }
+    });
 
     static_cast<ImageGraphicsView*>(m_view)->onResized = [this]()
     {
@@ -420,6 +488,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
         m_lineProfileOverlay->clearHover();
         m_overlayScrollBars->notifyViewportLeft();
         m_mouseInsideViewport = false;
+        m_hoverUpdateTimer.stop();
         m_lastSceneMousePos = QPointF();
         m_lastHoverX = -1;
         m_lastHoverY = -1;
@@ -522,6 +591,11 @@ void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
     }
 
     const bool geometryChanged = m_logicalImageSize != logicalImageSize;
+    const bool fitUnchanged = m_fitMode
+        && !geometryChanged
+        && m_fitViewportSize.isValid()
+        && m_view != nullptr
+        && m_fitViewportSize == m_view->viewport()->size();
 
     m_image = image;
     m_previousTileImage = QImage();
@@ -537,9 +611,10 @@ void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
     }
     updateSceneContent();
 
-    // In manual mode, reapplying center/transform for every stream frame causes
-    // cumulative drift. If geometry is unchanged, keep the current viewport as-is.
-    if (!m_fitMode && !geometryChanged)
+    // Reapplying the view transform for every identical live frame makes Qt
+    // deliver Leave under a stationary pointer and clears the readout. Manual
+    // zoom also drifts if center/transform are rebuilt each frame.
+    if (fitUnchanged || (!m_fitMode && !geometryChanged))
     {
         updateHoverInfoAtCursor();
         return;
@@ -596,10 +671,7 @@ bool ImageViewWidget::setTileImage(const QImage& image, const QRect& logicalTile
     }
 
     const QRect acceptedRect = logicalTileRect.intersected(QRect(QPoint(), m_logicalImageSize));
-    const QRect requiredRect = m_pendingTileCenter.has_value()
-        ? logicalViewportRectAtCenter(*m_pendingTileCenter)
-        : logicalViewportRectAtCenter(m_view->mapToScene(m_view->viewport()->rect().center()));
-    if (!tileCoversViewport(acceptedRect, requiredRect))
+    if (!tileCoversViewport(acceptedRect, visibleLogicalRect()))
     {
         return false;
     }
@@ -647,6 +719,7 @@ bool ImageViewWidget::setTileImage(const QImage& image, const QRect& logicalTile
 void ImageViewWidget::setHoverSourceImage(const QImage& image)
 {
     m_hoverSourceImage = image;
+    m_hoverSourceIsGrayscale = isDeclaredGrayscale(image);
     m_lastHoverX = -1;
     m_lastHoverY = -1;
 }
@@ -778,13 +851,8 @@ QRect ImageViewWidget::visibleLogicalRect() const
         return logicalViewportRectAtCenter(*m_pendingTileCenter);
     }
 
-    const QRectF visible = m_view->mapToScene(m_view->viewport()->rect()).boundingRect();
-    const QRect logical(
-        static_cast<int>(std::floor(visible.left())),
-        static_cast<int>(std::floor(visible.top())),
-        static_cast<int>(std::ceil(visible.right())) - static_cast<int>(std::floor(visible.left())) + 1,
-        static_cast<int>(std::ceil(visible.bottom())) - static_cast<int>(std::floor(visible.top())) + 1);
-    return logical.intersected(QRect(QPoint(), m_logicalImageSize));
+    return logicalViewportRectAtCenter(
+        m_view->mapToScene(m_view->viewport()->rect().center()));
 }
 
 QRect ImageViewWidget::logicalViewportRectAtCenter(const QPointF& center) const
@@ -881,13 +949,7 @@ void ImageViewWidget::centerManualViewport(const QPointF& center)
 bool ImageViewWidget::tileCoversViewport(const QRect& tileRect, const QRect& viewportRect) const
 {
     const QRect imageBounds(QPoint(), m_logicalImageSize);
-    const QRect guardedViewport = viewportRect
-        .adjusted(-kTileCoverageGuardPixels,
-                  -kTileCoverageGuardPixels,
-                  kTileCoverageGuardPixels,
-                  kTileCoverageGuardPixels)
-        .intersected(imageBounds);
-    return tileRect.contains(guardedViewport);
+    return tileRect.contains(viewportRect.intersected(imageBounds));
 }
 
 QSize ImageViewWidget::presentationSizeFor(const QRect& logicalRect) const
@@ -969,6 +1031,7 @@ void ImageViewWidget::applyViewTransform()
     if (!m_hasContent)
     {
         m_view->resetTransform();
+        m_fitViewportSize = QSize();
         m_overlayScrollBars->sync();
         emit zoomChanged(0.0);
         return;
@@ -993,12 +1056,14 @@ void ImageViewWidget::applyViewTransform()
 
         m_view->scale(fitScale, fitScale * m_pixelAspectRatio);
         m_view->centerOn(m_imageItem);
+        m_fitViewportSize = viewportSize;
         m_overlayScrollBars->sync();
         emit zoomChanged(zoomPercent());
     }
     else
     {
         m_view->resetTransform();
+        m_fitViewportSize = QSize();
         // Manual zoom factor is applied to horizontal axis, and vertical axis is adjusted by aspect ratio
         m_view->scale(m_zoomFactor, m_zoomFactor * m_pixelAspectRatio);
         m_view->centerOn(m_imageItem);
@@ -1040,7 +1105,12 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     {
         m_lastHoverX = -1;
         m_lastHoverY = -1;
-        emit hoverInfoChanged(QString());
+        // A contentless source page must not publish an empty readout unless
+        // the pointer is actually inside that page.
+        if (m_mouseInsideViewport)
+        {
+            emit hoverInfoChanged(QString());
+        }
         return;
     }
 
@@ -1050,8 +1120,14 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     if (m_hoverRefreshTimer.isValid()
         && m_hoverRefreshTimer.elapsed() < kHoverUpdateIntervalMs)
     {
+        if (!m_hoverUpdateTimer.isActive())
+        {
+            const qint64 remaining = kHoverUpdateIntervalMs - m_hoverRefreshTimer.elapsed();
+            m_hoverUpdateTimer.start(static_cast<int>(std::max<qint64>(1, remaining)));
+        }
         return;
     }
+    m_hoverUpdateTimer.stop();
 
     m_lastHoverX = x;
     m_lastHoverY = y;
@@ -1088,7 +1164,7 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     else
     {
         const QColor color = hoverImage.pixelColor(sampleX, sampleY);
-        if (hoverImage.isGrayscale())
+        if (m_hoverSourceIsGrayscale)
         {
             pixelText = tr("X%1 Y%2 | Mono %3")
                 .arg(x)
@@ -1110,20 +1186,25 @@ void ImageViewWidget::updateHoverInfo(const QPointF& scenePosition)
     m_hoverRefreshTimer.restart();
 }
 
+void ImageViewWidget::republishHover()
+{
+    updateHoverInfoAtCursor();
+}
+
 void ImageViewWidget::updateHoverInfoAtCursor()
 {
-    if (m_hoverRefreshTimer.isValid()
-        && m_hoverRefreshTimer.elapsed() < kHoverUpdateIntervalMs)
-    {
-        return;
-    }
-
     if (m_view == nullptr || !m_hasContent)
     {
         updateHoverInfo(QPointF());
         return;
     }
 
+    const QPoint local = m_view->viewport()->mapFromGlobal(QCursor::pos());
+    if (m_view->viewport()->rect().contains(local))
+    {
+        m_mouseInsideViewport = true;
+        m_lastSceneMousePos = m_view->mapToScene(local);
+    }
     if (!m_mouseInsideViewport)
     {
         return;

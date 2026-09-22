@@ -13,6 +13,7 @@
 #include <QImage>
 #include <QLabel>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QSignalSpy>
 #include <QStatusBar>
 #include <QTimer>
@@ -62,6 +63,18 @@ QImage makeTile(const QSize size)
     QImage image(size, QImage::Format_RGB888);
     image.fill(Qt::black);
     return image;
+}
+
+void sendMouseMove(QWidget* target, const QPoint& local)
+{
+    QMouseEvent event(
+        QEvent::MouseMove,
+        QPointF(local),
+        target->mapToGlobal(local),
+        Qt::NoButton,
+        Qt::NoButton,
+        Qt::NoModifier);
+    QCoreApplication::sendEvent(target, &event);
 }
 
 bool selectContextAction(LineProfileOverlayController& controller,
@@ -169,8 +182,11 @@ private slots:
         QCOMPARE(tile.left() % 2, 0);
         QCOMPARE(tile.width() % 2, 0);
 
+        const QRect ycbcrTile = tile;
         backend.setImage(makeNativeImage(GraphicsImagePixelFormat::RGB10Packed, 800, 600));
-        QTRY_VERIFY(backend.nativeTileDisplayed());
+        // Same-size live frames keep the previous tile visible until the new
+        // crop is accepted, so displayed() stays true across the replacement.
+        QTRY_VERIFY(backend.displayedNativeTileRect() != ycbcrTile);
         tile = backend.displayedNativeTileRect();
         QVERIFY(tile.isValid());
         QVERIFY(tile.width() < 800);
@@ -206,6 +222,163 @@ private slots:
         backend.widget()->setFitMode(true);
         QTRY_VERIFY(!backend.nativeTileDisplayed());
         QCOMPARE(stateSpy.last().at(0).toBool(), false);
+    }
+
+    void liveNativeTileKeepsPerformanceStateWhileNextFrameConverts()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setImage(makeBayerImage(800, 600));
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+
+        QSignalSpy stateSpy(&backend, &ImageViewBackend::nativeTileDisplayedChanged);
+        backend.setImage(makeBayerImage(800, 600));
+
+        QVERIFY(backend.nativeTileDisplayed());
+        QTRY_VERIFY_WITH_TIMEOUT(backend.nativeTileDisplayed(), 5000);
+        for (const QList<QVariant>& emission : stateSpy)
+        {
+            QVERIFY(emission.at(0).toBool());
+        }
+    }
+
+    void continuousNativeFramesCannotStarveFirstTile()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+
+        for (int frame = 0; frame < 8; ++frame)
+        {
+            backend.setImage(makeBayerImage(2000, 1500));
+        }
+
+        QTRY_VERIFY_WITH_TIMEOUT(backend.nativeTileDisplayed(), 5000);
+        QVERIFY(!backend.widget()->image().isNull());
+    }
+
+    void forcedNativeTileRefreshSupersedesOlderPendingWork()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::Mono32, 2000, 1500));
+
+        ImageColorView first = backend.colorView();
+        first.model = ColorLayerModel::Mono;
+        first.monoSourceBits = 32;
+        first.monoWindowBits = 8;
+        first.monoShift = 4;
+        backend.setColorView(first);
+        ImageColorView latest = first;
+        latest.monoShift = 12;
+        backend.setColorView(latest);
+
+        QTRY_VERIFY_WITH_TIMEOUT(backend.nativeTileDisplayed(), 5000);
+        QCOMPARE(backend.colorView().monoShift, quint8{12});
+    }
+
+    void nativeTileHoverReadsOnlyThePointedPixel()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setImage(makeBayerImage(800, 600));
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view != nullptr);
+        QSignalSpy hoverSpy(&backend, &ImageViewBackend::hoverInfoChanged);
+        const QPoint pixel = backend.widget()->visibleLogicalRect().center();
+        const QPoint viewportPoint = view->mapFromScene(QPointF(pixel) + QPointF(0.5, 0.5));
+        sendMouseMove(view->viewport(), viewportPoint);
+        QTRY_VERIFY(!hoverSpy.isEmpty());
+        const QString text = hoverSpy.last().at(0).toString();
+        QVERIFY2(text.contains(QStringLiteral(" | RGB ")), qPrintable(text));
+        QVERIFY(!text.contains(QStringLiteral("Bayer")));
+    }
+
+    void liveFramesKeepFullImageHoverReadout()
+    {
+        ImageViewBackend backend;
+        backend.resize(400, 300);
+        backend.show();
+        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::RGB24, 640, 480));
+
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view != nullptr);
+        QSignalSpy hoverSpy(&backend, &ImageViewBackend::hoverInfoChanged);
+        sendMouseMove(view->viewport(), view->viewport()->rect().center());
+        QTRY_VERIFY(!hoverSpy.isEmpty());
+        QVERIFY(!hoverSpy.last().at(0).toString().isEmpty());
+
+        for (int frame = 0; frame < 3; ++frame)
+        {
+            hoverSpy.clear();
+            backend.setImage(makeNativeImage(GraphicsImagePixelFormat::RGB24, 640, 480));
+            QTest::qWait(150);
+            QCoreApplication::processEvents();
+            QVERIFY(!hoverSpy.isEmpty());
+            for (const QList<QVariant>& emission : hoverSpy)
+            {
+                QVERIFY2(!emission.at(0).toString().isEmpty(),
+                         "A live full-image frame must not clear the hover readout");
+            }
+        }
+    }
+
+    void liveFramesKeepNativeHoverReadout()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setImage(makeBayerImage(800, 600));
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view != nullptr);
+        QSignalSpy hoverSpy(&backend, &ImageViewBackend::hoverInfoChanged);
+        const QPoint pixel = backend.widget()->visibleLogicalRect().center();
+        sendMouseMove(view->viewport(), view->mapFromScene(QPointF(pixel) + QPointF(0.5, 0.5)));
+        QTRY_VERIFY(!hoverSpy.isEmpty());
+        QVERIFY(!hoverSpy.last().at(0).toString().isEmpty());
+
+        // A live source keeps the pointer stationary; replacement frames must
+        // republish the readout instead of clearing it.
+        for (int frame = 0; frame < 3; ++frame)
+        {
+            hoverSpy.clear();
+            backend.setImage(makeBayerImage(800, 600));
+            QTRY_VERIFY(backend.nativeTileDisplayed());
+            QTest::qWait(150);
+            QCoreApplication::processEvents();
+            QVERIFY(!hoverSpy.isEmpty());
+            for (const QList<QVariant>& emission : hoverSpy)
+            {
+                QVERIFY2(!emission.at(0).toString().isEmpty(),
+                         "A live frame must not clear the hover readout");
+            }
+            QVERIFY(hoverSpy.last().at(0).toString().contains(QStringLiteral(" | RGB ")));
+        }
+    }
+
+    void hoverRateLimitPublishesTheTrailingPixel()
+    {
+        ImageViewBackend backend;
+        backend.resize(400, 120);
+        backend.show();
+        QImage image(100, 20, QImage::Format_RGB888);
+        image.fill(Qt::black);
+        backend.setImage(image);
+
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view != nullptr);
+        QSignalSpy hoverSpy(&backend, &ImageViewBackend::hoverInfoChanged);
+        sendMouseMove(view->viewport(), view->mapFromScene(QPointF(10.5, 5.5)));
+        QTRY_VERIFY(!hoverSpy.isEmpty());
+        const int firstCount = hoverSpy.size();
+        sendMouseMove(view->viewport(), view->mapFromScene(QPointF(80.5, 5.5)));
+        QCOMPARE(hoverSpy.size(), firstCount);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            hoverSpy.last().at(0).toString().startsWith(QStringLiteral("X80 Y5 | RGB ")),
+            250);
+        QVERIFY(hoverSpy.size() <= firstCount + 1);
     }
 
     void movingOverlaysKeepAntialiasingDirtyPadding()
@@ -529,6 +702,11 @@ private slots:
 
         chrome.setNativeTileDisplayed(false);
         QVERIFY(summary->property("performancePath").toString().isEmpty());
+
+        chrome.setFitSamplingDisplayed(true);
+        QCOMPARE(
+            summary->property("performancePath").toString(),
+            QStringLiteral("fit-sampling"));
     }
 
     void graphicsEngineStatusSummaryTracksNativeTilePath()
@@ -538,11 +716,19 @@ private slots:
         engine.show();
 
         GraphicsFrame frame;
-        frame.setImage(makeBayerImage(800, 600));
+        frame.addImage("image", makeBayerImage(800, 600), "Image");
         engine.setFrame(std::move(frame));
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
 
-        auto* view = engine.findChild<ImageViewWidget*>();
+        ImageViewWidget* view = nullptr;
+        for (QWidget* page : engine.findChildren<QWidget*>(QStringLiteral("GraphicsSourcePage")))
+        {
+            if (page->property("graphicsSourceId").toString() == QStringLiteral("image"))
+            {
+                view = page->findChild<ImageViewWidget*>();
+                break;
+            }
+        }
         QVERIFY(view != nullptr);
         view->setFitMode(false);
         view->setZoomFactor(1.0);
@@ -554,7 +740,9 @@ private slots:
             QStringLiteral("native-tile"));
 
         view->setFitMode(true);
-        QTRY_VERIFY(summary->property("performancePath").toString().isEmpty());
+        QTRY_COMPARE(
+            summary->property("performancePath").toString(),
+            QStringLiteral("fit-sampling"));
     }
 };
 
