@@ -20,6 +20,7 @@
 #endif
 
 #include <QApplication>
+#include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -38,13 +39,38 @@
 
 namespace
 {
-constexpr int kBayerWidth = 3840;
-constexpr int kBayerHeight = 2160;
+constexpr int kFormatWidth = 3840;
+constexpr int kFormatHeight = 2160;
+
+struct FormatScenario
+{
+    const char* label;
+    GraphicsImagePixelFormat format;
+};
+
+constexpr FormatScenario kFormatScenarios[] = {
+    {"Mono8 (direct)", GraphicsImagePixelFormat::Mono8},
+    {"Mono10 packed", GraphicsImagePixelFormat::Mono10Packed},
+    {"Mono12 packed", GraphicsImagePixelFormat::Mono12Packed},
+    {"Mono16 (direct)", GraphicsImagePixelFormat::Mono16},
+    {"Mono32", GraphicsImagePixelFormat::Mono32},
+    {"RGB24 (direct)", GraphicsImagePixelFormat::RGB24},
+    {"RGBA32", GraphicsImagePixelFormat::RGBA32},
+    {"RGB10 packed", GraphicsImagePixelFormat::RGB10Packed},
+    {"RGB48", GraphicsImagePixelFormat::RGB48},
+    {"BGRA64", GraphicsImagePixelFormat::BGRA64},
+    {"YCbCr 4:2:2", GraphicsImagePixelFormat::YCbCr422_8},
+    {"Bayer RG8", GraphicsImagePixelFormat::BayerRG8},
+    {"Bayer RG12", GraphicsImagePixelFormat::BayerRG12},
+    {"Bayer RG16", GraphicsImagePixelFormat::BayerRG16},
+    {"BiColor RGBG8", GraphicsImagePixelFormat::BiColorRGBG8},
+    {"BiColor RGBG12", GraphicsImagePixelFormat::BiColorRGBG12},
+};
 
 enum class Scenario
 {
     None,
-    Bayer,
+    Format,
     MultiSource
 };
 
@@ -116,6 +142,44 @@ void paintMono(std::uint8_t* bytes, const int width, const int height, const int
         }
     }
 }
+
+void paintPackedOrWide(
+    std::uint8_t* bytes,
+    const int width,
+    const int height,
+    const int stride,
+    const std::uint64_t index)
+{
+    const int bar = static_cast<int>((index * 24U) % static_cast<std::uint64_t>(width));
+    const int barBegin = std::clamp(bar - 64, 0, width) * stride / width;
+    const int barEnd = std::clamp(bar + 64, 0, width) * stride / width;
+    for (int y = 0; y < height; ++y)
+    {
+        std::uint8_t* const row = bytes + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
+        std::fill(row, row + stride, static_cast<std::uint8_t>((y + index * 3U) & 0xFFU));
+        std::fill(row + barBegin, row + barEnd, static_cast<std::uint8_t>(0xF0U));
+    }
+}
+
+void paintFormat(GraphicsImage& image, const std::uint64_t index)
+{
+    auto* const bytes = const_cast<std::uint8_t*>(image.data());
+    switch (image.pixelFormat)
+    {
+    case GraphicsImagePixelFormat::Mono8:
+        paintMono(bytes, image.width, image.height, image.stride, index);
+        return;
+    case GraphicsImagePixelFormat::RGB24:
+        paintRgb(bytes, image.width, image.height, image.stride, index);
+        return;
+    case GraphicsImagePixelFormat::BayerRG16:
+        paintBayer(bytes, image.width, image.height, index);
+        return;
+    default:
+        paintPackedOrWide(bytes, image.width, image.height, image.stride, index);
+        return;
+    }
+}
 }
 
 class GraphicsEngineLiveHarness final : public QWidget
@@ -135,17 +199,26 @@ public:
         auto* side = new QVBoxLayout(panel);
         side->addWidget(new QLabel(QStringLiteral("Scenarios"), panel));
 
-        m_bayerButton = new QPushButton(QStringLiteral("High-res Bayer stream"), panel);
+        m_formatCombo = new QComboBox(panel);
+        for (const FormatScenario& scenario : kFormatScenarios)
+        {
+            m_formatCombo->addItem(
+                QString::fromLatin1(scenario.label),
+                static_cast<int>(scenario.format));
+        }
+        m_formatCombo->setCurrentText(QStringLiteral("Bayer RG16"));
+        m_formatButton = new QPushButton(QStringLiteral("Selected format stream"), panel);
         m_multiButton = new QPushButton(QStringLiteral("Three 2D sources"), panel);
         m_stopButton = new QPushButton(QStringLiteral("Stop"), panel);
         m_stopButton->setEnabled(false);
-        side->addWidget(m_bayerButton);
+        side->addWidget(m_formatCombo);
+        side->addWidget(m_formatButton);
         side->addWidget(m_multiButton);
         side->addWidget(m_stopButton);
 
         auto* help = new QLabel(
             QStringLiteral(
-                "Bayer RG16 3840×2160 is submitted one frame at a time. "
+                "The selected 3840×2160 format is submitted one frame at a time. "
                 "The producer blocks until Strict admission paints the previous frame, "
                 "the same sequencing as ready().\n\n"
                 "Fit resamples that frame on the CPU. Turn Fit off and zoom to convert only the viewport tile.\n\n"
@@ -160,9 +233,9 @@ public:
         side->addStretch(1);
         root->addWidget(panel);
 
-        connect(m_bayerButton, &QPushButton::clicked, this, [this]()
+        connect(m_formatButton, &QPushButton::clicked, this, [this]()
         {
-            start(Scenario::Bayer);
+            start(Scenario::Format);
         });
         connect(m_multiButton, &QPushButton::clicked, this, [this]()
         {
@@ -206,8 +279,10 @@ private:
         m_threadDone.store(false);
         m_submitted.store(0);
         m_engine->resetPresentationStats();
-        const bool sourcesAccepted = scenario == Scenario::Bayer
-            ? m_engine->setSources({{0U, "bayer", "Bayer RG16"}})
+        m_format = static_cast<GraphicsImagePixelFormat>(m_formatCombo->currentData().toInt());
+        m_formatName = m_formatCombo->currentText();
+        const bool sourcesAccepted = scenario == Scenario::Format
+            ? m_engine->setSources({{0U, "format", m_formatName.toStdString()}})
             : m_engine->setSources({
                   {0U, "rgb", "RGB"},
                   {1U, "mono", "Mono"},
@@ -220,9 +295,9 @@ private:
         setRunning(true);
         m_worker = std::thread([this, scenario]()
         {
-            if (scenario == Scenario::Bayer)
+            if (scenario == Scenario::Format)
             {
-                runBayer();
+                runFormat(m_format, m_formatName);
             }
             else
             {
@@ -250,25 +325,27 @@ private:
 
     void setRunning(const bool running)
     {
-        m_bayerButton->setEnabled(!running);
+        m_formatCombo->setEnabled(!running);
+        m_formatButton->setEnabled(!running);
         m_multiButton->setEnabled(!running);
         m_stopButton->setEnabled(running);
     }
 
-    void runBayer()
+    void runFormat(const GraphicsImagePixelFormat format, const QString& title)
     {
         std::uint64_t index = 0;
         while (!m_stop.load())
         {
-            GraphicsImage image = makeImage(GraphicsImagePixelFormat::BayerRG16, kBayerWidth, kBayerHeight);
-            paintBayer(const_cast<std::uint8_t*>(image.data()), image.width, image.height, index);
+            GraphicsImage image = makeImage(format, kFormatWidth, kFormatHeight);
+            paintFormat(image, index);
 
             GraphicsPresentationFrame presentation;
             presentation.frameSequence = index + 1U;
-            presentation.sourceId = "bayer";
+            presentation.sourceId = "format";
             presentation.payload.metadata.frameIndex = index + 1U;
-            presentation.payload.metadata.sourceName = "bayer";
-            presentation.payload.addImage("bayer", std::move(image), "Bayer RG16", "bayer");
+            presentation.payload.metadata.sourceName = "format";
+            presentation.payload.addImage(
+                "format", std::move(image), title.toStdString(), "format");
             m_submitted.fetch_add(1);
             if (!m_engine->submitPresentationAndWait(std::move(presentation)))
             {
@@ -365,8 +442,8 @@ private:
             return;
         }
         const GraphicsPresentationStats stats = m_engine->presentationStats();
-        const QString name = m_scenario == Scenario::Bayer
-            ? QStringLiteral("Bayer RG16 %1×%2").arg(kBayerWidth).arg(kBayerHeight)
+        const QString name = m_scenario == Scenario::Format
+            ? QStringLiteral("%1 %2×%3").arg(m_formatName).arg(kFormatWidth).arg(kFormatHeight)
             : QStringLiteral("RGB / Mono / Bayer");
         m_status->setText(QStringLiteral("%1\nsubmitted %2\npresented %3\nqueued %4")
                               .arg(name)
@@ -376,7 +453,8 @@ private:
     }
 
     GraphicsEngine* m_engine = nullptr;
-    QPushButton* m_bayerButton = nullptr;
+    QComboBox* m_formatCombo = nullptr;
+    QPushButton* m_formatButton = nullptr;
     QPushButton* m_multiButton = nullptr;
     QPushButton* m_stopButton = nullptr;
     QLabel* m_status = nullptr;
@@ -386,6 +464,8 @@ private:
     std::atomic<bool> m_threadDone{true};
     std::atomic<std::uint64_t> m_submitted{0};
     Scenario m_scenario = Scenario::None;
+    GraphicsImagePixelFormat m_format = GraphicsImagePixelFormat::BayerRG16;
+    QString m_formatName = QStringLiteral("Bayer RG16");
 };
 
 int main(int argc, char* argv[])

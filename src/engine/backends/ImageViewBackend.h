@@ -75,10 +75,17 @@ public:
     /**
      * @brief Reports whether a completed native tile is currently displayed.
      * @return True only after the current source has accepted a native tile.
-     * @note Fit mode, unsupported formats, and non-native color views return false.
+     * @note Fit mode and unsupported formats return false. A channel subset stays
+     *       on this path; the tile conversion applies that color view.
      */
     [[nodiscard]] bool nativeTileDisplayed() const noexcept;
-    /** Returns true while Fit presents a downsampled native source. */
+    /**
+     * @brief Reports whether Fit is showing a downsampled native-tile source.
+     * @return True only when the source format converts through the native-tile
+     *         path and the Fit presentation is smaller than that source.
+     * @note Direct full-frame formats such as Mono8 stay false. Fit only scales
+     *       their view; it does not resample the converted image.
+     */
     [[nodiscard]] bool fitSamplingDisplayed() const noexcept;
     /**
      * @brief Returns the source rectangle of the currently displayed native tile.
@@ -156,7 +163,6 @@ private:
     [[nodiscard]] std::optional<float> rangeChannelValueAt(const QPoint& pixel) const;
     [[nodiscard]] QString rangeChannelName() const;
     [[nodiscard]] QImage fullResolutionSourceImage() const;
-    [[nodiscard]] static bool isNativeTileColorView(const ImageColorView& view);
     void normalizeNativeColorView(quint8 monoSourceBits);
     [[nodiscard]] bool canUseNativeTiles() const;
     /** Installs the native per-pixel hover provider once while tiles stay active. */

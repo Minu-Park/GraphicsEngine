@@ -331,17 +331,44 @@ struct YcbcrLookup final
     return lookup;
 }
 
+constexpr quint8 kRgbChannelMask = 0x07;
+
+[[nodiscard]] quint8 rgbWriteMask(const ImageColorView& view) noexcept
+{
+    if (view.model != ColorLayerModel::RGB)
+    {
+        return kRgbChannelMask;
+    }
+
+    const quint8 mask = static_cast<quint8>(view.mask & kRgbChannelMask);
+    return mask == 0U ? kRgbChannelMask : mask;
+}
+
+inline void writeRgb888(
+    uchar* pixel,
+    const uchar red,
+    const uchar green,
+    const uchar blue,
+    const quint8 rgbMask) noexcept
+{
+    pixel[0] = (rgbMask & 0x01U) != 0U ? red : static_cast<uchar>(0);
+    pixel[1] = (rgbMask & 0x02U) != 0U ? green : static_cast<uchar>(0);
+    pixel[2] = (rgbMask & 0x04U) != 0U ? blue : static_cast<uchar>(0);
+}
+
 inline void writeYcbcrPixel(
     uchar* destination,
     const int y,
     const int cb,
     const int cr,
-    const YcbcrLookup& lookup)
+    const YcbcrLookup& lookup,
+    const quint8 rgbMask = kRgbChannelMask)
 {
-    destination[0] = clampToByte(y + lookup.redFromCr[cr]);
-    destination[1] = clampToByte(
+    const uchar red = clampToByte(y + lookup.redFromCr[cr]);
+    const uchar green = clampToByte(
         y - ((lookup.greenFromCb[cb] + lookup.greenFromCr[cr] + 128) >> 8));
-    destination[2] = clampToByte(y + lookup.blueFromCb[cb]);
+    const uchar blue = clampToByte(y + lookup.blueFromCb[cb]);
+    writeRgb888(destination, red, green, blue, rgbMask);
     destination[3] = 255;
 }
 
@@ -459,7 +486,8 @@ inline void writeYcbcrPixel(
     const bool bgrOrder,
     const int componentCount,
     const QSize& presentationSize,
-    const int maxWorkerThreads = 0)
+    const int maxWorkerThreads = 0,
+    const quint8 rgbMask = kRgbChannelMask)
 {
     if (frame.stride * 8 < frame.width * componentBits * componentCount)
     {
@@ -493,9 +521,12 @@ inline void writeYcbcrPixel(
                 input, componentIndex + 2, componentBits, frame.bitAlignment, wordAligned);
             const auto r = bgrOrder ? third : first;
             const auto b = bgrOrder ? first : third;
-            output[x * 3] = scaleToByte(r, componentBits);
-            output[x * 3 + 1] = scaleToByte(g, componentBits);
-            output[x * 3 + 2] = scaleToByte(b, componentBits);
+            writeRgb888(
+                output + x * 3,
+                scaleToByte(r, componentBits),
+                scaleToByte(g, componentBits),
+                scaleToByte(b, componentBits),
+                rgbMask);
         }
     }
     return converted;
@@ -507,7 +538,8 @@ inline void writeYcbcrPixel(
     const bool bgrOrder,
     const int componentCount,
     const QSize& presentationSize,
-    const int maxWorkerThreads = 0)
+    const int maxWorkerThreads = 0,
+    const quint8 rgbMask = kRgbChannelMask)
 {
     const int bytesPerComponent = componentBits / 8;
     const int bytesPerPixel = bytesPerComponent * componentCount;
@@ -541,9 +573,12 @@ inline void writeYcbcrPixel(
                 pixel, 2, componentBits, GraphicsImageBitAlignment::Packed, false);
             const auto red = bgrOrder ? third : first;
             const auto blue = bgrOrder ? first : third;
-            output[x * 3] = scaleToByte(red, componentBits);
-            output[x * 3 + 1] = scaleToByte(green, componentBits);
-            output[x * 3 + 2] = scaleToByte(blue, componentBits);
+            writeRgb888(
+                output + x * 3,
+                scaleToByte(red, componentBits),
+                scaleToByte(green, componentBits),
+                scaleToByte(blue, componentBits),
+                rgbMask);
         }
     }
     return converted;
@@ -554,7 +589,8 @@ inline void writeYcbcrPixel(
     const BayerPattern pattern,
     const int componentBits,
     const QSize& presentationSize,
-    const int maxWorkerThreads = 0)
+    const int maxWorkerThreads = 0,
+    const quint8 rgbMask = kRgbChannelMask)
 {
     if (frame.stride * 8 < frame.width * componentBits)
     {
@@ -628,9 +664,7 @@ inline void writeYcbcrPixel(
                 break;
             }
 
-            output[x * 3] = red;
-            output[x * 3 + 1] = green;
-            output[x * 3 + 2] = blue;
+            writeRgb888(output + x * 3, red, green, blue, rgbMask);
         }
     }
     return converted;
@@ -641,7 +675,8 @@ inline void writeYcbcrPixel(
     const BiColorPattern pattern,
     const int componentBits,
     const QSize& presentationSize,
-    const int maxWorkerThreads = 0)
+    const int maxWorkerThreads = 0,
+    const quint8 rgbMask = kRgbChannelMask)
 {
     if (frame.stride * 8 < frame.width * componentBits)
     {
@@ -703,15 +738,22 @@ inline void writeYcbcrPixel(
                 frame.width - 1,
                 static_cast<int>(static_cast<qint64>(x) * frame.width / conversionSize.width()));
             const BayerChannel channel = biColorChannelAt(pattern, sourceX, sourceY);
-            output[x * 3] = channel == BayerChannel::Red
-                ? sample(sourceX, sourceY)
-                : averageChannel(sourceX, sourceY, BayerChannel::Red);
-            output[x * 3 + 1] = channel == BayerChannel::Green
-                ? sample(sourceX, sourceY)
-                : averageChannel(sourceX, sourceY, BayerChannel::Green);
-            output[x * 3 + 2] = channel == BayerChannel::Blue
-                ? sample(sourceX, sourceY)
-                : averageChannel(sourceX, sourceY, BayerChannel::Blue);
+            const auto channelValue = [&](const BayerChannel wanted, const quint8 bit) -> uchar
+            {
+                if ((rgbMask & bit) == 0U)
+                {
+                    return 0;
+                }
+                return channel == wanted
+                    ? sample(sourceX, sourceY)
+                    : averageChannel(sourceX, sourceY, wanted);
+            };
+            writeRgb888(
+                output + x * 3,
+                channelValue(BayerChannel::Red, 0x01U),
+                channelValue(BayerChannel::Green, 0x02U),
+                channelValue(BayerChannel::Blue, 0x04U),
+                kRgbChannelMask);
         }
     }
     return converted;
@@ -721,7 +763,8 @@ inline void writeYcbcrPixel(
     const GraphicsImage& frame,
     QImage& conversionBuffer,
     const QSize& presentationSize,
-    const int maxWorkerThreads = 0)
+    const int maxWorkerThreads = 0,
+    const quint8 rgbMask = kRgbChannelMask)
 {
     if (!frame.isValid())
     {
@@ -759,39 +802,39 @@ inline void writeYcbcrPixel(
     case GraphicsImagePixelFormat::BGR24:
         return makeImageView(frame, QImage::Format_BGR888, 3U);
     case GraphicsImagePixelFormat::RGBA32:
-        return convertInterleavedRgbImage(frame, 8, false, 4, presentationSize, maxWorkerThreads);
+        return convertInterleavedRgbImage(frame, 8, false, 4, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BGRA32:
-        return convertInterleavedRgbImage(frame, 8, true, 4, presentationSize, maxWorkerThreads);
+        return convertInterleavedRgbImage(frame, 8, true, 4, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::RGBX32:
-        return convertInterleavedRgbImage(frame, 8, false, 4, presentationSize, maxWorkerThreads);
+        return convertInterleavedRgbImage(frame, 8, false, 4, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::RGB30:
     case GraphicsImagePixelFormat::RGB10Packed:
-        return convertPackedRgbImage(frame, 10, false, 3, presentationSize, maxWorkerThreads);
+        return convertPackedRgbImage(frame, 10, false, 3, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::RGB12Packed:
-        return convertPackedRgbImage(frame, 12, false, 3, presentationSize, maxWorkerThreads);
+        return convertPackedRgbImage(frame, 12, false, 3, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::RGB14Packed:
-        return convertPackedRgbImage(frame, 14, false, 3, presentationSize, maxWorkerThreads);
+        return convertPackedRgbImage(frame, 14, false, 3, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BGR10Packed:
-        return convertPackedRgbImage(frame, 10, true, 3, presentationSize, maxWorkerThreads);
+        return convertPackedRgbImage(frame, 10, true, 3, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BGR12Packed:
-        return convertPackedRgbImage(frame, 12, true, 3, presentationSize, maxWorkerThreads);
+        return convertPackedRgbImage(frame, 12, true, 3, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BGR14Packed:
-        return convertPackedRgbImage(frame, 14, true, 3, presentationSize, maxWorkerThreads);
+        return convertPackedRgbImage(frame, 14, true, 3, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::RGBA10Packed:
     case GraphicsImagePixelFormat::RGBX10Packed:
-        return convertPackedRgbImage(frame, 10, false, 4, presentationSize, maxWorkerThreads);
+        return convertPackedRgbImage(frame, 10, false, 4, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::RGBA12Packed:
     case GraphicsImagePixelFormat::RGBX12Packed:
-        return convertPackedRgbImage(frame, 12, false, 4, presentationSize, maxWorkerThreads);
+        return convertPackedRgbImage(frame, 12, false, 4, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::RGBA14Packed:
     case GraphicsImagePixelFormat::RGBX14Packed:
-        return convertPackedRgbImage(frame, 14, false, 4, presentationSize, maxWorkerThreads);
+        return convertPackedRgbImage(frame, 14, false, 4, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BGRA10Packed:
-        return convertPackedRgbImage(frame, 10, true, 4, presentationSize, maxWorkerThreads);
+        return convertPackedRgbImage(frame, 10, true, 4, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BGRA12Packed:
-        return convertPackedRgbImage(frame, 12, true, 4, presentationSize, maxWorkerThreads);
+        return convertPackedRgbImage(frame, 12, true, 4, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BGRA14Packed:
-        return convertPackedRgbImage(frame, 14, true, 4, presentationSize, maxWorkerThreads);
+        return convertPackedRgbImage(frame, 14, true, 4, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::YCbCr422_8:
     case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY:
     {
@@ -841,7 +884,8 @@ inline void writeYcbcrPixel(
                     (sourceX & 1) != 0 ? y1 : y0,
                     cb,
                     cr,
-                    lookup);
+                    lookup,
+                    rgbMask);
             }
         };
         if (maxWorkerThreads > 0)
@@ -875,72 +919,72 @@ inline void writeYcbcrPixel(
             frame.pixelFormat == GraphicsImagePixelFormat::RGB48
             || frame.pixelFormat == GraphicsImagePixelFormat::BGR48 ? 3 : 4;
         return convertInterleavedRgbImage(
-            frame, 16, bgr, components, presentationSize, maxWorkerThreads);
+            frame, 16, bgr, components, presentationSize, maxWorkerThreads, rgbMask);
     }
     case GraphicsImagePixelFormat::BayerGR8:
-        return convertBayerImage(frame, BayerPattern::GR, 8, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::GR, 8, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerGR10:
-        return convertBayerImage(frame, BayerPattern::GR, 10, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::GR, 10, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerGR12:
-        return convertBayerImage(frame, BayerPattern::GR, 12, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::GR, 12, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerGR14:
-        return convertBayerImage(frame, BayerPattern::GR, 14, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::GR, 14, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerGR16:
-        return convertBayerImage(frame, BayerPattern::GR, 16, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::GR, 16, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerRG8:
-        return convertBayerImage(frame, BayerPattern::RG, 8, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::RG, 8, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerRG10:
-        return convertBayerImage(frame, BayerPattern::RG, 10, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::RG, 10, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerRG12:
-        return convertBayerImage(frame, BayerPattern::RG, 12, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::RG, 12, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerRG14:
-        return convertBayerImage(frame, BayerPattern::RG, 14, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::RG, 14, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerRG16:
-        return convertBayerImage(frame, BayerPattern::RG, 16, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::RG, 16, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerGB8:
-        return convertBayerImage(frame, BayerPattern::GB, 8, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::GB, 8, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerGB10:
-        return convertBayerImage(frame, BayerPattern::GB, 10, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::GB, 10, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerGB12:
-        return convertBayerImage(frame, BayerPattern::GB, 12, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::GB, 12, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerGB14:
-        return convertBayerImage(frame, BayerPattern::GB, 14, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::GB, 14, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerGB16:
-        return convertBayerImage(frame, BayerPattern::GB, 16, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::GB, 16, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerBG8:
-        return convertBayerImage(frame, BayerPattern::BG, 8, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::BG, 8, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerBG10:
-        return convertBayerImage(frame, BayerPattern::BG, 10, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::BG, 10, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerBG12:
-        return convertBayerImage(frame, BayerPattern::BG, 12, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::BG, 12, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerBG14:
-        return convertBayerImage(frame, BayerPattern::BG, 14, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::BG, 14, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BayerBG16:
-        return convertBayerImage(frame, BayerPattern::BG, 16, presentationSize, maxWorkerThreads);
+        return convertBayerImage(frame, BayerPattern::BG, 16, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BiColorRGBG8:
-        return convertBiColorImage(frame, BiColorPattern::RGBG, 8, presentationSize, maxWorkerThreads);
+        return convertBiColorImage(frame, BiColorPattern::RGBG, 8, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BiColorRGBG10:
-        return convertBiColorImage(frame, BiColorPattern::RGBG, 10, presentationSize, maxWorkerThreads);
+        return convertBiColorImage(frame, BiColorPattern::RGBG, 10, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BiColorRGBG12:
-        return convertBiColorImage(frame, BiColorPattern::RGBG, 12, presentationSize, maxWorkerThreads);
+        return convertBiColorImage(frame, BiColorPattern::RGBG, 12, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BiColorGRGB8:
-        return convertBiColorImage(frame, BiColorPattern::GRGB, 8, presentationSize, maxWorkerThreads);
+        return convertBiColorImage(frame, BiColorPattern::GRGB, 8, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BiColorGRGB10:
-        return convertBiColorImage(frame, BiColorPattern::GRGB, 10, presentationSize, maxWorkerThreads);
+        return convertBiColorImage(frame, BiColorPattern::GRGB, 10, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BiColorGRGB12:
-        return convertBiColorImage(frame, BiColorPattern::GRGB, 12, presentationSize, maxWorkerThreads);
+        return convertBiColorImage(frame, BiColorPattern::GRGB, 12, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BiColorBGRG8:
-        return convertBiColorImage(frame, BiColorPattern::BGRG, 8, presentationSize, maxWorkerThreads);
+        return convertBiColorImage(frame, BiColorPattern::BGRG, 8, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BiColorBGRG10:
-        return convertBiColorImage(frame, BiColorPattern::BGRG, 10, presentationSize, maxWorkerThreads);
+        return convertBiColorImage(frame, BiColorPattern::BGRG, 10, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BiColorBGRG12:
-        return convertBiColorImage(frame, BiColorPattern::BGRG, 12, presentationSize, maxWorkerThreads);
+        return convertBiColorImage(frame, BiColorPattern::BGRG, 12, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BiColorGBGR8:
-        return convertBiColorImage(frame, BiColorPattern::GBGR, 8, presentationSize, maxWorkerThreads);
+        return convertBiColorImage(frame, BiColorPattern::GBGR, 8, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BiColorGBGR10:
-        return convertBiColorImage(frame, BiColorPattern::GBGR, 10, presentationSize, maxWorkerThreads);
+        return convertBiColorImage(frame, BiColorPattern::GBGR, 10, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::BiColorGBGR12:
-        return convertBiColorImage(frame, BiColorPattern::GBGR, 12, presentationSize, maxWorkerThreads);
+        return convertBiColorImage(frame, BiColorPattern::GBGR, 12, presentationSize, maxWorkerThreads, rgbMask);
     default:
         return {};
     }
@@ -1120,7 +1164,8 @@ struct NativeTileLayout
     const GraphicsImage& source,
     const QRect& sourceRect,
     const QSize& presentationSize,
-    const int maxWorkerThreads)
+    const int maxWorkerThreads,
+    const quint8 rgbMask = kRgbChannelMask)
 {
     const QRect rect = normalizedNativeTileRect(source, sourceRect);
     if (!rect.isValid() || !source.storage)
@@ -1153,7 +1198,8 @@ struct NativeTileLayout
         cropped,
         conversionBuffer,
         presentationSize,
-        maxWorkerThreads);
+        maxWorkerThreads,
+        rgbMask);
 }
 
 [[nodiscard]] std::optional<GraphicsImage> copyNativeTileSource(
@@ -1230,23 +1276,38 @@ struct NativeTileLayout
     const quint8 monoSourceBits,
     const int maxWorkerThreads)
 {
+    const quint8 mask = rgbWriteMask(colorView);
     const NativeTileLayout layout = nativeTileLayout(source.pixelFormat);
+    QImage image;
     if (layout.ycbcr422)
     {
-        return convertYcbcrTile(source, sourceRect, presentationSize, maxWorkerThreads);
+        image = convertYcbcrTile(
+            source, sourceRect, presentationSize, maxWorkerThreads, mask);
     }
-
-    const std::optional<GraphicsImage> cropped = copyNativeTileSource(source, sourceRect);
-    if (!cropped.has_value())
+    else
     {
-        return {};
+        const std::optional<GraphicsImage> cropped = copyNativeTileSource(source, sourceRect);
+        if (!cropped.has_value())
+        {
+            return {};
+        }
+        QImage conversionBuffer;
+        image = convertGraphicsImageToQImage(
+            *cropped, conversionBuffer, presentationSize, maxWorkerThreads, mask);
     }
-    QImage conversionBuffer;
-    QImage image = convertGraphicsImageToQImage(
-        *cropped, conversionBuffer, presentationSize, maxWorkerThreads);
     if (image.isNull())
     {
         return {};
+    }
+
+    // A dropped RGB channel is already zero at the conversion store. Skip the
+    // second ARGB/QColor pass that would otherwise run for every tile.
+    const bool bakedRgbMask = mask != kRgbChannelMask
+        && (image.format() == QImage::Format_RGB888
+            || image.format() == QImage::Format_RGBA8888);
+    if (bakedRgbMask)
+    {
+        return image;
     }
 
     ImageDisplayTransform transform;
@@ -1268,8 +1329,8 @@ struct NativeTileLayout
     case GraphicsImagePixelFormat::Binary: return QStringLiteral("Binary");
     case GraphicsImagePixelFormat::RGB24: return QStringLiteral("RGB 24");
     case GraphicsImagePixelFormat::BGR24: return QStringLiteral("BGR 24");
-    case GraphicsImagePixelFormat::YCbCr422_8: return QStringLiteral("YCbCr 422");
-    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY: return QStringLiteral("YCbCr 422 CbYCrY");
+    case GraphicsImagePixelFormat::YCbCr422_8: return QStringLiteral("YCbCr 422 8");
+    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY: return QStringLiteral("YCbCr 422 CbYCrY 8");
     case GraphicsImagePixelFormat::RGBA32: return QStringLiteral("RGBA 32");
     case GraphicsImagePixelFormat::RGB30: return QStringLiteral("RGB 30");
     case GraphicsImagePixelFormat::RGB48: return QStringLiteral("RGB 48");
@@ -1294,26 +1355,26 @@ struct NativeTileLayout
     case GraphicsImagePixelFormat::RGBX12Packed: return QStringLiteral("RGBX 12 Packed");
     case GraphicsImagePixelFormat::RGBX14Packed: return QStringLiteral("RGBX 14 Packed");
     case GraphicsImagePixelFormat::RGBX64: return QStringLiteral("RGBX 64");
-    case GraphicsImagePixelFormat::BayerGR8:
-    case GraphicsImagePixelFormat::BayerGR10:
-    case GraphicsImagePixelFormat::BayerGR12:
-    case GraphicsImagePixelFormat::BayerGR14:
-    case GraphicsImagePixelFormat::BayerGR16: return QStringLiteral("Bayer GR");
-    case GraphicsImagePixelFormat::BayerRG8:
-    case GraphicsImagePixelFormat::BayerRG10:
-    case GraphicsImagePixelFormat::BayerRG12:
-    case GraphicsImagePixelFormat::BayerRG14:
-    case GraphicsImagePixelFormat::BayerRG16: return QStringLiteral("Bayer RG");
-    case GraphicsImagePixelFormat::BayerGB8:
-    case GraphicsImagePixelFormat::BayerGB10:
-    case GraphicsImagePixelFormat::BayerGB12:
-    case GraphicsImagePixelFormat::BayerGB14:
-    case GraphicsImagePixelFormat::BayerGB16: return QStringLiteral("Bayer GB");
-    case GraphicsImagePixelFormat::BayerBG8:
-    case GraphicsImagePixelFormat::BayerBG10:
-    case GraphicsImagePixelFormat::BayerBG12:
-    case GraphicsImagePixelFormat::BayerBG14:
-    case GraphicsImagePixelFormat::BayerBG16: return QStringLiteral("Bayer BG");
+    case GraphicsImagePixelFormat::BayerGR8: return QStringLiteral("Bayer GR 8");
+    case GraphicsImagePixelFormat::BayerGR10: return QStringLiteral("Bayer GR 10");
+    case GraphicsImagePixelFormat::BayerGR12: return QStringLiteral("Bayer GR 12");
+    case GraphicsImagePixelFormat::BayerGR14: return QStringLiteral("Bayer GR 14");
+    case GraphicsImagePixelFormat::BayerGR16: return QStringLiteral("Bayer GR 16");
+    case GraphicsImagePixelFormat::BayerRG8: return QStringLiteral("Bayer RG 8");
+    case GraphicsImagePixelFormat::BayerRG10: return QStringLiteral("Bayer RG 10");
+    case GraphicsImagePixelFormat::BayerRG12: return QStringLiteral("Bayer RG 12");
+    case GraphicsImagePixelFormat::BayerRG14: return QStringLiteral("Bayer RG 14");
+    case GraphicsImagePixelFormat::BayerRG16: return QStringLiteral("Bayer RG 16");
+    case GraphicsImagePixelFormat::BayerGB8: return QStringLiteral("Bayer GB 8");
+    case GraphicsImagePixelFormat::BayerGB10: return QStringLiteral("Bayer GB 10");
+    case GraphicsImagePixelFormat::BayerGB12: return QStringLiteral("Bayer GB 12");
+    case GraphicsImagePixelFormat::BayerGB14: return QStringLiteral("Bayer GB 14");
+    case GraphicsImagePixelFormat::BayerGB16: return QStringLiteral("Bayer GB 16");
+    case GraphicsImagePixelFormat::BayerBG8: return QStringLiteral("Bayer BG 8");
+    case GraphicsImagePixelFormat::BayerBG10: return QStringLiteral("Bayer BG 10");
+    case GraphicsImagePixelFormat::BayerBG12: return QStringLiteral("Bayer BG 12");
+    case GraphicsImagePixelFormat::BayerBG14: return QStringLiteral("Bayer BG 14");
+    case GraphicsImagePixelFormat::BayerBG16: return QStringLiteral("Bayer BG 16");
     case GraphicsImagePixelFormat::BiColorRGBG8: return QStringLiteral("BiColor RGBG 8");
     case GraphicsImagePixelFormat::BiColorRGBG10: return QStringLiteral("BiColor RGBG 10");
     case GraphicsImagePixelFormat::BiColorRGBG12: return QStringLiteral("BiColor RGBG 12");
@@ -1488,14 +1549,6 @@ void ImageViewBackend::setImage(
     refreshImageView();
 }
 
-bool ImageViewBackend::isNativeTileColorView(const ImageColorView& view)
-{
-    return (view.model == ColorLayerModel::Source && view.mask == 0U)
-        || view.model == ColorLayerModel::Mono
-        || (view.model == ColorLayerModel::RGB
-            && view.mask == ColorLayerCatalog::allMaskForModel(ColorLayerModel::RGB));
-}
-
 void ImageViewBackend::whenPresented(std::function<void()> completion)
 {
     if (!completion)
@@ -1539,12 +1592,6 @@ bool ImageViewBackend::canUseNativeTiles() const
     if (!m_nativeSourceImage.has_value()
         || !m_nativeSourceImage->isValid()
         || m_widget->isFitMode())
-    {
-        return false;
-    }
-
-    const ImageColorView view = m_colorView;
-    if (!isNativeTileColorView(view))
     {
         return false;
     }
@@ -1797,24 +1844,20 @@ void ImageViewBackend::setColorView(const ImageColorView view)
 
     if (!m_nativeTilesActive && canUseNativeTiles())
     {
-        // Returning from a non-tiled layer view must restore the native ROI
-        // path immediately. No new frame or zoom event is required.
         activateNativeTiles();
         return;
     }
 
     if (m_nativeTilesActive)
     {
-        if (isNativeTileColorView(m_colorView))
-        {
-            ++m_nativeTileGeneration;
-            requestNativeTile(
-                m_widget->visibleLogicalRect(),
-                m_widget->presentationSizeFor(m_widget->visibleLogicalRect()),
-                true);
-            return;
-        }
-        deactivateNativeTiles();
+        // The crop conversion applies the selected channels. A subset must not
+        // fall back to a full-frame convert.
+        ++m_nativeTileGeneration;
+        requestNativeTile(
+            m_widget->visibleLogicalRect(),
+            m_widget->presentationSizeFor(m_widget->visibleLogicalRect()),
+            true);
+        return;
     }
 
     m_viewTransform.setView(m_colorView);
@@ -1987,10 +2030,14 @@ QString ImageViewBackend::colorViewText() const
 
     if (m_nativeSourceImage.has_value() && m_nativeSourceImage->isValid())
     {
-        const ImageColorView view = colorView();
-        if (view.model == ColorLayerModel::Mono && view.monoSourceBits > 0U)
+        const GraphicsImage& source = *m_nativeSourceImage;
+        if ((source.pixelFormat == GraphicsImagePixelFormat::Mono16
+             || source.pixelFormat == GraphicsImagePixelFormat::Mono32)
+            && source.declaredMonoSourceBits > 0U
+            && source.declaredMonoSourceBits < static_cast<std::uint8_t>(
+                source.pixelFormat == GraphicsImagePixelFormat::Mono16 ? 16U : 32U))
         {
-            return tr("Mono %1").arg(view.monoSourceBits);
+            return tr("Mono %1").arg(source.declaredMonoSourceBits);
         }
         return nativeImageFormatText();
     }
@@ -2338,6 +2385,15 @@ bool ImageViewBackend::fitSamplingDisplayed() const noexcept
     {
         return false;
     }
+
+    // Orange marks a real conversion downsample. Direct formats such as Mono8
+    // ignore the Fit size and keep the full frame; the view only scales it.
+    const NativeTileLayout layout = nativeTileLayout(m_nativeSourceImage->pixelFormat);
+    if (layout.componentBits <= 0 || layout.componentCount <= 0)
+    {
+        return false;
+    }
+
     const QSize sourceSize(m_nativeSourceImage->width, m_nativeSourceImage->height);
     return m_widget->fitPresentationSize(sourceSize) != sourceSize;
 }

@@ -14,7 +14,7 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
-#include <QSignalSpy>
+#include <QtTest/QSignalSpy>
 #include <QStatusBar>
 #include <QTimer>
 #include <QtTest/QtTest>
@@ -48,6 +48,30 @@ GraphicsImage makeNativeImage(
 GraphicsImage makeBayerImage(const int width, const int height)
 {
     return makeNativeImage(GraphicsImagePixelFormat::BayerRG8, width, height);
+}
+
+GraphicsImage makeSolidRgba32(
+    const int width,
+    const int height,
+    const std::uint8_t red,
+    const std::uint8_t green,
+    const std::uint8_t blue)
+{
+    GraphicsImage image = makeNativeImage(GraphicsImagePixelFormat::RGBA32, width, height);
+    auto* pixels = const_cast<std::uint8_t*>(image.data());
+    for (int y = 0; y < height; ++y)
+    {
+        auto* row = pixels + static_cast<std::size_t>(y) * static_cast<std::size_t>(image.stride);
+        for (int x = 0; x < width; ++x)
+        {
+            auto* pixel = row + static_cast<std::size_t>(x) * 4U;
+            pixel[0] = red;
+            pixel[1] = green;
+            pixel[2] = blue;
+            pixel[3] = 255U;
+        }
+    }
+    return image;
 }
 
 void prepareManualZoomView(ImageViewBackend& backend)
@@ -111,24 +135,105 @@ class ImageViewBackendRoiTests final : public QObject
     Q_OBJECT
 
 private slots:
-    void supportedColorViewReactivatesNativeTiles()
+    void nativeFormatTextUsesSourceFormat_data()
+    {
+        QTest::addColumn<int>("format");
+        QTest::addColumn<int>("declaredBits");
+        QTest::addColumn<QString>("expected");
+
+        QTest::newRow("mono8")
+            << static_cast<int>(GraphicsImagePixelFormat::Mono8) << 0 << QStringLiteral("Mono 8");
+        QTest::newRow("mono10-packed")
+            << static_cast<int>(GraphicsImagePixelFormat::Mono10Packed) << 0 << QStringLiteral("Mono 10 Packed");
+        QTest::newRow("mono12-packed")
+            << static_cast<int>(GraphicsImagePixelFormat::Mono12Packed) << 0 << QStringLiteral("Mono 12 Packed");
+        QTest::newRow("mono14-packed")
+            << static_cast<int>(GraphicsImagePixelFormat::Mono14Packed) << 0 << QStringLiteral("Mono 14 Packed");
+        QTest::newRow("mono16")
+            << static_cast<int>(GraphicsImagePixelFormat::Mono16) << 0 << QStringLiteral("Mono 16");
+        QTest::newRow("mono12-in-16")
+            << static_cast<int>(GraphicsImagePixelFormat::Mono16) << 12 << QStringLiteral("Mono 12");
+        QTest::newRow("mono32")
+            << static_cast<int>(GraphicsImagePixelFormat::Mono32) << 0 << QStringLiteral("Mono 32");
+        QTest::newRow("mono24-in-32")
+            << static_cast<int>(GraphicsImagePixelFormat::Mono32) << 24 << QStringLiteral("Mono 24");
+        QTest::newRow("binary")
+            << static_cast<int>(GraphicsImagePixelFormat::Binary) << 0 << QStringLiteral("Binary");
+        QTest::newRow("ycbcr422")
+            << static_cast<int>(GraphicsImagePixelFormat::YCbCr422_8) << 0 << QStringLiteral("YCbCr 422 8");
+        QTest::newRow("ycbcr422-cbycry")
+            << static_cast<int>(GraphicsImagePixelFormat::YCbCr422_8_CbYCrY) << 0 << QStringLiteral("YCbCr 422 CbYCrY 8");
+        QTest::newRow("bayer-rg8")
+            << static_cast<int>(GraphicsImagePixelFormat::BayerRG8) << 0 << QStringLiteral("Bayer RG 8");
+        QTest::newRow("bayer-rg10")
+            << static_cast<int>(GraphicsImagePixelFormat::BayerRG10) << 0 << QStringLiteral("Bayer RG 10");
+        QTest::newRow("bayer-rg12")
+            << static_cast<int>(GraphicsImagePixelFormat::BayerRG12) << 0 << QStringLiteral("Bayer RG 12");
+        QTest::newRow("bayer-rg14")
+            << static_cast<int>(GraphicsImagePixelFormat::BayerRG14) << 0 << QStringLiteral("Bayer RG 14");
+        QTest::newRow("bayer-rg16")
+            << static_cast<int>(GraphicsImagePixelFormat::BayerRG16) << 0 << QStringLiteral("Bayer RG 16");
+    }
+
+    void nativeFormatTextUsesSourceFormat()
+    {
+        QFETCH(int, format);
+        QFETCH(int, declaredBits);
+        QFETCH(QString, expected);
+
+        for (const bool fit : {true, false})
+        {
+            ImageViewBackend backend;
+            backend.resize(160, 120);
+            backend.show();
+            backend.widget()->setFitMode(fit);
+            GraphicsImage image = makeNativeImage(
+                static_cast<GraphicsImagePixelFormat>(format), 640, 480);
+            image.declaredMonoSourceBits = static_cast<std::uint8_t>(declaredBits);
+            backend.setImage(image);
+
+            QTRY_VERIFY(!backend.widget()->image().isNull());
+            QCOMPARE(backend.colorViewText(), expected);
+        }
+    }
+
+    void partialColorViewKeepsNativeTile()
     {
         ImageViewBackend backend;
-        backend.resize(640, 480);
-        backend.show();
-        backend.widget()->setFitMode(false);
+        prepareManualZoomView(backend);
 
-        const GraphicsImage source = makeBayerImage(640, 480);
-        backend.setImage(source);
-        const QRect fullSource(QPoint(), QSize(source.width, source.height));
-        const QImage tile = makeTile(fullSource.size());
-        QVERIFY(backend.widget()->setTileImage(tile, fullSource));
+        backend.setImage(makeSolidRgba32(64, 48, 200, 40, 80));
+        QTRY_VERIFY(backend.nativeTileDisplayed());
 
         backend.setColorView({ColorLayerModel::RGB, 0x01U});
-        QVERIFY(!backend.widget()->setTileImage(tile, fullSource));
+        QTRY_VERIFY(!backend.widget()->image().isNull());
+        QTRY_COMPARE(backend.widget()->image().pixelColor(0, 0).green(), 0);
+        const QColor color = backend.widget()->image().pixelColor(0, 0);
+        QCOMPARE(color.red(), 200);
+        QCOMPARE(color.blue(), 0);
+        QVERIFY(backend.nativeTileDisplayed());
+    }
 
-        backend.setColorView({ColorLayerModel::Source, 0U});
-        QVERIFY(backend.widget()->setTileImage(tile, fullSource));
+    void bayerChannelMaskIsStoredDuringConversion()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+
+        GraphicsImage source = makeBayerImage(32, 32);
+        auto* bytes = const_cast<std::uint8_t*>(source.data());
+        for (std::size_t index = 0; index < source.size; ++index)
+        {
+            bytes[index] = 0xFF;
+        }
+        backend.setImage(source);
+        backend.setColorView({ColorLayerModel::RGB, 0x01U});
+
+        QTRY_VERIFY(!backend.widget()->image().isNull());
+        QTRY_COMPARE(backend.widget()->image().pixelColor(0, 0).green(), 0);
+        const QColor color = backend.widget()->image().pixelColor(0, 0);
+        QCOMPARE(color.red(), 255);
+        QCOMPARE(color.blue(), 0);
+        QCOMPARE(backend.widget()->image().format(), QImage::Format_RGB888);
     }
 
     void sourceGeometryChangeResetsTiledSceneBounds()
@@ -192,6 +297,19 @@ private slots:
         QVERIFY(tile.width() < 800);
         QVERIFY(tile.height() < 600);
         QCOMPARE(tile.left() % 4, 0);
+    }
+
+    void mono8FitKeepsFullFrameWithoutSamplingIndicator()
+    {
+        ImageViewBackend backend;
+        backend.resize(240, 180);
+        backend.show();
+        backend.widget()->setFitMode(true);
+
+        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::Mono8, 1280, 1024));
+        QTRY_VERIFY(backend.widget()->fitPresentationSize(QSize(1280, 1024)) != QSize(1280, 1024));
+        QVERIFY(!backend.fitSamplingDisplayed());
+        QCOMPARE(backend.widget()->image().size(), QSize(1280, 1024));
     }
 
     void directRgb24KeepsFullFramePathWithoutNativeTiles()
