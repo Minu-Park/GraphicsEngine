@@ -13,6 +13,30 @@ namespace
 {
     return std::clamp(value, 0, 255);
 }
+
+[[nodiscard]] QImage copyRgbWithChannelMask(const QImage& source, const quint8 mask)
+{
+    const int bytesPerPixel = source.format() == QImage::Format_RGB888 ? 3 : 4;
+    QImage masked(source.size(), source.format());
+    for (int y = 0; y < source.height(); ++y)
+    {
+        const auto* input = source.constScanLine(y);
+        auto* output = masked.scanLine(y);
+        for (int x = 0; x < source.width(); ++x)
+        {
+            const auto* src = input + static_cast<qsizetype>(x) * bytesPerPixel;
+            auto* dst = output + static_cast<qsizetype>(x) * bytesPerPixel;
+            dst[0] = (mask & 0x01U) != 0U ? src[0] : static_cast<uchar>(0);
+            dst[1] = (mask & 0x02U) != 0U ? src[1] : static_cast<uchar>(0);
+            dst[2] = (mask & 0x04U) != 0U ? src[2] : static_cast<uchar>(0);
+            if (bytesPerPixel == 4)
+            {
+                dst[3] = src[3];
+            }
+        }
+    }
+    return masked;
+}
 }
 
 void ImageDisplayTransform::setSourceImage(const QImage& image, const quint8 monoSourceBits)
@@ -139,6 +163,12 @@ QImage ImageDisplayTransform::displayImage()
     if (allMask != 0U && m_view.mask == allMask)
     {
         return m_sourceImage;
+    }
+    if (m_view.model == ColorLayerModel::RGB
+        && (m_sourceImage.format() == QImage::Format_RGB888
+            || m_sourceImage.format() == QImage::Format_RGBA8888))
+    {
+        return copyRgbWithChannelMask(m_sourceImage, m_view.mask);
     }
     if (m_view.model == ColorLayerModel::Mono)
     {
