@@ -2,8 +2,9 @@
  * Manual GraphicsEngine window for live-frame checks.
  *
  * One GraphicsEngine sits beside the scenario buttons. Producers run off the
- * GUI thread and submit through Strict admission, so the next frame is built
- * only after the previous frame is painted.
+ * GUI thread. Most scenarios submit through Strict admission, so the next
+ * frame is built only after the previous frame is painted; the LatestOnly
+ * fairness scenario intentionally floods one source instead.
  */
 
 #include "engine/GraphicsEngine.h"
@@ -28,11 +29,15 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <iterator>
 #include <memory>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -46,6 +51,8 @@ struct FormatScenario
 {
     const char* label;
     GraphicsImagePixelFormat format;
+    /** Producer-declared mono code width; 0 leaves the format default. */
+    std::uint8_t declaredMonoBits = 0U;
 };
 
 constexpr FormatScenario kFormatScenarios[] = {
@@ -54,6 +61,11 @@ constexpr FormatScenario kFormatScenarios[] = {
     {"Mono12 packed", GraphicsImagePixelFormat::Mono12Packed},
     {"Mono16 (direct)", GraphicsImagePixelFormat::Mono16},
     {"Mono32", GraphicsImagePixelFormat::Mono32},
+    // GE-28: an 8-bit display container must ignore a wider declared code
+    // width; a 16-bit container keeps its Mono window.
+    {"Mono8 + declared 12 bit", GraphicsImagePixelFormat::Mono8, 12U},
+    {"Mono32 + declared 12 bit", GraphicsImagePixelFormat::Mono32, 12U},
+    {"Mono16 + declared 12 bit", GraphicsImagePixelFormat::Mono16, 12U},
     {"RGB24 (direct)", GraphicsImagePixelFormat::RGB24},
     {"RGBA32", GraphicsImagePixelFormat::RGBA32},
     {"RGB10 packed", GraphicsImagePixelFormat::RGB10Packed},
@@ -71,8 +83,76 @@ enum class Scenario
 {
     None,
     Format,
-    MultiSource
+    MultiSource,
+    /** GE-47/GE-33: range resources grow and shrink; auxiliary fields carry masked stripes. */
+    RangeSources,
+    /** GE-34: each run clears the view and streams a point cloud at a new Z offset. */
+    PointCloudRestart,
+    /** GE-31: one LatestOnly source refills continuously while another updates at 2 Hz. */
+    LatestOnlyFairness
 };
+
+constexpr int kRangeWidth = 320;
+constexpr int kRangeHeight = 240;
+constexpr int kMaxRangeSources = 6;
+constexpr int kCloudSide = 200;
+
+/**
+ * Builds one organized range frame with a moving wave. Intensity and
+ * Confidence carry a masked stripe of out-of-scale values: a correct view
+ * draws it as invalid data and excludes it from automatic color ranges.
+ */
+RangeFrame makeRangeFrame(const int sourceIndex, const std::uint64_t frameIndex)
+{
+    RangeFrame frame;
+    frame.width = kRangeWidth;
+    frame.height = kRangeHeight;
+    const std::size_t count = static_cast<std::size_t>(kRangeWidth) * kRangeHeight;
+    frame.zValues.resize(count);
+    frame.intensity.resize(count);
+    frame.confidence.resize(count);
+    frame.intensityValidMask.assign(count, 1U);
+    frame.confidenceValidMask.assign(count, 1U);
+    const double phase = static_cast<double>(frameIndex) * 0.15 + sourceIndex;
+    const int stripe = static_cast<int>((frameIndex * 4U) % static_cast<std::uint64_t>(kRangeWidth));
+    for (int y = 0; y < kRangeHeight; ++y)
+    {
+        for (int x = 0; x < kRangeWidth; ++x)
+        {
+            const std::size_t index = static_cast<std::size_t>(y) * kRangeWidth + x;
+            frame.zValues[index] = static_cast<float>(
+                10.0 * std::sin(x * 0.05 + phase) + 5.0 * std::cos(y * 0.04));
+            frame.intensity[index] = static_cast<float>(100 + (x + y) % 100);
+            frame.confidence[index] = static_cast<float>(y) / kRangeHeight;
+            if (std::abs(x - stripe) < 6)
+            {
+                frame.intensity[index] = 1.0e6F;
+                frame.intensityValidMask[index] = 0U;
+                frame.confidence[index] = 1.0e6F;
+                frame.confidenceValidMask[index] = 0U;
+            }
+        }
+    }
+    return frame;
+}
+
+PointCloudData makePointCloud(const double zOffset, const std::uint64_t frameIndex)
+{
+    PointCloudData cloud;
+    cloud.xyz.reserve(static_cast<std::size_t>(kCloudSide) * kCloudSide * 3U);
+    const double phase = static_cast<double>(frameIndex) * 0.1;
+    for (int y = 0; y < kCloudSide; ++y)
+    {
+        for (int x = 0; x < kCloudSide; ++x)
+        {
+            cloud.xyz.push_back(static_cast<float>(x));
+            cloud.xyz.push_back(static_cast<float>(y));
+            cloud.xyz.push_back(static_cast<float>(
+                zOffset + 20.0 * std::sin(x * 0.06 + phase) * std::cos(y * 0.06)));
+        }
+    }
+    return cloud;
+}
 
 GraphicsImage makeImage(const GraphicsImagePixelFormat format, const int width, const int height)
 {
@@ -200,20 +280,24 @@ public:
         side->addWidget(new QLabel(QStringLiteral("Scenarios"), panel));
 
         m_formatCombo = new QComboBox(panel);
-        for (const FormatScenario& scenario : kFormatScenarios)
+        for (int index = 0; index < static_cast<int>(std::size(kFormatScenarios)); ++index)
         {
-            m_formatCombo->addItem(
-                QString::fromLatin1(scenario.label),
-                static_cast<int>(scenario.format));
+            m_formatCombo->addItem(QString::fromLatin1(kFormatScenarios[index].label), index);
         }
         m_formatCombo->setCurrentText(QStringLiteral("Bayer RG16"));
         m_formatButton = new QPushButton(QStringLiteral("Selected format stream"), panel);
         m_multiButton = new QPushButton(QStringLiteral("Three 2D sources"), panel);
+        m_rangeButton = new QPushButton(QStringLiteral("Growing range sources"), panel);
+        m_cloudButton = new QPushButton(QStringLiteral("Point cloud restart"), panel);
+        m_fairnessButton = new QPushButton(QStringLiteral("LatestOnly fast + slow"), panel);
         m_stopButton = new QPushButton(QStringLiteral("Stop"), panel);
         m_stopButton->setEnabled(false);
         side->addWidget(m_formatCombo);
         side->addWidget(m_formatButton);
         side->addWidget(m_multiButton);
+        side->addWidget(m_rangeButton);
+        side->addWidget(m_cloudButton);
+        side->addWidget(m_fairnessButton);
         side->addWidget(m_stopButton);
 
         auto* help = new QLabel(
@@ -223,7 +307,15 @@ public:
                 "the same sequencing as ready().\n\n"
                 "Fit resamples that frame on the CPU. Turn Fit off and zoom to convert only the viewport tile.\n\n"
                 "Three independent sources run at RGB 20 Hz, Mono 7 Hz, and Bayer 3 Hz. "
-                "Switch tabs and leave the pointer still while frames continue."),
+                "Switch tabs and leave the pointer still while frames continue.\n\n"
+                "Growing range sources cycles 1 to 6 range resources at 10 Hz. Hover and change "
+                "range settings while the count changes; in Surface3D, Intensity and Confidence "
+                "show a moving masked stripe that must draw black without stretching the color range.\n\n"
+                "Point cloud restart clears the view and raises Z by 100 on every start. With "
+                "FirstFrame color range, each start must re-pin the colors.\n\n"
+                "LatestOnly fast + slow floods one source while the other updates at 2 Hz; "
+                "the slow source must still be presented at 2 Hz. Status shows every "
+                "ingress outcome (presented, skipped, coalesced, stale, cancelled)."),
             panel);
         help->setWordWrap(true);
         side->addWidget(help);
@@ -240,6 +332,18 @@ public:
         connect(m_multiButton, &QPushButton::clicked, this, [this]()
         {
             start(Scenario::MultiSource);
+        });
+        connect(m_rangeButton, &QPushButton::clicked, this, [this]()
+        {
+            start(Scenario::RangeSources);
+        });
+        connect(m_cloudButton, &QPushButton::clicked, this, [this]()
+        {
+            start(Scenario::PointCloudRestart);
+        });
+        connect(m_fairnessButton, &QPushButton::clicked, this, [this]()
+        {
+            start(Scenario::LatestOnlyFairness);
         });
         connect(m_stopButton, &QPushButton::clicked, this, [this]()
         {
@@ -278,15 +382,47 @@ private:
         m_stop.store(false);
         m_threadDone.store(false);
         m_submitted.store(0);
+        m_fastApplied.store(0);
+        m_slowApplied.store(0);
+        m_slowSubmitted.store(0);
+        m_rangeSourceCount.store(0);
         m_engine->resetPresentationStats();
-        m_format = static_cast<GraphicsImagePixelFormat>(m_formatCombo->currentData().toInt());
+        const FormatScenario& selected =
+            kFormatScenarios[std::clamp(m_formatCombo->currentData().toInt(),
+                                        0,
+                                        static_cast<int>(std::size(kFormatScenarios)) - 1)];
+        m_format = selected.format;
+        m_declaredMonoBits = selected.declaredMonoBits;
         m_formatName = m_formatCombo->currentText();
-        const bool sourcesAccepted = scenario == Scenario::Format
-            ? m_engine->setSources({{0U, "format", m_formatName.toStdString()}})
-            : m_engine->setSources({
-                  {0U, "rgb", "RGB"},
-                  {1U, "mono", "Mono"},
-                  {2U, "bayer", "Bayer"}});
+        bool sourcesAccepted = true;
+        switch (scenario)
+        {
+        case Scenario::Format:
+            sourcesAccepted = m_engine->setSources({{0U, "format", m_formatName.toStdString()}});
+            break;
+        case Scenario::MultiSource:
+            sourcesAccepted = m_engine->setSources({
+                {0U, "rgb", "RGB"},
+                {1U, "mono", "Mono"},
+                {2U, "bayer", "Bayer"}});
+            break;
+        case Scenario::LatestOnlyFairness:
+            sourcesAccepted = m_engine->setSources({
+                {0U, "fast", "Fast (continuous)"},
+                {1U, "slow", "Slow (2 Hz)"}});
+            break;
+        case Scenario::RangeSources:
+            // Unnamed GraphicsFrames route through the frame path, where
+            // every range resource becomes one 2D source page.
+            break;
+        case Scenario::PointCloudRestart:
+            // Each run is a new stream; clear() must re-arm FirstFrame.
+            m_engine->clearData();
+            ++m_cloudRun;
+            break;
+        case Scenario::None:
+            return;
+        }
         if (!sourcesAccepted)
         {
             m_status->setText(QStringLiteral("Source registration failed"));
@@ -295,13 +431,25 @@ private:
         setRunning(true);
         m_worker = std::thread([this, scenario]()
         {
-            if (scenario == Scenario::Format)
+            switch (scenario)
             {
+            case Scenario::Format:
                 runFormat(m_format, m_formatName);
-            }
-            else
-            {
+                break;
+            case Scenario::MultiSource:
                 runMultiSource();
+                break;
+            case Scenario::RangeSources:
+                runRangeSources();
+                break;
+            case Scenario::PointCloudRestart:
+                runPointCloud(static_cast<double>(m_cloudRun) * 100.0);
+                break;
+            case Scenario::LatestOnlyFairness:
+                runLatestOnlyFairness();
+                break;
+            case Scenario::None:
+                break;
             }
             m_threadDone.store(true);
             QMetaObject::invokeMethod(this, [this]()
@@ -328,7 +476,101 @@ private:
         m_formatCombo->setEnabled(!running);
         m_formatButton->setEnabled(!running);
         m_multiButton->setEnabled(!running);
+        m_rangeButton->setEnabled(!running);
+        m_cloudButton->setEnabled(!running);
+        m_fairnessButton->setEnabled(!running);
         m_stopButton->setEnabled(running);
+    }
+
+    void runRangeSources()
+    {
+        std::uint64_t index = 0;
+        while (!m_stop.load())
+        {
+            // 1..6 resources, one step every 2 s: growth reallocates source
+            // entries and shrinkage removes them while pages stay retained.
+            const int count = 1 + static_cast<int>((index / 20U) % kMaxRangeSources);
+            m_rangeSourceCount.store(count);
+            GraphicsPresentationFrame presentation;
+            presentation.frameSequence = index + 1U;
+            presentation.payload.metadata.frameIndex = index + 1U;
+            for (int source = 0; source < count; ++source)
+            {
+                const std::string id = "range." + std::to_string(source);
+                presentation.payload.addRange(
+                    id, makeRangeFrame(source, index), "Range " + std::to_string(source + 1));
+            }
+            m_submitted.fetch_add(1);
+            if (!m_engine->submitPresentation(
+                std::move(presentation), GraphicsPresentationPolicy::Strict))
+            {
+                break;
+            }
+            ++index;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    }
+
+    void runPointCloud(const double zOffset)
+    {
+        std::uint64_t index = 0;
+        while (!m_stop.load())
+        {
+            GraphicsPresentationFrame presentation;
+            presentation.frameSequence = index + 1U;
+            presentation.payload.metadata.frameIndex = index + 1U;
+            presentation.payload.addPointCloud(
+                "cloud", makePointCloud(zOffset, index), "Point cloud");
+            m_submitted.fetch_add(1);
+            if (!m_engine->submitPresentation(
+                std::move(presentation), GraphicsPresentationPolicy::Strict))
+            {
+                break;
+            }
+            ++index;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    }
+
+    void runLatestOnlyFairness()
+    {
+        using clock = std::chrono::steady_clock;
+        constexpr int width = 640;
+        constexpr int height = 480;
+        std::uint64_t fastIndex = 0;
+        std::uint64_t slowIndex = 0;
+        auto nextSlow = clock::now();
+        while (!m_stop.load())
+        {
+            const auto now = clock::now();
+            if (now >= nextSlow)
+            {
+                GraphicsImage slow = makeImage(GraphicsImagePixelFormat::Mono8, width, height);
+                paintMono(const_cast<std::uint8_t*>(slow.data()), width, height, slow.stride, slowIndex * 10U);
+                GraphicsPresentationFrame presentation;
+                presentation.sourceId = "slow";
+                presentation.frameSequence = ++slowIndex;
+                presentation.payload.addImage("image", std::move(slow), "Slow");
+                presentation.onApplied = [this]() { m_slowApplied.fetch_add(1); };
+                m_slowSubmitted.fetch_add(1);
+                m_submitted.fetch_add(1);
+                (void)m_engine->submitPresentation(
+                    std::move(presentation), GraphicsPresentationPolicy::LatestOnly);
+                nextSlow = now + std::chrono::milliseconds(500);
+            }
+
+            GraphicsImage fast = makeImage(GraphicsImagePixelFormat::RGB24, width, height);
+            paintRgb(const_cast<std::uint8_t*>(fast.data()), width, height, fast.stride, fastIndex);
+            GraphicsPresentationFrame presentation;
+            presentation.sourceId = "fast";
+            presentation.frameSequence = ++fastIndex;
+            presentation.payload.addImage("image", std::move(fast), "Fast");
+            presentation.onApplied = [this]() { m_fastApplied.fetch_add(1); };
+            m_submitted.fetch_add(1);
+            (void)m_engine->submitPresentation(
+                std::move(presentation), GraphicsPresentationPolicy::LatestOnly);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
     }
 
     void runFormat(const GraphicsImagePixelFormat format, const QString& title)
@@ -337,6 +579,7 @@ private:
         while (!m_stop.load())
         {
             GraphicsImage image = makeImage(format, kFormatWidth, kFormatHeight);
+            image.declaredMonoSourceBits = m_declaredMonoBits;
             paintFormat(image, index);
 
             GraphicsPresentationFrame presentation;
@@ -347,7 +590,8 @@ private:
             presentation.payload.addImage(
                 "format", std::move(image), title.toStdString(), "format");
             m_submitted.fetch_add(1);
-            if (!m_engine->submitPresentationAndWait(std::move(presentation)))
+            if (!m_engine->submitPresentation(
+                std::move(presentation), GraphicsPresentationPolicy::Strict))
             {
                 break;
             }
@@ -382,7 +626,8 @@ private:
             presentation.payload.metadata.sourceName = sourceId;
             presentation.payload.addImage("image", std::move(image), title);
             m_submitted.fetch_add(1);
-            return m_engine->submitPresentationAndWait(std::move(presentation));
+            return m_engine->submitPresentation(
+                std::move(presentation), GraphicsPresentationPolicy::Strict);
         };
 
         while (!m_stop.load())
@@ -442,20 +687,55 @@ private:
             return;
         }
         const GraphicsPresentationStats stats = m_engine->presentationStats();
-        const QString name = m_scenario == Scenario::Format
-            ? QStringLiteral("%1 %2×%3").arg(m_formatName).arg(kFormatWidth).arg(kFormatHeight)
-            : QStringLiteral("RGB / Mono / Bayer");
-        m_status->setText(QStringLiteral("%1\nsubmitted %2\npresented %3\nqueued %4")
-                              .arg(name)
-                              .arg(m_submitted.load())
-                              .arg(stats.presented)
-                              .arg(stats.queueDepth));
+        QString name;
+        QString detail;
+        switch (m_scenario)
+        {
+        case Scenario::Format:
+            name = QStringLiteral("%1 %2×%3").arg(m_formatName).arg(kFormatWidth).arg(kFormatHeight);
+            break;
+        case Scenario::MultiSource:
+            name = QStringLiteral("RGB / Mono / Bayer");
+            break;
+        case Scenario::RangeSources:
+            name = QStringLiteral("Range sources %1×%2").arg(kRangeWidth).arg(kRangeHeight);
+            detail = QStringLiteral("\nresources %1").arg(m_rangeSourceCount.load());
+            break;
+        case Scenario::PointCloudRestart:
+            name = QStringLiteral("Point cloud run %1").arg(m_cloudRun);
+            detail = QStringLiteral("\nZ offset %1").arg(m_cloudRun * 100);
+            break;
+        case Scenario::LatestOnlyFairness:
+            name = QStringLiteral("LatestOnly fast + slow");
+            detail = QStringLiteral("\nfast presented %1\nslow presented %2 of %3")
+                         .arg(m_fastApplied.load())
+                         .arg(m_slowApplied.load())
+                         .arg(m_slowSubmitted.load());
+            break;
+        case Scenario::None:
+            break;
+        }
+        m_status->setText(
+            QStringLiteral("%1\nsubmitted %2\npresented %3 / skipped %4\ncoalesced %5\n"
+                           "stale %6 / cancelled %7\nqueued %8%9")
+                .arg(name)
+                .arg(m_submitted.load())
+                .arg(stats.presented)
+                .arg(stats.skipped)
+                .arg(stats.coalesced)
+                .arg(stats.staleDiscarded)
+                .arg(stats.cancelled)
+                .arg(stats.queueDepth)
+                .arg(detail));
     }
 
     GraphicsEngine* m_engine = nullptr;
     QComboBox* m_formatCombo = nullptr;
     QPushButton* m_formatButton = nullptr;
     QPushButton* m_multiButton = nullptr;
+    QPushButton* m_rangeButton = nullptr;
+    QPushButton* m_cloudButton = nullptr;
+    QPushButton* m_fairnessButton = nullptr;
     QPushButton* m_stopButton = nullptr;
     QLabel* m_status = nullptr;
     QTimer m_statusTimer;
@@ -463,8 +743,14 @@ private:
     std::atomic<bool> m_stop{true};
     std::atomic<bool> m_threadDone{true};
     std::atomic<std::uint64_t> m_submitted{0};
+    std::atomic<std::uint64_t> m_fastApplied{0};
+    std::atomic<std::uint64_t> m_slowApplied{0};
+    std::atomic<std::uint64_t> m_slowSubmitted{0};
+    std::atomic<int> m_rangeSourceCount{0};
+    int m_cloudRun = 0;
     Scenario m_scenario = Scenario::None;
     GraphicsImagePixelFormat m_format = GraphicsImagePixelFormat::BayerRG16;
+    std::uint8_t m_declaredMonoBits = 0U;
     QString m_formatName = QStringLiteral("Bayer RG16");
 };
 

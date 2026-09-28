@@ -1,6 +1,7 @@
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
+#include "engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.h"
 
 #include <QDataStream>
 #include <QFile>
@@ -69,7 +70,70 @@ private slots:
     void rejectsPg3dExtension();
     void exportsSupportedDerivedFormats();
     void rejectsUnsupportedFile();
+    void downsampledRangeCsvKeepsUniformGrid();
+    void rejectsTruncatedGraphicsFrame();
 };
+
+// GE-36: every retained sample must sit on the uniform offset/scale grid.
+void GraphicsSceneFileLoaderTests::downsampledRangeCsvKeepsUniformGrid()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("range.csv"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+    QByteArray csv = "Part\nFrame\n7\nY\\X,0,1,2,3,4,5\n";
+    for (int y = 0; y < 6; ++y)
+    {
+        csv += QByteArray::number(y);
+        for (int x = 0; x < 6; ++x)
+        {
+            csv += ',' + QByteArray::number(y * 10 + x);
+        }
+        csv += '\n';
+    }
+    csv += "End\n";
+    QVERIFY(file.write(csv) == csv.size());
+    file.close();
+
+    const std::optional<RangeFrame> frame = GraphicsThirdPartyRangeCsvAdapter::load(path, 16U);
+    QVERIFY(frame.has_value());
+    QCOMPARE(frame->xScale, 2.0);
+    QCOMPARE(frame->yScale, 2.0);
+    for (int row = 0; row < frame->height; ++row)
+    {
+        for (int column = 0; column < frame->width; ++column)
+        {
+            const double x = frame->xOffset + frame->xScale * column;
+            const double y = frame->yOffset + frame->yScale * row;
+            const std::size_t index = static_cast<std::size_t>(row * frame->width + column);
+            QCOMPARE(static_cast<double>(frame->zValues[index]), y * 10.0 + x);
+        }
+    }
+}
+
+// GE-45: a truncated file fails cleanly instead of allocating from its counts.
+void GraphicsSceneFileLoaderTests::rejectsTruncatedGraphicsFrame()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    GraphicsFrame frame;
+    frame.addRange("range", makeRange(), "Range");
+    frame.addPointCloud("cloud", makePointCloud(), "Cloud");
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(
+        frame, directory.filePath(QStringLiteral("frame.gfd")));
+    QVERIFY(saved.success);
+
+    QFile file(saved.filePath);
+    const qint64 fullSize = file.size();
+    QVERIFY(fullSize > 16);
+    for (const qint64 size : {fullSize - 1, fullSize / 2, qint64(16)})
+    {
+        QVERIFY(file.resize(size));
+        const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath);
+        QVERIFY2(!loaded.succeeded(), qPrintable(QStringLiteral("size %1").arg(size)));
+    }
+}
 
 void GraphicsSceneFileLoaderTests::loadsPointOnlyObj()
 {

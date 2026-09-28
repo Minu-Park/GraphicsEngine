@@ -80,13 +80,29 @@ struct GraphicsPresentationRouteToken
     }
 };
 
-/** Statistics for the bounded GraphicsEngine presentation ingress. */
+/**
+ * Statistics for the bounded GraphicsEngine presentation ingress.
+ *
+ * Every admitted input ends in exactly one outcome, so after the ingress is
+ * idle: `input == presented + skipped + coalesced + staleDiscarded + cancelled`.
+ * While frames are pending or a Strict frame is in flight, the difference is
+ * at most `queueDepth` plus the in-flight Strict frames.
+ */
 struct GraphicsPresentationStats
 {
+    /** Frames that passed shutdown and source-registry admission. */
     std::uint64_t input = 0;
+    /** LatestOnly frames replaced by a newer frame from the same source. */
     std::uint64_t coalesced = 0;
+    /** Frames applied to the visible view. */
     std::uint64_t presented = 0;
+    /** Frames whose producer route was invalidated before GUI application. */
     std::uint64_t staleDiscarded = 0;
+    /** Pending frames dropped by clear, source re-registration, or shutdown. */
+    std::uint64_t cancelled = 0;
+    /** Frames reaching the GUI that were not applied: hidden target or rejected payload. */
+    std::uint64_t skipped = 0;
+    /** Frames currently pending in the Ordered and LatestOnly slots. */
     std::uint64_t queueDepth = 0;
     std::uint64_t maxQueueDepth = 0;
 };

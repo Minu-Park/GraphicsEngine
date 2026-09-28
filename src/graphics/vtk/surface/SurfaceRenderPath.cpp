@@ -532,6 +532,9 @@ void SurfaceRenderPath::refreshLookupTable()
         const auto color = sampleRainbow(static_cast<double>(index) / 255.0);
         m_lookupTable->SetTableValue(index, color[0], color[1], color[2], 1.0);
     }
+    // Invalid auxiliary samples are written as NaN; render them with the
+    // same invalid-data color as Range2D instead of VTK's default dark red.
+    m_lookupTable->SetNanColor(kInvalidDataColor[0], kInvalidDataColor[1], kInvalidDataColor[2], 1.0);
     m_lookupTable->Build();
 }
 
@@ -746,10 +749,16 @@ void SurfaceRenderPath::updateRangeColorBuffers(const RangeFrame& frame)
 
     if (frame.intensity.size() == expected)
     {
+        // Field-specific validity: a masked auxiliary sample is not a color
+        // value and must not widen the auto range. NaN maps to the lookup
+        // table's NaN color and is skipped by scanFiniteRange().
         m_rangeIntensityScalars.resize(m_validIndices.size());
         for (std::size_t pointId = 0; pointId < m_validIndices.size(); ++pointId)
         {
-            m_rangeIntensityScalars[pointId] = frame.intensity[m_validIndices[pointId]];
+            const std::size_t index = m_validIndices[pointId];
+            m_rangeIntensityScalars[pointId] = frame.intensitySampleIsValid(index)
+                ? frame.intensity[index]
+                : std::numeric_limits<float>::quiet_NaN();
         }
     }
     else
@@ -762,7 +771,10 @@ void SurfaceRenderPath::updateRangeColorBuffers(const RangeFrame& frame)
         m_rangeConfidenceScalars.resize(m_validIndices.size());
         for (std::size_t pointId = 0; pointId < m_validIndices.size(); ++pointId)
         {
-            m_rangeConfidenceScalars[pointId] = frame.confidence[m_validIndices[pointId]];
+            const std::size_t index = m_validIndices[pointId];
+            m_rangeConfidenceScalars[pointId] = frame.confidenceSampleIsValid(index)
+                ? frame.confidence[index]
+                : std::numeric_limits<float>::quiet_NaN();
         }
     }
     else

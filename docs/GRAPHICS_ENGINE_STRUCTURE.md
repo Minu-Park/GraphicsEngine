@@ -35,7 +35,10 @@ No SDK buffer may survive its vendor callback unless the decoder creates an expl
 The ingress is the concurrency authority for live data:
 
 - Ordered keeps one pending frame, preserves FIFO order, and blocks a worker while full.
-- LatestOnly keeps one pending frame and replaces it with the newest frame.
+- LatestOnly keeps one pending frame per source, replaces it with that source's newest frame, and presents sources in the order they became pending, so a fast source cannot starve another.
+- A GUI-thread Ordered call first applies frames already queued by workers, preserving FIFO order.
+- `GraphicsPresentationStats` records exactly one outcome per admitted input: `presented`, `skipped` (hidden target or rejected payload), `coalesced`, `staleDiscarded`, or `cancelled` (dropped by clear, re-registration, or shutdown).
+- Worker-thread `setFrame()` uses Strict ingress and worker-thread `clearData()` schedules `enqueuePresentationClear()`; neither blocks on a queued GUI call. Destruction waits for worker ingress calls already in flight.
 - Strict preserves order. A non-GUI caller waits until the corresponding 2D paint or 3D render returns; a GUI-thread caller applies directly and does not block its own event loop.
 - A route token invalidates stale producer generations before admission or GUI application.
 - Shutdown rejects new frames and releases blocked waiters.

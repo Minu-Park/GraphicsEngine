@@ -337,7 +337,7 @@ void MultiSourceImageBackend::endSourceUpdate()
     SourceEntry& defaultEntry = m_sources.front();
     if (!m_updatedSourceIds.contains(defaultEntry.id)
         && (defaultEntry.latestNativeImage.has_value()
-            || defaultEntry.latestRangeFrame.has_value()))
+            || defaultEntry.latestRangeFrame != nullptr))
     {
         defaultEntry.latestNativeImage.reset();
         defaultEntry.latestRangeFrame.reset();
@@ -393,7 +393,9 @@ void MultiSourceImageBackend::setRangeFrame(const RangeFrame& frame,
     SourceEntry& entry = ensureSource(sourceId, sourceTitle);
     const bool wasDisplayable = isDisplayable(entry);
     entry.latestNativeImage.reset();
-    entry.latestRangeFrame = frame.isValid() ? std::optional<RangeFrame>(frame) : std::nullopt;
+    entry.latestRangeFrame = frame.isValid()
+        ? std::make_shared<const RangeFrame>(frame)
+        : nullptr;
     entry.latestRangeChannel = channel;
     entry.latestSourcePixelText.clear();
     entry.presentationDirty = true;
@@ -437,7 +439,7 @@ void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel)
     bool visibleRangeChanged = false;
     for (SourceEntry& entry : m_sources)
     {
-        if (!entry.latestRangeFrame.has_value() || !entry.latestRangeFrame->isValid())
+        if (entry.latestRangeFrame == nullptr || !entry.latestRangeFrame->isValid())
         {
             continue;
         }
@@ -761,7 +763,7 @@ QVector<const MultiSourceImageBackend::SourceEntry*> MultiSourceImageBackend::di
 bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
 {
     return (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
-        || (entry.latestRangeFrame.has_value() && entry.latestRangeFrame->isValid())
+        || (entry.latestRangeFrame != nullptr && entry.latestRangeFrame->isValid())
         || entry.backend->hasDisplayableImage();
 }
 
@@ -771,9 +773,9 @@ void MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry)
     {
         entry.backend->setImage(*entry.latestNativeImage, entry.latestSourcePixelText);
     }
-    else if (entry.latestRangeFrame.has_value() && entry.latestRangeFrame->isValid())
+    else if (entry.latestRangeFrame != nullptr && entry.latestRangeFrame->isValid())
     {
-        entry.backend->setRangeFrame(*entry.latestRangeFrame, entry.latestRangeChannel);
+        entry.backend->setRangeFrame(entry.latestRangeFrame, entry.latestRangeChannel);
     }
     else
     {
@@ -1095,7 +1097,7 @@ void MultiSourceImageBackend::activate(const QString& sourceId)
         && previousEntry != entry
         && ((previousEntry->latestNativeImage.has_value()
              && previousEntry->latestNativeImage->isValid())
-            || (previousEntry->latestRangeFrame.has_value()
+            || (previousEntry->latestRangeFrame != nullptr
                 && previousEntry->latestRangeFrame->isValid())))
     {
         previousEntry->backend->clearData();

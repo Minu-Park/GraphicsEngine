@@ -573,6 +573,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngine::GraphicsEngine
             Qt6::Test
             VTK::CommonCore
+            VTK::CommonDataModel
+            VTK::RenderingCore
     )
     add_test(
         NAME GraphicsEngineSurfaceRenderPathTests

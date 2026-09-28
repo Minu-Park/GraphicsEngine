@@ -50,6 +50,27 @@ constexpr quint64 kMaxBlobBytes = 1024ULL * 1024ULL * 1024ULL;
 constexpr quint64 kMaxStringBytes = 1024ULL * 1024ULL;
 constexpr quint32 kMaxResourcesPerType = 65535U;
 
+/**
+ * @brief Reports whether the stream still holds at least `bytes` unread bytes.
+ * @note Called before allocating from an untrusted count so a truncated or
+ *       crafted file fails without a large allocation. Sequential devices
+ *       without a known size are accepted and rely on the short-read check.
+ */
+bool hasUnreadBytes(const QDataStream& stream, const quint64 bytes)
+{
+    const QIODevice* device = stream.device();
+    if (device == nullptr)
+    {
+        return false;
+    }
+    if (device->isSequential())
+    {
+        return true;
+    }
+    const qint64 remaining = device->size() - device->pos();
+    return remaining >= 0 && static_cast<quint64>(remaining) >= bytes;
+}
+
 GraphicsSceneFileIO::SaveResult failure(const QString& error)
 {
     GraphicsSceneFileIO::SaveResult result;
@@ -91,7 +112,8 @@ bool readBlob(QDataStream& stream, QByteArray& data, const quint64 maxBytes)
     quint64 size = 0;
     stream >> size;
     if (stream.status() != QDataStream::Ok || size > maxBytes
-        || size > static_cast<quint64>((std::numeric_limits<int>::max)()))
+        || size > static_cast<quint64>((std::numeric_limits<int>::max)())
+        || !hasUnreadBytes(stream, size))
     {
         return false;
     }
@@ -138,7 +160,8 @@ bool readVector(QDataStream& stream, std::vector<T>& values, const std::size_t m
     stream >> count;
     if (stream.status() != QDataStream::Ok
         || count > maxElements
-        || count > static_cast<quint64>((std::numeric_limits<int>::max)()) / sizeof(T))
+        || count > static_cast<quint64>((std::numeric_limits<int>::max)()) / sizeof(T)
+        || !hasUnreadBytes(stream, count * sizeof(T)))
     {
         return false;
     }

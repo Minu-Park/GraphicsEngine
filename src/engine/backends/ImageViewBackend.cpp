@@ -89,9 +89,23 @@ constexpr int kNativeTileOpenMpThreadLimit = 0;
     return static_cast<uchar>(value >> (bitCount - 8));
 }
 
+/**
+ * @brief Returns the mono code width that selects the 16-bit Mono window.
+ * @note Only formats decoded into a Grayscale16 container may carry a declared
+ *       width above 8 bits. Mono8, Mono32, and Binary decode to Grayscale8, so
+ *       their declared width is reported as metadata only and never drives the
+ *       16-bit window reader.
+ */
 [[nodiscard]] quint8 declaredMonoSourceBitsFor(const GraphicsImage& image) noexcept
 {
-    if (image.declaredMonoSourceBits > 0U && image.declaredMonoSourceBits <= 16U)
+    const bool sixteenBitContainer =
+        image.pixelFormat == GraphicsImagePixelFormat::Mono10Packed
+        || image.pixelFormat == GraphicsImagePixelFormat::Mono12Packed
+        || image.pixelFormat == GraphicsImagePixelFormat::Mono14Packed
+        || image.pixelFormat == GraphicsImagePixelFormat::Mono16;
+    if (sixteenBitContainer
+        && image.declaredMonoSourceBits > 0U
+        && image.declaredMonoSourceBits <= 16U)
     {
         return image.declaredMonoSourceBits;
     }
@@ -1796,6 +1810,17 @@ void ImageViewBackend::handleNativeTileFinished()
 
 void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
 {
+    setRangeFrame(
+        frame.isValid() ? std::make_shared<const RangeFrame>(frame) : nullptr,
+        channel);
+}
+
+void ImageViewBackend::setRangeFrame(
+    std::shared_ptr<const RangeFrame> sharedFrame,
+    const RangeFrameChannel channel)
+{
+    static const RangeFrame kEmptyFrame;
+    const RangeFrame& frame = sharedFrame != nullptr ? *sharedFrame : kEmptyFrame;
     cancelPresentationWaiters();
     setNativeTileDisplayed(false);
     m_nativeTilesActive = false;
@@ -1815,7 +1840,7 @@ void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameCh
         return;
     }
 
-    m_rangeHoverFrame = &frame;
+    m_rangeHoverFrame = std::move(sharedFrame);
     m_rangeHoverChannel = channel;
     m_nativeHoverProviderInstalled = false;
     m_widget->setHoverTextProvider([this](const QPoint& pixel)
@@ -1887,7 +1912,8 @@ void ImageViewBackend::setRangeDisplayOptions(const RangeImageDisplayOptions& op
     m_rangeImageConverter.resetPinnedRange();
     if (m_rangeHoverFrame != nullptr)
     {
-        setRangeFrame(*m_rangeHoverFrame, m_rangeHoverChannel);
+        std::shared_ptr<const RangeFrame> frame = m_rangeHoverFrame;
+        setRangeFrame(std::move(frame), m_rangeHoverChannel);
     }
 }
 

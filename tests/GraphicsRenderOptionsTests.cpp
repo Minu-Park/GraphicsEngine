@@ -470,6 +470,37 @@ private slots:
         QCOMPARE(rangeHistogram.yField.displayName, std::string("Sample count"));
     }
 
+    // GE-29: a continuous [0, 1] float field must not inherit the integral
+    // `+1` code span, and values above the declared domain land in the last
+    // bin through a floating-point clamp.
+    void floatImageHistogramUsesDeclaredDomain()
+    {
+        QImage image(QSize(16, 1), QImage::Format_RGBA32FPx4);
+        for (int x = 0; x < image.width(); ++x)
+        {
+            image.setPixelColor(x, 0, QColor::fromRgbF(0.25F + 0.5F * x / 15.0F, 0.5F, 0.5F, 1.0F));
+        }
+        reinterpret_cast<float*>(image.scanLine(0))[0] = 4.0F; // above the declared domain
+
+        AnalysisRequest request;
+        setRectangle(request.region, image.rect());
+        request.bins = 64;
+        request.histogramBinMode = HistogramBinMode::FixedCount;
+        request.mode = AnalysisMode::Histogram;
+        const AnalysisData histogram = AnalysisDataBuilder::fromImage(image, request);
+        QVERIFY(!histogram.series.isEmpty());
+        const AnalysisSeries& red = histogram.series.front();
+        QCOMPARE(red.binEdges.front(), 0.0);
+        QCOMPARE(red.binEdges.back(), 1.0);
+        std::uint64_t total = 0U;
+        for (const std::uint64_t count : red.binCounts)
+        {
+            total += count;
+        }
+        QCOMPARE(total, std::uint64_t(16U));
+        QCOMPARE(red.binCounts.back(), std::uint64_t(1U));
+    }
+
     void rectangleProjectionUsesMeanValues()
     {
         QImage image(QSize(2, 2), QImage::Format_Grayscale8);

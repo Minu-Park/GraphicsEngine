@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Fix a use-after-free after a multi-source view gained, removed, or retyped sources and range display settings changed or the pointer hovered a range source. Each source view now shares ownership of its displayed RangeFrame.
+- Ignore a declared mono code width above 8 bits for Mono8, Mono32, and Binary images, which decode to 8-bit display data; this prevents an out-of-bounds read in the Mono window.
+- Build float-image histograms on the declared `[0, 1]` domain instead of a doubled domain, and clamp out-of-domain values in floating point before selecting a bin.
+- Exclude masked Intensity/Confidence samples from Surface3D coloring and automatic range, and draw masked or non-finite 3D scalars with the invalid-data color.
+- Re-pin the point-cloud FirstFrame range after the view is cleared, and use only finite one-component external scalars for its range.
+- Keep downsampled third-party range CSV samples on a uniform grid instead of appending an off-grid last row and column.
+- Keep the current scene when an unsupported file is selected for loading.
+- Write image and TIFF saves through a staged file and commit, so a failed save leaves an existing file unchanged.
+- Reject truncated GraphicsFrame files before allocating buffers from their stored counts.
+- Decide LatestOnly presentation re-posting under the ingress lock, removing a data race with producer threads.
+- Present LatestOnly sources in the order they became pending, so a source that refills continuously can no longer starve other registered sources. A replaced frame keeps its source's position.
+- Keep Ordered FIFO order for GUI-thread submissions: frames already queued by workers are applied first.
+- Add `cancelled` and `skipped` to `GraphicsPresentationStats`. Pending frames dropped by clear, source re-registration, or shutdown count as `cancelled`; frames for a hidden view or a rejected payload count as `skipped` instead of `presented`; dropped frames are no longer miscounted as stale. Every admitted input now has exactly one recorded outcome.
+- Route worker-thread `setFrame()` through Strict presentation ingress and worker-thread `clearData()` through `enqueuePresentationClear()`, replacing blocking queued calls that shutdown could not release. A worker `clearData()` now returns once the clear is scheduled.
+- Remove the `enqueuePresentation()` and `submitPresentationAndWait()` wrappers; call `submitPresentation()` with `GraphicsPresentationPolicy::LatestOnly` or `Strict`.
+- Make `GraphicsEngine` destruction wait for worker-thread presentation calls that already entered its ingress. Blocked Strict and Ordered producers are released and return `false` instead of locking a destroyed mutex; calls that start after destruction begins are rejected.
+- Clear the 3D view instead of throwing when an invalid RangeFrame reaches the const 3D setter.
+- Extend `GraphicsEngineLiveHarness` with review-verification scenarios for growing range sources, masked Surface3D fields, point-cloud restarts, declared mono widths, and LatestOnly source fairness.
 - Add an explicit source registry and source-aware bounded presentation ingress; one source stays in the single view, multiple sources use Tabs, and an explicit Grid choice persists.
 - Default multiple 2D resources to Tabs so only the selected source converts; preserve an explicit Grid choice across later frame revisions.
 - Keep the pointer coordinate/value readout while a live source replaces frames: native tiled sources retain their hover provider instead of clearing it on every frame.

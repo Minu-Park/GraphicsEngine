@@ -3,7 +3,9 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImageWriter>
+#include <QSaveFile>
 #include <QStringList>
+#include <QTemporaryFile>
 
 #include <algorithm>
 #include <cstdint>
@@ -154,7 +156,17 @@ GraphicsImageFileWriter::SaveResult saveWithQtWriter(
     }
 
     const QImage writableImage = imageForQtWriter(image, format);
-    QImageWriter writer(filePath, format);
+    // Write through QSaveFile so a failed or interrupted save leaves an
+    // existing destination untouched.
+    QSaveFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly))
+    {
+        result.error = file.errorString().isEmpty()
+            ? QStringLiteral("Could not open the destination image file.")
+            : file.errorString();
+        return result;
+    }
+    QImageWriter writer(&file, format);
     if (format == QByteArrayLiteral("JPEG"))
     {
         writer.setQuality(95);
@@ -171,12 +183,70 @@ GraphicsImageFileWriter::SaveResult saveWithQtWriter(
         {
             result.error = QStringLiteral("The image writer rejected the image.");
         }
+        file.cancelWriting();
+        return result;
+    }
+
+    if (!file.commit())
+    {
+        result.error = file.errorString().isEmpty()
+            ? QStringLiteral("Could not commit the destination image file.")
+            : file.errorString();
         return result;
     }
 
     result.success = true;
     return result;
 }
+
+#ifdef GRAPHICSENGINE_HAS_TIFF
+/**
+ * @brief Atomically replaces a destination with a completely written staging file.
+ * @param stagingPath Fully written temporary file in the destination directory.
+ * @param filePath Destination path.
+ * @param error Receives a failure reason.
+ * @return `true` after the destination was committed.
+ */
+bool commitStagedFile(const QString& stagingPath, const QString& filePath, QString& error)
+{
+    QFile staged(stagingPath);
+    if (!staged.open(QIODevice::ReadOnly))
+    {
+        error = QStringLiteral("Could not read the temporary image file.");
+        return false;
+    }
+    QSaveFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly))
+    {
+        error = file.errorString().isEmpty()
+            ? QStringLiteral("Could not open the destination image file.")
+            : file.errorString();
+        return false;
+    }
+    while (!staged.atEnd())
+    {
+        const QByteArray chunk = staged.read(1 << 20);
+        if (chunk.isEmpty() && staged.error() != QFileDevice::NoError)
+        {
+            error = QStringLiteral("Could not read the temporary image file.");
+            return false;
+        }
+        if (file.write(chunk) != static_cast<qint64>(chunk.size()))
+        {
+            error = QStringLiteral("Could not write the destination image file.");
+            return false;
+        }
+    }
+    if (!file.commit())
+    {
+        error = file.errorString().isEmpty()
+            ? QStringLiteral("Could not commit the destination image file.")
+            : file.errorString();
+        return false;
+    }
+    return true;
+}
+#endif
 
 #ifdef GRAPHICSENGINE_HAS_TIFF
 /**
@@ -290,7 +360,18 @@ GraphicsImageFileWriter::SaveResult saveWithLibTiff(
         return result;
     }
 
-    const QByteArray encodedPath = QFile::encodeName(filePath);
+    // libtiff writes by path. Stage beside the destination and commit only
+    // after every scanline succeeded, so a failure preserves an existing file.
+    QTemporaryFile staging(filePath + QStringLiteral(".XXXXXX"));
+    staging.setAutoRemove(true);
+    if (!staging.open())
+    {
+        result.error = QStringLiteral("Could not create a temporary TIFF file.");
+        return result;
+    }
+    const QString stagingPath = staging.fileName();
+    staging.close();
+    const QByteArray encodedPath = QFile::encodeName(stagingPath);
     TIFF* tiff = TIFFOpen(encodedPath.constData(), "w");
     if (tiff == nullptr)
     {
@@ -330,6 +411,10 @@ GraphicsImageFileWriter::SaveResult saveWithLibTiff(
     }
 
     TIFFClose(tiff);
+    if (!commitStagedFile(stagingPath, filePath, result.error))
+    {
+        return result;
+    }
     result.success = true;
     return result;
 }
