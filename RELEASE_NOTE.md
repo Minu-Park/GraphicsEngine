@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Rebuild organized surface topology when finite XYZ occupancy changes, including frames with an explicit validity mask. Reuse the occupancy buffer and remove unused height-range scans while retaining full-grid geometry and coloring.
 - Add the private Release-only `GraphicsEnginePerfTests` target (`GRAPHICSENGINE_BUILD_PERF_TESTS`, default off) with range, point-cloud, 4K image, concurrent, and ingress workloads, a JSON report, and `tests/perf/compare_perf.py` for baseline comparison.
 
 ## v1.6.0

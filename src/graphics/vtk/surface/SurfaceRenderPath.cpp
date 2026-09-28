@@ -165,40 +165,29 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
     }
 
     const std::size_t expectedPoints = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
-    const bool hasValidMask = !frame.validMask.empty();
     const bool usesExplicitCoordinates = !frame.xValues.empty() || !frame.yValues.empty();
-    std::vector<std::uint8_t> currentRenderableMask;
-    if (!hasValidMask)
-    {
-        currentRenderableMask.resize(expectedPoints, 0U);
-        for (int y = 0; y < frame.height; ++y)
-        {
-            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
-            for (int x = 0; x < frame.width; ++x)
-            {
-                const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-                currentRenderableMask[index] = isSurfacePointRenderable(frame, index, x, y) ? 1U : 0U;
-            }
-        }
-
-    }
-
     bool topologyChanged = m_cacheWidth != frame.width
         || m_cacheHeight != frame.height
-        || m_cacheHasValidMask != hasValidMask
         || m_cacheUsesExplicitCoordinates != usesExplicitCoordinates
         || m_pointIds.size() != expectedPoints
+        || m_renderableMask.size() != expectedPoints
         || m_points == nullptr
         || m_triangles == nullptr
         || m_scalars == nullptr;
 
-    if (!topologyChanged && hasValidMask)
+    // Effective occupancy includes finite XYZ even when a validity mask exists.
+    // Update the cached bytes in place so unchanged dimensions need no allocation.
+    m_renderableMask.resize(expectedPoints);
+    for (int y = 0; y < frame.height; ++y)
     {
-        topologyChanged = (m_validMask != frame.validMask);
-    }
-    else if (!topologyChanged)
-    {
-        topologyChanged = (m_renderableMask != currentRenderableMask);
+        const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
+        for (int x = 0; x < frame.width; ++x)
+        {
+            const std::size_t index = rowOffset + static_cast<std::size_t>(x);
+            const std::uint8_t renderable = isSurfacePointRenderable(frame, index, x, y) ? 1U : 0U;
+            topologyChanged |= m_renderableMask[index] != renderable;
+            m_renderableMask[index] = renderable;
+        }
     }
 
     if (topologyChanged)
@@ -215,12 +204,6 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
         m_validIndices.reserve(expectedPoints);
     }
 
-    const bool useHeightScalars = shouldUseRangeHeightScalars();
-    const bool scanScalarRange = useHeightScalars && needsScalarRangeScan();
-    bool foundValue = false;
-    double minValue = std::numeric_limits<double>::max();
-    double maxValue = std::numeric_limits<double>::lowest();
-
     if (topologyChanged)
     {
         for (int y = 0; y < frame.height; ++y)
@@ -229,10 +212,7 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
             for (int x = 0; x < frame.width; ++x)
             {
                 const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-                const bool renderable = hasValidMask
-                    ? isSurfacePointRenderable(frame, index, x, y)
-                    : currentRenderableMask[index] != 0U;
-                if (!renderable)
+                if (m_renderableMask[index] == 0U)
                 {
                     continue;
                 }
@@ -245,12 +225,6 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
                 m_scalars->InsertNextValue(static_cast<float>(worldZ));
                 m_pointIds[index] = pointId;
                 m_validIndices.push_back(index);
-                if (scanScalarRange)
-                {
-                    minValue = std::min(minValue, worldZ);
-                    maxValue = std::max(maxValue, worldZ);
-                    foundValue = true;
-                }
             }
         }
 
@@ -286,10 +260,7 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
 
         m_cacheWidth = frame.width;
         m_cacheHeight = frame.height;
-        m_cacheHasValidMask = hasValidMask;
         m_cacheUsesExplicitCoordinates = usesExplicitCoordinates;
-        m_validMask = frame.validMask;
-        m_renderableMask = std::move(currentRenderableMask);
     }
     else
     {
@@ -303,53 +274,22 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
 
         if (pointData != nullptr && scalarData != nullptr)
         {
-            if (scanScalarRange)
+            GRAPHICSENGINE_OMP_PARALLEL_FOR
+            for (vtkIdType pointId = 0; pointId < validPointCount; ++pointId)
             {
-                GRAPHICSENGINE_OMP_PARALLEL_FOR
-                for (vtkIdType pointId = 0; pointId < validPointCount; ++pointId)
-                {
-                    const std::size_t index = m_validIndices[static_cast<std::size_t>(pointId)];
-                    const int x = static_cast<int>(index % static_cast<std::size_t>(width));
-                    const int y = static_cast<int>(index / static_cast<std::size_t>(width));
-                    const double worldX = frame.heightMapXAt(index, x);
-                    const double worldY = frame.heightMapYAt(index, y);
-                    const double worldZ = frame.physicalZAt(index);
-                    const vtkIdType tupleOffset = pointId * 3;
+                const std::size_t index = m_validIndices[static_cast<std::size_t>(pointId)];
+                const int x = static_cast<int>(index % static_cast<std::size_t>(width));
+                const int y = static_cast<int>(index / static_cast<std::size_t>(width));
+                const double worldX = frame.heightMapXAt(index, x);
+                const double worldY = frame.heightMapYAt(index, y);
+                const double worldZ = frame.physicalZAt(index);
+                const vtkIdType tupleOffset = pointId * 3;
 
-                    pointData[tupleOffset] = static_cast<float>(worldX);
-                    pointData[tupleOffset + 1] = static_cast<float>(worldY);
-                    pointData[tupleOffset + 2] = static_cast<float>(worldZ);
-                    scalarData[pointId] = static_cast<float>(worldZ);
-                }
-
-                if (validPointCount > 0)
-                {
-                    const auto scalarRange = std::minmax_element(scalarData, scalarData + validPointCount);
-                    minValue = *scalarRange.first;
-                    maxValue = *scalarRange.second;
-                }
+                pointData[tupleOffset] = static_cast<float>(worldX);
+                pointData[tupleOffset + 1] = static_cast<float>(worldY);
+                pointData[tupleOffset + 2] = static_cast<float>(worldZ);
+                scalarData[pointId] = static_cast<float>(worldZ);
             }
-            else
-            {
-                GRAPHICSENGINE_OMP_PARALLEL_FOR
-                for (vtkIdType pointId = 0; pointId < validPointCount; ++pointId)
-                {
-                    const std::size_t index = m_validIndices[static_cast<std::size_t>(pointId)];
-                    const int x = static_cast<int>(index % static_cast<std::size_t>(width));
-                    const int y = static_cast<int>(index / static_cast<std::size_t>(width));
-                    const double worldX = frame.heightMapXAt(index, x);
-                    const double worldY = frame.heightMapYAt(index, y);
-                    const double worldZ = frame.physicalZAt(index);
-                    const vtkIdType tupleOffset = pointId * 3;
-
-                    pointData[tupleOffset] = static_cast<float>(worldX);
-                    pointData[tupleOffset + 1] = static_cast<float>(worldY);
-                    pointData[tupleOffset + 2] = static_cast<float>(worldZ);
-                    scalarData[pointId] = static_cast<float>(worldZ);
-                }
-            }
-
-            foundValue = scanScalarRange && validPointCount > 0;
         }
     }
 
@@ -885,17 +825,6 @@ void SurfaceRenderPath::ensureMeshHeightScalars(const std::size_t pointCount)
     }
 }
 
-bool SurfaceRenderPath::needsScalarRangeScan() const noexcept
-{
-    return m_renderOptions.scalarRangeMode == SurfaceScalarRangeMode::FrameAuto
-        || (m_renderOptions.scalarRangeMode == SurfaceScalarRangeMode::FirstFrame && !m_hasPinnedScalarRange);
-}
-
-bool SurfaceRenderPath::shouldUseRangeHeightScalars() const noexcept
-{
-    return m_renderOptions.colorMode != SurfaceColorMode::Original;
-}
-
 bool SurfaceRenderPath::shouldUseMeshRgb(const std::size_t pointCount) const noexcept
 {
     const bool hasRgb = m_meshRgb.size() == pointCount * 3U;
@@ -956,11 +885,9 @@ void SurfaceRenderPath::invalidateCache()
 {
     m_pointIds.clear();
     m_validIndices.clear();
-    m_validMask.clear();
     m_renderableMask.clear();
     m_cacheWidth = 0;
     m_cacheHeight = 0;
-    m_cacheHasValidMask = false;
     m_cacheUsesExplicitCoordinates = false;
 }
 

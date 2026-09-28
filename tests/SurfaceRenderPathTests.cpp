@@ -38,10 +38,22 @@ class SurfaceRenderPathTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void finiteOccupancyChangeRebuildsTopology_data()
+    {
+        QTest::addColumn<bool>("hasValidMask");
+        QTest::newRow("no-mask") << false;
+        QTest::newRow("explicit-mask") << true;
+    }
+
     void finiteOccupancyChangeRebuildsTopology()
     {
+        QFETCH(bool, hasValidMask);
         SurfaceRenderPath path;
         RangeFrame frame = makeFrame();
+        if (hasValidMask)
+        {
+            frame.validMask.assign(frame.zValues.size(), 1U);
+        }
 
         path.setRangeFrame(frame);
         QCOMPARE(path.polyData()->GetNumberOfPoints(), static_cast<vtkIdType>(4));

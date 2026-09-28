@@ -27,6 +27,7 @@ public:
     SurfaceRenderPath();
 
     void clear();
+    /** Updates full-grid geometry, rebuilding topology when effective XYZ validity changes. */
     void setRangeFrame(const RangeFrame& frame);
     void setSurfaceMesh(const SurfaceMeshData& mesh);
     void setSurfaceMesh(SurfaceMeshData&& mesh);
@@ -58,8 +59,6 @@ private:
     void ensureMeshHeightScalars(std::size_t pointCount);
     [[nodiscard]] const std::vector<float>* selectedRangeScalarValues() const noexcept;
     [[nodiscard]] const std::vector<float>* selectedMeshScalarValues() const noexcept;
-    [[nodiscard]] bool needsScalarRangeScan() const noexcept;
-    [[nodiscard]] bool shouldUseRangeHeightScalars() const noexcept;
     [[nodiscard]] bool shouldUseMeshRgb(std::size_t pointCount) const noexcept;
     [[nodiscard]] bool shouldUseMeshScalars(std::size_t pointCount) const noexcept;
     void setSurfaceMeshBuffers(std::vector<float>&& xyz,
@@ -71,9 +70,8 @@ private:
 private:
     std::vector<vtkIdType> m_pointIds;
     std::vector<std::size_t> m_validIndices;
-    std::vector<std::uint8_t> m_validMask;
-    // When no explicit mask is supplied, finite XYZ/Z occupancy is still part
-    // of the cached topology.  This prevents a NaN-to-finite change from
+    // Finite XYZ/Z occupancy and the optional mask define the cached topology.
+    // This prevents a NaN-to-finite change from
     // reusing a stale point/cell layout.
     std::vector<std::uint8_t> m_renderableMask;
     std::vector<float> m_meshXyz;
@@ -88,7 +86,6 @@ private:
     int m_cacheWidth = 0;
     int m_cacheHeight = 0;
     bool m_cacheUsesExplicitCoordinates = false;
-    bool m_cacheHasValidMask = false;
     bool m_usingExternalPolyData = false;
     bool m_hasPinnedScalarRange = false;
     SurfaceRenderOptions m_renderOptions;
