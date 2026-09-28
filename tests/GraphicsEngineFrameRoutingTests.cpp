@@ -1,6 +1,7 @@
 #include "engine/GraphicsEngine.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/backends/MultiSourceImageBackend.h"
+#include <QElapsedTimer>
 #include <QGraphicsView>
 #include <QImage>
 #include <QLabel>
@@ -9,7 +10,10 @@
 #include <QToolBar>
 #include <QtTest/QtTest>
 
+#include <atomic>
+#include <chrono>
 #include <string>
+#include <thread>
 #include <utility>
 
 namespace
@@ -93,7 +97,263 @@ private slots:
     void analyzesRangeFrameFromSurfaceDisplay();
     void analyzesRangeFrameFromPointCloudDisplay();
     void rejectsStandaloneMeshAnalysis();
+    void destroyingEngineReleasesBlockedProducers_data();
+    void destroyingEngineReleasesBlockedProducers();
+    void latestOnlyWorkerStressAccountsEveryInput();
+    void latestOnlyPresentsWaitingSourcesInArrivalOrder();
+    void presentationStatsAccountForEveryOutcome();
+    void guiOrderedSubmissionKeepsFifoOrder();
+    void workerSettersUseBoundedIngress();
 };
+
+// GE-30: a worker floods LatestOnly while the GUI thread drains. Under TSan
+// this exercises the re-post decision; every build checks the counters.
+void GraphicsEngineFrameRoutingTests::latestOnlyWorkerStressAccountsEveryInput()
+{
+    GraphicsEngine engine;
+    engine.resize(160, 120);
+    engine.show();
+    std::atomic<bool> stop{false};
+    std::thread producer([&engine, &stop]()
+    {
+        while (!stop.load())
+        {
+            GraphicsPresentationFrame frame;
+            frame.payload = frameForMask(1);
+            (void)engine.submitPresentation(
+                std::move(frame), GraphicsPresentationPolicy::LatestOnly);
+        }
+    });
+
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 500)
+    {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+    stop.store(true);
+    producer.join();
+    // Drain the last pending frame.
+    QTRY_COMPARE(engine.presentationStats().queueDepth, std::uint64_t(0U));
+
+    const GraphicsPresentationStats stats = engine.presentationStats();
+    QVERIFY(stats.presented > 0U);
+    QCOMPARE(stats.input,
+             stats.presented + stats.skipped + stats.coalesced
+                 + stats.staleDiscarded + stats.cancelled);
+}
+
+namespace
+{
+GraphicsPresentationFrame sourceFrame(const char* sourceId, std::function<void()> onApplied = {})
+{
+    GraphicsPresentationFrame frame;
+    frame.payload = frameForMask(1);
+    frame.sourceId = sourceId;
+    frame.onApplied = std::move(onApplied);
+    return frame;
+}
+
+bool accountsEveryInput(const GraphicsPresentationStats& stats)
+{
+    return stats.input == stats.presented + stats.skipped + stats.coalesced
+        + stats.staleDiscarded + stats.cancelled + stats.queueDepth;
+}
+}
+
+// GE-31: a source that refills after every presentation cannot starve a
+// source that was already waiting. Both key orders are checked because the
+// previous map-order drain favored whichever key the hash placed first.
+void GraphicsEngineFrameRoutingTests::latestOnlyPresentsWaitingSourcesInArrivalOrder()
+{
+    for (const auto& [fast, slow] : {std::pair{"a", "b"}, std::pair{"b", "a"}})
+    {
+        GraphicsEngine engine;
+        QVERIFY(engine.setSources({{0U, fast, fast}, {1U, slow, slow}}));
+        int fastApplied = 0;
+        int fastAppliedWhenSlowPresented = -1;
+        std::function<void()> submitFast;
+        submitFast = [&]()
+        {
+            (void)engine.submitPresentation(
+                sourceFrame(fast, [&]()
+                {
+                    ++fastApplied;
+                    if (fastApplied < 50)
+                    {
+                        submitFast();
+                    }
+                }),
+                GraphicsPresentationPolicy::LatestOnly);
+        };
+        QVERIFY(engine.submitPresentation(
+            sourceFrame(slow, [&]() { fastAppliedWhenSlowPresented = fastApplied; }),
+            GraphicsPresentationPolicy::LatestOnly));
+        submitFast();
+
+        QTRY_COMPARE(fastApplied, 50);
+        // The slow source was pending first, so it is presented first.
+        QCOMPARE(fastAppliedWhenSlowPresented, 0);
+        QVERIFY(accountsEveryInput(engine.presentationStats()));
+    }
+}
+
+// GE-38: frames dropped by source re-registration and clear are counted as
+// cancelled, frames for a hidden engine as skipped, and no dropped frame is
+// counted as stale.
+void GraphicsEngineFrameRoutingTests::presentationStatsAccountForEveryOutcome()
+{
+    GraphicsEngine engine; // Never shown: applied frames are skipped.
+    QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    QVERIFY(engine.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(engine.submitPresentation(sourceFrame("b"), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(engine.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
+    GraphicsPresentationStats stats = engine.presentationStats();
+    QCOMPARE(stats.input, std::uint64_t(3U));
+    QCOMPARE(stats.coalesced, std::uint64_t(1U));
+    QCOMPARE(stats.queueDepth, std::uint64_t(2U));
+
+    // Re-registration drops both pending frames.
+    QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    stats = engine.presentationStats();
+    QCOMPARE(stats.cancelled, std::uint64_t(2U));
+    QCOMPARE(stats.queueDepth, std::uint64_t(0U));
+
+    // Clear drops a pending frame the same way.
+    QVERIFY(engine.submitPresentation(sourceFrame("b"), GraphicsPresentationPolicy::LatestOnly));
+    engine.enqueuePresentationClear();
+    QCOMPARE(engine.presentationStats().cancelled, std::uint64_t(3U));
+
+    // A frame that reaches the hidden engine is skipped, not presented.
+    QVERIFY(engine.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
+    QTRY_COMPARE(engine.presentationStats().skipped, std::uint64_t(1U));
+    QCoreApplication::processEvents();
+
+    stats = engine.presentationStats();
+    QCOMPARE(stats.presented, std::uint64_t(0U));
+    QCOMPARE(stats.staleDiscarded, std::uint64_t(0U));
+    QCOMPARE(stats.queueDepth, std::uint64_t(0U));
+    QVERIFY(accountsEveryInput(stats));
+}
+
+// GE-38: a GUI-thread Ordered submission applies frames that workers queued
+// earlier before its own frame.
+void GraphicsEngineFrameRoutingTests::guiOrderedSubmissionKeepsFifoOrder()
+{
+    GraphicsEngine engine;
+    engine.resize(160, 120);
+    engine.show();
+    QStringList order;
+    const auto frameNamed = [&order](const QString& name)
+    {
+        GraphicsPresentationFrame frame;
+        frame.payload = frameForMask(1);
+        frame.onApplied = [&order, name]() { order.push_back(name); };
+        return frame;
+    };
+
+    // Queue one frame from a worker without letting the GUI drain it.
+    std::thread producer([&engine, &frameNamed]()
+    {
+        (void)engine.submitPresentation(frameNamed(QStringLiteral("worker")),
+                                        GraphicsPresentationPolicy::Ordered);
+    });
+    producer.join();
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
+
+    QVERIFY(engine.submitPresentation(frameNamed(QStringLiteral("gui")),
+                                      GraphicsPresentationPolicy::Ordered));
+    QCOMPARE(order, (QStringList{QStringLiteral("worker"), QStringLiteral("gui")}));
+    QCoreApplication::processEvents(); // The stale wake event finds an empty queue.
+    QCOMPARE(order.size(), 2);
+    QVERIFY(accountsEveryInput(engine.presentationStats()));
+}
+
+// GE-32: worker setFrame()/clearData() use bounded ingress. A worker
+// setFrame() is released by shutdown instead of blocking forever on a GUI
+// thread that is not processing events, and clearData() only schedules.
+void GraphicsEngineFrameRoutingTests::workerSettersUseBoundedIngress()
+{
+    GraphicsEngine engine;
+    std::atomic<bool> cleared{false};
+    std::thread clearer([&engine, &cleared]()
+    {
+        engine.clearData();
+        cleared.store(true);
+    });
+    clearer.join();
+    QVERIFY(cleared.load());
+
+    std::atomic<bool> returned{false};
+    std::thread producer([&engine, &returned]()
+    {
+        engine.setFrame(frameForMask(1));
+        returned.store(true);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const bool blockedUntilShutdown = !returned.load();
+    engine.beginPresentationShutdown();
+    producer.join();
+    QVERIFY(blockedUntilShutdown);
+    QVERIFY(returned.load());
+    // The released Strict frame is counted when its queued event is handled.
+    QCoreApplication::processEvents();
+    QCOMPARE(engine.presentationStats().cancelled, std::uint64_t(1U));
+}
+
+void GraphicsEngineFrameRoutingTests::destroyingEngineReleasesBlockedProducers_data()
+{
+    QTest::addColumn<int>("policy");
+    QTest::newRow("strict") << static_cast<int>(GraphicsPresentationPolicy::Strict);
+    QTest::newRow("ordered") << static_cast<int>(GraphicsPresentationPolicy::Ordered);
+}
+
+// GE-27: destroying the engine must wait for worker calls that entered its
+// ingress. Before the drain, a released Strict producer re-locked the
+// destroyed ingress mutex and terminated with std::system_error.
+void GraphicsEngineFrameRoutingTests::destroyingEngineReleasesBlockedProducers()
+{
+    QFETCH(int, policy);
+    const auto presentationPolicy = static_cast<GraphicsPresentationPolicy>(policy);
+
+    for (int iteration = 0; iteration < 25; ++iteration)
+    {
+        auto* engine = new GraphicsEngine();
+        std::atomic<bool> entered{false};
+        std::atomic<bool> returned{false};
+        std::atomic<bool> accepted{true};
+        std::thread producer([engine, presentationPolicy, &entered, &returned, &accepted]()
+        {
+            if (presentationPolicy == GraphicsPresentationPolicy::Ordered)
+            {
+                // Fill the one-slot Ordered queue; the GUI thread does not
+                // drain it, so the next submission applies backpressure.
+                GraphicsPresentationFrame first;
+                first.payload = frameForMask(1);
+                (void)engine->submitPresentation(std::move(first), presentationPolicy);
+            }
+            entered.store(true);
+            GraphicsPresentationFrame frame;
+            frame.payload = frameForMask(1);
+            accepted.store(engine->submitPresentation(std::move(frame), presentationPolicy));
+            returned.store(true);
+        });
+
+        while (!entered.load())
+        {
+            std::this_thread::yield();
+        }
+        // No event processing: the producer stays blocked in admission.
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const bool blockedBeforeDestruction = !returned.load();
+
+        delete engine;
+        // Join before any QVERIFY so a failure cannot abandon a joinable thread.
+        producer.join();
+        QVERIFY(blockedBeforeDestruction);
+        QVERIFY(!accepted.load());
+    }
+}
 
 void GraphicsEngineFrameRoutingTests::waitsForFullInputFpsWindowAndRestartsAfterPause()
 {
@@ -572,7 +832,7 @@ void GraphicsEngineFrameRoutingTests::validatesExplicitSourceRegistry()
     GraphicsPresentationFrame unknown;
     unknown.payload.addImage("image", graphicsImageFromQImage(image), "Image");
     unknown.sourceId = "dma.1";
-    QVERIFY(!engine.enqueuePresentation(std::move(unknown)));
+    QVERIFY(!engine.submitPresentation(std::move(unknown), GraphicsPresentationPolicy::LatestOnly));
 }
 
 void GraphicsEngineFrameRoutingTests::coalescesLatestFramesPerSource()
@@ -589,7 +849,7 @@ void GraphicsEngineFrameRoutingTests::coalescesLatestFramesPerSource()
         presentation.payload.addImage("image", graphicsImageFromQImage(image), "Image");
         presentation.payload.metadata.frameIndex = sequence;
         presentation.sourceId = sourceId;
-        return engine.enqueuePresentation(std::move(presentation));
+        return engine.submitPresentation(std::move(presentation), GraphicsPresentationPolicy::LatestOnly);
     };
 
     QVERIFY(submit("dma.0", 1U));

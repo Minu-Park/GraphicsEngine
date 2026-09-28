@@ -1674,7 +1674,10 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         {
             width = request.histogramBinWidth;
             histogramMinimum = std::floor(histogramMinimum / width) * width;
-            const double domainSpan = histogramMaximum - histogramMinimum + 1.0;
+            // Integral codes occupy [code, code + 1); a continuous field ends
+            // at its representable maximum.
+            const double domainSpan = histogramMaximum - histogramMinimum
+                + (integerChannel ? 1.0 : 0.0);
             const double requiredBinsReal = std::ceil(domainSpan / width);
             const int requiredBins = requiredBinsReal >= 65536.0
                 ? 65536
@@ -1689,7 +1692,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         {
             const double domainSpan = wideIntegerChannel
                 ? histogramMaximum - histogramMinimum + 1.0
-                : rangeMaximum - minimum + 1.0;
+                : rangeMaximum - minimum + (integerChannel ? 1.0 : 0.0);
             width = domainSpan / static_cast<double>(bins);
         }
 
@@ -1739,9 +1742,13 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
                 accumulator.add(value);
             }
 
-            int bin = static_cast<int>((value - histogramMinimum) / width);
-            bin = std::clamp(bin, 0, bins - 1);
-            ++series.binCounts[bin];
+            // Clamp in floating point: converting an out-of-range quotient to
+            // int is undefined behavior.
+            const double normalized = std::clamp(
+                (value - histogramMinimum) / width,
+                0.0,
+                static_cast<double>(bins - 1));
+            ++series.binCounts[static_cast<int>(normalized)];
         });
 
         for (int bin = 0; bin < bins; ++bin)

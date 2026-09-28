@@ -1,4 +1,5 @@
 #include "engine/backends/ImageViewBackend.h"
+#include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/GraphicsEngine.h"
 #include "engine/GraphicsImage.h"
@@ -195,6 +196,97 @@ private slots:
             QTRY_VERIFY(!backend.widget()->image().isNull());
             QCOMPARE(backend.colorViewText(), expected);
         }
+    }
+
+    void declaredMonoBitsIgnoreEightBitContainers_data()
+    {
+        QTest::addColumn<int>("format");
+        QTest::newRow("mono8") << static_cast<int>(GraphicsImagePixelFormat::Mono8);
+        QTest::newRow("mono32") << static_cast<int>(GraphicsImagePixelFormat::Mono32);
+        QTest::newRow("binary") << static_cast<int>(GraphicsImagePixelFormat::Binary);
+    }
+
+    // GE-28: these formats decode to Grayscale8. A declared 12-bit code must
+    // not enable the 16-bit Mono window, which would read each row as quint16
+    // and overrun the converted buffer.
+    void declaredMonoBitsIgnoreEightBitContainers()
+    {
+        QFETCH(int, format);
+
+        for (const bool fit : {true, false})
+        {
+            ImageViewBackend backend;
+            backend.resize(160, 120);
+            backend.show();
+            backend.widget()->setFitMode(fit);
+            GraphicsImage image = makeNativeImage(
+                static_cast<GraphicsImagePixelFormat>(format), 64, 48);
+            image.declaredMonoSourceBits = 12U;
+            backend.setImage(image);
+
+            QTRY_VERIFY(!backend.widget()->image().isNull());
+            const ImageColorView view = backend.colorView();
+            QVERIFY(!(view.model == ColorLayerModel::Mono && view.monoSourceBits > 8U));
+            QVERIFY(!backend.hasColorLayerView());
+        }
+    }
+
+    // GE-47: the backend owns the RangeFrame used for hover and redisplay, so
+    // the caller may drop or replace its reference at any time.
+    void rangeFrameOwnershipOutlivesCallerReference()
+    {
+        ImageViewBackend backend;
+        backend.resize(160, 120);
+        backend.show();
+        RangeFrame source;
+        source.width = 2;
+        source.height = 1;
+        source.zValues = {1.0F, 2.0F};
+        auto frame = std::make_shared<const RangeFrame>(source);
+        const std::weak_ptr<const RangeFrame> observed = frame;
+        backend.setRangeFrame(std::move(frame), RangeFrameChannel::Range);
+        QVERIFY(!observed.expired());
+
+        backend.setRangeDisplayOptions(RangeImageDisplayOptions{});
+        QVERIFY(!backend.widget()->image().isNull());
+        QCOMPARE(backend.analysisRangeChannel(),
+                 std::optional<RangeFrameChannel>(RangeFrameChannel::Range));
+
+        backend.clearData();
+        QVERIFY(observed.expired());
+    }
+
+    // GE-47: adding sources reallocates the multi-source entry vector and
+    // retyping a range source resets its retained frame. Neither may leave a
+    // backend reading a moved or destroyed RangeFrame.
+    void multiSourceRangeSurvivesSourceGrowthAndRetype()
+    {
+        MultiSourceImageBackend backend;
+        backend.resize(320, 240);
+        backend.show();
+        backend.setSourceLayout(GraphicsSourceLayout::Tabs);
+        RangeFrame range;
+        range.width = 8;
+        range.height = 8;
+        range.zValues.assign(64U, 1.0F);
+        backend.setRangeFrame(range, RangeFrameChannel::Range,
+                              QStringLiteral("a"), QStringLiteral("A"));
+        QTRY_VERIFY(backend.hasDisplayableImage());
+        QTest::qWait(50);
+
+        for (int index = 0; index < 32; ++index)
+        {
+            backend.setRangeFrame(range, RangeFrameChannel::Range,
+                                  QStringLiteral("s%1").arg(index),
+                                  QStringLiteral("S%1").arg(index));
+        }
+        backend.setRangeDisplayOptions(RangeImageDisplayOptions{});
+        QVERIFY(backend.analysisRangeChannel().has_value());
+
+        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::Mono8, 8, 8),
+                         QStringLiteral("a"), QStringLiteral("A"));
+        backend.setRangeDisplayOptions(RangeImageDisplayOptions{});
+        QTRY_VERIFY(backend.analysisSourceNativeImage().has_value());
     }
 
     void partialColorViewKeepsNativeTile()

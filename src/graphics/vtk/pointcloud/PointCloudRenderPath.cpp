@@ -49,6 +49,38 @@ namespace
     }
     return foundValue;
 }
+
+/**
+ * @brief Scans the finite range of a one-component external scalar array.
+ * @return False for null, multi-component, empty, or all-non-finite arrays.
+ * @note vtkDataArray::GetRange() skips NaN but keeps infinities and returns an
+ *       inverted range for empty input, which would corrupt the lookup table.
+ */
+[[nodiscard]] bool scanFiniteRange(vtkDataArray* values,
+                                   double& minValue,
+                                   double& maxValue) noexcept
+{
+    if (values == nullptr || values->GetNumberOfComponents() != 1)
+    {
+        return false;
+    }
+
+    bool foundValue = false;
+    minValue = std::numeric_limits<double>::max();
+    maxValue = std::numeric_limits<double>::lowest();
+    for (vtkIdType index = 0; index < values->GetNumberOfTuples(); ++index)
+    {
+        const double value = values->GetComponent(index, 0);
+        if (!std::isfinite(value))
+        {
+            continue;
+        }
+        minValue = std::min(minValue, value);
+        maxValue = std::max(maxValue, value);
+        foundValue = true;
+    }
+    return foundValue;
+}
 }
 
 PointCloudRenderPath::PointCloudRenderPath()
@@ -98,6 +130,9 @@ void PointCloudRenderPath::clear()
     m_boundPointCount = 0;
     m_boundHasRgb = false;
     m_usingExternalPolyData = false;
+    // A cleared view starts a new stream; FirstFrame must pin again, matching
+    // SurfaceRenderPath::clear().
+    m_hasPinnedScalarRange = false;
     resetLiveData();
 }
 
@@ -373,6 +408,7 @@ void PointCloudRenderPath::refreshLookupTable()
         const auto color = sampleRainbow(static_cast<double>(index) / 255.0);
         m_lookupTable->SetTableValue(index, color[0], color[1], color[2], 1.0);
     }
+    m_lookupTable->SetNanColor(kInvalidDataColor[0], kInvalidDataColor[1], kInvalidDataColor[2], 1.0);
     m_lookupTable->Build();
 }
 
@@ -427,7 +463,7 @@ void PointCloudRenderPath::applyMappedScalars(const std::vector<float>& values,
 void PointCloudRenderPath::applyMappedScalars(vtkDataArray* values,
                                               const RainbowRangeKey rangeKey)
 {
-    if (values == nullptr)
+    if (values == nullptr || values->GetNumberOfComponents() != 1)
     {
         applyUnavailableColor();
         return;
@@ -435,8 +471,8 @@ void PointCloudRenderPath::applyMappedScalars(vtkDataArray* values,
 
     m_data->GetPointData()->SetScalars(values);
     double range[2]{0.0, 1.0};
-    values->GetRange(range, 0);
-    applyScalarRange(range[0], range[1], true, rangeKey);
+    const bool hasValues = scanFiniteRange(values, range[0], range[1]);
+    applyScalarRange(range[0], range[1], hasValues, rangeKey);
 }
 
 void PointCloudRenderPath::applyScalarRange(const double minValue,

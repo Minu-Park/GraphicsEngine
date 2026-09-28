@@ -34,6 +34,7 @@
 #include <QStringList>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QScopeGuard>
 #include <QSurfaceFormat>
 #include <QThread>
 #include <QTimer>
@@ -90,14 +91,16 @@ constexpr QEvent::Type kOrderedPresentationEventType =
     static_cast<QEvent::Type>(QEvent::User + 12);
 constexpr std::size_t kOrderedPresentationCapacity = 1;
 
+/**
+ * Wakes the GUI thread to present the next pending LatestOnly source. Frames
+ * dropped by clear or re-registration are counted when dropped, so the event
+ * carries no generation.
+ */
 class LatestPresentationEvent final : public QEvent
 {
 public:
-    explicit LatestPresentationEvent(const std::uint64_t generation)
-        : QEvent(kLatestPresentationEventType),
-          generation(generation) {}
-
-    std::uint64_t generation = 0;
+    LatestPresentationEvent()
+        : QEvent(kLatestPresentationEventType) {}
 };
 
 class StrictPresentationEvent final : public QEvent
@@ -518,7 +521,54 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
 
 GraphicsEngine::~GraphicsEngine()
 {
+    {
+        std::lock_guard<std::mutex> lock(m_presentationMutex);
+        m_presentationDestroying = true;
+    }
+    // Releases blocked Strict waiters and Ordered producers. After this point
+    // no worker call depends on the GUI event loop, so the drain below is
+    // bounded by the time each call needs to observe shutdown and return.
     beginPresentationShutdown();
+
+    // The ingress mutex and condition variable are members; they must outlive
+    // every worker call that entered before destruction began.
+    std::unique_lock<std::mutex> lock(m_presentationMutex);
+    m_presentationQueueChanged.wait(lock, [this]()
+    {
+        return m_activeIngressCalls == 0U;
+    });
+}
+
+bool GraphicsEngine::enterIngressCall(const bool workerCall) const
+{
+    if (!workerCall)
+    {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(m_presentationMutex);
+    if (m_presentationDestroying)
+    {
+        return false;
+    }
+    ++m_activeIngressCalls;
+    return true;
+}
+
+void GraphicsEngine::exitIngressCall(const bool workerCall) const
+{
+    if (!workerCall)
+    {
+        return;
+    }
+    // Notify while holding the mutex. Once the count reaches zero, the
+    // destructor may destroy the mutex and condition variable as soon as this
+    // thread releases the lock, so nothing may touch them afterwards.
+    std::lock_guard<std::mutex> lock(m_presentationMutex);
+    if (m_activeIngressCalls > 0U)
+    {
+        --m_activeIngressCalls;
+    }
+    m_presentationQueueChanged.notify_all();
 }
 
 void GraphicsEngine::setSettingsPanelVisible(const bool visible)
@@ -588,11 +638,19 @@ bool GraphicsEngine::isViewportOnly() const noexcept
 
 void GraphicsEngine::loadFile(const QString& filePath)
 {
+    const bool imageFile = GraphicsInputFileLoader::isImageFile(filePath);
+    if (!imageFile && !GraphicsSceneFileLoader::supportsFile(filePath))
+    {
+        // Reject before clearing so an unsupported selection keeps the scene.
+        qWarning() << "GraphicsEngine cannot load the selected file format." << filePath;
+        return;
+    }
+
     // Loading a new file replaces the current scene instead of merging payloads.
     clearData();
     const std::uint64_t loadSerial = ++m_fileLoadSerial;
 
-    if (GraphicsInputFileLoader::isImageFile(filePath))
+    if (imageFile)
     {
         beginLongTask(tr("Loading image..."));
         auto* watcher = new QFutureWatcher<FileLoadResult>(this);
@@ -617,12 +675,6 @@ void GraphicsEngine::loadFile(const QString& filePath)
             result.image = GraphicsInputFileLoader::loadImage(filePath);
             return result;
         }));
-        return;
-    }
-
-    if (!GraphicsSceneFileLoader::supportsFile(filePath))
-    {
-        qWarning() << "GraphicsEngine cannot load the selected file format." << filePath;
         return;
     }
 
@@ -804,26 +856,18 @@ void GraphicsEngine::endLongTask()
 
 void GraphicsEngine::setFrame(const GraphicsFrame& frame)
 {
-    if (thread() != QThread::currentThread())
-    {
-        QMetaObject::invokeMethod(this, [this, frame]()
-        {
-            setFrame(frame);
-        }, Qt::BlockingQueuedConnection);
-        return;
-    }
-
-    applyFrame(GraphicsFrame(frame));
+    setFrame(GraphicsFrame(frame));
 }
 
 void GraphicsEngine::setFrame(GraphicsFrame&& frame)
 {
     if (thread() != QThread::currentThread())
     {
-        QMetaObject::invokeMethod(this, [this, frame = std::move(frame)]() mutable
-        {
-            setFrame(std::move(frame));
-        }, Qt::BlockingQueuedConnection);
+        // Worker calls use bounded ingress instead of a blocking queued call:
+        // shutdown releases them, and route/stat accounting applies.
+        GraphicsPresentationFrame presentation;
+        presentation.payload = std::move(frame);
+        (void)submitPresentation(std::move(presentation), GraphicsPresentationPolicy::Strict);
         return;
     }
 
@@ -889,10 +933,7 @@ bool GraphicsEngine::setSources(std::vector<GraphicsSourceDescriptor> sources)
     {
         std::lock_guard<std::mutex> lock(m_presentationMutex);
         if (m_presentationShuttingDown) return false;
-        m_orderedPresentations.clear();
-        m_latestPresentations.clear();
-        m_orderedPresentationEventPosted = false;
-        m_presentationEventPosted = false;
+        cancelPendingPresentationsLocked();
         ++m_presentationGeneration;
         m_registeredSourceTitles = titles;
         updatePresentationQueueStatsLocked();
@@ -1196,6 +1237,13 @@ bool GraphicsEngine::submitPresentation(
     GraphicsPresentationFrame&& frame,
     const GraphicsPresentationPolicy policy)
 {
+    const bool workerCall = QThread::currentThread() != thread();
+    if (!enterIngressCall(workerCall))
+    {
+        return false;
+    }
+    const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
+
     if (!frame.sourceId.empty())
     {
         const QString sourceId = QString::fromStdString(frame.sourceId);
@@ -1208,7 +1256,6 @@ bool GraphicsEngine::submitPresentation(
     if (policy == GraphicsPresentationPolicy::LatestOnly)
     {
         bool postEvent = false;
-        std::uint64_t generation = 0;
         {
             std::lock_guard<std::mutex> lock(m_presentationMutex);
             if (m_presentationShuttingDown || QCoreApplication::instance() == nullptr)
@@ -1223,16 +1270,23 @@ bool GraphicsEngine::submitPresentation(
                 return false;
             }
             const std::string sourceKey = frame.sourceId;
-            if (m_latestPresentations.find(sourceKey) != m_latestPresentations.end())
+            const auto pending = m_latestPresentations.find(sourceKey);
+            if (pending != m_latestPresentations.end())
             {
+                // Replace in place: the source keeps its FIFO position, so a
+                // fast source cannot jump ahead of sources already waiting.
                 ++m_presentationStats.coalesced;
+                pending->second = std::move(frame);
             }
-            m_latestPresentations.insert_or_assign(sourceKey, std::move(frame));
-            generation = m_presentationGeneration;
-            updatePresentationQueueStatsLocked();
-            if (!m_presentationEventPosted)
+            else
             {
-                m_presentationEventPosted = true;
+                m_latestPresentations.emplace(sourceKey, std::move(frame));
+                m_latestPresentationOrder.push_back(sourceKey);
+            }
+            updatePresentationQueueStatsLocked();
+            if (!m_latestPresentationEventPosted)
+            {
+                m_latestPresentationEventPosted = true;
                 postEvent = true;
             }
         }
@@ -1241,7 +1295,7 @@ bool GraphicsEngine::submitPresentation(
         {
             QCoreApplication::postEvent(
                 this,
-                new LatestPresentationEvent(generation),
+                new LatestPresentationEvent(),
                 Qt::LowEventPriority);
         }
         return true;
@@ -1251,6 +1305,7 @@ bool GraphicsEngine::submitPresentation(
     {
         if (QThread::currentThread() == thread())
         {
+            std::deque<GraphicsPresentationFrame> queued;
             {
                 std::lock_guard<std::mutex> lock(m_presentationMutex);
                 if (m_presentationShuttingDown)
@@ -1263,10 +1318,20 @@ bool GraphicsEngine::submitPresentation(
                     ++m_presentationStats.staleDiscarded;
                     return false;
                 }
+                // Take frames that workers queued earlier so this frame
+                // cannot overtake them. The posted wake event finds an empty
+                // queue and clears its own flag.
+                queued.swap(m_orderedPresentations);
+                updatePresentationQueueStatsLocked();
             }
+            m_presentationQueueChanged.notify_all();
 
             // GUI-thread one-shot/static submissions cannot wait for their own
-            // event loop. Applying directly preserves deterministic behavior.
+            // event loop, so the backlog and this frame are applied directly.
+            for (GraphicsPresentationFrame& earlier : queued)
+            {
+                applyPresentation(std::move(earlier));
+            }
             applyPresentation(std::move(frame));
             return true;
         }
@@ -1291,6 +1356,7 @@ bool GraphicsEngine::submitPresentation(
             }
             if (m_presentationShuttingDown)
             {
+                ++m_presentationStats.cancelled;
                 return false;
             }
             if (!frame.isRouteCurrent())
@@ -1341,24 +1407,18 @@ bool GraphicsEngine::submitPresentation(
     auto waiter = std::make_shared<GraphicsPresentationWaiter>();
     {
         std::lock_guard<std::mutex> lock(m_presentationMutex);
-        if (m_presentationShuttingDown)
+        if (m_presentationShuttingDown || QCoreApplication::instance() == nullptr)
         {
+            ++m_presentationStats.cancelled;
             return false;
         }
         m_activePresentationWaiters.insert(waiter.get());
     }
 
-    if (QCoreApplication::instance() == nullptr)
-    {
-        waiter->complete(false);
-    }
-    else
-    {
-        QCoreApplication::postEvent(
-            this,
-            new StrictPresentationEvent(std::move(frame), waiter),
-            Qt::LowEventPriority);
-    }
+    QCoreApplication::postEvent(
+        this,
+        new StrictPresentationEvent(std::move(frame), waiter),
+        Qt::LowEventPriority);
 
     const bool presented = waiter->wait();
     {
@@ -1368,22 +1428,15 @@ bool GraphicsEngine::submitPresentation(
     return presented;
 }
 
-bool GraphicsEngine::enqueuePresentation(GraphicsPresentationFrame&& frame)
-{
-    return submitPresentation(
-        std::move(frame),
-        GraphicsPresentationPolicy::LatestOnly);
-}
-
-bool GraphicsEngine::submitPresentationAndWait(GraphicsPresentationFrame&& frame)
-{
-    return submitPresentation(
-        std::move(frame),
-        GraphicsPresentationPolicy::Strict);
-}
-
 void GraphicsEngine::beginPresentationShutdown()
 {
+    const bool workerCall = QThread::currentThread() != thread();
+    if (!enterIngressCall(workerCall))
+    {
+        return; // Destruction already performs the shutdown.
+    }
+    const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
+
     {
         std::lock_guard<std::mutex> lock(m_presentationMutex);
         if (m_presentationShuttingDown)
@@ -1392,11 +1445,8 @@ void GraphicsEngine::beginPresentationShutdown()
         }
 
         m_presentationShuttingDown = true;
-        m_orderedPresentations.clear();
-        m_latestPresentations.clear();
-        m_orderedPresentationEventPosted = false;
+        cancelPendingPresentationsLocked();
         ++m_presentationGeneration;
-        updatePresentationQueueStatsLocked();
         for (GraphicsPresentationWaiter* waiter : m_activePresentationWaiters)
         {
             if (waiter != nullptr)
@@ -1410,6 +1460,13 @@ void GraphicsEngine::beginPresentationShutdown()
 
 void GraphicsEngine::enqueuePresentationClear()
 {
+    const bool workerCall = QThread::currentThread() != thread();
+    if (!enterIngressCall(workerCall))
+    {
+        return;
+    }
+    const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
+
     std::uint64_t generation = 0;
     {
         std::lock_guard<std::mutex> lock(m_presentationMutex);
@@ -1417,12 +1474,9 @@ void GraphicsEngine::enqueuePresentationClear()
         {
             return;
         }
-        m_orderedPresentations.clear();
-        m_latestPresentations.clear();
-        m_orderedPresentationEventPosted = false;
+        cancelPendingPresentationsLocked();
         ++m_presentationGeneration;
         generation = m_presentationGeneration;
-        updatePresentationQueueStatsLocked();
     }
     m_presentationQueueChanged.notify_all();
 
@@ -1445,14 +1499,40 @@ void GraphicsEngine::enqueuePresentationClear()
     }, Qt::QueuedConnection);
 }
 
+void GraphicsEngine::cancelPendingPresentationsLocked()
+{
+    m_presentationStats.cancelled += static_cast<std::uint64_t>(m_orderedPresentations.size())
+        + static_cast<std::uint64_t>(m_latestPresentations.size());
+    m_orderedPresentations.clear();
+    m_latestPresentations.clear();
+    m_latestPresentationOrder.clear();
+    // Posted-event flags stay set: their queued wake events find empty queues
+    // and clear the flags, so no redundant wake event is posted.
+    updatePresentationQueueStatsLocked();
+}
+
 GraphicsPresentationStats GraphicsEngine::presentationStats() const
 {
+    const bool workerCall = QThread::currentThread() != thread();
+    if (!enterIngressCall(workerCall))
+    {
+        return {};
+    }
+    const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
+
     std::lock_guard<std::mutex> lock(m_presentationMutex);
     return m_presentationStats;
 }
 
 void GraphicsEngine::resetPresentationStats()
 {
+    const bool workerCall = QThread::currentThread() != thread();
+    if (!enterIngressCall(workerCall))
+    {
+        return;
+    }
+    const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
+
     std::lock_guard<std::mutex> lock(m_presentationMutex);
     m_presentationStats = {};
     updatePresentationQueueStatsLocked();
@@ -1525,18 +1605,21 @@ void GraphicsEngine::applyPresentation(
         return;
     }
 
-    const bool completionArmed = applyPresentationPayload(std::move(frame));
+    const bool applied = applyPresentationPayload(std::move(frame));
     {
         std::lock_guard<std::mutex> lock(m_presentationMutex);
-        ++m_presentationStats.presented;
+        ++(applied ? m_presentationStats.presented : m_presentationStats.skipped);
     }
     if (!waiter)
     {
         return;
     }
 
-    if (!completionArmed)
+    if (!applied)
     {
+        // The Strict producer's contract is unchanged: a hidden or rejected
+        // frame completes as accepted so acquisition does not stop; only the
+        // statistics distinguish it from a rendered frame.
         waiter->complete(true);
         return;
     }
@@ -1556,6 +1639,7 @@ bool GraphicsEngine::event(QEvent* event)
             std::lock_guard<std::mutex> lock(m_presentationMutex);
             if (m_presentationShuttingDown)
             {
+                ++m_presentationStats.cancelled;
                 if (presentationEvent->waiter)
                 {
                     presentationEvent->waiter->complete(false);
@@ -1611,7 +1695,9 @@ bool GraphicsEngine::event(QEvent* event)
     if (event != nullptr && event->type() == kLatestPresentationEventType)
     {
         std::optional<GraphicsPresentationFrame> frame;
-        bool staleDiscarded = false;
+        // Producers write the posted flag under the mutex, so the re-post
+        // decision must be captured before unlocking.
+        bool postNextEvent = false;
         {
             std::lock_guard<std::mutex> lock(m_presentationMutex);
             if (m_presentationShuttingDown)
@@ -1619,19 +1705,20 @@ bool GraphicsEngine::event(QEvent* event)
                 return true;
             }
 
-            const auto* latestEvent = static_cast<LatestPresentationEvent*>(event);
-            staleDiscarded = latestEvent->generation != m_presentationGeneration;
-            if (staleDiscarded)
+            // Present the source that has waited longest (MS-03 round-robin).
+            if (!m_latestPresentationOrder.empty())
             {
-                ++m_presentationStats.staleDiscarded;
+                const std::string sourceKey = std::move(m_latestPresentationOrder.front());
+                m_latestPresentationOrder.pop_front();
+                const auto pending = m_latestPresentations.find(sourceKey);
+                if (pending != m_latestPresentations.end())
+                {
+                    frame = std::move(pending->second);
+                    m_latestPresentations.erase(pending);
+                }
             }
-            if (!m_latestPresentations.empty())
-            {
-                auto first = m_latestPresentations.begin();
-                frame = std::move(first->second);
-                m_latestPresentations.erase(first);
-            }
-            m_presentationEventPosted = !m_latestPresentations.empty();
+            m_latestPresentationEventPosted = !m_latestPresentationOrder.empty();
+            postNextEvent = m_latestPresentationEventPosted;
             updatePresentationQueueStatsLocked();
         }
 
@@ -1639,14 +1726,13 @@ bool GraphicsEngine::event(QEvent* event)
         {
             applyPresentation(std::move(*frame));
         }
-        if (m_presentationEventPosted)
+        if (postNextEvent)
         {
             QCoreApplication::postEvent(
                 this,
-                new LatestPresentationEvent(m_presentationGeneration),
+                new LatestPresentationEvent(),
                 Qt::LowEventPriority);
         }
-        Q_UNUSED(staleDiscarded);
         return true;
     }
 
@@ -1774,10 +1860,8 @@ void GraphicsEngine::clearData()
 {
     if (thread() != QThread::currentThread())
     {
-        QMetaObject::invokeMethod(this, [this]()
-        {
-            clearData();
-        }, Qt::BlockingQueuedConnection);
+        // Schedules the clear through ingress; never blocks on the GUI thread.
+        enqueuePresentationClear();
         return;
     }
 

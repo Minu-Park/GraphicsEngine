@@ -145,6 +145,14 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
 
 void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
 {
+    // Match the rvalue overload: VtkViewWidget throws for an invalid frame,
+    // and an exception must not escape into the Qt event loop.
+    if (!frame.isValid())
+    {
+        clearData();
+        return;
+    }
+
     // Structured range data enters the 3D backend as a surface reconstruction request.
     cancelGeometryLoad();
     m_loadedSourcePolyData = nullptr;

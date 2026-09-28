@@ -13,6 +13,7 @@
 #include <QVector>
 #include <QWidget>
 
+#include <memory>
 #include <optional>
 #include <functional>
 #include <deque>
@@ -137,7 +138,9 @@ private:
         QLabel* titleLabel = nullptr;
         ImageViewBackend* backend = nullptr;
         std::optional<GraphicsImage> latestNativeImage;
-        std::optional<RangeFrame> latestRangeFrame;
+        // Shared with the source backend so a QVector reallocation or entry
+        // reset cannot invalidate the frame used for hover and redisplay.
+        std::shared_ptr<const RangeFrame> latestRangeFrame;
         RangeFrameChannel latestRangeChannel = RangeFrameChannel::Range;
         QString latestSourcePixelText;
         bool presentationDirty = false;

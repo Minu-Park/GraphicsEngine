@@ -92,7 +92,11 @@ int sampledDimension(const int dimension, const int stride) noexcept
     {
         return dimension;
     }
-    return (dimension - 1) / stride + 1 + ((dimension - 1) % stride != 0 ? 1 : 0);
+    // Keep a uniform grid. The output geometry is described by one offset and
+    // one scale per axis, so an extra non-stride edge sample would be placed
+    // at the wrong coordinate. Up to stride - 1 trailing source samples are
+    // omitted instead.
+    return (dimension - 1) / stride + 1;
 }
 
 struct SamplingPlan
@@ -268,9 +272,13 @@ std::optional<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
         {
             break;
         }
-        if (sourceRow % sampling.rowStride != 0 && sourceRow != layout.height - 1)
+        if (sourceRow % sampling.rowStride != 0)
         {
             continue;
+        }
+        if (outputRow >= frame.height)
+        {
+            break;
         }
 
         const QStringList values = splitCsvLine(line);

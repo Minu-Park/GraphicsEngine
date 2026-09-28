@@ -1,8 +1,14 @@
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QImage>
+
+#ifndef Q_OS_WIN
+#include <unistd.h>
+#endif
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -166,6 +172,70 @@ private slots:
         QVERIFY(!result.success);
         QVERIFY(result.error.contains(QStringLiteral("Unsupported image extension")));
         QVERIFY(!QFileInfo::exists(path));
+    }
+
+    // GE-44: saves are staged and committed, so replacing a file leaves no
+    // temporary siblings and a save that cannot stage keeps the old file.
+    void savesAtomicallyOverExistingFile()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        for (const QString& extension : {QStringLiteral("png"), QStringLiteral("tiff")})
+        {
+            if (!GraphicsImageFileWriter::isSupportedExtension(extension))
+            {
+                continue;
+            }
+            const QString path = directory.filePath(QStringLiteral("atomic.%1").arg(extension));
+            QVERIFY(GraphicsImageFileWriter::saveImage(makeGray16Image(), path).success);
+            const GraphicsImageFileWriter::SaveResult replaced =
+                GraphicsImageFileWriter::saveImage(makeRgbImage(), path);
+            QVERIFY2(replaced.success, qPrintable(replaced.error));
+            QCOMPARE(GraphicsInputFileLoader::loadImage(path).size(), makeRgbImage().size());
+        }
+        QCOMPARE(QDir(directory.path()).entryList(QDir::Files).size(),
+                 static_cast<qsizetype>(
+                     (GraphicsImageFileWriter::isSupportedExtension(QStringLiteral("png")) ? 1 : 0)
+                     + (GraphicsImageFileWriter::isSupportedExtension(QStringLiteral("tiff")) ? 1 : 0)));
+    }
+
+    void failedSavePreservesExistingFile()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("Directory write permissions are not enforced through QFile::setPermissions on Windows.");
+#else
+        if (!GraphicsImageFileWriter::isSupportedExtension(QStringLiteral("png")))
+        {
+            QSKIP("The runtime has no PNG writer.");
+        }
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("keep.png"));
+        QVERIFY(GraphicsImageFileWriter::saveImage(makeGray16Image(), path).success);
+        QFile original(path);
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        const QByteArray before = original.readAll();
+        original.close();
+
+        // The file stays writable, but staging beside it is impossible. A
+        // direct in-place writer would succeed and replace the content.
+        if (::geteuid() == 0)
+        {
+            QSKIP("Root bypasses directory write permissions.");
+        }
+        const QFileDevice::Permissions directoryPermissions =
+            QFile::permissions(directory.path());
+        QVERIFY(QFile::setPermissions(
+            directory.path(),
+            QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        const GraphicsImageFileWriter::SaveResult result =
+            GraphicsImageFileWriter::saveImage(makeRgbImage(), path);
+        QVERIFY(QFile::setPermissions(directory.path(), directoryPermissions));
+
+        QVERIFY(!result.success);
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        QCOMPARE(original.readAll(), before);
+#endif
     }
 
     void exposesAvailableSaveFilters()

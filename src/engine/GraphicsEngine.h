@@ -76,6 +76,23 @@ public:
      * Qt 부모 위젯이다. null이면 독립 위젯으로 생성된다.
      */
     explicit GraphicsEngine(QWidget* parent = nullptr);
+    /**
+     * @brief Shuts down presentation ingress and waits for worker calls in flight.
+     *
+     * Worker-thread calls to the presentation ingress API (`submitPresentation()`,
+     * `setFrame()`, `clearData()`,
+     * `beginPresentationShutdown()`, `enqueuePresentationClear()`,
+     * `presentationStats()`, and `resetPresentationStats()`) that entered before
+     * destruction return safely; blocked Strict and Ordered producers are
+     * released and return `false`. Calls that start after destruction begins
+     * are rejected.
+     *
+     * @note The wait is bounded: after shutdown no worker call depends on the
+     *       GUI event loop. The owner must still stop using the engine pointer
+     *       before destruction completes, for example by shutting down its
+     *       sink first; a call that starts after the object is gone is a
+     *       caller lifetime error.
+     */
     ~GraphicsEngine() override;
 
     /**
@@ -87,7 +104,14 @@ public:
 
     void loadFile(const QString& filePath);
 
-    /** Replaces the complete authoritative payload for the current frame. */
+    /**
+     * @brief Replaces the complete authoritative payload for the current frame.
+     * @note A GUI-thread call applies directly. A worker-thread call is routed
+     *       through `submitPresentation(..., Strict)`: it waits for
+     *       presentation, is released by shutdown, and follows ingress policy,
+     *       including hidden-view skipping. Live producers should call
+     *       submitPresentation() and choose a policy explicitly.
+     */
     void setFrame(const GraphicsFrame& frame);
     void setFrame(GraphicsFrame&& frame);
     [[nodiscard]] const GraphicsFrame& currentFrame() const noexcept;
@@ -114,15 +138,15 @@ public:
      * only for non-GUI callers. GUI-thread Strict applies directly so it does
      * not block its own event loop.
      */
+    /**
+     * @note LatestOnly keeps one pending frame per source and presents
+     *       sources in the order they became pending, so a fast source cannot
+     *       starve another. A GUI-thread Ordered call first applies frames
+     *       already queued by workers, preserving FIFO order.
+     */
     bool submitPresentation(
         GraphicsPresentationFrame&& frame,
         GraphicsPresentationPolicy policy = GraphicsPresentationPolicy::Ordered);
-    bool enqueuePresentation(GraphicsPresentationFrame&& frame);
-    /**
-     * Submits with Strict policy. A non-GUI caller waits for paint/render
-     * completion; a GUI-thread caller returns after direct application.
-     */
-    bool submitPresentationAndWait(GraphicsPresentationFrame&& frame);
     /** Stops new submissions and releases workers waiting for presentation. */
     void beginPresentationShutdown();
     /** Cancels pending ingress, then clears the visible scene. */
@@ -168,7 +192,10 @@ public:
     void setDisplayOptions(const GraphicsDisplayOptions& options);
 
     /**
-     * @brief 현재 장면 데이터를 모두 제거한다.
+     * @brief Removes all scene data.
+     * @note A GUI-thread call clears immediately. A worker-thread call is
+     *       routed to enqueuePresentationClear() and returns once the clear is
+     *       scheduled; it no longer blocks on the GUI thread.
      */
     void clearData();
 
@@ -225,7 +252,26 @@ private:
     void applyPresentation(
         GraphicsPresentationFrame&& frame,
         const std::shared_ptr<GraphicsPresentationWaiter>& waiter = nullptr);
+    /**
+     * @brief Applies one admitted frame on the GUI thread.
+     * @return `true` when the payload was applied to the visible view, which
+     *         arms render completion; `false` for a hidden target or a
+     *         rejected payload (counted as `skipped`).
+     */
     bool applyPresentationPayload(GraphicsPresentationFrame&& frame);
+    /** Drops every pending Ordered and LatestOnly frame and counts it as `cancelled`. */
+    void cancelPendingPresentationsLocked();
+    /**
+     * @brief Registers a worker-thread ingress call so destruction waits for it.
+     * @return `true` for GUI-thread calls (not counted) and for admitted worker
+     *         calls; `false` once destruction has begun.
+     * @note Each `true` result is paired with exitIngressCall(). GUI-thread
+     *       calls are not counted, so an engine destroyed from its own
+     *       callback cannot wait for itself.
+     */
+    [[nodiscard]] bool enterIngressCall(bool workerCall) const;
+    /** @brief Releases one worker-thread ingress call registered by enterIngressCall(). */
+    void exitIngressCall(bool workerCall) const;
     bool setDisplayModeInternal(GraphicsDisplayMode mode, bool rememberPreference);
     void updatePresentationQueueStatsLocked();
 
@@ -461,13 +507,25 @@ private:
     std::optional<std::uint64_t> m_activeGeometryLoadToken;
 
     mutable std::mutex m_presentationMutex;
-    std::condition_variable m_presentationQueueChanged;
+    mutable std::condition_variable m_presentationQueueChanged;
     std::deque<GraphicsPresentationFrame> m_orderedPresentations;
+    /** One pending LatestOnly frame per source key. */
     std::unordered_map<std::string, GraphicsPresentationFrame> m_latestPresentations;
+    /**
+     * Source keys in the order they became pending. Holds exactly the keys
+     * of m_latestPresentations; a coalesced frame keeps its position.
+     */
+    std::deque<std::string> m_latestPresentationOrder;
+    // A posted-event flag is set by the poster and cleared only by its event
+    // handler, so a queued wake event always exists while the flag is set.
     bool m_orderedPresentationEventPosted = false;
-    bool m_presentationEventPosted = false;
+    bool m_latestPresentationEventPosted = false;
     std::uint64_t m_presentationGeneration = 0;
     GraphicsPresentationStats m_presentationStats;
     std::unordered_set<GraphicsPresentationWaiter*> m_activePresentationWaiters;
     bool m_presentationShuttingDown = false;
+    /** Worker-thread ingress calls in flight; guarded by m_presentationMutex. */
+    mutable std::size_t m_activeIngressCalls = 0;
+    /** Set once by the destructor; guarded by m_presentationMutex. */
+    bool m_presentationDestroying = false;
 };

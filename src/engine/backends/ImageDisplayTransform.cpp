@@ -357,7 +357,11 @@ QImage ImageDisplayTransform::buildMonoWindowImage()
 
 int ImageDisplayTransform::monoSourceBits() const noexcept
 {
-    if (m_declaredMonoSourceBits != 0U)
+    // A declared width above 8 bits is valid only for a 16-bit container;
+    // buildMonoWindowImage() reads each row as quint16 samples.
+    if (m_declaredMonoSourceBits != 0U
+        && (m_sourceImage.format() == QImage::Format_Grayscale16
+            || m_declaredMonoSourceBits <= 8U))
     {
         // The Mono window consumes QImage::Format_Grayscale16 samples.  A
         // producer's external container width must never authorize a shift
