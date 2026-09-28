@@ -1,0 +1,888 @@
+/**
+ * @file GraphicsEnginePerfTests.cpp
+ * @brief Private GraphicsEngine performance workloads (W1-W5).
+ *
+ * Built only with GRAPHICSENGINE_BUILD_PERF_TESTS=ON and never registered with
+ * ctest. Product code carries no probes: every stage calls the real
+ * renderer/backends directly and measures around the call. One JSON report
+ * is written per invocation; compare reports with tests/perf/compare_perf.py.
+ *
+ * Metrics per stage and run: wall-time p50/p95/p99/mean, process CPU time,
+ * C++ operator-new allocation count/bytes (QImage and malloc() are not
+ * counted; on Windows only allocations from this executable are counted),
+ * cumulative peak RSS, and an output hash that must stay identical for
+ * behavior-neutral changes.
+ */
+
+#include "engine/GraphicsEngine.h"
+#include "engine/GraphicsFrame.h"
+#include "engine/GraphicsImage.h"
+#include "engine/GraphicsPresentation.h"
+#include "engine/backends/ImageViewBackend.h"
+#include "engine/range/RangeFrameGeometryBuilder.h"
+#include "engine/range/RangeFrameImageConverter.h"
+#include "graphics/image/ImageViewWidget.h"
+#include "graphics/vtk/pointcloud/PointCloudRenderPath.h"
+#include "graphics/vtk/surface/SurfaceRenderPath.h"
+
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSysInfo>
+#include <QThread>
+#include <QTimer>
+
+#include <vtkDataArray.h>
+#include <vtkPointData.h>
+#include <vtkPoints.h>
+#include <vtkPolyData.h>
+#include <vtkVersion.h>
+
+#include <omp.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <new>
+#include <thread>
+#include <vector>
+
+#if defined(_WIN32)
+#include <windows.h>
+#include <psapi.h>
+#else
+#include <sys/resource.h>
+#endif
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
+
+#ifndef GRAPHICSENGINE_PERF_GIT_DESCRIBE
+#define GRAPHICSENGINE_PERF_GIT_DESCRIBE "unknown"
+#endif
+#ifndef GRAPHICSENGINE_PERF_BUILD_TYPE
+#define GRAPHICSENGINE_PERF_BUILD_TYPE "unknown"
+#endif
+
+// ---------------------------------------------------------------------------
+// C++ allocation counting. Enabled only around measured iterations.
+// ---------------------------------------------------------------------------
+namespace
+{
+std::atomic<bool> gCountAllocations{false};
+std::atomic<std::uint64_t> gAllocationCount{0};
+std::atomic<std::uint64_t> gAllocationBytes{0};
+
+void* countedAllocate(std::size_t size)
+{
+    if (gCountAllocations.load(std::memory_order_relaxed))
+    {
+        gAllocationCount.fetch_add(1, std::memory_order_relaxed);
+        gAllocationBytes.fetch_add(size, std::memory_order_relaxed);
+    }
+    if (void* pointer = std::malloc(size == 0 ? 1 : size))
+    {
+        return pointer;
+    }
+    throw std::bad_alloc();
+}
+}
+
+void* operator new(std::size_t size) { return countedAllocate(size); }
+void* operator new[](std::size_t size) { return countedAllocate(size); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept
+{
+    try { return countedAllocate(size); } catch (...) { return nullptr; }
+}
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept
+{
+    try { return countedAllocate(size); } catch (...) { return nullptr; }
+}
+void operator delete(void* pointer) noexcept { std::free(pointer); }
+void operator delete[](void* pointer) noexcept { std::free(pointer); }
+void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
+void operator delete[](void* pointer, std::size_t) noexcept { std::free(pointer); }
+void operator delete(void* pointer, const std::nothrow_t&) noexcept { std::free(pointer); }
+void operator delete[](void* pointer, const std::nothrow_t&) noexcept { std::free(pointer); }
+
+namespace
+{
+// ---------------------------------------------------------------------------
+// Process metrics
+// ---------------------------------------------------------------------------
+double processCpuMs()
+{
+#if defined(_WIN32)
+    FILETIME creation{}, exitTime{}, kernel{}, user{};
+    GetProcessTimes(GetCurrentProcess(), &creation, &exitTime, &kernel, &user);
+    const auto toMs = [](const FILETIME& time)
+    {
+        ULARGE_INTEGER value;
+        value.LowPart = time.dwLowDateTime;
+        value.HighPart = time.dwHighDateTime;
+        return static_cast<double>(value.QuadPart) / 10000.0;
+    };
+    return toMs(kernel) + toMs(user);
+#else
+    rusage usage{};
+    getrusage(RUSAGE_SELF, &usage);
+    const auto toMs = [](const timeval& time)
+    {
+        return static_cast<double>(time.tv_sec) * 1000.0 + static_cast<double>(time.tv_usec) / 1000.0;
+    };
+    return toMs(usage.ru_utime) + toMs(usage.ru_stime);
+#endif
+}
+
+std::uint64_t peakRssBytes()
+{
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS counters{};
+    GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters));
+    return static_cast<std::uint64_t>(counters.PeakWorkingSetSize);
+#else
+    rusage usage{};
+    getrusage(RUSAGE_SELF, &usage);
+#if defined(__APPLE__)
+    return static_cast<std::uint64_t>(usage.ru_maxrss);          // bytes
+#else
+    return static_cast<std::uint64_t>(usage.ru_maxrss) * 1024U;  // kilobytes
+#endif
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic data
+// ---------------------------------------------------------------------------
+class Lcg final
+{
+public:
+    explicit Lcg(const std::uint64_t seed) : m_state(seed) {}
+    std::uint32_t next()
+    {
+        m_state = m_state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<std::uint32_t>(m_state >> 33);
+    }
+    double unit() { return static_cast<double>(next()) / 2147483648.0; }
+
+private:
+    std::uint64_t m_state;
+};
+
+std::uint64_t fnv1a(const void* data, const std::size_t size, std::uint64_t hash = 1469598103934665603ULL)
+{
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    for (std::size_t index = 0; index < size; ++index)
+    {
+        hash ^= bytes[index];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+std::uint64_t hashImage(const QImage& image)
+{
+    std::uint64_t hash = fnv1a(nullptr, 0);
+    const int width = image.width();
+    const int height = image.height();
+    hash = fnv1a(&width, sizeof(width), hash);
+    hash = fnv1a(&height, sizeof(height), hash);
+    const qsizetype rowBytes = static_cast<qsizetype>(image.width()) * image.depth() / 8;
+    for (int y = 0; y < image.height(); ++y)
+    {
+        hash = fnv1a(image.constScanLine(y), static_cast<std::size_t>(rowBytes), hash);
+    }
+    return hash;
+}
+
+std::uint64_t hashDataArray(vtkDataArray* array, std::uint64_t hash)
+{
+    if (array == nullptr)
+    {
+        return hash;
+    }
+    const std::size_t bytes = static_cast<std::size_t>(array->GetNumberOfValues())
+        * static_cast<std::size_t>(array->GetDataTypeSize());
+    return fnv1a(array->GetVoidPointer(0), bytes, hash);
+}
+
+std::uint64_t hashPolyData(vtkPolyData* data)
+{
+    std::uint64_t hash = fnv1a(nullptr, 0);
+    if (data == nullptr)
+    {
+        return hash;
+    }
+    const vtkIdType points = data->GetNumberOfPoints();
+    const vtkIdType cells = data->GetNumberOfCells();
+    hash = fnv1a(&points, sizeof(points), hash);
+    hash = fnv1a(&cells, sizeof(cells), hash);
+    if (data->GetPoints() != nullptr)
+    {
+        hash = hashDataArray(data->GetPoints()->GetData(), hash);
+    }
+    if (data->GetPointData() != nullptr)
+    {
+        hash = hashDataArray(data->GetPointData()->GetScalars(), hash);
+    }
+    return hash;
+}
+
+/**
+ * Builds a deterministic organized range frame. `nanSeed` selects the invalid
+ * pattern (topology); `phase` changes only Z values. About 5% of Z samples
+ * are NaN; Intensity carries a 2% field mask. Confidence is included only for
+ * frames of at most 4 MP to bound the 12 MP working set.
+ */
+RangeFrame makeRangeFrame(const int width, const int height, const std::uint64_t nanSeed, const double phase)
+{
+    RangeFrame frame;
+    frame.width = width;
+    frame.height = height;
+    frame.xScale = 0.01;
+    frame.yScale = 0.01;
+    const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    const bool withConfidence = count <= 4'000'000U;
+    frame.zValues.resize(count);
+    frame.intensity.resize(count);
+    frame.intensityValidMask.assign(count, 1U);
+    if (withConfidence)
+    {
+        frame.confidence.resize(count);
+    }
+    Lcg invalid(nanSeed);
+    for (int y = 0; y < height; ++y)
+    {
+        for (int x = 0; x < width; ++x)
+        {
+            const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + x;
+            const std::uint32_t roll = invalid.next() % 1000U;
+            frame.zValues[index] = roll < 50U
+                ? std::numeric_limits<float>::quiet_NaN()
+                : static_cast<float>(10.0 * std::sin(x * 0.01 + phase) + 5.0 * std::cos(y * 0.013));
+            frame.intensity[index] = static_cast<float>((x + y) % 4096);
+            if (roll >= 50U && roll < 70U)
+            {
+                frame.intensityValidMask[index] = 0U;
+            }
+            if (withConfidence)
+            {
+                frame.confidence[index] = static_cast<float>(y) / static_cast<float>(height);
+            }
+        }
+    }
+    return frame;
+}
+
+GraphicsImage makeImage(const GraphicsImagePixelFormat format, const int width, const int height, const std::uint64_t seed)
+{
+    const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(format, width));
+    const std::size_t size = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
+    auto* const bytes = new std::uint8_t[size];
+    Lcg random(seed);
+    // Smooth gradient plus noise keeps decoded images non-trivial but deterministic.
+    for (int y = 0; y < height; ++y)
+    {
+        std::uint8_t* row = bytes + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
+        for (int x = 0; x < stride; ++x)
+        {
+            row[x] = static_cast<std::uint8_t>(((x * 7) ^ (y * 3)) + (random.next() & 0x0FU));
+        }
+    }
+    GraphicsImage image;
+    image.storage = std::shared_ptr<const std::uint8_t>(bytes, std::default_delete<std::uint8_t[]>());
+    image.size = size;
+    image.width = width;
+    image.height = height;
+    image.stride = stride;
+    image.pixelFormat = format;
+    image.bitsPerPixel = GraphicsImageValidation::packedBitsPerPixel(format);
+    return image;
+}
+
+bool waitForPresentation(ImageViewBackend& backend, const int timeoutMs = 10000)
+{
+    bool done = false;
+    QEventLoop loop;
+    backend.whenPresented([&done, &loop]()
+    {
+        done = true;
+        loop.quit();
+    });
+    if (!done)
+    {
+        QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    return done;
+}
+
+void pumpEvents(const int milliseconds)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < milliseconds)
+    {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stage runner
+// ---------------------------------------------------------------------------
+struct Options
+{
+    QString filter;
+    int runs = 3;
+    int warmup = 5;
+    int iterations = 60;
+    int heavyIterations = 30;
+};
+
+struct Stage
+{
+    QString workload;
+    QString name;
+    bool heavy = false;
+    /** Runs outside the measured region before iteration `i` (input preparation). */
+    std::function<void(int)> prepare;
+    /** The measured call for iteration `i`. */
+    std::function<void(int)> body;
+    /** Output hash after the last iteration; 0 when the stage has no comparable output. */
+    std::function<std::uint64_t()> hash;
+    QString note;
+};
+
+double percentile(std::vector<double> values, const double fraction)
+{
+    if (values.empty())
+    {
+        return 0.0;
+    }
+    std::sort(values.begin(), values.end());
+    const double position = fraction * static_cast<double>(values.size() - 1);
+    const auto lower = static_cast<std::size_t>(std::floor(position));
+    const auto upper = static_cast<std::size_t>(std::ceil(position));
+    const double weight = position - static_cast<double>(lower);
+    return values[lower] * (1.0 - weight) + values[upper] * weight;
+}
+
+class Runner final
+{
+public:
+    explicit Runner(Options options) : m_options(std::move(options)) {}
+
+    [[nodiscard]] bool selected(const QString& workload, const QString& name) const
+    {
+        const QString key = workload + QLatin1Char('/') + name;
+        return m_options.filter.isEmpty() || key.contains(m_options.filter);
+    }
+
+    void run(const Stage& stage)
+    {
+        if (!selected(stage.workload, stage.name))
+        {
+            return;
+        }
+        const int iterations = stage.heavy ? m_options.heavyIterations : m_options.iterations;
+        std::fprintf(stderr, "[perf] %s/%s x%d x%d runs\n",
+                     qPrintable(stage.workload), qPrintable(stage.name), iterations, m_options.runs);
+        QJsonArray runs;
+        int sequence = 0;
+        for (int warm = 0; warm < m_options.warmup; ++warm, ++sequence)
+        {
+            if (stage.prepare) stage.prepare(sequence);
+            stage.body(sequence);
+        }
+        for (int run = 0; run < m_options.runs; ++run)
+        {
+            std::vector<double> wallMs;
+            wallMs.reserve(static_cast<std::size_t>(iterations));
+            std::uint64_t allocations = 0;
+            std::uint64_t allocationBytes = 0;
+            double cpuMs = 0.0;
+            for (int iteration = 0; iteration < iterations; ++iteration, ++sequence)
+            {
+                if (stage.prepare) stage.prepare(sequence);
+                gAllocationCount.store(0);
+                gAllocationBytes.store(0);
+                const double cpuBefore = processCpuMs();
+                gCountAllocations.store(true);
+                const auto begin = std::chrono::steady_clock::now();
+                stage.body(sequence);
+                const auto end = std::chrono::steady_clock::now();
+                gCountAllocations.store(false);
+                cpuMs += processCpuMs() - cpuBefore;
+                allocations += gAllocationCount.load();
+                allocationBytes += gAllocationBytes.load();
+                wallMs.push_back(std::chrono::duration<double, std::milli>(end - begin).count());
+            }
+            double mean = 0.0;
+            for (const double value : wallMs) mean += value;
+            mean /= static_cast<double>(std::max<std::size_t>(1U, wallMs.size()));
+            QJsonObject runObject;
+            runObject[QStringLiteral("iterations")] = iterations;
+            runObject[QStringLiteral("p50Ms")] = percentile(wallMs, 0.50);
+            runObject[QStringLiteral("p95Ms")] = percentile(wallMs, 0.95);
+            runObject[QStringLiteral("p99Ms")] = percentile(wallMs, 0.99);
+            runObject[QStringLiteral("meanMs")] = mean;
+            runObject[QStringLiteral("cpuMsPerIteration")] = cpuMs / iterations;
+            runObject[QStringLiteral("allocationsPerIteration")] =
+                static_cast<double>(allocations) / iterations;
+            runObject[QStringLiteral("allocatedBytesPerIteration")] =
+                static_cast<double>(allocationBytes) / iterations;
+            runs.append(runObject);
+        }
+        QJsonObject stageObject;
+        stageObject[QStringLiteral("workload")] = stage.workload;
+        stageObject[QStringLiteral("stage")] = stage.name;
+        stageObject[QStringLiteral("runs")] = runs;
+        const std::uint64_t outputHash = stage.hash ? stage.hash() : 0U;
+        stageObject[QStringLiteral("outputHash")] =
+            QStringLiteral("%1").arg(outputHash, 16, 16, QLatin1Char('0'));
+        stageObject[QStringLiteral("peakRssBytes")] = static_cast<double>(peakRssBytes());
+        if (!stage.note.isEmpty())
+        {
+            stageObject[QStringLiteral("note")] = stage.note;
+        }
+        m_stages.append(stageObject);
+    }
+
+    void addRecord(const QJsonObject& record) { m_stages.append(record); }
+
+    [[nodiscard]] QJsonObject report() const
+    {
+        QJsonObject meta;
+        meta[QStringLiteral("gitDescribe")] = QStringLiteral(GRAPHICSENGINE_PERF_GIT_DESCRIBE);
+        meta[QStringLiteral("buildType")] = QStringLiteral(GRAPHICSENGINE_PERF_BUILD_TYPE);
+        meta[QStringLiteral("qt")] = QString::fromLatin1(qVersion());
+        meta[QStringLiteral("vtk")] = QString::fromLatin1(vtkVersion::GetVTKVersion());
+        meta[QStringLiteral("os")] = QSysInfo::prettyProductName();
+        meta[QStringLiteral("cpuArchitecture")] = QSysInfo::currentCpuArchitecture();
+        meta[QStringLiteral("idealThreadCount")] = QThread::idealThreadCount();
+        meta[QStringLiteral("ompMaxThreads")] = omp_get_max_threads();
+        meta[QStringLiteral("qpaPlatform")] = QGuiApplication::platformName();
+        meta[QStringLiteral("timestamp")] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+        meta[QStringLiteral("runs")] = m_options.runs;
+        meta[QStringLiteral("warmup")] = m_options.warmup;
+        meta[QStringLiteral("iterations")] = m_options.iterations;
+        meta[QStringLiteral("heavyIterations")] = m_options.heavyIterations;
+        meta[QStringLiteral("allocationScope")] = QStringLiteral(
+            "C++ operator new only; QImage/malloc excluded; Windows counts this executable only");
+        QJsonObject root;
+        root[QStringLiteral("schema")] = 1;
+        root[QStringLiteral("meta")] = meta;
+        root[QStringLiteral("stages")] = m_stages;
+        return root;
+    }
+
+private:
+    Options m_options;
+    QJsonArray m_stages;
+};
+
+// ---------------------------------------------------------------------------
+// W1: organized range frames (GE-37, GE-43, GE-14)
+// ---------------------------------------------------------------------------
+void runRangeWorkload(Runner& runner, const QString& workload, const int width, const int height)
+{
+    const QStringList names = {
+        QStringLiteral("range2d.convert"),
+        QStringLiteral("surface.apply.stableTopology"),
+        QStringLiteral("surface.apply.changingTopology"),
+        QStringLiteral("engine.setFrame.range2d"),
+        QStringLiteral("engine.setFrame.surface3d")};
+    if (std::none_of(names.begin(), names.end(), [&](const QString& name) { return runner.selected(workload, name); }))
+    {
+        return;
+    }
+    const bool heavy = static_cast<qint64>(width) * height > 4'000'000;
+    // A and B share the invalid pattern (stable topology); C changes it.
+    const RangeFrame frameA = makeRangeFrame(width, height, 11U, 0.0);
+    const RangeFrame frameB = makeRangeFrame(width, height, 11U, 0.7);
+    const RangeFrame frameC = makeRangeFrame(width, height, 23U, 0.3);
+
+    {
+        RangeFrameImageConverter converter;
+        QImage displayed; // Retained like the displayed image, so buffer reuse is realistic.
+        runner.run({workload, names[0], heavy, {},
+                    [&](const int i) { displayed = converter.convert(i % 2 == 0 ? frameA : frameB, RangeFrameChannel::Range); },
+                    [&]() { return hashImage(converter.convert(frameA, RangeFrameChannel::Range)); },
+                    QStringLiteral("RangeFrameImageConverter::convert, Range channel, result retained between iterations")});
+    }
+    {
+        SurfaceRenderPath path;
+        runner.run({workload, names[1], heavy, {},
+                    [&](const int i) { path.setRangeFrame(i % 2 == 0 ? frameA : frameB); },
+                    [&]() { path.setRangeFrame(frameA); return hashPolyData(path.polyData()); },
+                    QStringLiteral("SurfaceRenderPath::setRangeFrame, same invalid pattern")});
+    }
+    {
+        SurfaceRenderPath path;
+        runner.run({workload, names[2], heavy, {},
+                    [&](const int i) { path.setRangeFrame(i % 2 == 0 ? frameA : frameC); },
+                    [&]() { path.setRangeFrame(frameC); return hashPolyData(path.polyData()); },
+                    QStringLiteral("SurfaceRenderPath::setRangeFrame, alternating invalid pattern")});
+    }
+    const auto engineStage = [&](const QString& name, const GraphicsDisplayMode mode, const QString& note)
+    {
+        if (!runner.selected(workload, name))
+        {
+            return;
+        }
+        GraphicsEngine engine;
+        engine.resize(1280, 800);
+        engine.show();
+        GraphicsFrame seed;
+        seed.addRange("range", frameA, "Range");
+        engine.setFrame(std::move(seed));
+        engine.setDisplayMode(mode);
+        pumpEvents(50);
+        GraphicsFrame next;
+        runner.run({workload, name, heavy,
+                    [&](const int i)
+                    {
+                        next = GraphicsFrame();
+                        next.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                    },
+                    [&](const int) { engine.setFrame(std::move(next)); },
+                    {},
+                    note});
+        pumpEvents(50);
+    };
+    engineStage(names[3], GraphicsDisplayMode::Range2D,
+                QStringLiteral("GraphicsEngine::setFrame in Range2D; deferred 2D conversion is measured by range2d.convert"));
+    engineStage(names[4], GraphicsDisplayMode::Surface3D,
+                QStringLiteral("GraphicsEngine::setFrame in Surface3D, including synchronous surface apply; no GL render offscreen"));
+}
+
+// ---------------------------------------------------------------------------
+// W2: range -> point cloud (GE-39, GE-43)
+// ---------------------------------------------------------------------------
+void runPointCloudWorkload(Runner& runner)
+{
+    const QString workload = QStringLiteral("W2.pointcloud.12mp");
+    const QStringList names = {QStringLiteral("build"), QStringLiteral("apply"), QStringLiteral("engine.setFrame.pointcloud3d")};
+    if (std::none_of(names.begin(), names.end(), [&](const QString& name) { return runner.selected(workload, name); }))
+    {
+        return;
+    }
+    const RangeFrame frameA = makeRangeFrame(4000, 3000, 11U, 0.0);
+    const RangeFrame frameB = makeRangeFrame(4000, 3000, 11U, 0.7);
+    PointCloudData built;
+    runner.run({workload, names[0], true, {},
+                [&](const int i) { built = RangeFrameGeometryBuilder::buildPointCloud(i % 2 == 0 ? frameA : frameB); },
+                [&]()
+                {
+                    const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(frameA);
+                    return fnv1a(cloud.xyz.data(), cloud.xyz.size() * sizeof(float));
+                },
+                QStringLiteral("RangeFrameGeometryBuilder::buildPointCloud")});
+    {
+        const PointCloudData cloudA = RangeFrameGeometryBuilder::buildPointCloud(frameA);
+        const PointCloudData cloudB = RangeFrameGeometryBuilder::buildPointCloud(frameB);
+        PointCloudRenderPath path;
+        PointCloudData next;
+        runner.run({workload, names[1], true,
+                    [&](const int i) { next = i % 2 == 0 ? cloudA : cloudB; },
+                    [&](const int) { path.setPointCloud(std::move(next)); },
+                    [&]() { path.setPointCloud(PointCloudData(cloudA)); return hashPolyData(path.polyData()); },
+                    QStringLiteral("PointCloudRenderPath::setPointCloud (moved input)")});
+    }
+    if (runner.selected(workload, names[2]))
+    {
+        GraphicsEngine engine;
+        engine.resize(1280, 800);
+        engine.show();
+        GraphicsFrame seed;
+        seed.addRange("range", frameA, "Range");
+        engine.setFrame(std::move(seed));
+        engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        pumpEvents(50);
+        GraphicsFrame next;
+        runner.run({workload, names[2], true,
+                    [&](const int i)
+                    {
+                        next = GraphicsFrame();
+                        next.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                    },
+                    [&](const int) { engine.setFrame(std::move(next)); },
+                    {},
+                    QStringLiteral("GraphicsEngine::setFrame in PointCloud3D; includes the synchronous GUI-thread cloud build (GE-39)")});
+        pumpEvents(50);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// W3: 2D formats at 3840x2160 (GE-40, GE-42 cost)
+// ---------------------------------------------------------------------------
+struct FormatCase
+{
+    const char* name;
+    GraphicsImagePixelFormat format;
+};
+
+constexpr FormatCase kFormats[] = {
+    {"mono8", GraphicsImagePixelFormat::Mono8},
+    {"mono12packed", GraphicsImagePixelFormat::Mono12Packed},
+    {"rgb24", GraphicsImagePixelFormat::RGB24},
+    {"ycbcr422", GraphicsImagePixelFormat::YCbCr422_8},
+    {"bayerrg12", GraphicsImagePixelFormat::BayerRG12},
+    {"rgb48", GraphicsImagePixelFormat::RGB48},
+};
+
+enum class ViewMode
+{
+    Fit,
+    Zoom100,
+    Zoom200
+};
+
+void configureView(ImageViewBackend& backend, const ViewMode mode)
+{
+    if (mode == ViewMode::Fit)
+    {
+        backend.widget()->setFitMode(true);
+        return;
+    }
+    backend.widget()->setFitMode(false);
+    backend.widget()->setZoomFactor(mode == ViewMode::Zoom100 ? 1.0 : 2.0);
+}
+
+void runImageStage(Runner& runner, const QString& workload, const QString& name,
+                   const GraphicsImagePixelFormat format, const ViewMode mode, const QString& note)
+{
+    if (!runner.selected(workload, name))
+    {
+        return;
+    }
+    const GraphicsImage imageA = makeImage(format, 3840, 2160, 3U);
+    const GraphicsImage imageB = makeImage(format, 3840, 2160, 5U);
+    ImageViewBackend backend;
+    backend.resize(1280, 720);
+    backend.show();
+    backend.setImage(imageA);
+    configureView(backend, mode);
+    (void)waitForPresentation(backend);
+    runner.run({workload, name, false, {},
+                [&](const int i)
+                {
+                    backend.setImage(i % 2 == 0 ? imageA : imageB);
+                    if (!waitForPresentation(backend))
+                    {
+                        std::fprintf(stderr, "[perf] presentation timeout in %s\n", qPrintable(name));
+                    }
+                },
+                [&]()
+                {
+                    backend.setImage(imageA);
+                    (void)waitForPresentation(backend);
+                    return hashImage(backend.widget()->image());
+                },
+                note});
+}
+
+void runImageWorkload(Runner& runner)
+{
+    const QString workload = QStringLiteral("W3.image.4k");
+    for (const FormatCase& format : kFormats)
+    {
+        const QString base = QString::fromLatin1(format.name);
+        runImageStage(runner, workload, base + QStringLiteral(".fit"), format.format, ViewMode::Fit,
+                      QStringLiteral("ImageViewBackend::setImage in Fit until whenPresented"));
+        runImageStage(runner, workload, base + QStringLiteral(".zoom100"), format.format, ViewMode::Zoom100,
+                      QStringLiteral("ImageViewBackend::setImage at 100% until the native tile or direct frame is presented"));
+        runImageStage(runner, workload, base + QStringLiteral(".zoom200"), format.format, ViewMode::Zoom200,
+                      QStringLiteral("ImageViewBackend::setImage at 200% until the native tile or direct frame is presented"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// W4: concurrent OpenMP users (GE-41)
+// ---------------------------------------------------------------------------
+void runConcurrentWorkload(Runner& runner)
+{
+    const QString workload = QStringLiteral("W4.concurrent");
+    const QString name = QStringLiteral("bayerrg12.zoom200.withBackgroundBuilds");
+    if (!runner.selected(workload, name))
+    {
+        return;
+    }
+    const RangeFrame range = makeRangeFrame(4000, 3000, 11U, 0.0);
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint64_t> cloudBuilds{0};
+    std::atomic<std::uint64_t> rangeConversions{0};
+    std::thread cloudWorker([&]()
+    {
+        while (!stop.load())
+        {
+            const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(range);
+            (void)cloud;
+            cloudBuilds.fetch_add(1);
+        }
+    });
+    std::thread convertWorker([&]()
+    {
+        RangeFrameImageConverter converter;
+        while (!stop.load())
+        {
+            const QImage image = converter.convert(range, RangeFrameChannel::Range);
+            (void)image;
+            rangeConversions.fetch_add(1);
+        }
+    });
+    QElapsedTimer elapsed;
+    elapsed.start();
+    runImageStage(runner, workload, name, GraphicsImagePixelFormat::BayerRG12, ViewMode::Zoom200,
+                  QStringLiteral("Compare with W3.image.4k/bayerrg12.zoom200 and W2 build p50; background threads run 12 MP cloud builds and Range2D conversions. Allocation and CPU figures include the background threads."));
+    const double seconds = static_cast<double>(elapsed.elapsed()) / 1000.0;
+    stop.store(true);
+    cloudWorker.join();
+    convertWorker.join();
+    QJsonObject record;
+    record[QStringLiteral("workload")] = workload;
+    record[QStringLiteral("stage")] = QStringLiteral("backgroundThroughput");
+    record[QStringLiteral("cloudBuildsPerSecond")] = static_cast<double>(cloudBuilds.load()) / seconds;
+    record[QStringLiteral("rangeConversionsPerSecond")] = static_cast<double>(rangeConversions.load()) / seconds;
+    record[QStringLiteral("note")] = QStringLiteral("Background rates while the foreground stage ran; compare with isolated W2 build and W1 12 MP range2d.convert");
+    runner.addRecord(record);
+}
+
+// ---------------------------------------------------------------------------
+// W5: three-source LatestOnly ingress (regression watch)
+// ---------------------------------------------------------------------------
+void runIngressWorkload(Runner& runner)
+{
+    const QString workload = QStringLiteral("W5.ingress");
+    const QString name = QStringLiteral("latestOnly.threeSources.3s");
+    if (!runner.selected(workload, name))
+    {
+        return;
+    }
+    GraphicsEngine engine;
+    engine.resize(1280, 800);
+    engine.show();
+    if (!engine.setSources({{0U, "s0", "S0"}, {1U, "s1", "S1"}, {2U, "s2", "S2"}}))
+    {
+        std::fprintf(stderr, "[perf] setSources failed\n");
+        return;
+    }
+    const GraphicsImage images[] = {
+        makeImage(GraphicsImagePixelFormat::RGB24, 1280, 720, 7U),
+        makeImage(GraphicsImagePixelFormat::RGB24, 1280, 720, 9U)};
+    std::atomic<std::uint64_t> perSource[3]{};
+    std::atomic<bool> stop{false};
+    engine.resetPresentationStats();
+    std::thread producer([&]()
+    {
+        std::uint64_t sequence = 0;
+        while (!stop.load())
+        {
+            for (int source = 0; source < 3; ++source)
+            {
+                GraphicsPresentationFrame frame;
+                frame.sourceId = "s" + std::to_string(source);
+                frame.frameSequence = ++sequence;
+                frame.payload.addImage("image", images[sequence % 2], "Image");
+                frame.onApplied = [&perSource, source]() { perSource[source].fetch_add(1); };
+                (void)engine.submitPresentation(std::move(frame), GraphicsPresentationPolicy::LatestOnly);
+            }
+        }
+    });
+    QElapsedTimer elapsed;
+    elapsed.start();
+    pumpEvents(3000);
+    stop.store(true);
+    producer.join();
+    pumpEvents(200);
+    const double seconds = static_cast<double>(elapsed.elapsed()) / 1000.0;
+    const GraphicsPresentationStats stats = engine.presentationStats();
+    QJsonObject record;
+    record[QStringLiteral("workload")] = workload;
+    record[QStringLiteral("stage")] = name;
+    record[QStringLiteral("inputPerSecond")] = static_cast<double>(stats.input) / seconds;
+    record[QStringLiteral("presentedPerSecond")] = static_cast<double>(stats.presented) / seconds;
+    record[QStringLiteral("coalescedRatio")] = stats.input == 0U
+        ? 0.0 : static_cast<double>(stats.coalesced) / static_cast<double>(stats.input);
+    QJsonArray sources;
+    for (const auto& count : perSource)
+    {
+        sources.append(static_cast<double>(count.load()) / seconds);
+    }
+    record[QStringLiteral("appliedPerSecondBySource")] = sources;
+    record[QStringLiteral("note")] = QStringLiteral(
+        "Ingress throughput and fairness: 'presented' counts frames applied to the 2D source mailbox, not painted frames "
+        "(the multi-source view paints at display cadence). Applied rates per source should be similar.");
+    runner.addRecord(record);
+}
+}
+
+int main(int argc, char* argv[])
+{
+#if defined(__APPLE__)
+    // Ask for performance cores. Threads created later (OpenMP workers, the
+    // tile pool, producers) inherit this QoS class from the creating thread.
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
+    {
+        // Deterministic raster painting; set QT_QPA_PLATFORM to override.
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    }
+    QApplication application(argc, argv);
+    GraphicsEngine::installDefaultSurfaceFormat();
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(QStringLiteral("GraphicsEngine private performance workloads W1-W5"));
+    parser.addHelpOption();
+    const QCommandLineOption filterOption(QStringLiteral("filter"), QStringLiteral("Run stages whose workload/stage contains <text>."), QStringLiteral("text"));
+    const QCommandLineOption runsOption(QStringLiteral("runs"), QStringLiteral("Measured runs per stage (default 3)."), QStringLiteral("n"), QStringLiteral("3"));
+    const QCommandLineOption warmupOption(QStringLiteral("warmup"), QStringLiteral("Warm-up iterations per stage (default 5)."), QStringLiteral("n"), QStringLiteral("5"));
+    const QCommandLineOption iterationsOption(QStringLiteral("iterations"), QStringLiteral("Measured iterations per run (default 60)."), QStringLiteral("n"), QStringLiteral("60"));
+    const QCommandLineOption heavyOption(QStringLiteral("heavy-iterations"), QStringLiteral("Measured iterations for 12 MP stages (default 30)."), QStringLiteral("n"), QStringLiteral("30"));
+    const QCommandLineOption outOption(QStringLiteral("out"), QStringLiteral("JSON report path."), QStringLiteral("path"));
+    parser.addOptions({filterOption, runsOption, warmupOption, iterationsOption, heavyOption, outOption});
+    parser.process(application);
+
+    Options options;
+    options.filter = parser.value(filterOption);
+    options.runs = std::max(1, parser.value(runsOption).toInt());
+    options.warmup = std::max(0, parser.value(warmupOption).toInt());
+    options.iterations = std::max(1, parser.value(iterationsOption).toInt());
+    options.heavyIterations = std::max(1, parser.value(heavyOption).toInt());
+    const QString outPath = parser.isSet(outOption)
+        ? parser.value(outOption)
+        : QStringLiteral("graphicsengine-perf-%1.json").arg(QStringLiteral(GRAPHICSENGINE_PERF_GIT_DESCRIBE));
+
+    Runner runner(options);
+    runRangeWorkload(runner, QStringLiteral("W1.range.2mp"), 1920, 1080);
+    runRangeWorkload(runner, QStringLiteral("W1.range.12mp"), 4000, 3000);
+    runPointCloudWorkload(runner);
+    runImageWorkload(runner);
+    runConcurrentWorkload(runner);
+    runIngressWorkload(runner);
+
+    QFile file(outPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    {
+        std::fprintf(stderr, "[perf] cannot write %s\n", qPrintable(outPath));
+        return 2;
+    }
+    file.write(QJsonDocument(runner.report()).toJson(QJsonDocument::Indented));
+    std::fprintf(stderr, "[perf] wrote %s\n", qPrintable(outPath));
+    return 0;
+}
