@@ -42,6 +42,43 @@ Focused test targets are:
 | Point cloud restart | Select FirstFrame color range, start, stop, and start again at least twice. | Each start re-pins the color range to the new Z offset instead of saturating. |
 | LatestOnly fast + slow | Run for at least 10 s, then Stop. | `slow presented` tracks `slow submitted` at 2 Hz. After Stop, `submitted` equals presented + skipped + coalesced + stale + cancelled. Hidden-view `skipped` accounting is covered by `GraphicsEngineFrameRoutingTests`. |
 
+Build `GraphicsEngineLiveHarness` in a Release tree before judging frame rate or responsiveness; an unoptimized test tree (empty `CMAKE_BUILD_TYPE`) is only valid for functional checks.
+
+### Performance workloads
+
+`GraphicsEnginePerfTests` is a private Release-only target (`-DGRAPHICSENGINE_BUILD_PERF_TESTS=ON`) and is not part of `ctest`. It calls the real engine paths from outside; product code carries no probes. Re-run CMake configure before a measured run so the embedded `git describe` matches the measured sources.
+
+```bash
+cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DGRAPHICSENGINE_BUILD_PERF_TESTS=ON
+cmake --build build-perf --target GraphicsEnginePerfTests
+./build-perf/GraphicsEnginePerfTests --out candidate.json          # all stages; --filter W3 for a subset
+python3 tests/perf/compare_perf.py baseline.json candidate.json   # exit 1 on regression or output change
+```
+
+| Workload | Stages |
+| --- | --- |
+| W1 range (2 MP, 12 MP) | Range2D conversion; Surface apply with stable and changing invalid patterns; `GraphicsEngine::setFrame` in Range2D and Surface3D |
+| W2 point cloud (12 MP) | `buildPointCloud`; `PointCloudRenderPath` apply; `setFrame` in PointCloud3D (includes the GUI-thread build) |
+| W3 image (3840×2160) | Mono8, Mono12Packed, RGB24, YCbCr422, BayerRG12, RGB48 at Fit, 100%, and 200% until presented |
+| W4 concurrent | BayerRG12 200% tiles while background threads build 12 MP clouds and Range2D images |
+| W5 ingress | Three-source LatestOnly flood for 3 s: throughput, coalescing, and per-source fairness |
+
+Each report runs 5 warm-up iterations and 60 measured iterations per stage (30 for 12 MP stages), repeated for 3 runs.
+
+Run-to-run variance between processes dominates on desktop CPUs. A single report per side therefore cannot support a verdict. On macOS the process requests performance cores (`QOS_CLASS_USER_INTERACTIVE`). Produce at least three reports per side from separate invocations and compare the pooled runs:
+
+```bash
+python3 tests/perf/compare_perf.py --baseline b1.json b2.json b3.json --candidate c1.json c2.json c3.json
+```
+
+- Center: the median of the pooled per-run p95 values.
+- Regression: the center is more than 5% slower and every candidate run is slower than every baseline run.
+- Improvement: the center is at least 10% faster and every candidate run is faster than every baseline run.
+- Differences with overlapping ranges are reported as `noise`.
+- Any change in output hash fails unless the change intentionally alters output (`--allow-hash-change`).
+
+The default platform is `offscreen` (raster painting, no GL render). VTK stages therefore measure data apply, not GPU rendering. Allocation counts cover C++ `operator new` only: QImage and `malloc()` are excluded, and on Windows only allocations made by the executable are counted. Peak RSS is cumulative for the process. Record macOS, Windows, and Linux reports separately.
+
 Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offscreen suite does not establish native OpenGL composition, GPU-driver behavior, or visual acceptance.
 
 ## Change Checklist

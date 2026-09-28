@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add the private Release-only `GraphicsEnginePerfTests` target (`GRAPHICSENGINE_BUILD_PERF_TESTS`, default off) with range, point-cloud, 4K image, concurrent, and ingress workloads, a JSON report, and `tests/perf/compare_perf.py` for baseline comparison.
+
 ## v1.6.0
 
 - Fix a use-after-free after a multi-source view gained, removed, or retyped sources and range display settings changed or the pointer hovered a range source. Each source view now shares ownership of its displayed RangeFrame.

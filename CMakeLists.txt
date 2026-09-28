@@ -10,6 +10,7 @@ include(CheckCXXSourceCompiles)
 
 option(GRAPHICSENGINE_BUILD_SHARED "Build GraphicsEngine as a shared runtime library." ON)
 option(GRAPHICSENGINE_BUILD_TESTS "Build GraphicsEngine contract tests." OFF)
+option(GRAPHICSENGINE_BUILD_PERF_TESTS "Build the private GraphicsEnginePerfTests workloads (Release only, not part of ctest)." OFF)
 option(GRAPHICSENGINE_BUILD_RENDERER "Build the Qt Widgets/VTK/OpenGL GraphicsEngine target." ON)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -647,5 +648,42 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     if(TARGET Resources::Resources)
         target_compile_definitions(GraphicsEngineLiveHarness PRIVATE GRAPHICSENGINE_LIVE_HARNESS_HAS_RESOURCES=1)
         target_link_libraries(GraphicsEngineLiveHarness PRIVATE Resources::Resources)
+    endif()
+endif()
+
+# Private performance workloads (hardening plan, performance protocol). The
+# target measures real engine paths from outside; product code has no probes.
+# It is intentionally not registered with ctest.
+if(GRAPHICSENGINE_BUILD_PERF_TESTS)
+    get_property(_graphicsengine_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(NOT _graphicsengine_multi_config AND NOT CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
+        message(WARNING "[GraphicsEngine] GraphicsEnginePerfTests results are only comparable in Release builds (CMAKE_BUILD_TYPE='${CMAKE_BUILD_TYPE}').")
+    endif()
+    find_package(Git QUIET)
+    set(_graphicsengine_git_describe "unknown")
+    if(GIT_FOUND)
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" describe --tags --always --dirty
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            OUTPUT_VARIABLE _graphicsengine_git_describe
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+    endif()
+    qt_add_executable(GraphicsEnginePerfTests tests/perf/GraphicsEnginePerfTests.cpp)
+    target_include_directories(GraphicsEnginePerfTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(GraphicsEnginePerfTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Widgets
+            VTK::CommonCore
+            VTK::CommonDataModel
+            VTK::RenderingCore
+            OpenMP::OpenMP_CXX)
+    target_compile_definitions(GraphicsEnginePerfTests
+        PRIVATE
+            GRAPHICSENGINE_PERF_GIT_DESCRIBE="${_graphicsengine_git_describe}"
+            GRAPHICSENGINE_PERF_BUILD_TYPE="$<CONFIG>")
+    if(WIN32)
+        target_link_libraries(GraphicsEnginePerfTests PRIVATE psapi)
     endif()
 endif()
