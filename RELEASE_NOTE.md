@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.6.0
+
 - Fix a use-after-free after a multi-source view gained, removed, or retyped sources and range display settings changed or the pointer hovered a range source. Each source view now shares ownership of its displayed RangeFrame.
 - Ignore a declared mono code width above 8 bits for Mono8, Mono32, and Binary images, which decode to 8-bit display data; this prevents an out-of-bounds read in the Mono window.
 - Build float-image histograms on the declared `[0, 1]` domain instead of a doubled domain, and clamp out-of-domain values in floating point before selecting a bin.
