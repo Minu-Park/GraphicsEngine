@@ -4,8 +4,9 @@
  * @file RangeFrameImageConverter.h
  * @brief Converts organized RangeFrame channels into RGB QImage frames for 2D display.
  *
- * Keeps a reusable RGB QImage buffer for the Range2D path. Scalar values are
- * linearly normalized through the Rainbow sampler using the scalar range mode
+ * Keeps two alternating RGB QImage buffers for the Range2D path. Scalar values are
+ * linearly normalized and colored through a Rainbow lookup table (within one
+ * 8-bit level of `sampleRainbow()` per channel) using the scalar range mode
  * from RangeImageDisplayOptions (FrameAuto / FirstFrame / Fixed). Range2D's
  * Range channel and the 3D Height source share the canonical RangeFrame Z
  * domain; original RGB remains available as a direct source, and the original
@@ -17,6 +18,8 @@
 
 #include <QImage>
 
+#include <array>
+#include <cstddef>
 #include <limits>
 #include <vector>
 
@@ -27,18 +30,30 @@ public:
                                  const RangeImageDisplayOptions& displayOpts = {});
     void resetPinnedRange();
 
-private:
-    void rebuildHeightValues(const RangeFrame& frame, std::size_t count);
-    void ensureBuffer(int width, int height, QImage::Format format);
-    void clearBuffer();
-    static void scanMinMax(const std::vector<float>& values, const std::vector<uint8_t>& validMask,
-                           std::size_t count, float& outMin, float& outMax);
+    /** Number of entries in the Rainbow lookup table used for scalar coloring. */
+    static constexpr int kRainbowLutSize = 4096;
 
 private:
-    QImage m_buffer;
+    void rebuildHeightValues(const RangeFrame& frame, std::size_t count);
+    /**
+     * @brief Selects an output buffer that no returned image still shares.
+     *
+     * @details Two buffers alternate, so a caller that keeps only the latest
+     *          returned image never forces a full-frame copy. If both are still
+     *          shared, the chosen one is detached to keep returned images immutable.
+     */
+    QImage& acquireBuffer(int width, int height, QImage::Format format);
+
+private:
+    std::array<QImage, 2> m_buffers;
+    std::size_t m_nextBuffer = 0U;
     float m_pinnedMin = 0.0F;
     float m_pinnedMax = 1.0F;
     bool m_hasPinnedRange = false;
     RainbowRangeKey m_pinnedRangeKey = RainbowRangeKey::Height;
     std::vector<float> m_heightValues;
+    // Per-row partials for the automatic range scan, reused across frames.
+    std::vector<float> m_rowMin;
+    std::vector<float> m_rowMax;
+    std::vector<std::uint8_t> m_rowFound;
 };

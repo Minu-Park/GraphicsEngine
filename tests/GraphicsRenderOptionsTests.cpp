@@ -46,6 +46,16 @@ RangeFrame makePhysicalRangeFrame()
     return frame;
 }
 
+/** Range2D Rainbow contract: within one 8-bit level of sampleRainbow() per channel. */
+[[nodiscard]] bool matchesRainbow(const QColor& pixel, const double normalized)
+{
+    const auto expected = sampleRainbow(normalized);
+    const auto level = [](const double value) { return static_cast<int>(value * 255.0 + 0.5); };
+    return std::abs(pixel.red() - level(expected[0])) <= 1
+        && std::abs(pixel.green() - level(expected[1])) <= 1
+        && std::abs(pixel.blue() - level(expected[2])) <= 1;
+}
+
 void setRectangle(AnalysisRegion& region, const QRect& rectangle, const double angle = 0.0)
 {
     const QRect normalized = rectangle.normalized();
@@ -140,19 +150,68 @@ private slots:
         frame.zScale = 2.0;
         frame.zOffset = 10.0;
         const QImage image = converter.convert(frame, RangeFrameChannel::Intensity, options);
-        const auto expected = sampleRainbow(0.1);
-        const QColor pixel = image.pixelColor(0, 0);
-        QCOMPARE(pixel.red(), static_cast<int>(expected[0] * 255.0 + 0.5));
-        QCOMPARE(pixel.green(), static_cast<int>(expected[1] * 255.0 + 0.5));
-        QCOMPARE(pixel.blue(), static_cast<int>(expected[2] * 255.0 + 0.5));
+        QVERIFY(matchesRainbow(image.pixelColor(0, 0), 0.1));
 
         options.rainbowRanges.at(RainbowRangeKey::Height) = {10.0, 20.0};
         const QImage rangeImage = converter.convert(frame, RangeFrameChannel::Range, options);
-        const auto rangeExpected = sampleRainbow(0.2);
-        const QColor rangePixel = rangeImage.pixelColor(0, 0);
-        QCOMPARE(rangePixel.red(), static_cast<int>(rangeExpected[0] * 255.0 + 0.5));
-        QCOMPARE(rangePixel.green(), static_cast<int>(rangeExpected[1] * 255.0 + 0.5));
-        QCOMPARE(rangePixel.blue(), static_cast<int>(rangeExpected[2] * 255.0 + 0.5));
+        QVERIFY(matchesRainbow(rangeImage.pixelColor(0, 0), 0.2));
+    }
+
+    // GE-40: the Rainbow lookup stays within one level of sampleRainbow() everywhere.
+    void rainbowLookupStaysWithinOneLevel()
+    {
+        constexpr int width = 20001; // Finer than the table, so every entry boundary is crossed.
+        RangeFrame frame;
+        frame.width = width;
+        frame.height = 1;
+        frame.zValues.resize(width);
+        for (int x = 0; x < width; ++x)
+        {
+            frame.zValues[static_cast<std::size_t>(x)] = static_cast<float>(x) / static_cast<float>(width - 1);
+        }
+        RangeImageDisplayOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Height;
+        options.scalarRangeMode = ScalarRangeMode::Fixed;
+        options.rainbowRanges.at(RainbowRangeKey::Height) = {0.0, 1.0};
+
+        RangeFrameImageConverter converter;
+        const QImage image = converter.convert(frame, RangeFrameChannel::Range, options);
+        for (int x = 0; x < width; ++x)
+        {
+            const double normalized = static_cast<double>(frame.zValues[static_cast<std::size_t>(x)]);
+            QVERIFY2(matchesRainbow(image.pixelColor(x, 0), normalized),
+                     qPrintable(QStringLiteral("x %1").arg(x)));
+        }
+        // End points and out-of-range values clamp exactly like sampleRainbow().
+        QVERIFY(matchesRainbow(image.pixelColor(0, 0), 0.0));
+        QVERIFY(matchesRainbow(image.pixelColor(width - 1, 0), 1.0));
+        options.rainbowRanges.at(RainbowRangeKey::Height) = {0.25, 0.75};
+        const QImage clamped = converter.convert(frame, RangeFrameChannel::Range, options);
+        QVERIFY(matchesRainbow(clamped.pixelColor(0, 0), 0.0));
+        QVERIFY(matchesRainbow(clamped.pixelColor(width - 1, 0), 1.0));
+    }
+
+    // GE-40: a returned image is never rewritten by a later conversion.
+    void returnedImagesStayImmutableAcrossConversions()
+    {
+        RangeFrame first = makeRangeFrame();
+        RangeFrame second = makeRangeFrame();
+        second.zValues = {2.0F, 1.0F};
+        RangeImageDisplayOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Height;
+
+        RangeFrameImageConverter converter;
+        const QImage a = converter.convert(first, RangeFrameChannel::Range, options);
+        const QColor aLeft = a.pixelColor(0, 0);
+        const QImage b = converter.convert(second, RangeFrameChannel::Range, options);
+        const QImage c = converter.convert(second, RangeFrameChannel::Range, options);
+        QCOMPARE(a.pixelColor(0, 0), aLeft);
+        QVERIFY(a.pixelColor(0, 0) != b.pixelColor(0, 0));
+        QCOMPARE(b.pixelColor(0, 0), c.pixelColor(0, 0));
+        QVERIFY(a.constBits() != b.constBits());
+        QVERIFY(b.constBits() != c.constBits());
     }
 
     void rainbowIgnoresAvailableRgbPayload()
@@ -348,11 +407,7 @@ private slots:
 
         RangeFrameImageConverter converter;
         const QImage image = converter.convert(frame, RangeFrameChannel::Range, options);
-        const auto expected = sampleRainbow(0.2);
-        const QColor pixel = image.pixelColor(0, 0);
-        QCOMPARE(pixel.red(), static_cast<int>(expected[0] * 255.0 + 0.5));
-        QCOMPARE(pixel.green(), static_cast<int>(expected[1] * 255.0 + 0.5));
-        QCOMPARE(pixel.blue(), static_cast<int>(expected[2] * 255.0 + 0.5));
+        QVERIFY(matchesRainbow(image.pixelColor(0, 0), 0.2));
 
         const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(frame);
         QVERIFY(cloud.isValid());
