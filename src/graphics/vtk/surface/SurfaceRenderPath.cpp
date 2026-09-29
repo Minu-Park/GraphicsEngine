@@ -429,6 +429,12 @@ std::optional<std::size_t> SurfaceRenderPath::rangeSampleIndex(const vtkIdType p
     return m_validIndices[static_cast<std::size_t>(pointId)];
 }
 
+std::array<int, 2> SurfaceRenderPath::rangeGridSize() const noexcept
+{
+    return rangeSampleCount() > 0U ? std::array<int, 2>{m_cacheWidth, m_cacheHeight}
+                                  : std::array<int, 2>{0, 0};
+}
+
 vtkIdType SurfaceRenderPath::rangePointId(const std::size_t sampleIndex) const noexcept
 {
     return sampleIndex < rangeSampleCount() ? m_pointIds[sampleIndex] : -1;

@@ -284,6 +284,44 @@ private slots:
         QVERIFY(matchesRainbow(rangeImage.pixelColor(0, 0), 0.2));
     }
 
+    void firstFrameRangeWaitsForValidSamples_data()
+    {
+        QTest::addColumn<bool>("intensity");
+        QTest::addColumn<bool>("masked");
+        QTest::newRow("height masked") << false << true;
+        QTest::newRow("height nonfinite") << false << false;
+        QTest::newRow("intensity masked") << true << true;
+        QTest::newRow("intensity nonfinite") << true << false;
+    }
+
+    void firstFrameRangeWaitsForValidSamples()
+    {
+        QFETCH(bool, intensity);
+        QFETCH(bool, masked);
+        RangeFrameImageConverter converter;
+        RangeImageDisplayOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = intensity ? ScalarFieldSource::Intensity : ScalarFieldSource::Height;
+        options.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        RangeFrame frame = makeRangeFrame();
+        auto& values = intensity ? frame.intensity : frame.zValues;
+        auto& mask = intensity ? frame.intensityValidMask : frame.validMask;
+        if (masked) mask = {0U, 0U};
+        else values = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()};
+        QVERIFY(!converter.convert(frame, RangeFrameChannel::Range, options).isNull());
+
+        // Empty startup frames must not freeze the fallback [0, 1] range.
+        mask = {1U, 1U};
+        values = {10.0F, 20.0F};
+        const QImage firstValid = converter.convert(frame, RangeFrameChannel::Range, options);
+        QVERIFY(matchesRainbow(firstValid.pixelColor(0, 0), 0.0));
+        QVERIFY(matchesRainbow(firstValid.pixelColor(1, 0), 1.0));
+        values = {15.0F, 25.0F};
+        const QImage next = converter.convert(frame, RangeFrameChannel::Range, options);
+        QVERIFY(matchesRainbow(next.pixelColor(0, 0), 0.5));
+        QVERIFY(matchesRainbow(next.pixelColor(1, 0), 1.0));
+    }
+
     // GE-40: the Rainbow lookup stays within one level of sampleRainbow() everywhere.
     void rainbowLookupStaysWithinOneLevel()
     {

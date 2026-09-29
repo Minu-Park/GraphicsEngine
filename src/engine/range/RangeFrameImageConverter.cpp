@@ -406,13 +406,15 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     }
     else
     {
-        if (!hasFiniteRange(*mappedValues, mappedValidityMask, frame.width, frame.height,
-                            m_rowMin, m_rowMax, m_rowFound, displayMin, displayMax))
+        const bool hasValues = hasFiniteRange(*mappedValues, mappedValidityMask, frame.width, frame.height,
+                                              m_rowMin, m_rowMax, m_rowFound, displayMin, displayMax);
+        if (!hasValues)
         {
             displayMin = 0.0;
             displayMax = 1.0;
         }
-        if (displayOpts.scalarRangeMode == ScalarRangeMode::FirstFrame)
+        // Match the 3D scalar policy: pin an observed range, never the empty-frame fallback.
+        if (hasValues && displayOpts.scalarRangeMode == ScalarRangeMode::FirstFrame)
         {
             m_pinnedMin = static_cast<float>(displayMin);
             m_pinnedMax = static_cast<float>(displayMax);

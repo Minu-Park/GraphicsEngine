@@ -20,6 +20,17 @@ namespace
     return frame.physicalPointIsRenderable(index, x, y);
 }
 
+/** @brief Maps invalid auxiliary samples to the renderer's NaN color without removing geometry. */
+[[nodiscard]] float auxiliaryColorValue(const RangeFrame& frame,
+                                        const std::size_t index,
+                                        const bool intensity) noexcept
+{
+    const bool valid = intensity ? frame.intensitySampleIsValid(index)
+                                : frame.confidenceSampleIsValid(index);
+    return valid ? (intensity ? frame.intensity[index] : frame.confidence[index])
+                 : std::numeric_limits<float>::quiet_NaN();
+}
+
 }
 
 PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
@@ -133,10 +144,7 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
                 }
                 for (ScalarField& field : cloud.scalarFields)
                 {
-                    const auto& sourceValues = field.name == "Intensity"
-                        ? frame.intensity
-                        : frame.confidence;
-                    field.values[index] = sourceValues[index];
+                    field.values[index] = auxiliaryColorValue(frame, index, field.name == "Intensity");
                 }
             }
         }
@@ -178,10 +186,7 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
             }
             for (ScalarField& field : cloud.scalarFields)
             {
-                const auto& sourceValues = field.name == "Intensity"
-                    ? frame.intensity
-                    : frame.confidence;
-                field.values[out] = sourceValues[index];
+                field.values[out] = auxiliaryColorValue(frame, index, field.name == "Intensity");
             }
             ++out;
         }
