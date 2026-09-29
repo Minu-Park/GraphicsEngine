@@ -1,4 +1,5 @@
 #include "AnalysisDataBuilder.h"
+#include "engine/analysis/HistogramBinPlanner.h"
 
 #include <QColor>
 #include <QPoint>
@@ -1641,36 +1642,6 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     return data;
 }
 
-/**
- * @brief Gives a constant observed value a finite histogram window.
- *
- * @details A constant field is still a valid measurement, so its one occupied
- *          bin stays visible instead of producing an empty plot. The window is
- *          centered on @p value where representable.
- * @return False when no finite, non-empty window exists.
- */
-[[nodiscard]] bool centeredConstantWindow(const double value, double& minimum, double& maximum) noexcept
-{
-    const double halfSpan = std::max(0.5, std::abs(value) * 0.5);
-    minimum = value - halfSpan;
-    maximum = value + halfSpan;
-    if (!std::isfinite(minimum) || !std::isfinite(maximum) || !(maximum > minimum))
-    {
-        if (value > 0.0)
-        {
-            minimum = value * 0.5;
-            maximum = value;
-        }
-        else
-        {
-            minimum = value;
-            maximum = value * 0.5;
-        }
-    }
-    const double span = maximum - minimum;
-    return std::isfinite(span) && span > 0.0;
-}
-
 [[nodiscard]] AnalysisData buildHistogram(const ImageAnalysisSource& source,
                                           const AnalysisRequest& request)
 {
@@ -1722,128 +1693,40 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
             }
         }
 
-        double histogramMinimum = minimum;
-        double histogramMaximum = rangeMaximum;
-        int observedExactBinCount = 0;
-        bool observedDomain = wideIntegerChannel;
-        if (floatChannel
-            && (accumulator.minimum < minimum || accumulator.maximum > rangeMaximum))
-        {
-            // D6: keep the declared [0, 1] bins only when every finite sample
-            // lies inside it; otherwise bin the observed finite range.
-            histogramMinimum = accumulator.minimum;
-            histogramMaximum = accumulator.maximum;
-            if (!(histogramMaximum > histogramMinimum)
-                && !centeredConstantWindow(histogramMinimum, histogramMinimum, histogramMaximum))
-            {
-                continue;
-            }
-            observedDomain = true;
-        }
-        if (wideIntegerChannel)
-        {
-            const double observedSpan = accumulator.maximum - accumulator.minimum + 1.0;
-            const bool integralBounds = std::isfinite(observedSpan)
-                && observedSpan >= 1.0
-                && std::floor(accumulator.minimum) == accumulator.minimum
-                && std::floor(accumulator.maximum) == accumulator.maximum;
-            if (integralBounds && observedSpan <= 65536.0)
-            {
-                observedExactBinCount = static_cast<int>(observedSpan);
-                histogramMinimum = accumulator.minimum;
-                histogramMaximum = accumulator.maximum;
-            }
-            else
-            {
-                // A wide integer domain cannot be materialized one code per
-                // bin. Keep the observed domain and aggregate it explicitly;
-                // the output is still an exact count of source samples.
-                histogramMinimum = accumulator.minimum;
-                histogramMaximum = accumulator.maximum;
-            }
-        }
-
-        const int exactBinCount = denseExactBinCount > 0
-            ? denseExactBinCount
-            : observedExactBinCount;
-        const bool useDiscreteBins = (request.histogramBinMode == HistogramBinMode::Exact
-                                      || request.histogramBinMode == HistogramBinMode::Automatic)
-            && exactBinCount > 0;
-        int bins = std::clamp(request.bins, 1, 65536);
-        double width = 0.0;
-        bool discreteBins = false;
-
-        if (useDiscreteBins)
-        {
-            bins = exactBinCount;
-            width = 1.0;
-            histogramMinimum -= 0.5;
-            histogramMaximum += 0.5;
-            discreteBins = true;
-        }
-        else if (request.histogramBinMode == HistogramBinMode::Width
-                 && std::isfinite(request.histogramBinWidth)
-                 && request.histogramBinWidth > 0.0)
-        {
-            width = request.histogramBinWidth;
-            histogramMinimum = std::floor(histogramMinimum / width) * width;
-            // Integral codes occupy [code, code + 1); a continuous field ends
-            // at its representable maximum.
-            const double domainSpan = histogramMaximum - histogramMinimum
-                + (integerChannel ? 1.0 : 0.0);
-            const double requiredBinsReal = std::ceil(domainSpan / width);
-            const int requiredBins = requiredBinsReal >= 65536.0
-                ? 65536
-                : std::max(1, static_cast<int>(requiredBinsReal));
-            bins = std::min(65536, requiredBins);
-            if (requiredBinsReal >= 65536.0)
-            {
-                width = domainSpan / static_cast<double>(bins);
-            }
-        }
-        else
-        {
-            // The declared or observed domain chosen above; integral codes
-            // occupy [code, code + 1).
-            const double domainSpan = histogramMaximum - histogramMinimum
-                + (integerChannel ? 1.0 : 0.0);
-            width = domainSpan / static_cast<double>(bins);
-        }
-
-        if (!std::isfinite(width) || width <= 0.0)
+        HistogramBinPlanInput planInput;
+        planInput.rules = HistogramBinRules::ImageChannel;
+        planInput.domain = floatChannel
+            ? HistogramDomainRule::DeclaredUnlessObservedOutside
+            : (wideIntegerChannel ? HistogramDomainRule::ObservedCodes
+                                  : HistogramDomainRule::Declared);
+        planInput.declaredMinimum = minimum;
+        planInput.declaredMaximum = rangeMaximum;
+        planInput.observedMinimum = accumulator.minimum;
+        planInput.observedMaximum = accumulator.maximum;
+        planInput.integralCodes = integerChannel;
+        planInput.denseExactBinCount = denseExactBinCount;
+        planInput.mode = request.histogramBinMode;
+        planInput.requestedBins = request.bins;
+        planInput.requestedWidth = request.histogramBinWidth;
+        const HistogramBinPlan plan = planHistogramBins(planInput);
+        if (!plan.valid)
         {
             continue;
         }
+        const int bins = plan.bins;
         AnalysisSeries series;
         series.name = channel.name;
         series.color = channel.color;
         series.field = channel.field;
-        series.x.resize(bins);
-        series.y.fill(0.0, bins);
-        series.binEdges.resize(bins + 1);
-        series.binCounts.fill(0U, bins);
-        series.hasExactBins = true;
+        initializeHistogramSeries(plan, series);
         series.hasIntegralSourceValues = integerChannel;
-        series.hasDiscreteUnitBins = discreteBins;
-        series.hasObservedDomain = observedDomain;
-
-        for (int bin = 0; bin <= bins; ++bin)
-        {
-            series.binEdges[bin] = histogramMinimum + static_cast<double>(bin) * width;
-            if (bin < bins)
-            {
-                series.x[bin] = series.binEdges[bin] + width * 0.5;
-            }
-        }
 
         visitAnalysisSamples(request.region, source.width(), source.height(),
                              [&source,
                               &channel,
                               &accumulator,
                               &series,
-                              histogramMinimum,
-                              width,
-                              bins,
+                              &plan,
                               statisticsPrecomputed](const QPoint& point, const int, const int)
         {
             const double value = source.valueAt(point.x(), point.y(), channel);
@@ -1852,18 +1735,11 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
                 // Counts the observation; only a finite value is reduced.
                 accumulator.add(value);
             }
-            if (!std::isfinite(value))
+            const int bin = plan.binIndex(value);
+            if (bin >= 0)
             {
-                return;
+                ++series.binCounts[bin];
             }
-
-            // Clamp in floating point: converting an out-of-range quotient to
-            // int is undefined behavior.
-            const double normalized = std::clamp(
-                (value - histogramMinimum) / width,
-                0.0,
-                static_cast<double>(bins - 1));
-            ++series.binCounts[static_cast<int>(normalized)];
         });
 
         for (int bin = 0; bin < bins; ++bin)
@@ -1956,83 +1832,29 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         width = convertGraphicsLength(width, *request.histogramBinUnit, outputUnit);
     }
 
-    double minimum = accumulator.minimum;
-    double maximum = accumulator.maximum;
-    int bins = std::clamp(request.bins, 2, 65536);
-    double span = maximum - minimum;
-    if (customWidth && std::isfinite(width) && width > 0.0)
+    HistogramBinPlanInput planInput;
+    planInput.rules = HistogramBinRules::RangeField;
+    planInput.domain = HistogramDomainRule::ObservedValues;
+    planInput.observedMinimum = accumulator.minimum;
+    planInput.observedMaximum = accumulator.maximum;
+    planInput.mode = request.histogramBinMode;
+    planInput.requestedBins = request.bins;
+    planInput.requestedWidth = width;
+    const HistogramBinPlan plan = planHistogramBins(planInput);
+    if (!plan.valid)
     {
-        minimum = std::floor(minimum / width) * width;
-        const double distance = std::max(0.0, maximum - minimum);
-        const double requiredBinsReal = std::ceil(distance / width);
-        const int requiredBins = requiredBinsReal >= 65536.0
-            ? 65536
-            : std::max(1, static_cast<int>(requiredBinsReal));
-        bins = requiredBins;
-        maximum = minimum + static_cast<double>(bins) * width;
-        if (maximum < accumulator.maximum)
-        {
-            if (bins < 65536)
-            {
-                maximum += width;
-                ++bins;
-            }
-            else
-            {
-                maximum = std::nextafter(accumulator.maximum,
-                                         std::numeric_limits<double>::infinity());
-            }
-        }
-        span = maximum - minimum;
-        if (requiredBinsReal >= 65536.0 && bins > 0)
-        {
-            // If the safe bin-count ceiling was reached, expose the actual
-            // width used by the edges rather than silently claiming the
-            // requested resolution.
-            width = span / static_cast<double>(bins);
-        }
+        return data;
     }
-    else if (!std::isfinite(span) || span <= 0.0 || qFuzzyCompare(minimum, maximum))
-    {
-        if (!centeredConstantWindow(minimum, minimum, maximum))
-        {
-            return data;
-        }
-        span = maximum - minimum;
-        width = span / static_cast<double>(bins);
-    }
-    else
-    {
-        width = span / static_cast<double>(bins);
-    }
+    const int bins = plan.bins;
 
     AnalysisSeries series;
     series.name = QString::fromStdString(sourceField.displayName);
     series.color = QColor(40, 40, 40);
     series.field = sourceField;
-    series.x.resize(bins);
-    series.y.fill(0.0, bins);
-    series.binEdges.resize(bins + 1);
-    series.binCounts.fill(0U, bins);
-    series.hasExactBins = true;
-    // Range fields have no declared domain; their bins span observed values.
-    series.hasObservedDomain = true;
-
-    if (!std::isfinite(width) || width <= 0.0)
-    {
-        return data;
-    }
-    for (int bin = 0; bin <= bins; ++bin)
-    {
-        series.binEdges[bin] = minimum + static_cast<double>(bin) * width;
-        if (bin < bins)
-        {
-            series.x[bin] = series.binEdges[bin] + width * 0.5;
-        }
-    }
+    initializeHistogramSeries(plan, series);
 
     visitAnalysisSamples(request.region, frame.width, frame.height,
-                         [&frame, channel, outputUnit, &series, minimum, width, bins](
+                         [&frame, channel, outputUnit, &series, &plan](
                              const QPoint& point, const int, const int)
     {
         const auto value = rangeChannelValueAt(frame,
@@ -2045,15 +1867,11 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
             return;
         }
 
-        const double normalized = (*value - minimum) / width;
-        if (!std::isfinite(normalized))
+        const int bin = plan.binIndex(*value);
+        if (bin >= 0)
         {
-            return;
+            ++series.binCounts[bin];
         }
-        int bin = static_cast<int>(std::clamp(normalized,
-                                               0.0,
-                                               static_cast<double>(bins - 1)));
-        ++series.binCounts[bin];
     });
 
     for (int bin = 0; bin < bins; ++bin)
