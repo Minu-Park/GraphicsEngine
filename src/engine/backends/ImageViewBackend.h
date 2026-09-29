@@ -13,6 +13,7 @@
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/analysis/AnalysisTypes.h"
 #include "engine/range/RangeFrameImageConverter.h"
+#include "engine/backends/NativeTileScheduler.h"
 
 #include <QImage>
 #include <QFutureWatcher>
@@ -148,28 +149,6 @@ signals:
     void nativeTileDisplayedChanged(bool displayed);
 
 private:
-    struct NativeTileRequest
-    {
-        GraphicsImage source;
-        QRect sourceRect;
-        QSize presentationSize;
-        ImageColorView colorView;
-        quint8 monoSourceBits = 0;
-        std::uint64_t generation = 0;
-        std::uint64_t sourceSerial = 0;
-    };
-
-    struct NativeTileResult
-    {
-        QImage image;
-        QRect sourceRect;
-        QSize presentationSize;
-        ImageColorView colorView;
-        quint8 monoSourceBits = 0;
-        std::uint64_t generation = 0;
-        std::uint64_t sourceSerial = 0;
-    };
-
     [[nodiscard]] QString imageFormatSummary(const QImage& image) const;
     [[nodiscard]] QString nativeImageFormatText() const;
     [[nodiscard]] QString rangeHoverText(const QPoint& pixel) const;
@@ -189,8 +168,6 @@ private:
         const QRect& sourceRect,
         const QSize& presentationSize,
         bool forceRender = false);
-    void startNativeTile(NativeTileRequest request);
-    void handleNativeTileFinished();
     void completePresentationWaiters();
     void cancelPresentationWaiters();
     /** Updates the native-tile display state and emits its change signal once. */
@@ -209,18 +186,9 @@ private:
     RangeFrameChannel m_rangeHoverChannel = RangeFrameChannel::Range;
     RangeImageDisplayOptions m_rangeDisplayOptions;
     QString m_sourcePixelText;
-    QThreadPool m_nativeTileThreadPool;
-    QFutureWatcher<NativeTileResult> m_nativeTileWatcher;
+    NativeTileScheduler m_tileScheduler;
     std::deque<std::function<void()>> m_presentationCompletions;
-    std::optional<NativeTileRequest> m_pendingNativeTile;
-    std::uint64_t m_nativeTileGeneration = 0;
     std::uint64_t m_nativeSourceSerial = 0;
-    std::uint64_t m_displayedNativeTileSourceSerial = 0;
-    std::uint64_t m_displayedNativeTileGeneration = 0;
-    QRect m_displayedNativeTileRect;
-    QSize m_displayedNativeTilePresentationSize;
-    ImageColorView m_displayedNativeTileColorView;
-    quint8 m_displayedNativeTileMonoSourceBits = 0;
     bool m_nativeTilesActive = false;
     bool m_nativeTileDisplayed = false;
     bool m_nativeHoverProviderInstalled = false;

@@ -174,6 +174,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/backends/NativeImageConversion.cpp
     src/engine/backends/NativeImageConversion.h
     src/engine/backends/NativePixelDecoding.h
+    src/engine/backends/NativeTileScheduler.cpp
+    src/engine/backends/NativeTileScheduler.h
     src/engine/backends/MultiSourceImageBackend.cpp
     src/engine/backends/MultiSourceImageBackend.h
     src/engine/backends/ImageBufferPair.h
