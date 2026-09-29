@@ -220,6 +220,11 @@ struct AnalysisSeries
     bool hasIntegralSourceValues = false;
     /** True when each bin represents one discrete source code, not a range aggregate. */
     bool hasDiscreteUnitBins = false;
+    /**
+     * True when binEdges span the observed finite values instead of the
+     * field's declared domain (for example a float field outside [0, 1]).
+     */
+    bool hasObservedDomain = false;
     /** Optional source-observation weights for projected mean samples. */
     QVector<std::uint64_t> sampleCounts;
     /** Total source locations represented by each projected mean sample. */

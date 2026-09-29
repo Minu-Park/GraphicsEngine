@@ -1662,6 +1662,7 @@ void PlotViewWidget::updateHistogramBinPopupControls()
     double binWidth = 0.0;
     bool discrete = false;
     bool integralSource = false;
+    bool observedDomain = false;
     for (const AnalysisSeries* series : activeSeries())
     {
         const int count = seriesValueCount(*series);
@@ -1672,6 +1673,7 @@ void PlotViewWidget::updateHistogramBinPopupControls()
         binCount = count;
         integralSource = series->hasIntegralSourceValues;
         discrete = series->hasDiscreteUnitBins;
+        observedDomain = series->hasObservedDomain;
         if (std::isfinite(series->binEdges[0]) && std::isfinite(series->binEdges[1]))
         {
             binWidth = std::abs(series->binEdges[1] - series->binEdges[0]);
@@ -1694,12 +1696,18 @@ void PlotViewWidget::updateHistogramBinPopupControls()
     const QString effectiveMode = discrete
         ? tr("Exact source code")
         : (integralSource ? tr("Integer source, aggregate bins") : tr("Range aggregate"));
+    // The domain says whether the bins cover the field's declared range or
+    // only the values observed in the ROI (for example float data outside [0, 1]).
+    const QString domain = binCount <= 0
+        ? tr("n/a")
+        : (observedDomain ? tr("Observed values") : tr("Declared field range"));
     m_histogramBinSummaryLabel->setText(
-        tr("Effective: %1\nBins: %2\nWidth: %3%4")
+        tr("Effective: %1\nBins: %2\nWidth: %3%4\nDomain: %5")
             .arg(effectiveMode,
                  binCount > 0 ? QString::number(binCount) : tr("n/a"),
                  binWidth > 0.0 ? formatAxisValue(binWidth) : tr("n/a"),
-                 unit));
+                 unit,
+                 domain));
     m_updatingHistogramBinControls = false;
 }
 

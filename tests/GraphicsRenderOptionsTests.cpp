@@ -47,6 +47,40 @@ RangeFrame makePhysicalRangeFrame()
     return frame;
 }
 
+[[nodiscard]] float rampValue(const int x)
+{
+    return 0.25F + 0.5F * static_cast<float>(x) / 15.0F;
+}
+
+/** 16 x 1 RGBA32FPx4 image whose red ramps over [0.25, 0.75]; overrides replace red samples. */
+QImage makeFloatRedRamp(const std::vector<std::pair<int, float>>& redOverrides)
+{
+    QImage image(QSize(16, 1), QImage::Format_RGBA32FPx4);
+    auto* pixels = reinterpret_cast<float*>(image.scanLine(0));
+    for (int x = 0; x < image.width(); ++x)
+    {
+        pixels[x * 4] = rampValue(x);
+        pixels[x * 4 + 1] = 0.5F;
+        pixels[x * 4 + 2] = 0.5F;
+        pixels[x * 4 + 3] = 1.0F;
+    }
+    for (const auto& [x, value] : redOverrides)
+    {
+        pixels[x * 4] = value;
+    }
+    return image;
+}
+
+[[nodiscard]] std::uint64_t binTotal(const AnalysisSeries& series)
+{
+    std::uint64_t total = 0U;
+    for (const std::uint64_t count : series.binCounts)
+    {
+        total += count;
+    }
+    return total;
+}
+
 /** Range2D Rainbow contract: within one 8-bit level of sampleRainbow() per channel. */
 [[nodiscard]] bool matchesRainbow(const QColor& pixel, const double normalized)
 {
@@ -146,6 +180,18 @@ void setRectangle(AnalysisRegion& region, const QRect& rectangle, const double a
     region.width = normalized.width();
     region.height = normalized.height();
     region.angle = angle;
+}
+
+AnalysisRequest floatHistogramRequest(const QImage& image)
+{
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Histogram;
+    request.bins = 64;
+    request.histogramBinMode = HistogramBinMode::FixedCount;
+    request.colorView.model = ColorLayerModel::RGB;
+    request.colorView.mask = 0x01U;
+    setRectangle(request.region, image.rect());
+    return request;
 }
 
 GraphicsImage makeNativeImage(
@@ -672,35 +718,131 @@ private slots:
         QCOMPARE(rangeHistogram.yField.displayName, std::string("Sample count"));
     }
 
-    // GE-29: a continuous [0, 1] float field must not inherit the integral
-    // `+1` code span, and values above the declared domain land in the last
-    // bin through a floating-point clamp.
+    // GE-29/D6: a float field inside [0, 1] keeps the declared bins and must
+    // not inherit the integral `+1` code span.
     void floatImageHistogramUsesDeclaredDomain()
     {
-        QImage image(QSize(16, 1), QImage::Format_RGBA32FPx4);
-        for (int x = 0; x < image.width(); ++x)
-        {
-            image.setPixelColor(x, 0, QColor::fromRgbF(0.25F + 0.5F * x / 15.0F, 0.5F, 0.5F, 1.0F));
-        }
-        reinterpret_cast<float*>(image.scanLine(0))[0] = 4.0F; // above the declared domain
-
-        AnalysisRequest request;
-        setRectangle(request.region, image.rect());
-        request.bins = 64;
-        request.histogramBinMode = HistogramBinMode::FixedCount;
-        request.mode = AnalysisMode::Histogram;
-        const AnalysisData histogram = AnalysisDataBuilder::fromImage(image, request);
+        const QImage image = makeFloatRedRamp({});
+        const AnalysisData histogram = AnalysisDataBuilder::fromImage(image, floatHistogramRequest(image));
         QVERIFY(!histogram.series.isEmpty());
         const AnalysisSeries& red = histogram.series.front();
         QCOMPARE(red.binEdges.front(), 0.0);
         QCOMPARE(red.binEdges.back(), 1.0);
-        std::uint64_t total = 0U;
-        for (const std::uint64_t count : red.binCounts)
+        QVERIFY(!red.hasObservedDomain);
+        QCOMPARE(binTotal(red), std::uint64_t(16U));
+    }
+
+    // GE-29/D6: a finite sample outside [0, 1] switches to the observed range,
+    // marked as observed, instead of folding into the last declared bin.
+    void floatImageHistogramUsesObservedDomainOutsideUnitRange()
+    {
+        const QImage image = makeFloatRedRamp({{0, 4.0F}});
+        const AnalysisData histogram = AnalysisDataBuilder::fromImage(image, floatHistogramRequest(image));
+        QVERIFY(!histogram.series.isEmpty());
+        const AnalysisSeries& red = histogram.series.front();
+        QVERIFY(red.hasObservedDomain);
+        QCOMPARE(red.binEdges.front(), static_cast<double>(rampValue(1)));
+        QCOMPARE(red.binEdges.back(), 4.0);
+        QCOMPARE(binTotal(red), std::uint64_t(16U));
+        QCOMPARE(red.binCounts.back(), std::uint64_t(1U)); // only the 4.0 sample
+        // The ramp keeps its own bins below 0.75 instead of sharing one edge bin.
+        const double rampTop = static_cast<double>(rampValue(15));
+        std::uint64_t rampCount = 0U;
+        int occupiedRampBins = 0;
+        for (int bin = 0; bin < red.binCounts.size(); ++bin)
         {
-            total += count;
+            if (red.binEdges[bin] <= rampTop)
+            {
+                rampCount += red.binCounts[bin];
+                occupiedRampBins += red.binCounts[bin] > 0U ? 1 : 0;
+            }
         }
-        QCOMPARE(total, std::uint64_t(16U));
-        QCOMPARE(red.binCounts.back(), std::uint64_t(1U));
+        QCOMPARE(rampCount, std::uint64_t(15U));
+        QVERIFY(occupiedRampBins > 1);
+
+        const MeasurementSnapshot snapshot = MeasurementSnapshot::fromImage(QStringLiteral("float"), 1, image);
+        const AnalysisResult result = AnalysisCompatibilityAdapter::fromLegacy(
+            histogram, floatHistogramRequest(image), snapshot);
+        QVERIFY(result.plotDataset != nullptr);
+        QVERIFY(result.plotDataset->series.front().hasObservedDomain);
+    }
+
+    // GE-29/D6: components are read from storage, not through QColor, so a
+    // value above the half-float range stays finite and small values keep
+    // their float precision.
+    void floatImageAnalysisReadsStoredComponents()
+    {
+        const QImage image = makeFloatRedRamp({{0, 1.0e30F}, {1, 0.1F}});
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        request.colorView.model = ColorLayerModel::RGB;
+        request.colorView.mask = 0x01U;
+        setRectangle(request.region, image.rect());
+        const AnalysisData measure = AnalysisDataBuilder::fromImage(image, request);
+        QCOMPARE(measure.statistics.size(), 1);
+        const AnalysisStatistics& red = measure.statistics.front();
+        QCOMPARE(red.count, std::uint64_t(16U));
+        QCOMPARE(red.total, std::uint64_t(16U));
+        QCOMPARE(red.maximum, static_cast<double>(1.0e30F));
+        QCOMPARE(red.minimum, static_cast<double>(0.1F));
+
+        // Gray of a float image is the weighted component mean, not 8-bit qGray().
+        QImage gray(QSize(1, 1), QImage::Format_RGBA32FPx4);
+        auto* pixel = reinterpret_cast<float*>(gray.scanLine(0));
+        pixel[0] = pixel[1] = pixel[2] = 12.5F;
+        pixel[3] = 1.0F;
+        request.colorView.model = ColorLayerModel::Grayscale;
+        setRectangle(request.region, gray.rect());
+        const AnalysisData grayMeasure = AnalysisDataBuilder::fromImage(gray, request);
+        QCOMPARE(grayMeasure.statistics.size(), 1);
+        QCOMPARE(grayMeasure.statistics.front().mean, 12.5);
+        QCOMPARE(grayMeasure.statistics.front().field.bitsPerSample, std::uint8_t(32U));
+
+        // Premultiplied storage reads back as straight alpha, like pixelColor().
+        QImage premultiplied(QSize(1, 1), QImage::Format_RGBA32FPx4_Premultiplied);
+        auto* stored = reinterpret_cast<float*>(premultiplied.scanLine(0));
+        stored[0] = 0.25F; // red 0.5 at alpha 0.5
+        stored[1] = stored[2] = 0.0F;
+        stored[3] = 0.5F;
+        request.colorView.model = ColorLayerModel::RGB;
+        setRectangle(request.region, premultiplied.rect());
+        const AnalysisData straight = AnalysisDataBuilder::fromImage(premultiplied, request);
+        QCOMPARE(straight.statistics.front().mean, 0.5);
+    }
+
+    // GE-29/D6: NaN and infinity are invalid observations: counted in the
+    // total, excluded from bins and statistics, and reported by the result.
+    void floatImageHistogramCountsNonFiniteAsInvalid()
+    {
+        const QImage image = makeFloatRedRamp({{2, std::numeric_limits<float>::quiet_NaN()},
+                                               {5, std::numeric_limits<float>::infinity()}});
+        const AnalysisRequest request = floatHistogramRequest(image);
+        const AnalysisData histogram = AnalysisDataBuilder::fromImage(image, request);
+        QVERIFY(!histogram.series.isEmpty());
+        QVERIFY(!histogram.series.front().hasObservedDomain);
+        QCOMPARE(binTotal(histogram.series.front()), std::uint64_t(14U));
+        const AnalysisStatistics& red = histogram.statistics.front();
+        QCOMPARE(red.count, std::uint64_t(14U));
+        QCOMPARE(red.total, std::uint64_t(16U));
+
+        const MeasurementSnapshot snapshot = MeasurementSnapshot::fromImage(QStringLiteral("float"), 1, image);
+        const AnalysisResult result = AnalysisCompatibilityAdapter::fromLegacy(histogram, request, snapshot);
+        QCOMPARE(result.sampleCounts.total, std::uint64_t(16U));
+        QCOMPARE(result.sampleCounts.valid, std::uint64_t(14U));
+        QCOMPARE(result.sampleCounts.invalid, std::uint64_t(2U));
+
+        // An ROI with no finite sample still reports its invalid observations.
+        QImage invalid(QSize(4, 1), QImage::Format_RGBA32FPx4);
+        invalid.fill(Qt::black);
+        for (int x = 0; x < invalid.width(); ++x)
+        {
+            reinterpret_cast<float*>(invalid.scanLine(0))[x * 4] = std::numeric_limits<float>::quiet_NaN();
+        }
+        const AnalysisData empty = AnalysisDataBuilder::fromImage(invalid, floatHistogramRequest(invalid));
+        QVERIFY(empty.series.isEmpty());
+        QCOMPARE(empty.statistics.size(), 1);
+        QCOMPARE(empty.statistics.front().count, std::uint64_t(0U));
+        QCOMPARE(empty.statistics.front().total, std::uint64_t(4U));
     }
 
     void rectangleProjectionUsesMeanValues()

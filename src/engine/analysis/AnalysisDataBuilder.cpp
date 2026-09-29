@@ -3,8 +3,10 @@
 #include <QColor>
 #include <QPoint>
 #include <QRect>
+#include <QRgbaFloat>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -951,8 +953,11 @@ struct NativeImageFormatInfo
     field.displayName = channelValueDisplayName(channel).toStdString();
     field.domain = MeasurementValueDomain::Decoded;
     field.sampleKind = MeasurementSampleKind::Pixel;
+    // Gray from 8-bit RGB is rounded to 8 bits; gray from float components
+    // keeps the component precision.
     field.bitsPerSample = static_cast<std::uint8_t>(
         channel.kind == SampleChannel::Kind::Gray && !isMonoImage(image)
+                && !hasQImageFloatColorComponents(image)
             ? 8
             : qImageComponentBits(image));
     return field;
@@ -1091,30 +1096,81 @@ struct NativeImageFormatInfo
     return static_cast<double>(qGray(image.pixel(x, y)));
 }
 
+/**
+ * @brief Reads the stored straight-alpha components of a float QImage pixel.
+ *
+ * @details QImage::pixelColor() stores float colors in a QColor, which keeps
+ *          16-bit fixed point inside [0, 1] and half floats outside it, so
+ *          values above 65504 become infinite. Reading the scanline keeps the
+ *          stored value; premultiplied formats are unpremultiplied exactly as
+ *          pixelColor() does.
+ */
+[[nodiscard]] std::array<float, 4> floatComponentsAt(const QImage& image, const int x, const int y) noexcept
+{
+    const uchar* const line = image.constScanLine(y);
+    switch (image.format())
+    {
+    case QImage::Format_RGBX32FPx4:
+    case QImage::Format_RGBA32FPx4:
+    case QImage::Format_RGBA32FPx4_Premultiplied:
+    {
+        QRgbaFloat32 pixel = reinterpret_cast<const QRgbaFloat32*>(line)[x];
+        if (image.format() == QImage::Format_RGBA32FPx4_Premultiplied)
+        {
+            pixel = pixel.unpremultiplied();
+        }
+        return {pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()};
+    }
+    default:
+    {
+        QRgbaFloat16 pixel = reinterpret_cast<const QRgbaFloat16*>(line)[x];
+        if (image.format() == QImage::Format_RGBA16FPx4_Premultiplied)
+        {
+            pixel = pixel.unpremultiplied();
+        }
+        return {static_cast<float>(pixel.red()), static_cast<float>(pixel.green()),
+                static_cast<float>(pixel.blue()), static_cast<float>(pixel.alpha())};
+    }
+    }
+}
+
 [[nodiscard]] double valueAt(const QImage& image,
                              const int x,
                              const int y,
                              const SampleChannel& channel)
 {
+    if (hasQImageFloatColorComponents(image))
+    {
+        const std::array<float, 4> components = floatComponentsAt(image, x, y);
+        if (channel.name == QStringLiteral("Gray"))
+        {
+            // qGray() weights without its 8-bit rounding, so a float gray
+            // image reads back its own value.
+            return (11.0 * components[0] + 16.0 * components[1] + 5.0 * components[2]) / 32.0;
+        }
+        return channel.index >= 0 && channel.index < 4
+            ? static_cast<double>(components[static_cast<std::size_t>(channel.index)])
+            : std::numeric_limits<double>::quiet_NaN();
+    }
+
     if (isMonoImage(image) || channel.name == QStringLiteral("Gray"))
     {
         return monoValueAt(image, x, y);
     }
 
     const QColor color = image.pixelColor(x, y);
-    const bool floatingPoint = hasQImageFloatColorComponents(image);
     const bool highBitInteger = hasQImage16BitColorComponents(image);
     const QRgba64 rgba64 = color.rgba64();
     switch (channel.index)
     {
     case 0:
-        return floatingPoint ? color.redF() : highBitInteger ? rgba64.red() : color.red();
+        return highBitInteger ? rgba64.red() : color.red();
     case 1:
-        return floatingPoint ? color.greenF() : highBitInteger ? rgba64.green() : color.green();
+        return highBitInteger ? rgba64.green() : color.green();
     case 2:
-        return floatingPoint ? color.blueF() : highBitInteger ? rgba64.blue() : color.blue();
+        return highBitInteger ? rgba64.blue() : color.blue();
     case 3:
-        return floatingPoint ? color.alphaF() : highBitInteger ? rgba64.alpha() : color.alpha();
+        return highBitInteger ? rgba64.alpha() : color.alpha();
     default:
         return qGray(color.rgb());
     }
@@ -1242,6 +1298,13 @@ struct ImageAnalysisSource
             return ::valueAt(*image, x, y, channel);
         }
         return nativeValueAt(std::get<GraphicsImage>(payload), x, y, channel);
+    }
+
+    /** @brief Reports whether channel values are read from float components. */
+    [[nodiscard]] bool hasFloatComponents() const noexcept
+    {
+        const auto* image = std::get_if<QImage>(&payload);
+        return image != nullptr && hasQImageFloatColorComponents(*image);
     }
 
     /** @brief Returns the exact representable range used to construct histogram bins. */
@@ -1578,6 +1641,36 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     return data;
 }
 
+/**
+ * @brief Gives a constant observed value a finite histogram window.
+ *
+ * @details A constant field is still a valid measurement, so its one occupied
+ *          bin stays visible instead of producing an empty plot. The window is
+ *          centered on @p value where representable.
+ * @return False when no finite, non-empty window exists.
+ */
+[[nodiscard]] bool centeredConstantWindow(const double value, double& minimum, double& maximum) noexcept
+{
+    const double halfSpan = std::max(0.5, std::abs(value) * 0.5);
+    minimum = value - halfSpan;
+    maximum = value + halfSpan;
+    if (!std::isfinite(minimum) || !std::isfinite(maximum) || !(maximum > minimum))
+    {
+        if (value > 0.0)
+        {
+            minimum = value * 0.5;
+            maximum = value;
+        }
+        else
+        {
+            minimum = value;
+            maximum = value * 0.5;
+        }
+    }
+    const double span = maximum - minimum;
+    return std::isfinite(span) && span > 0.0;
+}
+
 [[nodiscard]] AnalysisData buildHistogram(const ImageAnalysisSource& source,
                                           const AnalysisRequest& request)
 {
@@ -1605,21 +1698,26 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         const bool integerChannel = isIntegerImageChannel(source, channel);
         const int denseExactBinCount = integerChannel ? discreteImageBinCount(channel.field) : 0;
         const bool wideIntegerChannel = integerChannel && denseExactBinCount == 0;
+        // Float components may lie outside the declared [0, 1] domain (D6).
+        const bool floatChannel = !integerChannel && source.hasFloatComponents();
+        const bool statisticsPrecomputed = wideIntegerChannel || floatChannel;
         StatisticsAccumulator accumulator;
-        if (wideIntegerChannel)
+        if (statisticsPrecomputed)
         {
+            // Every visited sample is an observation; a non-finite one is
+            // counted as invalid (total but not count), never dropped.
             visitAnalysisSamples(request.region, source.width(), source.height(),
                                  [&source, &channel, &accumulator](
                                      const QPoint& point, const int, const int)
             {
-                const double value = source.valueAt(point.x(), point.y(), channel);
-                if (std::isfinite(value))
-                {
-                    accumulator.add(value);
-                }
+                accumulator.add(source.valueAt(point.x(), point.y(), channel));
             });
             if (accumulator.count <= 0)
             {
+                if (accumulator.total > 0U)
+                {
+                    data.statistics.push_back(accumulator.toStatistics(channel.name, channel.field));
+                }
                 continue;
             }
         }
@@ -1627,6 +1725,21 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         double histogramMinimum = minimum;
         double histogramMaximum = rangeMaximum;
         int observedExactBinCount = 0;
+        bool observedDomain = wideIntegerChannel;
+        if (floatChannel
+            && (accumulator.minimum < minimum || accumulator.maximum > rangeMaximum))
+        {
+            // D6: keep the declared [0, 1] bins only when every finite sample
+            // lies inside it; otherwise bin the observed finite range.
+            histogramMinimum = accumulator.minimum;
+            histogramMaximum = accumulator.maximum;
+            if (!(histogramMaximum > histogramMinimum)
+                && !centeredConstantWindow(histogramMinimum, histogramMinimum, histogramMaximum))
+            {
+                continue;
+            }
+            observedDomain = true;
+        }
         if (wideIntegerChannel)
         {
             const double observedSpan = accumulator.maximum - accumulator.minimum + 1.0;
@@ -1690,9 +1803,10 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         }
         else
         {
-            const double domainSpan = wideIntegerChannel
-                ? histogramMaximum - histogramMinimum + 1.0
-                : rangeMaximum - minimum + (integerChannel ? 1.0 : 0.0);
+            // The declared or observed domain chosen above; integral codes
+            // occupy [code, code + 1).
+            const double domainSpan = histogramMaximum - histogramMinimum
+                + (integerChannel ? 1.0 : 0.0);
             width = domainSpan / static_cast<double>(bins);
         }
 
@@ -1711,6 +1825,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
         series.hasExactBins = true;
         series.hasIntegralSourceValues = integerChannel;
         series.hasDiscreteUnitBins = discreteBins;
+        series.hasObservedDomain = observedDomain;
 
         for (int bin = 0; bin <= bins; ++bin)
         {
@@ -1721,7 +1836,6 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
             }
         }
 
-        const bool statisticsPrecomputed = wideIntegerChannel;
         visitAnalysisSamples(request.region, source.width(), source.height(),
                              [&source,
                               &channel,
@@ -1733,13 +1847,14 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
                               statisticsPrecomputed](const QPoint& point, const int, const int)
         {
             const double value = source.valueAt(point.x(), point.y(), channel);
+            if (!statisticsPrecomputed)
+            {
+                // Counts the observation; only a finite value is reduced.
+                accumulator.add(value);
+            }
             if (!std::isfinite(value))
             {
                 return;
-            }
-            if (!statisticsPrecomputed)
-            {
-                accumulator.add(value);
             }
 
             // Clamp in floating point: converting an out-of-range quotient to
@@ -1758,6 +1873,11 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
 
         if (accumulator.count <= 0)
         {
+            // Report an all-invalid ROI instead of dropping the channel.
+            if (accumulator.total > 0U)
+            {
+                data.statistics.push_back(accumulator.toStatistics(series.name, series.field));
+            }
             continue;
         }
 
@@ -1874,32 +1994,11 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     }
     else if (!std::isfinite(span) || span <= 0.0 || qFuzzyCompare(minimum, maximum))
     {
-        // A constant field is still a valid measurement. Give it a finite
-        // display window centered on the measured value so its one occupied
-        // bin remains visible instead of returning an empty plot.
-        const double halfSpan = std::max(0.5, std::abs(minimum) * 0.5);
-        const double centeredMinimum = minimum - halfSpan;
-        const double centeredMaximum = minimum + halfSpan;
-        if (std::isfinite(centeredMinimum) && std::isfinite(centeredMaximum)
-            && centeredMaximum > centeredMinimum)
-        {
-            minimum = centeredMinimum;
-            maximum = centeredMaximum;
-        }
-        else if (minimum > 0.0)
-        {
-            maximum = minimum;
-            minimum *= 0.5;
-        }
-        else
-        {
-            maximum = minimum * 0.5;
-        }
-        span = maximum - minimum;
-        if (!std::isfinite(span) || span <= 0.0)
+        if (!centeredConstantWindow(minimum, minimum, maximum))
         {
             return data;
         }
+        span = maximum - minimum;
         width = span / static_cast<double>(bins);
     }
     else
@@ -1916,6 +2015,8 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     series.binEdges.resize(bins + 1);
     series.binCounts.fill(0U, bins);
     series.hasExactBins = true;
+    // Range fields have no declared domain; their bins span observed values.
+    series.hasObservedDomain = true;
 
     if (!std::isfinite(width) || width <= 0.0)
     {

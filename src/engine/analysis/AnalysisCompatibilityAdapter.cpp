@@ -196,6 +196,7 @@ std::shared_ptr<const PlotDataset> AnalysisCompatibilityAdapter::toPlotDataset(
         series.hasExactBins = sourceSeries.hasExactBins;
         series.hasIntegralSourceValues = sourceSeries.hasIntegralSourceValues;
         series.hasDiscreteUnitBins = sourceSeries.hasDiscreteUnitBins;
+        series.hasObservedDomain = sourceSeries.hasObservedDomain;
         dataset->series.push_back(std::move(series));
     }
 
