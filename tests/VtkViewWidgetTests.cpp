@@ -40,19 +40,20 @@ constexpr int kWaveHeight = 48;
  * Organized wave whose Z moves by several grid steps per frame. A nearest
  * search seeded with the previous marker would slide along the wave.
  */
-RangeFrame makeWaveFrame(const int frameIndex, const int invalidRow = -1)
+RangeFrame makeWaveFrame(const int frameIndex, const int invalidRow = -1,
+                         const int width = kWaveWidth, const int height = kWaveHeight)
 {
     RangeFrame frame;
-    frame.width = kWaveWidth;
-    frame.height = kWaveHeight;
+    frame.width = width;
+    frame.height = height;
     frame.xScale = 0.01;
     frame.yScale = 0.01;
-    frame.zValues.resize(static_cast<std::size_t>(kWaveWidth) * kWaveHeight);
-    for (int y = 0; y < kWaveHeight; ++y)
+    frame.zValues.resize(static_cast<std::size_t>(width) * height);
+    for (int y = 0; y < height; ++y)
     {
-        for (int x = 0; x < kWaveWidth; ++x)
+        for (int x = 0; x < width; ++x)
         {
-            const std::size_t index = static_cast<std::size_t>(y) * kWaveWidth + x;
+            const std::size_t index = static_cast<std::size_t>(y) * width + x;
             frame.zValues[index] = y == invalidRow
                 ? std::numeric_limits<float>::quiet_NaN()
                 : static_cast<float>(3.0 * std::sin(x * 0.2 + frameIndex * 0.7));
@@ -61,9 +62,11 @@ RangeFrame makeWaveFrame(const int frameIndex, const int invalidRow = -1)
     return frame;
 }
 
-void presentWave(VtkViewWidget& widget, const bool pointCloud, const int frameIndex, const int invalidRow = -1)
+void presentWave(VtkViewWidget& widget, const bool pointCloud, const int frameIndex,
+                 const int invalidRow = -1, const int width = kWaveWidth,
+                 const int height = kWaveHeight)
 {
-    RangeFrame frame = makeWaveFrame(frameIndex, invalidRow);
+    RangeFrame frame = makeWaveFrame(frameIndex, invalidRow, width, height);
     if (!pointCloud)
     {
         widget.setRangeFrame(frame);
@@ -98,7 +101,7 @@ private:
         double point[3]{};
         data->GetPoint(pointId, point);
         widget.m_pickAnchor = {point[0], point[1], point[2]};
-        widget.m_pickSampleIndex = widget.organizedSampleIndex(pointId);
+        widget.rememberPickSample(pointId);
         QCOMPARE(widget.m_pickSampleIndex.value_or(0U), sample);
         widget.setPickMarker(pointId, widget.m_activeActorKind, point);
     }
@@ -201,6 +204,44 @@ private slots:
         QVERIFY(std::abs(widget.m_pickMarkerPosition[2] - expected.physicalZAt(sample)) < 1.0e-5);
     }
 
+    void organizedPickSurvivesGridResize_data()
+    {
+        organizedPickFollowsGridSample_data();
+    }
+
+    void organizedPickSurvivesGridResize()
+    {
+        QFETCH(bool, pointCloud);
+        constexpr int pickX = 20;
+        constexpr int pickY = 30;
+        VtkViewWidget widget;
+        presentWave(widget, pointCloud, 0);
+        auto* data = pointCloud ? widget.m_pointCloudPath.polyData() : widget.m_surfacePath.polyData();
+        pickSample(widget, data, pickX, pickY);
+
+        // A new row stride must not move the pick to another column or row.
+        const int wider = kWaveWidth + 8;
+        presentWave(widget, pointCloud, 1, -1, wider);
+        const RangeFrame expected = makeWaveFrame(1, -1, wider);
+        const auto sample = static_cast<std::size_t>(pickY) * wider + pickX;
+        QVERIFY(widget.m_pickMarkerResolved);
+        QVERIFY(std::abs(widget.m_pickMarkerPosition[0] - expected.physicalXAt(sample, pickX)) < 1.0e-6);
+        QVERIFY(std::abs(widget.m_pickMarkerPosition[1] - expected.physicalYAt(sample, pickY)) < 1.0e-6);
+
+        // Cropping either grid dimension hides the missing sample without choosing a neighbour.
+        presentWave(widget, pointCloud, 2, -1, pickX, kWaveHeight);
+        QVERIFY(widget.m_hasPickMarker);
+        QVERIFY(!widget.m_pickMarkerResolved);
+        presentWave(widget, pointCloud, 3, -1, wider, pickY);
+        QVERIFY(!widget.m_pickMarkerResolved);
+        presentWave(widget, pointCloud, 4);
+        QVERIFY(widget.m_pickMarkerResolved);
+        const RangeFrame restored = makeWaveFrame(4);
+        const auto restoredSample = static_cast<std::size_t>(pickY) * kWaveWidth + pickX;
+        QVERIFY(std::abs(widget.m_pickMarkerPosition[0] - restored.physicalXAt(restoredSample, pickX)) < 1.0e-6);
+        QVERIFY(std::abs(widget.m_pickMarkerPosition[1] - restored.physicalYAt(restoredSample, pickY)) < 1.0e-6);
+    }
+
     // GE-46: a Surface3D <-> PointCloud3D switch keeps an orthographic hint.
     void actorSwitchKeepsHintProjection()
     {
@@ -275,7 +316,7 @@ private slots:
         widget.m_pointCloudPath.polyData()->GetPoint(pickedId, point);
         QCOMPARE(point[0], 10.0);
         widget.m_pickAnchor = {point[0], point[1], point[2]};
-        widget.m_pickSampleIndex = widget.organizedSampleIndex(pickedId);
+        widget.rememberPickSample(pickedId);
         QVERIFY(!widget.m_pickSampleIndex.has_value());
         widget.setPickMarker(pickedId, widget.m_activeActorKind, point);
 

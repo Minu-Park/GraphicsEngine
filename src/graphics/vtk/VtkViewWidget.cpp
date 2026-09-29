@@ -875,7 +875,7 @@ void VtkViewWidget::updatePickInfo(const QPoint& widgetPosition)
     double point[3]{};
     activeData->GetPoint(pointId, point);
     m_pickAnchor = {point[0], point[1], point[2]};
-    m_pickSampleIndex = organizedSampleIndex(pointId);
+    rememberPickSample(pointId);
     setPickMarker(pointId, m_activeActorKind, point);
 
     const QString detail = pickInfoText(activeData, pointId, point);
@@ -897,6 +897,7 @@ void VtkViewWidget::clearPickInfo()
     m_pickMarkerPosition = {};
     m_pickAnchor = {};
     m_pickSampleIndex.reset();
+    m_pickGridPosition.reset();
     m_pickMarkerResolved = false;
     setPickMarkerVisibility(false);
 
@@ -1009,8 +1010,17 @@ bool VtkViewWidget::updatePickMarkerFromActiveData()
 
     // Organized data: follow the picked grid sample, so the marker stays on
     // the same row/column while its measured Z changes.
-    if (m_pickSampleIndex.has_value() && *m_pickSampleIndex < organizedSampleCount())
+    const QSize gridSize = organizedGridSize();
+    if (m_pickGridPosition.has_value() && !gridSize.isEmpty())
     {
+        const QPoint position = *m_pickGridPosition;
+        if (position.x() >= gridSize.width() || position.y() >= gridSize.height())
+        {
+            markPickSampleUnavailable();
+            return true;
+        }
+        m_pickSampleIndex = static_cast<std::size_t>(position.y())
+            * static_cast<std::size_t>(gridSize.width()) + static_cast<std::size_t>(position.x());
         const vtkIdType pointId = organizedPointId(*m_pickSampleIndex);
         if (pointId < 0 || pointId >= activeData->GetNumberOfPoints())
         {
@@ -1039,7 +1049,7 @@ bool VtkViewWidget::updatePickMarkerFromActiveData()
     }
 
     setPickMarker(nearest.pointId, m_activeActorKind, nearest.point);
-    m_pickSampleIndex = organizedSampleIndex(nearest.pointId);
+    rememberPickSample(nearest.pointId);
 
     const QString detail = pickInfoText(activeData, nearest.pointId, nearest.point);
     if (m_pickInfoText == detail)
@@ -1081,6 +1091,33 @@ std::size_t VtkViewWidget::organizedSampleCount() const noexcept
             * static_cast<std::size_t>(m_pointCloudSource->height);
     }
     return 0U;
+}
+
+QSize VtkViewWidget::organizedGridSize() const noexcept
+{
+    if (m_activeActorKind == ActiveActorKind::Surface)
+    {
+        const auto size = m_surfacePath.rangeGridSize();
+        return QSize(size[0], size[1]);
+    }
+    if (m_activeActorKind == ActiveActorKind::PointCloud && m_pointCloudSource != nullptr)
+    {
+        return QSize(m_pointCloudSource->width, m_pointCloudSource->height);
+    }
+    return {};
+}
+
+void VtkViewWidget::rememberPickSample(const vtkIdType pointId)
+{
+    m_pickSampleIndex = organizedSampleIndex(pointId);
+    m_pickGridPosition.reset();
+    const QSize size = organizedGridSize();
+    if (m_pickSampleIndex.has_value() && !size.isEmpty())
+    {
+        const auto width = static_cast<std::size_t>(size.width());
+        m_pickGridPosition = QPoint(static_cast<int>(*m_pickSampleIndex % width),
+                                    static_cast<int>(*m_pickSampleIndex / width));
+    }
 }
 
 std::optional<std::size_t> VtkViewWidget::organizedSampleIndex(const vtkIdType pointId) const

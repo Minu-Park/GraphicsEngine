@@ -2,6 +2,7 @@
 #include "graphics/vtk/surface/SurfaceRenderPath.h"
 #include "graphics/data/GraphicsFiniteRange.h"
 #include "graphics/vtk/VtkScalarColorMapping.h"
+#include "engine/range/RangeFrameGeometryBuilder.h"
 
 #include <QTest>
 
@@ -265,6 +266,49 @@ private slots:
     }
 
     // GE-34: clear() starts a new stream, so FirstFrame pins again.
+    void derivedPointCloudHonorsAuxiliaryMasks_data()
+    {
+        QTest::addColumn<bool>("confidence");
+        QTest::addColumn<bool>("sparse");
+        QTest::newRow("intensity dense") << false << false;
+        QTest::newRow("intensity sparse") << false << true;
+        QTest::newRow("confidence dense") << true << false;
+        QTest::newRow("confidence sparse") << true << true;
+    }
+
+    void derivedPointCloudHonorsAuxiliaryMasks()
+    {
+        QFETCH(bool, confidence);
+        QFETCH(bool, sparse);
+        RangeFrame frame = makeFrame();
+        frame.intensity = {10.0F, 20.0F, 9999.0F, 40.0F};
+        frame.confidence = {100.0F, 200.0F, -9999.0F, 400.0F};
+        frame.intensityValidMask = frame.confidenceValidMask = {1U, 1U, 0U, 1U};
+        if (sparse) frame.validMask = {1U, 0U, 1U, 1U};
+        const auto pointCount = static_cast<vtkIdType>(sparse ? 3 : 4);
+        PointCloudRenderPath path;
+        PointCloudRenderOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = confidence ? ScalarFieldSource::Confidence : ScalarFieldSource::Intensity;
+        options.scalarRangeMode = ScalarRangeMode::FrameAuto;
+        path.setRenderOptions(options);
+        path.setPointCloud(RangeFrameGeometryBuilder::buildPointCloud(frame));
+
+        QCOMPARE(path.polyData()->GetNumberOfPoints(), pointCount);
+        auto* scalars = path.polyData()->GetPointData()->GetScalars();
+        QVERIFY(scalars != nullptr);
+        const vtkIdType maskedPoint = sparse ? 1 : 2;
+        QVERIFY(std::isnan(scalars->GetComponent(maskedPoint, 0)));
+        auto* mapper = vtkPolyDataMapper::SafeDownCast(path.actor()->GetMapper());
+        QVERIFY(mapper != nullptr);
+        const double* range = mapper->GetScalarRange();
+        QCOMPARE(range[0], confidence ? 100.0 : 10.0);
+        QCOMPARE(range[1], confidence ? 400.0 : 40.0);
+        // The invalid scalar does not remove its valid geometry or mutate source measurements.
+        QCOMPARE(frame.intensity[2], 9999.0F);
+        QCOMPARE(frame.confidence[2], -9999.0F);
+    }
+
     void pointCloudFirstFrameRangeResetsOnClear()
     {
         PointCloudRenderPath path;

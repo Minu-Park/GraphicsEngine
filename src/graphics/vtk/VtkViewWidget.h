@@ -210,6 +210,10 @@ private:
     void markPickSampleUnavailable();
     /** Returns the grid sample count of the active organized data, or zero. */
     [[nodiscard]] std::size_t organizedSampleCount() const noexcept;
+    /** @brief Returns the active organized grid dimensions, or an empty size. */
+    [[nodiscard]] QSize organizedGridSize() const noexcept;
+    /** @brief Records a picked sample's row and column independently of the current stride. */
+    void rememberPickSample(vtkIdType pointId);
     /** Returns the grid sample shown by an active point, when the data is organized. */
     [[nodiscard]] std::optional<std::size_t> organizedSampleIndex(vtkIdType pointId) const;
     /** Returns the active point showing a grid sample, or -1 when it has none. */
@@ -246,6 +250,7 @@ private:
     std::array<double, 3> m_pickAnchor{};
     // Grid identity of the pick when the active data came from a RangeFrame.
     std::optional<std::size_t> m_pickSampleIndex;
+    std::optional<QPoint> m_pickGridPosition;
     // False while the picked sample has no point in the current frame.
     bool m_pickMarkerResolved = false;
     std::shared_ptr<const RangeFrame> m_pointCloudSource;

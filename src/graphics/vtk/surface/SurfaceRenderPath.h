@@ -3,6 +3,7 @@
 #include "graphics/data/GraphicsData.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -45,6 +46,9 @@ public:
      * @return Zero when the surface came from a mesh or external poly data.
      */
     [[nodiscard]] std::size_t rangeSampleCount() const noexcept;
+
+    /** @brief Returns organized width and height, or zeros for other geometry. */
+    [[nodiscard]] std::array<int, 2> rangeGridSize() const noexcept;
 
     /**
      * @brief Returns the row-major grid sample shown by a point.
