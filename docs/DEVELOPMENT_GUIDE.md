@@ -102,6 +102,20 @@ python tests\perf\compare_perf.py --metric p99 --baseline baseline-1.json baseli
 
 The Qt and VTK runtime DLLs must be on `PATH` (or deployed beside the executable) before the executable starts.
 
+To measure an older revision with the current workloads and metadata, overlay only `tests/perf` onto a worktree of that revision. The `v1.6.0` sources with the perf target are `d9f4915`; overlaying `CMakeLists.txt` as well would reference later source files. The overlaid report's `gitDescribe` ends in `-dirty`, which is expected.
+
+```powershell
+git worktree add --detach ..\ge-baseline d9f4915
+git -C ..\ge-baseline checkout main -- tests/perf
+cmake -S ..\ge-baseline -B build-perf-baseline -G Ninja -DCMAKE_BUILD_TYPE=Release -DGRAPHICSENGINE_BUILD_PERF_TESTS=ON `
+  -DCMAKE_PREFIX_PATH="<Qt msvc2022_64 prefix>;<VTK install prefix>"
+cmake --build build-perf-baseline --target GraphicsEnginePerfTests
+foreach ($i in 1..3) { .\build-perf-baseline\GraphicsEnginePerfTests.exe --out "baseline-$i.json" }
+git worktree remove --force ..\ge-baseline
+```
+
+Alternate baseline and candidate invocations when the machine may drift (thermal or background load), and keep all six reports from one session.
+
 Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offscreen suite does not establish native OpenGL composition, GPU-driver behavior, or visual acceptance.
 
 ## Change Checklist
