@@ -76,6 +76,8 @@ add_library(GraphicsEngineAnalysisCore STATIC
     src/engine/analysis/AnalysisResultStore.cpp
     src/engine/analysis/AnalysisResultStore.h
     src/engine/analysis/AnalysisTypes.h
+    src/engine/analysis/HistogramBinPlanner.cpp
+    src/engine/analysis/HistogramBinPlanner.h
     src/engine/analysis/MeasurementSnapshot.cpp
     src/engine/analysis/MeasurementSnapshot.h
     src/engine/analysis/PlotDataset.h
@@ -515,6 +517,24 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         COMMAND GraphicsEngineRenderOptionsTests
     )
     graphicsengine_set_test_runtime(GraphicsEngineRenderOptionsTests)
+    qt_add_executable(GraphicsEngineHistogramBinPlannerTests
+        tests/HistogramBinPlannerTests.cpp
+    )
+    target_include_directories(GraphicsEngineHistogramBinPlannerTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineHistogramBinPlannerTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEngineHistogramBinPlannerTests
+        COMMAND GraphicsEngineHistogramBinPlannerTests
+    )
+    graphicsengine_set_test_runtime(GraphicsEngineHistogramBinPlannerTests)
 
     qt_add_executable(GraphicsEngineSettingsPanelTests
         tests/GraphicsSettingsPanelTests.cpp
