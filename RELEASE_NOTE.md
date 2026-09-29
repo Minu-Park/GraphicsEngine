@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep native tile completion pending through GUI acceptance and callbacks, so a tile requested from a completion callback is shown before the scheduler reports idle.
+- Keep finite histogram boundaries and sample counts when a requested bin width overflows the alignment quotient; constant RangeFrame values retain a visible window when the width is smaller than their representable spacing.
 - Compute plot series means, interval summaries, and the Y-clipped indicator once per data change instead of on every paint and pointer move. Plots look and read the same.
 - Add `GraphicsImagePixelFormatInfo` and `graphicsImagePixelFormatInfo()` to `GraphicsImage.h`: one constexpr table with each pixel format's name, family, component bits and count, component order, alpha, CFA phase, and whether its rows are a direct QImage view. `GraphicsImageValidation::packedBitsPerPixel()` and `requiresEvenWidth()` read it; their results are unchanged.
 - Build image and RangeFrame histograms with one bin planner. Bin edges, counts, and flags are unchanged.

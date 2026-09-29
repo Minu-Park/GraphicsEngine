@@ -11,6 +11,20 @@ namespace
 {
 constexpr int kMaximumHistogramBins = 65536;
 constexpr double kMaximumHistogramBinsReal = 65536.0;
+
+/** @brief Aligns down to a width boundary only when that boundary is representable. */
+double alignedMinimum(const double minimum, const double width) noexcept
+{
+    const double quotient = minimum / width;
+    if (!std::isfinite(quotient))
+    {
+        // An overflowing quotient will reach the bin ceiling and use a wider
+        // effective width. Keep the finite source boundary until then.
+        return minimum;
+    }
+    const double aligned = std::floor(quotient) * width;
+    return std::isfinite(aligned) && aligned <= minimum ? aligned : minimum;
+}
 }
 
 int HistogramBinPlan::binIndex(const double value) const noexcept
@@ -112,6 +126,11 @@ HistogramBinPlan planHistogramBins(const HistogramBinPlanInput& input) noexcept
         break;
     }
 
+    if (!std::isfinite(minimum) || !std::isfinite(maximum) || maximum < minimum)
+    {
+        return plan;
+    }
+
     // Mode.
     const int exactBinCount = input.denseExactBinCount > 0
         ? input.denseExactBinCount
@@ -139,7 +158,7 @@ HistogramBinPlan planHistogramBins(const HistogramBinPlanInput& input) noexcept
     else if (widthRequested && image)
     {
         width = input.requestedWidth;
-        minimum = std::floor(minimum / width) * width;
+        minimum = alignedMinimum(minimum, width);
         const double domainSpan = maximum - minimum + integralExtent;
         const double requiredBinsReal = std::ceil(domainSpan / width);
         const int requiredBins = requiredBinsReal >= kMaximumHistogramBinsReal
@@ -154,7 +173,16 @@ HistogramBinPlan planHistogramBins(const HistogramBinPlanInput& input) noexcept
     else if (widthRequested)
     {
         width = input.requestedWidth;
-        minimum = std::floor(minimum / width) * width;
+        if (!(maximum > minimum) && !(minimum + width > minimum))
+        {
+            // At a large offset a requested width may round back to the
+            // constant itself. Give those samples a visible finite window.
+            if (!centeredConstantWindow(minimum, minimum, maximum))
+            {
+                return plan;
+            }
+        }
+        minimum = alignedMinimum(minimum, width);
         const double distance = std::max(0.0, maximum - minimum);
         const double requiredBinsReal = std::ceil(distance / width);
         bins = requiredBinsReal >= kMaximumHistogramBinsReal
@@ -198,7 +226,9 @@ HistogramBinPlan planHistogramBins(const HistogramBinPlanInput& input) noexcept
         width = (maximum - minimum + integralExtent) / static_cast<double>(bins);
     }
 
-    if (!std::isfinite(width) || width <= 0.0)
+    const double lastEdge = minimum + static_cast<double>(bins) * width;
+    if (!std::isfinite(minimum) || !std::isfinite(width) || width <= 0.0
+        || !std::isfinite(lastEdge) || !(lastEdge > minimum))
     {
         return plan;
     }

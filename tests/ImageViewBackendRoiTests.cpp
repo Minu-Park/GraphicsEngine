@@ -1054,6 +1054,49 @@ private slots:
             QStringLiteral("fit-sampling"));
     }
 
+    // A shown callback may synchronously request the next tile.
+    void tileSchedulerDefersIdleUntilReentrantRequestIsShown()
+    {
+        QObject context;
+        const GraphicsImage source = makeBayerImage(16, 8);
+        const QRect first(0, 0, 8, 8);
+        const QRect next(8, 0, 8, 8);
+        const auto tileRequest = [&source](const QRect& rect)
+        {
+            NativeTileScheduler::Request request;
+            request.source = source;
+            request.sourceRect = rect;
+            request.presentationSize = rect.size();
+            request.sourceSerial = 1U;
+            return request;
+        };
+        int shown = 0;
+        QVector<QRect> accepted;
+        QVector<bool> busyAtIdle;
+        NativeTileScheduler* schedulerPointer = nullptr;
+        NativeTileScheduler scheduler(
+            &context,
+            [&accepted](const QImage&, const QRect& rect)
+            {
+                accepted.push_back(rect);
+                return true;
+            },
+            [&]()
+            {
+                if (++shown == 1)
+                {
+                    schedulerPointer->request(tileRequest(next), next, true);
+                }
+            },
+            [&]() { busyAtIdle.push_back(schedulerPointer->busy()); });
+        schedulerPointer = &scheduler;
+        scheduler.request(tileRequest(first), first, true);
+        QTRY_COMPARE(shown, 2);
+        QTRY_VERIFY(!scheduler.busy());
+        QCOMPARE(accepted, QVector<QRect>({first, next}));
+        QCOMPARE(busyAtIdle, QVector<bool>({false}));
+    }
+
     // GE-48: one running tile, one pending slot where the latest request
     // wins, reuse of a covering tile, and no stale result after invalidate().
     void tileSchedulerKeepsOneRunningAndLatestPendingTile()

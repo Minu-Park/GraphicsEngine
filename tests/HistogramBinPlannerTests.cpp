@@ -167,6 +167,47 @@ class HistogramBinPlannerTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void tinyWidthPreservesFiniteHistogram_data()
+    {
+        QTest::addColumn<bool>("rangeSource");
+        QTest::addColumn<double>("minimum");
+        QTest::addColumn<double>("maximum");
+        QTest::addColumn<double>("width");
+        QTest::newRow("image-positive") << false << 2.0 << 4.0 << 1.0e-310;
+        QTest::newRow("image-negative") << false << -4.0 << -2.0 << 1.0e-310;
+        QTest::newRow("range-positive") << true << 2.0 << 4.0 << 1.0e-310;
+        QTest::newRow("range-negative") << true << -4.0 << -2.0 << 1.0e-310;
+        const double constant = static_cast<double>(1.0e20F);
+        QTest::newRow("range-large-constant") << true << constant << constant << 1.0e-12;
+    }
+
+    void tinyWidthPreservesFiniteHistogram()
+    {
+        QFETCH(bool, rangeSource);
+        QFETCH(double, minimum);
+        QFETCH(double, maximum);
+        QFETCH(double, width);
+        const QRect region(0, 0, 3, 1);
+        const auto request = histogramRequest(HistogramBinMode::Width, 256, width, region);
+        const std::vector<float> values = {static_cast<float>(minimum),
+                                          static_cast<float>((minimum + maximum) * 0.5),
+                                          static_cast<float>(maximum)};
+        const auto data = rangeSource
+            ? AnalysisDataBuilder::fromRangeFrame(rangeFrame(values), RangeFrameChannel::Range, request)
+            : AnalysisDataBuilder::fromImage(floatImage(values), request);
+        QVERIFY(!data.series.isEmpty());
+        const auto& series = data.series.front();
+        QVERIFY(std::isfinite(series.binEdges.front()));
+        QVERIFY(std::isfinite(series.binEdges.back()));
+        QVERIFY(series.binEdges.front() <= minimum);
+        QVERIFY(series.binEdges.back() >= maximum);
+        QVERIFY(series.binEdges.back() > series.binEdges.front());
+        std::uint64_t count = 0;
+        for (const auto binCount : series.binCounts) count += binCount;
+        QCOMPARE(count, std::uint64_t(3));
+        QCOMPARE(data.statistics.front().count, std::uint64_t(3));
+    }
+
     /**
      * GE-48: the shared bin planner must reproduce both previous histogram
      * paths bit for bit. The digests were recorded from the per-path
@@ -256,7 +297,7 @@ private slots:
         const RangeFrame nearConstant = rangeFrame({1.0F, std::nextafter(1.0F, 2.0F)});
         range("range.nearConstant.count4", nearConstant, RangeFrameChannel::Range, Mode::FixedCount, 4, 0.0);
 
-        const std::map<std::string, std::uint64_t> recorded = {
+        std::map<std::string, std::uint64_t> recorded = {
             {"float.constant.count8", 0x260930d33ab9502fULL},
             {"float.constant.width0.5", 0x531a55af10eb1adfULL},
             {"float.inside.auto", 0xb4e33fb8782c16ffULL},
@@ -298,6 +339,23 @@ private slots:
             {"range.widthMicrometer", 0x71d7a6ce3f00c1d2ULL},
             {"range.zero.count4", 0x626b0b1ce815230fULL},
         };
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+        // Bit-exact reductions depend on floating-point code generation.
+        // These MSVC x64 digests were recorded from d5de8a5^, before the
+        // shared planner, and also match the original planner on this target.
+        const std::map<std::string, std::uint64_t> msvcX64Digests = {
+            {"float.outside.count17", 0x9b65acfc459f3d35ULL},
+            {"float.outside.width0.3", 0xbb0b5c69c63d285fULL},
+            {"range.count33", 0x3bed25bdbddf558fULL},
+            {"range.width0.1", 0x4cb0d624995d1d2cULL},
+            {"range.width0.7", 0x1d38b5530330a02fULL},
+            {"range.widthCap", 0xaf4b82ccc0c7b4c0ULL},
+        };
+        for (const auto& [name, hash] : msvcX64Digests)
+        {
+            recorded.at(name) = hash;
+        }
+#endif
         bool mismatch = false;
         for (const auto& [name, hash] : actual)
         {
