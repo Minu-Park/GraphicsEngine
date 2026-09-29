@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Stop copying the active range, point-cloud, and surface payloads on every frame. The engine now holds the current frame through shared ownership, and both the scene mirrors and the per-source 2D views alias that frame's resources, so each view keeps its payload alive until it is replaced. `GraphicsSceneState::rangeFrame` is now a `std::shared_ptr<const RangeFrame>`, and `MultiSourceImageBackend` accepts shared range frames.
+- Derive point-cloud Height scalars once per frame and only while Height is the color source. On macOS arm64, 12 MP `PointCloudRenderPath::setPointCloud` p95 drops from about 15.0 ms to about 10.9 ms with the default Intensity coloring.
 - Keep a 3D pick on the picked data across live frames. On a surface or point cloud derived from a RangeFrame, the marker follows the same grid sample (row and column) and updates its Z; while that sample is invalid the pick stays and the marker is hidden. Other data re-resolves the nearest point to the original pick instead of the previous marker, so repeated updates no longer walk the marker along a moving surface. `RangeFrameGeometryBuilder::buildPointCloud()` can report per-row point starts, and `RangeFrame::physicalPointIsRenderable()` exposes the derived-cloud sample rule.
 - Remove the doubled toolbar separator between Save and the 3D view controls in Surface3D and PointCloud3D.
 - Show the input FPS in Range2D when the range resource has a non-empty ID. The status bar previously looked up Range2D samples under an empty key while frames were recorded under the resource ID.

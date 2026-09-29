@@ -285,7 +285,7 @@ void PointCloudRenderPath::bindOwnedArrays(const std::size_t pointCount, const b
         m_boundHasRgb = hasRgb;
     }
 
-    rebuildHeightScalars();
+    // Height scalars are derived in refreshColorMapping() only when Height is shown.
     m_coordinates->Modified();
     m_points->Modified();
     if (hasRgb)
@@ -350,11 +350,11 @@ void PointCloudRenderPath::refreshColorMapping()
         return;
     }
 
-    rebuildHeightScalars();
     const std::vector<float>* scalarValues = selectedScalarValues();
     const bool hasRgb = m_rgb.size() == m_pointCount * 3U;
     const bool hasScalar = scalarValues != nullptr && hasSelectedScalarValues();
-    const bool hasHeight = m_heightScalars.size() == m_pointCount;
+    // Height comes from XYZ, so it is available whenever points are.
+    const bool hasHeight = m_pointCount > 0 && m_xyz.size() == m_pointCount * 3U;
     const ResolvedColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
     switch (resolved)
     {
@@ -381,6 +381,7 @@ void PointCloudRenderPath::refreshColorMapping()
     case ResolvedColorSource::Height:
         if (hasHeight)
         {
+            rebuildHeightScalars();
             applyMappedScalars(m_heightScalars, RainbowRangeKey::Height);
             break;
         }

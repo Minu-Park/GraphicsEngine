@@ -288,6 +288,43 @@ private slots:
         QCOMPARE(mapperRange(path.actor())[1], 200.0);
     }
 
+    // GE-43: Height scalars are derived on demand and always match the latest cloud.
+    void pointCloudHeightScalarsFollowLatestCloudOnDemand()
+    {
+        const auto makeCloud = [](const float zBase)
+        {
+            PointCloudData cloud;
+            cloud.xyz = {0.0F, 0.0F, zBase, 1.0F, 0.0F, zBase + 1.0F, 2.0F, 0.0F, zBase + 2.0F};
+            cloud.scalarFields.push_back({"Intensity", {7.0F, 8.0F, 9.0F}, {}});
+            return cloud;
+        };
+        const auto activeScalar = [](PointCloudRenderPath& path, const vtkIdType index)
+        {
+            vtkDataArray* scalars = path.polyData()->GetPointData()->GetScalars();
+            return scalars != nullptr ? scalars->GetTuple1(index) : -1.0;
+        };
+
+        PointCloudRenderPath path;
+        PointCloudRenderOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Intensity;
+        path.setRenderOptions(options);
+        path.setPointCloud(makeCloud(10.0F));
+        path.setPointCloud(makeCloud(20.0F));
+        QCOMPARE(activeScalar(path, 2), 9.0);
+
+        // Switching to Height must derive the scalars from the current cloud.
+        options.scalarSource = ScalarFieldSource::Height;
+        path.setRenderOptions(options);
+        QCOMPARE(activeScalar(path, 0), 20.0);
+        QCOMPARE(activeScalar(path, 2), 22.0);
+        QCOMPARE(mapperRange(path.actor())[1], 22.0);
+
+        path.setPointCloud(makeCloud(30.0F));
+        QCOMPARE(activeScalar(path, 1), 31.0);
+        QCOMPARE(mapperRange(path.actor())[0], 30.0);
+    }
+
     // GE-34: external scalars with infinities must keep a finite LUT range.
     void pointCloudExternalScalarsUseFiniteRange()
     {
