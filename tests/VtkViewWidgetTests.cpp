@@ -2,8 +2,11 @@
 #include <QtTest/QtTest>
 
 #include <vtkCamera.h>
+#include <vtkCommand.h>
+#include <vtkGenericOpenGLRenderWindow.h>
 #include <vtkRenderer.h>
 
+#include <vtkActor.h>
 #include <vtkActor2D.h>
 #include <vtkPolyData.h>
 
@@ -197,6 +200,57 @@ private slots:
         const RangeFrame expected = makeWaveFrame(14);
         QVERIFY(std::abs(widget.m_pickMarkerPosition[0] - expected.physicalXAt(sample, pickX)) < 1.0e-6);
         QVERIFY(std::abs(widget.m_pickMarkerPosition[2] - expected.physicalZAt(sample)) < 1.0e-5);
+    }
+
+    // GE-46: a Surface3D <-> PointCloud3D switch keeps an orthographic hint.
+    void actorSwitchKeepsHintProjection()
+    {
+        VtkViewWidget widget;
+        InitialView3D hint;
+        hint.parallelProjection = true;
+        widget.setInitialViewHint(hint);
+        presentWave(widget, false, 0);
+        vtkCamera* camera = widget.m_renderer->GetActiveCamera();
+        QVERIFY(camera->GetParallelProjection() != 0);
+        presentWave(widget, true, 0);
+        QVERIFY(camera->GetParallelProjection() != 0);
+
+        widget.setInitialViewHint(std::nullopt);
+        presentWave(widget, false, 1);
+        QVERIFY(camera->GetParallelProjection() == 0);
+    }
+
+    // GE-46: a live frame that moves the geometry refits near/far planes
+    // without resetting the user's camera.
+    void liveFrameRefitsClippingRange()
+    {
+        VtkViewWidget widget;
+        widget.setPointCloud(makePointCloud()); // z = 0, fitted camera on +Z
+        vtkCamera* camera = widget.m_renderer->GetActiveCamera();
+        double position[3]{};
+        camera->GetPosition(position);
+        double before[2]{};
+        camera->GetClippingRange(before);
+
+        PointCloudData moved = makePointCloud();
+        for (std::size_t index = 2; index < moved.xyz.size(); index += 3)
+        {
+            moved.xyz[index] = -500.0F; // far behind the first fit's far plane
+        }
+        widget.setPointCloud(std::move(moved));
+        QVERIFY(widget.m_clippingRefitPending);
+        // The refit runs at render start; the hidden test widget does not render.
+        widget.m_renderWindow->InvokeEvent(vtkCommand::StartEvent);
+        QVERIFY(!widget.m_clippingRefitPending);
+
+        double after[2]{};
+        camera->GetClippingRange(after);
+        double unchanged[3]{};
+        camera->GetPosition(unchanged);
+        verifyVector(unchanged, position, 3);
+        const double depth = position[2] + 500.0;
+        QVERIFY2(before[1] < depth, "the first fit must not already contain the moved cloud");
+        QVERIFY(after[0] <= depth && after[1] >= depth);
     }
 
     void unorganizedPickStaysNearOriginalAnchor()

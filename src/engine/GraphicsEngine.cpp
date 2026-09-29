@@ -1211,8 +1211,9 @@ void GraphicsEngine::activateFrameResource(const QString& resourceId)
         ? std::shared_ptr<const PointCloudData>(m_currentFrame, &cloud->payload) : nullptr;
     m_surfaceMeshData = surface
         ? std::shared_ptr<const SurfaceMeshData>(m_currentFrame, &surface->payload) : nullptr;
-    m_pointCloudInitialView = cloud ? cloud->initialView : std::nullopt;
     m_rangeInitialView = range ? range->initialView : std::nullopt;
+    // A range-derived cloud uses its source range's view, as Surface3D does.
+    m_pointCloudInitialView = cloud ? cloud->initialView : m_rangeInitialView;
     m_surfaceInitialView = surface ? surface->initialView
         : m_rangeInitialView;
     m_pointCloudPointCount = m_pointCloudData != nullptr

@@ -94,6 +94,9 @@ PointCloudRenderPath::PointCloudRenderPath()
     m_mapper->SetInputData(m_data);
     m_mapper->SetLookupTable(m_lookupTable);
     m_mapper->UseLookupTableScalarRangeOn();
+    // Shift/scale stays disabled for now (GE-46 decision pending): VTK's
+    // automatic mode scans the cloud bounds on every upload, about +6 ms per
+    // 12 MP frame on the GUI thread, in exchange for no jitter far from the origin.
     m_mapper->SetVBOShiftScaleMethod(vtkPolyDataMapper::DISABLE_SHIFT_SCALE);
     m_mapper->InterpolateScalarsBeforeMappingOff();
 

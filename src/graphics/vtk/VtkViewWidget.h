@@ -224,6 +224,11 @@ private:
     void completeRenderWaiters();
     void beginInteractiveResize();
     [[nodiscard]] bool hasRenderableContent() const noexcept;
+    /**
+     * @brief Completes a geometry update: fits the camera for first content,
+     *        otherwise keeps the camera and refits the clipping range.
+     */
+    void finishGeometryUpdate(bool firstContent);
     void establishInitialCamera();
     void applyInitialViewHint();
     void captureInitialCamera();
@@ -234,6 +239,8 @@ private:
     std::deque<std::function<void()>> m_renderCompletions;
     bool m_resizeInProgress = false;
     bool m_hasPickMarker = false;
+    /** Set when live geometry changed under a kept camera; consumed at render start. */
+    bool m_clippingRefitPending = false;
     vtkIdType m_pickMarkerPointId = -1;
     ActiveActorKind m_pickMarkerActorKind = ActiveActorKind::None;
     std::array<double, 3> m_pickMarkerPosition{};
