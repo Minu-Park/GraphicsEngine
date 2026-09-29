@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Compute plot series means, interval summaries, and the Y-clipped indicator once per data change instead of on every paint and pointer move. Plots look and read the same.
+- Add `GraphicsImagePixelFormatInfo` and `graphicsImagePixelFormatInfo()` to `GraphicsImage.h`: one constexpr table with each pixel format's name, family, component bits and count, component order, alpha, CFA phase, and whether its rows are a direct QImage view. `GraphicsImageValidation::packedBitsPerPixel()` and `requiresEvenWidth()` read it; their results are unchanged.
+- Build image and RangeFrame histograms with one bin planner. Bin edges, counts, and flags are unchanged.
+- Split native image conversion, hover readouts, and native tile scheduling out of `ImageViewBackend` into internal units. Display, hover text, and tile behavior are unchanged.
 - Add Point Cloud > Recenter coordinates (`PointCloudRenderOptions::recenterCoordinates`, off by default). When on, point coordinates are recentered and rescaled before GPU upload (VTK vertex-buffer shift/scale), so a cloud far from the origin no longer jitters when the camera moves. The switch applies at the next render, also to a cloud that is not updating, and switching it off restores the direct upload. Each uploaded frame then costs a bounds scan and a coordinate conversion on the GUI thread: on macOS arm64, a live 12 MP cloud takes about 40–50 ms longer per frame. Surface3D always recenters. `GraphicsEngineLiveHarness` adds an "Offset-origin point cloud" scenario to check it.
 - Document the public engine, view-widget, backend, chrome, and scene-type headers in English Doxygen, including every `GraphicsImage` field. `GraphicsImage::bitsPerPixel` is informational metadata; it is neither validated nor used for decoding.
 - With Apple Clang, keep `OpenMP_CXX_FLAGS`, `OpenMP_CXX_LIB_NAMES`, and `OpenMP_libomp_LIBRARY` values that the caller passed or a previous configure cached. The Homebrew libomp hints now fill in only entries that are unset or NOTFOUND instead of overwriting them on every configure.
