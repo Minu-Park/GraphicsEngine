@@ -620,34 +620,35 @@ inline void writeYcbcrPixel(
 
 [[nodiscard]] std::optional<BayerPattern> bayerPatternFor(const GraphicsImagePixelFormat format) noexcept
 {
-    switch (format)
+    const GraphicsImagePixelFormatInfo& info = graphicsImagePixelFormatInfo(format);
+    if (info.family != GraphicsImagePixelFamily::Bayer)
     {
-    case GraphicsImagePixelFormat::BayerGR8:
-    case GraphicsImagePixelFormat::BayerGR10:
-    case GraphicsImagePixelFormat::BayerGR12:
-    case GraphicsImagePixelFormat::BayerGR14:
-    case GraphicsImagePixelFormat::BayerGR16:
-        return BayerPattern::GR;
-    case GraphicsImagePixelFormat::BayerRG8:
-    case GraphicsImagePixelFormat::BayerRG10:
-    case GraphicsImagePixelFormat::BayerRG12:
-    case GraphicsImagePixelFormat::BayerRG14:
-    case GraphicsImagePixelFormat::BayerRG16:
-        return BayerPattern::RG;
-    case GraphicsImagePixelFormat::BayerGB8:
-    case GraphicsImagePixelFormat::BayerGB10:
-    case GraphicsImagePixelFormat::BayerGB12:
-    case GraphicsImagePixelFormat::BayerGB14:
-    case GraphicsImagePixelFormat::BayerGB16:
-        return BayerPattern::GB;
-    case GraphicsImagePixelFormat::BayerBG8:
-    case GraphicsImagePixelFormat::BayerBG10:
-    case GraphicsImagePixelFormat::BayerBG12:
-    case GraphicsImagePixelFormat::BayerBG14:
-    case GraphicsImagePixelFormat::BayerBG16:
-        return BayerPattern::BG;
-    default:
         return std::nullopt;
+    }
+    switch (info.cfa)
+    {
+    case GraphicsImageCfaPattern::GR: return BayerPattern::GR;
+    case GraphicsImageCfaPattern::RG: return BayerPattern::RG;
+    case GraphicsImageCfaPattern::GB: return BayerPattern::GB;
+    case GraphicsImageCfaPattern::BG: return BayerPattern::BG;
+    default: return std::nullopt;
+    }
+}
+
+[[nodiscard]] std::optional<BiColorPattern> biColorPatternFor(const GraphicsImagePixelFormat format) noexcept
+{
+    const GraphicsImagePixelFormatInfo& info = graphicsImagePixelFormatInfo(format);
+    if (info.family != GraphicsImagePixelFamily::BiColor)
+    {
+        return std::nullopt;
+    }
+    switch (info.cfa)
+    {
+    case GraphicsImageCfaPattern::RGBG: return BiColorPattern::RGBG;
+    case GraphicsImageCfaPattern::GRGB: return BiColorPattern::GRGB;
+    case GraphicsImageCfaPattern::BGRG: return BiColorPattern::BGRG;
+    case GraphicsImageCfaPattern::GBGR: return BiColorPattern::GBGR;
+    default: return std::nullopt;
     }
 }
 
@@ -1013,40 +1014,6 @@ inline void writeYcbcrPixel(
         return makeImageView(frame, QImage::Format_RGB888, 3U);
     case GraphicsImagePixelFormat::BGR24:
         return makeImageView(frame, QImage::Format_BGR888, 3U);
-    case GraphicsImagePixelFormat::RGBA32:
-        return convertInterleavedRgbImage(frame, 8, false, 4, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BGRA32:
-        return convertInterleavedRgbImage(frame, 8, true, 4, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::RGBX32:
-        return convertInterleavedRgbImage(frame, 8, false, 4, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::RGB30:
-    case GraphicsImagePixelFormat::RGB10Packed:
-        return convertPackedRgbImage(frame, 10, false, 3, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::RGB12Packed:
-        return convertPackedRgbImage(frame, 12, false, 3, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::RGB14Packed:
-        return convertPackedRgbImage(frame, 14, false, 3, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BGR10Packed:
-        return convertPackedRgbImage(frame, 10, true, 3, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BGR12Packed:
-        return convertPackedRgbImage(frame, 12, true, 3, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BGR14Packed:
-        return convertPackedRgbImage(frame, 14, true, 3, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::RGBA10Packed:
-    case GraphicsImagePixelFormat::RGBX10Packed:
-        return convertPackedRgbImage(frame, 10, false, 4, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::RGBA12Packed:
-    case GraphicsImagePixelFormat::RGBX12Packed:
-        return convertPackedRgbImage(frame, 12, false, 4, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::RGBA14Packed:
-    case GraphicsImagePixelFormat::RGBX14Packed:
-        return convertPackedRgbImage(frame, 14, false, 4, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BGRA10Packed:
-        return convertPackedRgbImage(frame, 10, true, 4, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BGRA12Packed:
-        return convertPackedRgbImage(frame, 12, true, 4, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BGRA14Packed:
-        return convertPackedRgbImage(frame, 14, true, 4, presentationSize, maxWorkerThreads, rgbMask);
     case GraphicsImagePixelFormat::YCbCr422_8:
     case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY:
     {
@@ -1054,8 +1021,7 @@ inline void writeYcbcrPixel(
         {
             return {};
         }
-        const bool cbFirst =
-            frame.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY;
+        const bool cbFirst = graphicsImagePixelFormatInfo(frame.pixelFormat).cbFirst;
         const QSize conversionSize = conversionSizeFor(frame, presentationSize);
         ensureRgbaBuffer(conversionBuffer, conversionSize);
         if (conversionBuffer.isNull())
@@ -1118,85 +1084,35 @@ inline void writeYcbcrPixel(
         }
         return conversionBuffer;
     }
-    case GraphicsImagePixelFormat::RGB48:
-    case GraphicsImagePixelFormat::BGR48:
-    case GraphicsImagePixelFormat::RGBA64:
-    case GraphicsImagePixelFormat::BGRA64:
-    case GraphicsImagePixelFormat::RGBX64:
-    {
-        const bool bgr =
-            frame.pixelFormat == GraphicsImagePixelFormat::BGR48
-            || frame.pixelFormat == GraphicsImagePixelFormat::BGRA64;
-        const int components =
-            frame.pixelFormat == GraphicsImagePixelFormat::RGB48
-            || frame.pixelFormat == GraphicsImagePixelFormat::BGR48 ? 3 : 4;
-        return convertInterleavedRgbImage(
-            frame, 16, bgr, components, presentationSize, maxWorkerThreads, rgbMask);
+    default:
+        break;
     }
-    case GraphicsImagePixelFormat::BayerGR8:
-        return convertBayerImage(frame, BayerPattern::GR, 8, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerGR10:
-        return convertBayerImage(frame, BayerPattern::GR, 10, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerGR12:
-        return convertBayerImage(frame, BayerPattern::GR, 12, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerGR14:
-        return convertBayerImage(frame, BayerPattern::GR, 14, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerGR16:
-        return convertBayerImage(frame, BayerPattern::GR, 16, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerRG8:
-        return convertBayerImage(frame, BayerPattern::RG, 8, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerRG10:
-        return convertBayerImage(frame, BayerPattern::RG, 10, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerRG12:
-        return convertBayerImage(frame, BayerPattern::RG, 12, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerRG14:
-        return convertBayerImage(frame, BayerPattern::RG, 14, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerRG16:
-        return convertBayerImage(frame, BayerPattern::RG, 16, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerGB8:
-        return convertBayerImage(frame, BayerPattern::GB, 8, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerGB10:
-        return convertBayerImage(frame, BayerPattern::GB, 10, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerGB12:
-        return convertBayerImage(frame, BayerPattern::GB, 12, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerGB14:
-        return convertBayerImage(frame, BayerPattern::GB, 14, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerGB16:
-        return convertBayerImage(frame, BayerPattern::GB, 16, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerBG8:
-        return convertBayerImage(frame, BayerPattern::BG, 8, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerBG10:
-        return convertBayerImage(frame, BayerPattern::BG, 10, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerBG12:
-        return convertBayerImage(frame, BayerPattern::BG, 12, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerBG14:
-        return convertBayerImage(frame, BayerPattern::BG, 14, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BayerBG16:
-        return convertBayerImage(frame, BayerPattern::BG, 16, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BiColorRGBG8:
-        return convertBiColorImage(frame, BiColorPattern::RGBG, 8, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BiColorRGBG10:
-        return convertBiColorImage(frame, BiColorPattern::RGBG, 10, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BiColorRGBG12:
-        return convertBiColorImage(frame, BiColorPattern::RGBG, 12, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BiColorGRGB8:
-        return convertBiColorImage(frame, BiColorPattern::GRGB, 8, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BiColorGRGB10:
-        return convertBiColorImage(frame, BiColorPattern::GRGB, 10, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BiColorGRGB12:
-        return convertBiColorImage(frame, BiColorPattern::GRGB, 12, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BiColorBGRG8:
-        return convertBiColorImage(frame, BiColorPattern::BGRG, 8, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BiColorBGRG10:
-        return convertBiColorImage(frame, BiColorPattern::BGRG, 10, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BiColorBGRG12:
-        return convertBiColorImage(frame, BiColorPattern::BGRG, 12, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BiColorGBGR8:
-        return convertBiColorImage(frame, BiColorPattern::GBGR, 8, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BiColorGBGR10:
-        return convertBiColorImage(frame, BiColorPattern::GBGR, 10, presentationSize, maxWorkerThreads, rgbMask);
-    case GraphicsImagePixelFormat::BiColorGBGR12:
-        return convertBiColorImage(frame, BiColorPattern::GBGR, 12, presentationSize, maxWorkerThreads, rgbMask);
+
+    // Remaining formats decode by family; the table supplies bits, component
+    // count, component order, and CFA phase.
+    const GraphicsImagePixelFormatInfo& info = graphicsImagePixelFormatInfo(frame.pixelFormat);
+    switch (info.family)
+    {
+    case GraphicsImagePixelFamily::Rgb:
+        // RGB24 and BGR24 are direct views above; 8- and 16-bit components
+        // are byte or word interleaved, 10/12/14-bit components are packed.
+        if (info.componentBits == 8U || info.componentBits == 16U)
+        {
+            return convertInterleavedRgbImage(
+                frame, info.componentBits, info.bgr, info.componentCount,
+                presentationSize, maxWorkerThreads, rgbMask);
+        }
+        return convertPackedRgbImage(
+            frame, info.componentBits, info.bgr, info.componentCount,
+            presentationSize, maxWorkerThreads, rgbMask);
+    case GraphicsImagePixelFamily::Bayer:
+        return convertBayerImage(
+            frame, *bayerPatternFor(frame.pixelFormat), info.componentBits,
+            presentationSize, maxWorkerThreads, rgbMask);
+    case GraphicsImagePixelFamily::BiColor:
+        return convertBiColorImage(
+            frame, *biColorPatternFor(frame.pixelFormat), info.componentBits,
+            presentationSize, maxWorkerThreads, rgbMask);
     default:
         return {};
     }
@@ -1212,94 +1128,17 @@ struct NativeTileLayout
 
 [[nodiscard]] NativeTileLayout nativeTileLayout(const GraphicsImagePixelFormat format)
 {
-    switch (format)
+    // Direct QImage views keep the full frame and never use native tiles.
+    const GraphicsImagePixelFormatInfo& info = graphicsImagePixelFormatInfo(format);
+    if (info.directQImageView || info.componentBits == 0U)
     {
-    case GraphicsImagePixelFormat::YCbCr422_8:
-    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY:
-        return {8, 2, false, true};
-    case GraphicsImagePixelFormat::Mono10Packed:
-        return {10, 1};
-    case GraphicsImagePixelFormat::Mono12Packed:
-        return {12, 1};
-    case GraphicsImagePixelFormat::Mono14Packed:
-        return {14, 1};
-    case GraphicsImagePixelFormat::Mono32:
-        return {32, 1};
-    case GraphicsImagePixelFormat::Binary:
-        return {1, 1};
-    case GraphicsImagePixelFormat::RGBA32:
-    case GraphicsImagePixelFormat::BGRA32:
-    case GraphicsImagePixelFormat::RGBX32:
-        return {8, 4};
-    case GraphicsImagePixelFormat::RGB30:
-    case GraphicsImagePixelFormat::RGB10Packed:
-    case GraphicsImagePixelFormat::BGR10Packed:
-        return {10, 3};
-    case GraphicsImagePixelFormat::RGB12Packed:
-    case GraphicsImagePixelFormat::BGR12Packed:
-        return {12, 3};
-    case GraphicsImagePixelFormat::RGB14Packed:
-    case GraphicsImagePixelFormat::BGR14Packed:
-        return {14, 3};
-    case GraphicsImagePixelFormat::RGBA10Packed:
-    case GraphicsImagePixelFormat::BGRA10Packed:
-    case GraphicsImagePixelFormat::RGBX10Packed:
-        return {10, 4};
-    case GraphicsImagePixelFormat::RGBA12Packed:
-    case GraphicsImagePixelFormat::BGRA12Packed:
-    case GraphicsImagePixelFormat::RGBX12Packed:
-        return {12, 4};
-    case GraphicsImagePixelFormat::RGBA14Packed:
-    case GraphicsImagePixelFormat::BGRA14Packed:
-    case GraphicsImagePixelFormat::RGBX14Packed:
-        return {14, 4};
-    case GraphicsImagePixelFormat::RGB48:
-    case GraphicsImagePixelFormat::BGR48:
-        return {16, 3};
-    case GraphicsImagePixelFormat::RGBA64:
-    case GraphicsImagePixelFormat::BGRA64:
-    case GraphicsImagePixelFormat::RGBX64:
-        return {16, 4};
-    case GraphicsImagePixelFormat::BayerGR8:
-    case GraphicsImagePixelFormat::BayerRG8:
-    case GraphicsImagePixelFormat::BayerGB8:
-    case GraphicsImagePixelFormat::BayerBG8:
-    case GraphicsImagePixelFormat::BiColorRGBG8:
-    case GraphicsImagePixelFormat::BiColorGRGB8:
-    case GraphicsImagePixelFormat::BiColorBGRG8:
-    case GraphicsImagePixelFormat::BiColorGBGR8:
-        return {8, 1, true};
-    case GraphicsImagePixelFormat::BayerGR10:
-    case GraphicsImagePixelFormat::BayerRG10:
-    case GraphicsImagePixelFormat::BayerGB10:
-    case GraphicsImagePixelFormat::BayerBG10:
-    case GraphicsImagePixelFormat::BiColorRGBG10:
-    case GraphicsImagePixelFormat::BiColorGRGB10:
-    case GraphicsImagePixelFormat::BiColorBGRG10:
-    case GraphicsImagePixelFormat::BiColorGBGR10:
-        return {10, 1, true};
-    case GraphicsImagePixelFormat::BayerGR12:
-    case GraphicsImagePixelFormat::BayerRG12:
-    case GraphicsImagePixelFormat::BayerGB12:
-    case GraphicsImagePixelFormat::BayerBG12:
-    case GraphicsImagePixelFormat::BiColorRGBG12:
-    case GraphicsImagePixelFormat::BiColorGRGB12:
-    case GraphicsImagePixelFormat::BiColorBGRG12:
-    case GraphicsImagePixelFormat::BiColorGBGR12:
-        return {12, 1, true};
-    case GraphicsImagePixelFormat::BayerGR14:
-    case GraphicsImagePixelFormat::BayerRG14:
-    case GraphicsImagePixelFormat::BayerGB14:
-    case GraphicsImagePixelFormat::BayerBG14:
-        return {14, 1, true};
-    case GraphicsImagePixelFormat::BayerGR16:
-    case GraphicsImagePixelFormat::BayerRG16:
-    case GraphicsImagePixelFormat::BayerGB16:
-    case GraphicsImagePixelFormat::BayerBG16:
-        return {16, 1, true};
-    default:
         return {};
     }
+    return {info.componentBits,
+            info.componentCount,
+            info.family == GraphicsImagePixelFamily::Bayer
+                || info.family == GraphicsImagePixelFamily::BiColor,
+            info.family == GraphicsImagePixelFamily::YCbCr422};
 }
 
 [[nodiscard]] int greatestCommonDivisor(int left, int right) noexcept
@@ -1570,81 +1409,7 @@ struct NativeTileLayout
 
 [[nodiscard]] QString graphicsImageFormatName(const GraphicsImagePixelFormat format)
 {
-    switch (format)
-    {
-    case GraphicsImagePixelFormat::Mono8: return QStringLiteral("Mono 8");
-    case GraphicsImagePixelFormat::Mono10Packed: return QStringLiteral("Mono 10 Packed");
-    case GraphicsImagePixelFormat::Mono12Packed: return QStringLiteral("Mono 12 Packed");
-    case GraphicsImagePixelFormat::Mono14Packed: return QStringLiteral("Mono 14 Packed");
-    case GraphicsImagePixelFormat::Mono16: return QStringLiteral("Mono 16");
-    case GraphicsImagePixelFormat::Mono32: return QStringLiteral("Mono 32");
-    case GraphicsImagePixelFormat::Binary: return QStringLiteral("Binary");
-    case GraphicsImagePixelFormat::RGB24: return QStringLiteral("RGB 24");
-    case GraphicsImagePixelFormat::BGR24: return QStringLiteral("BGR 24");
-    case GraphicsImagePixelFormat::YCbCr422_8: return QStringLiteral("YCbCr 422 8");
-    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY: return QStringLiteral("YCbCr 422 CbYCrY 8");
-    case GraphicsImagePixelFormat::RGBA32: return QStringLiteral("RGBA 32");
-    case GraphicsImagePixelFormat::RGB30: return QStringLiteral("RGB 30");
-    case GraphicsImagePixelFormat::RGB48: return QStringLiteral("RGB 48");
-    case GraphicsImagePixelFormat::BGR48: return QStringLiteral("BGR 48");
-    case GraphicsImagePixelFormat::RGB10Packed: return QStringLiteral("RGB 10 Packed");
-    case GraphicsImagePixelFormat::RGB12Packed: return QStringLiteral("RGB 12 Packed");
-    case GraphicsImagePixelFormat::RGB14Packed: return QStringLiteral("RGB 14 Packed");
-    case GraphicsImagePixelFormat::BGR10Packed: return QStringLiteral("BGR 10 Packed");
-    case GraphicsImagePixelFormat::BGR12Packed: return QStringLiteral("BGR 12 Packed");
-    case GraphicsImagePixelFormat::BGR14Packed: return QStringLiteral("BGR 14 Packed");
-    case GraphicsImagePixelFormat::RGBA10Packed: return QStringLiteral("RGBA 10 Packed");
-    case GraphicsImagePixelFormat::RGBA12Packed: return QStringLiteral("RGBA 12 Packed");
-    case GraphicsImagePixelFormat::RGBA14Packed: return QStringLiteral("RGBA 14 Packed");
-    case GraphicsImagePixelFormat::RGBA64: return QStringLiteral("RGBA 64");
-    case GraphicsImagePixelFormat::BGRA32: return QStringLiteral("BGRA 32");
-    case GraphicsImagePixelFormat::BGRA10Packed: return QStringLiteral("BGRA 10 Packed");
-    case GraphicsImagePixelFormat::BGRA12Packed: return QStringLiteral("BGRA 12 Packed");
-    case GraphicsImagePixelFormat::BGRA14Packed: return QStringLiteral("BGRA 14 Packed");
-    case GraphicsImagePixelFormat::BGRA64: return QStringLiteral("BGRA 64");
-    case GraphicsImagePixelFormat::RGBX32: return QStringLiteral("RGBX 32");
-    case GraphicsImagePixelFormat::RGBX10Packed: return QStringLiteral("RGBX 10 Packed");
-    case GraphicsImagePixelFormat::RGBX12Packed: return QStringLiteral("RGBX 12 Packed");
-    case GraphicsImagePixelFormat::RGBX14Packed: return QStringLiteral("RGBX 14 Packed");
-    case GraphicsImagePixelFormat::RGBX64: return QStringLiteral("RGBX 64");
-    case GraphicsImagePixelFormat::BayerGR8: return QStringLiteral("Bayer GR 8");
-    case GraphicsImagePixelFormat::BayerGR10: return QStringLiteral("Bayer GR 10");
-    case GraphicsImagePixelFormat::BayerGR12: return QStringLiteral("Bayer GR 12");
-    case GraphicsImagePixelFormat::BayerGR14: return QStringLiteral("Bayer GR 14");
-    case GraphicsImagePixelFormat::BayerGR16: return QStringLiteral("Bayer GR 16");
-    case GraphicsImagePixelFormat::BayerRG8: return QStringLiteral("Bayer RG 8");
-    case GraphicsImagePixelFormat::BayerRG10: return QStringLiteral("Bayer RG 10");
-    case GraphicsImagePixelFormat::BayerRG12: return QStringLiteral("Bayer RG 12");
-    case GraphicsImagePixelFormat::BayerRG14: return QStringLiteral("Bayer RG 14");
-    case GraphicsImagePixelFormat::BayerRG16: return QStringLiteral("Bayer RG 16");
-    case GraphicsImagePixelFormat::BayerGB8: return QStringLiteral("Bayer GB 8");
-    case GraphicsImagePixelFormat::BayerGB10: return QStringLiteral("Bayer GB 10");
-    case GraphicsImagePixelFormat::BayerGB12: return QStringLiteral("Bayer GB 12");
-    case GraphicsImagePixelFormat::BayerGB14: return QStringLiteral("Bayer GB 14");
-    case GraphicsImagePixelFormat::BayerGB16: return QStringLiteral("Bayer GB 16");
-    case GraphicsImagePixelFormat::BayerBG8: return QStringLiteral("Bayer BG 8");
-    case GraphicsImagePixelFormat::BayerBG10: return QStringLiteral("Bayer BG 10");
-    case GraphicsImagePixelFormat::BayerBG12: return QStringLiteral("Bayer BG 12");
-    case GraphicsImagePixelFormat::BayerBG14: return QStringLiteral("Bayer BG 14");
-    case GraphicsImagePixelFormat::BayerBG16: return QStringLiteral("Bayer BG 16");
-    case GraphicsImagePixelFormat::BiColorRGBG8: return QStringLiteral("BiColor RGBG 8");
-    case GraphicsImagePixelFormat::BiColorRGBG10: return QStringLiteral("BiColor RGBG 10");
-    case GraphicsImagePixelFormat::BiColorRGBG12: return QStringLiteral("BiColor RGBG 12");
-    case GraphicsImagePixelFormat::BiColorGRGB8: return QStringLiteral("BiColor GRGB 8");
-    case GraphicsImagePixelFormat::BiColorGRGB10: return QStringLiteral("BiColor GRGB 10");
-    case GraphicsImagePixelFormat::BiColorGRGB12: return QStringLiteral("BiColor GRGB 12");
-    case GraphicsImagePixelFormat::BiColorBGRG8: return QStringLiteral("BiColor BGRG 8");
-    case GraphicsImagePixelFormat::BiColorBGRG10: return QStringLiteral("BiColor BGRG 10");
-    case GraphicsImagePixelFormat::BiColorBGRG12: return QStringLiteral("BiColor BGRG 12");
-    case GraphicsImagePixelFormat::BiColorGBGR8: return QStringLiteral("BiColor GBGR 8");
-    case GraphicsImagePixelFormat::BiColorGBGR10: return QStringLiteral("BiColor GBGR 10");
-    case GraphicsImagePixelFormat::BiColorGBGR12: return QStringLiteral("BiColor GBGR 12");
-    case GraphicsImagePixelFormat::Raw: return QStringLiteral("Raw");
-    case GraphicsImagePixelFormat::Jpeg: return QStringLiteral("JPEG");
-    case GraphicsImagePixelFormat::Unknown: break;
-    }
-
-    return QStringLiteral("Unknown");
+    return QString::fromLatin1(graphicsImagePixelFormatInfo(format).name);
 }
 }
 
@@ -2424,7 +2189,7 @@ QString ImageViewBackend::nativeHoverText(const QPoint& pixel) const
 
     const auto* row = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
     const int pairOffset = (pixel.x() & ~1) * 2;
-    const bool cbFirst = image.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY;
+    const bool cbFirst = graphicsImagePixelFormatInfo(image.pixelFormat).cbFirst;
     const int y0 = cbFirst ? row[pairOffset + 1] : row[pairOffset];
     const int cb = cbFirst ? row[pairOffset] : row[pairOffset + 1];
     const int y1 = cbFirst ? row[pairOffset + 3] : row[pairOffset + 2];
