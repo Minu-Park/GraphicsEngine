@@ -42,6 +42,8 @@ enum class HistogramBinRules : std::uint8_t
      * comparison) gets a centered window in count modes only; a Width
      * request adds a bin until the observed maximum is covered; a sample is
      * skipped when its bin quotient is not finite.
+     * Constant Width data also gets a window when the requested step cannot
+     * be represented at its offset.
      */
     RangeField
 };

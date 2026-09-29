@@ -28,6 +28,8 @@ class QObject;
  *          pending tile at the same scale, view, and source is dropped. A
  *          result is offered to the accept callback only while its generation
  *          is current; invalidate() makes every earlier request stale.
+     *          A job remains active through its GUI completion callbacks, so
+     *          requests from those callbacks use the same pending slot.
  *          All calls and callbacks run on the GUI thread; the worker only
  *          converts a private copy of the request.
  */
@@ -110,6 +112,8 @@ private:
     std::optional<Job> m_pending;
     std::uint64_t m_generation = 0;
     std::optional<Job> m_displayed;
+    // A job remains active until its GUI finished handler and callbacks settle.
+    bool m_active = false;
     // Declared last: the watcher is destroyed first, so no finished signal
     // arrives during destruction; the pool destructor then waits for the job.
     QThreadPool m_pool;

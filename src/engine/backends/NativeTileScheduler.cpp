@@ -62,7 +62,7 @@ void NativeTileScheduler::request(Request request, const QRect& visibleRect, con
     {
         return;
     }
-    if (m_watcher.isRunning())
+    if (m_active)
     {
         m_pending = std::move(job);
         return;
@@ -88,7 +88,7 @@ void NativeTileScheduler::forgetDisplayed()
 
 bool NativeTileScheduler::busy() const
 {
-    return m_watcher.isRunning() || m_pending.has_value();
+    return m_active || m_pending.has_value();
 }
 
 QRect NativeTileScheduler::displayedRect() const noexcept
@@ -98,6 +98,7 @@ QRect NativeTileScheduler::displayedRect() const noexcept
 
 void NativeTileScheduler::start(Job job)
 {
+    m_active = true;
     // The worker converts its own copy of the request and never touches this object.
     m_watcher.setFuture(QtConcurrent::run(&m_pool, [job = std::move(job)]() mutable
     {
@@ -127,6 +128,9 @@ void NativeTileScheduler::handleFinished()
         m_shown();
     }
 
+    // Requests made by accept/shown callbacks belong in the pending slot;
+    // replacing the watched future inside those callbacks loses completion order.
+    m_active = false;
     if (m_pending.has_value())
     {
         Job next = std::move(*m_pending);
