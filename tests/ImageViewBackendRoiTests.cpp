@@ -1161,6 +1161,43 @@ private slots:
         scheduler.forgetDisplayed();
         QVERIFY(scheduler.displayedRect().isNull());
     }
+
+    void regionIdsStayUniqueAfterClearRois()
+    {
+        // Results outlive their ROI, so a reused id would bind a new ROI to
+        // an old region's retained result tabs.
+        QGraphicsScene scene;
+        QGraphicsView view(&scene);
+        QWidget menuParent;
+        LineProfileOverlayController controller(&scene, &view, &menuParent);
+        controller.setImageSize(QSize(20, 20));
+
+        std::optional<AnalysisRequest> request;
+        controller.setAnalysisRequestCallback([&request](AnalysisRequest value)
+        {
+            request = std::move(value);
+        });
+
+        const auto createLineAndRequestId = [&]() -> std::uint64_t
+        {
+            request.reset();
+            if (!selectContextAction(controller, view, QStringLiteral("Line")))
+            {
+                return 0;
+            }
+            controller.handleSceneClick(QPointF(2.2, 2.2), Qt::LeftButton);
+            controller.handleSceneClick(QPointF(12.2, 2.2), Qt::LeftButton);
+            controller.handleSceneDoubleClick(QPointF(7.5, 2.5), Qt::LeftButton);
+            return request.has_value() ? request->region.id : 0;
+        };
+
+        const std::uint64_t first = createLineAndRequestId();
+        QVERIFY(first != 0);
+        QVERIFY(selectContextAction(controller, view, QStringLiteral("Clear ROIs")));
+        const std::uint64_t second = createLineAndRequestId();
+        QVERIFY(second != 0);
+        QVERIFY2(second != first, "A region created after Clear ROIs reused a previous id.");
+    }
 };
 
 QTEST_MAIN(ImageViewBackendRoiTests)
