@@ -1,5 +1,7 @@
 #include "SurfaceRenderPath.h"
 
+#include "graphics/data/GraphicsFiniteRange.h"
+
 #include <vtkActor.h>
 #include <vtkCellArray.h>
 #include <vtkDataArray.h>
@@ -38,26 +40,6 @@ constexpr std::size_t kParallelSampleThreshold = 65536U;
 [[nodiscard]] double scalarRangeMax(const double minValue, const double maxValue) noexcept
 {
     return (maxValue > minValue) ? maxValue : (minValue + 1.0);
-}
-
-[[nodiscard]] bool scanFiniteRange(const std::vector<float>& values,
-                                   double& minValue,
-                                   double& maxValue) noexcept
-{
-    bool foundValue = false;
-    minValue = std::numeric_limits<double>::max();
-    maxValue = std::numeric_limits<double>::lowest();
-    for (const float value : values)
-    {
-        if (!std::isfinite(value))
-        {
-            continue;
-        }
-        minValue = std::min(minValue, static_cast<double>(value));
-        maxValue = std::max(maxValue, static_cast<double>(value));
-        foundValue = true;
-    }
-    return foundValue;
 }
 
 [[nodiscard]] bool scanFiniteRange(vtkDataArray* values,

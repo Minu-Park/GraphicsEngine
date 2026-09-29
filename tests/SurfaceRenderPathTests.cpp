@@ -1,5 +1,6 @@
 #include "graphics/vtk/pointcloud/PointCloudRenderPath.h"
 #include "graphics/vtk/surface/SurfaceRenderPath.h"
+#include "graphics/data/GraphicsFiniteRange.h"
 
 #include <QTest>
 
@@ -323,6 +324,25 @@ private slots:
         path.setPointCloud(makeCloud(30.0F));
         QCOMPARE(activeScalar(path, 1), 31.0);
         QCOMPARE(mapperRange(path.actor())[0], 30.0);
+    }
+
+    // The branch-free scan must ignore NaN and both infinities exactly.
+    void finiteRangeScanIgnoresNonFiniteValues()
+    {
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        double minValue = 0.0;
+        double maxValue = 0.0;
+        QVERIFY(scanFiniteRange(std::vector<float>{nan, -inf, 2.5F, inf, -1.25F, nan}, minValue, maxValue));
+        QCOMPARE(minValue, -1.25);
+        QCOMPARE(maxValue, 2.5);
+        QVERIFY(scanFiniteRange(std::vector<float>{-std::numeric_limits<float>::max()}, minValue, maxValue));
+        QCOMPARE(minValue, static_cast<double>(-std::numeric_limits<float>::max()));
+        minValue = 7.0;
+        maxValue = 8.0;
+        QVERIFY(!scanFiniteRange(std::vector<float>{nan, inf, -inf}, minValue, maxValue));
+        QVERIFY(!scanFiniteRange(std::vector<float>{}, minValue, maxValue));
+        QCOMPARE(minValue, 7.0); // untouched when nothing is finite
     }
 
     // GE-34: external scalars with infinities must keep a finite LUT range.
