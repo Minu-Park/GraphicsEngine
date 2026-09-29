@@ -39,11 +39,10 @@ class vtkPoints;
 class vtkRenderer;
 
 /**
- * @brief 범용 range/point cloud 데이터를 3D로 표시하는 재사용 가능한 Qt 위젯이다.
+ * @brief Reusable Qt widget that shows neutral range, surface, and point-cloud data in 3D.
  *
- * @details
- * VtkViewWidget은 내부에 VTK render window를 보유한 QWidget이며
- * actor 전환, render scheduling, release picking만 담당한다.
+ * @details The widget owns its VTK render window and is responsible only for
+ *          actor selection, render scheduling, and pick-on-release. GUI thread only.
  */
 class VtkViewWidget final : public QWidget
 {
@@ -57,36 +56,36 @@ public:
     };
 
     /**
-     * @brief VtkViewWidget 인스턴스를 생성하고 VTK 렌더링 객체를 초기화한다.
+     * @brief Creates the widget and initializes its VTK renderers.
      *
-     * @param parent
-     * Qt 부모 위젯이다. null이면 독립 위젯으로 생성된다.
+     * @param parent Qt parent widget; a null parent creates a top-level widget.
      */
     explicit VtkViewWidget(QWidget* parent = nullptr);
 
     /**
-     * @brief 현재 표시 중인 데이터를 제거하고 빈 장면으로 되돌린다.
+     * @brief Removes the displayed data, pick, camera, and view hint.
      *
-     * @details
-     * 센서 연결 해제나 새 데이터셋 로딩 전 초기화에 사용한다.
+     * @details Use before a source disconnects or an unrelated dataset loads.
      */
     void clearData();
 
     /**
-     * @brief 공통 RangeFrame 데이터를 받아 3D surface 표현을 갱신한다.
+     * @brief Shows an organized RangeFrame as a Surface3D height map.
      *
-     * @param frame
-     * 센서 어댑터가 정규화한 입력 프레임이다. width, height, zValues의 일관성이 맞아야 한다.
+     * @param frame Adapter-normalized frame whose width, height, and zValues agree.
+     * @throws std::invalid_argument when @p frame is not valid.
+     * @details The first content fits the camera; later frames keep it.
      */
     void setRangeFrame(const RangeFrame& frame);
     void setRangeFrame(RangeFrame&& frame);
 
     /**
-     * @brief 공통 PointCloudData를 받아 3D point cloud 표현을 갱신한다.
+     * @brief Shows a point cloud.
      *
-     * @param cloud
-     * 센서 어댑터가 정규화한 point buffer다. xyz는 point count * 3 float 배열이며,
-     * rgb가 있으면 같은 point count 기준의 RGB triplet 배열이어야 한다.
+     * @param cloud Adapter-normalized points: `xyz` holds three floats per
+     *        point, and optional `rgb` holds one RGB triplet per point.
+     * @throws std::invalid_argument when @p cloud is not valid.
+     * @details The first content fits the camera; later frames keep it.
      */
     void setPointCloud(const PointCloudData& cloud);
     void setPointCloud(PointCloudData&& cloud);
@@ -113,20 +112,20 @@ public:
     [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept;
 
     /**
-     * @brief 외부 polydata를 현재 3D actor에 직접 연결한다.
+     * @brief Shows externally built poly data, such as a loaded geometry file.
      *
-     * @param polyData
-     * 파일 로더나 다른 backend가 생성한 vtkPolyData다.
+     * @param polyData Data created by a file loader or another backend; null clears the view.
+     * @param renderPath Whether the data is drawn as a surface or as points.
+     * @details The camera is refitted to the new data.
      */
     void setPolyData(vtkSmartPointer<vtkPolyData> polyData, PolyDataRenderPath renderPath);
     [[nodiscard]] vtkPolyData* currentPolyData() const noexcept;
     [[nodiscard]] QImage captureImage() const;
 
     /**
-     * @brief 현재 카메라를 표시 대상에 맞춰 다시 정렬한다.
+     * @brief Restores the camera captured when the current content was first fitted.
      *
-     * @details
-     * 새 프레임이 들어온 직후나, 사용자가 원래 시점으로 되돌아가고 싶을 때 호출한다.
+     * @details Fits the camera again when no camera has been captured yet.
      */
     void resetCamera();
     void zoomCamera(double factor);
@@ -140,10 +139,10 @@ public:
 
 signals:
     /**
-     * @brief 현재 마우스 위치에서 pick된 3D 정보 문자열을 전달한다.
+     * @brief Reports the readout of the current 3D pick.
      *
-     * @param text
-     * point id, 좌표, scalar 등을 포함한 사람이 읽을 수 있는 요약 문자열이다.
+     * @param text Human-readable point ID, coordinates, and scalar or color;
+     *        empty when the pick is cleared.
      */
     void hoverInfoChanged(const QString& text);
     void renderFinished();
@@ -174,39 +173,34 @@ private:
     };
 
     /**
-     * @brief Qt 레이아웃과 VTK render window 연결을 구성한다.
+     * @brief Builds the Qt layout and connects the VTK render window.
      *
-     * @details
-     * 위젯 생성 시 한 번만 호출되며, QWidget 내부에 QVTKOpenGLNativeWidget을 배치한다.
+     * @details Called once from the constructor; places a QVTKOpenGLNativeWidget in this widget.
      */
     void initializeWidget();
 
     /**
-     * @brief PointCloudData를 VTK point array에 반영한다.
+     * @brief Moves point-cloud data into the VTK point arrays.
      *
-     * @param cloud
-     * 표시할 point cloud다. point count와 RGB 구성 변화가 없으면 VTK 객체를 재생성하지 않고
-     * 좌표/RGB raw array만 갱신한다.
+     * @param cloud Cloud to show. When the point count and RGB layout are
+     *        unchanged, only the raw coordinate and color arrays are rebound.
      */
     void rebuildPointCloudPipeline(const PointCloudData& cloud);
     void rebuildPointCloudPipeline(PointCloudData&& cloud);
 
     /**
-     * @brief point cloud 적용 전후의 actor, color, camera, render scheduling을 처리한다.
-     *
-     * @param cloud
-     * 이미 검증된 point cloud 입력이다.
+     * @brief Applies a validated point cloud, then updates the actor, camera, and render request.
      */
     void applyPointCloudData(const PointCloudData& cloud);
     void applyPointCloudData(PointCloudData&& cloud);
 
     /**
-     * @brief 현재 데이터 종류에 맞춰 actor와 pick list를 정리한다.
+     * @brief Selects the actor and pick list for the data kind now present.
      */
     void applyActiveActor();
 
     /**
-     * @brief 마우스 left release 위치에서만 3D point picking 정보를 갱신한다.
+     * @brief Picks the 3D point under a left-button release position.
      */
     void updatePickInfo(const QPoint& widgetPosition);
     void clearPickInfo();

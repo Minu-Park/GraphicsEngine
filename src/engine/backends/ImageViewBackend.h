@@ -126,18 +126,18 @@ signals:
     void lineProfileRemoved(std::uint64_t lineProfileId);
 
     /**
-     * @brief 현재 2D 마우스 hover 정보를 상위 엔진에 전달한다.
+     * @brief Reports the current 2D hover readout to the engine.
      *
-     * @param text
-     * 좌표 및 픽셀 정보를 요약한 문자열이다.
+     * @param text Summary of the pointer coordinates and pixel value; empty
+     *        when the pointer is outside the image.
      */
     void hoverInfoChanged(const QString& text);
 
     /**
-     * @brief 현재 2D 줌 비율이 바뀌었음을 상위 엔진에 전달한다.
+     * @brief Reports a change of the 2D zoom factor.
      *
-     * @param zoomPercent
-     * 100 기준 퍼센트 값이다.
+     * @param zoomPercent Horizontal view scale in percent (100 shows one image
+     *        pixel per view pixel); 0 when no image is shown.
      */
     void zoomChanged(qreal zoomPercent);
 

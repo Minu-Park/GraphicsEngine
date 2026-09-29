@@ -29,11 +29,10 @@ class ImageOverlayScrollBarController;
 class LineProfileOverlayController;
 
 /**
- * @brief 경량 2D 이미지 표시와 overlay interaction을 담당하는 전용 위젯이다.
+ * @brief Lightweight 2D image view with ROI overlays and zoom interaction.
  *
- * @details
- * 파일 로딩과 analysis data 계산은 포함하지 않고,
- * view interaction과 analysis request emit까지만 담당한다.
+ * @details The widget neither loads files nor computes analysis data; it
+ *          handles view interaction and emits analysis requests.
  */
 class ImageViewWidget final : public QWidget
 {
@@ -41,18 +40,18 @@ class ImageViewWidget final : public QWidget
 
 public:
     /**
-     * @brief 이미지 표시용 scene/view와 기본 줌 액션을 초기화한다.
+     * @brief Creates the image scene and view and the shared zoom actions.
      *
-     * @param parent
-     * Qt 부모 위젯이다. null이면 독립 위젯으로 생성된다.
+     * @param parent Qt parent widget; a null parent creates a top-level widget.
      */
     explicit ImageViewWidget(QWidget* parent = nullptr);
 
     /**
-     * @brief 현재 표시할 이미지를 교체한다.
+     * @brief Replaces the displayed image.
      *
-     * @param image
-     * 표시할 입력 이미지다. null image면 scene을 비운다.
+     * @param image Image to show; a null image clears the scene.
+     * @param logicalImageSize Source size in image pixels when @p image is a
+     *        downsampled presentation; an invalid size uses the image size.
      */
     void setImage(const QImage& image, QSize logicalImageSize = QSize());
     /** Completes after the current image viewport has painted once. */
@@ -72,35 +71,32 @@ public:
     void setActiveAnalysisRegion(std::uint64_t regionId);
 
     /**
-     * @brief 픽셀 종횡비(Aspect Ratio)를 설정한다.
+     * @brief Sets the displayed pixel aspect ratio.
      *
-     * @details
-     * Range2D처럼 X/Y 해상도가 다른 경우 물리적 비율을 맞추기 위해 사용한다.
-     * 1.0보다 크면 세로로 늘어나고, 작으면 가로로 늘어나는 효과를 준다.
+     * @details Used when X and Y sample spacing differ, as in Range2D, so the
+     *          view keeps physical proportions. A ratio above 1 stretches the
+     *          image vertically; below 1 it stretches horizontally.
      *
-     * @param ratio
-     * yScale / xScale 비율이다.
+     * @param ratio `yScale / xScale`; non-positive values are ignored.
      */
     void setPixelAspectRatio(qreal ratio);
 
     /**
-     * @brief 현재 표시 중인 이미지를 반환한다.
-     *
-     * @return
-     * 마지막으로 설정된 원본 이미지다.
+     * @brief Returns the image last passed to setImage().
      */
     [[nodiscard]] const QImage& image() const noexcept;
 
     /**
-     * @brief 화면을 현재 이미지에 맞춰 fit 모드로 전환한다.
+     * @brief Turns fit-to-view on or off.
+     *
+     * @details Turning fit off restores the manual zoom and view center.
      */
     void setFitMode(bool enabled);
 
     /**
-     * @brief fit 모드 여부를 반환한다.
+     * @brief Reports whether fit-to-view is active.
      *
-     * @return
-     * true면 resize 시 자동 fit이 유지된다.
+     * @return True while the view refits the image on every resize.
      */
     [[nodiscard]] bool isFitMode() const noexcept;
     [[nodiscard]] QSize fitPresentationSize(const QSize& logicalImageSize) const;
@@ -108,44 +104,35 @@ public:
     [[nodiscard]] QSize presentationSizeFor(const QRect& logicalRect) const;
 
     /**
-     * @brief 수동 줌 배율을 100% 기준으로 다시 맞춘다.
+     * @brief Returns to a manual 100% zoom and turns fit off.
      */
     void resetZoom();
 
     /**
-     * @brief 수동 줌 배율을 변경한다.
+     * @brief Sets a manual zoom factor and turns fit off.
      *
-     * @param factor
-     * 1.0이 100%이며, 허용 범위 내로 clamp되어 적용된다.
+     * @param factor 1.0 is 100%; the value is clamped to the supported zoom range.
      */
     void setZoomFactor(qreal factor);
 
     /**
-     * @brief 현재 view 변환 기준 줌 퍼센트를 반환한다.
+     * @brief Returns the current horizontal view scale in percent.
      *
-     * @return
-     * fit 또는 수동 줌이 적용된 현재 화면 배율 값이다.
+     * @return The scale applied by fit or manual zoom; 100 shows one image
+     *         pixel per view pixel.
      */
     [[nodiscard]] qreal zoomPercent() const noexcept;
 
-    /**
-     * @brief toolbar에서 재사용할 줌 인 액션을 반환한다.
-     */
+    /** @brief Returns the zoom-in action shared with the toolbar. */
     [[nodiscard]] QAction* actionZoomIn() const noexcept;
 
-    /**
-     * @brief toolbar에서 재사용할 줌 아웃 액션을 반환한다.
-     */
+    /** @brief Returns the zoom-out action shared with the toolbar. */
     [[nodiscard]] QAction* actionZoomOut() const noexcept;
 
-    /**
-     * @brief toolbar에서 재사용할 1:1 액션을 반환한다.
-     */
+    /** @brief Returns the 100% (1:1) action shared with the toolbar. */
     [[nodiscard]] QAction* actionOriginal() const noexcept;
 
-    /**
-     * @brief toolbar에서 재사용할 fit 액션을 반환한다.
-     */
+    /** @brief Returns the fit-to-view action shared with the toolbar. */
     [[nodiscard]] QAction* actionFit() const noexcept;
 
 signals:
@@ -155,18 +142,17 @@ signals:
     void lineProfileRemoved(std::uint64_t lineProfileId);
 
     /**
-     * @brief 현재 마우스 위치가 가리키는 2D 픽셀 정보를 전달한다.
+     * @brief Reports the pixel under the pointer.
      *
-     * @param text
-     * 좌표와 색상/강도 정보를 사람이 읽을 수 있는 형태로 정리한 문자열이다.
+     * @param text Human-readable coordinates and color or intensity; empty
+     *        when the pointer leaves the image.
      */
     void hoverInfoChanged(const QString& text);
 
     /**
-     * @brief 현재 뷰 변환 기준 줌 비율이 바뀌었음을 알린다.
+     * @brief Reports a change of the view scale.
      *
-     * @param zoomPercent
-     * 100 기준 퍼센트 값이다.
+     * @param zoomPercent Horizontal view scale in percent; 0 when no image is shown.
      */
     void zoomChanged(qreal zoomPercent);
 
@@ -183,9 +169,7 @@ signals:
         bool forceRender);
 
 private:
-    /**
-     * @brief 현재 fit/manual 상태에 맞는 변환을 view에 다시 적용한다.
-     */
+    /** @brief Reapplies the fit or manual view transform. */
     void applyViewTransform();
     void notifyTileViewportChanged(bool forceRender = false);
     [[nodiscard]] QRect logicalViewportRectAtCenter(const QPointF& center) const;
@@ -197,16 +181,13 @@ private:
     void centerManualViewport(const QPointF& center);
     [[nodiscard]] bool tileCoversViewport(const QRect& tileRect, const QRect& viewportRect) const;
 
-    /**
-     * @brief 이미지 교체나 resize 후 scene rect와 정렬 상태를 갱신한다.
-     */
+    /** @brief Updates the scene rect and alignment after an image change or resize. */
     void updateSceneContent();
 
     /**
-     * @brief scene 좌표를 이미지 픽셀 좌표로 해석해 hover 정보를 갱신한다.
+     * @brief Resolves a scene position to an image pixel and updates the hover readout.
      *
-     * @param scenePosition
-     * `QGraphicsView::mapToScene()` 기준 위치다.
+     * @param scenePosition Position from `QGraphicsView::mapToScene()`.
      */
     void updateHoverInfo(const QPointF& scenePosition);
     void updateHoverInfoAtCursor();

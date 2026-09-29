@@ -91,10 +91,10 @@ public:
 
 signals:
     /**
-     * @brief 현재 3D hover/pick 정보를 상위 엔진으로 전달한다.
+     * @brief Reports the current 3D hover or pick readout to the engine.
      *
-     * @param text
-     * point id, 좌표, scalar 요약 문자열이다.
+     * @param text Summary of the point ID, coordinates, and scalar value;
+     *        empty when nothing is picked.
      */
     void hoverInfoChanged(const QString& text);
     void loadingStarted(std::uint64_t token);

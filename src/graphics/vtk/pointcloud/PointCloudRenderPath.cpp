@@ -1,6 +1,6 @@
 #include "PointCloudRenderPath.h"
 
-#include "graphics/data/GraphicsFiniteRange.h"
+#include "graphics/vtk/VtkScalarColorMapping.h"
 
 #include <vtkActor.h>
 #include <vtkCellArray.h>
@@ -27,42 +27,6 @@ namespace
     return std::clamp(value, 0.0, 1.0);
 }
 
-[[nodiscard]] double scalarRangeMax(const double minValue, const double maxValue) noexcept
-{
-    return (maxValue > minValue) ? maxValue : (minValue + 1.0);
-}
-
-/**
- * @brief Scans the finite range of a one-component external scalar array.
- * @return False for null, multi-component, empty, or all-non-finite arrays.
- * @note vtkDataArray::GetRange() skips NaN but keeps infinities and returns an
- *       inverted range for empty input, which would corrupt the lookup table.
- */
-[[nodiscard]] bool scanFiniteRange(vtkDataArray* values,
-                                   double& minValue,
-                                   double& maxValue) noexcept
-{
-    if (values == nullptr || values->GetNumberOfComponents() != 1)
-    {
-        return false;
-    }
-
-    bool foundValue = false;
-    minValue = std::numeric_limits<double>::max();
-    maxValue = std::numeric_limits<double>::lowest();
-    for (vtkIdType index = 0; index < values->GetNumberOfTuples(); ++index)
-    {
-        const double value = values->GetComponent(index, 0);
-        if (!std::isfinite(value))
-        {
-            continue;
-        }
-        minValue = std::min(minValue, value);
-        maxValue = std::max(maxValue, value);
-        foundValue = true;
-    }
-    return foundValue;
-}
 }
 
 PointCloudRenderPath::PointCloudRenderPath()
@@ -388,14 +352,7 @@ void PointCloudRenderPath::refreshLookupTable()
         return;
     }
 
-    m_lookupTable->SetNumberOfTableValues(256);
-    for (int index = 0; index < 256; ++index)
-    {
-        const auto color = sampleRainbow(static_cast<double>(index) / 255.0);
-        m_lookupTable->SetTableValue(index, color[0], color[1], color[2], 1.0);
-    }
-    m_lookupTable->SetNanColor(kInvalidDataColor[0], kInvalidDataColor[1], kInvalidDataColor[2], 1.0);
-    m_lookupTable->Build();
+    fillRainbowLookupTable(*m_lookupTable);
 }
 
 void PointCloudRenderPath::applyActorOptions()
@@ -471,32 +428,15 @@ void PointCloudRenderPath::applyScalarRange(const double minValue,
     m_mapper->SetColorModeToMapScalars();
     m_mapper->ScalarVisibilityOn();
 
-    if (m_renderOptions.scalarRangeMode == ScalarRangeMode::Fixed)
+    if (const auto range = resolveScalarRange(m_renderOptions.scalarRangeMode,
+                                              m_renderOptions.rainbowRanges.at(rangeKey),
+                                              hasValues,
+                                              minValue,
+                                              maxValue,
+                                              m_hasPinnedScalarRange))
     {
-        const auto& manualRange = m_renderOptions.rainbowRanges.at(rangeKey);
-        const double rangeMin = manualRange.minimum;
-        const double rangeMax = scalarRangeMax(rangeMin, manualRange.maximum);
-        m_lookupTable->SetRange(rangeMin, rangeMax);
-        m_mapper->SetScalarRange(rangeMin, rangeMax);
-        return;
-    }
-
-    if (!hasValues)
-    {
-        return;
-    }
-
-    if (m_renderOptions.scalarRangeMode == ScalarRangeMode::FirstFrame && m_hasPinnedScalarRange)
-    {
-        return;
-    }
-
-    const double rangeMax = scalarRangeMax(minValue, maxValue);
-    m_lookupTable->SetRange(minValue, rangeMax);
-    m_mapper->SetScalarRange(minValue, rangeMax);
-    if (m_renderOptions.scalarRangeMode == ScalarRangeMode::FirstFrame)
-    {
-        m_hasPinnedScalarRange = true;
+        m_lookupTable->SetRange(range->first, range->second);
+        m_mapper->SetScalarRange(range->first, range->second);
     }
 }
 
