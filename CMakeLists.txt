@@ -686,5 +686,8 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
             GRAPHICSENGINE_PERF_BUILD_TYPE="$<CONFIG>")
     if(WIN32)
         target_link_libraries(GraphicsEnginePerfTests PRIVATE psapi)
+    else()
+        # dladdr() locates the loaded OpenMP runtime for the report metadata.
+        target_link_libraries(GraphicsEnginePerfTests PRIVATE ${CMAKE_DL_LIBS})
     endif()
 endif()

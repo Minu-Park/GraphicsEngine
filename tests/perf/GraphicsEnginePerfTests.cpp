@@ -31,9 +31,12 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcessEnvironment>
+#include <QSettings>
 #include <QSysInfo>
 #include <QThread>
 #include <QTimer>
@@ -47,6 +50,7 @@
 #include <omp.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -63,13 +67,18 @@
 #include <vector>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX // keep std::min/std::max usable after windows.h
+#endif
 #include <windows.h>
 #include <psapi.h>
 #else
+#include <dlfcn.h>
 #include <sys/resource.h>
 #endif
 #if defined(__APPLE__)
 #include <pthread/qos.h>
+#include <sys/sysctl.h>
 #endif
 
 #ifndef GRAPHICSENGINE_PERF_GIT_DESCRIBE
@@ -164,6 +173,209 @@ std::uint64_t peakRssBytes()
     return static_cast<std::uint64_t>(usage.ru_maxrss) * 1024U;  // kilobytes
 #endif
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// Platform metadata. OpenMP runtimes and schedulers differ across platforms,
+// so a report records what actually ran instead of what the build requested.
+// ---------------------------------------------------------------------------
+QString compilerText()
+{
+#if defined(__clang__)
+    return QStringLiteral("clang ") + QStringLiteral(__clang_version__).trimmed();
+#elif defined(_MSC_VER)
+    return QStringLiteral("msvc %1").arg(_MSC_FULL_VER);
+#elif defined(__GNUC__)
+    return QStringLiteral("gcc %1.%2.%3").arg(__GNUC__).arg(__GNUC_MINOR__).arg(__GNUC_PATCHLEVEL__);
+#else
+    return QStringLiteral("unknown");
+#endif
+}
+
+/** Path of the loaded OpenMP runtime, e.g. vcomp140.dll or libomp.dylib. */
+QString openMpLibraryPath()
+{
+    const void* const symbol = reinterpret_cast<const void*>(&omp_get_max_threads);
+#if defined(_WIN32)
+    HMODULE module = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCWSTR>(symbol), &module) != 0)
+    {
+        wchar_t path[MAX_PATH]{};
+        const DWORD length = GetModuleFileNameW(module, path, MAX_PATH);
+        if (length > 0U)
+        {
+            return QString::fromWCharArray(path, static_cast<int>(length));
+        }
+    }
+    // The address may resolve to this executable when the runtime is linked statically.
+    for (const wchar_t* name : {L"vcomp140.dll", L"vcomp140d.dll", L"libomp140.x86_64.dll", L"libomp.dll"})
+    {
+        if (GetModuleHandleW(name) != nullptr)
+        {
+            return QString::fromWCharArray(name);
+        }
+    }
+    return {};
+#else
+    Dl_info info{};
+    if (dladdr(symbol, &info) != 0 && info.dli_fname != nullptr)
+    {
+        return QString::fromLocal8Bit(info.dli_fname);
+    }
+    return {};
+#endif
+}
+
+QString cpuModelText()
+{
+#if defined(__APPLE__)
+    char brand[256]{};
+    std::size_t size = sizeof(brand);
+    if (sysctlbyname("machdep.cpu.brand_string", brand, &size, nullptr, 0) == 0)
+    {
+        return QString::fromLatin1(brand).trimmed();
+    }
+    return {};
+#elif defined(_WIN32)
+    const QSettings processor(
+        QStringLiteral("HKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"),
+        QSettings::NativeFormat);
+    return processor.value(QStringLiteral("ProcessorNameString")).toString().trimmed();
+#else
+    QFile cpuInfo(QStringLiteral("/proc/cpuinfo"));
+    if (cpuInfo.open(QIODevice::ReadOnly | QIODevice::Text))
+    {
+        while (!cpuInfo.atEnd())
+        {
+            const QString line = QString::fromLatin1(cpuInfo.readLine());
+            if (line.startsWith(QStringLiteral("model name")))
+            {
+                return line.section(QLatin1Char(':'), 1).trimmed();
+            }
+        }
+    }
+    return {};
+#endif
+}
+
+/**
+ * Core classes, fastest first where the OS reports it. Hybrid CPUs matter
+ * because a static OpenMP split waits for the slowest core's share.
+ */
+QJsonArray coreClasses()
+{
+    QJsonArray classes;
+#if defined(__APPLE__)
+    int levels = 0;
+    std::size_t size = sizeof(levels);
+    if (sysctlbyname("hw.nperflevels", &levels, &size, nullptr, 0) != 0)
+    {
+        return classes;
+    }
+    for (int level = 0; level < levels; ++level)
+    {
+        const QByteArray prefix = QByteArrayLiteral("hw.perflevel") + QByteArray::number(level);
+        int logical = 0;
+        int physical = 0;
+        std::size_t intSize = sizeof(int);
+        (void)sysctlbyname((prefix + ".logicalcpu").constData(), &logical, &intSize, nullptr, 0);
+        intSize = sizeof(int);
+        (void)sysctlbyname((prefix + ".physicalcpu").constData(), &physical, &intSize, nullptr, 0);
+        char name[64]{};
+        std::size_t nameSize = sizeof(name);
+        (void)sysctlbyname((prefix + ".name").constData(), name, &nameSize, nullptr, 0);
+        QJsonObject entry;
+        entry[QStringLiteral("name")] = QString::fromLatin1(name);
+        entry[QStringLiteral("cores")] = physical;
+        entry[QStringLiteral("logical")] = logical;
+        classes.append(entry);
+    }
+#elif defined(_WIN32)
+    DWORD length = 0;
+    (void)GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &length);
+    if (length == 0U)
+    {
+        return classes;
+    }
+    std::vector<std::uint8_t> buffer(length);
+    auto* const first = reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data());
+    if (GetLogicalProcessorInformationEx(RelationProcessorCore, first, &length) == 0)
+    {
+        return classes;
+    }
+    // EfficiencyClass: a higher value is a faster core; one class means a uniform CPU.
+    std::array<int, 256> cores{};
+    std::array<int, 256> logical{};
+    for (DWORD offset = 0; offset < length;)
+    {
+        const auto* const entry = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data() + offset);
+        const BYTE efficiency = entry->Processor.EfficiencyClass;
+        ++cores[efficiency];
+        for (WORD group = 0; group < entry->Processor.GroupCount; ++group)
+        {
+            KAFFINITY mask = entry->Processor.GroupMask[group].Mask;
+            while (mask != 0U)
+            {
+                logical[efficiency] += static_cast<int>(mask & 1U);
+                mask >>= 1U;
+            }
+        }
+        offset += entry->Size;
+    }
+    for (int efficiency = 255; efficiency >= 0; --efficiency)
+    {
+        if (cores[static_cast<std::size_t>(efficiency)] == 0)
+        {
+            continue;
+        }
+        QJsonObject entry;
+        entry[QStringLiteral("efficiencyClass")] = efficiency;
+        entry[QStringLiteral("cores")] = cores[static_cast<std::size_t>(efficiency)];
+        entry[QStringLiteral("logical")] = logical[static_cast<std::size_t>(efficiency)];
+        classes.append(entry);
+    }
+#endif
+    return classes;
+}
+
+QJsonObject platformMetadata()
+{
+    QJsonObject platform;
+    platform[QStringLiteral("compiler")] = compilerText();
+#if defined(_OPENMP)
+    platform[QStringLiteral("openmpSpec")] = static_cast<double>(_OPENMP);
+#endif
+    platform[QStringLiteral("openmpLibrary")] = QFileInfo(openMpLibraryPath()).fileName();
+    platform[QStringLiteral("openmpLibraryPath")] = openMpLibraryPath();
+    platform[QStringLiteral("ompDynamic")] = omp_get_dynamic() != 0;
+    platform[QStringLiteral("cpuModel")] = cpuModelText();
+    platform[QStringLiteral("coreClasses")] = coreClasses();
+#if defined(__APPLE__)
+    platform[QStringLiteral("threadQos")] = QStringLiteral("USER_INTERACTIVE");
+#else
+    platform[QStringLiteral("threadQos")] = QStringLiteral("default");
+#endif
+#if defined(_WIN32)
+    SYSTEM_POWER_STATUS power{};
+    if (GetSystemPowerStatus(&power) != 0 && power.ACLineStatus != 255U)
+    {
+        platform[QStringLiteral("acPower")] = power.ACLineStatus == 1U;
+    }
+#endif
+    // Runtime tuning variables (OMP_WAIT_POLICY, KMP_BLOCKTIME, ...) change spin and wake behavior.
+    QJsonObject environment;
+    const QProcessEnvironment system = QProcessEnvironment::systemEnvironment();
+    for (const QString& key : system.keys())
+    {
+        if (key.startsWith(QStringLiteral("OMP_")) || key.startsWith(QStringLiteral("KMP_"))
+            || key.startsWith(QStringLiteral("GOMP_")))
+        {
+            environment[key] = system.value(key);
+        }
+    }
+    platform[QStringLiteral("openmpEnvironment")] = environment;
+    return platform;
 }
 
 // ---------------------------------------------------------------------------
@@ -440,6 +652,10 @@ public:
             runObject[QStringLiteral("p50Ms")] = percentile(wallMs, 0.50);
             runObject[QStringLiteral("p95Ms")] = percentile(wallMs, 0.95);
             runObject[QStringLiteral("p99Ms")] = percentile(wallMs, 0.99);
+            // The single worst iteration shows scheduler stalls that p95 hides.
+            runObject[QStringLiteral("maxMs")] = wallMs.empty()
+                ? 0.0
+                : *std::max_element(wallMs.begin(), wallMs.end());
             runObject[QStringLiteral("meanMs")] = mean;
             runObject[QStringLiteral("cpuMsPerIteration")] = cpuMs / iterations;
             runObject[QStringLiteral("allocationsPerIteration")] =
@@ -476,6 +692,8 @@ public:
         meta[QStringLiteral("cpuArchitecture")] = QSysInfo::currentCpuArchitecture();
         meta[QStringLiteral("idealThreadCount")] = QThread::idealThreadCount();
         meta[QStringLiteral("ompMaxThreads")] = omp_get_max_threads();
+        // Platform facts that change OpenMP behavior; compare_perf.py warns when they differ.
+        meta[QStringLiteral("platform")] = platformMetadata();
         meta[QStringLiteral("qpaPlatform")] = QGuiApplication::platformName();
         meta[QStringLiteral("timestamp")] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
         meta[QStringLiteral("runs")] = m_options.runs;

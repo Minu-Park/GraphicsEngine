@@ -53,14 +53,14 @@ Build `GraphicsEngineLiveHarness` in a Release tree before judging frame rate or
 cmake -S . -B build-perf -DCMAKE_BUILD_TYPE=Release -DGRAPHICSENGINE_BUILD_PERF_TESTS=ON
 cmake --build build-perf --target GraphicsEnginePerfTests
 ./build-perf/GraphicsEnginePerfTests --out candidate.json          # all stages; --filter W3 for a subset
-python3 tests/perf/compare_perf.py baseline.json candidate.json   # exit 1 on regression or output change
+python3 tests/perf/compare_perf.py --baseline b1.json b2.json b3.json --candidate c1.json c2.json c3.json   # exit 1 on regression or output change
 ```
 
 | Workload | Stages |
 | --- | --- |
 | W1 range (2 MP, 12 MP) | Range2D conversion; Surface apply with stable and changing invalid patterns; `GraphicsEngine::setFrame` in Range2D and Surface3D |
 | W2 point cloud (12 MP) | `buildPointCloud`; `PointCloudRenderPath` apply; `setFrame` in PointCloud3D (includes the GUI-thread build) |
-| W3 image (3840×2160) | Mono8, Mono12Packed, RGB24, YCbCr422, BayerRG12, RGB48 at Fit, 100%, and 200% until presented |
+| W3 image (3840×2160) | Mono8, Mono12Packed, RGB24, YCbCr422, BayerRG12, RGB48 at Fit, 100%, and 200% until presented; full-frame display transforms at 100% (Mono16 window, RGB24 and BGR24 red-only) |
 | W4 concurrent | BayerRG12 200% tiles while background threads build 12 MP clouds and Range2D images |
 | W5 ingress | Three-source LatestOnly flood for 3 s: throughput, coalescing, and per-source fairness |
 
@@ -79,6 +79,28 @@ python3 tests/perf/compare_perf.py --baseline b1.json b2.json b3.json --candidat
 - Any change in output hash fails unless the change intentionally alters output (`--allow-hash-change`).
 
 The default platform is `offscreen` (raster painting, no GL render). VTK stages therefore measure data apply, not GPU rendering. Allocation counts cover C++ `operator new` only: QImage and `malloc()` are excluded, and on Windows only allocations made by the executable are counted. Peak RSS is cumulative for the process. Record macOS, Windows, and Linux reports separately.
+
+#### Cross-platform OpenMP evidence
+
+OpenMP results do not transfer between platforms. MSVC's default `/openmp` loads `vcomp140.dll` (OpenMP 2.0), while macOS uses LLVM `libomp`; their idle-worker wait behavior differs, and the OS schedulers differ in quantum and wake-up latency. A full-width `schedule(static)` region waits for its slowest chunk, so one preempted chunk or one efficiency-core share becomes a tail stall. The macOS process also requests performance cores (`QOS_CLASS_USER_INTERACTIVE`); other platforms run at the default priority.
+
+- Each report records `meta.platform`: compiler, `_OPENMP` spec, the loaded OpenMP runtime path, CPU model, core classes (performance levels on macOS, `EfficiencyClass` on Windows), thread QoS, AC power on Windows, and any `OMP_*`/`KMP_*`/`GOMP_*` variables. `compare_perf.py` warns when these differ between reports.
+- Each run records `maxMs` in addition to p50/p95/p99.
+- A change that adds or widens an OpenMP region needs no `REGRESSION` on macOS and Windows. On Windows, also judge the tail with `--metric p99` and `--metric max`.
+- Keep the machine on AC power with its default power plan, close other heavy applications, and leave `OMP_*` and `KMP_*` unset unless the variable is the subject of the measurement.
+
+Windows run, from an x64 Visual Studio developer prompt with Qt and VTK available (PowerShell):
+
+```powershell
+cmake -S . -B build-perf -G Ninja -DCMAKE_BUILD_TYPE=Release -DGRAPHICSENGINE_BUILD_PERF_TESTS=ON `
+  -DCMAKE_PREFIX_PATH="<Qt msvc2022_64 prefix>;<VTK install prefix>"
+cmake --build build-perf --target GraphicsEnginePerfTests
+foreach ($i in 1..3) { .\build-perf\GraphicsEnginePerfTests.exe --out "candidate-$i.json" }
+python tests\perf\compare_perf.py --baseline baseline-1.json baseline-2.json baseline-3.json --candidate candidate-1.json candidate-2.json candidate-3.json
+python tests\perf\compare_perf.py --metric p99 --baseline baseline-1.json baseline-2.json baseline-3.json --candidate candidate-1.json candidate-2.json candidate-3.json
+```
+
+The Qt and VTK runtime DLLs must be on `PATH` (or deployed beside the executable) before the executable starts.
 
 Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offscreen suite does not establish native OpenGL composition, GPU-driver behavior, or visual acceptance.
 
