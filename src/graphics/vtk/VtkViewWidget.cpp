@@ -301,6 +301,8 @@ void VtkViewWidget::clearData()
     m_activeActorKind = ActiveActorKind::None;
     m_initialCamera = {};
     m_initialViewHint.reset();
+    m_pointCloudSource.reset();
+    m_pointCloudRowStarts.clear();
     clearPickInfo();
     scheduleRender(true);
 }
@@ -339,6 +341,8 @@ void VtkViewWidget::setPointCloud(const PointCloudData& cloud)
         throw std::invalid_argument("VtkViewWidget::setPointCloud received an invalid PointCloudData.");
     }
 
+    m_pointCloudSource.reset();
+    m_pointCloudRowStarts.clear();
     applyPointCloudData(cloud);
 }
 
@@ -349,6 +353,29 @@ void VtkViewWidget::setPointCloud(PointCloudData&& cloud)
         throw std::invalid_argument("VtkViewWidget::setPointCloud received an invalid PointCloudData.");
     }
 
+    m_pointCloudSource.reset();
+    m_pointCloudRowStarts.clear();
+    applyPointCloudData(std::move(cloud));
+}
+
+void VtkViewWidget::setPointCloud(PointCloudData&& cloud,
+                                  std::shared_ptr<const RangeFrame> source,
+                                  std::vector<std::size_t> rowPointStarts)
+{
+    if (!cloud.isValid())
+    {
+        throw std::invalid_argument("VtkViewWidget::setPointCloud received an invalid PointCloudData.");
+    }
+
+    // Keep the grid identity only when the row table describes this exact cloud.
+    const std::size_t pointCount = cloud.xyz.size() / 3U;
+    const bool consistent = source != nullptr
+        && source->width > 0
+        && rowPointStarts.size() == static_cast<std::size_t>(source->height) + 1U
+        && rowPointStarts.front() == 0U
+        && rowPointStarts.back() == pointCount;
+    m_pointCloudSource = consistent ? std::move(source) : nullptr;
+    m_pointCloudRowStarts = consistent ? std::move(rowPointStarts) : std::vector<std::size_t>{};
     applyPointCloudData(std::move(cloud));
 }
 
@@ -450,6 +477,8 @@ void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData, const Pol
         return;
     }
 
+    m_pointCloudSource.reset();
+    m_pointCloudRowStarts.clear();
     if (renderPath == PolyDataRenderPath::PointCloud)
     {
         if (m_surfacePath.hasData() || m_activeActorKind == ActiveActorKind::Surface)
@@ -838,6 +867,8 @@ void VtkViewWidget::updatePickInfo(const QPoint& widgetPosition)
 
     double point[3]{};
     activeData->GetPoint(pointId, point);
+    m_pickAnchor = {point[0], point[1], point[2]};
+    m_pickSampleIndex = organizedSampleIndex(pointId);
     setPickMarker(pointId, m_activeActorKind, point);
 
     const QString detail = pickInfoText(activeData, pointId, point);
@@ -857,6 +888,9 @@ void VtkViewWidget::clearPickInfo()
     m_pickMarkerPointId = -1;
     m_pickMarkerActorKind = ActiveActorKind::None;
     m_pickMarkerPosition = {};
+    m_pickAnchor = {};
+    m_pickSampleIndex.reset();
+    m_pickMarkerResolved = false;
     setPickMarkerVisibility(false);
 
     if (m_pickInfoText.isEmpty())
@@ -890,6 +924,7 @@ void VtkViewWidget::setPickMarker(const vtkIdType pointId,
     m_pickMarkerPointId = pointId;
     m_pickMarkerActorKind = actorKind;
     m_hasPickMarker = true;
+    m_pickMarkerResolved = true;
     m_pickMarkerPosition = {point[0], point[1], point[2]};
     updatePickMarkerGeometry();
     scheduleRender(true);
@@ -898,6 +933,7 @@ void VtkViewWidget::setPickMarker(const vtkIdType pointId,
 void VtkViewWidget::updatePickMarkerGeometry()
 {
     if (!m_hasPickMarker
+        || !m_pickMarkerResolved
         || m_renderer == nullptr
         || m_pickMarkerOuterData == nullptr
         || m_pickMarkerHaloData == nullptr
@@ -964,13 +1000,39 @@ bool VtkViewWidget::updatePickMarkerFromActiveData()
         return false;
     }
 
-    const NearestPointResult nearest = findNearestPoint(activeData, m_pickMarkerPosition);
+    // Organized data: follow the picked grid sample, so the marker stays on
+    // the same row/column while its measured Z changes.
+    if (m_pickSampleIndex.has_value() && *m_pickSampleIndex < organizedSampleCount())
+    {
+        const vtkIdType pointId = organizedPointId(*m_pickSampleIndex);
+        if (pointId < 0 || pointId >= activeData->GetNumberOfPoints())
+        {
+            markPickSampleUnavailable();
+            return true;
+        }
+
+        double point[3]{};
+        activeData->GetPoint(pointId, point);
+        setPickMarker(pointId, m_activeActorKind, point);
+        const QString detail = pickInfoText(activeData, pointId, point);
+        if (m_pickInfoText != detail)
+        {
+            m_pickInfoText = detail;
+            emit hoverInfoChanged(detail);
+        }
+        return true;
+    }
+
+    // Unorganized data: search around the original pick. Searching around the
+    // previous result would let the marker walk along a moving surface.
+    const NearestPointResult nearest = findNearestPoint(activeData, m_pickAnchor);
     if (nearest.pointId < 0)
     {
         return false;
     }
 
     setPickMarker(nearest.pointId, m_activeActorKind, nearest.point);
+    m_pickSampleIndex = organizedSampleIndex(nearest.pointId);
 
     const QString detail = pickInfoText(activeData, nearest.pointId, nearest.point);
     if (m_pickInfoText == detail)
@@ -981,6 +1043,110 @@ bool VtkViewWidget::updatePickMarkerFromActiveData()
     m_pickInfoText = detail;
     emit hoverInfoChanged(detail);
     return true;
+}
+
+void VtkViewWidget::markPickSampleUnavailable()
+{
+    const bool wasResolved = m_pickMarkerResolved;
+    m_pickMarkerResolved = false;
+    setPickMarkerVisibility(false);
+    const QString detail = tr("Picked sample has no valid point");
+    if (m_pickInfoText != detail)
+    {
+        m_pickInfoText = detail;
+        emit hoverInfoChanged(detail);
+    }
+    if (wasResolved)
+    {
+        scheduleRender(true);
+    }
+}
+
+std::size_t VtkViewWidget::organizedSampleCount() const noexcept
+{
+    if (m_activeActorKind == ActiveActorKind::Surface)
+    {
+        return m_surfacePath.rangeSampleCount();
+    }
+    if (m_activeActorKind == ActiveActorKind::PointCloud && m_pointCloudSource != nullptr)
+    {
+        return static_cast<std::size_t>(m_pointCloudSource->width)
+            * static_cast<std::size_t>(m_pointCloudSource->height);
+    }
+    return 0U;
+}
+
+std::optional<std::size_t> VtkViewWidget::organizedSampleIndex(const vtkIdType pointId) const
+{
+    if (pointId < 0)
+    {
+        return std::nullopt;
+    }
+    if (m_activeActorKind == ActiveActorKind::Surface)
+    {
+        return m_surfacePath.rangeSampleIndex(pointId);
+    }
+    if (m_activeActorKind != ActiveActorKind::PointCloud || m_pointCloudSource == nullptr)
+    {
+        return std::nullopt;
+    }
+
+    // Find the row whose point range holds pointId, then walk that row only.
+    const auto point = static_cast<std::size_t>(pointId);
+    if (point >= m_pointCloudRowStarts.back())
+    {
+        return std::nullopt;
+    }
+    const auto next = std::upper_bound(m_pointCloudRowStarts.begin(), m_pointCloudRowStarts.end(), point);
+    const auto y = static_cast<int>(std::distance(m_pointCloudRowStarts.begin(), next) - 1);
+    const RangeFrame& frame = *m_pointCloudSource;
+    const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
+    std::size_t seen = m_pointCloudRowStarts[static_cast<std::size_t>(y)];
+    for (int x = 0; x < frame.width; ++x)
+    {
+        const std::size_t index = rowOffset + static_cast<std::size_t>(x);
+        if (!frame.physicalPointIsRenderable(index, x, y))
+        {
+            continue;
+        }
+        if (seen == point)
+        {
+            return index;
+        }
+        ++seen;
+    }
+    return std::nullopt;
+}
+
+vtkIdType VtkViewWidget::organizedPointId(const std::size_t sampleIndex) const
+{
+    if (m_activeActorKind == ActiveActorKind::Surface)
+    {
+        return m_surfacePath.rangePointId(sampleIndex);
+    }
+    if (m_activeActorKind != ActiveActorKind::PointCloud
+        || m_pointCloudSource == nullptr
+        || sampleIndex >= organizedSampleCount())
+    {
+        return -1;
+    }
+
+    // Row start plus the renderable samples before sampleIndex in its row.
+    const RangeFrame& frame = *m_pointCloudSource;
+    const auto width = static_cast<std::size_t>(frame.width);
+    const auto y = static_cast<int>(sampleIndex / width);
+    const auto column = static_cast<int>(sampleIndex % width);
+    if (!frame.physicalPointIsRenderable(sampleIndex, column, y))
+    {
+        return -1;
+    }
+    const std::size_t rowOffset = static_cast<std::size_t>(y) * width;
+    std::size_t pointId = m_pointCloudRowStarts[static_cast<std::size_t>(y)];
+    for (int x = 0; x < column; ++x)
+    {
+        pointId += frame.physicalPointIsRenderable(rowOffset + static_cast<std::size_t>(x), x, y) ? 1U : 0U;
+    }
+    return static_cast<vtkIdType>(pointId);
 }
 
 QString VtkViewWidget::pickInfoText(vtkPolyData* activeData, const vtkIdType pointId, const double point[3]) const

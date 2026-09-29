@@ -498,6 +498,47 @@ struct RangeFrame
         }
         return physicalYAt(index, y, outputUnit);
     }
+
+    /**
+     * @brief Returns whether a sample becomes a point of the derived physical point cloud.
+     *
+     * @param index Row-major sample index.
+     * @param x Column of @p index.
+     * @param y Row of @p index.
+     *
+     * @return True when the validity mask accepts the sample and its physical XYZ is finite.
+     *
+     * @note A derived point cloud keeps exactly these samples in row-major order,
+     *       so this predicate also maps grid samples to point indices.
+     */
+    [[nodiscard]] bool physicalPointIsRenderable(const std::size_t index,
+                                                 const int x,
+                                                 const int y) const noexcept
+    {
+        if (index >= zValues.size()
+            || (!validMask.empty() && (index >= validMask.size() || validMask[index] == 0U)))
+        {
+            return false;
+        }
+
+        return std::isfinite(physicalXAt(index, x))
+            && std::isfinite(physicalYAt(index, y))
+            && std::isfinite(physicalZAt(index));
+    }
+
+    /** @brief Row-major overload of physicalPointIsRenderable(index, x, y). */
+    [[nodiscard]] bool physicalPointIsRenderable(const std::size_t index) const noexcept
+    {
+        if (width <= 0)
+        {
+            return false;
+        }
+
+        const auto columns = static_cast<std::size_t>(width);
+        return physicalPointIsRenderable(index,
+                                         static_cast<int>(index % columns),
+                                         static_cast<int>(index / columns));
+    }
 };
 
 /**

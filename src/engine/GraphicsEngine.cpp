@@ -759,7 +759,9 @@ bool GraphicsEngine::applyPointCloudFromRangeFrame(const bool notifyTask)
     {
         beginLongTask(tr("Building point cloud..."));
     }
-    PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(*m_sceneState.rangeFrame);
+    std::vector<std::size_t> rowPointStarts;
+    PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(
+        *m_sceneState.rangeFrame, true, &rowPointStarts);
     if (notifyTask)
     {
         endLongTask();
@@ -773,7 +775,12 @@ bool GraphicsEngine::applyPointCloudFromRangeFrame(const bool notifyTask)
 
     m_pointCloudPointCount = cloud.xyz.size() / 3U;
     m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
-    presentPointCloud(std::move(cloud), notifyTask);
+    if (notifyTask)
+    {
+        beginVtkRenderTask(tr("Displaying point cloud..."));
+    }
+    // The source grid lets a 3D pick follow its row/column across frames.
+    m_vtkBackend->setPointCloud(std::move(cloud), m_sceneState.rangeFrame, std::move(rowPointStarts));
     return true;
 }
 
