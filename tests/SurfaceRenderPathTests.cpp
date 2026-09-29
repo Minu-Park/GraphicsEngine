@@ -4,6 +4,8 @@
 #include <QTest>
 
 #include <vtkActor.h>
+#include <vtkCellArray.h>
+#include <vtkCellArrayIterator.h>
 #include <vtkFloatArray.h>
 #include <vtkMapper.h>
 #include <vtkPointData.h>
@@ -12,7 +14,9 @@
 #include <vtkSmartPointer.h>
 
 #include <array>
+#include <cmath>
 #include <limits>
+#include <vector>
 
 namespace
 {
@@ -98,6 +102,128 @@ private slots:
         frame.zValues[4] = 1.0F;
         path.setRangeFrame(frame);
         QCOMPARE(path.polyData()->GetNumberOfCells(), static_cast<vtkIdType>(8));
+    }
+
+    // GE-43: the row-parallel topology build must reproduce the serial
+    // row-major point order and cell order exactly, with and without an
+    // explicit valid mask. The grid exceeds the parallel threshold.
+    void parallelTopologyMatchesSerialReference_data()
+    {
+        QTest::addColumn<bool>("withValidMask");
+        QTest::newRow("finite-occupancy") << false;
+        QTest::newRow("valid-mask") << true;
+    }
+
+    void parallelTopologyMatchesSerialReference()
+    {
+        QFETCH(bool, withValidMask);
+        RangeFrame frame;
+        frame.width = 401;
+        frame.height = 301;
+        const std::size_t count = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
+        frame.zValues.resize(count);
+        if (withValidMask)
+        {
+            frame.validMask.assign(count, 1U);
+        }
+        for (std::size_t index = 0; index < count; ++index)
+        {
+            frame.zValues[index] = static_cast<float>(index % 97) * 0.5F;
+            const bool invalid = (index * 2654435761U) % 17U == 0U;
+            if (withValidMask && (index * 40503U) % 29U == 0U)
+            {
+                // Effective occupancy combines the mask with finite XYZ.
+                frame.zValues[index] = std::numeric_limits<float>::quiet_NaN();
+            }
+            if (invalid)
+            {
+                if (withValidMask)
+                {
+                    frame.validMask[index] = 0U;
+                }
+                else
+                {
+                    frame.zValues[index] = std::numeric_limits<float>::quiet_NaN();
+                }
+            }
+        }
+
+        // Serial reference.
+        std::vector<vtkIdType> ids(count, -1);
+        std::vector<std::array<float, 3>> points;
+        for (int y = 0; y < frame.height; ++y)
+        {
+            for (int x = 0; x < frame.width; ++x)
+            {
+                const std::size_t index = static_cast<std::size_t>(y) * frame.width + x;
+                const bool masked = withValidMask && frame.validMask[index] == 0U;
+                if (masked || !std::isfinite(frame.physicalZAt(index)))
+                {
+                    continue;
+                }
+                ids[index] = static_cast<vtkIdType>(points.size());
+                points.push_back({static_cast<float>(frame.heightMapXAt(index, x)),
+                                  static_cast<float>(frame.heightMapYAt(index, y)),
+                                  static_cast<float>(frame.physicalZAt(index))});
+            }
+        }
+        std::vector<vtkIdType> cells;
+        for (int y = 0; y + 1 < frame.height; ++y)
+        {
+            for (int x = 0; x + 1 < frame.width; ++x)
+            {
+                const std::size_t i00 = static_cast<std::size_t>(y) * frame.width + x;
+                const std::size_t i01 = i00 + frame.width;
+                const vtkIdType p00 = ids[i00], p10 = ids[i00 + 1], p01 = ids[i01], p11 = ids[i01 + 1];
+                if (p00 >= 0 && p10 >= 0 && p11 >= 0) cells.insert(cells.end(), {p00, p10, p11});
+                if (p00 >= 0 && p11 >= 0 && p01 >= 0) cells.insert(cells.end(), {p00, p11, p01});
+            }
+        }
+
+        SurfaceRenderPath path;
+        path.setRangeFrame(frame);
+        vtkPolyData* data = path.polyData();
+        QCOMPARE(data->GetNumberOfPoints(), static_cast<vtkIdType>(points.size()));
+        QCOMPARE(data->GetPolys()->GetNumberOfCells(), static_cast<vtkIdType>(cells.size() / 3U));
+        for (vtkIdType id = 0; id < data->GetNumberOfPoints(); ++id)
+        {
+            double point[3]{};
+            data->GetPoint(id, point);
+            const auto& expected = points[static_cast<std::size_t>(id)];
+            if (static_cast<float>(point[0]) != expected[0]
+                || static_cast<float>(point[1]) != expected[1]
+                || static_cast<float>(point[2]) != expected[2])
+            {
+                QFAIL(qPrintable(QStringLiteral("point %1 differs").arg(id)));
+            }
+        }
+        vtkIdType cellIndex = 0;
+        auto iterator = vtk::TakeSmartPointer(data->GetPolys()->NewIterator());
+        for (iterator->GoToFirstCell(); !iterator->IsDoneWithTraversal(); iterator->GoToNextCell(), ++cellIndex)
+        {
+            vtkIdType size = 0;
+            const vtkIdType* cell = nullptr;
+            iterator->GetCurrentCell(size, cell);
+            QCOMPARE(size, vtkIdType(3));
+            for (int corner = 0; corner < 3; ++corner)
+            {
+                if (cell[corner] != cells[static_cast<std::size_t>(cellIndex) * 3U + corner])
+                {
+                    QFAIL(qPrintable(QStringLiteral("cell %1 differs").arg(cellIndex)));
+                }
+            }
+        }
+
+        // The stable-topology path rewrites coordinates in place with the same order.
+        for (float& value : frame.zValues)
+        {
+            if (std::isfinite(value)) value += 1.0F;
+        }
+        path.setRangeFrame(frame);
+        QCOMPARE(path.polyData()->GetNumberOfPoints(), static_cast<vtkIdType>(points.size()));
+        double first[3]{};
+        path.polyData()->GetPoint(0, first);
+        QCOMPARE(static_cast<float>(first[2]), points.front()[2] + 1.0F);
     }
 
     // GE-33: a masked auxiliary sample is not a color value and must not
