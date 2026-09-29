@@ -89,5 +89,6 @@ private:
     QDoubleSpinBox* m_pointOpacity = nullptr;
     QCheckBox* m_pointSpheres = nullptr;
     QCheckBox* m_pointLighting = nullptr;
+    QCheckBox* m_pointRecenter = nullptr;
     bool m_updatingControls = false;
 };

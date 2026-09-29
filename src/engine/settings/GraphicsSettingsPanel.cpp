@@ -282,6 +282,7 @@ void GraphicsSettingsPanel::setOptions(
     m_pointOpacity->setValue(m_pointCloudOptions.opacity);
     m_pointSpheres->setChecked(m_pointCloudOptions.renderPointsAsSpheres);
     m_pointLighting->setChecked(m_pointCloudOptions.lighting);
+    m_pointRecenter->setChecked(m_pointCloudOptions.recenterCoordinates);
     updateMappingControls(m_colorMapping);
     updateRainbowRangeEnabled();
     m_updatingControls = false;
@@ -607,6 +608,13 @@ QWidget* GraphicsSettingsPanel::createPointCloudPage(QWidget* parent)
     m_pointLighting->setObjectName(QStringLiteral("GraphicsSettingsPointCloudLighting"));
     m_pointLighting->setChecked(m_pointCloudOptions.lighting);
     form->addRow(m_pointLighting);
+    m_pointRecenter = new QCheckBox(tr("Recenter coordinates"), rendering);
+    m_pointRecenter->setObjectName(QStringLiteral("GraphicsSettingsPointCloudRecenterCoordinates"));
+    m_pointRecenter->setToolTip(
+        tr("Stops points far from the origin from jittering when the camera moves. "
+           "Each new frame takes longer to upload, so leave it off for live streams near the origin."));
+    m_pointRecenter->setChecked(m_pointCloudOptions.recenterCoordinates);
+    form->addRow(m_pointRecenter);
     connect(m_pointSize,
             qOverload<double>(&QDoubleSpinBox::valueChanged),
             this, [this](double) { applySettings(); });
@@ -616,6 +624,8 @@ QWidget* GraphicsSettingsPanel::createPointCloudPage(QWidget* parent)
     connect(m_pointSpheres, &QCheckBox::toggled,
             this, [this](bool) { applySettings(); });
     connect(m_pointLighting, &QCheckBox::toggled,
+            this, [this](bool) { applySettings(); });
+    connect(m_pointRecenter, &QCheckBox::toggled,
             this, [this](bool) { applySettings(); });
     layout->addWidget(rendering);
     layout->addStretch(1);
@@ -734,6 +744,7 @@ void GraphicsSettingsPanel::applySettings()
     m_pointCloudOptions.opacity = m_pointOpacity->value();
     m_pointCloudOptions.renderPointsAsSpheres = m_pointSpheres->isChecked();
     m_pointCloudOptions.lighting = m_pointLighting->isChecked();
+    m_pointCloudOptions.recenterCoordinates = m_pointRecenter->isChecked();
 
     emit settingsApplied(m_displayOptions,
                           m_rangeOptions,

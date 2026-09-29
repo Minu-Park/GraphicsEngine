@@ -43,6 +43,8 @@ private:
     void rebuildVertexCells(std::size_t pointCount);
     void refreshColorMapping();
     void refreshLookupTable();
+    /** Applies PointCloudRenderOptions::recenterCoordinates to the mapper's vertex buffer. */
+    void applyCoordinateRecentering();
     void applyActorOptions();
     void applyUnavailableColor();
     void applyDirectRgb();
