@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep 2D ROI ids unique for the life of a view. `Clear ROIs` no longer restarts numbering at 1, so a new ROI cannot pick up the retained results or result tabs of an earlier ROI with the same number.
 - Keep organized 3D picks on the same row and column when frame dimensions change. Cropped samples hide their marker and restore it when they return.
 - Pin Range2D FirstFrame colors only after a valid scalar range arrives, so empty or invalid startup frames cannot freeze the fallback range.
 - Honor independent Intensity and Confidence masks in range-derived point-cloud colors. Invalid auxiliary values use the NaN color and stay outside automatic ranges while valid geometry remains visible.

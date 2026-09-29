@@ -1093,10 +1093,6 @@ void LineProfileOverlayController::clearLines()
     m_dragEndpoint = -1;
     m_previewItem->setVisible(false);
     m_previewOutlineItem->setVisible(false);
-    if (m_rectangles.isEmpty())
-    {
-        m_nextRegionId = 1;
-    }
 }
 
 void LineProfileOverlayController::removeRectangle(const int index)
@@ -1120,10 +1116,6 @@ void LineProfileOverlayController::clearRectangles()
     m_dragRectangleHandle = -1;
     m_previewRectangle->setVisible(false);
     m_previewRectangleOutline->setVisible(false);
-    if (m_lines.isEmpty())
-    {
-        m_nextRegionId = 1;
-    }
 }
 
 void LineProfileOverlayController::emitLineProfileRequest(const int index)

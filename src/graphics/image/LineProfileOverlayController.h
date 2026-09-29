@@ -191,6 +191,10 @@ private:
     double m_rectangleDragStartAngle = 0.0;
     AnalysisRegion m_rectangleDragOrigin;
     QPoint m_lineStart;
+    /**
+     * Next region id for this controller. Ids are never reused, even after
+     * every ROI is cleared, because retained analysis results outlive ROIs.
+     */
     std::uint64_t m_nextRegionId = 1;
     QVector<LineProfileOverlay> m_lines;
     QVector<RectangleOverlay> m_rectangles;
