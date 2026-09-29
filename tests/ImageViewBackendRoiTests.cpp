@@ -18,6 +18,7 @@
 #include <QtTest/QSignalSpy>
 #include <QStatusBar>
 #include <QTimer>
+#include <QRegularExpression>
 #include <QToolBar>
 #include <QtTest/QtTest>
 
@@ -74,6 +75,20 @@ GraphicsImage makeSolidRgba32(
         }
     }
     return image;
+}
+
+template <typename Value>
+void fillBayerRg8(GraphicsImage& image, Value value)
+{
+    auto* bytes = const_cast<std::uint8_t*>(image.data());
+    for (int y = 0; y < image.height; ++y)
+    {
+        for (int x = 0; x < image.width; ++x)
+        {
+            bytes[static_cast<std::size_t>(y) * static_cast<std::size_t>(image.stride) + static_cast<std::size_t>(x)] =
+                static_cast<std::uint8_t>(value(x, y));
+        }
+    }
 }
 
 void prepareManualZoomView(ImageViewBackend& backend)
@@ -504,6 +519,64 @@ private slots:
         const QString text = hoverSpy.last().at(0).toString();
         QVERIFY2(text.contains(QStringLiteral(" | RGB ")), qPrintable(text));
         QVERIFY(!text.contains(QStringLiteral("Bayer")));
+        // D5: the raw CFA code and its color come first.
+        const QRegularExpressionMatch position =
+            QRegularExpression(QStringLiteral("^X(\\d+) Y(\\d+) ")).match(text);
+        QVERIFY2(position.hasMatch(), qPrintable(text));
+        const int hoverX = position.captured(1).toInt();
+        const int hoverY = position.captured(2).toInt();
+        const QString channel = (hoverX & 1) == 0 && (hoverY & 1) == 0 ? QStringLiteral("R")
+            : ((hoverX & 1) != 0 && (hoverY & 1) != 0 ? QStringLiteral("B") : QStringLiteral("G"));
+        QVERIFY2(text.contains(QStringLiteral(" | Raw %1 0 | RGB ").arg(channel)), qPrintable(text));
+    }
+
+    // GE-42/D5: odd-size frames demosaic without borrowing another channel.
+    void bayerDemosaicKeepsChannelsAtOddEdges()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        GraphicsImage source = makeBayerImage(7, 5);
+        fillBayerRg8(source, [](const int x, const int y)
+        {
+            const bool oddX = (x & 1) != 0;
+            const bool oddY = (y & 1) != 0;
+            return !oddX && !oddY ? 200 : (oddX && oddY ? 50 : 100); // R, B, G
+        });
+        backend.setImage(source);
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        const QImage image = backend.widget()->image();
+        QVERIFY(image.width() >= 7 && image.height() >= 5);
+        for (int y = 0; y < 5; ++y)
+        {
+            for (int x = 0; x < 7; ++x)
+            {
+                QCOMPARE(image.pixelColor(x, y), QColor(200, 100, 50));
+            }
+        }
+    }
+
+    // GE-42/D5: at native zoom every pixel is interpolated per CFA phase
+    // instead of repeating one 2x2 cell color.
+    void bayerNativeZoomInterpolatesPerPhase()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        GraphicsImage source = makeBayerImage(16, 8);
+        fillBayerRg8(source, [](const int x, const int) { return 10 * x; });
+        backend.setImage(source);
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        const QImage image = backend.widget()->image();
+        // (3,0) is G: R is the mean of its left and right R samples (20, 40).
+        QCOMPARE(image.pixelColor(3, 0).red(), 30);
+        QCOMPARE(image.pixelColor(3, 0).green(), 30);
+        // (2,0) is R: G is the mean of (1,0), (3,0), and (2,1): 10, 30, 20.
+        QCOMPARE(image.pixelColor(2, 0).green(), 20);
+        // Interior R and G samples on a horizontal ramp reproduce the ramp.
+        QCOMPARE(image.pixelColor(4, 2), QColor(40, 40, 40));
+        QCOMPARE(image.pixelColor(5, 2), QColor(50, 50, 50));
+        QCOMPARE(image.pixelColor(5, 3), QColor(50, 50, 50));
+        // A 2x2 cell demosaic would give both pixels of a cell the same color.
+        QVERIFY(image.pixelColor(2, 0) != image.pixelColor(3, 0));
     }
 
     void liveFramesKeepFullImageHoverReadout()
