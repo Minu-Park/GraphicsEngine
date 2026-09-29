@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include <vtkSmartPointer.h>
@@ -38,6 +39,24 @@ public:
     [[nodiscard]] vtkActor* actor() const noexcept;
     [[nodiscard]] vtkPolyData* polyData() const noexcept;
     [[nodiscard]] const SurfaceRenderOptions& renderOptions() const noexcept;
+
+    /**
+     * @brief Returns the grid sample count of a RangeFrame-backed surface.
+     * @return Zero when the surface came from a mesh or external poly data.
+     */
+    [[nodiscard]] std::size_t rangeSampleCount() const noexcept;
+
+    /**
+     * @brief Returns the row-major grid sample shown by a point.
+     * @return No value when the surface is not RangeFrame-backed or @p pointId is out of range.
+     */
+    [[nodiscard]] std::optional<std::size_t> rangeSampleIndex(vtkIdType pointId) const noexcept;
+
+    /**
+     * @brief Returns the point that shows a row-major grid sample.
+     * @return -1 when the sample is not rendered in the current topology.
+     */
+    [[nodiscard]] vtkIdType rangePointId(std::size_t sampleIndex) const noexcept;
 
 private:
     void resetOwnedData();

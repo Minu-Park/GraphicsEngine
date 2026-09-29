@@ -4,11 +4,19 @@
 #include <vtkCamera.h>
 #include <vtkRenderer.h>
 
+#include <vtkActor2D.h>
+#include <vtkPolyData.h>
+
 #define private public
 #include "graphics/vtk/VtkViewWidget.h"
 #undef private
 
+#include "engine/range/RangeFrameGeometryBuilder.h"
+
 #include <cmath>
+#include <limits>
+#include <memory>
+#include <vector>
 
 namespace
 {
@@ -22,6 +30,62 @@ PointCloudData makePointCloud()
         -1.0F, 1.0F, 0.0F
     };
     return cloud;
+}
+
+constexpr int kWaveWidth = 64;
+constexpr int kWaveHeight = 48;
+
+/**
+ * Organized wave whose Z moves by several grid steps per frame. A nearest
+ * search seeded with the previous marker would slide along the wave.
+ */
+RangeFrame makeWaveFrame(const int frameIndex, const int invalidRow = -1)
+{
+    RangeFrame frame;
+    frame.width = kWaveWidth;
+    frame.height = kWaveHeight;
+    frame.xScale = 0.01;
+    frame.yScale = 0.01;
+    frame.zValues.resize(static_cast<std::size_t>(kWaveWidth) * kWaveHeight);
+    for (int y = 0; y < kWaveHeight; ++y)
+    {
+        for (int x = 0; x < kWaveWidth; ++x)
+        {
+            const std::size_t index = static_cast<std::size_t>(y) * kWaveWidth + x;
+            frame.zValues[index] = y == invalidRow
+                ? std::numeric_limits<float>::quiet_NaN()
+                : static_cast<float>(3.0 * std::sin(x * 0.2 + frameIndex * 0.7));
+        }
+    }
+    return frame;
+}
+
+void presentWave(VtkViewWidget& widget, const bool pointCloud, const int frameIndex, const int invalidRow = -1)
+{
+    RangeFrame frame = makeWaveFrame(frameIndex, invalidRow);
+    if (!pointCloud)
+    {
+        widget.setRangeFrame(frame);
+        return;
+    }
+    auto source = std::make_shared<const RangeFrame>(std::move(frame));
+    std::vector<std::size_t> rowPointStarts;
+    PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(*source, true, &rowPointStarts);
+    widget.setPointCloud(std::move(cloud), std::move(source), std::move(rowPointStarts));
+}
+
+/** Emulates a user pick of grid sample (x, y) the way updatePickInfo() records it. */
+void pickSample(VtkViewWidget& widget, vtkPolyData* data, const int x, const int y)
+{
+    const std::size_t sample = static_cast<std::size_t>(y) * kWaveWidth + x;
+    const vtkIdType pointId = widget.organizedPointId(sample);
+    QVERIFY(pointId >= 0);
+    double point[3]{};
+    data->GetPoint(pointId, point);
+    widget.m_pickAnchor = {point[0], point[1], point[2]};
+    widget.m_pickSampleIndex = widget.organizedSampleIndex(pointId);
+    QCOMPARE(widget.m_pickSampleIndex.value_or(0U), sample);
+    widget.setPickMarker(pointId, widget.m_activeActorKind, point);
 }
 
 void verifyVector(const double* actual, const double* expected, const int count)
@@ -88,6 +152,85 @@ private slots:
         QVERIFY(std::abs(camera->GetParallelScale() - initialParallelScale) < 1.0e-9);
         QCOMPARE(camera->GetParallelProjection() != 0, initialParallelProjection);
         QCOMPARE(camera->GetUseHorizontalViewAngle() != 0, initialHorizontalViewAngle);
+    }
+
+    void organizedPickFollowsGridSample_data()
+    {
+        QTest::addColumn<bool>("pointCloud");
+        QTest::newRow("surface") << false;
+        QTest::newRow("point cloud") << true;
+    }
+
+    void organizedPickFollowsGridSample()
+    {
+        QFETCH(bool, pointCloud);
+        constexpr int pickX = 20;
+        constexpr int pickY = 30;
+        const std::size_t sample = static_cast<std::size_t>(pickY) * kWaveWidth + pickX;
+
+        VtkViewWidget widget;
+        presentWave(widget, pointCloud, 0, 5);
+        vtkPolyData* data = pointCloud ? widget.m_pointCloudPath.polyData() : widget.m_surfacePath.polyData();
+        pickSample(widget, data, pickX, pickY);
+
+        for (int frameIndex = 1; frameIndex <= 12; ++frameIndex)
+        {
+            // An invalid row before the pick shifts point IDs every other frame.
+            presentWave(widget, pointCloud, frameIndex, frameIndex % 2 == 0 ? 3 : -1);
+            const RangeFrame expected = makeWaveFrame(frameIndex);
+            QVERIFY(widget.m_pickMarkerResolved);
+            QCOMPARE(widget.m_pickSampleIndex.value_or(0U), sample);
+            QVERIFY(std::abs(widget.m_pickMarkerPosition[0] - expected.physicalXAt(sample, pickX)) < 1.0e-6);
+            QVERIFY(std::abs(widget.m_pickMarkerPosition[1] - expected.physicalYAt(sample, pickY)) < 1.0e-6);
+            QVERIFY(std::abs(widget.m_pickMarkerPosition[2] - expected.physicalZAt(sample)) < 1.0e-5);
+        }
+
+        // The picked row becomes invalid: keep the pick but hide the marker.
+        presentWave(widget, pointCloud, 13, pickY);
+        QVERIFY(widget.m_hasPickMarker);
+        QVERIFY(!widget.m_pickMarkerResolved);
+        QVERIFY(!widget.m_pickMarkerActor->GetVisibility());
+
+        // The sample returns: the marker comes back on the same row and column.
+        presentWave(widget, pointCloud, 14);
+        QVERIFY(widget.m_pickMarkerResolved);
+        const RangeFrame expected = makeWaveFrame(14);
+        QVERIFY(std::abs(widget.m_pickMarkerPosition[0] - expected.physicalXAt(sample, pickX)) < 1.0e-6);
+        QVERIFY(std::abs(widget.m_pickMarkerPosition[2] - expected.physicalZAt(sample)) < 1.0e-5);
+    }
+
+    void unorganizedPickStaysNearOriginalAnchor()
+    {
+        // A line of points that shifts +0.6 per frame. Re-anchoring on the last
+        // result would carry the marker along; the fixed anchor keeps it within
+        // half a point spacing of the original pick.
+        const auto makeLine = [](const int frameIndex)
+        {
+            PointCloudData cloud;
+            for (int index = -32; index < 64; ++index)
+            {
+                cloud.xyz.insert(cloud.xyz.end(),
+                                 {static_cast<float>(index + frameIndex * 0.6), 0.0F, 0.0F});
+            }
+            return cloud;
+        };
+
+        VtkViewWidget widget;
+        widget.setPointCloud(makeLine(0));
+        double point[3]{};
+        constexpr vtkIdType pickedId = 42; // x = 10 in frame 0
+        widget.m_pointCloudPath.polyData()->GetPoint(pickedId, point);
+        QCOMPARE(point[0], 10.0);
+        widget.m_pickAnchor = {point[0], point[1], point[2]};
+        widget.m_pickSampleIndex = widget.organizedSampleIndex(pickedId);
+        QVERIFY(!widget.m_pickSampleIndex.has_value());
+        widget.setPickMarker(pickedId, widget.m_activeActorKind, point);
+
+        for (int frameIndex = 1; frameIndex <= 20; ++frameIndex)
+        {
+            widget.setPointCloud(makeLine(frameIndex));
+            QVERIFY(std::abs(widget.m_pickMarkerPosition[0] - 10.0) <= 0.5 + 1.0e-6);
+        }
     }
 };
 

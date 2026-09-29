@@ -19,6 +19,8 @@
 #include <cstddef>
 #include <optional>
 #include <functional>
+#include <memory>
+#include <vector>
 
 #include <vtkSmartPointer.h>
 
@@ -51,6 +53,13 @@ public:
     void setRangeFrame(RangeFrame&& frame);
     void setPointCloud(const PointCloudData& cloud);
     void setPointCloud(PointCloudData&& cloud);
+    /**
+     * @brief Displays a point cloud derived from @p source so picks follow grid samples.
+     * @param rowPointStarts Row table from `RangeFrameGeometryBuilder::buildPointCloud()`.
+     */
+    void setPointCloud(PointCloudData&& cloud,
+                       std::shared_ptr<const RangeFrame> source,
+                       std::vector<std::size_t> rowPointStarts);
     void setSurfaceMesh(const SurfaceMeshData& mesh);
     void setSurfaceMesh(SurfaceMeshData&& mesh);
     /** Completes after the next VTK render has returned. */

@@ -20,6 +20,7 @@
 #include <optional>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include <vtkNew.h>
@@ -89,6 +90,21 @@ public:
      */
     void setPointCloud(const PointCloudData& cloud);
     void setPointCloud(PointCloudData&& cloud);
+
+    /**
+     * @brief Displays a point cloud derived from an organized RangeFrame.
+     *
+     * @param cloud Cloud built from @p source by the row-major derived-cloud rule.
+     * @param source Shared source grid, kept until the next point cloud replaces it.
+     * @param rowPointStarts First point index of each source row (`height + 1` entries,
+     *        the last equal to the point count). A mismatch drops the grid identity.
+     *
+     * @details A pick then follows the same grid sample in later frames instead
+     *          of searching for the nearest point in space.
+     */
+    void setPointCloud(PointCloudData&& cloud,
+                       std::shared_ptr<const RangeFrame> source,
+                       std::vector<std::size_t> rowPointStarts);
     void setSurfaceMesh(const SurfaceMeshData& mesh);
     void setSurfaceMesh(SurfaceMeshData&& mesh);
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
@@ -193,6 +209,14 @@ private:
     void clearPickInfo();
     void setPickMarker(vtkIdType pointId, ActiveActorKind actorKind, const double point[3]);
     bool updatePickMarkerFromActiveData();
+    /** Keeps the pick while its grid sample has no point, hiding the marker. */
+    void markPickSampleUnavailable();
+    /** Returns the grid sample count of the active organized data, or zero. */
+    [[nodiscard]] std::size_t organizedSampleCount() const noexcept;
+    /** Returns the grid sample shown by an active point, when the data is organized. */
+    [[nodiscard]] std::optional<std::size_t> organizedSampleIndex(vtkIdType pointId) const;
+    /** Returns the active point showing a grid sample, or -1 when it has none. */
+    [[nodiscard]] vtkIdType organizedPointId(std::size_t sampleIndex) const;
     void updatePickMarkerGeometry();
     void setPickMarkerVisibility(bool visible);
     [[nodiscard]] QString pickInfoText(vtkPolyData* activeData, vtkIdType pointId, const double point[3]) const;
@@ -213,6 +237,15 @@ private:
     vtkIdType m_pickMarkerPointId = -1;
     ActiveActorKind m_pickMarkerActorKind = ActiveActorKind::None;
     std::array<double, 3> m_pickMarkerPosition{};
+    // The user's picked location. Tracking never moves it, so repeated nearest
+    // searches cannot walk the marker away from the original pick.
+    std::array<double, 3> m_pickAnchor{};
+    // Grid identity of the pick when the active data came from a RangeFrame.
+    std::optional<std::size_t> m_pickSampleIndex;
+    // False while the picked sample has no point in the current frame.
+    bool m_pickMarkerResolved = false;
+    std::shared_ptr<const RangeFrame> m_pointCloudSource;
+    std::vector<std::size_t> m_pointCloudRowStarts;
     ActiveActorKind m_activeActorKind = ActiveActorKind::None;
     CameraState m_initialCamera;
     std::optional<InitialView3D> m_initialViewHint;

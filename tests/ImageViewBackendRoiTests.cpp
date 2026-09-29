@@ -18,6 +18,7 @@
 #include <QtTest/QSignalSpy>
 #include <QStatusBar>
 #include <QTimer>
+#include <QToolBar>
 #include <QtTest/QtTest>
 
 #include <cstdint>
@@ -917,6 +918,29 @@ private slots:
         QCOMPARE(
             summary->property("performancePath").toString(),
             QStringLiteral("fit-sampling"));
+    }
+
+    void toolBarNeverStacksAdjacentSeparators()
+    {
+        QWidget host;
+        GraphicsEngineChrome chrome(&host);
+        QAction zoomIn(QStringLiteral("Zoom In"));
+        QAction zoomOut(QStringLiteral("Zoom Out"));
+        const QList<QAction*> viewActions{&zoomIn, &zoomOut};
+        for (const GraphicsDisplayMode mode : {GraphicsDisplayMode::Image2D,
+                                               GraphicsDisplayMode::Range2D,
+                                               GraphicsDisplayMode::PointCloud3D,
+                                               GraphicsDisplayMode::Surface3D})
+        {
+            chrome.rebuildToolBar(mode, true, viewActions, nullptr);
+            const QList<QAction*> actions = chrome.toolBar()->actions();
+            for (qsizetype index = 1; index < actions.size(); ++index)
+            {
+                QVERIFY2(!(actions[index - 1]->isSeparator() && actions[index]->isSeparator()),
+                         qPrintable(QStringLiteral("adjacent separators in mode %1")
+                                        .arg(static_cast<int>(mode))));
+            }
+        }
     }
 
     void graphicsEngineStatusSummaryTracksNativeTilePath()

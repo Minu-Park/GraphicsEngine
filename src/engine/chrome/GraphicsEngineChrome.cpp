@@ -113,19 +113,11 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
     m_toolBar->addAction(m_actionSaveImage);
     m_toolBar->addSeparator();
 
-    if (!activeViewActions.isEmpty())
+    for (QAction* action : activeViewActions)
     {
-        if (mode == GraphicsDisplayMode::Surface3D || mode == GraphicsDisplayMode::PointCloud3D)
+        if (action != nullptr)
         {
-            m_toolBar->addSeparator();
-        }
-
-        for (QAction* action : activeViewActions)
-        {
-            if (action != nullptr)
-            {
-                m_toolBar->addAction(action);
-            }
+            m_toolBar->addAction(action);
         }
     }
     const bool hasGroupEndAction = groupEndViewAction != nullptr && groupEndViewAction->isVisible();

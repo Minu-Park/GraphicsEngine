@@ -462,6 +462,27 @@ const SurfaceRenderOptions& SurfaceRenderPath::renderOptions() const noexcept
     return m_renderOptions;
 }
 
+std::size_t SurfaceRenderPath::rangeSampleCount() const noexcept
+{
+    // Mesh and external poly data paths clear the grid maps in invalidateCache().
+    return m_usingExternalPolyData ? 0U : m_pointIds.size();
+}
+
+std::optional<std::size_t> SurfaceRenderPath::rangeSampleIndex(const vtkIdType pointId) const noexcept
+{
+    if (rangeSampleCount() == 0U || pointId < 0
+        || static_cast<std::size_t>(pointId) >= m_validIndices.size())
+    {
+        return std::nullopt;
+    }
+    return m_validIndices[static_cast<std::size_t>(pointId)];
+}
+
+vtkIdType SurfaceRenderPath::rangePointId(const std::size_t sampleIndex) const noexcept
+{
+    return sampleIndex < rangeSampleCount() ? m_pointIds[sampleIndex] : -1;
+}
+
 void SurfaceRenderPath::resetScalarRangeState()
 {
     m_hasPinnedScalarRange = false;

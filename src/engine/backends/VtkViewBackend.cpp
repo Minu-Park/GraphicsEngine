@@ -240,6 +240,30 @@ void VtkViewBackend::setPointCloud(PointCloudData&& cloud)
     }
 }
 
+void VtkViewBackend::setPointCloud(PointCloudData&& cloud,
+                                   std::shared_ptr<const RangeFrame> source,
+                                   std::vector<std::size_t> rowPointStarts)
+{
+    if (!cloud.isValid())
+    {
+        clearData();
+        return;
+    }
+
+    cancelGeometryLoad();
+    m_loadedSourcePolyData = nullptr;
+    const std::size_t pointCount = cloud.xyz.size() / 3U;
+    m_widget->setPointCloud(std::move(cloud), std::move(source), std::move(rowPointStarts));
+
+    if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
+    {
+        m_statusSummary = tr("%1 pts")
+            .arg(pointCount);
+        m_statusPointCount = pointCount;
+        m_statusIsPointCloud = true;
+    }
+}
+
 void VtkViewBackend::setSurfaceMesh(const SurfaceMeshData& mesh)
 {
     if (!mesh.isValid())

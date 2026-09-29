@@ -11,28 +11,27 @@ namespace
 {
 #define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
 
+// The shared RangeFrame predicate keeps pick lookups aligned with this build.
 [[nodiscard]] bool isRenderablePoint(const RangeFrame& frame,
                                      const std::size_t index,
                                      const int x,
                                      const int y) noexcept
 {
-    if (!frame.validMask.empty() && frame.validMask[index] == 0U)
-    {
-        return false;
-    }
-
-    return std::isfinite(frame.physicalXAt(index, x))
-        && std::isfinite(frame.physicalYAt(index, y))
-        && std::isfinite(frame.physicalZAt(index));
+    return frame.physicalPointIsRenderable(index, x, y);
 }
 
 }
 
 PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
     const RangeFrame& frame,
-    const bool includeColors)
+    const bool includeColors,
+    std::vector<std::size_t>* const rowPointStarts)
 {
     PointCloudData cloud;
+    if (rowPointStarts != nullptr)
+    {
+        rowPointStarts->clear();
+    }
     if (!frame.canDerivePointCloud())
     {
         return cloud;
@@ -75,6 +74,16 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
     if (validPointCount == 0U)
     {
         return cloud;
+    }
+
+    if (rowPointStarts != nullptr)
+    {
+        rowPointStarts->resize(height + 1U);
+        (*rowPointStarts)[0] = 0U;
+        for (std::size_t y = 0; y < height; ++y)
+        {
+            (*rowPointStarts)[y + 1U] = (*rowPointStarts)[y] + rowValidCounts[y];
+        }
     }
 
     cloud.xyz.resize(validPointCount * 3U);
