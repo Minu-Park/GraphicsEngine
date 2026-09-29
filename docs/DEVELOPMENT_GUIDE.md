@@ -39,7 +39,7 @@ Focused test targets are:
 | Selected format stream | Stream each format with Fit on, then Fit off and zoom in. For `Mono8/Mono32 + declared 12 bit`, open the color-layer control; for `Mono16 + declared 12 bit`, move the Mono window. | No crash or corrupted rows. 8-bit containers offer no Mono window and report the declared width only as format text; the 16-bit container keeps its window. |
 | Three 2D sources | Switch tabs and Grid while frames continue; leave the pointer still. | No cross-source overwrite, focus stealing, or cleared readout. |
 | Growing range sources | While the resource count cycles 1-6, switch tabs, hover every page, and change Range2D color settings; then switch to Surface3D and select Intensity and Confidence coloring. | No crash when settings change during growth or shrink. Hover reads the displayed page. In Surface3D, the moving stripe is black and the color range follows the unmasked values. |
-| 12 MP range stream | Run from a Release build. Switch between Range2D, Surface3D, and PointCloud3D, and rotate or hover the 3D view while frames continue. | No crash, stale geometry, or NaN band left behind. Every 10th frame the moving NaN band leaves a hole in the surface. Surface3D stays interactive. PointCloud3D is known to stall while its cloud builds on the GUI thread (`GE-39`). |
+| 12 MP range stream | Run from a Release build. Switch between Range2D, Surface3D, and PointCloud3D, and rotate or hover the 3D view while frames continue. | No crash, stale geometry, or NaN band left behind. Every 10th frame the moving NaN band leaves a hole in the surface. Surface3D stays interactive. PointCloud3D stays interactive while the cloud builds on a worker; the previous cloud remains until the next one is ready, and switching into PointCloud3D shows "Building point cloud..." only until the first cloud appears (`GE-39`). |
 | Point cloud restart | Select FirstFrame color range, start, stop, and start again at least twice. | Each start re-pins the color range to the new Z offset instead of saturating. |
 | LatestOnly fast + slow | Run for at least 10 s, then Stop. | `slow presented` tracks `slow submitted` at 2 Hz. After Stop, `submitted` equals presented + skipped + coalesced + stale + cancelled. Hidden-view `skipped` accounting is covered by `GraphicsEngineFrameRoutingTests`. |
 
@@ -59,7 +59,7 @@ python3 tests/perf/compare_perf.py --baseline b1.json b2.json b3.json --candidat
 | Workload | Stages |
 | --- | --- |
 | W1 range (2 MP, 12 MP) | Range2D conversion; Surface apply with stable and changing invalid patterns; `GraphicsEngine::setFrame` in Range2D and Surface3D |
-| W2 point cloud (12 MP) | `buildPointCloud`; `PointCloudRenderPath` apply; `setFrame` in PointCloud3D (includes the GUI-thread build) |
+| W2 point cloud (12 MP) | `buildPointCloud`; `PointCloudRenderPath` apply; `setFrame` in PointCloud3D (GUI-thread time only); `setFrame` until the derived cloud is rendered |
 | W3 image (3840×2160) | Mono8, Mono12Packed, RGB24, YCbCr422, BayerRG12, RGB48 at Fit, 100%, and 200% until presented; full-frame display transforms at 100% (Mono16 window, RGB24 and BGR24 red-only) |
 | W4 concurrent | BayerRG12 200% tiles while background threads build 12 MP clouds and Range2D images |
 | W5 ingress | Three-source LatestOnly flood for 3 s: throughput, coalescing, and per-source fairness |

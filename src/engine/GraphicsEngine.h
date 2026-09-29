@@ -17,7 +17,9 @@
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QElapsedTimer>
+#include <QFutureWatcher>
 #include <QHash>
+#include <QThreadPool>
 #include <QString>
 #include <QTimer>
 #include <QWidget>
@@ -231,6 +233,22 @@ protected:
 private:
     friend class GraphicsEngineFrameRoutingTests;
 
+    /** One derived point-cloud build: the shared source grid and its generation. */
+    struct DerivedPointCloudRequest
+    {
+        std::shared_ptr<const RangeFrame> source;
+        std::uint64_t generation = 0;
+    };
+
+    /** Output of a derived point-cloud build, produced on a worker thread. */
+    struct DerivedPointCloudResult
+    {
+        PointCloudData cloud;
+        std::vector<std::size_t> rowPointStarts;
+        std::shared_ptr<const RangeFrame> source;
+        std::uint64_t generation = 0;
+    };
+
     /**
      * @brief UI palette와 background를 성능 우선 2D 뷰에 맞게 흰색으로 고정한다.
      *
@@ -239,7 +257,20 @@ private:
      */
     void applyLightSurfacePolicy();
     void applyFrame(GraphicsFrame&& frame);
-    bool applyPointCloudFromRangeFrame(bool notifyTask = true);
+    /**
+     * @brief Schedules the derived point cloud for the active RangeFrame.
+     * @return False when the active scene cannot derive a point cloud.
+     * @note The build runs off the GUI thread; the result is applied later by
+     *       handlePointCloudBuildFinished() only if it is still current.
+     */
+    bool applyPointCloudFromRangeFrame();
+    void startPointCloudBuild(DerivedPointCloudRequest request);
+    void handlePointCloudBuildFinished();
+    /** Drops the pending build and makes any running build stale. */
+    void cancelPointCloudBuild();
+    [[nodiscard]] bool pointCloudBuildInFlight() const;
+    /** Hands parked completions to the current backend once no build is in flight. */
+    void releasePointCloudBuildCompletions();
     void presentSurfaceFromRangeFrame(const RangeFrame& frame, bool notifyTask = true);
     void presentPointCloud(const PointCloudData& cloud, bool notifyTask = true);
     void presentPointCloud(PointCloudData&& cloud, bool notifyTask = true);
@@ -512,6 +543,23 @@ private:
     int m_longTaskDepth = 0;
     int m_pendingVtkRenderTasks = 0;
     std::optional<std::uint64_t> m_activeGeometryLoadToken;
+
+    // Derived point-cloud builds (GE-39): one running job, one pending slot.
+    // A build applies only while its generation is current; the previously
+    // displayed cloud stays visible until then.
+    std::optional<DerivedPointCloudRequest> m_pendingPointCloudBuild;
+    std::uint64_t m_pointCloudBuildGeneration = 0;
+    /** Presentation completions parked until the latest derived cloud is rendered. */
+    std::deque<std::function<void()>> m_pointCloudBuildCompletions;
+    /** Source grid of the derived cloud currently in the 3D view, or null. */
+    std::shared_ptr<const RangeFrame> m_displayedPointCloudSource;
+    bool m_pointCloudBuildTaskActive = false;
+    /** True from dispatch until the finished handler runs on the GUI thread. */
+    bool m_pointCloudBuildRunning = false;
+    // Declared last among build members: destroyed first, so no finished
+    // signal reaches the engine; the pool destructor then waits for the job.
+    QThreadPool m_pointCloudBuildPool;
+    QFutureWatcher<DerivedPointCloudResult> m_pointCloudBuildWatcher;
 
     mutable std::mutex m_presentationMutex;
     mutable std::condition_variable m_presentationQueueChanged;

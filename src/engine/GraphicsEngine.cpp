@@ -503,6 +503,13 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
 
                 endLongTask();
             });
+    // One worker keeps at most one derived build running (D4); the builder
+    // itself opens an OpenMP team from that worker.
+    m_pointCloudBuildPool.setMaxThreadCount(1);
+    connect(&m_pointCloudBuildWatcher,
+            &QFutureWatcher<DerivedPointCloudResult>::finished,
+            this,
+            [this]() { handlePointCloudBuildFinished(); });
     m_statusRefreshTimer->setInterval(500);
     connect(m_statusRefreshTimer, &QTimer::timeout, this, [this]()
     {
@@ -737,6 +744,14 @@ void GraphicsEngine::whenPresentationFinished(std::function<void()> completion)
         return;
     }
 
+    // A derived cloud still being built has not been rendered yet: park the
+    // completion so a Strict producer waits for the derived render (D4).
+    if (m_displayMode == GraphicsDisplayMode::PointCloud3D && pointCloudBuildInFlight())
+    {
+        m_pointCloudBuildCompletions.push_back(std::move(completion));
+        return;
+    }
+
     if (m_displayMode == GraphicsDisplayMode::Surface3D
         || m_displayMode == GraphicsDisplayMode::PointCloud3D)
     {
@@ -747,41 +762,131 @@ void GraphicsEngine::whenPresentationFinished(std::function<void()> completion)
     m_imageBackend->whenPresented(std::move(completion));
 }
 
-bool GraphicsEngine::applyPointCloudFromRangeFrame(const bool notifyTask)
+bool GraphicsEngine::applyPointCloudFromRangeFrame()
 {
     if (!m_sceneState.canDerivePointCloud())
     {
+        cancelPointCloudBuild();
         m_pointCloudPointCount = 0;
         return false;
     }
 
-    if (notifyTask)
+    DerivedPointCloudRequest request{m_sceneState.rangeFrame, ++m_pointCloudBuildGeneration};
+    // Show progress only while nothing derived is visible (first build or a
+    // mode switch); a live stream keeps the previous cloud on screen instead.
+    if (!m_pointCloudBuildTaskActive && m_displayedPointCloudSource == nullptr)
     {
+        m_pointCloudBuildTaskActive = true;
         beginLongTask(tr("Building point cloud..."));
     }
-    std::vector<std::size_t> rowPointStarts;
-    PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(
-        *m_sceneState.rangeFrame, true, &rowPointStarts);
-    if (notifyTask)
+    if (m_pointCloudBuildRunning)
     {
-        endLongTask();
-    }
-    if (!cloud.isValid())
-    {
-        m_pointCloudPointCount = 0;
-        m_vtkBackend->clearData();
-        return false;
+        // Latest wins: a newer frame replaces the pending one, so the backlog
+        // stays at one running and one pending build.
+        m_pendingPointCloudBuild = std::move(request);
+        return true;
     }
 
-    m_pointCloudPointCount = cloud.xyz.size() / 3U;
-    m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
-    if (notifyTask)
-    {
-        beginVtkRenderTask(tr("Displaying point cloud..."));
-    }
-    // The source grid lets a 3D pick follow its row/column across frames.
-    m_vtkBackend->setPointCloud(std::move(cloud), m_sceneState.rangeFrame, std::move(rowPointStarts));
+    startPointCloudBuild(std::move(request));
     return true;
+}
+
+void GraphicsEngine::startPointCloudBuild(DerivedPointCloudRequest request)
+{
+    // Cleared only by handlePointCloudBuildFinished(): QFuture reports
+    // "finished" before the queued signal reaches the GUI thread.
+    m_pointCloudBuildRunning = true;
+    // The worker captures only the shared source grid, never the engine.
+    m_pointCloudBuildWatcher.setFuture(QtConcurrent::run(
+        &m_pointCloudBuildPool,
+        [request = std::move(request)]()
+        {
+            DerivedPointCloudResult result;
+            result.cloud = RangeFrameGeometryBuilder::buildPointCloud(
+                *request.source, true, &result.rowPointStarts);
+            result.source = request.source;
+            result.generation = request.generation;
+            return result;
+        }));
+}
+
+void GraphicsEngine::handlePointCloudBuildFinished()
+{
+    m_pointCloudBuildRunning = false;
+    // Move the result out: result() would copy the whole cloud on the GUI thread.
+    QFuture<DerivedPointCloudResult> future = m_pointCloudBuildWatcher.future();
+    DerivedPointCloudResult result = future.isValid() && future.resultCount() > 0
+        ? future.takeResult()
+        : DerivedPointCloudResult{};
+    const bool current = result.generation == m_pointCloudBuildGeneration
+        && m_displayMode == GraphicsDisplayMode::PointCloud3D
+        && m_pointCloudData == nullptr
+        && result.source == m_sceneState.rangeFrame;
+    if (current)
+    {
+        if (result.cloud.isValid())
+        {
+            m_pointCloudPointCount = result.cloud.xyz.size() / 3U;
+            m_displayedPointCloudSource = result.source;
+            m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
+            beginVtkRenderTask(tr("Displaying point cloud..."));
+            // The source grid lets a 3D pick follow its row/column across frames.
+            m_vtkBackend->setPointCloud(
+                std::move(result.cloud), std::move(result.source), std::move(result.rowPointStarts));
+        }
+        else
+        {
+            // The newest frame has no valid point: show that, not an older cloud.
+            m_pointCloudPointCount = 0;
+            m_displayedPointCloudSource.reset();
+            m_vtkBackend->clearData();
+        }
+    }
+
+    if (m_pendingPointCloudBuild.has_value())
+    {
+        DerivedPointCloudRequest next = std::move(*m_pendingPointCloudBuild);
+        m_pendingPointCloudBuild.reset();
+        startPointCloudBuild(std::move(next));
+        return;
+    }
+
+    if (m_pointCloudBuildTaskActive)
+    {
+        m_pointCloudBuildTaskActive = false;
+        endLongTask();
+    }
+    releasePointCloudBuildCompletions();
+    if (current)
+    {
+        refreshStatusBar();
+    }
+}
+
+void GraphicsEngine::cancelPointCloudBuild()
+{
+    // A running job cannot be interrupted; its result becomes stale and is
+    // dropped by handlePointCloudBuildFinished().
+    ++m_pointCloudBuildGeneration;
+    m_pendingPointCloudBuild.reset();
+    m_displayedPointCloudSource.reset();
+}
+
+bool GraphicsEngine::pointCloudBuildInFlight() const
+{
+    return m_pointCloudBuildRunning || m_pendingPointCloudBuild.has_value();
+}
+
+void GraphicsEngine::releasePointCloudBuildCompletions()
+{
+    auto completions = std::move(m_pointCloudBuildCompletions);
+    m_pointCloudBuildCompletions.clear();
+    for (auto& completion : completions)
+    {
+        // Routed again, so each completion waits for the next render of the
+        // backend that is current now.
+        whenPresentationFinished(std::move(completion));
+    }
 }
 
 void GraphicsEngine::presentSurfaceFromRangeFrame(const RangeFrame& frame, const bool notifyTask)
@@ -1880,6 +1985,7 @@ void GraphicsEngine::clearData()
 
     (void)advanceMeasurementGeneration(QString());
     ++m_fileLoadSerial;
+    cancelPointCloudBuild();
     m_currentFrame = std::make_shared<const GraphicsFrame>();
     m_sceneState = {};
     m_namedImagePreviewActive = false;
@@ -2035,6 +2141,15 @@ void GraphicsEngine::applyVisibleBackendPayload()
     {
         m_settingsPanel->setActiveDisplayMode(m_displayMode);
         m_lastSettingsPanelDisplayMode = m_displayMode;
+    }
+
+    // Only the derived PointCloud3D path keeps a build; every other payload
+    // replaces the 3D view or hides it, so an in-flight build is stale.
+    if (m_displayMode != GraphicsDisplayMode::PointCloud3D
+        || m_pointCloudData != nullptr
+        || !m_sceneState.canDerivePointCloud())
+    {
+        cancelPointCloudBuild();
     }
 
     switch (m_displayMode)
@@ -2376,7 +2491,11 @@ QString GraphicsEngine::statusSummaryText() const
     {
         return m_imageBackend->statusSummary();
     }
-    if (m_displayMode == GraphicsDisplayMode::PointCloud3D && hasPointCloudData())
+    // A derived cloud still being built has no count yet; the 3D backend then
+    // reports the cloud it currently shows.
+    if (m_displayMode == GraphicsDisplayMode::PointCloud3D
+        && hasPointCloudData()
+        && m_pointCloudPointCount > 0U)
     {
         return tr("%1 pts").arg(m_pointCloudPointCount);
     }
