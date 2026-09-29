@@ -438,7 +438,12 @@ private:
         StandaloneGeometry
     };
 
-    GraphicsFrame m_currentFrame;
+    /**
+     * The authoritative current frame. Shared so that scene-state mirrors and
+     * source views alias its resources instead of copying payloads (GE-37).
+     * Never null.
+     */
+    std::shared_ptr<const GraphicsFrame> m_currentFrame = std::make_shared<const GraphicsFrame>();
     QString m_activeFrameResourceId;
     QString m_activeImageResourceId;
     QString m_activeRangeResourceId;
@@ -463,8 +468,10 @@ private:
     QHash<QString, QString> m_registeredSourceTitles;
     QHash<QString, GraphicsFrame> m_sourceFrames;
     std::size_t m_pointCloudPointCount = 0;
-    std::optional<PointCloudData> m_pointCloudData;
-    std::optional<SurfaceMeshData> m_surfaceMeshData;
+    /** Alias of the active point-cloud resource in m_currentFrame. */
+    std::shared_ptr<const PointCloudData> m_pointCloudData;
+    /** Alias of the active surface resource in m_currentFrame. */
+    std::shared_ptr<const SurfaceMeshData> m_surfaceMeshData;
     SurfaceDisplaySource m_surfaceDisplaySource = SurfaceDisplaySource::None;
     std::optional<InitialView3D> m_rangeInitialView;
     std::optional<InitialView3D> m_surfaceInitialView;

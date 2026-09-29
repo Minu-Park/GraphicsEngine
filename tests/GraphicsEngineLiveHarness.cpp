@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -88,6 +89,8 @@ enum class Scenario
     RangeSources,
     /** GE-34: each run clears the view and streams a point cloud at a new Z offset. */
     PointCloudRestart,
+    /** GE-37/GE-43: one 12 MP range resource whose invalid pattern changes every 10th frame. */
+    LargeRange,
     /** GE-31: one LatestOnly source refills continuously while another updates at 2 Hz. */
     LatestOnlyFairness
 };
@@ -96,6 +99,40 @@ constexpr int kRangeWidth = 320;
 constexpr int kRangeHeight = 240;
 constexpr int kMaxRangeSources = 6;
 constexpr int kCloudSide = 200;
+constexpr int kLargeRangeWidth = 4000;
+constexpr int kLargeRangeHeight = 3000;
+
+/**
+ * Builds one 12 MP range frame. The Z wave moves every frame (stable
+ * topology); a NaN band moves every 10th frame (topology change).
+ */
+RangeFrame makeLargeRangeFrame(const std::uint64_t frameIndex)
+{
+    RangeFrame frame;
+    frame.width = kLargeRangeWidth;
+    frame.height = kLargeRangeHeight;
+    frame.xScale = 0.01;
+    frame.yScale = 0.01;
+    const std::size_t count = static_cast<std::size_t>(kLargeRangeWidth) * kLargeRangeHeight;
+    frame.zValues.resize(count);
+    frame.intensity.resize(count);
+    const double phase = static_cast<double>(frameIndex) * 0.2;
+    const int band = static_cast<int>(((frameIndex / 10U) * 200U) % static_cast<std::uint64_t>(kLargeRangeHeight));
+#pragma omp parallel for schedule(static)
+    for (int y = 0; y < kLargeRangeHeight; ++y)
+    {
+        const bool invalidRow = std::abs(y - band) < 40;
+        for (int x = 0; x < kLargeRangeWidth; ++x)
+        {
+            const std::size_t index = static_cast<std::size_t>(y) * kLargeRangeWidth + x;
+            frame.zValues[index] = invalidRow
+                ? std::numeric_limits<float>::quiet_NaN()
+                : static_cast<float>(3.0 * std::sin(x * 0.004 + phase) + 2.0 * std::cos(y * 0.003));
+            frame.intensity[index] = static_cast<float>((x / 16 + y / 16) % 256);
+        }
+    }
+    return frame;
+}
 
 /**
  * Builds one organized range frame with a moving wave. Intensity and
@@ -289,6 +326,7 @@ public:
         m_multiButton = new QPushButton(QStringLiteral("Three 2D sources"), panel);
         m_rangeButton = new QPushButton(QStringLiteral("Growing range sources"), panel);
         m_cloudButton = new QPushButton(QStringLiteral("Point cloud restart"), panel);
+        m_largeRangeButton = new QPushButton(QStringLiteral("12 MP range stream"), panel);
         m_fairnessButton = new QPushButton(QStringLiteral("LatestOnly fast + slow"), panel);
         m_stopButton = new QPushButton(QStringLiteral("Stop"), panel);
         m_stopButton->setEnabled(false);
@@ -297,6 +335,7 @@ public:
         side->addWidget(m_multiButton);
         side->addWidget(m_rangeButton);
         side->addWidget(m_cloudButton);
+        side->addWidget(m_largeRangeButton);
         side->addWidget(m_fairnessButton);
         side->addWidget(m_stopButton);
 
@@ -311,6 +350,9 @@ public:
                 "Growing range sources cycles 1 to 6 range resources at 10 Hz. Hover and change "
                 "range settings while the count changes; in Surface3D, Intensity and Confidence "
                 "show a moving masked stripe that must draw black without stretching the color range.\n\n"
+                "12 MP range stream sends 4000x3000 range frames through Strict admission; switch "
+                "between Range2D, Surface3D, and PointCloud3D while it runs. A NaN band moves every "
+                "10th frame and changes the surface topology.\n\n"
                 "Point cloud restart clears the view and raises Z by 100 on every start. With "
                 "FirstFrame color range, each start must re-pin the colors.\n\n"
                 "LatestOnly fast + slow floods one source while the other updates at 2 Hz; "
@@ -340,6 +382,10 @@ public:
         connect(m_cloudButton, &QPushButton::clicked, this, [this]()
         {
             start(Scenario::PointCloudRestart);
+        });
+        connect(m_largeRangeButton, &QPushButton::clicked, this, [this]()
+        {
+            start(Scenario::LargeRange);
         });
         connect(m_fairnessButton, &QPushButton::clicked, this, [this]()
         {
@@ -415,6 +461,8 @@ private:
             // Unnamed GraphicsFrames route through the frame path, where
             // every range resource becomes one 2D source page.
             break;
+        case Scenario::LargeRange:
+            break;
         case Scenario::PointCloudRestart:
             // Each run is a new stream; clear() must re-arm FirstFrame.
             m_engine->clearData();
@@ -444,6 +492,9 @@ private:
                 break;
             case Scenario::PointCloudRestart:
                 runPointCloud(static_cast<double>(m_cloudRun) * 100.0);
+                break;
+            case Scenario::LargeRange:
+                runLargeRange();
                 break;
             case Scenario::LatestOnlyFairness:
                 runLatestOnlyFairness();
@@ -478,6 +529,7 @@ private:
         m_multiButton->setEnabled(!running);
         m_rangeButton->setEnabled(!running);
         m_cloudButton->setEnabled(!running);
+        m_largeRangeButton->setEnabled(!running);
         m_fairnessButton->setEnabled(!running);
         m_stopButton->setEnabled(running);
     }
@@ -508,6 +560,24 @@ private:
             }
             ++index;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    }
+
+    void runLargeRange()
+    {
+        std::uint64_t index = 0;
+        while (!m_stop.load())
+        {
+            GraphicsPresentationFrame presentation;
+            presentation.frameSequence = index + 1U;
+            presentation.payload.metadata.frameIndex = index + 1U;
+            presentation.payload.addRange("range.12mp", makeLargeRangeFrame(index), "Range 12 MP");
+            m_submitted.fetch_add(1);
+            if (!m_engine->submitPresentation(std::move(presentation), GraphicsPresentationPolicy::Strict))
+            {
+                break;
+            }
+            ++index;
         }
     }
 
@@ -701,6 +771,9 @@ private:
             name = QStringLiteral("Range sources %1×%2").arg(kRangeWidth).arg(kRangeHeight);
             detail = QStringLiteral("\nresources %1").arg(m_rangeSourceCount.load());
             break;
+        case Scenario::LargeRange:
+            name = QStringLiteral("Range %1x%2").arg(kLargeRangeWidth).arg(kLargeRangeHeight);
+            break;
         case Scenario::PointCloudRestart:
             name = QStringLiteral("Point cloud run %1").arg(m_cloudRun);
             detail = QStringLiteral("\nZ offset %1").arg(m_cloudRun * 100);
@@ -735,6 +808,7 @@ private:
     QPushButton* m_multiButton = nullptr;
     QPushButton* m_rangeButton = nullptr;
     QPushButton* m_cloudButton = nullptr;
+    QPushButton* m_largeRangeButton = nullptr;
     QPushButton* m_fairnessButton = nullptr;
     QPushButton* m_stopButton = nullptr;
     QLabel* m_status = nullptr;

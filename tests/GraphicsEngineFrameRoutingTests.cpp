@@ -97,6 +97,7 @@ private slots:
     void analyzesRangeFrameFromSurfaceDisplay();
     void analyzesRangeFrameFromPointCloudDisplay();
     void rejectsStandaloneMeshAnalysis();
+    void activeResourcesAliasCurrentFrame();
     void destroyingEngineReleasesBlockedProducers_data();
     void destroyingEngineReleasesBlockedProducers();
     void latestOnlyWorkerStressAccountsEveryInput();
@@ -519,11 +520,38 @@ void GraphicsEngineFrameRoutingTests::excludesResourcesFromOtherGroups()
     GraphicsEngine engine;
     engine.setFrame(std::move(frame));
     QVERIFY(engine.m_sceneState.nativeImage.has_value());
-    QVERIFY(!engine.m_sceneState.rangeFrame.has_value());
+    QVERIFY(engine.m_sceneState.rangeFrame == nullptr);
 
     QVERIFY(engine.setActiveFrameResource(QStringLiteral("range.b")));
     QVERIFY(!engine.m_sceneState.nativeImage.has_value());
-    QVERIFY(engine.m_sceneState.rangeFrame.has_value());
+    QVERIFY(engine.m_sceneState.rangeFrame != nullptr);
+    // GE-37: the scene mirror aliases the frame's resource instead of copying it.
+    QCOMPARE(engine.m_sceneState.rangeFrame.get(), &engine.currentFrame().ranges.front().payload);
+}
+
+// GE-37: active resources are shared with the current frame, and a view keeps
+// its aliased payload alive after the next frame replaces the current frame.
+void GraphicsEngineFrameRoutingTests::activeResourcesAliasCurrentFrame()
+{
+    GraphicsFrame frame;
+    frame.addRange("range", makeRange(), "Range")
+        .addPointCloud("cloud", makeCloud(), "Cloud")
+        .addSurface("surface", makeSurface(), "Surface");
+    GraphicsEngine engine;
+    engine.setFrame(std::move(frame));
+    QVERIFY(engine.setActiveFrameResource(QStringLiteral("cloud")));
+    QCOMPARE(engine.m_pointCloudData.get(), &engine.currentFrame().pointClouds.front().payload);
+    QVERIFY(engine.setActiveFrameResource(QStringLiteral("surface")));
+    QCOMPARE(engine.m_surfaceMeshData.get(), &engine.currentFrame().surfaces.front().payload);
+    QVERIFY(engine.setActiveFrameResource(QStringLiteral("range")));
+    const std::shared_ptr<const RangeFrame> retained = engine.m_sceneState.rangeFrame;
+    QCOMPARE(retained.get(), &engine.currentFrame().ranges.front().payload);
+
+    GraphicsFrame next;
+    next.addRange("range", makeRange(), "Range");
+    engine.setFrame(std::move(next));
+    QVERIFY(retained.get() != engine.m_sceneState.rangeFrame.get());
+    QCOMPARE(retained->width, 2); // still readable: shared ownership of the old frame
 }
 
 void GraphicsEngineFrameRoutingTests::preservesResourceLocalViewsInSaveSnapshot()

@@ -12,6 +12,7 @@
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -91,7 +92,8 @@ struct ImageColorView
 struct GraphicsSceneState
 {
     std::optional<GraphicsImage> nativeImage;
-    std::optional<RangeFrame> rangeFrame;
+    /** Aliases the active range resource inside the engine's current frame; never a copy. */
+    std::shared_ptr<const RangeFrame> rangeFrame;
     std::optional<GraphicsFrameMetadata> frameMetadata;
 
     [[nodiscard]] bool hasValidImage() const noexcept
@@ -101,17 +103,17 @@ struct GraphicsSceneState
 
     [[nodiscard]] bool hasValidRangeFrame() const noexcept
     {
-        return rangeFrame.has_value() && rangeFrame->isValid();
+        return rangeFrame != nullptr && rangeFrame->isValid();
     }
 
     [[nodiscard]] bool canDeriveSurface() const noexcept
     {
-        return rangeFrame.has_value() && rangeFrame->canDeriveSurface();
+        return rangeFrame != nullptr && rangeFrame->canDeriveSurface();
     }
 
     [[nodiscard]] bool canDerivePointCloud() const noexcept
     {
-        return rangeFrame.has_value() && rangeFrame->canDerivePointCloud();
+        return rangeFrame != nullptr && rangeFrame->canDerivePointCloud();
     }
 
     [[nodiscard]] bool hasRangeChannel(const RangeFrameChannel channel) const noexcept

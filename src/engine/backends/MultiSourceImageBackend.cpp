@@ -390,12 +390,20 @@ void MultiSourceImageBackend::setRangeFrame(const RangeFrame& frame,
                                             const QString& sourceId,
                                             const QString& sourceTitle)
 {
+    setRangeFrame(frame.isValid() ? std::make_shared<const RangeFrame>(frame) : nullptr,
+                  channel, sourceId, sourceTitle);
+}
+
+void MultiSourceImageBackend::setRangeFrame(std::shared_ptr<const RangeFrame> sharedFrame,
+                                            const RangeFrameChannel channel,
+                                            const QString& sourceId,
+                                            const QString& sourceTitle)
+{
     SourceEntry& entry = ensureSource(sourceId, sourceTitle);
     const bool wasDisplayable = isDisplayable(entry);
+    const bool valid = sharedFrame != nullptr && sharedFrame->isValid();
     entry.latestNativeImage.reset();
-    entry.latestRangeFrame = frame.isValid()
-        ? std::make_shared<const RangeFrame>(frame)
-        : nullptr;
+    entry.latestRangeFrame = valid ? std::move(sharedFrame) : nullptr;
     entry.latestRangeChannel = channel;
     entry.latestSourcePixelText.clear();
     entry.presentationDirty = true;
@@ -404,7 +412,7 @@ void MultiSourceImageBackend::setRangeFrame(const RangeFrame& frame,
         m_updatedSourceIds.insert(entry.id);
         return;
     }
-    const bool shouldActivate = frame.isValid() && !isDisplayable(*activeEntry());
+    const bool shouldActivate = valid && !isDisplayable(*activeEntry());
     if (shouldActivate)
     {
         activate(entry.id);

@@ -62,6 +62,15 @@ public:
                        RangeFrameChannel channel,
                        const QString& sourceId,
                        const QString& sourceTitle);
+    /**
+     * @brief Adds or replaces one named range resource without copying it.
+     * @param frame Shared immutable frame retained by the source view; null or
+     *        invalid clears that source's range payload.
+     */
+    void setRangeFrame(std::shared_ptr<const RangeFrame> frame,
+                       RangeFrameChannel channel,
+                       const QString& sourceId,
+                       const QString& sourceTitle);
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
     /** Changes the displayed range channel without copying retained range payloads. */
     void setRangeChannel(RangeFrameChannel channel);
