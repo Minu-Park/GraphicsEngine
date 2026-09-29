@@ -91,12 +91,22 @@ target_link_libraries(GraphicsEngineAnalysisCore PUBLIC GraphicsEngine::Contract
 find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent OpenGL OpenGLWidgets)
 
 if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "AppleClang")
+    # Apple Clang has no bundled OpenMP runtime, so point FindOpenMP at a
+    # Homebrew libomp. Each hint that the caller passed or a previous configure
+    # cached is kept; only a missing or NOTFOUND hint is filled in (FORCE
+    # replaces a NOTFOUND left by a failed detection).
     foreach(_graphicsengine_omp_prefix IN ITEMS /opt/homebrew/opt/libomp /usr/local/opt/libomp)
         if(EXISTS "${_graphicsengine_omp_prefix}/include/omp.h"
             AND EXISTS "${_graphicsengine_omp_prefix}/lib/libomp.dylib")
-            set(OpenMP_CXX_FLAGS "-Xpreprocessor -fopenmp -I${_graphicsengine_omp_prefix}/include" CACHE STRING "" FORCE)
-            set(OpenMP_CXX_LIB_NAMES "libomp" CACHE STRING "" FORCE)
-            set(OpenMP_libomp_LIBRARY "${_graphicsengine_omp_prefix}/lib/libomp.dylib" CACHE FILEPATH "" FORCE)
+            if(NOT OpenMP_CXX_FLAGS)
+                set(OpenMP_CXX_FLAGS "-Xpreprocessor -fopenmp -I${_graphicsengine_omp_prefix}/include" CACHE STRING "" FORCE)
+            endif()
+            if(NOT OpenMP_CXX_LIB_NAMES)
+                set(OpenMP_CXX_LIB_NAMES "libomp" CACHE STRING "" FORCE)
+            endif()
+            if(NOT OpenMP_libomp_LIBRARY AND OpenMP_CXX_LIB_NAMES STREQUAL "libomp")
+                set(OpenMP_libomp_LIBRARY "${_graphicsengine_omp_prefix}/lib/libomp.dylib" CACHE FILEPATH "" FORCE)
+            endif()
             break()
         endif()
     endforeach()
@@ -161,6 +171,7 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/backends/MultiSourceImageBackend.h
     src/engine/backends/ImageBufferPair.h
     src/graphics/data/GraphicsFiniteRange.h
+    src/graphics/vtk/VtkScalarColorMapping.h
     src/engine/backends/ImageDisplayTransform.cpp
     src/engine/backends/ImageDisplayTransform.h
     src/engine/range/RangeFrameImageConverter.cpp

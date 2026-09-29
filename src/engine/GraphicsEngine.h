@@ -49,11 +49,10 @@ class VtkViewBackend;
 struct GraphicsPresentationWaiter;
 
 /**
- * @brief 멀티모달 2D/3D 시각화를 담당하는 상위 엔진 위젯이다.
+ * @brief Top-level widget for multimodal 2D and 3D visualization.
  *
- * @details
- * 경량 이미지 뷰 backend와 VTK 3D backend를 같은 상위 chrome 아래에 묶고,
- * 외부에는 sensor-neutral public API만 노출한다.
+ * @details Combines the lightweight image backend and the VTK 3D backend under
+ *          one shared chrome and exposes only a sensor-neutral public API.
  */
 class GraphicsEngine final : public QWidget
 {
@@ -63,19 +62,18 @@ public:
     using Image = GraphicsImage;
 
     /**
-     * @brief QVTK OpenGL 기본 surface format을 프로세스 최초 한 번 설치한다.
+     * @brief Installs the default QVTK OpenGL surface format once per process.
      *
-     * @details
-     * 호스트 애플리케이션은 표시되는 최상위 창을 만들기 전에 이 함수를 호출할 수 있다.
-     * 직접 GraphicsEngine만 생성하는 사용 경로에서는 생성자 내부 기본 경로가 동일 설치를 수행한다.
+     * @details A host may call this before it creates its first visible
+     *          top-level window. The constructor performs the same
+     *          installation for hosts that only create a GraphicsEngine.
      */
     static void installDefaultSurfaceFormat();
 
     /**
-     * @brief GraphicsEngine 인스턴스를 생성하고 기본 2D backend를 구성한다.
+     * @brief Creates the engine with its 2D and 3D backends and chrome.
      *
-     * @param parent
-     * Qt 부모 위젯이다. null이면 독립 위젯으로 생성된다.
+     * @param parent Qt parent widget; a null parent creates a top-level widget.
      */
     explicit GraphicsEngine(QWidget* parent = nullptr);
     /**
@@ -169,27 +167,26 @@ public:
     [[nodiscard]] const RangeImageDisplayOptions& rangeDisplayOptions() const noexcept;
 
     /**
-     * @brief 현재 표시 모드를 변경한다.
+     * @brief Switches the display mode and remembers it as the preferred mode.
      *
-     * @param mode
-     * GraphicsDisplayMode enum 값이다.
+     * @param mode Requested mode; ignored when the scene has no payload for it.
      */
     void setDisplayMode(GraphicsDisplayMode mode);
 
     /**
-     * @brief RangeFrame에서 어떤 채널을 표시할지 변경한다.
+     * @brief Selects the RangeFrame channel shown by the 2D range view.
      *
-     * @param channel
-     * Range, Intensity, Confidence 중 하나다.
+     * @param channel Range, Intensity, or Confidence; ignored when the
+     *        current RangeFrame does not carry it.
      */
     void setActiveChannel(RangeFrameChannel channel);
     void setColorView(ImageColorView view);
 
     /**
-     * @brief 표시 옵션을 변경한다.
+     * @brief Applies the view options shared by the 2D and 3D displays.
      *
-     * @param options
-     * fit 및 Global Rainbow range 동작을 포함하는 경량 표시 옵션 집합이다.
+     * @param options Fit-on-update, length display unit, and the shared
+     *        Rainbow color-range settings.
      */
     void setDisplayOptions(const GraphicsDisplayOptions& options);
 
@@ -202,24 +199,14 @@ public:
     void clearData();
 
     /**
-     * @brief 현재 활성 backend의 카메라 또는 뷰 상태를 초기화한다.
+     * @brief Resets the active backend's camera (3D) or zoom and fit state (2D).
      */
     void resetView();
 
-    /**
-     * @brief 현재 표시 모드를 반환한다.
-     *
-     * @return
-     * GraphicsEngine의 활성 표시 모드다.
-     */
+    /** @brief Returns the active display mode. */
     [[nodiscard]] GraphicsDisplayMode displayMode() const noexcept;
 
-    /**
-     * @brief 현재 활성 채널을 반환한다.
-     *
-     * @return
-     * RangeFrame 표시 시 사용하는 채널이다.
-     */
+    /** @brief Returns the RangeFrame channel shown by the 2D range view. */
     [[nodiscard]] RangeFrameChannel activeChannel() const noexcept;
 
 signals:
@@ -250,10 +237,9 @@ private:
     };
 
     /**
-     * @brief UI palette와 background를 성능 우선 2D 뷰에 맞게 흰색으로 고정한다.
+     * @brief Fixes the palette and background of the 2D work surface to white.
      *
-     * @details
-     * 시스템 다크모드 여부와 무관하게 2D 작업 화면은 흰색 배경을 유지한다.
+     * @details The 2D view stays white regardless of the system dark mode.
      */
     void applyLightSurfacePolicy();
     void applyFrame(GraphicsFrame&& frame);
@@ -332,14 +318,10 @@ private:
     void setSettingsPanelVisible(bool visible);
     void applySettingsPanelVisibility();
 
-    /**
-     * @brief 현재 backend 상태를 공용 statusbar에 반영한다.
-     */
+    /** @brief Publishes the active backend state to the shared status bar. */
     void refreshStatusBar();
 
-    /**
-     * @brief 현재 표시 모드에 실제로 표시 가능한 payload가 있는지 확인한다.
-     */
+    /** @brief Reports whether the active display mode has a displayable payload. */
     [[nodiscard]] bool currentDisplayHasPayload() const noexcept;
     /**
      * @brief Returns whether the current scene/frame owns a valid image.
@@ -352,48 +334,37 @@ private:
     void applyDisplayModeFallback();
 
     /**
-     * @brief 새 payload가 view API에 들어왔음을 FPS 샘플 윈도우에 기록한다.
+     * @brief Records that a new payload reached the view API, for the FPS window.
      *
-     * @details
-     * 현재 FPS는 실제 render callback이 아니라 image/range/point cloud 같은
-     * 새 입력 데이터가 view API에 유입된 시점을 기준으로 최근 1초 창에서 계산한다.
+     * @details FPS measures input cadence, not render callbacks: it counts new
+     *          image, range, or point-cloud payloads over the last second, per
+     *          source key.
      */
     void noteViewInput(const QString& sourceId = QString());
 
-    /**
-     * @brief 최근 1초 입력 cadence를 사람이 읽는 FPS 문자열로 변환한다.
-     */
+    /** @brief Formats the input cadence of the last second as an FPS readout. */
     [[nodiscard]] QString fpsText();
 
-    /**
-     * @brief placeholder를 제외한 statusbar summary를 반환한다.
-     */
+    /** @brief Returns the status-bar payload summary, without placeholders. */
     [[nodiscard]] QString statusSummaryText() const;
     [[nodiscard]] QString colorViewText() const;
 
-    /**
-     * @brief 현재 2D 화면에서만 zoom 상태 문구를 반환한다.
-     */
+    /** @brief Returns the zoom readout; empty outside the 2D views. */
     [[nodiscard]] QString zoomStatusText() const;
 
     /**
-     * @brief 상단 command bar의 현재 컨텍스트 요약 문구를 갱신한다.
+     * @brief Updates the toolbar context summary.
      *
-     * @details
-     * 현재 표시 모드와 로드된 데이터 요약을 짧은 문장으로 합쳐 상단 chrome에 표시한다.
+     * @details Combines the display mode and a short payload summary for the chrome.
      */
     void refreshToolBarSummary();
 
     void setPointerStatusText(const QString& text);
 
-    /**
-     * @brief 공용 toolbar에서 사용할 파일 열기 액션을 처리한다.
-     */
+    /** @brief Handles the shared toolbar's Open action. */
     void openFileFromDialog();
 
-    /**
-     * @brief 현재 활성 2D 화면을 이미지 파일로 저장한다.
-     */
+    /** @brief Saves the active scene or view through the save dialog. */
     void saveCurrentData();
     [[nodiscard]] GraphicsFrame frameSnapshotForSave() const;
     void showAnalysisFromRequest(AnalysisRequest request);
@@ -433,30 +404,18 @@ private:
      */
     [[nodiscard]] std::uint64_t measurementGeneration(const QString& sourceId) const noexcept;
 
-    /**
-     * @brief 현재 scene에서 사용 가능한 2D 계열 데이터가 있는지 확인한다.
-     *
-     * @return
-     * 이미지 또는 range frame 중 하나라도 존재하면 true다.
-     */
+    /** @brief Reports whether the scene has an image or a valid RangeFrame. */
     [[nodiscard]] bool has2DData() const noexcept;
 
     /**
-     * @brief 현재 scene에서 사용 가능한 3D 계열 데이터가 있는지 확인한다.
-     *
-     * @return
-     * range frame, point cloud, geometry file 중 하나라도 존재하면 true다.
+     * @brief Reports whether the scene has 3D data: a valid RangeFrame, a point
+     *        cloud, a surface mesh, or a loaded geometry file.
      */
     [[nodiscard]] bool has3DData() const noexcept;
     /** Selects one frame resource and updates the backend compatibility mirrors. */
     void activateFrameResource(const QString& resourceId);
 
-    /**
-     * @brief 현재 표시 모드를 사람 친화적인 짧은 이름으로 변환한다.
-     *
-     * @return
-     * toolbar/statusbar에 재사용할 표시 모드 텍스트다.
-     */
+    /** @brief Returns the short display-mode name used by the toolbar and status bar. */
     [[nodiscard]] QString displayModeText() const;
     void applyGlobalRainbowRange();
 

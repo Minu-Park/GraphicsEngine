@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Document the public engine, view-widget, backend, chrome, and scene-type headers in English Doxygen, including every `GraphicsImage` field. `GraphicsImage::bitsPerPixel` is informational metadata; it is neither validated nor used for decoding.
+- With Apple Clang, keep `OpenMP_CXX_FLAGS`, `OpenMP_CXX_LIB_NAMES`, and `OpenMP_libomp_LIBRARY` values that the caller passed or a previous configure cached. The Homebrew libomp hints now fill in only entries that are unset or NOTFOUND instead of overwriting them on every configure.
 - Analyze float QImage data from the stored components instead of through `QColor`, which rounded values inside [0, 1] to 16-bit steps and turned values above 65504 into infinity. Gray on a float image is the weighted component mean at component precision. A float histogram keeps the declared [0, 1] bins only when every finite sample lies inside them; otherwise it bins the observed finite range, and `AnalysisSeries::hasObservedDomain`/`PlotDatasetSeries::hasObservedDomain` mark such bins (range histograms always set it). The histogram settings summary shows the domain. NaN and infinite samples count as invalid observations (statistics `total` minus `count`, and the result's invalid sample count) instead of disappearing, and an ROI without a finite sample still reports its statistics row.
 
 - Keep the VTK widget regression suite linkable with MSVC by preserving private-member access in test declarations.

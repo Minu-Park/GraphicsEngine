@@ -195,8 +195,11 @@ bool accountsEveryInput(const GraphicsPresentationStats& stats)
 // previous map-order drain favored whichever key the hash placed first.
 void GraphicsEngineFrameRoutingTests::latestOnlyPresentsWaitingSourcesInArrivalOrder()
 {
-    for (const auto& [fast, slow] : {std::pair{"a", "b"}, std::pair{"b", "a"}})
+    for (const auto& order : {std::pair{"a", "b"}, std::pair{"b", "a"}})
     {
+        // Plain locals: C++17 lambdas cannot capture structured bindings.
+        const char* const fast = order.first;
+        const char* const slow = order.second;
         GraphicsEngine engine;
         QVERIFY(engine.setSources({{0U, fast, fast}, {1U, slow, slow}}));
         int fastApplied = 0;

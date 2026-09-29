@@ -16,6 +16,11 @@
 #include <optional>
 #include <string>
 
+/**
+ * @brief Display modes of the engine.
+ *
+ * @details Shared by 2D/3D backend routing and the status-bar mode selector.
+ */
 enum class GraphicsDisplayMode
 {
     Image2D,
@@ -25,10 +30,7 @@ enum class GraphicsDisplayMode
 };
 
 /**
- * @brief GraphicsEngine이 처리하는 기본 표시 모드를 정의한다.
- *
- * @details
- * 2D/3D backend routing과 statusbar mode selection이 공유하는 표시 모드다.
+ * @brief Arrangement of multiple 2D sources in the image view.
  */
 enum class GraphicsSourceLayout
 {
@@ -39,10 +41,10 @@ enum class GraphicsSourceLayout
 };
 
 /**
- * @brief RangeFrame에서 어떤 채널을 2D/3D 표시의 기준값으로 사용할지 정의한다.
+ * @brief RangeFrame field shown by the 2D range view and used as its value source.
  *
- * @details
- * range는 높이/깊이 값, intensity는 광량 또는 reflectance, confidence는 품질 정보를 의미한다.
+ * @details Range is the height or depth value, Intensity the measured light or
+ *          reflectance, and Confidence the producer's per-sample quality value.
  */
 enum class RangeFrameChannel
 {
@@ -123,10 +125,10 @@ struct GraphicsSceneState
 };
 
 /**
- * @brief 화면 표시 관련 옵션을 정의한다.
+ * @brief View options shared by the 2D and 3D displays.
  *
- * @details
- * 성능 우선 정책에 맞춰 expensive 후처리는 기본적으로 모두 끈 상태로 시작한다.
+ * @details Expensive post-processing starts disabled, in line with the
+ *          performance-first display policy.
  */
 struct GraphicsDisplayOptions
 {

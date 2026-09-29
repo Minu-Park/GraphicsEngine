@@ -23,11 +23,11 @@ class QToolBar;
 class QWidget;
 
 /**
- * @brief GraphicsEngine의 공용 chrome을 캡슐화하는 UI 모듈이다.
+ * @brief Owns the GraphicsEngine chrome: toolbar, status bar, shared actions,
+ *        and the display-mode popup.
  *
- * @details
- * 상단 toolbar, 하단 statusbar, 공용 액션 생성과 mode popup 구성을 여기로
- * 모아 두고, 상위 engine은 scene state와 backend 전환만 담당하게 분리한다.
+ * @details Keeping the chrome here leaves the engine responsible only for scene
+ *          state and backend switching.
  */
 class GraphicsEngineChrome final : public QObject
 {

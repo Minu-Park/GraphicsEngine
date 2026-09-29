@@ -1,6 +1,7 @@
 #include "graphics/vtk/pointcloud/PointCloudRenderPath.h"
 #include "graphics/vtk/surface/SurfaceRenderPath.h"
 #include "graphics/data/GraphicsFiniteRange.h"
+#include "graphics/vtk/VtkScalarColorMapping.h"
 
 #include <QTest>
 
@@ -8,6 +9,7 @@
 #include <vtkCellArray.h>
 #include <vtkCellArrayIterator.h>
 #include <vtkFloatArray.h>
+#include <vtkLookupTable.h>
 #include <vtkMapper.h>
 #include <vtkPointData.h>
 #include <vtkPoints.h>
@@ -324,6 +326,63 @@ private slots:
         path.setPointCloud(makeCloud(30.0F));
         QCOMPARE(activeScalar(path, 1), 31.0);
         QCOMPARE(mapperRange(path.actor())[0], 30.0);
+    }
+
+    // GE-48: one scalar-range policy serves both 3D render paths.
+    void sharedScalarRangePolicyMatchesModes()
+    {
+        const RainbowRange manual{2.0, 2.0}; // degenerate on purpose
+        bool pinned = false;
+
+        auto range = resolveScalarRange(ScalarRangeMode::Fixed, manual, false, 0.0, 0.0, pinned);
+        QVERIFY(range.has_value());
+        QCOMPARE(range->first, 2.0);
+        QCOMPARE(range->second, 3.0); // widened to a non-empty range
+        QVERIFY(!pinned);
+
+        QVERIFY(!resolveScalarRange(ScalarRangeMode::FrameAuto, manual, false, 0.0, 1.0, pinned).has_value());
+        range = resolveScalarRange(ScalarRangeMode::FrameAuto, manual, true, 5.0, 9.0, pinned);
+        QVERIFY(range.has_value() && range->first == 5.0 && range->second == 9.0);
+        QVERIFY(!pinned);
+
+        range = resolveScalarRange(ScalarRangeMode::FirstFrame, manual, true, 1.0, 4.0, pinned);
+        QVERIFY(range.has_value() && range->first == 1.0 && range->second == 4.0);
+        QVERIFY(pinned);
+        // A pinned FirstFrame range keeps the table unchanged for later frames.
+        QVERIFY(!resolveScalarRange(ScalarRangeMode::FirstFrame, manual, true, 10.0, 20.0, pinned).has_value());
+    }
+
+    // GE-48: both 3D paths color through the same Rainbow table and NaN color.
+    void renderPathsShareRainbowLookupTable()
+    {
+        SurfaceRenderPath surface;
+        surface.setRangeFrame(makeFrame());
+        PointCloudRenderPath cloud;
+        PointCloudData points;
+        points.xyz = {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F};
+        cloud.setPointCloud(points);
+
+        for (vtkActor* actor : {surface.actor(), cloud.actor()})
+        {
+            auto* table = vtkLookupTable::SafeDownCast(actor->GetMapper()->GetLookupTable());
+            QVERIFY(table != nullptr);
+            QCOMPARE(table->GetNumberOfTableValues(), vtkIdType{256});
+            for (const vtkIdType index : {vtkIdType{0}, vtkIdType{128}, vtkIdType{255}})
+            {
+                const auto expected = sampleRainbow(static_cast<double>(index) / 255.0);
+                double rgba[4]{};
+                table->GetTableValue(index, rgba);
+                for (int channel = 0; channel < 3; ++channel)
+                {
+                    // The table keeps 8-bit entries.
+                    QCOMPARE(std::lround(rgba[channel] * 255.0), std::lround(expected[channel] * 255.0));
+                }
+            }
+            const double* nanColor = table->GetNanColor();
+            QCOMPARE(nanColor[0], kInvalidDataColor[0]);
+            QCOMPARE(nanColor[1], kInvalidDataColor[1]);
+            QCOMPARE(nanColor[2], kInvalidDataColor[2]);
+        }
     }
 
     // The branch-free scan must ignore NaN and both infinities exactly.

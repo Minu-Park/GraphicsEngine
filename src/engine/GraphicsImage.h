@@ -278,27 +278,47 @@ namespace GraphicsImageValidation
 }
 }
 
+/**
+ * @brief Neutral native 2D image: shared pixel storage plus its layout.
+ *
+ * @details Decoders derive the pixel layout only from `pixelFormat`,
+ *          `bitAlignment`, `width`, and `stride`; isValid() checks those
+ *          against `size` before any byte is read.
+ */
 struct GraphicsImage
 {
+    /** Pixel bytes; shared so views and snapshots can retain a frame without copying. */
     std::shared_ptr<const std::uint8_t> storage;
+    /** Readable bytes behind `storage`. */
     std::size_t size = 0;
     int width = 0;
     int height = 0;
+    /** Bytes from one row start to the next; at least the format's minimum row bytes. */
     int stride = 0;
+    /**
+     * Producer-reported bits per pixel, kept as metadata and round-tripped by
+     * scene files. It is not validated and never used for decoding; the layout
+     * comes from `pixelFormat` (see GraphicsImageValidation::packedBitsPerPixel()).
+     * Zero means unspecified.
+     */
     int bitsPerPixel = 0;
     // The storage container can be wider than the sensor's mono code.  For
     // example, a Mono12 camera frame may be expanded into 16-bit samples.
     std::uint8_t declaredMonoSourceBits = 0;
+    /** Producer-defined source format code, kept as opaque metadata. */
     int sourceFormat = 0;
     GraphicsImagePixelFormat pixelFormat = GraphicsImagePixelFormat::Unknown;
     GraphicsImageBitAlignment bitAlignment = GraphicsImageBitAlignment::Packed;
+    /** Producer frame counter; informational. */
     std::uint64_t frameSequence = 0;
 
+    /** @brief Returns the first pixel byte, or null without storage. */
     [[nodiscard]] const std::uint8_t* data() const noexcept
     {
         return storage.get();
     }
 
+    /** @brief Reports whether storage, format, dimensions, and stride form a readable image. */
     [[nodiscard]] bool isValid() const noexcept
     {
         return data() != nullptr
