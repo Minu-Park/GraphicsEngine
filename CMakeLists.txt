@@ -159,6 +159,7 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/backends/ImageViewBackend.h
     src/engine/backends/MultiSourceImageBackend.cpp
     src/engine/backends/MultiSourceImageBackend.h
+    src/engine/backends/ImageBufferPair.h
     src/engine/backends/ImageDisplayTransform.cpp
     src/engine/backends/ImageDisplayTransform.h
     src/engine/range/RangeFrameImageConverter.cpp

@@ -9,10 +9,17 @@
  */
 
 #include "engine/GraphicsSceneTypes.h"
+#include "engine/backends/ImageBufferPair.h"
 
 #include <QImage>
 #include <QString>
 
+/**
+ * @brief Builds the displayed QImage for the selected color layer or Mono window.
+ *
+ * @details Transformed views are written into alternating buffers, so a
+ *          displayed result is never copied or rewritten by the next frame.
+ */
 class ImageDisplayTransform final
 {
 public:
@@ -30,9 +37,9 @@ public:
 
 private:
     void normalizeView();
-    void ensureArgbBuffer(const QSize& size);
-    void ensureMonoBuffer(const QSize& size);
 
+    /** Masks R/G/B bytes of an 8-bit RGB888, BGR888, or RGBA8888 source. */
+    [[nodiscard]] QImage buildMaskedRgbImage();
     [[nodiscard]] QImage buildLayerImage();
     [[nodiscard]] QImage buildMonoWindowImage();
 
@@ -40,8 +47,7 @@ private:
 
 private:
     QImage m_sourceImage;
-    QImage m_argbBuffer;
-    QImage m_monoBuffer;
+    ImageBufferPair m_outputBuffers;
     ImageColorView m_view;
     quint8 m_declaredMonoSourceBits = 0;
 };
