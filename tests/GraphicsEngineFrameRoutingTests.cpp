@@ -94,6 +94,7 @@ private slots:
     void validatesExplicitSourceRegistry();
     void coalescesLatestFramesPerSource();
     void waitsForFullInputFpsWindowAndRestartsAfterPause();
+    void reportsInputFpsForNamedRangeResource();
     void analyzesRangeFrameFromSurfaceDisplay();
     void analyzesRangeFrameFromPointCloudDisplay();
     void rejectsStandaloneMeshAnalysis();
@@ -392,6 +393,31 @@ void GraphicsEngineFrameRoutingTests::waitsForFullInputFpsWindowAndRestartsAfter
         QStringLiteral("first"), QStringLiteral("First"), namedFrame));
     QVERIFY(namedEngine.m_viewRateSamples.contains(QStringLiteral("first")));
     QVERIFY(!namedEngine.m_viewRateSamples.contains(QString()));
+}
+
+void GraphicsEngineFrameRoutingTests::reportsInputFpsForNamedRangeResource()
+{
+    GraphicsEngine engine;
+    for (int index = 0; index < 2; ++index)
+    {
+        GraphicsFrame frame;
+        frame.addRange("range.live", makeRange(), "Range");
+        engine.setFrame(std::move(frame));
+    }
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+    const QString source = engine.m_imageBackend->activeSource();
+    QVERIFY(!source.isEmpty());
+    QVERIFY(engine.m_viewRateSamples.contains(source));
+
+    // fpsText() must read the same per-resource key that applyFrame() records.
+    const auto now = engine.m_frameRateTimer.elapsed();
+    auto& samples = engine.m_viewRateSamples[source];
+    samples.clear();
+    for (int index = 0; index <= 30; ++index)
+        samples.push_back({now - 1000 + qRound(index * 1000.0 / 30.0)});
+    engine.m_viewRateStartedMs[source] = now - 1000;
+    engine.m_lastFpsRefreshMs = -1;
+    QCOMPARE(engine.fpsText(), QStringLiteral("FPS 30.0"));
 }
 
 void GraphicsEngineFrameRoutingTests::selectsImageModeForImageOnlyFrame()

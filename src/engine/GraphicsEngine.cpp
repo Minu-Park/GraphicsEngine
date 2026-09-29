@@ -2451,7 +2451,9 @@ QString GraphicsEngine::fpsText()
     }
 
     const qint64 nowMs = m_frameRateTimer.elapsed();
-    const QString sourceId = m_displayMode == GraphicsDisplayMode::Image2D
+    // Must match the key chosen by applyFrame() when it records view input.
+    const QString sourceId = (m_displayMode == GraphicsDisplayMode::Image2D
+                              || m_displayMode == GraphicsDisplayMode::Range2D)
         ? m_imageBackend->activeSource()
         : QString();
     auto sourceSamples = m_viewRateSamples.find(sourceId);
