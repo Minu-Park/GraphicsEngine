@@ -739,6 +739,77 @@ private slots:
         projectionData.series.push_back(projectionSeries);
         verify(projectionData, true);
     }
+
+    // GE-48: per-series summaries are computed once per data revision. New
+    // data, a length-unit change, or a projection-axis toggle must never
+    // reuse a stale mean, interval summary, or clipped flag.
+    void summaryCachesFollowDataRevision()
+    {
+        PlotViewWidget widget;
+        widget.resize(640, 360);
+
+        AnalysisData data;
+        data.mode = AnalysisMode::LineProfile;
+        data.hasXRange = true;
+        data.minX = 0.0;
+        data.maxX = 2.0;
+        data.yUnit = GraphicsLengthUnit::Millimeter;
+        AnalysisSeries series;
+        series.name = QStringLiteral("Range");
+        series.x = {0.0, 1.0, 2.0};
+        series.y = {1.0, 2.0, 3.0};
+        data.series.push_back(series);
+        widget.setAnalysisData(data);
+        widget.show();
+        QTest::qWait(10);
+
+        QCOMPARE(widget.activeSeriesMeans().size(), 1);
+        QCOMPARE(*widget.activeSeriesMeans().front(), 2.0);
+        const PlotViewWidget::XRangeSelection firstTwo{0.0, 1.0};
+        QCOMPARE(*widget.activeRangeSummaries(firstTwo.minX, firstTwo.maxX).front().mean(), 1.5);
+        PlotViewWidget::AxisRange tight = widget.axisRange();
+        tight.minY = 0.0;
+        tight.maxY = 3.5;
+        QVERIFY(!widget.isYRangeClipped(tight));
+
+        data.series.front().y = {10.0, 20.0, 30.0};
+        widget.setAnalysisData(data);
+        QCOMPARE(*widget.activeSeriesMeans().front(), 20.0);
+        QCOMPARE(*widget.activeRangeSummaries(firstTwo.minX, firstTwo.maxX).front().mean(), 15.0);
+        QVERIFY(widget.isYRangeClipped(tight)); // same range, new data
+        QVERIFY(widget.rangeAnnotationLines(firstTwo, QStringLiteral("A")).join('\n')
+                    .contains(QStringLiteral("15.0")));
+
+        widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Micrometer);
+        QCOMPARE(*widget.activeSeriesMeans().front(), 20000.0);
+        QCOMPARE(*widget.activeRangeSummaries(firstTwo.minX, firstTwo.maxX).front().mean(), 15000.0);
+
+        // More intervals than cache slots: every lookup is still exact.
+        for (int index = 0; index < 12; ++index)
+        {
+            const double upper = static_cast<double>(index % 3);
+            QCOMPARE(widget.activeRangeSummaries(0.0, upper).front().pointCount,
+                     static_cast<std::uint64_t>(index % 3 + 1));
+        }
+
+        AnalysisData projection;
+        projection.mode = AnalysisMode::ProjectionProfile;
+        AnalysisSeries horizontal;
+        horizontal.role = AnalysisSeriesRole::ProjectionX;
+        horizontal.x = {0.0, 1.0};
+        horizontal.y = {1.0, 3.0};
+        AnalysisSeries vertical;
+        vertical.role = AnalysisSeriesRole::ProjectionY;
+        vertical.x = {0.0, 1.0};
+        vertical.y = {100.0, 300.0};
+        projection.series = {horizontal, vertical};
+        widget.setAnalysisData(projection);
+        QCOMPARE(*widget.activeSeriesMeans().front(), 2.0);
+        widget.setProjectionAxis(Qt::Vertical);
+        QCOMPARE(*widget.activeSeriesMeans().front(), 200.0);
+        QCOMPARE(*widget.activeRangeSummaries(0.0, 1.0).front().mean(), 200.0);
+        QTest::qWait(10); // paint with warm caches
+    }
 };
 
 QTEST_MAIN(PlotViewWidgetTests)

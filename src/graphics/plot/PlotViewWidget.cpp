@@ -1,6 +1,7 @@
 #include "PlotViewWidget.h"
 
 #include "PlotReadoutWidget.h"
+#include "PlotSeriesSummary.h"
 
 #include <QApplication>
 #include <QComboBox>
@@ -41,51 +42,17 @@ struct MeanAnnotation
     qreal y = 0.0;
 };
 
-struct SeriesRangeSummary
-{
-    std::uint64_t pointCount = 0;
-    std::uint64_t sampleCount = 0;
-    std::uint64_t totalSampleCount = 0;
-    long double sum = 0.0L;
+using SeriesRangeSummary = PlotSeriesSummary::RangeSummary;
+using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
 
-    /** @brief Returns the arithmetic or source-weighted mean of the selected values. */
-    [[nodiscard]] std::optional<double> mean() const
-    {
-        if (sampleCount == 0U)
-        {
-            return std::nullopt;
-        }
-        return static_cast<double>(sum / static_cast<long double>(sampleCount));
-    }
-};
-
-/** @brief Returns whether integral histogram counts are the authoritative ordinates. */
-[[nodiscard]] bool hasAuthoritativeHistogramCounts(const AnalysisSeries& series)
-{
-    return series.hasExactBins
-        && !series.binCounts.isEmpty()
-        && series.x.size() == series.binCounts.size()
-        && series.binEdges.size() == series.binCounts.size() + 1;
-}
-
-/** @brief Returns the number of addressable plot values in a series. */
 [[nodiscard]] int seriesValueCount(const AnalysisSeries& series)
 {
-    return hasAuthoritativeHistogramCounts(series)
-        ? std::min(series.x.size(), series.binCounts.size())
-        : std::min(series.x.size(), series.y.size());
+    return PlotSeriesSummary::valueCount(series);
 }
 
-/** @brief Returns a plot ordinate, preferring authoritative integral histogram counts. */
 [[nodiscard]] double seriesOrdinate(const AnalysisSeries& series, const int index)
 {
-    if (index < 0 || index >= seriesValueCount(series))
-    {
-        return std::numeric_limits<double>::quiet_NaN();
-    }
-    return hasAuthoritativeHistogramCounts(series)
-        ? static_cast<double>(series.binCounts[index])
-        : series.y[index];
+    return PlotSeriesSummary::ordinate(series, index);
 }
 
 [[nodiscard]] QColor plotLineColor(const AnalysisSeries& series)
@@ -117,86 +84,6 @@ struct SeriesRangeSummary
     return QColor(44, 62, 80, 210);
 }
 
-[[nodiscard]] std::optional<double> meanValue(const QVector<double>& values)
-{
-    long double mean = 0.0L;
-    std::uint64_t count = 0;
-    for (const double value : values)
-    {
-        if (!std::isfinite(value))
-        {
-            continue;
-        }
-
-        ++count;
-        mean += (static_cast<long double>(value) - mean)
-            / static_cast<long double>(count);
-    }
-
-    if (count == 0U)
-    {
-        return std::nullopt;
-    }
-
-    return static_cast<double>(mean);
-}
-
-/**
- * @brief Summarizes finite plotted points whose X values fall in a range.
- * @param series Series to sample.
- * @param minX Inclusive lower X bound.
- * @param maxX Inclusive upper X bound.
- * @return Included point count and compensated high-precision sum.
- */
-[[nodiscard]] SeriesRangeSummary summarizeSeriesInRange(const AnalysisSeries& series,
-                                                         const double minX,
-                                                         const double maxX)
-{
-    const int count = seriesValueCount(series);
-    const bool hasWeights = series.sampleCounts.size() == count;
-    const bool hasTotals = series.totalSampleCounts.size() == count;
-    SeriesRangeSummary summary;
-    long double compensation = 0.0L;
-    for (int index = 0; index < count; ++index)
-    {
-        const bool exactHistogram = series.hasExactBins
-            && series.binEdges.size() == count + 1;
-        const bool outsideRange = exactHistogram
-            ? (minX == maxX
-                   ? (minX == series.binEdges.back()
-                          ? index != count - 1
-                          : minX < series.binEdges[index]
-                              || minX >= series.binEdges[index + 1])
-                   : series.x[index] < minX || series.x[index] >= maxX)
-            : (series.x[index] < minX || series.x[index] > maxX);
-        if (!std::isfinite(series.x[index]) || outsideRange)
-        {
-            continue;
-        }
-
-        const std::uint64_t weight = hasWeights ? series.sampleCounts[index] : 1U;
-        summary.totalSampleCount += hasTotals ? series.totalSampleCounts[index] : weight;
-        const double ordinate = seriesOrdinate(series, index);
-        if (!std::isfinite(ordinate))
-        {
-            continue;
-        }
-        if (weight == 0U)
-        {
-            continue;
-        }
-        const long double value = static_cast<long double>(ordinate)
-            * static_cast<long double>(weight);
-        const long double adjusted = value - compensation;
-        const long double next = summary.sum + adjusted;
-        compensation = (next - summary.sum) - adjusted;
-        summary.sum = next;
-        ++summary.pointCount;
-        summary.sampleCount += weight;
-    }
-
-    return summary;
-}
 
 [[nodiscard]] int nearestFiniteSampleIndex(const AnalysisSeries& series, const double x)
 {
@@ -748,6 +635,8 @@ void PlotViewWidget::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
 
 void PlotViewWidget::rebuildDisplayedData()
 {
+    // Every summary cache is keyed by this revision.
+    ++m_dataRevision;
     m_data = m_sourceData;
 
     if (m_sourceData.xUnit.has_value())
@@ -868,10 +757,9 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
                                  metrics.horizontalAdvance(maxYText)) + 10.0;
     if (m_data.mode == AnalysisMode::LineProfile)
     {
-        const QVector<const AnalysisSeries*> seriesList = activeSeries();
-        for (const AnalysisSeries* series : seriesList)
+        const QVector<std::optional<double>> means = activeSeriesMeans();
+        for (const std::optional<double>& mean : means)
         {
-            const std::optional<double> mean = meanValue(series->y);
             if (mean.has_value())
             {
                 yValueWidth = std::max(yValueWidth, metrics.horizontalAdvance(formatAxisValue(*mean)) + 12.0);
@@ -977,9 +865,7 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
 
 PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
 {
-    const AnalysisSeriesRole activeRole = hasProjectionAxisToggle()
-        ? (m_projectionAxis == Qt::Horizontal ? AnalysisSeriesRole::ProjectionX : AnalysisSeriesRole::ProjectionY)
-        : AnalysisSeriesRole::Default;
+    const AnalysisSeriesRole activeRole = activeSeriesRole();
     if (!m_axisRangeDirty && m_cachedAxisRole == activeRole)
     {
         return m_viewRangeActive ? m_viewRange : m_cachedAxisRange;
@@ -1369,22 +1255,100 @@ bool PlotViewWidget::isYRangeClipped(const AxisRange& range) const
         return false;
     }
 
+    const AnalysisSeriesRole role = activeSeriesRole();
+    if (m_yClipCache.valid
+        && m_yClipCache.revision == m_dataRevision
+        && m_yClipCache.role == role
+        && m_yClipCache.range.minX == range.minX
+        && m_yClipCache.range.maxX == range.maxX
+        && m_yClipCache.range.minY == range.minY
+        && m_yClipCache.range.maxY == range.maxY)
+    {
+        return m_yClipCache.clipped;
+    }
+
+    bool clipped = false;
     for (const AnalysisSeries* series : activeSeries())
     {
         const int count = seriesValueCount(*series);
-        for (int index = 0; index < count; ++index)
+        for (int index = 0; index < count && !clipped; ++index)
         {
             const double xValue = series->x[index];
             const double value = seriesOrdinate(*series, index);
-            if (std::isfinite(xValue) && std::isfinite(value)
+            clipped = std::isfinite(xValue) && std::isfinite(value)
                 && xValue >= range.minX && xValue <= range.maxX
-                && (value < range.minY || value > range.maxY))
-            {
-                return true;
-            }
+                && (value < range.minY || value > range.maxY);
+        }
+        if (clipped)
+        {
+            break;
         }
     }
-    return false;
+    m_yClipCache = {m_dataRevision, role, range, true, clipped};
+    return clipped;
+}
+
+AnalysisSeriesRole PlotViewWidget::activeSeriesRole() const noexcept
+{
+    if (!hasProjectionAxisToggle())
+    {
+        return AnalysisSeriesRole::Default;
+    }
+    return m_projectionAxis == Qt::Horizontal
+        ? AnalysisSeriesRole::ProjectionX
+        : AnalysisSeriesRole::ProjectionY;
+}
+
+QVector<std::optional<double>> PlotViewWidget::activeSeriesMeans() const
+{
+    const AnalysisSeriesRole role = activeSeriesRole();
+    if (!m_seriesMeanCache.valid
+        || m_seriesMeanCache.revision != m_dataRevision
+        || m_seriesMeanCache.role != role)
+    {
+        QVector<std::optional<double>> means;
+        for (const AnalysisSeries* series : activeSeries())
+        {
+            means.push_back(PlotSeriesSummary::finiteMean(series->y));
+        }
+        m_seriesMeanCache = {m_dataRevision, role, true, std::move(means)};
+    }
+    return m_seriesMeanCache.means;
+}
+
+QVector<PlotSeriesSummary::RangeSummary> PlotViewWidget::activeRangeSummaries(
+    const double minX,
+    const double maxX) const
+{
+    // Two A/B selections, a live drag, and the whole-series total are the
+    // intervals one paint or readout update asks for.
+    constexpr int kRangeSummarySlots = 4;
+    const AnalysisSeriesRole role = activeSeriesRole();
+    for (const RangeSummaryCacheEntry& entry : m_rangeSummaryCache)
+    {
+        if (entry.revision == m_dataRevision && entry.role == role
+            && entry.minX == minX && entry.maxX == maxX)
+        {
+            return entry.summaries; // implicitly shared, not copied
+        }
+    }
+
+    RangeSummaryCacheEntry entry{m_dataRevision, role, minX, maxX, {}};
+    for (const AnalysisSeries* series : activeSeries())
+    {
+        entry.summaries.push_back(PlotSeriesSummary::summarizeRange(*series, minX, maxX));
+    }
+    const QVector<PlotSeriesSummary::RangeSummary> summaries = entry.summaries;
+    if (m_rangeSummaryCache.size() < kRangeSummarySlots)
+    {
+        m_rangeSummaryCache.push_back(std::move(entry));
+    }
+    else
+    {
+        m_rangeSummaryCache[m_nextRangeSummarySlot] = std::move(entry);
+        m_nextRangeSummarySlot = (m_nextRangeSummarySlot + 1) % kRangeSummarySlots;
+    }
+    return summaries;
 }
 
 bool PlotViewWidget::hasProjectionAxisToggle() const noexcept
@@ -2753,10 +2717,11 @@ QStringList PlotViewWidget::rangeAnnotationLines(const XRangeSelection& selectio
     lines.push_back(formatXRangeAnnotation(selection,
                                             usesExactHistogramBins,
                                             usesDiscreteUnitBins));
-    for (const AnalysisSeries* series : seriesList)
+    const QVector<SeriesRangeSummary> summaries = activeRangeSummaries(selection.minX, selection.maxX);
+    for (int seriesIndex = 0; seriesIndex < seriesList.size(); ++seriesIndex)
     {
-        const SeriesRangeSummary selected = summarizeSeriesInRange(
-            *series, selection.minX, selection.maxX);
+        const AnalysisSeries* series = seriesList[seriesIndex];
+        const SeriesRangeSummary& selected = summaries[seriesIndex];
         const std::optional<double> mean = selected.mean();
         if (m_data.mode == AnalysisMode::Histogram)
         {
@@ -2847,19 +2812,21 @@ QStringList PlotViewWidget::rangeComparisonDeltaLines() const
                                  label,
                                  value));
     };
-    for (const AnalysisSeries* series : seriesList)
+    const QVector<SeriesRangeSummary> summariesA = activeRangeSummaries(rangeA.minX, rangeA.maxX);
+    const QVector<SeriesRangeSummary> summariesB = activeRangeSummaries(rangeB.minX, rangeB.maxX);
+    const QVector<SeriesRangeSummary> totals = m_data.mode == AnalysisMode::Histogram
+        ? activeRangeSummaries(-std::numeric_limits<double>::infinity(),
+                               std::numeric_limits<double>::infinity())
+        : QVector<SeriesRangeSummary>();
+    for (int seriesIndex = 0; seriesIndex < seriesList.size(); ++seriesIndex)
     {
-        const SeriesRangeSummary summaryA = summarizeSeriesInRange(
-            *series, rangeA.minX, rangeA.maxX);
-        const SeriesRangeSummary summaryB = summarizeSeriesInRange(
-            *series, rangeB.minX, rangeB.maxX);
+        const AnalysisSeries* series = seriesList[seriesIndex];
+        const SeriesRangeSummary& summaryA = summariesA[seriesIndex];
+        const SeriesRangeSummary& summaryB = summariesB[seriesIndex];
 
         if (m_data.mode == AnalysisMode::Histogram)
         {
-            const SeriesRangeSummary total = summarizeSeriesInRange(
-                *series,
-                -std::numeric_limits<double>::infinity(),
-                std::numeric_limits<double>::infinity());
+            const SeriesRangeSummary& total = totals[seriesIndex];
             const QString shareDelta = total.sum > 0.0L
                 ? QString::number(
                       static_cast<double>((summaryB.sum - summaryA.sum) / total.sum * 100.0L),
@@ -3003,9 +2970,11 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
     QVector<MeanAnnotation> meanAnnotations;
     if (m_data.mode == AnalysisMode::LineProfile)
     {
-        for (const AnalysisSeries* series : seriesList)
+        const QVector<std::optional<double>> means = activeSeriesMeans();
+        for (int seriesIndex = 0; seriesIndex < seriesList.size(); ++seriesIndex)
         {
-            const std::optional<double> mean = meanValue(series->y);
+            const AnalysisSeries* series = seriesList[seriesIndex];
+            const std::optional<double>& mean = means[seriesIndex];
             if (!mean.has_value())
             {
                 continue;
@@ -3253,12 +3222,12 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                 annotationLines.front().append(QStringLiteral(" >"));
             }
 
-            const QVector<const AnalysisSeries*> ranges = activeSeries();
             std::optional<qreal> annotationY;
-            for (const AnalysisSeries* series : ranges)
+            // Same cached interval summaries that rangeXYAnnotation() used.
+            const QVector<SeriesRangeSummary> selectedSummaries =
+                activeRangeSummaries(selection.minX, selection.maxX);
+            for (const SeriesRangeSummary& selected : selectedSummaries)
             {
-                const SeriesRangeSummary selected = summarizeSeriesInRange(
-                    *series, selection.minX, selection.maxX);
                 const std::optional<double> mean = selected.mean();
                 if (!mean.has_value())
                 {

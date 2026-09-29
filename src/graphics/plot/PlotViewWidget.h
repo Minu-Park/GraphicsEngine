@@ -9,6 +9,7 @@
  */
 
 #include "engine/analysis/AnalysisTypes.h"
+#include "graphics/plot/PlotSeriesSummary.h"
 
 #include <QMarginsF>
 #include <QUuid>
@@ -266,6 +267,48 @@ private:
     /** @brief Returns true when finite plotted Y data lies outside the visible Y range. */
     [[nodiscard]] bool isYRangeClipped(const AxisRange& range) const;
     void setViewRange(AxisRange range);
+    /** @brief Returns the series role that activeSeries() selects. */
+    [[nodiscard]] AnalysisSeriesRole activeSeriesRole() const noexcept;
+    /**
+     * @brief Returns the finite mean of each active series' Y values, in activeSeries() order.
+     * @note Computed once per data revision and active role; returned by value
+     *       (implicitly shared).
+     */
+    [[nodiscard]] QVector<std::optional<double>> activeSeriesMeans() const;
+    /**
+     * @brief Returns each active series' summary over [minX, maxX], in activeSeries() order.
+     * @note Cached per data revision, active role, and interval, so repeated
+     *       paints and readout updates do not rescan the series. Returned by
+     *       value (implicitly shared) because a later call may evict the entry.
+     */
+    [[nodiscard]] QVector<PlotSeriesSummary::RangeSummary> activeRangeSummaries(
+        double minX,
+        double maxX) const;
+
+    /** Data-dependent results keyed by the displayed-data revision and active role. */
+    struct SeriesMeanCache
+    {
+        std::uint64_t revision = 0;
+        AnalysisSeriesRole role = AnalysisSeriesRole::Default;
+        bool valid = false;
+        QVector<std::optional<double>> means;
+    };
+    struct RangeSummaryCacheEntry
+    {
+        std::uint64_t revision = 0;
+        AnalysisSeriesRole role = AnalysisSeriesRole::Default;
+        double minX = 0.0;
+        double maxX = 0.0;
+        QVector<PlotSeriesSummary::RangeSummary> summaries;
+    };
+    struct YClipCache
+    {
+        std::uint64_t revision = 0;
+        AnalysisSeriesRole role = AnalysisSeriesRole::Default;
+        AxisRange range;
+        bool valid = false;
+        bool clipped = false;
+    };
 
     friend class PlotViewWidgetTests;
 
@@ -291,6 +334,13 @@ private:
     mutable AxisRange m_cachedAxisRange;
     mutable AnalysisSeriesRole m_cachedAxisRole = AnalysisSeriesRole::Default;
     mutable bool m_axisRangeDirty = true;
+    /** Advanced whenever m_data is rebuilt; keys the summary caches below. */
+    std::uint64_t m_dataRevision = 0;
+    mutable SeriesMeanCache m_seriesMeanCache;
+    /** A few recent intervals: the two A/B selections, a live drag, and the whole series. */
+    mutable QVector<RangeSummaryCacheEntry> m_rangeSummaryCache;
+    mutable int m_nextRangeSummarySlot = 0;
+    mutable YClipCache m_yClipCache;
     AxisRange m_viewRange;
     mutable bool m_viewRangeActive = false;
     QPoint m_xPanStart;
