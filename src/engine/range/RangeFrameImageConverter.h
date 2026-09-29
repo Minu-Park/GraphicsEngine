@@ -14,11 +14,11 @@
  */
 
 #include "engine/GraphicsSceneTypes.h"
+#include "engine/backends/ImageBufferPair.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QImage>
 
-#include <array>
 #include <cstddef>
 #include <limits>
 #include <vector>
@@ -35,18 +35,9 @@ public:
 
 private:
     void rebuildHeightValues(const RangeFrame& frame, std::size_t count);
-    /**
-     * @brief Selects an output buffer that no returned image still shares.
-     *
-     * @details Two buffers alternate, so a caller that keeps only the latest
-     *          returned image never forces a full-frame copy. If both are still
-     *          shared, the chosen one is detached to keep returned images immutable.
-     */
-    QImage& acquireBuffer(int width, int height, QImage::Format format);
 
 private:
-    std::array<QImage, 2> m_buffers;
-    std::size_t m_nextBuffer = 0U;
+    ImageBufferPair m_buffers;
     float m_pinnedMin = 0.0F;
     float m_pinnedMax = 1.0F;
     bool m_hasPinnedRange = false;

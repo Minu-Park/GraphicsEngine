@@ -58,6 +58,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -664,7 +665,8 @@ void configureView(ImageViewBackend& backend, const ViewMode mode)
 }
 
 void runImageStage(Runner& runner, const QString& workload, const QString& name,
-                   const GraphicsImagePixelFormat format, const ViewMode mode, const QString& note)
+                   const GraphicsImagePixelFormat format, const ViewMode mode, const QString& note,
+                   const std::optional<ImageColorView> colorView = std::nullopt)
 {
     if (!runner.selected(workload, name))
     {
@@ -677,6 +679,10 @@ void runImageStage(Runner& runner, const QString& workload, const QString& name,
     backend.show();
     backend.setImage(imageA);
     configureView(backend, mode);
+    if (colorView.has_value())
+    {
+        backend.setColorView(*colorView);
+    }
     (void)waitForPresentation(backend);
     runner.run({workload, name, false, {},
                 [&](const int i)
@@ -709,6 +715,20 @@ void runImageWorkload(Runner& runner)
         runImageStage(runner, workload, base + QStringLiteral(".zoom200"), format.format, ViewMode::Zoom200,
                       QStringLiteral("ImageViewBackend::setImage at 200% until the native tile or direct frame is presented"));
     }
+
+    // Direct formats keep the full frame, so their display transforms run on
+    // every pixel of every frame (GE-40).
+    ImageColorView redOnly;
+    redOnly.model = ColorLayerModel::RGB;
+    redOnly.mask = 0x01U;
+    const QString transformNote = QStringLiteral(
+        "ImageViewBackend::setImage at 100%; full-frame ImageDisplayTransform on a direct format");
+    runImageStage(runner, workload, QStringLiteral("mono16.window.zoom100"), GraphicsImagePixelFormat::Mono16,
+                  ViewMode::Zoom100, transformNote + QStringLiteral(" (default MSB Mono window)"));
+    runImageStage(runner, workload, QStringLiteral("rgb24.maskR.zoom100"), GraphicsImagePixelFormat::RGB24,
+                  ViewMode::Zoom100, transformNote + QStringLiteral(" (R channel only)"), redOnly);
+    runImageStage(runner, workload, QStringLiteral("bgr24.maskR.zoom100"), GraphicsImagePixelFormat::BGR24,
+                  ViewMode::Zoom100, transformNote + QStringLiteral(" (R channel only)"), redOnly);
 }
 
 // ---------------------------------------------------------------------------

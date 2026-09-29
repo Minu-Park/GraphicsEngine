@@ -347,7 +347,7 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
         channel,
         displayOpts.scalarSource,
         resolved);
-    QImage& buffer = acquireBuffer(frame.width, frame.height, QImage::Format_RGB888);
+    QImage& buffer = m_buffers.acquire(QSize(frame.width, frame.height), QImage::Format_RGB888);
     // Resolve the writable pointer once; scanLine() on a QImage is non-const
     // and must not run concurrently inside the OpenMP rows.
     uchar* const pixels = buffer.bits();
@@ -479,33 +479,4 @@ void RangeFrameImageConverter::rebuildHeightValues(const RangeFrame& frame,
             heights[index] = frame.physicalZAt(index, GraphicsLengthUnit::Millimeter);
         }
     }
-}
-
-QImage& RangeFrameImageConverter::acquireBuffer(const int width,
-                                                const int height,
-                                                const QImage::Format format)
-{
-    const QSize size(width, height);
-    std::size_t slot = m_nextBuffer;
-    // Prefer a buffer no returned image still references.
-    for (std::size_t attempt = 0; attempt < m_buffers.size(); ++attempt)
-    {
-        const std::size_t candidate = (m_nextBuffer + attempt) % m_buffers.size();
-        const QImage& image = m_buffers[candidate];
-        if (image.isNull() || image.size() != size || image.format() != format || image.isDetached())
-        {
-            slot = candidate;
-            break;
-        }
-    }
-    m_nextBuffer = (slot + 1U) % m_buffers.size();
-
-    QImage& buffer = m_buffers[slot];
-    if (buffer.size() != size || buffer.format() != format)
-    {
-        buffer = QImage(width, height, format);
-    }
-    // A still-shared buffer is copied here so a returned image never changes.
-    buffer.detach();
-    return buffer;
 }

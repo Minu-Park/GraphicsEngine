@@ -2,6 +2,7 @@
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/analysis/AnalysisCompatibilityAdapter.h"
 #include "engine/analysis/AnalysisDataBuilder.h"
+#include "engine/backends/ImageDisplayTransform.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QColor>
@@ -54,6 +55,86 @@ RangeFrame makePhysicalRangeFrame()
     return std::abs(pixel.red() - level(expected[0])) <= 1
         && std::abs(pixel.green() - level(expected[1])) <= 1
         && std::abs(pixel.blue() - level(expected[2])) <= 1;
+}
+
+QImage makePatternImage(const QImage::Format format)
+{
+    QImage image(1024, 512, QImage::Format_ARGB32);
+    for (int y = 0; y < image.height(); ++y)
+    {
+        auto* line = reinterpret_cast<QRgb*>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x)
+        {
+            line[x] = qRgba((x * 5) & 0xFF, (y * 3 + x) & 0xFF, (x ^ y) & 0xFF, (x + 2 * y) & 0xFF);
+        }
+    }
+    return image.convertToFormat(format);
+}
+
+QImage transformed(const QImage& source, const ImageColorView view)
+{
+    ImageDisplayTransform transform;
+    transform.setSourceImage(source);
+    transform.setView(view);
+    return transform.displayImage();
+}
+
+/** The pre-GE-40 per-pixel QColor layer conversion, kept as the reference. */
+QImage referenceLayer(const QImage& source, const ImageColorView view)
+{
+    const QImage argb = source.convertToFormat(QImage::Format_ARGB32);
+    QImage output(argb.size(), QImage::Format_ARGB32);
+    for (int y = 0; y < argb.height(); ++y)
+    {
+        const auto* in = reinterpret_cast<const QRgb*>(argb.constScanLine(y));
+        auto* out = reinterpret_cast<QRgb*>(output.scanLine(y));
+        for (int x = 0; x < argb.width(); ++x)
+        {
+            const QRgb pixel = in[x];
+            const QColor color(pixel);
+            QColor filtered = color;
+            if (view.model == ColorLayerModel::RGB)
+            {
+                filtered = QColor::fromRgb((view.mask & 1U) ? qRed(pixel) : 0, (view.mask & 2U) ? qGreen(pixel) : 0,
+                                           (view.mask & 4U) ? qBlue(pixel) : 0, qAlpha(pixel));
+            }
+            else if (view.model == ColorLayerModel::CMYK)
+            {
+                const QColor c = color.toCmyk();
+                filtered = QColor::fromCmyk((view.mask & 1U) ? c.cyan() : 0, (view.mask & 2U) ? c.magenta() : 0,
+                                            (view.mask & 4U) ? c.yellow() : 0, (view.mask & 8U) ? c.black() : 0,
+                                            c.alpha());
+            }
+            out[x] = filtered.rgba();
+        }
+    }
+    return output;
+}
+
+/** Compares displayed colors, independent of the storage format. */
+bool sameColors(const QImage& actual, const QImage& expected)
+{
+    if (actual.size() != expected.size())
+    {
+        return false;
+    }
+    const QImage a = actual.convertToFormat(QImage::Format_ARGB32);
+    const QImage e = expected.convertToFormat(QImage::Format_ARGB32);
+    const bool opaque = !actual.hasAlphaChannel();
+    for (int y = 0; y < a.height(); ++y)
+    {
+        const auto* al = reinterpret_cast<const QRgb*>(a.constScanLine(y));
+        const auto* el = reinterpret_cast<const QRgb*>(e.constScanLine(y));
+        for (int x = 0; x < a.width(); ++x)
+        {
+            // An opaque format carries no alpha; compare RGB only.
+            if (opaque ? (al[x] & 0x00FFFFFFU) != (el[x] & 0x00FFFFFFU) : al[x] != el[x])
+            {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 void setRectangle(AnalysisRegion& region, const QRect& rectangle, const double angle = 0.0)
@@ -190,6 +271,72 @@ private slots:
         const QImage clamped = converter.convert(frame, RangeFrameChannel::Range, options);
         QVERIFY(matchesRainbow(clamped.pixelColor(0, 0), 0.0));
         QVERIFY(matchesRainbow(clamped.pixelColor(width - 1, 0), 1.0));
+    }
+
+    // GE-40: parallel, buffer-reusing layer views match the per-pixel QColor reference.
+    void displayTransformLayersMatchQColorReference()
+    {
+        // 1024 x 512 reaches the row-parallel threshold.
+        const QImage rgb = makePatternImage(QImage::Format_RGB888);
+        const QImage bgr = rgb.convertToFormat(QImage::Format_BGR888);
+        const QImage rgba = makePatternImage(QImage::Format_RGBA8888);
+        const QImage argb = rgba.convertToFormat(QImage::Format_ARGB32);
+
+        for (const quint8 mask : {quint8{0x01U}, quint8{0x02U}, quint8{0x05U}})
+        {
+            const ImageColorView view{ColorLayerModel::RGB, mask};
+            for (const QImage& source : {rgb, bgr, rgba, argb})
+            {
+                QVERIFY2(sameColors(transformed(source, view), referenceLayer(source, view)),
+                         qPrintable(QStringLiteral("RGB mask %1 format %2").arg(mask).arg(source.format())));
+            }
+        }
+
+        // Layer models reachable from a QImage color model.
+        const QImage cmyk = makePatternImage(QImage::Format_ARGB32).convertToFormat(QImage::Format_CMYK8888);
+        const ImageColorView cyanBlack{ColorLayerModel::CMYK, 0x09U};
+        QVERIFY(sameColors(transformed(cmyk, cyanBlack), referenceLayer(cmyk, cyanBlack)));
+    }
+
+    // GE-40: the Mono window runs row-parallel and keeps returned images immutable.
+    void displayTransformMonoWindowMatchesReferenceAndStaysImmutable()
+    {
+        QImage source(1024, 512, QImage::Format_Grayscale16);
+        for (int y = 0; y < source.height(); ++y)
+        {
+            auto* line = reinterpret_cast<quint16*>(source.scanLine(y));
+            for (int x = 0; x < source.width(); ++x)
+            {
+                line[x] = static_cast<quint16>((x * 61 + y * 17) & 0x0FFF);
+            }
+        }
+
+        ImageDisplayTransform transform;
+        transform.setSourceImage(source, 12U);
+        ImageColorView view = transform.view();
+        view.monoShift = 2;
+        transform.setView(view);
+        const QImage first = transform.displayImage();
+        QCOMPARE(first.format(), QImage::Format_Grayscale8);
+        for (int y = 0; y < source.height(); y += 37)
+        {
+            const auto* line = reinterpret_cast<const quint16*>(source.constScanLine(y));
+            for (int x = 0; x < source.width(); x += 13)
+            {
+                QCOMPARE(static_cast<int>(first.constScanLine(y)[x]), (line[x] >> 2) & 0xFF);
+            }
+        }
+
+        // Later frames must not rewrite an image the view still holds.
+        const QImage snapshot = first.copy();
+        view.monoShift = 4;
+        transform.setView(view);
+        const QImage second = transform.displayImage();
+        const QImage third = transform.displayImage();
+        QCOMPARE(first, snapshot);
+        QVERIFY(second.constBits() != first.constBits());
+        QVERIFY(third.constBits() != second.constBits());
+        QCOMPARE(second, third);
     }
 
     // GE-40: a returned image is never rewritten by a later conversion.
