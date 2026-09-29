@@ -1,5 +1,7 @@
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/MultiSourceImageBackend.h"
+#include "engine/backends/NativeImageConversion.h"
+#include "engine/backends/NativeTileScheduler.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/GraphicsEngine.h"
 #include "engine/GraphicsImage.h"
@@ -1050,6 +1052,71 @@ private slots:
         QTRY_COMPARE(
             summary->property("performancePath").toString(),
             QStringLiteral("fit-sampling"));
+    }
+
+    // GE-48: one running tile, one pending slot where the latest request
+    // wins, reuse of a covering tile, and no stale result after invalidate().
+    void tileSchedulerKeepsOneRunningAndLatestPendingTile()
+    {
+        QObject context;
+        QVector<QRect> accepted;
+        int shown = 0;
+        int idle = 0;
+        NativeTileScheduler scheduler(
+            &context,
+            [&accepted](const QImage& image, const QRect& sourceRect)
+            {
+                if (image.isNull())
+                {
+                    return false;
+                }
+                accepted.push_back(sourceRect);
+                return true;
+            },
+            [&shown]() { ++shown; },
+            [&idle]() { ++idle; });
+
+        const GraphicsImage source = makeBayerImage(2000, 1500);
+        const auto tileRequest = [&source](const QRect& rect)
+        {
+            NativeTileScheduler::Request request;
+            request.source = source;
+            request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, rect);
+            request.presentationSize = request.sourceRect.size();
+            request.sourceSerial = 1U;
+            return request;
+        };
+        const QRect a(0, 0, 1200, 900);
+        const QRect b(200, 200, 1200, 900);
+        const QRect c(400, 400, 1200, 900);
+        scheduler.request(tileRequest(a), a, false);
+        QVERIFY(scheduler.busy());
+        scheduler.request(tileRequest(b), b, false);
+        scheduler.request(tileRequest(c), c, false); // replaces b
+        QTRY_COMPARE(idle, 1);
+        QCOMPARE(accepted, QVector<QRect>({tileRequest(a).sourceRect, tileRequest(c).sourceRect}));
+        QCOMPARE(shown, 2);
+        QCOMPARE(scheduler.displayedRect(), tileRequest(c).sourceRect);
+
+        // A view inside the displayed tile at the same scale reuses it.
+        const QRect inside(500, 500, 400, 300);
+        NativeTileScheduler::Request covered = tileRequest(c);
+        scheduler.request(covered, inside, false);
+        QVERIFY(!scheduler.busy());
+        scheduler.request(covered, inside, true); // forced
+        QVERIFY(scheduler.busy());
+        QTRY_COMPARE(idle, 2);
+        QCOMPARE(accepted.size(), 3);
+
+        // A result that finishes after invalidate() is never shown.
+        scheduler.request(tileRequest(a), a, false);
+        QVERIFY(scheduler.busy());
+        scheduler.invalidate();
+        QTRY_COMPARE(idle, 3);
+        QCOMPARE(accepted.size(), 3);
+        QCOMPARE(scheduler.displayedRect(), tileRequest(c).sourceRect);
+        scheduler.forgetDisplayed();
+        QVERIFY(scheduler.displayedRect().isNull());
     }
 };
 

@@ -26,23 +26,24 @@
 #include <utility>
 #include <vector>
 
-namespace
-{
-constexpr int kNativeTileConcurrentJobs = 1;
-constexpr int kNativeTileOpenMpThreadLimit = 0;
-}
-
 using namespace NativeImageConversion;
 
 
 ImageViewBackend::ImageViewBackend(QWidget* parent)
     : QWidget(parent)
     , m_widget(new ImageViewWidget(this))
+    , m_tileScheduler(
+          this,
+          [this](const QImage& image, const QRect& sourceRect)
+          {
+              return m_nativeTilesActive && m_widget->setTileImage(image, sourceRect);
+          },
+          [this]() { setNativeTileDisplayed(true); },
+          [this]() { completePresentationWaiters(); })
 {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_widget);
-    m_nativeTileThreadPool.setMaxThreadCount(kNativeTileConcurrentJobs);
 
     connect(m_widget, &ImageViewWidget::hoverInfoChanged, this, &ImageViewBackend::hoverInfoChanged);
     connect(m_widget, &ImageViewWidget::zoomChanged, this, &ImageViewBackend::zoomChanged);
@@ -87,10 +88,6 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
             deactivateNativeTiles();
         }
     });
-    connect(&m_nativeTileWatcher,
-            &QFutureWatcher<NativeTileResult>::finished,
-            this,
-            &ImageViewBackend::handleNativeTileFinished);
 }
 
 void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelText)
@@ -98,8 +95,7 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
     cancelPresentationWaiters();
     setNativeTileDisplayed(false);
     m_nativeTilesActive = false;
-    ++m_nativeTileGeneration;
-    m_pendingNativeTile.reset();
+    m_tileScheduler.invalidate();
     m_sourcePixelText = sourcePixelText;
     m_rangeHoverFrame = nullptr;
     clearHoverProvider();
@@ -130,7 +126,7 @@ void ImageViewBackend::setImage(
     const quint8 monoSourceBits = declaredMonoSourceBitsFor(image);
     normalizeNativeColorView(monoSourceBits);
     ++m_nativeSourceSerial;
-    m_pendingNativeTile.reset();
+    m_tileScheduler.dropPending();
     const QSize declaredSize(image.width, image.height);
     const bool geometryChanged = previousDisplayLogicalSize != declaredSize;
     m_displayLogicalSize = declaredSize;
@@ -154,10 +150,9 @@ void ImageViewBackend::setImage(
                 // native tile is still visible. Reset the widget scene bounds
                 // before calculating the next viewport request so old tiles
                 // cannot be accepted against the new geometry.
-                ++m_nativeTileGeneration;
+                m_tileScheduler.invalidate();
                 setNativeTileDisplayed(false);
-                m_displayedNativeTileSourceSerial = 0;
-                m_displayedNativeTileRect = QRect();
+                m_tileScheduler.forgetDisplayed();
                 m_widget->beginTiledContent(declaredSize);
             }
             requestNativeTile(
@@ -169,12 +164,11 @@ void ImageViewBackend::setImage(
 
     if (nativeTilesWereActive)
     {
-        ++m_nativeTileGeneration;
+        m_tileScheduler.invalidate();
     }
     m_nativeTilesActive = false;
     setNativeTileDisplayed(false);
-    m_displayedNativeTileSourceSerial = 0;
-    m_displayedNativeTileRect = QRect();
+    m_tileScheduler.forgetDisplayed();
     QImage displayImage = convertGraphicsImageToQImage(
         image,
         m_nativeConversionBuffer,
@@ -194,7 +188,7 @@ void ImageViewBackend::whenPresented(std::function<void()> completion)
     {
         return;
     }
-    if (m_nativeTileWatcher.isRunning() || m_pendingNativeTile.has_value())
+    if (m_tileScheduler.busy())
     {
         m_presentationCompletions.push_back(std::move(completion));
         return;
@@ -266,11 +260,9 @@ void ImageViewBackend::activateNativeTiles()
     }
 
     m_nativeTilesActive = true;
-    ++m_nativeTileGeneration;
-    m_pendingNativeTile.reset();
+    m_tileScheduler.invalidate();
     setNativeTileDisplayed(false);
-    m_displayedNativeTileSourceSerial = 0;
-    m_displayedNativeTileRect = QRect();
+    m_tileScheduler.forgetDisplayed();
     m_viewTransform.clear();
     m_widget->setHoverSourceImage(QImage());
     installNativeHoverProvider();
@@ -286,11 +278,9 @@ void ImageViewBackend::deactivateNativeTiles()
 
     const ImageColorView activeView = m_colorView;
     m_nativeTilesActive = false;
-    ++m_nativeTileGeneration;
-    m_pendingNativeTile.reset();
+    m_tileScheduler.invalidate();
     setNativeTileDisplayed(false);
-    m_displayedNativeTileSourceSerial = 0;
-    m_displayedNativeTileRect = QRect();
+    m_tileScheduler.forgetDisplayed();
     clearHoverProvider();
     if (!m_nativeSourceImage.has_value() || !m_nativeSourceImage->isValid())
     {
@@ -326,111 +316,18 @@ void ImageViewBackend::requestNativeTile(
         return;
     }
 
-    NativeTileRequest request;
+    NativeTileScheduler::Request request;
     request.source = *m_nativeSourceImage;
     request.sourceRect = normalizedNativeTileRect(request.source, sourceRect);
     request.presentationSize = presentationSize;
     request.colorView = m_colorView;
     request.monoSourceBits = declaredMonoSourceBitsFor(request.source);
-    request.generation = m_nativeTileGeneration;
     request.sourceSerial = m_nativeSourceSerial;
     if (!request.sourceRect.isValid())
     {
         return;
     }
-
-    const auto sameScale = [](const QRect& leftRect, const QSize& leftSize,
-                              const QRect& rightRect, const QSize& rightSize)
-    {
-        return static_cast<qint64>(leftSize.width()) * rightRect.width()
-                == static_cast<qint64>(rightSize.width()) * leftRect.width()
-            && static_cast<qint64>(leftSize.height()) * rightRect.height()
-                == static_cast<qint64>(rightSize.height()) * leftRect.height();
-    };
-    const bool displayedMatches =
-        m_displayedNativeTileGeneration == request.generation
-        && m_displayedNativeTileSourceSerial == request.sourceSerial
-        && ColorLayerCatalog::sameView(m_displayedNativeTileColorView, request.colorView)
-        && m_displayedNativeTileMonoSourceBits == request.monoSourceBits
-        && m_displayedNativeTileRect.contains(sourceRect)
-        && sameScale(m_displayedNativeTileRect, m_displayedNativeTilePresentationSize,
-                     request.sourceRect, request.presentationSize);
-    if (!forceRender && displayedMatches)
-    {
-        return;
-    }
-
-    const bool pendingMatches = m_pendingNativeTile.has_value()
-        && m_pendingNativeTile->generation == request.generation
-        && m_pendingNativeTile->sourceSerial == request.sourceSerial
-        && ColorLayerCatalog::sameView(m_pendingNativeTile->colorView, request.colorView)
-        && m_pendingNativeTile->monoSourceBits == request.monoSourceBits
-        && m_pendingNativeTile->sourceRect.contains(sourceRect)
-        && sameScale(m_pendingNativeTile->sourceRect, m_pendingNativeTile->presentationSize,
-                     request.sourceRect, request.presentationSize);
-    if (!forceRender && pendingMatches)
-    {
-        return;
-    }
-
-    if (m_nativeTileWatcher.isRunning())
-    {
-        m_pendingNativeTile = std::move(request);
-        return;
-    }
-
-    startNativeTile(std::move(request));
-}
-
-void ImageViewBackend::startNativeTile(NativeTileRequest request)
-{
-    m_nativeTileWatcher.setFuture(QtConcurrent::run(&m_nativeTileThreadPool, [request = std::move(request)]() mutable
-    {
-        NativeTileResult result;
-        result.sourceRect = request.sourceRect;
-        result.presentationSize = request.presentationSize;
-        result.colorView = request.colorView;
-        result.monoSourceBits = request.monoSourceBits;
-        result.generation = request.generation;
-        result.sourceSerial = request.sourceSerial;
-        result.image = convertNativeTile(
-            request.source,
-            request.sourceRect,
-            request.presentationSize,
-            request.colorView,
-            request.monoSourceBits,
-            kNativeTileOpenMpThreadLimit);
-        return result;
-    }));
-}
-
-void ImageViewBackend::handleNativeTileFinished()
-{
-    const NativeTileResult result = m_nativeTileWatcher.result();
-    if (m_nativeTilesActive
-        && result.generation == m_nativeTileGeneration
-        && !result.image.isNull()
-        && m_widget->setTileImage(result.image, result.sourceRect))
-    {
-        m_displayedNativeTileSourceSerial = result.sourceSerial;
-        m_displayedNativeTileGeneration = result.generation;
-        m_displayedNativeTileRect = result.sourceRect;
-        m_displayedNativeTilePresentationSize = result.presentationSize;
-        m_displayedNativeTileColorView = result.colorView;
-        m_displayedNativeTileMonoSourceBits = result.monoSourceBits;
-        setNativeTileDisplayed(true);
-    }
-
-    if (m_pendingNativeTile.has_value())
-    {
-        NativeTileRequest next = std::move(*m_pendingNativeTile);
-        m_pendingNativeTile.reset();
-        startNativeTile(std::move(next));
-    }
-    else
-    {
-        completePresentationWaiters();
-    }
+    m_tileScheduler.request(std::move(request), sourceRect, forceRender);
 }
 
 void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
@@ -449,10 +346,8 @@ void ImageViewBackend::setRangeFrame(
     cancelPresentationWaiters();
     setNativeTileDisplayed(false);
     m_nativeTilesActive = false;
-    ++m_nativeTileGeneration;
-    m_pendingNativeTile.reset();
-    m_displayedNativeTileSourceSerial = 0;
-    m_displayedNativeTileRect = QRect();
+    m_tileScheduler.invalidate();
+    m_tileScheduler.forgetDisplayed();
     m_sourcePixelText.clear();
     m_nativeSourceImage.reset();
     m_displayLogicalSize = frame.isValid() ? QSize(frame.width, frame.height) : QSize();
@@ -502,7 +397,7 @@ void ImageViewBackend::setColorView(const ImageColorView view)
     {
         // The crop conversion applies the selected channels. A subset must not
         // fall back to a full-frame convert.
-        ++m_nativeTileGeneration;
+        m_tileScheduler.invalidate();
         requestNativeTile(
             m_widget->visibleLogicalRect(),
             m_widget->presentationSizeFor(m_widget->visibleLogicalRect()),
@@ -567,10 +462,8 @@ void ImageViewBackend::clearData()
     cancelPresentationWaiters();
     setNativeTileDisplayed(false);
     m_nativeTilesActive = false;
-    ++m_nativeTileGeneration;
-    m_pendingNativeTile.reset();
-    m_displayedNativeTileSourceSerial = 0;
-    m_displayedNativeTileRect = QRect();
+    m_tileScheduler.invalidate();
+    m_tileScheduler.forgetDisplayed();
     m_sourcePixelText.clear();
     m_rangeHoverFrame = nullptr;
     m_viewTransform.clear();
@@ -849,7 +742,7 @@ bool ImageViewBackend::fitSamplingDisplayed() const noexcept
 
 QRect ImageViewBackend::displayedNativeTileRect() const noexcept
 {
-    return m_nativeTileDisplayed ? m_displayedNativeTileRect : QRect();
+    return m_nativeTileDisplayed ? m_tileScheduler.displayedRect() : QRect();
 }
 
 void ImageViewBackend::setNativeTileDisplayed(const bool displayed)

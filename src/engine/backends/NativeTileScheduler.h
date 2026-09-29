@@ -1,0 +1,117 @@
+#pragma once
+
+/**
+ * @file NativeTileScheduler.h
+ * @brief Schedules native viewport-tile conversions for the 2D backend.
+ */
+
+#include "engine/GraphicsImage.h"
+#include "engine/GraphicsSceneTypes.h"
+
+#include <QFutureWatcher>
+#include <QImage>
+#include <QRect>
+#include <QSize>
+#include <QThreadPool>
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+
+class QObject;
+
+/**
+ * @brief Converts native viewport tiles off the GUI thread, one at a time.
+ *
+ * @details At most one conversion runs, with one pending slot where the
+ *          latest request wins. A request already covered by the displayed or
+ *          pending tile at the same scale, view, and source is dropped. A
+ *          result is offered to the accept callback only while its generation
+ *          is current; invalidate() makes every earlier request stale.
+ *          All calls and callbacks run on the GUI thread; the worker only
+ *          converts a private copy of the request.
+ */
+class NativeTileScheduler final
+{
+public:
+    /** One tile conversion. */
+    struct Request
+    {
+        /** Native source; shares the caller's pixel storage. */
+        GraphicsImage source;
+        /** Tile-aligned source rectangle, from normalizedNativeTileRect(). */
+        QRect sourceRect;
+        QSize presentationSize;
+        ImageColorView colorView;
+        quint8 monoSourceBits = 0;
+        /** Identifies the source frame; set by the caller. */
+        std::uint64_t sourceSerial = 0;
+    };
+
+    /**
+     * Offers a converted tile for display.
+     * @return True when the tile was shown, which makes it the displayed tile.
+     */
+    using AcceptTile = std::function<bool(const QImage& image, const QRect& sourceRect)>;
+
+    /**
+     * @param context Receives the finished notification; must outlive this object.
+     * @param accept Called on the GUI thread with each current, non-null result.
+     * @param shown Called after an accepted tile became the displayed tile.
+     * @param idle Called when a finished conversion leaves nothing pending.
+     */
+    NativeTileScheduler(QObject* context,
+                        AcceptTile accept,
+                        std::function<void()> shown,
+                        std::function<void()> idle);
+    NativeTileScheduler(const NativeTileScheduler&) = delete;
+    NativeTileScheduler& operator=(const NativeTileScheduler&) = delete;
+
+    /**
+     * @brief Requests a tile that covers @p visibleRect.
+     * @param request Conversion to run; its generation is assigned here.
+     * @param visibleRect Source area the view needs; a displayed or pending
+     *        tile that already contains it is reused unless @p forceRender.
+     */
+    void request(Request request, const QRect& visibleRect, bool forceRender);
+
+    /** @brief Makes every earlier request stale and drops the pending one. */
+    void invalidate();
+    /** @brief Drops the pending request without making the running one stale. */
+    void dropPending();
+    /** @brief Forgets the displayed tile, so the next request always converts. */
+    void forgetDisplayed();
+
+    /** @brief Reports whether a conversion is running or pending. */
+    [[nodiscard]] bool busy() const;
+    /** @brief Returns the source rectangle of the last accepted tile. */
+    [[nodiscard]] QRect displayedRect() const noexcept;
+
+private:
+    struct Job
+    {
+        Request request;
+        std::uint64_t generation = 0;
+    };
+
+    struct Result
+    {
+        QImage image;
+        Job job;
+    };
+
+    void start(Job job);
+    void handleFinished();
+    [[nodiscard]] static bool covers(const Job& job, const Job& candidate, const QRect& visibleRect);
+
+    AcceptTile m_accept;
+    std::function<void()> m_shown;
+    std::function<void()> m_idle;
+    std::optional<Job> m_pending;
+    std::uint64_t m_generation = 0;
+    std::optional<Job> m_displayed;
+    // Declared last: the watcher is destroyed first, so no finished signal
+    // arrives during destruction; the pool destructor then waits for the job.
+    QThreadPool m_pool;
+    QFutureWatcher<Result> m_watcher;
+};
