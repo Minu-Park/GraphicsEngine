@@ -169,6 +169,11 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/color/ColorLayerCatalog.h
     src/engine/backends/ImageViewBackend.cpp
     src/engine/backends/ImageViewBackend.h
+    src/engine/backends/ImageHoverSampler.cpp
+    src/engine/backends/ImageHoverSampler.h
+    src/engine/backends/NativeImageConversion.cpp
+    src/engine/backends/NativeImageConversion.h
+    src/engine/backends/NativePixelDecoding.h
     src/engine/backends/MultiSourceImageBackend.cpp
     src/engine/backends/MultiSourceImageBackend.h
     src/engine/backends/ImageBufferPair.h

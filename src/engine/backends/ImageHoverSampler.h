@@ -1,0 +1,52 @@
+#pragma once
+
+/**
+ * @file ImageHoverSampler.h
+ * @brief Pointer readouts for native images and RangeFrame pages.
+ *
+ * Internal to the 2D backend. Each function reads one source pixel and
+ * formats the status text the image view shows under the pointer; none of
+ * them keeps state, so the backend decides which source is current.
+ */
+
+#include "engine/GraphicsImage.h"
+#include "engine/GraphicsSceneTypes.h"
+
+#include <QPoint>
+#include <QString>
+
+#include <optional>
+
+namespace ImageHoverSampler
+{
+/**
+ * @brief Formats the readout of one native image pixel.
+ * @details Bayer sources report the raw CFA code and its color, then the
+ *          demosaiced RGB (D5); mono sources report the code, color sources RGB.
+ * @return Empty text for an invalid image or a pixel outside it.
+ */
+[[nodiscard]] QString nativeHoverText(const GraphicsImage& image, const QPoint& pixel);
+
+/**
+ * @brief Formats the readout of one RangeFrame sample.
+ * @param frame Displayed frame, or null.
+ * @param channel Displayed channel.
+ * @param lengthDisplayUnit Unit preference for physical coordinates and range values.
+ * @param pixel Grid sample under the pointer.
+ */
+[[nodiscard]] QString rangeHoverText(const RangeFrame* frame,
+                                     RangeFrameChannel channel,
+                                     GraphicsLengthDisplayUnit lengthDisplayUnit,
+                                     const QPoint& pixel);
+
+/**
+ * @brief Returns the valid value of @p channel at @p pixel.
+ * @return No value outside the frame or for a masked or non-finite sample.
+ */
+[[nodiscard]] std::optional<float> rangeChannelValueAt(const RangeFrame* frame,
+                                                       RangeFrameChannel channel,
+                                                       const QPoint& pixel);
+
+/** @brief Returns the producer's field name for @p channel, or the channel's default name. */
+[[nodiscard]] QString rangeChannelName(const RangeFrame* frame, RangeFrameChannel channel);
+}
