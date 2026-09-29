@@ -40,6 +40,7 @@ The ingress is the concurrency authority for live data:
 - `GraphicsPresentationStats` records exactly one outcome per admitted input: `presented`, `skipped` (hidden target or rejected payload), `coalesced`, `staleDiscarded`, or `cancelled` (dropped by clear, re-registration, or shutdown).
 - Worker-thread `setFrame()` uses Strict ingress and worker-thread `clearData()` schedules `enqueuePresentationClear()`; neither blocks on a queued GUI call. Destruction waits for worker ingress calls already in flight.
 - Strict preserves order. A non-GUI caller waits until the corresponding 2D paint or 3D render returns; a GUI-thread caller applies directly and does not block its own event loop.
+- A range-derived PointCloud3D cloud is built on one engine-owned worker: one running build, one pending slot (latest wins), and a generation that drops superseded or cancelled results. The previously shown cloud stays until the current result is applied. Presentation completion in PointCloud3D is parked while a build is in flight, so Strict waits for the derived render. Clear, a mode or payload change, and destruction invalidate the build; destruction waits for the running job, which touches only its shared source grid.
 - A route token invalidates stale producer generations before admission or GUI application.
 - Shutdown rejects new frames and releases blocked waiters.
 
@@ -98,7 +99,7 @@ input.
 1. The VTK/OpenGL backend is preinitialized intentionally to move native context creation out of a visible 2D-to-3D switch and prevent flicker. Keep one child and verify reuse; this is not a lazy-creation optimization.
 2. Surface conversion materializes the full organized source grid in VTK to preserve exact geometry; representative 2 MP/12 MP RSS and apply-time measurements remain required before choosing a lossless memory strategy.
 3. Conversion and rendering contain unbounded OpenMP regions without a library-wide concurrency budget.
-4. Complete range frames can be copied and analyzed synchronously on the GUI thread.
+4. Complete range frames can be analyzed synchronously on the GUI thread; Surface3D topology is still applied there (the derived point cloud is not).
 5. Frame authority is divided between the accepted GraphicsFrame and backend-retained representations, increasing memory-retention risk.
 
 Resolve these in that order only with representative 2 MP and 12 MP inputs, allocation/peak-memory evidence, queue statistics, and p95 presentation latency. Lazy representations must remain request-driven; a performance change must not discard calibration, invalid values, topology, or deterministic admission.

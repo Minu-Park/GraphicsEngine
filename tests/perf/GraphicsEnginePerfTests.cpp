@@ -35,6 +35,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
 #include <QProcessEnvironment>
 #include <QSettings>
 #include <QSysInfo>
@@ -544,6 +545,29 @@ bool waitForPresentation(ImageViewBackend& backend, const int timeoutMs = 10000)
     return done;
 }
 
+/** Waits until the engine's latest presentation, including derived builds, is rendered. */
+bool waitForEnginePresentation(GraphicsEngine& engine, const int timeoutMs = 10000)
+{
+    // Shared state: a completion that arrives after a timeout must not touch this frame.
+    const auto done = std::make_shared<bool>(false);
+    QEventLoop loop;
+    const QPointer<QEventLoop> guard(&loop);
+    engine.whenPresentationFinished([done, guard]()
+    {
+        *done = true;
+        if (guard != nullptr)
+        {
+            guard->quit();
+        }
+    });
+    if (!*done)
+    {
+        QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    return *done;
+}
+
 void pumpEvents(const int milliseconds)
 {
     QElapsedTimer timer;
@@ -795,7 +819,8 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
 void runPointCloudWorkload(Runner& runner)
 {
     const QString workload = QStringLiteral("W2.pointcloud.12mp");
-    const QStringList names = {QStringLiteral("build"), QStringLiteral("apply"), QStringLiteral("engine.setFrame.pointcloud3d")};
+    const QStringList names = {QStringLiteral("build"), QStringLiteral("apply"), QStringLiteral("engine.setFrame.pointcloud3d"),
+                               QStringLiteral("engine.present.pointcloud3d")};
     if (std::none_of(names.begin(), names.end(), [&](const QString& name) { return runner.selected(workload, name); }))
     {
         return;
@@ -831,18 +856,48 @@ void runPointCloudWorkload(Runner& runner)
         seed.addRange("range", frameA, "Range");
         engine.setFrame(std::move(seed));
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
-        pumpEvents(50);
+        (void)waitForEnginePresentation(engine);
         GraphicsFrame next;
         runner.run({workload, names[2], true,
                     [&](const int i)
                     {
+                        // Untimed: let the previous build and render finish first.
+                        (void)waitForEnginePresentation(engine);
                         next = GraphicsFrame();
                         next.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
                     },
                     [&](const int) { engine.setFrame(std::move(next)); },
                     {},
-                    QStringLiteral("GraphicsEngine::setFrame in PointCloud3D; includes the synchronous GUI-thread cloud build (GE-39)")});
-        pumpEvents(50);
+                    QStringLiteral("GraphicsEngine::setFrame in PointCloud3D: GUI-thread time only; the derived build runs on a worker (GE-39)")});
+        (void)waitForEnginePresentation(engine);
+    }
+    if (runner.selected(workload, names[3]))
+    {
+        GraphicsEngine engine;
+        engine.resize(1280, 800);
+        engine.show();
+        GraphicsFrame seed;
+        seed.addRange("range", frameA, "Range");
+        engine.setFrame(std::move(seed));
+        engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        (void)waitForEnginePresentation(engine);
+        GraphicsFrame next;
+        runner.run({workload, names[3], true,
+                    [&](const int i)
+                    {
+                        next = GraphicsFrame();
+                        next.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                    },
+                    [&](const int)
+                    {
+                        engine.setFrame(std::move(next));
+                        if (!waitForEnginePresentation(engine))
+                        {
+                            std::fprintf(stderr, "[perf] presentation timeout in %s\n", qPrintable(names[3]));
+                        }
+                    },
+                    {},
+                    QStringLiteral("GraphicsEngine::setFrame in PointCloud3D until the derived cloud is rendered (offscreen)")});
     }
 }
 
