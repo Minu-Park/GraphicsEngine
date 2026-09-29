@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the VTK widget regression suite linkable with MSVC by preserving private-member access in test declarations.
+
 - Stop copying the active range, point-cloud, and surface payloads on every frame. The engine now holds the current frame through shared ownership, and both the scene mirrors and the per-source 2D views alias that frame's resources, so each view keeps its payload alive until it is replaced. `GraphicsSceneState::rangeFrame` is now a `std::shared_ptr<const RangeFrame>`, and `MultiSourceImageBackend` accepts shared range frames.
 - Improve 3D camera continuity. A Surface3D/PointCloud3D switch keeps an orthographic view hint instead of forcing perspective. Live frames that move the geometry refit the near and far clipping planes at the next render without moving the camera. A range-derived point cloud uses its range resource's initial view.
 - Build the range-derived point cloud off the GUI thread. One build runs at a time with one pending slot (latest wins); the previous cloud stays visible until the newest result is ready, and superseded or cleared builds are dropped. In PointCloud3D, a Strict producer and `whenPresentationFinished()` complete only after the derived cloud is rendered. "Building point cloud..." now appears only while no derived cloud is shown.

@@ -10,9 +10,7 @@
 #include <vtkActor2D.h>
 #include <vtkPolyData.h>
 
-#define private public
 #include "graphics/vtk/VtkViewWidget.h"
-#undef private
 
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
@@ -77,20 +75,6 @@ void presentWave(VtkViewWidget& widget, const bool pointCloud, const int frameIn
     widget.setPointCloud(std::move(cloud), std::move(source), std::move(rowPointStarts));
 }
 
-/** Emulates a user pick of grid sample (x, y) the way updatePickInfo() records it. */
-void pickSample(VtkViewWidget& widget, vtkPolyData* data, const int x, const int y)
-{
-    const std::size_t sample = static_cast<std::size_t>(y) * kWaveWidth + x;
-    const vtkIdType pointId = widget.organizedPointId(sample);
-    QVERIFY(pointId >= 0);
-    double point[3]{};
-    data->GetPoint(pointId, point);
-    widget.m_pickAnchor = {point[0], point[1], point[2]};
-    widget.m_pickSampleIndex = widget.organizedSampleIndex(pointId);
-    QCOMPARE(widget.m_pickSampleIndex.value_or(0U), sample);
-    widget.setPickMarker(pointId, widget.m_activeActorKind, point);
-}
-
 void verifyVector(const double* actual, const double* expected, const int count)
 {
     for (int index = 0; index < count; ++index)
@@ -103,6 +87,21 @@ void verifyVector(const double* actual, const double* expected, const int count)
 class VtkViewWidgetTests final : public QObject
 {
     Q_OBJECT
+
+private:
+    /** Emulates a user pick of grid sample (x, y) the way updatePickInfo() records it. */
+    static void pickSample(VtkViewWidget& widget, vtkPolyData* data, const int x, const int y)
+    {
+        const std::size_t sample = static_cast<std::size_t>(y) * kWaveWidth + x;
+        const vtkIdType pointId = widget.organizedPointId(sample);
+        QVERIFY(pointId >= 0);
+        double point[3]{};
+        data->GetPoint(pointId, point);
+        widget.m_pickAnchor = {point[0], point[1], point[2]};
+        widget.m_pickSampleIndex = widget.organizedSampleIndex(pointId);
+        QCOMPARE(widget.m_pickSampleIndex.value_or(0U), sample);
+        widget.setPickMarker(pointId, widget.m_activeActorKind, point);
+    }
 
 private slots:
     void resetRestoresCapturedCameraState()

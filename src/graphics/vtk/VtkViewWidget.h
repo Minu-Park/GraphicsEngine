@@ -149,6 +149,9 @@ signals:
     void renderFinished();
 
 private:
+    // Keep regression access compatible with the compiler's private-member symbols.
+    friend class VtkViewWidgetTests;
+
     struct CameraState
     {
         std::array<double, 3> position{};
