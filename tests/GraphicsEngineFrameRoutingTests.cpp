@@ -121,6 +121,7 @@ private slots:
     void analyzesRangeFrameFromSurfaceDisplay();
     void analyzesRangeFrameFromPointCloudDisplay();
     void derivedPointCloudBuildsOffGuiThread();
+    void derivedPointCloudUsesRangeViewHint();
     void strictPresentationWaitsForDerivedPointCloud();
     void derivedPointCloudBuildSurvivesClearAndDestruction();
     void rejectsStandaloneMeshAnalysis();
@@ -1018,6 +1019,20 @@ void GraphicsEngineFrameRoutingTests::derivedPointCloudBuildsOffGuiThread()
     QVERIFY(!engine.pointCloudBuildInFlight());
     QCOMPARE(engine.m_displayedPointCloudSource.get(), latest);
     QCOMPARE(engine.statusSummaryText(), QStringLiteral("3000000 pts"));
+}
+
+// GE-46: a range-derived cloud uses the range resource's view hint.
+void GraphicsEngineFrameRoutingTests::derivedPointCloudUsesRangeViewHint()
+{
+    GraphicsEngine engine;
+    InitialView3D view;
+    view.parallelProjection = true;
+    view.lookDirection = {0.0, -1.0, 0.0};
+    GraphicsFrame frame;
+    frame.addRange("range", makeRangeGrid(8, 8, 0.0F), "Range");
+    frame.ranges.front().initialView = view;
+    engine.setFrame(std::move(frame));
+    QCOMPARE(engine.m_pointCloudInitialView, std::optional<InitialView3D>(view));
 }
 
 // GE-39/D4: a Strict producer returns only after its derived cloud is shown.

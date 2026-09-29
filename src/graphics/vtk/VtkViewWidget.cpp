@@ -322,11 +322,7 @@ void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
     m_surfacePath.setRangeFrame(frame);
     updatePickMarkerFromActiveData();
     applyActiveActor();
-    if (shouldResetCamera)
-    {
-        establishInitialCamera();
-    }
-    scheduleRender();
+    finishGeometryUpdate(shouldResetCamera);
 }
 
 void VtkViewWidget::setRangeFrame(RangeFrame&& frame)
@@ -394,11 +390,7 @@ void VtkViewWidget::setSurfaceMesh(const SurfaceMeshData& mesh)
     m_surfacePath.setSurfaceMesh(mesh);
     updatePickMarkerFromActiveData();
     applyActiveActor();
-    if (shouldResetCamera)
-    {
-        establishInitialCamera();
-    }
-    scheduleRender();
+    finishGeometryUpdate(shouldResetCamera);
 }
 
 void VtkViewWidget::setSurfaceMesh(SurfaceMeshData&& mesh)
@@ -416,11 +408,7 @@ void VtkViewWidget::setSurfaceMesh(SurfaceMeshData&& mesh)
     m_surfacePath.setSurfaceMesh(std::move(mesh));
     updatePickMarkerFromActiveData();
     applyActiveActor();
-    if (shouldResetCamera)
-    {
-        establishInitialCamera();
-    }
-    scheduleRender();
+    finishGeometryUpdate(shouldResetCamera);
 }
 
 void VtkViewWidget::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
@@ -450,11 +438,7 @@ void VtkViewWidget::applyPointCloudData(const PointCloudData& cloud)
     const bool shouldResetCamera = !hasRenderableContent();
     rebuildPointCloudPipeline(cloud);
     applyActiveActor();
-    if (shouldResetCamera)
-    {
-        establishInitialCamera();
-    }
-    scheduleRender();
+    finishGeometryUpdate(shouldResetCamera);
 }
 
 void VtkViewWidget::applyPointCloudData(PointCloudData&& cloud)
@@ -462,11 +446,7 @@ void VtkViewWidget::applyPointCloudData(PointCloudData&& cloud)
     const bool shouldResetCamera = !hasRenderableContent();
     rebuildPointCloudPipeline(std::move(cloud));
     applyActiveActor();
-    if (shouldResetCamera)
-    {
-        establishInitialCamera();
-    }
-    scheduleRender();
+    finishGeometryUpdate(shouldResetCamera);
 }
 
 void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData, const PolyDataRenderPath renderPath)
@@ -589,6 +569,22 @@ void VtkViewWidget::setInitialViewHint(std::optional<InitialView3D> view)
 
     m_initialViewHint = std::move(view);
     m_initialCamera = {};
+}
+
+void VtkViewWidget::finishGeometryUpdate(const bool firstContent)
+{
+    if (firstContent)
+    {
+        establishInitialCamera();
+    }
+    else
+    {
+        // The camera is kept across live frames, but the geometry may have
+        // moved (for example a drifting Z stream); refit near/far at the next
+        // render so it is not clipped.
+        m_clippingRefitPending = true;
+    }
+    scheduleRender();
 }
 
 void VtkViewWidget::establishInitialCamera()
@@ -743,7 +739,15 @@ void VtkViewWidget::initializeWidget()
     m_renderStartCallback->SetClientData(this);
     m_renderStartCallback->SetCallback([](vtkObject*, unsigned long, void* clientData, void*)
     {
-        static_cast<VtkViewWidget*>(clientData)->updatePickMarkerGeometry();
+        auto* const widget = static_cast<VtkViewWidget*>(clientData);
+        // Refit near/far once per changed geometry, inside the render that
+        // needs the prop bounds anyway (also covers Qt paint-driven renders).
+        if (widget->m_clippingRefitPending)
+        {
+            widget->m_clippingRefitPending = false;
+            widget->m_renderer->ResetCameraClippingRange();
+        }
+        widget->updatePickMarkerGeometry();
     });
     m_renderWindow->AddObserver(vtkCommand::StartEvent, m_renderStartCallback);
 
@@ -820,8 +824,11 @@ void VtkViewWidget::applyActiveActor()
 
     m_activeActorKind = nextActorKind;
 
+    // The projection follows the host's view hint; without a hint the view is
+    // perspective. A Surface3D <-> PointCloud3D switch must not silently drop
+    // an orthographic hint.
     vtkCamera* camera = m_renderer->GetActiveCamera();
-    camera->ParallelProjectionOff();
+    camera->SetParallelProjection(m_initialViewHint.has_value() && m_initialViewHint->parallelProjection);
     if (shouldRetainPickMarker && !updatePickMarkerFromActiveData())
     {
         clearPickInfo();
