@@ -49,6 +49,8 @@ struct PlotDatasetSeries
     bool hasIntegralSourceValues = false;
     /** True when each histogram bin maps to one discrete source code. */
     bool hasDiscreteUnitBins = false;
+    /** True when binEdges span observed finite values, not the field's declared domain. */
+    bool hasObservedDomain = false;
 };
 
 /**

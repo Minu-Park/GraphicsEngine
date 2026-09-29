@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Analyze float QImage data from the stored components instead of through `QColor`, which rounded values inside [0, 1] to 16-bit steps and turned values above 65504 into infinity. Gray on a float image is the weighted component mean at component precision. A float histogram keeps the declared [0, 1] bins only when every finite sample lies inside them; otherwise it bins the observed finite range, and `AnalysisSeries::hasObservedDomain`/`PlotDatasetSeries::hasObservedDomain` mark such bins (range histograms always set it). The histogram settings summary shows the domain. NaN and infinite samples count as invalid observations (statistics `total` minus `count`, and the result's invalid sample count) instead of disappearing, and an ROI without a finite sample still reports its statistics row.
+
 - Keep the VTK widget regression suite linkable with MSVC by preserving private-member access in test declarations.
 
 - Stop copying the active range, point-cloud, and surface payloads on every frame. The engine now holds the current frame through shared ownership, and both the scene mirrors and the per-source 2D views alias that frame's resources, so each view keeps its payload alive until it is replaced. `GraphicsSceneState::rangeFrame` is now a `std::shared_ptr<const RangeFrame>`, and `MultiSourceImageBackend` accepts shared range frames.
