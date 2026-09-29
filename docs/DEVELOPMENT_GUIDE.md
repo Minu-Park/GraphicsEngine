@@ -41,6 +41,7 @@ Focused test targets are:
 | Growing range sources | While the resource count cycles 1-6, switch tabs, hover every page, and change Range2D color settings; then switch to Surface3D and select Intensity and Confidence coloring. | No crash when settings change during growth or shrink. Hover reads the displayed page. In Surface3D, the moving stripe is black and the color range follows the unmasked values. |
 | 12 MP range stream | Run from a Release build. Switch between Range2D, Surface3D, and PointCloud3D, and rotate or hover the 3D view while frames continue. | No crash, stale geometry, or NaN band left behind. Every 10th frame the moving NaN band leaves a hole in the surface. Surface3D stays interactive. PointCloud3D stays interactive while the cloud builds on a worker; the previous cloud remains until the next one is ready, and switching into PointCloud3D shows "Building point cloud..." only until the first cloud appears (`GE-39`). |
 | Point cloud restart | Select FirstFrame color range, start, stop, and start again at least twice. | Each start re-pins the color range to the new Z offset instead of saturating. |
+| Offset-origin point cloud | In PointCloud3D, zoom in and rotate while frames continue, first with Point Cloud > Recenter coordinates off, then on, then off again. | Off: the points shake while the camera moves. On: the shaking stops and the camera does not jump. Each switch takes effect without restarting the stream. |
 | LatestOnly fast + slow | Run for at least 10 s, then Stop. | `slow presented` tracks `slow submitted` at 2 Hz. After Stop, `submitted` equals presented + skipped + coalesced + stale + cancelled. Hidden-view `skipped` accounting is covered by `GraphicsEngineFrameRoutingTests`. |
 
 Build `GraphicsEngineLiveHarness` in a Release tree before judging frame rate or responsiveness; an unoptimized test tree (empty `CMAKE_BUILD_TYPE`) is only valid for functional checks.
@@ -78,7 +79,7 @@ python3 tests/perf/compare_perf.py --baseline b1.json b2.json b3.json --candidat
 - Differences with overlapping ranges are reported as `noise`.
 - Any change in output hash fails unless the change intentionally alters output (`--allow-hash-change`).
 
-The default platform is `offscreen` (raster painting, no GL render). VTK stages therefore measure data apply, not GPU rendering. Allocation counts cover C++ `operator new` only: QImage and `malloc()` are excluded, and on Windows only allocations made by the executable are counted. Peak RSS is cumulative for the process. Record macOS, Windows, and Linux reports separately.
+The default platform is `offscreen` (raster painting, no GL render). Qt creates no OpenGL context there, so VTK render calls return without uploading or drawing, and VTK stages measure data apply, not GPU rendering. Options that act only inside the GL render, such as `PointCloudRenderOptions::recenterCoordinates`, cannot be judged from these reports; measure them on the native platform or in a hidden VTK render window. Allocation counts cover C++ `operator new` only: QImage and `malloc()` are excluded, and on Windows only allocations made by the executable are counted. Peak RSS is cumulative for the process. Record macOS, Windows, and Linux reports separately.
 
 #### Cross-platform OpenMP evidence
 

@@ -14,6 +14,7 @@
 #include <vtkPointData.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
+#include <vtkPolyDataMapper.h>
 #include <vtkSmartPointer.h>
 
 #include <array>
@@ -432,6 +433,64 @@ private slots:
         path.setPolyData(polyData);
         QCOMPARE(mapperRange(path.actor())[0], 1.0);
         QCOMPARE(mapperRange(path.actor())[1], 3.0);
+    }
+
+    // GE-46: Recenter coordinates switches VTK's vertex-buffer shift/scale.
+    // VTK keeps a buffer's last automatic shift/scale after the method is
+    // disabled, so each switch must also move owned coordinates to a new array.
+    void pointCloudRecenteringSwitchesVertexBufferMode()
+    {
+        PointCloudRenderPath path;
+        PointCloudData cloud;
+        cloud.xyz = {1.0e6F, 0.0F, 0.0F, 1.0e6F + 1.0F, 0.0F, 1.0F};
+        path.setPointCloud(cloud);
+        auto* mapper = vtkPolyDataMapper::SafeDownCast(path.actor()->GetMapper());
+        QVERIFY(mapper != nullptr);
+        const auto method = [mapper]() { return mapper->GetVBOShiftScaleMethod(); };
+        const auto coordinates = [&path]()
+        {
+            return vtkSmartPointer<vtkDataArray>(path.polyData()->GetPoints()->GetData());
+        };
+        QCOMPARE(method(), static_cast<int>(vtkPolyDataMapper::DISABLE_SHIFT_SCALE));
+
+        PointCloudRenderOptions options = path.renderOptions();
+        const vtkSmartPointer<vtkDataArray> original = coordinates();
+        options.pointSize = 3.0;
+        path.setRenderOptions(options);
+        QCOMPARE(coordinates().Get(), original.Get()); // other options keep the buffer
+
+        options.recenterCoordinates = true;
+        path.setRenderOptions(options);
+        QCOMPARE(method(), static_cast<int>(vtkPolyDataMapper::AUTO_SHIFT_SCALE));
+        const vtkSmartPointer<vtkDataArray> recentered = coordinates();
+        QVERIFY(recentered.Get() != original.Get());
+        double point[3]{};
+        path.polyData()->GetPoint(1, point);
+        QCOMPARE(point[0], 1.0e6 + 1.0);
+
+        path.setPointCloud(cloud); // the mode holds across live frames
+        QCOMPARE(method(), static_cast<int>(vtkPolyDataMapper::AUTO_SHIFT_SCALE));
+        QCOMPARE(coordinates().Get(), recentered.Get());
+
+        options.recenterCoordinates = false;
+        path.setRenderOptions(options);
+        QCOMPARE(method(), static_cast<int>(vtkPolyDataMapper::DISABLE_SHIFT_SCALE));
+        QVERIFY(coordinates().Get() != recentered.Get());
+
+        // External geometry is not rebound; it is re-uploaded once instead.
+        auto points = vtkSmartPointer<vtkPoints>::New();
+        points->InsertNextPoint(1.0e6, 0.0, 0.0);
+        points->InsertNextPoint(1.0e6 + 1.0, 0.0, 1.0);
+        auto polyData = vtkSmartPointer<vtkPolyData>::New();
+        polyData->SetPoints(points);
+        path.setPolyData(polyData);
+        const vtkMTimeType uploadedAt = points->GetData()->GetMTime();
+        options.recenterCoordinates = true;
+        path.setRenderOptions(options);
+        QCOMPARE(method(), static_cast<int>(vtkPolyDataMapper::AUTO_SHIFT_SCALE));
+        QCOMPARE(path.polyData(), polyData.Get());
+        QCOMPARE(path.polyData()->GetPoints()->GetData(), points->GetData());
+        QVERIFY(points->GetData()->GetMTime() > uploadedAt);
     }
 };
 

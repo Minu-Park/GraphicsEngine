@@ -89,6 +89,8 @@ enum class Scenario
     RangeSources,
     /** GE-34: each run clears the view and streams a point cloud at a new Z offset. */
     PointCloudRestart,
+    /** GE-46: a live point cloud about 10^6 units from the origin, for Recenter coordinates. */
+    OffsetOriginCloud,
     /** GE-37/GE-43: one 12 MP range resource whose invalid pattern changes every 10th frame. */
     LargeRange,
     /** GE-31: one LatestOnly source refills continuously while another updates at 2 Hz. */
@@ -99,6 +101,9 @@ constexpr int kRangeWidth = 320;
 constexpr int kRangeHeight = 240;
 constexpr int kMaxRangeSources = 6;
 constexpr int kCloudSide = 200;
+constexpr double kOffsetOrigin = 1.0e6;
+/** Grid pitch that float32 stores exactly near kOffsetOrigin, where its spacing is 1/16. */
+constexpr double kOffsetCloudPitch = 0.125;
 constexpr int kLargeRangeWidth = 4000;
 constexpr int kLargeRangeHeight = 3000;
 
@@ -186,6 +191,28 @@ PointCloudData makePointCloud(const double zOffset, const std::uint64_t frameInd
             cloud.xyz.push_back(static_cast<float>(y));
             cloud.xyz.push_back(static_cast<float>(
                 zOffset + 20.0 * std::sin(x * 0.06 + phase) * std::cos(y * 0.06)));
+        }
+    }
+    return cloud;
+}
+
+/**
+ * Grid whose X and Y start at kOffsetOrigin. Those coordinates are exact in
+ * float32, so points that shake while the camera moves show render jitter,
+ * not quantized data. Z is a slow wave so every frame is a new upload.
+ */
+PointCloudData makeOffsetOriginCloud(const std::uint64_t frameIndex)
+{
+    PointCloudData cloud;
+    cloud.xyz.reserve(static_cast<std::size_t>(kCloudSide) * kCloudSide * 3U);
+    const double phase = static_cast<double>(frameIndex) * 0.05;
+    for (int y = 0; y < kCloudSide; ++y)
+    {
+        for (int x = 0; x < kCloudSide; ++x)
+        {
+            cloud.xyz.push_back(static_cast<float>(kOffsetOrigin + x * kOffsetCloudPitch));
+            cloud.xyz.push_back(static_cast<float>(kOffsetOrigin + y * kOffsetCloudPitch));
+            cloud.xyz.push_back(static_cast<float>(2.0 * std::sin(x * 0.06 + phase) * std::cos(y * 0.06)));
         }
     }
     return cloud;
@@ -326,6 +353,7 @@ public:
         m_multiButton = new QPushButton(QStringLiteral("Three 2D sources"), panel);
         m_rangeButton = new QPushButton(QStringLiteral("Growing range sources"), panel);
         m_cloudButton = new QPushButton(QStringLiteral("Point cloud restart"), panel);
+        m_offsetCloudButton = new QPushButton(QStringLiteral("Offset-origin point cloud"), panel);
         m_largeRangeButton = new QPushButton(QStringLiteral("12 MP range stream"), panel);
         m_fairnessButton = new QPushButton(QStringLiteral("LatestOnly fast + slow"), panel);
         m_stopButton = new QPushButton(QStringLiteral("Stop"), panel);
@@ -335,6 +363,7 @@ public:
         side->addWidget(m_multiButton);
         side->addWidget(m_rangeButton);
         side->addWidget(m_cloudButton);
+        side->addWidget(m_offsetCloudButton);
         side->addWidget(m_largeRangeButton);
         side->addWidget(m_fairnessButton);
         side->addWidget(m_stopButton);
@@ -355,6 +384,9 @@ public:
                 "10th frame and changes the surface topology.\n\n"
                 "Point cloud restart clears the view and raises Z by 100 on every start. With "
                 "FirstFrame color range, each start must re-pin the colors.\n\n"
+                "Offset-origin point cloud streams a grid 10^6 units from the origin. In "
+                "PointCloud3D, zoom in and rotate: with Point Cloud > Recenter coordinates off "
+                "the points shake; turning it on must stop the shaking without moving the camera.\n\n"
                 "LatestOnly fast + slow floods one source while the other updates at 2 Hz; "
                 "the slow source must still be presented at 2 Hz. Status shows every "
                 "ingress outcome (presented, skipped, coalesced, stale, cancelled)."),
@@ -382,6 +414,10 @@ public:
         connect(m_cloudButton, &QPushButton::clicked, this, [this]()
         {
             start(Scenario::PointCloudRestart);
+        });
+        connect(m_offsetCloudButton, &QPushButton::clicked, this, [this]()
+        {
+            start(Scenario::OffsetOriginCloud);
         });
         connect(m_largeRangeButton, &QPushButton::clicked, this, [this]()
         {
@@ -468,6 +504,10 @@ private:
             m_engine->clearData();
             ++m_cloudRun;
             break;
+        case Scenario::OffsetOriginCloud:
+            // Start from an empty view so the camera fits the distant cloud.
+            m_engine->clearData();
+            break;
         case Scenario::None:
             return;
         }
@@ -492,6 +532,9 @@ private:
                 break;
             case Scenario::PointCloudRestart:
                 runPointCloud(static_cast<double>(m_cloudRun) * 100.0);
+                break;
+            case Scenario::OffsetOriginCloud:
+                runOffsetOriginCloud();
                 break;
             case Scenario::LargeRange:
                 runLargeRange();
@@ -529,6 +572,7 @@ private:
         m_multiButton->setEnabled(!running);
         m_rangeButton->setEnabled(!running);
         m_cloudButton->setEnabled(!running);
+        m_offsetCloudButton->setEnabled(!running);
         m_largeRangeButton->setEnabled(!running);
         m_fairnessButton->setEnabled(!running);
         m_stopButton->setEnabled(running);
@@ -591,6 +635,27 @@ private:
             presentation.payload.metadata.frameIndex = index + 1U;
             presentation.payload.addPointCloud(
                 "cloud", makePointCloud(zOffset, index), "Point cloud");
+            m_submitted.fetch_add(1);
+            if (!m_engine->submitPresentation(
+                std::move(presentation), GraphicsPresentationPolicy::Strict))
+            {
+                break;
+            }
+            ++index;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    }
+
+    void runOffsetOriginCloud()
+    {
+        std::uint64_t index = 0;
+        while (!m_stop.load())
+        {
+            GraphicsPresentationFrame presentation;
+            presentation.frameSequence = index + 1U;
+            presentation.payload.metadata.frameIndex = index + 1U;
+            presentation.payload.addPointCloud(
+                "cloud", makeOffsetOriginCloud(index), "Offset-origin point cloud");
             m_submitted.fetch_add(1);
             if (!m_engine->submitPresentation(
                 std::move(presentation), GraphicsPresentationPolicy::Strict))
@@ -778,6 +843,10 @@ private:
             name = QStringLiteral("Point cloud run %1").arg(m_cloudRun);
             detail = QStringLiteral("\nZ offset %1").arg(m_cloudRun * 100);
             break;
+        case Scenario::OffsetOriginCloud:
+            name = QStringLiteral("Offset-origin point cloud");
+            detail = QStringLiteral("\nX/Y origin %1").arg(kOffsetOrigin, 0, 'g', 3);
+            break;
         case Scenario::LatestOnlyFairness:
             name = QStringLiteral("LatestOnly fast + slow");
             detail = QStringLiteral("\nfast presented %1\nslow presented %2 of %3")
@@ -808,6 +877,7 @@ private:
     QPushButton* m_multiButton = nullptr;
     QPushButton* m_rangeButton = nullptr;
     QPushButton* m_cloudButton = nullptr;
+    QPushButton* m_offsetCloudButton = nullptr;
     QPushButton* m_largeRangeButton = nullptr;
     QPushButton* m_fairnessButton = nullptr;
     QPushButton* m_stopButton = nullptr;

@@ -217,6 +217,14 @@ struct PointCloudRenderOptions : ColorMappingSettings
     double opacity = 1.0;
     bool renderPointsAsSpheres = false;
     bool lighting = false;
+    /**
+     * Recenters and rescales point coordinates before GPU upload (VTK vertex
+     * buffer shift/scale), so a cloud far from the origin does not jitter
+     * when the camera moves. Off by default: every uploaded frame then also
+     * pays a bounds scan and a coordinate conversion on the GUI thread.
+     * Surface3D always recenters.
+     */
+    bool recenterCoordinates = false;
 };
 
 struct RangeImageDisplayOptions : ColorMappingSettings

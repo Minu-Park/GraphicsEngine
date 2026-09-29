@@ -58,9 +58,9 @@ PointCloudRenderPath::PointCloudRenderPath()
     m_mapper->SetInputData(m_data);
     m_mapper->SetLookupTable(m_lookupTable);
     m_mapper->UseLookupTableScalarRangeOn();
-    // Shift/scale stays disabled for now (GE-46 decision pending): VTK's
-    // automatic mode scans the cloud bounds on every upload, about +6 ms per
-    // 12 MP frame on the GUI thread, in exchange for no jitter far from the origin.
+    // Shift/scale follows PointCloudRenderOptions::recenterCoordinates, which
+    // is off by default: VTK's automatic mode rescans and converts the
+    // coordinates of every uploaded frame on the GUI thread (GE-46).
     m_mapper->SetVBOShiftScaleMethod(vtkPolyDataMapper::DISABLE_SHIFT_SCALE);
     m_mapper->InterpolateScalarsBeforeMappingOff();
 
@@ -143,10 +143,15 @@ void PointCloudRenderPath::setRenderOptions(const PointCloudRenderOptions& optio
         || m_renderOptions.rainbowRanges != options.rainbowRanges
         || m_renderOptions.colorMode != options.colorMode
         || m_renderOptions.scalarSource != options.scalarSource;
+    const bool recenteringChanged = m_renderOptions.recenterCoordinates != options.recenterCoordinates;
     m_renderOptions = options;
     if (scalarPolicyChanged)
     {
         m_hasPinnedScalarRange = false;
+    }
+    if (recenteringChanged)
+    {
+        applyCoordinateRecentering();
     }
     refreshLookupTable();
     applyActorOptions();
@@ -353,6 +358,40 @@ void PointCloudRenderPath::refreshLookupTable()
     }
 
     fillRainbowLookupTable(*m_lookupTable);
+}
+
+void PointCloudRenderPath::applyCoordinateRecentering()
+{
+    m_mapper->SetVBOShiftScaleMethod(m_renderOptions.recenterCoordinates
+                                         ? vtkPolyDataMapper::AUTO_SHIFT_SCALE
+                                         : vtkPolyDataMapper::DISABLE_SHIFT_SCALE);
+    if (!m_usingExternalPolyData)
+    {
+        // VTK re-uploads a vertex buffer only when its array changes, and a
+        // buffer keeps its last automatic shift/scale after the method is
+        // disabled, so it would keep converting every frame. A new array gets
+        // a new buffer in the requested mode at the next render.
+        auto coordinates = vtkSmartPointer<vtkFloatArray>::New();
+        coordinates->SetName("XYZ");
+        coordinates->SetNumberOfComponents(3);
+        if (!m_xyz.empty())
+        {
+            coordinates->SetArray(m_xyz.data(), static_cast<vtkIdType>(m_xyz.size()), 1);
+        }
+        m_coordinates = coordinates;
+        m_points->SetData(m_coordinates);
+        m_points->Modified();
+        return;
+    }
+
+    // External geometry is static, so one re-upload applies the new mode.
+    // After switching off, its buffer keeps the last shift/scale, which still
+    // renders correctly.
+    vtkPoints* points = m_data != nullptr ? m_data->GetPoints() : nullptr;
+    if (points != nullptr && points->GetData() != nullptr)
+    {
+        points->GetData()->Modified();
+    }
 }
 
 void PointCloudRenderPath::applyActorOptions()
