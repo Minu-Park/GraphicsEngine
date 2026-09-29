@@ -94,6 +94,202 @@ enum class GraphicsImageBitAlignment
     MostSignificant
 };
 
+/** @brief Pixel layout family of a GraphicsImagePixelFormat. */
+enum class GraphicsImagePixelFamily : std::uint8_t
+{
+    Unknown,
+    Mono,
+    Binary,
+    Rgb,
+    YCbCr422,
+    Bayer,
+    BiColor,
+    Raw,
+    Jpeg
+};
+
+/** @brief Color-filter phase of a Bayer or BiColor format (the top-left 2x2 cell). */
+enum class GraphicsImageCfaPattern : std::uint8_t
+{
+    None,
+    GR,
+    RG,
+    GB,
+    BG,
+    RGBG,
+    GRGB,
+    BGRG,
+    GBGR
+};
+
+/**
+ * @brief Layout of one GraphicsImagePixelFormat.
+ *
+ * @details The single format table. Validation, decoding, tiling, hover, and
+ *          analysis read their per-format layout from here; policies that only
+ *          some consumers apply (for example which formats honor
+ *          `declaredMonoSourceBits`) stay with those consumers.
+ */
+struct GraphicsImagePixelFormatInfo
+{
+    GraphicsImagePixelFormat format = GraphicsImagePixelFormat::Unknown;
+    /** Display name, for example "Mono 12 Packed". */
+    const char* name = "Unknown";
+    GraphicsImagePixelFamily family = GraphicsImagePixelFamily::Unknown;
+    /** Bits per stored component; 0 for Unknown, Raw, and Jpeg. */
+    std::uint8_t componentBits = 0;
+    /** Stored components per pixel (YCbCr 4:2:2 stores two per pixel). */
+    std::uint8_t componentCount = 0;
+    /** Blue is stored first. */
+    bool bgr = false;
+    /** The fourth component is alpha (RGBX formats pad instead). */
+    bool alpha = false;
+    /** YCbCr 4:2:2 stores Cb before the first luma sample (CbYCrY). */
+    bool cbFirst = false;
+    GraphicsImageCfaPattern cfa = GraphicsImageCfaPattern::None;
+    /** Rows are already a QImage format (Mono8, Mono16, RGB24, BGR24), shown without conversion or tiles. */
+    bool directQImageView = false;
+
+    /** @brief Returns the minimum packed bits per pixel. */
+    [[nodiscard]] constexpr int packedBitsPerPixel() const noexcept
+    {
+        return static_cast<int>(componentBits) * static_cast<int>(componentCount);
+    }
+};
+
+namespace GraphicsImagePixelFormatTable
+{
+using Format = GraphicsImagePixelFormat;
+using Family = GraphicsImagePixelFamily;
+using Cfa = GraphicsImageCfaPattern;
+using Info = GraphicsImagePixelFormatInfo;
+
+constexpr Info none(const Format format, const char* name, const Family family) noexcept
+{
+    return {format, name, family};
+}
+constexpr Info mono(const Format format, const char* name, const std::uint8_t bits,
+                    const bool direct = false) noexcept
+{
+    return {format, name, Family::Mono, bits, 1U, false, false, false, Cfa::None, direct};
+}
+constexpr Info rgb(const Format format, const char* name, const std::uint8_t bits,
+                   const std::uint8_t count, const bool bgr, const bool alpha,
+                   const bool direct = false) noexcept
+{
+    return {format, name, Family::Rgb, bits, count, bgr, alpha, false, Cfa::None, direct};
+}
+constexpr Info cfa(const Format format, const char* name, const Family family,
+                   const std::uint8_t bits, const Cfa pattern) noexcept
+{
+    return {format, name, family, bits, 1U, false, false, false, pattern, false};
+}
+
+/** Indexed by the GraphicsImagePixelFormat value. */
+inline constexpr Info kFormats[] = {
+    none(Format::Unknown, "Unknown", Family::Unknown),
+    mono(Format::Mono8, "Mono 8", 8U, true),
+    mono(Format::Mono10Packed, "Mono 10 Packed", 10U),
+    mono(Format::Mono12Packed, "Mono 12 Packed", 12U),
+    mono(Format::Mono14Packed, "Mono 14 Packed", 14U),
+    mono(Format::Mono16, "Mono 16", 16U, true),
+    mono(Format::Mono32, "Mono 32", 32U),
+    {Format::Binary, "Binary", Family::Binary, 1U, 1U},
+    rgb(Format::RGB24, "RGB 24", 8U, 3U, false, false, true),
+    rgb(Format::BGR24, "BGR 24", 8U, 3U, true, false, true),
+    {Format::YCbCr422_8, "YCbCr 422 8", Family::YCbCr422, 8U, 2U},
+    {Format::YCbCr422_8_CbYCrY, "YCbCr 422 CbYCrY 8", Family::YCbCr422, 8U, 2U, false, false, true},
+    rgb(Format::RGBA32, "RGBA 32", 8U, 4U, false, true),
+    // RGB30 is stored like RGB10Packed: three packed 10-bit components.
+    rgb(Format::RGB30, "RGB 30", 10U, 3U, false, false),
+    rgb(Format::RGB48, "RGB 48", 16U, 3U, false, false),
+    rgb(Format::BGR48, "BGR 48", 16U, 3U, true, false),
+    rgb(Format::RGB10Packed, "RGB 10 Packed", 10U, 3U, false, false),
+    rgb(Format::RGB12Packed, "RGB 12 Packed", 12U, 3U, false, false),
+    rgb(Format::RGB14Packed, "RGB 14 Packed", 14U, 3U, false, false),
+    rgb(Format::BGR10Packed, "BGR 10 Packed", 10U, 3U, true, false),
+    rgb(Format::BGR12Packed, "BGR 12 Packed", 12U, 3U, true, false),
+    rgb(Format::BGR14Packed, "BGR 14 Packed", 14U, 3U, true, false),
+    rgb(Format::RGBA10Packed, "RGBA 10 Packed", 10U, 4U, false, true),
+    rgb(Format::RGBA12Packed, "RGBA 12 Packed", 12U, 4U, false, true),
+    rgb(Format::RGBA14Packed, "RGBA 14 Packed", 14U, 4U, false, true),
+    rgb(Format::RGBA64, "RGBA 64", 16U, 4U, false, true),
+    rgb(Format::BGRA32, "BGRA 32", 8U, 4U, true, true),
+    rgb(Format::BGRA10Packed, "BGRA 10 Packed", 10U, 4U, true, true),
+    rgb(Format::BGRA12Packed, "BGRA 12 Packed", 12U, 4U, true, true),
+    rgb(Format::BGRA14Packed, "BGRA 14 Packed", 14U, 4U, true, true),
+    rgb(Format::BGRA64, "BGRA 64", 16U, 4U, true, true),
+    rgb(Format::RGBX32, "RGBX 32", 8U, 4U, false, false),
+    rgb(Format::RGBX10Packed, "RGBX 10 Packed", 10U, 4U, false, false),
+    rgb(Format::RGBX12Packed, "RGBX 12 Packed", 12U, 4U, false, false),
+    rgb(Format::RGBX14Packed, "RGBX 14 Packed", 14U, 4U, false, false),
+    rgb(Format::RGBX64, "RGBX 64", 16U, 4U, false, false),
+    cfa(Format::BayerGR8, "Bayer GR 8", Family::Bayer, 8U, Cfa::GR),
+    cfa(Format::BayerGR10, "Bayer GR 10", Family::Bayer, 10U, Cfa::GR),
+    cfa(Format::BayerGR12, "Bayer GR 12", Family::Bayer, 12U, Cfa::GR),
+    cfa(Format::BayerGR14, "Bayer GR 14", Family::Bayer, 14U, Cfa::GR),
+    cfa(Format::BayerGR16, "Bayer GR 16", Family::Bayer, 16U, Cfa::GR),
+    cfa(Format::BayerRG8, "Bayer RG 8", Family::Bayer, 8U, Cfa::RG),
+    cfa(Format::BayerRG10, "Bayer RG 10", Family::Bayer, 10U, Cfa::RG),
+    cfa(Format::BayerRG12, "Bayer RG 12", Family::Bayer, 12U, Cfa::RG),
+    cfa(Format::BayerRG14, "Bayer RG 14", Family::Bayer, 14U, Cfa::RG),
+    cfa(Format::BayerRG16, "Bayer RG 16", Family::Bayer, 16U, Cfa::RG),
+    cfa(Format::BayerGB8, "Bayer GB 8", Family::Bayer, 8U, Cfa::GB),
+    cfa(Format::BayerGB10, "Bayer GB 10", Family::Bayer, 10U, Cfa::GB),
+    cfa(Format::BayerGB12, "Bayer GB 12", Family::Bayer, 12U, Cfa::GB),
+    cfa(Format::BayerGB14, "Bayer GB 14", Family::Bayer, 14U, Cfa::GB),
+    cfa(Format::BayerGB16, "Bayer GB 16", Family::Bayer, 16U, Cfa::GB),
+    cfa(Format::BayerBG8, "Bayer BG 8", Family::Bayer, 8U, Cfa::BG),
+    cfa(Format::BayerBG10, "Bayer BG 10", Family::Bayer, 10U, Cfa::BG),
+    cfa(Format::BayerBG12, "Bayer BG 12", Family::Bayer, 12U, Cfa::BG),
+    cfa(Format::BayerBG14, "Bayer BG 14", Family::Bayer, 14U, Cfa::BG),
+    cfa(Format::BayerBG16, "Bayer BG 16", Family::Bayer, 16U, Cfa::BG),
+    cfa(Format::BiColorRGBG8, "BiColor RGBG 8", Family::BiColor, 8U, Cfa::RGBG),
+    cfa(Format::BiColorRGBG10, "BiColor RGBG 10", Family::BiColor, 10U, Cfa::RGBG),
+    cfa(Format::BiColorRGBG12, "BiColor RGBG 12", Family::BiColor, 12U, Cfa::RGBG),
+    cfa(Format::BiColorGRGB8, "BiColor GRGB 8", Family::BiColor, 8U, Cfa::GRGB),
+    cfa(Format::BiColorGRGB10, "BiColor GRGB 10", Family::BiColor, 10U, Cfa::GRGB),
+    cfa(Format::BiColorGRGB12, "BiColor GRGB 12", Family::BiColor, 12U, Cfa::GRGB),
+    cfa(Format::BiColorBGRG8, "BiColor BGRG 8", Family::BiColor, 8U, Cfa::BGRG),
+    cfa(Format::BiColorBGRG10, "BiColor BGRG 10", Family::BiColor, 10U, Cfa::BGRG),
+    cfa(Format::BiColorBGRG12, "BiColor BGRG 12", Family::BiColor, 12U, Cfa::BGRG),
+    cfa(Format::BiColorGBGR8, "BiColor GBGR 8", Family::BiColor, 8U, Cfa::GBGR),
+    cfa(Format::BiColorGBGR10, "BiColor GBGR 10", Family::BiColor, 10U, Cfa::GBGR),
+    cfa(Format::BiColorGBGR12, "BiColor GBGR 12", Family::BiColor, 12U, Cfa::GBGR),
+    none(Format::Raw, "Raw", Family::Raw),
+    none(Format::Jpeg, "JPEG", Family::Jpeg),
+};
+
+inline constexpr std::size_t kFormatCount = sizeof(kFormats) / sizeof(kFormats[0]);
+
+constexpr bool isIndexedByFormat() noexcept
+{
+    for (std::size_t index = 0; index < kFormatCount; ++index)
+    {
+        if (static_cast<std::size_t>(kFormats[index].format) != index)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Scene files persist the enum ordinal and accept values up to Jpeg.
+static_assert(kFormatCount == static_cast<std::size_t>(Format::Jpeg) + 1U,
+              "every GraphicsImagePixelFormat needs one table entry");
+static_assert(isIndexedByFormat(), "table entries must follow the enum order");
+}
+
+/** @brief Returns the layout of @p format; out-of-range values describe Unknown. */
+[[nodiscard]] constexpr const GraphicsImagePixelFormatInfo& graphicsImagePixelFormatInfo(
+    const GraphicsImagePixelFormat format) noexcept
+{
+    const auto index = static_cast<std::size_t>(format);
+    return index < GraphicsImagePixelFormatTable::kFormatCount
+        ? GraphicsImagePixelFormatTable::kFormats[index]
+        : GraphicsImagePixelFormatTable::kFormats[0];
+}
+
 namespace GraphicsImageValidation
 {
 /**
@@ -105,104 +301,13 @@ namespace GraphicsImageValidation
 [[nodiscard]] constexpr int packedBitsPerPixel(
     const GraphicsImagePixelFormat format) noexcept
 {
-    switch (format)
-    {
-    case GraphicsImagePixelFormat::Mono8:
-    case GraphicsImagePixelFormat::BayerGR8:
-    case GraphicsImagePixelFormat::BayerRG8:
-    case GraphicsImagePixelFormat::BayerGB8:
-    case GraphicsImagePixelFormat::BayerBG8:
-    case GraphicsImagePixelFormat::BiColorRGBG8:
-    case GraphicsImagePixelFormat::BiColorGRGB8:
-    case GraphicsImagePixelFormat::BiColorBGRG8:
-    case GraphicsImagePixelFormat::BiColorGBGR8:
-        return 8;
-    case GraphicsImagePixelFormat::Mono10Packed:
-    case GraphicsImagePixelFormat::BayerGR10:
-    case GraphicsImagePixelFormat::BayerRG10:
-    case GraphicsImagePixelFormat::BayerGB10:
-    case GraphicsImagePixelFormat::BayerBG10:
-    case GraphicsImagePixelFormat::BiColorRGBG10:
-    case GraphicsImagePixelFormat::BiColorGRGB10:
-    case GraphicsImagePixelFormat::BiColorBGRG10:
-    case GraphicsImagePixelFormat::BiColorGBGR10:
-        return 10;
-    case GraphicsImagePixelFormat::Mono12Packed:
-    case GraphicsImagePixelFormat::BayerGR12:
-    case GraphicsImagePixelFormat::BayerRG12:
-    case GraphicsImagePixelFormat::BayerGB12:
-    case GraphicsImagePixelFormat::BayerBG12:
-    case GraphicsImagePixelFormat::BiColorRGBG12:
-    case GraphicsImagePixelFormat::BiColorGRGB12:
-    case GraphicsImagePixelFormat::BiColorBGRG12:
-    case GraphicsImagePixelFormat::BiColorGBGR12:
-        return 12;
-    case GraphicsImagePixelFormat::Mono14Packed:
-    case GraphicsImagePixelFormat::BayerGR14:
-    case GraphicsImagePixelFormat::BayerRG14:
-    case GraphicsImagePixelFormat::BayerGB14:
-    case GraphicsImagePixelFormat::BayerBG14:
-        return 14;
-    case GraphicsImagePixelFormat::Mono16:
-    case GraphicsImagePixelFormat::BayerGR16:
-    case GraphicsImagePixelFormat::BayerRG16:
-    case GraphicsImagePixelFormat::BayerGB16:
-    case GraphicsImagePixelFormat::BayerBG16:
-    case GraphicsImagePixelFormat::YCbCr422_8:
-    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY:
-        return 16;
-    case GraphicsImagePixelFormat::Mono32:
-    case GraphicsImagePixelFormat::RGBA32:
-    case GraphicsImagePixelFormat::BGRA32:
-    case GraphicsImagePixelFormat::RGBX32:
-        return 32;
-    case GraphicsImagePixelFormat::RGB24:
-    case GraphicsImagePixelFormat::BGR24:
-        return 24;
-    case GraphicsImagePixelFormat::RGB30:
-    case GraphicsImagePixelFormat::RGB10Packed:
-    case GraphicsImagePixelFormat::BGR10Packed:
-        return 30;
-    case GraphicsImagePixelFormat::RGB48:
-    case GraphicsImagePixelFormat::BGR48:
-        return 48;
-    case GraphicsImagePixelFormat::RGB12Packed:
-    case GraphicsImagePixelFormat::BGR12Packed:
-        return 36;
-    case GraphicsImagePixelFormat::RGB14Packed:
-    case GraphicsImagePixelFormat::BGR14Packed:
-        return 42;
-    case GraphicsImagePixelFormat::RGBA10Packed:
-    case GraphicsImagePixelFormat::BGRA10Packed:
-    case GraphicsImagePixelFormat::RGBX10Packed:
-        return 40;
-    case GraphicsImagePixelFormat::RGBA12Packed:
-    case GraphicsImagePixelFormat::BGRA12Packed:
-    case GraphicsImagePixelFormat::RGBX12Packed:
-        return 48;
-    case GraphicsImagePixelFormat::RGBA14Packed:
-    case GraphicsImagePixelFormat::BGRA14Packed:
-    case GraphicsImagePixelFormat::RGBX14Packed:
-        return 56;
-    case GraphicsImagePixelFormat::RGBA64:
-    case GraphicsImagePixelFormat::BGRA64:
-    case GraphicsImagePixelFormat::RGBX64:
-        return 64;
-    case GraphicsImagePixelFormat::Binary:
-        return 1;
-    case GraphicsImagePixelFormat::Unknown:
-    case GraphicsImagePixelFormat::Raw:
-    case GraphicsImagePixelFormat::Jpeg:
-        return 0;
-    }
-    return 0;
+    return graphicsImagePixelFormatInfo(format).packedBitsPerPixel();
 }
 
 [[nodiscard]] constexpr bool requiresEvenWidth(
     const GraphicsImagePixelFormat format) noexcept
 {
-    return format == GraphicsImagePixelFormat::YCbCr422_8
-        || format == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY;
+    return graphicsImagePixelFormatInfo(format).family == GraphicsImagePixelFamily::YCbCr422;
 }
 
 [[nodiscard]] constexpr std::size_t minimumRowBytes(

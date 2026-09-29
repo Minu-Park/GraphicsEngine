@@ -607,81 +607,18 @@ struct NativeImageFormatInfo
 [[nodiscard]] NativeImageFormatInfo nativeImageFormatInfo(
     const GraphicsImagePixelFormat format) noexcept
 {
-    switch (format)
-    {
-    case GraphicsImagePixelFormat::Mono8: return {8, 1, false, false, true};
-    case GraphicsImagePixelFormat::Mono10Packed: return {10, 1, false, false, true};
-    case GraphicsImagePixelFormat::Mono12Packed: return {12, 1, false, false, true};
-    case GraphicsImagePixelFormat::Mono14Packed: return {14, 1, false, false, true};
-    case GraphicsImagePixelFormat::Mono16: return {16, 1, false, false, true};
-    case GraphicsImagePixelFormat::Mono32: return {32, 1, false, false, true};
-    case GraphicsImagePixelFormat::Binary: return {1, 1, false, false, true};
-    case GraphicsImagePixelFormat::RGB24: return {8, 3};
-    case GraphicsImagePixelFormat::BGR24: return {8, 3, true};
-    case GraphicsImagePixelFormat::RGBA32: return {8, 4, false, true};
-    case GraphicsImagePixelFormat::BGRA32: return {8, 4, true, true};
-    case GraphicsImagePixelFormat::RGBX32: return {8, 4};
-    case GraphicsImagePixelFormat::RGB30:
-    case GraphicsImagePixelFormat::RGB10Packed: return {10, 3};
-    case GraphicsImagePixelFormat::BGR10Packed: return {10, 3, true};
-    case GraphicsImagePixelFormat::RGB12Packed: return {12, 3};
-    case GraphicsImagePixelFormat::BGR12Packed: return {12, 3, true};
-    case GraphicsImagePixelFormat::RGB14Packed: return {14, 3};
-    case GraphicsImagePixelFormat::BGR14Packed: return {14, 3, true};
-    case GraphicsImagePixelFormat::RGBA10Packed: return {10, 4, false, true};
-    case GraphicsImagePixelFormat::RGBX10Packed: return {10, 4};
-    case GraphicsImagePixelFormat::BGRA10Packed: return {10, 4, true, true};
-    case GraphicsImagePixelFormat::RGBA12Packed: return {12, 4, false, true};
-    case GraphicsImagePixelFormat::RGBX12Packed: return {12, 4};
-    case GraphicsImagePixelFormat::BGRA12Packed: return {12, 4, true, true};
-    case GraphicsImagePixelFormat::RGBA14Packed: return {14, 4, false, true};
-    case GraphicsImagePixelFormat::RGBX14Packed: return {14, 4};
-    case GraphicsImagePixelFormat::BGRA14Packed: return {14, 4, true, true};
-    case GraphicsImagePixelFormat::RGB48: return {16, 3};
-    case GraphicsImagePixelFormat::BGR48: return {16, 3, true};
-    case GraphicsImagePixelFormat::RGBA64: return {16, 4, false, true};
-    case GraphicsImagePixelFormat::RGBX64: return {16, 4};
-    case GraphicsImagePixelFormat::BGRA64: return {16, 4, true, true};
-    case GraphicsImagePixelFormat::YCbCr422_8:
-    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY: return {8, 2, false, false, false, false, false, true};
-    case GraphicsImagePixelFormat::BayerGR8:
-    case GraphicsImagePixelFormat::BayerRG8:
-    case GraphicsImagePixelFormat::BayerGB8:
-    case GraphicsImagePixelFormat::BayerBG8: return {8, 1, false, false, false, true};
-    case GraphicsImagePixelFormat::BayerGR10:
-    case GraphicsImagePixelFormat::BayerRG10:
-    case GraphicsImagePixelFormat::BayerGB10:
-    case GraphicsImagePixelFormat::BayerBG10: return {10, 1, false, false, false, true};
-    case GraphicsImagePixelFormat::BayerGR12:
-    case GraphicsImagePixelFormat::BayerRG12:
-    case GraphicsImagePixelFormat::BayerGB12:
-    case GraphicsImagePixelFormat::BayerBG12: return {12, 1, false, false, false, true};
-    case GraphicsImagePixelFormat::BayerGR14:
-    case GraphicsImagePixelFormat::BayerRG14:
-    case GraphicsImagePixelFormat::BayerGB14:
-    case GraphicsImagePixelFormat::BayerBG14: return {14, 1, false, false, false, true};
-    case GraphicsImagePixelFormat::BayerGR16:
-    case GraphicsImagePixelFormat::BayerRG16:
-    case GraphicsImagePixelFormat::BayerGB16:
-    case GraphicsImagePixelFormat::BayerBG16: return {16, 1, false, false, false, true};
-    case GraphicsImagePixelFormat::BiColorRGBG8:
-    case GraphicsImagePixelFormat::BiColorGRGB8:
-    case GraphicsImagePixelFormat::BiColorBGRG8:
-    case GraphicsImagePixelFormat::BiColorGBGR8: return {8, 1, false, false, false, false, true};
-    case GraphicsImagePixelFormat::BiColorRGBG10:
-    case GraphicsImagePixelFormat::BiColorGRGB10:
-    case GraphicsImagePixelFormat::BiColorBGRG10:
-    case GraphicsImagePixelFormat::BiColorGBGR10: return {10, 1, false, false, false, false, true};
-    case GraphicsImagePixelFormat::BiColorRGBG12:
-    case GraphicsImagePixelFormat::BiColorGRGB12:
-    case GraphicsImagePixelFormat::BiColorBGRG12:
-    case GraphicsImagePixelFormat::BiColorGBGR12: return {12, 1, false, false, false, false, true};
-    case GraphicsImagePixelFormat::Unknown:
-    case GraphicsImagePixelFormat::Raw:
-    case GraphicsImagePixelFormat::Jpeg:
-        return {};
-    }
-    return {};
+    const GraphicsImagePixelFormatInfo& info = graphicsImagePixelFormatInfo(format);
+    NativeImageFormatInfo layout;
+    layout.componentBits = info.componentBits;
+    layout.componentCount = info.componentCount;
+    layout.bgr = info.bgr;
+    layout.alpha = info.alpha;
+    layout.monochrome = info.family == GraphicsImagePixelFamily::Mono
+        || info.family == GraphicsImagePixelFamily::Binary;
+    layout.bayer = info.family == GraphicsImagePixelFamily::Bayer;
+    layout.biColor = info.family == GraphicsImagePixelFamily::BiColor;
+    layout.ycbcr = info.family == GraphicsImagePixelFamily::YCbCr422;
+    return layout;
 }
 
 /** @brief Resolves the source component bit depth, including widened mono storage. */
@@ -814,7 +751,7 @@ struct NativeImageFormatInfo
 {
     const std::uint8_t* row = image.data()
         + static_cast<std::size_t>(y) * static_cast<std::size_t>(image.stride);
-    const bool cbFirst = image.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY;
+    const bool cbFirst = graphicsImagePixelFormatInfo(image.pixelFormat).cbFirst;
     const int pairOffset = (x & ~1) * 2;
     const int y0 = cbFirst ? row[pairOffset + 1] : row[pairOffset];
     const int cb = cbFirst ? row[pairOffset] : row[pairOffset + 1];
