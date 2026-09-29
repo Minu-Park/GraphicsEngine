@@ -146,9 +146,9 @@ struct FileLoadResult
     GraphicsFrameFileLoadResult frameResult;
 };
 
-[[nodiscard]] bool hasSurfaceMeshData(const std::optional<SurfaceMeshData>& mesh) noexcept
+[[nodiscard]] bool hasSurfaceMeshData(const std::shared_ptr<const SurfaceMeshData>& mesh) noexcept
 {
-    return mesh.has_value();
+    return mesh != nullptr;
 }
 
 [[nodiscard]] VtkViewBackend* createVtkBackend(QWidget* parent)
@@ -304,11 +304,11 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             const auto sourceFrame = m_sourceFrames.constFind(sourceId);
             if (sourceFrame != m_sourceFrames.cend() && sourceFrame->hasImage())
             {
-                m_currentFrame = *sourceFrame;
-                m_sceneState.frameMetadata = m_currentFrame.metadata;
-                m_sceneState.nativeImage = m_currentFrame.images.front().payload;
+                m_currentFrame = std::make_shared<const GraphicsFrame>(*sourceFrame);
+                m_sceneState.frameMetadata = m_currentFrame->metadata;
+                m_sceneState.nativeImage = m_currentFrame->images.front().payload;
                 m_activeFrameResourceId = QString::fromStdString(
-                    m_currentFrame.images.front().descriptor.id);
+                    m_currentFrame->images.front().descriptor.id);
                 m_activeImageResourceId = m_activeFrameResourceId;
             }
             m_cachedFpsText.clear();
@@ -321,11 +321,11 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
         const std::string id = sourceId.toStdString();
         const auto matches = [&id](const auto& resource) { return resource.descriptor.id == id; };
         std::optional<GraphicsDisplayMode> sourceMode;
-        if (std::any_of(m_currentFrame.images.begin(), m_currentFrame.images.end(), matches))
+        if (std::any_of(m_currentFrame->images.begin(), m_currentFrame->images.end(), matches))
         {
             sourceMode = GraphicsDisplayMode::Image2D;
         }
-        else if (std::any_of(m_currentFrame.ranges.begin(), m_currentFrame.ranges.end(), matches))
+        else if (std::any_of(m_currentFrame->ranges.begin(), m_currentFrame->ranges.end(), matches))
         {
             sourceMode = GraphicsDisplayMode::Range2D;
         }
@@ -876,19 +876,19 @@ void GraphicsEngine::setFrame(GraphicsFrame&& frame)
 
 const GraphicsFrame& GraphicsEngine::currentFrame() const noexcept
 {
-    return m_currentFrame;
+    return *m_currentFrame;
 }
 
 bool GraphicsEngine::setActiveFrameResource(const QString& resourceId)
 {
     const std::string id = resourceId.toStdString();
     const auto matches = [&id](const auto& resource) { return resource.descriptor.id == id; };
-    const bool isImage = std::any_of(m_currentFrame.images.begin(), m_currentFrame.images.end(), matches);
-    const bool isRange = std::any_of(m_currentFrame.ranges.begin(), m_currentFrame.ranges.end(), matches);
+    const bool isImage = std::any_of(m_currentFrame->images.begin(), m_currentFrame->images.end(), matches);
+    const bool isRange = std::any_of(m_currentFrame->ranges.begin(), m_currentFrame->ranges.end(), matches);
     const bool isPointCloud = std::any_of(
-        m_currentFrame.pointClouds.begin(), m_currentFrame.pointClouds.end(), matches);
+        m_currentFrame->pointClouds.begin(), m_currentFrame->pointClouds.end(), matches);
     const bool isSurface = std::any_of(
-        m_currentFrame.surfaces.begin(), m_currentFrame.surfaces.end(), matches);
+        m_currentFrame->surfaces.begin(), m_currentFrame->surfaces.end(), matches);
     if (!isImage && !isRange && !isPointCloud && !isSurface) return false;
 
     const GraphicsDisplayMode resourceMode = isImage ? GraphicsDisplayMode::Image2D
@@ -941,7 +941,7 @@ bool GraphicsEngine::setSources(std::vector<GraphicsSourceDescriptor> sources)
     m_presentationQueueChanged.notify_all();
     m_sourceFrames.clear();
     m_namedImagePreviewActive = true;
-    m_currentFrame = {};
+    m_currentFrame = std::make_shared<const GraphicsFrame>();
     QVector<QPair<QString, QString>> backendSources;
     backendSources.reserve(static_cast<qsizetype>(sources.size()));
     for (const GraphicsSourceDescriptor& source : sources)
@@ -981,9 +981,9 @@ bool GraphicsEngine::setPreviewSourceFrame(const QString& sourceId,
     m_imageBackend->setImage(frame.images.front().payload, sourceId, registeredTitle);
     noteViewInput(sourceId.trimmed());
     if (m_imageBackend->activeSource() == sourceId.trimmed()
-        || (m_currentFrame.images.empty() && m_currentFrame.ranges.empty()))
+        || (m_currentFrame->images.empty() && m_currentFrame->ranges.empty()))
     {
-        m_currentFrame = frame;
+        m_currentFrame = std::make_shared<const GraphicsFrame>(frame);
         m_sceneState.frameMetadata = frame.metadata;
         m_sceneState.nativeImage = frame.images.front().payload;
         m_activeFrameResourceId = QString::fromStdString(frame.images.front().descriptor.id);
@@ -997,8 +997,8 @@ bool GraphicsEngine::setPreviewSourceFrame(const QString& sourceId,
 
 void GraphicsEngine::activateFrameResource(const QString& resourceId)
 {
-    if (m_currentFrame.images.empty() && m_currentFrame.ranges.empty()
-        && m_currentFrame.pointClouds.empty() && m_currentFrame.surfaces.empty())
+    if (m_currentFrame->images.empty() && m_currentFrame->ranges.empty()
+        && m_currentFrame->pointClouds.empty() && m_currentFrame->surfaces.empty())
     {
         return;
     }
@@ -1013,10 +1013,10 @@ void GraphicsEngine::activateFrameResource(const QString& resourceId)
         });
         return it == resources.end() ? nullptr : &*it;
     };
-    const GraphicsImageResource* image = findById(m_currentFrame.images);
-    const GraphicsRangeResource* range = findById(m_currentFrame.ranges);
-    const GraphicsPointCloudResource* cloud = findById(m_currentFrame.pointClouds);
-    const GraphicsSurfaceResource* surface = findById(m_currentFrame.surfaces);
+    const GraphicsImageResource* image = findById(m_currentFrame->images);
+    const GraphicsRangeResource* range = findById(m_currentFrame->ranges);
+    const GraphicsPointCloudResource* cloud = findById(m_currentFrame->pointClouds);
+    const GraphicsSurfaceResource* surface = findById(m_currentFrame->surfaces);
     if (image == nullptr && range == nullptr && cloud == nullptr && surface == nullptr)
     {
         return;
@@ -1039,11 +1039,11 @@ void GraphicsEngine::activateFrameResource(const QString& resourceId)
     {
         const std::string& targetId = image->descriptor.registeredResourceId;
         const auto target = std::find_if(
-            m_currentFrame.ranges.begin(), m_currentFrame.ranges.end(), [&targetId](const auto& resource)
+            m_currentFrame->ranges.begin(), m_currentFrame->ranges.end(), [&targetId](const auto& resource)
             {
                 return resource.descriptor.id == targetId;
             });
-        if (target != m_currentFrame.ranges.end())
+        if (target != m_currentFrame->ranges.end())
         {
             range = &*target;
             inheritGroup(range);
@@ -1052,11 +1052,11 @@ void GraphicsEngine::activateFrameResource(const QString& resourceId)
     if (range != nullptr && image == nullptr)
     {
         const auto registered = std::find_if(
-            m_currentFrame.images.begin(), m_currentFrame.images.end(), [range](const auto& resource)
+            m_currentFrame->images.begin(), m_currentFrame->images.end(), [range](const auto& resource)
             {
                 return resource.descriptor.registeredResourceId == range->descriptor.id;
             });
-        if (registered != m_currentFrame.images.end())
+        if (registered != m_currentFrame->images.end())
         {
             image = &*registered;
             inheritGroup(image);
@@ -1076,10 +1076,10 @@ void GraphicsEngine::activateFrameResource(const QString& resourceId)
         });
         return it == resources.end() ? nullptr : &*it;
     };
-    if (image == nullptr) image = chooseGroup(m_currentFrame.images);
-    if (range == nullptr) range = chooseGroup(m_currentFrame.ranges);
-    if (cloud == nullptr) cloud = chooseGroup(m_currentFrame.pointClouds);
-    if (surface == nullptr) surface = chooseGroup(m_currentFrame.surfaces);
+    if (image == nullptr) image = chooseGroup(m_currentFrame->images);
+    if (range == nullptr) range = chooseGroup(m_currentFrame->ranges);
+    if (cloud == nullptr) cloud = chooseGroup(m_currentFrame->pointClouds);
+    if (surface == nullptr) surface = chooseGroup(m_currentFrame->surfaces);
 
     const auto resourceIdOf = [](const auto* resource)
     {
@@ -1092,22 +1092,26 @@ void GraphicsEngine::activateFrameResource(const QString& resourceId)
     m_activePointCloudResourceId = resourceIdOf(cloud);
     m_activeSurfaceResourceId = resourceIdOf(surface);
     m_sceneState.nativeImage = image ? std::optional<GraphicsImage>(image->payload) : std::nullopt;
-    m_sceneState.rangeFrame = range ? std::optional<RangeFrame>(range->payload) : std::nullopt;
-    m_pointCloudData = cloud ? std::optional<PointCloudData>(cloud->payload) : std::nullopt;
-    m_surfaceMeshData = surface ? std::optional<SurfaceMeshData>(surface->payload) : std::nullopt;
+    // Aliasing pointers share ownership of m_currentFrame: no payload copy (GE-37).
+    m_sceneState.rangeFrame = range
+        ? std::shared_ptr<const RangeFrame>(m_currentFrame, &range->payload) : nullptr;
+    m_pointCloudData = cloud
+        ? std::shared_ptr<const PointCloudData>(m_currentFrame, &cloud->payload) : nullptr;
+    m_surfaceMeshData = surface
+        ? std::shared_ptr<const SurfaceMeshData>(m_currentFrame, &surface->payload) : nullptr;
     m_pointCloudInitialView = cloud ? cloud->initialView : std::nullopt;
     m_rangeInitialView = range ? range->initialView : std::nullopt;
     m_surfaceInitialView = surface ? surface->initialView
         : m_rangeInitialView;
-    m_pointCloudPointCount = m_pointCloudData.has_value()
+    m_pointCloudPointCount = m_pointCloudData != nullptr
         ? m_pointCloudData->xyz.size() / 3U : 0U;
-    m_surfaceMeshPointCount = m_surfaceMeshData.has_value()
+    m_surfaceMeshPointCount = m_surfaceMeshData != nullptr
         ? m_surfaceMeshData->xyz.size() / 3U : 0U;
-    m_surfaceMeshTriangleCount = m_surfaceMeshData.has_value()
+    m_surfaceMeshTriangleCount = m_surfaceMeshData != nullptr
         ? m_surfaceMeshData->triangles.size() / 3U : 0U;
-    m_surfaceDisplaySource = m_surfaceMeshData.has_value()
+    m_surfaceDisplaySource = m_surfaceMeshData != nullptr
         ? SurfaceDisplaySource::SurfaceMesh
-        : (m_sceneState.rangeFrame.has_value()
+        : (m_sceneState.rangeFrame != nullptr
             ? SurfaceDisplaySource::RangeFrame
             : SurfaceDisplaySource::None);
 }
@@ -1136,8 +1140,8 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
         m_imageBackend->clearData();
     }
 
-    m_currentFrame = std::move(frame);
-    m_sceneState.frameMetadata = m_currentFrame.metadata;
+    m_currentFrame = std::make_shared<const GraphicsFrame>(std::move(frame));
+    m_sceneState.frameMetadata = m_currentFrame->metadata;
     const QString previousResourceId = m_activeFrameResourceId;
     const auto hasResourceId = [this](const QString& id)
     {
@@ -1146,31 +1150,31 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
         {
             return resource.descriptor.id == value;
         };
-        return std::any_of(m_currentFrame.images.begin(), m_currentFrame.images.end(), matches)
-            || std::any_of(m_currentFrame.ranges.begin(), m_currentFrame.ranges.end(), matches)
-            || std::any_of(m_currentFrame.pointClouds.begin(), m_currentFrame.pointClouds.end(), matches)
-            || std::any_of(m_currentFrame.surfaces.begin(), m_currentFrame.surfaces.end(), matches);
+        return std::any_of(m_currentFrame->images.begin(), m_currentFrame->images.end(), matches)
+            || std::any_of(m_currentFrame->ranges.begin(), m_currentFrame->ranges.end(), matches)
+            || std::any_of(m_currentFrame->pointClouds.begin(), m_currentFrame->pointClouds.end(), matches)
+            || std::any_of(m_currentFrame->surfaces.begin(), m_currentFrame->surfaces.end(), matches);
     };
     QString selectedResourceId;
     if (hasResourceId(previousResourceId))
     {
         selectedResourceId = previousResourceId;
     }
-    else if (!m_currentFrame.images.empty())
+    else if (!m_currentFrame->images.empty())
     {
-        selectedResourceId = QString::fromStdString(m_currentFrame.images.front().descriptor.id);
+        selectedResourceId = QString::fromStdString(m_currentFrame->images.front().descriptor.id);
     }
-    else if (!m_currentFrame.ranges.empty())
+    else if (!m_currentFrame->ranges.empty())
     {
-        selectedResourceId = QString::fromStdString(m_currentFrame.ranges.front().descriptor.id);
+        selectedResourceId = QString::fromStdString(m_currentFrame->ranges.front().descriptor.id);
     }
-    else if (!m_currentFrame.pointClouds.empty())
+    else if (!m_currentFrame->pointClouds.empty())
     {
-        selectedResourceId = QString::fromStdString(m_currentFrame.pointClouds.front().descriptor.id);
+        selectedResourceId = QString::fromStdString(m_currentFrame->pointClouds.front().descriptor.id);
     }
     else
     {
-        selectedResourceId = QString::fromStdString(m_currentFrame.surfaces.front().descriptor.id);
+        selectedResourceId = QString::fromStdString(m_currentFrame->surfaces.front().descriptor.id);
     }
     activateFrameResource(selectedResourceId);
 
@@ -1181,19 +1185,21 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
             : (!m_activeImageResourceId.isEmpty()
                 ? m_activeImageResourceId : m_activeRangeResourceId));
     m_imageBackend->beginSourceUpdate(preferred2DSource);
-    for (const GraphicsImageResource& resource : m_currentFrame.images)
+    for (const GraphicsImageResource& resource : m_currentFrame->images)
     {
         const QString id = QString::fromStdString(resource.descriptor.id);
         const QString title = resource.descriptor.displayName.empty()
             ? id : QString::fromStdString(resource.descriptor.displayName);
         m_imageBackend->setImage(resource.payload, id, title);
     }
-    for (const GraphicsRangeResource& resource : m_currentFrame.ranges)
+    for (const GraphicsRangeResource& resource : m_currentFrame->ranges)
     {
         const QString id = QString::fromStdString(resource.descriptor.id);
         const QString title = resource.descriptor.displayName.empty()
             ? id : QString::fromStdString(resource.descriptor.displayName);
-        m_imageBackend->setRangeFrame(resource.payload, m_activeChannel, id, title);
+        m_imageBackend->setRangeFrame(
+            std::shared_ptr<const RangeFrame>(m_currentFrame, &resource.payload),
+            m_activeChannel, id, title);
     }
     m_imageBackend->endSourceUpdate();
     m_hasStandaloneSurfaceGeometryData = false;
@@ -1201,11 +1207,11 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
     m_hasLiveSurfaceMeshData = false;
     m_imageSourcePixelText.clear();
 
-    for (const GraphicsImageResource& resource : m_currentFrame.images)
+    for (const GraphicsImageResource& resource : m_currentFrame->images)
     {
         (void)advanceMeasurementGeneration(QString::fromStdString(resource.descriptor.id));
     }
-    for (const GraphicsRangeResource& resource : m_currentFrame.ranges)
+    for (const GraphicsRangeResource& resource : m_currentFrame->ranges)
     {
         (void)advanceMeasurementGeneration(QString::fromStdString(resource.descriptor.id));
     }
@@ -1867,7 +1873,7 @@ void GraphicsEngine::clearData()
 
     (void)advanceMeasurementGeneration(QString());
     ++m_fileLoadSerial;
-    m_currentFrame = {};
+    m_currentFrame = std::make_shared<const GraphicsFrame>();
     m_sceneState = {};
     m_namedImagePreviewActive = false;
     m_hasStandaloneSurfaceGeometryData = false;
@@ -2086,7 +2092,7 @@ void GraphicsEngine::applyVisibleBackendPayload()
     case GraphicsDisplayMode::PointCloud3D:
         m_imageBackend->setSourceControlsAllowed(false);
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
-        if (m_pointCloudData.has_value())
+        if (m_pointCloudData != nullptr)
         {
             m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
             presentPointCloud(*m_pointCloudData);
@@ -2249,7 +2255,7 @@ bool GraphicsEngine::currentDisplayHasPayload() const noexcept
 bool GraphicsEngine::hasThreeDimensionalPayload() const noexcept
 {
     return m_sceneState.hasValidRangeFrame()
-        || m_pointCloudData.has_value()
+        || m_pointCloudData != nullptr
         || m_hasStandaloneSurfaceGeometryData
         || m_hasStandalonePointCloudGeometryData
         || hasSurfaceMeshPayload();
@@ -2265,7 +2271,7 @@ bool GraphicsEngine::hasImageDisplayResource() const noexcept
 
 bool GraphicsEngine::hasPointCloudData() const noexcept
 {
-    return m_pointCloudData.has_value()
+    return m_pointCloudData != nullptr
         || m_hasStandalonePointCloudGeometryData
         || m_sceneState.canDerivePointCloud();
 }
@@ -2368,7 +2374,7 @@ QString GraphicsEngine::statusSummaryText() const
         return tr("%1 pts").arg(m_pointCloudPointCount);
     }
     if (m_displayMode == GraphicsDisplayMode::Surface3D
-        && m_sceneState.rangeFrame.has_value()
+        && m_sceneState.rangeFrame != nullptr
         && m_sceneState.rangeFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid)
     {
         return tr("%1x%2 (pixel grid)")
@@ -2537,12 +2543,12 @@ void GraphicsEngine::openFileFromDialog()
 
 GraphicsFrame GraphicsEngine::frameSnapshotForSave() const
 {
-    GraphicsFrame frame = m_currentFrame;
+    GraphicsFrame frame = *m_currentFrame;
     const auto replaceActive = [](auto& resources, const QString& activeResourceId,
                                   const auto& payload,
                                   const std::optional<InitialView3D>& view)
     {
-        if (activeResourceId.isEmpty() || !payload.has_value() || !payload->isValid()) return;
+        if (activeResourceId.isEmpty() || !payload || !payload->isValid()) return;
         const std::string activeId = activeResourceId.toStdString();
         const auto it = std::find_if(resources.begin(), resources.end(), [&activeId](const auto& resource)
         {
@@ -2767,7 +2773,7 @@ AnalysisSourceResolver GraphicsEngine::analysisSourceResolver() const
         !m_sceneState.hasValidImage()
             && !m_sceneState.hasValidRangeFrame()
             && (hasSurfaceMeshPayload()
-                || m_pointCloudData.has_value()
+                || m_pointCloudData != nullptr
                 || m_hasStandalonePointCloudGeometryData)
     });
 }

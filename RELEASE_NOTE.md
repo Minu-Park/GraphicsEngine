@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Stop copying the active range, point-cloud, and surface payloads on every frame. The engine now holds the current frame through shared ownership, and both the scene mirrors and the per-source 2D views alias that frame's resources, so each view keeps its payload alive until it is replaced. `GraphicsSceneState::rangeFrame` is now a `std::shared_ptr<const RangeFrame>`, and `MultiSourceImageBackend` accepts shared range frames.
 - Rebuild organized surface topology when finite XYZ occupancy changes, including frames with an explicit validity mask. Reuse the occupancy buffer and remove unused height-range scans while retaining full-grid geometry and coloring.
 - Build organized surface topology with row-parallel point and cell passes, scan occupancy in parallel, and fill Intensity/Confidence/RGB color buffers in parallel for grids of at least 65,536 samples. Point IDs and triangle order stay identical to the serial row-major build. On macOS arm64, a 12 MP topology change drops from about 300 ms to about 19 ms and a 12 MP stable-topology apply from about 34 ms to about 12 ms.
 - Add the private Release-only `GraphicsEnginePerfTests` target (`GRAPHICSENGINE_BUILD_PERF_TESTS`, default off) with range, point-cloud, 4K image, concurrent, and ingress workloads, a JSON report, and `tests/perf/compare_perf.py` for baseline comparison.

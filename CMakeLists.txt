@@ -639,7 +639,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     qt_add_executable(GraphicsEngineLiveHarness
         tests/GraphicsEngineLiveHarness.cpp
     )
-    target_link_libraries(GraphicsEngineLiveHarness PRIVATE GraphicsEngine::GraphicsEngine Qt6::Widgets)
+    target_link_libraries(GraphicsEngineLiveHarness PRIVATE GraphicsEngine::GraphicsEngine Qt6::Widgets OpenMP::OpenMP_CXX)
     if(PROJECT_IS_TOP_LEVEL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../Resources/CMakeLists.txt")
         add_subdirectory(
             "${CMAKE_CURRENT_SOURCE_DIR}/../Resources"
