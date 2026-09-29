@@ -56,6 +56,16 @@ private:
     void applyRangeColorMapping();
     void applyMeshColorMapping(std::size_t pointCount);
     void updateRangeColorBuffers(const RangeFrame& frame);
+    /**
+     * @brief Rebuilds points, Height scalars, and triangle cells for a new topology.
+     * @param renderable One flag per grid sample; nonzero samples become points.
+     * @param parallel Whether row-parallel OpenMP loops are used.
+     * @note Output order matches a serial row-major build, so parallelism does not
+     *       change point IDs or cell order.
+     */
+    void rebuildRangeTopology(const RangeFrame& frame,
+                              const std::vector<std::uint8_t>& renderable,
+                              bool parallel);
     void ensureMeshHeightScalars(std::size_t pointCount);
     [[nodiscard]] const std::vector<float>* selectedRangeScalarValues() const noexcept;
     [[nodiscard]] const std::vector<float>* selectedMeshScalarValues() const noexcept;

@@ -21,9 +21,14 @@
 
 namespace
 {
-#define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
-
 constexpr std::array<double, 3> kNeutralColor{0.82, 0.82, 0.86};
+
+/**
+ * Grid samples below which range loops stay serial. Waking a full OpenMP
+ * team costs more than the loop for small grids (GE-41); larger grids keep
+ * full-core teams per the measured thread policy (D3).
+ */
+constexpr std::size_t kParallelSampleThreshold = 65536U;
 
 [[nodiscard]] double clampUnit(const double value) noexcept
 {
@@ -96,6 +101,146 @@ constexpr std::array<double, 3> kNeutralColor{0.82, 0.82, 0.86};
         && std::isfinite(frame.physicalZAt(index));
 }
 
+}
+
+void SurfaceRenderPath::rebuildRangeTopology(const RangeFrame& frame,
+                                             const std::vector<std::uint8_t>& renderable,
+                                             const bool parallel)
+{
+    // Output order is identical to a serial row-major build: point IDs follow
+    // renderable samples in row-major order, and each grid cell emits triangle
+    // A (p00, p10, p11) before triangle B (p00, p11, p01). Per-row counts and a
+    // prefix sum give every row a fixed output range, so rows fill in parallel.
+    const int width = frame.width;
+    const int height = frame.height;
+    const std::size_t sampleCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    const std::uint8_t* const flags = renderable.data();
+
+    std::vector<vtkIdType> rowPointStart(static_cast<std::size_t>(height) + 1U, 0);
+#pragma omp parallel for schedule(static) if(parallel)
+    for (int y = 0; y < height; ++y)
+    {
+        const std::uint8_t* row = flags + static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
+        vtkIdType count = 0;
+        for (int x = 0; x < width; ++x)
+        {
+            count += row[x] != 0U ? 1 : 0;
+        }
+        rowPointStart[static_cast<std::size_t>(y) + 1U] = count;
+    }
+    for (int y = 0; y < height; ++y)
+    {
+        rowPointStart[static_cast<std::size_t>(y) + 1U] += rowPointStart[static_cast<std::size_t>(y)];
+    }
+    const vtkIdType pointCount = rowPointStart.back();
+
+    m_points = vtkSmartPointer<vtkPoints>::New();
+    m_points->SetDataTypeToFloat();
+    m_points->SetNumberOfPoints(pointCount);
+    float* const xyz = pointCount > 0 ? static_cast<float*>(m_points->GetVoidPointer(0)) : nullptr;
+    m_scalars = vtkSmartPointer<vtkFloatArray>::New();
+    m_scalars->SetName("Height");
+    m_scalars->SetNumberOfTuples(pointCount);
+    float* const heights = pointCount > 0 ? m_scalars->GetPointer(0) : nullptr;
+    m_pointIds.resize(sampleCount);
+    m_validIndices.resize(static_cast<std::size_t>(pointCount));
+    vtkIdType* const pointIds = m_pointIds.data();
+    std::size_t* const validIndices = m_validIndices.data();
+
+#pragma omp parallel for schedule(static) if(parallel)
+    for (int y = 0; y < height; ++y)
+    {
+        const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
+        vtkIdType pointId = rowPointStart[static_cast<std::size_t>(y)];
+        for (int x = 0; x < width; ++x)
+        {
+            const std::size_t index = rowOffset + static_cast<std::size_t>(x);
+            if (flags[index] == 0U)
+            {
+                pointIds[index] = -1;
+                continue;
+            }
+            const double worldZ = frame.physicalZAt(index);
+            float* const tuple = xyz + pointId * 3;
+            tuple[0] = static_cast<float>(frame.heightMapXAt(index, x));
+            tuple[1] = static_cast<float>(frame.heightMapYAt(index, y));
+            tuple[2] = static_cast<float>(worldZ);
+            heights[pointId] = static_cast<float>(worldZ);
+            pointIds[index] = pointId;
+            validIndices[pointId] = index;
+            ++pointId;
+        }
+    }
+
+    const int cellRows = std::max(0, height - 1);
+    std::vector<vtkIdType> rowCellStart(static_cast<std::size_t>(cellRows) + 1U, 0);
+    const auto allRenderable = [pointIds](const std::size_t i00, const std::size_t i10, const std::size_t i11)
+    {
+        return pointIds[i00] >= 0 && pointIds[i10] >= 0 && pointIds[i11] >= 0;
+    };
+#pragma omp parallel for schedule(static) if(parallel)
+    for (int y = 0; y < cellRows; ++y)
+    {
+        const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
+        const std::size_t nextRowOffset = rowOffset + static_cast<std::size_t>(width);
+        vtkIdType count = 0;
+        for (int x = 0; x + 1 < width; ++x)
+        {
+            const std::size_t i00 = rowOffset + static_cast<std::size_t>(x);
+            const std::size_t i01 = nextRowOffset + static_cast<std::size_t>(x);
+            count += allRenderable(i00, i00 + 1U, i01 + 1U) ? 1 : 0;
+            count += allRenderable(i00, i01 + 1U, i01) ? 1 : 0;
+        }
+        rowCellStart[static_cast<std::size_t>(y) + 1U] = count;
+    }
+    for (int y = 0; y < cellRows; ++y)
+    {
+        rowCellStart[static_cast<std::size_t>(y) + 1U] += rowCellStart[static_cast<std::size_t>(y)];
+    }
+    const vtkIdType cellCount = rowCellStart.back();
+
+    auto offsets = vtkSmartPointer<vtkIdTypeArray>::New();
+    offsets->SetNumberOfValues(cellCount + 1);
+    auto connectivity = vtkSmartPointer<vtkIdTypeArray>::New();
+    connectivity->SetNumberOfValues(cellCount * 3);
+    vtkIdType* const offsetData = offsets->GetPointer(0);
+    vtkIdType* const connectivityData = cellCount > 0 ? connectivity->GetPointer(0) : nullptr;
+#pragma omp parallel for schedule(static) if(parallel)
+    for (int y = 0; y < cellRows; ++y)
+    {
+        const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
+        const std::size_t nextRowOffset = rowOffset + static_cast<std::size_t>(width);
+        vtkIdType cell = rowCellStart[static_cast<std::size_t>(y)];
+        const auto emit = [&](const vtkIdType a, const vtkIdType b, const vtkIdType c)
+        {
+            offsetData[cell] = cell * 3;
+            vtkIdType* const triangle = connectivityData + cell * 3;
+            triangle[0] = a;
+            triangle[1] = b;
+            triangle[2] = c;
+            ++cell;
+        };
+        for (int x = 0; x + 1 < width; ++x)
+        {
+            const std::size_t i00 = rowOffset + static_cast<std::size_t>(x);
+            const std::size_t i01 = nextRowOffset + static_cast<std::size_t>(x);
+            const vtkIdType p00 = pointIds[i00];
+            const vtkIdType p10 = pointIds[i00 + 1U];
+            const vtkIdType p01 = pointIds[i01];
+            const vtkIdType p11 = pointIds[i01 + 1U];
+            if (p00 >= 0 && p10 >= 0 && p11 >= 0)
+            {
+                emit(p00, p10, p11);
+            }
+            if (p00 >= 0 && p11 >= 0 && p01 >= 0)
+            {
+                emit(p00, p11, p01);
+            }
+        }
+    }
+    offsetData[cellCount] = cellCount * 3;
+    m_triangles = vtkSmartPointer<vtkCellArray>::New();
+    m_triangles->SetData(offsets, connectivity);
 }
 
 SurfaceRenderPath::SurfaceRenderPath()
@@ -175,89 +320,33 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
         || m_triangles == nullptr
         || m_scalars == nullptr;
 
+    const bool parallel = expectedPoints >= kParallelSampleThreshold;
     // Effective occupancy includes finite XYZ even when a validity mask exists.
     // Update the cached bytes in place so unchanged dimensions need no allocation.
     m_renderableMask.resize(expectedPoints);
-    for (int y = 0; y < frame.height; ++y)
     {
-        const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
-        for (int x = 0; x < frame.width; ++x)
+        std::uint8_t* const cached = m_renderableMask.data();
+        const int width = frame.width;
+        const int height = frame.height;
+        bool occupancyChanged = false;
+#pragma omp parallel for schedule(static) reduction(||:occupancyChanged) if(parallel)
+        for (int y = 0; y < height; ++y)
         {
-            const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-            const std::uint8_t renderable = isSurfacePointRenderable(frame, index, x, y) ? 1U : 0U;
-            topologyChanged |= m_renderableMask[index] != renderable;
-            m_renderableMask[index] = renderable;
-        }
-    }
-
-    if (topologyChanged)
-    {
-        m_points = vtkSmartPointer<vtkPoints>::New();
-        m_triangles = vtkSmartPointer<vtkCellArray>::New();
-        m_scalars = vtkSmartPointer<vtkFloatArray>::New();
-        m_points->SetDataTypeToFloat();
-        m_scalars->SetName("Height");
-        m_points->Allocate(static_cast<vtkIdType>(expectedPoints));
-        m_scalars->Allocate(static_cast<vtkIdType>(expectedPoints));
-        m_pointIds.assign(expectedPoints, -1);
-        m_validIndices.clear();
-        m_validIndices.reserve(expectedPoints);
-    }
-
-    if (topologyChanged)
-    {
-        for (int y = 0; y < frame.height; ++y)
-        {
-            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
-            for (int x = 0; x < frame.width; ++x)
+            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
+            for (int x = 0; x < width; ++x)
             {
                 const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-                if (m_renderableMask[index] == 0U)
-                {
-                    continue;
-                }
-
-                const double worldX = frame.heightMapXAt(index, x);
-                const double worldY = frame.heightMapYAt(index, y);
-                const double worldZ = frame.physicalZAt(index);
-
-                const vtkIdType pointId = m_points->InsertNextPoint(worldX, worldY, worldZ);
-                m_scalars->InsertNextValue(static_cast<float>(worldZ));
-                m_pointIds[index] = pointId;
-                m_validIndices.push_back(index);
+                const std::uint8_t renderable = isSurfacePointRenderable(frame, index, x, y) ? 1U : 0U;
+                occupancyChanged = occupancyChanged || cached[index] != renderable;
+                cached[index] = renderable;
             }
         }
+        topologyChanged = topologyChanged || occupancyChanged;
+    }
 
-        for (int y = 0; y < frame.height - 1; ++y)
-        {
-            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(frame.width);
-            const std::size_t nextRowOffset = rowOffset + static_cast<std::size_t>(frame.width);
-            for (int x = 0; x < frame.width - 1; ++x)
-            {
-                const std::size_t index00 = rowOffset + static_cast<std::size_t>(x);
-                const std::size_t index10 = index00 + 1U;
-                const std::size_t index01 = nextRowOffset + static_cast<std::size_t>(x);
-                const std::size_t index11 = index01 + 1U;
-
-                const vtkIdType p00 = m_pointIds[index00];
-                const vtkIdType p10 = m_pointIds[index10];
-                const vtkIdType p01 = m_pointIds[index01];
-                const vtkIdType p11 = m_pointIds[index11];
-
-                if (p00 >= 0 && p10 >= 0 && p11 >= 0)
-                {
-                    const std::array<vtkIdType, 3> triangleA{p00, p10, p11};
-                    m_triangles->InsertNextCell(3, triangleA.data());
-                }
-
-                if (p00 >= 0 && p11 >= 0 && p01 >= 0)
-                {
-                    const std::array<vtkIdType, 3> triangleB{p00, p11, p01};
-                    m_triangles->InsertNextCell(3, triangleB.data());
-                }
-            }
-        }
-
+    if (topologyChanged)
+    {
+        rebuildRangeTopology(frame, m_renderableMask, parallel);
         m_cacheWidth = frame.width;
         m_cacheHeight = frame.height;
         m_cacheUsesExplicitCoordinates = usesExplicitCoordinates;
@@ -274,19 +363,18 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
 
         if (pointData != nullptr && scalarData != nullptr)
         {
-            GRAPHICSENGINE_OMP_PARALLEL_FOR
+            // Stable topology: rewrite coordinates and Height scalars in place.
+#pragma omp parallel for schedule(static) if(parallel)
             for (vtkIdType pointId = 0; pointId < validPointCount; ++pointId)
             {
                 const std::size_t index = m_validIndices[static_cast<std::size_t>(pointId)];
                 const int x = static_cast<int>(index % static_cast<std::size_t>(width));
                 const int y = static_cast<int>(index / static_cast<std::size_t>(width));
-                const double worldX = frame.heightMapXAt(index, x);
-                const double worldY = frame.heightMapYAt(index, y);
                 const double worldZ = frame.physicalZAt(index);
                 const vtkIdType tupleOffset = pointId * 3;
 
-                pointData[tupleOffset] = static_cast<float>(worldX);
-                pointData[tupleOffset + 1] = static_cast<float>(worldY);
+                pointData[tupleOffset] = static_cast<float>(frame.heightMapXAt(index, x));
+                pointData[tupleOffset + 1] = static_cast<float>(frame.heightMapYAt(index, y));
                 pointData[tupleOffset + 2] = static_cast<float>(worldZ);
                 scalarData[pointId] = static_cast<float>(worldZ);
             }
@@ -686,17 +774,21 @@ void SurfaceRenderPath::updateRangeColorBuffers(const RangeFrame& frame)
 {
     const std::size_t expected = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
+    const std::size_t pointCount = m_validIndices.size();
+    const bool parallel = pointCount >= kParallelSampleThreshold;
+    const auto signedCount = static_cast<std::ptrdiff_t>(pointCount);
 
     if (frame.intensity.size() == expected)
     {
         // Field-specific validity: a masked auxiliary sample is not a color
         // value and must not widen the auto range. NaN maps to the lookup
         // table's NaN color and is skipped by scanFiniteRange().
-        m_rangeIntensityScalars.resize(m_validIndices.size());
-        for (std::size_t pointId = 0; pointId < m_validIndices.size(); ++pointId)
+        m_rangeIntensityScalars.resize(pointCount);
+#pragma omp parallel for schedule(static) if(parallel)
+        for (std::ptrdiff_t pointId = 0; pointId < signedCount; ++pointId)
         {
-            const std::size_t index = m_validIndices[pointId];
-            m_rangeIntensityScalars[pointId] = frame.intensitySampleIsValid(index)
+            const std::size_t index = m_validIndices[static_cast<std::size_t>(pointId)];
+            m_rangeIntensityScalars[static_cast<std::size_t>(pointId)] = frame.intensitySampleIsValid(index)
                 ? frame.intensity[index]
                 : std::numeric_limits<float>::quiet_NaN();
         }
@@ -708,11 +800,12 @@ void SurfaceRenderPath::updateRangeColorBuffers(const RangeFrame& frame)
 
     if (frame.confidence.size() == expected)
     {
-        m_rangeConfidenceScalars.resize(m_validIndices.size());
-        for (std::size_t pointId = 0; pointId < m_validIndices.size(); ++pointId)
+        m_rangeConfidenceScalars.resize(pointCount);
+#pragma omp parallel for schedule(static) if(parallel)
+        for (std::ptrdiff_t pointId = 0; pointId < signedCount; ++pointId)
         {
-            const std::size_t index = m_validIndices[pointId];
-            m_rangeConfidenceScalars[pointId] = frame.confidenceSampleIsValid(index)
+            const std::size_t index = m_validIndices[static_cast<std::size_t>(pointId)];
+            m_rangeConfidenceScalars[static_cast<std::size_t>(pointId)] = frame.confidenceSampleIsValid(index)
                 ? frame.confidence[index]
                 : std::numeric_limits<float>::quiet_NaN();
         }
@@ -724,11 +817,12 @@ void SurfaceRenderPath::updateRangeColorBuffers(const RangeFrame& frame)
 
     if (frame.rgb.size() == expected * 3U)
     {
-        m_rangeRgb.resize(m_validIndices.size() * 3U);
-        for (std::size_t pointId = 0; pointId < m_validIndices.size(); ++pointId)
+        m_rangeRgb.resize(pointCount * 3U);
+#pragma omp parallel for schedule(static) if(parallel)
+        for (std::ptrdiff_t pointId = 0; pointId < signedCount; ++pointId)
         {
-            const std::size_t sourceOffset = m_validIndices[pointId] * 3U;
-            const std::size_t targetOffset = pointId * 3U;
+            const std::size_t sourceOffset = m_validIndices[static_cast<std::size_t>(pointId)] * 3U;
+            const std::size_t targetOffset = static_cast<std::size_t>(pointId) * 3U;
             m_rangeRgb[targetOffset] = frame.rgb[sourceOffset];
             m_rangeRgb[targetOffset + 1U] = frame.rgb[sourceOffset + 1U];
             m_rangeRgb[targetOffset + 2U] = frame.rgb[sourceOffset + 2U];
@@ -958,5 +1052,3 @@ void SurfaceRenderPath::setSurfaceMeshBuffers(std::vector<float>&& xyz,
     m_usingExternalPolyData = false;
     invalidateCache();
 }
-
-#undef GRAPHICSENGINE_OMP_PARALLEL_FOR
