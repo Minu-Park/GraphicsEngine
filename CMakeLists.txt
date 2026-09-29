@@ -204,6 +204,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/graphics/plot/PlotViewWidget.h
     src/graphics/plot/PlotReadoutWidget.cpp
     src/graphics/plot/PlotReadoutWidget.h
+    src/graphics/plot/PlotSeriesSummary.cpp
+    src/graphics/plot/PlotSeriesSummary.h
     src/graphics/plot/StatisticsTableWidget.cpp
     src/graphics/plot/StatisticsTableWidget.h
     src/graphics/image/ImageOverlayScrollBarController.cpp
