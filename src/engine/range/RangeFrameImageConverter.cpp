@@ -131,31 +131,108 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     return frame.rgb.size() == pixelCount * 3U;
 }
 
+/**
+ * Finite min/max over valid samples of a width x height grid. Rows are scanned
+ * in parallel into per-row partials and combined serially, which avoids
+ * OpenMP min/max reductions (not available in MSVC's OpenMP 2.0).
+ */
 [[nodiscard]] bool hasFiniteRange(const std::vector<float>& values,
                                   const std::vector<std::uint8_t>* validMask,
+                                  const int width,
+                                  const int height,
+                                  std::vector<float>& rowMin,
+                                  std::vector<float>& rowMax,
+                                  std::vector<std::uint8_t>& rowFound,
                                   double& outMin,
-                                  double& outMax) noexcept
+                                  double& outMax)
 {
-    const bool hasValidMask = validMask != nullptr && !validMask->empty();
-    bool foundValue = false;
     outMin = std::numeric_limits<double>::max();
     outMax = std::numeric_limits<double>::lowest();
-    for (std::size_t index = 0; index < values.size(); ++index)
+    if (width <= 0 || height <= 0
+        || values.size() < static_cast<std::size_t>(width) * static_cast<std::size_t>(height))
     {
-        if (hasValidMask && (index >= validMask->size() || (*validMask)[index] == 0U))
+        return false;
+    }
+
+    const bool hasValidMask = validMask != nullptr && !validMask->empty();
+    // Every row writes its entry below, so resizing reused scratch is enough.
+    rowMin.resize(static_cast<std::size_t>(height));
+    rowMax.resize(static_cast<std::size_t>(height));
+    rowFound.resize(static_cast<std::size_t>(height));
+#pragma omp parallel for schedule(static) if(shouldParallelizeRows(width, height))
+    for (int y = 0; y < height; ++y)
+    {
+        const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
+        float minimum = std::numeric_limits<float>::max();
+        float maximum = std::numeric_limits<float>::lowest();
+        bool found = false;
+        for (int x = 0; x < width; ++x)
+        {
+            const std::size_t index = rowOffset + static_cast<std::size_t>(x);
+            if (hasValidMask && (index >= validMask->size() || (*validMask)[index] == 0U))
+            {
+                continue;
+            }
+            const float value = values[index];
+            if (!std::isfinite(value))
+            {
+                continue;
+            }
+            minimum = std::min(minimum, value);
+            maximum = std::max(maximum, value);
+            found = true;
+        }
+        rowMin[static_cast<std::size_t>(y)] = minimum;
+        rowMax[static_cast<std::size_t>(y)] = maximum;
+        rowFound[static_cast<std::size_t>(y)] = found ? 1U : 0U;
+    }
+
+    bool foundValue = false;
+    for (std::size_t y = 0; y < rowFound.size(); ++y)
+    {
+        if (rowFound[y] == 0U)
         {
             continue;
         }
-        const double value = static_cast<double>(values[index]);
-        if (!std::isfinite(value))
-        {
-            continue;
-        }
-        outMin = std::min(outMin, value);
-        outMax = std::max(outMax, value);
+        // Float min/max are exact, so widening afterwards matches a double scan.
+        outMin = std::min(outMin, static_cast<double>(rowMin[y]));
+        outMax = std::max(outMax, static_cast<double>(rowMax[y]));
         foundValue = true;
     }
     return foundValue;
+}
+
+using RgbBytes = std::array<uchar, 3>;
+
+[[nodiscard]] uchar unitToByte(const double value) noexcept
+{
+    return static_cast<uchar>(std::clamp(value, 0.0, 1.0) * 255.0 + 0.5);
+}
+
+[[nodiscard]] RgbBytes colorToBytes(const std::array<double, 3>& color) noexcept
+{
+    return {unitToByte(color[0]), unitToByte(color[1]), unitToByte(color[2])};
+}
+
+/**
+ * Rainbow table sampled at kRainbowLutSize evenly spaced normalized values.
+ * The steepest channel changes by 4 * 255 levels over [0, 1], so nearest-entry
+ * lookup differs from sampleRainbow() by at most one 8-bit level per channel.
+ */
+[[nodiscard]] const std::vector<RgbBytes>& rainbowLut()
+{
+    static const std::vector<RgbBytes> table = []()
+    {
+        constexpr int size = RangeFrameImageConverter::kRainbowLutSize;
+        std::vector<RgbBytes> entries(static_cast<std::size_t>(size));
+        for (int index = 0; index < size; ++index)
+        {
+            entries[static_cast<std::size_t>(index)] =
+                colorToBytes(sampleRainbow(static_cast<double>(index) / static_cast<double>(size - 1)));
+        }
+        return entries;
+    }();
+    return table;
 }
 
 [[nodiscard]] const std::vector<std::uint8_t>* validityMaskFor(
@@ -270,27 +347,28 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
         channel,
         displayOpts.scalarSource,
         resolved);
-    const bool useColorImage = true;
-
-    ensureBuffer(frame.width, frame.height, QImage::Format_RGB888);
-    m_buffer.detach();
+    QImage& buffer = acquireBuffer(frame.width, frame.height, QImage::Format_RGB888);
+    // Resolve the writable pointer once; scanLine() on a QImage is non-const
+    // and must not run concurrently inside the OpenMP rows.
+    uchar* const pixels = buffer.bits();
+    const qsizetype stride = buffer.bytesPerLine();
+    const RgbBytes invalidColor = colorToBytes(kInvalidDataColor);
 
     if (resolved == ResolvedColorSource::Unavailable
         || (resolved != ResolvedColorSource::Rgb && !mappedValuesAvailable))
     {
-        const auto color = kInvalidDataColor;
 #pragma omp parallel for if(shouldParallelizeRows(frame.width, frame.height))
         for (int y = 0; y < frame.height; ++y)
         {
-            auto* line = m_buffer.scanLine(y);
+            uchar* const line = pixels + static_cast<qsizetype>(y) * stride;
             for (int x = 0; x < frame.width; ++x)
             {
-                line[x * 3] = static_cast<uchar>(std::clamp(color[0], 0.0, 1.0) * 255.0 + 0.5);
-                line[x * 3 + 1] = static_cast<uchar>(std::clamp(color[1], 0.0, 1.0) * 255.0 + 0.5);
-                line[x * 3 + 2] = static_cast<uchar>(std::clamp(color[2], 0.0, 1.0) * 255.0 + 0.5);
+                line[x * 3] = invalidColor[0];
+                line[x * 3 + 1] = invalidColor[1];
+                line[x * 3 + 2] = invalidColor[2];
             }
         }
-        return m_buffer;
+        return buffer;
     }
 
     if (resolved == ResolvedColorSource::Rgb && rgbAvailable)
@@ -298,7 +376,7 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
 #pragma omp parallel for if(shouldParallelizeRows(frame.width, frame.height))
         for (int y = 0; y < frame.height; ++y)
         {
-            auto* line = m_buffer.scanLine(y);
+            uchar* const line = pixels + static_cast<qsizetype>(y) * stride;
             const std::size_t rowOffset = static_cast<std::size_t>(y)
                 * static_cast<std::size_t>(frame.width);
             for (int x = 0; x < frame.width; ++x)
@@ -310,7 +388,7 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
                 line[x * 3 + 2] = frame.rgb[sourceOffset + 2U];
             }
         }
-        return m_buffer;
+        return buffer;
     }
 
     double displayMin = 0.0;
@@ -328,7 +406,8 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     }
     else
     {
-        if (!hasFiniteRange(*mappedValues, mappedValidityMask, displayMin, displayMax))
+        if (!hasFiniteRange(*mappedValues, mappedValidityMask, frame.width, frame.height,
+                            m_rowMin, m_rowMax, m_rowFound, displayMin, displayMax))
         {
             displayMin = 0.0;
             displayMax = 1.0;
@@ -343,31 +422,34 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     displayMax = safeRangeMax(displayMin, displayMax);
     const double rangeSpan = displayMax - displayMin;
 
-    if (useColorImage)
-    {
+    // normalized * (size - 1) maps [0, 1] onto the table; +0.5 picks the nearest entry.
+    const std::vector<RgbBytes>& lut = rainbowLut();
+    const double lutScale = static_cast<double>(kRainbowLutSize - 1) / rangeSpan;
+    const double lutMax = static_cast<double>(kRainbowLutSize - 1);
 #pragma omp parallel for if(shouldParallelizeRows(frame.width, frame.height))
-        for (int y = 0; y < frame.height; ++y)
+    for (int y = 0; y < frame.height; ++y)
+    {
+        uchar* const line = pixels + static_cast<qsizetype>(y) * stride;
+        const std::size_t rowOffset = static_cast<std::size_t>(y)
+            * static_cast<std::size_t>(frame.width);
+        for (int x = 0; x < frame.width; ++x)
         {
-            auto* line = m_buffer.scanLine(y);
-            const std::size_t rowOffset = static_cast<std::size_t>(y)
-                * static_cast<std::size_t>(frame.width);
-            for (int x = 0; x < frame.width; ++x)
+            const std::size_t index = rowOffset + static_cast<std::size_t>(x);
+            const float value = (*mappedValues)[index];
+            RgbBytes color = invalidColor;
+            if (!isInvalidSample(index, value, mappedValidityMask))
             {
-                const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-                const float value = (*mappedValues)[index];
-                const bool invalid = isInvalidSample(index, value, mappedValidityMask);
-                const auto color = invalid
-                    ? kInvalidDataColor
-                    : sampleRainbow((static_cast<double>(value) - displayMin) / rangeSpan);
-                line[x * 3] = static_cast<uchar>(std::clamp(color[0], 0.0, 1.0) * 255.0 + 0.5);
-                line[x * 3 + 1] = static_cast<uchar>(std::clamp(color[1], 0.0, 1.0) * 255.0 + 0.5);
-                line[x * 3 + 2] = static_cast<uchar>(std::clamp(color[2], 0.0, 1.0) * 255.0 + 0.5);
+                // `!(p > 0)` also maps a NaN from 0 * inf (degenerate span) to the first entry.
+                const double scaled = (static_cast<double>(value) - displayMin) * lutScale;
+                const double position = !(scaled > 0.0) ? 0.0 : std::min(scaled, lutMax);
+                color = lut[static_cast<std::size_t>(position + 0.5)];
             }
+            line[x * 3] = color[0];
+            line[x * 3 + 1] = color[1];
+            line[x * 3 + 2] = color[2];
         }
-        return m_buffer;
     }
-
-    return m_buffer;
+    return buffer;
 }
 
 void RangeFrameImageConverter::resetPinnedRange()
@@ -381,53 +463,49 @@ void RangeFrameImageConverter::rebuildHeightValues(const RangeFrame& frame,
                                                    const std::size_t count)
 {
     m_heightValues.resize(count);
-    for (std::size_t index = 0; index < count; ++index)
+    float* const heights = m_heightValues.data();
+    const int width = frame.width;
+    const int height = count == static_cast<std::size_t>(width) * static_cast<std::size_t>(frame.height)
+        ? frame.height
+        : 0;
+#pragma omp parallel for schedule(static) if(shouldParallelizeRows(width, height))
+    for (int y = 0; y < height; ++y)
     {
-        // Rainbow/manual ranges retain the engine's canonical rendering unit.
-        m_heightValues[index] = frame.physicalZAt(index, GraphicsLengthUnit::Millimeter);
+        const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
+        for (int x = 0; x < width; ++x)
+        {
+            // Rainbow/manual ranges retain the engine's canonical rendering unit.
+            const std::size_t index = rowOffset + static_cast<std::size_t>(x);
+            heights[index] = frame.physicalZAt(index, GraphicsLengthUnit::Millimeter);
+        }
     }
 }
 
-void RangeFrameImageConverter::scanMinMax(const std::vector<float>& values,
-                                          const std::vector<uint8_t>& validMask,
-                                          const std::size_t count,
-                                          float& outMin,
-                                          float& outMax)
+QImage& RangeFrameImageConverter::acquireBuffer(const int width,
+                                                const int height,
+                                                const QImage::Format format)
 {
-    double minValue = 0.0;
-    double maxValue = 1.0;
-    const std::vector<float> limited(values.begin(), values.begin() + std::min(count, values.size()));
-    if (hasFiniteRange(limited,
-                       validMask.empty() ? nullptr : &validMask,
-                       minValue,
-                       maxValue))
+    const QSize size(width, height);
+    std::size_t slot = m_nextBuffer;
+    // Prefer a buffer no returned image still references.
+    for (std::size_t attempt = 0; attempt < m_buffers.size(); ++attempt)
     {
-        outMin = static_cast<float>(minValue);
-        outMax = static_cast<float>(maxValue);
+        const std::size_t candidate = (m_nextBuffer + attempt) % m_buffers.size();
+        const QImage& image = m_buffers[candidate];
+        if (image.isNull() || image.size() != size || image.format() != format || image.isDetached())
+        {
+            slot = candidate;
+            break;
+        }
     }
-    else
-    {
-        outMin = 0.0F;
-        outMax = 1.0F;
-    }
-}
+    m_nextBuffer = (slot + 1U) % m_buffers.size();
 
-void RangeFrameImageConverter::ensureBuffer(const int width,
-                                            const int height,
-                                            const QImage::Format format)
-{
-    if (m_buffer.size() == QSize(width, height) && m_buffer.format() == format)
+    QImage& buffer = m_buffers[slot];
+    if (buffer.size() != size || buffer.format() != format)
     {
-        return;
+        buffer = QImage(width, height, format);
     }
-
-    m_buffer = QImage(width, height, format);
-}
-
-void RangeFrameImageConverter::clearBuffer()
-{
-    if (!m_buffer.isNull())
-    {
-        m_buffer.fill(0);
-    }
+    // A still-shared buffer is copied here so a returned image never changes.
+    buffer.detach();
+    return buffer;
 }
