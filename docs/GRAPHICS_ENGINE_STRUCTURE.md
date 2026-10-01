@@ -11,6 +11,7 @@ GraphicsEngine owns visualization and analysis of one accepted `GraphicsFrame`. 
 - `RangeFrame`: organized range values, optional auxiliary channels, invalid semantics, and physical calibration metadata.
 - `PointCloudData` and `SurfaceMeshData`: owned 3D geometry.
 - `GraphicsPresentationFrame`: a `GraphicsFrame`, optional mode hint, route-generation token, sequence, and GUI-thread completion hook.
+- Source-aware ingress accepts complete mixed resource frames through `setSourceFrame()`. It retains each source's latest replacement revision. Single-source mixed frames preserve frame-local IDs; multiple mixed sources use source-qualified resource/group IDs in the visible frame. Independent single-image sources retain the preview tabs/grid path. Clear and source re-registration discard retained revisions.
 - `GraphicsPresentationPolicy`: bounded Ordered, coalescing LatestOnly, or Strict admission. Strict waits for the corresponding 2D paint/3D render only for non-GUI callers; GUI-thread callers apply directly and must use `whenPresentationFinished()` when they need a separate render-completion callback.
 
 The `GraphicsEngine` widget is the façade for presentation, file loading, settings, and analysis.
@@ -38,6 +39,7 @@ The ingress is the concurrency authority for live data:
 - LatestOnly keeps one pending frame per source, replaces it with that source's newest frame, and presents sources in the order they became pending, so a fast source cannot starve another.
 - A GUI-thread Ordered call first applies frames already queued by workers, preserving FIFO order.
 - `GraphicsPresentationStats` records exactly one outcome per admitted input: `presented`, `skipped` (hidden target or rejected payload), `coalesced`, `staleDiscarded`, or `cancelled` (dropped by clear, re-registration, or shutdown).
+- Every non-presented ingress outcome logs its reason, source, sequence, frame ID and resource counts. Derived point-cloud losses log their generation separately. `GraphicsFrame::validationFailureReason()` describes invalid resource/ID/registration contracts without coupling the payload to Qt logging; consuming boundaries emit the reason. These diagnostics do not change admission or completion policy.
 - Worker-thread `setFrame()` uses Strict ingress and worker-thread `clearData()` schedules `enqueuePresentationClear()`; neither blocks on a queued GUI call. Destruction waits for worker ingress calls already in flight.
 - Strict preserves order. A non-GUI caller waits until the corresponding 2D paint or 3D render returns; a GUI-thread caller applies directly and does not block its own event loop.
 - A range-derived PointCloud3D cloud is built on one engine-owned worker: one running build, one pending slot (latest wins), and a generation that drops superseded or cancelled results. The previously shown cloud stays until the current result is applied. Presentation completion in PointCloud3D is parked while a build is in flight, so Strict waits for the derived render. Clear, a mode or payload change, and destruction invalidate the build; destruction waits for the running job, which touches only its shared source grid.

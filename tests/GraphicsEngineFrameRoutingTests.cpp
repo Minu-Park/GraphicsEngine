@@ -15,9 +15,13 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <mutex>
+#include <QScopeGuard>
 
 namespace
 {
+std::mutex dropLogMutex;
+QStringList dropLogs;
 RangeFrame makeRange()
 {
     RangeFrame frame;
@@ -114,6 +118,8 @@ private slots:
     void selectsFirstAvailableModeForAllCombinations_data();
     void selectsFirstAvailableModeForAllCombinations();
     void buildsThreeIndependentPreviewSources();
+    void presentsMixedSourceFrames();
+    void logsEveryPresentationDrop();
     void validatesExplicitSourceRegistry();
     void coalescesLatestFramesPerSource();
     void waitsForFullInputFpsWindowAndRestartsAfterPause();
@@ -824,6 +830,127 @@ void GraphicsEngineFrameRoutingTests::selectsFirstAvailableModeForAllCombination
     GraphicsEngine engine;
     engine.setFrame(frameForMask(componentMask));
     QCOMPARE(engine.displayMode(), expectedMode(componentMask));
+}
+
+void GraphicsEngineFrameRoutingTests::logsEveryPresentationDrop()
+{
+    dropLogs.clear();
+    const auto previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& text) {
+        std::lock_guard lock(dropLogMutex);
+        dropLogs.push_back(text);
+    });
+    const auto restore = qScopeGuard([previous] { qInstallMessageHandler(previous); });
+    const auto logged = [](const QString& reason) {
+        std::lock_guard lock(dropLogMutex);
+        return std::any_of(dropLogs.cbegin(), dropLogs.cend(), [&](const auto& text) { return text.contains(reason); });
+    };
+    GraphicsEngine engine;
+    QVERIFY(engine.setSources({{0, "heli", "Heli"}}));
+    for (int i = 0; i < 2; ++i) {
+        auto unknown = sourceFrame("unknown");
+        unknown.frameSequence = 42 + i;
+        QVERIFY(!engine.submitPresentation(std::move(unknown), GraphicsPresentationPolicy::Strict));
+    }
+    QVERIFY(logged("source-not-registered"));
+    QVERIFY(logged("sequence=42"));
+    QVERIFY(logged("sequence=43"));
+    QVERIFY(engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::Strict));
+    QVERIFY(logged("reason=target-hidden"));
+    engine.show();
+    auto invalid = sourceFrame("heli");
+    invalid.payload = {};
+    QVERIFY(engine.submitPresentation(std::move(invalid), GraphicsPresentationPolicy::Strict));
+    QVERIFY(logged("reason=invalid-graphics-frame"));
+    QVERIFY(logged("frame has no resources"));
+    auto route = std::make_shared<GraphicsPresentationRouteState>();
+    const auto generation = route->advanceGeneration();
+    route->advanceGeneration();
+    for (const auto policy : {GraphicsPresentationPolicy::Strict, GraphicsPresentationPolicy::Ordered,
+                              GraphicsPresentationPolicy::LatestOnly}) {
+        auto stale = sourceFrame("heli");
+        stale.routeToken = GraphicsPresentationRouteToken{route, generation};
+        QVERIFY(!engine.submitPresentation(std::move(stale), policy));
+    }
+    QVERIFY(logged("outcome=stale-discarded"));
+    QVERIFY(engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(logged("latest-only-replaced-by-newer-frame"));
+    engine.enqueuePresentationClear();
+    QVERIFY(logged("outcome=cancelled reason=clear"));
+    QVERIFY(engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(engine.setSources({{0, "heli", "Heli"}}));
+    QVERIFY(logged("outcome=cancelled reason=source-reregistration"));
+    QVERIFY(engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::LatestOnly));
+    engine.beginPresentationShutdown();
+    QVERIFY(logged("outcome=cancelled reason=shutdown"));
+    QVERIFY(!engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::Strict));
+    QVERIFY(logged("outcome=rejected reason=strict-shutdown"));
+
+    auto duplicate = frameForMask(3);
+    duplicate.ranges.front().descriptor.id = duplicate.images.front().descriptor.id;
+    QVERIFY(!duplicate.isValid());
+    QVERIFY(duplicate.validationFailureReason().find("duplicate resource id") != std::string::npos);
+    auto registration = frameForMask(3);
+    registration.images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
+    registration.images.front().descriptor.registeredResourceId = "missing";
+    QVERIFY(!registration.isValid());
+    QVERIFY(registration.validationFailureReason().find("target not found=missing") != std::string::npos);
+}
+
+void GraphicsEngineFrameRoutingTests::presentsMixedSourceFrames()
+{
+    GraphicsEngine engine;
+    engine.resize(700, 600);
+    engine.show();
+    QVERIFY(engine.setSources({{0U, "heli", "Heli"}}));
+    auto mixed = frameForMask(3);
+    mixed.addImage("image.second", mixed.images.front().payload, "Second")
+        .addImage("image.third", mixed.images.front().payload, "Third");
+    mixed.images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
+    mixed.images.front().descriptor.registeredResourceId = "range";
+    GraphicsPresentationFrame input;
+    input.sourceId = "heli";
+    input.payload = mixed;
+    QVERIFY(engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::Strict));
+    QCOMPARE(engine.presentationStats().skipped, std::uint64_t{0});
+    QCOMPARE(engine.presentationStats().presented, std::uint64_t{1});
+    QCOMPARE(engine.currentFrame().images.size(), std::size_t{3});
+    QCOMPARE(engine.currentFrame().ranges.size(), std::size_t{1});
+    QVERIFY(engine.setActiveFrameResource(QStringLiteral("range")));
+    for (const int mask : {2, 4, 8, 15}) {
+        GraphicsPresentationFrame next;
+        next.sourceId = "heli";
+        next.payload = frameForMask(mask);
+        QVERIFY(engine.submitPresentation(std::move(next), GraphicsPresentationPolicy::Strict));
+        QCOMPARE(engine.presentationStats().skipped, std::uint64_t{0});
+        QCOMPARE(engine.currentFrame().images.size(), std::size_t{(mask & 1) ? 1U : 0U});
+        QCOMPARE(engine.currentFrame().ranges.size(), std::size_t{(mask & 2) ? 1U : 0U});
+        QCOMPARE(engine.currentFrame().pointClouds.size(), std::size_t{(mask & 4) ? 1U : 0U});
+        QCOMPARE(engine.currentFrame().surfaces.size(), std::size_t{(mask & 8) ? 1U : 0U});
+    }
+
+    QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    QVERIFY(engine.setSourceFrame("a", "A", mixed));
+    QVERIFY(engine.setSourceFrame("b", "B", mixed));
+    QCOMPARE(engine.currentFrame().images.size(), std::size_t{6});
+    QCOMPARE(engine.currentFrame().ranges.size(), std::size_t{2});
+    QVERIFY(engine.currentFrame().isValid());
+    QCOMPARE(engine.currentFrame().images.front().descriptor.registeredResourceId,
+             engine.currentFrame().ranges.front().descriptor.id);
+    QVERIFY(engine.currentFrame().ranges[0].descriptor.id != engine.currentFrame().ranges[1].descriptor.id);
+    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
+    QCOMPARE(engine.currentFrame().images.size(), std::size_t{4});
+    QCOMPARE(engine.currentFrame().ranges.size(), std::size_t{1});
+    QVERIFY(!engine.setSourceFrame("unknown", "Unknown", mixed));
+    QVERIFY(!engine.setSourceFrame("a", "A", GraphicsFrame{}));
+    engine.clearData();
+    QVERIFY(engine.setSourceFrame("a", "A", mixed));
+    QCOMPARE(engine.currentFrame().ranges.size(), std::size_t{1});
+    QVERIFY(engine.setSourceFrame("b", "B", frameForMask(1)));
+    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
+    QCOMPARE(engine.m_sourceFrames.size(), 2);
+    QVERIFY(engine.m_namedImagePreviewActive);
+    QVERIFY(engine.currentFrame().ranges.empty());
 }
 
 void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()

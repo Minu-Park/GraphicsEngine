@@ -91,6 +91,19 @@ constexpr QEvent::Type kOrderedPresentationEventType =
     static_cast<QEvent::Type>(QEvent::User + 12);
 constexpr std::size_t kOrderedPresentationCapacity = 1;
 
+/** @brief Records every non-presented ingress outcome with frame and source identity. */
+void logPresentationDrop(const GraphicsPresentationFrame& frame, const char* outcome, const char* reason)
+{
+    qInfo().noquote() << QStringLiteral("[GraphicsEngine] outcome=%1 reason=%2 source=%3 sequence=%4 frameId=%5 images=%6 ranges=%7 pointClouds=%8 surfaces=%9")
+        .arg(QString::fromLatin1(outcome), QString::fromLatin1(reason), QString::fromStdString(frame.sourceId))
+        .arg(frame.frameSequence).arg(QString::fromStdString(frame.payload.metadata.frameId))
+        .arg(frame.payload.images.size()).arg(frame.payload.ranges.size())
+        .arg(frame.payload.pointClouds.size()).arg(frame.payload.surfaces.size());
+    if (QLatin1String(reason) == QLatin1String("invalid-graphics-frame")
+        || QLatin1String(reason) == QLatin1String("source-frame-rejected"))
+        qWarning().noquote() << "[GraphicsFrame]" << QString::fromStdString(frame.payload.validationFailureReason());
+}
+
 /**
  * Wakes the GUI thread to present the next pending LatestOnly source. Frames
  * dropped by clear or re-registration are counted when dropped, so the event
@@ -117,6 +130,7 @@ public:
     {
         if (waiter)
         {
+            logPresentationDrop(frame, "cancelled", "strict-event-destroyed-before-application");
             waiter->complete(false);
         }
     }
@@ -781,6 +795,9 @@ bool GraphicsEngine::applyPointCloudFromRangeFrame()
     }
     if (m_pointCloudBuildRunning)
     {
+        if (m_pendingPointCloudBuild)
+            qInfo() << "[GraphicsEngine] outcome=coalesced stage=derived-point-cloud reason=newer-pending-build generation="
+                << m_pendingPointCloudBuild->generation;
         // Latest wins: a newer frame replaces the pending one, so the backlog
         // stays at one running and one pending build.
         m_pendingPointCloudBuild = std::move(request);
@@ -837,11 +854,17 @@ void GraphicsEngine::handlePointCloudBuildFinished()
         else
         {
             // The newest frame has no valid point: show that, not an older cloud.
+            qWarning() << "[GraphicsEngine] outcome=not-rendered stage=derived-point-cloud reason=no-valid-points generation="
+                << result.generation;
             m_pointCloudPointCount = 0;
             m_displayedPointCloudSource.reset();
             m_vtkBackend->clearData();
         }
     }
+
+    if (!current)
+        qInfo() << "[GraphicsEngine] outcome=stale-discarded stage=derived-point-cloud reason=generation-mode-or-source-changed generation="
+            << result.generation << "currentGeneration=" << m_pointCloudBuildGeneration;
 
     if (m_pendingPointCloudBuild.has_value())
     {
@@ -868,6 +891,9 @@ void GraphicsEngine::cancelPointCloudBuild()
     // A running job cannot be interrupted; its result becomes stale and is
     // dropped by handlePointCloudBuildFinished().
     ++m_pointCloudBuildGeneration;
+    if (m_pendingPointCloudBuild)
+        qInfo() << "[GraphicsEngine] outcome=cancelled stage=derived-point-cloud reason=clear-mode-change-or-shutdown generation="
+            << m_pendingPointCloudBuild->generation;
     m_pendingPointCloudBuild.reset();
     m_displayedPointCloudSource.reset();
 }
@@ -1045,7 +1071,7 @@ bool GraphicsEngine::setSources(std::vector<GraphicsSourceDescriptor> sources)
     {
         std::lock_guard<std::mutex> lock(m_presentationMutex);
         if (m_presentationShuttingDown) return false;
-        cancelPendingPresentationsLocked();
+        cancelPendingPresentationsLocked("source-reregistration");
         ++m_presentationGeneration;
         m_registeredSourceTitles = titles;
         updatePresentationQueueStatsLocked();
@@ -1066,6 +1092,72 @@ bool GraphicsEngine::setSources(std::vector<GraphicsSourceDescriptor> sources)
     return true;
 }
 
+bool GraphicsEngine::setSourceFrame(const QString& sourceId, const QString& sourceTitle,
+                                  const GraphicsFrame& frame)
+{
+    const auto id = sourceId.trimmed();
+    if (thread() != QThread::currentThread() || id.isEmpty() || !frame.isValid()
+        || (!m_registeredSourceTitles.isEmpty() && !m_registeredSourceTitles.contains(id)))
+    {
+        const char* reason = thread() != QThread::currentThread() ? "wrong-gui-thread"
+            : (id.isEmpty() ? "empty-source-id" : (!frame.isValid() ? "invalid-graphics-frame" : "source-not-registered"));
+        qWarning().noquote() << "[GraphicsEngine] outcome=rejected reason=" << reason << "source=" << id
+            << "frameId=" << QString::fromStdString(frame.metadata.frameId)
+            << "validation=" << QString::fromStdString(frame.validationFailureReason());
+        return false;
+    }
+    const auto imageOnly = [](const GraphicsFrame& value) {
+        return value.images.size() == 1 && value.ranges.empty()
+            && value.pointClouds.empty() && value.surfaces.empty();
+    };
+    bool allImages = imageOnly(frame);
+    for (auto it = m_sourceFrames.cbegin(); it != m_sourceFrames.cend(); ++it)
+        if (it.key() != id && !imageOnly(it.value())) allImages = false;
+    if (allImages) {
+        if (!m_namedImagePreviewActive) {
+            QVector<QPair<QString, QString>> sources;
+            for (const auto& key : m_registeredSourceTitles.keys())
+                sources.push_back({key, m_registeredSourceTitles.value(key)});
+            m_imageBackend->setSources(sources);
+            const auto sourceKeys = m_sourceFrames.keys();
+            for (const auto& key : sourceKeys)
+                if (key != id)
+                    setPreviewSourceFrame(key, m_registeredSourceTitles.value(key, key), m_sourceFrames.value(key));
+        }
+        return setPreviewSourceFrame(id, sourceTitle, frame);
+    }
+    m_sourceFrames.insert(id, frame);
+    if (m_registeredSourceTitles.size() <= 1 && m_sourceFrames.size() == 1) {
+        setFrame(frame);
+        return true;
+    }
+    GraphicsFrame combined;
+    combined.metadata = frame.metadata;
+    auto keys = m_sourceFrames.keys();
+    keys.sort();
+    for (const auto& key : keys) {
+        const auto& revision = m_sourceFrames[key];
+        const auto prefix = "source." + std::to_string(key.toUtf8().size()) + ":" + key.toStdString() + "/";
+        const auto append = [&](const auto& resources, auto& destination) {
+            for (auto resource : resources) {
+                resource.descriptor.id = prefix + resource.descriptor.id;
+                resource.descriptor.groupId = prefix + resource.descriptor.groupId;
+                if (!resource.descriptor.registeredResourceId.empty())
+                    resource.descriptor.registeredResourceId = prefix + resource.descriptor.registeredResourceId;
+                resource.descriptor.displayName = m_registeredSourceTitles.value(key, key).toStdString()
+                    + ": " + resource.descriptor.displayName;
+                destination.push_back(std::move(resource));
+            }
+        };
+        append(revision.images, combined.images);
+        append(revision.ranges, combined.ranges);
+        append(revision.pointClouds, combined.pointClouds);
+        append(revision.surfaces, combined.surfaces);
+    }
+    setFrame(std::move(combined));
+    return true;
+}
+
 bool GraphicsEngine::setPreviewSourceFrame(const QString& sourceId,
                                            const QString& sourceTitle,
                                            const GraphicsFrame& frame)
@@ -1080,6 +1172,10 @@ bool GraphicsEngine::setPreviewSourceFrame(const QString& sourceId,
         || frame.hasPointCloud()
         || frame.hasSurfaceMesh())
     {
+        qWarning().noquote() << "[GraphicsEngine] outcome=rejected reason=image-only-preview-contract source=" << sourceId
+            << "images=" << frame.images.size() << "ranges=" << frame.ranges.size()
+            << "pointClouds=" << frame.pointClouds.size() << "surfaces=" << frame.surfaces.size()
+            << "validation=" << QString::fromStdString(frame.validationFailureReason());
         return false;
     }
 
@@ -1233,7 +1329,9 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
 {
     if (!frame.isValid())
     {
-        qWarning() << "GraphicsEngine rejected an invalid GraphicsFrame.";
+        qWarning().noquote() << "[GraphicsFrame] rejected by setFrame:"
+            << QString::fromStdString(frame.validationFailureReason())
+            << "frameId=" << QString::fromStdString(frame.metadata.frameId);
         return;
     }
 
@@ -1359,6 +1457,7 @@ bool GraphicsEngine::submitPresentation(
     const bool workerCall = QThread::currentThread() != thread();
     if (!enterIngressCall(workerCall))
     {
+        logPresentationDrop(frame, "rejected", "ingress-shutdown");
         return false;
     }
     const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
@@ -1369,6 +1468,7 @@ bool GraphicsEngine::submitPresentation(
         std::lock_guard<std::mutex> lock(m_presentationMutex);
         if (m_registeredSourceTitles.isEmpty() || !m_registeredSourceTitles.contains(sourceId))
         {
+            logPresentationDrop(frame, "rejected", "source-not-registered");
             return false;
         }
     }
@@ -1379,6 +1479,7 @@ bool GraphicsEngine::submitPresentation(
             std::lock_guard<std::mutex> lock(m_presentationMutex);
             if (m_presentationShuttingDown || QCoreApplication::instance() == nullptr)
             {
+                logPresentationDrop(frame, "rejected", "shutdown-or-no-application");
                 return false;
             }
 
@@ -1386,6 +1487,7 @@ bool GraphicsEngine::submitPresentation(
             if (!frame.isRouteCurrent())
             {
                 ++m_presentationStats.staleDiscarded;
+                logPresentationDrop(frame, "stale-discarded", "route-invalidated-before-admission");
                 return false;
             }
             const std::string sourceKey = frame.sourceId;
@@ -1395,6 +1497,7 @@ bool GraphicsEngine::submitPresentation(
                 // Replace in place: the source keeps its FIFO position, so a
                 // fast source cannot jump ahead of sources already waiting.
                 ++m_presentationStats.coalesced;
+                logPresentationDrop(pending->second, "coalesced", "latest-only-replaced-by-newer-frame");
                 pending->second = std::move(frame);
             }
             else
@@ -1429,12 +1532,14 @@ bool GraphicsEngine::submitPresentation(
                 std::lock_guard<std::mutex> lock(m_presentationMutex);
                 if (m_presentationShuttingDown)
                 {
+                    logPresentationDrop(frame, "rejected", "ordered-shutdown");
                     return false;
                 }
                 ++m_presentationStats.input;
                 if (!frame.isRouteCurrent())
                 {
                     ++m_presentationStats.staleDiscarded;
+                    logPresentationDrop(frame, "stale-discarded", "ordered-route-invalidated-before-admission");
                     return false;
                 }
                 // Take frames that workers queued earlier so this frame
@@ -1461,6 +1566,7 @@ bool GraphicsEngine::submitPresentation(
             std::unique_lock<std::mutex> lock(m_presentationMutex);
             if (m_presentationShuttingDown || QCoreApplication::instance() == nullptr)
             {
+                logPresentationDrop(frame, "rejected", "ordered-shutdown-or-no-application");
                 return false;
             }
 
@@ -1476,11 +1582,13 @@ bool GraphicsEngine::submitPresentation(
             if (m_presentationShuttingDown)
             {
                 ++m_presentationStats.cancelled;
+                logPresentationDrop(frame, "cancelled", "shutdown-during-ordered-wait");
                 return false;
             }
             if (!frame.isRouteCurrent())
             {
                 ++m_presentationStats.staleDiscarded;
+                logPresentationDrop(frame, "stale-discarded", "route-invalidated-during-ordered-wait");
                 return false;
             }
 
@@ -1507,12 +1615,14 @@ bool GraphicsEngine::submitPresentation(
         std::lock_guard<std::mutex> lock(m_presentationMutex);
         if (m_presentationShuttingDown)
         {
+            logPresentationDrop(frame, "rejected", "strict-shutdown");
             return false;
         }
         ++m_presentationStats.input;
         if (!frame.isRouteCurrent())
         {
             ++m_presentationStats.staleDiscarded;
+            logPresentationDrop(frame, "stale-discarded", "strict-route-invalidated-before-admission");
             return false;
         }
     }
@@ -1529,6 +1639,7 @@ bool GraphicsEngine::submitPresentation(
         if (m_presentationShuttingDown || QCoreApplication::instance() == nullptr)
         {
             ++m_presentationStats.cancelled;
+            logPresentationDrop(frame, "cancelled", "strict-shutdown-or-no-application-before-event");
             return false;
         }
         m_activePresentationWaiters.insert(waiter.get());
@@ -1564,7 +1675,7 @@ void GraphicsEngine::beginPresentationShutdown()
         }
 
         m_presentationShuttingDown = true;
-        cancelPendingPresentationsLocked();
+        cancelPendingPresentationsLocked("shutdown");
         ++m_presentationGeneration;
         for (GraphicsPresentationWaiter* waiter : m_activePresentationWaiters)
         {
@@ -1593,7 +1704,7 @@ void GraphicsEngine::enqueuePresentationClear()
         {
             return;
         }
-        cancelPendingPresentationsLocked();
+        cancelPendingPresentationsLocked("clear");
         ++m_presentationGeneration;
         generation = m_presentationGeneration;
     }
@@ -1618,8 +1729,12 @@ void GraphicsEngine::enqueuePresentationClear()
     }, Qt::QueuedConnection);
 }
 
-void GraphicsEngine::cancelPendingPresentationsLocked()
+void GraphicsEngine::cancelPendingPresentationsLocked(const char* reason)
 {
+    for (const auto& frame : m_orderedPresentations)
+        logPresentationDrop(frame, "cancelled", reason);
+    for (const auto& entry : m_latestPresentations)
+        logPresentationDrop(entry.second, "cancelled", reason);
     m_presentationStats.cancelled += static_cast<std::uint64_t>(m_orderedPresentations.size())
         + static_cast<std::uint64_t>(m_latestPresentations.size());
     m_orderedPresentations.clear();
@@ -1672,6 +1787,7 @@ bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
 {
     if (!isVisible())
     {
+        logPresentationDrop(frame, "skipped", "target-hidden");
         if (frame.onApplied)
         {
             frame.onApplied();
@@ -1690,13 +1806,14 @@ bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
         else
         {
             const QString sourceId = QString::fromStdString(frame.sourceId);
-            completionArmed = setPreviewSourceFrame(
+            completionArmed = setSourceFrame(
                 sourceId, m_registeredSourceTitles.value(sourceId), frame.payload);
+            if (!completionArmed) logPresentationDrop(frame, "skipped", "source-frame-rejected");
         }
     }
     else
     {
-        qWarning() << "GraphicsEngine rejected an invalid presentation frame.";
+        logPresentationDrop(frame, "skipped", "invalid-graphics-frame");
     }
 
     if (frame.onApplied)
@@ -1713,6 +1830,7 @@ void GraphicsEngine::applyPresentation(
 {
     if (!frame.isRouteCurrent())
     {
+        logPresentationDrop(frame, "stale-discarded", "route-invalidated-before-gui-application");
         {
             std::lock_guard<std::mutex> lock(m_presentationMutex);
             ++m_presentationStats.staleDiscarded;
@@ -1759,6 +1877,7 @@ bool GraphicsEngine::event(QEvent* event)
             if (m_presentationShuttingDown)
             {
                 ++m_presentationStats.cancelled;
+                logPresentationDrop(presentationEvent->frame, "cancelled", "shutdown-before-strict-event");
                 if (presentationEvent->waiter)
                 {
                     presentationEvent->waiter->complete(false);
@@ -1990,6 +2109,7 @@ void GraphicsEngine::clearData()
     m_currentFrame = std::make_shared<const GraphicsFrame>();
     m_sceneState = {};
     m_namedImagePreviewActive = false;
+    m_sourceFrames.clear();
     m_hasStandaloneSurfaceGeometryData = false;
     m_hasStandalonePointCloudGeometryData = false;
     m_pointCloudData.reset();
