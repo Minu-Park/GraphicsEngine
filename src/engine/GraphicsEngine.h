@@ -458,6 +458,7 @@ private:
     bool m_hasLiveSurfaceMeshData = false;
     bool m_namedImagePreviewActive = false;
     QHash<QString, QString> m_registeredSourceTitles;
+    std::vector<GraphicsSourceDescriptor> m_registeredSources;
     QHash<QString, GraphicsFrame> m_sourceFrames;
     std::size_t m_pointCloudPointCount = 0;
     /** Alias of the active point-cloud resource in m_currentFrame. */

@@ -4,7 +4,7 @@
 
 - Log every rejected, skipped, coalesced, stale and cancelled presentation with its reason and frame/source identity, including derived point-cloud discards. Expose Qt-free GraphicsFrame validation reasons and preserve range-registration targets when qualifying multi-source resource IDs.
 
-- Accept mixed image, range, point-cloud and surface frames through source-aware presentation. Retain each source's latest complete revision and isolate resource identities across sources.
+- Accept mixed image, range, point-cloud and surface frames through source-aware presentation. Retain each source's latest complete revision, isolate resource identities across sources, and preserve registration order through view transitions.
 
 - Keep 2D ROI ids unique for the life of a view. `Clear ROIs` no longer restarts numbering at 1, so a new ROI cannot pick up the retained results or result tabs of an earlier ROI with the same number.
 - Keep organized 3D picks on the same row and column when frame dimensions change. Cropped samples hide their marker and restore it when they return.
