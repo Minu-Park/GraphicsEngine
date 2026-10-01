@@ -1074,6 +1074,7 @@ bool GraphicsEngine::setSources(std::vector<GraphicsSourceDescriptor> sources)
         cancelPendingPresentationsLocked("source-reregistration");
         ++m_presentationGeneration;
         m_registeredSourceTitles = titles;
+        m_registeredSources = sources;
         updatePresentationQueueStatsLocked();
     }
     m_presentationQueueChanged.notify_all();
@@ -1116,8 +1117,10 @@ bool GraphicsEngine::setSourceFrame(const QString& sourceId, const QString& sour
     if (allImages) {
         if (!m_namedImagePreviewActive) {
             QVector<QPair<QString, QString>> sources;
-            for (const auto& key : m_registeredSourceTitles.keys())
+            for (const auto& source : m_registeredSources) {
+                const auto key = QString::fromStdString(source.id).trimmed();
                 sources.push_back({key, m_registeredSourceTitles.value(key)});
+            }
             m_imageBackend->setSources(sources);
             const auto sourceKeys = m_sourceFrames.keys();
             for (const auto& key : sourceKeys)
@@ -1135,6 +1138,13 @@ bool GraphicsEngine::setSourceFrame(const QString& sourceId, const QString& sour
     combined.metadata = frame.metadata;
     auto keys = m_sourceFrames.keys();
     keys.sort();
+    if (!m_registeredSources.empty()) {
+        keys.clear();
+        for (const auto& source : m_registeredSources) {
+            const auto key = QString::fromStdString(source.id).trimmed();
+            if (m_sourceFrames.contains(key)) keys.push_back(key);
+        }
+    }
     for (const auto& key : keys) {
         const auto& revision = m_sourceFrames[key];
         const auto prefix = "source." + std::to_string(key.toUtf8().size()) + ":" + key.toStdString() + "/";

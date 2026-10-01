@@ -951,6 +951,16 @@ void GraphicsEngineFrameRoutingTests::presentsMixedSourceFrames()
     QCOMPARE(engine.m_sourceFrames.size(), 2);
     QVERIFY(engine.m_namedImagePreviewActive);
     QVERIFY(engine.currentFrame().ranges.empty());
+    QVERIFY(engine.setSources({{0U, "z", "First"}, {1U, "a", "Second"}}));
+    QVERIFY(engine.setSourceFrame("z", "First", mixed));
+    QVERIFY(engine.setSourceFrame("a", "Second", mixed));
+    QVERIFY(engine.currentFrame().ranges.front().descriptor.id.find("source.1:z/") == 0);
+    QVERIFY(engine.setSourceFrame("z", "First", frameForMask(1)));
+    QVERIFY(engine.setSourceFrame("a", "Second", frameForMask(1)));
+    const auto* tabs = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+    QVERIFY(tabs);
+    QCOMPARE(tabs->tabText(0), QStringLiteral("First"));
+    QCOMPARE(tabs->tabText(1), QStringLiteral("Second"));
 }
 
 void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
