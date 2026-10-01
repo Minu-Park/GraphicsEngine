@@ -223,6 +223,50 @@ struct GraphicsFrame
         return true;
     }
 
+    /** @brief Describes a rejected frame without logging from this Qt-free value contract. */
+    [[nodiscard]] std::string validationFailureReason() const
+    {
+        std::vector<std::string> ids;
+        const auto inspect = [&ids](const auto& resources, const char* kind) -> std::string {
+            for (const auto& resource : resources) {
+                const auto& id = resource.descriptor.id;
+                if (id.empty()) return std::string(kind) + " resource has an empty id";
+                if (!resource.isValid()) return std::string(kind) + " resource=" + id + " has an invalid payload";
+                if (std::find(ids.begin(), ids.end(), id) != ids.end()) return "duplicate resource id=" + id;
+                ids.push_back(id);
+            }
+            return {};
+        };
+        for (const auto& reason : {inspect(images, "image"), inspect(ranges, "range"),
+                                  inspect(pointClouds, "point-cloud"), inspect(surfaces, "surface")})
+            if (!reason.empty()) return reason;
+        if (ids.empty()) return "frame has no resources";
+        const auto unsupported = [](const auto& resources) -> std::string {
+            for (const auto& resource : resources)
+                if (!resource.descriptor.registeredResourceId.empty()
+                    || resource.descriptor.registration != GraphicsImageRegistration::Unspecified)
+                    return "unsupported registration on resource=" + resource.descriptor.id;
+            return {};
+        };
+        for (const auto& reason : {unsupported(ranges), unsupported(pointClouds), unsupported(surfaces)})
+            if (!reason.empty()) return reason;
+        for (const auto& image : images) {
+            const auto& descriptor = image.descriptor;
+            const auto prefix = "image resource=" + descriptor.id + ": ";
+            if (static_cast<std::uint8_t>(descriptor.registration)
+                > static_cast<std::uint8_t>(GraphicsImageRegistration::RangeRegisteredToImage))
+                return prefix + "unknown registration";
+            const bool registered = descriptor.registration == GraphicsImageRegistration::RegisteredToRange
+                || descriptor.registration == GraphicsImageRegistration::RangeRegisteredToImage;
+            if (!registered && !descriptor.registeredResourceId.empty()) return prefix + "target without registration";
+            if (registered && descriptor.registeredResourceId.empty()) return prefix + "registration target missing";
+            if (registered && std::none_of(ranges.begin(), ranges.end(), [&](const auto& range) {
+                    return range.descriptor.id == descriptor.registeredResourceId;
+                })) return prefix + "range registration target not found=" + descriptor.registeredResourceId;
+        }
+        return {};
+    }
+
     GraphicsFrame& addImage(std::string id, GraphicsImage value,
                             std::string displayName = {}, std::string groupId = {})
     {

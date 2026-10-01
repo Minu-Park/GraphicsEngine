@@ -130,6 +130,8 @@ public:
     bool setPreviewSourceFrame(const QString& sourceId,
                                const QString& sourceTitle,
                                const GraphicsFrame& frame);
+    /** @brief Replaces one source revision, retaining all image and geometry resources. GUI thread only. */
+    bool setSourceFrame(const QString& sourceId, const QString& sourceTitle, const GraphicsFrame& frame);
 
     /**
      * Submits a sensor-neutral live frame through the engine-owned ingress.
@@ -277,7 +279,7 @@ private:
      */
     bool applyPresentationPayload(GraphicsPresentationFrame&& frame);
     /** Drops every pending Ordered and LatestOnly frame and counts it as `cancelled`. */
-    void cancelPendingPresentationsLocked();
+    void cancelPendingPresentationsLocked(const char* reason);
     /**
      * @brief Registers a worker-thread ingress call so destruction waits for it.
      * @return `true` for GUI-thread calls (not counted) and for admitted worker
