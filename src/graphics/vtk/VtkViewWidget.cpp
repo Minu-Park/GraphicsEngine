@@ -1,6 +1,7 @@
 #include "VtkViewWidget.h"
 
 #include <QDebug>
+#include <QStringList>
 #include <QElapsedTimer>
 #include <QMouseEvent>
 #include <QResizeEvent>
@@ -323,6 +324,29 @@ void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
     updatePickMarkerFromActiveData();
     applyActiveActor();
     finishGeometryUpdate(shouldResetCamera);
+    static const bool diagnoseSurface = qEnvironmentVariableIsSet("GRAPHICSENGINE_SURFACE_DIAGNOSTICS");
+    if (diagnoseSurface) {
+        auto* actor = m_surfacePath.actor();
+        auto* camera = m_renderer->GetActiveCamera();
+        const auto vectorText = [](const double* values, int count) {
+            QStringList result;
+            for (int i = 0; i < count; ++i) result.push_back(QString::number(values[i], 'g', 17));
+            return result.join(',');
+        };
+        qInfo().noquote() << "[SurfaceDiagnostic] frameId=" << QString::fromStdString(frame.frameId)
+            << "PixelGrid=" << frame.usesPixelGridXY()
+            << "points=" << m_surfacePath.polyData()->GetNumberOfPoints()
+            << "meshBounds=" << vectorText(m_surfacePath.polyData()->GetBounds(), 6)
+            << "actorBounds=" << vectorText(actor->GetBounds(), 6)
+            << "actorScale=" << vectorText(actor->GetScale(), 3)
+            << "cameraPosition=" << vectorText(camera->GetPosition(), 3)
+            << "cameraFocalPoint=" << vectorText(camera->GetFocalPoint(), 3)
+            << "cameraViewUp=" << vectorText(camera->GetViewUp(), 3)
+            << "parallel=" << camera->GetParallelProjection()
+            << "parallelScale=" << camera->GetParallelScale()
+            << "viewAngle=" << camera->GetViewAngle()
+            << "clipping=" << vectorText(camera->GetClippingRange(), 2);
+    }
 }
 
 void VtkViewWidget::setRangeFrame(RangeFrame&& frame)
@@ -528,6 +552,9 @@ void VtkViewWidget::resetCamera()
     camera->SetParallelScale(m_initialCamera.parallelScale);
     camera->SetParallelProjection(m_initialCamera.parallelProjection);
     camera->SetUseHorizontalViewAngle(m_initialCamera.useHorizontalViewAngle);
+    // Restore orientation, then fit the current bounds instead of the first frame's extent.
+    m_renderer->ResetCamera();
+    applyInitialViewHint();
     m_renderer->ResetCameraClippingRange();
     scheduleRender();
 }

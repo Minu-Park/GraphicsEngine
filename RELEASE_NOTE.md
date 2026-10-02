@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Retain per-image color and Mono bit-window settings across tab switches, frame updates, and layout changes.
+
+- Refit Reset View to current 3D bounds while restoring the initial orientation after calibration or geometry changes.
+
+- Add opt-in Surface diagnostics for actual mesh/actor bounds, actor scale and camera state without modifying geometry or display scaling.
+
+- Separate image channel pages from range display modes and preserve explicit 3D mode choices during resource refresh.
+
 - Log every rejected, skipped, coalesced, stale and cancelled presentation with its reason and frame/source identity, including derived point-cloud discards. Expose Qt-free GraphicsFrame validation reasons and preserve range-registration targets when qualifying multi-source resource IDs.
 
 - Accept mixed image, range, point-cloud and surface frames through source-aware presentation. Retain each source's latest complete revision, isolate resource identities across sources, and preserve registration order through view transitions.

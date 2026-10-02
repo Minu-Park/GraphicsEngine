@@ -299,6 +299,13 @@ void MultiSourceImageBackend::setSourceControlsAllowed(const bool allowed)
     rebuildLayout();
 }
 
+void MultiSourceImageBackend::setRangeSourcesVisible(const bool ranges)
+{
+    if (m_rangeSourcesVisible == ranges) return;
+    m_rangeSourcesVisible = ranges;
+    rebuildLayout();
+}
+
 void MultiSourceImageBackend::setSources(const QVector<QPair<QString, QString>>& sources)
 {
     clearData();
@@ -471,6 +478,7 @@ void MultiSourceImageBackend::resetRangeDisplayState()
 void MultiSourceImageBackend::setColorView(const ImageColorView view)
 {
     activeBackend()->setColorView(view);
+    activeEntry()->colorView = activeBackend()->colorView();
 }
 
 void MultiSourceImageBackend::setAnalysisAvailabilityCallback(std::function<bool()> callback)
@@ -770,6 +778,13 @@ QVector<const MultiSourceImageBackend::SourceEntry*> MultiSourceImageBackend::di
 
 bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
 {
+    if (m_rangeSourcesVisible.has_value())
+    {
+        if (*m_rangeSourcesVisible)
+            return entry.latestRangeFrame != nullptr && entry.latestRangeFrame->isValid();
+        return entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid();
+    }
+
     return (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
         || (entry.latestRangeFrame != nullptr && entry.latestRangeFrame->isValid())
         || entry.backend->hasDisplayableImage();
@@ -780,6 +795,11 @@ void MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry)
     if (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
     {
         entry.backend->setImage(*entry.latestNativeImage, entry.latestSourcePixelText);
+        if (entry.colorView.has_value())
+        {
+            entry.backend->setColorView(*entry.colorView);
+            entry.colorView = entry.backend->colorView();
+        }
     }
     else if (entry.latestRangeFrame != nullptr && entry.latestRangeFrame->isValid())
     {

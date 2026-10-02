@@ -100,6 +100,8 @@ class GraphicsEngineFrameRoutingTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void separatesImageTabsFromRangeModes();
+    void retainsPerImageMonoWindow();
     void selectsImageModeForImageOnlyFrame();
     void acceptsCompleteGraphicsFrame();
     void selectsPointCloudModeForPointCloudOnlyFrame();
@@ -143,6 +145,93 @@ private slots:
 
 // GE-30: a worker floods LatestOnly while the GUI thread drains. Under TSan
 // this exercises the re-post decision; every build checks the counters.
+void GraphicsEngineFrameRoutingTests::retainsPerImageMonoWindow()
+{
+    GraphicsEngine engine;
+    QImage pixels(4, 4, QImage::Format_Grayscale16);
+    pixels.fill(0x1234);
+    GraphicsFrame frame;
+    frame.addImage("a", graphicsImageFromQImage(pixels), "A");
+    frame.addImage("b", graphicsImageFromQImage(pixels), "B");
+    engine.setFrame(frame);
+    auto* backend = engine.findChild<MultiSourceImageBackend*>();
+    QVERIFY(backend);
+    QVERIFY(engine.setActiveFrameResource("a"));
+    auto view = backend->colorView();
+    view.monoShift = 2;
+    engine.setColorView(view);
+    QVERIFY(engine.setActiveFrameResource("b"));
+    view = backend->colorView();
+    view.monoShift = 5;
+    engine.setColorView(view);
+    QVERIFY(engine.setActiveFrameResource("a"));
+    QCOMPARE(backend->colorView().monoShift, quint8(2));
+    QVERIFY(engine.setActiveFrameResource("b"));
+    QCOMPARE(backend->colorView().monoShift, quint8(5));
+    engine.setFrame(frame);
+    QVERIFY(engine.setActiveFrameResource("a"));
+    QCOMPARE(backend->colorView().monoShift, quint8(2));
+    backend->setSourceLayout(GraphicsSourceLayout::Grid);
+    backend->setSourceLayout(GraphicsSourceLayout::Tabs);
+    QVERIFY(engine.setActiveFrameResource("b"));
+    QCOMPARE(backend->colorView().monoShift, quint8(5));
+}
+
+void GraphicsEngineFrameRoutingTests::separatesImageTabsFromRangeModes()
+{
+    const auto frame = [] {
+        GraphicsFrame result;
+        QImage image(2, 2, QImage::Format_RGB888);
+        image.fill(Qt::red);
+        result.addImage("image.a", graphicsImageFromQImage(image), "A", "camera")
+            .addImage("image.b", graphicsImageFromQImage(image), "B", "camera")
+            .addImage("image.c", graphicsImageFromQImage(image), "C", "camera")
+            .addRange("range", makeRange(), "Range", "camera");
+        return result;
+    };
+    GraphicsEngine engine;
+    engine.setFrame(frame());
+    auto* tabs = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
+    QVERIFY(tabs != nullptr);
+    QCOMPARE(tabs->count(), 3);
+    for (int i = 0; i < tabs->count(); ++i) QVERIFY(tabs->tabData(i).toString() != "range");
+    tabs->setCurrentIndex(1);
+    QCOMPARE(engine.activeFrameResource(), QStringLiteral("image.b"));
+    engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+    for (int i = 0; i < 3; ++i) {
+        engine.setFrame(frame());
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+    }
+    engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+    QCOMPARE(tabs->count(), 1);
+    QCOMPARE(tabs->tabData(0).toString(), QStringLiteral("range"));
+    engine.setFrame(frame());
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+    engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+    QCOMPARE(tabs->count(), 3);
+    QCOMPARE(engine.activeFrameResource(), QStringLiteral("image.b"));
+    auto* backend = engine.findChild<MultiSourceImageBackend*>();
+    QVERIFY(backend != nullptr);
+    backend->setSourceLayout(GraphicsSourceLayout::Grid);
+    engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+    engine.setFrame(frame());
+    QCOMPARE(tabs->count(), 1);
+    engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+    QCOMPARE(backend->sourceLayout(), GraphicsSourceLayout::Grid);
+    QCOMPARE(tabs->count(), 3);
+    engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    GraphicsFrame imagesOnly = frame();
+    imagesOnly.ranges.clear();
+    engine.setFrame(std::move(imagesOnly));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+    engine.setFrame(frame());
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+}
+
+
 void GraphicsEngineFrameRoutingTests::latestOnlyWorkerStressAccountsEveryInput()
 {
     GraphicsEngine engine;
