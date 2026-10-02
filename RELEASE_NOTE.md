@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add opt-in diagnostics for display settings and analysis tools, including request geometry, source provenance, calculation timing, Measure statistics, and explicit failure states.
+
 - Retain per-image color and Mono bit-window settings across tab switches, frame updates, and layout changes.
 
 - Refit Reset View to current 3D bounds while restoring the initial orientation after calibration or geometry changes.
