@@ -24,6 +24,18 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QDebug>
+#include <QLoggingCategory>
+#include <QJsonDocument>
+#include <QJsonObject>
+Q_LOGGING_CATEGORY(graphicsDiagnosticLog, "diagnostics.GraphicsEngine", QtInfoMsg)
+
+namespace {
+/** @brief Emits semantic settings and tool events only when the consumer enables diagnostics. */
+void logGraphicsDiagnostic(const QString& event, const QJsonObject& fields) {
+    qCDebug(graphicsDiagnosticLog).noquote() << "@diagnostic " + QString::fromUtf8(QJsonDocument(
+        QJsonObject{{"event", event}, {"fields", fields}}).toJson(QJsonDocument::Compact));
+}
+}
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -2029,7 +2041,10 @@ bool GraphicsEngine::setDisplayModeInternal(const GraphicsDisplayMode mode,
 
 void GraphicsEngine::setDisplayMode(const GraphicsDisplayMode mode)
 {
-    setDisplayModeInternal(mode, true);
+    const bool accepted = setDisplayModeInternal(mode, true);
+    logGraphicsDiagnostic("display_mode_result", {{"requested", static_cast<int>(mode)},
+        {"current", static_cast<int>(m_displayMode)}, {"accepted", accepted},
+        {"engineId", QString::number(reinterpret_cast<quintptr>(this), 16)}});
 }
 
 void GraphicsEngine::setActiveChannel(const RangeFrameChannel channel)
@@ -2044,6 +2059,7 @@ void GraphicsEngine::setActiveChannel(const RangeFrameChannel channel)
     }
 
     m_activeChannel = channel;
+    logGraphicsDiagnostic("range_channel_applied", {{"channel", static_cast<int>(channel)}});
     if (m_displayMode == GraphicsDisplayMode::Range2D)
     {
         if (m_sceneState.hasValidRangeFrame())
@@ -2080,6 +2096,11 @@ void GraphicsEngine::setColorView(const ImageColorView view)
 void GraphicsEngine::setDisplayOptions(const GraphicsDisplayOptions& options)
 {
     m_displayOptions = options;
+    logGraphicsDiagnostic("display_settings_applied", {{"fitOnUpdate", options.fitOnUpdate},
+        {"lengthUnit", static_cast<int>(options.lengthDisplayUnit)},
+        {"colorMode", static_cast<int>(options.colorOptions.colorMode)},
+        {"scalarSource", static_cast<int>(options.colorOptions.scalarSource)},
+        {"rainbowRangeMode", static_cast<int>(options.rainbowRangeMode)}, {"rainbowFirstFrame", options.rainbowRangeFirstFrame}});
 
     m_imageBackend->setDisplayOptions(options);
     m_analysisPanelManager->setLengthDisplayUnit(options.lengthDisplayUnit);
@@ -2130,6 +2151,7 @@ void GraphicsEngine::clearData()
 
 void GraphicsEngine::resetView()
 {
+    logGraphicsDiagnostic("view_reset", {{"displayMode", static_cast<int>(m_displayMode)}});
     if (m_displayMode == GraphicsDisplayMode::Surface3D
         || m_displayMode == GraphicsDisplayMode::PointCloud3D)
     {
@@ -2144,6 +2166,9 @@ void GraphicsEngine::resetView()
 void GraphicsEngine::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
 {
     m_surfaceRenderOptions = options;
+    logGraphicsDiagnostic("surface_settings_applied", {{"shading", static_cast<int>(options.shadingMode)},
+        {"opacity", options.opacity}, {"edges", options.showEdges}, {"wireframe", options.wireframe},
+        {"backfaceCulling", options.backfaceCulling}});
     applyGlobalRainbowRange();
     m_settingsPanel->setOptions(m_displayOptions,
                                 m_rangeDisplayOptions,
@@ -2163,6 +2188,8 @@ const SurfaceRenderOptions& GraphicsEngine::surfaceRenderOptions() const noexcep
 void GraphicsEngine::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
 {
     m_pointCloudRenderOptions = options;
+    logGraphicsDiagnostic("point_cloud_settings_applied", {{"pointSize", options.pointSize},
+        {"opacity", options.opacity}, {"spheres", options.renderPointsAsSpheres}});
     applyGlobalRainbowRange();
     m_settingsPanel->setOptions(m_displayOptions,
                                 m_rangeDisplayOptions,
@@ -3166,7 +3193,12 @@ void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
 
     try
     {
+        QElapsedTimer diagnosticTiming;
+        if (graphicsDiagnosticLog().isDebugEnabled()) diagnosticTiming.start();
         AnalysisData data = calculateAnalysisData(*snapshot, request);
+        if (diagnosticTiming.isValid()) logGraphicsDiagnostic("analysis_calculation", {
+            {"mode", static_cast<int>(request.mode)}, {"sourceId", snapshot->sourceId},
+            {"generation", QString::number(snapshot->generation)}, {"elapsedUs", diagnosticTiming.nsecsElapsed() / 1000.0}});
 
         qInfo().nospace() << "[GraphicsEngine] Analysis calculated: mode="
                           << static_cast<int>(data.mode)
@@ -3299,7 +3331,12 @@ void GraphicsEngine::recalculateHistogramFromPlot(const QUuid& resultId,
 
     try
     {
+        QElapsedTimer diagnosticTiming;
+        if (graphicsDiagnosticLog().isDebugEnabled()) diagnosticTiming.start();
         AnalysisData data = calculateAnalysisData(*snapshot, request);
+        if (diagnosticTiming.isValid()) logGraphicsDiagnostic("analysis_calculation", {
+            {"mode", static_cast<int>(request.mode)}, {"sourceId", snapshot->sourceId},
+            {"generation", QString::number(snapshot->generation)}, {"elapsedUs", diagnosticTiming.nsecsElapsed() / 1000.0}});
         qInfo().nospace() << "[GraphicsEngine] Histogram recalculated: bins="
                           << (data.series.isEmpty() ? 0 : data.series.front().x.size())
                           << ", generation=" << snapshot->generation;
