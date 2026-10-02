@@ -332,24 +332,12 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             refreshStatusBar();
             return;
         }
-        const std::string id = sourceId.toStdString();
-        const auto matches = [&id](const auto& resource) { return resource.descriptor.id == id; };
-        std::optional<GraphicsDisplayMode> sourceMode;
-        if (std::any_of(m_currentFrame->images.begin(), m_currentFrame->images.end(), matches))
-        {
-            sourceMode = GraphicsDisplayMode::Image2D;
-        }
-        else if (std::any_of(m_currentFrame->ranges.begin(), m_currentFrame->ranges.end(), matches))
-        {
-            sourceMode = GraphicsDisplayMode::Range2D;
-        }
+        // Hidden 2D page updates cannot select a resource or override a 3D mode.
+        if (m_displayMode != GraphicsDisplayMode::Image2D
+            && m_displayMode != GraphicsDisplayMode::Range2D) return;
         if (m_activeFrameResourceId != sourceId)
         {
             activateFrameResource(sourceId);
-        }
-        if (sourceMode.has_value())
-        {
-            (void)setDisplayModeInternal(*sourceMode, true);
         }
         m_cachedFpsText.clear();
         m_lastFpsRefreshMs = -1;
@@ -1035,10 +1023,7 @@ bool GraphicsEngine::setActiveFrameResource(const QString& resourceId)
                             : GraphicsDisplayMode::Surface3D));
     const bool modeChanged = m_displayMode != resourceMode;
     activateFrameResource(resourceId);
-    if (isImage || isRange)
-    {
-        m_imageBackend->setActiveSource(resourceId);
-    }
+    // Apply the target mode filter before selecting its 2D page.
     (void)setDisplayModeInternal(resourceMode, true);
     if (!modeChanged)
     {
@@ -1193,6 +1178,7 @@ bool GraphicsEngine::setPreviewSourceFrame(const QString& sourceId,
     m_displayModePreference = m_displayMode;
     m_namedImagePreviewActive = true;
     m_sourceFrames.insert(sourceId.trimmed(), frame);
+    m_imageBackend->setRangeSourcesVisible(false);
     m_imageBackend->setSourceControlsAllowed(true);
     m_stackedLayout->setCurrentWidget(m_imageBackend);
     const QString registeredTitle = m_registeredSourceTitles.value(sourceId.trimmed(), sourceTitle);
@@ -1405,6 +1391,7 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
             ? m_activeImageResourceId
             : (!m_activeImageResourceId.isEmpty()
                 ? m_activeImageResourceId : m_activeRangeResourceId));
+    m_imageBackend->setRangeSourcesVisible(m_displayMode == GraphicsDisplayMode::Range2D);
     m_imageBackend->beginSourceUpdate(preferred2DSource);
     for (const GraphicsImageResource& resource : m_currentFrame->images)
     {
@@ -2286,6 +2273,7 @@ void GraphicsEngine::applyVisibleBackendPayload()
     switch (m_displayMode)
     {
     case GraphicsDisplayMode::Image2D:
+        m_imageBackend->setRangeSourcesVisible(false);
         m_imageBackend->setSourceControlsAllowed(true);
         m_stackedLayout->setCurrentWidget(m_imageBackend);
         if (m_sceneState.hasValidImage() && !m_activeImageResourceId.isEmpty())
@@ -2299,6 +2287,7 @@ void GraphicsEngine::applyVisibleBackendPayload()
         break;
 
     case GraphicsDisplayMode::Range2D:
+        m_imageBackend->setRangeSourcesVisible(true);
         m_imageBackend->setSourceControlsAllowed(true);
         m_stackedLayout->setCurrentWidget(m_imageBackend);
         if (m_sceneState.hasValidRangeFrame() && !m_activeRangeResourceId.isEmpty())
@@ -2555,6 +2544,19 @@ bool GraphicsEngine::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) co
 
 void GraphicsEngine::applyDisplayModeFallback()
 {
+    // A temporary fallback must not replace the user's preferred display mode.
+    if (m_displayModePreference.has_value()
+        && sceneSupportsDisplayMode(*m_displayModePreference))
+    {
+        const auto preferred = *m_displayModePreference;
+        if (m_displayMode != preferred)
+        {
+            m_displayMode = preferred;
+            emit displayModeChanged(preferred);
+        }
+        return;
+    }
+
     if (sceneSupportsDisplayMode(m_displayMode))
     {
         return;

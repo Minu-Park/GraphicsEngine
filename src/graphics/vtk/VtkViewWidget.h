@@ -123,9 +123,9 @@ public:
     [[nodiscard]] QImage captureImage() const;
 
     /**
-     * @brief Restores the camera captured when the current content was first fitted.
+     * @brief Restores the initial camera orientation and fits the current content.
      *
-     * @details Fits the camera again when no camera has been captured yet.
+     * @details Recomputes center and distance after geometry scale or position changes.
      */
     void resetCamera();
     void zoomCamera(double factor);

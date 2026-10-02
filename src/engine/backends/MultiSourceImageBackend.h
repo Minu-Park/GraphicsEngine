@@ -49,6 +49,8 @@ public:
     [[nodiscard]] bool hasAnyDisplayableImage() const;
     [[nodiscard]] QWidget* sourceControlsWidget() const noexcept;
     void setSourceControlsAllowed(bool allowed);
+    /** @brief Filters visible pages by payload kind without discarding retained resources. */
+    void setRangeSourcesVisible(bool ranges);
     /** Pre-registers stable source order and titles before payload arrival. */
     void setSources(const QVector<QPair<QString, QString>>& sources);
     /** Starts an ID-keyed frame update without presenting intermediate sources. */
@@ -147,6 +149,8 @@ private:
         QLabel* titleLabel = nullptr;
         ImageViewBackend* backend = nullptr;
         std::optional<GraphicsImage> latestNativeImage;
+        // Source-local display preferences survive inactive-backend payload release.
+        std::optional<ImageColorView> colorView;
         // Shared with the source backend so a QVector reallocation or entry
         // reset cannot invalidate the frame used for hover and redisplay.
         std::shared_ptr<const RangeFrame> latestRangeFrame;
@@ -194,6 +198,7 @@ private:
     QWidget* m_viewHost = nullptr;
     QGridLayout* m_viewLayout = nullptr;
     QTimer* m_presentationTimer = nullptr;
+    std::optional<bool> m_rangeSourcesVisible;
     bool m_sourceControlsAllowed = true;
     bool m_hasMultipleSources = false;
     bool m_sourceUpdateActive = false;

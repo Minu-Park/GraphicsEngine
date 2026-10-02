@@ -159,6 +159,48 @@ private slots:
         QCOMPARE(camera->GetUseHorizontalViewAngle() != 0, initialHorizontalViewAngle);
     }
 
+    void resetFitsChangedGeometry_data()
+    {
+        QTest::addColumn<bool>("pointCloud");
+        QTest::newRow("surface") << false;
+        QTest::newRow("point cloud") << true;
+    }
+
+    void resetFitsChangedGeometry()
+    {
+        QFETCH(bool, pointCloud);
+        VtkViewWidget widget;
+        const auto present = [&](const RangeFrame& frame) {
+            if (pointCloud)
+                widget.setPointCloud(RangeFrameGeometryBuilder::buildPointCloud(frame, true));
+            else
+                widget.setRangeFrame(frame);
+        };
+        auto frame = makeWaveFrame(0);
+        present(frame);
+        auto* camera = widget.m_renderer->GetActiveCamera();
+        double originalDirection[3]{};
+        camera->GetDirectionOfProjection(originalDirection);
+        frame.xScale *= 0.1;
+        frame.yScale *= 0.1;
+        frame.xOffset = 8;
+        frame.yOffset = -5;
+        present(frame);
+        widget.rotateCamera(37, 23);
+        widget.zoomCamera(2);
+        widget.resetCamera();
+        double bounds[6]{};
+        widget.currentPolyData()->GetBounds(bounds);
+        const double center[] = {(bounds[0]+bounds[1])/2, (bounds[2]+bounds[3])/2,
+                                 (bounds[4]+bounds[5])/2};
+        verifyVector(camera->GetFocalPoint(), center, 3);
+        verifyVector(camera->GetDirectionOfProjection(), originalDirection, 3);
+        double position[3]{};
+        camera->GetPosition(position);
+        widget.resetCamera();
+        verifyVector(camera->GetPosition(), position, 3);
+    }
+
     void organizedPickFollowsGridSample_data()
     {
         QTest::addColumn<bool>("pointCloud");
