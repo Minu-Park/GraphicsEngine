@@ -671,34 +671,6 @@ void GraphicsEngine::loadFile(const QString& filePath)
     clearData();
     const std::uint64_t loadSerial = ++m_fileLoadSerial;
 
-    if (imageFile)
-    {
-        beginLongTask(tr("Loading image..."));
-        auto* watcher = new QFutureWatcher<FileLoadResult>(this);
-        connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this, [this, watcher, loadSerial]()
-        {
-            const FileLoadResult result = watcher->result();
-            watcher->deleteLater();
-
-            if (loadSerial == m_fileLoadSerial && result.kind == FileLoadKind::Image)
-            {
-                GraphicsFrame frame;
-                frame.addImage("image", graphicsImageFromQImage(result.image), "Image");
-                setFrame(std::move(frame));
-                resetView();
-            }
-            endLongTask();
-        });
-        watcher->setFuture(QtConcurrent::run([filePath]()
-        {
-            FileLoadResult result;
-            result.kind = FileLoadKind::Image;
-            result.image = GraphicsInputFileLoader::loadImage(filePath);
-            return result;
-        }));
-        return;
-    }
-
     beginLongTask(tr("Loading data..."));
     auto* watcher = new QFutureWatcher<FileLoadResult>(this);
     connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this, [this, watcher, loadSerial]()
@@ -728,7 +700,9 @@ void GraphicsEngine::loadFile(const QString& filePath)
     {
         FileLoadResult result;
         result.kind = FileLoadKind::Frame;
-        result.frameResult = GraphicsSceneFileLoader::load(filePath);
+        result.frameResult = GraphicsInputFileLoader::isImageFile(filePath)
+            ? GraphicsInputFileLoader::loadFrame(filePath)
+            : GraphicsSceneFileLoader::load(filePath);
         return result;
     }));
 }

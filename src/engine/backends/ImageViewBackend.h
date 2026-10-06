@@ -196,4 +196,5 @@ private:
     // The backend owns the presentation view.  ImageDisplayTransform and
     // native tiles only consume a copy of this state for rendering.
     ImageColorView m_colorView;
+    ImageColorView m_scalarWindow;
 };

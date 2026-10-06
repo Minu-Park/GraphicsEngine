@@ -1,6 +1,11 @@
 #include "engine/GraphicsEngine.h"
+#include "engine/io/GraphicsInputFileLoader.h"
+#include "engine/GraphicsImageScalar.h"
+#include <limits>
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/backends/MultiSourceImageBackend.h"
+#include "engine/backends/ImageViewBackend.h"
+#include "graphics/image/ImageViewWidget.h"
 #include <QElapsedTimer>
 #include <QGraphicsView>
 #include <QImage>
@@ -133,6 +138,7 @@ private slots:
     void strictPresentationWaitsForDerivedPointCloud();
     void derivedPointCloudBuildSurvivesClearAndDestruction();
     void rejectsStandaloneMeshAnalysis();
+    void nativeFloatStackKeepsIndependentPagesAndSourceValues();
     void activeResourcesAliasCurrentFrame();
     void destroyingEngineReleasesBlockedProducers_data();
     void destroyingEngineReleasesBlockedProducers();
@@ -1342,3 +1348,55 @@ void GraphicsEngineFrameRoutingTests::rejectsStandaloneMeshAnalysis()
 QTEST_MAIN(GraphicsEngineFrameRoutingTests)
 
 #include "GraphicsEngineFrameRoutingTests.moc"
+
+void GraphicsEngineFrameRoutingTests::nativeFloatStackKeepsIndependentPagesAndSourceValues()
+{
+    GraphicsFrame frame;
+    const QString file=qEnvironmentVariable("GRAPHICSENGINE_TEST_TIFF");
+    if(!file.isEmpty()) {
+        const auto loaded=GraphicsInputFileLoader::loadFrame(file);
+        QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic)); frame=loaded.frame;
+    } else {
+        for(int index=0;index<2;++index) {
+            auto values=std::make_shared<std::vector<float>>(std::initializer_list<float>{-10.0F,0.0F,10.0F,std::numeric_limits<float>::quiet_NaN()});
+            GraphicsImage image; image.storage={values,reinterpret_cast<const std::uint8_t*>(values->data())};
+            image.size=16; image.width=4;image.height=1;image.stride=16;image.bitsPerPixel=32;image.pixelFormat=GraphicsImagePixelFormat::Mono32Float;
+            frame.addImage("image."+std::to_string(index),image,"Image "+std::to_string(index+1),"stack");
+        }
+    }
+    QCOMPARE(frame.images.size(),std::size_t(2)); QVERIFY(frame.ranges.empty());
+    GraphicsEngine engine; engine.resize(900,700); engine.show(); engine.setFrame(frame);
+    const auto* retained=&engine.currentFrame();
+    auto* backend=engine.findChild<MultiSourceImageBackend*>(); QVERIFY(backend);
+    auto* tabs=engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar")); QVERIFY(tabs);
+    QTRY_COMPARE(tabs->count(),2);
+    QCOMPARE(backend->sourceLayout(),GraphicsSourceLayout::Tabs);
+    const auto originalValue=graphicsImageScalarAt(frame.images[0].payload,0,0);
+    GraphicsDisplayOptions options; options.imageScalarAutoRange=false;
+    options.imageScalarMinimum=-200;options.imageScalarMaximum=500;engine.setDisplayOptions(options);
+    QVERIFY(engine.setActiveFrameResource("image.1"));
+    QCOMPARE(backend->activeSource(),QString("image.1"));
+    ImageViewBackend* activeImageBackend=nullptr;
+    for(auto* candidate:backend->findChildren<ImageViewBackend*>()) {
+        if(candidate->property("graphicsSourceId").toString()==QStringLiteral("image.1")) activeImageBackend=candidate;
+    }
+    QVERIFY(activeImageBackend);
+    activeImageBackend->widget()->setFitMode(true);
+    const double sample=graphicsImageScalarAt(frame.images[1].payload,0,0);
+    const int expected=std::isfinite(sample) ? std::clamp(static_cast<int>(std::lround((sample+200.0)*255.0/700.0)),0,255) : 0;
+    QTRY_VERIFY(!activeImageBackend->widget()->image().isNull());
+    QTRY_COMPARE(activeImageBackend->widget()->image().pixelColor(0,0).red(),expected);
+    QCOMPARE(&engine.currentFrame(),retained);
+    options.imageScalarAutoRange=true; engine.setDisplayOptions(options);
+    const QString output=qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_PREFIX");
+    for(int index=0;index<2;++index) {
+        QVERIFY(engine.setActiveFrameResource("image."+QString::number(index)));
+        QTest::qWait(50);
+        if(!output.isEmpty()) QVERIFY(engine.grab().save(output+QString::number(index+1)+".png"));
+    }
+    if(std::isfinite(originalValue)) QCOMPARE(graphicsImageScalarAt(engine.currentFrame().images[0].payload,0,0),originalValue);
+    else QVERIFY(!std::isfinite(graphicsImageScalarAt(engine.currentFrame().images[0].payload,0,0)));
+    backend->setSourceLayout(GraphicsSourceLayout::Grid);
+    QCOMPARE(backend->sourceLayout(),GraphicsSourceLayout::Grid);
+    QCOMPARE(&engine.currentFrame(),retained);
+}

@@ -1,195 +1,216 @@
 #include "GraphicsInputFileLoader.h"
-
-#include <QByteArray>
+#include "engine/GraphicsImageQtAdapter.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
-#include <QStringList>
-
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <vector>
-
 #ifdef GRAPHICSENGINE_HAS_TIFF
 #include <tiffio.h>
 #endif
 
-namespace
+namespace {
+constexpr std::size_t kMaxDecodedBytes = 512U * 1024U * 1024U;
+constexpr std::size_t kMaxPages = 1024U;
+
+GraphicsFrameFileLoadResult failure(const GraphicsSceneFileError error, const QString& text)
 {
+    GraphicsFrameFileLoadResult result; result.error = error; result.diagnostic = text; return result;
+}
+
 #ifdef GRAPHICSENGINE_HAS_TIFF
-bool isTiffFile(const QString& filePath)
+GraphicsImage loadTiffPage(TIFF* tiff, std::size_t& total, QString& error)
 {
-    const QString suffix = QFileInfo(filePath).suffix().toLower();
-    return suffix == "tif" || suffix == "tiff";
-}
-
-QImage loadGrayscaleTiff(TIFF* tiff, const uint32_t width, const uint32_t height)
-{
-    uint16_t bitsPerSample = 0;
-    uint16_t samplesPerPixel = 0;
-    uint16_t photometric = PHOTOMETRIC_MINISBLACK;
-    uint16_t orientation = ORIENTATION_TOPLEFT;
-    uint16_t planarConfig = PLANARCONFIG_CONTIG;
-    TIFFGetFieldDefaulted(tiff, TIFFTAG_BITSPERSAMPLE, &bitsPerSample);
-    TIFFGetFieldDefaulted(tiff, TIFFTAG_SAMPLESPERPIXEL, &samplesPerPixel);
-    TIFFGetFieldDefaulted(tiff, TIFFTAG_PHOTOMETRIC, &photometric);
+    uint32_t width = 0, height = 0;
+    uint16_t bits = 0, samples = 0, sampleFormat = 0, planar = 0, photo = 0, orientation = 0;
+    TIFFGetField(tiff, TIFFTAG_IMAGEWIDTH, &width);
+    TIFFGetField(tiff, TIFFTAG_IMAGELENGTH, &height);
+    TIFFGetFieldDefaulted(tiff, TIFFTAG_BITSPERSAMPLE, &bits);
+    TIFFGetFieldDefaulted(tiff, TIFFTAG_SAMPLESPERPIXEL, &samples);
+    TIFFGetFieldDefaulted(tiff, TIFFTAG_SAMPLEFORMAT, &sampleFormat);
+    TIFFGetFieldDefaulted(tiff, TIFFTAG_PLANARCONFIG, &planar);
+    TIFFGetFieldDefaulted(tiff, TIFFTAG_PHOTOMETRIC, &photo);
     TIFFGetFieldDefaulted(tiff, TIFFTAG_ORIENTATION, &orientation);
-    TIFFGetFieldDefaulted(tiff, TIFFTAG_PLANARCONFIG, &planarConfig);
-
-    if (samplesPerPixel != 1
-        || planarConfig != PLANARCONFIG_CONTIG
-        || (bitsPerSample != 8 && bitsPerSample != 16))
-    {
-        return {};
+    GraphicsImagePixelFormat format = GraphicsImagePixelFormat::Unknown;
+    if (samples == 1 && (photo == PHOTOMETRIC_MINISBLACK || photo == PHOTOMETRIC_MINISWHITE)) {
+        if (sampleFormat == SAMPLEFORMAT_UINT && bits == 8) format = GraphicsImagePixelFormat::Mono8;
+        if (sampleFormat == SAMPLEFORMAT_UINT && bits == 16) format = GraphicsImagePixelFormat::Mono16;
+        if (sampleFormat == SAMPLEFORMAT_UINT && bits == 32) format = GraphicsImagePixelFormat::Mono32;
+        if (sampleFormat == SAMPLEFORMAT_INT && bits == 32) format = GraphicsImagePixelFormat::Mono32Signed;
+        if (sampleFormat == SAMPLEFORMAT_IEEEFP && bits == 32) format = GraphicsImagePixelFormat::Mono32Float;
     }
-
-    const tmsize_t scanlineSize = TIFFScanlineSize(tiff);
-    if (scanlineSize <= 0)
-    {
-        return {};
+    if (sampleFormat == SAMPLEFORMAT_UINT && photo == PHOTOMETRIC_RGB && (samples == 3 || samples == 4)) {
+        if (bits == 8) format = samples == 3 ? GraphicsImagePixelFormat::RGB24 : GraphicsImagePixelFormat::RGBA32;
+        if (bits == 16) format = samples == 3 ? GraphicsImagePixelFormat::RGB48 : GraphicsImagePixelFormat::RGBA64;
     }
-
-    const int imageWidth = static_cast<int>(width);
-    const int imageHeight = static_cast<int>(height);
-    const auto requiredLineBytes = static_cast<std::size_t>(imageWidth) * static_cast<std::size_t>(bitsPerSample / 8U);
-    if (static_cast<std::size_t>(scanlineSize) < requiredLineBytes)
-    {
-        return {};
-    }
-
-    QImage image(imageWidth,
-                 imageHeight,
-                 bitsPerSample == 16 ? QImage::Format_Grayscale16 : QImage::Format_Grayscale8);
-    if (image.isNull())
-    {
-        return {};
-    }
-
-    std::vector<unsigned char> scanline(static_cast<std::size_t>(scanlineSize));
-    const bool invert = photometric == PHOTOMETRIC_MINISWHITE;
-    for (uint32_t y = 0; y < height; ++y)
-    {
-        const uint32_t sourceY = orientation == ORIENTATION_BOTLEFT ? (height - 1U - y) : y;
-        if (TIFFReadScanline(tiff, scanline.data(), sourceY) < 0)
-        {
-            return {};
+    if (format == GraphicsImagePixelFormat::Unknown && sampleFormat==SAMPLEFORMAT_UINT && bits<=8
+        && orientation>=1 && orientation<=4 && width && height
+        && width<=static_cast<uint32_t>((std::numeric_limits<int>::max)())/4U
+        && height<=static_cast<uint32_t>((std::numeric_limits<int>::max)())
+        && static_cast<std::size_t>(width)*4U<=kMaxDecodedBytes/height) {
+        const auto size=static_cast<std::size_t>(width)*height*4U;
+        if(total>kMaxDecodedBytes-size) {error="TIFF decoded byte limit exceeded (512 MiB).";return {};}
+        std::vector<uint32_t> raster(static_cast<std::size_t>(width)*height);
+        if(!TIFFReadRGBAImageOriented(tiff,width,height,raster.data(),ORIENTATION_TOPLEFT,1)) {error="Could not decode TIFF color layout.";return {};}
+        auto bytes=std::make_shared<std::vector<std::uint8_t>>(size);
+        for(std::size_t i=0;i<raster.size();++i) {
+            (*bytes)[i*4]=TIFFGetR(raster[i]); (*bytes)[i*4+1]=TIFFGetG(raster[i]);
+            (*bytes)[i*4+2]=TIFFGetB(raster[i]); (*bytes)[i*4+3]=TIFFGetA(raster[i]);
         }
-
-        if (bitsPerSample == 16)
-        {
-            auto* target = reinterpret_cast<quint16*>(image.scanLine(static_cast<int>(y)));
-            const auto* source = reinterpret_cast<const quint16*>(scanline.data());
-            std::memcpy(target, source, static_cast<std::size_t>(imageWidth) * sizeof(quint16));
-            if (invert)
-            {
-                std::transform(target, target + imageWidth, target, [](const quint16 value)
-                {
-                    return static_cast<quint16>(std::numeric_limits<quint16>::max() - value);
-                });
-            }
+        total+=size; GraphicsImage image; image.storage={bytes,bytes->data()}; image.size=size;
+        image.width=static_cast<int>(width); image.height=static_cast<int>(height); image.stride=static_cast<int>(width*4U);
+        image.bitsPerPixel=32; image.pixelFormat=GraphicsImagePixelFormat::RGBA32; return image;
+    }
+    if (format == GraphicsImagePixelFormat::Unknown) {
+        error = QStringLiteral("Unsupported TIFF sample layout: %1 bits, sample format %2, %3 channels. No lossy conversion was performed.").arg(bits).arg(sampleFormat).arg(samples);
+        return {};
+    }
+    const bool rotated = orientation >= ORIENTATION_LEFTTOP;
+    const uint32_t outWidth = rotated ? height : width, outHeight = rotated ? width : height;
+    const std::size_t componentBytes = bits / 8U, pixelBytes = componentBytes * samples;
+    if (!width || !height || orientation < 1 || orientation > 8
+        || (planar != PLANARCONFIG_CONTIG && planar != PLANARCONFIG_SEPARATE)
+        || outWidth > static_cast<uint32_t>((std::numeric_limits<int>::max)()) / pixelBytes
+        || outHeight > static_cast<uint32_t>((std::numeric_limits<int>::max)())
+        || static_cast<std::size_t>(outWidth) * pixelBytes > kMaxDecodedBytes / outHeight
+        || total > kMaxDecodedBytes - static_cast<std::size_t>(outWidth) * pixelBytes * outHeight) {
+        error = QStringLiteral("Invalid TIFF dimensions, orientation, or decoded byte limit (512 MiB)."); return {};
+    }
+    const std::size_t size = static_cast<std::size_t>(outWidth) * pixelBytes * outHeight;
+    auto storage = std::make_shared<std::vector<std::uint8_t>>(size);
+    const auto store = [&](uint32_t x, uint32_t y, uint16_t component, const unsigned char* value) {
+        uint32_t dx=x, dy=y;
+        switch (orientation) {
+        case ORIENTATION_TOPRIGHT: dx=width-1-x; break;
+        case ORIENTATION_BOTRIGHT: dx=width-1-x; dy=height-1-y; break;
+        case ORIENTATION_BOTLEFT: dy=height-1-y; break;
+        case ORIENTATION_LEFTTOP: dx=y; dy=x; break;
+        case ORIENTATION_RIGHTTOP: dx=height-1-y; dy=x; break;
+        case ORIENTATION_RIGHTBOT: dx=height-1-y; dy=width-1-x; break;
+        case ORIENTATION_LEFTBOT: dx=y; dy=width-1-x; break;
+        default: break;
         }
-        else
-        {
-            auto* target = image.scanLine(static_cast<int>(y));
-            std::memcpy(target, scanline.data(), static_cast<std::size_t>(imageWidth));
-            if (invert)
-            {
-                std::transform(target, target + imageWidth, target, [](const uchar value)
-                {
-                    return static_cast<uchar>(std::numeric_limits<uchar>::max() - value);
-                });
-            }
+        std::memcpy(storage->data() + (static_cast<std::size_t>(dy)*outWidth+dx)*pixelBytes + component*componentBytes, value, componentBytes);
+    };
+    const uint16_t planes = planar == PLANARCONFIG_SEPARATE ? samples : 1;
+    const uint16_t lineComponents = planar == PLANARCONFIG_SEPARATE ? 1 : samples;
+    if (TIFFIsTiled(tiff)) {
+        uint32_t tw=0, th=0; TIFFGetField(tiff, TIFFTAG_TILEWIDTH, &tw); TIFFGetField(tiff, TIFFTAG_TILELENGTH, &th);
+        const tmsize_t tileBytes=TIFFTileSize(tiff), rowBytes=TIFFTileRowSize(tiff);
+        if (!tw || !th || tileBytes <= 0 || rowBytes <= 0 || static_cast<std::size_t>(tileBytes)>kMaxDecodedBytes
+            || static_cast<std::size_t>(rowBytes)<static_cast<std::size_t>(tw)*lineComponents*componentBytes
+            || static_cast<std::size_t>(rowBytes)*th>static_cast<std::size_t>(tileBytes)) { error="Invalid TIFF tile layout."; return {}; }
+        std::vector<unsigned char> tile(static_cast<std::size_t>(tileBytes));
+        for (uint16_t p=0;p<planes;++p) for(uint32_t y=0;y<height;y+=th) for(uint32_t x=0;x<width;x+=tw) {
+            if (TIFFReadTile(tiff,tile.data(),x,y,0,p)<tileBytes) { error="Could not decode TIFF tile."; return {}; }
+            for(uint32_t yy=0; yy<std::min(th,height-y); ++yy) for(uint32_t xx=0; xx<std::min(tw,width-x); ++xx)
+                for(uint16_t c=0;c<lineComponents;++c) store(x+xx,y+yy,planes>1?p:c,tile.data()+yy*static_cast<std::size_t>(rowBytes)+(xx*lineComponents+c)*componentBytes);
+        }
+    } else {
+        const tmsize_t scanBytes=TIFFScanlineSize(tiff);
+        if(scanBytes<=0 || static_cast<std::size_t>(scanBytes)>kMaxDecodedBytes
+            || static_cast<std::size_t>(scanBytes)<static_cast<std::size_t>(width)*lineComponents*componentBytes) { error="Invalid TIFF scanline layout."; return {}; }
+        std::vector<unsigned char> line(static_cast<std::size_t>(scanBytes));
+        for(uint16_t p=0;p<planes;++p) for(uint32_t y=0;y<height;++y) {
+            if(TIFFReadScanline(tiff,line.data(),y,p)<0) { error="Could not decode TIFF scanline."; return {}; }
+            for(uint32_t x=0;x<width;++x) for(uint16_t c=0;c<lineComponents;++c)
+                store(x,y,planes>1?p:c,line.data()+(x*lineComponents+c)*componentBytes);
         }
     }
-
+    total += size;
+    GraphicsImage image; image.storage={storage,storage->data()}; image.size=size;
+    image.width=static_cast<int>(outWidth); image.height=static_cast<int>(outHeight);
+    image.stride=static_cast<int>(outWidth*pixelBytes); image.bitsPerPixel=bits*samples; image.pixelFormat=format;
     return image;
 }
 
-QImage loadTiffWithLibTiff(const QString& filePath)
+GraphicsFrameFileLoadResult loadTiff(const QString& path)
 {
-    QByteArray encodedPath = QFile::encodeName(filePath);
-    TIFF* tiff = TIFFOpen(encodedPath.constData(), "r");
-    if (tiff == nullptr)
-    {
-        return {};
-    }
-
-    uint32_t width = 0;
-    uint32_t height = 0;
-    if (TIFFGetField(tiff, TIFFTAG_IMAGEWIDTH, &width) != 1
-        || TIFFGetField(tiff, TIFFTAG_IMAGELENGTH, &height) != 1
-        || width == 0
-        || height == 0
-        || width > static_cast<uint32_t>(std::numeric_limits<int>::max())
-        || height > static_cast<uint32_t>(std::numeric_limits<int>::max()))
-    {
-        TIFFClose(tiff);
-        return {};
-    }
-
-    QImage grayscaleImage = loadGrayscaleTiff(tiff, width, height);
-    if (!grayscaleImage.isNull())
-    {
-        TIFFClose(tiff);
-        return grayscaleImage;
-    }
-
-    std::vector<uint32_t> raster(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
-    if (TIFFReadRGBAImageOriented(tiff, width, height, raster.data(), ORIENTATION_TOPLEFT, 0) != 1)
-    {
-        TIFFClose(tiff);
-        return {};
-    }
-    TIFFClose(tiff);
-
-    QImage image(static_cast<int>(width), static_cast<int>(height), QImage::Format_ARGB32);
-    if (image.isNull())
-    {
-        return {};
-    }
-
-    for (uint32_t y = 0; y < height; ++y)
-    {
-        auto* scanLine = reinterpret_cast<QRgb*>(image.scanLine(static_cast<int>(y)));
-        const uint32_t rowOffset = y * width;
-        for (uint32_t x = 0; x < width; ++x)
-        {
-            const uint32_t pixel = raster[static_cast<std::size_t>(rowOffset + x)];
-            scanLine[x] = qRgba(TIFFGetR(pixel), TIFFGetG(pixel), TIFFGetB(pixel), TIFFGetA(pixel));
-        }
-    }
-
-    return image;
+#ifdef _WIN32
+    TIFF* handle = TIFFOpenW(reinterpret_cast<const wchar_t*>(path.utf16()), "r");
+#else
+    const QByteArray encoded = QFile::encodeName(path); TIFF* handle=TIFFOpen(encoded.constData(),"r");
+#endif
+    std::unique_ptr<TIFF, decltype(&TIFFClose)> tiff(handle, &TIFFClose);
+    if (!tiff) return failure(GraphicsSceneFileError::OpenFailed, QStringLiteral("Could not open TIFF."));
+    GraphicsFrameFileLoadResult result; result.kind=GraphicsSceneFileKind::GraphicsFrameFile;
+    const std::string group="file:"+QFileInfo(path).absoluteFilePath().toUtf8().toStdString();
+    std::size_t total=0, page=0;
+    do {
+        if(page>=kMaxPages) return failure(GraphicsSceneFileError::InvalidData,QStringLiteral("TIFF page limit exceeded (1024)."));
+        QString error; GraphicsImage image=loadTiffPage(tiff.get(),total,error);
+        if(!image.isValid()) return failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("TIFF page %1: %2").arg(page+1).arg(error));
+        char* title=nullptr; TIFFGetField(tiff.get(),TIFFTAG_PAGENAME,&title);
+        const std::string name=title && *title ? std::string(title) : "Image "+std::to_string(page+1);
+        result.frame.addImage("image."+std::to_string(page),std::move(image),name,group);
+        ++page;
+        if (TIFFLastDirectory(tiff.get())) break;
+        if (!TIFFReadDirectory(tiff.get())) return failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("Could not decode the next TIFF directory."));
+    } while(true);
+    result.frame.metadata.sourceName=QFileInfo(path).absoluteFilePath().toUtf8().toStdString();
+    result.frame.metadata.cohortId=group; result.frame.metadata.frameId=QFileInfo(path).baseName().toUtf8().toStdString();
+    result.suggestedDisplayMode=GraphicsDisplayMode::Image2D;
+    return result;
 }
 #endif
 }
 
 bool GraphicsInputFileLoader::isImageFile(const QString& filePath)
 {
-    const QString suffix = QFileInfo(filePath).suffix().toLower();
-    static const QStringList kImageSuffixes{
-        "png", "jpg", "jpeg", "bmp", "webp", "tif", "tiff"
-    };
-    return kImageSuffixes.contains(suffix);
+    const QString suffix=QFileInfo(filePath).suffix().toLower();
+    return QStringList{"png","jpg","jpeg","bmp","webp","tif","tiff"}.contains(suffix);
+}
+
+GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(const QString& filePath)
+{
+    const QString suffix=QFileInfo(filePath).suffix().toLower();
+    if(suffix=="tif" || suffix=="tiff") {
+#ifdef GRAPHICSENGINE_HAS_TIFF
+        return loadTiff(filePath);
+#else
+        return failure(GraphicsSceneFileError::UnsupportedExtension,QStringLiteral("TIFF support is unavailable."));
+#endif
+    }
+    QImageReader reader(filePath); reader.setAutoTransform(true); const QImage image=reader.read();
+    if(image.isNull()) return failure(GraphicsSceneFileError::DecodeFailed,reader.errorString());
+    GraphicsImage native=graphicsImageFromQImage(image);
+    if(!native.isValid()) return failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("Unsupported image pixel format."));
+    GraphicsFrameFileLoadResult result; result.kind=GraphicsSceneFileKind::GraphicsFrameFile;
+    result.frame.addImage("image",std::move(native),"Image");
+    result.frame.metadata.sourceName=QFileInfo(filePath).absoluteFilePath().toUtf8().toStdString();
+    result.frame.metadata.cohortId=result.frame.metadata.sourceName;
+    return result;
 }
 
 QImage GraphicsInputFileLoader::loadImage(const QString& filePath)
 {
-    QImageReader reader(filePath);
-    reader.setAutoTransform(true);
-    const QImage image = reader.read();
-    if (!image.isNull())
-    {
-        return image;
+    auto result=loadFrame(filePath);
+    if(!result.succeeded() || result.frame.images.size()!=1) return {};
+    const auto& image=result.frame.images.front().payload;
+    QImage::Format format=QImage::Format_Invalid;
+    switch(image.pixelFormat) {
+    case GraphicsImagePixelFormat::Mono8: format=QImage::Format_Grayscale8; break;
+    case GraphicsImagePixelFormat::Mono16: format=QImage::Format_Grayscale16; break;
+    case GraphicsImagePixelFormat::RGB24: format=QImage::Format_RGB888; break;
+    case GraphicsImagePixelFormat::BGR24: format=QImage::Format_BGR888; break;
+    case GraphicsImagePixelFormat::RGBA32: format=QImage::Format_RGBA8888; break;
+    case GraphicsImagePixelFormat::RGBA64: format=QImage::Format_RGBA64; break;
+    case GraphicsImagePixelFormat::RGB48: {
+        QImage result(image.width,image.height,QImage::Format_RGBX64);
+        for(int y=0;y<image.height;++y) {
+            auto* target=reinterpret_cast<QRgba64*>(result.scanLine(y));
+            const auto* line=image.data()+static_cast<std::size_t>(y)*image.stride;
+            for(int x=0;x<image.width;++x) {
+                std::uint16_t channels[3]; std::memcpy(channels,line+static_cast<std::size_t>(x)*6U,6);
+                target[x]=QRgba64::fromRgba64(channels[0],channels[1],channels[2],65535);
+            }
+        }
+        return result;
     }
-
-#ifdef GRAPHICSENGINE_HAS_TIFF
-    if (isTiffFile(filePath))
-    {
-        return loadTiffWithLibTiff(filePath);
+    default: return {};
     }
-#endif
-
-    return {};
+    return QImage(image.data(),image.width,image.height,image.stride,format).copy();
 }

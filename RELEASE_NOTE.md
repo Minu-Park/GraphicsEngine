@@ -1,5 +1,13 @@
 # GraphicsEngine Release Note
 
+- Load every TIFF page atomically as a native image resource, preserving uint32,
+  int32, float32, NaN/infinity, endian/layout/orientation and Unicode paths.
+- Add generic Mono32Signed/Mono32Float formats. Keep wide scalar display windows
+  separate from exact source hover, statistics, and histogram values; share
+  automatic/fixed window controls with consumer APIs.
+- Export selected wide scalar images to atomic native TIFF without quantization;
+  reject unsupported output formats and preserve whole frames through `.gfd`.
+
 ## Unreleased
 
 - Add opt-in diagnostics for display settings and analysis tools, including request geometry, source provenance, calculation timing, Measure statistics, and explicit failure states.

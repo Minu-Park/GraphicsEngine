@@ -5,6 +5,8 @@
 #include "engine/GraphicsImage.h"
 
 #include <QImage>
+#include <QRgbaFloat>
+#include <cmath>
 
 #include <cstring>
 #include <limits>
@@ -18,6 +20,25 @@
         return {};
     }
 
+    if (source.format() == QImage::Format_RGBX32FPx4 || source.format() == QImage::Format_RGBA32FPx4)
+    {
+        if(source.width()>(std::numeric_limits<int>::max)()/4) return {};
+        auto pixels = std::make_shared<std::vector<float>>(static_cast<std::size_t>(source.width()) * source.height());
+        for (int y=0; y<source.height(); ++y) {
+            const auto* line = reinterpret_cast<const QRgbaFloat32*>(source.constScanLine(y));
+            for (int x=0; x<source.width(); ++x) {
+                const auto equal=[](float a,float b) { return a==b || (std::isnan(a) && std::isnan(b)); };
+                if (!equal(line[x].red(),line[x].green()) || !equal(line[x].red(),line[x].blue()) || line[x].alpha()!=1.0F) return {};
+                (*pixels)[static_cast<std::size_t>(y)*source.width()+x]=line[x].red();
+            }
+        }
+        GraphicsImage result; result.storage={pixels,reinterpret_cast<const std::uint8_t*>(pixels->data())};
+        result.size=pixels->size()*sizeof(float); result.width=source.width(); result.height=source.height();
+        result.stride=source.width()*4; result.bitsPerPixel=32; result.pixelFormat=GraphicsImagePixelFormat::Mono32Float;
+        return result;
+    }
+    // Unsupported floating color layouts must never silently quantize to RGBA8.
+    if (source.format() >= QImage::Format_RGBX16FPx4 && source.format() <= QImage::Format_RGBA32FPx4_Premultiplied) return {};
     QImage image = source;
     GraphicsImagePixelFormat format = GraphicsImagePixelFormat::RGBA32;
     int bitsPerPixel = 32;
