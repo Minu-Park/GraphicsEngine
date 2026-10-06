@@ -308,6 +308,18 @@ void VtkViewWidget::clearData()
     scheduleRender(true);
 }
 
+void VtkViewWidget::setScalarImage(const GraphicsImage& image)
+{
+    const bool shouldResetCamera = !hasRenderableContent();
+    m_pointCloudPath.clear();
+    m_pointCloudSource.reset();
+    m_pointCloudRowStarts.clear();
+    m_surfacePath.setScalarImage(image);
+    updatePickMarkerFromActiveData();
+    applyActiveActor();
+    finishGeometryUpdate(shouldResetCamera);
+}
+
 void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
 {
     if (!frame.isValid())
@@ -1222,6 +1234,10 @@ vtkIdType VtkViewWidget::organizedPointId(const std::size_t sampleIndex) const
 
 QString VtkViewWidget::pickInfoText(vtkPolyData* activeData, const vtkIdType pointId, const double point[3]) const
 {
+    if (m_surfacePath.isScalarImageSurface()) {
+        return tr("Pixel [%1, %2]  Value %3")
+            .arg(point[0], 0, 'f', 0).arg(point[1], 0, 'f', 0).arg(point[2], 0, 'g', 17);
+    }
     QString detail = tr("Point %1  X %2  Y %3  Z %4")
         .arg(pointId)
         .arg(point[0], 0, 'f', 3)

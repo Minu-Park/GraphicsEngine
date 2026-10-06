@@ -6,6 +6,10 @@
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "graphics/image/ImageViewWidget.h"
+#include "graphics/vtk/VtkViewWidget.h"
+#include <vtkPolyData.h>
+#include <vtkPointData.h>
+#include <vtkCellArray.h>
 #include <QElapsedTimer>
 #include <QGraphicsView>
 #include <QImage>
@@ -105,6 +109,7 @@ class GraphicsEngineFrameRoutingTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void initTestCase() { GraphicsEngine::installDefaultSurfaceFormat(); }
     void separatesImageTabsFromRangeModes();
     void retainsPerImageMonoWindow();
     void selectsImageModeForImageOnlyFrame();
@@ -139,6 +144,7 @@ private slots:
     void derivedPointCloudBuildSurvivesClearAndDestruction();
     void rejectsStandaloneMeshAnalysis();
     void nativeFloatStackKeepsIndependentPagesAndSourceValues();
+    void scalarImageSurfaceKeepsPagesAndRawValues();
     void activeResourcesAliasCurrentFrame();
     void destroyingEngineReleasesBlockedProducers_data();
     void destroyingEngineReleasesBlockedProducers();
@@ -1399,4 +1405,88 @@ void GraphicsEngineFrameRoutingTests::nativeFloatStackKeepsIndependentPagesAndSo
     backend->setSourceLayout(GraphicsSourceLayout::Grid);
     QCOMPARE(backend->sourceLayout(),GraphicsSourceLayout::Grid);
     QCOMPARE(&engine.currentFrame(),retained);
+}
+
+
+void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
+{
+    GraphicsFrame frame;
+    const QString file = qEnvironmentVariable("GRAPHICSENGINE_TEST_TIFF");
+    if (!file.isEmpty()) {
+        const auto loaded = GraphicsInputFileLoader::loadFrame(file);
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic)); frame = loaded.frame;
+    } else {
+        for (int i = 0; i < 2; ++i) {
+            auto samples = std::make_shared<std::vector<float>>(std::initializer_list<float>{-2.5F,1.0F,2.0F,std::numeric_limits<float>::quiet_NaN()});
+            GraphicsImage image; image.storage = {samples,reinterpret_cast<const std::uint8_t*>(samples->data())};
+            image.width = image.height = 2; image.stride = 8; image.size = 16;
+            image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
+            frame.addImage("image."+std::to_string(i),image,"Image "+std::to_string(i+1),"stack");
+        }
+    }
+    GraphicsEngine engine; engine.resize(1100,800); engine.show(); engine.setFrame(frame);
+    auto* tabs = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar")); QVERIFY(tabs);
+    auto* vtk = engine.findChild<VtkViewWidget*>(); QVERIFY(vtk);
+    QTRY_COMPARE(tabs->count(),2);
+    engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    QCOMPARE(engine.displayMode(),GraphicsDisplayMode::Surface3D);
+    const auto* retained = &engine.currentFrame();
+    const QString output = qEnvironmentVariable("GRAPHICSENGINE_TEST_SURFACE_CAPTURE_PREFIX");
+    for (int page = 0; page < 2; ++page) {
+        tabs->setCurrentIndex(page);
+        QCOMPARE(engine.displayMode(),GraphicsDisplayMode::Surface3D);
+        QTRY_COMPARE(engine.m_activeFrameResourceId,"image."+QString::number(page));
+        QVERIFY(tabs->isVisible()); QCOMPARE(tabs->tabText(page),"Image "+QString::number(page+1));
+        QVERIFY(engine.colorViewText().contains("Image"));
+        auto* geometry = vtk->currentPolyData(); QVERIFY(geometry);
+        const auto& source = frame.images[page].payload;
+        vtkIdType point = 0;
+        for (int y = 0; y < source.height; ++y) for (int x = 0; x < source.width; ++x) {
+            const double value = graphicsImageScalarAt(source,x,y);
+            if (!std::isfinite(value)) continue;
+            double xyz[3]; geometry->GetPoint(point,xyz);
+            QCOMPARE(xyz[0],double(x)); QCOMPARE(xyz[1],double(y)); QCOMPARE(xyz[2],value);
+            QCOMPARE(geometry->GetPointData()->GetScalars()->GetTuple1(point),value); ++point;
+        }
+        QCOMPARE(geometry->GetNumberOfPoints(),point);
+        vtkIdType triangleCount = 0;
+        for (int y = 0; y < source.height - 1; ++y) for (int x = 0; x < source.width - 1; ++x) {
+            const bool a = std::isfinite(graphicsImageScalarAt(source,x,y));
+            const bool b = std::isfinite(graphicsImageScalarAt(source,x+1,y));
+            const bool c = std::isfinite(graphicsImageScalarAt(source,x+1,y+1));
+            const bool d = std::isfinite(graphicsImageScalarAt(source,x,y+1));
+            triangleCount += a && b && c; triangleCount += a && c && d;
+        }
+        QCOMPARE(geometry->GetNumberOfCells(),triangleCount);
+        qInfo() << "Image" << page+1 << "finite points" << point << "triangles" << triangleCount
+                << "raw Z bounds" << geometry->GetBounds()[4] << geometry->GetBounds()[5];
+        GraphicsDisplayOptions options; options.imageScalarAutoRange = false;
+        options.imageScalarMinimum = 0; options.imageScalarMaximum = 1;
+        const double zMin = geometry->GetBounds()[4], zMax = geometry->GetBounds()[5];
+        engine.setDisplayOptions(options);
+        QCOMPARE(vtk->currentPolyData()->GetBounds()[4],zMin);
+        QCOMPARE(vtk->currentPolyData()->GetBounds()[5],zMax);
+        QCOMPARE(&engine.currentFrame(),retained); QVERIFY(engine.currentFrame().ranges.empty());
+        if (!output.isEmpty()) {
+            vtk->resetCamera(); vtk->rotateCamera(-25.0,25.0); QTest::qWait(400);
+            const QImage rendered = vtk->captureImage(); QVERIFY(!rendered.isNull());
+            int colored = 0;
+            for (int y = 0; y < rendered.height(); y += 8) for (int x = 0; x < rendered.width(); x += 8) {
+                const auto color = rendered.pixelColor(x,y);
+                colored += std::max({color.red(),color.green(),color.blue()})
+                    - std::min({color.red(),color.green(),color.blue()}) > 32;
+            }
+            QVERIFY2(colored > 100,"Surface capture must contain rendered scalar colors, not only an empty viewport.");
+            QVERIFY(engine.grab().save(output+QString::number(page+1)+".png"));
+        }
+    }
+    engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+    QCOMPARE(engine.displayMode(),GraphicsDisplayMode::Surface3D);
+    engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+    QCOMPARE(engine.m_activeFrameResourceId,QString("image.1"));
+    engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    GraphicsFrame rgb; QImage image(2,2,QImage::Format_RGB888); image.fill(Qt::red);
+    rgb.addImage("image.1",graphicsImageFromQImage(image),"RGB","stack"); engine.setFrame(rgb);
+    QCOMPARE(engine.displayMode(),GraphicsDisplayMode::Image2D);
+    QVERIFY(!engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
 }

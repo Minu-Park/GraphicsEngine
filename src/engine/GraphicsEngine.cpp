@@ -344,12 +344,19 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             refreshStatusBar();
             return;
         }
-        // Hidden 2D page updates cannot select a resource or override a 3D mode.
+        // Image surfaces expose the same image tabs; other 3D modes keep their selection.
+        const bool imageSurface = m_displayMode == GraphicsDisplayMode::Surface3D
+            && m_surfaceDisplaySource == SurfaceDisplaySource::ScalarImage;
         if (m_displayMode != GraphicsDisplayMode::Image2D
-            && m_displayMode != GraphicsDisplayMode::Range2D) return;
+            && m_displayMode != GraphicsDisplayMode::Range2D && !imageSurface) return;
         if (m_activeFrameResourceId != sourceId)
         {
             activateFrameResource(sourceId);
+            if (imageSurface) {
+                applyDisplayModeFallback();
+                applyVisibleBackendPayload();
+                rebuildToolBar();
+            }
         }
         m_cachedFpsText.clear();
         m_lastFpsRefreshMs = -1;
@@ -1304,7 +1311,8 @@ void GraphicsEngine::activateFrameResource(const QString& resourceId)
         ? SurfaceDisplaySource::SurfaceMesh
         : (m_sceneState.rangeFrame != nullptr
             ? SurfaceDisplaySource::RangeFrame
-            : SurfaceDisplaySource::None);
+            : (m_sceneState.canDeriveImageSurface()
+                ? SurfaceDisplaySource::ScalarImage : SurfaceDisplaySource::None));
 }
 
 void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
@@ -1322,6 +1330,7 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
     const bool previousHasRange = m_sceneState.hasValidRangeFrame();
     const bool previousHasPointCloud = hasPointCloudData();
     const bool previousHasSurfaceMesh = hasSurfaceMeshPayload();
+    const bool previousImageSurface = m_sceneState.canDeriveImageSurface();
     const bool previousHasIntensity = previousHasRange
         && m_sceneState.hasRangeChannel(RangeFrameChannel::Intensity);
     const bool previousHasConfidence = previousHasRange
@@ -1420,7 +1429,8 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
     const bool availabilityChanged = previousHasImage != m_sceneState.hasValidImage()
         || previousHasRange != m_sceneState.hasValidRangeFrame()
         || previousHasPointCloud != hasPointCloudData()
-        || previousHasSurfaceMesh != hasSurfaceMeshPayload();
+        || previousHasSurfaceMesh != hasSurfaceMeshPayload()
+        || previousImageSurface != m_sceneState.canDeriveImageSurface();
     const bool rangeChannelAvailabilityChanged = m_sceneState.hasValidRangeFrame()
         && (previousHasIntensity != m_sceneState.hasRangeChannel(RangeFrameChannel::Intensity)
             || previousHasConfidence != m_sceneState.hasRangeChannel(RangeFrameChannel::Confidence));
@@ -2302,9 +2312,17 @@ void GraphicsEngine::applyVisibleBackendPayload()
         break;
 
     case GraphicsDisplayMode::Surface3D:
-        m_imageBackend->setSourceControlsAllowed(false);
+        m_imageBackend->setSourceControlsAllowed(m_surfaceDisplaySource == SurfaceDisplaySource::ScalarImage);
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
-        if (m_surfaceDisplaySource == SurfaceDisplaySource::SurfaceMesh)
+        if (m_surfaceDisplaySource == SurfaceDisplaySource::ScalarImage && m_sceneState.canDeriveImageSurface())
+        {
+            m_imageBackend->setRangeSourcesVisible(false);
+            m_imageBackend->setActiveSource(m_activeImageResourceId);
+            m_vtkBackend->setInitialViewHint(std::nullopt);
+            beginVtkRenderTask(tr("Building image surface..."));
+            m_vtkBackend->setScalarImage(*m_sceneState.nativeImage);
+        }
+        else if (m_surfaceDisplaySource == SurfaceDisplaySource::SurfaceMesh)
         {
             if (hasSurfaceMeshData(m_surfaceMeshData))
             {
@@ -2429,6 +2447,7 @@ void GraphicsEngine::updateModeActions()
     const bool hasImage = hasImageDisplayResource();
     const bool hasRange = m_sceneState.hasValidRangeFrame();
     const bool hasSurface = m_sceneState.canDeriveSurface()
+        || m_sceneState.canDeriveImageSurface()
         || m_hasStandaloneSurfaceGeometryData
         || hasSurfaceMeshPayload();
     const bool hasPointCloud = hasPointCloudData();
@@ -2486,6 +2505,7 @@ bool GraphicsEngine::currentDisplayHasPayload() const noexcept
         return m_sceneState.hasValidRangeFrame();
     case GraphicsDisplayMode::Surface3D:
         return m_sceneState.canDeriveSurface()
+            || m_sceneState.canDeriveImageSurface()
             || m_hasStandaloneSurfaceGeometryData
             || hasSurfaceMeshPayload();
     case GraphicsDisplayMode::PointCloud3D:
@@ -2498,6 +2518,7 @@ bool GraphicsEngine::currentDisplayHasPayload() const noexcept
 bool GraphicsEngine::hasThreeDimensionalPayload() const noexcept
 {
     return m_sceneState.hasValidRangeFrame()
+        || m_sceneState.canDeriveImageSurface()
         || m_pointCloudData != nullptr
         || m_hasStandaloneSurfaceGeometryData
         || m_hasStandalonePointCloudGeometryData
@@ -2534,6 +2555,7 @@ bool GraphicsEngine::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) co
         return m_sceneState.hasValidRangeFrame();
     case GraphicsDisplayMode::Surface3D:
         return m_sceneState.canDeriveSurface()
+            || m_sceneState.canDeriveImageSurface()
             || m_hasStandaloneSurfaceGeometryData
             || hasSurfaceMeshPayload();
     case GraphicsDisplayMode::PointCloud3D:
@@ -2655,6 +2677,10 @@ QString GraphicsEngine::statusSummaryText() const
 
 QString GraphicsEngine::colorViewText() const
 {
+    if (m_displayMode == GraphicsDisplayMode::Surface3D
+        && m_surfaceDisplaySource == SurfaceDisplaySource::ScalarImage) {
+        return tr("Image / %1").arg(m_imageBackend->colorViewText());
+    }
     if (m_displayMode == GraphicsDisplayMode::Range2D && m_sceneState.hasValidRangeFrame())
     {
         const QString colorMode = [&]()
@@ -3525,6 +3551,7 @@ bool GraphicsEngine::has2DData() const noexcept
 bool GraphicsEngine::has3DData() const noexcept
 {
     return m_sceneState.hasValidRangeFrame()
+        || m_sceneState.canDeriveImageSurface()
         || hasPointCloudData()
         || m_hasStandaloneSurfaceGeometryData
         || hasSurfaceMeshPayload();

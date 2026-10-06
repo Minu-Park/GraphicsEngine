@@ -8,6 +8,12 @@
 - Export selected wide scalar images to atomic native TIFF without quantization;
   reject unsupported output formats and preserve whole frames through `.gfd`.
 
+- Display unpacked Mono8, Mono16, uint32, int32, and float32 images as pixel-grid
+  surfaces with double-precision raw values. Omit non-finite points and touching
+  triangles, retain image tabs and resource identity, and report pixel/value picks.
+  This display mode creates no RangeFrame or calibrated Point Cloud. Geometry is
+  limited to 4,194,304 samples; other formats remain available in Image2D.
+
 ## Unreleased
 
 - Add opt-in diagnostics for display settings and analysis tools, including request geometry, source provenance, calculation timing, Measure statistics, and explicit failure states.

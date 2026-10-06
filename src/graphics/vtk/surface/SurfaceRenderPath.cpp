@@ -1,4 +1,5 @@
 #include "SurfaceRenderPath.h"
+#include "engine/GraphicsImageScalar.h"
 
 #include "graphics/vtk/VtkScalarColorMapping.h"
 
@@ -6,6 +7,7 @@
 #include <vtkCellArray.h>
 #include <vtkDataArray.h>
 #include <vtkFloatArray.h>
+#include <vtkDoubleArray.h>
 #include <vtkIdTypeArray.h>
 #include <vtkLookupTable.h>
 #include <vtkPointData.h>
@@ -374,7 +376,88 @@ void SurfaceRenderPath::setSurfaceMesh(SurfaceMeshData&& mesh)
                           std::move(mesh.scalarFields));
 }
 
+void SurfaceRenderPath::setScalarImage(const GraphicsImage& image)
+{
+    const bool pinned = m_scalarImageBacked && m_hasPinnedScalarRange;
+    clear();
+    // Release the previous grid's retained capacities before allocating its replacement.
+    std::vector<vtkIdType>().swap(m_pointIds);
+    std::vector<std::size_t>().swap(m_validIndices);
+    if (!graphicsImageCanFormSurface(image)) return;
+    m_hasPinnedScalarRange = pinned;
+
+    const auto count = static_cast<std::size_t>(image.width) * image.height;
+    std::vector<vtkIdType> pointIds(count, -1);
+    std::vector<std::size_t> sampleIndices;
+    sampleIndices.reserve(count);
+    for (int y = 0; y < image.height; ++y) {
+        for (int x = 0; x < image.width; ++x) {
+            const auto sample = static_cast<std::size_t>(y) * image.width + x;
+            if (std::isfinite(graphicsImageScalarAt(image, x, y))) {
+                pointIds[sample] = static_cast<vtkIdType>(sampleIndices.size());
+                sampleIndices.push_back(sample);
+            }
+        }
+    }
+    auto points = vtkSmartPointer<vtkPoints>::New();
+    points->SetDataTypeToDouble();
+    points->SetNumberOfPoints(static_cast<vtkIdType>(sampleIndices.size()));
+    auto values = vtkSmartPointer<vtkDoubleArray>::New();
+    values->SetName("Value");
+    values->SetNumberOfTuples(static_cast<vtkIdType>(sampleIndices.size()));
+    for (std::size_t i = 0; i < sampleIndices.size(); ++i) {
+        const int x = static_cast<int>(sampleIndices[i] % image.width);
+        const int y = static_cast<int>(sampleIndices[i] / image.width);
+        const double value = graphicsImageScalarAt(image, x, y);
+        points->SetPoint(static_cast<vtkIdType>(i), x, y, value);
+        values->SetValue(static_cast<vtkIdType>(i), value);
+    }
+    // Allocate exact connectivity once; triangles never cross a missing sample.
+    const auto visitTriangles = [&](auto&& emitTriangle) {
+        for (int y = 0; y < image.height - 1; ++y) {
+            for (int x = 0; x < image.width - 1; ++x) {
+                const auto sample = static_cast<std::size_t>(y) * image.width + x;
+                const vtkIdType a = pointIds[sample], b = pointIds[sample + 1];
+                const vtkIdType c = pointIds[sample + image.width + 1], d = pointIds[sample + image.width];
+                if (a >= 0 && b >= 0 && c >= 0) emitTriangle(a, b, c);
+                if (a >= 0 && c >= 0 && d >= 0) emitTriangle(a, c, d);
+            }
+        }
+    };
+    vtkIdType triangleCount = 0;
+    visitTriangles([&](vtkIdType, vtkIdType, vtkIdType) { ++triangleCount; });
+    auto offsets = vtkSmartPointer<vtkIdTypeArray>::New();
+    auto connectivity = vtkSmartPointer<vtkIdTypeArray>::New();
+    offsets->SetNumberOfValues(triangleCount + 1);
+    connectivity->SetNumberOfValues(triangleCount * 3);
+    vtkIdType triangle = 0;
+    visitTriangles([&](vtkIdType a, vtkIdType b, vtkIdType c) {
+        offsets->SetValue(triangle, triangle * 3);
+        connectivity->SetValue(triangle * 3, a);
+        connectivity->SetValue(triangle * 3 + 1, b);
+        connectivity->SetValue(triangle * 3 + 2, c);
+        ++triangle;
+    });
+    offsets->SetValue(triangleCount, triangleCount * 3);
+    auto cells = vtkSmartPointer<vtkCellArray>::New();
+    cells->SetData(offsets, connectivity);
+    auto data = vtkSmartPointer<vtkPolyData>::New();
+    data->SetPoints(points);
+    data->SetPolys(cells);
+    data->GetPointData()->SetScalars(values);
+    installPolyData(data, true);
+    m_pointIds = std::move(pointIds);
+    m_validIndices = std::move(sampleIndices);
+    m_cacheWidth = image.width;
+    m_cacheHeight = image.height;
+}
+
 void SurfaceRenderPath::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
+{
+    installPolyData(std::move(polyData), false);
+}
+
+void SurfaceRenderPath::installPolyData(vtkSmartPointer<vtkPolyData> polyData, const bool scalarImage)
 {
     if (polyData == nullptr)
     {
@@ -383,6 +466,7 @@ void SurfaceRenderPath::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
     }
 
     invalidateCache();
+    m_scalarImageBacked = scalarImage;
     m_data = std::move(polyData);
     m_externalScalars = m_data->GetPointData() != nullptr
         ? m_data->GetPointData()->GetScalars()
@@ -415,8 +499,8 @@ const SurfaceRenderOptions& SurfaceRenderPath::renderOptions() const noexcept
 
 std::size_t SurfaceRenderPath::rangeSampleCount() const noexcept
 {
-    // Mesh and external poly data paths clear the grid maps in invalidateCache().
-    return m_usingExternalPolyData ? 0U : m_pointIds.size();
+    // Unorganized geometry clears these maps; scalar images retain a pixel grid.
+    return m_pointIds.size();
 }
 
 std::optional<std::size_t> SurfaceRenderPath::rangeSampleIndex(const vtkIdType pointId) const noexcept
@@ -585,6 +669,13 @@ void SurfaceRenderPath::applyExternalColorMapping()
 
     if (resolved == ResolvedColorSource::Height && hasHeight)
     {
+        if (m_scalarImageBacked && hasScalar) {
+            m_data->GetPointData()->SetScalars(values);
+            double range[2]{0.0, 1.0};
+            const bool hasValues = scanFiniteRange(values, range[0], range[1]);
+            applyMappedScalarMode(hasValues, range[0], range[1], RainbowRangeKey::Height);
+            return;
+        }
         m_meshHeightScalars.resize(static_cast<std::size_t>(m_data->GetNumberOfPoints()));
         double point[3]{};
         for (vtkIdType pointId = 0; pointId < m_data->GetNumberOfPoints(); ++pointId)
@@ -930,6 +1021,7 @@ void SurfaceRenderPath::resetOwnedData()
     clearRangeBuffers();
     clearMeshBuffers();
     m_usingExternalPolyData = false;
+    m_scalarImageBacked = false;
 }
 
 void SurfaceRenderPath::invalidateCache()

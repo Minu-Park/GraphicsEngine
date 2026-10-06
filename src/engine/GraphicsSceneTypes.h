@@ -9,6 +9,7 @@
  */
 
 #include "GraphicsFrame.h"
+#include "GraphicsImageScalar.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <cstdint>
@@ -110,6 +111,12 @@ struct GraphicsSceneState
     [[nodiscard]] bool hasValidRangeFrame() const noexcept
     {
         return rangeFrame != nullptr && rangeFrame->isValid();
+    }
+
+    /** @brief Offers a pixel-grid surface without changing the image resource kind. */
+    [[nodiscard]] bool canDeriveImageSurface() const noexcept
+    {
+        return nativeImage.has_value() && graphicsImageCanFormSurface(*nativeImage);
     }
 
     [[nodiscard]] bool canDeriveSurface() const noexcept
