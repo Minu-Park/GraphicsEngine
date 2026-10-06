@@ -1,6 +1,7 @@
 #include "engine/backends/ImageHoverSampler.h"
 
 #include "engine/backends/NativeImageConversion.h"
+#include "engine/GraphicsImageScalar.h"
 #include "engine/backends/NativePixelDecoding.h"
 
 #include <QColor>
@@ -27,6 +28,7 @@ namespace ImageHoverSampler
 {
 QString nativeHoverText(const GraphicsImage& image, const QPoint& pixel)
 {
+
     if (!image.isValid()
         || pixel.x() < 0
         || pixel.y() < 0
@@ -35,6 +37,12 @@ QString nativeHoverText(const GraphicsImage& image, const QPoint& pixel)
     {
         return QString();
     }
+    if (graphicsImageHasWideScalar(image.pixelFormat)) {
+        const double value=graphicsImageScalarAt(image,pixel.x(),pixel.y());
+        return tr("X%1 Y%2 | Mono %3").arg(pixel.x()).arg(pixel.y())
+            .arg(std::isfinite(value) ? QString::number(value,'g',image.pixelFormat==GraphicsImagePixelFormat::Mono32Float ? 9 : 12) : QStringLiteral("--"));
+    }
+
 
     if (const std::optional<BayerPattern> pattern = bayerPatternFor(image.pixelFormat))
     {

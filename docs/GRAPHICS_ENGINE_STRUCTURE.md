@@ -118,3 +118,17 @@ Resolve these in that order only with representative 2 MP and 12 MP inputs, allo
 - The contracts target no longer exposes OpenMP; the full renderer keeps its runtime policy private, while adapter conversion targets declare any own OpenMP requirement explicitly.
 
 Do not remove a compatibility API without a replacement, call-site inventory, and deprecation window. Do not extend it for new live producers.
+
+## Native scalar image files
+
+`GraphicsInputFileLoader::loadFrame` is the image-file authority. TIFF is decoded
+through libtiff directly into native resources, all IFDs in one atomic frame.
+Scene-file TIFF routing delegates to this same authority; no float TIFF is
+implicitly calibrated as Range. The singular QImage compatibility loader
+refuses wide or multi-image input. Unsupported pages reject the complete file.
+
+`GraphicsImageScalar.h` supplies exact uint32/int32/float32 reads to conversion,
+hover, and analysis. Display windows live in copied display options and do not
+modify samples. Cropped native tiles use the full source window. The image
+writer has an explicit native scalar TIFF path; regular preview conversion
+remains separate. No presentation queue or OpenMP budget is changed.

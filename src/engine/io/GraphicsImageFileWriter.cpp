@@ -1,4 +1,7 @@
 #include "GraphicsImageFileWriter.h"
+#include "engine/GraphicsImageScalar.h"
+#include <cstring>
+#include <vector>
 
 #include <QFile>
 #include <QFileInfo>
@@ -435,6 +438,51 @@ QString joinFilters(const QStringList& filters)
 
 namespace GraphicsImageFileWriter
 {
+SaveResult saveImage(const GraphicsImage& image,const QString& filePath)
+{
+    SaveResult result; result.filePath=filePath;
+    if(QFileInfo(filePath).suffix().isEmpty()) result.filePath+=QStringLiteral(".tif");
+    const QString suffix=QFileInfo(result.filePath).suffix().toLower();
+    if(!image.isValid() || !graphicsImageHasWideScalar(image.pixelFormat) || (suffix!="tif" && suffix!="tiff")) {
+        result.error=QStringLiteral("Native 32-bit scalar images require a TIFF destination. No display conversion was saved."); return result;
+    }
+#ifdef GRAPHICSENGINE_HAS_TIFF
+    QTemporaryFile staging(result.filePath+QStringLiteral(".XXXXXX"));
+    if(!staging.open()) { result.error=staging.errorString(); return result; }
+    const QString stagePath=staging.fileName(); staging.close();
+#ifdef _WIN32
+    TIFF* tiff=TIFFOpenW(reinterpret_cast<const wchar_t*>(stagePath.utf16()),"w");
+#else
+    const QByteArray encoded=QFile::encodeName(stagePath); TIFF* tiff=TIFFOpen(encoded.constData(),"w");
+#endif
+    if(!tiff) { result.error=QStringLiteral("Could not open the TIFF staging file."); return result; }
+    const uint16_t sampleFormat=image.pixelFormat==GraphicsImagePixelFormat::Mono32Float ? SAMPLEFORMAT_IEEEFP
+        : (image.pixelFormat==GraphicsImagePixelFormat::Mono32Signed ? SAMPLEFORMAT_INT : SAMPLEFORMAT_UINT);
+    bool ok=TIFFSetField(tiff,TIFFTAG_IMAGEWIDTH,static_cast<uint32_t>(image.width))
+        && TIFFSetField(tiff,TIFFTAG_IMAGELENGTH,static_cast<uint32_t>(image.height))
+        && TIFFSetField(tiff,TIFFTAG_SAMPLESPERPIXEL,1)
+        && TIFFSetField(tiff,TIFFTAG_BITSPERSAMPLE,32)
+        && TIFFSetField(tiff,TIFFTAG_SAMPLEFORMAT,sampleFormat)
+        && TIFFSetField(tiff,TIFFTAG_PHOTOMETRIC,PHOTOMETRIC_MINISBLACK)
+        && TIFFSetField(tiff,TIFFTAG_PLANARCONFIG,PLANARCONFIG_CONTIG)
+        && TIFFSetField(tiff,TIFFTAG_ORIENTATION,ORIENTATION_TOPLEFT)
+        && TIFFSetField(tiff,TIFFTAG_COMPRESSION,COMPRESSION_NONE)
+        && TIFFSetField(tiff,TIFFTAG_ROWSPERSTRIP,TIFFDefaultStripSize(tiff,0));
+    std::vector<unsigned char> row(static_cast<std::size_t>(image.width)*4U);
+    for(int y=0;ok && y<image.height;++y) {
+        std::memcpy(row.data(),image.data()+static_cast<std::size_t>(y)*image.stride,row.size());
+        ok=TIFFWriteScanline(tiff,row.data(),static_cast<uint32_t>(y),0)>=0;
+    }
+    ok=ok && TIFFWriteDirectory(tiff) && TIFFFlush(tiff);
+    TIFFClose(tiff);
+    if(!ok) { result.error=QStringLiteral("Could not write the complete native TIFF."); return result; }
+    result.success=commitStagedFile(stagePath,result.filePath,result.error);
+#else
+    result.error=QStringLiteral("Native TIFF support is unavailable.");
+#endif
+    return result;
+}
+
 QStringList saveFileFilterEntries()
 {
     QStringList filters;

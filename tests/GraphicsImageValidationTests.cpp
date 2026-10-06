@@ -128,7 +128,7 @@ private slots:
     {
         using Family = GraphicsImagePixelFamily;
         QSet<QString> names;
-        for (int value = 0; value <= static_cast<int>(GraphicsImagePixelFormat::Jpeg); ++value)
+        for (int value = 0; value <= static_cast<int>(GraphicsImagePixelFormat::Mono32Float); ++value)
         {
             const auto format = static_cast<GraphicsImagePixelFormat>(value);
             const GraphicsImagePixelFormatInfo& info = graphicsImagePixelFormatInfo(format);

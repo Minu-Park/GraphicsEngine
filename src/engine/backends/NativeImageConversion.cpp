@@ -1,6 +1,7 @@
 #include "engine/backends/NativeImageConversion.h"
 
 #include "engine/backends/ImageDisplayTransform.h"
+#include "engine/GraphicsImageScalar.h"
 #include "engine/backends/NativePixelDecoding.h"
 
 #include <QThread>
@@ -248,41 +249,29 @@ void ensureRgbaBuffer(QImage& buffer, const QSize size)
     return converted;
 }
 
-[[nodiscard]] QImage convertMono32Image(
-    const GraphicsImage& frame,
-    const QSize& presentationSize,
-    const int maxWorkerThreads = 0)
+/** Maps exact source scalars to a finite grayscale display window. */
+[[nodiscard]] QImage convertMono32Image(const GraphicsImage& frame, const QSize& presentationSize,
+                                       const ImageColorView& view)
 {
-    if (frame.stride < frame.width * 4)
-    {
-        return {};
-    }
-
-    const QSize conversionSize = conversionSizeFor(frame, presentationSize);
-    QImage converted(conversionSize, QImage::Format_Grayscale8);
-    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
-#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
-    for (int y = 0; y < conversionSize.height(); ++y)
-    {
-        const int sourceY = sourceCoordinate(
-            y, conversionSize.height(), frame.height);
-        const auto* input =
-            frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
-        auto* output = converted.scanLine(y);
-        for (int x = 0; x < conversionSize.width(); ++x)
-        {
-            const int sourceX = sourceCoordinate(
-                x, conversionSize.width(), frame.width);
-            const auto* pixel = input + static_cast<std::size_t>(sourceX) * 4U;
-            const std::uint32_t value =
-                static_cast<std::uint32_t>(pixel[0])
-                | (static_cast<std::uint32_t>(pixel[1]) << 8)
-                | (static_cast<std::uint32_t>(pixel[2]) << 16)
-                | (static_cast<std::uint32_t>(pixel[3]) << 24);
-            output[x] = static_cast<uchar>(value >> 24);
+    const auto bounds=view.scalarAutoRange ? graphicsImageScalarRange(frame)
+        : std::make_pair(view.scalarMinimum,view.scalarMaximum);
+    const QSize size=conversionSizeFor(frame,presentationSize);
+    QImage output(size,QImage::Format_Grayscale8);
+    if(output.isNull()) return {};
+    for(int y=0;y<size.height();++y) {
+        auto* row=output.scanLine(y);
+        const int sy=sourceCoordinate(y,size.height(),frame.height);
+        for(int x=0;x<size.width();++x) {
+            const double value=graphicsImageScalarAt(frame,sourceCoordinate(x,size.width(),frame.width),sy);
+            double level=0.0;
+            if(std::isfinite(value) && std::isfinite(bounds.first) && std::isfinite(bounds.second)) {
+                if(bounds.second>bounds.first) level=std::clamp((value-bounds.first)/(bounds.second-bounds.first),0.0,1.0)*255.0;
+                else level=127.0;
+            }
+            row[x]=static_cast<uchar>(std::lround(level));
         }
     }
-    return converted;
+    return output;
 }
 
 [[nodiscard]] QImage convertBinaryImage(
@@ -752,7 +741,8 @@ QImage convertGraphicsImageToQImage(
     QImage& conversionBuffer,
     const QSize& presentationSize,
     const int maxWorkerThreads,
-    const quint8 rgbMask)
+    const quint8 rgbMask,
+    const ImageColorView& scalarView)
 {
     if (!frame.isValid())
     {
@@ -782,7 +772,9 @@ QImage convertGraphicsImageToQImage(
     case GraphicsImagePixelFormat::Mono16:
         return makeImageView(frame, QImage::Format_Grayscale16, 2U);
     case GraphicsImagePixelFormat::Mono32:
-        return convertMono32Image(frame, presentationSize, maxWorkerThreads);
+    case GraphicsImagePixelFormat::Mono32Signed:
+    case GraphicsImagePixelFormat::Mono32Float:
+        return convertMono32Image(frame, presentationSize, scalarView);
     case GraphicsImagePixelFormat::Binary:
         return convertBinaryImage(frame, presentationSize, maxWorkerThreads);
     case GraphicsImagePixelFormat::RGB24:
@@ -1171,7 +1163,15 @@ QImage convertNativeTile(
         }
         QImage conversionBuffer;
         image = convertGraphicsImageToQImage(
-            *cropped, conversionBuffer, presentationSize, maxWorkerThreads, mask);
+            *cropped, conversionBuffer, presentationSize, maxWorkerThreads, mask,
+            [&]() {
+                ImageColorView window=colorView;
+                if(graphicsImageHasWideScalar(source.pixelFormat) && window.scalarAutoRange) {
+                    const auto bounds=graphicsImageScalarRange(source);
+                    window.scalarAutoRange=false; window.scalarMinimum=bounds.first; window.scalarMaximum=bounds.second;
+                }
+                return window;
+            }());
     }
     if (image.isNull())
     {

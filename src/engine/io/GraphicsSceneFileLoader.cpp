@@ -1,4 +1,5 @@
 #include "GraphicsSceneFileLoader.h"
+#include "GraphicsInputFileLoader.h"
 
 #include "engine/GraphicsImageQtAdapter.h"
 
@@ -656,8 +657,11 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
     {
         return GraphicsSceneFileIO::loadVts(filePath);
     }
-    if (extension == QStringLiteral("tif") || extension == QStringLiteral("tiff")
-        || extension == QStringLiteral("png") || extension == QStringLiteral("pgm")
+    if (extension == QStringLiteral("tif") || extension == QStringLiteral("tiff"))
+    {
+        return GraphicsInputFileLoader::loadFrame(filePath);
+    }
+    if (extension == QStringLiteral("png") || extension == QStringLiteral("pgm")
         || extension == QStringLiteral("pnm"))
     {
         return loadDepthRaster(filePath, depthOptions);

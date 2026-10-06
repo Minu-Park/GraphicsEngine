@@ -84,7 +84,9 @@ enum class GraphicsImagePixelFormat
     BiColorGBGR10,
     BiColorGBGR12,
     Raw,
-    Jpeg
+    Jpeg,
+    Mono32Signed,
+    Mono32Float
 };
 
 enum class GraphicsImageBitAlignment
@@ -258,6 +260,8 @@ inline constexpr Info kFormats[] = {
     cfa(Format::BiColorGBGR12, "BiColor GBGR 12", Family::BiColor, 12U, Cfa::GBGR),
     none(Format::Raw, "Raw", Family::Raw),
     none(Format::Jpeg, "JPEG", Family::Jpeg),
+    mono(Format::Mono32Signed, "Mono 32 Signed", 32U),
+    mono(Format::Mono32Float, "Mono 32 Float", 32U),
 };
 
 inline constexpr std::size_t kFormatCount = sizeof(kFormats) / sizeof(kFormats[0]);
@@ -274,8 +278,8 @@ constexpr bool isIndexedByFormat() noexcept
     return true;
 }
 
-// Scene files persist the enum ordinal and accept values up to Jpeg.
-static_assert(kFormatCount == static_cast<std::size_t>(Format::Jpeg) + 1U,
+// Scene files persist the enum ordinal and validate against this format table.
+static_assert(kFormatCount == static_cast<std::size_t>(Format::Mono32Float) + 1U,
               "every GraphicsImagePixelFormat needs one table entry");
 static_assert(isIndexedByFormat(), "table entries must follow the enum order");
 }

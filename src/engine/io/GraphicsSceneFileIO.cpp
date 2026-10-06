@@ -536,7 +536,7 @@ bool readGraphicsImage(QDataStream& stream, GraphicsImage& image)
            >> sourceFormat >> pixelFormat >> bitAlignment >> image.frameSequence;
     if (stream.status() != QDataStream::Ok
         || !readBlob(stream, payload, kMaxBlobBytes)
-        || pixelFormat > static_cast<quint8>(GraphicsImagePixelFormat::Jpeg)
+        || pixelFormat >= GraphicsImagePixelFormatTable::kFormatCount
         || bitAlignment > static_cast<quint8>(GraphicsImageBitAlignment::MostSignificant))
     {
         return false;

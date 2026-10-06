@@ -1,4 +1,5 @@
 #include "ImageViewBackend.h"
+#include "engine/GraphicsImageScalar.h"
 
 #include "engine/backends/ImageHoverSampler.h"
 #include "engine/backends/NativeImageConversion.h"
@@ -125,6 +126,8 @@ void ImageViewBackend::setImage(
     m_nativeSourceImage = image;
     const quint8 monoSourceBits = declaredMonoSourceBitsFor(image);
     normalizeNativeColorView(monoSourceBits);
+    m_colorView.scalarAutoRange=m_scalarWindow.scalarAutoRange;
+    m_colorView.scalarMinimum=m_scalarWindow.scalarMinimum; m_colorView.scalarMaximum=m_scalarWindow.scalarMaximum;
     ++m_nativeSourceSerial;
     m_tileScheduler.dropPending();
     const QSize declaredSize(image.width, image.height);
@@ -172,7 +175,7 @@ void ImageViewBackend::setImage(
     QImage displayImage = convertGraphicsImageToQImage(
         image,
         m_nativeConversionBuffer,
-        m_widget->fitPresentationSize(declaredSize));
+        m_widget->fitPresentationSize(declaredSize), 0, kAllRgbChannels, m_scalarWindow);
     m_displayLogicalSize = image.pixelFormat == GraphicsImagePixelFormat::Jpeg
         ? displayImage.size()
         : declaredSize;
@@ -291,7 +294,7 @@ void ImageViewBackend::deactivateNativeTiles()
     QImage displayImage = convertGraphicsImageToQImage(
         *m_nativeSourceImage,
         m_nativeConversionBuffer,
-        m_widget->fitPresentationSize(m_displayLogicalSize));
+        m_widget->fitPresentationSize(m_displayLogicalSize), 0, kAllRgbChannels, m_scalarWindow);
     m_viewTransform.setSourceImage(
         std::move(displayImage),
         declaredMonoSourceBitsFor(*m_nativeSourceImage));
@@ -321,6 +324,9 @@ void ImageViewBackend::requestNativeTile(
     request.sourceRect = normalizedNativeTileRect(request.source, sourceRect);
     request.presentationSize = presentationSize;
     request.colorView = m_colorView;
+    request.colorView.scalarAutoRange=m_scalarWindow.scalarAutoRange;
+    request.colorView.scalarMinimum=m_scalarWindow.scalarMinimum;
+    request.colorView.scalarMaximum=m_scalarWindow.scalarMaximum;
     request.monoSourceBits = declaredMonoSourceBitsFor(request.source);
     request.sourceSerial = m_nativeSourceSerial;
     if (!request.sourceRect.isValid())
@@ -386,6 +392,9 @@ void ImageViewBackend::setColorView(const ImageColorView view)
 {
     const ImageColorView previousView = m_colorView;
     m_colorView = view;
+    m_colorView.scalarAutoRange=m_scalarWindow.scalarAutoRange;
+    m_colorView.scalarMinimum=m_scalarWindow.scalarMinimum;
+    m_colorView.scalarMaximum=m_scalarWindow.scalarMaximum;
 
     if (!m_nativeTilesActive && canUseNativeTiles())
     {
@@ -492,6 +501,22 @@ void ImageViewBackend::resetView(const GraphicsDisplayOptions& options)
 void ImageViewBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
 {
     m_lengthDisplayUnit = options.lengthDisplayUnit;
+    const bool scalarChanged=m_scalarWindow.scalarAutoRange!=options.imageScalarAutoRange
+        || m_scalarWindow.scalarMinimum!=options.imageScalarMinimum || m_scalarWindow.scalarMaximum!=options.imageScalarMaximum;
+    m_scalarWindow.scalarAutoRange=options.imageScalarAutoRange;
+    m_scalarWindow.scalarMinimum=options.imageScalarMinimum; m_scalarWindow.scalarMaximum=options.imageScalarMaximum;
+    m_colorView.scalarAutoRange=options.imageScalarAutoRange;
+    m_colorView.scalarMinimum=options.imageScalarMinimum; m_colorView.scalarMaximum=options.imageScalarMaximum;
+    if(scalarChanged && m_nativeSourceImage && graphicsImageHasWideScalar(m_nativeSourceImage->pixelFormat)) {
+        if(m_nativeTilesActive) requestNativeTile(m_widget->visibleLogicalRect(),m_widget->presentationSizeFor(m_widget->visibleLogicalRect()),true);
+        else {
+            QImage display=convertGraphicsImageToQImage(*m_nativeSourceImage,m_nativeConversionBuffer,
+                m_widget->fitPresentationSize(m_displayLogicalSize),0,kAllRgbChannels,m_scalarWindow);
+            m_viewTransform.setSourceImage(std::move(display),0U);
+            m_viewTransform.setView(m_colorView);
+            refreshImageView();
+        }
+    }
     if (options.fitOnUpdate && hasDisplayableImage())
     {
         m_widget->setFitMode(true);
@@ -500,8 +525,9 @@ void ImageViewBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
 
 void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
 {
-    const QImage image = fullResolutionSourceImage();
-    if (image.isNull())
+    const bool wideScalar=m_nativeSourceImage && graphicsImageHasWideScalar(m_nativeSourceImage->pixelFormat);
+    const QImage image = wideScalar ? QImage() : fullResolutionSourceImage();
+    if (!wideScalar && image.isNull())
     {
         return;
     }
@@ -511,8 +537,8 @@ void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
     QString filePath = GraphicsEngineFileDialog::saveFileName(
         parentWidget,
         tr("Save current image"),
-        QDir::current().filePath(QStringLiteral("untitled.png")),
-        GraphicsImageFileWriter::saveFileFilter(),
+        QDir::current().filePath(wideScalar ? QStringLiteral("untitled.tif") : QStringLiteral("untitled.png")),
+        wideScalar ? QStringLiteral("TIFF (native 32-bit) (*.tif *.tiff)") : GraphicsImageFileWriter::saveFileFilter(),
         &selectedFilter);
     if (filePath.isEmpty())
     {
@@ -525,7 +551,8 @@ void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
     }
 
     const GraphicsImageFileWriter::SaveResult result =
-        GraphicsImageFileWriter::saveImage(image, filePath);
+        wideScalar ? GraphicsImageFileWriter::saveImage(*m_nativeSourceImage,filePath)
+                   : GraphicsImageFileWriter::saveImage(image, filePath);
     if (result.success)
     {
         GraphicsEngineMessageBox::information(
@@ -831,6 +858,7 @@ void ImageViewBackend::refreshImageView()
     clearHoverProvider();
     m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
     m_widget->setImage(m_viewTransform.displayImage(), m_displayLogicalSize);
+    if (m_nativeSourceImage && graphicsImageHasWideScalar(m_nativeSourceImage->pixelFormat)) installNativeHoverProvider();
 }
 
 void ImageViewBackend::completePresentationWaiters()
