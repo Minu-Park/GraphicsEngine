@@ -132,3 +132,11 @@ hover, and analysis. Display windows live in copied display options and do not
 modify samples. Cropped native tiles use the full source window. The image
 writer has an explicit native scalar TIFF path; regular preview conversion
 remains separate. No presentation queue or OpenMP budget is changed.
+
+Scalar Image Surface is an additional display representation owned by
+`SurfaceRenderPath::setScalarImage`. The source remains a GraphicsImage, with
+pixel-index X/Y and raw-value Z. Double points/scalars avoid uint32 precision
+loss. Grid pick maps retain source sample identity across invalid holes, and
+image tabs remain visible while the VTK surface is active. Eligibility is shared
+through `graphicsImageCanFormSurface`, with a 4,194,304-sample bound. This path
+adds no RangeFrame, physical units, presentation queue, or OpenMP region.

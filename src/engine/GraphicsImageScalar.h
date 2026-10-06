@@ -17,14 +17,35 @@
         || format == GraphicsImagePixelFormat::Mono32Float;
 }
 
-/** @brief Reads one source sample without quantization or alignment assumptions. */
+/** @brief Reports unpacked single-channel formats with a native scalar domain. */
+[[nodiscard]] inline bool graphicsImageHasScalar(const GraphicsImagePixelFormat format) noexcept
+{
+    return graphicsImageHasWideScalar(format) || format == GraphicsImagePixelFormat::Mono8
+        || format == GraphicsImagePixelFormat::Mono16;
+}
+
+/** @brief Bounds scalar-image geometry to four million samples (under 512 MiB). */
+[[nodiscard]] inline bool graphicsImageCanFormSurface(const GraphicsImage& image) noexcept
+{
+    return graphicsImageHasScalar(image.pixelFormat) && image.isValid()
+        && image.width >= 2 && image.height >= 2
+        && static_cast<std::size_t>(image.width) * image.height <= 4U * 1024U * 1024U;
+}
+
+/** @brief Reads the stored scalar code or float value exactly, including padded rows. */
 [[nodiscard]] inline double graphicsImageScalarAt(const GraphicsImage& image, int x, int y) noexcept
 {
-    if (!graphicsImageHasWideScalar(image.pixelFormat) || !image.isValid()
+    if (!graphicsImageHasScalar(image.pixelFormat) || !image.isValid()
         || x < 0 || y < 0 || x >= image.width || y >= image.height)
         return std::numeric_limits<double>::quiet_NaN();
+    const unsigned bytes = image.pixelFormat == GraphicsImagePixelFormat::Mono8 ? 1U
+        : image.pixelFormat == GraphicsImagePixelFormat::Mono16 ? 2U : 4U;
     const auto* pixel = image.data() + static_cast<std::size_t>(y) * image.stride
-        + static_cast<std::size_t>(x) * 4U;
+        + static_cast<std::size_t>(x) * bytes;
+    if (bytes == 1U) return *pixel;
+    if (bytes == 2U) {
+        std::uint16_t value; std::memcpy(&value, pixel, sizeof(value)); return value;
+    }
     if (image.pixelFormat == GraphicsImagePixelFormat::Mono32Float) {
         float value; std::memcpy(&value, pixel, sizeof(value)); return value;
     }

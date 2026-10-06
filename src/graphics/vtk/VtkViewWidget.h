@@ -77,6 +77,8 @@ public:
      * @details The first content fits the camera; later frames keep it.
      */
     void setRangeFrame(const RangeFrame& frame);
+    /** @brief Displays raw scalar-image values on a pixel-coordinate surface. */
+    void setScalarImage(const GraphicsImage& image);
     void setRangeFrame(RangeFrame&& frame);
 
     /**

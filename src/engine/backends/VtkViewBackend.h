@@ -50,6 +50,8 @@ public:
     explicit VtkViewBackend(QWidget* parent = nullptr);
 
     void setRangeFrame(const RangeFrame& frame);
+    /** @brief Displays an image surface with pixel X/Y and unmodified scalar Z. */
+    void setScalarImage(const GraphicsImage& image);
     void setRangeFrame(RangeFrame&& frame);
     void setPointCloud(const PointCloudData& cloud);
     void setPointCloud(PointCloudData&& cloud);

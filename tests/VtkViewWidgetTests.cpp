@@ -11,6 +11,7 @@
 #include <vtkPolyData.h>
 
 #include "graphics/vtk/VtkViewWidget.h"
+#include "engine/GraphicsImage.h"
 
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
@@ -107,6 +108,22 @@ private:
     }
 
 private slots:
+    void scalarImagePickReportsPixelAndExactValue()
+    {
+        VtkViewWidget widget;
+        auto values = std::make_shared<std::vector<std::uint32_t>>(std::initializer_list<std::uint32_t>{4294967295U,4294967294U,1U,0U});
+        GraphicsImage image; image.storage = {values,reinterpret_cast<const std::uint8_t*>(values->data())};
+        image.width = image.height = 2; image.stride = 8; image.size = 16;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono32;
+        widget.setScalarImage(image);
+        double xyz[3]; widget.currentPolyData()->GetPoint(0,xyz);
+        const auto text = widget.pickInfoText(widget.currentPolyData(),0,xyz);
+        QCOMPARE(text,QString("Pixel [0, 0]  Value 4294967295"));
+        QCOMPARE(widget.organizedPointId(1),vtkIdType(1));
+        widget.setRangeFrame(makeWaveFrame(0));
+        QVERIFY(!widget.m_surfacePath.isScalarImageSurface());
+    }
+
     void resetRestoresCapturedCameraState()
     {
         VtkViewWidget widget;

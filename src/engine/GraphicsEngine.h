@@ -427,6 +427,7 @@ private:
         None,
         RangeFrame,
         SurfaceMesh,
+        ScalarImage,
         StandaloneGeometry
     };
 

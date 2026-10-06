@@ -439,6 +439,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             GraphicsEngine::GraphicsEngine
             Qt6::Test
+            VTK::CommonCore
+            VTK::CommonDataModel
     )
     add_test(
         NAME GraphicsEngineFrameRoutingTests
