@@ -122,6 +122,10 @@ void AnalysisPanelManager::show(const AnalysisResultPtr& result)
         return;
     }
 
+    if (auto* tab = tabForResult(result->resultId)) {
+        m_tabs->setCurrentWidget(tab); setPanelVisible(true); return;
+    }
+
     const bool lacksRequiredPayload = !result->isReady()
         || (isMeasurementMode(result->mode)
                 ? result->compatibilityData->statistics.isEmpty()
@@ -163,7 +167,7 @@ void AnalysisPanelManager::showReadyData(const AnalysisData& data,
                       << ", statistics=" << data.statistics.size();
     if (isMeasurementMode(data.mode))
     {
-        appendStatisticsEntry(data);
+        appendStatisticsEntry(data, resultId);
     }
 
     if (isMeasurementMode(data.mode))
@@ -223,6 +227,48 @@ void AnalysisPanelManager::updateLineProfile(PlotViewWidget* const target, const
     // A retained result is an audit record. Recalculation publishes another
     // record instead of mutating the plot that represented the old sample.
     show(data);
+}
+
+QWidget* AnalysisPanelManager::tabForResult(const QUuid& resultId) const
+{
+    if (resultId.isNull()) return nullptr;
+    if (auto* plot = plotForResult(resultId)) return plot;
+    for (int index = 0; index < m_tabs->count(); ++index) {
+        auto* tab = m_tabs->widget(index);
+        if (tab->property("analysisResultId").toString() == resultId.toString(QUuid::WithoutBraces)) return tab;
+    }
+    for (const auto& entry : m_statisticsEntries) if (entry.resultId == resultId) return m_statisticsWidget.data();
+    return nullptr;
+}
+
+bool AnalysisPanelManager::closeResultViews(const QUuid& resultId)
+{
+    if (resultId.isNull()) return false;
+    bool closed = false;
+    for (int index = m_tabs->count() - 1; index >= 0; --index) {
+        auto* tab = m_tabs->widget(index); auto* plot = qobject_cast<PlotViewWidget*>(tab);
+        if ((plot && plot->analysisResultId() == resultId)
+            || tab->property("analysisResultId").toString() == resultId.toString(QUuid::WithoutBraces)) {
+            closeTab(index); closed = true;
+        }
+    }
+    const auto before = m_statisticsEntries.size();
+    m_statisticsEntries.erase(std::remove_if(m_statisticsEntries.begin(), m_statisticsEntries.end(),
+        [&](const MeasureEntry& entry) { return entry.resultId == resultId; }), m_statisticsEntries.end());
+    if (m_statisticsEntries.size() != before) {
+        if (m_statisticsEntries.isEmpty()) closeStatisticsTab(); else refreshStatisticsWidget({});
+        emitActiveRegion(); closed = true;
+    }
+    return closed;
+}
+
+PlotViewWidget* AnalysisPanelManager::plotForResult(const QUuid& resultId) const
+{
+    for (int index = 0; index < m_tabs->count(); ++index) {
+        auto* plot = qobject_cast<PlotViewWidget*>(m_tabs->widget(index));
+        if (plot && plot->analysisResultId() == resultId) return plot;
+    }
+    return nullptr;
 }
 
 void AnalysisPanelManager::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
@@ -438,6 +484,7 @@ void AnalysisPanelManager::addStatusTab(const AnalysisResult& result)
 {
     auto* status = new QWidget(m_tabs);
     status->setObjectName(QStringLiteral("AnalysisResultStatus"));
+    status->setProperty("analysisResultId", result.resultId.toString(QUuid::WithoutBraces));
     status->setProperty("messageState", result.state == AnalysisResultState::Error
             ? QStringLiteral("error")
             : QStringLiteral("empty"));
@@ -514,7 +561,9 @@ AnalysisTabKey AnalysisPanelManager::regionTabKey(const AnalysisMode mode,
 
 QVector<AnalysisData> AnalysisPanelManager::statisticsEntries() const
 {
-    return m_statisticsEntries;
+    QVector<AnalysisData> copied; copied.reserve(m_statisticsEntries.size());
+    for (const auto& entry : m_statisticsEntries) copied.append(entry.data);
+    return copied;
 }
 
 void AnalysisPanelManager::ensureStatisticsTab()
@@ -538,7 +587,7 @@ void AnalysisPanelManager::ensureStatisticsTab()
     m_statisticsWidget = statistics;
 }
 
-void AnalysisPanelManager::appendStatisticsEntry(const AnalysisData& data)
+void AnalysisPanelManager::appendStatisticsEntry(const AnalysisData& data, const QUuid& resultId)
 {
     if (!isMeasurementMode(data.mode))
     {
@@ -557,7 +606,7 @@ void AnalysisPanelManager::appendStatisticsEntry(const AnalysisData& data)
         retainedData.resultTime = resultTime;
         retainedData.statistics.clear();
         retainedData.statistics.push_back(statistic);
-        m_statisticsEntries.push_back(retainedData);
+        m_statisticsEntries.push_back({std::move(retainedData), resultId});
     }
     ensureStatisticsTab();
     refreshStatisticsWidget(data.region.key());
@@ -592,7 +641,7 @@ void AnalysisPanelManager::removeStatisticsEntries(const AnalysisRegionKey& regi
 {
     for (auto it = m_statisticsEntries.begin(); it != m_statisticsEntries.end();)
     {
-        if (it->region.key() == regionKey)
+        if (it->data.region.key() == regionKey)
         {
             it = m_statisticsEntries.erase(it);
         }

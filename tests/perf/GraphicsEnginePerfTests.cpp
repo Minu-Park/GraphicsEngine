@@ -1,6 +1,6 @@
 /**
  * @file GraphicsEnginePerfTests.cpp
- * @brief Private GraphicsEngine performance workloads (W1-W5).
+ * @brief Private GraphicsEngine performance workloads (W1-W6).
  *
  * Built only with GRAPHICSENGINE_BUILD_PERF_TESTS=ON and never registered with
  * ctest. Product code carries no probes: every stage calls the real
@@ -1056,6 +1056,36 @@ void runConcurrentWorkload(Runner& runner)
 }
 
 // ---------------------------------------------------------------------------
+// W6: accepted source-cache replacement without presentation queue or paint timing.
+void runSourceCacheWorkload(Runner& runner)
+{
+    const QString workload = QStringLiteral("W6.sourceCache");
+    const QStringList names{QStringLiteral("preview.threeSources.2mp"), QStringLiteral("mixed.threeSources.2mp")};
+    for (int kind = 0; kind < names.size(); ++kind)
+    {
+        if (!runner.selected(workload, names[kind])) continue;
+        GraphicsEngine engine;
+        engine.resize(1280, 800);
+        engine.show();
+        if (!engine.setSources({{0U, "s0", "S0"}, {1U, "s1", "S1"}, {2U, "s2", "S2"}})) continue;
+        GraphicsFrame frame;
+        frame.addImage("image", makeImage(GraphicsImagePixelFormat::RGB24, 1920, 1080, 7U), "Image");
+        if (kind == 1) frame.addRange("range", makeRangeFrame(1920, 1080, 11U, 0.0), "Range");
+        for (int source = 0; source < 3; ++source)
+            (void)engine.setSourceFrame("s" + QString::number(source), "Source", frame);
+        pumpEvents(50);
+        runner.run({workload, names[kind], false, {},
+                    [&](const int iteration) { (void)engine.setSourceFrame("s" + QString::number(iteration % 3), "Source", frame); },
+                    [&]() {
+                        const auto& current = engine.currentFrame();
+                        return kind == 0 ? fnv1a(current.images.front().payload.storage.get(), current.images.front().payload.size)
+                            : fnv1a(current.ranges.front().payload.zValues.data(), current.ranges.front().payload.zValues.size() * sizeof(float));
+                    },
+                    QStringLiteral("GUI-thread source-cache replacement; three registered 2 MP sources; excludes deferred paint and input allocation.")});
+        pumpEvents(50);
+    }
+}
+
 // W5: three-source LatestOnly ingress (regression watch)
 // ---------------------------------------------------------------------------
 void runIngressWorkload(Runner& runner)
@@ -1140,7 +1170,7 @@ int main(int argc, char* argv[])
     GraphicsEngine::installDefaultSurfaceFormat();
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("GraphicsEngine private performance workloads W1-W5"));
+    parser.setApplicationDescription(QStringLiteral("GraphicsEngine private performance workloads W1-W6"));
     parser.addHelpOption();
     const QCommandLineOption filterOption(QStringLiteral("filter"), QStringLiteral("Run stages whose workload/stage contains <text>."), QStringLiteral("text"));
     const QCommandLineOption runsOption(QStringLiteral("runs"), QStringLiteral("Measured runs per stage (default 3)."), QStringLiteral("n"), QStringLiteral("3"));
@@ -1168,6 +1198,7 @@ int main(int argc, char* argv[])
     runImageWorkload(runner);
     runConcurrentWorkload(runner);
     runIngressWorkload(runner);
+    runSourceCacheWorkload(runner);
 
     QFile file(outPath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))

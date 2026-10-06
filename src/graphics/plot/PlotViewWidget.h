@@ -1,4 +1,5 @@
 #pragma once
+#include "graphics/plot/PlotInteractionState.h"
 
 /**
  * @file PlotViewWidget.h
@@ -32,6 +33,17 @@ class PlotViewWidget final : public QWidget
 
 public:
     explicit PlotViewWidget(QWidget* parent = nullptr);
+    using InteractionMode = PlotInteractionMode;
+    /** @brief Copies actual GUI selections and current displayed X-axis field. */
+    [[nodiscard]] PlotInteractionState interactionState() const;
+    /** @brief Validates then assigns selections through existing axis/mode commands. */
+    bool setInteractionState(const PlotInteractionState& state);
+    /** @brief Uses the same clear action as the GUI across both Projection axes. */
+    void clearInteractionState();
+    /** @brief Copies effective Y bounds and their displayed-data identity. */
+    [[nodiscard]] PlotViewSettings viewSettings() const;
+    /** @brief Shares Y-range validation and application with the GUI controls. */
+    bool setViewSettings(const PlotViewSettings& settings);
 
     void setAnalysisData(const AnalysisData& data);
     /**
@@ -69,12 +81,6 @@ protected:
     void leaveEvent(QEvent* event) override;
 
 private:
-    enum class InteractionMode
-    {
-        Inspect,
-        IntervalCompare
-    };
-
     struct XRangeSelection
     {
         double minX = 0.0;
@@ -222,6 +228,10 @@ private:
     void updateLineProfileControlGeometry();
     void emitLineProfileLineEdited();
     void zoomX(double scale);
+    /** @brief Shares domain-coordinate picking between pointer and consumer interaction. */
+    void selectHoverAtX(double xValue);
+    /** @brief Shares the same point lookup between formatted GUI annotations and typed readouts. */
+    [[nodiscard]] int inspectIndexAtX(const AnalysisSeries& series, double x) const;
     void updateHover(const QPoint& position);
     /**
      * @brief Updates the hovered A/B range without creating a native tooltip.

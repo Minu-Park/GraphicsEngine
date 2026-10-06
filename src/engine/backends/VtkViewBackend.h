@@ -76,6 +76,12 @@ public:
     [[nodiscard]] static bool canLoadGeometryFile(const QString& filePath);
     void clearData();
     void resetView();
+    /** @brief Copies the active camera without sharing VTK objects or geometry. */
+    [[nodiscard]] std::optional<GraphicsCameraState> cameraState() const;
+    /** @brief Assigns a validated complete camera through the owning VTK widget. */
+    bool setCameraState(const GraphicsCameraState& state);
+    /** @brief Applies existing camera rotation and dolly paths; GUI thread only. */
+    void adjustCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor);
     void setPointInspectionEnabled(bool enabled);
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
 

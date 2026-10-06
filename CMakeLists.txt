@@ -31,6 +31,7 @@ set(CMAKE_AUTOUIC ON)
 set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/engine/GraphicsImage.h
     src/engine/GraphicsFrame.h
+    src/engine/GraphicsFrameStorage.h
     src/engine/GraphicsFrameAdapter.h
     src/engine/GraphicsPresentation.h
     src/graphics/data/GraphicsData.h
@@ -76,6 +77,7 @@ add_library(GraphicsEngineAnalysisCore STATIC
     src/engine/analysis/AnalysisResultStore.cpp
     src/engine/analysis/AnalysisResultStore.h
     src/engine/analysis/AnalysisTypes.h
+    src/engine/analysis/RoiRepository.h
     src/engine/analysis/HistogramBinPlanner.cpp
     src/engine/analysis/HistogramBinPlanner.h
     src/engine/analysis/MeasurementSnapshot.cpp
@@ -172,6 +174,7 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/backends/ImageHoverSampler.cpp
     src/engine/backends/ImageHoverSampler.h
     src/engine/backends/NativeImageConversion.cpp
+    src/engine/GraphicsImagePreview.cpp
     src/engine/backends/NativeImageConversion.h
     src/engine/backends/NativePixelDecoding.h
     src/engine/backends/NativeTileScheduler.cpp
@@ -209,7 +212,9 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/graphics/data/MeasurementField.h
     src/graphics/data/GraphicsRainbowRange.h
     src/graphics/data/GraphicsRenderOptions.h
+    src/graphics/data/GraphicsViewportState.h
     src/graphics/plot/PlotViewWidget.cpp
+    src/graphics/plot/PlotInteractionState.h
     src/graphics/plot/PlotViewWidget.h
     src/graphics/plot/PlotReadoutWidget.cpp
     src/graphics/plot/PlotReadoutWidget.h

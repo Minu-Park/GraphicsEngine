@@ -153,7 +153,42 @@ class ImageViewBackendRoiTests final : public QObject
 {
     Q_OBJECT
 
-private slots:
+  private slots:
+      void externalRoiCommandsShareGeometryAndPreserveIdentities()
+      {
+          QGraphicsScene scene;
+          QGraphicsView view(&scene);
+          LineProfileOverlayController controller(&scene, &view, &view);
+          controller.setImageSize(QSize(20, 10));
+          int analyses = 0, removals = 0;
+          controller.setAnalysisRequestCallback([&](AnalysisRequest) { ++analyses; });
+          controller.setRegionRemovedCallback([&](std::uint64_t) { ++removals; });
+          AnalysisRegion line; line.shape = AnalysisRegionShape::Line; line.line = QLine(QPoint(1, 2), QPoint(18, 8));
+          const auto created = controller.createRegion(line); QCOMPARE(created.error, RoiError::None); QVERIFY(created.record);
+          const auto original = *created.record; QCOMPARE(original.region.line, line.line);
+          QCOMPARE(analyses, 0); QCOMPARE(controller.regions().size(), 1);
+          line.line.setP2(QPoint(19, 9));
+          const auto changed = controller.updateRegion(original.id, line, original.revision);
+          QCOMPARE(changed.error, RoiError::None); QVERIFY(changed.record->revision > original.revision);
+          QCOMPARE(controller.updateRegion(original.id, line, original.revision).error, RoiError::Conflict);
+          line.line.setP2(QPoint(20, 9));
+          QCOMPARE(controller.updateRegion(original.id, line).error, RoiError::InvalidArgument);
+          QCOMPARE(controller.regions().first().region.line.p2(), QPoint(19, 9));
+          const auto renamed = controller.renameRegion(original.id, "inspection", changed.record->revision);
+          QCOMPARE(renamed.error, RoiError::None); QCOMPARE(renamed.record->name, "inspection");
+          QVERIFY(renamed.record->revision > changed.record->revision);
+          QCOMPARE(controller.renameRegion(original.id, "invalid\nname").error, RoiError::InvalidArgument);
+          AnalysisRegion rectangle; rectangle.shape = AnalysisRegionShape::Rectangle; rectangle.center = QPointF(10, 5);
+          rectangle.width = 6; rectangle.height = 4; rectangle.angle = 45;
+          const auto area = controller.createRegion(rectangle); QCOMPARE(area.error, RoiError::None);
+          QCOMPARE(area.record->region.angle, 45.0); QCOMPARE(controller.regions().size(), 2); QCOMPARE(analyses, 0);
+          rectangle.width = 21; QCOMPARE(controller.createRegion(rectangle).error, RoiError::InvalidArgument);
+          QCOMPARE(controller.removeRegion(original.id, changed.record->revision).error, RoiError::Conflict);
+          QCOMPARE(controller.removeRegion(original.id, renamed.record->revision).error, RoiError::None); QCOMPARE(removals, 1);
+          QCOMPARE(controller.removeRegion(original.id).error, RoiError::NotFound);
+          controller.setLineFromExternal(original.region.id, QLine(QPoint(0, 0), QPoint(2, 2)));
+          QCOMPARE(controller.regions().size(), 1); // A stale analysis edit cannot restore a deleted ROI.
+      }
     void nativeFormatTextUsesSourceFormat_data()
     {
         QTest::addColumn<int>("format");

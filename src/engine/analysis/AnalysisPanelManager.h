@@ -54,6 +54,8 @@ public:
      *       and the recalculation is presented as a new result tab.
      */
     void updateLineProfile(PlotViewWidget* target, const AnalysisData& data);
+    /** @brief Finds the exact live plot representing a result; closed/replaced tabs return null. */
+    [[nodiscard]] PlotViewWidget* plotForResult(const QUuid& resultId) const;
     void setLengthDisplayUnit(GraphicsLengthDisplayUnit unit);
     /**
      * @brief Closes visible result views associated with one source-qualified region.
@@ -67,6 +69,8 @@ public:
      * @note The owning result store must be cleared separately for a full Results action.
      */
     void closeAll();
+    /** @brief Closes only plots/status tabs/Measure rows belonging to an exact result, retaining measurements. */
+    bool closeResultViews(const QUuid& resultId);
 
 signals:
     void lineProfileLineEdited(PlotViewWidget* source, QLine line);
@@ -90,7 +94,7 @@ private:
      * @brief Appends the entries produced by Measure with their output time.
      * @param data Measurement result whose channel rows should be retained.
      */
-    void appendStatisticsEntry(const AnalysisData& data);
+    void appendStatisticsEntry(const AnalysisData& data, const QUuid& resultId);
     /** @brief Refreshes the shared Measure table and keeps a useful active region. */
     void refreshStatisticsWidget(const AnalysisRegionKey& preferredRegionKey);
     /** @brief Discards all retained Measure entries while keeping the shared tab available. */
@@ -121,6 +125,8 @@ private:
                        const AnalysisRequest& request,
                        const std::optional<QUuid>& parentResultId);
     void addStatusTab(const AnalysisResult& result);
+    /** @brief Resolves an existing result view for idempotent presentation. */
+    [[nodiscard]] QWidget* tabForResult(const QUuid& resultId) const;
     [[nodiscard]] static AnalysisTabKey regionTabKey(AnalysisMode mode, const AnalysisRegionKey& regionKey) noexcept;
 
 private:
@@ -128,7 +134,8 @@ private:
     QTabWidget* m_tabs = nullptr;
     QMultiHash<AnalysisTabKey, QPointer<QWidget>> m_regionTabs;
     QPointer<StatisticsTableWidget> m_statisticsWidget;
-    QVector<AnalysisData> m_statisticsEntries;
+    struct MeasureEntry { AnalysisData data; QUuid resultId; };
+    QVector<MeasureEntry> m_statisticsEntries;
     bool m_hasAnalysis = false;
     bool m_requestedVisible = false;
     bool m_visibilitySuppressed = false;

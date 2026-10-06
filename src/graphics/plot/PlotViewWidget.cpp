@@ -1789,12 +1789,27 @@ void PlotViewWidget::commitYRangeSettings()
     const bool manual = m_yRangeModeComboBox->currentData().toBool();
     const double minimum = m_yRangeMinimumSpinBox->value();
     const double maximum = m_yRangeMaximumSpinBox->value();
-    if (manual
-        && (!std::isfinite(minimum) || !std::isfinite(maximum) || minimum >= maximum))
+    if (!setViewSettings({0, manual, minimum, maximum}))
     {
         updateYRangeModeControls();
-        return;
     }
+}
+
+PlotViewSettings PlotViewWidget::viewSettings() const
+{
+    const auto range = axisRange();
+    return {m_dataRevision, m_manualYRangeActive, range.minY, range.maxY,
+        m_data.yUnit ? QString::fromUtf8(graphicsLengthUnitSymbol(*m_data.yUnit)) : QString::fromStdString(m_data.yField.unitSymbol)};
+}
+
+bool PlotViewWidget::setViewSettings(const PlotViewSettings& settings)
+{
+    if ((settings.dataRevision && settings.dataRevision != m_dataRevision)
+        || (settings.manualY && (!std::isfinite(settings.minimum) || !std::isfinite(settings.maximum)
+            || settings.minimum >= settings.maximum || settings.minimum < -1e12 || settings.maximum > 1e12)))
+        return false;
+    const bool manual = settings.manualY;
+    const double minimum = settings.minimum, maximum = settings.maximum;
 
     if (manual)
     {
@@ -1837,6 +1852,7 @@ void PlotViewWidget::commitYRangeSettings()
     m_readout->clearReadout();
     updateLineProfileControlGeometry();
     update();
+    return true;
 }
 
 void PlotViewWidget::updateYRangePresentation()
@@ -2319,6 +2335,132 @@ void PlotViewWidget::emitLineProfileLineEdited()
                                      m_lineY2->value()));
 }
 
+void PlotViewWidget::selectHoverAtX(double xValue)
+{
+    m_hoverIndex = -1;
+    m_hoverX.reset();
+    double bestDistance = std::numeric_limits<double>::max();
+
+    const QVector<const AnalysisSeries*> seriesList = activeSeries();
+    for (const AnalysisSeries* series : seriesList)
+    {
+        if (m_data.mode == AnalysisMode::Histogram && series->hasExactBins)
+        {
+            const int index = histogramBinIndexAtX(*series, xValue);
+            const std::optional<double> center = histogramBinCenter(*series, index);
+            if (index < 0 || !center.has_value()
+                || !std::isfinite(seriesOrdinate(*series, index)))
+            {
+                continue;
+            }
+
+            const double distance = std::abs(*center - xValue);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                m_hoverIndex = index;
+                m_hoverX = *center;
+            }
+            continue;
+        }
+
+        const int count = seriesValueCount(*series);
+        for (int i = 0; i < count; ++i)
+        {
+            if (!std::isfinite(series->x[i])
+                || (m_data.mode != AnalysisMode::ProjectionProfile
+                    && !std::isfinite(seriesOrdinate(*series, i))))
+            {
+                continue;
+            }
+
+            const double distance = std::abs(series->x[i] - xValue);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                m_hoverIndex = i;
+                m_hoverX = series->x[i];
+            }
+        }
+    }
+
+}
+
+int PlotViewWidget::inspectIndexAtX(const AnalysisSeries& series, double x) const
+{
+    return m_data.mode == AnalysisMode::Histogram && series.hasExactBins ? histogramBinIndexAtX(series, x)
+        : m_data.mode == AnalysisMode::ProjectionProfile ? nearestSampleIndexByX(series, x) : nearestFiniteSampleIndex(series, x);
+}
+
+PlotInteractionState PlotViewWidget::interactionState() const
+{
+    PlotInteractionState state;
+    state.dataRevision = m_dataRevision; state.mode = m_interactionMode; state.axis = activeSeriesRole();
+    state.pinnedX = m_pinnedInspectX; state.liveX = m_hoverX;
+    for (const auto& range : m_rangeSelections) state.intervals.append({range.minX, range.maxX});
+    state.xField = state.axis == AnalysisSeriesRole::ProjectionY ? m_data.projectionYField : m_data.xField;
+    const auto selected = activeSeries();
+    const auto points = [&](const std::optional<double>& x) {
+        QVector<PlotPointReadout> values;
+        if (!x) return values;
+        for (const auto* series : selected) {
+            PlotPointReadout value; value.label = series->name;
+            value.field = m_data.mode == AnalysisMode::Histogram ? m_data.yField : series->field;
+            const int index = inspectIndexAtX(*series, *x); const int count = seriesValueCount(*series);
+            if (index >= 0) {
+                value.x = series->x[index]; const double y = seriesOrdinate(*series, index);
+                if (std::isfinite(y)) value.y = y;
+                if (hasAuthoritativeHistogramCounts(*series)) value.exactBinCount = series->binCounts[index];
+                value.sampleCount = series->sampleCounts.size() == count ? series->sampleCounts[index] : (value.y ? 1U : 0U);
+                value.totalSampleCount = series->totalSampleCounts.size() == count ? series->totalSampleCounts[index] : value.sampleCount;
+            }
+            values.append(std::move(value));
+        }
+        return values;
+    };
+    state.pinnedValues = points(state.pinnedX); state.liveValues = points(state.liveX);
+    for (qsizetype i = 0; i < state.intervals.size(); ++i) {
+        const auto summaries = activeRangeSummaries(state.intervals[i].first, state.intervals[i].second);
+        for (qsizetype j = 0; j < selected.size(); ++j) {
+            const auto& summary = summaries[j];
+            state.intervalValues.append({int(i), selected[j]->name,
+                m_data.mode == AnalysisMode::Histogram ? m_data.yField : selected[j]->field,
+                summary.pointCount, summary.sampleCount, summary.totalSampleCount, summary.mean(), double(summary.sum)});
+        }
+    }
+    return state;
+}
+
+bool PlotViewWidget::setInteractionState(const PlotInteractionState& state)
+{
+    if ((state.dataRevision && state.dataRevision != m_dataRevision)
+        || (state.mode != InteractionMode::Inspect && state.mode != InteractionMode::IntervalCompare)
+        || state.intervals.size() > 2
+        || (state.pinnedX && !std::isfinite(*state.pinnedX)) || (state.liveX && !std::isfinite(*state.liveX))) return false;
+    if (hasProjectionAxisToggle()) {
+        if (state.axis != AnalysisSeriesRole::ProjectionX && state.axis != AnalysisSeriesRole::ProjectionY) return false;
+    } else if (state.axis != AnalysisSeriesRole::Default) return false;
+    for (const auto& range : state.intervals) if (!std::isfinite(range.first) || !std::isfinite(range.second) || range.first > range.second) return false;
+    setProjectionAxis(state.axis == AnalysisSeriesRole::ProjectionY ? Qt::Vertical : Qt::Horizontal);
+    setInteractionMode(state.mode);
+    m_pinnedInspectX.reset();
+    if (state.pinnedX) { selectHoverAtX(*state.pinnedX); m_pinnedInspectX = m_hoverX; }
+    m_hoverIndex = -1; m_hoverX.reset();
+    if (state.liveX) selectHoverAtX(*state.liveX);
+    m_rangeSelections.clear();
+    for (const auto& range : state.intervals) {
+        const double minimum = m_data.mode == AnalysisMode::Histogram ? snapHistogramX(range.first) : range.first;
+        const double maximum = m_data.mode == AnalysisMode::Histogram ? snapHistogramX(range.second) : range.second;
+        m_rangeSelections.append({minimum, maximum});
+    }
+    m_rangeDragActive = false; m_rangeDragMoved = false; m_xPanActive = false; m_xPanMoved = false;
+    m_rangeDragStartX.reset(); m_rangeDragCurrentX.reset(); m_hoveredRangeIndex = -1;
+    updateInteractionModeControls(); updateReadout(); update();
+    return true;
+}
+
+void PlotViewWidget::clearInteractionState() { clearComparisons(); }
+
 void PlotViewWidget::updateHover(const QPoint& position)
 {
     m_hoverPosition = position;
@@ -2364,50 +2506,7 @@ void PlotViewWidget::updateHover(const QPoint& position)
     }
 
     const double xValue = plotToX(position.x(), plot, range);
-    double bestDistance = std::numeric_limits<double>::max();
-
-    const QVector<const AnalysisSeries*> seriesList = activeSeries();
-    for (const AnalysisSeries* series : seriesList)
-    {
-        if (m_data.mode == AnalysisMode::Histogram && series->hasExactBins)
-        {
-            const int index = histogramBinIndexAtX(*series, xValue);
-            const std::optional<double> center = histogramBinCenter(*series, index);
-            if (index < 0 || !center.has_value()
-                || !std::isfinite(seriesOrdinate(*series, index)))
-            {
-                continue;
-            }
-
-            const double distance = std::abs(*center - xValue);
-            if (distance < bestDistance)
-            {
-                bestDistance = distance;
-                m_hoverIndex = index;
-                m_hoverX = *center;
-            }
-            continue;
-        }
-
-        const int count = seriesValueCount(*series);
-        for (int i = 0; i < count; ++i)
-        {
-            if (!std::isfinite(series->x[i])
-                || (m_data.mode != AnalysisMode::ProjectionProfile
-                    && !std::isfinite(seriesOrdinate(*series, i))))
-            {
-                continue;
-            }
-
-            const double distance = std::abs(series->x[i] - xValue);
-            if (distance < bestDistance)
-            {
-                bestDistance = distance;
-                m_hoverIndex = i;
-                m_hoverX = series->x[i];
-            }
-        }
-    }
+    selectHoverAtX(xValue);
 
     if (m_hoverIndex < 0)
     {
@@ -2477,11 +2576,7 @@ QString PlotViewWidget::inspectXAnnotation(const double x) const
 
 QString PlotViewWidget::inspectYAnnotation(const AnalysisSeries& series, const double x) const
 {
-    const int index = m_data.mode == AnalysisMode::Histogram && series.hasExactBins
-        ? histogramBinIndexAtX(series, x)
-        : (m_data.mode == AnalysisMode::ProjectionProfile
-               ? nearestSampleIndexByX(series, x)
-               : nearestFiniteSampleIndex(series, x));
+    const int index = inspectIndexAtX(series, x);
     if (index < 0)
     {
         return {};
@@ -2523,11 +2618,7 @@ QString PlotViewWidget::inspectXYAnnotation(const AnalysisSeries& series,
                             ? yAnnotation
                             : QStringLiteral("\t%1").arg(yAnnotation));
     }
-    const int index = m_data.mode == AnalysisMode::Histogram && series.hasExactBins
-        ? histogramBinIndexAtX(series, x)
-        : (m_data.mode == AnalysisMode::ProjectionProfile
-               ? nearestSampleIndexByX(series, x)
-               : nearestFiniteSampleIndex(series, x));
+    const int index = inspectIndexAtX(series, x);
     if (m_data.mode == AnalysisMode::Histogram
         && index >= 0
         && index + 1 < series.binEdges.size())
@@ -2608,18 +2699,8 @@ QStringList PlotViewWidget::inspectComparisonDeltaLines() const
     };
     for (const AnalysisSeries* series : seriesList)
     {
-        const int referenceIndex = m_data.mode == AnalysisMode::Histogram
-                && series->hasExactBins
-            ? histogramBinIndexAtX(*series, referenceX)
-            : (m_data.mode == AnalysisMode::ProjectionProfile
-                   ? nearestSampleIndexByX(*series, referenceX)
-                   : nearestFiniteSampleIndex(*series, referenceX));
-        const int currentIndex = m_data.mode == AnalysisMode::Histogram
-                && series->hasExactBins
-            ? histogramBinIndexAtX(*series, currentX)
-            : (m_data.mode == AnalysisMode::ProjectionProfile
-                   ? nearestSampleIndexByX(*series, currentX)
-                   : nearestFiniteSampleIndex(*series, currentX));
+        const int referenceIndex = inspectIndexAtX(*series, referenceX);
+        const int currentIndex = inspectIndexAtX(*series, currentX);
 
         QString deltaText = tr("n/a");
         if (referenceIndex >= 0 && currentIndex >= 0)

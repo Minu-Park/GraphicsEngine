@@ -6,6 +6,7 @@
  */
 
 #include "engine/GraphicsImage.h"
+#include "engine/GraphicsFrame.h"
 #include "engine/analysis/AnalysisTypes.h"
 #include "graphics/data/GraphicsData.h"
 
@@ -29,6 +30,9 @@ struct MeasurementSnapshot
 {
     MeasurementSnapshotKind kind = MeasurementSnapshotKind::Image;
     QString sourceId;
+    /** Opaque retained-input identity and exact resource identity, when supplied. */
+    QString inputId;
+    QString resourceId;
     std::uint64_t generation = 0;
     QDateTime capturedAtUtc;
     QString sourceFormat;
@@ -83,6 +87,11 @@ struct MeasurementSnapshot
         const RangeFrame& frame,
         const QString& sourceFormat = QString(),
         std::optional<RangeFrameChannel> rangeChannel = std::nullopt);
+
+    /** @brief Captures exactly one named native image/range resource; no implicit resource fallback. */
+    [[nodiscard]] static std::optional<MeasurementSnapshot> fromGraphicsFrame(
+        const GraphicsFrame& frame, const QString& resourceId, AnalysisSourceKind kind,
+        const QString& sourceId, std::optional<RangeFrameChannel> channel = std::nullopt);
 
     /**
      * @brief Checks whether the captured payload can be used by an analysis builder.

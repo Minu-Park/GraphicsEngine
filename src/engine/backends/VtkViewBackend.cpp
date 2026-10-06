@@ -475,6 +475,19 @@ void VtkViewBackend::cancelGeometryLoad()
     emit loadingFinished(token, GeometryLoadStatus::Cancelled, GeometryFileKind::None, 0, 0);
 }
 
+std::optional<GraphicsCameraState> VtkViewBackend::cameraState() const
+{
+    return m_widget->cameraState();
+}
+
+void VtkViewBackend::adjustCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor)
+{
+    if (azimuthDegrees != 0 || elevationDegrees != 0) m_widget->rotateCamera(azimuthDegrees, elevationDegrees);
+    if (dollyFactor != 1) m_widget->zoomCamera(dollyFactor);
+}
+
+bool VtkViewBackend::setCameraState(const GraphicsCameraState& state) { return m_widget->setCameraState(state); }
+
 void VtkViewBackend::resetView()
 {
     m_widget->resetCamera();

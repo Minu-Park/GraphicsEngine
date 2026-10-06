@@ -10,11 +10,13 @@
 
 #include "GraphicsFrame.h"
 #include "graphics/data/GraphicsRenderOptions.h"
+#include "graphics/data/GraphicsViewportState.h"
 
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 /**
  * @brief Display modes of the engine.
@@ -146,4 +148,38 @@ struct GraphicsDisplayOptions
     RainbowRangeMode rainbowRangeMode = RainbowRangeMode::Automatic;
     bool rainbowRangeFirstFrame = false;
     RainbowRangeSet rainbowManualRanges;
+};
+
+/** @brief Identifies one populated 2D page exposed by the current image/range filter. */
+struct Graphics2DPageState
+{
+    std::string id;
+    std::string title;
+    bool range = false;
+};
+
+/** @brief Copies selected view state and scene-derived availability without retaining payloads.
+ * @note The 2D source is independent of the active 3D resource; zoom is absent outside a populated 2D mode.
+ */
+struct GraphicsViewState
+{
+    GraphicsDisplayMode mode = GraphicsDisplayMode::Image2D;
+    std::optional<GraphicsDisplayMode> preferredMode;
+    std::vector<GraphicsDisplayMode> availableModes;
+    RangeFrameChannel rangeChannel = RangeFrameChannel::Range;
+    std::vector<RangeFrameChannel> availableRangeChannels;
+    std::string activeResourceId;
+    std::string active2DSourceId;
+    GraphicsSourceLayout sourceLayout = GraphicsSourceLayout::Grid;
+    std::optional<double> zoomPercent;
+    std::vector<Graphics2DPageState> pages;
+    bool sourceLayoutAvailable = false;
+    GraphicsDisplayOptions displayOptions;
+    SurfaceRenderOptions surfaceOptions;
+    PointCloudRenderOptions pointCloudOptions;
+    /** @brief Active populated Image2D page's actual color view; absent for other modes or no data. */
+    std::optional<ImageColorView> imageColorView;
+    bool imageColorControlsAvailable = false;
+    std::optional<Graphics2DViewportState> viewport2D;
+    std::optional<GraphicsCameraState> camera3D;
 };

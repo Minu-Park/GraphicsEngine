@@ -1,6 +1,36 @@
 # GraphicsEngine Release Note
 
 ## Unreleased
+- Provide bounded full-image/axis-aligned source-pixel previews for common unpacked images through the native conversion authority, preserving original measurement data and refusing unsupported formats explicitly.
+- Share automatic/manual plot Y-range commands with consumer APIs and expose effective displayed bounds; Fit retains manual Y policy without altering measurements.
+- Share linked request recalculation between consumers and Histogram controls, preserving original measurements and refusing changed input/resource generations.
+- Present retained analysis results without recalculation, close their exact views/Measure rows, or remove one result; deduplicate presentation and suppress cancelled queued callbacks.
+- Keep aggregate producer metadata unknown while preserving original source-root metadata.
+- Expose copied plot Inspect/A/B/interval selections and Projection axes through the same picking, mode, axis and clear commands used by GUI controls; return typed point/interval readouts and keep measurements immutable.
+- Analyze explicitly captured native frame resources without changing the active scene; retain opaque input/resource provenance and use captured Range units independently of view settings; leave ambiguous aggregate-image producer identities unknown.
+- Expose accepted-source analysis requests, immutable result queries and explicit Results clearing independently of panel visibility; GUI requests share the same calculation path.
+- Advance named image-source measurement generations on accepted replacement and carry unambiguous producer frame identity into image analysis results.
+- Store 2D ROI geometry separately from scene items, with copied repository-lifetime identities and observed geometry/name revisions. Preserve source-local numeric analysis identities and interaction behavior; removed geometry leases cannot restore an old ROI.
+- Qualify copied ROI command results with their explicit active 2D page, consistently with ROI inventory queries.
+
+- Expose a GUI-thread shared immutable current-frame root that survives scene replacement and engine destruction without copying geometry payloads.
+- Add Qt-free overflow-safe declared storage accounting for explicit consumer snapshot admission, including buffer capacities and readable image bytes.
+- Expose registered source topology and shared immutable last-accepted source roots with source-local resource identity; inactive-source queries preserve existing presentation admission and hidden-view behavior.
+- Reuse unshared source payload capacities on replacement while preserving captured snapshots and issuing fresh root identities.
+- Expose copied view selection, scene-derived mode/channel availability and current 2D layout/zoom state without retaining payloads.
+- Expose populated 2D page order and kind, with page selection and available Tabs/Grid commands through the existing backend paths.
+- Include a copied shared display-options value in view state for coherent settings observation.
+- Include copied surface and point-cloud render options in view state without retaining scene payloads.
+- Expose the actual populated image page's copied color view and control availability, separately from Range and 3D settings.
+- Synchronize color-menu channel checks and Mono sliders after external or wheel changes while preserving live menu widgets.
+- Expose copied populated 2D viewport and 3D render-camera state, with bounded zoom/fit/rotation/dolly commands through existing widget paths.
+- Add source-bounded manual 2D centering and validated complete render-camera assignment, preserving source geometry and Reset orientation.
+- Reject camera expansion/contraction before overflow or loss of focal-point separation, including existing toolbar camera commands.
+- Apply zoom to parallel projection scale while preserving camera position; perspective zoom retains its existing dolly behavior.
+- Expose copied row-major 2D source/viewport transforms, viewport extent and DPI separately from source payloads; invalid transforms are explicitly unavailable.
+- Ignore nonfinite pixel aspect ratios before changing the view transform.
+- Add a private source-cache workload for image-only and mixed image/range replacement latency and allocation checks.
+- Discard omitted Range and 3D scene data when replacing a mixed source with image-only preview or re-registering sources; old immutable snapshots remain valid.
 
 - Add opt-in diagnostics for display settings and analysis tools, including request geometry, source provenance, calculation timing, Measure statistics, and explicit failure states.
 

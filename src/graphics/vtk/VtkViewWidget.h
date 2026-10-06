@@ -10,6 +10,7 @@
 
 #include "graphics/data/GraphicsData.h"
 #include "graphics/data/GraphicsRenderOptions.h"
+#include "graphics/data/GraphicsViewportState.h"
 #include "graphics/vtk/pointcloud/PointCloudRenderPath.h"
 #include "graphics/vtk/surface/SurfaceRenderPath.h"
 
@@ -128,6 +129,10 @@ public:
      * @details Recomputes center and distance after geometry scale or position changes.
      */
     void resetCamera();
+    /** @brief Copies the active camera when renderable content exists; GUI thread only. */
+    [[nodiscard]] std::optional<GraphicsCameraState> cameraState() const;
+    /** @brief Assigns a validated complete render camera, preserving original geometry and Reset orientation. */
+    bool setCameraState(const GraphicsCameraState& state);
     void zoomCamera(double factor);
     void rotateCamera(double azimuthDegrees, double elevationDegrees);
     void setInitialViewHint(std::optional<InitialView3D> view);

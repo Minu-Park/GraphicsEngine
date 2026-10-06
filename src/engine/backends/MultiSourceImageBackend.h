@@ -44,6 +44,10 @@ public:
     void removeSource(const QString& sourceId);
     void setActiveSource(const QString& sourceId);
     [[nodiscard]] QString activeSource() const;
+    /** @brief Copies populated pages in the same order and filter used by the tabs/grid. */
+    [[nodiscard]] std::vector<Graphics2DPageState> pageStates() const;
+    /** @brief Reports the existing multiple-source layout control availability. */
+    [[nodiscard]] bool sourceLayoutAvailable() const;
     void setSourceLayout(GraphicsSourceLayout layout);
     [[nodiscard]] GraphicsSourceLayout sourceLayout() const noexcept;
     [[nodiscard]] bool hasAnyDisplayableImage() const;

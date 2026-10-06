@@ -217,6 +217,8 @@ AnalysisResult AnalysisCompatibilityAdapter::baseResult(
     if (snapshot.has_value())
     {
         result.source.sourceId = snapshot->sourceId;
+        result.source.inputId = snapshot->inputId;
+        result.source.resourceId = snapshot->resourceId;
         result.source.kind = snapshot->kind;
         result.source.rangeChannel = snapshot->rangeChannel;
         result.source.generation = snapshot->generation;

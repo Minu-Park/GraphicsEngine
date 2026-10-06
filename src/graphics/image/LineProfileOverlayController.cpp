@@ -215,10 +215,10 @@ void LineProfileOverlayController::setLineFromExternal(const std::uint64_t lineP
 
     for (LineProfileOverlay& overlay : m_lines)
     {
-        if (overlay.id == lineProfileId)
+        if (overlay.geometry->id == lineProfileId)
         {
-            overlay.start = clampImagePoint(line.p1());
-            overlay.end = clampImagePoint(line.p2());
+            overlay.geometry->start = clampImagePoint(line.p1());
+            overlay.geometry->end = clampImagePoint(line.p2());
             updateItems();
             return;
         }
@@ -233,15 +233,15 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition,
     if (m_dragEndpoint >= 0 && m_dragLineIndex >= 0 && m_dragLineIndex < m_lines.size())
     {
         const QPoint point = m_dragEndpoint == 0
-            ? snappedLineEndpoint(scenePosition, m_lines[m_dragLineIndex].end, modifiers)
-            : snappedLineEndpoint(scenePosition, m_lines[m_dragLineIndex].start, modifiers);
+            ? snappedLineEndpoint(scenePosition, m_lines[m_dragLineIndex].geometry->end, modifiers)
+            : snappedLineEndpoint(scenePosition, m_lines[m_dragLineIndex].geometry->start, modifiers);
         if (m_dragEndpoint == 0)
         {
-            m_lines[m_dragLineIndex].start = point;
+            m_lines[m_dragLineIndex].geometry->start = point;
         }
         else
         {
-            m_lines[m_dragLineIndex].end = point;
+            m_lines[m_dragLineIndex].geometry->end = point;
         }
         updateItems();
         return;
@@ -257,8 +257,8 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition,
         if (moved.y1() < bounds.top() || moved.y2() < bounds.top()) moved.translate(0, bounds.top() - std::min(moved.y1(), moved.y2()));
         if (moved.x1() > bounds.right() || moved.x2() > bounds.right()) moved.translate(bounds.right() - std::max(moved.x1(), moved.x2()), 0);
         if (moved.y1() > bounds.bottom() || moved.y2() > bounds.bottom()) moved.translate(0, bounds.bottom() - std::max(moved.y1(), moved.y2()));
-        m_lines[m_dragLineIndex].start = moved.p1();
-        m_lines[m_dragLineIndex].end = moved.p2();
+        m_lines[m_dragLineIndex].geometry->start = moved.p1();
+        m_lines[m_dragLineIndex].geometry->end = moved.p2();
         updateItems();
         return;
     }
@@ -281,7 +281,7 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition,
                 {
                     targetAngle = std::round(targetAngle / 45.0) * 45.0;
                 }
-                overlay.region.angle = normalizedRectangleAngle(targetAngle);
+                overlay.geometry->angle = normalizedRectangleAngle(targetAngle);
             }
         }
         else if (m_dragRectangleHandle >= 0)
@@ -304,17 +304,17 @@ void LineProfileOverlayController::updatePreview(const QPointF& scenePosition,
                         ? QPointF(-origin.width / 2.0, -origin.height / 2.0)
                         : QPointF(origin.width / 2.0, -origin.height / 2.0);
             const QPointF localCenter = (anchor + localPoint) / 2.0;
-            overlay.region.center = rectangleScenePoint(origin, localCenter);
-            overlay.region.width = std::max(kMinimumRectangleSize,
+            overlay.geometry->center = rectangleScenePoint(origin, localCenter);
+            overlay.geometry->width = std::max(kMinimumRectangleSize,
                                             std::abs(localPoint.x() - anchor.x()));
-            overlay.region.height = std::max(kMinimumRectangleSize,
+            overlay.geometry->height = std::max(kMinimumRectangleSize,
                                              std::abs(localPoint.y() - anchor.y()));
-            overlay.region.angle = origin.angle;
+            overlay.geometry->angle = origin.angle;
         }
         else
         {
             const QPointF point = clampImagePoint(scenePosition);
-            overlay.region.center = m_rectangleDragOrigin.center
+            overlay.geometry->center = m_rectangleDragOrigin.center
                 + (point - m_rectangleDragStart);
         }
         updateItems();
@@ -366,7 +366,7 @@ void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition
             m_rectangleDragStart = handleIndex >= kRectangleRotationHandleFirst
                 ? pixelPositionInScene(scenePosition)
                 : clampImagePoint(scenePosition);
-            m_rectangleDragOrigin = m_rectangles[rectangleIndex].region;
+            m_rectangleDragOrigin = *m_rectangles[rectangleIndex].geometry;
             if (handleIndex >= kRectangleRotationHandleFirst)
             {
                 constexpr double kPi = 3.14159265358979323846;
@@ -385,7 +385,7 @@ void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition
             m_dragRectangleIndex = containingRectangle;
             m_dragRectangleHandle = -1;
             m_rectangleDragStart = clampImagePoint(scenePosition);
-            m_rectangleDragOrigin = m_rectangles[containingRectangle].region;
+            m_rectangleDragOrigin = *m_rectangles[containingRectangle].geometry;
             m_view->setDragMode(QGraphicsView::NoDrag);
             m_view->viewport()->setCursor(Qt::SizeAllCursor);
             return;
@@ -406,7 +406,7 @@ void LineProfileOverlayController::handleSceneClick(const QPointF& scenePosition
             m_dragLineIndex = lineBodyIndex;
             m_dragEndpoint = -1;
             m_lineDragStart = clampImagePoint(scenePosition);
-            m_lineDragOrigin = QLine(m_lines[lineBodyIndex].start, m_lines[lineBodyIndex].end);
+            m_lineDragOrigin = QLine(m_lines[lineBodyIndex].geometry->start, m_lines[lineBodyIndex].geometry->end);
             m_view->setDragMode(QGraphicsView::NoDrag);
             m_view->viewport()->setCursor(Qt::SizeAllCursor);
             return;
@@ -548,8 +548,8 @@ void LineProfileOverlayController::rotateRectangleByShortcut(const int direction
     }
 
     RectangleOverlay& overlay = m_rectangles[index];
-    const double target = overlay.region.angle + static_cast<double>(direction) * step;
-    overlay.region.angle = normalizedRectangleAngle(
+    const double target = overlay.geometry->angle + static_cast<double>(direction) * step;
+    overlay.geometry->angle = normalizedRectangleAngle(
         std::round(target / step) * step);
     updateItems();
 }
@@ -563,7 +563,7 @@ int LineProfileOverlayController::shortcutRectangleIndex() const
 
     for (int index = m_rectangles.size() - 1; index >= 0; --index)
     {
-        if (m_rectangles[index].region.id == m_activeRegionId)
+        if (m_rectangles[index].geometry->id == m_activeRegionId)
         {
             return index;
         }
@@ -700,7 +700,7 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
     {
         if (selectedRectangleIndex >= 0)
         {
-            const std::uint64_t regionId = m_rectangles[selectedRectangleIndex].region.id;
+            const std::uint64_t regionId = m_rectangles[selectedRectangleIndex].geometry->id;
             removeRectangle(selectedRectangleIndex);
             if (m_regionRemovedCallback)
             {
@@ -709,7 +709,7 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
         }
         else if (selectedLineIndex >= 0)
         {
-            const std::uint64_t regionId = m_lines[selectedLineIndex].id;
+            const std::uint64_t regionId = m_lines[selectedLineIndex].geometry->id;
             removeLine(selectedLineIndex);
             if (m_regionRemovedCallback)
             {
@@ -761,9 +761,9 @@ void LineProfileOverlayController::setDrawMode(const DrawShape shape)
 int LineProfileOverlayController::addLine(const QPoint& start, const QPoint& end)
 {
     LineProfileOverlay overlay;
-    overlay.id = m_nextRegionId++;
-    overlay.start = start;
-    overlay.end = end;
+    overlay.geometry = m_regions.create(AnalysisRegionShape::Line);
+    overlay.geometry->start = start;
+    overlay.geometry->end = end;
     overlay.outline = new QGraphicsLineItem();
     overlay.inner = new QGraphicsLineItem();
     overlay.startHandle = new QGraphicsEllipseItem();
@@ -778,7 +778,7 @@ int LineProfileOverlayController::addLine(const QPoint& start, const QPoint& end
     m_scene->addItem(overlay.label);
     initializeOverlayLabel(overlay.label,
                            overlay.labelBackground,
-                           overlayIdLabel(AnalysisRegionShape::Line, overlay.id));
+                           overlayIdLabel(AnalysisRegionShape::Line, overlay.geometry->id));
     overlay.outline->setPen(cosmeticPen(Qt::white, 5.0, Qt::RoundCap, Qt::RoundJoin));
     overlay.inner->setPen(cosmeticPen(kBaslerBlue, 2.0, Qt::RoundCap, Qt::RoundJoin));
     for (QGraphicsEllipseItem* handle : {overlay.startHandle, overlay.endHandle})
@@ -798,12 +798,12 @@ int LineProfileOverlayController::addLine(const QPoint& start, const QPoint& end
 int LineProfileOverlayController::addRectangle(const QPoint& start, const QPoint& end)
 {
     RectangleOverlay overlay;
-    overlay.region.id = m_nextRegionId++;
-    overlay.region.shape = AnalysisRegionShape::Rectangle;
-    overlay.region.center = (QPointF(start) + QPointF(end)) / 2.0;
-    overlay.region.width = std::abs(end.x() - start.x()) + 1.0;
-    overlay.region.height = std::abs(end.y() - start.y()) + 1.0;
-    overlay.region.angle = 0.0;
+    overlay.geometry = m_regions.create(AnalysisRegionShape::Rectangle);
+    overlay.geometry->shape = AnalysisRegionShape::Rectangle;
+    overlay.geometry->center = (QPointF(start) + QPointF(end)) / 2.0;
+    overlay.geometry->width = std::abs(end.x() - start.x()) + 1.0;
+    overlay.geometry->height = std::abs(end.y() - start.y()) + 1.0;
+    overlay.geometry->angle = 0.0;
     overlay.outline = new QGraphicsRectItem();
     overlay.inner = new QGraphicsRectItem();
     overlay.labelBackground = new QGraphicsRectItem();
@@ -814,7 +814,7 @@ int LineProfileOverlayController::addRectangle(const QPoint& start, const QPoint
     m_scene->addItem(overlay.label);
     initializeOverlayLabel(overlay.label,
                            overlay.labelBackground,
-                           overlayIdLabel(AnalysisRegionShape::Rectangle, overlay.region.id));
+                           overlayIdLabel(AnalysisRegionShape::Rectangle, overlay.geometry->id));
     overlay.outline->setPen(cosmeticPen(Qt::white, 5.0, Qt::SquareCap, Qt::RoundJoin));
     overlay.inner->setPen(cosmeticPen(kBaslerBlue, 2.0, Qt::SquareCap, Qt::RoundJoin));
     overlay.outline->setZValue(10.0);
@@ -962,7 +962,7 @@ void LineProfileOverlayController::updateOverlayAppearance()
     {
         LineProfileOverlay& overlay = m_lines[index];
         const bool bodyHovered = index == m_hoverLineIndex && m_hoverLineEndpoint < 0;
-        const bool active = overlay.id == m_activeRegionId;
+        const bool active = overlay.geometry->id == m_activeRegionId;
         overlay.outline->setPen(cosmeticPen(Qt::white,
                                             active ? 6.0 : 5.0,
                                             Qt::RoundCap,
@@ -985,7 +985,7 @@ void LineProfileOverlayController::updateOverlayAppearance()
         const bool bodyHovered = index == m_hoverRectangleIndex && m_hoverRectangleHandle < 0;
         const bool rotationZoneHovered = index == m_hoverRectangleIndex
             && m_hoverRectangleHandle >= kRectangleRotationHandleFirst;
-        const bool active = overlay.region.id == m_activeRegionId;
+        const bool active = overlay.geometry->id == m_activeRegionId;
         overlay.outline->setPen(cosmeticPen(Qt::white,
                                             active ? 6.0 : 5.0,
                                             Qt::SquareCap,
@@ -1022,13 +1022,13 @@ void LineProfileOverlayController::updateItems()
         overlay.label->setVisible(visible);
         if (visible)
         {
-            overlay.start = clampImagePoint(overlay.start);
-            overlay.end = clampImagePoint(overlay.end);
-            const QLineF line(pixelCenterInScene(overlay.start), pixelCenterInScene(overlay.end));
+            overlay.geometry->start = clampImagePoint(overlay.geometry->start);
+            overlay.geometry->end = clampImagePoint(overlay.geometry->end);
+            const QLineF line(pixelCenterInScene(overlay.geometry->start), pixelCenterInScene(overlay.geometry->end));
             overlay.outline->setLine(line);
             overlay.inner->setLine(line);
-            overlay.startHandle->setPos(pixelCenterInScene(overlay.start));
-            overlay.endHandle->setPos(pixelCenterInScene(overlay.end));
+            overlay.startHandle->setPos(pixelCenterInScene(overlay.geometry->start));
+            overlay.endHandle->setPos(pixelCenterInScene(overlay.geometry->end));
             const QPointF labelPosition = (line.p1() + line.p2()) / 2.0
                 + sceneOffsetForViewportPixels(m_view, QPointF(6.0, -16.0));
             overlay.labelBackground->setPos(labelPosition);
@@ -1048,24 +1048,24 @@ void LineProfileOverlayController::updateItems()
         }
         if (visible)
         {
-            const QRectF rect(-overlay.region.width / 2.0,
-                              -overlay.region.height / 2.0,
-                              overlay.region.width,
-                              overlay.region.height);
+            const QRectF rect(-overlay.geometry->width / 2.0,
+                              -overlay.geometry->height / 2.0,
+                              overlay.geometry->width,
+                              overlay.geometry->height);
             overlay.outline->setRect(rect);
             overlay.inner->setRect(rect);
-            overlay.outline->setPos(pixelCenterInScene(overlay.region.center));
-            overlay.inner->setPos(pixelCenterInScene(overlay.region.center));
-            overlay.outline->setRotation(overlay.region.angle);
-            overlay.inner->setRotation(overlay.region.angle);
+            overlay.outline->setPos(pixelCenterInScene(overlay.geometry->center));
+            overlay.inner->setPos(pixelCenterInScene(overlay.geometry->center));
+            overlay.outline->setRotation(overlay.geometry->angle);
+            overlay.inner->setRotation(overlay.geometry->angle);
             for (int index = 0; index < overlay.handles.size(); ++index)
             {
                 overlay.handles[index]->setPos(
-                    pixelCenterInScene(rectangleHandlePosition(overlay.region, index)));
+                    pixelCenterInScene(rectangleHandlePosition(*overlay.geometry, index)));
             }
             const QPointF labelAnchor = rectangleScenePoint(
-                overlay.region,
-                QPointF(-overlay.region.width / 2.0, -overlay.region.height / 2.0));
+                *overlay.geometry,
+                QPointF(-overlay.geometry->width / 2.0, -overlay.geometry->height / 2.0));
             const QPointF labelPosition = pixelCenterInScene(labelAnchor)
                 + sceneOffsetForViewportPixels(m_view, QPointF(5.0, 5.0));
             overlay.labelBackground->setPos(labelPosition);
@@ -1078,6 +1078,7 @@ void LineProfileOverlayController::removeLine(const int index)
 {
     if (index < 0 || index >= m_lines.size()) return;
     const LineProfileOverlay overlay = m_lines.takeAt(index);
+    m_regions.remove(overlay.geometry->id);
     delete overlay.outline;
     delete overlay.inner;
     delete overlay.startHandle;
@@ -1099,6 +1100,7 @@ void LineProfileOverlayController::removeRectangle(const int index)
 {
     if (index < 0 || index >= m_rectangles.size()) return;
     const RectangleOverlay overlay = m_rectangles.takeAt(index);
+    m_regions.remove(overlay.geometry->id);
     delete overlay.outline;
     delete overlay.inner;
     delete overlay.label;
@@ -1118,6 +1120,94 @@ void LineProfileOverlayController::clearRectangles()
     m_previewRectangleOutline->setVisible(false);
 }
 
+QVector<RoiRecord> LineProfileOverlayController::regions()
+{
+    return m_regions.records();
+}
+
+bool LineProfileOverlayController::regionEditBusy() const
+{
+    return m_hasStart || m_dragLineIndex >= 0 || m_dragRectangleIndex >= 0;
+}
+bool LineProfileOverlayController::validGeometry(const AnalysisRegion& region) const
+{
+    const auto pointValid = [this](const QPointF& point) {
+        return std::isfinite(point.x()) && std::isfinite(point.y()) && point.x() >= 0 && point.y() >= 0
+            && point.x() <= m_imageSize.width() - 1 && point.y() <= m_imageSize.height() - 1;
+    };
+    if (region.shape == AnalysisRegionShape::Line) return pointValid(region.line.p1()) && pointValid(region.line.p2());
+    if (region.shape != AnalysisRegionShape::Rectangle) return false;
+    return pointValid(region.center) && std::isfinite(region.width) && std::isfinite(region.height) && std::isfinite(region.angle)
+        && region.width >= 1 && region.height >= 1 && region.width <= m_imageSize.width() && region.height <= m_imageSize.height()
+        && region.angle >= -180 && region.angle <= 180;
+}
+std::optional<RoiRecord> LineProfileOverlayController::findRegion(const QString& id)
+{
+    for (const auto& record : m_regions.records()) if (record.id == id) return record;
+    return {};
+}
+RoiResult LineProfileOverlayController::createRegion(const AnalysisRegion& region)
+{
+    if (!hasImage()) return {RoiError::Unsupported};
+    if (regionEditBusy()) return {RoiError::Busy};
+    if (!validGeometry(region)) return {RoiError::InvalidArgument};
+    std::shared_ptr<RoiGeometry> geometry;
+    if (region.shape == AnalysisRegionShape::Line) {
+        geometry = m_lines[addLine(region.line.p1(), region.line.p2())].geometry;
+    } else {
+        geometry = m_rectangles[addRectangle(QPoint(0, 0), QPoint(0, 0))].geometry;
+        geometry->center = region.center; geometry->width = region.width; geometry->height = region.height;
+        geometry->angle = normalizedRectangleAngle(region.angle); updateItems();
+    }
+    return {RoiError::None, m_regions.read(geometry->id)};
+}
+RoiResult LineProfileOverlayController::updateRegion(const QString& id, const AnalysisRegion& region, std::optional<quint64> revision)
+{
+    if (regionEditBusy()) return {RoiError::Busy};
+    const auto before = findRegion(id); if (!before) return {RoiError::NotFound};
+    if (revision && before->revision != *revision) return {RoiError::Conflict};
+    if (!hasImage() || before->region.shape != region.shape) return {RoiError::Unsupported};
+    if (!validGeometry(region)) return {RoiError::InvalidArgument};
+    for (auto& overlay : m_lines) if (overlay.geometry->id == before->region.id) {
+        overlay.geometry->start = region.line.p1(); overlay.geometry->end = region.line.p2();
+    }
+    for (auto& overlay : m_rectangles) if (overlay.geometry->id == before->region.id) {
+        overlay.geometry->center = region.center; overlay.geometry->width = region.width; overlay.geometry->height = region.height;
+        overlay.geometry->angle = normalizedRectangleAngle(region.angle);
+    }
+    updateItems(); return {RoiError::None, m_regions.read(before->region.id)};
+}
+RoiResult LineProfileOverlayController::renameRegion(const QString& id, const QString& name, std::optional<quint64> revision)
+{
+    if (regionEditBusy()) return {RoiError::Busy};
+    if (name.size() > 128 || name.contains(QChar::Null) || name.contains('\n') || name.contains('\r') || name.contains('\t'))
+        return {RoiError::InvalidArgument};
+    const auto before = findRegion(id); if (!before) return {RoiError::NotFound};
+    if (revision && before->revision != *revision) return {RoiError::Conflict};
+    for (auto& overlay : m_lines) if (overlay.geometry->id == before->region.id) {
+        overlay.geometry->name = name;
+        initializeOverlayLabel(overlay.label, overlay.labelBackground, name.isEmpty() ? overlayIdLabel(AnalysisRegionShape::Line, before->region.id) : name);
+    }
+    for (auto& overlay : m_rectangles) if (overlay.geometry->id == before->region.id) {
+        overlay.geometry->name = name;
+        initializeOverlayLabel(overlay.label, overlay.labelBackground, name.isEmpty() ? overlayIdLabel(AnalysisRegionShape::Rectangle, before->region.id) : name);
+    }
+    updateItems(); return {RoiError::None, m_regions.read(before->region.id)};
+}
+RoiResult LineProfileOverlayController::removeRegion(const QString& id, std::optional<quint64> revision)
+{
+    if (regionEditBusy()) return {RoiError::Busy};
+    const auto before = findRegion(id); if (!before) return {RoiError::NotFound};
+    if (revision && before->revision != *revision) return {RoiError::Conflict};
+    for (int index = 0; index < m_lines.size(); ++index) if (m_lines[index].geometry->id == before->region.id) { removeLine(index); break; }
+    for (int index = 0; index < m_rectangles.size(); ++index) if (m_rectangles[index].geometry->id == before->region.id) { removeRectangle(index); break; }
+    if (m_regionRemovedCallback) m_regionRemovedCallback(before->region.id);
+    m_hoverLineIndex = m_hoverLineEndpoint = m_hoverRectangleIndex = m_hoverRectangleHandle = -1;
+    if (m_activeRegionId == before->region.id) m_activeRegionId = 0;
+    updateOverlayAppearance(); updateCursor();
+    return {};
+}
+
 void LineProfileOverlayController::emitLineProfileRequest(const int index)
 {
     if (index < 0 || index >= m_lines.size() || !hasImage() || !m_analysisRequestCallback)
@@ -1127,9 +1217,9 @@ void LineProfileOverlayController::emitLineProfileRequest(const int index)
 
     AnalysisRequest request;
     request.mode = AnalysisMode::LineProfile;
-    request.region.id = m_lines[index].id;
+    request.region.id = m_lines[index].geometry->id;
     request.region.shape = AnalysisRegionShape::Line;
-    request.region.line = QLine(m_lines[index].start, m_lines[index].end);
+    request.region.line = QLine(m_lines[index].geometry->start, m_lines[index].geometry->end);
     m_analysisRequestCallback(std::move(request));
 }
 
@@ -1142,9 +1232,9 @@ void LineProfileOverlayController::emitLineAnalysisRequest(const int index, cons
 
     AnalysisRequest request;
     request.mode = mode;
-    request.region.id = m_lines[index].id;
+    request.region.id = m_lines[index].geometry->id;
     request.region.shape = AnalysisRegionShape::Line;
-    request.region.line = QLine(m_lines[index].start, m_lines[index].end);
+    request.region.line = QLine(m_lines[index].geometry->start, m_lines[index].geometry->end);
     m_analysisRequestCallback(std::move(request));
 }
 
@@ -1156,7 +1246,7 @@ void LineProfileOverlayController::emitRectangleAnalysisRequest(const int index,
     }
     AnalysisRequest request;
     request.mode = mode;
-    request.region = m_rectangles[index].region;
+    request.region = *m_rectangles[index].geometry;
     m_analysisRequestCallback(std::move(request));
 }
 
@@ -1192,10 +1282,10 @@ int LineProfileOverlayController::lineNearEndpoint(const QPointF& scenePosition,
     {
         const qreal startDistance = QLineF(
             viewPosition,
-            m_view->transform().map(pixelCenterInScene(m_lines[index].start))).length();
+            m_view->transform().map(pixelCenterInScene(m_lines[index].geometry->start))).length();
         const qreal endDistance = QLineF(
             viewPosition,
-            m_view->transform().map(pixelCenterInScene(m_lines[index].end))).length();
+            m_view->transform().map(pixelCenterInScene(m_lines[index].geometry->end))).length();
         const qreal distance = std::min(startDistance, endDistance);
         if (distance <= bestDistance)
         {
@@ -1215,8 +1305,8 @@ int LineProfileOverlayController::lineNearLine(const QPointF& scenePosition) con
     for (int index = 0; index < m_lines.size(); ++index)
     {
         const QLineF line(
-            m_view->transform().map(pixelCenterInScene(m_lines[index].start)),
-            m_view->transform().map(pixelCenterInScene(m_lines[index].end)));
+            m_view->transform().map(pixelCenterInScene(m_lines[index].geometry->start)),
+            m_view->transform().map(pixelCenterInScene(m_lines[index].geometry->end)));
         if (line.length() <= 0.0) continue;
         const QPointF ab = line.p2() - line.p1();
         const QPointF ap = viewPosition - line.p1();
@@ -1234,7 +1324,7 @@ int LineProfileOverlayController::rectangleNearHandle(const QPointF& scenePositi
     int bestRectangle = -1;
     for (int index = 0; index < m_rectangles.size(); ++index)
     {
-        const AnalysisRegion& region = m_rectangles[index].region;
+        const AnalysisRegion& region = *m_rectangles[index].geometry;
         for (int handle = 0; handle <= kRectangleRotationHandleLast; ++handle)
         {
             const QPointF viewPosition = m_view->transform().map(scenePosition);
@@ -1293,10 +1383,10 @@ int LineProfileOverlayController::rectangleContaining(const QPointF& scenePositi
 {
     for (int index = m_rectangles.size() - 1; index >= 0; --index)
     {
-        const QPointF local = rectangleLocalPoint(m_rectangles[index].region,
+        const QPointF local = rectangleLocalPoint(*m_rectangles[index].geometry,
                                                   pixelPositionInScene(scenePosition));
-        if (std::abs(local.x()) <= m_rectangles[index].region.width / 2.0
-            && std::abs(local.y()) <= m_rectangles[index].region.height / 2.0)
+        if (std::abs(local.x()) <= m_rectangles[index].geometry->width / 2.0
+            && std::abs(local.y()) <= m_rectangles[index].geometry->height / 2.0)
         {
             return index;
         }
