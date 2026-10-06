@@ -1,4 +1,5 @@
 #pragma once
+#include "graphics/plot/PlotInteractionState.h"
 
 /**
  * @file GraphicsEngine.h
@@ -13,6 +14,7 @@
 #include "engine/analysis/AnalysisResultStore.h"
 #include "engine/analysis/AnalysisSourceResolver.h"
 #include "engine/analysis/AnalysisTypes.h"
+#include "engine/analysis/RoiRepository.h"
 #include "engine/analysis/MeasurementSnapshot.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
@@ -115,6 +117,23 @@ public:
     void setFrame(const GraphicsFrame& frame);
     void setFrame(GraphicsFrame&& frame);
     [[nodiscard]] const GraphicsFrame& currentFrame() const noexcept;
+    /** @brief Shares the current immutable presentation root without copying its payload.
+     * @note GUI-thread only. The root survives replacement, clear and engine destruction.
+     * It describes accepted current scene data, not every producer frame or inactive source cache.
+     * Image storage retains its existing producer ownership and immutability contract.
+     */
+    [[nodiscard]] std::shared_ptr<const GraphicsFrame> currentFrameSnapshot() const;
+    /** @brief Reports whether current assembly context establishes resource-wide frame attribution.
+     * @note False means attribution is not established. Combined scenes lack per-image metadata; RangeFrame identities remain independent.
+     */
+    [[nodiscard]] bool currentFrameMetadataAppliesToResources() const;
+    /** @brief Copies the registered producer-source topology on the GUI thread. */
+    [[nodiscard]] std::vector<GraphicsSourceDescriptor> sources() const;
+    /** @brief Shares one source's last accepted immutable root without copying its payload.
+     * @note GUI-thread only. Returns null before data arrives or after clear/re-registration.
+     * Does not enable hidden-view reception; retained roots preserve source-local resource ids.
+     */
+    [[nodiscard]] std::shared_ptr<const GraphicsFrame> sourceFrameSnapshot(const QString& sourceId) const;
     /** Selects a resource by its stable frame-local identifier. */
     bool setActiveFrameResource(const QString& resourceId);
     [[nodiscard]] QString activeFrameResource() const;
@@ -211,6 +230,71 @@ public:
     /** @brief Returns the RangeFrame channel shown by the 2D range view. */
     [[nodiscard]] RangeFrameChannel activeChannel() const noexcept;
 
+    /** @brief Copies GUI-thread view selection and availability from the actual selected scene aliases. */
+    [[nodiscard]] GraphicsViewState viewState() const;
+    /** @brief Runs the existing accepted-source analysis and publishes an immutable result.
+     * @note GUI-thread synchronous calculation; no new workers or automatic live recalculation.
+     * A false presentation flag retains the result without opening an analysis panel.
+     */
+    AnalysisResultPtr requestAnalysis(AnalysisRequest request, bool present = false);
+    /** @brief Analyzes a caller-captured native source without changing the current scene.
+     * @note Range results use the captured native length unit, independent of view settings.
+     */
+    AnalysisResultPtr requestAnalysis(AnalysisRequest request, MeasurementSnapshot snapshot, bool present = false);
+    /** @brief Copies immutable retained-result handles in publication order on the GUI thread. */
+    [[nodiscard]] QVector<AnalysisResultPtr> analysisResults() const;
+    /** @brief Finds an exact retained result without consulting panel visibility. */
+    [[nodiscard]] AnalysisResultPtr analysisResult(const QUuid& id) const;
+    /** @brief Uses the existing explicit Results action to release retained records and close their views. */
+    void clearAnalysisResults();
+    /** @brief Recalculates a retained request into a linked immutable result, refusing a different input.
+     * An explicit capture must match retained input/resource identity; current inputs use source-generation fences.
+     */
+    AnalysisResultPtr recalculateAnalysis(const QUuid& resultId, AnalysisRequest request,
+        std::optional<MeasurementSnapshot> snapshot = std::nullopt, bool present = false);
+    /** @brief Queues an existing immutable result for presentation without recalculation. */
+    bool presentAnalysisResult(const QUuid& resultId);
+    /** @brief Closes only this result's views and cancels pending presentation; retains measurements. */
+    bool closeAnalysisResultViews(const QUuid& resultId);
+    /** @brief Removes one retained result and its presentation. */
+    bool removeAnalysisResult(const QUuid& resultId);
+    /** @brief Reads an exact live plot's displayed interaction state, independent of panel visibility. */
+    [[nodiscard]] std::optional<PlotInteractionState> analysisInteraction(const QUuid& resultId) const;
+    /** @brief Changes only the exact live plot's interaction state through its owning commands. */
+    bool setAnalysisInteraction(const QUuid& resultId, const PlotInteractionState& state);
+    /** @brief Clears GUI comparisons without deleting immutable result data. */
+    bool clearAnalysisInteraction(const QUuid& resultId);
+    /** @brief Copies effective settings of an exact live result plot. */
+    [[nodiscard]] std::optional<PlotViewSettings> analysisViewSettings(const QUuid& resultId) const;
+    /** @brief Applies the same Y-range command as the owning plot controls. */
+    bool setAnalysisViewSettings(const QUuid& resultId, const PlotViewSettings& settings);
+    /** @brief Fits an exact live result plot, preserving its manual Y policy. */
+    bool fitAnalysisView(const QUuid& resultId);
+    /** @brief Copies ROI records for the explicitly identified active populated 2D page. */
+    [[nodiscard]] std::optional<QVector<RoiRecord>> roiRecords(const QString& pageId) const;
+    /** @brief Creates source-coordinate geometry on an explicit active page without analysis. */
+    RoiResult createRoi(const QString& pageId, const AnalysisRegion& geometry);
+    /** @brief Changes exact ROI geometry with optional observed geometry revision checking. */
+    RoiResult updateRoi(const QString& pageId, const QString& id, const AnalysisRegion& geometry, std::optional<quint64> revision = {});
+    /** @brief Applies a visible name override to an exact ROI identity. */
+    RoiResult renameRoi(const QString& pageId, const QString& id, const QString& name, std::optional<quint64> revision = {});
+    /** @brief Removes one exact ROI through the owning overlay's existing lifecycle boundary. */
+    RoiResult removeRoi(const QString& pageId, const QString& id, std::optional<quint64> revision = {});
+    /** @brief Sets manual 2D zoom in the owning widget's supported [5, 6400] percent range. */
+    bool set2DZoom(double percent);
+    /** @brief Applies the active populated 2D page's existing fit/manual toggle. */
+    bool set2DFit(bool enabled);
+    /** @brief Adjusts a populated 3D camera through existing rotation/dolly paths with finite bounded input. */
+    bool adjust3DCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor);
+    /** @brief Centers a populated manual 2D page in logical source pixels through existing pan behavior. */
+    bool set2DCenter(double x, double y);
+    /** @brief Assigns a validated complete populated render camera without changing original geometry or Reset state. */
+    bool set3DCamera(const GraphicsCameraState& state);
+    /** @brief Selects a populated page in the current 2D mode through the owning backend's tab/grid path. */
+    bool setActive2DSource(const QString& pageId);
+    /** @brief Changes Tabs/Grid only when the existing multiple-source control is available. */
+    bool setSourceLayout(GraphicsSourceLayout layout);
+
 signals:
     void displayModeChanged(GraphicsDisplayMode mode);
     void longTaskStarted(const QString& text);
@@ -221,6 +305,13 @@ protected:
 
 private:
     friend class GraphicsEngineFrameRoutingTests;
+    /** @brief Drops scene payload aliases and fences loads while preserving source cache and selection preference. */
+    void resetScenePayload();
+    /** @brief Presents an already validated image-only root, preserving identity during cached-source restoration. */
+    void applyPreviewSourceRoot(const QString& sourceId, const QString& sourceTitle,
+                               std::shared_ptr<GraphicsFrame> acceptedRoot);
+    /** @brief Reuses unshared cache capacities while issuing a fresh root identity; pinned roots remain immutable. */
+    [[nodiscard]] std::shared_ptr<GraphicsFrame> makeSourceRoot(const QString& sourceId, const GraphicsFrame& frame);
 
     /** One derived point-cloud build: the shared source grid and its generation. */
     struct DerivedPointCloudRequest
@@ -376,10 +467,15 @@ private:
      * @param request Updated Histogram request from the plot editor.
      */
     void recalculateHistogramFromPlot(const QUuid& resultId, AnalysisRequest request);
-    void queueAnalysisResult(AnalysisResult result);
+    /** @brief Publishes an immutable result and optionally queues existing presentation. */
+    AnalysisResultPtr queueAnalysisResult(AnalysisResult result, bool present = true);
+    void queueAnalysisPresentation(AnalysisResultPtr result);
+    /** @brief Calculates through the same snapshot/normalization/error path as GUI requests. */
+    [[nodiscard]] AnalysisResult calculateAnalysisRequest(AnalysisRequest request);
+    /** @brief Shares normalization, numeric calculation and terminal errors for captured sources. */
+    [[nodiscard]] AnalysisResult calculateCapturedAnalysis(AnalysisRequest request, std::optional<MeasurementSnapshot> snapshot,
+                                                          std::optional<GraphicsLengthDisplayUnit> lengthUnit = {});
     void updateLineProfileFromAnalysis(PlotViewWidget* source, QLine line);
-    /** Clears retained analysis results and their currently open views. */
-    void clearAnalysisResults();
     [[nodiscard]] AnalysisSourceResolver analysisSourceResolver() const;
     /**
      * @brief Builds analysis data from one immutable snapshot and normalized request.
@@ -390,7 +486,7 @@ private:
      */
     [[nodiscard]] AnalysisData calculateAnalysisData(
         const MeasurementSnapshot& snapshot,
-        AnalysisRequest& request) const;
+        AnalysisRequest& request, std::optional<GraphicsLengthDisplayUnit> lengthUnit = {}) const;
 
     /**
      * @brief Advances the accepted-payload generation for one source.
@@ -459,7 +555,7 @@ private:
     bool m_namedImagePreviewActive = false;
     QHash<QString, QString> m_registeredSourceTitles;
     std::vector<GraphicsSourceDescriptor> m_registeredSources;
-    QHash<QString, GraphicsFrame> m_sourceFrames;
+    QHash<QString, std::shared_ptr<GraphicsFrame>> m_sourceFrames;
     std::size_t m_pointCloudPointCount = 0;
     /** Alias of the active point-cloud resource in m_currentFrame. */
     std::shared_ptr<const PointCloudData> m_pointCloudData;
@@ -481,6 +577,8 @@ private:
     VtkViewBackend* m_vtkBackend = nullptr;
     AnalysisPanelManager* m_analysisPanelManager = nullptr;
     AnalysisResultStore m_analysisResultStore;
+    QHash<QUuid, quint64> m_pendingAnalysisPresentations;
+    quint64 m_analysisPresentationSequence = 0;
     GraphicsSettingsPanel* m_settingsPanel = nullptr;
     std::optional<GraphicsDisplayMode> m_lastSettingsPanelDisplayMode;
     QString m_pointerStatusText;

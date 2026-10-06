@@ -234,6 +234,20 @@ QString MultiSourceImageBackend::activeSource() const
     return m_activeSourceId == kDefaultSourceId ? QString() : m_activeSourceId;
 }
 
+std::vector<Graphics2DPageState> MultiSourceImageBackend::pageStates() const
+{
+    std::vector<Graphics2DPageState> result;
+    for (const auto* entry : displayableSources())
+        result.push_back({entry->id == kDefaultSourceId ? std::string() : entry->id.toStdString(),
+                          entry->title.toStdString(), entry->latestRangeFrame != nullptr});
+    return result;
+}
+
+bool MultiSourceImageBackend::sourceLayoutAvailable() const
+{
+    return m_sourceControlsAllowed && displayableSources().size() > 1;
+}
+
 void MultiSourceImageBackend::setSourceLayout(const GraphicsSourceLayout layout)
 {
     if (m_sourceLayout == layout)

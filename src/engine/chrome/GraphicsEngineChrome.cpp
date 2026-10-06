@@ -32,7 +32,7 @@ constexpr int kStatusPointerReservePx = 12;
 
 [[nodiscard]] QString monoWindowText(const ImageColorView& view)
 {
-    return QStringLiteral("8-bit @ LSB+%1").arg(view.monoShift);
+    return QStringLiteral("%1-bit @ LSB+%2").arg(view.monoWindowBits).arg(view.monoShift);
 }
 
 [[nodiscard]] int statusWidgetWidth(const QWidget* widget, const QString& text)
@@ -195,6 +195,8 @@ void GraphicsEngineChrome::updateColorViewMenu(const ColorLayerModel model,
         auto* fullAction = m_viewMenu->addAction(ColorLayerCatalog::modelName(layerModel));
         fullAction->setCheckable(true);
         fullAction->setChecked(activeView.model == layerModel && activeView.mask == allMask);
+        fullAction->setProperty("colorChannelMask", allMask);
+        fullAction->setProperty("colorFullSelection", true);
         m_viewMenu->addSeparator();
 
         QList<QAction*> channelActions;
@@ -204,6 +206,7 @@ void GraphicsEngineChrome::updateColorViewMenu(const ColorLayerModel model,
             auto* action = m_viewMenu->addAction(labels[index]);
             action->setCheckable(true);
             action->setChecked(activeView.model == layerModel && (activeView.mask & (1U << index)) != 0U);
+            action->setProperty("colorChannelMask", 1U << index);
             channelActions.push_back(action);
         }
 
@@ -257,6 +260,8 @@ void GraphicsEngineChrome::updateColorViewMenu(const ColorLayerModel model,
         auto* slider = new QSlider(Qt::Horizontal, host);
         auto* rightLabel = new QLabel(QStringLiteral("LSB"), host);
         auto* valueLabel = new QLabel(host);
+        slider->setObjectName(QStringLiteral("GraphicsColorMonoShift"));
+        valueLabel->setObjectName(QStringLiteral("GraphicsColorMonoValue"));
         const int maxShift = std::max(0, static_cast<int>(activeView.monoSourceBits) - static_cast<int>(activeView.monoWindowBits));
         const int sliderValue = maxShift - std::min<int>(activeView.monoShift, maxShift);
 
@@ -279,7 +284,7 @@ void GraphicsEngineChrome::updateColorViewMenu(const ColorLayerModel model,
         action->setDefaultWidget(host);
         m_viewMenu->addAction(action);
 
-        connect(slider, &QSlider::valueChanged, this, [this, activeView, valueLabel](const int value)
+        connect(slider, &QSlider::valueChanged, this, [this, valueLabel](const int value)
         {
             ImageColorView nextView = m_activeView;
             nextView.model = ColorLayerModel::Mono;
@@ -301,6 +306,30 @@ void GraphicsEngineChrome::updateColorViewState(const ColorLayerModel model,
                                                 const ImageColorView activeView,
                                                 const bool enabled)
 {
+    if (m_activeViewModel != model || m_rangeChannelViewEnabled || m_viewMenu->isEmpty())
+    {
+        updateColorViewMenu(model, activeView, enabled);
+        return;
+    }
+    // Keep live menu actions/widgets intact while synchronizing external and wheel changes.
+    for (auto* action : m_viewMenu->actions())
+    {
+        const auto channelMask = action->property("colorChannelMask");
+        if (!channelMask.isValid()) continue;
+        const unsigned mask = channelMask.toUInt();
+        const QSignalBlocker blocker(action);
+        action->setChecked(action->property("colorFullSelection").toBool()
+            ? activeView.mask == mask : (activeView.mask & mask) != 0);
+    }
+    if (auto* slider = m_viewMenu->findChild<QSlider*>(QStringLiteral("GraphicsColorMonoShift")))
+    {
+        const QSignalBlocker blocker(slider);
+        const int maximum = std::max(0, int(activeView.monoSourceBits) - int(activeView.monoWindowBits));
+        slider->setMaximum(maximum);
+        slider->setValue(maximum - std::min<int>(activeView.monoShift, maximum));
+        if (auto* label = m_viewMenu->findChild<QLabel*>(QStringLiteral("GraphicsColorMonoValue")))
+            label->setText(monoWindowText(activeView));
+    }
     m_rangeChannelViewEnabled = false;
     m_activeViewModel = model;
     m_activeView = activeView;

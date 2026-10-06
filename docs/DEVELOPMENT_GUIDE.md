@@ -65,6 +65,7 @@ python3 tests/perf/compare_perf.py --baseline b1.json b2.json b3.json --candidat
 | W3 image (3840×2160) | Mono8, Mono12Packed, RGB24, YCbCr422, BayerRG12, RGB48 at Fit, 100%, and 200% until presented; full-frame display transforms at 100% (Mono16 window, RGB24 and BGR24 red-only) |
 | W4 concurrent | BayerRG12 200% tiles while background threads build 12 MP clouds and Range2D images |
 | W5 ingress | Three-source LatestOnly flood for 3 s: throughput, coalescing, and per-source fairness |
+| W6 source cache | Three registered 2 MP sources: image-only preview and mixed image/range replacement on the GUI thread; input allocation and deferred paint excluded |
 
 Each report runs 5 warm-up iterations and 60 measured iterations per stage (30 for 12 MP stages), repeated for 3 runs.
 

@@ -1,4 +1,6 @@
 #include "engine/GraphicsFrameAdapter.h"
+#include "engine/GraphicsFrameStorage.h"
+#include "engine/GraphicsSceneTypes.h"
 
 #include <cassert>
 #include <atomic>
@@ -41,6 +43,8 @@ int main()
     registered.images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
     registered.images.front().descriptor.registeredResourceId = "range";
     assert(registered.isValid());
+    const auto retainedBytes = GraphicsFrameStorage::declaredRetainedBytes(registered);
+    if (!retainedBytes || *retainedBytes < image.size + validRange.zValues.size() * sizeof(float)) return 1;
 
     GraphicsFrame dangling = registered;
     dangling.images.front().descriptor.registeredResourceId = "missing";

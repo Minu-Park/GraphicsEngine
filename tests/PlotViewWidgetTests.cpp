@@ -22,6 +22,64 @@ class PlotViewWidgetTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void publicYSettingsShareGuiCommandsAndPreserveManualFit()
+    {
+        PlotViewWidget widget;
+        AnalysisData data; data.mode = AnalysisMode::LineProfile;
+        AnalysisSeries series; series.x = {0, 1, 2}; series.y = {10, 20, 30};
+        data.series.append(series); widget.setAnalysisData(data);
+        const auto revision = widget.viewSettings().dataRevision;
+        QVERIFY(widget.setViewSettings({revision, true, -10, 100}));
+        QCOMPARE(widget.m_yRangeModeComboBox->currentData().toBool(), true);
+        QCOMPARE(widget.m_yRangeMinimumSpinBox->value(), -10.0);
+        QCOMPARE(widget.m_yRangeMaximumSpinBox->value(), 100.0);
+        widget.fitToData();
+        QVERIFY(widget.viewSettings().manualY);
+        QCOMPARE(widget.viewSettings().minimum, -10.0);
+        QVERIFY(!widget.setViewSettings({revision, true, 5, 5}));
+        QVERIFY(!widget.setViewSettings({revision + 1, false, 0, 0}));
+        QCOMPARE(widget.viewSettings().maximum, 100.0);
+        widget.m_yRangeModeComboBox->setCurrentIndex(0);
+        QVERIFY(!widget.viewSettings().manualY);
+        QVERIFY(widget.viewSettings().minimum <= 10);
+        QVERIFY(widget.viewSettings().maximum >= 30);
+        QCOMPARE(widget.m_data.series.first().y, series.y);
+    }
+    void publicInteractionCommandsReusePickingAndControls()
+    {
+        PlotViewWidget widget;
+        AnalysisData data; data.mode = AnalysisMode::LineProfile;
+        AnalysisSeries series; series.x = {0, 1, 2}; series.y = {10, 20, 30};
+        data.series.append(series); widget.setAnalysisData(data);
+        PlotInteractionState state; state.pinnedX = 0.2; state.liveX = 1.2;
+        QVERIFY(widget.setInteractionState(state));
+        QCOMPARE(widget.interactionState().pinnedX, std::optional<double>(0));
+        QCOMPARE(widget.interactionState().liveX, std::optional<double>(1));
+        QCOMPARE(widget.interactionState().pinnedValues.first().y, std::optional<double>(10));
+        QCOMPARE(widget.interactionState().liveValues.first().y, std::optional<double>(20));
+        QVERIFY(widget.m_inspectModeButton->isChecked());
+        QVERIFY(widget.inspectComparisonDeltaLines().contains(QStringLiteral("Y: 10.00")));
+        auto invalid = state; invalid.intervals = {{2, 1}};
+        QVERIFY(!widget.setInteractionState(invalid));
+        QCOMPARE(widget.interactionState().pinnedX, std::optional<double>(0));
+        state.mode = PlotInteractionMode::IntervalCompare; state.intervals = {{0, 1}, {1, 2}};
+        QVERIFY(widget.setInteractionState(state)); QVERIFY(widget.m_intervalCompareModeButton->isChecked());
+        widget.m_inspectModeButton->click();
+        QCOMPARE(widget.interactionState().mode, PlotInteractionMode::Inspect);
+        widget.clearInteractionState(); QVERIFY(widget.interactionState().intervals.isEmpty());
+        QVERIFY(!widget.interactionState().pinnedX); QVERIFY(!widget.interactionState().liveX);
+        data.mode = AnalysisMode::ProjectionProfile;
+        data.xField.id = "axis-x"; data.projectionYField.id = "axis-y";
+        series.role = AnalysisSeriesRole::ProjectionX; data.series = {series};
+        series.role = AnalysisSeriesRole::ProjectionY; data.series.append(series); widget.setAnalysisData(data);
+        state = {}; state.axis = AnalysisSeriesRole::ProjectionX; state.pinnedX = 0;
+        QVERIFY(widget.setInteractionState(state));
+        state.axis = AnalysisSeriesRole::ProjectionY; state.pinnedX = 1;
+        QVERIFY(widget.setInteractionState(state)); QCOMPARE(widget.interactionState().xField.id, std::string("axis-y"));
+        widget.setProjectionAxis(Qt::Horizontal); QCOMPARE(widget.interactionState().pinnedX, std::optional<double>(0));
+        widget.clearInteractionState(); widget.setProjectionAxis(Qt::Vertical); QVERIFY(!widget.interactionState().pinnedX);
+    }
+
     void clickPinsReferenceAndKeepsLiveInspection()
     {
         PlotViewWidget widget;

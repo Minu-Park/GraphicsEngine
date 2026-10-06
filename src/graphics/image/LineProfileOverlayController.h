@@ -6,6 +6,7 @@
  */
 
 #include "engine/analysis/AnalysisTypes.h"
+#include "engine/analysis/RoiRepository.h"
 
 #include <QObject>
 #include <QLine>
@@ -39,6 +40,16 @@ public:
     void clearHover();
     void setActiveRegion(std::uint64_t regionId);
     void setLineFromExternal(std::uint64_t lineProfileId, const QLine& line);
+    /** @brief Copies source geometry and observed revisions independently of scene items. */
+    QVector<RoiRecord> regions();
+    /** @brief Creates a validated image-space line or rotated rectangle without analysis. */
+    RoiResult createRegion(const AnalysisRegion& geometry);
+    /** @brief Replaces geometry of one exact lifetime identity at an optional observed revision. */
+    RoiResult updateRegion(const QString& id, const AnalysisRegion& geometry, std::optional<quint64> revision = {});
+    /** @brief Changes the optional label override and updates the visible overlay. */
+    RoiResult renameRegion(const QString& id, const QString& name, std::optional<quint64> revision = {});
+    /** @brief Removes one exact identity using the existing overlay/result notification boundary. */
+    RoiResult removeRegion(const QString& id, std::optional<quint64> revision = {});
     void updatePreview(const QPointF& scenePosition,
                        Qt::KeyboardModifiers modifiers = Qt::NoModifier);
     void handleSceneClick(const QPointF& scenePosition,
@@ -83,9 +94,7 @@ private:
     void setDrawMode(DrawShape shape);
     struct LineProfileOverlay
     {
-        std::uint64_t id = 0;
-        QPoint start;
-        QPoint end;
+        std::shared_ptr<RoiGeometry> geometry;
         QGraphicsLineItem* outline = nullptr;
         QGraphicsLineItem* inner = nullptr;
         QGraphicsEllipseItem* startHandle = nullptr;
@@ -95,7 +104,7 @@ private:
     };
     struct RectangleOverlay
     {
-        AnalysisRegion region;
+        std::shared_ptr<RoiGeometry> geometry;
         QGraphicsRectItem* outline = nullptr;
         QGraphicsRectItem* inner = nullptr;
         QVector<QGraphicsEllipseItem*> handles;
@@ -104,6 +113,12 @@ private:
     };
 
     [[nodiscard]] int addLine(const QPoint& start, const QPoint& end);
+    /** @brief Validates geometry against the current logical image extent before effects. */
+    bool validGeometry(const AnalysisRegion& geometry) const;
+    /** @brief Finds copied geometry by exact repository-lifetime identity. */
+    std::optional<RoiRecord> findRegion(const QString& id);
+    /** @brief Rejects external edits while an interactive gesture is in progress. */
+    bool regionEditBusy() const;
     /**
      * @brief Creates a persistent Rectangle overlay without starting analysis.
      * @param start First image-space corner.
@@ -191,11 +206,7 @@ private:
     double m_rectangleDragStartAngle = 0.0;
     AnalysisRegion m_rectangleDragOrigin;
     QPoint m_lineStart;
-    /**
-     * Next region id for this controller. Ids are never reused, even after
-     * every ROI is cleared, because retained analysis results outlive ROIs.
-     */
-    std::uint64_t m_nextRegionId = 1;
+    RoiRepository m_regions;
     QVector<LineProfileOverlay> m_lines;
     QVector<RectangleOverlay> m_rectangles;
     std::function<void(AnalysisRequest)> m_analysisRequestCallback;

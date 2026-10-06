@@ -754,10 +754,30 @@ void ImageViewWidget::setActiveAnalysisRegion(const std::uint64_t regionId)
 {
     m_lineProfileOverlay->setActiveRegion(regionId);
 }
+QVector<RoiRecord> ImageViewWidget::analysisRegions()
+{
+    return m_lineProfileOverlay->regions();
+}
+RoiResult ImageViewWidget::createAnalysisRegion(const AnalysisRegion& geometry)
+{
+    return m_lineProfileOverlay->createRegion(geometry);
+}
+RoiResult ImageViewWidget::updateAnalysisRegion(const QString& id, const AnalysisRegion& geometry, std::optional<quint64> revision)
+{
+    return m_lineProfileOverlay->updateRegion(id, geometry, revision);
+}
+RoiResult ImageViewWidget::renameAnalysisRegion(const QString& id, const QString& name, std::optional<quint64> revision)
+{
+    return m_lineProfileOverlay->renameRegion(id, name, revision);
+}
+RoiResult ImageViewWidget::removeAnalysisRegion(const QString& id, std::optional<quint64> revision)
+{
+    return m_lineProfileOverlay->removeRegion(id, revision);
+}
 
 void ImageViewWidget::setPixelAspectRatio(const qreal ratio)
 {
-    if (qFuzzyCompare(m_pixelAspectRatio, ratio) || ratio <= 0.0)
+    if (!std::isfinite(ratio) || qFuzzyCompare(m_pixelAspectRatio, ratio) || ratio <= 0.0)
     {
         return;
     }
@@ -936,6 +956,41 @@ void ImageViewWidget::requestDeferredScrollBarValue(
         orientation == Qt::Horizontal ? value : m_view->horizontalScrollBar()->value(),
         orientation == Qt::Vertical ? value : m_view->verticalScrollBar()->value());
     requestDeferredPan(targetCenter, targetScrollBarValues);
+}
+
+Graphics2DViewportState ImageViewWidget::viewportState() const
+{
+    Graphics2DViewportState state;
+    const auto rect = visibleLogicalRect(); const auto center = viewportCenter();
+    state.fit = isFitMode(); state.zoomPercent = zoomPercent();
+    state.x = rect.x(); state.y = rect.y(); state.width = rect.width(); state.height = rect.height();
+    state.sourceWidth = m_logicalImageSize.width(); state.sourceHeight = m_logicalImageSize.height();
+    state.centerX = center.x(); state.centerY = center.y();
+    state.viewportWidth = m_view->viewport()->width(); state.viewportHeight = m_view->viewport()->height();
+    state.devicePixelRatio = m_view->viewport()->devicePixelRatioF();
+    const auto matrix = [](const QTransform& transform) { return std::array<double, 9>{transform.m11(), transform.m21(), transform.m31(),
+        transform.m12(), transform.m22(), transform.m32(), transform.m13(), transform.m23(), transform.m33()}; };
+    const auto transform = m_view->viewportTransform();
+    bool invertible = false;
+    state.sourceToViewport = matrix(transform); state.viewportToSource = matrix(transform.inverted(&invertible));
+    const auto finite = [](const auto& values) { return std::all_of(values.begin(), values.end(), [](double value) { return std::isfinite(value); }); };
+    state.transformValid = invertible && finite(state.sourceToViewport) && finite(state.viewportToSource);
+    return state;
+}
+
+QSize ImageViewWidget::logicalSourceSize() const noexcept { return m_logicalImageSize; }
+
+QPointF ImageViewWidget::viewportCenter() const
+{
+    return m_view->mapToScene(m_view->viewport()->rect().center());
+}
+
+bool ImageViewWidget::setViewportCenter(QPointF center)
+{
+    if (!m_hasContent || m_fitMode || !std::isfinite(center.x()) || !std::isfinite(center.y())
+        || center.x() < 0 || center.y() < 0 || center.x() > m_logicalImageSize.width() || center.y() > m_logicalImageSize.height()) return false;
+    centerManualViewport(center);
+    return true;
 }
 
 void ImageViewWidget::centerManualViewport(const QPointF& center)

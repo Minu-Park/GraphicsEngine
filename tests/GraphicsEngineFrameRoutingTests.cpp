@@ -1,4 +1,5 @@
 #include "engine/GraphicsEngine.h"
+#include "engine/GraphicsFrameStorage.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include <QElapsedTimer>
@@ -134,6 +135,11 @@ private slots:
     void derivedPointCloudBuildSurvivesClearAndDestruction();
     void rejectsStandaloneMeshAnalysis();
     void activeResourcesAliasCurrentFrame();
+    void sharedCurrentFrameSurvivesReplacementAndDestruction();
+    void declaredStorageAccountsCapacityAndOverflow();
+    void sourceSnapshotsPreserveInactiveDataAndSourceLocalIdentity();
+    void sourceReregistrationAndImageOnlyTransitionDiscardOldGeometry();
+    void publicPageStateAndCommandsFollowModeFilter();
     void destroyingEngineReleasesBlockedProducers_data();
     void destroyingEngineReleasesBlockedProducers();
     void latestOnlyWorkerStressAccountsEveryInput();
@@ -145,6 +151,175 @@ private slots:
 
 // GE-30: a worker floods LatestOnly while the GUI thread drains. Under TSan
 // this exercises the re-post decision; every build checks the counters.
+void GraphicsEngineFrameRoutingTests::sharedCurrentFrameSurvivesReplacementAndDestruction()
+{
+    std::shared_ptr<const GraphicsFrame> retained;
+    {
+        GraphicsEngine engine;
+        auto frame = frameForMask(15);
+        frame.metadata.frameId = "retained";
+        engine.setFrame(std::move(frame));
+        retained = engine.currentFrameSnapshot();
+        QCOMPARE(retained.get(), &engine.currentFrame());
+        QCOMPARE(engine.currentFrameSnapshot().get(), retained.get());
+        const auto* z = retained->ranges.front().payload.zValues.data();
+        engine.setFrame(frameForMask(1));
+        QVERIFY(engine.currentFrameSnapshot().get() != retained.get());
+        QCOMPARE(retained->ranges.front().payload.zValues.data(), z);
+        engine.clearData();
+        QVERIFY(!engine.currentFrameSnapshot()->isValid());
+        QVERIFY(retained->isValid());
+    }
+    QCOMPARE(retained->metadata.frameId, std::string("retained"));
+    QCOMPARE(retained->ranges.front().payload.zValues.front(), 1.0F);
+    QVERIFY(retained->images.front().payload.isValid());
+}
+
+void GraphicsEngineFrameRoutingTests::sourceReregistrationAndImageOnlyTransitionDiscardOldGeometry()
+{
+    GraphicsEngine engine;
+    QVERIFY(engine.setSources({{0U, "a", "A"}}));
+    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(2)));
+    const auto retained = engine.sourceFrameSnapshot("a");
+    QVERIFY(engine.m_sceneState.hasValidRangeFrame());
+    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
+    QVERIFY(!engine.currentFrame().hasRangeFrame());
+    QVERIFY(!engine.m_sceneState.hasValidRangeFrame());
+    QVERIFY(!engine.hasPointCloudData());
+    QVERIFY(!engine.hasSurfaceMeshPayload());
+    engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+    engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+    QVERIFY(retained->hasRangeFrame());
+    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(2)));
+    QVERIFY(engine.m_sceneState.hasValidRangeFrame());
+    QVERIFY(engine.setSources({{0U, "new", "New"}}));
+    QVERIFY(!engine.m_sceneState.hasValidRangeFrame());
+    QVERIFY(!engine.hasPointCloudData());
+    QVERIFY(!engine.hasSurfaceMeshPayload());
+    QVERIFY(!engine.m_sceneState.hasValidImage());
+    QVERIFY(retained->isValid());
+    QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    QVERIFY(engine.setSourceFrame("b", "B", frameForMask(1)));
+    const auto unchanged = engine.sourceFrameSnapshot("b");
+    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(2)));
+    QVERIFY(engine.setActiveFrameResource("source.1:a/range"));
+    QSignalSpy modes(&engine, &GraphicsEngine::displayModeChanged);
+    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
+    QCOMPARE(engine.sourceFrameSnapshot("b").get(), unchanged.get());
+    QVERIFY(!engine.m_sceneState.hasValidRangeFrame());
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+    QVERIFY(!modes.isEmpty());
+}
+
+void GraphicsEngineFrameRoutingTests::publicPageStateAndCommandsFollowModeFilter()
+{
+    GraphicsEngine engine;
+    QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}, {2U, "pending", "Pending"}}));
+    QVERIFY(engine.viewState().pages.empty());
+    QVERIFY(!engine.setSourceLayout(GraphicsSourceLayout::Grid));
+    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
+    QVERIFY(engine.setSourceFrame("b", "B", frameForMask(1)));
+    const auto state = engine.viewState();
+    QCOMPARE(state.pages.size(), std::size_t(2));
+    QCOMPARE(state.pages.front().id, std::string("a")); QCOMPARE(state.pages.back().id, std::string("b"));
+    QVERIFY(state.sourceLayoutAvailable);
+    QVERIFY(!engine.setActive2DSource("pending"));
+    QVERIFY(engine.setActive2DSource("b"));
+    QCOMPARE(engine.viewState().active2DSourceId, std::string("b"));
+    const auto root = engine.currentFrameSnapshot();
+    QVERIFY(engine.setSourceLayout(GraphicsSourceLayout::Grid));
+    QCOMPARE(engine.viewState().sourceLayout, GraphicsSourceLayout::Grid);
+    QCOMPARE(engine.currentFrameSnapshot().get(), root.get());
+    QVERIFY(!engine.setSourceLayout(static_cast<GraphicsSourceLayout>(42)));
+    engine.setFrame(frameForMask(2));
+    QCOMPARE(engine.viewState().pages.size(), std::size_t(1));
+    QCOMPARE(engine.viewState().pages.front().id, std::string("range"));
+    QVERIFY(engine.viewState().pages.front().range);
+    QVERIFY(!engine.setActive2DSource("a"));
+    QVERIFY(!engine.setSourceLayout(GraphicsSourceLayout::Tabs));
+    engine.setFrame(frameForMask(4));
+    QVERIFY(engine.viewState().pages.empty());
+    QVERIFY(!engine.setActive2DSource("range"));
+}
+
+void GraphicsEngineFrameRoutingTests::sourceSnapshotsPreserveInactiveDataAndSourceLocalIdentity()
+{
+    GraphicsEngine engine;
+    QVERIFY(engine.setSources({{0U, "a", "First"}, {1U, "b", "Second"}}));
+    QCOMPARE(engine.sources().size(), std::size_t(2));
+    QVERIFY(!engine.sourceFrameSnapshot("a"));
+    auto first = frameForMask(1);
+    first.metadata.frameId = "first";
+    QVERIFY(engine.setSourceFrame("a", "First", first));
+    const auto retained = engine.sourceFrameSnapshot("a");
+    QVERIFY(retained);
+    QCOMPARE(retained->images.front().descriptor.id, std::string("image"));
+    QCOMPARE(engine.sourceFrameSnapshot("a").get(), retained.get());
+    auto second = frameForMask(3);
+    second.metadata.frameId = "second";
+    QVERIFY(engine.setSourceFrame("b", "Second", second));
+    const auto mixed = engine.sourceFrameSnapshot("b");
+    QVERIFY(mixed);
+    QCOMPARE(mixed->ranges.front().descriptor.id, std::string("range"));
+    QCOMPARE(mixed->metadata.frameId, std::string("second"));
+    QCOMPARE(engine.sourceFrameSnapshot("a").get(), retained.get());
+    first.metadata.frameId = "replacement";
+    QVERIFY(engine.setSourceFrame("a", "First", first));
+    QVERIFY(engine.sourceFrameSnapshot("a").get() != retained.get());
+    QCOMPARE(retained->metadata.frameId, std::string("first"));
+    // Weak observations must notice replacements even when unpinned vector capacities are reused.
+    std::weak_ptr<const GraphicsFrame> observed;
+    const float* reusable = nullptr;
+    {
+        const auto unpinned = engine.sourceFrameSnapshot("b");
+        observed = unpinned;
+        // The earlier mixed pin still owns B; replacement first detaches it.
+        QVERIFY(engine.setSourceFrame("b", "Second", second));
+    }
+    {
+        const auto unpinned = engine.sourceFrameSnapshot("b");
+        observed = unpinned;
+        reusable = unpinned->ranges.front().payload.zValues.data();
+    }
+    second.ranges.front().payload.zValues.front() = 42.0F;
+    QVERIFY(engine.setSourceFrame("b", "Second", second));
+    {
+        const auto replaced = engine.sourceFrameSnapshot("b");
+        QVERIFY(observed.owner_before(replaced) || replaced.owner_before(observed));
+        QCOMPARE(replaced->ranges.front().payload.zValues.data(), reusable);
+        QCOMPARE(replaced->ranges.front().payload.zValues.front(), 42.0F);
+    }
+    const GraphicsFrame* borrowed = engine.sourceFrameSnapshot("b").get();
+    QVERIFY(engine.setSourceFrame("b", "Second", *borrowed));
+    QCOMPARE(engine.sourceFrameSnapshot("b")->ranges.front().payload.zValues.front(), 42.0F);
+    QCOMPARE(mixed->ranges.front().payload.zValues.front(), 1.0F);
+    engine.clearData();
+    QVERIFY(!engine.sourceFrameSnapshot("b"));
+    QCOMPARE(mixed->ranges.front().payload.zValues.front(), 1.0F);
+    QVERIFY(engine.setSources({{0U, "a", "New registration"}}));
+    QVERIFY(!engine.sourceFrameSnapshot("a"));
+    QVERIFY(!engine.sourceFrameSnapshot("unknown"));
+}
+
+void GraphicsEngineFrameRoutingTests::declaredStorageAccountsCapacityAndOverflow()
+{
+    auto frame = frameForMask(15);
+    auto baseline = GraphicsFrameStorage::declaredRetainedBytes(frame);
+    QVERIFY(baseline);
+    auto& range = frame.ranges.front().payload;
+    const auto oldCapacity = range.zValues.capacity();
+    range.zValues.reserve(1000);
+    QCOMPARE(*GraphicsFrameStorage::declaredRetainedBytes(frame),
+        *baseline + (range.zValues.capacity() - oldCapacity) * sizeof(float));
+    baseline = GraphicsFrameStorage::declaredRetainedBytes(frame);
+    range.intensityValidMask.reserve(1000);
+    QCOMPARE(*GraphicsFrameStorage::declaredRetainedBytes(frame), *baseline + range.intensityValidMask.capacity());
+    frame.images.front().payload.size = (std::numeric_limits<std::size_t>::max)();
+    QVERIFY(!GraphicsFrameStorage::declaredRetainedBytes(frame));
+}
+
 void GraphicsEngineFrameRoutingTests::retainsPerImageMonoWindow()
 {
     GraphicsEngine engine;
@@ -160,10 +335,14 @@ void GraphicsEngineFrameRoutingTests::retainsPerImageMonoWindow()
     auto view = backend->colorView();
     view.monoShift = 2;
     engine.setColorView(view);
+    QVERIFY(engine.viewState().imageColorView);
+    QVERIFY(engine.viewState().imageColorControlsAvailable);
+    QCOMPARE(engine.viewState().imageColorView->monoShift, quint8(2));
     QVERIFY(engine.setActiveFrameResource("b"));
     view = backend->colorView();
     view.monoShift = 5;
     engine.setColorView(view);
+    QCOMPARE(engine.viewState().imageColorView->monoShift, quint8(5));
     QVERIFY(engine.setActiveFrameResource("a"));
     QCOMPARE(backend->colorView().monoShift, quint8(2));
     QVERIFY(engine.setActiveFrameResource("b"));
@@ -1166,8 +1345,8 @@ void GraphicsEngineFrameRoutingTests::coalescesLatestFramesPerSource()
     QVERIFY(submit("dma.1", 2U));
     QVERIFY(submit("dma.0", 3U));
     QTRY_COMPARE(engine.m_sourceFrames.size(), 2);
-    QCOMPARE(engine.m_sourceFrames.value(QStringLiteral("dma.0")).metadata.frameIndex, 3U);
-    QCOMPARE(engine.m_sourceFrames.value(QStringLiteral("dma.1")).metadata.frameIndex, 2U);
+    QCOMPARE(engine.sourceFrameSnapshot(QStringLiteral("dma.0"))->metadata.frameIndex, 3U);
+    QCOMPARE(engine.sourceFrameSnapshot(QStringLiteral("dma.1"))->metadata.frameIndex, 2U);
     QCOMPARE(engine.presentationStats().coalesced, 1U);
 }
 

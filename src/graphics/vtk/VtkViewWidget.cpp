@@ -526,6 +526,35 @@ QImage VtkViewWidget::captureImage() const
     return m_vtkWidget == nullptr ? QImage{} : m_vtkWidget->grabFramebuffer();
 }
 
+std::optional<GraphicsCameraState> VtkViewWidget::cameraState() const
+{
+    if (!hasRenderableContent()) return {};
+    GraphicsCameraState state;
+    auto* camera = m_renderer->GetActiveCamera();
+    camera->GetPosition(state.position.data());
+    camera->GetFocalPoint(state.focalPoint.data());
+    camera->GetViewUp(state.viewUp.data());
+    camera->GetClippingRange(state.clippingRange.data());
+    camera->GetWindowCenter(state.windowCenter.data());
+    camera->GetViewShear(state.viewShear.data());
+    state.viewAngle = camera->GetViewAngle(); state.parallelScale = camera->GetParallelScale();
+    state.parallelProjection = camera->GetParallelProjection();
+    state.useHorizontalViewAngle = camera->GetUseHorizontalViewAngle();
+    return state;
+}
+
+bool VtkViewWidget::setCameraState(const GraphicsCameraState& state)
+{
+    if (!hasRenderableContent() || !graphicsCameraStateIsValid(state)) return false;
+    auto* camera = m_renderer->GetActiveCamera();
+    camera->SetPosition(state.position.data()); camera->SetFocalPoint(state.focalPoint.data()); camera->SetViewUp(state.viewUp.data());
+    camera->SetClippingRange(state.clippingRange.data()); camera->SetWindowCenter(state.windowCenter[0], state.windowCenter[1]);
+    camera->SetViewShear(state.viewShear[0], state.viewShear[1], state.viewShear[2]); camera->SetViewAngle(state.viewAngle); camera->SetParallelScale(state.parallelScale);
+    camera->SetParallelProjection(state.parallelProjection); camera->SetUseHorizontalViewAngle(state.useHorizontalViewAngle);
+    scheduleRender();
+    return true;
+}
+
 void VtkViewWidget::resetCamera()
 {
     if (!hasRenderableContent())
@@ -561,7 +590,9 @@ void VtkViewWidget::resetCamera()
 
 void VtkViewWidget::rotateCamera(const double azimuthDegrees, const double elevationDegrees)
 {
-    if (!hasRenderableContent())
+    const auto state = cameraState();
+    if (!state || !std::isfinite(azimuthDegrees) || !std::isfinite(elevationDegrees)
+        || std::abs(azimuthDegrees) > 360 || std::abs(elevationDegrees) > 360 || !graphicsCameraDollyIsValid(*state, 1))
     {
         return;
     }
@@ -576,13 +607,15 @@ void VtkViewWidget::rotateCamera(const double azimuthDegrees, const double eleva
 
 void VtkViewWidget::zoomCamera(const double factor)
 {
-    if (!hasRenderableContent() || factor <= 0.0)
+    const auto state = cameraState();
+    if (!state || !graphicsCameraDollyIsValid(*state, factor))
     {
         return;
     }
 
     vtkCamera* camera = m_renderer->GetActiveCamera();
-    camera->Dolly(factor);
+    if (camera->GetParallelProjection()) camera->SetParallelScale(camera->GetParallelScale() / factor);
+    else camera->Dolly(factor);
     m_renderer->ResetCameraClippingRange();
     scheduleRender();
 }

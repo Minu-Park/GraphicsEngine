@@ -9,6 +9,7 @@
  */
 
 #include "engine/analysis/AnalysisTypes.h"
+#include "engine/analysis/RoiRepository.h"
 
 #include <QImage>
 #include <QElapsedTimer>
@@ -20,6 +21,7 @@
 
 #include <functional>
 #include <optional>
+#include "graphics/data/GraphicsViewportState.h"
 
 class QAction;
 class QGraphicsItem;
@@ -69,6 +71,16 @@ public:
     void setAnalysisAvailabilityCallback(std::function<bool()> callback);
     void setLineProfileLineFromExternal(std::uint64_t lineProfileId, const QLine& line);
     void setActiveAnalysisRegion(std::uint64_t regionId);
+    /** @brief Copies the view's stable ROI identities and source-coordinate geometry. */
+    QVector<RoiRecord> analysisRegions();
+    /** @brief Creates validated ROI geometry independently of pointer interaction. */
+    RoiResult createAnalysisRegion(const AnalysisRegion& geometry);
+    /** @brief Changes geometry for an exact ROI identity and optional observed revision. */
+    RoiResult updateAnalysisRegion(const QString& id, const AnalysisRegion& geometry, std::optional<quint64> revision = {});
+    /** @brief Applies an optional visible name override to an exact ROI. */
+    RoiResult renameAnalysisRegion(const QString& id, const QString& name, std::optional<quint64> revision = {});
+    /** @brief Removes an exact ROI without reusing its identity. */
+    RoiResult removeAnalysisRegion(const QString& id, std::optional<quint64> revision = {});
 
     /**
      * @brief Sets the displayed pixel aspect ratio.
@@ -101,6 +113,13 @@ public:
     [[nodiscard]] bool isFitMode() const noexcept;
     [[nodiscard]] QSize fitPresentationSize(const QSize& logicalImageSize) const;
     [[nodiscard]] QRect visibleLogicalRect() const;
+    /** @brief Copies logical source dimensions and current scene center without retaining image data. */
+    [[nodiscard]] QSize logicalSourceSize() const noexcept;
+    [[nodiscard]] QPointF viewportCenter() const;
+    /** @brief Copies the actual Qt viewport transform and inverse in logical pixels, independently of displayed image storage. */
+    [[nodiscard]] Graphics2DViewportState viewportState() const;
+    /** @brief Centers a populated manual viewport within source bounds; fit must already be disabled. */
+    bool setViewportCenter(QPointF center);
     [[nodiscard]] QSize presentationSizeFor(const QRect& logicalRect) const;
 
     /**

@@ -62,6 +62,9 @@ struct AnalysisSampleCounts
 struct AnalysisSourceIdentity
 {
     QString sourceId;
+    /** Opaque retained-input and resource identities; empty for unqualified current-source requests. */
+    QString inputId;
+    QString resourceId;
     /** Accepted payload kind used by the result. */
     AnalysisSourceKind kind = AnalysisSourceKind::Image;
     /** RangeFrame field used by the result, when applicable. */

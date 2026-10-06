@@ -1,4 +1,5 @@
 #include "MeasurementSnapshot.h"
+#include "engine/GraphicsSceneTypes.h"
 
 #include <utility>
 
@@ -51,6 +52,31 @@ MeasurementSnapshot MeasurementSnapshot::fromRangeFrame(
     snapshot.rangeChannel = rangeChannel;
     snapshot.rangeFrame = frame;
     return snapshot;
+}
+
+std::optional<MeasurementSnapshot> MeasurementSnapshot::fromGraphicsFrame(
+    const GraphicsFrame& frame, const QString& resourceId, AnalysisSourceKind kind,
+    const QString& sourceId, std::optional<RangeFrameChannel> channel)
+{
+    if (kind != AnalysisSourceKind::Image && kind != AnalysisSourceKind::RangeFrame) return {};
+    std::optional<MeasurementSnapshot> result;
+    if (kind == AnalysisSourceKind::Image) {
+        for (const auto& item : frame.images) if (QString::fromStdString(item.descriptor.id) == resourceId && item.isValid()) {
+            result = fromGraphicsImage(sourceId, 0, item.payload);
+            break;
+        }
+    } else {
+        for (const auto& item : frame.ranges) if (QString::fromStdString(item.descriptor.id) == resourceId && item.isValid()
+            && rangeFrameHasChannel(item.payload, channel.value_or(RangeFrameChannel::Range))) {
+            result = fromRangeFrame(sourceId, 0, item.payload, QString::fromStdString(item.payload.sensorType), channel.value_or(RangeFrameChannel::Range));
+            break;
+        }
+    }
+    if (result) {
+        result->resourceId = resourceId;
+        if (result->producerFrameId.isEmpty()) result->producerFrameId = QString::fromStdString(frame.metadata.frameId);
+    }
+    return result;
 }
 
 bool MeasurementSnapshot::isValid() const noexcept

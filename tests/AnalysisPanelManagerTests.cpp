@@ -1,4 +1,5 @@
 #include "engine/analysis/AnalysisPanelManager.h"
+#include "engine/analysis/AnalysisCompatibilityAdapter.h"
 #include "graphics/plot/PlotViewWidget.h"
 #include "graphics/plot/StatisticsTableWidget.h"
 
@@ -24,6 +25,27 @@ class AnalysisPanelManagerTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void exactResultViewsAreIdempotentAndKeepOtherMeasureRows()
+    {
+        QWidget host; AnalysisPanelManager manager(&host);
+        AnalysisData data; data.mode = AnalysisMode::Statistics; data.region.id = 1;
+        data.region.sourceId = "same-source"; data.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5});
+        const auto make = [&]() {
+            AnalysisRequest request; request.mode = data.mode; request.region = data.region;
+            return std::make_shared<const AnalysisResult>(AnalysisCompatibilityAdapter::fromLegacy(data, request, MeasurementSnapshot{}));
+        };
+        const auto a = make(); const auto b = make();
+        manager.show(a); manager.show(a); manager.show(b);
+        auto* table = manager.widget()->findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable")); QVERIFY(table);
+        QCOMPARE(table->rowCount(), 2);
+        QVERIFY(manager.closeResultViews(a->resultId)); QCOMPARE(table->rowCount(), 1);
+        QVERIFY(!manager.closeResultViews(a->resultId)); QCOMPARE(table->rowCount(), 1);
+        manager.show(b); QCOMPARE(table->rowCount(), 1);
+        manager.show(a); QCOMPARE(table->rowCount(), 2);
+        QVERIFY(manager.closeResultViews(b->resultId)); QCOMPARE(table->rowCount(), 1);
+        QVERIFY(manager.closeResultViews(a->resultId)); QVERIFY(!manager.hasAnalysis());
+    }
+
     void statisticsLifecycle()
     {
         QWidget host;
