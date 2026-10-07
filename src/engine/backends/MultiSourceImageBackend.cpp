@@ -632,6 +632,15 @@ ImageViewWidget* MultiSourceImageBackend::widget() const noexcept
     return activeBackend()->widget();
 }
 
+QVector<AnalysisRegion> MultiSourceImageBackend::analysisRegions(const QString& sourceId) const
+{
+    const SourceEntry* const entry = source(sourceId);
+    if (entry == nullptr || entry->backend == nullptr) return {};
+    QVector<AnalysisRegion> regions = entry->backend->analysisRegions();
+    for (AnalysisRegion& region : regions) region.sourceId = entry->id;
+    return regions;
+}
+
 QAction* MultiSourceImageBackend::actionZoomIn() const noexcept
 {
     return m_actionZoomIn;
@@ -937,6 +946,21 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
             [this, sourceId](const std::uint64_t lineProfileId)
             {
                 emit lineProfileRemoved({sourceId, lineProfileId});
+            });
+    connect(entry.backend,
+            &ImageViewBackend::analysisRegionChanged,
+            this,
+            [this, sourceId](AnalysisRegion region)
+            {
+                region.sourceId = sourceId;
+                emit analysisRegionChanged(std::move(region));
+            });
+    connect(entry.backend,
+            &ImageViewBackend::analysisRegionRemoved,
+            this,
+            [this, sourceId](const std::uint64_t regionId)
+            {
+                emit analysisRegionRemoved({sourceId, regionId});
             });
 }
 

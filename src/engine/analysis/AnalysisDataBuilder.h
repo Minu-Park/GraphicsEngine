@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file AnalysisDataBuilder.h
  * @brief Builds analysis plot/statistics data from source images or original RangeFrame values.
@@ -15,7 +17,7 @@
 
 #include <QImage>
 
-class AnalysisDataBuilder final
+class GRAPHICSENGINE_EXPORT AnalysisDataBuilder final
 {
 public:
     /**

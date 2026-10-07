@@ -47,6 +47,53 @@ Focused test targets are:
 
 Build `GraphicsEngineLiveHarness` in a Release tree before judging frame rate or responsiveness; an unoptimized test tree (empty `CMAKE_BUILD_TYPE`) is only valid for functional checks.
 
+### Live measurement scenario
+
+Use **Measurement stream** in GraphicsEngineLiveHarness. It feeds the existing
+engine a native 640x360 Mono8 stream from the harness worker through Strict
+presentation admission. Draw ROIs and request Histogram, Projection, or Measure
+through the normal image context menu. The engine's own ROI controller and
+embedded AnalysisPanelManager create and own the geometry and result views.
+There is no second window, engine, ROI implementation, or result-tab container.
+GraphicsEngine owns the opt-in controls and their source-qualified bindings.
+A graph's Static/Live switch sits inside the existing upper-right icon overlay;
+Measure has a Live checkbox for each flattened output row. Same-domain updates
+preserve table row identity and selection, and refresh the existing graph view.
+Each Live view recomputes on accepted source presentation using the original
+source kind, range channel, field identity, and native ROI geometry. Static
+views keep their displayed data. The immutable analysis result history remains
+unchanged; live previews do not append one result per frame. This updates the
+existing accepted-frame presentation behavior and does not change acquisition,
+ingress, or backpressure policy.
+
+- Interactive context actions start Static. `--scenario measurement --seed-rois`
+  starts the same harness and seeds two native Rectangle ROIs plus R1 Histogram,
+  R1 Measure, R2 Histogram, R2 Projection, and R2 Measure through native menu actions.
+- Each graph switch and Measure row checkbox controls that output independently.
+  Static keeps the displayed data. Turning Live back on recalculates from the
+  matching accepted source payload and current native ROI. Source or ROI
+  removal disables the affected control until a new analysis is created.
+- Native tab titles, close behavior, row deletion, and table clearing are
+  retained. There is no Add tool control; use the actual ROI context menu.
+- Moving, resizing, or rotating a region recomputes its Live tools. Static
+  results retain their sampled geometry until Live resumes.
+- The harness's existing Stop action stops the producer. Closing a native result
+  tab stops that view's updates. Source changes disable measurement experiments.
+- Same-domain plot refresh preserves zoom, Projection axis, pinned coordinates,
+  and interval interaction. Pinned coordinates inspect the current dataset; a
+  fixed-frame reference uses a separate immutable engine result.
+
+Run `--scenario measurement --seed-rois --measurement-smoke --capture-dir
+<absolute-directory>` for native ROI/menu/result-view, independent graph and
+Measure-row Live/Static, row deletion, and rotation checks with captures of the
+existing harness and `smoke.json`. This mode exits with a nonzero status on failure.
+Run it on the native platform for widget composition evidence; manually evaluate
+drag feel, keyboard focus, menu placement, and extended interaction. Build the
+PlotViewWidget tests to check same-tool refresh state and reset behavior when the
+field domain changes. The actual Playground host path is separately validated
+through its normal StaticImageSourceController session in the parent development
+guide; the harness validates GraphicsEngine-owned behavior in isolation.
+
 ### Performance workloads
 
 `GraphicsEnginePerfTests` is a private Release-only target (`-DGRAPHICSENGINE_BUILD_PERF_TESTS=ON`) and is not part of `ctest`. It calls the real engine paths from outside; product code carries no probes. Re-run CMake configure before a measured run so the embedded `git describe` matches the measured sources.

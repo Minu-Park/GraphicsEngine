@@ -118,6 +118,8 @@ public:
     [[nodiscard]] qreal zoomPercent() const noexcept;
 
     [[nodiscard]] ImageViewWidget* widget() const noexcept;
+    /** @brief Returns a copy of one source's committed analysis geometry. */
+    [[nodiscard]] QVector<AnalysisRegion> analysisRegions(const QString& sourceId) const;
     [[nodiscard]] QAction* actionZoomIn() const noexcept;
     [[nodiscard]] QAction* actionZoomOut() const noexcept;
     [[nodiscard]] QAction* actionOriginal() const noexcept;
@@ -129,6 +131,10 @@ signals:
     /** @brief Requests removal of all retained analysis results. */
     void analysisResultsClearRequested();
     void lineProfileRemoved(AnalysisRegionKey regionKey);
+    /** Reports committed ROI geometry with its stable source identity. */
+    void analysisRegionChanged(AnalysisRegion region);
+    /** Reports ROI removal with its stable source identity. */
+    void analysisRegionRemoved(AnalysisRegionKey regionKey);
     void hoverInfoChanged(const QString& text);
     void zoomChanged(qreal zoomPercent);
     void activeSourceChanged(const QString& sourceId);

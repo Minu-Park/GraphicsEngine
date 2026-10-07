@@ -4,7 +4,9 @@
 #include "PlotSeriesSummary.h"
 
 #include <QApplication>
+#include <QButtonGroup>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QFrame>
@@ -278,6 +280,9 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     , m_inspectModeButton(new QToolButton(this))
     , m_intervalCompareModeButton(new QToolButton(this))
     , m_clearComparisonButton(new QToolButton(this))
+    , m_projectionAxisXButton(new QToolButton(this))
+    , m_projectionAxisYButton(new QToolButton(this))
+    , m_projectionAxisButtonGroup(new QButtonGroup(this))
 {
     setMinimumSize(420, 210);
     setAttribute(Qt::WA_TranslucentBackground);
@@ -525,6 +530,55 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     m_clearComparisonButton->setFocusPolicy(Qt::NoFocus);
     m_clearComparisonButton->setCursor(Qt::ArrowCursor);
 
+    m_liveToggle = new QCheckBox(tr("Static"), this);
+    m_liveToggle->setObjectName(QStringLiteral("PlotViewLiveToggle"));
+    m_liveToggle->setProperty("controlRole", QStringLiteral("switch"));
+    m_liveToggle->setAccessibleName(tr("Live measurement"));
+    m_liveToggle->setCursor(Qt::ArrowCursor);
+    m_liveToggle->setToolTip(tr("On: update this analysis as frames arrive. Off: keep the displayed result static."));
+    m_liveToggle->adjustSize();
+    const int staticWidth = m_liveToggle->sizeHint().width();
+    m_liveToggle->setText(tr("Live"));
+    m_liveToggle->adjustSize();
+    const int liveWidth = m_liveToggle->sizeHint().width();
+    m_liveToggle->setText(tr("Static"));
+    m_liveToggle->setFixedWidth(std::max(staticWidth, liveWidth));
+    m_liveToggle->hide();
+
+    for (const auto& axisButton : {
+             qMakePair(m_projectionAxisXButton, Qt::Horizontal),
+             qMakePair(m_projectionAxisYButton, Qt::Vertical)})
+    {
+        QToolButton* const button = axisButton.first;
+        const bool horizontal = axisButton.second == Qt::Horizontal;
+        button->setObjectName(horizontal
+                                  ? QStringLiteral("PlotViewProjectionXAxisButton")
+                                  : QStringLiteral("PlotViewProjectionYAxisButton"));
+        button->setProperty("plotActionRole", QStringLiteral("action"));
+        button->setText(horizontal ? tr("X") : tr("Y"));
+        button->setAccessibleName(horizontal ? tr("Projection X axis")
+                                             : tr("Projection Y axis"));
+        button->setToolTip(horizontal ? tr("Show the horizontal Projection")
+                                     : tr("Show the vertical Projection"));
+        button->setCheckable(true);
+        button->setAutoRaise(true);
+        button->setFocusPolicy(Qt::StrongFocus);
+        button->setCursor(Qt::ArrowCursor);
+        button->setFixedSize(20, 20);
+        button->hide();
+        m_projectionAxisButtonGroup->addButton(button);
+    }
+    m_projectionAxisButtonGroup->setExclusive(true);
+    m_projectionAxisXButton->setChecked(true);
+    connect(m_projectionAxisXButton, &QToolButton::clicked, this, [this]()
+    {
+        setProjectionAxis(Qt::Horizontal);
+    });
+    connect(m_projectionAxisYButton, &QToolButton::clicked, this, [this]()
+    {
+        setProjectionAxis(Qt::Vertical);
+    });
+
     connect(m_inspectModeButton, &QToolButton::clicked, this, [this]()
     {
         setInteractionMode(InteractionMode::Inspect);
@@ -534,11 +588,27 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
         setInteractionMode(InteractionMode::IntervalCompare);
     });
     connect(m_clearComparisonButton, &QToolButton::clicked, this, &PlotViewWidget::clearComparisons);
+    connect(m_liveToggle, &QCheckBox::clicked, this, &PlotViewWidget::liveModeRequested);
 
     m_readout = new PlotReadoutWidget(this);
     updateYRangeModeControls();
     updateYRangePresentation();
     updateInteractionModeControls();
+}
+
+void PlotViewWidget::setLiveControlVisible(const bool visible)
+{
+    m_liveToggle->setVisible(visible);
+    updateLineProfileControlGeometry();
+    update();
+}
+
+void PlotViewWidget::setLiveControlState(const bool live, const bool available)
+{
+    const QSignalBlocker blocker(m_liveToggle);
+    m_liveToggle->setChecked(live);
+    m_liveToggle->setText(live ? tr("Live") : tr("Static"));
+    m_liveToggle->setEnabled(available);
 }
 
 void PlotViewWidget::setAnalysisData(const AnalysisData& data)
@@ -575,12 +645,63 @@ void PlotViewWidget::setAnalysisData(const AnalysisData& data)
     m_rangeDragCurrentX.reset();
     m_readout->clearReadout();
     m_projectionAxis = Qt::Horizontal;
+    m_projectionAxisXButton->setChecked(true);
+    m_projectionAxisYButton->setChecked(false);
     m_axisRangeDirty = true;
     updateYRangePresentation();
     updateHistogramBinPopupControls();
     updateLineProfileControls();
     updateLineProfileControlGeometry();
     updateInteractionModeControls();
+    update();
+}
+
+AnalysisData PlotViewWidget::analysisData() const
+{
+    return m_sourceData;
+}
+
+void PlotViewWidget::refreshAnalysisData(const AnalysisData& data)
+{
+    const auto sameField = [](const MeasurementFieldDescriptor& left,
+                              const MeasurementFieldDescriptor& right)
+    {
+        return left.id == right.id && left.displayName == right.displayName
+            && left.unitSymbol == right.unitSymbol && left.domain == right.domain
+            && left.sampleKind == right.sampleKind && left.bitsPerSample == right.bitsPerSample;
+    };
+    bool sameDomain = m_sourceData.mode == data.mode
+        && m_sourceData.region.key() == data.region.key()
+        && m_sourceData.region.shape == data.region.shape
+        && m_sourceData.xUnit == data.xUnit && m_sourceData.yUnit == data.yUnit
+        && m_sourceData.xLabel == data.xLabel && m_sourceData.yLabel == data.yLabel
+        && sameField(m_sourceData.xField, data.xField)
+        && sameField(m_sourceData.yField, data.yField)
+        && sameField(m_sourceData.projectionYField, data.projectionYField)
+        && m_sourceData.series.size() == data.series.size();
+    for (int index = 0; sameDomain && index < data.series.size(); ++index)
+    {
+        sameDomain = sameField(m_sourceData.series[index].field, data.series[index].field)
+            && m_sourceData.series[index].role == data.series[index].role;
+    }
+    if (!sameDomain)
+    {
+        m_viewRangeActive = false;
+        m_manualYRangeActive = false;
+        setAnalysisData(data);
+        return;
+    }
+    m_sourceData = data;
+    rebuildDisplayedData();
+    m_axisRangeDirty = true;
+    updateLineProfileControls();
+    updateHistogramBinPopupControls();
+    updateYRangePresentation();
+    if (!m_rangeDragActive && !m_xPanActive)
+    {
+        updateHover(m_hoverPosition);
+    }
+    updateReadout();
     update();
 }
 
@@ -782,7 +903,7 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     constexpr qreal kActionButtonGap = 2.0;
     constexpr qreal kPlotOverlayInset = 8.0;
     constexpr qreal kOverlayPanelPadding = 5.0;
-    constexpr qreal kProjectionToggleGap = 5.0;
+    constexpr qreal kProjectionToggleGap = 8.0;
     layout.titleRect = QRectF();
     // Keep the action set at one right anchor for every plot mode. Projection's
     // X/Y selector is a left-hand extension of that same overlay, so the
@@ -810,16 +931,29 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
         -(kActionButtonSize + kActionButtonGap), 0.0);
     layout.inspectModeRect = layout.intervalCompareModeRect.translated(
         -(kActionButtonSize + kActionButtonGap), 0.0);
-    layout.actionGroupRect = QRectF(layout.inspectModeRect.left() - 5.0,
+    const bool liveVisible = !m_liveToggle->isHidden();
+    const qreal liveLeft = liveVisible
+        ? layout.inspectModeRect.left() - 8.0 - m_liveToggle->width() - 5.0
+        : layout.inspectModeRect.left() - 5.0;
+    const qreal actionLeft = hasProjectionAxisToggle()
+        ? liveLeft - kProjectionToggleGap - 2.0 * 20.0 - 2.0
+        : liveLeft;
+    layout.actionGroupRect = QRectF(actionLeft,
                                     actionY - 3.0,
-                                    layout.fitRect.right() - layout.inspectModeRect.left() + 10.0,
+                                    layout.fitRect.right() - actionLeft + 5.0,
                                     26.0);
+    if (!m_liveToggle->isHidden())
+        layout.liveToggleRect = QRectF(layout.inspectModeRect.left() - 8.0 - m_liveToggle->width(),
+                                       actionY - 1.0,
+                                       m_liveToggle->width(),
+                                       22.0);
     if (hasProjectionAxisToggle())
     {
-        const qreal toggleY = layout.plotRect.top() + kPlotOverlayInset;
-        const qreal toggleRight = layout.actionGroupRect.left() - kProjectionToggleGap;
-        layout.projectionYRect = QRectF(toggleRight - 32.0, toggleY, 32.0, 18.0);
-        layout.projectionXRect = QRectF(layout.projectionYRect.left() - 32.0, toggleY, 32.0, 18.0);
+        const qreal toggleRight = liveVisible
+            ? layout.liveToggleRect.left() - kProjectionToggleGap
+            : layout.inspectModeRect.left() - kProjectionToggleGap;
+        layout.projectionYRect = QRectF(toggleRight - 20.0, actionY, 20.0, 20.0);
+        layout.projectionXRect = QRectF(layout.projectionYRect.left() - 22.0, actionY, 20.0, 20.0);
     }
 
     const qreal minWidth = metrics.horizontalAdvance(minXText) + 12.0;
@@ -857,7 +991,9 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     const qreal legendLeft = layout.plotRect.left() + 12.0;
     const qreal legendRight = hasProjectionAxisToggle()
         ? layout.projectionXRect.left() - 8.0
-        : layout.inspectModeRect.left() - 8.0;
+        : !m_liveToggle->isHidden()
+            ? layout.liveToggleRect.left() - 8.0
+            : layout.inspectModeRect.left() - 8.0;
     layout.legendRect = QRectF(legendLeft,
                                layout.zoomInRect.top(),
                                std::max<qreal>(1.0, legendRight - legendLeft),
@@ -1372,6 +1508,8 @@ void PlotViewWidget::setProjectionAxis(const Qt::Orientation axis)
     current.ranges = m_rangeSelections;
 
     m_projectionAxis = axis;
+    m_projectionAxisXButton->setChecked(axis == Qt::Horizontal);
+    m_projectionAxisYButton->setChecked(axis == Qt::Vertical);
     const ProjectionSelectionState& next = m_projectionAxis == Qt::Horizontal
         ? m_projectionXSelections
         : m_projectionYSelections;
@@ -1390,37 +1528,6 @@ void PlotViewWidget::setProjectionAxis(const Qt::Orientation axis)
 bool PlotViewWidget::hasLineProfileControls() const noexcept
 {
     return m_data.mode == AnalysisMode::LineProfile && !m_data.region.line.isNull();
-}
-
-void PlotViewWidget::drawProjectionAxisToggle(QPainter& painter, const LayoutMetrics& layout)
-{
-    if (!hasProjectionAxisToggle())
-    {
-        return;
-    }
-
-    const QRectF groupRect = layout.projectionXRect.united(layout.projectionYRect);
-    // Match the common action-panel fallback so Projection does not introduce
-    // a second visual treatment for the same profiling controls.
-    painter.setPen(QPen(QColor(215, 222, 230, 190), 1.0));
-    painter.setBrush(QColor(255, 255, 255, 220));
-    painter.drawRoundedRect(groupRect, 9.0, 9.0);
-
-    const QRectF activeRect = m_projectionAxis == Qt::Horizontal
-        ? layout.projectionXRect
-        : layout.projectionYRect;
-    painter.setPen(QPen(QColor(191, 209, 226, 210), 1.0));
-    painter.setBrush(QColor(232, 240, 248, 210));
-    painter.drawRoundedRect(activeRect.adjusted(1.0, 1.0, -1.0, -1.0), 6.0, 6.0);
-
-    const auto drawSegmentText = [&](const QRectF& rect, const QString& text, const bool active)
-    {
-        painter.setPen(active ? QColor(34, 45, 57) : QColor(91, 101, 112));
-        painter.drawText(rect, Qt::AlignCenter, text);
-    };
-
-    drawSegmentText(layout.projectionXRect, QStringLiteral("X"), m_projectionAxis == Qt::Horizontal);
-    drawSegmentText(layout.projectionYRect, QStringLiteral("Y"), m_projectionAxis == Qt::Vertical);
 }
 
 void PlotViewWidget::setInteractionMode(const InteractionMode mode)
@@ -1919,21 +2026,6 @@ void PlotViewWidget::mouseMoveEvent(QMouseEvent* event)
 
 void PlotViewWidget::mousePressEvent(QMouseEvent* event)
 {
-    if (hasProjectionAxisToggle() && event->button() == Qt::LeftButton)
-    {
-        const LayoutMetrics layout = layoutMetrics();
-        if (layout.projectionXRect.contains(event->position()))
-        {
-            setProjectionAxis(Qt::Horizontal);
-            return;
-        }
-        if (layout.projectionYRect.contains(event->position()))
-        {
-            setProjectionAxis(Qt::Vertical);
-            return;
-        }
-    }
-
     if (event->button() == Qt::LeftButton && isYAxisRangeControlHit(event->position()))
     {
         toggleYRangePopup();
@@ -2263,6 +2355,19 @@ void PlotViewWidget::updateLineProfileControlGeometry()
     m_inspectModeButton->setGeometry(compactActionGeometry(layout.inspectModeRect));
     m_intervalCompareModeButton->setGeometry(compactActionGeometry(layout.intervalCompareModeRect));
     m_clearComparisonButton->setGeometry(compactActionGeometry(layout.clearComparisonRect));
+    const bool projectionVisible = hasProjectionAxisToggle();
+    m_projectionAxisXButton->setVisible(projectionVisible);
+    m_projectionAxisYButton->setVisible(projectionVisible);
+    if (projectionVisible)
+    {
+        m_projectionAxisXButton->setGeometry(layout.projectionXRect.toAlignedRect());
+        m_projectionAxisYButton->setGeometry(layout.projectionYRect.toAlignedRect());
+    }
+    if (!m_liveToggle->isHidden())
+    {
+        const QRectF rect = layout.liveToggleRect;
+        m_liveToggle->setGeometry(qRound(rect.left()), qRound(rect.top()), qRound(rect.width()), qRound(rect.height()));
+    }
 
     const bool visible = hasLineProfileControls();
     for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
@@ -2330,6 +2435,10 @@ void PlotViewWidget::updateHover(const QPoint& position)
 
     const bool yAxisRangeHovered = isYAxisRangeControlHit(position);
     const bool xAxisHistogramHovered = isXAxisHistogramControlHit(position);
+    const LayoutMetrics layout = layoutMetrics();
+    const bool modeControlHovered = layout.liveToggleRect.contains(position)
+        || layout.projectionXRect.contains(position)
+        || layout.projectionYRect.contains(position);
     if (m_yAxisRangeHovered != yAxisRangeHovered || m_xAxisHistogramHovered != xAxisHistogramHovered)
     {
         m_yAxisRangeHovered = yAxisRangeHovered;
@@ -2338,13 +2447,21 @@ void PlotViewWidget::updateHover(const QPoint& position)
     }
     if (!m_rangeDragActive && !m_xPanActive)
     {
-        setCursor(yAxisRangeHovered || xAxisHistogramHovered
+        setCursor(modeControlHovered
+                      ? Qt::ArrowCursor
+                      : yAxisRangeHovered || xAxisHistogramHovered
                       ? Qt::PointingHandCursor
                       : (m_interactionMode == InteractionMode::IntervalCompare
                              ? Qt::IBeamCursor
                              : Qt::CrossCursor));
     }
     if (yAxisRangeHovered || xAxisHistogramHovered)
+    {
+        m_hoveredRangeIndex = -1;
+        m_readout->clearReadout();
+        return;
+    }
+    if (modeControlHovered)
     {
         m_hoveredRangeIndex = -1;
         m_readout->clearReadout();
@@ -3378,7 +3495,6 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
 
     drawOverlayPanel(layout.actionGroupRect);
 
-    drawProjectionAxisToggle(painter, layout);
 
     const auto drawAxisLabelPanel = [&](const QRectF& rect, const bool active)
     {

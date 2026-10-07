@@ -71,6 +71,8 @@ public:
     void setAnalysisAvailabilityCallback(std::function<bool()> callback);
     void setLineProfileLineFromExternal(std::uint64_t lineProfileId, const QLine& line);
     void setActiveAnalysisRegion(std::uint64_t regionId);
+    /** @brief Returns source-local copies of the persistent ROI geometry. */
+    [[nodiscard]] QVector<AnalysisRegion> analysisRegions() const;
 
     /**
      * @brief Sets the displayed pixel aspect ratio.
@@ -138,6 +140,10 @@ public:
     [[nodiscard]] QAction* actionFit() const noexcept;
 
 signals:
+    /** @brief Reports a committed ROI creation or edit without requesting analysis. */
+    void analysisRegionChanged(AnalysisRegion region);
+    /** @brief Reports removal of one source-local ROI without deleting retained results. */
+    void analysisRegionRemoved(std::uint64_t regionId);
     void analysisRequestCreated(AnalysisRequest request);
     /** @brief Requests explicit removal of all retained analysis results. */
     void analysisResultsClearRequested();

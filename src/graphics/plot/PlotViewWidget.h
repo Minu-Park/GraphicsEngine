@@ -26,6 +26,8 @@ class QFrame;
 class PlotReadoutWidget;
 class QSpinBox;
 class QToolButton;
+class QCheckBox;
+class QButtonGroup;
 class QWheelEvent;
 
 class GRAPHICSENGINE_EXPORT PlotViewWidget final : public QWidget
@@ -36,6 +38,19 @@ public:
     explicit PlotViewWidget(QWidget* parent = nullptr);
 
     void setAnalysisData(const AnalysisData& data);
+    /** @brief Returns a copy of the latest source-domain data represented by this view. */
+    [[nodiscard]] AnalysisData analysisData() const;
+    /**
+     * @brief Refreshes the same tool without resetting plot interaction.
+     * @param data New samples in the same source, region, field and axis domain.
+     * @note A changed domain starts a new plot state. Pinned coordinates refer to
+     *       the new dataset; use a separate result view for a fixed-frame reference.
+     */
+    void refreshAnalysisData(const AnalysisData& data);
+    /** @brief Shows the opt-in Static/Live control in the plot action overlay. */
+    void setLiveControlVisible(bool visible);
+    /** @brief Updates the opt-in Live state and whether current geometry can be followed. */
+    void setLiveControlState(bool live, bool available);
     /**
      * @brief Stores the request metadata needed for safe Histogram recalculation.
      * @param request Request that produced the current immutable result.
@@ -59,6 +74,8 @@ signals:
     void lineProfileLineEdited(QLine line);
     /** Requests a new immutable Histogram result using edited bin settings. */
     void histogramBinSettingsRequested(AnalysisRequest request);
+    /** Requests that the owner change this plot's update mode. */
+    void liveModeRequested(bool live);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -123,6 +140,7 @@ private:
         QRectF intervalCompareModeRect;
         QRectF clearComparisonRect;
         QRectF actionGroupRect;
+        QRectF liveToggleRect;
         QRectF projectionXRect;
         QRectF projectionYRect;
     };
@@ -191,7 +209,6 @@ private:
     /** @brief Switches Projection axes while preserving independent X/Y selections. */
     void setProjectionAxis(Qt::Orientation axis);
     [[nodiscard]] bool hasLineProfileControls() const noexcept;
-    void drawProjectionAxisToggle(QPainter& painter, const LayoutMetrics& layout);
     /** @brief Changes the meaning of a primary plot drag. */
     void setInteractionMode(InteractionMode mode);
     /** @brief Synchronizes the mode controls and cursor with the active mode. */
@@ -367,6 +384,10 @@ private:
     QToolButton* m_inspectModeButton = nullptr;
     QToolButton* m_intervalCompareModeButton = nullptr;
     QToolButton* m_clearComparisonButton = nullptr;
+    QToolButton* m_projectionAxisXButton = nullptr;
+    QToolButton* m_projectionAxisYButton = nullptr;
+    QButtonGroup* m_projectionAxisButtonGroup = nullptr;
+    QCheckBox* m_liveToggle = nullptr;
     PlotReadoutWidget* m_readout = nullptr;
     QFrame* m_yRangePopup = nullptr;
     QComboBox* m_yRangeModeComboBox = nullptr;

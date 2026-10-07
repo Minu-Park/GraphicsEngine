@@ -401,6 +401,11 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     m_lineProfileOverlay->setRegionRemovedCallback([this](const std::uint64_t regionId)
     {
         emit lineProfileRemoved(regionId);
+        emit analysisRegionRemoved(regionId);
+    });
+    m_lineProfileOverlay->setRegionChangedCallback([this](AnalysisRegion region)
+    {
+        emit analysisRegionChanged(std::move(region));
     });
 
     m_view->setScene(m_scene);
@@ -753,6 +758,11 @@ void ImageViewWidget::setLineProfileLineFromExternal(const std::uint64_t linePro
 void ImageViewWidget::setActiveAnalysisRegion(const std::uint64_t regionId)
 {
     m_lineProfileOverlay->setActiveRegion(regionId);
+}
+
+QVector<AnalysisRegion> ImageViewWidget::analysisRegions() const
+{
+    return m_lineProfileOverlay->regions();
 }
 
 void ImageViewWidget::setPixelAspectRatio(const qreal ratio)

@@ -206,6 +206,27 @@ void LineProfileOverlayController::setActiveRegion(const std::uint64_t regionId)
     updateOverlayAppearance();
 }
 
+QVector<AnalysisRegion> LineProfileOverlayController::regions() const
+{
+    QVector<AnalysisRegion> result;
+    result.reserve(m_lines.size() + m_rectangles.size());
+    for (const auto& overlay : m_lines)
+    {
+        AnalysisRegion region;
+        region.id = overlay.id;
+        region.shape = AnalysisRegionShape::Line;
+        region.line = QLine(overlay.start, overlay.end);
+        result.push_back(region);
+    }
+    for (const auto& overlay : m_rectangles) result.push_back(overlay.region);
+    return result;
+}
+
+void LineProfileOverlayController::setRegionChangedCallback(std::function<void(AnalysisRegion)> callback)
+{
+    m_regionChangedCallback = std::move(callback);
+}
+
 void LineProfileOverlayController::setLineFromExternal(const std::uint64_t lineProfileId, const QLine& line)
 {
     if (!hasImage())
@@ -220,6 +241,14 @@ void LineProfileOverlayController::setLineFromExternal(const std::uint64_t lineP
             overlay.start = clampImagePoint(line.p1());
             overlay.end = clampImagePoint(line.p2());
             updateItems();
+            if (m_regionChangedCallback)
+            {
+                AnalysisRegion region;
+                region.id = overlay.id;
+                region.shape = AnalysisRegionShape::Line;
+                region.line = QLine(overlay.start, overlay.end);
+                m_regionChangedCallback(std::move(region));
+            }
             return;
         }
     }
@@ -482,11 +511,13 @@ void LineProfileOverlayController::handleSceneRelease(const Qt::MouseButton butt
 
     if (m_dragRectangleIndex >= 0)
     {
+        const auto region = m_rectangles[m_dragRectangleIndex].region;
         m_dragRectangleIndex = -1;
         m_dragRectangleHandle = -1;
         m_view->setDragMode(QGraphicsView::ScrollHandDrag);
         updateOverlayAppearance();
         updateCursor();
+        if (m_regionChangedCallback) m_regionChangedCallback(region);
         return;
     }
 
@@ -496,10 +527,15 @@ void LineProfileOverlayController::handleSceneRelease(const Qt::MouseButton butt
         return;
     }
 
+    AnalysisRegion region;
+    region.id = m_lines[m_dragLineIndex].id;
+    region.shape = AnalysisRegionShape::Line;
+    region.line = QLine(m_lines[m_dragLineIndex].start, m_lines[m_dragLineIndex].end);
     m_dragEndpoint = -1;
     m_dragLineIndex = -1;
     m_view->setDragMode(QGraphicsView::ScrollHandDrag);
     updateCursor();
+    if (m_regionChangedCallback) m_regionChangedCallback(region);
 }
 
 bool LineProfileOverlayController::handleKeyPress(QKeyEvent* const event)
@@ -552,6 +588,7 @@ void LineProfileOverlayController::rotateRectangleByShortcut(const int direction
     overlay.region.angle = normalizedRectangleAngle(
         std::round(target / step) * step);
     updateItems();
+    if (m_regionChangedCallback) m_regionChangedCallback(overlay.region);
 }
 
 int LineProfileOverlayController::shortcutRectangleIndex() const
@@ -792,6 +829,14 @@ int LineProfileOverlayController::addLine(const QPoint& start, const QPoint& end
     m_lines.push_back(overlay);
     updateHandleRects();
     updateItems();
+    if (m_regionChangedCallback)
+    {
+        AnalysisRegion region;
+        region.id = overlay.id;
+        region.shape = AnalysisRegionShape::Line;
+        region.line = QLine(overlay.start, overlay.end);
+        m_regionChangedCallback(region);
+    }
     return m_lines.size() - 1;
 }
 
@@ -831,6 +876,7 @@ int LineProfileOverlayController::addRectangle(const QPoint& start, const QPoint
     m_rectangles.push_back(std::move(overlay));
     updateHandleRects();
     updateItems();
+    if (m_regionChangedCallback) m_regionChangedCallback(m_rectangles.back().region);
     return m_rectangles.size() - 1;
 }
 

@@ -18,6 +18,18 @@ The `GraphicsEngine` widget is the façade for presentation, file loading, setti
 
 ## Ownership Map
 
+GraphicsEngine owns source-qualified Live analysis bindings and their
+accepted-frame updates. `ImageViewWidget` and `MultiSourceImageBackend` expose
+native ROI geometry and lifetime changes for the exact source. The engine
+retains no per-frame analysis records: each Live view refreshes in place from
+the current matching native payload, field, channel, and ROI, while Static
+views keep their displayed data. `AnalysisPanelManager` continues to own the
+embedded result tabs and immutable result history. PlotViewWidget exposes an
+opt-in graph-overlay Static/Live switch, StatisticsTableWidget an opt-in Live
+checkbox per output row, and `refreshAnalysisData()` for same-domain updates
+that retain interaction state. The live harness owns only its synthetic source,
+native ROI/menu seeding, and validation checks.
+
 ```text
 producer-owned SDK buffer
     -> external decoder/adapter

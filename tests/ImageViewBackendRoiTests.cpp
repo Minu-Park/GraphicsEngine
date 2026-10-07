@@ -155,6 +155,44 @@ class ImageViewBackendRoiTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void roiReadbackObservesCommittedGeometryWithoutAnalysis()
+    {
+        QGraphicsScene scene;
+        QGraphicsView view(&scene);
+        view.resize(800, 600);
+        QWidget menuParent;
+        LineProfileOverlayController controller(&scene, &view, &menuParent);
+        controller.setImageSize(QSize(100, 100));
+        int analysisRequests = 0;
+        QVector<AnalysisRegion> edits;
+        controller.setAnalysisRequestCallback([&](AnalysisRequest) { ++analysisRequests; });
+        controller.setRegionChangedCallback([&](AnalysisRegion region) { edits.push_back(region); });
+        QVERIFY(selectContextAction(controller, view, QStringLiteral("Rectangle")));
+        controller.handleSceneClick(QPointF(20.5, 20.5), Qt::LeftButton);
+        controller.handleSceneClick(QPointF(50.5, 50.5), Qt::LeftButton);
+        QCOMPARE(edits.size(), 1);
+        auto copies = controller.regions();
+        QCOMPARE(copies.size(), 1);
+        QCOMPARE(copies.front().id, std::uint64_t(1));
+        QCOMPARE(copies.front().center, QPointF(35, 35));
+        copies.front().width = 999;
+        QCOMPARE(controller.regions().front().width, 31.0);
+        controller.handleSceneClick(QPointF(35.5, 35.5), Qt::LeftButton);
+        controller.updatePreview(QPointF(45.5, 40.5));
+        controller.handleSceneRelease(Qt::LeftButton);
+        QCOMPARE(edits.size(), 2);
+        QCOMPARE(edits.back().center, QPointF(45, 40));
+        controller.setActiveRegion(1);
+        QKeyEvent rotate(QEvent::KeyPress, Qt::Key_BracketRight, Qt::NoModifier);
+        QVERIFY(controller.handleKeyPress(&rotate));
+        QCOMPARE(edits.size(), 3);
+        QCOMPARE(edits.back().angle, 45.0);
+        QCOMPARE(controller.regions().front().angle, 45.0);
+        QCOMPARE(analysisRequests, 0);
+        QVERIFY(selectContextAction(controller, view, QStringLiteral("Clear ROIs")));
+        QVERIFY(controller.regions().isEmpty());
+    }
+
     void scalarDisplayWindowRefreshesPixelsImmediately()
     {
         auto values=std::make_shared<std::vector<float>>(std::initializer_list<float>{-10,0,10,std::numeric_limits<float>::quiet_NaN()});

@@ -15,6 +15,7 @@
 #include <QWidget>
 
 class QTableWidget;
+class QCheckBox;
 class QAction;
 class QEvent;
 
@@ -37,6 +38,12 @@ public:
      */
     void setEntries(const QVector<AnalysisData>& entries,
                     const AnalysisRegionKey& activeRegionKey = {});
+    /** @brief Enables the opt-in Live column without changing default table layouts. */
+    void setLiveControlsVisible(bool visible);
+    /** @brief Sets one output-order row's Live state without emitting a user request. */
+    void setLiveModeState(int row, bool live, bool available = true);
+    /** @brief Returns one output-order row's current Live state. */
+    [[nodiscard]] bool liveModeState(int row) const;
     /**
      * @brief Clears the locally retained Measure entries.
      *
@@ -73,9 +80,13 @@ signals:
      * @param row Zero-based output-order row that was removed.
      */
     void entryRemoved(int row);
+    /** Requests that the owner change one flattened Measure output row's update mode. */
+    void liveModeRequested(int row, bool live);
 
 private:
     void rebuildDisplayedData();
+    /** @brief Returns the checkbox hosted by one optional Live cell. */
+    [[nodiscard]] QCheckBox* liveToggleAt(int row) const;
     /** @brief Enables or disables the table's context-menu row-clear action. */
     void updateClearActionState();
     /**
@@ -92,4 +103,8 @@ private:
     QVector<AnalysisData> m_displayEntries;
     AnalysisRegionKey m_activeRegionKey;
     GraphicsLengthDisplayUnit m_lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
+    int m_defaultRowHeight = 0;
+    bool m_liveControlsVisible = false;
+    QVector<bool> m_liveStates;
+    QVector<bool> m_liveAvailable;
 };

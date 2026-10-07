@@ -16,6 +16,18 @@
 
 ## Unreleased
 
+- Add engine-owned source-qualified Static/Live analysis bindings. Put the
+  opt-in plot switch in the existing graph action overlay and add an opt-in Live
+  checkbox for each flattened Measure row. Refresh current accepted native
+  payloads and ROI geometry in place without appending per-frame history; keep
+  the default analysis layout and existing ingress policy. Keep Live Measure
+  value columns readable as values grow and disconnect plot lifetime callbacks
+  before engine child teardown.
+- Render Projection X/Y selectors as native plot action buttons inside the shared
+  graph-control overlay, and use an Arrow cursor over them and Static/Live controls.
+- Allow same-domain plot refreshes to preserve zoom, Projection axis, Inspect
+  coordinates, and active interval selection instead of resetting interaction.
+
 - Make monitor-refresh pacing optional for 2D image/range presentation, enabled
   by default. Apply changes immediately without changing acquisition, ingress
   policy, or vsync; expose settings readback and live ingress diagnostics.
