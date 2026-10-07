@@ -178,4 +178,32 @@ For a hot-path change, record the input dimensions and payload bytes, configurat
 
 ## Completion Gate
 
+### Focused presentation regressions
+
+`GraphicsEngineFrameRoutingTests` covers monitor pacing on/off and pending-timer
+flush, GUI/API settings readback, live diagnostic counters, empty/single/scalar
+mode chrome, eight-producer Ordered overload/shutdown, retained analysis
+snapshots and repeated first-3D/hide/show/clear transitions on the same VTK child.
+`GraphicsEngineSurfaceRenderPathTests::twelveMegapixelStableTopologyReusesOwnedArrays`
+checks full 4000 x 3000 coverage, stable point/cell storage addresses, unchanged
+VTK payload memory and updated coordinates. It is a storage regression, not a
+process-RSS or GPU-throughput benchmark.
+
+`GraphicsEnginePlotViewWidgetTests::histogramXAxisHoverPaintsPanelAndLeavesOtherPlotsUnchanged`
+checks the rendered hover panel, cursor, bin popup, leave/reset, and non-Histogram
+behavior. Set `GRAPHICSENGINE_TEST_CAPTURE_DIR` to retain native widget captures
+from this test and `modeChromeReflectsScalarCapabilityAndClearsStaleChoices`.
+Override the offscreen test environment with `QT_QPA_PLATFORM=windows`, `cocoa`
+or `xcb` when invoking the executables directly for native-platform evidence.
+Widget captures do not by themselves establish desktop-compositor or GPU
+acceptance. First-3D tests install the recommended VTK surface format before
+QApplication construction.
+
+For MSVC AddressSanitizer validation, configure a separate Release tree with
+`CMAKE_C_FLAGS=/fsanitize=address`, `CMAKE_CXX_FLAGS=/fsanitize=address` and
+`CMAKE_EXE_LINKER_FLAGS=/INCREMENTAL:NO`. Build and run native-layout validation,
+Qt-adapter and frame-contract tests with the matching compiler ASan runtime on
+PATH. Record the exact suites; do not describe a targeted ASan run as a full
+ASan/UBSan/TSan or cross-platform matrix.
+
 Run `git diff --check`, the smallest focused tests, and the full configured suite for shared contracts. State separately whether native-window presentation, packaged runtime dependencies, and hardware-driven input were validated.

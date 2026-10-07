@@ -16,6 +16,17 @@
 
 ## Unreleased
 
+- Make monitor-refresh pacing optional for 2D image/range presentation, enabled
+  by default. Apply changes immediately without changing acquisition, ingress
+  policy, or vsync; expose settings readback and live ingress diagnostics.
+- Render a single supported display mode as a non-interactive status label and
+  hide unavailable mode actions from construction through source changes.
+- Give the Histogram X-axis bin editor the same hover panel as the Y-axis control.
+- Add overload/shutdown, retained-result, preinitialized-3D-child, and 12 MP
+  stable-topology storage regression coverage.
+- Export/import Qt widget and controller metadata explicitly so Windows shared
+  consumers can use typed connections, QSignalSpy and findChild safely.
+
 - Add opt-in diagnostics for display settings and analysis tools, including request geometry, source provenance, calculation timing, Measure statistics, and explicit failure states.
 
 - Retain per-image color and Mono bit-window settings across tab switches, frame updates, and layout changes.

@@ -4,6 +4,8 @@
 #include <QDoubleSpinBox>
 #include <QLabel>
 #include <QToolButton>
+#include <QFrame>
+#include <QDir>
 #include <QtTest/QtTest>
 
 #include <limits>
@@ -22,6 +24,61 @@ class PlotViewWidgetTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void histogramXAxisHoverPaintsPanelAndLeavesOtherPlotsUnchanged()
+    {
+        PlotViewWidget widget;
+        widget.resize(640, 360);
+        AnalysisData data;
+        data.mode = AnalysisMode::Histogram;
+        data.xLabel = QStringLiteral("Gray value");
+        data.yLabel = QStringLiteral("Count");
+        data.hasXRange = true;
+        data.minX = 0.0;
+        data.maxX = 2.0;
+        AnalysisSeries series;
+        series.name = QStringLiteral("Gray");
+        series.x = {0.0, 1.0, 2.0};
+        series.y = {1.0, 2.0, 1.0};
+        data.series.push_back(series);
+        widget.setAnalysisData(data);
+        widget.show();
+        QTest::qWait(10);
+        const QRect label = widget.layoutMetrics().xLabelRect.toAlignedRect();
+        const QPoint point = label.center();
+        widget.updateHover(QPoint(0, 0));
+        const QImage before = widget.grab(label).toImage();
+        widget.updateHover(point);
+        QVERIFY(widget.m_xAxisHistogramHovered);
+        QCOMPARE(widget.cursor().shape(), Qt::PointingHandCursor);
+        const QImage hovered = widget.grab(label).toImage();
+        QVERIFY(hovered != before); // Painted feedback, not only a cursor change.
+        const QString captureDir = qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_DIR");
+        if (!captureDir.isEmpty())
+        {
+            QDir().mkpath(captureDir);
+            QVERIFY(widget.grab().save(captureDir + "/histogram-x-axis-hover.png"));
+        }
+        QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, point);
+        QVERIFY(widget.m_histogramBinPopup->isVisible());
+        widget.m_histogramBinPopup->hide();
+        widget.updateHover(QPoint(0, 0));
+        QVERIFY(!widget.m_xAxisHistogramHovered);
+        QCOMPARE(widget.grab(label).toImage(), before);
+        widget.updateHover(point);
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(&widget, &leave);
+        QVERIFY(!widget.m_xAxisHistogramHovered);
+
+        data.mode = AnalysisMode::LineProfile;
+        widget.setAnalysisData(data);
+        widget.updateHover(widget.layoutMetrics().xLabelRect.center().toPoint());
+        QVERIFY(!widget.m_xAxisHistogramHovered);
+        QVERIFY(widget.cursor().shape() != Qt::PointingHandCursor);
+        widget.updateHover(widget.layoutMetrics().yAxisLabelRect.center().toPoint());
+        QVERIFY(widget.m_yAxisRangeHovered);
+        QCOMPARE(widget.cursor().shape(), Qt::PointingHandCursor);
+    }
+
     void clickPinsReferenceAndKeepsLiveInspection()
     {
         PlotViewWidget widget;

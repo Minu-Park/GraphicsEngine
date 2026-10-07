@@ -535,6 +535,10 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     connect(m_statusRefreshTimer, &QTimer::timeout, this, [this]()
     {
         refreshStatusBar();
+        if (m_settingsPanel->isVisible())
+        {
+            m_settingsPanel->setPresentationStats(presentationStats());
+        }
     });
     m_statusRefreshTimer->start();
 
@@ -608,6 +612,7 @@ void GraphicsEngine::setSettingsPanelVisible(const bool visible)
         // may have browsed another tab while the panel was previously open.
         m_settingsPanel->setActiveDisplayMode(m_displayMode);
         m_lastSettingsPanelDisplayMode = m_displayMode;
+        m_settingsPanel->setPresentationStats(presentationStats());
     }
     applySettingsPanelVisibility();
 
@@ -2081,6 +2086,7 @@ void GraphicsEngine::setDisplayOptions(const GraphicsDisplayOptions& options)
 {
     m_displayOptions = options;
     logGraphicsDiagnostic("display_settings_applied", {{"fitOnUpdate", options.fitOnUpdate},
+        {"limitToMonitorRefresh", options.limitToMonitorRefresh},
         {"lengthUnit", static_cast<int>(options.lengthDisplayUnit)},
         {"colorMode", static_cast<int>(options.colorOptions.colorMode)},
         {"scalarSource", static_cast<int>(options.colorOptions.scalarSource)},
@@ -2094,6 +2100,11 @@ void GraphicsEngine::setDisplayOptions(const GraphicsDisplayOptions& options)
                                 m_surfaceRenderOptions,
                                 m_pointCloudRenderOptions);
     refreshStatusBar();
+}
+
+const GraphicsDisplayOptions& GraphicsEngine::displayOptions() const noexcept
+{
+    return m_displayOptions;
 }
 
 void GraphicsEngine::clearData()

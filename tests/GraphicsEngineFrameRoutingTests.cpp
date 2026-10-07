@@ -5,6 +5,8 @@
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/ImageViewBackend.h"
+#include "engine/chrome/GraphicsEngineChrome.h"
+#include "engine/settings/GraphicsSettingsPanel.h"
 #include "graphics/image/ImageViewWidget.h"
 #include "graphics/vtk/VtkViewWidget.h"
 #include <vtkPolyData.h>
@@ -17,6 +19,16 @@
 #include <QMouseEvent>
 #include <QTabBar>
 #include <QToolBar>
+#include <QToolButton>
+#include <QAction>
+#include <QMenu>
+#include <QSignalSpy>
+#include <QDir>
+#include <QOpenGLContext>
+#include <QCheckBox>
+#include <QScrollArea>
+#include <QVTKOpenGLNativeWidget.h>
+#include <vtkGenericOpenGLRenderWindow.h>
 #include <QtTest/QtTest>
 
 #include <atomic>
@@ -153,7 +165,171 @@ private slots:
     void presentationStatsAccountForEveryOutcome();
     void guiOrderedSubmissionKeepsFifoOrder();
     void workerSettersUseBoundedIngress();
+    void monitorPacingCanFlushAndResumeWithoutChangingIngress();
+    void presentationDiagnosticsRefreshWhileSettingsAreVisible();
+    void modeChromeReflectsScalarCapabilityAndClearsStaleChoices();
+    void emptyChromeHasNoInteractiveModes();
+    void orderedOverloadShutdownCancelsEveryAdmittedInput();
+    void analysisResultRetainsSnapshotAfterReplacementAndClear();
+    void first3DTransitionsReusePreinitializedRenderChild();
 };
+
+void GraphicsEngineFrameRoutingTests::monitorPacingCanFlushAndResumeWithoutChangingIngress()
+{
+    GraphicsEngine engine;
+    auto* backend = engine.findChild<MultiSourceImageBackend*>();
+    QVERIFY(backend != nullptr);
+    GraphicsFrame frame;
+    QImage pixels(4, 4, QImage::Format_Grayscale8);
+    pixels.fill(11);
+    frame.addImage("image", graphicsImageFromQImage(pixels), "Image");
+    engine.setFrame(frame);
+    QSignalSpy applied(backend, &MultiSourceImageBackend::activeImagePresented);
+    pixels.fill(22);
+    frame.images.front().payload = graphicsImageFromQImage(pixels);
+    engine.setFrame(frame);
+    QCOMPARE(applied.size(), 0);
+    auto options = engine.displayOptions();
+    QVERIFY(options.limitToMonitorRefresh);
+    options.limitToMonitorRefresh = false;
+    engine.setDisplayOptions(options);
+    auto* limiter = engine.findChild<QCheckBox*>("GraphicsSettingsLimitToMonitorRefresh");
+    QVERIFY(limiter != nullptr && !limiter->isChecked());
+    QCOMPARE(applied.size(), 1); // The already pending payload is flushed now.
+    pixels.fill(33);
+    frame.images.front().payload = graphicsImageFromQImage(pixels);
+    engine.setFrame(frame);
+    QCOMPARE(applied.size(), 2); // No event-loop turn or pacing timer is required.
+    limiter->setChecked(true);
+    QVERIFY(engine.displayOptions().limitToMonitorRefresh);
+    pixels.fill(44);
+    frame.images.front().payload = graphicsImageFromQImage(pixels);
+    engine.setFrame(frame);
+    QCOMPARE(applied.size(), 2);
+    QTRY_COMPARE(applied.size(), 3);
+    QCOMPARE(engine.presentationStats().input, std::uint64_t(0)); // Direct setters do not become ingress input.
+}
+
+void GraphicsEngineFrameRoutingTests::presentationDiagnosticsRefreshWhileSettingsAreVisible()
+{
+    GraphicsEngine engine;
+    engine.resize(900, 700);
+    engine.show();
+    engine.setSettingsPanelVisible(true);
+    auto* input = engine.findChild<QLabel*>("GraphicsSettingsStatsInput");
+    auto* applied = engine.findChild<QLabel*>("GraphicsSettingsStatsPresented");
+    QVERIFY(input != nullptr && applied != nullptr);
+    GraphicsPresentationFrame frame;
+    QImage pixels(4, 4, QImage::Format_Grayscale8);
+    pixels.fill(17);
+    frame.payload.addImage("image", graphicsImageFromQImage(pixels));
+    QVERIFY(engine.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Ordered));
+    QTRY_COMPARE(input->text(), QStringLiteral("1"));
+    QCOMPARE(applied->text(), QStringLiteral("1"));
+    const QString captureDir = qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_DIR");
+    if (!captureDir.isEmpty())
+    {
+        QDir().mkpath(captureDir);
+        for (QWidget* parent = input->parentWidget(); parent != nullptr; parent = parent->parentWidget())
+        {
+            if (auto* scroll = qobject_cast<QScrollArea*>(parent))
+            {
+                scroll->ensureWidgetVisible(input);
+                break;
+            }
+        }
+        QTest::qWait(50);
+        QVERIFY(engine.grab().save(captureDir + "/presentation-diagnostics.png"));
+    }
+    engine.setSettingsPanelVisible(false);
+    engine.resetPresentationStats();
+    engine.setSettingsPanelVisible(true);
+    QCOMPARE(input->text(), QStringLiteral("0"));
+}
+
+void GraphicsEngineFrameRoutingTests::emptyChromeHasNoInteractiveModes()
+{
+    QWidget owner;
+    GraphicsEngineChrome chrome(&owner);
+    auto* button = owner.findChild<QToolButton*>("EngineStatusModeButton");
+    QVERIFY(button != nullptr);
+    QVERIFY(button->isHidden());
+    QVERIFY(!button->isEnabled());
+    for (QAction* action : button->menu()->actions())
+    {
+        QVERIFY(!action->isVisible());
+        QVERIFY(!action->isEnabled());
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::modeChromeReflectsScalarCapabilityAndClearsStaleChoices()
+{
+    GraphicsEngine engine;
+    auto* button = engine.findChild<QToolButton*>("EngineStatusModeButton");
+    auto* label = engine.findChild<QLabel*>("EngineStatusMode");
+    QVERIFY(button != nullptr && label != nullptr);
+    const QString captureDir = qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_DIR");
+    if (!captureDir.isEmpty())
+    {
+        QDir().mkpath(captureDir);
+        engine.resize(900, 650);
+        engine.show();
+    }
+    const auto checkModes = [&](const bool surface)
+    {
+        QCOMPARE(button->isHidden(), !surface);
+        QCOMPARE(button->isEnabled(), surface);
+        QCOMPARE(label->isHidden(), surface);
+        int visibleCount = 0;
+        for (QAction* action : button->menu()->actions())
+        {
+            if (action->isVisible()) ++visibleCount;
+            QCOMPARE(action->isEnabled(), action->isVisible());
+            if (action->text().contains("Surface")) QCOMPARE(action->isVisible(), surface);
+        }
+        QCOMPARE(visibleCount, surface ? 2 : 1);
+    };
+    QImage rgb(4, 4, QImage::Format_RGB888);
+    rgb.fill(Qt::red);
+    GraphicsFrame frame;
+    frame.addImage("image", graphicsImageFromQImage(rgb));
+    engine.setFrame(frame);
+    checkModes(false);
+    QCOMPARE(label->text(), QStringLiteral("Image"));
+    if (!captureDir.isEmpty())
+    {
+        QTest::qWait(50);
+        QVERIFY(engine.grab().save(captureDir + "/image-single-mode.png"));
+    }
+    engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+    QImage scalar(4, 4, QImage::Format_Grayscale16);
+    scalar.fill(31);
+    frame.images.front().payload = graphicsImageFromQImage(scalar);
+    engine.setFrame(frame);
+    checkModes(true);
+    if (!captureDir.isEmpty())
+    {
+        engine.setSettingsPanelVisible(true);
+        QTest::qWait(100);
+        QVERIFY(engine.grab().save(captureDir + "/scalar-image-settings.png"));
+    }
+    frame.images.front().payload = graphicsImageFromQImage(rgb);
+    engine.setFrame(frame);
+    checkModes(false);
+    QImage tiny(1, 1, QImage::Format_Grayscale16);
+    tiny.fill(1);
+    frame.images.front().payload = graphicsImageFromQImage(tiny);
+    engine.setFrame(frame);
+    checkModes(false);
+    QImage oversized(2049, 2048, QImage::Format_Grayscale8);
+    oversized.fill(1);
+    frame.images.front().payload = graphicsImageFromQImage(oversized);
+    engine.setFrame(frame);
+    checkModes(false);
+    engine.clearData();
+    QVERIFY(button->isHidden());
+}
 
 // GE-30: a worker floods LatestOnly while the GUI thread drains. Under TSan
 // this exercises the re-post decision; every build checks the counters.
@@ -1331,6 +1507,121 @@ void GraphicsEngineFrameRoutingTests::derivedPointCloudBuildSurvivesClearAndDest
     } // Destroyed while the worker still builds.
 }
 
+void GraphicsEngineFrameRoutingTests::orderedOverloadShutdownCancelsEveryAdmittedInput()
+{
+    GraphicsEngine engine;
+    std::atomic<int> entered{0};
+    std::vector<std::thread> producers;
+    auto join = qScopeGuard([&]()
+    {
+        engine.beginPresentationShutdown();
+        for (auto& producer : producers) if (producer.joinable()) producer.join();
+    });
+    for (int index = 0; index < 8; ++index)
+    {
+        producers.emplace_back([&]()
+        {
+            GraphicsPresentationFrame frame;
+            frame.payload = frameForMask(1);
+            ++entered;
+            (void)engine.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Ordered);
+        });
+    }
+    QElapsedTimer timeout;
+    timeout.start();
+    while (engine.presentationStats().input < 8 && timeout.elapsed() < 5000)
+        QTest::qSleep(1); // Deliberately no GUI drain: admission must stay bounded.
+    QCOMPARE(entered.load(), 8);
+    QCOMPARE(engine.presentationStats().input, std::uint64_t(8));
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1));
+    QCOMPARE(engine.presentationStats().maxQueueDepth, std::uint64_t(1));
+    engine.beginPresentationShutdown();
+    for (auto& producer : producers) producer.join();
+    const auto stats = engine.presentationStats();
+    QCOMPARE(stats.queueDepth, std::uint64_t(0));
+    QCOMPARE(stats.cancelled, stats.input);
+    QCOMPARE(stats.presented, std::uint64_t(0));
+}
+
+void GraphicsEngineFrameRoutingTests::analysisResultRetainsSnapshotAfterReplacementAndClear()
+{
+    GraphicsEngine engine;
+    QImage pixels(4, 4, QImage::Format_Grayscale8);
+    pixels.fill(12);
+    GraphicsFrame frame;
+    frame.addImage("image", graphicsImageFromQImage(pixels));
+    engine.setFrame(frame);
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Measure;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.center = QPointF(1.5, 1.5);
+    request.region.width = 4;
+    request.region.height = 4;
+    engine.showAnalysisFromRequest(request);
+    QCOMPARE(engine.m_analysisResultStore.size(), 1);
+    const auto result = engine.m_analysisResultStore.results().front();
+    QVERIFY(result != nullptr && result->isReady());
+    const auto generation = result->source.generation;
+    const auto id = result->resultId;
+    const auto data = result->compatibilityData;
+    const auto dataset = result->plotDataset;
+    const auto counts = result->sampleCounts;
+    pixels.fill(99);
+    frame.images.front().payload = graphicsImageFromQImage(pixels);
+    engine.setFrame(frame);
+    engine.clearData();
+    QCOMPARE(engine.m_analysisResultStore.size(), 1);
+    QCOMPARE(result->resultId, id);
+    QCOMPARE(result->source.generation, generation);
+    QCOMPARE(result->compatibilityData.get(), data.get());
+    QCOMPARE(result->plotDataset.get(), dataset.get());
+    QCOMPARE(result->sampleCounts.valid, counts.valid);
+    QCOMPARE(result->state, AnalysisResultState::Ready);
+}
+
+void GraphicsEngineFrameRoutingTests::first3DTransitionsReusePreinitializedRenderChild()
+{
+    GraphicsEngine engine;
+    engine.resize(800, 600);
+    engine.show();
+    auto* child = engine.findChild<QVTKOpenGLNativeWidget*>();
+    QVERIFY(child != nullptr);
+    auto* renderWindow = child->renderWindow();
+    QVERIFY(renderWindow != nullptr);
+    engine.setFrame(rangeFrameWith(makeRangeGrid(16, 16, 2.0F)));
+    QTest::qWait(20); // First transition after an idle 2D presentation.
+    for (int iteration = 0; iteration < 3; ++iteration)
+    {
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+        QCOMPARE(engine.findChildren<QVTKOpenGLNativeWidget*>().size(), 1);
+        QCOMPARE(engine.findChild<QVTKOpenGLNativeWidget*>(), child);
+        QCOMPARE(child->renderWindow(), renderWindow);
+        if (QGuiApplication::platformName() != QStringLiteral("offscreen"))
+        {
+            QTRY_VERIFY(child->isValid());
+            const auto format = child->context()->format();
+            qInfo("Native OpenGL context %d.%d", format.majorVersion(), format.minorVersion());
+            const QString captureDir = qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_DIR");
+            if (iteration == 0 && !captureDir.isEmpty())
+            {
+                QTest::qWait(100);
+                QVERIFY(engine.grab().save(captureDir + "/native-surface-transition.png"));
+            }
+        }
+        engine.setFrame(rangeFrameWith(makeRangeGrid(16, 16, float(iteration + 3))));
+        engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        QTRY_VERIFY(!engine.pointCloudBuildInFlight());
+        QCOMPARE(child->renderWindow(), renderWindow);
+        engine.hide();
+        engine.show();
+        engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+        QCOMPARE(engine.findChild<QVTKOpenGLNativeWidget*>(), child);
+    }
+    engine.clearData();
+    QCOMPARE(child->renderWindow(), renderWindow);
+}
+
 void GraphicsEngineFrameRoutingTests::rejectsStandaloneMeshAnalysis()
 {
     GraphicsEngine engine;
@@ -1351,7 +1642,13 @@ void GraphicsEngineFrameRoutingTests::rejectsStandaloneMeshAnalysis()
     QCOMPARE(result->errorCode, AnalysisErrorCode::UnsupportedSource);
 }
 
-QTEST_MAIN(GraphicsEngineFrameRoutingTests)
+int main(int argc, char** argv)
+{
+    QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat());
+    QApplication application(argc, argv);
+    GraphicsEngineFrameRoutingTests tests;
+    return QTest::qExec(&tests, argc, argv);
+}
 
 #include "GraphicsEngineFrameRoutingTests.moc"
 

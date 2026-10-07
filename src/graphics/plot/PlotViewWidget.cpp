@@ -549,6 +549,8 @@ void PlotViewWidget::setAnalysisData(const AnalysisData& data)
     const std::optional<double> previousPinnedInspectX = m_pinnedInspectX;
     const QVector<XRangeSelection> previousRanges = m_rangeSelections;
     m_sourceData = data;
+    m_yAxisRangeHovered = false;
+    m_xAxisHistogramHovered = false;
     if (!m_hasAnalysisRequest)
     {
         m_analysisRequest.mode = data.mode;
@@ -2201,6 +2203,7 @@ void PlotViewWidget::leaveEvent(QEvent* event)
     m_hoverIndex = -1;
     m_hoverX.reset();
     m_yAxisRangeHovered = false;
+    m_xAxisHistogramHovered = false;
     m_hoveredRangeIndex = -1;
     m_readout->clearReadout();
     setCursor(m_interactionMode == InteractionMode::IntervalCompare
@@ -2327,9 +2330,10 @@ void PlotViewWidget::updateHover(const QPoint& position)
 
     const bool yAxisRangeHovered = isYAxisRangeControlHit(position);
     const bool xAxisHistogramHovered = isXAxisHistogramControlHit(position);
-    if (m_yAxisRangeHovered != yAxisRangeHovered)
+    if (m_yAxisRangeHovered != yAxisRangeHovered || m_xAxisHistogramHovered != xAxisHistogramHovered)
     {
         m_yAxisRangeHovered = yAxisRangeHovered;
+        m_xAxisHistogramHovered = xAxisHistogramHovered;
         update();
     }
     if (!m_rangeDragActive && !m_xPanActive)
@@ -3376,12 +3380,12 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
 
     drawProjectionAxisToggle(painter, layout);
 
-    const auto drawYAxisRangeLabelPanel = [&](const QRectF& rect)
+    const auto drawAxisLabelPanel = [&](const QRectF& rect, const bool active)
     {
-        const QColor fill = m_manualYRangeActive
+        const QColor fill = active
             ? QColor(232, 242, 252, 175)
             : QColor(255, 255, 255, 155);
-        const QColor border = m_manualYRangeActive
+        const QColor border = active
             ? QColor(150, 183, 214, 180)
             : QColor(215, 222, 230, 130);
         painter.setPen(QPen(border, 1.0));
@@ -3390,7 +3394,11 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
     };
     if (m_manualYRangeActive || m_yAxisRangeHovered)
     {
-        drawYAxisRangeLabelPanel(layout.yAxisLabelRect);
+        drawAxisLabelPanel(layout.yAxisLabelRect, m_manualYRangeActive);
+    }
+    if (m_data.mode == AnalysisMode::Histogram && m_xAxisHistogramHovered)
+    {
+        drawAxisLabelPanel(layout.xLabelRect, false);
     }
 
     painter.setPen(QColor(86, 96, 106));

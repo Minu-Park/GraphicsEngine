@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file PlotViewWidget.h
  * @brief Renders AnalysisData with Qt painter and provides LineProfile coordinate editing.
@@ -26,7 +28,7 @@ class QSpinBox;
 class QToolButton;
 class QWheelEvent;
 
-class PlotViewWidget final : public QWidget
+class GRAPHICSENGINE_EXPORT PlotViewWidget final : public QWidget
 {
     Q_OBJECT
 
@@ -326,6 +328,7 @@ private:
     YRangeSelection m_manualYRange;
     bool m_manualYRangeActive = false;
     bool m_yAxisRangeHovered = false;
+    bool m_xAxisHistogramHovered = false;
     int m_hoveredRangeIndex = -1;
     InteractionMode m_interactionMode = InteractionMode::Inspect;
     Qt::Orientation m_projectionAxis = Qt::Horizontal;

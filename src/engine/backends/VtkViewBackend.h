@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file VtkViewBackend.h
  * @brief 3D VTK backend adapter for GraphicsEngine.
@@ -28,7 +30,7 @@ class QAction;
 class VtkViewWidget;
 class vtkPolyData;
 
-class VtkViewBackend final : public QWidget
+class GRAPHICSENGINE_EXPORT VtkViewBackend final : public QWidget
 {
     Q_OBJECT
 

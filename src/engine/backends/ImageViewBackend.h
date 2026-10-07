@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file ImageViewBackend.h
  * @brief 2D backend adapter for GraphicsEngine.
@@ -32,7 +34,7 @@
 class QAction;
 class ImageViewWidget;
 
-class ImageViewBackend final : public QWidget
+class GRAPHICSENGINE_EXPORT ImageViewBackend final : public QWidget
 {
     Q_OBJECT
 
