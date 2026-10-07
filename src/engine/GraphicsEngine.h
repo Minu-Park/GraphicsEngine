@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file GraphicsEngine.h
  * @brief Public QWidget API for multimodal 2D/3D visualization.
@@ -54,7 +56,7 @@ struct GraphicsPresentationWaiter;
  * @details Combines the lightweight image backend and the VTK 3D backend under
  *          one shared chrome and exposes only a sensor-neutral public API.
  */
-class GraphicsEngine final : public QWidget
+class GRAPHICSENGINE_EXPORT GraphicsEngine final : public QWidget
 {
     Q_OBJECT
 
@@ -187,10 +189,12 @@ public:
     /**
      * @brief Applies the view options shared by the 2D and 3D displays.
      *
-     * @param options Fit-on-update, length display unit, and the shared
+     * @param options Fit-on-update, 2D monitor-refresh pacing, length display unit, and the shared
      *        Rainbow color-range settings.
      */
     void setDisplayOptions(const GraphicsDisplayOptions& options);
+    /** Returns current display settings on the GUI thread; the reference lives with this engine. */
+    [[nodiscard]] const GraphicsDisplayOptions& displayOptions() const noexcept;
 
     /**
      * @brief Removes all scene data.

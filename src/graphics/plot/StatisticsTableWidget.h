@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file StatisticsTableWidget.h
  * @brief Displays scalar Measure results in a table widget.
@@ -16,7 +18,7 @@ class QTableWidget;
 class QAction;
 class QEvent;
 
-class StatisticsTableWidget final : public QWidget
+class GRAPHICSENGINE_EXPORT StatisticsTableWidget final : public QWidget
 {
     Q_OBJECT
 

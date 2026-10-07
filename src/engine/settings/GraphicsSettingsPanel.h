@@ -1,6 +1,9 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 #include "engine/GraphicsSceneTypes.h"
+#include "engine/GraphicsPresentation.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QWidget>
@@ -13,7 +16,7 @@ class QLabel;
 class QTabWidget;
 class QToolButton;
 
-class GraphicsSettingsPanel final : public QWidget
+class GRAPHICSENGINE_EXPORT GraphicsSettingsPanel final : public QWidget
 {
     Q_OBJECT
 
@@ -31,6 +34,9 @@ public:
 
     /** Selects the settings tab associated with the active display mode. */
     void setActiveDisplayMode(GraphicsDisplayMode mode);
+
+    /** Updates read-only ingress counters on the GUI thread without applying settings. */
+    void setPresentationStats(const GraphicsPresentationStats& stats);
 
 signals:
     void settingsApplied(GraphicsDisplayOptions displayOptions,
@@ -69,6 +75,15 @@ private:
     PointCloudRenderOptions m_pointCloudOptions;
 
     QComboBox* m_lengthDisplayUnit = nullptr;
+    QCheckBox* m_limitToMonitorRefresh = nullptr;
+    QLabel* m_statsInput = nullptr;
+    QLabel* m_statsCoalesced = nullptr;
+    QLabel* m_statsPresented = nullptr;
+    QLabel* m_statsStale = nullptr;
+    QLabel* m_statsCancelled = nullptr;
+    QLabel* m_statsSkipped = nullptr;
+    QLabel* m_statsQueueDepth = nullptr;
+    QLabel* m_statsMaxQueueDepth = nullptr;
     QFormLayout* m_rainbowRangeForm = nullptr;
     QComboBox* m_rainbowRangeMode = nullptr;
     QComboBox* m_rainbowRangeField = nullptr;

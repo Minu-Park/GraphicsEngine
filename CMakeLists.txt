@@ -233,6 +233,11 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
 
 add_library(GraphicsEngine::GraphicsEngine ALIAS GraphicsEngine)
 
+include(GenerateExportHeader)
+generate_export_header(GraphicsEngine
+    EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineExport.h")
+target_sources(GraphicsEngine PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineExport.h")
+
 target_compile_features(GraphicsEngine PUBLIC cxx_std_17)
 
 if(WIN32)
@@ -313,6 +318,7 @@ message(STATUS "TIFF image loading enabled")
 target_include_directories(GraphicsEngine
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
 )
 
 target_link_libraries(GraphicsEngine
@@ -439,8 +445,10 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             GraphicsEngine::GraphicsEngine
             Qt6::Test
+            Qt6::OpenGLWidgets
             VTK::CommonCore
             VTK::CommonDataModel
+            VTK::GUISupportQt
     )
     add_test(
         NAME GraphicsEngineFrameRoutingTests

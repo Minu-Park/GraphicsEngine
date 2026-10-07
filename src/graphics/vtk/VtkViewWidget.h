@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file VtkViewWidget.h
  * @brief VTK widget for 3D surface, point cloud, and geometry rendering.
@@ -44,7 +46,7 @@ class vtkRenderer;
  * @details The widget owns its VTK render window and is responsible only for
  *          actor selection, render scheduling, and pick-on-release. GUI thread only.
  */
-class VtkViewWidget final : public QWidget
+class GRAPHICSENGINE_EXPORT VtkViewWidget final : public QWidget
 {
     Q_OBJECT
 

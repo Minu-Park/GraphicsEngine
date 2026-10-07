@@ -549,10 +549,16 @@ void MultiSourceImageBackend::resetView(const GraphicsDisplayOptions& options)
 
 void MultiSourceImageBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
 {
+    const bool pacingChanged = m_displayOptions.limitToMonitorRefresh != options.limitToMonitorRefresh;
     m_displayOptions = options;
     for (SourceEntry& entry : m_sources)
     {
         entry.backend->setDisplayOptions(options);
+    }
+    if (pacingChanged && m_presentationTimer->isActive())
+    {
+        m_presentationTimer->stop();
+        schedulePresentation();
     }
 }
 
@@ -813,6 +819,11 @@ void MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry)
 
 void MultiSourceImageBackend::schedulePresentation()
 {
+    if (!m_displayOptions.limitToMonitorRefresh)
+    {
+        presentPendingImages();
+        return;
+    }
     if (!m_presentationTimer->isActive())
     {
         m_presentationTimer->start(presentationIntervalMs());

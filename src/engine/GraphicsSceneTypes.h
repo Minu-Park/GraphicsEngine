@@ -144,6 +144,8 @@ struct GraphicsSceneState
 struct GraphicsDisplayOptions
 {
     bool fitOnUpdate = false;
+    /** Pace 2D payload application to the monitor refresh rate; disabling does not change ingress or vsync. */
+    bool limitToMonitorRefresh = true;
     /** Display window for 32-bit integer and floating monochrome images. */
     bool imageScalarAutoRange = true;
     double imageScalarMinimum = 0.0;

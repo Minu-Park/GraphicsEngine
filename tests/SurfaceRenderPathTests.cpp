@@ -158,6 +158,42 @@ private slots:
         QCOMPARE(path.polyData()->GetNumberOfPoints(), static_cast<vtkIdType>(2'001'000));
     }
 
+    void twelveMegapixelStableTopologyReusesOwnedArrays()
+    {
+        SurfaceRenderPath path;
+        RangeFrame frame;
+        frame.width = 4000;
+        frame.height = 3000;
+        frame.zValues.assign(12'000'000U, 1.0F);
+        path.setRangeFrame(frame);
+        auto* data = path.polyData();
+        auto* points = data->GetPoints();
+        auto* cells = data->GetPolys();
+        auto* pointStorage = points->GetData()->GetVoidPointer(0);
+        auto* offsets = cells->GetOffsetsArray()->GetVoidPointer(0);
+        auto* connectivity = cells->GetConnectivityArray()->GetVoidPointer(0);
+        const auto memoryKiB = data->GetActualMemorySize();
+        const vtkIdType cellCount = vtkIdType(3999) * 2999 * 2;
+        QCOMPARE(data->GetNumberOfPoints(), vtkIdType(12'000'000));
+        QCOMPARE(data->GetNumberOfCells(), cellCount);
+        for (int iteration = 0; iteration < 3; ++iteration)
+        {
+            std::fill(frame.zValues.begin(), frame.zValues.end(), float(iteration + 2));
+            path.setRangeFrame(frame);
+            QCOMPARE(path.polyData(), data);
+            QCOMPARE(data->GetPoints()->GetData()->GetVoidPointer(0), pointStorage);
+            QCOMPARE(data->GetPolys()->GetOffsetsArray()->GetVoidPointer(0), offsets);
+            QCOMPARE(data->GetPolys()->GetConnectivityArray()->GetVoidPointer(0), connectivity);
+            QCOMPARE(data->GetActualMemorySize(), memoryKiB);
+            QCOMPARE(data->GetNumberOfCells(), cellCount);
+            double last[3]{};
+            data->GetPoint(11'999'999, last);
+            QCOMPARE(last[0], 3999.0);
+            QCOMPARE(last[1], 2999.0);
+            QCOMPARE(last[2], double(iteration + 2));
+        }
+    }
+
     void invalidityChangesFullGridTopology()
     {
         SurfaceRenderPath path;

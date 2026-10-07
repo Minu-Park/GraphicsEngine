@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file ImageViewWidget.h
  * @brief QGraphicsView-based widget for the 2D fast path.
@@ -34,7 +36,7 @@ class LineProfileOverlayController;
  * @details The widget neither loads files nor computes analysis data; it
  *          handles view interaction and emits analysis requests.
  */
-class ImageViewWidget final : public QWidget
+class GRAPHICSENGINE_EXPORT ImageViewWidget final : public QWidget
 {
     Q_OBJECT
 

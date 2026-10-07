@@ -63,6 +63,7 @@ GraphicsEngineChrome::GraphicsEngineChrome(QWidget* parent)
 {
     buildActions();
     buildWidgets();
+    updateModeAvailability(false, false, false, false);
 }
 
 QToolBar* GraphicsEngineChrome::toolBar() const noexcept
@@ -150,7 +151,7 @@ void GraphicsEngineChrome::updateModeAvailability(const bool hasImage,
                                                   const bool hasSurface,
                                                   const bool hasPointCloud)
 {
-    if (m_hasImageMode == hasImage
+    if (m_modeAvailabilityInitialized && m_hasImageMode == hasImage
         && m_hasRangeMode == hasRange
         && m_hasSurfaceMode == hasSurface
         && m_hasPointCloudMode == hasPointCloud)
@@ -158,6 +159,7 @@ void GraphicsEngineChrome::updateModeAvailability(const bool hasImage,
         return;
     }
 
+    m_modeAvailabilityInitialized = true;
     m_hasImageMode = hasImage;
     m_hasRangeMode = hasRange;
     m_hasSurfaceMode = hasSurface;
@@ -174,6 +176,8 @@ void GraphicsEngineChrome::updateModeAvailability(const bool hasImage,
 
     const int availableCount = int(hasImage) + int(hasRange) + int(hasSurface) + int(hasPointCloud);
     m_statusModeButton->setEnabled(availableCount > 1);
+    m_statusModeButton->setVisible(availableCount > 1);
+    m_statusModeLabel->setVisible(availableCount <= 1);
 }
 
 void GraphicsEngineChrome::updateColorViewMenu(const ColorLayerModel model,
@@ -557,9 +561,8 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     m_statusZoomText = zoomText;
     m_statusFpsText = fpsText;
 
-    // The mode button itself shows the current state and opens the mode menu.
-    // Keeping that text on the button makes the control self-describing.
-    m_statusModeLabel->clear();
+    // A single mode is a label; multiple supported modes use the popup button.
+    m_statusModeLabel->setText(modeText);
     m_statusModeButton->setText(modeText.isEmpty() ? QString() : tr("%1").arg(modeText));
     m_statusViewButton->setText(viewText.isEmpty() ? QString() : tr("%1").arg(viewText));
     m_statusSummaryLabel->setText(summaryText);
@@ -568,8 +571,9 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     m_statusZoomLabel->setText(zoomText);
     m_statusFpsLabel->setText(fpsText);
 
-    m_statusModeLabel->setVisible(false);
-    m_statusModeButton->setVisible(!modeText.isEmpty());
+    const int availableCount = int(m_hasImageMode) + int(m_hasRangeMode) + int(m_hasSurfaceMode) + int(m_hasPointCloudMode);
+    m_statusModeLabel->setVisible(!modeText.isEmpty() && availableCount <= 1);
+    m_statusModeButton->setVisible(!modeText.isEmpty() && availableCount > 1);
     m_statusViewButton->setVisible(!viewText.isEmpty());
     m_statusSummaryLabel->setVisible(!summaryText.isEmpty());
     updateStatusPointerVisibility();
@@ -738,6 +742,7 @@ void GraphicsEngineChrome::buildWidgets()
 
     // Statusbar order is chosen so the mode popup stays at the far left and
     // hover/telemetry remain in the trailing permanent widgets.
+    m_statusBar->addWidget(m_statusModeLabel);
     m_statusBar->addWidget(m_statusModeButton);
     m_statusBar->addWidget(m_statusViewButton);
     m_statusBar->addWidget(m_statusSummaryLabel);

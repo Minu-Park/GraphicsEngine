@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/analysis/AnalysisTypes.h"
 #include "graphics/data/GraphicsRenderOptions.h"
@@ -26,7 +28,7 @@ class QTabBar;
 class ImageViewBackend;
 class ImageViewWidget;
 
-class MultiSourceImageBackend final : public QWidget
+class GRAPHICSENGINE_EXPORT MultiSourceImageBackend final : public QWidget
 {
     Q_OBJECT
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file AnalysisPanelManager.h
  * @brief Owns the embedded analysis panel and its data/visibility lifecycle.
@@ -19,7 +21,7 @@ class QWidget;
 class PlotViewWidget;
 class StatisticsTableWidget;
 
-class AnalysisPanelManager final : public QObject
+class GRAPHICSENGINE_EXPORT AnalysisPanelManager final : public QObject
 {
     Q_OBJECT
 
