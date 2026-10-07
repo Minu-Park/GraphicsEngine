@@ -19,6 +19,23 @@ class GraphicsSettingsPanelTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void scalarWindowControlsUseNativeBounds()
+    {
+        GraphicsDisplayOptions options; options.imageScalarAutoRange=false;
+        options.imageScalarMinimum=-200; options.imageScalarMaximum=2.5;
+        GraphicsSettingsPanel panel(options,{}, {},{});
+        auto* automatic=panel.findChild<QCheckBox*>("GraphicsSettingsImageScalarAuto");
+        auto* low=panel.findChild<QDoubleSpinBox*>("GraphicsSettingsImageScalarMinimum");
+        auto* high=panel.findChild<QDoubleSpinBox*>("GraphicsSettingsImageScalarMaximum");
+        QVERIFY(automatic && low && high); QVERIFY(!automatic->isChecked());
+        QCOMPARE(low->value(),-200.0); QCOMPARE(high->value(),2.5); QVERIFY(low->isEnabled());
+        QSignalSpy spy(&panel,&GraphicsSettingsPanel::settingsApplied);
+        low->setValue(-150); QVERIFY(!spy.isEmpty());
+        const auto changed=qvariant_cast<GraphicsDisplayOptions>(spy.last().at(0));
+        QCOMPARE(changed.imageScalarMinimum,-150.0); QVERIFY(!changed.imageScalarAutoRange);
+        automatic->setChecked(true); QVERIFY(!low->isEnabled()); QVERIFY(!high->isEnabled());
+    }
+
     void usesPanelShellContract()
     {
         GraphicsSettingsPanel panel({}, {}, {}, {});

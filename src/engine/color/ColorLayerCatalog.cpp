@@ -95,6 +95,9 @@ bool sameView(const ImageColorView& lhs, const ImageColorView& rhs) noexcept
         && lhs.mask == rhs.mask
         && lhs.monoSourceBits == rhs.monoSourceBits
         && lhs.monoWindowBits == rhs.monoWindowBits
-        && lhs.monoShift == rhs.monoShift;
+        && lhs.monoShift == rhs.monoShift
+        && lhs.scalarAutoRange == rhs.scalarAutoRange
+        && lhs.scalarMinimum == rhs.scalarMinimum
+        && lhs.scalarMaximum == rhs.scalarMaximum;
 }
 }

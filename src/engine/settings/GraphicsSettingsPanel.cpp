@@ -272,6 +272,9 @@ void GraphicsSettingsPanel::setOptions(
     setComboValue(m_rainbowRangeField, m_selectedRainbowRangeKey);
     populateRainbowRangeControls();
     m_rainbowFirstFrame->setChecked(m_displayOptions.rainbowRangeFirstFrame);
+    m_imageScalarAuto->setChecked(m_displayOptions.imageScalarAutoRange);
+    m_imageScalarMin->setValue(m_displayOptions.imageScalarMinimum);
+    m_imageScalarMax->setValue(m_displayOptions.imageScalarMaximum);
     populateMappingControls(m_displayOptions.colorOptions, m_colorMapping);
     setComboValue(m_surfaceShading, m_surfaceOptions.shadingMode);
     m_surfaceOpacity->setValue(m_surfaceOptions.opacity);
@@ -347,6 +350,30 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
                                            m_displayOptions.colorOptions,
                                            m_colorMapping,
                                            page));
+
+    auto* scalarSection=new QWidget(page);
+    scalarSection->setObjectName(QStringLiteral("GraphicsSettingsImageScalarRange"));
+    auto* scalarLayout=new QVBoxLayout(scalarSection);
+    auto* scalarTitle=new QLabel(tr("32-bit image display range"),scalarSection);
+    scalarTitle->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle")); scalarLayout->addWidget(scalarTitle);
+    auto* scalarForm=new QFormLayout(); configureFormLayout(scalarForm); scalarLayout->addLayout(scalarForm);
+    m_imageScalarAuto=new QCheckBox(tr("Automatic finite range"),scalarSection);
+    m_imageScalarAuto->setObjectName(QStringLiteral("GraphicsSettingsImageScalarAuto"));
+    m_imageScalarMin=createScalarSpinBox(scalarSection); m_imageScalarMax=createScalarSpinBox(scalarSection);
+    m_imageScalarMin->setRange(-1e38,1e38); m_imageScalarMax->setRange(-1e38,1e38);
+    m_imageScalarMin->setObjectName(QStringLiteral("GraphicsSettingsImageScalarMinimum"));
+    m_imageScalarMax->setObjectName(QStringLiteral("GraphicsSettingsImageScalarMaximum"));
+    scalarForm->addRow(m_imageScalarAuto); scalarForm->addRow(tr("Minimum"),m_imageScalarMin); scalarForm->addRow(tr("Maximum"),m_imageScalarMax);
+    m_imageScalarAuto->setChecked(m_displayOptions.imageScalarAutoRange);
+    m_imageScalarMin->setValue(m_displayOptions.imageScalarMinimum);
+    m_imageScalarMax->setValue(m_displayOptions.imageScalarMaximum);
+    connect(m_imageScalarAuto,&QCheckBox::toggled,this,[this](bool automatic) {
+        m_imageScalarMin->setEnabled(!automatic); m_imageScalarMax->setEnabled(!automatic); applySettings();
+    });
+    m_imageScalarMin->setEnabled(!m_displayOptions.imageScalarAutoRange); m_imageScalarMax->setEnabled(!m_displayOptions.imageScalarAutoRange);
+    connect(m_imageScalarMin,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double) { applySettings(); });
+    connect(m_imageScalarMax,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double) { applySettings(); });
+    layout->addWidget(scalarSection);
 
     auto* rainbowSection = new QWidget(page);
     rainbowSection->setObjectName(QStringLiteral("GraphicsSettingsRainbowRange"));
@@ -711,9 +738,14 @@ void GraphicsSettingsPanel::applySettings()
         return;
     }
 
+    if(!m_imageScalarAuto->isChecked() && m_imageScalarMin->value()>=m_imageScalarMax->value()) return;
+
     m_displayOptions.lengthDisplayUnit = comboValue(
         m_lengthDisplayUnit,
         GraphicsLengthDisplayUnit::Automatic);
+    m_displayOptions.imageScalarAutoRange=m_imageScalarAuto->isChecked();
+    m_displayOptions.imageScalarMinimum=m_imageScalarMin->value();
+    m_displayOptions.imageScalarMaximum=m_imageScalarMax->value();
     m_displayOptions.rainbowRangeMode = comboValue(
         m_rainbowRangeMode,
         GraphicsDisplayOptions::RainbowRangeMode::Automatic);

@@ -5,6 +5,7 @@
  * @brief Writes the full-resolution 2D image representation used by GraphicsEngine.
  */
 
+#include "engine/GraphicsImage.h"
 #include <QImage>
 #include <QString>
 #include <QStringList>
@@ -55,4 +56,6 @@ struct SaveResult
  *       their supported source precision without display-view transforms.
  */
 [[nodiscard]] SaveResult saveImage(const QImage& image, const QString& filePath);
+/** @brief Saves a native 32-bit scalar as TIFF without display conversion; other destinations are rejected. */
+[[nodiscard]] SaveResult saveImage(const GraphicsImage& image, const QString& filePath);
 }

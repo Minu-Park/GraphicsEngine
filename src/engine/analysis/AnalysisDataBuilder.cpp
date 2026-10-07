@@ -5,6 +5,7 @@
 #include <QPoint>
 #include <QRect>
 #include <QRgbaFloat>
+#include "engine/GraphicsImageScalar.h"
 
 #include <algorithm>
 #include <array>
@@ -1125,6 +1126,7 @@ struct NativeImageFormatInfo
         return std::numeric_limits<double>::quiet_NaN();
     }
 
+    if (graphicsImageHasWideScalar(image.pixelFormat)) return graphicsImageScalarAt(image,x,y);
     const NativeImageFormatInfo info = nativeImageFormatInfo(image.pixelFormat);
     if (info.componentBits <= 0)
     {
@@ -1242,7 +1244,8 @@ struct ImageAnalysisSource
     [[nodiscard]] bool hasFloatComponents() const noexcept
     {
         const auto* image = std::get_if<QImage>(&payload);
-        return image != nullptr && hasQImageFloatColorComponents(*image);
+        return image != nullptr ? hasQImageFloatColorComponents(*image)
+            : std::get<GraphicsImage>(payload).pixelFormat == GraphicsImagePixelFormat::Mono32Float;
     }
 
     /** @brief Returns the exact representable range used to construct histogram bins. */
@@ -1254,8 +1257,10 @@ struct ImageAnalysisSource
             return fixedHistogramRange(*image, channel);
         }
 
-        const NativeImageFormatInfo info = nativeImageFormatInfo(
-            std::get<GraphicsImage>(payload).pixelFormat);
+        const auto format = std::get<GraphicsImage>(payload).pixelFormat;
+        if (format == GraphicsImagePixelFormat::Mono32Float) return {0.0,1.0};
+        if (format == GraphicsImagePixelFormat::Mono32Signed) return {-2147483648.0,2147483647.0};
+        const NativeImageFormatInfo info = nativeImageFormatInfo(format);
         const int bits = nativeSampleBits(std::get<GraphicsImage>(payload), info);
         return {0.0, bits > 0 ? std::ldexp(1.0, bits) - 1.0 : 0.0};
     }
@@ -1286,7 +1291,7 @@ struct ImageAnalysisSource
     {
         return !hasQImageFloatColorComponents(*image);
     }
-    return true;
+    return !source.hasFloatComponents();
 }
 
 /** @brief Returns a dense exact code count when the representable domain is bounded. */

@@ -1,4 +1,14 @@
 #include "engine/GraphicsImageQtAdapter.h"
+#include "engine/GraphicsImageScalar.h"
+#include "engine/io/GraphicsInputFileLoader.h"
+#include "engine/io/GraphicsImageFileWriter.h"
+#include "engine/backends/NativeImageConversion.h"
+#include "engine/backends/ImageHoverSampler.h"
+#include "engine/analysis/AnalysisDataBuilder.h"
+#include <QtEndian>
+#include <cmath>
+#include <cstring>
+#include <limits>
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.h"
@@ -17,6 +27,45 @@
 
 namespace
 {
+template<class T> QByteArray sampleBytes(const std::vector<T>& values)
+{
+    QByteArray data;
+    for(const auto& value:values) {
+        if constexpr(sizeof(T)==4) { quint32 bits; std::memcpy(&bits,&value,4); bits=qToLittleEndian(bits); data.append(reinterpret_cast<const char*>(&bits),4); }
+        else { quint64 bits; std::memcpy(&bits,&value,8); bits=qToLittleEndian(bits); data.append(reinterpret_cast<const char*>(&bits),8); }
+    }
+    return data;
+}
+
+// Minimal TIFF fixture writer: all IFDs precede strips, making multipage/error tests independent of Qt plugins.
+bool writeScalarTiff(const QString& path,const QVector<QByteArray>& pages,const QVector<quint16>& depths,const QVector<quint16>& formats,
+                     quint16 orientation=1,bool bigEndian=false)
+{
+    QFile file(path); if(!file.open(QIODevice::WriteOnly)) return false;
+    QDataStream stream(&file); stream.setByteOrder(bigEndian?QDataStream::BigEndian:QDataStream::LittleEndian);
+    stream.writeRawData(bigEndian?"MM":"II",2); stream << quint16(42) << quint32(8);
+    constexpr quint32 directorySize=2+11*12+4;
+    quint32 strip=8+directorySize*pages.size();
+    for(int index=0;index<pages.size();++index) {
+        const auto entry=[&](quint16 tag,quint16 type,quint32 value) {
+            stream << tag << type << quint32(1);
+            if(type==3) stream << quint16(value) << quint16(0); else stream << value;
+        };
+        stream << quint16(11);
+        entry(256,4,4); entry(257,4,1); entry(258,3,depths[index]); entry(259,3,1);
+        entry(262,3,1); entry(273,4,strip); entry(274,3,orientation); entry(277,3,1);
+        entry(278,4,1); entry(279,4,pages[index].size()); entry(339,3,formats[index]);
+        stream << quint32(index+1<pages.size()?8+directorySize*(index+1):0);
+        strip+=pages[index].size();
+    }
+    for(int index=0;index<pages.size();++index) {
+        QByteArray data=pages[index];
+        if(bigEndian) for(int offset=0;offset<data.size();offset+=depths[index]/8) std::reverse(data.begin()+offset,data.begin()+offset+depths[index]/8);
+        stream.writeRawData(data.constData(),data.size());
+    }
+    return stream.status()==QDataStream::Ok;
+}
+
 RangeFrame makeRange()
 {
     RangeFrame frame;
@@ -60,6 +109,11 @@ class GraphicsSceneFileLoaderTests final : public QObject
 
 private slots:
     void loadsPointOnlyObj();
+    void floatTiffStackKeepsEveryResourceAndMeasurement();
+    void scalarTiffTypesAndByteOrderAreExact();
+    void unsupportedOrBrokenPageRejectsTheEntireFile();
+    void scalarWindowsUseFullSourceAndHoverOriginalValues();
+    void nativeTiffAndFrameRoundTripsKeepFloatBits();
     void loadsTrianglePly();
     void roundTripsGraphicsFrame();
     void roundTripsGraphicsFrameCombinations_data();
@@ -460,6 +514,105 @@ void GraphicsSceneFileLoaderTests::rejectsUnsupportedFile()
     const GraphicsFrameFileLoadResult result = GraphicsSceneFileLoader::load(path);
     QVERIFY(!result.succeeded());
     QCOMPARE(result.error, GraphicsSceneFileError::UnsupportedExtension);
+}
+
+
+void GraphicsSceneFileLoaderTests::floatTiffStackKeepsEveryResourceAndMeasurement()
+{
+    QTemporaryDir directory; const QString path=directory.filePath("stack.tif");
+    const auto first=sampleBytes<float>({-199.875F,2.125F,std::numeric_limits<float>::quiet_NaN(),1.0e30F});
+    const auto second=sampleBytes<float>({0.5F,4.75F,283.75F,454.25F});
+    QVERIFY(writeScalarTiff(path,{first,second},{32,32},{3,3}));
+    const auto loaded=GraphicsInputFileLoader::loadFrame(path);
+    QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic)); QVERIFY(loaded.frame.isValid());
+    QCOMPARE(loaded.frame.images.size(),std::size_t(2)); QVERIFY(loaded.frame.ranges.empty());
+    const auto& image=loaded.frame.images[0];
+    QCOMPARE(image.descriptor.id,std::string("image.0")); QCOMPARE(loaded.frame.images[1].descriptor.displayName,std::string("Image 2"));
+    QCOMPARE(image.descriptor.groupId,loaded.frame.images[1].descriptor.groupId);
+    QCOMPARE(image.payload.pixelFormat,GraphicsImagePixelFormat::Mono32Float);
+    QCOMPARE(graphicsImageScalarAt(image.payload,0,0),-199.875);
+    QVERIFY(std::isnan(graphicsImageScalarAt(image.payload,2,0)));
+    const auto scene=GraphicsSceneFileLoader::load(path);
+    QVERIFY(scene.succeeded()); QCOMPARE(scene.frame.images.size(),std::size_t(2)); QVERIFY(scene.frame.ranges.empty());
+    for(std::size_t i=0;i<2;++i) QCOMPARE(QByteArray(reinterpret_cast<const char*>(scene.frame.images[i].payload.data()),16),QByteArray(reinterpret_cast<const char*>(loaded.frame.images[i].payload.data()),16));
+    QVERIFY(GraphicsInputFileLoader::loadImage(path).isNull()); // A singular compatibility view cannot discard a page.
+    AnalysisRequest request; request.mode=AnalysisMode::Histogram; request.region.shape=AnalysisRegionShape::Rectangle;
+    request.region.center=QPointF(1.5,0.0); request.region.width=4; request.region.height=1;
+    const auto histogram=AnalysisDataBuilder::fromGraphicsImage(image.payload,request);
+    QCOMPARE(histogram.statistics.size(),1); QCOMPARE(histogram.statistics[0].count,std::uint64_t(3));
+    QCOMPARE(histogram.statistics[0].total,std::uint64_t(4)); QCOMPARE(histogram.statistics[0].minimum,-199.875);
+    QCOMPARE(histogram.statistics[0].maximum,static_cast<double>(1.0e30F));
+    QCOMPARE(histogram.series.size(),1); QVERIFY(histogram.series[0].hasObservedDomain);
+    QVERIFY(!histogram.series[0].hasIntegralSourceValues);
+}
+
+void GraphicsSceneFileLoaderTests::scalarTiffTypesAndByteOrderAreExact()
+{
+    QTemporaryDir directory;
+    const auto u=sampleBytes<std::uint32_t>({0U,16777217U,4000000000U,4294967295U});
+    const auto i=sampleBytes<std::int32_t>({-2147483647-1,-1,0,2147483647});
+    for(const bool bigEndian:{false,true}) {
+        const QString path=directory.filePath(bigEndian?"big.tif":"little.tif");
+        QVERIFY(writeScalarTiff(path,{u,i},{32,32},{1,2},1,bigEndian));
+        const auto loaded=GraphicsInputFileLoader::loadFrame(path); QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic));
+        QCOMPARE(loaded.frame.images[0].payload.pixelFormat,GraphicsImagePixelFormat::Mono32);
+        QCOMPARE(loaded.frame.images[1].payload.pixelFormat,GraphicsImagePixelFormat::Mono32Signed);
+        QCOMPARE(graphicsImageScalarAt(loaded.frame.images[0].payload,1,0),16777217.0);
+        QCOMPARE(graphicsImageScalarAt(loaded.frame.images[0].payload,3,0),4294967295.0);
+        QCOMPARE(graphicsImageScalarAt(loaded.frame.images[1].payload,0,0),-2147483648.0);
+        QCOMPARE(graphicsImageScalarAt(loaded.frame.images[1].payload,3,0),2147483647.0);
+    }
+    const QString path=directory.filePath("flipped.tif"); QVERIFY(writeScalarTiff(path,{u},{32},{1},2));
+    const auto flipped=GraphicsInputFileLoader::loadFrame(path); QVERIFY(flipped.succeeded());
+    QCOMPARE(graphicsImageScalarAt(flipped.frame.images[0].payload,0,0),4294967295.0);
+}
+
+void GraphicsSceneFileLoaderTests::unsupportedOrBrokenPageRejectsTheEntireFile()
+{
+    QTemporaryDir directory; const QString path=directory.filePath("unsupported.tif");
+    QVERIFY(writeScalarTiff(path,{sampleBytes<float>({1,2,3,4}),sampleBytes<double>({1,2,3,4})},{32,64},{3,3}));
+    auto result=GraphicsInputFileLoader::loadFrame(path);
+    QVERIFY(!result.succeeded()); QVERIFY(result.frame.images.empty()); QVERIFY(result.diagnostic.contains("page 2")); QVERIFY(result.diagnostic.contains("64"));
+    const QString broken=directory.filePath("broken.tif");
+    QVERIFY(writeScalarTiff(broken,{sampleBytes<float>({1,2,3,4}),sampleBytes<float>({1,2,3,4})},{32,32},{3,3}));
+    QFile file(broken); QVERIFY(file.open(QIODevice::ReadWrite)); QVERIFY(file.resize(file.size()-12)); file.close();
+    result=GraphicsInputFileLoader::loadFrame(broken); QVERIFY(!result.succeeded()); QVERIFY(result.frame.images.empty());
+}
+
+void GraphicsSceneFileLoaderTests::scalarWindowsUseFullSourceAndHoverOriginalValues()
+{
+    QTemporaryDir directory; const QString path=directory.filePath("window.tif");
+    QVERIFY(writeScalarTiff(path,{sampleBytes<float>({-10,0,10,std::numeric_limits<float>::infinity()})},{32},{3}));
+    const auto loaded=GraphicsInputFileLoader::loadFrame(path); QVERIFY(loaded.succeeded());
+    const auto& image=loaded.frame.images[0].payload; QImage buffer;
+    const auto display=NativeImageConversion::convertGraphicsImageToQImage(image,buffer,QSize());
+    QCOMPARE(display.pixelColor(0,0).value(),0); QCOMPARE(display.pixelColor(1,0).value(),128);
+    QCOMPARE(display.pixelColor(2,0).value(),255); QCOMPARE(display.pixelColor(3,0).value(),0);
+    const auto tile=NativeImageConversion::convertNativeTile(image,QRect(1,0,1,1),QSize(),{},0,1);
+    QCOMPARE(tile.pixelColor(0,0).value(),128); // Crop must not acquire its own range.
+    ImageColorView window; window.scalarAutoRange=false; window.scalarMinimum=-20; window.scalarMaximum=20;
+    const auto fixed=NativeImageConversion::convertGraphicsImageToQImage(image,buffer,QSize(),1,0x07,window);
+    QCOMPARE(fixed.pixelColor(0,0).value(),64); QCOMPARE(fixed.pixelColor(2,0).value(),191);
+    QVERIFY(ImageHoverSampler::nativeHoverText(image,QPoint(0,0)).contains("-10"));
+    QVERIFY(ImageHoverSampler::nativeHoverText(image,QPoint(3,0)).contains("--"));
+    RangeFrame range; range.width=2; range.height=1; range.zValues={1,std::numeric_limits<float>::quiet_NaN()};
+    QVERIFY(range.rangeSampleIsValid(0)); QVERIFY(!range.rangeSampleIsValid(1)); range.validMask={1,1}; QVERIFY(!range.rangeSampleIsValid(1));
+}
+
+void GraphicsSceneFileLoaderTests::nativeTiffAndFrameRoundTripsKeepFloatBits()
+{
+    QTemporaryDir directory; const QString path=directory.filePath("source.tif");
+    QVERIFY(writeScalarTiff(path,{sampleBytes<float>({-10,1.0e30F,std::numeric_limits<float>::quiet_NaN(),-0.0F}),sampleBytes<float>({1,2,3,4})},{32,32},{3,3}));
+    const auto source=GraphicsInputFileLoader::loadFrame(path); QVERIFY(source.succeeded());
+    const auto saved=GraphicsImageFileWriter::saveImage(source.frame.images[0].payload,directory.filePath(QString::fromUtf8("원본.tif")));
+    QVERIFY2(saved.success,qPrintable(saved.error)); const auto reread=GraphicsInputFileLoader::loadFrame(saved.filePath); QVERIFY(reread.succeeded());
+    QCOMPARE(QByteArray(reinterpret_cast<const char*>(reread.frame.images[0].payload.data()),16),QByteArray(reinterpret_cast<const char*>(source.frame.images[0].payload.data()),16));
+    QVERIFY(!GraphicsImageFileWriter::saveImage(source.frame.images[0].payload,directory.filePath("bad.png")).success);
+    const auto frameSave=GraphicsSceneFileIO::saveGraphicsFrame(source.frame,directory.filePath("stack.gfd")); QVERIFY(frameSave.success);
+    const auto frameRead=GraphicsSceneFileIO::loadGraphicsFrame(frameSave.filePath); QVERIFY(frameRead.succeeded()); QCOMPARE(frameRead.frame.images.size(),std::size_t(2));
+    QCOMPARE(frameRead.frame.images[0].payload.pixelFormat,GraphicsImagePixelFormat::Mono32Float);
+    QCOMPARE(frameRead.frame.images[0].descriptor.groupId,source.frame.images[0].descriptor.groupId);
+    QCOMPARE(QByteArray(reinterpret_cast<const char*>(frameRead.frame.images[0].payload.data()),16),QByteArray(reinterpret_cast<const char*>(source.frame.images[0].payload.data()),16));
 }
 
 QTEST_MAIN(GraphicsSceneFileLoaderTests)
