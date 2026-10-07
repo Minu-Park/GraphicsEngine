@@ -1,6 +1,7 @@
 #include "graphics/plot/PlotViewWidget.h"
 
 #include <QComboBox>
+#include <QCheckBox>
 #include <QDoubleSpinBox>
 #include <QLabel>
 #include <QToolButton>
@@ -24,6 +25,182 @@ class PlotViewWidgetTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void liveToggleUsesOverlayWithoutMovingPlot()
+    {
+        PlotViewWidget widget;
+        widget.resize(800, 360);
+        const auto original = widget.layoutMetrics().plotRect;
+        auto* toggle = widget.findChild<QCheckBox*>(QStringLiteral("PlotViewLiveToggle"));
+        QVERIFY(toggle);
+        QSignalSpy modeSpy(&widget, &PlotViewWidget::liveModeRequested);
+        widget.setLiveControlVisible(true);
+        widget.setLiveControlState(false, true);
+        widget.show();
+        QCoreApplication::processEvents();
+        QVERIFY(toggle->isVisible());
+        QCOMPARE(widget.layoutMetrics().plotRect, original);
+        QVERIFY(widget.layoutMetrics().actionGroupRect.contains(toggle->geometry()));
+        QVERIFY(widget.layoutMetrics().liveToggleRect.right() < widget.layoutMetrics().inspectModeRect.left());
+        const qreal anchor = widget.layoutMetrics().fitRect.right();
+        toggle->click();
+        QCOMPARE(modeSpy.count(), 1);
+        QCOMPARE(modeSpy.takeFirst().at(0).toBool(), true);
+        widget.setLiveControlState(true, false);
+        QCOMPARE(widget.layoutMetrics().fitRect.right(), anchor);
+        QVERIFY(toggle->isChecked());
+        QVERIFY(!toggle->isEnabled());
+        widget.setLiveControlVisible(false);
+        QVERIFY(toggle->isHidden());
+        QCOMPARE(widget.layoutMetrics().plotRect, original);
+    }
+
+    void projectionAxisButtonsShareActionOverlayAndUseArrowCursor()
+    {
+        PlotViewWidget widget;
+        widget.resize(900, 420);
+        AnalysisData data;
+        data.mode = AnalysisMode::ProjectionProfile;
+        AnalysisSeries horizontal;
+        horizontal.name = QStringLiteral("Gray X");
+        horizontal.role = AnalysisSeriesRole::ProjectionX;
+        horizontal.x = {0.0, 1.0};
+        horizontal.y = {1.0, 2.0};
+        AnalysisSeries vertical = horizontal;
+        vertical.name = QStringLiteral("Gray Y");
+        vertical.role = AnalysisSeriesRole::ProjectionY;
+        data.series = {horizontal, vertical};
+        widget.setAnalysisData(data);
+        widget.setLiveControlVisible(true);
+        widget.setLiveControlState(false, true);
+        widget.show();
+        QCoreApplication::processEvents();
+
+        auto* const xButton = widget.findChild<QToolButton*>(
+            QStringLiteral("PlotViewProjectionXAxisButton"));
+        auto* const yButton = widget.findChild<QToolButton*>(
+            QStringLiteral("PlotViewProjectionYAxisButton"));
+        auto* const liveToggle = widget.findChild<QCheckBox*>(
+            QStringLiteral("PlotViewLiveToggle"));
+        QVERIFY(xButton);
+        QVERIFY(yButton);
+        QVERIFY(liveToggle);
+        QVERIFY(xButton->isVisible());
+        QVERIFY(yButton->isVisible());
+        QVERIFY(xButton->isCheckable());
+        QVERIFY(yButton->isCheckable());
+        QVERIFY(xButton->isChecked());
+        QVERIFY(!yButton->isChecked());
+        QCOMPARE(xButton->cursor().shape(), Qt::ArrowCursor);
+        QCOMPARE(yButton->cursor().shape(), Qt::ArrowCursor);
+        QCOMPARE(liveToggle->cursor().shape(), Qt::ArrowCursor);
+        QCOMPARE(xButton->property("plotActionRole").toString(), QStringLiteral("action"));
+        QCOMPARE(yButton->property("plotActionRole").toString(), QStringLiteral("action"));
+
+        const PlotViewWidget::LayoutMetrics layout = widget.layoutMetrics();
+        QVERIFY(layout.actionGroupRect.contains(layout.projectionXRect));
+        QVERIFY(layout.actionGroupRect.contains(layout.projectionYRect));
+        QVERIFY(layout.actionGroupRect.contains(layout.liveToggleRect));
+        QVERIFY(layout.actionGroupRect.contains(layout.inspectModeRect));
+        QCOMPARE(xButton->geometry(), layout.projectionXRect.toAlignedRect());
+        QCOMPARE(yButton->geometry(), layout.projectionYRect.toAlignedRect());
+        QVERIFY(layout.projectionXRect.right() < layout.liveToggleRect.left());
+        QCOMPARE(layout.fitRect.right(), layout.actionGroupRect.right() - 5.0);
+
+        widget.updateHover(layout.plotRect.center().toPoint());
+        QCOMPARE(widget.cursor().shape(), Qt::CrossCursor);
+        QTest::mouseClick(yButton, Qt::LeftButton);
+        QCOMPARE(widget.m_projectionAxis, Qt::Vertical);
+        QVERIFY(yButton->isChecked());
+        QVERIFY(!xButton->isChecked());
+        QVERIFY(!widget.m_pinnedInspectX.has_value());
+        QCOMPARE(widget.cursor().shape(), Qt::CrossCursor);
+
+        widget.refreshAnalysisData(data);
+        QVERIFY(yButton->isChecked());
+        QVERIFY(!xButton->isChecked());
+
+        QTest::mouseClick(xButton, Qt::LeftButton);
+        QCOMPARE(widget.m_projectionAxis, Qt::Horizontal);
+        QVERIFY(xButton->isChecked());
+        QVERIFY(!yButton->isChecked());
+
+        QTest::mouseClick(yButton, Qt::LeftButton);
+        widget.setAnalysisData(data);
+        QVERIFY(xButton->isChecked());
+        QVERIFY(!yButton->isChecked());
+
+        widget.setInteractionMode(PlotViewWidget::InteractionMode::IntervalCompare);
+        widget.updateHover(widget.layoutMetrics().projectionXRect.center().toPoint());
+        QCOMPARE(widget.cursor().shape(), Qt::ArrowCursor);
+        widget.updateHover(widget.layoutMetrics().plotRect.center().toPoint());
+        QCOMPARE(widget.cursor().shape(), Qt::IBeamCursor);
+    }
+
+    void sameToolRefreshKeepsProjectionSelectionsZoomAndActiveDrag()
+    {
+        PlotViewWidget widget;
+        widget.resize(800, 360);
+        AnalysisData data;
+        data.mode = AnalysisMode::ProjectionProfile;
+        data.region.sourceId = QStringLiteral("live");
+        data.region.id = 1;
+        AnalysisSeries horizontal;
+        horizontal.role = AnalysisSeriesRole::ProjectionX;
+        horizontal.x = {0.0, 1.0, 2.0};
+        horizontal.y = {2.0, 4.0, 6.0};
+        AnalysisSeries vertical = horizontal;
+        vertical.role = AnalysisSeriesRole::ProjectionY;
+        data.series = {horizontal, vertical};
+        widget.setAnalysisData(data);
+        widget.m_pinnedInspectX = 0.5;
+        widget.m_rangeSelections = {{0.0, 1.0}};
+        widget.setProjectionAxis(Qt::Vertical);
+        widget.m_pinnedInspectX = 1.5;
+        widget.m_rangeSelections = {{1.0, 2.0}};
+        widget.setViewRange({0.5, 1.8, 0.0, 20.0, true});
+        widget.m_rangeDragActive = true;
+        widget.m_rangeDragStartX = 0.5;
+        widget.m_rangeDragCurrentX = 1.5;
+        data.series[1].y = {10.0, 20.0, 30.0};
+        widget.refreshAnalysisData(data);
+        QCOMPARE(widget.m_projectionAxis, Qt::Vertical);
+        QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(1.5));
+        QCOMPARE(widget.m_rangeSelections.front().minX, 1.0);
+        QVERIFY(widget.m_rangeDragActive);
+        QCOMPARE(widget.m_rangeDragCurrentX, std::optional<double>(1.5));
+        QCOMPARE(widget.axisRange().minX, 0.5);
+        QCOMPARE(widget.axisRange().maxX, 1.8);
+        QCOMPARE(*widget.activeSeriesMeans().front(), 20.0);
+        widget.setProjectionAxis(Qt::Horizontal);
+        QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(0.5));
+        QCOMPARE(widget.m_rangeSelections.front().minX, 0.0);
+    }
+
+    void changedFieldRefreshResetsSelections()
+    {
+        PlotViewWidget widget;
+        AnalysisData data;
+        data.mode = AnalysisMode::LineProfile;
+        AnalysisSeries series;
+        series.field = {"depth", "Depth", "mm", MeasurementValueDomain::Calibrated,
+                        MeasurementSampleKind::GridSample, 32};
+        series.x = {0.0, 1.0};
+        series.y = {1.0, 2.0};
+        data.series = {series};
+        widget.setAnalysisData(data);
+        widget.m_pinnedInspectX = 0.5;
+        widget.m_rangeSelections = {{0.0, 1.0}};
+        widget.setViewRange({0.2, 0.8, 0.0, 4.0, true});
+        widget.m_manualYRangeActive = true;
+        data.series[0].field.unitSymbol = "px";
+        data.series[0].field.domain = MeasurementValueDomain::Native;
+        widget.refreshAnalysisData(data);
+        QVERIFY(!widget.m_pinnedInspectX.has_value());
+        QVERIFY(widget.m_rangeSelections.isEmpty());
+        QVERIFY(!widget.m_viewRangeActive);
+        QVERIFY(!widget.m_manualYRangeActive);
+    }
+
     void histogramXAxisHoverPaintsPanelAndLeavesOtherPlotsUnchanged()
     {
         PlotViewWidget widget;
@@ -769,8 +946,8 @@ private slots:
             QCOMPARE(readout->geometry().right(), qRound(layout.actionGroupRect.right()) - 1);
             if (projection)
             {
-                QVERIFY(layout.projectionXRect.right() < layout.actionGroupRect.left());
-                QVERIFY(layout.projectionYRect.right() < layout.actionGroupRect.left());
+                QVERIFY(layout.actionGroupRect.contains(layout.projectionXRect));
+                QVERIFY(layout.actionGroupRect.contains(layout.projectionYRect));
             }
         };
 

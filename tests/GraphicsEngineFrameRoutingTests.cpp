@@ -1,4 +1,5 @@
 #include "engine/GraphicsEngine.h"
+#include "engine/analysis/AnalysisPanelManager.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/GraphicsImageScalar.h"
 #include <limits>
@@ -8,6 +9,8 @@
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/settings/GraphicsSettingsPanel.h"
 #include "graphics/image/ImageViewWidget.h"
+#include "graphics/plot/PlotViewWidget.h"
+#include "graphics/plot/StatisticsTableWidget.h"
 #include "graphics/vtk/VtkViewWidget.h"
 #include <vtkPolyData.h>
 #include <vtkPointData.h>
@@ -23,10 +26,12 @@
 #include <QAction>
 #include <QMenu>
 #include <QSignalSpy>
+#include <QPointer>
 #include <QDir>
 #include <QOpenGLContext>
 #include <QCheckBox>
 #include <QScrollArea>
+#include <QTableWidget>
 #include <QVTKOpenGLNativeWidget.h>
 #include <vtkGenericOpenGLRenderWindow.h>
 #include <QtTest/QtTest>
@@ -171,6 +176,9 @@ private slots:
     void emptyChromeHasNoInteractiveModes();
     void orderedOverloadShutdownCancelsEveryAdmittedInput();
     void analysisResultRetainsSnapshotAfterReplacementAndClear();
+    void liveFullImageMeasurementUsesCurrentGeometryWithoutGrowingResultHistory();
+    void liveHistogramRetainsBindingAcrossAllInvalidRangeFrames();
+    void destroyingEngineWithLivePlotsAndMeasureRowsDisconnectsChildCallbacks();
     void first3DTransitionsReusePreinitializedRenderChild();
 };
 
@@ -1249,14 +1257,17 @@ void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
         {2U, "input-3", "Input 3"}}));
     for (const int index : {2, 0, 1})
     {
+        const QString sourceId = QStringLiteral("input-%1").arg(index + 1);
+        const std::uint64_t previousGeneration = engine.measurementGeneration(sourceId);
         QImage image(2, 2, QImage::Format_RGB888);
         image.fill(QColor::fromHsv(index * 80, 255, 255));
         GraphicsFrame frame;
         frame.addImage("image", graphicsImageFromQImage(image), "Image");
         QVERIFY(engine.setPreviewSourceFrame(
-            QStringLiteral("input-%1").arg(index + 1),
+            sourceId,
             QStringLiteral("Input %1").arg(index + 1),
             frame));
+        QVERIFY(engine.measurementGeneration(sourceId) > previousGeneration);
     }
 
     auto* tabs = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
@@ -1577,6 +1588,191 @@ void GraphicsEngineFrameRoutingTests::analysisResultRetainsSnapshotAfterReplacem
     QCOMPARE(result->plotDataset.get(), dataset.get());
     QCOMPARE(result->sampleCounts.valid, counts.valid);
     QCOMPARE(result->state, AnalysisResultState::Ready);
+}
+
+void GraphicsEngineFrameRoutingTests::liveFullImageMeasurementUsesCurrentGeometryWithoutGrowingResultHistory()
+{
+    GraphicsEngine engine;
+    const auto imageFrame = [](const int width, const int height, const int value)
+    {
+        QImage pixels(width, height, QImage::Format_Grayscale8);
+        pixels.fill(static_cast<uchar>(value));
+        GraphicsFrame frame;
+        frame.addImage("image", graphicsImageFromQImage(pixels), "Image");
+        return frame;
+    };
+    engine.setFrame(imageFrame(4, 4, 10));
+
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Measure;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.center = QPointF(1.5, 1.5);
+    request.region.width = 4.0;
+    request.region.height = 4.0;
+    engine.showAnalysisFromRequest(request);
+
+    auto* const manager = engine.m_analysisPanelManager;
+    QVERIFY(manager != nullptr);
+    StatisticsTableWidget* statistics = nullptr;
+    QTRY_VERIFY((statistics = manager->widget()->findChild<StatisticsTableWidget*>()) != nullptr);
+    QVERIFY(statistics != nullptr);
+    auto* const table = statistics->findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
+    QVERIFY(table != nullptr);
+    QTRY_COMPARE(table->rowCount(), 1);
+    QCOMPARE(engine.m_analysisResultStore.size(), 1);
+    QVERIFY(!engine.m_liveAnalysisBindings.isEmpty());
+    const auto initialResult = engine.m_analysisResultStore.results().front();
+    QVERIFY(initialResult != nullptr && initialResult->compatibilityData != nullptr);
+    const double retainedMean = initialResult->compatibilityData->statistics.front().mean;
+
+    int meanColumn = -1;
+    for (int column = 0; column < table->columnCount(); ++column)
+        if (table->horizontalHeaderItem(column) != nullptr
+            && table->horizontalHeaderItem(column)->text() == QStringLiteral("Mean")) meanColumn = column;
+    QVERIFY(meanColumn >= 0);
+    const double displayedInitialMean = table->item(0, meanColumn)->text().toDouble();
+    QCOMPARE(displayedInitialMean, 10.0);
+
+    auto* const liveCell = table->cellWidget(0, 0);
+    auto* const liveToggle = liveCell == nullptr ? nullptr
+        : liveCell->findChild<QCheckBox*>(QStringLiteral("AnalysisStatisticsLiveToggle"));
+    QVERIFY(liveToggle != nullptr);
+    liveToggle->click();
+    QVERIFY(statistics->liveModeState(0));
+
+    engine.setFrame(imageFrame(6, 3, 50));
+    QCOMPARE(table->item(0, meanColumn)->text().toDouble(), 50.0);
+    QCOMPARE(engine.m_liveAnalysisBindings.front().displayedRequest.region.width, 6.0);
+    QCOMPARE(engine.m_liveAnalysisBindings.front().displayedRequest.region.height, 3.0);
+    QCOMPARE(engine.m_analysisResultStore.size(), 1);
+    QCOMPARE(initialResult->compatibilityData->statistics.front().mean, retainedMean);
+
+    const std::uint64_t frozenGeneration = engine.m_liveAnalysisBindings.front().displayedGeneration;
+    liveToggle->click();
+    QVERIFY(!statistics->liveModeState(0));
+    engine.setFrame(imageFrame(9, 2, 90));
+    QCOMPARE(engine.m_liveAnalysisBindings.front().displayedGeneration, frozenGeneration);
+    QCOMPARE(table->item(0, meanColumn)->text().toDouble(), 50.0);
+    QCOMPARE(engine.m_analysisResultStore.size(), 1);
+
+    engine.clearData();
+    engine.setFrame(imageFrame(9, 2, 90));
+    QVERIFY(!liveToggle->isEnabled());
+    QVERIFY(!statistics->liveModeState(0));
+    QCOMPARE(engine.m_analysisResultStore.size(), 1);
+}
+
+void GraphicsEngineFrameRoutingTests::liveHistogramRetainsBindingAcrossAllInvalidRangeFrames()
+{
+    GraphicsEngine engine;
+    engine.setFrame(rangeFrameWith(makeRange()));
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Histogram;
+    request.sourceKind = AnalysisSourceKind::RangeFrame;
+    request.rangeChannel = RangeFrameChannel::Range;
+    request.region.sourceId = QStringLiteral("range");
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.center = QPointF(0.5, 0.5);
+    request.region.width = 2.0;
+    request.region.height = 2.0;
+    engine.showAnalysisFromRequest(request);
+
+    auto* const manager = engine.m_analysisPanelManager;
+    QVERIFY(manager != nullptr);
+    PlotViewWidget* plot = nullptr;
+    QTRY_VERIFY((plot = manager->widget()->findChild<PlotViewWidget*>()) != nullptr);
+    QTRY_VERIFY(!engine.m_liveAnalysisBindings.empty());
+    QCOMPARE(engine.m_analysisResultStore.size(), 1);
+    auto* const liveToggle = plot->findChild<QCheckBox*>(QStringLiteral("PlotViewLiveToggle"));
+    QVERIFY(liveToggle != nullptr);
+    liveToggle->click();
+    QVERIFY(engine.m_liveAnalysisBindings.front().live);
+    QVERIFY(!plot->analysisData().series.isEmpty());
+
+    RangeFrame invalid = makeRange();
+    std::fill(invalid.zValues.begin(), invalid.zValues.end(), std::numeric_limits<float>::quiet_NaN());
+    engine.setFrame(rangeFrameWith(std::move(invalid)));
+    QVERIFY(engine.m_liveAnalysisBindings.front().live);
+    QVERIFY(plot->analysisData().series.isEmpty());
+    QVERIFY(!plot->analysisData().statistics.isEmpty());
+    QCOMPARE(plot->analysisData().statistics.front().count, std::uint64_t(0));
+    QCOMPARE(engine.m_analysisResultStore.size(), 1);
+
+    RangeFrame valid = makeRange();
+    valid.zValues = {8.0F, 9.0F, 10.0F, 11.0F};
+    engine.setFrame(rangeFrameWith(std::move(valid)));
+    QVERIFY(engine.m_liveAnalysisBindings.front().live);
+    QVERIFY(!plot->analysisData().series.isEmpty());
+    QCOMPARE(engine.m_analysisResultStore.size(), 1);
+}
+
+void GraphicsEngineFrameRoutingTests::destroyingEngineWithLivePlotsAndMeasureRowsDisconnectsChildCallbacks()
+{
+    auto* const engine = new GraphicsEngine();
+    engine->resize(900, 600);
+    engine->show();
+    QImage pixels(4, 4, QImage::Format_Grayscale8);
+    pixels.fill(37);
+    GraphicsFrame frame;
+    frame.addImage("image", graphicsImageFromQImage(pixels), "Image");
+    engine->setFrame(frame);
+
+    AnalysisRequest histogram;
+    histogram.mode = AnalysisMode::Histogram;
+    histogram.region.shape = AnalysisRegionShape::Rectangle;
+    histogram.region.center = QPointF(1.5, 1.5);
+    histogram.region.width = 4.0;
+    histogram.region.height = 4.0;
+    engine->showAnalysisFromRequest(histogram);
+
+    AnalysisRequest projection = histogram;
+    projection.mode = AnalysisMode::ProjectionProfile;
+    engine->showAnalysisFromRequest(projection);
+
+    AnalysisRequest measure = histogram;
+    measure.mode = AnalysisMode::Measure;
+    engine->showAnalysisFromRequest(measure);
+
+    QTRY_VERIFY(engine->findChildren<PlotViewWidget*>().size() >= 2);
+    QTRY_VERIFY(std::count_if(engine->m_liveAnalysisBindings.cbegin(),
+                              engine->m_liveAnalysisBindings.cend(),
+                              [](const GraphicsEngine::LiveAnalysisBinding& binding)
+                              { return binding.statisticsRow < 0 && !binding.plot.isNull(); }) >= 2);
+    QTRY_VERIFY(std::any_of(engine->m_liveAnalysisBindings.cbegin(),
+                            engine->m_liveAnalysisBindings.cend(),
+                            [](const GraphicsEngine::LiveAnalysisBinding& binding)
+                            { return binding.statisticsRow >= 0; }));
+
+    const auto plots = engine->findChildren<PlotViewWidget*>();
+    QVector<QPointer<PlotViewWidget>> plotGuards;
+    int livePlotCount = 0;
+    for (PlotViewWidget* plot : plots)
+    {
+        plotGuards.push_back(plot);
+        QCheckBox* const toggle = plot->findChild<QCheckBox*>(QStringLiteral("PlotViewLiveToggle"));
+        QVERIFY(toggle != nullptr);
+        toggle->click();
+        livePlotCount += toggle->isChecked() ? 1 : 0;
+    }
+    QVERIFY(livePlotCount >= 1);
+
+    auto* const statistics = engine->m_analysisPanelManager->widget()->findChild<StatisticsTableWidget*>();
+    QVERIFY(statistics != nullptr);
+    QTableWidget* const statisticsTable = statistics->findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
+    QVERIFY(statisticsTable != nullptr);
+    QTRY_COMPARE(statisticsTable->rowCount(), 1);
+    QWidget* const liveCell = statisticsTable->cellWidget(0, 0);
+    QCheckBox* const statisticsToggle = liveCell != nullptr
+        ? liveCell->findChild<QCheckBox*>(QStringLiteral("AnalysisStatisticsLiveToggle")) : nullptr;
+    QVERIFY(statisticsToggle != nullptr);
+    statisticsToggle->click();
+    QVERIFY(statistics->liveModeState(0));
+
+    delete engine;
+    for (const QPointer<PlotViewWidget>& plotGuard : plotGuards)
+    {
+        QVERIFY(plotGuard.isNull());
+    }
 }
 
 void GraphicsEngineFrameRoutingTests::first3DTransitionsReusePreinitializedRenderChild()

@@ -13,6 +13,7 @@
 #include "engine/GraphicsImage.h"
 #include "engine/GraphicsMessageBox.h"
 #include "engine/GraphicsPresentation.h"
+#include "LiveMeasurementScenario.h"
 
 #ifdef GRAPHICSENGINE_LIVE_HARNESS_HAS_RESOURCES
 #include "Chrome/ThemedFileDialog.h"
@@ -24,7 +25,9 @@
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMainWindow>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -83,6 +86,8 @@ constexpr FormatScenario kFormatScenarios[] = {
 enum class Scenario
 {
     None,
+    /** Small native Mono8 stream for interactive ROI/measurement checks. */
+    Measurement,
     Format,
     MultiSource,
     /** GE-47/GE-33: range resources grow and shrink; auxiliary fields carry masked stripes. */
@@ -326,22 +331,28 @@ void paintFormat(GraphicsImage& image, const std::uint64_t index)
 }
 }
 
-class GraphicsEngineLiveHarness final : public QWidget
+class GraphicsEngineLiveHarness final : public QMainWindow
 {
 public:
     explicit GraphicsEngineLiveHarness(QWidget* parent = nullptr)
-        : QWidget(parent)
+        : QMainWindow(parent)
         , m_engine(new GraphicsEngine(this))
     {
         setWindowTitle(QStringLiteral("GraphicsEngine live harness"));
-        auto* root = new QHBoxLayout(this);
+        auto* content = new QWidget(this);
+        setCentralWidget(content);
+        auto* root = new QHBoxLayout(content);
         root->setContentsMargins(8, 8, 8, 8);
         root->addWidget(m_engine, 1);
+        m_measurements = new LiveMeasurementScenario(m_engine, this);
 
         auto* panel = new QWidget(this);
         panel->setFixedWidth(280);
         auto* side = new QVBoxLayout(panel);
         side->addWidget(new QLabel(QStringLiteral("Scenarios"), panel));
+        m_measurementButton = new QPushButton(QStringLiteral("Measurement stream"), panel);
+        side->addWidget(m_measurementButton);
+        connect(m_measurementButton, &QPushButton::clicked, this, [this]() { start(Scenario::Measurement); });
 
         m_formatCombo = new QComboBox(panel);
         for (int index = 0; index < static_cast<int>(std::size(kFormatScenarios)); ++index)
@@ -392,11 +403,14 @@ public:
                 "ingress outcome (presented, skipped, coalesced, stale, cancelled)."),
             panel);
         help->setWordWrap(true);
-        side->addWidget(help);
+        auto* helpScroll = new QScrollArea(panel);
+        helpScroll->setWidgetResizable(true);
+        helpScroll->setFrameShape(QFrame::NoFrame);
+        helpScroll->setWidget(help);
+        side->addWidget(helpScroll, 1);
         m_status = new QLabel(QStringLiteral("Idle"), panel);
         m_status->setWordWrap(true);
         side->addWidget(m_status);
-        side->addStretch(1);
         root->addWidget(panel);
 
         connect(m_formatButton, &QPushButton::clicked, this, [this]()
@@ -440,6 +454,15 @@ public:
         m_statusTimer.start();
     }
 
+    /** Starts measurement input in this harness, optionally seeding native ROI actions. */
+    void startMeasurements(bool seed)
+    {
+        m_seedMeasurements = seed;
+        start(Scenario::Measurement);
+    }
+
+    void runMeasurementSmoke(const QString& directory) { m_measurements->runSmoke(directory); }
+
     ~GraphicsEngineLiveHarness() override
     {
         m_stop.store(true);
@@ -451,6 +474,8 @@ public:
                 m_worker.join();
             }
         }
+        delete m_measurements;
+        m_measurements = nullptr;
     }
 
 private:
@@ -469,6 +494,8 @@ private:
         m_slowSubmitted.store(0);
         m_rangeSourceCount.store(0);
         m_engine->resetPresentationStats();
+        m_measurements->setEnabled(scenario == Scenario::Measurement, m_seedMeasurements);
+        m_seedMeasurements = false;
         const FormatScenario& selected =
             kFormatScenarios[std::clamp(m_formatCombo->currentData().toInt(),
                                         0,
@@ -479,6 +506,10 @@ private:
         bool sourcesAccepted = true;
         switch (scenario)
         {
+        case Scenario::Measurement:
+            m_engine->clearData();
+            sourcesAccepted = m_engine->setSources({{0U, "measurement", "Mono8 measurement"}});
+            break;
         case Scenario::Format:
             sourcesAccepted = m_engine->setSources({{0U, "format", m_formatName.toStdString()}});
             break;
@@ -521,6 +552,9 @@ private:
         {
             switch (scenario)
             {
+            case Scenario::Measurement:
+                runMeasurements();
+                break;
             case Scenario::Format:
                 runFormat(m_format, m_formatName);
                 break;
@@ -567,6 +601,7 @@ private:
 
     void setRunning(const bool running)
     {
+        m_measurementButton->setEnabled(!running);
         m_formatCombo->setEnabled(!running);
         m_formatButton->setEnabled(!running);
         m_multiButton->setEnabled(!running);
@@ -576,6 +611,25 @@ private:
         m_largeRangeButton->setEnabled(!running);
         m_fairnessButton->setEnabled(!running);
         m_stopButton->setEnabled(running);
+    }
+
+    void runMeasurements()
+    {
+        std::uint64_t index = 0;
+        while (!m_stop.load())
+        {
+            auto image = makeImage(GraphicsImagePixelFormat::Mono8, 640, 360);
+            paintFormat(image, index);
+            GraphicsPresentationFrame presentation;
+            presentation.sourceId = "measurement";
+            presentation.frameSequence = ++index;
+            presentation.payload.metadata.frameIndex = index;
+            presentation.payload.metadata.frameId = std::to_string(index);
+            presentation.payload.addImage("image", std::move(image), "Mono8 measurement");
+            m_submitted.fetch_add(1);
+            if (!m_engine->submitPresentation(std::move(presentation), GraphicsPresentationPolicy::Strict)) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
     }
 
     void runRangeSources()
@@ -821,11 +875,21 @@ private:
             m_status->setText(QStringLiteral("Idle"));
             return;
         }
+        if (m_scenario == Scenario::Measurement)
+        {
+            const bool running = !m_stop.load() && !m_threadDone.load();
+            m_status->setText(QStringLiteral("Mono8 measurement · 640×360\n%1")
+                .arg(running ? QStringLiteral("Running") : QStringLiteral("Stopped")));
+            return;
+        }
         const GraphicsPresentationStats stats = m_engine->presentationStats();
         QString name;
         QString detail;
         switch (m_scenario)
         {
+        case Scenario::Measurement:
+            name = QStringLiteral("Mono8 measurement 640×360");
+            break;
         case Scenario::Format:
             name = QStringLiteral("%1 %2×%3").arg(m_formatName).arg(kFormatWidth).arg(kFormatHeight);
             break;
@@ -872,6 +936,9 @@ private:
     }
 
     GraphicsEngine* m_engine = nullptr;
+    LiveMeasurementScenario* m_measurements = nullptr;
+    QPushButton* m_measurementButton = nullptr;
+    bool m_seedMeasurements = false;
     QComboBox* m_formatCombo = nullptr;
     QPushButton* m_formatButton = nullptr;
     QPushButton* m_multiButton = nullptr;
@@ -900,8 +967,8 @@ private:
 
 int main(int argc, char* argv[])
 {
-    QApplication application(argc, argv);
     GraphicsEngine::installDefaultSurfaceFormat();
+    QApplication application(argc, argv);
 #ifdef GRAPHICSENGINE_LIVE_HARNESS_HAS_RESOURCES
     Resources::installResources(application);
     GraphicsEngineFileDialog::Presenter fileDialogPresenter;
@@ -929,5 +996,16 @@ int main(int argc, char* argv[])
     GraphicsEngineLiveHarness harness;
     harness.resize(1280, 800);
     harness.show();
+    const int scenarioIndex = application.arguments().indexOf(QStringLiteral("--scenario"));
+    if (scenarioIndex >= 0 && application.arguments().value(scenarioIndex + 1) == QStringLiteral("measurement"))
+    {
+        harness.startMeasurements(application.arguments().contains(QStringLiteral("--seed-rois")));
+        if (application.arguments().contains(QStringLiteral("--measurement-smoke")))
+        {
+            const int captureIndex = application.arguments().indexOf(QStringLiteral("--capture-dir"));
+            harness.runMeasurementSmoke(captureIndex >= 0
+                ? application.arguments().value(captureIndex + 1) : QStringLiteral("live-harness-captures"));
+        }
+    }
     return application.exec();
 }

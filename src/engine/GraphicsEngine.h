@@ -21,6 +21,8 @@
 #include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QHash>
+#include <QPointer>
+#include <QSet>
 #include <QThreadPool>
 #include <QString>
 #include <QTimer>
@@ -224,6 +226,9 @@ protected:
     bool event(QEvent* event) override;
 
 private:
+    struct LiveAnalysisBinding;
+    struct LiveBindingEpochs;
+
     friend class GraphicsEngineFrameRoutingTests;
 
     /** One derived point-cloud build: the shared source grid and its generation. */
@@ -374,6 +379,24 @@ private:
     void saveCurrentData();
     [[nodiscard]] GraphicsFrame frameSnapshotForSave() const;
     void showAnalysisFromRequest(AnalysisRequest request);
+    void handleAnalysisPresented(AnalysisResultPtr result, QWidget* view);
+    void handleLivePlotModeRequested(PlotViewWidget* plot, bool live);
+    void handleLiveStatisticsModeRequested(int row, bool live);
+    void handleHistogramBinSettingsRequested(PlotViewWidget* plot, const QUuid& resultId, AnalysisRequest request);
+    void handleLiveRegionChanged(AnalysisRegion region);
+    void handleLiveRegionRemoved(const AnalysisRegionKey& regionKey);
+    void refreshLiveAnalysisForSource(const QString& sourceId);
+    void refreshLiveAnalysisAvailability();
+    void clearLiveAnalysisBindings();
+    void invalidateLiveSource(const QString& sourceId);
+    [[nodiscard]] std::optional<MeasurementSnapshot> captureLiveSnapshot(
+        const QString& sourceId,
+        AnalysisSourceKind kind,
+        std::optional<RangeFrameChannel> rangeChannel) const;
+    [[nodiscard]] const GraphicsFrame* liveSourceFrame(const QString& sourceId) const noexcept;
+    [[nodiscard]] const GraphicsFrame* sourceProvenanceFrame(const QString& resourceId) const noexcept;
+    [[nodiscard]] bool liveBindingAvailable(const LiveAnalysisBinding& binding) const;
+    void recalculateLiveBinding(LiveAnalysisBinding& binding);
     /**
      * @brief Rebuilds a Histogram from the same accepted source after bin editing.
      * @param resultId Published result whose source provenance must still match.
@@ -394,7 +417,8 @@ private:
      */
     [[nodiscard]] AnalysisData calculateAnalysisData(
         const MeasurementSnapshot& snapshot,
-        AnalysisRequest& request) const;
+        AnalysisRequest& request,
+        bool liveRecalculation = false) const;
 
     /**
      * @brief Advances the accepted-payload generation for one source.
@@ -409,6 +433,33 @@ private:
      * @return Current source generation, or zero before the first payload.
      */
     [[nodiscard]] std::uint64_t measurementGeneration(const QString& sourceId) const noexcept;
+
+    struct LiveAnalysisBinding
+    {
+        AnalysisRequest request;
+        AnalysisRequest displayedRequest;
+        QString sourceId;
+        AnalysisSourceKind sourceKind = AnalysisSourceKind::Image;
+        std::optional<RangeFrameChannel> rangeChannel;
+        QString fieldId;
+        QVector<QString> fieldIds;
+        QPointer<PlotViewWidget> plot;
+        QMetaObject::Connection plotDestroyedConnection;
+        int statisticsRow = -1;
+        std::uint64_t sourceEpoch = 0;
+        std::uint64_t regionEpoch = 0;
+        std::uint64_t sourceRegistryEpoch = 0;
+        std::uint64_t displayedGeneration = 0;
+        bool fieldUnavailable = false;
+        bool live = false;
+    };
+    struct LiveBindingEpochs
+    {
+        QString sourceId;
+        std::uint64_t sourceEpoch = 0;
+        std::uint64_t regionEpoch = 0;
+        std::uint64_t sourceRegistryEpoch = 0;
+    };
 
     /** @brief Reports whether the scene has an image or a valid RangeFrame. */
     [[nodiscard]] bool has2DData() const noexcept;
@@ -491,6 +542,11 @@ private:
     QString m_pointerStatusText;
     QString m_imageSourcePixelText;
     QHash<QString, std::uint64_t> m_measurementGenerations;
+    QVector<LiveAnalysisBinding> m_liveAnalysisBindings;
+    QHash<QString, std::uint64_t> m_liveSourceEpochs;
+    QHash<AnalysisRegionKey, std::uint64_t> m_liveRegionEpochs;
+    QHash<QUuid, LiveBindingEpochs> m_queuedResultEpochs;
+    std::uint64_t m_liveSourceRegistryEpoch = 0;
     struct ViewRateSample
     {
         qint64 timeMs = 0;

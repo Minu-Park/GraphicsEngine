@@ -6,6 +6,7 @@
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QCheckBox>
 #include <QDateTime>
 #include <QHeaderView>
 #include <QLabel>
@@ -17,6 +18,7 @@
 #include <QWidget>
 #include <QtTest/QtTest>
 
+#include <algorithm>
 #include <memory>
 
 class AnalysisPanelManagerTests final : public QObject
@@ -24,6 +26,27 @@ class AnalysisPanelManagerTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void presentationObserverReceivesTheNativeViewAndImmutableResult()
+    {
+        QWidget host;
+        AnalysisPanelManager manager(&host);
+        AnalysisResultPtr observed;
+        QWidget* observedView = nullptr;
+        connect(&manager, &AnalysisPanelManager::resultPresented,
+                [&](AnalysisResultPtr result, QWidget* view) { observed = result; observedView = view; });
+        AnalysisData data;
+        data.mode = AnalysisMode::Measure;
+        data.region.id = 1;
+        data.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5});
+        manager.show(data);
+        QVERIFY(observed && observed->isReady());
+        QCOMPARE(observed->region.id, std::uint64_t(1));
+        QCOMPARE(observedView, manager.widget()->findChild<QTabWidget*>()->currentWidget());
+        QVERIFY(qobject_cast<StatisticsTableWidget*>(observedView));
+        manager.closeAll();
+        QCOMPARE(observed->compatibilityData->statistics.front().mean, 2.0);
+    }
+
     void statisticsLifecycle()
     {
         QWidget host;
@@ -246,7 +269,7 @@ private slots:
         emit originalPlot->histogramBinSettingsRequested(updatedRequest);
         QCOMPARE(requestSpy.count(), 1);
         const QList<QVariant> signalArguments = requestSpy.takeFirst();
-        QCOMPARE(signalArguments.at(0).toUuid(), recalculatedResult.resultId);
+        QCOMPARE(signalArguments.at(1).toUuid(), recalculatedResult.resultId);
 
         AnalysisData secondRecalculatedData = recalculatedData;
         secondRecalculatedData.series[0].y = {18.0, 32.0};
@@ -264,7 +287,7 @@ private slots:
         requestSpy.clear();
         emit originalPlot->histogramBinSettingsRequested(updatedRequest);
         QCOMPARE(requestSpy.count(), 1);
-        QCOMPARE(requestSpy.takeFirst().at(0).toUuid(), secondRecalculatedResult.resultId);
+        QCOMPARE(requestSpy.takeFirst().at(1).toUuid(), secondRecalculatedResult.resultId);
     }
 
     void equalRegionIdsKeepIndependentStatisticsEntries()
@@ -358,6 +381,133 @@ private slots:
         QVERIFY(table->columnWidth(standardDeviationColumn) > table->columnWidth(standardDeviationColumn - 1));
         QCOMPARE(table->horizontalHeader()->sectionSize(standardDeviationColumn),
                  table->columnWidth(standardDeviationColumn));
+    }
+
+    void liveStatisticsColumnsExpandForLongerValuesWithoutShrinking()
+    {
+        StatisticsTableWidget widget;
+        widget.resize(680, 240);
+        widget.show();
+
+        AnalysisData data;
+        data.mode = AnalysisMode::Statistics;
+        data.region.id = 1;
+        data.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5});
+        widget.setEntries({data});
+        widget.setLiveControlsVisible(true);
+
+        auto* const table = widget.findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
+        QVERIFY(table != nullptr);
+        const auto columnFor = [table](const QString& name)
+        {
+            for (int column = 0; column < table->columnCount(); ++column)
+            {
+                const QTableWidgetItem* const header = table->horizontalHeaderItem(column);
+                if (header != nullptr && header->text() == name) return column;
+            }
+            return -1;
+        };
+        const int minColumn = columnFor(QStringLiteral("Min"));
+        const int maxColumn = columnFor(QStringLiteral("Max"));
+        const int meanColumn = columnFor(QStringLiteral("Mean"));
+        const int stddevColumn = columnFor(QStringLiteral("StdDev (population)"));
+        const int timeColumn = columnFor(QStringLiteral("Time"));
+        QVERIFY(minColumn >= 0 && maxColumn >= 0 && meanColumn >= 0 && stddevColumn >= 0 && timeColumn >= 0);
+
+        const QVector<int> widthsBefore = {table->columnWidth(minColumn), table->columnWidth(maxColumn),
+                                           table->columnWidth(meanColumn), table->columnWidth(stddevColumn),
+                                           table->columnWidth(timeColumn)};
+        data.statistics[0].minimum = -123456.789;
+        data.statistics[0].maximum = 987654.321;
+        data.statistics[0].mean = 12345.678;
+        data.statistics[0].stddev = 98765.4321;
+        widget.setEntries({data});
+        QCoreApplication::processEvents();
+
+        const QVector<int> columns = {minColumn, maxColumn, meanColumn, stddevColumn, timeColumn};
+        const QVector<int> headerWidths = {table->horizontalHeader()->fontMetrics().horizontalAdvance(QStringLiteral("Min")),
+                                           table->horizontalHeader()->fontMetrics().horizontalAdvance(QStringLiteral("Max")),
+                                           table->horizontalHeader()->fontMetrics().horizontalAdvance(QStringLiteral("Mean")),
+                                           table->horizontalHeader()->fontMetrics().horizontalAdvance(QStringLiteral("StdDev (population)")),
+                                           table->horizontalHeader()->fontMetrics().horizontalAdvance(QStringLiteral("Time"))};
+        for (int index = 0; index < columns.size(); ++index)
+        {
+            const int column = columns[index];
+            const QTableWidgetItem* const item = table->item(0, column);
+            QVERIFY(item != nullptr);
+            const int requiredWidth = std::max(
+                headerWidths[index] + 16,
+                table->fontMetrics().horizontalAdvance(item->text()) + 12);
+            QVERIFY2(table->columnWidth(column) >= requiredWidth,
+                     qPrintable(QStringLiteral("Numeric column %1 is clipped.").arg(table->horizontalHeaderItem(column)->text())));
+            QVERIFY(table->columnWidth(column) >= widthsBefore[index]);
+            QCOMPARE(table->horizontalHeader()->sectionResizeMode(column), QHeaderView::Interactive);
+        }
+        QCOMPARE(table->horizontalHeader()->sectionResizeMode(timeColumn), QHeaderView::Interactive);
+    }
+
+    void liveRowsKeepStateIdentitySelectionAndUserSignals()
+    {
+        StatisticsTableWidget widget;
+        AnalysisData first;
+        first.mode = AnalysisMode::Statistics;
+        first.region.id = 1;
+        first.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5});
+        AnalysisData second = first;
+        second.region.id = 2;
+        second.statistics[0].mean = 4.0;
+        widget.setEntries({first, second});
+        widget.setLiveControlsVisible(true);
+        widget.setLiveModeState(1, true);
+        auto* const table = widget.findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
+        QVERIFY(table != nullptr);
+        QCOMPARE(table->columnCount(), 10);
+        table->setCurrentCell(1, 2);
+        table->selectRow(1);
+        auto* const retainedTarget = table->item(1, 1);
+        auto* const retainedLive = table->cellWidget(1, 0)
+            ? table->cellWidget(1, 0)->findChild<QCheckBox*>(QStringLiteral("AnalysisStatisticsLiveToggle")) : nullptr;
+        QVERIFY(retainedLive != nullptr);
+        QSignalSpy liveSpy(&widget, &StatisticsTableWidget::liveModeRequested);
+        QSignalSpy removedSpy(&widget, &StatisticsTableWidget::entryRemoved);
+        QSignalSpy clearSpy(&widget, &StatisticsTableWidget::clearRequested);
+
+        second.statistics[0].mean = 5.0;
+        widget.setEntries({first, second}, second.region.key());
+        QCOMPARE(liveSpy.count(), 0);
+        QCOMPARE(table->item(1, 1), retainedTarget);
+        QCOMPARE(table->cellWidget(1, 0)->findChild<QCheckBox*>(QStringLiteral("AnalysisStatisticsLiveToggle")), retainedLive);
+        QCOMPARE(table->currentRow(), 1);
+        QVERIFY(retainedLive->isChecked());
+        QCOMPARE(table->item(1, 7)->text(), QStringLiteral("5"));
+
+        auto* const firstToggle = table->cellWidget(0, 0)
+            ? table->cellWidget(0, 0)->findChild<QCheckBox*>(QStringLiteral("AnalysisStatisticsLiveToggle")) : nullptr;
+        QVERIFY(firstToggle != nullptr);
+        QTest::keyClick(firstToggle, Qt::Key_Space);
+        QCOMPARE(liveSpy.count(), 1);
+        const QList<QVariant> liveRequest = liveSpy.takeFirst();
+        QCOMPARE(liveRequest.at(0).toInt(), 0);
+        QCOMPARE(liveRequest.at(1).toBool(), true);
+        widget.setLiveModeState(0, false);
+        QCOMPARE(liveSpy.count(), 0);
+        widget.setLiveControlsVisible(false);
+        QCOMPARE(table->columnCount(), 9);
+        QCOMPARE(table->item(0, 0)->text(), QStringLiteral("R1"));
+        QVERIFY(!table->item(0, 0)->data(Qt::CheckStateRole).isValid());
+        widget.setLiveControlsVisible(true);
+        QCOMPARE(table->columnCount(), 10);
+        QVERIFY(table->cellWidget(1, 0)->findChild<QCheckBox*>(QStringLiteral("AnalysisStatisticsLiveToggle"))->isChecked());
+
+        widget.removeEntryAt(0);
+        QCOMPARE(removedSpy.count(), 1);
+        QCOMPARE(removedSpy.takeFirst().at(0).toInt(), 0);
+        QCOMPARE(table->rowCount(), 1);
+        QVERIFY(widget.liveModeState(0));
+        QVERIFY(table->cellWidget(0, 0)->findChild<QCheckBox*>(QStringLiteral("AnalysisStatisticsLiveToggle"))->isChecked());
+        widget.clearEntries();
+        QCOMPARE(clearSpy.count(), 1);
+        QCOMPARE(table->rowCount(), 0);
     }
 
     void statisticsContextClearRemovesRetainedEntries()

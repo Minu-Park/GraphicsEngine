@@ -63,6 +63,8 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
             this,
             &ImageViewBackend::analysisResultsClearRequested);
     connect(m_widget, &ImageViewWidget::lineProfileRemoved, this, &ImageViewBackend::lineProfileRemoved);
+    connect(m_widget, &ImageViewWidget::analysisRegionChanged, this, &ImageViewBackend::analysisRegionChanged);
+    connect(m_widget, &ImageViewWidget::analysisRegionRemoved, this, &ImageViewBackend::analysisRegionRemoved);
     connect(m_widget,
             &ImageViewWidget::tileViewportChanged,
             this,
@@ -815,6 +817,11 @@ qreal ImageViewBackend::zoomPercent() const noexcept
 ImageViewWidget* ImageViewBackend::widget() const noexcept
 {
     return m_widget;
+}
+
+QVector<AnalysisRegion> ImageViewBackend::analysisRegions() const
+{
+    return m_widget->analysisRegions();
 }
 
 QAction* ImageViewBackend::actionZoomIn() const noexcept
