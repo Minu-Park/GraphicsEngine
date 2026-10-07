@@ -64,7 +64,8 @@ struct NativeTileLayout
     QImage& conversionBuffer,
     const QSize& presentationSize,
     int maxWorkerThreads = 0,
-    quint8 rgbMask = kAllRgbChannels);
+    quint8 rgbMask = kAllRgbChannels,
+    const ImageColorView& scalarView = {});
 
 /**
  * @brief Aligns a requested source rectangle to the format's tile grid.

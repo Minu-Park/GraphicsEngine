@@ -153,3 +153,17 @@ Result presentation and lifetime are separate commands: `presentAnalysisResult` 
 `recalculateAnalysis` publishes a linked immutable child after copied request edits. Original mode, source kind, Range channel and image color model/channel mask remain fixed. Source generation and explicit retained input/resource identities must match before calculation. Current-source recalculation uses the established resolver; explicitly captured recalculation uses captured native Range units. Histogram controls share this authority; changing copied geometry does not update the live ROI repository. An unavailable/changed source publishes an explicit linked error, while a released external retained handle is rejected by its owner before module invocation.
 
 `GraphicsImagePreview` converts supported unpacked image formats into bounded display previews of explicit source-pixel rectangles. It reuses native conversion and preserves source samples; consumers own file scheduling and retention. `PlotViewSettings` exposes the effective automatic/manual Y policy through the same owning command used by GUI controls. Fit preserves manual Y, and displayed-data revisions are independent of acquisition generations.
+
+## Native scalar image files
+
+`GraphicsInputFileLoader::loadFrame` is the image-file authority. TIFF is decoded
+through libtiff directly into native resources, all IFDs in one atomic frame.
+Scene-file TIFF routing delegates to this same authority; no float TIFF is
+implicitly calibrated as Range. The singular QImage compatibility loader
+refuses wide or multi-image input. Unsupported pages reject the complete file.
+
+`GraphicsImageScalar.h` supplies exact uint32/int32/float32 reads to conversion,
+hover, and analysis. Display windows live in copied display options and do not
+modify samples. Cropped native tiles use the full source window. The image
+writer has an explicit native scalar TIFF path; regular preview conversion
+remains separate. No presentation queue or OpenMP budget is changed.

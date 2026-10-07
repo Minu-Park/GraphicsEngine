@@ -338,7 +338,8 @@ struct RangeFrame
             return false;
         }
 
-        return validMask.empty() || (index < validMask.size() && validMask[index] != 0U);
+        return std::isfinite(zValues[index])
+            && (validMask.empty() || (index < validMask.size() && validMask[index] != 0U));
     }
 
     /**

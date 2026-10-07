@@ -77,6 +77,9 @@ private:
     QLabel* m_rainbowRangeMinLabel = nullptr;
     QLabel* m_rainbowRangeMaxLabel = nullptr;
     QCheckBox* m_rainbowFirstFrame = nullptr;
+    QCheckBox* m_imageScalarAuto = nullptr;
+    QDoubleSpinBox* m_imageScalarMin = nullptr;
+    QDoubleSpinBox* m_imageScalarMax = nullptr;
     RainbowRangeKey m_selectedRainbowRangeKey = RainbowRangeKey::Height;
     QTabWidget* m_tabs = nullptr;
     MappingControls m_colorMapping;

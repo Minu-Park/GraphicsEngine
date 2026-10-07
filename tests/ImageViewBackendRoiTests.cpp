@@ -17,6 +17,7 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
+#include <limits>
 #include <QtTest/QSignalSpy>
 #include <QStatusBar>
 #include <QTimer>
@@ -154,6 +155,24 @@ class ImageViewBackendRoiTests final : public QObject
     Q_OBJECT
 
   private slots:
+    void scalarDisplayWindowRefreshesPixelsImmediately()
+    {
+        auto values=std::make_shared<std::vector<float>>(std::initializer_list<float>{-10,0,10,std::numeric_limits<float>::quiet_NaN()});
+        GraphicsImage image;image.storage={values,reinterpret_cast<const std::uint8_t*>(values->data())};
+        image.size=16;image.width=4;image.height=1;image.stride=16;image.bitsPerPixel=32;image.pixelFormat=GraphicsImagePixelFormat::Mono32Float;
+        ImageViewBackend backend; backend.resize(400,200); backend.show(); backend.setImage(image);
+        QTRY_COMPARE(backend.widget()->image().pixelColor(0,0).red(),0);
+        QTRY_COMPARE(backend.widget()->image().pixelColor(2,0).red(),255);
+        GraphicsDisplayOptions options;options.imageScalarAutoRange=false;
+        options.imageScalarMinimum=-20;options.imageScalarMaximum=20;backend.setDisplayOptions(options);
+        QTRY_COMPARE(backend.widget()->image().pixelColor(0,0).red(),64);
+        QTRY_COMPARE(backend.widget()->image().pixelColor(2,0).red(),191);
+        options.imageScalarAutoRange=true;backend.setDisplayOptions(options);
+        QTRY_COMPARE(backend.widget()->image().pixelColor(0,0).red(),0);
+        QTRY_COMPARE(backend.widget()->image().pixelColor(2,0).red(),255);
+        QCOMPARE((*values)[0],-10.0F);
+    }
+
       void externalRoiCommandsShareGeometryAndPreserveIdentities()
       {
           QGraphicsScene scene;

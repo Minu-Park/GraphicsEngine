@@ -91,6 +91,10 @@ struct ImageColorView
     std::uint8_t monoSourceBits = 16;
     std::uint8_t monoWindowBits = 8;
     std::uint8_t monoShift = 0;
+    /** Finite scalar window; it never changes source samples. */
+    bool scalarAutoRange = true;
+    double scalarMinimum = 0.0;
+    double scalarMaximum = 1.0;
 };
 
 struct GraphicsSceneState
@@ -135,6 +139,10 @@ struct GraphicsSceneState
 struct GraphicsDisplayOptions
 {
     bool fitOnUpdate = false;
+    /** Display window for 32-bit integer and floating monochrome images. */
+    bool imageScalarAutoRange = true;
+    double imageScalarMinimum = 0.0;
+    double imageScalarMaximum = 1.0;
     /** Unit used by Range2D hover and analysis value presentation. */
     GraphicsLengthDisplayUnit lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
     /** Shared color source for Range2D, Surface3D, and PointCloud3D. */

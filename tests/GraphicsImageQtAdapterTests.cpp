@@ -1,12 +1,27 @@
 #include "engine/GraphicsImageQtAdapter.h"
 
 #include <QTest>
+#include "engine/GraphicsImageScalar.h"
+#include <QRgbaFloat>
+#include <limits>
 
 class GraphicsImageQtAdapterTests final : public QObject
 {
     Q_OBJECT
 
 private slots:
+    void preservesScalarFloatQImageAndRejectsFloatColor()
+    {
+        QImage source(3,1,QImage::Format_RGBX32FPx4);
+        auto* row=reinterpret_cast<QRgbaFloat32*>(source.scanLine(0));
+        row[0]=QRgbaFloat32{-10,-10,-10,1}; row[1]=QRgbaFloat32{1e30F,1e30F,1e30F,1};
+        const float nan=std::numeric_limits<float>::quiet_NaN(); row[2]=QRgbaFloat32{nan,nan,nan,1};
+        const auto image=graphicsImageFromQImage(source); QVERIFY(image.isValid()); QCOMPARE(image.pixelFormat,GraphicsImagePixelFormat::Mono32Float);
+        QCOMPARE(graphicsImageScalarAt(image,0,0),-10.0); QCOMPARE(graphicsImageScalarAt(image,1,0),static_cast<double>(1e30F));
+        QVERIFY(std::isnan(graphicsImageScalarAt(image,2,0))); row[0]=QRgbaFloat32{1,2,3,1};
+        QVERIFY(!graphicsImageFromQImage(source).isValid());
+    }
+
     void preservesMono16AndPadding()
     {
         QImage source(3, 2, QImage::Format_Grayscale16);
