@@ -37,4 +37,3 @@ struct GraphicsDiagnosticTiming {
             {"maxUs", QString::number(maxUs)}, {"log2UsHistogram", histogram}};
     }
 };
-
