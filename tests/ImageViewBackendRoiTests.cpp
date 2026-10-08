@@ -155,6 +155,63 @@ class ImageViewBackendRoiTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void activeRoiTracksHighlightRatherThanHoverAndCannotRestoreRemovedGeometry()
+    {
+        QGraphicsScene scene; QGraphicsView view(&scene); QWidget menuParent;
+        LineProfileOverlayController controller(&scene, &view, &menuParent);
+        controller.setImageSize(QSize(20, 10));
+        AnalysisRegion line; line.shape = AnalysisRegionShape::Line; line.line = QLine(1, 1, 8, 8);
+        const auto first = controller.createRegion(line); QVERIFY(first.record);
+        const auto second = controller.createRegion(line); QVERIFY(second.record);
+        QVERIFY(!controller.activeRegion());
+        controller.setActiveRegion(first.record->region.id);
+        QCOMPARE(controller.activeRegion()->id, first.record->id);
+        controller.updatePreview(QPointF(8, 8));
+        QCOMPARE(controller.activeRegion()->id, first.record->id);
+        const auto renamed = controller.renameRegion(first.record->id, "Selected"); QVERIFY(renamed.record);
+        QCOMPARE(controller.activeRegion()->name, QString("Selected"));
+        QCOMPARE(controller.activeRegion()->revision, renamed.record->revision);
+        QCOMPARE(controller.removeRegion(first.record->id).error, RoiError::None);
+        QVERIFY(!controller.activeRegion());
+        controller.setActiveRegion(first.record->region.id); QVERIFY(!controller.activeRegion());
+        controller.setActiveRegion(second.record->region.id); QVERIFY(controller.activeRegion());
+        controller.setActiveRegion(0); QVERIFY(!controller.activeRegion());
+    }
+
+    void activeRoiIsExclusiveAcrossGridSourcesAndClearReachesAllPages()
+    {
+        MultiSourceImageBackend backend;
+        backend.setSources({{"a", "A"}, {"b", "B"}});
+        const auto pixels = makeSolidRgba32(20, 10, 0, 0, 0);
+        backend.setImage(pixels, "a", "A");
+        backend.setImage(pixels, "b", "B");
+        backend.setSourceLayout(GraphicsSourceLayout::Grid);
+        const auto widgets = backend.findChildren<ImageViewWidget*>();
+        QVector<ImageViewWidget*> populated;
+        AnalysisRegion line; line.shape = AnalysisRegionShape::Line; line.line = QLine(1, 1, 8, 8);
+        for (auto* widget : widgets) if (widget->createAnalysisRegion(line).record) populated.append(widget);
+        QCOMPARE(populated.size(), 2);
+        backend.setActiveAnalysisRegion({"a", 1});
+        const auto activeCount = [&] { int count = 0; for (auto* widget : populated) if (widget->activeAnalysisRegion()) ++count; return count; };
+        QCOMPARE(activeCount(), 1);
+        backend.setActiveAnalysisRegion({"b", 1}); QCOMPARE(activeCount(), 1);
+        backend.setActiveAnalysisRegion({}); QCOMPARE(activeCount(), 0);
+        backend.setActiveAnalysisRegion({"missing", 1}); QCOMPARE(activeCount(), 0);
+    }
+
+    void activeRoiResolvesTheEmptyDefaultPageIdentity()
+    {
+        MultiSourceImageBackend backend;
+        backend.setImage(makeSolidRgba32(20, 10, 0, 0, 0));
+        backend.setSourceLayout(GraphicsSourceLayout::Grid);
+        AnalysisRegion line; line.shape = AnalysisRegionShape::Line; line.line = QLine(1, 1, 8, 8);
+        const auto made = backend.widget()->createAnalysisRegion(line); QVERIFY(made.record);
+        backend.setActiveAnalysisRegion({"", made.record->region.id});
+        QVERIFY(backend.widget()->activeAnalysisRegion());
+        QCOMPARE(backend.widget()->activeAnalysisRegion()->id, made.record->id);
+        backend.setActiveAnalysisRegion({}); QVERIFY(!backend.widget()->activeAnalysisRegion());
+    }
+
     void roiReadbackObservesCommittedGeometryWithoutAnalysis()
     {
         QGraphicsScene scene;

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Expose the optional analysis-highlighted ROI as a copied lifetime-qualified record, separate from pointer hover. Clear previous source highlights when the analysis target changes or is cleared in Grid views.
+
 - Keep immutable captured-frame and result APIs coherent with source-qualified Live analysis, optional diagnostics, and scalar Image Surface presentation.
 - Provide bounded full-image/axis-aligned source-pixel previews for common unpacked images through the native conversion authority, preserving original measurement data and refusing unsupported formats explicitly.
 - Share automatic/manual plot Y-range commands with consumer APIs and expose effective displayed bounds; Fit retains manual Y policy without altering measurements.

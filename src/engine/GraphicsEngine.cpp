@@ -2452,6 +2452,14 @@ std::optional<QVector<RoiRecord>> GraphicsEngine::roiRecords(const QString& page
     for (auto& record : result) record.region.sourceId = pageId;
     return result;
 }
+std::optional<RoiRecord> GraphicsEngine::activeRoi(const QString& pageId) const
+{
+    if (!roiRecords(pageId)) return {};
+    auto record = m_imageBackend->widget()->activeAnalysisRegion();
+    if (record) record->region.sourceId = pageId;
+    return record;
+}
+
 RoiResult GraphicsEngine::createRoi(const QString& pageId, const AnalysisRegion& geometry)
 {
     if (!roiRecords(pageId)) return {RoiError::Unsupported};

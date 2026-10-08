@@ -75,6 +75,8 @@ public:
     void setActiveAnalysisRegion(std::uint64_t regionId);
     /** @brief Copies the view's stable ROI identities and source-coordinate geometry. */
     QVector<RoiRecord> analysisRegions();
+    /** @brief Copies the analysis-panel-highlighted ROI, independently of pointer hover. */
+    std::optional<RoiRecord> activeAnalysisRegion();
     /** @brief Creates validated ROI geometry independently of pointer interaction. */
     RoiResult createAnalysisRegion(const AnalysisRegion& geometry);
     /** @brief Changes geometry for an exact ROI identity and optional observed revision. */
