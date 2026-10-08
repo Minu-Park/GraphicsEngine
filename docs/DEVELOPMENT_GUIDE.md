@@ -254,3 +254,11 @@ PATH. Record the exact suites; do not describe a targeted ASan run as a full
 ASan/UBSan/TSan or cross-platform matrix.
 
 Run `git diff --check`, the smallest focused tests, and the full configured suite for shared contracts. State separately whether native-window presentation, packaged runtime dependencies, and hardware-driven input were validated.
+
+Optional diagnostic regressions in `GraphicsEngineSurfaceRenderPathTests` verify
+partially overlapping source/derived span union, separate vector capacity,
+non-contiguous VTK array exclusion without materialization, and live payload
+replacement/Clear. Consumer integration tests must also verify default OFF,
+central/auxiliary opt-in, OFF-to-ON epoch reset and final journal records. Native
+VTK CPU Render execution and actual GPU/device performance remain distinct from
+offscreen metadata and lifecycle checks.

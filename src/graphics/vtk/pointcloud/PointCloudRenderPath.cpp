@@ -1,3 +1,4 @@
+#include "engine/GraphicsDiagnosticBuffers.h"
 #include "PointCloudRenderPath.h"
 
 #include "graphics/vtk/VtkScalarColorMapping.h"
@@ -539,4 +540,18 @@ bool PointCloudRenderPath::hasSelectedScalarValues() const noexcept
 {
     const std::vector<float>* values = selectedScalarValues();
     return values != nullptr && values->size() == m_pointCount;
+}
+
+void PointCloudRenderPath::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const
+{
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_xyz, true);
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_rgb, true);
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_heightScalars, true);
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_vertexIds, true);
+    for (const ScalarField& field : m_scalarFields) GraphicsDiagnosticBuffers::addVector(buffers.spans, field.values, true);
+    GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_coordinates);
+    GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_colors);
+    GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_scalars);
+    GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_externalScalars);
+    GraphicsDiagnosticBuffers::addPolyData(buffers.spans, polyData());
 }

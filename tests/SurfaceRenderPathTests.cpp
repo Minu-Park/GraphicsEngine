@@ -5,6 +5,8 @@
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
 #include <QTest>
+#include "engine/GraphicsDiagnosticBuffers.h"
+#include <vtkSOADataArrayTemplate.h>
 #include "engine/GraphicsImageScalar.h"
 #include <vtkDoubleArray.h>
 
@@ -49,6 +51,52 @@ class SurfaceRenderPathTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void diagnosticSpansUnionAliasesAndSeparateCapacity()
+    {
+        std::vector<std::uint8_t> storage(32);
+        storage.reserve(64);
+        GraphicsDiagnosticBuffers ledger;
+        GraphicsDiagnosticBuffers::add(ledger.spans, storage.data(), 16, false);
+        GraphicsDiagnosticBuffers::add(ledger.spans, storage.data() + 8, 16, true);
+        GraphicsDiagnosticBuffers::add(ledger.spans, storage.data(), storage.capacity(), true, true);
+        const auto totals = ledger.totals();
+        QCOMPARE(totals.sourceBytes, std::uint64_t(16));
+        QCOMPARE(totals.totalBytes, std::uint64_t(24));
+        QCOMPARE(totals.derivedExclusiveBytes, std::uint64_t(8));
+        QCOMPARE(totals.reservedVectorCapacityBytes, std::uint64_t(storage.capacity()));
+        auto noncontiguous = vtkSmartPointer<vtkSOADataArrayTemplate<float>>::New();
+        noncontiguous->SetNumberOfComponents(3);
+        noncontiguous->SetNumberOfTuples(4);
+        QVERIFY(!noncontiguous->HasStandardMemoryLayout());
+        const auto before = ledger.spans.size();
+        GraphicsDiagnosticBuffers::addDataArray(ledger.spans, noncontiguous);
+        QCOMPARE(ledger.spans.size(), before);
+    }
+
+    void diagnosticSurfacePayloadTracksReplacementAndClear()
+    {
+        auto source = makeFrame();
+        SurfaceRenderPath path;
+        path.setRangeFrame(source);
+        GraphicsDiagnosticBuffers ledger;
+        GraphicsDiagnosticBuffers::addRange(ledger.spans, source, false);
+        path.appendDiagnosticBuffers(ledger);
+        const auto first = ledger.totals();
+        QCOMPARE(first.sourceBytes, std::uint64_t(16));
+        QVERIFY(first.derivedExclusiveBytes > 0);
+        QVERIFY(first.reservedVectorCapacityBytes > 0);
+        source.zValues[0] = 8;
+        path.setRangeFrame(source);
+        GraphicsDiagnosticBuffers updated;
+        GraphicsDiagnosticBuffers::addRange(updated.spans, source, false);
+        path.appendDiagnosticBuffers(updated);
+        QCOMPARE(updated.totals().totalBytes, first.totalBytes);
+        path.clear();
+        GraphicsDiagnosticBuffers cleared;
+        path.appendDiagnosticBuffers(cleared);
+        QCOMPARE(cleared.totals().totalBytes, std::uint64_t(0));
+    }
+
     void scalarImageSurfacePreservesCodesAndHoles()
     {
         SurfaceRenderPath path;

@@ -1,3 +1,4 @@
+#include "engine/GraphicsDiagnosticBuffers.h"
 #include "SurfaceRenderPath.h"
 #include "engine/GraphicsImageScalar.h"
 
@@ -1100,4 +1101,25 @@ void SurfaceRenderPath::setSurfaceMeshBuffers(std::vector<float>&& xyz,
     m_data->Modified();
     m_usingExternalPolyData = false;
     invalidateCache();
+}
+
+void SurfaceRenderPath::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const
+{
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_pointIds, true);
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_validIndices, true);
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_renderableMask, true);
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_meshXyz, true);
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_meshScalars, true);
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_meshHeightScalars, true);
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_meshRgb, true);
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_rangeIntensityScalars, true);
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_rangeConfidenceScalars, true);
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_rangeRgb, true);
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_meshTriangleCells, true);
+    for (const ScalarField& field : m_meshScalarFields) GraphicsDiagnosticBuffers::addVector(buffers.spans, field.values, true);
+    GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_scalars);
+    GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_mappingScalars);
+    GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_colors);
+    GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_externalScalars);
+    GraphicsDiagnosticBuffers::addPolyData(buffers.spans, polyData());
 }

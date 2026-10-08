@@ -11,6 +11,7 @@
  */
 
 #include "GraphicsPresentation.h"
+#include "GraphicsDiagnostics.h"
 #include "GraphicsSceneTypes.h"
 #include "engine/analysis/AnalysisResultStore.h"
 #include "engine/analysis/AnalysisSourceResolver.h"
@@ -159,6 +160,13 @@ public:
     void enqueuePresentationClear();
     [[nodiscard]] GraphicsPresentationStats presentationStats() const;
     void resetPresentationStats();
+    /** @brief Enables optional CPU timing; GUI thread only, disabled by default. */
+    void setDiagnosticsEnabled(bool enabled);
+    /** @brief Samples CPU payload metadata and bounded timing; empty when disabled. GUI thread only.
+     * @note Excludes GPU memory, allocator overhead, image staging, and transient peaks.
+     */
+    [[nodiscard]] QJsonObject diagnosticSnapshot() const;
+
 
     /**
      * Completes after the active 2D paint or 3D VTK render for the current
@@ -607,6 +615,9 @@ private:
     bool m_latestPresentationEventPosted = false;
     std::uint64_t m_presentationGeneration = 0;
     GraphicsPresentationStats m_presentationStats;
+    bool m_diagnosticsEnabled = false;
+    GraphicsDiagnosticTiming m_diagnosticApply;
+
     std::unordered_set<GraphicsPresentationWaiter*> m_activePresentationWaiters;
     bool m_presentationShuttingDown = false;
     /** Worker-thread ingress calls in flight; guarded by m_presentationMutex. */

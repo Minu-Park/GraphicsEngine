@@ -140,6 +140,8 @@ endif()
 qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsEngine.cpp
     src/engine/GraphicsEngine.h
+    src/engine/GraphicsDiagnostics.h
+    src/engine/GraphicsDiagnosticBuffers.h
     src/engine/GraphicsFileDialog.cpp
     src/engine/GraphicsFileDialog.h
     src/engine/GraphicsMessageBox.cpp

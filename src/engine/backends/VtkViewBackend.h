@@ -14,6 +14,7 @@
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QString>
+#include <QJsonObject>
 #include <QImage>
 #include <QWidget>
 
@@ -26,6 +27,7 @@
 
 #include <vtkSmartPointer.h>
 
+struct GraphicsDiagnosticBuffers;
 class QAction;
 class VtkViewWidget;
 class vtkPolyData;
@@ -35,6 +37,12 @@ class GRAPHICSENGINE_EXPORT VtkViewBackend final : public QWidget
     Q_OBJECT
 
 public:
+    /** @brief Controls optional bounded CPU render diagnostics on the GUI thread. */
+    void setDiagnosticsEnabled(bool enabled);
+    /** @brief Returns render timing accumulated during the current diagnostic epoch. */
+    QJsonObject diagnosticRenderTiming() const;
+    /** @brief Appends owned renderer CPU buffer spans without copying payloads. */
+    void appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const;
     enum class GeometryFileKind
     {
         None,
