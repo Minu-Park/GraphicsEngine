@@ -1,5 +1,9 @@
 # GraphicsEngine Release Note
 
+## Unreleased
+
+## v1.7.0 (2026-10-08)
+
 - Load every TIFF page atomically as a native image resource, preserving uint32,
   int32, float32, NaN/infinity, endian/layout/orientation and Unicode paths.
 - Add generic Mono32Signed/Mono32Float formats. Keep wide scalar display windows
@@ -14,7 +18,6 @@
   This display mode creates no RangeFrame or calibrated Point Cloud. Geometry is
   limited to 4,194,304 samples; other formats remain available in Image2D.
 
-## Unreleased
 
 - Replace the environment-only per-30-frame VTK profile log with consumer-controlled
   bounded diagnostics.
