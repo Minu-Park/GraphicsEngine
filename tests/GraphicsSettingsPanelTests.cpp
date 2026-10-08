@@ -19,6 +19,44 @@ class GraphicsSettingsPanelTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void presentationSettingsAndCountersUseSeparatePaths()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        auto* limiter = panel.findChild<QCheckBox*>("GraphicsSettingsLimitToMonitorRefresh");
+        QVERIFY(limiter != nullptr);
+        QVERIFY(limiter->isChecked());
+        QSignalSpy applied(&panel, &GraphicsSettingsPanel::settingsApplied);
+        limiter->setChecked(false);
+        QCOMPARE(applied.size(), 1);
+        QVERIFY(!qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).limitToMonitorRefresh);
+        GraphicsDisplayOptions options;
+        panel.setOptions(options, {}, {}, {});
+        QVERIFY(limiter->isChecked());
+        QCOMPARE(applied.size(), 1);
+
+        GraphicsPresentationStats stats;
+        stats.input = 100;
+        stats.coalesced = 20;
+        stats.presented = 60;
+        stats.staleDiscarded = 3;
+        stats.cancelled = 4;
+        stats.skipped = 5;
+        stats.queueDepth = 8;
+        stats.maxQueueDepth = 9;
+        panel.setPresentationStats(stats);
+        const std::pair<const char*, const char*> counters[] = {
+            {"Input", "100"}, {"Coalesced", "20"}, {"Presented", "60"},
+            {"Stale", "3"}, {"Cancelled", "4"}, {"Skipped", "5"},
+            {"QueueDepth", "8"}, {"MaxQueueDepth", "9"}};
+        for (const auto& counter : counters)
+        {
+            auto* value = panel.findChild<QLabel*>(QStringLiteral("GraphicsSettingsStats") + QLatin1String(counter.first));
+            QVERIFY(value != nullptr);
+            QCOMPARE(value->text(), QLatin1String(counter.second));
+        }
+        QCOMPARE(applied.size(), 1);
+    }
+
     void scalarWindowControlsUseNativeBounds()
     {
         GraphicsDisplayOptions options; options.imageScalarAutoRange=false;

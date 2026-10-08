@@ -563,10 +563,16 @@ void MultiSourceImageBackend::resetView(const GraphicsDisplayOptions& options)
 
 void MultiSourceImageBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
 {
+    const bool pacingChanged = m_displayOptions.limitToMonitorRefresh != options.limitToMonitorRefresh;
     m_displayOptions = options;
     for (SourceEntry& entry : m_sources)
     {
         entry.backend->setDisplayOptions(options);
+    }
+    if (pacingChanged && m_presentationTimer->isActive())
+    {
+        m_presentationTimer->stop();
+        schedulePresentation();
     }
 }
 
@@ -638,6 +644,15 @@ qreal MultiSourceImageBackend::zoomPercent() const noexcept
 ImageViewWidget* MultiSourceImageBackend::widget() const noexcept
 {
     return activeBackend()->widget();
+}
+
+QVector<AnalysisRegion> MultiSourceImageBackend::analysisRegions(const QString& sourceId) const
+{
+    const SourceEntry* const entry = source(sourceId);
+    if (entry == nullptr || entry->backend == nullptr) return {};
+    QVector<AnalysisRegion> regions = entry->backend->analysisRegions();
+    for (AnalysisRegion& region : regions) region.sourceId = entry->id;
+    return regions;
 }
 
 QAction* MultiSourceImageBackend::actionZoomIn() const noexcept
@@ -827,6 +842,11 @@ void MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry)
 
 void MultiSourceImageBackend::schedulePresentation()
 {
+    if (!m_displayOptions.limitToMonitorRefresh)
+    {
+        presentPendingImages();
+        return;
+    }
     if (!m_presentationTimer->isActive())
     {
         m_presentationTimer->start(presentationIntervalMs());
@@ -940,6 +960,21 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
             [this, sourceId](const std::uint64_t lineProfileId)
             {
                 emit lineProfileRemoved({sourceId, lineProfileId});
+            });
+    connect(entry.backend,
+            &ImageViewBackend::analysisRegionChanged,
+            this,
+            [this, sourceId](AnalysisRegion region)
+            {
+                region.sourceId = sourceId;
+                emit analysisRegionChanged(std::move(region));
+            });
+    connect(entry.backend,
+            &ImageViewBackend::analysisRegionRemoved,
+            this,
+            [this, sourceId](const std::uint64_t regionId)
+            {
+                emit analysisRegionRemoved({sourceId, regionId});
             });
 }
 

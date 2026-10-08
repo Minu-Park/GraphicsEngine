@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file AnalysisPanelManager.h
  * @brief Owns the embedded analysis panel and its data/visibility lifecycle.
@@ -19,7 +21,7 @@ class QWidget;
 class PlotViewWidget;
 class StatisticsTableWidget;
 
-class AnalysisPanelManager final : public QObject
+class GRAPHICSENGINE_EXPORT AnalysisPanelManager final : public QObject
 {
     Q_OBJECT
 
@@ -71,11 +73,28 @@ public:
     void closeAll();
     /** @brief Closes only plots/status tabs/Measure rows belonging to an exact result, retaining measurements. */
     bool closeResultViews(const QUuid& resultId);
+    /** @brief Enables the optional per-output-row controls on the shared Measure table. */
+    void setStatisticsLiveControlsVisible(bool visible);
+    /** @brief Updates one Measure output row's state without emitting a user action. */
+    void setStatisticsLiveModeState(int row, bool live, bool available = true);
+    /** @brief Replaces one shared Measure output row while preserving its table identity. */
+    void updateStatisticsEntryAt(int row, const AnalysisData& data);
 
 signals:
+    /** @brief Observes the immutable result and native view after panel presentation. */
+    void resultPresented(AnalysisResultPtr result, QWidget* view);
     void lineProfileLineEdited(PlotViewWidget* source, QLine line);
     /** Requests a Histogram rebuild from the original source snapshot. */
-    void histogramBinSettingsRequested(const QUuid& resultId, AnalysisRequest request);
+    void histogramBinSettingsRequested(PlotViewWidget* plot, const QUuid& resultId, AnalysisRequest request);
+    /** Requests a mode change for one native plot view. */
+    void plotLiveModeRequested(PlotViewWidget* plot, bool live);
+    /** Requests a mode change for one flattened Measure output row. */
+    void statisticsLiveModeRequested(int row, bool live);
+    /** Reports newly appended Measure rows and their immutable source record. */
+    void statisticsResultAppended(int firstRow, AnalysisResultPtr result);
+    /** Mirrors native Measure row deletion and Clear actions to the owner. */
+    void statisticsEntryRemoved(int row);
+    void statisticsClearRequested();
     void activeRegionChanged(AnalysisRegionKey regionKey);
     void visibilityChanged(bool visible);
     void hasAnalysisChanged(bool available);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file VtkViewBackend.h
  * @brief 3D VTK backend adapter for GraphicsEngine.
@@ -12,6 +14,7 @@
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QString>
+#include <QJsonObject>
 #include <QImage>
 #include <QWidget>
 
@@ -24,15 +27,22 @@
 
 #include <vtkSmartPointer.h>
 
+struct GraphicsDiagnosticBuffers;
 class QAction;
 class VtkViewWidget;
 class vtkPolyData;
 
-class VtkViewBackend final : public QWidget
+class GRAPHICSENGINE_EXPORT VtkViewBackend final : public QWidget
 {
     Q_OBJECT
 
 public:
+    /** @brief Controls optional bounded CPU render diagnostics on the GUI thread. */
+    void setDiagnosticsEnabled(bool enabled);
+    /** @brief Returns render timing accumulated during the current diagnostic epoch. */
+    QJsonObject diagnosticRenderTiming() const;
+    /** @brief Appends owned renderer CPU buffer spans without copying payloads. */
+    void appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const;
     enum class GeometryFileKind
     {
         None,
@@ -50,6 +60,8 @@ public:
     explicit VtkViewBackend(QWidget* parent = nullptr);
 
     void setRangeFrame(const RangeFrame& frame);
+    /** @brief Displays an image surface with pixel X/Y and unmodified scalar Z. */
+    void setScalarImage(const GraphicsImage& image);
     void setRangeFrame(RangeFrame&& frame);
     void setPointCloud(const PointCloudData& cloud);
     void setPointCloud(PointCloudData&& cloud);

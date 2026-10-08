@@ -39,6 +39,10 @@ public:
     void syncViewportTransform();
     void clearHover();
     void setActiveRegion(std::uint64_t regionId);
+    /** @brief Returns copies of the current source-local ROI geometry. */
+    [[nodiscard]] QVector<AnalysisRegion> regionGeometry() const;
+    /** @brief Observes committed creation or edits without requesting analysis. */
+    void setRegionChangedCallback(std::function<void(AnalysisRegion)> callback);
     void setLineFromExternal(std::uint64_t lineProfileId, const QLine& line);
     /** @brief Copies source geometry and observed revisions independently of scene items. */
     QVector<RoiRecord> regions();
@@ -213,4 +217,5 @@ private:
     std::function<void()> m_clearResultsCallback;
     std::function<bool()> m_analysisAvailabilityCallback;
     std::function<void(std::uint64_t)> m_regionRemovedCallback;
+    std::function<void(AnalysisRegion)> m_regionChangedCallback;
 };

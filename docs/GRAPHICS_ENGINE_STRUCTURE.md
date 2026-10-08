@@ -31,6 +31,18 @@ The `GraphicsEngine` widget is the façade for presentation, file loading, setti
 
 ## Ownership Map
 
+GraphicsEngine owns source-qualified Live analysis bindings and their
+accepted-frame updates. `ImageViewWidget` and `MultiSourceImageBackend` expose
+native ROI geometry and lifetime changes for the exact source. The engine
+retains no per-frame analysis records: each Live view refreshes in place from
+the current matching native payload, field, channel, and ROI, while Static
+views keep their displayed data. `AnalysisPanelManager` continues to own the
+embedded result tabs and immutable result history. PlotViewWidget exposes an
+opt-in graph-overlay Static/Live switch, StatisticsTableWidget an opt-in Live
+checkbox per output row, and `refreshAnalysisData()` for same-domain updates
+that retain interaction state. The live harness owns only its synthetic source,
+native ROI/menu seeding, and validation checks.
+
 ```text
 producer-owned SDK buffer
     -> external decoder/adapter
@@ -95,6 +107,26 @@ Analysis measures the accepted `GraphicsFrame`. `AnalysisSourceResolver` binds H
 
 The visible vertical Y-axis title is the producer-defined field label, with a declared unit appended only when available. Clicking the title opens a compact editor beside the axis with an `Automatic`/`Manual` mode selector; Automatic applies immediately, while valid Manual edits update the plot as values change and an invalid pair keeps the last valid range while exposing validation through the fields. The editor width follows its form content without a separate Apply action. Changing interaction mode, comparison ranges, or Clear does not reset the manual Y-axis range. Fit resets the X view while retaining a manual Y range. Axis endpoint values remain inside the plot span: X minimum/maximum labels align to the left/right plot edges, and Y maximum/minimum labels align to the top/bottom plot edges. The plot draws light translucent rounded panels behind the upper-left series legend and upper-right controls so overlay content remains visually separated from the data without fully obscuring it.
 
+### Presentation settings and chrome
+
+`GraphicsDisplayOptions::limitToMonitorRefresh` defaults to `true` and paces 2D
+image/range payload application to the current monitor refresh rate. Disabling
+it flushes a pending pacing timer and applies subsequently arriving payloads
+immediately on the GUI thread. It does not change source acquisition, ingress
+slot bounds, Ordered/LatestOnly/Strict semantics, vsync, or 3D scheduling.
+Consumers use `setDisplayOptions()` and GUI-thread `displayOptions()` readback;
+the settings panel uses the same authority. Persistence remains consumer-owned.
+
+The settings panel displays copies of `presentationStats()` on opening and on
+the existing 500 ms GUI status timer while visible. Counters describe ingress
+application outcomes, not GPU renders: Input, Coalesced, Applied, Stale,
+Cancelled, Skipped, Pending and Peak pending. Closing the panel adds no polling.
+
+Mode actions start hidden and disabled. A scene with one supported mode uses
+`EngineStatusMode`, a plain label; multiple modes use `EngineStatusModeButton`.
+Histogram X-axis and Y-axis editor controls share the same painted hover panel;
+non-Histogram X-axis labels remain non-interactive.
+
 ### File I/O
 
 `GraphicsInputFileLoader` owns neutral image decoding. `GraphicsSceneFileLoader`
@@ -110,6 +142,14 @@ input.
 `GraphicsImageFileWriter` owns the 2D Save path. It writes the full-resolution source representation rather than the zoomed or color-layer display view. PNG, TIFF, PGM, and PPM are lossless where their source precision is representable; BMP is uncompressed, and JPEG uses a high-quality lossy encode. TIFF uses libtiff when available and otherwise falls back to a Qt TIFF writer. Engine Save orders formats by the current display mode: Image2D and Range2D default to PNG and the other image writers, with `.gfd` later in the list; Surface3D and PointCloud3D default to `.gfd`, then PLY/VTP/VTI/VTS interchange, then an optional screenshot. The toolbar Save action becomes available when a complete `GraphicsFrame` with a saveable image or geometry is accepted, before deferred presentation applies it. Save result messages use the host-installed `GraphicsEngineMessageBox` presenter and fall back to Qt message boxes when no host presenter is installed.
 
 ## Dependency Boundary
+
+The renderer target generates `GraphicsEngineExport.h` and exposes its binary
+include directory through `GraphicsEngine::GraphicsEngine`. QObject-derived
+renderer/controller classes use `GRAPHICSENGINE_EXPORT`, including their static
+Qt metadata. Shared Windows consumers require the generated import declarations;
+automatic function exports alone do not cover metadata access. Static builds
+generate an empty export macro. Contract-only consumers neither generate nor
+include this renderer header.
 
 `GraphicsEngine::Contracts` is an `INTERFACE` target over the neutral headers with no Qt, VTK, OpenGL, or OpenMP link edge. Full `GraphicsEngine::GraphicsEngine` consumes the contracts target and retains the presentation dependencies; its renderer OpenMP runtime is private. Optional device adapters link the contracts target, and adapters that contain their own OpenMP conversion loops declare that requirement privately.
 
@@ -167,3 +207,24 @@ hover, and analysis. Display windows live in copied display options and do not
 modify samples. Cropped native tiles use the full source window. The image
 writer has an explicit native scalar TIFF path; regular preview conversion
 remains separate. No presentation queue or OpenMP budget is changed.
+
+Scalar Image Surface is an additional display representation owned by
+`SurfaceRenderPath::setScalarImage`. The source remains a GraphicsImage, with
+pixel-index X/Y and raw-value Z. Double points/scalars avoid uint32 precision
+loss. Grid pick maps retain source sample identity across invalid holes, and
+image tabs remain visible while the VTK surface is active. Eligibility is shared
+through `graphicsImageCanFormSurface`, with a 4,194,304-sample bound. This path
+adds no RangeFrame, physical units, presentation queue, or OpenMP region.
+
+## Optional runtime diagnostics
+
+A consumer controls `setDiagnosticsEnabled()` on the GUI thread; it defaults to
+OFF. `diagnosticSnapshot()` returns no data when disabled. A new enabled epoch
+resets bounded apply and VTK CPU Render distributions. Collection visits retained
+CPU array metadata without reading samples or copying scene payloads. Address-span
+union prevents source/mirror/VTK aliases from being double-counted; vector capacity
+is a separate ledger. Non-contiguous external VTK arrays are excluded to avoid
+materialization. Snapshots exclude image staging, GPU buffers, VTK spare capacity,
+allocator metadata, pending ingress, worker/analysis snapshots and transient peaks.
+VTK CPU timing includes failed Render attempts and does not imply render success. The consumer chooses report cadence and
+must label sampled checkpoint peaks and instrumentation overhead accurately.

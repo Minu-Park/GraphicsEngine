@@ -1,4 +1,6 @@
 #include <QApplication>
+#include <QVTKOpenGLNativeWidget.h>
+#include <QSurfaceFormat>
 #include <QtTest/QtTest>
 
 #include <vtkCamera.h>
@@ -11,6 +13,7 @@
 #include <vtkPolyData.h>
 
 #include "graphics/vtk/VtkViewWidget.h"
+#include "engine/GraphicsImage.h"
 
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
@@ -107,6 +110,49 @@ private:
     }
 
 private slots:
+    void debugRenderTimingFollowsNativeOptIn()
+    {
+        if (QGuiApplication::platformName() == "offscreen") QSKIP("Requires a native OpenGL window.");
+        VtkViewWidget widget;
+        widget.resize(320, 240);
+        widget.setPointCloud(makePointCloud());
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QTest::qWait(50);
+        int major = 0, minor = 0;
+        widget.m_renderWindow->GetOpenGLVersion(major, minor);
+        qInfo("Active native VTK context: OpenGL %d.%d", major, minor);
+        if (major < 3 || (major == 3 && minor < 2)) QSKIP("Native VTK requires OpenGL 3.2 or later.");
+        QCOMPARE(widget.m_diagnosticRender.count, quint64(0));
+        widget.setDiagnosticsEnabled(true);
+        widget.setPointCloud(makePointCloud());
+        QTRY_VERIFY_WITH_TIMEOUT(widget.m_diagnosticRender.count > 0, 5000);
+        const auto recorded = widget.m_diagnosticRender.count;
+        QVERIFY(widget.m_diagnosticRender.maxUs > 0);
+        widget.setDiagnosticsEnabled(false);
+        widget.setPointCloud(makePointCloud());
+        QTest::qWait(50);
+        QCOMPARE(widget.m_diagnosticRender.count, recorded);
+        widget.setDiagnosticsEnabled(true);
+        QCOMPARE(widget.m_diagnosticRender.count, quint64(0));
+    }
+
+    void scalarImagePickReportsPixelAndExactValue()
+    {
+        VtkViewWidget widget;
+        auto values = std::make_shared<std::vector<std::uint32_t>>(std::initializer_list<std::uint32_t>{4294967295U,4294967294U,1U,0U});
+        GraphicsImage image; image.storage = {values,reinterpret_cast<const std::uint8_t*>(values->data())};
+        image.width = image.height = 2; image.stride = 8; image.size = 16;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono32;
+        widget.setScalarImage(image);
+        double xyz[3]; widget.currentPolyData()->GetPoint(0,xyz);
+        const auto text = widget.pickInfoText(widget.currentPolyData(),0,xyz);
+        QCOMPARE(text,QString("Pixel [0, 0]  Value 4294967295"));
+        QCOMPARE(widget.organizedPointId(1),vtkIdType(1));
+        widget.setRangeFrame(makeWaveFrame(0));
+        QVERIFY(!widget.m_surfacePath.isScalarImageSurface());
+    }
+
     void resetRestoresCapturedCameraState()
     {
         VtkViewWidget widget;
@@ -372,7 +418,9 @@ private slots:
 
 int main(int argc, char** argv)
 {
-    QApplication::setAttribute(Qt::AA_UseSoftwareOpenGL);
+    if (qEnvironmentVariable("QT_QPA_PLATFORM") == QStringLiteral("offscreen"))
+        QApplication::setAttribute(Qt::AA_UseSoftwareOpenGL);
+    QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat());
     QApplication application(argc, argv);
     VtkViewWidgetTests tests;
     return QTest::qExec(&tests, argc, argv);

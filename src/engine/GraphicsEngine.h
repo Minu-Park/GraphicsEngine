@@ -1,6 +1,8 @@
 #pragma once
 #include "graphics/plot/PlotInteractionState.h"
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file GraphicsEngine.h
  * @brief Public QWidget API for multimodal 2D/3D visualization.
@@ -10,6 +12,7 @@
  */
 
 #include "GraphicsPresentation.h"
+#include "GraphicsDiagnostics.h"
 #include "GraphicsSceneTypes.h"
 #include "engine/analysis/AnalysisResultStore.h"
 #include "engine/analysis/AnalysisSourceResolver.h"
@@ -21,6 +24,8 @@
 #include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QHash>
+#include <QPointer>
+#include <QSet>
 #include <QThreadPool>
 #include <QString>
 #include <QTimer>
@@ -56,7 +61,7 @@ struct GraphicsPresentationWaiter;
  * @details Combines the lightweight image backend and the VTK 3D backend under
  *          one shared chrome and exposes only a sensor-neutral public API.
  */
-class GraphicsEngine final : public QWidget
+class GRAPHICSENGINE_EXPORT GraphicsEngine final : public QWidget
 {
     Q_OBJECT
 
@@ -174,6 +179,13 @@ public:
     void enqueuePresentationClear();
     [[nodiscard]] GraphicsPresentationStats presentationStats() const;
     void resetPresentationStats();
+    /** @brief Enables optional CPU timing; GUI thread only, disabled by default. */
+    void setDiagnosticsEnabled(bool enabled);
+    /** @brief Samples CPU payload metadata and bounded timing; empty when disabled. GUI thread only.
+     * @note Excludes GPU memory, allocator overhead, image staging, and transient peaks.
+     */
+    [[nodiscard]] QJsonObject diagnosticSnapshot() const;
+
 
     /**
      * Completes after the active 2D paint or 3D VTK render for the current
@@ -206,10 +218,12 @@ public:
     /**
      * @brief Applies the view options shared by the 2D and 3D displays.
      *
-     * @param options Fit-on-update, length display unit, and the shared
+     * @param options Fit-on-update, 2D monitor-refresh pacing, length display unit, and the shared
      *        Rainbow color-range settings.
      */
     void setDisplayOptions(const GraphicsDisplayOptions& options);
+    /** Returns current display settings on the GUI thread; the reference lives with this engine. */
+    [[nodiscard]] const GraphicsDisplayOptions& displayOptions() const noexcept;
 
     /**
      * @brief Removes all scene data.
@@ -296,6 +310,13 @@ public:
     bool setSourceLayout(GraphicsSourceLayout layout);
 
 signals:
+    /**
+     * @brief Reports display options accepted by the visible settings panel.
+     * @details Emitted on the GUI thread after all display, range, surface, and
+     *          point-cloud options have been applied. The value is a snapshot;
+     *          programmatic setDisplayOptions() calls do not emit this signal.
+     */
+    void displayOptionsApplied(GraphicsDisplayOptions options);
     void displayModeChanged(GraphicsDisplayMode mode);
     void longTaskStarted(const QString& text);
     void longTaskFinished();
@@ -304,6 +325,9 @@ protected:
     bool event(QEvent* event) override;
 
 private:
+    struct LiveAnalysisBinding;
+    struct LiveBindingEpochs;
+
     friend class GraphicsEngineFrameRoutingTests;
     /** @brief Drops scene payload aliases and fences loads while preserving source cache and selection preference. */
     void resetScenePayload();
@@ -461,6 +485,24 @@ private:
     void saveCurrentData();
     [[nodiscard]] GraphicsFrame frameSnapshotForSave() const;
     void showAnalysisFromRequest(AnalysisRequest request);
+    void handleAnalysisPresented(AnalysisResultPtr result, QWidget* view);
+    void handleLivePlotModeRequested(PlotViewWidget* plot, bool live);
+    void handleLiveStatisticsModeRequested(int row, bool live);
+    void handleHistogramBinSettingsRequested(PlotViewWidget* plot, const QUuid& resultId, AnalysisRequest request);
+    void handleLiveRegionChanged(AnalysisRegion region);
+    void handleLiveRegionRemoved(const AnalysisRegionKey& regionKey);
+    void refreshLiveAnalysisForSource(const QString& sourceId);
+    void refreshLiveAnalysisAvailability();
+    void clearLiveAnalysisBindings();
+    void invalidateLiveSource(const QString& sourceId);
+    [[nodiscard]] std::optional<MeasurementSnapshot> captureLiveSnapshot(
+        const QString& sourceId,
+        AnalysisSourceKind kind,
+        std::optional<RangeFrameChannel> rangeChannel) const;
+    [[nodiscard]] const GraphicsFrame* liveSourceFrame(const QString& sourceId) const noexcept;
+    [[nodiscard]] const GraphicsFrame* sourceProvenanceFrame(const QString& resourceId) const noexcept;
+    [[nodiscard]] bool liveBindingAvailable(const LiveAnalysisBinding& binding) const;
+    void recalculateLiveBinding(LiveAnalysisBinding& binding);
     /**
      * @brief Rebuilds a Histogram from the same accepted source after bin editing.
      * @param resultId Published result whose source provenance must still match.
@@ -486,7 +528,8 @@ private:
      */
     [[nodiscard]] AnalysisData calculateAnalysisData(
         const MeasurementSnapshot& snapshot,
-        AnalysisRequest& request, std::optional<GraphicsLengthDisplayUnit> lengthUnit = {}) const;
+        AnalysisRequest& request, std::optional<GraphicsLengthDisplayUnit> lengthUnit = {},
+        bool liveRecalculation = false) const;
 
     /**
      * @brief Advances the accepted-payload generation for one source.
@@ -501,6 +544,33 @@ private:
      * @return Current source generation, or zero before the first payload.
      */
     [[nodiscard]] std::uint64_t measurementGeneration(const QString& sourceId) const noexcept;
+
+    struct LiveAnalysisBinding
+    {
+        AnalysisRequest request;
+        AnalysisRequest displayedRequest;
+        QString sourceId;
+        AnalysisSourceKind sourceKind = AnalysisSourceKind::Image;
+        std::optional<RangeFrameChannel> rangeChannel;
+        QString fieldId;
+        QVector<QString> fieldIds;
+        QPointer<PlotViewWidget> plot;
+        QMetaObject::Connection plotDestroyedConnection;
+        int statisticsRow = -1;
+        std::uint64_t sourceEpoch = 0;
+        std::uint64_t regionEpoch = 0;
+        std::uint64_t sourceRegistryEpoch = 0;
+        std::uint64_t displayedGeneration = 0;
+        bool fieldUnavailable = false;
+        bool live = false;
+    };
+    struct LiveBindingEpochs
+    {
+        QString sourceId;
+        std::uint64_t sourceEpoch = 0;
+        std::uint64_t regionEpoch = 0;
+        std::uint64_t sourceRegistryEpoch = 0;
+    };
 
     /** @brief Reports whether the scene has an image or a valid RangeFrame. */
     [[nodiscard]] bool has2DData() const noexcept;
@@ -523,6 +593,7 @@ private:
         None,
         RangeFrame,
         SurfaceMesh,
+        ScalarImage,
         StandaloneGeometry
     };
 
@@ -584,6 +655,11 @@ private:
     QString m_pointerStatusText;
     QString m_imageSourcePixelText;
     QHash<QString, std::uint64_t> m_measurementGenerations;
+    QVector<LiveAnalysisBinding> m_liveAnalysisBindings;
+    QHash<QString, std::uint64_t> m_liveSourceEpochs;
+    QHash<AnalysisRegionKey, std::uint64_t> m_liveRegionEpochs;
+    QHash<QUuid, LiveBindingEpochs> m_queuedResultEpochs;
+    std::uint64_t m_liveSourceRegistryEpoch = 0;
     struct ViewRateSample
     {
         qint64 timeMs = 0;
@@ -637,6 +713,9 @@ private:
     bool m_latestPresentationEventPosted = false;
     std::uint64_t m_presentationGeneration = 0;
     GraphicsPresentationStats m_presentationStats;
+    bool m_diagnosticsEnabled = false;
+    GraphicsDiagnosticTiming m_diagnosticApply;
+
     std::unordered_set<GraphicsPresentationWaiter*> m_activePresentationWaiters;
     bool m_presentationShuttingDown = false;
     /** Worker-thread ingress calls in flight; guarded by m_presentationMutex. */

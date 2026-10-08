@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file ImageViewBackend.h
  * @brief 2D backend adapter for GraphicsEngine.
@@ -32,7 +34,7 @@
 class QAction;
 class ImageViewWidget;
 
-class ImageViewBackend final : public QWidget
+class GRAPHICSENGINE_EXPORT ImageViewBackend final : public QWidget
 {
     Q_OBJECT
 
@@ -115,6 +117,8 @@ public:
     [[nodiscard]] qreal zoomPercent() const noexcept;
 
     [[nodiscard]] ImageViewWidget* widget() const noexcept;
+    /** @brief Returns a copy of this source view's committed analysis geometry. */
+    [[nodiscard]] QVector<AnalysisRegion> analysisRegions() const;
     [[nodiscard]] QAction* actionZoomIn() const noexcept;
     [[nodiscard]] QAction* actionZoomOut() const noexcept;
     [[nodiscard]] QAction* actionOriginal() const noexcept;
@@ -125,6 +129,8 @@ signals:
     /** @brief Forwards the explicit Clear Results command from the image view. */
     void analysisResultsClearRequested();
     void lineProfileRemoved(std::uint64_t lineProfileId);
+    void analysisRegionChanged(AnalysisRegion region);
+    void analysisRegionRemoved(std::uint64_t regionId);
 
     /**
      * @brief Reports the current 2D hover readout to the engine.

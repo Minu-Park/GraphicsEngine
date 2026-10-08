@@ -5,6 +5,10 @@
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
 #include <QTest>
+#include "engine/GraphicsDiagnosticBuffers.h"
+#include <vtkSOADataArrayTemplate.h>
+#include "engine/GraphicsImageScalar.h"
+#include <vtkDoubleArray.h>
 
 #include <vtkActor.h>
 #include <vtkCellArray.h>
@@ -47,6 +51,117 @@ class SurfaceRenderPathTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void diagnosticSpansUnionAliasesAndSeparateCapacity()
+    {
+        std::vector<std::uint8_t> storage(32);
+        storage.reserve(64);
+        GraphicsDiagnosticBuffers ledger;
+        GraphicsDiagnosticBuffers::add(ledger.spans, storage.data(), 16, false);
+        GraphicsDiagnosticBuffers::add(ledger.spans, storage.data() + 8, 16, true);
+        GraphicsDiagnosticBuffers::add(ledger.spans, storage.data(), storage.capacity(), true, true);
+        const auto totals = ledger.totals();
+        QCOMPARE(totals.sourceBytes, std::uint64_t(16));
+        QCOMPARE(totals.totalBytes, std::uint64_t(24));
+        QCOMPARE(totals.derivedExclusiveBytes, std::uint64_t(8));
+        QCOMPARE(totals.reservedVectorCapacityBytes, std::uint64_t(storage.capacity()));
+        auto noncontiguous = vtkSmartPointer<vtkSOADataArrayTemplate<float>>::New();
+        noncontiguous->SetNumberOfComponents(3);
+        noncontiguous->SetNumberOfTuples(4);
+        QVERIFY(!noncontiguous->HasStandardMemoryLayout());
+        const auto before = ledger.spans.size();
+        GraphicsDiagnosticBuffers::addDataArray(ledger.spans, noncontiguous);
+        QCOMPARE(ledger.spans.size(), before);
+    }
+
+    void diagnosticSurfacePayloadTracksReplacementAndClear()
+    {
+        auto source = makeFrame();
+        SurfaceRenderPath path;
+        path.setRangeFrame(source);
+        GraphicsDiagnosticBuffers ledger;
+        GraphicsDiagnosticBuffers::addRange(ledger.spans, source, false);
+        path.appendDiagnosticBuffers(ledger);
+        const auto first = ledger.totals();
+        QCOMPARE(first.sourceBytes, std::uint64_t(16));
+        QVERIFY(first.derivedExclusiveBytes > 0);
+        QVERIFY(first.reservedVectorCapacityBytes > 0);
+        source.zValues[0] = 8;
+        path.setRangeFrame(source);
+        GraphicsDiagnosticBuffers updated;
+        GraphicsDiagnosticBuffers::addRange(updated.spans, source, false);
+        path.appendDiagnosticBuffers(updated);
+        QCOMPARE(updated.totals().totalBytes, first.totalBytes);
+        path.clear();
+        GraphicsDiagnosticBuffers cleared;
+        path.appendDiagnosticBuffers(cleared);
+        QCOMPARE(cleared.totals().totalBytes, std::uint64_t(0));
+    }
+
+    void scalarImageSurfacePreservesCodesAndHoles()
+    {
+        SurfaceRenderPath path;
+        const auto check = [&](GraphicsImagePixelFormat format, auto samples) {
+            using T = typename decltype(samples)::value_type;
+            auto owned = std::make_shared<std::vector<T>>(samples);
+            GraphicsImage image;
+            image.storage = {owned, reinterpret_cast<const std::uint8_t*>(owned->data())};
+            image.width = image.height = 2; image.stride = 2 * sizeof(T);
+            image.size = owned->size() * sizeof(T); image.pixelFormat = format;
+            const auto original = *owned;
+            path.setScalarImage(image);
+            QVERIFY(path.isScalarImageSurface());
+            QCOMPARE(path.rangeSampleCount(), std::size_t(4));
+            QVERIFY(vtkDoubleArray::SafeDownCast(path.polyData()->GetPoints()->GetData()));
+            QVERIFY(vtkDoubleArray::SafeDownCast(path.polyData()->GetPointData()->GetScalars()));
+            for (std::size_t i = 0; i < samples.size(); ++i) {
+                if (std::isfinite(static_cast<double>(samples[i]))) {
+                    const auto pointId = path.rangePointId(i); QVERIFY(pointId >= 0);
+                    QCOMPARE(path.rangeSampleIndex(pointId).value(), i);
+                    double point[3]; path.polyData()->GetPoint(pointId, point);
+                    QCOMPARE(point[0], double(i % 2)); QCOMPARE(point[1], double(i / 2));
+                    QCOMPARE(point[2], static_cast<double>(samples[i]));
+                    QCOMPARE(path.polyData()->GetPointData()->GetScalars()->GetTuple1(pointId), point[2]);
+                    QCOMPARE((*owned)[i], original[i]);
+                } else { QCOMPARE(path.rangePointId(i), vtkIdType(-1)); }
+            }
+        };
+        SurfaceRenderOptions options; options.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        path.setRenderOptions(options);
+        check(GraphicsImagePixelFormat::Mono32, std::vector<std::uint32_t>{4294967295U,4294967294U,4294967294U,4294967295U});
+        QCOMPARE(mapperRange(path.actor()), (std::array<double,2>{4294967294.0,4294967295.0}));
+        check(GraphicsImagePixelFormat::Mono32, std::vector<std::uint32_t>{3U,4U,5U,6U});
+        QCOMPARE(mapperRange(path.actor()), (std::array<double,2>{4294967294.0,4294967295.0}));
+        options.scalarRangeMode = ScalarRangeMode::FrameAuto; path.setRenderOptions(options);
+        check(GraphicsImagePixelFormat::Mono32, std::vector<std::uint32_t>{4294967295U,4294967294U,16777217U,0U});
+        check(GraphicsImagePixelFormat::Mono32Signed, std::vector<std::int32_t>{INT32_MIN,INT32_MAX,-16777217,0});
+        check(GraphicsImagePixelFormat::Mono16, std::vector<std::uint16_t>{65535,32768,1,0});
+        check(GraphicsImagePixelFormat::Mono8, std::vector<std::uint8_t>{255,128,1,0});
+        check(GraphicsImagePixelFormat::Mono32Float, std::vector<float>{-2.5F,1.0F,2.0F,std::numeric_limits<float>::quiet_NaN()});
+        QCOMPARE(path.polyData()->GetNumberOfPoints(), vtkIdType(3));
+        QCOMPARE(path.polyData()->GetNumberOfCells(), vtkIdType(0));
+        check(GraphicsImagePixelFormat::Mono32Float, std::vector<float>{-2.5F,std::numeric_limits<float>::infinity(),2.0F,3.5F});
+        QCOMPARE(path.polyData()->GetNumberOfCells(), vtkIdType(1));
+        check(GraphicsImagePixelFormat::Mono32Float, std::vector<float>(4,std::numeric_limits<float>::quiet_NaN()));
+        QVERIFY(!path.hasData()); QCOMPARE(path.polyData()->GetNumberOfCells(), vtkIdType(0));
+        path.setRangeFrame(makeFrame());
+        QVERIFY(!path.isScalarImageSurface()); QCOMPARE(path.rangeSampleCount(), std::size_t(4));
+        path.setPolyData(vtkSmartPointer<vtkPolyData>::New());
+        QCOMPARE(path.rangeSampleCount(), std::size_t(0));
+    }
+
+    void scalarImageSurfaceUsesPaddedRowsAndRejectsUnboundedGeometry()
+    {
+        auto data = std::make_shared<std::vector<std::uint8_t>>(std::initializer_list<std::uint8_t>{1,2,99,3,4,99});
+        GraphicsImage image; image.storage = {data,data->data()};
+        image.width = image.height = 2; image.stride = 3; image.size = 6;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        SurfaceRenderPath path; path.setScalarImage(image);
+        QCOMPARE(path.polyData()->GetPointData()->GetScalars()->GetTuple1(2), 3.0);
+        image.width = 4096; image.height = 2048; image.stride = 4096; image.size = 4096U * 2048U;
+        // Eligibility must reject before reading this deliberately undersized test allocation.
+        QVERIFY(!graphicsImageCanFormSurface(image)); path.setScalarImage(image); QVERIFY(!path.hasData());
+    }
+
     void finiteOccupancyChangeRebuildsTopology_data()
     {
         QTest::addColumn<bool>("hasValidMask");
@@ -89,6 +204,42 @@ private slots:
 
         path.setRangeFrame(frame);
         QCOMPARE(path.polyData()->GetNumberOfPoints(), static_cast<vtkIdType>(2'001'000));
+    }
+
+    void twelveMegapixelStableTopologyReusesOwnedArrays()
+    {
+        SurfaceRenderPath path;
+        RangeFrame frame;
+        frame.width = 4000;
+        frame.height = 3000;
+        frame.zValues.assign(12'000'000U, 1.0F);
+        path.setRangeFrame(frame);
+        auto* data = path.polyData();
+        auto* points = data->GetPoints();
+        auto* cells = data->GetPolys();
+        auto* pointStorage = points->GetData()->GetVoidPointer(0);
+        auto* offsets = cells->GetOffsetsArray()->GetVoidPointer(0);
+        auto* connectivity = cells->GetConnectivityArray()->GetVoidPointer(0);
+        const auto memoryKiB = data->GetActualMemorySize();
+        const vtkIdType cellCount = vtkIdType(3999) * 2999 * 2;
+        QCOMPARE(data->GetNumberOfPoints(), vtkIdType(12'000'000));
+        QCOMPARE(data->GetNumberOfCells(), cellCount);
+        for (int iteration = 0; iteration < 3; ++iteration)
+        {
+            std::fill(frame.zValues.begin(), frame.zValues.end(), float(iteration + 2));
+            path.setRangeFrame(frame);
+            QCOMPARE(path.polyData(), data);
+            QCOMPARE(data->GetPoints()->GetData()->GetVoidPointer(0), pointStorage);
+            QCOMPARE(data->GetPolys()->GetOffsetsArray()->GetVoidPointer(0), offsets);
+            QCOMPARE(data->GetPolys()->GetConnectivityArray()->GetVoidPointer(0), connectivity);
+            QCOMPARE(data->GetActualMemorySize(), memoryKiB);
+            QCOMPARE(data->GetNumberOfCells(), cellCount);
+            double last[3]{};
+            data->GetPoint(11'999'999, last);
+            QCOMPARE(last[0], 3999.0);
+            QCOMPARE(last[1], 2999.0);
+            QCOMPARE(last[2], double(iteration + 2));
+        }
     }
 
     void invalidityChangesFullGridTopology()

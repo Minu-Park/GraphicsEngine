@@ -1,3 +1,4 @@
+#include "engine/GraphicsDiagnosticBuffers.h"
 #include "VtkViewWidget.h"
 
 #include <QDebug>
@@ -66,19 +67,6 @@ constexpr double kPi = 3.14159265358979323846;
     }
 
     return {value[0] / norm, value[1] / norm, value[2] / norm};
-}
-
-struct RenderProfiler
-{
-    bool enabled = qEnvironmentVariableIsSet("GRAPHICSENGINE_VTK_RENDER_PROFILE");
-    std::uint64_t frames = 0;
-    std::uint64_t renderMicros = 0;
-};
-
-RenderProfiler& renderProfiler()
-{
-    static RenderProfiler profiler;
-    return profiler;
 }
 
 struct NearestPointResult
@@ -306,6 +294,18 @@ void VtkViewWidget::clearData()
     m_pointCloudRowStarts.clear();
     clearPickInfo();
     scheduleRender(true);
+}
+
+void VtkViewWidget::setScalarImage(const GraphicsImage& image)
+{
+    const bool shouldResetCamera = !hasRenderableContent();
+    m_pointCloudPath.clear();
+    m_pointCloudSource.reset();
+    m_pointCloudRowStarts.clear();
+    m_surfacePath.setScalarImage(image);
+    updatePickMarkerFromActiveData();
+    applyActiveActor();
+    finishGeometryUpdate(shouldResetCamera);
 }
 
 void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
@@ -1255,6 +1255,10 @@ vtkIdType VtkViewWidget::organizedPointId(const std::size_t sampleIndex) const
 
 QString VtkViewWidget::pickInfoText(vtkPolyData* activeData, const vtkIdType pointId, const double point[3]) const
 {
+    if (m_surfacePath.isScalarImageSurface()) {
+        return tr("Pixel [%1, %2]  Value %3")
+            .arg(point[0], 0, 'f', 0).arg(point[1], 0, 'f', 0).arg(point[2], 0, 'g', 17);
+    }
     QString detail = tr("Point %1  X %2  Y %3  Z %4")
         .arg(pointId)
         .arg(point[0], 0, 'f', 3)
@@ -1308,29 +1312,14 @@ void VtkViewWidget::scheduleRender(const bool allowEmpty)
             return;
         }
 
-        RenderProfiler& profiler = renderProfiler();
-        QElapsedTimer renderTimer;
-        if (profiler.enabled)
-        {
-            renderTimer.start();
-        }
-
+        QElapsedTimer diagnosticTimer;
+        if (m_diagnosticsEnabled) diagnosticTimer.start();
         m_renderWindow->Render();
+        if (diagnosticTimer.isValid()) m_diagnosticRender.add(diagnosticTimer.nsecsElapsed() / 1000);
+
         emit renderFinished();
         completeRenderWaiters();
 
-        if (profiler.enabled)
-        {
-            profiler.renderMicros += static_cast<std::uint64_t>(renderTimer.nsecsElapsed() / 1000);
-            ++profiler.frames;
-            if ((profiler.frames % 30U) == 0U)
-            {
-                const double avgRenderMs = static_cast<double>(profiler.renderMicros) / 1000.0 / static_cast<double>(profiler.frames);
-                qInfo().noquote() << QStringLiteral("[VtkRenderProfile] frames=%1 avgRenderMs=%2")
-                    .arg(profiler.frames)
-                    .arg(avgRenderMs, 0, 'f', 3);
-            }
-        }
     });
 }
 
@@ -1378,3 +1367,17 @@ bool VtkViewWidget::hasRenderableContent() const noexcept
 }
 
 #include "VtkViewWidget.moc"
+
+void VtkViewWidget::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const
+{
+    if (m_pointCloudSource) GraphicsDiagnosticBuffers::addRange(buffers.spans, *m_pointCloudSource, false);
+    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_pointCloudRowStarts, true);
+    m_pointCloudPath.appendDiagnosticBuffers(buffers);
+    m_surfacePath.appendDiagnosticBuffers(buffers);
+}
+
+void VtkViewWidget::setDiagnosticsEnabled(bool enabled)
+{
+    if (enabled && !m_diagnosticsEnabled) m_diagnosticRender = {};
+    m_diagnosticsEnabled = enabled;
+}

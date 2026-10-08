@@ -267,6 +267,7 @@ void GraphicsSettingsPanel::setOptions(
     m_pointCloudOptions = pointCloudOptions;
 
     m_updatingControls = true;
+    m_limitToMonitorRefresh->setChecked(m_displayOptions.limitToMonitorRefresh);
     setComboValue(m_lengthDisplayUnit, m_displayOptions.lengthDisplayUnit);
     setComboValue(m_rainbowRangeMode, m_displayOptions.rainbowRangeMode);
     setComboValue(m_rainbowRangeField, m_selectedRainbowRangeKey);
@@ -305,12 +306,40 @@ void GraphicsSettingsPanel::setActiveDisplayMode(const GraphicsDisplayMode mode)
     }
 }
 
+void GraphicsSettingsPanel::setPresentationStats(const GraphicsPresentationStats& stats)
+{
+    m_statsInput->setText(QString::number(stats.input));
+    m_statsCoalesced->setText(QString::number(stats.coalesced));
+    m_statsPresented->setText(QString::number(stats.presented));
+    m_statsStale->setText(QString::number(stats.staleDiscarded));
+    m_statsCancelled->setText(QString::number(stats.cancelled));
+    m_statsSkipped->setText(QString::number(stats.skipped));
+    m_statsQueueDepth->setText(QString::number(stats.queueDepth));
+    m_statsMaxQueueDepth->setText(QString::number(stats.maxQueueDepth));
+}
+
 QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
 {
     auto* page = new QWidget(parent);
     page->setObjectName(QStringLiteral("GraphicsSettingsDisplayPage"));
     auto* layout = new QVBoxLayout(page);
     layout->setObjectName(QStringLiteral("GraphicsSettingsDisplayPageLayout"));
+
+    auto* presentationSection = new QWidget(page);
+    presentationSection->setObjectName(QStringLiteral("GraphicsSettingsPresentation"));
+    auto* presentationLayout = new QVBoxLayout(presentationSection);
+    auto* presentationTitle = new QLabel(tr("Presentation"), presentationSection);
+    presentationTitle->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle"));
+    presentationLayout->addWidget(presentationTitle);
+    m_limitToMonitorRefresh = new QCheckBox(tr("Limit to monitor refresh rate"), presentationSection);
+    m_limitToMonitorRefresh->setObjectName(QStringLiteral("GraphicsSettingsLimitToMonitorRefresh"));
+    m_limitToMonitorRefresh->setToolTip(tr("Pace 2D image and range updates to the monitor refresh rate. "
+                                         "Turn off to apply updates without the refresh-rate delay. "
+                                         "Acquisition is unchanged."));
+    m_limitToMonitorRefresh->setChecked(m_displayOptions.limitToMonitorRefresh);
+    presentationLayout->addWidget(m_limitToMonitorRefresh);
+    connect(m_limitToMonitorRefresh, &QCheckBox::toggled, this, [this](bool) { applySettings(); });
+    layout->addWidget(presentationSection);
 
     auto* measurementSection = new QWidget(page);
     measurementSection->setObjectName(QStringLiteral("GraphicsSettingsMeasurementUnit"));
@@ -459,6 +488,35 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
             this, [this](bool) { applySettings(); });
 
     layout->addWidget(rainbowSection);
+    auto* diagnosticsSection = new QWidget(page);
+    diagnosticsSection->setObjectName(QStringLiteral("GraphicsSettingsPresentationDiagnostics"));
+    auto* diagnosticsLayout = new QVBoxLayout(diagnosticsSection);
+    auto* diagnosticsTitle = new QLabel(tr("Presentation diagnostics"), diagnosticsSection);
+    diagnosticsTitle->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle"));
+    diagnosticsLayout->addWidget(diagnosticsTitle);
+    auto* diagnosticsDescription = new QLabel(tr("Frame delivery counters. Applied frames are not GPU render counts."), diagnosticsSection);
+    diagnosticsDescription->setWordWrap(true);
+    diagnosticsLayout->addWidget(diagnosticsDescription);
+    auto* diagnosticsForm = new QFormLayout();
+    configureFormLayout(diagnosticsForm);
+    diagnosticsLayout->addLayout(diagnosticsForm);
+    const auto addCounter = [&](const QString& title, const QString& objectName)
+    {
+        auto* value = new QLabel(QStringLiteral("0"), diagnosticsSection);
+        value->setObjectName(objectName);
+        value->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        diagnosticsForm->addRow(title, value);
+        return value;
+    };
+    m_statsInput = addCounter(tr("Input"), QStringLiteral("GraphicsSettingsStatsInput"));
+    m_statsCoalesced = addCounter(tr("Coalesced"), QStringLiteral("GraphicsSettingsStatsCoalesced"));
+    m_statsPresented = addCounter(tr("Applied"), QStringLiteral("GraphicsSettingsStatsPresented"));
+    m_statsStale = addCounter(tr("Dropped: stale"), QStringLiteral("GraphicsSettingsStatsStale"));
+    m_statsCancelled = addCounter(tr("Dropped: cancelled"), QStringLiteral("GraphicsSettingsStatsCancelled"));
+    m_statsSkipped = addCounter(tr("Skipped"), QStringLiteral("GraphicsSettingsStatsSkipped"));
+    m_statsQueueDepth = addCounter(tr("Pending"), QStringLiteral("GraphicsSettingsStatsQueueDepth"));
+    m_statsMaxQueueDepth = addCounter(tr("Peak pending"), QStringLiteral("GraphicsSettingsStatsMaxQueueDepth"));
+    layout->addWidget(diagnosticsSection);
     layout->addStretch(1);
     populateRainbowRangeControls();
     updateRainbowRangeEnabled();
@@ -740,6 +798,7 @@ void GraphicsSettingsPanel::applySettings()
 
     if(!m_imageScalarAuto->isChecked() && m_imageScalarMin->value()>=m_imageScalarMax->value()) return;
 
+    m_displayOptions.limitToMonitorRefresh = m_limitToMonitorRefresh->isChecked();
     m_displayOptions.lengthDisplayUnit = comboValue(
         m_lengthDisplayUnit,
         GraphicsLengthDisplayUnit::Automatic);

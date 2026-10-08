@@ -1,14 +1,8 @@
 # GraphicsEngine Release Note
 
-- Load every TIFF page atomically as a native image resource, preserving uint32,
-  int32, float32, NaN/infinity, endian/layout/orientation and Unicode paths.
-- Add generic Mono32Signed/Mono32Float formats. Keep wide scalar display windows
-  separate from exact source hover, statistics, and histogram values; share
-  automatic/fixed window controls with consumer APIs.
-- Export selected wide scalar images to atomic native TIFF without quantization;
-  reject unsupported output formats and preserve whole frames through `.gfd`.
-
 ## Unreleased
+
+- Keep immutable captured-frame and result APIs coherent with source-qualified Live analysis, optional diagnostics, and scalar Image Surface presentation.
 - Provide bounded full-image/axis-aligned source-pixel previews for common unpacked images through the native conversion authority, preserving original measurement data and refusing unsupported formats explicitly.
 - Share automatic/manual plot Y-range commands with consumer APIs and expose effective displayed bounds; Fit retains manual Y policy without altering measurements.
 - Share linked request recalculation between consumers and Histogram controls, preserving original measurements and refusing changed input/resource generations.
@@ -39,6 +33,60 @@
 - Ignore nonfinite pixel aspect ratios before changing the view transform.
 - Add a private source-cache workload for image-only and mixed image/range replacement latency and allocation checks.
 - Discard omitted Range and 3D scene data when replacing a mixed source with image-only preview or re-registering sources; old immutable snapshots remain valid.
+
+## v1.7.0 (2026-10-08)
+
+- Load every TIFF page atomically as a native image resource, preserving uint32,
+  int32, float32, NaN/infinity, endian/layout/orientation and Unicode paths.
+- Add generic Mono32Signed/Mono32Float formats. Keep wide scalar display windows
+  separate from exact source hover, statistics, and histogram values; share
+  automatic/fixed window controls with consumer APIs.
+- Export selected wide scalar images to atomic native TIFF without quantization;
+  reject unsupported output formats and preserve whole frames through `.gfd`.
+
+- Display unpacked Mono8, Mono16, uint32, int32, and float32 images as pixel-grid
+  surfaces with double-precision raw values. Omit non-finite points and touching
+  triangles, retain image tabs and resource identity, and report pixel/value picks.
+  This display mode creates no RangeFrame or calibrated Point Cloud. Geometry is
+  limited to 4,194,304 samples; other formats remain available in Image2D.
+
+
+- Replace the environment-only per-30-frame VTK profile log with consumer-controlled
+  bounded diagnostics.
+- Add consumer-controlled optional GUI-thread diagnostics for bounded frame-apply
+  and VTK CPU-render timing and sampled retained CPU buffer spans. Union payload
+  aliases, report vector capacity separately, and keep detailed probes disabled
+  by default. Exclude GPU memory, staging, allocator metadata and transient peaks.
+
+
+- Report settings-panel display-option applications through a GUI-thread signal
+  so consumers can persist consumer-owned preferences without coupling the module
+  to application settings storage.
+
+- Add engine-owned source-qualified Static/Live analysis bindings. Put the
+  opt-in plot switch in the existing graph action overlay and add an opt-in Live
+  checkbox for each flattened Measure row. Refresh current accepted native
+  payloads and ROI geometry in place without appending per-frame history; keep
+  the default analysis layout and existing ingress policy. Keep Live Measure
+  value columns readable as values grow and disconnect plot lifetime callbacks
+  before engine child teardown.
+- Render Projection X/Y selectors as native plot action buttons inside the shared
+  graph-control overlay, and use an Arrow cursor over them and Static/Live controls.
+- Preserve zoom, Projection axis, Inspect references, and interval selections
+  on same-domain plot refreshes. Keep zoom and Manual Y through temporary
+  all-invalid Histogram frames when field metadata confirms the same domain;
+  reset selections when the Histogram field or domain changes.
+
+- Make monitor-refresh pacing optional for 2D image/range presentation, enabled
+  by default. Apply changes immediately without changing acquisition, ingress
+  policy, or vsync; expose settings readback and live ingress diagnostics.
+- Render a single supported display mode as a non-interactive status label and
+  hide unavailable mode actions from construction through source changes.
+- Give the Histogram X-axis bin editor the same hover panel as the Y-axis control.
+- Add overload/shutdown, retained-result, preinitialized-3D-child, and 12 MP
+  stable-topology storage regression coverage.
+- Export/import Qt widget and controller metadata explicitly so Windows shared
+  consumers can use typed connections, QSignalSpy and findChild safely.
 
 - Add opt-in diagnostics for display settings and analysis tools, including request geometry, source provenance, calculation timing, Measure statistics, and explicit failure states.
 

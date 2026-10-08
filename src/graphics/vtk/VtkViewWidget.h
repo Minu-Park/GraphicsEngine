@@ -1,5 +1,8 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+#include "engine/GraphicsDiagnostics.h"
+
 /**
  * @file VtkViewWidget.h
  * @brief VTK widget for 3D surface, point cloud, and geometry rendering.
@@ -29,6 +32,7 @@
 
 class QVBoxLayout;
 class QVTKOpenGLNativeWidget;
+struct GraphicsDiagnosticBuffers;
 class vtkActor;
 class vtkActor2D;
 class vtkCallbackCommand;
@@ -45,11 +49,19 @@ class vtkRenderer;
  * @details The widget owns its VTK render window and is responsible only for
  *          actor selection, render scheduling, and pick-on-release. GUI thread only.
  */
-class VtkViewWidget final : public QWidget
+class GRAPHICSENGINE_EXPORT VtkViewWidget final : public QWidget
 {
     Q_OBJECT
 
 public:
+    /** @brief Enables bounded render timing; a new enable clears the diagnostic epoch. */
+    void setDiagnosticsEnabled(bool enabled);
+    /** @brief Returns CPU wall time inside VTK Render, excluding GPU completion. */
+    QJsonObject diagnosticRenderTiming() const { return m_diagnosticRender.json(); }
+
+    /** @brief Appends retained CPU array spans on the GUI thread for optional diagnostics. */
+    void appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const;
+
     enum class PolyDataRenderPath
     {
         Surface,
@@ -78,6 +90,8 @@ public:
      * @details The first content fits the camera; later frames keep it.
      */
     void setRangeFrame(const RangeFrame& frame);
+    /** @brief Displays raw scalar-image values on a pixel-coordinate surface. */
+    void setScalarImage(const GraphicsImage& image);
     void setRangeFrame(RangeFrame&& frame);
 
     /**
@@ -153,6 +167,8 @@ signals:
     void renderFinished();
 
 private:
+    bool m_diagnosticsEnabled = false;
+    GraphicsDiagnosticTiming m_diagnosticRender;
     // Keep regression access compatible with the compiler's private-member symbols.
     friend class VtkViewWidgetTests;
 

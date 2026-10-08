@@ -22,15 +22,24 @@ class vtkPolyData;
 class vtkPolyDataMapper;
 class vtkPoints;
 class vtkUnsignedCharArray;
+struct GraphicsImage;
+
+struct GraphicsDiagnosticBuffers;
 
 class SurfaceRenderPath final
 {
 public:
+    /** @brief Appends retained CPU array spans on the GUI thread for optional diagnostics. */
+    void appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const;
+
     SurfaceRenderPath();
 
     void clear();
     /** Updates full-grid geometry, rebuilding topology when effective XYZ validity changes. */
     void setRangeFrame(const RangeFrame& frame);
+    /** @brief Builds pixel X/Y and exact raw-value Z geometry; never creates a RangeFrame. */
+    void setScalarImage(const GraphicsImage& image);
+    [[nodiscard]] bool isScalarImageSurface() const noexcept { return m_scalarImageBacked; }
     void setSurfaceMesh(const SurfaceMeshData& mesh);
     void setSurfaceMesh(SurfaceMeshData&& mesh);
     void setPolyData(vtkSmartPointer<vtkPolyData> polyData);
@@ -42,8 +51,8 @@ public:
     [[nodiscard]] const SurfaceRenderOptions& renderOptions() const noexcept;
 
     /**
-     * @brief Returns the grid sample count of a RangeFrame-backed surface.
-     * @return Zero when the surface came from a mesh or external poly data.
+     * @brief Returns the grid sample count of a range or scalar-image surface.
+     * @return Zero for meshes and unorganized poly data.
      */
     [[nodiscard]] std::size_t rangeSampleCount() const noexcept;
 
@@ -52,7 +61,7 @@ public:
 
     /**
      * @brief Returns the row-major grid sample shown by a point.
-     * @return No value when the surface is not RangeFrame-backed or @p pointId is out of range.
+     * @return No value for unorganized geometry or an out-of-range @p pointId.
      */
     [[nodiscard]] std::optional<std::size_t> rangeSampleIndex(vtkIdType pointId) const noexcept;
 
@@ -63,6 +72,7 @@ public:
     [[nodiscard]] vtkIdType rangePointId(std::size_t sampleIndex) const noexcept;
 
 private:
+    void installPolyData(vtkSmartPointer<vtkPolyData> polyData, bool scalarImage);
     void resetOwnedData();
     void invalidateCache();
     void clearMeshBuffers();
@@ -120,6 +130,7 @@ private:
     int m_cacheHeight = 0;
     bool m_cacheUsesExplicitCoordinates = false;
     bool m_usingExternalPolyData = false;
+    bool m_scalarImageBacked = false;
     bool m_hasPinnedScalarRange = false;
     SurfaceRenderOptions m_renderOptions;
 
