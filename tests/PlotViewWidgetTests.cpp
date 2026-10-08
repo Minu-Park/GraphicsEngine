@@ -201,6 +201,153 @@ private slots:
         QVERIFY(!widget.m_manualYRangeActive);
     }
 
+    void emptyHistogramRefreshPreservesStateOnlyForTheSameFields()
+    {
+        const MeasurementFieldDescriptor rangeField{
+            "range", "Range", "mm", MeasurementValueDomain::Calibrated,
+            MeasurementSampleKind::GridSample, 32};
+        AnalysisData valid;
+        valid.mode = AnalysisMode::Histogram;
+        valid.region.sourceId = QStringLiteral("range");
+        valid.region.id = 4;
+        valid.xLabel = QStringLiteral("Range");
+        valid.yLabel = QStringLiteral("Sample count");
+        valid.xField = rangeField;
+        valid.yField = {"sample-count", "Sample count", "",
+                        MeasurementValueDomain::Native,
+                        MeasurementSampleKind::Scalar, 64};
+        valid.hasXRange = true;
+        valid.minX = 0.0;
+        valid.maxX = 4.0;
+        AnalysisSeries series;
+        series.name = QStringLiteral("Range");
+        series.field = rangeField;
+        series.x = {0.5, 1.5, 2.5, 3.5};
+        series.y = {1.0, 2.0, 3.0, 4.0};
+        valid.series.push_back(series);
+        AnalysisStatistics statistics;
+        statistics.name = series.name;
+        statistics.field = rangeField;
+        statistics.count = 4;
+        statistics.total = 4;
+        valid.statistics.push_back(statistics);
+
+        PlotViewWidget widget;
+        widget.resize(720, 400);
+        widget.setAnalysisData(valid);
+        widget.setViewRange({0.5, 3.5, 0.0, 40.0, true});
+        widget.m_manualYRange = {2.0, 30.0};
+        widget.m_manualYRangeActive = true;
+        widget.m_pinnedInspectX = 1.5;
+        widget.m_rangeSelections = {{0.5, 1.5}, {2.5, 3.5}};
+
+        AnalysisData empty = valid;
+        empty.hasXRange = false;
+        empty.series.clear();
+        empty.statistics.front().count = 0;
+        widget.refreshAnalysisData(empty);
+        QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(1.5));
+        QCOMPARE(widget.m_rangeSelections.size(), 2);
+        QCOMPARE(widget.m_rangeSelections[0].minX, 0.5);
+        QCOMPARE(widget.m_rangeSelections[0].maxX, 1.5);
+        QCOMPARE(widget.m_rangeSelections[1].minX, 2.5);
+        QCOMPARE(widget.m_rangeSelections[1].maxX, 3.5);
+        QVERIFY(widget.m_viewRangeActive);
+        QVERIFY(widget.m_manualYRangeActive);
+        const PlotViewWidget::AxisRange emptyRange = widget.axisRange();
+        QVERIFY(emptyRange.valid);
+        QCOMPARE(emptyRange.minX, 0.5);
+        QCOMPARE(emptyRange.maxX, 3.5);
+        QCOMPARE(emptyRange.minY, 0.0);
+        QCOMPARE(emptyRange.maxY, 40.0);
+        widget.updateHover(QPoint(300, 160));
+        QImage emptyPaint(widget.size(), QImage::Format_ARGB32_Premultiplied);
+        widget.render(&emptyPaint);
+        const PlotViewWidget::AxisRange repeatedViewRange = widget.axisRange();
+        QCOMPARE(repeatedViewRange.minX, 0.5);
+        QCOMPARE(repeatedViewRange.maxX, 3.5);
+        QCOMPARE(repeatedViewRange.minY, 0.0);
+        QCOMPARE(repeatedViewRange.maxY, 40.0);
+        QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(1.5));
+        QCOMPARE(widget.m_rangeSelections.size(), 2);
+        QVERIFY(widget.m_viewRangeActive);
+        QVERIFY(widget.m_manualYRangeActive);
+        widget.refreshAnalysisData(empty);
+        QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(1.5));
+        QCOMPARE(widget.m_rangeSelections.size(), 2);
+        QVERIFY(widget.m_viewRangeActive);
+        QVERIFY(widget.m_manualYRangeActive);
+        QCOMPARE(widget.axisRange().minX, 0.5);
+        QCOMPARE(widget.axisRange().maxX, 3.5);
+
+        widget.refreshAnalysisData(valid);
+        QVERIFY(!widget.analysisData().series.isEmpty());
+        QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(1.5));
+        QCOMPARE(widget.m_rangeSelections.size(), 2);
+        QVERIFY(widget.m_viewRangeActive);
+        QVERIFY(widget.m_manualYRangeActive);
+        QCOMPARE(widget.axisRange().minX, 0.5);
+        QCOMPARE(widget.axisRange().maxX, 3.5);
+
+        widget.m_viewRangeActive = false;
+        widget.m_manualYRange = {2.0, 30.0};
+        widget.m_manualYRangeActive = true;
+        widget.refreshAnalysisData(empty);
+        const PlotViewWidget::AxisRange manualRange = widget.axisRange();
+        QVERIFY(manualRange.valid);
+        QCOMPARE(manualRange.minY, 2.0);
+        QCOMPARE(manualRange.maxY, 30.0);
+        widget.updateHover(QPoint(300, 160));
+        widget.render(&emptyPaint);
+        const PlotViewWidget::AxisRange repeatedManualRange = widget.axisRange();
+        QCOMPARE(repeatedManualRange.minY, 2.0);
+        QCOMPARE(repeatedManualRange.maxY, 30.0);
+        QVERIFY(widget.m_manualYRangeActive);
+        QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(1.5));
+        QCOMPARE(widget.m_rangeSelections.size(), 2);
+        widget.refreshAnalysisData(valid);
+        QVERIFY(widget.m_manualYRangeActive);
+        QCOMPARE(widget.axisRange().minY, 2.0);
+        QCOMPARE(widget.axisRange().maxY, 30.0);
+
+        AnalysisData changedPopulatedField = valid;
+        changedPopulatedField.xField = {"intensity", "Intensity", "",
+                                        MeasurementValueDomain::Native,
+                                        MeasurementSampleKind::GridSample, 16};
+        changedPopulatedField.xLabel = QStringLiteral("Intensity");
+        changedPopulatedField.series.front().name = QStringLiteral("Intensity");
+        changedPopulatedField.series.front().field = changedPopulatedField.xField;
+        changedPopulatedField.statistics.front().name = QStringLiteral("Intensity");
+        changedPopulatedField.statistics.front().field = changedPopulatedField.xField;
+        widget.refreshAnalysisData(changedPopulatedField);
+        QVERIFY(!widget.m_pinnedInspectX.has_value());
+        QVERIFY(widget.m_rangeSelections.isEmpty());
+        QVERIFY(!widget.m_viewRangeActive);
+        QVERIFY(!widget.m_manualYRangeActive);
+
+        widget.setViewRange({0.75, 2.75, 0.0, 25.0, true});
+        widget.m_manualYRange = {3.0, 20.0};
+        widget.m_manualYRangeActive = true;
+        widget.m_pinnedInspectX = 1.0;
+        widget.m_rangeSelections = {{0.5, 1.5}};
+        AnalysisData changedEmptyField = changedPopulatedField;
+        changedEmptyField.hasXRange = false;
+        changedEmptyField.series.clear();
+        changedEmptyField.statistics.front().count = 0;
+        widget.refreshAnalysisData(changedEmptyField);
+        QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(1.0));
+        QCOMPARE(widget.m_rangeSelections.size(), 1);
+        QVERIFY(widget.m_viewRangeActive);
+        QVERIFY(widget.m_manualYRangeActive);
+        QCOMPARE(widget.axisRange().minX, 0.75);
+
+        widget.refreshAnalysisData(empty);
+        QVERIFY(!widget.m_pinnedInspectX.has_value());
+        QVERIFY(widget.m_rangeSelections.isEmpty());
+        QVERIFY(!widget.m_viewRangeActive);
+        QVERIFY(!widget.m_manualYRangeActive);
+    }
+
     void histogramXAxisHoverPaintsPanelAndLeavesOtherPlotsUnchanged()
     {
         PlotViewWidget widget;

@@ -25,8 +25,10 @@
   before engine child teardown.
 - Render Projection X/Y selectors as native plot action buttons inside the shared
   graph-control overlay, and use an Arrow cursor over them and Static/Live controls.
-- Allow same-domain plot refreshes to preserve zoom, Projection axis, Inspect
-  coordinates, and active interval selection instead of resetting interaction.
+- Preserve zoom, Projection axis, Inspect references, and interval selections
+  on same-domain plot refreshes. Keep zoom and Manual Y through temporary
+  all-invalid Histogram frames when field metadata confirms the same domain;
+  reset selections when the Histogram field or domain changes.
 
 - Make monitor-refresh pacing optional for 2D image/range presentation, enabled
   by default. Apply changes immediately without changing acquisition, ingress
