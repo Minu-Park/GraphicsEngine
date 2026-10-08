@@ -218,6 +218,13 @@ public:
     [[nodiscard]] RangeFrameChannel activeChannel() const noexcept;
 
 signals:
+    /**
+     * @brief Reports display options accepted by the visible settings panel.
+     * @details Emitted on the GUI thread after all display, range, surface, and
+     *          point-cloud options have been applied. The value is a snapshot;
+     *          programmatic setDisplayOptions() calls do not emit this signal.
+     */
+    void displayOptionsApplied(GraphicsDisplayOptions options);
     void displayModeChanged(GraphicsDisplayMode mode);
     void longTaskStarted(const QString& text);
     void longTaskFinished();
