@@ -47,6 +47,53 @@ Focused test targets are:
 
 Build `GraphicsEngineLiveHarness` in a Release tree before judging frame rate or responsiveness; an unoptimized test tree (empty `CMAKE_BUILD_TYPE`) is only valid for functional checks.
 
+### Live measurement scenario
+
+Use **Measurement stream** in GraphicsEngineLiveHarness. It feeds the existing
+engine a native 640x360 Mono8 stream from the harness worker through Strict
+presentation admission. Draw ROIs and request Histogram, Projection, or Measure
+through the normal image context menu. The engine's own ROI controller and
+embedded AnalysisPanelManager create and own the geometry and result views.
+There is no second window, engine, ROI implementation, or result-tab container.
+GraphicsEngine owns the opt-in controls and their source-qualified bindings.
+A graph's Static/Live switch sits inside the existing upper-right icon overlay;
+Measure has a Live checkbox for each flattened output row. Same-domain updates
+preserve table row identity and selection, and refresh the existing graph view.
+Each Live view recomputes on accepted source presentation using the original
+source kind, range channel, field identity, and native ROI geometry. Static
+views keep their displayed data. The immutable analysis result history remains
+unchanged; live previews do not append one result per frame. This updates the
+existing accepted-frame presentation behavior and does not change acquisition,
+ingress, or backpressure policy.
+
+- Interactive context actions start Static. `--scenario measurement --seed-rois`
+  starts the same harness and seeds two native Rectangle ROIs plus R1 Histogram,
+  R1 Measure, R2 Histogram, R2 Projection, and R2 Measure through native menu actions.
+- Each graph switch and Measure row checkbox controls that output independently.
+  Static keeps the displayed data. Turning Live back on recalculates from the
+  matching accepted source payload and current native ROI. Source or ROI
+  removal disables the affected control until a new analysis is created.
+- Native tab titles, close behavior, row deletion, and table clearing are
+  retained. There is no Add tool control; use the actual ROI context menu.
+- Moving, resizing, or rotating a region recomputes its Live tools. Static
+  results retain their sampled geometry until Live resumes.
+- The harness's existing Stop action stops the producer. Closing a native result
+  tab stops that view's updates. Source changes disable measurement experiments.
+- Same-domain plot refresh preserves zoom, Projection axis, pinned coordinates,
+  and interval interaction. Pinned coordinates inspect the current dataset; a
+  fixed-frame reference uses a separate immutable engine result.
+
+Run `--scenario measurement --seed-rois --measurement-smoke --capture-dir
+<absolute-directory>` for native ROI/menu/result-view, independent graph and
+Measure-row Live/Static, row deletion, and rotation checks with captures of the
+existing harness and `smoke.json`. This mode exits with a nonzero status on failure.
+Run it on the native platform for widget composition evidence; manually evaluate
+drag feel, keyboard focus, menu placement, and extended interaction. Build the
+PlotViewWidget tests to check same-tool refresh state and reset behavior when the
+field domain changes. The actual Playground host path is separately validated
+through its normal StaticImageSourceController session in the parent development
+guide; the harness validates GraphicsEngine-owned behavior in isolation.
+
 ### Performance workloads
 
 `GraphicsEnginePerfTests` is a private Release-only target (`-DGRAPHICSENGINE_BUILD_PERF_TESTS=ON`) and is not part of `ctest`. It calls the real engine paths from outside; product code carries no probes. Re-run CMake configure before a measured run so the embedded `git describe` matches the measured sources.
@@ -179,4 +226,40 @@ For a hot-path change, record the input dimensions and payload bytes, configurat
 
 ## Completion Gate
 
+### Focused presentation regressions
+
+`GraphicsEngineFrameRoutingTests` covers monitor pacing on/off and pending-timer
+flush, GUI/API settings readback, live diagnostic counters, empty/single/scalar
+mode chrome, eight-producer Ordered overload/shutdown, retained analysis
+snapshots and repeated first-3D/hide/show/clear transitions on the same VTK child.
+`GraphicsEngineSurfaceRenderPathTests::twelveMegapixelStableTopologyReusesOwnedArrays`
+checks full 4000 x 3000 coverage, stable point/cell storage addresses, unchanged
+VTK payload memory and updated coordinates. It is a storage regression, not a
+process-RSS or GPU-throughput benchmark.
+
+`GraphicsEnginePlotViewWidgetTests::histogramXAxisHoverPaintsPanelAndLeavesOtherPlotsUnchanged`
+checks the rendered hover panel, cursor, bin popup, leave/reset, and non-Histogram
+behavior. Set `GRAPHICSENGINE_TEST_CAPTURE_DIR` to retain native widget captures
+from this test and `modeChromeReflectsScalarCapabilityAndClearsStaleChoices`.
+Override the offscreen test environment with `QT_QPA_PLATFORM=windows`, `cocoa`
+or `xcb` when invoking the executables directly for native-platform evidence.
+Widget captures do not by themselves establish desktop-compositor or GPU
+acceptance. First-3D tests install the recommended VTK surface format before
+QApplication construction.
+
+For MSVC AddressSanitizer validation, configure a separate Release tree with
+`CMAKE_C_FLAGS=/fsanitize=address`, `CMAKE_CXX_FLAGS=/fsanitize=address` and
+`CMAKE_EXE_LINKER_FLAGS=/INCREMENTAL:NO`. Build and run native-layout validation,
+Qt-adapter and frame-contract tests with the matching compiler ASan runtime on
+PATH. Record the exact suites; do not describe a targeted ASan run as a full
+ASan/UBSan/TSan or cross-platform matrix.
+
 Run `git diff --check`, the smallest focused tests, and the full configured suite for shared contracts. State separately whether native-window presentation, packaged runtime dependencies, and hardware-driven input were validated.
+
+Optional diagnostic regressions in `GraphicsEngineSurfaceRenderPathTests` verify
+partially overlapping source/derived span union, separate vector capacity,
+non-contiguous VTK array exclusion without materialization, and live payload
+replacement/Clear. Consumer integration tests must also verify default OFF,
+central/auxiliary opt-in, OFF-to-ON epoch reset and final journal records. Native
+VTK CPU Render execution and actual GPU/device performance remain distinct from
+offscreen metadata and lifecycle checks.

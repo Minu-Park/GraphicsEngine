@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(GraphicsEngine
-    VERSION 0.1.0
+    VERSION 1.7.0
     DESCRIPTION "Qt + VTK based graphics engine for generic 2D/3D range visualization."
     LANGUAGES C CXX
 )
@@ -142,6 +142,8 @@ endif()
 qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsEngine.cpp
     src/engine/GraphicsEngine.h
+    src/engine/GraphicsDiagnostics.h
+    src/engine/GraphicsDiagnosticBuffers.h
     src/engine/GraphicsFileDialog.cpp
     src/engine/GraphicsFileDialog.h
     src/engine/GraphicsMessageBox.cpp
@@ -238,6 +240,11 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
 
 add_library(GraphicsEngine::GraphicsEngine ALIAS GraphicsEngine)
 
+include(GenerateExportHeader)
+generate_export_header(GraphicsEngine
+    EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineExport.h")
+target_sources(GraphicsEngine PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineExport.h")
+
 target_compile_features(GraphicsEngine PUBLIC cxx_std_17)
 
 if(WIN32)
@@ -318,6 +325,7 @@ message(STATUS "TIFF image loading enabled")
 target_include_directories(GraphicsEngine
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
 )
 
 target_link_libraries(GraphicsEngine
@@ -444,6 +452,10 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             GraphicsEngine::GraphicsEngine
             Qt6::Test
+            Qt6::OpenGLWidgets
+            VTK::CommonCore
+            VTK::CommonDataModel
+            VTK::GUISupportQt
     )
     add_test(
         NAME GraphicsEngineFrameRoutingTests
@@ -685,6 +697,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     # Manual live-frame window. Not registered with ctest.
     qt_add_executable(GraphicsEngineLiveHarness
         tests/GraphicsEngineLiveHarness.cpp
+        tests/LiveMeasurementScenario.cpp
+        tests/LiveMeasurementScenario.h
     )
     target_link_libraries(GraphicsEngineLiveHarness PRIVATE GraphicsEngine::GraphicsEngine Qt6::Widgets OpenMP::OpenMP_CXX)
     if(PROJECT_IS_TOP_LEVEL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../Resources/CMakeLists.txt")

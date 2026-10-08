@@ -154,7 +154,45 @@ class ImageViewBackendRoiTests final : public QObject
 {
     Q_OBJECT
 
-  private slots:
+private slots:
+    void roiReadbackObservesCommittedGeometryWithoutAnalysis()
+    {
+        QGraphicsScene scene;
+        QGraphicsView view(&scene);
+        view.resize(800, 600);
+        QWidget menuParent;
+        LineProfileOverlayController controller(&scene, &view, &menuParent);
+        controller.setImageSize(QSize(100, 100));
+        int analysisRequests = 0;
+        QVector<AnalysisRegion> edits;
+        controller.setAnalysisRequestCallback([&](AnalysisRequest) { ++analysisRequests; });
+        controller.setRegionChangedCallback([&](AnalysisRegion region) { edits.push_back(region); });
+        QVERIFY(selectContextAction(controller, view, QStringLiteral("Rectangle")));
+        controller.handleSceneClick(QPointF(20.5, 20.5), Qt::LeftButton);
+        controller.handleSceneClick(QPointF(50.5, 50.5), Qt::LeftButton);
+        QCOMPARE(edits.size(), 1);
+        auto copies = controller.regionGeometry();
+        QCOMPARE(copies.size(), 1);
+        QCOMPARE(copies.front().id, std::uint64_t(1));
+        QCOMPARE(copies.front().center, QPointF(35, 35));
+        copies.front().width = 999;
+        QCOMPARE(controller.regionGeometry().front().width, 31.0);
+        controller.handleSceneClick(QPointF(35.5, 35.5), Qt::LeftButton);
+        controller.updatePreview(QPointF(45.5, 40.5));
+        controller.handleSceneRelease(Qt::LeftButton);
+        QCOMPARE(edits.size(), 2);
+        QCOMPARE(edits.back().center, QPointF(45, 40));
+        controller.setActiveRegion(1);
+        QKeyEvent rotate(QEvent::KeyPress, Qt::Key_BracketRight, Qt::NoModifier);
+        QVERIFY(controller.handleKeyPress(&rotate));
+        QCOMPARE(edits.size(), 3);
+        QCOMPARE(edits.back().angle, 45.0);
+        QCOMPARE(controller.regionGeometry().front().angle, 45.0);
+        QCOMPARE(analysisRequests, 0);
+        QVERIFY(selectContextAction(controller, view, QStringLiteral("Clear ROIs")));
+        QVERIFY(controller.regionGeometry().isEmpty());
+    }
+
     void scalarDisplayWindowRefreshesPixelsImmediately()
     {
         auto values=std::make_shared<std::vector<float>>(std::initializer_list<float>{-10,0,10,std::numeric_limits<float>::quiet_NaN()});
@@ -180,18 +218,24 @@ class ImageViewBackendRoiTests final : public QObject
           LineProfileOverlayController controller(&scene, &view, &view);
           controller.setImageSize(QSize(20, 10));
           int analyses = 0, removals = 0;
+          QVector<AnalysisRegion> edits;
           controller.setAnalysisRequestCallback([&](AnalysisRequest) { ++analyses; });
+          controller.setRegionChangedCallback([&](AnalysisRegion region) { edits.append(region); });
           controller.setRegionRemovedCallback([&](std::uint64_t) { ++removals; });
           AnalysisRegion line; line.shape = AnalysisRegionShape::Line; line.line = QLine(QPoint(1, 2), QPoint(18, 8));
           const auto created = controller.createRegion(line); QCOMPARE(created.error, RoiError::None); QVERIFY(created.record);
           const auto original = *created.record; QCOMPARE(original.region.line, line.line);
           QCOMPARE(analyses, 0); QCOMPARE(controller.regions().size(), 1);
           line.line.setP2(QPoint(19, 9));
+          const auto editsBeforeUpdate = edits.size();
           const auto changed = controller.updateRegion(original.id, line, original.revision);
           QCOMPARE(changed.error, RoiError::None); QVERIFY(changed.record->revision > original.revision);
+          QCOMPARE(edits.size(), editsBeforeUpdate + 1);
+          QCOMPARE(edits.back().line, line.line);
           QCOMPARE(controller.updateRegion(original.id, line, original.revision).error, RoiError::Conflict);
           line.line.setP2(QPoint(20, 9));
           QCOMPARE(controller.updateRegion(original.id, line).error, RoiError::InvalidArgument);
+          QCOMPARE(edits.size(), editsBeforeUpdate + 1);
           QCOMPARE(controller.regions().first().region.line.p2(), QPoint(19, 9));
           const auto renamed = controller.renameRegion(original.id, "inspection", changed.record->revision);
           QCOMPARE(renamed.error, RoiError::None); QCOMPARE(renamed.record->name, "inspection");

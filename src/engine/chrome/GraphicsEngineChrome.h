@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file GraphicsEngineChrome.h
  * @brief Encapsulates the shared toolbar, statusbar, actions, and menus for GraphicsEngine.
@@ -29,7 +31,7 @@ class QWidget;
  * @details Keeping the chrome here leaves the engine responsible only for scene
  *          state and backend switching.
  */
-class GraphicsEngineChrome final : public QObject
+class GRAPHICSENGINE_EXPORT GraphicsEngineChrome final : public QObject
 {
     Q_OBJECT
 
@@ -45,6 +47,7 @@ public:
                         const QList<QAction*>& activeViewActions,
                         QAction* groupEndViewAction = nullptr);
     void setSaveImageEnabled(bool enabled);
+    /** Shows only supported modes and uses a non-interactive label when no choice exists. */
     void updateModeAvailability(bool hasImage, bool hasRange, bool hasSurface, bool hasPointCloud);
     void updateColorViewMenu(ColorLayerModel model, ImageColorView activeView, bool enabled);
     void updateColorViewState(ColorLayerModel model, ImageColorView activeView, bool enabled);
@@ -123,6 +126,7 @@ private:
     bool m_hasRangeIntensityChannel = false;
     bool m_hasRangeConfidenceChannel = false;
     bool m_hasImageMode = false;
+    bool m_modeAvailabilityInitialized = false;
     bool m_hasRangeMode = false;
     bool m_hasSurfaceMode = false;
     bool m_hasPointCloudMode = false;

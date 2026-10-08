@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GraphicsEngineExport.h"
+
 /**
  * @file ImageViewWidget.h
  * @brief QGraphicsView-based widget for the 2D fast path.
@@ -36,7 +38,7 @@ class LineProfileOverlayController;
  * @details The widget neither loads files nor computes analysis data; it
  *          handles view interaction and emits analysis requests.
  */
-class ImageViewWidget final : public QWidget
+class GRAPHICSENGINE_EXPORT ImageViewWidget final : public QWidget
 {
     Q_OBJECT
 
@@ -81,6 +83,8 @@ public:
     RoiResult renameAnalysisRegion(const QString& id, const QString& name, std::optional<quint64> revision = {});
     /** @brief Removes an exact ROI without reusing its identity. */
     RoiResult removeAnalysisRegion(const QString& id, std::optional<quint64> revision = {});
+    /** @brief Returns source-local copies of the persistent ROI geometry. */
+    [[nodiscard]] QVector<AnalysisRegion> analysisRegionGeometry() const;
 
     /**
      * @brief Sets the displayed pixel aspect ratio.
@@ -155,6 +159,10 @@ public:
     [[nodiscard]] QAction* actionFit() const noexcept;
 
 signals:
+    /** @brief Reports a committed ROI creation or edit without requesting analysis. */
+    void analysisRegionChanged(AnalysisRegion region);
+    /** @brief Reports removal of one source-local ROI without deleting retained results. */
+    void analysisRegionRemoved(std::uint64_t regionId);
     void analysisRequestCreated(AnalysisRequest request);
     /** @brief Requests explicit removal of all retained analysis results. */
     void analysisResultsClearRequested();

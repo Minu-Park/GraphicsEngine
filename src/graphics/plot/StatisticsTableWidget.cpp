@@ -3,9 +3,12 @@
 #include <QAbstractItemView>
 #include <QAction>
 #include <QContextMenuEvent>
+#include <QCheckBox>
 #include <QDateTime>
 #include <QEvent>
+#include <QFontMetrics>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QMenu>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -86,7 +89,6 @@ StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
                 m_table->setCurrentCell(row, column);
                 m_table->selectRow(row);
             });
-
     m_clearAction = new QAction(tr("Clear Measure Rows"), m_table);
     m_clearAction->setObjectName(QStringLiteral("AnalysisStatisticsClearAction"));
 
@@ -113,7 +115,8 @@ StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
     m_table->horizontalHeader()->setStretchLastSection(false);
     m_table->verticalHeader()->setVisible(false);
     m_table->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    m_table->verticalHeader()->setDefaultSectionSize(QFontMetrics(m_table->font()).height() + 8);
+    m_defaultRowHeight = QFontMetrics(m_table->font()).height() + 8;
+    m_table->verticalHeader()->setDefaultSectionSize(m_defaultRowHeight);
     m_table->setWordWrap(false);
     m_table->setTextElideMode(Qt::ElideRight);
     m_table->setShowGrid(false);
@@ -176,6 +179,8 @@ void StatisticsTableWidget::clearEntries()
 {
     m_sourceEntries.clear();
     m_displayEntries.clear();
+    m_liveStates.clear();
+    m_liveAvailable.clear();
     m_activeRegionKey = {};
     rebuildDisplayedData();
     emit clearRequested();
@@ -189,6 +194,8 @@ void StatisticsTableWidget::removeEntryAt(const int row)
     }
 
     m_sourceEntries.removeAt(row);
+    if (row < m_liveStates.size()) m_liveStates.removeAt(row);
+    if (row < m_liveAvailable.size()) m_liveAvailable.removeAt(row);
     if (m_sourceEntries.isEmpty())
     {
         m_activeRegionKey = {};
@@ -228,6 +235,43 @@ AnalysisRegionKey StatisticsTableWidget::analysisRegionKey() const
     return m_activeRegionKey;
 }
 
+void StatisticsTableWidget::setLiveControlsVisible(const bool visible)
+{
+    if (m_liveControlsVisible == visible) return;
+    m_liveControlsVisible = visible;
+    rebuildDisplayedData();
+}
+
+void StatisticsTableWidget::setLiveModeState(const int row, const bool live, const bool available)
+{
+    if (row < 0 || row >= m_liveStates.size()) return;
+    m_liveStates[row] = live;
+    if (m_liveAvailable.size() <= row) m_liveAvailable.resize(row + 1);
+    m_liveAvailable[row] = available;
+    if (m_liveControlsVisible)
+    {
+        if (auto* toggle = liveToggleAt(row))
+        {
+            const QSignalBlocker blocker(toggle);
+            toggle->setEnabled(available);
+            toggle->setToolTip(available ? tr("Update this Measure output on each new frame.")
+                                         : tr("Live updates are unavailable for this source or ROI."));
+            toggle->setChecked(live);
+        }
+    }
+}
+
+QCheckBox* StatisticsTableWidget::liveToggleAt(const int row) const
+{
+    QWidget* const cell = m_table->cellWidget(row, 0);
+    return cell != nullptr ? cell->findChild<QCheckBox*>(QStringLiteral("AnalysisStatisticsLiveToggle")) : nullptr;
+}
+
+bool StatisticsTableWidget::liveModeState(const int row) const
+{
+    return row >= 0 && row < m_liveStates.size() ? m_liveStates[row] : false;
+}
+
 void StatisticsTableWidget::rebuildDisplayedData()
 {
     m_displayEntries = m_sourceEntries;
@@ -255,7 +299,43 @@ void StatisticsTableWidget::rebuildDisplayedData()
         }
     }
 
-    m_table->setRowCount(0);
+    const int selectedRow = m_table->currentRow();
+    const int previousRowCount = m_table->rowCount();
+    const QSignalBlocker blocker(m_table);
+    const int columnOffset = m_liveControlsVisible ? 1 : 0;
+    const int desiredRows = m_displayEntries.size();
+    const bool schemaChanged = m_table->columnCount() != 9 + columnOffset;
+    const bool structureChanged = previousRowCount != desiredRows || schemaChanged;
+    if (schemaChanged) m_table->clearContents();
+    if (m_liveStates.size() < desiredRows)
+    {
+        const int oldSize = m_liveStates.size();
+        m_liveStates.resize(desiredRows);
+        for (int index = oldSize; index < desiredRows; ++index) m_liveStates[index] = false;
+    }
+    else if (m_liveStates.size() > desiredRows)
+        m_liveStates.resize(desiredRows);
+    if (m_liveAvailable.size() < desiredRows)
+    {
+        const int oldSize = m_liveAvailable.size();
+        m_liveAvailable.resize(desiredRows);
+        for (int index = oldSize; index < desiredRows; ++index) m_liveAvailable[index] = true;
+    }
+    else if (m_liveAvailable.size() > desiredRows) m_liveAvailable.resize(desiredRows);
+    m_table->setColumnCount(9 + columnOffset);
+    if (m_liveControlsVisible)
+    {
+        m_table->setHorizontalHeaderLabels({tr("Live"), tr("Target"), tr("Field"), tr("Unit"),
+            tr("Valid / Total samples"), tr("Min"), tr("Max"), tr("Mean"),
+            tr("StdDev (population)"), tr("Time")});
+    }
+    else
+    {
+        m_table->setHorizontalHeaderLabels({tr("Target"), tr("Field"), tr("Unit"),
+            tr("Valid / Total samples"), tr("Min"), tr("Max"), tr("Mean"),
+            tr("StdDev (population)"), tr("Time")});
+    }
+    m_table->setRowCount(desiredRows);
     int row = 0;
     for (const AnalysisData& data : m_displayEntries)
     {
@@ -291,10 +371,51 @@ void StatisticsTableWidget::rebuildDisplayedData()
                 resultTimeLabel(data)
             };
 
-            m_table->insertRow(row);
+            if (m_liveControlsVisible)
+            {
+                QWidget* cell = m_table->cellWidget(row, 0);
+                auto* toggle = liveToggleAt(row);
+                if (toggle == nullptr)
+                {
+                    cell = new QWidget(m_table);
+                    auto* cellLayout = new QHBoxLayout(cell);
+                    cellLayout->setContentsMargins(0, 0, 0, 0);
+                    cellLayout->addStretch(1);
+                    toggle = new QCheckBox(cell);
+                    toggle->setObjectName(QStringLiteral("AnalysisStatisticsLiveToggle"));
+                    cellLayout->addWidget(toggle, 0, Qt::AlignCenter);
+                    cellLayout->addStretch(1);
+                    m_table->setCellWidget(row, 0, cell);
+                    connect(toggle, &QCheckBox::clicked, this, [this, cell](const bool live)
+                    {
+                        for (int outputRow = 0; outputRow < m_table->rowCount(); ++outputRow)
+                            if (m_table->cellWidget(outputRow, 0) == cell)
+                            {
+                                m_table->setCurrentCell(outputRow, 0);
+                                m_table->selectRow(outputRow);
+                                if (outputRow < m_liveStates.size()) m_liveStates[outputRow] = live;
+                                emit liveModeRequested(outputRow, live);
+                                return;
+                            }
+                    });
+                }
+                const QSignalBlocker toggleBlocker(toggle);
+                toggle->setChecked(m_liveStates.value(row));
+                toggle->setEnabled(m_liveAvailable.value(row, true));
+                toggle->setToolTip(m_liveAvailable.value(row, true)
+                    ? tr("Update this Measure output on each new frame.")
+                    : tr("Live updates are unavailable for this source or ROI."));
+                toggle->setAccessibleName(tr("Live update for %1 %2").arg(regionLabel(data), fieldName));
+            }
             for (int column = 0; column < values.size(); ++column)
             {
-                m_table->setItem(row, column, new QTableWidgetItem(values[column]));
+                auto* item = m_table->item(row, column + columnOffset);
+                if (item == nullptr)
+                {
+                    item = new QTableWidgetItem;
+                    m_table->setItem(row, column + columnOffset, item);
+                }
+                if (item->text() != values[column]) item->setText(values[column]);
             }
             ++row;
         }
@@ -302,8 +423,56 @@ void StatisticsTableWidget::rebuildDisplayedData()
 
     auto* const header = m_table->horizontalHeader();
     header->setStretchLastSection(false);
-    m_table->resizeColumnsToContents();
-    header->setSectionResizeMode(kStandardDeviationColumn, QHeaderView::Stretch);
+    if (!m_liveControlsVisible || structureChanged) m_table->resizeColumnsToContents();
+    if (m_liveControlsVisible)
+    {
+        header->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        const int checkboxHeight = liveToggleAt(0) != nullptr ? liveToggleAt(0)->sizeHint().height() + 4 : 22;
+        const int liveRowHeight = std::max({22, m_defaultRowHeight, checkboxHeight});
+        m_table->verticalHeader()->setDefaultSectionSize(liveRowHeight);
+
+        // Keep statistics and time columns readable as a Live source moves from short
+        // values (for example 40) to wider values (198.03571). Grow only when
+        // the current header or displayed cells need more room; resizing all
+        // columns to contents on every frame would add layout churn and make
+        // the table jump while values change.
+        const QFontMetrics headerMetrics(header->font());
+        const QFontMetrics cellMetrics(m_table->font());
+        for (int column = columnOffset + 4; column <= columnOffset + 8; ++column)
+        {
+            header->setSectionResizeMode(column, QHeaderView::Interactive);
+            const QString headerText = m_table->horizontalHeaderItem(column) != nullptr
+                ? m_table->horizontalHeaderItem(column)->text() : QString{};
+            int requiredWidth = headerMetrics.horizontalAdvance(headerText) + 24;
+            for (int currentRow = 0; currentRow < desiredRows; ++currentRow)
+            {
+                const QTableWidgetItem* const item = m_table->item(currentRow, column);
+                if (item != nullptr)
+                {
+                    requiredWidth = std::max(
+                        requiredWidth,
+                        cellMetrics.horizontalAdvance(item->text()) + 20);
+                }
+            }
+            if (m_table->columnWidth(column) < requiredWidth)
+            {
+                m_table->setColumnWidth(column, requiredWidth);
+            }
+        }
+
+        // Keep the time column at its measured width as well. Narrow panes can
+        // scroll horizontally instead of collapsing the last visible header.
+    }
+    else
+    {
+        m_table->verticalHeader()->setDefaultSectionSize(m_defaultRowHeight);
+        header->setSectionResizeMode(kStandardDeviationColumn, QHeaderView::Stretch);
+    }
+    if (selectedRow >= 0 && selectedRow < desiredRows)
+    {
+        m_table->setCurrentCell(selectedRow, std::max(0, m_table->currentColumn()));
+        m_table->selectRow(selectedRow);
+    }
     updateClearActionState();
 }
 

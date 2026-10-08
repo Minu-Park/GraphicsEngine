@@ -1,4 +1,5 @@
 #include "VtkViewBackend.h"
+#include "engine/GraphicsImageScalar.h"
 
 #include "engine/io/VtkPolyDataGeometry.h"
 #include "graphics/vtk/VtkViewWidget.h"
@@ -141,6 +142,16 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
     {
         m_widget->rotateCamera(0.0, 15.0);
     });
+}
+
+void VtkViewBackend::setScalarImage(const GraphicsImage& image)
+{
+    if (!graphicsImageCanFormSurface(image)) { clearData(); return; }
+    cancelGeometryLoad();
+    m_loadedSourcePolyData = nullptr;
+    m_widget->setScalarImage(image);
+    m_statusIsPointCloud = false;
+    m_statusSummary = tr("%1x%2 (X/Y pixels, Z value)").arg(image.width).arg(image.height);
 }
 
 void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
@@ -547,3 +558,7 @@ QAction* VtkViewBackend::actionRotateDown() const noexcept
 {
     return m_actionRotateDown;
 }
+
+void VtkViewBackend::setDiagnosticsEnabled(bool enabled) { m_widget->setDiagnosticsEnabled(enabled); }
+QJsonObject VtkViewBackend::diagnosticRenderTiming() const { return m_widget->diagnosticRenderTiming(); }
+void VtkViewBackend::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const { m_widget->appendDiagnosticBuffers(buffers); }

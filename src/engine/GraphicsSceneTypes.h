@@ -9,6 +9,7 @@
  */
 
 #include "GraphicsFrame.h"
+#include "GraphicsImageScalar.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/data/GraphicsViewportState.h"
 
@@ -114,6 +115,12 @@ struct GraphicsSceneState
         return rangeFrame != nullptr && rangeFrame->isValid();
     }
 
+    /** @brief Offers a pixel-grid surface without changing the image resource kind. */
+    [[nodiscard]] bool canDeriveImageSurface() const noexcept
+    {
+        return nativeImage.has_value() && graphicsImageCanFormSurface(*nativeImage);
+    }
+
     [[nodiscard]] bool canDeriveSurface() const noexcept
     {
         return rangeFrame != nullptr && rangeFrame->canDeriveSurface();
@@ -139,6 +146,8 @@ struct GraphicsSceneState
 struct GraphicsDisplayOptions
 {
     bool fitOnUpdate = false;
+    /** Pace 2D payload application to the monitor refresh rate; disabling does not change ingress or vsync. */
+    bool limitToMonitorRefresh = true;
     /** Display window for 32-bit integer and floating monochrome images. */
     bool imageScalarAutoRange = true;
     double imageScalarMinimum = 0.0;

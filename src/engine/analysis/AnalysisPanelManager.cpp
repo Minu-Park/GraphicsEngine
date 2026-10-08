@@ -102,6 +102,35 @@ bool AnalysisPanelManager::hasAnalysis() const noexcept
     return m_hasAnalysis;
 }
 
+void AnalysisPanelManager::setStatisticsLiveControlsVisible(const bool visible)
+{
+    if (!m_statisticsWidget.isNull())
+    {
+        m_statisticsWidget->setLiveControlsVisible(visible);
+    }
+}
+
+void AnalysisPanelManager::setStatisticsLiveModeState(
+    const int row,
+    const bool live,
+    const bool available)
+{
+    if (!m_statisticsWidget.isNull())
+    {
+        m_statisticsWidget->setLiveModeState(row, live, available);
+    }
+}
+
+void AnalysisPanelManager::updateStatisticsEntryAt(const int row, const AnalysisData& data)
+{
+    if (row < 0 || row >= m_statisticsEntries.size() || data.statistics.size() != 1)
+    {
+        return;
+    }
+    m_statisticsEntries[row].data = data;
+    refreshStatisticsWidget(m_statisticsEntries[row].data.region.key());
+}
+
 void AnalysisPanelManager::show(const AnalysisData& data)
 {
     AnalysisRequest request;
@@ -124,6 +153,18 @@ void AnalysisPanelManager::show(const AnalysisResultPtr& result)
 
     if (auto* tab = tabForResult(result->resultId)) {
         m_tabs->setCurrentWidget(tab); setPanelVisible(true); return;
+    }
+    const bool isReadyMeasurement = result->isReady()
+        && isMeasurementMode(result->mode)
+        && !result->compatibilityData->statistics.isEmpty();
+    int firstMeasureRow = -1;
+    if (isReadyMeasurement)
+    {
+        firstMeasureRow = 0;
+        for (const MeasureEntry& entry : m_statisticsEntries)
+        {
+            firstMeasureRow += entry.data.statistics.size();
+        }
     }
 
     const bool lacksRequiredPayload = !result->isReady()
@@ -154,6 +195,11 @@ void AnalysisPanelManager::show(const AnalysisResultPtr& result)
     m_requestedVisible = true;
     applyVisibility();
     qInfo() << "[AnalysisPanelManager] Analysis result applied.";
+    emit resultPresented(result, m_tabs->currentWidget());
+    if (firstMeasureRow >= 0)
+    {
+        emit statisticsResultAppended(firstMeasureRow, result);
+    }
 }
 
 void AnalysisPanelManager::showReadyData(const AnalysisData& data,
@@ -429,6 +475,7 @@ void AnalysisPanelManager::closeTab(const int index)
     {
         m_statisticsWidget.clear();
         m_statisticsEntries.clear();
+        emit statisticsClearRequested();
     }
     removeRegionTabReference(tab);
     m_tabs->removeTab(index);
@@ -475,9 +522,13 @@ void AnalysisPanelManager::addPlotTab(const AnalysisData& data,
                     // A linked recalculation replaces the view's represented result ID.
                     // Resolve it at emission time so a second bin edit still targets the
                     // latest visible result instead of opening a duplicate tab.
-                    emit histogramBinSettingsRequested(plot->analysisResultId(), updatedRequest);
+                    emit histogramBinSettingsRequested(plot, plot->analysisResultId(), updatedRequest);
                 });
     }
+    connect(plot,
+            &PlotViewWidget::liveModeRequested,
+            this,
+            [this, plot](const bool live) { emit plotLiveModeRequested(plot, live); });
 }
 
 void AnalysisPanelManager::addStatusTab(const AnalysisResult& result)
@@ -579,11 +630,23 @@ void AnalysisPanelManager::ensureStatisticsTab()
     connect(statistics,
             &StatisticsTableWidget::clearRequested,
             this,
-            &AnalysisPanelManager::clearStatisticsEntries);
+            [this]()
+            {
+                clearStatisticsEntries();
+                emit statisticsClearRequested();
+            });
     connect(statistics,
             &StatisticsTableWidget::entryRemoved,
             this,
-            &AnalysisPanelManager::removeStatisticsEntryAt);
+            [this](const int row)
+            {
+                removeStatisticsEntryAt(row);
+                emit statisticsEntryRemoved(row);
+            });
+    connect(statistics,
+            &StatisticsTableWidget::liveModeRequested,
+            this,
+            &AnalysisPanelManager::statisticsLiveModeRequested);
     m_statisticsWidget = statistics;
 }
 
