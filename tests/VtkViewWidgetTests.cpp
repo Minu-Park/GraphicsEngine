@@ -1,4 +1,6 @@
 #include <QApplication>
+#include <QVTKOpenGLNativeWidget.h>
+#include <QSurfaceFormat>
 #include <QtTest/QtTest>
 
 #include <vtkCamera.h>
@@ -108,6 +110,33 @@ private:
     }
 
 private slots:
+    void debugRenderTimingFollowsNativeOptIn()
+    {
+        if (QGuiApplication::platformName() == "offscreen") QSKIP("Requires a native OpenGL window.");
+        VtkViewWidget widget;
+        widget.resize(320, 240);
+        widget.setPointCloud(makePointCloud());
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QTest::qWait(50);
+        int major = 0, minor = 0;
+        widget.m_renderWindow->GetOpenGLVersion(major, minor);
+        qInfo("Active native VTK context: OpenGL %d.%d", major, minor);
+        if (major < 3 || (major == 3 && minor < 2)) QSKIP("Native VTK requires OpenGL 3.2 or later.");
+        QCOMPARE(widget.m_diagnosticRender.count, quint64(0));
+        widget.setDiagnosticsEnabled(true);
+        widget.setPointCloud(makePointCloud());
+        QTRY_VERIFY_WITH_TIMEOUT(widget.m_diagnosticRender.count > 0, 5000);
+        const auto recorded = widget.m_diagnosticRender.count;
+        QVERIFY(widget.m_diagnosticRender.maxUs > 0);
+        widget.setDiagnosticsEnabled(false);
+        widget.setPointCloud(makePointCloud());
+        QTest::qWait(50);
+        QCOMPARE(widget.m_diagnosticRender.count, recorded);
+        widget.setDiagnosticsEnabled(true);
+        QCOMPARE(widget.m_diagnosticRender.count, quint64(0));
+    }
+
     void scalarImagePickReportsPixelAndExactValue()
     {
         VtkViewWidget widget;
@@ -389,7 +418,9 @@ private slots:
 
 int main(int argc, char** argv)
 {
-    QApplication::setAttribute(Qt::AA_UseSoftwareOpenGL);
+    if (qEnvironmentVariable("QT_QPA_PLATFORM") == QStringLiteral("offscreen"))
+        QApplication::setAttribute(Qt::AA_UseSoftwareOpenGL);
+    QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat());
     QApplication application(argc, argv);
     VtkViewWidgetTests tests;
     return QTest::qExec(&tests, argc, argv);

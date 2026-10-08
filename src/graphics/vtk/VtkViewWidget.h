@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GraphicsEngineExport.h"
+#include "engine/GraphicsDiagnostics.h"
 
 /**
  * @file VtkViewWidget.h
@@ -30,6 +31,7 @@
 
 class QVBoxLayout;
 class QVTKOpenGLNativeWidget;
+struct GraphicsDiagnosticBuffers;
 class vtkActor;
 class vtkActor2D;
 class vtkCallbackCommand;
@@ -51,6 +53,14 @@ class GRAPHICSENGINE_EXPORT VtkViewWidget final : public QWidget
     Q_OBJECT
 
 public:
+    /** @brief Enables bounded render timing; a new enable clears the diagnostic epoch. */
+    void setDiagnosticsEnabled(bool enabled);
+    /** @brief Returns CPU wall time inside VTK Render, excluding GPU completion. */
+    QJsonObject diagnosticRenderTiming() const { return m_diagnosticRender.json(); }
+
+    /** @brief Appends retained CPU array spans on the GUI thread for optional diagnostics. */
+    void appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const;
+
     enum class PolyDataRenderPath
     {
         Surface,
@@ -152,6 +162,8 @@ signals:
     void renderFinished();
 
 private:
+    bool m_diagnosticsEnabled = false;
+    GraphicsDiagnosticTiming m_diagnosticRender;
     // Keep regression access compatible with the compiler's private-member symbols.
     friend class VtkViewWidgetTests;
 

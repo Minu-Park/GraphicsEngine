@@ -20,9 +20,14 @@ class vtkPolyDataMapper;
 class vtkPoints;
 class vtkUnsignedCharArray;
 
+struct GraphicsDiagnosticBuffers;
+
 class PointCloudRenderPath final
 {
 public:
+    /** @brief Appends retained CPU array spans on the GUI thread for optional diagnostics. */
+    void appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const;
+
     PointCloudRenderPath();
 
     void clear();

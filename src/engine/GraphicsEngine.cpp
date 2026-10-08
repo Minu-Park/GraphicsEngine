@@ -1,4 +1,5 @@
 #include "GraphicsEngine.h"
+#include "GraphicsDiagnosticBuffers.h"
 
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/VtkViewBackend.h"
@@ -1307,6 +1308,12 @@ bool GraphicsEngine::setPreviewSourceFrame(const QString& sourceId,
         return false;
     }
 
+    QElapsedTimer diagnosticTimer;
+    if (m_diagnosticsEnabled) diagnosticTimer.start();
+    const auto diagnosticFinish = qScopeGuard([this, &diagnosticTimer] {
+        if (diagnosticTimer.isValid()) m_diagnosticApply.add(diagnosticTimer.nsecsElapsed() / 1000);
+    });
+
     m_displayMode = GraphicsDisplayMode::Image2D;
     m_displayModePreference = m_displayMode;
     m_namedImagePreviewActive = true;
@@ -1459,6 +1466,12 @@ void GraphicsEngine::activateFrameResource(const QString& resourceId)
 
 void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
 {
+    QElapsedTimer diagnosticTimer;
+    if (m_diagnosticsEnabled) diagnosticTimer.start();
+    const auto diagnosticFinish = qScopeGuard([this, &diagnosticTimer] {
+        if (diagnosticTimer.isValid()) m_diagnosticApply.add(diagnosticTimer.nsecsElapsed() / 1000);
+    });
+
     if (!frame.isValid())
     {
         qWarning().noquote() << "[GraphicsFrame] rejected by setFrame:"
@@ -4366,4 +4379,52 @@ QString GraphicsEngine::displayModeText() const
     }
 
     return tr("Unknown");
+}
+
+void GraphicsEngine::setDiagnosticsEnabled(bool enabled)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (enabled && !m_diagnosticsEnabled) m_diagnosticApply = {};
+    m_diagnosticsEnabled = enabled;
+    m_vtkBackend->setDiagnosticsEnabled(enabled);
+}
+
+QJsonObject GraphicsEngine::diagnosticSnapshot() const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (!m_diagnosticsEnabled) return {};
+    GraphicsDiagnosticBuffers buffers;
+    GraphicsDiagnosticBuffers::addFrame(buffers.spans, *m_currentFrame, false);
+    for (auto it = m_sourceFrames.cbegin(); it != m_sourceFrames.cend(); ++it)
+        GraphicsDiagnosticBuffers::addFrame(buffers.spans, it.value(), false);
+    if (m_sceneState.nativeImage) GraphicsDiagnosticBuffers::addImage(buffers.spans, *m_sceneState.nativeImage, false);
+    if (m_sceneState.rangeFrame) GraphicsDiagnosticBuffers::addRange(buffers.spans, *m_sceneState.rangeFrame, false);
+    if (m_pointCloudData) GraphicsDiagnosticBuffers::addCloud(buffers.spans, *m_pointCloudData, false);
+    if (m_surfaceMeshData) GraphicsDiagnosticBuffers::addSurface(buffers.spans, *m_surfaceMeshData, false);
+    if (m_displayedPointCloudSource) GraphicsDiagnosticBuffers::addRange(buffers.spans, *m_displayedPointCloudSource, false);
+
+    m_vtkBackend->appendDiagnosticBuffers(buffers);
+    const auto totals = buffers.totals();
+    QJsonArray dimensions;
+    for (const auto& image : m_currentFrame->images)
+        dimensions.append(QJsonObject{{"kind", "image"}, {"id", QString::fromStdString(image.descriptor.id)},
+            {"width", image.payload.width}, {"height", image.payload.height}});
+    for (const auto& range : m_currentFrame->ranges)
+        dimensions.append(QJsonObject{{"kind", "range"}, {"id", QString::fromStdString(range.descriptor.id)},
+            {"width", range.payload.width}, {"height", range.payload.height}});
+    return {{"scope", "debug-epoch"}, {"currentRevisionDimensions", dimensions},
+        {"currentRevisionResources", QJsonObject{
+            {"images", static_cast<qint64>(m_currentFrame->images.size())},
+            {"ranges", static_cast<qint64>(m_currentFrame->ranges.size())},
+            {"pointClouds", static_cast<qint64>(m_currentFrame->pointClouds.size())},
+            {"surfaces", static_cast<qint64>(m_currentFrame->surfaces.size())}}}, {"applyCpuWall", m_diagnosticApply.json()},
+        {"vtkRenderCpuWall", m_vtkBackend->diagnosticRenderTiming()},
+        {"sourcePayloadBytes", QString::number(totals.sourceBytes)},
+        {"derivedExclusivePayloadBytes", QString::number(totals.derivedExclusiveBytes)},
+        {"observedPayloadBytes", QString::number(totals.totalBytes)},
+        {"reservedVectorCapacityBytes", QString::number(totals.reservedVectorCapacityBytes)},
+        {"memoryScope", "sampled-retained-cpu-spans"},
+        {"timingScope", "CPU apply/Render calls include rejected/failed attempts; not GPU completion"},
+        {"exclusions", "GPU, allocator metadata, image staging, VTK spare capacity, non-contiguous VTK arrays, pending ingress, workers, analysis snapshots, transient peaks"},
+        {"activeMode", static_cast<int>(m_displayMode)}, {"namedSourceCount", m_sourceFrames.size()}};
 }

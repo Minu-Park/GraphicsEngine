@@ -16,6 +16,14 @@
 
 ## Unreleased
 
+- Replace the environment-only per-30-frame VTK profile log with consumer-controlled
+  bounded diagnostics.
+- Add consumer-controlled optional GUI-thread diagnostics for bounded frame-apply
+  and VTK CPU-render timing and sampled retained CPU buffer spans. Union payload
+  aliases, report vector capacity separately, and keep detailed probes disabled
+  by default. Exclude GPU memory, staging, allocator metadata and transient peaks.
+
+
 - Report settings-panel display-option applications through a GUI-thread signal
   so consumers can persist consumer-owned preferences without coupling the module
   to application settings storage.

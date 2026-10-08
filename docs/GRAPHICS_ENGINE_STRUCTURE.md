@@ -180,3 +180,16 @@ loss. Grid pick maps retain source sample identity across invalid holes, and
 image tabs remain visible while the VTK surface is active. Eligibility is shared
 through `graphicsImageCanFormSurface`, with a 4,194,304-sample bound. This path
 adds no RangeFrame, physical units, presentation queue, or OpenMP region.
+
+## Optional runtime diagnostics
+
+A consumer controls `setDiagnosticsEnabled()` on the GUI thread; it defaults to
+OFF. `diagnosticSnapshot()` returns no data when disabled. A new enabled epoch
+resets bounded apply and VTK CPU Render distributions. Collection visits retained
+CPU array metadata without reading samples or copying scene payloads. Address-span
+union prevents source/mirror/VTK aliases from being double-counted; vector capacity
+is a separate ledger. Non-contiguous external VTK arrays are excluded to avoid
+materialization. Snapshots exclude image staging, GPU buffers, VTK spare capacity,
+allocator metadata, pending ingress, worker/analysis snapshots and transient peaks.
+VTK CPU timing includes failed Render attempts and does not imply render success. The consumer chooses report cadence and
+must label sampled checkpoint peaks and instrumentation overhead accurately.

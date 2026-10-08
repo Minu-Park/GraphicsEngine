@@ -24,9 +24,14 @@ class vtkPoints;
 class vtkUnsignedCharArray;
 struct GraphicsImage;
 
+struct GraphicsDiagnosticBuffers;
+
 class SurfaceRenderPath final
 {
 public:
+    /** @brief Appends retained CPU array spans on the GUI thread for optional diagnostics. */
+    void appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const;
+
     SurfaceRenderPath();
 
     void clear();

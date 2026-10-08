@@ -545,3 +545,7 @@ QAction* VtkViewBackend::actionRotateDown() const noexcept
 {
     return m_actionRotateDown;
 }
+
+void VtkViewBackend::setDiagnosticsEnabled(bool enabled) { m_widget->setDiagnosticsEnabled(enabled); }
+QJsonObject VtkViewBackend::diagnosticRenderTiming() const { return m_widget->diagnosticRenderTiming(); }
+void VtkViewBackend::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const { m_widget->appendDiagnosticBuffers(buffers); }
