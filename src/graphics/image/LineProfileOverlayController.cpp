@@ -1171,6 +1171,11 @@ QVector<RoiRecord> LineProfileOverlayController::regions()
     return m_regions.records();
 }
 
+std::optional<RoiRecord> LineProfileOverlayController::activeRegion()
+{
+    return m_regions.read(m_activeRegionId);
+}
+
 bool LineProfileOverlayController::regionEditBusy() const
 {
     return m_hasStart || m_dragLineIndex >= 0 || m_dragRectangleIndex >= 0;

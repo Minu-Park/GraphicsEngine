@@ -286,6 +286,8 @@ public:
     bool fitAnalysisView(const QUuid& resultId);
     /** @brief Copies ROI records for the explicitly identified active populated 2D page. */
     [[nodiscard]] std::optional<QVector<RoiRecord>> roiRecords(const QString& pageId) const;
+    /** @brief Copies the highlighted analysis ROI on an explicitly active populated 2D page; no highlight returns empty. */
+    [[nodiscard]] std::optional<RoiRecord> activeRoi(const QString& pageId) const;
     /** @brief Creates source-coordinate geometry on an explicit active page without analysis. */
     RoiResult createRoi(const QString& pageId, const AnalysisRegion& geometry);
     /** @brief Changes exact ROI geometry with optional observed geometry revision checking. */

@@ -763,6 +763,10 @@ QVector<RoiRecord> ImageViewWidget::analysisRegions()
 {
     return m_lineProfileOverlay->regions();
 }
+std::optional<RoiRecord> ImageViewWidget::activeAnalysisRegion()
+{
+    return m_lineProfileOverlay->activeRegion();
+}
 RoiResult ImageViewWidget::createAnalysisRegion(const AnalysisRegion& geometry)
 {
     return m_lineProfileOverlay->createRegion(geometry);

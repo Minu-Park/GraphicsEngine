@@ -6,6 +6,8 @@ GraphicsEngine owns visualization and analysis of one accepted `GraphicsFrame`. 
 
 ## Public Contracts
 
+- `GraphicsEngine::activeRoi(pageId)` copies the optional analysis-highlighted ROI on the explicitly active populated 2D page. It reads the overlay's owning geometry repository, so removed/cleared identities cannot become a new selection. Pointer hover is separate. Multi-source analysis highlights are exclusive across pages; clearing the analysis selection clears all source highlights. This context does not run analysis or change selection.
+
 - `RoiRepository` owns editable Line and Rectangle geometry shared with the existing overlay controller. Copied records have lifetime-qualified ids and query-observed geometry/name revisions; a removed mutable editing lease cannot restore a record. Public engine ROI commands target an explicitly active populated 2D page, validate geometry and optional revisions before editing, and use the same overlay path without launching analysis. Copied command results include the explicit active-page id, matching the list records. Existing Tabs deactivation clears editable geometry through the empty-image path; expired ids cannot refer to subsequently created records. Page-independent ROI persistence is not introduced. Geometry ownership and immutable analysis-result identities remain separate.
 
 - `GraphicsFrame`: the Qt-free authoritative payload containing identified collections of `GraphicsImage`, `RangeFrame`, `PointCloudData`, and `SurfaceMeshData`, resource-local views, registration/group relationships, and shared metadata.

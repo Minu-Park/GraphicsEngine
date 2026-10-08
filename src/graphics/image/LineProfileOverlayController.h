@@ -46,6 +46,8 @@ public:
     void setLineFromExternal(std::uint64_t lineProfileId, const QLine& line);
     /** @brief Copies source geometry and observed revisions independently of scene items. */
     QVector<RoiRecord> regions();
+    /** @brief Copies the highlighted analysis ROI; hover, removed and cleared geometry have no active record. */
+    std::optional<RoiRecord> activeRegion();
     /** @brief Creates a validated image-space line or rotated rectangle without analysis. */
     RoiResult createRegion(const AnalysisRegion& geometry);
     /** @brief Replaces geometry of one exact lifetime identity at an optional observed revision. */

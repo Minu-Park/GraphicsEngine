@@ -521,15 +521,14 @@ void MultiSourceImageBackend::setLineProfileLine(const std::uint64_t lineProfile
 
 void MultiSourceImageBackend::setActiveAnalysisRegion(const AnalysisRegionKey& regionKey)
 {
-    if (regionKey.regionId == 0)
+    const QString sourceId = normalizedSourceId(regionKey.sourceId);
+    for (auto& entry : m_sources)
     {
-        activeBackend()->setActiveAnalysisRegion(0);
-        return;
-    }
-
-    if (SourceEntry* const entry = source(regionKey.sourceId); entry != nullptr && entry->backend != nullptr)
-    {
-        entry->backend->setActiveAnalysisRegion(regionKey.regionId);
+        if (entry.backend != nullptr)
+        {
+            entry.backend->setActiveAnalysisRegion(
+                entry.id == sourceId ? regionKey.regionId : 0);
+        }
     }
 }
 
