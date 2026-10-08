@@ -16,6 +16,10 @@
 
 ## Unreleased
 
+- Report settings-panel display-option applications through a GUI-thread signal
+  so consumers can persist consumer-owned preferences without coupling the module
+  to application settings storage.
+
 - Add engine-owned source-qualified Static/Live analysis bindings. Put the
   opt-in plot switch in the existing graph action overlay and add an opt-in Live
   checkbox for each flattened Measure row. Refresh current accepted native

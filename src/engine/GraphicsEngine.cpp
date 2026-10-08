@@ -302,10 +302,12 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
                    const SurfaceRenderOptions& surfaceOptions,
                    const PointCloudRenderOptions& pointCloudOptions)
             {
+                const GraphicsDisplayOptions appliedDisplayOptions = displayOptions;
                 setDisplayOptions(displayOptions);
                 setRangeDisplayOptions(rangeOptions);
                 setSurfaceRenderOptions(surfaceOptions);
                 setPointCloudRenderOptions(pointCloudOptions);
+                emit displayOptionsApplied(appliedDisplayOptions);
             });
 
     connect(m_imageBackend, &MultiSourceImageBackend::hoverInfoChanged, this, [this](const QString& text)
