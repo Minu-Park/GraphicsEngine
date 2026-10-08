@@ -47,6 +47,85 @@ struct MeanAnnotation
 using SeriesRangeSummary = PlotSeriesSummary::RangeSummary;
 using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
 
+[[nodiscard]] bool sameMeasurementField(const MeasurementFieldDescriptor& left,
+                                        const MeasurementFieldDescriptor& right)
+{
+    return left.id == right.id && left.displayName == right.displayName
+        && left.unitSymbol == right.unitSymbol && left.domain == right.domain
+        && left.sampleKind == right.sampleKind && left.bitsPerSample == right.bitsPerSample;
+}
+
+[[nodiscard]] bool hasOnlyEmptyHistogramStatistics(const AnalysisData& data)
+{
+    return data.series.isEmpty() && !data.statistics.isEmpty()
+        && std::all_of(data.statistics.cbegin(), data.statistics.cend(),
+                       [](const AnalysisStatistics& statistic)
+                       { return statistic.count == 0; });
+}
+
+[[nodiscard]] bool sameHistogramFields(const AnalysisData& left,
+                                       const AnalysisData& right)
+{
+    if (left.mode != AnalysisMode::Histogram || right.mode != AnalysisMode::Histogram
+        || (left.series.isEmpty() && !hasOnlyEmptyHistogramStatistics(left))
+        || (right.series.isEmpty() && !hasOnlyEmptyHistogramStatistics(right)))
+    {
+        return false;
+    }
+
+    const int leftCount = left.series.isEmpty() ? left.statistics.size() : left.series.size();
+    const int rightCount = right.series.isEmpty() ? right.statistics.size() : right.series.size();
+    if (leftCount != rightCount)
+    {
+        return false;
+    }
+
+    for (int index = 0; index < leftCount; ++index)
+    {
+        if (!left.series.isEmpty() && !right.series.isEmpty()
+            && left.series[index].role != right.series[index].role)
+        {
+            return false;
+        }
+        if (left.series.isEmpty() && !right.series.isEmpty()
+            && right.series[index].role != AnalysisSeriesRole::Default)
+        {
+            return false;
+        }
+        if (!left.series.isEmpty() && right.series.isEmpty()
+            && left.series[index].role != AnalysisSeriesRole::Default)
+        {
+            return false;
+        }
+        const QString leftName = left.series.isEmpty()
+            ? left.statistics[index].name : left.series[index].name;
+        const QString rightName = right.series.isEmpty()
+            ? right.statistics[index].name : right.series[index].name;
+        const MeasurementFieldDescriptor& leftField = left.series.isEmpty()
+            ? left.statistics[index].field : left.series[index].field;
+        const MeasurementFieldDescriptor& rightField = right.series.isEmpty()
+            ? right.statistics[index].field : right.series[index].field;
+        if (leftName != rightName || !sameMeasurementField(leftField, rightField))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] bool sameHistogramDomain(const AnalysisData& left,
+                                       const AnalysisData& right)
+{
+    return left.mode == AnalysisMode::Histogram && right.mode == AnalysisMode::Histogram
+        && left.region.key() == right.region.key()
+        && left.region.shape == right.region.shape
+        && left.xUnit == right.xUnit && left.yUnit == right.yUnit
+        && left.xLabel == right.xLabel && left.yLabel == right.yLabel
+        && sameMeasurementField(left.xField, right.xField)
+        && sameMeasurementField(left.yField, right.yField)
+        && sameHistogramFields(left, right);
+}
+
 [[nodiscard]] int seriesValueCount(const AnalysisSeries& series)
 {
     return PlotSeriesSummary::valueCount(series);
@@ -613,9 +692,7 @@ void PlotViewWidget::setLiveControlState(const bool live, const bool available)
 
 void PlotViewWidget::setAnalysisData(const AnalysisData& data)
 {
-    const bool preserveHistogramSelections = m_sourceData.mode == AnalysisMode::Histogram
-        && data.mode == AnalysisMode::Histogram
-        && !m_sourceData.series.isEmpty();
+    const bool preserveHistogramSelections = sameHistogramDomain(m_sourceData, data);
     const std::optional<double> previousPinnedInspectX = m_pinnedInspectX;
     const QVector<XRangeSelection> previousRanges = m_rangeSelections;
     m_sourceData = data;
@@ -663,26 +740,27 @@ AnalysisData PlotViewWidget::analysisData() const
 
 void PlotViewWidget::refreshAnalysisData(const AnalysisData& data)
 {
-    const auto sameField = [](const MeasurementFieldDescriptor& left,
-                              const MeasurementFieldDescriptor& right)
-    {
-        return left.id == right.id && left.displayName == right.displayName
-            && left.unitSymbol == right.unitSymbol && left.domain == right.domain
-            && left.sampleKind == right.sampleKind && left.bitsPerSample == right.bitsPerSample;
-    };
     bool sameDomain = m_sourceData.mode == data.mode
         && m_sourceData.region.key() == data.region.key()
         && m_sourceData.region.shape == data.region.shape
         && m_sourceData.xUnit == data.xUnit && m_sourceData.yUnit == data.yUnit
         && m_sourceData.xLabel == data.xLabel && m_sourceData.yLabel == data.yLabel
-        && sameField(m_sourceData.xField, data.xField)
-        && sameField(m_sourceData.yField, data.yField)
-        && sameField(m_sourceData.projectionYField, data.projectionYField)
-        && m_sourceData.series.size() == data.series.size();
-    for (int index = 0; sameDomain && index < data.series.size(); ++index)
+        && sameMeasurementField(m_sourceData.xField, data.xField)
+        && sameMeasurementField(m_sourceData.yField, data.yField)
+        && sameMeasurementField(m_sourceData.projectionYField, data.projectionYField);
+    if (sameDomain && data.mode == AnalysisMode::Histogram)
     {
-        sameDomain = sameField(m_sourceData.series[index].field, data.series[index].field)
-            && m_sourceData.series[index].role == data.series[index].role;
+        sameDomain = sameHistogramFields(m_sourceData, data);
+    }
+    else if (sameDomain)
+    {
+        sameDomain = m_sourceData.series.size() == data.series.size();
+        for (int index = 0; sameDomain && index < data.series.size(); ++index)
+        {
+            sameDomain = sameMeasurementField(m_sourceData.series[index].field,
+                                              data.series[index].field)
+                && m_sourceData.series[index].role == data.series[index].role;
+        }
     }
     if (!sameDomain)
     {
@@ -1006,7 +1084,13 @@ PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
     const AnalysisSeriesRole activeRole = activeSeriesRole();
     if (!m_axisRangeDirty && m_cachedAxisRole == activeRole)
     {
-        return m_viewRangeActive ? m_viewRange : m_cachedAxisRange;
+        AxisRange cachedRange = m_viewRangeActive ? m_viewRange : m_cachedAxisRange;
+        if (!m_viewRangeActive && m_manualYRangeActive && cachedRange.valid)
+        {
+            cachedRange.minY = m_manualYRange.minY;
+            cachedRange.maxY = m_manualYRange.maxY;
+        }
+        return cachedRange;
     }
 
     AxisRange range;
@@ -1038,11 +1122,28 @@ PlotViewWidget::AxisRange PlotViewWidget::axisRange() const
 
     if (range.minX == std::numeric_limits<double>::max())
     {
-        m_cachedAxisRange = {};
+        const bool preserveUserRange = m_data.mode == AnalysisMode::Histogram
+            && m_data.series.isEmpty()
+            && ((m_viewRangeActive && m_viewRange.valid)
+                || (m_manualYRangeActive && m_cachedAxisRange.valid
+                    && m_cachedAxisRole == activeRole));
+        if (!preserveUserRange)
+        {
+            m_cachedAxisRange = {};
+        }
         m_cachedAxisRole = activeRole;
         m_axisRangeDirty = false;
-        m_viewRangeActive = false;
-        return m_cachedAxisRange;
+        if (!preserveUserRange)
+        {
+            m_viewRangeActive = false;
+        }
+        AxisRange emptyRange = m_viewRangeActive ? m_viewRange : m_cachedAxisRange;
+        if (!m_viewRangeActive && m_manualYRangeActive && emptyRange.valid)
+        {
+            emptyRange.minY = m_manualYRange.minY;
+            emptyRange.maxY = m_manualYRange.maxY;
+        }
+        return emptyRange;
     }
     if (range.minY == std::numeric_limits<double>::max())
     {
