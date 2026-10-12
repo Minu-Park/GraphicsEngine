@@ -623,7 +623,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     connect(m_livePresentationResumeTimer, &QTimer::timeout, this, [this]()
     { finishLivePresentation(true); });
     connect(&m_liveAnalysisWatcher, &QFutureWatcher<QVector<LiveCalculation>>::finished,
-            this, &GraphicsEngine::finishLivePresentationCalculation);
+            this, [this]() { finishLivePresentationCalculation(m_liveAnalysisWatcher.result()); });
 
     m_statusRefreshTimer->setInterval(500);
     connect(m_statusRefreshTimer, &QTimer::timeout, this, [this]()
@@ -1238,6 +1238,8 @@ bool GraphicsEngine::setSources(std::vector<GraphicsSourceDescriptor> sources)
     }
     m_imageBackend->setSources(backendSources);
     m_imageBackend->setSourceControlsAllowed(m_registeredSourceTitles.size() > 1);
+    if (m_livePresentationWork && m_livePresentationWork->applied)
+        finishLivePresentation(false);
     return true;
 }
 
@@ -1756,6 +1758,8 @@ bool GraphicsEngine::submitPresentation(
         if (QThread::currentThread() == thread())
         {
             std::deque<PendingPresentation> queued;
+            std::optional<PendingPresentation> strict;
+            bool deferred = false;
             {
                 std::lock_guard<std::mutex> lock(m_presentationMutex);
                 if (m_presentationShuttingDown)
@@ -1763,20 +1767,60 @@ bool GraphicsEngine::submitPresentation(
                     logPresentationDrop(frame, "rejected", "ordered-shutdown");
                     return false;
                 }
-                ++m_presentationStats.input;
                 if (!frame.isRouteCurrent())
                 {
+                    ++m_presentationStats.input;
                     ++m_presentationStats.staleDiscarded;
                     logPresentationDrop(frame, "stale-discarded", "ordered-route-invalidated-before-admission");
                     return false;
                 }
-                // Take frames that workers queued earlier so this frame
-                // cannot overtake them. The posted wake event finds an empty
-                // queue and clears its own flag.
-                queued.swap(m_orderedPresentations);
+                if (m_presentationPaused)
+                {
+                    if (m_orderedPresentations.size() >= kOrderedPresentationCapacity)
+                    {
+                        // A GUI caller cannot block for capacity or overwrite an admitted frame.
+                        logPresentationDrop(frame, "rejected", "gui-ordered-slot-full");
+                        return false;
+                    }
+                    m_orderedPresentations.push_back({std::move(frame), nullptr});
+                    deferred = true;
+                }
+                else if (!m_orderedPresentations.empty() && m_orderedPresentations.front().waiter)
+                {
+                    // Claim the older Strict frame and reserve its successor in the same slot.
+                    // Keep ingress paused through its analysis and corresponding paint.
+                    strict = std::move(m_orderedPresentations.front());
+                    m_orderedPresentations.pop_front();
+                    m_orderedPresentations.push_back({std::move(frame), nullptr});
+                    m_presentationPaused = true;
+                    m_preferLatestWake = true;
+                    deferred = true;
+                }
+                else
+                {
+                    // Take earlier non-Strict frames. The old wake event clears its flag.
+                    queued.swap(m_orderedPresentations);
+                }
+                ++m_presentationStats.input;
                 updatePresentationQueueStatsLocked();
             }
             m_presentationQueueChanged.notify_all();
+
+            if (strict)
+            {
+                applyPresentation(std::move(strict->frame), strict->waiter);
+                if (!m_livePresentationWork)
+                {
+                    // Hidden, invalid or stale Strict input finishes without arming a paint.
+                    std::lock_guard<std::mutex> lock(m_presentationMutex);
+                    m_presentationPaused = false;
+                }
+            }
+            if (deferred)
+            {
+                resumePresentationIngress();
+                return true;
+            }
 
             // GUI-thread one-shot/static submissions cannot wait for their own
             // event loop, so the backlog and this frame are applied directly.
@@ -2105,12 +2149,14 @@ QVector<GraphicsEngine::LiveCalculation> GraphicsEngine::liveCalculationsForFram
 bool GraphicsEngine::startLivePresentation(GraphicsPresentationFrame& frame,
     const std::shared_ptr<GraphicsPresentationWaiter>& waiter)
 {
-    if (!isVisible() || !frame.payload.isValid() || m_livePresentationWork
-        || liveCalculationsForFrame(frame, frame.payload).isEmpty()) return false;
+    if (!isVisible() || !frame.payload.isValid() || m_livePresentationWork) return false;
+    const bool hasLiveAnalysis = !liveCalculationsForFrame(frame, frame.payload).isEmpty();
+    if (!hasLiveAnalysis && !waiter) return false;
     LivePresentationWork work;
     work.root = std::make_shared<GraphicsFrame>(std::move(frame.payload));
     work.frame = std::move(frame);
     work.waiter = waiter;
+    work.hadLiveAnalysis = hasLiveAnalysis;
     work.epoch = m_livePresentationEpoch;
     work.serial = ++m_livePresentationSerial;
     work.diagnosticEpoch = m_diagnosticsEnabled ? m_diagnosticEpoch : 0;
@@ -2130,6 +2176,13 @@ void GraphicsEngine::calculateLivePresentation()
     auto& work = *m_livePresentationWork;
     work.revision = m_livePresentationRevision;
     auto jobs = liveCalculationsForFrame(work.frame, *work.root);
+    if (jobs.isEmpty())
+    {
+        // Strict still owns the paint barrier with Live OFF; no empty worker job is needed.
+        finishLivePresentationCalculation({});
+        return;
+    }
+    work.hadLiveAnalysis = true;
     const auto root = std::shared_ptr<const GraphicsFrame>(work.root);
     const auto unit = m_displayOptions.lengthDisplayUnit;
     const bool diagnostics = m_diagnosticsEnabled;
@@ -2160,11 +2213,10 @@ void GraphicsEngine::calculateLivePresentation()
     }));
 }
 
-void GraphicsEngine::finishLivePresentationCalculation()
+void GraphicsEngine::finishLivePresentationCalculation(QVector<LiveCalculation> jobs)
 {
     if (!m_livePresentationWork) return;
     auto& work = *m_livePresentationWork;
-    const auto jobs = m_liveAnalysisWatcher.result();
     if (m_diagnosticsEnabled)
         for (const auto& job : jobs)
             if (job.diagnosticEpoch == m_diagnosticEpoch) m_diagnosticLiveAnalysis.add(job.cpuWallUs);
@@ -2186,9 +2238,12 @@ void GraphicsEngine::finishLivePresentationCalculation()
         logPresentationDrop(work.frame, cancelled ? "cancelled" : (!work.frame.isRouteCurrent() ? "stale-discarded" : "skipped"),
                             "live-presentation-invalidated-before-commit");
         work.applied = true; // The terminal outcome is already recorded.
-        if (!cancelled && work.frame.isRouteCurrent() && work.frame.onApplied)
-            work.frame.onApplied(); // Preserve side outputs for a target hidden during calculation.
-        finishLivePresentation(!cancelled && work.frame.isRouteCurrent());
+        const bool accepted = !cancelled && work.frame.isRouteCurrent();
+        const auto serial = work.serial;
+        auto onSkipped = std::move(work.frame.onApplied);
+        if (accepted && onSkipped) onSkipped(); // Preserve side outputs for a hidden target.
+        if (m_livePresentationWork && m_livePresentationWork->serial == serial)
+            finishLivePresentation(accepted);
         return;
     }
     if (work.revision != m_livePresentationRevision)
@@ -2229,12 +2284,18 @@ void GraphicsEngine::finishLivePresentationCalculation()
     }
     work.applied = true;
     // Side outputs observe the paired image/analysis commit, before Strict completion.
-    if (onApplied) onApplied();
-    if (!applied) { finishLivePresentation(true); return; }
     const auto serial = work.serial;
+    if (onApplied) onApplied();
+    if (!m_livePresentationWork || m_livePresentationWork->serial != serial) return;
+    if (!applied) { finishLivePresentation(true); return; }
     whenPresentationFinished([this, serial]()
     {
         if (!m_livePresentationWork || m_livePresentationWork->serial != serial) return;
+        if (!m_livePresentationWork->hadLiveAnalysis)
+        {
+            finishLivePresentation(true);
+            return;
+        }
         m_livePresentationLastCostUs = m_livePresentationWork->elapsed.nsecsElapsed() / 1000;
         if (m_diagnosticsEnabled && m_livePresentationWork->diagnosticEpoch == m_diagnosticEpoch)
             m_diagnosticLivePresentation.add(m_livePresentationLastCostUs);
@@ -2259,6 +2320,7 @@ void GraphicsEngine::finishLivePresentationCalculation()
 void GraphicsEngine::finishLivePresentation(const bool accepted)
 {
     if (!m_livePresentationWork) return;
+    m_livePresentationResumeTimer->stop();
     auto waiter = m_livePresentationWork->waiter;
     bool current;
     {
@@ -2563,6 +2625,8 @@ void GraphicsEngine::clearData()
     m_cachedFpsText.clear();
     m_lastFpsRefreshMs = -1;
     refreshVisibleBackend();
+    if (m_livePresentationWork && m_livePresentationWork->applied)
+        finishLivePresentation(false);
 }
 
 void GraphicsEngine::resetScenePayload()

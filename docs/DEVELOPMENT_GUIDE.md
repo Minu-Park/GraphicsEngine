@@ -81,6 +81,11 @@ while calculation is queued, Strict completion after commit/paint/slack, and cle
 while a calculation is in flight. `livePresentationKeepsNamedSourcesIndependent`
 checks per-source latest slots, source arrival order and exact source-local values.
 It also checks fair resumes when Ordered and LatestOnly sources are mixed.
+`guiOrderedWaitsForStrictPaint` covers queued and already-running Strict frames
+with Live OFF/ON, checks their frame identity at paint completion, and rejects a
+second GUI Ordered admission while the single pending slot is occupied.
+`deferredGuiOrderedCancelsSafely` covers clear, source re-registration, shutdown
+and destruction while that GUI successor is deferred, including resume after clear.
 The invalid-range Histogram regression also exercises the worker path. These
 software workloads do not establish camera or full consumer-app acceptance. For hardware
 acceptance, repeat with a high-FPS camera, representative ROI sizes and multiple

@@ -168,7 +168,10 @@ public:
      * @note LatestOnly keeps one pending frame per source and presents
      *       sources in the order they became pending, so a fast source cannot
      *       starve another. A GUI-thread Ordered call first applies frames
-     *       already queued by workers, preserving FIFO order.
+     *       already queued by workers, preserving FIFO order. Behind a Strict
+     *       frame or active presentation cycle, it returns after bounded queue
+     *       admission and applies later. If the pending slot is full it returns
+     *       false without consuming the input; the caller may retry.
      */
     bool submitPresentation(
         GraphicsPresentationFrame&& frame,
@@ -699,8 +702,9 @@ private:
         quint64 diagnosticEpoch = 0;
         QElapsedTimer elapsed;
         bool applied = false;
+        bool hadLiveAnalysis = false;
     };
-    /** @brief Starts one worker calculation before making the incoming frame visible. */
+    /** @brief Starts paired presentation or a Strict paint barrier; only Live work uses a worker. */
     bool startLivePresentation(GraphicsPresentationFrame& frame,
                                const std::shared_ptr<GraphicsPresentationWaiter>& waiter);
     void calculateLivePresentation();
@@ -708,7 +712,7 @@ private:
     [[nodiscard]] QVector<LiveCalculation> liveCalculationsForFrame(
         const GraphicsPresentationFrame& frame, const GraphicsFrame& root) const;
     /** @brief Rejects obsolete worker output or commits the paired image and results. */
-    void finishLivePresentationCalculation();
+    void finishLivePresentationCalculation(QVector<LiveCalculation> jobs);
     /** @brief Releases the active cycle and its Strict waiter, then wakes bounded ingress. */
     void finishLivePresentation(bool accepted);
     /** @brief Resumes the existing bounded ingress after computation, paint and UI slack. */
