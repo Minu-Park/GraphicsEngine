@@ -132,6 +132,8 @@ private:
      * @return The new overlay index.
      */
     int addRectangle(const QPoint& start, const QPoint& end);
+    /** Creates the overlay from committed geometry before notifying observers. */
+    int addRectangle(const AnalysisRegion& region);
     void updateHandleRects();
     void updateHover(const QPointF& scenePosition);
     /** @brief Updates the view cursor for the current hover or drag state. */

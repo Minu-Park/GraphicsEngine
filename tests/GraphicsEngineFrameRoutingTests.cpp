@@ -128,6 +128,19 @@ class GraphicsEngineFrameRoutingTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void clearRemovesActiveResourceIdentity()
+    {
+        GraphicsEngine engine;
+        GraphicsFrame frame;
+        QImage pixels(2, 2, QImage::Format_Grayscale8);
+        pixels.fill(42);
+        frame.addImage("image.clear", graphicsImageFromQImage(pixels));
+        engine.setFrame(frame);
+        QCOMPARE(engine.activeFrameResource(), QStringLiteral("image.clear"));
+        engine.clearData();
+        QVERIFY(engine.activeFrameResource().isEmpty());
+        QVERIFY(engine.viewState().activeResourceId.empty());
+    }
     void guiOrderedWaitsForStrictPaint_data();
     void guiOrderedWaitsForStrictPaint();
     void deferredGuiOrderedCancelsSafely_data();

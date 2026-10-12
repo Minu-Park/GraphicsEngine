@@ -88,6 +88,8 @@ public:
     [[nodiscard]] bool busy() const;
     /** @brief Returns the source rectangle of the last accepted tile. */
     [[nodiscard]] QRect displayedRect() const noexcept;
+    /** Reports the accepted tile revision so raw overlays cannot label an older display. */
+    [[nodiscard]] std::optional<std::uint64_t> displayedSourceSerial() const noexcept;
 
 private:
     struct Job

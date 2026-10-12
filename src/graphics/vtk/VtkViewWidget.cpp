@@ -36,7 +36,6 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <stdexcept>
 #include <vector>
 #include <utility>
 
@@ -312,7 +311,8 @@ void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
 {
     if (!frame.isValid())
     {
-        throw std::invalid_argument("VtkViewWidget::setFrame received an invalid RangeFrame.");
+        qWarning("VtkViewWidget::setRangeFrame received an invalid RangeFrame.");
+        return;
     }
 
     const bool shouldResetCamera = !hasRenderableContent();
@@ -358,7 +358,8 @@ void VtkViewWidget::setPointCloud(const PointCloudData& cloud)
 {
     if (!cloud.isValid())
     {
-        throw std::invalid_argument("VtkViewWidget::setPointCloud received an invalid PointCloudData.");
+        qWarning("VtkViewWidget::setPointCloud received an invalid PointCloudData.");
+        return;
     }
 
     m_pointCloudSource.reset();
@@ -370,7 +371,8 @@ void VtkViewWidget::setPointCloud(PointCloudData&& cloud)
 {
     if (!cloud.isValid())
     {
-        throw std::invalid_argument("VtkViewWidget::setPointCloud received an invalid PointCloudData.");
+        qWarning("VtkViewWidget::setPointCloud received an invalid PointCloudData.");
+        return;
     }
 
     m_pointCloudSource.reset();
@@ -384,7 +386,8 @@ void VtkViewWidget::setPointCloud(PointCloudData&& cloud,
 {
     if (!cloud.isValid())
     {
-        throw std::invalid_argument("VtkViewWidget::setPointCloud received an invalid PointCloudData.");
+        qWarning("VtkViewWidget::setPointCloud received an invalid PointCloudData.");
+        return;
     }
 
     // Keep the grid identity only when the row table describes this exact cloud.
@@ -403,7 +406,8 @@ void VtkViewWidget::setSurfaceMesh(const SurfaceMeshData& mesh)
 {
     if (!mesh.isValid())
     {
-        throw std::invalid_argument("VtkViewWidget::setSurfaceMesh received an invalid SurfaceMeshData.");
+        qWarning("VtkViewWidget::setSurfaceMesh received an invalid SurfaceMeshData.");
+        return;
     }
 
     const bool shouldResetCamera = !hasRenderableContent();
@@ -421,7 +425,8 @@ void VtkViewWidget::setSurfaceMesh(SurfaceMeshData&& mesh)
 {
     if (!mesh.isValid())
     {
-        throw std::invalid_argument("VtkViewWidget::setSurfaceMesh received an invalid SurfaceMeshData.");
+        qWarning("VtkViewWidget::setSurfaceMesh received an invalid SurfaceMeshData.");
+        return;
     }
 
     const bool shouldResetCamera = !hasRenderableContent();

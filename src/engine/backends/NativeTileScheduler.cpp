@@ -96,6 +96,11 @@ QRect NativeTileScheduler::displayedRect() const noexcept
     return m_displayed.has_value() ? m_displayed->request.sourceRect : QRect();
 }
 
+std::optional<std::uint64_t> NativeTileScheduler::displayedSourceSerial() const noexcept
+{
+    return m_displayed ? std::optional<std::uint64_t>(m_displayed->request.sourceSerial) : std::nullopt;
+}
+
 void NativeTileScheduler::start(Job job)
 {
     m_active = true;

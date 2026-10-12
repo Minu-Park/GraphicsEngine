@@ -64,6 +64,8 @@ public:
     [[nodiscard]] bool setTileImage(const QImage& image, const QRect& logicalTileRect);
     void setHoverSourceImage(const QImage& image);
     void setHoverTextProvider(std::function<QString(const QPoint&)> provider);
+    /** Supplies compact raw pixel labels; empty labels suppress unsupported source formats. */
+    void setPixelValueProvider(std::function<QString(const QPoint&)> provider);
     /** Republishes the coordinate readout when the pointer is still inside this view. */
     void republishHover();
     /**
@@ -239,6 +241,7 @@ private:
     QRect m_logicalTileRect;
     QRect m_previousLogicalTileRect;
     std::function<QString(const QPoint&)> m_hoverTextProvider;
+    std::function<QString(const QPoint&)> m_pixelValueProvider;
     qreal m_zoomFactor = 1.0;
     qreal m_pixelAspectRatio = 1.0;
     bool m_fitMode = true;

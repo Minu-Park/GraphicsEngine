@@ -86,7 +86,7 @@ public:
      * @brief Shows an organized RangeFrame as a Surface3D height map.
      *
      * @param frame Adapter-normalized frame whose width, height, and zValues agree.
-     * @throws std::invalid_argument when @p frame is not valid.
+     * @details Invalid input emits a warning and preserves the current scene.
      * @details The first content fits the camera; later frames keep it.
      */
     void setRangeFrame(const RangeFrame& frame);
@@ -99,7 +99,7 @@ public:
      *
      * @param cloud Adapter-normalized points: `xyz` holds three floats per
      *        point, and optional `rgb` holds one RGB triplet per point.
-     * @throws std::invalid_argument when @p cloud is not valid.
+     * @details Invalid input emits a warning and preserves the current scene.
      * @details The first content fits the camera; later frames keep it.
      */
     void setPointCloud(const PointCloudData& cloud);
@@ -119,6 +119,7 @@ public:
     void setPointCloud(PointCloudData&& cloud,
                        std::shared_ptr<const RangeFrame> source,
                        std::vector<std::size_t> rowPointStarts);
+    /** Shows a mesh; invalid input emits a warning and preserves the current scene. */
     void setSurfaceMesh(const SurfaceMeshData& mesh);
     void setSurfaceMesh(SurfaceMeshData&& mesh);
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);

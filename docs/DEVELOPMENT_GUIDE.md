@@ -8,6 +8,17 @@
 
 ## Configure, Build, and Test
 
+The #11/#12 regression set is `GraphicsEngineImageViewBackendRoiTests`,
+`GraphicsEngineFrameRoutingTests`, and `GraphicsEngineVtkViewWidgetTests`.
+Pixel-cell cases verify source codes/Range units, missing samples, zoom thresholds,
+viewport-bounded work, and current-source replacement. Set
+`GE_PIXEL_OVERLAY_CAPTURE_DIR` to capture Mono8/16, float32, RGB and Range native
+screenshots; run `pixelOverlayNativeFormatScreenshots` and
+`pixelOverlayUsesZoomAndOnlyVisibleCurrentSourceCells` without
+`QT_QPA_PLATFORM=offscreen`, at `QT_SCALE_FACTOR=1` and `2`.
+Use the same configured Qt/VTK runtime paths as CTest. These synthetic captures
+do not establish physical-device or packaged-runtime acceptance.
+
 Multi-config generators:
 
 ```text

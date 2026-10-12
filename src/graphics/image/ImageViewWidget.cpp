@@ -18,6 +18,8 @@
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QFontMetricsF>
+#include <QStyleOptionGraphicsItem>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QString>
@@ -310,6 +312,8 @@ private:
 class ImageGraphicsItem final : public QGraphicsItem
 {
 public:
+    ImageGraphicsItem() { setFlag(ItemUsesExtendedStyleOption); }
+    std::function<QString(const QPoint&)> pixelValue;
     void setImage(
         const QImage& image,
         const QSize& logicalImageSize,
@@ -342,7 +346,7 @@ public:
 
     void paint(
         QPainter* painter,
-        const QStyleOptionGraphicsItem*,
+        const QStyleOptionGraphicsItem* option,
         QWidget*) override
     {
         if (!m_previousImage.isNull() && m_previousTileRect.isValid())
@@ -352,10 +356,53 @@ public:
         if (!m_image.isNull() && m_tileRect.isValid())
         {
             painter->drawImage(m_tileRect, m_image);
+            paintPixelOverlay(painter, option->exposedRect);
         }
     }
 
 private:
+    /** Paints only exposed source cells, below scene-owned measurement overlays. */
+    void paintPixelOverlay(QPainter* painter, const QRectF& exposed)
+    {
+        const QTransform transform = painter->worldTransform();
+        const qreal cellWidth = QLineF(transform.map(QPointF()), transform.map(QPointF(1, 0))).length();
+        const qreal cellHeight = QLineF(transform.map(QPointF()), transform.map(QPointF(0, 1))).length();
+        if (std::min(cellWidth, cellHeight) < 8.0) return;
+        const QRectF visible = exposed.intersected(m_bounds).intersected(m_tileRect);
+        if (visible.isEmpty()) return;
+        const int left = std::max(0, static_cast<int>(std::floor(visible.left())));
+        const int top = std::max(0, static_cast<int>(std::floor(visible.top())));
+        const int right = std::min(static_cast<int>(m_bounds.width()), static_cast<int>(std::ceil(visible.right())));
+        const int bottom = std::min(static_cast<int>(m_bounds.height()), static_cast<int>(std::ceil(visible.bottom())));
+        painter->save();
+        painter->setClipRect(visible, Qt::IntersectClip);
+        painter->setRenderHint(QPainter::Antialiasing, false);
+        QPen grid(QColor(128, 128, 128, 160));
+        grid.setWidth(0);
+        painter->setPen(grid);
+        for (int x = left; x <= right; ++x) painter->drawLine(QPointF(x, top), QPointF(x, bottom));
+        for (int y = top; y <= bottom; ++y) painter->drawLine(QPointF(left, y), QPointF(right, y));
+        if (std::min(cellWidth, cellHeight) >= 40.0 && pixelValue) {
+            painter->resetTransform();
+            const QFontMetricsF metrics(painter->font());
+            for (int y = top; y < bottom; ++y) for (int x = left; x < right; ++x) {
+                const QString text = pixelValue(QPoint(x, y));
+                if (text.isEmpty()) continue;
+                const auto lines = text.split(QLatin1Char('\n'));
+                qreal width = 0;
+                for (const auto& line : lines) width = std::max(width, metrics.horizontalAdvance(line));
+                const QRectF cell = transform.mapRect(QRectF(x, y, 1, 1));
+                if (width + 6 > cell.width() || metrics.height() * lines.size() + 4 > cell.height()) continue;
+                const int sampleX = std::clamp(static_cast<int>((x + 0.5 - m_tileRect.left()) * m_image.width() / m_tileRect.width()), 0, m_image.width() - 1);
+                const int sampleY = std::clamp(static_cast<int>((y + 0.5 - m_tileRect.top()) * m_image.height() / m_tileRect.height()), 0, m_image.height() - 1);
+                const QColor color = m_image.pixelColor(sampleX, sampleY);
+                const int luminance = 299 * color.red() + 587 * color.green() + 114 * color.blue();
+                painter->setPen(luminance >= 128000 ? Qt::black : Qt::white);
+                painter->drawText(cell, Qt::AlignCenter, text);
+            }
+        }
+        painter->restore();
+    }
     QImage m_image;
     QImage m_previousImage;
     QRectF m_bounds;
@@ -389,6 +436,19 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     layout->addWidget(m_view);
 
     m_scene->addItem(m_imageItem);
+    static_cast<ImageGraphicsItem*>(m_imageItem)->pixelValue = [this](const QPoint& pixel) {
+        if (m_pixelValueProvider) return m_pixelValueProvider(pixel);
+        if (m_hoverTextProvider) return QString();
+        const QImage& source = m_hoverSourceImage.isNull() ? m_image : m_hoverSourceImage;
+        if (!source.rect().contains(pixel) || source.size() != m_logicalImageSize) return QString();
+        if (source.format() == QImage::Format_Grayscale16) {
+            const auto* row = reinterpret_cast<const quint16*>(source.constScanLine(pixel.y()));
+            return QString::number(row[pixel.x()]);
+        }
+        const QColor color = source.pixelColor(pixel);
+        if (m_hoverSourceIsGrayscale) return QString::number(color.value());
+        return QStringLiteral("R %1\nG %2\nB %3").arg(color.red()).arg(color.green()).arg(color.blue());
+    };
 
     m_lineProfileOverlay->setAnalysisRequestCallback([this](AnalysisRequest request)
     {
@@ -738,6 +798,12 @@ void ImageViewWidget::setHoverTextProvider(std::function<QString(const QPoint&)>
     m_hoverTextProvider = std::move(provider);
     m_lastHoverX = -1;
     m_lastHoverY = -1;
+}
+
+void ImageViewWidget::setPixelValueProvider(std::function<QString(const QPoint&)> provider)
+{
+    m_pixelValueProvider = std::move(provider);
+    m_imageItem->update();
 }
 
 void ImageViewWidget::setAnalysisAvailabilityCallback(std::function<bool()> callback)

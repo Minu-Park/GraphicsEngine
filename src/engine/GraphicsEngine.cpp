@@ -2648,6 +2648,7 @@ void GraphicsEngine::resetScenePayload()
     cancelPointCloudBuild();
     m_currentFrame = std::make_shared<const GraphicsFrame>();
     m_sceneState = {};
+    m_activeFrameResourceId.clear();
     m_activeImageResourceId.clear();
     m_activeRangeResourceId.clear();
     m_activePointCloudResourceId.clear();
