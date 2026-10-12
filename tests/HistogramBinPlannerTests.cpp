@@ -339,10 +339,13 @@ private slots:
             {"range.widthMicrometer", 0x71d7a6ce3f00c1d2ULL},
             {"range.zero.count4", 0x626b0b1ce815230fULL},
         };
-#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+#if (defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)) \
+    || (defined(__linux__) && defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__))
         // Bit-exact reductions depend on floating-point code generation.
         // These MSVC x64 digests were recorded from d5de8a5^, before the
-        // shared planner, and also match the original planner on this target.
+        // shared planner, and also match the original planner on that target.
+        // Linux GCC x86-64 (GCC 14.2) produces the same six values. The MSVC
+        // condition itself is unchanged.
         const std::map<std::string, std::uint64_t> msvcX64Digests = {
             {"float.outside.count17", 0x9b65acfc459f3d35ULL},
             {"float.outside.width0.3", 0xbb0b5c69c63d285fULL},

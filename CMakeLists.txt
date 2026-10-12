@@ -85,6 +85,12 @@ add_library(GraphicsEngineAnalysisCore STATIC
     src/engine/analysis/PlotDataset.h
 )
 add_library(GraphicsEngine::AnalysisCore ALIAS GraphicsEngineAnalysisCore)
+# This static archive is linked into the shared GraphicsEngine library.
+# ELF shared objects reject non-PIC archives (R_X86_64_PC32). Limited to
+# the shared Linux build so Windows and macOS flags stay as they were.
+if(GRAPHICSENGINE_BUILD_SHARED AND UNIX AND NOT APPLE)
+    set_target_properties(GraphicsEngineAnalysisCore PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
 target_compile_features(GraphicsEngineAnalysisCore PUBLIC cxx_std_17)
 target_include_directories(GraphicsEngineAnalysisCore
     PUBLIC
@@ -274,11 +280,35 @@ if(NOT TARGET TIFF::TIFF)
         GIT_TAG v4.7.1
         GIT_SHALLOW TRUE
     )
+    # As a subproject, libtiff leaves BUILD_SHARED_LIBS unset and builds a
+    # static library. That archive is linked into shared GraphicsEngine, so
+    # its objects (and any static libraries created with it) need PIC. The
+    # caller's setting is restored so later GraphicsEngine targets are unchanged.
+    set(graphicsengine_pic_was_defined FALSE)
+    if(GRAPHICSENGINE_BUILD_SHARED AND UNIX AND NOT APPLE)
+        if(DEFINED CMAKE_POSITION_INDEPENDENT_CODE)
+            set(graphicsengine_pic_was_defined TRUE)
+            set(graphicsengine_pic_saved "${CMAKE_POSITION_INDEPENDENT_CODE}")
+        endif()
+        set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    endif()
     FetchContent_MakeAvailable(libtiff)
+    if(GRAPHICSENGINE_BUILD_SHARED AND UNIX AND NOT APPLE)
+        if(graphicsengine_pic_was_defined)
+            set(CMAKE_POSITION_INDEPENDENT_CODE "${graphicsengine_pic_saved}")
+        else()
+            unset(CMAKE_POSITION_INDEPENDENT_CODE)
+        endif()
+        unset(graphicsengine_pic_saved)
+    endif()
+    unset(graphicsengine_pic_was_defined)
 
     if(TARGET tiff AND NOT TARGET TIFF::TIFF)
         add_library(TIFF::TIFF ALIAS tiff)
         set(graphicsengine_tiff_fetched ON)
+    endif()
+    if(GRAPHICSENGINE_BUILD_SHARED AND UNIX AND NOT APPLE AND TARGET tiff)
+        set_target_properties(tiff PROPERTIES POSITION_INDEPENDENT_CODE ON)
     endif()
 endif()
 
