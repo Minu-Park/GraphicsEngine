@@ -2,6 +2,7 @@
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/NativeImageConversion.h"
 #include "engine/backends/NativeTileScheduler.h"
+#include "engine/backends/ImageHoverSampler.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/GraphicsEngine.h"
 #include "engine/GraphicsImage.h"
@@ -17,6 +18,8 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QDir>
 #include <limits>
 #include <QtTest/QSignalSpy>
 #include <QStatusBar>
@@ -28,6 +31,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <cstring>
 
 namespace
 {
@@ -155,6 +159,167 @@ class ImageViewBackendRoiTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void pixelLabelsReadRawCodesAndPhysicalRange()
+    {
+        auto mono = makeNativeImage(GraphicsImagePixelFormat::Mono16, 2, 2);
+        const quint16 code = 54321;
+        std::memcpy(const_cast<std::uint8_t*>(mono.data()), &code, sizeof(code));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(mono, QPoint(0, 0)), QString("54321"));
+        auto scalar = makeNativeImage(GraphicsImagePixelFormat::Mono32Float, 2, 2);
+        const float value = -123.456F;
+        std::memcpy(const_cast<std::uint8_t*>(scalar.data()), &value, sizeof(value));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(scalar, QPoint(0, 0)), QString("-123.5"));
+        const float invalid = std::numeric_limits<float>::quiet_NaN();
+        std::memcpy(const_cast<std::uint8_t*>(scalar.data()), &invalid, sizeof(invalid));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(scalar, QPoint(0, 0)), QString::fromUtf8("—"));
+        const auto rgb = makeSolidRgba32(2, 2, 17, 123, 231);
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(rgb, QPoint(0, 0)), QString("R 17\nG 123\nB 231"));
+        RangeFrame range;
+        range.width = range.height = 2;
+        range.zValues = {2, 0, 4, 5};
+        range.zScale = 3;
+        range.zOffset = 10;
+        range.validMask = {1, 0, 1, 1};
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, RangeFrameChannel::Range,
+            GraphicsLengthDisplayUnit::Millimeter, QPoint(0, 0)), QString("16\nmm"));
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, RangeFrameChannel::Range,
+            GraphicsLengthDisplayUnit::Millimeter, QPoint(1, 0)), QString::fromUtf8("—"));
+    }
+
+    void pixelOverlayUsesZoomAndOnlyVisibleCurrentSourceCells()
+    {
+        ImageViewWidget widget;
+        widget.resize(480, 320);
+        QImage image(4096, 4096, QImage::Format_Grayscale8);
+        image.fill(50);
+        widget.setImage(image);
+        widget.show();
+        auto* view = widget.findChild<QGraphicsView*>();
+        QVERIFY(view);
+        int reads = 0;
+        QStringList values;
+        QString current = "50";
+        widget.setPixelValueProvider([&](const QPoint& pixel) {
+            if (!image.rect().contains(pixel)) {
+                QTest::qFail("Overlay sampled outside source bounds", __FILE__, __LINE__);
+                return QString();
+            }
+            ++reads;
+            values.append(current);
+            return current;
+        });
+        const auto render = [&] {
+            QImage result(view->viewport()->size(), QImage::Format_ARGB32);
+            result.fill(Qt::transparent);
+            QPainter painter(&result);
+            view->viewport()->render(&painter);
+            return result;
+        };
+        widget.setZoomFactor(4);
+        render();
+        QCOMPARE(reads, 0);
+        widget.setZoomFactor(16);
+        const auto gridOnly = render();
+        QCOMPARE(reads, 0);
+        int gridPixels = 0;
+        for (int y = 40; y < gridOnly.height() - 40; ++y)
+            for (int x = 40; x < gridOnly.width() - 40; ++x)
+                if (gridOnly.pixelColor(x, y).red() != 50) ++gridPixels;
+        QVERIFY(gridPixels > 0);
+        widget.setZoomFactor(64);
+        const auto withValues = render();
+        QVERIFY(reads > 0);
+        QVERIFY(reads < 100); // Work scales with viewport cells, independently of 16 MP source size.
+        QVERIFY(values.contains("50"));
+        current = "99";
+        values.clear(); reads = 0;
+        image.fill(99);
+        widget.setImage(image);
+        render();
+        QVERIFY(values.contains("99"));
+        QVERIFY(!values.contains("50"));
+        if (qEnvironmentVariableIsSet("GE_PIXEL_OVERLAY_CAPTURE"))
+            QVERIFY(withValues.save(qEnvironmentVariable("GE_PIXEL_OVERLAY_CAPTURE")));
+        widget.setZoomFactor(4);
+        reads = 0;
+        render();
+        QCOMPARE(reads, 0);
+    }
+
+    void pixelOverlayNativeFormatScreenshots()
+    {
+        const QString directory = qEnvironmentVariable("GE_PIXEL_OVERLAY_CAPTURE_DIR");
+        ImageViewBackend backend;
+        backend.resize(640, 480);
+        backend.show();
+        const QVector<GraphicsImagePixelFormat> formats = {
+            GraphicsImagePixelFormat::Mono8, GraphicsImagePixelFormat::Mono16,
+            GraphicsImagePixelFormat::Mono32Float, GraphicsImagePixelFormat::RGBA32};
+        const QStringList names = {"mono8", "mono16", "float32", "rgb"};
+        for (int index = 0; index < formats.size(); ++index) {
+            auto image = makeNativeImage(formats[index], 8, 6);
+            auto* bytes = const_cast<std::uint8_t*>(image.data());
+            for (int y = 0; y < image.height; ++y) for (int x = 0; x < image.width; ++x) {
+                auto* row = bytes + y * image.stride;
+                if (formats[index] == GraphicsImagePixelFormat::Mono8) row[x] = 25 + x * 25;
+                else if (formats[index] == GraphicsImagePixelFormat::Mono16) {
+                    const quint16 value = 1000 + x * 7000; std::memcpy(row + x * 2, &value, 2);
+                } else if (formats[index] == GraphicsImagePixelFormat::Mono32Float) {
+                    const float value = x == 3 ? std::numeric_limits<float>::quiet_NaN() : -2.5F + x;
+                    std::memcpy(row + x * 4, &value, 4);
+                } else {
+                    row[x * 4] = 20 + x * 25; row[x * 4 + 1] = 60; row[x * 4 + 2] = 220 - x * 25; row[x * 4 + 3] = 255;
+                }
+            }
+            backend.setImage(image);
+            backend.widget()->setZoomFactor(64);
+            QTRY_VERIFY(!backend.widget()->image().isNull());
+            QTest::qWait(50);
+            if (!directory.isEmpty()) {
+                QVERIFY(QDir().mkpath(directory));
+                QVERIFY(backend.grab().save(directory + "/" + names[index] + ".png"));
+            }
+        }
+        RangeFrame range;
+        range.width = 8; range.height = 6;
+        range.zValues.resize(48, 2.5F);
+        range.zScale = 3; range.zOffset = -4;
+        range.validMask.resize(48, 1); range.validMask[19] = 0;
+        backend.setRangeFrame(range, RangeFrameChannel::Range);
+        backend.widget()->setZoomFactor(64);
+        QTest::qWait(50);
+        if (!directory.isEmpty()) QVERIFY(backend.grab().save(directory + "/range.png"));
+    }
+    void rectangleCreationNotifiesCommittedGeometryOnce()
+    {
+        QGraphicsScene scene;
+        QGraphicsView view(&scene);
+        QWidget parent;
+        LineProfileOverlayController controller(&scene, &view, &parent);
+        controller.setImageSize(QSize(100, 80));
+        QVector<AnalysisRegion> notifications;
+        controller.setRegionChangedCallback([&](const AnalysisRegion& region) {
+            notifications.append(region);
+            const auto records = controller.regions();
+            QCOMPARE(records.size(), 1);
+            QCOMPARE(records.front().region.center, region.center);
+        });
+        AnalysisRegion requested;
+        requested.shape = AnalysisRegionShape::Rectangle;
+        requested.center = QPointF(43.5, 27.25);
+        requested.width = 18.5;
+        requested.height = 11.25;
+        requested.angle = -37.0;
+        const auto result = controller.createRegion(requested);
+        QVERIFY(result.record);
+        QCOMPARE(notifications.size(), 1);
+        const auto& notified = notifications.front();
+        QCOMPARE(notified.id, result.record->region.id);
+        QCOMPARE(notified.center, requested.center);
+        QCOMPARE(notified.width, requested.width);
+        QCOMPARE(notified.height, requested.height);
+        QCOMPARE(notified.angle, requested.angle);
+    }
     void activeRoiTracksHighlightRatherThanHoverAndCannotRestoreRemovedGeometry()
     {
         QGraphicsScene scene; QGraphicsView view(&scene); QWidget menuParent;
@@ -1295,6 +1460,7 @@ private slots:
         QCOMPARE(accepted, QVector<QRect>({tileRequest(a).sourceRect, tileRequest(c).sourceRect}));
         QCOMPARE(shown, 2);
         QCOMPARE(scheduler.displayedRect(), tileRequest(c).sourceRect);
+        QCOMPARE(scheduler.displayedSourceSerial(), std::optional<std::uint64_t>(1U));
 
         // A view inside the displayed tile at the same scale reuses it.
         const QRect inside(500, 500, 400, 300);
@@ -1315,6 +1481,7 @@ private slots:
         QCOMPARE(scheduler.displayedRect(), tileRequest(c).sourceRect);
         scheduler.forgetDisplayed();
         QVERIFY(scheduler.displayedRect().isNull());
+        QVERIFY(!scheduler.displayedSourceSerial());
     }
 
     void regionIdsStayUniqueAfterClearRois()

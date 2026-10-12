@@ -110,6 +110,30 @@ private:
     }
 
 private slots:
+    void invalidGeometrySettersPreserveCurrentScene()
+    {
+        VtkViewWidget widget;
+        widget.setPointCloud(makePointCloud());
+        const auto actor = widget.m_activeActorKind;
+        const auto camera = widget.cameraState();
+        const auto expectWarning = [](const char* warning, auto setter) {
+            QTest::ignoreMessage(QtWarningMsg, warning);
+            setter();
+        };
+        RangeFrame range;
+        PointCloudData cloud;
+        SurfaceMeshData mesh;
+        expectWarning("VtkViewWidget::setRangeFrame received an invalid RangeFrame.", [&] { widget.setRangeFrame(range); });
+        expectWarning("VtkViewWidget::setRangeFrame received an invalid RangeFrame.", [&] { widget.setRangeFrame(RangeFrame{}); });
+        expectWarning("VtkViewWidget::setPointCloud received an invalid PointCloudData.", [&] { widget.setPointCloud(cloud); });
+        expectWarning("VtkViewWidget::setPointCloud received an invalid PointCloudData.", [&] { widget.setPointCloud(PointCloudData{}); });
+        expectWarning("VtkViewWidget::setPointCloud received an invalid PointCloudData.", [&] { widget.setPointCloud(PointCloudData{}, {}, {}); });
+        expectWarning("VtkViewWidget::setSurfaceMesh received an invalid SurfaceMeshData.", [&] { widget.setSurfaceMesh(mesh); });
+        expectWarning("VtkViewWidget::setSurfaceMesh received an invalid SurfaceMeshData.", [&] { widget.setSurfaceMesh(SurfaceMeshData{}); });
+        QCOMPARE(widget.m_activeActorKind, actor);
+        QVERIFY(camera);
+        QCOMPARE(widget.cameraState()->position, camera->position);
+    }
     void debugRenderTimingFollowsNativeOptIn()
     {
         if (QGuiApplication::platformName() == "offscreen") QSKIP("Requires a native OpenGL window.");

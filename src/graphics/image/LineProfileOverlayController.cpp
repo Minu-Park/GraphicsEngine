@@ -509,7 +509,7 @@ void LineProfileOverlayController::handleSceneRelease(const Qt::MouseButton butt
         return;
     }
 
-    if (m_dragRectangleIndex >= 0)
+    if (m_dragRectangleIndex >= 0 && m_dragRectangleIndex < m_rectangles.size())
     {
         const auto region = static_cast<const AnalysisRegion&>(*m_rectangles[m_dragRectangleIndex].geometry);
         m_dragRectangleIndex = -1;
@@ -521,8 +521,12 @@ void LineProfileOverlayController::handleSceneRelease(const Qt::MouseButton butt
         return;
     }
 
-    if (m_dragLineIndex < 0)
+    if (m_dragLineIndex < 0 || m_dragLineIndex >= m_lines.size())
     {
+        m_dragRectangleIndex = m_dragRectangleHandle = -1;
+        m_dragLineIndex = m_dragEndpoint = -1;
+        m_view->setDragMode(QGraphicsView::ScrollHandDrag);
+        updateOverlayAppearance();
         updateCursor();
         return;
     }
@@ -842,13 +846,23 @@ int LineProfileOverlayController::addLine(const QPoint& start, const QPoint& end
 
 int LineProfileOverlayController::addRectangle(const QPoint& start, const QPoint& end)
 {
+    AnalysisRegion region;
+    region.shape = AnalysisRegionShape::Rectangle;
+    region.center = (QPointF(start) + QPointF(end)) / 2.0;
+    region.width = std::abs(end.x() - start.x()) + 1.0;
+    region.height = std::abs(end.y() - start.y()) + 1.0;
+    return addRectangle(region);
+}
+
+int LineProfileOverlayController::addRectangle(const AnalysisRegion& region)
+{
     RectangleOverlay overlay;
     overlay.geometry = m_regions.create(AnalysisRegionShape::Rectangle);
     overlay.geometry->shape = AnalysisRegionShape::Rectangle;
-    overlay.geometry->center = (QPointF(start) + QPointF(end)) / 2.0;
-    overlay.geometry->width = std::abs(end.x() - start.x()) + 1.0;
-    overlay.geometry->height = std::abs(end.y() - start.y()) + 1.0;
-    overlay.geometry->angle = 0.0;
+    overlay.geometry->center = region.center;
+    overlay.geometry->width = region.width;
+    overlay.geometry->height = region.height;
+    overlay.geometry->angle = normalizedRectangleAngle(region.angle);
     overlay.outline = new QGraphicsRectItem();
     overlay.inner = new QGraphicsRectItem();
     overlay.labelBackground = new QGraphicsRectItem();
@@ -1206,9 +1220,7 @@ RoiResult LineProfileOverlayController::createRegion(const AnalysisRegion& regio
     if (region.shape == AnalysisRegionShape::Line) {
         geometry = m_lines[addLine(region.line.p1(), region.line.p2())].geometry;
     } else {
-        geometry = m_rectangles[addRectangle(QPoint(0, 0), QPoint(0, 0))].geometry;
-        geometry->center = region.center; geometry->width = region.width; geometry->height = region.height;
-        geometry->angle = normalizedRectangleAngle(region.angle); updateItems();
+        geometry = m_rectangles[addRectangle(region)].geometry;
     }
     return {RoiError::None, m_regions.read(geometry->id)};
 }

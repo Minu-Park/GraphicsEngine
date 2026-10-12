@@ -26,6 +26,39 @@ namespace
 
 namespace ImageHoverSampler
 {
+QString nativePixelValueText(const GraphicsImage& image, const QPoint& pixel)
+{
+    if (!image.isValid() || pixel.x() < 0 || pixel.y() < 0
+        || pixel.x() >= image.width || pixel.y() >= image.height) return {};
+    if (graphicsImageHasScalar(image.pixelFormat)) {
+        const double value = graphicsImageScalarAt(image, pixel.x(), pixel.y());
+        return std::isfinite(value) ? QString::number(value, 'g',
+            image.pixelFormat == GraphicsImagePixelFormat::Mono32Float ? 4 : 12) : QString::fromUtf8("—");
+    }
+    const auto format = image.pixelFormat;
+    const bool rgb = format == GraphicsImagePixelFormat::RGB24 || format == GraphicsImagePixelFormat::RGBA32;
+    const bool bgr = format == GraphicsImagePixelFormat::BGR24 || format == GraphicsImagePixelFormat::BGRA32;
+    if (!rgb && !bgr) return {};
+    const int channels = format == GraphicsImagePixelFormat::RGBA32 || format == GraphicsImagePixelFormat::BGRA32 ? 4 : 3;
+    const auto* code = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride
+        + static_cast<std::size_t>(pixel.x()) * channels;
+    return QStringLiteral("R %1\nG %2\nB %3").arg(code[bgr ? 2 : 0]).arg(code[1]).arg(code[bgr ? 0 : 2]);
+}
+
+QString rangePixelValueText(const RangeFrame* frame, const RangeFrameChannel channel,
+                            const GraphicsLengthDisplayUnit unit, const QPoint& pixel)
+{
+    const auto value = rangeChannelValueAt(frame, channel, pixel);
+    if (!value) return QString::fromUtf8("—");
+    if (channel != RangeFrameChannel::Range) return QString::number(*value, 'g', 4);
+    const auto displayUnit = resolveGraphicsLengthUnit(unit, frame->lengthUnit);
+    const auto index = static_cast<std::size_t>(pixel.y()) * frame->width + pixel.x();
+    const double physical = frame->physicalZAt(index, displayUnit);
+    if (!std::isfinite(physical)) return QString::fromUtf8("—");
+    const QString symbol = QString::fromUtf8(graphicsLengthUnitSymbol(displayUnit));
+    return QString::number(physical, 'g', 4) + (symbol.isEmpty() ? QString() : QStringLiteral("\n") + symbol);
+}
+
 QString nativeHoverText(const GraphicsImage& image, const QPoint& pixel)
 {
 

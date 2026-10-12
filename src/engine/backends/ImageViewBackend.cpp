@@ -103,6 +103,7 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
     m_rangeHoverFrame = nullptr;
     clearHoverProvider();
     m_nativeSourceImage.reset();
+    m_widget->setPixelValueProvider({});
     m_viewTransform.setSourceImage(image);
     m_colorView = m_viewTransform.view();
     m_displayLogicalSize = image.size();
@@ -126,6 +127,10 @@ void ImageViewBackend::setImage(
     const QSize previousDisplayLogicalSize = m_displayLogicalSize;
     const bool nativeTilesWereActive = m_nativeTilesActive;
     m_nativeSourceImage = image;
+    m_widget->setPixelValueProvider([this](const QPoint& pixel) {
+        if (m_nativeTilesActive && m_tileScheduler.displayedSourceSerial() != m_nativeSourceSerial) return QString();
+        return m_nativeSourceImage ? ImageHoverSampler::nativePixelValueText(*m_nativeSourceImage, pixel) : QString();
+    });
     const quint8 monoSourceBits = declaredMonoSourceBitsFor(image);
     normalizeNativeColorView(monoSourceBits);
     m_colorView.scalarAutoRange=m_scalarWindow.scalarAutoRange;
@@ -369,6 +374,9 @@ void ImageViewBackend::setRangeFrame(
     }
 
     m_rangeHoverFrame = std::move(sharedFrame);
+    m_widget->setPixelValueProvider([this](const QPoint& pixel) {
+        return ImageHoverSampler::rangePixelValueText(m_rangeHoverFrame.get(), m_rangeHoverChannel, m_lengthDisplayUnit, pixel);
+    });
     m_rangeHoverChannel = channel;
     m_nativeHoverProviderInstalled = false;
     m_widget->setHoverTextProvider([this](const QPoint& pixel)
