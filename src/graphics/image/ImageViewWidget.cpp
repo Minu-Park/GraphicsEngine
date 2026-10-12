@@ -396,7 +396,9 @@ private:
                 const int sampleX = std::clamp(static_cast<int>((x + 0.5 - m_tileRect.left()) * m_image.width() / m_tileRect.width()), 0, m_image.width() - 1);
                 const int sampleY = std::clamp(static_cast<int>((y + 0.5 - m_tileRect.top()) * m_image.height() / m_tileRect.height()), 0, m_image.height() - 1);
                 const QColor color = m_image.pixelColor(sampleX, sampleY);
-                const int luminance = 299 * color.red() + 587 * color.green() + 114 * color.blue();
+                // The image view paints on white; contrast uses the displayed alpha composite.
+                const int sourceLuminance = 299 * color.red() + 587 * color.green() + 114 * color.blue();
+                const int luminance = (sourceLuminance * color.alpha() + 255000 * (255 - color.alpha())) / 255;
                 painter->setPen(luminance >= 128000 ? Qt::black : Qt::white);
                 painter->drawText(cell, Qt::AlignCenter, text);
             }

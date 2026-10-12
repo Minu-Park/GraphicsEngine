@@ -19,6 +19,12 @@ screenshots; run `pixelOverlayNativeFormatScreenshots` and
 Use the same configured Qt/VTK runtime paths as CTest. These synthetic captures
 do not establish physical-device or packaged-runtime acceptance.
 
+For the source-neutral pixel overlay, run `transparentPixelLabelsUseDisplayedBackgroundContrast`
+and `pixelOverlay4kPanPaintBudget` natively at both scale factors. The latter records
+120 post-warmup 4096x4096 viewport pan/paint samples at 400%, 1600% and 6400%;
+`GE_PIXEL_OVERLAY_ENFORCE_PAINT_BUDGET=1` checks p95 against a 60 Hz CPU budget.
+This measures viewport pan/paint, not acquisition, decoding or desktop-compositor completion.
+
 Multi-config generators:
 
 ```text
