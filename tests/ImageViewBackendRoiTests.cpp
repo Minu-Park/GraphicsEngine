@@ -29,6 +29,7 @@
 #include <QtTest/QtTest>
 
 #include <cstdint>
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <cstring>
@@ -159,6 +160,63 @@ class ImageViewBackendRoiTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void transparentPixelLabelsUseDisplayedBackgroundContrast()
+    {
+        ImageViewWidget widget;
+        widget.resize(480, 320);
+        QImage image(2, 2, QImage::Format_ARGB32);
+        image.fill(Qt::transparent);
+        widget.setImage(image);
+        widget.setPixelValueProvider([](const QPoint&) { return QStringLiteral("42"); });
+        widget.show();
+        widget.setZoomFactor(64);
+        auto* view = widget.findChild<QGraphicsView*>();
+        QVERIFY(view);
+        QImage rendered(view->viewport()->size(), QImage::Format_ARGB32);
+        rendered.fill(Qt::white);
+        QPainter painter(&rendered);
+        view->viewport()->render(&painter);
+        painter.end();
+        const QRect cell = view->mapFromScene(QRectF(0, 0, 1, 1)).boundingRect().adjusted(10, 10, -10, -10);
+        int darkPixels = 0;
+        for (int y = cell.top(); y <= cell.bottom(); ++y)
+            for (int x = cell.left(); x <= cell.right(); ++x)
+                if (rendered.rect().contains(x, y) && rendered.pixelColor(x, y).red() < 80) ++darkPixels;
+        QVERIFY2(darkPixels > 5, "Transparent black source pixels need dark labels on the visible white background.");
+    }
+
+    void pixelOverlay4kPanPaintBudget()
+    {
+        ImageViewWidget widget;
+        widget.resize(960, 540);
+        QImage image(4096, 4096, QImage::Format_Grayscale8);
+        image.fill(90);
+        widget.setImage(image);
+        widget.setHoverSourceImage(image);
+        widget.show();
+        auto* view = widget.findChild<QGraphicsView*>();
+        QVERIFY(view);
+        QImage target(view->viewport()->size(), QImage::Format_ARGB32);
+        for (const int factor : {4, 16, 64}) {
+            widget.setZoomFactor(factor);
+            QVector<double> milliseconds;
+            for (int frame = 0; frame < 130; ++frame) {
+                QElapsedTimer timer;
+                timer.start();
+                QVERIFY(widget.setViewportCenter(QPointF(2000 + frame * 0.2, 2000 + frame * 0.1)));
+                QPainter painter(&target);
+                view->viewport()->render(&painter);
+                painter.end();
+                if (frame >= 10) milliseconds.append(timer.nsecsElapsed() / 1000000.0);
+            }
+            std::sort(milliseconds.begin(), milliseconds.end());
+            qInfo() << "4K pan/paint zoom" << factor << "p50Ms" << milliseconds[60]
+                    << "p95Ms" << milliseconds[114] << "maxMs" << milliseconds.back();
+            if (qEnvironmentVariableIsSet("GE_PIXEL_OVERLAY_ENFORCE_PAINT_BUDGET"))
+                QVERIFY2(milliseconds[114] < 1000.0 / 60.0, "Native synthetic viewport pan/paint exceeds a 60 Hz budget.");
+        }
+    }
+
     void pixelLabelsReadRawCodesAndPhysicalRange()
     {
         auto mono = makeNativeImage(GraphicsImagePixelFormat::Mono16, 2, 2);

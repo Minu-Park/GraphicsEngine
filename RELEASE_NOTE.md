@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Show automatic pixel grids at 8 logical viewport pixels per cell and compact source values at 40 pixels when text fits. Read native Mono8/16/32/float and RGB/BGR(A) codes independently of display mapping, show Range fields in the selected unit, and suppress labels while a displayed native tile belongs to an older source revision.
+- Keep pixel-value labels readable on transparent image cells by choosing contrast from the displayed alpha composite.
 - Publish newly created Rectangle ROI geometry once after committing its requested dimensions and rotation; clear active resource identity with the scene; reject invalid public VTK geometry inputs without throwing or altering the scene; bound ROI drag-release indices.
 
 - Build shared libraries on Linux with position-independent analysis/TIFF archives and preserve 64-bit scene metadata serialization across LP64 platforms. Verify Histogram reductions on GCC x86-64.
