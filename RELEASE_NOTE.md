@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Build shared libraries on Linux with position-independent analysis/TIFF archives and preserve 64-bit scene metadata serialization across LP64 platforms. Verify Histogram reductions on GCC x86-64.
+
+- Route image updates beside retained range/geometry sources through asynchronous Live analysis, preserving generations and pending analysis state for unaffected sources.
+
 - Preserve a worker Strict frame through its own paint/render before applying a later GUI Ordered submission. Defer through the existing bounded FIFO, reject full-slot GUI admissions without blocking, and cancel deferred work safely on clear or shutdown.
 
 - Pace streaming frame presentation with Live analysis cost: calculate on one bounded worker, commit image and results together, and leave measured UI slack before the next frame. Keep latest-source coalescing and Strict/Ordered backpressure; make the Hz cap optional (adaptive only by default). Expose separate calculation, GUI update and complete-cycle diagnostics.

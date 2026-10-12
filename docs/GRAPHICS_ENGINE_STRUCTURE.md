@@ -58,6 +58,10 @@ and explicit GUI replacement discard obsolete work. Closing a result removes
 its binding, and failed calculations disable that Live output while preserving
 its last data. No per-frame history is appended.
 
+Named image updates use the preview route only when every retained source is
+image-only. Mixed-source assembly keeps unchanged resource generations and
+pending analysis state; asynchronous commit clears pending state only for its jobs.
+
 There is one running batch. While it computes, paints or waits for UI slack,
 LatestOnly retains its existing latest slot per source and preserves source arrival
 order. Worker Strict and Ordered share the existing one-slot non-coalescing FIFO;

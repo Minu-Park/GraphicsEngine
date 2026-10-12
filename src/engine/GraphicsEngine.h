@@ -722,6 +722,8 @@ private:
     std::uint64_t m_livePresentationRevision = 0;
     std::uint64_t m_livePresentationSerial = 0;
     bool m_livePresentationCommitting = false;
+    /// Nonempty while assembling one named source; retained sources keep their generations.
+    QString m_sourceFrameUpdatePrefix;
     QTimer* m_livePresentationResumeTimer = nullptr;
     GraphicsDiagnosticTiming m_diagnosticLivePresentation;
     qint64 m_livePresentationLastCostUs = 0;
