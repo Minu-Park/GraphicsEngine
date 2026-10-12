@@ -135,6 +135,7 @@ private slots:
     void liveAdaptivePresentationKeepsUiResponsive();
     void livePresentationCancellationAndStrictCompletion();
     void livePresentationKeepsNamedSourcesIndependent();
+    void livePresentationKeepsMixedSourcesIndependent();
     void liveAnalysisCoalescesLatestFrame_data();
     void liveAnalysisCoalescesLatestFrame();
     void initTestCase() { GraphicsEngine::installDefaultSurfaceFormat(); }
@@ -633,6 +634,64 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndepende
     QTRY_COMPARE(order.size(), 6);
     QTRY_VERIFY(!engine.m_livePresentationWork);
     QCOMPARE(order.mid(3), QStringList({"a55", "b66", "a77"}));
+}
+
+void GraphicsEngineFrameRoutingTests::livePresentationKeepsMixedSourcesIndependent()
+{
+    GraphicsEngine engine;
+    engine.resize(800, 600);
+    engine.show();
+    QVERIFY(engine.setSources({{0, "a", "A"}, {1, "b", "B"}}));
+    const auto image = [](int value) {
+        QImage pixels(32, 32, QImage::Format_Grayscale8);
+        pixels.fill(value);
+        GraphicsFrame root;
+        root.addImage("image", graphicsImageFromQImage(pixels));
+        return root;
+    };
+    auto mixed = image(20);
+    mixed.addRange("range", makeRange());
+    QVERIFY(engine.setSourceFrame("a", "A", image(10)));
+    QVERIFY(engine.setSourceFrame("b", "B", mixed));
+    const QString a = QStringLiteral("source.1:a/image");
+    const QString b = QStringLiteral("source.1:b/image");
+    for (const auto& source : {a, b}) {
+        QVERIFY(engine.setActive2DSource(source));
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        request.region.sourceId = source;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        request.region.width = request.region.height = 32;
+        request.region.center = QPointF(15.5, 15.5);
+        engine.showAnalysisFromRequest(request);
+    }
+    QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 2);
+    for (auto& binding : engine.m_liveAnalysisBindings)
+        engine.handleLivePlotModeRequested(binding.plot, true);
+    const auto retainedGeneration = engine.measurementGeneration(b);
+    GraphicsPresentationFrame input;
+    input.sourceId = "a";
+    input.payload = image(33);
+    const auto jobs = engine.liveCalculationsForFrame(input, input.payload);
+    QCOMPARE(jobs.size(), 1);
+    QCOMPARE(jobs.front().request.region.sourceId, a);
+    for (auto& binding : engine.m_liveAnalysisBindings)
+        if (binding.sourceId == b) binding.refreshPending = true;
+    bool applied = false;
+    input.onApplied = [&] { applied = true; };
+    auto blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
+    QVERIFY(engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::LatestOnly));
+    QTRY_VERIFY(engine.m_livePresentationWork.has_value());
+    QVERIFY(!applied);
+    QTRY_VERIFY(applied);
+    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QCOMPARE(engine.measurementGeneration(b), retainedGeneration);
+    for (const auto& binding : engine.m_liveAnalysisBindings) {
+        QCOMPARE(binding.displayedGeneration, engine.measurementGeneration(binding.sourceId));
+        QCOMPARE(binding.plot->analysisData().statistics.front().mean,
+                 binding.sourceId == a ? 33.0 : 20.0);
+        QCOMPARE(binding.refreshPending, binding.sourceId == b);
+    }
 }
 
 void GraphicsEngineFrameRoutingTests::monitorPacingCanFlushAndResumeWithoutChangingIngress()

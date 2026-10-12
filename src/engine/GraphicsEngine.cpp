@@ -1315,6 +1315,9 @@ bool GraphicsEngine::setSourceFrame(const QString& sourceId, const QString& sour
         append(revision.pointClouds, combined.pointClouds);
         append(revision.surfaces, combined.surfaces);
     }
+    const auto previousPrefix = m_sourceFrameUpdatePrefix;
+    m_sourceFrameUpdatePrefix = QStringLiteral("source.%1:%2/").arg(id.toUtf8().size()).arg(id);
+    const auto restorePrefix = qScopeGuard([this, previousPrefix] { m_sourceFrameUpdatePrefix = previousPrefix; });
     setFrame(std::move(combined));
     return true;
 }
@@ -1623,11 +1626,15 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
 
     for (const GraphicsImageResource& resource : m_currentFrame->images)
     {
-        (void)advanceMeasurementGeneration(QString::fromStdString(resource.descriptor.id));
+        const auto id = QString::fromStdString(resource.descriptor.id);
+        if (m_sourceFrameUpdatePrefix.isEmpty() || id.startsWith(m_sourceFrameUpdatePrefix))
+            (void)advanceMeasurementGeneration(id);
     }
     for (const GraphicsRangeResource& resource : m_currentFrame->ranges)
     {
-        (void)advanceMeasurementGeneration(QString::fromStdString(resource.descriptor.id));
+        const auto id = QString::fromStdString(resource.descriptor.id);
+        if (m_sourceFrameUpdatePrefix.isEmpty() || id.startsWith(m_sourceFrameUpdatePrefix))
+            (void)advanceMeasurementGeneration(id);
     }
     QSet<QString> acceptedSourceIds;
     for (const GraphicsImageResource& resource : m_currentFrame->images)
@@ -1653,7 +1660,8 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
     }
     for (const QString& sourceId : acceptedSourceIds)
     {
-        refreshLiveAnalysisForSource(sourceId);
+        if (m_sourceFrameUpdatePrefix.isEmpty() || sourceId.startsWith(m_sourceFrameUpdatePrefix))
+            refreshLiveAnalysisForSource(sourceId);
     }
     noteViewInput((m_displayMode == GraphicsDisplayMode::Image2D
                    || m_displayMode == GraphicsDisplayMode::Range2D)
@@ -2092,8 +2100,13 @@ QVector<GraphicsEngine::LiveCalculation> GraphicsEngine::liveCalculationsForFram
 {
     QVector<LiveCalculation> jobs;
     const QString source = QString::fromStdString(frame.sourceId);
-    const bool preview = !source.isEmpty() && root.images.size() == 1
-        && root.ranges.empty() && root.pointClouds.empty() && root.surfaces.empty();
+    const auto imageOnly = [](const GraphicsFrame& value) {
+        return value.images.size() == 1 && value.ranges.empty()
+            && value.pointClouds.empty() && value.surfaces.empty();
+    };
+    bool preview = !source.isEmpty() && imageOnly(root);
+    for (auto it = m_sourceFrames.cbegin(); preview && it != m_sourceFrames.cend(); ++it)
+        if (it.key() != source && !imageOnly(*it.value())) preview = false;
     const QString prefix = !source.isEmpty() && m_registeredSources.size() > 1
         ? QStringLiteral("source.%1:%2/").arg(source.toUtf8().size()).arg(source) : QString{};
     for (const auto& binding : m_liveAnalysisBindings)
@@ -2262,6 +2275,7 @@ void GraphicsEngine::finishLivePresentationCalculation(QVector<LiveCalculation> 
     {
         const auto binding = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
             [&](const LiveAnalysisBinding& candidate) { return candidate.bindingId == job.bindingId; });
+        if (binding != m_liveAnalysisBindings.end()) binding->refreshPending = false;
         if (binding == m_liveAnalysisBindings.end() || !binding->live || !liveBindingAvailable(*binding))
         {
             if (m_diagnosticsEnabled) ++m_liveAnalysisSkipped;
@@ -2276,7 +2290,6 @@ void GraphicsEngine::finishLivePresentationCalculation(QVector<LiveCalculation> 
             if (m_diagnosticsEnabled) ++m_liveAnalysisSkipped;
         }
     }
-    for (auto& binding : m_liveAnalysisBindings) binding.refreshPending = false;
     refreshLiveAnalysisAvailability();
     {
         std::lock_guard<std::mutex> lock(m_presentationMutex);
