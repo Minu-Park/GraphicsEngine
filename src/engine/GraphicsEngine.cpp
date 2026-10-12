@@ -99,8 +99,6 @@ namespace
 {
 constexpr QEvent::Type kLatestPresentationEventType =
     static_cast<QEvent::Type>(QEvent::User + 10);
-constexpr QEvent::Type kStrictPresentationEventType =
-    static_cast<QEvent::Type>(QEvent::User + 11);
 constexpr QEvent::Type kOrderedPresentationEventType =
     static_cast<QEvent::Type>(QEvent::User + 12);
 constexpr std::size_t kOrderedPresentationCapacity = 1;
@@ -142,29 +140,6 @@ class LatestPresentationEvent final : public QEvent
 public:
     LatestPresentationEvent()
         : QEvent(kLatestPresentationEventType) {}
-};
-
-class StrictPresentationEvent final : public QEvent
-{
-public:
-    StrictPresentationEvent(
-        GraphicsPresentationFrame&& frame,
-        std::shared_ptr<GraphicsPresentationWaiter> waiter)
-        : QEvent(kStrictPresentationEventType),
-          frame(std::move(frame)),
-          waiter(std::move(waiter)) {}
-
-    ~StrictPresentationEvent() override
-    {
-        if (waiter)
-        {
-            logPresentationDrop(frame, "cancelled", "strict-event-destroyed-before-application");
-            waiter->complete(false);
-        }
-    }
-
-    GraphicsPresentationFrame frame;
-    std::shared_ptr<GraphicsPresentationWaiter> waiter;
 };
 
 class OrderedPresentationEvent final : public QEvent
@@ -641,6 +616,15 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             &QFutureWatcher<DerivedPointCloudResult>::finished,
             this,
             [this]() { handlePointCloudBuildFinished(); });
+    m_liveAnalysisPool.setMaxThreadCount(1);
+    m_livePresentationResumeTimer = new QTimer(this);
+    m_livePresentationResumeTimer->setSingleShot(true);
+    m_livePresentationResumeTimer->setTimerType(Qt::PreciseTimer);
+    connect(m_livePresentationResumeTimer, &QTimer::timeout, this, [this]()
+    { finishLivePresentation(true); });
+    connect(&m_liveAnalysisWatcher, &QFutureWatcher<QVector<LiveCalculation>>::finished,
+            this, &GraphicsEngine::finishLivePresentationCalculation);
+
     m_statusRefreshTimer->setInterval(500);
     connect(m_statusRefreshTimer, &QTimer::timeout, this, [this]()
     {
@@ -692,6 +676,9 @@ GraphicsEngine::~GraphicsEngine()
             QObject::disconnect(binding.plotDestroyedConnection);
         }
     }
+    m_livePresentationResumeTimer->stop();
+    disconnect(&m_liveAnalysisWatcher, nullptr, this, nullptr);
+    m_liveAnalysisPool.waitForDone();
     m_liveAnalysisBindings.clear();
 }
 
@@ -1119,7 +1106,9 @@ void GraphicsEngine::setFrame(GraphicsFrame&& frame)
         return;
     }
 
+    if (!m_livePresentationCommitting && frame.isValid()) ++m_livePresentationEpoch;
     applyFrame(std::move(frame));
+    if (!m_livePresentationCommitting) flushLiveAnalysis();
 }
 
 const GraphicsFrame& GraphicsEngine::currentFrame() const noexcept
@@ -1350,7 +1339,9 @@ bool GraphicsEngine::setPreviewSourceFrame(const QString& sourceId,
     }
 
     (void)advanceMeasurementGeneration(sourceId.trimmed());
+    if (!m_livePresentationCommitting) ++m_livePresentationEpoch;
     applyPreviewSourceRoot(sourceId.trimmed(), sourceTitle, makeSourceRoot(sourceId.trimmed(), frame));
+    if (!m_livePresentationCommitting) flushLiveAnalysis();
     return true;
 }
 
@@ -1743,7 +1734,7 @@ bool GraphicsEngine::submitPresentation(
                 m_latestPresentationOrder.push_back(sourceKey);
             }
             updatePresentationQueueStatsLocked();
-            if (!m_latestPresentationEventPosted)
+            if (!m_presentationPaused && !m_latestPresentationEventPosted)
             {
                 m_latestPresentationEventPosted = true;
                 postEvent = true;
@@ -1760,11 +1751,11 @@ bool GraphicsEngine::submitPresentation(
         return true;
     }
 
-    if (policy == GraphicsPresentationPolicy::Ordered)
+    if (policy == GraphicsPresentationPolicy::Ordered || (workerCall && policy == GraphicsPresentationPolicy::Strict))
     {
         if (QThread::currentThread() == thread())
         {
-            std::deque<GraphicsPresentationFrame> queued;
+            std::deque<PendingPresentation> queued;
             {
                 std::lock_guard<std::mutex> lock(m_presentationMutex);
                 if (m_presentationShuttingDown)
@@ -1789,14 +1780,16 @@ bool GraphicsEngine::submitPresentation(
 
             // GUI-thread one-shot/static submissions cannot wait for their own
             // event loop, so the backlog and this frame are applied directly.
-            for (GraphicsPresentationFrame& earlier : queued)
+            for (PendingPresentation& earlier : queued)
             {
-                applyPresentation(std::move(earlier));
+                applyPresentation(std::move(earlier.frame), earlier.waiter, false);
             }
-            applyPresentation(std::move(frame));
+            applyPresentation(std::move(frame), nullptr, false);
             return true;
         }
 
+        const auto waiter = policy == GraphicsPresentationPolicy::Strict
+            ? std::make_shared<GraphicsPresentationWaiter>() : nullptr;
         bool postEvent = false;
         {
             using namespace std::chrono_literals;
@@ -1829,9 +1822,10 @@ bool GraphicsEngine::submitPresentation(
                 return false;
             }
 
-            m_orderedPresentations.push_back(std::move(frame));
+            m_orderedPresentations.push_back({std::move(frame), waiter});
+            if (waiter) m_activePresentationWaiters.insert(waiter.get());
             updatePresentationQueueStatsLocked();
-            if (!m_orderedPresentationEventPosted)
+            if (!m_presentationPaused && !m_orderedPresentationEventPosted)
             {
                 m_orderedPresentationEventPosted = true;
                 postEvent = true;
@@ -1845,7 +1839,13 @@ bool GraphicsEngine::submitPresentation(
                 new OrderedPresentationEvent(),
                 Qt::LowEventPriority);
         }
-        return true;
+        if (!waiter) return true;
+        const bool presented = waiter->wait();
+        {
+            std::lock_guard<std::mutex> lock(m_presentationMutex);
+            m_activePresentationWaiters.erase(waiter.get());
+        }
+        return presented;
     }
 
     {
@@ -1866,33 +1866,12 @@ bool GraphicsEngine::submitPresentation(
 
     if (QThread::currentThread() == thread())
     {
-        applyPresentation(std::move(frame));
+        applyPresentation(std::move(frame), nullptr, false);
         return true;
     }
 
-    auto waiter = std::make_shared<GraphicsPresentationWaiter>();
-    {
-        std::lock_guard<std::mutex> lock(m_presentationMutex);
-        if (m_presentationShuttingDown || QCoreApplication::instance() == nullptr)
-        {
-            ++m_presentationStats.cancelled;
-            logPresentationDrop(frame, "cancelled", "strict-shutdown-or-no-application-before-event");
-            return false;
-        }
-        m_activePresentationWaiters.insert(waiter.get());
-    }
+    return false; // Worker Strict calls use the bounded Ordered slot above.
 
-    QCoreApplication::postEvent(
-        this,
-        new StrictPresentationEvent(std::move(frame), waiter),
-        Qt::LowEventPriority);
-
-    const bool presented = waiter->wait();
-    {
-        std::lock_guard<std::mutex> lock(m_presentationMutex);
-        m_activePresentationWaiters.erase(waiter.get());
-    }
-    return presented;
 }
 
 void GraphicsEngine::beginPresentationShutdown()
@@ -1969,7 +1948,10 @@ void GraphicsEngine::enqueuePresentationClear()
 void GraphicsEngine::cancelPendingPresentationsLocked(const char* reason)
 {
     for (const auto& frame : m_orderedPresentations)
-        logPresentationDrop(frame, "cancelled", reason);
+    {
+        logPresentationDrop(frame.frame, "cancelled", reason);
+        if (frame.waiter) frame.waiter->complete(false);
+    }
     for (const auto& entry : m_latestPresentations)
         logPresentationDrop(entry.second, "cancelled", reason);
     m_presentationStats.cancelled += static_cast<std::uint64_t>(m_orderedPresentations.size())
@@ -2061,9 +2043,264 @@ bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
     return completionArmed;
 }
 
+QVector<GraphicsEngine::LiveCalculation> GraphicsEngine::liveCalculationsForFrame(
+    const GraphicsPresentationFrame& frame, const GraphicsFrame& root) const
+{
+    QVector<LiveCalculation> jobs;
+    const QString source = QString::fromStdString(frame.sourceId);
+    const bool preview = !source.isEmpty() && root.images.size() == 1
+        && root.ranges.empty() && root.pointClouds.empty() && root.surfaces.empty();
+    const QString prefix = !source.isEmpty() && m_registeredSources.size() > 1
+        ? QStringLiteral("source.%1:%2/").arg(source.toUtf8().size()).arg(source) : QString{};
+    for (const auto& binding : m_liveAnalysisBindings)
+    {
+        if (!binding.live || !liveBindingAvailable(binding)) continue;
+        QString resourceId;
+        const auto matches = [&](const QString& id, const std::size_t count)
+        {
+            if (preview) return binding.sourceId == source;
+            return binding.sourceId == prefix + id
+                || (source.isEmpty() && binding.sourceId == QStringLiteral("__default__") && count == 1);
+        };
+        if (binding.sourceKind == AnalysisSourceKind::Image)
+        {
+            for (const auto& image : root.images)
+                if (matches(QString::fromStdString(image.descriptor.id), root.images.size()))
+                    resourceId = QString::fromStdString(image.descriptor.id);
+        }
+        else
+        {
+            for (const auto& range : root.ranges)
+                if (matches(QString::fromStdString(range.descriptor.id), root.ranges.size())
+                    && binding.rangeChannel && rangeFrameHasChannel(range.payload, *binding.rangeChannel))
+                    resourceId = QString::fromStdString(range.descriptor.id);
+        }
+        if (resourceId.isEmpty()) continue;
+        LiveCalculation job;
+        job.bindingId = binding.bindingId;
+        job.resourceId = resourceId;
+        job.request = binding.request;
+        job.request.sourceKind = binding.sourceKind;
+        job.request.rangeChannel = binding.rangeChannel;
+        job.request.region.sourceId = binding.sourceId;
+        if (job.request.region.id == 0 && job.request.region.shape == AnalysisRegionShape::Rectangle)
+        {
+            // Full-frame tools use the incoming dimensions, not those of the old display.
+            job.request.region.width = job.request.region.height = 0;
+        }
+        else if (job.request.region.id != 0)
+        {
+            const auto regions = m_imageBackend->analysisRegions(binding.sourceId);
+            const auto found = std::find_if(regions.cbegin(), regions.cend(), [&](const AnalysisRegion& region)
+                { return region.id == job.request.region.id; });
+            if (found == regions.cend()) continue;
+            job.request.region = *found;
+            job.request.region.sourceId = binding.sourceId;
+        }
+        jobs.push_back(std::move(job));
+    }
+    return jobs;
+}
+
+bool GraphicsEngine::startLivePresentation(GraphicsPresentationFrame& frame,
+    const std::shared_ptr<GraphicsPresentationWaiter>& waiter)
+{
+    if (!isVisible() || !frame.payload.isValid() || m_livePresentationWork
+        || liveCalculationsForFrame(frame, frame.payload).isEmpty()) return false;
+    LivePresentationWork work;
+    work.root = std::make_shared<GraphicsFrame>(std::move(frame.payload));
+    work.frame = std::move(frame);
+    work.waiter = waiter;
+    work.epoch = m_livePresentationEpoch;
+    work.serial = ++m_livePresentationSerial;
+    work.diagnosticEpoch = m_diagnosticsEnabled ? m_diagnosticEpoch : 0;
+    work.elapsed.start();
+    {
+        std::lock_guard<std::mutex> lock(m_presentationMutex);
+        work.ingressGeneration = m_presentationGeneration;
+        m_presentationPaused = true;
+    }
+    m_livePresentationWork = std::move(work);
+    calculateLivePresentation();
+    return true;
+}
+
+void GraphicsEngine::calculateLivePresentation()
+{
+    auto& work = *m_livePresentationWork;
+    work.revision = m_livePresentationRevision;
+    auto jobs = liveCalculationsForFrame(work.frame, *work.root);
+    const auto root = std::shared_ptr<const GraphicsFrame>(work.root);
+    const auto unit = m_displayOptions.lengthDisplayUnit;
+    const bool diagnostics = m_diagnosticsEnabled;
+    const quint64 diagnosticEpoch = m_diagnosticEpoch;
+    // This lambda owns its input and configuration and never accesses a widget or engine.
+    m_liveAnalysisWatcher.setFuture(QtConcurrent::run(&m_liveAnalysisPool,
+        [root, jobs = std::move(jobs), unit, diagnostics, diagnosticEpoch]() mutable
+    {
+        for (auto& job : jobs)
+        {
+            QElapsedTimer elapsed;
+            if (diagnostics) elapsed.start();
+            try
+            {
+                auto snapshot = MeasurementSnapshot::fromGraphicsFrame(*root, job.resourceId,
+                    *job.request.sourceKind, job.request.region.sourceId, job.request.rangeChannel);
+                if (snapshot)
+                    job.data = calculateSnapshotAnalysisData(*snapshot, job.request, unit, true);
+            }
+            catch (...) { /* A failed Live attempt does not append error history. */ }
+            if (elapsed.isValid())
+            {
+                job.cpuWallUs = elapsed.nsecsElapsed() / 1000;
+                job.diagnosticEpoch = diagnosticEpoch;
+            }
+        }
+        return jobs;
+    }));
+}
+
+void GraphicsEngine::finishLivePresentationCalculation()
+{
+    if (!m_livePresentationWork) return;
+    auto& work = *m_livePresentationWork;
+    const auto jobs = m_liveAnalysisWatcher.result();
+    if (m_diagnosticsEnabled)
+        for (const auto& job : jobs)
+            if (job.diagnosticEpoch == m_diagnosticEpoch) m_diagnosticLiveAnalysis.add(job.cpuWallUs);
+    bool cancelled;
+    {
+        std::lock_guard<std::mutex> lock(m_presentationMutex);
+        cancelled = m_presentationShuttingDown || work.ingressGeneration != m_presentationGeneration;
+    }
+    cancelled = cancelled || work.epoch != m_livePresentationEpoch;
+    if (cancelled || !work.frame.isRouteCurrent() || !isVisible())
+    {
+        work.frame.payload = std::move(*work.root);
+        {
+            std::lock_guard<std::mutex> lock(m_presentationMutex);
+            if (cancelled) ++m_presentationStats.cancelled;
+            else if (!work.frame.isRouteCurrent()) ++m_presentationStats.staleDiscarded;
+            else ++m_presentationStats.skipped;
+        }
+        logPresentationDrop(work.frame, cancelled ? "cancelled" : (!work.frame.isRouteCurrent() ? "stale-discarded" : "skipped"),
+                            "live-presentation-invalidated-before-commit");
+        work.applied = true; // The terminal outcome is already recorded.
+        if (!cancelled && work.frame.isRouteCurrent() && work.frame.onApplied)
+            work.frame.onApplied(); // Preserve side outputs for a target hidden during calculation.
+        finishLivePresentation(!cancelled && work.frame.isRouteCurrent());
+        return;
+    }
+    if (work.revision != m_livePresentationRevision)
+    {
+        // ROI/unit/Live edits must not publish results for an obsolete request.
+        calculateLivePresentation();
+        return;
+    }
+
+    work.frame.payload = std::move(*work.root);
+    auto onApplied = std::move(work.frame.onApplied);
+    m_livePresentationCommitting = true;
+    const bool applied = applyPresentationPayload(std::move(work.frame));
+    m_livePresentationCommitting = false;
+    for (const auto& job : jobs)
+    {
+        const auto binding = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
+            [&](const LiveAnalysisBinding& candidate) { return candidate.bindingId == job.bindingId; });
+        if (binding == m_liveAnalysisBindings.end() || !binding->live || !liveBindingAvailable(*binding))
+        {
+            if (m_diagnosticsEnabled) ++m_liveAnalysisSkipped;
+            continue;
+        }
+        if (job.data && applied)
+            applyLiveAnalysisData(*binding, job.request, *job.data, measurementGeneration(binding->sourceId));
+        else
+        {
+            // Preserve the last data, but do not advertise it as a current Live result.
+            binding->live = false;
+            if (m_diagnosticsEnabled) ++m_liveAnalysisSkipped;
+        }
+    }
+    for (auto& binding : m_liveAnalysisBindings) binding.refreshPending = false;
+    refreshLiveAnalysisAvailability();
+    {
+        std::lock_guard<std::mutex> lock(m_presentationMutex);
+        ++(applied ? m_presentationStats.presented : m_presentationStats.skipped);
+    }
+    work.applied = true;
+    // Side outputs observe the paired image/analysis commit, before Strict completion.
+    if (onApplied) onApplied();
+    if (!applied) { finishLivePresentation(true); return; }
+    const auto serial = work.serial;
+    whenPresentationFinished([this, serial]()
+    {
+        if (!m_livePresentationWork || m_livePresentationWork->serial != serial) return;
+        m_livePresentationLastCostUs = m_livePresentationWork->elapsed.nsecsElapsed() / 1000;
+        if (m_diagnosticsEnabled && m_livePresentationWork->diagnosticEpoch == m_diagnosticEpoch)
+            m_diagnosticLivePresentation.add(m_livePresentationLastCostUs);
+        if (std::none_of(m_liveAnalysisBindings.cbegin(), m_liveAnalysisBindings.cend(),
+                         [](const LiveAnalysisBinding& binding) { return binding.live; }))
+        {
+            m_livePresentationDelayMs = 0;
+            finishLivePresentation(true);
+            return;
+        }
+        // Leave 25% of the measured processing time, and at least 2 ms, for GUI work.
+        m_livePresentationDelayMs = static_cast<int>(std::min<qint64>(std::numeric_limits<int>::max(),
+            std::max<qint64>(2, (m_livePresentationLastCostUs + 3999) / 4000)));
+        if (m_liveAnalysisMaxHz > 0)
+            m_livePresentationDelayMs = std::max(m_livePresentationDelayMs,
+                (1000 + m_liveAnalysisMaxHz - 1) / m_liveAnalysisMaxHz
+                    - static_cast<int>(m_livePresentationLastCostUs / 1000));
+        m_livePresentationResumeTimer->start(m_livePresentationDelayMs);
+    });
+}
+
+void GraphicsEngine::finishLivePresentation(const bool accepted)
+{
+    if (!m_livePresentationWork) return;
+    auto waiter = m_livePresentationWork->waiter;
+    bool current;
+    {
+        std::lock_guard<std::mutex> lock(m_presentationMutex);
+        current = !m_presentationShuttingDown
+            && m_livePresentationWork->ingressGeneration == m_presentationGeneration;
+        m_presentationPaused = false;
+    }
+    current = current && m_livePresentationWork->epoch == m_livePresentationEpoch;
+    m_livePresentationWork.reset();
+    if (waiter) waiter->complete(accepted && current);
+    resumePresentationIngress();
+}
+
+void GraphicsEngine::resumePresentationIngress()
+{
+    bool ordered = false, latest = false;
+    {
+        std::lock_guard<std::mutex> lock(m_presentationMutex);
+        if (m_presentationShuttingDown || m_presentationPaused) return;
+        if (!m_orderedPresentations.empty() && !m_latestPresentations.empty()
+            && !m_orderedPresentationEventPosted && !m_latestPresentationEventPosted)
+        {
+            // Alternate admission classes so a continuously full FIFO cannot starve LatestOnly.
+            if (m_preferLatestWake) latest = m_latestPresentationEventPosted = true;
+            else ordered = m_orderedPresentationEventPosted = true;
+        }
+        else
+        {
+            if (!m_orderedPresentations.empty() && !m_orderedPresentationEventPosted)
+                ordered = m_orderedPresentationEventPosted = true;
+            if (!m_latestPresentations.empty() && !m_latestPresentationEventPosted)
+                latest = m_latestPresentationEventPosted = true;
+        }
+    }
+    if (ordered) QCoreApplication::postEvent(this, new OrderedPresentationEvent(), Qt::LowEventPriority);
+    if (latest) QCoreApplication::postEvent(this, new LatestPresentationEvent(), Qt::LowEventPriority);
+}
+
 void GraphicsEngine::applyPresentation(
     GraphicsPresentationFrame&& frame,
-    const std::shared_ptr<GraphicsPresentationWaiter>& waiter)
+    const std::shared_ptr<GraphicsPresentationWaiter>& waiter, const bool allowAsync)
 {
     if (!frame.isRouteCurrent())
     {
@@ -2078,6 +2315,8 @@ void GraphicsEngine::applyPresentation(
         }
         return;
     }
+
+    if (allowAsync && startLivePresentation(frame, waiter)) return;
 
     const bool applied = applyPresentationPayload(std::move(frame));
     {
@@ -2106,108 +2345,50 @@ void GraphicsEngine::applyPresentation(
 
 bool GraphicsEngine::event(QEvent* event)
 {
-    if (event != nullptr && event->type() == kStrictPresentationEventType)
-    {
-        auto* presentationEvent = static_cast<StrictPresentationEvent*>(event);
-        {
-            std::lock_guard<std::mutex> lock(m_presentationMutex);
-            if (m_presentationShuttingDown)
-            {
-                ++m_presentationStats.cancelled;
-                logPresentationDrop(presentationEvent->frame, "cancelled", "shutdown-before-strict-event");
-                if (presentationEvent->waiter)
-                {
-                    presentationEvent->waiter->complete(false);
-                    presentationEvent->waiter.reset();
-                }
-                return true;
-            }
-        }
-
-        auto waiter = std::move(presentationEvent->waiter);
-        applyPresentation(
-            std::move(presentationEvent->frame),
-            waiter);
-        return true;
-    }
-
     if (event != nullptr && event->type() == kOrderedPresentationEventType)
     {
-        std::optional<GraphicsPresentationFrame> frame;
-        bool postNextEvent = false;
+        std::optional<PendingPresentation> pending;
         {
             std::lock_guard<std::mutex> lock(m_presentationMutex);
-            if (m_presentationShuttingDown)
-            {
-                return true;
-            }
-
+            m_orderedPresentationEventPosted = false;
+            if (m_presentationShuttingDown || m_presentationPaused) return true;
             if (!m_orderedPresentations.empty())
             {
-                frame = std::move(m_orderedPresentations.front());
+                pending = std::move(m_orderedPresentations.front());
                 m_orderedPresentations.pop_front();
+                m_preferLatestWake = true;
             }
-            postNextEvent = !m_orderedPresentations.empty();
-            m_orderedPresentationEventPosted = postNextEvent;
             updatePresentationQueueStatsLocked();
         }
         m_presentationQueueChanged.notify_all();
-
-        if (frame.has_value())
-        {
-            applyPresentation(std::move(*frame));
-        }
-        if (postNextEvent)
-        {
-            QCoreApplication::postEvent(
-                this,
-                new OrderedPresentationEvent(),
-                Qt::LowEventPriority);
-        }
+        if (pending) applyPresentation(std::move(pending->frame), pending->waiter);
+        resumePresentationIngress();
         return true;
     }
 
     if (event != nullptr && event->type() == kLatestPresentationEventType)
     {
         std::optional<GraphicsPresentationFrame> frame;
-        // Producers write the posted flag under the mutex, so the re-post
-        // decision must be captured before unlocking.
-        bool postNextEvent = false;
         {
             std::lock_guard<std::mutex> lock(m_presentationMutex);
-            if (m_presentationShuttingDown)
-            {
-                return true;
-            }
-
-            // Present the source that has waited longest (MS-03 round-robin).
+            m_latestPresentationEventPosted = false;
+            if (m_presentationShuttingDown || m_presentationPaused) return true;
             if (!m_latestPresentationOrder.empty())
             {
-                const std::string sourceKey = std::move(m_latestPresentationOrder.front());
+                const auto key = std::move(m_latestPresentationOrder.front());
                 m_latestPresentationOrder.pop_front();
-                const auto pending = m_latestPresentations.find(sourceKey);
+                const auto pending = m_latestPresentations.find(key);
                 if (pending != m_latestPresentations.end())
                 {
                     frame = std::move(pending->second);
                     m_latestPresentations.erase(pending);
+                    m_preferLatestWake = false;
                 }
             }
-            m_latestPresentationEventPosted = !m_latestPresentationOrder.empty();
-            postNextEvent = m_latestPresentationEventPosted;
             updatePresentationQueueStatsLocked();
         }
-
-        if (frame.has_value())
-        {
-            applyPresentation(std::move(*frame));
-        }
-        if (postNextEvent)
-        {
-            QCoreApplication::postEvent(
-                this,
-                new LatestPresentationEvent(),
-                Qt::LowEventPriority);
-        }
+        if (frame) applyPresentation(std::move(*frame));
+        resumePresentationIngress();
         return true;
     }
 
@@ -2323,6 +2504,8 @@ void GraphicsEngine::setColorView(const ImageColorView view)
 
 void GraphicsEngine::setDisplayOptions(const GraphicsDisplayOptions& options)
 {
+    if (options.lengthDisplayUnit != m_displayOptions.lengthDisplayUnit)
+        ++m_livePresentationRevision;
     m_displayOptions = options;
     logGraphicsDiagnostic("display_settings_applied", {{"fitOnUpdate", options.fitOnUpdate},
         {"limitToMonitorRefresh", options.limitToMonitorRefresh},
@@ -2355,6 +2538,13 @@ void GraphicsEngine::clearData()
         return;
     }
 
+    ++m_livePresentationEpoch;
+    {
+        std::lock_guard<std::mutex> lock(m_presentationMutex);
+        cancelPendingPresentationsLocked("gui-clear");
+        ++m_presentationGeneration;
+    }
+    m_presentationQueueChanged.notify_all();
     (void)advanceMeasurementGeneration(QString());
     QSet<QString> invalidatedSources;
     for (const LiveAnalysisBinding& binding : std::as_const(m_liveAnalysisBindings))
@@ -3481,6 +3671,14 @@ AnalysisData GraphicsEngine::calculateAnalysisData(
     AnalysisRequest& request, std::optional<GraphicsLengthDisplayUnit> lengthUnit,
     const bool liveRecalculation) const
 {
+    return calculateSnapshotAnalysisData(snapshot, request,
+        lengthUnit.value_or(m_displayOptions.lengthDisplayUnit), liveRecalculation);
+}
+
+AnalysisData GraphicsEngine::calculateSnapshotAnalysisData(
+    const MeasurementSnapshot& snapshot, AnalysisRequest& request,
+    const GraphicsLengthDisplayUnit lengthUnit, const bool liveRecalculation)
+{
     if (!request.sourceKind.has_value())
     {
         request.sourceKind = snapshot.kind;
@@ -3530,7 +3728,7 @@ AnalysisData GraphicsEngine::calculateAnalysisData(
             frame,
             *snapshot.rangeChannel,
             request,
-            lengthUnit.value_or(m_displayOptions.lengthDisplayUnit));
+            lengthUnit);
     }
 
     if (snapshot.kind == MeasurementSnapshotKind::Image
@@ -3701,6 +3899,7 @@ bool GraphicsEngine::liveBindingAvailable(const LiveAnalysisBinding& binding) co
 
 void GraphicsEngine::handleAnalysisPresented(AnalysisResultPtr result, QWidget* view)
 {
+    ++m_livePresentationRevision;
     if (result == nullptr || !result->isReady())
     {
         return;
@@ -3756,6 +3955,7 @@ void GraphicsEngine::handleAnalysisPresented(AnalysisResultPtr result, QWidget* 
 
 void GraphicsEngine::handleLivePlotModeRequested(PlotViewWidget* const plot, const bool live)
 {
+    ++m_livePresentationRevision;
     auto it = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
                            [plot](const LiveAnalysisBinding& binding) { return binding.plot == plot; });
     if (it == m_liveAnalysisBindings.end() || !liveBindingAvailable(*it))
@@ -3776,6 +3976,7 @@ void GraphicsEngine::handleLivePlotModeRequested(PlotViewWidget* const plot, con
 
 void GraphicsEngine::handleLiveStatisticsModeRequested(const int row, const bool live)
 {
+    ++m_livePresentationRevision;
     auto it = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
                            [row](const LiveAnalysisBinding& binding)
                            { return binding.statisticsRow == row; });
@@ -3797,6 +3998,7 @@ void GraphicsEngine::handleHistogramBinSettingsRequested(
     const QUuid& resultId,
     AnalysisRequest request)
 {
+    ++m_livePresentationRevision;
     auto it = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
                            [plot](const LiveAnalysisBinding& binding) { return binding.plot == plot; });
     if (it == m_liveAnalysisBindings.end())
@@ -3879,6 +4081,7 @@ void GraphicsEngine::handleHistogramBinSettingsRequested(
 
 void GraphicsEngine::handleLiveRegionChanged(AnalysisRegion region)
 {
+    ++m_livePresentationRevision;
     const AnalysisRegionKey key = region.key();
     for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
     {
@@ -3906,6 +4109,7 @@ void GraphicsEngine::handleLiveRegionChanged(AnalysisRegion region)
 
 void GraphicsEngine::handleLiveRegionRemoved(const AnalysisRegionKey& regionKey)
 {
+    ++m_livePresentationRevision;
     std::uint64_t& epoch = m_liveRegionEpochs[regionKey];
     if (epoch < (std::numeric_limits<std::uint64_t>::max)())
     {
@@ -3937,8 +4141,31 @@ void GraphicsEngine::refreshLiveAnalysisForSource(const QString& sourceId)
     {
         if (binding.sourceId == canonicalSource && binding.live)
         {
-            recalculateLiveBinding(binding);
+            if (m_diagnosticsEnabled)
+            {
+                ++m_liveAnalysisRequests;
+            }
+            binding.refreshPending = true;
         }
+    }
+    refreshLiveAnalysisAvailability();
+
+}
+
+void GraphicsEngine::setLiveAnalysisMaxHz(int maxHz)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    m_liveAnalysisMaxHz = std::clamp(maxHz, 0, 1000);
+}
+
+void GraphicsEngine::flushLiveAnalysis()
+{
+    for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
+    {
+        if (!binding.refreshPending) continue;
+        binding.refreshPending = false;
+        if (binding.live && liveBindingAvailable(binding)) recalculateLiveBinding(binding);
+        else if (m_diagnosticsEnabled) ++m_liveAnalysisSkipped;
     }
     refreshLiveAnalysisAvailability();
 }
@@ -3966,6 +4193,7 @@ void GraphicsEngine::refreshLiveAnalysisAvailability()
 
 void GraphicsEngine::clearLiveAnalysisBindings()
 {
+    ++m_livePresentationRevision;
     m_liveAnalysisBindings.clear();
     m_liveRegionEpochs.clear();
     m_liveSourceEpochs.clear();
@@ -3990,6 +4218,12 @@ void GraphicsEngine::recalculateLiveBinding(LiveAnalysisBinding& binding)
         refreshLiveAnalysisAvailability();
         return;
     }
+    QElapsedTimer liveTimer;
+    if (m_diagnosticsEnabled) liveTimer.start();
+    const auto recordLiveTiming = qScopeGuard([this, &liveTimer]()
+    {
+        if (liveTimer.isValid()) m_diagnosticLiveAnalysis.add(liveTimer.nsecsElapsed() / 1000);
+    });
     auto snapshot = captureLiveSnapshot(binding.sourceId, binding.sourceKind, binding.rangeChannel);
     if (!snapshot.has_value())
     {
@@ -4031,53 +4265,12 @@ void GraphicsEngine::recalculateLiveBinding(LiveAnalysisBinding& binding)
     try
     {
         AnalysisData data = calculateAnalysisData(*snapshot, request, {}, true);
-        if (binding.statisticsRow >= 0)
+        if (liveTimer.isValid())
         {
-            const auto statistic = std::find_if(data.statistics.cbegin(), data.statistics.cend(),
-                                                [&binding](const AnalysisStatistics& value)
-                                                { return QString::fromStdString(value.field.id) == binding.fieldId; });
-            if (statistic == data.statistics.cend())
-            {
-                if (analysisSourceFieldIds(data).isEmpty()) return;
-                binding.fieldUnavailable = true;
-                binding.live = false;
-                m_analysisPanelManager->setStatisticsLiveModeState(
-                    binding.statisticsRow, false, false);
-                refreshLiveAnalysisAvailability();
-                return;
-            }
-            data.statistics = {*statistic};
-            data.resultTime = QDateTime::currentDateTime();
-            m_analysisPanelManager->updateStatisticsEntryAt(binding.statisticsRow, data);
-            binding.request = request;
-            binding.displayedRequest = request;
-            binding.displayedGeneration = snapshot->generation;
+            m_diagnosticLiveAnalysis.add(liveTimer.nsecsElapsed() / 1000);
+            liveTimer.invalidate();
         }
-        else if (binding.plot != nullptr)
-        {
-            const QVector<QString> currentFieldIds = analysisSourceFieldIds(data);
-            QVector<QString> expectedFieldIds = binding.fieldIds;
-            std::sort(expectedFieldIds.begin(), expectedFieldIds.end());
-            if (!currentFieldIds.isEmpty() && !expectedFieldIds.isEmpty()
-                && currentFieldIds != expectedFieldIds)
-            {
-                binding.fieldUnavailable = true;
-                binding.live = false;
-                binding.plot->setLiveControlState(false, false);
-                refreshLiveAnalysisAvailability();
-                return;
-            }
-            binding.plot->refreshAnalysisData(data);
-            binding.plot->setAnalysisRequest(request);
-            binding.plot->setAnalysisResultId({});
-            if (expectedFieldIds.isEmpty() && !currentFieldIds.isEmpty())
-            {
-                binding.fieldIds = currentFieldIds;
-            }
-            binding.request = request;
-            binding.displayedRequest = request;
-            binding.displayedGeneration = snapshot->generation;
-        }
+        applyLiveAnalysisData(binding, std::move(request), std::move(data), snapshot->generation);
     }
     catch (const std::exception&)
     {
@@ -4086,6 +4279,62 @@ void GraphicsEngine::recalculateLiveBinding(LiveAnalysisBinding& binding)
     catch (...)
     {
         // Keep accepted-frame presentation free of per-frame error tabs and log spam.
+    }
+}
+
+void GraphicsEngine::applyLiveAnalysisData(LiveAnalysisBinding& binding,
+    AnalysisRequest request, AnalysisData data, const std::uint64_t generation)
+{
+    QElapsedTimer elapsed;
+    if (m_diagnosticsEnabled) elapsed.start();
+    const auto timing = qScopeGuard([this, &elapsed]()
+    { if (elapsed.isValid()) m_diagnosticLiveAnalysisGui.add(elapsed.nsecsElapsed() / 1000); });
+    if (binding.statisticsRow >= 0)
+    {
+        const auto statistic = std::find_if(data.statistics.cbegin(), data.statistics.cend(),
+                                            [&binding](const AnalysisStatistics& value)
+                                            { return QString::fromStdString(value.field.id) == binding.fieldId; });
+        if (statistic == data.statistics.cend())
+        {
+            if (analysisSourceFieldIds(data).isEmpty()) return;
+            binding.fieldUnavailable = true;
+            binding.live = false;
+            m_analysisPanelManager->setStatisticsLiveModeState(
+                binding.statisticsRow, false, false);
+            refreshLiveAnalysisAvailability();
+            return;
+        }
+        data.statistics = {*statistic};
+        data.resultTime = QDateTime::currentDateTime();
+        m_analysisPanelManager->updateStatisticsEntryAt(binding.statisticsRow, data);
+        binding.request = request;
+        binding.displayedRequest = request;
+        binding.displayedGeneration = generation;
+    }
+    else if (binding.plot != nullptr)
+    {
+        const QVector<QString> currentFieldIds = analysisSourceFieldIds(data);
+        QVector<QString> expectedFieldIds = binding.fieldIds;
+        std::sort(expectedFieldIds.begin(), expectedFieldIds.end());
+        if (!currentFieldIds.isEmpty() && !expectedFieldIds.isEmpty()
+            && currentFieldIds != expectedFieldIds)
+        {
+            binding.fieldUnavailable = true;
+            binding.live = false;
+            binding.plot->setLiveControlState(false, false);
+            refreshLiveAnalysisAvailability();
+            return;
+        }
+        binding.plot->refreshAnalysisData(data);
+        binding.plot->setAnalysisRequest(request);
+        binding.plot->setAnalysisResultId({});
+        if (expectedFieldIds.isEmpty() && !currentFieldIds.isEmpty())
+        {
+            binding.fieldIds = currentFieldIds;
+        }
+        binding.request = request;
+        binding.displayedRequest = request;
+        binding.displayedGeneration = generation;
     }
 }
 
@@ -4591,7 +4840,16 @@ QString GraphicsEngine::displayModeText() const
 void GraphicsEngine::setDiagnosticsEnabled(bool enabled)
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    if (enabled && !m_diagnosticsEnabled) m_diagnosticApply = {};
+    if (enabled && !m_diagnosticsEnabled)
+    {
+        m_diagnosticApply = {};
+        ++m_diagnosticEpoch;
+        m_diagnosticLiveAnalysis = {};
+        m_diagnosticLiveAnalysisGui = {};
+        m_diagnosticLivePresentation = {};
+        m_liveFrameCoalescedBaseline = presentationStats().coalesced;
+        m_liveAnalysisRequests = m_liveAnalysisSkipped = 0;
+    }
     m_diagnosticsEnabled = enabled;
     m_vtkBackend->setDiagnosticsEnabled(enabled);
 }
@@ -4626,6 +4884,21 @@ QJsonObject GraphicsEngine::diagnosticSnapshot() const
             {"pointClouds", static_cast<qint64>(m_currentFrame->pointClouds.size())},
             {"surfaces", static_cast<qint64>(m_currentFrame->surfaces.size())}}}, {"applyCpuWall", m_diagnosticApply.json()},
         {"vtkRenderCpuWall", m_vtkBackend->diagnosticRenderTiming()},
+        {"liveAnalysisCpuWall", m_diagnosticLiveAnalysis.json()},
+        {"liveAnalysisGuiWall", m_diagnosticLiveAnalysisGui.json()},
+        {"livePresentationWall", m_diagnosticLivePresentation.json()},
+        {"livePresentation", QJsonObject{
+            {"adaptive", true}, {"inFlight", m_livePresentationWork.has_value()},
+            {"lastProcessingWallUs", QString::number(m_livePresentationLastCostUs)},
+            {"uiSlackMs", m_livePresentationDelayMs}}},
+        {"liveAnalysis", QJsonObject{
+            {"maxHz", m_liveAnalysisMaxHz},
+            {"requests", QString::number(m_liveAnalysisRequests)},
+            {"coalescedFrames", QString::number(presentationStats().coalesced >= m_liveFrameCoalescedBaseline
+                ? presentationStats().coalesced - m_liveFrameCoalescedBaseline : 0)},
+            {"skipped", QString::number(m_liveAnalysisSkipped)},
+            {"pending", static_cast<int>(std::count_if(m_liveAnalysisBindings.cbegin(), m_liveAnalysisBindings.cend(),
+                [](const LiveAnalysisBinding& binding) { return binding.refreshPending; }))}}},
         {"sourcePayloadBytes", QString::number(totals.sourceBytes)},
         {"derivedExclusivePayloadBytes", QString::number(totals.derivedExclusiveBytes)},
         {"observedPayloadBytes", QString::number(totals.totalBytes)},

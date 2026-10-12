@@ -27,7 +27,7 @@ GraphicsEngine owns visualization and analysis of one accepted `GraphicsFrame`. 
 - `GraphicsPresentationFrame`: a `GraphicsFrame`, optional mode hint, route-generation token, sequence, and GUI-thread completion hook.
 - Source-aware ingress accepts complete mixed resource frames through `setSourceFrame()`. It retains each source's latest replacement revision. Single-source mixed frames preserve frame-local IDs; multiple mixed sources use source-qualified resource/group IDs in the visible frame. Independent single-image sources retain the preview tabs/grid path. Clear and source re-registration discard retained revisions.
 - `sources()` copies registered topology and `sourceFrameSnapshot(id)` shares that source's immutable last-accepted cache root on the GUI thread, or returns null before reception/after clear. Source cache entries are shared roots; consumers preserve original source-local IDs even when the visible combined frame qualifies them. Preview selection shares its cache root. Replacement moves exclusively cache-owned vector capacities into a fresh root before assigning data, preserving weak observation identity without repeated large allocations. Any externally shared root is copied instead and remains immutable; aliased self-input is also copied. Retaining a root does not enable hidden-view reception or change ingress; external roots survive replacement and consumers remain responsible for owner-library lifetime.
-- `GraphicsPresentationPolicy`: bounded Ordered, coalescing LatestOnly, or Strict admission. Strict waits for the corresponding 2D paint/3D render only for non-GUI callers; GUI-thread callers apply directly and must use `whenPresentationFinished()` when they need a separate render-completion callback.
+- `GraphicsPresentationPolicy`: bounded Ordered, coalescing LatestOnly, or Strict admission. Strict waits for the corresponding analysis/2D paint/3D render and adaptive Live UI slack for non-GUI callers; GUI-thread callers apply directly and must use `whenPresentationFinished()` when they need a separate render-completion callback.
 
 The `GraphicsEngine` widget is the façade for presentation, file loading, settings, and analysis.
 
@@ -44,6 +44,40 @@ opt-in graph-overlay Static/Live switch, StatisticsTableWidget an opt-in Live
 checkbox per output row, and `refreshAnalysisData()` for same-domain updates
 that retain interaction state. The live harness owns only its synthetic source,
 native ROI/menu seeding, and validation checks.
+
+Streaming Live presentation is one bounded pipeline: select an admitted frame,
+calculate all affected Live outputs on one engine-owned worker, commit its image
+and results together on the GUI thread, wait for 2D paint/3D render, then resume
+ingress after a measured UI slack interval. The previous frame and its results
+stay visible during calculation. The worker owns an immutable incoming root and
+copied ROI/field/unit requests; it never reads widgets or engine state. Range
+snapshot copies also run on the worker. Results use stable binding IDs, current
+source/ROI/registry epochs, and request revisions. ROI, unit or Live-mode edits
+rerun the incoming batch before commit; clear, re-registration, route invalidation
+and explicit GUI replacement discard obsolete work. Closing a result removes
+its binding, and failed calculations disable that Live output while preserving
+its last data. No per-frame history is appended.
+
+There is one running batch. While it computes, paints or waits for UI slack,
+LatestOnly retains its existing latest slot per source and preserves source arrival
+order. Worker Strict and Ordered share the existing one-slot non-coalescing FIFO;
+when both that FIFO and LatestOnly have pending input, their resumes alternate
+so neither admission class continuously takes the next Live cycle.
+Strict additionally waits for its paired commit, paint/render and UI slack.
+The actual presentation rate follows the complete measured processing wall time.
+UI slack is 25% of that time (rounded up), with a minimum of 2 ms. This is scheduling
+headroom, not an input-latency guarantee. Turning off all Live outputs resumes the
+ordinary presentation path. `setLiveAnalysisMaxHz()` optionally caps this complete
+cycle: 0 (the default) uses adaptive pacing only; 1..1000 Hz adds a minimum cycle
+period. It does not impose a default 30 Hz analysis limit or change monitor pacing.
+
+Explicit GUI setters and GUI Strict/Ordered submissions retain synchronous,
+immediate behavior and supersede any obsolete worker batch. Explicit Refresh,
+Live activation, Histogram bin edits and ROI edits use the current accepted frame.
+These one-shot actions can still block the GUI for large analyses. Stream producers
+use presentation admission. Numeric algorithms, Static results and immutable
+history are unchanged. GUI conversion, view updates and painting remain on the GUI
+thread and still need representative hardware/renderer responsiveness measurement.
 
 ```text
 producer-owned SDK buffer
@@ -68,7 +102,7 @@ The ingress is the concurrency authority for live data:
 - `GraphicsPresentationStats` records exactly one outcome per admitted input: `presented`, `skipped` (hidden target or rejected payload), `coalesced`, `staleDiscarded`, or `cancelled` (dropped by clear, re-registration, or shutdown).
 - Every non-presented ingress outcome logs its reason, source, sequence, frame ID and resource counts. Derived point-cloud losses log their generation separately. `GraphicsFrame::validationFailureReason()` describes invalid resource/ID/registration contracts without coupling the payload to Qt logging; consuming boundaries emit the reason. These diagnostics do not change admission or completion policy.
 - Worker-thread `setFrame()` uses Strict ingress and worker-thread `clearData()` schedules `enqueuePresentationClear()`; neither blocks on a queued GUI call. Destruction waits for worker ingress calls already in flight.
-- Strict preserves order. A non-GUI caller waits until the corresponding 2D paint or 3D render returns; a GUI-thread caller applies directly and does not block its own event loop.
+- Strict preserves per-producer order. Worker callers use the bounded FIFO shared with Ordered and wait for the corresponding paint/render; with Live enabled they also wait for analysis and adaptive UI slack. GUI-thread callers apply directly without waiting for their own event loop.
 - A range-derived PointCloud3D cloud is built on one engine-owned worker: one running build, one pending slot (latest wins), and a generation that drops superseded or cancelled results. The previously shown cloud stays until the current result is applied. Presentation completion in PointCloud3D is parked while a build is in flight, so Strict waits for the derived render. Clear, a mode or payload change, and destruction invalidate the build; destruction waits for the running job, which touches only its shared source grid.
 - A route token invalidates stale producer generations before admission or GUI application.
 - Shutdown rejects new frames and releases blocked waiters.
@@ -222,7 +256,19 @@ adds no RangeFrame, physical units, presentation queue, or OpenMP region.
 
 A consumer controls `setDiagnosticsEnabled()` on the GUI thread; it defaults to
 OFF. `diagnosticSnapshot()` returns no data when disabled. A new enabled epoch
-resets bounded apply and VTK CPU Render distributions. Collection visits retained
+resets bounded apply, Live calculation, Live GUI result update, complete Live
+presentation and VTK CPU Render distributions. `liveAnalysisCpuWall` measures
+snapshot capture and numerical calculation; `liveAnalysisGuiWall` measures existing
+view/row updates. `livePresentationWall` includes worker scheduling, calculations,
+frame application and paint/render completion, excluding the following UI slack.
+`livePresentation` reports in-flight state, last processing wall time and UI slack.
+`liveAnalysis` reports the optional cycle cap, applied-frame binding requests,
+presentation frames coalesced since the enabled epoch, skipped results and transient
+pending binding count. `inFlight` includes computation, paint and UI slack; it is
+separate from the pending ingress slots in presentationStats. Work started before
+a new diagnostics epoch does not contribute its old worker timing. Automatic
+calculation is outside `applyCpuWall`; explicit GUI calculations are also recorded
+separately. Collection visits retained
 CPU array metadata without reading samples or copying scene payloads. Address-span
 union prevents source/mirror/VTK aliases from being double-counted; vector capacity
 is a separate ledger. Non-contiguous external VTK arrays are excluded to avoid
