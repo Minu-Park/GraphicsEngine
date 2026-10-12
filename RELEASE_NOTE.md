@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pace streaming frame presentation with Live analysis cost: calculate on one bounded worker, commit image and results together, and leave measured UI slack before the next frame. Keep latest-source coalescing and Strict/Ordered backpressure; make the Hz cap optional (adaptive only by default). Expose separate calculation, GUI update and complete-cycle diagnostics.
+
 - Expose the optional analysis-highlighted ROI as a copied lifetime-qualified record, separate from pointer hover. Clear previous source highlights when the analysis target changes or is cleared in Grid views.
 
 - Keep immutable captured-frame and result APIs coherent with source-qualified Live analysis, optional diagnostics, and scalar Image Surface presentation.

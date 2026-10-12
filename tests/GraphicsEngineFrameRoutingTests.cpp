@@ -44,6 +44,7 @@
 #include <utility>
 #include <mutex>
 #include <QScopeGuard>
+#include <QtConcurrent>
 
 namespace
 {
@@ -127,6 +128,11 @@ class GraphicsEngineFrameRoutingTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void liveAdaptivePresentationKeepsUiResponsive();
+    void livePresentationCancellationAndStrictCompletion();
+    void livePresentationKeepsNamedSourcesIndependent();
+    void liveAnalysisCoalescesLatestFrame_data();
+    void liveAnalysisCoalescesLatestFrame();
     void initTestCase() { GraphicsEngine::installDefaultSurfaceFormat(); }
     void separatesImageTabsFromRangeModes();
     void retainsPerImageMonoWindow();
@@ -187,6 +193,443 @@ private slots:
     void destroyingEngineWithLivePlotsAndMeasureRowsDisconnectsChildCallbacks();
     void first3DTransitionsReusePreinitializedRenderChild();
 };
+
+void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame_data()
+{
+    QTest::addColumn<bool>("refreshCap");
+    QTest::newRow("refresh-cap-on") << true;
+    QTest::newRow("refresh-cap-off") << false;
+}
+
+void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
+{
+    QFETCH(bool, refreshCap);
+    GraphicsEngine engine;
+    engine.resize(900, 600);
+    engine.show();
+    auto options = engine.displayOptions();
+    options.limitToMonitorRefresh = refreshCap;
+    engine.setDisplayOptions(options);
+    QCOMPARE(engine.liveAnalysisMaxHz(), 0);
+    engine.setLiveAnalysisMaxHz(0);
+    QCOMPARE(engine.liveAnalysisMaxHz(), 0);
+    engine.setLiveAnalysisMaxHz(1001);
+    QCOMPARE(engine.liveAnalysisMaxHz(), 1000);
+    engine.setLiveAnalysisMaxHz(20);
+    const auto frame = [](int value)
+    {
+        QImage image(128, 128, QImage::Format_Grayscale8);
+        image.fill(value);
+        GraphicsFrame result;
+        result.metadata.frameIndex = value;
+        result.addImage("image", graphicsImageFromQImage(image));
+        return result;
+    };
+    engine.setFrame(frame(10));
+    AnalysisRequest request;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.center = QPointF(63.5, 63.5);
+    request.region.width = request.region.height = 128;
+    for (const auto mode : {AnalysisMode::Histogram, AnalysisMode::ProjectionProfile, AnalysisMode::Measure})
+    {
+        request.mode = mode;
+        engine.showAnalysisFromRequest(request);
+    }
+    QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 3);
+    for (auto& binding : engine.m_liveAnalysisBindings)
+    {
+        if (binding.plot) engine.handleLivePlotModeRequested(binding.plot, true);
+        else engine.handleLiveStatisticsModeRequested(binding.statisticsRow, true);
+    }
+    request.mode = AnalysisMode::Histogram;
+    engine.showAnalysisFromRequest(request);
+    QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 4);
+    const auto staticGeneration = engine.m_liveAnalysisBindings.back().displayedGeneration;
+    const auto history = engine.analysisResults();
+    engine.setDiagnosticsEnabled(true);
+    const auto submit = [&](int index, int value)
+    {
+        GraphicsPresentationFrame input;
+        input.payload = frame(value);
+        input.payload.metadata.frameIndex = index;
+        input.onApplied = [&engine, value]()
+        {
+            for (const auto& binding : engine.m_liveAnalysisBindings)
+                if (binding.live && binding.plot)
+                    QCOMPARE(binding.plot->analysisData().statistics.front().mean, double(value));
+        };
+        return engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::LatestOnly);
+    };
+
+    // A burst never calculates inside setFrame, and does not retain a frame queue.
+    for (int index = 0; index < 100; ++index) QVERIFY(submit(index, index));
+    QCOMPARE(engine.m_diagnosticLiveAnalysis.count, quint64(0));
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1));
+    QTRY_COMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(99));
+    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QCOMPARE(engine.m_diagnosticLiveAnalysis.count, quint64(3));
+    engine.setDiagnosticsEnabled(false);
+    engine.setDiagnosticsEnabled(true);
+
+    QElapsedTimer elapsed;
+    elapsed.start();
+    qint64 lastHeartbeat = 0, maxHeartbeatGap = 0;
+    int heartbeatCount = 0;
+    QTimer heartbeat;
+    heartbeat.setTimerType(Qt::PreciseTimer);
+    heartbeat.setInterval(5);
+    connect(&heartbeat, &QTimer::timeout, [&]()
+    {
+        const auto now = elapsed.elapsed();
+        maxHeartbeatGap = std::max(maxHeartbeatGap, now - lastHeartbeat);
+        lastHeartbeat = now;
+        ++heartbeatCount;
+    });
+    heartbeat.start();
+    // Submit a nominal 1 kHz stream, catching up if the event loop slips.
+    int submitted = 0;
+    while (submitted < 1000)
+    {
+        const int target = std::min(1000, static_cast<int>(elapsed.elapsed()) + 1);
+        while (submitted < target)
+        {
+            const int index = submitted++;
+            QVERIFY(submit(index, index % 200));
+        }
+        QTest::qWait(1);
+    }
+    QTRY_COMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(999));
+    QTRY_VERIFY(!engine.m_livePresentationWork);
+    const auto durationMs = elapsed.elapsed();
+    heartbeat.stop();
+    const quint64 upperBound = 3 * (1 + (durationMs * 20) / 1000);
+    QVERIFY(engine.m_diagnosticLiveAnalysis.count <= upperBound);
+    QVERIFY(engine.m_diagnosticLiveAnalysis.count > 0);
+    QVERIFY(engine.presentationStats().coalesced > 0);
+    const auto diagnostics = engine.diagnosticSnapshot();
+    QCOMPARE(diagnostics["liveAnalysis"].toObject()["requests"].toString().toULongLong(),
+             engine.m_diagnosticLiveAnalysis.count);
+    QCOMPARE(diagnostics["liveAnalysis"].toObject()["pending"].toInt(), 0);
+    QCOMPARE(diagnostics["liveAnalysisCpuWall"].toObject()["samples"].toString().toULongLong(),
+             engine.m_diagnosticLiveAnalysis.count);
+    QVERIFY(heartbeatCount > 20);
+    QVERIFY2(maxHeartbeatGap < 250, "Small synthetic Live workload must keep servicing GUI events");
+    for (int index = 0; index < 3; ++index)
+    {
+        const auto& binding = engine.m_liveAnalysisBindings[index];
+        QCOMPARE(binding.displayedGeneration, engine.measurementGeneration(QStringLiteral("image")));
+        if (binding.plot) QCOMPARE(binding.plot->analysisData().statistics.front().mean, 199.0);
+    }
+    auto* table = engine.findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
+    QVERIFY(table != nullptr);
+    int meanColumn = -1;
+    for (int column = 0; column < table->columnCount(); ++column)
+        if (table->horizontalHeaderItem(column)->text() == QStringLiteral("Mean")) meanColumn = column;
+    QVERIFY(meanColumn >= 0);
+    QCOMPARE(table->item(0, meanColumn)->text().toDouble(), 199.0);
+    QCOMPARE(engine.m_liveAnalysisBindings.back().displayedGeneration, staticGeneration);
+    QCOMPARE(engine.m_liveAnalysisBindings.back().plot->analysisData().statistics.front().mean, 10.0);
+    QCOMPARE(engine.analysisResults().size(), history.size());
+    for (int index = 0; index < history.size(); ++index)
+        QCOMPARE(engine.analysisResults()[index].get(), history[index].get());
+    qInfo() << "Live workload" << refreshCap << "durationMs" << durationMs
+            << "calculations" << engine.m_diagnosticLiveAnalysis.count << "coalesced"
+            << engine.presentationStats().coalesced << "heartbeatMaxGapMs" << maxHeartbeatGap;
+
+    // Pending work must be discarded when a binding becomes Static or its source is cleared.
+    QVERIFY(submit(1001, 77));
+    for (auto& binding : engine.m_liveAnalysisBindings)
+    {
+        if (binding.plot) engine.handleLivePlotModeRequested(binding.plot, false);
+        else engine.handleLiveStatisticsModeRequested(binding.statisticsRow, false);
+    }
+    const auto calculations = engine.m_diagnosticLiveAnalysis.count;
+    QTest::qWait(70);
+    QCOMPARE(engine.m_diagnosticLiveAnalysis.count, calculations);
+    for (auto& binding : engine.m_liveAnalysisBindings)
+    {
+        if (binding.plot) engine.handleLivePlotModeRequested(binding.plot, true);
+        else engine.handleLiveStatisticsModeRequested(binding.statisticsRow, true);
+    }
+    QVERIFY(submit(1002, 88));
+    const auto beforeClear = engine.m_diagnosticLiveAnalysis.count;
+    engine.clearData();
+    QTest::qWait(70);
+    QCOMPARE(engine.m_diagnosticLiveAnalysis.count, beforeClear);
+}
+
+void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive()
+{
+    GraphicsEngine engine;
+    engine.resize(900, 600);
+    engine.show();
+    auto options = engine.displayOptions();
+    options.limitToMonitorRefresh = false;
+    engine.setDisplayOptions(options);
+    const auto frame = [](int side, int value)
+    {
+        QImage image(side, side, QImage::Format_Grayscale8);
+        image.fill(value);
+        GraphicsFrame root;
+        root.addImage("image", graphicsImageFromQImage(image));
+        root.metadata.frameIndex = value;
+        return root;
+    };
+    engine.setFrame(frame(128, 10));
+    AnalysisRequest request;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.width = request.region.height = 128;
+    request.region.center = QPointF(63.5, 63.5);
+    for (const auto mode : {AnalysisMode::Histogram, AnalysisMode::Measure})
+    {
+        request.mode = mode;
+        engine.showAnalysisFromRequest(request);
+    }
+    QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 2);
+    for (auto& binding : engine.m_liveAnalysisBindings)
+        if (binding.plot) engine.handleLivePlotModeRequested(binding.plot, true);
+        else engine.handleLiveStatisticsModeRequested(binding.statisticsRow, true);
+    engine.setDiagnosticsEnabled(true);
+    QCOMPARE(engine.liveAnalysisMaxHz(), 0); // Adaptive cadence has no fixed 30 Hz ceiling.
+    const auto submit = [&](GraphicsFrame root)
+    {
+        const double value = root.metadata.frameIndex;
+        GraphicsPresentationFrame input;
+        input.payload = std::move(root);
+        input.onApplied = [&engine, value]()
+        {
+            for (const auto& binding : engine.m_liveAnalysisBindings)
+            {
+                QCOMPARE(binding.displayedGeneration, engine.measurementGeneration(binding.sourceId));
+                if (binding.plot) QCOMPARE(binding.plot->analysisData().statistics.front().mean, value);
+            }
+        };
+        return engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::LatestOnly);
+    };
+    QVERIFY(submit(frame(128, 11)));
+    QTRY_COMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(11));
+    QTRY_VERIFY(!engine.m_livePresentationWork);
+    const auto smallCost = engine.m_livePresentationLastCostUs;
+
+    auto heavy = frame(4096, 40);
+    QElapsedTimer clock;
+    clock.start();
+    qint64 previous = 0, maxGap = 0;
+    int whileComputing = 0;
+    QTimer heartbeat;
+    heartbeat.setInterval(5);
+    heartbeat.setTimerType(Qt::PreciseTimer);
+    connect(&heartbeat, &QTimer::timeout, [&]()
+    {
+        const auto now = clock.elapsed();
+        maxGap = std::max(maxGap, now - previous);
+        previous = now;
+        if (engine.m_liveAnalysisWatcher.isRunning()) ++whileComputing;
+    });
+    heartbeat.start();
+    QVERIFY(submit(std::move(heavy)));
+    QTRY_COMPARE_WITH_TIMEOUT(engine.currentFrame().metadata.frameIndex, std::uint64_t(40), 15000);
+    QTRY_VERIFY(!engine.m_livePresentationWork);
+    heartbeat.stop();
+    const auto largeCost = engine.m_livePresentationLastCostUs;
+    const auto largeSlack = engine.m_livePresentationDelayMs;
+    QVERIFY(whileComputing > 0);
+    QVERIFY(largeCost > smallCost);
+    QCOMPARE(largeSlack, int(std::max<qint64>(2, (largeCost + 3999) / 4000)));
+
+    // Comparable synchronous calculation path provides a same-process UI baseline.
+    auto synchronous = frame(4096, 41);
+    QElapsedTimer sync;
+    sync.start();
+    engine.setFrame(std::move(synchronous));
+    const auto syncWallMs = sync.elapsed();
+    QVERIFY(submit(frame(128, 42)));
+    QTRY_COMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(42));
+    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QVERIFY(engine.m_livePresentationDelayMs < largeSlack);
+    qInfo() << "Adaptive workload smallCostUs" << smallCost << "largeCostUs" << largeCost
+            << "largeSlackMs" << largeSlack << "recoveredSlackMs" << engine.m_livePresentationDelayMs
+            << "workerHeartbeats" << whileComputing << "heartbeatMaxGapMs" << maxGap
+            << "synchronousGuiWallMs" << syncWallMs;
+}
+
+void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndStrictCompletion()
+{
+    GraphicsEngine engine;
+    engine.resize(900, 600);
+    engine.show();
+    QImage pixels(32, 32, QImage::Format_Grayscale8);
+    pixels.fill(10);
+    GraphicsFrame root;
+    root.addImage("image", graphicsImageFromQImage(pixels));
+    engine.setFrame(root);
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Histogram;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.width = request.region.height = 32;
+    request.region.center = QPointF(15.5, 15.5);
+    engine.showAnalysisFromRequest(request);
+    QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 1);
+    auto* plot = engine.m_liveAnalysisBindings.front().plot.data();
+    engine.handleLivePlotModeRequested(plot, true);
+    auto incoming = [&]()
+    {
+        pixels.fill(99);
+        GraphicsPresentationFrame input;
+        input.payload.addImage("image", graphicsImageFromQImage(pixels));
+        input.payload.metadata.frameIndex = 99;
+        return input;
+    };
+    // Occupy the only worker deterministically: the engine must keep the old paired display.
+    auto blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(120); });
+    std::atomic<bool> done{false}, accepted{false};
+    bool pairObserved = false;
+    auto input = incoming();
+    input.onApplied = [&]()
+    {
+        pairObserved = plot->analysisData().statistics.front().mean == 99.0;
+        QVERIFY(!done.load());
+    };
+    std::thread producer([&]()
+    {
+        accepted = engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::Strict);
+        done = true;
+    });
+    auto join = qScopeGuard([&] { engine.beginPresentationShutdown(); producer.join(); });
+    QTRY_VERIFY(engine.m_livePresentationWork.has_value());
+    QVERIFY(!done.load());
+    QCOMPARE(plot->analysisData().statistics.front().mean, 10.0);
+    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(0));
+    auto edited = engine.m_liveAnalysisBindings.front().request;
+    edited.histogramBinMode = HistogramBinMode::FixedCount;
+    edited.bins = 16;
+    engine.handleHistogramBinSettingsRequested(plot, {}, edited);
+    QTRY_VERIFY(pairObserved);
+    QTRY_VERIFY(done.load());
+    QVERIFY(accepted.load());
+    QVERIFY(!engine.m_livePresentationWork);
+    QVERIFY(engine.m_livePresentationDelayMs >= 30);
+    QCOMPARE(plot->analysisData().series.front().y.size(), 16);
+
+    // A clear during calculation cannot restore the old source or publish its result.
+    blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
+    QVERIFY(engine.submitPresentation(incoming(), GraphicsPresentationPolicy::LatestOnly));
+    QTRY_VERIFY(engine.m_livePresentationWork.has_value());
+    const auto displayed = engine.m_liveAnalysisBindings.front().displayedGeneration;
+    engine.clearData();
+    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QVERIFY(!engine.currentFrame().isValid());
+    QCOMPARE(engine.m_liveAnalysisBindings.front().displayedGeneration, displayed);
+    QCOMPARE(engine.presentationStats().cancelled, std::uint64_t(1));
+
+    // Destruction releases Strict callers and joins the owned worker without GUI callbacks.
+    auto* closing = new GraphicsEngine;
+    closing->show();
+    closing->setFrame(root);
+    closing->showAnalysisFromRequest(request);
+    QTRY_COMPARE(closing->m_liveAnalysisBindings.size(), 1);
+    closing->handleLivePlotModeRequested(closing->m_liveAnalysisBindings.front().plot, true);
+    auto closingBlocker = QtConcurrent::run(&closing->m_liveAnalysisPool, [] { QThread::msleep(100); });
+    std::atomic<bool> closingDone{false}, closingAccepted{true};
+    std::thread closingProducer([&]()
+    {
+        closingAccepted = closing->submitPresentation(incoming(), GraphicsPresentationPolicy::Strict);
+        closingDone = true;
+    });
+    auto closingJoin = qScopeGuard([&]()
+    {
+        if (closing) { closing->beginPresentationShutdown(); delete closing; }
+        closingProducer.join();
+    });
+    QTRY_VERIFY(closing->m_livePresentationWork.has_value());
+    delete closing;
+    closing = nullptr;
+    QTRY_VERIFY(closingDone.load());
+    QVERIFY(!closingAccepted.load());
+}
+
+void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndependent()
+{
+    GraphicsEngine engine;
+    engine.resize(900, 600);
+    engine.show();
+    QVERIFY(engine.setSources({{0, "a", "A"}, {1, "b", "B"}}));
+    const auto frame = [](int value)
+    {
+        QImage pixels(32, 32, QImage::Format_Grayscale8);
+        pixels.fill(value);
+        GraphicsFrame root;
+        root.addImage("image", graphicsImageFromQImage(pixels));
+        return root;
+    };
+    QVERIFY(engine.setSourceFrame("a", "A", frame(10)));
+    QVERIFY(engine.setSourceFrame("b", "B", frame(20)));
+    for (const auto source : {QStringLiteral("a"), QStringLiteral("b")})
+    {
+        QVERIFY(engine.setActive2DSource(source));
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        request.region.sourceId = source;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        request.region.width = request.region.height = 32;
+        request.region.center = QPointF(15.5, 15.5);
+        engine.showAnalysisFromRequest(request);
+    }
+    QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 2);
+    for (auto& binding : engine.m_liveAnalysisBindings)
+        engine.handleLivePlotModeRequested(binding.plot, true);
+    auto blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
+    QStringList order;
+    const auto submit = [&](const char* source, int value)
+    {
+        GraphicsPresentationFrame input;
+        input.sourceId = source;
+        input.payload = frame(value);
+        input.onApplied = [&, source = QString::fromUtf8(source), value]()
+        {
+            order.push_back(source + QString::number(value));
+            for (const auto& binding : engine.m_liveAnalysisBindings)
+                if (binding.sourceId == source)
+                    QCOMPARE(binding.plot->analysisData().statistics.front().mean, double(value));
+        };
+        return engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::LatestOnly);
+    };
+    QVERIFY(submit("a", 11));
+    QTRY_VERIFY(engine.m_livePresentationWork.has_value());
+    QVERIFY(submit("b", 22));
+    QVERIFY(submit("a", 33));
+    QVERIFY(submit("a", 44));
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(2));
+    QTRY_COMPARE(order.size(), 3);
+    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QCOMPARE(order, QStringList({"a11", "b22", "a44"}));
+    QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(1));
+    for (const auto& binding : engine.m_liveAnalysisBindings)
+        QCOMPARE(binding.plot->analysisData().statistics.front().mean, binding.sourceId == "a" ? 44.0 : 22.0);
+
+    blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
+    std::atomic<bool> orderedDone{false};
+    std::thread orderedProducer([&]()
+    {
+        for (const int value : {55, 77})
+        {
+            GraphicsPresentationFrame input;
+            input.sourceId = "a";
+            input.payload = frame(value);
+            input.onApplied = [&, value]() { order.push_back(QStringLiteral("a") + QString::number(value)); };
+            if (!engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::Ordered)) return;
+        }
+        orderedDone = true;
+    });
+    auto orderedJoin = qScopeGuard([&] { engine.beginPresentationShutdown(); orderedProducer.join(); });
+    QTRY_VERIFY(engine.m_livePresentationWork.has_value());
+    QTRY_VERIFY(orderedDone.load()); // The Ordered slot is occupied while the worker runs.
+    QVERIFY(submit("b", 66));
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(2));
+    QTRY_COMPARE(order.size(), 6);
+    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QCOMPARE(order.mid(3), QStringList({"a55", "b66", "a77"}));
+}
 
 void GraphicsEngineFrameRoutingTests::monitorPacingCanFlushAndResumeWithoutChangingIngress()
 {
@@ -1820,7 +2263,7 @@ void GraphicsEngineFrameRoutingTests::liveFullImageMeasurementUsesCurrentGeometr
     QVERIFY(statistics->liveModeState(0));
 
     engine.setFrame(imageFrame(6, 3, 50));
-    QCOMPARE(table->item(0, meanColumn)->text().toDouble(), 50.0);
+    QTRY_COMPARE(table->item(0, meanColumn)->text().toDouble(), 50.0);
     QCOMPARE(engine.m_liveAnalysisBindings.front().displayedRequest.region.width, 6.0);
     QCOMPARE(engine.m_liveAnalysisBindings.front().displayedRequest.region.height, 3.0);
     QCOMPARE(engine.m_analysisResultStore.size(), 1);
@@ -1870,18 +2313,23 @@ void GraphicsEngineFrameRoutingTests::liveHistogramRetainsBindingAcrossAllInvali
 
     RangeFrame invalid = makeRange();
     std::fill(invalid.zValues.begin(), invalid.zValues.end(), std::numeric_limits<float>::quiet_NaN());
-    engine.setFrame(rangeFrameWith(std::move(invalid)));
+    GraphicsPresentationFrame invalidInput;
+    invalidInput.payload = rangeFrameWith(std::move(invalid));
+    engine.show();
+    QVERIFY(engine.submitPresentation(std::move(invalidInput), GraphicsPresentationPolicy::LatestOnly));
     QVERIFY(engine.m_liveAnalysisBindings.front().live);
-    QVERIFY(plot->analysisData().series.isEmpty());
+    QTRY_VERIFY(plot->analysisData().series.isEmpty());
     QVERIFY(!plot->analysisData().statistics.isEmpty());
     QCOMPARE(plot->analysisData().statistics.front().count, std::uint64_t(0));
     QCOMPARE(engine.m_analysisResultStore.size(), 1);
 
     RangeFrame valid = makeRange();
     valid.zValues = {8.0F, 9.0F, 10.0F, 11.0F};
-    engine.setFrame(rangeFrameWith(std::move(valid)));
+    GraphicsPresentationFrame validInput;
+    validInput.payload = rangeFrameWith(std::move(valid));
+    QVERIFY(engine.submitPresentation(std::move(validInput), GraphicsPresentationPolicy::LatestOnly));
     QVERIFY(engine.m_liveAnalysisBindings.front().live);
-    QVERIFY(!plot->analysisData().series.isEmpty());
+    QTRY_VERIFY(!plot->analysisData().series.isEmpty());
     QCOMPARE(engine.m_analysisResultStore.size(), 1);
 }
 
