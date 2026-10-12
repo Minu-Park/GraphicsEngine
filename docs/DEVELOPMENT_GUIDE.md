@@ -59,12 +59,38 @@ GraphicsEngine owns the opt-in controls and their source-qualified bindings.
 A graph's Static/Live switch sits inside the existing upper-right icon overlay;
 Measure has a Live checkbox for each flattened output row. Same-domain updates
 preserve table row identity and selection, and refresh the existing graph view.
-Each Live view recomputes on accepted source presentation using the original
+Streaming Live views calculate from one incoming frame on a bounded worker and
+commit together with that frame at an adaptive presentation cadence, using the original
 source kind, range channel, field identity, and native ROI geometry. Static
 views keep their displayed data. The immutable analysis result history remains
 unchanged; live previews do not append one result per frame. This updates the
-existing accepted-frame presentation behavior and does not change acquisition,
-ingress, or backpressure policy.
+presentation cadence while preserving the selected admission semantics: LatestOnly
+coalesces pending inputs; Strict/Ordered retain frames and slow the producer. The
+optional `setLiveAnalysisMaxHz()` cap defaults to 0 (adaptive only).
+
+`GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame` exercises
+monitor cap ON/OFF, three Live bindings plus a Static output, a nominal 1 kHz
+synthetic stream, calculation bounds, trailing final values, immutable history,
+pending cancellation and a 5 ms GUI heartbeat. All committed Live plots are
+checked against the committed frame in the onApplied callback.
+`liveAdaptivePresentationKeepsUiResponsive` exercises a 4096x4096 Mono8 Histogram
+and Measure, GUI events during worker calculation, increasing/decreasing UI slack,
+and a same-process synchronous calculation baseline.
+`livePresentationCancellationAndStrictCompletion` checks the old paired display
+while calculation is queued, Strict completion after commit/paint/slack, and clear
+while a calculation is in flight. `livePresentationKeepsNamedSourcesIndependent`
+checks per-source latest slots, source arrival order and exact source-local values.
+It also checks fair resumes when Ordered and LatestOnly sources are mixed.
+`guiOrderedWaitsForStrictPaint` covers queued and already-running Strict frames
+with Live OFF/ON, checks their frame identity at paint completion, and rejects a
+second GUI Ordered admission while the single pending slot is occupied.
+`deferredGuiOrderedCancelsSafely` covers clear, source re-registration, shutdown
+and destruction while that GUI successor is deferred, including resume after clear.
+The invalid-range Histogram regression also exercises the worker path. These
+software workloads do not establish camera or full consumer-app acceptance. For hardware
+acceptance, repeat with a high-FPS camera, representative ROI sizes and multiple
+Live tools, recording ingress Pending/Skipped/Coalesced, separate Live CPU timing,
+and interaction latency with monitor pacing both ON and OFF.
 
 - Interactive context actions start Static. `--scenario measurement --seed-rois`
   starts the same harness and seeds two native Rectangle ROIs plus R1 Histogram,

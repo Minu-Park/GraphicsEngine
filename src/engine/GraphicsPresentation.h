@@ -33,13 +33,17 @@ enum class GraphicsPresentationPolicy
 {
     /**
      * Every admitted frame is applied. A non-GUI caller waits until the
-     * corresponding paint/render completes; a GUI-thread caller applies
+     * corresponding paint/render completes. With Live analysis enabled this
+     * includes paired analysis and adaptive UI slack; worker callers share the
+     * bounded non-coalescing FIFO with Ordered. A GUI-thread caller applies
      * directly and returns without blocking its own event loop.
      */
     Strict,
     /** Keep one pending frame and replace it with the newest input. */
     LatestOnly,
-    /** Keep one pending frame, preserve FIFO order, and block when it is full. */
+    /** Keep one pending frame and preserve FIFO order. Workers block while full.
+     *  GUI calls defer behind Strict/active presentation and return false if that slot is full.
+     */
     Ordered
 };
 
@@ -112,7 +116,7 @@ struct GraphicsPresentationStats
  * ingress.
  *
  * `onApplied` is a GUI-thread adapter
- * hook for host-owned side outputs; it runs after the primary setter has been
+ * hook for host-owned side outputs; it runs after the primary setter and paired Live results have been
  * applied (or intentionally skipped for a hidden target) and before strict
  * presentation completion is acknowledged. `routeToken` is optional; when
  * present, GraphicsEngine rejects the frame if its producer generation has

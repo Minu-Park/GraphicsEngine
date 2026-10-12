@@ -168,7 +168,10 @@ public:
      * @note LatestOnly keeps one pending frame per source and presents
      *       sources in the order they became pending, so a fast source cannot
      *       starve another. A GUI-thread Ordered call first applies frames
-     *       already queued by workers, preserving FIFO order.
+     *       already queued by workers, preserving FIFO order. Behind a Strict
+     *       frame or active presentation cycle, it returns after bounded queue
+     *       admission and applies later. If the pending slot is full it returns
+     *       false without consuming the input; the caller may retry.
      */
     bool submitPresentation(
         GraphicsPresentationFrame&& frame,
@@ -181,6 +184,14 @@ public:
     void resetPresentationStats();
     /** @brief Enables optional CPU timing; GUI thread only, disabled by default. */
     void setDiagnosticsEnabled(bool enabled);
+
+    /** @brief Sets an optional Live presentation cap (0 = adaptive only, default; 1..1000 Hz).
+     *  GUI thread only. Streaming Live analysis and its frame commit together.
+     *  Explicit GUI setters, Refresh, Live activation and ROI edits remain immediate.
+     */
+    void setLiveAnalysisMaxHz(int maxHz);
+    /** @brief Returns the configured automatic Live calculation cap. */
+    [[nodiscard]] int liveAnalysisMaxHz() const noexcept { return m_liveAnalysisMaxHz; }
     /** @brief Samples CPU payload metadata and bounded timing; empty when disabled. GUI thread only.
      * @note Excludes GPU memory, allocator overhead, image staging, and transient peaks.
      */
@@ -387,7 +398,8 @@ private:
     void endLongTask();
     void applyPresentation(
         GraphicsPresentationFrame&& frame,
-        const std::shared_ptr<GraphicsPresentationWaiter>& waiter = nullptr);
+        const std::shared_ptr<GraphicsPresentationWaiter>& waiter = nullptr,
+        bool allowAsync = true);
     /**
      * @brief Applies one admitted frame on the GUI thread.
      * @return `true` when the payload was applied to the visible view, which
@@ -494,6 +506,8 @@ private:
     void handleLiveRegionChanged(AnalysisRegion region);
     void handleLiveRegionRemoved(const AnalysisRegionKey& regionKey);
     void refreshLiveAnalysisForSource(const QString& sourceId);
+    /** @brief Calculates dirty bindings from current sources after the coalescing interval. */
+    void flushLiveAnalysis();
     void refreshLiveAnalysisAvailability();
     void clearLiveAnalysisBindings();
     void invalidateLiveSource(const QString& sourceId);
@@ -505,6 +519,12 @@ private:
     [[nodiscard]] const GraphicsFrame* sourceProvenanceFrame(const QString& resourceId) const noexcept;
     [[nodiscard]] bool liveBindingAvailable(const LiveAnalysisBinding& binding) const;
     void recalculateLiveBinding(LiveAnalysisBinding& binding);
+    /** @brief Updates one existing Live view without retaining a history record. */
+    void applyLiveAnalysisData(LiveAnalysisBinding& binding, AnalysisRequest request,
+                              AnalysisData data, std::uint64_t generation);
+    /** @brief Computes an owned snapshot without accessing engine or widget state. */
+    static AnalysisData calculateSnapshotAnalysisData(const MeasurementSnapshot& snapshot,
+        AnalysisRequest& request, GraphicsLengthDisplayUnit lengthUnit, bool liveRecalculation);
     /**
      * @brief Rebuilds a Histogram from the same accepted source after bin editing.
      * @param resultId Published result whose source provenance must still match.
@@ -549,6 +569,7 @@ private:
 
     struct LiveAnalysisBinding
     {
+        QUuid bindingId = QUuid::createUuid();
         AnalysisRequest request;
         AnalysisRequest displayedRequest;
         QString sourceId;
@@ -565,6 +586,7 @@ private:
         std::uint64_t displayedGeneration = 0;
         bool fieldUnavailable = false;
         bool live = false;
+        bool refreshPending = false;
     };
     struct LiveBindingEpochs
     {
@@ -658,6 +680,56 @@ private:
     QString m_imageSourcePixelText;
     QHash<QString, std::uint64_t> m_measurementGenerations;
     QVector<LiveAnalysisBinding> m_liveAnalysisBindings;
+    int m_liveAnalysisMaxHz = 0;
+    struct LiveCalculation
+    {
+        QUuid bindingId;
+        QString resourceId;
+        AnalysisRequest request;
+        std::optional<AnalysisData> data;
+        quint64 cpuWallUs = 0;
+        quint64 diagnosticEpoch = 0;
+    };
+    struct LivePresentationWork
+    {
+        GraphicsPresentationFrame frame;
+        std::shared_ptr<GraphicsFrame> root;
+        std::shared_ptr<GraphicsPresentationWaiter> waiter;
+        std::uint64_t ingressGeneration = 0;
+        std::uint64_t epoch = 0;
+        std::uint64_t revision = 0;
+        std::uint64_t serial = 0;
+        quint64 diagnosticEpoch = 0;
+        QElapsedTimer elapsed;
+        bool applied = false;
+        bool hadLiveAnalysis = false;
+    };
+    /** @brief Starts paired presentation or a Strict paint barrier; only Live work uses a worker. */
+    bool startLivePresentation(GraphicsPresentationFrame& frame,
+                               const std::shared_ptr<GraphicsPresentationWaiter>& waiter);
+    void calculateLivePresentation();
+    /** @brief Copies affected binding requests and resolves their incoming resource IDs. */
+    [[nodiscard]] QVector<LiveCalculation> liveCalculationsForFrame(
+        const GraphicsPresentationFrame& frame, const GraphicsFrame& root) const;
+    /** @brief Rejects obsolete worker output or commits the paired image and results. */
+    void finishLivePresentationCalculation(QVector<LiveCalculation> jobs);
+    /** @brief Releases the active cycle and its Strict waiter, then wakes bounded ingress. */
+    void finishLivePresentation(bool accepted);
+    /** @brief Resumes the existing bounded ingress after computation, paint and UI slack. */
+    void resumePresentationIngress();
+    std::optional<LivePresentationWork> m_livePresentationWork;
+    std::uint64_t m_livePresentationEpoch = 0;
+    std::uint64_t m_livePresentationRevision = 0;
+    std::uint64_t m_livePresentationSerial = 0;
+    bool m_livePresentationCommitting = false;
+    /// Nonempty while assembling one named source; retained sources keep their generations.
+    QString m_sourceFrameUpdatePrefix;
+    QTimer* m_livePresentationResumeTimer = nullptr;
+    GraphicsDiagnosticTiming m_diagnosticLivePresentation;
+    qint64 m_livePresentationLastCostUs = 0;
+    int m_livePresentationDelayMs = 0;
+    QThreadPool m_liveAnalysisPool;
+    QFutureWatcher<QVector<LiveCalculation>> m_liveAnalysisWatcher;
     QHash<QString, std::uint64_t> m_liveSourceEpochs;
     QHash<AnalysisRegionKey, std::uint64_t> m_liveRegionEpochs;
     QHash<QUuid, LiveBindingEpochs> m_queuedResultEpochs;
@@ -701,7 +773,12 @@ private:
 
     mutable std::mutex m_presentationMutex;
     mutable std::condition_variable m_presentationQueueChanged;
-    std::deque<GraphicsPresentationFrame> m_orderedPresentations;
+    struct PendingPresentation
+    {
+        GraphicsPresentationFrame frame;
+        std::shared_ptr<GraphicsPresentationWaiter> waiter;
+    };
+    std::deque<PendingPresentation> m_orderedPresentations;
     /** One pending LatestOnly frame per source key. */
     std::unordered_map<std::string, GraphicsPresentationFrame> m_latestPresentations;
     /**
@@ -713,10 +790,19 @@ private:
     // handler, so a queued wake event always exists while the flag is set.
     bool m_orderedPresentationEventPosted = false;
     bool m_latestPresentationEventPosted = false;
+    /** GUI pipeline pause, read/written under m_presentationMutex. */
+    bool m_presentationPaused = false;
+    bool m_preferLatestWake = false;
     std::uint64_t m_presentationGeneration = 0;
     GraphicsPresentationStats m_presentationStats;
     bool m_diagnosticsEnabled = false;
     GraphicsDiagnosticTiming m_diagnosticApply;
+    GraphicsDiagnosticTiming m_diagnosticLiveAnalysis;
+    GraphicsDiagnosticTiming m_diagnosticLiveAnalysisGui;
+    quint64 m_liveAnalysisRequests = 0;
+    quint64 m_liveAnalysisSkipped = 0;
+    quint64 m_diagnosticEpoch = 0;
+    std::uint64_t m_liveFrameCoalescedBaseline = 0;
 
     std::unordered_set<GraphicsPresentationWaiter*> m_activePresentationWaiters;
     bool m_presentationShuttingDown = false;
