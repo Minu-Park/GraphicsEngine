@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Expose stable source-qualified Live plot/Measure binding observations and an exact binding command shared by GUI controls; preserve immutable result identities and reject removed or unavailable bindings. Expose the existing detailed-capture switch alongside diagnostic snapshots.
+
 - Show automatic pixel grids at 8 logical viewport pixels per cell and compact source values at 40 pixels when text fits. Read native Mono8/16/32/float and RGB/BGR(A) codes independently of display mapping, show Range fields in the selected unit, and suppress labels while a displayed native tile belongs to an older source revision.
 - Keep pixel-value labels readable on transparent image cells by choosing contrast from the displayed alpha composite.
 - Publish newly created Rectangle ROI geometry once after committing its requested dimensions and rotation; clear active resource identity with the scene; reject invalid public VTK geometry inputs without throwing or altering the scene; bound ROI drag-release indices.

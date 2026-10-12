@@ -1,5 +1,14 @@
 # GraphicsEngine Structure
 
+Live analysis observations are owned by `GraphicsEngine::liveAnalysisBindings()`.
+Each existing plot or Measure row has a source-qualified binding UUID that
+survives sample refresh and row-index shifts, but expires when removed. It is
+separate from immutable analysis-result identity. `setLiveAnalysisBinding()` is
+the shared GUI/consumer command; missing or unavailable source/ROI/field targets
+are refused without creating a view or result record. Detailed diagnostic state
+remains opt-in, with empty snapshots while disabled. The existing optional Hz
+cap remains a GUI-thread command over adaptive pacing, not a new ingress policy.
+
 ## Purpose
 
 GraphicsEngine owns visualization and analysis of one accepted `GraphicsFrame`. Display modes are views of that frame, not separate data. Analysis tools measure the frame's components and fields. It does not discover devices, decode vendor SDK buffers, install a global theme, or own a consumer's session lifecycle.

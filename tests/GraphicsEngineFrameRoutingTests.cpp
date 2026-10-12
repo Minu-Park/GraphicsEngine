@@ -208,6 +208,7 @@ private slots:
     void analysisResultRetainsSnapshotAfterReplacementAndClear();
     void liveFullImageMeasurementUsesCurrentGeometryWithoutGrowingResultHistory();
     void liveHistogramRetainsBindingAcrossAllInvalidRangeFrames();
+    void publicLiveBindingsRejectSourceRoiAndFieldInvalidation();
     void destroyingEngineWithLivePlotsAndMeasureRowsDisconnectsChildCallbacks();
     void first3DTransitionsReusePreinitializedRenderChild();
 };
@@ -2560,6 +2561,40 @@ void GraphicsEngineFrameRoutingTests::liveFullImageMeasurementUsesCurrentGeometr
     QCOMPARE(engine.m_analysisResultStore.size(), 1);
 }
 
+void GraphicsEngineFrameRoutingTests::publicLiveBindingsRejectSourceRoiAndFieldInvalidation()
+{
+    GraphicsEngine engine;
+    QImage pixels(8, 8, QImage::Format_Grayscale8); pixels.fill(10);
+    GraphicsFrame image; image.addImage("image", graphicsImageFromQImage(pixels)); engine.setFrame(image);
+    AnalysisRegion geometry; geometry.shape = AnalysisRegionShape::Rectangle;
+    geometry.center = QPointF(3.5, 3.5); geometry.width = geometry.height = 4;
+    const auto roi = engine.createRoi("image", geometry); QCOMPARE(roi.error, RoiError::None); QVERIFY(roi.record);
+    AnalysisRequest request; request.mode = AnalysisMode::Histogram; request.region = roi.record->region;
+    engine.showAnalysisFromRequest(request); QTRY_COMPARE(engine.liveAnalysisBindings().size(), 1);
+    const auto roiBinding = QUuid(engine.liveAnalysisBindings().first().toObject().value("bindingId").toString());
+    QVERIFY(engine.setLiveAnalysisBinding(roiBinding, true));
+    QCOMPARE(engine.removeRoi("image", roi.record->id).error, RoiError::None);
+    QVERIFY(!engine.setLiveAnalysisBinding(roiBinding, true));
+    engine.clearAnalysisResults();
+    request.region = geometry; request.region.sourceId = "image";
+    engine.showAnalysisFromRequest(request); QTRY_COMPARE(engine.liveAnalysisBindings().size(), 1);
+    const auto sourceBinding = QUuid(engine.liveAnalysisBindings().first().toObject().value("bindingId").toString());
+    QVERIFY(engine.setLiveAnalysisBinding(sourceBinding, true));
+    QVERIFY(engine.setSources({{0U, "image", "Image"}}));
+    QVERIFY(!engine.setLiveAnalysisBinding(sourceBinding, true));
+    engine.clearAnalysisResults();
+    GraphicsEngine fieldEngine;
+    fieldEngine.setFrame(rangeFrameWith(makeRange()));
+    request.sourceKind = AnalysisSourceKind::RangeFrame; request.rangeChannel = RangeFrameChannel::Range;
+    request.region.sourceId = "range"; request.region.center = QPointF(0.5, 0.5); request.region.width = request.region.height = 2;
+    fieldEngine.showAnalysisFromRequest(request); QTRY_COMPARE(fieldEngine.liveAnalysisBindings().size(), 1);
+    const auto fieldBinding = QUuid(fieldEngine.liveAnalysisBindings().first().toObject().value("bindingId").toString());
+    QVERIFY(fieldEngine.setLiveAnalysisBinding(fieldBinding, true));
+    RangeFrame replacement = makeRange(); replacement.rangeField.id = "replacement-range";
+    fieldEngine.setFrame(rangeFrameWith(std::move(replacement)));
+    QVERIFY(!fieldEngine.setLiveAnalysisBinding(fieldBinding, true));
+}
+
 void GraphicsEngineFrameRoutingTests::liveHistogramRetainsBindingAcrossAllInvalidRangeFrames()
 {
     GraphicsEngine engine;
@@ -2587,6 +2622,10 @@ void GraphicsEngineFrameRoutingTests::liveHistogramRetainsBindingAcrossAllInvali
     QVERIFY(engine.m_liveAnalysisBindings.front().live);
     QVERIFY(!plot->analysisData().series.isEmpty());
 
+    const auto bindingId = engine.liveAnalysisBindings().first().toObject().value("bindingId").toString();
+    QVERIFY(engine.liveAnalysisBindings().first().toObject().value("available").toBool());
+    QVERIFY(!engine.setLiveAnalysisBinding(QUuid::createUuid(), true));
+
     RangeFrame invalid = makeRange();
     std::fill(invalid.zValues.begin(), invalid.zValues.end(), std::numeric_limits<float>::quiet_NaN());
     GraphicsPresentationFrame invalidInput;
@@ -2595,6 +2634,8 @@ void GraphicsEngineFrameRoutingTests::liveHistogramRetainsBindingAcrossAllInvali
     QVERIFY(engine.submitPresentation(std::move(invalidInput), GraphicsPresentationPolicy::LatestOnly));
     QVERIFY(engine.m_liveAnalysisBindings.front().live);
     QTRY_VERIFY(plot->analysisData().series.isEmpty());
+    QCOMPARE(engine.liveAnalysisBindings().first().toObject().value("bindingId").toString(), bindingId);
+    QVERIFY(engine.liveAnalysisBindings().first().toObject().value("live").toBool());
     QVERIFY(!plot->analysisData().statistics.isEmpty());
     QCOMPARE(plot->analysisData().statistics.front().count, std::uint64_t(0));
     QCOMPARE(engine.m_analysisResultStore.size(), 1);
@@ -2607,6 +2648,13 @@ void GraphicsEngineFrameRoutingTests::liveHistogramRetainsBindingAcrossAllInvali
     QVERIFY(engine.m_liveAnalysisBindings.front().live);
     QTRY_VERIFY(!plot->analysisData().series.isEmpty());
     QCOMPARE(engine.m_analysisResultStore.size(), 1);
+    QCOMPARE(engine.liveAnalysisBindings().first().toObject().value("bindingId").toString(), bindingId);
+    QVERIFY(engine.setLiveAnalysisBinding(QUuid(bindingId), false));
+    QVERIFY(!liveToggle->isChecked());
+    QVERIFY(engine.setLiveAnalysisBinding(QUuid(bindingId), true));
+    QVERIFY(liveToggle->isChecked());
+    engine.clearData();
+    QVERIFY(!engine.setLiveAnalysisBinding(QUuid(bindingId), true));
 }
 
 void GraphicsEngineFrameRoutingTests::destroyingEngineWithLivePlotsAndMeasureRowsDisconnectsChildCallbacks()
