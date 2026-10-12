@@ -482,6 +482,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             GraphicsEngine::GraphicsEngine
             Qt6::Test
+            Qt6::Concurrent
             Qt6::OpenGLWidgets
             VTK::CommonCore
             VTK::CommonDataModel
