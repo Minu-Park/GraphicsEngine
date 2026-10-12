@@ -128,6 +128,10 @@ class GraphicsEngineFrameRoutingTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void guiOrderedWaitsForStrictPaint_data();
+    void guiOrderedWaitsForStrictPaint();
+    void deferredGuiOrderedCancelsSafely_data();
+    void deferredGuiOrderedCancelsSafely();
     void liveAdaptivePresentationKeepsUiResponsive();
     void livePresentationCancellationAndStrictCompletion();
     void livePresentationKeepsNamedSourcesIndependent();
@@ -1183,6 +1187,206 @@ void GraphicsEngineFrameRoutingTests::presentationStatsAccountForEveryOutcome()
 
 // GE-38: a GUI-thread Ordered submission applies frames that workers queued
 // earlier before its own frame.
+void GraphicsEngineFrameRoutingTests::guiOrderedWaitsForStrictPaint_data()
+{
+    QTest::addColumn<bool>("live");
+    QTest::addColumn<bool>("alreadyRunning");
+    QTest::newRow("static-queued") << false << false;
+    QTest::newRow("static-paint-pending") << false << true;
+    QTest::newRow("live-queued") << true << false;
+    QTest::newRow("live-computing") << true << true;
+}
+
+void GraphicsEngineFrameRoutingTests::guiOrderedWaitsForStrictPaint()
+{
+    QFETCH(bool, live);
+    QFETCH(bool, alreadyRunning);
+    GraphicsEngine engine;
+    engine.resize(700, 500);
+    engine.show();
+    const auto frame = [](std::uint64_t index)
+    {
+        QImage pixels(32, 32, QImage::Format_Grayscale8);
+        pixels.fill(static_cast<int>(index));
+        GraphicsFrame root;
+        root.addImage("image", graphicsImageFromQImage(pixels));
+        root.metadata.frameIndex = index;
+        return root;
+    };
+    engine.setFrame(frame(0));
+    QTest::qWait(50);
+    QPointer<PlotViewWidget> plot;
+    QFuture<void> blocker;
+    if (live)
+    {
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        request.region.width = request.region.height = 32;
+        request.region.center = QPointF(15.5, 15.5);
+        engine.showAnalysisFromRequest(request);
+        QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 1);
+        plot = engine.m_liveAnalysisBindings.front().plot;
+        engine.handleLivePlotModeRequested(plot, true);
+        blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
+    }
+    QVector<std::uint64_t> applied;
+    std::uint64_t strictPaintFrame = 0;
+    std::atomic<bool> done{false}, accepted{false};
+    GraphicsPresentationFrame strict;
+    strict.payload = frame(11);
+    strict.onApplied = [&]()
+    {
+        applied.push_back(engine.currentFrame().metadata.frameIndex);
+        if (plot) QCOMPARE(plot->analysisData().statistics.front().mean, 11.0);
+        engine.whenPresentationFinished([&]()
+        {
+            strictPaintFrame = engine.currentFrame().metadata.frameIndex;
+            QCOMPARE(strictPaintFrame, std::uint64_t(11));
+            QVERIFY(!done.load());
+        });
+    };
+    std::thread producer([&]()
+    {
+        accepted = engine.submitPresentation(std::move(strict), GraphicsPresentationPolicy::Strict);
+        done = true;
+    });
+    auto join = qScopeGuard([&]() { engine.beginPresentationShutdown(); producer.join(); });
+    QElapsedTimer timeout;
+    timeout.start();
+    while (engine.presentationStats().queueDepth == 0 && timeout.elapsed() < 5000)
+        QTest::qSleep(1); // Do not drain the GUI before the Ordered submission.
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1));
+    if (alreadyRunning)
+    {
+        // Deliver the engine wake only, leaving its child paint/worker completion queued.
+        QCoreApplication::sendPostedEvents(&engine);
+        QVERIFY(engine.m_livePresentationWork);
+        QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(0));
+    }
+    GraphicsPresentationFrame ordered;
+    ordered.payload = frame(22);
+    ordered.onApplied = [&]()
+    {
+        QCOMPARE(strictPaintFrame, std::uint64_t(11));
+        applied.push_back(engine.currentFrame().metadata.frameIndex);
+        if (plot) QCOMPARE(plot->analysisData().statistics.front().mean, 22.0);
+    };
+    QVERIFY(engine.submitPresentation(std::move(ordered), GraphicsPresentationPolicy::Ordered));
+    QCOMPARE(engine.currentFrame().metadata.frameIndex, live ? std::uint64_t(0) : std::uint64_t(11));
+    QVERIFY(!done.load());
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1));
+    // Repeated GUI calls cannot grow a queue, discard frame 22 or block this thread.
+    GraphicsPresentationFrame rejected;
+    rejected.payload = frame(33);
+    QVERIFY(!engine.submitPresentation(std::move(rejected), GraphicsPresentationPolicy::Ordered));
+    QVERIFY(rejected.payload.isValid());
+    QCOMPARE(rejected.payload.metadata.frameIndex, std::uint64_t(33));
+    QCOMPARE(engine.presentationStats().input, std::uint64_t(2));
+    QCOMPARE(engine.presentationStats().maxQueueDepth, std::uint64_t(1));
+    QTRY_VERIFY(done.load());
+    QVERIFY(accepted.load());
+    QTRY_COMPARE(applied, QVector<std::uint64_t>({11, 22}));
+    QTRY_COMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(22));
+    QTRY_VERIFY(!engine.m_livePresentationWork);
+    QCOMPARE(strictPaintFrame, std::uint64_t(11));
+    QVERIFY(accountsEveryInput(engine.presentationStats()));
+    qInfo() << "Strict/GUI Ordered: live=" << live << "alreadyRunning=" << alreadyRunning
+            << "strictPaintFrame=" << strictPaintFrame << "applied=" << applied;
+}
+
+void GraphicsEngineFrameRoutingTests::deferredGuiOrderedCancelsSafely_data()
+{
+    QTest::addColumn<bool>("live");
+    QTest::addColumn<QString>("action");
+    for (const bool live : {false, true})
+        for (const auto action : {"clear", "sources", "shutdown", "destroy", "hook-clear", "hide-hook-clear"})
+            QTest::newRow(qPrintable(QString(live ? "live-" : "static-") + action))
+                << live << QString::fromLatin1(action);
+}
+
+void GraphicsEngineFrameRoutingTests::deferredGuiOrderedCancelsSafely()
+{
+    QFETCH(bool, live);
+    QFETCH(QString, action);
+    auto engine = std::make_unique<GraphicsEngine>();
+    engine->resize(700, 500);
+    engine->show();
+    const auto frame = [](std::uint64_t index)
+    {
+        QImage pixels(32, 32, QImage::Format_Grayscale8);
+        pixels.fill(static_cast<int>(index));
+        GraphicsFrame root;
+        root.addImage("image", graphicsImageFromQImage(pixels));
+        root.metadata.frameIndex = index;
+        return root;
+    };
+    engine->setFrame(frame(0));
+    QTest::qWait(50);
+    QFuture<void> blocker;
+    if (live)
+    {
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        request.region.width = request.region.height = 32;
+        request.region.center = QPointF(15.5, 15.5);
+        engine->showAnalysisFromRequest(request);
+        QTRY_COMPARE(engine->m_liveAnalysisBindings.size(), 1);
+        engine->handleLivePlotModeRequested(engine->m_liveAnalysisBindings.front().plot, true);
+        blocker = QtConcurrent::run(&engine->m_liveAnalysisPool, [] { QThread::msleep(100); });
+    }
+    std::atomic<bool> done{false}, accepted{true};
+    bool guiApplied = false;
+    std::thread producer([&, target = engine.get()]()
+    {
+        GraphicsPresentationFrame strict;
+        strict.payload = frame(11);
+        if (action.endsWith("hook-clear"))
+            strict.onApplied = [target]() { target->clearData(); };
+        accepted = target->submitPresentation(std::move(strict), GraphicsPresentationPolicy::Strict);
+        done = true;
+    });
+    auto join = qScopeGuard([&]()
+    { if (engine) engine->beginPresentationShutdown(); producer.join(); });
+    QElapsedTimer timeout;
+    timeout.start();
+    while (engine->presentationStats().queueDepth == 0 && timeout.elapsed() < 5000)
+        QTest::qSleep(1);
+    QCOMPARE(engine->presentationStats().queueDepth, std::uint64_t(1));
+    GraphicsPresentationFrame ordered;
+    ordered.payload = frame(22);
+    ordered.onApplied = [&]() { guiApplied = true; };
+    QVERIFY(engine->submitPresentation(std::move(ordered), GraphicsPresentationPolicy::Ordered));
+    if (!action.endsWith("hook-clear"))
+        QCOMPARE(engine->presentationStats().queueDepth, std::uint64_t(1));
+    QVERIFY(!guiApplied);
+    if (action == "clear") engine->clearData();
+    else if (action == "sources") QVERIFY(engine->setSources({{0, "replacement", "Replacement"}}));
+    else if (action == "shutdown") engine->beginPresentationShutdown();
+    else if (action == "destroy") engine.reset();
+    else if (action == "hide-hook-clear" && live) engine->hide();
+    QTRY_VERIFY(done.load());
+    QVERIFY(!accepted.load());
+    if (engine)
+    {
+        QTRY_VERIFY(!engine->m_livePresentationWork);
+        QCOMPARE(engine->presentationStats().queueDepth, std::uint64_t(0));
+        QVERIFY(accountsEveryInput(engine->presentationStats()));
+        if (action != "shutdown") QVERIFY(!engine->currentFrame().isValid());
+        if (action == "clear" || action.endsWith("hook-clear"))
+        {
+            engine->show();
+            GraphicsPresentationFrame next;
+            next.payload = frame(44);
+            QVERIFY(engine->submitPresentation(std::move(next), GraphicsPresentationPolicy::Ordered));
+            QTRY_COMPARE(engine->currentFrame().metadata.frameIndex, std::uint64_t(44));
+        }
+    }
+    QTest::qWait(30); // Cancelled paint callbacks cannot resurrect the deferred GUI frame.
+    QVERIFY(!guiApplied);
+}
+
 void GraphicsEngineFrameRoutingTests::guiOrderedSubmissionKeepsFifoOrder()
 {
     GraphicsEngine engine;

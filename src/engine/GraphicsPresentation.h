@@ -41,7 +41,9 @@ enum class GraphicsPresentationPolicy
     Strict,
     /** Keep one pending frame and replace it with the newest input. */
     LatestOnly,
-    /** Keep one pending frame, preserve FIFO order, and block when it is full. */
+    /** Keep one pending frame and preserve FIFO order. Workers block while full.
+     *  GUI calls defer behind Strict/active presentation and return false if that slot is full.
+     */
     Ordered
 };
 

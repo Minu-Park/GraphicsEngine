@@ -71,13 +71,23 @@ ordinary presentation path. `setLiveAnalysisMaxHz()` optionally caps this comple
 cycle: 0 (the default) uses adaptive pacing only; 1..1000 Hz adds a minimum cycle
 period. It does not impose a default 30 Hz analysis limit or change monitor pacing.
 
-Explicit GUI setters and GUI Strict/Ordered submissions retain synchronous,
+Explicit GUI setters and GUI Strict submissions retain synchronous,
 immediate behavior and supersede any obsolete worker batch. Explicit Refresh,
 Live activation, Histogram bin edits and ROI edits use the current accepted frame.
 These one-shot actions can still block the GUI for large analyses. Stream producers
 use presentation admission. Numeric algorithms, Static results and immutable
 history are unchanged. GUI conversion, view updates and painting remain on the GUI
 thread and still need representative hardware/renderer responsiveness measurement.
+
+GUI Ordered submissions preserve an older Strict frame until its own paint/render
+completion. They reserve the existing pending FIFO slot and return after admission;
+they do not block the GUI or grow another queue. If that slot is already occupied
+while presentation is paused, submission returns false without counting an admitted
+input, leaving the payload available for retry. Pure Ordered backlog draining still
+applies synchronously when no Strict/presentation barrier exists. Worker Strict
+uses the same paint barrier with Live OFF, without dispatching an empty worker job
+or applying adaptive Live slack. Clear and source re-registration release committed
+paint barriers as cancelled; late callbacks cannot apply a deferred successor.
 
 ```text
 producer-owned SDK buffer
@@ -98,7 +108,7 @@ The ingress is the concurrency authority for live data:
 
 - Ordered keeps one pending frame, preserves FIFO order, and blocks a worker while full.
 - LatestOnly keeps one pending frame per source, replaces it with that source's newest frame, and presents sources in the order they became pending, so a fast source cannot starve another.
-- A GUI-thread Ordered call first applies frames already queued by workers, preserving FIFO order.
+- A GUI-thread Ordered call preserves earlier worker order. Behind Strict or an active presentation it admits to the same one-slot FIFO and defers until completion; a full slot returns false without blocking or counting admission. Other Ordered backlog draining remains synchronous.
 - `GraphicsPresentationStats` records exactly one outcome per admitted input: `presented`, `skipped` (hidden target or rejected payload), `coalesced`, `staleDiscarded`, or `cancelled` (dropped by clear, re-registration, or shutdown).
 - Every non-presented ingress outcome logs its reason, source, sequence, frame ID and resource counts. Derived point-cloud losses log their generation separately. `GraphicsFrame::validationFailureReason()` describes invalid resource/ID/registration contracts without coupling the payload to Qt logging; consuming boundaries emit the reason. These diagnostics do not change admission or completion policy.
 - Worker-thread `setFrame()` uses Strict ingress and worker-thread `clearData()` schedules `enqueuePresentationClear()`; neither blocks on a queued GUI call. Destruction waits for worker ingress calls already in flight.
