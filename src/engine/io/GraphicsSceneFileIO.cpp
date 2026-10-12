@@ -454,7 +454,7 @@ bool writeFrameMetadata(QDataStream& stream, const GraphicsFrameMetadata& metada
     return writeString(stream, metadata.sourceName)
         && writeString(stream, metadata.cohortId)
         && writeString(stream, metadata.frameId)
-        && (stream << metadata.frameIndex, stream.status() == QDataStream::Ok);
+        && (stream << static_cast<quint64>(metadata.frameIndex), stream.status() == QDataStream::Ok);
 }
 
 bool readFrameMetadata(QDataStream& stream, GraphicsFrameMetadata& metadata)
@@ -465,8 +465,16 @@ bool readFrameMetadata(QDataStream& stream, GraphicsFrameMetadata& metadata)
     {
         return false;
     }
-    stream >> metadata.frameIndex;
-    return stream.status() == QDataStream::Ok;
+    // uint64_t is unsigned long on LP64, which does not match QDataStream's
+    // quint64 (unsigned long long). The on-disk field stays 64 bits.
+    quint64 frameIndex = 0;
+    stream >> frameIndex;
+    if (stream.status() != QDataStream::Ok)
+    {
+        return false;
+    }
+    metadata.frameIndex = static_cast<std::uint64_t>(frameIndex);
+    return true;
 }
 
 bool writeResourceDescriptor(QDataStream& stream, const GraphicsResourceDescriptor& descriptor)
@@ -518,7 +526,7 @@ bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)
            << static_cast<qint32>(image.sourceFormat)
            << static_cast<quint8>(image.pixelFormat)
            << static_cast<quint8>(image.bitAlignment)
-           << image.frameSequence;
+           << static_cast<quint64>(image.frameSequence);
     return stream.status() == QDataStream::Ok && writeBlob(stream, payload, kMaxBlobBytes);
 }
 
@@ -531,9 +539,10 @@ bool readGraphicsImage(QDataStream& stream, GraphicsImage& image)
     qint32 sourceFormat = 0;
     quint8 pixelFormat = 0;
     quint8 bitAlignment = 0;
+    quint64 frameSequence = 0;
     QByteArray payload;
     stream >> width >> height >> stride >> bitsPerPixel >> image.declaredMonoSourceBits
-           >> sourceFormat >> pixelFormat >> bitAlignment >> image.frameSequence;
+           >> sourceFormat >> pixelFormat >> bitAlignment >> frameSequence;
     if (stream.status() != QDataStream::Ok
         || !readBlob(stream, payload, kMaxBlobBytes)
         || pixelFormat >= GraphicsImagePixelFormatTable::kFormatCount
@@ -557,6 +566,7 @@ bool readGraphicsImage(QDataStream& stream, GraphicsImage& image)
     image.sourceFormat = sourceFormat;
     image.pixelFormat = static_cast<GraphicsImagePixelFormat>(pixelFormat);
     image.bitAlignment = static_cast<GraphicsImageBitAlignment>(bitAlignment);
+    image.frameSequence = static_cast<std::uint64_t>(frameSequence);
     return image.isValid();
 }
 
