@@ -184,6 +184,8 @@ public:
     void resetPresentationStats();
     /** @brief Enables optional CPU timing; GUI thread only, disabled by default. */
     void setDiagnosticsEnabled(bool enabled);
+    /** @brief Returns the existing detailed-capture switch; GUI thread only. */
+    [[nodiscard]] bool diagnosticsEnabled() const noexcept { return m_diagnosticsEnabled; }
 
     /** @brief Sets an optional Live presentation cap (0 = adaptive only, default; 1..1000 Hz).
      *  GUI thread only. Streaming Live analysis and its frame commit together.
@@ -192,6 +194,10 @@ public:
     void setLiveAnalysisMaxHz(int maxHz);
     /** @brief Returns the configured automatic Live calculation cap. */
     [[nodiscard]] int liveAnalysisMaxHz() const noexcept { return m_liveAnalysisMaxHz; }
+    /** @brief Copies source-qualified plot/Measure binding state; GUI thread only. IDs survive Live refresh, not removal. */
+    [[nodiscard]] QJsonArray liveAnalysisBindings() const;
+    /** @brief Changes an exact existing binding through the same command as GUI controls. Returns false for missing/unavailable bindings. */
+    bool setLiveAnalysisBinding(const QUuid& bindingId, bool live);
     /** @brief Samples CPU payload metadata and bounded timing; empty when disabled. GUI thread only.
      * @note Excludes GPU memory, allocator overhead, image staging, and transient peaks.
      */

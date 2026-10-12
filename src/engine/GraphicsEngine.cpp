@@ -4033,7 +4033,6 @@ void GraphicsEngine::handleAnalysisPresented(AnalysisResultPtr result, QWidget* 
 
 void GraphicsEngine::handleLivePlotModeRequested(PlotViewWidget* const plot, const bool live)
 {
-    ++m_livePresentationRevision;
     auto it = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
                            [plot](const LiveAnalysisBinding& binding) { return binding.plot == plot; });
     if (it == m_liveAnalysisBindings.end() || !liveBindingAvailable(*it))
@@ -4044,17 +4043,11 @@ void GraphicsEngine::handleLivePlotModeRequested(PlotViewWidget* const plot, con
         }
         return;
     }
-    it->live = live;
-    plot->setLiveControlState(live, true);
-    if (live)
-    {
-        recalculateLiveBinding(*it);
-    }
+    setLiveAnalysisBinding(it->bindingId, live);
 }
 
 void GraphicsEngine::handleLiveStatisticsModeRequested(const int row, const bool live)
 {
-    ++m_livePresentationRevision;
     auto it = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
                            [row](const LiveAnalysisBinding& binding)
                            { return binding.statisticsRow == row; });
@@ -4063,12 +4056,47 @@ void GraphicsEngine::handleLiveStatisticsModeRequested(const int row, const bool
         m_analysisPanelManager->setStatisticsLiveModeState(row, false, false);
         return;
     }
-    it->live = live;
-    m_analysisPanelManager->setStatisticsLiveModeState(row, live, true);
-    if (live)
+    setLiveAnalysisBinding(it->bindingId, live);
+}
+
+QJsonArray GraphicsEngine::liveAnalysisBindings() const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    QJsonArray copied;
+    for (const auto& binding : m_liveAnalysisBindings)
     {
-        recalculateLiveBinding(*it);
+        if (binding.statisticsRow < 0 && binding.plot.isNull()) continue;
+        const auto mode = binding.statisticsRow >= 0 ? QStringLiteral("measure")
+            : binding.request.mode == AnalysisMode::Histogram ? QStringLiteral("histogram")
+            : binding.request.mode == AnalysisMode::ProjectionProfile ? QStringLiteral("projection") : QStringLiteral("line-profile");
+        QJsonArray fields;
+        if (binding.statisticsRow >= 0) fields.append(binding.fieldId);
+        else for (const auto& field : binding.fieldIds) fields.append(field);
+        const bool available = liveBindingAvailable(binding);
+        copied.append(QJsonObject{{"bindingId", binding.bindingId.toString(QUuid::WithoutBraces)},
+            {"kind", binding.statisticsRow >= 0 ? "measure-row" : "plot"}, {"mode", mode},
+            {"sourceId", binding.sourceId}, {"sourceKind", binding.sourceKind == AnalysisSourceKind::Image ? "image" : "range"},
+            {"rangeChannel", binding.rangeChannel ? QJsonValue(*binding.rangeChannel == RangeFrameChannel::Range ? "range"
+                : *binding.rangeChannel == RangeFrameChannel::Intensity ? "intensity" : "confidence") : QJsonValue(QJsonValue::Null)},
+            {"roiId", QString::number(binding.request.region.id)}, {"fieldIds", fields},
+            {"live", binding.live && available}, {"available", available},
+            {"displayedGeneration", QString::number(binding.displayedGeneration)}, {"refreshPending", binding.refreshPending}});
     }
+    return copied;
+}
+
+bool GraphicsEngine::setLiveAnalysisBinding(const QUuid& bindingId, const bool live)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    auto it = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
+        [&bindingId](const LiveAnalysisBinding& binding) { return binding.bindingId == bindingId; });
+    if (it == m_liveAnalysisBindings.end() || !liveBindingAvailable(*it)) return false;
+    ++m_livePresentationRevision;
+    it->live = live;
+    if (it->plot) it->plot->setLiveControlState(live, true);
+    else if (it->statisticsRow >= 0) m_analysisPanelManager->setStatisticsLiveModeState(it->statisticsRow, live, true);
+    if (live) recalculateLiveBinding(*it);
+    return !live || (it->live && liveBindingAvailable(*it));
 }
 
 void GraphicsEngine::handleHistogramBinSettingsRequested(
