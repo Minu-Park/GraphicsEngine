@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Export an installable, renderer-independent GraphicsEngine::Contracts package with its explicit public header closure.
+
 ## v1.8.0 (2026-10-13)
 
 - Add a private 2 MP/12 MP scene lifecycle workload using public diagnostic snapshots, independent source-byte checks, geometry readiness and replacement/Clear validation; report CPU payload checkpoints without private renderer access or GPU/transient-peak claims.
