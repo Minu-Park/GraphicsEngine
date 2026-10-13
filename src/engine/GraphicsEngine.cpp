@@ -117,17 +117,35 @@ QVector<QString> analysisSourceFieldIds(const AnalysisData& data)
     return fieldIds;
 }
 
-/** @brief Records every non-presented ingress outcome with frame and source identity. */
+/** @brief Reports admission samples that presentation counters already own. */
+static bool presentationOutcomeIsCounterOnly(const char* outcome, const char* reason)
+{
+    if (QLatin1String(outcome) == QLatin1String("coalesced")
+        && QLatin1String(reason) == QLatin1String("latest-only-replaced-by-newer-frame"))
+        return true;
+    return QLatin1String(outcome) == QLatin1String("skipped")
+        && (QLatin1String(reason) == QLatin1String("target-hidden")
+            || QLatin1String(reason) == QLatin1String("live-presentation-invalidated-before-commit"));
+}
+
+/**
+ * @brief Records a non-presented outcome that is not already a presentation counter.
+ *
+ * LatestOnly replacement and a hidden target stay in GraphicsPresentationStats.
+ * Those samples are not operational log records.
+ */
 void logPresentationDrop(const GraphicsPresentationFrame& frame, const char* outcome, const char* reason)
 {
+    if (QLatin1String(reason) == QLatin1String("invalid-graphics-frame")
+        || QLatin1String(reason) == QLatin1String("source-frame-rejected"))
+        qWarning().noquote() << "[GraphicsFrame]" << QString::fromStdString(frame.payload.validationFailureReason());
+    if (presentationOutcomeIsCounterOnly(outcome, reason))
+        return;
     qInfo().noquote() << QStringLiteral("[GraphicsEngine] outcome=%1 reason=%2 source=%3 sequence=%4 frameId=%5 images=%6 ranges=%7 pointClouds=%8 surfaces=%9")
         .arg(QString::fromLatin1(outcome), QString::fromLatin1(reason), QString::fromStdString(frame.sourceId))
         .arg(frame.frameSequence).arg(QString::fromStdString(frame.payload.metadata.frameId))
         .arg(frame.payload.images.size()).arg(frame.payload.ranges.size())
         .arg(frame.payload.pointClouds.size()).arg(frame.payload.surfaces.size());
-    if (QLatin1String(reason) == QLatin1String("invalid-graphics-frame")
-        || QLatin1String(reason) == QLatin1String("source-frame-rejected"))
-        qWarning().noquote() << "[GraphicsFrame]" << QString::fromStdString(frame.payload.validationFailureReason());
 }
 
 /**
@@ -892,9 +910,6 @@ bool GraphicsEngine::applyPointCloudFromRangeFrame()
     }
     if (m_pointCloudBuildRunning)
     {
-        if (m_pendingPointCloudBuild)
-            qInfo() << "[GraphicsEngine] outcome=coalesced stage=derived-point-cloud reason=newer-pending-build generation="
-                << m_pendingPointCloudBuild->generation;
         // Latest wins: a newer frame replaces the pending one, so the backlog
         // stays at one running and one pending build.
         m_pendingPointCloudBuild = std::move(request);

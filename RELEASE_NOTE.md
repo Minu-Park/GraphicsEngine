@@ -6,6 +6,7 @@
 - Avoid extra native-image staging copies during frame encoding/decoding; decoded image blobs retain independent owned storage.
 - Support caller-owned binary image views that retain the backing storage lease; copy unaligned typed samples into aligned owned storage while preserving native frame contracts.
 - Allow a consumer to resolve encoded image spans to separately owned aligned storage without copying pixels; retain native metadata and normal file decoding behavior.
+- Keep LatestOnly replacement, a hidden presentation target, and a superseded derived point-cloud build in presentation counters instead of per-frame operational logs. Failure warnings still include the frame and validation reason.
 
 - Expose stable source-qualified Live plot/Measure binding observations and an exact binding command shared by GUI controls; preserve immutable result identities and reject removed or unavailable bindings. Expose the existing detailed-capture switch alongside diagnostic snapshots.
 
