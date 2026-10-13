@@ -15,6 +15,20 @@ GraphicsEngine owns visualization and analysis of one accepted `GraphicsFrame`. 
 
 ## Public Contracts
 
+- `GraphicsSceneFileIO::writeGraphicsFrame/readGraphicsFrame` encode native resources,
+  registration, units, views and provenance through caller-owned binary devices.
+  File save/load uses the same codec. Readers require a non-sequential device so
+  remaining bytes can be checked before payload allocation; consumers own complete
+  message limits, transport, device lifetime and publication. Without an explicit
+  backing owner, decoded storage has no dependency on the source buffers. With a
+  backing owner and QBuffer, aligned image pixels retain a view into that span;
+  unaligned typed samples and all vector payloads use owned storage. Consumers
+  must keep the span valid and never recycle or modify published retained views.
+  An optional neutral `ImageStorageResolver` can supply independently owned,
+  aligned image spans when reading a QBuffer. The consumer validates its external
+  references and publication lifetime; the module owns neither IPC nor slot reuse.
+  File encoding and default decoding retain their existing storage contract.
+
 - `ImageViewWidget` paints pixel grids within the exposed image/tile bounds below measurement overlays. Thresholds are 8 logical viewport pixels for the grid and 40 for labels, with a font-fit check; Qt device pixel ratio scales the resulting content on HiDPI screens. Pixel labels read native source codes or unit-converted Range fields, independently of display mapping. Unsupported native formats omit labels. Pending tiles cannot expose values from a newer source revision. This automatic overlay is presentation-only and adds no measurement, retention, or admission policy.
 - Rectangle ROI creation commits all requested geometry before its single region-change notification. Scene reset clears active resource identity. Public VTK geometry setters warn and preserve current geometry/camera on invalid inputs.
 

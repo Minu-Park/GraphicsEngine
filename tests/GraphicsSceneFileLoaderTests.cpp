@@ -14,6 +14,7 @@
 #include "engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.h"
 
 #include <QDataStream>
+#include <QBuffer>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
@@ -116,6 +117,10 @@ private slots:
     void nativeTiffAndFrameRoundTripsKeepFloatBits();
     void loadsTrianglePly();
     void roundTripsGraphicsFrame();
+    void binaryDeviceEncodingMatchesFileAndOwnsDecodedStorage();
+    void binaryImageViewsRetainOwnerAndRespectTypedAlignment();
+    void binaryImageResolverRetainsExternalTypedStorage();
+    void binaryDeviceRejectsTruncationAndInvalidModes();
     void roundTripsGraphicsFrameCombinations_data();
     void roundTripsGraphicsFrameCombinations();
     void roundTripsNativeMono16Image();
@@ -268,6 +273,131 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     QCOMPARE(loaded.frame.surfaces.front().initialView->distanceScale, 2.5);
     QCOMPARE(loaded.frame.metadata.sourceName, std::string("test-source"));
     QVERIFY(!loaded.suggestedDisplayMode.has_value());
+}
+
+void GraphicsSceneFileLoaderTests::binaryDeviceEncodingMatchesFileAndOwnsDecodedStorage()
+{
+    GraphicsFrame frame;
+    frame.addImage("image.a", graphicsImageFromQImage(makeImage()), "Image A", "a")
+        .addRange("range.a", makeRange(), "Range A", "a")
+        .addPointCloud("cloud.a", makePointCloud(), "Cloud A", "a")
+        .addSurface("surface.a", makeSurface(), "Surface A", "a");
+    frame.images.front().descriptor.registeredResourceId = "range.a";
+    frame.images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
+    frame.metadata.frameIndex = (std::uint64_t(1) << 63) + 123;
+    frame.metadata.sourceName = "native-source";
+    QByteArray bytes;
+    QBuffer device(&bytes);
+    QVERIFY(device.open(QIODevice::ReadWrite));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, device).success);
+    QVERIFY(device.isOpen());
+    QTemporaryDir directory;
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, directory.filePath("native.gfd"));
+    QVERIFY(saved.success);
+    QFile file(saved.filePath);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(bytes, file.readAll());
+    QVERIFY(device.seek(0));
+    const auto decoded = GraphicsSceneFileIO::readGraphicsFrame(device);
+    QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic));
+    QVERIFY(device.atEnd());
+    device.close();
+    bytes.fill('\0');
+    bytes.clear();
+    frame = {};
+    QCOMPARE(decoded.frame.images.front().descriptor.registeredResourceId, std::string("range.a"));
+    QCOMPARE(decoded.frame.metadata.frameIndex, (std::uint64_t(1) << 63) + 123);
+    QCOMPARE(decoded.frame.metadata.sourceName, std::string("native-source"));
+    QCOMPARE(decoded.frame.ranges.front().payload.zValues, makeRange().zValues);
+    QCOMPARE(decoded.frame.pointClouds.front().payload.xyz, makePointCloud().xyz);
+    QCOMPARE(decoded.frame.surfaces.front().payload.triangles, makeSurface().triangles);
+    const auto* pixel = decoded.frame.images.front().payload.data();
+    QCOMPARE(pixel[0], std::uint8_t(255));
+    QCOMPARE(pixel[1], std::uint8_t(0));
+    QCOMPARE(pixel[2], std::uint8_t(0));
+}
+
+void GraphicsSceneFileLoaderTests::binaryImageViewsRetainOwnerAndRespectTypedAlignment()
+{
+    const auto samples = std::make_shared<QByteArray>(sampleBytes<float>({3.25F, -7.5F}));
+    GraphicsImage image;
+    image.storage = std::shared_ptr<const std::uint8_t>(samples, reinterpret_cast<const std::uint8_t*>(samples->constData()));
+    image.size = samples->size(); image.width = 2; image.height = 1; image.stride = 8;
+    image.bitsPerPixel = 32; image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
+    GraphicsFrame frame; frame.addImage("float", image);
+    QByteArray encoded; QBuffer output(&encoded); QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
+    int aliased = 0;
+    for (int shift = 0; shift < 4; ++shift) {
+        auto owner = std::make_shared<QByteArray>(QByteArray(shift, '\0') + encoded);
+        std::weak_ptr<QByteArray> lifetime = owner;
+        const auto begin = reinterpret_cast<std::uintptr_t>(owner->constData());
+        const auto end = begin + std::uintptr_t(owner->size());
+        auto span = QByteArray::fromRawData(owner->constData() + shift, encoded.size());
+        QBuffer input(&span); QVERIFY(input.open(QIODevice::ReadOnly));
+        auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, owner);
+        QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic));
+        const auto address = reinterpret_cast<std::uintptr_t>(decoded.frame.images.front().payload.data());
+        QCOMPARE(address % alignof(float), std::uintptr_t(0));
+        const bool borrowed = address >= begin && address < end;
+        if (borrowed) ++aliased;
+        input.close(); span.clear(); owner.reset();
+        QCOMPARE(lifetime.expired(), !borrowed);
+        QCOMPARE(graphicsImageScalarAt(decoded.frame.images.front().payload, 0, 0), 3.25);
+        QCOMPARE(graphicsImageScalarAt(decoded.frame.images.front().payload, 1, 0), -7.5);
+        decoded.frame = {}; QVERIFY(lifetime.expired());
+    }
+    QCOMPARE(aliased, 1);
+}
+
+void GraphicsSceneFileLoaderTests::binaryImageResolverRetainsExternalTypedStorage()
+{
+    auto pixels = std::make_shared<QByteArray>(sampleBytes<float>({3.25F, -7.5F}));
+    GraphicsImage image;
+    image.storage = std::shared_ptr<const std::uint8_t>(pixels, reinterpret_cast<const std::uint8_t*>(pixels->constData()));
+    image.size = 8; image.width = 2; image.height = 1; image.stride = 8;
+    image.bitsPerPixel = 32; image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
+    GraphicsFrame frame; frame.addImage("float", image);
+    QByteArray encoded; QBuffer output(&encoded); QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
+    int resolved = 0;
+    GraphicsFrameFileLoadResult decoded;
+    {
+        QBuffer input(&encoded); QVERIFY(input.open(QIODevice::ReadOnly));
+        auto storage = image.storage;
+        decoded = GraphicsSceneFileIO::readGraphicsFrame(input, {},
+            [&resolved, storage](const std::uint8_t*, std::size_t size) {
+                ++resolved; return size == 8 ? storage : std::shared_ptr<const std::uint8_t>{};
+            });
+    }
+    QVERIFY(decoded.succeeded()); QCOMPARE(resolved, 1);
+    QCOMPARE(decoded.frame.images.front().payload.data(), image.data());
+    frame = {}; image = {}; pixels.reset(); encoded.fill('\0'); encoded.clear();
+    QCOMPARE(graphicsImageScalarAt(decoded.frame.images.front().payload, 0, 0), 3.25);
+    QCOMPARE(graphicsImageScalarAt(decoded.frame.images.front().payload, 1, 0), -7.5);
+}
+
+void GraphicsSceneFileLoaderTests::binaryDeviceRejectsTruncationAndInvalidModes()
+{
+    GraphicsFrame frame;
+    frame.addRange("range", makeRange());
+    QByteArray bytes;
+    QBuffer device(&bytes);
+    QVERIFY(!GraphicsSceneFileIO::writeGraphicsFrame(frame, device).success);
+    QVERIFY(!GraphicsSceneFileIO::readGraphicsFrame(device).succeeded());
+    QVERIFY(device.open(QIODevice::WriteOnly | QIODevice::Text));
+    QVERIFY(!GraphicsSceneFileIO::writeGraphicsFrame(frame, device).success);
+    device.close();
+    QVERIFY(device.open(QIODevice::ReadWrite));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, device).success);
+    const auto complete = bytes;
+    device.close();
+    for (qsizetype size = 0; size < complete.size(); ++size) {
+        bytes = complete.left(size);
+        QVERIFY(device.open(QIODevice::ReadOnly));
+        QVERIFY(!GraphicsSceneFileIO::readGraphicsFrame(device).succeeded());
+        device.close();
+    }
 }
 
 void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations_data()

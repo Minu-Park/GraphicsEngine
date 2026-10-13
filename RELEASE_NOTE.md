@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Expose binary-device native frame encoding and owned decoding with the same format as scene files; validate readable device bounds before allocating payload storage.
+- Avoid extra native-image staging copies during frame encoding/decoding; decoded image blobs retain independent owned storage.
+- Support caller-owned binary image views that retain the backing storage lease; copy unaligned typed samples into aligned owned storage while preserving native frame contracts.
+- Allow a consumer to resolve encoded image spans to separately owned aligned storage without copying pixels; retain native metadata and normal file decoding behavior.
+
 - Expose stable source-qualified Live plot/Measure binding observations and an exact binding command shared by GUI controls; preserve immutable result identities and reject removed or unavailable bindings. Expose the existing detailed-capture switch alongside diagnostic snapshots.
 
 - Show automatic pixel grids at 8 logical viewport pixels per cell and compact source values at 40 pixels when text fits. Read native Mono8/16/32/float and RGB/BGR(A) codes independently of display mapping, show Range fields in the selected unit, and suppress labels while a displayed native tile belongs to an older source revision.

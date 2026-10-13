@@ -3,6 +3,7 @@
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
 #include <QDataStream>
+#include <QBuffer>
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
@@ -515,7 +516,8 @@ bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)
         return false;
     }
 
-    const QByteArray payload(
+    // Borrow for this synchronous write only; encoding need not clone the native image.
+    const QByteArray payload = QByteArray::fromRawData(
         reinterpret_cast<const char*>(image.data()),
         static_cast<int>(image.size));
     stream << static_cast<qint32>(image.width)
@@ -530,7 +532,8 @@ bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)
     return stream.status() == QDataStream::Ok && writeBlob(stream, payload, kMaxBlobBytes);
 }
 
-bool readGraphicsImage(QDataStream& stream, GraphicsImage& image)
+bool readGraphicsImage(QDataStream& stream, GraphicsImage& image, const std::shared_ptr<const void>& owner,
+                       const GraphicsSceneFileIO::ImageStorageResolver& resolver)
 {
     qint32 width = 0;
     qint32 height = 0;
@@ -544,21 +547,39 @@ bool readGraphicsImage(QDataStream& stream, GraphicsImage& image)
     stream >> width >> height >> stride >> bitsPerPixel >> image.declaredMonoSourceBits
            >> sourceFormat >> pixelFormat >> bitAlignment >> frameSequence;
     if (stream.status() != QDataStream::Ok
-        || !readBlob(stream, payload, kMaxBlobBytes)
         || pixelFormat >= GraphicsImagePixelFormatTable::kFormatCount
         || bitAlignment > static_cast<quint8>(GraphicsImageBitAlignment::MostSignificant))
     {
         return false;
     }
 
-    auto bytes = std::make_shared<std::vector<std::uint8_t>>(
-        static_cast<std::size_t>(payload.size()));
-    if (!payload.isEmpty())
-    {
-        std::memcpy(bytes->data(), payload.constData(), static_cast<std::size_t>(payload.size()));
+    if (owner || resolver) {
+        quint64 size = 0; stream >> size;
+        if (stream.status() != QDataStream::Ok || size > kMaxBlobBytes || !hasUnreadBytes(stream, size)) return false;
+        auto& buffer = static_cast<QBuffer&>(*stream.device());
+        const auto position = buffer.pos();
+        const auto* pixels = reinterpret_cast<const std::uint8_t*>(buffer.buffer().constData() + position);
+        const auto bits = graphicsImagePixelFormatInfo(static_cast<GraphicsImagePixelFormat>(pixelFormat)).componentBits;
+        const std::size_t alignment = bits == 32 ? alignof(std::uint32_t) : (bits == 16 ? alignof(std::uint16_t) : 1);
+        if (resolver) image.storage = resolver(pixels, std::size_t(size));
+        if (image.storage) {
+            if (reinterpret_cast<std::uintptr_t>(image.storage.get()) % alignment != 0) return false;
+        } else if (owner && reinterpret_cast<std::uintptr_t>(pixels) % alignment == 0) {
+            image.storage = std::shared_ptr<const std::uint8_t>(owner, pixels);
+        } else {
+            // Encoded blobs need not start at a typed sample boundary. Preserve
+            // portable native access instead of exposing an unaligned typed view.
+            auto bytes = std::make_shared<QByteArray>(reinterpret_cast<const char*>(pixels), qsizetype(size));
+            image.storage = std::shared_ptr<const std::uint8_t>(bytes, reinterpret_cast<const std::uint8_t*>(bytes->constData()));
+        }
+        image.size = std::size_t(size);
+        if (!buffer.seek(position + qint64(size))) return false;
+    } else {
+        if (!readBlob(stream, payload, kMaxBlobBytes)) return false;
+        auto bytes = std::make_shared<QByteArray>(std::move(payload));
+        image.storage = std::shared_ptr<const std::uint8_t>(bytes, reinterpret_cast<const std::uint8_t*>(bytes->constData()));
+        image.size = static_cast<std::size_t>(bytes->size());
     }
-    image.storage = std::shared_ptr<const std::uint8_t>(bytes, bytes->data());
-    image.size = static_cast<std::size_t>(payload.size());
     image.width = width;
     image.height = height;
     image.stride = stride;
@@ -1260,7 +1281,20 @@ SaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& requeste
     {
         return failure(file.errorString());
     }
-    QDataStream stream(&file);
+    auto result = writeGraphicsFrame(frame, file);
+    if (!result.success) return result;
+    if (!file.commit()) return failure(file.errorString());
+    result.filePath = filePath;
+    return result;
+}
+
+SaveResult writeGraphicsFrame(const GraphicsFrame& frame, QIODevice& device)
+{
+    if (!device.isWritable() || device.openMode().testFlag(QIODevice::Text))
+        return failure(QStringLiteral("An open binary writable device is required."));
+    if (!frame.isValid())
+        return failure(QStringLiteral("The scene contains no valid data to save."));
+    QDataStream stream(&device);
     stream.setVersion(QDataStream::Qt_6_4);
     stream.setByteOrder(QDataStream::LittleEndian);
     if (stream.writeRawData(kMagic, static_cast<int>(sizeof(kMagic) - 1U)) != static_cast<int>(sizeof(kMagic) - 1U))
@@ -1287,16 +1321,12 @@ SaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& requeste
         || !writeResources(frame.images, writeGraphicsImage)
         || !writeResources(frame.ranges, writeRangeFrame)
         || !writeResources(frame.pointClouds, writePointCloud)
-        || !writeResources(frame.surfaces, writeSurfaceMesh)
-        || !file.commit())
+        || !writeResources(frame.surfaces, writeSurfaceMesh))
     {
-        return failure(file.errorString().isEmpty()
-                           ? QStringLiteral("Could not write the GraphicsFrame file.")
-                           : file.errorString());
+        return failure(QStringLiteral("Could not write the GraphicsFrame data."));
     }
     SaveResult result;
     result.success = true;
-    result.filePath = filePath;
     return result;
 }
 
@@ -1535,7 +1565,18 @@ GraphicsFrameFileLoadResult loadGraphicsFrame(const QString& filePath)
     {
         return loadFailure(GraphicsSceneFileError::OpenFailed, file.errorString());
     }
-    QDataStream stream(&file);
+    return readGraphicsFrame(file);
+}
+
+GraphicsFrameFileLoadResult readGraphicsFrame(QIODevice& device, std::shared_ptr<const void> imageStorageOwner,
+                                            ImageStorageResolver imageStorageResolver)
+{
+    if (!device.isReadable() || device.isSequential()
+        || device.openMode().testFlag(QIODevice::Text)
+        || ((imageStorageOwner || imageStorageResolver) && !qobject_cast<QBuffer*>(&device)))
+        return loadFailure(GraphicsSceneFileError::OpenFailed,
+                           QStringLiteral("An open binary non-sequential readable device is required."));
+    QDataStream stream(&device);
     stream.setVersion(QDataStream::Qt_6_4);
     stream.setByteOrder(QDataStream::LittleEndian);
     char magic[sizeof(kMagic) - 1U]{};
@@ -1579,7 +1620,9 @@ GraphicsFrameFileLoadResult loadGraphicsFrame(const QString& filePath)
         }
         return true;
     };
-    if (!readResources(result.frame.images, readGraphicsImage)
+    if (!readResources(result.frame.images, [&imageStorageOwner, &imageStorageResolver](QDataStream& stream, GraphicsImage& image) {
+            return readGraphicsImage(stream, image, imageStorageOwner, imageStorageResolver);
+        })
         || !readResources(result.frame.ranges, readRangeFrame)
         || !readResources(result.frame.pointClouds, readPointCloud)
         || !readResources(result.frame.surfaces, readSurfaceMesh))
