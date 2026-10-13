@@ -45,8 +45,29 @@ target_compile_features(GraphicsEngineContracts INTERFACE cxx_std_17)
 target_include_directories(GraphicsEngineContracts
     INTERFACE
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+        $<INSTALL_INTERFACE:include/GraphicsEngine>
 )
-target_sources(GraphicsEngineContracts INTERFACE ${GRAPHICSENGINE_CONTRACT_HEADERS})
+foreach(contract_header IN LISTS GRAPHICSENGINE_CONTRACT_HEADERS)
+    target_sources(GraphicsEngineContracts INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/${contract_header}>)
+    get_filename_component(contract_directory "${contract_header}" DIRECTORY)
+    string(REGEX REPLACE "^src/" "" contract_directory "${contract_directory}")
+    install(FILES "${contract_header}"
+        DESTINATION "include/GraphicsEngine/${contract_directory}" COMPONENT PluginSDK EXCLUDE_FROM_ALL)
+endforeach()
+set_target_properties(GraphicsEngineContracts PROPERTIES EXPORT_NAME Contracts VERSION ${PROJECT_VERSION})
+install(TARGETS GraphicsEngineContracts EXPORT GraphicsEngineContractsTargets COMPONENT PluginSDK EXCLUDE_FROM_ALL)
+install(EXPORT GraphicsEngineContractsTargets NAMESPACE GraphicsEngine::
+    DESTINATION lib/cmake/GraphicsEngineContracts COMPONENT PluginSDK EXCLUDE_FROM_ALL)
+include(CMakePackageConfigHelpers)
+configure_package_config_file(cmake/GraphicsEngineContractsConfig.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfig.cmake"
+    INSTALL_DESTINATION lib/cmake/GraphicsEngineContracts)
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion ARCH_INDEPENDENT)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfigVersion.cmake"
+    DESTINATION lib/cmake/GraphicsEngineContracts COMPONENT PluginSDK EXCLUDE_FROM_ALL)
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
     find_package(Threads REQUIRED)
