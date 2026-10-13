@@ -306,3 +306,20 @@ replacement/Clear. Consumer integration tests must also verify default OFF,
 central/auxiliary opt-in, OFF-to-ON epoch reset and final journal records. Native
 VTK CPU Render execution and actual GPU/device performance remain distinct from
 offscreen metadata and lifecycle checks.
+
+The private performance executable adds `W7.sceneMemory.2mp` and
+`W7.sceneMemory.12mp` alongside the existing `W6.sourceCache`. Run
+`GraphicsEnginePerfTests --filter W7.sceneMemory --scene-diagnostics on --out scene-on.json`
+and repeat with `--scene-diagnostics off` for a matching control. Each invocation
+has one lifecycle sample per resolution: image plus organized range, Surface,
+PointCloud, smaller replacement, and Clear. The workload uses the public
+`diagnosticSnapshot()` contract and an independent source-byte oracle, verifies
+derived geometry readiness and zero live CPU payload after Clear, and reports
+vector reservations separately. Failure returns a nonzero status and an `errors`
+array; a filter containing `W7` must select and complete a lifecycle record.
+This workload does not use the generic runs/iterations settings or produce a
+latency distribution. Its hash covers geometry counts, not sample equality.
+The report identifies offscreen completion as `offscreen-noGPU`; native callback
+completion, cumulative process peak RSS, sampled CPU payload and GPU/transient
+peaks remain different measurements. No production API or private friend probe
+is added, and no blanket one-percent gate is imposed.
