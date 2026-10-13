@@ -8,15 +8,44 @@
 #include "engine/io/GraphicsSceneFileLoader.h"
 
 #include <QString>
+#include <memory>
+#include <functional>
+
+class QIODevice;
 
 namespace GraphicsSceneFileIO
 {
+/** Resolves one encoded image span to separately owned aligned storage; null leaves the encoded span in use. */
+using ImageStorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const std::uint8_t*, std::size_t)>;
 struct SaveResult
 {
     bool success = false;
     QString filePath;
     QString error;
 };
+
+/**
+ * Writes one native GraphicsFrame at the current position of an open binary device.
+ * The caller owns storage, transfer limits, flushing and publication; this function
+ * neither closes nor commits the device. Uses the same encoding as .gfd files.
+ */
+[[nodiscard]] SaveResult writeGraphicsFrame(const GraphicsFrame& frame, QIODevice& device);
+
+/**
+ * Reads one native GraphicsFrame from an open binary, non-sequential device.
+ * Counts are checked against remaining bytes before allocating. The caller bounds
+ * the complete encoded message and owns device lifetime and transport admission.
+ * With imageStorageOwner, the device must be a QBuffer whose backing span is held
+ * by that owner: aligned image storage aliases encoded pixels without copying;
+ * unaligned typed pixels are copied into suitable owned storage. The
+ * caller must not recycle or modify published bytes while views are retained.
+ * imageStorageResolver may replace an encoded image span with independently owned
+ * aligned storage covering the declared byte count; it also requires QBuffer.
+ * Other payloads retain their normal owned containers; without an owner all native
+ * storage is independent of the device.
+ */
+[[nodiscard]] GraphicsFrameFileLoadResult readGraphicsFrame(
+    QIODevice& device, std::shared_ptr<const void> imageStorageOwner = {}, ImageStorageResolver imageStorageResolver = {});
 
 /** Writes the GraphicsFrame components to a .gfd file. Display mode is not stored. */
 [[nodiscard]] SaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& filePath);
