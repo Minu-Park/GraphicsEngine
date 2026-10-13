@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v1.8.0 (2026-10-13)
+
+- Add a private 2 MP/12 MP scene lifecycle workload using public diagnostic snapshots, independent source-byte checks, geometry readiness and replacement/Clear validation; report CPU payload checkpoints without private renderer access or GPU/transient-peak claims.
+
 - Expose binary-device native frame encoding and owned decoding with the same format as scene files; validate readable device bounds before allocating payload storage.
 - Avoid extra native-image staging copies during frame encoding/decoding; decoded image blobs retain independent owned storage.
 - Support caller-owned binary image views that retain the backing storage lease; copy unaligned typed samples into aligned owned storage while preserving native frame contracts.

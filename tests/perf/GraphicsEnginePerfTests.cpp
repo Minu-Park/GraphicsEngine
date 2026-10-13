@@ -1,10 +1,10 @@
 /**
  * @file GraphicsEnginePerfTests.cpp
- * @brief Private GraphicsEngine performance workloads (W1-W6).
+ * @brief Private GraphicsEngine performance workloads (W1-W7).
  *
  * Built only with GRAPHICSENGINE_BUILD_PERF_TESTS=ON and never registered with
- * ctest. Product code carries no probes: every stage calls the real
- * renderer/backends directly and measures around the call. One JSON report
+ * ctest. Stages call the real renderer/backends directly. W7 reads the public
+ * opt-in diagnostic snapshot; other stages measure around calls. One JSON report
  * is written per invocation; compare reports with tests/perf/compare_perf.py.
  *
  * Metrics per stage and run: wall-time p50/p95/p99/mean, process CPU time,
@@ -22,6 +22,7 @@
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/range/RangeFrameImageConverter.h"
 #include "graphics/image/ImageViewWidget.h"
+#include "graphics/vtk/VtkViewWidget.h"
 #include "graphics/vtk/pointcloud/PointCloudRenderPath.h"
 #include "graphics/vtk/surface/SurfaceRenderPath.h"
 
@@ -588,6 +589,7 @@ struct Options
     int warmup = 5;
     int iterations = 60;
     int heavyIterations = 30;
+    bool sceneDiagnostics = true;
 };
 
 struct Stage
@@ -704,6 +706,14 @@ public:
     }
 
     void addRecord(const QJsonObject& record) { m_stages.append(record); }
+    void fail(const QString& message)
+    {
+        m_errors.append(message);
+        std::fprintf(stderr, "[perf] %s\n", qPrintable(message));
+    }
+    [[nodiscard]] bool failed() const { return !m_errors.isEmpty(); }
+    [[nodiscard]] int recordCount() const { return m_stages.size(); }
+    [[nodiscard]] bool sceneDiagnostics() const { return m_options.sceneDiagnostics; }
 
     [[nodiscard]] QJsonObject report() const
     {
@@ -730,12 +740,14 @@ public:
         root[QStringLiteral("schema")] = 1;
         root[QStringLiteral("meta")] = meta;
         root[QStringLiteral("stages")] = m_stages;
+        root[QStringLiteral("errors")] = m_errors;
         return root;
     }
 
 private:
     Options m_options;
     QJsonArray m_stages;
+    QJsonArray m_errors;
 };
 
 // ---------------------------------------------------------------------------
@@ -1086,6 +1098,151 @@ void runSourceCacheWorkload(Runner& runner)
     }
 }
 
+// W7: scene lifecycle using the existing public CPU diagnostic contract.
+void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
+{
+    const QString workload = QStringLiteral("W7.sceneMemory.%1mp")
+        .arg((static_cast<qint64>(width) * height) / 1'000'000);
+    const QString stage = QStringLiteral("image-range-surface-cloud-replace-clear");
+    if (!runner.selected(workload, stage)) return;
+
+    GraphicsFrame fixture;
+    fixture.addImage("image", makeImage(GraphicsImagePixelFormat::RGB24, width, height, 17U), "Image");
+    fixture.addRange("range", makeRangeFrame(width, height, 11U, 0.0), "Range");
+    const std::uint64_t pixels = static_cast<std::uint64_t>(width) * height;
+    const std::uint64_t expectedSourceBytes = pixels
+        * (3U + sizeof(float) * (pixels <= 4'000'000U ? 3U : 2U) + 1U);
+    if (!fixture.isValid())
+    {
+        runner.fail(workload + QStringLiteral(": invalid fixture"));
+        return;
+    }
+    GraphicsEngine engine;
+    engine.resize(1280, 800);
+    engine.show();
+    engine.setDiagnosticsEnabled(runner.sceneDiagnostics());
+    QElapsedTimer interval;
+    interval.start();
+    const double cpuStartMs = processCpuMs();
+    QJsonArray checkpoints;
+    std::uint64_t observedPeakBytes = 0;
+    const auto checkpoint = [&](const QString& name, const std::uint64_t sourceBytes,
+                                const bool expectDerived)
+    {
+        if (!waitForEnginePresentation(engine, 30000))
+        {
+            runner.fail(workload + QStringLiteral(": presentation timed out at ") + name);
+            return false;
+        }
+        const QJsonObject snapshot = engine.diagnosticSnapshot();
+        if (runner.sceneDiagnostics())
+        {
+            bool valid = true;
+            const auto bytes = [&](const char* key)
+            {
+                bool ok = false;
+                const auto result = snapshot[QLatin1String(key)].toString().toULongLong(&ok);
+                valid = valid && ok;
+                return result;
+            };
+            const auto source = bytes("sourcePayloadBytes");
+            const auto derived = bytes("derivedExclusivePayloadBytes");
+            const auto total = bytes("observedPayloadBytes");
+            (void)bytes("reservedVectorCapacityBytes");
+            if (!valid || source != sourceBytes || total != source + derived
+                || (expectDerived && derived == 0U) || (sourceBytes == 0U && total != 0U))
+            {
+                runner.fail(workload + QStringLiteral(": CPU payload mismatch at ") + name);
+                return false;
+            }
+            observedPeakBytes = (std::max)(observedPeakBytes, total);
+        }
+        else if (!snapshot.isEmpty())
+        {
+            runner.fail(workload + QStringLiteral(": disabled diagnostics returned a snapshot"));
+            return false;
+        }
+        checkpoints.append(QJsonObject{{"name", name}, {"diagnostics", snapshot},
+            {"completionMs", static_cast<double>(interval.nsecsElapsed()) / 1'000'000.0}});
+        return true;
+    };
+    engine.setFrame(std::move(fixture));
+    if (!checkpoint(QStringLiteral("image"), expectedSourceBytes, false)) return;
+    if (!engine.setActiveFrameResource(QStringLiteral("range")))
+    {
+        runner.fail(workload + QStringLiteral(": could not select range"));
+        return;
+    }
+    std::array<std::uint64_t, 6> geometry{};
+    for (const auto mode : {GraphicsDisplayMode::Surface3D, GraphicsDisplayMode::PointCloud3D})
+    {
+        engine.setDisplayMode(mode);
+        const bool surface = mode == GraphicsDisplayMode::Surface3D;
+        if (engine.displayMode() != mode)
+        {
+            runner.fail(workload + QStringLiteral(": requested display mode was not selected"));
+            return;
+        }
+        if (!checkpoint(surface ? QStringLiteral("surface") : QStringLiteral("pointCloud"),
+                        expectedSourceBytes, true)) return;
+        auto* widget = engine.findChild<VtkViewWidget*>();
+        auto* data = widget != nullptr ? widget->currentPolyData() : nullptr;
+        if (data == nullptr || data->GetNumberOfPoints() == 0
+            || (surface && data->GetNumberOfCells() == 0))
+        {
+            runner.fail(workload + QStringLiteral(": missing derived geometry"));
+            return;
+        }
+        geometry[surface ? 0 : 2] = static_cast<std::uint64_t>(data->GetNumberOfPoints());
+        geometry[surface ? 1 : 3] = static_cast<std::uint64_t>(data->GetNumberOfCells());
+    }
+    GraphicsFrame replacement;
+    replacement.addRange("range", makeRangeFrame(32, 24, 13U, 0.4), "Range");
+    engine.setFrame(std::move(replacement));
+    if (!checkpoint(QStringLiteral("replacement"), 32U * 24U * (sizeof(float) * 3U + 1U), true)) return;
+    auto* replacementWidget = engine.findChild<VtkViewWidget*>();
+    auto* replacementData = replacementWidget != nullptr ? replacementWidget->currentPolyData() : nullptr;
+    if (replacementData == nullptr || replacementData->GetNumberOfPoints() <= 0
+        || replacementData->GetNumberOfPoints() > 32 * 24)
+    {
+        runner.fail(workload + QStringLiteral(": replacement retained old geometry"));
+        return;
+    }
+    geometry[4] = static_cast<std::uint64_t>(replacementData->GetNumberOfPoints());
+    geometry[5] = static_cast<std::uint64_t>(replacementData->GetNumberOfCells());
+    engine.clearData();
+    if (!checkpoint(QStringLiteral("clear"), 0U, false)) return;
+    const auto& cleared = engine.currentFrame();
+    auto* clearedWidget = engine.findChild<VtkViewWidget*>();
+    auto* clearedData = clearedWidget != nullptr ? clearedWidget->currentPolyData() : nullptr;
+    if (!cleared.images.empty() || !cleared.ranges.empty()
+        || !cleared.pointClouds.empty() || !cleared.surfaces.empty()
+        || (clearedData != nullptr && clearedData->GetNumberOfPoints() != 0))
+    {
+        runner.fail(workload + QStringLiteral(": clear retained frame resources"));
+        return;
+    }
+    QJsonObject record{{"workload", workload}, {"stage", stage},
+        {"diagnosticsEnabled", runner.sceneDiagnostics()}, {"checkpoints", checkpoints},
+        {"independentSourcePayloadBytes", QString::number(expectedSourceBytes)},
+        {"geometryCounts", QJsonObject{
+            {"surfacePoints", QString::number(geometry[0])}, {"surfaceCells", QString::number(geometry[1])},
+            {"pointCloudPoints", QString::number(geometry[2])}, {"pointCloudCells", QString::number(geometry[3])},
+            {"replacementPoints", QString::number(geometry[4])}, {"replacementCells", QString::number(geometry[5])}}},
+        {"observedCheckpointPeakBytes", runner.sceneDiagnostics()
+            ? QJsonValue(QString::number(observedPeakBytes)) : QJsonValue(QJsonValue::Null)},
+        {"runStartToStopMs", static_cast<double>(interval.nsecsElapsed()) / 1'000'000.0},
+        {"processCpuMs", processCpuMs() - cpuStartMs},
+        {"processPeakRssBytes", static_cast<double>(peakRssBytes())},
+        {"outputHash", QStringLiteral("%1").arg(fnv1a(geometry.data(), sizeof(geometry)), 16, 16, QLatin1Char('0'))},
+        {"completionKind", QGuiApplication::platformName() == QStringLiteral("offscreen")
+            ? QStringLiteral("offscreen-noGPU") : QStringLiteral("native-presentation-callback")},
+        {"note", "One lifecycle sample per invocation; no latency distribution or performance acceptance. "
+            "Uses public diagnosticSnapshot; sampled retained CPU spans and vector capacity exclude GPU/transient peaks. "
+            "Process peak RSS is cumulative; outputHash covers derived point/cell counts, not sample values."}};
+    runner.addRecord(record);
+}
+
 // W5: three-source LatestOnly ingress (regression watch)
 // ---------------------------------------------------------------------------
 void runIngressWorkload(Runner& runner)
@@ -1166,11 +1323,11 @@ int main(int argc, char* argv[])
         // Deterministic raster painting; set QT_QPA_PLATFORM to override.
         qputenv("QT_QPA_PLATFORM", "offscreen");
     }
-    QApplication application(argc, argv);
     GraphicsEngine::installDefaultSurfaceFormat();
+    QApplication application(argc, argv);
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("GraphicsEngine private performance workloads W1-W6"));
+    parser.setApplicationDescription(QStringLiteral("GraphicsEngine private performance workloads W1-W7"));
     parser.addHelpOption();
     const QCommandLineOption filterOption(QStringLiteral("filter"), QStringLiteral("Run stages whose workload/stage contains <text>."), QStringLiteral("text"));
     const QCommandLineOption runsOption(QStringLiteral("runs"), QStringLiteral("Measured runs per stage (default 3)."), QStringLiteral("n"), QStringLiteral("3"));
@@ -1178,7 +1335,10 @@ int main(int argc, char* argv[])
     const QCommandLineOption iterationsOption(QStringLiteral("iterations"), QStringLiteral("Measured iterations per run (default 60)."), QStringLiteral("n"), QStringLiteral("60"));
     const QCommandLineOption heavyOption(QStringLiteral("heavy-iterations"), QStringLiteral("Measured iterations for 12 MP stages (default 30)."), QStringLiteral("n"), QStringLiteral("30"));
     const QCommandLineOption outOption(QStringLiteral("out"), QStringLiteral("JSON report path."), QStringLiteral("path"));
-    parser.addOptions({filterOption, runsOption, warmupOption, iterationsOption, heavyOption, outOption});
+    const QCommandLineOption sceneDiagnosticsOption(QStringLiteral("scene-diagnostics"),
+        QStringLiteral("W7 public CPU diagnostics (on/off; default on)."), QStringLiteral("mode"), QStringLiteral("on"));
+    parser.addOptions({filterOption, runsOption, warmupOption, iterationsOption, heavyOption, outOption,
+                       sceneDiagnosticsOption});
     parser.process(application);
 
     Options options;
@@ -1187,6 +1347,13 @@ int main(int argc, char* argv[])
     options.warmup = std::max(0, parser.value(warmupOption).toInt());
     options.iterations = std::max(1, parser.value(iterationsOption).toInt());
     options.heavyIterations = std::max(1, parser.value(heavyOption).toInt());
+    const QString sceneDiagnostics = parser.value(sceneDiagnosticsOption);
+    if (sceneDiagnostics != QStringLiteral("on") && sceneDiagnostics != QStringLiteral("off"))
+    {
+        std::fprintf(stderr, "[perf] --scene-diagnostics must be on or off\n");
+        return 2;
+    }
+    options.sceneDiagnostics = sceneDiagnostics == QStringLiteral("on");
     const QString outPath = parser.isSet(outOption)
         ? parser.value(outOption)
         : QStringLiteral("graphicsengine-perf-%1.json").arg(QStringLiteral(GRAPHICSENGINE_PERF_GIT_DESCRIBE));
@@ -1199,6 +1366,16 @@ int main(int argc, char* argv[])
     runConcurrentWorkload(runner);
     runIngressWorkload(runner);
     runSourceCacheWorkload(runner);
+    const int sceneRecordStart = runner.recordCount();
+    runSceneMemoryWorkload(runner, 1920, 1080);
+    runSceneMemoryWorkload(runner, 4000, 3000);
+    const int expectedSceneRecords = static_cast<int>(runner.selected(QStringLiteral("W7.sceneMemory.2mp"),
+        QStringLiteral("image-range-surface-cloud-replace-clear")))
+        + static_cast<int>(runner.selected(QStringLiteral("W7.sceneMemory.12mp"),
+        QStringLiteral("image-range-surface-cloud-replace-clear")));
+    if ((options.filter.contains(QStringLiteral("W7")) && expectedSceneRecords == 0)
+        || runner.recordCount() - sceneRecordStart != expectedSceneRecords)
+        runner.fail(QStringLiteral("W7 selected lifecycle records were not completed"));
 
     QFile file(outPath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
@@ -1208,5 +1385,5 @@ int main(int argc, char* argv[])
     }
     file.write(QJsonDocument(runner.report()).toJson(QJsonDocument::Indented));
     std::fprintf(stderr, "[perf] wrote %s\n", qPrintable(outPath));
-    return 0;
+    return runner.failed() ? 3 : 0;
 }
