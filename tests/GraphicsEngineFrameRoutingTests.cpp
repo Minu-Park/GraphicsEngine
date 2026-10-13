@@ -173,7 +173,7 @@ private slots:
     void selectsFirstAvailableModeForAllCombinations();
     void buildsThreeIndependentPreviewSources();
     void presentsMixedSourceFrames();
-    void logsEveryPresentationDrop();
+    void logsOperationalPresentationDrops();
     void validatesExplicitSourceRegistry();
     void coalescesLatestFramesPerSource();
     void waitsForFullInputFpsWindowAndRestartsAfterPause();
@@ -2016,7 +2016,7 @@ void GraphicsEngineFrameRoutingTests::selectsFirstAvailableModeForAllCombination
     QCOMPARE(engine.displayMode(), expectedMode(componentMask));
 }
 
-void GraphicsEngineFrameRoutingTests::logsEveryPresentationDrop()
+void GraphicsEngineFrameRoutingTests::logsOperationalPresentationDrops()
 {
     dropLogs.clear();
     const auto previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& text) {
@@ -2039,7 +2039,8 @@ void GraphicsEngineFrameRoutingTests::logsEveryPresentationDrop()
     QVERIFY(logged("sequence=42"));
     QVERIFY(logged("sequence=43"));
     QVERIFY(engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::Strict));
-    QVERIFY(logged("reason=target-hidden"));
+    QVERIFY(!logged("reason=target-hidden"));
+    QCOMPARE(engine.presentationStats().skipped, std::uint64_t{1});
     engine.show();
     auto invalid = sourceFrame("heli");
     invalid.payload = {};
@@ -2056,9 +2057,13 @@ void GraphicsEngineFrameRoutingTests::logsEveryPresentationDrop()
         QVERIFY(!engine.submitPresentation(std::move(stale), policy));
     }
     QVERIFY(logged("outcome=stale-discarded"));
-    QVERIFY(engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::LatestOnly));
-    QVERIFY(engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::LatestOnly));
-    QVERIFY(logged("latest-only-replaced-by-newer-frame"));
+    // Keep the GUI drain paused while a burst replaces the bounded mailbox.
+    constexpr std::uint64_t burstSize = 4096;
+    for (std::uint64_t i = 0; i < burstSize; ++i)
+        QVERIFY(engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(!logged("latest-only-replaced-by-newer-frame"));
+    QCOMPARE(engine.presentationStats().coalesced, burstSize - 1);
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t{1});
     engine.enqueuePresentationClear();
     QVERIFY(logged("outcome=cancelled reason=clear"));
     QVERIFY(engine.submitPresentation(sourceFrame("heli"), GraphicsPresentationPolicy::LatestOnly));
