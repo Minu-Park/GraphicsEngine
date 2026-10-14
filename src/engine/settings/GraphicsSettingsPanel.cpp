@@ -89,6 +89,37 @@ void configureFormLayout(QFormLayout* form)
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
 }
 
+struct RenderingPage
+{
+    QWidget* page;
+    QVBoxLayout* layout;
+    QWidget* rendering;
+    QFormLayout* form;
+};
+
+/** @brief Creates matching rendering-page scaffolding with stable object names. */
+[[nodiscard]] RenderingPage createRenderingPage(QWidget* parent,
+                                                 const QString& prefix,
+                                                 const QString& title)
+{
+    auto* page = new QWidget(parent);
+    page->setObjectName(prefix + QStringLiteral("Page"));
+    auto* layout = new QVBoxLayout(page);
+    layout->setObjectName(prefix + QStringLiteral("PageLayout"));
+    auto* rendering = new QWidget(page);
+    rendering->setObjectName(prefix + QStringLiteral("Rendering"));
+    auto* renderingLayout = new QVBoxLayout(rendering);
+    renderingLayout->setObjectName(prefix + QStringLiteral("RenderingLayout"));
+    auto* sectionTitle = new QLabel(title, rendering);
+    sectionTitle->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle"));
+    renderingLayout->addWidget(sectionTitle);
+    auto* form = new QFormLayout();
+    form->setObjectName(prefix + QStringLiteral("RenderingFormLayout"));
+    configureFormLayout(form);
+    renderingLayout->addLayout(form);
+    return {page, layout, rendering, form};
+}
+
 QDoubleSpinBox* createScalarSpinBox(QWidget* parent)
 {
     auto* spinBox = new QDoubleSpinBox(parent);
@@ -601,22 +632,8 @@ QWidget* GraphicsSettingsPanel::createMappingEditor(const QString& objectName,
 
 QWidget* GraphicsSettingsPanel::createSurfacePage(QWidget* parent)
 {
-    auto* page = new QWidget(parent);
-    page->setObjectName(QStringLiteral("GraphicsSettingsSurfacePage"));
-    auto* layout = new QVBoxLayout(page);
-    layout->setObjectName(QStringLiteral("GraphicsSettingsSurfacePageLayout"));
-
-    auto* rendering = new QWidget(page);
-    rendering->setObjectName(QStringLiteral("GraphicsSettingsSurfaceRendering"));
-    auto* renderingLayout = new QVBoxLayout(rendering);
-    renderingLayout->setObjectName(QStringLiteral("GraphicsSettingsSurfaceRenderingLayout"));
-    auto* sectionTitle = new QLabel(tr("Surface rendering"), rendering);
-    sectionTitle->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle"));
-    renderingLayout->addWidget(sectionTitle);
-    auto* form = new QFormLayout();
-    form->setObjectName(QStringLiteral("GraphicsSettingsSurfaceRenderingFormLayout"));
-    configureFormLayout(form);
-    renderingLayout->addLayout(form);
+    const auto [page, layout, rendering, form] = createRenderingPage(
+        parent, QStringLiteral("GraphicsSettingsSurface"), tr("Surface rendering"));
     m_surfaceShading = new QComboBox(rendering);
     m_surfaceShading->setObjectName(QStringLiteral("GraphicsSettingsSurfaceShading"));
     addEnumItem(m_surfaceShading, tr("Flat"), static_cast<int>(SurfaceShadingMode::Flat));
@@ -660,22 +677,8 @@ QWidget* GraphicsSettingsPanel::createSurfacePage(QWidget* parent)
 
 QWidget* GraphicsSettingsPanel::createPointCloudPage(QWidget* parent)
 {
-    auto* page = new QWidget(parent);
-    page->setObjectName(QStringLiteral("GraphicsSettingsPointCloudPage"));
-    auto* layout = new QVBoxLayout(page);
-    layout->setObjectName(QStringLiteral("GraphicsSettingsPointCloudPageLayout"));
-
-    auto* rendering = new QWidget(page);
-    rendering->setObjectName(QStringLiteral("GraphicsSettingsPointCloudRendering"));
-    auto* renderingLayout = new QVBoxLayout(rendering);
-    renderingLayout->setObjectName(QStringLiteral("GraphicsSettingsPointCloudRenderingLayout"));
-    auto* sectionTitle = new QLabel(tr("Point cloud rendering"), rendering);
-    sectionTitle->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle"));
-    renderingLayout->addWidget(sectionTitle);
-    auto* form = new QFormLayout();
-    form->setObjectName(QStringLiteral("GraphicsSettingsPointCloudRenderingFormLayout"));
-    configureFormLayout(form);
-    renderingLayout->addLayout(form);
+    const auto [page, layout, rendering, form] = createRenderingPage(
+        parent, QStringLiteral("GraphicsSettingsPointCloud"), tr("Point cloud rendering"));
     m_pointSize = createScalarSpinBox(rendering);
     m_pointSize->setObjectName(QStringLiteral("GraphicsSettingsPointCloudPointSize"));
     m_pointSize->setRange(1.0, 100.0);

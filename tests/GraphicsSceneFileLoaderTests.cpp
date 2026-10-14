@@ -1,3 +1,4 @@
+#include "engine/io/VtkPolyDataGeometry.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/io/GraphicsInputFileLoader.h"
@@ -109,6 +110,35 @@ class GraphicsSceneFileLoaderTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void plyHeaderClassification_data()
+    {
+        QTest::addColumn<QByteArray>("header");
+        QTest::addColumn<bool>("pointCloud");
+        QTest::newRow("mesh") << QByteArray("ply\nelement vertex 3\nelement face 1\nend_header\n") << false;
+        QTest::newRow("range-grid") << QByteArray("ply\nelement range_grid 3\nend_header\n") << true;
+        QTest::newRow("bare-range-grid") << QByteArray("ply\nelement range_grid\nend_header\n") << true;
+        QTest::newRow("non-mesh") << QByteArray("ply\nobj_info is_mesh 0\nend_header\n") << true;
+        QTest::newRow("similar-name") << QByteArray("ply\nelement range_grid_extra 3\nend_header\n") << false;
+        QTest::newRow("payload-marker") << QByteArray("ply\nend_header\nobj_info is_mesh 0\n") << false;
+        QTest::newRow("trimmed") << QByteArray("ply\r\n  obj_info is_mesh 0  \r\nend_header\r\n") << true;
+    }
+
+    void plyHeaderClassification()
+    {
+        QFETCH(QByteArray, header);
+        QFETCH(bool, pointCloud);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("sample.ply"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(header), qint64(header.size()));
+        file.close();
+        QCOMPARE(VtkPolyDataGeometry::plyHeaderDeclaresPointCloud(path), pointCloud);
+        QVERIFY(!VtkPolyDataGeometry::plyHeaderDeclaresPointCloud(
+            directory.filePath(QStringLiteral("missing.ply"))));
+    }
+
     void loadsPointOnlyObj();
     void floatTiffStackKeepsEveryResourceAndMeasurement();
     void scalarTiffTypesAndByteOrderAreExact();

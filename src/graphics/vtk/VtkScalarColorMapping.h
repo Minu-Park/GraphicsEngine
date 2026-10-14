@@ -14,6 +14,7 @@
 
 #include <vtkDataArray.h>
 #include <vtkLookupTable.h>
+#include <vtkPolyDataMapper.h>
 #include <vtkType.h>
 
 #include <algorithm>
@@ -114,4 +115,29 @@ inline void fillRainbowLookupTable(vtkLookupTable& table)
         pinned = true;
     }
     return std::pair<double, double>(observedMin, scalarRangeMax(observedMin, observedMax));
+}
+
+/**
+ * @brief Applies the shared mapper/LUT policy without resetting the caller's pin.
+ * @note The caller owns array binding, stream lifetime and FirstFrame resets.
+ */
+inline void applyScalarColorMapping(vtkPolyDataMapper& mapper,
+                                    vtkLookupTable& table,
+                                    const ScalarRangeMode mode,
+                                    const RainbowRange& fixedRange,
+                                    const bool hasValues,
+                                    const double minValue,
+                                    const double maxValue,
+                                    bool& pinned)
+{
+    mapper.SetLookupTable(&table);
+    mapper.UseLookupTableScalarRangeOn();
+    mapper.SetColorModeToMapScalars();
+    mapper.ScalarVisibilityOn();
+    if (const auto range = resolveScalarRange(mode, fixedRange, hasValues,
+                                              minValue, maxValue, pinned))
+    {
+        table.SetRange(range->first, range->second);
+        mapper.SetScalarRange(range->first, range->second);
+    }
 }

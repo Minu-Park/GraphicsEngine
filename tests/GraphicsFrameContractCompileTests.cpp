@@ -1,3 +1,8 @@
+// Keep runtime contract assertions active in optimized test builds.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
 #include "engine/GraphicsFrameAdapter.h"
 #include "engine/GraphicsFrameStorage.h"
 #include "engine/GraphicsSceneTypes.h"
@@ -23,7 +28,7 @@ int main()
     assert(frame.hasSurfaceMesh());
     assert(!frame.isValid());
 
-    auto imageBytes = std::make_shared<std::vector<std::uint8_t>>(4U, 1U);
+    auto imageBytes = std::make_shared<std::vector<std::uint8_t>>(4U, std::uint8_t{1});
     GraphicsImage image;
     image.storage = std::shared_ptr<const std::uint8_t>(imageBytes, imageBytes->data());
     image.size = imageBytes->size();

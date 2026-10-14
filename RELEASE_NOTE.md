@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Consolidate PLY point-cloud detection, VTK scalar mapping and geometry setters, presentation-completion batches, and rendering/Measure UI construction while preserving source ownership, range policies and interaction behavior.
+- Remove module compiler warnings caused by shadowed widget members, an unused channel flag and test conversions.
+
 - Export an installable, renderer-independent GraphicsEngine::Contracts package with its explicit public header closure.
 
 ## v1.8.0 (2026-10-13)

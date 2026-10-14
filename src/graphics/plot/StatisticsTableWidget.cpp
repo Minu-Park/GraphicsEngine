@@ -125,9 +125,9 @@ StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
 }
 
-void StatisticsTableWidget::setAnalysisData(const AnalysisData& data)
+void StatisticsTableWidget::setAnalysisData(const AnalysisData& analysisData)
 {
-    setEntries({data}, data.region.key());
+    setEntries({analysisData}, analysisData.region.key());
 }
 
 void StatisticsTableWidget::setEntries(const QVector<AnalysisData>& entries,
@@ -154,6 +154,13 @@ void StatisticsTableWidget::setEntries(const QVector<AnalysisData>& entries,
     m_sourceEntries = rowEntries;
 
     m_activeRegionKey = activeRegionKey;
+    ensureActiveRegion();
+    rebuildDisplayedData();
+}
+
+/** @brief Keeps selection on an existing region, or clears it for an empty table. */
+void StatisticsTableWidget::ensureActiveRegion()
+{
     if (m_sourceEntries.isEmpty())
     {
         m_activeRegionKey = {};
@@ -163,16 +170,15 @@ void StatisticsTableWidget::setEntries(const QVector<AnalysisData>& entries,
         const auto activeEntry = std::find_if(
             m_sourceEntries.cbegin(),
             m_sourceEntries.cend(),
-            [this](const AnalysisData& data)
+            [this](const AnalysisData& analysisData)
             {
-                return data.region.key() == m_activeRegionKey;
+                return analysisData.region.key() == m_activeRegionKey;
             });
         if (activeEntry == m_sourceEntries.cend())
         {
             m_activeRegionKey = m_sourceEntries.front().region.key();
         }
     }
-    rebuildDisplayedData();
 }
 
 void StatisticsTableWidget::clearEntries()
@@ -196,24 +202,7 @@ void StatisticsTableWidget::removeEntryAt(const int row)
     m_sourceEntries.removeAt(row);
     if (row < m_liveStates.size()) m_liveStates.removeAt(row);
     if (row < m_liveAvailable.size()) m_liveAvailable.removeAt(row);
-    if (m_sourceEntries.isEmpty())
-    {
-        m_activeRegionKey = {};
-    }
-    else
-    {
-        const auto activeEntry = std::find_if(
-            m_sourceEntries.cbegin(),
-            m_sourceEntries.cend(),
-            [this](const AnalysisData& data)
-            {
-                return data.region.key() == m_activeRegionKey;
-            });
-        if (activeEntry == m_sourceEntries.cend())
-        {
-            m_activeRegionKey = m_sourceEntries.front().region.key();
-        }
-    }
+    ensureActiveRegion();
 
     rebuildDisplayedData();
     emit entryRemoved(row);
@@ -275,27 +264,27 @@ bool StatisticsTableWidget::liveModeState(const int row) const
 void StatisticsTableWidget::rebuildDisplayedData()
 {
     m_displayEntries = m_sourceEntries;
-    for (AnalysisData& data : m_displayEntries)
+    for (AnalysisData& analysisData : m_displayEntries)
     {
-        if (data.statisticsUnit.has_value())
+        if (analysisData.statisticsUnit.has_value())
         {
             const GraphicsLengthUnit targetUnit = resolveGraphicsLengthUnit(
                 m_lengthDisplayUnit,
-                *data.statisticsUnit);
-            if (targetUnit != *data.statisticsUnit)
+                *analysisData.statisticsUnit);
+            if (targetUnit != *analysisData.statisticsUnit)
             {
-                for (AnalysisStatistics& stats : data.statistics)
+                for (AnalysisStatistics& stats : analysisData.statistics)
                 {
                     if (stats.count > 0U)
                     {
-                        stats.minimum = convertGraphicsLength(stats.minimum, *data.statisticsUnit, targetUnit);
-                        stats.maximum = convertGraphicsLength(stats.maximum, *data.statisticsUnit, targetUnit);
-                        stats.mean = convertGraphicsLength(stats.mean, *data.statisticsUnit, targetUnit);
-                        stats.stddev = convertGraphicsLength(stats.stddev, *data.statisticsUnit, targetUnit);
+                        stats.minimum = convertGraphicsLength(stats.minimum, *analysisData.statisticsUnit, targetUnit);
+                        stats.maximum = convertGraphicsLength(stats.maximum, *analysisData.statisticsUnit, targetUnit);
+                        stats.mean = convertGraphicsLength(stats.mean, *analysisData.statisticsUnit, targetUnit);
+                        stats.stddev = convertGraphicsLength(stats.stddev, *analysisData.statisticsUnit, targetUnit);
                     }
                 }
             }
-            data.statisticsUnit = targetUnit;
+            analysisData.statisticsUnit = targetUnit;
         }
     }
 
@@ -337,15 +326,15 @@ void StatisticsTableWidget::rebuildDisplayedData()
     }
     m_table->setRowCount(desiredRows);
     int row = 0;
-    for (const AnalysisData& data : m_displayEntries)
+    for (const AnalysisData& analysisData : m_displayEntries)
     {
-        for (const AnalysisStatistics& stats : data.statistics)
+        for (const AnalysisStatistics& stats : analysisData.statistics)
         {
             const QString fieldName = stats.field.isValid()
                 ? QString::fromStdString(stats.field.displayName)
                 : stats.name;
-            const QString unit = data.statisticsUnit.has_value()
-                ? QString::fromUtf8(graphicsLengthUnitSymbol(*data.statisticsUnit))
+            const QString unit = analysisData.statisticsUnit.has_value()
+                ? QString::fromUtf8(graphicsLengthUnitSymbol(*analysisData.statisticsUnit))
                 : (!stats.field.unitSymbol.empty()
                        ? QString::fromStdString(stats.field.unitSymbol)
                        : QStringLiteral("—"));
@@ -360,7 +349,7 @@ void StatisticsTableWidget::rebuildDisplayedData()
                     : QStringLiteral("n/a");
             };
             const QStringList values = {
-                regionLabel(data),
+                regionLabel(analysisData),
                 fieldName,
                 unit,
                 validTotal,
@@ -368,7 +357,7 @@ void StatisticsTableWidget::rebuildDisplayedData()
                 valueOrNotAvailable(stats.maximum),
                 valueOrNotAvailable(stats.mean),
                 valueOrNotAvailable(stats.stddev),
-                resultTimeLabel(data)
+                resultTimeLabel(analysisData)
             };
 
             if (m_liveControlsVisible)
@@ -405,7 +394,7 @@ void StatisticsTableWidget::rebuildDisplayedData()
                 toggle->setToolTip(m_liveAvailable.value(row, true)
                     ? tr("Update this Measure output on each new frame.")
                     : tr("Live updates are unavailable for this source or ROI."));
-                toggle->setAccessibleName(tr("Live update for %1 %2").arg(regionLabel(data), fieldName));
+                toggle->setAccessibleName(tr("Live update for %1 %2").arg(regionLabel(analysisData), fieldName));
             }
             for (int column = 0; column < values.size(); ++column)
             {

@@ -463,21 +463,9 @@ void PointCloudRenderPath::applyScalarRange(const double minValue,
                                             const bool hasValues,
                                             const RainbowRangeKey rangeKey)
 {
-    m_mapper->SetLookupTable(m_lookupTable);
-    m_mapper->UseLookupTableScalarRangeOn();
-    m_mapper->SetColorModeToMapScalars();
-    m_mapper->ScalarVisibilityOn();
-
-    if (const auto range = resolveScalarRange(m_renderOptions.scalarRangeMode,
-                                              m_renderOptions.rainbowRanges.at(rangeKey),
-                                              hasValues,
-                                              minValue,
-                                              maxValue,
-                                              m_hasPinnedScalarRange))
-    {
-        m_lookupTable->SetRange(range->first, range->second);
-        m_mapper->SetScalarRange(range->first, range->second);
-    }
+    applyScalarColorMapping(*m_mapper, *m_lookupTable, m_renderOptions.scalarRangeMode,
+                            m_renderOptions.rainbowRanges.at(rangeKey), hasValues,
+                            minValue, maxValue, m_hasPinnedScalarRange);
 }
 
 void PointCloudRenderPath::rebuildHeightScalars()

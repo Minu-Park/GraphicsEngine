@@ -1,3 +1,4 @@
+#include "graphics/PresentationCompletion.h"
 #include "engine/GraphicsDiagnosticBuffers.h"
 #include "VtkViewWidget.h"
 
@@ -362,9 +363,7 @@ void VtkViewWidget::setPointCloud(const PointCloudData& cloud)
         return;
     }
 
-    m_pointCloudSource.reset();
-    m_pointCloudRowStarts.clear();
-    applyPointCloudData(cloud);
+    setPointCloud(PointCloudData(cloud));
 }
 
 void VtkViewWidget::setPointCloud(PointCloudData&& cloud)
@@ -410,15 +409,7 @@ void VtkViewWidget::setSurfaceMesh(const SurfaceMeshData& mesh)
         return;
     }
 
-    const bool shouldResetCamera = !hasRenderableContent();
-    if (m_pointCloudPath.hasData() || m_activeActorKind == ActiveActorKind::PointCloud)
-    {
-        m_pointCloudPath.clear();
-    }
-    m_surfacePath.setSurfaceMesh(mesh);
-    updatePickMarkerFromActiveData();
-    applyActiveActor();
-    finishGeometryUpdate(shouldResetCamera);
+    setSurfaceMesh(SurfaceMeshData(mesh));
 }
 
 void VtkViewWidget::setSurfaceMesh(SurfaceMeshData&& mesh)
@@ -1345,15 +1336,7 @@ void VtkViewWidget::whenRendered(std::function<void()> completion)
 
 void VtkViewWidget::completeRenderWaiters()
 {
-    auto completions = std::move(m_renderCompletions);
-    m_renderCompletions.clear();
-    for (auto& completion : completions)
-    {
-        if (completion)
-        {
-            completion();
-        }
-    }
+    drainPresentationCompletions(m_renderCompletions);
 }
 
 void VtkViewWidget::beginInteractiveResize()

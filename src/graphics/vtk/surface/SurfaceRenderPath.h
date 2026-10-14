@@ -85,6 +85,8 @@ private:
     void applyDirectRgbMode();
     void applyMappedScalarMode(bool hasValues, double minValue, double maxValue,
                                RainbowRangeKey rangeKey);
+    /** @brief Maps a retained scalar span using the selected range policy. */
+    void bindMappedScalars(const char* name, const std::vector<float>& values, RainbowRangeKey rangeKey);
     void applyExternalColorMapping();
     void applyRangeColorMapping();
     void applyMeshColorMapping(std::size_t pointCount);

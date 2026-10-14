@@ -199,16 +199,16 @@ QImage GraphicsInputFileLoader::loadImage(const QString& filePath)
     case GraphicsImagePixelFormat::RGBA32: format=QImage::Format_RGBA8888; break;
     case GraphicsImagePixelFormat::RGBA64: format=QImage::Format_RGBA64; break;
     case GraphicsImagePixelFormat::RGB48: {
-        QImage result(image.width,image.height,QImage::Format_RGBX64);
+        QImage rgbImage(image.width,image.height,QImage::Format_RGBX64);
         for(int y=0;y<image.height;++y) {
-            auto* target=reinterpret_cast<QRgba64*>(result.scanLine(y));
+            auto* target=reinterpret_cast<QRgba64*>(rgbImage.scanLine(y));
             const auto* line=image.data()+static_cast<std::size_t>(y)*image.stride;
             for(int x=0;x<image.width;++x) {
                 std::uint16_t channels[3]; std::memcpy(channels,line+static_cast<std::size_t>(x)*6U,6);
                 target[x]=QRgba64::fromRgba64(channels[0],channels[1],channels[2],65535);
             }
         }
-        return result;
+        return rgbImage;
     }
     default: return {};
     }
