@@ -41,7 +41,7 @@ GraphicsImage makeNativeImage(
     const int width,
     const int height)
 {
-    const int stride = GraphicsImageValidation::minimumRowBytes(format, width);
+    const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(format, width));
     const std::size_t size = static_cast<std::size_t>(stride)
         * static_cast<std::size_t>(height);
     GraphicsImage image;

@@ -690,18 +690,18 @@ void PlotViewWidget::setLiveControlState(const bool live, const bool available)
     m_liveToggle->setEnabled(available);
 }
 
-void PlotViewWidget::setAnalysisData(const AnalysisData& data)
+void PlotViewWidget::setAnalysisData(const AnalysisData& analysisData)
 {
-    const bool preserveHistogramSelections = sameHistogramDomain(m_sourceData, data);
+    const bool preserveHistogramSelections = sameHistogramDomain(m_sourceData, analysisData);
     const std::optional<double> previousPinnedInspectX = m_pinnedInspectX;
     const QVector<XRangeSelection> previousRanges = m_rangeSelections;
-    m_sourceData = data;
+    m_sourceData = analysisData;
     m_yAxisRangeHovered = false;
     m_xAxisHistogramHovered = false;
     if (!m_hasAnalysisRequest)
     {
-        m_analysisRequest.mode = data.mode;
-        m_analysisRequest.region = data.region;
+        m_analysisRequest.mode = analysisData.mode;
+        m_analysisRequest.region = analysisData.region;
     }
     rebuildDisplayedData();
     m_hoverIndex = -1;
@@ -738,38 +738,38 @@ AnalysisData PlotViewWidget::analysisData() const
     return m_sourceData;
 }
 
-void PlotViewWidget::refreshAnalysisData(const AnalysisData& data)
+void PlotViewWidget::refreshAnalysisData(const AnalysisData& analysisData)
 {
-    bool sameDomain = m_sourceData.mode == data.mode
-        && m_sourceData.region.key() == data.region.key()
-        && m_sourceData.region.shape == data.region.shape
-        && m_sourceData.xUnit == data.xUnit && m_sourceData.yUnit == data.yUnit
-        && m_sourceData.xLabel == data.xLabel && m_sourceData.yLabel == data.yLabel
-        && sameMeasurementField(m_sourceData.xField, data.xField)
-        && sameMeasurementField(m_sourceData.yField, data.yField)
-        && sameMeasurementField(m_sourceData.projectionYField, data.projectionYField);
-    if (sameDomain && data.mode == AnalysisMode::Histogram)
+    bool sameDomain = m_sourceData.mode == analysisData.mode
+        && m_sourceData.region.key() == analysisData.region.key()
+        && m_sourceData.region.shape == analysisData.region.shape
+        && m_sourceData.xUnit == analysisData.xUnit && m_sourceData.yUnit == analysisData.yUnit
+        && m_sourceData.xLabel == analysisData.xLabel && m_sourceData.yLabel == analysisData.yLabel
+        && sameMeasurementField(m_sourceData.xField, analysisData.xField)
+        && sameMeasurementField(m_sourceData.yField, analysisData.yField)
+        && sameMeasurementField(m_sourceData.projectionYField, analysisData.projectionYField);
+    if (sameDomain && analysisData.mode == AnalysisMode::Histogram)
     {
-        sameDomain = sameHistogramFields(m_sourceData, data);
+        sameDomain = sameHistogramFields(m_sourceData, analysisData);
     }
     else if (sameDomain)
     {
-        sameDomain = m_sourceData.series.size() == data.series.size();
-        for (int index = 0; sameDomain && index < data.series.size(); ++index)
+        sameDomain = m_sourceData.series.size() == analysisData.series.size();
+        for (int index = 0; sameDomain && index < analysisData.series.size(); ++index)
         {
             sameDomain = sameMeasurementField(m_sourceData.series[index].field,
-                                              data.series[index].field)
-                && m_sourceData.series[index].role == data.series[index].role;
+                                              analysisData.series[index].field)
+                && m_sourceData.series[index].role == analysisData.series[index].role;
         }
     }
     if (!sameDomain)
     {
         m_viewRangeActive = false;
         m_manualYRangeActive = false;
-        setAnalysisData(data);
+        setAnalysisData(analysisData);
         return;
     }
-    m_sourceData = data;
+    m_sourceData = analysisData;
     rebuildDisplayedData();
     m_axisRangeDirty = true;
     updateLineProfileControls();

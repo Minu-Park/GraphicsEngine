@@ -84,6 +84,8 @@ signals:
     void liveModeRequested(int row, bool live);
 
 private:
+    /** @brief Selects an existing region after entry replacement or removal. */
+    void ensureActiveRegion();
     void rebuildDisplayedData();
     /** @brief Returns the checkbox hosted by one optional Live cell. */
     [[nodiscard]] QCheckBox* liveToggleAt(int row) const;

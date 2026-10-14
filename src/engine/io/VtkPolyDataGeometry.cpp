@@ -1,5 +1,7 @@
 #include "VtkPolyDataGeometry.h"
 
+#include <QFile>
+
 #include <vtkCellArray.h>
 #include <vtkDataArray.h>
 #include <vtkPointData.h>
@@ -197,4 +199,34 @@ std::optional<SurfaceMeshData> VtkPolyDataGeometry::surfaceMeshFrom(vtkPolyData*
     appendScalarFields(triangles->GetPointData(), triangles->GetNumberOfPoints(), colorArray,
                        heightArray, mesh.scalarFields);
     return mesh.isValid() ? std::optional<SurfaceMeshData>(std::move(mesh)) : std::nullopt;
+}
+
+bool VtkPolyDataGeometry::plyHeaderDeclaresPointCloud(const QString& filePath)
+{
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        return false;
+    }
+
+    bool hasRangeGrid = false;
+    bool declaresNonMesh = false;
+    while (!file.atEnd())
+    {
+        const QByteArray line = file.readLine(4096).trimmed();
+        if (line == "end_header")
+        {
+            break;
+        }
+        if (line == "element range_grid" || line.startsWith("element range_grid "))
+        {
+            hasRangeGrid = true;
+        }
+        else if (line == "obj_info is_mesh 0")
+        {
+            declaresNonMesh = true;
+        }
+    }
+
+    return hasRangeGrid || declaresNonMesh;
 }

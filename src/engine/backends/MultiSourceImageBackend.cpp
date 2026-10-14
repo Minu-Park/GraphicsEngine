@@ -1,3 +1,4 @@
+#include "graphics/PresentationCompletion.h"
 #include "MultiSourceImageBackend.h"
 
 #include "engine/backends/ImageViewBackend.h"
@@ -1022,15 +1023,7 @@ void MultiSourceImageBackend::completePendingPresentations(
 
 void MultiSourceImageBackend::cancelPendingPresentations()
 {
-    auto completions = std::move(m_presentationCompletions);
-    m_presentationCompletions.clear();
-    for (auto& completion : completions)
-    {
-        if (completion)
-        {
-            completion();
-        }
-    }
+    drainPresentationCompletions(m_presentationCompletions);
 }
 
 void MultiSourceImageBackend::rebuildLayout()

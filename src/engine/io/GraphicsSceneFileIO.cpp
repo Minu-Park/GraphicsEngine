@@ -919,76 +919,40 @@ std::optional<double> vtkDoubleField(vtkFieldData* fieldData, const char* name)
     return field->GetComponent(0, 0);
 }
 
-std::vector<float> vtkFloatValues(vtkPointData* pointData,
-                                  const char* name,
-                                  const vtkIdType count)
+/** @brief Reads a scalar array, rejecting float overflow and saturating integer values. */
+template <typename Value>
+std::vector<Value> vtkScalarValues(vtkPointData* pointData,
+                                    const char* name,
+                                    const vtkIdType count)
 {
-    std::vector<float> values;
-    if (!pointData)
+    if (pointData == nullptr)
     {
-        return values;
+        return {};
     }
     vtkDataArray* array = pointData->GetArray(name);
-    if (!array || array->GetNumberOfTuples() != count || array->GetNumberOfComponents() != 1)
+    if (array == nullptr || array->GetNumberOfTuples() != count
+        || array->GetNumberOfComponents() != 1)
     {
-        return values;
+        return {};
     }
-    values.resize(static_cast<std::size_t>(count));
+    std::vector<Value> values(static_cast<std::size_t>(count));
     for (vtkIdType index = 0; index < count; ++index)
     {
         const double value = array->GetComponent(index, 0);
-        if (value < static_cast<double>(std::numeric_limits<float>::lowest())
-            || value > static_cast<double>(std::numeric_limits<float>::max()))
+        constexpr double minimum = static_cast<double>(std::numeric_limits<Value>::lowest());
+        constexpr double maximum = static_cast<double>(std::numeric_limits<Value>::max());
+        if constexpr (std::is_floating_point_v<Value>)
         {
-            return {};
+            if (value < minimum || value > maximum)
+            {
+                return {};
+            }
+            values[static_cast<std::size_t>(index)] = static_cast<Value>(value);
         }
-        values[static_cast<std::size_t>(index)] = static_cast<float>(value);
-    }
-    return values;
-}
-
-std::vector<std::uint8_t> vtkByteValues(vtkPointData* pointData,
-                                        const char* name,
-                                        const vtkIdType count)
-{
-    std::vector<std::uint8_t> values;
-    if (!pointData)
-    {
-        return values;
-    }
-    vtkDataArray* array = pointData->GetArray(name);
-    if (!array || array->GetNumberOfTuples() != count || array->GetNumberOfComponents() != 1)
-    {
-        return values;
-    }
-    values.resize(static_cast<std::size_t>(count));
-    for (vtkIdType index = 0; index < count; ++index)
-    {
-        values[static_cast<std::size_t>(index)] = static_cast<std::uint8_t>(
-            std::clamp(array->GetComponent(index, 0), 0.0, 255.0));
-    }
-    return values;
-}
-
-std::vector<std::uint16_t> vtkUShortValues(vtkPointData* pointData,
-                                           const char* name,
-                                           const vtkIdType count)
-{
-    std::vector<std::uint16_t> values;
-    if (!pointData)
-    {
-        return values;
-    }
-    vtkDataArray* array = pointData->GetArray(name);
-    if (!array || array->GetNumberOfTuples() != count || array->GetNumberOfComponents() != 1)
-    {
-        return values;
-    }
-    values.resize(static_cast<std::size_t>(count));
-    for (vtkIdType index = 0; index < count; ++index)
-    {
-        values[static_cast<std::size_t>(index)] = static_cast<std::uint16_t>(
-            std::clamp(array->GetComponent(index, 0), 0.0, 65535.0));
+        else
+        {
+            values[static_cast<std::size_t>(index)] = static_cast<Value>(std::clamp(value, minimum, maximum));
+        }
     }
     return values;
 }
@@ -1037,8 +1001,8 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     }
     const vtkIdType count = static_cast<vtkIdType>(width) * static_cast<vtkIdType>(height);
     vtkPointData* pointData = data->GetPointData();
-    const std::vector<float> range = vtkFloatValues(pointData, "Range", count);
-    const std::vector<float> worldZ = vtkFloatValues(pointData, "Z", count);
+    const std::vector<float> range = vtkScalarValues<float>(pointData, "Range", count);
+    const std::vector<float> worldZ = vtkScalarValues<float>(pointData, "Z", count);
     if (range.empty() && worldZ.empty())
     {
         return loadFailure(GraphicsSceneFileError::InvalidData,
@@ -1069,7 +1033,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     frame.yOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundYOffset").value_or(fallbackYOffset);
     frame.zOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundZOffset").value_or(0.0);
     frame.zValues = range.empty() ? worldZ : range;
-    frame.validMask = vtkByteValues(pointData, "ValidMask", count);
+    frame.validMask = vtkScalarValues<std::uint8_t>(pointData, "ValidMask", count);
     const QString validMaskMode = vtkStringField(
         data->GetFieldData(), kVtkValidMaskModeField).value_or(QString());
     if (frame.validMask.empty() && validMaskMode != QStringLiteral("implicit-all"))
@@ -1081,13 +1045,13 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                 static_cast<double>(frame.zValues[static_cast<std::size_t>(index)])) ? 1U : 0U;
         }
     }
-    frame.intensity = vtkFloatValues(pointData, "Intensity", count);
-    frame.confidence = vtkFloatValues(pointData, "Confidence", count);
-    frame.intensityValidMask = vtkByteValues(pointData, "IntensityValidMask", count);
-    frame.confidenceValidMask = vtkByteValues(pointData, "ConfidenceValidMask", count);
-    frame.rangeRaw = vtkUShortValues(pointData, "RangeRaw", count);
-    frame.intensityRaw = vtkUShortValues(pointData, "IntensityRaw", count);
-    frame.confidenceRaw = vtkUShortValues(pointData, "ConfidenceRaw", count);
+    frame.intensity = vtkScalarValues<float>(pointData, "Intensity", count);
+    frame.confidence = vtkScalarValues<float>(pointData, "Confidence", count);
+    frame.intensityValidMask = vtkScalarValues<std::uint8_t>(pointData, "IntensityValidMask", count);
+    frame.confidenceValidMask = vtkScalarValues<std::uint8_t>(pointData, "ConfidenceValidMask", count);
+    frame.rangeRaw = vtkScalarValues<std::uint16_t>(pointData, "RangeRaw", count);
+    frame.intensityRaw = vtkScalarValues<std::uint16_t>(pointData, "IntensityRaw", count);
+    frame.confidenceRaw = vtkScalarValues<std::uint16_t>(pointData, "ConfidenceRaw", count);
     frame.rgb = vtkRgbValues(pointData, count);
     frame.rangeField.displayName = vtkStringField(data->GetFieldData(), kVtkRangeFieldName)
         .value_or(QStringLiteral("Range")).toStdString();

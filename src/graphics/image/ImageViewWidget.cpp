@@ -1,3 +1,4 @@
+#include "graphics/PresentationCompletion.h"
 #include "ImageViewWidget.h"
 
 #include "ImageOverlayScrollBarController.h"
@@ -95,15 +96,7 @@ protected:
     void paintEvent(QPaintEvent* event) override
     {
         QGraphicsView::paintEvent(event);
-        auto completions = std::move(m_presentationCompletions);
-        m_presentationCompletions.clear();
-        for (auto& completion : completions)
-        {
-            if (completion)
-            {
-                completion();
-            }
-        }
+        drainPresentationCompletions(m_presentationCompletions);
     }
 
     void resizeEvent(QResizeEvent* event) override

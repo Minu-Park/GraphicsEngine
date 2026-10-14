@@ -35,6 +35,49 @@ constexpr int kStatusPointerReservePx = 12;
     return QStringLiteral("%1-bit @ LSB+%2").arg(view.monoWindowBits).arg(view.monoShift);
 }
 
+struct MonoShiftRow
+{
+    QWidget* host;
+    QSlider* slider;
+    QLabel* valueLabel;
+};
+
+/** @brief Creates the shared mono-window row without connecting owner signals. */
+[[nodiscard]] MonoShiftRow createMonoShiftRow(QWidget* parent, const ImageColorView& activeView,
+                                             const bool namedControls)
+{
+    auto* host = new QWidget(parent);
+    auto* layout = new QHBoxLayout(host);
+    auto* label = new QLabel(QStringLiteral("MSB"), host);
+    auto* slider = new QSlider(Qt::Horizontal, host);
+    auto* rightLabel = new QLabel(QStringLiteral("LSB"), host);
+    auto* valueLabel = new QLabel(host);
+    if (namedControls)
+    {
+        slider->setObjectName(QStringLiteral("GraphicsColorMonoShift"));
+        valueLabel->setObjectName(QStringLiteral("GraphicsColorMonoValue"));
+    }
+    const int maxShift = std::max(0, static_cast<int>(activeView.monoSourceBits)
+                                      - static_cast<int>(activeView.monoWindowBits));
+    const int sliderValue = maxShift - std::min<int>(activeView.monoShift, maxShift);
+
+    layout->setContentsMargins(10, 4, 10, 4);
+    layout->setSpacing(8);
+    slider->setMinimum(0);
+    slider->setMaximum(maxShift);
+    slider->setSingleStep(1);
+    slider->setPageStep(1);
+    slider->setValue(sliderValue);
+    valueLabel->setMinimumWidth(96);
+    valueLabel->setText(monoWindowText(activeView));
+
+    layout->addWidget(label);
+    layout->addWidget(slider, 1);
+    layout->addWidget(rightLabel);
+    layout->addWidget(valueLabel);
+    return {host, slider, valueLabel};
+}
+
 [[nodiscard]] int statusWidgetWidth(const QWidget* widget, const QString& text)
 {
     if (widget == nullptr || text.isEmpty())
@@ -258,31 +301,7 @@ void GraphicsEngineChrome::updateColorViewMenu(const ColorLayerModel model,
     }
     else if (model == ColorLayerModel::Mono)
     {
-        auto* host = new QWidget(m_viewMenu);
-        auto* layout = new QHBoxLayout(host);
-        auto* label = new QLabel(QStringLiteral("MSB"), host);
-        auto* slider = new QSlider(Qt::Horizontal, host);
-        auto* rightLabel = new QLabel(QStringLiteral("LSB"), host);
-        auto* valueLabel = new QLabel(host);
-        slider->setObjectName(QStringLiteral("GraphicsColorMonoShift"));
-        valueLabel->setObjectName(QStringLiteral("GraphicsColorMonoValue"));
-        const int maxShift = std::max(0, static_cast<int>(activeView.monoSourceBits) - static_cast<int>(activeView.monoWindowBits));
-        const int sliderValue = maxShift - std::min<int>(activeView.monoShift, maxShift);
-
-        layout->setContentsMargins(10, 4, 10, 4);
-        layout->setSpacing(8);
-        slider->setMinimum(0);
-        slider->setMaximum(maxShift);
-        slider->setSingleStep(1);
-        slider->setPageStep(1);
-        slider->setValue(sliderValue);
-        valueLabel->setMinimumWidth(96);
-        valueLabel->setText(monoWindowText(activeView));
-
-        layout->addWidget(label);
-        layout->addWidget(slider, 1);
-        layout->addWidget(rightLabel);
-        layout->addWidget(valueLabel);
+        const auto [host, slider, valueLabel] = createMonoShiftRow(m_viewMenu, activeView, true);
 
         auto* action = new QWidgetAction(m_viewMenu);
         action->setDefaultWidget(host);
@@ -347,7 +366,6 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel active
                                                   const ImageColorView activeView,
                                                   const bool enabled)
 {
-    const bool hasSelectableChannel = hasIntensity || hasConfidence;
     const bool buttonEnabled = enabled;
     if (m_rangeChannelViewEnabled == enabled
         && m_activeRangeChannel == activeChannel
@@ -386,30 +404,7 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel active
     // Keep the Mono window control visible for layout compatibility, but the
     // Range2D renderer presents an RGB image and does not use the Mono window.
     m_viewMenu->addSeparator();
-    auto* host = new QWidget(m_viewMenu);
-    auto* layout = new QHBoxLayout(host);
-    auto* label = new QLabel(QStringLiteral("MSB"), host);
-    auto* slider = new QSlider(Qt::Horizontal, host);
-    auto* rightLabel = new QLabel(QStringLiteral("LSB"), host);
-    auto* valueLabel = new QLabel(host);
-    const int maxShift = std::max(0, static_cast<int>(activeView.monoSourceBits)
-                                      - static_cast<int>(activeView.monoWindowBits));
-    const int sliderValue = maxShift - std::min<int>(activeView.monoShift, maxShift);
-
-    layout->setContentsMargins(10, 4, 10, 4);
-    layout->setSpacing(8);
-    slider->setMinimum(0);
-    slider->setMaximum(maxShift);
-    slider->setSingleStep(1);
-    slider->setPageStep(1);
-    slider->setValue(sliderValue);
-    valueLabel->setMinimumWidth(96);
-    valueLabel->setText(monoWindowText(activeView));
-
-    layout->addWidget(label);
-    layout->addWidget(slider, 1);
-    layout->addWidget(rightLabel);
-    layout->addWidget(valueLabel);
+    const auto [host, slider, valueLabel] = createMonoShiftRow(m_viewMenu, activeView, false);
 
     host->setEnabled(false);
 

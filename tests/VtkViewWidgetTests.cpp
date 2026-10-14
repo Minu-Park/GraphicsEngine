@@ -110,6 +110,30 @@ private:
     }
 
 private slots:
+    void constGeometrySettersKeepIndependentSnapshots()
+    {
+        VtkViewWidget widget;
+        PointCloudData cloud = makePointCloud();
+        const auto originalCloud = cloud.xyz;
+        widget.setPointCloud(cloud);
+        QCOMPARE(cloud.xyz, originalCloud);
+        cloud.xyz.front() = 99.0F;
+        double point[3]{};
+        widget.m_pointCloudPath.polyData()->GetPoint(0, point);
+        QCOMPARE(point[0], -1.0);
+
+        SurfaceMeshData mesh;
+        mesh.xyz = {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F};
+        mesh.triangles = {0U, 1U, 2U};
+        const auto originalMesh = mesh.xyz;
+        widget.setSurfaceMesh(mesh);
+        QCOMPARE(mesh.xyz, originalMesh);
+        QCOMPARE(mesh.triangles, (std::vector<std::uint32_t>{0U, 1U, 2U}));
+        mesh.xyz.front() = 99.0F;
+        widget.m_surfacePath.polyData()->GetPoint(0, point);
+        QCOMPARE(point[0], 0.0);
+    }
+
     void invalidGeometrySettersPreserveCurrentScene()
     {
         VtkViewWidget widget;

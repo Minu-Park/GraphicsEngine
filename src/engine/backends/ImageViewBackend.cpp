@@ -1,3 +1,4 @@
+#include "graphics/PresentationCompletion.h"
 #include "ImageViewBackend.h"
 #include "engine/GraphicsImageScalar.h"
 
@@ -888,13 +889,5 @@ void ImageViewBackend::completePresentationWaiters()
 
 void ImageViewBackend::cancelPresentationWaiters()
 {
-    auto completions = std::move(m_presentationCompletions);
-    m_presentationCompletions.clear();
-    for (auto& completion : completions)
-    {
-        if (completion)
-        {
-            completion();
-        }
-    }
+    drainPresentationCompletions(m_presentationCompletions);
 }

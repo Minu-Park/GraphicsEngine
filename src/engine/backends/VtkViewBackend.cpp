@@ -39,36 +39,6 @@ struct GeometryLoadResult
         && polyData->GetNumberOfLines() == 0;
 }
 
-[[nodiscard]] bool plyHeaderDeclaresPointCloud(const QString& filePath)
-{
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly))
-    {
-        return false;
-    }
-
-    bool hasRangeGrid = false;
-    bool declaresNonMesh = false;
-    while (!file.atEnd())
-    {
-        const QByteArray line = file.readLine(4096).trimmed();
-        if (line == "end_header")
-        {
-            break;
-        }
-        if (line == "element range_grid" || line.startsWith("element range_grid "))
-        {
-            hasRangeGrid = true;
-        }
-        else if (line == "obj_info is_mesh 0")
-        {
-            declaresNonMesh = true;
-        }
-    }
-
-    return hasRangeGrid || declaresNonMesh;
-}
-
 [[nodiscard]] VtkViewBackend::GeometryFileKind classifyGeometry(vtkPolyData* polyData,
                                                                const bool forcePointCloud) noexcept
 {
@@ -213,19 +183,7 @@ void VtkViewBackend::setPointCloud(const PointCloudData& cloud)
         return;
     }
 
-    // Point clouds bypass surface generation and go straight into the VTK point path.
-    cancelGeometryLoad();
-    m_loadedSourcePolyData = nullptr;
-    m_widget->setPointCloud(cloud);
-
-    const std::size_t pointCount = cloud.xyz.size() / 3U;
-    if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
-    {
-        m_statusSummary = tr("%1 pts")
-            .arg(pointCount);
-        m_statusPointCount = pointCount;
-        m_statusIsPointCloud = true;
-    }
+    setPointCloud(PointCloudData(cloud));
 }
 
 void VtkViewBackend::setPointCloud(PointCloudData&& cloud)
@@ -283,14 +241,7 @@ void VtkViewBackend::setSurfaceMesh(const SurfaceMeshData& mesh)
         return;
     }
 
-    cancelGeometryLoad();
-    m_loadedSourcePolyData = nullptr;
-    m_widget->setSurfaceMesh(mesh);
-    m_statusIsPointCloud = false;
-    m_statusPointCount = 0;
-    m_statusSummary = tr("%1 pts / %2 tris")
-        .arg(mesh.xyz.size() / 3U)
-        .arg(mesh.triangles.size() / 3U);
+    setSurfaceMesh(SurfaceMeshData(mesh));
 }
 
 void VtkViewBackend::setSurfaceMesh(SurfaceMeshData&& mesh)
@@ -417,7 +368,7 @@ bool VtkViewBackend::loadGeometryFile(const QString& filePath)
         bool forcePointCloud = false;
         if (suffix == "ply")
         {
-            forcePointCloud = plyHeaderDeclaresPointCloud(filePath);
+            forcePointCloud = VtkPolyDataGeometry::plyHeaderDeclaresPointCloud(filePath);
             auto plyReader = vtkSmartPointer<vtkPLYReader>::New();
             plyReader->SetFileName(filePath.toUtf8().constData());
             plyReader->Update();

@@ -4166,8 +4166,8 @@ void GraphicsEngine::handleHistogramBinSettingsRequested(
     }
     try
     {
-        AnalysisData data = calculateAnalysisData(*snapshot, request);
-        const QVector<QString> currentFieldIds = analysisSourceFieldIds(data);
+        AnalysisData analysisData = calculateAnalysisData(*snapshot, request);
+        const QVector<QString> currentFieldIds = analysisSourceFieldIds(analysisData);
         QVector<QString> expectedFieldIds = it->fieldIds;
         std::sort(expectedFieldIds.begin(), expectedFieldIds.end());
         if (!currentFieldIds.isEmpty() && !expectedFieldIds.isEmpty()
@@ -4182,7 +4182,7 @@ void GraphicsEngine::handleHistogramBinSettingsRequested(
         }
         if (plot != nullptr)
         {
-            plot->refreshAnalysisData(data);
+            plot->refreshAnalysisData(analysisData);
             plot->setAnalysisRequest(request);
             plot->setAnalysisResultId({});
         }
@@ -4385,13 +4385,13 @@ void GraphicsEngine::recalculateLiveBinding(LiveAnalysisBinding& binding)
     }
     try
     {
-        AnalysisData data = calculateAnalysisData(*snapshot, request, {}, true);
+        AnalysisData analysisData = calculateAnalysisData(*snapshot, request, {}, true);
         if (liveTimer.isValid())
         {
             m_diagnosticLiveAnalysis.add(liveTimer.nsecsElapsed() / 1000);
             liveTimer.invalidate();
         }
-        applyLiveAnalysisData(binding, std::move(request), std::move(data), snapshot->generation);
+        applyLiveAnalysisData(binding, std::move(request), std::move(analysisData), snapshot->generation);
     }
     catch (const std::exception&)
     {
@@ -4404,7 +4404,7 @@ void GraphicsEngine::recalculateLiveBinding(LiveAnalysisBinding& binding)
 }
 
 void GraphicsEngine::applyLiveAnalysisData(LiveAnalysisBinding& binding,
-    AnalysisRequest request, AnalysisData data, const std::uint64_t generation)
+    AnalysisRequest request, AnalysisData analysisData, const std::uint64_t generation)
 {
     QElapsedTimer elapsed;
     if (m_diagnosticsEnabled) elapsed.start();
@@ -4412,12 +4412,12 @@ void GraphicsEngine::applyLiveAnalysisData(LiveAnalysisBinding& binding,
     { if (elapsed.isValid()) m_diagnosticLiveAnalysisGui.add(elapsed.nsecsElapsed() / 1000); });
     if (binding.statisticsRow >= 0)
     {
-        const auto statistic = std::find_if(data.statistics.cbegin(), data.statistics.cend(),
+        const auto statistic = std::find_if(analysisData.statistics.cbegin(), analysisData.statistics.cend(),
                                             [&binding](const AnalysisStatistics& value)
                                             { return QString::fromStdString(value.field.id) == binding.fieldId; });
-        if (statistic == data.statistics.cend())
+        if (statistic == analysisData.statistics.cend())
         {
-            if (analysisSourceFieldIds(data).isEmpty()) return;
+            if (analysisSourceFieldIds(analysisData).isEmpty()) return;
             binding.fieldUnavailable = true;
             binding.live = false;
             m_analysisPanelManager->setStatisticsLiveModeState(
@@ -4425,16 +4425,16 @@ void GraphicsEngine::applyLiveAnalysisData(LiveAnalysisBinding& binding,
             refreshLiveAnalysisAvailability();
             return;
         }
-        data.statistics = {*statistic};
-        data.resultTime = QDateTime::currentDateTime();
-        m_analysisPanelManager->updateStatisticsEntryAt(binding.statisticsRow, data);
+        analysisData.statistics = {*statistic};
+        analysisData.resultTime = QDateTime::currentDateTime();
+        m_analysisPanelManager->updateStatisticsEntryAt(binding.statisticsRow, analysisData);
         binding.request = request;
         binding.displayedRequest = request;
         binding.displayedGeneration = generation;
     }
     else if (binding.plot != nullptr)
     {
-        const QVector<QString> currentFieldIds = analysisSourceFieldIds(data);
+        const QVector<QString> currentFieldIds = analysisSourceFieldIds(analysisData);
         QVector<QString> expectedFieldIds = binding.fieldIds;
         std::sort(expectedFieldIds.begin(), expectedFieldIds.end());
         if (!currentFieldIds.isEmpty() && !expectedFieldIds.isEmpty()
@@ -4446,7 +4446,7 @@ void GraphicsEngine::applyLiveAnalysisData(LiveAnalysisBinding& binding,
             refreshLiveAnalysisAvailability();
             return;
         }
-        binding.plot->refreshAnalysisData(data);
+        binding.plot->refreshAnalysisData(analysisData);
         binding.plot->setAnalysisRequest(request);
         binding.plot->setAnalysisResultId({});
         if (expectedFieldIds.isEmpty() && !currentFieldIds.isEmpty())
@@ -4592,18 +4592,18 @@ AnalysisResult GraphicsEngine::calculateCapturedAnalysis(AnalysisRequest request
     {
         QElapsedTimer diagnosticTiming;
         if (graphicsDiagnosticLog().isDebugEnabled()) diagnosticTiming.start();
-        AnalysisData data = calculateAnalysisData(*snapshot, request, lengthUnit);
+        AnalysisData analysisData = calculateAnalysisData(*snapshot, request, lengthUnit);
         if (diagnosticTiming.isValid()) logGraphicsDiagnostic("analysis_calculation", {
             {"mode", static_cast<int>(request.mode)}, {"sourceId", snapshot->sourceId},
             {"generation", QString::number(snapshot->generation)}, {"elapsedUs", diagnosticTiming.nsecsElapsed() / 1000.0}});
 
         qInfo().nospace() << "[GraphicsEngine] Analysis calculated: mode="
-                          << static_cast<int>(data.mode)
-                          << ", series=" << data.series.size()
-                          << ", statistics=" << data.statistics.size()
+                          << static_cast<int>(analysisData.mode)
+                          << ", series=" << analysisData.series.size()
+                          << ", statistics=" << analysisData.statistics.size()
                           << ", generation=" << snapshot->generation;
         return (AnalysisCompatibilityAdapter::fromLegacy(
-            std::move(data),
+            std::move(analysisData),
             request,
             *snapshot));
     }
@@ -4778,16 +4778,16 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
         }
         try
         {
-            AnalysisData data = calculateAnalysisData(*snapshot, request);
-            if (!data.region.line.isNull())
+            AnalysisData analysisData = calculateAnalysisData(*snapshot, request);
+            if (!analysisData.region.line.isNull())
             {
                 m_imageBackend->setLineProfileLine(
-                    liveBinding->sourceId, liveBinding->request.region.id, data.region.line);
+                    liveBinding->sourceId, liveBinding->request.region.id, analysisData.region.line);
             }
             const std::optional<QUuid> parentResultId = source->analysisResultId().isNull()
                 ? std::nullopt : std::optional<QUuid>(source->analysisResultId());
             queueAnalysisResult(AnalysisCompatibilityAdapter::fromLegacy(
-                std::move(data), request, *snapshot, parentResultId));
+                std::move(analysisData), request, *snapshot, parentResultId));
         }
         catch (const std::exception& exception)
         {
@@ -4861,11 +4861,11 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
 
     try
     {
-        AnalysisData data;
+        AnalysisData analysisData;
         if (snapshot->kind == MeasurementSnapshotKind::RangeFrame
             && snapshot->rangeFrame.has_value())
         {
-            data = AnalysisDataBuilder::fromRangeFrame(
+            analysisData = AnalysisDataBuilder::fromRangeFrame(
                 *snapshot->rangeFrame,
                 m_activeChannel,
                 request,
@@ -4874,12 +4874,12 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
         else if (snapshot->kind == MeasurementSnapshotKind::Image
                  && snapshot->nativeImage.has_value())
         {
-            data = AnalysisDataBuilder::fromGraphicsImage(*snapshot->nativeImage, request);
+            analysisData = AnalysisDataBuilder::fromGraphicsImage(*snapshot->nativeImage, request);
         }
         else if (snapshot->kind == MeasurementSnapshotKind::Image
                  && snapshot->image.has_value())
         {
-            data = AnalysisDataBuilder::fromImage(*snapshot->image, request);
+            analysisData = AnalysisDataBuilder::fromImage(*snapshot->image, request);
         }
         else
         {
@@ -4891,12 +4891,12 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
             return;
         }
 
-        if (!data.region.line.isNull())
+        if (!analysisData.region.line.isNull())
         {
-            m_imageBackend->setLineProfileLine(data.region.sourceId, data.region.id, data.region.line);
+            m_imageBackend->setLineProfileLine(analysisData.region.sourceId, analysisData.region.id, analysisData.region.line);
         }
         queueAnalysisResult(AnalysisCompatibilityAdapter::fromLegacy(
-            std::move(data),
+            std::move(analysisData),
             request,
             *snapshot,
             parentResultId));

@@ -94,35 +94,6 @@ void setFrameMetadata(GraphicsFrame& frame, const QString& path)
     frame.metadata.frameId = info.baseName().toStdString();
 }
 
-bool plyHeaderDeclaresPointCloud(const QString& filePath)
-{
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly))
-    {
-        return false;
-    }
-
-    bool hasRangeGrid = false;
-    bool declaresNonMesh = false;
-    while (!file.atEnd())
-    {
-        const QByteArray line = file.readLine(4096).trimmed();
-        if (line == "end_header")
-        {
-            break;
-        }
-        if (line == "element range_grid" || line.startsWith("element range_grid "))
-        {
-            hasRangeGrid = true;
-        }
-        else if (line == "obj_info is_mesh 0")
-        {
-            declaresNonMesh = true;
-        }
-    }
-    return hasRangeGrid || declaresNonMesh;
-}
-
 bool isPointOnly(vtkPolyData* polyData) noexcept
 {
     return polyData != nullptr
@@ -197,7 +168,7 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath)
     }
 
     const bool forcePointCloud = extensionOf(filePath) == QStringLiteral("ply")
-        && plyHeaderDeclaresPointCloud(filePath);
+        && VtkPolyDataGeometry::plyHeaderDeclaresPointCloud(filePath);
     const bool pointOnly = forcePointCloud || isPointOnly(polyData);
 
     if (pointOnly)

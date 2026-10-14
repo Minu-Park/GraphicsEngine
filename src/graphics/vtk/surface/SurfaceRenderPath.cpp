@@ -627,21 +627,24 @@ void SurfaceRenderPath::applyMappedScalarMode(const bool hasValues,
                                               const double maxValue,
                                               const RainbowRangeKey rangeKey)
 {
-    m_mapper->ScalarVisibilityOn();
-    m_mapper->SetLookupTable(m_lookupTable);
-    m_mapper->UseLookupTableScalarRangeOn();
-    m_mapper->SetColorModeToMapScalars();
+    applyScalarColorMapping(*m_mapper, *m_lookupTable, m_renderOptions.scalarRangeMode,
+                            m_renderOptions.rainbowRanges.at(rangeKey), hasValues,
+                            minValue, maxValue, m_hasPinnedScalarRange);
+}
 
-    if (const auto range = resolveScalarRange(m_renderOptions.scalarRangeMode,
-                                              m_renderOptions.rainbowRanges.at(rangeKey),
-                                              hasValues,
-                                              minValue,
-                                              maxValue,
-                                              m_hasPinnedScalarRange))
-    {
-        m_lookupTable->SetRange(range->first, range->second);
-        m_mapper->SetScalarRange(range->first, range->second);
-    }
+/** @brief Binds a retained scalar span and applies its finite observed range. */
+void SurfaceRenderPath::bindMappedScalars(const char* name,
+                                         const std::vector<float>& values,
+                                         const RainbowRangeKey rangeKey)
+{
+    m_mappingScalars->SetName(name);
+    m_mappingScalars->SetNumberOfComponents(1);
+    m_mappingScalars->SetArray(const_cast<float*>(values.data()),
+                               static_cast<vtkIdType>(values.size()), 1);
+    m_data->GetPointData()->SetScalars(m_mappingScalars);
+    double range[2]{0.0, 1.0};
+    const bool hasValues = scanFiniteRange(values, range[0], range[1]);
+    applyMappedScalarMode(hasValues, range[0], range[1], rangeKey);
 }
 
 void SurfaceRenderPath::applyExternalColorMapping()
@@ -685,15 +688,7 @@ void SurfaceRenderPath::applyExternalColorMapping()
             m_meshHeightScalars[static_cast<std::size_t>(pointId)] = static_cast<float>(point[2]);
         }
 
-        m_mappingScalars->SetName("Height");
-        m_mappingScalars->SetNumberOfComponents(1);
-        m_mappingScalars->SetArray(m_meshHeightScalars.data(),
-                                   static_cast<vtkIdType>(m_meshHeightScalars.size()),
-                                   1);
-        m_data->GetPointData()->SetScalars(m_mappingScalars);
-        double range[2]{0.0, 1.0};
-        const bool hasValues = scanFiniteRange(m_meshHeightScalars, range[0], range[1]);
-        applyMappedScalarMode(hasValues, range[0], range[1], RainbowRangeKey::Height);
+        bindMappedScalars("Height", m_meshHeightScalars, RainbowRangeKey::Height);
         return;
     }
 
@@ -733,18 +728,7 @@ void SurfaceRenderPath::applyRangeColorMapping()
 
         if (useExplicitScalar)
         {
-            m_mappingScalars->SetName("Scalar");
-            m_mappingScalars->SetNumberOfComponents(1);
-            m_mappingScalars->SetArray(const_cast<float*>(scalarValues->data()),
-                                       static_cast<vtkIdType>(scalarValues->size()),
-                                       1);
-            m_data->GetPointData()->SetScalars(m_mappingScalars);
-            double range[2]{0.0, 1.0};
-            const bool hasValues = scanFiniteRange(*scalarValues, range[0], range[1]);
-            applyMappedScalarMode(hasValues,
-                                  range[0],
-                                  range[1],
-                                  rainbowRangeKeyFor(m_renderOptions.scalarSource));
+            bindMappedScalars("Scalar", *scalarValues, rainbowRangeKeyFor(m_renderOptions.scalarSource));
             return;
         }
 
@@ -787,32 +771,13 @@ void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
 
     if (resolved == ResolvedColorSource::Scalar && hasScalar)
     {
-        m_mappingScalars->SetName("Scalar");
-        m_mappingScalars->SetNumberOfComponents(1);
-        m_mappingScalars->SetArray(const_cast<float*>(scalarValues->data()),
-                                   static_cast<vtkIdType>(scalarValues->size()),
-                                   1);
-        m_data->GetPointData()->SetScalars(m_mappingScalars);
-        double range[2]{0.0, 1.0};
-        const bool hasValues = scanFiniteRange(*scalarValues, range[0], range[1]);
-        applyMappedScalarMode(hasValues,
-                              range[0],
-                              range[1],
-                              rainbowRangeKeyFor(m_renderOptions.scalarSource));
+        bindMappedScalars("Scalar", *scalarValues, rainbowRangeKeyFor(m_renderOptions.scalarSource));
         return;
     }
 
     if (resolved == ResolvedColorSource::Height && hasHeight)
     {
-        m_mappingScalars->SetName("Height");
-        m_mappingScalars->SetNumberOfComponents(1);
-        m_mappingScalars->SetArray(m_meshHeightScalars.data(),
-                                   static_cast<vtkIdType>(m_meshHeightScalars.size()),
-                                   1);
-        m_data->GetPointData()->SetScalars(m_mappingScalars);
-        double range[2]{0.0, 1.0};
-        const bool hasValues = scanFiniteRange(m_meshHeightScalars, range[0], range[1]);
-        applyMappedScalarMode(hasValues, range[0], range[1], RainbowRangeKey::Height);
+        bindMappedScalars("Height", m_meshHeightScalars, RainbowRangeKey::Height);
         return;
     }
 

@@ -1,3 +1,4 @@
+#include "graphics/PresentationCompletion.h"
 #include "engine/GraphicsEngine.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/GraphicsImageScalar.h"
@@ -128,6 +129,25 @@ class GraphicsEngineFrameRoutingTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void completionDrainDefersReentrantWaiters()
+    {
+        std::vector<std::function<void()>> waiters;
+        std::vector<int> calls;
+        waiters.push_back([&]()
+        {
+            calls.push_back(1);
+            waiters.push_back([&]() { calls.push_back(3); });
+        });
+        waiters.push_back({});
+        waiters.push_back([&]() { calls.push_back(2); });
+        drainPresentationCompletions(waiters);
+        QCOMPARE(calls, (std::vector<int>{1, 2}));
+        QCOMPARE(waiters.size(), std::size_t{1});
+        drainPresentationCompletions(waiters);
+        QCOMPARE(calls, (std::vector<int>{1, 2, 3}));
+        QVERIFY(waiters.empty());
+    }
+
     void clearRemovesActiveResourceIdentity()
     {
         GraphicsEngine engine;
@@ -2049,7 +2069,7 @@ void GraphicsEngineFrameRoutingTests::logsOperationalPresentationDrops()
     QVERIFY(logged("frame has no resources"));
     auto route = std::make_shared<GraphicsPresentationRouteState>();
     const auto generation = route->advanceGeneration();
-    route->advanceGeneration();
+    static_cast<void>(route->advanceGeneration());
     for (const auto policy : {GraphicsPresentationPolicy::Strict, GraphicsPresentationPolicy::Ordered,
                               GraphicsPresentationPolicy::LatestOnly}) {
         auto stale = sourceFrame("heli");
