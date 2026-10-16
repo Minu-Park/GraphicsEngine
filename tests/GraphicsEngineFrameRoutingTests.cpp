@@ -32,6 +32,8 @@
 #include <QDir>
 #include <QOpenGLContext>
 #include <QCheckBox>
+#include <QPushButton>
+#include <QTableWidget>
 #include <QScrollArea>
 #include <QTableWidget>
 #include <QVTKOpenGLNativeWidget.h>
@@ -770,9 +772,10 @@ void GraphicsEngineFrameRoutingTests::presentationDiagnosticsRefreshWhileSetting
     engine.resize(900, 700);
     engine.show();
     engine.setSettingsPanelVisible(true);
-    auto* input = engine.findChild<QLabel*>("GraphicsSettingsStatsInput");
-    auto* applied = engine.findChild<QLabel*>("GraphicsSettingsStatsPresented");
-    QVERIFY(input != nullptr && applied != nullptr);
+    auto* table = engine.findChild<QTableWidget*>("GraphicsSettingsPresentationStatsTable");
+    QVERIFY(table != nullptr);
+    auto* input = table->item(0, 1);
+    auto* applied = table->item(2, 1);
     GraphicsPresentationFrame frame;
     QImage pixels(4, 4, QImage::Format_Grayscale8);
     pixels.fill(17);
@@ -784,21 +787,24 @@ void GraphicsEngineFrameRoutingTests::presentationDiagnosticsRefreshWhileSetting
     if (!captureDir.isEmpty())
     {
         QDir().mkpath(captureDir);
-        for (QWidget* parent = input->parentWidget(); parent != nullptr; parent = parent->parentWidget())
+        for (QWidget* parent = table->parentWidget(); parent != nullptr; parent = parent->parentWidget())
         {
             if (auto* scroll = qobject_cast<QScrollArea*>(parent))
             {
-                scroll->ensureWidgetVisible(input);
+                scroll->ensureWidgetVisible(table);
                 break;
             }
         }
         QTest::qWait(50);
         QVERIFY(engine.grab().save(captureDir + "/presentation-diagnostics.png"));
     }
-    engine.setSettingsPanelVisible(false);
-    engine.resetPresentationStats();
-    engine.setSettingsPanelVisible(true);
+    auto* reset = engine.findChild<QPushButton*>("GraphicsSettingsResetPresentationStats");
+    QVERIFY(reset != nullptr);
+    reset->click();
+    QCOMPARE(engine.presentationStats().input, std::uint64_t(0));
+    QCOMPARE(engine.presentationStats().presented, std::uint64_t(0));
     QCOMPARE(input->text(), QStringLiteral("0"));
+    QCOMPARE(applied->text(), QStringLiteral("0"));
 }
 
 void GraphicsEngineFrameRoutingTests::emptyChromeHasNoInteractiveModes()

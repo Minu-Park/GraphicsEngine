@@ -1,5 +1,12 @@
 #include "engine/settings/GraphicsSettingsPanel.h"
 
+#ifdef GRAPHICSENGINE_SETTINGS_HAS_RESOURCES
+#include "Resources.h"
+#endif
+#include <QDir>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QPainter>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -11,6 +18,7 @@
 #include <QSignalSpy>
 #include <QSizePolicy>
 #include <QTabWidget>
+#include <QTableWidget>
 #include <QToolButton>
 #include <QtTest/QtTest>
 
@@ -19,6 +27,85 @@ class GraphicsSettingsPanelTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void initTestCase()
+    {
+#ifdef GRAPHICSENGINE_SETTINGS_HAS_RESOURCES
+        if (!qEnvironmentVariableIsSet("GE_SETTINGS_PLAIN_QT")) Resources::installResources(*qApp);
+#endif
+    }
+
+    void allSectionsShareLayoutRoles()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        const auto forms = panel.findChildren<QFormLayout*>();
+        QVERIFY(!forms.isEmpty());
+        for (auto* form : forms) {
+            QCOMPARE(form->property("graphicsSettingsRole").toString(), QStringLiteral("form"));
+            QCOMPARE(form->labelAlignment(), Qt::AlignLeft | Qt::AlignVCenter);
+            QCOMPARE(form->parentWidget()->layout()->property("graphicsSettingsRole").toString(),
+                     QStringLiteral("section"));
+        }
+    }
+
+    void settingsLayoutAndScreenshots()
+    {
+        const QString captureDir = qEnvironmentVariable("GE_SETTINGS_CAPTURE_DIR");
+        if (!captureDir.isEmpty()) QVERIFY(QDir().mkpath(captureDir));
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        panel.resize(360, 1100);
+        panel.show();
+        auto* tabs = panel.findChild<QTabWidget*>("GraphicsSettingsPanelTabs");
+        QVERIFY(tabs);
+        QImage overview(1080, 1100, QImage::Format_ARGB32_Premultiplied);
+        overview.fill(Qt::white);
+        const QStringList names = {"display", "surface", "point-cloud"};
+        for (int index = 0; index < 3; ++index) {
+            tabs->setCurrentIndex(index);
+            QTest::qWait(100);
+            for (auto* scroll : panel.findChildren<QScrollArea*>()) {
+                if (scroll->isVisible()) QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+            }
+#ifdef GRAPHICSENGINE_SETTINGS_HAS_RESOURCES
+            if (!qEnvironmentVariableIsSet("GE_SETTINGS_PLAIN_QT")) {
+                int labelWidth = -1;
+                for (auto* form : panel.findChildren<QFormLayout*>()) {
+                    QCOMPARE(form->spacing(), 8);
+                    QCOMPARE(form->contentsMargins(), QMargins(0, 0, 0, 0));
+                    for (int row = 0; row < form->rowCount(); ++row) {
+                        auto* item = form->itemAt(row, QFormLayout::LabelRole);
+                        if (!item || !item->widget()) continue;
+                        if (labelWidth < 0) labelWidth = item->widget()->minimumWidth();
+                        QCOMPARE(item->widget()->minimumWidth(), labelWidth);
+                    }
+                }
+            }
+#endif
+            if (!captureDir.isEmpty()) {
+                const auto capture = panel.grab();
+                QVERIFY(capture.save(captureDir + "/" + names[index] + ".png"));
+                QPainter painter(&overview);
+                painter.drawPixmap(QRect(index * 360, 0, 360, 1100), capture);
+            }
+        }
+        if (!captureDir.isEmpty()) QVERIFY(overview.save(captureDir + "/overview.png"));
+        // Revealed manual fields must preserve the same column and narrow-panel bounds.
+        panel.findChild<QComboBox*>("GraphicsSettingsColorMappingColorBy")->setCurrentIndex(2);
+        panel.findChild<QComboBox*>("GraphicsSettingsRainbowRangeMode")->setCurrentIndex(1);
+        panel.findChild<QCheckBox*>("GraphicsSettingsImageScalarAuto")->setChecked(false);
+        tabs->setCurrentIndex(0);
+        QTest::qWait(100);
+        if (!captureDir.isEmpty()) QVERIFY(panel.grab().save(captureDir + "/display-manual.png"));
+        for (int width : {288, 480}) {
+            panel.resize(width, 640);
+            for (int index = 0; index < 3; ++index) {
+                tabs->setCurrentIndex(index);
+                QTest::qWait(50);
+                for (auto* scroll : panel.findChildren<QScrollArea*>())
+                    if (scroll->isVisible()) QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+            }
+        }
+    }
+
     void presentationSettingsAndCountersUseSeparatePaths()
     {
         GraphicsSettingsPanel panel({}, {}, {}, {});
@@ -44,17 +131,29 @@ private slots:
         stats.queueDepth = 8;
         stats.maxQueueDepth = 9;
         panel.setPresentationStats(stats);
-        const std::pair<const char*, const char*> counters[] = {
-            {"Input", "100"}, {"Coalesced", "20"}, {"Presented", "60"},
-            {"Stale", "3"}, {"Cancelled", "4"}, {"Skipped", "5"},
-            {"QueueDepth", "8"}, {"MaxQueueDepth", "9"}};
-        for (const auto& counter : counters)
-        {
-            auto* value = panel.findChild<QLabel*>(QStringLiteral("GraphicsSettingsStats") + QLatin1String(counter.first));
-            QVERIFY(value != nullptr);
-            QCOMPARE(value->text(), QLatin1String(counter.second));
+        auto* table = panel.findChild<QTableWidget*>("GraphicsSettingsPresentationStatsTable");
+        QVERIFY(table);
+        QCOMPARE(table->rowCount(), 8);
+        QCOMPARE(table->columnCount(), 2);
+        QCOMPARE(table->editTriggers(), QAbstractItemView::NoEditTriggers);
+        const QStringList values = {"100", "20", "60", "3", "4", "5", "8", "9"};
+        for (int row = 0; row < values.size(); ++row) {
+            QCOMPARE(table->item(row, 1)->text(), values[row]);
+            QCOMPARE(table->item(row, 1)->textAlignment(), int(Qt::AlignRight | Qt::AlignVCenter));
         }
         QCOMPARE(applied.size(), 1);
+    }
+
+    void resetCountersUsesSeparateCommand()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        auto* reset = panel.findChild<QPushButton*>("GraphicsSettingsResetPresentationStats");
+        QVERIFY(reset);
+        QSignalSpy requested(&panel, &GraphicsSettingsPanel::presentationStatsResetRequested);
+        QSignalSpy applied(&panel, &GraphicsSettingsPanel::settingsApplied);
+        reset->click();
+        QCOMPARE(requested.size(), 1);
+        QCOMPARE(applied.size(), 0);
     }
 
     void scalarWindowControlsUseNativeBounds()
@@ -82,17 +181,16 @@ private slots:
         QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsPanelHeader")) != nullptr);
         QVERIFY(panel.findChild<QLabel*>(QStringLiteral("GraphicsSettingsPanelTitle")) != nullptr);
         QVERIFY(panel.findChild<QToolButton*>(QStringLiteral("GraphicsSettingsPanelCloseButton")) != nullptr);
-        QVERIFY(panel.findChildren<QGroupBox*>().isEmpty());
+        QVERIFY(!panel.findChildren<QGroupBox*>().isEmpty());
         QVERIFY(panel.findChildren<QDialogButtonBox*>().isEmpty());
         QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsFitOnUpdate")) == nullptr);
 
         auto* measurementSection = panel.findChild<QWidget*>(
             QStringLiteral("GraphicsSettingsMeasurementUnit"));
         QVERIFY(measurementSection != nullptr);
-        auto* measurementTitle = measurementSection->findChild<QLabel*>(
-            QStringLiteral("GraphicsSettingsSectionTitle"));
-        QVERIFY(measurementTitle != nullptr);
-        QCOMPARE(measurementTitle->text(), QStringLiteral("Measurement unit"));
+        auto* measurementGroup = qobject_cast<QGroupBox*>(measurementSection);
+        QVERIFY(measurementGroup != nullptr);
+        QCOMPARE(measurementGroup->title(), QStringLiteral("Measurement unit"));
 
         auto* tabs = panel.findChild<QTabWidget*>(QStringLiteral("GraphicsSettingsPanelTabs"));
         QVERIFY(tabs != nullptr);

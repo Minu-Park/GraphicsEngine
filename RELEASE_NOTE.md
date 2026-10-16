@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Group graphics settings categories consistently using semantic section/form roles and expandable rendering controls.
+- Present delivery diagnostics in a read-only Counter/Value table with right-aligned exact integer counters and a Reset counters action using the existing engine command.
+
 - Consolidate PLY point-cloud detection, VTK scalar mapping and geometry setters, presentation-completion batches, and rendering/Measure UI construction while preserving source ownership, range policies and interaction behavior.
 - Remove module compiler warnings caused by shadowed widget members, an unused channel flag and test conversions.
 
