@@ -5,12 +5,16 @@
 #include <QDoubleSpinBox>
 #include <QFrame>
 #include <QFormLayout>
+#include <QGroupBox>
+#include <QPushButton>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
 #include <QScrollArea>
 #include <QSizePolicy>
 #include <QTabWidget>
+#include <QTableWidget>
+#include <QHeaderView>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -86,7 +90,19 @@ void configureFormLayout(QFormLayout* form)
         return;
     }
 
+    form->setProperty("graphicsSettingsRole", "form");
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+}
+
+/** @brief Creates a section layout recognized by an optional consumer theme. */
+QVBoxLayout* createSectionLayout(QWidget* section)
+{
+    auto* layout = new QVBoxLayout(section);
+    layout->setObjectName(section->objectName() + QStringLiteral("Layout"));
+    layout->setProperty("graphicsSettingsRole", "section");
+    return layout;
 }
 
 struct RenderingPage
@@ -106,13 +122,9 @@ struct RenderingPage
     page->setObjectName(prefix + QStringLiteral("Page"));
     auto* layout = new QVBoxLayout(page);
     layout->setObjectName(prefix + QStringLiteral("PageLayout"));
-    auto* rendering = new QWidget(page);
+    auto* rendering = new QGroupBox(title, page);
     rendering->setObjectName(prefix + QStringLiteral("Rendering"));
-    auto* renderingLayout = new QVBoxLayout(rendering);
-    renderingLayout->setObjectName(prefix + QStringLiteral("RenderingLayout"));
-    auto* sectionTitle = new QLabel(title, rendering);
-    sectionTitle->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle"));
-    renderingLayout->addWidget(sectionTitle);
+    auto* renderingLayout = createSectionLayout(rendering);
     auto* form = new QFormLayout();
     form->setObjectName(prefix + QStringLiteral("RenderingFormLayout"));
     configureFormLayout(form);
@@ -339,14 +351,10 @@ void GraphicsSettingsPanel::setActiveDisplayMode(const GraphicsDisplayMode mode)
 
 void GraphicsSettingsPanel::setPresentationStats(const GraphicsPresentationStats& stats)
 {
-    m_statsInput->setText(QString::number(stats.input));
-    m_statsCoalesced->setText(QString::number(stats.coalesced));
-    m_statsPresented->setText(QString::number(stats.presented));
-    m_statsStale->setText(QString::number(stats.staleDiscarded));
-    m_statsCancelled->setText(QString::number(stats.cancelled));
-    m_statsSkipped->setText(QString::number(stats.skipped));
-    m_statsQueueDepth->setText(QString::number(stats.queueDepth));
-    m_statsMaxQueueDepth->setText(QString::number(stats.maxQueueDepth));
+    const std::uint64_t values[] = {stats.input, stats.coalesced, stats.presented,
+        stats.staleDiscarded, stats.cancelled, stats.skipped, stats.queueDepth, stats.maxQueueDepth};
+    for (int row = 0; row < 8; ++row)
+        m_statsTable->item(row, 1)->setText(QString::number(values[row]));
 }
 
 QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
@@ -356,13 +364,10 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     auto* layout = new QVBoxLayout(page);
     layout->setObjectName(QStringLiteral("GraphicsSettingsDisplayPageLayout"));
 
-    auto* presentationSection = new QWidget(page);
+    auto* presentationSection = new QGroupBox(tr("Presentation"), page);
     presentationSection->setObjectName(QStringLiteral("GraphicsSettingsPresentation"));
-    auto* presentationLayout = new QVBoxLayout(presentationSection);
-    auto* presentationTitle = new QLabel(tr("Presentation"), presentationSection);
-    presentationTitle->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle"));
-    presentationLayout->addWidget(presentationTitle);
-    m_limitToMonitorRefresh = new QCheckBox(tr("Limit to monitor refresh rate"), presentationSection);
+    auto* presentationLayout = createSectionLayout(presentationSection);
+    m_limitToMonitorRefresh = new QCheckBox(tr("Limit to monitor refresh"), presentationSection);
     m_limitToMonitorRefresh->setObjectName(QStringLiteral("GraphicsSettingsLimitToMonitorRefresh"));
     m_limitToMonitorRefresh->setToolTip(tr("Pace 2D image and range updates to the monitor refresh rate. "
                                          "Turn off to apply updates without the refresh-rate delay. "
@@ -372,13 +377,9 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     connect(m_limitToMonitorRefresh, &QCheckBox::toggled, this, [this](bool) { applySettings(); });
     layout->addWidget(presentationSection);
 
-    auto* measurementSection = new QWidget(page);
+    auto* measurementSection = new QGroupBox(tr("Measurement unit"), page);
     measurementSection->setObjectName(QStringLiteral("GraphicsSettingsMeasurementUnit"));
-    auto* measurementLayout = new QVBoxLayout(measurementSection);
-    measurementLayout->setObjectName(QStringLiteral("GraphicsSettingsMeasurementUnitLayout"));
-    auto* measurementTitle = new QLabel(tr("Measurement unit"), measurementSection);
-    measurementTitle->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle"));
-    measurementLayout->addWidget(measurementTitle);
+    auto* measurementLayout = createSectionLayout(measurementSection);
 
     auto* measurementForm = new QFormLayout();
     measurementForm->setObjectName(QStringLiteral("GraphicsSettingsMeasurementUnitFormLayout"));
@@ -411,12 +412,12 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
                                            m_colorMapping,
                                            page));
 
-    auto* scalarSection=new QWidget(page);
+    auto* scalarSection = new QGroupBox(tr("32-bit image display range"), page);
     scalarSection->setObjectName(QStringLiteral("GraphicsSettingsImageScalarRange"));
-    auto* scalarLayout=new QVBoxLayout(scalarSection);
-    auto* scalarTitle=new QLabel(tr("32-bit image display range"),scalarSection);
-    scalarTitle->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle")); scalarLayout->addWidget(scalarTitle);
-    auto* scalarForm=new QFormLayout(); configureFormLayout(scalarForm); scalarLayout->addLayout(scalarForm);
+    auto* scalarLayout=createSectionLayout(scalarSection);
+    auto* scalarForm=new QFormLayout();
+    scalarForm->setObjectName(QStringLiteral("GraphicsSettingsImageScalarRangeFormLayout"));
+    configureFormLayout(scalarForm); scalarLayout->addLayout(scalarForm);
     m_imageScalarAuto=new QCheckBox(tr("Automatic finite range"),scalarSection);
     m_imageScalarAuto->setObjectName(QStringLiteral("GraphicsSettingsImageScalarAuto"));
     m_imageScalarMin=createScalarSpinBox(scalarSection); m_imageScalarMax=createScalarSpinBox(scalarSection);
@@ -435,13 +436,9 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     connect(m_imageScalarMax,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this](double) { applySettings(); });
     layout->addWidget(scalarSection);
 
-    auto* rainbowSection = new QWidget(page);
+    auto* rainbowSection = new QGroupBox(tr("Rainbow range"), page);
     rainbowSection->setObjectName(QStringLiteral("GraphicsSettingsRainbowRange"));
-    auto* rainbowLayout = new QVBoxLayout(rainbowSection);
-    rainbowLayout->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeLayout"));
-    auto* title = new QLabel(tr("Rainbow range"), rainbowSection);
-    title->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle"));
-    rainbowLayout->addWidget(title);
+    auto* rainbowLayout = createSectionLayout(rainbowSection);
 
     m_rainbowRangeForm = new QFormLayout();
     m_rainbowRangeForm->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeFormLayout"));
@@ -519,34 +516,43 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
             this, [this](bool) { applySettings(); });
 
     layout->addWidget(rainbowSection);
-    auto* diagnosticsSection = new QWidget(page);
+    auto* diagnosticsSection = new QGroupBox(tr("Presentation diagnostics"), page);
     diagnosticsSection->setObjectName(QStringLiteral("GraphicsSettingsPresentationDiagnostics"));
-    auto* diagnosticsLayout = new QVBoxLayout(diagnosticsSection);
-    auto* diagnosticsTitle = new QLabel(tr("Presentation diagnostics"), diagnosticsSection);
-    diagnosticsTitle->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle"));
-    diagnosticsLayout->addWidget(diagnosticsTitle);
+    auto* diagnosticsLayout = createSectionLayout(diagnosticsSection);
     auto* diagnosticsDescription = new QLabel(tr("Frame delivery counters. Applied frames are not GPU render counts."), diagnosticsSection);
     diagnosticsDescription->setWordWrap(true);
     diagnosticsLayout->addWidget(diagnosticsDescription);
-    auto* diagnosticsForm = new QFormLayout();
-    configureFormLayout(diagnosticsForm);
-    diagnosticsLayout->addLayout(diagnosticsForm);
-    const auto addCounter = [&](const QString& title, const QString& objectName)
-    {
-        auto* value = new QLabel(QStringLiteral("0"), diagnosticsSection);
-        value->setObjectName(objectName);
-        value->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        diagnosticsForm->addRow(title, value);
-        return value;
-    };
-    m_statsInput = addCounter(tr("Input"), QStringLiteral("GraphicsSettingsStatsInput"));
-    m_statsCoalesced = addCounter(tr("Coalesced"), QStringLiteral("GraphicsSettingsStatsCoalesced"));
-    m_statsPresented = addCounter(tr("Applied"), QStringLiteral("GraphicsSettingsStatsPresented"));
-    m_statsStale = addCounter(tr("Dropped: stale"), QStringLiteral("GraphicsSettingsStatsStale"));
-    m_statsCancelled = addCounter(tr("Dropped: cancelled"), QStringLiteral("GraphicsSettingsStatsCancelled"));
-    m_statsSkipped = addCounter(tr("Skipped"), QStringLiteral("GraphicsSettingsStatsSkipped"));
-    m_statsQueueDepth = addCounter(tr("Pending"), QStringLiteral("GraphicsSettingsStatsQueueDepth"));
-    m_statsMaxQueueDepth = addCounter(tr("Peak pending"), QStringLiteral("GraphicsSettingsStatsMaxQueueDepth"));
+    m_statsTable = new QTableWidget(8, 2, diagnosticsSection);
+    m_statsTable->setObjectName(QStringLiteral("GraphicsSettingsPresentationStatsTable"));
+    m_statsTable->setHorizontalHeaderLabels({tr("Counter"), tr("Value")});
+    m_statsTable->verticalHeader()->hide();
+    m_statsTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_statsTable->horizontalHeader()->setMinimumSectionSize(0);
+    m_statsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_statsTable->setSelectionMode(QAbstractItemView::NoSelection);
+    m_statsTable->setFocusPolicy(Qt::NoFocus);
+    m_statsTable->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_statsTable->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_statsTable->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_statsTable->setMinimumWidth(0);
+    const QStringList counterNames = {tr("Input"), tr("Coalesced"), tr("Applied"),
+        tr("Dropped: stale"), tr("Dropped: cancelled"), tr("Skipped"), tr("Pending"), tr("Peak pending")};
+    for (int row = 0; row < counterNames.size(); ++row) {
+        auto* label = new QTableWidgetItem(counterNames[row]);
+        label->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        m_statsTable->setItem(row, 0, label);
+        auto* value = new QTableWidgetItem(QStringLiteral("0"));
+        value->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        m_statsTable->setItem(row, 1, value);
+    }
+    m_statsTable->setFixedHeight(m_statsTable->horizontalHeader()->sizeHint().height()
+        + m_statsTable->verticalHeader()->length() + 2 * m_statsTable->frameWidth());
+    diagnosticsLayout->addWidget(m_statsTable);
+    auto* resetCounters = new QPushButton(tr("Reset counters"), diagnosticsSection);
+    resetCounters->setObjectName(QStringLiteral("GraphicsSettingsResetPresentationStats"));
+    resetCounters->setToolTip(tr("Reset delivery counters without clearing frames or analysis results. Pending frames remain queued."));
+    diagnosticsLayout->addWidget(resetCounters, 0, Qt::AlignRight);
+    connect(resetCounters, &QPushButton::clicked, this, &GraphicsSettingsPanel::presentationStatsResetRequested);
     layout->addWidget(diagnosticsSection);
     layout->addStretch(1);
     populateRainbowRangeControls();
@@ -559,13 +565,9 @@ QWidget* GraphicsSettingsPanel::createMappingEditor(const QString& objectName,
                                                     MappingControls& controls,
                                                     QWidget* parent)
 {
-    auto* section = new QWidget(parent);
+    auto* section = new QGroupBox(tr("Color"), parent);
     section->setObjectName(objectName);
-    auto* layout = new QVBoxLayout(section);
-    layout->setObjectName(objectName + QStringLiteral("Layout"));
-    auto* sectionTitle = new QLabel(tr("Color"), section);
-    sectionTitle->setObjectName(QStringLiteral("GraphicsSettingsSectionTitle"));
-    layout->addWidget(sectionTitle);
+    auto* layout = createSectionLayout(section);
 
     auto* colorForm = new QFormLayout();
     colorForm->setObjectName(objectName + QStringLiteral("FormLayout"));
@@ -636,6 +638,7 @@ QWidget* GraphicsSettingsPanel::createSurfacePage(QWidget* parent)
         parent, QStringLiteral("GraphicsSettingsSurface"), tr("Surface rendering"));
     m_surfaceShading = new QComboBox(rendering);
     m_surfaceShading->setObjectName(QStringLiteral("GraphicsSettingsSurfaceShading"));
+    configureFormCombo(m_surfaceShading);
     addEnumItem(m_surfaceShading, tr("Flat"), static_cast<int>(SurfaceShadingMode::Flat));
     addEnumItem(m_surfaceShading, tr("Gouraud"), static_cast<int>(SurfaceShadingMode::Gouraud));
     addEnumItem(m_surfaceShading, tr("Phong"), static_cast<int>(SurfaceShadingMode::Phong));

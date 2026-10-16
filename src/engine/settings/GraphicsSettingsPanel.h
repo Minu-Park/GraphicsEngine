@@ -14,6 +14,7 @@ class QDoubleSpinBox;
 class QFormLayout;
 class QLabel;
 class QTabWidget;
+class QTableWidget;
 class QToolButton;
 
 class GRAPHICSENGINE_EXPORT GraphicsSettingsPanel final : public QWidget
@@ -43,6 +44,8 @@ signals:
                           RangeImageDisplayOptions rangeOptions,
                           SurfaceRenderOptions surfaceOptions,
                           PointCloudRenderOptions pointCloudOptions);
+    /** @brief Requests resetting delivery counters through the owning engine command. */
+    void presentationStatsResetRequested();
     void closeRequested();
 
 private:
@@ -76,14 +79,7 @@ private:
 
     QComboBox* m_lengthDisplayUnit = nullptr;
     QCheckBox* m_limitToMonitorRefresh = nullptr;
-    QLabel* m_statsInput = nullptr;
-    QLabel* m_statsCoalesced = nullptr;
-    QLabel* m_statsPresented = nullptr;
-    QLabel* m_statsStale = nullptr;
-    QLabel* m_statsCancelled = nullptr;
-    QLabel* m_statsSkipped = nullptr;
-    QLabel* m_statsQueueDepth = nullptr;
-    QLabel* m_statsMaxQueueDepth = nullptr;
+    QTableWidget* m_statsTable = nullptr;
     QFormLayout* m_rainbowRangeForm = nullptr;
     QComboBox* m_rainbowRangeMode = nullptr;
     QComboBox* m_rainbowRangeField = nullptr;

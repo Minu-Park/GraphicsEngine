@@ -305,6 +305,12 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
                 emit displayOptionsApplied(appliedDisplayOptions);
             });
 
+    connect(m_settingsPanel, &GraphicsSettingsPanel::presentationStatsResetRequested, this, [this]()
+    {
+        resetPresentationStats();
+        m_settingsPanel->setPresentationStats(presentationStats());
+    });
+
     connect(m_imageBackend, &MultiSourceImageBackend::hoverInfoChanged, this, [this](const QString& text)
     {
         if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
