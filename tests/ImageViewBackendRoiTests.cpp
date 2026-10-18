@@ -204,24 +204,26 @@ private slots:
         QTest::qWait(30);
         backend.setImage(makeSolidRgba32(1920, 1280, 200, 40, 80));
         const auto initialKey = backend.widget()->image().cacheKey();
+        // Deliver the burst in one event-loop turn. Timer delivery cannot race
+        // these assertions, even if a slow runner exceeds the debounce interval.
         for (int width = 100; width <= 640; width += 20)
         {
             backend.resize(width, 480);
-            QCoreApplication::processEvents();
             QCOMPARE(backend.widget()->image().cacheKey(), initialKey);
         }
+        QTest::qSleep(75); // Exceed the 50 ms deadline without dispatching events.
+        QCOMPARE(backend.widget()->image().cacheKey(), initialKey);
         QTRY_VERIFY(backend.widget()->image().cacheKey() != initialKey);
         QVERIFY(backend.widget()->image().width() >=
             backend.widget()->fitPresentationSize(QSize(1920, 1280)).width());
         QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(200, 40, 80));
         backend.resize(800, 600);
-        QCoreApplication::processEvents();
+        // Clear/replace before yielding, while the resize refresh is still pending.
         backend.clearData();
         QTest::qWait(100);
         QVERIFY(backend.widget()->image().isNull());
         backend.setImage(makeSolidRgba32(1920, 1280, 10, 20, 30));
         backend.resize(1000, 700);
-        QCoreApplication::processEvents();
         QImage replacement(8, 8, QImage::Format_RGB32);
         replacement.fill(Qt::green);
         backend.setImage(replacement);
