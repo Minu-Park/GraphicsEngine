@@ -16,6 +16,7 @@
 #include <QFileDialog>
 #include <QSize>
 #include <QThread>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -46,6 +47,11 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_widget);
+
+    m_fitRefreshTimer = new QTimer(this);
+    m_fitRefreshTimer->setSingleShot(true);
+    m_fitRefreshTimer->setInterval(50);
+    connect(m_fitRefreshTimer, &QTimer::timeout, this, &ImageViewBackend::refreshFitPreviewIfNeeded);
 
     connect(m_widget, &ImageViewWidget::hoverInfoChanged, this, &ImageViewBackend::hoverInfoChanged);
     connect(m_widget, &ImageViewWidget::zoomChanged, this, &ImageViewBackend::zoomChanged);
@@ -97,14 +103,7 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
             const QSize available = m_viewTransform.sourceImage().size();
             if (available.width() < needed.width() || available.height() < needed.height())
             {
-                // A frame can arrive before its layout settles. Rebuild from the
-                // retained source when Fit grows beyond that initial preview.
-                QImage display = convertGraphicsImageToQImage(*m_nativeSourceImage,
-                    m_nativeConversionBuffer, needed, 0, kAllRgbChannels, m_scalarWindow);
-                m_viewTransform.setSourceImage(std::move(display),
-                    declaredMonoSourceBitsFor(*m_nativeSourceImage));
-                m_viewTransform.setView(m_colorView);
-                refreshImageView();
+                m_fitRefreshTimer->start();
             }
         }
     });
@@ -303,7 +302,6 @@ void ImageViewBackend::deactivateNativeTiles()
         return;
     }
 
-    const ImageColorView activeView = m_colorView;
     m_nativeTilesActive = false;
     m_tileScheduler.invalidate();
     setNativeTileDisplayed(false);
@@ -315,6 +313,24 @@ void ImageViewBackend::deactivateNativeTiles()
         return;
     }
 
+    refreshNativePreview();
+}
+
+void ImageViewBackend::refreshFitPreviewIfNeeded()
+{
+    if (!m_nativeSourceImage || !m_widget->isFitMode() || m_nativeTilesActive || m_rangeHoverFrame)
+        return;
+    const QSize needed = m_widget->fitPresentationSize(m_displayLogicalSize);
+    const QSize available = m_viewTransform.sourceImage().size();
+    if (available.width() < needed.width() || available.height() < needed.height())
+        refreshNativePreview();
+}
+
+void ImageViewBackend::refreshNativePreview()
+{
+    m_fitRefreshTimer->stop();
+    if (!m_nativeSourceImage || !m_nativeSourceImage->isValid())
+        return;
     QImage displayImage = convertGraphicsImageToQImage(
         *m_nativeSourceImage,
         m_nativeConversionBuffer,
@@ -325,7 +341,7 @@ void ImageViewBackend::deactivateNativeTiles()
     // Fit, Original, and manual zoom are presentation choices only.  A Mono
     // window selected while native tiles were active must survive the return
     // to the full-image path.
-    m_viewTransform.setView(activeView);
+    m_viewTransform.setView(m_colorView);
     refreshImageView();
 }
 
@@ -537,11 +553,7 @@ void ImageViewBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
     if(scalarChanged && m_nativeSourceImage && graphicsImageHasWideScalar(m_nativeSourceImage->pixelFormat)) {
         if(m_nativeTilesActive) requestNativeTile(m_widget->visibleLogicalRect(),m_widget->presentationSizeFor(m_widget->visibleLogicalRect()),true);
         else {
-            QImage display=convertGraphicsImageToQImage(*m_nativeSourceImage,m_nativeConversionBuffer,
-                m_widget->fitPresentationSize(m_displayLogicalSize),0,kAllRgbChannels,m_scalarWindow);
-            m_viewTransform.setSourceImage(std::move(display),0U);
-            m_viewTransform.setView(m_colorView);
-            refreshImageView();
+            refreshNativePreview();
         }
     }
     if (options.fitOnUpdate && hasDisplayableImage())
@@ -905,5 +917,6 @@ void ImageViewBackend::completePresentationWaiters()
 
 void ImageViewBackend::cancelPresentationWaiters()
 {
+    m_fitRefreshTimer->stop();
     drainPresentationCompletions(m_presentationCompletions);
 }

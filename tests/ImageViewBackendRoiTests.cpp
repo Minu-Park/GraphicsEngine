@@ -160,6 +160,74 @@ class ImageViewBackendRoiTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void fitGrowthPreservesScalarWindow()
+    {
+        auto values = std::make_shared<std::vector<float>>(1920 * 1280);
+        for (int y = 0; y < 1280; ++y)
+            for (int x = 0; x < 1920; ++x)
+                (*values)[y * 1920 + x] = x < 960 ? -10.0F : 10.0F;
+        GraphicsImage image;
+        image.storage = {values, reinterpret_cast<const std::uint8_t*>(values->data())};
+        image.width = 1920;
+        image.height = 1280;
+        image.stride = 1920 * sizeof(float);
+        image.size = values->size() * sizeof(float);
+        image.bitsPerPixel = 32;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
+        ImageViewBackend backend;
+        backend.resize(50, 50);
+        backend.show();
+        QTest::qWait(30);
+        backend.setImage(image);
+        QCOMPARE(backend.widget()->image().pixelColor(0, 0).red(), 0);
+        GraphicsDisplayOptions options;
+        options.imageScalarAutoRange = false;
+        options.imageScalarMinimum = -20;
+        options.imageScalarMaximum = 20;
+        backend.setDisplayOptions(options);
+        QCOMPARE(backend.widget()->image().pixelColor(0, 0).red(), 64);
+        backend.resize(640, 480);
+        QTRY_VERIFY(backend.widget()->image().width() >=
+            backend.widget()->fitPresentationSize(QSize(1920, 1280)).width());
+        const auto displayed = backend.widget()->image();
+        QCOMPARE(displayed.pixelColor(0, 0).red(), 64);
+        QCOMPARE(displayed.pixelColor(displayed.width() - 1, 0).red(), 191);
+        QVERIFY(!backend.colorView().scalarAutoRange);
+        QCOMPARE((*values)[0], -10.0F);
+        QCOMPARE((*values)[1919], 10.0F);
+    }
+    void fitGrowthBurstIsCoalescedAndCancelled()
+    {
+        ImageViewBackend backend;
+        backend.resize(50, 50);
+        backend.show();
+        QTest::qWait(30);
+        backend.setImage(makeSolidRgba32(1920, 1280, 200, 40, 80));
+        const auto initialKey = backend.widget()->image().cacheKey();
+        for (int width = 100; width <= 640; width += 20)
+        {
+            backend.resize(width, 480);
+            QCoreApplication::processEvents();
+            QCOMPARE(backend.widget()->image().cacheKey(), initialKey);
+        }
+        QTRY_VERIFY(backend.widget()->image().cacheKey() != initialKey);
+        QVERIFY(backend.widget()->image().width() >=
+            backend.widget()->fitPresentationSize(QSize(1920, 1280)).width());
+        QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(200, 40, 80));
+        backend.resize(800, 600);
+        QCoreApplication::processEvents();
+        backend.clearData();
+        QTest::qWait(100);
+        QVERIFY(backend.widget()->image().isNull());
+        backend.setImage(makeSolidRgba32(1920, 1280, 10, 20, 30));
+        backend.resize(1000, 700);
+        QCoreApplication::processEvents();
+        QImage replacement(8, 8, QImage::Format_RGB32);
+        replacement.fill(Qt::green);
+        backend.setImage(replacement);
+        QTest::qWait(100);
+        QCOMPARE(backend.widget()->image(), replacement);
+    }
     void fitImageRecoversResolutionAfterViewportGrowth()
     {
         ImageViewBackend backend;

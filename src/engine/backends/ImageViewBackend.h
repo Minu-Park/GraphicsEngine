@@ -32,6 +32,7 @@
 #include <functional>
 
 class QAction;
+class QTimer;
 class ImageViewWidget;
 
 class GRAPHICSENGINE_EXPORT ImageViewBackend final : public QWidget
@@ -170,6 +171,10 @@ private:
     void clearHoverProvider();
     void activateNativeTiles();
     void deactivateNativeTiles();
+    /** Rebuilds full-image presentation using the retained source and current color settings. */
+    void refreshNativePreview();
+    /** Coalesces Fit growth conversions until viewport resizing settles. */
+    void refreshFitPreviewIfNeeded();
     void requestNativeTile(
         const QRect& sourceRect,
         const QSize& presentationSize,
@@ -182,6 +187,7 @@ private:
 
 private:
     ImageViewWidget* m_widget = nullptr;
+    QTimer* m_fitRefreshTimer = nullptr;
     ImageDisplayTransform m_viewTransform;
     QImage m_nativeConversionBuffer;
     std::optional<GraphicsImage> m_nativeSourceImage;

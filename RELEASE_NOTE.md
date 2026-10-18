@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Coalesce Fit viewport growth for 50 ms and share preview conversion across resize, native-tile exit and scalar settings while preserving mono/color state.
+
 - Rebuild a native image's Fit preview when its viewport grows, preserving source pixels and color settings after loading before layout completion.
 
 - Move repeated color, range and delivery-counter explanations into settings tooltips while retaining controls, units and counters.
