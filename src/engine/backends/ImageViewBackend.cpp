@@ -91,6 +91,22 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
         {
             deactivateNativeTiles();
         }
+        else if (m_widget->isFitMode() && m_rangeHoverFrame == nullptr)
+        {
+            const QSize needed = m_widget->fitPresentationSize(m_displayLogicalSize);
+            const QSize available = m_viewTransform.sourceImage().size();
+            if (available.width() < needed.width() || available.height() < needed.height())
+            {
+                // A frame can arrive before its layout settles. Rebuild from the
+                // retained source when Fit grows beyond that initial preview.
+                QImage display = convertGraphicsImageToQImage(*m_nativeSourceImage,
+                    m_nativeConversionBuffer, needed, 0, kAllRgbChannels, m_scalarWindow);
+                m_viewTransform.setSourceImage(std::move(display),
+                    declaredMonoSourceBitsFor(*m_nativeSourceImage));
+                m_viewTransform.setView(m_colorView);
+                refreshImageView();
+            }
+        }
     });
 }
 

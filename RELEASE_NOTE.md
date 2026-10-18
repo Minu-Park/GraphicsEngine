@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rebuild a native image's Fit preview when its viewport grows, preserving source pixels and color settings after loading before layout completion.
+
 - Move repeated color, range and delivery-counter explanations into settings tooltips while retaining controls, units and counters.
 
 - Group graphics settings categories consistently using semantic section/form roles and expandable rendering controls.
