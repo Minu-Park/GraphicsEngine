@@ -160,6 +160,29 @@ class ImageViewBackendRoiTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void fitImageRecoversResolutionAfterViewportGrowth()
+    {
+        ImageViewBackend backend;
+        backend.resize(50, 50);
+        backend.show();
+        QTest::qWait(30);
+        backend.setImage(makeSolidRgba32(1920, 1280, 200, 40, 80));
+        const int initialWidth = backend.widget()->image().width();
+        QVERIFY(initialWidth < 200);
+        backend.resize(640, 480);
+        QTRY_VERIFY(backend.widget()->image().width() >=
+            backend.widget()->fitPresentationSize(QSize(1920, 1280)).width());
+        QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(200, 40, 80));
+        QVERIFY(backend.widget()->isFitMode());
+        backend.widget()->setFitMode(false);
+        backend.widget()->setZoomFactor(1.0);
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        backend.widget()->setFitMode(true);
+        QTRY_VERIFY(!backend.nativeTileDisplayed());
+        QTRY_VERIFY(backend.widget()->image().width() >=
+            backend.widget()->fitPresentationSize(QSize(1920, 1280)).width());
+    }
+
     void transparentPixelLabelsUseDisplayedBackgroundContrast()
     {
         ImageViewWidget widget;
