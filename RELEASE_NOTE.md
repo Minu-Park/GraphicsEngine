@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Move repeated color, range and delivery-counter explanations into settings tooltips while retaining controls, units and counters.
+
 - Group graphics settings categories consistently using semantic section/form roles and expandable rendering controls.
 - Present delivery diagnostics in a read-only Counter/Value table with right-aligned exact integer counters and a Reset counters action using the existing engine command.
 

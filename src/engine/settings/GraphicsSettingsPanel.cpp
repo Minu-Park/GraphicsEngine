@@ -475,11 +475,12 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     m_rainbowRangeForm->addRow(m_rainbowRangeMinLabel, m_rainbowRangeMin);
     m_rainbowRangeForm->addRow(m_rainbowRangeMaxLabel, m_rainbowRangeMax);
 
-    auto* note = new QLabel(tr("Ranges are stored per field; Height / Z uses mm, other fields use native units."),
-                            rainbowSection);
-    note->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeNote"));
-    note->setWordWrap(true);
-    rainbowLayout->addWidget(note);
+    const QString rangeHelp = tr("Ranges are stored per field; Height / Z uses mm, other fields use native units.");
+    rainbowSection->setToolTip(rangeHelp);
+    m_rainbowRangeMode->setToolTip(rangeHelp);
+    m_rainbowRangeField->setToolTip(rangeHelp);
+    m_rainbowRangeMin->setToolTip(rangeHelp);
+    m_rainbowRangeMax->setToolTip(rangeHelp);
 
     m_rainbowFirstFrame = new QCheckBox(tr("Lock range to first frame"),
                                         rainbowSection);
@@ -519,12 +520,13 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     auto* diagnosticsSection = new QGroupBox(tr("Presentation diagnostics"), page);
     diagnosticsSection->setObjectName(QStringLiteral("GraphicsSettingsPresentationDiagnostics"));
     auto* diagnosticsLayout = createSectionLayout(diagnosticsSection);
-    auto* diagnosticsDescription = new QLabel(tr("Frame delivery counters. Applied frames are not GPU render counts."), diagnosticsSection);
-    diagnosticsDescription->setWordWrap(true);
-    diagnosticsLayout->addWidget(diagnosticsDescription);
+    const QString diagnosticsHelp = tr("Frame delivery counters. Applied frames are not GPU render counts.");
+    diagnosticsSection->setToolTip(diagnosticsHelp);
     m_statsTable = new QTableWidget(8, 2, diagnosticsSection);
     m_statsTable->setObjectName(QStringLiteral("GraphicsSettingsPresentationStatsTable"));
     m_statsTable->setHorizontalHeaderLabels({tr("Counter"), tr("Value")});
+    m_statsTable->setToolTip(diagnosticsHelp);
+    m_statsTable->horizontalHeaderItem(0)->setToolTip(diagnosticsHelp);
     m_statsTable->verticalHeader()->hide();
     m_statsTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     m_statsTable->horizontalHeader()->setMinimumSectionSize(0);
@@ -604,12 +606,10 @@ QWidget* GraphicsSettingsPanel::createMappingEditor(const QString& objectName,
                 static_cast<int>(ScalarFieldSource::Confidence));
     colorForm->addRow(tr("Rainbow field"), controls.rainbowField);
 
-    auto* note = new QLabel(
-        tr("Shared by Range 2D, Surface, and Point Cloud. Automatic uses RGB when available; otherwise it uses the selected Rainbow field."),
-        section);
-    note->setObjectName(objectName + QStringLiteral("Note"));
-    note->setWordWrap(true);
-    layout->addWidget(note);
+    const QString mappingHelp = tr("Shared by Range 2D, Surface, and Point Cloud. Automatic uses RGB when available; otherwise it uses the selected Rainbow field.");
+    section->setToolTip(mappingHelp);
+    controls.colorBy->setToolTip(mappingHelp);
+    controls.rainbowField->setToolTip(mappingHelp);
 
     populateMappingControls(settings, controls);
     connect(controls.colorBy,
