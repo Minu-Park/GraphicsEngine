@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Make the Fit resize-burst regression independent of runner speed by delivering the burst in one event-loop turn, including cancellation before timer delivery.
+
 - Coalesce Fit viewport growth for 50 ms and share preview conversion across resize, native-tile exit and scalar settings while preserving mono/color state.
 
 - Rebuild a native image's Fit preview when its viewport grows, preserving source pixels and color settings after loading before layout completion.
