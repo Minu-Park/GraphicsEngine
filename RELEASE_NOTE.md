@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Use the Resources `icon/` glyphs for Save, Image, Settings, zoom, 1:1, Fit, and 3D view reset.
+- Use the Resources `icon/` glyphs for Open, Save, Analysis, Settings, zoom, 1:1, Fit, and 3D view reset.
+- Use the Resources outline close glyph for graphics settings, and the rounded glyph while that button is hovered.
+- Use the Resources chevrons for 3D rotate left, right, up, and down.
+- Use the image-view glyph for Image mode and the orthogonal glyph for Surface mode.
 
 - Make the Fit resize-burst regression independent of runner speed by delivering the burst in one event-loop turn, including cancellation before timer delivery.
 

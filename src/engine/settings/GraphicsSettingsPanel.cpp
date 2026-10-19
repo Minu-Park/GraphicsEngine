@@ -257,11 +257,11 @@ GraphicsSettingsPanel::GraphicsSettingsPanel(
     closeButton->setAutoRaise(true);
     closeButton->setFocusPolicy(Qt::NoFocus);
     QIcon closeIcon;
-    closeIcon.addFile(QStringLiteral(":/Resources/Icons/icons8-close-window-48.png"),
+    closeIcon.addFile(QStringLiteral(":/Resources/icon/close-window-outline-48.png"),
                       QSize(16, 16),
                       QIcon::Normal,
                       QIcon::Off);
-    closeIcon.addFile(QStringLiteral(":/Resources/Icons/icons8-close-window-48-hover.png"),
+    closeIcon.addFile(QStringLiteral(":/Resources/icon/close-window-rounded-48.png"),
                       QSize(16, 16),
                       QIcon::Active,
                       QIcon::Off);
