@@ -56,13 +56,13 @@ struct GeometryLoadResult
 VtkViewBackend::VtkViewBackend(QWidget* parent)
     : QWidget(parent)
     , m_widget(new VtkViewWidget(this))
-    , m_actionZoomIn(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-zoom-in-48.png")),
+    , m_actionZoomIn(new QAction(QIcon(QStringLiteral(":/Resources/icon/zoomIn-48.png")),
                                  tr("Zoom In"),
                                  this))
-    , m_actionZoomOut(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-zoom-out-48.png")),
+    , m_actionZoomOut(new QAction(QIcon(QStringLiteral(":/Resources/icon/zoomOut-48.png")),
                                   tr("Zoom Out"),
                                   this))
-    , m_actionResetView(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-refresh-48.png")),
+    , m_actionResetView(new QAction(QIcon(QStringLiteral(":/Resources/icon/reset-48.png")),
                                     tr("Reset View"),
                                     this))
     , m_actionRotationSeparator(new QAction(this))

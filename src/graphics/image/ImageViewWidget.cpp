@@ -413,16 +413,16 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     , m_imageItem(new ImageGraphicsItem())
     , m_overlayScrollBars(new ImageOverlayScrollBarController(m_view, this))
     , m_lineProfileOverlay(new LineProfileOverlayController(m_scene, m_view, this, this))
-    , m_actionZoomIn(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-zoom-in-48.png")),
+    , m_actionZoomIn(new QAction(QIcon(QStringLiteral(":/Resources/icon/zoomIn-48.png")),
                                  tr("Zoom In"),
                                  this))
-    , m_actionZoomOut(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-zoom-out-48.png")),
+    , m_actionZoomOut(new QAction(QIcon(QStringLiteral(":/Resources/icon/zoomOut-48.png")),
                                   tr("Zoom Out"),
                                   this))
-    , m_actionOriginal(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-one-to-one-48.png")),
+    , m_actionOriginal(new QAction(QIcon(QStringLiteral(":/Resources/icon/original-size-48.png")),
                                    tr("Original"),
                                    this))
-    , m_actionFit(new QAction(QIcon(QStringLiteral(":/Resources/Icons/icons8-expand-48.png")),
+    , m_actionFit(new QAction(QIcon(QStringLiteral(":/Resources/icon/full-page-view-48.png")),
                               tr("Fit"),
                               this))
 {

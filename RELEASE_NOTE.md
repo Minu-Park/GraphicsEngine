@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use the Resources `icon/` glyphs for Save, Image, Settings, zoom, 1:1, Fit, and 3D view reset.
+
 - Make the Fit resize-burst regression independent of runner speed by delivering the burst in one event-loop turn, including cancellation before timer delivery.
 
 - Coalesce Fit viewport growth for 50 ms and share preview conversion across resize, native-tile exit and scalar settings while preserving mono/color state.
