@@ -408,13 +408,13 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
         button->setCursor(Qt::ArrowCursor);
     };
     configureActionButton(m_zoomInButton,
-                          QStringLiteral(":/Resources/Icons/icons8-zoom-in-48.png"),
+                          QStringLiteral(":/Resources/icon/zoomIn-48.png"),
                           tr("Zoom In"));
     configureActionButton(m_zoomOutButton,
-                          QStringLiteral(":/Resources/Icons/icons8-zoom-out-48.png"),
+                          QStringLiteral(":/Resources/icon/zoomOut-48.png"),
                           tr("Zoom Out"));
     configureActionButton(m_fitButton,
-                          QStringLiteral(":/Resources/Icons/icons8-expand-48.png"),
+                          QStringLiteral(":/Resources/icon/full-page-view-48.png"),
                           tr("Fit plot to data"));
     connect(m_zoomInButton, &QToolButton::clicked, this, [this]() { zoomX(1.2); });
     connect(m_zoomOutButton, &QToolButton::clicked, this, [this]() { zoomX(1.0 / 1.2); });
