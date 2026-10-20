@@ -584,20 +584,20 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     configureModeButton(m_inspectModeButton,
                         QStringLiteral("PlotViewInspectModeButton"),
                         QStringLiteral("I"),
-                        QStringLiteral(":/Resources/Icons/icons8-cursor-48.png"),
+                        QStringLiteral(":/Resources/icon/cursor-48.png"),
                         tr("Inspect"),
                         tr("Inspect one X location; click to pin it and drag to pan the X axis"));
     configureModeButton(m_intervalCompareModeButton,
                         QStringLiteral("PlotViewIntervalCompareModeButton"),
                         QStringLiteral("C"),
-                        QStringLiteral(":/Resources/Icons/icons8-text-cursor-48.png"),
+                        QStringLiteral(":/Resources/icon/text-cursor-48.png"),
                         tr("Interval Compare"),
                         tr("Interval Compare: drag to select intervals A and B"));
 
     m_clearComparisonButton->setObjectName(QStringLiteral("PlotViewClearComparisonButton"));
     m_clearComparisonButton->setProperty("plotActionRole", QStringLiteral("action"));
     m_clearComparisonButton->setText(QStringLiteral("C"));
-    const QIcon clearIcon(QStringLiteral(":/Resources/Icons/icons8-clear-48.png"));
+    const QIcon clearIcon(QStringLiteral(":/Resources/icon/clear-48.png"));
     m_clearComparisonButton->setIcon(clearIcon);
     m_clearComparisonButton->setIconSize(QSize(14, 14));
     m_clearComparisonButton->setAccessibleName(tr("Clear Plot Selections"));

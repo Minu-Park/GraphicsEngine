@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use the shared icon/ artwork for Inspect, Interval Compare, Clear, Range, PointCloud and Grid view.
+
 - Use the Resources `icon/` glyphs for Open, Save, Analysis, Settings, zoom, 1:1, Fit, and 3D view reset.
 - Use the Resources outline close glyph for graphics settings, and the rounded glyph while that button is hovered.
 - Use the Resources chevrons for 3D rotate left, right, up, and down.
