@@ -1039,17 +1039,31 @@ private slots:
         backend.setImage(source);
         QTRY_VERIFY(backend.nativeTileDisplayed());
         const QImage image = backend.widget()->image();
+        const QRect tileRect = backend.displayedNativeTileRect();
+        QCOMPARE(tileRect, QRect(0, 0, source.width, source.height));
+        QVERIFY(!image.isNull());
+        qInfo() << "Bayer native tile:" << image.size()
+                << "image DPR:" << image.devicePixelRatio()
+                << "widget DPR:" << backend.widget()->devicePixelRatioF();
+        // The tile raster includes zoom and viewport DPR; QImage DPR alone
+        // does not describe the mapping from source pixels to raster pixels.
+        const auto sourceColor = [&](const int x, const int y)
+        {
+            return image.pixelColor(
+                static_cast<int>((x - tileRect.x() + 0.5) * image.width() / tileRect.width()),
+                static_cast<int>((y - tileRect.y() + 0.5) * image.height() / tileRect.height()));
+        };
         // (3,0) is G: R is the mean of its left and right R samples (20, 40).
-        QCOMPARE(image.pixelColor(3, 0).red(), 30);
-        QCOMPARE(image.pixelColor(3, 0).green(), 30);
+        QCOMPARE(sourceColor(3, 0).red(), 30);
+        QCOMPARE(sourceColor(3, 0).green(), 30);
         // (2,0) is R: G is the mean of (1,0), (3,0), and (2,1): 10, 30, 20.
-        QCOMPARE(image.pixelColor(2, 0).green(), 20);
+        QCOMPARE(sourceColor(2, 0).green(), 20);
         // Interior R and G samples on a horizontal ramp reproduce the ramp.
-        QCOMPARE(image.pixelColor(4, 2), QColor(40, 40, 40));
-        QCOMPARE(image.pixelColor(5, 2), QColor(50, 50, 50));
-        QCOMPARE(image.pixelColor(5, 3), QColor(50, 50, 50));
+        QCOMPARE(sourceColor(4, 2), QColor(40, 40, 40));
+        QCOMPARE(sourceColor(5, 2), QColor(50, 50, 50));
+        QCOMPARE(sourceColor(5, 3), QColor(50, 50, 50));
         // A 2x2 cell demosaic would give both pixels of a cell the same color.
-        QVERIFY(image.pixelColor(2, 0) != image.pixelColor(3, 0));
+        QVERIFY(sourceColor(2, 0) != sourceColor(3, 0));
     }
 
     void liveFramesKeepFullImageHoverReadout()
