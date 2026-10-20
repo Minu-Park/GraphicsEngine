@@ -813,6 +813,8 @@ void GraphicsEngineFrameRoutingTests::emptyChromeHasNoInteractiveModes()
     GraphicsEngineChrome chrome(&owner);
     auto* button = owner.findChild<QToolButton*>("EngineStatusModeButton");
     QVERIFY(button != nullptr);
+    QCOMPARE(button->menu()->objectName(), QStringLiteral("EngineModeMenu"));
+    QCOMPARE(button->menu()->property("menuPresentation").toString(), QStringLiteral("icons"));
     QVERIFY(button->isHidden());
     QVERIFY(!button->isEnabled());
     for (QAction* action : button->menu()->actions())
