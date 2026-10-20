@@ -678,9 +678,9 @@ void GraphicsEngineChrome::buildActions()
     const QIcon openIcon(QStringLiteral(":/Resources/icon/image-48.png"));
     const QIcon saveIcon(QStringLiteral(":/Resources/icon/save-48.png"));
     const QIcon imageIcon(QStringLiteral(":/Resources/icon/image-view-48.png"));
-    const QIcon rangeIcon(QStringLiteral(":/Resources/Icons/icons8-depth-48.png"));
+    const QIcon rangeIcon(QStringLiteral(":/Resources/icon/depth-48.png"));
     const QIcon surfaceIcon(QStringLiteral(":/Resources/icon/orthogonal-view-48.png"));
-    const QIcon pointCloudIcon(QStringLiteral(":/Resources/Icons/icons8-map-grid-48.png"));
+    const QIcon pointCloudIcon(QStringLiteral(":/Resources/icon/map-grid-48.png"));
     const QIcon analysisIcon(QStringLiteral(":/Resources/icon/info-48.png"));
     const QIcon settingsIcon(QStringLiteral(":/Resources/icon/setting-48.png"));
 

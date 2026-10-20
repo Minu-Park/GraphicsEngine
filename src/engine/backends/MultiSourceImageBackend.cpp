@@ -60,7 +60,7 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
     sourceControlsLayout->addWidget(m_tabBar);
 
     m_sourceLayoutAction = new QAction(
-        QIcon(QStringLiteral(":/Resources/Icons/icons8-grid-48.png")),
+        QIcon(QStringLiteral(":/Resources/icon/grid-48.png")),
         tr("Grid view"),
         this);
     m_sourceLayoutAction->setObjectName(QStringLiteral("GraphicsSourceGridAction"));
