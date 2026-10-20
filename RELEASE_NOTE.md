@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sample native Bayer interpolation test pixels in source coordinates so HiDPI tile raster scaling preserves CFA phase assertions.
+
 - Expose the display-mode menu as EngineModeMenu so consumer themes can retain mode icons without radio indicators.
 - Use the shared icon/ artwork for Inspect, Interval Compare, Clear, Range, PointCloud and Grid view.
 
