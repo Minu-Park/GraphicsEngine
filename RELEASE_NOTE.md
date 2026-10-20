@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Expose the display-mode menu as EngineModeMenu so consumer themes can retain mode icons without radio indicators.
 - Use the shared icon/ artwork for Inspect, Interval Compare, Clear, Range, PointCloud and Grid view.
 
 - Use the Resources `icon/` glyphs for Open, Save, Analysis, Settings, zoom, 1:1, Fit, and 3D view reset.

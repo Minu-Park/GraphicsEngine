@@ -672,6 +672,8 @@ void GraphicsEngineChrome::setSettingsPanelVisible(const bool visible)
 
 void GraphicsEngineChrome::buildActions()
 {
+    m_modeMenu->setObjectName(QStringLiteral("EngineModeMenu"));
+    m_modeMenu->setProperty("menuPresentation", QStringLiteral("icons"));
     auto* modeActionGroup = new QActionGroup(this);
     modeActionGroup->setExclusive(true);
 
