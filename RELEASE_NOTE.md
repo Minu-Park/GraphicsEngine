@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Provide system fonts for Windows offscreen tests when no explicit font directory is configured, keeping layout metrics consistent with real fonts.
 - Clarify that BT.601 Gray is an analysis field; image display keeps its source color model. Remove the unreachable Gray display branch and unused external-polydata render entrypoints while retaining exact scalar-image values and color-policy changes.
 - Unify image analysis and export policies: BT.601 Gray across decoded 8/16/float and native sources, image-aware PNM capability, shared mono width resolution, finite range scans, and one PLY/VTP display-geometry selection.
 - Share 3D scalar, height and pick helpers between Surface3D and PointCloud3D; remove unreachable standalone geometry loading and duplicated 2D conversion policy while preserving range and presentation behavior.
