@@ -716,8 +716,6 @@ private slots:
         path.setRenderOptions(options);
         QCOMPARE(method(), static_cast<int>(vtkPolyDataMapper::DISABLE_SHIFT_SCALE));
         QVERIFY(coordinates().Get() != recentered.Get());
-
-
     }
 };
 

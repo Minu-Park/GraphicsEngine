@@ -439,7 +439,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     function(graphicsengine_set_test_runtime test_name)
         set(test_environment "QT_QPA_PLATFORM=offscreen")
         # Qt's Windows offscreen plugin does not discover system fonts itself.
-        # Preserve an explicit font directory supplied by the test runner.
+        # Preserve an explicit font directory present at configure time.
         if(WIN32 AND NOT DEFINED ENV{QT_QPA_FONTDIR} AND IS_DIRECTORY "$ENV{WINDIR}/Fonts")
             file(TO_CMAKE_PATH "$ENV{WINDIR}/Fonts" test_font_directory)
             list(APPEND test_environment "QT_QPA_FONTDIR=${test_font_directory}")
