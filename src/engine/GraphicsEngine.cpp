@@ -1191,10 +1191,8 @@ bool GraphicsEngine::setActiveFrameResource(const QString& resourceId)
     (void)setDisplayModeInternal(resourceMode, true);
     if (!modeChanged)
     {
-        requestDisplayRefresh(false, false);
+        requestDisplayRefresh(false, true);
     }
-    updateModeActions();
-    refreshStatusBar();
     return true;
 }
 

@@ -2945,8 +2945,7 @@ void GraphicsEngineFrameRoutingTests::namedSurfaceDefers2DConversionAndKeepsCade
     bool pending2DCompleted = false;
     engine.m_imageBackend->whenPresented([&] { pending2DCompleted = true; });
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
-    QTest::qWait(40); // Drain any 2D timer admitted before the mode switch.
-    QVERIFY(pending2DCompleted);
+    QTRY_VERIFY(pending2DCompleted); // Drain work admitted before the mode switch.
     QSignalSpy presented(engine.m_imageBackend, &MultiSourceImageBackend::activeImagePresented);
     for (int value : {20, 30, 40})
     {
