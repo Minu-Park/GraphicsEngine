@@ -7,22 +7,13 @@
 
 #include "engine/GraphicsImage.h"
 #include <QImage>
+#include "engine/io/GraphicsFileSaveResult.h"
+
 #include <QString>
 #include <QStringList>
 
 namespace GraphicsImageFileWriter
 {
-/**
- * @brief Describes the result of one image save attempt.
- * @note `filePath` contains the PNG-defaulted path when the request omitted an
- *       extension.
- */
-struct SaveResult
-{
-    bool success = false;
-    QString filePath;
-    QString error;
-};
 
 /**
  * @brief Returns the image-writer entries for a Save dialog.
@@ -63,7 +54,7 @@ struct SaveResult
  * @note JPEG uses a high-quality lossy encode. PNG, TIFF, PGM, and PPM retain
  *       their supported source precision without display-view transforms.
  */
-[[nodiscard]] SaveResult saveImage(const QImage& image, const QString& filePath);
+[[nodiscard]] GraphicsFileSaveResult saveImage(const QImage& image, const QString& filePath);
 /** @brief Saves a native 32-bit scalar as TIFF without display conversion; other destinations are rejected. */
-[[nodiscard]] SaveResult saveImage(const GraphicsImage& image, const QString& filePath);
+[[nodiscard]] GraphicsFileSaveResult saveImage(const GraphicsImage& image, const QString& filePath);
 }

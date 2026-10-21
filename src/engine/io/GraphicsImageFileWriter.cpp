@@ -1,4 +1,5 @@
 #include "GraphicsImageFileWriter.h"
+#include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/GraphicsImageScalar.h"
 #include <cstring>
 #include <vector>
@@ -86,20 +87,6 @@ QByteArray writerFormatFor(const QImage& image, const QString& extension)
 }
 
 /**
- * @brief Adds PNG when the user did not enter a file extension.
- * @param filePath User-selected destination path.
- * @return Destination path with a usable extension.
- */
-QString defaultedFilePath(const QString& filePath)
-{
-    if (QFileInfo(filePath).suffix().isEmpty())
-    {
-        return filePath + QStringLiteral(".png");
-    }
-    return filePath;
-}
-
-/**
  * @brief Converts source data only where a Qt writer requires a narrower form.
  * @param image Source image.
  * @param format Qt writer identifier.
@@ -144,12 +131,12 @@ QImage imageForQtWriter(const QImage& image, const QByteArray& format)
  * @param format Qt writer identifier.
  * @return Save result.
  */
-GraphicsImageFileWriter::SaveResult saveWithQtWriter(
+GraphicsFileSaveResult saveWithQtWriter(
     const QImage& image,
     const QString& filePath,
     const QByteArray& format)
 {
-    GraphicsImageFileWriter::SaveResult result;
+    GraphicsFileSaveResult result;
     result.filePath = filePath;
 
     if (!hasQtWriter(format))
@@ -203,55 +190,17 @@ GraphicsImageFileWriter::SaveResult saveWithQtWriter(
 }
 
 #ifdef GRAPHICSENGINE_HAS_TIFF
-/**
- * @brief Atomically replaces a destination with a completely written staging file.
- * @param stagingPath Fully written temporary file in the destination directory.
- * @param filePath Destination path.
- * @param error Receives a failure reason.
- * @return `true` after the destination was committed.
- */
-bool commitStagedFile(const QString& stagingPath, const QString& filePath, QString& error)
+/** @brief Opens a TIFF staging path without narrowing Windows Unicode paths. */
+TIFF* openTiffForWriting(const QString& path)
 {
-    QFile staged(stagingPath);
-    if (!staged.open(QIODevice::ReadOnly))
-    {
-        error = QStringLiteral("Could not read the temporary image file.");
-        return false;
-    }
-    QSaveFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly))
-    {
-        error = file.errorString().isEmpty()
-            ? QStringLiteral("Could not open the destination image file.")
-            : file.errorString();
-        return false;
-    }
-    while (!staged.atEnd())
-    {
-        const QByteArray chunk = staged.read(1 << 20);
-        if (chunk.isEmpty() && staged.error() != QFileDevice::NoError)
-        {
-            error = QStringLiteral("Could not read the temporary image file.");
-            return false;
-        }
-        if (file.write(chunk) != static_cast<qint64>(chunk.size()))
-        {
-            error = QStringLiteral("Could not write the destination image file.");
-            return false;
-        }
-    }
-    if (!file.commit())
-    {
-        error = file.errorString().isEmpty()
-            ? QStringLiteral("Could not commit the destination image file.")
-            : file.errorString();
-        return false;
-    }
-    return true;
-}
+#ifdef Q_OS_WIN
+    return TIFFOpenW(reinterpret_cast<const wchar_t*>(path.utf16()), "w");
+#else
+    const QByteArray encoded = QFile::encodeName(path);
+    return TIFFOpen(encoded.constData(), "w");
 #endif
+}
 
-#ifdef GRAPHICSENGINE_HAS_TIFF
 /**
  * @brief Configures a lossless libtiff scanline image.
  * @param tiff Open TIFF handle.
@@ -316,11 +265,11 @@ bool setTiffFields(
  * @param filePath Destination path.
  * @return Save result.
  */
-GraphicsImageFileWriter::SaveResult saveWithLibTiff(
+GraphicsFileSaveResult saveWithLibTiff(
     const QImage& sourceImage,
     const QString& filePath)
 {
-    GraphicsImageFileWriter::SaveResult result;
+    GraphicsFileSaveResult result;
     result.filePath = filePath;
 
     QImage image;
@@ -374,8 +323,7 @@ GraphicsImageFileWriter::SaveResult saveWithLibTiff(
     }
     const QString stagingPath = staging.fileName();
     staging.close();
-    const QByteArray encodedPath = QFile::encodeName(stagingPath);
-    TIFF* tiff = TIFFOpen(encodedPath.constData(), "w");
+    TIFF* tiff = openTiffForWriting(stagingPath);
     if (tiff == nullptr)
     {
         result.error = QStringLiteral("Could not open the destination TIFF file.");
@@ -414,7 +362,7 @@ GraphicsImageFileWriter::SaveResult saveWithLibTiff(
     }
 
     TIFFClose(tiff);
-    if (!commitStagedFile(stagingPath, filePath, result.error))
+    if (!GraphicsFileIO::publishStagedFile(stagingPath, filePath, result.error))
     {
         return result;
     }
@@ -438,10 +386,10 @@ QString joinFilters(const QStringList& filters)
 
 namespace GraphicsImageFileWriter
 {
-SaveResult saveImage(const GraphicsImage& image,const QString& filePath)
+GraphicsFileSaveResult saveImage(const GraphicsImage& image,const QString& filePath)
 {
-    SaveResult result; result.filePath=filePath;
-    if(QFileInfo(filePath).suffix().isEmpty()) result.filePath+=QStringLiteral(".tif");
+    GraphicsFileSaveResult result;
+    result.filePath = GraphicsFileIO::withDefaultExtension(filePath, QStringLiteral("tif"));
     const QString suffix=QFileInfo(result.filePath).suffix().toLower();
     if(!image.isValid() || !graphicsImageHasWideScalar(image.pixelFormat) || (suffix!="tif" && suffix!="tiff")) {
         result.error=QStringLiteral("Native 32-bit scalar images require a TIFF destination. No display conversion was saved."); return result;
@@ -450,11 +398,7 @@ SaveResult saveImage(const GraphicsImage& image,const QString& filePath)
     QTemporaryFile staging(result.filePath+QStringLiteral(".XXXXXX"));
     if(!staging.open()) { result.error=staging.errorString(); return result; }
     const QString stagePath=staging.fileName(); staging.close();
-#ifdef _WIN32
-    TIFF* tiff=TIFFOpenW(reinterpret_cast<const wchar_t*>(stagePath.utf16()),"w");
-#else
-    const QByteArray encoded=QFile::encodeName(stagePath); TIFF* tiff=TIFFOpen(encoded.constData(),"w");
-#endif
+    TIFF* tiff = openTiffForWriting(stagePath);
     if(!tiff) { result.error=QStringLiteral("Could not open the TIFF staging file."); return result; }
     const uint16_t sampleFormat=image.pixelFormat==GraphicsImagePixelFormat::Mono32Float ? SAMPLEFORMAT_IEEEFP
         : (image.pixelFormat==GraphicsImagePixelFormat::Mono32Signed ? SAMPLEFORMAT_INT : SAMPLEFORMAT_UINT);
@@ -476,7 +420,7 @@ SaveResult saveImage(const GraphicsImage& image,const QString& filePath)
     ok=ok && TIFFWriteDirectory(tiff) && TIFFFlush(tiff);
     TIFFClose(tiff);
     if(!ok) { result.error=QStringLiteral("Could not write the complete native TIFF."); return result; }
-    result.success=commitStagedFile(stagePath,result.filePath,result.error);
+    result.success=GraphicsFileIO::publishStagedFile(stagePath,result.filePath,result.error);
 #else
     result.error=QStringLiteral("Native TIFF support is unavailable.");
 #endif
@@ -559,9 +503,9 @@ bool isSupportedExtension(const QString& extension, const QImage& image)
     return isSupportedExtension(normalized);
 }
 
-SaveResult saveImage(const QImage& image, const QString& requestedFilePath)
+GraphicsFileSaveResult saveImage(const QImage& image, const QString& requestedFilePath)
 {
-    SaveResult result;
+    GraphicsFileSaveResult result;
     if (image.isNull())
     {
         result.error = QStringLiteral("The image is empty.");
@@ -573,7 +517,7 @@ SaveResult saveImage(const QImage& image, const QString& requestedFilePath)
         return result;
     }
 
-    result.filePath = defaultedFilePath(requestedFilePath);
+    result.filePath = GraphicsFileIO::withDefaultExtension(requestedFilePath, QStringLiteral("png"));
     const QString extension = normalizedExtension(QFileInfo(result.filePath).suffix());
     const QByteArray format = writerFormatFor(image, extension);
     if (!isSupportedExtension(extension, image))
@@ -585,7 +529,7 @@ SaveResult saveImage(const QImage& image, const QString& requestedFilePath)
     if (format == QByteArrayLiteral("TIFF"))
     {
 #ifdef GRAPHICSENGINE_HAS_TIFF
-        const SaveResult libTiffResult = saveWithLibTiff(image, result.filePath);
+        const GraphicsFileSaveResult libTiffResult = saveWithLibTiff(image, result.filePath);
         if (libTiffResult.success)
         {
             return libTiffResult;
@@ -594,7 +538,7 @@ SaveResult saveImage(const QImage& image, const QString& requestedFilePath)
 #endif
         if (hasQtWriter(format))
         {
-            const SaveResult qtResult = saveWithQtWriter(image, result.filePath, format);
+            const GraphicsFileSaveResult qtResult = saveWithQtWriter(image, result.filePath, format);
             if (qtResult.success)
             {
                 return qtResult;

@@ -1,4 +1,5 @@
 #include "GraphicsSceneFileIO.h"
+#include "engine/io/GraphicsFileIOUtilities.h"
 
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
@@ -72,9 +73,9 @@ bool hasUnreadBytes(const QDataStream& stream, const quint64 bytes)
     return remaining >= 0 && static_cast<quint64>(remaining) >= bytes;
 }
 
-GraphicsSceneFileIO::SaveResult failure(const QString& error)
+GraphicsFileSaveResult failure(const QString& error)
 {
-    GraphicsSceneFileIO::SaveResult result;
+    GraphicsFileSaveResult result;
     result.error = error;
     return result;
 }
@@ -88,13 +89,6 @@ GraphicsFrameFileLoadResult loadFailure(const GraphicsSceneFileError error,
     result.kind = kind;
     result.diagnostic = diagnostic;
     return result;
-}
-
-QString withExtension(const QString& filePath, const QString& extension)
-{
-    return QFileInfo(filePath).suffix().isEmpty()
-        ? filePath + QStringLiteral(".") + extension
-        : filePath;
 }
 
 bool writeBlob(QDataStream& stream, const QByteArray& data, const quint64 maxBytes)
@@ -775,7 +769,7 @@ void addRangePointData(vtkPointData* pointData,
 }
 
 template <typename Writer, typename DataSet>
-GraphicsSceneFileIO::SaveResult writeVtkData(Writer* writer,
+GraphicsFileSaveResult writeVtkData(Writer* writer,
                                              DataSet* data,
                                              const QString& requestedFilePath,
                                              const QString& extension)
@@ -784,14 +778,7 @@ GraphicsSceneFileIO::SaveResult writeVtkData(Writer* writer,
     {
         return failure(QStringLiteral("The destination path is empty."));
     }
-    const QString filePath = withExtension(requestedFilePath, extension);
-    QSaveFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly))
-    {
-        return failure(file.errorString().isEmpty()
-                           ? QStringLiteral("Could not open the VTK XML destination.")
-                           : file.errorString());
-    }
+    const QString filePath = GraphicsFileIO::withDefaultExtension(requestedFilePath, extension);
     QTemporaryFile staging(filePath + QStringLiteral(".XXXXXX"));
     staging.setAutoRemove(true);
     if (!staging.open())
@@ -809,30 +796,12 @@ GraphicsSceneFileIO::SaveResult writeVtkData(Writer* writer,
     {
         return failure(QStringLiteral("Could not write the VTK XML file."));
     }
-    QFile staged(stagingPath);
-    if (!staged.open(QIODevice::ReadOnly))
+    QString error;
+    if (!GraphicsFileIO::publishStagedFile(stagingPath, filePath, error))
     {
-        return failure(QStringLiteral("Could not read the temporary VTK XML file."));
+        return failure(error);
     }
-    while (!staged.atEnd())
-    {
-        const QByteArray chunk = staged.read(1 << 20);
-        if (file.write(chunk) != static_cast<qint64>(chunk.size()))
-        {
-            return failure(QStringLiteral("Could not write the VTK XML file."));
-        }
-    }
-    if (staged.error() != QFileDevice::NoError)
-    {
-        return failure(QStringLiteral("Could not read the temporary VTK XML file."));
-    }
-    if (!file.commit())
-    {
-        return failure(file.errorString().isEmpty()
-                           ? QStringLiteral("Could not commit the VTK XML file.")
-                           : file.errorString());
-    }
-    GraphicsSceneFileIO::SaveResult result;
+    GraphicsFileSaveResult result;
     result.success = true;
     result.filePath = filePath;
     return result;
@@ -1126,14 +1095,13 @@ bool writePlyHeader(QTextStream& stream, const std::size_t pointCount,
     return stream.status() == QTextStream::Status::Ok;
 }
 
-GraphicsSceneFileIO::SaveResult savePointCloudPly(const PointCloudData& cloud,
-                                                  const QString& filePath)
+/** @brief Atomically writes validated XYZ/RGB data and optional triangle cells. */
+GraphicsFileSaveResult writePly(const std::vector<float>& xyz,
+                               const std::vector<std::uint8_t>& rgb,
+                               const std::vector<std::uint32_t>& triangles,
+                               const QString& filePath)
 {
-    if (!cloud.isValid())
-    {
-        return failure(QStringLiteral("No valid point cloud is available."));
-    }
-    QSaveFile file(withExtension(filePath, QStringLiteral("ply")));
+    QSaveFile file(GraphicsFileIO::withDefaultExtension(filePath, QStringLiteral("ply")));
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
     {
         return failure(file.errorString());
@@ -1142,93 +1110,67 @@ GraphicsSceneFileIO::SaveResult savePointCloudPly(const PointCloudData& cloud,
     stream.setLocale(QLocale::c());
     stream.setRealNumberNotation(QTextStream::FixedNotation);
     stream.setRealNumberPrecision(9);
-    const std::size_t pointCount = cloud.xyz.size() / 3U;
-    if (!writePlyHeader(stream, pointCount, !cloud.rgb.empty(), 0U))
+    const std::size_t pointCount = xyz.size() / 3U;
+    const std::size_t triangleCount = triangles.size() / 3U;
+    if (!writePlyHeader(stream, pointCount, !rgb.empty(), triangleCount))
     {
         return failure(QStringLiteral("Could not write the PLY header."));
     }
     for (std::size_t point = 0; point < pointCount; ++point)
     {
         const std::size_t base = point * 3U;
-        stream << static_cast<double>(cloud.xyz[base]) << ' '
-               << static_cast<double>(cloud.xyz[base + 1U]) << ' '
-               << static_cast<double>(cloud.xyz[base + 2U]);
-        if (!cloud.rgb.empty())
+        stream << static_cast<double>(xyz[base]) << ' '
+               << static_cast<double>(xyz[base + 1U]) << ' '
+               << static_cast<double>(xyz[base + 2U]);
+        if (!rgb.empty())
         {
-            stream << ' ' << static_cast<unsigned int>(cloud.rgb[base])
-                   << ' ' << static_cast<unsigned int>(cloud.rgb[base + 1U])
-                   << ' ' << static_cast<unsigned int>(cloud.rgb[base + 2U]);
-        }
-        stream << '\n';
-    }
-    stream.flush();
-    if (stream.status() != QTextStream::Status::Ok || !file.commit())
-    {
-        return failure(file.errorString());
-    }
-    GraphicsSceneFileIO::SaveResult result;
-    result.success = true;
-    result.filePath = file.fileName();
-    return result;
-}
-
-GraphicsSceneFileIO::SaveResult saveSurfacePly(const SurfaceMeshData& mesh,
-                                               const QString& filePath)
-{
-    if (!mesh.isValid())
-    {
-        return failure(QStringLiteral("No valid surface mesh is available."));
-    }
-    QSaveFile file(withExtension(filePath, QStringLiteral("ply")));
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
-    {
-        return failure(file.errorString());
-    }
-    QTextStream stream(&file);
-    stream.setLocale(QLocale::c());
-    stream.setRealNumberNotation(QTextStream::FixedNotation);
-    stream.setRealNumberPrecision(9);
-    const std::size_t pointCount = mesh.xyz.size() / 3U;
-    const std::size_t triangleCount = mesh.triangles.size() / 3U;
-    if (!writePlyHeader(stream, pointCount, !mesh.rgb.empty(), triangleCount))
-    {
-        return failure(QStringLiteral("Could not write the PLY header."));
-    }
-    for (std::size_t point = 0; point < pointCount; ++point)
-    {
-        const std::size_t base = point * 3U;
-        stream << static_cast<double>(mesh.xyz[base]) << ' '
-               << static_cast<double>(mesh.xyz[base + 1U]) << ' '
-               << static_cast<double>(mesh.xyz[base + 2U]);
-        if (!mesh.rgb.empty())
-        {
-            stream << ' ' << static_cast<unsigned int>(mesh.rgb[base])
-                   << ' ' << static_cast<unsigned int>(mesh.rgb[base + 1U])
-                   << ' ' << static_cast<unsigned int>(mesh.rgb[base + 2U]);
+            stream << ' ' << static_cast<unsigned int>(rgb[base])
+                   << ' ' << static_cast<unsigned int>(rgb[base + 1U])
+                   << ' ' << static_cast<unsigned int>(rgb[base + 2U]);
         }
         stream << '\n';
     }
     for (std::size_t triangle = 0; triangle < triangleCount; ++triangle)
     {
         const std::size_t base = triangle * 3U;
-        stream << "3 " << mesh.triangles[base] << ' '
-               << mesh.triangles[base + 1U] << ' ' << mesh.triangles[base + 2U] << '\n';
+        stream << "3 " << triangles[base] << ' '
+               << triangles[base + 1U] << ' ' << triangles[base + 2U] << '\n';
     }
     stream.flush();
     if (stream.status() != QTextStream::Status::Ok || !file.commit())
     {
         return failure(file.errorString());
     }
-    GraphicsSceneFileIO::SaveResult result;
+    GraphicsFileSaveResult result;
     result.success = true;
     result.filePath = file.fileName();
     return result;
+}
+
+/** @brief Validates point-cloud data before the shared PLY serializer. */
+GraphicsFileSaveResult savePointCloudPly(const PointCloudData& cloud, const QString& filePath)
+{
+    if (!cloud.isValid())
+    {
+        return failure(QStringLiteral("No valid point cloud is available."));
+    }
+    return writePly(cloud.xyz, cloud.rgb, {}, filePath);
+}
+
+/** @brief Validates mesh data before the shared PLY serializer. */
+GraphicsFileSaveResult saveSurfacePly(const SurfaceMeshData& mesh, const QString& filePath)
+{
+    if (!mesh.isValid())
+    {
+        return failure(QStringLiteral("No valid surface mesh is available."));
+    }
+    return writePly(mesh.xyz, mesh.rgb, mesh.triangles, filePath);
 }
 } // namespace
 
 namespace GraphicsSceneFileIO
 {
-SaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& requestedFilePath)
+GraphicsFileSaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& requestedFilePath)
 {
     if (requestedFilePath.trimmed().isEmpty())
     {
@@ -1239,7 +1181,7 @@ SaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& requeste
         return failure(QStringLiteral("The scene contains no valid data to save."));
     }
 
-    const QString filePath = withExtension(requestedFilePath, QStringLiteral("gfd"));
+    const QString filePath = GraphicsFileIO::withDefaultExtension(requestedFilePath, QStringLiteral("gfd"));
     QSaveFile file(filePath);
     if (!file.open(QIODevice::WriteOnly))
     {
@@ -1252,7 +1194,7 @@ SaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& requeste
     return result;
 }
 
-SaveResult writeGraphicsFrame(const GraphicsFrame& frame, QIODevice& device)
+GraphicsFileSaveResult writeGraphicsFrame(const GraphicsFrame& frame, QIODevice& device)
 {
     if (!device.isWritable() || device.openMode().testFlag(QIODevice::Text))
         return failure(QStringLiteral("An open binary writable device is required."));
@@ -1289,12 +1231,12 @@ SaveResult writeGraphicsFrame(const GraphicsFrame& frame, QIODevice& device)
     {
         return failure(QStringLiteral("Could not write the GraphicsFrame data."));
     }
-    SaveResult result;
+    GraphicsFileSaveResult result;
     result.success = true;
     return result;
 }
 
-SaveResult savePly(const GraphicsFrame& frame,
+GraphicsFileSaveResult savePly(const GraphicsFrame& frame,
                    const QString& filePath,
                    const std::optional<GraphicsDisplayMode> displayMode)
 {
@@ -1320,7 +1262,7 @@ SaveResult savePly(const GraphicsFrame& frame,
     return failure(QStringLiteral("No exportable 3D geometry is available."));
 }
 
-SaveResult saveVtp(const GraphicsFrame& frame,
+GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
                    const QString& filePath,
                    const std::optional<GraphicsDisplayMode> displayMode)
 {
@@ -1377,7 +1319,7 @@ SaveResult saveVtp(const GraphicsFrame& frame,
                         QStringLiteral("vtp"));
 }
 
-SaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& filePath)
+GraphicsFileSaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& filePath)
 {
     const auto* range = sourceFrame.firstRange();
     if (range == nullptr
@@ -1411,7 +1353,7 @@ SaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& filePath)
                         QStringLiteral("vti"));
 }
 
-SaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& filePath)
+GraphicsFileSaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& filePath)
 {
     const auto* range = sourceFrame.firstRange();
     if (range == nullptr
