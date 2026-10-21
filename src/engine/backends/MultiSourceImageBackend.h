@@ -55,6 +55,8 @@ public:
     [[nodiscard]] bool hasAnyDisplayableImage() const;
     [[nodiscard]] QWidget* sourceControlsWidget() const noexcept;
     void setSourceControlsAllowed(bool allowed);
+    /** @brief Retains current sources while suspending hidden display conversion. */
+    void setPresentationEnabled(bool enabled);
     /** @brief Filters visible pages by payload kind without discarding retained resources. */
     void setRangeSourcesVisible(bool ranges);
     /** Pre-registers stable source order and titles before payload arrival. */
@@ -114,7 +116,8 @@ public:
      */
     [[nodiscard]] bool nativeTileDisplayed() const noexcept;
     [[nodiscard]] bool fitSamplingDisplayed() const noexcept;
-    [[nodiscard]] QImage analysisSourceImage() const;
+    /** @brief Materializes the latest source on demand for explicit image export. */
+    [[nodiscard]] QImage analysisSourceImage();
     /** Returns the active source's native payload when one is available. */
     [[nodiscard]] std::optional<GraphicsImage> analysisSourceNativeImage() const;
     /** Returns the displayed RangeFrame field, when applicable. */
@@ -181,7 +184,7 @@ private:
     QVector<SourceEntry*> displayableSources();
     QVector<const SourceEntry*> displayableSources() const;
     [[nodiscard]] bool isDisplayable(const SourceEntry& entry) const;
-    void applyLatestPayload(SourceEntry& entry);
+    void applyLatestPayload(SourceEntry& entry, bool force = false);
     void schedulePresentation();
     void presentPendingImages();
     [[nodiscard]] int presentationIntervalMs() const;
@@ -212,6 +215,7 @@ private:
     QTimer* m_presentationTimer = nullptr;
     std::optional<bool> m_rangeSourcesVisible;
     bool m_sourceControlsAllowed = true;
+    bool m_presentationEnabled = true;
     bool m_hasMultipleSources = false;
     bool m_sourceUpdateActive = false;
     bool m_layoutApplied = false;

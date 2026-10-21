@@ -167,6 +167,17 @@ struct GraphicsDisplayOptions
     RainbowRangeSet rainbowManualRanges;
 };
 
+/** @brief Compares display configuration independently of source/frame state. */
+[[nodiscard]] inline bool operator==(const GraphicsDisplayOptions& a, const GraphicsDisplayOptions& b) noexcept
+{
+    return a.fitOnUpdate == b.fitOnUpdate && a.limitToMonitorRefresh == b.limitToMonitorRefresh
+        && a.imageScalarAutoRange == b.imageScalarAutoRange && a.imageScalarMinimum == b.imageScalarMinimum
+        && a.imageScalarMaximum == b.imageScalarMaximum && a.lengthDisplayUnit == b.lengthDisplayUnit
+        && a.colorOptions.colorMode == b.colorOptions.colorMode && a.colorOptions.scalarSource == b.colorOptions.scalarSource
+        && a.rainbowRangeMode == b.rainbowRangeMode && a.rainbowRangeFirstFrame == b.rainbowRangeFirstFrame
+        && a.rainbowManualRanges == b.rainbowManualRanges;
+}
+
 /** @brief Identifies one populated 2D page exposed by the current image/range filter. */
 struct Graphics2DPageState
 {

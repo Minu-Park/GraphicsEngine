@@ -480,6 +480,7 @@ void ImageViewBackend::setColorView(const ImageColorView view)
 
 void ImageViewBackend::setRangeDisplayOptions(const RangeImageDisplayOptions& options)
 {
+    if (m_rangeDisplayOptions == options) return;
     m_rangeDisplayOptions = options;
     m_rangeImageConverter.resetPinnedRange();
     if (m_rangeHoverFrame != nullptr)

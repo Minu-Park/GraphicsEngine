@@ -433,6 +433,7 @@ void VtkViewWidget::setSurfaceMesh(SurfaceMeshData&& mesh)
 
 void VtkViewWidget::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
 {
+    if (m_surfacePath.renderOptions() == options) return;
     m_surfacePath.setRenderOptions(options);
     scheduleRender();
 }
@@ -444,6 +445,7 @@ const SurfaceRenderOptions& VtkViewWidget::surfaceRenderOptions() const noexcept
 
 void VtkViewWidget::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
 {
+    if (m_pointCloudPath.renderOptions() == options) return;
     m_pointCloudPath.setRenderOptions(options);
     scheduleRender();
 }

@@ -17,6 +17,13 @@
 #include <vtkPolyData.h>
 #include <vtkPointData.h>
 #include <vtkCellArray.h>
+#include <vtkRendererCollection.h>
+#include <vtkRenderer.h>
+#include <vtkActorCollection.h>
+#include <vtkActor.h>
+#include <vtkPolyDataMapper.h>
+#include <vtkCallbackCommand.h>
+#include <vtkCommand.h>
 #include <QElapsedTimer>
 #include <QGraphicsView>
 #include <QImage>
@@ -209,6 +216,10 @@ private slots:
     void rejectsStandaloneMeshAnalysis();
     void nativeFloatStackKeepsIndependentPagesAndSourceValues();
     void scalarImageSurfaceKeepsPagesAndRawValues();
+    void namedImageSurfacesFollowSelectionAndFrameReplacement();
+    void displayUpdatesPublishAppliedStateAndBuildOneSurface();
+    void namedSurfaceDefers2DConversionAndKeepsCadence();
+    void appearanceSettingsPreserveRangeFirstFrame();
     void activeResourcesAliasCurrentFrame();
     void sharedCurrentFrameSurvivesReplacementAndDestruction();
     void declaredStorageAccountsCapacityAndOverflow();
@@ -2884,6 +2895,144 @@ void GraphicsEngineFrameRoutingTests::nativeFloatStackKeepsIndependentPagesAndSo
     QCOMPARE(&engine.currentFrame(),retained);
 }
 
+
+void GraphicsEngineFrameRoutingTests::displayUpdatesPublishAppliedStateAndBuildOneSurface()
+{
+    GraphicsEngine engine;
+    const auto makeFrame = [] {
+        QImage pixels(4, 3, QImage::Format_Grayscale8); pixels.fill(10);
+        GraphicsFrame frame; frame.addImage("image", graphicsImageFromQImage(pixels)); return frame;
+    };
+    engine.setFrame(makeFrame());
+    bool cameraReady = false;
+    connect(&engine, &GraphicsEngine::displayModeChanged, &engine, [&](GraphicsDisplayMode mode) {
+        if (mode == GraphicsDisplayMode::Surface3D) cameraReady = engine.viewState().camera3D.has_value();
+    });
+    engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    QVERIFY(cameraReady);
+    auto* window = engine.findChild<QVTKOpenGLNativeWidget*>()->renderWindow();
+    auto* actor = window->GetRenderers()->GetFirstRenderer()->GetActors()->GetLastActor();
+    auto* mapper = vtkPolyDataMapper::SafeDownCast(actor->GetMapper());
+    QVERIFY(mapper);
+    std::vector<vtkSmartPointer<vtkPolyData>> inputs;
+    auto callback = vtkSmartPointer<vtkCallbackCommand>::New();
+    callback->SetClientData(&inputs);
+    callback->SetCallback([](vtkObject* object, unsigned long, void* context, void*) {
+        auto* data = vtkPolyDataMapper::SafeDownCast(object)->GetInput();
+        if (!data || !data->GetNumberOfPoints()) return;
+        auto& retained = *static_cast<std::vector<vtkSmartPointer<vtkPolyData>>*>(context);
+        if (std::none_of(retained.begin(), retained.end(), [data](const auto& p) { return p.GetPointer() == data; }))
+            retained.emplace_back(data);
+    });
+    const auto tag = mapper->AddObserver(vtkCommand::ModifiedEvent, callback);
+    const auto observer = qScopeGuard([mapper, tag] { mapper->RemoveObserver(tag); });
+    engine.clearData();
+    QVERIFY(engine.setSources({{0U, "camera", "Camera"}}));
+    inputs.clear();
+    QVERIFY(engine.setSourceFrame("camera", "Camera", makeFrame()));
+    QCOMPARE(inputs.size(), std::size_t(1));
+}
+
+void GraphicsEngineFrameRoutingTests::namedSurfaceDefers2DConversionAndKeepsCadence()
+{
+    GraphicsEngine engine;
+    QVERIFY(engine.setSources({{0U, "camera", "Camera"}}));
+    const auto makeFrame = [](int value) {
+        QImage pixels(4, 3, QImage::Format_Grayscale8); pixels.fill(value);
+        GraphicsFrame frame; frame.addImage("image", graphicsImageFromQImage(pixels)); return frame;
+    };
+    QVERIFY(engine.setSourceFrame("camera", "Camera", makeFrame(10)));
+    bool pending2DCompleted = false;
+    engine.m_imageBackend->whenPresented([&] { pending2DCompleted = true; });
+    engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    QTest::qWait(40); // Drain any 2D timer admitted before the mode switch.
+    QVERIFY(pending2DCompleted);
+    QSignalSpy presented(engine.m_imageBackend, &MultiSourceImageBackend::activeImagePresented);
+    for (int value : {20, 30, 40})
+    {
+        QVERIFY(engine.setSourceFrame("camera", "Camera", makeFrame(value)));
+        QTest::qWait(20);
+    }
+    QVERIFY(presented.isEmpty());
+    QCOMPARE(graphicsImageScalarAt(*engine.m_imageBackend->analysisSourceNativeImage(), 0, 0), 40.0);
+    const auto now = engine.m_frameRateTimer.elapsed();
+    engine.m_viewRateSamples["camera"] = {{now - 1000}, {now - 500}, {now}};
+    engine.m_viewRateStartedMs["camera"] = now - 1000;
+    engine.m_lastFpsRefreshMs = -1;
+    QCOMPARE(engine.fpsText(), QString("FPS 2.0"));
+    QCOMPARE(engine.m_imageBackend->analysisSourceImage().pixelColor(0, 0).red(), 40);
+    engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+    QTRY_VERIFY(!presented.isEmpty());
+    QCOMPARE(engine.m_imageBackend->analysisSourceImage().pixelColor(0, 0).red(), 40);
+}
+
+void GraphicsEngineFrameRoutingTests::appearanceSettingsPreserveRangeFirstFrame()
+{
+    GraphicsEngine engine;
+    auto options = engine.displayOptions(); options.rainbowRangeFirstFrame = true;
+    options.limitToMonitorRefresh = false;
+    engine.setDisplayOptions(options);
+    auto range = makeRange();
+    GraphicsFrame first; first.addRange("range", range); engine.setFrame(std::move(first));
+    for (auto& z : range.zValues) z += 100;
+    GraphicsFrame next; next.addRange("range", range); engine.setFrame(std::move(next));
+    const auto pinned = engine.m_imageBackend->analysisSourceImage().copy();
+    auto surface = engine.surfaceRenderOptions(); surface.opacity = 0.5;
+    auto cloud = engine.pointCloudRenderOptions(); cloud.pointSize = 3;
+    engine.m_settingsPanel->settingsApplied(options, engine.rangeDisplayOptions(), surface, cloud);
+    QCOMPARE(engine.m_imageBackend->analysisSourceImage(), pinned);
+    QCOMPARE(engine.surfaceRenderOptions().opacity, 0.5);
+    QCOMPARE(engine.pointCloudRenderOptions().pointSize, 3.0);
+}
+
+void GraphicsEngineFrameRoutingTests::namedImageSurfacesFollowSelectionAndFrameReplacement()
+{
+    GraphicsEngine engine;
+    QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    const auto imageFrame = [](int value, bool color = false) {
+        QImage pixels(4, 3, color ? QImage::Format_RGB888 : QImage::Format_Grayscale8);
+        pixels.fill(QColor(value, value, value));
+        GraphicsFrame frame;
+        frame.addImage("local-image", graphicsImageFromQImage(pixels), "Image");
+        return frame;
+    };
+    QVERIFY(engine.setSourceFrame("a", "A", imageFrame(10)));
+    QVERIFY(engine.setSourceFrame("b", "B", imageFrame(20)));
+    QVERIFY(engine.setActive2DSource("a"));
+    engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    auto* vtk = engine.findChild<VtkViewWidget*>();
+    QVERIFY(vtk);
+    const auto verifySurface = [&](double z) {
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+        QCOMPARE(engine.viewState().preferredMode.value(), GraphicsDisplayMode::Surface3D);
+        QVERIFY(vtk->currentPolyData());
+        QCOMPARE(vtk->currentPolyData()->GetNumberOfPoints(), vtkIdType(12));
+        QCOMPARE(vtk->currentPolyData()->GetNumberOfCells(), vtkIdType(12));
+        QCOMPARE(vtk->currentPolyData()->GetBounds()[4], z);
+        QCOMPARE(vtk->currentPolyData()->GetBounds()[5], z);
+    };
+    verifySurface(10);
+    QSignalSpy modes(&engine, &GraphicsEngine::displayModeChanged);
+    QVERIFY(engine.setSourceFrame("b", "B", imageFrame(30)));
+    verifySurface(10); // An inactive producer cannot replace the selected geometry.
+    QVERIFY(engine.setSourceFrame("a", "A", imageFrame(40)));
+    verifySurface(40);
+    QVERIFY(modes.isEmpty());
+    engine.m_imageBackend->setActiveSource("b");
+    verifySurface(30);
+    QCOMPARE(engine.activeFrameResource(), QString("local-image"));
+    QCOMPARE(engine.m_imageBackend->activeSource(), QString("b"));
+    QVERIFY(engine.setSourceFrame("b", "B", imageFrame(50, true)));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
+    const auto available = engine.viewState().availableModes;
+    QVERIFY(std::find(available.begin(), available.end(), GraphicsDisplayMode::Surface3D) == available.end());
+    QCOMPARE(engine.viewState().preferredMode.value(), GraphicsDisplayMode::Surface3D);
+    QVERIFY(engine.setSourceFrame("b", "B", imageFrame(60)));
+    verifySurface(60);
+    engine.clearData();
+    QVERIFY(!engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
+    QVERIFY(!vtk->currentPolyData() || vtk->currentPolyData()->GetNumberOfPoints() == 0);
+}
 
 void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
 {

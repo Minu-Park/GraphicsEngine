@@ -13,6 +13,26 @@ cap remains a GUI-thread command over adaptive pacing, not a new ingress policy.
 
 GraphicsEngine owns visualization and analysis of one accepted `GraphicsFrame`. Display modes are views of that frame, not separate data. Analysis tools measure the frame's components and fields. It does not discover devices, decode vendor SDK buffers, install a global theme, or own a consumer's session lifecycle.
 
+Display transitions commit through `commitDisplayMode`; accepted frame changes and
+image-source selection reconcile mode fallback and backend payload through
+`reconcileDisplayState`. Surface availability and rendering share
+`resolveSurfaceDisplaySource`, derived from current resource aliases rather than
+an independently mutable source-kind cache. Named image pages retain their
+consumer source key separately from source-local frame resource ids. Incoming
+frames do not replace the user's mode preference, and inactive image sources do
+not replace the active 3D payload. Existing source snapshots and presentation
+admission remain unchanged.
+
+Nested GUI-thread updates merge payload, mode-resolution and chrome requests;
+the outermost synchronous boundary applies them before emitting mode changes.
+This does not add an ingress queue or defer Strict admission. Render completion
+continues through the selected backend's existing completion path. Hidden 2D
+sources retain native/range payloads without running display conversion; return
+to 2D applies the latest snapshot, and explicit image export materializes it on
+demand. Settings controls and consumer setters share one settings snapshot
+application; unchanged color policies do not reset FirstFrame ranges or rescan
+3D scalars. Input cadence uses the same source-key resolver in 2D and 3D.
+
 ## Public Contracts
 
 - `GraphicsSceneFileIO::writeGraphicsFrame/readGraphicsFrame` encode native resources,

@@ -427,6 +427,21 @@ private:
     /** @brief Releases one worker-thread ingress call registered by enterIngressCall(). */
     void exitIngressCall(bool workerCall) const;
     bool setDisplayModeInternal(GraphicsDisplayMode mode, bool rememberPreference);
+    /** @brief Stores a resolved mode; notification follows backend application. */
+    void commitDisplayMode(GraphicsDisplayMode mode);
+    /** @brief Resolves the mode after input changes, applies its payload, and optionally refreshes chrome. */
+    void reconcileDisplayState(bool refreshChrome = true);
+    /** @brief Starts a nested synchronous display update without adding ingress work. */
+    void beginDisplayUpdate();
+    /** @brief Applies pending display work at the outermost update boundary. */
+    void endDisplayUpdate();
+    /** @brief Merges display work requested by setters and source callbacks. */
+    void requestDisplayRefresh(bool reconcile, bool chrome);
+    /** @brief Applies merged work and publishes coherent mode notifications. */
+    void flushDisplayUpdate();
+    /** @brief Applies one settings snapshot and synchronizes controls once. */
+    void applySettings(const GraphicsDisplayOptions& display, const RangeImageDisplayOptions& range,
+                       const SurfaceRenderOptions& surface, const PointCloudRenderOptions& cloud);
     void updatePresentationQueueStatsLocked();
 
     /**
@@ -489,13 +504,7 @@ private:
     /** @brief Returns the zoom readout; empty outside the 2D views. */
     [[nodiscard]] QString zoomStatusText() const;
 
-    /**
-     * @brief Updates the toolbar context summary.
-     *
-     * @details Combines the display mode and a short payload summary for the chrome.
-     */
-    void refreshToolBarSummary();
-
+    /** @brief Updates pointer text only when the readout changes. */
     void setPointerStatusText(const QString& text);
 
     /** @brief Handles the shared toolbar's Open action. */
@@ -626,6 +635,12 @@ private:
         ScalarImage,
         StandaloneGeometry
     };
+    /** @brief Resolves one usable surface input for both admission and rendering. */
+    [[nodiscard]] SurfaceDisplaySource resolveSurfaceDisplaySource() const noexcept;
+    /** @brief Returns the image page key, distinct from source-local resource identity. */
+    [[nodiscard]] QString activeImagePageId() const;
+    /** @brief Selects the same cadence key for input recording and status queries. */
+    [[nodiscard]] QString viewInputSourceId() const;
 
     /**
      * The authoritative current frame. Shared so that scene-state mirrors and
@@ -642,8 +657,14 @@ private:
     // helpers migrate to GraphicsFrame.
     GraphicsSceneState m_sceneState;
     GraphicsDisplayMode m_displayMode = GraphicsDisplayMode::Image2D;
+    GraphicsDisplayMode m_notifiedDisplayMode = GraphicsDisplayMode::Image2D;
+    int m_displayUpdateDepth = 0;
+    bool m_flushingDisplayUpdate = false;
+    bool m_displayPayloadPending = false;
+    bool m_displayChromePending = false;
+    bool m_displayReconcilePending = false;
     // A user-selected mode is retained across complete frame replacements.
-    // Incompatible frames leave that mode selected and clear its backend.
+    // Incompatible frames use a temporary fallback without replacing this preference.
     std::optional<GraphicsDisplayMode> m_displayModePreference;
     RangeFrameChannel m_activeChannel = RangeFrameChannel::Range;
     GraphicsDisplayOptions m_displayOptions;
@@ -662,7 +683,6 @@ private:
     std::shared_ptr<const PointCloudData> m_pointCloudData;
     /** Alias of the active surface resource in m_currentFrame. */
     std::shared_ptr<const SurfaceMeshData> m_surfaceMeshData;
-    SurfaceDisplaySource m_surfaceDisplaySource = SurfaceDisplaySource::None;
     std::optional<InitialView3D> m_rangeInitialView;
     std::optional<InitialView3D> m_surfaceInitialView;
     std::optional<InitialView3D> m_pointCloudInitialView;

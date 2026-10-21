@@ -70,7 +70,6 @@ public:
     void setNativeTileDisplayed(bool displayed);
     /** Marks the summary bubble while Fit displays a downsampled native source. */
     void setFitSamplingDisplayed(bool displayed);
-    void setToolbarSummary(const QString& modeText, const QString& summaryText);
     void setAnalysisPanelVisible(bool visible);
     void setAnalysisPanelAvailable(bool available);
     void setSettingsPanelVisible(bool visible);

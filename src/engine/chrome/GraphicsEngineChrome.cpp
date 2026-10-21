@@ -642,12 +642,6 @@ void GraphicsEngineChrome::updateSummaryPresentationPath()
     m_statusSummaryLabel->update();
 }
 
-void GraphicsEngineChrome::setToolbarSummary(const QString& modeText, const QString& summaryText)
-{
-    Q_UNUSED(modeText)
-    Q_UNUSED(summaryText)
-}
-
 void GraphicsEngineChrome::setAnalysisPanelVisible(const bool visible)
 {
     const QSignalBlocker blocker(m_actionAnalysisPanel);
