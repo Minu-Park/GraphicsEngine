@@ -70,13 +70,4 @@ struct PlotDataset
     MeasurementFieldDescriptor projectionYField;
     MeasurementFieldDescriptor yField;
     QVector<PlotDatasetSeries> series;
-
-    /**
-     * @brief Returns whether this dataset contains no series or points.
-     * @return true when no plot values are available.
-     */
-    [[nodiscard]] bool isEmpty() const noexcept
-    {
-        return series.isEmpty();
-    }
 };

@@ -165,11 +165,6 @@ bool PointCloudRenderPath::hasData() const noexcept
     return m_data != nullptr && m_data->GetNumberOfPoints() > 0;
 }
 
-std::size_t PointCloudRenderPath::pointCount() const noexcept
-{
-    return m_pointCount;
-}
-
 vtkActor* PointCloudRenderPath::actor() const noexcept
 {
     return m_actor;

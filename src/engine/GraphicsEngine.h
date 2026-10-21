@@ -632,8 +632,7 @@ private:
         None,
         RangeFrame,
         SurfaceMesh,
-        ScalarImage,
-        StandaloneGeometry
+        ScalarImage
     };
     /** @brief Resolves one usable surface input for both admission and rendering. */
     [[nodiscard]] SurfaceDisplaySource resolveSurfaceDisplaySource() const noexcept;
@@ -671,8 +670,6 @@ private:
     SurfaceRenderOptions m_surfaceRenderOptions;
     PointCloudRenderOptions m_pointCloudRenderOptions;
     RangeImageDisplayOptions m_rangeDisplayOptions;
-    bool m_hasStandaloneSurfaceGeometryData = false;
-    bool m_hasStandalonePointCloudGeometryData = false;
     bool m_hasLiveSurfaceMeshData = false;
     bool m_namedImagePreviewActive = false;
     QHash<QString, QString> m_registeredSourceTitles;
@@ -778,7 +775,6 @@ private:
     std::uint64_t m_fileLoadSerial = 0;
     int m_longTaskDepth = 0;
     int m_pendingVtkRenderTasks = 0;
-    std::optional<std::uint64_t> m_activeGeometryLoadToken;
 
     // Derived point-cloud builds (GE-39): one running job, one pending slot.
     // A build applies only while its generation is current; the previously

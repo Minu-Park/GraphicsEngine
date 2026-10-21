@@ -37,7 +37,6 @@ public:
     void setRenderOptions(const PointCloudRenderOptions& options);
 
     [[nodiscard]] bool hasData() const noexcept;
-    [[nodiscard]] std::size_t pointCount() const noexcept;
     [[nodiscard]] vtkActor* actor() const noexcept;
     [[nodiscard]] vtkPolyData* polyData() const noexcept;
     [[nodiscard]] const PointCloudRenderOptions& renderOptions() const noexcept;

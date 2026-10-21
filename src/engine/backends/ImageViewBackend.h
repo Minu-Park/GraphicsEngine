@@ -160,7 +160,6 @@ private:
     [[nodiscard]] QString nativeImageFormatText() const;
     [[nodiscard]] QString rangeHoverText(const QPoint& pixel) const;
     [[nodiscard]] QString nativeHoverText(const QPoint& pixel) const;
-    [[nodiscard]] std::optional<float> rangeChannelValueAt(const QPoint& pixel) const;
     [[nodiscard]] QString rangeChannelName() const;
     [[nodiscard]] QImage fullResolutionSourceImage() const;
     void normalizeNativeColorView(quint8 monoSourceBits);

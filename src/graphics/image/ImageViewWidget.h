@@ -121,8 +121,6 @@ public:
     [[nodiscard]] bool isFitMode() const noexcept;
     [[nodiscard]] QSize fitPresentationSize(const QSize& logicalImageSize) const;
     [[nodiscard]] QRect visibleLogicalRect() const;
-    /** @brief Copies logical source dimensions and current scene center without retaining image data. */
-    [[nodiscard]] QSize logicalSourceSize() const noexcept;
     [[nodiscard]] QPointF viewportCenter() const;
     /** @brief Copies the actual Qt viewport transform and inverse in logical pixels, independently of displayed image storage. */
     [[nodiscard]] Graphics2DViewportState viewportState() const;

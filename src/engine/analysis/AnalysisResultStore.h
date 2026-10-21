@@ -33,14 +33,6 @@ public:
      */
     bool remove(const QUuid& resultId);
 
-    /**
-     * @brief Removes all results belonging to one source-qualified region.
-     * @param regionKey Region identity to remove.
-     * @return Number of removed results.
-     * @note This is an explicit store operation. ROI lifecycle code must not call it implicitly.
-     */
-    int removeRegion(const AnalysisRegionKey& regionKey);
-
     /** @brief Releases every retained result. */
     void clear();
 

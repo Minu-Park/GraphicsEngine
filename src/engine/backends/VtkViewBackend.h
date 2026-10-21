@@ -43,19 +43,6 @@ public:
     QJsonObject diagnosticRenderTiming() const;
     /** @brief Appends owned renderer CPU buffer spans without copying payloads. */
     void appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const;
-    enum class GeometryFileKind
-    {
-        None,
-        Surface,
-        PointCloud
-    };
-
-    enum class GeometryLoadStatus
-    {
-        Success,
-        Failure,
-        Cancelled
-    };
 
     explicit VtkViewBackend(QWidget* parent = nullptr);
 
@@ -81,11 +68,7 @@ public:
     void setPointCloudRenderOptions(const PointCloudRenderOptions& options);
     [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept;
     void setInitialViewHint(std::optional<InitialView3D> view);
-    [[nodiscard]] std::optional<PointCloudData> currentPointCloudData() const;
-    [[nodiscard]] std::optional<SurfaceMeshData> currentSurfaceMeshData() const;
     [[nodiscard]] QImage captureImage() const;
-    bool loadGeometryFile(const QString& filePath);
-    [[nodiscard]] static bool canLoadGeometryFile(const QString& filePath);
     void clearData();
     void resetView();
     /** @brief Copies the active camera without sharing VTK objects or geometry. */
@@ -115,17 +98,9 @@ signals:
      *        empty when nothing is picked.
      */
     void hoverInfoChanged(const QString& text);
-    void loadingStarted(std::uint64_t token);
     void renderFinished();
-    void loadingFinished(std::uint64_t token,
-                         GeometryLoadStatus status,
-                         GeometryFileKind kind,
-                         qint64 pointCount,
-                         qint64 cellCount);
 
 private:
-    void cancelGeometryLoad();
-
     VtkViewWidget* m_widget = nullptr;
     QAction* m_actionZoomIn = nullptr;
     QAction* m_actionZoomOut = nullptr;
@@ -137,8 +112,5 @@ private:
     QAction* m_actionRotateDown = nullptr;
     QString m_statusSummary;
     std::size_t m_statusPointCount = 0;
-    std::uint64_t m_geometryLoadSerial = 0;
-    std::optional<std::uint64_t> m_activeGeometryLoadToken;
-    vtkSmartPointer<vtkPolyData> m_loadedSourcePolyData;
     bool m_statusIsPointCloud = false;
 };

@@ -62,24 +62,6 @@ bool AnalysisResultStore::remove(const QUuid& resultId)
     return false;
 }
 
-int AnalysisResultStore::removeRegion(const AnalysisRegionKey& regionKey)
-{
-    int removed = 0;
-    for (auto it = m_results.begin(); it != m_results.end();)
-    {
-        if (*it != nullptr && (*it)->region.key() == regionKey)
-        {
-            it = m_results.erase(it);
-            ++removed;
-        }
-        else
-        {
-            ++it;
-        }
-    }
-    return removed;
-}
-
 void AnalysisResultStore::clear()
 {
     m_results.clear();

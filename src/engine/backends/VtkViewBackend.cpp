@@ -1,57 +1,14 @@
 #include "VtkViewBackend.h"
 #include "engine/GraphicsImageScalar.h"
 
-#include "engine/io/VtkPolyDataGeometry.h"
 #include "graphics/vtk/VtkViewWidget.h"
 
 #include <QAction>
-#include <QFileInfo>
-#include <QFile>
 #include <QIcon>
 #include <QVBoxLayout>
 #include <QtGlobal>
 
-#include <vtkOBJReader.h>
-#include <vtkPLYReader.h>
-#include <vtkPolyData.h>
-#include <vtkSTLReader.h>
-
 #include <utility>
-#include <vtkXMLPolyDataReader.h>
-#include <QtConcurrent/QtConcurrentRun>
-#include <QFutureWatcher>
-
-namespace
-{
-struct GeometryLoadResult
-{
-    vtkSmartPointer<vtkPolyData> polyData;
-    vtkSmartPointer<vtkPolyData> sourcePolyData;
-    VtkViewBackend::GeometryFileKind kind = VtkViewBackend::GeometryFileKind::None;
-};
-
-[[nodiscard]] bool isPointOnlyPolyData(vtkPolyData* polyData) noexcept
-{
-    return polyData != nullptr
-        && polyData->GetNumberOfPoints() > 0
-        && polyData->GetNumberOfPolys() == 0
-        && polyData->GetNumberOfStrips() == 0
-        && polyData->GetNumberOfLines() == 0;
-}
-
-[[nodiscard]] VtkViewBackend::GeometryFileKind classifyGeometry(vtkPolyData* polyData,
-                                                               const bool forcePointCloud) noexcept
-{
-    if (polyData == nullptr || polyData->GetNumberOfPoints() <= 0)
-    {
-        return VtkViewBackend::GeometryFileKind::None;
-    }
-
-    return (forcePointCloud || isPointOnlyPolyData(polyData))
-        ? VtkViewBackend::GeometryFileKind::PointCloud
-        : VtkViewBackend::GeometryFileKind::Surface;
-}
-}
 
 VtkViewBackend::VtkViewBackend(QWidget* parent)
     : QWidget(parent)
@@ -117,8 +74,6 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
 void VtkViewBackend::setScalarImage(const GraphicsImage& image)
 {
     if (!graphicsImageCanFormSurface(image)) { clearData(); return; }
-    cancelGeometryLoad();
-    m_loadedSourcePolyData = nullptr;
     m_widget->setScalarImage(image);
     m_statusIsPointCloud = false;
     m_statusSummary = tr("%1x%2 (X/Y pixels, Z value)").arg(image.width).arg(image.height);
@@ -135,8 +90,6 @@ void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
     }
 
     // Structured range data enters the 3D backend as a surface reconstruction request.
-    cancelGeometryLoad();
-    m_loadedSourcePolyData = nullptr;
     m_widget->setRangeFrame(frame);
     m_statusIsPointCloud = false;
     m_statusSummary = tr("%1x%2")
@@ -164,8 +117,6 @@ void VtkViewBackend::setRangeFrame(RangeFrame&& frame)
         return;
     }
 
-    cancelGeometryLoad();
-    m_loadedSourcePolyData = nullptr;
     const int width = frame.width;
     const int height = frame.height;
     m_widget->setRangeFrame(std::move(frame));
@@ -195,8 +146,6 @@ void VtkViewBackend::setPointCloud(PointCloudData&& cloud)
     }
 
     // Point clouds bypass surface generation and go straight into the VTK point path.
-    cancelGeometryLoad();
-    m_loadedSourcePolyData = nullptr;
     const std::size_t pointCount = cloud.xyz.size() / 3U;
     m_widget->setPointCloud(std::move(cloud));
 
@@ -219,8 +168,6 @@ void VtkViewBackend::setPointCloud(PointCloudData&& cloud,
         return;
     }
 
-    cancelGeometryLoad();
-    m_loadedSourcePolyData = nullptr;
     const std::size_t pointCount = cloud.xyz.size() / 3U;
     m_widget->setPointCloud(std::move(cloud), std::move(source), std::move(rowPointStarts));
 
@@ -252,8 +199,6 @@ void VtkViewBackend::setSurfaceMesh(SurfaceMeshData&& mesh)
         return;
     }
 
-    cancelGeometryLoad();
-    m_loadedSourcePolyData = nullptr;
     const std::size_t pointCount = mesh.xyz.size() / 3U;
     const std::size_t triangleCount = mesh.triangles.size() / 3U;
     m_widget->setSurfaceMesh(std::move(mesh));
@@ -289,152 +234,17 @@ void VtkViewBackend::setInitialViewHint(std::optional<InitialView3D> view)
     m_widget->setInitialViewHint(std::move(view));
 }
 
-std::optional<PointCloudData> VtkViewBackend::currentPointCloudData() const
-{
-    if (!m_statusIsPointCloud)
-    {
-        return std::nullopt;
-    }
-    return VtkPolyDataGeometry::pointCloudFrom(m_loadedSourcePolyData);
-}
-
-std::optional<SurfaceMeshData> VtkViewBackend::currentSurfaceMeshData() const
-{
-    if (m_statusIsPointCloud)
-    {
-        return std::nullopt;
-    }
-    return VtkPolyDataGeometry::surfaceMeshFrom(m_loadedSourcePolyData);
-}
-
 QImage VtkViewBackend::captureImage() const
 {
     return m_widget->captureImage();
 }
 
-bool VtkViewBackend::loadGeometryFile(const QString& filePath)
-{
-    const QString suffix = QFileInfo(filePath).suffix().toLower();
-    if (!canLoadGeometryFile(filePath))
-    {
-        return false;
-    }
-
-    cancelGeometryLoad();
-    const std::uint64_t loadSerial = ++m_geometryLoadSerial;
-    m_activeGeometryLoadToken = loadSerial;
-    emit loadingStarted(loadSerial);
-
-    auto* watcher = new QFutureWatcher<GeometryLoadResult>(this);
-    connect(watcher, &QFutureWatcher<GeometryLoadResult>::finished, this, [this, watcher, loadSerial]()
-    {
-        if (loadSerial != m_geometryLoadSerial)
-        {
-            watcher->deleteLater();
-            return;
-        }
-
-        GeometryLoadResult result = watcher->result();
-        watcher->deleteLater();
-
-        if (result.kind == GeometryFileKind::None || result.polyData == nullptr)
-        {
-            m_activeGeometryLoadToken.reset();
-            emit loadingFinished(loadSerial, GeometryLoadStatus::Failure, GeometryFileKind::None, 0, 0);
-            return;
-        }
-
-        const qint64 pointCount = result.polyData->GetNumberOfPoints();
-        const qint64 cellCount = result.polyData->GetNumberOfCells();
-        m_loadedSourcePolyData = result.sourcePolyData;
-        m_widget->setInitialViewHint(std::nullopt);
-        m_widget->setPolyData(result.polyData,
-                              result.kind == GeometryFileKind::PointCloud
-                                  ? VtkViewWidget::PolyDataRenderPath::PointCloud
-                                  : VtkViewWidget::PolyDataRenderPath::Surface);
-        m_statusIsPointCloud = (result.kind == GeometryFileKind::PointCloud);
-        m_statusPointCount = static_cast<std::size_t>(pointCount);
-        m_statusSummary = m_statusIsPointCloud
-            ? tr("%1 pts").arg(pointCount)
-            : tr("%1 pts / %2 cells").arg(pointCount).arg(cellCount);
-
-        m_activeGeometryLoadToken.reset();
-        emit loadingFinished(loadSerial, GeometryLoadStatus::Success, result.kind, pointCount, cellCount);
-    });
-
-    auto future = QtConcurrent::run([filePath, suffix]() -> GeometryLoadResult
-    {
-        GeometryLoadResult result;
-        bool forcePointCloud = false;
-        if (suffix == "ply")
-        {
-            forcePointCloud = VtkPolyDataGeometry::plyHeaderDeclaresPointCloud(filePath);
-            auto plyReader = vtkSmartPointer<vtkPLYReader>::New();
-            plyReader->SetFileName(filePath.toUtf8().constData());
-            plyReader->Update();
-            result.polyData = plyReader->GetOutput();
-        }
-        else if (suffix == "stl")
-        {
-            auto stlReader = vtkSmartPointer<vtkSTLReader>::New();
-            stlReader->SetFileName(filePath.toUtf8().constData());
-            stlReader->Update();
-            result.polyData = stlReader->GetOutput();
-        }
-        else if (suffix == "obj")
-        {
-            auto objReader = vtkSmartPointer<vtkOBJReader>::New();
-            objReader->SetFileName(filePath.toUtf8().constData());
-            objReader->Update();
-            result.polyData = objReader->GetOutput();
-        }
-        else if (suffix == "vtp")
-        {
-            auto xmlReader = vtkSmartPointer<vtkXMLPolyDataReader>::New();
-            xmlReader->SetFileName(filePath.toUtf8().constData());
-            xmlReader->Update();
-            result.polyData = xmlReader->GetOutput();
-        }
-        result.kind = classifyGeometry(result.polyData, forcePointCloud);
-        if (result.kind != GeometryFileKind::None)
-        {
-            result.sourcePolyData = vtkSmartPointer<vtkPolyData>::New();
-            result.sourcePolyData->ShallowCopy(result.polyData);
-        }
-        return result;
-    });
-
-    watcher->setFuture(future);
-    return true;
-}
-
-bool VtkViewBackend::canLoadGeometryFile(const QString& filePath)
-{
-    const QString suffix = QFileInfo(filePath).suffix().toLower();
-    return suffix == "ply" || suffix == "stl" || suffix == "obj" || suffix == "vtp";
-}
-
 void VtkViewBackend::clearData()
 {
-    cancelGeometryLoad();
-    m_loadedSourcePolyData = nullptr;
     m_widget->clearData();
     m_statusIsPointCloud = false;
     m_statusPointCount = 0;
     m_statusSummary = tr("No 3D frame");
-}
-
-void VtkViewBackend::cancelGeometryLoad()
-{
-    ++m_geometryLoadSerial;
-    if (!m_activeGeometryLoadToken.has_value())
-    {
-        return;
-    }
-
-    const std::uint64_t token = *m_activeGeometryLoadToken;
-    m_activeGeometryLoadToken.reset();
-    emit loadingFinished(token, GeometryLoadStatus::Cancelled, GeometryFileKind::None, 0, 0);
 }
 
 std::optional<GraphicsCameraState> VtkViewBackend::cameraState() const

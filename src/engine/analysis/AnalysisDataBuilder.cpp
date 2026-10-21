@@ -112,11 +112,6 @@ struct RectanglePixelSample
     int row = 0;
 };
 
-[[nodiscard]] QRect imageRect(const QImage& image)
-{
-    return QRect(0, 0, image.width(), image.height());
-}
-
 [[nodiscard]] QRect rangeFrameRect(const RangeFrame& frame)
 {
     return QRect(0, 0, frame.width, frame.height);
@@ -316,12 +311,6 @@ void visitAnalysisSamples(const AnalysisRegion& region,
             callback(QPoint(x, y), column, row);
         }
     }
-}
-
-[[nodiscard]] QPoint clampImagePoint(const QImage& image, const QPoint& point)
-{
-    return QPoint(std::clamp(point.x(), 0, image.width() - 1),
-                  std::clamp(point.y(), 0, image.height() - 1));
 }
 
 [[nodiscard]] QPoint clampRangeFramePoint(const RangeFrame& frame, const QPoint& point)
