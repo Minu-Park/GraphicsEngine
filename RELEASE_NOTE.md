@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Merge nested display updates before applying backend inputs and publishing mode changes. Suspend hidden 2D conversion while preserving current export/source data and named-source Surface cadence.
+- Merge nested display updates, including resource-selection chrome, before applying backend inputs and publishing mode changes. Suspend hidden 2D conversion while preserving current export/source data and named-source Surface cadence.
 - Apply settings as one snapshot, skip unchanged render policies, and preserve FirstFrame ranges across unrelated appearance changes.
 
 - Share surface input resolution between mode availability and rendering; retain selected image surfaces across named-source frames, source switches, and temporary format fallbacks.
