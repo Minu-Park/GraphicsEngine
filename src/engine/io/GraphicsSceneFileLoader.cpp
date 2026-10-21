@@ -1,6 +1,7 @@
 #include "GraphicsSceneFileLoader.h"
 #include "GraphicsInputFileLoader.h"
 #include "GraphicsLoadFormatPlan.h"
+#include "GraphicsFileIOUtilities.h"
 
 #include "engine/GraphicsImageQtAdapter.h"
 
@@ -72,10 +73,7 @@ void installNonInteractiveVtkOutputWindow()
 
 void setFrameMetadata(GraphicsFrame& frame, const QString& path)
 {
-    const QFileInfo info(path);
-    frame.metadata.sourceName = info.absoluteFilePath().toStdString();
-    frame.metadata.cohortId = info.absoluteFilePath().toStdString();
-    frame.metadata.frameId = info.baseName().toStdString();
+    frame.metadata = GraphicsFileIO::metadataForPath(path);
 }
 
 bool isPointOnly(vtkPolyData* polyData) noexcept

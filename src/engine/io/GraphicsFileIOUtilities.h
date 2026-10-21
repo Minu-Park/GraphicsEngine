@@ -1,9 +1,12 @@
 #pragma once
 
 #include <QString>
+#include "engine/GraphicsFrame.h"
 
 namespace GraphicsFileIO
 {
+/** @brief Derives file provenance from the absolute path and filename stem. */
+[[nodiscard]] GraphicsFrameMetadata metadataForPath(const QString& path);
 /** @brief Adds the requested default extension only when the path has none. */
 [[nodiscard]] QString withDefaultExtension(const QString& path, const QString& extension);
 

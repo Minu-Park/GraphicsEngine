@@ -1058,8 +1058,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::DepthRaster;
     result.frame.addRange("range", std::move(frame), "Range");
-    result.frame.metadata.sourceName = QFileInfo(filePath).absoluteFilePath().toStdString();
-    result.frame.metadata.cohortId = result.frame.metadata.sourceName;
+    result.frame.metadata = GraphicsFileIO::metadataForPath(filePath);
     result.frame.metadata.frameId = result.frame.ranges.front().payload.frameId;
     return result;
 }
