@@ -225,6 +225,14 @@ non-Histogram X-axis labels remain non-interactive.
 
 ### File I/O
 
+Image and scene writers return `GraphicsFileSaveResult`, including the actual
+destination when a default extension was added. `GraphicsFileIOUtilities` owns
+default-extension handling and atomic publication of completed staging files
+through `QSaveFile`; the caller owns staging-file cleanup. TIFF and VTK writers
+share that publication path. Decoded and native TIFF writers use the same
+platform-aware opener, preserving Unicode paths on Windows. Point-cloud and
+surface PLY exports validate their own inputs before one shared serializer.
+
 `GraphicsInputFileLoader` owns neutral image decoding. `GraphicsSceneFileLoader`
 returns owned `GraphicsFrame` values for native scene, range, depth, point-cloud,
 and mesh files; third-party format compatibility lives under

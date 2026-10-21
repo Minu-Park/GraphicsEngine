@@ -1,11 +1,15 @@
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsInputFileLoader.h"
+#include "engine/io/GraphicsFileIOUtilities.h"
+#include "engine/GraphicsImageScalar.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QImageWriter>
+#include <array>
+#include <memory>
 
 #ifndef Q_OS_WIN
 #include <unistd.h>
@@ -71,6 +75,72 @@ class GraphicsImageFileWriterTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void stagedPublishReplacesCompleteFileAndPreservesOnFailure()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString destination = directory.filePath(QStringLiteral("saved.bin"));
+        const QString staging = directory.filePath(QStringLiteral("staged.bin"));
+        const auto write = [](const QString& path, const QByteArray& bytes)
+        {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        QVERIFY(write(destination, "original"));
+        const QByteArray payload(2 * 1024 * 1024 + 17, char(0x5a));
+        QVERIFY(write(staging, payload));
+        QString error;
+        QVERIFY2(GraphicsFileIO::publishStagedFile(staging, destination, error), qPrintable(error));
+        QVERIFY(error.isEmpty());
+        QFile file(destination);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), payload);
+        file.close();
+        QVERIFY(QFileInfo::exists(staging)); // caller owns staging lifetime
+        QVERIFY(!GraphicsFileIO::publishStagedFile(
+            directory.filePath(QStringLiteral("missing.bin")), destination, error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), payload);
+        file.close();
+        QVERIFY(!GraphicsFileIO::publishStagedFile(staging, directory.path(), error));
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(QDir(directory.path()).entryList(QDir::Files).size(), qsizetype(2));
+    }
+
+    void decodedAndNativeTiffSupportUnicodeDirectory()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString folder = directory.filePath(QStringLiteral("\uac80\uc99d-\u00e9"));
+        QVERIFY(QDir().mkpath(folder));
+        const QString decodedPath = QDir(folder).filePath(QStringLiteral("decoded.tiff"));
+        const QImage decoded = makeGray16Image();
+        const auto decodedResult = GraphicsImageFileWriter::saveImage(decoded, decodedPath);
+        QVERIFY2(decodedResult.success, qPrintable(decodedResult.error));
+        compareGray16Images(decoded, GraphicsInputFileLoader::loadImage(decodedPath));
+
+        auto samples = std::make_shared<std::array<std::uint32_t, 4>>(
+            std::array<std::uint32_t, 4>{0U, 16777217U, 4294967294U, 4294967295U});
+        GraphicsImage image;
+        image.storage = {samples, reinterpret_cast<const std::uint8_t*>(samples->data())};
+        image.width = image.height = 2;
+        image.stride = 2 * sizeof(std::uint32_t);
+        image.size = samples->size() * sizeof(std::uint32_t);
+        image.pixelFormat = GraphicsImagePixelFormat::Mono32;
+        const QString nativePath = QDir(folder).filePath(QStringLiteral("native"));
+        const auto nativeResult = GraphicsImageFileWriter::saveImage(image, nativePath);
+        QVERIFY2(nativeResult.success, qPrintable(nativeResult.error));
+        QVERIFY(nativeResult.filePath.endsWith(QStringLiteral(".tif")));
+        const auto loaded = GraphicsInputFileLoader::loadFrame(nativeResult.filePath);
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        QCOMPARE(loaded.frame.images.size(), std::size_t(1));
+        for (int index = 0; index < 4; ++index)
+            QCOMPARE(graphicsImageScalarAt(loaded.frame.images.front().payload, index % 2, index / 2),
+                     double((*samples)[index]));
+        QCOMPARE(QDir(folder).entryList(QDir::Files).size(), qsizetype(2));
+    }
+
     void savesCommonFormats()
     {
         QTemporaryDir directory;
@@ -85,7 +155,7 @@ private slots:
             }
 
             const QString path = directory.filePath(QStringLiteral("sample.%1").arg(extension));
-            const GraphicsImageFileWriter::SaveResult result =
+            const GraphicsFileSaveResult result =
                 GraphicsImageFileWriter::saveImage(image, path);
             QVERIFY2(result.success, qPrintable(result.error));
             QVERIFY(QFileInfo::exists(result.filePath));
@@ -121,7 +191,7 @@ private slots:
             // before staging a file.
             const QImage unsupported = hasPgm ? makeRgbImage() : makeGray16Image();
             const QString path = directory.filePath(QStringLiteral("unsupported.pnm"));
-            const GraphicsImageFileWriter::SaveResult result =
+            const GraphicsFileSaveResult result =
                 GraphicsImageFileWriter::saveImage(unsupported, path);
             QVERIFY(!result.success);
             QVERIFY(!QFileInfo::exists(path));
@@ -142,7 +212,7 @@ private slots:
             }
 
             const QString path = directory.filePath(QStringLiteral("gray.%1").arg(extension));
-            const GraphicsImageFileWriter::SaveResult result =
+            const GraphicsFileSaveResult result =
                 GraphicsImageFileWriter::saveImage(image, path);
             QVERIFY2(result.success, qPrintable(result.error));
 
@@ -166,7 +236,7 @@ private slots:
         image.setPixelColor(0, 0, QColor::fromRgba64(0x1234U, 0x5678U, 0x9ABCU, 0xDEF0U));
         image.setPixelColor(1, 0, QColor::fromRgba64(0xFFFFU, 0x1111U, 0x2222U, 0x3333U));
 
-        const GraphicsImageFileWriter::SaveResult result =
+        const GraphicsFileSaveResult result =
             GraphicsImageFileWriter::saveImage(image, directory.filePath(QStringLiteral("color.tiff")));
         QVERIFY2(result.success, qPrintable(result.error));
 
@@ -185,7 +255,7 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const QString requestedPath = directory.filePath(QStringLiteral("without-extension"));
-        const GraphicsImageFileWriter::SaveResult result =
+        const GraphicsFileSaveResult result =
             GraphicsImageFileWriter::saveImage(makeRgbImage(), requestedPath);
 
         QVERIFY2(result.success, qPrintable(result.error));
@@ -198,7 +268,7 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const QString path = directory.filePath(QStringLiteral("sample.unknown"));
-        const GraphicsImageFileWriter::SaveResult result =
+        const GraphicsFileSaveResult result =
             GraphicsImageFileWriter::saveImage(makeRgbImage(), path);
 
         QVERIFY(!result.success);
@@ -220,7 +290,7 @@ private slots:
             }
             const QString path = directory.filePath(QStringLiteral("atomic.%1").arg(extension));
             QVERIFY(GraphicsImageFileWriter::saveImage(makeGray16Image(), path).success);
-            const GraphicsImageFileWriter::SaveResult replaced =
+            const GraphicsFileSaveResult replaced =
                 GraphicsImageFileWriter::saveImage(makeRgbImage(), path);
             QVERIFY2(replaced.success, qPrintable(replaced.error));
             QCOMPARE(GraphicsInputFileLoader::loadImage(path).size(), makeRgbImage().size());
@@ -260,7 +330,7 @@ private slots:
         QVERIFY(QFile::setPermissions(
             directory.path(),
             QFileDevice::ReadOwner | QFileDevice::ExeOwner));
-        const GraphicsImageFileWriter::SaveResult result =
+        const GraphicsFileSaveResult result =
             GraphicsImageFileWriter::saveImage(makeRgbImage(), path);
         QVERIFY(QFile::setPermissions(directory.path(), directoryPermissions));
 

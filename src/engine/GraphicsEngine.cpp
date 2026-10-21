@@ -3573,54 +3573,50 @@ void GraphicsEngine::saveCurrentData()
             extension = defaultExtension;
         }
     }
-    GraphicsSceneFileIO::SaveResult sceneResult;
-    GraphicsImageFileWriter::SaveResult imageResult;
+    GraphicsFileSaveResult result;
     if (extension == QStringLiteral("gfd"))
     {
-        sceneResult = GraphicsSceneFileIO::saveGraphicsFrame(frame, selectedPath);
+        result = GraphicsSceneFileIO::saveGraphicsFrame(frame, selectedPath);
     }
     else if (extension == QStringLiteral("ply"))
     {
-        sceneResult = GraphicsSceneFileIO::savePly(selectedFrame, selectedPath, m_displayMode);
+        result = GraphicsSceneFileIO::savePly(selectedFrame, selectedPath, m_displayMode);
     }
     else if (extension == QStringLiteral("vtp"))
     {
-        sceneResult = GraphicsSceneFileIO::saveVtp(selectedFrame, selectedPath, m_displayMode);
+        result = GraphicsSceneFileIO::saveVtp(selectedFrame, selectedPath, m_displayMode);
     }
     else if (extension == QStringLiteral("vti"))
     {
-        sceneResult = GraphicsSceneFileIO::saveVti(selectedFrame, selectedPath);
+        result = GraphicsSceneFileIO::saveVti(selectedFrame, selectedPath);
     }
     else if (extension == QStringLiteral("vts"))
     {
-        sceneResult = GraphicsSceneFileIO::saveVts(selectedFrame, selectedPath);
+        result = GraphicsSceneFileIO::saveVts(selectedFrame, selectedPath);
     }
     else if (!image.isNull()
              && GraphicsImageFileWriter::isSupportedExtension(extension, image))
     {
-        imageResult = GraphicsImageFileWriter::saveImage(image, selectedPath);
+        result = GraphicsImageFileWriter::saveImage(image, selectedPath);
     }
     else
     {
-        sceneResult.error = tr("The selected format is not available for the current data.");
+        result.error = tr("The selected format is not available for the current data.");
     }
 
-    const bool success = sceneResult.success || imageResult.success;
-    const QString savedPath = sceneResult.success ? sceneResult.filePath : imageResult.filePath;
-    const QString error = sceneResult.success ? QString{} : (sceneResult.error.isEmpty() ? imageResult.error : sceneResult.error);
-    if (success)
+    if (result.success)
     {
         GraphicsEngineMessageBox::information(
             this,
             tr("Data Saved"),
-            tr("The data was saved to:\n%1").arg(savedPath));
+            tr("The data was saved to:\n%1").arg(result.filePath));
     }
     else
     {
         GraphicsEngineMessageBox::critical(
             this,
             tr("Save Failed"),
-            tr("Failed to save the data.\n%1").arg(error));
+            tr("Failed to save the data.\n%1").arg(result.error));
     }
     refreshStatusBar();
 }

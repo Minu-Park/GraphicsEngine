@@ -581,7 +581,7 @@ void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
         filePath += QStringLiteral(".%1").arg(selectedExtension);
     }
 
-    const GraphicsImageFileWriter::SaveResult result =
+    const GraphicsFileSaveResult result =
         wideScalar ? GraphicsImageFileWriter::saveImage(*m_nativeSourceImage,filePath)
                    : GraphicsImageFileWriter::saveImage(image, filePath);
     if (result.success)

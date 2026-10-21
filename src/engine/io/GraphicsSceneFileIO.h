@@ -7,6 +7,8 @@
 
 #include "engine/io/GraphicsSceneFileLoader.h"
 
+#include "engine/io/GraphicsFileSaveResult.h"
+
 #include <QString>
 #include <memory>
 #include <functional>
@@ -17,19 +19,13 @@ namespace GraphicsSceneFileIO
 {
 /** Resolves one encoded image span to separately owned aligned storage; null leaves the encoded span in use. */
 using ImageStorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const std::uint8_t*, std::size_t)>;
-struct SaveResult
-{
-    bool success = false;
-    QString filePath;
-    QString error;
-};
 
 /**
  * Writes one native GraphicsFrame at the current position of an open binary device.
  * The caller owns storage, transfer limits, flushing and publication; this function
  * neither closes nor commits the device. Uses the same encoding as .gfd files.
  */
-[[nodiscard]] SaveResult writeGraphicsFrame(const GraphicsFrame& frame, QIODevice& device);
+[[nodiscard]] GraphicsFileSaveResult writeGraphicsFrame(const GraphicsFrame& frame, QIODevice& device);
 
 /**
  * Reads one native GraphicsFrame from an open binary, non-sequential device.
@@ -48,14 +44,14 @@ struct SaveResult
     QIODevice& device, std::shared_ptr<const void> imageStorageOwner = {}, ImageStorageResolver imageStorageResolver = {});
 
 /** Writes the GraphicsFrame components to a .gfd file. Display mode is not stored. */
-[[nodiscard]] SaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& filePath);
+[[nodiscard]] GraphicsFileSaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& filePath);
 
 /**
  * @brief Writes ASCII PLY, using points for range-only 2D/default exports.
  * @details Surface3D requests a mesh and falls back to valid points when
  *          triangulation is unavailable. PointCloud3D always selects points.
  */
-[[nodiscard]] SaveResult savePly(const GraphicsFrame& frame,
+[[nodiscard]] GraphicsFileSaveResult savePly(const GraphicsFrame& frame,
                                  const QString& filePath,
                                  std::optional<GraphicsDisplayMode> displayMode = std::nullopt);
 
@@ -64,16 +60,16 @@ struct SaveResult
  * @details Prefers an available mesh outside PointCloud3D. If triangulation
  *          is unavailable, including in Surface3D, exports valid points.
  */
-[[nodiscard]] SaveResult saveVtp(const GraphicsFrame& frame,
+[[nodiscard]] GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
                                  const QString& filePath,
                                  std::optional<GraphicsDisplayMode> displayMode = std::nullopt);
 
 /** Writes a regular RangeFrame as VTK XML ImageData. */
-[[nodiscard]] SaveResult saveVti(const GraphicsFrame& frame,
+[[nodiscard]] GraphicsFileSaveResult saveVti(const GraphicsFrame& frame,
                                  const QString& filePath);
 
 /** Writes an organized RangeFrame with explicit point coordinates. */
-[[nodiscard]] SaveResult saveVts(const GraphicsFrame& frame,
+[[nodiscard]] GraphicsFileSaveResult saveVts(const GraphicsFrame& frame,
                                  const QString& filePath);
 
 /** Loads a .gfd file into an owned GraphicsFrame. */

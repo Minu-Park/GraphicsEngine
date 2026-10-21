@@ -224,6 +224,9 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/backends/VtkViewBackend.cpp
     src/engine/backends/VtkViewBackend.h
     src/engine/io/GraphicsInputFileLoader.cpp
+    src/engine/io/GraphicsFileSaveResult.h
+    src/engine/io/GraphicsFileIOUtilities.h
+    src/engine/io/GraphicsFileIOUtilities.cpp
     src/engine/io/GraphicsInputFileLoader.h
     src/engine/analysis/AnalysisDataBuilder.cpp
     src/engine/analysis/AnalysisDataBuilder.h
