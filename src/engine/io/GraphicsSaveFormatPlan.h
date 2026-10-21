@@ -2,11 +2,14 @@
 
 /**
  * @file GraphicsSaveFormatPlan.h
- * @brief Chooses Save-dialog filter order and the default extension.
+ * @brief Chooses Save-dialog formats and dispatches the selected writer.
  */
 
 #include "engine/GraphicsSceneTypes.h"
+#include "engine/GraphicsFrame.h"
+#include "engine/io/GraphicsFileSaveResult.h"
 
+#include <QImage>
 #include <QString>
 #include <QStringList>
 
@@ -39,4 +42,18 @@ struct Offer
 [[nodiscard]] QStringList filters(GraphicsDisplayMode mode,
                                   const Offer& offer,
                                   const QStringList& imageFilters);
+
+/**
+ * @brief Saves an offered format, resolving a missing suffix from the selected filter or mode default.
+ * @details An explicit path suffix takes precedence. Native scene writes use the complete
+ *          frame; geometry exports use the selected resource cohort. Unsupported or
+ *          unavailable formats fail before writing. The returned path includes the suffix.
+ */
+[[nodiscard]] GraphicsFileSaveResult save(GraphicsDisplayMode mode,
+                                         const Offer& offer,
+                                         const GraphicsFrame& frame,
+                                         const GraphicsFrame& selectedFrame,
+                                         const QImage& image,
+                                         const QString& path,
+                                         const QString& selectedFilter = {});
 } // namespace GraphicsSaveFormatPlan

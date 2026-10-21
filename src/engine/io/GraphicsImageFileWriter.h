@@ -23,6 +23,9 @@ namespace GraphicsImageFileWriter
  */
 [[nodiscard]] QStringList saveFileFilterEntries();
 
+/** @brief Returns runtime-backed filters with PNM aliases resolved for the source image. */
+[[nodiscard]] QStringList saveFileFilterEntries(const QImage& image);
+
 /**
  * @brief Returns the image formats exposed by the Save dialog.
  *

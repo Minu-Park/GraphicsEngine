@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Resolve Save filters, format availability and writer dispatch from shared format definitions. Extensionless destinations honor the selected format, and explicit filename suffixes take precedence.
 - Share image/scene save outcomes through GraphicsFileSaveResult, PLY serialization, default path handling and atomic staged-file publication. Decoded and native TIFF writers both preserve Unicode destination paths on Windows.
 - Export sparse Surface3D ranges without triangles as VTP point clouds, matching the available Save option and preserving coordinates, RGB and auxiliary fields. Reject geometry exports without valid points.
 - Keep range-only PLY exports as point clouds in 2D/default modes and retain point-cloud fallback for sparse Surface3D ranges without triangles. Explicit PointCloud3D selection still takes precedence over a mesh.

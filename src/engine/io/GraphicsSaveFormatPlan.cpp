@@ -1,6 +1,10 @@
 #include "GraphicsSaveFormatPlan.h"
+#include "GraphicsFileIOUtilities.h"
+#include "GraphicsImageFileWriter.h"
+#include "GraphicsSceneFileIO.h"
 
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QRegularExpression>
 
 namespace
@@ -10,31 +14,42 @@ QString translateFilter(const char* text)
     return QCoreApplication::translate("GraphicsEngine", text);
 }
 
-void appendInterchange(QStringList& filters, const GraphicsSaveFormatPlan::Offer& offer)
+/** @brief One scene format's extension, offer gate, dialog label and owning writer. */
+struct SceneFormat
 {
-    if (offer.hasPly)
-    {
-        filters << translateFilter("PLY (ASCII 3D) (*.ply)");
-    }
-    if (offer.hasVtp)
-    {
-        filters << translateFilter("VTP (VTK XML PolyData) (*.vtp)");
-    }
-    if (offer.hasVts)
-    {
-        filters << translateFilter("VTS (VTK XML StructuredGrid) (*.vts)");
-    }
-    if (offer.hasVti)
-    {
-        filters << translateFilter("VTI (VTK XML ImageData) (*.vti)");
-    }
-}
+    const char* extension;
+    const char* filter;
+    bool GraphicsSaveFormatPlan::Offer::* available;
+    bool completeFrame;
+    GraphicsFileSaveResult (*write)(const GraphicsFrame&, const QString&, GraphicsDisplayMode);
+};
 
-void appendGraphicsFrame(QStringList& filters, const GraphicsSaveFormatPlan::Offer& offer)
+const SceneFormat sceneFormats[] = {
+    {"gfd", "GraphicsFrame (*.gfd)", &GraphicsSaveFormatPlan::Offer::hasGraphicsFrame, true,
+     [](const GraphicsFrame& frame, const QString& path, GraphicsDisplayMode)
+     { return GraphicsSceneFileIO::saveGraphicsFrame(frame, path); }},
+    {"ply", "PLY (ASCII 3D) (*.ply)", &GraphicsSaveFormatPlan::Offer::hasPly, false,
+     [](const GraphicsFrame& frame, const QString& path, GraphicsDisplayMode mode)
+     { return GraphicsSceneFileIO::savePly(frame, path, mode); }},
+    {"vtp", "VTP (VTK XML PolyData) (*.vtp)", &GraphicsSaveFormatPlan::Offer::hasVtp, false,
+     [](const GraphicsFrame& frame, const QString& path, GraphicsDisplayMode mode)
+     { return GraphicsSceneFileIO::saveVtp(frame, path, mode); }},
+    {"vts", "VTS (VTK XML StructuredGrid) (*.vts)", &GraphicsSaveFormatPlan::Offer::hasVts, false,
+     [](const GraphicsFrame& frame, const QString& path, GraphicsDisplayMode)
+     { return GraphicsSceneFileIO::saveVts(frame, path); }},
+    {"vti", "VTI (VTK XML ImageData) (*.vti)", &GraphicsSaveFormatPlan::Offer::hasVti, false,
+     [](const GraphicsFrame& frame, const QString& path, GraphicsDisplayMode)
+     { return GraphicsSceneFileIO::saveVti(frame, path); }},
+};
+
+/** @brief Adds offered scene formats in catalog order for one frame scope. */
+void appendSceneFilters(QStringList& filters, const GraphicsSaveFormatPlan::Offer& offer,
+                        const bool completeFrame)
 {
-    if (offer.hasGraphicsFrame)
+    for (const auto& format : sceneFormats)
     {
-        filters << translateFilter("GraphicsFrame (*.gfd)");
+        if (format.completeFrame == completeFrame && offer.*(format.available))
+            filters << translateFilter(format.filter);
     }
 }
 
@@ -61,31 +76,15 @@ QString defaultExtension(const GraphicsDisplayMode mode, const Offer& offer)
 {
     if (prefersGraphicsFrameDefault(mode) && offer.hasGraphicsFrame)
     {
-        return QStringLiteral("gfd");
+        return QLatin1String(sceneFormats[0].extension);
     }
     if (offer.hasImage)
     {
         return QStringLiteral("png");
     }
-    if (offer.hasGraphicsFrame)
+    for (const auto& format : sceneFormats)
     {
-        return QStringLiteral("gfd");
-    }
-    if (offer.hasPly)
-    {
-        return QStringLiteral("ply");
-    }
-    if (offer.hasVtp)
-    {
-        return QStringLiteral("vtp");
-    }
-    if (offer.hasVts)
-    {
-        return QStringLiteral("vts");
-    }
-    if (offer.hasVti)
-    {
-        return QStringLiteral("vti");
+        if (offer.*(format.available)) return QLatin1String(format.extension);
     }
     return {};
 }
@@ -103,17 +102,56 @@ QStringList filters(const GraphicsDisplayMode mode,
     QStringList result;
     if (prefersGraphicsFrameDefault(mode))
     {
-        appendGraphicsFrame(result, offer);
-        appendInterchange(result, offer);
+        appendSceneFilters(result, offer, true);
+        appendSceneFilters(result, offer, false);
         appendImageFilters(result, offer, imageFilters);
     }
     else
     {
         appendImageFilters(result, offer, imageFilters);
-        appendGraphicsFrame(result, offer);
-        appendInterchange(result, offer);
+        appendSceneFilters(result, offer, true);
+        appendSceneFilters(result, offer, false);
     }
     result << QStringLiteral("All Files (*)");
+    return result;
+}
+
+GraphicsFileSaveResult save(const GraphicsDisplayMode mode,
+                            const Offer& offer,
+                            const GraphicsFrame& frame,
+                            const GraphicsFrame& selectedFrame,
+                            const QImage& image,
+                            const QString& path,
+                            const QString& selectedFilter)
+{
+    GraphicsFileSaveResult result;
+    if (path.trimmed().isEmpty())
+    {
+        result.error = translateFilter("The destination path is empty.");
+        return result;
+    }
+    QString extension = QFileInfo(path).suffix().toLower();
+    if (extension.isEmpty())
+    {
+        extension = extensionForFilter(selectedFilter);
+        if (extension.isEmpty()) extension = defaultExtension(mode, offer);
+    }
+    if (!extension.isEmpty())
+    {
+        const QString destination = GraphicsFileIO::withDefaultExtension(path, extension);
+        for (const auto& format : sceneFormats)
+        {
+            if (extension != QLatin1String(format.extension)) continue;
+            if (offer.*(format.available))
+                return format.write(format.completeFrame ? frame : selectedFrame, destination, mode);
+            result.error = translateFilter("The selected format is not available for the current data.");
+            return result;
+        }
+        if (offer.hasImage && !image.isNull()
+            && GraphicsImageFileWriter::isSupportedExtension(extension, image))
+            return GraphicsImageFileWriter::saveImage(image, destination);
+    }
+    result.error = translateFilter("The selected format is not available for the current data.");
     return result;
 }
 } // namespace GraphicsSaveFormatPlan

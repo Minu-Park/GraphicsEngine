@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QImageWriter>
+#include <QRegularExpression>
 #include <array>
 #include <memory>
 
@@ -75,6 +76,35 @@ class GraphicsImageFileWriterTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void advertisedImageAliasesMatchConcreteWriters()
+    {
+        const QRegularExpression pattern(QStringLiteral(R"(\*\.([A-Za-z0-9]+))"));
+        for (const QImage& image : {makeRgbImage(), makeGray16Image()})
+        {
+            QStringList advertised;
+            for (const auto& filter : GraphicsImageFileWriter::saveFileFilterEntries(image))
+            {
+                auto matches = pattern.globalMatch(filter);
+                while (matches.hasNext()) advertised << matches.next().captured(1);
+            }
+            const QList<QByteArray> writers = QImageWriter::supportedImageFormats();
+            for (const QString& alias : {"png", "jpg", "jpeg", "bmp", "tif", "tiff", "pgm", "ppm", "pnm", "webp", "gif"})
+            {
+                QByteArray writer = alias.toLatin1();
+                if (alias == "jpg") writer = "jpeg";
+                if (alias == "pnm") writer = image.isGrayscale() ? "pgm" : "ppm";
+                const bool available = alias == "tif" || alias == "tiff"
+                    ? GraphicsImageFileWriter::isSupportedExtension(alias, image) // bundled libtiff may supply it
+                    : writers.contains(writer);
+                QCOMPARE(advertised.contains(alias), available);
+                QCOMPARE(GraphicsImageFileWriter::isSupportedExtension(QStringLiteral(" ..") + alias.toUpper(), image),
+                         available);
+            }
+        }
+        QVERIFY(GraphicsImageFileWriter::saveFileFilterEntries(QImage{}).isEmpty());
+        QVERIFY(!GraphicsImageFileWriter::isSupportedExtension(QStringLiteral("unknown")));
+    }
+
     void stagedPublishReplacesCompleteFileAndPreservesOnFailure()
     {
         QTemporaryDir directory;
