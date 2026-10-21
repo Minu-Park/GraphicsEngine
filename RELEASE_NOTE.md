@@ -2,9 +2,10 @@
 
 ## Unreleased
 
+- Keep range-only PLY exports as point clouds in 2D/default modes and retain point-cloud fallback for sparse Surface3D ranges without triangles. Explicit PointCloud3D selection still takes precedence over a mesh.
 - Provide system fonts for Windows offscreen tests when no explicit font directory is set at CMake configure time, keeping layout metrics consistent with real fonts.
 - Clarify that BT.601 Gray is an analysis field; image display keeps its source color model. Remove the unreachable Gray display branch and unused external-polydata render entrypoints while retaining exact scalar-image values and color-policy changes.
-- Unify image analysis and export policies: BT.601 Gray across decoded 8/16/float and native sources, image-aware PNM capability, shared mono width resolution, finite range scans, and one PLY/VTP display-geometry selection.
+- Unify image analysis and export policies: BT.601 Gray across decoded 8/16/float and native sources, image-aware PNM capability, shared mono width resolution, finite range scans, and PLY/VTP geometry selection in 3D modes while retaining PLY range-export fallback.
 - Share 3D scalar, height and pick helpers between Surface3D and PointCloud3D; remove unreachable standalone geometry loading and duplicated 2D conversion policy while preserving range and presentation behavior.
 - Merge nested display updates, including resource-selection chrome, before applying backend inputs and publishing mode changes. Suspend hidden 2D conversion while preserving current export/source data and named-source Surface cadence.
 - Apply settings as one snapshot, skip unchanged render policies, and preserve FirstFrame ranges across unrelated appearance changes.

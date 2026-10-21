@@ -50,7 +50,11 @@ struct SaveResult
 /** Writes the GraphicsFrame components to a .gfd file. Display mode is not stored. */
 [[nodiscard]] SaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& filePath);
 
-/** Writes the available surface or point-cloud payload as an ASCII PLY file. */
+/**
+ * @brief Writes ASCII PLY, using points for range-only 2D/default exports.
+ * @details Surface3D requests a mesh and falls back to valid points when
+ *          triangulation is unavailable. PointCloud3D always selects points.
+ */
 [[nodiscard]] SaveResult savePly(const GraphicsFrame& frame,
                                  const QString& filePath,
                                  std::optional<GraphicsDisplayMode> displayMode = std::nullopt);

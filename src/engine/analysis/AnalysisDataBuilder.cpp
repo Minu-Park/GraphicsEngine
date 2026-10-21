@@ -1285,9 +1285,8 @@ struct ImageAnalysisSource
         return false;
     }
 
-    // A derived grayscale view applies a weighted RGB conversion and therefore
-    // must not be advertised as one-to-one source-code bins even though its
-    // result is numerically integral after rounding.
+    // Derived Gray retains unrounded BT.601 luma, so it is not one-to-one
+    // source-code bins. Only an integral monochrome source keeps exact bins.
     if (channel.kind == SampleChannel::Kind::Gray)
     {
         const auto* image = std::get_if<QImage>(&source.payload);

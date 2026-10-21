@@ -1302,11 +1302,18 @@ SaveResult savePly(const GraphicsFrame& frame,
     {
         return failure(QStringLiteral("The destination path is empty."));
     }
-    if (const auto mesh = surfaceForExport(frame, displayMode); mesh.has_value())
+    // A 2D/default range export remains a point cloud. Only an explicit mesh
+    // or Surface3D requests triangulation; PointCloud3D still selects points.
+    if (frame.hasSurfaceMesh() || displayMode == GraphicsDisplayMode::Surface3D)
     {
-        return saveSurfacePly(*mesh, filePath);
+        if (const auto mesh = surfaceForExport(frame, displayMode); mesh.has_value())
+        {
+            return saveSurfacePly(*mesh, filePath);
+        }
     }
-    if (const auto cloud = pointCloudForExport(frame, displayMode); cloud.has_value())
+    // Sparse ranges can contain valid points without any triangles. PLY
+    // supports those points even when Surface3D cannot produce a mesh.
+    if (const auto cloud = pointCloudForExport(frame, GraphicsDisplayMode::PointCloud3D); cloud.has_value())
     {
         return savePointCloudPly(*cloud, filePath);
     }
