@@ -17,11 +17,6 @@ namespace {
 constexpr std::size_t kMaxDecodedBytes = 512U * 1024U * 1024U;
 constexpr std::size_t kMaxPages = 1024U;
 
-GraphicsFrameFileLoadResult failure(const GraphicsSceneFileError error, const QString& text)
-{
-    GraphicsFrameFileLoadResult result; result.error = error; result.diagnostic = text; return result;
-}
-
 #ifdef GRAPHICSENGINE_HAS_TIFF
 GraphicsImage loadTiffPage(TIFF* tiff, std::size_t& total, QString& error)
 {
@@ -136,20 +131,20 @@ GraphicsFrameFileLoadResult loadTiff(const QString& path)
     const QByteArray encoded = QFile::encodeName(path); TIFF* handle=TIFFOpen(encoded.constData(),"r");
 #endif
     std::unique_ptr<TIFF, decltype(&TIFFClose)> tiff(handle, &TIFFClose);
-    if (!tiff) return failure(GraphicsSceneFileError::OpenFailed, QStringLiteral("Could not open TIFF."));
+    if (!tiff) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed, QStringLiteral("Could not open TIFF."));
     GraphicsFrameFileLoadResult result; result.kind=GraphicsSceneFileKind::GraphicsFrameFile;
     const std::string group="file:"+QFileInfo(path).absoluteFilePath().toUtf8().toStdString();
     std::size_t total=0, page=0;
     do {
-        if(page>=kMaxPages) return failure(GraphicsSceneFileError::InvalidData,QStringLiteral("TIFF page limit exceeded (1024)."));
+        if(page>=kMaxPages) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,QStringLiteral("TIFF page limit exceeded (1024)."));
         QString error; GraphicsImage image=loadTiffPage(tiff.get(),total,error);
-        if(!image.isValid()) return failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("TIFF page %1: %2").arg(page+1).arg(error));
+        if(!image.isValid()) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("TIFF page %1: %2").arg(page+1).arg(error));
         char* title=nullptr; TIFFGetField(tiff.get(),TIFFTAG_PAGENAME,&title);
         const std::string name=title && *title ? std::string(title) : "Image "+std::to_string(page+1);
         result.frame.addImage("image."+std::to_string(page),std::move(image),name,group);
         ++page;
         if (TIFFLastDirectory(tiff.get())) break;
-        if (!TIFFReadDirectory(tiff.get())) return failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("Could not decode the next TIFF directory."));
+        if (!TIFFReadDirectory(tiff.get())) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("Could not decode the next TIFF directory."));
     } while(true);
     result.frame.metadata.sourceName=QFileInfo(path).absoluteFilePath().toUtf8().toStdString();
     result.frame.metadata.cohortId=group; result.frame.metadata.frameId=QFileInfo(path).baseName().toUtf8().toStdString();
@@ -172,13 +167,13 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(const QString& fi
 #ifdef GRAPHICSENGINE_HAS_TIFF
         return loadTiff(filePath);
 #else
-        return failure(GraphicsSceneFileError::UnsupportedExtension,QStringLiteral("TIFF support is unavailable."));
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedExtension,QStringLiteral("TIFF support is unavailable."));
 #endif
     }
     QImageReader reader(filePath); reader.setAutoTransform(true); const QImage image=reader.read();
-    if(image.isNull()) return failure(GraphicsSceneFileError::DecodeFailed,reader.errorString());
+    if(image.isNull()) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,reader.errorString());
     GraphicsImage native=graphicsImageFromQImage(image);
-    if(!native.isValid()) return failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("Unsupported image pixel format."));
+    if(!native.isValid()) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("Unsupported image pixel format."));
     GraphicsFrameFileLoadResult result; result.kind=GraphicsSceneFileKind::GraphicsFrameFile;
     result.frame.addImage("image",std::move(native),"Image");
     result.frame.metadata.sourceName=QFileInfo(filePath).absoluteFilePath().toUtf8().toStdString();

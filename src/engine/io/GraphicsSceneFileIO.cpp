@@ -80,17 +80,6 @@ GraphicsFileSaveResult failure(const QString& error)
     return result;
 }
 
-GraphicsFrameFileLoadResult loadFailure(const GraphicsSceneFileError error,
-                                        const QString& diagnostic,
-                                        const GraphicsSceneFileKind kind = GraphicsSceneFileKind::Unknown)
-{
-    GraphicsFrameFileLoadResult result;
-    result.error = error;
-    result.kind = kind;
-    result.diagnostic = diagnostic;
-    return result;
-}
-
 bool writeBlob(QDataStream& stream, const QByteArray& data, const quint64 maxBytes)
 {
     if (static_cast<quint64>(data.size()) > maxBytes)
@@ -964,7 +953,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
 {
     if (!data || width <= 0 || height <= 0)
     {
-        return loadFailure(GraphicsSceneFileError::InvalidData,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                            QStringLiteral("The VTK structured data dimensions are invalid."),
                            GraphicsSceneFileKind::DepthRaster);
     }
@@ -974,7 +963,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     const std::vector<float> worldZ = vtkScalarValues<float>(pointData, "Z", count);
     if (range.empty() && worldZ.empty())
     {
-        return loadFailure(GraphicsSceneFileError::InvalidData,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                            QStringLiteral("The VTK structured data has no Range or Z array."),
                            GraphicsSceneFileKind::DepthRaster);
     }
@@ -1062,7 +1051,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     }
     if (!frame.isValid())
     {
-        return loadFailure(GraphicsSceneFileError::InvalidData,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                            QStringLiteral("The VTK structured data does not contain a valid RangeFrame."),
                            GraphicsSceneFileKind::DepthRaster);
     }
@@ -1402,7 +1391,7 @@ GraphicsFrameFileLoadResult loadVti(const QString& filePath)
     vtkImageData* image = reader->GetOutput();
     if (!image)
     {
-        return loadFailure(GraphicsSceneFileError::DecodeFailed,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                            QStringLiteral("The VTI file could not be decoded."),
                            GraphicsSceneFileKind::DepthRaster);
     }
@@ -1410,7 +1399,7 @@ GraphicsFrameFileLoadResult loadVti(const QString& filePath)
     image->GetDimensions(dimensions);
     if (dimensions[2] != 1)
     {
-        return loadFailure(GraphicsSceneFileError::UnsupportedDimensions,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedDimensions,
                            QStringLiteral("Only a single 2D VTI plane is supported."),
                            GraphicsSceneFileKind::DepthRaster);
     }
@@ -1431,7 +1420,7 @@ GraphicsFrameFileLoadResult loadVts(const QString& filePath)
     vtkStructuredGrid* grid = reader->GetOutput();
     if (!grid)
     {
-        return loadFailure(GraphicsSceneFileError::DecodeFailed,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                            QStringLiteral("The VTS file could not be decoded."),
                            GraphicsSceneFileKind::DepthRaster);
     }
@@ -1439,7 +1428,7 @@ GraphicsFrameFileLoadResult loadVts(const QString& filePath)
     grid->GetDimensions(dimensions);
     if (dimensions[2] != 1 || !grid->GetPoints())
     {
-        return loadFailure(GraphicsSceneFileError::UnsupportedDimensions,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedDimensions,
                            QStringLiteral("The VTS file must contain a single organized plane."),
                            GraphicsSceneFileKind::DepthRaster);
     }
@@ -1452,13 +1441,13 @@ GraphicsFrameFileLoadResult loadGraphicsFrame(const QString& filePath)
     const QFileInfo info(filePath);
     if (!info.exists() || !info.isFile())
     {
-        return loadFailure(GraphicsSceneFileError::FileNotFound,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::FileNotFound,
                            QStringLiteral("The selected GraphicsFrame file does not exist."));
     }
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly))
     {
-        return loadFailure(GraphicsSceneFileError::OpenFailed, file.errorString());
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed, file.errorString());
     }
     return readGraphicsFrame(file);
 }
@@ -1469,7 +1458,7 @@ GraphicsFrameFileLoadResult readGraphicsFrame(QIODevice& device, std::shared_ptr
     if (!device.isReadable() || device.isSequential()
         || device.openMode().testFlag(QIODevice::Text)
         || ((imageStorageOwner || imageStorageResolver) && !qobject_cast<QBuffer*>(&device)))
-        return loadFailure(GraphicsSceneFileError::OpenFailed,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed,
                            QStringLiteral("An open binary non-sequential readable device is required."));
     QDataStream stream(&device);
     stream.setVersion(QDataStream::Qt_6_4);
@@ -1478,14 +1467,14 @@ GraphicsFrameFileLoadResult readGraphicsFrame(QIODevice& device, std::shared_ptr
     if (stream.readRawData(magic, static_cast<int>(sizeof(magic))) != static_cast<int>(sizeof(magic))
         || std::equal(std::begin(magic), std::end(magic), std::begin(kMagic)) == false)
     {
-        return loadFailure(GraphicsSceneFileError::DecodeFailed,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                            QStringLiteral("The file is not a GraphicsFrame file."));
     }
     quint16 version = 0;
     stream >> version;
     if (stream.status() != QDataStream::Ok || version != kVersion)
     {
-        return loadFailure(GraphicsSceneFileError::DecodeFailed,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                            QStringLiteral("The GraphicsFrame version or flags are unsupported."));
     }
 
@@ -1493,7 +1482,7 @@ GraphicsFrameFileLoadResult readGraphicsFrame(QIODevice& device, std::shared_ptr
     result.kind = GraphicsSceneFileKind::GraphicsFrameFile;
     if (!readFrameMetadata(stream, result.frame.metadata))
     {
-        return loadFailure(GraphicsSceneFileError::DecodeFailed,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                            QStringLiteral("The GraphicsFrame metadata is invalid."));
     }
     const auto readResources = [&stream](auto& resources, const auto& readPayload)
@@ -1522,13 +1511,13 @@ GraphicsFrameFileLoadResult readGraphicsFrame(QIODevice& device, std::shared_ptr
         || !readResources(result.frame.pointClouds, readPointCloud)
         || !readResources(result.frame.surfaces, readSurfaceMesh))
     {
-        return loadFailure(GraphicsSceneFileError::InvalidData,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                            QStringLiteral("The GraphicsFrame resources are invalid."),
                            GraphicsSceneFileKind::GraphicsFrameFile);
     }
     if (stream.status() != QDataStream::Ok || !result.frame.isValid())
     {
-        return loadFailure(GraphicsSceneFileError::InvalidData,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                            QStringLiteral("The GraphicsFrame file contains no valid resources."),
                            GraphicsSceneFileKind::GraphicsFrameFile);
     }

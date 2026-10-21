@@ -70,18 +70,6 @@ void installNonInteractiveVtkOutputWindow()
     });
 }
 
-GraphicsFrameFileLoadResult failure(
-    const GraphicsSceneFileError error,
-    const QString& diagnostic,
-    const GraphicsSceneFileKind kind = GraphicsSceneFileKind::Unknown)
-{
-    GraphicsFrameFileLoadResult result;
-    result.error = error;
-    result.kind = kind;
-    result.diagnostic = diagnostic;
-    return result;
-}
-
 void setFrameMetadata(GraphicsFrame& frame, const QString& path)
 {
     const QFileInfo info(path);
@@ -160,7 +148,7 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath)
     vtkSmartPointer<vtkPolyData> polyData = readGeometry(filePath, readError, diagnostic);
     if (!polyData)
     {
-        return failure(readError, diagnostic);
+        return GraphicsFrameFileLoadResult::failure(readError, diagnostic);
     }
 
     const bool forcePointCloud = GraphicsLoadFormatPlan::routeForPath(filePath, Context::Scene) == Route::Ply
@@ -172,7 +160,7 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath)
         std::optional<PointCloudData> cloud = VtkPolyDataGeometry::pointCloudFrom(polyData);
         if (!cloud.has_value())
         {
-            return failure(GraphicsSceneFileError::InvalidData,
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                             QStringLiteral("The point cloud contains invalid point data."),
                             GraphicsSceneFileKind::PointCloud);
         }
@@ -191,7 +179,7 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath)
             (polyData->GetNumberOfPolys() == 0 && polyData->GetNumberOfStrips() == 0)
             ? GraphicsSceneFileError::UnsupportedTopology
             : GraphicsSceneFileError::InvalidData;
-        return failure(error,
+        return GraphicsFrameFileLoadResult::failure(error,
                         error == GraphicsSceneFileError::UnsupportedTopology
                             ? QStringLiteral("Line-only geometry is not supported as a surface.")
                             : QStringLiteral("The surface mesh contains invalid point or triangle data."),
@@ -253,7 +241,7 @@ bool validDepthImportOptions(const DepthRasterImportOptions& options)
 /** @brief Reports the shared calibration failure without changing decoder error ordering. */
 GraphicsFrameFileLoadResult invalidDepthImportOptions()
 {
-    return failure(GraphicsSceneFileError::InvalidData,
+    return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                    QStringLiteral("Depth import scale and pitch values must be finite and positive where required."),
                    GraphicsSceneFileKind::DepthRaster);
 }
@@ -332,7 +320,7 @@ GraphicsFrameFileLoadResult loadPgmRaster(
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly))
     {
-        return failure(GraphicsSceneFileError::OpenFailed,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed,
                         QStringLiteral("The PGM file could not be opened."),
                         GraphicsSceneFileKind::DepthRaster);
     }
@@ -340,14 +328,14 @@ GraphicsFrameFileLoadResult loadPgmRaster(
     QByteArray token;
     if (!readPgmToken(file, token))
     {
-        return failure(GraphicsSceneFileError::DecodeFailed,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                         QStringLiteral("The PGM header is incomplete."),
                         GraphicsSceneFileKind::DepthRaster);
     }
     const QByteArray magic = token;
     if (magic != "P2" && magic != "P5")
     {
-        return failure(GraphicsSceneFileError::UnsupportedChannels,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedChannels,
                         QStringLiteral("Only grayscale PGM/PNM input is supported."),
                         GraphicsSceneFileKind::DepthRaster);
     }
@@ -364,7 +352,7 @@ GraphicsFrameFileLoadResult loadPgmRaster(
     if (!readPositiveInt(width) || !readPositiveInt(height) || !readPositiveInt(maximum)
         || maximum > 65535)
     {
-        return failure(GraphicsSceneFileError::DecodeFailed,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                         QStringLiteral("The PGM dimensions or sample range is invalid."),
                         GraphicsSceneFileKind::DepthRaster);
     }
@@ -379,7 +367,7 @@ GraphicsFrameFileLoadResult loadPgmRaster(
             QByteArray valueToken;
             if (!readPgmToken(file, valueToken))
             {
-                return failure(GraphicsSceneFileError::DecodeFailed,
+                return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                                 QStringLiteral("The ASCII PGM payload is incomplete."),
                                 GraphicsSceneFileKind::DepthRaster);
             }
@@ -387,7 +375,7 @@ GraphicsFrameFileLoadResult loadPgmRaster(
             const int value = valueToken.toInt(&ok);
             if (!ok || value < 0 || value > maximum)
             {
-                return failure(GraphicsSceneFileError::InvalidData,
+                return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                                 QStringLiteral("The PGM payload contains an invalid sample."),
                                 GraphicsSceneFileKind::DepthRaster);
             }
@@ -401,7 +389,7 @@ GraphicsFrameFileLoadResult loadPgmRaster(
                                              * bytesPerSample);
         if (payload.size() != static_cast<qint64>(sampleCount) * bytesPerSample)
         {
-            return failure(GraphicsSceneFileError::DecodeFailed,
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                             QStringLiteral("The binary PGM payload is incomplete."),
                             GraphicsSceneFileKind::DepthRaster);
         }
@@ -471,7 +459,7 @@ GraphicsFrameFileLoadResult loadDepthRaster(
     reader->SetFileName(encodedPath.constData());
     if (!reader->CanReadFile(encodedPath.constData()))
     {
-        return failure(GraphicsSceneFileError::DecodeFailed,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                         QStringLiteral("The depth raster reader rejected the file."),
                         GraphicsSceneFileKind::DepthRaster);
     }
@@ -479,7 +467,7 @@ GraphicsFrameFileLoadResult loadDepthRaster(
     vtkImageData* image = reader->GetOutput();
     if (!image)
     {
-        return failure(GraphicsSceneFileError::DecodeFailed,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                         QStringLiteral("The depth raster could not be decoded."),
                         GraphicsSceneFileKind::DepthRaster);
     }
@@ -488,13 +476,13 @@ GraphicsFrameFileLoadResult loadDepthRaster(
     image->GetDimensions(dimensions);
     if (dimensions[0] <= 0 || dimensions[1] <= 0 || dimensions[2] != 1)
     {
-        return failure(GraphicsSceneFileError::UnsupportedDimensions,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedDimensions,
                         QStringLiteral("Only a single 2D depth plane is supported."),
                         GraphicsSceneFileKind::DepthRaster);
     }
     if (image->GetNumberOfScalarComponents() != 1)
     {
-        return failure(GraphicsSceneFileError::UnsupportedChannels,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedChannels,
                         QStringLiteral("Depth rasters must contain exactly one scalar channel."),
                         GraphicsSceneFileKind::DepthRaster);
     }
@@ -529,7 +517,7 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
     const QFileInfo info(filePath);
     if (!info.exists() || !info.isFile())
     {
-        return failure(GraphicsSceneFileError::FileNotFound,
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::FileNotFound,
                         QStringLiteral("The selected file does not exist."));
     }
 
@@ -541,7 +529,7 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
     {
         if (!GraphicsThirdPartyRangeCsvAdapter::canLoad(filePath))
         {
-            return failure(GraphicsSceneFileError::UnsupportedExtension,
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedExtension,
                             QStringLiteral("Only recognized third-party range CSV exports are supported."));
         }
         QString diagnostic;
@@ -551,7 +539,7 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
             &diagnostic);
         if (!frame.has_value())
         {
-            return failure(GraphicsSceneFileError::DecodeFailed,
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                             QStringLiteral("The third-party range CSV could not be decoded."),
                             GraphicsSceneFileKind::ThirdPartyRangeCsv);
         }
@@ -580,6 +568,6 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
     case Route::Unsupported:
         break;
     }
-    return failure(GraphicsSceneFileError::UnsupportedExtension,
+    return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedExtension,
                     QStringLiteral("The selected file type is not supported."));
 }
