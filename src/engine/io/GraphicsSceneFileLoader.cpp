@@ -1,5 +1,6 @@
 #include "GraphicsSceneFileLoader.h"
 #include "GraphicsInputFileLoader.h"
+#include "GraphicsLoadFormatPlan.h"
 
 #include "engine/GraphicsImageQtAdapter.h"
 
@@ -13,17 +14,14 @@
 #include <QList>
 
 #include <vtkImageData.h>
-#include <vtkImageReader2.h>
 #include <vtkOBJReader.h>
 #include <vtkObjectFactory.h>
 #include <vtkOutputWindow.h>
 #include <vtkPLYReader.h>
 #include <vtkPNGReader.h>
-#include <vtkPNMReader.h>
 #include <vtkPolyData.h>
 #include <vtkSmartPointer.h>
 #include <vtkSTLReader.h>
-#include <vtkTIFFReader.h>
 #include <vtkType.h>
 #include <vtkXMLPolyDataReader.h>
 
@@ -34,6 +32,9 @@
 
 namespace
 {
+using GraphicsLoadFormatPlan::Context;
+using GraphicsLoadFormatPlan::Route;
+
 class GraphicsEngineVtkOutputWindow final : public vtkOutputWindow
 {
 public:
@@ -67,11 +68,6 @@ void installNonInteractiveVtkOutputWindow()
         vtkOutputWindow::SetInstance(outputWindow);
         outputWindow->Delete();
     });
-}
-
-QString extensionOf(const QString& path)
-{
-    return QFileInfo(path).suffix().toLower();
 }
 
 GraphicsFrameFileLoadResult failure(
@@ -108,32 +104,32 @@ vtkSmartPointer<vtkPolyData> readGeometry(
     GraphicsSceneFileError& error,
     QString& diagnostic)
 {
-    const QString extension = extensionOf(filePath);
+    const Route route = GraphicsLoadFormatPlan::routeForPath(filePath, Context::Scene);
     const QByteArray encodedPath = QFile::encodeName(filePath);
     vtkSmartPointer<vtkPolyData> output;
 
-    if (extension == QStringLiteral("ply"))
+    if (route == Route::Ply)
     {
         auto reader = vtkSmartPointer<vtkPLYReader>::New();
         reader->SetFileName(encodedPath.constData());
         reader->Update();
         output = reader->GetOutput();
     }
-    else if (extension == QStringLiteral("stl"))
+    else if (route == Route::Stl)
     {
         auto reader = vtkSmartPointer<vtkSTLReader>::New();
         reader->SetFileName(encodedPath.constData());
         reader->Update();
         output = reader->GetOutput();
     }
-    else if (extension == QStringLiteral("obj"))
+    else if (route == Route::Obj)
     {
         auto reader = vtkSmartPointer<vtkOBJReader>::New();
         reader->SetFileName(encodedPath.constData());
         reader->Update();
         output = reader->GetOutput();
     }
-    else if (extension == QStringLiteral("vtp"))
+    else if (route == Route::Vtp)
     {
         auto reader = vtkSmartPointer<vtkXMLPolyDataReader>::New();
         reader->SetFileName(encodedPath.constData());
@@ -167,7 +163,7 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath)
         return failure(readError, diagnostic);
     }
 
-    const bool forcePointCloud = extensionOf(filePath) == QStringLiteral("ply")
+    const bool forcePointCloud = GraphicsLoadFormatPlan::routeForPath(filePath, Context::Scene) == Route::Ply
         && VtkPolyDataGeometry::plyHeaderDeclaresPointCloud(filePath);
     const bool pointOnly = forcePointCloud || isPointOnly(polyData);
 
@@ -396,24 +392,6 @@ GraphicsFrameFileLoadResult loadPgmRaster(
     return result;
 }
 
-vtkSmartPointer<vtkImageReader2> createImageReader(const QString& filePath)
-{
-    const QString extension = extensionOf(filePath);
-    if (extension == QStringLiteral("tif") || extension == QStringLiteral("tiff"))
-    {
-        return vtkSmartPointer<vtkTIFFReader>::New();
-    }
-    if (extension == QStringLiteral("png"))
-    {
-        return vtkSmartPointer<vtkPNGReader>::New();
-    }
-    if (extension == QStringLiteral("pgm") || extension == QStringLiteral("pnm"))
-    {
-        return vtkSmartPointer<vtkPNMReader>::New();
-    }
-    return nullptr;
-}
-
 std::uint8_t bitsForScalarType(const int scalarType) noexcept
 {
     switch (scalarType)
@@ -436,8 +414,7 @@ GraphicsFrameFileLoadResult loadDepthRaster(
     const QString& filePath,
     const DepthRasterImportOptions& options)
 {
-    if (extensionOf(filePath) == QStringLiteral("pgm")
-        || extensionOf(filePath) == QStringLiteral("pnm"))
+    if (GraphicsLoadFormatPlan::routeForPath(filePath, Context::Scene) == Route::DepthPgm)
     {
         return loadPgmRaster(filePath, options);
     }
@@ -451,12 +428,8 @@ GraphicsFrameFileLoadResult loadDepthRaster(
                         GraphicsSceneFileKind::DepthRaster);
     }
 
-    vtkSmartPointer<vtkImageReader2> reader = createImageReader(filePath);
-    if (!reader)
-    {
-        return failure(GraphicsSceneFileError::UnsupportedExtension,
-                        QStringLiteral("Unsupported depth raster extension."));
-    }
+    // Only PNG reaches this path; PGM/PNM is parsed above and TIFF remains image input.
+    auto reader = vtkSmartPointer<vtkPNGReader>::New();
     const QByteArray encodedPath = QFile::encodeName(filePath);
     reader->SetFileName(encodedPath.constData());
     if (!reader->CanReadFile(encodedPath.constData()))
@@ -559,22 +532,12 @@ GraphicsFrameFileLoadResult loadDepthRaster(
 
 QStringList GraphicsSceneFileLoader::supportedExtensions()
 {
-    return {QStringLiteral("*.gfd"), QStringLiteral("*.csv"), QStringLiteral("*.ply"), QStringLiteral("*.stl"),
-            QStringLiteral("*.obj"), QStringLiteral("*.vtp"), QStringLiteral("*.vti"),
-            QStringLiteral("*.vts"), QStringLiteral("*.tif"),
-            QStringLiteral("*.tiff"), QStringLiteral("*.png"), QStringLiteral("*.pgm"),
-            QStringLiteral("*.pnm")};
+    return GraphicsLoadFormatPlan::patterns(Context::Scene);
 }
 
 bool GraphicsSceneFileLoader::supportsFile(const QString& filePath)
 {
-    const QString extension = extensionOf(filePath);
-    return extension == QStringLiteral("gfd") || extension == QStringLiteral("csv") || extension == QStringLiteral("ply")
-        || extension == QStringLiteral("stl") || extension == QStringLiteral("obj")
-        || extension == QStringLiteral("vtp") || extension == QStringLiteral("vti")
-        || extension == QStringLiteral("vts") || extension == QStringLiteral("tif")
-        || extension == QStringLiteral("tiff") || extension == QStringLiteral("png")
-        || extension == QStringLiteral("pgm") || extension == QStringLiteral("pnm");
+    return GraphicsLoadFormatPlan::routeForPath(filePath, Context::Scene) != Route::Unsupported;
 }
 
 GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
@@ -590,12 +553,11 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
                         QStringLiteral("The selected file does not exist."));
     }
 
-    const QString extension = extensionOf(filePath);
-    if (extension == QStringLiteral("gfd"))
+    switch (GraphicsLoadFormatPlan::routeForPath(filePath, Context::Scene))
     {
+    case Route::GraphicsFrame:
         return GraphicsSceneFileIO::loadGraphicsFrame(filePath);
-    }
-    if (extension == QStringLiteral("csv"))
+    case Route::RangeCsv:
     {
         if (!GraphicsThirdPartyRangeCsvAdapter::canLoad(filePath))
         {
@@ -620,27 +582,23 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
         setFrameMetadata(result.frame, filePath);
         return result;
     }
-    if (extension == QStringLiteral("vti"))
-    {
+    case Route::Vti:
         return GraphicsSceneFileIO::loadVti(filePath);
-    }
-    if (extension == QStringLiteral("vts"))
-    {
+    case Route::Vts:
         return GraphicsSceneFileIO::loadVts(filePath);
-    }
-    if (extension == QStringLiteral("tif") || extension == QStringLiteral("tiff"))
-    {
+    case Route::Image:
+    case Route::Tiff:
         return GraphicsInputFileLoader::loadFrame(filePath);
-    }
-    if (extension == QStringLiteral("png") || extension == QStringLiteral("pgm")
-        || extension == QStringLiteral("pnm"))
-    {
+    case Route::DepthPng:
+    case Route::DepthPgm:
         return loadDepthRaster(filePath, depthOptions);
-    }
-    if (extension == QStringLiteral("ply") || extension == QStringLiteral("stl")
-        || extension == QStringLiteral("obj") || extension == QStringLiteral("vtp"))
-    {
+    case Route::Ply:
+    case Route::Stl:
+    case Route::Obj:
+    case Route::Vtp:
         return loadGeometry(filePath);
+    case Route::Unsupported:
+        break;
     }
     return failure(GraphicsSceneFileError::UnsupportedExtension,
                     QStringLiteral("The selected file type is not supported."));

@@ -240,6 +240,15 @@ uses the selected filter, then the mode default; an explicit suffix wins. Image
 aliases, filter patterns and concrete writer selection share the image writer's
 catalog. Image-aware filters resolve PNM availability from the source color model.
 
+`GraphicsLoadFormatPlan` owns extension-to-decoder policy and dialog patterns for
+two explicit contexts. General file input reads PNG as images and PGM/PNM as
+depth; explicit scene import also reads PNG as depth. TIFF uses the native image
+decoder in both contexts. General-file dialog image and scene/range groups are
+derived from that context's routes, so choosing a filter does not imply a change
+in raster meaning. Format recognition is suffix-based and does not guarantee
+successful decoding or runtime plugin availability. Payload parsing and import
+calibration remain in their owning loaders.
+
 `GraphicsInputFileLoader` owns neutral image decoding. `GraphicsSceneFileLoader`
 returns owned `GraphicsFrame` values for native scene, range, depth, point-cloud,
 and mesh files; third-party format compatibility lives under

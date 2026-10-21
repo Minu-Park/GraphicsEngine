@@ -2,6 +2,7 @@
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/io/GraphicsInputFileLoader.h"
+#include "engine/io/GraphicsLoadFormatPlan.h"
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/backends/NativeImageConversion.h"
 #include "engine/backends/ImageHoverSampler.h"
@@ -112,6 +113,117 @@ class GraphicsSceneFileLoaderTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void loadPatternsPreserveContextContracts()
+    {
+        using namespace GraphicsLoadFormatPlan;
+        QStringList expectedImages{"*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp", "*.tif", "*.tiff"};
+        QStringList expectedScenes{"*.gfd", "*.csv", "*.ply", "*.stl", "*.obj", "*.vtp", "*.vti", "*.vts",
+                                   "*.tif", "*.tiff", "*.png", "*.pgm", "*.pnm"};
+        auto images = patterns(Context::File, Group::Images);
+        auto scenes = GraphicsSceneFileLoader::supportedExtensions();
+        expectedImages.sort(); expectedScenes.sort(); images.sort(); scenes.sort();
+        QCOMPARE(images, expectedImages);
+        QCOMPARE(scenes, expectedScenes);
+        auto all = patterns(Context::File);
+        auto partition = patterns(Context::File, Group::Images) + patterns(Context::File, Group::Scene);
+        all.sort(); partition.sort();
+        QCOMPARE(all, partition);
+        QCOMPARE(all.size(), QSet<QString>(all.begin(), all.end()).size());
+        for (const auto& pattern : all)
+        {
+            const QString path = QStringLiteral("folder.with.suffix/input") + pattern.mid(1).toUpper();
+            QCOMPARE(GraphicsInputFileLoader::isImageFile(path), expectedImages.contains(pattern));
+            QCOMPARE(GraphicsSceneFileLoader::supportsFile(path), expectedScenes.contains(pattern));
+        }
+        QVERIFY(patterns(Context::File, Group::Images).contains(QStringLiteral("*.png")));
+        QVERIFY(!patterns(Context::File, Group::Scene).contains(QStringLiteral("*.png")));
+        QVERIFY(patterns(Context::Scene, Group::Scene).contains(QStringLiteral("*.png")));
+        for (const QString& path : {"input.ppm", "input.gif", "input.pg3d", "folder.png/input", "input."})
+        {
+            QVERIFY(!GraphicsInputFileLoader::isImageFile(path));
+            QVERIFY(!GraphicsSceneFileLoader::supportsFile(path));
+            QCOMPARE(routeForPath(path, Context::File), Route::Unsupported);
+        }
+    }
+
+    void depthRasterAliasesRetainCalibration_data()
+    {
+        QTest::addColumn<QString>("extension");
+        QTest::newRow("png") << QStringLiteral("PNG");
+        QTest::newRow("pgm") << QStringLiteral("pgm");
+        QTest::newRow("pnm") << QStringLiteral("PNM");
+    }
+
+    void depthRasterAliasesRetainCalibration()
+    {
+        QFETCH(QString, extension);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("depth.") + extension);
+        if (extension == QStringLiteral("PNG"))
+        {
+            QImage image(4, 1, QImage::Format_Grayscale16);
+            const std::array<std::uint16_t, 4> values{0, 7, 1024, 65535};
+            std::memcpy(image.scanLine(0), values.data(), sizeof(values));
+            QVERIFY(image.save(path, "PNG"));
+            const auto imageInput = GraphicsInputFileLoader::loadFrame(path);
+            QVERIFY2(imageInput.succeeded(), qPrintable(imageInput.diagnostic));
+            QCOMPARE(imageInput.frame.images.size(), std::size_t(1));
+            QVERIFY(imageInput.frame.ranges.empty());
+            QCOMPARE(graphicsImageScalarAt(imageInput.frame.images.front().payload, 2, 0), 1024.0);
+        }
+        else
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            const QByteArray bytes("P2\n4 1\n65535\n0 7 1024 65535\n");
+            QCOMPARE(file.write(bytes), qint64(bytes.size()));
+        }
+        DepthRasterImportOptions options;
+        options.xPitchMm = 0.5;
+        options.yPitchMm = 0.25;
+        options.zScaleMmPerUnit = 0.25;
+        options.zOffsetMm = -1.0;
+        options.hasInvalidRawValue = true;
+        options.invalidRawValue = 7;
+        const auto loaded = GraphicsSceneFileLoader::load(path, options);
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        QCOMPARE(loaded.kind, GraphicsSceneFileKind::DepthRaster);
+        QVERIFY(loaded.frame.images.empty());
+        QCOMPARE(loaded.frame.ranges.size(), std::size_t(1));
+        const auto& range = loaded.frame.ranges.front().payload;
+        QCOMPARE(range.width, 4);
+        QCOMPARE(range.height, 1);
+        QCOMPARE(range.xScale, 0.5);
+        QCOMPARE(range.yScale, 0.25);
+        QCOMPARE(range.zValues[0], -1.F);
+        QVERIFY(std::isnan(range.zValues[1]));
+        QCOMPARE(range.zValues[2], 255.F);
+        QCOMPARE(range.zValues[3], 16382.75F);
+        QCOMPARE(range.validMask, (std::vector<std::uint8_t>{1, 0, 1, 1}));
+    }
+
+    void scenePngRejectsColorButTiffRemainsNativeImage()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString colorPath = directory.filePath(QStringLiteral("color.png"));
+        QVERIFY(makeImage().save(colorPath));
+        const auto color = GraphicsSceneFileLoader::load(colorPath);
+        QCOMPARE(color.error, GraphicsSceneFileError::UnsupportedChannels);
+        for (const QString& suffix : {"tif", "TIFF"})
+        {
+            const QString path = directory.filePath(QStringLiteral("native.") + suffix);
+            QVERIFY(writeScalarTiff(path, {sampleBytes<float>({-3, 1.0e30F, 0, 4})}, {32}, {3}));
+            const auto loaded = GraphicsSceneFileLoader::load(path);
+            QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+            QVERIFY(loaded.frame.ranges.empty());
+            QCOMPARE(loaded.frame.images.size(), std::size_t(1));
+            QCOMPARE(loaded.frame.images.front().payload.pixelFormat, GraphicsImagePixelFormat::Mono32Float);
+            QCOMPARE(graphicsImageScalarAt(loaded.frame.images.front().payload, 0, 0), -3.0);
+        }
+    }
+
     void plyHeaderClassification_data()
     {
         QTest::addColumn<QByteArray>("header");

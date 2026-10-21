@@ -14,6 +14,7 @@
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsSaveFormatPlan.h"
+#include "engine/io/GraphicsLoadFormatPlan.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/GraphicsMessageBox.h"
@@ -737,8 +738,8 @@ bool GraphicsEngine::isViewportOnly() const noexcept
 
 void GraphicsEngine::loadFile(const QString& filePath)
 {
-    const bool imageFile = GraphicsInputFileLoader::isImageFile(filePath);
-    if (!imageFile && !GraphicsSceneFileLoader::supportsFile(filePath))
+    const auto route = GraphicsLoadFormatPlan::routeForPath(filePath, GraphicsLoadFormatPlan::Context::File);
+    if (route == GraphicsLoadFormatPlan::Route::Unsupported)
     {
         // Reject before clearing so an unsupported selection keeps the scene.
         qWarning() << "GraphicsEngine cannot load the selected file format." << filePath;
@@ -774,11 +775,12 @@ void GraphicsEngine::loadFile(const QString& filePath)
         }
         endLongTask();
     });
-    watcher->setFuture(QtConcurrent::run([filePath]()
+    const bool imageFile = GraphicsLoadFormatPlan::isImageRoute(route);
+    watcher->setFuture(QtConcurrent::run([filePath, imageFile]()
     {
         FileLoadResult result;
         result.kind = FileLoadKind::Frame;
-        result.frameResult = GraphicsInputFileLoader::isImageFile(filePath)
+        result.frameResult = imageFile
             ? GraphicsInputFileLoader::loadFrame(filePath)
             : GraphicsSceneFileLoader::load(filePath);
         return result;
@@ -3420,13 +3422,16 @@ void GraphicsEngine::setPointerStatusText(const QString& text)
 
 void GraphicsEngine::openFileFromDialog()
 {
-    const QString imagePatterns = QStringLiteral("*.png *.jpg *.jpeg *.bmp *.tiff *.tif *.webp");
-    const QString scenePatterns = GraphicsSceneFileLoader::supportedExtensions().join(QLatin1Char(' '));
+    using GraphicsLoadFormatPlan::Context;
+    using GraphicsLoadFormatPlan::Group;
+    const QString supportedPatterns = GraphicsLoadFormatPlan::patterns(Context::File).join(QLatin1Char(' '));
+    const QString imagePatterns = GraphicsLoadFormatPlan::patterns(Context::File, Group::Images).join(QLatin1Char(' '));
+    const QString scenePatterns = GraphicsLoadFormatPlan::patterns(Context::File, Group::Scene).join(QLatin1Char(' '));
     const QString fileName = GraphicsEngineFileDialog::openFileName(
         this,
         tr("Load a file"),
         QDir::currentPath(),
-        tr("Supported (%1 %2);;Image (%1);;3D (%2)").arg(imagePatterns, scenePatterns));
+        tr("Supported (%1);;Image (%2);;Scene and range (%3)").arg(supportedPatterns, imagePatterns, scenePatterns));
 
     if (fileName.isEmpty())
     {

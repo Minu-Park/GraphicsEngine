@@ -61,8 +61,11 @@ struct GraphicsFrameFileLoadResult
 class GraphicsSceneFileLoader final
 {
 public:
+    /** @brief Returns explicit scene-import patterns, including PNG/PGM/PNM depth input. */
     [[nodiscard]] static QStringList supportedExtensions();
+    /** @brief Checks the explicit scene-import route without probing file contents. */
     [[nodiscard]] static bool supportsFile(const QString& filePath);
+    /** @brief Imports PNG/PGM/PNM as depth; TIFF retains its native image resources. */
     [[nodiscard]] static GraphicsFrameFileLoadResult load(
         const QString& filePath,
         const DepthRasterImportOptions& depthOptions = {});

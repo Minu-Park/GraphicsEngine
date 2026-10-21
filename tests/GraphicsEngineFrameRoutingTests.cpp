@@ -37,6 +37,8 @@
 #include <QSignalSpy>
 #include <QPointer>
 #include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QOpenGLContext>
 #include <QCheckBox>
 #include <QPushButton>
@@ -138,6 +140,44 @@ class GraphicsEngineFrameRoutingTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void generalFileLoadPreservesImageAndDepthRouting()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        GraphicsEngine engine;
+        QImage image(2, 1, QImage::Format_RGB888);
+        image.fill(Qt::red);
+        const QString imagePath = directory.filePath(QStringLiteral("color.PNG"));
+        QVERIFY(image.save(imagePath, "PNG"));
+        engine.loadFile(imagePath);
+        QTRY_COMPARE(engine.currentFrame().images.size(), std::size_t(1));
+        QVERIFY(engine.currentFrame().ranges.empty());
+        const auto& pixels = engine.currentFrame().images.front().payload;
+        QVERIFY(pixels.pixelFormat == GraphicsImagePixelFormat::RGB24
+                || pixels.pixelFormat == GraphicsImagePixelFormat::RGBA32);
+        QCOMPARE(pixels.width, 2);
+        QCOMPARE(pixels.height, 1);
+        QCOMPARE(pixels.data()[0], std::uint8_t(255));
+        QCOMPARE(pixels.data()[1], std::uint8_t(0));
+        QCOMPARE(pixels.data()[2], std::uint8_t(0));
+        for (const QString& suffix : {"pgm", "PNM"})
+        {
+            const QString path = directory.filePath(QStringLiteral("depth.") + suffix);
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            const QByteArray bytes("P2\n2 1\n65535\n7 1024\n");
+            QCOMPARE(file.write(bytes), qint64(bytes.size()));
+            file.close();
+            engine.loadFile(path);
+            QTRY_COMPARE(engine.currentFrame().ranges.size(), std::size_t(1));
+            QVERIFY(engine.currentFrame().images.empty());
+            QCOMPARE(engine.currentFrame().ranges.front().payload.zValues, (std::vector<float>{7, 1024}));
+        }
+        const auto retained = engine.currentFrameSnapshot();
+        engine.loadFile(directory.filePath(QStringLiteral("unsupported.ppm")));
+        QCOMPARE(engine.currentFrameSnapshot(), retained);
+    }
+
     void completionDrainDefersReentrantWaiters()
     {
         std::vector<std::function<void()>> waiters;
