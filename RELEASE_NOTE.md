@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve the stored first-frame range preference when manual color mapping is round-tripped or renderer appearance is edited, so returning to automatic mapping retains the selected lock.
 - Add a private native/offscreen presentation baseline harness with real GL validation, immediate GPU completion, Qt swap timing and deterministic geometry hashes. Runtime rendering and admission policies are unchanged.
 - Publish one immutable analysis dataset for plots, Measure rows and queries; remove the duplicated compatibility/plot payload, legacy Statistics mode and migration adapters. Share source/mode dispatch, field identity, rectangle sampling and accepted row timestamps.
 - Derive active scene state and renderer color snapshots from their single authorities. Direct renderer color edits now update global display color policy while preserving independent surface/point appearance.
