@@ -1015,7 +1015,7 @@ struct NativeImageFormatInfo
 }
 
 /**
- * @brief Returns BT.601 luma at the source component scale.
+ * @brief Returns analysis Gray using BT.601 luma at the source component scale.
  *
  * @details Decoded 8-bit, decoded float, and native images use the same
  *          weights; each source keeps its own component scale (0-255, 0-1,
@@ -1118,7 +1118,7 @@ struct NativeImageFormatInfo
     case 3:
         return highBitInteger ? rgba64.alpha() : color.alpha();
     default:
-        return qGray(color.rgb());
+        return monoValueAt(image, x, y);
     }
 }
 

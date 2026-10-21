@@ -42,7 +42,6 @@ public:
     [[nodiscard]] bool isScalarImageSurface() const noexcept { return m_scalarImageBacked; }
     void setSurfaceMesh(const SurfaceMeshData& mesh);
     void setSurfaceMesh(SurfaceMeshData&& mesh);
-    void setPolyData(vtkSmartPointer<vtkPolyData> polyData);
     void setRenderOptions(const SurfaceRenderOptions& options);
 
     [[nodiscard]] bool hasData() const noexcept;
@@ -52,7 +51,7 @@ public:
 
     /**
      * @brief Returns the grid sample count of a range or scalar-image surface.
-     * @return Zero for meshes and unorganized poly data.
+     * @return Zero for meshes.
      */
     [[nodiscard]] std::size_t rangeSampleCount() const noexcept;
 
@@ -72,7 +71,8 @@ public:
     [[nodiscard]] vtkIdType rangePointId(std::size_t sampleIndex) const noexcept;
 
 private:
-    void installPolyData(vtkSmartPointer<vtkPolyData> polyData, bool scalarImage);
+    /** @brief Installs exact double-precision geometry built from one scalar image. */
+    void installScalarImageData(vtkSmartPointer<vtkPolyData> polyData);
     void resetOwnedData();
     void invalidateCache();
     void clearMeshBuffers();
@@ -82,7 +82,8 @@ private:
     void refreshColorMapping();
     /** @brief Maps a retained scalar span using the selected range policy. */
     void bindMappedScalars(const char* name, const std::vector<float>& values, RainbowRangeKey rangeKey);
-    void applyExternalColorMapping();
+    /** @brief Maps the retained scalar-image values without a float conversion. */
+    void applyScalarImageColorMapping();
     void applyRangeColorMapping();
     void applyMeshColorMapping(std::size_t pointCount);
     void updateRangeColorBuffers(const RangeFrame& frame);
@@ -124,7 +125,6 @@ private:
     int m_cacheWidth = 0;
     int m_cacheHeight = 0;
     bool m_cacheUsesExplicitCoordinates = false;
-    bool m_usingExternalPolyData = false;
     bool m_scalarImageBacked = false;
     bool m_hasPinnedScalarRange = false;
     SurfaceRenderOptions m_renderOptions;
@@ -135,7 +135,7 @@ private:
     vtkSmartPointer<vtkFloatArray> m_scalars;
     vtkSmartPointer<vtkFloatArray> m_mappingScalars;
     vtkSmartPointer<vtkUnsignedCharArray> m_colors;
-    vtkSmartPointer<vtkDataArray> m_externalScalars;
+    vtkSmartPointer<vtkDataArray> m_scalarImageValues;
     vtkSmartPointer<vtkPolyDataMapper> m_mapper;
     vtkSmartPointer<vtkActor> m_actor;
     vtkSmartPointer<vtkLookupTable> m_lookupTable;

@@ -5,7 +5,7 @@
  * @brief Separates 2D source image storage from display-image transforms.
  *
  * Preserves the source QImage for hover, analysis, and save paths while generating
- * RGB/CMYK/HSL/HSV/YUV/Gray/Alpha/Mono display views on demand.
+ * source-model RGB/CMYK/HSL/HSV/YUV/Alpha/Mono display views on demand.
  */
 
 #include "engine/GraphicsSceneTypes.h"
@@ -26,6 +26,7 @@ public:
     void setSourceImage(const QImage& image, quint8 monoSourceBits = 0);
     void clear();
 
+    /** @brief Applies a source-model view, normalizing incompatible model requests. */
     void setView(ImageColorView view);
     [[nodiscard]] ImageColorView view() const noexcept;
     [[nodiscard]] ColorLayerModel viewModel() const;

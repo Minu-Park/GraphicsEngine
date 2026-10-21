@@ -71,7 +71,6 @@ void PointCloudRenderPath::clear()
     m_pointCount = 0;
     m_boundPointCount = 0;
     m_boundHasRgb = false;
-    m_usingExternalPolyData = false;
     // A cleared view starts a new stream; FirstFrame must pin again, matching
     // SurfaceRenderPath::clear().
     m_hasPinnedScalarRange = false;
@@ -98,36 +97,6 @@ void PointCloudRenderPath::setPointCloud(PointCloudData&& cloud)
     m_rgb = hasRgb ? std::move(cloud.rgb) : std::vector<std::uint8_t>();
     m_scalarFields = std::move(cloud.scalarFields);
     bindOwnedArrays(pointCount, hasRgb);
-}
-
-void PointCloudRenderPath::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
-{
-    if (polyData == nullptr)
-    {
-        clear();
-        return;
-    }
-
-    m_xyz.clear();
-    m_rgb.clear();
-    m_scalarFields.clear();
-    m_heightScalars.clear();
-    m_data = std::move(polyData);
-    m_externalScalars = m_data->GetPointData() != nullptr
-        ? m_data->GetPointData()->GetScalars()
-        : nullptr;
-    m_pointCount = static_cast<std::size_t>(m_data->GetNumberOfPoints());
-    m_boundPointCount = m_pointCount;
-    m_boundHasRgb = false;
-    m_usingExternalPolyData = true;
-    if (m_pointCount > 0 && m_data->GetNumberOfVerts() == 0)
-    {
-        rebuildVertexCells(m_pointCount);
-        m_data->SetVerts(m_vertices);
-    }
-    m_mapper->SetInputData(m_data);
-    m_mapper->StaticOn();
-    refreshColorMapping();
 }
 
 void PointCloudRenderPath::setRenderOptions(const PointCloudRenderOptions& options)
@@ -175,7 +144,6 @@ const PointCloudRenderOptions& PointCloudRenderPath::renderOptions() const noexc
 void PointCloudRenderPath::resetLiveData()
 {
     m_data = vtkSmartPointer<vtkPolyData>::New();
-    m_externalScalars = nullptr;
     m_points = vtkSmartPointer<vtkPoints>::New();
     m_coordinates = vtkSmartPointer<vtkFloatArray>::New();
     m_colors = vtkSmartPointer<vtkUnsignedCharArray>::New();
@@ -202,12 +170,6 @@ void PointCloudRenderPath::resetLiveData()
 
 void PointCloudRenderPath::bindOwnedArrays(const std::size_t pointCount, const bool hasRgb)
 {
-    if (m_usingExternalPolyData)
-    {
-        resetLiveData();
-        m_usingExternalPolyData = false;
-    }
-
     const bool layoutChanged = m_boundPointCount != pointCount || m_boundHasRgb != hasRgb;
     m_pointCount = pointCount;
     m_mapper->StaticOff();
@@ -262,36 +224,6 @@ void PointCloudRenderPath::refreshColorMapping()
         return;
     }
 
-    if (m_usingExternalPolyData)
-    {
-        vtkDataArray* values = m_externalScalars;
-        const bool hasRgb = isExternalRgbArray(values);
-        const bool hasScalar = isExternalScalarArray(values);
-        const bool hasHeight = m_data->GetPoints() != nullptr
-            && m_data->GetNumberOfPoints() > 0;
-        const ResolvedColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
-        if (resolved == ResolvedColorSource::Rgb && hasRgb)
-        {
-            m_data->GetPointData()->SetScalars(values);
-            m_mapper->SetColorModeToDirectScalars();
-            m_mapper->ScalarVisibilityOn();
-        }
-        else if (resolved == ResolvedColorSource::Scalar && hasScalar)
-        {
-            applyMappedScalars(values, RainbowRangeKey::Scalar);
-        }
-        else if (resolved == ResolvedColorSource::Height && hasHeight)
-        {
-            rebuildHeightScalars();
-            applyMappedScalars(m_heightScalars, RainbowRangeKey::Height);
-        }
-        else
-        {
-            applyUnavailableColor(*m_mapper, *m_actor);
-        }
-        return;
-    }
-
     const std::vector<float>* scalarValues = selectedScalarValues();
     const bool hasRgb = m_rgb.size() == m_pointCount * 3U;
     const bool hasScalar = scalarValues != nullptr && hasSelectedScalarValues();
@@ -343,33 +275,20 @@ void PointCloudRenderPath::applyCoordinateRecentering()
     m_mapper->SetVBOShiftScaleMethod(m_renderOptions.recenterCoordinates
                                          ? vtkPolyDataMapper::AUTO_SHIFT_SCALE
                                          : vtkPolyDataMapper::DISABLE_SHIFT_SCALE);
-    if (!m_usingExternalPolyData)
+    // VTK re-uploads a vertex buffer only when its array changes, and a
+    // buffer keeps its last automatic shift/scale after the method is
+    // disabled, so it would keep converting every frame. A new array gets
+    // a new buffer in the requested mode at the next render.
+    auto coordinates = vtkSmartPointer<vtkFloatArray>::New();
+    coordinates->SetName("XYZ");
+    coordinates->SetNumberOfComponents(3);
+    if (!m_xyz.empty())
     {
-        // VTK re-uploads a vertex buffer only when its array changes, and a
-        // buffer keeps its last automatic shift/scale after the method is
-        // disabled, so it would keep converting every frame. A new array gets
-        // a new buffer in the requested mode at the next render.
-        auto coordinates = vtkSmartPointer<vtkFloatArray>::New();
-        coordinates->SetName("XYZ");
-        coordinates->SetNumberOfComponents(3);
-        if (!m_xyz.empty())
-        {
-            coordinates->SetArray(m_xyz.data(), static_cast<vtkIdType>(m_xyz.size()), 1);
-        }
-        m_coordinates = coordinates;
-        m_points->SetData(m_coordinates);
-        m_points->Modified();
-        return;
+        coordinates->SetArray(m_xyz.data(), static_cast<vtkIdType>(m_xyz.size()), 1);
     }
-
-    // External geometry is static, so one re-upload applies the new mode.
-    // After switching off, its buffer keeps the last shift/scale, which still
-    // renders correctly.
-    vtkPoints* points = m_data != nullptr ? m_data->GetPoints() : nullptr;
-    if (points != nullptr && points->GetData() != nullptr)
-    {
-        points->GetData()->Modified();
-    }
+    m_coordinates = coordinates;
+    m_points->SetData(m_coordinates);
+    m_points->Modified();
 }
 
 void PointCloudRenderPath::applyActorOptions()
@@ -408,30 +327,8 @@ void PointCloudRenderPath::applyMappedScalars(const std::vector<float>& values,
                            minValue, maxValue, rangeKey, m_hasPinnedScalarRange);
 }
 
-void PointCloudRenderPath::applyMappedScalars(vtkDataArray* values,
-                                              const RainbowRangeKey rangeKey)
-{
-    if (values == nullptr || values->GetNumberOfComponents() != 1)
-    {
-        applyUnavailableColor(*m_mapper, *m_actor);
-        return;
-    }
-
-    m_data->GetPointData()->SetScalars(values);
-    double range[2]{0.0, 1.0};
-    const bool hasValues = scanFiniteRange(values, range[0], range[1]);
-    applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
-                           range[0], range[1], rangeKey, m_hasPinnedScalarRange);
-}
-
 void PointCloudRenderPath::rebuildHeightScalars()
 {
-    if (m_usingExternalPolyData)
-    {
-        fillHeightFromPolyData(*m_data, m_heightScalars);
-        return;
-    }
-
     fillHeightFromXyz(m_xyz, m_heightScalars);
 }
 
@@ -484,6 +381,5 @@ void PointCloudRenderPath::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& bu
     GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_coordinates);
     GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_colors);
     GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_scalars);
-    GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_externalScalars);
     GraphicsDiagnosticBuffers::addPolyData(buffers.spans, polyData());
 }

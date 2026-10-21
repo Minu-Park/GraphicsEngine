@@ -297,12 +297,6 @@ QImage ImageDisplayTransform::buildLayerImage()
                 targetLine[x] = qRgba(rgb[0], rgb[1], rgb[2], qAlpha(pixel));
                 continue;
             }
-            case ColorLayerModel::Grayscale:
-            {
-                const int gray = qGray(pixel);
-                targetLine[x] = qRgba(gray, gray, gray, qAlpha(pixel));
-                continue;
-            }
             case ColorLayerModel::Alpha:
             {
                 const int alpha = qAlpha(pixel);
