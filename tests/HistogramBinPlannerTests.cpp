@@ -1,4 +1,4 @@
-#include "engine/analysis/AnalysisDataBuilder.h"
+#include "engine/analysis/AnalysisCalculator.h"
 #include "engine/analysis/HistogramBinPlanner.h"
 #include "graphics/data/GraphicsData.h"
 
@@ -43,7 +43,7 @@ std::uint64_t mix(std::uint64_t hash, const T& value)
 }
 
 /** Bit-exact digest of every planned quantity: edges, centers, counts, flags, and statistics. */
-std::uint64_t digest(const AnalysisData& data)
+std::uint64_t digest(const AnalysisDataset& data)
 {
     std::uint64_t hash = 1469598103934665603ULL;
     hash = mix(hash, data.hasXRange);
@@ -193,8 +193,8 @@ private slots:
                                           static_cast<float>((minimum + maximum) * 0.5),
                                           static_cast<float>(maximum)};
         const auto data = rangeSource
-            ? AnalysisDataBuilder::fromRangeFrame(rangeFrame(values), RangeFrameChannel::Range, request)
-            : AnalysisDataBuilder::fromImage(floatImage(values), request);
+            ? AnalysisCalculator::fromRangeFrame(rangeFrame(values), RangeFrameChannel::Range, request)
+            : AnalysisCalculator::fromImage(floatImage(values), request);
         QVERIFY(!data.series.isEmpty());
         const auto& series = data.series.front();
         QVERIFY(std::isfinite(series.binEdges.front()));
@@ -220,13 +220,13 @@ private slots:
         const auto image = [&actual](const std::string& name, const QImage& source,
                                      const Mode mode, const int bins, const double width)
         {
-            actual[name] = digest(AnalysisDataBuilder::fromImage(
+            actual[name] = digest(AnalysisCalculator::fromImage(
                 source, histogramRequest(mode, bins, width, source.rect())));
         };
         const auto native = [&actual](const std::string& name, const GraphicsImage& source,
                                       const Mode mode, const int bins, const double width)
         {
-            actual[name] = digest(AnalysisDataBuilder::fromGraphicsImage(
+            actual[name] = digest(AnalysisCalculator::fromGraphicsImage(
                 source, histogramRequest(mode, bins, width, QRect(0, 0, source.width, source.height))));
         };
         const auto range = [&actual](const std::string& name, const RangeFrame& frame,
@@ -237,7 +237,7 @@ private slots:
             AnalysisRequest request = histogramRequest(
                 mode, bins, width, QRect(0, 0, frame.width, frame.height));
             request.histogramBinUnit = widthUnit;
-            actual[name] = digest(AnalysisDataBuilder::fromRangeFrame(frame, channel, request));
+            actual[name] = digest(AnalysisCalculator::fromRangeFrame(frame, channel, request));
         };
 
         const QImage gray8 = grayRamp(QImage::Format_Grayscale8, 255);

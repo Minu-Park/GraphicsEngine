@@ -210,11 +210,11 @@ public:
      */
     void whenPresentationFinished(std::function<void()> completion);
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
-    [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
+    [[nodiscard]] SurfaceRenderOptions surfaceRenderOptions() const noexcept;
     void setPointCloudRenderOptions(const PointCloudRenderOptions& options);
-    [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept;
+    [[nodiscard]] PointCloudRenderOptions pointCloudRenderOptions() const noexcept;
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
-    [[nodiscard]] const RangeImageDisplayOptions& rangeDisplayOptions() const noexcept;
+    [[nodiscard]] RangeImageDisplayOptions rangeDisplayOptions() const noexcept;
 
     /**
      * @brief Switches the display mode and remembers it as the preferred mode.
@@ -535,10 +535,10 @@ private:
     [[nodiscard]] bool liveBindingAvailable(const LiveAnalysisBinding& binding) const;
     void recalculateLiveBinding(LiveAnalysisBinding& binding);
     /** @brief Updates one existing Live view without retaining a history record. */
-    void applyLiveAnalysisData(LiveAnalysisBinding& binding, AnalysisRequest request,
-                              AnalysisData data, std::uint64_t generation);
+    void applyLiveAnalysisDataset(LiveAnalysisBinding& binding, AnalysisRequest request,
+                              AnalysisDataset data, std::uint64_t generation);
     /** @brief Computes an owned snapshot without accessing engine or widget state. */
-    static AnalysisData calculateSnapshotAnalysisData(const MeasurementSnapshot& snapshot,
+    static AnalysisDataset calculateSnapshotAnalysisDataset(const MeasurementSnapshot& snapshot,
         AnalysisRequest& request, GraphicsLengthDisplayUnit lengthUnit, bool liveRecalculation);
     /**
      * @brief Rebuilds a Histogram from the same accepted source after bin editing.
@@ -563,7 +563,7 @@ private:
      * @return Calculated plot or measurement data.
      * @throws std::runtime_error when the snapshot has no supported payload.
      */
-    [[nodiscard]] AnalysisData calculateAnalysisData(
+    [[nodiscard]] AnalysisDataset calculateAnalysisDataset(
         const MeasurementSnapshot& snapshot,
         AnalysisRequest& request, std::optional<GraphicsLengthDisplayUnit> lengthUnit = {},
         bool liveRecalculation = false) const;
@@ -612,19 +612,18 @@ private:
     };
 
     /** @brief Reports whether the scene has an image or a valid RangeFrame. */
-    [[nodiscard]] bool has2DData() const noexcept;
 
     /**
      * @brief Reports whether the scene has 3D data: a valid RangeFrame, a point
      *        cloud, a surface mesh, or a loaded geometry file.
      */
-    [[nodiscard]] bool has3DData() const noexcept;
-    /** Selects one frame resource and updates the backend compatibility mirrors. */
+    /** Selects one frame resource and updates active backend resource references. */
     void activateFrameResource(const QString& resourceId);
 
     /** @brief Returns the short display-mode name used by the toolbar and status bar. */
     [[nodiscard]] QString displayModeText() const;
-    void applyGlobalRainbowRange();
+    void applyRenderOptions();
+    [[nodiscard]] ColorMappingSettings colorMapping() const;
 
 private:
     enum class SurfaceDisplaySource
@@ -652,9 +651,8 @@ private:
     QString m_activeRangeResourceId;
     QString m_activePointCloudResourceId;
     QString m_activeSurfaceResourceId;
-    // Kept as a backend compatibility mirror while the remaining file/UI
-    // helpers migrate to GraphicsFrame.
-    GraphicsSceneState m_sceneState;
+    /** @brief Derives active image/range references from the authoritative accepted frame. */
+    [[nodiscard]] GraphicsFrameView currentFrameView() const;
     GraphicsDisplayMode m_displayMode = GraphicsDisplayMode::Image2D;
     GraphicsDisplayMode m_notifiedDisplayMode = GraphicsDisplayMode::Image2D;
     int m_displayUpdateDepth = 0;
@@ -667,9 +665,9 @@ private:
     std::optional<GraphicsDisplayMode> m_displayModePreference;
     RangeFrameChannel m_activeChannel = RangeFrameChannel::Range;
     GraphicsDisplayOptions m_displayOptions;
-    SurfaceRenderOptions m_surfaceRenderOptions;
-    PointCloudRenderOptions m_pointCloudRenderOptions;
-    RangeImageDisplayOptions m_rangeDisplayOptions;
+    SurfaceAppearance m_surfaceAppearance;
+    PointCloudAppearance m_pointCloudAppearance;
+
     bool m_hasLiveSurfaceMeshData = false;
     bool m_namedImagePreviewActive = false;
     QHash<QString, QString> m_registeredSourceTitles;
@@ -709,7 +707,7 @@ private:
         QUuid bindingId;
         QString resourceId;
         AnalysisRequest request;
-        std::optional<AnalysisData> data;
+        std::optional<AnalysisDataset> data;
         quint64 cpuWallUs = 0;
         quint64 diagnosticEpoch = 0;
     };

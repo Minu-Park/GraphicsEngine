@@ -3,7 +3,7 @@
 #include "GraphicsEngineExport.h"
 
 /**
- * @file AnalysisDataBuilder.h
+ * @file AnalysisCalculator.h
  * @brief Builds analysis plot/statistics data from source images or original RangeFrame values.
  *
  * Keeps Histogram, LineProfile, ProjectionProfile, and Statistics calculation
@@ -17,7 +17,7 @@
 
 #include <QImage>
 
-class GRAPHICSENGINE_EXPORT AnalysisDataBuilder final
+class GRAPHICSENGINE_EXPORT AnalysisCalculator final
 {
 public:
     /**
@@ -33,7 +33,7 @@ public:
      * @param request Analysis mode, region, color view, and histogram bin request.
      * @return Plot or statistics data carrying the requested region identity.
      */
-    [[nodiscard]] static AnalysisData fromImage(const QImage& image, const AnalysisRequest& request);
+    [[nodiscard]] static AnalysisDataset fromImage(const QImage& image, const AnalysisRequest& request);
 
     /**
      * @brief Builds analysis data directly from a native image payload.
@@ -43,7 +43,7 @@ public:
      * @note Display conversion is not used, so packed and wider source values
      *       remain available to metrology.
      */
-    [[nodiscard]] static AnalysisData fromGraphicsImage(
+    [[nodiscard]] static AnalysisDataset fromGraphicsImage(
         const GraphicsImage& image,
         const AnalysisRequest& request);
 
@@ -55,7 +55,7 @@ public:
      * @param displayUnit Unit used for displayed physical values.
      * @return Plot or statistics data carrying the requested region identity.
      */
-    [[nodiscard]] static AnalysisData fromRangeFrame(const RangeFrame& frame,
+    [[nodiscard]] static AnalysisDataset fromRangeFrame(const RangeFrame& frame,
                                                      RangeFrameChannel channel,
                                                      const AnalysisRequest& request,
                                                      GraphicsLengthDisplayUnit displayUnit =

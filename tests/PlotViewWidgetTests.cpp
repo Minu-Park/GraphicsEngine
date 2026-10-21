@@ -28,9 +28,9 @@ private slots:
     void publicYSettingsShareGuiCommandsAndPreserveManualFit()
     {
         PlotViewWidget widget;
-        AnalysisData data; data.mode = AnalysisMode::LineProfile;
+        AnalysisDataset data; data.mode = AnalysisMode::LineProfile;
         AnalysisSeries series; series.x = {0, 1, 2}; series.y = {10, 20, 30};
-        data.series.append(series); widget.setAnalysisData(data);
+        data.series.append(series); widget.setAnalysisDataset(data);
         const auto revision = widget.viewSettings().dataRevision;
         QVERIFY(widget.setViewSettings({revision, true, -10, 100}));
         QCOMPARE(widget.m_yRangeModeComboBox->currentData().toBool(), true);
@@ -51,9 +51,9 @@ private slots:
     void publicInteractionCommandsReusePickingAndControls()
     {
         PlotViewWidget widget;
-        AnalysisData data; data.mode = AnalysisMode::LineProfile;
+        AnalysisDataset data; data.mode = AnalysisMode::LineProfile;
         AnalysisSeries series; series.x = {0, 1, 2}; series.y = {10, 20, 30};
-        data.series.append(series); widget.setAnalysisData(data);
+        data.series.append(series); widget.setAnalysisDataset(data);
         PlotInteractionState state; state.pinnedX = 0.2; state.liveX = 1.2;
         QVERIFY(widget.setInteractionState(state));
         QCOMPARE(widget.interactionState().pinnedX, std::optional<double>(0));
@@ -74,7 +74,7 @@ private slots:
         data.mode = AnalysisMode::ProjectionProfile;
         data.xField.id = "axis-x"; data.projectionYField.id = "axis-y";
         series.role = AnalysisSeriesRole::ProjectionX; data.series = {series};
-        series.role = AnalysisSeriesRole::ProjectionY; data.series.append(series); widget.setAnalysisData(data);
+        series.role = AnalysisSeriesRole::ProjectionY; data.series.append(series); widget.setAnalysisDataset(data);
         state = {}; state.axis = AnalysisSeriesRole::ProjectionX; state.pinnedX = 0;
         QVERIFY(widget.setInteractionState(state));
         state.axis = AnalysisSeriesRole::ProjectionY; state.pinnedX = 1;
@@ -116,7 +116,7 @@ private slots:
     {
         PlotViewWidget widget;
         widget.resize(900, 420);
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::ProjectionProfile;
         AnalysisSeries horizontal;
         horizontal.name = QStringLiteral("Gray X");
@@ -127,7 +127,7 @@ private slots:
         vertical.name = QStringLiteral("Gray Y");
         vertical.role = AnalysisSeriesRole::ProjectionY;
         data.series = {horizontal, vertical};
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         widget.setLiveControlVisible(true);
         widget.setLiveControlState(false, true);
         widget.show();
@@ -173,7 +173,7 @@ private slots:
         QVERIFY(!widget.m_pinnedInspectX.has_value());
         QCOMPARE(widget.cursor().shape(), Qt::CrossCursor);
 
-        widget.refreshAnalysisData(data);
+        widget.refreshAnalysisDataset(data);
         QVERIFY(yButton->isChecked());
         QVERIFY(!xButton->isChecked());
 
@@ -183,7 +183,7 @@ private slots:
         QVERIFY(!yButton->isChecked());
 
         QTest::mouseClick(yButton, Qt::LeftButton);
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         QVERIFY(xButton->isChecked());
         QVERIFY(!yButton->isChecked());
 
@@ -198,7 +198,7 @@ private slots:
     {
         PlotViewWidget widget;
         widget.resize(800, 360);
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::ProjectionProfile;
         data.region.sourceId = QStringLiteral("live");
         data.region.id = 1;
@@ -209,7 +209,7 @@ private slots:
         AnalysisSeries vertical = horizontal;
         vertical.role = AnalysisSeriesRole::ProjectionY;
         data.series = {horizontal, vertical};
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         widget.m_pinnedInspectX = 0.5;
         widget.m_rangeSelections = {{0.0, 1.0}};
         widget.setProjectionAxis(Qt::Vertical);
@@ -220,7 +220,7 @@ private slots:
         widget.m_rangeDragStartX = 0.5;
         widget.m_rangeDragCurrentX = 1.5;
         data.series[1].y = {10.0, 20.0, 30.0};
-        widget.refreshAnalysisData(data);
+        widget.refreshAnalysisDataset(data);
         QCOMPARE(widget.m_projectionAxis, Qt::Vertical);
         QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(1.5));
         QCOMPARE(widget.m_rangeSelections.front().minX, 1.0);
@@ -237,7 +237,7 @@ private slots:
     void changedFieldRefreshResetsSelections()
     {
         PlotViewWidget widget;
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         AnalysisSeries series;
         series.field = {"depth", "Depth", "mm", MeasurementValueDomain::Calibrated,
@@ -245,14 +245,14 @@ private slots:
         series.x = {0.0, 1.0};
         series.y = {1.0, 2.0};
         data.series = {series};
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         widget.m_pinnedInspectX = 0.5;
         widget.m_rangeSelections = {{0.0, 1.0}};
         widget.setViewRange({0.2, 0.8, 0.0, 4.0, true});
         widget.m_manualYRangeActive = true;
         data.series[0].field.unitSymbol = "px";
         data.series[0].field.domain = MeasurementValueDomain::Native;
-        widget.refreshAnalysisData(data);
+        widget.refreshAnalysisDataset(data);
         QVERIFY(!widget.m_pinnedInspectX.has_value());
         QVERIFY(widget.m_rangeSelections.isEmpty());
         QVERIFY(!widget.m_viewRangeActive);
@@ -264,7 +264,7 @@ private slots:
         const MeasurementFieldDescriptor rangeField{
             "range", "Range", "mm", MeasurementValueDomain::Calibrated,
             MeasurementSampleKind::GridSample, 32};
-        AnalysisData valid;
+        AnalysisDataset valid;
         valid.mode = AnalysisMode::Histogram;
         valid.region.sourceId = QStringLiteral("range");
         valid.region.id = 4;
@@ -292,18 +292,18 @@ private slots:
 
         PlotViewWidget widget;
         widget.resize(720, 400);
-        widget.setAnalysisData(valid);
+        widget.setAnalysisDataset(valid);
         widget.setViewRange({0.5, 3.5, 0.0, 40.0, true});
         widget.m_manualYRange = {2.0, 30.0};
         widget.m_manualYRangeActive = true;
         widget.m_pinnedInspectX = 1.5;
         widget.m_rangeSelections = {{0.5, 1.5}, {2.5, 3.5}};
 
-        AnalysisData empty = valid;
+        AnalysisDataset empty = valid;
         empty.hasXRange = false;
         empty.series.clear();
         empty.statistics.front().count = 0;
-        widget.refreshAnalysisData(empty);
+        widget.refreshAnalysisDataset(empty);
         QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(1.5));
         QCOMPARE(widget.m_rangeSelections.size(), 2);
         QCOMPARE(widget.m_rangeSelections[0].minX, 0.5);
@@ -330,7 +330,7 @@ private slots:
         QCOMPARE(widget.m_rangeSelections.size(), 2);
         QVERIFY(widget.m_viewRangeActive);
         QVERIFY(widget.m_manualYRangeActive);
-        widget.refreshAnalysisData(empty);
+        widget.refreshAnalysisDataset(empty);
         QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(1.5));
         QCOMPARE(widget.m_rangeSelections.size(), 2);
         QVERIFY(widget.m_viewRangeActive);
@@ -338,7 +338,7 @@ private slots:
         QCOMPARE(widget.axisRange().minX, 0.5);
         QCOMPARE(widget.axisRange().maxX, 3.5);
 
-        widget.refreshAnalysisData(valid);
+        widget.refreshAnalysisDataset(valid);
         QVERIFY(!widget.analysisData().series.isEmpty());
         QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(1.5));
         QCOMPARE(widget.m_rangeSelections.size(), 2);
@@ -350,7 +350,7 @@ private slots:
         widget.m_viewRangeActive = false;
         widget.m_manualYRange = {2.0, 30.0};
         widget.m_manualYRangeActive = true;
-        widget.refreshAnalysisData(empty);
+        widget.refreshAnalysisDataset(empty);
         const PlotViewWidget::AxisRange manualRange = widget.axisRange();
         QVERIFY(manualRange.valid);
         QCOMPARE(manualRange.minY, 2.0);
@@ -363,12 +363,12 @@ private slots:
         QVERIFY(widget.m_manualYRangeActive);
         QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(1.5));
         QCOMPARE(widget.m_rangeSelections.size(), 2);
-        widget.refreshAnalysisData(valid);
+        widget.refreshAnalysisDataset(valid);
         QVERIFY(widget.m_manualYRangeActive);
         QCOMPARE(widget.axisRange().minY, 2.0);
         QCOMPARE(widget.axisRange().maxY, 30.0);
 
-        AnalysisData changedPopulatedField = valid;
+        AnalysisDataset changedPopulatedField = valid;
         changedPopulatedField.xField = {"intensity", "Intensity", "",
                                         MeasurementValueDomain::Native,
                                         MeasurementSampleKind::GridSample, 16};
@@ -377,7 +377,7 @@ private slots:
         changedPopulatedField.series.front().field = changedPopulatedField.xField;
         changedPopulatedField.statistics.front().name = QStringLiteral("Intensity");
         changedPopulatedField.statistics.front().field = changedPopulatedField.xField;
-        widget.refreshAnalysisData(changedPopulatedField);
+        widget.refreshAnalysisDataset(changedPopulatedField);
         QVERIFY(!widget.m_pinnedInspectX.has_value());
         QVERIFY(widget.m_rangeSelections.isEmpty());
         QVERIFY(!widget.m_viewRangeActive);
@@ -388,18 +388,18 @@ private slots:
         widget.m_manualYRangeActive = true;
         widget.m_pinnedInspectX = 1.0;
         widget.m_rangeSelections = {{0.5, 1.5}};
-        AnalysisData changedEmptyField = changedPopulatedField;
+        AnalysisDataset changedEmptyField = changedPopulatedField;
         changedEmptyField.hasXRange = false;
         changedEmptyField.series.clear();
         changedEmptyField.statistics.front().count = 0;
-        widget.refreshAnalysisData(changedEmptyField);
+        widget.refreshAnalysisDataset(changedEmptyField);
         QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(1.0));
         QCOMPARE(widget.m_rangeSelections.size(), 1);
         QVERIFY(widget.m_viewRangeActive);
         QVERIFY(widget.m_manualYRangeActive);
         QCOMPARE(widget.axisRange().minX, 0.75);
 
-        widget.refreshAnalysisData(empty);
+        widget.refreshAnalysisDataset(empty);
         QVERIFY(!widget.m_pinnedInspectX.has_value());
         QVERIFY(widget.m_rangeSelections.isEmpty());
         QVERIFY(!widget.m_viewRangeActive);
@@ -410,7 +410,7 @@ private slots:
     {
         PlotViewWidget widget;
         widget.resize(640, 360);
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::Histogram;
         data.xLabel = QStringLiteral("Gray value");
         data.yLabel = QStringLiteral("Count");
@@ -422,7 +422,7 @@ private slots:
         series.x = {0.0, 1.0, 2.0};
         series.y = {1.0, 2.0, 1.0};
         data.series.push_back(series);
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         widget.show();
         QTest::qWait(10);
         const QRect label = widget.layoutMetrics().xLabelRect.toAlignedRect();
@@ -452,7 +452,7 @@ private slots:
         QVERIFY(!widget.m_xAxisHistogramHovered);
 
         data.mode = AnalysisMode::LineProfile;
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         widget.updateHover(widget.layoutMetrics().xLabelRect.center().toPoint());
         QVERIFY(!widget.m_xAxisHistogramHovered);
         QVERIFY(widget.cursor().shape() != Qt::PointingHandCursor);
@@ -466,7 +466,7 @@ private slots:
         PlotViewWidget widget;
         widget.resize(640, 360);
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         data.xLabel = QStringLiteral("Coordinate");
         data.yLabel = QStringLiteral("Value");
@@ -480,7 +480,7 @@ private slots:
         series.y = {10.0, 20.123456, 30.234567};
         data.series.push_back(series);
 
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         widget.show();
         QTest::qWait(10);
 
@@ -533,7 +533,7 @@ private slots:
         PlotViewWidget widget;
         widget.resize(640, 360);
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         data.hasXRange = true;
         data.minX = 0.0;
@@ -545,7 +545,7 @@ private slots:
         series.y = {10.0, 20.0, 30.0};
         data.series.push_back(series);
 
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         widget.show();
         QTest::qWait(10);
 
@@ -567,7 +567,7 @@ private slots:
         PlotViewWidget widget;
         widget.resize(640, 360);
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         data.xLabel = QStringLiteral("Coordinate");
         data.yLabel = QStringLiteral("Value");
@@ -581,7 +581,7 @@ private slots:
         series.y = {0.0, 10.0, 20.0, 30.0, 40.0};
         data.series.push_back(series);
 
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         widget.show();
         QTest::qWait(10);
 
@@ -681,7 +681,7 @@ private slots:
         PlotViewWidget widget;
         widget.resize(640, 360);
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::Histogram;
         data.xField = {"image.gray", "Gray value", "", MeasurementValueDomain::Decoded,
                        MeasurementSampleKind::Pixel, 8};
@@ -697,7 +697,7 @@ private slots:
         series.y = {10.0, 20.0, 30.0};
         data.series.push_back(series);
 
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         widget.show();
         QTest::qWait(10);
 
@@ -716,7 +716,7 @@ private slots:
         PlotViewWidget widget;
         widget.resize(640, 360);
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::Histogram;
         data.xField = {"image.gray", "Gray value", "", MeasurementValueDomain::Decoded,
                        MeasurementSampleKind::Pixel, 8};
@@ -737,7 +737,7 @@ private slots:
         series.hasDiscreteUnitBins = true;
         data.series.push_back(series);
 
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         widget.show();
         QTest::qWait(10);
 
@@ -786,9 +786,9 @@ private slots:
                               QStringLiteral("X: 1"),
                               QStringLiteral("Y (Pixel count): 3")}));
         widget.m_rangeSelections = {{-0.5, 0.5}};
-        AnalysisData recalculated = data;
+        AnalysisDataset recalculated = data;
         recalculated.series.front().binCounts = {8U, 9U};
-        widget.setAnalysisData(recalculated);
+        widget.setAnalysisDataset(recalculated);
         QCOMPARE(widget.m_pinnedInspectX, std::optional<double>(0.0));
         QCOMPARE(widget.m_rangeSelections.size(), 1);
         QCOMPARE(widget.m_rangeSelections.front().minX, -0.5);
@@ -798,7 +798,7 @@ private slots:
     void histogramGroupedInspectKeepsIntervalBounds()
     {
         PlotViewWidget widget;
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::Histogram;
         data.xField = {"image.gray", "Gray value", "",
                        MeasurementValueDomain::Decoded,
@@ -819,7 +819,7 @@ private slots:
         series.hasIntegralSourceValues = true;
         series.hasDiscreteUnitBins = false;
         data.series.push_back(series);
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
 
         QCOMPARE(widget.inspectXYAnnotation(widget.m_data.series.front(),
                                              1.0,
@@ -833,7 +833,7 @@ private slots:
         PlotViewWidget widget;
         widget.resize(900, 420);
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::Histogram;
         data.xField = {"image.gray", "Gray value", "", MeasurementValueDomain::Decoded,
                        MeasurementSampleKind::Pixel, 16};
@@ -865,7 +865,7 @@ private slots:
         series.binCounts[165] = 1U;
         data.series.push_back(series);
 
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         PlotViewWidget::AxisRange visibleRange;
         visibleRange.minX = -321.6447;
         visibleRange.maxX = 12379.4;
@@ -914,7 +914,7 @@ private slots:
         PlotViewWidget widget;
         widget.resize(640, 360);
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         data.yLabel = QStringLiteral("Value");
         data.hasXRange = true;
@@ -927,7 +927,7 @@ private slots:
         series.y = {-3.0, 0.0, 3.0};
         data.series.push_back(series);
 
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         widget.show();
         QTest::qWait(10);
 
@@ -986,7 +986,7 @@ private slots:
         PlotViewWidget widget;
         widget.resize(640, 360);
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         data.hasXRange = true;
         data.minX = -123456.789;
@@ -998,7 +998,7 @@ private slots:
         series.y = {-98765.4321, 123456.789};
         data.series.push_back(series);
 
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         const PlotViewWidget::LayoutMetrics layout = widget.layoutMetrics();
         constexpr qreal tolerance = 0.001;
 
@@ -1017,7 +1017,7 @@ private slots:
         PlotViewWidget widget;
         widget.resize(640, 360);
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         data.xField = {"profile.distance", "Distance from start", "px",
                        MeasurementValueDomain::Decoded, MeasurementSampleKind::Pixel, 0};
@@ -1039,7 +1039,7 @@ private slots:
         green.y = {40.0, 50.0, 60.0};
         data.series.push_back(green);
 
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         widget.show();
         QTest::qWait(10);
 
@@ -1071,7 +1071,7 @@ private slots:
     void projectionInspectUsesMeanLabelsAndCenteredAnnotations()
     {
         PlotViewWidget widget;
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::ProjectionProfile;
         data.xField = {"projection.x", "Position along ROI width", "px",
                        MeasurementValueDomain::Derived, MeasurementSampleKind::Pixel, 0};
@@ -1085,7 +1085,7 @@ private slots:
         series.sampleCounts = {3U, 2U, 0U};
         series.totalSampleCounts = {4U, 2U, 5U};
         data.series.push_back(series);
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
 
         QCOMPARE(widget.inspectYAnnotation(widget.m_data.series.front(), 0.5),
                  QStringLiteral("Y (Mean): 10.00"));
@@ -1134,11 +1134,11 @@ private slots:
 
     void comparisonReadoutUsesCommonRightAnchor()
     {
-        const auto verify = [](const AnalysisData& data, const bool projection)
+        const auto verify = [](const AnalysisDataset& data, const bool projection)
         {
             PlotViewWidget widget;
             widget.resize(900, 420);
-            widget.setAnalysisData(data);
+            widget.setAnalysisDataset(data);
             widget.show();
             widget.m_pinnedInspectX = 0.0;
             widget.m_hoverX = 1.0;
@@ -1156,19 +1156,19 @@ private slots:
             }
         };
 
-        AnalysisData line;
+        AnalysisDataset line;
         line.mode = AnalysisMode::LineProfile;
         line.series.push_back({QStringLiteral("Gray"), {}, AnalysisSeriesRole::Default,
                                {0.0, 1.0}, {1.0, 2.0}});
         verify(line, false);
 
-        AnalysisData histogram;
+        AnalysisDataset histogram;
         histogram.mode = AnalysisMode::Histogram;
         histogram.series.push_back({QStringLiteral("Gray"), {}, AnalysisSeriesRole::Default,
                                     {0.0, 1.0}, {1.0, 2.0}});
         verify(histogram, false);
 
-        AnalysisData projectionData;
+        AnalysisDataset projectionData;
         projectionData.mode = AnalysisMode::ProjectionProfile;
         AnalysisSeries projectionSeries;
         projectionSeries.name = QStringLiteral("Gray X");
@@ -1187,7 +1187,7 @@ private slots:
         PlotViewWidget widget;
         widget.resize(640, 360);
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         data.hasXRange = true;
         data.minX = 0.0;
@@ -1198,7 +1198,7 @@ private slots:
         series.x = {0.0, 1.0, 2.0};
         series.y = {1.0, 2.0, 3.0};
         data.series.push_back(series);
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         widget.show();
         QTest::qWait(10);
 
@@ -1212,7 +1212,7 @@ private slots:
         QVERIFY(!widget.isYRangeClipped(tight));
 
         data.series.front().y = {10.0, 20.0, 30.0};
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         QCOMPARE(*widget.activeSeriesMeans().front(), 20.0);
         QCOMPARE(*widget.activeRangeSummaries(firstTwo.minX, firstTwo.maxX).front().mean(), 15.0);
         QVERIFY(widget.isYRangeClipped(tight)); // same range, new data
@@ -1231,7 +1231,7 @@ private slots:
                      static_cast<std::uint64_t>(index % 3 + 1));
         }
 
-        AnalysisData projection;
+        AnalysisDataset projection;
         projection.mode = AnalysisMode::ProjectionProfile;
         AnalysisSeries horizontal;
         horizontal.role = AnalysisSeriesRole::ProjectionX;
@@ -1242,7 +1242,7 @@ private slots:
         vertical.x = {0.0, 1.0};
         vertical.y = {100.0, 300.0};
         projection.series = {horizontal, vertical};
-        widget.setAnalysisData(projection);
+        widget.setAnalysisDataset(projection);
         QCOMPARE(*widget.activeSeriesMeans().front(), 2.0);
         widget.setProjectionAxis(Qt::Vertical);
         QCOMPARE(*widget.activeSeriesMeans().front(), 200.0);

@@ -92,8 +92,8 @@ endif()
 find_package(Qt6 6.4 REQUIRED COMPONENTS Gui)
 
 add_library(GraphicsEngineAnalysisCore STATIC
-    src/engine/analysis/AnalysisCompatibilityAdapter.cpp
-    src/engine/analysis/AnalysisCompatibilityAdapter.h
+    src/engine/analysis/AnalysisResultFactory.cpp
+    src/engine/analysis/AnalysisResultFactory.h
     src/engine/analysis/AnalysisResult.h
     src/engine/analysis/AnalysisResultStore.cpp
     src/engine/analysis/AnalysisResultStore.h
@@ -103,7 +103,6 @@ add_library(GraphicsEngineAnalysisCore STATIC
     src/engine/analysis/HistogramBinPlanner.h
     src/engine/analysis/MeasurementSnapshot.cpp
     src/engine/analysis/MeasurementSnapshot.h
-    src/engine/analysis/PlotDataset.h
 )
 add_library(GraphicsEngine::AnalysisCore ALIAS GraphicsEngineAnalysisCore)
 # This static archive is linked into the shared GraphicsEngine library.
@@ -230,18 +229,17 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/io/GraphicsFileIOUtilities.h
     src/engine/io/GraphicsFileIOUtilities.cpp
     src/engine/io/GraphicsInputFileLoader.h
-    src/engine/analysis/AnalysisDataBuilder.cpp
-    src/engine/analysis/AnalysisDataBuilder.h
+    src/engine/analysis/AnalysisCalculator.cpp
+    src/engine/analysis/AnalysisCalculator.h
     src/engine/analysis/AnalysisSourceResolver.cpp
     src/engine/analysis/AnalysisSourceResolver.h
-    src/engine/analysis/AnalysisCompatibilityAdapter.h
+    src/engine/analysis/AnalysisResultFactory.h
     src/engine/analysis/AnalysisPanelManager.cpp
     src/engine/analysis/AnalysisPanelManager.h
     src/engine/analysis/AnalysisResult.h
     src/engine/analysis/AnalysisResultStore.h
     src/engine/analysis/AnalysisTypes.h
     src/engine/analysis/MeasurementSnapshot.h
-    src/engine/analysis/PlotDataset.h
     src/graphics/data/GraphicsData.h
     src/graphics/data/MeasurementField.h
     src/graphics/data/GraphicsRainbowRange.h

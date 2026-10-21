@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Publish one immutable analysis dataset for plots, Measure rows and queries; remove the duplicated compatibility/plot payload, legacy Statistics mode and migration adapters. Share source/mode dispatch, field identity, rectangle sampling and accepted row timestamps.
+- Derive active scene state and renderer color snapshots from their single authorities. Direct renderer color edits now update global display color policy while preserving independent surface/point appearance.
+
 - Derive imported file provenance consistently, including image frame IDs, while retaining TIFF page groups and stored range identities. Share checked TIFF field/scanline/finalization handling across decoded and native writers without changing source precision or compression choices.
 - Share image and scene load-failure assembly while preserving decoder-specific error codes, diagnostics and format kinds.
 - Share calibrated depth-frame construction between PGM/PNM and PNG import, preserving decoder row order, source bit width, raw values and invalid-sample behavior.

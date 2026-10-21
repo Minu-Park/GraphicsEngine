@@ -55,7 +55,7 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
         && left.sampleKind == right.sampleKind && left.bitsPerSample == right.bitsPerSample;
 }
 
-[[nodiscard]] bool hasOnlyEmptyHistogramStatistics(const AnalysisData& data)
+[[nodiscard]] bool hasOnlyEmptyHistogramStatistics(const AnalysisDataset& data)
 {
     return data.series.isEmpty() && !data.statistics.isEmpty()
         && std::all_of(data.statistics.cbegin(), data.statistics.cend(),
@@ -63,8 +63,8 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
                        { return statistic.count == 0; });
 }
 
-[[nodiscard]] bool sameHistogramFields(const AnalysisData& left,
-                                       const AnalysisData& right)
+[[nodiscard]] bool sameHistogramFields(const AnalysisDataset& left,
+                                       const AnalysisDataset& right)
 {
     if (left.mode != AnalysisMode::Histogram || right.mode != AnalysisMode::Histogram
         || (left.series.isEmpty() && !hasOnlyEmptyHistogramStatistics(left))
@@ -113,8 +113,8 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
     return true;
 }
 
-[[nodiscard]] bool sameHistogramDomain(const AnalysisData& left,
-                                       const AnalysisData& right)
+[[nodiscard]] bool sameHistogramDomain(const AnalysisDataset& left,
+                                       const AnalysisDataset& right)
 {
     return left.mode == AnalysisMode::Histogram && right.mode == AnalysisMode::Histogram
         && left.region.key() == right.region.key()
@@ -690,7 +690,7 @@ void PlotViewWidget::setLiveControlState(const bool live, const bool available)
     m_liveToggle->setEnabled(available);
 }
 
-void PlotViewWidget::setAnalysisData(const AnalysisData& analysisData)
+void PlotViewWidget::setAnalysisDataset(const AnalysisDataset& analysisData)
 {
     const bool preserveHistogramSelections = sameHistogramDomain(m_sourceData, analysisData);
     const std::optional<double> previousPinnedInspectX = m_pinnedInspectX;
@@ -733,12 +733,12 @@ void PlotViewWidget::setAnalysisData(const AnalysisData& analysisData)
     update();
 }
 
-AnalysisData PlotViewWidget::analysisData() const
+AnalysisDataset PlotViewWidget::analysisData() const
 {
     return m_sourceData;
 }
 
-void PlotViewWidget::refreshAnalysisData(const AnalysisData& analysisData)
+void PlotViewWidget::refreshAnalysisDataset(const AnalysisDataset& analysisData)
 {
     bool sameDomain = m_sourceData.mode == analysisData.mode
         && m_sourceData.region.key() == analysisData.region.key()
@@ -766,7 +766,7 @@ void PlotViewWidget::refreshAnalysisData(const AnalysisData& analysisData)
     {
         m_viewRangeActive = false;
         m_manualYRangeActive = false;
-        setAnalysisData(analysisData);
+        setAnalysisDataset(analysisData);
         return;
     }
     m_sourceData = analysisData;

@@ -6,7 +6,7 @@
  */
 
 #include "engine/analysis/AnalysisTypes.h"
-#include "engine/analysis/PlotDataset.h"
+
 
 #include <QDateTime>
 #include <QString>
@@ -39,8 +39,8 @@ enum class AnalysisErrorCode
 /**
  * @brief Counts the source samples considered by one analysis operation.
  *
- * @note exact=false is used by the temporary legacy adapter when counts are
- *       inferred from already-rendered series rather than native samples.
+ * @note exact=false means source observation counts are unavailable. Rendered
+ *       series are not used to infer source observations.
  */
 struct AnalysisSampleCounts
 {
@@ -81,8 +81,8 @@ struct AnalysisSourceIdentity
  * @brief Published analysis output with explicit lifecycle state.
  *
  * Once wrapped in a shared_ptr<const AnalysisResult>, the result and its
- * source metadata are not mutated. compatibilityData is a temporary bridge
- * for the existing PlotViewWidget and StatisticsTableWidget API.
+ * source metadata are not mutated. The dataset is the single payload shared by
+ * plot, Measure table, result retention and external query consumers.
  */
 struct AnalysisResult
 {
@@ -99,8 +99,7 @@ struct AnalysisResult
     QString algorithmVersion;
     AnalysisSourceIdentity source;
     AnalysisSampleCounts sampleCounts;
-    std::shared_ptr<const PlotDataset> plotDataset;
-    std::shared_ptr<const AnalysisData> compatibilityData;
+    std::shared_ptr<const AnalysisDataset> dataset;
 
     /**
      * @brief Returns whether the result may be rendered as a completed analysis.
@@ -108,7 +107,7 @@ struct AnalysisResult
      */
     [[nodiscard]] bool isReady() const noexcept
     {
-        return state == AnalysisResultState::Ready && compatibilityData != nullptr;
+        return state == AnalysisResultState::Ready && dataset != nullptr;
     }
 };
 

@@ -6,7 +6,7 @@
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/backends/NativeImageConversion.h"
 #include "engine/backends/ImageHoverSampler.h"
-#include "engine/analysis/AnalysisDataBuilder.h"
+#include "engine/analysis/AnalysisCalculator.h"
 #include <QtEndian>
 #include <cmath>
 #include <cstring>
@@ -1098,7 +1098,7 @@ void GraphicsSceneFileLoaderTests::floatTiffStackKeepsEveryResourceAndMeasuremen
     QVERIFY(GraphicsInputFileLoader::loadImage(path).isNull()); // A singular compatibility view cannot discard a page.
     AnalysisRequest request; request.mode=AnalysisMode::Histogram; request.region.shape=AnalysisRegionShape::Rectangle;
     request.region.center=QPointF(1.5,0.0); request.region.width=4; request.region.height=1;
-    const auto histogram=AnalysisDataBuilder::fromGraphicsImage(image.payload,request);
+    const auto histogram=AnalysisCalculator::fromGraphicsImage(image.payload,request);
     QCOMPARE(histogram.statistics.size(),1); QCOMPARE(histogram.statistics[0].count,std::uint64_t(3));
     QCOMPARE(histogram.statistics[0].total,std::uint64_t(4)); QCOMPARE(histogram.statistics[0].minimum,-199.875);
     QCOMPARE(histogram.statistics[0].maximum,static_cast<double>(1.0e30F));

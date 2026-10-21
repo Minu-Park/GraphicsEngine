@@ -98,12 +98,13 @@ struct ImageColorView
     double scalarMaximum = 1.0;
 };
 
-struct GraphicsSceneState
+/** @brief Transient active-resource references derived from the accepted frame. */
+struct GraphicsFrameView
 {
     std::optional<GraphicsImage> nativeImage;
     /** Aliases the active range resource inside the engine's current frame; never a copy. */
     std::shared_ptr<const RangeFrame> rangeFrame;
-    std::optional<GraphicsFrameMetadata> frameMetadata;
+
 
     [[nodiscard]] bool hasValidImage() const noexcept
     {

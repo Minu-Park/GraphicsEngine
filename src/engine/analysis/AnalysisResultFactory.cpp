@@ -1,4 +1,4 @@
-#include "AnalysisCompatibilityAdapter.h"
+#include "AnalysisResultFactory.h"
 
 #include <QDateTime>
 
@@ -9,32 +9,7 @@
 
 namespace
 {
-constexpr auto kLegacyAdapterVersion = "legacy-analysis-adapter-1";
-
-/** @brief Collects the descriptor IDs represented by one compatibility result. */
-[[nodiscard]] QVector<QString> fieldIdsFor(const AnalysisData& data)
-{
-    QVector<QString> ids;
-    const auto append = [&ids](const MeasurementFieldDescriptor& field)
-    {
-        if (!field.id.empty())
-        {
-            ids.push_back(QString::fromStdString(field.id));
-        }
-    };
-    append(data.xField);
-    append(data.projectionYField);
-    append(data.yField);
-    for (const AnalysisSeries& series : data.series)
-    {
-        append(series.field);
-    }
-    for (const AnalysisStatistics& statistic : data.statistics)
-    {
-        append(statistic.field);
-    }
-    return ids;
-}
+constexpr auto kAlgorithmVersion = "analysis-core-1";
 
 /** @brief Adds two sample counts without wrapping at the unsigned limit. */
 [[nodiscard]] std::uint64_t saturatingAdd(const std::uint64_t left, const std::uint64_t right)
@@ -47,11 +22,11 @@ constexpr auto kLegacyAdapterVersion = "legacy-analysis-adapter-1";
 }
 
 /**
- * @brief Checks whether legacy output contains at least one valid result value.
- * @param data Legacy analysis output to inspect.
+ * @brief Checks whether analysis output contains at least one valid result value.
+ * @param data Canonical analysis output to inspect.
  * @return True when a scalar row or finite plotted pair is available.
  */
-[[nodiscard]] bool hasRequiredPayload(const AnalysisData& data) noexcept
+[[nodiscard]] bool hasRequiredPayload(const AnalysisDataset& data) noexcept
 {
     if (isMeasurementMode(data.mode))
     {
@@ -88,8 +63,8 @@ constexpr auto kLegacyAdapterVersion = "legacy-analysis-adapter-1";
 }
 }
 
-AnalysisResult AnalysisCompatibilityAdapter::fromLegacy(
-    AnalysisData data,
+AnalysisResult AnalysisResultFactory::fromDataset(
+    AnalysisDataset data,
     const AnalysisRequest& request,
     const MeasurementSnapshot& snapshot,
     const std::optional<QUuid>& parentResultId)
@@ -99,12 +74,13 @@ AnalysisResult AnalysisCompatibilityAdapter::fromLegacy(
     result.title = data.title;
     result.mode = data.mode;
     result.region = data.region;
-    result.compatibilityData = std::make_shared<const AnalysisData>(std::move(data));
-    result.source.fieldIds = fieldIdsFor(*result.compatibilityData);
-    result.plotDataset = toPlotDataset(*result.compatibilityData);
-    populateSampleCounts(*result.compatibilityData, result.sampleCounts);
+    if (!data.resultTime.isValid()) data.resultTime = QDateTime::currentDateTime();
+    result.dataset = std::make_shared<const AnalysisDataset>(std::move(data));
+    result.source.fieldIds = analysisFieldIds(*result.dataset);
 
-    if (!hasRequiredPayload(*result.compatibilityData))
+    populateSampleCounts(*result.dataset, result.sampleCounts);
+
+    if (!hasRequiredPayload(*result.dataset))
     {
         result.state = AnalysisResultState::Empty;
         result.errorCode = AnalysisErrorCode::NoValidSamples;
@@ -128,7 +104,7 @@ AnalysisResult AnalysisCompatibilityAdapter::fromLegacy(
     return result;
 }
 
-AnalysisResult AnalysisCompatibilityAdapter::empty(
+AnalysisResult AnalysisResultFactory::empty(
     const AnalysisRequest& request,
     const std::optional<MeasurementSnapshot>& snapshot,
     const QString& diagnostic)
@@ -140,7 +116,7 @@ AnalysisResult AnalysisCompatibilityAdapter::empty(
     return result;
 }
 
-AnalysisResult AnalysisCompatibilityAdapter::error(
+AnalysisResult AnalysisResultFactory::error(
     const AnalysisRequest& request,
     const std::optional<MeasurementSnapshot>& snapshot,
     const AnalysisErrorCode errorCode,
@@ -153,7 +129,7 @@ AnalysisResult AnalysisCompatibilityAdapter::error(
     return result;
 }
 
-AnalysisResult AnalysisCompatibilityAdapter::cancelled(
+AnalysisResult AnalysisResultFactory::cancelled(
     const AnalysisRequest& request,
     const std::optional<MeasurementSnapshot>& snapshot,
     const QString& diagnostic)
@@ -165,45 +141,7 @@ AnalysisResult AnalysisCompatibilityAdapter::cancelled(
     return result;
 }
 
-std::shared_ptr<const PlotDataset> AnalysisCompatibilityAdapter::toPlotDataset(
-    const AnalysisData& data)
-{
-    auto dataset = std::make_shared<PlotDataset>();
-    dataset->mode = data.mode;
-    dataset->xLabel = data.xLabel;
-    dataset->yLabel = data.yLabel;
-    dataset->xField = data.xField;
-    dataset->projectionYField = data.projectionYField;
-    dataset->yField = data.yField;
-    dataset->kind = data.mode == AnalysisMode::Histogram
-        ? PlotDatasetKind::Histogram
-        : (isMeasurementMode(data.mode) ? PlotDatasetKind::Statistics : PlotDatasetKind::XY);
-
-    for (int index = 0; index < data.series.size(); ++index)
-    {
-        const AnalysisSeries& sourceSeries = data.series[index];
-        PlotDatasetSeries series;
-        series.id = QStringLiteral("series-%1").arg(index + 1);
-        series.label = sourceSeries.name;
-        series.field = sourceSeries.field;
-        series.role = sourceSeries.role;
-        series.x = sourceSeries.x;
-        series.y = sourceSeries.y;
-        series.binEdges = sourceSeries.binEdges;
-        series.binCounts = sourceSeries.binCounts;
-        series.sampleCounts = sourceSeries.sampleCounts;
-        series.totalSampleCounts = sourceSeries.totalSampleCounts;
-        series.hasExactBins = sourceSeries.hasExactBins;
-        series.hasIntegralSourceValues = sourceSeries.hasIntegralSourceValues;
-        series.hasDiscreteUnitBins = sourceSeries.hasDiscreteUnitBins;
-        series.hasObservedDomain = sourceSeries.hasObservedDomain;
-        dataset->series.push_back(std::move(series));
-    }
-
-    return dataset;
-}
-
-AnalysisResult AnalysisCompatibilityAdapter::baseResult(
+AnalysisResult AnalysisResultFactory::baseResult(
     const AnalysisRequest& request,
     const std::optional<MeasurementSnapshot>& snapshot)
 {
@@ -213,7 +151,7 @@ AnalysisResult AnalysisCompatibilityAdapter::baseResult(
     result.request = request;
     result.region = request.region;
     result.title = QStringLiteral("Analysis");
-    result.algorithmVersion = QString::fromLatin1(kLegacyAdapterVersion);
+    result.algorithmVersion = QString::fromLatin1(kAlgorithmVersion);
     if (snapshot.has_value())
     {
         result.source.sourceId = snapshot->sourceId;
@@ -229,8 +167,8 @@ AnalysisResult AnalysisCompatibilityAdapter::baseResult(
     return result;
 }
 
-void AnalysisCompatibilityAdapter::populateSampleCounts(
-    const AnalysisData& data,
+void AnalysisResultFactory::populateSampleCounts(
+    const AnalysisDataset& data,
     AnalysisSampleCounts& counts)
 {
     if (data.hasExactSourceSampleCounts)
@@ -259,34 +197,4 @@ void AnalysisCompatibilityAdapter::populateSampleCounts(
         return;
     }
 
-    // Legacy series do not carry source validity masks. Preserve explicit
-    // projection/bin weights when available and classify finite pairs rather
-    // than counting NaN gaps as valid measurements.
-    for (const AnalysisSeries& series : data.series)
-    {
-        const int pairCount = std::min(series.x.size(), series.y.size());
-        const bool hasSampleWeights = series.sampleCounts.size() == pairCount;
-        const bool hasBinCounts = series.hasExactBins
-            && series.binCounts.size() == pairCount;
-        for (int index = 0; index < pairCount; ++index)
-        {
-            const std::uint64_t weight = hasSampleWeights
-                ? series.sampleCounts[index]
-                : (hasBinCounts ? series.binCounts[index] : 1U);
-            if (weight == 0U)
-            {
-                continue;
-            }
-
-            counts.total = saturatingAdd(counts.total, weight);
-            if (std::isfinite(series.x[index]) && std::isfinite(series.y[index]))
-            {
-                counts.valid = saturatingAdd(counts.valid, weight);
-            }
-            else
-            {
-                counts.invalid = saturatingAdd(counts.invalid, weight);
-            }
-        }
-    }
 }

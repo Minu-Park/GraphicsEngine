@@ -7,7 +7,7 @@
  * @brief Displays scalar Measure results in a table widget.
  *
  * Lightweight native Qt table view for count/min/max/mean/stddev values
- * calculated by AnalysisDataBuilder.
+ * calculated by AnalysisCalculator.
  */
 
 #include "engine/analysis/AnalysisTypes.h"
@@ -30,13 +30,13 @@ public:
      * @brief Replaces the single-entry view with one analysis result.
      * @param data Analysis result whose statistics should be displayed.
      */
-    void setAnalysisData(const AnalysisData& data);
+    void setAnalysisDataset(const AnalysisDataset& data);
     /**
      * @brief Replaces the shared table contents with entries from all analysis tools.
      * @param entries Measurement-bearing analysis results to display.
      * @param activeRegionKey Region that should remain the active analysis target.
      */
-    void setEntries(const QVector<AnalysisData>& entries,
+    void setEntries(const QVector<AnalysisDataset>& entries,
                     const AnalysisRegionKey& activeRegionKey = {});
     /** @brief Enables the opt-in Live column without changing default table layouts. */
     void setLiveControlsVisible(bool visible);
@@ -101,8 +101,8 @@ private:
     QTableWidget* m_table = nullptr;
     QAction* m_clearAction = nullptr;
     QAction* m_deleteAction = nullptr;
-    QVector<AnalysisData> m_sourceEntries;
-    QVector<AnalysisData> m_displayEntries;
+    QVector<AnalysisDataset> m_sourceEntries;
+    QVector<AnalysisDataset> m_displayEntries;
     AnalysisRegionKey m_activeRegionKey;
     GraphicsLengthDisplayUnit m_lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
     int m_defaultRowHeight = 0;
