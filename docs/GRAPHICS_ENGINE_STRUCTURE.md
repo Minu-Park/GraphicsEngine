@@ -249,6 +249,13 @@ in raster meaning. Format recognition is suffix-based and does not guarantee
 successful decoding or runtime plugin availability. Payload parsing and import
 calibration remain in their owning loaders.
 
+PGM/PNM parsing and PNG decoding pass scalar accessors and source-width metadata
+to one internal depth-frame builder in `GraphicsSceneFileLoader`. The builder
+owns calibrated values, validity, optional raw retention, field descriptors and
+frame assembly. Each decoder retains its row order and format checks; shared
+calibration validation stays at the decoder's existing error boundary. PNG is
+sampled directly from its VTK image without an additional raw-value array.
+
 `GraphicsInputFileLoader` owns neutral image decoding. `GraphicsSceneFileLoader`
 returns owned `GraphicsFrame` values for native scene, range, depth, point-cloud,
 and mesh files; third-party format compatibility lives under

@@ -242,6 +242,89 @@ bool readPgmToken(QFile& file, QByteArray& token)
     return true;
 }
 
+/** @brief Checks calibration before allocating the common depth-frame buffers. */
+bool validDepthImportOptions(const DepthRasterImportOptions& options)
+{
+    return std::isfinite(options.xPitchMm) && std::isfinite(options.yPitchMm)
+        && std::isfinite(options.zScaleMmPerUnit) && std::isfinite(options.zOffsetMm)
+        && options.xPitchMm > 0.0 && options.yPitchMm > 0.0;
+}
+
+/** @brief Reports the shared calibration failure without changing decoder error ordering. */
+GraphicsFrameFileLoadResult invalidDepthImportOptions()
+{
+    return failure(GraphicsSceneFileError::InvalidData,
+                   QStringLiteral("Depth import scale and pitch values must be finite and positive where required."),
+                   GraphicsSceneFileKind::DepthRaster);
+}
+
+/**
+ * @brief Builds calibrated depth and validity from decoder-owned scalar samples.
+ * @details Dimensions and options are already validated. The decoder supplies its
+ *          existing row order and declared width; no additional raw sample buffer is made.
+ */
+template <typename SampleAt>
+GraphicsFrameFileLoadResult buildDepthRaster(const QString& filePath,
+                                            const int width, const int height,
+                                            const std::uint8_t rangeBits, const bool retainRaw,
+                                            const DepthRasterImportOptions& options,
+                                            const SampleAt& sampleAt)
+{
+    const std::size_t sampleCount = static_cast<std::size_t>(width)
+        * static_cast<std::size_t>(height);
+    RangeFrame frame;
+    frame.width = width;
+    frame.height = height;
+    frame.xScale = options.xPitchMm;
+    frame.yScale = options.yPitchMm;
+    frame.zScale = 1.0;
+    frame.zOffset = 0.0;
+    frame.zValues.resize(sampleCount, std::numeric_limits<float>::quiet_NaN());
+    frame.validMask.resize(sampleCount, 0U);
+    frame.rangeBits = rangeBits;
+    frame.rangeField = {
+        "file.depth", "Depth", "mm",
+        MeasurementValueDomain::Calibrated,
+        MeasurementSampleKind::GridSample,
+        rangeBits};
+    if (retainRaw) frame.rangeRaw.resize(sampleCount, 0U);
+    frame.sensorType = "Depth raster";
+    frame.frameId = QFileInfo(filePath).baseName().toStdString();
+    for (int y = 0; y < height; ++y)
+    {
+        for (int x = 0; x < width; ++x)
+        {
+            const std::size_t index = static_cast<std::size_t>(y)
+                * static_cast<std::size_t>(width) + static_cast<std::size_t>(x);
+            const double raw = sampleAt(x, y);
+            if (!std::isfinite(raw)
+                || (options.hasInvalidRawValue && raw == options.invalidRawValue))
+            {
+                continue;
+            }
+            const double value = raw * options.zScaleMmPerUnit + options.zOffsetMm;
+            if (!std::isfinite(value)
+                || value < static_cast<double>(std::numeric_limits<float>::lowest())
+                || value > static_cast<double>(std::numeric_limits<float>::max()))
+            {
+                continue;
+            }
+            frame.zValues[index] = static_cast<float>(value);
+            frame.validMask[index] = 1U;
+            if (retainRaw)
+            {
+                frame.rangeRaw[index] = static_cast<std::uint16_t>(std::clamp(
+                    raw, 0.0, static_cast<double>((std::numeric_limits<std::uint16_t>::max)())));
+            }
+        }
+    }
+    GraphicsFrameFileLoadResult result;
+    result.kind = GraphicsSceneFileKind::DepthRaster;
+    result.frame.addRange("range", std::move(frame), "Range");
+    setFrameMetadata(result.frame, filePath);
+    return result;
+}
+
 GraphicsFrameFileLoadResult loadPgmRaster(
     const QString& filePath,
     const DepthRasterImportOptions& options)
@@ -337,59 +420,17 @@ GraphicsFrameFileLoadResult loadPgmRaster(
         }
     }
 
-    if (!std::isfinite(options.xPitchMm) || !std::isfinite(options.yPitchMm)
-        || !std::isfinite(options.zScaleMmPerUnit) || !std::isfinite(options.zOffsetMm)
-        || options.xPitchMm <= 0.0 || options.yPitchMm <= 0.0)
+    if (!validDepthImportOptions(options))
     {
-        return failure(GraphicsSceneFileError::InvalidData,
-                        QStringLiteral("Depth import scale and pitch values must be finite and positive where required."),
-                        GraphicsSceneFileKind::DepthRaster);
+        return invalidDepthImportOptions();
     }
 
-    RangeFrame frame;
-    frame.width = width;
-    frame.height = height;
-    frame.xScale = options.xPitchMm;
-    frame.yScale = options.yPitchMm;
-    frame.zScale = 1.0;
-    frame.zOffset = 0.0;
-    frame.zValues.resize(sampleCount, std::numeric_limits<float>::quiet_NaN());
-    frame.validMask.resize(sampleCount, 0U);
-    frame.rangeBits = maximum > 255 ? 16U : 8U;
-    frame.rangeField = {
-        "file.depth",
-        "Depth",
-        "mm",
-        MeasurementValueDomain::Calibrated,
-        MeasurementSampleKind::GridSample,
-        frame.rangeBits};
-    frame.rangeRaw.resize(sampleCount, 0U);
-    frame.sensorType = "Depth raster";
-    frame.frameId = QFileInfo(filePath).baseName().toStdString();
-    for (std::size_t index = 0; index < sampleCount; ++index)
+    return buildDepthRaster(filePath, width, height, maximum > 255 ? 16U : 8U, true, options,
+                           [&rawValues, width](const int x, const int y)
     {
-        const double raw = rawValues[index];
-        if (options.hasInvalidRawValue && raw == options.invalidRawValue)
-        {
-            continue;
-        }
-        const double value = raw * options.zScaleMmPerUnit + options.zOffsetMm;
-        if (!std::isfinite(value)
-            || value < static_cast<double>(std::numeric_limits<float>::lowest())
-            || value > static_cast<double>(std::numeric_limits<float>::max()))
-        {
-            continue;
-        }
-        frame.zValues[index] = static_cast<float>(value);
-        frame.validMask[index] = 1U;
-        frame.rangeRaw[index] = static_cast<std::uint16_t>(raw);
-    }
-
-    GraphicsFrameFileLoadResult result;
-    result.kind = GraphicsSceneFileKind::DepthRaster;
-    result.frame.addRange("range", std::move(frame), "Range");
-    setFrameMetadata(result.frame, filePath);
-    return result;
+        return rawValues[static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
+                         + static_cast<std::size_t>(x)];
+    });
 }
 
 std::uint8_t bitsForScalarType(const int scalarType) noexcept
@@ -419,13 +460,9 @@ GraphicsFrameFileLoadResult loadDepthRaster(
         return loadPgmRaster(filePath, options);
     }
 
-    if (!std::isfinite(options.xPitchMm) || !std::isfinite(options.yPitchMm)
-        || !std::isfinite(options.zScaleMmPerUnit) || !std::isfinite(options.zOffsetMm)
-        || options.xPitchMm <= 0.0 || options.yPitchMm <= 0.0)
+    if (!validDepthImportOptions(options))
     {
-        return failure(GraphicsSceneFileError::InvalidData,
-                        QStringLiteral("Depth import scale and pitch values must be finite and positive where required."),
-                        GraphicsSceneFileKind::DepthRaster);
+        return invalidDepthImportOptions();
     }
 
     // Only PNG reaches this path; PGM/PNM is parsed above and TIFF remains image input.
@@ -462,71 +499,14 @@ GraphicsFrameFileLoadResult loadDepthRaster(
                         GraphicsSceneFileKind::DepthRaster);
     }
 
-    const int width = dimensions[0];
-    const int height = dimensions[1];
-    const std::size_t sampleCount = static_cast<std::size_t>(width)
-        * static_cast<std::size_t>(height);
-    RangeFrame frame;
-    frame.width = width;
-    frame.height = height;
-    frame.xScale = options.xPitchMm;
-    frame.yScale = options.yPitchMm;
-    frame.zScale = 1.0;
-    frame.zOffset = 0.0;
-    frame.zValues.resize(sampleCount, std::numeric_limits<float>::quiet_NaN());
-    frame.validMask.resize(sampleCount, 0U);
-    frame.sensorType = "Depth raster";
-    frame.frameId = QFileInfo(filePath).baseName().toStdString();
-    frame.rangeBits = bitsForScalarType(image->GetScalarType());
-    frame.rangeField = {
-        "file.depth",
-        "Depth",
-        "mm",
-        MeasurementValueDomain::Calibrated,
-        MeasurementSampleKind::GridSample,
-        frame.rangeBits};
-    if (image->GetScalarType() == VTK_UNSIGNED_CHAR
-        || image->GetScalarType() == VTK_UNSIGNED_SHORT)
+    const bool retainRaw = image->GetScalarType() == VTK_UNSIGNED_CHAR
+        || image->GetScalarType() == VTK_UNSIGNED_SHORT;
+    return buildDepthRaster(filePath, dimensions[0], dimensions[1],
+                           bitsForScalarType(image->GetScalarType()), retainRaw, options,
+                           [image](const int x, const int y)
     {
-        frame.rangeRaw.resize(sampleCount, 0U);
-    }
-
-    for (int y = 0; y < height; ++y)
-    {
-        for (int x = 0; x < width; ++x)
-        {
-            const std::size_t index = static_cast<std::size_t>(y)
-                * static_cast<std::size_t>(width) + static_cast<std::size_t>(x);
-            const double raw = image->GetScalarComponentAsDouble(x, y, 0, 0);
-            if (!std::isfinite(raw)
-                || (options.hasInvalidRawValue && raw == options.invalidRawValue))
-            {
-                continue;
-            }
-            const double value = raw * options.zScaleMmPerUnit + options.zOffsetMm;
-            if (!std::isfinite(value)
-                || value < static_cast<double>(std::numeric_limits<float>::lowest())
-                || value > static_cast<double>(std::numeric_limits<float>::max()))
-            {
-                continue;
-            }
-            frame.zValues[index] = static_cast<float>(value);
-            frame.validMask[index] = 1U;
-            if (!frame.rangeRaw.empty())
-            {
-                frame.rangeRaw[index] = static_cast<std::uint16_t>(std::clamp(
-                    raw,
-                    0.0,
-                    static_cast<double>((std::numeric_limits<std::uint16_t>::max)())));
-            }
-        }
-    }
-
-    GraphicsFrameFileLoadResult result;
-    result.kind = GraphicsSceneFileKind::DepthRaster;
-    result.frame.addRange("range", std::move(frame), "Range");
-    setFrameMetadata(result.frame, filePath);
-    return result;
+        return image->GetScalarComponentAsDouble(x, y, 0, 0);
+    });
 }
 }
 
