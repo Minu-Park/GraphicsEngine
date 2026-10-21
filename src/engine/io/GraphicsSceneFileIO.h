@@ -59,7 +59,11 @@ struct SaveResult
                                  const QString& filePath,
                                  std::optional<GraphicsDisplayMode> displayMode = std::nullopt);
 
-/** Writes a point cloud or surface as VTK XML PolyData. */
+/**
+ * @brief Writes a point cloud or surface as VTK XML PolyData.
+ * @details Prefers an available mesh outside PointCloud3D. If triangulation
+ *          is unavailable, including in Surface3D, exports valid points.
+ */
 [[nodiscard]] SaveResult saveVtp(const GraphicsFrame& frame,
                                  const QString& filePath,
                                  std::optional<GraphicsDisplayMode> displayMode = std::nullopt);

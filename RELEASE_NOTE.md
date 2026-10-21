@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Export sparse Surface3D ranges without triangles as VTP point clouds, matching the available Save option and preserving coordinates, RGB and auxiliary fields. Reject geometry exports without valid points.
 - Keep range-only PLY exports as point clouds in 2D/default modes and retain point-cloud fallback for sparse Surface3D ranges without triangles. Explicit PointCloud3D selection still takes precedence over a mesh.
 - Provide system fonts for Windows offscreen tests when no explicit font directory is set at CMake configure time, keeping layout metrics consistent with real fonts.
 - Clarify that BT.601 Gray is an analysis field; image display keeps its source color model. Remove the unreachable Gray display branch and unused external-polydata render entrypoints while retaining exact scalar-image values and color-policy changes.
