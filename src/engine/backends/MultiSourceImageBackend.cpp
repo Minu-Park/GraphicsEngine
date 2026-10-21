@@ -454,6 +454,7 @@ void MultiSourceImageBackend::setRangeFrame(std::shared_ptr<const RangeFrame> sh
 
 void MultiSourceImageBackend::setRangeDisplayOptions(const RangeImageDisplayOptions& options)
 {
+    if (m_rangeDisplayOptions == options) return;
     m_rangeDisplayOptions = options;
     for (SourceEntry& entry : m_sources)
     {
@@ -621,19 +622,21 @@ bool MultiSourceImageBackend::fitSamplingDisplayed() const noexcept
     return activeBackend()->fitSamplingDisplayed();
 }
 
-QImage MultiSourceImageBackend::analysisSourceImage() const
+QImage MultiSourceImageBackend::analysisSourceImage()
 {
+    if (!m_presentationEnabled) applyLatestPayload(*activeEntry(), true);
     return activeBackend()->analysisSourceImage();
 }
 
 std::optional<GraphicsImage> MultiSourceImageBackend::analysisSourceNativeImage() const
 {
-    return activeBackend()->analysisSourceNativeImage();
+    return activeEntry()->latestNativeImage;
 }
 
 std::optional<RangeFrameChannel> MultiSourceImageBackend::analysisRangeChannel() const noexcept
 {
-    return activeBackend()->analysisRangeChannel();
+    const auto* entry = activeEntry();
+    return entry->latestRangeFrame ? std::optional<RangeFrameChannel>(entry->latestRangeChannel) : std::nullopt;
 }
 
 qreal MultiSourceImageBackend::zoomPercent() const noexcept
@@ -819,8 +822,9 @@ bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
         || entry.backend->hasDisplayableImage();
 }
 
-void MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry)
+void MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool force)
 {
+    if (!m_presentationEnabled && !force) return;
     if (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
     {
         entry.backend->setImage(*entry.latestNativeImage, entry.latestSourcePixelText);
@@ -840,8 +844,20 @@ void MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry)
     }
 }
 
+void MultiSourceImageBackend::setPresentationEnabled(const bool enabled)
+{
+    if (m_presentationEnabled == enabled) return;
+    m_presentationEnabled = enabled;
+    if (enabled)
+    {
+        for (auto& entry : m_sources) entry.presentationDirty = true;
+        schedulePresentation();
+    }
+}
+
 void MultiSourceImageBackend::schedulePresentation()
 {
+    if (!m_presentationEnabled) return;
     if (!m_displayOptions.limitToMonitorRefresh)
     {
         presentPendingImages();
@@ -855,6 +871,12 @@ void MultiSourceImageBackend::schedulePresentation()
 
 void MultiSourceImageBackend::presentPendingImages()
 {
+    if (!m_presentationEnabled)
+    {
+        // Preserve timer-delivered completion for work admitted before a mode switch.
+        completePendingPresentations({});
+        return;
+    }
     bool didPresentActiveImage = false;
     QVector<ImageViewBackend*> presentedBackends;
     for (SourceEntry& entry : m_sources)

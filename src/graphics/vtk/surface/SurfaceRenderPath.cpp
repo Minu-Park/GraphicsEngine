@@ -240,6 +240,7 @@ void SurfaceRenderPath::clear()
 
 void SurfaceRenderPath::setRenderOptions(const SurfaceRenderOptions& options)
 {
+    if (m_renderOptions == options) return;
     const bool scalarPolicyChanged = m_renderOptions.scalarRangeMode != options.scalarRangeMode
         || m_renderOptions.rainbowRanges != options.rainbowRanges
         || m_renderOptions.colorMode != options.colorMode
@@ -251,9 +252,9 @@ void SurfaceRenderPath::setRenderOptions(const SurfaceRenderOptions& options)
         resetScalarRangeState();
     }
 
-    refreshLookupTable();
+    if (scalarPolicyChanged) refreshLookupTable();
     applyActorOptions();
-    refreshColorMapping();
+    if (scalarPolicyChanged) refreshColorMapping();
 }
 
 void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)

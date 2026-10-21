@@ -73,6 +73,13 @@ struct ColorMappingSettings : GraphicsColorOptions
     RainbowRangeSet rainbowRanges;
 };
 
+/** @brief Compares effective scalar/color policy without renderer state. */
+[[nodiscard]] inline bool operator==(const ColorMappingSettings& a, const ColorMappingSettings& b) noexcept
+{
+    return a.colorMode == b.colorMode && a.scalarSource == b.scalarSource
+        && a.scalarRangeMode == b.scalarRangeMode && a.rainbowRanges == b.rainbowRanges;
+}
+
 inline constexpr std::array<double, 3> kInvalidDataColor{0.0, 0.0, 0.0};
 
 [[nodiscard]] inline bool isColorModeAvailable(const ColorMappingSettings& settings,
@@ -235,3 +242,20 @@ struct RangeImageDisplayOptions : ColorMappingSettings
         scalarSource = ScalarFieldSource::Height;
     }
 };
+
+/** @brief Compares surface appearance and the inherited color policy. */
+[[nodiscard]] inline bool operator==(const SurfaceRenderOptions& a, const SurfaceRenderOptions& b) noexcept
+{
+    return static_cast<const ColorMappingSettings&>(a) == static_cast<const ColorMappingSettings&>(b)
+        && a.shadingMode == b.shadingMode && a.edgeColor == b.edgeColor && a.opacity == b.opacity
+        && a.showEdges == b.showEdges && a.wireframe == b.wireframe && a.backfaceCulling == b.backfaceCulling;
+}
+
+/** @brief Compares point appearance, coordinate presentation, and color policy. */
+[[nodiscard]] inline bool operator==(const PointCloudRenderOptions& a, const PointCloudRenderOptions& b) noexcept
+{
+    return static_cast<const ColorMappingSettings&>(a) == static_cast<const ColorMappingSettings&>(b)
+        && a.pointSize == b.pointSize && a.opacity == b.opacity
+        && a.renderPointsAsSpheres == b.renderPointsAsSpheres && a.lighting == b.lighting
+        && a.recenterCoordinates == b.recenterCoordinates;
+}

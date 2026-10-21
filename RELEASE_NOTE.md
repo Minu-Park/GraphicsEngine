@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Merge nested display updates before applying backend inputs and publishing mode changes. Suspend hidden 2D conversion while preserving current export/source data and named-source Surface cadence.
+- Apply settings as one snapshot, skip unchanged render policies, and preserve FirstFrame ranges across unrelated appearance changes.
+
+- Share surface input resolution between mode availability and rendering; retain selected image surfaces across named-source frames, source switches, and temporary format fallbacks.
+
 - Sample native Bayer interpolation test pixels in source coordinates so HiDPI tile raster scaling preserves CFA phase assertions.
 
 - Expose the display-mode menu as EngineModeMenu so consumer themes can retain mode icons without radio indicators.

@@ -140,6 +140,7 @@ void PointCloudRenderPath::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
 
 void PointCloudRenderPath::setRenderOptions(const PointCloudRenderOptions& options)
 {
+    if (m_renderOptions == options) return;
     const bool scalarPolicyChanged = m_renderOptions.scalarRangeMode != options.scalarRangeMode
         || m_renderOptions.rainbowRanges != options.rainbowRanges
         || m_renderOptions.colorMode != options.colorMode
@@ -154,9 +155,9 @@ void PointCloudRenderPath::setRenderOptions(const PointCloudRenderOptions& optio
     {
         applyCoordinateRecentering();
     }
-    refreshLookupTable();
+    if (scalarPolicyChanged) refreshLookupTable();
     applyActorOptions();
-    refreshColorMapping();
+    if (scalarPolicyChanged) refreshColorMapping();
 }
 
 bool PointCloudRenderPath::hasData() const noexcept

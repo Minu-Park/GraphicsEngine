@@ -298,10 +298,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
                    const PointCloudRenderOptions& pointCloudOptions)
             {
                 const GraphicsDisplayOptions appliedDisplayOptions = displayOptions;
-                setDisplayOptions(displayOptions);
-                setRangeDisplayOptions(rangeOptions);
-                setSurfaceRenderOptions(surfaceOptions);
-                setPointCloudRenderOptions(pointCloudOptions);
+                applySettings(displayOptions, rangeOptions, surfaceOptions, pointCloudOptions);
                 emit displayOptionsApplied(appliedDisplayOptions);
             });
 
@@ -342,6 +339,8 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             &GraphicsEngine::clearAnalysisResults);
     connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this](const QString& sourceId)
     {
+        beginDisplayUpdate();
+        const auto update = qScopeGuard([this] { endDisplayUpdate(); });
         if (m_namedImagePreviewActive)
         {
             const auto sourceFrame = m_sourceFrames.constFind(sourceId);
@@ -349,31 +348,26 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             {
                 m_currentFrame = *sourceFrame;
                 m_sceneState.frameMetadata = m_currentFrame->metadata;
-                m_sceneState.nativeImage = m_currentFrame->images.front().payload;
-                m_activeFrameResourceId = QString::fromStdString(
-                    m_currentFrame->images.front().descriptor.id);
-                m_activeImageResourceId = m_activeFrameResourceId;
+                activateFrameResource(QString::fromStdString(
+                    m_currentFrame->images.front().descriptor.id));
+                reconcileDisplayState();
             }
             m_cachedFpsText.clear();
             m_lastFpsRefreshMs = -1;
             m_pointerStatusText.clear();
-            updateModeActions();
-            refreshStatusBar();
             refreshLiveAnalysisAvailability();
             return;
         }
         // Image surfaces expose the same image tabs; other 3D modes keep their selection.
         const bool imageSurface = m_displayMode == GraphicsDisplayMode::Surface3D
-            && m_surfaceDisplaySource == SurfaceDisplaySource::ScalarImage;
+            && resolveSurfaceDisplaySource() == SurfaceDisplaySource::ScalarImage;
         if (m_displayMode != GraphicsDisplayMode::Image2D
             && m_displayMode != GraphicsDisplayMode::Range2D && !imageSurface) return;
         if (m_activeFrameResourceId != sourceId)
         {
             activateFrameResource(sourceId);
             if (imageSurface) {
-                applyDisplayModeFallback();
-                applyVisibleBackendPayload();
-                rebuildToolBar();
+                reconcileDisplayState();
             }
         }
         m_cachedFpsText.clear();
@@ -602,9 +596,6 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
                 m_hasStandaloneSurfaceGeometryData = success && kind == VtkViewBackend::GeometryFileKind::Surface;
                 m_hasStandalonePointCloudGeometryData = success && kind == VtkViewBackend::GeometryFileKind::PointCloud;
                 m_pointCloudData.reset();
-                m_surfaceDisplaySource = m_hasStandaloneSurfaceGeometryData
-                    ? SurfaceDisplaySource::StandaloneGeometry
-                    : SurfaceDisplaySource::None;
                 m_pointCloudPointCount = m_hasStandalonePointCloudGeometryData
                     ? static_cast<std::size_t>(pointCount)
                     : 0U;
@@ -1178,6 +1169,8 @@ std::shared_ptr<GraphicsFrame> GraphicsEngine::makeSourceRoot(const QString& sou
 
 bool GraphicsEngine::setActiveFrameResource(const QString& resourceId)
 {
+    beginDisplayUpdate();
+    const auto update = qScopeGuard([this] { endDisplayUpdate(); });
     const std::string id = resourceId.toStdString();
     const auto matches = [&id](const auto& resource) { return resource.descriptor.id == id; };
     const bool isImage = std::any_of(m_currentFrame->images.begin(), m_currentFrame->images.end(), matches);
@@ -1198,7 +1191,7 @@ bool GraphicsEngine::setActiveFrameResource(const QString& resourceId)
     (void)setDisplayModeInternal(resourceMode, true);
     if (!modeChanged)
     {
-        applyVisibleBackendPayload();
+        requestDisplayRefresh(false, false);
     }
     updateModeActions();
     refreshStatusBar();
@@ -1375,7 +1368,6 @@ void GraphicsEngine::applyPreviewSourceRoot(const QString& sourceId, const QStri
                                            std::shared_ptr<GraphicsFrame> acceptedRoot)
 {
     const auto& frame = *acceptedRoot;
-    const auto previousMode = m_displayMode;
     if (!m_namedImagePreviewActive)
     {
         resetScenePayload();
@@ -1385,14 +1377,13 @@ void GraphicsEngine::applyPreviewSourceRoot(const QString& sourceId, const QStri
     const auto diagnosticFinish = qScopeGuard([this, &diagnosticTimer] {
         if (diagnosticTimer.isValid()) m_diagnosticApply.add(diagnosticTimer.nsecsElapsed() / 1000);
     });
+    beginDisplayUpdate();
+    const auto update = qScopeGuard([this] { endDisplayUpdate(); });
 
-    m_displayMode = GraphicsDisplayMode::Image2D;
-    m_displayModePreference = m_displayMode;
     m_namedImagePreviewActive = true;
     m_sourceFrames.insert(sourceId.trimmed(), acceptedRoot);
     m_imageBackend->setRangeSourcesVisible(false);
     m_imageBackend->setSourceControlsAllowed(true);
-    m_stackedLayout->setCurrentWidget(m_imageBackend);
     const QString registeredTitle = m_registeredSourceTitles.value(sourceId.trimmed(), sourceTitle);
     m_imageBackend->setImage(frame.images.front().payload, sourceId, registeredTitle);
     noteViewInput(sourceId.trimmed());
@@ -1401,16 +1392,8 @@ void GraphicsEngine::applyPreviewSourceRoot(const QString& sourceId, const QStri
     {
         m_currentFrame = acceptedRoot;
         m_sceneState.frameMetadata = frame.metadata;
-        m_sceneState.nativeImage = frame.images.front().payload;
-        m_activeFrameResourceId = QString::fromStdString(frame.images.front().descriptor.id);
-        m_activeImageResourceId = m_activeFrameResourceId;
-    }
-    rebuildToolBar();
-    updateModeActions();
-    refreshStatusBar();
-    if (previousMode != m_displayMode)
-    {
-        emit displayModeChanged(m_displayMode);
+        activateFrameResource(QString::fromStdString(frame.images.front().descriptor.id));
+        reconcileDisplayState();
     }
     refreshLiveAnalysisForSource(sourceId.trimmed());
 }
@@ -1530,12 +1513,6 @@ void GraphicsEngine::activateFrameResource(const QString& resourceId)
         ? m_surfaceMeshData->xyz.size() / 3U : 0U;
     m_surfaceMeshTriangleCount = m_surfaceMeshData != nullptr
         ? m_surfaceMeshData->triangles.size() / 3U : 0U;
-    m_surfaceDisplaySource = m_surfaceMeshData != nullptr
-        ? SurfaceDisplaySource::SurfaceMesh
-        : (m_sceneState.rangeFrame != nullptr
-            ? SurfaceDisplaySource::RangeFrame
-            : (m_sceneState.canDeriveImageSurface()
-                ? SurfaceDisplaySource::ScalarImage : SurfaceDisplaySource::None));
 }
 
 void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
@@ -1545,6 +1522,8 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
     const auto diagnosticFinish = qScopeGuard([this, &diagnosticTimer] {
         if (diagnosticTimer.isValid()) m_diagnosticApply.add(diagnosticTimer.nsecsElapsed() / 1000);
     });
+    beginDisplayUpdate();
+    const auto update = qScopeGuard([this] { endDisplayUpdate(); });
 
     if (!frame.isValid())
     {
@@ -1684,13 +1663,9 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
         if (m_sourceFrameUpdatePrefix.isEmpty() || sourceId.startsWith(m_sourceFrameUpdatePrefix))
             refreshLiveAnalysisForSource(sourceId);
     }
-    noteViewInput((m_displayMode == GraphicsDisplayMode::Image2D
-                   || m_displayMode == GraphicsDisplayMode::Range2D)
-                      ? m_imageBackend->activeSource()
-                      : QString{});
+    noteViewInput(viewInputSourceId());
     const GraphicsDisplayMode modeBeforeFallback = m_displayMode;
-    applyDisplayModeFallback();
-    applyVisibleBackendPayload();
+    reconcileDisplayState(false);
 
     const bool availabilityChanged = previousHasImage != m_sceneState.hasValidImage()
         || previousHasRange != m_sceneState.hasValidRangeFrame()
@@ -1705,7 +1680,7 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
         || rangeChannelAvailabilityChanged
         || modeBeforeFallback != m_displayMode)
     {
-        refreshPresentationChrome();
+        m_displayChromePending = true;
     }
 }
 
@@ -2494,33 +2469,7 @@ bool GraphicsEngine::event(QEvent* event)
 bool GraphicsEngine::setDisplayModeInternal(const GraphicsDisplayMode mode,
                                              const bool rememberPreference)
 {
-    switch (mode)
-    {
-    case GraphicsDisplayMode::Image2D:
-        if (!hasImageDisplayResource())
-        {
-            return false;
-        }
-        break;
-    case GraphicsDisplayMode::Range2D:
-        if (!m_sceneState.hasValidRangeFrame())
-        {
-            return false;
-        }
-        break;
-    case GraphicsDisplayMode::Surface3D:
-        if (!sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D))
-        {
-            return false;
-        }
-        break;
-    case GraphicsDisplayMode::PointCloud3D:
-        if (!hasPointCloudData())
-        {
-            return false;
-        }
-        break;
-    }
+    if (!sceneSupportsDisplayMode(mode)) return false;
 
     if (rememberPreference)
     {
@@ -2532,14 +2481,9 @@ bool GraphicsEngine::setDisplayModeInternal(const GraphicsDisplayMode mode,
         return true;
     }
 
-    const GraphicsDisplayMode previousMode = m_displayMode;
-    m_displayMode = mode;
+    commitDisplayMode(mode);
     setPointerStatusText(QString());
     refreshVisibleBackend();
-    if (previousMode != m_displayMode)
-    {
-        emit displayModeChanged(m_displayMode);
-    }
 
     return true;
 }
@@ -2600,24 +2544,7 @@ void GraphicsEngine::setColorView(const ImageColorView view)
 
 void GraphicsEngine::setDisplayOptions(const GraphicsDisplayOptions& options)
 {
-    if (options.lengthDisplayUnit != m_displayOptions.lengthDisplayUnit)
-        ++m_livePresentationRevision;
-    m_displayOptions = options;
-    logGraphicsDiagnostic("display_settings_applied", {{"fitOnUpdate", options.fitOnUpdate},
-        {"limitToMonitorRefresh", options.limitToMonitorRefresh},
-        {"lengthUnit", static_cast<int>(options.lengthDisplayUnit)},
-        {"colorMode", static_cast<int>(options.colorOptions.colorMode)},
-        {"scalarSource", static_cast<int>(options.colorOptions.scalarSource)},
-        {"rainbowRangeMode", static_cast<int>(options.rainbowRangeMode)}, {"rainbowFirstFrame", options.rainbowRangeFirstFrame}});
-
-    m_imageBackend->setDisplayOptions(options);
-    m_analysisPanelManager->setLengthDisplayUnit(options.lengthDisplayUnit);
-    applyGlobalRainbowRange();
-    m_settingsPanel->setOptions(m_displayOptions,
-                                m_rangeDisplayOptions,
-                                m_surfaceRenderOptions,
-                                m_pointCloudRenderOptions);
-    refreshStatusBar();
+    applySettings(options, m_rangeDisplayOptions, m_surfaceRenderOptions, m_pointCloudRenderOptions);
 }
 
 const GraphicsDisplayOptions& GraphicsEngine::displayOptions() const noexcept
@@ -2681,7 +2608,6 @@ void GraphicsEngine::resetScenePayload()
     m_hasLiveSurfaceMeshData = false;
     m_pointCloudPointCount = 0;
     m_surfaceMeshData.reset();
-    m_surfaceDisplaySource = SurfaceDisplaySource::None;
     m_surfaceInitialView.reset();
     m_pointCloudInitialView.reset();
     m_surfaceMeshPointCount = 0;
@@ -2848,19 +2774,7 @@ void GraphicsEngine::resetView()
 
 void GraphicsEngine::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
 {
-    m_surfaceRenderOptions = options;
-    logGraphicsDiagnostic("surface_settings_applied", {{"shading", static_cast<int>(options.shadingMode)},
-        {"opacity", options.opacity}, {"edges", options.showEdges}, {"wireframe", options.wireframe},
-        {"backfaceCulling", options.backfaceCulling}});
-    applyGlobalRainbowRange();
-    m_settingsPanel->setOptions(m_displayOptions,
-                                m_rangeDisplayOptions,
-                                m_surfaceRenderOptions,
-                                m_pointCloudRenderOptions);
-    if (m_displayMode == GraphicsDisplayMode::Surface3D)
-    {
-        refreshStatusBar();
-    }
+    applySettings(m_displayOptions, m_rangeDisplayOptions, options, m_pointCloudRenderOptions);
 }
 
 const SurfaceRenderOptions& GraphicsEngine::surfaceRenderOptions() const noexcept
@@ -2870,18 +2784,7 @@ const SurfaceRenderOptions& GraphicsEngine::surfaceRenderOptions() const noexcep
 
 void GraphicsEngine::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
 {
-    m_pointCloudRenderOptions = options;
-    logGraphicsDiagnostic("point_cloud_settings_applied", {{"pointSize", options.pointSize},
-        {"opacity", options.opacity}, {"spheres", options.renderPointsAsSpheres}});
-    applyGlobalRainbowRange();
-    m_settingsPanel->setOptions(m_displayOptions,
-                                m_rangeDisplayOptions,
-                                m_surfaceRenderOptions,
-                                m_pointCloudRenderOptions);
-    if (m_displayMode == GraphicsDisplayMode::PointCloud3D)
-    {
-        refreshStatusBar();
-    }
+    applySettings(m_displayOptions, m_rangeDisplayOptions, m_surfaceRenderOptions, options);
 }
 
 const PointCloudRenderOptions& GraphicsEngine::pointCloudRenderOptions() const noexcept
@@ -2891,12 +2794,48 @@ const PointCloudRenderOptions& GraphicsEngine::pointCloudRenderOptions() const n
 
 void GraphicsEngine::setRangeDisplayOptions(const RangeImageDisplayOptions& options)
 {
-    m_rangeDisplayOptions = options;
+    applySettings(m_displayOptions, options, m_surfaceRenderOptions, m_pointCloudRenderOptions);
+}
+
+void GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const RangeImageDisplayOptions& range,
+                                   const SurfaceRenderOptions& surface, const PointCloudRenderOptions& cloud)
+{
+    const auto oldDisplay = m_displayOptions;
+    const auto oldRange = m_rangeDisplayOptions;
+    const auto oldSurface = m_surfaceRenderOptions;
+    const auto oldCloud = m_pointCloudRenderOptions;
+    m_displayOptions = display;
+    m_rangeDisplayOptions = range;
+    m_surfaceRenderOptions = surface;
+    m_pointCloudRenderOptions = cloud;
+    if (m_displayOptions.lengthDisplayUnit != oldDisplay.lengthDisplayUnit)
+    {
+        ++m_livePresentationRevision;
+        m_analysisPanelManager->setLengthDisplayUnit(m_displayOptions.lengthDisplayUnit);
+    }
+    if (!(m_displayOptions == oldDisplay)) m_imageBackend->setDisplayOptions(m_displayOptions);
     applyGlobalRainbowRange();
-    m_settingsPanel->setOptions(m_displayOptions,
-                                m_rangeDisplayOptions,
-                                m_surfaceRenderOptions,
-                                m_pointCloudRenderOptions);
+    if (!(m_displayOptions == oldDisplay))
+        logGraphicsDiagnostic("display_settings_applied", {{"fitOnUpdate", m_displayOptions.fitOnUpdate},
+            {"limitToMonitorRefresh", m_displayOptions.limitToMonitorRefresh},
+            {"lengthUnit", static_cast<int>(m_displayOptions.lengthDisplayUnit)},
+            {"colorMode", static_cast<int>(m_displayOptions.colorOptions.colorMode)},
+            {"scalarSource", static_cast<int>(m_displayOptions.colorOptions.scalarSource)},
+            {"rainbowRangeMode", static_cast<int>(m_displayOptions.rainbowRangeMode)},
+            {"rainbowFirstFrame", m_displayOptions.rainbowRangeFirstFrame}});
+    if (!(m_surfaceRenderOptions == oldSurface))
+        logGraphicsDiagnostic("surface_settings_applied", {{"shading", static_cast<int>(m_surfaceRenderOptions.shadingMode)},
+            {"opacity", m_surfaceRenderOptions.opacity}, {"edges", m_surfaceRenderOptions.showEdges},
+            {"wireframe", m_surfaceRenderOptions.wireframe}, {"backfaceCulling", m_surfaceRenderOptions.backfaceCulling}});
+    if (!(m_pointCloudRenderOptions == oldCloud))
+        logGraphicsDiagnostic("point_cloud_settings_applied", {{"pointSize", m_pointCloudRenderOptions.pointSize},
+            {"opacity", m_pointCloudRenderOptions.opacity}, {"spheres", m_pointCloudRenderOptions.renderPointsAsSpheres}});
+    if (!(m_displayOptions == oldDisplay) || !(m_rangeDisplayOptions == oldRange)
+        || !(m_surfaceRenderOptions == oldSurface) || !(m_pointCloudRenderOptions == oldCloud))
+    {
+        m_settingsPanel->setOptions(m_displayOptions, m_rangeDisplayOptions, m_surfaceRenderOptions, m_pointCloudRenderOptions);
+        refreshStatusBar();
+    }
 }
 
 const RangeImageDisplayOptions& GraphicsEngine::rangeDisplayOptions() const noexcept
@@ -2958,12 +2897,87 @@ void GraphicsEngine::applyLightSurfacePolicy()
 
 void GraphicsEngine::refreshVisibleBackend()
 {
-    applyVisibleBackendPayload();
-    refreshPresentationChrome();
+    requestDisplayRefresh(false, true);
+}
+
+void GraphicsEngine::commitDisplayMode(const GraphicsDisplayMode mode)
+{
+    m_displayMode = mode;
+}
+
+void GraphicsEngine::reconcileDisplayState(const bool refreshChrome)
+{
+    requestDisplayRefresh(true, refreshChrome);
+}
+
+void GraphicsEngine::beginDisplayUpdate()
+{
+    ++m_displayUpdateDepth;
+}
+
+void GraphicsEngine::endDisplayUpdate()
+{
+    Q_ASSERT(m_displayUpdateDepth > 0);
+    if (--m_displayUpdateDepth == 0) flushDisplayUpdate();
+}
+
+void GraphicsEngine::requestDisplayRefresh(const bool reconcile, const bool chrome)
+{
+    m_displayPayloadPending = true;
+    m_displayReconcilePending |= reconcile;
+    m_displayChromePending |= chrome;
+    if (m_displayUpdateDepth == 0) flushDisplayUpdate();
+}
+
+void GraphicsEngine::flushDisplayUpdate()
+{
+    if (m_flushingDisplayUpdate || m_displayUpdateDepth != 0) return;
+    m_flushingDisplayUpdate = true;
+    const auto flushing = qScopeGuard([this] { m_flushingDisplayUpdate = false; });
+    while (m_displayPayloadPending || m_displayChromePending || m_displayReconcilePending
+           || m_notifiedDisplayMode != m_displayMode)
+    {
+        const bool reconcile = std::exchange(m_displayReconcilePending, false);
+        const bool payload = std::exchange(m_displayPayloadPending, false);
+        const bool requestedChrome = std::exchange(m_displayChromePending, false);
+        const auto previousMode = m_displayMode;
+        if (reconcile) applyDisplayModeFallback();
+        if (payload) applyVisibleBackendPayload();
+        if (requestedChrome || previousMode != m_displayMode) refreshPresentationChrome();
+        // Source selection can request another pass while backend inputs are applied.
+        if (m_displayPayloadPending || m_displayReconcilePending || m_displayChromePending) continue;
+        if (m_notifiedDisplayMode != m_displayMode)
+        {
+            m_notifiedDisplayMode = m_displayMode;
+            emit displayModeChanged(m_displayMode);
+        }
+    }
+}
+
+GraphicsEngine::SurfaceDisplaySource GraphicsEngine::resolveSurfaceDisplaySource() const noexcept
+{
+    if (hasSurfaceMeshPayload()) return SurfaceDisplaySource::SurfaceMesh;
+    if (m_sceneState.canDeriveSurface()) return SurfaceDisplaySource::RangeFrame;
+    if (m_sceneState.canDeriveImageSurface()) return SurfaceDisplaySource::ScalarImage;
+    if (m_hasStandaloneSurfaceGeometryData) return SurfaceDisplaySource::StandaloneGeometry;
+    return SurfaceDisplaySource::None;
+}
+
+QString GraphicsEngine::activeImagePageId() const
+{
+    return m_namedImagePreviewActive ? m_imageBackend->activeSource() : m_activeImageResourceId;
+}
+
+QString GraphicsEngine::viewInputSourceId() const
+{
+    return m_namedImagePreviewActive || m_displayMode == GraphicsDisplayMode::Image2D
+        || m_displayMode == GraphicsDisplayMode::Range2D ? m_imageBackend->activeSource() : QString{};
 }
 
 void GraphicsEngine::applyVisibleBackendPayload()
 {
+    m_imageBackend->setPresentationEnabled(m_displayMode == GraphicsDisplayMode::Image2D
+                                          || m_displayMode == GraphicsDisplayMode::Range2D);
     if (!m_lastSettingsPanelDisplayMode.has_value()
         || *m_lastSettingsPanelDisplayMode != m_displayMode)
     {
@@ -2988,7 +3002,7 @@ void GraphicsEngine::applyVisibleBackendPayload()
         m_stackedLayout->setCurrentWidget(m_imageBackend);
         if (m_sceneState.hasValidImage() && !m_activeImageResourceId.isEmpty())
         {
-            m_imageBackend->setActiveSource(m_activeImageResourceId);
+            m_imageBackend->setActiveSource(activeImagePageId());
         }
         else if (!hasImageDisplayResource())
         {
@@ -3011,17 +3025,19 @@ void GraphicsEngine::applyVisibleBackendPayload()
         break;
 
     case GraphicsDisplayMode::Surface3D:
-        m_imageBackend->setSourceControlsAllowed(m_surfaceDisplaySource == SurfaceDisplaySource::ScalarImage);
+    {
+        const auto surfaceSource = resolveSurfaceDisplaySource();
+        m_imageBackend->setSourceControlsAllowed(surfaceSource == SurfaceDisplaySource::ScalarImage);
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
-        if (m_surfaceDisplaySource == SurfaceDisplaySource::ScalarImage && m_sceneState.canDeriveImageSurface())
+        if (surfaceSource == SurfaceDisplaySource::ScalarImage)
         {
             m_imageBackend->setRangeSourcesVisible(false);
-            m_imageBackend->setActiveSource(m_activeImageResourceId);
+            m_imageBackend->setActiveSource(activeImagePageId());
             m_vtkBackend->setInitialViewHint(std::nullopt);
             beginVtkRenderTask(tr("Building image surface..."));
             m_vtkBackend->setScalarImage(*m_sceneState.nativeImage);
         }
-        else if (m_surfaceDisplaySource == SurfaceDisplaySource::SurfaceMesh)
+        else if (surfaceSource == SurfaceDisplaySource::SurfaceMesh)
         {
             if (hasSurfaceMeshData(m_surfaceMeshData))
             {
@@ -3033,21 +3049,17 @@ void GraphicsEngine::applyVisibleBackendPayload()
                 m_vtkBackend->clearData();
             }
         }
-        else if (m_sceneState.canDeriveSurface())
+        else if (surfaceSource == SurfaceDisplaySource::RangeFrame)
         {
             m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
             presentSurfaceFromRangeFrame(*m_sceneState.rangeFrame);
         }
-        else if (hasSurfaceMeshData(m_surfaceMeshData))
-        {
-            m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-            presentSurfaceMesh(*m_surfaceMeshData);
-        }
-        else if (!m_hasLiveSurfaceMeshData && !m_hasStandaloneSurfaceGeometryData)
+        else if (surfaceSource == SurfaceDisplaySource::None)
         {
             m_vtkBackend->clearData();
         }
         break;
+    }
 
     case GraphicsDisplayMode::PointCloud3D:
         m_imageBackend->setSourceControlsAllowed(false);
@@ -3138,17 +3150,13 @@ void GraphicsEngine::rebuildToolBar()
         m_displayMode == GraphicsDisplayMode::Image2D
             ? m_imageBackend->sourceLayoutAction()
             : nullptr);
-    refreshToolBarSummary();
 }
 
 void GraphicsEngine::updateModeActions()
 {
     const bool hasImage = hasImageDisplayResource();
     const bool hasRange = m_sceneState.hasValidRangeFrame();
-    const bool hasSurface = m_sceneState.canDeriveSurface()
-        || m_sceneState.canDeriveImageSurface()
-        || m_hasStandaloneSurfaceGeometryData
-        || hasSurfaceMeshPayload();
+    const bool hasSurface = sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D);
     const bool hasPointCloud = hasPointCloudData();
 
     m_chrome->updateModeAvailability(hasImage, hasRange, hasSurface, hasPointCloud);
@@ -3203,10 +3211,7 @@ bool GraphicsEngine::currentDisplayHasPayload() const noexcept
     case GraphicsDisplayMode::Range2D:
         return m_sceneState.hasValidRangeFrame();
     case GraphicsDisplayMode::Surface3D:
-        return m_sceneState.canDeriveSurface()
-            || m_sceneState.canDeriveImageSurface()
-            || m_hasStandaloneSurfaceGeometryData
-            || hasSurfaceMeshPayload();
+        return sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D);
     case GraphicsDisplayMode::PointCloud3D:
         return hasPointCloudData();
     }
@@ -3253,10 +3258,7 @@ bool GraphicsEngine::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) co
     case GraphicsDisplayMode::Range2D:
         return m_sceneState.hasValidRangeFrame();
     case GraphicsDisplayMode::Surface3D:
-        return m_sceneState.canDeriveSurface()
-            || m_sceneState.canDeriveImageSurface()
-            || m_hasStandaloneSurfaceGeometryData
-            || hasSurfaceMeshPayload();
+        return resolveSurfaceDisplaySource() != SurfaceDisplaySource::None;
     case GraphicsDisplayMode::PointCloud3D:
         return hasPointCloudData();
     }
@@ -3273,8 +3275,7 @@ void GraphicsEngine::applyDisplayModeFallback()
         const auto preferred = *m_displayModePreference;
         if (m_displayMode != preferred)
         {
-            m_displayMode = preferred;
-            emit displayModeChanged(preferred);
+            commitDisplayMode(preferred);
         }
         return;
     }
@@ -3294,14 +3295,10 @@ void GraphicsEngine::applyDisplayModeFallback()
     {
         if (sceneSupportsDisplayMode(candidate))
         {
-            m_displayMode = candidate;
+            commitDisplayMode(candidate);
             qWarning() << "GraphicsEngine selected the first available display mode after the current mode became unavailable."
                        << "previous=" << static_cast<int>(previousMode)
                        << "selected=" << static_cast<int>(candidate);
-            if (previousMode != candidate)
-            {
-                emit displayModeChanged(candidate);
-            }
             return;
         }
     }
@@ -3363,7 +3360,7 @@ QString GraphicsEngine::statusSummaryText() const
             .arg(m_sceneState.rangeFrame->height);
     }
     if (m_displayMode == GraphicsDisplayMode::Surface3D
-        && m_surfaceDisplaySource == SurfaceDisplaySource::SurfaceMesh
+        && resolveSurfaceDisplaySource() == SurfaceDisplaySource::SurfaceMesh
         && hasSurfaceMeshPayload())
     {
         return tr("%1 pts / %2 tris")
@@ -3377,7 +3374,7 @@ QString GraphicsEngine::statusSummaryText() const
 QString GraphicsEngine::colorViewText() const
 {
     if (m_displayMode == GraphicsDisplayMode::Surface3D
-        && m_surfaceDisplaySource == SurfaceDisplaySource::ScalarImage) {
+        && resolveSurfaceDisplaySource() == SurfaceDisplaySource::ScalarImage) {
         return tr("Image / %1").arg(m_imageBackend->colorViewText());
     }
     if (m_displayMode == GraphicsDisplayMode::Range2D && m_sceneState.hasValidRangeFrame())
@@ -3436,11 +3433,7 @@ QString GraphicsEngine::fpsText()
     }
 
     const qint64 nowMs = m_frameRateTimer.elapsed();
-    // Must match the key chosen by applyFrame() when it records view input.
-    const QString sourceId = (m_displayMode == GraphicsDisplayMode::Image2D
-                              || m_displayMode == GraphicsDisplayMode::Range2D)
-        ? m_imageBackend->activeSource()
-        : QString();
+    const QString sourceId = viewInputSourceId();
     auto sourceSamples = m_viewRateSamples.find(sourceId);
     if (sourceSamples == m_viewRateSamples.end())
     {
@@ -3482,21 +3475,6 @@ QString GraphicsEngine::fpsText()
     const double fps = frames * 1000.0 / static_cast<double>(durationMs);
     m_cachedFpsText = tr("FPS %1").arg(QString::number(fps, 'f', 1));
     return m_cachedFpsText;
-}
-
-void GraphicsEngine::refreshToolBarSummary()
-{
-    QString summaryText;
-    if (m_displayMode == GraphicsDisplayMode::Image2D || m_displayMode == GraphicsDisplayMode::Range2D)
-    {
-        summaryText = m_imageBackend->statusSummary();
-    }
-    else
-    {
-        summaryText = statusSummaryText();
-    }
-
-    m_chrome->setToolbarSummary(displayModeText(), summaryText);
 }
 
 void GraphicsEngine::setPointerStatusText(const QString& text)
