@@ -8,6 +8,12 @@
 
 ## Configure, Build, and Test
 
+On Windows, CTest supplies the system Fonts directory to Qt's offscreen plugin when
+`QT_QPA_FONTDIR` was not explicitly set at configure time. Without discoverable fonts,
+Qt 6.12 can use incorrect text metrics and report spurious horizontal-scroll failures.
+An explicit `QT_QPA_FONTDIR` remains under the runner's control. This affects only the
+test environment; native application font selection is unchanged.
+
 The #11/#12 regression set is `GraphicsEngineImageViewBackendRoiTests`,
 `GraphicsEngineFrameRoutingTests`, and `GraphicsEngineVtkViewWidgetTests`.
 Pixel-cell cases verify source codes/Range units, missing samples, zoom thresholds,

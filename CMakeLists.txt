@@ -437,9 +437,16 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
 
     function(graphicsengine_set_test_runtime test_name)
+        set(test_environment "QT_QPA_PLATFORM=offscreen")
+        # Qt's Windows offscreen plugin does not discover system fonts itself.
+        # Preserve an explicit font directory supplied by the test runner.
+        if(WIN32 AND NOT DEFINED ENV{QT_QPA_FONTDIR} AND IS_DIRECTORY "$ENV{WINDIR}/Fonts")
+            file(TO_CMAKE_PATH "$ENV{WINDIR}/Fonts" test_font_directory)
+            list(APPEND test_environment "QT_QPA_FONTDIR=${test_font_directory}")
+        endif()
         set_tests_properties(${test_name}
             PROPERTIES
-                ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+                ENVIRONMENT "${test_environment}"
                 ENVIRONMENT_MODIFICATION
                     "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:VTK::CommonCore>"
         )
