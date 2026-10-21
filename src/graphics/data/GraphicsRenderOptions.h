@@ -202,6 +202,7 @@ enum class SurfaceShadingMode
     Phong
 };
 
+/** @brief Stores surface geometry/style independently of shared color mapping. */
 struct SurfaceAppearance
 {
     SurfaceShadingMode shadingMode = SurfaceShadingMode::Phong;
@@ -215,6 +216,7 @@ struct SurfaceAppearance
 /** @brief Combines independent surface appearance with the consumer color policy. */
 struct SurfaceRenderOptions : ColorMappingSettings, SurfaceAppearance {};
 
+/** @brief Stores point appearance independently of shared color mapping. */
 struct PointCloudAppearance
 {
     double pointSize = 1.0;

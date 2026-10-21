@@ -244,12 +244,13 @@ struct AnalysisStatistics
     std::uint64_t total = 0;
 };
 
+/** @brief Owns canonical series, Measure metrics and provenance for immutable publication. */
 struct AnalysisDataset
 {
     AnalysisMode mode = AnalysisMode::LineProfile;
     QString title;
     // Local time when a result was accepted for presentation. This is used by
-    // retained Statistics rows and may remain invalid for other analysis data.
+    // retained Measure rows and may remain invalid for other analysis data.
     QDateTime resultTime;
     QString xLabel;
     QString yLabel;
