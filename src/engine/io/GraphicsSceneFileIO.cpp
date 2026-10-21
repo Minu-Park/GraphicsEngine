@@ -1325,7 +1325,10 @@ SaveResult saveVtp(const GraphicsFrame& frame,
                    const std::optional<GraphicsDisplayMode> displayMode)
 {
     const auto mesh = surfaceForExport(frame, displayMode);
-    const auto cloud = pointCloudForExport(frame, displayMode);
+    // The Save offer accepts ranges with valid points even when no triangles
+    // can be formed. Retain those points when the preferred mesh is absent.
+    const auto cloud = mesh.has_value() ? std::optional<PointCloudData>{}
+        : pointCloudForExport(frame, GraphicsDisplayMode::PointCloud3D);
     if (!mesh.has_value() && !cloud.has_value())
     {
         return failure(QStringLiteral("No exportable 3D geometry is available."));

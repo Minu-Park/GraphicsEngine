@@ -163,7 +163,9 @@ private slots:
     void plyAndVtpExportSameDisplayGeometry();
     void plyRangeExportRetainsPointFallback_data();
     void plyRangeExportRetainsPointFallback();
-    void plyRejectsRangeWithoutFinitePoints();
+    void vtpRangeExportFallsBackToPoints_data();
+    void vtpRangeExportFallsBackToPoints();
+    void geometryExportsRejectRangeWithoutFinitePoints();
     void rejectsUnsupportedFile();
     void downsampledRangeCsvKeepsUniformGrid();
     void rejectsTruncatedGraphicsFrame();
@@ -761,7 +763,65 @@ void GraphicsSceneFileLoaderTests::plyRangeExportRetainsPointFallback()
     }
 }
 
-void GraphicsSceneFileLoaderTests::plyRejectsRangeWithoutFinitePoints()
+void GraphicsSceneFileLoaderTests::vtpRangeExportFallsBackToPoints_data()
+{
+    plyRangeExportRetainsPointFallback_data();
+}
+
+void GraphicsSceneFileLoaderTests::vtpRangeExportFallsBackToPoints()
+{
+    QFETCH(int, mode);
+    QFETCH(bool, sparse);
+    RangeFrame range = makeRange();
+    range.rgb = {10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120};
+    range.intensity = {1.25F, 2.5F, 3.75F, 5.0F};
+    range.confidence = {0.1F, 0.2F, 0.3F, 0.4F};
+    range.intensityValidMask = {1U, 1U, 1U, 0U};
+    if (sparse) range.validMask = {1U, 0U, 0U, 1U};
+    const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(range);
+    QCOMPARE(mesh.has_value(), !sparse);
+    const PointCloudData points = RangeFrameGeometryBuilder::buildPointCloud(range);
+    QVERIFY(points.isValid());
+    GraphicsFrame frame;
+    frame.addRange("range", range, "Range");
+    const auto displayMode = mode < 0 ? std::optional<GraphicsDisplayMode>{}
+                                     : std::optional<GraphicsDisplayMode>{GraphicsDisplayMode(mode)};
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::saveVtp(
+        frame, directory.filePath(QStringLiteral("range.vtp")), displayMode);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath);
+    QVERIFY(loaded.succeeded());
+    if (!sparse && displayMode != GraphicsDisplayMode::PointCloud3D)
+    {
+        QCOMPARE(loaded.kind, GraphicsSceneFileKind::SurfaceMesh);
+        const auto& actual = loaded.frame.surfaces.front().payload;
+        QVERIFY(actual.xyz == mesh->xyz);
+        QVERIFY(actual.triangles == mesh->triangles);
+        QVERIFY(actual.rgb == mesh->rgb);
+    }
+    else
+    {
+        QCOMPARE(loaded.kind, GraphicsSceneFileKind::PointCloud);
+        const auto& actual = loaded.frame.pointClouds.front().payload;
+        QVERIFY(actual.xyz == points.xyz);
+        QVERIFY(actual.rgb == points.rgb);
+        QCOMPARE(actual.scalarFields.size(), points.scalarFields.size());
+        for (std::size_t field = 0; field < points.scalarFields.size(); ++field)
+        {
+            QCOMPARE(actual.scalarFields[field].name, points.scalarFields[field].name);
+            const auto& expected = points.scalarFields[field].values;
+            const auto& values = actual.scalarFields[field].values;
+            QCOMPARE(values.size(), expected.size());
+            for (std::size_t sample = 0; sample < expected.size(); ++sample)
+                if (std::isnan(expected[sample])) QVERIFY(std::isnan(values[sample]));
+                else QCOMPARE(values[sample], expected[sample]);
+        }
+    }
+}
+
+void GraphicsSceneFileLoaderTests::geometryExportsRejectRangeWithoutFinitePoints()
 {
     RangeFrame range = makeRange();
     range.validMask = {0U, 0U, 0U, 0U};
@@ -772,6 +832,9 @@ void GraphicsSceneFileLoaderTests::plyRejectsRangeWithoutFinitePoints()
     const auto saved = GraphicsSceneFileIO::savePly(
         frame, directory.filePath(QStringLiteral("empty-range.ply")), GraphicsDisplayMode::Surface3D);
     QVERIFY(!saved.success);
+    const auto vtp = GraphicsSceneFileIO::saveVtp(
+        frame, directory.filePath(QStringLiteral("empty-range.vtp")), GraphicsDisplayMode::Surface3D);
+    QVERIFY(!vtp.success);
 }
 
 void GraphicsSceneFileLoaderTests::rejectsUnsupportedFile()
