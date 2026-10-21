@@ -23,6 +23,7 @@
 #include <QtTest/QtTest>
 
 #include <array>
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -221,6 +222,112 @@ private slots:
             QCOMPARE(loaded.frame.images.size(), std::size_t(1));
             QCOMPARE(loaded.frame.images.front().payload.pixelFormat, GraphicsImagePixelFormat::Mono32Float);
             QCOMPARE(graphicsImageScalarAt(loaded.frame.images.front().payload, 0, 0), -3.0);
+        }
+    }
+
+    void depthRasterConstructionKeepsSampleContracts_data()
+    {
+        QTest::addColumn<QByteArray>("encoding");
+        QTest::addColumn<int>("bits");
+        for (const QByteArray& encoding : {QByteArray("P2"), QByteArray("P5"), QByteArray("PNG")})
+            for (const int bits : {8, 16})
+                QTest::newRow(qPrintable(QString::fromLatin1(encoding) + QString::number(bits))) << encoding << bits;
+    }
+
+    void depthRasterConstructionKeepsSampleContracts()
+    {
+        QFETCH(QByteArray, encoding);
+        QFETCH(int, bits);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(encoding == "PNG" ? QStringLiteral("depth.png") : QStringLiteral("depth.pgm"));
+        std::vector<std::uint16_t> samples = bits == 8
+            ? std::vector<std::uint16_t>{0, 7, 31, 127, 200, 255}
+            : std::vector<std::uint16_t>{0, 7, 255, 256, 32768, 65535};
+        if (encoding == "PNG")
+        {
+            QImage image(3, 2, bits == 8 ? QImage::Format_Grayscale8 : QImage::Format_Grayscale16);
+            for (int y = 0; y < 2; ++y)
+                for (int x = 0; x < 3; ++x)
+                    if (bits == 8) image.scanLine(y)[x] = static_cast<uchar>(samples[y * 3 + x]);
+                    else reinterpret_cast<std::uint16_t*>(image.scanLine(y))[x] = samples[y * 3 + x];
+            QVERIFY(image.save(path, "PNG"));
+            // VTK PNG input keeps its lower-left row order; PGM retains file row order.
+            std::rotate(samples.begin(), samples.begin() + 3, samples.end());
+        }
+        else
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QByteArray bytes = encoding + "\n3 2\n" + (bits == 8 ? "255\n" : "65535\n");
+            for (const auto sample : samples)
+            {
+                if (encoding == "P2") bytes += QByteArray::number(sample) + ' ';
+                else
+                {
+                    if (bits == 16) bytes.append(char(sample >> 8));
+                    bytes.append(char(sample & 0xff));
+                }
+            }
+            QCOMPARE(file.write(bytes), qint64(bytes.size()));
+        }
+        DepthRasterImportOptions options;
+        options.xPitchMm = 0.5;
+        options.yPitchMm = 0.25;
+        options.zScaleMmPerUnit = -0.5;
+        options.zOffsetMm = 2.0;
+        options.hasInvalidRawValue = true;
+        options.invalidRawValue = 7;
+        const auto loaded = GraphicsSceneFileLoader::load(path, options);
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        QVERIFY(loaded.frame.isValid());
+        const auto& range = loaded.frame.ranges.front().payload;
+        QCOMPARE(range.width, 3);
+        QCOMPARE(range.height, 2);
+        QCOMPARE(range.rangeBits, std::uint8_t(bits));
+        QCOMPARE(range.rangeField.id, std::string("file.depth"));
+        QCOMPARE(range.rangeField.unitSymbol, std::string("mm"));
+        QCOMPARE(range.zScale, 1.0);
+        QCOMPARE(range.zOffset, 0.0);
+        QCOMPARE(range.rangeRaw.size(), samples.size());
+        for (std::size_t index = 0; index < samples.size(); ++index)
+        {
+            QCOMPARE(range.validMask[index], std::uint8_t(samples[index] != 7));
+            QCOMPARE(range.rangeRaw[index], samples[index] == 7 ? std::uint16_t(0) : samples[index]);
+            if (samples[index] == 7) QVERIFY(std::isnan(range.zValues[index]));
+            else QCOMPARE(range.zValues[index], float(samples[index] * -0.5 + 2.0));
+        }
+        // A finite calibration can still overflow the stored float sample domain.
+        options.zScaleMmPerUnit = (std::numeric_limits<double>::max)();
+        const auto overflow = GraphicsSceneFileLoader::load(path, options);
+        QVERIFY2(overflow.succeeded(), qPrintable(overflow.diagnostic));
+        const auto& overflowRange = overflow.frame.ranges.front().payload;
+        for (std::size_t index = 0; index < samples.size(); ++index)
+        {
+            QCOMPARE(overflowRange.validMask[index], std::uint8_t(samples[index] == 0));
+            if (samples[index] == 0) QCOMPARE(overflowRange.zValues[index], 2.F);
+            else QVERIFY(std::isnan(overflowRange.zValues[index]));
+        }
+        // Nonfinite calibration and nonpositive pitches are rejected identically.
+        std::vector<DepthRasterImportOptions> invalidOptions;
+        for (const double bad : {0.0, -1.0, std::numeric_limits<double>::infinity(),
+                                 std::numeric_limits<double>::quiet_NaN()})
+        {
+            DepthRasterImportOptions invalid;
+            invalid.xPitchMm = bad; invalidOptions.push_back(invalid);
+            invalid = {}; invalid.yPitchMm = bad; invalidOptions.push_back(invalid);
+            if (!std::isfinite(bad))
+            {
+                invalid = {}; invalid.zScaleMmPerUnit = bad; invalidOptions.push_back(invalid);
+                invalid = {}; invalid.zOffsetMm = bad; invalidOptions.push_back(invalid);
+            }
+        }
+        for (const auto& invalid : invalidOptions)
+        {
+            const auto rejected = GraphicsSceneFileLoader::load(path, invalid);
+            QCOMPARE(rejected.error, GraphicsSceneFileError::InvalidData);
+            QCOMPARE(rejected.kind, GraphicsSceneFileKind::DepthRaster);
+            QVERIFY(!rejected.frame.isValid());
         }
     }
 
