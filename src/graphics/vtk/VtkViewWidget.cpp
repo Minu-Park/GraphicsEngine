@@ -286,8 +286,8 @@ void VtkViewWidget::clearData()
     m_surfacePath.clear();
     m_pointCloudPath.clear();
     m_renderer->RemoveAllViewProps();
-    m_pointPicker->InitializePickList();
     m_activeActorKind = ActiveActorKind::None;
+    syncPickList();
     m_initialCamera = {};
     m_initialViewHint.reset();
     m_pointCloudSource.reset();
@@ -465,15 +465,7 @@ void VtkViewWidget::applyPointCloudData(PointCloudData&& cloud)
 
 vtkPolyData* VtkViewWidget::currentPolyData() const noexcept
 {
-    if (m_pointCloudPath.hasData())
-    {
-        return m_pointCloudPath.polyData();
-    }
-    if (m_surfacePath.hasData())
-    {
-        return m_surfacePath.polyData();
-    }
-    return nullptr;
+    return activePolyData();
 }
 
 QImage VtkViewWidget::captureImage() const
@@ -676,19 +668,8 @@ void VtkViewWidget::setPointInspectionEnabled(const bool enabled)
     }
 
     m_pointInspectionEnabled = enabled;
-    m_pointPicker->InitializePickList();
-    if (enabled)
-    {
-        if (m_activeActorKind == ActiveActorKind::PointCloud && m_pointCloudPath.hasData())
-        {
-            m_pointPicker->AddPickList(m_pointCloudPath.actor());
-        }
-        else if (m_activeActorKind == ActiveActorKind::Surface && m_surfacePath.hasData())
-        {
-            m_pointPicker->AddPickList(m_surfacePath.actor());
-        }
-    }
-    else
+    syncPickList();
+    if (!enabled)
     {
         clearPickInfo();
     }
@@ -812,26 +793,17 @@ void VtkViewWidget::applyActiveActor()
         clearPickInfo();
     }
     m_renderer->RemoveAllViewProps();
-    m_pointPicker->InitializePickList();
+    m_activeActorKind = nextActorKind;
+    syncPickList();
 
     if (nextActorKind == ActiveActorKind::PointCloud)
     {
-        if (m_pointInspectionEnabled)
-        {
-            m_pointPicker->AddPickList(m_pointCloudPath.actor());
-        }
         m_renderer->AddActor(m_pointCloudPath.actor());
     }
     else if (nextActorKind == ActiveActorKind::Surface)
     {
-        if (m_pointInspectionEnabled)
-        {
-            m_pointPicker->AddPickList(m_surfacePath.actor());
-        }
         m_renderer->AddActor(m_surfacePath.actor());
     }
-
-    m_activeActorKind = nextActorKind;
 
     // The projection follows the host's view hint; without a hint the view is
     // perspective. A Surface3D <-> PointCloud3D switch must not silently drop
@@ -841,6 +813,41 @@ void VtkViewWidget::applyActiveActor()
     if (shouldRetainPickMarker && !updatePickMarkerFromActiveData())
     {
         clearPickInfo();
+    }
+}
+
+vtkPolyData* VtkViewWidget::activePolyData() const noexcept
+{
+    if (m_activeActorKind == ActiveActorKind::PointCloud && m_pointCloudPath.hasData())
+    {
+        return m_pointCloudPath.polyData();
+    }
+    if (m_activeActorKind == ActiveActorKind::Surface && m_surfacePath.hasData())
+    {
+        return m_surfacePath.polyData();
+    }
+    // Before the active actor is applied, report the path that has data.
+    if (m_pointCloudPath.hasData())
+    {
+        return m_pointCloudPath.polyData();
+    }
+    return m_surfacePath.hasData() ? m_surfacePath.polyData() : nullptr;
+}
+
+void VtkViewWidget::syncPickList()
+{
+    m_pointPicker->InitializePickList();
+    if (!m_pointInspectionEnabled)
+    {
+        return;
+    }
+    if (m_activeActorKind == ActiveActorKind::PointCloud && m_pointCloudPath.hasData())
+    {
+        m_pointPicker->AddPickList(m_pointCloudPath.actor());
+    }
+    else if (m_activeActorKind == ActiveActorKind::Surface && m_surfacePath.hasData())
+    {
+        m_pointPicker->AddPickList(m_surfacePath.actor());
     }
 }
 
@@ -865,15 +872,7 @@ void VtkViewWidget::updatePickInfo(const QPoint& widgetPosition)
     }
 
     const vtkIdType pointId = m_pointPicker->GetPointId();
-    vtkPolyData* activeData = nullptr;
-    if (m_pointCloudPath.hasData())
-    {
-        activeData = m_pointCloudPath.polyData();
-    }
-    else if (m_surfacePath.hasData())
-    {
-        activeData = m_surfacePath.polyData();
-    }
+    vtkPolyData* activeData = activePolyData();
 
     if (activeData == nullptr || pointId < 0 || pointId >= activeData->GetNumberOfPoints())
     {
@@ -1002,15 +1001,7 @@ bool VtkViewWidget::updatePickMarkerFromActiveData()
         return false;
     }
 
-    vtkPolyData* activeData = nullptr;
-    if (m_activeActorKind == ActiveActorKind::PointCloud && m_pointCloudPath.hasData())
-    {
-        activeData = m_pointCloudPath.polyData();
-    }
-    else if (m_activeActorKind == ActiveActorKind::Surface && m_surfacePath.hasData())
-    {
-        activeData = m_surfacePath.polyData();
-    }
+    vtkPolyData* activeData = activePolyData();
 
     if (activeData == nullptr)
     {

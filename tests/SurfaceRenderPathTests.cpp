@@ -630,6 +630,60 @@ private slots:
         QCOMPARE(mapperRange(path.actor())[1], 3.0);
     }
 
+    // W1.2: a multi-component array is not one scalar field. Both render paths
+    // must fall back to Height instead of one treating it as a scalar.
+    void sharedExternalScalarClassificationRequiresOneComponent()
+    {
+        auto points = vtkSmartPointer<vtkPoints>::New();
+        auto pairs = vtkSmartPointer<vtkFloatArray>::New();
+        pairs->SetName("Pair");
+        pairs->SetNumberOfComponents(2);
+        const double zValues[] = {5.0, 6.0, 7.0, 8.0};
+        for (int index = 0; index < 4; ++index)
+        {
+            points->InsertNextPoint(index, 0.0, zValues[index]);
+            pairs->InsertNextTuple2(100.0 + index, 1000.0 + index);
+        }
+        auto polyData = vtkSmartPointer<vtkPolyData>::New();
+        polyData->SetPoints(points);
+        polyData->GetPointData()->SetScalars(pairs);
+
+        SurfaceRenderOptions surfaceOptions;
+        surfaceOptions.colorMode = ColorMode::Automatic;
+        surfaceOptions.scalarSource = ScalarFieldSource::Scalar;
+        SurfaceRenderPath surface;
+        surface.setRenderOptions(surfaceOptions);
+        surface.setPolyData(polyData);
+
+        PointCloudRenderOptions cloudOptions;
+        cloudOptions.colorMode = ColorMode::Automatic;
+        cloudOptions.scalarSource = ScalarFieldSource::Scalar;
+        PointCloudRenderPath cloud;
+        cloud.setRenderOptions(cloudOptions);
+        cloud.setPolyData(polyData);
+
+        QVERIFY(!isExternalScalarArray(pairs));
+        QCOMPARE(mapperRange(surface.actor())[0], 5.0);
+        QCOMPARE(mapperRange(surface.actor())[1], 8.0);
+        QCOMPARE(mapperRange(cloud.actor())[0], 5.0);
+        QCOMPARE(mapperRange(cloud.actor())[1], 8.0);
+    }
+
+    // W1.3: the Height range is a finite scan, not vtkDataArray::GetRange().
+    void surfaceHeightRangeIgnoresNonFiniteSamples()
+    {
+        SurfaceRenderPath path;
+        RangeFrame frame = makeFrame();
+        frame.zValues[3] = std::numeric_limits<float>::infinity();
+        path.setRangeFrame(frame);
+
+        // Unrenderable samples are already removed from the topology; the
+        // finite scan keeps the applied range on the visible samples only.
+        QCOMPARE(path.polyData()->GetNumberOfPoints(), vtkIdType(3));
+        QCOMPARE(mapperRange(path.actor())[0], 1.0);
+        QCOMPARE(mapperRange(path.actor())[1], 3.0);
+    }
+
     // GE-46: Recenter coordinates switches VTK's vertex-buffer shift/scale.
     // VTK keeps a buffer's last automatic shift/scale after the method is
     // disabled, so each switch must also move owned coordinates to a new array.

@@ -1,5 +1,6 @@
 #include "engine/backends/NativeImageConversion.h"
 
+#include "engine/backends/ImageConversionPolicy.h"
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/NativePixelDecoding.h"
@@ -20,12 +21,6 @@ using namespace NativeImageConversion;
 
 namespace
 {
-
-constexpr std::size_t kLightweightOpenMpPixelThreshold = 1024U * 1024U;
-
-constexpr std::size_t kStandardOpenMpPixelThreshold = 512U * 1024U;
-
-constexpr std::size_t kExpensiveOpenMpPixelThreshold = 256U * 1024U;
 
 [[nodiscard]] bool shouldParallelizeRows(
     const QSize& size,
@@ -64,38 +59,26 @@ namespace NativeImageConversion
 
 /**
  * @brief Returns the mono code width that selects the 16-bit Mono window.
- * @note Only formats decoded into a Grayscale16 container may carry a declared
- *       width above 8 bits. Mono8, Mono32, and Binary decode to Grayscale8, so
- *       their declared width is reported as metadata only and never drives the
- *       16-bit window reader.
+ * @note The decoded container decides whether a width above 8 bits is usable:
+ *       only Mono formats stored wider than 8 and no wider than 16 decode into
+ *       a Grayscale16 image. Mono8 and Binary decode to Grayscale8, and Mono32
+ *       is not a 16-bit container, so their declared widths stay metadata.
  */
 quint8 declaredMonoSourceBitsFor(const GraphicsImage& image) noexcept
 {
-    const bool sixteenBitContainer =
-        image.pixelFormat == GraphicsImagePixelFormat::Mono10Packed
-        || image.pixelFormat == GraphicsImagePixelFormat::Mono12Packed
-        || image.pixelFormat == GraphicsImagePixelFormat::Mono14Packed
-        || image.pixelFormat == GraphicsImagePixelFormat::Mono16;
-    if (sixteenBitContainer
-        && image.declaredMonoSourceBits > 0U
-        && image.declaredMonoSourceBits <= 16U)
+    const GraphicsImagePixelFormatInfo& info =
+        graphicsImagePixelFormatInfo(image.pixelFormat);
+    if (info.family != GraphicsImagePixelFamily::Mono
+        || info.componentBits <= 8U
+        || info.componentBits > 16U)
+    {
+        return 0U;
+    }
+    if (image.declaredMonoSourceBits > 0U && image.declaredMonoSourceBits <= 16U)
     {
         return image.declaredMonoSourceBits;
     }
-
-    switch (image.pixelFormat)
-    {
-    case GraphicsImagePixelFormat::Mono10Packed:
-        return 10U;
-    case GraphicsImagePixelFormat::Mono12Packed:
-        return 12U;
-    case GraphicsImagePixelFormat::Mono14Packed:
-        return 14U;
-    case GraphicsImagePixelFormat::Mono16:
-        return 16U;
-    default:
-        return 0U;
-    }
+    return info.componentBits;
 }
 
 }

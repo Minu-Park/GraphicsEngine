@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Unify image analysis and export policies: BT.601 Gray across decoded 8/16/float and native sources, image-aware PNM capability, shared mono width resolution, finite range scans, and one PLY/VTP display-geometry selection.
+- Share 3D scalar, height and pick helpers between Surface3D and PointCloud3D; remove unreachable standalone geometry loading and duplicated 2D conversion policy while preserving range and presentation behavior.
 - Merge nested display updates, including resource-selection chrome, before applying backend inputs and publishing mode changes. Suspend hidden 2D conversion while preserving current export/source data and named-source Surface cadence.
 - Apply settings as one snapshot, skip unchanged render policies, and preserve FirstFrame ranges across unrelated appearance changes.
 

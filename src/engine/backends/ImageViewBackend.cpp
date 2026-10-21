@@ -111,10 +111,7 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
 
 void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelText)
 {
-    cancelPresentationWaiters();
-    setNativeTileDisplayed(false);
-    m_nativeTilesActive = false;
-    m_tileScheduler.invalidate();
+    cancelPresentationWork();
     m_sourcePixelText = sourcePixelText;
     m_rangeHoverFrame = nullptr;
     clearHoverProvider();
@@ -389,10 +386,7 @@ void ImageViewBackend::setRangeFrame(
 {
     static const RangeFrame kEmptyFrame;
     const RangeFrame& frame = sharedFrame != nullptr ? *sharedFrame : kEmptyFrame;
-    cancelPresentationWaiters();
-    setNativeTileDisplayed(false);
-    m_nativeTilesActive = false;
-    m_tileScheduler.invalidate();
+    cancelPresentationWork();
     m_tileScheduler.forgetDisplayed();
     m_sourcePixelText.clear();
     m_nativeSourceImage.reset();
@@ -512,10 +506,7 @@ void ImageViewBackend::setActiveAnalysisRegion(const std::uint64_t regionId)
 
 void ImageViewBackend::clearData()
 {
-    cancelPresentationWaiters();
-    setNativeTileDisplayed(false);
-    m_nativeTilesActive = false;
-    m_tileScheduler.invalidate();
+    cancelPresentationWork();
     m_tileScheduler.forgetDisplayed();
     m_sourcePixelText.clear();
     m_rangeHoverFrame = nullptr;
@@ -915,4 +906,12 @@ void ImageViewBackend::cancelPresentationWaiters()
 {
     m_fitRefreshTimer->stop();
     drainPresentationCompletions(m_presentationCompletions);
+}
+
+void ImageViewBackend::cancelPresentationWork()
+{
+    cancelPresentationWaiters();
+    setNativeTileDisplayed(false);
+    m_nativeTilesActive = false;
+    m_tileScheduler.invalidate();
 }

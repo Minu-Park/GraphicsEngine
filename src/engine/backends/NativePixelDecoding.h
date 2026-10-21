@@ -173,6 +173,25 @@ struct YcbcrLookup final
 
 inline constexpr quint8 kRgbChannelMask = 0x07;
 
+/**
+ * @brief Converts one full-range YCbCr code triple to RGB bytes.
+ * @param y Luma code in [0, 255].
+ * @param cb Blue-difference chroma code in [0, 255].
+ * @param cr Red-difference chroma code in [0, 255].
+ * @param lookup Precomputed chroma offsets; defaults to the shared table.
+ */
+[[nodiscard]] inline std::array<uchar, 3> ycbcrToRgb(
+    const int y,
+    const int cb,
+    const int cr,
+    const YcbcrLookup& lookup = ycbcrLookup()) noexcept
+{
+    return {
+        clampToByte(y + lookup.redFromCr[cr]),
+        clampToByte(y - ((lookup.greenFromCb[cb] + lookup.greenFromCr[cr] + 128) >> 8)),
+        clampToByte(y + lookup.blueFromCb[cb])};
+}
+
 inline void writeRgb888(
     uchar* pixel,
     const uchar red,
@@ -193,11 +212,8 @@ inline void writeYcbcrPixel(
     const YcbcrLookup& lookup,
     const quint8 rgbMask = kRgbChannelMask)
 {
-    const uchar red = clampToByte(y + lookup.redFromCr[cr]);
-    const uchar green = clampToByte(
-        y - ((lookup.greenFromCb[cb] + lookup.greenFromCr[cr] + 128) >> 8));
-    const uchar blue = clampToByte(y + lookup.blueFromCb[cb]);
-    writeRgb888(destination, red, green, blue, rgbMask);
+    const auto rgb = ycbcrToRgb(y, cb, cr, lookup);
+    writeRgb888(destination, rgb[0], rgb[1], rgb[2], rgbMask);
     destination[3] = 255;
 }
 

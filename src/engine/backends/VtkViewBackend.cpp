@@ -81,20 +81,7 @@ void VtkViewBackend::setScalarImage(const GraphicsImage& image)
 
 void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
 {
-    // Match the rvalue overload: VtkViewWidget throws for an invalid frame,
-    // and an exception must not escape into the Qt event loop.
-    if (!frame.isValid())
-    {
-        clearData();
-        return;
-    }
-
-    // Structured range data enters the 3D backend as a surface reconstruction request.
-    m_widget->setRangeFrame(frame);
-    m_statusIsPointCloud = false;
-    m_statusSummary = tr("%1x%2")
-        .arg(frame.width)
-        .arg(frame.height);
+    setRangeFrame(RangeFrame(frame));
 }
 
 void VtkViewBackend::whenPresented(std::function<void()> completion)

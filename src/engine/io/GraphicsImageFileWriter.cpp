@@ -549,6 +549,16 @@ bool isSupportedExtension(const QString& extension)
     return false;
 }
 
+bool isSupportedExtension(const QString& extension, const QImage& image)
+{
+    const QString normalized = normalizedExtension(extension);
+    if (normalized == QStringLiteral("pnm"))
+    {
+        return hasQtWriter(writerFormatFor(image, normalized));
+    }
+    return isSupportedExtension(normalized);
+}
+
 SaveResult saveImage(const QImage& image, const QString& requestedFilePath)
 {
     SaveResult result;
@@ -566,7 +576,7 @@ SaveResult saveImage(const QImage& image, const QString& requestedFilePath)
     result.filePath = defaultedFilePath(requestedFilePath);
     const QString extension = normalizedExtension(QFileInfo(result.filePath).suffix());
     const QByteArray format = writerFormatFor(image, extension);
-    if (!isSupportedExtension(extension))
+    if (!isSupportedExtension(extension, image))
     {
         result.error = QStringLiteral("Unsupported image extension: .%1.").arg(extension);
         return result;

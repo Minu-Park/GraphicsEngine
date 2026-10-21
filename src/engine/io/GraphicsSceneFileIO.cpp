@@ -1302,34 +1302,13 @@ SaveResult savePly(const GraphicsFrame& frame,
     {
         return failure(QStringLiteral("The destination path is empty."));
     }
-    if (const auto* surface = frame.firstSurface(); surface != nullptr)
+    if (const auto mesh = surfaceForExport(frame, displayMode); mesh.has_value())
     {
-        return saveSurfacePly(surface->payload, filePath);
+        return saveSurfacePly(*mesh, filePath);
     }
-    const auto* range = frame.firstRange();
-    if (displayMode == GraphicsDisplayMode::Surface3D
-        && range != nullptr)
+    if (const auto cloud = pointCloudForExport(frame, displayMode); cloud.has_value())
     {
-        if (const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(range->payload); mesh.has_value())
-        {
-            return saveSurfacePly(*mesh, filePath);
-        }
-    }
-    if (displayMode == GraphicsDisplayMode::PointCloud3D
-        && range != nullptr
-        && !frame.hasPointCloud())
-    {
-        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(range->payload);
-        return savePointCloudPly(cloud, filePath);
-    }
-    if (const auto* cloud = frame.firstPointCloud(); cloud != nullptr)
-    {
-        return savePointCloudPly(cloud->payload, filePath);
-    }
-    if (range != nullptr)
-    {
-        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(range->payload);
-        return savePointCloudPly(cloud, filePath);
+        return savePointCloudPly(*cloud, filePath);
     }
     return failure(QStringLiteral("No exportable 3D geometry is available."));
 }

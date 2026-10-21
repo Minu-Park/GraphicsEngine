@@ -3,6 +3,7 @@
 #include "engine/GraphicsImageScalar.h"
 
 #include "graphics/vtk/VtkScalarColorMapping.h"
+#include "graphics/vtk/VtkHeightScalars.h"
 
 #include <vtkActor.h>
 #include <vtkCellArray.h>
@@ -34,11 +35,6 @@ constexpr std::array<double, 3> kNeutralColor{0.82, 0.82, 0.86};
  * full-core teams per the measured thread policy (D3).
  */
 constexpr std::size_t kParallelSampleThreshold = 65536U;
-
-[[nodiscard]] double clampUnit(const double value) noexcept
-{
-    return std::clamp(value, 0.0, 1.0);
-}
 
 [[nodiscard]] bool isSurfacePointRenderable(const RangeFrame& frame,
                                             const std::size_t index,
@@ -219,7 +215,7 @@ SurfaceRenderPath::SurfaceRenderPath()
     m_data->GetPointData()->SetScalars(m_scalars);
 
     m_lookupTable->SetNumberOfTableValues(256);
-    refreshLookupTable();
+    fillRainbowLookupTable(*m_lookupTable);
 
     m_mapper->SetInputData(m_data);
     m_mapper->ScalarVisibilityOn();
@@ -252,7 +248,7 @@ void SurfaceRenderPath::setRenderOptions(const SurfaceRenderOptions& options)
         resetScalarRangeState();
     }
 
-    if (scalarPolicyChanged) refreshLookupTable();
+    if (scalarPolicyChanged) fillRainbowLookupTable(*m_lookupTable);
     applyActorOptions();
     if (scalarPolicyChanged) refreshColorMapping();
 }
@@ -595,45 +591,6 @@ void SurfaceRenderPath::refreshColorMapping()
     applyRangeColorMapping();
 }
 
-void SurfaceRenderPath::applyUnavailableColorMode()
-{
-    m_mapper->ScalarVisibilityOff();
-    const auto& color = kInvalidDataColor;
-    m_actor->GetProperty()->SetColor(clampUnit(color[0]),
-                                     clampUnit(color[1]),
-                                     clampUnit(color[2]));
-}
-
-void SurfaceRenderPath::applyDirectRgbMode()
-{
-    m_mapper->ScalarVisibilityOn();
-    m_mapper->UseLookupTableScalarRangeOff();
-    m_mapper->SetColorModeToDirectScalars();
-}
-
-void SurfaceRenderPath::refreshLookupTable()
-{
-    if (m_lookupTable == nullptr)
-    {
-        return;
-    }
-
-    // Invalid auxiliary samples are written as NaN and take the shared
-    // invalid-data color.
-    fillRainbowLookupTable(*m_lookupTable);
-}
-
-void SurfaceRenderPath::applyMappedScalarMode(const bool hasValues,
-                                              const double minValue,
-                                              const double maxValue,
-                                              const RainbowRangeKey rangeKey)
-{
-    applyScalarColorMapping(*m_mapper, *m_lookupTable, m_renderOptions.scalarRangeMode,
-                            m_renderOptions.rainbowRanges.at(rangeKey), hasValues,
-                            minValue, maxValue, m_hasPinnedScalarRange);
-}
-
-/** @brief Binds a retained scalar span and applies its finite observed range. */
 void SurfaceRenderPath::bindMappedScalars(const char* name,
                                          const std::vector<float>& values,
                                          const RainbowRangeKey rangeKey)
@@ -645,21 +602,21 @@ void SurfaceRenderPath::bindMappedScalars(const char* name,
     m_data->GetPointData()->SetScalars(m_mappingScalars);
     double range[2]{0.0, 1.0};
     const bool hasValues = scanFiniteRange(values, range[0], range[1]);
-    applyMappedScalarMode(hasValues, range[0], range[1], rangeKey);
+    applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
+                           range[0], range[1], rangeKey, m_hasPinnedScalarRange);
 }
 
 void SurfaceRenderPath::applyExternalColorMapping()
 {
     vtkDataArray* values = m_externalScalars;
-    const bool hasRgb = vtkUnsignedCharArray::SafeDownCast(values) != nullptr
-        && values->GetNumberOfComponents() >= 3;
-    const bool hasScalar = values != nullptr && !hasRgb && values->GetNumberOfComponents() == 1;
+    const bool hasRgb = isExternalRgbArray(values);
+    const bool hasScalar = isExternalScalarArray(values);
     const bool hasHeight = m_data != nullptr && m_data->GetNumberOfPoints() > 0;
     const ResolvedColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
     if (resolved == ResolvedColorSource::Rgb && hasRgb)
     {
         m_data->GetPointData()->SetScalars(values);
-        applyDirectRgbMode();
+        applyDirectRgb(*m_mapper);
         return;
     }
 
@@ -668,7 +625,9 @@ void SurfaceRenderPath::applyExternalColorMapping()
         m_data->GetPointData()->SetScalars(values);
         double range[2]{0.0, 1.0};
         const bool hasValues = scanFiniteRange(values, range[0], range[1]);
-        applyMappedScalarMode(hasValues, range[0], range[1], RainbowRangeKey::Scalar);
+        applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
+                               range[0], range[1], RainbowRangeKey::Scalar,
+                               m_hasPinnedScalarRange);
         return;
     }
 
@@ -678,22 +637,19 @@ void SurfaceRenderPath::applyExternalColorMapping()
             m_data->GetPointData()->SetScalars(values);
             double range[2]{0.0, 1.0};
             const bool hasValues = scanFiniteRange(values, range[0], range[1]);
-            applyMappedScalarMode(hasValues, range[0], range[1], RainbowRangeKey::Height);
+            applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
+                                   range[0], range[1], RainbowRangeKey::Height,
+                                   m_hasPinnedScalarRange);
             return;
         }
         m_meshHeightScalars.resize(static_cast<std::size_t>(m_data->GetNumberOfPoints()));
-        double point[3]{};
-        for (vtkIdType pointId = 0; pointId < m_data->GetNumberOfPoints(); ++pointId)
-        {
-            m_data->GetPoint(pointId, point);
-            m_meshHeightScalars[static_cast<std::size_t>(pointId)] = static_cast<float>(point[2]);
-        }
+        fillHeightFromPolyData(*m_data, m_meshHeightScalars);
 
         bindMappedScalars("Height", m_meshHeightScalars, RainbowRangeKey::Height);
         return;
     }
 
-    applyUnavailableColorMode();
+    applyUnavailableColor(*m_mapper, *m_actor);
 }
 
 void SurfaceRenderPath::applyRangeColorMapping()
@@ -712,7 +668,7 @@ void SurfaceRenderPath::applyRangeColorMapping()
         m_colors->SetNumberOfComponents(3);
         m_colors->SetArray(m_rangeRgb.data(), static_cast<vtkIdType>(m_rangeRgb.size()), 1);
         m_data->GetPointData()->SetScalars(m_colors);
-        applyDirectRgbMode();
+        applyDirectRgb(*m_mapper);
         return;
     }
 
@@ -723,7 +679,7 @@ void SurfaceRenderPath::applyRangeColorMapping()
     {
         if (resolved == ResolvedColorSource::Scalar && !useExplicitScalar)
         {
-            applyUnavailableColorMode();
+            applyUnavailableColor(*m_mapper, *m_actor);
             return;
         }
 
@@ -739,16 +695,15 @@ void SurfaceRenderPath::applyRangeColorMapping()
         {
             m_data->GetPointData()->SetScalars(m_scalars);
             double range[2]{0.0, 1.0};
-            m_scalars->GetRange(range, 0);
-            applyMappedScalarMode(true,
-                                  range[0],
-                                  range[1],
-                                  RainbowRangeKey::Height);
+            const bool hasValues = scanFiniteRange(m_scalars, range[0], range[1]);
+            applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
+                                   range[0], range[1], RainbowRangeKey::Height,
+                                   m_hasPinnedScalarRange);
             return;
         }
     }
 
-    applyUnavailableColorMode();
+    applyUnavailableColor(*m_mapper, *m_actor);
 }
 
 void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
@@ -766,7 +721,7 @@ void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
         m_colors->SetNumberOfComponents(3);
         m_colors->SetArray(m_meshRgb.data(), static_cast<vtkIdType>(m_meshRgb.size()), 1);
         m_data->GetPointData()->SetScalars(m_colors);
-        applyDirectRgbMode();
+        applyDirectRgb(*m_mapper);
         return;
     }
 
@@ -782,7 +737,7 @@ void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
         return;
     }
 
-    applyUnavailableColorMode();
+    applyUnavailableColor(*m_mapper, *m_actor);
 }
 
 void SurfaceRenderPath::updateRangeColorBuffers(const RangeFrame& frame)
@@ -927,11 +882,7 @@ void SurfaceRenderPath::ensureMeshHeightScalars(const std::size_t pointCount)
         return;
     }
 
-    m_meshHeightScalars.resize(pointCount);
-    for (std::size_t pointIndex = 0; pointIndex < pointCount; ++pointIndex)
-    {
-        m_meshHeightScalars[pointIndex] = m_meshXyz[pointIndex * 3U + 2U];
-    }
+    fillHeightFromXyz(m_meshXyz, m_meshHeightScalars);
 }
 
 void SurfaceRenderPath::resetOwnedData()

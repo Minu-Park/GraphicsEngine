@@ -3595,7 +3595,8 @@ void GraphicsEngine::saveCurrentData()
     {
         sceneResult = GraphicsSceneFileIO::saveVts(selectedFrame, selectedPath);
     }
-    else if (!image.isNull() && GraphicsImageFileWriter::isSupportedExtension(extension))
+    else if (!image.isNull()
+             && GraphicsImageFileWriter::isSupportedExtension(extension, image))
     {
         imageResult = GraphicsImageFileWriter::saveImage(image, selectedPath);
     }
