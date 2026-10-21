@@ -793,6 +793,13 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
             ERROR_QUIET)
     endif()
     qt_add_executable(GraphicsEnginePerfTests tests/perf/GraphicsEnginePerfTests.cpp)
+    qt_add_executable(GraphicsEnginePresentationPerfTests tests/perf/GraphicsEnginePresentationPerfTests.cpp)
+    target_include_directories(GraphicsEnginePresentationPerfTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(GraphicsEnginePresentationPerfTests PRIVATE GraphicsEngine::GraphicsEngine
+        Qt6::Widgets Qt6::OpenGLWidgets VTK::GUISupportQt VTK::RenderingOpenGL2 OpenMP::OpenMP_CXX)
+    target_compile_definitions(GraphicsEnginePresentationPerfTests PRIVATE
+        GRAPHICSENGINE_PERF_GIT_DESCRIBE="${_graphicsengine_git_describe}"
+        GRAPHICSENGINE_PERF_BUILD_TYPE="$<CONFIG>")
     target_include_directories(GraphicsEnginePerfTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(GraphicsEnginePerfTests
         PRIVATE

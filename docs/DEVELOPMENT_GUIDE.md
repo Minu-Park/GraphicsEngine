@@ -329,3 +329,38 @@ The report identifies offscreen completion as `offscreen-noGPU`; native callback
 completion, cumulative process peak RSS, sampled CPU payload and GPU/transient
 peaks remain different measurements. No production API or private friend probe
 is added, and no blanket one-percent gate is imposed.
+
+### Native presentation comparison
+
+`GraphicsEnginePresentationPerfTests` is a private, non-CTest target under
+`GRAPHICSENGINE_BUILD_PERF_TESTS=ON`. Build Release. It measures stable/changing
+organized surfaces, range-derived clouds and direct cloud/mesh engine paths.
+W2 also records standalone CPU build/apply, which are not additive with engine
+end-to-end time. Debug is off and caller fixture copies are outside timing.
+
+For each side collect three independent reports, with three runs per stage,
+five warmups and 30 measured iterations (the defaults), on the same commit:
+
+```powershell
+$env:QT_OPENGL = 'desktop'
+GraphicsEnginePresentationPerfTests --out offscreen-1.json
+GraphicsEnginePresentationPerfTests --native --out native-1.json
+```
+
+Repeat with report suffixes 2 and 3, without overlapping builds or workloads.
+A small smoke may use `--width 320 --height 240 --warmup 1 --iterations 2 --runs 1`;
+it is not 12 MP performance evidence. Native mode requires a native QPA platform,
+a real desktop GL context with a successful GLSL 1.50 compile/link probe, and no
+VTK render errors. It explicitly requests desktop OpenGL in the harness only;
+Qt's software fallback must not silently become a GPU baseline. Reports record
+renderer/vendor/driver GL version, Qt/VTK, actual viewport, DPR and OpenMP threads.
+Check every stage's geometry hash across processes and platforms before comparing.
+
+`engine.setFrame` measures GUI apply. `engine.present` includes worker completion,
+VTK return and, in native mode, immediate same-context `glFinish`. The VTK render
+observer records CPU time before that finish; `gpu.finish.wait` is the remaining
+completion wait, not a GPU timestamp. `vtk.render.plusFinish` combines those
+observed render/finish intervals. `qt.frameSwap.latency` ends at Qt's swap signal,
+not physical display/compositor completion. Offscreen reports mark unavailable
+GPU/swap stages explicitly and retain identical stage names. No acquisition,
+admission, routing, ownership or OpenMP policy is changed by this harness.
