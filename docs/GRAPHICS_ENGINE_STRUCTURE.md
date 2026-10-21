@@ -256,6 +256,10 @@ frame assembly. Each decoder retains its row order and format checks; shared
 calibration validation stays at the decoder's existing error boundary. PNG is
 sampled directly from its VTK image without an additional raw-value array.
 
+Image, scene and native-container/interchange readers construct failed results
+through `GraphicsFrameFileLoadResult::failure`. The owning decoder supplies its
+error, diagnostic and optional kind; failure assembly retains no partial frame.
+
 `GraphicsInputFileLoader` owns neutral image decoding. `GraphicsSceneFileLoader`
 returns owned `GraphicsFrame` values for native scene, range, depth, point-cloud,
 and mesh files; third-party format compatibility lives under

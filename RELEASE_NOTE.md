@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Share image and scene load-failure assembly while preserving decoder-specific error codes, diagnostics and format kinds.
 - Share calibrated depth-frame construction between PGM/PNM and PNG import, preserving decoder row order, source bit width, raw values and invalid-sample behavior.
 - Share load extensions, dialog patterns and decoder routing through one context-aware format definition. Keep general PNG input as images, explicit scene PNG/PGM/PNM input as depth, and TIFF input as native images; dialog groups now reflect general file routing.
 - Resolve Save filters, format availability and writer dispatch from shared format definitions. Extensionless destinations honor the selected format, and explicit filename suffixes take precedence.

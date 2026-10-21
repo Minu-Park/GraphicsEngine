@@ -52,6 +52,19 @@ struct GraphicsFrameFileLoadResult
     GraphicsSceneFileError error = GraphicsSceneFileError::None;
     QString diagnostic;
 
+    /** @brief Creates an empty failed load result with the caller's error, message and optional format kind. */
+    [[nodiscard]] static GraphicsFrameFileLoadResult failure(
+        const GraphicsSceneFileError error,
+        const QString& diagnostic,
+        const GraphicsSceneFileKind kind = GraphicsSceneFileKind::Unknown)
+    {
+        GraphicsFrameFileLoadResult result;
+        result.error = error;
+        result.diagnostic = diagnostic;
+        result.kind = kind;
+        return result;
+    }
+
     [[nodiscard]] bool succeeded() const noexcept
     {
         return error == GraphicsSceneFileError::None;
