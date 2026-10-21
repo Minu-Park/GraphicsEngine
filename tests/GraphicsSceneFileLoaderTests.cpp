@@ -12,6 +12,7 @@
 #include <limits>
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
+#include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.h"
 
 #include <QDataStream>
@@ -160,6 +161,9 @@ private slots:
     void rejectsPg3dExtension();
     void exportsSupportedDerivedFormats();
     void plyAndVtpExportSameDisplayGeometry();
+    void plyRangeExportRetainsPointFallback_data();
+    void plyRangeExportRetainsPointFallback();
+    void plyRejectsRangeWithoutFinitePoints();
     void rejectsUnsupportedFile();
     void downsampledRangeCsvKeepsUniformGrid();
     void rejectsTruncatedGraphicsFrame();
@@ -706,6 +710,68 @@ void GraphicsSceneFileLoaderTests::plyAndVtpExportSameDisplayGeometry()
             QVERIFY(loadedVtp.frame.surfaces.front().payload.triangles == makeSurface().triangles);
         }
     }
+}
+
+void GraphicsSceneFileLoaderTests::plyRangeExportRetainsPointFallback_data()
+{
+    QTest::addColumn<int>("mode");
+    QTest::addColumn<bool>("sparse");
+    for (const bool sparse : {false, true})
+    {
+        const QByteArray suffix = sparse ? "-sparse" : "-dense";
+        QTest::newRow(("default" + suffix).constData()) << -1 << sparse;
+        QTest::newRow(("image2d" + suffix).constData()) << int(GraphicsDisplayMode::Image2D) << sparse;
+        QTest::newRow(("range2d" + suffix).constData()) << int(GraphicsDisplayMode::Range2D) << sparse;
+        QTest::newRow(("surface3d" + suffix).constData()) << int(GraphicsDisplayMode::Surface3D) << sparse;
+        QTest::newRow(("pointcloud3d" + suffix).constData()) << int(GraphicsDisplayMode::PointCloud3D) << sparse;
+    }
+}
+
+void GraphicsSceneFileLoaderTests::plyRangeExportRetainsPointFallback()
+{
+    QFETCH(int, mode);
+    QFETCH(bool, sparse);
+    RangeFrame range = makeRange();
+    if (sparse) range.validMask = {1U, 0U, 0U, 0U};
+    const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(range);
+    QCOMPARE(mesh.has_value(), !sparse);
+    const PointCloudData points = RangeFrameGeometryBuilder::buildPointCloud(range);
+    QVERIFY(points.isValid());
+    GraphicsFrame frame;
+    frame.addRange("range", range, "Range");
+    const auto displayMode = mode < 0 ? std::optional<GraphicsDisplayMode>{}
+                                     : std::optional<GraphicsDisplayMode>{GraphicsDisplayMode(mode)};
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::savePly(
+        frame, directory.filePath(QStringLiteral("range.ply")), displayMode);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath);
+    QVERIFY(loaded.succeeded());
+    if (!sparse && displayMode == GraphicsDisplayMode::Surface3D)
+    {
+        QCOMPARE(loaded.kind, GraphicsSceneFileKind::SurfaceMesh);
+        QVERIFY(loaded.frame.surfaces.front().payload.xyz == mesh->xyz);
+        QVERIFY(loaded.frame.surfaces.front().payload.triangles == mesh->triangles);
+    }
+    else
+    {
+        QCOMPARE(loaded.kind, GraphicsSceneFileKind::PointCloud);
+        QVERIFY(loaded.frame.pointClouds.front().payload.xyz == points.xyz);
+    }
+}
+
+void GraphicsSceneFileLoaderTests::plyRejectsRangeWithoutFinitePoints()
+{
+    RangeFrame range = makeRange();
+    range.validMask = {0U, 0U, 0U, 0U};
+    GraphicsFrame frame;
+    frame.addRange("range", range, "Range");
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::savePly(
+        frame, directory.filePath(QStringLiteral("empty-range.ply")), GraphicsDisplayMode::Surface3D);
+    QVERIFY(!saved.success);
 }
 
 void GraphicsSceneFileLoaderTests::rejectsUnsupportedFile()
