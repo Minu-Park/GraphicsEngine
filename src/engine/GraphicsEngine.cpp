@@ -104,7 +104,10 @@ GraphicsDisplayOptions displayWithMapping(GraphicsDisplayOptions display, const 
     display.colorOptions = static_cast<const GraphicsColorOptions&>(mapping);
     display.rainbowRangeMode = mapping.scalarRangeMode == ScalarRangeMode::Fixed
         ? GraphicsDisplayOptions::RainbowRangeMode::Manual : GraphicsDisplayOptions::RainbowRangeMode::Automatic;
-    display.rainbowRangeFirstFrame = mapping.scalarRangeMode == ScalarRangeMode::FirstFrame;
+    if (mapping.scalarRangeMode != ScalarRangeMode::Fixed)
+    {
+        display.rainbowRangeFirstFrame = mapping.scalarRangeMode == ScalarRangeMode::FirstFrame;
+    }
     display.rainbowManualRanges = mapping.rainbowRanges;
     return display;
 }

@@ -140,6 +140,47 @@ class GraphicsEngineFrameRoutingTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void manualRendererOptionsPreserveFirstFramePreference_data()
+    {
+        QTest::addColumn<bool>("firstFrame");
+        QTest::newRow("unlocked") << false;
+        QTest::newRow("locked") << true;
+    }
+
+    void manualRendererOptionsPreserveFirstFramePreference()
+    {
+        QFETCH(bool, firstFrame);
+        GraphicsEngine engine;
+        auto display = engine.displayOptions();
+        display.colorOptions.colorMode = ColorMode::Rainbow;
+        display.colorOptions.scalarSource = ScalarFieldSource::Intensity;
+        display.rainbowRangeMode = GraphicsDisplayOptions::RainbowRangeMode::Manual;
+        display.rainbowRangeFirstFrame = firstFrame;
+        display.rainbowManualRanges.intensity = {12.0, 34.0};
+        engine.setDisplayOptions(display);
+
+        engine.setSurfaceRenderOptions(engine.surfaceRenderOptions());
+        QVERIFY(engine.displayOptions() == display);
+        auto surface = engine.surfaceRenderOptions();
+        surface.opacity = 0.4;
+        engine.setSurfaceRenderOptions(surface);
+        QVERIFY(engine.displayOptions() == display);
+
+        engine.setPointCloudRenderOptions(engine.pointCloudRenderOptions());
+        QVERIFY(engine.displayOptions() == display);
+        auto cloud = engine.pointCloudRenderOptions();
+        cloud.pointSize = 4.0;
+        engine.setPointCloudRenderOptions(cloud);
+        QVERIFY(engine.displayOptions() == display);
+
+        display.rainbowRangeMode = GraphicsDisplayOptions::RainbowRangeMode::Automatic;
+        engine.setDisplayOptions(display);
+        QCOMPARE(engine.surfaceRenderOptions().scalarRangeMode,
+                 firstFrame ? ScalarRangeMode::FirstFrame : ScalarRangeMode::FrameAuto);
+        QCOMPARE(engine.pointCloudRenderOptions().scalarRangeMode,
+                 firstFrame ? ScalarRangeMode::FirstFrame : ScalarRangeMode::FrameAuto);
+    }
+
     void rendererColorEditsUpdateTheSingleDisplayAuthority()
     {
         GraphicsEngine engine;

@@ -60,7 +60,7 @@ std::optional<RangeFrameChannel> AnalysisSourceResolver::resolveChannel(
     {
         return m_context.hoverChannel;
     }
-    if ((!m_context.scene.hasValidImage() && !m_context.scene.hasValidRangeFrame()) || !m_context.scene.hasValidRangeFrame())
+    if (!m_context.scene.hasValidRangeFrame())
     {
         return std::nullopt;
     }

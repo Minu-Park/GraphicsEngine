@@ -38,7 +38,7 @@ public:
      *       replaced by a later independent request with the same mode and region.
      *       A Histogram recalculation explicitly linked to a visible parent result
      *       refreshes that parent's plot view while retaining both immutable records.
-     *       Legacy Statistics data is accepted only through the compatibility boundary.
+     *       Plots and Measure rows consume the same canonical dataset contract.
      */
     void show(const AnalysisDataset& data);
     /**
@@ -51,8 +51,8 @@ public:
      * @brief Publishes a recalculated line profile without mutating an old tab.
      * @param target Existing line-profile plot tab being edited.
      * @param data Recomputed profile data for the edited line.
-     * @note target is retained for source compatibility. The old result remains immutable
-     *       and the recalculation is presented as a new result tab.
+     * @note The old result remains immutable and the recalculation is presented
+     *       as a new result tab.
      */
     void updateLineProfile(PlotViewWidget* target, const AnalysisDataset& data);
     /** @brief Finds the exact live plot representing a result; closed/replaced tabs return null. */
@@ -66,7 +66,7 @@ public:
     void setPanelVisible(bool visible);
     void setVisibilitySuppressed(bool suppressed);
     /**
-     * @brief Closes visible result views and clears the panel's compatibility rows.
+     * @brief Closes visible result views and clears the panel's Measure rows.
      * @note The owning result store must be cleared separately for a full Results action.
      */
     void closeAll();
@@ -133,7 +133,7 @@ private:
     void removeRegionTabReference(QWidget* tab);
     /**
      * @brief Shows one ready result, refreshing a linked Histogram view in place when applicable.
-     * @param data Compatibility payload to present.
+     * @param data Canonical analysis dataset to present.
      * @param resultId Immutable result identity represented by the view.
      * @param request Request metadata used by the plot controls.
      * @param parentResultId Optional visible result that this result recalculates.
