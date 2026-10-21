@@ -4,7 +4,7 @@
  * @file AnalysisTypes.h
  * @brief Defines analysis request, plot series, statistics, and render data structures.
  *
- * This is the analysis data contract between ImageViewWidget, AnalysisDataBuilder,
+ * This is the analysis data contract between ImageViewWidget, AnalysisCalculator,
  * PlotViewWidget, StatisticsTableWidget, and AnalysisPanelManager.
  */
 
@@ -22,21 +22,19 @@
 
 #include <cstdint>
 #include <optional>
+#include <algorithm>
 
 /**
- * @brief Identifies the compatibility operation used to produce analysis data.
+ * @brief Identifies the operation used to produce canonical analysis data.
  *
  * The long-term metrology contract will separate field, target, operation, and
- * result presentation.  These values remain the temporary operation boundary
- * while existing renderer-facing consumers migrate.
+ * result presentation. These values define the shared reducer operation boundary.
  */
 enum class AnalysisMode
 {
     LineProfile = 0,
     Histogram = 1,
     ProjectionProfile = 2,
-    /** @brief Legacy name retained for source compatibility during migration. */
-    Statistics = 3,
     /** @brief Computes scalar measurements for the selected field and target. */
     Measure = 4
 };
@@ -44,11 +42,11 @@ enum class AnalysisMode
 /**
  * @brief Returns whether an analysis mode produces scalar measurement rows.
  * @param mode Mode to classify.
- * @return True for the current Measure operation and its legacy Statistics alias.
+ * @return True for the Measure operation.
  */
 [[nodiscard]] inline bool isMeasurementMode(const AnalysisMode mode) noexcept
 {
-    return mode == AnalysisMode::Measure || mode == AnalysisMode::Statistics;
+    return mode == AnalysisMode::Measure;
 }
 
 /**
@@ -246,7 +244,7 @@ struct AnalysisStatistics
     std::uint64_t total = 0;
 };
 
-struct AnalysisData
+struct AnalysisDataset
 {
     AnalysisMode mode = AnalysisMode::LineProfile;
     QString title;
@@ -285,3 +283,33 @@ struct AnalysisData
     QVector<AnalysisSeries> series;
     QVector<AnalysisStatistics> statistics;
 };
+
+/** @brief Returns the complete, unique descriptor identity used by publication and recalculation. */
+[[nodiscard]] inline QVector<QString> analysisFieldIds(const AnalysisDataset& data)
+{
+    QVector<QString> ids;
+    const auto append = [&ids](const MeasurementFieldDescriptor& field)
+    {
+        if (!field.id.empty()) ids.push_back(QString::fromStdString(field.id));
+    };
+    append(data.xField); append(data.projectionYField); append(data.yField);
+    for (const auto& series : data.series) append(series.field);
+    for (const auto& statistic : data.statistics) append(statistic.field);
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return ids;
+}
+
+/** @brief Flattens Measure rows with one accepted timestamp and preserved result metadata. */
+[[nodiscard]] inline QVector<AnalysisDataset> measurementRows(const AnalysisDataset& data, const QDateTime& acceptedAt)
+{
+    QVector<AnalysisDataset> rows;
+    for (const auto& statistic : data.statistics)
+    {
+        AnalysisDataset row = data;
+        if (!row.resultTime.isValid()) row.resultTime = acceptedAt;
+        row.statistics = {statistic};
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}

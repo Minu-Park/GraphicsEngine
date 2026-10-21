@@ -5,9 +5,9 @@
 #include "engine/backends/VtkViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/color/ColorLayerCatalog.h"
-#include "engine/analysis/AnalysisCompatibilityAdapter.h"
+#include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisSourceResolver.h"
-#include "engine/analysis/AnalysisDataBuilder.h"
+#include "engine/analysis/AnalysisCalculator.h"
 #include "engine/analysis/AnalysisPanelManager.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/io/GraphicsSceneFileIO.h"
@@ -98,25 +98,21 @@ struct GraphicsPresentationWaiter
 
 namespace
 {
+/** @brief Applies an explicit renderer color edit to the existing global display authority. */
+GraphicsDisplayOptions displayWithMapping(GraphicsDisplayOptions display, const ColorMappingSettings& mapping)
+{
+    display.colorOptions = static_cast<const GraphicsColorOptions&>(mapping);
+    display.rainbowRangeMode = mapping.scalarRangeMode == ScalarRangeMode::Fixed
+        ? GraphicsDisplayOptions::RainbowRangeMode::Manual : GraphicsDisplayOptions::RainbowRangeMode::Automatic;
+    display.rainbowRangeFirstFrame = mapping.scalarRangeMode == ScalarRangeMode::FirstFrame;
+    display.rainbowManualRanges = mapping.rainbowRanges;
+    return display;
+}
 constexpr QEvent::Type kLatestPresentationEventType =
     static_cast<QEvent::Type>(QEvent::User + 10);
 constexpr QEvent::Type kOrderedPresentationEventType =
     static_cast<QEvent::Type>(QEvent::User + 12);
 constexpr std::size_t kOrderedPresentationCapacity = 1;
-
-QVector<QString> analysisSourceFieldIds(const AnalysisData& data)
-{
-    QVector<QString> fieldIds;
-    const auto append = [&fieldIds](const std::string& id)
-    {
-        const QString fieldId = QString::fromStdString(id);
-        if (!fieldIds.contains(fieldId)) fieldIds.push_back(fieldId);
-    };
-    for (const AnalysisSeries& series : data.series) append(series.field.id);
-    for (const AnalysisStatistics& statistic : data.statistics) append(statistic.field.id);
-    std::sort(fieldIds.begin(), fieldIds.end());
-    return fieldIds;
-}
 
 /** @brief Reports admission samples that presentation counters already own. */
 static bool presentationOutcomeIsCounterOnly(const char* outcome, const char* reason)
@@ -239,9 +235,9 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     m_viewSplitter->setCollapsible(1, false);
 
     m_settingsPanel = new GraphicsSettingsPanel(m_displayOptions,
-                                                 m_rangeDisplayOptions,
-                                                 m_surfaceRenderOptions,
-                                                 m_pointCloudRenderOptions,
+                                                 rangeDisplayOptions(),
+                                                 surfaceRenderOptions(),
+                                                 pointCloudRenderOptions(),
                                                  this);
     m_settingsPanel->setVisible(false);
 
@@ -348,7 +344,6 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             if (sourceFrame != m_sourceFrames.cend() && (*sourceFrame)->hasImage())
             {
                 m_currentFrame = *sourceFrame;
-                m_sceneState.frameMetadata = m_currentFrame->metadata;
                 activateFrameResource(QString::fromStdString(
                     m_currentFrame->images.front().descriptor.id));
                 reconcileDisplayState();
@@ -433,11 +428,11 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             this,
             [this](const int firstRow, const AnalysisResultPtr& result)
             {
-                if (result == nullptr || !result->isReady() || result->compatibilityData == nullptr)
+                if (result == nullptr || !result->isReady() || result->dataset == nullptr)
                 {
                     return;
                 }
-                const AnalysisData& data = *result->compatibilityData;
+                const AnalysisDataset& data = *result->dataset;
                 const QString sourceId = AnalysisSourceResolver::canonicalSourceId(result->source.sourceId);
                 const auto epochIt = m_queuedResultEpochs.find(result->resultId);
                 const LiveBindingEpochs epochs = epochIt == m_queuedResultEpochs.end()
@@ -595,9 +590,9 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     setMinimumSize(300, 200);
     applyLightSurfacePolicy();
     setDisplayOptions(m_displayOptions);
-    setRangeDisplayOptions(m_rangeDisplayOptions);
-    setSurfaceRenderOptions(m_surfaceRenderOptions);
-    setPointCloudRenderOptions(m_pointCloudRenderOptions);
+    setRangeDisplayOptions(rangeDisplayOptions());
+    setSurfaceRenderOptions(surfaceRenderOptions());
+    setPointCloudRenderOptions(pointCloudRenderOptions());
     refreshVisibleBackend();
 }
 
@@ -832,14 +827,14 @@ void GraphicsEngine::whenPresentationFinished(std::function<void()> completion)
 
 bool GraphicsEngine::applyPointCloudFromRangeFrame()
 {
-    if (!m_sceneState.canDerivePointCloud())
+    if (!currentFrameView().canDerivePointCloud())
     {
         cancelPointCloudBuild();
         m_pointCloudPointCount = 0;
         return false;
     }
 
-    DerivedPointCloudRequest request{m_sceneState.rangeFrame, ++m_pointCloudBuildGeneration};
+    DerivedPointCloudRequest request{currentFrameView().rangeFrame, ++m_pointCloudBuildGeneration};
     // Show progress only while nothing derived is visible (first build or a
     // mode switch); a live stream keeps the previous cloud on screen instead.
     if (!m_pointCloudBuildTaskActive && m_displayedPointCloudSource == nullptr)
@@ -889,7 +884,7 @@ void GraphicsEngine::handlePointCloudBuildFinished()
     const bool current = result.generation == m_pointCloudBuildGeneration
         && m_displayMode == GraphicsDisplayMode::PointCloud3D
         && m_pointCloudData == nullptr
-        && result.source == m_sceneState.rangeFrame;
+        && result.source == currentFrameView().rangeFrame;
     if (current)
     {
         if (result.cloud.isValid())
@@ -1331,13 +1326,24 @@ void GraphicsEngine::applyPreviewSourceRoot(const QString& sourceId, const QStri
         || (m_currentFrame->images.empty() && m_currentFrame->ranges.empty()))
     {
         m_currentFrame = acceptedRoot;
-        m_sceneState.frameMetadata = frame.metadata;
         activateFrameResource(QString::fromStdString(frame.images.front().descriptor.id));
         reconcileDisplayState();
     }
     refreshLiveAnalysisForSource(sourceId.trimmed());
 }
 
+GraphicsFrameView GraphicsEngine::currentFrameView() const
+{
+    GraphicsFrameView view;
+
+    for (const auto& image : m_currentFrame->images)
+        if (QStringView(m_activeImageResourceId).compare(QUtf8StringView(image.descriptor.id.data(), image.descriptor.id.size())) == 0)
+        { view.nativeImage = image.payload; break; }
+    for (const auto& range : m_currentFrame->ranges)
+        if (QStringView(m_activeRangeResourceId).compare(QUtf8StringView(range.descriptor.id.data(), range.descriptor.id.size())) == 0)
+        { view.rangeFrame = std::shared_ptr<const RangeFrame>(m_currentFrame, &range.payload); break; }
+    return view;
+}
 void GraphicsEngine::activateFrameResource(const QString& resourceId)
 {
     if (m_currentFrame->images.empty() && m_currentFrame->ranges.empty()
@@ -1434,10 +1440,6 @@ void GraphicsEngine::activateFrameResource(const QString& resourceId)
     m_activeRangeResourceId = resourceIdOf(range);
     m_activePointCloudResourceId = resourceIdOf(cloud);
     m_activeSurfaceResourceId = resourceIdOf(surface);
-    m_sceneState.nativeImage = image ? std::optional<GraphicsImage>(image->payload) : std::nullopt;
-    // Aliasing pointers share ownership of m_currentFrame: no payload copy (GE-37).
-    m_sceneState.rangeFrame = range
-        ? std::shared_ptr<const RangeFrame>(m_currentFrame, &range->payload) : nullptr;
     m_pointCloudData = cloud
         ? std::shared_ptr<const PointCloudData>(m_currentFrame, &cloud->payload) : nullptr;
     m_surfaceMeshData = surface
@@ -1475,15 +1477,15 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
 
     const std::shared_ptr<const GraphicsFrame> previousFrame = m_currentFrame;
     const bool hadPayload = currentDisplayHasPayload();
-    const bool previousHasImage = m_sceneState.hasValidImage();
-    const bool previousHasRange = m_sceneState.hasValidRangeFrame();
+    const bool previousHasImage = currentFrameView().hasValidImage();
+    const bool previousHasRange = currentFrameView().hasValidRangeFrame();
     const bool previousHasPointCloud = hasPointCloudData();
     const bool previousHasSurfaceMesh = hasSurfaceMeshPayload();
-    const bool previousImageSurface = m_sceneState.canDeriveImageSurface();
+    const bool previousImageSurface = currentFrameView().canDeriveImageSurface();
     const bool previousHasIntensity = previousHasRange
-        && m_sceneState.hasRangeChannel(RangeFrameChannel::Intensity);
+        && currentFrameView().hasRangeChannel(RangeFrameChannel::Intensity);
     const bool previousHasConfidence = previousHasRange
-        && m_sceneState.hasRangeChannel(RangeFrameChannel::Confidence);
+        && currentFrameView().hasRangeChannel(RangeFrameChannel::Confidence);
 
     if (m_namedImagePreviewActive)
     {
@@ -1497,7 +1499,6 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
     }
 
     m_currentFrame = std::make_shared<const GraphicsFrame>(std::move(frame));
-    m_sceneState.frameMetadata = m_currentFrame->metadata;
     const QString previousResourceId = m_activeFrameResourceId;
     const auto hasResourceId = [this](const QString& id)
     {
@@ -1605,14 +1606,14 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
     const GraphicsDisplayMode modeBeforeFallback = m_displayMode;
     reconcileDisplayState(false);
 
-    const bool availabilityChanged = previousHasImage != m_sceneState.hasValidImage()
-        || previousHasRange != m_sceneState.hasValidRangeFrame()
+    const bool availabilityChanged = previousHasImage != currentFrameView().hasValidImage()
+        || previousHasRange != currentFrameView().hasValidRangeFrame()
         || previousHasPointCloud != hasPointCloudData()
         || previousHasSurfaceMesh != hasSurfaceMeshPayload()
-        || previousImageSurface != m_sceneState.canDeriveImageSurface();
-    const bool rangeChannelAvailabilityChanged = m_sceneState.hasValidRangeFrame()
-        && (previousHasIntensity != m_sceneState.hasRangeChannel(RangeFrameChannel::Intensity)
-            || previousHasConfidence != m_sceneState.hasRangeChannel(RangeFrameChannel::Confidence));
+        || previousImageSurface != currentFrameView().canDeriveImageSurface();
+    const bool rangeChannelAvailabilityChanged = currentFrameView().hasValidRangeFrame()
+        && (previousHasIntensity != currentFrameView().hasRangeChannel(RangeFrameChannel::Intensity)
+            || previousHasConfidence != currentFrameView().hasRangeChannel(RangeFrameChannel::Confidence));
     if (!hadPayload
         || availabilityChanged
         || rangeChannelAvailabilityChanged
@@ -2147,7 +2148,7 @@ void GraphicsEngine::calculateLivePresentation()
                 auto snapshot = MeasurementSnapshot::fromGraphicsFrame(*root, job.resourceId,
                     *job.request.sourceKind, job.request.region.sourceId, job.request.rangeChannel);
                 if (snapshot)
-                    job.data = calculateSnapshotAnalysisData(*snapshot, job.request, unit, true);
+                    job.data = calculateSnapshotAnalysisDataset(*snapshot, job.request, unit, true);
             }
             catch (...) { /* A failed Live attempt does not append error history. */ }
             if (elapsed.isValid())
@@ -2216,7 +2217,7 @@ void GraphicsEngine::finishLivePresentationCalculation(QVector<LiveCalculation> 
             continue;
         }
         if (job.data && applied)
-            applyLiveAnalysisData(*binding, job.request, *job.data, measurementGeneration(binding->sourceId));
+            applyLiveAnalysisDataset(*binding, job.request, *job.data, measurementGeneration(binding->sourceId));
         else
         {
             // Preserve the last data, but do not advertise it as a current Live result.
@@ -2440,7 +2441,7 @@ void GraphicsEngine::setActiveChannel(const RangeFrameChannel channel)
     {
         return;
     }
-    if (m_sceneState.hasValidRangeFrame() && !m_sceneState.hasRangeChannel(channel))
+    if (currentFrameView().hasValidRangeFrame() && !currentFrameView().hasRangeChannel(channel))
     {
         return;
     }
@@ -2449,7 +2450,7 @@ void GraphicsEngine::setActiveChannel(const RangeFrameChannel channel)
     logGraphicsDiagnostic("range_channel_applied", {{"channel", static_cast<int>(channel)}});
     if (m_displayMode == GraphicsDisplayMode::Range2D)
     {
-        if (m_sceneState.hasValidRangeFrame())
+        if (currentFrameView().hasValidRangeFrame())
         {
             m_imageBackend->setRangeChannel(m_activeChannel);
         }
@@ -2472,7 +2473,7 @@ void GraphicsEngine::setColorView(const ImageColorView view)
                                        m_imageBackend->hasColorLayerView());
         refreshStatusBar();
     }
-    else if (m_displayMode == GraphicsDisplayMode::Range2D && m_sceneState.hasValidRangeFrame())
+    else if (m_displayMode == GraphicsDisplayMode::Range2D && currentFrameView().hasValidRangeFrame())
     {
         m_imageBackend->setColorView(view);
         updateModeActions();
@@ -2482,7 +2483,7 @@ void GraphicsEngine::setColorView(const ImageColorView view)
 
 void GraphicsEngine::setDisplayOptions(const GraphicsDisplayOptions& options)
 {
-    applySettings(options, m_rangeDisplayOptions, m_surfaceRenderOptions, m_pointCloudRenderOptions);
+    applySettings(options, rangeDisplayOptions(), surfaceRenderOptions(), pointCloudRenderOptions());
 }
 
 const GraphicsDisplayOptions& GraphicsEngine::displayOptions() const noexcept
@@ -2533,7 +2534,7 @@ void GraphicsEngine::resetScenePayload()
     ++m_fileLoadSerial;
     cancelPointCloudBuild();
     m_currentFrame = std::make_shared<const GraphicsFrame>();
-    m_sceneState = {};
+
     m_activeFrameResourceId.clear();
     m_activeImageResourceId.clear();
     m_activeRangeResourceId.clear();
@@ -2560,8 +2561,8 @@ GraphicsViewState GraphicsEngine::viewState() const
     state.mode = m_displayMode;
     state.preferredMode = m_displayModePreference;
     state.displayOptions = m_displayOptions;
-    state.surfaceOptions = m_surfaceRenderOptions;
-    state.pointCloudOptions = m_pointCloudRenderOptions;
+    state.surfaceOptions = surfaceRenderOptions();
+    state.pointCloudOptions = pointCloudRenderOptions();
     if (m_displayMode == GraphicsDisplayMode::Image2D && m_imageBackend->hasDisplayableImage())
     {
         state.imageColorView = m_imageBackend->colorView();
@@ -2572,7 +2573,7 @@ GraphicsViewState GraphicsEngine::viewState() const
         if (sceneSupportsDisplayMode(mode)) state.availableModes.push_back(mode);
     state.rangeChannel = m_activeChannel;
     for (const auto channel : {RangeFrameChannel::Range, RangeFrameChannel::Intensity, RangeFrameChannel::Confidence})
-        if (m_sceneState.hasRangeChannel(channel)) state.availableRangeChannels.push_back(channel);
+        if (currentFrameView().hasRangeChannel(channel)) state.availableRangeChannels.push_back(channel);
     if (!m_currentFrame->images.empty() || !m_currentFrame->ranges.empty()
         || !m_currentFrame->pointClouds.empty() || !m_currentFrame->surfaces.empty())
         state.activeResourceId = m_activeFrameResourceId.toStdString();
@@ -2710,47 +2711,53 @@ void GraphicsEngine::resetView()
 
 void GraphicsEngine::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
 {
-    applySettings(m_displayOptions, m_rangeDisplayOptions, options, m_pointCloudRenderOptions);
+    applySettings(displayWithMapping(m_displayOptions, options), rangeDisplayOptions(), options, pointCloudRenderOptions());
 }
 
-const SurfaceRenderOptions& GraphicsEngine::surfaceRenderOptions() const noexcept
+SurfaceRenderOptions GraphicsEngine::surfaceRenderOptions() const noexcept
 {
-    return m_surfaceRenderOptions;
+    SurfaceRenderOptions options;
+    static_cast<SurfaceAppearance&>(options) = m_surfaceAppearance;
+    static_cast<ColorMappingSettings&>(options) = colorMapping();
+    return options;
 }
 
 void GraphicsEngine::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
 {
-    applySettings(m_displayOptions, m_rangeDisplayOptions, m_surfaceRenderOptions, options);
+    applySettings(displayWithMapping(m_displayOptions, options), rangeDisplayOptions(), surfaceRenderOptions(), options);
 }
 
-const PointCloudRenderOptions& GraphicsEngine::pointCloudRenderOptions() const noexcept
+PointCloudRenderOptions GraphicsEngine::pointCloudRenderOptions() const noexcept
 {
-    return m_pointCloudRenderOptions;
+    PointCloudRenderOptions options;
+    static_cast<PointCloudAppearance&>(options) = m_pointCloudAppearance;
+    static_cast<ColorMappingSettings&>(options) = colorMapping();
+    return options;
 }
 
 void GraphicsEngine::setRangeDisplayOptions(const RangeImageDisplayOptions& options)
 {
-    applySettings(m_displayOptions, options, m_surfaceRenderOptions, m_pointCloudRenderOptions);
+    applySettings(displayWithMapping(m_displayOptions, options), options, surfaceRenderOptions(), pointCloudRenderOptions());
 }
 
 void GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const RangeImageDisplayOptions& range,
                                    const SurfaceRenderOptions& surface, const PointCloudRenderOptions& cloud)
 {
     const auto oldDisplay = m_displayOptions;
-    const auto oldRange = m_rangeDisplayOptions;
-    const auto oldSurface = m_surfaceRenderOptions;
-    const auto oldCloud = m_pointCloudRenderOptions;
+    const auto oldRange = rangeDisplayOptions();
+    const auto oldSurface = surfaceRenderOptions();
+    const auto oldCloud = pointCloudRenderOptions();
     m_displayOptions = display;
-    m_rangeDisplayOptions = range;
-    m_surfaceRenderOptions = surface;
-    m_pointCloudRenderOptions = cloud;
+    Q_UNUSED(range);
+    m_surfaceAppearance = static_cast<const SurfaceAppearance&>(surface);
+    m_pointCloudAppearance = static_cast<const PointCloudAppearance&>(cloud);
     if (m_displayOptions.lengthDisplayUnit != oldDisplay.lengthDisplayUnit)
     {
         ++m_livePresentationRevision;
         m_analysisPanelManager->setLengthDisplayUnit(m_displayOptions.lengthDisplayUnit);
     }
     if (!(m_displayOptions == oldDisplay)) m_imageBackend->setDisplayOptions(m_displayOptions);
-    applyGlobalRainbowRange();
+    applyRenderOptions();
     if (!(m_displayOptions == oldDisplay))
         logGraphicsDiagnostic("display_settings_applied", {{"fitOnUpdate", m_displayOptions.fitOnUpdate},
             {"limitToMonitorRefresh", m_displayOptions.limitToMonitorRefresh},
@@ -2759,51 +2766,44 @@ void GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const 
             {"scalarSource", static_cast<int>(m_displayOptions.colorOptions.scalarSource)},
             {"rainbowRangeMode", static_cast<int>(m_displayOptions.rainbowRangeMode)},
             {"rainbowFirstFrame", m_displayOptions.rainbowRangeFirstFrame}});
-    if (!(m_surfaceRenderOptions == oldSurface))
-        logGraphicsDiagnostic("surface_settings_applied", {{"shading", static_cast<int>(m_surfaceRenderOptions.shadingMode)},
-            {"opacity", m_surfaceRenderOptions.opacity}, {"edges", m_surfaceRenderOptions.showEdges},
-            {"wireframe", m_surfaceRenderOptions.wireframe}, {"backfaceCulling", m_surfaceRenderOptions.backfaceCulling}});
-    if (!(m_pointCloudRenderOptions == oldCloud))
-        logGraphicsDiagnostic("point_cloud_settings_applied", {{"pointSize", m_pointCloudRenderOptions.pointSize},
-            {"opacity", m_pointCloudRenderOptions.opacity}, {"spheres", m_pointCloudRenderOptions.renderPointsAsSpheres}});
-    if (!(m_displayOptions == oldDisplay) || !(m_rangeDisplayOptions == oldRange)
-        || !(m_surfaceRenderOptions == oldSurface) || !(m_pointCloudRenderOptions == oldCloud))
+    if (!(surfaceRenderOptions() == oldSurface))
+        logGraphicsDiagnostic("surface_settings_applied", {{"shading", static_cast<int>(surfaceRenderOptions().shadingMode)},
+            {"opacity", surfaceRenderOptions().opacity}, {"edges", surfaceRenderOptions().showEdges},
+            {"wireframe", surfaceRenderOptions().wireframe}, {"backfaceCulling", surfaceRenderOptions().backfaceCulling}});
+    if (!(pointCloudRenderOptions() == oldCloud))
+        logGraphicsDiagnostic("point_cloud_settings_applied", {{"pointSize", pointCloudRenderOptions().pointSize},
+            {"opacity", pointCloudRenderOptions().opacity}, {"spheres", pointCloudRenderOptions().renderPointsAsSpheres}});
+    if (!(m_displayOptions == oldDisplay) || !(rangeDisplayOptions() == oldRange)
+        || !(surfaceRenderOptions() == oldSurface) || !(pointCloudRenderOptions() == oldCloud))
     {
-        m_settingsPanel->setOptions(m_displayOptions, m_rangeDisplayOptions, m_surfaceRenderOptions, m_pointCloudRenderOptions);
+        m_settingsPanel->setOptions(m_displayOptions, rangeDisplayOptions(), surfaceRenderOptions(), pointCloudRenderOptions());
         refreshStatusBar();
     }
 }
 
-const RangeImageDisplayOptions& GraphicsEngine::rangeDisplayOptions() const noexcept
+RangeImageDisplayOptions GraphicsEngine::rangeDisplayOptions() const noexcept
 {
-    return m_rangeDisplayOptions;
+    RangeImageDisplayOptions options;
+    static_cast<ColorMappingSettings&>(options) = colorMapping();
+    return options;
 }
 
-void GraphicsEngine::applyGlobalRainbowRange()
+ColorMappingSettings GraphicsEngine::colorMapping() const
 {
-    const auto mode = m_displayOptions.rainbowRangeMode
-            == GraphicsDisplayOptions::RainbowRangeMode::Manual
-        ? ScalarRangeMode::Fixed
-        : (m_displayOptions.rainbowRangeFirstFrame
-               ? ScalarRangeMode::FirstFrame
-               : ScalarRangeMode::FrameAuto);
-
-    const auto apply = [this, mode](ColorMappingSettings& mapping)
-    {
-        mapping.colorMode = m_displayOptions.colorOptions.colorMode;
-        mapping.scalarSource = m_displayOptions.colorOptions.scalarSource;
-        mapping.scalarRangeMode = mode;
-        mapping.rainbowRanges = m_displayOptions.rainbowManualRanges;
-    };
-
-    apply(m_rangeDisplayOptions);
-    apply(m_surfaceRenderOptions);
-    apply(m_pointCloudRenderOptions);
-    m_imageBackend->setRangeDisplayOptions(m_rangeDisplayOptions);
-    m_vtkBackend->setSurfaceRenderOptions(m_surfaceRenderOptions);
-    m_vtkBackend->setPointCloudRenderOptions(m_pointCloudRenderOptions);
+    ColorMappingSettings mapping;
+    static_cast<GraphicsColorOptions&>(mapping) = m_displayOptions.colorOptions;
+    mapping.scalarRangeMode = m_displayOptions.rainbowRangeMode == GraphicsDisplayOptions::RainbowRangeMode::Manual
+        ? ScalarRangeMode::Fixed : (m_displayOptions.rainbowRangeFirstFrame ? ScalarRangeMode::FirstFrame : ScalarRangeMode::FrameAuto);
+    mapping.rainbowRanges = m_displayOptions.rainbowManualRanges;
+    return mapping;
 }
 
+void GraphicsEngine::applyRenderOptions()
+{
+    m_imageBackend->setRangeDisplayOptions(rangeDisplayOptions());
+    m_vtkBackend->setSurfaceRenderOptions(surfaceRenderOptions());
+    m_vtkBackend->setPointCloudRenderOptions(pointCloudRenderOptions());
+}
 GraphicsDisplayMode GraphicsEngine::displayMode() const noexcept
 {
     return m_displayMode;
@@ -2893,8 +2893,8 @@ void GraphicsEngine::flushDisplayUpdate()
 GraphicsEngine::SurfaceDisplaySource GraphicsEngine::resolveSurfaceDisplaySource() const noexcept
 {
     if (hasSurfaceMeshPayload()) return SurfaceDisplaySource::SurfaceMesh;
-    if (m_sceneState.canDeriveSurface()) return SurfaceDisplaySource::RangeFrame;
-    if (m_sceneState.canDeriveImageSurface()) return SurfaceDisplaySource::ScalarImage;
+    if (currentFrameView().canDeriveSurface()) return SurfaceDisplaySource::RangeFrame;
+    if (currentFrameView().canDeriveImageSurface()) return SurfaceDisplaySource::ScalarImage;
     return SurfaceDisplaySource::None;
 }
 
@@ -2924,7 +2924,7 @@ void GraphicsEngine::applyVisibleBackendPayload()
     // replaces the 3D view or hides it, so an in-flight build is stale.
     if (m_displayMode != GraphicsDisplayMode::PointCloud3D
         || m_pointCloudData != nullptr
-        || !m_sceneState.canDerivePointCloud())
+        || !currentFrameView().canDerivePointCloud())
     {
         cancelPointCloudBuild();
     }
@@ -2935,7 +2935,7 @@ void GraphicsEngine::applyVisibleBackendPayload()
         m_imageBackend->setRangeSourcesVisible(false);
         m_imageBackend->setSourceControlsAllowed(true);
         m_stackedLayout->setCurrentWidget(m_imageBackend);
-        if (m_sceneState.hasValidImage() && !m_activeImageResourceId.isEmpty())
+        if (currentFrameView().hasValidImage() && !m_activeImageResourceId.isEmpty())
         {
             m_imageBackend->setActiveSource(activeImagePageId());
         }
@@ -2949,7 +2949,7 @@ void GraphicsEngine::applyVisibleBackendPayload()
         m_imageBackend->setRangeSourcesVisible(true);
         m_imageBackend->setSourceControlsAllowed(true);
         m_stackedLayout->setCurrentWidget(m_imageBackend);
-        if (m_sceneState.hasValidRangeFrame() && !m_activeRangeResourceId.isEmpty())
+        if (currentFrameView().hasValidRangeFrame() && !m_activeRangeResourceId.isEmpty())
         {
             m_imageBackend->setActiveSource(m_activeRangeResourceId);
         }
@@ -2970,7 +2970,7 @@ void GraphicsEngine::applyVisibleBackendPayload()
             m_imageBackend->setActiveSource(activeImagePageId());
             m_vtkBackend->setInitialViewHint(std::nullopt);
             beginVtkRenderTask(tr("Building image surface..."));
-            m_vtkBackend->setScalarImage(*m_sceneState.nativeImage);
+            m_vtkBackend->setScalarImage(*currentFrameView().nativeImage);
         }
         else if (surfaceSource == SurfaceDisplaySource::SurfaceMesh)
         {
@@ -2987,7 +2987,7 @@ void GraphicsEngine::applyVisibleBackendPayload()
         else if (surfaceSource == SurfaceDisplaySource::RangeFrame)
         {
             m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-            presentSurfaceFromRangeFrame(*m_sceneState.rangeFrame);
+            presentSurfaceFromRangeFrame(*currentFrameView().rangeFrame);
         }
         else if (surfaceSource == SurfaceDisplaySource::None)
         {
@@ -3004,7 +3004,7 @@ void GraphicsEngine::applyVisibleBackendPayload()
             m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
             presentPointCloud(*m_pointCloudData);
         }
-        else if (m_sceneState.canDerivePointCloud())
+        else if (currentFrameView().canDerivePointCloud())
         {
             applyPointCloudFromRangeFrame();
         }
@@ -3080,7 +3080,7 @@ void GraphicsEngine::rebuildToolBar()
 
     m_chrome->rebuildToolBar(
         m_displayMode,
-        has2DData() || has3DData(),
+        hasImageDisplayResource() || hasThreeDimensionalPayload(),
         activeViewActions,
         m_displayMode == GraphicsDisplayMode::Image2D
             ? m_imageBackend->sourceLayoutAction()
@@ -3090,14 +3090,14 @@ void GraphicsEngine::rebuildToolBar()
 void GraphicsEngine::updateModeActions()
 {
     const bool hasImage = hasImageDisplayResource();
-    const bool hasRange = m_sceneState.hasValidRangeFrame();
+    const bool hasRange = currentFrameView().hasValidRangeFrame();
     const bool hasSurface = sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D);
     const bool hasPointCloud = hasPointCloudData();
 
     m_chrome->updateModeAvailability(hasImage, hasRange, hasSurface, hasPointCloud);
     if (m_displayMode == GraphicsDisplayMode::Range2D && hasRange)
     {
-        const RangeFrame& frame = *m_sceneState.rangeFrame;
+        const RangeFrame& frame = *currentFrameView().rangeFrame;
         m_chrome->updateRangeChannelMenu(m_activeChannel,
                                          rangeFrameHasChannel(frame, RangeFrameChannel::Intensity),
                                          rangeFrameHasChannel(frame, RangeFrameChannel::Confidence),
@@ -3114,7 +3114,7 @@ void GraphicsEngine::updateModeActions()
     }
 
     m_chrome->setSaveImageEnabled(
-        has2DData() || has3DData());
+        hasImageDisplayResource() || hasThreeDimensionalPayload());
 }
 
 void GraphicsEngine::refreshStatusBar()
@@ -3138,26 +3138,15 @@ void GraphicsEngine::refreshStatusBar()
 
 bool GraphicsEngine::currentDisplayHasPayload() const noexcept
 {
-    switch (m_displayMode)
-    {
-    case GraphicsDisplayMode::Image2D:
-        return hasImageDisplayResource()
-            || (m_namedImagePreviewActive && m_imageBackend->hasDisplayableImage());
-    case GraphicsDisplayMode::Range2D:
-        return m_sceneState.hasValidRangeFrame();
-    case GraphicsDisplayMode::Surface3D:
-        return sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D);
-    case GraphicsDisplayMode::PointCloud3D:
-        return hasPointCloudData();
-    }
-
-    return false;
+    // Independent named-image preview can retain a displayed source outside the current frame.
+    return m_displayMode == GraphicsDisplayMode::Image2D
+        ? (hasImageDisplayResource() || (m_namedImagePreviewActive && m_imageBackend->hasDisplayableImage()))
+        : sceneSupportsDisplayMode(m_displayMode);
 }
-
 bool GraphicsEngine::hasThreeDimensionalPayload() const noexcept
 {
-    return m_sceneState.hasValidRangeFrame()
-        || m_sceneState.canDeriveImageSurface()
+    return currentFrameView().hasValidRangeFrame()
+        || currentFrameView().canDeriveImageSurface()
         || m_pointCloudData != nullptr
         || hasSurfaceMeshPayload();
 }
@@ -3167,13 +3156,13 @@ bool GraphicsEngine::hasImageDisplayResource() const noexcept
     // Image2D is available only when the current scene/frame owns an image.
     // Backend-retained named sources are not frame assets and must not affect
     // statusbar mode selection after a frame replacement or clear patch.
-    return m_sceneState.hasValidImage();
+    return currentFrameView().hasValidImage();
 }
 
 bool GraphicsEngine::hasPointCloudData() const noexcept
 {
     return m_pointCloudData != nullptr
-        || m_sceneState.canDerivePointCloud();
+        || currentFrameView().canDerivePointCloud();
 }
 
 bool GraphicsEngine::hasSurfaceMeshPayload() const noexcept
@@ -3188,7 +3177,7 @@ bool GraphicsEngine::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) co
     case GraphicsDisplayMode::Image2D:
         return hasImageDisplayResource();
     case GraphicsDisplayMode::Range2D:
-        return m_sceneState.hasValidRangeFrame();
+        return currentFrameView().hasValidRangeFrame();
     case GraphicsDisplayMode::Surface3D:
         return resolveSurfaceDisplaySource() != SurfaceDisplaySource::None;
     case GraphicsDisplayMode::PointCloud3D:
@@ -3284,12 +3273,12 @@ QString GraphicsEngine::statusSummaryText() const
         return tr("%1 pts").arg(m_pointCloudPointCount);
     }
     if (m_displayMode == GraphicsDisplayMode::Surface3D
-        && m_sceneState.rangeFrame != nullptr
-        && m_sceneState.rangeFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid)
+        && currentFrameView().rangeFrame != nullptr
+        && currentFrameView().rangeFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid)
     {
         return tr("%1x%2 (pixel grid)")
-            .arg(m_sceneState.rangeFrame->width)
-            .arg(m_sceneState.rangeFrame->height);
+            .arg(currentFrameView().rangeFrame->width)
+            .arg(currentFrameView().rangeFrame->height);
     }
     if (m_displayMode == GraphicsDisplayMode::Surface3D
         && resolveSurfaceDisplaySource() == SurfaceDisplaySource::SurfaceMesh
@@ -3309,11 +3298,11 @@ QString GraphicsEngine::colorViewText() const
         && resolveSurfaceDisplaySource() == SurfaceDisplaySource::ScalarImage) {
         return tr("Image / %1").arg(m_imageBackend->colorViewText());
     }
-    if (m_displayMode == GraphicsDisplayMode::Range2D && m_sceneState.hasValidRangeFrame())
+    if (m_displayMode == GraphicsDisplayMode::Range2D && currentFrameView().hasValidRangeFrame())
     {
         const QString colorMode = [&]()
         {
-            switch (m_rangeDisplayOptions.colorMode)
+            switch (rangeDisplayOptions().colorMode)
             {
             case ColorMode::Automatic:
                 return tr("Auto");
@@ -3461,7 +3450,7 @@ GraphicsFrame GraphicsEngine::frameSnapshotForSave() const
         }
     };
     replaceActive(frame.ranges, m_activeRangeResourceId,
-                  m_sceneState.rangeFrame, m_rangeInitialView);
+                  currentFrameView().rangeFrame, m_rangeInitialView);
     replaceActive(frame.pointClouds, m_activePointCloudResourceId,
                   m_pointCloudData, m_pointCloudInitialView);
     replaceActive(frame.surfaces, m_activeSurfaceResourceId,
@@ -3607,28 +3596,28 @@ AnalysisSourceResolver GraphicsEngine::analysisSourceResolver() const
 {
     return AnalysisSourceResolver({
         m_displayMode,
-        &m_sceneState,
+        currentFrameView(),
         m_imageBackend->activeSource(),
         measurementGeneration(AnalysisSourceResolver::canonicalSourceId(m_imageBackend->activeSource())),
         m_imageSourcePixelText,
         m_imageBackend->analysisRangeChannel(),
         m_activeChannel,
-        !m_sceneState.hasValidImage()
-            && !m_sceneState.hasValidRangeFrame()
+        !currentFrameView().hasValidImage()
+            && !currentFrameView().hasValidRangeFrame()
             && (hasSurfaceMeshPayload() || m_pointCloudData != nullptr)
     });
 }
 
-AnalysisData GraphicsEngine::calculateAnalysisData(
+AnalysisDataset GraphicsEngine::calculateAnalysisDataset(
     const MeasurementSnapshot& snapshot,
     AnalysisRequest& request, std::optional<GraphicsLengthDisplayUnit> lengthUnit,
     const bool liveRecalculation) const
 {
-    return calculateSnapshotAnalysisData(snapshot, request,
+    return calculateSnapshotAnalysisDataset(snapshot, request,
         lengthUnit.value_or(m_displayOptions.lengthDisplayUnit), liveRecalculation);
 }
 
-AnalysisData GraphicsEngine::calculateSnapshotAnalysisData(
+AnalysisDataset GraphicsEngine::calculateSnapshotAnalysisDataset(
     const MeasurementSnapshot& snapshot, AnalysisRequest& request,
     const GraphicsLengthDisplayUnit lengthUnit, const bool liveRecalculation)
 {
@@ -3677,7 +3666,7 @@ AnalysisData GraphicsEngine::calculateSnapshotAnalysisData(
                               << ", angle=" << request.region.angle
                               << ", generation=" << snapshot.generation;
         }
-        return AnalysisDataBuilder::fromRangeFrame(
+        return AnalysisCalculator::fromRangeFrame(
             frame,
             *snapshot.rangeChannel,
             request,
@@ -3697,7 +3686,7 @@ AnalysisData GraphicsEngine::calculateSnapshotAnalysisData(
             request.region.height = static_cast<double>(image.height);
             request.region.angle = 0.0;
         }
-        return AnalysisDataBuilder::fromGraphicsImage(image, request);
+        return AnalysisCalculator::fromGraphicsImage(image, request);
     }
 
     if (snapshot.kind == MeasurementSnapshotKind::Image
@@ -3713,7 +3702,7 @@ AnalysisData GraphicsEngine::calculateSnapshotAnalysisData(
             request.region.height = static_cast<double>(image.height());
             request.region.angle = 0.0;
         }
-        return AnalysisDataBuilder::fromImage(image, request);
+        return AnalysisCalculator::fromImage(image, request);
     }
 
     throw std::runtime_error("The captured source payload is not valid for analysis.");
@@ -3886,8 +3875,8 @@ void GraphicsEngine::handleAnalysisPresented(AnalysisResultPtr result, QWidget* 
     existing->sourceId = AnalysisSourceResolver::canonicalSourceId(result->source.sourceId);
     existing->sourceKind = result->source.kind;
     existing->rangeChannel = result->source.rangeChannel;
-    existing->fieldIds = result->compatibilityData != nullptr
-        ? analysisSourceFieldIds(*result->compatibilityData) : QVector<QString>{};
+    existing->fieldIds = result->dataset != nullptr
+        ? analysisFieldIds(*result->dataset) : QVector<QString>{};
     existing->statisticsRow = -1;
     const auto epochIt = m_queuedResultEpochs.find(result->resultId);
     const LiveBindingEpochs epochs = epochIt == m_queuedResultEpochs.end()
@@ -4016,7 +4005,7 @@ void GraphicsEngine::handleHistogramBinSettingsRequested(
         || it->sourceEpoch != m_liveSourceEpochs.value(it->sourceId, 0)
         || it->sourceRegistryEpoch != m_liveSourceRegistryEpoch)
     {
-        AnalysisResult stale = AnalysisCompatibilityAdapter::error(
+        AnalysisResult stale = AnalysisResultFactory::error(
             request,
             snapshot,
             AnalysisErrorCode::UnsupportedSource,
@@ -4026,14 +4015,14 @@ void GraphicsEngine::handleHistogramBinSettingsRequested(
     }
     try
     {
-        AnalysisData analysisData = calculateAnalysisData(*snapshot, request);
-        const QVector<QString> currentFieldIds = analysisSourceFieldIds(analysisData);
+        AnalysisDataset analysisData = calculateAnalysisDataset(*snapshot, request);
+        const QVector<QString> currentFieldIds = analysisFieldIds(analysisData);
         QVector<QString> expectedFieldIds = it->fieldIds;
         std::sort(expectedFieldIds.begin(), expectedFieldIds.end());
         if (!currentFieldIds.isEmpty() && !expectedFieldIds.isEmpty()
             && currentFieldIds != expectedFieldIds)
         {
-            queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+            queueAnalysisResult(AnalysisResultFactory::error(
                 request,
                 snapshot,
                 AnalysisErrorCode::UnsupportedSource,
@@ -4042,7 +4031,7 @@ void GraphicsEngine::handleHistogramBinSettingsRequested(
         }
         if (plot != nullptr)
         {
-            plot->refreshAnalysisData(analysisData);
+            plot->refreshAnalysisDataset(analysisData);
             plot->setAnalysisRequest(request);
             plot->setAnalysisResultId({});
         }
@@ -4052,7 +4041,7 @@ void GraphicsEngine::handleHistogramBinSettingsRequested(
     }
     catch (const std::exception& exception)
     {
-        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+        queueAnalysisResult(AnalysisResultFactory::error(
             request,
             snapshot,
             AnalysisErrorCode::CalculationFailed,
@@ -4245,13 +4234,13 @@ void GraphicsEngine::recalculateLiveBinding(LiveAnalysisBinding& binding)
     }
     try
     {
-        AnalysisData analysisData = calculateAnalysisData(*snapshot, request, {}, true);
+        AnalysisDataset analysisData = calculateAnalysisDataset(*snapshot, request, {}, true);
         if (liveTimer.isValid())
         {
             m_diagnosticLiveAnalysis.add(liveTimer.nsecsElapsed() / 1000);
             liveTimer.invalidate();
         }
-        applyLiveAnalysisData(binding, std::move(request), std::move(analysisData), snapshot->generation);
+        applyLiveAnalysisDataset(binding, std::move(request), std::move(analysisData), snapshot->generation);
     }
     catch (const std::exception&)
     {
@@ -4263,8 +4252,8 @@ void GraphicsEngine::recalculateLiveBinding(LiveAnalysisBinding& binding)
     }
 }
 
-void GraphicsEngine::applyLiveAnalysisData(LiveAnalysisBinding& binding,
-    AnalysisRequest request, AnalysisData analysisData, const std::uint64_t generation)
+void GraphicsEngine::applyLiveAnalysisDataset(LiveAnalysisBinding& binding,
+    AnalysisRequest request, AnalysisDataset analysisData, const std::uint64_t generation)
 {
     QElapsedTimer elapsed;
     if (m_diagnosticsEnabled) elapsed.start();
@@ -4277,7 +4266,7 @@ void GraphicsEngine::applyLiveAnalysisData(LiveAnalysisBinding& binding,
                                             { return QString::fromStdString(value.field.id) == binding.fieldId; });
         if (statistic == analysisData.statistics.cend())
         {
-            if (analysisSourceFieldIds(analysisData).isEmpty()) return;
+            if (analysisFieldIds(analysisData).isEmpty()) return;
             binding.fieldUnavailable = true;
             binding.live = false;
             m_analysisPanelManager->setStatisticsLiveModeState(
@@ -4294,7 +4283,7 @@ void GraphicsEngine::applyLiveAnalysisData(LiveAnalysisBinding& binding,
     }
     else if (binding.plot != nullptr)
     {
-        const QVector<QString> currentFieldIds = analysisSourceFieldIds(analysisData);
+        const QVector<QString> currentFieldIds = analysisFieldIds(analysisData);
         QVector<QString> expectedFieldIds = binding.fieldIds;
         std::sort(expectedFieldIds.begin(), expectedFieldIds.end());
         if (!currentFieldIds.isEmpty() && !expectedFieldIds.isEmpty()
@@ -4306,7 +4295,7 @@ void GraphicsEngine::applyLiveAnalysisData(LiveAnalysisBinding& binding,
             refreshLiveAnalysisAvailability();
             return;
         }
-        binding.plot->refreshAnalysisData(analysisData);
+        binding.plot->refreshAnalysisDataset(analysisData);
         binding.plot->setAnalysisRequest(request);
         binding.plot->setAnalysisResultId({});
         if (expectedFieldIds.isEmpty() && !currentFieldIds.isEmpty())
@@ -4393,10 +4382,10 @@ AnalysisResultPtr GraphicsEngine::requestAnalysis(AnalysisRequest request, Measu
 
 AnalysisResult GraphicsEngine::calculateAnalysisRequest(AnalysisRequest request)
 {
-    const QString unsupportedReason = AnalysisDataBuilder::unsupportedReason(request);
+    const QString unsupportedReason = AnalysisCalculator::unsupportedReason(request);
     if (!unsupportedReason.isEmpty())
     {
-        return (AnalysisCompatibilityAdapter::error(
+        return (AnalysisResultFactory::error(
             request,
             std::nullopt,
             AnalysisErrorCode::InvalidRequest,
@@ -4418,7 +4407,7 @@ AnalysisResult GraphicsEngine::calculateAnalysisRequest(AnalysisRequest request)
     }
     else if (AnalysisSourceResolver::canonicalSourceId(request.region.sourceId) != snapshot->sourceId)
     {
-        return (AnalysisCompatibilityAdapter::error(
+        return (AnalysisResultFactory::error(
             request,
             snapshot,
             AnalysisErrorCode::UnsupportedSource,
@@ -4442,17 +4431,17 @@ AnalysisResult GraphicsEngine::calculateCapturedAnalysis(AnalysisRequest request
 {
     Q_ASSERT(snapshot.has_value());
     const auto& source = *snapshot;
-    const auto reason = AnalysisDataBuilder::unsupportedReason(request);
-    if (!reason.isEmpty()) return AnalysisCompatibilityAdapter::error(request, snapshot, AnalysisErrorCode::InvalidRequest, reason);
-    if (!source.isValid()) return AnalysisCompatibilityAdapter::error(request, snapshot, AnalysisErrorCode::EmptySource, QStringLiteral("Captured analysis source is invalid."));
+    const auto reason = AnalysisCalculator::unsupportedReason(request);
+    if (!reason.isEmpty()) return AnalysisResultFactory::error(request, snapshot, AnalysisErrorCode::InvalidRequest, reason);
+    if (!source.isValid()) return AnalysisResultFactory::error(request, snapshot, AnalysisErrorCode::EmptySource, QStringLiteral("Captured analysis source is invalid."));
     if (!request.region.sourceId.isEmpty() && request.region.sourceId != source.sourceId)
-        return AnalysisCompatibilityAdapter::error(request, snapshot, AnalysisErrorCode::UnsupportedSource, QStringLiteral("The request does not identify the captured source."));
+        return AnalysisResultFactory::error(request, snapshot, AnalysisErrorCode::UnsupportedSource, QStringLiteral("The request does not identify the captured source."));
     request.region.sourceId = source.sourceId;
     try
     {
         QElapsedTimer diagnosticTiming;
         if (graphicsDiagnosticLog().isDebugEnabled()) diagnosticTiming.start();
-        AnalysisData analysisData = calculateAnalysisData(*snapshot, request, lengthUnit);
+        AnalysisDataset analysisData = calculateAnalysisDataset(*snapshot, request, lengthUnit);
         if (diagnosticTiming.isValid()) logGraphicsDiagnostic("analysis_calculation", {
             {"mode", static_cast<int>(request.mode)}, {"sourceId", snapshot->sourceId},
             {"generation", QString::number(snapshot->generation)}, {"elapsedUs", diagnosticTiming.nsecsElapsed() / 1000.0}});
@@ -4462,14 +4451,14 @@ AnalysisResult GraphicsEngine::calculateCapturedAnalysis(AnalysisRequest request
                           << ", series=" << analysisData.series.size()
                           << ", statistics=" << analysisData.statistics.size()
                           << ", generation=" << snapshot->generation;
-        return (AnalysisCompatibilityAdapter::fromLegacy(
+        return (AnalysisResultFactory::fromDataset(
             std::move(analysisData),
             request,
             *snapshot));
     }
     catch (const std::invalid_argument& exception)
     {
-        return (AnalysisCompatibilityAdapter::error(
+        return (AnalysisResultFactory::error(
             request,
             snapshot,
             AnalysisErrorCode::InvalidRequest,
@@ -4478,7 +4467,7 @@ AnalysisResult GraphicsEngine::calculateCapturedAnalysis(AnalysisRequest request
     }
     catch (const std::exception& exception)
     {
-        return (AnalysisCompatibilityAdapter::error(
+        return (AnalysisResultFactory::error(
             request,
             snapshot,
             AnalysisErrorCode::CalculationFailed,
@@ -4486,7 +4475,7 @@ AnalysisResult GraphicsEngine::calculateCapturedAnalysis(AnalysisRequest request
     }
     catch (...)
     {
-        return (AnalysisCompatibilityAdapter::error(
+        return (AnalysisResultFactory::error(
             request,
             snapshot,
             AnalysisErrorCode::CalculationFailed,
@@ -4505,7 +4494,7 @@ AnalysisResultPtr GraphicsEngine::recalculateAnalysis(const QUuid& resultId, Ana
     Q_ASSERT(QThread::currentThread() == thread());
     const auto parent = analysisResult(resultId); if (!parent) return nullptr;
     const auto refuse = [&](AnalysisErrorCode code, const QString& diagnostic) {
-        auto result = AnalysisCompatibilityAdapter::error(request, snapshot, code, diagnostic);
+        auto result = AnalysisResultFactory::error(request, snapshot, code, diagnostic);
         result.parentResultId = resultId;
         return queueAnalysisResult(std::move(result), present);
     };
@@ -4515,7 +4504,7 @@ AnalysisResultPtr GraphicsEngine::recalculateAnalysis(const QUuid& resultId, Ana
     request.colorView = parent->request.colorView;
     if (!request.sourceKind) request.sourceKind = parent->source.kind;
     if (!request.rangeChannel) request.rangeChannel = parent->source.rangeChannel;
-    const auto unsupported = AnalysisDataBuilder::unsupportedReason(request);
+    const auto unsupported = AnalysisCalculator::unsupportedReason(request);
     if (!unsupported.isEmpty()) return refuse(AnalysisErrorCode::InvalidRequest, unsupported);
     const bool explicitCapture = snapshot.has_value();
     if (!snapshot) snapshot = analysisSourceResolver().capture(request);
@@ -4529,7 +4518,7 @@ AnalysisResultPtr GraphicsEngine::recalculateAnalysis(const QUuid& resultId, Ana
     auto result = calculateCapturedAnalysis(std::move(request), std::move(snapshot),
         explicitCapture ? std::optional<GraphicsLengthDisplayUnit>(GraphicsLengthDisplayUnit::Automatic) : std::nullopt);
     if (result.isReady() && !parent->source.fieldIds.isEmpty() && result.source.fieldIds != parent->source.fieldIds) {
-        auto error = AnalysisCompatibilityAdapter::error(result.request, std::nullopt, AnalysisErrorCode::UnsupportedSource,
+        auto error = AnalysisResultFactory::error(result.request, std::nullopt, AnalysisErrorCode::UnsupportedSource,
             "The original source field changed; recalculation was refused.");
         error.source = result.source; result = std::move(error);
     }
@@ -4629,7 +4618,7 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
             : std::optional<MeasurementSnapshot>{};
         if (!snapshot.has_value() || snapshot->generation != liveBinding->displayedGeneration)
         {
-            queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+            queueAnalysisResult(AnalysisResultFactory::error(
                 request,
                 snapshot,
                 AnalysisErrorCode::UnsupportedSource,
@@ -4638,7 +4627,7 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
         }
         try
         {
-            AnalysisData analysisData = calculateAnalysisData(*snapshot, request);
+            AnalysisDataset analysisData = calculateAnalysisDataset(*snapshot, request);
             if (!analysisData.region.line.isNull())
             {
                 m_imageBackend->setLineProfileLine(
@@ -4646,12 +4635,12 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
             }
             const std::optional<QUuid> parentResultId = source->analysisResultId().isNull()
                 ? std::nullopt : std::optional<QUuid>(source->analysisResultId());
-            queueAnalysisResult(AnalysisCompatibilityAdapter::fromLegacy(
+            queueAnalysisResult(AnalysisResultFactory::fromDataset(
                 std::move(analysisData), request, *snapshot, parentResultId));
         }
         catch (const std::exception& exception)
         {
-            queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+            queueAnalysisResult(AnalysisResultFactory::error(
                 request,
                 snapshot,
                 AnalysisErrorCode::CalculationFailed,
@@ -4711,7 +4700,7 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
 
     if (AnalysisSourceResolver::canonicalSourceId(request.region.sourceId) != snapshot->sourceId)
     {
-        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+        queueAnalysisResult(AnalysisResultFactory::error(
             request,
             snapshot,
             AnalysisErrorCode::UnsupportedSource,
@@ -4721,41 +4710,19 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
 
     try
     {
-        AnalysisData analysisData;
-        if (snapshot->kind == MeasurementSnapshotKind::RangeFrame
-            && snapshot->rangeFrame.has_value())
+        if (!snapshot->isValid())
         {
-            analysisData = AnalysisDataBuilder::fromRangeFrame(
-                *snapshot->rangeFrame,
-                m_activeChannel,
-                request,
-                m_displayOptions.lengthDisplayUnit);
-        }
-        else if (snapshot->kind == MeasurementSnapshotKind::Image
-                 && snapshot->nativeImage.has_value())
-        {
-            analysisData = AnalysisDataBuilder::fromGraphicsImage(*snapshot->nativeImage, request);
-        }
-        else if (snapshot->kind == MeasurementSnapshotKind::Image
-                 && snapshot->image.has_value())
-        {
-            analysisData = AnalysisDataBuilder::fromImage(*snapshot->image, request);
-        }
-        else
-        {
-            queueAnalysisResult(AnalysisCompatibilityAdapter::error(
-                request,
-                snapshot,
-                AnalysisErrorCode::EmptySource,
+            queueAnalysisResult(AnalysisResultFactory::error(request, snapshot, AnalysisErrorCode::EmptySource,
                 QStringLiteral("The captured source payload is not valid for this line profile.")));
             return;
         }
-
+        AnalysisDataset analysisData = calculateSnapshotAnalysisDataset(
+            *snapshot, request, m_displayOptions.lengthDisplayUnit, true);
         if (!analysisData.region.line.isNull())
         {
             m_imageBackend->setLineProfileLine(analysisData.region.sourceId, analysisData.region.id, analysisData.region.line);
         }
-        queueAnalysisResult(AnalysisCompatibilityAdapter::fromLegacy(
+        queueAnalysisResult(AnalysisResultFactory::fromDataset(
             std::move(analysisData),
             request,
             *snapshot,
@@ -4763,7 +4730,7 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
     }
     catch (const std::exception& exception)
     {
-        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+        queueAnalysisResult(AnalysisResultFactory::error(
             request,
             snapshot,
             AnalysisErrorCode::CalculationFailed,
@@ -4771,7 +4738,7 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
     }
     catch (...)
     {
-        queueAnalysisResult(AnalysisCompatibilityAdapter::error(
+        queueAnalysisResult(AnalysisResultFactory::error(
             request,
             snapshot,
             AnalysisErrorCode::CalculationFailed,
@@ -4785,19 +4752,6 @@ void GraphicsEngine::clearAnalysisResults()
     m_analysisPanelManager->closeAll();
     m_pendingAnalysisPresentations.clear();
     m_analysisResultStore.clear();
-}
-
-bool GraphicsEngine::has2DData() const noexcept
-{
-    return hasImageDisplayResource() || m_sceneState.hasValidRangeFrame();
-}
-
-bool GraphicsEngine::has3DData() const noexcept
-{
-    return m_sceneState.hasValidRangeFrame()
-        || m_sceneState.canDeriveImageSurface()
-        || hasPointCloudData()
-        || hasSurfaceMeshPayload();
 }
 
 QString GraphicsEngine::displayModeText() const
@@ -4842,8 +4796,8 @@ QJsonObject GraphicsEngine::diagnosticSnapshot() const
     GraphicsDiagnosticBuffers::addFrame(buffers.spans, *m_currentFrame, false);
     for (auto it = m_sourceFrames.cbegin(); it != m_sourceFrames.cend(); ++it)
         GraphicsDiagnosticBuffers::addFrame(buffers.spans, *it.value(), false);
-    if (m_sceneState.nativeImage) GraphicsDiagnosticBuffers::addImage(buffers.spans, *m_sceneState.nativeImage, false);
-    if (m_sceneState.rangeFrame) GraphicsDiagnosticBuffers::addRange(buffers.spans, *m_sceneState.rangeFrame, false);
+    if (currentFrameView().nativeImage) GraphicsDiagnosticBuffers::addImage(buffers.spans, *currentFrameView().nativeImage, false);
+    if (currentFrameView().rangeFrame) GraphicsDiagnosticBuffers::addRange(buffers.spans, *currentFrameView().rangeFrame, false);
     if (m_pointCloudData) GraphicsDiagnosticBuffers::addCloud(buffers.spans, *m_pointCloudData, false);
     if (m_surfaceMeshData) GraphicsDiagnosticBuffers::addSurface(buffers.spans, *m_surfaceMeshData, false);
     if (m_displayedPointCloudSource) GraphicsDiagnosticBuffers::addRange(buffers.spans, *m_displayedPointCloudSource, false);

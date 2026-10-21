@@ -1,6 +1,6 @@
 #include "AnalysisSourceResolver.h"
 
-#include "engine/analysis/AnalysisCompatibilityAdapter.h"
+#include "engine/analysis/AnalysisResultFactory.h"
 
 AnalysisSourceResolver::AnalysisSourceResolver(Context context)
     : m_context(std::move(context))
@@ -15,7 +15,7 @@ QString AnalysisSourceResolver::canonicalSourceId(const QString& sourceId)
 
 AnalysisSourceKind AnalysisSourceResolver::defaultKind() const noexcept
 {
-    if (m_context.scene == nullptr)
+    if ((!m_context.scene.hasValidImage() && !m_context.scene.hasValidRangeFrame()))
     {
         return AnalysisSourceKind::Image;
     }
@@ -23,11 +23,11 @@ AnalysisSourceKind AnalysisSourceResolver::defaultKind() const noexcept
     switch (m_context.displayMode)
     {
     case GraphicsDisplayMode::Image2D:
-        if (m_context.scene->hasValidImage())
+        if (m_context.scene.hasValidImage())
         {
             return AnalysisSourceKind::Image;
         }
-        if (m_context.scene->hasValidRangeFrame())
+        if (m_context.scene.hasValidRangeFrame())
         {
             return AnalysisSourceKind::RangeFrame;
         }
@@ -35,11 +35,11 @@ AnalysisSourceKind AnalysisSourceResolver::defaultKind() const noexcept
     case GraphicsDisplayMode::Range2D:
     case GraphicsDisplayMode::Surface3D:
     case GraphicsDisplayMode::PointCloud3D:
-        if (m_context.scene->hasValidRangeFrame())
+        if (m_context.scene.hasValidRangeFrame())
         {
             return AnalysisSourceKind::RangeFrame;
         }
-        if (m_context.scene->hasValidImage())
+        if (m_context.scene.hasValidImage())
         {
             return AnalysisSourceKind::Image;
         }
@@ -60,11 +60,11 @@ std::optional<RangeFrameChannel> AnalysisSourceResolver::resolveChannel(
     {
         return m_context.hoverChannel;
     }
-    if (m_context.scene == nullptr || !m_context.scene->hasValidRangeFrame())
+    if ((!m_context.scene.hasValidImage() && !m_context.scene.hasValidRangeFrame()) || !m_context.scene.hasValidRangeFrame())
     {
         return std::nullopt;
     }
-    const RangeFrame& frame = *m_context.scene->rangeFrame;
+    const RangeFrame& frame = *m_context.scene.rangeFrame;
     if (rangeFrameHasChannel(frame, m_context.activeChannel))
     {
         return m_context.activeChannel;
@@ -79,7 +79,7 @@ std::optional<RangeFrameChannel> AnalysisSourceResolver::resolveChannel(
 std::optional<MeasurementSnapshot> AnalysisSourceResolver::capture(
     const AnalysisRequest& request) const
 {
-    if (m_context.scene == nullptr)
+    if ((!m_context.scene.hasValidImage() && !m_context.scene.hasValidRangeFrame()))
     {
         return std::nullopt;
     }
@@ -88,11 +88,11 @@ std::optional<MeasurementSnapshot> AnalysisSourceResolver::capture(
     const AnalysisSourceKind sourceKind = request.sourceKind.value_or(defaultKind());
     if (sourceKind == AnalysisSourceKind::RangeFrame)
     {
-        if (!m_context.scene->hasValidRangeFrame())
+        if (!m_context.scene.hasValidRangeFrame())
         {
             return std::nullopt;
         }
-        const RangeFrame& frame = *m_context.scene->rangeFrame;
+        const RangeFrame& frame = *m_context.scene.rangeFrame;
         const std::optional<RangeFrameChannel> channel = resolveChannel(request);
         if (!channel.has_value() || !rangeFrameHasChannel(frame, *channel))
         {
@@ -109,17 +109,17 @@ std::optional<MeasurementSnapshot> AnalysisSourceResolver::capture(
             channel);
     }
 
-    if (!m_context.scene->hasValidImage())
+    if (!m_context.scene.hasValidImage())
     {
         return std::nullopt;
     }
 
-    if (m_context.scene->nativeImage.has_value() && m_context.scene->nativeImage->isValid())
+    if (m_context.scene.nativeImage.has_value() && m_context.scene.nativeImage->isValid())
     {
         return MeasurementSnapshot::fromGraphicsImage(
             sourceId,
             m_context.generation,
-            *m_context.scene->nativeImage,
+            *m_context.scene.nativeImage,
             m_context.imageSourceFormat);
     }
 
@@ -130,7 +130,7 @@ AnalysisResult AnalysisSourceResolver::missingSource(
     const AnalysisRequest& request,
     const QString& emptyMessage) const
 {
-    return AnalysisCompatibilityAdapter::error(
+    return AnalysisResultFactory::error(
         request,
         std::nullopt,
         m_context.hasStandaloneGeometry

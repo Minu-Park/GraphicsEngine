@@ -20,8 +20,8 @@ AnalysisResultPtr AnalysisResultStore::append(AnalysisResult result)
         QJsonArray fields, statistics, vertices;
         for (const auto& field : published->source.fieldIds) fields.append(field);
         for (const auto& point : published->region.vertices) vertices.append(QJsonArray{point.x(), point.y()});
-        if (published->compatibilityData) {
-            for (const auto& row : published->compatibilityData->statistics)
+        if (published->dataset) {
+            for (const auto& row : published->dataset->statistics)
                 statistics.append(QJsonObject{{"name", row.name}, {"count", QString::number(row.count)},
                     {"minimum", row.minimum}, {"maximum", row.maximum}, {"mean", row.mean}, {"stddev", row.stddev}});
         }

@@ -5,7 +5,7 @@
 
 /**
  * @file PlotViewWidget.h
- * @brief Renders AnalysisData with Qt painter and provides LineProfile coordinate editing.
+ * @brief Renders AnalysisDataset with Qt painter and provides LineProfile coordinate editing.
  *
  * Handles Histogram, LineProfile, ProjectionProfile rendering, direct Inspect
  * annotations, interval comparison output, projection X/Y toggles, and mean baselines.
@@ -49,16 +49,16 @@ public:
     /** @brief Shares Y-range validation and application with the GUI controls. */
     bool setViewSettings(const PlotViewSettings& settings);
 
-    void setAnalysisData(const AnalysisData& data);
+    void setAnalysisDataset(const AnalysisDataset& data);
     /** @brief Returns a copy of the latest source-domain data represented by this view. */
-    [[nodiscard]] AnalysisData analysisData() const;
+    [[nodiscard]] AnalysisDataset analysisData() const;
     /**
      * @brief Refreshes the same tool without resetting plot interaction.
      * @param data New samples in the same source, region, field and axis domain.
      * @note A changed domain starts a new plot state. Pinned coordinates refer to
      *       the new dataset; use a separate result view for a fixed-frame reference.
      */
-    void refreshAnalysisData(const AnalysisData& data);
+    void refreshAnalysisDataset(const AnalysisDataset& data);
     /** @brief Shows the opt-in Static/Live control in the plot action overlay. */
     void setLiveControlVisible(bool visible);
     /** @brief Updates the opt-in Live state and whether current geometry can be followed. */
@@ -341,8 +341,8 @@ private:
 
     friend class PlotViewWidgetTests;
 
-    AnalysisData m_sourceData;
-    AnalysisData m_data;
+    AnalysisDataset m_sourceData;
+    AnalysisDataset m_data;
     AnalysisRequest m_analysisRequest;
     bool m_hasAnalysisRequest = false;
     QUuid m_analysisResultId;

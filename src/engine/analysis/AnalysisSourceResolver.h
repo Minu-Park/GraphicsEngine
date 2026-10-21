@@ -22,7 +22,7 @@ public:
     struct Context
     {
         GraphicsDisplayMode displayMode = GraphicsDisplayMode::Image2D;
-        const GraphicsSceneState* scene = nullptr;
+        GraphicsFrameView scene;
         QString activeSourceId;
         std::uint64_t generation = 0;
         QString imageSourceFormat;

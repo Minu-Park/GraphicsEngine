@@ -25,7 +25,7 @@ constexpr int kStandardDeviationColumn = 7;
  * @param data Analysis result owning the displayed region.
  * @return Full-image or shape-prefixed region label, optionally qualified by source.
  */
-[[nodiscard]] QString regionLabel(const AnalysisData& data)
+[[nodiscard]] QString regionLabel(const AnalysisDataset& data)
 {
     QString label;
     if (data.region.id == 0)
@@ -55,7 +55,7 @@ constexpr int kStandardDeviationColumn = 7;
  * @param data Analysis result containing the presentation time.
  * @return Local date and time with millisecond precision, or an empty string when unavailable.
  */
-[[nodiscard]] QString resultTimeLabel(const AnalysisData& data)
+[[nodiscard]] QString resultTimeLabel(const AnalysisDataset& data)
 {
     if (!data.resultTime.isValid())
     {
@@ -125,31 +125,19 @@ StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
 }
 
-void StatisticsTableWidget::setAnalysisData(const AnalysisData& analysisData)
+void StatisticsTableWidget::setAnalysisDataset(const AnalysisDataset& analysisData)
 {
     setEntries({analysisData}, analysisData.region.key());
 }
 
-void StatisticsTableWidget::setEntries(const QVector<AnalysisData>& entries,
+void StatisticsTableWidget::setEntries(const QVector<AnalysisDataset>& entries,
                                        const AnalysisRegionKey& activeRegionKey)
 {
     const QDateTime fallbackResultTime = QDateTime::currentDateTime();
-    QVector<AnalysisData> rowEntries;
-    for (const AnalysisData& entry : entries)
+    QVector<AnalysisDataset> rowEntries;
+    for (const AnalysisDataset& entry : entries)
     {
-        AnalysisData baseEntry = entry;
-        if (!baseEntry.resultTime.isValid())
-        {
-            baseEntry.resultTime = fallbackResultTime;
-        }
-
-        for (const AnalysisStatistics& statistic : entry.statistics)
-        {
-            AnalysisData rowEntry = baseEntry;
-            rowEntry.statistics.clear();
-            rowEntry.statistics.push_back(statistic);
-            rowEntries.push_back(rowEntry);
-        }
+        rowEntries += measurementRows(entry, fallbackResultTime);
     }
     m_sourceEntries = rowEntries;
 
@@ -170,7 +158,7 @@ void StatisticsTableWidget::ensureActiveRegion()
         const auto activeEntry = std::find_if(
             m_sourceEntries.cbegin(),
             m_sourceEntries.cend(),
-            [this](const AnalysisData& analysisData)
+            [this](const AnalysisDataset& analysisData)
             {
                 return analysisData.region.key() == m_activeRegionKey;
             });
@@ -264,7 +252,7 @@ bool StatisticsTableWidget::liveModeState(const int row) const
 void StatisticsTableWidget::rebuildDisplayedData()
 {
     m_displayEntries = m_sourceEntries;
-    for (AnalysisData& analysisData : m_displayEntries)
+    for (AnalysisDataset& analysisData : m_displayEntries)
     {
         if (analysisData.statisticsUnit.has_value())
         {
@@ -326,7 +314,7 @@ void StatisticsTableWidget::rebuildDisplayedData()
     }
     m_table->setRowCount(desiredRows);
     int row = 0;
-    for (const AnalysisData& analysisData : m_displayEntries)
+    for (const AnalysisDataset& analysisData : m_displayEntries)
     {
         for (const AnalysisStatistics& stats : analysisData.statistics)
         {

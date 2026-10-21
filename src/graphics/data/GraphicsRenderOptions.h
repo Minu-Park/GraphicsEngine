@@ -202,7 +202,7 @@ enum class SurfaceShadingMode
     Phong
 };
 
-struct SurfaceRenderOptions : ColorMappingSettings
+struct SurfaceAppearance
 {
     SurfaceShadingMode shadingMode = SurfaceShadingMode::Phong;
     std::array<double, 3> edgeColor{0.08, 0.08, 0.08};
@@ -212,14 +212,11 @@ struct SurfaceRenderOptions : ColorMappingSettings
     bool backfaceCulling = false;
 };
 
-struct PointCloudRenderOptions : ColorMappingSettings
-{
-    PointCloudRenderOptions()
-    {
-        colorMode = ColorMode::Automatic;
-        scalarSource = ScalarFieldSource::Intensity;
-    }
+/** @brief Combines independent surface appearance with the consumer color policy. */
+struct SurfaceRenderOptions : ColorMappingSettings, SurfaceAppearance {};
 
+struct PointCloudAppearance
+{
     double pointSize = 1.0;
     double opacity = 1.0;
     bool renderPointsAsSpheres = false;
@@ -234,6 +231,15 @@ struct PointCloudRenderOptions : ColorMappingSettings
     bool recenterCoordinates = false;
 };
 
+/** @brief Combines independent point appearance with the consumer color policy. */
+struct PointCloudRenderOptions : ColorMappingSettings, PointCloudAppearance
+{
+    PointCloudRenderOptions()
+    {
+        colorMode = ColorMode::Automatic;
+        scalarSource = ScalarFieldSource::Intensity;
+    }
+};
 struct RangeImageDisplayOptions : ColorMappingSettings
 {
     RangeImageDisplayOptions()

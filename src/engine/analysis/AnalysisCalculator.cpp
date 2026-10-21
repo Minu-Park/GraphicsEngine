@@ -1,4 +1,4 @@
-#include "AnalysisDataBuilder.h"
+#include "AnalysisCalculator.h"
 #include "engine/analysis/HistogramBinPlanner.h"
 
 #include <QColor>
@@ -164,15 +164,13 @@ struct RectanglePixelSample
     return angle - 180.0;
 }
 
-/** @brief Collects source pixel centers inside a rotated Rectangle and assigns local bins. */
-[[nodiscard]] QVector<RectanglePixelSample> rectangleSamples(const AnalysisRegion& region,
-                                                              const int width,
-                                                              const int height)
+/** @brief Visits rotated rectangle pixels with one rounding and inclusion rule. */
+template <typename Callback>
+void visitRectangleSamples(const AnalysisRegion& region, const int width, const int height, Callback&& callback)
 {
-    QVector<RectanglePixelSample> samples;
     if (width <= 0 || height <= 0)
     {
-        return samples;
+        return;
     }
 
     const QPointF center = rectangleCenterForSource(region, width, height);
@@ -186,20 +184,18 @@ struct RectanglePixelSample
     const double halfHeight = rectangleHeight / 2.0;
     const int columnCount = std::max(1, static_cast<int>(std::ceil(rectangleWidth)));
     const int rowCount = std::max(1, static_cast<int>(std::ceil(rectangleHeight)));
-    const double tolerance = 1.0e-9;
+    constexpr double kTolerance = 1.0e-9;
 
-    samples.reserve(width * height);
     for (int y = 0; y < height; ++y)
     {
         for (int x = 0; x < width; ++x)
         {
             const double deltaX = static_cast<double>(x) - center.x();
             const double deltaY = static_cast<double>(y) - center.y();
-            // Positive angle is clockwise because image Y grows downward.
             const double localX = deltaX * cosine + deltaY * sine;
             const double localY = -deltaX * sine + deltaY * cosine;
-            if (std::abs(localX) > halfWidth + tolerance
-                || std::abs(localY) > halfHeight + tolerance)
+            if (std::abs(localX) > halfWidth + kTolerance
+                || std::abs(localY) > halfHeight + kTolerance)
             {
                 continue;
             }
@@ -208,12 +204,21 @@ struct RectanglePixelSample
                 static_cast<int>(std::floor(localX + halfWidth)), 0, columnCount - 1);
             const int row = std::clamp(
                 static_cast<int>(std::floor(localY + halfHeight)), 0, rowCount - 1);
-            samples.push_back({QPoint(x, y), column, row});
+            callback(QPoint(x, y), column, row);
         }
     }
-    return samples;
 }
 
+/** @brief Materializes the same rectangle samples used by streaming reducers. */
+[[nodiscard]] QVector<RectanglePixelSample> rectangleSamples(const AnalysisRegion& region,
+                                                            const int width, const int height)
+{
+    QVector<RectanglePixelSample> samples;
+    samples.reserve(width * height);
+    visitRectangleSamples(region, width, height, [&samples](const QPoint& point, const int column, const int row)
+    { samples.push_back({point, column, row}); });
+    return samples;
+}
 /** @brief Collects the rounded source-pixel samples along a Line region. */
 [[nodiscard]] QVector<QPoint> lineSamples(const QLine& sourceLine,
                                            const int width,
@@ -272,45 +277,7 @@ void visitAnalysisSamples(const AnalysisRegion& region,
         return;
     }
 
-    if (width <= 0 || height <= 0)
-    {
-        return;
-    }
-
-    const QPointF center = rectangleCenterForSource(region, width, height);
-    const double rectangleWidth = rectangleWidthForSource(region, width);
-    const double rectangleHeight = rectangleHeightForSource(region, height);
-    constexpr double kPi = 3.14159265358979323846;
-    const double angle = normalizedRectangleAngle(region) * (kPi / 180.0);
-    const double cosine = std::cos(angle);
-    const double sine = std::sin(angle);
-    const double halfWidth = rectangleWidth / 2.0;
-    const double halfHeight = rectangleHeight / 2.0;
-    const int columnCount = std::max(1, static_cast<int>(std::ceil(rectangleWidth)));
-    const int rowCount = std::max(1, static_cast<int>(std::ceil(rectangleHeight)));
-    constexpr double kTolerance = 1.0e-9;
-
-    for (int y = 0; y < height; ++y)
-    {
-        for (int x = 0; x < width; ++x)
-        {
-            const double deltaX = static_cast<double>(x) - center.x();
-            const double deltaY = static_cast<double>(y) - center.y();
-            const double localX = deltaX * cosine + deltaY * sine;
-            const double localY = -deltaX * sine + deltaY * cosine;
-            if (std::abs(localX) > halfWidth + kTolerance
-                || std::abs(localY) > halfHeight + kTolerance)
-            {
-                continue;
-            }
-
-            const int column = std::clamp(
-                static_cast<int>(std::floor(localX + halfWidth)), 0, columnCount - 1);
-            const int row = std::clamp(
-                static_cast<int>(std::floor(localY + halfHeight)), 0, rowCount - 1);
-            callback(QPoint(x, y), column, row);
-        }
-    }
+    visitRectangleSamples(region, width, height, std::forward<Callback>(callback));
 }
 
 [[nodiscard]] QPoint clampRangeFramePoint(const RangeFrame& frame, const QPoint& point)
@@ -1375,7 +1342,7 @@ struct ImageAnalysisSource
     return source;
 }
 
-void appendStatisticsFromValues(AnalysisData& data,
+void appendStatisticsFromValues(AnalysisDataset& data,
                                 const QString& name,
                                 const MeasurementFieldDescriptor& field,
                                 const QVector<double>& values)
@@ -1394,15 +1361,15 @@ void appendStatisticsFromValues(AnalysisData& data,
     data.statistics.push_back(accumulator.toStatistics(name, field));
 }
 
-void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
+void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
 {
     appendStatisticsFromValues(data, series.name, series.field, series.y);
 }
 
-[[nodiscard]] AnalysisData buildLineProfile(const ImageAnalysisSource& source,
+[[nodiscard]] AnalysisDataset buildLineProfile(const ImageAnalysisSource& source,
                                             const AnalysisRequest& request)
 {
-    AnalysisData data;
+    AnalysisDataset data;
     data.mode = AnalysisMode::LineProfile;
     data.title = QStringLiteral("Line Profile");
     data.region = request.region;
@@ -1471,12 +1438,12 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     return data;
 }
 
-[[nodiscard]] AnalysisData buildLineProfile(const RangeFrame& frame,
+[[nodiscard]] AnalysisDataset buildLineProfile(const RangeFrame& frame,
                                          const RangeFrameChannel channel,
                                          const AnalysisRequest& request,
                                          const GraphicsLengthUnit outputUnit)
 {
-    AnalysisData data;
+    AnalysisDataset data;
     data.mode = AnalysisMode::LineProfile;
     data.title = QStringLiteral("Line Profile");
     const MeasurementFieldDescriptor sourceField = rangeFieldDescriptor(frame, channel, outputUnit);
@@ -1590,10 +1557,10 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     return data;
 }
 
-[[nodiscard]] AnalysisData buildHistogram(const ImageAnalysisSource& source,
+[[nodiscard]] AnalysisDataset buildHistogram(const ImageAnalysisSource& source,
                                           const AnalysisRequest& request)
 {
-    AnalysisData data;
+    AnalysisDataset data;
     data.mode = request.mode;
     data.title = QStringLiteral("Histogram");
     data.region = request.region;
@@ -1727,12 +1694,12 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     return data;
 }
 
-[[nodiscard]] AnalysisData buildHistogram(const RangeFrame& frame,
+[[nodiscard]] AnalysisDataset buildHistogram(const RangeFrame& frame,
                                           const RangeFrameChannel channel,
                                           const AnalysisRequest& request,
                                           const GraphicsLengthUnit outputUnit)
 {
-    AnalysisData data;
+    AnalysisDataset data;
     data.mode = request.mode;
     data.title = QStringLiteral("Histogram");
     const MeasurementFieldDescriptor sourceField = rangeFieldDescriptor(frame, channel, outputUnit);
@@ -1835,10 +1802,10 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     return data;
 }
 
-[[nodiscard]] AnalysisData buildProjectionProfile(const ImageAnalysisSource& source,
+[[nodiscard]] AnalysisDataset buildProjectionProfile(const ImageAnalysisSource& source,
                                                   const AnalysisRequest& request)
 {
-    AnalysisData data;
+    AnalysisDataset data;
     data.mode = request.mode;
     data.title = QStringLiteral("Projection");
     data.region = request.region;
@@ -1941,12 +1908,12 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     return data;
 }
 
-[[nodiscard]] AnalysisData buildProjectionProfile(const RangeFrame& frame,
+[[nodiscard]] AnalysisDataset buildProjectionProfile(const RangeFrame& frame,
                                                   const RangeFrameChannel channel,
                                                   const AnalysisRequest& request,
                                                   const GraphicsLengthUnit outputUnit)
 {
-    AnalysisData data;
+    AnalysisDataset data;
     data.mode = request.mode;
     data.title = QStringLiteral("Projection");
     const MeasurementFieldDescriptor sourceField = rangeFieldDescriptor(frame, channel, outputUnit);
@@ -2162,14 +2129,12 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     return data;
 }
 
-[[nodiscard]] AnalysisData buildMeasure(const ImageAnalysisSource& source,
+[[nodiscard]] AnalysisDataset buildMeasure(const ImageAnalysisSource& source,
                                         const AnalysisRequest& request)
 {
-    AnalysisData data;
+    AnalysisDataset data;
     data.mode = request.mode;
-    data.title = request.mode == AnalysisMode::Statistics
-        ? QStringLiteral("Statistics")
-        : QStringLiteral("Measure");
+    data.title = QStringLiteral("Measure");
     data.region = request.region;
 
     const QVector<SampleChannel>& channels = source.channels;
@@ -2190,16 +2155,14 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
     return data;
 }
 
-[[nodiscard]] AnalysisData buildMeasure(const RangeFrame& frame,
+[[nodiscard]] AnalysisDataset buildMeasure(const RangeFrame& frame,
                                          const RangeFrameChannel channel,
                                          const AnalysisRequest& request,
                                          const GraphicsLengthUnit outputUnit)
 {
-    AnalysisData data;
+    AnalysisDataset data;
     data.mode = request.mode;
-    data.title = request.mode == AnalysisMode::Statistics
-        ? QStringLiteral("Statistics")
-        : QStringLiteral("Measure");
+    data.title = QStringLiteral("Measure");
     data.region = request.region;
 
     const MeasurementFieldDescriptor field = rangeFieldDescriptor(frame, channel, outputUnit);
@@ -2230,7 +2193,7 @@ void appendStatistics(AnalysisData& data, const AnalysisSeries& series)
 }
 }
 
-QString AnalysisDataBuilder::unsupportedReason(const AnalysisRequest& request)
+QString AnalysisCalculator::unsupportedReason(const AnalysisRequest& request)
 {
     if (request.region.shape == AnalysisRegionShape::Polygon
         || request.region.shape == AnalysisRegionShape::Ellipse)
@@ -2251,109 +2214,84 @@ QString AnalysisDataBuilder::unsupportedReason(const AnalysisRequest& request)
     return {};
 }
 
-AnalysisData AnalysisDataBuilder::fromImage(const QImage& image, const AnalysisRequest& request)
+namespace
 {
-    if (!unsupportedReason(request).isEmpty())
+/** @brief Dispatches the operation once while each source binds its own field/unit arguments. */
+template <typename Line, typename Histogram, typename Projection, typename Measure>
+AnalysisDataset dispatchAnalysis(const AnalysisRequest& request, const Line& line,
+                                 const Histogram& histogram, const Projection& projection, const Measure& measure)
+{
+    switch (request.mode)
     {
-        AnalysisData data;
+    case AnalysisMode::LineProfile: return line();
+    case AnalysisMode::Histogram: return histogram();
+    case AnalysisMode::ProjectionProfile: return projection();
+    case AnalysisMode::Measure: return measure();
+    }
+    AnalysisDataset data;
+    data.mode = request.mode;
+    return data;
+}
+}
+namespace {
+/** @brief Applies one image-source dispatch to decoded and native scalar accessors. */
+template <typename Image>
+AnalysisDataset calculateImage(const Image& image, const AnalysisRequest& request)
+{
+    if (!AnalysisCalculator::unsupportedReason(request).isEmpty())
+    {
+        AnalysisDataset data;
         data.mode = request.mode;
         return data;
     }
     const ImageAnalysisSource source = makeImageAnalysisSource(image, request.colorView);
     if (!source.isValid())
     {
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = request.mode;
         return data;
     }
 
-    switch (request.mode)
-    {
-    case AnalysisMode::LineProfile:
-        return buildLineProfile(source, request);
-    case AnalysisMode::Histogram:
-        return buildHistogram(source, request);
-    case AnalysisMode::ProjectionProfile:
-        return buildProjectionProfile(source, request);
-    case AnalysisMode::Statistics:
-    case AnalysisMode::Measure:
-        return buildMeasure(source, request);
-    }
-
-    AnalysisData data;
-    data.mode = request.mode;
-    return data;
+    return dispatchAnalysis(request,
+        [&] { return buildLineProfile(source, request); },
+        [&] { return buildHistogram(source, request); },
+        [&] { return buildProjectionProfile(source, request); },
+        [&] { return buildMeasure(source, request); });
 }
 
-AnalysisData AnalysisDataBuilder::fromGraphicsImage(
-    const GraphicsImage& image,
-    const AnalysisRequest& request)
+}
+
+AnalysisDataset AnalysisCalculator::fromImage(const QImage& image, const AnalysisRequest& request)
 {
-    if (!unsupportedReason(request).isEmpty())
-    {
-        AnalysisData data;
-        data.mode = request.mode;
-        return data;
-    }
-    const ImageAnalysisSource source = makeImageAnalysisSource(image, request.colorView);
-    if (!source.isValid())
-    {
-        AnalysisData data;
-        data.mode = request.mode;
-        return data;
-    }
-
-    switch (request.mode)
-    {
-    case AnalysisMode::LineProfile:
-        return buildLineProfile(source, request);
-    case AnalysisMode::Histogram:
-        return buildHistogram(source, request);
-    case AnalysisMode::ProjectionProfile:
-        return buildProjectionProfile(source, request);
-    case AnalysisMode::Statistics:
-    case AnalysisMode::Measure:
-        return buildMeasure(source, request);
-    }
-
-    AnalysisData data;
-    data.mode = request.mode;
-    return data;
+    return calculateImage(image, request);
 }
 
-AnalysisData AnalysisDataBuilder::fromRangeFrame(const RangeFrame& frame,
+AnalysisDataset AnalysisCalculator::fromGraphicsImage(const GraphicsImage& image, const AnalysisRequest& request)
+{
+    return calculateImage(image, request);
+}
+AnalysisDataset AnalysisCalculator::fromRangeFrame(const RangeFrame& frame,
                                            const RangeFrameChannel channel,
                                            const AnalysisRequest& request,
                                            const GraphicsLengthDisplayUnit displayUnit)
 {
     if (!unsupportedReason(request).isEmpty())
     {
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = request.mode;
         return data;
     }
     if (!frame.isValid())
     {
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = request.mode;
         return data;
     }
 
     const GraphicsLengthUnit outputUnit = resolveGraphicsLengthUnit(displayUnit, frame.lengthUnit);
-    switch (request.mode)
-    {
-    case AnalysisMode::LineProfile:
-        return buildLineProfile(frame, channel, request, outputUnit);
-    case AnalysisMode::Histogram:
-        return buildHistogram(frame, channel, request, outputUnit);
-    case AnalysisMode::ProjectionProfile:
-        return buildProjectionProfile(frame, channel, request, outputUnit);
-    case AnalysisMode::Statistics:
-    case AnalysisMode::Measure:
-        return buildMeasure(frame, channel, request, outputUnit);
-    }
-
-    AnalysisData data;
-    data.mode = request.mode;
-    return data;
+    return dispatchAnalysis(request,
+        [&] { return buildLineProfile(frame, channel, request, outputUnit); },
+        [&] { return buildHistogram(frame, channel, request, outputUnit); },
+        [&] { return buildProjectionProfile(frame, channel, request, outputUnit); },
+        [&] { return buildMeasure(frame, channel, request, outputUnit); });
 }

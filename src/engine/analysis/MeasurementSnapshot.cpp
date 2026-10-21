@@ -3,18 +3,28 @@
 
 #include <utility>
 
+namespace
+{
+/** @brief Initializes provenance once for every captured payload representation. */
+MeasurementSnapshot snapshotMetadata(const MeasurementSnapshotKind kind, const QString& sourceId,
+                                     const std::uint64_t generation, const QString& sourceFormat)
+{
+    MeasurementSnapshot snapshot;
+    snapshot.kind = kind;
+    snapshot.sourceId = sourceId;
+    snapshot.generation = generation;
+    snapshot.capturedAtUtc = QDateTime::currentDateTimeUtc();
+    snapshot.sourceFormat = sourceFormat;
+    return snapshot;
+}
+}
 MeasurementSnapshot MeasurementSnapshot::fromImage(
     const QString& sourceId,
     const std::uint64_t generation,
     const QImage& image,
     const QString& sourceFormat)
 {
-    MeasurementSnapshot snapshot;
-    snapshot.kind = MeasurementSnapshotKind::Image;
-    snapshot.sourceId = sourceId;
-    snapshot.generation = generation;
-    snapshot.capturedAtUtc = QDateTime::currentDateTimeUtc();
-    snapshot.sourceFormat = sourceFormat;
+    MeasurementSnapshot snapshot = snapshotMetadata(MeasurementSnapshotKind::Image, sourceId, generation, sourceFormat);
     snapshot.image = image;
     return snapshot;
 }
@@ -25,12 +35,7 @@ MeasurementSnapshot MeasurementSnapshot::fromGraphicsImage(
     const GraphicsImage& image,
     const QString& sourceFormat)
 {
-    MeasurementSnapshot snapshot;
-    snapshot.kind = MeasurementSnapshotKind::Image;
-    snapshot.sourceId = sourceId;
-    snapshot.generation = generation;
-    snapshot.capturedAtUtc = QDateTime::currentDateTimeUtc();
-    snapshot.sourceFormat = sourceFormat;
+    MeasurementSnapshot snapshot = snapshotMetadata(MeasurementSnapshotKind::Image, sourceId, generation, sourceFormat);
     snapshot.nativeImage = image;
     return snapshot;
 }
@@ -42,12 +47,7 @@ MeasurementSnapshot MeasurementSnapshot::fromRangeFrame(
     const QString& sourceFormat,
     const std::optional<RangeFrameChannel> rangeChannel)
 {
-    MeasurementSnapshot snapshot;
-    snapshot.kind = MeasurementSnapshotKind::RangeFrame;
-    snapshot.sourceId = sourceId;
-    snapshot.generation = generation;
-    snapshot.capturedAtUtc = QDateTime::currentDateTimeUtc();
-    snapshot.sourceFormat = sourceFormat;
+    MeasurementSnapshot snapshot = snapshotMetadata(MeasurementSnapshotKind::RangeFrame, sourceId, generation, sourceFormat);
     snapshot.producerFrameId = QString::fromStdString(frame.frameId);
     snapshot.rangeChannel = rangeChannel;
     snapshot.rangeFrame = frame;

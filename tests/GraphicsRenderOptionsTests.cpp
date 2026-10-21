@@ -1,7 +1,7 @@
 #include "engine/range/RangeFrameImageConverter.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
-#include "engine/analysis/AnalysisCompatibilityAdapter.h"
-#include "engine/analysis/AnalysisDataBuilder.h"
+#include "engine/analysis/AnalysisResultFactory.h"
+#include "engine/analysis/AnalysisCalculator.h"
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/backends/NativePixelDecoding.h"
 #include "graphics/data/GraphicsRenderOptions.h"
@@ -511,7 +511,7 @@ private slots:
         request.mode = AnalysisMode::Measure;
         setRectangle(request.region, QRect(0, 0, 2, 1));
 
-        const AnalysisData intensity = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset intensity = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Intensity,
             request);
@@ -521,7 +521,7 @@ private slots:
         QCOMPARE(intensity.statistics.front().minimum, 10.0);
         QCOMPARE(intensity.statistics.front().maximum, 20.0);
 
-        const AnalysisData range = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset range = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request);
@@ -541,7 +541,7 @@ private slots:
         request.bins = 4;
         setRectangle(request.region, QRect(0, 0, 2, 1));
 
-        const AnalysisData histogram = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset histogram = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request);
@@ -683,7 +683,7 @@ private slots:
         request.region.shape = AnalysisRegionShape::Line;
         request.region.line = QLine(0, 0, 1, 0);
 
-        const AnalysisData millimeters = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset millimeters = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request,
@@ -695,7 +695,7 @@ private slots:
         QVERIFY(std::abs(millimeters.series.front().x.front() - 0.0) < 0.000001);
         QVERIFY(std::abs(millimeters.series.front().x.back() - 0.002) < 0.000001);
 
-        const AnalysisData micrometers = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset micrometers = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request,
@@ -705,7 +705,7 @@ private slots:
         QCOMPARE(micrometers.series.front().y.front(), 1000.0);
         QCOMPARE(micrometers.series.front().y.back(), 2000.0);
 
-        const AnalysisData nanometers = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset nanometers = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request,
@@ -721,7 +721,7 @@ private slots:
 
         request.mode = AnalysisMode::Histogram;
         request.bins = 2;
-        const AnalysisData histogramMicrometers = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset histogramMicrometers = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request,
@@ -735,7 +735,7 @@ private slots:
         QCOMPARE(histogramMicrometers.series.front().x.front(), 1250.0);
         QCOMPARE(histogramMicrometers.series.front().x.back(), 1750.0);
 
-        const AnalysisData histogramMillimeters = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset histogramMillimeters = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request,
@@ -759,7 +759,7 @@ private slots:
         setRectangle(request.region, image.rect());
         request.bins = 4;
         request.mode = AnalysisMode::Histogram;
-        const AnalysisData imageHistogram = AnalysisDataBuilder::fromImage(image, request);
+        const AnalysisDataset imageHistogram = AnalysisCalculator::fromImage(image, request);
         QCOMPARE(imageHistogram.xLabel, QStringLiteral("Gray value"));
         QCOMPARE(imageHistogram.yLabel, QStringLiteral("Pixel count"));
         QCOMPARE(imageHistogram.xField.displayName, std::string("Gray value"));
@@ -767,7 +767,7 @@ private slots:
 
         RangeFrame frame = makeRangeFrame();
         setRectangle(request.region, QRect(0, 0, frame.width, frame.height));
-        const AnalysisData rangeHistogram = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset rangeHistogram = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request,
@@ -783,7 +783,7 @@ private slots:
     void floatImageHistogramUsesDeclaredDomain()
     {
         const QImage image = makeFloatRedRamp({});
-        const AnalysisData histogram = AnalysisDataBuilder::fromImage(image, floatHistogramRequest(image));
+        const AnalysisDataset histogram = AnalysisCalculator::fromImage(image, floatHistogramRequest(image));
         QVERIFY(!histogram.series.isEmpty());
         const AnalysisSeries& red = histogram.series.front();
         QCOMPARE(red.binEdges.front(), 0.0);
@@ -797,7 +797,7 @@ private slots:
     void floatImageHistogramUsesObservedDomainOutsideUnitRange()
     {
         const QImage image = makeFloatRedRamp({{0, 4.0F}});
-        const AnalysisData histogram = AnalysisDataBuilder::fromImage(image, floatHistogramRequest(image));
+        const AnalysisDataset histogram = AnalysisCalculator::fromImage(image, floatHistogramRequest(image));
         QVERIFY(!histogram.series.isEmpty());
         const AnalysisSeries& red = histogram.series.front();
         QVERIFY(red.hasObservedDomain);
@@ -821,10 +821,10 @@ private slots:
         QVERIFY(occupiedRampBins > 1);
 
         const MeasurementSnapshot snapshot = MeasurementSnapshot::fromImage(QStringLiteral("float"), 1, image);
-        const AnalysisResult result = AnalysisCompatibilityAdapter::fromLegacy(
+        const AnalysisResult result = AnalysisResultFactory::fromDataset(
             histogram, floatHistogramRequest(image), snapshot);
-        QVERIFY(result.plotDataset != nullptr);
-        QVERIFY(result.plotDataset->series.front().hasObservedDomain);
+        QVERIFY(result.dataset != nullptr);
+        QVERIFY(result.dataset->series.front().hasObservedDomain);
     }
 
     // GE-29/D6: components are read from storage, not through QColor, so a
@@ -838,7 +838,7 @@ private slots:
         request.colorView.model = ColorLayerModel::RGB;
         request.colorView.mask = 0x01U;
         setRectangle(request.region, image.rect());
-        const AnalysisData measure = AnalysisDataBuilder::fromImage(image, request);
+        const AnalysisDataset measure = AnalysisCalculator::fromImage(image, request);
         QCOMPARE(measure.statistics.size(), 1);
         const AnalysisStatistics& red = measure.statistics.front();
         QCOMPARE(red.count, std::uint64_t(16U));
@@ -853,7 +853,7 @@ private slots:
         pixel[3] = 1.0F;
         request.colorView.model = ColorLayerModel::Grayscale;
         setRectangle(request.region, gray.rect());
-        const AnalysisData grayMeasure = AnalysisDataBuilder::fromImage(gray, request);
+        const AnalysisDataset grayMeasure = AnalysisCalculator::fromImage(gray, request);
         QCOMPARE(grayMeasure.statistics.size(), 1);
         QCOMPARE(grayMeasure.statistics.front().mean, 12.5);
         QCOMPARE(grayMeasure.statistics.front().field.bitsPerSample, std::uint8_t(32U));
@@ -866,7 +866,7 @@ private slots:
         stored[3] = 0.5F;
         request.colorView.model = ColorLayerModel::RGB;
         setRectangle(request.region, premultiplied.rect());
-        const AnalysisData straight = AnalysisDataBuilder::fromImage(premultiplied, request);
+        const AnalysisDataset straight = AnalysisCalculator::fromImage(premultiplied, request);
         QCOMPARE(straight.statistics.front().mean, 0.5);
     }
 
@@ -906,7 +906,7 @@ private slots:
         for (int x = 0; x < source.width(); ++x)
         {
             setRectangle(request.region, QRect(x, 0, 1, 1));
-            const AnalysisData analysis = AnalysisDataBuilder::fromImage(source, request);
+            const AnalysisDataset analysis = AnalysisCalculator::fromImage(source, request);
             QCOMPARE(analysis.statistics.size(), 1);
             QCOMPARE(analysis.statistics.front().mean, luma[x]);
             QCOMPARE(displayed.pixel(x, 0), source.pixel(x, 0));
@@ -924,13 +924,13 @@ private slots:
 
         QImage rgb8(QSize(1, 1), QImage::Format_RGB888);
         rgb8.setPixel(0, 0, qRgb(255, 0, 0));
-        const AnalysisData gray8 = AnalysisDataBuilder::fromImage(rgb8, request);
+        const AnalysisDataset gray8 = AnalysisCalculator::fromImage(rgb8, request);
         QCOMPARE(gray8.statistics.front().mean, 76.245);
         QCOMPARE(gray8.statistics.front().field.bitsPerSample, std::uint8_t(8));
 
         QImage rgb16(QSize(1, 1), QImage::Format_RGBA64);
         rgb16.setPixelColor(0, 0, QColor::fromRgba64(65535, 0, 0));
-        const AnalysisData gray16 = AnalysisDataBuilder::fromImage(rgb16, request);
+        const AnalysisDataset gray16 = AnalysisCalculator::fromImage(rgb16, request);
         QCOMPARE(gray16.statistics.front().mean, 19594.965);
         QCOMPARE(gray16.statistics.front().field.bitsPerSample, std::uint8_t(16));
 
@@ -940,7 +940,7 @@ private slots:
         pixel[1] = 0.0F;
         pixel[2] = 0.0F;
         pixel[3] = 1.0F;
-        const AnalysisData grayFloat = AnalysisDataBuilder::fromImage(rgbFloat, request);
+        const AnalysisDataset grayFloat = AnalysisCalculator::fromImage(rgbFloat, request);
         QCOMPARE(grayFloat.statistics.front().mean, 0.299);
         QCOMPARE(grayFloat.statistics.front().field.bitsPerSample, std::uint8_t(32));
 
@@ -950,7 +950,7 @@ private slots:
         appendLittleEndian16(bytes, 0U);
         const GraphicsImage native = makeNativeImage(
             GraphicsImagePixelFormat::RGB48, 1, 1, 6, bytes);
-        const AnalysisData grayNative = AnalysisDataBuilder::fromGraphicsImage(native, request);
+        const AnalysisDataset grayNative = AnalysisCalculator::fromGraphicsImage(native, request);
         QCOMPARE(grayNative.statistics.front().mean, 19594.965);
         QCOMPARE(grayNative.statistics.front().field.bitsPerSample, std::uint8_t(16));
     }
@@ -962,7 +962,7 @@ private slots:
         const QImage image = makeFloatRedRamp({{2, std::numeric_limits<float>::quiet_NaN()},
                                                {5, std::numeric_limits<float>::infinity()}});
         const AnalysisRequest request = floatHistogramRequest(image);
-        const AnalysisData histogram = AnalysisDataBuilder::fromImage(image, request);
+        const AnalysisDataset histogram = AnalysisCalculator::fromImage(image, request);
         QVERIFY(!histogram.series.isEmpty());
         QVERIFY(!histogram.series.front().hasObservedDomain);
         QCOMPARE(binTotal(histogram.series.front()), std::uint64_t(14U));
@@ -971,7 +971,7 @@ private slots:
         QCOMPARE(red.total, std::uint64_t(16U));
 
         const MeasurementSnapshot snapshot = MeasurementSnapshot::fromImage(QStringLiteral("float"), 1, image);
-        const AnalysisResult result = AnalysisCompatibilityAdapter::fromLegacy(histogram, request, snapshot);
+        const AnalysisResult result = AnalysisResultFactory::fromDataset(histogram, request, snapshot);
         QCOMPARE(result.sampleCounts.total, std::uint64_t(16U));
         QCOMPARE(result.sampleCounts.valid, std::uint64_t(14U));
         QCOMPARE(result.sampleCounts.invalid, std::uint64_t(2U));
@@ -983,7 +983,7 @@ private slots:
         {
             reinterpret_cast<float*>(invalid.scanLine(0))[x * 4] = std::numeric_limits<float>::quiet_NaN();
         }
-        const AnalysisData empty = AnalysisDataBuilder::fromImage(invalid, floatHistogramRequest(invalid));
+        const AnalysisDataset empty = AnalysisCalculator::fromImage(invalid, floatHistogramRequest(invalid));
         QVERIFY(empty.series.isEmpty());
         QCOMPARE(empty.statistics.size(), 1);
         QCOMPARE(empty.statistics.front().count, std::uint64_t(0U));
@@ -1003,7 +1003,7 @@ private slots:
         request.region.id = 7;
         request.region.shape = AnalysisRegionShape::Rectangle;
         setRectangle(request.region, image.rect());
-        const AnalysisData projection = AnalysisDataBuilder::fromImage(image, request);
+        const AnalysisDataset projection = AnalysisCalculator::fromImage(image, request);
 
         QCOMPARE(projection.title, QStringLiteral("Projection"));
         QCOMPARE(projection.region.id, std::uint64_t(7));
@@ -1027,8 +1027,8 @@ private slots:
         image.fill(7);
         const auto rejects = [&image](const AnalysisRequest& candidate)
         {
-            const QString reason = AnalysisDataBuilder::unsupportedReason(candidate);
-            const AnalysisData result = AnalysisDataBuilder::fromImage(image, candidate);
+            const QString reason = AnalysisCalculator::unsupportedReason(candidate);
+            const AnalysisDataset result = AnalysisCalculator::fromImage(image, candidate);
             return !reason.isEmpty() && result.series.isEmpty() && result.statistics.isEmpty();
         };
 
@@ -1058,7 +1058,7 @@ private slots:
         AnalysisRequest request;
         request.mode = AnalysisMode::ProjectionProfile;
         setRectangle(request.region, image.rect());
-        const AnalysisData imageProjection = AnalysisDataBuilder::fromImage(image, request);
+        const AnalysisDataset imageProjection = AnalysisCalculator::fromImage(image, request);
 
         QVERIFY(imageProjection.hasExactSourceSampleCounts);
         QCOMPARE(imageProjection.sourceSampleTotal, std::uint64_t{6});
@@ -1068,7 +1068,7 @@ private slots:
         frame.width = 3;
         frame.height = 2;
         frame.zValues.assign(6, std::numeric_limits<float>::quiet_NaN());
-        const AnalysisData rangeProjection = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset rangeProjection = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request,
@@ -1089,7 +1089,7 @@ private slots:
         AnalysisRequest request;
         request.mode = AnalysisMode::ProjectionProfile;
         setRectangle(request.region, QRect(0, 0, 3, 1));
-        const AnalysisData projection = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset projection = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request,
@@ -1126,13 +1126,13 @@ private slots:
         }
 
         AnalysisRequest request;
-        request.mode = AnalysisMode::Statistics;
+        request.mode = AnalysisMode::Measure;
         request.region.id = 11;
         request.region.shape = AnalysisRegionShape::Rectangle;
         setRectangle(request.region, QRect(1, 0, 2, 2));
-        const AnalysisData statistics = AnalysisDataBuilder::fromImage(image, request);
+        const AnalysisDataset statistics = AnalysisCalculator::fromImage(image, request);
 
-        QCOMPARE(statistics.title, QStringLiteral("Statistics"));
+        QCOMPARE(statistics.title, QStringLiteral("Measure"));
         QCOMPARE(statistics.region.id, std::uint64_t(11));
         QCOMPARE(statistics.statistics.size(), 1);
         const AnalysisStatistics& result = statistics.statistics.front();
@@ -1153,7 +1153,7 @@ private slots:
         request.mode = AnalysisMode::Measure;
         request.region.shape = AnalysisRegionShape::Rectangle;
         setRectangle(request.region, QRect(0, 0, 3, 1));
-        const AnalysisData measure = AnalysisDataBuilder::fromImage(image, request);
+        const AnalysisDataset measure = AnalysisCalculator::fromImage(image, request);
 
         QCOMPARE(measure.mode, AnalysisMode::Measure);
         QCOMPARE(measure.title, QStringLiteral("Measure"));
@@ -1179,10 +1179,10 @@ private slots:
         finalRow[image.width() - 1] = std::numeric_limits<quint16>::max() - 1U;
 
         AnalysisRequest request;
-        request.mode = AnalysisMode::Statistics;
+        request.mode = AnalysisMode::Measure;
         request.region.shape = AnalysisRegionShape::Rectangle;
         setRectangle(request.region, image.rect());
-        const AnalysisData statistics = AnalysisDataBuilder::fromImage(image, request);
+        const AnalysisDataset statistics = AnalysisCalculator::fromImage(image, request);
 
         QCOMPARE(statistics.statistics.size(), 1);
         const AnalysisStatistics& result = statistics.statistics.front();
@@ -1206,8 +1206,8 @@ private slots:
         AnalysisRequest request;
         request.region.shape = AnalysisRegionShape::Rectangle;
         setRectangle(request.region, image.rect());
-        request.mode = AnalysisMode::Statistics;
-        const AnalysisData statistics = AnalysisDataBuilder::fromImage(image, request);
+        request.mode = AnalysisMode::Measure;
+        const AnalysisDataset statistics = AnalysisCalculator::fromImage(image, request);
 
         QCOMPARE(statistics.statistics.size(), 1);
         const AnalysisStatistics& result = statistics.statistics.front();
@@ -1220,7 +1220,7 @@ private slots:
 
         request.mode = AnalysisMode::Histogram;
         request.bins = 256;
-        const AnalysisData histogram = AnalysisDataBuilder::fromImage(image, request);
+        const AnalysisDataset histogram = AnalysisCalculator::fromImage(image, request);
         QCOMPARE(histogram.statistics.size(), 1);
         QCOMPARE(histogram.statistics.front().count, std::uint64_t(1024));
         QCOMPARE(histogram.statistics.front().total, std::uint64_t(1024));
@@ -1269,7 +1269,7 @@ private slots:
             const GraphicsImage image = makeNativeImage(
                 testCase.format, 3, 2, stride, std::vector<std::uint8_t>(stride * 2, 0U));
             QVERIFY(image.isValid());
-            const AnalysisData histogram = AnalysisDataBuilder::fromGraphicsImage(image, request);
+            const AnalysisDataset histogram = AnalysisCalculator::fromGraphicsImage(image, request);
 
             QCOMPARE(histogram.statistics.size(), 1);
             QCOMPARE(histogram.statistics.front().count, std::uint64_t{6});
@@ -1283,7 +1283,7 @@ private slots:
 
             const MeasurementSnapshot snapshot = MeasurementSnapshot::fromGraphicsImage(
                 QStringLiteral("native-zero"), 1, image);
-            const AnalysisResult result = AnalysisCompatibilityAdapter::fromLegacy(
+            const AnalysisResult result = AnalysisResultFactory::fromDataset(
                 histogram, request, snapshot);
             QCOMPARE(result.state, AnalysisResultState::Ready);
             QCOMPARE(result.errorCode, AnalysisErrorCode::None);
@@ -1292,7 +1292,7 @@ private slots:
         QImage floatImage(QSize(3, 2), QImage::Format_RGBX32FPx4);
         QVERIFY(!floatImage.isNull());
         floatImage.fill(QColor::fromRgbF(0.0, 0.0, 0.0, 1.0));
-        const AnalysisData floatHistogram = AnalysisDataBuilder::fromImage(floatImage, request);
+        const AnalysisDataset floatHistogram = AnalysisCalculator::fromImage(floatImage, request);
         QVERIFY(!floatHistogram.series.isEmpty());
         for (const AnalysisStatistics& statistics : floatHistogram.statistics)
         {
@@ -1307,7 +1307,7 @@ private slots:
         }
         const MeasurementSnapshot floatSnapshot = MeasurementSnapshot::fromImage(
             QStringLiteral("float-zero"), 1, floatImage);
-        const AnalysisResult floatResult = AnalysisCompatibilityAdapter::fromLegacy(
+        const AnalysisResult floatResult = AnalysisResultFactory::fromDataset(
             floatHistogram, request, floatSnapshot);
         QCOMPARE(floatResult.state, AnalysisResultState::Ready);
         QCOMPARE(floatResult.errorCode, AnalysisErrorCode::None);
@@ -1324,7 +1324,7 @@ private slots:
         QImage rgb(QSize(1, 1), QImage::Format_RGB32);
         rgb.setPixelColor(0, 0, QColor(42, 42, 42));
         QVERIFY(rgb.isGrayscale());
-        const AnalysisData rgbResult = AnalysisDataBuilder::fromImage(rgb, request);
+        const AnalysisDataset rgbResult = AnalysisCalculator::fromImage(rgb, request);
         QCOMPARE(rgbResult.statistics.size(), 3);
         QCOMPARE(rgbResult.statistics.at(0).field.displayName, std::string("Red value"));
         QCOMPARE(rgbResult.statistics.at(1).field.displayName, std::string("Green value"));
@@ -1337,7 +1337,7 @@ private slots:
         QImage indexed(QSize(1, 1), QImage::Format_Indexed8);
         indexed.setColorTable({qRgb(0, 0, 0), qRgb(12, 34, 56)});
         indexed.setPixel(0, 0, 1U);
-        const AnalysisData indexedResult = AnalysisDataBuilder::fromImage(indexed, request);
+        const AnalysisDataset indexedResult = AnalysisCalculator::fromImage(indexed, request);
         QCOMPARE(indexedResult.statistics.size(), 3);
         QCOMPARE(indexedResult.statistics.at(0).mean, 12.0);
         QCOMPARE(indexedResult.statistics.at(1).mean, 34.0);
@@ -1359,7 +1359,7 @@ private slots:
         request.colorView.model = ColorLayerModel::YUV;
         request.colorView.mask = 0x02U;
         setRectangle(request.region, QRect(0, 0, 2, 1));
-        const AnalysisData result = AnalysisDataBuilder::fromGraphicsImage(image, request);
+        const AnalysisDataset result = AnalysisCalculator::fromGraphicsImage(image, request);
 
         QCOMPARE(result.statistics.size(), 1);
         QCOMPARE(result.statistics.front().field.id, std::string("image.cb"));
@@ -1379,7 +1379,7 @@ private slots:
         request.colorView.model = ColorLayerModel::Alpha;
         request.colorView.mask = 0x01U;
         setRectangle(request.region, image.rect());
-        const AnalysisData result = AnalysisDataBuilder::fromImage(image, request);
+        const AnalysisDataset result = AnalysisCalculator::fromImage(image, request);
 
         QCOMPARE(result.statistics.size(), 1);
         QCOMPARE(result.statistics.front().field.id, std::string("image.a"));
@@ -1415,9 +1415,9 @@ private slots:
             request.region.shape = mode == AnalysisMode::LineProfile
                 ? AnalysisRegionShape::Line
                 : AnalysisRegionShape::Rectangle;
-            const AnalysisData data = AnalysisDataBuilder::fromRangeFrame(
+            const AnalysisDataset data = AnalysisCalculator::fromRangeFrame(
                 frame, RangeFrameChannel::Range, request);
-            const AnalysisResult result = AnalysisCompatibilityAdapter::fromLegacy(
+            const AnalysisResult result = AnalysisResultFactory::fromDataset(
                 data, request, snapshot);
             const std::uint64_t expectedTotal = mode == AnalysisMode::LineProfile ? 3U : 6U;
 
@@ -1449,7 +1449,7 @@ private slots:
         AnalysisRequest request;
         request.mode = AnalysisMode::Measure;
         setRectangle(request.region, QRect(0, 0, 2, 1));
-        const AnalysisData result = AnalysisDataBuilder::fromGraphicsImage(image, request);
+        const AnalysisDataset result = AnalysisCalculator::fromGraphicsImage(image, request);
 
         QCOMPARE(result.statistics.size(), 1);
         const AnalysisStatistics& statistics = result.statistics.front();
@@ -1476,9 +1476,9 @@ private slots:
         QVERIFY(image.isValid());
 
         AnalysisRequest request;
-        request.mode = AnalysisMode::Statistics;
+        request.mode = AnalysisMode::Measure;
         setRectangle(request.region, QRect(0, 0, 2, 1));
-        const AnalysisData result = AnalysisDataBuilder::fromGraphicsImage(image, request);
+        const AnalysisDataset result = AnalysisCalculator::fromGraphicsImage(image, request);
 
         QCOMPARE(result.statistics.size(), 1);
         const AnalysisStatistics& statistics = result.statistics.front();
@@ -1505,7 +1505,7 @@ private slots:
         AnalysisRequest request;
         request.mode = AnalysisMode::Histogram;
         setRectangle(request.region, QRect(0, 0, 3, 1));
-        const AnalysisData result = AnalysisDataBuilder::fromGraphicsImage(image, request);
+        const AnalysisDataset result = AnalysisCalculator::fromGraphicsImage(image, request);
 
         QCOMPARE(result.series.size(), 1);
         const AnalysisSeries& series = result.series.front();
@@ -1534,7 +1534,7 @@ private slots:
         AnalysisRequest request;
         request.mode = AnalysisMode::Histogram;
         setRectangle(request.region, QRect(0, 0, 2, 1));
-        const AnalysisData result = AnalysisDataBuilder::fromGraphicsImage(image, request);
+        const AnalysisDataset result = AnalysisCalculator::fromGraphicsImage(image, request);
 
         QCOMPARE(result.series.size(), 1);
         const AnalysisSeries& series = result.series.front();
@@ -1569,7 +1569,7 @@ private slots:
         AnalysisRequest request;
         request.mode = AnalysisMode::Histogram;
         setRectangle(request.region, QRect(0, 0, 1, 1));
-        const AnalysisData result = AnalysisDataBuilder::fromGraphicsImage(image, request);
+        const AnalysisDataset result = AnalysisCalculator::fromGraphicsImage(image, request);
 
         QCOMPARE(result.series.size(), 3);
         for (const AnalysisSeries& series : result.series)
@@ -1593,7 +1593,7 @@ private slots:
         AnalysisRequest request;
         request.mode = AnalysisMode::Measure;
         setRectangle(request.region, image.rect());
-        const AnalysisData result = AnalysisDataBuilder::fromImage(image, request);
+        const AnalysisDataset result = AnalysisCalculator::fromImage(image, request);
 
         QCOMPARE(result.statistics.size(), 3);
         QCOMPARE(result.statistics.at(0).field.displayName, std::string("Red value"));
@@ -1620,7 +1620,7 @@ private slots:
         AnalysisRequest request;
         request.mode = AnalysisMode::Measure;
         setRectangle(request.region, QRect(0, 0, 1, 1));
-        const AnalysisData result = AnalysisDataBuilder::fromGraphicsImage(image, request);
+        const AnalysisDataset result = AnalysisCalculator::fromGraphicsImage(image, request);
 
         QCOMPARE(result.statistics.size(), 3);
         QCOMPARE(result.statistics.at(0).field.displayName, std::string("Red value"));
@@ -1651,7 +1651,7 @@ private slots:
         request.region.width = 3.0;
         request.region.height = 1.0;
         request.region.angle = 90.0;
-        const AnalysisData projection = AnalysisDataBuilder::fromImage(image, request);
+        const AnalysisDataset projection = AnalysisCalculator::fromImage(image, request);
 
         const AnalysisSeries* projectionX = nullptr;
         const AnalysisSeries* projectionY = nullptr;
@@ -1673,8 +1673,8 @@ private slots:
         QCOMPARE(projectionY->x, QVector<double>({0.5}));
         QCOMPARE(projectionY->y, QVector<double>({22.0}));
 
-        request.mode = AnalysisMode::Statistics;
-        const AnalysisData statistics = AnalysisDataBuilder::fromImage(image, request);
+        request.mode = AnalysisMode::Measure;
+        const AnalysisDataset statistics = AnalysisCalculator::fromImage(image, request);
         QCOMPARE(statistics.statistics.size(), 1);
         QCOMPARE(statistics.statistics.front().count, std::uint64_t(3));
         QCOMPARE(statistics.statistics.front().minimum, 12.0);
@@ -1695,7 +1695,7 @@ private slots:
         request.region.line = QLine(1, 0, 3, 0);
         request.mode = AnalysisMode::Histogram;
         request.bins = 8;
-        const AnalysisData histogram = AnalysisDataBuilder::fromImage(image, request);
+        const AnalysisDataset histogram = AnalysisCalculator::fromImage(image, request);
         QCOMPARE(histogram.statistics.size(), 1);
         QCOMPARE(histogram.statistics.front().count, std::uint64_t(3));
         double histogramCount = 0.0;
@@ -1705,8 +1705,8 @@ private slots:
         }
         QCOMPARE(histogramCount, 3.0);
 
-        request.mode = AnalysisMode::Statistics;
-        const AnalysisData statistics = AnalysisDataBuilder::fromImage(image, request);
+        request.mode = AnalysisMode::Measure;
+        const AnalysisDataset statistics = AnalysisCalculator::fromImage(image, request);
         QCOMPARE(statistics.statistics.size(), 1);
         QCOMPARE(statistics.statistics.front().count, std::uint64_t(3));
         QCOMPARE(statistics.statistics.front().minimum, 2.0);
@@ -1724,7 +1724,7 @@ private slots:
 
         request.mode = AnalysisMode::LineProfile;
         request.region.shape = AnalysisRegionShape::Line;
-        const AnalysisData line = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset line = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request,
@@ -1744,7 +1744,7 @@ private slots:
 
         request.mode = AnalysisMode::ProjectionProfile;
         request.region.shape = AnalysisRegionShape::Rectangle;
-        const AnalysisData projection = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset projection = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request,
@@ -1773,7 +1773,7 @@ private slots:
 
         request.mode = AnalysisMode::LineProfile;
         request.region.shape = AnalysisRegionShape::Line;
-        const AnalysisData intensityLine = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset intensityLine = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Intensity,
             request,
@@ -1794,7 +1794,7 @@ private slots:
         request.region.line = QLine(0, 0, 1, 0);
         request.mode = AnalysisMode::LineProfile;
         request.region.shape = AnalysisRegionShape::Line;
-        const AnalysisData line = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset line = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request,
@@ -1808,7 +1808,7 @@ private slots:
 
         request.mode = AnalysisMode::ProjectionProfile;
         request.region.shape = AnalysisRegionShape::Rectangle;
-        const AnalysisData projection = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset projection = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request,
@@ -1835,7 +1835,7 @@ private slots:
         request.region.line = QLine(0, 0, 1, 0);
         request.mode = AnalysisMode::LineProfile;
         request.region.shape = AnalysisRegionShape::Line;
-        const AnalysisData line = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset line = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request,
@@ -1847,7 +1847,7 @@ private slots:
 
         request.mode = AnalysisMode::ProjectionProfile;
         request.region.shape = AnalysisRegionShape::Rectangle;
-        const AnalysisData projection = AnalysisDataBuilder::fromRangeFrame(
+        const AnalysisDataset projection = AnalysisCalculator::fromRangeFrame(
             frame,
             RangeFrameChannel::Range,
             request,

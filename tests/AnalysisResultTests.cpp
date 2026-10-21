@@ -1,4 +1,4 @@
-#include "engine/analysis/AnalysisCompatibilityAdapter.h"
+#include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisResultStore.h"
 
 #include <QImage>
@@ -9,6 +9,44 @@ class AnalysisResultTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void measureDatasetRetainsMetricsWithoutPlotSeries()
+    {
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        AnalysisDataset data;
+        data.mode = request.mode;
+        data.statistics.push_back({QStringLiteral("Depth"), 3, 1, 3, 2, 1, {}, 3});
+        const auto snapshot = MeasurementSnapshot::fromImage(QStringLiteral("image"), 1,
+            QImage(3, 1, QImage::Format_Grayscale8));
+        const auto result = AnalysisResultFactory::fromDataset(data, request, snapshot);
+        QVERIFY(result.isReady());
+        QVERIFY(result.dataset->series.empty());
+        QCOMPARE(result.dataset->statistics.size(), 1);
+        QCOMPARE(result.dataset->statistics.front().mean, 2.0);
+        QVERIFY(result.dataset->resultTime.isValid());
+        data.statistics.front().mean = 99;
+        QCOMPARE(result.dataset->statistics.front().mean, 2.0);
+    }
+
+    void datasetIdentityIncludesAxesAndRowsOnce()
+    {
+        AnalysisDataset data;
+        data.xField.id = "distance";
+        data.projectionYField.id = "position";
+        data.yField.id = "value";
+        AnalysisSeries series;
+        series.field.id = "value";
+        data.series.push_back(series);
+        data.statistics.push_back({});
+        data.statistics.back().field.id = "distance";
+        QCOMPARE(analysisFieldIds(data), (QVector<QString>{"distance", "position", "value"}));
+        const auto accepted = QDateTime::fromMSecsSinceEpoch(123456);
+        const auto rows = measurementRows(data, accepted);
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.front().resultTime, accepted);
+        QCOMPARE(measurementRows(rows.front(), accepted.addSecs(5)).front().resultTime, accepted);
+    }
+
     void rangeSnapshotOwnsSourcePayload()
     {
         RangeFrame frame;
@@ -44,7 +82,7 @@ private slots:
         request.region.id = 4;
         request.region.shape = AnalysisRegionShape::Rectangle;
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::Histogram;
         data.title = QStringLiteral("Histogram");
         data.region = request.region;
@@ -53,23 +91,25 @@ private slots:
         series.x = {0.0};
         series.y = {0.0};
         data.series.push_back(series);
+        data.hasExactSourceSampleCounts = true;
+        data.sourceSampleTotal = data.sourceSampleValid = 1;
 
         const MeasurementSnapshot snapshot = MeasurementSnapshot::fromImage(
             QStringLiteral("__default__"),
             3,
             QImage(1, 1, QImage::Format_Grayscale8));
-        const AnalysisResult result = AnalysisCompatibilityAdapter::fromLegacy(
+        const AnalysisResult result = AnalysisResultFactory::fromDataset(
             data,
             request,
             snapshot);
 
         QCOMPARE(static_cast<int>(result.state), static_cast<int>(AnalysisResultState::Ready));
         QCOMPARE(static_cast<int>(result.errorCode), static_cast<int>(AnalysisErrorCode::None));
-        QVERIFY(result.compatibilityData != nullptr);
+        QVERIFY(result.dataset != nullptr);
         QCOMPARE(result.sampleCounts.valid, std::uint64_t{1});
-        QVERIFY(!result.sampleCounts.exact);
-        QVERIFY(result.plotDataset != nullptr);
-        QCOMPARE(result.plotDataset->series.size(), 1);
+        QVERIFY(result.sampleCounts.exact);
+        QVERIFY(result.dataset != nullptr);
+        QCOMPARE(result.dataset->series.size(), 1);
     }
 
     void invalidMeasurementSamplesBecomeAnEmptyResult()
@@ -78,7 +118,7 @@ private slots:
         request.mode = AnalysisMode::Measure;
         request.region.id = 5;
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::Measure;
         data.title = QStringLiteral("Measure");
         data.region = request.region;
@@ -95,7 +135,7 @@ private slots:
             QStringLiteral("__default__"),
             4,
             QImage(3, 1, QImage::Format_Grayscale8));
-        const AnalysisResult result = AnalysisCompatibilityAdapter::fromLegacy(
+        const AnalysisResult result = AnalysisResultFactory::fromDataset(
             data,
             request,
             snapshot);
@@ -114,7 +154,7 @@ private slots:
         AnalysisRequest request;
         request.mode = AnalysisMode::ProjectionProfile;
         request.region.shape = AnalysisRegionShape::Rectangle;
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::ProjectionProfile;
         data.hasExactSourceSampleCounts = true;
         data.sourceSampleTotal = 6;
@@ -132,7 +172,7 @@ private slots:
         QImage image(QSize(3, 2), QImage::Format_Grayscale8);
         const MeasurementSnapshot snapshot = MeasurementSnapshot::fromImage(
             QStringLiteral("__default__"), 5, image);
-        const AnalysisResult result = AnalysisCompatibilityAdapter::fromLegacy(
+        const AnalysisResult result = AnalysisResultFactory::fromDataset(
             data, request, snapshot);
 
         QCOMPARE(static_cast<int>(result.state), static_cast<int>(AnalysisResultState::Ready));
@@ -140,10 +180,10 @@ private slots:
         QCOMPARE(result.sampleCounts.valid, std::uint64_t{6});
         QCOMPARE(result.sampleCounts.invalid, std::uint64_t{0});
         QVERIFY(result.sampleCounts.exact);
-        QVERIFY(result.plotDataset != nullptr);
-        QCOMPARE(result.plotDataset->series.front().sampleCounts,
+        QVERIFY(result.dataset != nullptr);
+        QCOMPARE(result.dataset->series.front().sampleCounts,
                  QVector<std::uint64_t>({2U, 2U, 2U}));
-        QCOMPARE(result.plotDataset->series.front().totalSampleCounts,
+        QCOMPARE(result.dataset->series.front().totalSampleCounts,
                  QVector<std::uint64_t>({2U, 2U, 2U}));
     }
 
@@ -152,7 +192,7 @@ private slots:
         AnalysisRequest request;
         request.mode = AnalysisMode::ProjectionProfile;
         request.region.shape = AnalysisRegionShape::Rectangle;
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::ProjectionProfile;
         data.hasExactSourceSampleCounts = true;
         data.sourceSampleTotal = 6;
@@ -167,7 +207,7 @@ private slots:
             frame,
             QStringLiteral("RangeFrame"),
             RangeFrameChannel::Range);
-        const AnalysisResult result = AnalysisCompatibilityAdapter::fromLegacy(
+        const AnalysisResult result = AnalysisResultFactory::fromDataset(
             data, request, snapshot);
 
         QCOMPARE(static_cast<int>(result.state), static_cast<int>(AnalysisResultState::Empty));
@@ -181,7 +221,7 @@ private slots:
     {
         AnalysisRequest request;
         request.mode = AnalysisMode::Histogram;
-        const AnalysisResult result = AnalysisCompatibilityAdapter::cancelled(
+        const AnalysisResult result = AnalysisResultFactory::cancelled(
             request,
             std::nullopt,
             QStringLiteral("Cancelled before calculation."));
@@ -198,7 +238,7 @@ private slots:
         request.sourceKind = AnalysisSourceKind::RangeFrame;
         request.rangeChannel = RangeFrameChannel::Confidence;
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::Measure;
         data.statistics.push_back({QStringLiteral("Confidence"),
                                    1,
@@ -226,7 +266,7 @@ private slots:
             QStringLiteral("RangeFrame"),
             RangeFrameChannel::Confidence);
 
-        const AnalysisResult result = AnalysisCompatibilityAdapter::fromLegacy(
+        const AnalysisResult result = AnalysisResultFactory::fromDataset(
             data,
             request,
             snapshot);
@@ -245,10 +285,10 @@ private slots:
     void emptyResultKeepsDiagnostic()
     {
         AnalysisRequest request;
-        request.mode = AnalysisMode::Statistics;
+        request.mode = AnalysisMode::Measure;
         request.region.id = 2;
 
-        const AnalysisResult result = AnalysisCompatibilityAdapter::empty(
+        const AnalysisResult result = AnalysisResultFactory::empty(
             request,
             std::nullopt,
             QStringLiteral("No finite samples"));
@@ -265,19 +305,21 @@ private slots:
         AnalysisRequest request;
         request.mode = AnalysisMode::LineProfile;
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         AnalysisSeries series;
         series.x = {0.0};
         series.y = {5.0};
         data.series.push_back(series);
+        data.hasExactSourceSampleCounts = true;
+        data.sourceSampleTotal = data.sourceSampleValid = 1;
 
         const MeasurementSnapshot snapshot = MeasurementSnapshot::fromImage(
             QStringLiteral("__default__"),
             1,
             QImage(1, 1, QImage::Format_Grayscale8));
         AnalysisResultStore store;
-        AnalysisResult mutableResult = AnalysisCompatibilityAdapter::fromLegacy(
+        AnalysisResult mutableResult = AnalysisResultFactory::fromDataset(
             data,
             request,
             snapshot);
@@ -287,7 +329,7 @@ private slots:
         QVERIFY(published != nullptr);
         QCOMPARE(store.size(), 1);
         QCOMPARE(store.results().front()->resultId, resultId);
-        QCOMPARE(store.results().front()->compatibilityData->series.front().y.front(), 5.0);
+        QCOMPARE(store.results().front()->dataset->series.front().y.front(), 5.0);
         QVERIFY(store.remove(resultId));
         QVERIFY(store.results().isEmpty());
     }

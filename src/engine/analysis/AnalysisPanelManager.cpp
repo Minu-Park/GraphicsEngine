@@ -2,7 +2,7 @@
 
 #include "graphics/plot/PlotViewWidget.h"
 #include "graphics/plot/StatisticsTableWidget.h"
-#include "engine/analysis/AnalysisCompatibilityAdapter.h"
+#include "engine/analysis/AnalysisResultFactory.h"
 
 #include <QDateTime>
 #include <QLabel>
@@ -44,7 +44,7 @@ constexpr int kAnalysisPanelMinimumHeight = 240;
  * @param data Analysis result whose title is displayed in the tab bar.
  * @return A title such as `Histogram (R1)` before duplicate numbering.
  */
-[[nodiscard]] QString analysisTabTitle(const AnalysisData& data)
+[[nodiscard]] QString analysisTabTitle(const AnalysisDataset& data)
 {
     const QString functionName = data.title.trimmed().isEmpty()
         ? QStringLiteral("Analysis")
@@ -116,7 +116,7 @@ void AnalysisPanelManager::setStatisticsLiveModeState(
     }
 }
 
-void AnalysisPanelManager::updateStatisticsEntryAt(const int row, const AnalysisData& data)
+void AnalysisPanelManager::updateStatisticsEntryAt(const int row, const AnalysisDataset& data)
 {
     if (row < 0 || row >= m_statisticsEntries.size() || data.statistics.size() != 1)
     {
@@ -126,13 +126,13 @@ void AnalysisPanelManager::updateStatisticsEntryAt(const int row, const Analysis
     refreshStatisticsWidget(m_statisticsEntries[row].data.region.key());
 }
 
-void AnalysisPanelManager::show(const AnalysisData& data)
+void AnalysisPanelManager::show(const AnalysisDataset& data)
 {
     AnalysisRequest request;
     request.mode = data.mode;
     request.region = data.region;
     MeasurementSnapshot snapshot;
-    AnalysisResult result = AnalysisCompatibilityAdapter::fromLegacy(
+    AnalysisResult result = AnalysisResultFactory::fromDataset(
         data,
         request,
         snapshot);
@@ -151,7 +151,7 @@ void AnalysisPanelManager::show(const AnalysisResultPtr& result)
     }
     const bool isReadyMeasurement = result->isReady()
         && isMeasurementMode(result->mode)
-        && !result->compatibilityData->statistics.isEmpty();
+        && !result->dataset->statistics.isEmpty();
     int firstMeasureRow = -1;
     if (isReadyMeasurement)
     {
@@ -164,8 +164,8 @@ void AnalysisPanelManager::show(const AnalysisResultPtr& result)
 
     const bool lacksRequiredPayload = !result->isReady()
         || (isMeasurementMode(result->mode)
-                ? result->compatibilityData->statistics.isEmpty()
-                : result->compatibilityData->series.isEmpty());
+                ? result->dataset->statistics.isEmpty()
+                : result->dataset->series.isEmpty());
     if (!result->isReady() || lacksRequiredPayload)
     {
         qWarning().nospace() << "[AnalysisPanelManager] Presenting non-ready analysis result: state="
@@ -176,7 +176,7 @@ void AnalysisPanelManager::show(const AnalysisResultPtr& result)
     }
     else
     {
-        showReadyData(*result->compatibilityData,
+        showReadyData(*result->dataset,
                       result->resultId,
                       result->request,
                       result->parentResultId);
@@ -197,7 +197,7 @@ void AnalysisPanelManager::show(const AnalysisResultPtr& result)
     }
 }
 
-void AnalysisPanelManager::showReadyData(const AnalysisData& data,
+void AnalysisPanelManager::showReadyData(const AnalysisDataset& data,
                                          const QUuid& resultId,
                                          const AnalysisRequest& request,
                                          const std::optional<QUuid>& parentResultId)
@@ -232,7 +232,7 @@ void AnalysisPanelManager::showReadyData(const AnalysisData& data,
 
                 // The result record stays immutable, but a linked Histogram
                 // recalculation is a display-setting change for this visible view.
-                plot->setAnalysisData(data);
+                plot->setAnalysisDataset(data);
                 plot->setAnalysisRequest(request);
                 plot->setAnalysisResultId(resultId);
                 m_tabs->setCurrentIndex(index);
@@ -262,7 +262,7 @@ void AnalysisPanelManager::closeRegion(const AnalysisRegionKey& regionKey)
     }
 }
 
-void AnalysisPanelManager::updateLineProfile(PlotViewWidget* const target, const AnalysisData& data)
+void AnalysisPanelManager::updateLineProfile(PlotViewWidget* const target, const AnalysisDataset& data)
 {
     Q_UNUSED(target);
     // A retained result is an audit record. Recalculation publishes another
@@ -484,12 +484,12 @@ void AnalysisPanelManager::closeTab(const int index)
     }
 }
 
-void AnalysisPanelManager::addPlotTab(const AnalysisData& data,
+void AnalysisPanelManager::addPlotTab(const AnalysisDataset& data,
                                       const QUuid& resultId,
                                       const AnalysisRequest& request)
 {
     auto* plot = new PlotViewWidget(m_tabs);
-    plot->setAnalysisData(data);
+    plot->setAnalysisDataset(data);
     plot->setAnalysisRequest(request);
     plot->setAnalysisResultId(resultId);
     const int index = m_tabs->addTab(plot, uniqueTabTitle(analysisTabTitle(data)));
@@ -571,7 +571,7 @@ void AnalysisPanelManager::addStatusTab(const AnalysisResult& result)
     layout->addWidget(label);
     layout->addStretch(1);
 
-    AnalysisData titleData;
+    AnalysisDataset titleData;
     titleData.mode = result.mode;
     titleData.title = result.title.isEmpty() ? tr("Analysis") : result.title;
     titleData.region = result.region;
@@ -605,9 +605,9 @@ AnalysisTabKey AnalysisPanelManager::regionTabKey(const AnalysisMode mode,
     return {mode, regionKey};
 }
 
-QVector<AnalysisData> AnalysisPanelManager::statisticsEntries() const
+QVector<AnalysisDataset> AnalysisPanelManager::statisticsEntries() const
 {
-    QVector<AnalysisData> copied; copied.reserve(m_statisticsEntries.size());
+    QVector<AnalysisDataset> copied; copied.reserve(m_statisticsEntries.size());
     for (const auto& entry : m_statisticsEntries) copied.append(entry.data);
     return copied;
 }
@@ -645,7 +645,7 @@ void AnalysisPanelManager::ensureStatisticsTab()
     m_statisticsWidget = statistics;
 }
 
-void AnalysisPanelManager::appendStatisticsEntry(const AnalysisData& data, const QUuid& resultId)
+void AnalysisPanelManager::appendStatisticsEntry(const AnalysisDataset& data, const QUuid& resultId)
 {
     if (!isMeasurementMode(data.mode))
     {
@@ -658,14 +658,8 @@ void AnalysisPanelManager::appendStatisticsEntry(const AnalysisData& data, const
     }
 
     const QDateTime resultTime = QDateTime::currentDateTime();
-    for (const AnalysisStatistics& statistic : data.statistics)
-    {
-        AnalysisData retainedData = data;
-        retainedData.resultTime = resultTime;
-        retainedData.statistics.clear();
-        retainedData.statistics.push_back(statistic);
-        m_statisticsEntries.push_back({std::move(retainedData), resultId});
-    }
+    for (auto& row : measurementRows(data, resultTime))
+        m_statisticsEntries.push_back({std::move(row), resultId});
     ensureStatisticsTab();
     refreshStatisticsWidget(data.region.key());
 }
@@ -679,12 +673,12 @@ void AnalysisPanelManager::refreshStatisticsWidget(const AnalysisRegionKey& pref
     }
 
     ensureStatisticsTab();
-    const QVector<AnalysisData> entries = statisticsEntries();
+    const QVector<AnalysisDataset> entries = statisticsEntries();
     AnalysisRegionKey activeRegionKey = preferredRegionKey;
     const auto activeEntry = std::find_if(
         entries.cbegin(),
         entries.cend(),
-        [&activeRegionKey](const AnalysisData& data)
+        [&activeRegionKey](const AnalysisDataset& data)
         {
             return data.region.key() == activeRegionKey;
         });

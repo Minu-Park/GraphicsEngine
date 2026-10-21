@@ -140,6 +140,31 @@ class GraphicsEngineFrameRoutingTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void rendererColorEditsUpdateTheSingleDisplayAuthority()
+    {
+        GraphicsEngine engine;
+        auto surface = engine.surfaceRenderOptions();
+        surface.colorMode = ColorMode::Rainbow;
+        surface.scalarSource = ScalarFieldSource::Height;
+        surface.scalarRangeMode = ScalarRangeMode::Fixed;
+        surface.opacity = 0.5;
+        engine.setSurfaceRenderOptions(surface);
+        QCOMPARE(engine.displayOptions().colorOptions.colorMode, ColorMode::Rainbow);
+        QCOMPARE(engine.rangeDisplayOptions().scalarRangeMode, ScalarRangeMode::Fixed);
+        QCOMPARE(engine.pointCloudRenderOptions().colorMode, ColorMode::Rainbow);
+        auto cloud = engine.pointCloudRenderOptions();
+        cloud.colorMode = ColorMode::Automatic;
+        cloud.scalarSource = ScalarFieldSource::Intensity;
+        cloud.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        cloud.pointSize = 4.0;
+        engine.setPointCloudRenderOptions(cloud);
+        QCOMPARE(engine.surfaceRenderOptions().colorMode, ColorMode::Automatic);
+        QCOMPARE(engine.rangeDisplayOptions().scalarSource, ScalarFieldSource::Intensity);
+        QCOMPARE(engine.displayOptions().rainbowRangeFirstFrame, true);
+        QCOMPARE(engine.surfaceRenderOptions().opacity, 0.5);
+        QCOMPARE(engine.pointCloudRenderOptions().pointSize, 4.0);
+    }
+
     void generalFileLoadPreservesImageAndDepthRouting()
     {
         QTemporaryDir directory;
@@ -976,10 +1001,10 @@ void GraphicsEngineFrameRoutingTests::sourceReregistrationAndImageOnlyTransition
     QVERIFY(engine.setSources({{0U, "a", "A"}}));
     QVERIFY(engine.setSourceFrame("a", "A", frameForMask(2)));
     const auto retained = engine.sourceFrameSnapshot("a");
-    QVERIFY(engine.m_sceneState.hasValidRangeFrame());
+    QVERIFY(engine.currentFrameView().hasValidRangeFrame());
     QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
     QVERIFY(!engine.currentFrame().hasRangeFrame());
-    QVERIFY(!engine.m_sceneState.hasValidRangeFrame());
+    QVERIFY(!engine.currentFrameView().hasValidRangeFrame());
     QVERIFY(!engine.hasPointCloudData());
     QVERIFY(!engine.hasSurfaceMeshPayload());
     engine.setDisplayMode(GraphicsDisplayMode::Range2D);
@@ -988,12 +1013,12 @@ void GraphicsEngineFrameRoutingTests::sourceReregistrationAndImageOnlyTransition
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
     QVERIFY(retained->hasRangeFrame());
     QVERIFY(engine.setSourceFrame("a", "A", frameForMask(2)));
-    QVERIFY(engine.m_sceneState.hasValidRangeFrame());
+    QVERIFY(engine.currentFrameView().hasValidRangeFrame());
     QVERIFY(engine.setSources({{0U, "new", "New"}}));
-    QVERIFY(!engine.m_sceneState.hasValidRangeFrame());
+    QVERIFY(!engine.currentFrameView().hasValidRangeFrame());
     QVERIFY(!engine.hasPointCloudData());
     QVERIFY(!engine.hasSurfaceMeshPayload());
-    QVERIFY(!engine.m_sceneState.hasValidImage());
+    QVERIFY(!engine.currentFrameView().hasValidImage());
     QVERIFY(retained->isValid());
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
     QVERIFY(engine.setSourceFrame("b", "B", frameForMask(1)));
@@ -1003,7 +1028,7 @@ void GraphicsEngineFrameRoutingTests::sourceReregistrationAndImageOnlyTransition
     QSignalSpy modes(&engine, &GraphicsEngine::displayModeChanged);
     QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
     QCOMPARE(engine.sourceFrameSnapshot("b").get(), unchanged.get());
-    QVERIFY(!engine.m_sceneState.hasValidRangeFrame());
+    QVERIFY(!engine.currentFrameView().hasValidRangeFrame());
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
     QVERIFY(!modes.isEmpty());
 }
@@ -1844,14 +1869,14 @@ void GraphicsEngineFrameRoutingTests::excludesResourcesFromOtherGroups()
 
     GraphicsEngine engine;
     engine.setFrame(std::move(frame));
-    QVERIFY(engine.m_sceneState.nativeImage.has_value());
-    QVERIFY(engine.m_sceneState.rangeFrame == nullptr);
+    QVERIFY(engine.currentFrameView().nativeImage.has_value());
+    QVERIFY(engine.currentFrameView().rangeFrame == nullptr);
 
     QVERIFY(engine.setActiveFrameResource(QStringLiteral("range.b")));
-    QVERIFY(!engine.m_sceneState.nativeImage.has_value());
-    QVERIFY(engine.m_sceneState.rangeFrame != nullptr);
+    QVERIFY(!engine.currentFrameView().nativeImage.has_value());
+    QVERIFY(engine.currentFrameView().rangeFrame != nullptr);
     // GE-37: the scene mirror aliases the frame's resource instead of copying it.
-    QCOMPARE(engine.m_sceneState.rangeFrame.get(), &engine.currentFrame().ranges.front().payload);
+    QCOMPARE(engine.currentFrameView().rangeFrame.get(), &engine.currentFrame().ranges.front().payload);
 }
 
 // GE-37: active resources are shared with the current frame, and a view keeps
@@ -1869,13 +1894,13 @@ void GraphicsEngineFrameRoutingTests::activeResourcesAliasCurrentFrame()
     QVERIFY(engine.setActiveFrameResource(QStringLiteral("surface")));
     QCOMPARE(engine.m_surfaceMeshData.get(), &engine.currentFrame().surfaces.front().payload);
     QVERIFY(engine.setActiveFrameResource(QStringLiteral("range")));
-    const std::shared_ptr<const RangeFrame> retained = engine.m_sceneState.rangeFrame;
+    const std::shared_ptr<const RangeFrame> retained = engine.currentFrameView().rangeFrame;
     QCOMPARE(retained.get(), &engine.currentFrame().ranges.front().payload);
 
     GraphicsFrame next;
     next.addRange("range", makeRange(), "Range");
     engine.setFrame(std::move(next));
-    QVERIFY(retained.get() != engine.m_sceneState.rangeFrame.get());
+    QVERIFY(retained.get() != engine.currentFrameView().rangeFrame.get());
     QCOMPARE(retained->width, 2); // still readable: shared ownership of the old frame
 }
 
@@ -2557,8 +2582,8 @@ void GraphicsEngineFrameRoutingTests::analysisResultRetainsSnapshotAfterReplacem
     QVERIFY(result != nullptr && result->isReady());
     const auto generation = result->source.generation;
     const auto id = result->resultId;
-    const auto data = result->compatibilityData;
-    const auto dataset = result->plotDataset;
+    const auto data = result->dataset;
+    const auto dataset = result->dataset;
     const auto counts = result->sampleCounts;
     pixels.fill(99);
     frame.images.front().payload = graphicsImageFromQImage(pixels);
@@ -2567,8 +2592,8 @@ void GraphicsEngineFrameRoutingTests::analysisResultRetainsSnapshotAfterReplacem
     QCOMPARE(engine.m_analysisResultStore.size(), 1);
     QCOMPARE(result->resultId, id);
     QCOMPARE(result->source.generation, generation);
-    QCOMPARE(result->compatibilityData.get(), data.get());
-    QCOMPARE(result->plotDataset.get(), dataset.get());
+    QCOMPARE(result->dataset.get(), data.get());
+    QCOMPARE(result->dataset.get(), dataset.get());
     QCOMPARE(result->sampleCounts.valid, counts.valid);
     QCOMPARE(result->state, AnalysisResultState::Ready);
 }
@@ -2605,8 +2630,8 @@ void GraphicsEngineFrameRoutingTests::liveFullImageMeasurementUsesCurrentGeometr
     QCOMPARE(engine.m_analysisResultStore.size(), 1);
     QVERIFY(!engine.m_liveAnalysisBindings.isEmpty());
     const auto initialResult = engine.m_analysisResultStore.results().front();
-    QVERIFY(initialResult != nullptr && initialResult->compatibilityData != nullptr);
-    const double retainedMean = initialResult->compatibilityData->statistics.front().mean;
+    QVERIFY(initialResult != nullptr && initialResult->dataset != nullptr);
+    const double retainedMean = initialResult->dataset->statistics.front().mean;
 
     int meanColumn = -1;
     for (int column = 0; column < table->columnCount(); ++column)
@@ -2628,7 +2653,7 @@ void GraphicsEngineFrameRoutingTests::liveFullImageMeasurementUsesCurrentGeometr
     QCOMPARE(engine.m_liveAnalysisBindings.front().displayedRequest.region.width, 6.0);
     QCOMPARE(engine.m_liveAnalysisBindings.front().displayedRequest.region.height, 3.0);
     QCOMPARE(engine.m_analysisResultStore.size(), 1);
-    QCOMPARE(initialResult->compatibilityData->statistics.front().mean, retainedMean);
+    QCOMPARE(initialResult->dataset->statistics.front().mean, retainedMean);
 
     const std::uint64_t frozenGeneration = engine.m_liveAnalysisBindings.front().displayedGeneration;
     liveToggle->click();

@@ -1,5 +1,5 @@
 #include "engine/analysis/AnalysisPanelManager.h"
-#include "engine/analysis/AnalysisCompatibilityAdapter.h"
+#include "engine/analysis/AnalysisResultFactory.h"
 #include "graphics/plot/PlotViewWidget.h"
 #include "graphics/plot/StatisticsTableWidget.h"
 
@@ -30,11 +30,11 @@ private slots:
     void exactResultViewsAreIdempotentAndKeepOtherMeasureRows()
     {
         QWidget host; AnalysisPanelManager manager(&host);
-        AnalysisData data; data.mode = AnalysisMode::Statistics; data.region.id = 1;
+        AnalysisDataset data; data.mode = AnalysisMode::Measure; data.region.id = 1;
         data.region.sourceId = "same-source"; data.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5});
         const auto make = [&]() {
             AnalysisRequest request; request.mode = data.mode; request.region = data.region;
-            return std::make_shared<const AnalysisResult>(AnalysisCompatibilityAdapter::fromLegacy(data, request, MeasurementSnapshot{}));
+            return std::make_shared<const AnalysisResult>(AnalysisResultFactory::fromDataset(data, request, MeasurementSnapshot{}));
         };
         const auto a = make(); const auto b = make();
         manager.show(a); manager.show(a); manager.show(b);
@@ -56,7 +56,7 @@ private slots:
         QWidget* observedView = nullptr;
         connect(&manager, &AnalysisPanelManager::resultPresented,
                 [&](AnalysisResultPtr result, QWidget* view) { observed = result; observedView = view; });
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::Measure;
         data.region.id = 1;
         data.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5});
@@ -66,7 +66,7 @@ private slots:
         QCOMPARE(observedView, manager.widget()->findChild<QTabWidget*>()->currentWidget());
         QVERIFY(qobject_cast<StatisticsTableWidget*>(observedView));
         manager.closeAll();
-        QCOMPARE(observed->compatibilityData->statistics.front().mean, 2.0);
+        QCOMPARE(observed->dataset->statistics.front().mean, 2.0);
     }
 
     void statisticsLifecycle()
@@ -74,7 +74,7 @@ private slots:
         QWidget host;
         AnalysisPanelManager manager(&host);
 
-        AnalysisData line;
+        AnalysisDataset line;
         line.mode = AnalysisMode::LineProfile;
         line.title = QStringLiteral("Line Profile");
         line.region.id = 1;
@@ -82,7 +82,7 @@ private slots:
         line.region.sourceId = QStringLiteral("camera");
         line.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5});
 
-        AnalysisData histogram;
+        AnalysisDataset histogram;
         histogram.mode = AnalysisMode::Histogram;
         histogram.title = QStringLiteral("Histogram");
         histogram.region.id = 2;
@@ -95,13 +95,13 @@ private slots:
 
         QVERIFY(manager.widget()->findChild<StatisticsTableWidget*>() == nullptr);
 
-        AnalysisData statisticsData = line;
-        statisticsData.mode = AnalysisMode::Statistics;
+        AnalysisDataset statisticsData = line;
+        statisticsData.mode = AnalysisMode::Measure;
         statisticsData.title = QStringLiteral("Statistics");
         manager.show(statisticsData);
 
-        AnalysisData secondStatisticsData = histogram;
-        secondStatisticsData.mode = AnalysisMode::Statistics;
+        AnalysisDataset secondStatisticsData = histogram;
+        secondStatisticsData.mode = AnalysisMode::Measure;
         secondStatisticsData.title = QStringLiteral("Statistics");
         manager.show(secondStatisticsData);
 
@@ -143,7 +143,7 @@ private slots:
         QWidget host;
         AnalysisPanelManager manager(&host);
 
-        AnalysisData data;
+        AnalysisDataset data;
         data.mode = AnalysisMode::Measure;
         data.title = QStringLiteral("Measure");
         data.region.id = 3;
@@ -172,7 +172,7 @@ private slots:
         QWidget host;
         AnalysisPanelManager manager(&host);
 
-        AnalysisData left;
+        AnalysisDataset left;
         left.mode = AnalysisMode::LineProfile;
         left.title = QStringLiteral("Line Profile");
         left.region.id = 7;
@@ -180,7 +180,7 @@ private slots:
         left.region.sourceId = QStringLiteral("camera-left");
         left.series.push_back({QStringLiteral("Gray"), {}, AnalysisSeriesRole::Default, {0.0, 1.0}, {1.0, 2.0}});
 
-        AnalysisData right = left;
+        AnalysisDataset right = left;
         right.region.sourceId = QStringLiteral("camera-right");
         right.series[0].y = {3.0, 4.0};
 
@@ -208,7 +208,7 @@ private slots:
         QWidget host;
         AnalysisPanelManager manager(&host);
 
-        AnalysisData histogram;
+        AnalysisDataset histogram;
         histogram.mode = AnalysisMode::Histogram;
         histogram.title = QStringLiteral("Histogram");
         histogram.region.id = 1;
@@ -218,10 +218,10 @@ private slots:
                                     {0.0, 1.0}, {2.0, 4.0}});
 
         manager.show(histogram);
-        AnalysisData second = histogram;
+        AnalysisDataset second = histogram;
         second.series[0].y = {5.0, 7.0};
         manager.show(second);
-        AnalysisData third = second;
+        AnalysisDataset third = second;
         third.series[0].y = {8.0, 10.0};
         manager.show(third);
 
@@ -244,7 +244,7 @@ private slots:
         QWidget host;
         AnalysisPanelManager manager(&host);
 
-        AnalysisData firstData;
+        AnalysisDataset firstData;
         firstData.mode = AnalysisMode::Histogram;
         firstData.title = QStringLiteral("Histogram");
         firstData.region.id = 4;
@@ -260,7 +260,7 @@ private slots:
         firstResult.resultId = QUuid::createUuid();
         firstResult.mode = AnalysisMode::Histogram;
         firstResult.region = firstData.region;
-        firstResult.compatibilityData = std::make_shared<const AnalysisData>(firstData);
+        firstResult.dataset = std::make_shared<const AnalysisDataset>(firstData);
         manager.show(std::make_shared<const AnalysisResult>(firstResult));
 
         auto* const tabs = manager.widget()->findChild<QTabWidget*>(QStringLiteral("AnalysisPanelTabs"));
@@ -270,12 +270,12 @@ private slots:
         QVERIFY(originalPlot != nullptr);
         QCOMPARE(originalPlot->analysisResultId(), firstResult.resultId);
 
-        AnalysisData recalculatedData = firstData;
+        AnalysisDataset recalculatedData = firstData;
         recalculatedData.series[0].y = {8.0, 16.0};
         AnalysisResult recalculatedResult = firstResult;
         recalculatedResult.resultId = QUuid::createUuid();
         recalculatedResult.parentResultId = firstResult.resultId;
-        recalculatedResult.compatibilityData = std::make_shared<const AnalysisData>(recalculatedData);
+        recalculatedResult.dataset = std::make_shared<const AnalysisDataset>(recalculatedData);
         manager.show(std::make_shared<const AnalysisResult>(recalculatedResult));
 
         QCOMPARE(tabs->count(), 1);
@@ -293,13 +293,13 @@ private slots:
         const QList<QVariant> signalArguments = requestSpy.takeFirst();
         QCOMPARE(signalArguments.at(1).toUuid(), recalculatedResult.resultId);
 
-        AnalysisData secondRecalculatedData = recalculatedData;
+        AnalysisDataset secondRecalculatedData = recalculatedData;
         secondRecalculatedData.series[0].y = {18.0, 32.0};
         AnalysisResult secondRecalculatedResult = recalculatedResult;
         secondRecalculatedResult.resultId = QUuid::createUuid();
         secondRecalculatedResult.parentResultId = recalculatedResult.resultId;
-        secondRecalculatedResult.compatibilityData =
-            std::make_shared<const AnalysisData>(secondRecalculatedData);
+        secondRecalculatedResult.dataset =
+            std::make_shared<const AnalysisDataset>(secondRecalculatedData);
         manager.show(std::make_shared<const AnalysisResult>(secondRecalculatedResult));
 
         QCOMPARE(tabs->count(), 1);
@@ -317,15 +317,15 @@ private slots:
         QWidget host;
         AnalysisPanelManager manager(&host);
 
-        AnalysisData left;
-        left.mode = AnalysisMode::Statistics;
+        AnalysisDataset left;
+        left.mode = AnalysisMode::Measure;
         left.title = QStringLiteral("Statistics");
         left.region.id = 7;
         left.region.shape = AnalysisRegionShape::Rectangle;
         left.region.sourceId = QStringLiteral("camera-left");
         left.statistics.push_back({QStringLiteral("Gray"), 4, 1.0, 4.0, 2.0, 1.0});
 
-        AnalysisData right = left;
+        AnalysisDataset right = left;
         right.region.sourceId = QStringLiteral("camera-right");
         right.statistics[0].mean = 3.0;
 
@@ -358,15 +358,15 @@ private slots:
         QWidget host;
         AnalysisPanelManager manager(&host);
 
-        AnalysisData first;
-        first.mode = AnalysisMode::Statistics;
+        AnalysisDataset first;
+        first.mode = AnalysisMode::Measure;
         first.title = QStringLiteral("Statistics");
         first.region.id = 1;
         first.region.shape = AnalysisRegionShape::Rectangle;
         first.statistics.push_back({QStringLiteral("Gray"), 4, 1.0, 8.0, 3.0, 2.0});
         manager.show(first);
 
-        AnalysisData repeated = first;
+        AnalysisDataset repeated = first;
         repeated.region.sourceId = QStringLiteral("__default__");
         repeated.statistics[0].mean = 6.0;
         manager.show(repeated);
@@ -388,12 +388,12 @@ private slots:
         widget.resize(1200, 240);
         widget.show();
 
-        AnalysisData data;
-        data.mode = AnalysisMode::Statistics;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Measure;
         data.region.id = 1;
         data.region.shape = AnalysisRegionShape::Line;
         data.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5});
-        widget.setAnalysisData(data);
+        widget.setAnalysisDataset(data);
         QTest::qWait(10);
 
         auto* const table = widget.findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
@@ -411,8 +411,8 @@ private slots:
         widget.resize(680, 240);
         widget.show();
 
-        AnalysisData data;
-        data.mode = AnalysisMode::Statistics;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Measure;
         data.region.id = 1;
         data.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5});
         widget.setEntries({data});
@@ -471,11 +471,11 @@ private slots:
     void liveRowsKeepStateIdentitySelectionAndUserSignals()
     {
         StatisticsTableWidget widget;
-        AnalysisData first;
-        first.mode = AnalysisMode::Statistics;
+        AnalysisDataset first;
+        first.mode = AnalysisMode::Measure;
         first.region.id = 1;
         first.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5});
-        AnalysisData second = first;
+        AnalysisDataset second = first;
         second.region.id = 2;
         second.statistics[0].mean = 4.0;
         widget.setEntries({first, second});
@@ -537,8 +537,8 @@ private slots:
         QWidget host;
         AnalysisPanelManager manager(&host);
 
-        AnalysisData data;
-        data.mode = AnalysisMode::Statistics;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Measure;
         data.title = QStringLiteral("Statistics");
         data.region.id = 1;
         data.region.shape = AnalysisRegionShape::Rectangle;
@@ -572,15 +572,15 @@ private slots:
         QWidget host;
         AnalysisPanelManager manager(&host);
 
-        AnalysisData first;
-        first.mode = AnalysisMode::Statistics;
+        AnalysisDataset first;
+        first.mode = AnalysisMode::Measure;
         first.title = QStringLiteral("Statistics");
         first.region.id = 1;
         first.region.shape = AnalysisRegionShape::Rectangle;
         first.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5});
         manager.show(first);
 
-        AnalysisData second = first;
+        AnalysisDataset second = first;
         second.statistics[0].mean = 6.0;
         manager.show(second);
 
@@ -721,7 +721,7 @@ private slots:
         QWidget host;
         AnalysisPanelManager manager(&host);
 
-        AnalysisData original;
+        AnalysisDataset original;
         original.mode = AnalysisMode::LineProfile;
         original.title = QStringLiteral("Line Profile");
         original.region.id = 3;
@@ -740,7 +740,7 @@ private slots:
         auto* const oldPlot = qobject_cast<PlotViewWidget*>(tabs->widget(0));
         QVERIFY(oldPlot != nullptr);
 
-        AnalysisData recalculated = original;
+        AnalysisDataset recalculated = original;
         recalculated.series[0].y = {9.0, 10.0};
         manager.updateLineProfile(oldPlot, recalculated);
 

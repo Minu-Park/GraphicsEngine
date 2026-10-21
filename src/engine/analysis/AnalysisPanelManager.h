@@ -40,7 +40,7 @@ public:
      *       refreshes that parent's plot view while retaining both immutable records.
      *       Legacy Statistics data is accepted only through the compatibility boundary.
      */
-    void show(const AnalysisData& data);
+    void show(const AnalysisDataset& data);
     /**
      * @brief Shows a published immutable result, including Empty/Error states.
      * @param result Result record whose payload or diagnostic is presented.
@@ -54,7 +54,7 @@ public:
      * @note target is retained for source compatibility. The old result remains immutable
      *       and the recalculation is presented as a new result tab.
      */
-    void updateLineProfile(PlotViewWidget* target, const AnalysisData& data);
+    void updateLineProfile(PlotViewWidget* target, const AnalysisDataset& data);
     /** @brief Finds the exact live plot representing a result; closed/replaced tabs return null. */
     [[nodiscard]] PlotViewWidget* plotForResult(const QUuid& resultId) const;
     void setLengthDisplayUnit(GraphicsLengthDisplayUnit unit);
@@ -77,7 +77,7 @@ public:
     /** @brief Updates one Measure output row's state without emitting a user action. */
     void setStatisticsLiveModeState(int row, bool live, bool available = true);
     /** @brief Replaces one shared Measure output row while preserving its table identity. */
-    void updateStatisticsEntryAt(int row, const AnalysisData& data);
+    void updateStatisticsEntryAt(int row, const AnalysisDataset& data);
 
 signals:
     /** @brief Observes the immutable result and native view after panel presentation. */
@@ -103,7 +103,7 @@ private:
     [[nodiscard]] QString uniqueTabTitle(const QString& baseTitle) const;
     void addTabCloseButton(int index, QWidget* tab);
     void closeTab(int index);
-    void addPlotTab(const AnalysisData& data,
+    void addPlotTab(const AnalysisDataset& data,
                     const QUuid& resultId = QUuid(),
                     const AnalysisRequest& request = {});
     /** @brief Creates the shared Measure tab when the first scalar result arrives. */
@@ -112,7 +112,7 @@ private:
      * @brief Appends the entries produced by Measure with their output time.
      * @param data Measurement result whose channel rows should be retained.
      */
-    void appendStatisticsEntry(const AnalysisData& data, const QUuid& resultId);
+    void appendStatisticsEntry(const AnalysisDataset& data, const QUuid& resultId);
     /** @brief Refreshes the shared Measure table and keeps a useful active region. */
     void refreshStatisticsWidget(const AnalysisRegionKey& preferredRegionKey);
     /** @brief Discards all retained Measure entries while keeping the shared tab available. */
@@ -127,7 +127,7 @@ private:
     /** @brief Closes the shared Measure tab after its last entry is removed. */
     void closeStatisticsTab();
     /** @brief Returns shared Measure entries in their retained output order. */
-    [[nodiscard]] QVector<AnalysisData> statisticsEntries() const;
+    [[nodiscard]] QVector<AnalysisDataset> statisticsEntries() const;
     void applyVisibility();
     void emitActiveRegion();
     void removeRegionTabReference(QWidget* tab);
@@ -138,7 +138,7 @@ private:
      * @param request Request metadata used by the plot controls.
      * @param parentResultId Optional visible result that this result recalculates.
      */
-    void showReadyData(const AnalysisData& data,
+    void showReadyData(const AnalysisDataset& data,
                        const QUuid& resultId,
                        const AnalysisRequest& request,
                        const std::optional<QUuid>& parentResultId);
@@ -152,7 +152,7 @@ private:
     QTabWidget* m_tabs = nullptr;
     QMultiHash<AnalysisTabKey, QPointer<QWidget>> m_regionTabs;
     QPointer<StatisticsTableWidget> m_statisticsWidget;
-    struct MeasureEntry { AnalysisData data; QUuid resultId; };
+    struct MeasureEntry { AnalysisDataset data; QUuid resultId; };
     QVector<MeasureEntry> m_statisticsEntries;
     bool m_hasAnalysis = false;
     bool m_requestedVisible = false;

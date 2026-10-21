@@ -112,7 +112,7 @@ struct LiveMeasurementScenario::State
     {
         for (auto* candidate : panel->widget()->findChildren<PlotViewWidget*>())
         {
-            const AnalysisData data = candidate->analysisData();
+            const AnalysisDataset data = candidate->analysisData();
             if (data.mode == mode && (regionId == 0 || data.region.id == regionId)) return candidate;
         }
         return nullptr;
