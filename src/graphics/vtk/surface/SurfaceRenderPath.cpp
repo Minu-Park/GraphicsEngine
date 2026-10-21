@@ -255,7 +255,7 @@ void SurfaceRenderPath::setRenderOptions(const SurfaceRenderOptions& options)
 
 void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
 {
-    if (m_usingExternalPolyData || !m_meshXyz.empty() || !m_meshTriangleCells.empty())
+    if (m_scalarImageBacked || !m_meshXyz.empty() || !m_meshTriangleCells.empty())
     {
         resetOwnedData();
     }
@@ -341,7 +341,6 @@ void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
     m_data->Modified();
 
     applyRangeColorMapping();
-    m_usingExternalPolyData = false;
 }
 
 void SurfaceRenderPath::setSurfaceMesh(const SurfaceMeshData& mesh)
@@ -443,19 +442,14 @@ void SurfaceRenderPath::setScalarImage(const GraphicsImage& image)
     data->SetPoints(points);
     data->SetPolys(cells);
     data->GetPointData()->SetScalars(values);
-    installPolyData(data, true);
+    installScalarImageData(data);
     m_pointIds = std::move(pointIds);
     m_validIndices = std::move(sampleIndices);
     m_cacheWidth = image.width;
     m_cacheHeight = image.height;
 }
 
-void SurfaceRenderPath::setPolyData(vtkSmartPointer<vtkPolyData> polyData)
-{
-    installPolyData(std::move(polyData), false);
-}
-
-void SurfaceRenderPath::installPolyData(vtkSmartPointer<vtkPolyData> polyData, const bool scalarImage)
+void SurfaceRenderPath::installScalarImageData(vtkSmartPointer<vtkPolyData> polyData)
 {
     if (polyData == nullptr)
     {
@@ -464,15 +458,14 @@ void SurfaceRenderPath::installPolyData(vtkSmartPointer<vtkPolyData> polyData, c
     }
 
     invalidateCache();
-    m_scalarImageBacked = scalarImage;
+    m_scalarImageBacked = true;
     m_data = std::move(polyData);
-    m_externalScalars = m_data->GetPointData() != nullptr
+    m_scalarImageValues = m_data->GetPointData() != nullptr
         ? m_data->GetPointData()->GetScalars()
         : nullptr;
     m_mapper->SetInputData(m_data);
-    m_usingExternalPolyData = true;
     applyActorOptions();
-    applyExternalColorMapping();
+    applyScalarImageColorMapping();
 }
 
 bool SurfaceRenderPath::hasData() const noexcept
@@ -576,9 +569,9 @@ void SurfaceRenderPath::refreshColorMapping()
         return;
     }
 
-    if (m_usingExternalPolyData)
+    if (m_scalarImageBacked)
     {
-        applyExternalColorMapping();
+        applyScalarImageColorMapping();
         return;
     }
 
@@ -606,49 +599,24 @@ void SurfaceRenderPath::bindMappedScalars(const char* name,
                            range[0], range[1], rangeKey, m_hasPinnedScalarRange);
 }
 
-void SurfaceRenderPath::applyExternalColorMapping()
+void SurfaceRenderPath::applyScalarImageColorMapping()
 {
-    vtkDataArray* values = m_externalScalars;
-    const bool hasRgb = isExternalRgbArray(values);
-    const bool hasScalar = isExternalScalarArray(values);
-    const bool hasHeight = m_data != nullptr && m_data->GetNumberOfPoints() > 0;
-    const ResolvedColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
-    if (resolved == ResolvedColorSource::Rgb && hasRgb)
-    {
-        m_data->GetPointData()->SetScalars(values);
-        applyDirectRgb(*m_mapper);
-        return;
-    }
-
-    if (resolved == ResolvedColorSource::Scalar && hasScalar)
+    // Scalar images retain their exact double-precision array; deriving Height
+    // from float mesh buffers would lose Mono32 integer precision.
+    vtkDataArray* values = m_scalarImageValues;
+    const bool hasValues = values != nullptr && values->GetNumberOfComponents() == 1;
+    const ResolvedColorSource resolved = resolveColorSource(m_renderOptions, false, hasValues, hasValues);
+    if (resolved == ResolvedColorSource::Scalar || resolved == ResolvedColorSource::Height)
     {
         m_data->GetPointData()->SetScalars(values);
         double range[2]{0.0, 1.0};
-        const bool hasValues = scanFiniteRange(values, range[0], range[1]);
-        applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
-                               range[0], range[1], RainbowRangeKey::Scalar,
+        const bool hasFiniteValues = scanFiniteRange(values, range[0], range[1]);
+        applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasFiniteValues,
+                               range[0], range[1], resolved == ResolvedColorSource::Height
+                                   ? RainbowRangeKey::Height : RainbowRangeKey::Scalar,
                                m_hasPinnedScalarRange);
         return;
     }
-
-    if (resolved == ResolvedColorSource::Height && hasHeight)
-    {
-        if (m_scalarImageBacked && hasScalar) {
-            m_data->GetPointData()->SetScalars(values);
-            double range[2]{0.0, 1.0};
-            const bool hasValues = scanFiniteRange(values, range[0], range[1]);
-            applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
-                                   range[0], range[1], RainbowRangeKey::Height,
-                                   m_hasPinnedScalarRange);
-            return;
-        }
-        m_meshHeightScalars.resize(static_cast<std::size_t>(m_data->GetNumberOfPoints()));
-        fillHeightFromPolyData(*m_data, m_meshHeightScalars);
-
-        bindMappedScalars("Height", m_meshHeightScalars, RainbowRangeKey::Height);
-        return;
-    }
-
     applyUnavailableColor(*m_mapper, *m_actor);
 }
 
@@ -893,7 +861,7 @@ void SurfaceRenderPath::resetOwnedData()
     m_scalars = vtkSmartPointer<vtkFloatArray>::New();
     m_mappingScalars = vtkSmartPointer<vtkFloatArray>::New();
     m_colors = vtkSmartPointer<vtkUnsignedCharArray>::New();
-    m_externalScalars = nullptr;
+    m_scalarImageValues = nullptr;
     m_points->SetDataTypeToFloat();
     m_scalars->SetName("Height");
     m_mappingScalars->SetName("Scalar");
@@ -907,7 +875,6 @@ void SurfaceRenderPath::resetOwnedData()
     invalidateCache();
     clearRangeBuffers();
     clearMeshBuffers();
-    m_usingExternalPolyData = false;
     m_scalarImageBacked = false;
 }
 
@@ -985,7 +952,6 @@ void SurfaceRenderPath::setSurfaceMeshBuffers(std::vector<float>&& xyz,
     applyActorOptions();
     applyMeshColorMapping(pointCount);
     m_data->Modified();
-    m_usingExternalPolyData = false;
     invalidateCache();
 }
 
@@ -1006,6 +972,6 @@ void SurfaceRenderPath::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffe
     GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_scalars);
     GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_mappingScalars);
     GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_colors);
-    GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_externalScalars);
+    GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_scalarImageValues);
     GraphicsDiagnosticBuffers::addPolyData(buffers.spans, polyData());
 }

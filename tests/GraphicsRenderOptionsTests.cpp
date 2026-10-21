@@ -870,6 +870,49 @@ private slots:
         QCOMPARE(straight.statistics.front().mean, 0.5);
     }
 
+    // Gray is a derived analysis field; display models follow the source format.
+    void analysisGrayKeepsSourceModelDisplay_data()
+    {
+        QTest::addColumn<int>("format");
+        QTest::newRow("rgb888") << int(QImage::Format_RGB888);
+        QTest::newRow("argb32") << int(QImage::Format_ARGB32);
+        QTest::newRow("rgba8888") << int(QImage::Format_RGBA8888);
+    }
+
+    void analysisGrayKeepsSourceModelDisplay()
+    {
+        QFETCH(int, format);
+        const std::array<QRgb, 8> colors{
+            qRgb(255, 0, 0), qRgb(0, 255, 0), qRgb(0, 0, 255),
+            qRgb(0, 0, 0), qRgb(255, 255, 255), qRgb(127, 127, 127),
+            qRgba(12, 89, 213, 123), qRgb(1, 0, 0)};
+        const std::array<double, 8> luma{76.245, 149.685, 29.07, 0.0, 255.0, 127.0, 80.113, 0.299};
+        QImage source(int(colors.size()), 1, QImage::Format_ARGB32);
+        for (int x = 0; x < source.width(); ++x) source.setPixel(x, 0, colors[x]);
+        source = source.convertToFormat(QImage::Format(format));
+
+        ImageColorView view;
+        view.model = ColorLayerModel::Grayscale;
+        ImageDisplayTransform transform;
+        transform.setSourceImage(source);
+        transform.setView(view);
+        QCOMPARE(transform.view().model, ColorLayerModel::RGB);
+        QCOMPARE(transform.view().mask, quint8(0x07U));
+        const QImage displayed = transform.displayImage();
+        QVERIFY(sameColors(displayed, source));
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        request.colorView = view;
+        for (int x = 0; x < source.width(); ++x)
+        {
+            setRectangle(request.region, QRect(x, 0, 1, 1));
+            const AnalysisData analysis = AnalysisDataBuilder::fromImage(source, request);
+            QCOMPARE(analysis.statistics.size(), 1);
+            QCOMPARE(analysis.statistics.front().mean, luma[x]);
+            QCOMPARE(displayed.pixel(x, 0), source.pixel(x, 0));
+        }
+    }
+
     // W1.5: decoded and native Gray use the same BT.601 weights at each
     // source's own component scale.
     void grayUsesBt601LumaAcrossSources()

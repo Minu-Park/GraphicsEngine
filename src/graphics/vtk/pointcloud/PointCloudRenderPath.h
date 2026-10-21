@@ -12,7 +12,6 @@
 
 class vtkActor;
 class vtkCellArray;
-class vtkDataArray;
 class vtkFloatArray;
 class vtkLookupTable;
 class vtkPolyData;
@@ -33,7 +32,6 @@ public:
     void clear();
     void setPointCloud(const PointCloudData& cloud);
     void setPointCloud(PointCloudData&& cloud);
-    void setPolyData(vtkSmartPointer<vtkPolyData> polyData);
     void setRenderOptions(const PointCloudRenderOptions& options);
 
     [[nodiscard]] bool hasData() const noexcept;
@@ -50,7 +48,6 @@ private:
     void applyCoordinateRecentering();
     void applyActorOptions();
     void applyMappedScalars(const std::vector<float>& values, RainbowRangeKey rangeKey);
-    void applyMappedScalars(vtkDataArray* values, RainbowRangeKey rangeKey);
     void rebuildHeightScalars();
     [[nodiscard]] const std::vector<float>* selectedScalarValues() const noexcept;
     [[nodiscard]] bool hasSelectedScalarValues() const noexcept;
@@ -64,7 +61,6 @@ private:
     std::size_t m_pointCount = 0;
     std::size_t m_boundPointCount = 0;
     bool m_boundHasRgb = false;
-    bool m_usingExternalPolyData = false;
 
     vtkSmartPointer<vtkPolyData> m_data;
     vtkSmartPointer<vtkPoints> m_points;
@@ -72,7 +68,6 @@ private:
     vtkSmartPointer<vtkUnsignedCharArray> m_colors;
     vtkSmartPointer<vtkFloatArray> m_scalars;
     vtkSmartPointer<vtkCellArray> m_vertices;
-    vtkSmartPointer<vtkDataArray> m_externalScalars;
     vtkSmartPointer<vtkPolyDataMapper> m_mapper;
     vtkSmartPointer<vtkActor> m_actor;
     vtkSmartPointer<vtkLookupTable> m_lookupTable;

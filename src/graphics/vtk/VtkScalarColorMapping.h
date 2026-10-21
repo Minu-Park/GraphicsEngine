@@ -18,7 +18,6 @@
 #include <vtkPolyDataMapper.h>
 #include <vtkProperty.h>
 #include <vtkType.h>
-#include <vtkUnsignedCharArray.h>
 
 #include <algorithm>
 #include <cmath>
@@ -30,22 +29,6 @@
 [[nodiscard]] inline double clampUnit(const double value) noexcept
 {
     return std::clamp(value, 0.0, 1.0);
-}
-
-/** @brief Reports whether an external array is an unsigned-char RGB triple. */
-[[nodiscard]] inline bool isExternalRgbArray(vtkDataArray* values) noexcept
-{
-    return values != nullptr
-        && vtkUnsignedCharArray::SafeDownCast(values) != nullptr
-        && values->GetNumberOfComponents() >= 3;
-}
-
-/** @brief Reports whether an external array is one numeric scalar component. */
-[[nodiscard]] inline bool isExternalScalarArray(vtkDataArray* values) noexcept
-{
-    return values != nullptr
-        && !isExternalRgbArray(values)
-        && values->GetNumberOfComponents() == 1;
 }
 
 /** @brief Hides scalar colors and paints the actor with the shared invalid-data color. */

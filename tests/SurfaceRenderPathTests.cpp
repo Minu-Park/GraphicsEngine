@@ -145,7 +145,7 @@ private slots:
         QVERIFY(!path.hasData()); QCOMPARE(path.polyData()->GetNumberOfCells(), vtkIdType(0));
         path.setRangeFrame(makeFrame());
         QVERIFY(!path.isScalarImageSurface()); QCOMPARE(path.rangeSampleCount(), std::size_t(4));
-        path.setPolyData(vtkSmartPointer<vtkPolyData>::New());
+        path.clear();
         QCOMPARE(path.rangeSampleCount(), std::size_t(0));
     }
 
@@ -600,73 +600,64 @@ private slots:
         QCOMPARE(minValue, 7.0); // untouched when nothing is finite
     }
 
-    // GE-34: external scalars with infinities must keep a finite LUT range.
-    void pointCloudExternalScalarsUseFiniteRange()
+    void scalarImageColorChangesKeepExactValuesAndReleaseOnMeshTransition()
     {
-        auto points = vtkSmartPointer<vtkPoints>::New();
-        auto scalars = vtkSmartPointer<vtkFloatArray>::New();
-        scalars->SetName("Scalar");
-        const float values[] = {
-            1.0F,
-            std::numeric_limits<float>::infinity(),
-            std::numeric_limits<float>::quiet_NaN(),
-            3.0F};
-        for (int index = 0; index < 4; ++index)
+        auto storage = std::make_shared<std::vector<std::uint32_t>>(
+            std::initializer_list<std::uint32_t>{4294967294U, 4294967295U, 4294967294U, 4294967295U});
+        GraphicsImage image;
+        image.storage = {storage, reinterpret_cast<const std::uint8_t*>(storage->data())};
+        image.width = 2;
+        image.height = 2;
+        image.stride = image.width * sizeof(std::uint32_t);
+        image.size = storage->size() * sizeof(std::uint32_t);
+        image.pixelFormat = GraphicsImagePixelFormat::Mono32;
+        SurfaceRenderPath path;
+        path.setScalarImage(image);
+        auto* mapper = vtkPolyDataMapper::SafeDownCast(path.actor()->GetMapper());
+        QVERIFY(mapper != nullptr);
+        const vtkSmartPointer<vtkDataArray> values = path.polyData()->GetPointData()->GetScalars();
+        QVERIFY(values != nullptr);
+        SurfaceRenderOptions options = path.renderOptions();
+        options.colorMode = ColorMode::Original;
+        path.setRenderOptions(options);
+        QVERIFY(!mapper->GetScalarVisibility());
+        for (const auto source : {ScalarFieldSource::Scalar, ScalarFieldSource::Height})
         {
-            points->InsertNextPoint(index, 0.0, 0.0);
-            scalars->InsertNextValue(values[index]);
+            options.colorMode = ColorMode::Rainbow;
+            options.scalarSource = source;
+            path.setRenderOptions(options);
+            QVERIFY(mapper->GetScalarVisibility());
+            QCOMPARE(path.polyData()->GetPointData()->GetScalars(), values.Get());
+            QCOMPARE(values->GetTuple1(0), 4294967294.0);
+            QCOMPARE(values->GetTuple1(1), 4294967295.0);
+            QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{4294967294.0, 4294967295.0}));
         }
-        auto polyData = vtkSmartPointer<vtkPolyData>::New();
-        polyData->SetPoints(points);
-        polyData->GetPointData()->SetScalars(scalars);
 
+        SurfaceMeshData mesh;
+        mesh.xyz = {0.0F, 0.0F, 10.0F, 1.0F, 0.0F, 20.0F, 0.0F, 1.0F, 30.0F};
+        mesh.triangles = {0, 1, 2};
+        path.setSurfaceMesh(mesh);
+        QVERIFY(!path.isScalarImageSurface());
+        QCOMPARE(path.rangeSampleCount(), std::size_t(0));
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{10.0, 30.0}));
+        QVERIFY(path.polyData()->GetPointData()->GetScalars() != values.Get());
+        path.setRangeFrame(makeFrame());
+        QCOMPARE(path.rangeSampleCount(), std::size_t(4));
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{1.0, 4.0}));
+    }
+
+    void pointCloudOwnedScalarsUseFiniteRange()
+    {
+        PointCloudData cloud;
+        cloud.xyz = {0.0F, 0.0F, 10.0F, 1.0F, 0.0F, 20.0F, 2.0F, 0.0F, 30.0F};
+        cloud.scalarFields.push_back({"Scalar", {1.0F, std::numeric_limits<float>::infinity(), 3.0F}, {}});
         PointCloudRenderPath path;
         PointCloudRenderOptions options;
         options.colorMode = ColorMode::Rainbow;
         options.scalarSource = ScalarFieldSource::Scalar;
         path.setRenderOptions(options);
-        path.setPolyData(polyData);
-        QCOMPARE(mapperRange(path.actor())[0], 1.0);
-        QCOMPARE(mapperRange(path.actor())[1], 3.0);
-    }
-
-    // W1.2: a multi-component array is not one scalar field. Both render paths
-    // must fall back to Height instead of one treating it as a scalar.
-    void sharedExternalScalarClassificationRequiresOneComponent()
-    {
-        auto points = vtkSmartPointer<vtkPoints>::New();
-        auto pairs = vtkSmartPointer<vtkFloatArray>::New();
-        pairs->SetName("Pair");
-        pairs->SetNumberOfComponents(2);
-        const double zValues[] = {5.0, 6.0, 7.0, 8.0};
-        for (int index = 0; index < 4; ++index)
-        {
-            points->InsertNextPoint(index, 0.0, zValues[index]);
-            pairs->InsertNextTuple2(100.0 + index, 1000.0 + index);
-        }
-        auto polyData = vtkSmartPointer<vtkPolyData>::New();
-        polyData->SetPoints(points);
-        polyData->GetPointData()->SetScalars(pairs);
-
-        SurfaceRenderOptions surfaceOptions;
-        surfaceOptions.colorMode = ColorMode::Automatic;
-        surfaceOptions.scalarSource = ScalarFieldSource::Scalar;
-        SurfaceRenderPath surface;
-        surface.setRenderOptions(surfaceOptions);
-        surface.setPolyData(polyData);
-
-        PointCloudRenderOptions cloudOptions;
-        cloudOptions.colorMode = ColorMode::Automatic;
-        cloudOptions.scalarSource = ScalarFieldSource::Scalar;
-        PointCloudRenderPath cloud;
-        cloud.setRenderOptions(cloudOptions);
-        cloud.setPolyData(polyData);
-
-        QVERIFY(!isExternalScalarArray(pairs));
-        QCOMPARE(mapperRange(surface.actor())[0], 5.0);
-        QCOMPARE(mapperRange(surface.actor())[1], 8.0);
-        QCOMPARE(mapperRange(cloud.actor())[0], 5.0);
-        QCOMPARE(mapperRange(cloud.actor())[1], 8.0);
+        path.setPointCloud(cloud);
+        QCOMPARE(mapperRange(path.actor()), (std::array<double, 2>{1.0, 3.0}));
     }
 
     // W1.3: the Height range is a finite scan, not vtkDataArray::GetRange().
@@ -726,20 +717,7 @@ private slots:
         QCOMPARE(method(), static_cast<int>(vtkPolyDataMapper::DISABLE_SHIFT_SCALE));
         QVERIFY(coordinates().Get() != recentered.Get());
 
-        // External geometry is not rebound; it is re-uploaded once instead.
-        auto points = vtkSmartPointer<vtkPoints>::New();
-        points->InsertNextPoint(1.0e6, 0.0, 0.0);
-        points->InsertNextPoint(1.0e6 + 1.0, 0.0, 1.0);
-        auto polyData = vtkSmartPointer<vtkPolyData>::New();
-        polyData->SetPoints(points);
-        path.setPolyData(polyData);
-        const vtkMTimeType uploadedAt = points->GetData()->GetMTime();
-        options.recenterCoordinates = true;
-        path.setRenderOptions(options);
-        QCOMPARE(method(), static_cast<int>(vtkPolyDataMapper::AUTO_SHIFT_SCALE));
-        QCOMPARE(path.polyData(), polyData.Get());
-        QCOMPARE(path.polyData()->GetPoints()->GetData(), points->GetData());
-        QVERIFY(points->GetData()->GetMTime() > uploadedAt);
+
     }
 };
 
