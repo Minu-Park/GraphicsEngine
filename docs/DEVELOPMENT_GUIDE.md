@@ -358,7 +358,8 @@ Check every stage's geometry hash across processes and platforms before comparin
 
 `engine.setFrame` measures GUI apply. `engine.present` includes worker completion,
 VTK return and, in native mode, immediate same-context `glFinish`. The VTK render
-observer records CPU time before that finish; `gpu.finish.wait` is the remaining
+observer records wall time in Render before that finish, including driver work
+and any waits within Render; `gpu.finish.wait` is the remaining
 completion wait, not a GPU timestamp. `vtk.render.plusFinish` combines those
 observed render/finish intervals. `qt.frameSwap.latency` ends at Qt's swap signal,
 not physical display/compositor completion. Offscreen reports mark unavailable
