@@ -260,6 +260,13 @@ Image, scene and native-container/interchange readers construct failed results
 through `GraphicsFrameFileLoadResult::failure`. The owning decoder supplies its
 error, diagnostic and optional kind; failure assembly retains no partial frame.
 
+File provenance comes from `GraphicsFileIO::metadataForPath`: UTF-8 absolute
+source path, path cohort and filename stem. TIFF retains its explicit page-group
+cohort; structured range interchange retains the stored range frame ID, and
+native containers preserve serialized metadata. TIFF writers share field setup,
+protected row storage, checked directory/flush completion and atomic publication;
+decoded pixels keep LZW compression and native wide scalars remain uncompressed.
+
 `GraphicsInputFileLoader` owns neutral image decoding. `GraphicsSceneFileLoader`
 returns owned `GraphicsFrame` values for native scene, range, depth, point-cloud,
 and mesh files; third-party format compatibility lives under

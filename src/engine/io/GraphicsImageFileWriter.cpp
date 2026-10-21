@@ -3,6 +3,7 @@
 #include "engine/GraphicsImageScalar.h"
 #include <cstring>
 #include <vector>
+#include <memory>
 
 #include <QFile>
 #include <QFileInfo>
@@ -248,64 +249,77 @@ TIFF* openTiffForWriting(const QString& path)
 #endif
 }
 
-/**
- * @brief Configures a lossless libtiff scanline image.
- * @param tiff Open TIFF handle.
- * @param image Normalized image representation.
- * @param grayscale Whether the image has one grayscale sample.
- * @param sixteenBit Whether each sample is 16 bits wide.
- * @param alpha Whether the image has an unassociated alpha sample.
- * @param error Receives a configuration error.
- * @return `true` when all required fields were accepted.
- */
-bool setTiffFields(
-    TIFF* tiff,
-    const QImage& image,
-    const bool grayscale,
-    const bool sixteenBit,
-    const bool alpha,
-    QString& error)
+/** @brief Scalar layout and encoding choices supplied by the owning TIFF source path. */
+struct TiffLayout
 {
-    const uint32_t width = static_cast<uint32_t>(image.width());
-    const uint32_t height = static_cast<uint32_t>(image.height());
-    const uint16_t samplesPerPixel = grayscale ? 1U : (alpha ? 4U : 3U);
-    const uint16_t bitsPerSample = sixteenBit ? 16U : 8U;
-    const uint16_t photometric = grayscale ? PHOTOMETRIC_MINISBLACK : PHOTOMETRIC_RGB;
-    const uint16_t orientation = ORIENTATION_TOPLEFT;
-    const uint16_t planarConfig = PLANARCONFIG_CONTIG;
-    const uint16_t compression = COMPRESSION_LZW;
+    int width;
+    int height;
+    uint16_t samples;
+    uint16_t bits;
+    uint16_t sampleFormat;
+    uint16_t photometric;
+    uint16_t compression;
+    bool alpha = false;
+};
 
-    const auto setField = [tiff](const ttag_t tag, auto... values)
+/** @brief Writes decoded or native rows through one checked, atomic TIFF lifecycle. */
+template <typename RowAt>
+GraphicsFileSaveResult writeTiff(const QString& path, const TiffLayout& layout, const RowAt& rowAt)
+{
+    GraphicsFileSaveResult result;
+    result.filePath = path;
+    QTemporaryFile staging(path + QStringLiteral(".XXXXXX"));
+    if (!staging.open())
     {
-        return TIFFSetField(tiff, tag, values...) != 0;
-    };
-
-    if (!setField(TIFFTAG_IMAGEWIDTH, width)
-        || !setField(TIFFTAG_IMAGELENGTH, height)
-        || !setField(TIFFTAG_SAMPLESPERPIXEL, samplesPerPixel)
-        || !setField(TIFFTAG_BITSPERSAMPLE, bitsPerSample)
-        || !setField(TIFFTAG_ORIENTATION, orientation)
-        || !setField(TIFFTAG_PLANARCONFIG, planarConfig)
-        || !setField(TIFFTAG_PHOTOMETRIC, photometric)
-        || !setField(TIFFTAG_COMPRESSION, compression))
-    {
-        error = QStringLiteral("Could not configure the TIFF image fields.");
-        return false;
+        result.error = staging.errorString();
+        return result;
     }
-
-    if (alpha)
+    const QString stagingPath = staging.fileName();
+    staging.close();
+    std::unique_ptr<TIFF, decltype(&TIFFClose)> tiff(openTiffForWriting(stagingPath), &TIFFClose);
+    if (!tiff)
     {
-        uint16_t extraSample = EXTRASAMPLE_UNASSALPHA;
-        if (!setField(TIFFTAG_EXTRASAMPLES, 1U, &extraSample))
-        {
-            error = QStringLiteral("Could not configure the TIFF alpha channel.");
-            return false;
-        }
+        result.error = QStringLiteral("Could not open the TIFF staging file.");
+        return result;
     }
-
-    return true;
+    const auto set = [&tiff](const ttag_t tag, auto... values)
+    { return TIFFSetField(tiff.get(), tag, values...) != 0; };
+    bool ok = set(TIFFTAG_IMAGEWIDTH, static_cast<uint32_t>(layout.width))
+        && set(TIFFTAG_IMAGELENGTH, static_cast<uint32_t>(layout.height))
+        && set(TIFFTAG_SAMPLESPERPIXEL, layout.samples)
+        && set(TIFFTAG_BITSPERSAMPLE, layout.bits)
+        && set(TIFFTAG_SAMPLEFORMAT, layout.sampleFormat)
+        && set(TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT)
+        && set(TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG)
+        && set(TIFFTAG_PHOTOMETRIC, layout.photometric)
+        && set(TIFFTAG_COMPRESSION, layout.compression)
+        && set(TIFFTAG_ROWSPERSTRIP, TIFFDefaultStripSize(tiff.get(), 0));
+    uint16_t alpha = EXTRASAMPLE_UNASSALPHA;
+    if (layout.alpha) ok = ok && set(TIFFTAG_EXTRASAMPLES, 1U, &alpha);
+    const std::size_t rowBytes = static_cast<std::size_t>(layout.width) * layout.samples * (layout.bits / 8U);
+    const tmsize_t scanline = TIFFScanlineSize(tiff.get());
+    if (!ok || scanline < 0 || static_cast<std::size_t>(scanline) < rowBytes)
+    {
+        result.error = QStringLiteral("Could not configure the TIFF image fields or scanline size.");
+        return result;
+    }
+    // libtiff may modify scanline storage; keep caller-owned pixels immutable.
+    std::vector<unsigned char> row(static_cast<std::size_t>(scanline));
+    for (int y = 0; ok && y < layout.height; ++y)
+    {
+        std::memcpy(row.data(), rowAt(y), rowBytes);
+        ok = TIFFWriteScanline(tiff.get(), row.data(), static_cast<uint32_t>(y), 0) >= 0;
+    }
+    ok = ok && TIFFWriteDirectory(tiff.get()) && TIFFFlush(tiff.get());
+    tiff.reset();
+    if (!ok)
+    {
+        result.error = QStringLiteral("Could not write the complete TIFF image.");
+        return result;
+    }
+    result.success = GraphicsFileIO::publishStagedFile(stagingPath, path, result.error);
+    return result;
 }
-
 /**
  * @brief Writes an image through libtiff with lossless LZW compression.
  * @param sourceImage Source image to normalize and write.
@@ -359,62 +373,11 @@ GraphicsFileSaveResult saveWithLibTiff(
         return result;
     }
 
-    // libtiff writes by path. Stage beside the destination and commit only
-    // after every scanline succeeded, so a failure preserves an existing file.
-    QTemporaryFile staging(filePath + QStringLiteral(".XXXXXX"));
-    staging.setAutoRemove(true);
-    if (!staging.open())
-    {
-        result.error = QStringLiteral("Could not create a temporary TIFF file.");
-        return result;
-    }
-    const QString stagingPath = staging.fileName();
-    staging.close();
-    TIFF* tiff = openTiffForWriting(stagingPath);
-    if (tiff == nullptr)
-    {
-        result.error = QStringLiteral("Could not open the destination TIFF file.");
-        return result;
-    }
-
-    QString fieldError;
-    if (!setTiffFields(tiff, image, grayscale, sixteenBit, alpha, fieldError))
-    {
-        TIFFClose(tiff);
-        result.error = fieldError;
-        return result;
-    }
-
-    const tmsize_t scanlineSize = TIFFScanlineSize(tiff);
-    const std::size_t bytesPerSample = sixteenBit ? 2U : 1U;
-    const std::size_t channelCount = grayscale ? 1U : (alpha ? 4U : 3U);
-    const std::size_t requiredBytes = static_cast<std::size_t>(image.width())
-        * bytesPerSample
-        * channelCount;
-    if (scanlineSize < 0 || static_cast<std::size_t>(scanlineSize) < requiredBytes)
-    {
-        TIFFClose(tiff);
-        result.error = QStringLiteral("The TIFF writer returned an invalid scanline size.");
-        return result;
-    }
-
-    for (int y = 0; y < image.height(); ++y)
-    {
-        if (TIFFWriteScanline(tiff, image.scanLine(y), static_cast<uint32_t>(y), 0) < 0)
-        {
-            TIFFClose(tiff);
-            result.error = QStringLiteral("The TIFF writer failed while writing a scanline.");
-            return result;
-        }
-    }
-
-    TIFFClose(tiff);
-    if (!GraphicsFileIO::publishStagedFile(stagingPath, filePath, result.error))
-    {
-        return result;
-    }
-    result.success = true;
-    return result;
+    const TiffLayout layout{image.width(), image.height(),
+        uint16_t(grayscale ? 1 : (alpha ? 4 : 3)), uint16_t(sixteenBit ? 16 : 8),
+        SAMPLEFORMAT_UINT, uint16_t(grayscale ? PHOTOMETRIC_MINISBLACK : PHOTOMETRIC_RGB),
+        COMPRESSION_LZW, alpha};
+    return writeTiff(filePath, layout, [&image](const int y) { return image.constScanLine(y); });
 }
 #endif
 
@@ -442,32 +405,13 @@ GraphicsFileSaveResult saveImage(const GraphicsImage& image,const QString& fileP
         result.error=QStringLiteral("Native 32-bit scalar images require a TIFF destination. No display conversion was saved."); return result;
     }
 #ifdef GRAPHICSENGINE_HAS_TIFF
-    QTemporaryFile staging(result.filePath+QStringLiteral(".XXXXXX"));
-    if(!staging.open()) { result.error=staging.errorString(); return result; }
-    const QString stagePath=staging.fileName(); staging.close();
-    TIFF* tiff = openTiffForWriting(stagePath);
-    if(!tiff) { result.error=QStringLiteral("Could not open the TIFF staging file."); return result; }
-    const uint16_t sampleFormat=image.pixelFormat==GraphicsImagePixelFormat::Mono32Float ? SAMPLEFORMAT_IEEEFP
-        : (image.pixelFormat==GraphicsImagePixelFormat::Mono32Signed ? SAMPLEFORMAT_INT : SAMPLEFORMAT_UINT);
-    bool ok=TIFFSetField(tiff,TIFFTAG_IMAGEWIDTH,static_cast<uint32_t>(image.width))
-        && TIFFSetField(tiff,TIFFTAG_IMAGELENGTH,static_cast<uint32_t>(image.height))
-        && TIFFSetField(tiff,TIFFTAG_SAMPLESPERPIXEL,1)
-        && TIFFSetField(tiff,TIFFTAG_BITSPERSAMPLE,32)
-        && TIFFSetField(tiff,TIFFTAG_SAMPLEFORMAT,sampleFormat)
-        && TIFFSetField(tiff,TIFFTAG_PHOTOMETRIC,PHOTOMETRIC_MINISBLACK)
-        && TIFFSetField(tiff,TIFFTAG_PLANARCONFIG,PLANARCONFIG_CONTIG)
-        && TIFFSetField(tiff,TIFFTAG_ORIENTATION,ORIENTATION_TOPLEFT)
-        && TIFFSetField(tiff,TIFFTAG_COMPRESSION,COMPRESSION_NONE)
-        && TIFFSetField(tiff,TIFFTAG_ROWSPERSTRIP,TIFFDefaultStripSize(tiff,0));
-    std::vector<unsigned char> row(static_cast<std::size_t>(image.width)*4U);
-    for(int y=0;ok && y<image.height;++y) {
-        std::memcpy(row.data(),image.data()+static_cast<std::size_t>(y)*image.stride,row.size());
-        ok=TIFFWriteScanline(tiff,row.data(),static_cast<uint32_t>(y),0)>=0;
-    }
-    ok=ok && TIFFWriteDirectory(tiff) && TIFFFlush(tiff);
-    TIFFClose(tiff);
-    if(!ok) { result.error=QStringLiteral("Could not write the complete native TIFF."); return result; }
-    result.success=GraphicsFileIO::publishStagedFile(stagePath,result.filePath,result.error);
+    const uint16_t sampleFormat = image.pixelFormat == GraphicsImagePixelFormat::Mono32Float
+        ? SAMPLEFORMAT_IEEEFP : (image.pixelFormat == GraphicsImagePixelFormat::Mono32Signed
+            ? SAMPLEFORMAT_INT : SAMPLEFORMAT_UINT);
+    const TiffLayout layout{image.width, image.height, 1, 32, sampleFormat,
+                            PHOTOMETRIC_MINISBLACK, COMPRESSION_NONE};
+    return writeTiff(result.filePath, layout, [&image](const int y)
+    { return image.data() + static_cast<std::size_t>(y) * image.stride; });
 #else
     result.error=QStringLiteral("Native TIFF support is unavailable.");
 #endif

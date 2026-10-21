@@ -171,6 +171,8 @@ private slots:
             QVERIFY2(imageInput.succeeded(), qPrintable(imageInput.diagnostic));
             QCOMPARE(imageInput.frame.images.size(), std::size_t(1));
             QVERIFY(imageInput.frame.ranges.empty());
+            QCOMPARE(imageInput.frame.metadata.frameId, std::string("depth"));
+            QCOMPARE(imageInput.frame.metadata.cohortId, imageInput.frame.metadata.sourceName);
             QCOMPARE(graphicsImageScalarAt(imageInput.frame.images.front().payload, 2, 0), 1024.0);
         }
         else
@@ -220,6 +222,9 @@ private slots:
             QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
             QVERIFY(loaded.frame.ranges.empty());
             QCOMPARE(loaded.frame.images.size(), std::size_t(1));
+            QCOMPARE(loaded.frame.metadata.frameId, std::string("native"));
+            QCOMPARE(loaded.frame.metadata.cohortId, std::string("file:") + loaded.frame.metadata.sourceName);
+            QCOMPARE(loaded.frame.images.front().descriptor.groupId, loaded.frame.metadata.cohortId);
             QCOMPARE(loaded.frame.images.front().payload.pixelFormat, GraphicsImagePixelFormat::Mono32Float);
             QCOMPARE(graphicsImageScalarAt(loaded.frame.images.front().payload, 0, 0), -3.0);
         }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Derive imported file provenance consistently, including image frame IDs, while retaining TIFF page groups and stored range identities. Share checked TIFF field/scanline/finalization handling across decoded and native writers without changing source precision or compression choices.
 - Share image and scene load-failure assembly while preserving decoder-specific error codes, diagnostics and format kinds.
 - Share calibrated depth-frame construction between PGM/PNM and PNG import, preserving decoder row order, source bit width, raw values and invalid-sample behavior.
 - Share load extensions, dialog patterns and decoder routing through one context-aware format definition. Keep general PNG input as images, explicit scene PNG/PGM/PNM input as depth, and TIFF input as native images; dialog groups now reflect general file routing.

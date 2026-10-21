@@ -1,5 +1,6 @@
 #include "GraphicsInputFileLoader.h"
 #include "GraphicsLoadFormatPlan.h"
+#include "GraphicsFileIOUtilities.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include <QFile>
 #include <QFileInfo>
@@ -133,7 +134,8 @@ GraphicsFrameFileLoadResult loadTiff(const QString& path)
     std::unique_ptr<TIFF, decltype(&TIFFClose)> tiff(handle, &TIFFClose);
     if (!tiff) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed, QStringLiteral("Could not open TIFF."));
     GraphicsFrameFileLoadResult result; result.kind=GraphicsSceneFileKind::GraphicsFrameFile;
-    const std::string group="file:"+QFileInfo(path).absoluteFilePath().toUtf8().toStdString();
+    result.frame.metadata = GraphicsFileIO::metadataForPath(path);
+    const std::string group = "file:" + result.frame.metadata.sourceName;
     std::size_t total=0, page=0;
     do {
         if(page>=kMaxPages) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,QStringLiteral("TIFF page limit exceeded (1024)."));
@@ -146,8 +148,7 @@ GraphicsFrameFileLoadResult loadTiff(const QString& path)
         if (TIFFLastDirectory(tiff.get())) break;
         if (!TIFFReadDirectory(tiff.get())) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("Could not decode the next TIFF directory."));
     } while(true);
-    result.frame.metadata.sourceName=QFileInfo(path).absoluteFilePath().toUtf8().toStdString();
-    result.frame.metadata.cohortId=group; result.frame.metadata.frameId=QFileInfo(path).baseName().toUtf8().toStdString();
+    result.frame.metadata.cohortId = group;
     result.suggestedDisplayMode=GraphicsDisplayMode::Image2D;
     return result;
 }
@@ -176,8 +177,7 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(const QString& fi
     if(!native.isValid()) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("Unsupported image pixel format."));
     GraphicsFrameFileLoadResult result; result.kind=GraphicsSceneFileKind::GraphicsFrameFile;
     result.frame.addImage("image",std::move(native),"Image");
-    result.frame.metadata.sourceName=QFileInfo(filePath).absoluteFilePath().toUtf8().toStdString();
-    result.frame.metadata.cohortId=result.frame.metadata.sourceName;
+    result.frame.metadata = GraphicsFileIO::metadataForPath(filePath);
     return result;
 }
 
