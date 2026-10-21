@@ -455,55 +455,12 @@ const PointCloudRenderOptions& VtkViewWidget::pointCloudRenderOptions() const no
     return m_pointCloudPath.renderOptions();
 }
 
-void VtkViewWidget::applyPointCloudData(const PointCloudData& cloud)
-{
-    const bool shouldResetCamera = !hasRenderableContent();
-    rebuildPointCloudPipeline(cloud);
-    applyActiveActor();
-    finishGeometryUpdate(shouldResetCamera);
-}
-
 void VtkViewWidget::applyPointCloudData(PointCloudData&& cloud)
 {
     const bool shouldResetCamera = !hasRenderableContent();
     rebuildPointCloudPipeline(std::move(cloud));
     applyActiveActor();
     finishGeometryUpdate(shouldResetCamera);
-}
-
-void VtkViewWidget::setPolyData(vtkSmartPointer<vtkPolyData> polyData, const PolyDataRenderPath renderPath)
-{
-    if (polyData == nullptr)
-    {
-        clearData();
-        return;
-    }
-
-    m_pointCloudSource.reset();
-    m_pointCloudRowStarts.clear();
-    if (renderPath == PolyDataRenderPath::PointCloud)
-    {
-        if (m_surfacePath.hasData() || m_activeActorKind == ActiveActorKind::Surface)
-        {
-            m_surfacePath.clear();
-        }
-        m_pointCloudPath.setPolyData(std::move(polyData));
-        applyActiveActor();
-        establishInitialCamera();
-        scheduleRender();
-        return;
-    }
-
-    if (m_pointCloudPath.hasData() || m_activeActorKind == ActiveActorKind::PointCloud)
-    {
-        m_pointCloudPath.clear();
-    }
-    m_surfacePath.setPolyData(std::move(polyData));
-    updatePickMarkerFromActiveData();
-
-    applyActiveActor();
-    establishInitialCamera();
-    scheduleRender();
 }
 
 vtkPolyData* VtkViewWidget::currentPolyData() const noexcept
@@ -824,12 +781,6 @@ void VtkViewWidget::initializeWidget()
     });
 
     applyActiveActor();
-}
-
-void VtkViewWidget::rebuildPointCloudPipeline(const PointCloudData& cloud)
-{
-    m_pointCloudPath.setPointCloud(cloud);
-    updatePickMarkerFromActiveData();
 }
 
 void VtkViewWidget::rebuildPointCloudPipeline(PointCloudData&& cloud)

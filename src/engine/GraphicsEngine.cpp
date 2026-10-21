@@ -555,11 +555,6 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             setPointerStatusText(text);
         }
     });
-    connect(m_vtkBackend, &VtkViewBackend::loadingStarted, this, [this](const std::uint64_t token)
-    {
-        m_activeGeometryLoadToken = token;
-        beginLongTask(tr("Loading 3D geometry..."));
-    });
     connect(m_vtkBackend, &VtkViewBackend::renderFinished, this, [this]()
     {
         if (m_pendingVtkRenderTasks <= 0)
@@ -569,61 +564,6 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
         --m_pendingVtkRenderTasks;
         endLongTask();
     });
-    connect(m_vtkBackend,
-            &VtkViewBackend::loadingFinished,
-            this,
-            [this](const std::uint64_t token,
-                   const VtkViewBackend::GeometryLoadStatus status,
-                   const VtkViewBackend::GeometryFileKind kind,
-                   const qint64 pointCount,
-                   const qint64 cellCount)
-            {
-                if (!m_activeGeometryLoadToken.has_value()
-                    || *m_activeGeometryLoadToken != token)
-                {
-                    return;
-                }
-                m_activeGeometryLoadToken.reset();
-
-                if (status == VtkViewBackend::GeometryLoadStatus::Cancelled)
-                {
-                    endLongTask();
-                    return;
-                }
-
-                const bool success = status == VtkViewBackend::GeometryLoadStatus::Success;
-
-                m_hasStandaloneSurfaceGeometryData = success && kind == VtkViewBackend::GeometryFileKind::Surface;
-                m_hasStandalonePointCloudGeometryData = success && kind == VtkViewBackend::GeometryFileKind::PointCloud;
-                m_pointCloudData.reset();
-                m_pointCloudPointCount = m_hasStandalonePointCloudGeometryData
-                    ? static_cast<std::size_t>(pointCount)
-                    : 0U;
-                m_surfaceMeshPointCount = m_hasStandaloneSurfaceGeometryData
-                    ? static_cast<std::size_t>(pointCount)
-                    : 0U;
-                m_surfaceMeshTriangleCount = m_hasStandaloneSurfaceGeometryData
-                    ? static_cast<std::size_t>(cellCount)
-                    : 0U;
-
-                if (success)
-                {
-                    applyDisplayModeFallback();
-                    noteViewInput();
-                }
-                else
-                {
-                    qWarning() << "GraphicsEngine geometry load failed; retaining the selected display mode.";
-                }
-
-                refreshVisibleBackend();
-                if (success)
-                {
-                    resetView();
-                }
-
-                endLongTask();
-            });
     // One worker keeps at most one derived build running (D4); the builder
     // itself opens an OpenMP team from that worker.
     m_pointCloudBuildPool.setMaxThreadCount(1);
@@ -1617,8 +1557,6 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
             m_activeChannel, id, title);
     }
     m_imageBackend->endSourceUpdate();
-    m_hasStandaloneSurfaceGeometryData = false;
-    m_hasStandalonePointCloudGeometryData = false;
     m_hasLiveSurfaceMeshData = false;
     m_imageSourcePixelText.clear();
 
@@ -2600,8 +2538,6 @@ void GraphicsEngine::resetScenePayload()
     m_activePointCloudResourceId.clear();
     m_activeSurfaceResourceId.clear();
     m_rangeInitialView.reset();
-    m_hasStandaloneSurfaceGeometryData = false;
-    m_hasStandalonePointCloudGeometryData = false;
     m_pointCloudData.reset();
     m_hasLiveSurfaceMeshData = false;
     m_pointCloudPointCount = 0;
@@ -2957,7 +2893,6 @@ GraphicsEngine::SurfaceDisplaySource GraphicsEngine::resolveSurfaceDisplaySource
     if (hasSurfaceMeshPayload()) return SurfaceDisplaySource::SurfaceMesh;
     if (m_sceneState.canDeriveSurface()) return SurfaceDisplaySource::RangeFrame;
     if (m_sceneState.canDeriveImageSurface()) return SurfaceDisplaySource::ScalarImage;
-    if (m_hasStandaloneSurfaceGeometryData) return SurfaceDisplaySource::StandaloneGeometry;
     return SurfaceDisplaySource::None;
 }
 
@@ -3071,7 +3006,7 @@ void GraphicsEngine::applyVisibleBackendPayload()
         {
             applyPointCloudFromRangeFrame();
         }
-        else if (!m_hasStandalonePointCloudGeometryData)
+        else
         {
             m_vtkBackend->clearData();
         }
@@ -3222,8 +3157,6 @@ bool GraphicsEngine::hasThreeDimensionalPayload() const noexcept
     return m_sceneState.hasValidRangeFrame()
         || m_sceneState.canDeriveImageSurface()
         || m_pointCloudData != nullptr
-        || m_hasStandaloneSurfaceGeometryData
-        || m_hasStandalonePointCloudGeometryData
         || hasSurfaceMeshPayload();
 }
 
@@ -3238,7 +3171,6 @@ bool GraphicsEngine::hasImageDisplayResource() const noexcept
 bool GraphicsEngine::hasPointCloudData() const noexcept
 {
     return m_pointCloudData != nullptr
-        || m_hasStandalonePointCloudGeometryData
         || m_sceneState.canDerivePointCloud();
 }
 
@@ -3550,20 +3482,6 @@ GraphicsFrame GraphicsEngine::frameSnapshotForSave() const
             if (!containsId(candidate)) return candidate;
         }
     };
-    if (m_hasStandalonePointCloudGeometryData)
-    {
-        if (const auto cloud = m_vtkBackend->currentPointCloudData(); cloud.has_value())
-        {
-            frame.addPointCloud(uniqueId("generated.point-cloud"), *cloud, "Point Cloud");
-        }
-    }
-    if (m_hasStandaloneSurfaceGeometryData)
-    {
-        if (const auto mesh = m_vtkBackend->currentSurfaceMeshData(); mesh.has_value())
-        {
-            frame.addSurface(uniqueId("generated.surface"), *mesh, "Surface");
-        }
-    }
     return frame;
 }
 
@@ -3735,9 +3653,7 @@ AnalysisSourceResolver GraphicsEngine::analysisSourceResolver() const
         m_activeChannel,
         !m_sceneState.hasValidImage()
             && !m_sceneState.hasValidRangeFrame()
-            && (hasSurfaceMeshPayload()
-                || m_pointCloudData != nullptr
-                || m_hasStandalonePointCloudGeometryData)
+            && (hasSurfaceMeshPayload() || m_pointCloudData != nullptr)
     });
 }
 
@@ -4919,7 +4835,6 @@ bool GraphicsEngine::has3DData() const noexcept
     return m_sceneState.hasValidRangeFrame()
         || m_sceneState.canDeriveImageSurface()
         || hasPointCloudData()
-        || m_hasStandaloneSurfaceGeometryData
         || hasSurfaceMeshPayload();
 }
 

@@ -92,11 +92,6 @@ QWidget* AnalysisPanelManager::widget() const noexcept
     return m_panel;
 }
 
-bool AnalysisPanelManager::isPanelVisible() const noexcept
-{
-    return m_panel->isVisible();
-}
-
 bool AnalysisPanelManager::hasAnalysis() const noexcept
 {
     return m_hasAnalysis;

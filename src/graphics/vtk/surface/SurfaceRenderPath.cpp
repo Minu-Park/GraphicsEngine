@@ -934,37 +934,6 @@ void SurfaceRenderPath::ensureMeshHeightScalars(const std::size_t pointCount)
     }
 }
 
-bool SurfaceRenderPath::shouldUseMeshRgb(const std::size_t pointCount) const noexcept
-{
-    const bool hasRgb = m_meshRgb.size() == pointCount * 3U;
-    return hasRgb
-        && (m_renderOptions.colorMode == SurfaceColorMode::Automatic
-            || m_renderOptions.colorMode == SurfaceColorMode::Original);
-}
-
-bool SurfaceRenderPath::shouldUseMeshScalars(const std::size_t pointCount) const noexcept
-{
-    const bool hasScalars = (m_renderOptions.scalarSource == ScalarFieldSource::Height)
-        ? m_meshHeightScalars.size() == pointCount
-        : m_meshScalars.size() == pointCount;
-    if (!hasScalars)
-    {
-        return false;
-    }
-
-    switch (m_renderOptions.colorMode)
-    {
-    case SurfaceColorMode::Automatic:
-        return !shouldUseMeshRgb(pointCount);
-    case SurfaceColorMode::Rainbow:
-        return true;
-    case SurfaceColorMode::Original:
-        return false;
-    }
-
-    return false;
-}
-
 void SurfaceRenderPath::resetOwnedData()
 {
     m_data = vtkSmartPointer<vtkPolyData>::New();

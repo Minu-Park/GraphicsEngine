@@ -29,7 +29,6 @@ public:
     explicit AnalysisPanelManager(QWidget* panelParent, QObject* parent = nullptr);
 
     [[nodiscard]] QWidget* widget() const noexcept;
-    [[nodiscard]] bool isPanelVisible() const noexcept;
     /** @brief Returns whether any analysis result tab is retained. */
     [[nodiscard]] bool hasAnalysis() const noexcept;
 

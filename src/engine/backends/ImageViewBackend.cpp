@@ -766,11 +766,6 @@ QString ImageViewBackend::rangeHoverText(const QPoint& pixel) const
         m_rangeHoverFrame.get(), m_rangeHoverChannel, m_lengthDisplayUnit, pixel);
 }
 
-std::optional<float> ImageViewBackend::rangeChannelValueAt(const QPoint& pixel) const
-{
-    return ImageHoverSampler::rangeChannelValueAt(m_rangeHoverFrame.get(), m_rangeHoverChannel, pixel);
-}
-
 QString ImageViewBackend::rangeChannelName() const
 {
     return ImageHoverSampler::rangeChannelName(m_rangeHoverFrame.get(), m_rangeHoverChannel);

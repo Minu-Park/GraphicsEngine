@@ -62,12 +62,6 @@ public:
     /** @brief Appends retained CPU array spans on the GUI thread for optional diagnostics. */
     void appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const;
 
-    enum class PolyDataRenderPath
-    {
-        Surface,
-        PointCloud
-    };
-
     /**
      * @brief Creates the widget and initializes its VTK renderers.
      *
@@ -127,14 +121,7 @@ public:
     void setPointCloudRenderOptions(const PointCloudRenderOptions& options);
     [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept;
 
-    /**
-     * @brief Shows externally built poly data, such as a loaded geometry file.
-     *
-     * @param polyData Data created by a file loader or another backend; null clears the view.
-     * @param renderPath Whether the data is drawn as a surface or as points.
-     * @details The camera is refitted to the new data.
-     */
-    void setPolyData(vtkSmartPointer<vtkPolyData> polyData, PolyDataRenderPath renderPath);
+    /** @brief Returns the poly data displayed by the active 3D render path. */
     [[nodiscard]] vtkPolyData* currentPolyData() const noexcept;
     [[nodiscard]] QImage captureImage() const;
 
@@ -207,13 +194,11 @@ private:
      * @param cloud Cloud to show. When the point count and RGB layout are
      *        unchanged, only the raw coordinate and color arrays are rebound.
      */
-    void rebuildPointCloudPipeline(const PointCloudData& cloud);
     void rebuildPointCloudPipeline(PointCloudData&& cloud);
 
     /**
      * @brief Applies a validated point cloud, then updates the actor, camera, and render request.
      */
-    void applyPointCloudData(const PointCloudData& cloud);
     void applyPointCloudData(PointCloudData&& cloud);
 
     /**

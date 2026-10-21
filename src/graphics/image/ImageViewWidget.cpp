@@ -1053,8 +1053,6 @@ Graphics2DViewportState ImageViewWidget::viewportState() const
     return state;
 }
 
-QSize ImageViewWidget::logicalSourceSize() const noexcept { return m_logicalImageSize; }
-
 QPointF ImageViewWidget::viewportCenter() const
 {
     return m_view->mapToScene(m_view->viewport()->rect().center());

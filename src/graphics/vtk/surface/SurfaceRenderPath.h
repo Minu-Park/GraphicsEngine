@@ -104,8 +104,6 @@ private:
     void ensureMeshHeightScalars(std::size_t pointCount);
     [[nodiscard]] const std::vector<float>* selectedRangeScalarValues() const noexcept;
     [[nodiscard]] const std::vector<float>* selectedMeshScalarValues() const noexcept;
-    [[nodiscard]] bool shouldUseMeshRgb(std::size_t pointCount) const noexcept;
-    [[nodiscard]] bool shouldUseMeshScalars(std::size_t pointCount) const noexcept;
     void setSurfaceMeshBuffers(std::vector<float>&& xyz,
                                std::vector<std::uint32_t>&& triangles,
                                std::vector<float>&& scalars,
