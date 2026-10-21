@@ -48,6 +48,14 @@ struct SaveResult
 [[nodiscard]] bool isSupportedExtension(const QString& extension);
 
 /**
+ * @brief Reports whether @p image can be written with @p extension.
+ * @param extension An extension with or without a leading period.
+ * @param image Image that disambiguates PNM's PGM/PPM writer choice.
+ * @return `true` when the concrete writer for this color model is available.
+ */
+[[nodiscard]] bool isSupportedExtension(const QString& extension, const QImage& image);
+
+/**
  * @brief Saves an image using the writer selected by its file extension.
  * @param image Full-resolution source image to write.
  * @param filePath Destination path; a missing extension defaults to PNG.

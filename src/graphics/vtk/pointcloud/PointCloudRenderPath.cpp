@@ -2,6 +2,7 @@
 #include "PointCloudRenderPath.h"
 
 #include "graphics/vtk/VtkScalarColorMapping.h"
+#include "graphics/vtk/VtkHeightScalars.h"
 
 #include <vtkActor.h>
 #include <vtkCellArray.h>
@@ -20,15 +21,6 @@
 #include <limits>
 #include <numeric>
 #include <utility>
-
-namespace
-{
-[[nodiscard]] double clampUnit(const double value) noexcept
-{
-    return std::clamp(value, 0.0, 1.0);
-}
-
-}
 
 PointCloudRenderPath::PointCloudRenderPath()
     : m_data(vtkSmartPointer<vtkPolyData>::New())
@@ -54,7 +46,7 @@ PointCloudRenderPath::PointCloudRenderPath()
     m_data->SetVerts(m_vertices);
 
     m_lookupTable->SetNumberOfTableValues(256);
-    refreshLookupTable();
+    fillRainbowLookupTable(*m_lookupTable);
 
     m_mapper->SetInputData(m_data);
     m_mapper->SetLookupTable(m_lookupTable);
@@ -155,7 +147,7 @@ void PointCloudRenderPath::setRenderOptions(const PointCloudRenderOptions& optio
     {
         applyCoordinateRecentering();
     }
-    if (scalarPolicyChanged) refreshLookupTable();
+    if (scalarPolicyChanged) fillRainbowLookupTable(*m_lookupTable);
     applyActorOptions();
     if (scalarPolicyChanged) refreshColorMapping();
 }
@@ -273,9 +265,8 @@ void PointCloudRenderPath::refreshColorMapping()
     if (m_usingExternalPolyData)
     {
         vtkDataArray* values = m_externalScalars;
-        const bool hasRgb = vtkUnsignedCharArray::SafeDownCast(values) != nullptr
-            && values->GetNumberOfComponents() >= 3;
-        const bool hasScalar = values != nullptr && !hasRgb;
+        const bool hasRgb = isExternalRgbArray(values);
+        const bool hasScalar = isExternalScalarArray(values);
         const bool hasHeight = m_data->GetPoints() != nullptr
             && m_data->GetNumberOfPoints() > 0;
         const ResolvedColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
@@ -296,7 +287,7 @@ void PointCloudRenderPath::refreshColorMapping()
         }
         else
         {
-            applyUnavailableColor();
+            applyUnavailableColor(*m_mapper, *m_actor);
         }
         return;
     }
@@ -313,10 +304,10 @@ void PointCloudRenderPath::refreshColorMapping()
         if (hasRgb)
         {
             m_data->GetPointData()->SetScalars(m_colors);
-            applyDirectRgb();
+            applyDirectRgb(*m_mapper);
             break;
         }
-        applyUnavailableColor();
+        applyUnavailableColor(*m_mapper, *m_actor);
         break;
 
     case ResolvedColorSource::Scalar:
@@ -326,7 +317,7 @@ void PointCloudRenderPath::refreshColorMapping()
                                rainbowRangeKeyFor(m_renderOptions.scalarSource));
             break;
         }
-        applyUnavailableColor();
+        applyUnavailableColor(*m_mapper, *m_actor);
         break;
 
     case ResolvedColorSource::Height:
@@ -336,25 +327,15 @@ void PointCloudRenderPath::refreshColorMapping()
             applyMappedScalars(m_heightScalars, RainbowRangeKey::Height);
             break;
         }
-        applyUnavailableColor();
+        applyUnavailableColor(*m_mapper, *m_actor);
         break;
 
     case ResolvedColorSource::Unavailable:
-        applyUnavailableColor();
+        applyUnavailableColor(*m_mapper, *m_actor);
         break;
     }
 
     m_data->Modified();
-}
-
-void PointCloudRenderPath::refreshLookupTable()
-{
-    if (m_lookupTable == nullptr)
-    {
-        return;
-    }
-
-    fillRainbowLookupTable(*m_lookupTable);
 }
 
 void PointCloudRenderPath::applyCoordinateRecentering()
@@ -413,19 +394,6 @@ void PointCloudRenderPath::applyActorOptions()
     }
 }
 
-void PointCloudRenderPath::applyUnavailableColor()
-{
-    m_mapper->ScalarVisibilityOff();
-    const auto& color = kInvalidDataColor;
-    m_actor->GetProperty()->SetColor(clampUnit(color[0]), clampUnit(color[1]), clampUnit(color[2]));
-}
-
-void PointCloudRenderPath::applyDirectRgb()
-{
-    m_mapper->SetColorModeToDirectScalars();
-    m_mapper->ScalarVisibilityOn();
-}
-
 void PointCloudRenderPath::applyMappedScalars(const std::vector<float>& values,
                                               const RainbowRangeKey rangeKey)
 {
@@ -436,7 +404,8 @@ void PointCloudRenderPath::applyMappedScalars(const std::vector<float>& values,
     double minValue = 0.0;
     double maxValue = 1.0;
     const bool hasValues = scanFiniteRange(values, minValue, maxValue);
-    applyScalarRange(minValue, maxValue, hasValues, rangeKey);
+    applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
+                           minValue, maxValue, rangeKey, m_hasPinnedScalarRange);
 }
 
 void PointCloudRenderPath::applyMappedScalars(vtkDataArray* values,
@@ -444,47 +413,26 @@ void PointCloudRenderPath::applyMappedScalars(vtkDataArray* values,
 {
     if (values == nullptr || values->GetNumberOfComponents() != 1)
     {
-        applyUnavailableColor();
+        applyUnavailableColor(*m_mapper, *m_actor);
         return;
     }
 
     m_data->GetPointData()->SetScalars(values);
     double range[2]{0.0, 1.0};
     const bool hasValues = scanFiniteRange(values, range[0], range[1]);
-    applyScalarRange(range[0], range[1], hasValues, rangeKey);
-}
-
-void PointCloudRenderPath::applyScalarRange(const double minValue,
-                                            const double maxValue,
-                                            const bool hasValues,
-                                            const RainbowRangeKey rangeKey)
-{
-    applyScalarColorMapping(*m_mapper, *m_lookupTable, m_renderOptions.scalarRangeMode,
-                            m_renderOptions.rainbowRanges.at(rangeKey), hasValues,
-                            minValue, maxValue, m_hasPinnedScalarRange);
+    applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
+                           range[0], range[1], rangeKey, m_hasPinnedScalarRange);
 }
 
 void PointCloudRenderPath::rebuildHeightScalars()
 {
-    const std::size_t pointCount = m_usingExternalPolyData
-        ? static_cast<std::size_t>(m_data->GetNumberOfPoints())
-        : m_pointCount;
-    m_heightScalars.resize(pointCount);
     if (m_usingExternalPolyData)
     {
-        double point[3]{};
-        for (std::size_t index = 0; index < pointCount; ++index)
-        {
-            m_data->GetPoint(static_cast<vtkIdType>(index), point);
-            m_heightScalars[index] = static_cast<float>(point[2]);
-        }
+        fillHeightFromPolyData(*m_data, m_heightScalars);
         return;
     }
 
-    for (std::size_t index = 0; index < pointCount; ++index)
-    {
-        m_heightScalars[index] = m_xyz[index * 3U + 2U];
-    }
+    fillHeightFromXyz(m_xyz, m_heightScalars);
 }
 
 const std::vector<float>* PointCloudRenderPath::selectedScalarValues() const noexcept

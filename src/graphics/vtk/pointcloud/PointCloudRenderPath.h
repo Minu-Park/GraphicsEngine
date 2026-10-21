@@ -46,16 +46,11 @@ private:
     void bindOwnedArrays(std::size_t pointCount, bool hasRgb);
     void rebuildVertexCells(std::size_t pointCount);
     void refreshColorMapping();
-    void refreshLookupTable();
     /** Applies PointCloudRenderOptions::recenterCoordinates to the mapper's vertex buffer. */
     void applyCoordinateRecentering();
     void applyActorOptions();
-    void applyUnavailableColor();
-    void applyDirectRgb();
     void applyMappedScalars(const std::vector<float>& values, RainbowRangeKey rangeKey);
     void applyMappedScalars(vtkDataArray* values, RainbowRangeKey rangeKey);
-    void applyScalarRange(double minValue, double maxValue, bool hasValues,
-                          RainbowRangeKey rangeKey);
     void rebuildHeightScalars();
     [[nodiscard]] const std::vector<float>* selectedScalarValues() const noexcept;
     [[nodiscard]] bool hasSelectedScalarValues() const noexcept;

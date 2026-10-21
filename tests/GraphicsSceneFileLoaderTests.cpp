@@ -20,6 +20,7 @@
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -158,6 +159,7 @@ private slots:
     void rejectsOlderGraphicsFrameVersion();
     void rejectsPg3dExtension();
     void exportsSupportedDerivedFormats();
+    void plyAndVtpExportSameDisplayGeometry();
     void rejectsUnsupportedFile();
     void downsampledRangeCsvKeepsUniformGrid();
     void rejectsTruncatedGraphicsFrame();
@@ -659,6 +661,51 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     const auto noGeometry = GraphicsSceneFileIO::saveVtp(
         GraphicsFrame{}, directory.filePath(QStringLiteral("empty.vtp")));
     QVERIFY(!noGeometry.success);
+}
+
+// W1.6: PLY and VTP select the same display-mode geometry. Before this, PLY
+// always preferred a surface even when PointCloud3D showed the point cloud.
+void GraphicsSceneFileLoaderTests::plyAndVtpExportSameDisplayGeometry()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    GraphicsFrame frame;
+    frame.addPointCloud("point-cloud", makePointCloud(), "Point Cloud");
+    frame.addSurface("surface", makeSurface(), "Surface");
+
+    const std::array<std::pair<GraphicsDisplayMode, QString>, 2> cases{{
+        {GraphicsDisplayMode::PointCloud3D, QStringLiteral("points")},
+        {GraphicsDisplayMode::Surface3D, QStringLiteral("surface")}}};
+    for (const auto& [mode, stem] : cases)
+    {
+        const auto ply = GraphicsSceneFileIO::savePly(
+            frame, directory.filePath(stem + QStringLiteral(".ply")), mode);
+        QVERIFY2(ply.success, qPrintable(ply.error));
+        const auto vtp = GraphicsSceneFileIO::saveVtp(
+            frame, directory.filePath(stem + QStringLiteral(".vtp")), mode);
+        QVERIFY2(vtp.success, qPrintable(vtp.error));
+
+        const auto loadedPly = GraphicsSceneFileLoader::load(ply.filePath);
+        const auto loadedVtp = GraphicsSceneFileLoader::load(vtp.filePath);
+        QVERIFY(loadedPly.succeeded());
+        QVERIFY(loadedVtp.succeeded());
+        QCOMPARE(loadedPly.kind, loadedVtp.kind);
+
+        if (mode == GraphicsDisplayMode::PointCloud3D)
+        {
+            QCOMPARE(loadedPly.kind, GraphicsSceneFileKind::PointCloud);
+            QVERIFY(loadedPly.frame.pointClouds.front().payload.xyz == makePointCloud().xyz);
+            QVERIFY(loadedVtp.frame.pointClouds.front().payload.xyz == makePointCloud().xyz);
+        }
+        else
+        {
+            QCOMPARE(loadedPly.kind, GraphicsSceneFileKind::SurfaceMesh);
+            QVERIFY(loadedPly.frame.surfaces.front().payload.xyz == makeSurface().xyz);
+            QVERIFY(loadedPly.frame.surfaces.front().payload.triangles == makeSurface().triangles);
+            QVERIFY(loadedVtp.frame.surfaces.front().payload.triangles == makeSurface().triangles);
+        }
+    }
 }
 
 void GraphicsSceneFileLoaderTests::rejectsUnsupportedFile()

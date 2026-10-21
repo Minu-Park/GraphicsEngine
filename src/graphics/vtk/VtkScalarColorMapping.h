@@ -12,16 +12,59 @@
 #include "graphics/data/GraphicsFiniteRange.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
+#include <vtkActor.h>
 #include <vtkDataArray.h>
 #include <vtkLookupTable.h>
 #include <vtkPolyDataMapper.h>
+#include <vtkProperty.h>
 #include <vtkType.h>
+#include <vtkUnsignedCharArray.h>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <optional>
 #include <utility>
+
+/** @brief Clamps a display color or opacity component to [0, 1]. */
+[[nodiscard]] inline double clampUnit(const double value) noexcept
+{
+    return std::clamp(value, 0.0, 1.0);
+}
+
+/** @brief Reports whether an external array is an unsigned-char RGB triple. */
+[[nodiscard]] inline bool isExternalRgbArray(vtkDataArray* values) noexcept
+{
+    return values != nullptr
+        && vtkUnsignedCharArray::SafeDownCast(values) != nullptr
+        && values->GetNumberOfComponents() >= 3;
+}
+
+/** @brief Reports whether an external array is one numeric scalar component. */
+[[nodiscard]] inline bool isExternalScalarArray(vtkDataArray* values) noexcept
+{
+    return values != nullptr
+        && !isExternalRgbArray(values)
+        && values->GetNumberOfComponents() == 1;
+}
+
+/** @brief Hides scalar colors and paints the actor with the shared invalid-data color. */
+inline void applyUnavailableColor(vtkPolyDataMapper& mapper, vtkActor& actor)
+{
+    mapper.ScalarVisibilityOff();
+    const auto& color = kInvalidDataColor;
+    actor.GetProperty()->SetColor(clampUnit(color[0]),
+                                  clampUnit(color[1]),
+                                  clampUnit(color[2]));
+}
+
+/** @brief Draws an unsigned-char RGB array through VTK direct scalars. */
+inline void applyDirectRgb(vtkPolyDataMapper& mapper)
+{
+    mapper.ScalarVisibilityOn();
+    mapper.UseLookupTableScalarRangeOff();
+    mapper.SetColorModeToDirectScalars();
+}
 
 /**
  * @brief Fills @p table with the 256-entry Rainbow ramp.
@@ -140,4 +183,19 @@ inline void applyScalarColorMapping(vtkPolyDataMapper& mapper,
         table.SetRange(range->first, range->second);
         mapper.SetScalarRange(range->first, range->second);
     }
+}
+
+/** @brief Applies the per-frame or fixed scalar range policy to one mapper/LUT pair. */
+inline void applyMappedScalarRange(vtkPolyDataMapper& mapper,
+                                   vtkLookupTable& table,
+                                   const ColorMappingSettings& settings,
+                                   const bool hasValues,
+                                   const double minValue,
+                                   const double maxValue,
+                                   const RainbowRangeKey rangeKey,
+                                   bool& pinned)
+{
+    applyScalarColorMapping(mapper, table, settings.scalarRangeMode,
+                            settings.rainbowRanges.at(rangeKey), hasValues,
+                            minValue, maxValue, pinned);
 }

@@ -3,6 +3,7 @@
 #include "engine/analysis/AnalysisCompatibilityAdapter.h"
 #include "engine/analysis/AnalysisDataBuilder.h"
 #include "engine/backends/ImageDisplayTransform.h"
+#include "engine/backends/NativePixelDecoding.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QColor>
@@ -380,6 +381,27 @@ private slots:
         const QImage cmyk = makePatternImage(QImage::Format_ARGB32).convertToFormat(QImage::Format_CMYK8888);
         const ImageColorView cyanBlack{ColorLayerModel::CMYK, 0x09U};
         QVERIFY(sameColors(transformed(cmyk, cyanBlack), referenceLayer(cmyk, cyanBlack)));
+    }
+
+    // W1.4: native YCbCr decoding and the layer view share this integer
+    // inverse. Qt exposes no YUV QImage format, so the helper is pinned on
+    // known triples at the black, white, and colored ends.
+    void ycbcrInverseUsesSharedLookupMath()
+    {
+        const auto black = NativePixelDecoding::ycbcrToRgb(0, 128, 128);
+        QCOMPARE(int(black[0]), 0);
+        QCOMPARE(int(black[1]), 0);
+        QCOMPARE(int(black[2]), 0);
+
+        const auto white = NativePixelDecoding::ycbcrToRgb(255, 128, 128);
+        QCOMPARE(int(white[0]), 255);
+        QCOMPARE(int(white[1]), 255);
+        QCOMPARE(int(white[2]), 255);
+
+        const auto color = NativePixelDecoding::ycbcrToRgb(135, 74, 174);
+        QCOMPARE(int(color[0]), 200);
+        QCOMPARE(int(color[1]), 121);
+        QCOMPARE(int(color[2]), 39);
     }
 
     // GE-40: the Mono window runs row-parallel and keeps returned images immutable.
@@ -846,6 +868,48 @@ private slots:
         setRectangle(request.region, premultiplied.rect());
         const AnalysisData straight = AnalysisDataBuilder::fromImage(premultiplied, request);
         QCOMPARE(straight.statistics.front().mean, 0.5);
+    }
+
+    // W1.5: decoded and native Gray use the same BT.601 weights at each
+    // source's own component scale.
+    void grayUsesBt601LumaAcrossSources()
+    {
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        request.colorView.model = ColorLayerModel::Grayscale;
+        setRectangle(request.region, QRect(0, 0, 1, 1));
+
+        QImage rgb8(QSize(1, 1), QImage::Format_RGB888);
+        rgb8.setPixel(0, 0, qRgb(255, 0, 0));
+        const AnalysisData gray8 = AnalysisDataBuilder::fromImage(rgb8, request);
+        QCOMPARE(gray8.statistics.front().mean, 76.245);
+        QCOMPARE(gray8.statistics.front().field.bitsPerSample, std::uint8_t(8));
+
+        QImage rgb16(QSize(1, 1), QImage::Format_RGBA64);
+        rgb16.setPixelColor(0, 0, QColor::fromRgba64(65535, 0, 0));
+        const AnalysisData gray16 = AnalysisDataBuilder::fromImage(rgb16, request);
+        QCOMPARE(gray16.statistics.front().mean, 19594.965);
+        QCOMPARE(gray16.statistics.front().field.bitsPerSample, std::uint8_t(16));
+
+        QImage rgbFloat(QSize(1, 1), QImage::Format_RGBA32FPx4);
+        auto* pixel = reinterpret_cast<float*>(rgbFloat.scanLine(0));
+        pixel[0] = 1.0F;
+        pixel[1] = 0.0F;
+        pixel[2] = 0.0F;
+        pixel[3] = 1.0F;
+        const AnalysisData grayFloat = AnalysisDataBuilder::fromImage(rgbFloat, request);
+        QCOMPARE(grayFloat.statistics.front().mean, 0.299);
+        QCOMPARE(grayFloat.statistics.front().field.bitsPerSample, std::uint8_t(32));
+
+        std::vector<std::uint8_t> bytes;
+        appendLittleEndian16(bytes, 65535U);
+        appendLittleEndian16(bytes, 0U);
+        appendLittleEndian16(bytes, 0U);
+        const GraphicsImage native = makeNativeImage(
+            GraphicsImagePixelFormat::RGB48, 1, 1, 6, bytes);
+        const AnalysisData grayNative = AnalysisDataBuilder::fromGraphicsImage(native, request);
+        QCOMPARE(grayNative.statistics.front().mean, 19594.965);
+        QCOMPARE(grayNative.statistics.front().field.bitsPerSample, std::uint8_t(16));
     }
 
     // GE-29/D6: NaN and infinity are invalid observations: counted in the

@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QImageWriter>
 
 #ifndef Q_OS_WIN
 #include <unistd.h>
@@ -93,6 +94,37 @@ private slots:
             const QImage loaded = GraphicsInputFileLoader::loadImage(result.filePath);
             QVERIFY(!loaded.isNull());
             QCOMPARE(loaded.size(), image.size());
+        }
+    }
+
+    // W1.1: .pnm maps to PGM or PPM from the image color model. Capability
+    // must follow that concrete writer, not the union of both.
+    void pnmCapabilityMatchesImageColorModel()
+    {
+        const QList<QByteArray> supported = QImageWriter::supportedImageFormats();
+        const bool hasPgm = supported.contains(QByteArrayLiteral("pgm"));
+        const bool hasPpm = supported.contains(QByteArrayLiteral("ppm"));
+
+        QCOMPARE(GraphicsImageFileWriter::isSupportedExtension(
+                     QStringLiteral("pnm"), makeGray16Image()), hasPgm);
+        QCOMPARE(GraphicsImageFileWriter::isSupportedExtension(
+                     QStringLiteral("pnm"), makeRgbImage()), hasPpm);
+        // The Save dialog keeps offering PNM when either concrete writer exists.
+        QCOMPARE(GraphicsImageFileWriter::isSupportedExtension(QStringLiteral("pnm")),
+                 hasPgm || hasPpm);
+
+        if (hasPgm != hasPpm)
+        {
+            QTemporaryDir directory;
+            QVERIFY(directory.isValid());
+            // Color needs PPM; grayscale needs PGM. The missing half must fail
+            // before staging a file.
+            const QImage unsupported = hasPgm ? makeRgbImage() : makeGray16Image();
+            const QString path = directory.filePath(QStringLiteral("unsupported.pnm"));
+            const GraphicsImageFileWriter::SaveResult result =
+                GraphicsImageFileWriter::saveImage(unsupported, path);
+            QVERIFY(!result.success);
+            QVERIFY(!QFileInfo::exists(path));
         }
     }
 

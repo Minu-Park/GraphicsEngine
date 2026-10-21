@@ -207,6 +207,15 @@ private:
     void applyActiveActor();
 
     /**
+     * @brief Returns the poly data shown by the active render path.
+     * @return Active data, or null when no render path holds points.
+     */
+    [[nodiscard]] vtkPolyData* activePolyData() const noexcept;
+
+    /** @brief Rebuilds the picker list from the active render path and inspection mode. */
+    void syncPickList();
+
+    /**
      * @brief Picks the 3D point under a left-button release position.
      */
     void updatePickInfo(const QPoint& widgetPosition);

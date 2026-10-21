@@ -720,6 +720,35 @@ private slots:
         }
     }
 
+    // W1.7: the source width comes from the shared pixel-format table, so a
+    // new 16-bit-capable Mono format needs no second whitelist.
+    void declaredMonoWidthComesFromFormatTable_data()
+    {
+        QTest::addColumn<int>("format");
+        QTest::addColumn<int>("expectedBits");
+        QTest::newRow("mono8") << static_cast<int>(GraphicsImagePixelFormat::Mono8) << 0;
+        QTest::newRow("mono10p") << static_cast<int>(GraphicsImagePixelFormat::Mono10Packed) << 10;
+        QTest::newRow("mono12p") << static_cast<int>(GraphicsImagePixelFormat::Mono12Packed) << 12;
+        QTest::newRow("mono14p") << static_cast<int>(GraphicsImagePixelFormat::Mono14Packed) << 14;
+        QTest::newRow("mono16") << static_cast<int>(GraphicsImagePixelFormat::Mono16) << 16;
+        QTest::newRow("mono32") << static_cast<int>(GraphicsImagePixelFormat::Mono32) << 0;
+        QTest::newRow("binary") << static_cast<int>(GraphicsImagePixelFormat::Binary) << 0;
+    }
+
+    void declaredMonoWidthComesFromFormatTable()
+    {
+        QFETCH(int, format);
+        QFETCH(int, expectedBits);
+
+        GraphicsImage image = makeNativeImage(
+            static_cast<GraphicsImagePixelFormat>(format), 8, 8);
+        QCOMPARE(int(NativeImageConversion::declaredMonoSourceBitsFor(image)), expectedBits);
+
+        image.declaredMonoSourceBits = 12U;
+        QCOMPARE(int(NativeImageConversion::declaredMonoSourceBitsFor(image)),
+                 expectedBits == 0 ? 0 : 12);
+    }
+
     // GE-47: the backend owns the RangeFrame used for hover and redisplay, so
     // the caller may drop or replace its reference at any time.
     void rangeFrameOwnershipOutlivesCallerReference()

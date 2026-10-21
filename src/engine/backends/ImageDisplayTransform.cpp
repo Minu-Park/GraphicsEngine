@@ -1,5 +1,7 @@
 #include "ImageDisplayTransform.h"
 
+#include "engine/backends/ImageConversionPolicy.h"
+#include "engine/backends/NativePixelDecoding.h"
 #include "engine/color/ColorLayerCatalog.h"
 
 #include <QColor>
@@ -8,21 +10,15 @@
 #include <algorithm>
 #include <cstddef>
 
+using namespace NativePixelDecoding;
+
 namespace
 {
-[[nodiscard]] int clampByte(const int value) noexcept
-{
-    return std::clamp(value, 0, 255);
-}
-
-// Same pixel budget as the other 2D conversion loops; smaller images stay serial.
-constexpr std::size_t kTransformOpenMpPixelThreshold = 512U * 1024U;
-
 [[nodiscard]] bool shouldParallelizeRows(const QSize& size) noexcept
 {
     return size.width() > 0 && size.height() > 0
         && static_cast<std::size_t>(size.width()) * static_cast<std::size_t>(size.height())
-            >= kTransformOpenMpPixelThreshold;
+            >= kStandardOpenMpPixelThreshold;
 }
 
 [[nodiscard]] bool isMaskableRgbFormat(const QImage::Format format) noexcept
@@ -291,16 +287,14 @@ QImage ImageDisplayTransform::buildLayerImage()
                 const int r = qRed(pixel);
                 const int g = qGreen(pixel);
                 const int b = qBlue(pixel);
-                const int yValue = clampByte((77 * r + 150 * g + 29 * b) >> 8);
-                const int uValue = clampByte(128 + ((-43 * r - 85 * g + 128 * b) >> 8));
-                const int vValue = clampByte(128 + ((128 * r - 107 * g - 21 * b) >> 8));
+                const int yValue = clampToByte((77 * r + 150 * g + 29 * b) >> 8);
+                const int uValue = clampToByte(128 + ((-43 * r - 85 * g + 128 * b) >> 8));
+                const int vValue = clampToByte(128 + ((128 * r - 107 * g - 21 * b) >> 8));
                 const int yy = (view.mask & 0x01U) != 0U ? yValue : 0;
                 const int uu = (view.mask & 0x02U) != 0U ? uValue : 128;
                 const int vv = (view.mask & 0x04U) != 0U ? vValue : 128;
-                targetLine[x] = qRgba(clampByte(yy + ((359 * (vv - 128)) >> 8)),
-                                      clampByte(yy - ((88 * (uu - 128) + 183 * (vv - 128)) >> 8)),
-                                      clampByte(yy + ((454 * (uu - 128)) >> 8)),
-                                      qAlpha(pixel));
+                const auto rgb = ycbcrToRgb(yy, uu, vv);
+                targetLine[x] = qRgba(rgb[0], rgb[1], rgb[2], qAlpha(pixel));
                 continue;
             }
             case ColorLayerModel::Grayscale:

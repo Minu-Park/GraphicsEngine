@@ -881,11 +881,12 @@ struct NativeImageFormatInfo
     field.displayName = channelValueDisplayName(channel).toStdString();
     field.domain = MeasurementValueDomain::Decoded;
     field.sampleKind = MeasurementSampleKind::Pixel;
-    // Gray from 8-bit RGB is rounded to 8 bits; gray from float components
-    // keeps the component precision.
+    // Gray from 8-bit RGB stays at 8 bits; float and 16-bit color components
+    // keep their component precision.
     field.bitsPerSample = static_cast<std::uint8_t>(
         channel.kind == SampleChannel::Kind::Gray && !isMonoImage(image)
                 && !hasQImageFloatColorComponents(image)
+                && !hasQImage16BitColorComponents(image)
             ? 8
             : qImageComponentBits(image));
     return field;
@@ -1013,6 +1014,18 @@ struct NativeImageFormatInfo
     return distances;
 }
 
+/**
+ * @brief Returns BT.601 luma at the source component scale.
+ *
+ * @details Decoded 8-bit, decoded float, and native images use the same
+ *          weights; each source keeps its own component scale (0-255, 0-1,
+ *          or 0-65535) so the value stays at source precision.
+ */
+[[nodiscard]] double bt601Luma(const double red, const double green, const double blue) noexcept
+{
+    return (299.0 * red + 587.0 * green + 114.0 * blue) / 1000.0;
+}
+
 [[nodiscard]] double monoValueAt(const QImage& image, const int x, const int y)
 {
     if (image.format() == QImage::Format_Grayscale16)
@@ -1021,7 +1034,14 @@ struct NativeImageFormatInfo
         return static_cast<double>(line[x]);
     }
 
-    return static_cast<double>(qGray(image.pixel(x, y)));
+    if (hasQImage16BitColorComponents(image))
+    {
+        const QRgba64 color = image.pixelColor(x, y).rgba64();
+        return bt601Luma(color.red(), color.green(), color.blue());
+    }
+
+    const QRgb pixel = image.pixel(x, y);
+    return bt601Luma(qRed(pixel), qGreen(pixel), qBlue(pixel));
 }
 
 /**
@@ -1072,9 +1092,7 @@ struct NativeImageFormatInfo
         const std::array<float, 4> components = floatComponentsAt(image, x, y);
         if (channel.name == QStringLiteral("Gray"))
         {
-            // qGray() weights without its 8-bit rounding, so a float gray
-            // image reads back its own value.
-            return (11.0 * components[0] + 16.0 * components[1] + 5.0 * components[2]) / 32.0;
+            return bt601Luma(components[0], components[1], components[2]);
         }
         return channel.index >= 0 && channel.index < 4
             ? static_cast<double>(components[static_cast<std::size_t>(channel.index)])
@@ -1135,10 +1153,9 @@ struct NativeImageFormatInfo
             image, info, x, y, nativeRgbComponentIndex(info, 1));
         const std::uint32_t blue = readNativeComponent(
             image, info, x, y, nativeRgbComponentIndex(info, 2));
-        return (299.0 * static_cast<double>(red)
-                + 587.0 * static_cast<double>(green)
-                + 114.0 * static_cast<double>(blue))
-            / 1000.0;
+        return bt601Luma(static_cast<double>(red),
+                         static_cast<double>(green),
+                         static_cast<double>(blue));
     }
 
     const int componentIndex = info.monochrome || info.bayer || info.biColor
@@ -1152,7 +1169,8 @@ struct NativeImageFormatInfo
 {
     if (isMonoImage(image) || channel.name == QStringLiteral("Gray"))
     {
-        if (image.format() == QImage::Format_Grayscale16)
+        if (image.format() == QImage::Format_Grayscale16
+            || hasQImage16BitColorComponents(image))
         {
             return std::pair<double, double>(0.0, 65535.0);
         }
