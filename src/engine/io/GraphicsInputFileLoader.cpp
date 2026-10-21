@@ -1,4 +1,5 @@
 #include "GraphicsInputFileLoader.h"
+#include "GraphicsLoadFormatPlan.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include <QFile>
 #include <QFileInfo>
@@ -160,14 +161,14 @@ GraphicsFrameFileLoadResult loadTiff(const QString& path)
 
 bool GraphicsInputFileLoader::isImageFile(const QString& filePath)
 {
-    const QString suffix=QFileInfo(filePath).suffix().toLower();
-    return QStringList{"png","jpg","jpeg","bmp","webp","tif","tiff"}.contains(suffix);
+    return GraphicsLoadFormatPlan::isImageRoute(
+        GraphicsLoadFormatPlan::routeForPath(filePath, GraphicsLoadFormatPlan::Context::File));
 }
 
 GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(const QString& filePath)
 {
-    const QString suffix=QFileInfo(filePath).suffix().toLower();
-    if(suffix=="tif" || suffix=="tiff") {
+    if (GraphicsLoadFormatPlan::routeForPath(filePath, GraphicsLoadFormatPlan::Context::File)
+        == GraphicsLoadFormatPlan::Route::Tiff) {
 #ifdef GRAPHICSENGINE_HAS_TIFF
         return loadTiff(filePath);
 #else
