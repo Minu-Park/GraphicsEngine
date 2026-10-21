@@ -1,6 +1,13 @@
 #include "engine/io/GraphicsSaveFormatPlan.h"
+#include "engine/io/GraphicsImageFileWriter.h"
+#include "engine/io/GraphicsSceneFileLoader.h"
 
+#include <QDir>
+#include <QFile>
+#include <QImageReader>
+#include <QTemporaryDir>
 #include <QtTest/QtTest>
+#include <algorithm>
 
 class GraphicsSaveFormatPlanTests final : public QObject
 {
@@ -11,6 +18,11 @@ private slots:
     void threeDDefaultsToGfdThenInterchange();
     void twoDWithoutImageFallsBackToGfd();
     void resolvesSelectedFilterExtension();
+    void imageDestinationFollowsSelection_data();
+    void imageDestinationFollowsSelection();
+    void sceneWritersPreserveFrameScope_data();
+    void sceneWritersPreserveFrameScope();
+    void rejectsUnofferedFormatsWithoutReplacingFiles();
 };
 
 void GraphicsSaveFormatPlanTests::twoDDefaultsToPngAndKeepsGfdLater()
@@ -80,6 +92,123 @@ void GraphicsSaveFormatPlanTests::resolvesSelectedFilterExtension()
     QCOMPARE(GraphicsSaveFormatPlan::extensionForFilter(QStringLiteral("JPEG (*.jpg *.jpeg)")),
              QStringLiteral("jpg"));
     QVERIFY(GraphicsSaveFormatPlan::extensionForFilter(QStringLiteral("All Files (*)")).isEmpty());
+}
+
+void GraphicsSaveFormatPlanTests::imageDestinationFollowsSelection_data()
+{
+    QTest::addColumn<QString>("path");
+    QTest::addColumn<QString>("filter");
+    QTest::addColumn<QString>("expectedPath");
+    QTest::addColumn<QByteArray>("expectedFormat");
+    QTest::newRow("default") << QStringLiteral("default") << QStringLiteral("All Files (*)")
+        << QStringLiteral("default.png") << QByteArray("png");
+    QTest::newRow("selected-jpeg") << QStringLiteral("selected") << QStringLiteral("JPEG (*.jpg *.jpeg)")
+        << QStringLiteral("selected.jpg") << QByteArray("jpeg");
+    QTest::newRow("explicit-alias") << QStringLiteral("alias.JPEG") << QStringLiteral("PNG (lossless) (*.png)")
+        << QStringLiteral("alias.JPEG") << QByteArray("jpeg");
+    QTest::newRow("explicit-png") << QStringLiteral("explicit.PNG") << QStringLiteral("JPEG (*.jpg *.jpeg)")
+        << QStringLiteral("explicit.PNG") << QByteArray("png");
+}
+
+void GraphicsSaveFormatPlanTests::imageDestinationFollowsSelection()
+{
+    QFETCH(QString, path);
+    QFETCH(QString, filter);
+    QFETCH(QString, expectedPath);
+    QFETCH(QByteArray, expectedFormat);
+    if (!GraphicsImageFileWriter::isSupportedExtension(expectedFormat)) QSKIP("Writer unavailable.");
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QImage image(2, 2, QImage::Format_RGB888);
+    image.fill(Qt::red);
+    GraphicsSaveFormatPlan::Offer offer;
+    offer.hasImage = true;
+    const auto result = GraphicsSaveFormatPlan::save(
+        GraphicsDisplayMode::Image2D, offer, {}, {}, image, directory.filePath(path), filter);
+    QVERIFY2(result.success, qPrintable(result.error));
+    QCOMPARE(result.filePath, directory.filePath(expectedPath));
+    // Detect the actual encoded format, independently of the filename suffix.
+    QFile file(result.filePath);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(QImageReader::imageFormat(&file), expectedFormat);
+    QCOMPARE(QImage(result.filePath).size(), image.size());
+    QCOMPARE(QDir(directory.path()).entryList(QDir::Files).size(), qsizetype(1));
+}
+
+void GraphicsSaveFormatPlanTests::sceneWritersPreserveFrameScope_data()
+{
+    QTest::addColumn<QString>("extension");
+    for (const QString& extension : {"gfd", "ply", "vtp", "vts", "vti"})
+        QTest::newRow(qPrintable(extension)) << extension;
+}
+
+void GraphicsSaveFormatPlanTests::sceneWritersPreserveFrameScope()
+{
+    QFETCH(QString, extension);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    GraphicsFrame frame;
+    RangeFrame range;
+    range.width = range.height = 2;
+    range.zValues = {1.F, 2.F, 3.F, 4.F};
+    frame.ranges.push_back({{"first"}, range, {}});
+    range.zValues = {10.F, 20.F, 30.F, 40.F};
+    frame.ranges.push_back({{"selected"}, range, {}});
+    GraphicsFrame selected;
+    selected.ranges.push_back(frame.ranges.back());
+    GraphicsSaveFormatPlan::Offer offer;
+    offer.hasGraphicsFrame = offer.hasPly = offer.hasVtp = offer.hasVts = offer.hasVti = true;
+    const auto filters = GraphicsSaveFormatPlan::filters(GraphicsDisplayMode::PointCloud3D, offer, {});
+    const auto filter = std::find_if(filters.begin(), filters.end(), [&](const QString& item)
+    { return GraphicsSaveFormatPlan::extensionForFilter(item) == extension; });
+    QVERIFY(filter != filters.end());
+    const auto result = GraphicsSaveFormatPlan::save(
+        GraphicsDisplayMode::PointCloud3D, offer, frame, selected, {},
+        directory.filePath(QStringLiteral("scene")), *filter);
+    QVERIFY2(result.success, qPrintable(result.error));
+    QCOMPARE(result.filePath, directory.filePath(QStringLiteral("scene.") + extension));
+    const auto loaded = GraphicsSceneFileLoader::load(result.filePath);
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    if (extension == QStringLiteral("gfd"))
+    {
+        QCOMPARE(loaded.frame.ranges.size(), std::size_t(2));
+        QCOMPARE(loaded.frame.ranges.front().payload.zValues.front(), 1.F);
+        QCOMPARE(loaded.frame.ranges.back().payload.zValues.front(), 10.F);
+    }
+    else if (extension == QStringLiteral("vts") || extension == QStringLiteral("vti"))
+    {
+        QCOMPARE(loaded.frame.ranges.size(), std::size_t(1));
+        QCOMPARE(loaded.frame.ranges.front().payload.zValues, range.zValues);
+    }
+    else
+    {
+        QCOMPARE(loaded.frame.pointClouds.size(), std::size_t(1));
+        QCOMPARE(loaded.frame.pointClouds.front().payload.xyz.size(), std::size_t(12));
+        QCOMPARE(loaded.frame.pointClouds.front().payload.xyz[2], 10.F);
+    }
+}
+
+void GraphicsSaveFormatPlanTests::rejectsUnofferedFormatsWithoutReplacingFiles()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QImage image(2, 2, QImage::Format_RGB888);
+    image.fill(Qt::red);
+    for (const QString& extension : {"gfd", "ply", "vtp", "vts", "vti", "png", "unknown"})
+    {
+        const QString path = directory.filePath(QStringLiteral("existing.") + extension);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("original"), qint64(8));
+        file.close();
+        const auto result = GraphicsSaveFormatPlan::save(
+            GraphicsDisplayMode::Image2D, {}, {}, {}, image, path);
+        QVERIFY(!result.success);
+        QVERIFY(!result.error.isEmpty());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("original"));
+    }
+    QVERIFY(!GraphicsSaveFormatPlan::save(GraphicsDisplayMode::Image2D, {}, {}, {}, {}, {}).success);
 }
 
 QTEST_GUILESS_MAIN(GraphicsSaveFormatPlanTests)

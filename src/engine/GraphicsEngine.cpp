@@ -3525,9 +3525,6 @@ void GraphicsEngine::saveCurrentData()
             ? sourceImage
             : (hasThreeDimensionalPayload() ? m_vtkBackend->captureImage() : QImage{});
     }
-    const QImage companionImage = sourceImage.isNull()
-        ? image
-        : sourceImage;
     if (!frame.isValid() && image.isNull())
     {
         return;
@@ -3541,7 +3538,7 @@ void GraphicsEngine::saveCurrentData()
     const bool hasRegularVti = hasRangeExport && range->payload.hasUniformPhysicalXY();
     const QStringList imageFilters = image.isNull()
         ? QStringList{}
-        : GraphicsImageFileWriter::saveFileFilterEntries();
+        : GraphicsImageFileWriter::saveFileFilterEntries(image);
 
     GraphicsSaveFormatPlan::Offer offer;
     offer.hasGraphicsFrame = frame.isValid();
@@ -3564,45 +3561,8 @@ void GraphicsEngine::saveCurrentData()
         return;
     }
 
-    QString extension = QFileInfo(selectedPath).suffix().toLower();
-    if (extension.isEmpty())
-    {
-        extension = GraphicsSaveFormatPlan::extensionForFilter(selectedFilter);
-        if (extension.isEmpty())
-        {
-            extension = defaultExtension;
-        }
-    }
-    GraphicsFileSaveResult result;
-    if (extension == QStringLiteral("gfd"))
-    {
-        result = GraphicsSceneFileIO::saveGraphicsFrame(frame, selectedPath);
-    }
-    else if (extension == QStringLiteral("ply"))
-    {
-        result = GraphicsSceneFileIO::savePly(selectedFrame, selectedPath, m_displayMode);
-    }
-    else if (extension == QStringLiteral("vtp"))
-    {
-        result = GraphicsSceneFileIO::saveVtp(selectedFrame, selectedPath, m_displayMode);
-    }
-    else if (extension == QStringLiteral("vti"))
-    {
-        result = GraphicsSceneFileIO::saveVti(selectedFrame, selectedPath);
-    }
-    else if (extension == QStringLiteral("vts"))
-    {
-        result = GraphicsSceneFileIO::saveVts(selectedFrame, selectedPath);
-    }
-    else if (!image.isNull()
-             && GraphicsImageFileWriter::isSupportedExtension(extension, image))
-    {
-        result = GraphicsImageFileWriter::saveImage(image, selectedPath);
-    }
-    else
-    {
-        result.error = tr("The selected format is not available for the current data.");
-    }
+    const GraphicsFileSaveResult result = GraphicsSaveFormatPlan::save(
+        m_displayMode, offer, frame, selectedFrame, image, selectedPath, selectedFilter);
 
     if (result.success)
     {

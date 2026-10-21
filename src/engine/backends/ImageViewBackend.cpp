@@ -564,12 +564,16 @@ void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
     }
 
     QWidget* parentWidget = dialogParent != nullptr ? dialogParent : m_widget;
+    QStringList filters = wideScalar
+        ? QStringList{QStringLiteral("TIFF (native 32-bit) (*.tif *.tiff)")}
+        : GraphicsImageFileWriter::saveFileFilterEntries(image);
+    if (!wideScalar) filters << QStringLiteral("All Files (*)");
     QString selectedFilter;
     QString filePath = GraphicsEngineFileDialog::saveFileName(
         parentWidget,
         tr("Save current image"),
         QDir::current().filePath(wideScalar ? QStringLiteral("untitled.tif") : QStringLiteral("untitled.png")),
-        wideScalar ? QStringLiteral("TIFF (native 32-bit) (*.tif *.tiff)") : GraphicsImageFileWriter::saveFileFilter(),
+        filters.join(QStringLiteral(";;")),
         &selectedFilter);
     if (filePath.isEmpty())
     {

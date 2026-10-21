@@ -12,6 +12,7 @@
 #include <QTemporaryFile>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 
 #ifdef GRAPHICSENGINE_HAS_TIFF
@@ -20,6 +21,24 @@
 
 namespace
 {
+/** @brief Image format aliases and dialog order shared by capability and writer selection. */
+struct ImageFormat
+{
+    const char* label;
+    std::array<const char*, 3> extensions;
+    const char* writer;
+};
+
+constexpr ImageFormat imageFormats[] = {
+    {"PNG (lossless)", {"png"}, "PNG"},
+    {"JPEG", {"jpg", "jpeg"}, "JPEG"},
+    {"BMP", {"bmp"}, "BMP"},
+    {"TIFF (lossless)", {"tif", "tiff"}, "TIFF"},
+    {"Portable map (lossless)", {"pgm", "ppm", "pnm"}, nullptr},
+    {"WebP", {"webp"}, "WEBP"},
+    {"GIF", {"gif"}, "GIF"},
+};
+
 /**
  * @brief Normalizes a user-entered file extension for writer selection.
  * @param extension Raw extension text.
@@ -71,19 +90,47 @@ bool hasTiffWriter()
  */
 QByteArray writerFormatFor(const QImage& image, const QString& extension)
 {
-    if (extension == QStringLiteral("jpg") || extension == QStringLiteral("jpeg"))
+    for (const auto& format : imageFormats)
     {
-        return "JPEG";
+        for (const char* alias : format.extensions)
+        {
+            if (alias == nullptr || extension != QLatin1String(alias)) continue;
+            if (format.writer != nullptr) return format.writer;
+            if (extension == QStringLiteral("pnm"))
+                return image.isGrayscale() ? QByteArrayLiteral("PGM") : QByteArrayLiteral("PPM");
+            return extension.toLatin1().toUpper();
+        }
     }
-    if (extension == QStringLiteral("tif") || extension == QStringLiteral("tiff"))
+    return {};
+}
+
+/** @brief Resolves runtime availability, optionally for a concrete PNM source image. */
+bool supportsExtension(const QString& extension, const QImage* image)
+{
+    const QByteArray writer = writerFormatFor(image != nullptr ? *image : QImage{}, extension);
+    if (writer.isEmpty()) return false;
+    if (writer == QByteArrayLiteral("TIFF")) return hasTiffWriter();
+    if (extension == QStringLiteral("pnm") && image == nullptr)
+        return hasQtWriter("PGM") || hasQtWriter("PPM");
+    return hasQtWriter(writer);
+}
+
+/** @brief Advertises only aliases backed by an available concrete writer. */
+QStringList imageFilterEntries(const QImage* image)
+{
+    QStringList filters;
+    for (const auto& format : imageFormats)
     {
-        return "TIFF";
+        QStringList patterns;
+        for (const char* alias : format.extensions)
+        {
+            if (alias != nullptr && supportsExtension(QLatin1String(alias), image))
+                patterns << QStringLiteral("*.") + QLatin1String(alias);
+        }
+        if (!patterns.isEmpty())
+            filters << QStringLiteral("%1 (%2)").arg(QLatin1String(format.label), patterns.join(' '));
     }
-    if (extension == QStringLiteral("pnm"))
-    {
-        return image.isGrayscale() ? QByteArrayLiteral("PGM") : QByteArrayLiteral("PPM");
-    }
-    return extension.toLatin1().toUpper();
+    return filters;
 }
 
 /**
@@ -429,36 +476,12 @@ GraphicsFileSaveResult saveImage(const GraphicsImage& image,const QString& fileP
 
 QStringList saveFileFilterEntries()
 {
-    QStringList filters;
-    if (hasQtWriter("png"))
-    {
-        filters << QStringLiteral("PNG (lossless) (*.png)");
-    }
-    if (hasQtWriter("jpeg"))
-    {
-        filters << QStringLiteral("JPEG (*.jpg *.jpeg)");
-    }
-    if (hasQtWriter("bmp"))
-    {
-        filters << QStringLiteral("BMP (*.bmp)");
-    }
-    if (hasTiffWriter())
-    {
-        filters << QStringLiteral("TIFF (lossless) (*.tif *.tiff)");
-    }
-    if (hasQtWriter("pgm") || hasQtWriter("ppm"))
-    {
-        filters << QStringLiteral("Portable map (lossless) (*.pgm *.ppm *.pnm)");
-    }
-    if (hasQtWriter("webp"))
-    {
-        filters << QStringLiteral("WebP (*.webp)");
-    }
-    if (hasQtWriter("gif"))
-    {
-        filters << QStringLiteral("GIF (*.gif)");
-    }
-    return filters;
+    return imageFilterEntries(nullptr);
+}
+
+QStringList saveFileFilterEntries(const QImage& image)
+{
+    return image.isNull() ? QStringList{} : imageFilterEntries(&image);
 }
 
 QString saveFileFilter()
@@ -468,39 +491,12 @@ QString saveFileFilter()
 
 bool isSupportedExtension(const QString& extension)
 {
-    const QString normalized = normalizedExtension(extension);
-    if (normalized == QStringLiteral("tif") || normalized == QStringLiteral("tiff"))
-    {
-        return hasTiffWriter();
-    }
-    if (normalized == QStringLiteral("jpg") || normalized == QStringLiteral("jpeg"))
-    {
-        return hasQtWriter("jpeg");
-    }
-    if (normalized == QStringLiteral("pnm"))
-    {
-        return hasQtWriter("pgm") || hasQtWriter("ppm");
-    }
-    if (normalized == QStringLiteral("png")
-        || normalized == QStringLiteral("bmp")
-        || normalized == QStringLiteral("pgm")
-        || normalized == QStringLiteral("ppm")
-        || normalized == QStringLiteral("webp")
-        || normalized == QStringLiteral("gif"))
-    {
-        return hasQtWriter(normalized.toLatin1());
-    }
-    return false;
+    return supportsExtension(normalizedExtension(extension), nullptr);
 }
 
 bool isSupportedExtension(const QString& extension, const QImage& image)
 {
-    const QString normalized = normalizedExtension(extension);
-    if (normalized == QStringLiteral("pnm"))
-    {
-        return hasQtWriter(writerFormatFor(image, normalized));
-    }
-    return isSupportedExtension(normalized);
+    return supportsExtension(normalizedExtension(extension), &image);
 }
 
 GraphicsFileSaveResult saveImage(const QImage& image, const QString& requestedFilePath)

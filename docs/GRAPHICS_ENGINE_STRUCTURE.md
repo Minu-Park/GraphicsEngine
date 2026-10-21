@@ -233,6 +233,13 @@ share that publication path. Decoded and native TIFF writers use the same
 platform-aware opener, preserving Unicode paths on Windows. Point-cloud and
 surface PLY exports validate their own inputs before one shared serializer.
 
+`GraphicsSaveFormatPlan` owns scene-format definitions, offer gates, dialog order,
+default suffixes and writer dispatch. Scene container writes receive the complete
+frame; geometry writers receive the active resource cohort. A missing path suffix
+uses the selected filter, then the mode default; an explicit suffix wins. Image
+aliases, filter patterns and concrete writer selection share the image writer's
+catalog. Image-aware filters resolve PNM availability from the source color model.
+
 `GraphicsInputFileLoader` owns neutral image decoding. `GraphicsSceneFileLoader`
 returns owned `GraphicsFrame` values for native scene, range, depth, point-cloud,
 and mesh files; third-party format compatibility lives under
