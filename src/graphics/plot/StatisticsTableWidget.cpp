@@ -360,8 +360,12 @@ void StatisticsTableWidget::rebuildDisplayedData()
                     cellLayout->addStretch(1);
                     toggle = new QCheckBox(cell);
                     toggle->setObjectName(QStringLiteral("AnalysisStatisticsLiveToggle"));
+                    // Measure the themed indicator before the header sizes this cell.
+                    // Otherwise a later polish can widen the switch beyond its column.
+                    toggle->ensurePolished();
                     cellLayout->addWidget(toggle, 0, Qt::AlignCenter);
                     cellLayout->addStretch(1);
+                    cell->setMinimumSize(cell->minimumSizeHint());
                     m_table->setCellWidget(row, 0, cell);
                     connect(toggle, &QCheckBox::clicked, this, [this, cell](const bool live)
                     {
