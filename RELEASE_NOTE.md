@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Group graphics settings into General, Color, Surface, Point Cloud and Diagnostics categories while preserving direct application of existing options.
+
 - Size Measure Live cells from the polished checkbox metrics so themed switches remain fully visible.
 - Preserve the stored first-frame range preference when manual color mapping is round-tripped or renderer appearance is edited, so returning to automatic mapping retains the selected lock.
 - Add a private native/offscreen presentation baseline harness with real GL validation, immediate GPU completion, Qt swap timing and deterministic geometry hashes. Runtime rendering and admission policies are unchanged.

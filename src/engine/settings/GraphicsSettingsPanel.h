@@ -61,6 +61,10 @@ private:
                                  MappingControls& controls,
                                  QWidget* parent);
     QWidget* createGeneralPage(QWidget* parent);
+    /** Builds the shared color and display-range controls. */
+    QWidget* createColorPage(QWidget* parent);
+    /** Builds delivery counters without introducing another settings authority. */
+    QWidget* createDiagnosticsPage(QWidget* parent);
     QWidget* createSurfacePage(QWidget* parent);
     QWidget* createPointCloudPage(QWidget* parent);
     void populateMappingControls(const GraphicsColorOptions& settings,

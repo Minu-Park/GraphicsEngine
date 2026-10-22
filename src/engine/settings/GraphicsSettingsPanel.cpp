@@ -211,11 +211,11 @@ void setFormRowVisible(QFormLayout* form, QWidget* field, const bool visible)
     {
     case GraphicsDisplayMode::Image2D:
     case GraphicsDisplayMode::Range2D:
-        return 0;
-    case GraphicsDisplayMode::Surface3D:
         return 1;
-    case GraphicsDisplayMode::PointCloud3D:
+    case GraphicsDisplayMode::Surface3D:
         return 2;
+    case GraphicsDisplayMode::PointCloud3D:
+        return 3;
     }
 
     return 0;
@@ -291,9 +291,11 @@ GraphicsSettingsPanel::GraphicsSettingsPanel(
         scrollArea->setWidget(page);
         m_tabs->addTab(scrollArea, title);
     };
-    addScrollablePage(createGeneralPage(m_tabs), tr("Display"));
+    addScrollablePage(createGeneralPage(m_tabs), tr("General"));
+    addScrollablePage(createColorPage(m_tabs), tr("Color"));
     addScrollablePage(createSurfacePage(m_tabs), tr("Surface"));
     addScrollablePage(createPointCloudPage(m_tabs), tr("Point Cloud"));
+    addScrollablePage(createDiagnosticsPage(m_tabs), tr("Diagnostics"));
     rootLayout->addWidget(m_tabs, 1);
     m_updatingControls = false;
 }
@@ -360,9 +362,9 @@ void GraphicsSettingsPanel::setPresentationStats(const GraphicsPresentationStats
 QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
 {
     auto* page = new QWidget(parent);
-    page->setObjectName(QStringLiteral("GraphicsSettingsDisplayPage"));
+    page->setObjectName(QStringLiteral("GraphicsSettingsGeneralPage"));
     auto* layout = new QVBoxLayout(page);
-    layout->setObjectName(QStringLiteral("GraphicsSettingsDisplayPageLayout"));
+    layout->setObjectName(QStringLiteral("GraphicsSettingsGeneralPageLayout"));
 
     auto* presentationSection = new QGroupBox(tr("Presentation"), page);
     presentationSection->setObjectName(QStringLiteral("GraphicsSettingsPresentation"));
@@ -406,6 +408,17 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
             [this](int) { applySettings(); });
     measurementForm->addRow(tr("Unit"), m_lengthDisplayUnit);
     layout->addWidget(measurementSection);
+
+    layout->addStretch(1);
+    return page;
+}
+
+QWidget* GraphicsSettingsPanel::createColorPage(QWidget* parent)
+{
+    auto* page = new QWidget(parent);
+    page->setObjectName(QStringLiteral("GraphicsSettingsColorPage"));
+    auto* layout = new QVBoxLayout(page);
+    layout->setObjectName(QStringLiteral("GraphicsSettingsColorPageLayout"));
 
     layout->addWidget(createMappingEditor(QStringLiteral("GraphicsSettingsColorMapping"),
                                            m_displayOptions.colorOptions,
@@ -517,6 +530,19 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
             this, [this](bool) { applySettings(); });
 
     layout->addWidget(rainbowSection);
+    layout->addStretch(1);
+    populateRainbowRangeControls();
+    updateRainbowRangeEnabled();
+    return page;
+}
+
+QWidget* GraphicsSettingsPanel::createDiagnosticsPage(QWidget* parent)
+{
+    auto* page = new QWidget(parent);
+    page->setObjectName(QStringLiteral("GraphicsSettingsDiagnosticsPage"));
+    auto* layout = new QVBoxLayout(page);
+    layout->setObjectName(QStringLiteral("GraphicsSettingsDiagnosticsPageLayout"));
+
     auto* diagnosticsSection = new QGroupBox(tr("Presentation diagnostics"), page);
     diagnosticsSection->setObjectName(QStringLiteral("GraphicsSettingsPresentationDiagnostics"));
     auto* diagnosticsLayout = createSectionLayout(diagnosticsSection);
@@ -528,7 +554,8 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     m_statsTable->setToolTip(diagnosticsHelp);
     m_statsTable->horizontalHeaderItem(0)->setToolTip(diagnosticsHelp);
     m_statsTable->verticalHeader()->hide();
-    m_statsTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_statsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_statsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     m_statsTable->horizontalHeader()->setMinimumSectionSize(0);
     m_statsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_statsTable->setSelectionMode(QAbstractItemView::NoSelection);
@@ -541,6 +568,7 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
         tr("Dropped: stale"), tr("Dropped: cancelled"), tr("Skipped"), tr("Pending"), tr("Peak pending")};
     for (int row = 0; row < counterNames.size(); ++row) {
         auto* label = new QTableWidgetItem(counterNames[row]);
+        label->setToolTip(counterNames[row]);
         label->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         m_statsTable->setItem(row, 0, label);
         auto* value = new QTableWidgetItem(QStringLiteral("0"));
@@ -557,8 +585,6 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     connect(resetCounters, &QPushButton::clicked, this, &GraphicsSettingsPanel::presentationStatsResetRequested);
     layout->addWidget(diagnosticsSection);
     layout->addStretch(1);
-    populateRainbowRangeControls();
-    updateRainbowRangeEnabled();
     return page;
 }
 
