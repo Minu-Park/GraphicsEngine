@@ -56,10 +56,10 @@ private slots:
         panel.show();
         auto* tabs = panel.findChild<QTabWidget*>("GraphicsSettingsPanelTabs");
         QVERIFY(tabs);
-        QImage overview(1080, 1100, QImage::Format_ARGB32_Premultiplied);
+        QImage overview(1800, 1100, QImage::Format_ARGB32_Premultiplied);
         overview.fill(Qt::white);
-        const QStringList names = {"display", "surface", "point-cloud"};
-        for (int index = 0; index < 3; ++index) {
+        const QStringList names = {"general", "color", "surface", "point-cloud", "diagnostics"};
+        for (int index = 0; index < tabs->count(); ++index) {
             tabs->setCurrentIndex(index);
             QTest::qWait(100);
             for (auto* scroll : panel.findChildren<QScrollArea*>()) {
@@ -92,16 +92,18 @@ private slots:
         panel.findChild<QComboBox*>("GraphicsSettingsColorMappingColorBy")->setCurrentIndex(2);
         panel.findChild<QComboBox*>("GraphicsSettingsRainbowRangeMode")->setCurrentIndex(1);
         panel.findChild<QCheckBox*>("GraphicsSettingsImageScalarAuto")->setChecked(false);
-        tabs->setCurrentIndex(0);
+        tabs->setCurrentIndex(1);
         QTest::qWait(100);
-        if (!captureDir.isEmpty()) QVERIFY(panel.grab().save(captureDir + "/display-manual.png"));
+        if (!captureDir.isEmpty()) QVERIFY(panel.grab().save(captureDir + "/color-manual.png"));
         for (int width : {288, 480}) {
             panel.resize(width, 640);
-            for (int index = 0; index < 3; ++index) {
+            for (int index = 0; index < tabs->count(); ++index) {
                 tabs->setCurrentIndex(index);
                 QTest::qWait(50);
                 for (auto* scroll : panel.findChildren<QScrollArea*>())
                     if (scroll->isVisible()) QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+                if (!captureDir.isEmpty())
+                    QVERIFY(panel.grab().save(captureDir + "/" + names[index] + "-" + QString::number(width) + ".png"));
             }
         }
     }
@@ -194,10 +196,23 @@ private slots:
 
         auto* tabs = panel.findChild<QTabWidget*>(QStringLiteral("GraphicsSettingsPanelTabs"));
         QVERIFY(tabs != nullptr);
-        QCOMPARE(tabs->tabText(0), QStringLiteral("Display"));
-        QCOMPARE(tabs->count(), 3);
-        QCOMPARE(tabs->tabText(1), QStringLiteral("Surface"));
-        QCOMPARE(tabs->tabText(2), QStringLiteral("Point Cloud"));
+        QCOMPARE(tabs->count(), 5);
+        const QStringList categories = {"General", "Color", "Surface", "Point Cloud", "Diagnostics"};
+        const QStringList pages = {"General", "Color", "Surface", "PointCloud", "Diagnostics"};
+        const QList<QStringList> sections = {
+            {"Presentation", "MeasurementUnit"},
+            {"ColorMapping", "ImageScalarRange", "RainbowRange"},
+            {"SurfaceRendering"}, {"PointCloudRendering"}, {"PresentationDiagnostics"}
+        };
+        for (int index = 0; index < tabs->count(); ++index) {
+            QCOMPARE(tabs->tabText(index), categories[index]);
+            auto* scroll = qobject_cast<QScrollArea*>(tabs->widget(index));
+            QVERIFY(scroll);
+            QCOMPARE(scroll->widget()->objectName(), "GraphicsSettings" + pages[index] + "Page");
+            for (const auto& section : sections[index])
+                QVERIFY(scroll->widget()->findChild<QGroupBox*>("GraphicsSettings" + section));
+            QCOMPARE(scroll->widget()->findChildren<QGroupBox*>().size(), sections[index].size());
+        }
         QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsRangeMappingScalarFieldName")) == nullptr);
         QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsSurfaceMappingScalarFieldName")) == nullptr);
         QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsPointCloudMappingScalarFieldName")) == nullptr);
@@ -296,13 +311,13 @@ private slots:
         QVERIFY(tabs != nullptr);
 
         panel.setActiveDisplayMode(GraphicsDisplayMode::Range2D);
-        QCOMPARE(tabs->currentIndex(), 0);
-        panel.setActiveDisplayMode(GraphicsDisplayMode::Surface3D);
         QCOMPARE(tabs->currentIndex(), 1);
-        panel.setActiveDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        panel.setActiveDisplayMode(GraphicsDisplayMode::Surface3D);
         QCOMPARE(tabs->currentIndex(), 2);
+        panel.setActiveDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        QCOMPARE(tabs->currentIndex(), 3);
         panel.setActiveDisplayMode(GraphicsDisplayMode::Image2D);
-        QCOMPARE(tabs->currentIndex(), 0);
+        QCOMPARE(tabs->currentIndex(), 1);
     }
 
     void manualRainbowRangeRowsDoNotInflatePanelWidth()
