@@ -27,6 +27,33 @@ class AnalysisPanelManagerTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void emptyMeasureHeadersKeepTheirColumnAlignment()
+    {
+        StatisticsTableWidget widget;
+        auto* table = widget.findChild<QTableWidget*>("AnalysisStatisticsTable");
+        QVERIFY(table);
+        const auto verify = [table](int offset) {
+            QCOMPARE(table->rowCount(), 0);
+            for (int column = 0; column < table->columnCount(); ++column) {
+                const int valueColumn = column - offset;
+                const auto horizontal = table->horizontalHeaderItem(column)->textAlignment() & Qt::AlignHorizontal_Mask;
+                QCOMPARE(horizontal, int(valueColumn >= 3 && valueColumn <= 7 ? Qt::AlignRight : Qt::AlignLeft));
+            }
+        };
+        verify(0);
+        widget.setEntries({});
+        verify(0);
+        widget.setLiveControlsVisible(true);
+        verify(1);
+        AnalysisDataset data;
+        data.statistics.push_back({QStringLiteral("Gray"), 3, 1., 3., 2., 0.5});
+        widget.setAnalysisDataset(data);
+        widget.clearEntries();
+        verify(1);
+        widget.setLiveControlsVisible(false);
+        verify(0);
+    }
+
     void exactResultViewsAreIdempotentAndKeepOtherMeasureRows()
     {
         QWidget host; AnalysisPanelManager manager(&host);

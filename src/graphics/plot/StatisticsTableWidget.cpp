@@ -120,6 +120,7 @@ StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
     m_table->verticalHeader()->setDefaultSectionSize(m_defaultRowHeight);
     m_table->setWordWrap(false);
     m_table->setTextElideMode(Qt::ElideRight);
+    rebuildDisplayedData();
     m_table->setShowGrid(false);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -313,6 +314,13 @@ void StatisticsTableWidget::rebuildDisplayedData()
             tr("Valid / Total samples"), tr("Min"), tr("Max"), tr("Mean"),
             tr("StdDev (population)"), tr("Time")});
     }
+    for (int column = 0; column < m_table->columnCount(); ++column)
+    {
+        const int valueColumn = column - columnOffset;
+        const bool numeric = valueColumn >= 3 && valueColumn <= 7;
+        m_table->horizontalHeaderItem(column)->setTextAlignment(
+            (numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
+    }
     m_table->setRowCount(desiredRows);
     int row = 0;
     for (const AnalysisDataset& analysisData : m_displayEntries)
@@ -400,8 +408,6 @@ void StatisticsTableWidget::rebuildDisplayedData()
                 if (item->text() != values[column]) item->setText(values[column]);
                 const bool numeric = column >= 3 && column <= 7;
                 item->setTextAlignment((numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
-                m_table->horizontalHeaderItem(column + columnOffset)->setTextAlignment(
-                    (numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
             }
             ++row;
         }
