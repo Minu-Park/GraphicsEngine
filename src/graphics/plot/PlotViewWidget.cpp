@@ -338,8 +338,12 @@ protected:
         painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
 
         const QRectF panelRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-        painter.setPen(QPen(QColor(215, 222, 230, 235), 1.0));
-        painter.setBrush(QColor(255, 255, 255, 242));
+        const auto uiColor = [this](const char* role, QPalette::ColorRole fallback) {
+            const QColor color = parentWidget()->property(role).value<QColor>();
+            return color.isValid() ? color : parentWidget()->palette().color(fallback);
+        };
+        painter.setPen(QPen(uiColor("plotBorderColor", QPalette::Mid), 1.0));
+        painter.setBrush(uiColor("plotSurfaceColor", QPalette::Base));
         painter.drawRoundedRect(panelRect, 10.0, 10.0);
     }
 };
@@ -1076,6 +1080,16 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
                                layout.zoomInRect.top(),
                                std::max<qreal>(1.0, legendRight - legendLeft),
                                layout.zoomInRect.height());
+    // Give the legend its own row when the action overlay consumes a narrow pane.
+    if (layout.legendRect.width() < 100.0)
+    {
+        for (QRectF* action : {&layout.actionGroupRect, &layout.fitRect, &layout.zoomOutRect,
+                              &layout.zoomInRect, &layout.clearComparisonRect,
+                              &layout.intervalCompareModeRect, &layout.inspectModeRect,
+                              &layout.liveToggleRect, &layout.projectionXRect, &layout.projectionYRect})
+            action->translate(0, 28.0);
+        layout.legendRect.setWidth(std::max<qreal>(1.0, layout.plotRect.right() - legendLeft - 12.0));
+    }
     return layout;
 }
 
@@ -3176,18 +3190,23 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
 
     const LayoutMetrics layout = layoutMetrics();
     const QRectF plot = layout.plotRect;
+    const QColor surface = m_plotSurfaceColor.isValid() ? m_plotSurfaceColor : palette().color(QPalette::Base);
+    const QColor borderColor = m_plotBorderColor.isValid() ? m_plotBorderColor : palette().color(QPalette::Mid);
+    const QColor secondaryText = m_plotSecondaryTextColor.isValid() ? m_plotSecondaryTextColor : palette().color(QPalette::Text);
+    const QColor warningColor = m_plotWarningColor.isValid() ? m_plotWarningColor : palette().color(QPalette::Text);
+    const auto translucent = [](QColor color, int alpha) { color.setAlpha(alpha); return color; };
 
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(250, 251, 252));
+    painter.setBrush(surface);
     painter.drawRoundedRect(plot.adjusted(-0.5, -0.5, 0.5, 0.5), 3.0, 3.0);
     painter.setBrush(Qt::NoBrush);
-    painter.setPen(QPen(QColor(210, 216, 222), 1));
+    painter.setPen(QPen(borderColor, 1));
     painter.drawRoundedRect(plot.adjusted(-0.5, -0.5, 0.5, 0.5), 3.0, 3.0);
 
     const QVector<const AnalysisSeries*> seriesList = activeSeries();
     if (seriesList.isEmpty())
     {
-        painter.setPen(QColor(120, 120, 120));
+        painter.setPen(secondaryText);
         painter.drawText(plot, Qt::AlignCenter, tr("No plot data"));
         return;
     }
@@ -3200,7 +3219,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
 
     painter.save();
     painter.setClipRect(plot.adjusted(1.0, 1.0, -1.0, -1.0));
-    painter.setPen(QPen(QColor(232, 236, 240), 1));
+    painter.setPen(QPen(translucent(borderColor, 100), 1));
     for (int i = 1; i <= kGridLineCount; ++i)
     {
         const double x = plot.left() + plot.width() * static_cast<double>(i) / static_cast<double>(kGridLineCount + 1);
@@ -3648,12 +3667,10 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
 
     painter.restore();
 
-    const auto drawOverlayPanel = [&painter](const QRectF& rect)
+    const auto drawOverlayPanel = [&](const QRectF& rect)
     {
-        // PlotViewWidget is a custom-painted surface; keep the overlay fallback
-        // light and translucent so it remains legible over the plot.
-        const QColor fill(255, 255, 255, 220);
-        const QColor border(215, 222, 230, 190);
+        const QColor fill = translucent(surface, 220);
+        const QColor border = translucent(borderColor, 190);
         painter.setPen(QPen(border, 1.0));
         painter.setBrush(fill);
         painter.drawRoundedRect(rect, 9.0, 9.0);
@@ -3667,10 +3684,10 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                                  plot.bottom() - warningMetrics.height() - 15.0,
                                  warningMetrics.horizontalAdvance(warning) + 18.0,
                                  warningMetrics.height() + 8.0);
-        painter.setPen(QPen(QColor(214, 102, 0, 190), 1.0));
-        painter.setBrush(QColor(255, 244, 230, 225));
+        painter.setPen(QPen(translucent(warningColor, 190), 1.0));
+        painter.setBrush(surface);
         painter.drawRoundedRect(warningRect, 6.0, 6.0);
-        painter.setPen(QColor(180, 82, 0));
+        painter.setPen(warningColor);
         painter.setBrush(Qt::NoBrush);
         painter.drawText(warningRect, Qt::AlignCenter, warning);
     }
@@ -3681,11 +3698,11 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
     const auto drawAxisLabelPanel = [&](const QRectF& rect, const bool active)
     {
         const QColor fill = active
-            ? QColor(232, 242, 252, 175)
-            : QColor(255, 255, 255, 155);
+            ? translucent(palette().color(QPalette::Highlight), 80)
+            : translucent(surface, 155);
         const QColor border = active
-            ? QColor(150, 183, 214, 180)
-            : QColor(215, 222, 230, 130);
+            ? translucent(palette().color(QPalette::Highlight), 180)
+            : translucent(borderColor, 130);
         painter.setPen(QPen(border, 1.0));
         painter.setBrush(fill);
         painter.drawRoundedRect(rect.adjusted(-4.0, -2.0, 4.0, 2.0), 6.0, 6.0);
@@ -3699,7 +3716,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         drawAxisLabelPanel(layout.xLabelRect, false);
     }
 
-    painter.setPen(QColor(86, 96, 106));
+    painter.setPen(secondaryText);
     painter.drawText(layout.minXRect,
                      Qt::AlignLeft | Qt::AlignVCenter,
                      formatAxisValue(range.minX));
@@ -3728,7 +3745,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                          Qt::AlignRight | Qt::AlignVCenter,
                          annotation.label);
     }
-    painter.setPen(QColor(86, 96, 106));
+    painter.setPen(secondaryText);
     painter.save();
     painter.translate(18, plot.center().y());
     painter.rotate(-90);
@@ -3772,7 +3789,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         painter.setBrush(color);
         painter.drawEllipse(QPointF(legendX + kLegendDotOffset, legendY), 4.0, 4.0);
         painter.setBrush(Qt::NoBrush);
-        painter.setPen(QColor(58, 65, 72));
+        painter.setPen(palette().color(QPalette::WindowText));
         const qreal textWidth = QFontMetricsF(font()).horizontalAdvance(series->name);
         painter.drawText(QRectF(legendX + kLegendTextOffset,
                                 layout.legendRect.top(),

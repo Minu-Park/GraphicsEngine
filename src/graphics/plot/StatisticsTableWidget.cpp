@@ -112,6 +112,7 @@ StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
         tr("StdDev (population)"),
         tr("Time")
     });
+    m_table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_table->horizontalHeader()->setStretchLastSection(false);
     m_table->verticalHeader()->setVisible(false);
     m_table->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
@@ -397,6 +398,10 @@ void StatisticsTableWidget::rebuildDisplayedData()
                     m_table->setItem(row, column + columnOffset, item);
                 }
                 if (item->text() != values[column]) item->setText(values[column]);
+                const bool numeric = column >= 3 && column <= 7;
+                item->setTextAlignment((numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
+                m_table->horizontalHeaderItem(column + columnOffset)->setTextAlignment(
+                    (numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
             }
             ++row;
         }

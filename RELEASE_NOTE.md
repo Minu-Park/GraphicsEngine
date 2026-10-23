@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use consumer-supplied plot UI colors with plain Qt palette defaults, and align measurement numbers and headers for column comparison. Separate plot actions and legends in narrow panes.
+
 - Align mono-window and plot range-editor margins and field spacing with the standard layout scale.
 
 - Group graphics settings into General, Color, Surface, Point Cloud and Diagnostics categories while preserving direct application of existing options.
