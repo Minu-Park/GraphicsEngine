@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Align mono-window and plot range-editor margins and field spacing with the standard layout scale.
+
 - Group graphics settings into General, Color, Surface, Point Cloud and Diagnostics categories while preserving direct application of existing options.
 
 - Size Measure Live cells from the polished checkbox metrics so themed switches remain fully visible.
