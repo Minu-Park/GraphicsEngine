@@ -25,6 +25,31 @@ class PlotViewWidgetTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void narrowPlotSeparatesLegendFromActions()
+    {
+        PlotViewWidget widget;
+        widget.resize(420, 320);
+        widget.setLiveControlVisible(true);
+        widget.show();
+        QApplication::processEvents();
+        const auto layout = widget.layoutMetrics();
+        QVERIFY(layout.legendRect.bottom() < layout.actionGroupRect.top());
+        QVERIFY(widget.rect().contains(layout.actionGroupRect.toAlignedRect()));
+    }
+
+    void emptyPlotUsesConsumerPaletteWithoutThemeAssets()
+    {
+        PlotViewWidget widget;
+        QPalette colors = widget.palette();
+        colors.setColor(QPalette::Base, QColor("#dbe5ef"));
+        widget.setPalette(colors);
+        widget.resize(640, 360);
+        widget.show();
+        QApplication::processEvents();
+        const QImage image = widget.grab().toImage();
+        QCOMPARE(image.pixelColor(image.width() / 2, image.height() / 2 - 40), QColor("#dbe5ef"));
+    }
+
     void publicYSettingsShareGuiCommandsAndPreserveManualFit()
     {
         PlotViewWidget widget;
@@ -504,7 +529,11 @@ private slots:
                                              QStringLiteral("A")),
                  QStringLiteral("A\tX: 1.000\n\tY: 20.1235"));
 
-        QTest::mouseMove(&widget, QPoint(600, 150));
+        // Deliver logical coordinates directly: offscreen cursor bounds depend on DPR.
+        const QPointF position(600, 150);
+        QMouseEvent move(QEvent::MouseMove, position, widget.mapToGlobal(position.toPoint()),
+                         Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&widget, &move);
         QTest::qWait(10);
         QVERIFY(widget.m_hoverX.has_value());
         QCOMPARE(*widget.m_hoverX, 2.0);

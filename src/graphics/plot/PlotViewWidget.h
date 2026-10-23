@@ -34,6 +34,11 @@ class QWheelEvent;
 class GRAPHICSENGINE_EXPORT PlotViewWidget final : public QWidget
 {
     Q_OBJECT
+    /** @brief Optional consumer UI colors; invalid values use the Qt palette. */
+    Q_PROPERTY(QColor plotSurfaceColor MEMBER m_plotSurfaceColor)
+    Q_PROPERTY(QColor plotBorderColor MEMBER m_plotBorderColor)
+    Q_PROPERTY(QColor plotSecondaryTextColor MEMBER m_plotSecondaryTextColor)
+    Q_PROPERTY(QColor plotWarningColor MEMBER m_plotWarningColor)
 
 public:
     explicit PlotViewWidget(QWidget* parent = nullptr);
@@ -100,6 +105,10 @@ protected:
     void leaveEvent(QEvent* event) override;
 
 private:
+    QColor m_plotSurfaceColor;
+    QColor m_plotBorderColor;
+    QColor m_plotSecondaryTextColor;
+    QColor m_plotWarningColor;
     struct XRangeSelection
     {
         double minX = 0.0;
