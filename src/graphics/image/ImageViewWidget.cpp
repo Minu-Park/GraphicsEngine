@@ -383,7 +383,7 @@ private:
         painter->setPen(grid);
         for (int x = left; x <= right; ++x) painter->drawLine(QPointF(x, top), QPointF(x, bottom));
         for (int y = top; y <= bottom; ++y) painter->drawLine(QPointF(left, y), QPointF(right, y));
-        if (std::min(cellWidth, cellHeight) >= 40.0 && pixelValue) {
+        if (std::min(cellWidth, cellHeight) >= ImageViewWidget::kPixelLabelMinimumCellPixels && pixelValue) {
             painter->resetTransform();
             const QFontMetricsF metrics(painter->font());
             for (int y = top; y < bottom; ++y) for (int x = left; x < right; ++x) {
