@@ -161,6 +161,42 @@ class ImageViewBackendRoiTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void nativePixelLabelCaptureMatchesPaintThreshold_data()
+    {
+        QTest::addColumn<double>("zoom");
+        QTest::addColumn<bool>("labelsVisible");
+        const double threshold = ImageViewWidget::kPixelLabelMinimumCellPixels;
+        QTest::newRow("below") << threshold - 0.5 << false;
+        QTest::newRow("at") << threshold << true;
+        QTest::newRow("above") << threshold + 0.5 << true;
+    }
+
+    void nativePixelLabelCaptureMatchesPaintThreshold()
+    {
+        QFETCH(double, zoom);
+        QFETCH(bool, labelsVisible);
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::Mono32, 64, 64));
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        backend.widget()->setZoomFactor(zoom);
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view != nullptr);
+        const auto render = [&]() {
+            QImage image(view->viewport()->size(), QImage::Format_RGB32);
+            image.fill(Qt::white);
+            QPainter painter(&image);
+            view->viewport()->render(&painter, QPoint(), QRegion(), QWidget::DrawWindowBackground);
+            return image;
+        };
+        auto presented = std::make_shared<bool>(false);
+        backend.whenPresented([presented]() { *presented = true; });
+        QTRY_VERIFY((render(), *presented));
+        const QImage withLabels = render();
+        backend.widget()->setPixelValueProvider([](const QPoint&) { return QString(); });
+        QCOMPARE(withLabels != render(), labelsVisible);
+    }
+
     void nativeAlphaSurvivesConversion_data()
     {
         QTest::addColumn<int>("format");

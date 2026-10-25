@@ -362,7 +362,7 @@ void ImageViewBackend::requestNativeTile(
     request.sourceSerial = m_nativeSourceSerial;
     const auto viewport = m_widget->viewportState();
     request.capturePixelValues = std::min(std::abs(viewport.sourceToViewport[0]),
-        std::abs(viewport.sourceToViewport[4])) >= 40.0;
+        std::abs(viewport.sourceToViewport[4])) >= ImageViewWidget::kPixelLabelMinimumCellPixels;
     if (!request.sourceRect.isValid())
     {
         return;

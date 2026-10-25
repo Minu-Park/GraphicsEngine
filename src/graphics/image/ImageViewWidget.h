@@ -43,6 +43,9 @@ class GRAPHICSENGINE_EXPORT ImageViewWidget final : public QWidget
     Q_OBJECT
 
 public:
+    /** Minimum logical Qt cell size shared by raw-label capture and painting. */
+    static constexpr qreal kPixelLabelMinimumCellPixels = 40.0;
+
     /**
      * @brief Creates the image scene and view and the shared zoom actions.
      *
