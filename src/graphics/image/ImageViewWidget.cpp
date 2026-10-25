@@ -19,6 +19,7 @@
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QFontMetricsF>
 #include <QStyleOptionGraphicsItem>
 #include <QResizeEvent>
@@ -344,7 +345,14 @@ public:
     {
         if (!m_previousImage.isNull() && m_previousTileRect.isValid())
         {
+            painter->save();
+            QPainterPath previousArea;
+            previousArea.addRect(m_previousTileRect);
+            QPainterPath currentArea;
+            currentArea.addRect(m_tileRect);
+            painter->setClipPath(previousArea.subtracted(currentArea), Qt::IntersectClip);
             painter->drawImage(m_previousTileRect, m_previousImage);
+            painter->restore();
         }
         if (!m_image.isNull() && m_tileRect.isValid())
         {
@@ -664,6 +672,7 @@ void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
     m_logicalImageSize = logicalImageSize;
     m_hasContent = !image.isNull();
     m_tiledContent = false;
+    m_pendingTiledImageSize.reset();
     if (geometryChanged)
     {
         m_lastHoverX = -1;
@@ -702,9 +711,18 @@ void ImageViewWidget::whenPresented(std::function<void()> completion)
 void ImageViewWidget::beginTiledContent(const QSize logicalImageSize)
 {
     const bool geometryChanged = m_logicalImageSize != logicalImageSize;
-    m_image = QImage();
+    if (geometryChanged && m_hasContent && !m_image.isNull())
+    {
+        m_pendingTiledImageSize = logicalImageSize;
+        m_pendingTileCenter.reset();
+        m_pendingScrollBarValues.reset();
+        m_tiledContent = true;
+        notifyTileViewportChanged();
+        return;
+    }
+    m_pendingTiledImageSize.reset();
     m_previousTileImage = QImage();
-    m_logicalTileRect = QRect();
+    if (m_image.isNull()) m_logicalTileRect = QRect();
     m_previousLogicalTileRect = QRect();
     m_pendingScrollBarValues.reset();
     m_logicalImageSize = logicalImageSize;
@@ -730,7 +748,8 @@ bool ImageViewWidget::setTileImage(const QImage& image, const QRect& logicalTile
         return false;
     }
 
-    const QRect acceptedRect = logicalTileRect.intersected(QRect(QPoint(), m_logicalImageSize));
+    const QRect acceptedRect = logicalTileRect.intersected(
+        QRect(QPoint(), m_pendingTiledImageSize.value_or(m_logicalImageSize)));
     if (!tileCoversViewport(acceptedRect, visibleLogicalRect()))
     {
         return false;
@@ -740,7 +759,17 @@ bool ImageViewWidget::setTileImage(const QImage& image, const QRect& logicalTile
     // tile's uncovered area for one paint. Suppress viewport paints until both
     // states describe the same presentation.
     m_view->viewport()->setUpdatesEnabled(false);
-    if (!m_image.isNull() && m_logicalTileRect != acceptedRect)
+    const bool geometryChanged = m_pendingTiledImageSize.has_value();
+    if (geometryChanged)
+    {
+        m_logicalImageSize = *m_pendingTiledImageSize;
+        m_pendingTiledImageSize.reset();
+        m_previousTileImage = QImage();
+        m_previousLogicalTileRect = QRect();
+        m_lastHoverX = -1;
+        m_lastHoverY = -1;
+    }
+    else if (!m_image.isNull() && m_logicalTileRect != acceptedRect)
     {
         m_previousTileImage = m_image;
         m_previousLogicalTileRect = m_logicalTileRect;
@@ -748,6 +777,7 @@ bool ImageViewWidget::setTileImage(const QImage& image, const QRect& logicalTile
     m_image = image;
     m_logicalTileRect = acceptedRect;
     updateSceneContent();
+    if (geometryChanged) applyViewTransform();
     if (m_pendingTileCenter.has_value())
     {
         const QPointF center = *m_pendingTileCenter;
@@ -941,6 +971,16 @@ QRect ImageViewWidget::visibleLogicalRect() const
         return {};
     }
 
+    if (m_pendingTiledImageSize)
+    {
+        const QSize size = *m_pendingTiledImageSize;
+        const QRectF viewport = m_view->viewportTransform().inverted()
+            .mapRect(QRectF(m_view->viewport()->rect()));
+        QRectF target(QPointF(), viewport.size());
+        target.moveCenter(QPointF(size.width() / 2.0, size.height() / 2.0));
+        return target.toAlignedRect().intersected(QRect(QPoint(), size));
+    }
+
     if (m_pendingTileCenter.has_value())
     {
         return logicalViewportRectAtCenter(*m_pendingTileCenter);
@@ -957,18 +997,23 @@ QRect ImageViewWidget::logicalViewportRectAtCenter(const QPointF& center) const
         return {};
     }
 
-    const QRect currentVisible = m_view->mapToScene(m_view->viewport()->rect()).boundingRect().toAlignedRect();
-    const int width = std::min(currentVisible.width(), m_logicalImageSize.width());
-    const int height = std::min(currentVisible.height(), m_logicalImageSize.height());
-    const int left = std::clamp(
-        qRound(center.x()) - width / 2,
-        0,
-        std::max(0, m_logicalImageSize.width() - width));
-    const int top = std::clamp(
-        qRound(center.y()) - height / 2,
-        0,
-        std::max(0, m_logicalImageSize.height() - height));
-    return QRect(left, top, width, height);
+    // Map the full viewport extent before rounding outward. Rebuilding a rect
+    // from an integer center loses partially exposed cells, and mapping QRect's
+    // inclusive corner coordinates omits the last viewport pixel's extent.
+    const QRectF viewportRect(m_view->viewport()->rect());
+    QRectF visible = m_view->viewportTransform().inverted().mapRect(viewportRect);
+    const QPointF currentCenter = m_view->mapToScene(m_view->viewport()->rect().center());
+    visible.translate(center - currentCenter);
+    if (center != currentCenter)
+    {
+        // Deferred pans can overshoot an image edge. Request the edge viewport
+        // that centerOn() will reach, rather than an empty off-image tile.
+        visible.moveLeft(std::clamp(visible.left(), 0.0,
+            std::max(0.0, m_logicalImageSize.width() - visible.width())));
+        visible.moveTop(std::clamp(visible.top(), 0.0,
+            std::max(0.0, m_logicalImageSize.height() - visible.height())));
+    }
+    return visible.toAlignedRect().intersected(QRect(QPoint(), m_logicalImageSize));
 }
 
 void ImageViewWidget::requestDeferredPan(
@@ -1076,7 +1121,7 @@ void ImageViewWidget::centerManualViewport(const QPointF& center)
 
 bool ImageViewWidget::tileCoversViewport(const QRect& tileRect, const QRect& viewportRect) const
 {
-    const QRect imageBounds(QPoint(), m_logicalImageSize);
+    const QRect imageBounds(QPoint(), m_pendingTiledImageSize.value_or(m_logicalImageSize));
     return tileRect.contains(viewportRect.intersected(imageBounds));
 }
 

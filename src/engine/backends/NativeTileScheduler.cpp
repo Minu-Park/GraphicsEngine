@@ -1,9 +1,11 @@
 #include "engine/backends/NativeTileScheduler.h"
 
 #include "engine/backends/NativeImageConversion.h"
+#include "engine/backends/ImageHoverSampler.h"
 #include "engine/color/ColorLayerCatalog.h"
 
 #include <QObject>
+#include <QStringList>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <utility>
@@ -46,6 +48,7 @@ bool NativeTileScheduler::covers(const Job& job, const Job& candidate, const QRe
         && job.request.sourceSerial == candidate.request.sourceSerial
         && ColorLayerCatalog::sameView(job.request.colorView, candidate.request.colorView)
         && job.request.monoSourceBits == candidate.request.monoSourceBits
+        && job.request.capturePixelValues == candidate.request.capturePixelValues
         && job.request.sourceRect.contains(visibleRect)
         && sameScale(job.request.sourceRect, job.request.presentationSize,
                      candidate.request.sourceRect, candidate.request.presentationSize);
@@ -115,6 +118,21 @@ void NativeTileScheduler::start(Job job)
             job.request.colorView,
             job.request.monoSourceBits,
             kNativeTileOpenMpThreadLimit);
+        if (job.request.capturePixelValues && !result.image.isNull())
+        {
+            const QRect rect = job.request.sourceRect;
+            QStringList values;
+            values.reserve(rect.width() * rect.height());
+            for (int y = rect.top(); y <= rect.bottom(); ++y)
+                for (int x = rect.left(); x <= rect.right(); ++x)
+                    values.push_back(ImageHoverSampler::nativePixelValueText(job.request.source, QPoint(x, y)));
+            result.pixelValues = [rect, values = std::move(values)](const QPoint& pixel)
+            {
+                return rect.contains(pixel)
+                    ? values[(pixel.y() - rect.top()) * rect.width() + pixel.x() - rect.left()]
+                    : QString();
+            };
+        }
         // The result keeps no reference to the source frame's storage.
         job.request.source = {};
         result.job = std::move(job);
@@ -127,7 +145,7 @@ void NativeTileScheduler::handleFinished()
     Result result = m_watcher.result();
     if (result.job.generation == m_generation
         && !result.image.isNull()
-        && m_accept(result.image, result.job.request.sourceRect))
+        && m_accept(result.image, result.job.request.sourceRect, std::move(result.pixelValues)))
     {
         m_displayed = std::move(result.job);
         m_shown();

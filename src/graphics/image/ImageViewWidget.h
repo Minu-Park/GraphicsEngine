@@ -236,6 +236,8 @@ private:
     QImage m_previousTileImage;
     QImage m_hoverSourceImage;
     QSize m_logicalImageSize;
+    /** Geometry waiting for its first converted tile; the current presentation stays intact. */
+    std::optional<QSize> m_pendingTiledImageSize;
     QRect m_logicalTileRect;
     QRect m_previousLogicalTileRect;
     std::function<QString(const QPoint&)> m_hoverTextProvider;

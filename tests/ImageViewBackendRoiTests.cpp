@@ -24,6 +24,7 @@
 #include <QtTest/QSignalSpy>
 #include <QStatusBar>
 #include <QTimer>
+#include <QWheelEvent>
 #include <QRegularExpression>
 #include <QToolBar>
 #include <QtTest/QtTest>
@@ -160,6 +161,179 @@ class ImageViewBackendRoiTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void nativeAlphaSurvivesConversion_data()
+    {
+        QTest::addColumn<int>("format");
+        for (const auto& info : GraphicsImagePixelFormatTable::kFormats)
+            if (info.family == GraphicsImagePixelFamily::Rgb && info.componentCount == 4)
+                QTest::newRow(info.name) << static_cast<int>(info.format);
+    }
+
+    void nativeAlphaSurvivesConversion()
+    {
+        QFETCH(int, format);
+        const auto nativeFormat = static_cast<GraphicsImagePixelFormat>(format);
+        const auto& info = graphicsImagePixelFormatInfo(nativeFormat);
+        auto image = makeNativeImage(nativeFormat, 3, 2);
+        const unsigned maximum = (1U << info.componentBits) - 1U;
+        auto* bytes = const_cast<std::uint8_t*>(image.data());
+        for (int y = 0; y < image.height; ++y)
+            for (int x = 0; x < image.width; ++x)
+                for (int component = 0; component < 4; ++component)
+                {
+                    const unsigned value = component == 3 ? (x == 0 ? 0 : x == 1 ? maximum / 2 : maximum) : maximum;
+                    for (unsigned bit = 0; bit < info.componentBits; ++bit)
+                    {
+                        const unsigned offset = (x * 4 + component) * info.componentBits + bit;
+                        bytes[y * image.stride + offset / 8] |= ((value >> bit) & 1U) << (offset % 8);
+                    }
+                }
+        QImage buffer;
+        const QImage converted = NativeImageConversion::convertGraphicsImageToQImage(image, buffer, QSize(3, 2));
+        QVERIFY(!converted.isNull());
+        const ImageColorView redOnly{ColorLayerModel::RGB, 0x01U};
+        const QImage tile = NativeImageConversion::convertNativeTile(image, QRect(0, 0, 3, 2), QSize(3, 2), redOnly, 0, 0);
+        QVERIFY(!tile.isNull());
+        for (int x = 0; x < 3; ++x)
+        {
+            const int alpha = info.alpha ? (x == 0 ? 0 : x == 1 ? 127 : 255) : 255;
+            QCOMPARE(converted.pixelColor(x, 0).alpha(), alpha);
+            QCOMPARE(tile.pixelColor(x, 0).alpha(), alpha);
+            QCOMPARE(tile.pixelColor(x, 0).red(), 255);
+            QCOMPARE(tile.pixelColor(x, 0).green(), 0);
+            QCOMPARE(tile.pixelColor(x, 0).blue(), 0);
+        }
+    }
+
+    void repeatedNativeImageKeepsPendingPixelLabels()
+    {
+        ImageViewBackend backend;
+        backend.resize(320, 240);
+        backend.show();
+        backend.widget()->setFitMode(false);
+        backend.widget()->setZoomFactor(64);
+        const auto image = makeSolidRgba32(256, 256, 50, 50, 50);
+        backend.setImage(image);
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        const auto render = [&]() {
+            QImage result(view->viewport()->size(), QImage::Format_RGB32);
+            result.fill(Qt::white);
+            QPainter painter(&result);
+            view->viewport()->render(&painter, QPoint(), QRegion(), QWidget::DrawWindowBackground);
+            return result;
+        };
+        const QImage accepted = render();
+        const QString captures = qEnvironmentVariable("GE_FLICKER_CAPTURE_DIR");
+        if (!captures.isEmpty())
+        {
+            QVERIFY(QDir().mkpath(captures));
+            QVERIFY(accepted.save(captures + QStringLiteral("/accepted.png")));
+        }
+        for (int frame = 0; frame < 20; ++frame)
+        {
+            backend.setImage(image);
+            const QImage pending = render();
+            QCOMPARE(pending, accepted);
+            if (frame == 0 && !captures.isEmpty())
+                QVERIFY(pending.save(captures + QStringLiteral("/pending.png")));
+            auto presented = std::make_shared<bool>(false);
+            backend.whenPresented([presented]() { *presented = true; });
+            QTRY_VERIFY((render(), *presented));
+            QCOMPARE(render(), accepted);
+        }
+    }
+
+    void resizedNativeImageKeepsPresentationUntilTileReady_data()
+    {
+        QTest::addColumn<double>("zoom");
+        QTest::addColumn<QSize>("nextSize");
+        for (const double zoom : {1.0, 1.25, 3.7, 64.0})
+            for (const QSize size : {QSize(900, 700), QSize(101, 79)})
+                QTest::newRow(qPrintable(QStringLiteral("%1x-%2x%3").arg(zoom).arg(size.width()).arg(size.height())))
+                    << zoom << size;
+    }
+
+    void resizedNativeImageKeepsPresentationUntilTileReady()
+    {
+        QFETCH(double, zoom);
+        QFETCH(QSize, nextSize);
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setImage(makeSolidRgba32(800, 600, 30, 60, 90));
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        backend.widget()->setZoomFactor(zoom);
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        const auto oldTransform = view->viewportTransform();
+        QSignalSpy displayChanges(&backend, &ImageViewBackend::nativeTileDisplayedChanged);
+        backend.setImage(makeSolidRgba32(nextSize.width(), nextSize.height(), 40, 70, 100));
+        QVERIFY2(!backend.widget()->image().isNull(),
+                 "Replacing image geometry must not expose an empty viewport while a tile is pending.");
+        QCOMPARE(view->viewportTransform(), oldTransform);
+        QVERIFY(backend.nativeTileDisplayed());
+        auto presented = std::make_shared<bool>(false);
+        backend.whenPresented([presented]() { *presented = true; });
+        QTRY_VERIFY((view->viewport()->repaint(), *presented));
+        QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(40, 70, 100));
+        const QRect exposed = view->viewportTransform().inverted().mapRect(QRectF(view->viewport()->rect()))
+            .toAlignedRect().intersected(QRect(QPoint(), nextSize));
+        QVERIFY(backend.displayedNativeTileRect().contains(exposed));
+        QVERIFY(displayChanges.isEmpty());
+    }
+
+    void tilePixelLabelsRetainOnlyTheirTextSnapshot()
+    {
+        QObject context;
+        NativeTileScheduler::PixelValues labels;
+        NativeTileScheduler scheduler(&context,
+            [&](const QImage&, const QRect&, NativeTileScheduler::PixelValues values) {
+                labels = std::move(values);
+                return true;
+            }, []() {}, []() {});
+        auto source = makeSolidRgba32(800, 600, 20, 30, 40);
+        const std::weak_ptr<const std::uint8_t> storage = source.storage;
+        NativeTileScheduler::Request request;
+        request.source = std::move(source);
+        request.sourceRect = QRect(10, 20, 2, 2);
+        request.presentationSize = QSize(128, 128);
+        request.capturePixelValues = true;
+        scheduler.request(std::move(request), QRect(10, 20, 2, 2), false);
+        QTRY_VERIFY(static_cast<bool>(labels));
+        QTRY_VERIFY(storage.expired());
+        QCOMPARE(labels(QPoint(10, 20)), QStringLiteral("R 20\nG 30\nB 40"));
+        QVERIFY(labels(QPoint(9, 20)).isEmpty());
+    }
+
+    void transparentNativeTilesReplaceRatherThanBlend()
+    {
+        ImageViewWidget widget;
+        widget.resize(160, 120);
+        widget.show();
+        widget.setFitMode(false);
+        widget.beginTiledContent(QSize(800, 600));
+        auto* view = widget.findChild<QGraphicsView*>();
+        const auto setTile = [&]() {
+            const QRect rect = widget.visibleLogicalRect();
+            QImage image(rect.size(), QImage::Format_ARGB32);
+            image.fill(QColor(200, 40, 80, 128));
+            return widget.setTileImage(image, rect);
+        };
+        QVERIFY(setTile());
+        const auto render = [&]() {
+            QImage result(view->viewport()->size(), QImage::Format_RGB32);
+            result.fill(Qt::white);
+            QPainter painter(&result);
+            view->render(&painter);
+            return result;
+        };
+        const QPoint sample = view->viewport()->rect().center();
+        const QColor before = render().pixelColor(sample);
+        const auto center = widget.viewportCenter();
+        QVERIFY(widget.setViewportCenter(center + QPointF(10, 10)));
+        QVERIFY(setTile());
+        QCOMPARE(render().pixelColor(sample), before);
+    }
+
     void fitGrowthPreservesScalarWindow()
     {
         auto values = std::make_shared<std::vector<float>>(1920 * 1280);
@@ -863,6 +1037,108 @@ private slots:
         QVERIFY(visible.height() <= nextSize.height());
     }
 
+    void nativeTileCoversPartialViewportPixels_data()
+    {
+        QTest::addColumn<double>("zoom");
+        QTest::addColumn<double>("aspect");
+        QTest::addColumn<QSize>("size");
+        for (const double zoom : {1.0, 1.25, 2.0, 3.7, 8.0, 64.0})
+            for (const double aspect : {1.0, 1.37})
+                for (const QSize size : {QSize(160, 120), QSize(161, 121), QSize(128, 128)})
+                    QTest::newRow(qPrintable(QStringLiteral("%1x-aspect%2-%3x%4")
+                        .arg(zoom).arg(aspect).arg(size.width()).arg(size.height())))
+                        << zoom << aspect << size;
+    }
+
+    void nativeTileCoversPartialViewportPixels()
+    {
+        QFETCH(double, zoom);
+        QFETCH(double, aspect);
+        QFETCH(QSize, size);
+        ImageViewBackend backend;
+        backend.resize(size);
+        backend.show();
+        backend.widget()->setFitMode(false);
+        backend.setImage(makeSolidRgba32(1024, 1024, 30, 60, 90));
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        backend.widget()->setPixelAspectRatio(aspect);
+        backend.widget()->setZoomFactor(zoom);
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view != nullptr);
+        backend.widget()->setPixelValueProvider([](const QPoint&) { return QString(); });
+
+        for (const QPointF center : {QPointF(500.15, 510.85), QPointF(501.85, 509.15),
+                                     QPointF(0, 0), QPointF(1024, 1024)})
+        {
+            QVERIFY(backend.widget()->setViewportCenter(center));
+            const auto exposedPixels = [&]()
+            {
+                return view->viewportTransform().inverted()
+                    .mapRect(QRectF(view->viewport()->rect())).toAlignedRect()
+                    .intersected(QRect(0, 0, 1024, 1024));
+            };
+            QTRY_VERIFY2(backend.displayedNativeTileRect().contains(exposedPixels()),
+                qPrintable(QStringLiteral("Tile %1,%2 %3x%4 misses viewport %5,%6 %7x%8")
+                    .arg(backend.displayedNativeTileRect().x()).arg(backend.displayedNativeTileRect().y())
+                    .arg(backend.displayedNativeTileRect().width()).arg(backend.displayedNativeTileRect().height())
+                    .arg(exposedPixels().x()).arg(exposedPixels().y())
+                    .arg(exposedPixels().width()).arg(exposedPixels().height())));
+
+            // Render the actual view, including its clip at fractional source cells.
+            QImage rendered(view->viewport()->size(), QImage::Format_RGB32);
+            rendered.fill(Qt::white);
+            QPainter painter(&rendered);
+            view->render(&painter);
+            painter.end();
+            for (const QPoint point : {QPoint(0, rendered.height() / 3),
+                                      QPoint(rendered.width() - 1, rendered.height() / 3),
+                                      QPoint(rendered.width() / 3, 0),
+                                      QPoint(rendered.width() / 3, rendered.height() - 1)})
+                QVERIFY2(rendered.pixelColor(point) != QColor(Qt::white),
+                         "An image-covered viewport edge must not expose the background.");
+            const QString captures = qEnvironmentVariable("GE_VIEWPORT_CAPTURE_DIR");
+            if (!captures.isEmpty() && center == QPointF(500.15, 510.85))
+            {
+                QVERIFY(QDir().mkpath(captures));
+                QVERIFY(view->viewport()->grab().save(captures + QLatin1Char('/')
+                    + QString::fromLatin1(QTest::currentDataTag()) + QStringLiteral(".png")));
+            }
+        }
+    }
+
+    void nativeTileDeferredPanCoversViewport()
+    {
+        ImageViewBackend backend;
+        backend.resize(160, 120);
+        backend.show();
+        backend.widget()->setFitMode(false);
+        backend.setImage(makeSolidRgba32(1024, 1024, 30, 60, 90));
+        QTRY_VERIFY(backend.nativeTileDisplayed());
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view != nullptr);
+        for (const double zoom : {1.0, 1.25, 3.7, 64.0})
+        {
+            backend.widget()->setZoomFactor(zoom);
+            QVERIFY(backend.widget()->setViewportCenter(QPointF(500.15, 510.85)));
+            for (const int delta : {37, -75, 100000, -100000})
+            {
+                const QPointF previousCenter = backend.widget()->viewportCenter();
+                const QPoint local = view->viewport()->rect().center();
+                QWheelEvent wheel(local, view->viewport()->mapToGlobal(local), QPoint(0, delta),
+                    QPoint(), Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
+                QApplication::sendEvent(view->viewport(), &wheel);
+                QTRY_VERIFY(backend.widget()->viewportCenter() != previousCenter);
+                const auto exposed = [&]()
+                {
+                    return view->viewportTransform().inverted()
+                        .mapRect(QRectF(view->viewport()->rect())).toAlignedRect()
+                        .intersected(QRect(0, 0, 1024, 1024));
+                };
+                QTRY_VERIFY(backend.displayedNativeTileRect().contains(exposed()));
+            }
+        }
+    }
+
     void nativeTileCropsHighResolutionBayerInsteadOfFullFrame()
     {
         ImageViewBackend backend;
@@ -897,11 +1173,13 @@ private slots:
         QCOMPARE(tile.left() % 2, 0);
         QCOMPARE(tile.width() % 2, 0);
 
-        const QRect ycbcrTile = tile;
         backend.setImage(makeNativeImage(GraphicsImagePixelFormat::RGB10Packed, 800, 600));
         // Same-size live frames keep the previous tile visible until the new
-        // crop is accepted, so displayed() stays true across the replacement.
-        QTRY_VERIFY(backend.displayedNativeTileRect() != ycbcrTile);
+        // crop is accepted. Both formats may align to the same source rect;
+        // completion, rather than a geometry change, identifies the new tile.
+        bool presented = false;
+        backend.whenPresented([&presented]() { presented = true; });
+        QTRY_VERIFY(presented);
         tile = backend.displayedNativeTileRect();
         QVERIFY(tile.isValid());
         QVERIFY(tile.width() < 800);
@@ -1590,7 +1868,7 @@ private slots:
         NativeTileScheduler* schedulerPointer = nullptr;
         NativeTileScheduler scheduler(
             &context,
-            [&accepted](const QImage&, const QRect& rect)
+            [&accepted](const QImage&, const QRect& rect, NativeTileScheduler::PixelValues)
             {
                 accepted.push_back(rect);
                 return true;
@@ -1621,7 +1899,7 @@ private slots:
         int idle = 0;
         NativeTileScheduler scheduler(
             &context,
-            [&accepted](const QImage& image, const QRect& sourceRect)
+            [&accepted](const QImage& image, const QRect& sourceRect, NativeTileScheduler::PixelValues)
             {
                 if (image.isNull())
                 {

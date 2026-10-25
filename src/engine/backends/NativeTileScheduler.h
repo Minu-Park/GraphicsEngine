@@ -12,6 +12,7 @@
 #include <QImage>
 #include <QRect>
 #include <QSize>
+#include <QString>
 #include <QThreadPool>
 
 #include <cstdint>
@@ -48,13 +49,19 @@ public:
         quint8 monoSourceBits = 0;
         /** Identifies the source frame; set by the caller. */
         std::uint64_t sourceSerial = 0;
+        /** Capture bounded raw labels when source cells are large enough to show text. */
+        bool capturePixelValues = false;
     };
+
+    /** A tile-local text snapshot that retains no source frame storage. */
+    using PixelValues = std::function<QString(const QPoint&)>;
 
     /**
      * Offers a converted tile for display.
+     * @param pixelValues Raw-label text from the same source revision as the image.
      * @return True when the tile was shown, which makes it the displayed tile.
      */
-    using AcceptTile = std::function<bool(const QImage& image, const QRect& sourceRect)>;
+    using AcceptTile = std::function<bool(const QImage& image, const QRect& sourceRect, PixelValues pixelValues)>;
 
     /**
      * @param context Receives the finished notification; must outlive this object.
@@ -101,6 +108,7 @@ private:
     struct Result
     {
         QImage image;
+        PixelValues pixelValues;
         Job job;
     };
 
