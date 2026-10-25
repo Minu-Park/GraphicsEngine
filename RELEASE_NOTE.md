@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Cover every partially visible source pixel at viewport edges when zooming or panning native image tiles.
+- Keep displayed pixel labels and the previous image visible until a replacement tile is ready, including resolution changes and Fit exit. Avoid double compositing overlapping transparent tiles, and preserve RGBA/BGRA alpha during native conversion.
+
 - Keep numeric Measure headers right-aligned before rows arrive and after clearing or toggling Live columns.
 
 - Use consumer-supplied plot UI colors with plain Qt palette defaults, and align measurement numbers and headers for column comparison. Separate plot actions and legends in narrow panes.

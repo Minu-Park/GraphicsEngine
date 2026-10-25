@@ -37,9 +37,11 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
     , m_widget(new ImageViewWidget(this))
     , m_tileScheduler(
           this,
-          [this](const QImage& image, const QRect& sourceRect)
+          [this](const QImage& image, const QRect& sourceRect, NativeTileScheduler::PixelValues pixelValues)
           {
-              return m_nativeTilesActive && m_widget->setTileImage(image, sourceRect);
+              if (!m_nativeTilesActive || !m_widget->setTileImage(image, sourceRect)) return false;
+              m_widget->setPixelValueProvider(std::move(pixelValues));
+              return true;
           },
           [this]() { setNativeTileDisplayed(true); },
           [this]() { completePresentationWaiters(); })
@@ -140,10 +142,6 @@ void ImageViewBackend::setImage(
     const QSize previousDisplayLogicalSize = m_displayLogicalSize;
     const bool nativeTilesWereActive = m_nativeTilesActive;
     m_nativeSourceImage = image;
-    m_widget->setPixelValueProvider([this](const QPoint& pixel) {
-        if (m_nativeTilesActive && m_tileScheduler.displayedSourceSerial() != m_nativeSourceSerial) return QString();
-        return m_nativeSourceImage ? ImageHoverSampler::nativePixelValueText(*m_nativeSourceImage, pixel) : QString();
-    });
     const quint8 monoSourceBits = declaredMonoSourceBitsFor(image);
     normalizeNativeColorView(monoSourceBits);
     m_colorView.scalarAutoRange=m_scalarWindow.scalarAutoRange;
@@ -169,13 +167,9 @@ void ImageViewBackend::setImage(
             installNativeHoverProvider();
             if (geometryChanged)
             {
-                // A live source can change ROI/resolution while the previous
-                // native tile is still visible. Reset the widget scene bounds
-                // before calculating the next viewport request so old tiles
-                // cannot be accepted against the new geometry.
+                // Stage new geometry without clearing the displayed revision;
+                // the widget commits it with its first covering tile.
                 m_tileScheduler.invalidate();
-                setNativeTileDisplayed(false);
-                m_tileScheduler.forgetDisplayed();
                 m_widget->beginTiledContent(declaredSize);
             }
             requestNativeTile(
@@ -366,6 +360,9 @@ void ImageViewBackend::requestNativeTile(
     request.colorView.scalarMaximum=m_scalarWindow.scalarMaximum;
     request.monoSourceBits = declaredMonoSourceBitsFor(request.source);
     request.sourceSerial = m_nativeSourceSerial;
+    const auto viewport = m_widget->viewportState();
+    request.capturePixelValues = std::min(std::abs(viewport.sourceToViewport[0]),
+        std::abs(viewport.sourceToViewport[4])) >= 40.0;
     if (!request.sourceRect.isValid())
     {
         return;
@@ -891,6 +888,10 @@ void ImageViewBackend::refreshImageView()
 {
     m_rangeHoverFrame = nullptr;
     clearHoverProvider();
+    if (m_nativeSourceImage)
+        m_widget->setPixelValueProvider([this](const QPoint& pixel) {
+            return m_nativeSourceImage ? ImageHoverSampler::nativePixelValueText(*m_nativeSourceImage, pixel) : QString();
+        });
     m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
     m_widget->setImage(m_viewTransform.displayImage(), m_displayLogicalSize);
     if (m_nativeSourceImage && graphicsImageHasWideScalar(m_nativeSourceImage->pixelFormat)) installNativeHoverProvider();

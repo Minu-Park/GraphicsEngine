@@ -304,7 +304,9 @@ void ensureRgbaBuffer(QImage& buffer, const QSize size)
         return {};
     }
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
-    QImage converted(conversionSize, QImage::Format_RGB888);
+    const bool hasAlpha = graphicsImagePixelFormatInfo(frame.pixelFormat).alpha;
+    const int outputComponents = hasAlpha ? 4 : 3;
+    QImage converted(conversionSize, hasAlpha ? QImage::Format_RGBA8888 : QImage::Format_RGB888);
     const bool wordAligned = usesWordAlignedComponents(
         frame,
         componentBits,
@@ -332,11 +334,14 @@ void ensureRgbaBuffer(QImage& buffer, const QSize size)
             const auto r = bgrOrder ? third : first;
             const auto b = bgrOrder ? first : third;
             writeRgb888(
-                output + x * 3,
+                output + x * outputComponents,
                 scaleToByte(r, componentBits),
                 scaleToByte(g, componentBits),
                 scaleToByte(b, componentBits),
                 rgbMask);
+            if (hasAlpha)
+                output[x * outputComponents + 3] = scaleToByte(readComponent(
+                    input, componentIndex + 3, componentBits, frame.bitAlignment, wordAligned), componentBits);
         }
     }
     return converted;
@@ -359,7 +364,9 @@ void ensureRgbaBuffer(QImage& buffer, const QSize size)
     }
 
     const QSize conversionSize = conversionSizeFor(frame, presentationSize);
-    QImage converted(conversionSize, QImage::Format_RGB888);
+    const bool hasAlpha = graphicsImagePixelFormatInfo(frame.pixelFormat).alpha;
+    const int outputComponents = hasAlpha ? 4 : 3;
+    QImage converted(conversionSize, hasAlpha ? QImage::Format_RGBA8888 : QImage::Format_RGB888);
     const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
 #pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
@@ -384,11 +391,14 @@ void ensureRgbaBuffer(QImage& buffer, const QSize size)
             const auto red = bgrOrder ? third : first;
             const auto blue = bgrOrder ? first : third;
             writeRgb888(
-                output + x * 3,
+                output + x * outputComponents,
                 scaleToByte(red, componentBits),
                 scaleToByte(green, componentBits),
                 scaleToByte(blue, componentBits),
                 rgbMask);
+            if (hasAlpha)
+                output[x * outputComponents + 3] = scaleToByte(readComponent(
+                    pixel, 3, componentBits, GraphicsImageBitAlignment::Packed, false), componentBits);
         }
     }
     return converted;
