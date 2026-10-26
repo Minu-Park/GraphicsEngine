@@ -253,6 +253,8 @@ private:
     /** @brief Emits a safe Histogram recalculation request from popup values. */
     void commitHistogramBinSettings();
     void updateLineProfileControls();
+    /** @brief Measures endpoint editors using the active style and their complete coordinate range. */
+    [[nodiscard]] QSize lineProfileEditorSize() const;
     void updateLineProfileControlGeometry();
     void emitLineProfileLineEdited();
     void zoomX(double scale);

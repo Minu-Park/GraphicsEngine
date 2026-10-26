@@ -376,7 +376,6 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     {
         spinBox->setObjectName(QStringLiteral("PlotLineProfileCoordinateSpinBox"));
         spinBox->setRange(0, 1000000);
-        spinBox->setButtonSymbols(QAbstractSpinBox::NoButtons);
         spinBox->setAlignment(Qt::AlignCenter);
         spinBox->setVisible(false);
         spinBox->setMinimumWidth(54);
@@ -952,7 +951,6 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
 {
     const QFontMetricsF metrics(font());
     const qreal bottomAxisHeight = metrics.height() + 8.0;
-    const qreal controlRowHeight = hasLineProfileControls() ? 30.0 : 0.0;
     const AxisRange range = axisRange();
     const QString minXText = formatAxisValue(range.minX);
     const QString maxXText = formatAxisValue(range.maxX);
@@ -974,6 +972,11 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     const qreal left = std::max<qreal>(58.0, yValueWidth + 34.0);
     const qreal right = 26.0;
     const qreal top = 14.0;
+    const QSize editorSize = lineProfileEditorSize();
+    const int rowWidth = 2 * 24 + 4 * editorSize.width() + 2 * 4 + 10;
+    const int rows = rowWidth > width() - left - right ? 2 : 1;
+    const qreal controlRowHeight = hasLineProfileControls()
+        ? rows * (editorSize.height() + 4) : 0.0;
     const qreal bottom = bottomAxisHeight + controlRowHeight + 8.0;
 
     LayoutMetrics layout;
@@ -2472,6 +2475,14 @@ void PlotViewWidget::updateLineProfileControls()
     m_updatingLineControls = false;
 }
 
+QSize PlotViewWidget::lineProfileEditorSize() const
+{
+    QSize size;
+    for (QSpinBox* spinBox : {m_lineX1, m_lineY1, m_lineX2, m_lineY2})
+        size = size.expandedTo(spinBox->sizeHint());
+    return size;
+}
+
 void PlotViewWidget::updateLineProfileControlGeometry()
 {
     const LayoutMetrics layout = layoutMetrics();
@@ -2514,9 +2525,9 @@ void PlotViewWidget::updateLineProfileControlGeometry()
         return;
     }
 
-    const int minimumControlWidth = 54;
-    const int preferredControlWidth = 64;
-    const int controlHeight = 22;
+    const QSize editorSize = lineProfileEditorSize();
+    const int controlWidth = editorSize.width();
+    const int controlHeight = editorSize.height();
     const int gap = 4;
     const int groupGap = 10;
     const int labelWidth = 24;
@@ -2524,24 +2535,26 @@ void PlotViewWidget::updateLineProfileControlGeometry()
                                                       QFontMetricsF(font()).height() + 10.0));
     const int left = static_cast<int>(std::ceil(layout.plotRect.left()));
     const int availableWidth = std::max(1, static_cast<int>(std::floor(layout.plotRect.width())));
-    const int fixedWidth = (gap * 2) + groupGap + (labelWidth * 2);
-    const int controlWidth = std::clamp((availableWidth - fixedWidth) / 4,
-                                        minimumControlWidth,
-                                        preferredControlWidth);
-    const int totalWidth = fixedWidth + (controlWidth * 4);
-    int x = left + std::max(0, (availableWidth - totalWidth) / 2);
+    const int groupWidth = labelWidth + 2 * controlWidth + gap;
+    const bool stacked = 2 * groupWidth + groupGap > availableWidth;
+    const int totalWidth = stacked ? groupWidth : 2 * groupWidth + groupGap;
+    // Stacked endpoints can use the pane below the Y-axis gutter as well.
+    const int controlsLeft = stacked ? 8 : left;
+    const int controlsWidth = stacked ? width() - 16 : availableWidth;
+    const int startX = controlsLeft + std::max(0, (controlsWidth - totalWidth) / 2);
+    int x = startX;
     m_lineStartLabel->setGeometry(x, controlY, labelWidth, controlHeight);
     x += labelWidth;
     m_lineX1->setGeometry(x, controlY, controlWidth, controlHeight);
     x += controlWidth + gap;
     m_lineY1->setGeometry(x, controlY, controlWidth, controlHeight);
-    x += controlWidth + groupGap;
-
-    m_lineEndLabel->setGeometry(x, controlY, labelWidth, controlHeight);
+    x = stacked ? startX : x + controlWidth + groupGap;
+    const int endY = controlY + (stacked ? controlHeight + gap : 0);
+    m_lineEndLabel->setGeometry(x, endY, labelWidth, controlHeight);
     x += labelWidth;
-    m_lineX2->setGeometry(x, controlY, controlWidth, controlHeight);
+    m_lineX2->setGeometry(x, endY, controlWidth, controlHeight);
     x += controlWidth + gap;
-    m_lineY2->setGeometry(x, controlY, controlWidth, controlHeight);
+    m_lineY2->setGeometry(x, endY, controlWidth, controlHeight);
     updateReadoutGeometry();
 }
 

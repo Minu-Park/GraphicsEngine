@@ -27,6 +27,47 @@ class AnalysisPanelManagerTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void measureTargetUsesShortSourceName_data()
+    {
+        QTest::addColumn<QString>("source");
+        QTest::addColumn<QString>("display");
+        QTest::newRow("windows") << QStringLiteral("C:/images/run/sample.png") << QStringLiteral("sample.png");
+        QTest::newRow("backslashes") << QStringLiteral("C:\\images\\run\\sample.png") << QStringLiteral("sample.png");
+        QTest::newRow("unix") << QStringLiteral("/data/run/sample.tiff") << QStringLiteral("sample.tiff");
+        QTest::newRow("named-device") << QStringLiteral("camera-left") << QStringLiteral("camera-left");
+        QTest::newRow("device-path") << QStringLiteral("C:/vendor/Producer.cti / Camera 1") << QStringLiteral("Camera 1");
+    }
+
+    void measureTargetUsesShortSourceName()
+    {
+        QFETCH(QString, source);
+        QFETCH(QString, display);
+        StatisticsTableWidget widget;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Measure;
+        data.region.id = 7;
+        data.region.sourceId = source;
+        data.statistics.push_back({QStringLiteral("Gray"), 1, 2., 2., 2., 0.});
+        const auto key = data.region.key();
+        for (bool live : {false, true}) {
+            widget.setLiveControlsVisible(live);
+            widget.setEntries({data}, key);
+            const auto* table = widget.findChild<QTableWidget*>("AnalysisStatisticsTable");
+            const auto* target = table->item(0, live ? 1 : 0);
+            QCOMPARE(target->text(), display + QStringLiteral(" / R7"));
+            QCOMPARE(target->toolTip(), source + QStringLiteral(" / R7"));
+            QVERIFY(widget.analysisRegionKey() == key);
+        }
+        AnalysisDataset other = data;
+        other.region.sourceId = QStringLiteral("/another/folder/") + display;
+        widget.setEntries({data, other}, other.region.key());
+        QVERIFY(widget.analysisRegionKey() == other.region.key());
+        auto* table = widget.findChild<QTableWidget*>("AnalysisStatisticsTable");
+        QCOMPARE(table->rowCount(), 2);
+        QCOMPARE(table->item(0, 1)->text(), table->item(1, 1)->text());
+        QVERIFY(table->item(0, 1)->toolTip() != table->item(1, 1)->toolTip());
+    }
+
     void emptyMeasureHeadersKeepTheirColumnAlignment()
     {
         StatisticsTableWidget widget;

@@ -3,6 +3,7 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QDoubleSpinBox>
+#include <QSpinBox>
 #include <QLabel>
 #include <QToolButton>
 #include <QFrame>
@@ -25,6 +26,29 @@ class PlotViewWidgetTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void lineProfileEditorsStayBelowPlotAndWithinNarrowPane()
+    {
+        PlotViewWidget widget;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        data.region.line = QLine(123456, 234567, 345678, 456789);
+        widget.setAnalysisDataset(data);
+        widget.show();
+        for (int width : {420, 1000}) {
+            widget.resize(width, 320);
+            QApplication::processEvents();
+            const auto controls = widget.findChildren<QSpinBox*>("PlotLineProfileCoordinateSpinBox");
+            QCOMPARE(controls.size(), 4);
+            for (auto* control : controls) {
+                QVERIFY(widget.rect().contains(control->geometry()));
+                QVERIFY(control->y() > widget.plotRect().bottom());
+            }
+            for (int i = 0; i < controls.size(); ++i)
+                for (int j = i + 1; j < controls.size(); ++j)
+                    QVERIFY(!controls[i]->geometry().intersects(controls[j]->geometry()));
+        }
+    }
+
     void narrowPlotSeparatesLegendFromActions()
     {
         PlotViewWidget widget;

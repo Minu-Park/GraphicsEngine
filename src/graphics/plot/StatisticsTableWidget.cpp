@@ -23,9 +23,10 @@ constexpr int kStandardDeviationColumn = 7;
 /**
  * @brief Formats the source-qualified region label shown in the shared table.
  * @param data Analysis result owning the displayed region.
+ * @param compactSource Use the final source path component for visible labels.
  * @return Full-image or shape-prefixed region label, optionally qualified by source.
  */
-[[nodiscard]] QString regionLabel(const AnalysisDataset& data)
+[[nodiscard]] QString regionLabel(const AnalysisDataset& data, const bool compactSource = true)
 {
     QString label;
     if (data.region.id == 0)
@@ -42,7 +43,13 @@ constexpr int kStandardDeviationColumn = 7;
             .arg(static_cast<qulonglong>(data.region.id));
     }
 
-    const QString sourceId = data.region.sourceId.trimmed();
+    QString sourceId = data.region.sourceId.trimmed();
+    if (compactSource) {
+        // Normalize both path separators so saved source identities render on every platform.
+        const QString normalized = QString(sourceId).replace(QLatin1Char('\\'), QLatin1Char('/'));
+        const QString name = normalized.section(QLatin1Char('/'), -1).trimmed();
+        if (!name.isEmpty()) sourceId = name;
+    }
     if (!sourceId.isEmpty() && sourceId != QStringLiteral("__default__"))
     {
         return QStringLiteral("%1 / %2").arg(sourceId, label);
@@ -406,6 +413,7 @@ void StatisticsTableWidget::rebuildDisplayedData()
                     m_table->setItem(row, column + columnOffset, item);
                 }
                 if (item->text() != values[column]) item->setText(values[column]);
+                if (column == 0) item->setToolTip(regionLabel(analysisData, false));
                 const bool numeric = column >= 3 && column <= 7;
                 item->setTextAlignment((numeric ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
             }
