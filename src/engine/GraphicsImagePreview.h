@@ -12,8 +12,9 @@ struct GraphicsImagePreview {
 };
 
 /** @brief Previews common unpacked images through the owning native conversion path.
- * @note Bounds use source pixels, maximumDimension is 1..2048, and crop conversion
+ * @note Bounds use source pixels. Zero maximumDimension preserves native dimensions;
+ *       1..2048 explicitly requests downscaling. Crop conversion
  *       is limited to 64 MiB at four bytes per pixel. No automatic contrast or source mutation.
  */
 [[nodiscard]] GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImage& image,
-    const QRect& sourceRect, int maximumDimension = 1024);
+    const QRect& sourceRect, int maximumDimension = 0);
