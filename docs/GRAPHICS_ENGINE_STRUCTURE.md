@@ -33,6 +33,17 @@ demand. Settings controls and consumer setters share one settings snapshot
 application; unchanged color policies do not reset FirstFrame ranges or rescan
 3D scalars. Input cadence uses the same source-key resolver in 2D and 3D.
 
+## Qt presentation consumers
+
+`cmake/GraphicsEnginePresentation.cmake` defines `GraphicsEngine::Presentation`
+from the actual settings, chrome, image, plot and Measure sources. The runtime
+includes those objects in its existing library. An isolated Qt consumer can
+include the helper and call `graphicsengine_add_presentation()` without
+configuring VTK, OpenMP or file-decoding dependencies. Synthetic fixtures supply
+data through the production view APIs; no alternate layout or rendering policy
+is introduced. Presentation remains usable with plain Qt; consumers install
+their own theme.
+
 ## Public Contracts
 
 - `GraphicsSceneFileIO::writeGraphicsFrame/readGraphicsFrame` encode native resources,

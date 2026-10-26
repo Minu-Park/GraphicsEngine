@@ -1,7 +1,7 @@
 #pragma once
 #include "graphics/plot/PlotInteractionState.h"
 
-#include "GraphicsEngineExport.h"
+#include "GraphicsEnginePresentationExport.h"
 
 /**
  * @file PlotViewWidget.h
@@ -31,7 +31,7 @@ class QCheckBox;
 class QButtonGroup;
 class QWheelEvent;
 
-class GRAPHICSENGINE_EXPORT PlotViewWidget final : public QWidget
+class GRAPHICSENGINEPRESENTATION_EXPORT PlotViewWidget final : public QWidget
 {
     Q_OBJECT
     /** @brief Optional consumer UI colors; invalid values use the Qt palette. */

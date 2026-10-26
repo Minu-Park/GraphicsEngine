@@ -1,6 +1,6 @@
 #pragma once
 
-#include "GraphicsEngineExport.h"
+#include "GraphicsEnginePresentationExport.h"
 
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/GraphicsPresentation.h"
@@ -17,7 +17,7 @@ class QTabWidget;
 class QTableWidget;
 class QToolButton;
 
-class GRAPHICSENGINE_EXPORT GraphicsSettingsPanel final : public QWidget
+class GRAPHICSENGINEPRESENTATION_EXPORT GraphicsSettingsPanel final : public QWidget
 {
     Q_OBJECT
 

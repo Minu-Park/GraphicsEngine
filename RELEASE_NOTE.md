@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Share the Qt presentation target between runtime and isolated consumers without configuring rendering backends.
+
 - Restore readable Line Profile coordinate editors with standard spin controls and style-derived sizes; stack endpoint groups in narrow panes.
 - Show the final source path component in Measure targets while preserving the complete source-qualified target in tooltips, Live-control accessible names and internal identities.
 

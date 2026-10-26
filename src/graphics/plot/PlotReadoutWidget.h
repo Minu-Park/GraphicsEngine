@@ -1,6 +1,6 @@
 #pragma once
 
-#include "GraphicsEngineExport.h"
+#include "GraphicsEnginePresentationExport.h"
 
 /**
  * @file PlotReadoutWidget.h
@@ -18,7 +18,7 @@ class QLabel;
  * The widget is a passive child overlay. Plot interaction remains owned by the
  * parent PlotViewWidget, while Resources owns the readout surface styling.
  */
-class GRAPHICSENGINE_EXPORT PlotReadoutWidget final : public QFrame
+class GRAPHICSENGINEPRESENTATION_EXPORT PlotReadoutWidget final : public QFrame
 {
     Q_OBJECT
 

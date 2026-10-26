@@ -1,6 +1,6 @@
 #pragma once
 
-#include "GraphicsEngineExport.h"
+#include "GraphicsEnginePresentationExport.h"
 
 /**
  * @file StatisticsTableWidget.h
@@ -19,7 +19,7 @@ class QCheckBox;
 class QAction;
 class QEvent;
 
-class GRAPHICSENGINE_EXPORT StatisticsTableWidget final : public QWidget
+class GRAPHICSENGINEPRESENTATION_EXPORT StatisticsTableWidget final : public QWidget
 {
     Q_OBJECT
 

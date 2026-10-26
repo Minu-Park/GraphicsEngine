@@ -89,6 +89,9 @@ if(NOT GRAPHICSENGINE_BUILD_RENDERER)
     return()
 endif()
 
+include(cmake/GraphicsEnginePresentation.cmake)
+graphicsengine_add_presentation(MODULE)
+
 find_package(Qt6 6.4 REQUIRED COMPONENTS Gui)
 
 add_library(GraphicsEngineAnalysisCore STATIC
@@ -195,10 +198,6 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/io/VtkPolyDataGeometry.h
     src/engine/io/GraphicsImageFileWriter.cpp
     src/engine/io/GraphicsImageFileWriter.h
-    src/engine/chrome/GraphicsEngineChrome.cpp
-    src/engine/chrome/GraphicsEngineChrome.h
-    src/engine/color/ColorLayerCatalog.cpp
-    src/engine/color/ColorLayerCatalog.h
     src/engine/backends/ImageViewBackend.cpp
     src/engine/backends/ImageViewBackend.h
     src/engine/backends/ImageHoverSampler.cpp
@@ -220,8 +219,6 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/range/RangeFrameImageConverter.h
     src/engine/range/RangeFrameGeometryBuilder.cpp
     src/engine/range/RangeFrameGeometryBuilder.h
-    src/engine/settings/GraphicsSettingsPanel.cpp
-    src/engine/settings/GraphicsSettingsPanel.h
     src/engine/backends/VtkViewBackend.cpp
     src/engine/backends/VtkViewBackend.h
     src/engine/io/GraphicsInputFileLoader.cpp
@@ -245,21 +242,7 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/graphics/data/GraphicsRainbowRange.h
     src/graphics/data/GraphicsRenderOptions.h
     src/graphics/data/GraphicsViewportState.h
-    src/graphics/plot/PlotViewWidget.cpp
     src/graphics/plot/PlotInteractionState.h
-    src/graphics/plot/PlotViewWidget.h
-    src/graphics/plot/PlotReadoutWidget.cpp
-    src/graphics/plot/PlotReadoutWidget.h
-    src/graphics/plot/PlotSeriesSummary.cpp
-    src/graphics/plot/PlotSeriesSummary.h
-    src/graphics/plot/StatisticsTableWidget.cpp
-    src/graphics/plot/StatisticsTableWidget.h
-    src/graphics/image/ImageOverlayScrollBarController.cpp
-    src/graphics/image/ImageOverlayScrollBarController.h
-    src/graphics/image/ImageViewWidget.cpp
-    src/graphics/image/ImageViewWidget.h
-    src/graphics/image/LineProfileOverlayController.cpp
-    src/graphics/image/LineProfileOverlayController.h
     src/graphics/vtk/VtkViewWidget.cpp
     src/graphics/vtk/VtkViewWidget.h
     src/graphics/vtk/pointcloud/PointCloudRenderPath.cpp
@@ -269,6 +252,10 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
 )
 
 add_library(GraphicsEngine::GraphicsEngine ALIAS GraphicsEngine)
+if(GRAPHICSENGINE_BUILD_SHARED)
+    # Presentation objects are part of this library, not imports from another DLL.
+    target_compile_definitions(GraphicsEngine PRIVATE GraphicsEnginePresentation_EXPORTS)
+endif()
 
 include(GenerateExportHeader)
 generate_export_header(GraphicsEngine
@@ -386,6 +373,7 @@ target_link_libraries(GraphicsEngine
     PUBLIC
         GraphicsEngine::Contracts
         GraphicsEngine::AnalysisCore
+        GraphicsEngine::Presentation
         Qt6::Widgets
     PRIVATE
         Qt6::Concurrent
