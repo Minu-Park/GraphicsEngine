@@ -1,6 +1,6 @@
 #pragma once
 
-#include "GraphicsEngineExport.h"
+#include "GraphicsEnginePresentationExport.h"
 
 /**
  * @file GraphicsEngineChrome.h
@@ -31,7 +31,7 @@ class QWidget;
  * @details Keeping the chrome here leaves the engine responsible only for scene
  *          state and backend switching.
  */
-class GRAPHICSENGINE_EXPORT GraphicsEngineChrome final : public QObject
+class GRAPHICSENGINEPRESENTATION_EXPORT GraphicsEngineChrome final : public QObject
 {
     Q_OBJECT
 
