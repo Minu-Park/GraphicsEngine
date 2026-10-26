@@ -66,6 +66,13 @@ private slots:
         QCOMPARE(table->rowCount(), 2);
         QCOMPARE(table->item(0, 1)->text(), table->item(1, 1)->text());
         QVERIFY(table->item(0, 1)->toolTip() != table->item(1, 1)->toolTip());
+        auto* firstToggle = table->cellWidget(0, 0)->findChild<QCheckBox*>("AnalysisStatisticsLiveToggle");
+        auto* secondToggle = table->cellWidget(1, 0)->findChild<QCheckBox*>("AnalysisStatisticsLiveToggle");
+        QVERIFY(firstToggle);
+        QVERIFY(secondToggle);
+        QVERIFY(firstToggle->accessibleName() != secondToggle->accessibleName());
+        QCOMPARE(firstToggle->accessibleName(), QStringLiteral("Live update for %1 / R7 Gray").arg(source));
+        QCOMPARE(secondToggle->accessibleName(), QStringLiteral("Live update for %1 / R7 Gray").arg(other.region.sourceId));
     }
 
     void emptyMeasureHeadersKeepTheirColumnAlignment()

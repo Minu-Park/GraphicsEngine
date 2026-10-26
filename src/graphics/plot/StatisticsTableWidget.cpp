@@ -402,7 +402,7 @@ void StatisticsTableWidget::rebuildDisplayedData()
                 toggle->setToolTip(m_liveAvailable.value(row, true)
                     ? tr("Update this Measure output on each new frame.")
                     : tr("Live updates are unavailable for this source or ROI."));
-                toggle->setAccessibleName(tr("Live update for %1 %2").arg(regionLabel(analysisData), fieldName));
+                toggle->setAccessibleName(tr("Live update for %1 %2").arg(regionLabel(analysisData, false), fieldName));
             }
             for (int column = 0; column < values.size(); ++column)
             {

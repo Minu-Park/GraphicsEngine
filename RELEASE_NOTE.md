@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Restore readable Line Profile coordinate editors with standard spin controls and style-derived sizes; stack endpoint groups in narrow panes.
-- Show the final source path component in Measure targets while preserving the complete source-qualified target in tooltips and internal identities.
+- Show the final source path component in Measure targets while preserving the complete source-qualified target in tooltips, Live-control accessible names and internal identities.
 
 - Preserve native dimensions by default when exporting supported images; downscaling requires an explicit limit. Retain the conversion-memory bound with an explicit error rather than silently resizing oversized originals.
 
