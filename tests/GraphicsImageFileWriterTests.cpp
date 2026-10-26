@@ -2,6 +2,8 @@
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/GraphicsImageScalar.h"
+#include "engine/GraphicsImagePreview.h"
+#include "engine/GraphicsImageQtAdapter.h"
 
 #include <QDir>
 #include <QFile>
@@ -76,6 +78,37 @@ class GraphicsImageFileWriterTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void snapshotImagesKeepNativePixelsUnlessScalingIsExplicit()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        for (const auto format : {QImage::Format_Grayscale8, QImage::Format_Grayscale16}) {
+            QImage source(1280, 1024, format);
+            for (int y = 0; y < source.height(); ++y) for (int x = 0; x < source.width(); ++x) {
+                if (format == QImage::Format_Grayscale16)
+                    reinterpret_cast<quint16*>(source.scanLine(y))[x] = quint16((y * 1280 + x) & 0xffff);
+                else source.scanLine(y)[x] = uchar((x + y * 17) & 0xff);
+            }
+            const auto image = graphicsImageFromQImage(source);
+            const auto original = makeGraphicsImagePreview(image, source.rect());
+            QVERIFY2(original.error.isEmpty(), qPrintable(original.error));
+            QCOMPARE(original.image.size(), source.size());
+            QCOMPARE(original.image, source);
+            const auto path = directory.filePath(format == QImage::Format_Grayscale16 ? "native16.png" : "native8.png");
+            QVERIFY(GraphicsImageFileWriter::saveImage(original.image, path).success);
+            const QImage reopened(path);
+            QCOMPARE(reopened.depth(), source.depth());
+            QCOMPARE(reopened.convertToFormat(format), source);
+            const auto scaled = makeGraphicsImagePreview(image, source.rect(), 1024);
+            QCOMPARE(scaled.image.size(), QSize(1024, 819));
+            const QRect rect(13, 17, 127, 63);
+            QCOMPARE(makeGraphicsImagePreview(image, rect).image, source.copy(rect));
+        }
+        QImage wide(3001, 64, QImage::Format_Grayscale8); wide.fill(71);
+        QCOMPARE(makeGraphicsImagePreview(graphicsImageFromQImage(wide), wide.rect()).image, wide);
+        QImage oversized(4097, 4096, QImage::Format_Grayscale8); oversized.fill(0);
+        const auto rejected = makeGraphicsImagePreview(graphicsImageFromQImage(oversized), oversized.rect());
+        QVERIFY(rejected.image.isNull()); QVERIFY(rejected.error.contains("64 MiB"));
+    }
     void advertisedImageAliasesMatchConcreteWriters()
     {
         const QRegularExpression pattern(QStringLiteral(R"(\*\.([A-Za-z0-9]+))"));

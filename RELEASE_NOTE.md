@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve native dimensions by default when exporting supported images; downscaling requires an explicit limit. Retain the conversion-memory bound with an explicit error rather than silently resizing oversized originals.
+
 - Cover every partially visible source pixel at viewport edges when zooming or panning native image tiles.
 - Keep displayed pixel labels and the previous image visible until a replacement tile is ready, including resolution changes and Fit exit. Avoid double compositing overlapping transparent tiles, and preserve RGBA/BGRA alpha during native conversion.
 - Share the minimum pixel-label cell size between tile snapshot capture and painting so their visibility thresholds stay synchronized.
