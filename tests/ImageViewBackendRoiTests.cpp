@@ -1290,13 +1290,15 @@ private slots:
         backend.resize(size);
         backend.show();
         backend.widget()->setFitMode(false);
-        backend.setImage(makeSolidRgba32(1024, 1024, 30, 60, 90));
+        // White identifies exposed background. At 64x the backend's native-tile pixel
+        // labels are drawn, and each tile replaces any caller label provider. A bright
+        // fixture keeps their contrast-selected glyphs black so they are never white.
+        backend.setImage(makeSolidRgba32(1024, 1024, 200, 220, 240));
         QTRY_VERIFY(backend.nativeTileDisplayed());
         backend.widget()->setPixelAspectRatio(aspect);
         backend.widget()->setZoomFactor(zoom);
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view != nullptr);
-        backend.widget()->setPixelValueProvider([](const QPoint&) { return QString(); });
 
         for (const QPointF center : {QPointF(500.15, 510.85), QPointF(501.85, 509.15),
                                      QPointF(0, 0), QPointF(1024, 1024)})
