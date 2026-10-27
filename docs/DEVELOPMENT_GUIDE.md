@@ -38,14 +38,6 @@ This measures viewport pan/paint, not acquisition, decoding or desktop-composito
 inputs at 102400% over 20 post-warmup apply-through-paint samples per format.
 Mono8/RGB24 must alias source storage; Mono12Packed/RGB48 must allocate at most
 one raster sample per aligned source pixel and less than 1 MiB per viewport tile.
-
-Viewport-edge coverage tests treat the white view background as exposure, so their
-fixtures must keep pixel-label glyphs non-white. From 40 logical px per cell the native
-tile path draws labels whose color follows source luminance, and each tile installs its
-own label provider over any caller provider. `nativeTileCoversPartialViewportPixels`
-therefore uses a bright fixture: with `(30,60,90)`, white 64x glyphs on native Cocoa
-hit the sampled edge points and were reported as uncovered pixels although the tile
-covered the viewport. Offscreen runs passed with the same fixture.
 The same budget covers BayerRG8 and both YCbCr422 byte layouts. Nonuniform color
 fixtures compare every tiny tile pixel with the full-frame decoder at all four
 image corners and interior pan positions; rendered viewport cell colors are also
@@ -53,6 +45,15 @@ checked away from labels/grid. Reference decoding is excluded from timing.
 The optional enforcement flag checks a 100 ms p95 responsiveness budget for this
 asynchronous path, independently of the QImage-only CPU paint budget above.
 Run both paths natively at scale factors 1 and 2; neither measures device throughput.
+
+Viewport-edge coverage tests detect exposure with a test-only sentinel view background
+that neither image fixtures nor overlays produce, not with the default white. From
+40 logical px per cell the native tile path draws pixel labels in black or white by
+source luminance, and each presented tile installs its own label provider over any
+caller provider. When `nativeTileCoversPartialViewportPixels` compared against white,
+white 64x glyphs over its dark fixture hit the sampled edge points on native Cocoa and
+were reported as exposed background although the tile covered the viewport; offscreen
+runs did not hit those points.
 
 
 Multi-config generators:

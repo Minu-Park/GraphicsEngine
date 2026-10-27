@@ -1290,15 +1290,16 @@ private slots:
         backend.resize(size);
         backend.show();
         backend.widget()->setFitMode(false);
-        // White identifies exposed background. At 64x the backend's native-tile pixel
-        // labels are drawn, and each tile replaces any caller label provider. A bright
-        // fixture keeps their contrast-selected glyphs black so they are never white.
-        backend.setImage(makeSolidRgba32(1024, 1024, 200, 220, 240));
+        // The dark fixture keeps white 64x pixel-label glyphs in view. Exposure is
+        // detected with a sentinel background that no fixture, label or grid produces.
+        backend.setImage(makeSolidRgba32(1024, 1024, 30, 60, 90));
         QTRY_VERIFY(backend.nativeTileDisplayed());
         backend.widget()->setPixelAspectRatio(aspect);
         backend.widget()->setZoomFactor(zoom);
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view != nullptr);
+        const QColor exposedBackground(255, 0, 255);
+        view->setBackgroundBrush(exposedBackground);
 
         for (const QPointF center : {QPointF(500.15, 510.85), QPointF(501.85, 509.15),
                                      QPointF(0, 0), QPointF(1024, 1024)})
@@ -1319,7 +1320,7 @@ private slots:
 
             // Render the actual view, including its clip at fractional source cells.
             QImage rendered(view->viewport()->size(), QImage::Format_RGB32);
-            rendered.fill(Qt::white);
+            rendered.fill(exposedBackground);
             QPainter painter(&rendered);
             view->render(&painter);
             painter.end();
@@ -1327,7 +1328,7 @@ private slots:
                                       QPoint(rendered.width() - 1, rendered.height() / 3),
                                       QPoint(rendered.width() / 3, 0),
                                       QPoint(rendered.width() / 3, rendered.height() - 1)})
-                QVERIFY2(rendered.pixelColor(point) != QColor(Qt::white),
+                QVERIFY2(rendered.pixelColor(point) != exposedBackground,
                          "An image-covered viewport edge must not expose the background.");
             const QString captures = qEnvironmentVariable("GE_VIEWPORT_CAPTURE_DIR");
             if (!captures.isEmpty() && center == QPointF(500.15, 510.85))
