@@ -2644,8 +2644,7 @@ RoiResult GraphicsEngine::removeRoi(const QString& pageId, const QString& id, st
 
 bool GraphicsEngine::set2DZoom(double percent)
 {
-    if (QThread::currentThread() != thread() || !std::isfinite(percent) || percent < Graphics2DViewportState::kMinimumZoomPercent
-        || percent > Graphics2DViewportState::kMaximumZoomPercent
+    if (QThread::currentThread() != thread() || !graphics2DZoomIsValid(percent)
         || !viewState().viewport2D) return false;
     m_imageBackend->widget()->setZoomFactor(percent / 100);
     return true;
@@ -2660,9 +2659,8 @@ bool GraphicsEngine::set2DFit(bool enabled)
 
 bool GraphicsEngine::adjust3DCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor)
 {
-    if (QThread::currentThread() != thread() || !std::isfinite(azimuthDegrees) || !std::isfinite(elevationDegrees)
-        || !std::isfinite(dollyFactor) || std::abs(azimuthDegrees) > 360 || std::abs(elevationDegrees) > 360
-        || dollyFactor < 0.01 || dollyFactor > 100) return false;
+    if (QThread::currentThread() != thread() || !graphicsCameraRotationIsValid(azimuthDegrees, elevationDegrees)
+        || !graphicsCameraDollyFactorIsValid(dollyFactor)) return false;
     const auto camera = viewState().camera3D;
     if (!camera || !graphicsCameraDollyIsValid(*camera, dollyFactor)) return false;
     m_vtkBackend->adjustCamera(azimuthDegrees, elevationDegrees, dollyFactor);
@@ -2693,7 +2691,7 @@ bool GraphicsEngine::setActive2DSource(const QString& pageId)
 
 bool GraphicsEngine::setSourceLayout(const GraphicsSourceLayout layout)
 {
-    if (QThread::currentThread() != thread() || (layout != GraphicsSourceLayout::Grid && layout != GraphicsSourceLayout::Tabs)
+    if (QThread::currentThread() != thread() || !graphicsSourceLayoutIsValid(layout)
         || !viewState().sourceLayoutAvailable) return false;
     m_imageBackend->setSourceLayout(layout);
     return true;
@@ -2747,6 +2745,11 @@ void GraphicsEngine::setRangeDisplayOptions(const RangeImageDisplayOptions& opti
 void GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const RangeImageDisplayOptions& range,
                                    const SurfaceRenderOptions& surface, const PointCloudRenderOptions& cloud)
 {
+    if (!graphicsDisplayOptionsAreValid(display) || !graphicsSurfaceAppearanceIsValid(surface)
+        || !graphicsPointCloudAppearanceIsValid(cloud)) {
+        qWarning("GraphicsEngine rejected invalid display/render settings.");
+        return;
+    }
     const auto oldDisplay = m_displayOptions;
     const auto oldRange = rangeDisplayOptions();
     const auto oldSurface = surfaceRenderOptions();
@@ -4129,7 +4132,7 @@ void GraphicsEngine::refreshLiveAnalysisForSource(const QString& sourceId)
 void GraphicsEngine::setLiveAnalysisMaxHz(int maxHz)
 {
     Q_ASSERT(QThread::currentThread() == thread());
-    m_liveAnalysisMaxHz = std::clamp(maxHz, 0, 1000);
+    m_liveAnalysisMaxHz = std::clamp(maxHz, GraphicsLiveAnalysisLimits::kMinimumHz, GraphicsLiveAnalysisLimits::kMaximumHz);
 }
 
 void GraphicsEngine::flushLiveAnalysis()

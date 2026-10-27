@@ -116,8 +116,10 @@ public:
     /** Shows a mesh; invalid input emits a warning and preserves the current scene. */
     void setSurfaceMesh(const SurfaceMeshData& mesh);
     void setSurfaceMesh(SurfaceMeshData&& mesh);
+    /** @brief Applies surface appearance; invalid contract values preserve current options. */
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
+    /** @brief Applies point appearance; invalid contract values preserve current options. */
     void setPointCloudRenderOptions(const PointCloudRenderOptions& options);
     [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept;
 

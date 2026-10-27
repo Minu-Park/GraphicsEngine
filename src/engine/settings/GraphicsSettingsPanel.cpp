@@ -135,7 +135,7 @@ struct RenderingPage
 QDoubleSpinBox* createScalarSpinBox(QWidget* parent)
 {
     auto* spinBox = new QDoubleSpinBox(parent);
-    spinBox->setRange(-1.0e12, 1.0e12);
+    spinBox->setRange(RainbowRange::kMinimumBound, RainbowRange::kMaximumBound);
     spinBox->setDecimals(3);
     spinBox->setSingleStep(0.1);
     spinBox->setMinimumWidth(112);
@@ -145,7 +145,7 @@ QDoubleSpinBox* createScalarSpinBox(QWidget* parent)
 QDoubleSpinBox* createUnitSpinBox(QWidget* parent)
 {
     auto* spinBox = new QDoubleSpinBox(parent);
-    spinBox->setRange(0.0, 1.0);
+    spinBox->setRange(GraphicsOpacity::kMinimum, GraphicsOpacity::kMaximum);
     spinBox->setDecimals(3);
     spinBox->setSingleStep(0.05);
     spinBox->setMinimumWidth(112);
@@ -434,7 +434,7 @@ QWidget* GraphicsSettingsPanel::createColorPage(QWidget* parent)
     m_imageScalarAuto=new QCheckBox(tr("Automatic finite range"),scalarSection);
     m_imageScalarAuto->setObjectName(QStringLiteral("GraphicsSettingsImageScalarAuto"));
     m_imageScalarMin=createScalarSpinBox(scalarSection); m_imageScalarMax=createScalarSpinBox(scalarSection);
-    m_imageScalarMin->setRange(-1e38,1e38); m_imageScalarMax->setRange(-1e38,1e38);
+    m_imageScalarMin->setRange(GraphicsDisplayOptions::kMinimumScalarEditorValue, GraphicsDisplayOptions::kMaximumScalarEditorValue); m_imageScalarMax->setRange(GraphicsDisplayOptions::kMinimumScalarEditorValue, GraphicsDisplayOptions::kMaximumScalarEditorValue);
     m_imageScalarMin->setObjectName(QStringLiteral("GraphicsSettingsImageScalarMinimum"));
     m_imageScalarMax->setObjectName(QStringLiteral("GraphicsSettingsImageScalarMaximum"));
     scalarForm->addRow(m_imageScalarAuto); scalarForm->addRow(tr("Minimum"),m_imageScalarMin); scalarForm->addRow(tr("Maximum"),m_imageScalarMax);
@@ -710,7 +710,7 @@ QWidget* GraphicsSettingsPanel::createPointCloudPage(QWidget* parent)
         parent, QStringLiteral("GraphicsSettingsPointCloud"), tr("Point cloud rendering"));
     m_pointSize = createScalarSpinBox(rendering);
     m_pointSize->setObjectName(QStringLiteral("GraphicsSettingsPointCloudPointSize"));
-    m_pointSize->setRange(1.0, 100.0);
+    m_pointSize->setRange(PointCloudAppearance::kMinimumPointSize, PointCloudAppearance::kMaximumPointSize);
     m_pointSize->setValue(m_pointCloudOptions.pointSize);
     form->addRow(tr("Point size"), m_pointSize);
     m_pointOpacity = createUnitSpinBox(rendering);

@@ -110,6 +110,58 @@ private:
     }
 
 private slots:
+    void appearanceContractsRejectBeforeMutation()
+    {
+        VtkViewWidget widget;
+        SurfaceRenderOptions surface; surface.opacity = 0; surface.edgeColor = {0, 1, 0.5};
+        widget.setSurfaceRenderOptions(surface);
+        QVERIFY(widget.surfaceRenderOptions() == surface);
+        auto invalidSurface = surface; invalidSurface.edgeColor[0] = 1.01;
+        widget.setSurfaceRenderOptions(invalidSurface);
+        QVERIFY(widget.surfaceRenderOptions() == surface);
+        invalidSurface = surface; invalidSurface.opacity = std::numeric_limits<double>::quiet_NaN();
+        widget.setSurfaceRenderOptions(invalidSurface);
+        QVERIFY(widget.surfaceRenderOptions() == surface);
+        PointCloudRenderOptions points; points.pointSize = 100;
+        widget.setPointCloudRenderOptions(points);
+        QVERIFY(widget.pointCloudRenderOptions() == points);
+        for (double size : {0.999, 100.001, std::numeric_limits<double>::quiet_NaN()}) {
+            auto invalidPoints = points; invalidPoints.pointSize = size;
+            widget.setPointCloudRenderOptions(invalidPoints);
+            QVERIFY(widget.pointCloudRenderOptions() == points);
+        }
+    }
+
+    void cameraAdjustmentLimitsRejectBeforeMutation()
+    {
+        VtkViewWidget widget;
+        widget.setPointCloud(makePointCloud());
+        const auto initial = widget.cameraState();
+        QVERIFY(initial);
+        for (double invalid : {-361.0, 361.0, std::numeric_limits<double>::quiet_NaN(),
+                               std::numeric_limits<double>::infinity()}) {
+            widget.rotateCamera(invalid, 0);
+            QCOMPARE(widget.cameraState()->position, initial->position);
+            widget.rotateCamera(0, invalid);
+            QCOMPARE(widget.cameraState()->position, initial->position);
+            QCOMPARE(widget.cameraState()->viewUp, initial->viewUp);
+        }
+        for (double invalid : {0.009, 100.001, std::numeric_limits<double>::quiet_NaN(),
+                               std::numeric_limits<double>::infinity()}) {
+            widget.zoomCamera(invalid);
+            QCOMPARE(widget.cameraState()->position, initial->position);
+            QCOMPARE(widget.cameraState()->parallelScale, initial->parallelScale);
+        }
+        for (double factor : {0.01, 100.0}) {
+            QVERIFY(widget.setCameraState(*initial));
+            widget.zoomCamera(factor);
+            const auto after = widget.cameraState();
+            QVERIFY(after);
+            QVERIFY(graphicsCameraStateIsValid(*after));
+            QVERIFY(after->position != initial->position);
+        }
+    }
+
     void constGeometrySettersKeepIndependentSnapshots()
     {
         VtkViewWidget widget;

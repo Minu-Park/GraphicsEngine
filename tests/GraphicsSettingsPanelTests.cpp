@@ -34,6 +34,23 @@ private slots:
 #endif
     }
 
+    void settingsEditorsExposeSupportedContractBounds()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        const auto verify = [&](const char* name, double minimum, double maximum) {
+            const auto* spin = panel.findChild<QDoubleSpinBox*>(name);
+            QVERIFY(spin);
+            QCOMPARE(spin->minimum(), minimum); QCOMPARE(spin->maximum(), maximum);
+        };
+        verify("GraphicsSettingsRainbowRangeMinimum", -1e12, 1e12);
+        verify("GraphicsSettingsRainbowRangeMaximum", -1e12, 1e12);
+        verify("GraphicsSettingsSurfaceOpacity", 0, 1);
+        verify("GraphicsSettingsPointCloudOpacity", 0, 1);
+        verify("GraphicsSettingsPointCloudPointSize", 1, 100);
+        verify("GraphicsSettingsImageScalarMinimum", -1e38, 1e38);
+        verify("GraphicsSettingsImageScalarMaximum", -1e38, 1e38);
+    }
+
     void allSectionsShareLayoutRoles()
     {
         GraphicsSettingsPanel panel({}, {}, {}, {});

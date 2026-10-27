@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cmath>
+
 /**
  * @brief Numeric domain used by a Rainbow manual range.
  *
@@ -18,9 +20,21 @@ enum class RainbowRangeKey
 
 struct RainbowRange
 {
+    /** Supported manual display-bound envelope; ordering is preserved for reversed ramps. */
+    static constexpr double kMinimumBound = -1.0e12;
+    static constexpr double kMaximumBound = 1.0e12;
     double minimum = 0.0;
     double maximum = 1.0;
 };
+
+/** @brief Validates manual display bounds without normalizing their order. */
+[[nodiscard]] inline bool graphicsRainbowRangeIsValid(const RainbowRange& range) noexcept
+{
+    const auto valid = [](double value) {
+        return std::isfinite(value) && value >= RainbowRange::kMinimumBound && value <= RainbowRange::kMaximumBound;
+    };
+    return valid(range.minimum) && valid(range.maximum);
+}
 
 struct RainbowRangeSet
 {

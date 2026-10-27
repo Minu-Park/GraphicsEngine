@@ -16,6 +16,50 @@
 
 int main()
 {
+    // Limits must accept inclusive boundaries and reject the nearest outside values/non-finite inputs.
+    for (double value : {5.0, 6400.0, 102400.0}) assert(graphics2DZoomIsValid(value));
+    for (double value : {std::nextafter(5.0, 0.0), std::nextafter(102400.0, INFINITY), double(NAN), double(INFINITY)})
+        assert(!graphics2DZoomIsValid(value));
+    for (double angle : {-360.0, 0.0, 360.0}) {
+        assert(graphicsCameraRotationIsValid(angle, angle));
+        assert(graphicsCameraRotationIsValid(angle, -angle));
+    }
+    for (double angle : {std::nextafter(360.0, INFINITY), -361.0, double(NAN), double(INFINITY)}) {
+        assert(!graphicsCameraRotationIsValid(angle, 0));
+        assert(!graphicsCameraRotationIsValid(0, angle));
+    }
+    for (double factor : {0.01, 1.0, 100.0}) assert(graphicsCameraDollyFactorIsValid(factor));
+    for (double factor : {std::nextafter(0.01, 0.0), std::nextafter(100.0, INFINITY), double(NAN), double(INFINITY)})
+        assert(!graphicsCameraDollyFactorIsValid(factor));
+
+    assert(graphicsDisplayOptionsAreValid({}));
+    GraphicsDisplayOptions display;
+    display.rainbowManualRanges.height = {1e12, -1e12};
+    assert(graphicsDisplayOptionsAreValid(display)); // Reversed Rainbow ramps remain supported.
+    display.rainbowManualRanges.height.minimum = std::nextafter(1e12, INFINITY);
+    assert(!graphicsDisplayOptionsAreValid(display));
+    display = {}; display.imageScalarAutoRange = false; display.imageScalarMinimum = 2; display.imageScalarMaximum = 1;
+    assert(!graphicsDisplayOptionsAreValid(display));
+    assert(graphicsSurfaceAppearanceIsValid({}));
+    SurfaceAppearance surfaceAppearance;
+    surfaceAppearance.edgeColor = {0, 1, 0.5}; surfaceAppearance.opacity = 0;
+    assert(graphicsSurfaceAppearanceIsValid(surfaceAppearance));
+    surfaceAppearance.edgeColor[0] = -0.001;
+    assert(!graphicsSurfaceAppearanceIsValid(surfaceAppearance));
+    for (double size : {1.0, 100.0}) {
+        PointCloudAppearance points; points.pointSize = size;
+        assert(graphicsPointCloudAppearanceIsValid(points));
+    }
+    for (double size : {0.999, 100.001, double(NAN), double(INFINITY)}) {
+        PointCloudAppearance points; points.pointSize = size;
+        assert(!graphicsPointCloudAppearanceIsValid(points));
+    }
+    ImageColorView mono; mono.model = ColorLayerModel::Mono;
+    auto window = mono; window.monoShift = 8;
+    assert(graphicsImageColorViewIsValidFor(window, mono));
+    window.monoShift = 9;
+    assert(!graphicsImageColorViewIsValidFor(window, mono));
+
     GraphicsFrame frame;
     RangeFrame range;
     PointCloudData cloud;
