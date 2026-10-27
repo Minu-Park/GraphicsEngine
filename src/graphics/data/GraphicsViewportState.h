@@ -8,6 +8,10 @@
 /** @brief Copies a populated 2D viewport in logical source pixels; no image storage is retained. */
 struct Graphics2DViewportState
 {
+    /** Inclusive manual zoom limits shared by presentation and consumer commands. */
+    static constexpr double kMinimumZoomPercent = 5.0;
+    static constexpr double kMaximumZoomPercent = 102400.0;
+
     bool fit = false;
     double zoomPercent = 0;
     int x = 0, y = 0, width = 0, height = 0;

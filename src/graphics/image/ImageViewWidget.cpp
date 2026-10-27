@@ -35,8 +35,8 @@
 
 namespace
 {
-constexpr qreal kMinZoomFactor = 0.05;
-constexpr qreal kMaxZoomFactor = 64.0;
+constexpr qreal kMinZoomFactor = Graphics2DViewportState::kMinimumZoomPercent / 100.0;
+constexpr qreal kMaxZoomFactor = Graphics2DViewportState::kMaximumZoomPercent / 100.0;
 constexpr qreal kSceneEdgeEpsilon = 0.01;
 constexpr qint64 kHoverUpdateIntervalMs = 100;
 
