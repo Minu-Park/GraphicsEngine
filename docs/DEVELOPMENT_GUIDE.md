@@ -47,7 +47,9 @@ asynchronous path, independently of the QImage-only CPU paint budget above.
 Run both paths natively at scale factors 1 and 2; neither measures device throughput.
 
 Viewport-edge coverage tests detect exposure with a test-only sentinel view background
-that neither image fixtures nor overlays produce, not with the default white. From
+that neither image fixtures nor overlays produce, not with the default white. A positive
+control renders the same view with all scene items hidden and requires the sentinel at
+the sampled points, so a later widget background change cannot make the check vacuous. From
 40 logical px per cell the native tile path draws pixel labels in black or white by
 source luminance, and each presented tile installs its own label provider over any
 caller provider. When `nativeTileCoversPartialViewportPixels` compared against white,
