@@ -38,6 +38,14 @@ This measures viewport pan/paint, not acquisition, decoding or desktop-composito
 inputs at 102400% over 20 post-warmup apply-through-paint samples per format.
 Mono8/RGB24 must alias source storage; Mono12Packed/RGB48 must allocate at most
 one raster sample per aligned source pixel and less than 1 MiB per viewport tile.
+
+Viewport-edge coverage tests treat the white view background as exposure, so their
+fixtures must keep pixel-label glyphs non-white. From 40 logical px per cell the native
+tile path draws labels whose color follows source luminance, and each tile installs its
+own label provider over any caller provider. `nativeTileCoversPartialViewportPixels`
+therefore uses a bright fixture: with `(30,60,90)`, white 64x glyphs on native Cocoa
+hit the sampled edge points and were reported as uncovered pixels although the tile
+covered the viewport. Offscreen runs passed with the same fixture.
 The same budget covers BayerRG8 and both YCbCr422 byte layouts. Nonuniform color
 fixtures compare every tiny tile pixel with the full-frame decoder at all four
 image corners and interior pan positions; rendered viewport cell colors are also
