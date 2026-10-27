@@ -353,7 +353,9 @@ void ImageViewBackend::requestNativeTile(
     NativeTileScheduler::Request request;
     request.source = *m_nativeSourceImage;
     request.sourceRect = normalizedNativeTileRect(request.source, sourceRect);
-    request.presentationSize = presentationSize;
+    // Convert at most one output sample per aligned source pixel. Qt enlarges
+    // the raster with nearest sampling; viewport zoom/DPR must not multiply tile storage.
+    request.presentationSize = presentationSize.boundedTo(request.sourceRect.size());
     request.colorView = m_colorView;
     request.colorView.scalarAutoRange=m_scalarWindow.scalarAutoRange;
     request.colorView.scalarMinimum=m_scalarWindow.scalarMinimum;

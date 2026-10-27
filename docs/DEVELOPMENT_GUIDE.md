@@ -34,6 +34,14 @@ and `pixelOverlay4kPanPaintBudget` natively at both scale factors. The latter re
 120 post-warmup 4096x4096 viewport pan/paint samples at 400%, 1600%, 6400% and 102400%;
 `GE_PIXEL_OVERLAY_ENFORCE_PAINT_BUDGET=1` checks p95 against a 60 Hz CPU budget.
 This measures viewport pan/paint, not acquisition, decoding or desktop-compositor completion.
+`nativeMaximumZoomRasterBudget` separately measures 4K native `GraphicsImage`
+inputs at 102400% over 20 post-warmup apply-through-paint samples per format.
+Mono8/RGB24 must alias source storage; Mono12Packed/RGB48 must allocate at most
+one raster sample per aligned source pixel and less than 1 MiB per viewport tile.
+The optional enforcement flag checks a 100 ms p95 responsiveness budget for this
+asynchronous path, independently of the QImage-only CPU paint budget above.
+Run both paths natively at scale factors 1 and 2; neither measures device throughput.
+
 
 Multi-config generators:
 

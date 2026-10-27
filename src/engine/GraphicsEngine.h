@@ -441,8 +441,8 @@ private:
     void requestDisplayRefresh(bool reconcile, bool chrome);
     /** @brief Applies merged work and publishes coherent mode notifications. */
     void flushDisplayUpdate();
-    /** @brief Applies one settings snapshot and synchronizes controls once. */
-    void applySettings(const GraphicsDisplayOptions& display, const RangeImageDisplayOptions& range,
+    /** @brief Applies one valid settings snapshot; returns false on rejection before mutation. */
+    bool applySettings(const GraphicsDisplayOptions& display, const RangeImageDisplayOptions& range,
                        const SurfaceRenderOptions& surface, const PointCloudRenderOptions& cloud);
     void updatePresentationQueueStatsLocked();
 

@@ -204,25 +204,38 @@ struct GraphicsDisplayOptions
     RainbowRangeSet rainbowManualRanges;
 };
 
-/** @brief Validates display values while preserving disabled and reversed Rainbow preferences. */
+/** @brief Returns the first invalid public display field, or null for valid settings. */
+[[nodiscard]] inline const char* graphicsDisplayOptionsInvalidField(const GraphicsDisplayOptions& options) noexcept
+{
+    if (!std::isfinite(options.imageScalarMinimum)) return "imageScalarMinimum";
+    if (!std::isfinite(options.imageScalarMaximum)
+        || (!options.imageScalarAutoRange && options.imageScalarMinimum >= options.imageScalarMaximum)) return "imageScalarMaximum";
+    const auto unit = options.lengthDisplayUnit;
+    if (unit != GraphicsLengthDisplayUnit::Automatic && unit != GraphicsLengthDisplayUnit::Millimeter
+        && unit != GraphicsLengthDisplayUnit::Micrometer && unit != GraphicsLengthDisplayUnit::Nanometer) return "lengthUnit";
+    const auto color = options.colorOptions.colorMode;
+    if (color != ColorMode::Automatic && color != ColorMode::Original && color != ColorMode::Rainbow) return "colorMode";
+    const auto source = options.colorOptions.scalarSource;
+    if (source != ScalarFieldSource::Height && source != ScalarFieldSource::Scalar
+        && source != ScalarFieldSource::Intensity && source != ScalarFieldSource::Confidence) return "scalarSource";
+    if (options.rainbowRangeMode != GraphicsDisplayOptions::RainbowRangeMode::Automatic
+        && options.rainbowRangeMode != GraphicsDisplayOptions::RainbowRangeMode::Manual) return "rainbowMode";
+    const auto& ranges = options.rainbowManualRanges;
+    if (!graphicsRainbowBoundIsValid(ranges.height.minimum)) return "rainbowRanges.height.minimum";
+    if (!graphicsRainbowBoundIsValid(ranges.height.maximum)) return "rainbowRanges.height.maximum";
+    if (!graphicsRainbowBoundIsValid(ranges.scalar.minimum)) return "rainbowRanges.scalar.minimum";
+    if (!graphicsRainbowBoundIsValid(ranges.scalar.maximum)) return "rainbowRanges.scalar.maximum";
+    if (!graphicsRainbowBoundIsValid(ranges.intensity.minimum)) return "rainbowRanges.intensity.minimum";
+    if (!graphicsRainbowBoundIsValid(ranges.intensity.maximum)) return "rainbowRanges.intensity.maximum";
+    if (!graphicsRainbowBoundIsValid(ranges.confidence.minimum)) return "rainbowRanges.confidence.minimum";
+    if (!graphicsRainbowBoundIsValid(ranges.confidence.maximum)) return "rainbowRanges.confidence.maximum";
+    return nullptr;
+}
+
+/** @brief Validates display settings through the field-diagnostic authority. */
 [[nodiscard]] inline bool graphicsDisplayOptionsAreValid(const GraphicsDisplayOptions& options) noexcept
 {
-    const auto unit = options.lengthDisplayUnit;
-    const auto color = options.colorOptions.colorMode;
-    const auto source = options.colorOptions.scalarSource;
-    return std::isfinite(options.imageScalarMinimum) && std::isfinite(options.imageScalarMaximum)
-        && (options.imageScalarAutoRange || options.imageScalarMinimum < options.imageScalarMaximum)
-        && (unit == GraphicsLengthDisplayUnit::Automatic || unit == GraphicsLengthDisplayUnit::Millimeter
-            || unit == GraphicsLengthDisplayUnit::Micrometer || unit == GraphicsLengthDisplayUnit::Nanometer)
-        && (color == ColorMode::Automatic || color == ColorMode::Original || color == ColorMode::Rainbow)
-        && (source == ScalarFieldSource::Height || source == ScalarFieldSource::Scalar
-            || source == ScalarFieldSource::Intensity || source == ScalarFieldSource::Confidence)
-        && (options.rainbowRangeMode == GraphicsDisplayOptions::RainbowRangeMode::Automatic
-            || options.rainbowRangeMode == GraphicsDisplayOptions::RainbowRangeMode::Manual)
-        && graphicsRainbowRangeIsValid(options.rainbowManualRanges.height)
-        && graphicsRainbowRangeIsValid(options.rainbowManualRanges.scalar)
-        && graphicsRainbowRangeIsValid(options.rainbowManualRanges.intensity)
-        && graphicsRainbowRangeIsValid(options.rainbowManualRanges.confidence);
+    return graphicsDisplayOptionsInvalidField(options) == nullptr;
 }
 
 /** Existing optional adaptive refresh cap; zero leaves cadence adaptive. */

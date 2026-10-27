@@ -27,13 +27,16 @@ struct RainbowRange
     double maximum = 1.0;
 };
 
+/** @brief Validates one manual bound without imposing an ordering on the ramp. */
+[[nodiscard]] inline bool graphicsRainbowBoundIsValid(double value) noexcept
+{
+    return std::isfinite(value) && value >= RainbowRange::kMinimumBound && value <= RainbowRange::kMaximumBound;
+}
+
 /** @brief Validates manual display bounds without normalizing their order. */
 [[nodiscard]] inline bool graphicsRainbowRangeIsValid(const RainbowRange& range) noexcept
 {
-    const auto valid = [](double value) {
-        return std::isfinite(value) && value >= RainbowRange::kMinimumBound && value <= RainbowRange::kMaximumBound;
-    };
-    return valid(range.minimum) && valid(range.maximum);
+    return graphicsRainbowBoundIsValid(range.minimum) && graphicsRainbowBoundIsValid(range.maximum);
 }
 
 struct RainbowRangeSet

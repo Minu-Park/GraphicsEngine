@@ -298,8 +298,8 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
                    const PointCloudRenderOptions& pointCloudOptions)
             {
                 const GraphicsDisplayOptions appliedDisplayOptions = displayOptions;
-                applySettings(displayOptions, rangeOptions, surfaceOptions, pointCloudOptions);
-                emit displayOptionsApplied(appliedDisplayOptions);
+                if (applySettings(displayOptions, rangeOptions, surfaceOptions, pointCloudOptions))
+                    emit displayOptionsApplied(appliedDisplayOptions);
             });
 
     connect(m_settingsPanel, &GraphicsSettingsPanel::presentationStatsResetRequested, this, [this]()
@@ -2742,13 +2742,20 @@ void GraphicsEngine::setRangeDisplayOptions(const RangeImageDisplayOptions& opti
     applySettings(displayWithMapping(m_displayOptions, options), options, surfaceRenderOptions(), pointCloudRenderOptions());
 }
 
-void GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const RangeImageDisplayOptions& range,
+bool GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const RangeImageDisplayOptions& range,
                                    const SurfaceRenderOptions& surface, const PointCloudRenderOptions& cloud)
 {
-    if (!graphicsDisplayOptionsAreValid(display) || !graphicsSurfaceAppearanceIsValid(surface)
-        || !graphicsPointCloudAppearanceIsValid(cloud)) {
-        qWarning("GraphicsEngine rejected invalid display/render settings.");
-        return;
+    if (const char* field = graphicsDisplayOptionsInvalidField(display)) {
+        qWarning("GraphicsEngine rejected invalid display setting: %s.", field);
+        return false;
+    }
+    if (const char* field = graphicsSurfaceAppearanceInvalidField(surface)) {
+        qWarning("GraphicsEngine rejected invalid surface setting: %s.", field);
+        return false;
+    }
+    if (const char* field = graphicsPointCloudAppearanceInvalidField(cloud)) {
+        qWarning("GraphicsEngine rejected invalid point-cloud setting: %s.", field);
+        return false;
     }
     const auto oldDisplay = m_displayOptions;
     const auto oldRange = rangeDisplayOptions();
@@ -2786,6 +2793,7 @@ void GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const 
         m_settingsPanel->setOptions(m_displayOptions, rangeDisplayOptions(), surfaceRenderOptions(), pointCloudRenderOptions());
         refreshStatusBar();
     }
+    return true;
 }
 
 RangeImageDisplayOptions GraphicsEngine::rangeDisplayOptions() const noexcept
