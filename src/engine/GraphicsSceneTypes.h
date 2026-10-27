@@ -43,6 +43,13 @@ enum class GraphicsSourceLayout
     Tabs
 };
 
+/** @brief Validates the declared source arrangements shared by GUI and consumer commands. */
+[[nodiscard]] inline bool graphicsSourceLayoutIsValid(GraphicsSourceLayout layout) noexcept
+{
+    return layout == GraphicsSourceLayout::Grid || layout == GraphicsSourceLayout::Tabs;
+}
+
+
 /**
  * @brief RangeFrame field shown by the 2D range view and used as its value source.
  *
@@ -98,6 +105,32 @@ struct ImageColorView
     double scalarMaximum = 1.0;
 };
 
+/** @brief Reports declared image color models without depending on enum ordinals. */
+[[nodiscard]] inline bool graphicsColorLayerModelIsValid(ColorLayerModel model) noexcept
+{
+    switch (model) {
+    case ColorLayerModel::Source: case ColorLayerModel::RGB: case ColorLayerModel::CMYK:
+    case ColorLayerModel::HSL: case ColorLayerModel::HSV: case ColorLayerModel::YUV:
+    case ColorLayerModel::Grayscale: case ColorLayerModel::Alpha: case ColorLayerModel::Mono: return true;
+    }
+    return false;
+}
+
+/** @brief Validates a channel/Mono change against the active source's declared color controls. */
+[[nodiscard]] inline bool graphicsImageColorViewIsValidFor(const ImageColorView& requested, const ImageColorView& current) noexcept
+{
+    if (!graphicsColorLayerModelIsValid(requested.model) || requested.model != current.model) return false;
+    if (requested.model == ColorLayerModel::Mono)
+        return requested.mask == current.mask && requested.monoSourceBits == current.monoSourceBits
+            && requested.monoWindowBits >= 1 && requested.monoWindowBits <= std::min<unsigned>(8, current.monoSourceBits)
+            && requested.monoShift <= current.monoSourceBits - requested.monoWindowBits;
+    const unsigned allowed = requested.model == ColorLayerModel::CMYK ? 15 :
+        (requested.model == ColorLayerModel::Grayscale || requested.model == ColorLayerModel::Alpha ? 1 : 7);
+    return requested.mask && !(requested.mask & ~allowed) && requested.monoSourceBits == current.monoSourceBits
+        && requested.monoWindowBits == current.monoWindowBits && requested.monoShift == current.monoShift;
+}
+
+
 /** @brief Transient active-resource references derived from the accepted frame. */
 struct GraphicsFrameView
 {
@@ -146,6 +179,9 @@ struct GraphicsFrameView
  */
 struct GraphicsDisplayOptions
 {
+    /** Editor envelope only; canonical scalar windows accept any finite increasing endpoints. */
+    static constexpr double kMinimumScalarEditorValue = -1.0e38;
+    static constexpr double kMaximumScalarEditorValue = 1.0e38;
     bool fitOnUpdate = false;
     /** Pace 2D payload application to the monitor refresh rate; disabling does not change ingress or vsync. */
     bool limitToMonitorRefresh = true;
@@ -167,6 +203,34 @@ struct GraphicsDisplayOptions
     bool rainbowRangeFirstFrame = false;
     RainbowRangeSet rainbowManualRanges;
 };
+
+/** @brief Validates display values while preserving disabled and reversed Rainbow preferences. */
+[[nodiscard]] inline bool graphicsDisplayOptionsAreValid(const GraphicsDisplayOptions& options) noexcept
+{
+    const auto unit = options.lengthDisplayUnit;
+    const auto color = options.colorOptions.colorMode;
+    const auto source = options.colorOptions.scalarSource;
+    return std::isfinite(options.imageScalarMinimum) && std::isfinite(options.imageScalarMaximum)
+        && (options.imageScalarAutoRange || options.imageScalarMinimum < options.imageScalarMaximum)
+        && (unit == GraphicsLengthDisplayUnit::Automatic || unit == GraphicsLengthDisplayUnit::Millimeter
+            || unit == GraphicsLengthDisplayUnit::Micrometer || unit == GraphicsLengthDisplayUnit::Nanometer)
+        && (color == ColorMode::Automatic || color == ColorMode::Original || color == ColorMode::Rainbow)
+        && (source == ScalarFieldSource::Height || source == ScalarFieldSource::Scalar
+            || source == ScalarFieldSource::Intensity || source == ScalarFieldSource::Confidence)
+        && (options.rainbowRangeMode == GraphicsDisplayOptions::RainbowRangeMode::Automatic
+            || options.rainbowRangeMode == GraphicsDisplayOptions::RainbowRangeMode::Manual)
+        && graphicsRainbowRangeIsValid(options.rainbowManualRanges.height)
+        && graphicsRainbowRangeIsValid(options.rainbowManualRanges.scalar)
+        && graphicsRainbowRangeIsValid(options.rainbowManualRanges.intensity)
+        && graphicsRainbowRangeIsValid(options.rainbowManualRanges.confidence);
+}
+
+/** Existing optional adaptive refresh cap; zero leaves cadence adaptive. */
+namespace GraphicsLiveAnalysisLimits
+{
+inline constexpr int kMinimumHz = 0;
+inline constexpr int kMaximumHz = 1000;
+}
 
 /** @brief Compares display configuration independently of source/frame state. */
 [[nodiscard]] inline bool operator==(const GraphicsDisplayOptions& a, const GraphicsDisplayOptions& b) noexcept

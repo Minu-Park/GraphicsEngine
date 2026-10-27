@@ -209,8 +209,10 @@ public:
      * presentation has returned. The callback is delivered on the GUI thread.
      */
     void whenPresentationFinished(std::function<void()> completion);
+    /** @brief Applies contract-valid surface settings; invalid values preserve current settings. */
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] SurfaceRenderOptions surfaceRenderOptions() const noexcept;
+    /** @brief Applies contract-valid point settings; invalid values preserve current settings. */
     void setPointCloudRenderOptions(const PointCloudRenderOptions& options);
     [[nodiscard]] PointCloudRenderOptions pointCloudRenderOptions() const noexcept;
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
@@ -236,7 +238,7 @@ public:
      * @brief Applies the view options shared by the 2D and 3D displays.
      *
      * @param options Fit-on-update, 2D monitor-refresh pacing, length display unit, and the shared
-     *        Rainbow color-range settings.
+     *        Rainbow color-range settings. Invalid contract values preserve current settings.
      */
     void setDisplayOptions(const GraphicsDisplayOptions& options);
     /** Returns current display settings on the GUI thread; the reference lives with this engine. */

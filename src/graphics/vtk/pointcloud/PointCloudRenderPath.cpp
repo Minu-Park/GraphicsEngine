@@ -300,7 +300,7 @@ void PointCloudRenderPath::applyActorOptions()
 
     auto* property = m_actor->GetProperty();
     property->SetRepresentationToPoints();
-    property->SetPointSize(std::max(1.0, m_renderOptions.pointSize));
+    property->SetPointSize(std::max(PointCloudAppearance::kMinimumPointSize, m_renderOptions.pointSize));
     property->SetOpacity(clampUnit(m_renderOptions.opacity));
     property->SetRenderPointsAsSpheres(m_renderOptions.renderPointsAsSpheres);
     if (m_renderOptions.lighting)

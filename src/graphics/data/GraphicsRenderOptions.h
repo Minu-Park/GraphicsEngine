@@ -56,6 +56,9 @@ using RangeImageScalarRangeMode = ScalarRangeMode;
  */
 struct GraphicsColorOptions
 {
+    /** Normalized RGB components used by render appearance. */
+    static constexpr double kMinimumRgbComponent = 0.0;
+    static constexpr double kMaximumRgbComponent = 1.0;
     ColorMode colorMode = ColorMode::Automatic;
     ScalarFieldSource scalarSource = ScalarFieldSource::Height;
 };
@@ -202,6 +205,27 @@ enum class SurfaceShadingMode
     Phong
 };
 
+/** Shared normalized opacity contract, independent of scalar/color data ranges. */
+namespace GraphicsOpacity
+{
+inline constexpr double kMinimum = 0.0;
+inline constexpr double kMaximum = 1.0;
+/** @brief Validates an opacity before applying render appearance. */
+[[nodiscard]] inline bool isValid(double value) noexcept
+{
+    return std::isfinite(value) && value >= kMinimum && value <= kMaximum;
+}
+}
+
+/** @brief Validates normalized RGB appearance independently of opacity. */
+[[nodiscard]] inline bool graphicsRgbIsValid(const std::array<double, 3>& rgb) noexcept
+{
+    return std::all_of(rgb.begin(), rgb.end(), [](double value) {
+        return std::isfinite(value) && value >= GraphicsColorOptions::kMinimumRgbComponent
+            && value <= GraphicsColorOptions::kMaximumRgbComponent;
+    });
+}
+
 /** @brief Stores surface geometry/style independently of shared color mapping. */
 struct SurfaceAppearance
 {
@@ -219,6 +243,9 @@ struct SurfaceRenderOptions : ColorMappingSettings, SurfaceAppearance {};
 /** @brief Stores point appearance independently of shared color mapping. */
 struct PointCloudAppearance
 {
+    /** Supported point-size envelope shared by editors and render commands. */
+    static constexpr double kMinimumPointSize = 1.0;
+    static constexpr double kMaximumPointSize = 100.0;
     double pointSize = 1.0;
     double opacity = 1.0;
     bool renderPointsAsSpheres = false;
@@ -232,6 +259,21 @@ struct PointCloudAppearance
      */
     bool recenterCoordinates = false;
 };
+
+/** @brief Validates surface appearance without changing shared scalar/color mapping. */
+[[nodiscard]] inline bool graphicsSurfaceAppearanceIsValid(const SurfaceAppearance& options) noexcept
+{
+    return (options.shadingMode == SurfaceShadingMode::Flat || options.shadingMode == SurfaceShadingMode::Gouraud
+        || options.shadingMode == SurfaceShadingMode::Phong) && GraphicsOpacity::isValid(options.opacity)
+        && graphicsRgbIsValid(options.edgeColor);
+}
+
+/** @brief Validates point appearance without changing shared scalar/color mapping. */
+[[nodiscard]] inline bool graphicsPointCloudAppearanceIsValid(const PointCloudAppearance& options) noexcept
+{
+    return std::isfinite(options.pointSize) && options.pointSize >= PointCloudAppearance::kMinimumPointSize
+        && options.pointSize <= PointCloudAppearance::kMaximumPointSize && GraphicsOpacity::isValid(options.opacity);
+}
 
 /** @brief Combines independent point appearance with the consumer color policy. */
 struct PointCloudRenderOptions : ColorMappingSettings, PointCloudAppearance

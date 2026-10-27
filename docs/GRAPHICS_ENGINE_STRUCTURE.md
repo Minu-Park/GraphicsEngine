@@ -60,6 +60,25 @@ their own theme.
   references and publication lifetime; the module owns neither IPC nor slot reuse.
   File encoding and default decoding retain their existing storage contract.
 
+Viewer value constraints stay with the owning value contracts. Consumers use their
+limits and pure validators for input schemas and commands; JSON encoding, caller
+permissions, observed revisions and session lifetime remain consumer concerns.
+Tests keep independent expected public bounds and verify GUI/command parity,
+rather than deriving every expected value from the implementation constants.
+
+| Contract | Authority |
+| --- | --- |
+| Manual zoom, mapping-coordinate envelope, rotation, dolly and camera representability | `graphics/data/GraphicsViewportState.h` |
+| Source layout, display enums/scalar windows, source-qualified channel/Mono changes, Live cap | `engine/GraphicsSceneTypes.h` |
+| Opacity, normalized RGB, shading and point size | `graphics/data/GraphicsRenderOptions.h` |
+| Manual Rainbow display bounds, including reversed ramps | `graphics/data/GraphicsRainbowRange.h` |
+
+Engine settings and VTK appearance commands reject invalid contract values before
+mutation. Widget input bounds and consumer schema bounds reuse these declarations.
+The scalar editor's finite ±1e38 envelope is a presentation limit; the canonical
+scalar window accepts finite increasing double endpoints independently of it.
+
+- `GraphicsViewportState.h` owns manual zoom and camera-adjustment limits plus finite/range validation. Camera rotation stays within ±360 degrees and dolly within 0.01–100. Engine, widget and consumer commands share these checks; camera geometry/representability guards remain authoritative before mutation.
 - Manual Image2D/Range2D zoom supports 5–102,400%, with shared `Graphics2DViewportState` limits for widgets and consumer commands. Higher magnification gives long numeric labels and units room within physically anisotropic Range cells.
 - `ImageViewWidget` paints pixel grids within the exposed image/tile bounds below measurement overlays. Thresholds are 8 logical viewport pixels for the grid and 40 for labels, with a font-fit check; Qt device pixel ratio scales the resulting content on HiDPI screens. Pixel labels read native source codes or unit-converted Range fields, independently of display mapping. Unsupported native formats omit labels. Pending tiles keep the displayed revision's captured labels until raster and labels are replaced together. This automatic overlay is presentation-only and adds no measurement, retention, or admission policy.
 - Rectangle ROI creation commits all requested geometry before its single region-change notification. Scene reset clears active resource identity. Public VTK geometry setters warn and preserve current geometry/camera on invalid inputs.

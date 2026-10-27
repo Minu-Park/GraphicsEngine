@@ -11,6 +11,8 @@ struct Graphics2DViewportState
     /** Inclusive manual zoom limits shared by presentation and consumer commands. */
     static constexpr double kMinimumZoomPercent = 5.0;
     static constexpr double kMaximumZoomPercent = 102400.0;
+    /** Finite logical-pixel envelope accepted by coordinate mapping commands. */
+    static constexpr double kMaximumMappingCoordinate = 1.0e12;
 
     bool fit = false;
     double zoomPercent = 0;
@@ -28,12 +30,47 @@ struct Graphics2DViewportState
 /** @brief Copies the active render camera in rendered-scene coordinates, independently of source geometry. */
 struct GraphicsCameraState
 {
+    /** Inclusive adjustment limits shared by camera commands and consumer schemas. */
+    static constexpr double kMaximumRotationDegrees = 360.0;
+    static constexpr double kMinimumDollyFactor = 0.01;
+    static constexpr double kMaximumDollyFactor = 100.0;
+
     std::array<double, 3> position{}, focalPoint{}, viewUp{};
     std::array<double, 2> clippingRange{}, windowCenter{};
     std::array<double, 3> viewShear{};
     double viewAngle = 30, parallelScale = 1;
     bool parallelProjection = false, useHorizontalViewAngle = false;
 };
+
+/** @brief Validates a manual zoom request; widget interaction may clamp to the same limits. */
+[[nodiscard]] inline bool graphics2DZoomIsValid(double percent) noexcept
+{
+    return std::isfinite(percent) && percent >= Graphics2DViewportState::kMinimumZoomPercent
+        && percent <= Graphics2DViewportState::kMaximumZoomPercent;
+}
+
+/** @brief Validates source/viewport mapping coordinates independently of the current transform. */
+[[nodiscard]] inline bool graphics2DMappingPointIsValid(double x, double y) noexcept
+{
+    return std::isfinite(x) && std::isfinite(y)
+        && std::abs(x) <= Graphics2DViewportState::kMaximumMappingCoordinate
+        && std::abs(y) <= Graphics2DViewportState::kMaximumMappingCoordinate;
+}
+
+/** @brief Validates finite azimuth/elevation command inputs before camera mutation. */
+[[nodiscard]] inline bool graphicsCameraRotationIsValid(double azimuth, double elevation) noexcept
+{
+    return std::isfinite(azimuth) && std::isfinite(elevation)
+        && std::abs(azimuth) <= GraphicsCameraState::kMaximumRotationDegrees
+        && std::abs(elevation) <= GraphicsCameraState::kMaximumRotationDegrees;
+}
+
+/** @brief Validates the finite dolly input independently of the current camera geometry. */
+[[nodiscard]] inline bool graphicsCameraDollyFactorIsValid(double factor) noexcept
+{
+    return std::isfinite(factor) && factor >= GraphicsCameraState::kMinimumDollyFactor
+        && factor <= GraphicsCameraState::kMaximumDollyFactor;
+}
 
 /** @brief Checks finite camera values and a stable nondegenerate view within a cube-safe numeric envelope. */
 [[nodiscard]] inline bool graphicsCameraStateIsValid(const GraphicsCameraState& state) noexcept
@@ -68,7 +105,7 @@ struct GraphicsCameraState
 /** @brief Rejects dolly results that would overflow or lose position/focal-point separation before mutation. */
 [[nodiscard]] inline bool graphicsCameraDollyIsValid(const GraphicsCameraState& state, double factor) noexcept
 {
-    if (!std::isfinite(factor) || factor < 0.01 || factor > 100 || !graphicsCameraStateIsValid(state)) return false;
+    if (!graphicsCameraDollyFactorIsValid(factor) || !graphicsCameraStateIsValid(state)) return false;
     auto candidate = state;
     double distanceSquared = 0, focalScale = 0;
     for (int i = 0; i < 3; ++i) {

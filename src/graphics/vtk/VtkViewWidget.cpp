@@ -433,7 +433,7 @@ void VtkViewWidget::setSurfaceMesh(SurfaceMeshData&& mesh)
 
 void VtkViewWidget::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
 {
-    if (m_surfacePath.renderOptions() == options) return;
+    if (!graphicsSurfaceAppearanceIsValid(options) || m_surfacePath.renderOptions() == options) return;
     m_surfacePath.setRenderOptions(options);
     scheduleRender();
 }
@@ -445,7 +445,7 @@ const SurfaceRenderOptions& VtkViewWidget::surfaceRenderOptions() const noexcept
 
 void VtkViewWidget::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
 {
-    if (m_pointCloudPath.renderOptions() == options) return;
+    if (!graphicsPointCloudAppearanceIsValid(options) || m_pointCloudPath.renderOptions() == options) return;
     m_pointCloudPath.setRenderOptions(options);
     scheduleRender();
 }
@@ -538,8 +538,7 @@ void VtkViewWidget::resetCamera()
 void VtkViewWidget::rotateCamera(const double azimuthDegrees, const double elevationDegrees)
 {
     const auto state = cameraState();
-    if (!state || !std::isfinite(azimuthDegrees) || !std::isfinite(elevationDegrees)
-        || std::abs(azimuthDegrees) > 360 || std::abs(elevationDegrees) > 360 || !graphicsCameraDollyIsValid(*state, 1))
+    if (!state || !graphicsCameraRotationIsValid(azimuthDegrees, elevationDegrees) || !graphicsCameraDollyIsValid(*state, 1))
     {
         return;
     }
