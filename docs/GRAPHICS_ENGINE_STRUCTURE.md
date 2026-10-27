@@ -60,6 +60,7 @@ their own theme.
   references and publication lifetime; the module owns neither IPC nor slot reuse.
   File encoding and default decoding retain their existing storage contract.
 
+- Manual Image2D/Range2D zoom supports 5–102,400%, with shared `Graphics2DViewportState` limits for widgets and consumer commands. Higher magnification gives long numeric labels and units room within physically anisotropic Range cells.
 - `ImageViewWidget` paints pixel grids within the exposed image/tile bounds below measurement overlays. Thresholds are 8 logical viewport pixels for the grid and 40 for labels, with a font-fit check; Qt device pixel ratio scales the resulting content on HiDPI screens. Pixel labels read native source codes or unit-converted Range fields, independently of display mapping. Unsupported native formats omit labels. Pending tiles keep the displayed revision's captured labels until raster and labels are replaced together. This automatic overlay is presentation-only and adds no measurement, retention, or admission policy.
 - Rectangle ROI creation commits all requested geometry before its single region-change notification. Scene reset clears active resource identity. Public VTK geometry setters warn and preserve current geometry/camera on invalid inputs.
 

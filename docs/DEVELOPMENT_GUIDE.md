@@ -16,6 +16,10 @@ test environment; native application font selection is unchanged.
 
 The #11/#12 regression set is `GraphicsEngineImageViewBackendRoiTests`,
 `GraphicsEngineFrameRoutingTests`, and `GraphicsEngineVtkViewWidgetTests`.
+`rangePixelLabelsRenderAtMaximumZoom` compares actual cell renders with/without
+labels at 102400% for Range/Intensity/Confidence, aspect ratios 1/0.25/4,
+calibrated 12345 µm values and invalid samples. It is included in the existing
+image/ROI CTest target.
 Pixel-cell cases verify source codes/Range units, missing samples, zoom thresholds,
 viewport-bounded work, and current-source replacement. Set
 `GE_PIXEL_OVERLAY_CAPTURE_DIR` to capture Mono8/16, float32, RGB and Range native
@@ -27,7 +31,7 @@ do not establish physical-device or packaged-runtime acceptance.
 
 For the source-neutral pixel overlay, run `transparentPixelLabelsUseDisplayedBackgroundContrast`
 and `pixelOverlay4kPanPaintBudget` natively at both scale factors. The latter records
-120 post-warmup 4096x4096 viewport pan/paint samples at 400%, 1600% and 6400%;
+120 post-warmup 4096x4096 viewport pan/paint samples at 400%, 1600%, 6400% and 102400%;
 `GE_PIXEL_OVERLAY_ENFORCE_PAINT_BUDGET=1` checks p95 against a 60 Hz CPU budget.
 This measures viewport pan/paint, not acquisition, decoding or desktop-compositor completion.
 

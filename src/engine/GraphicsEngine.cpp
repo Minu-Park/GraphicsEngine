@@ -2644,7 +2644,8 @@ RoiResult GraphicsEngine::removeRoi(const QString& pageId, const QString& id, st
 
 bool GraphicsEngine::set2DZoom(double percent)
 {
-    if (QThread::currentThread() != thread() || !std::isfinite(percent) || percent < 5 || percent > 6400
+    if (QThread::currentThread() != thread() || !std::isfinite(percent) || percent < Graphics2DViewportState::kMinimumZoomPercent
+        || percent > Graphics2DViewportState::kMaximumZoomPercent
         || !viewState().viewport2D) return false;
     m_imageBackend->widget()->setZoomFactor(percent / 100);
     return true;

@@ -197,6 +197,86 @@ private slots:
         QCOMPARE(withLabels != render(), labelsVisible);
     }
 
+    void manualZoomActionsReachAndClampToExtendedLimit()
+    {
+        ImageViewWidget widget;
+        widget.setImage(makeTile(QSize(16, 16)));
+        widget.setZoomFactor(64);
+        for (int i = 0; i < 30; ++i) widget.actionZoomIn()->trigger();
+        QCOMPARE(widget.zoomPercent(), 102400.0);
+        widget.actionZoomIn()->trigger();
+        QCOMPARE(widget.zoomPercent(), 102400.0);
+        widget.setZoomFactor(2048);
+        QCOMPARE(widget.zoomPercent(), 102400.0);
+        widget.actionZoomOut()->trigger();
+        QVERIFY(widget.zoomPercent() < 102400.0);
+        widget.resetZoom();
+        QCOMPARE(widget.zoomPercent(), 100.0);
+        widget.setZoomFactor(0);
+        QCOMPARE(widget.zoomPercent(), 5.0);
+    }
+
+    void rangePixelLabelsRenderAtMaximumZoom_data()
+    {
+        QTest::addColumn<double>("aspect");
+        QTest::addColumn<int>("channel");
+        QTest::addColumn<bool>("valid");
+        for (double aspect : {1.0, 0.25, 4.0})
+            for (auto channel : {RangeFrameChannel::Range, RangeFrameChannel::Intensity, RangeFrameChannel::Confidence})
+                for (bool valid : {true, false}) {
+                    const QByteArray name = QString("aspect-%1-channel-%2-%3")
+                        .arg(aspect).arg(int(channel)).arg(valid ? "value" : "invalid").toLatin1();
+                    QTest::newRow(name.constData()) << aspect << int(channel) << valid;
+                }
+    }
+
+    void rangePixelLabelsRenderAtMaximumZoom()
+    {
+        QFETCH(double, aspect);
+        QFETCH(int, channel);
+        QFETCH(bool, valid);
+        RangeFrame range;
+        range.width = range.height = 3;
+        range.lengthUnit = GraphicsLengthUnit::Micrometer;
+        range.yScale = aspect;
+        range.zScale = 2;
+        range.zOffset = 345;
+        range.zValues.resize(9, 6000); // The displayed physical value is 12345 micrometers.
+        range.intensity.resize(9, 12345);
+        range.confidence.resize(9, 12345);
+        range.validMask.resize(9, valid ? 1 : 0);
+        range.intensityValidMask = range.confidenceValidMask = range.validMask;
+        const auto field = static_cast<RangeFrameChannel>(channel);
+        const QString label = ImageHoverSampler::rangePixelValueText(
+            &range, field, GraphicsLengthDisplayUnit::Automatic, QPoint(1, 1));
+        if (!valid) QCOMPARE(label, QString::fromUtf8("—"));
+        else if (field == RangeFrameChannel::Range)
+            QCOMPARE(label, QString::number(12345.0, 'g', 4) + QString::fromUtf8("\nµm"));
+
+        ImageViewBackend backend;
+        backend.resize(480, 320);
+        backend.show();
+        backend.setRangeFrame(range, field);
+        backend.widget()->setZoomFactor(1024);
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view);
+        view->centerOn(QPointF(1.5, 1.5));
+        QCoreApplication::processEvents();
+        const auto render = [&]() {
+            QImage image(view->viewport()->size(), QImage::Format_RGB32);
+            image.fill(Qt::white);
+            QPainter painter(&image);
+            view->viewport()->render(&painter, QPoint(), QRegion(), QWidget::DrawWindowBackground);
+            return image;
+        };
+        const QRect cell = view->mapFromScene(QRectF(1, 1, 1, 1)).boundingRect()
+            .adjusted(3, 3, -3, -3).intersected(view->viewport()->rect());
+        QVERIFY(!cell.isEmpty());
+        const QImage withLabels = render().copy(cell);
+        backend.widget()->setPixelValueProvider([](const QPoint&) { return QString(); });
+        QVERIFY2(withLabels != render().copy(cell), "The selected RangeFrame cell must contain painted label pixels.");
+    }
+
     void nativeAlphaSurvivesConversion_data()
     {
         QTest::addColumn<int>("format");
@@ -500,7 +580,7 @@ private slots:
         auto* view = widget.findChild<QGraphicsView*>();
         QVERIFY(view);
         QImage target(view->viewport()->size(), QImage::Format_ARGB32);
-        for (const int factor : {4, 16, 64}) {
+        for (const int factor : {4, 16, 64, 1024}) {
             widget.setZoomFactor(factor);
             QVector<double> milliseconds;
             for (int frame = 0; frame < 130; ++frame) {

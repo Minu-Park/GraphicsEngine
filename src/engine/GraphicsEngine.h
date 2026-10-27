@@ -313,7 +313,7 @@ public:
     RoiResult renameRoi(const QString& pageId, const QString& id, const QString& name, std::optional<quint64> revision = {});
     /** @brief Removes one exact ROI through the owning overlay's existing lifecycle boundary. */
     RoiResult removeRoi(const QString& pageId, const QString& id, std::optional<quint64> revision = {});
-    /** @brief Sets manual 2D zoom in the owning widget's supported [5, 6400] percent range. */
+    /** @brief Sets manual 2D zoom in the owning widget's supported [5, 102400] percent range. */
     bool set2DZoom(double percent);
     /** @brief Applies the active populated 2D page's existing fit/manual toggle. */
     bool set2DFit(bool enabled);

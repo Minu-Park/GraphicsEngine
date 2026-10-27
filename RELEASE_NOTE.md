@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Extend manual Image2D/Range2D zoom to 102,400% so long values and units fit within anisotropic Range cells; consumer commands share the same limit.
+
 - Share the Qt presentation target between runtime and isolated consumers without configuring rendering backends.
 
 - Restore readable Line Profile coordinate editors with standard spin controls and style-derived sizes; stack endpoint groups in narrow panes.
