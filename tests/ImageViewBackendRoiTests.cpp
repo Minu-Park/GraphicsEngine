@@ -1333,17 +1333,25 @@ private slots:
                 QVERIFY2(rendered.pixelColor(point) != exposedBackground,
                          "An image-covered viewport edge must not expose the background.");
 
-            // Positive control: with every scene item hidden, the view itself must paint
-            // the sentinel at the same points, or the inequality above would be vacuous.
-            QList<QGraphicsItem*> hiddenItems;
+            // Positive control: hide only the image item, which also paints labels and grid.
+            // A changed view background or any other item painted at these points, such as
+            // an underlay, then fails here instead of making the inequality above vacuous.
+            QGraphicsItem* imageItem = nullptr;
             for (auto* item : view->scene()->items())
-                if (item->isVisible()) { item->setVisible(false); hiddenItems.append(item); }
+                if (item->type() == QGraphicsItem::UserType
+                    && item->sceneBoundingRect() == QRectF(0, 0, 1024, 1024))
+                {
+                    QVERIFY2(!imageItem, "The view must contain exactly one image item.");
+                    imageItem = item;
+                }
+            QVERIFY(imageItem && imageItem->isVisible());
+            imageItem->setVisible(false);
             QImage exposed(view->viewport()->size(), QImage::Format_RGB32);
             exposed.fill(Qt::black);
             QPainter exposedPainter(&exposed);
             view->render(&exposedPainter);
             exposedPainter.end();
-            for (auto* item : hiddenItems) item->setVisible(true);
+            imageItem->setVisible(true);
             for (const QPoint point : edgePoints)
                 QVERIFY2(exposed.pixelColor(point) == exposedBackground,
                          "Exposed viewport pixels must render the sentinel background.");
