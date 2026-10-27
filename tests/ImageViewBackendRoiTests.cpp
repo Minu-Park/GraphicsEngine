@@ -577,6 +577,9 @@ private slots:
         QTest::newRow("rgb24") << int(GraphicsImagePixelFormat::RGB24);
         QTest::newRow("mono12-packed") << int(GraphicsImagePixelFormat::Mono12Packed);
         QTest::newRow("rgb48") << int(GraphicsImagePixelFormat::RGB48);
+        QTest::newRow("bayer-rg8") << int(GraphicsImagePixelFormat::BayerRG8);
+        QTest::newRow("ycbcr422-ycbycr") << int(GraphicsImagePixelFormat::YCbCr422_8);
+        QTest::newRow("ycbcr422-cbycry") << int(GraphicsImagePixelFormat::YCbCr422_8_CbYCrY);
     }
 
     void nativeMaximumZoomRasterBudget()
@@ -587,7 +590,32 @@ private slots:
         backend.show();
         backend.widget()->setFitMode(false);
         backend.widget()->setZoomFactor(1024);
-        const auto source = makeNativeImage(static_cast<GraphicsImagePixelFormat>(format), 4096, 4096);
+        auto source = makeNativeImage(static_cast<GraphicsImagePixelFormat>(format), 4096, 4096);
+        const auto& info = graphicsImagePixelFormatInfo(source.pixelFormat);
+        const bool verifyColor = source.pixelFormat == GraphicsImagePixelFormat::BayerRG8
+            || info.family == GraphicsImagePixelFamily::YCbCr422;
+        if (source.pixelFormat == GraphicsImagePixelFormat::BayerRG8) {
+            fillBayerRg8(source, [](int x, int y) {
+                if (!(x & 1) && !(y & 1)) return 40 + (x / 2 % 4) * 40;
+                if ((x & 1) && (y & 1)) return 180 - (x / 2 % 4) * 20;
+                return 80 + (y / 2 % 4) * 20;
+            });
+        } else if (info.family == GraphicsImagePixelFamily::YCbCr422) {
+            auto* bytes = const_cast<std::uint8_t*>(source.data());
+            for (int y = 0; y < source.height; ++y) for (int x = 0; x < source.width; x += 2) {
+                auto* pair = bytes + y * source.stride + x * 2;
+                const quint8 y0 = 60 + (x / 2 % 4) * 20, y1 = y0 + 10;
+                const quint8 cb = 90 + (x / 2 % 3) * 15, cr = 150 + (y % 3) * 15;
+                pair[0] = info.cbFirst ? cb : y0;
+                pair[1] = info.cbFirst ? y0 : cb;
+                pair[2] = info.cbFirst ? cr : y1;
+                pair[3] = info.cbFirst ? y1 : cr;
+            }
+        }
+        QImage referenceBuffer;
+        const QImage reference = verifyColor ? NativeImageConversion::convertGraphicsImageToQImage(
+            source, referenceBuffer, QSize(source.width, source.height), 1) : QImage();
+        if (verifyColor) QVERIFY(!reference.isNull()); // Excluded from the timed native path.
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view);
         QVector<double> milliseconds;
@@ -596,7 +624,9 @@ private slots:
             QElapsedTimer timer;
             timer.start();
             backend.setImage(source);
-            QVERIFY(backend.widget()->setViewportCenter(QPointF(2000.25 + frame * 3.25, 2000.75 + frame * 2.25)));
+            const std::array<QPointF, 4> corners{QPointF(0, 0), QPointF(4096, 4096), QPointF(0, 4096), QPointF(4096, 0)};
+            const QPointF center = frame < 4 ? corners[frame] : QPointF(2000.25 + frame * 3.25, 2000.75 + frame * 2.25);
+            QVERIFY(backend.widget()->setViewportCenter(center));
             auto presented = std::make_shared<bool>(false);
             backend.whenPresented([presented] { *presented = true; });
             QElapsedTimer deadline;
@@ -621,6 +651,29 @@ private slots:
             maximumTileBytes = std::max(maximumTileBytes, raster.sizeInBytes());
             QVERIFY2(raster.sizeInBytes() <= 1024 * 1024, "A maximum-zoom viewport tile must stay below 1 MiB.");
             QVERIFY(tileRect.contains(backend.widget()->visibleLogicalRect()));
+            if (verifyColor) {
+                QCOMPARE(raster.size(), tileRect.size());
+                for (int y = 0; y < raster.height(); ++y) for (int x = 0; x < raster.width(); ++x)
+                    QCOMPARE(raster.pixelColor(x, y), reference.pixelColor(tileRect.x() + x, tileRect.y() + y));
+                if (frame == 0 || frame == 23) {
+                    QImage painted(view->viewport()->size(), QImage::Format_RGB32);
+                    painted.fill(Qt::white);
+                    QPainter painter(&painted); view->viewport()->render(&painter); painter.end();
+                    int verifiedCells = 0;
+                    for (int y = tileRect.top(); y <= tileRect.bottom(); ++y) for (int x = tileRect.left(); x <= tileRect.right(); ++x) {
+                        const QRect cell = view->mapFromScene(QRectF(x, y, 1, 1)).boundingRect()
+                            .intersected(view->viewport()->rect().adjusted(16, 16, -16, -16));
+                        if (cell.width() < 40 || cell.height() < 40) continue;
+                        const QPoint cellCenter = view->mapFromScene(QPointF(x + 0.5, y + 0.5));
+                        for (const QPoint sample : {cell.topLeft() + QPoint(8, 8), cell.bottomRight() - QPoint(8, 8)}) {
+                            if (std::abs(sample.x() - cellCenter.x()) < 150 && std::abs(sample.y() - cellCenter.y()) < 100) continue;
+                            QCOMPARE(painted.pixelColor(sample), reference.pixelColor(x, y));
+                            ++verifiedCells;
+                        }
+                    }
+                    QVERIFY2(verifiedCells > 0, "At least one visible cell color must match the full-frame decoder away from labels/grid.");
+                }
+            }
         }
         std::sort(milliseconds.begin(), milliseconds.end());
         qInfo() << "native 4K maximum zoom" << format << "viewport" << view->viewport()->size()
