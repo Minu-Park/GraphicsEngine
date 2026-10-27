@@ -29,6 +29,7 @@
 #include <QToolBar>
 #include <QtTest/QtTest>
 
+#include <array>
 #include <cstdint>
 #include <algorithm>
 #include <memory>
@@ -1324,12 +1325,28 @@ private slots:
             QPainter painter(&rendered);
             view->render(&painter);
             painter.end();
-            for (const QPoint point : {QPoint(0, rendered.height() / 3),
-                                      QPoint(rendered.width() - 1, rendered.height() / 3),
-                                      QPoint(rendered.width() / 3, 0),
-                                      QPoint(rendered.width() / 3, rendered.height() - 1)})
+            const std::array<QPoint, 4> edgePoints{QPoint(0, rendered.height() / 3),
+                                                   QPoint(rendered.width() - 1, rendered.height() / 3),
+                                                   QPoint(rendered.width() / 3, 0),
+                                                   QPoint(rendered.width() / 3, rendered.height() - 1)};
+            for (const QPoint point : edgePoints)
                 QVERIFY2(rendered.pixelColor(point) != exposedBackground,
                          "An image-covered viewport edge must not expose the background.");
+
+            // Positive control: with every scene item hidden, the view itself must paint
+            // the sentinel at the same points, or the inequality above would be vacuous.
+            QList<QGraphicsItem*> hiddenItems;
+            for (auto* item : view->scene()->items())
+                if (item->isVisible()) { item->setVisible(false); hiddenItems.append(item); }
+            QImage exposed(view->viewport()->size(), QImage::Format_RGB32);
+            exposed.fill(Qt::black);
+            QPainter exposedPainter(&exposed);
+            view->render(&exposedPainter);
+            exposedPainter.end();
+            for (auto* item : hiddenItems) item->setVisible(true);
+            for (const QPoint point : edgePoints)
+                QVERIFY2(exposed.pixelColor(point) == exposedBackground,
+                         "Exposed viewport pixels must render the sentinel background.");
             const QString captures = qEnvironmentVariable("GE_VIEWPORT_CAPTURE_DIR");
             if (!captures.isEmpty() && center == QPointF(500.15, 510.85))
             {
