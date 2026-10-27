@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep magnified native tiles at source resolution or below instead of allocating zoom/DPR-expanded rasters; nearest enlargement preserves source pixel boundaries. Verify converted and direct native formats at maximum zoom.
+- Report the rejected settings field through public validators and engine logs, and emit applied-settings notifications only for accepted settings.
+
 - Share viewer input limits and validation across display settings, render appearance, source-qualified color controls, zoom, camera adjustments and the existing Live cap. Invalid engine settings preserve the last accepted values; supported ranges, reversed Rainbow ramps and camera numerical guards remain intact.
 
 - Extend manual Image2D/Range2D zoom to 102,400% so long values and units fit within anisotropic Range cells; consumer commands share the same limit.

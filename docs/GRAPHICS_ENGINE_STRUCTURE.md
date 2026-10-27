@@ -74,13 +74,16 @@ rather than deriving every expected value from the implementation constants.
 | Manual Rainbow display bounds, including reversed ramps | `graphics/data/GraphicsRainbowRange.h` |
 
 Engine settings and VTK appearance commands reject invalid contract values before
-mutation. Widget input bounds and consumer schema bounds reuse these declarations.
+mutation. Validators also identify the first invalid public field; boolean predicates,
+consumer errors and engine rejection logs share that diagnostic authority. Applied-settings
+notifications are emitted only after acceptance. Widget input bounds and consumer schema
+bounds reuse these declarations.
 The scalar editor's finite ±1e38 envelope is a presentation limit; the canonical
 scalar window accepts finite increasing double endpoints independently of it.
 
 - `GraphicsViewportState.h` owns manual zoom and camera-adjustment limits plus finite/range validation. Camera rotation stays within ±360 degrees and dolly within 0.01–100. Engine, widget and consumer commands share these checks; camera geometry/representability guards remain authoritative before mutation.
 - Manual Image2D/Range2D zoom supports 5–102,400%, with shared `Graphics2DViewportState` limits for widgets and consumer commands. Higher magnification gives long numeric labels and units room within physically anisotropic Range cells.
-- `ImageViewWidget` paints pixel grids within the exposed image/tile bounds below measurement overlays. Thresholds are 8 logical viewport pixels for the grid and 40 for labels, with a font-fit check; Qt device pixel ratio scales the resulting content on HiDPI screens. Pixel labels read native source codes or unit-converted Range fields, independently of display mapping. Unsupported native formats omit labels. Pending tiles keep the displayed revision's captured labels until raster and labels are replaced together. This automatic overlay is presentation-only and adds no measurement, retention, or admission policy.
+- `ImageViewWidget` paints pixel grids within the exposed image/tile bounds below measurement overlays. Thresholds are 8 logical viewport pixels for the grid and 40 for labels, with a font-fit check; Qt device pixel ratio scales the resulting content on HiDPI screens. Native tile conversion never enlarges aligned source cells: output dimensions are bounded by the aligned source tile, and Qt performs nearest enlargement for zoom/DPR. Direct native formats keep their source-storage view. Pixel labels read native source codes or unit-converted Range fields, independently of display mapping. Unsupported native formats omit labels. Pending tiles keep the displayed revision's captured labels until raster and labels are replaced together. This automatic overlay is presentation-only and adds no measurement, retention, or admission policy.
 - Rectangle ROI creation commits all requested geometry before its single region-change notification. Scene reset clears active resource identity. Public VTK geometry setters warn and preserve current geometry/camera on invalid inputs.
 
 - `GraphicsEngine::activeRoi(pageId)` copies the optional analysis-highlighted ROI on the explicitly active populated 2D page. It reads the overlay's owning geometry repository, so removed/cleared identities cannot become a new selection. Pointer hover is separate. Multi-source analysis highlights are exclusive across pages; clearing the analysis selection clears all source highlights. This context does not run analysis or change selection.

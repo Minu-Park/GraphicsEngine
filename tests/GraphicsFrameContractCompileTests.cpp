@@ -11,6 +11,7 @@
 #include <atomic>
 #include <memory>
 #include <thread>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -59,6 +60,47 @@ int main()
     assert(graphicsImageColorViewIsValidFor(window, mono));
     window.monoShift = 9;
     assert(!graphicsImageColorViewIsValidFor(window, mono));
+
+    const auto field = [](const char* value) { return std::string_view(value ? value : ""); };
+    display = {}; display.imageScalarMinimum = NAN;
+    assert(field(graphicsDisplayOptionsInvalidField(display)) == "imageScalarMinimum");
+    display = {}; display.imageScalarAutoRange = false; display.imageScalarMaximum = -1;
+    assert(field(graphicsDisplayOptionsInvalidField(display)) == "imageScalarMaximum");
+    display = {}; display.lengthDisplayUnit = static_cast<GraphicsLengthDisplayUnit>(99);
+    assert(field(graphicsDisplayOptionsInvalidField(display)) == "lengthUnit");
+    display = {}; display.colorOptions.colorMode = static_cast<ColorMode>(99);
+    assert(field(graphicsDisplayOptionsInvalidField(display)) == "colorMode");
+    display = {}; display.colorOptions.scalarSource = static_cast<ScalarFieldSource>(99);
+    assert(field(graphicsDisplayOptionsInvalidField(display)) == "scalarSource");
+    display = {}; display.rainbowRangeMode = static_cast<GraphicsDisplayOptions::RainbowRangeMode>(99);
+    assert(field(graphicsDisplayOptionsInvalidField(display)) == "rainbowMode");
+    display = {};
+    std::array<double*, 8> endpoints{&display.rainbowManualRanges.height.minimum, &display.rainbowManualRanges.height.maximum,
+        &display.rainbowManualRanges.scalar.minimum, &display.rainbowManualRanges.scalar.maximum,
+        &display.rainbowManualRanges.intensity.minimum, &display.rainbowManualRanges.intensity.maximum,
+        &display.rainbowManualRanges.confidence.minimum, &display.rainbowManualRanges.confidence.maximum};
+    constexpr std::array<const char*, 8> names{"rainbowRanges.height.minimum", "rainbowRanges.height.maximum",
+        "rainbowRanges.scalar.minimum", "rainbowRanges.scalar.maximum", "rainbowRanges.intensity.minimum",
+        "rainbowRanges.intensity.maximum", "rainbowRanges.confidence.minimum", "rainbowRanges.confidence.maximum"};
+    for (std::size_t i = 0; i < endpoints.size(); ++i) {
+        display = {}; *endpoints[i] = NAN;
+        assert(field(graphicsDisplayOptionsInvalidField(display)) == names[i]);
+        assert(!graphicsDisplayOptionsAreValid(display));
+    }
+    surfaceAppearance = {}; surfaceAppearance.shadingMode = static_cast<SurfaceShadingMode>(99);
+    assert(field(graphicsSurfaceAppearanceInvalidField(surfaceAppearance)) == "shading");
+    surfaceAppearance = {}; surfaceAppearance.opacity = NAN;
+    assert(field(graphicsSurfaceAppearanceInvalidField(surfaceAppearance)) == "opacity");
+    constexpr std::array<const char*, 3> rgbNames{"edgeColor[0]", "edgeColor[1]", "edgeColor[2]"};
+    for (std::size_t i = 0; i < rgbNames.size(); ++i) {
+        surfaceAppearance = {}; surfaceAppearance.edgeColor[i] = 2;
+        assert(field(graphicsSurfaceAppearanceInvalidField(surfaceAppearance)) == rgbNames[i]);
+        assert(!graphicsSurfaceAppearanceIsValid(surfaceAppearance));
+    }
+    PointCloudAppearance points; points.pointSize = NAN;
+    assert(field(graphicsPointCloudAppearanceInvalidField(points)) == "pointSize");
+    points = {}; points.opacity = NAN;
+    assert(field(graphicsPointCloudAppearanceInvalidField(points)) == "opacity");
 
     GraphicsFrame frame;
     RangeFrame range;

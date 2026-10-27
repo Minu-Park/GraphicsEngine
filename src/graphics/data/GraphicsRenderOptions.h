@@ -217,13 +217,17 @@ inline constexpr double kMaximum = 1.0;
 }
 }
 
+/** @brief Validates one normalized RGB appearance component. */
+[[nodiscard]] inline bool graphicsRgbComponentIsValid(double value) noexcept
+{
+    return std::isfinite(value) && value >= GraphicsColorOptions::kMinimumRgbComponent
+        && value <= GraphicsColorOptions::kMaximumRgbComponent;
+}
+
 /** @brief Validates normalized RGB appearance independently of opacity. */
 [[nodiscard]] inline bool graphicsRgbIsValid(const std::array<double, 3>& rgb) noexcept
 {
-    return std::all_of(rgb.begin(), rgb.end(), [](double value) {
-        return std::isfinite(value) && value >= GraphicsColorOptions::kMinimumRgbComponent
-            && value <= GraphicsColorOptions::kMaximumRgbComponent;
-    });
+    return std::all_of(rgb.begin(), rgb.end(), graphicsRgbComponentIsValid);
 }
 
 /** @brief Stores surface geometry/style independently of shared color mapping. */
@@ -260,19 +264,38 @@ struct PointCloudAppearance
     bool recenterCoordinates = false;
 };
 
-/** @brief Validates surface appearance without changing shared scalar/color mapping. */
-[[nodiscard]] inline bool graphicsSurfaceAppearanceIsValid(const SurfaceAppearance& options) noexcept
+/** @brief Returns the first invalid surface field, or null for valid appearance. */
+[[nodiscard]] inline const char* graphicsSurfaceAppearanceInvalidField(const SurfaceAppearance& options) noexcept
 {
-    return (options.shadingMode == SurfaceShadingMode::Flat || options.shadingMode == SurfaceShadingMode::Gouraud
-        || options.shadingMode == SurfaceShadingMode::Phong) && GraphicsOpacity::isValid(options.opacity)
-        && graphicsRgbIsValid(options.edgeColor);
+    if (options.shadingMode != SurfaceShadingMode::Flat && options.shadingMode != SurfaceShadingMode::Gouraud
+        && options.shadingMode != SurfaceShadingMode::Phong) return "shading";
+    if (!GraphicsOpacity::isValid(options.opacity)) return "opacity";
+    constexpr std::array<const char*, 3> fields{"edgeColor[0]", "edgeColor[1]", "edgeColor[2]"};
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        if (!graphicsRgbComponentIsValid(options.edgeColor[i])) return fields[i];
+    }
+    return nullptr;
 }
 
-/** @brief Validates point appearance without changing shared scalar/color mapping. */
+/** @brief Validates surface appearance through the field-diagnostic authority. */
+[[nodiscard]] inline bool graphicsSurfaceAppearanceIsValid(const SurfaceAppearance& options) noexcept
+{
+    return graphicsSurfaceAppearanceInvalidField(options) == nullptr;
+}
+
+/** @brief Returns the first invalid point field, or null for valid appearance. */
+[[nodiscard]] inline const char* graphicsPointCloudAppearanceInvalidField(const PointCloudAppearance& options) noexcept
+{
+    if (!std::isfinite(options.pointSize) || options.pointSize < PointCloudAppearance::kMinimumPointSize
+        || options.pointSize > PointCloudAppearance::kMaximumPointSize) return "pointSize";
+    if (!GraphicsOpacity::isValid(options.opacity)) return "opacity";
+    return nullptr;
+}
+
+/** @brief Validates point appearance through the field-diagnostic authority. */
 [[nodiscard]] inline bool graphicsPointCloudAppearanceIsValid(const PointCloudAppearance& options) noexcept
 {
-    return std::isfinite(options.pointSize) && options.pointSize >= PointCloudAppearance::kMinimumPointSize
-        && options.pointSize <= PointCloudAppearance::kMaximumPointSize && GraphicsOpacity::isValid(options.opacity);
+    return graphicsPointCloudAppearanceInvalidField(options) == nullptr;
 }
 
 /** @brief Combines independent point appearance with the consumer color policy. */

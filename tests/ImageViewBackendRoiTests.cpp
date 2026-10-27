@@ -252,6 +252,7 @@ private slots:
         if (!valid) QCOMPARE(label, QString::fromUtf8("—"));
         else if (field == RangeFrameChannel::Range)
             QCOMPARE(label, QString::number(12345.0, 'g', 4) + QString::fromUtf8("\nµm"));
+        else QCOMPARE(label, QStringLiteral("1.235e+04"));
 
         ImageViewBackend backend;
         backend.resize(480, 320);
@@ -260,7 +261,8 @@ private slots:
         backend.widget()->setZoomFactor(1024);
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view);
-        view->centerOn(QPointF(1.5, 1.5));
+        QCoreApplication::processEvents();
+        QVERIFY(backend.widget()->setViewportCenter(QPointF(1.5, 1.5)));
         QCoreApplication::processEvents();
         const auto render = [&]() {
             QImage image(view->viewport()->size(), QImage::Format_RGB32);
@@ -566,6 +568,66 @@ private slots:
             for (int x = cell.left(); x <= cell.right(); ++x)
                 if (rendered.rect().contains(x, y) && rendered.pixelColor(x, y).red() < 80) ++darkPixels;
         QVERIFY2(darkPixels > 5, "Transparent black source pixels need dark labels on the visible white background.");
+    }
+
+    void nativeMaximumZoomRasterBudget_data()
+    {
+        QTest::addColumn<int>("format");
+        QTest::newRow("mono8") << int(GraphicsImagePixelFormat::Mono8);
+        QTest::newRow("rgb24") << int(GraphicsImagePixelFormat::RGB24);
+        QTest::newRow("mono12-packed") << int(GraphicsImagePixelFormat::Mono12Packed);
+        QTest::newRow("rgb48") << int(GraphicsImagePixelFormat::RGB48);
+    }
+
+    void nativeMaximumZoomRasterBudget()
+    {
+        QFETCH(int, format);
+        ImageViewBackend backend;
+        backend.resize(1920, 1080);
+        backend.show();
+        backend.widget()->setFitMode(false);
+        backend.widget()->setZoomFactor(1024);
+        const auto source = makeNativeImage(static_cast<GraphicsImagePixelFormat>(format), 4096, 4096);
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view);
+        QVector<double> milliseconds;
+        qsizetype maximumTileBytes = 0;
+        for (int frame = 0; frame < 24; ++frame) {
+            QElapsedTimer timer;
+            timer.start();
+            backend.setImage(source);
+            QVERIFY(backend.widget()->setViewportCenter(QPointF(2000.25 + frame * 3.25, 2000.75 + frame * 2.25)));
+            auto presented = std::make_shared<bool>(false);
+            backend.whenPresented([presented] { *presented = true; });
+            QElapsedTimer deadline;
+            deadline.start();
+            while (!*presented && deadline.elapsed() < 5000) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+                QTest::qWait(1);
+            }
+            QVERIFY(*presented);
+            if (frame >= 4) milliseconds.append(timer.nsecsElapsed() / 1000000.0);
+            const auto& raster = backend.widget()->image();
+            QVERIFY(!raster.isNull());
+            if (graphicsImagePixelFormatInfo(source.pixelFormat).directQImageView) {
+                QVERIFY(!backend.nativeTileDisplayed());
+                QCOMPARE(raster.constBits(), source.data());
+                continue; // The raster aliases source storage and adds no tile allocation.
+            }
+            QVERIFY(backend.nativeTileDisplayed());
+            const auto tileRect = backend.displayedNativeTileRect();
+            QVERIFY2(raster.width() <= tileRect.width() && raster.height() <= tileRect.height(),
+                "Magnification must use Qt nearest enlargement rather than allocate an enlarged native raster.");
+            maximumTileBytes = std::max(maximumTileBytes, raster.sizeInBytes());
+            QVERIFY2(raster.sizeInBytes() <= 1024 * 1024, "A maximum-zoom viewport tile must stay below 1 MiB.");
+            QVERIFY(tileRect.contains(backend.widget()->visibleLogicalRect()));
+        }
+        std::sort(milliseconds.begin(), milliseconds.end());
+        qInfo() << "native 4K maximum zoom" << format << "viewport" << view->viewport()->size()
+                << "dpr" << view->viewport()->devicePixelRatioF() << "maximumTileBytes" << maximumTileBytes
+                << "apply-to-paint p50Ms" << milliseconds[10] << "p95Ms" << milliseconds[18];
+        if (qEnvironmentVariableIsSet("GE_PIXEL_OVERLAY_ENFORCE_PAINT_BUDGET"))
+            QVERIFY2(milliseconds[18] < 100.0, "Native maximum-zoom conversion through paint exceeds the 100 ms responsiveness budget.");
     }
 
     void pixelOverlay4kPanPaintBudget()

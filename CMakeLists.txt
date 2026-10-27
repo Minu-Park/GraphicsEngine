@@ -557,6 +557,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     qt_add_executable(GraphicsEngineImageViewBackendRoiTests
         tests/ImageViewBackendRoiTests.cpp
     )
+    # Keep QtTest diagnostics on stdout when the test runs under Windows CTest.
+    set_target_properties(GraphicsEngineImageViewBackendRoiTests PROPERTIES WIN32_EXECUTABLE FALSE)
     target_include_directories(GraphicsEngineImageViewBackendRoiTests
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
