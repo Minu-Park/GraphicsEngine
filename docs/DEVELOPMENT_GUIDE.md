@@ -38,6 +38,10 @@ This measures viewport pan/paint, not acquisition, decoding or desktop-composito
 inputs at 102400% over 20 post-warmup apply-through-paint samples per format.
 Mono8/RGB24 must alias source storage; Mono12Packed/RGB48 must allocate at most
 one raster sample per aligned source pixel and less than 1 MiB per viewport tile.
+The same budget covers BayerRG8 and both YCbCr422 byte layouts. Nonuniform color
+fixtures compare every tiny tile pixel with the full-frame decoder at all four
+image corners and interior pan positions; rendered viewport cell colors are also
+checked away from labels/grid. Reference decoding is excluded from timing.
 The optional enforcement flag checks a 100 ms p95 responsiveness budget for this
 asynchronous path, independently of the QImage-only CPU paint budget above.
 Run both paths natively at scale factors 1 and 2; neither measures device throughput.

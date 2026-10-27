@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Keep magnified native tiles at source resolution or below instead of allocating zoom/DPR-expanded rasters; nearest enlargement preserves source pixel boundaries. Verify converted and direct native formats at maximum zoom.
+- Keep magnified native tiles at source resolution or below instead of allocating zoom/DPR-expanded rasters; nearest enlargement preserves source pixel boundaries. Verify converted and direct native formats at maximum zoom, including Bayer and both YCbCr422 layouts against full-frame and rendered-cell colors.
 - Report the rejected settings field through public validators and engine logs, and emit applied-settings notifications only for accepted settings.
 
 - Share viewer input limits and validation across display settings, render appearance, source-qualified color controls, zoom, camera adjustments and the existing Live cap. Invalid engine settings preserve the last accepted values; supported ranges, reversed Rainbow ramps and camera numerical guards remain intact.
