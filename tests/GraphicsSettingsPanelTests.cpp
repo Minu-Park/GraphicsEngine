@@ -57,9 +57,9 @@ private slots:
         const auto forms = panel.findChildren<QFormLayout*>();
         QVERIFY(!forms.isEmpty());
         for (auto* form : forms) {
-            QCOMPARE(form->property("graphicsSettingsRole").toString(), QStringLiteral("form"));
+            QCOMPARE(form->property("layoutRole").toString(), QStringLiteral("label-form"));
             QCOMPARE(form->labelAlignment(), Qt::AlignLeft | Qt::AlignVCenter);
-            QCOMPARE(form->parentWidget()->layout()->property("graphicsSettingsRole").toString(),
+            QCOMPARE(form->parentWidget()->layout()->property("layoutRole").toString(),
                      QStringLiteral("section"));
         }
     }

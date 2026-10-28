@@ -741,7 +741,11 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusZoomLabel->setObjectName(QStringLiteral("EngineStatusZoom"));
     m_statusFpsLabel->setObjectName(QStringLiteral("EngineStatusFps"));
     m_statusModeButton->setObjectName(QStringLiteral("EngineStatusModeButton"));
+    m_statusModeButton->setProperty("controlRole", "statusBubble");
+    m_statusModeButton->setProperty("statusBubbleVariant", "menu");
     m_statusViewButton->setObjectName(QStringLiteral("EngineStatusViewButton"));
+    m_statusViewButton->setProperty("controlRole", "statusBubble");
+    m_statusViewButton->setProperty("statusBubbleVariant", "menu");
     m_statusPointerLabel->setProperty("statusRole", QStringLiteral("coordinates"));
     m_statusFpsLabel->setProperty("statusRole", QStringLiteral("fps"));
     m_statusSummaryLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);

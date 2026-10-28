@@ -72,6 +72,7 @@ AnalysisPanelManager::AnalysisPanelManager(QWidget* panelParent, QObject* parent
 
     auto* rootLayout = new QVBoxLayout(m_panel);
     rootLayout->setObjectName(QStringLiteral("AnalysisPanelRootLayout"));
+    rootLayout->setProperty("layoutRole", "flush");
 
     m_tabs->setObjectName(QStringLiteral("AnalysisPanelTabs"));
     m_tabs->setMovable(true);
