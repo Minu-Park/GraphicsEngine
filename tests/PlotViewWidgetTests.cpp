@@ -19,6 +19,14 @@ namespace
     const auto* readout = widget.findChild<QLabel*>(QStringLiteral("PlotViewReadoutText"));
     return readout == nullptr ? QString() : readout->text();
 }
+
+// Delivers a synthetic hover move. QTest::mouseMove(QWidget*) without a pressed
+// button moves the shared OS cursor instead, which races user input.
+void hoverMove(QWidget* widget, const QPoint& position)
+{
+    QWidget* window = widget->window();
+    QTest::mouseMove(window->windowHandle(), widget->mapTo(window, position));
+}
 }
 
 class PlotViewWidgetTests final : public QObject
@@ -609,7 +617,7 @@ private slots:
         QTest::mouseRelease(&widget, Qt::LeftButton, Qt::NoModifier, end);
         QTest::qWait(10);
 
-        QTest::mouseMove(&widget, QPoint(600, 150));
+        hoverMove(&widget, QPoint(600, 150));
         QTest::qWait(10);
         QVERIFY(!widget.m_pinnedInspectX.has_value());
         QVERIFY(readoutText(widget).isEmpty());
@@ -688,7 +696,7 @@ private slots:
         QVERIFY(rangeAAnnotation.startsWith(QStringLiteral("A\tX: ")));
         QVERIFY(rangeAAnnotation.contains(QStringLiteral("≤ x ≤")));
         QVERIFY(rangeAAnnotation.contains(QStringLiteral("\n\tY (Mean): ")));
-        QTest::mouseMove(&widget, QPoint(420, 150));
+        hoverMove(&widget, QPoint(420, 150));
         QTest::qWait(10);
         QVERIFY(readoutText(widget).isEmpty());
 
@@ -698,7 +706,7 @@ private slots:
         QVERIFY(!readoutText(widget).contains(QStringLiteral("|")));
         QVERIFY(!readoutText(widget).contains(QStringLiteral("A: Coordinate")));
         QVERIFY(!readoutText(widget).contains(QStringLiteral("B: Coordinate")));
-        QTest::mouseMove(&widget, QPoint(560, 150));
+        hoverMove(&widget, QPoint(560, 150));
         QTest::qWait(10);
         QVERIFY(readoutText(widget).contains(QStringLiteral("Delta (B - A)")));
 
@@ -712,7 +720,7 @@ private slots:
         QVERIFY(clearButton->isEnabled());
 
         QTest::mouseClick(rangeButton, Qt::LeftButton);
-        QTest::mouseMove(&widget, QPoint(350, 150));
+        hoverMove(&widget, QPoint(350, 150));
         QTest::qWait(10);
         QVERIFY(readoutText(widget).contains(QStringLiteral("Delta (B - A)")));
 
@@ -995,7 +1003,7 @@ private slots:
         QVERIFY(modeComboBox != nullptr);
 
         const QPoint yAxisTitle(18, 180);
-        QTest::mouseMove(&widget, yAxisTitle);
+        hoverMove(&widget, yAxisTitle);
         QCOMPARE(widget.cursor().shape(), Qt::PointingHandCursor);
         QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, yAxisTitle);
         QCOMPARE(modeComboBox->currentData().toBool(), false);
