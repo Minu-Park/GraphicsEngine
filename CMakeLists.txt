@@ -184,6 +184,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsFrameAdapter.h
     src/engine/GraphicsPresentation.h
     src/engine/GraphicsSceneTypes.h
+    src/engine/VtkOutputRouting.cpp
+    src/engine/VtkOutputRouting.h
     src/engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.cpp
     src/engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.h
     src/engine/io/GraphicsSceneFileLoader.cpp

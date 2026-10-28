@@ -18,6 +18,7 @@
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/GraphicsMessageBox.h"
+#include "engine/VtkOutputRouting.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/settings/GraphicsSettingsPanel.h"
 #include "graphics/image/ImageViewWidget.h"
@@ -199,6 +200,8 @@ void GraphicsEngine::installDefaultSurfaceFormat()
     static std::once_flag installOnce;
     std::call_once(installOnce, []()
     {
+        // OpenGL context failures are reported while the first VTK view initializes.
+        VtkOutputRouting::installQtLogging();
         QSurfaceFormat surfaceFormat = QVTKOpenGLNativeWidget::defaultFormat();
         surfaceFormat.setSamples(0);
         surfaceFormat.setSwapInterval(0);

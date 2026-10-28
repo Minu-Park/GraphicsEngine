@@ -9,15 +9,14 @@
 #include "GraphicsSceneFileIO.h"
 #include "VtkPolyDataGeometry.h"
 
-#include <QDebug>
+#include "engine/VtkOutputRouting.h"
+
 #include <QFile>
 #include <QFileInfo>
 #include <QList>
 
 #include <vtkImageData.h>
 #include <vtkOBJReader.h>
-#include <vtkObjectFactory.h>
-#include <vtkOutputWindow.h>
 #include <vtkPLYReader.h>
 #include <vtkPNGReader.h>
 #include <vtkPolyData.h>
@@ -29,47 +28,11 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <mutex>
 
 namespace
 {
 using GraphicsLoadFormatPlan::Context;
 using GraphicsLoadFormatPlan::Route;
-
-class GraphicsEngineVtkOutputWindow final : public vtkOutputWindow
-{
-public:
-    vtkTypeMacro(GraphicsEngineVtkOutputWindow, vtkOutputWindow);
-
-    static GraphicsEngineVtkOutputWindow* New();
-
-    void DisplayText(const char* text) override
-    {
-        if (text == nullptr || *text == '\0')
-        {
-            return;
-        }
-
-        const QString message = QString::fromLocal8Bit(text).trimmed();
-        if (!message.isEmpty())
-        {
-            qWarning().noquote() << QStringLiteral("[GraphicsEngine/VTK]") << message;
-        }
-    }
-};
-
-vtkStandardNewMacro(GraphicsEngineVtkOutputWindow);
-
-void installNonInteractiveVtkOutputWindow()
-{
-    static std::once_flag installOnce;
-    std::call_once(installOnce, []()
-    {
-        auto* outputWindow = GraphicsEngineVtkOutputWindow::New();
-        vtkOutputWindow::SetInstance(outputWindow);
-        outputWindow->Delete();
-    });
-}
 
 void setFrameMetadata(GraphicsFrame& frame, const QString& path)
 {
@@ -510,7 +473,7 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
     const QString& filePath,
     const DepthRasterImportOptions& depthOptions)
 {
-    installNonInteractiveVtkOutputWindow();
+    VtkOutputRouting::installQtLogging();
 
     const QFileInfo info(filePath);
     if (!info.exists() || !info.isFile())

@@ -24,6 +24,7 @@
 #include <vtkPolyDataMapper.h>
 #include <vtkCallbackCommand.h>
 #include <vtkCommand.h>
+#include <vtkOutputWindow.h>
 #include <QElapsedTimer>
 #include <QGraphicsView>
 #include <QImage>
@@ -287,6 +288,7 @@ private slots:
     void liveAnalysisCoalescesLatestFrame_data();
     void liveAnalysisCoalescesLatestFrame();
     void initTestCase() { GraphicsEngine::installDefaultSurfaceFormat(); }
+    void routesVtkDiagnosticsToQtWarnings();
     void separatesImageTabsFromRangeModes();
     void retainsPerImageMonoWindow();
     void selectsImageModeForImageOnlyFrame();
@@ -1215,6 +1217,16 @@ void GraphicsEngineFrameRoutingTests::retainsPerImageMonoWindow()
     backend->setSourceLayout(GraphicsSourceLayout::Tabs);
     QVERIFY(engine.setActiveFrameResource("b"));
     QCOMPARE(backend->colorView().monoShift, quint8(5));
+}
+
+void GraphicsEngineFrameRoutingTests::routesVtkDiagnosticsToQtWarnings()
+{
+    // installDefaultSurfaceFormat() ran before any VTK view; its warnings must not open a window.
+    auto* output = vtkOutputWindow::GetInstance();
+    QVERIFY(output != nullptr);
+    QCOMPARE(QString::fromLatin1(output->GetClassName()), QStringLiteral("GraphicsEngineVtkOutputWindow"));
+    QTest::ignoreMessage(QtWarningMsg, "[GraphicsEngine/VTK] OpenGL context probe");
+    output->DisplayWarningText("OpenGL context probe\n");
 }
 
 void GraphicsEngineFrameRoutingTests::separatesImageTabsFromRangeModes()
