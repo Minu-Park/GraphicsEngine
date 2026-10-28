@@ -41,7 +41,7 @@ add_subdirectory(path/to/GraphicsEngine GraphicsEngine-contracts-build)
 target_link_libraries(consumer PRIVATE GraphicsEngine::Contracts)
 ```
 
-The library is shared by default. Set `GRAPHICSENGINE_BUILD_SHARED=OFF` for a static build. Call `GraphicsEngine::installDefaultSurfaceFormat()` before creating visible widgets when 3D presentation may be used.
+The library is shared by default. Set `GRAPHICSENGINE_BUILD_SHARED=OFF` for a static build. Call `GraphicsEngine::installDefaultSurfaceFormat()` before creating visible widgets when 3D presentation may be used. It also routes VTK diagnostics, including OpenGL context failures, to Qt warnings instead of VTK's interactive output window.
 
 ```cpp
 #include "engine/GraphicsEngine.h"

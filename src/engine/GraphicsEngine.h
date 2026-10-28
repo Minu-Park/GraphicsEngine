@@ -74,6 +74,8 @@ public:
      * @details A host may call this before it creates its first visible
      *          top-level window. The constructor performs the same
      *          installation for hosts that only create a GraphicsEngine.
+     *          It also routes VTK diagnostics, including OpenGL context
+     *          failures, to Qt warnings instead of VTK's interactive window.
      */
     static void installDefaultSurfaceFormat();
 
