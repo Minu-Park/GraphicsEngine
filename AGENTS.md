@@ -4,7 +4,7 @@
 
 - Own neutral 2D image, organized range, point-cloud, surface, analysis, and presentation behavior.
 - Do not add device SDKs, consumer product names, external module paths, release context, or global theme installation.
-- Keep the library usable with plain Qt styling. Expose semantic object names or dynamic properties when a consumer theme needs a hook.
+- Keep the library usable with plain Qt styling. Prefer semantic Qt properties for shared presentation; reserve object names for identity, tests and narrow documented exceptions when a consumer theme needs a hook.
 
 ## Hard Rules
 
