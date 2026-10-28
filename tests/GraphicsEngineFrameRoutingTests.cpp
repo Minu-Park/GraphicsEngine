@@ -287,7 +287,12 @@ private slots:
     void livePresentationKeepsMixedSourcesIndependent();
     void liveAnalysisCoalescesLatestFrame_data();
     void liveAnalysisCoalescesLatestFrame();
-    void initTestCase() { GraphicsEngine::installDefaultSurfaceFormat(); }
+    void initTestCase()
+    {
+        GraphicsEngine::installDefaultSurfaceFormat();
+        // Record before any slot loads a scene file, whose loader also installs the routing.
+        m_outputWindowAfterSurfaceFormat = QString::fromLatin1(vtkOutputWindow::GetInstance()->GetClassName());
+    }
     void routesVtkDiagnosticsToQtWarnings();
     void separatesImageTabsFromRangeModes();
     void retainsPerImageMonoWindow();
@@ -352,6 +357,9 @@ private slots:
     void publicLiveBindingsRejectSourceRoiAndFieldInvalidation();
     void destroyingEngineWithLivePlotsAndMeasureRowsDisconnectsChildCallbacks();
     void first3DTransitionsReusePreinitializedRenderChild();
+
+private:
+    QString m_outputWindowAfterSurfaceFormat;
 };
 
 void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame_data()
@@ -1221,10 +1229,10 @@ void GraphicsEngineFrameRoutingTests::retainsPerImageMonoWindow()
 
 void GraphicsEngineFrameRoutingTests::routesVtkDiagnosticsToQtWarnings()
 {
-    // installDefaultSurfaceFormat() ran before any VTK view; its warnings must not open a window.
+    // installDefaultSurfaceFormat() alone must route VTK output before the first 3D view.
+    QCOMPARE(m_outputWindowAfterSurfaceFormat, QStringLiteral("GraphicsEngineVtkOutputWindow"));
     auto* output = vtkOutputWindow::GetInstance();
     QVERIFY(output != nullptr);
-    QCOMPARE(QString::fromLatin1(output->GetClassName()), QStringLiteral("GraphicsEngineVtkOutputWindow"));
     QTest::ignoreMessage(QtWarningMsg, "[GraphicsEngine/VTK] OpenGL context probe");
     output->DisplayWarningText("OpenGL context probe\n");
 }
