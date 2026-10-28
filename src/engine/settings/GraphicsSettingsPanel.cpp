@@ -90,7 +90,7 @@ void configureFormLayout(QFormLayout* form)
         return;
     }
 
-    form->setProperty("graphicsSettingsRole", "form");
+    form->setProperty("layoutRole", "label-form");
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
@@ -101,7 +101,7 @@ QVBoxLayout* createSectionLayout(QWidget* section)
 {
     auto* layout = new QVBoxLayout(section);
     layout->setObjectName(section->objectName() + QStringLiteral("Layout"));
-    layout->setProperty("graphicsSettingsRole", "section");
+    layout->setProperty("layoutRole", "section");
     return layout;
 }
 
@@ -122,6 +122,7 @@ struct RenderingPage
     page->setObjectName(prefix + QStringLiteral("Page"));
     auto* layout = new QVBoxLayout(page);
     layout->setObjectName(prefix + QStringLiteral("PageLayout"));
+    layout->setProperty("layoutRole", "page");
     auto* rendering = new QGroupBox(title, page);
     rendering->setObjectName(prefix + QStringLiteral("Rendering"));
     auto* renderingLayout = createSectionLayout(rendering);
@@ -241,11 +242,13 @@ GraphicsSettingsPanel::GraphicsSettingsPanel(
 
     auto* rootLayout = new QVBoxLayout(this);
     rootLayout->setObjectName(QStringLiteral("GraphicsSettingsPanelRootLayout"));
+    rootLayout->setProperty("layoutRole", "flush");
 
     auto* header = new QWidget(this);
     header->setObjectName(QStringLiteral("GraphicsSettingsPanelHeader"));
     auto* headerLayout = new QHBoxLayout(header);
     headerLayout->setObjectName(QStringLiteral("GraphicsSettingsPanelHeaderLayout"));
+    headerLayout->setProperty("layoutRole", "header");
 
     auto* title = new QLabel(tr("Graphics Settings"), header);
     title->setObjectName(QStringLiteral("GraphicsSettingsPanelTitle"));
@@ -365,6 +368,7 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     page->setObjectName(QStringLiteral("GraphicsSettingsGeneralPage"));
     auto* layout = new QVBoxLayout(page);
     layout->setObjectName(QStringLiteral("GraphicsSettingsGeneralPageLayout"));
+    layout->setProperty("layoutRole", "page");
 
     auto* presentationSection = new QGroupBox(tr("Presentation"), page);
     presentationSection->setObjectName(QStringLiteral("GraphicsSettingsPresentation"));
@@ -419,6 +423,7 @@ QWidget* GraphicsSettingsPanel::createColorPage(QWidget* parent)
     page->setObjectName(QStringLiteral("GraphicsSettingsColorPage"));
     auto* layout = new QVBoxLayout(page);
     layout->setObjectName(QStringLiteral("GraphicsSettingsColorPageLayout"));
+    layout->setProperty("layoutRole", "page");
 
     layout->addWidget(createMappingEditor(QStringLiteral("GraphicsSettingsColorMapping"),
                                            m_displayOptions.colorOptions,
@@ -542,6 +547,7 @@ QWidget* GraphicsSettingsPanel::createDiagnosticsPage(QWidget* parent)
     page->setObjectName(QStringLiteral("GraphicsSettingsDiagnosticsPage"));
     auto* layout = new QVBoxLayout(page);
     layout->setObjectName(QStringLiteral("GraphicsSettingsDiagnosticsPageLayout"));
+    layout->setProperty("layoutRole", "page");
 
     auto* diagnosticsSection = new QGroupBox(tr("Presentation diagnostics"), page);
     diagnosticsSection->setObjectName(QStringLiteral("GraphicsSettingsPresentationDiagnostics"));

@@ -35,6 +35,11 @@ application; unchanged color policies do not reset FirstFrame ranges or rescan
 
 ## Qt presentation consumers
 
+Presentation widgets expose neutral `layoutRole` and `controlRole` Qt properties
+for optional consumer themes. Layout names remain diagnostic identifiers. The
+module neither installs Resources nor depends on it; plain-Qt layout defaults
+remain available when no consumer theme is installed.
+
 `cmake/GraphicsEnginePresentation.cmake` defines `GraphicsEngine::Presentation`
 from the actual settings, chrome, image, plot and Measure sources. The runtime
 includes those objects in its existing library. An isolated Qt consumer can

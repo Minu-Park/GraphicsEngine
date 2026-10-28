@@ -51,6 +51,7 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
     m_sourceControls->setObjectName(QStringLiteral("GraphicsSourceControls"));
     auto* sourceControlsLayout = new QVBoxLayout(m_sourceControls);
     sourceControlsLayout->setObjectName(QStringLiteral("GraphicsSourceControlsLayout"));
+    sourceControlsLayout->setProperty("layoutRole", "flush");
 
     m_tabBar = new QTabBar(m_sourceControls);
     m_tabBar->setObjectName(QStringLiteral("GraphicsSourceTabBar"));

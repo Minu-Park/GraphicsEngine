@@ -104,6 +104,7 @@ StatisticsTableWidget::StatisticsTableWidget(QWidget* parent)
 
     auto* layout = new QVBoxLayout(this);
     layout->setObjectName(QStringLiteral("AnalysisStatisticsTableLayout"));
+    layout->setProperty("layoutRole", "inset");
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_table);
 
