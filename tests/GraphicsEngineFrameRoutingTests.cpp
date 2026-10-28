@@ -2359,8 +2359,11 @@ void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
             {
                 auto* imageView = page->findChild<QGraphicsView*>();
                 QVERIFY(imageView);
-                QTest::mouseMove(imageView->viewport(), QPoint(1, 1));
-                QTest::mouseMove(imageView->viewport(), imageView->viewport()->rect().center());
+                // The QWindow overload delivers synthetic moves; the QWidget
+                // overload moves the shared OS cursor and races user input.
+                QWidget* viewport = imageView->viewport();
+                QTest::mouseMove(engine.windowHandle(), viewport->mapTo(&engine, QPoint(1, 1)));
+                QTest::mouseMove(engine.windowHandle(), viewport->mapTo(&engine, viewport->rect().center()));
                 QTest::qWait(120);
                 QCoreApplication::processEvents();
                 return;
