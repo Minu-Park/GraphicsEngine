@@ -60,10 +60,11 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
     m_tabBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     sourceControlsLayout->addWidget(m_tabBar);
 
-    m_sourceLayoutAction = new QAction(
-        QIcon(QStringLiteral(":/Resources/icon/grid-48.png")),
-        tr("Grid view"),
-        this);
+    // The glyph names the current layout: bottom tab strip for tabs, split frame for the grid.
+    QIcon layoutIcon;
+    layoutIcon.addFile(QStringLiteral(":/Resources/icon/layout-tabs-48.png"), QSize(), QIcon::Normal, QIcon::Off);
+    layoutIcon.addFile(QStringLiteral(":/Resources/icon/layout-grid-48.png"), QSize(), QIcon::Normal, QIcon::On);
+    m_sourceLayoutAction = new QAction(layoutIcon, tr("Grid view"), this);
     m_sourceLayoutAction->setObjectName(QStringLiteral("GraphicsSourceGridAction"));
     m_sourceLayoutAction->setToolTip(tr("Grid view when checked; tab view when unchecked"));
     m_sourceLayoutAction->setCheckable(true);

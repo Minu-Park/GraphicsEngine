@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give the 2D Fit and multi-source layout toggles state artwork (`fit-off`/`fit-on`, `layout-tabs`/`layout-grid`) through `QIcon` Off/On states, so plain Qt shows the current state and a host theme can preview the other one.
+
 - Expose shared layout and status-control roles through Qt properties, preserving plain-Qt operation and consumer-owned theme installation.
 
 - Route VTK diagnostics to Qt warnings from `installDefaultSurfaceFormat()`, so OpenGL context failures during 3D view initialization are logged instead of opening VTK's interactive output window.

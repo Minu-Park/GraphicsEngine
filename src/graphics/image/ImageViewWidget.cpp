@@ -430,9 +430,7 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     , m_actionOriginal(new QAction(QIcon(QStringLiteral(":/Resources/icon/original-size-48.png")),
                                    tr("Original"),
                                    this))
-    , m_actionFit(new QAction(QIcon(QStringLiteral(":/Resources/icon/full-page-view-48.png")),
-                              tr("Fit"),
-                              this))
+    , m_actionFit(new QAction(tr("Fit"), this))
 {
     auto* layout = new QHBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -488,6 +486,11 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     m_view->setMouseTracking(true);
     m_view->viewport()->setMouseTracking(true);
 
+    // The glyph names the current state: inward corners for manual zoom, outward for Fit.
+    QIcon fitIcon;
+    fitIcon.addFile(QStringLiteral(":/Resources/icon/fit-off-48.png"), QSize(), QIcon::Normal, QIcon::Off);
+    fitIcon.addFile(QStringLiteral(":/Resources/icon/fit-on-48.png"), QSize(), QIcon::Normal, QIcon::On);
+    m_actionFit->setIcon(fitIcon);
     m_actionFit->setCheckable(true);
     m_actionFit->setChecked(true);
 
