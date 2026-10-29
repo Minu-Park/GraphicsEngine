@@ -463,7 +463,173 @@ private slots:
         QVERIFY(!widget.m_manualYRangeActive);
     }
 
-    void histogramXAxisHoverPaintsPanelAndLeavesOtherPlotsUnchanged()
+    void yTicksShareScientificScaleAndFiveGridDivisions()
+    {
+        PlotViewWidget widget;
+        const auto large = widget.yAxisTicks({0, 2, 0, 5e6, true});
+        QCOMPARE(large.exponent, 6);
+        QCOMPARE(large.scaleLabel, QString::fromUtf8("×10⁶"));
+        QCOMPARE(large.labels, QStringList({"0", "1", "2", "3", "4", "5"}));
+        QCOMPARE(large.values.size(), 6);
+        for (int i = 0; i < 6; ++i) QCOMPARE(large.values[i], i * 1e6);
+        const auto small = widget.yAxisTicks({0, 2, 0, 5e-6, true});
+        QCOMPARE(small.exponent, -6);
+        QCOMPARE(small.scaleLabel, QString::fromUtf8("×10⁻⁶"));
+        QCOMPARE(small.labels, large.labels);
+        const auto negative = widget.yAxisTicks({0, 2, -5e6, 0, true});
+        QCOMPARE(negative.labels, QStringList({"-5", "-4", "-3", "-2", "-1", "0"}));
+        const auto narrow = widget.yAxisTicks({0, 2, 1e6, 1e6 + 0.005, true});
+        QCOMPARE(narrow.offset, 1e6);
+        QCOMPARE(QSet<QString>(narrow.labels.begin(), narrow.labels.end()).size(), 6);
+        QVERIFY(narrow.scaleLabel.contains("+ 1000000"));
+        const QString captureDir = qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_DIR");
+        if (!captureDir.isEmpty()) {
+            widget.setAttribute(Qt::WA_TranslucentBackground, false);
+            widget.setAttribute(Qt::WA_NoSystemBackground, false);
+            widget.setAutoFillBackground(true);
+            QPalette colors = widget.palette(); colors.setColor(QPalette::Window, Qt::white);
+            widget.setPalette(colors);
+            widget.resize(900, 400);
+            AnalysisDataset data; data.mode = AnalysisMode::Histogram;
+            data.xLabel = "Gray value"; data.yLabel = "Pixel count";
+            AnalysisSeries series; series.name = "Gray";
+            series.x = {0, 1, 2}; series.y = {1e6, 3e6, 4e6}; data.series.append(series);
+            widget.setAnalysisDataset(data);
+            QVERIFY(widget.setViewSettings({0, true, 0, 5e6}));
+            widget.show(); QApplication::processEvents();
+            widget.updateHover(widget.mapToPlot(1, 3e6, widget.plotRect(), widget.axisRange()).toPoint());
+            QDir().mkpath(captureDir);
+            QVERIFY(widget.grab().save(captureDir + "/scientific-y-axis.png"));
+        }
+    }
+
+    void yAxisGutterDoesNotFollowLiveDigitsOrMeanValues()
+    {
+        PlotViewWidget widget;
+        widget.resize(900, 400);
+        for (auto mode : {AnalysisMode::Histogram, AnalysisMode::LineProfile}) {
+            QRectF fixedPlot;
+            for (double maximum : {47.0, 99.0, 100.0, 9999.0, 10000.0, 5e6, 5e-6}) {
+                AnalysisDataset data; data.mode = mode;
+                AnalysisSeries series;
+                series.x = {0, 1, 2}; series.y = {0, maximum / 3.0, maximum};
+                data.series.append(series);
+                widget.refreshAnalysisDataset(data);
+                const auto layout = widget.layoutMetrics();
+                if (fixedPlot.isNull()) fixedPlot = layout.plotRect;
+                QCOMPARE(layout.plotRect, fixedPlot);
+                QCOMPARE(layout.yTickRects.size(), 6);
+                const auto range = widget.axisRange();
+                const auto ticks = widget.yAxisTicks(range);
+                for (int i = 0; i < 6; ++i) {
+                    QVERIFY(layout.yTickRects[i].top() >= layout.plotRect.top());
+                    QVERIFY(layout.yTickRects[i].bottom() <= layout.plotRect.bottom());
+                    QVERIFY(QFontMetricsF(widget.font()).horizontalAdvance(ticks.labels[i]) <= layout.yTickRects[i].width());
+                    if (i > 0 && i < 5) {
+                        const qreal expected = layout.plotRect.bottom() - layout.plotRect.height() * i / 5.0;
+                        QVERIFY(qAbs(layout.yTickRects[i].center().y() - expected) < 0.01);
+                    }
+                }
+                QVERIFY(layout.yScaleRect.bottom() <= layout.plotRect.top());
+            }
+        }
+    }
+
+    void inspectDrawsHorizontalGuideAtSelectedSampleAndClearsOnLeave()
+    {
+        PlotViewWidget widget;
+        widget.setAttribute(Qt::WA_TranslucentBackground, false);
+        widget.setAttribute(Qt::WA_NoSystemBackground, false);
+        widget.setAutoFillBackground(true);
+        widget.resize(900, 400);
+        AnalysisDataset data; data.mode = AnalysisMode::Histogram;
+        AnalysisSeries series; series.name = "Gray";
+        series.x = {0, 1, 2}; series.y = {1, 4, 8}; data.series.append(series);
+        widget.setAnalysisDataset(data);
+        widget.show(); QApplication::processEvents();
+        widget.updateHover(QPoint(0, 0));
+        const QImage idle = widget.grab().toImage();
+        const QRectF plot = widget.plotRect();
+        const QPoint selected = widget.mapToPlot(1, 4, plot, widget.axisRange()).toPoint();
+        widget.updateHover(selected);
+        QVERIFY(widget.m_hoverX.has_value());
+        const QImage inspected = widget.grab().toImage();
+        // This band is far from the vertical guide, marker and point annotation.
+        const QRect band(qRound(plot.right()) - 40, selected.y() - 2, 36, 5);
+        QVERIFY(inspected.copy(band) != idle.copy(band));
+        QEvent leave(QEvent::Leave); QApplication::sendEvent(&widget, &leave);
+        QVERIFY(!widget.m_hoverX.has_value());
+        const QImage cleared = widget.grab().toImage();
+        QCOMPARE(cleared.copy(band), idle.copy(band));
+        const QRect verticalBand(selected.x() - 2, qRound(plot.bottom()) - 40, 5, 36);
+        QCOMPARE(cleared.copy(verticalBand), idle.copy(verticalBand));
+        const QString captureDir = qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_DIR");
+        if (!captureDir.isEmpty()) {
+            QDir().mkpath(captureDir);
+            widget.updateHover(selected);
+            QVERIFY(widget.grab().save(captureDir + "/inspect-crosshair.png"));
+        }
+    }
+
+    void axisTitlesUseTextOnlyFeedback_data()
+    {
+        QTest::addColumn<bool>("horizontal");
+        QTest::newRow("Histogram X") << true;
+        QTest::newRow("Y range") << false;
+    }
+    void axisTitlesUseTextOnlyFeedback()
+    {
+        QFETCH(bool, horizontal);
+        PlotViewWidget widget;
+        widget.resize(900, 360);
+        const QColor hover(86, 139, 201), active(21, 72, 127);
+        widget.setProperty("plotHoverColor", hover);
+        widget.setProperty("plotActiveColor", active);
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Histogram;
+        data.xLabel = "Gray value"; data.yLabel = "Pixel count";
+        AnalysisSeries series;
+        series.name = "Gray"; series.x = {0, 1, 2}; series.y = {10, 20, 10};
+        data.series.append(series);
+        widget.setAnalysisDataset(data);
+        widget.show(); QApplication::processEvents();
+        const auto layout = widget.layoutMetrics();
+        const QRect label = (horizontal ? layout.xLabelRect : layout.yAxisLabelRect).toAlignedRect();
+        widget.updateHover(QPoint(0, 0));
+        const QImage before = widget.grab(label).toImage();
+        const auto containsColor = [](const QImage& image, const QColor& color) {
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    if (image.pixelColor(x, y) == color) return true;
+            return false;
+        };
+        widget.updateHover(label.center());
+        const QImage hovered = widget.grab(label).toImage();
+        QVERIFY(containsColor(hovered, hover));
+        // No wide X bubble or clipped Y frame may appear outside the text.
+        for (const auto& point : {before.rect().topLeft(), before.rect().topRight(),
+                                  before.rect().bottomLeft(), before.rect().bottomRight()})
+            QCOMPARE(hovered.pixelColor(point), before.pixelColor(point));
+        QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, label.center());
+        QFrame* popup = horizontal ? widget.m_histogramBinPopup : widget.m_yRangePopup;
+        QVERIFY(popup->isVisible());
+        QVERIFY(containsColor(widget.grab(label).toImage(), active));
+        popup->hide();
+        widget.updateHover(QPoint(0, 0));
+        QCOMPARE(widget.grab(label).toImage(), before);
+        if (!horizontal) {
+            QVERIFY(widget.setViewSettings({0, true, 0, 30}));
+            QVERIFY(containsColor(widget.grab(label).toImage(), active));
+        }
+        const QString captureDir = qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_DIR");
+        if (!captureDir.isEmpty()) {
+            QDir().mkpath(captureDir);
+            widget.updateHover(label.center());
+            QVERIFY(widget.grab().save(captureDir + (horizontal ? "/axis-x-text-hover.png" : "/axis-y-text-active.png")));
+        }
+    }
+
+    void histogramXAxisHoverColorsTextAndLeavesOtherPlotsUnchanged()
     {
         PlotViewWidget widget;
         widget.resize(640, 360);

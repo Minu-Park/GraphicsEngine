@@ -2,7 +2,16 @@
 
 ## Unreleased
 
-- Give the 2D Fit and multi-source layout toggles state artwork (`fit-off`/`fit-on`, `layout-tabs`/`layout-grid`) through `QIcon` Off/On states, so plain Qt shows the current state and a host theme can preview the other one.
+- Keep plot geometry stable with a fixed Y tick gutter and scale row, show all six values for five grid divisions, and share a scientific multiplier across Y ticks and mean labels. Small ranges on a large baseline expose a shared offset; full inspection values retain precision.
+- Add horizontal dashed Inspect guides at finite sample values alongside existing vertical guides, including A/B references and multiple series.
+
+- Emphasize X/Y axis titles with bold text while keeping tick labels unchanged and measuring the rotated Y title with the same bold font.
+
+- Use borderless X/Y axis editor titles with text-only hover/open feedback, and align the rotated Y title with its hit region.
+
+- Reverse the 2D Fit icon mapping: manual zoom uses `fit-on` outward corners and active Fit uses `fit-off` inward corners.
+
+- Give the 2D Fit and multi-source layout toggles state artwork (`fit-on`/`fit-off`, `layout-tabs`/`layout-grid`) through `QIcon` Off/On states, so plain Qt shows the current state and a host theme can preview the other one.
 
 - Expose shared layout and status-control roles through Qt properties, preserving plain-Qt operation and consumer-owned theme installation.
 
