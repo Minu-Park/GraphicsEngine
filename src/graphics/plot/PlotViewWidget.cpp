@@ -35,6 +35,10 @@
 namespace
 {
 constexpr int kGridLineCount = 4;
+constexpr int kYAxisTickPrecision = 4;
+constexpr qreal kYAxisTitleInset = 18.0;
+constexpr qreal kYAxisColumnGap = 6.0;
+constexpr qreal kYAxisScaleGap = 2.0;
 constexpr qreal kPlotVerticalStrokeInset = 2.0;
 
 struct MeanAnnotation
@@ -957,10 +961,16 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     const QString minXText = formatAxisValue(range.minX);
     const QString maxXText = formatAxisValue(range.maxX);
     const qreal yValueWidth = yAxisValueWidth();
-    const qreal left = std::max<qreal>(58.0, yValueWidth + 34.0);
+    const QFont axisTitleFont = axisLabelFont();
+    const QFontMetricsF axisTitleMetrics(axisTitleFont);
+    const qreal yTitleWidth = std::ceil(axisTitleMetrics.height());
+    // Balance the title's outer breathing room with the adjacent numeric column.
+    const qreal yTitleInset = std::max(kYAxisTitleInset, yTitleWidth);
+    const qreal yValueLeft = yTitleInset + yTitleWidth + kYAxisColumnGap;
+    const qreal left = std::ceil(yValueLeft + yValueWidth + kYAxisColumnGap);
     const qreal right = 26.0;
     // Always reserve the scale row so exponent transitions do not move the plot.
-    const qreal top = std::ceil(metrics.height()) + 8.0;
+    const qreal top = std::ceil(metrics.height()) + 4.0;
     const QSize editorSize = lineProfileEditorSize();
     const int rowWidth = 2 * 24 + 4 * editorSize.width() + 2 * 4 + 10;
     const int rows = rowWidth > width() - left - right ? 2 : 1;
@@ -1045,15 +1055,16 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
                                axisY,
                                std::max<qreal>(1.0, layout.maxXRect.left() - layout.minXRect.right() - 16.0),
                                metrics.height());
-    layout.maxYRect = QRectF(layout.plotRect.left() - yValueWidth - 6.0,
+    layout.maxYRect = QRectF(layout.plotRect.left() - yValueWidth - kYAxisColumnGap,
                              layout.plotRect.top(),
                              yValueWidth,
                              metrics.height());
-    layout.minYRect = QRectF(layout.plotRect.left() - yValueWidth - 6.0,
+    layout.minYRect = QRectF(layout.plotRect.left() - yValueWidth - kYAxisColumnGap,
                              layout.plotRect.bottom() - metrics.height(),
                              yValueWidth,
                              metrics.height());
-    layout.yScaleRect = QRectF(layout.plotRect.left(), 0.0,
+    layout.yScaleRect = QRectF(layout.plotRect.left(),
+                               layout.plotRect.top() - kYAxisScaleGap - metrics.height(),
                                layout.plotRect.width(), metrics.height());
     for (int i = 0; i <= kGridLineCount + 1; ++i)
     {
@@ -1063,14 +1074,12 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
             : i == kGridLineCount + 1 ? y : y - metrics.height() / 2.0;
         layout.yTickRects.append(QRectF(layout.maxYRect.left(), topY, yValueWidth, metrics.height()));
     }
-    const QFont axisTitleFont = axisLabelFont();
-    const QFontMetricsF axisTitleMetrics(axisTitleFont);
     const qreal yAxisTitleExtent = std::max<qreal>(
         axisTitleMetrics.height(), axisTitleMetrics.horizontalAdvance(yAxisLabel()));
     layout.yAxisLabelRect = QRectF(
-        4.0,
+        layout.maxYRect.left() - kYAxisColumnGap - yTitleWidth,
         layout.plotRect.center().y() - yAxisTitleExtent / 2.0 - 8.0,
-        28.0,
+        yTitleWidth,
         yAxisTitleExtent + 16.0);
     // Keep the legend panel close to the plot edge while retaining enough room
     // for the series labels before the action group begins.
@@ -1355,7 +1364,11 @@ qreal PlotViewWidget::yAxisValueWidth() const
     qreal digitWidth = 0.0;
     for (QChar digit : QStringLiteral("0123456789"))
         digitWidth = std::max(digitWidth, metrics.horizontalAdvance(digit));
-    return 6.0 * digitWidth + metrics.horizontalAdvance(QStringLiteral("-.")) + 12.0;
+    const qreal ordinaryWidth = kYAxisTickPrecision * digitWidth
+        + metrics.horizontalAdvance(QStringLiteral("-."));
+    const qreal scientificWidth = 4.0 * digitWidth
+        + metrics.horizontalAdvance(QStringLiteral("--e"));
+    return std::max(ordinaryWidth, scientificWidth) + 4.0;
 }
 
 QString PlotViewWidget::formatYAxisTick(double value, int exponent, double offset) const
@@ -1363,8 +1376,8 @@ QString PlotViewWidget::formatYAxisTick(double value, int exponent, double offse
     const double scaled = (value - offset) / std::pow(10.0, exponent);
     if (scaled == 0.0) return QStringLiteral("0");
     const QFontMetricsF metrics(font());
-    const qreal available = yAxisValueWidth() - 10.0;
-    for (int precision = 6; precision >= 2; --precision)
+    const qreal available = yAxisValueWidth() - 4.0;
+    for (int precision = kYAxisTickPrecision; precision >= 2; --precision)
     {
         const QString label = QString::number(scaled, 'g', precision);
         if (metrics.horizontalAdvance(label) <= available) return label;
