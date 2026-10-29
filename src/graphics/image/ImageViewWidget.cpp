@@ -486,10 +486,10 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     m_view->setMouseTracking(true);
     m_view->viewport()->setMouseTracking(true);
 
-    // The glyph names the current state: inward corners for manual zoom, outward for Fit.
+    // Manual zoom uses outward corners; active Fit uses inward corners.
     QIcon fitIcon;
-    fitIcon.addFile(QStringLiteral(":/Resources/icon/fit-off-48.png"), QSize(), QIcon::Normal, QIcon::Off);
-    fitIcon.addFile(QStringLiteral(":/Resources/icon/fit-on-48.png"), QSize(), QIcon::Normal, QIcon::On);
+    fitIcon.addFile(QStringLiteral(":/Resources/icon/fit-on-48.png"), QSize(), QIcon::Normal, QIcon::Off);
+    fitIcon.addFile(QStringLiteral(":/Resources/icon/fit-off-48.png"), QSize(), QIcon::Normal, QIcon::On);
     m_actionFit->setIcon(fitIcon);
     m_actionFit->setCheckable(true);
     m_actionFit->setChecked(true);

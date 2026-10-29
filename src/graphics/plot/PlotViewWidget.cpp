@@ -425,6 +425,7 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
 
     m_yRangePopup = new YRangePopupFrame(this);
     m_yRangePopup->setObjectName(QStringLiteral("PlotViewYRangePopup"));
+    m_yRangePopup->installEventFilter(this);
     m_yRangePopup->setFrameShape(QFrame::NoFrame);
     m_yRangePopup->setFrameShadow(QFrame::Plain);
     m_yRangePopup->setAttribute(Qt::WA_TranslucentBackground, true);
@@ -496,6 +497,7 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
 
     m_histogramBinPopup = new YRangePopupFrame(this);
     m_histogramBinPopup->setObjectName(QStringLiteral("PlotViewHistogramBinPopup"));
+    m_histogramBinPopup->installEventFilter(this);
     m_histogramBinPopup->setFrameShape(QFrame::NoFrame);
     m_histogramBinPopup->setFrameShadow(QFrame::Plain);
     m_histogramBinPopup->setAttribute(Qt::WA_TranslucentBackground, true);
@@ -954,24 +956,11 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     const AxisRange range = axisRange();
     const QString minXText = formatAxisValue(range.minX);
     const QString maxXText = formatAxisValue(range.maxX);
-    const QString minYText = formatYValue(range.minY);
-    const QString maxYText = formatYValue(range.maxY);
-    qreal yValueWidth = std::max(metrics.horizontalAdvance(minYText),
-                                 metrics.horizontalAdvance(maxYText)) + 10.0;
-    if (m_data.mode == AnalysisMode::LineProfile)
-    {
-        const QVector<std::optional<double>> means = activeSeriesMeans();
-        for (const std::optional<double>& mean : means)
-        {
-            if (mean.has_value())
-            {
-                yValueWidth = std::max(yValueWidth, metrics.horizontalAdvance(formatAxisValue(*mean)) + 12.0);
-            }
-        }
-    }
+    const qreal yValueWidth = yAxisValueWidth();
     const qreal left = std::max<qreal>(58.0, yValueWidth + 34.0);
     const qreal right = 26.0;
-    const qreal top = 14.0;
+    // Always reserve the scale row so exponent transitions do not move the plot.
+    const qreal top = std::ceil(metrics.height()) + 8.0;
     const QSize editorSize = lineProfileEditorSize();
     const int rowWidth = 2 * 24 + 4 * editorSize.width() + 2 * 4 + 10;
     const int rows = rowWidth > width() - left - right ? 2 : 1;
@@ -1064,8 +1053,20 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
                              layout.plotRect.bottom() - metrics.height(),
                              yValueWidth,
                              metrics.height());
+    layout.yScaleRect = QRectF(layout.plotRect.left(), 0.0,
+                               layout.plotRect.width(), metrics.height());
+    for (int i = 0; i <= kGridLineCount + 1; ++i)
+    {
+        const qreal fraction = qreal(i) / qreal(kGridLineCount + 1);
+        const qreal y = layout.plotRect.bottom() - fraction * layout.plotRect.height();
+        const qreal topY = i == 0 ? y - metrics.height()
+            : i == kGridLineCount + 1 ? y : y - metrics.height() / 2.0;
+        layout.yTickRects.append(QRectF(layout.maxYRect.left(), topY, yValueWidth, metrics.height()));
+    }
+    const QFont axisTitleFont = axisLabelFont();
+    const QFontMetricsF axisTitleMetrics(axisTitleFont);
     const qreal yAxisTitleExtent = std::max<qreal>(
-        metrics.height(), metrics.horizontalAdvance(yAxisLabel()));
+        axisTitleMetrics.height(), axisTitleMetrics.horizontalAdvance(yAxisLabel()));
     layout.yAxisLabelRect = QRectF(
         4.0,
         layout.plotRect.center().y() - yAxisTitleExtent / 2.0 - 8.0,
@@ -1346,6 +1347,69 @@ QString PlotViewWidget::formatCountValue(const double value) const
     }
 
     return QString::number(value, 'g', 8);
+}
+
+qreal PlotViewWidget::yAxisValueWidth() const
+{
+    const QFontMetricsF metrics(font());
+    qreal digitWidth = 0.0;
+    for (QChar digit : QStringLiteral("0123456789"))
+        digitWidth = std::max(digitWidth, metrics.horizontalAdvance(digit));
+    return 6.0 * digitWidth + metrics.horizontalAdvance(QStringLiteral("-.")) + 12.0;
+}
+
+QString PlotViewWidget::formatYAxisTick(double value, int exponent, double offset) const
+{
+    const double scaled = (value - offset) / std::pow(10.0, exponent);
+    if (scaled == 0.0) return QStringLiteral("0");
+    const QFontMetricsF metrics(font());
+    const qreal available = yAxisValueWidth() - 10.0;
+    for (int precision = 6; precision >= 2; --precision)
+    {
+        const QString label = QString::number(scaled, 'g', precision);
+        if (metrics.horizontalAdvance(label) <= available) return label;
+    }
+    return QString::number(scaled, 'e', 0);
+}
+
+PlotViewWidget::YAxisTicks PlotViewWidget::yAxisTicks(const AxisRange& range) const
+{
+    YAxisTicks ticks;
+    const double magnitude = std::max(std::abs(range.minY), std::abs(range.maxY));
+    const double span = range.maxY - range.minY;
+    // A shared additive offset preserves distinct ticks when a small interval lies
+    // on a large baseline, as with a tightly bounded physical measurement.
+    if (std::isfinite(span) && span > 0.0 && magnitude > 0.0 && span < magnitude * 1e-4)
+        ticks.offset = range.minY;
+    const double scaleMagnitude = ticks.offset != 0.0 ? span : magnitude;
+    if (scaleMagnitude > 0.0 && std::isfinite(scaleMagnitude))
+    {
+        const int exponent = std::clamp(int(std::floor(std::log10(scaleMagnitude))), -308, 308);
+        if (exponent >= 4 || exponent <= -3) ticks.exponent = exponent;
+    }
+    if (ticks.exponent != 0)
+    {
+        const QString superscripts = QString::fromUtf8("⁰¹²³⁴⁵⁶⁷⁸⁹");
+        QString power;
+        for (QChar c : QString::number(ticks.exponent))
+            power += c == QLatin1Char('-') ? QChar(0x207b) : superscripts.at(c.digitValue());
+        ticks.scaleLabel = QString::fromUtf8("×10") + power;
+    }
+    if (ticks.offset != 0.0)
+    {
+        if (!ticks.scaleLabel.isEmpty()) ticks.scaleLabel += QLatin1Char(' ');
+        ticks.scaleLabel += (ticks.offset < 0.0 ? QStringLiteral("- ") : QStringLiteral("+ "))
+            + QString::number(std::abs(ticks.offset), 'g', 17);
+    }
+    for (int i = 0; i <= kGridLineCount + 1; ++i)
+    {
+        const double fraction = double(i) / double(kGridLineCount + 1);
+        const double value = i == 0 ? range.minY : i == kGridLineCount + 1 ? range.maxY
+            : (1.0 - fraction) * range.minY + fraction * range.maxY;
+        ticks.values.append(value);
+        ticks.labels.append(formatYAxisTick(value, ticks.exponent, ticks.offset));
+    }
+    return ticks;
 }
 
 QString PlotViewWidget::formatYValue(const double value) const
@@ -3194,6 +3258,20 @@ QStringList PlotViewWidget::rangeComparisonDeltaLines() const
     return lines;
 }
 
+bool PlotViewWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    if ((watched == m_yRangePopup || watched == m_histogramBinPopup)
+        && (event->type() == QEvent::Show || event->type() == QEvent::Hide)) update();
+    return QWidget::eventFilter(watched, event);
+}
+
+QFont PlotViewWidget::axisLabelFont() const
+{
+    QFont titleFont = font();
+    titleFont.setBold(true);
+    return titleFont;
+}
+
 void PlotViewWidget::paintEvent(QPaintEvent* event)
 {
     QWidget::paintEvent(event);
@@ -3230,6 +3308,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
         return;
     }
 
+    const YAxisTicks yTicks = yAxisTicks(range);
     painter.save();
     painter.setClipRect(plot.adjusted(1.0, 1.0, -1.0, -1.0));
     painter.setPen(QPen(translucent(borderColor, 100), 1));
@@ -3328,7 +3407,7 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
             painter.setPen(meanPen);
             painter.drawLine(QPointF(plot.left() + 1.0, y), QPointF(plot.right() - 1.0, y));
 
-            meanAnnotations.push_back({formatAxisValue(*mean),
+            meanAnnotations.push_back({formatYAxisTick(*mean, yTicks.exponent, yTicks.offset),
                                        lineColor,
                                        y});
         }
@@ -3645,6 +3724,8 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                     markerX, std::isfinite(ordinate) ? ordinate : range.minY, plot, range);
                 if (std::isfinite(ordinate))
                 {
+                    painter.setPen(linePen);
+                    painter.drawLine(QPointF(plot.left(), point.y()), QPointF(plot.right(), point.y()));
                     painter.setPen(QPen(annotationColor, 1.25));
                     painter.setBrush(annotationColor);
                     painter.drawEllipse(point, 3.0, 3.0);
@@ -3708,26 +3789,13 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
     drawOverlayPanel(layout.actionGroupRect);
 
 
-    const auto drawAxisLabelPanel = [&](const QRectF& rect, const bool active)
-    {
-        const QColor fill = active
-            ? translucent(palette().color(QPalette::Highlight), 80)
-            : translucent(surface, 155);
-        const QColor border = active
-            ? translucent(palette().color(QPalette::Highlight), 180)
-            : translucent(borderColor, 130);
-        painter.setPen(QPen(border, 1.0));
-        painter.setBrush(fill);
-        painter.drawRoundedRect(rect.adjusted(-4.0, -2.0, 4.0, 2.0), 6.0, 6.0);
+    const QColor hoverColor = m_plotHoverColor.isValid()
+        ? m_plotHoverColor : palette().color(QPalette::Highlight).lighter(150);
+    const QColor activeColor = m_plotActiveColor.isValid()
+        ? m_plotActiveColor : palette().color(QPalette::Highlight);
+    const auto axisTextColor = [&](bool hovered, bool active) {
+        return active ? activeColor : hovered ? hoverColor : secondaryText;
     };
-    if (m_manualYRangeActive || m_yAxisRangeHovered)
-    {
-        drawAxisLabelPanel(layout.yAxisLabelRect, m_manualYRangeActive);
-    }
-    if (m_data.mode == AnalysisMode::Histogram && m_xAxisHistogramHovered)
-    {
-        drawAxisLabelPanel(layout.xLabelRect, false);
-    }
 
     painter.setPen(secondaryText);
     painter.drawText(layout.minXRect,
@@ -3736,15 +3804,19 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
     painter.drawText(layout.maxXRect,
                      Qt::AlignRight | Qt::AlignVCenter,
                      formatAxisValue(range.maxX));
+    const QFont axisTitleFont = axisLabelFont();
+    painter.save();
+    painter.setFont(axisTitleFont);
+    painter.setPen(axisTextColor(m_xAxisHistogramHovered,
+        m_histogramBinPopup && m_histogramBinPopup->isVisible()));
     painter.drawText(layout.xLabelRect,
                      Qt::AlignCenter,
                      xAxisLabel());
-    painter.drawText(layout.maxYRect,
-                     Qt::AlignRight | Qt::AlignTop,
-                     formatYValue(range.maxY));
-    painter.drawText(layout.minYRect,
-                     Qt::AlignRight | Qt::AlignBottom,
-                     formatYValue(range.minY));
+    painter.restore();
+    painter.setPen(secondaryText);
+    painter.drawText(layout.yScaleRect, Qt::AlignLeft | Qt::AlignVCenter, yTicks.scaleLabel);
+    for (int i = 0; i < yTicks.labels.size(); ++i)
+        painter.drawText(layout.yTickRects[i], Qt::AlignRight | Qt::AlignVCenter, yTicks.labels[i]);
     for (const MeanAnnotation& annotation : meanAnnotations)
     {
         const QFontMetricsF labelMetrics(font());
@@ -3753,16 +3825,25 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
                                annotation.y - labelHeight / 2.0,
                                layout.maxYRect.width(),
                                labelHeight);
+        // Keep all six scale ticks readable; a coincident mean still has its
+        // dashed data line and precise inspection/readout values.
+        const bool overlapsTick = std::any_of(layout.yTickRects.cbegin(), layout.yTickRects.cend(),
+            [&](const QRectF& tick) { return tick.intersects(labelRect); });
+        if (overlapsTick) continue;
         painter.setPen(annotation.color);
         painter.drawText(labelRect,
                          Qt::AlignRight | Qt::AlignVCenter,
                          annotation.label);
     }
-    painter.setPen(secondaryText);
+    painter.setPen(axisTextColor(m_yAxisRangeHovered,
+        m_manualYRangeActive || (m_yRangePopup && m_yRangePopup->isVisible())));
     painter.save();
-    painter.translate(18, plot.center().y());
+    painter.setFont(axisTitleFont);
+    painter.translate(layout.yAxisLabelRect.center());
     painter.rotate(-90);
-    painter.drawText(QRectF(-plot.height() / 2.0, 0, plot.height(), 18),
+    painter.drawText(QRectF(-layout.yAxisLabelRect.height() / 2.0,
+                           -layout.yAxisLabelRect.width() / 2.0,
+                           layout.yAxisLabelRect.height(), layout.yAxisLabelRect.width()),
                      Qt::AlignCenter,
                      yAxisLabel());
     painter.restore();

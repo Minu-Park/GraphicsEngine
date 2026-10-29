@@ -39,6 +39,8 @@ class GRAPHICSENGINEPRESENTATION_EXPORT PlotViewWidget final : public QWidget
     Q_PROPERTY(QColor plotBorderColor MEMBER m_plotBorderColor)
     Q_PROPERTY(QColor plotSecondaryTextColor MEMBER m_plotSecondaryTextColor)
     Q_PROPERTY(QColor plotWarningColor MEMBER m_plotWarningColor)
+    Q_PROPERTY(QColor plotHoverColor MEMBER m_plotHoverColor)
+    Q_PROPERTY(QColor plotActiveColor MEMBER m_plotActiveColor)
 
 public:
     explicit PlotViewWidget(QWidget* parent = nullptr);
@@ -96,6 +98,8 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    /** @brief Repaints axis command feedback when a settings popup opens or closes. */
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -105,10 +109,14 @@ protected:
     void leaveEvent(QEvent* event) override;
 
 private:
+    /** @brief Shares the emphasized axis-title font between layout and painting. */
+    [[nodiscard]] QFont axisLabelFont() const;
     QColor m_plotSurfaceColor;
     QColor m_plotBorderColor;
     QColor m_plotSecondaryTextColor;
     QColor m_plotWarningColor;
+    QColor m_plotHoverColor;
+    QColor m_plotActiveColor;
     struct XRangeSelection
     {
         double minX = 0.0;
@@ -137,6 +145,16 @@ private:
         bool valid = false;
     };
 
+    /** @brief Shares one displayed Y scale across grid ticks and mean labels. */
+    struct YAxisTicks
+    {
+        int exponent = 0;
+        double offset = 0.0;
+        QString scaleLabel;
+        QVector<double> values;
+        QStringList labels;
+    };
+
     struct LayoutMetrics
     {
         QRectF titleRect;
@@ -147,6 +165,8 @@ private:
         QRectF minYRect;
         QRectF maxYRect;
         QRectF yAxisLabelRect;
+        QRectF yScaleRect;
+        QVector<QRectF> yTickRects;
         QRectF legendRect;
         QRectF zoomInRect;
         QRectF zoomOutRect;
@@ -164,6 +184,12 @@ private:
     /** @brief Computes plot geometry with endpoint tick labels kept inside the axis span. */
     [[nodiscard]] LayoutMetrics layoutMetrics() const;
     [[nodiscard]] AxisRange axisRange() const;
+    /** @brief Builds six Y ticks for the five plot divisions and their common scale label. */
+    [[nodiscard]] YAxisTicks yAxisTicks(const AxisRange& range) const;
+    /** @brief Formats axis-only text within a fixed gutter; readouts retain source precision. */
+    [[nodiscard]] QString formatYAxisTick(double value, int exponent, double offset = 0.0) const;
+    /** @brief Reserves Y text space from font metrics independently of the current data. */
+    [[nodiscard]] qreal yAxisValueWidth() const;
     [[nodiscard]] QVector<const AnalysisSeries*> activeSeries() const;
     [[nodiscard]] QPointF mapToPlot(double x, double y, const QRectF& plot, const AxisRange& range) const;
     [[nodiscard]] double plotToX(double plotX, const QRectF& plot, const AxisRange& range) const;
