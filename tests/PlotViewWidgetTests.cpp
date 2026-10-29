@@ -482,6 +482,8 @@ private slots:
         QCOMPARE(narrow.offset, 1e6);
         QCOMPARE(QSet<QString>(narrow.labels.begin(), narrow.labels.end()).size(), 6);
         QVERIFY(narrow.scaleLabel.contains("+ 1000000"));
+        const auto compact = widget.yAxisTicks({0, 2, 0, 44838, true});
+        QCOMPARE(compact.labels, QStringList({"0", "0.8968", "1.794", "2.69", "3.587", "4.484"}));
         const QString captureDir = qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_DIR");
         if (!captureDir.isEmpty()) {
             widget.setAttribute(Qt::WA_TranslucentBackground, false);
@@ -493,11 +495,11 @@ private slots:
             AnalysisDataset data; data.mode = AnalysisMode::Histogram;
             data.xLabel = "Gray value"; data.yLabel = "Pixel count";
             AnalysisSeries series; series.name = "Gray";
-            series.x = {0, 1, 2}; series.y = {1e6, 3e6, 4e6}; data.series.append(series);
+            series.x = {0, 1, 2}; series.y = {1e4, 3e4, 4e4}; data.series.append(series);
             widget.setAnalysisDataset(data);
-            QVERIFY(widget.setViewSettings({0, true, 0, 5e6}));
+            QVERIFY(widget.setViewSettings({0, true, 0, 44838}));
             widget.show(); QApplication::processEvents();
-            widget.updateHover(widget.mapToPlot(1, 3e6, widget.plotRect(), widget.axisRange()).toPoint());
+            widget.updateHover(widget.mapToPlot(1, 3e4, widget.plotRect(), widget.axisRange()).toPoint());
             QDir().mkpath(captureDir);
             QVERIFY(widget.grab().save(captureDir + "/scientific-y-axis.png"));
         }
@@ -530,7 +532,12 @@ private slots:
                         QVERIFY(qAbs(layout.yTickRects[i].center().y() - expected) < 0.01);
                     }
                 }
-                QVERIFY(layout.yScaleRect.bottom() <= layout.plotRect.top());
+                QCOMPARE(layout.plotRect.top() - layout.yScaleRect.bottom(), 2.0);
+                QVERIFY(layout.yScaleRect.top() >= 0.0);
+                QCOMPARE(layout.maxYRect.left() - layout.yAxisLabelRect.right(), 6.0);
+                QCOMPARE(layout.plotRect.left() - layout.maxYRect.right(), 6.0);
+                QVERIFY(layout.yAxisLabelRect.left() >= 18.0);
+                QVERIFY(layout.yAxisLabelRect.left() >= layout.yAxisLabelRect.width());
             }
         }
     }
@@ -1168,7 +1175,7 @@ private slots:
         QVERIFY(maximumSpinBox != nullptr);
         QVERIFY(modeComboBox != nullptr);
 
-        const QPoint yAxisTitle(18, 180);
+        const QPoint yAxisTitle = widget.layoutMetrics().yAxisLabelRect.center().toPoint();
         hoverMove(&widget, yAxisTitle);
         QCOMPARE(widget.cursor().shape(), Qt::PointingHandCursor);
         QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, yAxisTitle);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Group Y titles and tick values into compact font-measured columns while retaining a balanced outer title inset of at least 18px, keep the common scale label 2px above the plot, and use four significant digits for axis-only values without changing inspection precision or live geometry stability.
+
 - Keep plot geometry stable with a fixed Y tick gutter and scale row, show all six values for five grid divisions, and share a scientific multiplier across Y ticks and mean labels. Small ranges on a large baseline expose a shared offset; full inspection values retain precision.
 - Add horizontal dashed Inspect guides at finite sample values alongside existing vertical guides, including A/B references and multiple series.
 
