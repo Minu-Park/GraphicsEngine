@@ -115,11 +115,11 @@ struct GraphicsPresentationStats
  * A sensor-neutral frame accepted by GraphicsEngine's live presentation
  * ingress.
  *
- * `onApplied` is a GUI-thread adapter
- * hook for host-owned side outputs; it runs after the primary setter and paired Live results have been
- * applied (or intentionally skipped for a hidden target) and before strict
- * presentation completion is acknowledged. `routeToken` is optional; when
- * present, GraphicsEngine rejects the frame if its producer generation has
+ * `onApplied` is a GUI-thread adapter hook for host-owned side outputs. It runs
+ * after the primary setter and paired Live results have been applied (or
+ * intentionally skipped for a hidden target) and before strict presentation
+ * completion is acknowledged. A paired Live commit invokes it exactly once.
+ * `routeToken` is optional; when present, GraphicsEngine rejects the frame if its producer generation has
  * been invalidated before admission or GUI-thread application.
  */
 struct GraphicsPresentationFrame
