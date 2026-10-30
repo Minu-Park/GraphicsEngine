@@ -134,9 +134,13 @@ Streaming Live presentation is one bounded pipeline: select an admitted frame,
 calculate all affected Live outputs on one engine-owned worker, commit its image
 and results together on the GUI thread, wait for 2D paint/3D render, then resume
 ingress after a measured UI slack interval. The previous frame and its results
-stay visible during calculation. The worker owns an immutable incoming root and
-copied ROI/field/unit requests; it never reads widgets or engine state. Range
-snapshot copies also run on the worker. Results use stable binding IDs, current
+stay visible during calculation. The paired commit consumes the frame's
+side-output callback before applying the
+payload and invokes it exactly once after the paired results; the payload setter
+must not invoke a retained moved-from callback before that commit.
+The worker owns an immutable incoming root and copied ROI/field/unit requests;
+it never reads widgets or engine state. Range snapshot copies also run on the
+worker. Results use stable binding IDs, current
 source/ROI/registry epochs, and request revisions. ROI, unit or Live-mode edits
 rerun the incoming batch before commit; clear, re-registration, route invalidation
 and explicit GUI replacement discard obsolete work. Closing a result removes

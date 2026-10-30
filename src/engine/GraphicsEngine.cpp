@@ -2194,7 +2194,7 @@ void GraphicsEngine::finishLivePresentationCalculation(QVector<LiveCalculation> 
         work.applied = true; // The terminal outcome is already recorded.
         const bool accepted = !cancelled && work.frame.isRouteCurrent();
         const auto serial = work.serial;
-        auto onSkipped = std::move(work.frame.onApplied);
+        auto onSkipped = std::exchange(work.frame.onApplied, {});
         if (accepted && onSkipped) onSkipped(); // Preserve side outputs for a hidden target.
         if (m_livePresentationWork && m_livePresentationWork->serial == serial)
             finishLivePresentation(accepted);
@@ -2208,7 +2208,8 @@ void GraphicsEngine::finishLivePresentationCalculation(QVector<LiveCalculation> 
     }
 
     work.frame.payload = std::move(*work.root);
-    auto onApplied = std::move(work.frame.onApplied);
+    // A moved-from std::function may remain callable; the paired commit owns this hook.
+    auto onApplied = std::exchange(work.frame.onApplied, {});
     m_livePresentationCommitting = true;
     const bool applied = applyPresentationPayload(std::move(work.frame));
     m_livePresentationCommitting = false;

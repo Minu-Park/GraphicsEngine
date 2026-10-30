@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Invoke paired Live presentation callbacks exactly once after both the frame and analysis results are committed, preventing early or duplicate side outputs.
+
 - Group Y titles and tick values into compact font-measured columns while retaining a balanced outer title inset of at least 18px, keep the common scale label 2px above the plot, and use four significant digits for axis-only values without changing inspection precision or live geometry stability.
 
 - Keep plot geometry stable with a fixed Y tick gutter and scale row, show all six values for five grid divisions, and share a scientific multiplier across Y ticks and mean labels. Small ranges on a large baseline expose a shared offset; full inspection values retain precision.

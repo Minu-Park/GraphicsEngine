@@ -51,6 +51,7 @@
 #include <QtTest/QtTest>
 
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -287,6 +288,8 @@ private slots:
     void livePresentationKeepsMixedSourcesIndependent();
     void liveAnalysisCoalescesLatestFrame_data();
     void liveAnalysisCoalescesLatestFrame();
+    void livePresentationCallbackRunsOnceAfterPairedCommit_data();
+    void livePresentationCallbackRunsOnceAfterPairedCommit();
     void initTestCase()
     {
         GraphicsEngine::installDefaultSurfaceFormat();
@@ -361,6 +364,68 @@ private slots:
 private:
     QString m_outputWindowAfterSurfaceFormat;
 };
+
+void GraphicsEngineFrameRoutingTests::livePresentationCallbackRunsOnceAfterPairedCommit_data()
+{
+    QTest::addColumn<bool>("largeCallback");
+    QTest::newRow("small-callback") << false;
+    QTest::newRow("large-callback") << true;
+}
+
+void GraphicsEngineFrameRoutingTests::livePresentationCallbackRunsOnceAfterPairedCommit()
+{
+    QFETCH(bool, largeCallback);
+    GraphicsEngine engine;
+    engine.resize(800, 600);
+    engine.show();
+    const auto frame = [](int value)
+    {
+        QImage pixels(32, 32, QImage::Format_Grayscale8);
+        pixels.fill(value);
+        GraphicsFrame root;
+        root.addImage("image", graphicsImageFromQImage(pixels));
+        return root;
+    };
+    engine.setFrame(frame(10));
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Histogram;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.center = QPointF(15.5, 15.5);
+    request.region.width = request.region.height = 32;
+    engine.showAnalysisFromRequest(request);
+    QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 1);
+    engine.handleLivePlotModeRequested(engine.m_liveAnalysisBindings.front().plot, true);
+
+    struct Observation
+    {
+        double mean;
+        std::uint64_t displayed;
+        std::uint64_t current;
+    };
+    std::vector<Observation> observations;
+    const auto observe = [&engine, &observations]
+    {
+        const auto& binding = engine.m_liveAnalysisBindings.front();
+        observations.push_back({binding.plot->analysisData().statistics.front().mean,
+            binding.displayedGeneration, engine.measurementGeneration(binding.sourceId)});
+    };
+    GraphicsPresentationFrame input;
+    input.payload = frame(99);
+    if (largeCallback)
+    {
+        input.onApplied = [observe, padding = std::array<std::uint64_t, 8>{}]
+        {
+            Q_UNUSED(padding);
+            observe();
+        };
+    }
+    else input.onApplied = observe;
+    QVERIFY(engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::LatestOnly));
+    QTRY_VERIFY(!observations.empty() && !engine.m_livePresentationWork);
+    QCOMPARE(observations.size(), std::size_t(1));
+    QCOMPARE(observations.front().mean, 99.0);
+    QCOMPARE(observations.front().displayed, observations.front().current);
+}
 
 void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame_data()
 {
