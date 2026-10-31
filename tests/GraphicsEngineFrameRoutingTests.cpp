@@ -1081,6 +1081,19 @@ void GraphicsEngineFrameRoutingTests::viewportOnlyHidesChromeWhileEngineHidden()
 
     engine.setViewportOnly(true);
     QVERIFY(sourceControls->isHidden());
+
+    // Same source IDs / layout: endSourceUpdate early-returns through rebuildLayout
+    // and must not re-show controls while viewport-only suppression is active.
+    QImage nextPixels(32, 32, QImage::Format_RGB888);
+    nextPixels.fill(Qt::magenta);
+    GraphicsFrame nextFrame;
+    nextFrame.addImage("image", graphicsImageFromQImage(nextPixels));
+    QVERIFY(engine.setSourceFrame("a", "A", nextFrame));
+    QVERIFY(engine.setSourceFrame("b", "B", nextFrame));
+    QApplication::processEvents();
+    QVERIFY(sourceControls->isHidden());
+    QVERIFY(!sourceControls->isVisible());
+
     engine.setViewportOnly(false);
     QVERIFY(!sourceControls->isHidden());
     QVERIFY(sourceControls->isVisible());

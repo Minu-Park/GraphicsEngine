@@ -3053,16 +3053,9 @@ void GraphicsEngine::applyViewportOnlyVisibility()
     m_chrome->statusBar()->setVisible(chromeVisible);
     applySettingsPanelVisibility();
     m_analysisPanelManager->setVisibilitySuppressed(m_viewportOnly);
-    if (m_viewportOnly)
-    {
-        m_imageBackend->sourceControlsWidget()->setVisible(false);
-    }
-    else
-    {
-        // setVisible(false) above can leave controls hidden after an early-return
-        // rebuildLayout that never reassigned visibility.
-        m_imageBackend->syncSourceControlsVisibility();
-    }
+    // Suppress rather than a one-shot setVisible(false): rebuildLayout / frame
+    // updates can re-sync source controls and would otherwise show them again.
+    m_imageBackend->setSourceControlsSuppressed(m_viewportOnly);
 }
 
 void GraphicsEngine::rebuildToolBar()

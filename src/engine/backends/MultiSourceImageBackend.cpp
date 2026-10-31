@@ -1052,6 +1052,14 @@ void MultiSourceImageBackend::cancelPendingPresentations()
 
 void MultiSourceImageBackend::syncSourceControlsVisibility()
 {
+    if (m_sourceControlsSuppressed)
+    {
+        m_sourceControls->setVisible(false);
+        m_sourceLayoutAction->setVisible(false);
+        m_tabBar->setVisible(false);
+        return;
+    }
+
     QVector<SourceEntry*> visibleSources = displayableSources();
     if (visibleSources.isEmpty())
     {
@@ -1064,6 +1072,16 @@ void MultiSourceImageBackend::syncSourceControlsVisibility()
         && m_sourceLayout == GraphicsSourceLayout::Tabs);
     m_sourceLayoutAction->setVisible(multipleSources && m_sourceControlsAllowed);
     m_tabBar->setVisible(multipleSources && m_sourceLayout == GraphicsSourceLayout::Tabs);
+}
+
+void MultiSourceImageBackend::setSourceControlsSuppressed(const bool suppressed)
+{
+    if (m_sourceControlsSuppressed == suppressed)
+    {
+        return;
+    }
+    m_sourceControlsSuppressed = suppressed;
+    syncSourceControlsVisibility();
 }
 
 void MultiSourceImageBackend::rebuildLayout()
