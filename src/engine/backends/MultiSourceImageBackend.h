@@ -57,6 +57,7 @@ public:
     void setSourceControlsAllowed(bool allowed);
     /** @brief Reapplies Tabs/Grid source-control visibility without rebuilding pages. */
     void syncSourceControlsVisibility();
+    void setSourceControlsSuppressed(bool suppressed);
     /** @brief Retains current sources while suspending hidden display conversion. */
     void setPresentationEnabled(bool enabled);
     /** @brief Filters visible pages by payload kind without discarding retained resources. */
@@ -217,6 +218,7 @@ private:
     QTimer* m_presentationTimer = nullptr;
     std::optional<bool> m_rangeSourcesVisible;
     bool m_sourceControlsAllowed = true;
+    bool m_sourceControlsSuppressed = false;
     bool m_presentationEnabled = true;
     bool m_hasMultipleSources = false;
     bool m_sourceUpdateActive = false;
