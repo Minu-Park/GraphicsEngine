@@ -823,6 +823,43 @@ private slots:
         QVERIFY(tabs->widget(0) == oldPlot);
         QVERIFY(tabs->widget(1) != oldPlot);
     }
+    void suppressedVisibilitySticksWhileHostHidden()
+    {
+        // Viewport-only (HMI) suppresses the panel while the host engine may
+        // still be hidden; isHidden()-based apply must keep that after show.
+        QWidget host;
+        AnalysisPanelManager manager(&host);
+        QVERIFY(host.isHidden());
+        QVERIFY(manager.widget()->isHidden());
+
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Measure;
+        data.region.id = 1;
+        data.region.sourceId = QStringLiteral("src");
+        data.statistics.push_back({QStringLiteral("Gray"), 3, 1.0, 3.0, 2.0, 0.5});
+        manager.show(data);
+        QVERIFY(manager.hasAnalysis());
+        // Host still hidden: panel is explicitly shown (not isHidden) even though
+        // ancestry keeps isVisible() false.
+        QVERIFY(host.isHidden());
+        QVERIFY(!manager.widget()->isHidden());
+        QVERIFY(!manager.widget()->isVisible());
+
+        manager.setVisibilitySuppressed(true);
+        QVERIFY(manager.widget()->isHidden());
+
+        host.resize(400, 300);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        QTRY_VERIFY(host.isVisible());
+        QVERIFY(manager.widget()->isHidden());
+        QVERIFY(!manager.widget()->isVisible());
+
+        manager.setVisibilitySuppressed(false);
+        QVERIFY(!manager.widget()->isHidden());
+        QVERIFY(manager.widget()->isVisible());
+    }
+
 };
 
 QTEST_MAIN(AnalysisPanelManagerTests)

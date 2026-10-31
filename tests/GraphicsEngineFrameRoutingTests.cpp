@@ -32,6 +32,7 @@
 #include <QMouseEvent>
 #include <QTabBar>
 #include <QToolBar>
+#include <QStatusBar>
 #include <QToolButton>
 #include <QAction>
 #include <QMenu>
@@ -353,6 +354,7 @@ private slots:
     void presentationDiagnosticsRefreshWhileSettingsAreVisible();
     void modeChromeReflectsScalarCapabilityAndClearsStaleChoices();
     void emptyChromeHasNoInteractiveModes();
+    void viewportOnlyHidesChromeWhileEngineHidden();
     void orderedOverloadShutdownCancelsEveryAdmittedInput();
     void analysisResultRetainsSnapshotAfterReplacementAndClear();
     void liveFullImageMeasurementUsesCurrentGeometryWithoutGrowingResultHistory();
@@ -1014,6 +1016,94 @@ void GraphicsEngineFrameRoutingTests::emptyChromeHasNoInteractiveModes()
         QVERIFY(!action->isVisible());
         QVERIFY(!action->isEnabled());
     }
+}
+
+void GraphicsEngineFrameRoutingTests::viewportOnlyHidesChromeWhileEngineHidden()
+{
+    // HMI detach calls setViewportOnly(true) while the engine is still hidden;
+    // chrome must stay explicitly hidden after the engine is shown in a tile.
+    GraphicsEngine engine;
+    QVERIFY(!engine.isVisible());
+    auto* toolBar = engine.findChild<QToolBar*>();
+    auto* statusBar = engine.findChild<QStatusBar*>();
+    QVERIFY(toolBar);
+    QVERIFY(statusBar);
+    QVERIFY(!toolBar->isHidden());
+    QVERIFY(!statusBar->isHidden());
+
+    engine.setViewportOnly(true);
+    QVERIFY(engine.isViewportOnly());
+    QVERIFY(toolBar->isHidden());
+    QVERIFY(statusBar->isHidden());
+
+    engine.resize(640, 480);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QTRY_VERIFY(engine.isVisible());
+    QVERIFY(toolBar->isHidden());
+    QVERIFY(!toolBar->isVisible());
+    QVERIFY(statusBar->isHidden());
+    QVERIFY(!statusBar->isVisible());
+
+    engine.setViewportOnly(false);
+    QVERIFY(!engine.isViewportOnly());
+    QVERIFY(!toolBar->isHidden());
+    QVERIFY(toolBar->isVisible());
+    QVERIFY(!statusBar->isHidden());
+    QVERIFY(statusBar->isVisible());
+
+    // Same restore path while still hidden, then show.
+    engine.hide();
+    QTRY_VERIFY(!engine.isVisible());
+    engine.setViewportOnly(true);
+    QVERIFY(toolBar->isHidden());
+    engine.setViewportOnly(false);
+    QVERIFY(!toolBar->isHidden());
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QTRY_VERIFY(engine.isVisible());
+    QVERIFY(toolBar->isVisible());
+    QVERIFY(statusBar->isVisible());
+
+    // Two Tabs sources: controls hide under viewport-only and restore without
+    // changing sources/layout (early-return rebuild must re-sync visibility).
+    QImage pixels(32, 32, QImage::Format_RGB888);
+    pixels.fill(Qt::cyan);
+    GraphicsFrame frame;
+    frame.addImage("image", graphicsImageFromQImage(pixels));
+    QVERIFY(engine.setSources({{0, "a", "A"}, {1, "b", "B"}}));
+    QVERIFY(engine.setSourceFrame("a", "A", frame));
+    QVERIFY(engine.setSourceFrame("b", "B", frame));
+    QApplication::processEvents();
+    auto* sourceControls = engine.findChild<QWidget*>(QStringLiteral("GraphicsSourceControls"));
+    QVERIFY(sourceControls);
+    QTRY_VERIFY(sourceControls->isVisible());
+
+    engine.setViewportOnly(true);
+    QVERIFY(sourceControls->isHidden());
+
+    // Same source IDs / layout: endSourceUpdate early-returns through rebuildLayout
+    // and must not re-show controls while viewport-only suppression is active.
+    QImage nextPixels(32, 32, QImage::Format_RGB888);
+    nextPixels.fill(Qt::magenta);
+    GraphicsFrame nextFrame;
+    nextFrame.addImage("image", graphicsImageFromQImage(nextPixels));
+    QVERIFY(engine.setSourceFrame("a", "A", nextFrame));
+    QVERIFY(engine.setSourceFrame("b", "B", nextFrame));
+    QApplication::processEvents();
+    QVERIFY(sourceControls->isHidden());
+    QVERIFY(!sourceControls->isVisible());
+
+    engine.setViewportOnly(false);
+    QVERIFY(!sourceControls->isHidden());
+    QVERIFY(sourceControls->isVisible());
+
+    // Layout action must be reinserted into the toolbar after leaving
+    // viewport-only (rebuildToolBar skips invisible actions).
+    auto* gridAction = engine.findChild<QAction*>(QStringLiteral("GraphicsSourceGridAction"));
+    QVERIFY(gridAction);
+    QVERIFY(gridAction->isVisible());
+    QVERIFY(toolBar->actions().contains(gridAction));
 }
 
 void GraphicsEngineFrameRoutingTests::modeChromeReflectsScalarCapabilityAndClearsStaleChoices()
