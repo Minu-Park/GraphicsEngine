@@ -3038,9 +3038,11 @@ void GraphicsEngine::applyVisibleBackendPayload()
 void GraphicsEngine::refreshPresentationChrome()
 {
     updateModeActions();
+    // Apply suppression / restore before rebuildToolBar: the layout QAction is
+    // only inserted when visible, so clearing viewport-only first is required.
+    applyViewportOnlyVisibility();
     rebuildToolBar();
     refreshStatusBar();
-    applyViewportOnlyVisibility();
 }
 
 void GraphicsEngine::applyViewportOnlyVisibility()

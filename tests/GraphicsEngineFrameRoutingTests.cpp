@@ -1097,6 +1097,13 @@ void GraphicsEngineFrameRoutingTests::viewportOnlyHidesChromeWhileEngineHidden()
     engine.setViewportOnly(false);
     QVERIFY(!sourceControls->isHidden());
     QVERIFY(sourceControls->isVisible());
+
+    // Layout action must be reinserted into the toolbar after leaving
+    // viewport-only (rebuildToolBar skips invisible actions).
+    auto* gridAction = engine.findChild<QAction*>(QStringLiteral("GraphicsSourceGridAction"));
+    QVERIFY(gridAction);
+    QVERIFY(gridAction->isVisible());
+    QVERIFY(toolBar->actions().contains(gridAction));
 }
 
 void GraphicsEngineFrameRoutingTests::modeChromeReflectsScalarCapabilityAndClearsStaleChoices()
