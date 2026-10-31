@@ -3046,19 +3046,22 @@ void GraphicsEngine::refreshPresentationChrome()
 void GraphicsEngine::applyViewportOnlyVisibility()
 {
     const bool chromeVisible = !m_viewportOnly;
-    if (m_chrome->toolBar()->isVisible() != chromeVisible)
-    {
-        m_chrome->toolBar()->setVisible(chromeVisible);
-    }
-    if (m_chrome->statusBar()->isVisible() != chromeVisible)
-    {
-        m_chrome->statusBar()->setVisible(chromeVisible);
-    }
+    // Unconditional: isVisible() is false while the engine (or an ancestor) is
+    // hidden, so gating on it skips setVisible(false) during HMI detach and the
+    // toolbar/status bar reappear when the tile is shown.
+    m_chrome->toolBar()->setVisible(chromeVisible);
+    m_chrome->statusBar()->setVisible(chromeVisible);
     applySettingsPanelVisibility();
     m_analysisPanelManager->setVisibilitySuppressed(m_viewportOnly);
     if (m_viewportOnly)
     {
         m_imageBackend->sourceControlsWidget()->setVisible(false);
+    }
+    else
+    {
+        // setVisible(false) above can leave controls hidden after an early-return
+        // rebuildLayout that never reassigned visibility.
+        m_imageBackend->syncSourceControlsVisibility();
     }
 }
 

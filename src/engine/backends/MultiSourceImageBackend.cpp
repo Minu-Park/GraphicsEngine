@@ -1050,6 +1050,22 @@ void MultiSourceImageBackend::cancelPendingPresentations()
     drainPresentationCompletions(m_presentationCompletions);
 }
 
+void MultiSourceImageBackend::syncSourceControlsVisibility()
+{
+    QVector<SourceEntry*> visibleSources = displayableSources();
+    if (visibleSources.isEmpty())
+    {
+        visibleSources.push_back(&m_sources.front());
+    }
+    const bool multipleSources = visibleSources.size() > 1;
+    m_sourceControls->setVisible(
+        multipleSources
+        && m_sourceControlsAllowed
+        && m_sourceLayout == GraphicsSourceLayout::Tabs);
+    m_sourceLayoutAction->setVisible(multipleSources && m_sourceControlsAllowed);
+    m_tabBar->setVisible(multipleSources && m_sourceLayout == GraphicsSourceLayout::Tabs);
+}
+
 void MultiSourceImageBackend::rebuildLayout()
 {
     QVector<SourceEntry*> visibleSources = displayableSources();
@@ -1079,6 +1095,7 @@ void MultiSourceImageBackend::rebuildLayout()
         && m_appliedLayout == m_sourceLayout
         && m_appliedSourceControlsAllowed == m_sourceControlsAllowed)
     {
+        syncSourceControlsVisibility();
         return;
     }
     m_layoutApplied = true;
@@ -1093,13 +1110,8 @@ void MultiSourceImageBackend::rebuildLayout()
         entry.page->hide();
     }
 
+    syncSourceControlsVisibility();
     const bool multipleSources = visibleSources.size() > 1;
-    m_sourceControls->setVisible(
-        multipleSources
-        && m_sourceControlsAllowed
-        && m_sourceLayout == GraphicsSourceLayout::Tabs);
-    m_sourceLayoutAction->setVisible(multipleSources && m_sourceControlsAllowed);
-    m_tabBar->setVisible(multipleSources && m_sourceLayout == GraphicsSourceLayout::Tabs);
     synchronizeSelectors(visibleSources);
     if (m_hasMultipleSources != multipleSources)
     {

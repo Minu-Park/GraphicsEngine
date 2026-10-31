@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep toolbar, status bar, analysis panel, and multi-source controls hidden under viewport-only mode when the engine was still hidden at apply time (HMI tile detach), and restore source-control visibility when leaving viewport-only without a full layout rebuild.
+
 - Invoke paired Live presentation callbacks exactly once after both the frame and analysis results are committed, preventing early or duplicate side outputs.
 
 - Group Y titles and tick values into compact font-measured columns while retaining a balanced outer title inset of at least 18px, keep the common scale label 2px above the plot, and use four significant digits for axis-only values without changing inspection precision or live geometry stability.
