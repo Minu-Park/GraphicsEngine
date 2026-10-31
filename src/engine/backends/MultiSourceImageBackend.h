@@ -55,6 +55,8 @@ public:
     [[nodiscard]] bool hasAnyDisplayableImage() const;
     [[nodiscard]] QWidget* sourceControlsWidget() const noexcept;
     void setSourceControlsAllowed(bool allowed);
+    /** @brief Reapplies Tabs/Grid source-control visibility without rebuilding pages. */
+    void syncSourceControlsVisibility();
     /** @brief Retains current sources while suspending hidden display conversion. */
     void setPresentationEnabled(bool enabled);
     /** @brief Filters visible pages by payload kind without discarding retained resources. */

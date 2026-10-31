@@ -377,7 +377,9 @@ void AnalysisPanelManager::closeAll()
 void AnalysisPanelManager::applyVisibility()
 {
     const bool visible = m_requestedVisible && !m_visibilitySuppressed;
-    if (m_panel->isVisible() == visible)
+    // isVisible() follows ancestors; use explicit hide state so suppression
+    // applied while a parent is hidden still sticks after the parent is shown.
+    if (m_panel->isHidden() == !visible)
     {
         return;
     }
