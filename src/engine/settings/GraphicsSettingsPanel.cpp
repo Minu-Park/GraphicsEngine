@@ -206,21 +206,6 @@ void setFormRowVisible(QFormLayout* form, QWidget* field, const bool visible)
         : QObject::tr("native");
 }
 
-[[nodiscard]] int displayModeTabIndex(const GraphicsDisplayMode mode)
-{
-    switch (mode)
-    {
-    case GraphicsDisplayMode::Image2D:
-    case GraphicsDisplayMode::Range2D:
-        return 1;
-    case GraphicsDisplayMode::Surface3D:
-        return 2;
-    case GraphicsDisplayMode::PointCloud3D:
-        return 3;
-    }
-
-    return 0;
-}
 }
 
 GraphicsSettingsPanel::GraphicsSettingsPanel(
@@ -340,17 +325,11 @@ void GraphicsSettingsPanel::setOptions(
     m_updatingControls = false;
 }
 
-void GraphicsSettingsPanel::setActiveDisplayMode(const GraphicsDisplayMode mode)
+void GraphicsSettingsPanel::showGeneralPage()
 {
-    if (m_tabs == nullptr)
+    if (m_tabs != nullptr)
     {
-        return;
-    }
-
-    const int tabIndex = displayModeTabIndex(mode);
-    if (m_tabs->currentIndex() != tabIndex)
-    {
-        m_tabs->setCurrentIndex(tabIndex);
+        m_tabs->setCurrentIndex(0);
     }
 }
 

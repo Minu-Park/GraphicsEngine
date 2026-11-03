@@ -33,8 +33,8 @@ public:
                     const SurfaceRenderOptions& surfaceOptions,
                     const PointCloudRenderOptions& pointCloudOptions);
 
-    /** Selects the settings tab associated with the active display mode. */
-    void setActiveDisplayMode(GraphicsDisplayMode mode);
+    /** Selects the General tab, the panel's entry page regardless of display mode. */
+    void showGeneralPage();
 
     /** Updates read-only ingress counters on the GUI thread without applying settings. */
     void setPresentationStats(const GraphicsPresentationStats& stats);

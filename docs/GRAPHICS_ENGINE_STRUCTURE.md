@@ -266,7 +266,8 @@ slot bounds, Ordered/LatestOnly/Strict semantics, vsync, or 3D scheduling.
 Consumers use `setDisplayOptions()` and GUI-thread `displayOptions()` readback;
 the settings panel uses the same authority. Persistence remains consumer-owned.
 
-The settings panel displays copies of `presentationStats()` on opening and on
+Every settings panel opening starts on the General tab; the display mode never
+selects a tab. The settings panel displays copies of `presentationStats()` on opening and on
 the existing 500 ms GUI status timer while visible. Counters describe ingress
 application outcomes, not GPU renders: Input, Coalesced, Applied, Stale,
 Cancelled, Skipped, Pending and Peak pending. Closing the panel adds no polling.

@@ -676,10 +676,8 @@ void GraphicsEngine::setSettingsPanelVisible(const bool visible)
     m_settingsPanelRequested = visible;
     if (visible)
     {
-        // Opening Settings is an explicit resynchronization point. The user
-        // may have browsed another tab while the panel was previously open.
-        m_settingsPanel->setActiveDisplayMode(m_displayMode);
-        m_lastSettingsPanelDisplayMode = m_displayMode;
+        // Every open starts on General; display mode never selects a tab.
+        m_settingsPanel->showGeneralPage();
         m_settingsPanel->setPresentationStats(presentationStats());
     }
     applySettingsPanelVisibility();
@@ -2932,13 +2930,6 @@ void GraphicsEngine::applyVisibleBackendPayload()
 {
     m_imageBackend->setPresentationEnabled(m_displayMode == GraphicsDisplayMode::Image2D
                                           || m_displayMode == GraphicsDisplayMode::Range2D);
-    if (!m_lastSettingsPanelDisplayMode.has_value()
-        || *m_lastSettingsPanelDisplayMode != m_displayMode)
-    {
-        m_settingsPanel->setActiveDisplayMode(m_displayMode);
-        m_lastSettingsPanelDisplayMode = m_displayMode;
-    }
-
     // Only the derived PointCloud3D path keeps a build; every other payload
     // replaces the 3D view or hides it, so an in-flight build is stale.
     if (m_displayMode != GraphicsDisplayMode::PointCloud3D

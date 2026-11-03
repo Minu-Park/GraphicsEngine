@@ -321,20 +321,17 @@ private slots:
         QCOMPARE(closeSpy.count(), 1);
     }
 
-    void activeDisplayModeSelectsTab()
+    void generalPageIsTheEntryTab()
     {
         GraphicsSettingsPanel panel({}, {}, {}, {});
         auto* tabs = panel.findChild<QTabWidget*>(QStringLiteral("GraphicsSettingsPanelTabs"));
         QVERIFY(tabs != nullptr);
+        QCOMPARE(tabs->currentIndex(), 0);
+        QCOMPARE(tabs->tabText(0), QStringLiteral("General"));
 
-        panel.setActiveDisplayMode(GraphicsDisplayMode::Range2D);
-        QCOMPARE(tabs->currentIndex(), 1);
-        panel.setActiveDisplayMode(GraphicsDisplayMode::Surface3D);
-        QCOMPARE(tabs->currentIndex(), 2);
-        panel.setActiveDisplayMode(GraphicsDisplayMode::PointCloud3D);
-        QCOMPARE(tabs->currentIndex(), 3);
-        panel.setActiveDisplayMode(GraphicsDisplayMode::Image2D);
-        QCOMPARE(tabs->currentIndex(), 1);
+        tabs->setCurrentIndex(2);
+        panel.showGeneralPage();
+        QCOMPARE(tabs->currentIndex(), 0);
     }
 
     void manualRainbowRangeRowsDoNotInflatePanelWidth()

@@ -700,7 +700,6 @@ private:
     QHash<QUuid, quint64> m_pendingAnalysisPresentations;
     quint64 m_analysisPresentationSequence = 0;
     GraphicsSettingsPanel* m_settingsPanel = nullptr;
-    std::optional<GraphicsDisplayMode> m_lastSettingsPanelDisplayMode;
     QString m_pointerStatusText;
     QString m_imageSourcePixelText;
     QHash<QString, std::uint64_t> m_measurementGenerations;

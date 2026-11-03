@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open the Settings panel on the General tab every time. The active display mode no longer selects the Color, Surface, or Point Cloud tab when the panel opens or the first frame arrives.
+
 - Keep toolbar, status bar, analysis panel, and multi-source controls hidden under viewport-only mode when the engine was still hidden at apply time (HMI tile detach), and restore source-control visibility when leaving viewport-only without a full layout rebuild.
 
 - Invoke paired Live presentation callbacks exactly once after both the frame and analysis results are committed, preventing early or duplicate side outputs.
