@@ -37,7 +37,7 @@ enum class AnalysisComparisonMismatch : std::uint8_t
     AlgorithmVersion,
     /** @brief Region shape or its shape-specific source-pixel geometry differs. */
     Geometry,
-    /** @brief Histogram bin request (count, mode, width, unit) differs. */
+    /** @brief Histogram results differ in bin mode, bin count, or a requested bin width/unit; other modes ignore bin settings. */
     Request,
     /** @brief At least one result is not Ready or has no dataset. */
     State,

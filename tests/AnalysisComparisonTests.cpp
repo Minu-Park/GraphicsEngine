@@ -101,7 +101,7 @@ private slots:
     {
         QFETCH(int, reason);
         const auto expected = AnalysisComparisonMismatch(reason);
-        const auto before = measureResult();
+        auto before = measureResult();
         auto after = measureResult();
         switch (expected)
         {
@@ -111,7 +111,10 @@ private slots:
         case AnalysisComparisonMismatch::SourceFormat: after.source.sourceFormat = QStringLiteral("Mono16"); break;
         case AnalysisComparisonMismatch::AlgorithmVersion: after.algorithmVersion = QStringLiteral("analysis-v2"); break;
         case AnalysisComparisonMismatch::Geometry: after.region.width = 8.0000001; break;
-        case AnalysisComparisonMismatch::Request: after.request.bins = 128; break;
+        case AnalysisComparisonMismatch::Request:
+            before.mode = after.mode = AnalysisMode::Histogram;
+            after.request.bins = 128;
+            break;
         default: QFAIL("unexpected row");
         }
         const auto comparison = compareAnalysisStatistics(before, after);
@@ -136,17 +139,65 @@ private slots:
         QVERIFY(compareAnalysisStatistics(before, after).isComparable());
         after.region.line = QLine(0, 0, 10, 1);
         QCOMPARE(compareAnalysisStatistics(before, after).mismatches, only(AnalysisComparisonMismatch::Geometry));
+
+        before.region = {};
+        before.region.shape = AnalysisRegionShape::Polygon;
+        before.region.vertices = {QPoint(0, 0), QPoint(4, 0), QPoint(2, 3)};
+        after.region = before.region;
+        after.region.width = 50; // unused by a polygon
+        QVERIFY(compareAnalysisStatistics(before, after).isComparable());
+        after.region.vertices[2] = QPoint(2, 4);
+        QCOMPARE(compareAnalysisStatistics(before, after).mismatches, only(AnalysisComparisonMismatch::Geometry));
+        after.region.vertices = {QPoint(0, 0), QPoint(4, 0)};
+        QCOMPARE(compareAnalysisStatistics(before, after).mismatches, only(AnalysisComparisonMismatch::Geometry));
     }
 
-    void unsetHistogramWidthsCompareEqual()
+    void nonHistogramModesIgnoreBinSettings()
     {
-        auto before = measureResult();
+        const auto before = measureResult();
         auto after = measureResult();
-        before.request.histogramBinWidth = std::numeric_limits<double>::quiet_NaN();
-        after.request.histogramBinWidth = std::numeric_limits<double>::infinity();
+        after.request.bins = 16;
+        after.request.histogramBinMode = HistogramBinMode::Width;
+        after.request.histogramBinWidth = 2.5;
+        after.request.histogramBinUnit = GraphicsLengthUnit::Micrometer;
+        QVERIFY(compareAnalysisStatistics(before, after).isComparable());
+    }
+
+    void histogramRequestComparesPlannerInputs()
+    {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        auto before = measureResult();
+        before.mode = AnalysisMode::Histogram;
+        auto after = before;
+        const auto refused = [&] { return compareAnalysisStatistics(before, after).mismatches == only(AnalysisComparisonMismatch::Request); };
+
+        // Outside Width mode a width or unit is not read: 0.0, NaN and a stale value are equivalent.
+        before.request.histogramBinWidth = 0.0;
+        after.request.histogramBinWidth = nan;
+        QVERIFY(compareAnalysisStatistics(before, after).isComparable());
+        after.request.histogramBinWidth = 4.0;
+        after.request.histogramBinUnit = GraphicsLengthUnit::Micrometer;
+        QVERIFY(compareAnalysisStatistics(before, after).isComparable());
+        after = before;
+
+        after.request.histogramBinMode = HistogramBinMode::FixedCount;
+        QVERIFY(refused());
+        after = before;
+
+        // Width mode without a finite positive width falls back to the bin count.
+        before.request.histogramBinMode = after.request.histogramBinMode = HistogramBinMode::Width;
+        before.request.histogramBinWidth = 0.0;
+        after.request.histogramBinWidth = nan;
+        QVERIFY(compareAnalysisStatistics(before, after).isComparable());
+        after.request.histogramBinWidth = 0.5;
+        QVERIFY(refused());
+        before.request.histogramBinWidth = 0.5;
         QVERIFY(compareAnalysisStatistics(before, after).isComparable());
         after.request.histogramBinUnit = GraphicsLengthUnit::Micrometer;
-        QCOMPARE(compareAnalysisStatistics(before, after).mismatches, only(AnalysisComparisonMismatch::Request));
+        QVERIFY(refused());
+        after.request.histogramBinUnit.reset();
+        after.request.histogramBinWidth = 0.25;
+        QVERIFY(refused());
     }
 
     void nonReadyStateRefusesDeltas()

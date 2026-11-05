@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Preserve each Measure row's Live binding when other results or regions are closed; clear bindings on table close/clear and reject updates with stale row ownership.
-- Add `compareAnalysisStatistics()` to AnalysisCore: compares two immutable analysis results and returns either typed mismatch reasons (mode, source kind, Range channel, source format, algorithm version, geometry, request, state, quantity/unit) or per-row after-minus-before statistics deltas with counts and units, read from the complete canonical statistics. Non-finite values report no delta.
+- Add `compareAnalysisStatistics()` to AnalysisCore: compares two immutable analysis results and returns either typed mismatch reasons (mode, source kind, Range channel, source format, algorithm version, geometry, request, state, quantity/unit) or per-row after-minus-before statistics deltas with counts and units, read from the complete canonical statistics. Bin settings are compared only for Histogram results, as the bin planner reads them. Non-finite values report no delta.
 
 - Open the Settings panel on the General tab every time. The active display mode no longer selects the Color, Surface, or Point Cloud tab when the panel opens or the first frame arrives.
 

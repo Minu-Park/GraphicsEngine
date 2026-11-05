@@ -4,13 +4,6 @@
 
 namespace
 {
-/** @brief Treats two non-finite request numbers as the same unset value. */
-bool sameNumber(const double left, const double right) noexcept
-{
-    if (!std::isfinite(left) || !std::isfinite(right)) return !std::isfinite(left) && !std::isfinite(right);
-    return left == right;
-}
-
 /** @brief Compares only the geometry that defines the sampled area of the shape. */
 bool sameGeometry(const AnalysisRegion& left, const AnalysisRegion& right)
 {
@@ -26,16 +19,34 @@ bool sameGeometry(const AnalysisRegion& left, const AnalysisRegion& right)
         break;
     }
     // QPointF equality is fuzzy; geometry identity is exact source-pixel values.
-    return sameNumber(left.center.x(), right.center.x()) && sameNumber(left.center.y(), right.center.y())
-        && sameNumber(left.width, right.width)
-        && sameNumber(left.height, right.height) && sameNumber(left.angle, right.angle);
+    return left.center.x() == right.center.x() && left.center.y() == right.center.y()
+        && left.width == right.width && left.height == right.height && left.angle == right.angle;
 }
 
-bool sameRequest(const AnalysisRequest& left, const AnalysisRequest& right)
+/** @brief Mirrors HistogramBinPlanner: a width applies only to Width mode with a finite positive value. */
+bool requestsBinWidth(const AnalysisRequest& request) noexcept
 {
-    return left.bins == right.bins && left.histogramBinMode == right.histogramBinMode
-        && sameNumber(left.histogramBinWidth, right.histogramBinWidth)
-        && left.histogramBinUnit == right.histogramBinUnit;
+    return request.histogramBinMode == HistogramBinMode::Width
+        && std::isfinite(request.histogramBinWidth) && request.histogramBinWidth > 0.0;
+}
+
+/**
+ * @brief Compares only the request fields the Histogram calculation reads.
+ *
+ * Other modes do not read bin settings, so residual values cannot refuse them;
+ * a mode difference is reported separately. The bin count is the fallback of
+ * every bin mode. Width and unit count only when a width is requested, so
+ * 0.0 and non-finite "unset" widths are equivalent.
+ */
+bool sameRequest(const AnalysisResult& left, const AnalysisResult& right)
+{
+    if (left.mode != AnalysisMode::Histogram || right.mode != AnalysisMode::Histogram) return true;
+    const auto& a = left.request;
+    const auto& b = right.request;
+    if (a.histogramBinMode != b.histogramBinMode || a.bins != b.bins) return false;
+    const bool widthA = requestsBinWidth(a);
+    if (widthA != requestsBinWidth(b)) return false;
+    return !widthA || (a.histogramBinWidth == b.histogramBinWidth && a.histogramBinUnit == b.histogramBinUnit);
 }
 
 bool sameField(const MeasurementFieldDescriptor& left, const MeasurementFieldDescriptor& right)
@@ -102,7 +113,7 @@ AnalysisComparison compareAnalysisStatistics(const AnalysisResult& before, const
     if (before.source.sourceFormat != after.source.sourceFormat) mismatches.push_back(AnalysisComparisonMismatch::SourceFormat);
     if (before.algorithmVersion != after.algorithmVersion) mismatches.push_back(AnalysisComparisonMismatch::AlgorithmVersion);
     if (!sameGeometry(before.region, after.region)) mismatches.push_back(AnalysisComparisonMismatch::Geometry);
-    if (!sameRequest(before.request, after.request)) mismatches.push_back(AnalysisComparisonMismatch::Request);
+    if (!sameRequest(before, after)) mismatches.push_back(AnalysisComparisonMismatch::Request);
     if (!before.isReady() || !after.isReady()) mismatches.push_back(AnalysisComparisonMismatch::State);
 
     const auto& beforeRows = rowsOf(before);
