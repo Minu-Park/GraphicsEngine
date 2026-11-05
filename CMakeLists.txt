@@ -95,6 +95,8 @@ graphicsengine_add_presentation(MODULE)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Gui)
 
 add_library(GraphicsEngineAnalysisCore STATIC
+    src/engine/analysis/AnalysisComparison.cpp
+    src/engine/analysis/AnalysisComparison.h
     src/engine/analysis/AnalysisResultFactory.cpp
     src/engine/analysis/AnalysisResultFactory.h
     src/engine/analysis/AnalysisResult.h
@@ -747,6 +749,21 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         COMMAND GraphicsEngineAnalysisResultTests
     )
     graphicsengine_set_test_runtime(GraphicsEngineAnalysisResultTests)
+
+    qt_add_executable(GraphicsEngineAnalysisComparisonTests
+        tests/AnalysisComparisonTests.cpp
+    )
+    target_link_libraries(
+        GraphicsEngineAnalysisComparisonTests
+        PRIVATE
+            GraphicsEngine::AnalysisCore
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEngineAnalysisComparisonTests
+        COMMAND GraphicsEngineAnalysisComparisonTests
+    )
+    graphicsengine_set_test_runtime(GraphicsEngineAnalysisComparisonTests)
 
     # Manual live-frame window. Not registered with ctest.
     qt_add_executable(GraphicsEngineLiveHarness

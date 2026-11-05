@@ -83,6 +83,7 @@ Focused test targets are:
 - `GraphicsEngineSettingsPanelTests`
 - `GraphicsEnginePlotViewWidgetTests`
 - `GraphicsEngineAnalysisPanelManagerTests`
+- `GraphicsEngineAnalysisComparisonTests`
 - `GraphicsEngineVtkViewWidgetTests`
 
 `GraphicsEngineLiveHarness` is a manual live-frame window built with these tests. It is not part of `ctest`. Run it on a native (non-offscreen) platform and record the platform, build type, and result for each scenario:
