@@ -76,8 +76,10 @@ public:
     void setStatisticsLiveControlsVisible(bool visible);
     /** @brief Updates one Measure output row's state without emitting a user action. */
     void setStatisticsLiveModeState(int row, bool live, bool available = true);
-    /** @brief Replaces one shared Measure output row while preserving its table identity. */
-    void updateStatisticsEntryAt(int row, const AnalysisDataset& data);
+    /** @brief Returns the stable owner token for a retained Measure row, or null. */
+    [[nodiscard]] QUuid statisticsEntryIdAt(int row) const;
+    /** @brief Updates a row only when its owner token, source-qualified region and field match. */
+    [[nodiscard]] bool updateStatisticsEntryAt(int row, const QUuid& entryId, const AnalysisDataset& data);
 
 signals:
     /** @brief Observes the immutable result and native view after panel presentation. */
@@ -91,9 +93,8 @@ signals:
     void statisticsLiveModeRequested(int row, bool live);
     /** Reports newly appended Measure rows and their immutable source record. */
     void statisticsResultAppended(int firstRow, AnalysisResultPtr result);
-    /** Mirrors native Measure row deletion and Clear actions to the owner. */
-    void statisticsEntryRemoved(int row);
-    void statisticsClearRequested();
+    /** @brief Publishes the complete surviving owner-to-row map once after a removal batch or clear. */
+    void statisticsRowsReindexed(const QHash<QUuid, int>& rows);
     void activeRegionChanged(AnalysisRegionKey regionKey);
     void visibilityChanged(bool visible);
     void hasAnalysisChanged(bool available);
@@ -122,6 +123,9 @@ private:
      * @param row Zero-based retained row index to remove.
      */
     void removeStatisticsEntryAt(int row);
+    /** @brief Removes precomputed original row indexes in descending order, then publishes one map. */
+    void removeStatisticsRows(const QVector<int>& rows, bool closeEmptyTab = true);
+    void publishStatisticsRows();
     /** @brief Removes all shared Measure entries belonging to one region. */
     void removeStatisticsEntries(const AnalysisRegionKey& regionKey);
     /** @brief Closes the shared Measure tab after its last entry is removed. */
@@ -152,7 +156,7 @@ private:
     QTabWidget* m_tabs = nullptr;
     QMultiHash<AnalysisTabKey, QPointer<QWidget>> m_regionTabs;
     QPointer<StatisticsTableWidget> m_statisticsWidget;
-    struct MeasureEntry { AnalysisDataset data; QUuid resultId; };
+    struct MeasureEntry { AnalysisDataset data; QUuid resultId; QUuid entryId = QUuid::createUuid(); };
     QVector<MeasureEntry> m_statisticsEntries;
     bool m_hasAnalysis = false;
     bool m_requestedVisible = false;

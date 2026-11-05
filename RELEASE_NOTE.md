@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve each Measure row's Live binding when other results or regions are closed; clear bindings on table close/clear and reject updates with stale row ownership.
+
 - Open the Settings panel on the General tab every time. The active display mode no longer selects the Color, Surface, or Point Cloud tab when the panel opens or the first frame arrives.
 
 - Keep toolbar, status bar, analysis panel, and multi-source controls hidden under viewport-only mode when the engine was still hidden at apply time (HMI tile detach), and restore source-control visibility when leaving viewport-only without a full layout rebuild.

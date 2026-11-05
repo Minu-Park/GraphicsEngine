@@ -117,14 +117,28 @@ void AnalysisPanelManager::setStatisticsLiveModeState(
     }
 }
 
-void AnalysisPanelManager::updateStatisticsEntryAt(const int row, const AnalysisDataset& data)
+QUuid AnalysisPanelManager::statisticsEntryIdAt(const int row) const
+{
+    return row >= 0 && row < m_statisticsEntries.size() ? m_statisticsEntries[row].entryId : QUuid{};
+}
+
+bool AnalysisPanelManager::updateStatisticsEntryAt(
+    const int row, const QUuid& entryId, const AnalysisDataset& data)
 {
     if (row < 0 || row >= m_statisticsEntries.size() || data.statistics.size() != 1)
     {
-        return;
+        return false;
     }
-    m_statisticsEntries[row].data = data;
-    refreshStatisticsWidget(m_statisticsEntries[row].data.region.key());
+    auto& entry = m_statisticsEntries[row];
+    if (entryId.isNull() || entry.entryId != entryId || entry.data.region.key() != data.region.key()
+        || entry.data.statistics.front().field.id != data.statistics.front().field.id
+        || data.mode != AnalysisMode::Measure)
+    {
+        return false;
+    }
+    entry.data = data;
+    refreshStatisticsWidget(entry.data.region.key());
+    return true;
 }
 
 void AnalysisPanelManager::show(const AnalysisDataset& data)
@@ -294,12 +308,12 @@ bool AnalysisPanelManager::closeResultViews(const QUuid& resultId)
             closeTab(index); closed = true;
         }
     }
-    const auto before = m_statisticsEntries.size();
-    m_statisticsEntries.erase(std::remove_if(m_statisticsEntries.begin(), m_statisticsEntries.end(),
-        [&](const MeasureEntry& entry) { return entry.resultId == resultId; }), m_statisticsEntries.end());
-    if (m_statisticsEntries.size() != before) {
-        if (m_statisticsEntries.isEmpty()) closeStatisticsTab(); else refreshStatisticsWidget({});
-        emitActiveRegion(); closed = true;
+    QVector<int> rows;
+    for (int row = m_statisticsEntries.size() - 1; row >= 0; --row)
+        if (m_statisticsEntries[row].resultId == resultId) rows.append(row);
+    if (!rows.isEmpty()) {
+        removeStatisticsRows(rows);
+        closed = true;
     }
     return closed;
 }
@@ -357,7 +371,7 @@ void AnalysisPanelManager::closeAll()
     applyVisibility();
 
     m_regionTabs.clear();
-    m_statisticsEntries.clear();
+    clearStatisticsEntries();
     m_statisticsWidget.clear();
     while (m_tabs->count() > 0)
     {
@@ -472,8 +486,7 @@ void AnalysisPanelManager::closeTab(const int index)
     if (m_statisticsWidget.data() == tab)
     {
         m_statisticsWidget.clear();
-        m_statisticsEntries.clear();
-        emit statisticsClearRequested();
+        clearStatisticsEntries();
     }
     removeRegionTabReference(tab);
     m_tabs->removeTab(index);
@@ -631,7 +644,6 @@ void AnalysisPanelManager::ensureStatisticsTab()
             [this]()
             {
                 clearStatisticsEntries();
-                emit statisticsClearRequested();
             });
     connect(statistics,
             &StatisticsTableWidget::entryRemoved,
@@ -639,7 +651,6 @@ void AnalysisPanelManager::ensureStatisticsTab()
             [this](const int row)
             {
                 removeStatisticsEntryAt(row);
-                emit statisticsEntryRemoved(row);
             });
     connect(statistics,
             &StatisticsTableWidget::liveModeRequested,
@@ -694,56 +705,57 @@ void AnalysisPanelManager::refreshStatisticsWidget(const AnalysisRegionKey& pref
 
 void AnalysisPanelManager::removeStatisticsEntries(const AnalysisRegionKey& regionKey)
 {
-    for (auto it = m_statisticsEntries.begin(); it != m_statisticsEntries.end();)
-    {
-        if (it->data.region.key() == regionKey)
-        {
-            it = m_statisticsEntries.erase(it);
-        }
-        else
-        {
-            ++it;
-        }
-    }
+    QVector<int> rows;
+    for (int row = m_statisticsEntries.size() - 1; row >= 0; --row)
+        if (m_statisticsEntries[row].data.region.key() == regionKey) rows.append(row);
+    removeStatisticsRows(rows);
+}
 
+void AnalysisPanelManager::publishStatisticsRows()
+{
+    QHash<QUuid, int> rows;
+    rows.reserve(m_statisticsEntries.size());
+    for (int row = 0; row < m_statisticsEntries.size(); ++row)
+        rows.insert(m_statisticsEntries[row].entryId, row);
+    emit statisticsRowsReindexed(rows);
+}
+
+void AnalysisPanelManager::clearStatisticsEntries()
+{
+    if (m_statisticsEntries.isEmpty()) return;
+    m_statisticsEntries.clear();
+    publishStatisticsRows();
+    emitActiveRegion();
+}
+
+void AnalysisPanelManager::removeStatisticsRows(const QVector<int>& rows, const bool closeEmptyTab)
+{
+    if (rows.isEmpty()) return;
+    // Callers collect original indexes in descending order before mutating either view.
+    for (const int row : rows) m_statisticsEntries.removeAt(row);
     if (m_statisticsEntries.isEmpty())
     {
-        closeStatisticsTab();
+        if (closeEmptyTab) closeStatisticsTab();
     }
     else
     {
         refreshStatisticsWidget({});
     }
-}
-
-void AnalysisPanelManager::clearStatisticsEntries()
-{
-    m_statisticsEntries.clear();
+    publishStatisticsRows();
     emitActiveRegion();
 }
 
 void AnalysisPanelManager::removeStatisticsEntryAt(const int row)
 {
-    if (row < 0 || row >= static_cast<int>(m_statisticsEntries.size()))
-    {
-        return;
-    }
-
-    m_statisticsEntries.removeAt(row);
-    if (m_statisticsEntries.isEmpty())
-    {
-        emitActiveRegion();
-        return;
-    }
-
-    refreshStatisticsWidget({});
+    if (row < 0 || row >= m_statisticsEntries.size()) return;
+    removeStatisticsRows({row}, false);
 }
 
 void AnalysisPanelManager::closeStatisticsTab()
 {
     if (m_statisticsWidget.isNull())
     {
-        m_statisticsEntries.clear();
+        clearStatisticsEntries();
         return;
     }
 
@@ -755,6 +767,6 @@ void AnalysisPanelManager::closeStatisticsTab()
     else
     {
         m_statisticsWidget.clear();
-        m_statisticsEntries.clear();
+        clearStatisticsEntries();
     }
 }

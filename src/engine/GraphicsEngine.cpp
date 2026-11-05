@@ -459,6 +459,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
                     binding.fieldId = QString::fromStdString(data.statistics[index].field.id);
                     binding.fieldIds = result->source.fieldIds;
                     binding.statisticsRow = firstRow + index;
+                    binding.statisticsEntryId = m_analysisPanelManager->statisticsEntryIdAt(binding.statisticsRow);
                     binding.displayedGeneration = result->source.generation;
                     binding.sourceEpoch = epochs.sourceEpoch;
                     binding.regionEpoch = epochs.regionEpoch;
@@ -469,37 +470,17 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
                 refreshLiveAnalysisAvailability();
             });
     connect(m_analysisPanelManager,
-            &AnalysisPanelManager::statisticsEntryRemoved,
+            &AnalysisPanelManager::statisticsRowsReindexed,
             this,
-            [this](const int row)
+            [this](const QHash<QUuid, int>& rows)
             {
                 for (auto it = m_liveAnalysisBindings.begin(); it != m_liveAnalysisBindings.end();)
                 {
-                    if (it->statisticsRow == row)
-                    {
-                        it = m_liveAnalysisBindings.erase(it);
-                    }
-                    else
-                    {
-                        if (it->statisticsRow > row)
-                        {
-                            --it->statisticsRow;
-                        }
-                        ++it;
-                    }
+                    if (it->statisticsRow < 0) { ++it; continue; }
+                    const auto row = rows.constFind(it->statisticsEntryId);
+                    if (row == rows.cend()) it = m_liveAnalysisBindings.erase(it);
+                    else { it->statisticsRow = row.value(); ++it; }
                 }
-                refreshLiveAnalysisAvailability();
-            });
-    connect(m_analysisPanelManager,
-            &AnalysisPanelManager::statisticsClearRequested,
-            this,
-            [this]()
-            {
-                m_liveAnalysisBindings.erase(
-                    std::remove_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
-                                   [](const LiveAnalysisBinding& binding)
-                                   { return binding.statisticsRow >= 0; }),
-                    m_liveAnalysisBindings.end());
                 refreshLiveAnalysisAvailability();
             });
     connect(m_analysisPanelManager,
@@ -4269,6 +4250,8 @@ void GraphicsEngine::applyLiveAnalysisDataset(LiveAnalysisBinding& binding,
     { if (elapsed.isValid()) m_diagnosticLiveAnalysisGui.add(elapsed.nsecsElapsed() / 1000); });
     if (binding.statisticsRow >= 0)
     {
+        if (m_analysisPanelManager->statisticsEntryIdAt(binding.statisticsRow) != binding.statisticsEntryId)
+            return;
         const auto statistic = std::find_if(analysisData.statistics.cbegin(), analysisData.statistics.cend(),
                                             [&binding](const AnalysisStatistics& value)
                                             { return QString::fromStdString(value.field.id) == binding.fieldId; });
@@ -4284,7 +4267,8 @@ void GraphicsEngine::applyLiveAnalysisDataset(LiveAnalysisBinding& binding,
         }
         analysisData.statistics = {*statistic};
         analysisData.resultTime = QDateTime::currentDateTime();
-        m_analysisPanelManager->updateStatisticsEntryAt(binding.statisticsRow, analysisData);
+        if (!m_analysisPanelManager->updateStatisticsEntryAt(
+                binding.statisticsRow, binding.statisticsEntryId, analysisData)) return;
         binding.request = request;
         binding.displayedRequest = request;
         binding.displayedGeneration = generation;

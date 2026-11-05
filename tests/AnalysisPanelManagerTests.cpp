@@ -102,6 +102,107 @@ private slots:
         verify(0);
     }
 
+    void measureUpdatesRequireStableOwnerRegionAndField()
+    {
+        QWidget host;
+        AnalysisPanelManager manager(&host);
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Measure;
+        data.region.id = 1;
+        data.region.sourceId = "source-a";
+        data.statistics.push_back({QStringLiteral("R"), 1, 10., 10., 10., 0.});
+        data.statistics.front().field.id = "image.r";
+        manager.show(data);
+        manager.show(data); // Same region and field, different result/row owner.
+        auto* table = manager.widget()->findChild<QTableWidget*>("AnalysisStatisticsTable");
+        QVERIFY(table);
+        const auto first = manager.statisticsEntryIdAt(0);
+        const auto second = manager.statisticsEntryIdAt(1);
+        QVERIFY(!first.isNull());
+        QVERIFY(first != second);
+        const auto before = table->item(1, 6)->text();
+        data.statistics.front().mean = 99.;
+        QVERIFY(!manager.updateStatisticsEntryAt(-1, first, data));
+        QVERIFY(!manager.updateStatisticsEntryAt(2, first, data));
+        QVERIFY(!manager.updateStatisticsEntryAt(1, first, data));
+        QVERIFY(!manager.updateStatisticsEntryAt(1, {}, data));
+        auto wrong = data;
+        wrong.region.sourceId = "source-b";
+        QVERIFY(!manager.updateStatisticsEntryAt(1, second, wrong));
+        wrong = data; wrong.region.id = 2;
+        QVERIFY(!manager.updateStatisticsEntryAt(1, second, wrong));
+        wrong = data; wrong.statistics.front().field.id = "image.g";
+        QVERIFY(!manager.updateStatisticsEntryAt(1, second, wrong));
+        wrong = data; wrong.statistics.append(wrong.statistics.front());
+        QVERIFY(!manager.updateStatisticsEntryAt(1, second, wrong));
+        QCOMPARE(table->item(1, 6)->text(), before);
+        QVERIFY(manager.updateStatisticsEntryAt(1, second, data));
+        QCOMPARE(table->item(1, 6)->text().toDouble(), 99.);
+        auto* statistics = manager.widget()->findChild<StatisticsTableWidget*>();
+        statistics->removeEntryAt(0);
+        QCOMPARE(manager.statisticsEntryIdAt(0), second);
+        QVERIFY(!manager.updateStatisticsEntryAt(0, first, data));
+        QVERIFY(manager.updateStatisticsEntryAt(0, second, data));
+    }
+
+    void measureRemovalBatchesPublishOneSurvivingOwnerMap()
+    {
+        QWidget host;
+        AnalysisPanelManager manager(&host);
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Measure;
+        data.region.sourceId = "source-a";
+        data.region.id = 7;
+        data.statistics.push_back({QStringLiteral("R"), 1, 10., 10., 10., 0.});
+        data.statistics.push_back({QStringLiteral("G"), 1, 20., 20., 20., 0.});
+        const auto make = [&]() {
+            AnalysisRequest request; request.mode = data.mode; request.region = data.region;
+            return std::make_shared<const AnalysisResult>(
+                AnalysisResultFactory::fromDataset(data, request, MeasurementSnapshot{}));
+        };
+        const auto a = make();
+        data.region.id = 8;
+        const auto b = make();
+        data.region.sourceId = "source-b"; data.region.id = 7;
+        const auto c = make();
+        manager.show(a); manager.show(b); manager.show(c);
+        const auto a0 = manager.statisticsEntryIdAt(0);
+        const auto a1 = manager.statisticsEntryIdAt(1);
+        const auto c0 = manager.statisticsEntryIdAt(4);
+        const auto c1 = manager.statisticsEntryIdAt(5);
+        QVector<QHash<QUuid, int>> events;
+        connect(&manager, &AnalysisPanelManager::statisticsRowsReindexed, this,
+            [&](const QHash<QUuid, int>& rows) {
+                for (auto it = rows.cbegin(); it != rows.cend(); ++it)
+                    QCOMPARE(manager.statisticsEntryIdAt(it.value()), it.key());
+                events.append(rows);
+            });
+        QVERIFY(manager.closeResultViews(b->resultId));
+        QCOMPARE(events.size(), 1);
+        QCOMPARE(events.back(), (QHash<QUuid, int>{{a0, 0}, {a1, 1}, {c0, 2}, {c1, 3}}));
+        QVERIFY(!manager.closeResultViews(b->resultId));
+        QCOMPARE(events.size(), 1);
+        manager.closeRegion(a->region.key());
+        QCOMPARE(events.size(), 2);
+        QCOMPARE(events.back(), (QHash<QUuid, int>{{c0, 0}, {c1, 1}}));
+        QVERIFY(manager.closeResultViews(c->resultId));
+        QCOMPARE(events.size(), 3);
+        QVERIFY(events.back().isEmpty());
+        QVERIFY(!manager.hasAnalysis());
+        manager.closeAll();
+        QCOMPARE(events.size(), 3);
+        manager.show(a);
+        manager.widget()->findChild<StatisticsTableWidget*>()->clearEntries();
+        QCOMPARE(events.size(), 4);
+        QVERIFY(events.back().isEmpty());
+        manager.closeAll();
+        QCOMPARE(events.size(), 4);
+        manager.show(a);
+        manager.closeAll();
+        QCOMPARE(events.size(), 5);
+        QVERIFY(events.back().isEmpty());
+    }
+
     void exactResultViewsAreIdempotentAndKeepOtherMeasureRows()
     {
         QWidget host; AnalysisPanelManager manager(&host);

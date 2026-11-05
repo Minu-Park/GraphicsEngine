@@ -31,6 +31,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QTabBar>
+#include <QTabWidget>
 #include <QToolBar>
 #include <QStatusBar>
 #include <QToolButton>
@@ -357,6 +358,9 @@ private slots:
     void viewportOnlyHidesChromeWhileEngineHidden();
     void orderedOverloadShutdownCancelsEveryAdmittedInput();
     void analysisResultRetainsSnapshotAfterReplacementAndClear();
+    void measureBindingsSurviveRemovalDuringLiveRefresh_data();
+    void measureBindingsSurviveRemovalDuringLiveRefresh();
+    void measureTableLifecycleRemovesBindings();
     void liveFullImageMeasurementUsesCurrentGeometryWithoutGrowingResultHistory();
     void liveHistogramRetainsBindingAcrossAllInvalidRangeFrames();
     void publicLiveBindingsRejectSourceRoiAndFieldInvalidation();
@@ -2815,6 +2819,182 @@ void GraphicsEngineFrameRoutingTests::analysisResultRetainsSnapshotAfterReplacem
     QCOMPARE(result->dataset.get(), dataset.get());
     QCOMPARE(result->sampleCounts.valid, counts.valid);
     QCOMPARE(result->state, AnalysisResultState::Ready);
+}
+
+void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRefresh_data()
+{
+    QTest::addColumn<int>("removedResult");
+    QTest::addColumn<bool>("closeRegion");
+    QTest::newRow("first-result") << 0 << false;
+    QTest::newRow("middle-result") << 1 << false;
+    QTest::newRow("last-result") << 2 << false;
+    QTest::newRow("middle-region") << 1 << true;
+}
+
+void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRefresh()
+{
+    QFETCH(int, removedResult);
+    QFETCH(bool, closeRegion);
+    GraphicsEngine engine;
+    engine.resize(900, 600);
+    engine.show();
+    const auto frame = [](int value) {
+        QImage pixels(8, 8, QImage::Format_RGB888);
+        pixels.fill(QColor(value, value + 1, value + 2));
+        GraphicsFrame root;
+        root.addImage("image", graphicsImageFromQImage(pixels));
+        return root;
+    };
+    engine.setFrame(frame(10));
+    QVector<AnalysisResultPtr> results;
+    QVector<QString> roiIds;
+    for (int index = 0; index < 3; ++index) {
+        AnalysisRegion geometry;
+        geometry.shape = AnalysisRegionShape::Rectangle;
+        geometry.center = QPointF(3.5, 3.5);
+        geometry.width = geometry.height = 4;
+        const auto roi = engine.createRoi("image", geometry);
+        QCOMPARE(roi.error, RoiError::None);
+        QVERIFY(roi.record);
+        roiIds.append(roi.record->id);
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        request.region = roi.record->region;
+        request.colorView.model = ColorLayerModel::RGB;
+        request.colorView.mask = 7;
+        const auto result = engine.requestAnalysis(request, true);
+        QVERIFY(result && result->isReady());
+        QCOMPARE(result->dataset->statistics.size(), 3);
+        results.append(result);
+    }
+    QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 9);
+    auto* manager = engine.m_analysisPanelManager;
+    auto* statistics = manager->widget()->findChild<StatisticsTableWidget*>();
+    QVERIFY(statistics);
+    auto* table = statistics->findChild<QTableWidget*>("AnalysisStatisticsTable");
+    QVERIFY(table);
+    QCOMPARE(table->rowCount(), 9);
+    // Alternate Live and Static rows across each multi-field result.
+    for (int row = 0; row < 9; ++row)
+        if (row % 2 == 0) QVERIFY(engine.setLiveAnalysisBinding(engine.m_liveAnalysisBindings[row].bindingId, true));
+    const auto before = engine.m_liveAnalysisBindings;
+    QVector<QStringList> displayed;
+    for (int row = 0; row < 9; ++row) {
+        QStringList cells;
+        for (int column = 1; column < table->columnCount(); ++column) cells.append(table->item(row, column)->text());
+        displayed.append(cells);
+    }
+    // Hold the worker so the close occurs after old binding IDs have been captured.
+    auto blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
+    bool applied = false;
+    GraphicsPresentationFrame input;
+    input.payload = frame(50);
+    input.onApplied = [&] { applied = true; };
+    QVERIFY(engine.submitPresentation(std::move(input), GraphicsPresentationPolicy::LatestOnly));
+    QTRY_VERIFY(engine.m_livePresentationWork.has_value());
+    QVERIFY(!applied);
+    if (closeRegion) manager->closeRegion(results[removedResult]->region.key());
+    else QVERIFY(engine.closeAnalysisResultViews(results[removedResult]->resultId));
+    QCOMPARE(engine.m_liveAnalysisBindings.size(), 6);
+    QCOMPARE(table->rowCount(), 6);
+    QTRY_VERIFY(applied);
+    QTRY_VERIFY(!engine.m_livePresentationWork);
+    int row = 0;
+    for (int oldRow = 0; oldRow < 9; ++oldRow) {
+        if (oldRow / 3 == removedResult) continue;
+        const auto& old = before[oldRow];
+        const auto& current = engine.m_liveAnalysisBindings[row];
+        QCOMPARE(current.bindingId, old.bindingId);
+        QCOMPARE(current.statisticsEntryId, old.statisticsEntryId);
+        QCOMPARE(manager->statisticsEntryIdAt(row), old.statisticsEntryId);
+        QCOMPARE(current.statisticsRow, row);
+        QCOMPARE(current.fieldId, old.fieldId);
+        QCOMPARE(current.sourceId, old.sourceId);
+        QCOMPARE(current.request.region.key(), old.request.region.key());
+        QCOMPARE(current.sourceEpoch, old.sourceEpoch);
+        QCOMPARE(current.regionEpoch, old.regionEpoch);
+        QCOMPARE(current.sourceRegistryEpoch, old.sourceRegistryEpoch);
+        QCOMPARE(current.live, old.live);
+        QCOMPARE(statistics->liveModeState(row), old.live);
+        QCOMPARE(table->item(row, 1)->text(), displayed[oldRow][0]); // Region.
+        QCOMPARE(table->item(row, 2)->text(), displayed[oldRow][1]); // Field.
+        if (old.live) {
+            QCOMPARE(table->item(row, 7)->text().toDouble(), double(50 + oldRow % 3));
+            QCOMPARE(current.displayedGeneration, engine.measurementGeneration(current.sourceId));
+            const auto time = QDateTime::fromString(table->item(row, 9)->text(), "yyyy-MM-dd HH:mm:ss.zzz");
+            const auto oldTime = QDateTime::fromString(displayed[oldRow][8], "yyyy-MM-dd HH:mm:ss.zzz");
+            QVERIFY(time.isValid());
+            QVERIFY(time > oldTime);
+        } else {
+            QCOMPARE(current.displayedGeneration, old.displayedGeneration);
+            for (int column = 1; column < table->columnCount(); ++column)
+                QCOMPARE(table->item(row, column)->text(), displayed[oldRow][column - 1]);
+        }
+        ++row;
+    }
+    // Even a stale cached in-range index must not overwrite its new occupant.
+    auto stale = before[removedResult * 3];
+    stale.statisticsRow = 0;
+    auto wrongData = *results[removedResult]->dataset;
+    wrongData.statistics.front().mean = 999.;
+    const auto retainedMean = table->item(0, 7)->text();
+    engine.applyLiveAnalysisDataset(stale, stale.request, wrongData, 9999);
+    QCOMPARE(table->item(0, 7)->text(), retainedMean);
+    QCOMPARE(stale.displayedGeneration, before[removedResult * 3].displayedGeneration);
+    const bool retainedLive = statistics->liveModeState(0);
+    wrongData.statistics.front().field.id = "missing-field";
+    engine.applyLiveAnalysisDataset(stale, stale.request, wrongData, 10000);
+    QCOMPARE(statistics->liveModeState(0), retainedLive);
+    QCOMPARE(table->item(0, 7)->text(), retainedMean);
+    // Historical records remain immutable and retained, including the closed result.
+    QCOMPARE(engine.analysisResults().size(), 3);
+    for (const auto& result : results)
+        for (int field = 0; field < 3; ++field)
+            QCOMPARE(result->dataset->statistics[field].mean, double(10 + field));
+    // ROI removal still invalidates surviving Live rows through their original epochs.
+    const auto survivor = engine.m_liveAnalysisBindings.front();
+    QCOMPARE(engine.removeRoi(survivor.sourceId, roiIds[removedResult == 0 ? 1 : 0]).error, RoiError::None);
+    QVERIFY(!engine.setLiveAnalysisBinding(survivor.bindingId, true));
+}
+
+void GraphicsEngineFrameRoutingTests::measureTableLifecycleRemovesBindings()
+{
+    GraphicsEngine engine;
+    QImage pixels(8, 8, QImage::Format_Grayscale8); pixels.fill(10);
+    GraphicsFrame frame;
+    frame.addImage("image", graphicsImageFromQImage(pixels));
+    engine.setFrame(frame);
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Measure;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.center = QPointF(3.5, 3.5);
+    request.region.width = request.region.height = 8;
+    const auto first = engine.requestAnalysis(request, true);
+    QVERIFY(first && first->isReady());
+    QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 1);
+    QVERIFY(engine.closeAnalysisResultViews(first->resultId));
+    QVERIFY(engine.m_liveAnalysisBindings.isEmpty());
+    auto* manager = engine.m_analysisPanelManager;
+    QVERIFY(!manager->hasAnalysis());
+    for (int action = 0; action < 4; ++action) {
+        const auto result = engine.requestAnalysis(request, true);
+        QVERIFY(result && result->isReady());
+        QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), 1);
+        QVERIFY(engine.setLiveAnalysisBinding(engine.m_liveAnalysisBindings.front().bindingId, true));
+        auto* statistics = manager->widget()->findChild<StatisticsTableWidget*>();
+        QVERIFY(statistics);
+        if (action == 0) statistics->clearEntries();
+        else if (action == 1) {
+            auto* tabs = manager->widget()->findChild<QTabWidget*>();
+            QVERIFY(tabs);
+            auto* close = qobject_cast<QToolButton*>(tabs->tabBar()->tabButton(tabs->indexOf(statistics), QTabBar::RightSide));
+            QVERIFY(close);
+            close->click();
+        } else if (action == 2) manager->closeAll();
+        else statistics->removeEntryAt(0);
+        QVERIFY(engine.m_liveAnalysisBindings.isEmpty());
+    }
+    QCOMPARE(engine.analysisResults().size(), 5);
 }
 
 void GraphicsEngineFrameRoutingTests::liveFullImageMeasurementUsesCurrentGeometryWithoutGrowingResultHistory()

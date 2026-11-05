@@ -3,7 +3,12 @@
 Live analysis observations are owned by `GraphicsEngine::liveAnalysisBindings()`.
 Each existing plot or Measure row has a source-qualified binding UUID that
 survives sample refresh and row-index shifts, but expires when removed. It is
-separate from immutable analysis-result identity. `setLiveAnalysisBinding()` is
+separate from immutable analysis-result identity. Measure rows also retain an
+owner token across Live refreshes. Result/region/row removal and table clear/close
+publish one complete surviving owner-to-row map; the engine removes expired
+bindings and remaps survivors without resetting their mode or epochs. Row updates
+require the owner token, source-qualified region and field to match, so a stale
+index cannot overwrite another result. `setLiveAnalysisBinding()` is
 the shared GUI/consumer command; missing or unavailable source/ROI/field targets
 are refused without creating a view or result record. Detailed diagnostic state
 remains opt-in, with empty snapshots while disabled. The existing optional Hz

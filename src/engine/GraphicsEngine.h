@@ -599,6 +599,7 @@ private:
         QPointer<PlotViewWidget> plot;
         QMetaObject::Connection plotDestroyedConnection;
         int statisticsRow = -1;
+        QUuid statisticsEntryId;
         std::uint64_t sourceEpoch = 0;
         std::uint64_t regionEpoch = 0;
         std::uint64_t sourceRegistryEpoch = 0;
