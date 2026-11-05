@@ -123,8 +123,8 @@ private:
      * @param row Zero-based retained row index to remove.
      */
     void removeStatisticsEntryAt(int row);
-    /** @brief Removes precomputed original row indexes in descending order, then publishes one map. */
-    void removeStatisticsRows(const QVector<int>& rows, bool closeEmptyTab = true);
+    /** @brief Normalizes original row indexes, removes them in one batch, then publishes one map. */
+    void removeStatisticsRows(QVector<int> rows, bool closeEmptyTab = true);
     void publishStatisticsRows();
     /** @brief Removes all shared Measure entries belonging to one region. */
     void removeStatisticsEntries(const AnalysisRegionKey& regionKey);

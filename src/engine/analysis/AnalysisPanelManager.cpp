@@ -309,7 +309,7 @@ bool AnalysisPanelManager::closeResultViews(const QUuid& resultId)
         }
     }
     QVector<int> rows;
-    for (int row = m_statisticsEntries.size() - 1; row >= 0; --row)
+    for (int row = 0; row < m_statisticsEntries.size(); ++row)
         if (m_statisticsEntries[row].resultId == resultId) rows.append(row);
     if (!rows.isEmpty()) {
         removeStatisticsRows(rows);
@@ -706,7 +706,7 @@ void AnalysisPanelManager::refreshStatisticsWidget(const AnalysisRegionKey& pref
 void AnalysisPanelManager::removeStatisticsEntries(const AnalysisRegionKey& regionKey)
 {
     QVector<int> rows;
-    for (int row = m_statisticsEntries.size() - 1; row >= 0; --row)
+    for (int row = 0; row < m_statisticsEntries.size(); ++row)
         if (m_statisticsEntries[row].data.region.key() == regionKey) rows.append(row);
     removeStatisticsRows(rows);
 }
@@ -728,10 +728,12 @@ void AnalysisPanelManager::clearStatisticsEntries()
     emitActiveRegion();
 }
 
-void AnalysisPanelManager::removeStatisticsRows(const QVector<int>& rows, const bool closeEmptyTab)
+void AnalysisPanelManager::removeStatisticsRows(QVector<int> rows, const bool closeEmptyTab)
 {
     if (rows.isEmpty()) return;
-    // Callers collect original indexes in descending order before mutating either view.
+    // Normalize original indexes before mutation; callers need not impose order or uniqueness.
+    std::sort(rows.rbegin(), rows.rend());
+    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
     for (const int row : rows) m_statisticsEntries.removeAt(row);
     if (m_statisticsEntries.isEmpty())
     {

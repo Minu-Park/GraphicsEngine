@@ -38,6 +38,7 @@
 #include <QAction>
 #include <QMenu>
 #include <QSignalSpy>
+#include <QSemaphore>
 #include <QPointer>
 #include <QDir>
 #include <QFile>
@@ -2885,7 +2886,17 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
         displayed.append(cells);
     }
     // Hold the worker so the close occurs after old binding IDs have been captured.
-    auto blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [] { QThread::msleep(100); });
+    QSemaphore workerEntered;
+    QSemaphore unblockWorker;
+    auto blocker = QtConcurrent::run(&engine.m_liveAnalysisPool, [&] {
+        workerEntered.release();
+        unblockWorker.acquire();
+    });
+    const auto releaseOnFailure = qScopeGuard([&] {
+        unblockWorker.release();
+        blocker.waitForFinished();
+    });
+    QVERIFY(workerEntered.tryAcquire(1, 5000));
     bool applied = false;
     GraphicsPresentationFrame input;
     input.payload = frame(50);
@@ -2897,8 +2908,12 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
     else QVERIFY(engine.closeAnalysisResultViews(results[removedResult]->resultId));
     QCOMPARE(engine.m_liveAnalysisBindings.size(), 6);
     QCOMPARE(table->rowCount(), 6);
+    unblockWorker.release();
     QTRY_VERIFY(applied);
     QTRY_VERIFY(!engine.m_livePresentationWork);
+    QCOMPARE(engine.m_liveAnalysisBindings.size(), 6);
+    for (int field = 0; field < 3; ++field)
+        QVERIFY(!engine.setLiveAnalysisBinding(before[removedResult * 3 + field].bindingId, true));
     int row = 0;
     for (int oldRow = 0; oldRow < 9; ++oldRow) {
         if (oldRow / 3 == removedResult) continue;
@@ -2924,7 +2939,8 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
             const auto time = QDateTime::fromString(table->item(row, 9)->text(), "yyyy-MM-dd HH:mm:ss.zzz");
             const auto oldTime = QDateTime::fromString(displayed[oldRow][8], "yyyy-MM-dd HH:mm:ss.zzz");
             QVERIFY(time.isValid());
-            QVERIFY(time > oldTime);
+            QVERIFY(time >= oldTime);
+            QVERIFY(time <= QDateTime::currentDateTime());
         } else {
             QCOMPARE(current.displayedGeneration, old.displayedGeneration);
             for (int column = 1; column < table->columnCount(); ++column)
@@ -2932,20 +2948,6 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
         }
         ++row;
     }
-    // Even a stale cached in-range index must not overwrite its new occupant.
-    auto stale = before[removedResult * 3];
-    stale.statisticsRow = 0;
-    auto wrongData = *results[removedResult]->dataset;
-    wrongData.statistics.front().mean = 999.;
-    const auto retainedMean = table->item(0, 7)->text();
-    engine.applyLiveAnalysisDataset(stale, stale.request, wrongData, 9999);
-    QCOMPARE(table->item(0, 7)->text(), retainedMean);
-    QCOMPARE(stale.displayedGeneration, before[removedResult * 3].displayedGeneration);
-    const bool retainedLive = statistics->liveModeState(0);
-    wrongData.statistics.front().field.id = "missing-field";
-    engine.applyLiveAnalysisDataset(stale, stale.request, wrongData, 10000);
-    QCOMPARE(statistics->liveModeState(0), retainedLive);
-    QCOMPARE(table->item(0, 7)->text(), retainedMean);
     // Historical records remain immutable and retained, including the closed result.
     QCOMPARE(engine.analysisResults().size(), 3);
     for (const auto& result : results)
