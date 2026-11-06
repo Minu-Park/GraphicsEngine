@@ -21,6 +21,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
+#include <chrono>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -30,6 +31,15 @@
 #include <vector>
 
 using namespace NativeImageConversion;
+
+namespace {
+using DiagnosticClock = std::chrono::steady_clock;
+[[nodiscard]] quint64 elapsedUs(const DiagnosticClock::time_point from, const DiagnosticClock::time_point to)
+{
+    return static_cast<quint64>((std::max)(std::int64_t{0},
+        std::chrono::duration_cast<std::chrono::microseconds>(to - from).count()));
+}
+}
 
 
 ImageViewBackend::ImageViewBackend(QWidget* parent)
@@ -186,10 +196,15 @@ void ImageViewBackend::setImage(
     m_nativeTilesActive = false;
     setNativeTileDisplayed(false);
     m_tileScheduler.forgetDisplayed();
+    const auto conversionStarted = DiagnosticClock::now();
     QImage displayImage = convertGraphicsImageToQImage(
         image,
         m_nativeConversionBuffer,
         m_widget->fitPresentationSize(declaredSize), 0, kAllRgbChannels, m_scalarWindow);
+    if (m_diagnostics->enabled.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lock(m_diagnostics->mutex);
+        m_diagnostics->conversion.add(elapsedUs(conversionStarted, DiagnosticClock::now()));
+    }
     m_displayLogicalSize = image.pixelFormat == GraphicsImagePixelFormat::Jpeg
         ? displayImage.size()
         : declaredSize;
@@ -212,7 +227,6 @@ void ImageViewBackend::whenPresented(std::function<void()> completion)
     }
     m_widget->whenPresented(std::move(completion));
 }
-
 void ImageViewBackend::normalizeNativeColorView(const quint8 monoSourceBits)
 {
     if (monoSourceBits > 8U)
@@ -322,10 +336,15 @@ void ImageViewBackend::refreshNativePreview()
     m_fitRefreshTimer->stop();
     if (!m_nativeSourceImage || !m_nativeSourceImage->isValid())
         return;
+    const auto conversionStarted = DiagnosticClock::now();
     QImage displayImage = convertGraphicsImageToQImage(
         *m_nativeSourceImage,
         m_nativeConversionBuffer,
         m_widget->fitPresentationSize(m_displayLogicalSize), 0, kAllRgbChannels, m_scalarWindow);
+    if (m_diagnostics->enabled.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lock(m_diagnostics->mutex);
+        m_diagnostics->conversion.add(elapsedUs(conversionStarted, DiagnosticClock::now()));
+    }
     m_viewTransform.setSourceImage(
         std::move(displayImage),
         declaredMonoSourceBitsFor(*m_nativeSourceImage));
@@ -839,6 +858,38 @@ std::optional<RangeFrameChannel> ImageViewBackend::analysisRangeChannel() const 
 qreal ImageViewBackend::zoomPercent() const noexcept
 {
     return m_widget->zoomPercent();
+}
+
+void ImageViewBackend::setDiagnosticsEnabled(const bool enabled)
+{
+    if (m_diagnostics->enabled.exchange(enabled, std::memory_order_acq_rel) == enabled)
+    {
+        return;
+    }
+    if (enabled)
+    {
+        std::lock_guard<std::mutex> lock(m_diagnostics->mutex);
+        m_diagnostics->conversion = {};
+        m_diagnostics->paint = {};
+    }
+    m_widget->setDiagnosticsEnabled(enabled);
+    m_tileScheduler.setDiagnosticsEnabled(enabled);
+}
+
+GraphicsDiagnosticTiming ImageViewBackend::diagnosticConversionTiming() const
+{
+    std::lock_guard<std::mutex> lock(m_diagnostics->mutex);
+    return m_diagnostics->conversion;
+}
+
+GraphicsDiagnosticTiming ImageViewBackend::diagnosticPaintTiming() const
+{
+    return m_widget->diagnosticPaintTiming();
+}
+
+GraphicsDiagnosticTiming ImageViewBackend::diagnosticTileConversionTiming() const
+{
+    return m_tileScheduler.diagnosticConversionTiming();
 }
 
 ImageViewWidget* ImageViewBackend::widget() const noexcept

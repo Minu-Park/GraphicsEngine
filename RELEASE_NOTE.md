@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add Debug-only bounded 2D image conversion and paint timing (`imageConversionCpuWall`) to the engine diagnostic snapshot; collection is disabled with Debug off.
 - Preserve each Measure row's Live binding when other results or regions are closed; clear bindings on table close/clear and reject updates with stale row ownership.
 - Add `compareAnalysisStatistics()` to AnalysisCore: compares two immutable analysis results and returns either typed mismatch reasons (mode, source kind, Range channel, source format, algorithm version, geometry, request, state, quantity/unit) or per-row after-minus-before statistics deltas with counts and units, read from the complete canonical statistics. Bin settings are compared only for Histogram results, as the bin planner reads them. Non-finite values report no delta.
 
@@ -238,7 +239,7 @@
 - Add `GraphicsImagePixelFormatInfo` and `graphicsImagePixelFormatInfo()` to `GraphicsImage.h`: one constexpr table with each pixel format's name, family, component bits and count, component order, alpha, CFA phase, and whether its rows are a direct QImage view. `GraphicsImageValidation::packedBitsPerPixel()` and `requiresEvenWidth()` read it; their results are unchanged.
 - Build image and RangeFrame histograms with one bin planner. Bin edges, counts, and flags are unchanged.
 - Split native image conversion, hover readouts, and native tile scheduling out of `ImageViewBackend` into internal units. Display, hover text, and tile behavior are unchanged.
-- Add Point Cloud > Recenter coordinates (`PointCloudRenderOptions::recenterCoordinates`, off by default). When on, point coordinates are recentered and rescaled before GPU upload (VTK vertex-buffer shift/scale), so a cloud far from the origin no longer jitters when the camera moves. The switch applies at the next render, also to a cloud that is not updating, and switching it off restores the direct upload. Each uploaded frame then costs a bounds scan and a coordinate conversion on the GUI thread: on macOS arm64, a live 12 MP cloud takes about 40–50 ms longer per frame. Surface3D always recenters. `GraphicsEngineLiveHarness` adds an "Offset-origin point cloud" scenario to check it.
+- Add Point Cloud > Recenter coordinates (`PointCloudRenderOptions::recenterCoordinates`, off by default). When on, point coordinates are recentered and rescaled before GPU upload (VTK vertex-buffer shift/scale), so a cloud far from the origin no longer jitters when the camera moves. The switch applies at the next render, also to a cloud that is not updating, and switching it off restores the direct upload. Each uploaded frame then costs a bounds scan and a coordinate conversion on the GUI thread: on macOS arm64, a live 12 MP cloud takes about 40??0 ms longer per frame. Surface3D always recenters. `GraphicsEngineLiveHarness` adds an "Offset-origin point cloud" scenario to check it.
 - Document the public engine, view-widget, backend, chrome, and scene-type headers in English Doxygen, including every `GraphicsImage` field. `GraphicsImage::bitsPerPixel` is informational metadata; it is neither validated nor used for decoding.
 - With Apple Clang, keep `OpenMP_CXX_FLAGS`, `OpenMP_CXX_LIB_NAMES`, and `OpenMP_libomp_LIBRARY` values that the caller passed or a previous configure cached. The Homebrew libomp hints now fill in only entries that are unset or NOTFOUND instead of overwriting them on every configure.
 - Analyze float QImage data from the stored components instead of through `QColor`, which rounded values inside [0, 1] to 16-bit steps and turned values above 65504 into infinity. Gray on a float image is the weighted component mean at component precision. A float histogram keeps the declared [0, 1] bins only when every finite sample lies inside them; otherwise it bins the observed finite range, and `AnalysisSeries::hasObservedDomain`/`PlotDatasetSeries::hasObservedDomain` mark such bins (range histograms always set it). The histogram settings summary shows the domain. NaN and infinite samples count as invalid observations (statistics `total` minus `count`, and the result's invalid sample count) instead of disappearing, and an ROI without a finite sample still reports its statistics row.
@@ -323,7 +324,7 @@
 - Add a shared callback lifetime gate and concurrent drain coverage for third-party GraphicsFrame adapters.
 - Remove legacy direct image/range/point-cloud engine setters; complete GraphicsFrame is the sole live payload entry.
 - Build the official libtiff v4.7.1 source automatically only when no usable `TIFF::TIFF` installation is available.
-- Select the first available display mode in deterministic Image2D → Range2D → PointCloud3D → Surface3D order when a replacement frame removes the current mode's source; do not derive PointCloud3D from a surface mesh.
+- Select the first available display mode in deterministic Image2D ??Range2D ??PointCloud3D ??Surface3D order when a replacement frame removes the current mode's source; do not derive PointCloud3D from a surface mesh.
 - Add the Qt-free authoritative `GraphicsFrame` payload and frame-only live presentation contract; Range-derived 3D views remain renderer caches and are not written back into `GraphicsFrame`.
 - Route file loads through `GraphicsFrameFileLoadResult` and isolate third-party range CSV compatibility under `engine/thirdparty`; `GraphicsEngine` no longer contains vendor-specific file branches.
 - Add a Qt-owned `QImage` adapter that preserves supported native formats and padded row strides, plus explicit coordinate units for point clouds and surface meshes.
@@ -358,7 +359,7 @@
 - Standardize Histogram labels and exact accounting: `Pixel count` for exact image samples, `Sample count` for RangeFrame samples, plus explicit `Bin count` and `Mean bin count` interval metrics.
 - Mark non-finite-only analysis output as visible `Empty` results and report invalid samples in the `Valid / Total samples` status accounting.
 - Keep long axis endpoint values inside the plot by edge-aligning X minimum/maximum labels and Y maximum/minimum labels.
-- Make interval boundaries explicit in annotations (`a ≤ x < b` for authoritative Histogram bins and `a ≤ x ≤ b` for inclusive sampled ranges), rename compact mean fields to `Y (Mean)`, and format comparison Readouts as one labeled metric per line instead of pipe-packed text.
+- Make interval boundaries explicit in annotations (`a ??x < b` for authoritative Histogram bins and `a ??x ??b` for inclusive sampled ranges), rename compact mean fields to `Y (Mean)`, and format comparison Readouts as one labeled metric per line instead of pipe-packed text.
 
 - ROI creation is now selection-only: Measure no longer runs implicitly, `Clear ROIs` does not touch retained results, and `Clear Results` is an explicit separate command; deleting an ROI no longer removes prior measurement records.
 - Added the user-facing `Measure` operation and shared Measure result tab; legacy Statistics requests remain accepted only at the compatibility boundary while the exact metrology result inventory is migrated.
@@ -461,4 +462,4 @@
 - Depth raster import applies explicit XY pitch and Z scale/offset parameters, rejects multi-plane or multi-channel input, and preserves invalid samples through the neutral `RangeFrame` contract.
 - Range CSV import now streams rows instead of retaining the complete text file, and caps offline range scenes at two million samples with a diagnostic when large input is sampled.
 - VTK file-loader diagnostics are routed through the host logging channel instead of opening a native output window during geometry import.
-- Display-mode routing preserves an explicit user-selected mode across offline GraphicsFrame loads and applies the fixed Image2D → Range2D → PointCloud3D → Surface3D fallback when the selected source disappears.
+- Display-mode routing preserves an explicit user-selected mode across offline GraphicsFrame loads and applies the fixed Image2D ??Range2D ??PointCloud3D ??Surface3D fallback when the selected source disappears.

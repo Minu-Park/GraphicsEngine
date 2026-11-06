@@ -12,6 +12,7 @@
 
 #include "engine/analysis/AnalysisTypes.h"
 #include "engine/analysis/RoiRepository.h"
+#include "engine/GraphicsDiagnostics.h"
 
 #include <QImage>
 #include <QElapsedTimer>
@@ -150,6 +151,9 @@ public:
      *         pixel per view pixel.
      */
     [[nodiscard]] qreal zoomPercent() const noexcept;
+    /** Enables bounded paint timing for the Debug diagnostic path. */
+    void setDiagnosticsEnabled(bool enabled);
+    [[nodiscard]] GraphicsDiagnosticTiming diagnosticPaintTiming() const;
 
     /** @brief Returns the zoom-in action shared with the toolbar. */
     [[nodiscard]] QAction* actionZoomIn() const noexcept;
@@ -224,6 +228,8 @@ private:
     void updateHoverInfo(const QPointF& scenePosition);
     void updateHoverInfoAtCursor();
 
+    GraphicsDiagnosticTiming m_paintTiming;
+    bool m_paintTimingEnabled = false;
     QGraphicsView* m_view = nullptr;
     QGraphicsScene* m_scene = nullptr;
     QGraphicsItem* m_imageItem = nullptr;

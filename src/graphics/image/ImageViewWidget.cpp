@@ -72,6 +72,7 @@ public:
     }
 
     std::function<void()> onResized;
+    std::function<void(quint64)> onPainted;
     std::function<void(const QPointF&)> onMouseMoved;
     std::function<void(const QPointF&, Qt::MouseButton)> onMousePressed;
     std::function<void(const QPointF&, Qt::MouseButton)> onMouseDoubleClicked;
@@ -96,7 +97,10 @@ public:
 protected:
     void paintEvent(QPaintEvent* event) override
     {
+        QElapsedTimer timer;
+        if (onPainted) timer.start();
         QGraphicsView::paintEvent(event);
+        if (onPainted && timer.isValid()) onPainted(static_cast<quint64>(timer.nsecsElapsed() / 1000));
         drainPresentationCompletions(m_presentationCompletions);
     }
 
@@ -519,6 +523,10 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
         }
     });
 
+    static_cast<ImageGraphicsView*>(m_view)->onPainted = [this](const quint64 us)
+    {
+        if (m_paintTimingEnabled) m_paintTiming.add(us);
+    };
     static_cast<ImageGraphicsView*>(m_view)->onResized = [this]()
     {
         if (m_fitMode)
@@ -1180,6 +1188,18 @@ qreal ImageViewWidget::zoomPercent() const noexcept
 {
     // Return horizontal zoom as the representative value
     return m_view->transform().m11() * 100.0;
+}
+
+void ImageViewWidget::setDiagnosticsEnabled(const bool enabled)
+{
+    if (m_paintTimingEnabled == enabled) return;
+    m_paintTimingEnabled = enabled;
+    if (enabled) m_paintTiming = {};
+}
+
+GraphicsDiagnosticTiming ImageViewWidget::diagnosticPaintTiming() const
+{
+    return m_paintTiming;
 }
 
 QAction* ImageViewWidget::actionZoomIn() const noexcept

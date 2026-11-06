@@ -4778,6 +4778,7 @@ void GraphicsEngine::setDiagnosticsEnabled(bool enabled)
     }
     m_diagnosticsEnabled = enabled;
     m_vtkBackend->setDiagnosticsEnabled(enabled);
+    m_imageBackend->setDiagnosticsEnabled(enabled);
 }
 
 QJsonObject GraphicsEngine::diagnosticSnapshot() const
@@ -4809,6 +4810,7 @@ QJsonObject GraphicsEngine::diagnosticSnapshot() const
             {"ranges", static_cast<qint64>(m_currentFrame->ranges.size())},
             {"pointClouds", static_cast<qint64>(m_currentFrame->pointClouds.size())},
             {"surfaces", static_cast<qint64>(m_currentFrame->surfaces.size())}}}, {"applyCpuWall", m_diagnosticApply.json()},
+        {"imageConversionCpuWall", m_imageBackend->diagnosticTiming()},
         {"vtkRenderCpuWall", m_vtkBackend->diagnosticRenderTiming()},
         {"liveAnalysisCpuWall", m_diagnosticLiveAnalysis.json()},
         {"liveAnalysisGuiWall", m_diagnosticLiveAnalysisGui.json()},

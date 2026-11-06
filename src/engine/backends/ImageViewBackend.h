@@ -10,6 +10,7 @@
  * Range2D hover, analysis request forwarding, and zoom/status integration.
  */
 
+#include "engine/GraphicsDiagnostics.h"
 #include "engine/GraphicsSceneTypes.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "engine/backends/ImageDisplayTransform.h"
@@ -26,7 +27,9 @@
 #include <QThreadPool>
 #include <QWidget>
 
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <deque>
 #include <functional>
@@ -116,6 +119,11 @@ public:
     /** Returns the displayed RangeFrame field, when the backend shows a RangeFrame. */
     [[nodiscard]] std::optional<RangeFrameChannel> analysisRangeChannel() const noexcept;
     [[nodiscard]] qreal zoomPercent() const noexcept;
+    /** Enables bounded conversion and paint timing for the Debug diagnostic path. */
+    void setDiagnosticsEnabled(bool enabled);
+    [[nodiscard]] GraphicsDiagnosticTiming diagnosticConversionTiming() const;
+    [[nodiscard]] GraphicsDiagnosticTiming diagnosticPaintTiming() const;
+    [[nodiscard]] GraphicsDiagnosticTiming diagnosticTileConversionTiming() const;
 
     [[nodiscard]] ImageViewWidget* widget() const noexcept;
     /** @brief Returns a copy of this source view's committed analysis geometry. */
@@ -199,6 +207,14 @@ private:
     RangeFrameChannel m_rangeHoverChannel = RangeFrameChannel::Range;
     RangeImageDisplayOptions m_rangeDisplayOptions;
     QString m_sourcePixelText;
+    struct DiagnosticState
+    {
+        mutable std::mutex mutex;
+        GraphicsDiagnosticTiming conversion;
+        GraphicsDiagnosticTiming paint;
+        std::atomic<bool> enabled{false};
+    };
+    std::shared_ptr<DiagnosticState> m_diagnostics = std::make_shared<DiagnosticState>();
     NativeTileScheduler m_tileScheduler;
     std::deque<std::function<void()>> m_presentationCompletions;
     std::uint64_t m_nativeSourceSerial = 0;

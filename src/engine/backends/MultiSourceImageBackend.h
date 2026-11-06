@@ -7,6 +7,7 @@
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QImage>
+#include <QJsonObject>
 #include <QPair>
 #include <QSet>
 #include <QString>
@@ -128,6 +129,10 @@ public:
     [[nodiscard]] qreal zoomPercent() const noexcept;
 
     [[nodiscard]] ImageViewWidget* widget() const noexcept;
+    /** Enables bounded conversion and paint timing on every source backend. */
+    void setDiagnosticsEnabled(bool enabled);
+    /** Returns the active source backend timing summary. */
+    [[nodiscard]] QJsonObject diagnosticTiming() const;
     /** @brief Returns a copy of one source's committed analysis geometry. */
     [[nodiscard]] QVector<AnalysisRegion> analysisRegions(const QString& sourceId) const;
     [[nodiscard]] QAction* actionZoomIn() const noexcept;
@@ -222,6 +227,7 @@ private:
     bool m_presentationEnabled = true;
     bool m_hasMultipleSources = false;
     bool m_sourceUpdateActive = false;
+    bool m_diagnosticsEnabled = false;
     bool m_layoutApplied = false;
     QStringList m_appliedVisibleSourceIds;
     QString m_appliedActiveSourceId;

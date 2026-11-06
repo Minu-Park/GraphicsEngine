@@ -8,6 +8,8 @@
 #include <QStringList>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <algorithm>
+#include <chrono>
 #include <utility>
 
 namespace
@@ -104,13 +106,34 @@ std::optional<std::uint64_t> NativeTileScheduler::displayedSourceSerial() const 
     return m_displayed ? std::optional<std::uint64_t>(m_displayed->request.sourceSerial) : std::nullopt;
 }
 
+void NativeTileScheduler::setDiagnosticsEnabled(const bool enabled)
+{
+    if (m_diagnostics->enabled.exchange(enabled, std::memory_order_acq_rel) == enabled)
+    {
+        return;
+    }
+    if (enabled)
+    {
+        std::lock_guard<std::mutex> lock(m_diagnostics->mutex);
+        m_diagnostics->conversion = {};
+    }
+}
+
+GraphicsDiagnosticTiming NativeTileScheduler::diagnosticConversionTiming() const
+{
+    std::lock_guard<std::mutex> lock(m_diagnostics->mutex);
+    return m_diagnostics->conversion;
+}
+
 void NativeTileScheduler::start(Job job)
 {
     m_active = true;
     // The worker converts its own copy of the request and never touches this object.
-    m_watcher.setFuture(QtConcurrent::run(&m_pool, [job = std::move(job)]() mutable
+    auto diagnostics = m_diagnostics;
+    m_watcher.setFuture(QtConcurrent::run(&m_pool, [job = std::move(job), diagnostics]() mutable
     {
         Result result;
+        const auto conversionStarted = std::chrono::steady_clock::now();
         result.image = NativeImageConversion::convertNativeTile(
             job.request.source,
             job.request.sourceRect,
@@ -118,6 +141,15 @@ void NativeTileScheduler::start(Job job)
             job.request.colorView,
             job.request.monoSourceBits,
             kNativeTileOpenMpThreadLimit);
+        const auto conversionFinished = std::chrono::steady_clock::now();
+        if (diagnostics->enabled.load(std::memory_order_acquire))
+        {
+            const auto us = static_cast<quint64>(std::max<std::int64_t>(0,
+                std::chrono::duration_cast<std::chrono::microseconds>(
+                    conversionFinished - conversionStarted).count()));
+            std::lock_guard<std::mutex> lock(diagnostics->mutex);
+            diagnostics->conversion.add(us);
+        }
         if (job.request.capturePixelValues && !result.image.isNull())
         {
             const QRect rect = job.request.sourceRect;

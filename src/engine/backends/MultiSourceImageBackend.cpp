@@ -651,6 +651,24 @@ ImageViewWidget* MultiSourceImageBackend::widget() const noexcept
     return activeBackend()->widget();
 }
 
+void MultiSourceImageBackend::setDiagnosticsEnabled(const bool enabled)
+{
+    m_diagnosticsEnabled = enabled;
+    for (auto& entry : m_sources)
+    {
+        if (entry.backend) entry.backend->setDiagnosticsEnabled(enabled);
+    }
+}
+
+QJsonObject MultiSourceImageBackend::diagnosticTiming() const
+{
+    const auto* const backend = activeBackend();
+    if (backend == nullptr) return {};
+    return {{"fitConversion", backend->diagnosticConversionTiming().json()},
+        {"paint", backend->diagnosticPaintTiming().json()},
+        {"nativeTileConversion", backend->diagnosticTileConversionTiming().json()}};
+}
+
 QVector<AnalysisRegion> MultiSourceImageBackend::analysisRegions(const QString& sourceId) const
 {
     const SourceEntry* const entry = source(sourceId);
@@ -938,6 +956,7 @@ void MultiSourceImageBackend::releaseInactiveImageBackends()
 
 void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
 {
+    entry.backend->setDiagnosticsEnabled(m_diagnosticsEnabled);
     const QString sourceId = entry.id;
     connect(entry.backend, &ImageViewBackend::hoverInfoChanged, this, [this, sourceId](const QString& text)
     {

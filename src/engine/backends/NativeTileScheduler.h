@@ -6,6 +6,7 @@
  */
 
 #include "engine/GraphicsImage.h"
+#include "engine/GraphicsDiagnostics.h"
 #include "engine/GraphicsSceneTypes.h"
 
 #include <QFutureWatcher>
@@ -15,7 +16,10 @@
 #include <QString>
 #include <QThreadPool>
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <functional>
 #include <optional>
 
@@ -97,6 +101,10 @@ public:
     [[nodiscard]] QRect displayedRect() const noexcept;
     /** Reports the accepted tile revision so raw overlays cannot label an older display. */
     [[nodiscard]] std::optional<std::uint64_t> displayedSourceSerial() const noexcept;
+    /** Enables bounded conversion timing for the Debug diagnostic path. */
+    void setDiagnosticsEnabled(bool enabled);
+    /** Returns the bounded tile-conversion timing. */
+    [[nodiscard]] GraphicsDiagnosticTiming diagnosticConversionTiming() const;
 
 private:
     struct Job
@@ -124,6 +132,13 @@ private:
     std::optional<Job> m_displayed;
     // A job remains active until its GUI finished handler and callbacks settle.
     bool m_active = false;
+    struct DiagnosticState
+    {
+        mutable std::mutex mutex;
+        GraphicsDiagnosticTiming conversion;
+        std::atomic<bool> enabled{false};
+    };
+    std::shared_ptr<DiagnosticState> m_diagnostics = std::make_shared<DiagnosticState>();
     // Declared last: the watcher is destroyed first, so no finished signal
     // arrives during destruction; the pool destructor then waits for the job.
     QThreadPool m_pool;
