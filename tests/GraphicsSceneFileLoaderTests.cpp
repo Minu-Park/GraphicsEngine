@@ -393,6 +393,7 @@ private slots:
     void rejectsUnsupportedFile();
     void downsampledRangeCsvKeepsUniformGrid();
     void rejectsTruncatedGraphicsFrame();
+    void bayerFullFrameFastPathMatchesReferencePixels();
 };
 
 // GE-36: every retained sample must sit on the uniform offset/scale grid.
@@ -1173,6 +1174,121 @@ void GraphicsSceneFileLoaderTests::nativeTiffAndFrameRoundTripsKeepFloatBits()
     QCOMPARE(frameRead.frame.images[0].payload.pixelFormat,GraphicsImagePixelFormat::Mono32Float);
     QCOMPARE(frameRead.frame.images[0].descriptor.groupId,source.frame.images[0].descriptor.groupId);
     QCOMPARE(QByteArray(reinterpret_cast<const char*>(frameRead.frame.images[0].payload.data()),16),QByteArray(reinterpret_cast<const char*>(source.frame.images[0].payload.data()),16));
+}
+
+void GraphicsSceneFileLoaderTests::bayerFullFrameFastPathMatchesReferencePixels()
+{
+    const auto makeImage = [](const GraphicsImagePixelFormat format, const int width,
+                              const int height, const int seed)
+    {
+        auto bytes = std::make_shared<std::vector<std::uint8_t>>(
+            static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
+        for (int y = 0; y < height; ++y)
+        {
+            for (int x = 0; x < width; ++x)
+            {
+                (*bytes)[static_cast<std::size_t>(y) * width + x] =
+                    static_cast<std::uint8_t>((x * 17 + y * 31 + seed) & 0xFF);
+            }
+        }
+        GraphicsImage image;
+        image.storage = std::shared_ptr<const std::uint8_t>(bytes, bytes->data());
+        image.size = bytes->size();
+        image.width = width;
+        image.height = height;
+        image.stride = width;
+        image.bitsPerPixel = 8;
+        image.pixelFormat = format;
+        image.bitAlignment = GraphicsImageBitAlignment::Packed;
+        image.frameSequence = 1;
+        return image;
+    };
+    const auto pixelChecksum = [](const QImage& image)
+    {
+        std::uint64_t value = 1469598103934665603ULL;
+        const auto width = static_cast<std::size_t>(image.width()) * 3U;
+        for (int y = 0; y < image.height(); ++y)
+        {
+            const auto* row = image.constScanLine(y);
+            for (std::size_t index = 0; index < width; ++index)
+            {
+                value ^= row[index];
+                value *= 1099511628211ULL;
+            }
+        }
+        return value;
+    };
+    struct Case
+    {
+        GraphicsImagePixelFormat format;
+        int width;
+        int height;
+        std::uint64_t expected;
+    };
+    const Case cases[] = {
+        {GraphicsImagePixelFormat::BayerRG8, 7, 5, 0xD1D182FD7DBE3CEBULL},
+        {GraphicsImagePixelFormat::BayerRG8, 16, 8, 0xEAA77803BFAF57E3ULL},
+        {GraphicsImagePixelFormat::BayerRG8, 31, 17, 0x55BBCCA2649958E8ULL},
+        {GraphicsImagePixelFormat::BayerRG8, 64, 64, 0xB85FF6996CB02A76ULL},
+        {GraphicsImagePixelFormat::BayerGR8, 7, 5, 0x8DFA82567CA98349ULL},
+        {GraphicsImagePixelFormat::BayerGR8, 16, 8, 0xE9E5F239F49B9680ULL},
+        {GraphicsImagePixelFormat::BayerGR8, 31, 17, 0x49779C4DD6A87C70ULL},
+        {GraphicsImagePixelFormat::BayerGR8, 64, 64, 0xA56ADCCE09CC6532ULL},
+        {GraphicsImagePixelFormat::BayerGB8, 7, 5, 0x5491C8F92711694DULL},
+        {GraphicsImagePixelFormat::BayerGB8, 16, 8, 0xF3C634B669FEF600ULL},
+        {GraphicsImagePixelFormat::BayerGB8, 31, 17, 0xA134A71771E64706ULL},
+        {GraphicsImagePixelFormat::BayerGB8, 64, 64, 0xBEEB687C6AFCFCA8ULL},
+        {GraphicsImagePixelFormat::BayerBG8, 7, 5, 0x6E3C30A8B371C257ULL},
+        {GraphicsImagePixelFormat::BayerBG8, 16, 8, 0xB0A43428BA3C21CAULL},
+        {GraphicsImagePixelFormat::BayerBG8, 31, 17, 0xD3636BBFE282CB82ULL},
+        {GraphicsImagePixelFormat::BayerBG8, 64, 64, 0xC55A8F0B727ED6F3ULL},
+    };
+    int seed = 1;
+    for (const auto& item : cases)
+    {
+        const GraphicsImage image = makeImage(item.format, item.width, item.height, seed++);
+        QImage buffer;
+        const QImage converted = NativeImageConversion::convertGraphicsImageToQImage(
+            image, buffer, QSize(), 0, NativeImageConversion::kAllRgbChannels);
+        QVERIFY(!converted.isNull());
+        QCOMPARE(converted.format(), QImage::Format_RGB888);
+        QCOMPARE(converted.width(), item.width);
+        QCOMPARE(converted.height(), item.height);
+        QCOMPARE(static_cast<qulonglong>(pixelChecksum(converted)),
+                 static_cast<qulonglong>(item.expected));
+    }
+
+    const auto convert = [&](const int seed)
+    {
+        const GraphicsImage image =
+            makeImage(GraphicsImagePixelFormat::BayerRG8, 64, 64, seed);
+        QImage buffer;
+        QImage output = NativeImageConversion::convertGraphicsImageToQImage(
+            image, buffer, QSize(), 0, NativeImageConversion::kAllRgbChannels);
+        return std::pair<QImage, QImage>{output, output.copy()};
+    };
+    const auto first = convert(99);
+    const auto second = convert(100);
+    const auto third = convert(101);
+    QVERIFY(pixelChecksum(first.second) != pixelChecksum(second.second));
+    QVERIFY(pixelChecksum(second.second) != pixelChecksum(third.second));
+    QCOMPARE(pixelChecksum(first.first), pixelChecksum(first.second));
+    QCOMPARE(pixelChecksum(second.first), pixelChecksum(second.second));
+    QCOMPARE(pixelChecksum(third.first), pixelChecksum(third.second));
+
+    QVERIFY(!NativeImageConversion::bayerOutputLayout(0, 1).has_value());
+    QVERIFY(!NativeImageConversion::bayerOutputLayout(
+                 715827882, 1).has_value());
+    const auto boundary = NativeImageConversion::bayerOutputLayout(715827881, 1);
+    QVERIFY(boundary.has_value());
+    QCOMPARE(boundary->stride, 2147483644);
+    QCOMPARE(boundary->bytes, std::size_t{2147483644});
+    const auto cxp = NativeImageConversion::bayerOutputLayout(13376, 9528);
+    QVERIFY(cxp.has_value());
+    QCOMPARE(cxp->stride, 40128);
+    QCOMPARE(cxp->bytes, std::size_t{382339584});
+    QVERIFY(!NativeImageConversion::bayerOutputLayout(
+                 64, (std::numeric_limits<int>::max)()).has_value());
 }
 
 QTEST_MAIN(GraphicsSceneFileLoaderTests)

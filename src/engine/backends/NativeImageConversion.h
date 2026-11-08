@@ -17,12 +17,27 @@
 #include <QSize>
 #include <QString>
 
+#include <cstddef>
 #include <optional>
 
 namespace NativeImageConversion
 {
 /** RGB channel mask that keeps all three channels. */
 inline constexpr quint8 kAllRgbChannels = 0x07;
+
+/** @brief Checked RGB888 output row stride and byte count. */
+struct BayerOutputLayout
+{
+    int stride = 0;
+    std::size_t bytes = 0;
+};
+
+/**
+ * @brief Returns the checked RGB888 Bayer output layout.
+ * @return Empty when the dimensions cannot produce a representable QImage.
+ */
+[[nodiscard]] std::optional<BayerOutputLayout> bayerOutputLayout(
+    int width, int height) noexcept;
 
 /** @brief Component layout used to crop and convert native tiles. */
 struct NativeTileLayout
