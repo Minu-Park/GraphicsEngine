@@ -165,16 +165,8 @@ void releaseBayerOutput(void* const lease) noexcept
     {
         return {};
     }
-    BayerOutputLease* lease = nullptr;
-    try
-    {
-        lease = new (std::nothrow) BayerOutputLease{
-            key, pool->take(key, layout->bytes)};
-    }
-    catch (...)
-    {
-        return {};
-    }
+    auto* const lease = new (std::nothrow) BayerOutputLease{
+        key, pool->take(key, layout->bytes)};
     if (lease == nullptr)
     {
         return {};
