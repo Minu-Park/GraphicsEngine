@@ -63,50 +63,91 @@ struct BayerOutputLease
 class BayerOutputPool
 {
 public:
-    [[nodiscard]] std::vector<uchar> take(const BayerOutputKey key, const std::size_t bytes)
+    BayerOutputPool()
     {
-        std::lock_guard lock(_mutex);
-        if (_key != key)
-        {
-            _key = key;
-            _free.clear();
-        }
-        if (!_free.empty())
-        {
-            auto result = std::move(_free.back());
-            _free.pop_back();
-            return result;
-        }
-        return std::vector<uchar>(bytes);
+        _free.reserve(kMaximumFreeBuffers);
     }
 
-    void release(const BayerOutputKey key, std::vector<uchar>&& bytes)
+    [[nodiscard]] std::vector<uchar> take(
+        const BayerOutputKey key, const std::size_t bytes) noexcept
     {
-        std::lock_guard lock(_mutex);
-        if (_key != key || _free.size() >= kMaximumFreeBuffers)
+        try
         {
-            return;
+            std::lock_guard lock(_mutex);
+            if (_key != key)
+            {
+                _key = key;
+                _free.clear();
+                _freeBytes = 0;
+            }
+            if (!_free.empty())
+            {
+                auto result = std::move(_free.back());
+                _free.pop_back();
+                _freeBytes -= result.size();
+                return result;
+            }
+            std::vector<uchar> result;
+            result.resize(bytes);
+            return result;
         }
-        _free.push_back(std::move(bytes));
+        catch (...)
+        {
+            return {};
+        }
+    }
+
+    void release(const BayerOutputKey key, std::vector<uchar>&& bytes) noexcept
+    {
+        try
+        {
+            std::lock_guard lock(_mutex);
+            if (_key != key || _free.size() >= kMaximumFreeBuffers
+                || _freeBytes > kMaximumFreeBytes
+                || bytes.size() > kMaximumFreeBytes - _freeBytes)
+            {
+                return;
+            }
+            const auto size = bytes.size();
+            _free.push_back(std::move(bytes));
+            _freeBytes += size;
+        }
+        catch (...)
+        {
+        }
     }
 
 private:
     static constexpr std::size_t kMaximumFreeBuffers = 2U;
+    static constexpr std::size_t kMaximumFreeBytes = 384U * 1024U * 1024U;
     std::mutex _mutex;
     std::optional<BayerOutputKey> _key;
     std::vector<std::vector<uchar>> _free;
+    std::size_t _freeBytes = 0;
 };
 
-[[nodiscard]] BayerOutputPool& bayerOutputPool()
+[[nodiscard]] BayerOutputPool* bayerOutputPool() noexcept
 {
-    static auto* pool = new BayerOutputPool;
-    return *pool;
+    static auto* const pool = []() noexcept -> BayerOutputPool* {
+        try
+        {
+            return new (std::nothrow) BayerOutputPool;
+        }
+        catch (...)
+        {
+            return nullptr;
+        }
+    }();
+    return pool;
 }
 
-void releaseBayerOutput(void* const lease)
+void releaseBayerOutput(void* const lease) noexcept
 {
     auto* const output = static_cast<BayerOutputLease*>(lease);
-    bayerOutputPool().release(output->key, std::move(output->bytes));
+    if (auto* const pool = bayerOutputPool())
+    {
+        pool->release(output->key, std::move(output->bytes));
+    }
     delete output;
 }
 
@@ -119,10 +160,28 @@ void releaseBayerOutput(void* const lease)
     }
     const int stride = layout->stride;
     const BayerOutputKey key{width, height, stride};
-    auto* const lease = new (std::nothrow) BayerOutputLease{
-        key, bayerOutputPool().take(key, layout->bytes)};
+    auto* const pool = bayerOutputPool();
+    if (pool == nullptr)
+    {
+        return {};
+    }
+    BayerOutputLease* lease = nullptr;
+    try
+    {
+        lease = new (std::nothrow) BayerOutputLease{
+            key, pool->take(key, layout->bytes)};
+    }
+    catch (...)
+    {
+        return {};
+    }
     if (lease == nullptr)
     {
+        return {};
+    }
+    if (lease->bytes.empty())
+    {
+        delete lease;
         return {};
     }
     QImage output(lease->bytes.data(), width, height, stride, QImage::Format_RGB888,
