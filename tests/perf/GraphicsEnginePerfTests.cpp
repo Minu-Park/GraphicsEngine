@@ -604,6 +604,8 @@ struct Stage
     /** Output hash after the last iteration; 0 when the stage has no comparable output. */
     std::function<std::uint64_t()> hash;
     QString note;
+    /** True once the stage cannot produce valid samples; the run ends without a record. */
+    std::function<bool()> stopped;
 };
 
 double percentile(std::vector<double> values, const double fraction)
@@ -646,6 +648,7 @@ public:
         {
             if (stage.prepare) stage.prepare(sequence);
             stage.body(sequence);
+            if (stage.stopped && stage.stopped()) return;
         }
         for (int run = 0; run < m_options.runs; ++run)
         {
@@ -669,6 +672,7 @@ public:
                 allocations += gAllocationCount.load();
                 allocationBytes += gAllocationBytes.load();
                 wallMs.push_back(std::chrono::duration<double, std::milli>(end - begin).count());
+                if (stage.stopped && stage.stopped()) return;
             }
             double mean = 0.0;
             for (const double value : wallMs) mean += value;
@@ -971,8 +975,9 @@ struct ImageStageView
 /**
  * Presents `images` alternately until each frame is presented. `images` is
  * called only when the stage is selected, so a workload can build a large
- * input once and share it between stages. A presentation timeout fails the
- * report instead of keeping the truncated sample.
+ * input once and share it between stages. The first presentation timeout
+ * fails the report once and ends the stage, so a stalled view does not wait
+ * out every remaining iteration.
  */
 void runImageStage(Runner& runner, const QString& workload, const QString& name,
                    const std::function<const ImagePair&()>& images, const bool heavy,
@@ -996,13 +1001,15 @@ void runImageStage(Runner& runner, const QString& workload, const QString& name,
     // Native windows can be clamped to the screen; record the size measured.
     const QSize actual = backend.widget()->size();
     const QString measuredNote = note + QStringLiteral("; widget %1x%2").arg(actual.width()).arg(actual.height());
+    bool timedOut = false;
     runner.run({workload, name, heavy, {},
                 [&](const int i)
                 {
                     backend.setImage(i % 2 == 0 ? pair.a : pair.b);
                     if (!waitForPresentation(backend))
                     {
-                        runner.fail(QStringLiteral("presentation timeout in %1/%2 iteration %3")
+                        timedOut = true;
+                        runner.fail(QStringLiteral("presentation timeout in %1/%2 iteration %3; stage stopped")
                                         .arg(workload, name).arg(i));
                     }
                 },
@@ -1012,7 +1019,8 @@ void runImageStage(Runner& runner, const QString& workload, const QString& name,
                     (void)waitForPresentation(backend);
                     return hashImage(backend.widget()->image());
                 },
-                measuredNote});
+                measuredNote,
+                [&timedOut]() { return timedOut; }});
 }
 
 void runImageStage(Runner& runner, const QString& workload, const QString& name,
