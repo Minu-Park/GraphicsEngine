@@ -162,6 +162,40 @@ class ImageViewBackendRoiTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void diagnosticTimingFollowsDebugEpochAndSourceFanOut()
+    {
+        // Presentation is scheduled, so positive counts use QTRY and the
+        // disabled case waits past one presentation turn before comparing.
+        MultiSourceImageBackend backend;
+        backend.resize(320, 240);
+        const auto pixels = makeSolidRgba32(20, 10, 0, 0, 0);
+        const auto samples = [&](const char* key) {
+            return backend.diagnosticTiming().value(key).toObject().value("samples").toString();
+        };
+        backend.setImage(pixels, "a", "A");
+        QTest::qWait(50);
+        QCOMPARE(samples("fitConversion"), QString("0"));
+
+        backend.setDiagnosticsEnabled(true);
+        backend.setImage(pixels, "a", "A");
+        QTRY_COMPARE(samples("fitConversion"), QString("1"));
+
+        // A source created while Debug is enabled inherits the policy.
+        backend.setImage(pixels, "b", "B");
+        backend.setActiveSource("b");
+        QTRY_COMPARE(samples("fitConversion"), QString("1"));
+
+        // Disabling stops collection; re-enabling starts a fresh epoch.
+        backend.setDiagnosticsEnabled(false);
+        backend.setImage(pixels, "b", "B");
+        QTest::qWait(50);
+        QCOMPARE(samples("fitConversion"), QString("1"));
+        backend.setDiagnosticsEnabled(true);
+        QCOMPARE(samples("fitConversion"), QString("0"));
+        backend.setImage(pixels, "b", "B");
+        QTRY_COMPARE(samples("fitConversion"), QString("1"));
+    }
+
     void nativePixelLabelCaptureMatchesPaintThreshold_data()
     {
         QTest::addColumn<double>("zoom");

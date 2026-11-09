@@ -870,7 +870,6 @@ void ImageViewBackend::setDiagnosticsEnabled(const bool enabled)
     {
         std::lock_guard<std::mutex> lock(m_diagnostics->mutex);
         m_diagnostics->conversion = {};
-        m_diagnostics->paint = {};
     }
     m_widget->setDiagnosticsEnabled(enabled);
     m_tileScheduler.setDiagnosticsEnabled(enabled);

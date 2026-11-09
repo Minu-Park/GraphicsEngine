@@ -211,7 +211,6 @@ private:
     {
         mutable std::mutex mutex;
         GraphicsDiagnosticTiming conversion;
-        GraphicsDiagnosticTiming paint;
         std::atomic<bool> enabled{false};
     };
     std::shared_ptr<DiagnosticState> m_diagnostics = std::make_shared<DiagnosticState>();
