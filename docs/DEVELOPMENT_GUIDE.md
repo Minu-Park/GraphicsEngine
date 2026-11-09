@@ -192,8 +192,9 @@ python3 tests/perf/compare_perf.py --baseline b1.json b2.json b3.json --candidat
 | W4 concurrent | BayerRG12 200% tiles while background threads build 12 MP clouds and Range2D images |
 | W5 ingress | Three-source LatestOnly flood for 3 s: throughput, coalescing, and per-source fairness |
 | W6 source cache | Three registered 2 MP sources: image-only preview and mixed image/range replacement on the GUI thread; input allocation and deferred paint excluded |
+| W8 image (127 MP) | 13376×9528 BayerRG8 at Fit (1280×720, 1920×1080, 3840×2160, 7680×4320) and 100% native tiles (1280×720, 3840×2160); Mono8 Fit control at 3840×2160 |
 
-Each report runs 5 warm-up iterations and 60 measured iterations per stage (30 for 12 MP stages), repeated for 3 runs.
+Each report runs 5 warm-up iterations and 60 measured iterations per stage (30 for 12 MP and 127 MP stages), repeated for 3 runs. For a shorter 127 MP run use `--filter W8 --heavy-iterations 10`. Offscreen raster results predict CPU conversion and paint cost, not GPU swap or physical acquisition; native mode remains a separate check.
 
 Run-to-run variance between processes dominates on desktop CPUs. A single report per side therefore cannot support a verdict. On macOS the process requests performance cores (`QOS_CLASS_USER_INTERACTIVE`). Produce at least three reports per side from separate invocations and compare the pooled runs:
 

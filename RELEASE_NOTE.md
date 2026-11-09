@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add a private W8 performance workload for 13376×9528 BayerRG8 (127,446,528 B/frame) at Fit and 100% native-tile stages, with a Mono8 control; this is synthetic CPU/presentation evidence, not physical acquisition or GPU-swap FPS.
 - Add a full-frame Bayer8 to RGB888 Fit conversion fast path with the same bilinear result. It applies only to 8-bit Bayer, all-RGB channels, the full frame region and no presentation resize, checks stride and byte overflow before allocation, and falls back to the general path when the output allocation fails. Up to 384 MiB of free output buffers are retained for reuse.
 - Add Debug-only bounded 2D image conversion and paint timing (`imageConversionCpuWall`) to the engine diagnostic snapshot; collection is disabled with Debug off.
 - Preserve each Measure row's Live binding when other results or regions are closed; clear bindings on table close/clear and reject updates with stale row ownership.
