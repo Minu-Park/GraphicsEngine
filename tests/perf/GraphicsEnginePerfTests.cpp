@@ -647,6 +647,7 @@ public:
         for (int warm = 0; warm < m_options.warmup; ++warm, ++sequence)
         {
             if (stage.prepare) stage.prepare(sequence);
+            if (stage.stopped && stage.stopped()) return;
             stage.body(sequence);
             if (stage.stopped && stage.stopped()) return;
         }
@@ -660,6 +661,7 @@ public:
             for (int iteration = 0; iteration < iterations; ++iteration, ++sequence)
             {
                 if (stage.prepare) stage.prepare(sequence);
+                if (stage.stopped && stage.stopped()) return;
                 gAllocationCount.store(0);
                 gAllocationBytes.store(0);
                 const double cpuBefore = processCpuMs();
@@ -874,17 +876,26 @@ void runPointCloudWorkload(Runner& runner)
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         (void)waitForEnginePresentation(engine);
         GraphicsFrame next;
+        bool timedOut = false;
         runner.run({workload, names[2], true,
                     [&](const int i)
                     {
                         // Untimed: let the previous build and render finish first.
-                        (void)waitForEnginePresentation(engine);
+                        // A timeout here would overlap the next measured call.
+                        if (!waitForEnginePresentation(engine))
+                        {
+                            timedOut = true;
+                            runner.fail(QStringLiteral("presentation timeout in %1/%2 before iteration %3; stage stopped")
+                                            .arg(workload, names[2]).arg(i));
+                            return;
+                        }
                         next = GraphicsFrame();
                         next.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
                     },
                     [&](const int) { engine.setFrame(std::move(next)); },
                     {},
-                    QStringLiteral("GraphicsEngine::setFrame in PointCloud3D: GUI-thread time only; the derived build runs on a worker (GE-39)")});
+                    QStringLiteral("GraphicsEngine::setFrame in PointCloud3D: GUI-thread time only; the derived build runs on a worker (GE-39)"),
+                    [&timedOut]() { return timedOut; }});
         (void)waitForEnginePresentation(engine);
     }
     if (runner.selected(workload, names[3]))
@@ -898,22 +909,26 @@ void runPointCloudWorkload(Runner& runner)
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         (void)waitForEnginePresentation(engine);
         GraphicsFrame next;
+        bool timedOut = false;
         runner.run({workload, names[3], true,
                     [&](const int i)
                     {
                         next = GraphicsFrame();
                         next.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
                     },
-                    [&](const int)
+                    [&](const int i)
                     {
                         engine.setFrame(std::move(next));
                         if (!waitForEnginePresentation(engine))
                         {
-                            std::fprintf(stderr, "[perf] presentation timeout in %s\n", qPrintable(names[3]));
+                            timedOut = true;
+                            runner.fail(QStringLiteral("presentation timeout in %1/%2 iteration %3; stage stopped")
+                                            .arg(workload, names[3]).arg(i));
                         }
                     },
                     {},
-                    QStringLiteral("GraphicsEngine::setFrame in PointCloud3D until the derived cloud is rendered (offscreen)")});
+                    QStringLiteral("GraphicsEngine::setFrame in PointCloud3D until the derived cloud is rendered (offscreen)"),
+                    [&timedOut]() { return timedOut; }});
     }
 }
 
