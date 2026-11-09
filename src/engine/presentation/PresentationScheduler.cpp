@@ -1310,18 +1310,6 @@ void PresentationScheduler::releaseInFlight(const std::uint64_t admissionSequenc
     }
 }
 
-void PresentationScheduler::markAppliedDirect(const Item& item)
-{
-    Lock lock(*this);
-    if (item.admissionSequence == 0U)
-    {
-        return;
-    }
-    m_ledger.markAppliedDirect(item.admissionSequence, item.frame.payload);
-    GraphicsSourcePresentationStats& source = sourceStatsLocked(item.sourceId);
-    ++source.presented;
-}
-
 void PresentationScheduler::releaseCurrent()
 {
     Lock lock(*this);

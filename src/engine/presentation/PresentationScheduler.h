@@ -194,8 +194,6 @@ public:
     void releaseInFlight(const Item& item);
     /** Releases one in-flight sequence without making it current. */
     void releaseInFlight(std::uint64_t admissionSequence);
-    /** Records a GUI-direct application that never entered pending. */
-    void markAppliedDirect(const Item& item);
     /** Releases the current applied frame. */
     void releaseCurrent();
     /** Retains one frame for Live analysis. */

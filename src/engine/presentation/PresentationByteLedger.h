@@ -47,8 +47,8 @@ public:
         {
             std::weak_ptr<const void> owner;
             std::uint64_t bytes = 0;
-            /** Non-null for a synthesized vector-buffer owner. */
-            const void* syntheticKey = nullptr;
+            /** Non-zero for a synthesized, frame-owned vector buffer. */
+            std::uint64_t syntheticKey = 0;
         };
         std::vector<Ref> refs;
     };
@@ -84,8 +84,6 @@ public:
     void releaseInFlight(std::uint64_t sequence);
     /** Moves one in-flight frame to current and releases the previous current. */
     void markApplied(std::uint64_t sequence);
-    /** Records a GUI-direct application that never entered pending. */
-    void markAppliedDirect(std::uint64_t sequence, const GraphicsFrame& frame);
     /** Releases the current applied frame. */
     void releaseCurrent();
 
@@ -121,8 +119,8 @@ private:
         std::uint32_t inFlight = 0;
         std::uint32_t current = 0;
         std::uint32_t analysis = 0;
-        /** Non-null for a synthesized vector-buffer owner. */
-        const void* syntheticKey = nullptr;
+        /** Non-zero for a synthesized, frame-owned vector buffer. */
+        std::uint64_t syntheticKey = 0;
 
         [[nodiscard]] std::uint32_t refs() const noexcept
         {
@@ -134,16 +132,20 @@ private:
         }
     };
 
-    [[nodiscard]] std::shared_ptr<const void>& syntheticOwner(const void* key);
-    void appendVectorRef(Storage& storage, const void* data, std::uint64_t bytes);
+    [[nodiscard]] std::shared_ptr<const void>& syntheticOwner(std::uint64_t id);
+    void appendVectorRef(Storage& storage, std::uint64_t bytes);
     void addPendingRefs(const Storage& storage);
     void releasePendingRefs(const Storage& storage);
     void releaseInFlightRefs(const Storage& storage);
+    void setCurrent(Storage&& storage);
+    void releaseCurrentRefs();
     void eraseEntryIfUnused(Owner owner);
     void updatePeaks() noexcept;
+    void storeFrame(std::uint64_t sequence, Storage&& storage, bool replace);
 
     std::map<Owner, Entry, OwnerLess> m_entries;
-    std::unordered_map<const void*, std::shared_ptr<const void>> m_syntheticOwners;
+    std::unordered_map<std::uint64_t, std::shared_ptr<const void>> m_syntheticOwners;
+    std::uint64_t m_nextSyntheticId = 1;
     std::unordered_map<std::uint64_t, Storage> m_pendingFrames;
     std::unordered_map<std::uint64_t, Storage> m_inFlightFrames;
     Storage m_current;

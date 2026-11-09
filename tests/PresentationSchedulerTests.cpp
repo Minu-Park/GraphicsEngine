@@ -192,6 +192,8 @@ private slots:
     void latestBurst100NewestWins();
     void orderedBurst100AllAdmittedInOrder();
     void invalidPayloadRejectedNoSlot();
+    void vectorAddressReuseCountsNewStorage();
+    void latestReplaceSharedCurrentRejected();
 };
 
 void PresentationSchedulerTests::parityOrderedWorkerCapacityOne()
@@ -1598,6 +1600,90 @@ void PresentationSchedulerTests::toggle100ConcurrentIngressApplySequenceMonotoni
         QVERIFY(record.epoch >= lastEpoch);
         lastEpoch = record.epoch;
     }
+}
+
+
+void PresentationSchedulerTests::vectorAddressReuseCountsNewStorage()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources({"a", "b"}, cancelled);
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64, 128)));
+
+    const auto makeRangeFrame = [](const std::uint64_t index, std::string source,
+                                   const int width, const int height)
+    {
+        RangeFrame range;
+        range.width = width;
+        range.height = height;
+        range.zValues.assign(static_cast<std::size_t>(width) * height, 1.0F);
+        GraphicsPresentationFrame frame;
+        frame.payload.addRange("range", std::move(range), "Range");
+        frame.payload.metadata.frameIndex = index;
+        frame.sourceId = std::move(source);
+        return frame;
+    };
+
+    // Apply a 60 MiB range frame, then move its vector into a new frame. The
+    // new frame owns the same data address; the ledger must still treat it as
+    // new pending storage instead of the retired current identity.
+    QVERIFY(scheduler.submitWorker(makeRangeFrame(1U, "a", 4096, 3840),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    auto current = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(current.has_value());
+    QVERIFY(current->frame.payload.ranges.size() == 1U);
+    scheduler.markApplied(*current);
+
+    GraphicsPresentationFrame reused;
+    reused.sourceId = "a";
+    reused.payload.metadata.frameIndex = 2U;
+    reused.payload.addRange("range",
+        std::move(current->frame.payload.ranges.front().payload), "Range");
+    current.reset();
+
+    QVERIFY(scheduler.submitWorker(makeRangeFrame(3U, "b", 4096, 2560),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    QCOMPARE(scheduler.stats().pendingBytes, 40U * kMiB);
+
+    const auto rejected = scheduler.submitWorker(std::move(reused),
+        PresentationScheduler::Mode::Configured);
+    QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::RejectedCapacity);
+    QCOMPARE(scheduler.stats().pendingBytes, 40U * kMiB);
+    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1U));
+}
+
+void PresentationSchedulerTests::latestReplaceSharedCurrentRejected()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources({"current", "a", "b"}, cancelled);
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96, 128)));
+
+    const auto shared = makeStorage();
+    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "current", 60U * kMiB, shared),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    auto current = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(current.has_value());
+    scheduler.markApplied(*current);
+
+    GraphicsPresentationFrame pendingA = sizedFrame(2U, "a", 60U * kMiB, shared);
+    addSizedImage(pendingA.payload, "extra", 20U * kMiB);
+    QVERIFY(scheduler.submitWorker(std::move(pendingA),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    QVERIFY(scheduler.submitWorker(sizedFrame(3U, "b", 40U * kMiB),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    QCOMPARE(scheduler.stats().pendingBytes, 60U * kMiB);
+
+    // Replacing a with X(90) must count the 20 MiB that a actually holds in
+    // pending, not subtract the 60 MiB shared with current. Correct result:
+    // 60 - 20 + 90 = 130 > 96, so the old frame stays.
+    const auto rejected = scheduler.submitWorker(sizedFrame(4U, "a", 90U * kMiB),
+        PresentationScheduler::Mode::Configured);
+    QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::RejectedCapacity);
+    QCOMPARE(scheduler.stats().pendingBytes, 60U * kMiB);
+    QCOMPARE(scheduler.stats().coalesced, std::uint64_t(0U));
 }
 
 }
