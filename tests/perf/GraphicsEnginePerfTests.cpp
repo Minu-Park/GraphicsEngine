@@ -949,42 +949,84 @@ void configureView(ImageViewBackend& backend, const ViewMode mode)
     backend.widget()->setZoomFactor(mode == ViewMode::Zoom100 ? 1.0 : 2.0);
 }
 
+/** Two alternating frames so every iteration presents a changed image. */
+struct ImagePair
+{
+    GraphicsImage a;
+    GraphicsImage b;
+};
+
+ImagePair makeImagePair(const GraphicsImagePixelFormat format, const int width, const int height)
+{
+    return {makeImage(format, width, height, 3U), makeImage(format, width, height, 5U)};
+}
+
+struct ImageStageView
+{
+    QSize viewport{1280, 720};
+    ViewMode mode = ViewMode::Fit;
+    std::optional<ImageColorView> colorView;
+};
+
+/**
+ * Presents `images` alternately until each frame is presented. `images` is
+ * called only when the stage is selected, so a workload can build a large
+ * input once and share it between stages. A presentation timeout fails the
+ * report instead of keeping the truncated sample.
+ */
 void runImageStage(Runner& runner, const QString& workload, const QString& name,
-                   const GraphicsImagePixelFormat format, const ViewMode mode, const QString& note,
-                   const std::optional<ImageColorView> colorView = std::nullopt)
+                   const std::function<const ImagePair&()>& images, const bool heavy,
+                   const ImageStageView& view, const QString& note)
 {
     if (!runner.selected(workload, name))
     {
         return;
     }
-    const GraphicsImage imageA = makeImage(format, 3840, 2160, 3U);
-    const GraphicsImage imageB = makeImage(format, 3840, 2160, 5U);
+    const ImagePair& pair = images();
     ImageViewBackend backend;
-    backend.resize(1280, 720);
+    backend.resize(view.viewport);
     backend.show();
-    backend.setImage(imageA);
-    configureView(backend, mode);
-    if (colorView.has_value())
+    backend.setImage(pair.a);
+    configureView(backend, view.mode);
+    if (view.colorView.has_value())
     {
-        backend.setColorView(*colorView);
+        backend.setColorView(*view.colorView);
     }
     (void)waitForPresentation(backend);
-    runner.run({workload, name, false, {},
+    // Native windows can be clamped to the screen; record the size measured.
+    const QSize actual = backend.widget()->size();
+    const QString measuredNote = note + QStringLiteral("; widget %1x%2").arg(actual.width()).arg(actual.height());
+    runner.run({workload, name, heavy, {},
                 [&](const int i)
                 {
-                    backend.setImage(i % 2 == 0 ? imageA : imageB);
+                    backend.setImage(i % 2 == 0 ? pair.a : pair.b);
                     if (!waitForPresentation(backend))
                     {
-                        std::fprintf(stderr, "[perf] presentation timeout in %s\n", qPrintable(name));
+                        runner.fail(QStringLiteral("presentation timeout in %1/%2 iteration %3")
+                                        .arg(workload, name).arg(i));
                     }
                 },
                 [&]()
                 {
-                    backend.setImage(imageA);
+                    backend.setImage(pair.a);
                     (void)waitForPresentation(backend);
                     return hashImage(backend.widget()->image());
                 },
-                note});
+                measuredNote});
+}
+
+void runImageStage(Runner& runner, const QString& workload, const QString& name,
+                   const GraphicsImagePixelFormat format, const ViewMode mode, const QString& note,
+                   const std::optional<ImageColorView> colorView = std::nullopt)
+{
+    std::optional<ImagePair> images;
+    runImageStage(runner, workload, name,
+                  [&]() -> const ImagePair&
+                  {
+                      if (!images) images = makeImagePair(format, 3840, 2160);
+                      return *images;
+                  },
+                  false, {QSize(1280, 720), mode, colorView}, note);
 }
 
 void runImageWorkload(Runner& runner)
@@ -1022,66 +1064,51 @@ void runImageWorkload(Runner& runner)
 constexpr int kLargeImageWidth = 13376;
 constexpr int kLargeImageHeight = 9528;
 
-void runLargeImageStage(Runner& runner, const QString& workload, const QString& name,
-                        const GraphicsImagePixelFormat format, const int viewportWidth,
-                        const int viewportHeight, const ViewMode mode, const QString& note)
-{
-    if (!runner.selected(workload, name))
-    {
-        return;
-    }
-    const GraphicsImage imageA = makeImage(format, kLargeImageWidth, kLargeImageHeight, 3U);
-    const GraphicsImage imageB = makeImage(format, kLargeImageWidth, kLargeImageHeight, 5U);
-    ImageViewBackend backend;
-    backend.resize(viewportWidth, viewportHeight);
-    backend.show();
-    backend.setImage(imageA);
-    configureView(backend, mode);
-    (void)waitForPresentation(backend);
-    runner.run({workload, name, true, {},
-                [&](const int i)
-                {
-                    backend.setImage(i % 2 == 0 ? imageA : imageB);
-                    if (!waitForPresentation(backend))
-                    {
-                        std::fprintf(stderr, "[perf] presentation timeout in %s\n", qPrintable(name));
-                    }
-                },
-                [&]()
-                {
-                    backend.setImage(imageA);
-                    (void)waitForPresentation(backend);
-                    return hashImage(backend.widget()->image());
-                },
-                note});
-}
-
 void runLargeImageWorkload(Runner& runner)
 {
     const QString workload = QStringLiteral("W8.image.127mp");
     const QString bayerSource = QStringLiteral(
         "13376x9528 BayerRG8, 127,446,528 B/frame; ImageViewBackend::setImage until presented");
-    runLargeImageStage(runner, workload, QStringLiteral("bayerrg8.fit.1280x720"),
-        GraphicsImagePixelFormat::BayerRG8, 1280, 720, ViewMode::Fit,
-        bayerSource + QStringLiteral(" (Fit, 1280x720 viewport)"));
-    runLargeImageStage(runner, workload, QStringLiteral("bayerrg8.fit.1920x1080"),
-        GraphicsImagePixelFormat::BayerRG8, 1920, 1080, ViewMode::Fit,
-        bayerSource + QStringLiteral(" (Fit, 1920x1080 viewport)"));
-    runLargeImageStage(runner, workload, QStringLiteral("bayerrg8.fit.3840x2160"),
-        GraphicsImagePixelFormat::BayerRG8, 3840, 2160, ViewMode::Fit,
-        bayerSource + QStringLiteral(" (Fit, 3840x2160 viewport)"));
-    runLargeImageStage(runner, workload, QStringLiteral("bayerrg8.fit.7680x4320"),
-        GraphicsImagePixelFormat::BayerRG8, 7680, 4320, ViewMode::Fit,
-        bayerSource + QStringLiteral(" (Fit, 7680x4320 viewport)"));
-    runLargeImageStage(runner, workload, QStringLiteral("bayerrg8.zoom100.1280x720"),
-        GraphicsImagePixelFormat::BayerRG8, 1280, 720, ViewMode::Zoom100,
-        bayerSource + QStringLiteral(" (100% native tile, 1280x720 viewport)"));
-    runLargeImageStage(runner, workload, QStringLiteral("bayerrg8.zoom100.3840x2160"),
-        GraphicsImagePixelFormat::BayerRG8, 3840, 2160, ViewMode::Zoom100,
-        bayerSource + QStringLiteral(" (100% native tile, 3840x2160 viewport)"));
-    runLargeImageStage(runner, workload, QStringLiteral("mono8.fit.3840x2160"),
-        GraphicsImagePixelFormat::Mono8, 3840, 2160, ViewMode::Fit,
-        QStringLiteral("Same 13376x9528 source dimensions with Mono8; isolates Bayer conversion from frame traversal (Fit, 3840x2160 viewport)"));
+    // Built on first use and shared by every selected stage of its format.
+    std::optional<ImagePair> bayer;
+    std::optional<ImagePair> mono;
+    const auto bayerImages = [&]() -> const ImagePair&
+    {
+        if (!bayer) bayer = makeImagePair(GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight);
+        return *bayer;
+    };
+    const auto monoImages = [&]() -> const ImagePair&
+    {
+        if (!mono) mono = makeImagePair(GraphicsImagePixelFormat::Mono8, kLargeImageWidth, kLargeImageHeight);
+        return *mono;
+    };
+    struct LargeStage
+    {
+        const char* name;
+        QSize viewport;
+        ViewMode mode;
+        const char* view;
+    };
+    const LargeStage bayerStages[] = {
+        {"bayerrg8.fit.1280x720", {1280, 720}, ViewMode::Fit, "Fit, 1280x720 viewport"},
+        {"bayerrg8.fit.1920x1080", {1920, 1080}, ViewMode::Fit, "Fit, 1920x1080 viewport"},
+        {"bayerrg8.fit.3840x2160", {3840, 2160}, ViewMode::Fit, "Fit, 3840x2160 viewport"},
+        {"bayerrg8.fit.7680x4320", {7680, 4320}, ViewMode::Fit, "Fit, 7680x4320 viewport"},
+        {"bayerrg8.zoom100.1280x720", {1280, 720}, ViewMode::Zoom100, "100% native tile, 1280x720 viewport"},
+        {"bayerrg8.zoom100.3840x2160", {3840, 2160}, ViewMode::Zoom100, "100% native tile, 3840x2160 viewport"},
+    };
+    for (const LargeStage& stage : bayerStages)
+    {
+        runImageStage(runner, workload, QString::fromLatin1(stage.name), bayerImages, true,
+                      {stage.viewport, stage.mode, std::nullopt},
+                      bayerSource + QStringLiteral(" (%1)").arg(QString::fromLatin1(stage.view)));
+    }
+    runImageStage(runner, workload, QStringLiteral("mono8.fit.3840x2160"), monoImages, true,
+                  {QSize(3840, 2160), ViewMode::Fit, std::nullopt},
+                  QStringLiteral("Same 13376x9528 source dimensions with Mono8; isolates Bayer conversion from frame traversal (Fit, 3840x2160 viewport)"));
+    // Release the shared inputs before the next workload.
+    bayer.reset();
+    mono.reset();
 }
 
 // ---------------------------------------------------------------------------
