@@ -551,6 +551,9 @@ void PresentationSchedulerTests::shutdownWakesAllWaiters()
 
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.shutdown(cancelled);
+    // Surface a missing m_activeWaiters completion as an assertion here instead
+    // of hanging in join() until the ctest timeout.
+    QVERIFY(waitUntil([&]() { return returned.load() == waiterCount; }));
     for (std::thread& producer : producers)
     {
         producer.join();
