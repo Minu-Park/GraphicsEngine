@@ -1,6 +1,6 @@
 /**
  * @file GraphicsEnginePerfTests.cpp
- * @brief Private GraphicsEngine performance workloads (W1-W7).
+ * @brief Private GraphicsEngine performance workloads (W1-W8).
  *
  * Built only with GRAPHICSENGINE_BUILD_PERF_TESTS=ON and never registered with
  * ctest. Stages call the real renderer/backends directly. W7 reads the public
@@ -1017,6 +1017,74 @@ void runImageWorkload(Runner& runner)
 }
 
 // ---------------------------------------------------------------------------
+// W8: 127 MP BayerRG8 presentation cost (13376x9528, 127,446,528 B/frame)
+// ---------------------------------------------------------------------------
+constexpr int kLargeImageWidth = 13376;
+constexpr int kLargeImageHeight = 9528;
+
+void runLargeImageStage(Runner& runner, const QString& workload, const QString& name,
+                        const GraphicsImagePixelFormat format, const int viewportWidth,
+                        const int viewportHeight, const ViewMode mode, const QString& note)
+{
+    if (!runner.selected(workload, name))
+    {
+        return;
+    }
+    const GraphicsImage imageA = makeImage(format, kLargeImageWidth, kLargeImageHeight, 3U);
+    const GraphicsImage imageB = makeImage(format, kLargeImageWidth, kLargeImageHeight, 5U);
+    ImageViewBackend backend;
+    backend.resize(viewportWidth, viewportHeight);
+    backend.show();
+    backend.setImage(imageA);
+    configureView(backend, mode);
+    (void)waitForPresentation(backend);
+    runner.run({workload, name, true, {},
+                [&](const int i)
+                {
+                    backend.setImage(i % 2 == 0 ? imageA : imageB);
+                    if (!waitForPresentation(backend))
+                    {
+                        std::fprintf(stderr, "[perf] presentation timeout in %s\n", qPrintable(name));
+                    }
+                },
+                [&]()
+                {
+                    backend.setImage(imageA);
+                    (void)waitForPresentation(backend);
+                    return hashImage(backend.widget()->image());
+                },
+                note});
+}
+
+void runLargeImageWorkload(Runner& runner)
+{
+    const QString workload = QStringLiteral("W8.image.127mp");
+    const QString bayerSource = QStringLiteral(
+        "13376x9528 BayerRG8, 127,446,528 B/frame; ImageViewBackend::setImage until presented");
+    runLargeImageStage(runner, workload, QStringLiteral("bayerrg8.fit.1280x720"),
+        GraphicsImagePixelFormat::BayerRG8, 1280, 720, ViewMode::Fit,
+        bayerSource + QStringLiteral(" (Fit, 1280x720 viewport)"));
+    runLargeImageStage(runner, workload, QStringLiteral("bayerrg8.fit.1920x1080"),
+        GraphicsImagePixelFormat::BayerRG8, 1920, 1080, ViewMode::Fit,
+        bayerSource + QStringLiteral(" (Fit, 1920x1080 viewport)"));
+    runLargeImageStage(runner, workload, QStringLiteral("bayerrg8.fit.3840x2160"),
+        GraphicsImagePixelFormat::BayerRG8, 3840, 2160, ViewMode::Fit,
+        bayerSource + QStringLiteral(" (Fit, 3840x2160 viewport)"));
+    runLargeImageStage(runner, workload, QStringLiteral("bayerrg8.fit.7680x4320"),
+        GraphicsImagePixelFormat::BayerRG8, 7680, 4320, ViewMode::Fit,
+        bayerSource + QStringLiteral(" (Fit, 7680x4320 viewport)"));
+    runLargeImageStage(runner, workload, QStringLiteral("bayerrg8.zoom100.1280x720"),
+        GraphicsImagePixelFormat::BayerRG8, 1280, 720, ViewMode::Zoom100,
+        bayerSource + QStringLiteral(" (100% native tile, 1280x720 viewport)"));
+    runLargeImageStage(runner, workload, QStringLiteral("bayerrg8.zoom100.3840x2160"),
+        GraphicsImagePixelFormat::BayerRG8, 3840, 2160, ViewMode::Zoom100,
+        bayerSource + QStringLiteral(" (100% native tile, 3840x2160 viewport)"));
+    runLargeImageStage(runner, workload, QStringLiteral("mono8.fit.3840x2160"),
+        GraphicsImagePixelFormat::Mono8, 3840, 2160, ViewMode::Fit,
+        QStringLiteral("Same 13376x9528 source dimensions with Mono8; isolates Bayer conversion from frame traversal (Fit, 3840x2160 viewport)"));
+}
+
+// ---------------------------------------------------------------------------
 // W4: concurrent OpenMP users (GE-41)
 // ---------------------------------------------------------------------------
 void runConcurrentWorkload(Runner& runner)
@@ -1327,13 +1395,13 @@ int main(int argc, char* argv[])
     QApplication application(argc, argv);
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("GraphicsEngine private performance workloads W1-W7"));
+    parser.setApplicationDescription(QStringLiteral("GraphicsEngine private performance workloads W1-W8"));
     parser.addHelpOption();
     const QCommandLineOption filterOption(QStringLiteral("filter"), QStringLiteral("Run stages whose workload/stage contains <text>."), QStringLiteral("text"));
     const QCommandLineOption runsOption(QStringLiteral("runs"), QStringLiteral("Measured runs per stage (default 3)."), QStringLiteral("n"), QStringLiteral("3"));
     const QCommandLineOption warmupOption(QStringLiteral("warmup"), QStringLiteral("Warm-up iterations per stage (default 5)."), QStringLiteral("n"), QStringLiteral("5"));
     const QCommandLineOption iterationsOption(QStringLiteral("iterations"), QStringLiteral("Measured iterations per run (default 60)."), QStringLiteral("n"), QStringLiteral("60"));
-    const QCommandLineOption heavyOption(QStringLiteral("heavy-iterations"), QStringLiteral("Measured iterations for 12 MP stages (default 30)."), QStringLiteral("n"), QStringLiteral("30"));
+    const QCommandLineOption heavyOption(QStringLiteral("heavy-iterations"), QStringLiteral("Measured iterations for 12 MP and 127 MP stages (default 30)."), QStringLiteral("n"), QStringLiteral("30"));
     const QCommandLineOption outOption(QStringLiteral("out"), QStringLiteral("JSON report path."), QStringLiteral("path"));
     const QCommandLineOption sceneDiagnosticsOption(QStringLiteral("scene-diagnostics"),
         QStringLiteral("W7 public CPU diagnostics (on/off; default on)."), QStringLiteral("mode"), QStringLiteral("on"));
@@ -1363,6 +1431,7 @@ int main(int argc, char* argv[])
     runRangeWorkload(runner, QStringLiteral("W1.range.12mp"), 4000, 3000);
     runPointCloudWorkload(runner);
     runImageWorkload(runner);
+    runLargeImageWorkload(runner);
     runConcurrentWorkload(runner);
     runIngressWorkload(runner);
     runSourceCacheWorkload(runner);
