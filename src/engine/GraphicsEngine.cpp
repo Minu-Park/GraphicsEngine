@@ -1896,7 +1896,7 @@ bool GraphicsEngine::startLivePresentation(GraphicsPresentationFrame& frame,
     work.serial = ++m_livePresentationSerial;
     work.diagnosticEpoch = m_diagnosticsEnabled ? m_diagnosticEpoch : 0;
     work.elapsed.start();
-    m_presentationScheduler->retainAnalysis(*work.root);
+    m_presentationScheduler->retainAnalysis(*work.root, work.admissionSequence);
     {
         std::lock_guard<std::mutex> lock(m_ingressMutex);
         work.ingressGeneration = m_presentationGeneration;

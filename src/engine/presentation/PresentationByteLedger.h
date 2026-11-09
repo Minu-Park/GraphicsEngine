@@ -5,9 +5,11 @@
  * @brief Internal distinct-storage accounting for presentation admission.
  *
  * The ledger tracks shared image storage by owner identity and vector-backed
- * Range/PointCloud/Surface buffers by their data address. Pending, in-flight,
- * current and Live-analysis retention are separate categories so the scheduler
- * can enforce a soft byte cap without counting the same buffer twice.
+ * Range/PointCloud/Surface buffers by per-collection owner tokens. Pending,
+ * in-flight, current and Live-analysis retention are separate categories so
+ * the scheduler can enforce a soft byte cap without counting the same buffer
+ * twice. Image storage stays weakly referenced; only synthetic vector tokens
+ * are held strongly so their identity cannot alias a released address.
  *
  * `collect()` enumerates one frame once; admission then reuses the returned
  * `Storage` for the byte total, the distinct delta and the queue transition.
@@ -40,14 +42,14 @@ public:
         ~Storage() = default;
         Storage(Storage&&) noexcept = default;
         Storage& operator=(Storage&&) noexcept = default;
-        Storage(const Storage&) = delete;
-        Storage& operator=(const Storage&) = delete;
+        Storage(const Storage&) = default;
+        Storage& operator=(const Storage&) = default;
 
     private:
         friend class PresentationByteLedger;
         struct Ref
         {
-            /** Keeps a synthetic vector token or a shared image storage alive. */
+            /** Keeps a synthetic vector token alive; null for image storage. */
             std::shared_ptr<const void> strongOwner;
             /** Identity key used by the ledger map. */
             std::weak_ptr<const void> owner;
@@ -90,8 +92,14 @@ public:
     /** Releases the current applied frame. */
     void releaseCurrent();
 
-    /** Retains one frame for Live analysis; counted only in retainedBytes. */
-    void retainAnalysis(const GraphicsFrame& frame);
+    /**
+     * Retains one frame for Live analysis; counted only in retainedBytes.
+     * When `admissionSequence` names the in-flight frame, its collected
+     * storage is reused instead of collecting a second copy of the same
+     * vector buffers. That keeps an in-flight frame and its Live retention on
+     * one identity, so retained bytes do not double-count them.
+     */
+    void retainAnalysis(const GraphicsFrame& frame, std::uint64_t admissionSequence = 0);
     /** Releases one Live-analysis retention. */
     void releaseAnalysis(const GraphicsFrame& frame);
 
@@ -127,14 +135,14 @@ private:
         std::uint32_t inFlight = 0;
         std::uint32_t current = 0;
         std::uint32_t analysis = 0;
+        /** This entry currently contributes its bytes to the pending total. */
+        bool pendingCounted = false;
+        /** This entry currently contributes its bytes to the retained total. */
+        bool retainedCounted = false;
 
         [[nodiscard]] std::uint32_t refs() const noexcept
         {
             return pending + inFlight + current + analysis;
-        }
-        [[nodiscard]] std::uint32_t retainedRefs() const noexcept
-        {
-            return current + analysis;
         }
     };
 
@@ -151,6 +159,8 @@ private:
     void setCurrent(Storage&& storage);
     void releaseCurrentRefs();
     void eraseEntryIfUnused(Owner owner);
+    void growEntry(Entry& entry, std::uint64_t bytes);
+    void refreshEntry(Entry& entry);
     void updatePeaks() noexcept;
     void storeFrame(std::uint64_t sequence, Storage&& storage, bool replace);
 
@@ -159,6 +169,7 @@ private:
         std::make_shared<std::atomic<std::size_t>>(0);
     std::unordered_map<std::uint64_t, Storage> m_pendingFrames;
     std::unordered_map<std::uint64_t, Storage> m_inFlightFrames;
+    /** Keyed by frame address; the adapter releases before frame destruction. */
     std::unordered_map<const GraphicsFrame*, AnalysisRetention> m_analysis;
     Storage m_current;
     std::uint64_t m_pendingBytes = 0;

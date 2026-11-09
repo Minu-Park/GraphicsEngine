@@ -1316,10 +1316,11 @@ void PresentationScheduler::releaseCurrent()
     m_ledger.releaseCurrent();
 }
 
-void PresentationScheduler::retainAnalysis(const GraphicsFrame& frame)
+void PresentationScheduler::retainAnalysis(
+    const GraphicsFrame& frame, const std::uint64_t admissionSequence)
 {
     Lock lock(*this);
-    m_ledger.retainAnalysis(frame);
+    m_ledger.retainAnalysis(frame, admissionSequence);
 }
 
 void PresentationScheduler::releaseAnalysis(const GraphicsFrame& frame)

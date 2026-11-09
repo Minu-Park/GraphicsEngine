@@ -196,6 +196,8 @@ private slots:
     void latestReplaceSharedCurrentRejected();
     void analysisRetainReleaseBalances();
     void rejectedVectorFramesDoNotRetainOwners();
+    void currentImageWeakDoesNotExtendLifetime();
+    void inFlightVectorAnalysisNotDoubleCounted();
 };
 
 void PresentationSchedulerTests::parityOrderedWorkerCapacityOne()
@@ -1738,6 +1740,72 @@ void PresentationSchedulerTests::rejectedVectorFramesDoNotRetainOwners()
     }
     QCOMPARE(scheduler.stats().pendingBytes, std::uint64_t(0U));
     QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
+}
+
+
+void PresentationSchedulerTests::currentImageWeakDoesNotExtendLifetime()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128, 128)));
+
+    std::weak_ptr<const std::uint8_t> weak;
+    {
+        auto storage = makeStorage();
+        weak = storage;
+        QVERIFY(scheduler.submitWorker(
+            sizedFrame(1U, {}, 60U * kMiB, std::move(storage)),
+            PresentationScheduler::Mode::Configured).submission.admitted());
+    }
+    auto item = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(item.has_value());
+    scheduler.markApplied(*item);
+    QCOMPARE(scheduler.stats().retainedBytes, 60U * kMiB);
+
+    // The ledger's current entry must not keep the applied image allocation
+    // alive after the GUI frame is released.
+    item.reset();
+    QVERIFY(weak.expired());
+    scheduler.releaseCurrent();
+    QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
+}
+
+void PresentationSchedulerTests::inFlightVectorAnalysisNotDoubleCounted()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64, 128)));
+
+    RangeFrame range;
+    range.width = 1024;
+    range.height = 1024;
+    range.zValues.assign(1024U * 1024U, 1.0F);
+    GraphicsPresentationFrame frame;
+    frame.payload.addRange("range", std::move(range), "Range");
+    frame.payload.metadata.frameIndex = 1U;
+    QVERIFY(scheduler.submitWorker(std::move(frame),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+
+    auto item = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(item.has_value());
+    QCOMPARE(scheduler.stats().pendingBytes, std::uint64_t(0U));
+    QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
+    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(1U));
+
+    // The in-flight frame already owns the vector storage identities. Live
+    // retention must reuse them rather than collect a second set of tokens.
+    scheduler.retainAnalysis(item->frame.payload, item->admissionSequence);
+    QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
+    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(1U));
+    scheduler.releaseAnalysis(item->frame.payload);
+    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(1U));
+
+    scheduler.markApplied(*item);
+    QCOMPARE(scheduler.stats().retainedBytes, 4U * kMiB);
+    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(1U));
+    scheduler.releaseCurrent();
+    QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
+    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(0U));
 }
 
 }

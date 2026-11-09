@@ -196,8 +196,11 @@ public:
     void releaseInFlight(std::uint64_t admissionSequence);
     /** Releases the current applied frame. */
     void releaseCurrent();
-    /** Retains one frame for Live analysis. */
-    void retainAnalysis(const GraphicsFrame& frame);
+    /**
+     * Retains one frame for Live analysis. When `admissionSequence` names the
+     * in-flight frame, the ledger reuses that frame's storage identities.
+     */
+    void retainAnalysis(const GraphicsFrame& frame, std::uint64_t admissionSequence = 0);
     /** Releases one Live-analysis retention. */
     void releaseAnalysis(const GraphicsFrame& frame);
 
