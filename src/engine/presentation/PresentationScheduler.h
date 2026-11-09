@@ -16,6 +16,8 @@
  */
 
 #include "engine/GraphicsPresentation.h"
+#include "engine/GraphicsPresentationConfig.h"
+#include "engine/presentation/PresentationByteLedger.h"
 
 #include <atomic>
 #include <chrono>
@@ -70,7 +72,7 @@ namespace graphics::presentation
 /**
  * Owns the bounded presentation admission state.
  *
- * Threading: worker submissions may block for FIFO capacity; GUI submissions
+ * Threading: worker submissions may block for FIFO credit; GUI submissions
  * never block. `take()` and `rearm()` run on the GUI thread. Every wake is
  * delivered through `WakeFn` outside the internal mutex.
  */
@@ -81,7 +83,8 @@ public:
     {
         ExplicitOrdered,
         ExplicitLatest,
-        ExplicitStrict
+        ExplicitStrict,
+        Configured
     };
 
     enum class WakeClass
@@ -99,27 +102,28 @@ public:
         std::shared_ptr<GraphicsPresentationWaiter> waiter;
         std::uint64_t admissionSequence = 0;
         std::chrono::steady_clock::time_point admittedAt{};
+        std::uint64_t bytes = 0;
+        std::uint64_t configEpoch = 0;
+        GraphicsDisplayQueuePolicy admittedAs = GraphicsDisplayQueuePolicy::LatestOnly;
+        std::string sourceId;
     };
 
     struct WorkerResult
     {
-        /** Final result returned to the producer (Strict may complete false). */
-        bool admitted = false;
-        /** Log outcome for a rejected input, or null when it was admitted. */
-        const char* outcome = nullptr;
-        /** Log reason for a rejected input, or null when it was admitted. */
-        const char* reason = nullptr;
-        /** Strict waiter that completed before this result was returned. */
+        GraphicsSubmitResult submission;
         std::shared_ptr<GraphicsPresentationWaiter> waiter;
         /** LatestOnly frame replaced by this input; destroy it after return. */
         std::optional<Item> replaced;
+        /** Log outcome/reason for a rejected input. */
+        const char* outcome = nullptr;
+        const char* reason = nullptr;
+        /** False when an admitted Strict frame was cancelled before paint. */
+        bool completed = true;
     };
 
     struct GuiResult
     {
-        bool admitted = false;
-        const char* outcome = nullptr;
-        const char* reason = nullptr;
+        GraphicsSubmitResult submission;
         /** Frames to apply synchronously, in admission order. */
         std::vector<Item> applyNow;
         /** Older Strict frame claimed by a paused GUI Ordered call. */
@@ -128,6 +132,8 @@ public:
         bool deferred = false;
         /** LatestOnly frame replaced by this input; destroy it after return. */
         std::optional<Item> replaced;
+        const char* outcome = nullptr;
+        const char* reason = nullptr;
     };
 
     explicit PresentationScheduler(WakeFn wake);
@@ -149,6 +155,10 @@ public:
 
     /** Replaces the registered source id set and cancels pending frames. */
     void setRegisteredSources(std::set<std::string> ids, std::vector<Item>& cancelledOut);
+
+    /** Validates and applies a new capacity/policy configuration. */
+    bool setConfig(const GraphicsPresentationConfig& config);
+    [[nodiscard]] GraphicsPresentationConfigState configState() const;
 
     /** Stops posting wakes until `resume()`; queued frames stay pending. */
     void pause();
@@ -176,17 +186,33 @@ public:
     /** Records an in-flight (already dequeued) frame invalidated by clear/shutdown. */
     void recordCancelled();
 
+    /** Moves one in-flight item to the current retained frame. */
+    void markApplied(const Item& item);
+    /** Moves one in-flight sequence to current, recording its source. */
+    void markApplied(std::uint64_t admissionSequence, const std::string& sourceId);
+    /** Releases one in-flight item without making it current. */
+    void releaseInFlight(const Item& item);
+    /** Releases one in-flight sequence without making it current. */
+    void releaseInFlight(std::uint64_t admissionSequence);
+    /** Records a GUI-direct application that never entered pending. */
+    void markAppliedDirect(const Item& item);
+    /** Releases the current applied frame. */
+    void releaseCurrent();
+    /** Retains one frame for Live analysis. */
+    void retainAnalysis(const GraphicsFrame& frame);
+    /** Releases one Live-analysis retention. */
+    void releaseAnalysis(const GraphicsFrame& frame);
+
 #ifdef GRAPHICSENGINE_TESTING
     /** Test-only observer for callback and frame-destruction placement. */
     bool lockHeldByCurrentThread() const;
+    /** Test-only count of FIFO waiters holding a ticket. */
+    std::size_t waitingTicketCount() const;
 #endif
 
 private:
-    static constexpr std::size_t kFifoCapacity = 1;
-
     /**
-     * RAII lock that also records the owning thread when
-     * `GRAPHICSENGINE_TESTING` is defined, for the test-only
+     * RAII lock that also records the owning thread for the test-only
      * `lockHeldByCurrentThread()` assertion. The condition wait temporarily
      * leaves the mutex, so ownership is refreshed after reacquisition.
      */
@@ -204,10 +230,43 @@ private:
         std::unique_lock<std::mutex> m_lock;
     };
 
+    struct LatestAdmission
+    {
+        GraphicsSubmitStatus status = GraphicsSubmitStatus::ShuttingDown;
+        std::uint64_t sequence = 0;
+        std::uint64_t totalBytes = 0;
+        std::optional<Item> replaced;
+        bool coalesced = false;
+    };
+
+    [[nodiscard]] GraphicsDisplayQueuePolicy policyForLocked(Mode mode) const;
     [[nodiscard]] bool sourceRegisteredLocked(const GraphicsPresentationFrame& frame) const;
     [[nodiscard]] Item makeItemLocked(GraphicsPresentationFrame&& frame,
-                                      std::shared_ptr<GraphicsPresentationWaiter> waiter);
+                                      std::shared_ptr<GraphicsPresentationWaiter> waiter,
+                                      GraphicsDisplayQueuePolicy policy,
+                                      std::uint64_t bytes);
     void updateQueueStatsLocked();
+    void updateConfigStateLocked();
+    [[nodiscard]] bool hasOldEpochLocked() const;
+    [[nodiscard]] std::uint64_t oldestPendingAgeLocked() const;
+    [[nodiscard]] std::uint64_t minEpochLocked() const;
+    [[nodiscard]] bool fifoEligibleLocked() const;
+    [[nodiscard]] std::optional<std::size_t> latestEligibleIndexLocked() const;
+    [[nodiscard]] bool latestSourceBlockedLocked(const Item& item) const;
+    [[nodiscard]] GraphicsSubmitStatus fifoStatusLocked(
+        std::uint64_t distinctDelta, std::uint64_t totalBytes, bool configured) const;
+    [[nodiscard]] LatestAdmission admitLatestLocked(
+        GraphicsPresentationFrame& frame,
+        const std::string& sourceId,
+        GraphicsDisplayQueuePolicy policy,
+        PresentationByteLedger::Storage& storage,
+        std::uint64_t totalBytes,
+        std::uint64_t distinctDelta,
+        bool configured);
+    [[nodiscard]] GraphicsSourcePresentationStats& sourceStatsLocked(
+        const std::string& sourceId);
+    void noteAdmissionWaitLocked(std::chrono::nanoseconds wait);
+    void popTicketLocked(std::uint64_t ticket);
     void cancelLocked(std::vector<Item>& cancelledOut);
     void rearmLocked(std::vector<WakeClass>& wakes);
 
@@ -219,18 +278,25 @@ private:
     std::deque<std::string> m_latestOrder;
     std::set<std::string> m_registeredSources;
     std::unordered_set<GraphicsPresentationWaiter*> m_activeWaiters;
+    std::deque<std::uint64_t> m_tickets;
+    std::uint64_t m_nextTicket = 0;
     GraphicsPresentationStats m_stats;
+    GraphicsPresentationConfig m_configRequested;
+    GraphicsPresentationConfig m_configEffective;
+    std::uint64_t m_configEpoch = 1;
+    std::uint64_t m_oldEpochItems = 0;
+    bool m_configPending = false;
+    std::string m_configPendingReason;
+    std::uint64_t m_lastFrameBytes = 0;
+    PresentationByteLedger m_ledger;
+    std::vector<GraphicsSourcePresentationStats> m_perSource;
     std::uint64_t m_admissionSequence = 0;
-    bool m_orderedWakePosted = false;
+    bool m_fifoWakePosted = false;
     bool m_latestWakePosted = false;
     bool m_paused = false;
     bool m_preferLatestWake = false;
     bool m_shuttingDown = false;
-    /**
-     * Lock owner used by the test-only `lockHeldByCurrentThread()` observer.
-     * The member is always present so the layout does not depend on the test
-     * macro; the stores are compiled only in test builds.
-     */
+    /** Test-only lock owner used by `lockHeldByCurrentThread()`. */
     mutable std::atomic<std::thread::id> m_lockOwner{};
 };
 

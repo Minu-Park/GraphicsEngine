@@ -51,6 +51,8 @@
 #include <QTableWidget>
 #include <QVTKOpenGLNativeWidget.h>
 #include <vtkGenericOpenGLRenderWindow.h>
+#include "engine/GraphicsPresentationConfig.h"
+#include "engine/presentation/PresentationScheduler.h"
 #include <QtTest/QtTest>
 
 #include <atomic>
@@ -365,7 +367,7 @@ private slots:
     void presentationStatsAccountForEveryOutcome();
     void guiOrderedSubmissionKeepsFifoOrder();
     void workerSettersUseBoundedIngress();
-    void orderedWorkerBlocksAtCapacityOne();
+    void orderedWorkerBlocksAtConfiguredCapacity();
     void strictWorkerSharesFifoSlot();
     void strictHiddenCompletesTrue();
     void strictPausesLatestApplyButNotAdmission();
@@ -393,6 +395,7 @@ private slots:
     void first3DTransitionsReusePreinitializedRenderChild();
 
 private:
+    void useCapacityOne(GraphicsEngine& engine);
     QString m_outputWindowAfterSurfaceFormat;
 };
 
@@ -1529,6 +1532,14 @@ bool accountsEveryInput(const GraphicsPresentationStats& stats)
 }
 }
 
+void GraphicsEngineFrameRoutingTests::useCapacityOne(GraphicsEngine& engine)
+{
+    GraphicsPresentationConfig config;
+    config.policy = GraphicsDisplayQueuePolicy::Ordered;
+    config.maxPendingFrames = 1;
+    QVERIFY(engine.m_presentationScheduler->setConfig(config));
+}
+
 // GE-31: a source that refills after every presentation cannot starve a
 // source that was already waiting. Both key orders are checked because the
 // previous map-order drain favored whichever key the hash placed first.
@@ -1624,6 +1635,7 @@ void GraphicsEngineFrameRoutingTests::guiOrderedWaitsForStrictPaint()
     QFETCH(bool, live);
     QFETCH(bool, alreadyRunning);
     GraphicsEngine engine;
+    useCapacityOne(engine);
     engine.resize(700, 500);
     engine.show();
     const auto frame = [](std::uint64_t index)
@@ -1874,9 +1886,10 @@ void GraphicsEngineFrameRoutingTests::workerSettersUseBoundedIngress()
 
 // WP-G0: the Ordered slot has capacity one. A second worker Ordered submission
 // stays blocked until the GUI takes the first, then returns true.
-void GraphicsEngineFrameRoutingTests::orderedWorkerBlocksAtCapacityOne()
+void GraphicsEngineFrameRoutingTests::orderedWorkerBlocksAtConfiguredCapacity()
 {
     GraphicsEngine engine;
+    useCapacityOne(engine);
     std::atomic<bool> firstAccepted{false};
     std::thread first([&engine, &firstAccepted]()
     {
@@ -1921,6 +1934,7 @@ void GraphicsEngineFrameRoutingTests::orderedWorkerBlocksAtCapacityOne()
 void GraphicsEngineFrameRoutingTests::strictWorkerSharesFifoSlot()
 {
     GraphicsEngine engine;
+    useCapacityOne(engine);
     QStringList applied;
     std::atomic<bool> strictAccepted{false};
     std::atomic<bool> orderedAccepted{false};
@@ -2131,6 +2145,7 @@ void GraphicsEngineFrameRoutingTests::latestCoalescesPerSourceKeepsOrder()
 void GraphicsEngineFrameRoutingTests::routeInvalidationReleasesBlockedWorker()
 {
     GraphicsEngine engine;
+    useCapacityOne(engine);
     std::atomic<bool> firstAccepted{false};
     std::thread first([&engine, &firstAccepted]()
     {
@@ -2188,6 +2203,7 @@ void GraphicsEngineFrameRoutingTests::routeInvalidationReleasesBlockedWorker()
 void GraphicsEngineFrameRoutingTests::shutdownReleasesBlockedWorker()
 {
     GraphicsEngine engine;
+    useCapacityOne(engine);
     std::atomic<bool> firstAccepted{false};
     std::thread first([&engine, &firstAccepted]()
     {
@@ -2420,6 +2436,7 @@ void GraphicsEngineFrameRoutingTests::destroyingEngineReleasesBlockedProducers()
     for (int iteration = 0; iteration < 25; ++iteration)
     {
         auto* engine = new GraphicsEngine();
+        useCapacityOne(*engine);
         std::atomic<bool> entered{false};
         std::atomic<bool> returned{false};
         std::atomic<bool> accepted{true};
@@ -3307,6 +3324,7 @@ void GraphicsEngineFrameRoutingTests::derivedPointCloudBuildSurvivesClearAndDest
 void GraphicsEngineFrameRoutingTests::orderedOverloadShutdownCancelsEveryAdmittedInput()
 {
     GraphicsEngine engine;
+    useCapacityOne(engine);
     std::atomic<int> entered{0};
     std::vector<std::thread> producers;
     auto join = qScopeGuard([&]()

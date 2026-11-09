@@ -209,6 +209,16 @@ adapter that posts wake events, applies accepted frames on the GUI thread and
 enforces thread affinity. The scheduler returns cancelled or coalesced items to
 its caller so frame destruction never runs while its mutex is held.
 
+`GraphicsPresentationConfig.h` exposes the capacity/policy types. The default
+config keeps two FIFO frames, a 1 GiB soft pending-byte cap and a 2 GiB hard
+per-frame ceiling. An internal byte ledger counts distinct shared storage,
+per-source bytes are never evicted by a newcomer, FIFO waiters hold ordered
+tickets, and config epochs gate application so an older policy drains before a
+newer one applies. `Mode::Configured` is internal until the later public API
+work package. Explicit FIFO modes use the configured frame and byte limits;
+explicit LatestOnly keeps the legacy no-byte-cap path so the public API changes
+only the default FIFO depth until then.
+
 - Ordered keeps one pending frame, preserves FIFO order, and blocks a worker while full.
 - LatestOnly keeps one pending frame per source, replaces it with that source's newest frame, and presents sources in the order they became pending, so a fast source cannot starve another.
 - A GUI-thread Ordered call preserves earlier worker order. Behind Strict or an active presentation it admits to the same one-slot FIFO and defers until completion; a full slot returns false without blocking or counting admission. Other Ordered backlog draining remains synchronous.

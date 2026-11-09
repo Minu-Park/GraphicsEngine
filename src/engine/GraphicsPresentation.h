@@ -85,10 +85,29 @@ struct GraphicsPresentationRouteToken
 };
 
 /**
+ * @brief Per-source presentation outcomes.
+ *
+ * `input` counts frames that passed shutdown and source-registry admission.
+ * `rejected` counts the terminal rejections after that point (stale, invalid,
+ * capacity, or oversize). `coalesced` counts a replaced LatestOnly slot and
+ * `presented` counts an applied frame.
+ */
+struct GraphicsSourcePresentationStats
+{
+    std::string sourceId;
+    std::uint64_t input = 0;
+    std::uint64_t coalesced = 0;
+    std::uint64_t rejected = 0;
+    std::uint64_t presented = 0;
+};
+
+/**
  * Statistics for the bounded GraphicsEngine presentation ingress.
  *
  * Every admitted input ends in exactly one outcome, so after the ingress is
- * idle: `input == presented + skipped + coalesced + staleDiscarded + cancelled`.
+ * idle: `input == presented + skipped + coalesced + staleDiscarded +
+ * cancelled + rejectedCapacity + oversize + invalidPayload + queueDepth`.
+ * `unregisteredSource` and shutdown rejections happen before input admission.
  * While frames are pending or a Strict frame is in flight, the difference is
  * at most `queueDepth` plus the in-flight Strict frames.
  */
@@ -109,6 +128,26 @@ struct GraphicsPresentationStats
     /** Frames currently pending in the Ordered and LatestOnly slots. */
     std::uint64_t queueDepth = 0;
     std::uint64_t maxQueueDepth = 0;
+    /** Capacity rejections after the source and route checks. */
+    std::uint64_t rejectedCapacity = 0;
+    /** Frames above the hard per-frame ceiling or the exclusive soft cap. */
+    std::uint64_t oversize = 0;
+    /** Frames rejected because their explicit source was not registered. */
+    std::uint64_t unregisteredSource = 0;
+    /** Frames rejected because their payload was invalid. */
+    std::uint64_t invalidPayload = 0;
+    std::uint64_t admissionWaitCount = 0;
+    std::uint64_t admissionWaitTotalNs = 0;
+    std::uint64_t admissionWaitMaxNs = 0;
+    std::uint64_t pendingBytes = 0;
+    std::uint64_t peakPendingBytes = 0;
+    /** Peak pending bytes observed while a LatestOnly slot is replaced. */
+    std::uint64_t peakTransientPendingBytes = 0;
+    /** Current applied frame plus Live-analysis retention. */
+    std::uint64_t retainedBytes = 0;
+    std::uint64_t peakRetainedBytes = 0;
+    std::uint64_t oldestPendingAgeNs = 0;
+    std::vector<GraphicsSourcePresentationStats> perSource;
 };
 
 /**

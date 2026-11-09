@@ -414,7 +414,8 @@ private:
     void applyPresentation(
         GraphicsPresentationFrame&& frame,
         const std::shared_ptr<GraphicsPresentationWaiter>& waiter = nullptr,
-        bool allowAsync = true);
+        bool allowAsync = true,
+        std::uint64_t admissionSequence = 0);
     /**
      * @brief Applies one admitted frame on the GUI thread.
      * @return `true` when the payload was applied to the visible view, which
@@ -722,6 +723,8 @@ private:
         GraphicsPresentationFrame frame;
         std::shared_ptr<GraphicsFrame> root;
         std::shared_ptr<GraphicsPresentationWaiter> waiter;
+        std::uint64_t admissionSequence = 0;
+        std::string sourceId;
         std::uint64_t ingressGeneration = 0;
         std::uint64_t epoch = 0;
         std::uint64_t revision = 0;
@@ -733,7 +736,8 @@ private:
     };
     /** @brief Starts paired presentation or a Strict paint barrier; only Live work uses a worker. */
     bool startLivePresentation(GraphicsPresentationFrame& frame,
-                               const std::shared_ptr<GraphicsPresentationWaiter>& waiter);
+                               const std::shared_ptr<GraphicsPresentationWaiter>& waiter,
+                               std::uint64_t admissionSequence);
     void calculateLivePresentation();
     /** @brief Copies affected binding requests and resolves their incoming resource IDs. */
     [[nodiscard]] QVector<LiveCalculation> liveCalculationsForFrame(

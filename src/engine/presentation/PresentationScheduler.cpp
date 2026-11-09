@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <limits>
 #include <utility>
 
 namespace graphics::presentation
@@ -50,6 +51,21 @@ PresentationScheduler::~PresentationScheduler()
     assert(m_shuttingDown);
 }
 
+GraphicsDisplayQueuePolicy PresentationScheduler::policyForLocked(const Mode mode) const
+{
+    switch (mode)
+    {
+    case Mode::ExplicitLatest:
+        return GraphicsDisplayQueuePolicy::LatestOnly;
+    case Mode::ExplicitOrdered:
+    case Mode::ExplicitStrict:
+        return GraphicsDisplayQueuePolicy::Ordered;
+    case Mode::Configured:
+        break;
+    }
+    return m_configRequested.policy;
+}
+
 bool PresentationScheduler::sourceRegisteredLocked(const GraphicsPresentationFrame& frame) const
 {
     if (frame.sourceId.empty())
@@ -62,13 +78,19 @@ bool PresentationScheduler::sourceRegisteredLocked(const GraphicsPresentationFra
 
 PresentationScheduler::Item PresentationScheduler::makeItemLocked(
     GraphicsPresentationFrame&& frame,
-    std::shared_ptr<GraphicsPresentationWaiter> waiter)
+    std::shared_ptr<GraphicsPresentationWaiter> waiter,
+    const GraphicsDisplayQueuePolicy policy,
+    const std::uint64_t bytes)
 {
     Item item;
     item.frame = std::move(frame);
     item.waiter = std::move(waiter);
     item.admissionSequence = ++m_admissionSequence;
     item.admittedAt = std::chrono::steady_clock::now();
+    item.bytes = bytes;
+    item.configEpoch = m_configEpoch;
+    item.admittedAs = policy;
+    item.sourceId = item.frame.sourceId;
     return item;
 }
 
@@ -81,145 +103,573 @@ void PresentationScheduler::updateQueueStatsLocked()
     m_stats.maxQueueDepth = std::max(m_stats.maxQueueDepth, queueDepth);
 }
 
+bool PresentationScheduler::hasOldEpochLocked() const
+{
+    return m_oldEpochItems > 0U;
+}
+
+void PresentationScheduler::updateConfigStateLocked()
+{
+    const bool pending = hasOldEpochLocked();
+    m_configPending = pending;
+    if (!pending)
+    {
+        m_configEffective = m_configRequested;
+        m_configPendingReason.clear();
+    }
+}
+
+std::uint64_t PresentationScheduler::minEpochLocked() const
+{
+    std::uint64_t minimum = (std::numeric_limits<std::uint64_t>::max)();
+    for (const Item& item : m_ordered)
+    {
+        minimum = std::min(minimum, item.configEpoch);
+    }
+    for (const auto& entry : m_latest)
+    {
+        minimum = std::min(minimum, entry.second.configEpoch);
+    }
+    return minimum;
+}
+
+bool PresentationScheduler::fifoEligibleLocked() const
+{
+    if (m_ordered.empty())
+    {
+        return false;
+    }
+    return m_ordered.front().configEpoch == minEpochLocked();
+}
+
+bool PresentationScheduler::latestSourceBlockedLocked(const Item& item) const
+{
+    for (const Item& fifo : m_ordered)
+    {
+        if (fifo.sourceId == item.sourceId
+            && fifo.admissionSequence < item.admissionSequence)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::optional<std::size_t> PresentationScheduler::latestEligibleIndexLocked() const
+{
+    if (m_latestOrder.empty())
+    {
+        return std::nullopt;
+    }
+    const std::uint64_t minimum = minEpochLocked();
+    for (std::size_t index = 0; index < m_latestOrder.size(); ++index)
+    {
+        const auto item = m_latest.find(m_latestOrder[index]);
+        if (item == m_latest.end() || item->second.configEpoch != minimum)
+        {
+            continue;
+        }
+        if (latestSourceBlockedLocked(item->second))
+        {
+            continue;
+        }
+        return index;
+    }
+    return std::nullopt;
+}
+
+GraphicsSubmitStatus PresentationScheduler::fifoStatusLocked(
+    const std::uint64_t distinctDelta, const std::uint64_t totalBytes,
+    const bool configured) const
+{
+    const GraphicsPresentationConfig& config = m_configRequested;
+    if (!configured)
+    {
+        return m_ordered.size() >= config.maxPendingFrames
+            ? GraphicsSubmitStatus::RejectedCapacity
+            : GraphicsSubmitStatus::Accepted;
+    }
+    if (totalBytes > config.hardFrameCeiling)
+    {
+        return GraphicsSubmitStatus::Oversize;
+    }
+    const std::uint64_t pending = m_ledger.pendingBytes();
+    if (totalBytes > config.maxPendingBytes && pending > 0U)
+    {
+        // A worker with an oversize frame never waits for an exclusive view,
+        // even when the FIFO slot count is also full.
+        return GraphicsSubmitStatus::Oversize;
+    }
+    if (m_ordered.size() >= config.maxPendingFrames)
+    {
+        return GraphicsSubmitStatus::RejectedCapacity;
+    }
+    if (pending + distinctDelta <= config.maxPendingBytes)
+    {
+        return GraphicsSubmitStatus::Accepted;
+    }
+    if (totalBytes > config.maxPendingBytes && pending == 0U)
+    {
+        return GraphicsSubmitStatus::Accepted;
+    }
+    return GraphicsSubmitStatus::RejectedCapacity;
+}
+
+PresentationScheduler::LatestAdmission PresentationScheduler::admitLatestLocked(
+    GraphicsPresentationFrame& frame,
+    const std::string& sourceId,
+    const GraphicsDisplayQueuePolicy policy,
+    PresentationByteLedger::Storage& storage,
+    const std::uint64_t totalBytes,
+    const std::uint64_t distinctDelta,
+    const bool configured)
+{
+    LatestAdmission result;
+    // `frame` is moved on admission; keep the key alive for the map and stats.
+    const std::string sourceKey = sourceId;
+    result.totalBytes = totalBytes;
+    const GraphicsPresentationConfig& config = m_configRequested;
+    if (configured && result.totalBytes > config.hardFrameCeiling)
+    {
+        result.status = GraphicsSubmitStatus::Oversize;
+        return result;
+    }
+
+    const auto pending = m_latest.find(sourceKey);
+    if (pending == m_latest.end())
+    {
+        const std::uint64_t before = configured ? m_ledger.pendingBytes() : 0U;
+        if (!configured
+            || before + distinctDelta <= config.maxPendingBytes
+            || (result.totalBytes > config.maxPendingBytes && before == 0U))
+        {
+            Item item = makeItemLocked(
+                std::move(frame), nullptr, policy, result.totalBytes);
+            result.sequence = item.admissionSequence;
+            if (configured)
+            {
+                m_ledger.addFrame(item.admissionSequence, std::move(storage));
+            }
+            m_latest.emplace(sourceKey, std::move(item));
+            m_latestOrder.push_back(sourceKey);
+            result.status = GraphicsSubmitStatus::Accepted;
+            updateQueueStatsLocked();
+            updateConfigStateLocked();
+            return result;
+        }
+        result.status = GraphicsSubmitStatus::RejectedCapacity;
+        return result;
+    }
+
+    Item& old = pending->second;
+    bool allowed = true;
+    if (configured)
+    {
+        const std::uint64_t after = m_ledger.distinctAfterReplace(
+            old.admissionSequence, storage);
+        allowed = after <= config.maxPendingBytes;
+        if (!allowed && result.totalBytes > config.maxPendingBytes
+            && m_ledger.pendingCount() == 1U)
+        {
+            // This source is the only pending slot, so the new frame may replace it
+            // exclusively up to the hard ceiling.
+            allowed = true;
+        }
+        if (!allowed)
+        {
+            result.status = GraphicsSubmitStatus::RejectedCapacity;
+            return result;
+        }
+        m_stats.peakTransientPendingBytes = std::max(
+            m_stats.peakTransientPendingBytes,
+            m_ledger.pendingBytes() + distinctDelta);
+    }
+    const std::uint64_t sequence = old.admissionSequence;
+    const auto admittedAt = old.admittedAt;
+    if (old.configEpoch < m_configEpoch && m_oldEpochItems > 0U)
+    {
+        --m_oldEpochItems;
+    }
+    result.replaced = std::move(old);
+    Item item;
+    item.frame = std::move(frame);
+    item.waiter = nullptr;
+    item.admissionSequence = sequence;
+    item.admittedAt = admittedAt;
+    item.bytes = result.totalBytes;
+    item.configEpoch = m_configEpoch;
+    item.admittedAs = policy;
+    item.sourceId = item.frame.sourceId;
+    if (configured)
+    {
+        m_ledger.replaceFrame(sequence, std::move(storage));
+    }
+    pending->second = std::move(item);
+    result.sequence = sequence;
+    result.status = GraphicsSubmitStatus::ReplacedPending;
+    result.coalesced = true;
+    ++m_stats.coalesced;
+    GraphicsSourcePresentationStats& source = sourceStatsLocked(sourceKey);
+    ++source.coalesced;
+    updateQueueStatsLocked();
+    updateConfigStateLocked();
+    return result;
+}
+
+GraphicsSourcePresentationStats& PresentationScheduler::sourceStatsLocked(
+    const std::string& sourceId)
+{
+    for (GraphicsSourcePresentationStats& stats : m_perSource)
+    {
+        if (stats.sourceId == sourceId)
+        {
+            return stats;
+        }
+    }
+    m_perSource.push_back({sourceId});
+    return m_perSource.back();
+}
+
+void PresentationScheduler::noteAdmissionWaitLocked(const std::chrono::nanoseconds wait)
+{
+    const auto count = wait.count() < 0 ? std::int64_t(0) : wait.count();
+    const std::uint64_t nanoseconds = static_cast<std::uint64_t>(count);
+    ++m_stats.admissionWaitCount;
+    if (m_stats.admissionWaitTotalNs
+        <= (std::numeric_limits<std::uint64_t>::max)() - nanoseconds)
+    {
+        m_stats.admissionWaitTotalNs += nanoseconds;
+    }
+    else
+    {
+        m_stats.admissionWaitTotalNs = (std::numeric_limits<std::uint64_t>::max)();
+    }
+    m_stats.admissionWaitMaxNs = std::max(m_stats.admissionWaitMaxNs, nanoseconds);
+}
+
+void PresentationScheduler::popTicketLocked(const std::uint64_t ticket)
+{
+    const auto found = std::find(m_tickets.begin(), m_tickets.end(), ticket);
+    if (found != m_tickets.end())
+    {
+        m_tickets.erase(found);
+    }
+}
+
+void PresentationScheduler::cancelLocked(std::vector<Item>& cancelledOut)
+{
+    std::uint64_t cancelled = 0;
+    for (Item& item : m_ordered)
+    {
+        m_ledger.removeFrame(item.admissionSequence);
+        if (item.waiter)
+        {
+            item.waiter->complete(false);
+        }
+        cancelledOut.push_back(std::move(item));
+        ++cancelled;
+    }
+    for (const std::string& key : m_latestOrder)
+    {
+        const auto pending = m_latest.find(key);
+        if (pending == m_latest.end())
+        {
+            continue;
+        }
+        m_ledger.removeFrame(pending->second.admissionSequence);
+        if (pending->second.waiter)
+        {
+            pending->second.waiter->complete(false);
+        }
+        cancelledOut.push_back(std::move(pending->second));
+        ++cancelled;
+    }
+    m_ordered.clear();
+    m_latest.clear();
+    m_latestOrder.clear();
+    m_oldEpochItems = 0;
+    m_stats.cancelled += cancelled;
+    updateQueueStatsLocked();
+    updateConfigStateLocked();
+}
+
+void PresentationScheduler::rearmLocked(std::vector<WakeClass>& wakes)
+{
+    if (m_shuttingDown || m_paused)
+    {
+        return;
+    }
+    const bool fifoReady = fifoEligibleLocked();
+    const bool latestReady = latestEligibleIndexLocked().has_value();
+    bool fifo = fifoReady && !m_fifoWakePosted;
+    bool latest = latestReady && !m_latestWakePosted;
+    if (fifo && latest)
+    {
+        if (m_preferLatestWake)
+        {
+            latest = false;
+            m_latestWakePosted = true;
+            wakes.push_back(WakeClass::Latest);
+        }
+        else
+        {
+            fifo = false;
+            m_fifoWakePosted = true;
+            wakes.push_back(WakeClass::Fifo);
+        }
+        return;
+    }
+    if (fifo)
+    {
+        m_fifoWakePosted = true;
+        wakes.push_back(WakeClass::Fifo);
+    }
+    if (latest)
+    {
+        m_latestWakePosted = true;
+        wakes.push_back(WakeClass::Latest);
+    }
+}
+
 PresentationScheduler::WorkerResult PresentationScheduler::submitWorker(
     GraphicsPresentationFrame&& frame,
     const Mode mode)
 {
-    if (mode == Mode::ExplicitLatest)
+    WorkerResult result;
+    result.submission.status = GraphicsSubmitStatus::ShuttingDown;
+    std::vector<WakeClass> wakes;
     {
-        std::optional<Item> replaced;
-        bool postWake = false;
+        Lock lock(*this);
+        do
         {
-            Lock lock(*this);
             if (!sourceRegisteredLocked(frame))
             {
-                return {false, kRejected, "source-not-registered", nullptr, std::nullopt};
+                ++m_stats.unregisteredSource;
+                result.outcome = kRejected;
+                result.reason = "source-not-registered";
+                break;
             }
+            const GraphicsDisplayQueuePolicy policy = policyForLocked(mode);
             if (m_shuttingDown)
             {
-                return {false, kRejected, "shutdown-or-no-application", nullptr, std::nullopt};
+                result.outcome = kRejected;
+                result.reason = policy == GraphicsDisplayQueuePolicy::LatestOnly
+                    ? "shutdown-or-no-application" : "ordered-shutdown-or-no-application";
+                break;
             }
 
+            result.submission.admittedAs = policy;
+            result.submission.configEpoch = m_configEpoch;
             ++m_stats.input;
+            GraphicsSourcePresentationStats& source = sourceStatsLocked(frame.sourceId);
+            ++source.input;
+
             if (!frame.isRouteCurrent())
             {
                 ++m_stats.staleDiscarded;
-                return {false, kStaleDiscarded, "route-invalidated-before-admission",
-                        nullptr, std::nullopt};
+                ++source.rejected;
+                result.submission.status = GraphicsSubmitStatus::Stale;
+                result.outcome = kStaleDiscarded;
+                result.reason = "route-invalidated-before-admission";
+                break;
+            }
+            if (mode == Mode::Configured && !frame.payload.isValid())
+            {
+                ++m_stats.invalidPayload;
+                ++source.rejected;
+                result.submission.status = GraphicsSubmitStatus::InvalidPayload;
+                result.outcome = kRejected;
+                result.reason = "invalid-payload";
+                break;
             }
 
-            const std::string sourceKey = frame.sourceId;
-            const auto pending = m_latest.find(sourceKey);
-            if (pending != m_latest.end())
+            const bool configured = mode == Mode::Configured;
+            const bool ledgerEnabled = mode != Mode::ExplicitLatest;
+            PresentationByteLedger::Storage storage;
+            std::uint64_t total = 0;
+            std::uint64_t delta = 0;
+            if (ledgerEnabled)
             {
-                // Replace in place: the source keeps its FIFO position, so a
-                // fast source cannot jump ahead of sources already waiting.
-                // Reuse the source's admission metadata instead of reading the
-                // clock again on every coalesced input.
-                ++m_stats.coalesced;
-                const std::uint64_t admissionSequence = pending->second.admissionSequence;
-                const auto admittedAt = pending->second.admittedAt;
-                replaced = std::move(pending->second);
-                pending->second.frame = std::move(frame);
-                pending->second.admissionSequence = admissionSequence;
-                pending->second.admittedAt = admittedAt;
+                storage = m_ledger.collect(frame.payload);
+                total = m_ledger.frameBytes(storage);
+                delta = m_ledger.distinctDelta(storage);
+                m_lastFrameBytes = total;
+            }
+            if (ledgerEnabled && total > m_configRequested.hardFrameCeiling)
+            {
+                ++m_stats.oversize;
+                ++source.rejected;
+                result.submission.status = GraphicsSubmitStatus::Oversize;
+                result.outcome = kRejected;
+                result.reason = "oversize";
+                break;
+            }
+
+            if (policy == GraphicsDisplayQueuePolicy::LatestOnly)
+            {
+                auto admission = admitLatestLocked(
+                    frame, frame.sourceId, policy, storage, total, delta, configured);
+                result.submission.status = admission.status;
+                result.submission.admissionSequence = admission.sequence;
+                if (admission.status == GraphicsSubmitStatus::Accepted
+                    || admission.status == GraphicsSubmitStatus::ReplacedPending)
+                {
+                    result.submission.configEpoch = m_configEpoch;
+                }
+                result.replaced = std::move(admission.replaced);
+                if (admission.status == GraphicsSubmitStatus::RejectedCapacity)
+                {
+                    ++m_stats.rejectedCapacity;
+                    ++source.rejected;
+                    result.outcome = kRejected;
+                    result.reason = "capacity";
+                }
+                else if (admission.status == GraphicsSubmitStatus::Oversize)
+                {
+                    ++m_stats.oversize;
+                    ++source.rejected;
+                    result.outcome = kRejected;
+                    result.reason = "oversize";
+                }
+                else if (!m_paused && !m_latestWakePosted)
+                {
+                    m_latestWakePosted = true;
+                    wakes.push_back(WakeClass::Latest);
+                }
+                break;
+            }
+
+            std::shared_ptr<GraphicsPresentationWaiter> waiter;
+            if (mode == Mode::ExplicitStrict)
+            {
+                waiter = std::make_shared<GraphicsPresentationWaiter>();
+            }
+            GraphicsSubmitStatus status = fifoStatusLocked(delta, total, ledgerEnabled);
+            if (status == GraphicsSubmitStatus::Oversize)
+            {
+                ++m_stats.oversize;
+                ++source.rejected;
+                result.submission.status = status;
+                result.outcome = kRejected;
+                result.reason = "oversize";
+                break;
+            }
+
+            bool admitted = false;
+            if (status == GraphicsSubmitStatus::Accepted && m_tickets.empty())
+            {
+                Item item = makeItemLocked(std::move(frame), waiter, policy, total);
+                result.submission.admissionSequence = item.admissionSequence;
+                result.submission.configEpoch = item.configEpoch;
+                if (waiter)
+                {
+                    m_activeWaiters.insert(waiter.get());
+                }
+                if (ledgerEnabled)
+                {
+                    m_ledger.addFrame(item.admissionSequence, std::move(storage));
+                }
+                m_ordered.push_back(std::move(item));
+                result.submission.status = GraphicsSubmitStatus::Accepted;
+                admitted = true;
             }
             else
             {
-                m_latest.emplace(sourceKey, makeItemLocked(std::move(frame), nullptr));
-                m_latestOrder.push_back(sourceKey);
+                const std::uint64_t ticket = ++m_nextTicket;
+                m_tickets.push_back(ticket);
+                const auto waitStart = std::chrono::steady_clock::now();
+                bool waited = true;
+                while (true)
+                {
+                    if (m_shuttingDown)
+                    {
+                        ++m_stats.cancelled;
+                        popTicketLocked(ticket);
+                        result.submission.status = GraphicsSubmitStatus::ShuttingDown;
+                        result.outcome = kCancelled;
+                        result.reason = "shutdown-during-ordered-wait";
+                        break;
+                    }
+                    if (!frame.isRouteCurrent())
+                    {
+                        ++m_stats.staleDiscarded;
+                        ++source.rejected;
+                        popTicketLocked(ticket);
+                        result.submission.status = GraphicsSubmitStatus::Stale;
+                        result.outcome = kStaleDiscarded;
+                        result.reason = "route-invalidated-during-ordered-wait";
+                        break;
+                    }
+
+                    const std::uint64_t currentDelta =
+                        ledgerEnabled ? m_ledger.distinctDelta(storage) : 0U;
+                    const GraphicsSubmitStatus currentStatus =
+                        fifoStatusLocked(currentDelta, total, ledgerEnabled);
+                    if (currentStatus == GraphicsSubmitStatus::Oversize)
+                    {
+                        ++m_stats.oversize;
+                        ++source.rejected;
+                        popTicketLocked(ticket);
+                        result.submission.status = GraphicsSubmitStatus::Oversize;
+                        result.outcome = kRejected;
+                        result.reason = "oversize";
+                        break;
+                    }
+                    if (!m_tickets.empty() && m_tickets.front() == ticket
+                        && currentStatus == GraphicsSubmitStatus::Accepted)
+                    {
+                        popTicketLocked(ticket);
+                        Item item = makeItemLocked(std::move(frame), waiter, policy, total);
+                        result.submission.admissionSequence = item.admissionSequence;
+                        result.submission.configEpoch = item.configEpoch;
+                        if (waiter)
+                        {
+                            m_activeWaiters.insert(waiter.get());
+                        }
+                        if (ledgerEnabled)
+                        {
+                            m_ledger.addFrame(item.admissionSequence, std::move(storage));
+                        }
+                        m_ordered.push_back(std::move(item));
+                        result.submission.status = GraphicsSubmitStatus::Accepted;
+                        admitted = true;
+                        break;
+                    }
+                    lock.waitFor(10ms);
+                }
+                if (waited)
+                {
+                    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - waitStart);
+                    noteAdmissionWaitLocked(elapsed);
+                    result.submission.admissionWait = elapsed;
+                }
             }
-            updateQueueStatsLocked();
-            if (!m_paused && !m_latestWakePosted)
+
+            if (admitted)
             {
-                m_latestWakePosted = true;
-                postWake = true;
+                updateQueueStatsLocked();
+                updateConfigStateLocked();
+                if (!m_paused && !m_fifoWakePosted)
+                {
+                    m_fifoWakePosted = true;
+                    wakes.push_back(WakeClass::Fifo);
+                }
+                result.waiter = waiter;
             }
-        }
-        if (postWake)
-        {
-            m_wake(WakeClass::Latest);
-        }
-
-        WorkerResult result;
-        result.admitted = true;
-        result.replaced = std::move(replaced);
-        return result;
+        } while (false);
     }
 
-    // Worker Ordered and worker Strict share the same bounded FIFO slot.
-    bool postWake = false;
-    std::shared_ptr<GraphicsPresentationWaiter> waiter;
+    for (const WakeClass cls : wakes)
     {
+        m_wake(cls);
+    }
+    if (result.waiter)
+    {
+        result.completed = result.waiter->wait();
         Lock lock(*this);
-        if (!sourceRegisteredLocked(frame))
-        {
-            return {false, kRejected, "source-not-registered", nullptr, std::nullopt};
-        }
-        if (m_shuttingDown)
-        {
-            return {false, kRejected, "ordered-shutdown-or-no-application",
-                    nullptr, std::nullopt};
-        }
-
-        ++m_stats.input;
-        while (!m_shuttingDown
-               && frame.isRouteCurrent()
-               && m_ordered.size() >= kFifoCapacity)
-        {
-            // Producer generations are lock-free. Periodic rechecking releases
-            // an Unload-blocked producer without a GUI callback.
-            lock.waitFor(10ms);
-        }
-        if (m_shuttingDown)
-        {
-            ++m_stats.cancelled;
-            return {false, kCancelled, "shutdown-during-ordered-wait",
-                    nullptr, std::nullopt};
-        }
-        if (!frame.isRouteCurrent())
-        {
-            ++m_stats.staleDiscarded;
-            return {false, kStaleDiscarded, "route-invalidated-during-ordered-wait",
-                    nullptr, std::nullopt};
-        }
-
-        if (mode == Mode::ExplicitStrict)
-        {
-            waiter = std::make_shared<GraphicsPresentationWaiter>();
-        }
-        m_ordered.push_back(makeItemLocked(std::move(frame), waiter));
-        if (waiter)
-        {
-            m_activeWaiters.insert(waiter.get());
-        }
-        updateQueueStatsLocked();
-        if (!m_paused && !m_orderedWakePosted)
-        {
-            m_orderedWakePosted = true;
-            postWake = true;
-        }
+        m_activeWaiters.erase(result.waiter.get());
     }
-    if (postWake)
-    {
-        m_wake(WakeClass::Fifo);
-    }
-    if (!waiter)
-    {
-        WorkerResult result;
-        result.admitted = true;
-        return result;
-    }
-
-    const bool presented = waiter->wait();
-    {
-        Lock lock(*this);
-        m_activeWaiters.erase(waiter.get());
-    }
-
-    WorkerResult result;
-    result.admitted = presented;
-    result.waiter = std::move(waiter);
     return result;
 }
 
@@ -227,158 +677,272 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
     GraphicsPresentationFrame&& frame,
     const Mode mode)
 {
-    if (mode == Mode::ExplicitLatest)
-    {
-        std::optional<Item> replaced;
-        bool postWake = false;
-        {
-            Lock lock(*this);
-            if (!sourceRegisteredLocked(frame))
-            {
-                return {false, kRejected, "source-not-registered", {}, std::nullopt, false, std::nullopt};
-            }
-            if (m_shuttingDown)
-            {
-                return {false, kRejected, "shutdown-or-no-application", {}, std::nullopt, false, std::nullopt};
-            }
-
-            ++m_stats.input;
-            if (!frame.isRouteCurrent())
-            {
-                ++m_stats.staleDiscarded;
-                return {false, kStaleDiscarded, "route-invalidated-before-admission",
-                        {}, std::nullopt, false, std::nullopt};
-            }
-
-            const std::string sourceKey = frame.sourceId;
-            const auto pending = m_latest.find(sourceKey);
-            if (pending != m_latest.end())
-            {
-                ++m_stats.coalesced;
-                const std::uint64_t admissionSequence = pending->second.admissionSequence;
-                const auto admittedAt = pending->second.admittedAt;
-                replaced = std::move(pending->second);
-                pending->second.frame = std::move(frame);
-                pending->second.admissionSequence = admissionSequence;
-                pending->second.admittedAt = admittedAt;
-            }
-            else
-            {
-                m_latest.emplace(sourceKey, makeItemLocked(std::move(frame), nullptr));
-                m_latestOrder.push_back(sourceKey);
-            }
-            updateQueueStatsLocked();
-            if (!m_paused && !m_latestWakePosted)
-            {
-                m_latestWakePosted = true;
-                postWake = true;
-            }
-        }
-        if (postWake)
-        {
-            m_wake(WakeClass::Latest);
-        }
-
-        GuiResult result;
-        result.admitted = true;
-        result.replaced = std::move(replaced);
-        return result;
-    }
-
-    if (mode == Mode::ExplicitStrict)
-    {
-        Lock lock(*this);
-        if (!sourceRegisteredLocked(frame))
-        {
-            return {false, kRejected, "source-not-registered", {}, std::nullopt, false, std::nullopt};
-        }
-        if (m_shuttingDown)
-        {
-            return {false, kRejected, "strict-shutdown", {}, std::nullopt, false, std::nullopt};
-        }
-
-        ++m_stats.input;
-        if (!frame.isRouteCurrent())
-        {
-            ++m_stats.staleDiscarded;
-            return {false, kStaleDiscarded, "strict-route-invalidated-before-admission",
-                    {}, std::nullopt, false, std::nullopt};
-        }
-
-        GuiResult result;
-        result.admitted = true;
-        result.applyNow.push_back(makeItemLocked(std::move(frame), nullptr));
-        return result;
-    }
-
-    std::vector<Item> applyNow;
-    std::optional<Item> strictClaim;
-    bool deferred = false;
+    GuiResult result;
+    result.submission.status = GraphicsSubmitStatus::ShuttingDown;
+    std::vector<WakeClass> wakes;
     bool notifyQueue = false;
     {
         Lock lock(*this);
-        if (!sourceRegisteredLocked(frame))
+        do
         {
-            return {false, kRejected, "source-not-registered", {}, std::nullopt, false, std::nullopt};
-        }
-        if (m_shuttingDown)
-        {
-            return {false, kRejected, "ordered-shutdown", {}, std::nullopt, false, std::nullopt};
-        }
-        if (!frame.isRouteCurrent())
-        {
-            ++m_stats.input;
-            ++m_stats.staleDiscarded;
-            return {false, kStaleDiscarded, "ordered-route-invalidated-before-admission",
-                    {}, std::nullopt, false, std::nullopt};
-        }
-
-        if (m_paused)
-        {
-            if (m_ordered.size() >= kFifoCapacity)
+            if (!sourceRegisteredLocked(frame))
             {
-                // A GUI caller cannot block for capacity or overwrite an admitted frame.
-                return {false, kRejected, "gui-ordered-slot-full",
-                        {}, std::nullopt, false, std::nullopt};
+                ++m_stats.unregisteredSource;
+                result.outcome = kRejected;
+                result.reason = "source-not-registered";
+                break;
             }
-            m_ordered.push_back(makeItemLocked(std::move(frame), nullptr));
-            deferred = true;
-        }
-        else if (!m_ordered.empty() && m_ordered.front().waiter)
-        {
-            // Claim the older Strict frame and reserve its successor in the same
-            // slot. Keep ingress paused through its analysis and paint.
-            strictClaim = std::move(m_ordered.front());
-            m_ordered.pop_front();
-            m_ordered.push_back(makeItemLocked(std::move(frame), nullptr));
-            m_paused = true;
-            m_preferLatestWake = true;
-            deferred = true;
-        }
-        else
-        {
-            // Take earlier non-Strict frames. The old wake event clears its flag.
+            const GraphicsDisplayQueuePolicy policy = policyForLocked(mode);
+            if (m_shuttingDown)
+            {
+                result.outcome = kRejected;
+                if (mode == Mode::ExplicitStrict)
+                {
+                    result.reason = "strict-shutdown";
+                }
+                else
+                {
+                    result.reason = policy == GraphicsDisplayQueuePolicy::LatestOnly
+                        ? "shutdown-or-no-application" : "ordered-shutdown";
+                }
+                break;
+            }
+
+            result.submission.admittedAs = policy;
+            result.submission.configEpoch = m_configEpoch;
+
+            // Preserve the existing GUI rule: a full paused slot rejects without
+            // counting an admitted input. Other GUI capacity rejections are
+            // still terminal submissions.
+            if (policy == GraphicsDisplayQueuePolicy::Ordered && m_paused
+                && m_ordered.size() >= m_configRequested.maxPendingFrames)
+            {
+                result.submission.status = GraphicsSubmitStatus::RejectedCapacity;
+                result.outcome = kRejected;
+                result.reason = "gui-ordered-slot-full";
+                break;
+            }
+
+            ++m_stats.input;
+            GraphicsSourcePresentationStats& source = sourceStatsLocked(frame.sourceId);
+            ++source.input;
+            if (!frame.isRouteCurrent())
+            {
+                ++m_stats.staleDiscarded;
+                ++source.rejected;
+                result.submission.status = GraphicsSubmitStatus::Stale;
+                result.outcome = kStaleDiscarded;
+                result.reason = "ordered-route-invalidated-before-admission";
+                break;
+            }
+            if (mode == Mode::Configured && !frame.payload.isValid())
+            {
+                ++m_stats.invalidPayload;
+                ++source.rejected;
+                result.submission.status = GraphicsSubmitStatus::InvalidPayload;
+                result.outcome = kRejected;
+                result.reason = "invalid-payload";
+                break;
+            }
+
+            const bool configured = mode == Mode::Configured;
+            const bool ledgerEnabled = mode != Mode::ExplicitLatest;
+            PresentationByteLedger::Storage storage;
+            std::uint64_t total = 0;
+            std::uint64_t delta = 0;
+            if (ledgerEnabled)
+            {
+                storage = m_ledger.collect(frame.payload);
+                total = m_ledger.frameBytes(storage);
+                delta = m_ledger.distinctDelta(storage);
+                m_lastFrameBytes = total;
+            }
+            if (ledgerEnabled && total > m_configRequested.hardFrameCeiling)
+            {
+                ++m_stats.oversize;
+                ++source.rejected;
+                result.submission.status = GraphicsSubmitStatus::Oversize;
+                result.outcome = kRejected;
+                result.reason = "oversize";
+                break;
+            }
+
+            if (policy == GraphicsDisplayQueuePolicy::LatestOnly)
+            {
+                auto admission = admitLatestLocked(
+                    frame, frame.sourceId, policy, storage, total, delta, configured);
+                result.submission.status = admission.status;
+                result.submission.admissionSequence = admission.sequence;
+                result.replaced = std::move(admission.replaced);
+                if (admission.status == GraphicsSubmitStatus::RejectedCapacity)
+                {
+                    ++m_stats.rejectedCapacity;
+                    ++source.rejected;
+                    result.outcome = kRejected;
+                    result.reason = "capacity";
+                }
+                else if (admission.status == GraphicsSubmitStatus::Oversize)
+                {
+                    ++m_stats.oversize;
+                    ++source.rejected;
+                    result.outcome = kRejected;
+                    result.reason = "oversize";
+                }
+                else if (!m_paused && !m_latestWakePosted)
+                {
+                    m_latestWakePosted = true;
+                    wakes.push_back(WakeClass::Latest);
+                }
+                break;
+            }
+
+            if (mode == Mode::ExplicitStrict)
+            {
+                if (ledgerEnabled && total > m_configRequested.maxPendingBytes
+                    && m_ledger.pendingBytes() > 0U)
+                {
+                    ++m_stats.oversize;
+                    ++source.rejected;
+                    result.submission.status = GraphicsSubmitStatus::Oversize;
+                    result.outcome = kRejected;
+                    result.reason = "oversize";
+                    break;
+                }
+                Item item = makeItemLocked(
+                    std::move(frame), nullptr, GraphicsDisplayQueuePolicy::Ordered, total);
+                if (ledgerEnabled)
+                {
+                    m_ledger.addDirectInFlight(item.admissionSequence, std::move(storage));
+                }
+                result.submission.admissionSequence = item.admissionSequence;
+                result.submission.status = GraphicsSubmitStatus::Accepted;
+                result.applyNow.push_back(std::move(item));
+                break;
+            }
+
+            // GUI Ordered.
+            if (ledgerEnabled && total > m_configRequested.maxPendingBytes
+                && m_ledger.pendingBytes() > 0U)
+            {
+                ++m_stats.oversize;
+                ++source.rejected;
+                result.submission.status = GraphicsSubmitStatus::Oversize;
+                result.outcome = kRejected;
+                result.reason = "oversize";
+                break;
+            }
+
+            if (m_paused)
+            {
+                if (ledgerEnabled && m_ledger.pendingBytes() + delta
+                    > m_configRequested.maxPendingBytes)
+                {
+                    ++m_stats.rejectedCapacity;
+                    ++source.rejected;
+                    result.submission.status = GraphicsSubmitStatus::RejectedCapacity;
+                    result.outcome = kRejected;
+                    result.reason = "capacity";
+                    break;
+                }
+                Item item = makeItemLocked(
+                    std::move(frame), nullptr, GraphicsDisplayQueuePolicy::Ordered, total);
+                if (ledgerEnabled)
+                {
+                    m_ledger.addFrame(item.admissionSequence, std::move(storage));
+                }
+                result.submission.admissionSequence = item.admissionSequence;
+                m_ordered.push_back(std::move(item));
+                result.submission.status = GraphicsSubmitStatus::Accepted;
+                result.deferred = true;
+                updateQueueStatsLocked();
+                updateConfigStateLocked();
+                notifyQueue = true;
+                break;
+            }
+
+            if (!m_tickets.empty())
+            {
+                ++m_stats.rejectedCapacity;
+                ++source.rejected;
+                result.submission.status = GraphicsSubmitStatus::RejectedCapacity;
+                result.outcome = kRejected;
+                result.reason = "earlier-worker-ticket";
+                break;
+            }
+
+            if (!m_ordered.empty() && m_ordered.front().waiter)
+            {
+                if (ledgerEnabled && total > m_configRequested.maxPendingBytes
+                    && m_ledger.pendingCount() > 1U)
+                {
+                    ++m_stats.oversize;
+                    ++source.rejected;
+                    result.submission.status = GraphicsSubmitStatus::Oversize;
+                    result.outcome = kRejected;
+                    result.reason = "oversize";
+                    break;
+                }
+                result.strictClaim = std::move(m_ordered.front());
+                m_ordered.pop_front();
+                m_ledger.markTaken(result.strictClaim->admissionSequence);
+                Item item = makeItemLocked(
+                    std::move(frame), nullptr, GraphicsDisplayQueuePolicy::Ordered, total);
+                if (ledgerEnabled)
+                {
+                    m_ledger.addFrame(item.admissionSequence, std::move(storage));
+                }
+                result.submission.admissionSequence = item.admissionSequence;
+                m_ordered.push_back(std::move(item));
+                m_paused = true;
+                m_preferLatestWake = true;
+                result.submission.status = GraphicsSubmitStatus::Accepted;
+                result.deferred = true;
+                updateQueueStatsLocked();
+                updateConfigStateLocked();
+                notifyQueue = true;
+                break;
+            }
+
+            if (m_ordered.size() >= m_configRequested.maxPendingFrames)
+            {
+                ++m_stats.rejectedCapacity;
+                ++source.rejected;
+                result.submission.status = GraphicsSubmitStatus::RejectedCapacity;
+                result.outcome = kRejected;
+                result.reason = "gui-ordered-slot-full";
+                break;
+            }
+
             while (!m_ordered.empty())
             {
-                applyNow.push_back(std::move(m_ordered.front()));
+                Item earlier = std::move(m_ordered.front());
                 m_ordered.pop_front();
+                m_ledger.markTaken(earlier.admissionSequence);
+                result.applyNow.push_back(std::move(earlier));
             }
-            applyNow.push_back(makeItemLocked(std::move(frame), nullptr));
-        }
-        ++m_stats.input;
-        updateQueueStatsLocked();
-        notifyQueue = true;
+            Item item = makeItemLocked(
+                std::move(frame), nullptr, GraphicsDisplayQueuePolicy::Ordered, total);
+            if (ledgerEnabled)
+            {
+                m_ledger.addDirectInFlight(item.admissionSequence, std::move(storage));
+            }
+            result.submission.admissionSequence = item.admissionSequence;
+            result.applyNow.push_back(std::move(item));
+            result.submission.status = GraphicsSubmitStatus::Accepted;
+            updateQueueStatsLocked();
+            updateConfigStateLocked();
+            notifyQueue = true;
+        } while (false);
     }
+
     if (notifyQueue)
     {
         m_queueChanged.notify_all();
     }
-
-    GuiResult result;
-    result.admitted = true;
-    result.applyNow = std::move(applyNow);
-    result.strictClaim = std::move(strictClaim);
-    result.deferred = deferred;
+    for (const WakeClass cls : wakes)
+    {
+        m_wake(cls);
+    }
     return result;
 }
 
@@ -390,31 +954,52 @@ std::optional<PresentationScheduler::Item> PresentationScheduler::take(const Wak
         Lock lock(*this);
         if (cls == WakeClass::Fifo)
         {
-            m_orderedWakePosted = false;
-            if (!m_shuttingDown && !m_paused && !m_ordered.empty())
+            m_fifoWakePosted = false;
+            if (!m_shuttingDown && !m_paused && fifoEligibleLocked())
             {
                 item = std::move(m_ordered.front());
                 m_ordered.pop_front();
                 m_preferLatestWake = true;
+                if (item->configEpoch < m_configEpoch && m_oldEpochItems > 0U)
+                {
+                    --m_oldEpochItems;
+                }
+                m_ledger.markTaken(item->admissionSequence);
+                updateQueueStatsLocked();
+                updateConfigStateLocked();
             }
         }
         else
         {
             m_latestWakePosted = false;
-            if (!m_shuttingDown && !m_paused && !m_latestOrder.empty())
+            if (!m_shuttingDown && !m_paused)
             {
-                const std::string key = std::move(m_latestOrder.front());
-                m_latestOrder.pop_front();
-                const auto pending = m_latest.find(key);
-                if (pending != m_latest.end())
+                const auto index = latestEligibleIndexLocked();
+                if (index.has_value())
                 {
-                    item = std::move(pending->second);
-                    m_latest.erase(pending);
+                    const std::string key = std::move(m_latestOrder[*index]);
+                    m_latestOrder.erase(m_latestOrder.begin()
+                        + static_cast<std::ptrdiff_t>(*index));
+                    const auto pending = m_latest.find(key);
+                    if (pending != m_latest.end())
+                    {
+                        item = std::move(pending->second);
+                        m_latest.erase(pending);
+                    }
                     m_preferLatestWake = false;
+                    if (item)
+                    {
+                        if (item->configEpoch < m_configEpoch && m_oldEpochItems > 0U)
+                        {
+                            --m_oldEpochItems;
+                        }
+                        m_ledger.markTaken(item->admissionSequence);
+                        updateQueueStatsLocked();
+                        updateConfigStateLocked();
+                    }
                 }
             }
         }
-        updateQueueStatsLocked();
         notifyQueue = !m_shuttingDown && !m_paused;
     }
     if (notifyQueue)
@@ -433,13 +1018,94 @@ void PresentationScheduler::setRegisteredSources(
         Lock lock(*this);
         cancelLocked(cancelled);
         m_registeredSources = std::move(ids);
-        updateQueueStatsLocked();
+        updateConfigStateLocked();
     }
     for (Item& item : cancelled)
     {
         cancelledOut.push_back(std::move(item));
     }
     m_queueChanged.notify_all();
+}
+
+bool PresentationScheduler::setConfig(const GraphicsPresentationConfig& config)
+{
+    if (!config.isValid())
+    {
+        return false;
+    }
+    std::vector<WakeClass> wakes;
+    {
+        Lock lock(*this);
+        if (m_shuttingDown)
+        {
+            return false;
+        }
+        m_configRequested = config;
+        ++m_configEpoch;
+        m_oldEpochItems = static_cast<std::uint64_t>(m_ordered.size() + m_latest.size());
+        updateConfigStateLocked();
+        if (m_configPending)
+        {
+            const bool orderedOld = std::any_of(
+                m_ordered.cbegin(), m_ordered.cend(),
+                [this](const Item& item) { return item.configEpoch < m_configEpoch; });
+            const bool latestOld = std::any_of(
+                m_latest.cbegin(), m_latest.cend(),
+                [this](const auto& entry) { return entry.second.configEpoch < m_configEpoch; });
+            if (config.policy == GraphicsDisplayQueuePolicy::LatestOnly && orderedOld)
+            {
+                m_configPendingReason = "ordered-drain";
+            }
+            else if (config.policy == GraphicsDisplayQueuePolicy::Ordered && latestOld)
+            {
+                m_configPendingReason = "latest-drain";
+            }
+            else
+            {
+                m_configPendingReason.clear();
+            }
+        }
+        else
+        {
+            m_configEffective = m_configRequested;
+            m_configPendingReason.clear();
+        }
+        rearmLocked(wakes);
+    }
+    m_queueChanged.notify_all();
+    for (const WakeClass cls : wakes)
+    {
+        m_wake(cls);
+    }
+    return true;
+}
+
+GraphicsPresentationConfigState PresentationScheduler::configState() const
+{
+    Lock lock(*this);
+    GraphicsPresentationConfigState state;
+    state.requested = m_configRequested;
+    state.effective = m_configEffective;
+    state.configEpoch = m_configEpoch;
+    state.pending = m_configPending;
+    state.pendingReason = m_configPendingReason;
+    state.lastFrameBytes = m_lastFrameBytes;
+    if (m_lastFrameBytes > 0U)
+    {
+        state.effectiveDepthForLastFrame = static_cast<std::uint32_t>(std::min<std::uint64_t>(
+            m_configRequested.maxPendingFrames,
+            m_configRequested.maxPendingBytes / m_lastFrameBytes));
+    }
+    const std::uint64_t maximum = (std::numeric_limits<std::uint64_t>::max)();
+    const std::uint64_t doubled = m_lastFrameBytes > maximum / 2U
+        ? maximum : m_lastFrameBytes * 2U;
+    state.worstCaseRetainedBytes = m_configRequested.maxPendingBytes > maximum - doubled
+        ? maximum : m_configRequested.maxPendingBytes + doubled;
+    state.worstCaseProducerLeases = m_configRequested.maxPendingFrames
+        + (m_configRequested.policy == GraphicsDisplayQueuePolicy::LatestOnly
+            ? m_configRequested.maxPendingFrames : 0U)
+        + 2U;
+    return state;
 }
 
 void PresentationScheduler::pause()
@@ -479,72 +1145,6 @@ void PresentationScheduler::rearm()
     }
 }
 
-void PresentationScheduler::rearmLocked(std::vector<WakeClass>& wakes)
-{
-    if (m_shuttingDown || m_paused)
-    {
-        return;
-    }
-    if (!m_ordered.empty() && !m_latest.empty()
-        && !m_orderedWakePosted && !m_latestWakePosted)
-    {
-        // Alternate admission classes so a continuously full FIFO cannot starve
-        // LatestOnly, and vice versa.
-        if (m_preferLatestWake)
-        {
-            m_latestWakePosted = true;
-            wakes.push_back(WakeClass::Latest);
-        }
-        else
-        {
-            m_orderedWakePosted = true;
-            wakes.push_back(WakeClass::Fifo);
-        }
-        return;
-    }
-    if (!m_ordered.empty() && !m_orderedWakePosted)
-    {
-        m_orderedWakePosted = true;
-        wakes.push_back(WakeClass::Fifo);
-    }
-    if (!m_latest.empty() && !m_latestWakePosted)
-    {
-        m_latestWakePosted = true;
-        wakes.push_back(WakeClass::Latest);
-    }
-}
-
-void PresentationScheduler::cancelLocked(std::vector<Item>& cancelledOut)
-{
-    std::uint64_t cancelled = 0;
-    for (Item& item : m_ordered)
-    {
-        if (item.waiter)
-        {
-            item.waiter->complete(false);
-        }
-        cancelledOut.push_back(std::move(item));
-        ++cancelled;
-    }
-    for (const std::string& key : m_latestOrder)
-    {
-        const auto pending = m_latest.find(key);
-        if (pending == m_latest.end())
-        {
-            continue;
-        }
-        // LatestOnly items never carry a waiter; Strict waiters stay in the FIFO
-        // or in m_activeWaiters after take().
-        cancelledOut.push_back(std::move(pending->second));
-        ++cancelled;
-    }
-    m_ordered.clear();
-    m_latest.clear();
-    m_latestOrder.clear();
-    m_stats.cancelled += cancelled;
-    updateQueueStatsLocked();
-}
-
 void PresentationScheduler::cancelAll(const char* /*reason*/, std::vector<Item>& cancelledOut)
 {
     std::vector<Item> cancelled;
@@ -577,6 +1177,12 @@ void PresentationScheduler::shutdown(std::vector<Item>& cancelledOut)
                 waiter->complete(false);
             }
         }
+        m_activeWaiters.clear();
+        m_tickets.clear();
+        m_ledger.releaseAll();
+        m_configPending = false;
+        m_configEffective = m_configRequested;
+        m_configPendingReason.clear();
     }
     for (Item& item : cancelled)
     {
@@ -588,13 +1194,51 @@ void PresentationScheduler::shutdown(std::vector<Item>& cancelledOut)
 GraphicsPresentationStats PresentationScheduler::stats() const
 {
     Lock lock(*this);
-    return m_stats;
+    GraphicsPresentationStats result = m_stats;
+    result.pendingBytes = m_ledger.pendingBytes();
+    result.peakPendingBytes = m_ledger.peakPendingBytes();
+    result.retainedBytes = m_ledger.retainedBytes();
+    result.peakRetainedBytes = m_ledger.peakRetainedBytes();
+    result.oldestPendingAgeNs = oldestPendingAgeLocked();
+    result.perSource = m_perSource;
+    return result;
+}
+
+std::uint64_t PresentationScheduler::oldestPendingAgeLocked() const
+{
+    std::chrono::steady_clock::time_point oldest{};
+    bool found = false;
+    const auto consider = [&](const Item& item)
+    {
+        if (!found || item.admittedAt < oldest)
+        {
+            oldest = item.admittedAt;
+            found = true;
+        }
+    };
+    for (const Item& item : m_ordered)
+    {
+        consider(item);
+    }
+    for (const auto& entry : m_latest)
+    {
+        consider(entry.second);
+    }
+    if (!found)
+    {
+        return 0U;
+    }
+    const auto age = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - oldest);
+    return age.count() < 0 ? 0U : static_cast<std::uint64_t>(age.count());
 }
 
 void PresentationScheduler::resetStats()
 {
     Lock lock(*this);
     m_stats = {};
+    m_perSource.clear();
+    m_ledger.resetPeaks();
     updateQueueStatsLocked();
 }
 
@@ -634,10 +1278,78 @@ void PresentationScheduler::recordCancelled()
     ++m_stats.cancelled;
 }
 
+void PresentationScheduler::markApplied(const Item& item)
+{
+    markApplied(item.admissionSequence, item.sourceId);
+}
+
+void PresentationScheduler::markApplied(
+    const std::uint64_t admissionSequence, const std::string& sourceId)
+{
+    Lock lock(*this);
+    if (admissionSequence == 0U)
+    {
+        return;
+    }
+    m_ledger.markApplied(admissionSequence);
+    GraphicsSourcePresentationStats& source = sourceStatsLocked(sourceId);
+    ++source.presented;
+}
+
+void PresentationScheduler::releaseInFlight(const Item& item)
+{
+    releaseInFlight(item.admissionSequence);
+}
+
+void PresentationScheduler::releaseInFlight(const std::uint64_t admissionSequence)
+{
+    Lock lock(*this);
+    if (admissionSequence != 0U)
+    {
+        m_ledger.releaseInFlight(admissionSequence);
+    }
+}
+
+void PresentationScheduler::markAppliedDirect(const Item& item)
+{
+    Lock lock(*this);
+    if (item.admissionSequence == 0U)
+    {
+        return;
+    }
+    m_ledger.markAppliedDirect(item.admissionSequence, item.frame.payload);
+    GraphicsSourcePresentationStats& source = sourceStatsLocked(item.sourceId);
+    ++source.presented;
+}
+
+void PresentationScheduler::releaseCurrent()
+{
+    Lock lock(*this);
+    m_ledger.releaseCurrent();
+}
+
+void PresentationScheduler::retainAnalysis(const GraphicsFrame& frame)
+{
+    Lock lock(*this);
+    m_ledger.retainAnalysis(frame);
+}
+
+void PresentationScheduler::releaseAnalysis(const GraphicsFrame& frame)
+{
+    Lock lock(*this);
+    m_ledger.releaseAnalysis(frame);
+}
+
 #ifdef GRAPHICSENGINE_TESTING
 bool PresentationScheduler::lockHeldByCurrentThread() const
 {
     return m_lockOwner.load(std::memory_order_relaxed) == std::this_thread::get_id();
+}
+
+std::size_t PresentationScheduler::waitingTicketCount() const
+{
+    Lock lock(*this);
+    return m_tickets.size();
 }
 #endif
 

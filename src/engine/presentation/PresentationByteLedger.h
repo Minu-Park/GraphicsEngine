@@ -1,0 +1,155 @@
+#pragma once
+
+/**
+ * @file PresentationByteLedger.h
+ * @brief Internal distinct-storage accounting for presentation admission.
+ *
+ * The ledger tracks shared image storage by owner identity and vector-backed
+ * Range/PointCloud/Surface buffers by their data address. Pending, in-flight,
+ * current and Live-analysis retention are separate categories so the scheduler
+ * can enforce a soft byte cap without counting the same buffer twice.
+ *
+ * `collect()` enumerates one frame once; admission then reuses the returned
+ * `Storage` for the byte total, the distinct delta and the queue transition.
+ * This keeps the hot ingress path to one storage walk per submission.
+ *
+ * This class is internal. It is not installed and is not part of the public
+ * API. It is used under the PresentationScheduler mutex.
+ */
+
+#include "engine/GraphicsFrame.h"
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+namespace graphics::presentation
+{
+class PresentationByteLedger final
+{
+public:
+    /** One frame's distinct storage identities, collected once at admission. */
+    class Storage final
+    {
+    public:
+        Storage() = default;
+        ~Storage() = default;
+        Storage(Storage&&) noexcept = default;
+        Storage& operator=(Storage&&) noexcept = default;
+        Storage(const Storage&) = delete;
+        Storage& operator=(const Storage&) = delete;
+
+    private:
+        friend class PresentationByteLedger;
+        struct Ref
+        {
+            std::weak_ptr<const void> owner;
+            std::uint64_t bytes = 0;
+            /** Non-null for a synthesized vector-buffer owner. */
+            const void* syntheticKey = nullptr;
+        };
+        std::vector<Ref> refs;
+    };
+
+    PresentationByteLedger() = default;
+    ~PresentationByteLedger();
+
+    PresentationByteLedger(const PresentationByteLedger&) = delete;
+    PresentationByteLedger& operator=(const PresentationByteLedger&) = delete;
+
+    /** Enumerates one frame's distinct storage once. */
+    [[nodiscard]] Storage collect(const GraphicsFrame& frame);
+    /** Total distinct storage bytes inside one collected frame. */
+    [[nodiscard]] std::uint64_t frameBytes(const Storage& storage) const;
+    /** Bytes this frame would add to the current pending set. */
+    [[nodiscard]] std::uint64_t distinctDelta(const Storage& storage) const;
+    /** Resulting pending bytes if the frame at `oldSequence` is replaced. */
+    [[nodiscard]] std::uint64_t distinctAfterReplace(
+        std::uint64_t oldSequence, const Storage& storage) const;
+
+    /** Adds one pending frame. Replaces an existing sequence atomically. */
+    void addFrame(std::uint64_t sequence, Storage&& storage);
+    /** Replaces the pending storage of one sequence with a new frame. */
+    void replaceFrame(std::uint64_t sequence, Storage&& storage);
+    /** Adds a direct GUI apply as in-flight without entering the pending set. */
+    void addDirectInFlight(std::uint64_t sequence, Storage&& storage);
+    /** Removes one pending frame (cancel or rejection cleanup). */
+    void removeFrame(std::uint64_t sequence);
+
+    /** Moves one pending frame to the in-flight set (the GUI is applying it). */
+    void markTaken(std::uint64_t sequence);
+    /** Releases one in-flight frame without making it current. */
+    void releaseInFlight(std::uint64_t sequence);
+    /** Moves one in-flight frame to current and releases the previous current. */
+    void markApplied(std::uint64_t sequence);
+    /** Records a GUI-direct application that never entered pending. */
+    void markAppliedDirect(std::uint64_t sequence, const GraphicsFrame& frame);
+    /** Releases the current applied frame. */
+    void releaseCurrent();
+
+    /** Retains one frame for Live analysis; counted only in retainedBytes. */
+    void retainAnalysis(const GraphicsFrame& frame);
+    /** Releases one Live-analysis retention. */
+    void releaseAnalysis(const GraphicsFrame& frame);
+
+    [[nodiscard]] std::uint64_t pendingBytes() const noexcept { return m_pendingBytes; }
+    [[nodiscard]] std::uint64_t retainedBytes() const noexcept { return m_retainedBytes; }
+    [[nodiscard]] std::uint64_t pendingCount() const noexcept
+    {
+        return static_cast<std::uint64_t>(m_pendingFrames.size());
+    }
+    [[nodiscard]] std::uint64_t inFlightCount() const noexcept
+    {
+        return static_cast<std::uint64_t>(m_inFlightFrames.size());
+    }
+    [[nodiscard]] std::uint64_t peakPendingBytes() const noexcept { return m_peakPendingBytes; }
+    [[nodiscard]] std::uint64_t peakRetainedBytes() const noexcept { return m_peakRetainedBytes; }
+
+    void resetPeaks() noexcept;
+    /** Drops all accounting. Used by shutdown after queues are drained. */
+    void releaseAll();
+
+private:
+    using Owner = std::weak_ptr<const void>;
+    using OwnerLess = std::owner_less<Owner>;
+    struct Entry
+    {
+        std::uint64_t bytes = 0;
+        std::uint32_t pending = 0;
+        std::uint32_t inFlight = 0;
+        std::uint32_t current = 0;
+        std::uint32_t analysis = 0;
+        /** Non-null for a synthesized vector-buffer owner. */
+        const void* syntheticKey = nullptr;
+
+        [[nodiscard]] std::uint32_t refs() const noexcept
+        {
+            return pending + inFlight + current + analysis;
+        }
+        [[nodiscard]] std::uint32_t retainedRefs() const noexcept
+        {
+            return current + analysis;
+        }
+    };
+
+    [[nodiscard]] std::shared_ptr<const void>& syntheticOwner(const void* key);
+    void appendVectorRef(Storage& storage, const void* data, std::uint64_t bytes);
+    void addPendingRefs(const Storage& storage);
+    void releasePendingRefs(const Storage& storage);
+    void releaseInFlightRefs(const Storage& storage);
+    void eraseEntryIfUnused(Owner owner);
+    void updatePeaks() noexcept;
+
+    std::map<Owner, Entry, OwnerLess> m_entries;
+    std::unordered_map<const void*, std::shared_ptr<const void>> m_syntheticOwners;
+    std::unordered_map<std::uint64_t, Storage> m_pendingFrames;
+    std::unordered_map<std::uint64_t, Storage> m_inFlightFrames;
+    Storage m_current;
+    std::uint64_t m_pendingBytes = 0;
+    std::uint64_t m_retainedBytes = 0;
+    std::uint64_t m_peakPendingBytes = 0;
+    std::uint64_t m_peakRetainedBytes = 0;
+};
+}

@@ -1632,7 +1632,7 @@ bool GraphicsEngine::submitPresentation(
     if (!workerCall)
     {
         auto result = m_presentationScheduler->submitGui(std::move(frame), mode);
-        if (!result.admitted)
+        if (!result.submission.admitted())
         {
             logPresentationDrop(frame, result.outcome, result.reason);
             return false;
@@ -1645,7 +1645,8 @@ bool GraphicsEngine::submitPresentation(
         if (result.strictClaim)
         {
             applyPresentation(std::move(result.strictClaim->frame),
-                              result.strictClaim->waiter);
+                              result.strictClaim->waiter, true,
+                              result.strictClaim->admissionSequence);
             if (!m_livePresentationWork)
             {
                 // Hidden, invalid or stale Strict input finishes without arming a paint.
@@ -1654,7 +1655,8 @@ bool GraphicsEngine::submitPresentation(
         }
         for (auto& item : result.applyNow)
         {
-            applyPresentation(std::move(item.frame), item.waiter, false);
+            applyPresentation(std::move(item.frame), item.waiter, false,
+                              item.admissionSequence);
         }
         return true;
     }
@@ -1678,7 +1680,7 @@ bool GraphicsEngine::submitPresentation(
         logPresentationDrop(result.replaced->frame, "coalesced",
                             "latest-only-replaced-by-newer-frame");
     }
-    return result.admitted;
+    return result.submission.admitted() && result.completed;
 }
 
 void GraphicsEngine::beginPresentationShutdown()
@@ -1877,7 +1879,8 @@ QVector<GraphicsEngine::LiveCalculation> GraphicsEngine::liveCalculationsForFram
 }
 
 bool GraphicsEngine::startLivePresentation(GraphicsPresentationFrame& frame,
-    const std::shared_ptr<GraphicsPresentationWaiter>& waiter)
+    const std::shared_ptr<GraphicsPresentationWaiter>& waiter,
+    const std::uint64_t admissionSequence)
 {
     if (!isVisible() || !frame.payload.isValid() || m_livePresentationWork) return false;
     const bool hasLiveAnalysis = !liveCalculationsForFrame(frame, frame.payload).isEmpty();
@@ -1886,11 +1889,14 @@ bool GraphicsEngine::startLivePresentation(GraphicsPresentationFrame& frame,
     work.root = std::make_shared<GraphicsFrame>(std::move(frame.payload));
     work.frame = std::move(frame);
     work.waiter = waiter;
+    work.admissionSequence = admissionSequence;
+    work.sourceId = work.frame.sourceId;
     work.hadLiveAnalysis = hasLiveAnalysis;
     work.epoch = m_livePresentationEpoch;
     work.serial = ++m_livePresentationSerial;
     work.diagnosticEpoch = m_diagnosticsEnabled ? m_diagnosticEpoch : 0;
     work.elapsed.start();
+    m_presentationScheduler->retainAnalysis(*work.root);
     {
         std::lock_guard<std::mutex> lock(m_ingressMutex);
         work.ingressGeneration = m_presentationGeneration;
@@ -1959,6 +1965,7 @@ void GraphicsEngine::finishLivePresentationCalculation(QVector<LiveCalculation> 
     cancelled = cancelled || work.epoch != m_livePresentationEpoch;
     if (cancelled || !work.frame.isRouteCurrent() || !isVisible())
     {
+        m_presentationScheduler->releaseAnalysis(*work.root);
         work.frame.payload = std::move(*work.root);
         if (cancelled) m_presentationScheduler->recordCancelled();
         else if (!work.frame.isRouteCurrent()) m_presentationScheduler->recordStaleDiscarded();
@@ -1966,6 +1973,7 @@ void GraphicsEngine::finishLivePresentationCalculation(QVector<LiveCalculation> 
         logPresentationDrop(work.frame, cancelled ? "cancelled" : (!work.frame.isRouteCurrent() ? "stale-discarded" : "skipped"),
                             "live-presentation-invalidated-before-commit");
         work.applied = true; // The terminal outcome is already recorded.
+        m_presentationScheduler->releaseInFlight(work.admissionSequence);
         const bool accepted = !cancelled && work.frame.isRouteCurrent();
         const auto serial = work.serial;
         auto onSkipped = std::exchange(work.frame.onApplied, {});
@@ -1981,6 +1989,7 @@ void GraphicsEngine::finishLivePresentationCalculation(QVector<LiveCalculation> 
         return;
     }
 
+    m_presentationScheduler->releaseAnalysis(*work.root);
     work.frame.payload = std::move(*work.root);
     // A moved-from std::function may remain callable; the paired commit owns this hook.
     auto onApplied = std::exchange(work.frame.onApplied, {});
@@ -2007,6 +2016,14 @@ void GraphicsEngine::finishLivePresentationCalculation(QVector<LiveCalculation> 
         }
     }
     refreshLiveAnalysisAvailability();
+    if (applied)
+    {
+        m_presentationScheduler->markApplied(work.admissionSequence, work.sourceId);
+    }
+    else
+    {
+        m_presentationScheduler->releaseInFlight(work.admissionSequence);
+    }
     m_presentationScheduler->recordApplied(applied);
     work.applied = true;
     // Side outputs observe the paired image/analysis commit, before Strict completion.
@@ -2062,12 +2079,14 @@ void GraphicsEngine::finishLivePresentation(const bool accepted)
 
 void GraphicsEngine::applyPresentation(
     GraphicsPresentationFrame&& frame,
-    const std::shared_ptr<GraphicsPresentationWaiter>& waiter, const bool allowAsync)
+    const std::shared_ptr<GraphicsPresentationWaiter>& waiter, const bool allowAsync,
+    const std::uint64_t admissionSequence)
 {
     if (!frame.isRouteCurrent())
     {
         logPresentationDrop(frame, "stale-discarded", "route-invalidated-before-gui-application");
         m_presentationScheduler->recordStaleDiscarded();
+        m_presentationScheduler->releaseInFlight(admissionSequence);
         if (waiter)
         {
             waiter->complete(false);
@@ -2075,9 +2094,18 @@ void GraphicsEngine::applyPresentation(
         return;
     }
 
-    if (allowAsync && startLivePresentation(frame, waiter)) return;
+    if (allowAsync && startLivePresentation(frame, waiter, admissionSequence)) return;
 
+    const std::string sourceId = frame.sourceId;
     const bool applied = applyPresentationPayload(std::move(frame));
+    if (applied)
+    {
+        m_presentationScheduler->markApplied(admissionSequence, sourceId);
+    }
+    else
+    {
+        m_presentationScheduler->releaseInFlight(admissionSequence);
+    }
     m_presentationScheduler->recordApplied(applied);
     if (!waiter)
     {
@@ -2107,7 +2135,8 @@ bool GraphicsEngine::event(QEvent* event)
         auto pending = m_presentationScheduler->take(Scheduler::WakeClass::Fifo);
         if (pending)
         {
-            applyPresentation(std::move(pending->frame), pending->waiter);
+            applyPresentation(std::move(pending->frame), pending->waiter, true,
+                              pending->admissionSequence);
         }
         m_presentationScheduler->rearm();
         return true;
@@ -2118,7 +2147,8 @@ bool GraphicsEngine::event(QEvent* event)
         auto pending = m_presentationScheduler->take(Scheduler::WakeClass::Latest);
         if (pending)
         {
-            applyPresentation(std::move(pending->frame));
+            applyPresentation(std::move(pending->frame), nullptr, true,
+                              pending->admissionSequence);
         }
         m_presentationScheduler->rearm();
         return true;
@@ -2227,6 +2257,7 @@ void GraphicsEngine::clearData()
     {
         std::lock_guard<std::mutex> lock(m_ingressMutex);
         m_presentationScheduler->cancelAll("gui-clear", cancelled);
+        m_presentationScheduler->releaseCurrent();
         ++m_presentationGeneration;
     }
     for (const auto& item : cancelled)

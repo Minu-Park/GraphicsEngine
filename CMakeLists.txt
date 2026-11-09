@@ -34,6 +34,7 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/engine/GraphicsFrameStorage.h
     src/engine/GraphicsFrameAdapter.h
     src/engine/GraphicsPresentation.h
+    src/engine/GraphicsPresentationConfig.h
     src/graphics/data/GraphicsData.h
     src/graphics/data/MeasurementField.h
     src/graphics/data/GraphicsRainbowRange.h
@@ -185,8 +186,11 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsFrame.h
     src/engine/GraphicsFrameAdapter.h
     src/engine/GraphicsPresentation.h
+    src/engine/GraphicsPresentationConfig.h
     src/engine/presentation/PresentationScheduler.cpp
     src/engine/presentation/PresentationScheduler.h
+    src/engine/presentation/PresentationByteLedger.cpp
+    src/engine/presentation/PresentationByteLedger.h
     src/engine/GraphicsSceneTypes.h
     src/engine/VtkOutputRouting.cpp
     src/engine/VtkOutputRouting.h
@@ -530,8 +534,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_compile_definitions(GraphicsEnginePresentationSchedulerTests
-        PRIVATE GRAPHICSENGINE_TESTING)
+    target_compile_definitions(GraphicsEnginePresentationSchedulerTests PRIVATE GRAPHICSENGINE_TESTING)
     target_link_libraries(
         GraphicsEnginePresentationSchedulerTests
         PRIVATE

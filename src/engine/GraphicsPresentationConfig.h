@@ -1,0 +1,102 @@
+#pragma once
+
+/**
+ * @file GraphicsPresentationConfig.h
+ * @brief Public presentation capacity configuration and submission result types.
+ *
+ * These types describe the bounded ingress contract without depending on
+ * DeviceSession, processing nodes, or device SDKs. GraphicsEngine exposes the
+ * configuration in a later work package; the scheduler already uses it
+ * internally.
+ */
+
+#include <chrono>
+#include <cstdint>
+#include <string>
+
+/** Queue policy selected by a presentation configuration. */
+enum class GraphicsDisplayQueuePolicy
+{
+    LatestOnly,
+    Ordered
+};
+
+/** Bounded presentation ingress limits. */
+struct GraphicsPresentationConfig
+{
+    GraphicsDisplayQueuePolicy policy = GraphicsDisplayQueuePolicy::LatestOnly;
+    /** Pending FIFO depth; 1..10. */
+    std::uint32_t maxPendingFrames = 2;
+    /** Soft pending-byte cap; 64 MiB..16 GiB. */
+    std::uint64_t maxPendingBytes = 1ull << 30;
+    /** Hard per-frame ceiling; at least maxPendingBytes. */
+    std::uint64_t hardFrameCeiling = 2ull << 30;
+
+    [[nodiscard]] bool isValid() const noexcept
+    {
+        return maxPendingFrames >= 1U && maxPendingFrames <= 10U
+            && maxPendingBytes >= (64ull << 20)
+            && maxPendingBytes <= (16ull << 30)
+            && hardFrameCeiling >= maxPendingBytes;
+    }
+
+    [[nodiscard]] bool operator==(const GraphicsPresentationConfig& other) const noexcept
+    {
+        return policy == other.policy
+            && maxPendingFrames == other.maxPendingFrames
+            && maxPendingBytes == other.maxPendingBytes
+            && hardFrameCeiling == other.hardFrameCeiling;
+    }
+
+    [[nodiscard]] bool operator!=(const GraphicsPresentationConfig& other) const noexcept
+    {
+        return !(*this == other);
+    }
+};
+
+/** Terminal or admission status for one presentation submission. */
+enum class GraphicsSubmitStatus
+{
+    Accepted,
+    ReplacedPending,
+    RejectedCapacity,
+    Oversize,
+    UnregisteredSource,
+    Stale,
+    InvalidPayload,
+    ShuttingDown
+};
+
+/** Result of one scheduler submission. */
+struct GraphicsSubmitResult
+{
+    GraphicsSubmitStatus status = GraphicsSubmitStatus::ShuttingDown;
+    GraphicsDisplayQueuePolicy admittedAs = GraphicsDisplayQueuePolicy::LatestOnly;
+    std::uint64_t configEpoch = 0;
+    std::uint64_t admissionSequence = 0;
+    std::chrono::nanoseconds admissionWait{0};
+
+    [[nodiscard]] bool admitted() const noexcept
+    {
+        return status == GraphicsSubmitStatus::Accepted
+            || status == GraphicsSubmitStatus::ReplacedPending;
+    }
+};
+
+/** Readback of the requested and currently effective ingress configuration. */
+struct GraphicsPresentationConfigState
+{
+    GraphicsPresentationConfig requested;
+    GraphicsPresentationConfig effective;
+    std::uint64_t configEpoch = 0;
+    bool pending = false;
+    /** "ordered-drain" or "latest-drain" while a policy barrier is pending. */
+    std::string pendingReason;
+    std::uint64_t lastFrameBytes = 0;
+    /** min(maxPendingFrames, maxPendingBytes / lastFrameBytes), 0 for no frame. */
+    std::uint32_t effectiveDepthForLastFrame = 0;
+    /** maxPendingBytes + 2 * lastFrameBytes. */
+    std::uint64_t worstCaseRetainedBytes = 0;
+    /** Pending cap plus per-source latest slots plus two producer leases. */
+    std::uint32_t worstCaseProducerLeases = 0;
+};
