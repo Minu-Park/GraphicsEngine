@@ -617,6 +617,19 @@ GraphicsEngine::~GraphicsEngine()
     m_livePresentationResumeTimer->stop();
     disconnect(&m_liveAnalysisWatcher, nullptr, this, nullptr);
     m_liveAnalysisPool.waitForDone();
+    if (m_livePresentationWork)
+    {
+        // The finished callback is disconnected, so no paired commit will run.
+        // Release the Live retention explicitly before the scheduler and its
+        // byte ledger are destroyed. The normal GUI shutdown path already
+        // cleared it through releaseAll(); this also covers teardown that
+        // skipped that path.
+        if (m_livePresentationWork->root)
+        {
+            m_presentationScheduler->releaseAnalysis(*m_livePresentationWork->root);
+        }
+        m_livePresentationWork.reset();
+    }
     m_liveAnalysisBindings.clear();
 }
 

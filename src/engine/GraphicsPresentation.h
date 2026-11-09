@@ -139,11 +139,15 @@ struct GraphicsPresentationStats
     std::uint64_t admissionWaitCount = 0;
     std::uint64_t admissionWaitTotalNs = 0;
     std::uint64_t admissionWaitMaxNs = 0;
+    /** Pending slots; storage already in flight or retained is not counted again. */
     std::uint64_t pendingBytes = 0;
     std::uint64_t peakPendingBytes = 0;
     /** Peak pending bytes observed while a LatestOnly slot is replaced. */
     std::uint64_t peakTransientPendingBytes = 0;
-    /** Current applied frame plus Live-analysis retention. */
+    /**
+     * Current applied frame plus Live-analysis retention. Storage that is only
+     * in flight is in neither this total nor pendingBytes.
+     */
     std::uint64_t retainedBytes = 0;
     std::uint64_t peakRetainedBytes = 0;
     std::uint64_t oldestPendingAgeNs = 0;

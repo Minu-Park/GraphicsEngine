@@ -302,6 +302,7 @@ private slots:
     void deferredGuiOrderedCancelsSafely();
     void liveAdaptivePresentationKeepsUiResponsive();
     void livePresentationCancellationAndStrictCompletion();
+    void destructionDuringLiveAnalysisReleasesRetention();
     void livePresentationKeepsNamedSourcesIndependent();
     void livePresentationKeepsMixedSourcesIndependent();
     void liveAnalysisCoalescesLatestFrame_data();
@@ -813,6 +814,42 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndStrictCompl
     closing = nullptr;
     QTRY_VERIFY(closingDone.load());
     QVERIFY(!closingAccepted.load());
+}
+
+
+void GraphicsEngineFrameRoutingTests::destructionDuringLiveAnalysisReleasesRetention()
+{
+    auto* engine = new GraphicsEngine;
+    engine->resize(640, 480);
+    engine->show();
+    QImage pixels(32, 32, QImage::Format_Grayscale8);
+    pixels.fill(10);
+    GraphicsFrame root;
+    root.addImage("image", graphicsImageFromQImage(pixels));
+    engine->setFrame(root);
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Histogram;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.width = request.region.height = 32;
+    request.region.center = QPointF(15.5, 15.5);
+    engine->showAnalysisFromRequest(request);
+    QTRY_COMPARE(engine->m_liveAnalysisBindings.size(), 1);
+    engine->handleLivePlotModeRequested(engine->m_liveAnalysisBindings.front().plot, true);
+
+    // Deterministically keep the Live job queued so the engine is destroyed
+    // while startLivePresentation still owns an analysis retention.
+    engine->m_liveAnalysisPool.setMaxThreadCount(1);
+    auto blocker = QtConcurrent::run(&engine->m_liveAnalysisPool, [] { QThread::msleep(300); });
+    GraphicsPresentationFrame input;
+    input.payload = root;
+    input.payload.metadata.frameIndex = 1U;
+    QVERIFY(engine->submitPresentation(std::move(input), GraphicsPresentationPolicy::LatestOnly));
+    QTRY_VERIFY(engine->m_livePresentationWork.has_value());
+
+    // The ledger destructor assertion and scheduler teardown must not fire
+    // with the retention left behind; the process aborts here if they do.
+    delete engine;
+    QTest::qWait(20);
 }
 
 void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndependent()
