@@ -206,6 +206,8 @@ public:
     bool lockHeldByCurrentThread() const;
     /** Test-only count of FIFO waiters holding a ticket. */
     std::size_t waitingTicketCount() const;
+    /** Test-only count of live synthetic vector storage tokens. */
+    std::size_t syntheticOwnerCount() const;
 #endif
 
 private:

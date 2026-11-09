@@ -194,6 +194,8 @@ private slots:
     void invalidPayloadRejectedNoSlot();
     void vectorAddressReuseCountsNewStorage();
     void latestReplaceSharedCurrentRejected();
+    void analysisRetainReleaseBalances();
+    void rejectedVectorFramesDoNotRetainOwners();
 };
 
 void PresentationSchedulerTests::parityOrderedWorkerCapacityOne()
@@ -1684,6 +1686,58 @@ void PresentationSchedulerTests::latestReplaceSharedCurrentRejected()
     QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::RejectedCapacity);
     QCOMPARE(scheduler.stats().pendingBytes, 60U * kMiB);
     QCOMPARE(scheduler.stats().coalesced, std::uint64_t(0U));
+}
+
+
+void PresentationSchedulerTests::analysisRetainReleaseBalances()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    GraphicsFrame frame;
+    RangeFrame range;
+    range.width = 1024;
+    range.height = 1024;
+    range.zValues.assign(1024U * 1024U, 1.0F);
+    frame.addRange("range", std::move(range), "Range");
+
+    const auto before = scheduler.stats().retainedBytes;
+    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(0U));
+    scheduler.retainAnalysis(frame);
+    QVERIFY(scheduler.stats().retainedBytes > before);
+    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(1U));
+    scheduler.retainAnalysis(frame);
+    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(1U));
+    scheduler.releaseAnalysis(frame);
+    QVERIFY(scheduler.stats().retainedBytes > before);
+    scheduler.releaseAnalysis(frame);
+    QCOMPARE(scheduler.stats().retainedBytes, before);
+    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(0U));
+}
+
+void PresentationSchedulerTests::rejectedVectorFramesDoNotRetainOwners()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64, 64)));
+
+    RangeFrame range;
+    range.width = 4096;
+    range.height = 4100;
+    range.zValues.assign(static_cast<std::size_t>(range.width) * range.height, 1.0F);
+    GraphicsPresentationFrame frame;
+    frame.payload.addRange("range", std::move(range), "Range");
+    frame.payload.metadata.frameIndex = 1U;
+
+    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(0U));
+    for (int index = 0; index < 20; ++index)
+    {
+        const auto rejected = scheduler.submitWorker(std::move(frame),
+            PresentationScheduler::Mode::Configured);
+        QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::Oversize);
+        QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(0U));
+    }
+    QCOMPARE(scheduler.stats().pendingBytes, std::uint64_t(0U));
+    QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
 }
 
 }

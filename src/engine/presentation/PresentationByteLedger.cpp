@@ -9,6 +9,22 @@ namespace graphics::presentation
 {
 namespace
 {
+struct VectorToken
+{
+    explicit VectorToken(std::shared_ptr<std::atomic<std::size_t>> counter)
+        : counter(std::move(counter))
+    {
+        this->counter->fetch_add(1, std::memory_order_relaxed);
+    }
+
+    ~VectorToken()
+    {
+        counter->fetch_sub(1, std::memory_order_relaxed);
+    }
+
+    std::shared_ptr<std::atomic<std::size_t>> counter;
+};
+
 template <typename T, typename Visitor>
 void addStorage(const std::vector<T>& values, Visitor& visit)
 {
@@ -65,41 +81,28 @@ void forEachStorage(const SurfaceMeshData& frame, Visitor&& visit)
 
 PresentationByteLedger::~PresentationByteLedger() = default;
 
-std::shared_ptr<const void>& PresentationByteLedger::syntheticOwner(const std::uint64_t id)
-{
-    auto& owner = m_syntheticOwners[id];
-    if (!owner)
-    {
-        // The frame owns the buffer memory. This token gives the buffer a
-        // stable owner identity for exactly as long as the ledger entry lives.
-        owner = std::shared_ptr<const void>(
-            new std::uint8_t(0),
-            [](const void* pointer)
-            {
-                delete static_cast<const std::uint8_t*>(pointer);
-            });
-    }
-    return owner;
-}
-
 void PresentationByteLedger::appendVectorRef(
     Storage& storage, const std::uint64_t bytes)
 {
-    const std::uint64_t id = m_nextSyntheticId++;
-    auto& owner = syntheticOwner(id);
-    storage.refs.push_back({owner, bytes, id});
+    auto token = std::make_shared<VectorToken>(m_vectorTokenCount);
+    std::shared_ptr<const void> strong = token;
+    std::weak_ptr<const void> owner = strong;
+    storage.refs.push_back({std::move(strong), std::move(owner), bytes});
 }
 
 PresentationByteLedger::Storage PresentationByteLedger::collect(const GraphicsFrame& frame)
 {
     Storage storage;
     OwnerLess less;
-    const auto appendImage = [&](const std::weak_ptr<const void>& owner, const std::uint64_t bytes)
+    const auto appendImage = [&](const std::shared_ptr<const std::uint8_t>& image,
+                                 const std::uint64_t bytes)
     {
-        if (bytes == 0U)
+        if (bytes == 0U || !image)
         {
             return;
         }
+        std::shared_ptr<const void> strong = image;
+        std::weak_ptr<const void> owner = strong;
         for (Storage::Ref& ref : storage.refs)
         {
             if (!less(ref.owner, owner) && !less(owner, ref.owner))
@@ -108,14 +111,11 @@ PresentationByteLedger::Storage PresentationByteLedger::collect(const GraphicsFr
                 return;
             }
         }
-        storage.refs.push_back({owner, bytes, 0});
+        storage.refs.push_back({std::move(strong), std::move(owner), bytes});
     };
     for (const GraphicsImageResource& resource : frame.images)
     {
-        if (resource.payload.storage)
-        {
-            appendImage(resource.payload.storage, resource.payload.size);
-        }
+        appendImage(resource.payload.storage, resource.payload.size);
     }
 
     const auto appendVector = [&](const std::uint64_t bytes)
@@ -222,22 +222,14 @@ void PresentationByteLedger::addPendingRefs(const Storage& storage)
         if (inserted)
         {
             entry->second.bytes = ref.bytes;
-            entry->second.syntheticKey = ref.syntheticKey;
         }
-        else
+        else if (ref.bytes > entry->second.bytes)
         {
-            if (ref.bytes > entry->second.bytes)
+            if (entry->second.pending > 0U && entry->second.retainedRefs() == 0U)
             {
-                if (entry->second.pending > 0U && entry->second.retainedRefs() == 0U)
-                {
-                    m_pendingBytes += ref.bytes - entry->second.bytes;
-                }
-                entry->second.bytes = ref.bytes;
+                m_pendingBytes += ref.bytes - entry->second.bytes;
             }
-            if (entry->second.syntheticKey == 0U)
-            {
-                entry->second.syntheticKey = ref.syntheticKey;
-            }
+            entry->second.bytes = ref.bytes;
         }
         if (entry->second.pending == 0U && entry->second.retainedRefs() == 0U)
         {
@@ -287,7 +279,6 @@ void PresentationByteLedger::setCurrent(Storage&& storage)
         if (inserted)
         {
             entry->second.bytes = ref.bytes;
-            entry->second.syntheticKey = ref.syntheticKey;
         }
         else if (ref.bytes > entry->second.bytes)
         {
@@ -334,19 +325,7 @@ void PresentationByteLedger::eraseEntryIfUnused(const Owner owner)
     {
         return;
     }
-    if (entry->second.syntheticKey != 0U)
-    {
-        m_syntheticOwners.erase(entry->second.syntheticKey);
-        m_entries.erase(entry);
-        return;
-    }
-    // Retain a zero-reference image identity while its shared owner is alive.
-    // Reusing the map node avoids an erase/reinsert for every coalesced frame;
-    // retired entries are pruned once the owner expires.
-    if (entry->first.expired())
-    {
-        m_entries.erase(entry);
-    }
+    m_entries.erase(entry);
 }
 
 void PresentationByteLedger::updatePeaks() noexcept
@@ -395,7 +374,6 @@ void PresentationByteLedger::addDirectInFlight(
         if (inserted)
         {
             entry->second.bytes = ref.bytes;
-            entry->second.syntheticKey = ref.syntheticKey;
         }
         else if (ref.bytes > entry->second.bytes)
         {
@@ -487,6 +465,22 @@ void PresentationByteLedger::releaseCurrent()
 
 void PresentationByteLedger::retainAnalysis(const GraphicsFrame& frame)
 {
+    const auto existing = m_analysis.find(&frame);
+    if (existing != m_analysis.end())
+    {
+        ++existing->second.count;
+        for (const Storage::Ref& ref : existing->second.storage.refs)
+        {
+            const auto entry = m_entries.find(ref.owner);
+            if (entry != m_entries.end())
+            {
+                ++entry->second.analysis;
+            }
+        }
+        updatePeaks();
+        return;
+    }
+
     Storage storage = collect(frame);
     for (const Storage::Ref& ref : storage.refs)
     {
@@ -494,7 +488,6 @@ void PresentationByteLedger::retainAnalysis(const GraphicsFrame& frame)
         if (inserted)
         {
             entry->second.bytes = ref.bytes;
-            entry->second.syntheticKey = ref.syntheticKey;
         }
         else if (ref.bytes > entry->second.bytes)
         {
@@ -506,13 +499,18 @@ void PresentationByteLedger::retainAnalysis(const GraphicsFrame& frame)
         }
         ++entry->second.analysis;
     }
+    m_analysis.emplace(&frame, AnalysisRetention{std::move(storage), 1});
     updatePeaks();
 }
 
 void PresentationByteLedger::releaseAnalysis(const GraphicsFrame& frame)
 {
-    Storage storage = collect(frame);
-    for (const Storage::Ref& ref : storage.refs)
+    const auto existing = m_analysis.find(&frame);
+    if (existing == m_analysis.end())
+    {
+        return;
+    }
+    for (const Storage::Ref& ref : existing->second.storage.refs)
     {
         const auto entry = m_entries.find(ref.owner);
         if (entry == m_entries.end() || entry->second.analysis == 0U)
@@ -526,8 +524,19 @@ void PresentationByteLedger::releaseAnalysis(const GraphicsFrame& frame)
         }
         eraseEntryIfUnused(ref.owner);
     }
+    if (--existing->second.count == 0U)
+    {
+        m_analysis.erase(existing);
+    }
     updatePeaks();
 }
+
+#ifdef GRAPHICSENGINE_TESTING
+std::size_t PresentationByteLedger::syntheticOwnerCount() const noexcept
+{
+    return m_vectorTokenCount->load(std::memory_order_relaxed);
+}
+#endif
 
 void PresentationByteLedger::resetPeaks() noexcept
 {
@@ -538,11 +547,10 @@ void PresentationByteLedger::resetPeaks() noexcept
 void PresentationByteLedger::releaseAll()
 {
     m_entries.clear();
-    m_syntheticOwners.clear();
     m_pendingFrames.clear();
     m_inFlightFrames.clear();
+    m_analysis.clear();
     m_current = Storage();
-    m_nextSyntheticId = 1;
     m_pendingBytes = 0;
     m_retainedBytes = 0;
     m_peakPendingBytes = 0;

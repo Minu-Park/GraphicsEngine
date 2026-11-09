@@ -19,6 +19,8 @@
 
 #include "engine/GraphicsFrame.h"
 
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -45,10 +47,11 @@ public:
         friend class PresentationByteLedger;
         struct Ref
         {
+            /** Keeps a synthetic vector token or a shared image storage alive. */
+            std::shared_ptr<const void> strongOwner;
+            /** Identity key used by the ledger map. */
             std::weak_ptr<const void> owner;
             std::uint64_t bytes = 0;
-            /** Non-zero for a synthesized, frame-owned vector buffer. */
-            std::uint64_t syntheticKey = 0;
         };
         std::vector<Ref> refs;
     };
@@ -92,6 +95,11 @@ public:
     /** Releases one Live-analysis retention. */
     void releaseAnalysis(const GraphicsFrame& frame);
 
+#ifdef GRAPHICSENGINE_TESTING
+    /** Test-only count of live vector storage tokens. */
+    [[nodiscard]] std::size_t syntheticOwnerCount() const noexcept;
+#endif
+
     [[nodiscard]] std::uint64_t pendingBytes() const noexcept { return m_pendingBytes; }
     [[nodiscard]] std::uint64_t retainedBytes() const noexcept { return m_retainedBytes; }
     [[nodiscard]] std::uint64_t pendingCount() const noexcept
@@ -119,8 +127,6 @@ private:
         std::uint32_t inFlight = 0;
         std::uint32_t current = 0;
         std::uint32_t analysis = 0;
-        /** Non-zero for a synthesized, frame-owned vector buffer. */
-        std::uint64_t syntheticKey = 0;
 
         [[nodiscard]] std::uint32_t refs() const noexcept
         {
@@ -132,7 +138,12 @@ private:
         }
     };
 
-    [[nodiscard]] std::shared_ptr<const void>& syntheticOwner(std::uint64_t id);
+    struct AnalysisRetention
+    {
+        Storage storage;
+        std::uint32_t count = 0;
+    };
+
     void appendVectorRef(Storage& storage, std::uint64_t bytes);
     void addPendingRefs(const Storage& storage);
     void releasePendingRefs(const Storage& storage);
@@ -144,10 +155,11 @@ private:
     void storeFrame(std::uint64_t sequence, Storage&& storage, bool replace);
 
     std::map<Owner, Entry, OwnerLess> m_entries;
-    std::unordered_map<std::uint64_t, std::shared_ptr<const void>> m_syntheticOwners;
-    std::uint64_t m_nextSyntheticId = 1;
+    std::shared_ptr<std::atomic<std::size_t>> m_vectorTokenCount =
+        std::make_shared<std::atomic<std::size_t>>(0);
     std::unordered_map<std::uint64_t, Storage> m_pendingFrames;
     std::unordered_map<std::uint64_t, Storage> m_inFlightFrames;
+    std::unordered_map<const GraphicsFrame*, AnalysisRetention> m_analysis;
     Storage m_current;
     std::uint64_t m_pendingBytes = 0;
     std::uint64_t m_retainedBytes = 0;
