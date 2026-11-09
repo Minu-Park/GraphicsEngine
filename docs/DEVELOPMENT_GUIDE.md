@@ -75,6 +75,7 @@ Focused test targets are:
 - `GraphicsEngineImageValidationTests`
 - `GraphicsEngineImageFileWriterTests`
 - `GraphicsEngineFrameRoutingTests`
+- `GraphicsEnginePresentationSchedulerTests`
 - `GraphicsEngineSaveFormatPlanTests`
 - `GraphicsEngineSceneFileLoaderTests`
 - `GraphicsEngineImageViewBackendRoiTests`

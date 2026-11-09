@@ -185,6 +185,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsFrame.h
     src/engine/GraphicsFrameAdapter.h
     src/engine/GraphicsPresentation.h
+    src/engine/presentation/PresentationScheduler.cpp
+    src/engine/presentation/PresentationScheduler.h
     src/engine/GraphicsSceneTypes.h
     src/engine/VtkOutputRouting.cpp
     src/engine/VtkOutputRouting.h
@@ -429,6 +431,9 @@ endif()
 
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
+    # Keep the scheduler's test-only lock observer and mutex layout consistent
+    # between the library and its test consumers.
+    target_compile_definitions(GraphicsEngine PUBLIC GRAPHICSENGINE_TESTING)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
 
     function(graphicsengine_set_test_runtime test_name)
@@ -516,6 +521,25 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         COMMAND GraphicsEngineFrameRoutingTests
     )
     graphicsengine_set_test_runtime(GraphicsEngineFrameRoutingTests)
+
+    qt_add_executable(GraphicsEnginePresentationSchedulerTests
+        tests/PresentationSchedulerTests.cpp
+    )
+    target_include_directories(GraphicsEnginePresentationSchedulerTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEnginePresentationSchedulerTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEnginePresentationSchedulerTests
+        COMMAND GraphicsEnginePresentationSchedulerTests
+    )
+    graphicsengine_set_test_runtime(GraphicsEnginePresentationSchedulerTests)
 
     qt_add_executable(GraphicsEngineSceneFileLoaderTests
         tests/GraphicsSceneFileLoaderTests.cpp

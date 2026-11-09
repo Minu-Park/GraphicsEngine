@@ -55,6 +55,11 @@ class PlotViewWidget;
 class VtkViewBackend;
 struct GraphicsPresentationWaiter;
 
+namespace graphics::presentation
+{
+class PresentationScheduler;
+}
+
 /**
  * @brief Top-level widget for multimodal 2D and 3D visualization.
  *
@@ -417,8 +422,6 @@ private:
      *         rejected payload (counted as `skipped`).
      */
     bool applyPresentationPayload(GraphicsPresentationFrame&& frame);
-    /** Drops every pending Ordered and LatestOnly frame and counts it as `cancelled`. */
-    void cancelPendingPresentationsLocked(const char* reason);
     /**
      * @brief Registers a worker-thread ingress call so destruction waits for it.
      * @return `true` for GUI-thread calls (not counted) and for admitted worker
@@ -446,7 +449,6 @@ private:
     /** @brief Applies one valid settings snapshot; returns false on rejection before mutation. */
     bool applySettings(const GraphicsDisplayOptions& display, const RangeImageDisplayOptions& range,
                        const SurfaceRenderOptions& surface, const PointCloudRenderOptions& cloud);
-    void updatePresentationQueueStatsLocked();
 
     /**
      * @brief Pushes the current scene into the visible backend and refreshes chrome.
@@ -740,8 +742,6 @@ private:
     void finishLivePresentationCalculation(QVector<LiveCalculation> jobs);
     /** @brief Releases the active cycle and its Strict waiter, then wakes bounded ingress. */
     void finishLivePresentation(bool accepted);
-    /** @brief Resumes the existing bounded ingress after computation, paint and UI slack. */
-    void resumePresentationIngress();
     std::optional<LivePresentationWork> m_livePresentationWork;
     std::uint64_t m_livePresentationEpoch = 0;
     std::uint64_t m_livePresentationRevision = 0;
@@ -795,30 +795,9 @@ private:
     QThreadPool m_pointCloudBuildPool;
     QFutureWatcher<DerivedPointCloudResult> m_pointCloudBuildWatcher;
 
-    mutable std::mutex m_presentationMutex;
-    mutable std::condition_variable m_presentationQueueChanged;
-    struct PendingPresentation
-    {
-        GraphicsPresentationFrame frame;
-        std::shared_ptr<GraphicsPresentationWaiter> waiter;
-    };
-    std::deque<PendingPresentation> m_orderedPresentations;
-    /** One pending LatestOnly frame per source key. */
-    std::unordered_map<std::string, GraphicsPresentationFrame> m_latestPresentations;
-    /**
-     * Source keys in the order they became pending. Holds exactly the keys
-     * of m_latestPresentations; a coalesced frame keeps its position.
-     */
-    std::deque<std::string> m_latestPresentationOrder;
-    // A posted-event flag is set by the poster and cleared only by its event
-    // handler, so a queued wake event always exists while the flag is set.
-    bool m_orderedPresentationEventPosted = false;
-    bool m_latestPresentationEventPosted = false;
-    /** GUI pipeline pause, read/written under m_presentationMutex. */
-    bool m_presentationPaused = false;
-    bool m_preferLatestWake = false;
+    mutable std::mutex m_ingressMutex;
+    mutable std::condition_variable m_ingressCallsChanged;
     std::uint64_t m_presentationGeneration = 0;
-    GraphicsPresentationStats m_presentationStats;
     bool m_diagnosticsEnabled = false;
     GraphicsDiagnosticTiming m_diagnosticApply;
     GraphicsDiagnosticTiming m_diagnosticLiveAnalysis;
@@ -828,10 +807,14 @@ private:
     quint64 m_diagnosticEpoch = 0;
     std::uint64_t m_liveFrameCoalescedBaseline = 0;
 
-    std::unordered_set<GraphicsPresentationWaiter*> m_activePresentationWaiters;
-    bool m_presentationShuttingDown = false;
-    /** Worker-thread ingress calls in flight; guarded by m_presentationMutex. */
+    /** Worker-thread ingress calls in flight; guarded by m_ingressMutex. */
     mutable std::size_t m_activeIngressCalls = 0;
-    /** Set once by the destructor; guarded by m_presentationMutex. */
+    /** Set once by the destructor; guarded by m_ingressMutex. */
     bool m_presentationDestroying = false;
+    /**
+     * Admission state, wake flags and presentation statistics. Declared last
+     * so it is destroyed first; the destructor has already released every
+     * worker and asserts that shutdown ran.
+     */
+    std::unique_ptr<graphics::presentation::PresentationScheduler> m_presentationScheduler;
 };

@@ -202,7 +202,12 @@ No SDK buffer may survive its vendor callback unless the decoder creates an expl
 
 ## Presentation Ingress
 
-The ingress is the concurrency authority for live data:
+The ingress is the concurrency authority for live data. Queue state, wake
+flags, the pause state and `GraphicsPresentationStats` live in the internal,
+Qt-free `engine/presentation/PresentationScheduler`; `GraphicsEngine` is the Qt
+adapter that posts wake events, applies accepted frames on the GUI thread and
+enforces thread affinity. The scheduler returns cancelled or coalesced items to
+its caller so frame destruction never runs while its mutex is held.
 
 - Ordered keeps one pending frame, preserves FIFO order, and blocks a worker while full.
 - LatestOnly keeps one pending frame per source, replaces it with that source's newest frame, and presents sources in the order they became pending, so a fast source cannot starve another.
