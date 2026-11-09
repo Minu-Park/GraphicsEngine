@@ -185,7 +185,8 @@ private:
     static constexpr std::size_t kFifoCapacity = 1;
 
     /**
-     * RAII lock that also records the owning thread for the test-only
+     * RAII lock that also records the owning thread when
+     * `GRAPHICSENGINE_TESTING` is defined, for the test-only
      * `lockHeldByCurrentThread()` assertion. The condition wait temporarily
      * leaves the mutex, so ownership is refreshed after reacquisition.
      */
@@ -225,7 +226,11 @@ private:
     bool m_paused = false;
     bool m_preferLatestWake = false;
     bool m_shuttingDown = false;
-    /** Test-only lock owner used by `lockHeldByCurrentThread()`. */
+    /**
+     * Lock owner used by the test-only `lockHeldByCurrentThread()` observer.
+     * The member is always present so the layout does not depend on the test
+     * macro; the stores are compiled only in test builds.
+     */
     mutable std::atomic<std::thread::id> m_lockOwner{};
 };
 

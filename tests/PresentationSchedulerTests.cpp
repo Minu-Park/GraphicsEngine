@@ -354,6 +354,12 @@ void PresentationSchedulerTests::noCallbackUnderLock()
         callbacks.fetch_add(1);
     });
     schedulerPointer = &scheduler;
+    // A failed QVERIFY returns early; shut down before the destructor asserts.
+    auto shutdownGuard = qScopeGuard([&]()
+    {
+        std::vector<PresentationScheduler::Item> items;
+        scheduler.shutdown(items);
+    });
 
     QVERIFY(scheduler.submitWorker(
         frameFor(1U), PresentationScheduler::Mode::ExplicitLatest).admitted);
@@ -529,7 +535,18 @@ void PresentationSchedulerTests::shutdownWakesAllWaiters()
     {
         return scheduler.stats().input == static_cast<std::uint64_t>(waiterCount);
     }));
-    QTest::qWait(20); // All Strict callers wait for their paint completion.
+    QTest::qWait(20); // One Strict frame is in the slot; the rest wait for capacity.
+    QCOMPARE(returned.load(), 0);
+
+    // Move the slot frame into the GUI layer without completing its waiter,
+    // matching GraphicsEngine's m_livePresentationWork. Freeing the slot admits
+    // one capacity waiter, so the remaining two stay blocked. The in-flight
+    // waiter can only be reached through m_activeWaiters at shutdown.
+    const auto inFlight = scheduler.take(PresentationScheduler::WakeClass::Fifo);
+    QVERIFY(inFlight.has_value());
+    QVERIFY(inFlight->waiter != nullptr);
+    QVERIFY(waitUntil([&]() { return scheduler.stats().queueDepth == 1U; }));
+    QTest::qWait(20);
     QCOMPARE(returned.load(), 0);
 
     std::vector<PresentationScheduler::Item> cancelled;
@@ -541,10 +558,13 @@ void PresentationSchedulerTests::shutdownWakesAllWaiters()
 
     QCOMPARE(returned.load(), waiterCount);
     QCOMPARE(admitted.load(), 0);
+    // The taken frame is owned by the GUI layer; only the replacement slot
+    // frame remains pending at shutdown.
     QCOMPARE(cancelled.size(), std::size_t(1U));
-    QCOMPARE(scheduler.stats().cancelled, std::uint64_t(waiterCount));
+    QCOMPARE(scheduler.stats().cancelled, std::uint64_t(3U)); // slot + two capacity waiters
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
     QVERIFY(scheduler.isShuttingDown());
+    QVERIFY(!inFlight->waiter->wait());
 }
 
 void PresentationSchedulerTests::cancelledItemsDestroyedOutsideLock()
@@ -560,6 +580,12 @@ void PresentationSchedulerTests::cancelledItemsDestroyedOutsideLock()
         }
     });
     schedulerPointer = &scheduler;
+    // A failed QVERIFY returns early; shut down before the destructor asserts.
+    auto shutdownGuard = qScopeGuard([&]()
+    {
+        std::vector<PresentationScheduler::Item> items;
+        scheduler.shutdown(items);
+    });
 
     const auto probingFrame = [&](const std::uint64_t index)
     {

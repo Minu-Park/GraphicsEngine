@@ -431,9 +431,10 @@ endif()
 
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
-    # Keep the scheduler's test-only lock observer and mutex layout consistent
-    # between the library and its test consumers.
-    target_compile_definitions(GraphicsEngine PUBLIC GRAPHICSENGINE_TESTING)
+    # The scheduler's test-only lock observer is compiled into the library and
+    # the scheduler test target only. PRIVATE keeps it out of production
+    # consumers; the class layout is macro-independent.
+    target_compile_definitions(GraphicsEngine PRIVATE GRAPHICSENGINE_TESTING)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
 
     function(graphicsengine_set_test_runtime test_name)
@@ -529,6 +530,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
+    target_compile_definitions(GraphicsEnginePresentationSchedulerTests
+        PRIVATE GRAPHICSENGINE_TESTING)
     target_link_libraries(
         GraphicsEnginePresentationSchedulerTests
         PRIVATE

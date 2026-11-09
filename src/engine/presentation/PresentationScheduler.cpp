@@ -19,19 +19,25 @@ PresentationScheduler::Lock::Lock(const PresentationScheduler& scheduler)
     : m_scheduler(scheduler)
     , m_lock(scheduler.m_mutex)
 {
+#ifdef GRAPHICSENGINE_TESTING
     m_scheduler.m_lockOwner.store(std::this_thread::get_id(), std::memory_order_relaxed);
+#endif
 }
 
 PresentationScheduler::Lock::~Lock()
 {
+#ifdef GRAPHICSENGINE_TESTING
     m_scheduler.m_lockOwner.store(std::thread::id{}, std::memory_order_relaxed);
+#endif
 }
 
 void PresentationScheduler::Lock::waitFor(const std::chrono::milliseconds timeout)
 {
     m_scheduler.m_queueChanged.wait_for(m_lock, timeout);
+#ifdef GRAPHICSENGINE_TESTING
     // The wait released and reacquired the mutex; restore this thread as owner.
     m_scheduler.m_lockOwner.store(std::this_thread::get_id(), std::memory_order_relaxed);
+#endif
 }
 
 PresentationScheduler::PresentationScheduler(WakeFn wake)
@@ -527,10 +533,8 @@ void PresentationScheduler::cancelLocked(std::vector<Item>& cancelledOut)
         {
             continue;
         }
-        if (pending->second.waiter)
-        {
-            pending->second.waiter->complete(false);
-        }
+        // LatestOnly items never carry a waiter; Strict waiters stay in the FIFO
+        // or in m_activeWaiters after take().
         cancelledOut.push_back(std::move(pending->second));
         ++cancelled;
     }
