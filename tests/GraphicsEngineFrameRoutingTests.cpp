@@ -138,6 +138,19 @@ GraphicsFrame frameForMask(const int mask)
     if (hasComponent(mask, 8)) frame.addSurface("surface", makeSurface(), "Surface");
     return frame;
 }
+
+GraphicsPresentationFrame presentationFor(
+    const std::uint64_t index,
+    std::function<void()> onApplied = {},
+    std::string sourceId = {})
+{
+    GraphicsPresentationFrame presentation;
+    presentation.payload = frameForMask(1);
+    presentation.payload.metadata.frameIndex = index;
+    presentation.sourceId = std::move(sourceId);
+    presentation.onApplied = std::move(onApplied);
+    return presentation;
+}
 }
 
 class GraphicsEngineFrameRoutingTests final : public QObject
@@ -352,6 +365,17 @@ private slots:
     void presentationStatsAccountForEveryOutcome();
     void guiOrderedSubmissionKeepsFifoOrder();
     void workerSettersUseBoundedIngress();
+    void orderedWorkerBlocksAtCapacityOne();
+    void strictWorkerSharesFifoSlot();
+    void strictHiddenCompletesTrue();
+    void strictPausesLatestApplyButNotAdmission();
+    void latestCoalescesPerSourceKeepsOrder();
+    void routeInvalidationReleasesBlockedWorker();
+    void shutdownReleasesBlockedWorker();
+    void guiSetFrameBypassesStats();
+    void workerSetFrameIsStrict();
+    void orderedAndLatestAlternateWakes();
+    void onAppliedRunsAfterPrimaryApply();
     void monitorPacingCanFlushAndResumeWithoutChangingIngress();
     void presentationDiagnosticsRefreshWhileSettingsAreVisible();
     void modeChromeReflectsScalarCapabilityAndClearsStaleChoices();
@@ -1846,6 +1870,532 @@ void GraphicsEngineFrameRoutingTests::workerSettersUseBoundedIngress()
     // The released Strict frame is counted when its queued event is handled.
     QCoreApplication::processEvents();
     QCOMPARE(engine.presentationStats().cancelled, std::uint64_t(1U));
+}
+
+// WP-G0: the Ordered slot has capacity one. A second worker Ordered submission
+// stays blocked until the GUI takes the first, then returns true.
+void GraphicsEngineFrameRoutingTests::orderedWorkerBlocksAtCapacityOne()
+{
+    GraphicsEngine engine;
+    std::atomic<bool> firstAccepted{false};
+    std::thread first([&engine, &firstAccepted]()
+    {
+        firstAccepted.store(engine.submitPresentation(
+            presentationFor(1U), GraphicsPresentationPolicy::Ordered));
+    });
+    first.join();
+    QVERIFY(firstAccepted.load());
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
+
+    std::atomic<bool> secondAccepted{false};
+    std::atomic<bool> secondReturned{false};
+    std::thread second([&engine, &secondAccepted, &secondReturned]()
+    {
+        secondAccepted.store(engine.submitPresentation(
+            presentationFor(2U), GraphicsPresentationPolicy::Ordered));
+        secondReturned.store(true);
+    });
+    auto join = qScopeGuard([&engine, &second]()
+    {
+        engine.beginPresentationShutdown();
+        if (second.joinable()) second.join();
+    });
+
+    QElapsedTimer entered;
+    entered.start();
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+        QTest::qSleep(1);
+    QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
+    QVERIFY(!secondReturned.load());
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
+
+    // Let the GUI take the first frame. Capacity frees, so the second returns.
+    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), 2000);
+    QVERIFY(secondAccepted.load());
+    QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
+}
+
+// WP-G0: a worker Strict frame uses the same one-slot FIFO as Ordered. It
+// occupies the slot while it waits for completion, so a later Ordered submit
+// waits behind it and is applied after it.
+void GraphicsEngineFrameRoutingTests::strictWorkerSharesFifoSlot()
+{
+    GraphicsEngine engine;
+    QStringList applied;
+    std::atomic<bool> strictAccepted{false};
+    std::atomic<bool> orderedAccepted{false};
+
+    std::thread strict;
+    std::thread ordered;
+    auto join = qScopeGuard([&engine, &strict, &ordered]()
+    {
+        engine.beginPresentationShutdown();
+        if (strict.joinable()) strict.join();
+        if (ordered.joinable()) ordered.join();
+    });
+
+    strict = std::thread([&engine, &strictAccepted, &applied]()
+    {
+        strictAccepted.store(engine.submitPresentation(
+            presentationFor(1U, [&applied]() { applied.push_back(QStringLiteral("strict")); }),
+            GraphicsPresentationPolicy::Strict));
+    });
+    QElapsedTimer entered;
+    entered.start();
+    while (engine.presentationStats().input < std::uint64_t(1U) && entered.elapsed() < 2000)
+        QTest::qSleep(1);
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
+
+    ordered = std::thread([&engine, &orderedAccepted, &applied]()
+    {
+        orderedAccepted.store(engine.submitPresentation(
+            presentationFor(2U, [&applied]() { applied.push_back(QStringLiteral("ordered")); }),
+            GraphicsPresentationPolicy::Ordered));
+    });
+    entered.restart();
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+        QTest::qSleep(1);
+    QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
+    QVERIFY(!strictAccepted.load());
+    QVERIFY(!orderedAccepted.load());
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
+
+    QTRY_VERIFY_WITH_TIMEOUT(strictAccepted.load() && orderedAccepted.load(), 2000);
+    QTRY_COMPARE_WITH_TIMEOUT(applied.size(), qsizetype(2), 2000);
+    strict.join();
+    ordered.join();
+    QVERIFY(strictAccepted.load());
+    QVERIFY(orderedAccepted.load());
+    QCOMPARE(applied, (QStringList{QStringLiteral("strict"), QStringLiteral("ordered")}));
+}
+
+// WP-G0: a hidden target completes a worker Strict frame as accepted, while
+// presentation statistics record it as skipped rather than presented.
+void GraphicsEngineFrameRoutingTests::strictHiddenCompletesTrue()
+{
+    GraphicsEngine engine; // Never shown.
+    std::atomic<bool> done{false};
+    std::atomic<bool> accepted{false};
+    std::thread producer([&engine, &done, &accepted]()
+    {
+        accepted.store(engine.submitPresentation(
+            presentationFor(1U), GraphicsPresentationPolicy::Strict));
+        done.store(true);
+    });
+    auto join = qScopeGuard([&engine, &producer]()
+    {
+        engine.beginPresentationShutdown();
+        if (producer.joinable()) producer.join();
+    });
+
+    QTRY_VERIFY_WITH_TIMEOUT(done.load(), 2000);
+    producer.join();
+    QVERIFY(accepted.load());
+    const GraphicsPresentationStats stats = engine.presentationStats();
+    QCOMPARE(stats.input, std::uint64_t(1U));
+    QCOMPARE(stats.skipped, std::uint64_t(1U));
+    QCOMPARE(stats.presented, std::uint64_t(0U));
+}
+
+// WP-G0: a live Strict fence pauses GUI application but not LatestOnly
+// admission. Latest frames coalesce while the fence is active and are applied
+// only after the Strict frame completes.
+void GraphicsEngineFrameRoutingTests::strictPausesLatestApplyButNotAdmission()
+{
+    GraphicsEngine engine;
+    engine.resize(640, 480);
+    engine.show();
+    const auto frame = [](const std::uint64_t index)
+    {
+        QImage pixels(32, 32, QImage::Format_Grayscale8);
+        pixels.fill(static_cast<int>(index));
+        GraphicsFrame root;
+        root.addImage("image", graphicsImageFromQImage(pixels));
+        root.metadata.frameIndex = index;
+        return root;
+    };
+    engine.setFrame(frame(1));
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Histogram;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.width = request.region.height = 32;
+    request.region.center = QPointF(15.5, 15.5);
+    engine.showAnalysisFromRequest(request);
+    QTRY_COMPARE(engine.m_liveAnalysisBindings.size(), qsizetype(1));
+    engine.handleLivePlotModeRequested(engine.m_liveAnalysisBindings.front().plot, true);
+    const auto presentation = [&frame](
+        const std::uint64_t index, std::function<void()> onApplied = {})
+    {
+        GraphicsPresentationFrame input;
+        input.payload = frame(index);
+        input.onApplied = std::move(onApplied);
+        return input;
+    };
+
+    std::vector<std::uint64_t> applied;
+    std::atomic<bool> done{false};
+    std::atomic<bool> accepted{false};
+    std::thread strict([&engine, &presentation, &applied, &done, &accepted]()
+    {
+        accepted.store(engine.submitPresentation(
+            presentation(11U, [&engine, &applied]()
+            {
+                applied.push_back(engine.currentFrame().metadata.frameIndex);
+            }),
+            GraphicsPresentationPolicy::Strict));
+        done.store(true);
+    });
+    auto join = qScopeGuard([&engine, &strict]()
+    {
+        engine.beginPresentationShutdown();
+        if (strict.joinable()) strict.join();
+    });
+
+    QElapsedTimer entered;
+    entered.start();
+    while (engine.presentationStats().input < std::uint64_t(1U) && entered.elapsed() < 2000)
+        QTest::qSleep(1);
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
+
+    // No GUI event is processed between the Strict admission and these calls.
+    QVERIFY(engine.submitPresentation(
+        presentation(21U, [&applied]() { applied.push_back(21U); }),
+        GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(engine.submitPresentation(
+        presentation(22U, [&applied]() { applied.push_back(22U); }),
+        GraphicsPresentationPolicy::LatestOnly));
+    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(1U));
+    QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(1U));
+
+    QTRY_VERIFY_WITH_TIMEOUT(done.load() && applied.size() == std::size_t(2U), 2000);
+    strict.join();
+    QVERIFY(accepted.load());
+    QCOMPARE(applied, (std::vector<std::uint64_t>{11U, 22U}));
+    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(22U));
+    const GraphicsPresentationStats stats = engine.presentationStats();
+    QCOMPARE(stats.input, std::uint64_t(3U));
+    QCOMPARE(stats.coalesced, std::uint64_t(1U));
+    QCOMPARE(stats.presented, std::uint64_t(2U));
+}
+
+// WP-G0: LatestOnly coalesces per source while keeping the source's original
+// arrival position, so A, B, A' applies A' before B.
+void GraphicsEngineFrameRoutingTests::latestCoalescesPerSourceKeepsOrder()
+{
+    GraphicsEngine engine;
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    std::vector<std::pair<std::string, std::uint64_t>> applied;
+    const auto submit = [&engine, &applied](const char* sourceId, const std::uint64_t index)
+    {
+        return engine.submitPresentation(
+            presentationFor(index, [&applied, sourceId, index]()
+            {
+                applied.emplace_back(sourceId, index);
+            }, sourceId),
+            GraphicsPresentationPolicy::LatestOnly);
+    };
+
+    QVERIFY(submit("a", 1U));
+    QVERIFY(submit("b", 2U));
+    QVERIFY(submit("a", 3U));
+    QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(1U));
+
+    QTRY_COMPARE_WITH_TIMEOUT(applied.size(), std::size_t(2U), 2000);
+    QCOMPARE(applied[0].first, std::string("a"));
+    QCOMPARE(applied[0].second, std::uint64_t(3U));
+    QCOMPARE(applied[1].first, std::string("b"));
+    QCOMPARE(applied[1].second, std::uint64_t(2U));
+    const auto sourceA = engine.sourceFrameSnapshot(QStringLiteral("a"));
+    const auto sourceB = engine.sourceFrameSnapshot(QStringLiteral("b"));
+    QVERIFY(sourceA != nullptr && sourceB != nullptr);
+    QCOMPARE(sourceA->metadata.frameIndex, std::uint64_t(3U));
+    QCOMPARE(sourceB->metadata.frameIndex, std::uint64_t(2U));
+}
+
+// WP-G0: advancing a blocked producer's route generation releases the worker
+// without a GUI callback; it returns false within the 100 ms contract bound.
+void GraphicsEngineFrameRoutingTests::routeInvalidationReleasesBlockedWorker()
+{
+    GraphicsEngine engine;
+    std::atomic<bool> firstAccepted{false};
+    std::thread first([&engine, &firstAccepted]()
+    {
+        firstAccepted.store(engine.submitPresentation(
+            presentationFor(1U), GraphicsPresentationPolicy::Ordered));
+    });
+    first.join();
+    QVERIFY(firstAccepted.load());
+
+    auto route = std::make_shared<GraphicsPresentationRouteState>();
+    const GraphicsPresentationRouteToken token{route, route->advanceGeneration()};
+    std::atomic<bool> secondReturned{false};
+    std::atomic<bool> secondAccepted{true};
+    std::thread second;
+    auto join = qScopeGuard([&engine, &first, &second]()
+    {
+        engine.beginPresentationShutdown();
+        if (first.joinable()) first.join();
+        if (second.joinable()) second.join();
+    });
+    second = std::thread([&engine, &token, &secondReturned, &secondAccepted]()
+    {
+        auto frame = presentationFor(2U);
+        frame.routeToken = token;
+        secondAccepted.store(engine.submitPresentation(
+            std::move(frame), GraphicsPresentationPolicy::Ordered));
+        secondReturned.store(true);
+    });
+
+    QElapsedTimer entered;
+    entered.start();
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+        QTest::qSleep(1);
+    QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
+    QVERIFY(!secondReturned.load());
+
+    QElapsedTimer release;
+    release.start();
+    (void)route->advanceGeneration();
+    while (!secondReturned.load() && release.elapsed() < 2000)
+    {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        QTest::qSleep(1);
+    }
+    const qint64 releasedAfterMs = release.elapsed();
+    QVERIFY(secondReturned.load());
+    second.join();
+    QVERIFY(!secondAccepted.load());
+    QVERIFY2(releasedAfterMs < 100, qPrintable(
+        QStringLiteral("route invalidation took %1 ms").arg(releasedAfterMs)));
+    QCOMPARE(engine.presentationStats().staleDiscarded, std::uint64_t(1U));
+}
+
+// WP-G0: beginPresentationShutdown() releases a capacity-blocked worker, which
+// returns false; both the queued and the blocked input are counted cancelled.
+void GraphicsEngineFrameRoutingTests::shutdownReleasesBlockedWorker()
+{
+    GraphicsEngine engine;
+    std::atomic<bool> firstAccepted{false};
+    std::thread first([&engine, &firstAccepted]()
+    {
+        firstAccepted.store(engine.submitPresentation(
+            presentationFor(1U), GraphicsPresentationPolicy::Ordered));
+    });
+    first.join();
+    QVERIFY(firstAccepted.load());
+
+    std::atomic<bool> secondReturned{false};
+    std::atomic<bool> secondAccepted{true};
+    std::thread second;
+    auto join = qScopeGuard([&engine, &first, &second]()
+    {
+        engine.beginPresentationShutdown();
+        if (first.joinable()) first.join();
+        if (second.joinable()) second.join();
+    });
+    second = std::thread([&engine, &secondReturned, &secondAccepted]()
+    {
+        secondAccepted.store(engine.submitPresentation(
+            presentationFor(2U), GraphicsPresentationPolicy::Ordered));
+        secondReturned.store(true);
+    });
+
+    QElapsedTimer entered;
+    entered.start();
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+        QTest::qSleep(1);
+    QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
+    QVERIFY(!secondReturned.load());
+
+    engine.beginPresentationShutdown();
+    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), 2000);
+    second.join();
+    QVERIFY(!secondAccepted.load());
+    const GraphicsPresentationStats stats = engine.presentationStats();
+    QCOMPARE(stats.input, std::uint64_t(2U));
+    QCOMPARE(stats.cancelled, std::uint64_t(2U));
+    QCOMPARE(stats.queueDepth, std::uint64_t(0U));
+}
+
+// WP-G0: a GUI-thread setFrame applies synchronously and does not pass through
+// presentation ingress statistics.
+void GraphicsEngineFrameRoutingTests::guiSetFrameBypassesStats()
+{
+    GraphicsEngine engine;
+    const GraphicsPresentationStats before = engine.presentationStats();
+    engine.setFrame(presentationFor(5U).payload);
+    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(5U));
+    const GraphicsPresentationStats after = engine.presentationStats();
+    QCOMPARE(after.input, before.input);
+    QCOMPARE(after.presented, before.presented);
+    QCOMPARE(after.skipped, before.skipped);
+    QCOMPARE(after.queueDepth, std::uint64_t(0U));
+}
+
+// WP-G0: a worker setFrame is Strict. It returns only after the frame's
+// whenPresentationFinished completion has drained on the image viewport.
+void GraphicsEngineFrameRoutingTests::workerSetFrameIsStrict()
+{
+    GraphicsEngine engine;
+    engine.resize(320, 240);
+    engine.show();
+    ImageViewWidget* imageView = engine.m_imageBackend->widget();
+    QVERIFY(imageView != nullptr);
+    auto* view = imageView->findChild<QGraphicsView*>();
+    QVERIFY(view != nullptr);
+    QWidget* viewport = view->viewport();
+    QVERIFY(viewport != nullptr);
+
+    engine.setFrame(presentationFor(1U).payload);
+    std::atomic<bool> probeCompleted{false};
+    engine.whenPresentationFinished([&probeCompleted]()
+    {
+        probeCompleted.store(true);
+    });
+
+    std::atomic<bool> done{false};
+    std::atomic<bool> paintSeenAtReturn{false};
+    std::thread producer([&engine, &probeCompleted, &done, &paintSeenAtReturn]()
+    {
+        engine.setFrame(presentationFor(7U).payload);
+        paintSeenAtReturn.store(probeCompleted.load(std::memory_order_acquire));
+        done.store(true);
+    });
+    auto join = qScopeGuard([&engine, &producer]()
+    {
+        engine.beginPresentationShutdown();
+        if (producer.joinable()) producer.join();
+    });
+
+    // Deliver only the engine's ingress event. No viewport paint runs, so the
+    // worker's Strict completion must remain blocked behind the registered probe.
+    QElapsedTimer appliedWait;
+    appliedWait.start();
+    while (engine.currentFrame().metadata.frameIndex != std::uint64_t(7U)
+           && appliedWait.elapsed() < 2000)
+    {
+        QCoreApplication::sendPostedEvents(&engine);
+        QTest::qSleep(1);
+    }
+    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(7U));
+    QVERIFY(!probeCompleted.load());
+    QVERIFY(!done.load());
+
+    // The probe was queued before the worker's completion, so both drain in one
+    // paint. The worker observes the probe already completed when it returns.
+    viewport->repaint();
+    QTRY_VERIFY_WITH_TIMEOUT(done.load(), 2000);
+    producer.join();
+    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(7U));
+    QVERIFY(probeCompleted.load());
+    QVERIFY(paintSeenAtReturn.load());
+}
+
+// WP-G0: with both admission classes continuously pending, wakes alternate so
+// Ordered FIFO pressure cannot starve LatestOnly and vice versa.
+void GraphicsEngineFrameRoutingTests::orderedAndLatestAlternateWakes()
+{
+    GraphicsEngine engine;
+    std::atomic<bool> stop{false};
+    std::vector<char> applied;
+    std::thread producer([&engine, &stop, &applied]()
+    {
+        for (int index = 0; index < 200 && !stop.load(); ++index)
+        {
+            GraphicsPresentationFrame ordered = presentationFor(
+                static_cast<std::uint64_t>(index * 2),
+                [&applied]() { applied.push_back('O'); });
+            if (!engine.submitPresentation(std::move(ordered), GraphicsPresentationPolicy::Ordered))
+                return;
+
+            GraphicsPresentationFrame latest = presentationFor(
+                static_cast<std::uint64_t>(index * 2 + 1),
+                [&applied]() { applied.push_back('L'); });
+            if (!engine.submitPresentation(std::move(latest), GraphicsPresentationPolicy::LatestOnly))
+                return;
+        }
+    });
+    auto join = qScopeGuard([&engine, &stop, &producer]()
+    {
+        stop.store(true);
+        engine.beginPresentationShutdown();
+        if (producer.joinable()) producer.join();
+    });
+
+    QElapsedTimer timer;
+    timer.start();
+    while (applied.size() < std::size_t(20U) && timer.elapsed() < 2000)
+    {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        QTest::qSleep(1);
+    }
+    stop.store(true);
+    engine.beginPresentationShutdown();
+    producer.join();
+    QVERIFY(applied.size() >= std::size_t(20U));
+
+    // The implementation guarantees bounded starvation, not strict 1:1
+    // alternation: when only one wake is already posted, the same class can
+    // apply twice. Pin both classes present and no run longer than two.
+    std::size_t orderedApplied = 0;
+    std::size_t latestApplied = 0;
+    std::size_t runLength = 0;
+    char previous = '\0';
+    for (std::size_t index = 0; index < std::size_t(20U); ++index)
+    {
+        if (applied[index] == 'O') ++orderedApplied;
+        else ++latestApplied;
+        runLength = applied[index] == previous ? runLength + 1U : 1U;
+        QVERIFY2(runLength <= 2U, qPrintable(
+            QStringLiteral("wake sequence stalled at %1: %2")
+                .arg(index).arg(QString::fromLatin1(applied.data(), int(applied.size())))));
+        previous = applied[index];
+    }
+    QVERIFY(orderedApplied >= 5U);
+    QVERIFY(latestApplied >= 5U);
+}
+
+// WP-G0: onApplied runs on the GUI thread after the primary setter has applied
+// and before the Strict producer is released.
+void GraphicsEngineFrameRoutingTests::onAppliedRunsAfterPrimaryApply()
+{
+    GraphicsEngine engine;
+    engine.resize(320, 240);
+    engine.show();
+    engine.setFrame(presentationFor(1U).payload);
+
+    std::vector<std::uint64_t> observed;
+    std::atomic<bool> guiThread{false};
+    std::atomic<bool> beforeCompletion{false};
+    std::atomic<bool> done{false};
+    std::atomic<bool> accepted{false};
+    std::thread producer([&engine, &observed, &guiThread, &beforeCompletion, &done, &accepted]()
+    {
+        accepted.store(engine.submitPresentation(
+            presentationFor(11U, [&engine, &observed, &guiThread, &beforeCompletion, &done]()
+            {
+                observed.push_back(engine.currentFrame().metadata.frameIndex);
+                guiThread.store(QThread::currentThread() == engine.thread());
+                beforeCompletion.store(!done.load());
+            }),
+            GraphicsPresentationPolicy::Strict));
+        done.store(true);
+    });
+    auto join = qScopeGuard([&engine, &producer]()
+    {
+        engine.beginPresentationShutdown();
+        if (producer.joinable()) producer.join();
+    });
+
+    QTRY_VERIFY_WITH_TIMEOUT(done.load(), 2000);
+    producer.join();
+    QVERIFY(accepted.load());
+    QCOMPARE(observed, (std::vector<std::uint64_t>{11U}));
+    QVERIFY(guiThread.load());
+    QVERIFY(beforeCompletion.load());
+    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(11U));
 }
 
 void GraphicsEngineFrameRoutingTests::destroyingEngineReleasesBlockedProducers_data()
