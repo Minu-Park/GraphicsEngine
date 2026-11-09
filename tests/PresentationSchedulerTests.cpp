@@ -505,10 +505,17 @@ void PresentationSchedulerTests::shutdownWakesAllWaiters()
     std::atomic<int> returned{0};
     std::atomic<int> admitted{0};
     std::vector<std::thread> producers;
+    std::shared_ptr<GraphicsPresentationWaiter> inFlightWaiter;
     auto cleanup = qScopeGuard([&]()
     {
         std::vector<PresentationScheduler::Item> cancelled;
         scheduler.shutdown(cancelled);
+        if (inFlightWaiter)
+        {
+            // Release the worker even when shutdown's m_activeWaiters loop is
+            // missing, so a failed assertion does not hang in join().
+            inFlightWaiter->complete(false);
+        }
         for (std::thread& producer : producers)
         {
             if (producer.joinable())
@@ -544,7 +551,8 @@ void PresentationSchedulerTests::shutdownWakesAllWaiters()
     // waiter can only be reached through m_activeWaiters at shutdown.
     const auto inFlight = scheduler.take(PresentationScheduler::WakeClass::Fifo);
     QVERIFY(inFlight.has_value());
-    QVERIFY(inFlight->waiter != nullptr);
+    inFlightWaiter = inFlight->waiter;
+    QVERIFY(inFlightWaiter != nullptr);
     QVERIFY(waitUntil([&]() { return scheduler.stats().queueDepth == 1U; }));
     QTest::qWait(20);
     QCOMPARE(returned.load(), 0);
@@ -567,7 +575,7 @@ void PresentationSchedulerTests::shutdownWakesAllWaiters()
     QCOMPARE(scheduler.stats().cancelled, std::uint64_t(3U)); // slot + two capacity waiters
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
     QVERIFY(scheduler.isShuttingDown());
-    QVERIFY(!inFlight->waiter->wait());
+    QVERIFY(!inFlightWaiter->wait());
 }
 
 void PresentationSchedulerTests::cancelledItemsDestroyedOutsideLock()
