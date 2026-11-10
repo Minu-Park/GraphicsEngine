@@ -316,12 +316,14 @@ snapshots and repeated first-3D/hide/show/clear transitions on the same VTK chil
 The unified ingress regressions are `setFrameUsesConfiguredPolicy`,
 `setFrameWorkerOrderedTicketWait`,
 `guiSetFrameAppliesBeforeReturnWhenNotPaused`, `guiSetFrameNeverBlocks`,
-`guiSetFrameRejectedWhilePausedFull`, `workerSetFrameIsNotStrict`,
+`guiSetFrameRejectedWhilePausedFull`, `guiSetFrameRejectsEarlierWorkerTicket`,
+`workerSetFrameIsNotStrict`,
 `setFrameCallFormsCompile`, `guiSetFrameCountsInStats`,
 `displayOptionsCarryPresentationConfig`, `invalidPresentationConfigKeepsPrevious`,
 `configStateReadbackAnyThread` and `hiddenViewAdmitsAndSkips`.
-`GraphicsEnginePresentationSchedulerTests` adds `guiSnapshotDrainIsBounded` and
-`guiNeverJumpsQueuedWorkerItems` for the synchronous GUI snapshot.
+`GraphicsEnginePresentationSchedulerTests` adds `guiSnapshotDrainIsBounded`,
+`guiNeverJumpsQueuedWorkerItems` and `configuredGuiRejectsBeforeDrain` for the
+synchronous GUI snapshot.
 `GraphicsEngineSurfaceRenderPathTests::twelveMegapixelStableTopologyReusesOwnedArrays`
 checks full 4000 x 3000 coverage, stable point/cell storage addresses, unchanged
 VTK payload memory and updated coordinates. It is a storage regression, not a

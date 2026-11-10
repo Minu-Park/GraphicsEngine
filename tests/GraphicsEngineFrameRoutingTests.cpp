@@ -380,6 +380,7 @@ private slots:
     void guiSetFrameAppliesBeforeReturnWhenNotPaused();
     void guiSetFrameNeverBlocks();
     void guiSetFrameRejectedWhilePausedFull();
+    void guiSetFrameRejectsEarlierWorkerTicket();
     void workerSetFrameIsNotStrict();
     void setFrameWorkerOrderedTicketWait();
     void setFrameUsesConfiguredPolicy();
@@ -1938,9 +1939,9 @@ void GraphicsEngineFrameRoutingTests::workerSettersUseBoundedIngress()
     second.join();
     QVERIFY(blockedUntilShutdown);
     QVERIFY(secondReturned.load());
-    // The pending FIFO item and the released waiter are both cancelled.
+    // The pending FIFO item and the released ticket waiter are both cancelled.
     QCoreApplication::processEvents();
-    QVERIFY(engine.presentationStats().cancelled >= std::uint64_t(1U));
+    QCOMPARE(engine.presentationStats().cancelled, std::uint64_t(2U));
 }
 
 // WP-G0: the Ordered slot has capacity one. A second worker Ordered submission
@@ -2392,6 +2393,53 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameRejectedWhilePausedFull()
     QTRY_COMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(1U));
 }
 
+// WP-G3: a not-paused GUI call cannot overtake an earlier worker ticket. It
+// rejects instead of silently dropping or applying out of order.
+void GraphicsEngineFrameRoutingTests::guiSetFrameRejectsEarlierWorkerTicket()
+{
+    GraphicsEngine engine;
+    GraphicsPresentationConfig config;
+    config.policy = GraphicsDisplayQueuePolicy::Ordered;
+    config.maxPendingFrames = 1;
+    auto options = engine.displayOptions();
+    options.presentation = config;
+    engine.setDisplayOptions(options);
+
+    GraphicsSubmitStatus firstStatus = GraphicsSubmitStatus::ShuttingDown;
+    std::thread first([&engine, &firstStatus]()
+    {
+        firstStatus = engine.setFrame(presentationFor(1U).payload).status;
+    });
+    first.join();
+    QCOMPARE(firstStatus, GraphicsSubmitStatus::Accepted);
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
+
+    std::atomic<bool> secondReturned{false};
+    std::thread second([&engine, &secondReturned]()
+    {
+        (void)engine.setFrame(presentationFor(2U).payload);
+        secondReturned.store(true);
+    });
+    auto join = qScopeGuard([&engine, &second]()
+    {
+        engine.beginPresentationShutdown();
+        if (second.joinable()) second.join();
+    });
+    QElapsedTimer entered;
+    entered.start();
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+        QTest::qSleep(1);
+    // submitWorker holds the scheduler lock from input admission through ticket
+    // creation, so observing input == 2 also observes the waiting ticket.
+    QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
+    QVERIFY(!secondReturned.load());
+
+    const auto rejected = engine.setFrame(presentationFor(3U).payload);
+    QCOMPARE(rejected.status, GraphicsSubmitStatus::RejectedCapacity);
+    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(0U));
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
+}
+
 // WP-G3: a worker setFrame is admission-only under the configured policy; it
 // does not wait for the GUI apply or paint.
 void GraphicsEngineFrameRoutingTests::workerSetFrameIsNotStrict()
@@ -2541,7 +2589,20 @@ void GraphicsEngineFrameRoutingTests::invalidPresentationConfigKeepsPrevious()
 
     auto invalid = options;
     invalid.presentation.maxPendingFrames = 0;
+    QSignalSpy applied(&engine, &GraphicsEngine::displayOptionsApplied);
     engine.setDisplayOptions(invalid);
+    QVERIFY(engine.displayOptions().presentation == before);
+    QVERIFY(engine.presentationConfigState().requested == beforeState.requested);
+
+    // A rejected settings-panel apply must not emit displayOptionsApplied.
+    auto* panel = engine.m_settingsPanel;
+    QVERIFY(panel != nullptr);
+    panel->setOptions(invalid, engine.rangeDisplayOptions(), engine.surfaceRenderOptions(),
+                      engine.pointCloudRenderOptions());
+    auto* limiter = panel->findChild<QCheckBox*>("GraphicsSettingsLimitToMonitorRefresh");
+    QVERIFY(limiter != nullptr);
+    limiter->setChecked(!limiter->isChecked());
+    QCOMPARE(applied.count(), 0);
     QVERIFY(engine.displayOptions().presentation == before);
     QVERIFY(engine.presentationConfigState().requested == beforeState.requested);
 }

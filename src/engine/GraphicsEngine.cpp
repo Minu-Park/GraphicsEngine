@@ -1088,21 +1088,21 @@ GraphicsSubmitResult GraphicsEngine::setFrame(GraphicsFrame frame, GraphicsSubmi
 
     for (auto& item : result.applyNow)
     {
+        const bool isNewGuiFrame =
+            item.admissionSequence == result.submission.admissionSequence;
+        if (!isNewGuiFrame)
+        {
+            // Queued worker frames keep their hidden-view skip contract and
+            // re-check their route inside applyPresentation().
+            applyPresentation(std::move(item.frame), nullptr, false, item.admissionSequence);
+            continue;
+        }
         if (!item.frame.isRouteCurrent())
         {
             logPresentationDrop(item.frame, "stale-discarded",
                                 "route-invalidated-before-gui-application");
             m_presentationScheduler->recordStaleDiscarded();
             m_presentationScheduler->releaseInFlight(item.admissionSequence);
-            continue;
-        }
-
-        const bool isNewGuiFrame =
-            item.admissionSequence == result.submission.admissionSequence;
-        if (!isNewGuiFrame)
-        {
-            // Queued worker frames keep their hidden-view skip contract.
-            applyPresentation(std::move(item.frame), nullptr, false, item.admissionSequence);
             continue;
         }
 
@@ -2642,18 +2642,24 @@ bool GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const 
     const auto oldRange = rangeDisplayOptions();
     const auto oldSurface = surfaceRenderOptions();
     const auto oldCloud = pointCloudRenderOptions();
+    const bool presentationChanged = !(display.presentation == oldDisplay.presentation);
     m_displayOptions = display;
     Q_UNUSED(range);
     m_surfaceAppearance = static_cast<const SurfaceAppearance&>(surface);
     m_pointCloudAppearance = static_cast<const PointCloudAppearance&>(cloud);
+    auto visualNow = m_displayOptions;
+    auto visualBefore = oldDisplay;
+    visualNow.presentation = {};
+    visualBefore.presentation = {};
+    const bool visualDisplayChanged = !(visualNow == visualBefore);
     if (m_displayOptions.lengthDisplayUnit != oldDisplay.lengthDisplayUnit)
     {
         ++m_livePresentationRevision;
         m_analysisPanelManager->setLengthDisplayUnit(m_displayOptions.lengthDisplayUnit);
     }
-    if (!(m_displayOptions == oldDisplay)) m_imageBackend->setDisplayOptions(m_displayOptions);
+    if (visualDisplayChanged) m_imageBackend->setDisplayOptions(m_displayOptions);
     applyRenderOptions();
-    if (!(m_displayOptions == oldDisplay))
+    if (visualDisplayChanged)
         logGraphicsDiagnostic("display_settings_applied", {{"fitOnUpdate", m_displayOptions.fitOnUpdate},
             {"limitToMonitorRefresh", m_displayOptions.limitToMonitorRefresh},
             {"lengthUnit", static_cast<int>(m_displayOptions.lengthDisplayUnit)},
@@ -2661,6 +2667,12 @@ bool GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const 
             {"scalarSource", static_cast<int>(m_displayOptions.colorOptions.scalarSource)},
             {"rainbowRangeMode", static_cast<int>(m_displayOptions.rainbowRangeMode)},
             {"rainbowFirstFrame", m_displayOptions.rainbowRangeFirstFrame}});
+    if (presentationChanged)
+        logGraphicsDiagnostic("presentation_settings_applied", {
+            {"policy", static_cast<int>(m_displayOptions.presentation.policy)},
+            {"maxPendingFrames", static_cast<int>(m_displayOptions.presentation.maxPendingFrames)},
+            {"maxPendingBytes", static_cast<double>(m_displayOptions.presentation.maxPendingBytes)},
+            {"hardFrameCeiling", static_cast<double>(m_displayOptions.presentation.hardFrameCeiling)}});
     if (!(surfaceRenderOptions() == oldSurface))
         logGraphicsDiagnostic("surface_settings_applied", {{"shading", static_cast<int>(surfaceRenderOptions().shadingMode)},
             {"opacity", surfaceRenderOptions().opacity}, {"edges", surfaceRenderOptions().showEdges},
@@ -2668,10 +2680,14 @@ bool GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const 
     if (!(pointCloudRenderOptions() == oldCloud))
         logGraphicsDiagnostic("point_cloud_settings_applied", {{"pointSize", pointCloudRenderOptions().pointSize},
             {"opacity", pointCloudRenderOptions().opacity}, {"spheres", pointCloudRenderOptions().renderPointsAsSpheres}});
-    if (!(m_displayOptions == oldDisplay) || !(rangeDisplayOptions() == oldRange)
+    if (visualDisplayChanged || presentationChanged || !(rangeDisplayOptions() == oldRange)
         || !(surfaceRenderOptions() == oldSurface) || !(pointCloudRenderOptions() == oldCloud))
     {
         m_settingsPanel->setOptions(m_displayOptions, rangeDisplayOptions(), surfaceRenderOptions(), pointCloudRenderOptions());
+    }
+    if (visualDisplayChanged || !(rangeDisplayOptions() == oldRange)
+        || !(surfaceRenderOptions() == oldSurface) || !(pointCloudRenderOptions() == oldCloud))
+    {
         refreshStatusBar();
     }
     return true;

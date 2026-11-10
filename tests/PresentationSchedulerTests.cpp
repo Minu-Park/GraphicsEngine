@@ -158,6 +158,7 @@ private slots:
     void parityGuiDrainFifo();
     void guiSnapshotDrainIsBounded();
     void guiNeverJumpsQueuedWorkerItems();
+    void configuredGuiRejectsBeforeDrain();
     void parityGuiRejectPausedFull();
     void parityStrictSharesSlot();
     void parityLatestCoalesceKeepsOrder();
@@ -350,6 +351,42 @@ void PresentationSchedulerTests::guiNeverJumpsQueuedWorkerItems()
         QCOMPARE(gui.applyNow[0].frame.payload.metadata.frameIndex, std::uint64_t(1U));
         QCOMPARE(gui.applyNow[1].frame.payload.metadata.frameIndex, std::uint64_t(2U));
     }
+}
+
+void PresentationSchedulerTests::configuredGuiRejectsBeforeDrain()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources({"a", "b"}, cancelled);
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 1, 64, 128)));
+    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 40U * kMiB),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1U));
+
+    // Capacity rejection must leave the existing pending frame untouched.
+    const auto capacity = scheduler.submitGui(sizedFrame(2U, "b", 40U * kMiB),
+        PresentationScheduler::Mode::Configured);
+    QCOMPARE(capacity.submission.status, GraphicsSubmitStatus::RejectedCapacity);
+    QVERIFY(capacity.applyNow.empty());
+    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1U));
+    QCOMPARE(scheduler.stats().pendingBytes, 40U * kMiB);
+
+    // The hard ceiling rejects before the synchronous snapshot drain.
+    const auto oversize = scheduler.submitGui(sizedFrame(3U, "a", 200U * kMiB),
+        PresentationScheduler::Mode::Configured);
+    QCOMPARE(oversize.submission.status, GraphicsSubmitStatus::Oversize);
+    QVERIFY(oversize.applyNow.empty());
+    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1U));
+    QCOMPARE(scheduler.stats().oversize, std::uint64_t(1U));
+
+    // Configured Ordered also rejects above the hard ceiling before draining.
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 64, 128)));
+    const auto orderedOversize = scheduler.submitGui(sizedFrame(4U, {}, 200U * kMiB),
+        PresentationScheduler::Mode::Configured);
+    QCOMPARE(orderedOversize.submission.status, GraphicsSubmitStatus::Oversize);
+    QVERIFY(orderedOversize.applyNow.empty());
+    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1U));
 }
 
 void PresentationSchedulerTests::parityGuiRejectPausedFull()

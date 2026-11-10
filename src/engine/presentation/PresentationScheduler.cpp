@@ -816,22 +816,23 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
                 const bool hasWaiter = std::any_of(
                     m_ordered.cbegin(), m_ordered.cend(),
                     [](const Item& item) { return item.waiter != nullptr; });
-                // A synchronous GUI apply must preserve ticket admission order
-                // and must never drain a frame that a Strict producer waits on.
-                const bool syncGui = !m_paused && m_tickets.empty() && !hasWaiter;
+                // A not-paused GUI call cannot apply before return when an
+                // earlier worker ticket or Strict waiter owns the order. Reject
+                // it instead of silently overtaking that item. A paused call
+                // follows the deferred admission rules below.
+                if (!m_paused && (!m_tickets.empty() || hasWaiter))
+                {
+                    ++m_stats.rejectedCapacity;
+                    ++source.rejected;
+                    result.submission.status = GraphicsSubmitStatus::RejectedCapacity;
+                    result.outcome = kRejected;
+                    result.reason = !m_tickets.empty()
+                        ? "earlier-worker-ticket" : "strict-item-pending";
+                    break;
+                }
+                const bool syncGui = !m_paused;
                 if (policy == GraphicsDisplayQueuePolicy::LatestOnly)
                 {
-                    if (!m_paused && !m_tickets.empty())
-                    {
-                        // An earlier worker owns the next FIFO credit. Reject
-                        // instead of applying this frame ahead of it.
-                        ++m_stats.rejectedCapacity;
-                        ++source.rejected;
-                        result.submission.status = GraphicsSubmitStatus::RejectedCapacity;
-                        result.outcome = kRejected;
-                        result.reason = "earlier-worker-ticket";
-                        break;
-                    }
                     auto admission = admitLatestLocked(
                         frame, frame.sourceId, policy, storage, total, delta, configured);
                     result.submission.status = admission.status;
@@ -859,39 +860,16 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
                         result.applyNow = drainPendingForGuiLocked();
                         notifyQueue = true;
                     }
-                    else if (!m_paused && !m_latestWakePosted)
-                    {
-                        m_latestWakePosted = true;
-                        wakes.push_back(WakeClass::Latest);
-                    }
                     break;
                 }
 
                 if (syncGui)
                 {
                     // Clear the queued backlog into the synchronous snapshot,
-                    // then admit this frame into the same snapshot. Capacity is
-                    // evaluated after the drain frees its FIFO and pending bytes.
+                    // then admit this frame into the same snapshot. Draining
+                    // frees the FIFO and pending bytes, so only the hard frame
+                    // ceiling checked above can still reject the new frame.
                     result.applyNow = drainPendingForGuiLocked();
-                    const GraphicsSubmitStatus status = fifoStatusLocked(delta, total, ledgerEnabled);
-                    if (status != GraphicsSubmitStatus::Accepted)
-                    {
-                        if (status == GraphicsSubmitStatus::Oversize)
-                        {
-                            ++m_stats.oversize;
-                            result.reason = "oversize";
-                        }
-                        else
-                        {
-                            ++m_stats.rejectedCapacity;
-                            result.reason = "capacity";
-                        }
-                        ++source.rejected;
-                        result.submission.status = status;
-                        result.outcome = kRejected;
-                        notifyQueue = true;
-                        break;
-                    }
                     Item item = makeItemLocked(
                         std::move(frame), nullptr, GraphicsDisplayQueuePolicy::Ordered, total);
                     if (ledgerEnabled)
@@ -906,19 +884,8 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
                     notifyQueue = true;
                     break;
                 }
-                if (hasWaiter && !m_paused)
-                {
-                    // The waiter belongs to an older Strict frame. Reject rather
-                    // than drain it into a GUI apply that cannot complete it.
-                    ++m_stats.rejectedCapacity;
-                    ++source.rejected;
-                    result.submission.status = GraphicsSubmitStatus::RejectedCapacity;
-                    result.outcome = kRejected;
-                    result.reason = "strict-item-pending";
-                    break;
-                }
-                // A paused or earlier-ticket call falls through to the shared
-                // GUI Ordered admission below.
+                // A paused call falls through to the shared GUI Ordered
+                // admission below.
             }
             else if (policy == GraphicsDisplayQueuePolicy::LatestOnly)
             {
