@@ -301,10 +301,11 @@ private slots:
         QCOMPARE(applied.size(), 0);
         QVERIFY(warning->isVisibleTo(&panel));
         QCOMPARE(warning->text(),
-                 QStringLiteral("Frames of 381 MiB exceed the pending cap: each is admitted alone, and one "
-                                "arriving while another frame is pending is rejected."));
+                 QStringLiteral("Frames of 381 MiB exceed the pending cap: each replaces its source's pending "
+                                "frame and is rejected while another source has a frame pending."));
+        // The 381 MiB frame may itself be pending: 3 x 381 MiB = 1143 MiB.
         QCOMPARE(effective->text(),
-                 QStringLiteral("Effective depth 1 (exclusive) for the last frame (381 MiB) \u00b7 worst-case retained 1.0 GiB"));
+                 QStringLiteral("Effective depth 1 (exclusive) for the last frame (381 MiB) \u00b7 worst-case retained 1.1 GiB"));
         QCOMPARE(status->text(), QStringLiteral("Effective"));
         QCOMPARE(status->property("textRole").toString(), QStringLiteral("caption"));
         captureForReview(panel, "frame-queue-exclusive");
@@ -313,7 +314,14 @@ private slots:
         QCOMPARE(applied.size(), 1);
         QCOMPARE(qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation.maxPendingBytes,
                  256ull << 20);
-
+        auto* policy = panel.findChild<QComboBox*>("GraphicsSettingsPresentationPolicy");
+        QVERIFY(policy);
+        policy->setCurrentIndex(policy->findText(QStringLiteral("Ordered")));
+        QCOMPARE(warning->text(),
+                 QStringLiteral("Frames of 381 MiB exceed the pending cap: each is admitted alone and is "
+                                "rejected while another frame is pending."));
+        policy->setCurrentIndex(policy->findText(QStringLiteral("Latest only (live)")));
+        applied.clear();
         pending->setValue(512);
         QVERIFY(!warning->isVisibleTo(&panel));
         QCOMPARE(effective->text(),

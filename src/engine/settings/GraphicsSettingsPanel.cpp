@@ -576,7 +576,7 @@ void GraphicsSettingsPanel::updatePresentationControls()
                 : tr("Effective depth %1 for the last frame (%2 MiB) · worst-case retained %3"))
                 .arg(depth)
                 .arg(lastMiB)
-                .arg(formatGiB(capBytes + 2U * lastBytes)));
+                .arg(formatGiB(graphicsWorstCaseRetainedBytes(preview, lastBytes))));
     }
     else
     {
@@ -595,9 +595,13 @@ void GraphicsSettingsPanel::updatePresentationControls()
     }
     else if (exclusive)
     {
+        // LatestOnly replaces its own only pending slot; Ordered admits alone.
         m_presentationByteCapWarning->setText(
-            tr("Frames of %1 MiB exceed the pending cap: each is admitted alone, and one "
-               "arriving while another frame is pending is rejected.")
+            (ordered
+                ? tr("Frames of %1 MiB exceed the pending cap: each is admitted alone and is "
+                     "rejected while another frame is pending.")
+                : tr("Frames of %1 MiB exceed the pending cap: each replaces its source's pending "
+                     "frame and is rejected while another source has a frame pending."))
                 .arg(lastMiB));
     }
     QString status;

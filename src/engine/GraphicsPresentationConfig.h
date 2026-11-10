@@ -111,6 +111,23 @@ enum class GraphicsFrameAdmissionBand
     return 0U;
 }
 
+/**
+ * Upper bound of retained frame bytes: the pending bound plus the in-flight
+ * and current frames (2 * frameBytes). The pending bound is maxPendingBytes,
+ * or frameBytes itself in the Exclusive band where one such frame may be
+ * pending alone. Saturates at the uint64 maximum.
+ */
+[[nodiscard]] inline std::uint64_t graphicsWorstCaseRetainedBytes(
+    const GraphicsPresentationConfig& config, const std::uint64_t frameBytes) noexcept
+{
+    constexpr std::uint64_t maximum = ~std::uint64_t(0);
+    const std::uint64_t pendingBound =
+        graphicsFrameAdmissionBand(config, frameBytes) == GraphicsFrameAdmissionBand::Exclusive
+            ? frameBytes : config.maxPendingBytes;
+    const std::uint64_t leases = frameBytes > maximum / 2U ? maximum : frameBytes * 2U;
+    return pendingBound > maximum - leases ? maximum : pendingBound + leases;
+}
+
 /** Terminal or admission status for one presentation submission. */
 enum class GraphicsSubmitStatus
 {
@@ -168,7 +185,7 @@ struct GraphicsPresentationConfigState
     std::uint64_t lastFrameBytes = 0;
     /** graphicsEffectiveDepth(requested, lastFrameBytes); see its bands. */
     std::uint32_t effectiveDepthForLastFrame = 0;
-    /** maxPendingBytes + 2 * lastFrameBytes. */
+    /** graphicsWorstCaseRetainedBytes(requested, lastFrameBytes). */
     std::uint64_t worstCaseRetainedBytes = 0;
     /**
      * maxPendingFrames + 2, plus one LatestOnly slot per registered source and

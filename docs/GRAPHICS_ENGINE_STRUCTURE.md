@@ -321,11 +321,13 @@ last submitted frame (admitted or not):
 | Last frame | Admission | Depth shown | Warning / status |
 | --- | --- | --- | --- |
 | `<= cap` | Normal, within frame and byte caps | `min(Ordered ? maxPendingFrames : 1, cap / last)` | none / `Effective` |
-| `cap < last <= ceiling` | Admitted alone when nothing else is pending (LatestOnly may replace its own only slot); rejected while another frame is pending (Ordered counts oversize, a new LatestOnly slot counts capacity) | `1 (exclusive)` | exclusive notice / `Effective` |
+| `cap < last <= ceiling` | Admitted alone when nothing else is pending. LatestOnly replaces its source's slot while that slot is the only pending frame and rejects (capacity) while another source has a frame pending; Ordered rejects (oversize) while any other frame is pending | `1 (exclusive)` | policy-specific notice / `Effective` |
 | `> ceiling` | Always rejected as oversize | `0` | oversize warning / `Rejected: oversize` |
 
 Typing a byte cap previews the band before commit. Worst-case retained is
-`cap + 2 x lastFrameBytes`, matching the scheduler lease bound. Status shows
+`graphicsWorstCaseRetainedBytes()`: the pending bound plus in-flight and
+current frames (`2 x lastFrameBytes`), where the pending bound is the cap, or
+`lastFrameBytes` itself in the exclusive band (`3 x lastFrameBytes`). Status shows
 `Pending[: reason]` while a config waits for a drain, otherwise `Effective`.
 `GraphicsPresentationConfigState::effectiveDepthForLastFrame` uses the same
 bands but stays policy-independent (`maxPendingFrames` for both policies).

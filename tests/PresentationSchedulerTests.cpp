@@ -1320,11 +1320,29 @@ void PresentationSchedulerTests::admissionMatchesFrameBands()
                                     .arg(int(policy)).arg(row.mib).arg(int(alone.submission.status))));
             QCOMPARE(empty.scheduler.configState().effectiveDepthForLastFrame,
                      graphicsEffectiveDepth(rowConfig, bytes));
+            QCOMPARE(empty.scheduler.configState().worstCaseRetainedBytes,
+                     graphicsWorstCaseRetainedBytes(rowConfig, bytes));
+            if (row.band == GraphicsFrameAdmissionBand::Exclusive)
+            {
+                // The exclusive frame itself is pending, so the bound is 3 x frame.
+                QCOMPARE(empty.scheduler.stats().pendingBytes, bytes);
+                QCOMPARE(graphicsWorstCaseRetainedBytes(rowConfig, bytes), 3U * bytes);
+
+                // Same source again while it is the only pending frame: LatestOnly
+                // replaces its slot; Ordered rejects as oversize.
+                const auto same = empty.scheduler.submitWorker(sizedFrame(3U, "a", bytes),
+                    PresentationScheduler::Mode::Configured);
+                if (policy == GraphicsDisplayQueuePolicy::LatestOnly)
+                    QCOMPARE(same.submission.status, GraphicsSubmitStatus::ReplacedPending);
+                else
+                    QCOMPARE(same.submission.status, GraphicsSubmitStatus::Oversize);
+            }
 
             // Another source pending: Exclusive and Oversize frames are rejected
-            // without waiting (Ordered counts oversize; LatestOnly counts a new
-            // over-cap slot as capacity, but always oversize above the ceiling). A Normal frame that does not fit the remaining
-            // byte budget would wait for drain (Ordered), so only a fitting one is sent.
+            // without waiting. Ordered counts oversize; LatestOnly counts a new
+            // over-cap slot as capacity, but always oversize above the ceiling.
+            // A Normal frame that does not fit the remaining byte budget would
+            // wait for drain (Ordered), so only a fitting one is sent.
             if (row.band == GraphicsFrameAdmissionBand::Normal && row.mib + 8U > 64U)
                 continue;
             SchedulerHarness busy;

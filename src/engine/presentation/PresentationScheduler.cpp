@@ -1248,11 +1248,7 @@ GraphicsPresentationConfigState PresentationScheduler::configState() const
     state.pendingReason = m_configPendingReason;
     state.lastFrameBytes = m_lastFrameBytes;
     state.effectiveDepthForLastFrame = graphicsEffectiveDepth(m_configRequested, m_lastFrameBytes);
-    const std::uint64_t maximum = (std::numeric_limits<std::uint64_t>::max)();
-    const std::uint64_t doubled = m_lastFrameBytes > maximum / 2U
-        ? maximum : m_lastFrameBytes * 2U;
-    state.worstCaseRetainedBytes = m_configRequested.maxPendingBytes > maximum - doubled
-        ? maximum : m_configRequested.maxPendingBytes + doubled;
+    state.worstCaseRetainedBytes = graphicsWorstCaseRetainedBytes(m_configRequested, m_lastFrameBytes);
     // LatestOnly holds one slot per source: every registered source plus the
     // unnamed source, which is always admissible. Old-epoch FIFO frames stay
     // bounded by the frame cap, and two more leases cover in-flight and current.
