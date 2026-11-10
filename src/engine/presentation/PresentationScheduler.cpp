@@ -811,28 +811,60 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
                 break;
             }
 
+            // A queued Strict item fences the view like a pause: nothing may be
+            // applied past it before its paint completes.
+            const bool hasWaiter = std::any_of(
+                m_ordered.cbegin(), m_ordered.cend(),
+                [](const Item& item) { return item.waiter != nullptr; });
             if (configured)
             {
-                const bool hasWaiter = std::any_of(
-                    m_ordered.cbegin(), m_ordered.cend(),
-                    [](const Item& item) { return item.waiter != nullptr; });
-                // A not-paused GUI call cannot apply before return when an
-                // earlier worker ticket or Strict waiter owns the order. Reject
-                // it instead of silently overtaking that item. A paused call
-                // follows the deferred admission rules below.
-                if (!m_paused && (!m_tickets.empty() || hasWaiter))
+                // Not paused and no Strict fence: apply before return. The
+                // backlog snapshot and this frame leave the pending set, so no
+                // FIFO credit is taken from a waiting worker and only the hard
+                // frame ceiling checked above can reject the frame.
+                const bool syncGui = !m_paused && !hasWaiter;
+                if (syncGui)
                 {
-                    ++m_stats.rejectedCapacity;
-                    ++source.rejected;
-                    result.submission.status = GraphicsSubmitStatus::RejectedCapacity;
-                    result.outcome = kRejected;
-                    result.reason = !m_tickets.empty()
-                        ? "earlier-worker-ticket" : "strict-item-pending";
+                    if (policy == GraphicsDisplayQueuePolicy::LatestOnly)
+                    {
+                        // The new frame supersedes this source's pending slot.
+                        const auto pending = m_latest.find(frame.sourceId);
+                        if (pending != m_latest.end())
+                        {
+                            Item& old = pending->second;
+                            if (old.configEpoch < m_configEpoch && m_oldEpochItems > 0U)
+                            {
+                                --m_oldEpochItems;
+                            }
+                            m_ledger.removeFrame(old.admissionSequence);
+                            result.replaced = std::move(old);
+                            m_latest.erase(pending);
+                            m_latestOrder.erase(
+                                std::remove(m_latestOrder.begin(), m_latestOrder.end(),
+                                            frame.sourceId),
+                                m_latestOrder.end());
+                            ++m_stats.coalesced;
+                            ++source.coalesced;
+                        }
+                    }
+                    // Snapshot only: frames admitted during the synchronous
+                    // apply wait for the next wake.
+                    result.applyNow = drainPendingForGuiLocked();
+                    Item item = makeItemLocked(std::move(frame), nullptr, policy, total);
+                    m_ledger.addDirectInFlight(item.admissionSequence, std::move(storage));
+                    result.submission.admissionSequence = item.admissionSequence;
+                    result.submission.status = result.replaced
+                        ? GraphicsSubmitStatus::ReplacedPending
+                        : GraphicsSubmitStatus::Accepted;
+                    result.applyNow.push_back(std::move(item));
+                    updateQueueStatsLocked();
+                    updateConfigStateLocked();
+                    notifyQueue = true;
                     break;
                 }
-                const bool syncGui = !m_paused;
                 if (policy == GraphicsDisplayQueuePolicy::LatestOnly)
                 {
+                    // Paused or fenced: the frame waits in its slot.
                     auto admission = admitLatestLocked(
                         frame, frame.sourceId, policy, storage, total, delta, configured);
                     result.submission.status = admission.status;
@@ -852,40 +884,14 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
                         result.outcome = kRejected;
                         result.reason = "oversize";
                     }
-                    else if (syncGui)
+                    else
                     {
-                        // The newest frame is already in its slot. Drain every
-                        // eligible pending frame in admission order, including
-                        // this one, so the GUI call applies before return.
-                        result.applyNow = drainPendingForGuiLocked();
-                        notifyQueue = true;
+                        rearmLocked(wakes);
                     }
                     break;
                 }
-
-                if (syncGui)
-                {
-                    // Clear the queued backlog into the synchronous snapshot,
-                    // then admit this frame into the same snapshot. Draining
-                    // frees the FIFO and pending bytes, so only the hard frame
-                    // ceiling checked above can still reject the new frame.
-                    result.applyNow = drainPendingForGuiLocked();
-                    Item item = makeItemLocked(
-                        std::move(frame), nullptr, GraphicsDisplayQueuePolicy::Ordered, total);
-                    if (ledgerEnabled)
-                    {
-                        m_ledger.addDirectInFlight(item.admissionSequence, std::move(storage));
-                    }
-                    result.submission.admissionSequence = item.admissionSequence;
-                    result.applyNow.push_back(std::move(item));
-                    result.submission.status = GraphicsSubmitStatus::Accepted;
-                    updateQueueStatsLocked();
-                    updateConfigStateLocked();
-                    notifyQueue = true;
-                    break;
-                }
-                // A paused call falls through to the shared GUI Ordered
-                // admission below.
+                // Paused or fenced Ordered falls through to the shared GUI
+                // Ordered admission below.
             }
             else if (policy == GraphicsDisplayQueuePolicy::LatestOnly)
             {

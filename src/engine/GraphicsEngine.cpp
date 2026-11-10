@@ -1086,6 +1086,20 @@ GraphicsSubmitResult GraphicsEngine::setFrame(GraphicsFrame frame, GraphicsSubmi
                             "latest-only-replaced-by-newer-frame");
     }
 
+    if (result.strictClaim)
+    {
+        // An Ordered frame deferred behind a queued Strict head claims that
+        // head; ingress stays paused through its analysis and paint.
+        applyPresentation(std::move(result.strictClaim->frame),
+                          result.strictClaim->waiter, true,
+                          result.strictClaim->admissionSequence);
+        if (!m_livePresentationWork)
+        {
+            // Hidden, invalid or stale Strict input finishes without arming a paint.
+            m_presentationScheduler->resume();
+        }
+    }
+
     for (auto& item : result.applyNow)
     {
         const bool isNewGuiFrame =
@@ -1094,7 +1108,8 @@ GraphicsSubmitResult GraphicsEngine::setFrame(GraphicsFrame frame, GraphicsSubmi
         {
             // Queued worker frames keep their hidden-view skip contract and
             // re-check their route inside applyPresentation().
-            applyPresentation(std::move(item.frame), nullptr, false, item.admissionSequence);
+            applyPresentation(std::move(item.frame), item.waiter, false,
+                              item.admissionSequence);
             continue;
         }
         if (!item.frame.isRouteCurrent())

@@ -380,7 +380,8 @@ private slots:
     void guiSetFrameAppliesBeforeReturnWhenNotPaused();
     void guiSetFrameNeverBlocks();
     void guiSetFrameRejectedWhilePausedFull();
-    void guiSetFrameRejectsEarlierWorkerTicket();
+    void guiSetFrameAppliesPastWaitingWorkerTicket();
+    void guiSetFrameWaitsBehindQueuedStrict();
     void workerSetFrameIsNotStrict();
     void setFrameWorkerOrderedTicketWait();
     void setFrameUsesConfiguredPolicy();
@@ -2395,7 +2396,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameRejectedWhilePausedFull()
 
 // WP-G3: a not-paused GUI call cannot overtake an earlier worker ticket. It
 // rejects instead of silently dropping or applying out of order.
-void GraphicsEngineFrameRoutingTests::guiSetFrameRejectsEarlierWorkerTicket()
+void GraphicsEngineFrameRoutingTests::guiSetFrameAppliesPastWaitingWorkerTicket()
 {
     GraphicsEngine engine;
     GraphicsPresentationConfig config;
@@ -2434,10 +2435,59 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameRejectsEarlierWorkerTicket()
     QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
     QVERIFY(!secondReturned.load());
 
-    const auto rejected = engine.setFrame(presentationFor(3U).payload);
-    QCOMPARE(rejected.status, GraphicsSubmitStatus::RejectedCapacity);
-    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(0U));
-    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
+    // The waiting worker is not admitted yet. The GUI call drains the queued
+    // frame, applies its own frame before return and takes no FIFO credit, so
+    // the worker is admitted right after.
+    const auto applied = engine.setFrame(presentationFor(3U).payload);
+    QCOMPARE(applied.status, GraphicsSubmitStatus::Accepted);
+    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(3U));
+    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), 2000);
+    QCOMPARE(engine.presentationStats().rejectedCapacity, std::uint64_t(0U));
+}
+
+// WP-G3: a queued Strict frame fences the view like a pause. A GUI setFrame is
+// neither applied past it nor dropped: it is admitted and applied after it.
+void GraphicsEngineFrameRoutingTests::guiSetFrameWaitsBehindQueuedStrict()
+{
+    for (const auto policy : {GraphicsDisplayQueuePolicy::LatestOnly,
+                              GraphicsDisplayQueuePolicy::Ordered})
+    {
+        GraphicsEngine engine;
+        engine.resize(320, 240);
+        engine.show();
+        auto options = engine.displayOptions();
+        options.presentation.policy = policy;
+        engine.setDisplayOptions(options);
+
+        std::atomic<bool> strictReturned{false};
+        std::atomic<bool> strictPresented{false};
+        std::thread strict([&engine, &strictReturned, &strictPresented]()
+        {
+            strictPresented.store(engine.submitPresentation(
+                presentationFor(1U), GraphicsPresentationPolicy::Strict));
+            strictReturned.store(true);
+        });
+        auto join = qScopeGuard([&engine, &strict]()
+        {
+            engine.beginPresentationShutdown();
+            if (strict.joinable()) strict.join();
+        });
+        // Do not run the event loop: the Strict frame must still be queued.
+        QElapsedTimer queued;
+        queued.start();
+        while (engine.presentationStats().queueDepth < std::uint64_t(1U) && queued.elapsed() < 2000)
+            QTest::qSleep(1);
+        QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
+
+        const auto result = engine.setFrame(presentationFor(2U).payload);
+        QCOMPARE(result.status, GraphicsSubmitStatus::Accepted);
+        QVERIFY(engine.currentFrame().metadata.frameIndex != std::uint64_t(2U));
+
+        QTRY_VERIFY_WITH_TIMEOUT(strictReturned.load(), 5000);
+        QVERIFY(strictPresented.load());
+        QTRY_COMPARE_WITH_TIMEOUT(engine.currentFrame().metadata.frameIndex, std::uint64_t(2U), 5000);
+        QCOMPARE(engine.presentationStats().rejectedCapacity, std::uint64_t(0U));
+    }
 }
 
 // WP-G3: a worker setFrame is admission-only under the configured policy; it

@@ -124,11 +124,13 @@ public:
      *
      * @details The sole general frame ingress. It uses the presentation policy
      *          and capacity from `GraphicsDisplayOptions::presentation`.
-     *          A GUI-thread call applies before return when ingress is not
-     *          paused and no earlier worker ticket or Strict waiter owns
-     *          admission order. It then returns `RejectedCapacity` without
-     *          applying, rather than overtaking that item; it never blocks its
-     *          own event loop. A worker-thread call returns after admission only
+     *          A GUI-thread call never blocks its own event loop. When ingress
+     *          is not paused and no Strict frame is queued, it applies the
+     *          pending backlog and this frame before return; only a frame
+     *          above the hard ceiling is rejected. Behind a pause or a queued
+     *          Strict frame it is admitted and applied later (LatestOnly slot,
+     *          or Ordered with a free FIFO credit) or returns
+     *          `RejectedCapacity`. A worker-thread call returns after admission only
      *          (it does not wait for paint), and may wait for a FIFO credit
      *          under the Ordered policy.
      * @param frame Complete replacement payload.
