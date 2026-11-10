@@ -162,6 +162,7 @@ private slots:
     void configuredGuiDrainsPastWaitingTicket();
     void configuredGuiWaitsBehindStrictFence();
     void guiOrderedDefersBehindNonHeadStrict();
+    void fencedGuiOrderedRejectsBehindWaitingTicket();
     void parityGuiRejectPausedFull();
     void parityStrictSharesSlot();
     void parityLatestCoalesceKeepsOrder();
@@ -595,6 +596,66 @@ void PresentationSchedulerTests::guiOrderedDefersBehindNonHeadStrict()
         QCOMPARE(depth, std::uint64_t(3U));
         QCOMPARE(order, (std::vector<std::uint64_t>{1U, 2U, 3U}));
         QVERIFY(strictPresented.load());
+    }
+}
+
+void PresentationSchedulerTests::fencedGuiOrderedRejectsBehindWaitingTicket()
+{
+    // Behind a Strict fence in a view that is not paused, a GUI Ordered frame
+    // must not take a FIFO credit ahead of a worker that is waiting for one.
+    // Covers the Strict frame at the head and behind an Ordered frame.
+    for (const bool strictAtHead : {true, false})
+    {
+        SchedulerHarness harness;
+        auto& scheduler = harness.scheduler;
+        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128, 256)));
+        const auto submitStrict = [&scheduler]()
+        {
+            scheduler.submitWorker(sizedFrame(1U, {}, 8U * kMiB),
+                PresentationScheduler::Mode::ExplicitStrict);
+        };
+        std::thread strict;
+        if (strictAtHead)
+        {
+            strict = std::thread(submitStrict);
+            QVERIFY(waitUntil([&]() { return scheduler.stats().queueDepth == 1U; }));
+            QVERIFY(scheduler.submitWorker(sizedFrame(2U, {}, 8U * kMiB),
+                PresentationScheduler::Mode::Configured).submission.admitted());
+        }
+        else
+        {
+            QVERIFY(scheduler.submitWorker(sizedFrame(2U, {}, 8U * kMiB),
+                PresentationScheduler::Mode::Configured).submission.admitted());
+            strict = std::thread(submitStrict);
+        }
+        QVERIFY(waitUntil([&]() { return scheduler.stats().queueDepth == 2U; }));
+        std::thread waiter([&scheduler]()
+        {
+            scheduler.submitWorker(sizedFrame(3U, {}, 8U * kMiB),
+                PresentationScheduler::Mode::Configured);
+        });
+        const bool ticketWaiting = waitUntil(
+            [&]() { return scheduler.waitingTicketCount() == 1U; });
+
+        for (const auto mode : {PresentationScheduler::Mode::Configured,
+                                PresentationScheduler::Mode::ExplicitOrdered})
+        {
+            const auto gui = scheduler.submitGui(sizedFrame(4U, {}, 8U * kMiB), mode);
+            QCOMPARE(gui.submission.status, GraphicsSubmitStatus::RejectedCapacity);
+            QCOMPARE(std::string(gui.reason), std::string("earlier-worker-ticket"));
+            QVERIFY(gui.applyNow.empty());
+            QVERIFY(!gui.strictClaim.has_value());
+            QVERIFY(!gui.deferred);
+            QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(2U));
+            QCOMPARE(scheduler.waitingTicketCount(), std::size_t(1U));
+        }
+        QCOMPARE(scheduler.stats().rejectedCapacity, std::uint64_t(2U));
+
+        std::vector<PresentationScheduler::Item> cancelled;
+        scheduler.shutdown(cancelled);
+        waiter.join();
+        strict.join();
+        QVERIFY(ticketWaiting);
     }
 }
 

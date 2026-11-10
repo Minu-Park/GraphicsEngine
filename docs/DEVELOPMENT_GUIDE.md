@@ -325,8 +325,8 @@ The unified ingress regressions are `setFrameUsesConfiguredPolicy`,
 `GraphicsEnginePresentationSchedulerTests` adds `guiSnapshotDrainIsBounded`,
 `guiNeverJumpsQueuedWorkerItems`, `configuredGuiSyncRejectsOnlyAboveCeiling`,
 `configuredGuiDrainsPastWaitingTicket`, `configuredGuiWaitsBehindStrictFence` and
-`guiOrderedDefersBehindNonHeadStrict` for the synchronous GUI snapshot and its
-Strict fence.
+`guiOrderedDefersBehindNonHeadStrict` and `fencedGuiOrderedRejectsBehindWaitingTicket`
+for the synchronous GUI snapshot and its Strict fence.
 `GraphicsEngineSurfaceRenderPathTests::twelveMegapixelStableTopologyReusesOwnedArrays`
 checks full 4000 x 3000 coverage, stable point/cell storage addresses, unchanged
 VTK payload memory and updated coordinates. It is a storage regression, not a

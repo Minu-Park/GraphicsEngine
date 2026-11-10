@@ -132,7 +132,9 @@ public:
      *          Behind a pause or a queued Strict frame it applies nothing
      *          synchronously: it is admitted and applied later (LatestOnly
      *          slot, or Ordered behind the Strict frame with a free FIFO
-     *          credit) or returns `RejectedCapacity`. A worker-thread call returns after admission only
+     *          credit) or returns `RejectedCapacity` when the FIFO or byte
+     *          cap is full, or, behind a Strict frame, while a worker is
+     *          waiting for a FIFO credit. A worker-thread call returns after admission only
      *          (it does not wait for paint), and may wait for a FIFO credit
      *          under the Ordered policy.
      * @param frame Complete replacement payload.
