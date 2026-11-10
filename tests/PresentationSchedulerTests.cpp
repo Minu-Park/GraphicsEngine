@@ -156,6 +156,8 @@ class PresentationSchedulerTests final : public QObject
 private slots:
     void parityOrderedWorkerCapacityOne();
     void parityGuiDrainFifo();
+    void guiSnapshotDrainIsBounded();
+    void guiNeverJumpsQueuedWorkerItems();
     void parityGuiRejectPausedFull();
     void parityStrictSharesSlot();
     void parityLatestCoalesceKeepsOrder();
@@ -283,6 +285,71 @@ void PresentationSchedulerTests::parityGuiDrainFifo()
     QCOMPARE(drained.applyNow[1].frame.payload.metadata.frameIndex, std::uint64_t(2U));
     QCOMPARE(scheduler.stats().input, std::uint64_t(2U));
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
+}
+
+void PresentationSchedulerTests::guiSnapshotDrainIsBounded()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources({"a", "b", "c"}, cancelled);
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128, 256)));
+    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 8U * kMiB),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    QVERIFY(scheduler.submitWorker(sizedFrame(2U, "b", 8U * kMiB),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+
+    const auto drained = scheduler.submitGui(sizedFrame(3U, "c", 8U * kMiB),
+        PresentationScheduler::Mode::Configured);
+    QVERIFY(drained.submission.admitted());
+    QCOMPARE(drained.applyNow.size(), std::size_t(3U));
+    QCOMPARE(drained.applyNow[0].frame.payload.metadata.frameIndex, std::uint64_t(1U));
+    QCOMPARE(drained.applyNow[1].frame.payload.metadata.frameIndex, std::uint64_t(2U));
+    QCOMPARE(drained.applyNow[2].frame.payload.metadata.frameIndex, std::uint64_t(3U));
+    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
+
+    // A frame admitted after the snapshot waits for the next wake.
+    QVERIFY(scheduler.submitWorker(sizedFrame(4U, "b", 8U * kMiB),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1U));
+    const auto next = scheduler.submitGui(sizedFrame(5U, "a", 8U * kMiB),
+        PresentationScheduler::Mode::Configured);
+    QVERIFY(next.submission.admitted());
+    QCOMPARE(next.applyNow.size(), std::size_t(2U));
+    QCOMPARE(next.applyNow[0].frame.payload.metadata.frameIndex, std::uint64_t(4U));
+    QCOMPARE(next.applyNow[1].frame.payload.metadata.frameIndex, std::uint64_t(5U));
+}
+
+void PresentationSchedulerTests::guiNeverJumpsQueuedWorkerItems()
+{
+    {
+        SchedulerHarness harness;
+        auto& scheduler = harness.scheduler;
+        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128, 256)));
+        QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 8U * kMiB),
+            PresentationScheduler::Mode::Configured).submission.admitted());
+        const auto gui = scheduler.submitGui(sizedFrame(2U, {}, 8U * kMiB),
+            PresentationScheduler::Mode::Configured);
+        QVERIFY(gui.submission.admitted());
+        QCOMPARE(gui.applyNow.size(), std::size_t(2U));
+        QCOMPARE(gui.applyNow[0].frame.payload.metadata.frameIndex, std::uint64_t(1U));
+        QCOMPARE(gui.applyNow[1].frame.payload.metadata.frameIndex, std::uint64_t(2U));
+    }
+    {
+        SchedulerHarness harness;
+        auto& scheduler = harness.scheduler;
+        std::vector<PresentationScheduler::Item> cancelled;
+        scheduler.setRegisteredSources({"a", "b"}, cancelled);
+        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128, 256)));
+        QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 8U * kMiB),
+            PresentationScheduler::Mode::Configured).submission.admitted());
+        const auto gui = scheduler.submitGui(sizedFrame(2U, "b", 8U * kMiB),
+            PresentationScheduler::Mode::Configured);
+        QVERIFY(gui.submission.admitted());
+        QCOMPARE(gui.applyNow.size(), std::size_t(2U));
+        QCOMPARE(gui.applyNow[0].frame.payload.metadata.frameIndex, std::uint64_t(1U));
+        QCOMPARE(gui.applyNow[1].frame.payload.metadata.frameIndex, std::uint64_t(2U));
+    }
 }
 
 void PresentationSchedulerTests::parityGuiRejectPausedFull()
@@ -776,13 +843,13 @@ void PresentationSchedulerTests::capsCountAndBytes()
     QCOMPARE(stats.pendingBytes, 56U * kMiB);
 
     const auto third = scheduler.submitGui(sizedFrame(3U, {}, 16U * kMiB),
-        PresentationScheduler::Mode::Configured);
+        PresentationScheduler::Mode::ExplicitOrdered);
     QCOMPARE(third.submission.status, GraphicsSubmitStatus::RejectedCapacity);
     const auto big = scheduler.submitGui(sizedFrame(4U, {}, 80U * kMiB),
-        PresentationScheduler::Mode::Configured);
+        PresentationScheduler::Mode::ExplicitOrdered);
     QCOMPARE(big.submission.status, GraphicsSubmitStatus::Oversize);
     const auto overCeiling = scheduler.submitGui(sizedFrame(5U, {}, 200U * kMiB),
-        PresentationScheduler::Mode::Configured);
+        PresentationScheduler::Mode::ExplicitOrdered);
     QCOMPARE(overCeiling.submission.status, GraphicsSubmitStatus::Oversize);
     stats = scheduler.stats();
     QCOMPARE(stats.input, std::uint64_t(5U));
@@ -1333,7 +1400,7 @@ void PresentationSchedulerTests::capShrinkNoEviction()
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(2U));
     QCOMPARE(scheduler.stats().pendingBytes, 120U * kMiB);
     const auto rejected = scheduler.submitGui(sizedFrame(3U, {}, 8U * kMiB),
-        PresentationScheduler::Mode::Configured);
+        PresentationScheduler::Mode::ExplicitOrdered);
     QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::RejectedCapacity);
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(2U));
 }

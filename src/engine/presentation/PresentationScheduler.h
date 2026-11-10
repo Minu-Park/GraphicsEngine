@@ -243,6 +243,11 @@ private:
     };
 
     [[nodiscard]] GraphicsDisplayQueuePolicy policyForLocked(Mode mode) const;
+    /**
+     * Moves every pending item into admission order for a synchronous GUI
+     * apply. The caller must ensure no item owns a completion waiter.
+     */
+    std::vector<Item> drainPendingForGuiLocked();
     [[nodiscard]] bool sourceRegisteredLocked(const GraphicsPresentationFrame& frame) const;
     [[nodiscard]] Item makeItemLocked(GraphicsPresentationFrame&& frame,
                                       std::shared_ptr<GraphicsPresentationWaiter> waiter,

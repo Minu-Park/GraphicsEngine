@@ -12,6 +12,7 @@
  */
 
 #include "GraphicsPresentation.h"
+#include "GraphicsPresentationConfig.h"
 #include "GraphicsDiagnostics.h"
 #include "GraphicsSceneTypes.h"
 #include "engine/analysis/AnalysisResultStore.h"
@@ -94,7 +95,7 @@ public:
      * @brief Shuts down presentation ingress and waits for worker calls in flight.
      *
      * Worker-thread calls to the presentation ingress API (`submitPresentation()`,
-     * `setFrame()`, `clearData()`,
+     * `setFrame`, `clearData()`,
      * `beginPresentationShutdown()`, `enqueuePresentationClear()`,
      * `presentationStats()`, and `resetPresentationStats()`) that entered before
      * destruction return safely; blocked Strict and Ordered producers are
@@ -119,15 +120,20 @@ public:
     void loadFile(const QString& filePath);
 
     /**
-     * @brief Replaces the complete authoritative payload for the current frame.
-     * @note A GUI-thread call applies directly. A worker-thread call is routed
-     *       through `submitPresentation(..., Strict)`: it waits for
-     *       presentation, is released by shutdown, and follows ingress policy,
-     *       including hidden-view skipping. Live producers should call
-     *       submitPresentation() and choose a policy explicitly.
+     * @brief Replaces the complete authoritative payload through the configured ingress.
+     *
+     * @details The sole general frame ingress. It uses the presentation policy
+     *          and capacity from `GraphicsDisplayOptions::presentation`.
+     *          A GUI-thread call applies before return when ingress is not
+     *          paused; it never blocks its own event loop. A worker-thread call
+     *          returns after admission only (it does not wait for paint), and
+     *          may wait for a FIFO credit under the Ordered policy.
+     * @param frame Complete replacement payload.
+     * @param options Optional source identity, route token, sequence and
+     *        GUI-thread completion hook.
+     * @return The admission outcome. Display-only callers may ignore it.
      */
-    void setFrame(const GraphicsFrame& frame);
-    void setFrame(GraphicsFrame&& frame);
+    GraphicsSubmitResult setFrame(GraphicsFrame frame, GraphicsSubmitOptions options = {});
     [[nodiscard]] const GraphicsFrame& currentFrame() const noexcept;
     /** @brief Shares the current immutable presentation root without copying its payload.
      * @note GUI-thread only. The root survives replacement, clear and engine destruction.
@@ -188,6 +194,8 @@ public:
     /** Cancels pending ingress, then clears the visible scene. */
     void enqueuePresentationClear();
     [[nodiscard]] GraphicsPresentationStats presentationStats() const;
+    /** @brief Reads the requested and effective ingress configuration on any thread. */
+    [[nodiscard]] GraphicsPresentationConfigState presentationConfigState() const;
     void resetPresentationStats();
     /** @brief Enables optional CPU timing; GUI thread only, disabled by default. */
     void setDiagnosticsEnabled(bool enabled);

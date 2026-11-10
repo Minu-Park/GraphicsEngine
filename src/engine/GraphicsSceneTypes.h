@@ -10,6 +10,7 @@
 
 #include "GraphicsFrame.h"
 #include "GraphicsImageScalar.h"
+#include "GraphicsPresentationConfig.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/data/GraphicsViewportState.h"
 
@@ -202,6 +203,8 @@ struct GraphicsDisplayOptions
     RainbowRangeMode rainbowRangeMode = RainbowRangeMode::Automatic;
     bool rainbowRangeFirstFrame = false;
     RainbowRangeSet rainbowManualRanges;
+    /** Bounded ingress policy and capacity for the unified setFrame() path. */
+    GraphicsPresentationConfig presentation;
 };
 
 /** @brief Returns the first invalid public display field, or null for valid settings. */
@@ -229,6 +232,7 @@ struct GraphicsDisplayOptions
     if (!graphicsRainbowBoundIsValid(ranges.intensity.maximum)) return "rainbowRanges.intensity.maximum";
     if (!graphicsRainbowBoundIsValid(ranges.confidence.minimum)) return "rainbowRanges.confidence.minimum";
     if (!graphicsRainbowBoundIsValid(ranges.confidence.maximum)) return "rainbowRanges.confidence.maximum";
+    if (!options.presentation.isValid()) return "presentation";
     return nullptr;
 }
 
@@ -253,7 +257,7 @@ inline constexpr int kMaximumHz = 1000;
         && a.imageScalarMaximum == b.imageScalarMaximum && a.lengthDisplayUnit == b.lengthDisplayUnit
         && a.colorOptions.colorMode == b.colorOptions.colorMode && a.colorOptions.scalarSource == b.colorOptions.scalarSource
         && a.rainbowRangeMode == b.rainbowRangeMode && a.rainbowRangeFirstFrame == b.rainbowRangeFirstFrame
-        && a.rainbowManualRanges == b.rainbowManualRanges;
+        && a.rainbowManualRanges == b.rainbowManualRanges && a.presentation == b.presentation;
 }
 
 /** @brief Identifies one populated 2D page exposed by the current image/range filter. */

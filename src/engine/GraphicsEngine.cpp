@@ -753,7 +753,7 @@ void GraphicsEngine::loadFile(const QString& filePath)
             && result.kind == FileLoadKind::Frame
             && result.frameResult.succeeded())
         {
-            setFrame(std::move(result.frameResult.frame));
+            applyFrame(std::move(result.frameResult.frame));
             if (result.frameResult.suggestedDisplayMode.has_value()
                 && sceneSupportsDisplayMode(*result.frameResult.suggestedDisplayMode))
             {
@@ -1036,26 +1036,105 @@ void GraphicsEngine::endLongTask()
     }
 }
 
-void GraphicsEngine::setFrame(const GraphicsFrame& frame)
+GraphicsSubmitResult GraphicsEngine::setFrame(GraphicsFrame frame, GraphicsSubmitOptions options)
 {
-    setFrame(GraphicsFrame(frame));
-}
-
-void GraphicsEngine::setFrame(GraphicsFrame&& frame)
-{
-    if (thread() != QThread::currentThread())
+    const bool workerCall = QThread::currentThread() != thread();
+    if (!enterIngressCall(workerCall))
     {
-        // Worker calls use bounded ingress instead of a blocking queued call:
-        // shutdown releases them, and route/stat accounting applies.
-        GraphicsPresentationFrame presentation;
-        presentation.payload = std::move(frame);
-        (void)submitPresentation(std::move(presentation), GraphicsPresentationPolicy::Strict);
-        return;
+        return {};
+    }
+    const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
+
+    GraphicsPresentationFrame presentation;
+    presentation.payload = std::move(frame);
+    presentation.sourceId = std::move(options.sourceId);
+    presentation.routeToken = std::move(options.routeToken);
+    presentation.frameSequence = options.frameSequence;
+    presentation.onApplied = std::move(options.onApplied);
+
+    constexpr auto configured = graphics::presentation::PresentationScheduler::Mode::Configured;
+
+    if (workerCall)
+    {
+        // Worker ingress requires a Qt event loop for the GUI wake.
+        if (QCoreApplication::instance() == nullptr)
+        {
+            logPresentationDrop(presentation, "rejected", "shutdown-or-no-application");
+            return {};
+        }
+        auto result = m_presentationScheduler->submitWorker(std::move(presentation), configured);
+        if (result.outcome != nullptr)
+        {
+            logPresentationDrop(presentation, result.outcome, result.reason);
+        }
+        if (result.replaced)
+        {
+            logPresentationDrop(result.replaced->frame, "coalesced",
+                                "latest-only-replaced-by-newer-frame");
+        }
+        return result.submission;
     }
 
-    if (!m_livePresentationCommitting && frame.isValid()) ++m_livePresentationEpoch;
-    applyFrame(std::move(frame));
-    if (!m_livePresentationCommitting) flushLiveAnalysis();
+    auto result = m_presentationScheduler->submitGui(std::move(presentation), configured);
+    if (result.outcome != nullptr)
+    {
+        logPresentationDrop(presentation, result.outcome, result.reason);
+    }
+    if (result.replaced)
+    {
+        logPresentationDrop(result.replaced->frame, "coalesced",
+                            "latest-only-replaced-by-newer-frame");
+    }
+
+    for (auto& item : result.applyNow)
+    {
+        if (!item.frame.isRouteCurrent())
+        {
+            logPresentationDrop(item.frame, "stale-discarded",
+                                "route-invalidated-before-gui-application");
+            m_presentationScheduler->recordStaleDiscarded();
+            m_presentationScheduler->releaseInFlight(item.admissionSequence);
+            continue;
+        }
+
+        const bool isNewGuiFrame =
+            item.admissionSequence == result.submission.admissionSequence;
+        if (!isNewGuiFrame)
+        {
+            // Queued worker frames keep their hidden-view skip contract.
+            applyPresentation(std::move(item.frame), nullptr, false, item.admissionSequence);
+            continue;
+        }
+
+        // A synchronous GUI call preserves the legacy direct-apply behavior:
+        // even a hidden engine stores the authoritative frame.
+        const std::string sourceId = item.frame.sourceId;
+        bool applied = false;
+        if (sourceId.empty())
+        {
+            applyFrame(std::move(item.frame.payload));
+            applied = true;
+        }
+        else
+        {
+            const QString id = QString::fromStdString(sourceId);
+            applied = setSourceFrame(id, m_registeredSourceTitles.value(id), item.frame.payload);
+        }
+        if (item.frame.onApplied)
+        {
+            item.frame.onApplied();
+        }
+        if (applied)
+        {
+            m_presentationScheduler->markApplied(item.admissionSequence, sourceId);
+        }
+        else
+        {
+            m_presentationScheduler->releaseInFlight(item.admissionSequence);
+        }
+        m_presentationScheduler->recordApplied(applied);
+    }
+    return result.submission;
 }
 
 const GraphicsFrame& GraphicsEngine::currentFrame() const noexcept
@@ -1237,7 +1316,7 @@ bool GraphicsEngine::setSourceFrame(const QString& sourceId, const QString& sour
     const auto acceptedRoot = makeSourceRoot(id, frame);
     m_sourceFrames.insert(id, acceptedRoot);
     if (m_registeredSourceTitles.size() <= 1 && m_sourceFrames.size() == 1) {
-        setFrame(frame);
+        applyFrame(GraphicsFrame(frame));
         return true;
     }
     GraphicsFrame combined;
@@ -1273,7 +1352,7 @@ bool GraphicsEngine::setSourceFrame(const QString& sourceId, const QString& sour
     const auto previousPrefix = m_sourceFrameUpdatePrefix;
     m_sourceFrameUpdatePrefix = QStringLiteral("source.%1:%2/").arg(id.toUtf8().size()).arg(id);
     const auto restorePrefix = qScopeGuard([this, previousPrefix] { m_sourceFrameUpdatePrefix = previousPrefix; });
-    setFrame(std::move(combined));
+    applyFrame(std::move(combined));
     return true;
 }
 
@@ -1465,6 +1544,14 @@ void GraphicsEngine::activateFrameResource(const QString& resourceId)
 
 void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
 {
+    const bool valid = frame.isValid();
+    if (valid && !m_livePresentationCommitting) ++m_livePresentationEpoch;
+    // The private apply owns the legacy GUI analysis flush. A paired Live
+    // commit keeps its own result handling and skips it.
+    const auto flushAnalysis = qScopeGuard([this]()
+    {
+        if (!m_livePresentationCommitting) flushLiveAnalysis();
+    });
     QElapsedTimer diagnosticTimer;
     if (m_diagnosticsEnabled) diagnosticTimer.start();
     const auto diagnosticFinish = qScopeGuard([this, &diagnosticTimer] {
@@ -1775,6 +1862,17 @@ GraphicsPresentationStats GraphicsEngine::presentationStats() const
     return m_presentationScheduler->stats();
 }
 
+GraphicsPresentationConfigState GraphicsEngine::presentationConfigState() const
+{
+    const bool workerCall = QThread::currentThread() != thread();
+    if (!enterIngressCall(workerCall))
+    {
+        return {};
+    }
+    const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
+    return m_presentationScheduler->configState();
+}
+
 void GraphicsEngine::resetPresentationStats()
 {
     const bool workerCall = QThread::currentThread() != thread();
@@ -1803,7 +1901,7 @@ bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
     {
         if (frame.sourceId.empty())
         {
-            setFrame(std::move(frame.payload));
+            applyFrame(std::move(frame.payload));
             completionArmed = true;
         }
         else
@@ -2512,6 +2610,15 @@ void GraphicsEngine::setRangeDisplayOptions(const RangeImageDisplayOptions& opti
 bool GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const RangeImageDisplayOptions& range,
                                    const SurfaceRenderOptions& surface, const PointCloudRenderOptions& cloud)
 {
+    if (!display.presentation.isValid()) {
+        qWarning().noquote()
+            << "[GraphicsEngine] presentation-config-rejected reason=invalid-presentation-config"
+            << "policy=" << static_cast<int>(display.presentation.policy)
+            << "maxPendingFrames=" << display.presentation.maxPendingFrames
+            << "maxPendingBytes=" << display.presentation.maxPendingBytes
+            << "hardFrameCeiling=" << display.presentation.hardFrameCeiling;
+        return false;
+    }
     if (const char* field = graphicsDisplayOptionsInvalidField(display)) {
         qWarning("GraphicsEngine rejected invalid display setting: %s.", field);
         return false;
@@ -2522,6 +2629,13 @@ bool GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const 
     }
     if (const char* field = graphicsPointCloudAppearanceInvalidField(cloud)) {
         qWarning("GraphicsEngine rejected invalid point-cloud setting: %s.", field);
+        return false;
+    }
+    if (!(display.presentation == m_displayOptions.presentation)
+        && !m_presentationScheduler->setConfig(display.presentation))
+    {
+        qWarning().noquote()
+            << "[GraphicsEngine] presentation-config-rejected reason=scheduler-rejected";
         return false;
     }
     const auto oldDisplay = m_displayOptions;

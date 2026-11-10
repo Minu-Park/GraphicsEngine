@@ -136,9 +136,20 @@ private slots:
         QCOMPARE(applied.size(), 1);
         QVERIFY(!qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).limitToMonitorRefresh);
         GraphicsDisplayOptions options;
+        options.presentation.policy = GraphicsDisplayQueuePolicy::Ordered;
+        options.presentation.maxPendingFrames = 3;
+        options.presentation.maxPendingBytes = 128ull << 20;
+        options.presentation.hardFrameCeiling = 256ull << 20;
         panel.setOptions(options, {}, {}, {});
         QVERIFY(limiter->isChecked());
         QCOMPARE(applied.size(), 1);
+
+        // The panel has no presentation controls yet, but it must round-trip
+        // the field unchanged when another setting is applied.
+        limiter->setChecked(false);
+        QCOMPARE(applied.size(), 2);
+        QVERIFY(qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation
+                == options.presentation);
 
         GraphicsPresentationStats stats;
         stats.input = 100;
@@ -160,7 +171,7 @@ private slots:
             QCOMPARE(table->item(row, 1)->text(), values[row]);
             QCOMPARE(table->item(row, 1)->textAlignment(), int(Qt::AlignRight | Qt::AlignVCenter));
         }
-        QCOMPARE(applied.size(), 1);
+        QCOMPARE(applied.size(), 2);
     }
 
     void resetCountersUsesSeparateCommand()

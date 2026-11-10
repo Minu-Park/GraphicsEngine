@@ -114,10 +114,10 @@ scalar window accepts finite increasing double endpoints independently of it.
 - `GraphicsImage`: shared storage plus validated dimensions, stride, bit depth, and pixel format for native 2D input.
 - `RangeFrame`: organized range values, optional auxiliary channels, invalid semantics, and physical calibration metadata.
 - `PointCloudData` and `SurfaceMeshData`: owned 3D geometry.
-- `GraphicsPresentationFrame`: a `GraphicsFrame`, optional mode hint, route-generation token, sequence, and GUI-thread completion hook.
+- `GraphicsPresentationFrame`: a `GraphicsFrame`, source identity, optional route-generation token, sequence, and GUI-thread completion hook. `submitPresentation()` accepts it directly; `setFrame(frame, options)` adapts `GraphicsSubmitOptions` into the same representation.
 - Source-aware ingress accepts complete mixed resource frames through `setSourceFrame()`. It retains each source's latest replacement revision. Single-source mixed frames preserve frame-local IDs; multiple mixed sources use source-qualified resource/group IDs in the visible frame. Independent single-image sources retain the preview tabs/grid path. Clear and source re-registration discard retained revisions.
 - `sources()` copies registered topology and `sourceFrameSnapshot(id)` shares that source's immutable last-accepted cache root on the GUI thread, or returns null before reception/after clear. Source cache entries are shared roots; consumers preserve original source-local IDs even when the visible combined frame qualifies them. Preview selection shares its cache root. Replacement moves exclusively cache-owned vector capacities into a fresh root before assigning data, preserving weak observation identity without repeated large allocations. Any externally shared root is copied instead and remains immutable; aliased self-input is also copied. Retaining a root does not enable hidden-view reception or change ingress; external roots survive replacement and consumers remain responsible for owner-library lifetime.
-- `GraphicsPresentationPolicy`: bounded Ordered, coalescing LatestOnly, or Strict admission. Strict waits for the corresponding analysis/2D paint/3D render and adaptive Live UI slack for non-GUI callers; GUI-thread callers apply directly and must use `whenPresentationFinished()` when they need a separate render-completion callback.
+- `GraphicsPresentationPolicy`: explicit bounded Ordered, coalescing LatestOnly, or Strict admission for host-internal special cases. Strict waits for the corresponding analysis/2D paint/3D render and adaptive Live UI slack for non-GUI callers; GUI-thread callers apply directly and must use `whenPresentationFinished()` when they need a separate render-completion callback. The general `setFrame()` path uses `GraphicsDisplayOptions::presentation` instead.
 
 The `GraphicsEngine` widget is the façade for presentation, file loading, settings, and analysis.
 
@@ -182,10 +182,12 @@ completion. They reserve the existing pending FIFO slot and return after admissi
 they do not block the GUI or grow another queue. If that slot is already occupied
 while presentation is paused, submission returns false without counting an admitted
 input, leaving the payload available for retry. Pure Ordered backlog draining still
-applies synchronously when no Strict/presentation barrier exists. Worker Strict
-uses the same paint barrier with Live OFF, without dispatching an empty worker job
-or applying adaptive Live slack. Clear and source re-registration release committed
-paint barriers as cancelled; late callbacks cannot apply a deferred successor.
+applies synchronously when no Strict/presentation barrier exists. The configured
+GUI `setFrame()` uses that same synchronous snapshot drain; its worker path returns
+after admission without waiting for paint. Worker Strict uses the same paint barrier
+with Live OFF, without dispatching an empty worker job or applying adaptive Live
+slack. Clear and source re-registration release committed paint barriers as
+cancelled; late callbacks cannot apply a deferred successor.
 
 ```text
 producer-owned SDK buffer
@@ -216,18 +218,28 @@ per-source bytes are never evicted by a newcomer, FIFO waiters hold ordered
 tickets, and config epochs gate application so an older policy drains before a
 newer one applies. A LatestOnly replacement is a new admission with a fresh
 sequence that keeps the slot's round-robin position, so within one epoch a
-source's latest slot waits for that source's older FIFO frames. `Mode::Configured` is internal until the later public API
-work package. Explicit FIFO modes use the configured frame and byte limits;
-explicit LatestOnly keeps the legacy no-byte-cap path so the public API changes
-only the default FIFO depth until then.
+source's latest slot waits for that source's older FIFO frames. Explicit FIFO
+modes use the configured frame and byte limits; explicit LatestOnly keeps the
+legacy no-byte-cap path.
 
-- Ordered keeps one pending frame, preserves FIFO order, and blocks a worker while full.
-- LatestOnly keeps one pending frame per source, replaces it with that source's newest frame, and presents sources in the order they became pending, so a fast source cannot starve another.
-- A GUI-thread Ordered call preserves earlier worker order. Behind Strict or an active presentation it admits to the same one-slot FIFO and defers until completion; a full slot returns false without blocking or counting admission. Other Ordered backlog draining remains synchronous.
-- `GraphicsPresentationStats` records exactly one outcome per admitted input: `presented`, `skipped` (hidden target or rejected payload), `coalesced`, `staleDiscarded`, or `cancelled` (dropped by clear, re-registration, or shutdown).
+`setFrame(frame, options)` is the sole general ingress. It always uses
+`GraphicsDisplayOptions::presentation`; `submitPresentation(frame, policy)` is
+the explicit ingress reserved for host-internal Stepped/offline Ordered and
+Strict presentation.
+
+| Ingress | Caller | Policy | Return means |
+| --- | --- | --- | --- |
+| `setFrame` | general producers, any thread | configured (`GraphicsDisplayOptions::presentation`) | admission only; a not-paused GUI call has applied before return |
+| `submitPresentation` | host-internal special cases | explicit Ordered/LatestOnly/Strict | admission; worker Strict also completes after paint/render |
+
+- Ordered keeps up to `maxPendingFrames` pending frames, preserves FIFO order, and blocks a worker while full. LatestOnly keeps one pending frame per source and replaces it with that source's newest frame, presenting sources in the order they became pending.
+- Configured GUI admission never blocks. When not paused it admits, drains the eligible pending snapshot in admission order (including this frame), and applies before return. The snapshot is bounded to frames pending at admission; frames that arrive during the drain wait for the next wake. When paused by a Strict/live fence, LatestOnly admits to its slot and Ordered defers behind a free FIFO credit or returns `RejectedCapacity` when full.
+- Configured worker admission follows the same policy and FIFO tickets but never waits for paint. Its result reports admission, not apply or paint. Worker `setFrame` may wait for an Ordered FIFO credit; shutdown releases it.
+- Explicit Strict preserves per-producer order. Worker callers use the bounded FIFO shared with Ordered and wait for the corresponding paint/render; with Live enabled they also wait for analysis and adaptive UI slack. GUI-thread Strict callers apply directly without waiting for their own event loop.
+- The apply barrier serves only the oldest pending config epoch, skips a source's LatestOnly slot while its older FIFO frame is pending, and re-arms a blocked class when the barrier clears. Effective capacity equals requested capacity only after no older-epoch item remains.
+- `GraphicsPresentationStats` records exactly one outcome per admitted input: `presented`, `skipped` (hidden target or rejected payload), `coalesced`, `staleDiscarded`, or `cancelled` (dropped by clear, re-registration, or shutdown). Configured GUI calls count `input` and `presented`; a hidden not-paused GUI `setFrame` still stores the authoritative frame.
 - Every non-presented ingress outcome logs its reason, source, sequence, frame ID and resource counts. Derived point-cloud losses log their generation separately. `GraphicsFrame::validationFailureReason()` describes invalid resource/ID/registration contracts without coupling the payload to Qt logging; consuming boundaries emit the reason. These diagnostics do not change admission or completion policy.
-- Worker-thread `setFrame()` uses Strict ingress and worker-thread `clearData()` schedules `enqueuePresentationClear()`; neither blocks on a queued GUI call. Destruction waits for worker ingress calls already in flight.
-- Strict preserves per-producer order. Worker callers use the bounded FIFO shared with Ordered and wait for the corresponding paint/render; with Live enabled they also wait for analysis and adaptive UI slack. GUI-thread callers apply directly without waiting for their own event loop.
+- Worker-thread `clearData()` schedules `enqueuePresentationClear()`; destruction waits for worker ingress calls already in flight.
 - A range-derived PointCloud3D cloud is built on one engine-owned worker: one running build, one pending slot (latest wins), and a generation that drops superseded or cancelled results. The previously shown cloud stays until the current result is applied. Presentation completion in PointCloud3D is parked while a build is in flight, so Strict waits for the derived render. Clear, a mode or payload change, and destruction invalidate the build; destruction waits for the running job, which touches only its shared source grid.
 - A route token invalidates stale producer generations before admission or GUI application.
 - Shutdown rejects new frames and releases blocked waiters.

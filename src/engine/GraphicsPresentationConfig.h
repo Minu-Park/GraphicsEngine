@@ -5,13 +5,15 @@
  * @brief Public presentation capacity configuration and submission result types.
  *
  * These types describe the bounded ingress contract without depending on
- * DeviceSession, processing nodes, or device SDKs. GraphicsEngine exposes the
- * configuration in a later work package; the scheduler already uses it
- * internally.
+ * DeviceSession, processing nodes, or device SDKs.
  */
+
+#include "GraphicsPresentation.h"
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <string>
 
 /** Queue policy selected by a presentation configuration. */
@@ -81,6 +83,22 @@ struct GraphicsSubmitResult
         return status == GraphicsSubmitStatus::Accepted
             || status == GraphicsSubmitStatus::ReplacedPending;
     }
+};
+
+/**
+ * @brief Optional routing and completion fields for the unified setFrame ingress.
+ *
+ * `sourceId` empty targets the single implicit source. `routeToken` invalidates
+ * a producer that has been replaced before admission or GUI application.
+ * `onApplied` runs on the GUI thread after the primary apply, including a
+ * hidden-view skip.
+ */
+struct GraphicsSubmitOptions
+{
+    std::string sourceId;
+    std::optional<GraphicsPresentationRouteToken> routeToken;
+    std::uint64_t frameSequence = 0;
+    std::function<void()> onApplied;
 };
 
 /** Readback of the requested and currently effective ingress configuration. */

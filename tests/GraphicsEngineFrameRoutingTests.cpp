@@ -60,6 +60,7 @@
 #include <chrono>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <mutex>
 #include <QScopeGuard>
@@ -375,8 +376,18 @@ private slots:
     void latestCoalescesPerSourceKeepsOrder();
     void routeInvalidationReleasesBlockedWorker();
     void shutdownReleasesBlockedWorker();
-    void guiSetFrameBypassesStats();
-    void workerSetFrameIsStrict();
+    void guiSetFrameCountsInStats();
+    void guiSetFrameAppliesBeforeReturnWhenNotPaused();
+    void guiSetFrameNeverBlocks();
+    void guiSetFrameRejectedWhilePausedFull();
+    void workerSetFrameIsNotStrict();
+    void setFrameWorkerOrderedTicketWait();
+    void setFrameUsesConfiguredPolicy();
+    void displayOptionsCarryPresentationConfig();
+    void invalidPresentationConfigKeepsPrevious();
+    void configStateReadbackAnyThread();
+    void hiddenViewAdmitsAndSkips();
+    void setFrameCallFormsCompile();
     void orderedAndLatestAlternateWakes();
     void onAppliedRunsAfterPrimaryApply();
     void monitorPacingCanFlushAndResumeWithoutChangingIngress();
@@ -1026,7 +1037,7 @@ void GraphicsEngineFrameRoutingTests::monitorPacingCanFlushAndResumeWithoutChang
     engine.setFrame(frame);
     QCOMPARE(applied.size(), 2);
     QTRY_COMPARE(applied.size(), 3);
-    QCOMPARE(engine.presentationStats().input, std::uint64_t(0)); // Direct setters do not become ingress input.
+    QCOMPARE(engine.presentationStats().input, std::uint64_t(4)); // GUI setFrame calls count as ingress input.
 }
 
 void GraphicsEngineFrameRoutingTests::presentationDiagnosticsRefreshWhileSettingsAreVisible()
@@ -1753,7 +1764,7 @@ void GraphicsEngineFrameRoutingTests::guiOrderedWaitsForStrictPaint()
     QVERIFY(!engine.submitPresentation(std::move(rejected), GraphicsPresentationPolicy::Ordered));
     QVERIFY(rejected.payload.isValid());
     QCOMPARE(rejected.payload.metadata.frameIndex, std::uint64_t(33));
-    QCOMPARE(engine.presentationStats().input, std::uint64_t(2));
+    QCOMPARE(engine.presentationStats().input, std::uint64_t(3));
     QCOMPARE(engine.presentationStats().maxQueueDepth, std::uint64_t(1));
     QTRY_VERIFY(done.load());
     QVERIFY(accepted.load());
@@ -1889,12 +1900,13 @@ void GraphicsEngineFrameRoutingTests::guiOrderedSubmissionKeepsFifoOrder()
     QVERIFY(accountsEveryInput(engine.presentationStats()));
 }
 
-// GE-32: worker setFrame()/clearData() use bounded ingress. A worker
-// setFrame() is released by shutdown instead of blocking forever on a GUI
-// thread that is not processing events, and clearData() only schedules.
+// WP-G3: worker setFrame()/clearData() use bounded ingress. An Ordered worker
+// waits only for a FIFO credit and shutdown releases it, while clearData()
+// only schedules.
 void GraphicsEngineFrameRoutingTests::workerSettersUseBoundedIngress()
 {
     GraphicsEngine engine;
+    useCapacityOne(engine);
     std::atomic<bool> cleared{false};
     std::thread clearer([&engine, &cleared]()
     {
@@ -1904,21 +1916,31 @@ void GraphicsEngineFrameRoutingTests::workerSettersUseBoundedIngress()
     clearer.join();
     QVERIFY(cleared.load());
 
-    std::atomic<bool> returned{false};
-    std::thread producer([&engine, &returned]()
+    std::atomic<bool> firstReturned{false};
+    std::thread first([&engine, &firstReturned]()
     {
-        engine.setFrame(frameForMask(1));
-        returned.store(true);
+        (void)engine.setFrame(frameForMask(1));
+        firstReturned.store(true);
+    });
+    first.join();
+    QVERIFY(firstReturned.load());
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
+
+    std::atomic<bool> secondReturned{false};
+    std::thread second([&engine, &secondReturned]()
+    {
+        (void)engine.setFrame(frameForMask(1));
+        secondReturned.store(true);
     });
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    const bool blockedUntilShutdown = !returned.load();
+    const bool blockedUntilShutdown = !secondReturned.load();
     engine.beginPresentationShutdown();
-    producer.join();
+    second.join();
     QVERIFY(blockedUntilShutdown);
-    QVERIFY(returned.load());
-    // The released Strict frame is counted when its queued event is handled.
+    QVERIFY(secondReturned.load());
+    // The pending FIFO item and the released waiter are both cancelled.
     QCoreApplication::processEvents();
-    QCOMPARE(engine.presentationStats().cancelled, std::uint64_t(1U));
+    QVERIFY(engine.presentationStats().cancelled >= std::uint64_t(1U));
 }
 
 // WP-G0: the Ordered slot has capacity one. A second worker Ordered submission
@@ -2104,7 +2126,7 @@ void GraphicsEngineFrameRoutingTests::strictPausesLatestApplyButNotAdmission()
 
     QElapsedTimer entered;
     entered.start();
-    while (engine.presentationStats().input < std::uint64_t(1U) && entered.elapsed() < 2000)
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
         QTest::qSleep(1);
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
 
@@ -2136,9 +2158,10 @@ void GraphicsEngineFrameRoutingTests::strictPausesLatestApplyButNotAdmission()
     QCOMPARE(applied, (std::vector<std::uint64_t>{11U, 22U}));
     QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(22U));
     const GraphicsPresentationStats stats = engine.presentationStats();
-    QCOMPARE(stats.input, std::uint64_t(3U));
+    QCOMPARE(stats.input, std::uint64_t(4U));
     QCOMPARE(stats.coalesced, std::uint64_t(1U));
-    QCOMPARE(stats.presented, std::uint64_t(2U));
+    // The initial hidden GUI setFrame also counts as presented.
+    QCOMPARE(stats.presented, std::uint64_t(3U));
 }
 
 // WP-G0: LatestOnly coalesces per source while keeping the source's original
@@ -2283,48 +2306,105 @@ void GraphicsEngineFrameRoutingTests::shutdownReleasesBlockedWorker()
     QCOMPARE(stats.queueDepth, std::uint64_t(0U));
 }
 
-// WP-G0: a GUI-thread setFrame applies synchronously and does not pass through
-// presentation ingress statistics.
-void GraphicsEngineFrameRoutingTests::guiSetFrameBypassesStats()
+// WP-G3: a GUI-thread setFrame applies synchronously and counts as ingress
+// input and presented output.
+void GraphicsEngineFrameRoutingTests::guiSetFrameCountsInStats()
 {
     GraphicsEngine engine;
     const GraphicsPresentationStats before = engine.presentationStats();
-    engine.setFrame(presentationFor(5U).payload);
+    const auto result = engine.setFrame(presentationFor(5U).payload);
+    QVERIFY(result.admitted());
     QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(5U));
     const GraphicsPresentationStats after = engine.presentationStats();
-    QCOMPARE(after.input, before.input);
-    QCOMPARE(after.presented, before.presented);
+    QCOMPARE(after.input, before.input + 1U);
+    QCOMPARE(after.presented, before.presented + 1U);
     QCOMPARE(after.skipped, before.skipped);
     QCOMPARE(after.queueDepth, std::uint64_t(0U));
 }
 
-// WP-G0: a worker setFrame is Strict. It returns only after the frame's
-// whenPresentationFinished completion has drained on the image viewport.
-void GraphicsEngineFrameRoutingTests::workerSetFrameIsStrict()
+// WP-G3: a not-paused GUI call applies before return, including a hidden view.
+void GraphicsEngineFrameRoutingTests::guiSetFrameAppliesBeforeReturnWhenNotPaused()
+{
+    GraphicsEngine engine;
+    std::vector<std::uint64_t> observed;
+    GraphicsSubmitOptions options;
+    options.onApplied = [&]()
+    {
+        observed.push_back(engine.currentFrame().metadata.frameIndex);
+    };
+    const auto result = engine.setFrame(presentationFor(7U).payload, options);
+    QVERIFY(result.admitted());
+    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(7U));
+    QCOMPARE(observed, (std::vector<std::uint64_t>{7U}));
+}
+
+// WP-G3: a paused GUI call returns within a deadline even when its slot is full.
+void GraphicsEngineFrameRoutingTests::guiSetFrameNeverBlocks()
+{
+    GraphicsEngine engine;
+    GraphicsPresentationConfig config;
+    config.policy = GraphicsDisplayQueuePolicy::Ordered;
+    config.maxPendingFrames = 1;
+    auto options = engine.displayOptions();
+    options.presentation = config;
+    engine.setDisplayOptions(options);
+    engine.m_presentationScheduler->pause();
+    QVERIFY(engine.setFrame(presentationFor(1U).payload).admitted());
+
+    QElapsedTimer deadline;
+    deadline.start();
+    const auto rejected = engine.setFrame(presentationFor(2U).payload);
+    QVERIFY(deadline.elapsed() < 250);
+    QCOMPARE(rejected.status, GraphicsSubmitStatus::RejectedCapacity);
+    engine.m_presentationScheduler->resume();
+}
+
+// WP-G3: a paused GUI call never blocks. Ordered defers with a free credit and
+// rejects once the configured slot is full.
+void GraphicsEngineFrameRoutingTests::guiSetFrameRejectedWhilePausedFull()
 {
     GraphicsEngine engine;
     engine.resize(320, 240);
     engine.show();
-    ImageViewWidget* imageView = engine.m_imageBackend->widget();
-    QVERIFY(imageView != nullptr);
-    auto* view = imageView->findChild<QGraphicsView*>();
-    QVERIFY(view != nullptr);
-    QWidget* viewport = view->viewport();
-    QVERIFY(viewport != nullptr);
+    GraphicsPresentationConfig config;
+    config.policy = GraphicsDisplayQueuePolicy::Ordered;
+    config.maxPendingFrames = 1;
+    auto options = engine.displayOptions();
+    options.presentation = config;
+    engine.setDisplayOptions(options);
+    engine.m_presentationScheduler->pause();
 
+    QElapsedTimer deadline;
+    deadline.start();
+    const auto deferred = engine.setFrame(presentationFor(1U).payload);
+    QVERIFY(deferred.admitted());
+    QVERIFY(deadline.elapsed() < 1000);
+    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(0U));
+
+    deadline.restart();
+    const auto rejected = engine.setFrame(presentationFor(2U).payload);
+    QVERIFY(!rejected.admitted());
+    QCOMPARE(rejected.status, GraphicsSubmitStatus::RejectedCapacity);
+    QVERIFY(deadline.elapsed() < 1000);
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
+
+    engine.m_presentationScheduler->resume();
+    QTRY_COMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(1U));
+}
+
+// WP-G3: a worker setFrame is admission-only under the configured policy; it
+// does not wait for the GUI apply or paint.
+void GraphicsEngineFrameRoutingTests::workerSetFrameIsNotStrict()
+{
+    GraphicsEngine engine;
+    engine.resize(320, 240);
+    engine.show();
     engine.setFrame(presentationFor(1U).payload);
-    std::atomic<bool> probeCompleted{false};
-    engine.whenPresentationFinished([&probeCompleted]()
-    {
-        probeCompleted.store(true);
-    });
 
     std::atomic<bool> done{false};
-    std::atomic<bool> paintSeenAtReturn{false};
-    std::thread producer([&engine, &probeCompleted, &done, &paintSeenAtReturn]()
+    std::thread producer([&engine, &done]()
     {
         engine.setFrame(presentationFor(7U).payload);
-        paintSeenAtReturn.store(probeCompleted.load(std::memory_order_acquire));
         done.store(true);
     });
     auto join = qScopeGuard([&engine, &producer]()
@@ -2333,28 +2413,195 @@ void GraphicsEngineFrameRoutingTests::workerSetFrameIsStrict()
         if (producer.joinable()) producer.join();
     });
 
-    // Deliver only the engine's ingress event. No viewport paint runs, so the
-    // worker's Strict completion must remain blocked behind the registered probe.
-    QElapsedTimer appliedWait;
-    appliedWait.start();
-    while (engine.currentFrame().metadata.frameIndex != std::uint64_t(7U)
-           && appliedWait.elapsed() < 2000)
-    {
-        QCoreApplication::sendPostedEvents(&engine);
-        QTest::qSleep(1);
-    }
-    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(7U));
-    QVERIFY(!probeCompleted.load());
-    QVERIFY(!done.load());
-
-    // The probe was queued before the worker's completion, so both drain in one
-    // paint. The worker observes the probe already completed when it returns.
-    viewport->repaint();
-    QTRY_VERIFY_WITH_TIMEOUT(done.load(), 2000);
     producer.join();
-    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(7U));
-    QVERIFY(probeCompleted.load());
-    QVERIFY(paintSeenAtReturn.load());
+    QVERIFY(done.load());
+    QCOMPARE(engine.currentFrame().metadata.frameIndex, std::uint64_t(1U));
+    QTRY_COMPARE_WITH_TIMEOUT(engine.currentFrame().metadata.frameIndex, std::uint64_t(7U), 2000);
+    QVERIFY(engine.presentationStats().input >= std::uint64_t(2U));
+}
+
+// WP-G3: a worker setFrame uses the configured Ordered policy and waits for a
+// FIFO credit instead of legacy Strict paint completion.
+void GraphicsEngineFrameRoutingTests::setFrameWorkerOrderedTicketWait()
+{
+    GraphicsEngine engine;
+    GraphicsPresentationConfig config;
+    config.policy = GraphicsDisplayQueuePolicy::Ordered;
+    config.maxPendingFrames = 1;
+    auto options = engine.displayOptions();
+    options.presentation = config;
+    engine.setDisplayOptions(options);
+
+    GraphicsSubmitStatus firstStatus = GraphicsSubmitStatus::ShuttingDown;
+    std::thread first([&engine, &firstStatus]()
+    {
+        firstStatus = engine.setFrame(presentationFor(1U).payload).status;
+    });
+    first.join();
+    QCOMPARE(firstStatus, GraphicsSubmitStatus::Accepted);
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
+
+    std::atomic<bool> returned{false};
+    std::atomic<GraphicsSubmitStatus> secondStatus{GraphicsSubmitStatus::ShuttingDown};
+    std::thread second([&engine, &returned, &secondStatus]()
+    {
+        secondStatus.store(engine.setFrame(presentationFor(2U).payload).status);
+        returned.store(true);
+    });
+    auto join = qScopeGuard([&engine, &second]()
+    {
+        engine.beginPresentationShutdown();
+        if (second.joinable()) second.join();
+    });
+
+    QElapsedTimer entered;
+    entered.start();
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+        QTest::qSleep(1);
+    QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
+    QVERIFY(!returned.load());
+
+    QTRY_VERIFY_WITH_TIMEOUT(returned.load(), 2000);
+    QCOMPARE(secondStatus.load(), GraphicsSubmitStatus::Accepted);
+}
+
+// WP-G3: the configured policy is read from display options and the state
+// readback is available from another thread.
+void GraphicsEngineFrameRoutingTests::setFrameUsesConfiguredPolicy()
+{
+    GraphicsEngine engine;
+    GraphicsPresentationConfig latest;
+    latest.policy = GraphicsDisplayQueuePolicy::LatestOnly;
+    auto options = engine.displayOptions();
+    options.presentation = latest;
+    engine.setDisplayOptions(options);
+    std::atomic<GraphicsSubmitStatus> first{GraphicsSubmitStatus::ShuttingDown};
+    std::atomic<GraphicsSubmitStatus> second{GraphicsSubmitStatus::ShuttingDown};
+    std::thread producer([&engine, &first, &second]()
+    {
+        first.store(engine.setFrame(presentationFor(1U).payload).status);
+        second.store(engine.setFrame(presentationFor(2U).payload).status);
+    });
+    producer.join();
+    QCOMPARE(first.load(), GraphicsSubmitStatus::Accepted);
+    QCOMPARE(second.load(), GraphicsSubmitStatus::ReplacedPending);
+    QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(1U));
+
+    GraphicsPresentationConfig ordered;
+    ordered.policy = GraphicsDisplayQueuePolicy::Ordered;
+    ordered.maxPendingFrames = 2;
+    options.presentation = ordered;
+    engine.setDisplayOptions(options);
+    std::atomic<GraphicsSubmitStatus> third{GraphicsSubmitStatus::ShuttingDown};
+    std::atomic<GraphicsSubmitStatus> fourth{GraphicsSubmitStatus::ShuttingDown};
+    std::thread orderedProducer([&engine, &third, &fourth]()
+    {
+        third.store(engine.setFrame(presentationFor(3U).payload).status);
+        fourth.store(engine.setFrame(presentationFor(4U).payload).status);
+    });
+    orderedProducer.join();
+    QCOMPARE(third.load(), GraphicsSubmitStatus::Accepted);
+    QCOMPARE(fourth.load(), GraphicsSubmitStatus::Accepted);
+    // The earlier LatestOnly slot remains until the policy barrier drains it.
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(3U));
+}
+
+// WP-G3: the display options and scheduler carry the same presentation config.
+void GraphicsEngineFrameRoutingTests::displayOptionsCarryPresentationConfig()
+{
+    GraphicsEngine engine;
+    GraphicsPresentationConfig config;
+    config.policy = GraphicsDisplayQueuePolicy::Ordered;
+    config.maxPendingFrames = 3;
+    config.maxPendingBytes = 128ull << 20;
+    config.hardFrameCeiling = 256ull << 20;
+    auto options = engine.displayOptions();
+    options.presentation = config;
+    engine.setDisplayOptions(options);
+    QVERIFY(engine.displayOptions().presentation == config);
+    const auto state = engine.presentationConfigState();
+    QVERIFY(state.requested == config);
+    QVERIFY(state.effective == config);
+    QCOMPARE(state.configEpoch, std::uint64_t(2U));
+}
+
+// WP-G3: an invalid presentation config keeps the previous display and
+// scheduler configuration.
+void GraphicsEngineFrameRoutingTests::invalidPresentationConfigKeepsPrevious()
+{
+    GraphicsEngine engine;
+    GraphicsPresentationConfig valid;
+    valid.policy = GraphicsDisplayQueuePolicy::Ordered;
+    valid.maxPendingFrames = 3;
+    auto options = engine.displayOptions();
+    options.presentation = valid;
+    engine.setDisplayOptions(options);
+    const auto before = engine.displayOptions().presentation;
+    const auto beforeState = engine.presentationConfigState();
+
+    auto invalid = options;
+    invalid.presentation.maxPendingFrames = 0;
+    engine.setDisplayOptions(invalid);
+    QVERIFY(engine.displayOptions().presentation == before);
+    QVERIFY(engine.presentationConfigState().requested == beforeState.requested);
+}
+
+// WP-G3: presentationConfigState() is safe from a worker thread.
+void GraphicsEngineFrameRoutingTests::configStateReadbackAnyThread()
+{
+    GraphicsEngine engine;
+    GraphicsPresentationConfig config;
+    config.policy = GraphicsDisplayQueuePolicy::Ordered;
+    config.maxPendingFrames = 4;
+    auto options = engine.displayOptions();
+    options.presentation = config;
+    engine.setDisplayOptions(options);
+
+    GraphicsPresentationConfigState state;
+    std::thread reader([&engine, &state]()
+    {
+        state = engine.presentationConfigState();
+    });
+    reader.join();
+    QVERIFY(state.requested == config);
+    QCOMPARE(state.configEpoch, std::uint64_t(2U));
+}
+
+// WP-G3: a hidden view admits a worker setFrame and counts the queued frame as
+// skipped when the GUI applies it.
+void GraphicsEngineFrameRoutingTests::hiddenViewAdmitsAndSkips()
+{
+    GraphicsEngine engine; // Never shown.
+    GraphicsSubmitResult result;
+    std::thread producer([&engine, &result]()
+    {
+        result = engine.setFrame(presentationFor(9U).payload);
+    });
+    producer.join();
+    QVERIFY(result.admitted());
+    QTRY_COMPARE_WITH_TIMEOUT(engine.presentationStats().skipped, std::uint64_t(1U), 2000);
+    const auto stats = engine.presentationStats();
+    QCOMPARE(stats.input, std::uint64_t(1U));
+    QCOMPARE(stats.presented, std::uint64_t(0U));
+    QCOMPARE(stats.queueDepth, std::uint64_t(0U));
+}
+
+// WP-G3: every documented call form compiles against the single ingress.
+void GraphicsEngineFrameRoutingTests::setFrameCallFormsCompile()
+{
+    using SetFrame = GraphicsSubmitResult (GraphicsEngine::*)(GraphicsFrame, GraphicsSubmitOptions);
+    constexpr SetFrame setFrame = &GraphicsEngine::setFrame;
+    static_assert(std::is_same_v<std::remove_cv_t<decltype(setFrame)>, SetFrame>);
+
+    GraphicsEngine engine;
+    GraphicsFrame lvalue = frameForMask(1);
+    GraphicsFrame moved = frameForMask(1);
+    GraphicsSubmitOptions options;
+    options.sourceId = {};
+    (void)engine.setFrame(lvalue);
+    (void)engine.setFrame(std::move(moved));
+    (void)engine.setFrame(GraphicsFrame{});
+    (void)(engine.*setFrame)(lvalue, options);
 }
 
 // WP-G0: with both admission classes continuously pending, wakes alternate so

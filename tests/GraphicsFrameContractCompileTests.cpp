@@ -74,6 +74,9 @@ int main()
     assert(field(graphicsDisplayOptionsInvalidField(display)) == "scalarSource");
     display = {}; display.rainbowRangeMode = static_cast<GraphicsDisplayOptions::RainbowRangeMode>(99);
     assert(field(graphicsDisplayOptionsInvalidField(display)) == "rainbowMode");
+    display = {}; display.presentation.maxPendingFrames = 0;
+    assert(field(graphicsDisplayOptionsInvalidField(display)) == "presentation");
+    assert(!graphicsDisplayOptionsAreValid(display));
     display = {};
     std::array<double*, 8> endpoints{&display.rainbowManualRanges.height.minimum, &display.rainbowManualRanges.height.maximum,
         &display.rainbowManualRanges.scalar.minimum, &display.rainbowManualRanges.scalar.maximum,
