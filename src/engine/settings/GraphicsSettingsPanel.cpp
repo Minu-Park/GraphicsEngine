@@ -240,7 +240,8 @@ struct RenderingPage
 /**
  * Narrow-panel floor for numeric fields. With the widest form label
  * ("Maximum (mm)") and section insets, this keeps every page inside the
- * minimum panel width without horizontal scrolling on native platform fonts.
+ * minimum panel width without horizontal scrolling; verified with the offscreen
+ * test platform and macOS plain-Qt styling at 1x and 2x.
  */
 constexpr int kNumericFieldMinimumWidth = 80;
 
@@ -536,25 +537,45 @@ void GraphicsSettingsPanel::updatePresentationControls()
     const bool ordered = comboValue(m_presentationPolicy, GraphicsDisplayQueuePolicy::LatestOnly)
         == GraphicsDisplayQueuePolicy::Ordered;
     m_maxPendingFrames->setEnabled(ordered);
+    // The UI keeps the ceiling at or above the committed pending cap. Touch the
+    // range only on change: setRange resets a held arrow's auto-repeat, and this
+    // also runs on every 500 ms status refresh.
+    if (m_hardFrameCeilingMiB->minimum() != m_maxPendingMiB->value())
     {
-        // The UI keeps the ceiling at or above the committed pending cap.
         const QSignalBlocker blocker(m_hardFrameCeilingMiB);
         m_hardFrameCeilingMiB->setMinimum(m_maxPendingMiB->value());
     }
 
     const std::uint64_t capBytes = spinToBytes(m_maxPendingMiB, previewValue(m_maxPendingMiB),
                                                m_displayOptions.presentation.maxPendingBytes);
+    // Committing a larger pending cap raises the ceiling with it.
+    const std::uint64_t ceilingBytes = std::max(
+        spinToBytes(m_hardFrameCeilingMiB, m_hardFrameCeilingMiB->value(),
+                    m_displayOptions.presentation.hardFrameCeiling),
+        capBytes);
     const std::uint64_t lastBytes = m_presentationState.lastFrameBytes;
+    const QString lastMiB = formatMiB(lastBytes, lastBytes < 10U * kMiB ? 1 : 0);
+    // Preview with the same band rule the scheduler admits by.
+    GraphicsPresentationConfig preview;
+    preview.maxPendingFrames = static_cast<std::uint32_t>(m_maxPendingFrames->value());
+    preview.maxPendingBytes = capBytes;
+    preview.hardFrameCeiling = ceilingBytes;
+    const GraphicsFrameAdmissionBand band = graphicsFrameAdmissionBand(preview, lastBytes);
+    const bool aboveCeiling = band == GraphicsFrameAdmissionBand::Oversize;
+    const bool exclusive = band == GraphicsFrameAdmissionBand::Exclusive;
     // LatestOnly holds one pending frame per source.
     const std::uint64_t policyDepth = ordered
         ? static_cast<std::uint64_t>(m_maxPendingFrames->value()) : 1U;
     if (lastBytes > 0U)
     {
-        const std::uint64_t depth = std::min(policyDepth, capBytes / lastBytes);
+        const std::uint64_t depth = std::min<std::uint64_t>(
+            policyDepth, graphicsEffectiveDepth(preview, lastBytes));
         m_presentationEffective->setText(
-            tr("Effective depth %1 for the last frame (%2 MiB) · worst-case retained %3")
+            (exclusive
+                ? tr("Effective depth %1 (exclusive) for the last frame (%2 MiB) · worst-case retained %3")
+                : tr("Effective depth %1 for the last frame (%2 MiB) · worst-case retained %3"))
                 .arg(depth)
-                .arg(formatMiB(lastBytes, lastBytes < 10U * kMiB ? 1 : 0))
+                .arg(lastMiB)
                 .arg(formatGiB(capBytes + 2U * lastBytes)));
     }
     else
@@ -565,15 +586,24 @@ void GraphicsSettingsPanel::updatePresentationControls()
                 .arg(formatGiB(capBytes)));
     }
 
-    const bool oversize = lastBytes > 0U && capBytes < lastBytes;
-    m_presentationByteCapWarning->setVisible(oversize);
-    QString status;
-    QString role = QStringLiteral("caption");
-    if (oversize)
+    m_presentationByteCapWarning->setVisible(aboveCeiling || exclusive);
+    if (aboveCeiling)
     {
         m_presentationByteCapWarning->setText(
-            tr("Frames of %1 MiB will be rejected as oversize.")
-                .arg(formatMiB(lastBytes, lastBytes < 10U * kMiB ? 1 : 0)));
+            tr("Frames of %1 MiB exceed the frame ceiling and will be rejected as oversize.")
+                .arg(lastMiB));
+    }
+    else if (exclusive)
+    {
+        m_presentationByteCapWarning->setText(
+            tr("Frames of %1 MiB exceed the pending cap: each is admitted alone, and one "
+               "arriving while another frame is pending is rejected.")
+                .arg(lastMiB));
+    }
+    QString status;
+    QString role = QStringLiteral("caption");
+    if (aboveCeiling)
+    {
         status = tr("Rejected: oversize");
         role = QStringLiteral("warning");
     }
@@ -615,8 +645,13 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     presentationLayout->addWidget(m_limitToMonitorRefresh);
     connect(m_limitToMonitorRefresh, &QCheckBox::toggled, this, [this](bool) { applySettings(); });
 
-    auto* queueTitle = new QLabel(tr("Frame queue"), presentationSection);
+    // Display scope only: these caps bound frames waiting to be shown in this
+    // view and never change how a producer or other consumer selects input.
+    const QString queueScope = tr("Applies only to frames waiting for display in this view; "
+                                  "it does not change how producers or other consumers select input frames.");
+    auto* queueTitle = new QLabel(tr("Display frame queue"), presentationSection);
     queueTitle->setProperty("textRole", "sectionTitle");
+    queueTitle->setToolTip(queueScope);
     presentationLayout->addWidget(queueTitle);
     auto* queueForm = new QFormLayout();
     queueForm->setObjectName(QStringLiteral("GraphicsSettingsPresentationFormLayout"));
@@ -631,7 +666,8 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     addEnumItem(m_presentationPolicy, tr("Ordered"),
                 static_cast<int>(GraphicsDisplayQueuePolicy::Ordered));
     m_presentationPolicy->setToolTip(
-        tr("Latest only keeps the newest frame. Ordered preserves source order within the caps."));
+        tr("Latest only keeps the newest frame waiting for display. Ordered preserves source order "
+           "within the caps.") + QLatin1Char(' ') + queueScope);
     queueForm->addRow(tr("Policy"), m_presentationPolicy);
 
     m_maxPendingFrames = new QSpinBox(presentationSection);
@@ -648,7 +684,8 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     m_maxPendingMiB->setSuffix(QStringLiteral(" MiB"));
     m_maxPendingMiB->setKeyboardTracking(false);
     m_maxPendingMiB->setToolTip(
-        tr("Advanced. Total pending frame bytes across sources; 64 MiB to 16 GiB."));
+        tr("Advanced. Total bytes of frames waiting for display across sources; 64 MiB to 16 GiB. "
+           "A larger frame is admitted alone, up to the frame ceiling."));
     auto* pendingBytesRow = new QWidget(presentationSection);
     auto* pendingBytesLayout = new QVBoxLayout(pendingBytesRow);
     pendingBytesLayout->setContentsMargins(0, 0, 0, 0);
@@ -670,7 +707,8 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     m_hardFrameCeilingMiB->setSuffix(QStringLiteral(" MiB"));
     m_hardFrameCeilingMiB->setKeyboardTracking(false);
     m_hardFrameCeilingMiB->setToolTip(
-        tr("Advanced. Largest accepted frame; kept at or above the pending byte cap."));
+        tr("Advanced. Largest frame admitted for display; larger frames are always rejected as "
+           "oversize. Kept at or above the pending byte cap."));
     queueForm->addRow(tr("Frame ceiling"), m_hardFrameCeilingMiB);
 
     m_presentationEffective = new QLabel(presentationSection);

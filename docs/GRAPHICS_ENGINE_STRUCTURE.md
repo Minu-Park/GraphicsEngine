@@ -303,7 +303,7 @@ Consumers use `setDisplayOptions()` and GUI-thread `displayOptions()` readback;
 the settings panel uses the same authority. Persistence remains consumer-owned.
 
 Every settings panel opening starts on the General tab; the display mode never
-selects a tab. The General tab's Frame queue section edits
+selects a tab. The General tab's Display frame queue section edits
 `GraphicsDisplayOptions::presentation` through the same `setDisplayOptions()`
 authority: policy (`Latest only (live)` or `Ordered`; Strict is a per-call
 submit option and is not offered), Max pending frames (1-10, enabled only for
@@ -312,13 +312,23 @@ ceiling (from the committed pending cap up to 64 GiB). Spin boxes apply on
 commit, not per keystroke. An unedited field keeps the host value exactly,
 including a value outside the spin range or not a whole MiB, so an invalid host
 config is still rejected by the engine rather than repaired by the panel;
-raising the pending cap raises the ceiling with it. The
-effective line reads `presentationConfigState()`: depth is
-`min(Ordered ? maxPendingFrames : 1, cap / lastFrameBytes)` and worst-case
-retained is `cap + 2 x lastFrameBytes`, matching the scheduler lease bound.
-Typing a byte cap below the last admitted frame previews the oversize refusal
-before commit. Status shows `Pending[: reason]` while a config waits for a
-drain, otherwise `Effective`.
+raising the pending cap raises the ceiling with it. The section bounds only
+frames waiting for display; it does not change how a producer or another
+consumer selects input frames. The effective line reads
+`presentationConfigState()` and follows the scheduler admission bands for the
+last submitted frame (admitted or not):
+
+| Last frame | Admission | Depth shown | Warning / status |
+| --- | --- | --- | --- |
+| `<= cap` | Normal, within frame and byte caps | `min(Ordered ? maxPendingFrames : 1, cap / last)` | none / `Effective` |
+| `cap < last <= ceiling` | Admitted alone when nothing else is pending (LatestOnly may replace its own only slot); rejected while another frame is pending (Ordered counts oversize, a new LatestOnly slot counts capacity) | `1 (exclusive)` | exclusive notice / `Effective` |
+| `> ceiling` | Always rejected as oversize | `0` | oversize warning / `Rejected: oversize` |
+
+Typing a byte cap previews the band before commit. Worst-case retained is
+`cap + 2 x lastFrameBytes`, matching the scheduler lease bound. Status shows
+`Pending[: reason]` while a config waits for a drain, otherwise `Effective`.
+`GraphicsPresentationConfigState::effectiveDepthForLastFrame` uses the same
+bands but stays policy-independent (`maxPendingFrames` for both policies).
 
 The settings panel displays copies of `presentationStats()` and
 `presentationConfigState()` on opening, after an applied setting, and on the

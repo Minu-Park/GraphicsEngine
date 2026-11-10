@@ -177,6 +177,7 @@ private slots:
     void latestReplaceGrowthRejectedKeepsOld();
     void latestReplaceTransientPeakRecorded();
     void newcomerNeverEvicts();
+    void admissionMatchesFrameBands();
     void oversizeExclusiveWhenEmpty();
     void oversizeRejectedWhenNotEmpty();
     void oversizeAboveCeilingRejected();
@@ -1281,6 +1282,70 @@ void PresentationSchedulerTests::newcomerNeverEvicts()
     QCOMPARE(kept->frame.payload.metadata.frameIndex, std::uint64_t(1U));
 }
 
+void PresentationSchedulerTests::admissionMatchesFrameBands()
+{
+    // The settings panel previews with graphicsFrameAdmissionBand(); it must
+    // predict the scheduler's real admission for each band and policy.
+    const GraphicsPresentationConfig config =
+        configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64, 128);
+    const struct
+    {
+        std::uint64_t mib;
+        GraphicsFrameAdmissionBand band;
+    } rows[] = {
+        {32U, GraphicsFrameAdmissionBand::Normal},
+        {64U, GraphicsFrameAdmissionBand::Normal},
+        {100U, GraphicsFrameAdmissionBand::Exclusive},
+        {128U, GraphicsFrameAdmissionBand::Exclusive},
+        {129U, GraphicsFrameAdmissionBand::Oversize},
+    };
+    for (const auto policy : {GraphicsDisplayQueuePolicy::LatestOnly, GraphicsDisplayQueuePolicy::Ordered})
+    {
+        for (const auto& row : rows)
+        {
+            auto rowConfig = config;
+            rowConfig.policy = policy;
+            const std::uint64_t bytes = row.mib * kMiB;
+            QCOMPARE(graphicsFrameAdmissionBand(rowConfig, bytes), row.band);
+
+            // Empty queue: Normal and Exclusive are admitted, Oversize is not.
+            SchedulerHarness empty;
+            std::vector<PresentationScheduler::Item> emptyCancelled;
+            empty.scheduler.setRegisteredSources({"a", "other"}, emptyCancelled);
+            QVERIFY(empty.scheduler.setConfig(rowConfig));
+            const auto alone = empty.scheduler.submitWorker(sizedFrame(1U, "a", bytes),
+                PresentationScheduler::Mode::Configured);
+            QVERIFY2(alone.submission.admitted() == (row.band != GraphicsFrameAdmissionBand::Oversize),
+                     qPrintable(QStringLiteral("policy %1, %2 MiB, status %3")
+                                    .arg(int(policy)).arg(row.mib).arg(int(alone.submission.status))));
+            QCOMPARE(empty.scheduler.configState().effectiveDepthForLastFrame,
+                     graphicsEffectiveDepth(rowConfig, bytes));
+
+            // Another source pending: Exclusive and Oversize frames are rejected
+            // without waiting (Ordered counts oversize; LatestOnly counts a new
+            // over-cap slot as capacity, but always oversize above the ceiling). A Normal frame that does not fit the remaining
+            // byte budget would wait for drain (Ordered), so only a fitting one is sent.
+            if (row.band == GraphicsFrameAdmissionBand::Normal && row.mib + 8U > 64U)
+                continue;
+            SchedulerHarness busy;
+            std::vector<PresentationScheduler::Item> busyCancelled;
+            busy.scheduler.setRegisteredSources({"a", "other"}, busyCancelled);
+            QVERIFY(busy.scheduler.setConfig(rowConfig));
+            QVERIFY(busy.scheduler.submitWorker(sizedFrame(1U, "other", 8U * kMiB),
+                PresentationScheduler::Mode::Configured).submission.admitted());
+            const auto shared = busy.scheduler.submitWorker(sizedFrame(2U, "a", bytes),
+                PresentationScheduler::Mode::Configured);
+            if (row.band == GraphicsFrameAdmissionBand::Normal)
+                QVERIFY(shared.submission.admitted());
+            else if (row.band == GraphicsFrameAdmissionBand::Oversize
+                     || policy == GraphicsDisplayQueuePolicy::Ordered)
+                QCOMPARE(shared.submission.status, GraphicsSubmitStatus::Oversize);
+            else
+                QCOMPARE(shared.submission.status, GraphicsSubmitStatus::RejectedCapacity);
+        }
+    }
+}
+
 void PresentationSchedulerTests::oversizeExclusiveWhenEmpty()
 {
     SchedulerHarness harness;
@@ -1290,6 +1355,13 @@ void PresentationSchedulerTests::oversizeExclusiveWhenEmpty()
         PresentationScheduler::Mode::Configured);
     QVERIFY(accepted.submission.admitted());
     QCOMPARE(scheduler.stats().pendingBytes, 80U * kMiB);
+    // Above the pending cap but within the ceiling: admitted alone, depth 1.
+    QCOMPARE(scheduler.configState().effectiveDepthForLastFrame, std::uint32_t(1U));
+    // Above the ceiling: always rejected, depth 0, and the rejected size is reported.
+    const auto rejected = scheduler.submitWorker(sizedFrame(2U, {}, 200U * kMiB),
+        PresentationScheduler::Mode::Configured);
+    QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::Oversize);
+    QCOMPARE(scheduler.configState().lastFrameBytes, 200U * kMiB);
     QCOMPARE(scheduler.configState().effectiveDepthForLastFrame, std::uint32_t(0U));
 }
 

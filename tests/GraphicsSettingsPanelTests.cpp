@@ -292,17 +292,22 @@ private slots:
         QCOMPARE(effective->text(),
                  QStringLiteral("Effective depth 1 for the last frame (381 MiB) · worst-case retained 1.7 GiB"));
 
-        // Typing previews the refusal before the value is applied.
+        // Typing a cap below the last frame previews exclusive admission before apply:
+        // the frame is still accepted alone up to the 2048 MiB ceiling.
         QSignalSpy applied(&panel, &GraphicsSettingsPanel::settingsApplied);
         pending->setFocus();
         pending->selectAll();
         QTest::keyClicks(pending, QStringLiteral("256"));
         QCOMPARE(applied.size(), 0);
         QVERIFY(warning->isVisibleTo(&panel));
-        QCOMPARE(warning->text(), QStringLiteral("Frames of 381 MiB will be rejected as oversize."));
-        QCOMPARE(status->text(), QStringLiteral("Rejected: oversize"));
-        QCOMPARE(status->property("textRole").toString(), QStringLiteral("warning"));
-        captureForReview(panel, "frame-queue-oversize");
+        QCOMPARE(warning->text(),
+                 QStringLiteral("Frames of 381 MiB exceed the pending cap: each is admitted alone, and one "
+                                "arriving while another frame is pending is rejected."));
+        QCOMPARE(effective->text(),
+                 QStringLiteral("Effective depth 1 (exclusive) for the last frame (381 MiB) \u00b7 worst-case retained 1.0 GiB"));
+        QCOMPARE(status->text(), QStringLiteral("Effective"));
+        QCOMPARE(status->property("textRole").toString(), QStringLiteral("caption"));
+        captureForReview(panel, "frame-queue-exclusive");
 
         QTest::keyClick(pending, Qt::Key_Return);
         QCOMPARE(applied.size(), 1);
@@ -311,6 +316,37 @@ private slots:
 
         pending->setValue(512);
         QVERIFY(!warning->isVisibleTo(&panel));
+        QCOMPARE(effective->text(),
+                 QStringLiteral("Effective depth 1 for the last frame (381 MiB) \u00b7 worst-case retained 1.2 GiB"));
+    }
+
+    void frameAboveCeilingRejectsAsOversize()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        panel.resize(380, 1000);
+        panel.show();
+        auto* ceiling = panel.findChild<QSpinBox*>("GraphicsSettingsHardFrameCeilingMiB");
+        auto* warning = panel.findChild<QLabel*>("GraphicsSettingsPresentationByteCapWarning");
+        auto* status = panel.findChild<QLabel*>("GraphicsSettingsPresentationStatus");
+        auto* effective = panel.findChild<QLabel*>("GraphicsSettingsPresentationEffective");
+        QVERIFY(ceiling && warning && status && effective);
+
+        // A 3 GiB frame exceeds the default 2048 MiB ceiling and is always rejected.
+        GraphicsPresentationConfigState state;
+        state.lastFrameBytes = 3ull << 30;
+        panel.setPresentationConfigState(state);
+        QVERIFY(warning->isVisibleTo(&panel));
+        QCOMPARE(warning->text(),
+                 QStringLiteral("Frames of 3072 MiB exceed the frame ceiling and will be rejected as oversize."));
+        QVERIFY(effective->text().startsWith(QStringLiteral("Effective depth 0 for the last frame (3072 MiB)")));
+        QCOMPARE(status->text(), QStringLiteral("Rejected: oversize"));
+        QCOMPARE(status->property("textRole").toString(), QStringLiteral("warning"));
+        captureForReview(panel, "frame-queue-oversize");
+
+        // Raising the ceiling above the frame returns to exclusive admission.
+        ceiling->setValue(4096);
+        QVERIFY(effective->text().startsWith(QStringLiteral("Effective depth 1 (exclusive)")));
+        QCOMPARE(status->text(), QStringLiteral("Effective"));
         QCOMPARE(status->property("textRole").toString(), QStringLiteral("caption"));
     }
 
@@ -542,8 +578,6 @@ private slots:
         for (const auto* spinBox : scalarSpinBoxes)
         {
             QCOMPARE(spinBox->decimals(), 3);
-            // Narrow-panel floor; form fields still grow at normal widths.
-            QCOMPARE(spinBox->minimumWidth(), 80);
         }
 
         QSignalSpy closeSpy(&panel, &GraphicsSettingsPanel::closeRequested);

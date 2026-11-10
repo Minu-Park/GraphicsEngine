@@ -56,6 +56,61 @@ struct GraphicsPresentationConfig
     }
 };
 
+/** How the configured caps admit a frame of a given byte size. */
+enum class GraphicsFrameAdmissionBand
+{
+    /** No frame size known yet. */
+    Unknown,
+    /** Within the pending byte cap; admitted subject to frame and byte caps. */
+    Normal,
+    /**
+     * Above the pending byte cap, at most the hard ceiling: admitted alone when
+     * nothing else is pending (LatestOnly may replace its own only slot), and
+     * rejected while another frame is pending (Ordered: oversize; LatestOnly
+     * new slot: capacity).
+     */
+    Exclusive,
+    /** Above the hard ceiling; always rejected as oversize. */
+    Oversize
+};
+
+/** Classifies `frameBytes` against `config` using the scheduler admission rules. */
+[[nodiscard]] inline GraphicsFrameAdmissionBand graphicsFrameAdmissionBand(
+    const GraphicsPresentationConfig& config, const std::uint64_t frameBytes) noexcept
+{
+    if (frameBytes == 0U)
+        return GraphicsFrameAdmissionBand::Unknown;
+    if (frameBytes > config.hardFrameCeiling)
+        return GraphicsFrameAdmissionBand::Oversize;
+    if (frameBytes > config.maxPendingBytes)
+        return GraphicsFrameAdmissionBand::Exclusive;
+    return GraphicsFrameAdmissionBand::Normal;
+}
+
+/**
+ * Frames of `frameBytes` the caps admit, independent of policy:
+ * min(maxPendingFrames, maxPendingBytes / frameBytes) when Normal, 1 when
+ * Exclusive, 0 when Oversize or Unknown.
+ */
+[[nodiscard]] inline std::uint32_t graphicsEffectiveDepth(
+    const GraphicsPresentationConfig& config, const std::uint64_t frameBytes) noexcept
+{
+    switch (graphicsFrameAdmissionBand(config, frameBytes))
+    {
+    case GraphicsFrameAdmissionBand::Normal:
+        return static_cast<std::uint32_t>(
+            config.maxPendingBytes / frameBytes < config.maxPendingFrames
+                ? config.maxPendingBytes / frameBytes
+                : config.maxPendingFrames);
+    case GraphicsFrameAdmissionBand::Exclusive:
+        return 1U;
+    case GraphicsFrameAdmissionBand::Oversize:
+    case GraphicsFrameAdmissionBand::Unknown:
+        break;
+    }
+    return 0U;
+}
+
 /** Terminal or admission status for one presentation submission. */
 enum class GraphicsSubmitStatus
 {
@@ -111,7 +166,7 @@ struct GraphicsPresentationConfigState
     /** "ordered-drain" or "latest-drain" while a policy barrier is pending. */
     std::string pendingReason;
     std::uint64_t lastFrameBytes = 0;
-    /** min(maxPendingFrames, maxPendingBytes / lastFrameBytes), 0 for no frame. */
+    /** graphicsEffectiveDepth(requested, lastFrameBytes); see its bands. */
     std::uint32_t effectiveDepthForLastFrame = 0;
     /** maxPendingBytes + 2 * lastFrameBytes. */
     std::uint64_t worstCaseRetainedBytes = 0;

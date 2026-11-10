@@ -1247,12 +1247,7 @@ GraphicsPresentationConfigState PresentationScheduler::configState() const
     state.pending = m_configPending;
     state.pendingReason = m_configPendingReason;
     state.lastFrameBytes = m_lastFrameBytes;
-    if (m_lastFrameBytes > 0U)
-    {
-        state.effectiveDepthForLastFrame = static_cast<std::uint32_t>(std::min<std::uint64_t>(
-            m_configRequested.maxPendingFrames,
-            m_configRequested.maxPendingBytes / m_lastFrameBytes));
-    }
+    state.effectiveDepthForLastFrame = graphicsEffectiveDepth(m_configRequested, m_lastFrameBytes);
     const std::uint64_t maximum = (std::numeric_limits<std::uint64_t>::max)();
     const std::uint64_t doubled = m_lastFrameBytes > maximum / 2U
         ? maximum : m_lastFrameBytes * 2U;
