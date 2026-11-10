@@ -379,8 +379,7 @@ void PresentationByteLedger::updatePeaks() noexcept
     m_peakRetainedBytes = std::max(m_peakRetainedBytes, m_retainedBytes);
 }
 
-void PresentationByteLedger::storeFrame(
-    const std::uint64_t sequence, Storage&& storage, const bool replace)
+void PresentationByteLedger::addFrame(const std::uint64_t sequence, Storage&& storage)
 {
     const auto pending = m_pendingFrames.find(sequence);
     if (pending != m_pendingFrames.end())
@@ -392,21 +391,26 @@ void PresentationByteLedger::storeFrame(
     }
     else
     {
-        assert(!replace);
         addPendingRefs(storage);
         m_pendingFrames.emplace(sequence, std::move(storage));
     }
     updatePeaks();
 }
 
-void PresentationByteLedger::addFrame(const std::uint64_t sequence, Storage&& storage)
+void PresentationByteLedger::replaceFrame(
+    const std::uint64_t oldSequence, const std::uint64_t newSequence, Storage&& storage)
 {
-    storeFrame(sequence, std::move(storage), false);
-}
-
-void PresentationByteLedger::replaceFrame(const std::uint64_t sequence, Storage&& storage)
-{
-    storeFrame(sequence, std::move(storage), true);
+    const auto pending = m_pendingFrames.find(oldSequence);
+    assert(pending != m_pendingFrames.end());
+    if (pending != m_pendingFrames.end())
+    {
+        Storage old = std::move(pending->second);
+        m_pendingFrames.erase(pending);
+        releasePendingRefs(old);
+    }
+    addPendingRefs(storage);
+    m_pendingFrames.insert_or_assign(newSequence, std::move(storage));
+    updatePeaks();
 }
 
 void PresentationByteLedger::addDirectInFlight(

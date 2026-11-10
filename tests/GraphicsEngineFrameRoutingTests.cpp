@@ -2362,6 +2362,10 @@ void GraphicsEngineFrameRoutingTests::workerSetFrameIsStrict()
 void GraphicsEngineFrameRoutingTests::orderedAndLatestAlternateWakes()
 {
     GraphicsEngine engine;
+    // Separate sources: within one source a newer LatestOnly frame waits for
+    // that source's older FIFO frames (per-source monotonic apply), so the
+    // class-alternation contract is measured across sources.
+    QVERIFY(engine.setSources({{0, "ordered", "Ordered"}, {1, "latest", "Latest"}}));
     std::atomic<bool> stop{false};
     std::vector<char> applied;
     std::thread producer([&engine, &stop, &applied]()
@@ -2370,13 +2374,13 @@ void GraphicsEngineFrameRoutingTests::orderedAndLatestAlternateWakes()
         {
             GraphicsPresentationFrame ordered = presentationFor(
                 static_cast<std::uint64_t>(index * 2),
-                [&applied]() { applied.push_back('O'); });
+                [&applied]() { applied.push_back('O'); }, "ordered");
             if (!engine.submitPresentation(std::move(ordered), GraphicsPresentationPolicy::Ordered))
                 return;
 
             GraphicsPresentationFrame latest = presentationFor(
                 static_cast<std::uint64_t>(index * 2 + 1),
-                [&applied]() { applied.push_back('L'); });
+                [&applied]() { applied.push_back('L'); }, "latest");
             if (!engine.submitPresentation(std::move(latest), GraphicsPresentationPolicy::LatestOnly))
                 return;
         }

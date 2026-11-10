@@ -76,8 +76,11 @@ public:
 
     /** Adds one pending frame. Replaces an existing sequence atomically. */
     void addFrame(std::uint64_t sequence, Storage&& storage);
-    /** Replaces the pending storage of one sequence with a new frame. */
-    void replaceFrame(std::uint64_t sequence, Storage&& storage);
+    /**
+     * Replaces the pending frame at `oldSequence` with a new frame stored under
+     * `newSequence`; a replacement is a newer admission.
+     */
+    void replaceFrame(std::uint64_t oldSequence, std::uint64_t newSequence, Storage&& storage);
     /** Adds a direct GUI apply as in-flight without entering the pending set. */
     void addDirectInFlight(std::uint64_t sequence, Storage&& storage);
     /** Removes one pending frame (cancel or rejection cleanup). */
@@ -162,7 +165,6 @@ private:
     void growEntry(Entry& entry, std::uint64_t bytes);
     void refreshEntry(Entry& entry);
     void updatePeaks() noexcept;
-    void storeFrame(std::uint64_t sequence, Storage&& storage, bool replace);
 
     std::map<Owner, Entry, OwnerLess> m_entries;
     std::shared_ptr<std::atomic<std::size_t>> m_vectorTokenCount =

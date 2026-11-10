@@ -158,7 +158,7 @@ pending analysis state; asynchronous commit clears pending state only for its jo
 
 There is one running batch. While it computes, paints or waits for UI slack,
 LatestOnly retains its existing latest slot per source and preserves source arrival
-order. Worker Strict and Ordered share the existing one-slot non-coalescing FIFO;
+order. Worker Strict and Ordered share the bounded non-coalescing FIFO (two frames by default);
 when both that FIFO and LatestOnly have pending input, their resumes alternate
 so neither admission class continuously takes the next Live cycle.
 Strict additionally waits for its paired commit, paint/render and UI slack.
@@ -214,7 +214,9 @@ config keeps two FIFO frames, a 1 GiB soft pending-byte cap and a 2 GiB hard
 per-frame ceiling. An internal byte ledger counts distinct shared storage,
 per-source bytes are never evicted by a newcomer, FIFO waiters hold ordered
 tickets, and config epochs gate application so an older policy drains before a
-newer one applies. `Mode::Configured` is internal until the later public API
+newer one applies. A LatestOnly replacement is a new admission with a fresh
+sequence that keeps the slot's round-robin position, so within one epoch a
+source's latest slot waits for that source's older FIFO frames. `Mode::Configured` is internal until the later public API
 work package. Explicit FIFO modes use the configured frame and byte limits;
 explicit LatestOnly keeps the legacy no-byte-cap path so the public API changes
 only the default FIFO depth until then.

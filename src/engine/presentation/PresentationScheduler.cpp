@@ -284,7 +284,11 @@ PresentationScheduler::LatestAdmission PresentationScheduler::admitLatestLocked(
             m_stats.peakTransientPendingBytes,
             m_ledger.pendingBytes() + distinctDelta);
     }
-    const std::uint64_t sequence = old.admissionSequence;
+    // A replacement is a newer admission: it takes a fresh sequence so the
+    // per-source barrier keeps it behind older FIFO frames of the same source.
+    // The slot keeps its round-robin position and its age.
+    const std::uint64_t oldSequence = old.admissionSequence;
+    const std::uint64_t sequence = ++m_admissionSequence;
     const auto admittedAt = old.admittedAt;
     if (old.configEpoch < m_configEpoch && m_oldEpochItems > 0U)
     {
@@ -302,7 +306,7 @@ PresentationScheduler::LatestAdmission PresentationScheduler::admitLatestLocked(
     item.sourceId = item.frame.sourceId;
     if (configured)
     {
-        m_ledger.replaceFrame(sequence, std::move(storage));
+        m_ledger.replaceFrame(oldSequence, sequence, std::move(storage));
     }
     pending->second = std::move(item);
     result.sequence = sequence;
@@ -1101,10 +1105,12 @@ GraphicsPresentationConfigState PresentationScheduler::configState() const
         ? maximum : m_lastFrameBytes * 2U;
     state.worstCaseRetainedBytes = m_configRequested.maxPendingBytes > maximum - doubled
         ? maximum : m_configRequested.maxPendingBytes + doubled;
-    state.worstCaseProducerLeases = m_configRequested.maxPendingFrames
-        + (m_configRequested.policy == GraphicsDisplayQueuePolicy::LatestOnly
-            ? m_configRequested.maxPendingFrames : 0U)
-        + 2U;
+    // LatestOnly holds one slot per source: every registered source plus the
+    // unnamed source, which is always admissible. Old-epoch FIFO frames stay
+    // bounded by the frame cap, and two more leases cover in-flight and current.
+    const std::uint32_t latestSlots = m_configRequested.policy == GraphicsDisplayQueuePolicy::LatestOnly
+        ? static_cast<std::uint32_t>(m_registeredSources.size()) + 1U : 0U;
+    state.worstCaseProducerLeases = m_configRequested.maxPendingFrames + latestSlots + 2U;
     return state;
 }
 

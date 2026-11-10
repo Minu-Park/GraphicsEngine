@@ -183,6 +183,7 @@ private slots:
     void applyBarrierOrderedToLatestNoReversal();
     void applyBarrierLatestToOrderedNoReversal();
     void perSourceMonotonicMixedExplicit();
+    void perSourceMonotonicAfterLatestReplace();
     void capShrinkNoEviction();
     void waiterReevaluatesOnConfigEpoch();
     void waiterOversizeAfterByteCapShrink();
@@ -400,9 +401,11 @@ void PresentationSchedulerTests::parityLatestCoalesceKeepsOrder()
     const auto sourceB = scheduler.take(PresentationScheduler::WakeClass::Latest);
     QVERIFY(sourceB.has_value());
     QCOMPARE(sourceB->frame.payload.metadata.frameIndex, std::uint64_t(2U));
-    // The coalesced source kept its original pending position and metadata.
-    QVERIFY(sourceA->admissionSequence < sourceB->admissionSequence);
+    // The coalesced source kept its original pending position and age; the
+    // replacement itself is a newer admission with a fresh sequence.
     QVERIFY(sourceA->admittedAt <= sourceB->admittedAt);
+    QVERIFY(sourceA->admissionSequence > sourceB->admissionSequence);
+    QCOMPARE(sourceA->admissionSequence, last.submission.admissionSequence);
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
 }
 
@@ -1285,6 +1288,35 @@ void PresentationSchedulerTests::perSourceMonotonicMixedExplicit()
     QVERIFY(latest->admissionSequence > fifo->admissionSequence);
 }
 
+void PresentationSchedulerTests::perSourceMonotonicAfterLatestReplace()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources({"a"}, cancelled);
+    // Latest slot first, then an Ordered frame, then a Latest replacement in
+    // the same epoch. The replacement is newer than the Ordered frame, so it
+    // must not be applied before it.
+    QVERIFY(scheduler.submitGui(sizedFrame(1U, "a", 8U * kMiB),
+        PresentationScheduler::Mode::ExplicitLatest).submission.admitted());
+    const auto ordered = scheduler.submitWorker(sizedFrame(2U, "a", 8U * kMiB),
+        PresentationScheduler::Mode::ExplicitOrdered);
+    QVERIFY(ordered.submission.admitted());
+    const auto replaced = scheduler.submitGui(sizedFrame(3U, "a", 8U * kMiB),
+        PresentationScheduler::Mode::ExplicitLatest);
+    QCOMPARE(replaced.submission.status, GraphicsSubmitStatus::ReplacedPending);
+    QVERIFY(replaced.submission.admissionSequence > ordered.submission.admissionSequence);
+
+    QVERIFY(!scheduler.take(PresentationScheduler::WakeClass::Latest).has_value());
+    const auto fifo = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Fifo);
+    QVERIFY(fifo.has_value());
+    QCOMPARE(fifo->frame.payload.metadata.frameIndex, std::uint64_t(2U));
+    const auto latest = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Latest);
+    QVERIFY(latest.has_value());
+    QCOMPARE(latest->frame.payload.metadata.frameIndex, std::uint64_t(3U));
+    QVERIFY(latest->admissionSequence > fifo->admissionSequence);
+}
+
 void PresentationSchedulerTests::capShrinkNoEviction()
 {
     SchedulerHarness harness;
@@ -1371,7 +1403,8 @@ void PresentationSchedulerTests::readbackPendingUntilBarrierClears()
     QCOMPARE(state.lastFrameBytes, 20U * kMiB);
     QCOMPARE(state.effectiveDepthForLastFrame, std::uint32_t(2U));
     QCOMPARE(state.worstCaseRetainedBytes, 168U * kMiB);
-    QCOMPARE(state.worstCaseProducerLeases, std::uint32_t(6U));
+    // 2 frames + 1 unnamed-source slot + in-flight + current.
+    QCOMPARE(state.worstCaseProducerLeases, std::uint32_t(5U));
 
     const auto old = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Fifo);
     QVERIFY(old.has_value());
@@ -1379,6 +1412,13 @@ void PresentationSchedulerTests::readbackPendingUntilBarrierClears()
     QVERIFY(!state.pending);
     QVERIFY(state.pendingReason.empty());
     QCOMPARE(state.effective.policy, GraphicsDisplayQueuePolicy::LatestOnly);
+
+    // Per-source slots follow the registered source count, not the frame cap.
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources({"a", "b", "c", "d"}, cancelled);
+    QCOMPARE(scheduler.configState().worstCaseProducerLeases, std::uint32_t(2U + 5U + 2U));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128, 256)));
+    QCOMPARE(scheduler.configState().worstCaseProducerLeases, std::uint32_t(2U + 2U));
 }
 
 void PresentationSchedulerTests::invalidPayloadRejectedNoSlot()

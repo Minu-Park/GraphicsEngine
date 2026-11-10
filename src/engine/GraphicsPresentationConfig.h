@@ -97,6 +97,9 @@ struct GraphicsPresentationConfigState
     std::uint32_t effectiveDepthForLastFrame = 0;
     /** maxPendingBytes + 2 * lastFrameBytes. */
     std::uint64_t worstCaseRetainedBytes = 0;
-    /** Pending cap plus per-source latest slots plus two producer leases. */
+    /**
+     * maxPendingFrames + 2, plus one LatestOnly slot per registered source and
+     * one for the unnamed source when the policy is LatestOnly.
+     */
     std::uint32_t worstCaseProducerLeases = 0;
 };
