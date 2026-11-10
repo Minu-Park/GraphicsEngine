@@ -303,10 +303,34 @@ Consumers use `setDisplayOptions()` and GUI-thread `displayOptions()` readback;
 the settings panel uses the same authority. Persistence remains consumer-owned.
 
 Every settings panel opening starts on the General tab; the display mode never
-selects a tab. The settings panel displays copies of `presentationStats()` on opening and on
-the existing 500 ms GUI status timer while visible. Counters describe ingress
+selects a tab. The General tab's Frame queue section edits
+`GraphicsDisplayOptions::presentation` through the same `setDisplayOptions()`
+authority: policy (`Latest only (live)` or `Ordered`; Strict is a per-call
+submit option and is not offered), Max pending frames (1-10, enabled only for
+Ordered), Max pending bytes (64-16384 MiB in 64 MiB steps) and Hard frame
+ceiling (from the committed pending cap up to 64 GiB). Spin boxes apply on
+commit, not per keystroke. An unedited field keeps the host value exactly,
+including a value outside the spin range or not a whole MiB, so an invalid host
+config is still rejected by the engine rather than repaired by the panel;
+raising the pending cap raises the ceiling with it. The
+effective line reads `presentationConfigState()`: depth is
+`min(Ordered ? maxPendingFrames : 1, cap / lastFrameBytes)` and worst-case
+retained is `cap + 2 x lastFrameBytes`, matching the scheduler lease bound.
+Typing a byte cap below the last admitted frame previews the oversize refusal
+before commit. Status shows `Pending[: reason]` while a config waits for a
+drain, otherwise `Effective`.
+
+The settings panel displays copies of `presentationStats()` and
+`presentationConfigState()` on opening, after an applied setting, and on the
+existing 500 ms GUI status timer while visible. Counters describe ingress
 application outcomes, not GPU renders: Input, Coalesced, Applied, Stale,
-Cancelled, Skipped, Pending and Peak pending. Closing the panel adds no polling.
+Cancelled, Skipped, Pending, Peak pending, Rejected (capacity/oversize), pending,
+peak, peak transient and retained MiB, oldest pending age and admission waits.
+A Per source table (Source, Input, Coalesced, Rejected, Presented; an empty id
+is `Default`) appears only when `perSource` is non-empty. Both diagnostics tables
+set the semantic `tableRole="diagnostics"` property, which a consumer theme may
+use for shared table presentation; plain Qt styling remains complete. Closing
+the panel adds no polling.
 
 Mode actions start hidden and disabled. A scene with one supported mode uses
 `EngineStatusMode`, a plain label; multiple modes use `EngineStatusModeButton`.

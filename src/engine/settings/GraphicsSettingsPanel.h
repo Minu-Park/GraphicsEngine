@@ -4,6 +4,7 @@
 
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/GraphicsPresentation.h"
+#include "engine/GraphicsPresentationConfig.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QWidget>
@@ -13,6 +14,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
 class QLabel;
+class QSpinBox;
 class QTabWidget;
 class QTableWidget;
 class QToolButton;
@@ -38,6 +40,13 @@ public:
 
     /** Updates read-only ingress counters on the GUI thread without applying settings. */
     void setPresentationStats(const GraphicsPresentationStats& stats);
+
+    /**
+     * Updates the read-only presentation readback (last frame size, drain
+     * state) used by the effective-depth line, the byte-cap warning and the
+     * status line. GUI thread; never applies settings.
+     */
+    void setPresentationConfigState(const GraphicsPresentationConfigState& state);
 
 signals:
     void settingsApplied(GraphicsDisplayOptions displayOptions,
@@ -75,6 +84,12 @@ private:
     void populateRainbowRangeControls();
     void updateRainbowRangeEnabled() const;
     void applySettings();
+    /** Loads the presentation controls from the stored display options without applying. */
+    void populatePresentationControls();
+    /** Reads the presentation controls into `presentation` without changing other fields. */
+    void readPresentationControls(GraphicsPresentationConfig& presentation) const;
+    /** Enables, clamps and describes the presentation controls from their current values. */
+    void updatePresentationControls();
 
     GraphicsDisplayOptions m_displayOptions;
     RangeImageDisplayOptions m_rangeOptions;
@@ -83,7 +98,17 @@ private:
 
     QComboBox* m_lengthDisplayUnit = nullptr;
     QCheckBox* m_limitToMonitorRefresh = nullptr;
+    QComboBox* m_presentationPolicy = nullptr;
+    QSpinBox* m_maxPendingFrames = nullptr;
+    QSpinBox* m_maxPendingMiB = nullptr;
+    QSpinBox* m_hardFrameCeilingMiB = nullptr;
+    QLabel* m_presentationByteCapWarning = nullptr;
+    QLabel* m_presentationEffective = nullptr;
+    QLabel* m_presentationStatus = nullptr;
+    GraphicsPresentationConfigState m_presentationState;
     QTableWidget* m_statsTable = nullptr;
+    QWidget* m_perSourceSection = nullptr;
+    QTableWidget* m_perSourceTable = nullptr;
     QFormLayout* m_rainbowRangeForm = nullptr;
     QComboBox* m_rainbowRangeMode = nullptr;
     QComboBox* m_rainbowRangeField = nullptr;

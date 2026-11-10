@@ -14,6 +14,8 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QLabel>
+#include <QLineEdit>
+#include <QSpinBox>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QSizePolicy>
@@ -21,6 +23,18 @@
 #include <QTableWidget>
 #include <QToolButton>
 #include <QtTest/QtTest>
+
+namespace {
+/** Saves a review capture when GE_SETTINGS_CAPTURE_DIR is set. */
+void captureForReview(QWidget& widget, const QString& name)
+{
+    const QString dir = qEnvironmentVariable("GE_SETTINGS_CAPTURE_DIR");
+    if (dir.isEmpty()) return;
+    QVERIFY(QDir().mkpath(dir));
+    QTest::qWait(50);
+    QVERIFY(widget.grab().save(dir + "/" + name + ".png"));
+}
+} // namespace
 
 class GraphicsSettingsPanelTests final : public QObject
 {
@@ -144,8 +158,7 @@ private slots:
         QVERIFY(limiter->isChecked());
         QCOMPARE(applied.size(), 1);
 
-        // The panel has no presentation controls yet, but it must round-trip
-        // the field unchanged when another setting is applied.
+        // Another setting's apply must round-trip the presentation config unchanged.
         limiter->setChecked(false);
         QCOMPARE(applied.size(), 2);
         QVERIFY(qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation
@@ -163,7 +176,7 @@ private slots:
         panel.setPresentationStats(stats);
         auto* table = panel.findChild<QTableWidget*>("GraphicsSettingsPresentationStatsTable");
         QVERIFY(table);
-        QCOMPARE(table->rowCount(), 8);
+        QCOMPARE(table->rowCount(), 17);
         QCOMPARE(table->columnCount(), 2);
         QCOMPARE(table->editTriggers(), QAbstractItemView::NoEditTriggers);
         const QStringList values = {"100", "20", "60", "3", "4", "5", "8", "9"};
@@ -172,6 +185,211 @@ private slots:
             QCOMPARE(table->item(row, 1)->textAlignment(), int(Qt::AlignRight | Qt::AlignVCenter));
         }
         QCOMPARE(applied.size(), 2);
+    }
+
+    void presentationControlsRoundTrip()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        auto* policy = panel.findChild<QComboBox*>("GraphicsSettingsPresentationPolicy");
+        auto* frames = panel.findChild<QSpinBox*>("GraphicsSettingsMaxPendingFrames");
+        auto* pending = panel.findChild<QSpinBox*>("GraphicsSettingsMaxPendingMiB");
+        auto* ceiling = panel.findChild<QSpinBox*>("GraphicsSettingsHardFrameCeilingMiB");
+        QVERIFY(policy && frames && pending && ceiling);
+        // Defaults follow GraphicsPresentationConfig; Strict is not offered.
+        QCOMPARE(policy->count(), 2);
+        QCOMPARE(policy->currentText(), QStringLiteral("Latest only (live)"));
+        QCOMPARE(frames->value(), 2);
+        QCOMPARE(pending->value(), 1024);
+        QCOMPARE(ceiling->value(), 2048);
+        QCOMPARE(pending->minimum(), 64);
+        QCOMPARE(pending->maximum(), 16384);
+        QCOMPARE(pending->singleStep(), 64);
+
+        GraphicsDisplayOptions options;
+        options.presentation.policy = GraphicsDisplayQueuePolicy::Ordered;
+        options.presentation.maxPendingFrames = 3;
+        // Not a whole MiB, and a ceiling above the spin box range.
+        options.presentation.maxPendingBytes = (100ull << 20) + 5U;
+        options.presentation.hardFrameCeiling = 100ull << 30;
+        panel.setOptions(options, {}, {}, {});
+        QCOMPARE(policy->currentText(), QStringLiteral("Ordered"));
+        QCOMPARE(frames->value(), 3);
+        QCOMPARE(pending->value(), 100);
+
+        QSignalSpy applied(&panel, &GraphicsSettingsPanel::settingsApplied);
+        panel.findChild<QCheckBox*>("GraphicsSettingsLimitToMonitorRefresh")->toggle();
+        QCOMPARE(applied.size(), 1);
+        QVERIFY(qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation
+                == options.presentation);
+
+        frames->setValue(5);
+        QCOMPARE(applied.size(), 2);
+        auto presentation = qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation;
+        QCOMPARE(presentation.maxPendingFrames, 5U);
+        QCOMPARE(presentation.maxPendingBytes, options.presentation.maxPendingBytes);
+        QVERIFY(presentation.isValid());
+
+        policy->setCurrentIndex(0);
+        pending->setValue(512);
+        presentation = qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation;
+        QCOMPARE(presentation.policy, GraphicsDisplayQueuePolicy::LatestOnly);
+        QCOMPARE(presentation.maxPendingBytes, 512ull << 20);
+        QCOMPARE(presentation.hardFrameCeiling, options.presentation.hardFrameCeiling);
+        QVERIFY(presentation.isValid());
+    }
+
+    void maxPendingFramesDisabledForLatestOnly()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        auto* policy = panel.findChild<QComboBox*>("GraphicsSettingsPresentationPolicy");
+        auto* frames = panel.findChild<QSpinBox*>("GraphicsSettingsMaxPendingFrames");
+        QVERIFY(policy && frames);
+        QVERIFY(!frames->isEnabled());
+        policy->setCurrentIndex(policy->findText(QStringLiteral("Ordered")));
+        QVERIFY(frames->isEnabled());
+        policy->setCurrentIndex(policy->findText(QStringLiteral("Latest only (live)")));
+        QVERIFY(!frames->isEnabled());
+    }
+
+    void hardCeilingClampedToPendingCap()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        auto* pending = panel.findChild<QSpinBox*>("GraphicsSettingsMaxPendingMiB");
+        auto* ceiling = panel.findChild<QSpinBox*>("GraphicsSettingsHardFrameCeilingMiB");
+        QVERIFY(pending && ceiling);
+        QSignalSpy applied(&panel, &GraphicsSettingsPanel::settingsApplied);
+        pending->setValue(4096);
+        QCOMPARE(ceiling->minimum(), 4096);
+        QCOMPARE(ceiling->value(), 4096);
+        auto presentation = qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation;
+        QCOMPARE(presentation.maxPendingBytes, 4096ull << 20);
+        QCOMPARE(presentation.hardFrameCeiling, 4096ull << 20);
+        QVERIFY(presentation.isValid());
+        ceiling->setValue(1024);
+        QCOMPARE(ceiling->value(), 4096);
+        pending->setValue(512);
+        QCOMPARE(ceiling->minimum(), 512);
+        QCOMPARE(ceiling->value(), 4096);
+    }
+
+    void byteCapBelowLastFrameWarns()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        panel.resize(380, 1000);
+        panel.show();
+        auto* pending = panel.findChild<QSpinBox*>("GraphicsSettingsMaxPendingMiB");
+        auto* warning = panel.findChild<QLabel*>("GraphicsSettingsPresentationByteCapWarning");
+        auto* status = panel.findChild<QLabel*>("GraphicsSettingsPresentationStatus");
+        auto* effective = panel.findChild<QLabel*>("GraphicsSettingsPresentationEffective");
+        QVERIFY(pending && warning && status && effective);
+
+        GraphicsPresentationConfigState state;
+        state.lastFrameBytes = 381ull << 20;
+        panel.setPresentationConfigState(state);
+        QVERIFY(warning->isHidden());
+        QCOMPARE(status->text(), QStringLiteral("Effective"));
+        // 1024 MiB + 2 x 381 MiB = 1786 MiB.
+        QCOMPARE(effective->text(),
+                 QStringLiteral("Effective depth 1 for the last frame (381 MiB) · worst-case retained 1.7 GiB"));
+
+        // Typing previews the refusal before the value is applied.
+        QSignalSpy applied(&panel, &GraphicsSettingsPanel::settingsApplied);
+        pending->setFocus();
+        pending->selectAll();
+        QTest::keyClicks(pending, QStringLiteral("256"));
+        QCOMPARE(applied.size(), 0);
+        QVERIFY(warning->isVisibleTo(&panel));
+        QCOMPARE(warning->text(), QStringLiteral("Frames of 381 MiB will be rejected as oversize."));
+        QCOMPARE(status->text(), QStringLiteral("Rejected: oversize"));
+        QCOMPARE(status->property("textRole").toString(), QStringLiteral("warning"));
+        captureForReview(panel, "frame-queue-oversize");
+
+        QTest::keyClick(pending, Qt::Key_Return);
+        QCOMPARE(applied.size(), 1);
+        QCOMPARE(qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation.maxPendingBytes,
+                 256ull << 20);
+
+        pending->setValue(512);
+        QVERIFY(!warning->isVisibleTo(&panel));
+        QCOMPARE(status->property("textRole").toString(), QStringLiteral("caption"));
+    }
+
+    void statusShowsPendingDuringDrain()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        auto* status = panel.findChild<QLabel*>("GraphicsSettingsPresentationStatus");
+        QVERIFY(status);
+        QCOMPARE(status->text(), QStringLiteral("Effective"));
+        GraphicsPresentationConfigState state;
+        state.pending = true;
+        state.pendingReason = "ordered-drain";
+        panel.setPresentationConfigState(state);
+        QCOMPARE(status->text(), QStringLiteral("Pending: ordered-drain"));
+        state.pendingReason.clear();
+        panel.setPresentationConfigState(state);
+        QCOMPARE(status->text(), QStringLiteral("Pending"));
+        state.pending = false;
+        panel.setPresentationConfigState(state);
+        QCOMPARE(status->text(), QStringLiteral("Effective"));
+    }
+
+    void diagnosticsShowsNewCounters()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        auto* table = panel.findChild<QTableWidget*>("GraphicsSettingsPresentationStatsTable");
+        auto* perSource = panel.findChild<QTableWidget*>("GraphicsSettingsPresentationPerSourceTable");
+        auto* perSourceSection = panel.findChild<QWidget*>("GraphicsSettingsPresentationPerSource");
+        QVERIFY(table && perSource && perSourceSection);
+        QCOMPARE(table->property("tableRole").toString(), QStringLiteral("diagnostics"));
+        QCOMPARE(perSource->property("tableRole").toString(), QStringLiteral("diagnostics"));
+        QVERIFY(perSourceSection->isHidden());
+
+        GraphicsPresentationStats stats;
+        stats.rejectedCapacity = 3;
+        stats.oversize = 1;
+        stats.pendingBytes = 182ull << 20;
+        stats.peakPendingBytes = 512ull << 20;
+        stats.peakTransientPendingBytes = 768ull << 20;
+        stats.retainedBytes = 381ull << 20;
+        stats.oldestPendingAgeNs = 42000000U;
+        stats.admissionWaitCount = 17;
+        stats.admissionWaitMaxNs = 6800000U;
+        stats.perSource = {{"a", 7800, 1960, 2, 5840}, {"", 4680, 1244, 2, 3435}};
+        panel.setPresentationStats(stats);
+
+        const QStringList names = {"Rejected: capacity", "Rejected: oversize", "Pending MiB", "Peak MiB",
+            "Peak transient MiB", "Retained MiB", "Oldest pending age (ms)", "Admission wait (count)",
+            "Admission wait (max ms)"};
+        const QStringList values = {"3", "1", "182.0", "512.0", "768.0", "381.0", "42", "17", "6.8"};
+        for (int index = 0; index < names.size(); ++index) {
+            QCOMPARE(table->item(8 + index, 0)->text(), names[index]);
+            QCOMPARE(table->item(8 + index, 1)->text(), values[index]);
+        }
+
+        QVERIFY(!perSourceSection->isHidden());
+        QCOMPARE(perSource->rowCount(), 2);
+        if (qEnvironmentVariableIsSet("GE_SETTINGS_CAPTURE_DIR")) {
+            panel.resize(380, 900);
+            panel.show();
+            auto* tabs = panel.findChild<QTabWidget*>("GraphicsSettingsPanelTabs");
+            QVERIFY(tabs);
+            tabs->setCurrentIndex(tabs->count() - 1);
+            captureForReview(panel, "diagnostics-per-source");
+        }
+        QCOMPARE(perSource->columnCount(), 5);
+        const QStringList headers = {"Source", "Input", "Coalesced", "Rejected", "Presented"};
+        for (int column = 0; column < headers.size(); ++column)
+            QCOMPARE(perSource->horizontalHeaderItem(column)->text(), headers[column]);
+        const QStringList first = {"a", "7800", "1960", "2", "5840"};
+        for (int column = 0; column < first.size(); ++column)
+            QCOMPARE(perSource->item(0, column)->text(), first[column]);
+        QCOMPARE(perSource->item(1, 0)->text(), QStringLiteral("Default"));
+        QCOMPARE(perSource->item(1, 4)->textAlignment(), int(Qt::AlignRight | Qt::AlignVCenter));
+
+        stats.perSource.clear();
+        panel.setPresentationStats(stats);
+        QVERIFY(perSourceSection->isHidden());
+        QCOMPARE(perSource->rowCount(), 0);
     }
 
     void resetCountersUsesSeparateCommand()

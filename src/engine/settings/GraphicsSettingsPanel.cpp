@@ -10,7 +10,11 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
+#include <QLineEdit>
 #include <QScrollArea>
+#include <QSignalBlocker>
+#include <QSpinBox>
+#include <QStyle>
 #include <QSizePolicy>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -19,10 +23,110 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <climits>
+#include <cstdint>
 
 namespace
 {
 constexpr int kGraphicsSettingsPanelMinimumWidth = 288;
+constexpr std::uint64_t kMiB = 1ull << 20;
+constexpr std::uint64_t kGiB = 1ull << 30;
+/** Pending-byte cap range in MiB; matches GraphicsPresentationConfig::isValid(). */
+constexpr int kMinPendingMiB = 64;
+constexpr int kMaxPendingMiB = 16 * 1024;
+/**
+ * The hard ceiling has no upper contract bound. 64 GiB keeps the spin box as
+ * narrow as the pending cap; a larger host value round-trips unchanged.
+ */
+constexpr int kMaxFrameCeilingMiB = 64 * 1024;
+constexpr int kStatsCounterCount = 17;
+constexpr int kPerSourceColumnCount = 5;
+
+/** Rounds bytes to whole MiB for a spin box, saturating at the int range. */
+[[nodiscard]] int bytesToMiB(const std::uint64_t bytes)
+{
+    const std::uint64_t mib = (bytes + kMiB / 2U) / kMiB;
+    return static_cast<int>(std::min<std::uint64_t>(mib, static_cast<std::uint64_t>(INT_MAX)));
+}
+
+/**
+ * Converts a spin box value back to bytes. A value the box would display for
+ * `current` (rounded and clamped) keeps `current` exactly, so a host value that
+ * is not a whole MiB or lies outside the box range round-trips unchanged.
+ */
+[[nodiscard]] std::uint64_t spinToBytes(const QSpinBox* spin, const int mib, const std::uint64_t current)
+{
+    const int shown = std::clamp(bytesToMiB(current), spin->minimum(), spin->maximum());
+    return shown == mib ? current : static_cast<std::uint64_t>(mib) * kMiB;
+}
+
+/** Applies the `spinToBytes` round-trip rule to a plain count. */
+[[nodiscard]] std::uint32_t spinToCount(const QSpinBox* spin, const std::uint32_t current)
+{
+    const auto shown = std::clamp<std::int64_t>(current, spin->minimum(), spin->maximum());
+    return shown == spin->value() ? current : static_cast<std::uint32_t>(spin->value());
+}
+
+[[nodiscard]] QString formatMiB(const std::uint64_t bytes, const int decimals)
+{
+    return QString::number(static_cast<double>(bytes) / static_cast<double>(kMiB), 'f', decimals);
+}
+
+/** Whole GiB without decimals, otherwise one decimal. */
+[[nodiscard]] QString formatGiB(const std::uint64_t bytes)
+{
+    if (bytes % kGiB == 0U)
+    {
+        return QStringLiteral("%1 GiB").arg(bytes / kGiB);
+    }
+    return QStringLiteral("%1 GiB").arg(static_cast<double>(bytes) / static_cast<double>(kGiB), 0, 'f', 1);
+}
+
+/** Reads a committed or currently typed spin box value without applying it. */
+[[nodiscard]] int previewValue(const QSpinBox* spin)
+{
+    bool ok = false;
+    const int typed = spin->cleanText().toInt(&ok);
+    return ok ? std::clamp(typed, spin->minimum(), spin->maximum()) : spin->value();
+}
+
+void repolish(QWidget* widget)
+{
+    widget->style()->unpolish(widget);
+    widget->style()->polish(widget);
+    widget->update();
+}
+
+/**
+ * Configures a read-only diagnostics table. `tableRole=diagnostics` lets an
+ * optional consumer theme draw the shared diagnostics grid.
+ */
+void configureDiagnosticsTable(QTableWidget* table)
+{
+    table->setProperty("tableRole", "diagnostics");
+    table->verticalHeader()->hide();
+    table->horizontalHeader()->setMinimumSectionSize(0);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionMode(QAbstractItemView::NoSelection);
+    table->setFocusPolicy(Qt::NoFocus);
+    table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    table->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    table->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    table->setMinimumWidth(0);
+}
+
+void fitTableHeight(QTableWidget* table)
+{
+    table->setFixedHeight(table->horizontalHeader()->sizeHint().height()
+        + table->verticalHeader()->length() + 2 * table->frameWidth());
+}
+
+[[nodiscard]] QTableWidgetItem* valueItem(const QString& text)
+{
+    auto* item = new QTableWidgetItem(text);
+    item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    return item;
+}
 
 enum class ColorByChoice
 {
@@ -301,6 +405,7 @@ void GraphicsSettingsPanel::setOptions(
 
     m_updatingControls = true;
     m_limitToMonitorRefresh->setChecked(m_displayOptions.limitToMonitorRefresh);
+    populatePresentationControls();
     setComboValue(m_lengthDisplayUnit, m_displayOptions.lengthDisplayUnit);
     setComboValue(m_rainbowRangeMode, m_displayOptions.rainbowRangeMode);
     setComboValue(m_rainbowRangeField, m_selectedRainbowRangeKey);
@@ -335,10 +440,152 @@ void GraphicsSettingsPanel::showGeneralPage()
 
 void GraphicsSettingsPanel::setPresentationStats(const GraphicsPresentationStats& stats)
 {
-    const std::uint64_t values[] = {stats.input, stats.coalesced, stats.presented,
-        stats.staleDiscarded, stats.cancelled, stats.skipped, stats.queueDepth, stats.maxQueueDepth};
-    for (int row = 0; row < 8; ++row)
-        m_statsTable->item(row, 1)->setText(QString::number(values[row]));
+    const auto count = [](const std::uint64_t value) { return QString::number(value); };
+    const auto mib = [](const std::uint64_t bytes) { return formatMiB(bytes, 1); };
+    const QString values[kStatsCounterCount] = {
+        count(stats.input), count(stats.coalesced), count(stats.presented),
+        count(stats.staleDiscarded), count(stats.cancelled), count(stats.skipped),
+        count(stats.queueDepth), count(stats.maxQueueDepth),
+        count(stats.rejectedCapacity), count(stats.oversize),
+        mib(stats.pendingBytes), mib(stats.peakPendingBytes),
+        mib(stats.peakTransientPendingBytes), mib(stats.retainedBytes),
+        count(stats.oldestPendingAgeNs / 1000000U),
+        count(stats.admissionWaitCount),
+        QString::number(static_cast<double>(stats.admissionWaitMaxNs) / 1.0e6, 'f', 1)};
+    for (int row = 0; row < kStatsCounterCount; ++row)
+        m_statsTable->item(row, 1)->setText(values[row]);
+
+    const int rows = static_cast<int>(stats.perSource.size());
+    m_perSourceSection->setVisible(rows > 0);
+    if (m_perSourceTable->rowCount() != rows)
+    {
+        m_perSourceTable->setRowCount(rows);
+        fitTableHeight(m_perSourceTable);
+    }
+    for (int row = 0; row < rows; ++row)
+    {
+        const GraphicsSourcePresentationStats& source = stats.perSource[static_cast<std::size_t>(row)];
+        const QString name = source.sourceId.empty()
+            ? tr("Default") : QString::fromStdString(source.sourceId);
+        const QString cells[kPerSourceColumnCount] = {
+            name, count(source.input), count(source.coalesced),
+            count(source.rejected), count(source.presented)};
+        for (int column = 0; column < kPerSourceColumnCount; ++column)
+        {
+            QTableWidgetItem* item = m_perSourceTable->item(row, column);
+            if (item == nullptr)
+            {
+                item = column == 0 ? new QTableWidgetItem : valueItem({});
+                if (column == 0)
+                    item->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+                m_perSourceTable->setItem(row, column, item);
+            }
+            item->setText(cells[column]);
+            if (column == 0)
+                item->setToolTip(cells[column]);
+        }
+    }
+}
+
+void GraphicsSettingsPanel::setPresentationConfigState(const GraphicsPresentationConfigState& state)
+{
+    m_presentationState = state;
+    updatePresentationControls();
+}
+
+void GraphicsSettingsPanel::populatePresentationControls()
+{
+    const GraphicsPresentationConfig& presentation = m_displayOptions.presentation;
+    const QSignalBlocker policyBlocker(m_presentationPolicy);
+    const QSignalBlocker framesBlocker(m_maxPendingFrames);
+    const QSignalBlocker pendingBlocker(m_maxPendingMiB);
+    const QSignalBlocker ceilingBlocker(m_hardFrameCeilingMiB);
+    setComboValue(m_presentationPolicy, presentation.policy);
+    m_maxPendingFrames->setValue(static_cast<int>(presentation.maxPendingFrames));
+    m_maxPendingMiB->setValue(bytesToMiB(presentation.maxPendingBytes));
+    m_hardFrameCeilingMiB->setMinimum(m_maxPendingMiB->value());
+    m_hardFrameCeilingMiB->setValue(bytesToMiB(presentation.hardFrameCeiling));
+    updatePresentationControls();
+}
+
+void GraphicsSettingsPanel::readPresentationControls(GraphicsPresentationConfig& presentation) const
+{
+    presentation.policy = comboValue(m_presentationPolicy, presentation.policy);
+    // Unedited fields keep the host value exactly, so an invalid host config is
+    // still rejected by the engine instead of being silently repaired here.
+    presentation.maxPendingFrames = spinToCount(m_maxPendingFrames, presentation.maxPendingFrames);
+    const std::uint64_t previousPending = presentation.maxPendingBytes;
+    presentation.maxPendingBytes = spinToBytes(
+        m_maxPendingMiB, m_maxPendingMiB->value(), presentation.maxPendingBytes);
+    presentation.hardFrameCeiling = spinToBytes(
+        m_hardFrameCeilingMiB, m_hardFrameCeilingMiB->value(), presentation.hardFrameCeiling);
+    // A raised pending cap carries the ceiling with it, matching the spin box minimum.
+    if (presentation.maxPendingBytes != previousPending)
+        presentation.hardFrameCeiling = std::max(presentation.hardFrameCeiling, presentation.maxPendingBytes);
+}
+
+void GraphicsSettingsPanel::updatePresentationControls()
+{
+    const bool ordered = comboValue(m_presentationPolicy, GraphicsDisplayQueuePolicy::LatestOnly)
+        == GraphicsDisplayQueuePolicy::Ordered;
+    m_maxPendingFrames->setEnabled(ordered);
+    {
+        // The UI keeps the ceiling at or above the committed pending cap.
+        const QSignalBlocker blocker(m_hardFrameCeilingMiB);
+        m_hardFrameCeilingMiB->setMinimum(m_maxPendingMiB->value());
+    }
+
+    const std::uint64_t capBytes = spinToBytes(m_maxPendingMiB, previewValue(m_maxPendingMiB),
+                                               m_displayOptions.presentation.maxPendingBytes);
+    const std::uint64_t lastBytes = m_presentationState.lastFrameBytes;
+    // LatestOnly holds one pending frame per source.
+    const std::uint64_t policyDepth = ordered
+        ? static_cast<std::uint64_t>(m_maxPendingFrames->value()) : 1U;
+    if (lastBytes > 0U)
+    {
+        const std::uint64_t depth = std::min(policyDepth, capBytes / lastBytes);
+        m_presentationEffective->setText(
+            tr("Effective depth %1 for the last frame (%2 MiB) · worst-case retained %3")
+                .arg(depth)
+                .arg(formatMiB(lastBytes, lastBytes < 10U * kMiB ? 1 : 0))
+                .arg(formatGiB(capBytes + 2U * lastBytes)));
+    }
+    else
+    {
+        m_presentationEffective->setText(
+            tr("Effective depth %1 · worst-case retained %2 before the first frame")
+                .arg(policyDepth)
+                .arg(formatGiB(capBytes)));
+    }
+
+    const bool oversize = lastBytes > 0U && capBytes < lastBytes;
+    m_presentationByteCapWarning->setVisible(oversize);
+    QString status;
+    QString role = QStringLiteral("caption");
+    if (oversize)
+    {
+        m_presentationByteCapWarning->setText(
+            tr("Frames of %1 MiB will be rejected as oversize.")
+                .arg(formatMiB(lastBytes, lastBytes < 10U * kMiB ? 1 : 0)));
+        status = tr("Rejected: oversize");
+        role = QStringLiteral("warning");
+    }
+    else if (m_presentationState.pending)
+    {
+        status = m_presentationState.pendingReason.empty()
+            ? tr("Pending")
+            : tr("Pending: %1").arg(QString::fromStdString(m_presentationState.pendingReason));
+    }
+    else
+    {
+        status = tr("Effective");
+    }
+    m_presentationStatus->setText(status);
+    if (m_presentationStatus->property("textRole").toString() != role)
+    {
+        m_presentationStatus->setProperty("textRole", role);
+        repolish(m_presentationStatus);
+    }
 }
 
 QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
@@ -360,6 +607,104 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
     m_limitToMonitorRefresh->setChecked(m_displayOptions.limitToMonitorRefresh);
     presentationLayout->addWidget(m_limitToMonitorRefresh);
     connect(m_limitToMonitorRefresh, &QCheckBox::toggled, this, [this](bool) { applySettings(); });
+
+    auto* queueTitle = new QLabel(tr("Frame queue"), presentationSection);
+    queueTitle->setProperty("textRole", "sectionTitle");
+    presentationLayout->addWidget(queueTitle);
+    auto* queueForm = new QFormLayout();
+    queueForm->setObjectName(QStringLiteral("GraphicsSettingsPresentationFormLayout"));
+    configureFormLayout(queueForm);
+    presentationLayout->addLayout(queueForm);
+
+    m_presentationPolicy = new QComboBox(presentationSection);
+    m_presentationPolicy->setObjectName(QStringLiteral("GraphicsSettingsPresentationPolicy"));
+    configureFormCombo(m_presentationPolicy);
+    addEnumItem(m_presentationPolicy, tr("Latest only (live)"),
+                static_cast<int>(GraphicsDisplayQueuePolicy::LatestOnly));
+    addEnumItem(m_presentationPolicy, tr("Ordered"),
+                static_cast<int>(GraphicsDisplayQueuePolicy::Ordered));
+    m_presentationPolicy->setToolTip(
+        tr("Latest only keeps the newest frame. Ordered preserves source order within the caps."));
+    queueForm->addRow(tr("Policy"), m_presentationPolicy);
+
+    m_maxPendingFrames = new QSpinBox(presentationSection);
+    m_maxPendingFrames->setObjectName(QStringLiteral("GraphicsSettingsMaxPendingFrames"));
+    m_maxPendingFrames->setRange(1, 10);
+    m_maxPendingFrames->setKeyboardTracking(false);
+    m_maxPendingFrames->setToolTip(tr("Ordered queue depth. The value is ignored by Latest only."));
+    queueForm->addRow(tr("Queue depth"), m_maxPendingFrames);
+
+    m_maxPendingMiB = new QSpinBox(presentationSection);
+    m_maxPendingMiB->setObjectName(QStringLiteral("GraphicsSettingsMaxPendingMiB"));
+    m_maxPendingMiB->setRange(kMinPendingMiB, kMaxPendingMiB);
+    m_maxPendingMiB->setSingleStep(64);
+    m_maxPendingMiB->setSuffix(QStringLiteral(" MiB"));
+    m_maxPendingMiB->setKeyboardTracking(false);
+    m_maxPendingMiB->setToolTip(
+        tr("Advanced. Total pending frame bytes across sources; 64 MiB to 16 GiB."));
+    auto* pendingBytesRow = new QWidget(presentationSection);
+    auto* pendingBytesLayout = new QVBoxLayout(pendingBytesRow);
+    pendingBytesLayout->setContentsMargins(0, 0, 0, 0);
+    pendingBytesLayout->setSpacing(6);
+    pendingBytesLayout->addWidget(m_maxPendingMiB);
+    m_presentationByteCapWarning = new QLabel(pendingBytesRow);
+    m_presentationByteCapWarning->setObjectName(
+        QStringLiteral("GraphicsSettingsPresentationByteCapWarning"));
+    m_presentationByteCapWarning->setProperty("textRole", "warning");
+    m_presentationByteCapWarning->setWordWrap(true);
+    m_presentationByteCapWarning->setVisible(false);
+    pendingBytesLayout->addWidget(m_presentationByteCapWarning);
+    queueForm->addRow(tr("Pending bytes"), pendingBytesRow);
+
+    m_hardFrameCeilingMiB = new QSpinBox(presentationSection);
+    m_hardFrameCeilingMiB->setObjectName(QStringLiteral("GraphicsSettingsHardFrameCeilingMiB"));
+    m_hardFrameCeilingMiB->setRange(kMinPendingMiB, kMaxFrameCeilingMiB);
+    m_hardFrameCeilingMiB->setSingleStep(64);
+    m_hardFrameCeilingMiB->setSuffix(QStringLiteral(" MiB"));
+    m_hardFrameCeilingMiB->setKeyboardTracking(false);
+    m_hardFrameCeilingMiB->setToolTip(
+        tr("Advanced. Largest accepted frame; kept at or above the pending byte cap."));
+    queueForm->addRow(tr("Frame ceiling"), m_hardFrameCeilingMiB);
+
+    m_presentationEffective = new QLabel(presentationSection);
+    m_presentationEffective->setObjectName(QStringLiteral("GraphicsSettingsPresentationEffective"));
+    m_presentationEffective->setProperty("textRole", "caption");
+    m_presentationEffective->setWordWrap(true);
+    m_presentationEffective->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    presentationLayout->addWidget(m_presentationEffective);
+
+    auto* statusRow = new QHBoxLayout();
+    auto* statusCaption = new QLabel(tr("Status"), presentationSection);
+    statusCaption->setProperty("textRole", "caption");
+    m_presentationStatus = new QLabel(presentationSection);
+    m_presentationStatus->setObjectName(QStringLiteral("GraphicsSettingsPresentationStatus"));
+    m_presentationStatus->setProperty("textRole", "caption");
+    statusRow->addWidget(statusCaption);
+    statusRow->addWidget(m_presentationStatus);
+    statusRow->addStretch(1);
+    presentationLayout->addLayout(statusRow);
+
+    // Every committed change applies through applySettings(); typing only
+    // previews the byte-cap warning so it is visible before the value applies.
+    const auto changed = [this]()
+    {
+        updatePresentationControls();
+        applySettings();
+    };
+    connect(m_presentationPolicy, qOverload<int>(&QComboBox::currentIndexChanged),
+            this, [changed](int) { changed(); });
+    connect(m_maxPendingFrames, qOverload<int>(&QSpinBox::valueChanged),
+            this, [changed](int) { changed(); });
+    connect(m_maxPendingMiB, qOverload<int>(&QSpinBox::valueChanged),
+            this, [changed](int) { changed(); });
+    connect(m_hardFrameCeilingMiB, qOverload<int>(&QSpinBox::valueChanged),
+            this, [changed](int) { changed(); });
+    // Keyboard tracking is off, so the spin box reports typed text only through
+    // its line edit; preview the warning from it without applying.
+    if (auto* editor = m_maxPendingMiB->findChild<QLineEdit*>())
+        connect(editor, &QLineEdit::textEdited,
+                this, [this](const QString&) { updatePresentationControls(); });
+    populatePresentationControls();
     layout->addWidget(presentationSection);
 
     auto* measurementSection = new QGroupBox(tr("Measurement unit"), page);
@@ -533,36 +878,53 @@ QWidget* GraphicsSettingsPanel::createDiagnosticsPage(QWidget* parent)
     auto* diagnosticsLayout = createSectionLayout(diagnosticsSection);
     const QString diagnosticsHelp = tr("Frame delivery counters. Applied frames are not GPU render counts.");
     diagnosticsSection->setToolTip(diagnosticsHelp);
-    m_statsTable = new QTableWidget(8, 2, diagnosticsSection);
+    const QStringList counterNames = {tr("Input"), tr("Coalesced"), tr("Applied"),
+        tr("Dropped: stale"), tr("Dropped: cancelled"), tr("Skipped"), tr("Pending"), tr("Peak pending"),
+        tr("Rejected: capacity"), tr("Rejected: oversize"), tr("Pending MiB"), tr("Peak MiB"),
+        tr("Peak transient MiB"), tr("Retained MiB"), tr("Oldest pending age (ms)"),
+        tr("Admission wait (count)"), tr("Admission wait (max ms)")};
+    Q_ASSERT(counterNames.size() == kStatsCounterCount);
+    m_statsTable = new QTableWidget(kStatsCounterCount, 2, diagnosticsSection);
     m_statsTable->setObjectName(QStringLiteral("GraphicsSettingsPresentationStatsTable"));
     m_statsTable->setHorizontalHeaderLabels({tr("Counter"), tr("Value")});
     m_statsTable->setToolTip(diagnosticsHelp);
     m_statsTable->horizontalHeaderItem(0)->setToolTip(diagnosticsHelp);
-    m_statsTable->verticalHeader()->hide();
+    configureDiagnosticsTable(m_statsTable);
     m_statsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_statsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    m_statsTable->horizontalHeader()->setMinimumSectionSize(0);
-    m_statsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_statsTable->setSelectionMode(QAbstractItemView::NoSelection);
-    m_statsTable->setFocusPolicy(Qt::NoFocus);
-    m_statsTable->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_statsTable->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_statsTable->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    m_statsTable->setMinimumWidth(0);
-    const QStringList counterNames = {tr("Input"), tr("Coalesced"), tr("Applied"),
-        tr("Dropped: stale"), tr("Dropped: cancelled"), tr("Skipped"), tr("Pending"), tr("Peak pending")};
     for (int row = 0; row < counterNames.size(); ++row) {
         auto* label = new QTableWidgetItem(counterNames[row]);
         label->setToolTip(counterNames[row]);
         label->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         m_statsTable->setItem(row, 0, label);
-        auto* value = new QTableWidgetItem(QStringLiteral("0"));
-        value->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        m_statsTable->setItem(row, 1, value);
+        m_statsTable->setItem(row, 1, valueItem(QStringLiteral("0")));
     }
-    m_statsTable->setFixedHeight(m_statsTable->horizontalHeader()->sizeHint().height()
-        + m_statsTable->verticalHeader()->length() + 2 * m_statsTable->frameWidth());
+    fitTableHeight(m_statsTable);
     diagnosticsLayout->addWidget(m_statsTable);
+
+    m_perSourceSection = new QWidget(diagnosticsSection);
+    m_perSourceSection->setObjectName(QStringLiteral("GraphicsSettingsPresentationPerSource"));
+    auto* perSourceLayout = new QVBoxLayout(m_perSourceSection);
+    perSourceLayout->setContentsMargins(0, 0, 0, 0);
+    perSourceLayout->setSpacing(6);
+    auto* perSourceTitle = new QLabel(tr("Per source"), m_perSourceSection);
+    perSourceTitle->setProperty("textRole", "sectionTitle");
+    perSourceLayout->addWidget(perSourceTitle);
+    m_perSourceTable = new QTableWidget(0, kPerSourceColumnCount, m_perSourceSection);
+    m_perSourceTable->setObjectName(QStringLiteral("GraphicsSettingsPresentationPerSourceTable"));
+    m_perSourceTable->setHorizontalHeaderLabels(
+        {tr("Source"), tr("Input"), tr("Coalesced"), tr("Rejected"), tr("Presented")});
+    configureDiagnosticsTable(m_perSourceTable);
+    m_perSourceTable->horizontalHeader()->setStretchLastSection(false);
+    m_perSourceTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    for (int column = 1; column < kPerSourceColumnCount; ++column)
+        m_perSourceTable->horizontalHeader()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
+    m_perSourceTable->setWordWrap(false);
+    m_perSourceTable->setTextElideMode(Qt::ElideRight);
+    fitTableHeight(m_perSourceTable);
+    perSourceLayout->addWidget(m_perSourceTable);
+    m_perSourceSection->setVisible(false);
+    diagnosticsLayout->addWidget(m_perSourceSection);
     auto* resetCounters = new QPushButton(tr("Reset counters"), diagnosticsSection);
     resetCounters->setObjectName(QStringLiteral("GraphicsSettingsResetPresentationStats"));
     resetCounters->setToolTip(tr("Reset delivery counters without clearing frames or analysis results. Pending frames remain queued."));
@@ -816,6 +1178,7 @@ void GraphicsSettingsPanel::applySettings()
     if(!m_imageScalarAuto->isChecked() && m_imageScalarMin->value()>=m_imageScalarMax->value()) return;
 
     m_displayOptions.limitToMonitorRefresh = m_limitToMonitorRefresh->isChecked();
+    readPresentationControls(m_displayOptions.presentation);
     m_displayOptions.lengthDisplayUnit = comboValue(
         m_lengthDisplayUnit,
         GraphicsLengthDisplayUnit::Automatic);

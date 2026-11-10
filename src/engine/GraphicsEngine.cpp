@@ -303,6 +303,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
                 const GraphicsDisplayOptions appliedDisplayOptions = displayOptions;
                 if (applySettings(displayOptions, rangeOptions, surfaceOptions, pointCloudOptions))
                     emit displayOptionsApplied(appliedDisplayOptions);
+                m_settingsPanel->setPresentationConfigState(presentationConfigState());
             });
 
     connect(m_settingsPanel, &GraphicsSettingsPanel::presentationStatsResetRequested, this, [this]()
@@ -569,7 +570,9 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
         refreshStatusBar();
         if (m_settingsPanel->isVisible())
         {
+            // 2 Hz, only while the panel is visible; both reads are short locked copies.
             m_settingsPanel->setPresentationStats(presentationStats());
+            m_settingsPanel->setPresentationConfigState(presentationConfigState());
         }
     });
     m_statusRefreshTimer->start();
@@ -673,6 +676,7 @@ void GraphicsEngine::setSettingsPanelVisible(const bool visible)
         // Every open starts on General; display mode never selects a tab.
         m_settingsPanel->showGeneralPage();
         m_settingsPanel->setPresentationStats(presentationStats());
+        m_settingsPanel->setPresentationConfigState(presentationConfigState());
     }
     applySettingsPanelVisibility();
 
