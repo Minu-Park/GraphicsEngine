@@ -316,13 +316,23 @@ private slots:
                  256ull << 20);
         auto* policy = panel.findChild<QComboBox*>("GraphicsSettingsPresentationPolicy");
         QVERIFY(policy);
+        const auto appliedPresentation = [&applied] {
+            return qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation;
+        };
+        // A policy change applies immediately and keeps the committed byte cap.
         policy->setCurrentIndex(policy->findText(QStringLiteral("Ordered")));
+        QCOMPARE(applied.size(), 2);
+        QCOMPARE(appliedPresentation().policy, GraphicsDisplayQueuePolicy::Ordered);
+        QCOMPARE(appliedPresentation().maxPendingBytes, 256ull << 20);
         QCOMPARE(warning->text(),
                  QStringLiteral("Frames of 381 MiB exceed the pending cap: each is admitted alone and is "
                                 "rejected while another frame is pending."));
         policy->setCurrentIndex(policy->findText(QStringLiteral("Latest only (live)")));
-        applied.clear();
+        QCOMPARE(applied.size(), 3);
+        QCOMPARE(appliedPresentation().policy, GraphicsDisplayQueuePolicy::LatestOnly);
         pending->setValue(512);
+        QCOMPARE(applied.size(), 4);
+        QCOMPARE(appliedPresentation().maxPendingBytes, 512ull << 20);
         QVERIFY(!warning->isVisibleTo(&panel));
         QCOMPARE(effective->text(),
                  QStringLiteral("Effective depth 1 for the last frame (381 MiB) \u00b7 worst-case retained 1.2 GiB"));
