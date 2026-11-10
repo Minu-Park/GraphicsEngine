@@ -262,7 +262,7 @@ private:
     [[nodiscard]] std::optional<std::size_t> latestEligibleIndexLocked() const;
     [[nodiscard]] bool latestSourceBlockedLocked(const Item& item) const;
     [[nodiscard]] GraphicsSubmitStatus fifoStatusLocked(
-        std::uint64_t distinctDelta, std::uint64_t totalBytes, bool configured) const;
+        std::uint64_t distinctDelta, std::uint64_t totalBytes) const;
     /**
      * Retires one superseded LatestOnly slot: releases its old-epoch count and
      * records the coalesced input. The caller updates the ledger and the slot
@@ -275,8 +275,22 @@ private:
         GraphicsDisplayQueuePolicy policy,
         PresentationByteLedger::Storage& storage,
         std::uint64_t totalBytes,
-        std::uint64_t distinctDelta,
-        bool configured);
+        std::uint64_t distinctDelta);
+    /**
+     * Records one rejected input: the status counter, the source rejection
+     * and the log outcome/reason on `result`.
+     */
+    template <class Result>
+    void rejectLocked(Result& result, GraphicsSourcePresentationStats& source,
+                      GraphicsSubmitStatus status, const char* reason);
+    /**
+     * Applies a LatestOnly admission to `result`. An admitted frame posts its
+     * wake (or re-arms both classes when `rearmAll`); a rejected one is counted.
+     */
+    template <class Result>
+    void finishLatestLocked(Result& result, LatestAdmission&& admission,
+                            GraphicsSourcePresentationStats& source,
+                            std::vector<WakeClass>& wakes, bool rearmAll);
     [[nodiscard]] GraphicsSourcePresentationStats& sourceStatsLocked(
         const std::string& sourceId);
     void noteAdmissionWaitLocked(std::chrono::nanoseconds wait);

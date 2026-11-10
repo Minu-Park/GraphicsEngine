@@ -194,6 +194,8 @@ private slots:
     void perSourceMonotonicAfterLatestReplace();
     void capShrinkNoEviction();
     void waiterReevaluatesOnConfigEpoch();
+    void waiterSwitchesToLatestOnPolicyChange();
+    void explicitLatestUsesByteLedger();
     void waiterOversizeAfterByteCapShrink();
     void readbackPendingUntilBarrierClears();
     void toggle100ConcurrentIngressApplySequenceMonotonic();
@@ -1339,8 +1341,7 @@ void PresentationSchedulerTests::admissionMatchesFrameBands()
             }
 
             // Another source pending: Exclusive and Oversize frames are rejected
-            // without waiting. Ordered counts oversize; LatestOnly counts a new
-            // over-cap slot as capacity, but always oversize above the ceiling.
+            // as oversize without waiting, under both policies.
             // A Normal frame that does not fit the remaining byte budget would
             // wait for drain (Ordered), so only a fitting one is sent.
             if (row.band == GraphicsFrameAdmissionBand::Normal && row.mib + 8U > 64U)
@@ -1355,11 +1356,8 @@ void PresentationSchedulerTests::admissionMatchesFrameBands()
                 PresentationScheduler::Mode::Configured);
             if (row.band == GraphicsFrameAdmissionBand::Normal)
                 QVERIFY(shared.submission.admitted());
-            else if (row.band == GraphicsFrameAdmissionBand::Oversize
-                     || policy == GraphicsDisplayQueuePolicy::Ordered)
-                QCOMPARE(shared.submission.status, GraphicsSubmitStatus::Oversize);
             else
-                QCOMPARE(shared.submission.status, GraphicsSubmitStatus::RejectedCapacity);
+                QCOMPARE(shared.submission.status, GraphicsSubmitStatus::Oversize);
         }
     }
 }
@@ -1830,6 +1828,77 @@ void PresentationSchedulerTests::waiterReevaluatesOnConfigEpoch()
     waiter.join();
     QVERIFY(admitted.load());
     QCOMPARE(epoch.load(), scheduler.configState().configEpoch);
+}
+
+void PresentationSchedulerTests::waiterSwitchesToLatestOnPolicyChange()
+{
+    // E4: a worker waiting for an Ordered credit re-evaluates when the policy
+    // becomes LatestOnly, without waiting for the GUI to drain the FIFO.
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 128, 256)));
+    QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 20U * kMiB),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    std::atomic<bool> returned{false};
+    GraphicsSubmitResult submitted;
+    std::thread waiter([&]()
+    {
+        submitted = scheduler.submitWorker(sizedFrame(2U, {}, 20U * kMiB),
+            PresentationScheduler::Mode::Configured).submission;
+        returned.store(true);
+    });
+    QVERIFY(waitUntil([&]() { return scheduler.stats().input == 2U; }));
+    QVERIFY(!returned.load());
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 1, 128, 256)));
+    // No take(): the old FIFO frame still occupies the only Ordered credit.
+    QVERIFY(waitUntil([&]() { return returned.load(); }));
+    waiter.join();
+    QVERIFY(submitted.admitted());
+    QCOMPARE(submitted.admittedAs, GraphicsDisplayQueuePolicy::LatestOnly);
+    QCOMPARE(submitted.configEpoch, scheduler.configState().configEpoch);
+    QVERIFY(submitted.admissionWait.count() > 0);
+    QCOMPARE(scheduler.stats().admissionWaitCount, std::uint64_t(1U));
+
+    // The old Ordered frame drains first (epoch barrier), then the LatestOnly slot.
+    QVERIFY(!scheduler.take(PresentationScheduler::WakeClass::Latest).has_value());
+    const auto old = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Fifo);
+    QVERIFY(old.has_value());
+    QCOMPARE(old->frame.payload.metadata.frameIndex, std::uint64_t(1U));
+    const auto latest = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Latest);
+    QVERIFY(latest.has_value());
+    QCOMPARE(latest->frame.payload.metadata.frameIndex, std::uint64_t(2U));
+    QCOMPARE(latest->admittedAs, GraphicsDisplayQueuePolicy::LatestOnly);
+}
+
+void PresentationSchedulerTests::explicitLatestUsesByteLedger()
+{
+    // Explicit LatestOnly counts its bytes like every other mode: it shares
+    // the pending cap, and an above-cap frame is admitted only exclusively.
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources({"a", "b"}, cancelled);
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 64, 128)));
+    constexpr auto explicitLatest = PresentationScheduler::Mode::ExplicitLatest;
+    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 40U * kMiB), explicitLatest)
+                .submission.admitted());
+    QCOMPARE(scheduler.stats().pendingBytes, 40U * kMiB);
+    QCOMPARE(scheduler.configState().lastFrameBytes, 40U * kMiB);
+    // 40 + 40 MiB exceeds the 64 MiB cap: a second source is rejected for capacity.
+    const auto second = scheduler.submitWorker(sizedFrame(2U, "b", 40U * kMiB), explicitLatest);
+    QCOMPARE(second.submission.status, GraphicsSubmitStatus::RejectedCapacity);
+    // An above-cap frame from another source is oversize while "a" is pending.
+    const auto large = scheduler.submitWorker(sizedFrame(3U, "b", 100U * kMiB), explicitLatest);
+    QCOMPARE(large.submission.status, GraphicsSubmitStatus::Oversize);
+    // ... but may replace "a"'s only slot exclusively, up to the ceiling.
+    const auto replace = scheduler.submitWorker(sizedFrame(4U, "a", 100U * kMiB), explicitLatest);
+    QCOMPARE(replace.submission.status, GraphicsSubmitStatus::ReplacedPending);
+    QCOMPARE(scheduler.stats().pendingBytes, 100U * kMiB);
+    // Above the hard ceiling is always oversize.
+    const auto huge = scheduler.submitWorker(sizedFrame(5U, "a", 200U * kMiB), explicitLatest);
+    QCOMPARE(huge.submission.status, GraphicsSubmitStatus::Oversize);
+    QCOMPARE(scheduler.stats().oversize, std::uint64_t(2U));
+    QCOMPARE(scheduler.stats().rejectedCapacity, std::uint64_t(1U));
 }
 
 void PresentationSchedulerTests::waiterOversizeAfterByteCapShrink()

@@ -218,9 +218,10 @@ per-source bytes are never evicted by a newcomer, FIFO waiters hold ordered
 tickets, and config epochs gate application so an older policy drains before a
 newer one applies. A LatestOnly replacement is a new admission with a fresh
 sequence that keeps the slot's round-robin position, so within one epoch a
-source's latest slot waits for that source's older FIFO frames. Explicit FIFO
-modes use the configured frame and byte limits; explicit LatestOnly keeps the
-legacy no-byte-cap path.
+source's latest slot waits for that source's older FIFO frames. Every mode,
+explicit LatestOnly included, counts its frames in the byte ledger and obeys the
+configured byte cap, exclusive above-cap admission and hard ceiling; explicit
+FIFO modes also use the configured frame limit.
 
 `setFrame(frame, options)` is the sole general ingress. It always uses
 `GraphicsDisplayOptions::presentation`; `submitPresentation(frame, policy)` is
@@ -234,7 +235,7 @@ Strict presentation.
 
 - Ordered keeps up to `maxPendingFrames` pending frames, preserves FIFO order, and blocks a worker while full. LatestOnly keeps one pending frame per source and replaces it with that source's newest frame, presenting sources in the order they became pending.
 - Configured GUI admission never blocks. When the view is not paused and no Strict frame is queued, it admits, drains the pending snapshot in admission order (including this frame), and applies before return. The snapshot is bounded to frames pending at admission; frames that arrive during the drain wait for the next wake. The snapshot leaves the pending set, so the call takes no FIFO credit from a worker that is still waiting for one; that worker is admitted after the GUI frame and is applied after it, in admission order, even when it was produced earlier. A LatestOnly frame supersedes its own source's pending slot and is reported `Accepted` because it has applied; only the hard frame ceiling can reject the frame. A paused view or a Strict frame anywhere in the FIFO is a fence: the call applies nothing synchronously. Behind a fence LatestOnly admits to its slot and follows normal wake order, and Ordered defers behind the Strict frame with a free FIFO credit (claiming it when it is the head) or returns `RejectedCapacity` when the FIFO or byte cap is full. Behind a Strict frame in a view that is not paused, it also returns `RejectedCapacity` (`earlier-worker-ticket`) while a worker is waiting for a FIFO credit, so the GUI frame never takes a credit ahead of that worker. The Strict frame is painted before the deferred frame. The explicit GUI Ordered path uses the same Strict fence.
-- Configured worker admission follows the same policy and FIFO tickets but never waits for paint. Its result reports admission, not apply or paint. Worker `setFrame` may wait for an Ordered FIFO credit; shutdown releases it.
+- Configured worker admission follows the same policy and FIFO tickets but never waits for paint. Its result reports admission, not apply or paint. Worker `setFrame` may wait for an Ordered FIFO credit; shutdown releases it. A waiting worker re-evaluates on every config change: new caps can admit it or turn it oversize, and a switch to LatestOnly returns its ticket and admits it to its source slot (`admittedAs` LatestOnly, the new `configEpoch`) without waiting for the FIFO to drain; the epoch barrier still applies the older FIFO frames first.
 - Explicit Strict preserves per-producer order. Worker callers use the bounded FIFO shared with Ordered and wait for the corresponding paint/render; with Live enabled they also wait for analysis and adaptive UI slack. GUI-thread Strict callers apply directly without waiting for their own event loop.
 - The apply barrier serves only the oldest pending config epoch, skips a source's LatestOnly slot while its older FIFO frame is pending, and re-arms a blocked class when the barrier clears. Effective capacity equals requested capacity only after no older-epoch item remains.
 - `GraphicsPresentationStats` records exactly one outcome per admitted input: `presented`, `skipped` (hidden target or rejected payload), `coalesced`, `staleDiscarded`, or `cancelled` (dropped by clear, re-registration, or shutdown). Configured GUI calls count `input` and `presented`; a hidden not-paused GUI `setFrame` still stores the authoritative frame.
@@ -321,7 +322,7 @@ last submitted frame (admitted or not):
 | Last frame | Admission | Depth shown | Warning / status |
 | --- | --- | --- | --- |
 | `<= cap` | Normal, within frame and byte caps | `min(Ordered ? maxPendingFrames : 1, cap / last)` | none / `Effective` |
-| `cap < last <= ceiling` | Admitted alone when nothing else is pending. LatestOnly replaces its source's slot while that slot is the only pending frame and rejects (capacity) while another source has a frame pending; Ordered rejects (oversize) while any other frame is pending | `1 (exclusive)` | policy-specific notice / `Effective` |
+| `cap < last <= ceiling` | Admitted alone when nothing else is pending. LatestOnly replaces its source's slot while that slot is the only pending frame; otherwise rejected as oversize while another frame is pending | `1 (exclusive)` | policy-specific notice / `Effective` |
 | `> ceiling` | Always rejected as oversize | `0` | oversize warning / `Rejected: oversize` |
 
 Typing a byte cap previews the band before commit. Worst-case retained is

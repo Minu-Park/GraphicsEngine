@@ -66,8 +66,7 @@ enum class GraphicsFrameAdmissionBand
     /**
      * Above the pending byte cap, at most the hard ceiling: admitted alone when
      * nothing else is pending (LatestOnly may replace its own only slot), and
-     * rejected while another frame is pending (Ordered: oversize; LatestOnly
-     * new slot: capacity).
+     * rejected as oversize while another frame is pending.
      */
     Exclusive,
     /** Above the hard ceiling; always rejected as oversize. */
