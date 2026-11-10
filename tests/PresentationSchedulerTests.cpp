@@ -615,6 +615,15 @@ void PresentationSchedulerTests::fencedGuiOrderedRejectsBehindWaitingTicket()
                 PresentationScheduler::Mode::ExplicitStrict);
         };
         std::thread strict;
+        std::thread waiter;
+        // Release and join every producer even when a check below fails.
+        auto join = qScopeGuard([&scheduler, &strict, &waiter]()
+        {
+            std::vector<PresentationScheduler::Item> cancelled;
+            scheduler.shutdown(cancelled);
+            if (waiter.joinable()) waiter.join();
+            if (strict.joinable()) strict.join();
+        });
         if (strictAtHead)
         {
             strict = std::thread(submitStrict);
@@ -629,13 +638,14 @@ void PresentationSchedulerTests::fencedGuiOrderedRejectsBehindWaitingTicket()
             strict = std::thread(submitStrict);
         }
         QVERIFY(waitUntil([&]() { return scheduler.stats().queueDepth == 2U; }));
-        std::thread waiter([&scheduler]()
+        waiter = std::thread([&scheduler]()
         {
             scheduler.submitWorker(sizedFrame(3U, {}, 8U * kMiB),
                 PresentationScheduler::Mode::Configured);
         });
-        const bool ticketWaiting = waitUntil(
-            [&]() { return scheduler.waitingTicketCount() == 1U; });
+        // Fail on the precondition itself, not on a later rejection mismatch.
+        QVERIFY2(waitUntil([&]() { return scheduler.waitingTicketCount() == 1U; }),
+                 "the third worker never waited for a FIFO credit");
 
         for (const auto mode : {PresentationScheduler::Mode::Configured,
                                 PresentationScheduler::Mode::ExplicitOrdered})
@@ -650,12 +660,6 @@ void PresentationSchedulerTests::fencedGuiOrderedRejectsBehindWaitingTicket()
             QCOMPARE(scheduler.waitingTicketCount(), std::size_t(1U));
         }
         QCOMPARE(scheduler.stats().rejectedCapacity, std::uint64_t(2U));
-
-        std::vector<PresentationScheduler::Item> cancelled;
-        scheduler.shutdown(cancelled);
-        waiter.join();
-        strict.join();
-        QVERIFY(ticketWaiting);
     }
 }
 
