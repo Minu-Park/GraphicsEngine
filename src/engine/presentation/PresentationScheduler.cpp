@@ -527,6 +527,7 @@ PresentationScheduler::WorkerResult PresentationScheduler::submitWorker(
             if (!sourceRegisteredLocked(frame))
             {
                 ++m_stats.unregisteredSource;
+                result.submission.status = GraphicsSubmitStatus::UnregisteredSource;
                 result.outcome = kRejected;
                 result.reason = "source-not-registered";
                 break;
@@ -730,6 +731,7 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
             if (!sourceRegisteredLocked(frame))
             {
                 ++m_stats.unregisteredSource;
+                result.submission.status = GraphicsSubmitStatus::UnregisteredSource;
                 result.outcome = kRejected;
                 result.reason = "source-not-registered";
                 break;

@@ -203,6 +203,7 @@ private slots:
     void latestBurst100NewestWins();
     void orderedBurst100AllAdmittedInOrder();
     void invalidPayloadRejectedNoSlot();
+    void unregisteredSourceReportsStatus();
     void vectorAddressReuseCountsNewStorage();
     void latestReplaceSharedCurrentRejected();
     void analysisRetainReleaseBalances();
@@ -1969,6 +1970,29 @@ void PresentationSchedulerTests::invalidPayloadRejectedNoSlot()
     const auto stats = scheduler.stats();
     QCOMPARE(stats.input, std::uint64_t(1U));
     QCOMPARE(stats.invalidPayload, std::uint64_t(1U));
+    QCOMPARE(stats.queueDepth, std::uint64_t(0U));
+}
+
+void PresentationSchedulerTests::unregisteredSourceReportsStatus()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources({"a"}, cancelled);
+    for (const auto policy : {GraphicsDisplayQueuePolicy::LatestOnly, GraphicsDisplayQueuePolicy::Ordered})
+    {
+        QVERIFY(scheduler.setConfig(configFor(policy, 2, 128)));
+        const auto worker = scheduler.submitWorker(sizedFrame(1U, "missing", 1U * kMiB),
+            PresentationScheduler::Mode::Configured);
+        QCOMPARE(worker.submission.status, GraphicsSubmitStatus::UnregisteredSource);
+        QVERIFY(!worker.submission.admitted());
+        const auto gui = scheduler.submitGui(sizedFrame(2U, "missing", 1U * kMiB),
+            PresentationScheduler::Mode::Configured);
+        QCOMPARE(gui.submission.status, GraphicsSubmitStatus::UnregisteredSource);
+    }
+    const auto stats = scheduler.stats();
+    QCOMPARE(stats.unregisteredSource, std::uint64_t(4U));
+    QCOMPARE(stats.input, std::uint64_t(0U));
     QCOMPARE(stats.queueDepth, std::uint64_t(0U));
 }
 
