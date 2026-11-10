@@ -263,6 +263,12 @@ private:
     [[nodiscard]] bool latestSourceBlockedLocked(const Item& item) const;
     [[nodiscard]] GraphicsSubmitStatus fifoStatusLocked(
         std::uint64_t distinctDelta, std::uint64_t totalBytes, bool configured) const;
+    /**
+     * Retires one superseded LatestOnly slot: releases its old-epoch count and
+     * records the coalesced input. The caller updates the ledger and the slot
+     * map, then destroys the returned item outside the lock.
+     */
+    [[nodiscard]] Item retireLatestSlotLocked(Item& old, GraphicsSourcePresentationStats& source);
     [[nodiscard]] LatestAdmission admitLatestLocked(
         GraphicsPresentationFrame& frame,
         const std::string& sourceId,

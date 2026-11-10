@@ -161,6 +161,7 @@ private slots:
     void configuredGuiSyncRejectsOnlyAboveCeiling();
     void configuredGuiDrainsPastWaitingTicket();
     void configuredGuiWaitsBehindStrictFence();
+    void guiOrderedDefersBehindNonHeadStrict();
     void parityGuiRejectPausedFull();
     void parityStrictSharesSlot();
     void parityLatestCoalesceKeepsOrder();
@@ -396,7 +397,9 @@ void PresentationSchedulerTests::configuredGuiSyncRejectsOnlyAboveCeiling()
         PresentationScheduler::Mode::Configured).submission.admitted());
     const auto replaced = scheduler.submitGui(sizedFrame(5U, "a", 40U * kMiB),
         PresentationScheduler::Mode::Configured);
-    QCOMPARE(replaced.submission.status, GraphicsSubmitStatus::ReplacedPending);
+    // Applied before return, so the result is Accepted; the superseded slot
+    // is still handed back and counted as coalesced.
+    QCOMPARE(replaced.submission.status, GraphicsSubmitStatus::Accepted);
     QVERIFY(replaced.replaced.has_value());
     QCOMPARE(replaced.replaced->frame.payload.metadata.frameIndex, std::uint64_t(4U));
     QCOMPARE(replaced.applyNow.size(), std::size_t(1U));
@@ -533,6 +536,65 @@ void PresentationSchedulerTests::configuredGuiWaitsBehindStrictFence()
         const auto deferred = scheduler.take(PresentationScheduler::WakeClass::Fifo);
         QVERIFY(deferred.has_value());
         QCOMPARE(deferred->frame.payload.metadata.frameIndex, std::uint64_t(2U));
+    }
+}
+
+void PresentationSchedulerTests::guiOrderedDefersBehindNonHeadStrict()
+{
+    // [worker Ordered, worker Strict]: the Strict frame is queued but not at
+    // the head. A not-paused GUI Ordered call must not drain past it, under
+    // the configured path and the explicit path alike.
+    for (const auto mode : {PresentationScheduler::Mode::Configured,
+                            PresentationScheduler::Mode::ExplicitOrdered})
+    {
+        SchedulerHarness harness;
+        auto& scheduler = harness.scheduler;
+        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 3, 128, 256)));
+        QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 8U * kMiB),
+            PresentationScheduler::Mode::Configured).submission.admitted());
+        std::atomic<bool> strictPresented{false};
+        std::thread strict([&]()
+        {
+            const auto result = scheduler.submitWorker(sizedFrame(2U, {}, 8U * kMiB),
+                PresentationScheduler::Mode::ExplicitStrict);
+            strictPresented.store(result.submission.admitted() && result.completed);
+        });
+        const bool queued = waitUntil([&]() { return scheduler.stats().queueDepth == 2U; });
+
+        const auto gui = scheduler.submitGui(sizedFrame(3U, {}, 8U * kMiB), mode);
+        const auto depth = scheduler.stats().queueDepth;
+
+        // Drain in wake order and complete the Strict waiter when it is taken.
+        std::vector<std::uint64_t> order;
+        for (int index = 0; index < 3; ++index)
+        {
+            auto item = scheduler.take(PresentationScheduler::WakeClass::Fifo);
+            if (!item)
+            {
+                break;
+            }
+            order.push_back(item->frame.payload.metadata.frameIndex);
+            if (item->waiter)
+            {
+                item->waiter->complete(true);
+            }
+            scheduler.releaseInFlight(*item);
+        }
+        if (!strictPresented.load())
+        {
+            std::vector<PresentationScheduler::Item> cancelled;
+            scheduler.shutdown(cancelled);
+        }
+        strict.join();
+
+        QVERIFY(queued);
+        QCOMPARE(gui.submission.status, GraphicsSubmitStatus::Accepted);
+        QVERIFY(gui.applyNow.empty());
+        QVERIFY(!gui.strictClaim.has_value());
+        QVERIFY(gui.deferred);
+        QCOMPARE(depth, std::uint64_t(3U));
+        QCOMPARE(order, (std::vector<std::uint64_t>{1U, 2U, 3U}));
+        QVERIFY(strictPresented.load());
     }
 }
 

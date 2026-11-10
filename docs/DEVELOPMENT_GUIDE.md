@@ -317,15 +317,16 @@ The unified ingress regressions are `setFrameUsesConfiguredPolicy`,
 `setFrameWorkerOrderedTicketWait`,
 `guiSetFrameAppliesBeforeReturnWhenNotPaused`, `guiSetFrameNeverBlocks`,
 `guiSetFrameRejectedWhilePausedFull`, `guiSetFrameAppliesPastWaitingWorkerTicket`,
-`guiSetFrameWaitsBehindQueuedStrict`,
+`guiSetFrameWaitsBehindQueuedStrict`, `guiSetFrameWaitsBehindNonHeadStrict`,
 `workerSetFrameIsNotStrict`,
 `setFrameCallFormsCompile`, `guiSetFrameCountsInStats`,
 `displayOptionsCarryPresentationConfig`, `invalidPresentationConfigKeepsPrevious`,
 `configStateReadbackAnyThread` and `hiddenViewAdmitsAndSkips`.
 `GraphicsEnginePresentationSchedulerTests` adds `guiSnapshotDrainIsBounded`,
 `guiNeverJumpsQueuedWorkerItems`, `configuredGuiSyncRejectsOnlyAboveCeiling`,
-`configuredGuiDrainsPastWaitingTicket` and `configuredGuiWaitsBehindStrictFence`
-for the synchronous GUI snapshot and its Strict fence.
+`configuredGuiDrainsPastWaitingTicket`, `configuredGuiWaitsBehindStrictFence` and
+`guiOrderedDefersBehindNonHeadStrict` for the synchronous GUI snapshot and its
+Strict fence.
 `GraphicsEngineSurfaceRenderPathTests::twelveMegapixelStableTopologyReusesOwnedArrays`
 checks full 4000 x 3000 coverage, stable point/cell storage addresses, unchanged
 VTK payload memory and updated coordinates. It is a storage regression, not a

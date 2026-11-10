@@ -382,6 +382,7 @@ private slots:
     void guiSetFrameRejectedWhilePausedFull();
     void guiSetFrameAppliesPastWaitingWorkerTicket();
     void guiSetFrameWaitsBehindQueuedStrict();
+    void guiSetFrameWaitsBehindNonHeadStrict();
     void workerSetFrameIsNotStrict();
     void setFrameWorkerOrderedTicketWait();
     void setFrameUsesConfiguredPolicy();
@@ -2488,6 +2489,59 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameWaitsBehindQueuedStrict()
         QTRY_COMPARE_WITH_TIMEOUT(engine.currentFrame().metadata.frameIndex, std::uint64_t(2U), 5000);
         QCOMPARE(engine.presentationStats().rejectedCapacity, std::uint64_t(0U));
     }
+}
+
+// WP-G3: a Strict frame queued behind an Ordered frame is still a fence. The GUI
+// frame is deferred behind it, and the Strict frame is painted before it.
+void GraphicsEngineFrameRoutingTests::guiSetFrameWaitsBehindNonHeadStrict()
+{
+    GraphicsEngine engine;
+    engine.resize(320, 240);
+    engine.show();
+    auto options = engine.displayOptions();
+    options.presentation.policy = GraphicsDisplayQueuePolicy::Ordered;
+    options.presentation.maxPendingFrames = 3;
+    engine.setDisplayOptions(options);
+
+    std::vector<std::uint64_t> applied;
+    std::thread ordered([&engine, &applied]()
+    {
+        GraphicsSubmitOptions submit;
+        submit.onApplied = [&applied]() { applied.push_back(1U); };
+        (void)engine.setFrame(presentationFor(1U).payload, submit);
+    });
+    ordered.join();
+    std::atomic<bool> strictReturned{false};
+    std::atomic<bool> strictPresented{false};
+    std::thread strict([&engine, &applied, &strictReturned, &strictPresented]()
+    {
+        strictPresented.store(engine.submitPresentation(
+            presentationFor(2U, [&applied]() { applied.push_back(2U); }),
+            GraphicsPresentationPolicy::Strict));
+        strictReturned.store(true);
+    });
+    auto join = qScopeGuard([&engine, &strict]()
+    {
+        engine.beginPresentationShutdown();
+        if (strict.joinable()) strict.join();
+    });
+    QElapsedTimer queued;
+    queued.start();
+    while (engine.presentationStats().queueDepth < std::uint64_t(2U) && queued.elapsed() < 2000)
+        QTest::qSleep(1);
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(2U));
+
+    GraphicsSubmitOptions gui;
+    gui.onApplied = [&applied]() { applied.push_back(3U); };
+    const auto result = engine.setFrame(presentationFor(3U).payload, gui);
+    QCOMPARE(result.status, GraphicsSubmitStatus::Accepted);
+    QVERIFY(applied.empty());
+    QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(3U));
+
+    QTRY_VERIFY_WITH_TIMEOUT(strictReturned.load(), 5000);
+    QVERIFY(strictPresented.load());
+    QTRY_COMPARE_WITH_TIMEOUT(engine.currentFrame().metadata.frameIndex, std::uint64_t(3U), 5000);
+    QCOMPARE(applied, (std::vector<std::uint64_t>{1U, 2U, 3U}));
 }
 
 // WP-G3: a worker setFrame is admission-only under the configured policy; it

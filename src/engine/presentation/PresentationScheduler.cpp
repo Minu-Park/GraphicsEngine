@@ -290,11 +290,8 @@ PresentationScheduler::LatestAdmission PresentationScheduler::admitLatestLocked(
     const std::uint64_t oldSequence = old.admissionSequence;
     const std::uint64_t sequence = ++m_admissionSequence;
     const auto admittedAt = old.admittedAt;
-    if (old.configEpoch < m_configEpoch && m_oldEpochItems > 0U)
-    {
-        --m_oldEpochItems;
-    }
-    result.replaced = std::move(old);
+    result.replaced = retireLatestSlotLocked(old, sourceStatsLocked(sourceKey));
+    result.coalesced = true;
     Item item;
     item.frame = std::move(frame);
     item.waiter = nullptr;
@@ -311,13 +308,21 @@ PresentationScheduler::LatestAdmission PresentationScheduler::admitLatestLocked(
     pending->second = std::move(item);
     result.sequence = sequence;
     result.status = GraphicsSubmitStatus::ReplacedPending;
-    result.coalesced = true;
-    ++m_stats.coalesced;
-    GraphicsSourcePresentationStats& source = sourceStatsLocked(sourceKey);
-    ++source.coalesced;
     updateQueueStatsLocked();
     updateConfigStateLocked();
     return result;
+}
+
+PresentationScheduler::Item PresentationScheduler::retireLatestSlotLocked(
+    Item& old, GraphicsSourcePresentationStats& source)
+{
+    if (old.configEpoch < m_configEpoch && m_oldEpochItems > 0U)
+    {
+        --m_oldEpochItems;
+    }
+    ++m_stats.coalesced;
+    ++source.coalesced;
+    return std::move(old);
 }
 
 GraphicsSourcePresentationStats& PresentationScheduler::sourceStatsLocked(
@@ -831,20 +836,13 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
                         const auto pending = m_latest.find(frame.sourceId);
                         if (pending != m_latest.end())
                         {
-                            Item& old = pending->second;
-                            if (old.configEpoch < m_configEpoch && m_oldEpochItems > 0U)
-                            {
-                                --m_oldEpochItems;
-                            }
-                            m_ledger.removeFrame(old.admissionSequence);
-                            result.replaced = std::move(old);
+                            m_ledger.removeFrame(pending->second.admissionSequence);
+                            result.replaced = retireLatestSlotLocked(pending->second, source);
                             m_latest.erase(pending);
                             m_latestOrder.erase(
                                 std::remove(m_latestOrder.begin(), m_latestOrder.end(),
                                             frame.sourceId),
                                 m_latestOrder.end());
-                            ++m_stats.coalesced;
-                            ++source.coalesced;
                         }
                     }
                     // Snapshot only: frames admitted during the synchronous
@@ -853,9 +851,9 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
                     Item item = makeItemLocked(std::move(frame), nullptr, policy, total);
                     m_ledger.addDirectInFlight(item.admissionSequence, std::move(storage));
                     result.submission.admissionSequence = item.admissionSequence;
-                    result.submission.status = result.replaced
-                        ? GraphicsSubmitStatus::ReplacedPending
-                        : GraphicsSubmitStatus::Accepted;
+                    // Applied before return: the superseded slot is reported
+                    // through `replaced`, not as a pending replacement.
+                    result.submission.status = GraphicsSubmitStatus::Accepted;
                     result.applyNow.push_back(std::move(item));
                     updateQueueStatsLocked();
                     updateConfigStateLocked();
@@ -1039,9 +1037,42 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
                 break;
             }
 
+            if (hasWaiter)
+            {
+                // A Strict frame queued behind the head is a fence: nothing
+                // may be applied past it before its paint. Defer this frame
+                // behind it with the free FIFO credit.
+                if (ledgerEnabled && m_ledger.pendingBytes() + delta
+                    > m_configRequested.maxPendingBytes)
+                {
+                    ++m_stats.rejectedCapacity;
+                    ++source.rejected;
+                    result.submission.status = GraphicsSubmitStatus::RejectedCapacity;
+                    result.outcome = kRejected;
+                    result.reason = "capacity";
+                    break;
+                }
+                Item item = makeItemLocked(
+                    std::move(frame), nullptr, GraphicsDisplayQueuePolicy::Ordered, total);
+                if (ledgerEnabled)
+                {
+                    m_ledger.addFrame(item.admissionSequence, std::move(storage));
+                }
+                result.submission.admissionSequence = item.admissionSequence;
+                m_ordered.push_back(std::move(item));
+                result.submission.status = GraphicsSubmitStatus::Accepted;
+                result.deferred = true;
+                updateQueueStatsLocked();
+                updateConfigStateLocked();
+                rearmLocked(wakes);
+                notifyQueue = true;
+                break;
+            }
+
             while (!m_ordered.empty())
             {
                 Item earlier = std::move(m_ordered.front());
+                assert(!earlier.waiter);
                 m_ordered.pop_front();
                 m_ledger.markTaken(earlier.admissionSequence);
                 result.applyNow.push_back(std::move(earlier));
