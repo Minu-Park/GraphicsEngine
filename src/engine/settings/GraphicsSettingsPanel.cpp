@@ -237,13 +237,20 @@ struct RenderingPage
     return {page, layout, rendering, form};
 }
 
+/**
+ * Narrow-panel floor for numeric fields. With the widest form label
+ * ("Maximum (mm)") and section insets, this keeps every page inside the
+ * minimum panel width without horizontal scrolling on native platform fonts.
+ */
+constexpr int kNumericFieldMinimumWidth = 80;
+
 QDoubleSpinBox* createScalarSpinBox(QWidget* parent)
 {
     auto* spinBox = new QDoubleSpinBox(parent);
     spinBox->setRange(RainbowRange::kMinimumBound, RainbowRange::kMaximumBound);
     spinBox->setDecimals(3);
     spinBox->setSingleStep(0.1);
-    spinBox->setMinimumWidth(112);
+    spinBox->setMinimumWidth(kNumericFieldMinimumWidth);
     return spinBox;
 }
 
@@ -253,7 +260,7 @@ QDoubleSpinBox* createUnitSpinBox(QWidget* parent)
     spinBox->setRange(GraphicsOpacity::kMinimum, GraphicsOpacity::kMaximum);
     spinBox->setDecimals(3);
     spinBox->setSingleStep(0.05);
-    spinBox->setMinimumWidth(112);
+    spinBox->setMinimumWidth(kNumericFieldMinimumWidth);
     return spinBox;
 }
 

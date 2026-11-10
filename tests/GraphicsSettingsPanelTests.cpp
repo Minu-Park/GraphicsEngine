@@ -542,7 +542,8 @@ private slots:
         for (const auto* spinBox : scalarSpinBoxes)
         {
             QCOMPARE(spinBox->decimals(), 3);
-            QCOMPARE(spinBox->minimumWidth(), 112);
+            // Narrow-panel floor; form fields still grow at normal widths.
+            QCOMPARE(spinBox->minimumWidth(), 80);
         }
 
         QSignalSpy closeSpy(&panel, &GraphicsSettingsPanel::closeRequested);

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Lower the settings panel numeric-field floor from 112 px to 80 px so the Color page fits the 288 px minimum panel width without horizontal scrolling on native macOS plain-Qt styling; fields still grow at normal widths.
 - Add a Frame queue section to Settings › General for the presentation policy, max pending frames, max pending bytes and hard frame ceiling, with an effective depth / worst-case retained line, an oversize warning previewed while typing, and Pending/Effective status from `presentationConfigState()`. Diagnostics adds rejection, byte, age and admission-wait counters plus a Per source table. Both diagnostics tables set `tableRole="diagnostics"` for consumer themes.
 - Replace both `setFrame` overloads with the single `GraphicsSubmitResult setFrame(GraphicsFrame, GraphicsSubmitOptions = {})` ingress. It applies the configured `GraphicsDisplayOptions::presentation` policy and capacity, applies a GUI call before return unless the view is paused or a Strict frame is queued (the frame then waits behind that fence), returns after admission for workers, and exposes `presentationConfigState()` for any-thread readback. Add presentation policy/capacity/byte-limit fields to `GraphicsDisplayOptions`; an invalid config keeps the previous one and does not emit applied settings.
 - Add a private W8 performance workload for 13376×9528 BayerRG8 (127,446,528 B/frame) at Fit and 100% native-tile stages, with a Mono8 control; this is synthetic CPU/presentation evidence, not physical acquisition or GPU-swap FPS.
