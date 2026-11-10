@@ -99,7 +99,9 @@ struct GraphicsPresentationConfigState
     std::uint64_t worstCaseRetainedBytes = 0;
     /**
      * maxPendingFrames + 2, plus one LatestOnly slot per registered source and
-     * one for the unnamed source when the policy is LatestOnly.
+     * one for the unnamed source when the configured policy is LatestOnly.
+     * Follows the configured policy only: LatestOnly slots created by an
+     * explicit-mode submission under an Ordered configuration are not counted.
      */
     std::uint32_t worstCaseProducerLeases = 0;
 };
