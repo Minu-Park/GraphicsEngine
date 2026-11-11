@@ -31,9 +31,11 @@ namespace
 constexpr int kGraphicsSettingsPanelMinimumWidth = 288;
 constexpr std::uint64_t kMiB = 1ull << 20;
 constexpr std::uint64_t kGiB = 1ull << 30;
-/** Pending-byte cap range in MiB; matches GraphicsPresentationConfig::isValid(). */
-constexpr int kMinPendingMiB = 64;
-constexpr int kMaxPendingMiB = 16 * 1024;
+/** Pending-byte cap range in MiB, from GraphicsPresentationConfig. */
+constexpr int kMinPendingMiB = static_cast<int>(GraphicsPresentationConfig::kMinimumPendingBytes / kMiB);
+constexpr int kMaxPendingMiB = static_cast<int>(GraphicsPresentationConfig::kMaximumPendingBytes / kMiB);
+static_assert(GraphicsPresentationConfig::kMinimumPendingBytes % kMiB == 0U
+              && GraphicsPresentationConfig::kMaximumPendingBytes % kMiB == 0U);
 /**
  * The hard ceiling has no upper contract bound. 64 GiB keeps the spin box as
  * narrow as the pending cap; a larger host value round-trips unchanged.
@@ -676,7 +678,8 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
 
     m_maxPendingFrames = new QSpinBox(presentationSection);
     m_maxPendingFrames->setObjectName(QStringLiteral("GraphicsSettingsMaxPendingFrames"));
-    m_maxPendingFrames->setRange(1, 10);
+    m_maxPendingFrames->setRange(static_cast<int>(GraphicsPresentationConfig::kMinimumPendingFrames),
+                                 static_cast<int>(GraphicsPresentationConfig::kMaximumPendingFrames));
     m_maxPendingFrames->setKeyboardTracking(false);
     m_maxPendingFrames->setToolTip(tr("Ordered queue depth. The value is ignored by Latest only."));
     queueForm->addRow(tr("Queue depth"), m_maxPendingFrames);

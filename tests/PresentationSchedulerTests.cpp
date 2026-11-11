@@ -172,6 +172,7 @@ private slots:
     void shutdownWakesAllWaiters();
     void cancelledItemsDestroyedOutsideLock();
     void capsCountAndBytes();
+    void configBoundsMatchPublicContract();
     void effectiveDepthTable127MP();
     void latestReplaceUsesDistinctAfter();
     void latestReplaceGrowthRejectedKeepsOld();
@@ -1142,6 +1143,32 @@ void PresentationSchedulerTests::cancelledItemsDestroyedOutsideLock()
 #else
     QSKIP("The scheduler lock observer is compiled only for test builds.");
 #endif
+}
+
+void PresentationSchedulerTests::configBoundsMatchPublicContract()
+{
+    // Expected values are written out so that a change to the public
+    // constants cannot pass by changing isValid() with them.
+    QCOMPARE(GraphicsPresentationConfig::kMinimumPendingFrames, 1U);
+    QCOMPARE(GraphicsPresentationConfig::kMaximumPendingFrames, 10U);
+    QCOMPARE(GraphicsPresentationConfig::kMinimumPendingBytes, 64ull << 20);
+    QCOMPARE(GraphicsPresentationConfig::kMaximumPendingBytes, 16ull << 30);
+
+    const auto valid = [](std::uint32_t frames, std::uint64_t bytes, std::uint64_t ceiling) {
+        GraphicsPresentationConfig config;
+        config.maxPendingFrames = frames;
+        config.maxPendingBytes = bytes;
+        config.hardFrameCeiling = ceiling;
+        return config.isValid();
+    };
+    QVERIFY(valid(1U, 64ull << 20, 64ull << 20));
+    QVERIFY(valid(10U, 16ull << 30, 16ull << 30));
+    QVERIFY(!valid(0U, 1ull << 30, 2ull << 30));
+    QVERIFY(!valid(11U, 1ull << 30, 2ull << 30));
+    QVERIFY(!valid(2U, (64ull << 20) - 1U, 2ull << 30));
+    QVERIFY(!valid(2U, (16ull << 30) + 1U, 32ull << 30));
+    QVERIFY(!valid(2U, 1ull << 30, (1ull << 30) - 1U));
+    QVERIFY(valid(2U, 1ull << 30, ~std::uint64_t(0)));
 }
 
 void PresentationSchedulerTests::capsCountAndBytes()

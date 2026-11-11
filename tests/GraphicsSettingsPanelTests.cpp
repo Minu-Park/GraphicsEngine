@@ -63,6 +63,16 @@ private slots:
         verify("GraphicsSettingsPointCloudPointSize", 1, 100);
         verify("GraphicsSettingsImageScalarMinimum", -1e38, 1e38);
         verify("GraphicsSettingsImageScalarMaximum", -1e38, 1e38);
+
+        // Independent expected values: GraphicsPresentationConfig accepts 1..10
+        // frames and a 64 MiB..16 GiB pending cap.
+        const auto verifyCount = [&](const char* name, int minimum, int maximum) {
+            const auto* spin = panel.findChild<QSpinBox*>(name);
+            QVERIFY(spin);
+            QCOMPARE(spin->minimum(), minimum); QCOMPARE(spin->maximum(), maximum);
+        };
+        verifyCount("GraphicsSettingsMaxPendingFrames", 1, 10);
+        verifyCount("GraphicsSettingsMaxPendingMiB", 64, 16 * 1024);
     }
 
     void allSectionsShareLayoutRoles()

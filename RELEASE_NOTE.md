@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `GraphicsPresentationConfig` exposes its accepted bounds as `kMinimumPendingFrames`/`kMaximumPendingFrames` (1..10) and `kMinimumPendingBytes`/`kMaximumPendingBytes` (64 MiB..16 GiB). `isValid()` and the Settings › General frame queue spin boxes use these constants; the bounds are unchanged.
 - `setFrame()` reports `GraphicsSubmitStatus::UnregisteredSource` for a frame whose source is not registered; it returned `ShuttingDown`, so consumers could not tell an unregistered source from engine shutdown. The `unregisteredSource` counter is unchanged.
 - A worker waiting for an Ordered FIFO credit now re-evaluates when the configured policy changes to LatestOnly: it returns its ticket and is admitted to its source slot under the new epoch instead of waiting for the GUI to drain the FIFO.
 - A LatestOnly frame above the pending byte cap that cannot be admitted exclusively is reported `Oversize` (it was `RejectedCapacity`), matching Ordered.

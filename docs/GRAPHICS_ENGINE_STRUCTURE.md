@@ -309,7 +309,10 @@ selects a tab. The General tab's Display frame queue section edits
 authority: policy (`Latest only (live)` or `Ordered`; Strict is a per-call
 submit option and is not offered), Max pending frames (1-10, enabled only for
 Ordered), Max pending bytes (64-16384 MiB in 64 MiB steps) and Hard frame
-ceiling (from the committed pending cap up to 64 GiB). Spin boxes apply on
+ceiling (from the committed pending cap up to 64 GiB). The frame and pending-byte
+ranges come from the `GraphicsPresentationConfig::kMinimum*`/`kMaximum*`
+constants that `isValid()` uses; consumers that validate or describe these
+fields reuse the same constants. Spin boxes apply on
 commit, not per keystroke. An unedited field keeps the host value exactly,
 including a value outside the spin range or not a whole MiB, so an invalid host
 config is still rejected by the engine rather than repaired by the panel;

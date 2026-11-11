@@ -26,19 +26,28 @@ enum class GraphicsDisplayQueuePolicy
 /** Bounded presentation ingress limits. */
 struct GraphicsPresentationConfig
 {
+    /** Smallest accepted pending FIFO depth. */
+    static constexpr std::uint32_t kMinimumPendingFrames = 1U;
+    /** Largest accepted pending FIFO depth. */
+    static constexpr std::uint32_t kMaximumPendingFrames = 10U;
+    /** Smallest accepted soft pending-byte cap (64 MiB). */
+    static constexpr std::uint64_t kMinimumPendingBytes = 64ull << 20;
+    /** Largest accepted soft pending-byte cap (16 GiB). */
+    static constexpr std::uint64_t kMaximumPendingBytes = 16ull << 30;
+
     GraphicsDisplayQueuePolicy policy = GraphicsDisplayQueuePolicy::LatestOnly;
-    /** Pending FIFO depth; 1..10. */
+    /** Pending FIFO depth; kMinimumPendingFrames..kMaximumPendingFrames. */
     std::uint32_t maxPendingFrames = 2;
-    /** Soft pending-byte cap; 64 MiB..16 GiB. */
+    /** Soft pending-byte cap; kMinimumPendingBytes..kMaximumPendingBytes. */
     std::uint64_t maxPendingBytes = 1ull << 30;
-    /** Hard per-frame ceiling; at least maxPendingBytes. */
+    /** Hard per-frame ceiling; at least maxPendingBytes, with no upper bound. */
     std::uint64_t hardFrameCeiling = 2ull << 30;
 
     [[nodiscard]] bool isValid() const noexcept
     {
-        return maxPendingFrames >= 1U && maxPendingFrames <= 10U
-            && maxPendingBytes >= (64ull << 20)
-            && maxPendingBytes <= (16ull << 30)
+        return maxPendingFrames >= kMinimumPendingFrames && maxPendingFrames <= kMaximumPendingFrames
+            && maxPendingBytes >= kMinimumPendingBytes
+            && maxPendingBytes <= kMaximumPendingBytes
             && hardFrameCeiling >= maxPendingBytes;
     }
 
