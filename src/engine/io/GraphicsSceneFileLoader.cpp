@@ -15,6 +15,7 @@
 #include <QFileInfo>
 #include <QList>
 
+#include <vtkDataArray.h>
 #include <vtkImageData.h>
 #include <vtkOBJReader.h>
 #include <vtkPLYReader.h>
@@ -28,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <new>
 
 namespace
 {
@@ -208,19 +210,51 @@ GraphicsFrameFileLoadResult invalidDepthImportOptions()
 }
 
 /**
+ * @brief Returns `width * height` when every depth-raster buffer can index it, otherwise 0.
+ * @details This is an addressability check, not a size policy: no fixed sample or byte
+ *          cap applies. Decoders separately prove the declared size against file content.
+ */
+std::size_t checkedDepthSampleCount(const int width, const int height) noexcept
+{
+    if (width <= 0 || height <= 0) return 0U;
+    const std::uint64_t samples = static_cast<std::uint64_t>(width)
+        * static_cast<std::uint64_t>(height);
+    // RangeFrame vectors use size_t; a 16-bit PGM payload is one QByteArray of 2 bytes/sample.
+    const std::uint64_t limit = (std::min)(
+        static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)() / sizeof(float)),
+        static_cast<std::uint64_t>((std::numeric_limits<qsizetype>::max)() / 2));
+    return samples > limit ? 0U : static_cast<std::size_t>(samples);
+}
+
+/** @brief Reports dimensions that no depth-raster buffer can address. */
+GraphicsFrameFileLoadResult unaddressableDepthRaster()
+{
+    return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedDimensions,
+                   QStringLiteral("The depth raster dimensions exceed addressable memory."),
+                   GraphicsSceneFileKind::DepthRaster);
+}
+
+/** @brief Reports a declared size that the file content cannot hold. */
+GraphicsFrameFileLoadResult depthPayloadIncomplete(const QString& diagnostic)
+{
+    return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed, diagnostic,
+                                                GraphicsSceneFileKind::DepthRaster);
+}
+
+/**
  * @brief Builds calibrated depth and validity from decoder-owned scalar samples.
- * @details Dimensions and options are already validated. The decoder supplies its
- *          existing row order and declared width; no additional raw sample buffer is made.
+ * @details Options are validated and `sampleCount` is the decoder's checked
+ *          `width * height`. The decoder supplies its existing row order and declared
+ *          width; no additional raw sample buffer is made.
  */
 template <typename SampleAt>
 GraphicsFrameFileLoadResult buildDepthRaster(const QString& filePath,
                                             const int width, const int height,
+                                            const std::size_t sampleCount,
                                             const std::uint8_t rangeBits, const bool retainRaw,
                                             const DepthRasterImportOptions& options,
                                             const SampleAt& sampleAt)
 {
-    const std::size_t sampleCount = static_cast<std::size_t>(width)
-        * static_cast<std::size_t>(height);
     RangeFrame frame;
     frame.width = width;
     frame.height = height;
@@ -318,19 +352,39 @@ GraphicsFrameFileLoadResult loadPgmRaster(
                         GraphicsSceneFileKind::DepthRaster);
     }
 
-    const std::size_t sampleCount = static_cast<std::size_t>(width)
-        * static_cast<std::size_t>(height);
-    std::vector<double> rawValues(sampleCount, 0.0);
-    if (magic == "P2")
+    // P5 samples are read straight from the payload; P2 keeps one 16-bit buffer.
+    const bool ascii = magic == "P2";
+    const qsizetype bytesPerSample = maximum > 255 ? 2 : 1;
+    const std::size_t sampleCount = checkedDepthSampleCount(width, height);
+    if (sampleCount == 0U)
     {
+        return unaddressableDepthRaster();
+    }
+
+    // The header is untrusted: prove that the file holds the declared samples before any
+    // sample buffer is allocated. Large genuine files pass; no fixed size cap applies.
+    // P5 needs the exact payload; each P2 sample needs a digit and a separator.
+    const qint64 remainingBytes = (std::max<qint64>)(0, file.size() - file.pos());
+    const std::uint64_t minimumPayload = ascii
+        ? static_cast<std::uint64_t>(sampleCount) * 2U - 1U
+        : static_cast<std::uint64_t>(sampleCount) * static_cast<std::uint64_t>(bytesPerSample);
+    if (minimumPayload > static_cast<std::uint64_t>(remainingBytes))
+    {
+        return depthPayloadIncomplete(ascii ? QStringLiteral("The ASCII PGM payload is incomplete.")
+                                            : QStringLiteral("The binary PGM payload is incomplete."));
+    }
+
+    std::vector<std::uint16_t> asciiValues;
+    QByteArray payload;
+    if (ascii)
+    {
+        asciiValues.resize(sampleCount, 0U);
         for (std::size_t index = 0; index < sampleCount; ++index)
         {
             QByteArray valueToken;
             if (!readPgmToken(file, valueToken))
             {
-                return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
-                                QStringLiteral("The ASCII PGM payload is incomplete."),
-                                GraphicsSceneFileKind::DepthRaster);
+                return depthPayloadIncomplete(QStringLiteral("The ASCII PGM payload is incomplete."));
             }
             bool ok = false;
             const int value = valueToken.toInt(&ok);
@@ -340,32 +394,16 @@ GraphicsFrameFileLoadResult loadPgmRaster(
                                 QStringLiteral("The PGM payload contains an invalid sample."),
                                 GraphicsSceneFileKind::DepthRaster);
             }
-            rawValues[index] = value;
+            asciiValues[index] = static_cast<std::uint16_t>(value);
         }
     }
     else
     {
-        const int bytesPerSample = maximum > 255 ? 2 : 1;
-        const QByteArray payload = file.read(static_cast<qint64>(sampleCount)
-                                             * bytesPerSample);
-        if (payload.size() != static_cast<qint64>(sampleCount) * bytesPerSample)
+        const qint64 payloadBytes = static_cast<qint64>(minimumPayload);
+        payload = file.read(payloadBytes);
+        if (payload.size() != payloadBytes)
         {
-            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
-                            QStringLiteral("The binary PGM payload is incomplete."),
-                            GraphicsSceneFileKind::DepthRaster);
-        }
-        for (std::size_t index = 0; index < sampleCount; ++index)
-        {
-            if (bytesPerSample == 1)
-            {
-                rawValues[index] = static_cast<unsigned char>(payload.at(static_cast<qsizetype>(index)));
-            }
-            else
-            {
-                const int base = static_cast<int>(index * 2U);
-                rawValues[index] = (static_cast<unsigned char>(payload.at(base)) << 8)
-                    | static_cast<unsigned char>(payload.at(base + 1));
-            }
+            return depthPayloadIncomplete(QStringLiteral("The binary PGM payload is incomplete."));
         }
     }
 
@@ -374,11 +412,17 @@ GraphicsFrameFileLoadResult loadPgmRaster(
         return invalidDepthImportOptions();
     }
 
-    return buildDepthRaster(filePath, width, height, maximum > 255 ? 16U : 8U, true, options,
-                           [&rawValues, width](const int x, const int y)
+    const auto* bytes = reinterpret_cast<const unsigned char*>(payload.constData());
+    return buildDepthRaster(filePath, width, height, sampleCount, maximum > 255 ? 16U : 8U, true,
+                           options,
+                           [&asciiValues, bytes, ascii, bytesPerSample, width](const int x, const int y)
     {
-        return rawValues[static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
-                         + static_cast<std::size_t>(x)];
+        const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
+            + static_cast<std::size_t>(x);
+        if (ascii) return static_cast<double>(asciiValues[index]);
+        if (bytesPerSample == 1) return static_cast<double>(bytes[index]);
+        const std::size_t base = index * 2U;
+        return static_cast<double>((static_cast<unsigned>(bytes[base]) << 8U) | bytes[base + 1U]);
     });
 }
 
@@ -424,38 +468,85 @@ GraphicsFrameFileLoadResult loadDepthRaster(
                         QStringLiteral("The depth raster reader rejected the file."),
                         GraphicsSceneFileKind::DepthRaster);
     }
+
+    // Read only the PNG header first, so shape and size are proven before VTK allocates
+    // the decoded image.
+    reader->UpdateInformation();
+    const int* extent = reader->GetDataExtent();
+    const int width = extent[1] - extent[0] + 1;
+    const int height = extent[3] - extent[2] + 1;
+    if (width <= 0 || height <= 0 || extent[5] != extent[4])
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedDimensions,
+                        QStringLiteral("Only a single 2D depth plane is supported."),
+                        GraphicsSceneFileKind::DepthRaster);
+    }
+    if (reader->GetNumberOfScalarComponents() != 1)
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedChannels,
+                        QStringLiteral("Depth rasters must contain exactly one scalar channel."),
+                        GraphicsSceneFileKind::DepthRaster);
+    }
+    const int scalarType = reader->GetDataScalarType();
+    const std::size_t sampleCount = checkedDepthSampleCount(width, height);
+    if (sampleCount == 0U)
+    {
+        return unaddressableDepthRaster();
+    }
+    // PNG is deflate-compressed, so the file size alone does not bound the decoded size.
+    // Deflate cannot expand data by more than about 1032:1; a header that declares more
+    // decoded bytes than that is physically impossible and is rejected without decoding.
+    constexpr std::uint64_t kDeflateMaximumRatio = 1032U;
+    const std::uint64_t decodedBytes = static_cast<std::uint64_t>(sampleCount)
+        * static_cast<std::uint64_t>(vtkDataArray::GetDataTypeSize(scalarType));
+    const auto fileBytes = static_cast<std::uint64_t>((std::max<qint64>)(0, QFileInfo(filePath).size()));
+    if (decodedBytes / kDeflateMaximumRatio > fileBytes)
+    {
+        return depthPayloadIncomplete(
+            QStringLiteral("The PNG header declares more data than the file can contain."));
+    }
+
     reader->Update();
     vtkImageData* image = reader->GetOutput();
-    if (!image)
+    int dimensions[3]{};
+    if (image) image->GetDimensions(dimensions);
+    if (!image || dimensions[0] != width || dimensions[1] != height || dimensions[2] != 1
+        || image->GetNumberOfScalarComponents() != 1 || image->GetScalarType() != scalarType)
     {
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                         QStringLiteral("The depth raster could not be decoded."),
                         GraphicsSceneFileKind::DepthRaster);
     }
 
-    int dimensions[3]{};
-    image->GetDimensions(dimensions);
-    if (dimensions[0] <= 0 || dimensions[1] <= 0 || dimensions[2] != 1)
-    {
-        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedDimensions,
-                        QStringLiteral("Only a single 2D depth plane is supported."),
-                        GraphicsSceneFileKind::DepthRaster);
-    }
-    if (image->GetNumberOfScalarComponents() != 1)
-    {
-        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedChannels,
-                        QStringLiteral("Depth rasters must contain exactly one scalar channel."),
-                        GraphicsSceneFileKind::DepthRaster);
-    }
-
-    const bool retainRaw = image->GetScalarType() == VTK_UNSIGNED_CHAR
-        || image->GetScalarType() == VTK_UNSIGNED_SHORT;
-    return buildDepthRaster(filePath, dimensions[0], dimensions[1],
-                           bitsForScalarType(image->GetScalarType()), retainRaw, options,
+    const bool retainRaw = scalarType == VTK_UNSIGNED_CHAR || scalarType == VTK_UNSIGNED_SHORT;
+    return buildDepthRaster(filePath, width, height, sampleCount, bitsForScalarType(scalarType),
+                           retainRaw, options,
                            [image](const int x, const int y)
     {
         return image->GetScalarComponentAsDouble(x, y, 0, 0);
     });
+}
+
+/**
+ * @brief Decodes a depth raster, reporting memory exhaustion as a stable decode error.
+ * @details Declared sizes are proven against file content before allocation, so this
+ *          path only applies to genuine inputs larger than the available memory.
+ *          Platforms that overcommit memory may terminate the process instead.
+ */
+GraphicsFrameFileLoadResult loadDepthRasterChecked(
+    const QString& filePath,
+    const DepthRasterImportOptions& options)
+{
+    try
+    {
+        return loadDepthRaster(filePath, options);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                        QStringLiteral("Not enough memory to decode the depth raster."),
+                        GraphicsSceneFileKind::DepthRaster);
+    }
 }
 }
 
@@ -520,7 +611,7 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
         return GraphicsInputFileLoader::loadFrame(filePath);
     case Route::DepthPng:
     case Route::DepthPgm:
-        return loadDepthRaster(filePath, depthOptions);
+        return loadDepthRasterChecked(filePath, depthOptions);
     case Route::Ply:
     case Route::Stl:
     case Route::Obj:

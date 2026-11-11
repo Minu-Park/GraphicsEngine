@@ -73,6 +73,55 @@ bool writeScalarTiff(const QString& path,const QVector<QByteArray>& pages,const 
     return stream.status()==QDataStream::Ok;
 }
 
+// Writes one uncompressed 8-bit strip TIFF whose header may declare more than the file holds.
+bool writeDeclaredTiff(const QString& path, quint32 width, quint32 height, quint32 stripByteCount,
+                       const QByteArray& payload, std::optional<quint32> stripOffset = std::nullopt)
+{
+    QFile file(path); if(!file.open(QIODevice::WriteOnly)) return false;
+    QDataStream stream(&file); stream.setByteOrder(QDataStream::LittleEndian);
+    stream.writeRawData("II",2); stream << quint16(42) << quint32(8);
+    constexpr quint32 directorySize=2+9*12+4;
+    const auto entry=[&](quint16 tag,quint16 type,quint32 value) {
+        stream << tag << type << quint32(1);
+        if(type==3) stream << quint16(value) << quint16(0); else stream << value;
+    };
+    stream << quint16(9);
+    entry(256,4,width); entry(257,4,height); entry(258,3,8); entry(259,3,1); entry(262,3,1);
+    entry(273,4,stripOffset.value_or(8+directorySize)); entry(277,3,1); entry(278,4,height);
+    entry(279,4,stripByteCount);
+    stream << quint32(0);
+    stream.writeRawData(payload.constData(),payload.size());
+    return stream.status()==QDataStream::Ok;
+}
+
+// Minimal PNG fixture: a valid signature and IHDR with a tiny zlib IDAT, independent of Qt plugins.
+quint32 pngCrc(const QByteArray& data)
+{
+    quint32 crc=0xffffffffU;
+    for(const char byte:data) {
+        crc^=static_cast<unsigned char>(byte);
+        for(int bit=0;bit<8;++bit) crc=(crc>>1)^(0xedb88320U&(0U-(crc&1U)));
+    }
+    return crc^0xffffffffU;
+}
+
+QByteArray pngChunk(const QByteArray& type, const QByteArray& data)
+{
+    QByteArray chunk; QDataStream stream(&chunk,QIODevice::WriteOnly);
+    stream << quint32(data.size());
+    stream.writeRawData(type.constData(),4); stream.writeRawData(data.constData(),data.size());
+    stream << pngCrc(type+data);
+    return chunk;
+}
+
+QByteArray declaredPng(quint32 width, quint32 height)
+{
+    QByteArray header; QDataStream stream(&header,QIODevice::WriteOnly);
+    stream << width << height << quint8(16) << quint8(0) << quint8(0) << quint8(0) << quint8(0);
+    return QByteArray("\x89PNG\r\n\x1a\n",8) + pngChunk("IHDR",header)
+        + pngChunk("IDAT",qCompress(QByteArray(64,'\0')).mid(4)) + pngChunk("IEND",{});
+}
+
 RangeFrame makeRange()
 {
     RangeFrame frame;
@@ -335,6 +384,115 @@ private slots:
             QCOMPARE(rejected.kind, GraphicsSceneFileKind::DepthRaster);
             QVERIFY(!rejected.frame.isValid());
         }
+    }
+
+    void depthRasterRejectsUnprovenSizesBeforeAllocation_data()
+    {
+        QTest::addColumn<QByteArray>("bytes");
+        QTest::addColumn<int>("error");
+        const int decode = int(GraphicsSceneFileError::DecodeFailed);
+        const int invalid = int(GraphicsSceneFileError::InvalidData);
+        // Tiny headers declaring ~7.2 GB (60000 x 60000 x 2 bytes) must fail before allocation.
+        QTest::newRow("p5-huge") << QByteArray("P5\n60000 60000\n65535\n\x01\x02\x03\x04", 25) << decode;
+        QTest::newRow("p2-huge") << QByteArray("P2\n60000 60000\n65535\n1 2 3 4\n") << decode;
+        // The largest declarable dimensions are still proven against the file first.
+        QTest::newRow("p5-max-dimensions")
+            << QByteArray("P5\n2147483647 2147483647\n65535\n\x01", 32) << decode;
+        // 3 x 2 16-bit needs exactly 12 payload bytes; one short is rejected.
+        QTest::newRow("p5-one-byte-short") << QByteArray("P5\n3 2\n65535\n").append(11, '\x01') << decode;
+        // Enough bytes for the minimum encoding, but fewer samples than declared.
+        QTest::newRow("p2-token-short") << QByteArray("P2\n3 2\n255\n1 2 3 4 5    \n") << decode;
+        QTest::newRow("p2-malformed") << QByteArray("P2\n3 1\n255\n1 x 3\n") << invalid;
+        QTest::newRow("p2-out-of-range") << QByteArray("P2\n3 1\n255\n1 256 3\n") << invalid;
+        QTest::newRow("png-huge") << declaredPng(60000, 60000) << decode;
+    }
+
+    void depthRasterRejectsUnprovenSizesBeforeAllocation()
+    {
+        QFETCH(QByteArray, bytes);
+        QFETCH(int, error);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(bytes.startsWith('P') ? QStringLiteral("depth.pgm")
+                                                                      : QStringLiteral("depth.png"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(bytes), qint64(bytes.size()));
+        file.close();
+        const auto rejected = GraphicsSceneFileLoader::load(path);
+        QCOMPARE(int(rejected.error), error);
+        QCOMPARE(rejected.kind, GraphicsSceneFileKind::DepthRaster);
+        QVERIFY(!rejected.diagnostic.isEmpty());
+        QVERIFY(rejected.frame.ranges.empty());
+    }
+
+    void depthRasterHasNoFixedSizeCap()
+    {
+        // The size proof is content-based: an exact P5 payload passes regardless of its size,
+        // and a maximally compressible PNG still fits deflate's expansion bound.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString pgmPath = directory.filePath(QStringLiteral("exact.pgm"));
+        QFile pgm(pgmPath);
+        QVERIFY(pgm.open(QIODevice::WriteOnly));
+        const QByteArray pgmBytes = QByteArray("P5\n2048 1024\n65535\n").append(2048 * 1024 * 2, '\x01');
+        QCOMPARE(pgm.write(pgmBytes), qint64(pgmBytes.size()));
+        pgm.close();
+        const auto exact = GraphicsSceneFileLoader::load(pgmPath);
+        QVERIFY2(exact.succeeded(), qPrintable(exact.diagnostic));
+        const auto& exactRange = exact.frame.ranges.front().payload;
+        QCOMPARE(exactRange.zValues.size(), std::size_t(2048 * 1024));
+        QCOMPARE(exactRange.rangeRaw.back(), std::uint16_t(0x0101));
+
+        const QString pngPath = directory.filePath(QStringLiteral("zeros.png"));
+        QImage zeros(2048, 2048, QImage::Format_Grayscale16);
+        zeros.fill(0);
+        QVERIFY(zeros.save(pngPath, "PNG", 0));
+        const auto compressed = GraphicsSceneFileLoader::load(pngPath);
+        QVERIFY2(compressed.succeeded(), qPrintable(compressed.diagnostic));
+        QCOMPARE(compressed.frame.ranges.front().payload.width, 2048);
+    }
+
+    void tiffRejectsUnprovenSizesBeforeAllocation()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString huge = directory.filePath(QStringLiteral("huge.tif"));
+        QVERIFY(writeDeclaredTiff(huge, 60000, 60000, 16, QByteArray(16, '\x01')));
+        auto rejected = GraphicsInputFileLoader::loadFrame(huge);
+        QCOMPARE(rejected.error, GraphicsSceneFileError::DecodeFailed);
+        QVERIFY(rejected.frame.images.empty());
+
+        const QString outside = directory.filePath(QStringLiteral("outside.tif"));
+        QVERIFY(writeDeclaredTiff(outside, 4, 1, 4, QByteArray(4, '\x01'), 4096U));
+        rejected = GraphicsInputFileLoader::loadFrame(outside);
+        QCOMPARE(rejected.error, GraphicsSceneFileError::DecodeFailed);
+        QVERIFY2(rejected.diagnostic.contains(QStringLiteral("outside the file")),
+                 qPrintable(rejected.diagnostic));
+
+        const QString shortStrip = directory.filePath(QStringLiteral("short.tif"));
+        QVERIFY(writeDeclaredTiff(shortStrip, 4, 2, 7, QByteArray(7, '\x01')));
+        rejected = GraphicsInputFileLoader::loadFrame(shortStrip);
+        QCOMPARE(rejected.error, GraphicsSceneFileError::DecodeFailed);
+
+        const QString exact = directory.filePath(QStringLiteral("exact.tif"));
+        QVERIFY(writeDeclaredTiff(exact, 4, 2, 8, QByteArray(8, '\x01')));
+        const auto loaded = GraphicsInputFileLoader::loadFrame(exact);
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        QCOMPARE(loaded.frame.images.front().payload.width, 4);
+    }
+
+    void tiffPageCountIsBoundedByFileContent()
+    {
+        // More than the former fixed 1024-page cap loads when each page stores its own data.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("pages.tif"));
+        QVector<QByteArray> pages(1100, QByteArray(4, '\x02'));
+        QVERIFY(writeScalarTiff(path, pages, QVector<quint16>(1100, 8), QVector<quint16>(1100, 1)));
+        const auto loaded = GraphicsInputFileLoader::loadFrame(path);
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        QCOMPARE(loaded.frame.images.size(), std::size_t(1100));
     }
 
     void plyHeaderClassification_data()

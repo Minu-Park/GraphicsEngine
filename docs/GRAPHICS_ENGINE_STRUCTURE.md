@@ -384,7 +384,8 @@ to one internal depth-frame builder in `GraphicsSceneFileLoader`. The builder
 owns calibrated values, validity, optional raw retention, field descriptors and
 frame assembly. Each decoder retains its row order and format checks; shared
 calibration validation stays at the decoder's existing error boundary. PNG is
-sampled directly from its VTK image without an additional raw-value array.
+sampled directly from its VTK image and binary PGM from its payload, without an
+additional raw-value array; ASCII PGM keeps one 16-bit sample buffer.
 
 Image, scene and native-container/interchange readers construct failed results
 through `GraphicsFrameFileLoadResult::failure`. The owning decoder supplies its
@@ -404,6 +405,19 @@ and mesh files; third-party format compatibility lives under
 loads use worker execution and stale-result rejection. File parsing preserves
 topology and invalid values and must bound allocation before materializing large
 input.
+
+Decoders apply no fixed byte, sample or page cap. A header is untrusted, so each
+decoder proves its declared size against file content before allocating sample
+buffers: binary PGM payloads and uncompressed TIFF strips/tiles must be present;
+ASCII PGM needs at least two bytes per sample; compressed data may declare at most
+its codec's maximum expansion of the stored bytes (Deflate/PNG 1032, LZW 3641,
+PackBits 64, other TIFF codecs a conservative 65536). TIFF strips/tiles must lie
+inside the file and the stored bytes of all pages cannot exceed it, which bounds
+page count by file size. PNG depth reads its header with `UpdateInformation()`
+and is checked before VTK decodes. Genuine inputs larger than available memory
+report `DecodeFailed` when allocation throws; platforms that overcommit memory may
+terminate instead. Presentation ingress applies its own per-frame ceiling after
+loading.
 
 `GraphicsSceneFileIO` owns the `.gfd` round-trip container. Version 4 stores all resource arrays, descriptors, registration/group relationships, metadata, and resource-local 3D initial views as native payloads; `GraphicsImage` is written by row layout and descriptor rather than PNG/`QImage`. Display mode and active resource are viewer state and are not stored. Range-derived point clouds and surfaces are not baked into the file. Leaf export uses only the active resource cohort; VTP is the loss-preserving geometry interchange choice, while VTI and VTS preserve the selected organized RangeFrame for regular and explicit-coordinate grids. ASCII PLY and the existing image writers remain explicit export choices. Range-only PLY exports use points in 2D/default modes, while VTP prefers a mesh when one can be formed. Both PLY and VTP attempt triangulation in Surface3D and fall back to valid points for sparse ranges without triangles. PointCloud3D selects points even when a surface is available. Exports without valid geometry fail rather than producing empty files.
 

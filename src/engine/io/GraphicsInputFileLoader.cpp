@@ -9,17 +9,109 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <new>
 #include <vector>
 #ifdef GRAPHICSENGINE_HAS_TIFF
 #include <tiffio.h>
 #endif
 
 namespace {
-constexpr std::size_t kMaxDecodedBytes = 512U * 1024U * 1024U;
-constexpr std::size_t kMaxPages = 1024U;
-
 #ifdef GRAPHICSENGINE_HAS_TIFF
-GraphicsImage loadTiffPage(TIFF* tiff, std::size_t& total, QString& error)
+/**
+ * @brief Upper bound of decoded bytes produced by one stored byte of `compression`.
+ * @details Deflate cannot exceed about 1032:1; a TIFF LZW code of at least 9 bits
+ *          decodes to at most 4096 bytes; PackBits expands 2 bytes to at most 128.
+ *          Codecs without a simple bound use a deliberately generous ratio, so only
+ *          physically implausible headers are rejected.
+ */
+std::uint64_t maximumTiffExpansion(const uint16_t compression) noexcept
+{
+    switch (compression) {
+    case COMPRESSION_NONE: return 1U;
+    case COMPRESSION_PACKBITS: return 64U;
+    case COMPRESSION_DEFLATE:
+    case COMPRESSION_ADOBE_DEFLATE: return 1032U;
+    case COMPRESSION_LZW: return 3641U;
+    default: return 65536U;
+    }
+}
+
+/**
+ * @brief Proves that the current directory's stored strips/tiles can hold its samples.
+ * @details The header is untrusted, so no page buffer is allocated before this check.
+ *          Every strip/tile must lie inside the file, the stored bytes of all pages
+ *          together cannot exceed the file size, and the declared decoded size must fit the
+ *          stored bytes times the codec's maximum expansion. No fixed size or page cap
+ *          applies: genuine large files pass, and page count is bounded by file size.
+ */
+bool tiffStoredDataCoversPage(TIFF* tiff, const std::uint64_t fileBytes,
+                              std::uint64_t& storedTotal, QString& error)
+{
+    uint16_t compression = COMPRESSION_NONE;
+    TIFFGetFieldDefaulted(tiff, TIFFTAG_COMPRESSION, &compression);
+    const bool tiled = TIFFIsTiled(tiff) != 0;
+    const uint32_t striles = tiled ? TIFFNumberOfTiles(tiff) : TIFFNumberOfStrips(tiff);
+    uint32_t height = 0, rowsPerStrip = 0;
+    uint16_t planar = PLANARCONFIG_CONTIG, samples = 1;
+    TIFFGetField(tiff, TIFFTAG_IMAGELENGTH, &height);
+    TIFFGetFieldDefaulted(tiff, TIFFTAG_ROWSPERSTRIP, &rowsPerStrip);
+    TIFFGetFieldDefaulted(tiff, TIFFTAG_PLANARCONFIG, &planar);
+    TIFFGetFieldDefaulted(tiff, TIFFTAG_SAMPLESPERPIXEL, &samples);
+    const uint32_t planes = planar == PLANARCONFIG_SEPARATE ? samples : 1U;
+    if (striles == 0U || height == 0U || planes == 0U || (!tiled && rowsPerStrip == 0U)) {
+        error = QStringLiteral("Invalid TIFF strip or tile layout.");
+        return false;
+    }
+    rowsPerStrip = (std::min)(rowsPerStrip, height);
+    // Decoding reads strip `plane * stripsPerPlane + row / rowsPerStrip`; libtiff may expose
+    // extra (chopped) strips beyond those, which are never read and are not counted.
+    const uint32_t stripsPerPlane = tiled ? 0U : (height - 1U) / rowsPerStrip + 1U;
+    const std::uint64_t needed = tiled ? striles
+                                       : static_cast<std::uint64_t>(stripsPerPlane) * planes;
+    if (needed > striles) {
+        error = QStringLiteral("TIFF strip layout does not cover the image.");
+        return false;
+    }
+    const uint64_t tileBytes = tiled ? static_cast<uint64_t>((std::max<tmsize_t>)(0, TIFFTileSize(tiff))) : 0U;
+    if (tiled && tileBytes == 0U) {
+        error = QStringLiteral("Invalid TIFF tile layout.");
+        return false;
+    }
+    std::uint64_t stored = 0U, decoded = 0U;
+    for (uint32_t strile = 0; strile < needed; ++strile) {
+        int offsetFailed = 0, countFailed = 0;
+        const uint64_t offset = TIFFGetStrileOffsetWithErr(tiff, strile, &offsetFailed);
+        const uint64_t count = TIFFGetStrileByteCountWithErr(tiff, strile, &countFailed);
+        if (offsetFailed || countFailed || offset > fileBytes || count > fileBytes - offset) {
+            error = QStringLiteral("TIFF strip or tile data lies outside the file.");
+            return false;
+        }
+        uint64_t strileBytes = tileBytes;
+        if (!tiled) {
+            const uint32_t firstRow = (strile % stripsPerPlane) * rowsPerStrip;
+            strileBytes = TIFFVStripSize64(tiff, (std::min)(rowsPerStrip, height - firstRow));
+        }
+        stored += count;
+        if (strileBytes == 0U || decoded > (std::numeric_limits<std::uint64_t>::max)() - strileBytes) {
+            error = QStringLiteral("Invalid TIFF strip or tile size.");
+            return false;
+        }
+        decoded += strileBytes;
+    }
+    if (stored > fileBytes - (std::min)(storedTotal, fileBytes)) {
+        error = QStringLiteral("TIFF pages declare more stored data than the file contains.");
+        return false;
+    }
+    storedTotal += stored;
+    if (decoded / maximumTiffExpansion(compression) > stored) {
+        error = QStringLiteral("TIFF page declares more samples than its stored data can contain.");
+        return false;
+    }
+    return true;
+}
+
+GraphicsImage loadTiffPage(TIFF* tiff, const std::uint64_t fileBytes, std::uint64_t& storedTotal,
+                           QString& error)
 {
     uint32_t width = 0, height = 0;
     uint16_t bits = 0, samples = 0, sampleFormat = 0, planar = 0, photo = 0, orientation = 0;
@@ -47,9 +139,10 @@ GraphicsImage loadTiffPage(TIFF* tiff, std::size_t& total, QString& error)
         && orientation>=1 && orientation<=4 && width && height
         && width<=static_cast<uint32_t>((std::numeric_limits<int>::max)())/4U
         && height<=static_cast<uint32_t>((std::numeric_limits<int>::max)())
-        && static_cast<std::size_t>(width)*4U<=kMaxDecodedBytes/height) {
+        && static_cast<std::uint64_t>(width)*height
+            <=(std::numeric_limits<std::size_t>::max)()/sizeof(uint32_t)) {
+        if(!tiffStoredDataCoversPage(tiff,fileBytes,storedTotal,error)) return {};
         const auto size=static_cast<std::size_t>(width)*height*4U;
-        if(total>kMaxDecodedBytes-size) {error="TIFF decoded byte limit exceeded (512 MiB).";return {};}
         std::vector<uint32_t> raster(static_cast<std::size_t>(width)*height);
         if(!TIFFReadRGBAImageOriented(tiff,width,height,raster.data(),ORIENTATION_TOPLEFT,1)) {error="Could not decode TIFF color layout.";return {};}
         auto bytes=std::make_shared<std::vector<std::uint8_t>>(size);
@@ -57,7 +150,7 @@ GraphicsImage loadTiffPage(TIFF* tiff, std::size_t& total, QString& error)
             (*bytes)[i*4]=TIFFGetR(raster[i]); (*bytes)[i*4+1]=TIFFGetG(raster[i]);
             (*bytes)[i*4+2]=TIFFGetB(raster[i]); (*bytes)[i*4+3]=TIFFGetA(raster[i]);
         }
-        total+=size; GraphicsImage image; image.storage={bytes,bytes->data()}; image.size=size;
+        GraphicsImage image; image.storage={bytes,bytes->data()}; image.size=size;
         image.width=static_cast<int>(width); image.height=static_cast<int>(height); image.stride=static_cast<int>(width*4U);
         image.bitsPerPixel=32; image.pixelFormat=GraphicsImagePixelFormat::RGBA32; return image;
     }
@@ -72,10 +165,11 @@ GraphicsImage loadTiffPage(TIFF* tiff, std::size_t& total, QString& error)
         || (planar != PLANARCONFIG_CONTIG && planar != PLANARCONFIG_SEPARATE)
         || outWidth > static_cast<uint32_t>((std::numeric_limits<int>::max)()) / pixelBytes
         || outHeight > static_cast<uint32_t>((std::numeric_limits<int>::max)())
-        || static_cast<std::size_t>(outWidth) * pixelBytes > kMaxDecodedBytes / outHeight
-        || total > kMaxDecodedBytes - static_cast<std::size_t>(outWidth) * pixelBytes * outHeight) {
-        error = QStringLiteral("Invalid TIFF dimensions, orientation, or decoded byte limit (512 MiB)."); return {};
+        || static_cast<std::uint64_t>(outWidth) * pixelBytes
+            > (std::numeric_limits<std::size_t>::max)() / outHeight) {
+        error = QStringLiteral("Invalid TIFF dimensions or orientation."); return {};
     }
+    if (!tiffStoredDataCoversPage(tiff, fileBytes, storedTotal, error)) return {};
     const std::size_t size = static_cast<std::size_t>(outWidth) * pixelBytes * outHeight;
     auto storage = std::make_shared<std::vector<std::uint8_t>>(size);
     const auto store = [&](uint32_t x, uint32_t y, uint16_t component, const unsigned char* value) {
@@ -97,8 +191,7 @@ GraphicsImage loadTiffPage(TIFF* tiff, std::size_t& total, QString& error)
     if (TIFFIsTiled(tiff)) {
         uint32_t tw=0, th=0; TIFFGetField(tiff, TIFFTAG_TILEWIDTH, &tw); TIFFGetField(tiff, TIFFTAG_TILELENGTH, &th);
         const tmsize_t tileBytes=TIFFTileSize(tiff), rowBytes=TIFFTileRowSize(tiff);
-        if (!tw || !th || tileBytes <= 0 || rowBytes <= 0 || static_cast<std::size_t>(tileBytes)>kMaxDecodedBytes
-            || static_cast<std::size_t>(rowBytes)<static_cast<std::size_t>(tw)*lineComponents*componentBytes
+        if (!tw || !th || tileBytes <= 0 || rowBytes <= 0 || static_cast<std::size_t>(rowBytes)<static_cast<std::size_t>(tw)*lineComponents*componentBytes
             || static_cast<std::size_t>(rowBytes)*th>static_cast<std::size_t>(tileBytes)) { error="Invalid TIFF tile layout."; return {}; }
         std::vector<unsigned char> tile(static_cast<std::size_t>(tileBytes));
         for (uint16_t p=0;p<planes;++p) for(uint32_t y=0;y<height;y+=th) for(uint32_t x=0;x<width;x+=tw) {
@@ -108,7 +201,7 @@ GraphicsImage loadTiffPage(TIFF* tiff, std::size_t& total, QString& error)
         }
     } else {
         const tmsize_t scanBytes=TIFFScanlineSize(tiff);
-        if(scanBytes<=0 || static_cast<std::size_t>(scanBytes)>kMaxDecodedBytes
+        if(scanBytes<=0
             || static_cast<std::size_t>(scanBytes)<static_cast<std::size_t>(width)*lineComponents*componentBytes) { error="Invalid TIFF scanline layout."; return {}; }
         std::vector<unsigned char> line(static_cast<std::size_t>(scanBytes));
         for(uint16_t p=0;p<planes;++p) for(uint32_t y=0;y<height;++y) {
@@ -117,7 +210,6 @@ GraphicsImage loadTiffPage(TIFF* tiff, std::size_t& total, QString& error)
                 store(x,y,planes>1?p:c,line.data()+(x*lineComponents+c)*componentBytes);
         }
     }
-    total += size;
     GraphicsImage image; image.storage={storage,storage->data()}; image.size=size;
     image.width=static_cast<int>(outWidth); image.height=static_cast<int>(outHeight);
     image.stride=static_cast<int>(outWidth*pixelBytes); image.bitsPerPixel=bits*samples; image.pixelFormat=format;
@@ -136,10 +228,11 @@ GraphicsFrameFileLoadResult loadTiff(const QString& path)
     GraphicsFrameFileLoadResult result; result.kind=GraphicsSceneFileKind::GraphicsFrameFile;
     result.frame.metadata = GraphicsFileIO::metadataForPath(path);
     const std::string group = "file:" + result.frame.metadata.sourceName;
-    std::size_t total=0, page=0;
+    const auto fileBytes = static_cast<std::uint64_t>((std::max<qint64>)(0, QFileInfo(path).size()));
+    std::uint64_t storedTotal=0;
+    std::size_t page=0;
     do {
-        if(page>=kMaxPages) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,QStringLiteral("TIFF page limit exceeded (1024)."));
-        QString error; GraphicsImage image=loadTiffPage(tiff.get(),total,error);
+        QString error; GraphicsImage image=loadTiffPage(tiff.get(),fileBytes,storedTotal,error);
         if(!image.isValid()) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("TIFF page %1: %2").arg(page+1).arg(error));
         char* title=nullptr; TIFFGetField(tiff.get(),TIFFTAG_PAGENAME,&title);
         const std::string name=title && *title ? std::string(title) : "Image "+std::to_string(page+1);
@@ -166,7 +259,14 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(const QString& fi
     if (GraphicsLoadFormatPlan::routeForPath(filePath, GraphicsLoadFormatPlan::Context::File)
         == GraphicsLoadFormatPlan::Route::Tiff) {
 #ifdef GRAPHICSENGINE_HAS_TIFF
-        return loadTiff(filePath);
+        // Sizes are proven against file content first; this only reports genuine
+        // inputs larger than available memory (overcommitting platforms may abort).
+        try {
+            return loadTiff(filePath);
+        } catch (const std::bad_alloc&) {
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                QStringLiteral("Not enough memory to decode the TIFF file."));
+        }
 #else
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedExtension,QStringLiteral("TIFF support is unavailable."));
 #endif
