@@ -407,14 +407,27 @@ topology and invalid values and must bound allocation before materializing large
 input.
 
 Decoders apply no fixed byte, sample or page cap. A header is untrusted, so each
-decoder proves its declared size against file content before allocating sample
-buffers: binary PGM payloads and uncompressed TIFF strips/tiles must be present;
-ASCII PGM needs at least two bytes per sample; compressed data may declare at most
-its codec's maximum expansion of the stored bytes (Deflate/PNG 1032, LZW 3641,
-PackBits 64, other TIFF codecs a conservative 65536). TIFF strips/tiles must lie
-inside the file and the stored bytes of all pages cannot exceed it, which bounds
-page count by file size. PNG depth reads its header with `UpdateInformation()`
-and is checked before VTK decodes. Genuine inputs larger than available memory
+decoder proves, before allocating sample buffers, that the stored bytes can produce
+the declared sample stream: binary PGM payloads and uncompressed TIFF strips/tiles
+must be present; ASCII PGM needs at least two bytes per sample; a compressed stream
+may declare at most its codec's maximum expansion of the stored bytes (Deflate/PNG
+1032, LZW 3641, PackBits 64). Only codecs with such a proven bound are accepted:
+TIFF supports no compression, LZW, Deflate and PackBits, and rejects others (CCITT,
+JPEG, ZSTD, LZMA and so on) as unsupported. Depth PNG accepts 8- and 16-bit
+grayscale only; 12-bit data is read from its 16-bit container with stored values
+unchanged, and 1/2/4-bit gray is rejected. TIFF strips/tiles must lie inside the
+file and the stored bytes of all pages cannot exceed it, which bounds page count by
+file size. PNG depth reads its header with `UpdateInformation()` and is checked
+before VTK decodes.
+
+The proof bounds the stream, so the decoder's allocation is at most the stored bytes
+times the codec expansion times the output bytes per stream byte. Highly
+compressible genuine files reach these factors, so a small file can still produce a
+large frame within them. Worst cases per stored byte: PGM 8 (8-bit P5); PNG
+1032 x 8 (8-bit gray plus the `RangeFrame`); native TIFF pages the codec expansion;
+TIFF pages decoded through the RGBA path (palette, packed and other <=8-bit color,
+including 1-bit bilevel) the codec expansion x 32, decoded in place at 4 bytes per
+pixel, so at most 3641 x 32 for LZW. Genuine inputs larger than available memory
 report `DecodeFailed` when allocation throws; platforms that overcommit memory may
 terminate instead. Presentation ingress applies its own per-frame ceiling after
 loading.

@@ -73,9 +73,10 @@ bool writeScalarTiff(const QString& path,const QVector<QByteArray>& pages,const 
     return stream.status()==QDataStream::Ok;
 }
 
-// Writes one uncompressed 8-bit strip TIFF whose header may declare more than the file holds.
+// Writes one single-strip grayscale TIFF whose header may declare more than the file holds.
 bool writeDeclaredTiff(const QString& path, quint32 width, quint32 height, quint32 stripByteCount,
-                       const QByteArray& payload, std::optional<quint32> stripOffset = std::nullopt)
+                       const QByteArray& payload, std::optional<quint32> stripOffset = std::nullopt,
+                       quint16 bits = 8, quint16 compression = 1)
 {
     QFile file(path); if(!file.open(QIODevice::WriteOnly)) return false;
     QDataStream stream(&file); stream.setByteOrder(QDataStream::LittleEndian);
@@ -86,7 +87,7 @@ bool writeDeclaredTiff(const QString& path, quint32 width, quint32 height, quint
         if(type==3) stream << quint16(value) << quint16(0); else stream << value;
     };
     stream << quint16(9);
-    entry(256,4,width); entry(257,4,height); entry(258,3,8); entry(259,3,1); entry(262,3,1);
+    entry(256,4,width); entry(257,4,height); entry(258,3,bits); entry(259,3,compression); entry(262,3,1);
     entry(273,4,stripOffset.value_or(8+directorySize)); entry(277,3,1); entry(278,4,height);
     entry(279,4,stripByteCount);
     stream << quint32(0);
@@ -114,12 +115,14 @@ QByteArray pngChunk(const QByteArray& type, const QByteArray& data)
     return chunk;
 }
 
-QByteArray declaredPng(quint32 width, quint32 height)
+QByteArray declaredPng(quint32 width, quint32 height, quint8 bitDepth = 16,
+                       const QByteArray& inflated = QByteArray(64, '\0'))
 {
     QByteArray header; QDataStream stream(&header,QIODevice::WriteOnly);
-    stream << width << height << quint8(16) << quint8(0) << quint8(0) << quint8(0) << quint8(0);
+    stream << width << height << bitDepth << quint8(0) << quint8(0) << quint8(0) << quint8(0);
+    // qCompress prefixes a 4-byte length to a zlib stream; PNG IDAT is the zlib stream.
     return QByteArray("\x89PNG\r\n\x1a\n",8) + pngChunk("IHDR",header)
-        + pngChunk("IDAT",qCompress(QByteArray(64,'\0')).mid(4)) + pngChunk("IEND",{});
+        + pngChunk("IDAT",qCompress(inflated,9).mid(4)) + pngChunk("IEND",{});
 }
 
 RangeFrame makeRange()
@@ -405,6 +408,12 @@ private slots:
         QTest::newRow("p2-malformed") << QByteArray("P2\n3 1\n255\n1 x 3\n") << invalid;
         QTest::newRow("p2-out-of-range") << QByteArray("P2\n3 1\n255\n1 256 3\n") << invalid;
         QTest::newRow("png-huge") << declaredPng(60000, 60000) << decode;
+        // Depth PNG is 8/16-bit gray only; low-bit gray is rejected before decoding.
+        const int unsupported = int(GraphicsSceneFileError::UnsupportedChannels);
+        QTest::newRow("png-1bit-huge") << declaredPng(60000, 60000, 1) << unsupported;
+        QTest::newRow("png-1bit-mask")
+            << declaredPng(2000, 2000, 1, QByteArray(2000 * (1 + 250), '\0')) << unsupported;
+        QTest::newRow("png-4bit") << declaredPng(4, 4, 4, QByteArray(4 * (1 + 2), '\0')) << unsupported;
     }
 
     void depthRasterRejectsUnprovenSizesBeforeAllocation()
@@ -451,6 +460,7 @@ private slots:
         const auto compressed = GraphicsSceneFileLoader::load(pngPath);
         QVERIFY2(compressed.succeeded(), qPrintable(compressed.diagnostic));
         QCOMPARE(compressed.frame.ranges.front().payload.width, 2048);
+
     }
 
     void tiffRejectsUnprovenSizesBeforeAllocation()
@@ -474,6 +484,40 @@ private slots:
         QVERIFY(writeDeclaredTiff(shortStrip, 4, 2, 7, QByteArray(7, '\x01')));
         rejected = GraphicsInputFileLoader::loadFrame(shortStrip);
         QCOMPARE(rejected.error, GraphicsSceneFileError::DecodeFailed);
+
+        // 1-bit pages use the RGBA path; a compressed huge declaration is still rejected.
+        const QString bilevel = directory.filePath(QStringLiteral("bilevel.tif"));
+        QVERIFY(writeDeclaredTiff(bilevel, 60000, 60000, 16, QByteArray(16, '\x01'), std::nullopt,
+                                  1, 32773));
+        rejected = GraphicsInputFileLoader::loadFrame(bilevel);
+        QCOMPARE(rejected.error, GraphicsSceneFileError::DecodeFailed);
+        QVERIFY2(rejected.diagnostic.contains(QStringLiteral("stored data")),
+                 qPrintable(rejected.diagnostic));
+
+        // Codecs without a proven expansion bound (here CCITT G4) are rejected before allocation.
+        const QString ccitt = directory.filePath(QStringLiteral("ccitt.tif"));
+        QVERIFY(writeDeclaredTiff(ccitt, 60000, 60000, 16, QByteArray(16, '\x01'), std::nullopt, 1, 4));
+        rejected = GraphicsInputFileLoader::loadFrame(ccitt);
+        QCOMPARE(rejected.error, GraphicsSceneFileError::DecodeFailed);
+        QVERIFY2(rejected.diagnostic.contains(QStringLiteral("Unsupported TIFF compression 4")),
+                 qPrintable(rejected.diagnostic));
+
+        // A genuine 1-bit page decodes to RGBA bytes in place.
+        const QString bits = directory.filePath(QStringLiteral("bits.tif"));
+        QVERIFY(writeDeclaredTiff(bits, 16, 2, 4, QByteArray("\xff\x00\x00\xff", 4), std::nullopt, 1));
+        const auto bitPage = GraphicsInputFileLoader::loadFrame(bits);
+        QVERIFY2(bitPage.succeeded(), qPrintable(bitPage.diagnostic));
+        const auto& rgba = bitPage.frame.images.front().payload;
+        QCOMPARE(rgba.pixelFormat, GraphicsImagePixelFormat::RGBA32);
+        QCOMPARE(rgba.width, 16);
+        const auto pixelAt = [&rgba](int x, int y) {
+            const std::uint8_t* pixel = rgba.data() + y * rgba.stride + x * 4;
+            return std::array<int, 4>{pixel[0], pixel[1], pixel[2], pixel[3]};
+        };
+        QCOMPARE(pixelAt(0, 0), (std::array<int, 4>{255, 255, 255, 255}));
+        QCOMPARE(pixelAt(8, 0), (std::array<int, 4>{0, 0, 0, 255}));
+        QCOMPARE(pixelAt(0, 1), (std::array<int, 4>{0, 0, 0, 255}));
+        QCOMPARE(pixelAt(15, 1), (std::array<int, 4>{255, 255, 255, 255}));
 
         const QString exact = directory.filePath(QStringLiteral("exact.tif"));
         QVERIFY(writeDeclaredTiff(exact, 4, 2, 8, QByteArray(8, '\x01')));

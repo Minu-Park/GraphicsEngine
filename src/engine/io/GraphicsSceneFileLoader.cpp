@@ -15,7 +15,6 @@
 #include <QFileInfo>
 #include <QList>
 
-#include <vtkDataArray.h>
 #include <vtkImageData.h>
 #include <vtkOBJReader.h>
 #include <vtkPLYReader.h>
@@ -426,6 +425,19 @@ GraphicsFrameFileLoadResult loadPgmRaster(
     });
 }
 
+/** @brief Reads the IHDR bit depth of a PNG file, or returns 0 when the header is not PNG. */
+int pngBitDepth(const QString& filePath)
+{
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) return 0;
+    // Signature (8), chunk length (4), "IHDR" (4), width (4), height (4), bit depth (1).
+    const QByteArray header = file.read(25);
+    if (header.size() != 25 || header.mid(12, 4) != "IHDR") return 0;
+    const int bitDepth = static_cast<unsigned char>(header.at(24));
+    return (bitDepth == 1 || bitDepth == 2 || bitDepth == 4 || bitDepth == 8 || bitDepth == 16)
+        ? bitDepth : 0;
+}
+
 std::uint8_t bitsForScalarType(const int scalarType) noexcept
 {
     switch (scalarType)
@@ -493,14 +505,28 @@ GraphicsFrameFileLoadResult loadDepthRaster(
     {
         return unaddressableDepthRaster();
     }
+    // Depth PNG is 8- or 16-bit grayscale; 12-bit data is stored in a 16-bit container.
+    // 1/2/4-bit gray carries no usable depth resolution and is rejected.
+    const int bitDepth = pngBitDepth(filePath);
+    if (bitDepth <= 0)
+    {
+        return depthPayloadIncomplete(QStringLiteral("The PNG header could not be read."));
+    }
+    if (bitDepth != 8 && bitDepth != 16)
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedChannels,
+                        QStringLiteral("Depth PNG input must be 8- or 16-bit grayscale."),
+                        GraphicsSceneFileKind::DepthRaster);
+    }
     // PNG is deflate-compressed, so the file size alone does not bound the decoded size.
-    // Deflate cannot expand data by more than about 1032:1; a header that declares more
-    // decoded bytes than that is physically impossible and is rejected without decoding.
+    // Deflate cannot expand data by more than about 1032:1, and the inflated stream holds
+    // at least samples * bitDepth / 8 bytes. A header that needs a longer stream than the
+    // stored bytes can produce is rejected without decoding.
     constexpr std::uint64_t kDeflateMaximumRatio = 1032U;
-    const std::uint64_t decodedBytes = static_cast<std::uint64_t>(sampleCount)
-        * static_cast<std::uint64_t>(vtkDataArray::GetDataTypeSize(scalarType));
+    const std::uint64_t streamBytes =
+        static_cast<std::uint64_t>(sampleCount) * static_cast<std::uint64_t>(bitDepth / 8);
     const auto fileBytes = static_cast<std::uint64_t>((std::max<qint64>)(0, QFileInfo(filePath).size()));
-    if (decodedBytes / kDeflateMaximumRatio > fileBytes)
+    if (streamBytes / kDeflateMaximumRatio > fileBytes)
     {
         return depthPayloadIncomplete(
             QStringLiteral("The PNG header declares more data than the file can contain."));

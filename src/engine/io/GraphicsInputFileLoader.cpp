@@ -21,8 +21,7 @@ namespace {
  * @brief Upper bound of decoded bytes produced by one stored byte of `compression`.
  * @details Deflate cannot exceed about 1032:1; a TIFF LZW code of at least 9 bits
  *          decodes to at most 4096 bytes; PackBits expands 2 bytes to at most 128.
- *          Codecs without a simple bound use a deliberately generous ratio, so only
- *          physically implausible headers are rejected.
+ *          Only codecs with such a proven bound are supported; others return 0.
  */
 std::uint64_t maximumTiffExpansion(const uint16_t compression) noexcept
 {
@@ -32,7 +31,7 @@ std::uint64_t maximumTiffExpansion(const uint16_t compression) noexcept
     case COMPRESSION_DEFLATE:
     case COMPRESSION_ADOBE_DEFLATE: return 1032U;
     case COMPRESSION_LZW: return 3641U;
-    default: return 65536U;
+    default: return 0U;
     }
 }
 
@@ -41,14 +40,23 @@ std::uint64_t maximumTiffExpansion(const uint16_t compression) noexcept
  * @details The header is untrusted, so no page buffer is allocated before this check.
  *          Every strip/tile must lie inside the file, the stored bytes of all pages
  *          together cannot exceed the file size, and the declared decoded size must fit the
- *          stored bytes times the codec's maximum expansion. No fixed size or page cap
- *          applies: genuine large files pass, and page count is bounded by file size.
+ *          stored bytes times the codec's maximum expansion. Codecs without a proven
+ *          bound are rejected. No fixed size or page cap applies: genuine large files
+ *          pass, and page count is bounded by file size.
  */
 bool tiffStoredDataCoversPage(TIFF* tiff, const std::uint64_t fileBytes,
                               std::uint64_t& storedTotal, QString& error)
 {
     uint16_t compression = COMPRESSION_NONE;
     TIFFGetFieldDefaulted(tiff, TIFFTAG_COMPRESSION, &compression);
+    const std::uint64_t expansion = maximumTiffExpansion(compression);
+    if (expansion == 0U) {
+        // CCITT, JPEG, ZSTD, LZMA and other codecs have no proven expansion bound, so
+        // their declared size cannot be checked before allocation.
+        error = QStringLiteral("Unsupported TIFF compression %1; use none, LZW, Deflate or PackBits.")
+                    .arg(compression);
+        return false;
+    }
     const bool tiled = TIFFIsTiled(tiff) != 0;
     const uint32_t striles = tiled ? TIFFNumberOfTiles(tiff) : TIFFNumberOfStrips(tiff);
     uint32_t height = 0, rowsPerStrip = 0;
@@ -103,7 +111,7 @@ bool tiffStoredDataCoversPage(TIFF* tiff, const std::uint64_t fileBytes,
         return false;
     }
     storedTotal += stored;
-    if (decoded / maximumTiffExpansion(compression) > stored) {
+    if (decoded / expansion > stored) {
         error = QStringLiteral("TIFF page declares more samples than its stored data can contain.");
         return false;
     }
@@ -142,15 +150,21 @@ GraphicsImage loadTiffPage(TIFF* tiff, const std::uint64_t fileBytes, std::uint6
         && static_cast<std::uint64_t>(width)*height
             <=(std::numeric_limits<std::size_t>::max)()/sizeof(uint32_t)) {
         if(!tiffStoredDataCoversPage(tiff,fileBytes,storedTotal,error)) return {};
-        const auto size=static_cast<std::size_t>(width)*height*4U;
-        std::vector<uint32_t> raster(static_cast<std::size_t>(width)*height);
+        const auto pixels=static_cast<std::size_t>(width)*height;
+        const auto size=pixels*4U;
+        // libtiff fills packed ABGR words; they are reordered to RGBA bytes in the same
+        // buffer, so the page holds one 4-byte-per-pixel allocation.
+        std::vector<uint32_t> raster(pixels);
         if(!TIFFReadRGBAImageOriented(tiff,width,height,raster.data(),ORIENTATION_TOPLEFT,1)) {error="Could not decode TIFF color layout.";return {};}
-        auto bytes=std::make_shared<std::vector<std::uint8_t>>(size);
-        for(std::size_t i=0;i<raster.size();++i) {
-            (*bytes)[i*4]=TIFFGetR(raster[i]); (*bytes)[i*4+1]=TIFFGetG(raster[i]);
-            (*bytes)[i*4+2]=TIFFGetB(raster[i]); (*bytes)[i*4+3]=TIFFGetA(raster[i]);
+        auto* rgba=reinterpret_cast<std::uint8_t*>(raster.data());
+        for(std::size_t i=0;i<pixels;++i) {
+            const uint32_t packed=raster[i];
+            rgba[i*4]=static_cast<std::uint8_t>(TIFFGetR(packed)); rgba[i*4+1]=static_cast<std::uint8_t>(TIFFGetG(packed));
+            rgba[i*4+2]=static_cast<std::uint8_t>(TIFFGetB(packed)); rgba[i*4+3]=static_cast<std::uint8_t>(TIFFGetA(packed));
         }
-        GraphicsImage image; image.storage={bytes,bytes->data()}; image.size=size;
+        auto words=std::make_shared<std::vector<uint32_t>>(std::move(raster));
+        const auto bytes=std::shared_ptr<const std::uint8_t>(words,reinterpret_cast<const std::uint8_t*>(words->data()));
+        GraphicsImage image; image.storage=bytes; image.size=size;
         image.width=static_cast<int>(width); image.height=static_cast<int>(height); image.stride=static_cast<int>(width*4U);
         image.bitsPerPixel=32; image.pixelFormat=GraphicsImagePixelFormat::RGBA32; return image;
     }
