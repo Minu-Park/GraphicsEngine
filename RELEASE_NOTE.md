@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a private continuous native ingress workload for 60 Hz Mono8 input mixed with an owned 2 GiB-plus frame, recording GUI dispatch/apply latency, exclusive pending bounds and terminal accounting without changing runtime policy.
+
 - Remove the fixed 4,194,304-sample scalar Image Surface eligibility limit. Valid supported scalar images retain full-resolution double-precision geometry, finite-only triangles and original sample/picking identities; construction remains synchronous and storage scales with the source grid.
 
 - Prepare organized range Surface geometry and color ranges off the GUI thread on the existing single derived worker shared with PointCloud. Keep the previous geometry visible, discard stale results and cancel invalidated work cooperatively. Bind exact prepared arrays to VTK on the GUI thread, reuse unchanged topology, and defer Strict completion until the derived render. Direct mesh and scalar-image Surface construction remain synchronous.

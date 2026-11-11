@@ -387,6 +387,35 @@ completion, cumulative process peak RSS, sampled CPU payload and GPU/transient
 peaks remain different measurements. No production API or private friend probe
 is added, and no blanket one-percent gate is imposed.
 
+### Continuous native ingress comparison
+
+`GraphicsEngineIngressPerfTests` is a private Release-only, non-CTest target under
+`GRAPHICSENGINE_BUILD_PERF_TESTS=ON`. Run on the native Qt platform. It submits
+immutable, fully allocated/touched 1920x1080 Mono8 frames at 60 Hz; `--mixed`
+adds a 65536x32769 Mono8 frame (2 GiB + 64 KiB) at 1 Hz to the same LatestOnly
+source. The soft pending cap is 64 MiB. Fixture allocation is outside timing.
+The large seed must complete presentation and retain a full native raster
+aliasing source storage. A final normal frame must recover through presentation.
+
+```text
+GraphicsEngineIngressPerfTests --seconds 8 --warmup 2 --out normal-1.json
+GraphicsEngineIngressPerfTests --mixed --seconds 8 --warmup 2 --out mixed-1.json
+GraphicsEngineIngressPerfTests --ceiling-gib 2 --out explicit-normal-1.json
+```
+
+Collect at least three independent processes per condition/revision, sequentially
+without concurrent builds or workloads, and external peak RSS. `--ceiling-gib 0`
+is Unlimited; an explicit 4 GiB ceiling can control mixed-input comparisons.
+Apply latency ends at the GUI payload hook, not a per-frame paint/swap. The
+5 ms precise heartbeat measures GUI event-dispatch intervals, including stalls.
+Only seed, drain and recovery use a presentation-completion boundary; LatestOnly
+may replace a large frame before it paints. Check normal/large progress, exact
+terminal accounting, zero pending bytes after drain and one pending source slot.
+The pending peak may be one exclusive large frame; retained producer fixtures
+and visible/in-flight storage are outside that ledger. This is synthetic native
+Image2D evidence, not device/file decode, Surface throughput or physical-display
+latency. The tool reports errors rather than masking failed completion.
+
 ### Native presentation comparison
 
 `GraphicsEnginePresentationPerfTests` is a private, non-CTest target under

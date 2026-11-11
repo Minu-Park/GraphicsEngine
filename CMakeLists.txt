@@ -834,6 +834,12 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
             OUTPUT_STRIP_TRAILING_WHITESPACE
             ERROR_QUIET)
     endif()
+    qt_add_executable(GraphicsEngineIngressPerfTests tests/perf/GraphicsEngineIngressPerfTests.cpp)
+    target_include_directories(GraphicsEngineIngressPerfTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(GraphicsEngineIngressPerfTests PRIVATE GraphicsEngine::GraphicsEngine Qt6::Widgets OpenMP::OpenMP_CXX)
+    target_compile_definitions(GraphicsEngineIngressPerfTests PRIVATE
+        GRAPHICSENGINE_PERF_GIT_DESCRIBE="${_graphicsengine_git_describe}"
+        GRAPHICSENGINE_PERF_BUILD_TYPE="$<CONFIG>")
     qt_add_executable(GraphicsEnginePerfTests tests/perf/GraphicsEnginePerfTests.cpp)
     qt_add_executable(GraphicsEnginePresentationPerfTests tests/perf/GraphicsEnginePresentationPerfTests.cpp)
     target_include_directories(GraphicsEnginePresentationPerfTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
