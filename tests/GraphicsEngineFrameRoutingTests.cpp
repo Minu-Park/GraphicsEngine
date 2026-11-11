@@ -356,6 +356,7 @@ private slots:
     void rejectsStandaloneMeshAnalysis();
     void nativeFloatStackKeepsIndependentPagesAndSourceValues();
     void scalarImageSurfaceKeepsPagesAndRawValues();
+    void scalarImageSurfaceAboveFormerLimitUsesSharedModePath();
     void namedImageSurfacesFollowSelectionAndFrameReplacement();
     void displayUpdatesPublishAppliedStateAndBuildOneSurface();
     void namedSurfaceDefers2DConversionAndKeepsCadence();
@@ -1253,11 +1254,11 @@ void GraphicsEngineFrameRoutingTests::modeChromeReflectsScalarCapabilityAndClear
     frame.images.front().payload = graphicsImageFromQImage(tiny);
     engine.setFrame(frame);
     checkModes(false);
-    QImage oversized(2049, 2048, QImage::Format_Grayscale8);
-    oversized.fill(1);
-    frame.images.front().payload = graphicsImageFromQImage(oversized);
+    QImage large(2049, 2048, QImage::Format_Grayscale8);
+    large.fill(1);
+    frame.images.front().payload = graphicsImageFromQImage(large);
     engine.setFrame(frame);
-    checkModes(false);
+    checkModes(true);
     engine.clearData();
     QVERIFY(button->isHidden());
 }
@@ -4591,6 +4592,47 @@ void GraphicsEngineFrameRoutingTests::namedImageSurfacesFollowSelectionAndFrameR
     engine.clearData();
     QVERIFY(!engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
     QVERIFY(!vtk->currentPolyData() || vtk->currentPolyData()->GetNumberOfPoints() == 0);
+}
+
+void GraphicsEngineFrameRoutingTests::scalarImageSurfaceAboveFormerLimitUsesSharedModePath()
+{
+    constexpr int width = 2049, height = 2048;
+    const auto count = std::size_t(width) * height;
+    auto samples = std::make_shared<std::vector<std::uint32_t>>(count, UINT32_MAX - 1);
+    samples->back() = UINT32_MAX;
+    GraphicsImage image;
+    image.storage = {samples, reinterpret_cast<const std::uint8_t*>(samples->data())};
+    image.width = width; image.height = height; image.stride = width * 4;
+    image.size = count * 4; image.pixelFormat = GraphicsImagePixelFormat::Mono32;
+    GraphicsFrame frame; frame.addImage("large.scalar", image, "Large scalar");
+    GraphicsEngine engine;
+    engine.setFrame(frame);
+    QVERIFY(engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
+    engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+    auto* widget = engine.findChild<VtkViewWidget*>(); QVERIFY(widget);
+    auto* geometry = widget->currentPolyData(); QVERIFY(geometry);
+    QCOMPARE(geometry->GetNumberOfPoints(), vtkIdType(count));
+    QCOMPARE(geometry->GetNumberOfCells(), vtkIdType(2) * (width - 1) * (height - 1));
+    double point[3]; geometry->GetPoint(vtkIdType(count - 1), point);
+    QCOMPARE(point[2], double(UINT32_MAX));
+    QCOMPARE(engine.currentFrame().images.front().payload.storage, image.storage);
+    QVERIFY(engine.currentFrame().ranges.empty());
+    if (QGuiApplication::platformName() != "offscreen") {
+        engine.resize(900, 650);
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(widget->isVisible());
+        QSignalSpy rendered(widget, &VtkViewWidget::renderFinished);
+        bool completed = false;
+        widget->whenRendered([&] { completed = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(completed, 10000);
+        QVERIFY(!rendered.empty());
+        const QString capture = qEnvironmentVariable("GRAPHICSENGINE_TEST_LARGE_SCALAR_CAPTURE");
+        if (!capture.isEmpty()) QVERIFY(engine.grab().save(capture));
+    }
+    engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
 }
 
 void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()

@@ -237,7 +237,7 @@ private slots:
         QCOMPARE(path.rangeSampleCount(), std::size_t(0));
     }
 
-    void scalarImageSurfaceUsesPaddedRowsAndRejectsUnboundedGeometry()
+    void scalarImageSurfaceUsesPaddedRowsAndRejectsInvalidStorage()
     {
         auto data = std::make_shared<std::vector<std::uint8_t>>(std::initializer_list<std::uint8_t>{1,2,99,3,4,99});
         GraphicsImage image; image.storage = {data,data->data()};
@@ -245,9 +245,55 @@ private slots:
         image.pixelFormat = GraphicsImagePixelFormat::Mono8;
         SurfaceRenderPath path; path.setScalarImage(image);
         QCOMPARE(path.polyData()->GetPointData()->GetScalars()->GetTuple1(2), 3.0);
-        image.width = 4096; image.height = 2048; image.stride = 4096; image.size = 4096U * 2048U;
-        // Eligibility must reject before reading this deliberately undersized test allocation.
+        image.width = 4096; image.height = 2048; image.stride = 4096;
+        // The declared storage length must cover the readable image layout.
+        image.size = data->size();
+        // Invalid storage must be rejected before reading its allocation.
         QVERIFY(!graphicsImageCanFormSurface(image)); path.setScalarImage(image); QVERIFY(!path.hasData());
+    }
+
+    void scalarImageSurfaceAboveFormerSampleLimit_data()
+    {
+        QTest::addColumn<GraphicsImagePixelFormat>("format");
+        QTest::newRow("uint32") << GraphicsImagePixelFormat::Mono32;
+        QTest::newRow("int32") << GraphicsImagePixelFormat::Mono32Signed;
+        QTest::newRow("float32") << GraphicsImagePixelFormat::Mono32Float;
+    }
+
+    void scalarImageSurfaceAboveFormerSampleLimit()
+    {
+        QFETCH(GraphicsImagePixelFormat, format);
+        constexpr int width = 2049, height = 2048;
+        constexpr std::size_t count = std::size_t(width) * height;
+        auto data = std::make_shared<std::vector<std::uint32_t>>(count, 0);
+        const double expected = format == GraphicsImagePixelFormat::Mono32 ? 4294967295.0
+            : format == GraphicsImagePixelFormat::Mono32Signed ? -2147483648.0 : 1.0e30F;
+        if (format == GraphicsImagePixelFormat::Mono32) data->back() = UINT32_MAX;
+        else if (format == GraphicsImagePixelFormat::Mono32Signed) {
+            const std::int32_t value = INT32_MIN;
+            std::memcpy(&data->back(), &value, sizeof(value));
+        } else {
+            const float value = 1.0e30F;
+            std::memcpy(&data->back(), &value, sizeof(value));
+        }
+        GraphicsImage image;
+        image.storage = {data, reinterpret_cast<const std::uint8_t*>(data->data())};
+        image.width = width; image.height = height; image.stride = width * 4;
+        image.size = count * 4; image.pixelFormat = format;
+        QVERIFY(graphicsImageCanFormSurface(image));
+        SurfaceRenderPath path;
+        path.setScalarImage(image);
+        QVERIFY(path.isScalarImageSurface());
+        QCOMPARE(path.rangeSampleCount(), count);
+        QCOMPARE(path.polyData()->GetNumberOfPoints(), vtkIdType(count));
+        QCOMPARE(path.polyData()->GetNumberOfCells(), vtkIdType(2) * (width - 1) * (height - 1));
+        QCOMPARE(path.rangePointId(count - 1), vtkIdType(count - 1));
+        QCOMPARE(path.rangeSampleIndex(vtkIdType(count - 1)).value(), count - 1);
+        double point[3]; path.polyData()->GetPoint(vtkIdType(count - 1), point);
+        QCOMPARE(point[0], double(width - 1)); QCOMPARE(point[1], double(height - 1));
+        QCOMPARE(point[2], expected);
+        QCOMPARE(path.polyData()->GetPointData()->GetScalars()->GetTuple1(vtkIdType(count - 1)), expected);
+        QCOMPARE(graphicsImageScalarAt(image, width - 1, height - 1), expected);
     }
 
     void finiteOccupancyChangeRebuildsTopology_data()

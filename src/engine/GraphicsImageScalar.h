@@ -24,12 +24,11 @@
         || format == GraphicsImagePixelFormat::Mono16;
 }
 
-/** @brief Bounds scalar-image geometry to four million samples (under 512 MiB). */
+/** @brief Reports readable scalar grids eligible for exact full-resolution Surface geometry. */
 [[nodiscard]] inline bool graphicsImageCanFormSurface(const GraphicsImage& image) noexcept
 {
     return graphicsImageHasScalar(image.pixelFormat) && image.isValid()
-        && image.width >= 2 && image.height >= 2
-        && static_cast<std::size_t>(image.width) * image.height <= 4U * 1024U * 1024U;
+        && image.width >= 2 && image.height >= 2;
 }
 
 /** @brief Reads the stored scalar code or float value exactly, including padded rows. */

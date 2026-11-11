@@ -548,7 +548,10 @@ Scalar Image Surface is an additional display representation owned by
 pixel-index X/Y and raw-value Z. Double points/scalars avoid uint32 precision
 loss. Grid pick maps retain source sample identity across invalid holes, and
 image tabs remain visible while the VTK surface is active. Eligibility is shared
-through `graphicsImageCanFormSurface`, with a 4,194,304-sample bound. This path
+through `graphicsImageCanFormSurface`, based on readable storage, supported scalar
+format and dimensions of at least 2x2. There is no fixed sample-count ceiling.
+Exact geometry and picking maps scale with the full grid; construction remains
+synchronous on the GUI thread, without LOD or spatial partitioning. This path
 adds no RangeFrame, physical units, presentation queue, or OpenMP region.
 
 ## Optional runtime diagnostics

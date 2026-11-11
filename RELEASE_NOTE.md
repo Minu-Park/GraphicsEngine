@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove the fixed 4,194,304-sample scalar Image Surface eligibility limit. Valid supported scalar images retain full-resolution double-precision geometry, finite-only triangles and original sample/picking identities; construction remains synchronous and storage scales with the source grid.
+
 - Prepare organized range Surface geometry and color ranges off the GUI thread on the existing single derived worker shared with PointCloud. Keep the previous geometry visible, discard stale results and cancel invalidated work cooperatively. Bind exact prepared arrays to VTK on the GUI thread, reuse unchanged topology, and defer Strict completion until the derived render. Direct mesh and scalar-image Surface construction remain synchronous.
 
 - Reduce exact Surface/PointCloud connectivity storage with 32-bit indices when representable and 64-bit indices otherwise, filling final VTK arrays without legacy mesh or duplicate cloud-index staging. Preserve all points, triangles, scalar values and picking identities. Cancel invalidated range-to-cloud CPU builds cooperatively on clear, mode/payload changes and shutdown; ordinary latest-pending admission is unchanged.
