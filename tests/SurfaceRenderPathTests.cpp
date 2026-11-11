@@ -2,6 +2,7 @@
 #include "graphics/vtk/surface/SurfaceRenderPath.h"
 #include "graphics/data/GraphicsFiniteRange.h"
 #include "graphics/vtk/VtkScalarColorMapping.h"
+#include "graphics/vtk/VtkCellStorage.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
 #include <QTest>
@@ -51,6 +52,54 @@ class SurfaceRenderPathTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void cellStorageUsesWideIndicesWhenRequired()
+    {
+        if (sizeof(vtkIdType) < 8) QSKIP("This boundary requires 64-bit VTK point IDs.");
+        const auto wide = static_cast<vtkIdType>(vtkTypeInt64{1} << 31);
+        auto cells = buildVtkCellStorage(wide + 1, 1, 3, [wide](auto* offsets, auto* connectivity) {
+            offsets[0] = 0; offsets[1] = 3;
+            connectivity[0] = 0; connectivity[1] = 1; connectivity[2] = wide;
+        });
+        QCOMPARE(cells->GetConnectivityArray()->GetDataTypeSize(), 8);
+        vtkIdType count = 0; const vtkIdType* points = nullptr;
+        cells->GetCellAtId(0, count, points);
+        QCOMPARE(count, vtkIdType(3)); QCOMPARE(points[2], wide);
+        auto compact = buildVtkCellStorage(4, 1, 3, [](auto* offsets, auto* connectivity) {
+            offsets[0] = 0; offsets[1] = 3;
+            connectivity[0] = 0; connectivity[1] = 1; connectivity[2] = 3;
+        });
+        QCOMPARE(compact->GetOffsetsArray()->GetDataTypeSize(), 4);
+        QVERIFY(!vtkCellIndicesFitInt32(4, wide));
+    }
+
+    void compactMeshAndCloudCellsKeepOriginalPointIds()
+    {
+        SurfaceMeshData mesh;
+        mesh.xyz = {0,0,1, 1,0,2, 0,1,3, 1,1,4};
+        mesh.triangles = {0,1,3, 0,3,2};
+        SurfaceRenderPath surface;
+        surface.setSurfaceMesh(mesh);
+        auto* cells = surface.polyData()->GetPolys();
+        QCOMPARE(cells->GetConnectivityArray()->GetDataTypeSize(), 4);
+        QCOMPARE(cells->GetOffsetsArray()->GetDataTypeSize(), 4);
+        for (vtkIdType cell = 0; cell < 2; ++cell) {
+            vtkIdType count = 0; const vtkIdType* points = nullptr;
+            cells->GetCellAtId(cell, count, points);
+            QCOMPARE(count, vtkIdType(3));
+            for (vtkIdType i = 0; i < 3; ++i)
+                QCOMPARE(points[i], vtkIdType(mesh.triangles[static_cast<std::size_t>(cell * 3 + i)]));
+        }
+        PointCloudData cloud; cloud.xyz = mesh.xyz;
+        PointCloudRenderPath path; path.setPointCloud(std::move(cloud));
+        auto* vertices = path.polyData()->GetVerts();
+        QCOMPARE(vertices->GetConnectivityArray()->GetDataTypeSize(), 4);
+        QCOMPARE(vertices->GetNumberOfCells(), vtkIdType(1));
+        vtkIdType count = 0; const vtkIdType* points = nullptr;
+        vertices->GetCellAtId(0, count, points);
+        QCOMPARE(count, vtkIdType(4));
+        for (vtkIdType i = 0; i < count; ++i) QCOMPARE(points[i], i);
+    }
+
     void diagnosticSpansUnionAliasesAndSeparateCapacity()
     {
         std::vector<std::uint8_t> storage(32);
@@ -217,6 +266,8 @@ private slots:
         auto* data = path.polyData();
         auto* points = data->GetPoints();
         auto* cells = data->GetPolys();
+        QCOMPARE(cells->GetOffsetsArray()->GetDataTypeSize(), 4);
+        QCOMPARE(cells->GetConnectivityArray()->GetDataTypeSize(), 4);
         auto* pointStorage = points->GetData()->GetVoidPointer(0);
         auto* offsets = cells->GetOffsetsArray()->GetVoidPointer(0);
         auto* connectivity = cells->GetConnectivityArray()->GetVoidPointer(0);

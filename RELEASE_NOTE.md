@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce exact Surface/PointCloud connectivity storage with 32-bit indices when representable and 64-bit indices otherwise, filling final VTK arrays without legacy mesh or duplicate cloud-index staging. Preserve all points, triangles, scalar values and picking identities. Cancel invalidated range-to-cloud CPU builds cooperatively on clear, mode/payload changes and shutdown; ordinary latest-pending admission is unchanged.
+
 - Convert Range2D through viewport-sized tiles on the existing serialized worker, preserving whole-source color ranges, masks, raw labels and exact full-resolution export. Read height/raw channels without full-grid float copies; cache automatic ranges per immutable source revision and cancel invalidated scans cooperatively.
 
 - Make the per-frame presentation ceiling opt-in: `hardFrameCeiling = 0` means unlimited by default. The Settings panel exposes Unlimited; an explicit nonzero ceiling must remain at or above the pending byte cap. Queue, epoch and completion policies are unchanged.

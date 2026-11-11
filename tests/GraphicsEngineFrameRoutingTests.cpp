@@ -3761,17 +3761,26 @@ void GraphicsEngineFrameRoutingTests::derivedPointCloudBuildSurvivesClearAndDest
         engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 0.0F)));
         QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::PointCloud3D, true));
         QVERIFY(engine.pointCloudBuildInFlight());
+        const auto stopped = engine.m_pointCloudBuildCancellation;
+        QVERIFY(stopped && !stopped->load());
+        engine.setFrame(rangeFrameWith(makeRangeGrid(64, 48, 1.0F)));
+        QVERIFY(engine.m_pendingPointCloudBuild.has_value());
+        QVERIFY(!stopped->load()); // Ordinary latest-pending replacement keeps the running job.
         engine.clearData();
+        QVERIFY(stopped->load());
         QTRY_VERIFY(!engine.pointCloudBuildInFlight());
         QVERIFY(engine.m_displayedPointCloudSource == nullptr);
         QCOMPARE(engine.m_longTaskDepth, 0);
     }
+    std::shared_ptr<std::atomic<bool>> stopped;
     {
         GraphicsEngine engine;
         engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 0.0F)));
         QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::PointCloud3D, true));
         QVERIFY(engine.pointCloudBuildInFlight());
+        stopped = engine.m_pointCloudBuildCancellation;
     } // Destroyed while the worker still builds.
+    QVERIFY(stopped && stopped->load());
 }
 
 void GraphicsEngineFrameRoutingTests::orderedOverloadShutdownCancelsEveryAdmittedInput()

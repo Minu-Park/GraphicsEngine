@@ -729,6 +729,26 @@ private slots:
         QCOMPARE(image.pixelColor(1, 0), QColor(0, 0, 0));
     }
 
+    void cancelledPointCloudClearsAllDerivedOutputs()
+    {
+        RangeFrame frame;
+        frame.width = 2; frame.height = 2;
+        frame.zValues = {1, 2, 3, 4};
+        std::vector<std::size_t> starts{99, 99};
+        std::atomic<bool> cancelled{true};
+        QVERIFY(!RangeFrameGeometryBuilder::buildPointCloud(frame, true, &starts, &cancelled).isValid());
+        QVERIFY(starts.empty());
+        QCOMPARE(frame.zValues, std::vector<float>({1,2,3,4}));
+        cancelled.store(false);
+        auto cloud = RangeFrameGeometryBuilder::buildPointCloud(frame, true, &starts, &cancelled);
+        QCOMPARE(cloud.xyz.size(), std::size_t(12));
+        QCOMPARE(starts, std::vector<std::size_t>({0,2,4}));
+        frame.validMask = {1,0,1,1};
+        cloud = RangeFrameGeometryBuilder::buildPointCloud(frame, true, &starts, &cancelled);
+        QCOMPARE(cloud.xyz.size(), std::size_t(9));
+        QCOMPARE(starts, std::vector<std::size_t>({0,1,3}));
+    }
+
     void rangePointCloudPreservesScalarFields()
     {
         const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(makeRangeFrame());

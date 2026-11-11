@@ -8,6 +8,7 @@
 #include "graphics/data/GraphicsData.h"
 
 #include <cstddef>
+#include <atomic>
 #include <optional>
 #include <vector>
 
@@ -23,11 +24,14 @@ public:
      * @param rowPointStarts Optional output: the first point index of each source row,
      *        with `height + 1` entries whose last entry is the point count. Cleared
      *        when no cloud is built.
+     * @param cancelled Optional caller-owned stop flag, valid for this call.
+     *        Cancellation returns an empty cloud and clears rowPointStarts.
      */
     [[nodiscard]] static PointCloudData buildPointCloud(
         const RangeFrame& frame,
         bool includeColors = true,
-        std::vector<std::size_t>* rowPointStarts = nullptr);
+        std::vector<std::size_t>* rowPointStarts = nullptr,
+        const std::atomic<bool>* cancelled = nullptr);
     /** Builds a physical XYZ triangle mesh when `RangeFrame::canDerivePointCloud()`. */
     [[nodiscard]] static std::optional<SurfaceMeshData> buildSurfaceMesh(const RangeFrame& frame);
 };

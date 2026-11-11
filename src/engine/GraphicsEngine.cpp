@@ -596,6 +596,7 @@ GraphicsEngine::~GraphicsEngine()
     // no worker call depends on the GUI event loop, so the drain below is
     // bounded by the time each call needs to observe shutdown and return.
     beginPresentationShutdown();
+    cancelPointCloudBuild();
 
     // The ingress mutex and condition variable are members; they must outlive
     // every worker call that entered before destruction began.
@@ -861,14 +862,16 @@ void GraphicsEngine::startPointCloudBuild(DerivedPointCloudRequest request)
     // Cleared only by handlePointCloudBuildFinished(): QFuture reports
     // "finished" before the queued signal reaches the GUI thread.
     m_pointCloudBuildRunning = true;
+    m_pointCloudBuildCancellation = std::make_shared<std::atomic<bool>>(false);
+    auto cancellation = m_pointCloudBuildCancellation;
     // The worker captures only the shared source grid, never the engine.
     m_pointCloudBuildWatcher.setFuture(QtConcurrent::run(
         &m_pointCloudBuildPool,
-        [request = std::move(request)]()
+        [request = std::move(request), cancellation]()
         {
             DerivedPointCloudResult result;
             result.cloud = RangeFrameGeometryBuilder::buildPointCloud(
-                *request.source, true, &result.rowPointStarts);
+                *request.source, true, &result.rowPointStarts, cancellation.get());
             result.source = request.source;
             result.generation = request.generation;
             return result;
@@ -878,6 +881,7 @@ void GraphicsEngine::startPointCloudBuild(DerivedPointCloudRequest request)
 void GraphicsEngine::handlePointCloudBuildFinished()
 {
     m_pointCloudBuildRunning = false;
+    m_pointCloudBuildCancellation.reset();
     // Move the result out: result() would copy the whole cloud on the GUI thread.
     QFuture<DerivedPointCloudResult> future = m_pointCloudBuildWatcher.future();
     DerivedPointCloudResult result = future.isValid() && future.resultCount() > 0
@@ -936,8 +940,10 @@ void GraphicsEngine::handlePointCloudBuildFinished()
 
 void GraphicsEngine::cancelPointCloudBuild()
 {
-    // A running job cannot be interrupted; its result becomes stale and is
-    // dropped by handlePointCloudBuildFinished().
+    // Cancel only existing invalidation paths, preserving normal latest-pending
+    // behavior. The worker observes this without accessing the engine or VTK.
+    if (m_pointCloudBuildCancellation)
+        m_pointCloudBuildCancellation->store(true, std::memory_order_relaxed);
     ++m_pointCloudBuildGeneration;
     if (m_pendingPointCloudBuild)
         qInfo() << "[GraphicsEngine] outcome=cancelled stage=derived-point-cloud reason=clear-mode-change-or-shutdown generation="

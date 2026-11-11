@@ -36,14 +36,15 @@ namespace
 PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
     const RangeFrame& frame,
     const bool includeColors,
-    std::vector<std::size_t>* const rowPointStarts)
+    std::vector<std::size_t>* const rowPointStarts,
+    const std::atomic<bool>* const cancelled)
 {
     PointCloudData cloud;
     if (rowPointStarts != nullptr)
     {
         rowPointStarts->clear();
     }
-    if (!frame.canDerivePointCloud())
+    if ((cancelled && cancelled->load(std::memory_order_relaxed)) || !frame.canDerivePointCloud())
     {
         return cloud;
     }
@@ -61,10 +62,12 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
     GRAPHICSENGINE_OMP_PARALLEL_FOR
     for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
     {
+        if (cancelled && cancelled->load(std::memory_order_relaxed)) continue;
         const auto y = static_cast<std::size_t>(ySigned);
         std::size_t rowCount = 0U;
         for (std::size_t x = 0; x < width; ++x)
         {
+            if ((x & 4095U) == 0U && cancelled && cancelled->load(std::memory_order_relaxed)) break;
             const std::size_t index = y * width + x;
             if (!isRenderablePoint(frame, index, static_cast<int>(x), static_cast<int>(y)))
             {
@@ -77,6 +80,7 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
         rowValidCounts[y] = rowCount;
     }
 
+    if (cancelled && cancelled->load(std::memory_order_relaxed)) return {};
     for (std::size_t y = 0; y < height; ++y)
     {
         validPointCount += rowValidCounts[y];
@@ -97,6 +101,10 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
         }
     }
 
+    if (cancelled && cancelled->load(std::memory_order_relaxed)) {
+        if (rowPointStarts) rowPointStarts->clear();
+        return {};
+    }
     cloud.xyz.resize(validPointCount * 3U);
     if (hasRgb)
     {
@@ -128,9 +136,11 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
         GRAPHICSENGINE_OMP_PARALLEL_FOR
         for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
         {
+            if (cancelled && cancelled->load(std::memory_order_relaxed)) continue;
             const auto y = static_cast<std::size_t>(ySigned);
             for (std::size_t x = 0; x < width; ++x)
             {
+                if ((x & 4095U) == 0U && cancelled && cancelled->load(std::memory_order_relaxed)) break;
                 const std::size_t index = y * width + x;
                 const std::size_t tupleOffset = index * 3U;
                 cloud.xyz[tupleOffset] = frame.physicalXAt(index, static_cast<int>(x));
@@ -149,6 +159,10 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
             }
         }
 
+        if (cancelled && cancelled->load(std::memory_order_relaxed)) {
+            if (rowPointStarts) rowPointStarts->clear();
+            return {};
+        }
         return cloud;
     }
 
@@ -163,10 +177,12 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
     GRAPHICSENGINE_OMP_PARALLEL_FOR
     for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
     {
+        if (cancelled && cancelled->load(std::memory_order_relaxed)) continue;
         const auto y = static_cast<std::size_t>(ySigned);
         std::size_t out = rowOffsets[y];
         for (std::size_t x = 0; x < width; ++x)
         {
+            if ((x & 4095U) == 0U && cancelled && cancelled->load(std::memory_order_relaxed)) break;
             const std::size_t index = y * width + x;
             if (!isRenderablePoint(frame, index, static_cast<int>(x), static_cast<int>(y)))
             {
@@ -192,6 +208,10 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
         }
     }
 
+    if (cancelled && cancelled->load(std::memory_order_relaxed)) {
+        if (rowPointStarts) rowPointStarts->clear();
+        return {};
+    }
     return cloud;
 }
 

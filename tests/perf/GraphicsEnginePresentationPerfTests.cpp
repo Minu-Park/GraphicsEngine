@@ -20,6 +20,8 @@
 #include <QVTKOpenGLNativeWidget.h>
 #include <vtkCallbackCommand.h>
 #include <vtkDataArray.h>
+#include <vtkAOSDataArrayTemplate.h>
+#include <vtkCellArray.h>
 #include <vtkCommand.h>
 #include <vtkGenericOpenGLRenderWindow.h>
 #include <vtkOpenGLRenderWindow.h>
@@ -155,7 +157,7 @@ QJsonObject summary(std::vector<double> samples)
         {"p50Ms", percentile(.5)}, {"p95Ms", percentile(.95)}, {"p99Ms", percentile(.99)}};
 }
 
-/** @brief Hashes CPU output coordinates/scalars once outside the timed interval. */
+/** @brief Hashes exact geometry once outside timing, independently of cell index width. */
 QString outputHash(vtkPolyData* data)
 {
     std::uint64_t hash = 1469598103934665603ULL;
@@ -169,6 +171,27 @@ QString outputHash(vtkPolyData* data)
     add(&points, sizeof(points)); add(&cells, sizeof(cells));
     for (auto* array : {data->GetPoints()->GetData(), data->GetPointData()->GetScalars()})
         if (array) add(array->GetVoidPointer(0), std::size_t(array->GetNumberOfValues()) * array->GetDataTypeSize());
+    for (auto* cellArray : {data->GetVerts(), data->GetLines(), data->GetPolys(), data->GetStrips()})
+    {
+        const vtkTypeInt64 count = cellArray ? cellArray->GetNumberOfCells() : 0;
+        add(&count, sizeof(count));
+        if (count == 0) continue;
+        for (auto* array : {cellArray->GetOffsetsArray(), cellArray->GetConnectivityArray()})
+        {
+            const vtkTypeInt64 values = array->GetNumberOfValues();
+            add(&values, sizeof(values));
+            const auto hashValues = [&](auto* typed) {
+                const auto* buffer = typed->GetPointer(0);
+                for (vtkTypeInt64 i = 0; i < values; ++i) {
+                    const vtkTypeInt64 value = buffer[i];
+                    add(&value, sizeof(value));
+                }
+            };
+            if (auto* narrow = vtkAOSDataArrayTemplate<vtkTypeInt32>::SafeDownCast(array)) hashValues(narrow);
+            else if (auto* wide = vtkAOSDataArrayTemplate<vtkTypeInt64>::SafeDownCast(array)) hashValues(wide);
+            else return {}; // An unsupported observer is not geometry equivalence evidence.
+        }
+    }
     return QString::number(hash, 16);
 }
 
@@ -328,6 +351,7 @@ int main(int argc, char** argv)
     parser.addOption({"warmup", "Warmup samples before each run.", "n", "5"});
     parser.addOption({"width", "Source width.", "n", "4000"});
     parser.addOption({"height", "Source height.", "n", "3000"});
+    parser.addOption({"filter", "Run workload names containing this text.", "text"});
     parser.process(application);
     QJsonObject graphics;
     QJsonArray records, errors;
@@ -336,15 +360,18 @@ int main(int argc, char** argv)
     const int width = parser.value("width").toInt(), height = parser.value("height").toInt();
     const int iterations = parser.value("iterations").toInt(), runs = parser.value("runs").toInt();
     const int warmup = parser.value("warmup").toInt();
+    const QString filter = parser.value("filter");
     if (width < 2 || height < 2 || iterations < 1 || runs < 1 || warmup < 0)
         errors.append("Invalid dimensions or sample counts");
     for (const QString& name : {"W1.range.stable", "W1.range.changing", "W2.range-pointcloud",
                                "direct-pointcloud", "direct-mesh"})
     {
         if (!errors.empty()) break;
+        if (!filter.isEmpty() && !name.contains(filter)) continue;
         QString error;
         if (!workload(records, graphics, name, width, height, warmup, iterations, runs, native, error)) errors.append(error);
     }
+    if (records.isEmpty() && errors.isEmpty()) errors.append("No workload selected");
     const QJsonObject meta{{"gitDescribe", GRAPHICSENGINE_PERF_GIT_DESCRIBE}, {"qt", qVersion()},
         {"buildType", GRAPHICSENGINE_PERF_BUILD_TYPE},
         {"vtk", vtkVersion::GetVTKVersion()}, {"os", QSysInfo::prettyProductName()},

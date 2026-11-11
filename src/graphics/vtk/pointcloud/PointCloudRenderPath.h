@@ -57,7 +57,6 @@ private:
     std::vector<std::uint8_t> m_rgb;
     std::vector<ScalarField> m_scalarFields;
     std::vector<float> m_heightScalars;
-    std::vector<vtkIdType> m_vertexIds;
     std::size_t m_pointCount = 0;
     std::size_t m_boundPointCount = 0;
     bool m_boundHasRgb = false;

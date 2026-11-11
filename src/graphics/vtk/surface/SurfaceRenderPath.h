@@ -16,7 +16,6 @@ class vtkActor;
 class vtkCellArray;
 class vtkDataArray;
 class vtkFloatArray;
-class vtkIdTypeArray;
 class vtkLookupTable;
 class vtkPolyData;
 class vtkPolyDataMapper;
@@ -121,7 +120,6 @@ private:
     std::vector<float> m_rangeIntensityScalars;
     std::vector<float> m_rangeConfidenceScalars;
     std::vector<std::uint8_t> m_rangeRgb;
-    std::vector<vtkIdType> m_meshTriangleCells;
     int m_cacheWidth = 0;
     int m_cacheHeight = 0;
     bool m_cacheUsesExplicitCoordinates = false;

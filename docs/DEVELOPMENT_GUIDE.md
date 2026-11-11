@@ -387,7 +387,16 @@ is added, and no blanket one-percent gate is imposed.
 `GRAPHICSENGINE_BUILD_PERF_TESTS=ON`. Build Release. It measures stable/changing
 organized surfaces, range-derived clouds and direct cloud/mesh engine paths.
 W2 also records standalone CPU build/apply, which are not additive with engine
-end-to-end time. Debug is off and caller fixture copies are outside timing.
+end-to-end time. Use `--filter W1.range.stable`, `--filter W2.range-pointcloud`
+or `--filter direct-mesh` to isolate a workload in its own process. A filter that
+selects nothing fails. Output hashes cover coordinates, active scalars and exact
+cell topology; cell indices are canonicalized to signed 64-bit values so storage
+width changes can be compared. Compare hashes by workload and stage: standalone
+W2 and engine output can have different active scalars. Record process peak RSS
+externally (for example `/usr/bin/time -l` on macOS); it includes the fixture,
+Qt/VTK and resident driver allocations and is distinct from retained payload
+bytes or total GPU memory. Debug is off and caller fixture copies are outside
+timing.
 
 For each side collect three independent reports, with three runs per stage,
 five warmups and 30 measured iterations (the defaults), on the same commit:

@@ -3,6 +3,7 @@
 
 #include "graphics/vtk/VtkScalarColorMapping.h"
 #include "graphics/vtk/VtkHeightScalars.h"
+#include "graphics/vtk/VtkCellStorage.h"
 
 #include <vtkActor.h>
 #include <vtkCellArray.h>
@@ -67,7 +68,6 @@ void PointCloudRenderPath::clear()
     m_rgb.clear();
     m_scalarFields.clear();
     m_heightScalars.clear();
-    m_vertexIds.clear();
     m_pointCount = 0;
     m_boundPointCount = 0;
     m_boundHasRgb = false;
@@ -202,19 +202,16 @@ void PointCloudRenderPath::bindOwnedArrays(const std::size_t pointCount, const b
 
 void PointCloudRenderPath::rebuildVertexCells(const std::size_t pointCount)
 {
-    m_vertices = vtkSmartPointer<vtkCellArray>::New();
-    m_vertexIds.resize(pointCount);
-    std::iota(m_vertexIds.begin(), m_vertexIds.end(), vtkIdType{0});
-
-    const auto vtkPointCount = static_cast<vtkIdType>(pointCount);
-    if (vtkPointCount <= 0)
+    const auto count = static_cast<vtkIdType>(pointCount);
+    m_vertices = buildVtkCellStorage(count, count > 0 ? 1 : 0, count,
+        [count](auto* offsets, auto* connectivity)
     {
-        m_vertices->AllocateExact(0, 0);
-        return;
-    }
-
-    m_vertices->AllocateExact(1, vtkPointCount);
-    m_vertices->InsertNextCell(vtkPointCount, m_vertexIds.data());
+        offsets[0] = 0;
+        if (count > 0) {
+            offsets[1] = count;
+            std::iota(connectivity, connectivity + count, vtkIdType{0});
+        }
+    });
 }
 
 void PointCloudRenderPath::refreshColorMapping()
@@ -376,7 +373,6 @@ void PointCloudRenderPath::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& bu
     GraphicsDiagnosticBuffers::addVector(buffers.spans, m_xyz, true);
     GraphicsDiagnosticBuffers::addVector(buffers.spans, m_rgb, true);
     GraphicsDiagnosticBuffers::addVector(buffers.spans, m_heightScalars, true);
-    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_vertexIds, true);
     for (const ScalarField& field : m_scalarFields) GraphicsDiagnosticBuffers::addVector(buffers.spans, field.values, true);
     GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_coordinates);
     GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_colors);

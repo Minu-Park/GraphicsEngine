@@ -4,13 +4,13 @@
 
 #include "graphics/vtk/VtkScalarColorMapping.h"
 #include "graphics/vtk/VtkHeightScalars.h"
+#include "graphics/vtk/VtkCellStorage.h"
 
 #include <vtkActor.h>
 #include <vtkCellArray.h>
 #include <vtkDataArray.h>
 #include <vtkFloatArray.h>
 #include <vtkDoubleArray.h>
-#include <vtkIdTypeArray.h>
 #include <vtkLookupTable.h>
 #include <vtkPointData.h>
 #include <vtkPoints.h>
@@ -149,48 +149,44 @@ void SurfaceRenderPath::rebuildRangeTopology(const RangeFrame& frame,
     }
     const vtkIdType cellCount = rowCellStart.back();
 
-    auto offsets = vtkSmartPointer<vtkIdTypeArray>::New();
-    offsets->SetNumberOfValues(cellCount + 1);
-    auto connectivity = vtkSmartPointer<vtkIdTypeArray>::New();
-    connectivity->SetNumberOfValues(cellCount * 3);
-    vtkIdType* const offsetData = offsets->GetPointer(0);
-    vtkIdType* const connectivityData = cellCount > 0 ? connectivity->GetPointer(0) : nullptr;
-#pragma omp parallel for schedule(static) if(parallel)
-    for (int y = 0; y < cellRows; ++y)
+    m_triangles = buildVtkCellStorage(pointCount, cellCount, cellCount * 3,
+        [&](auto* offsetData, auto* connectivityData)
     {
-        const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
-        const std::size_t nextRowOffset = rowOffset + static_cast<std::size_t>(width);
-        vtkIdType cell = rowCellStart[static_cast<std::size_t>(y)];
-        const auto emit = [&](const vtkIdType a, const vtkIdType b, const vtkIdType c)
+#pragma omp parallel for schedule(static) if(parallel)
+        for (int y = 0; y < cellRows; ++y)
         {
-            offsetData[cell] = cell * 3;
-            vtkIdType* const triangle = connectivityData + cell * 3;
-            triangle[0] = a;
-            triangle[1] = b;
-            triangle[2] = c;
-            ++cell;
-        };
-        for (int x = 0; x + 1 < width; ++x)
-        {
-            const std::size_t i00 = rowOffset + static_cast<std::size_t>(x);
-            const std::size_t i01 = nextRowOffset + static_cast<std::size_t>(x);
-            const vtkIdType p00 = pointIds[i00];
-            const vtkIdType p10 = pointIds[i00 + 1U];
-            const vtkIdType p01 = pointIds[i01];
-            const vtkIdType p11 = pointIds[i01 + 1U];
-            if (p00 >= 0 && p10 >= 0 && p11 >= 0)
+            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
+            const std::size_t nextRowOffset = rowOffset + static_cast<std::size_t>(width);
+            vtkIdType cell = rowCellStart[static_cast<std::size_t>(y)];
+            const auto emit = [&](const vtkIdType a, const vtkIdType b, const vtkIdType c)
             {
-                emit(p00, p10, p11);
-            }
-            if (p00 >= 0 && p11 >= 0 && p01 >= 0)
+                offsetData[cell] = cell * 3;
+                auto* const triangle = connectivityData + cell * 3;
+                triangle[0] = a;
+                triangle[1] = b;
+                triangle[2] = c;
+                ++cell;
+            };
+            for (int x = 0; x + 1 < width; ++x)
             {
-                emit(p00, p11, p01);
+                const std::size_t i00 = rowOffset + static_cast<std::size_t>(x);
+                const std::size_t i01 = nextRowOffset + static_cast<std::size_t>(x);
+                const vtkIdType p00 = pointIds[i00];
+                const vtkIdType p10 = pointIds[i00 + 1U];
+                const vtkIdType p01 = pointIds[i01];
+                const vtkIdType p11 = pointIds[i01 + 1U];
+                if (p00 >= 0 && p10 >= 0 && p11 >= 0)
+                {
+                    emit(p00, p10, p11);
+                }
+                if (p00 >= 0 && p11 >= 0 && p01 >= 0)
+                {
+                    emit(p00, p11, p01);
+                }
             }
         }
-    }
-    offsetData[cellCount] = cellCount * 3;
-    m_triangles = vtkSmartPointer<vtkCellArray>::New();
-    m_triangles->SetData(offsets, connectivity);
+        offsetData[cellCount] = cellCount * 3;
+    });
 }
 
 SurfaceRenderPath::SurfaceRenderPath()
@@ -255,7 +251,7 @@ void SurfaceRenderPath::setRenderOptions(const SurfaceRenderOptions& options)
 
 void SurfaceRenderPath::setRangeFrame(const RangeFrame& frame)
 {
-    if (m_scalarImageBacked || !m_meshXyz.empty() || !m_meshTriangleCells.empty())
+    if (m_scalarImageBacked || !m_meshXyz.empty())
     {
         resetOwnedData();
     }
@@ -423,21 +419,19 @@ void SurfaceRenderPath::setScalarImage(const GraphicsImage& image)
     };
     vtkIdType triangleCount = 0;
     visitTriangles([&](vtkIdType, vtkIdType, vtkIdType) { ++triangleCount; });
-    auto offsets = vtkSmartPointer<vtkIdTypeArray>::New();
-    auto connectivity = vtkSmartPointer<vtkIdTypeArray>::New();
-    offsets->SetNumberOfValues(triangleCount + 1);
-    connectivity->SetNumberOfValues(triangleCount * 3);
-    vtkIdType triangle = 0;
-    visitTriangles([&](vtkIdType a, vtkIdType b, vtkIdType c) {
-        offsets->SetValue(triangle, triangle * 3);
-        connectivity->SetValue(triangle * 3, a);
-        connectivity->SetValue(triangle * 3 + 1, b);
-        connectivity->SetValue(triangle * 3 + 2, c);
-        ++triangle;
+    auto cells = buildVtkCellStorage(static_cast<vtkIdType>(sampleIndices.size()),
+        triangleCount, triangleCount * 3, [&](auto* offsets, auto* connectivity)
+    {
+        vtkIdType triangle = 0;
+        visitTriangles([&](vtkIdType a, vtkIdType b, vtkIdType c) {
+            offsets[triangle] = triangle * 3;
+            connectivity[triangle * 3] = a;
+            connectivity[triangle * 3 + 1] = b;
+            connectivity[triangle * 3 + 2] = c;
+            ++triangle;
+        });
+        offsets[triangleCount] = triangleCount * 3;
     });
-    offsets->SetValue(triangleCount, triangleCount * 3);
-    auto cells = vtkSmartPointer<vtkCellArray>::New();
-    cells->SetData(offsets, connectivity);
     auto data = vtkSmartPointer<vtkPolyData>::New();
     data->SetPoints(points);
     data->SetPolys(cells);
@@ -575,7 +569,7 @@ void SurfaceRenderPath::refreshColorMapping()
         return;
     }
 
-    if (!m_meshXyz.empty() || !m_meshTriangleCells.empty())
+    if (!m_meshXyz.empty())
     {
         applyMeshColorMapping(m_meshXyz.size() / 3U);
         return;
@@ -895,7 +889,6 @@ void SurfaceRenderPath::clearMeshBuffers()
     m_meshHeightScalars.clear();
     m_meshRgb.clear();
     m_meshScalarFields.clear();
-    m_meshTriangleCells.clear();
 }
 
 void SurfaceRenderPath::clearRangeBuffers()
@@ -929,21 +922,17 @@ void SurfaceRenderPath::setSurfaceMeshBuffers(std::vector<float>&& xyz,
     m_points = vtkSmartPointer<vtkPoints>::New();
     m_points->SetData(coordinates);
 
-    m_meshTriangleCells.resize(triangleCount * 4U);
-    for (std::size_t triangleIndex = 0; triangleIndex < triangleCount; ++triangleIndex)
+    m_triangles = buildVtkCellStorage(static_cast<vtkIdType>(pointCount),
+        static_cast<vtkIdType>(triangleCount), static_cast<vtkIdType>(triangles.size()),
+        [&](auto* offsets, auto* connectivity)
     {
-        const std::size_t sourceOffset = triangleIndex * 3U;
-        const std::size_t targetOffset = triangleIndex * 4U;
-        m_meshTriangleCells[targetOffset] = 3;
-        m_meshTriangleCells[targetOffset + 1U] = static_cast<vtkIdType>(triangles[sourceOffset]);
-        m_meshTriangleCells[targetOffset + 2U] = static_cast<vtkIdType>(triangles[sourceOffset + 1U]);
-        m_meshTriangleCells[targetOffset + 3U] = static_cast<vtkIdType>(triangles[sourceOffset + 2U]);
-    }
-
-    auto cellArray = vtkSmartPointer<vtkIdTypeArray>::New();
-    cellArray->SetArray(m_meshTriangleCells.data(), static_cast<vtkIdType>(m_meshTriangleCells.size()), 1);
-    m_triangles = vtkSmartPointer<vtkCellArray>::New();
-    m_triangles->ImportLegacyFormat(cellArray);
+        for (std::size_t triangle = 0; triangle < triangleCount; ++triangle) {
+            offsets[triangle] = triangle * 3U;
+            for (std::size_t component = 0; component < 3U; ++component)
+                connectivity[triangle * 3U + component] = triangles[triangle * 3U + component];
+        }
+        offsets[triangleCount] = triangleCount * 3U;
+    });
 
     m_data = vtkSmartPointer<vtkPolyData>::New();
     m_data->SetPoints(m_points);
@@ -967,7 +956,6 @@ void SurfaceRenderPath::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffe
     GraphicsDiagnosticBuffers::addVector(buffers.spans, m_rangeIntensityScalars, true);
     GraphicsDiagnosticBuffers::addVector(buffers.spans, m_rangeConfidenceScalars, true);
     GraphicsDiagnosticBuffers::addVector(buffers.spans, m_rangeRgb, true);
-    GraphicsDiagnosticBuffers::addVector(buffers.spans, m_meshTriangleCells, true);
     for (const ScalarField& field : m_meshScalarFields) GraphicsDiagnosticBuffers::addVector(buffers.spans, field.values, true);
     GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_scalars);
     GraphicsDiagnosticBuffers::addDataArray(buffers.spans, m_mappingScalars);

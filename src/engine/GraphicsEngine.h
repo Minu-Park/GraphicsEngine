@@ -811,6 +811,7 @@ private:
     bool m_pointCloudBuildTaskActive = false;
     /** True from dispatch until the finished handler runs on the GUI thread. */
     bool m_pointCloudBuildRunning = false;
+    std::shared_ptr<std::atomic<bool>> m_pointCloudBuildCancellation;
     // Declared last among build members: destroyed first, so no finished
     // signal reaches the engine; the pool destructor then waits for the job.
     QThreadPool m_pointCloudBuildPool;
