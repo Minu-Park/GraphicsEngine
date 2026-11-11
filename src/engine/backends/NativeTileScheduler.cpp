@@ -2,6 +2,7 @@
 
 #include "engine/backends/NativeImageConversion.h"
 #include "engine/backends/ImageHoverSampler.h"
+#include "engine/backends/ImageDisplayTransform.h"
 #include "engine/color/ColorLayerCatalog.h"
 
 #include <QObject>
@@ -32,10 +33,12 @@ constexpr int kNativeTileOpenMpThreadLimit = 0;
 NativeTileScheduler::NativeTileScheduler(QObject* context,
                                          AcceptTile accept,
                                          std::function<void()> shown,
-                                         std::function<void()> idle)
+                                         std::function<void()> idle,
+                                         std::function<void(const RangeImageDisplayOptions&)> rangeMapped)
     : m_accept(std::move(accept))
     , m_shown(std::move(shown))
     , m_idle(std::move(idle))
+    , m_rangeMapped(std::move(rangeMapped))
 {
     m_pool.setMaxThreadCount(kNativeTileConcurrentJobs);
     QObject::connect(&m_watcher, &QFutureWatcher<Result>::finished, context, [this]()
@@ -44,10 +47,19 @@ NativeTileScheduler::NativeTileScheduler(QObject* context,
     });
 }
 
+NativeTileScheduler::~NativeTileScheduler()
+{
+    if (m_activeCancellation) m_activeCancellation->store(true, std::memory_order_relaxed);
+}
+
 bool NativeTileScheduler::covers(const Job& job, const Job& candidate, const QRect& visibleRect)
 {
     return job.generation == candidate.generation
         && job.request.sourceSerial == candidate.request.sourceSerial
+        && job.request.rangeChannel == candidate.request.rangeChannel
+        && job.request.rangeEpoch == candidate.request.rangeEpoch
+        && job.request.rangeOptions == candidate.request.rangeOptions
+        && job.request.lengthUnit == candidate.request.lengthUnit
         && ColorLayerCatalog::sameView(job.request.colorView, candidate.request.colorView)
         && job.request.monoSourceBits == candidate.request.monoSourceBits
         && job.request.capturePixelValues == candidate.request.capturePixelValues
@@ -77,6 +89,7 @@ void NativeTileScheduler::request(Request request, const QRect& visibleRect, con
 
 void NativeTileScheduler::invalidate()
 {
+    if (m_activeCancellation) m_activeCancellation->store(true, std::memory_order_relaxed);
     ++m_generation;
     m_pending.reset();
 }
@@ -130,11 +143,31 @@ void NativeTileScheduler::start(Job job)
     m_active = true;
     // The worker converts its own copy of the request and never touches this object.
     auto diagnostics = m_diagnostics;
-    m_watcher.setFuture(QtConcurrent::run(&m_pool, [job = std::move(job), diagnostics]() mutable
+    auto rangeState = m_rangeState;
+    m_activeCancellation = std::make_shared<std::atomic<bool>>(false);
+    auto cancellation = m_activeCancellation;
+    m_watcher.setFuture(QtConcurrent::run(&m_pool, [job = std::move(job), diagnostics, rangeState, cancellation]() mutable
     {
         Result result;
         const auto conversionStarted = std::chrono::steady_clock::now();
-        result.image = NativeImageConversion::convertNativeTile(
+        if (job.request.rangeSource)
+        {
+            result.convertedRange = true;
+            if (rangeState->epoch != job.request.rangeEpoch)
+            {
+                rangeState->converter.resetPinnedRange();
+                rangeState->epoch = job.request.rangeEpoch;
+            }
+            result.image = rangeState->converter.convert(*job.request.rangeSource,
+                job.request.rangeChannel, job.request.rangeOptions, job.request.sourceRect,
+                job.request.presentationSize, job.request.sourceSerial, cancellation.get());
+            result.rangeOptions = rangeState->converter.resolvedOptions();
+            ImageDisplayTransform transform;
+            transform.setSourceImage(result.image);
+            transform.setView(job.request.colorView);
+            result.image = transform.displayImage();
+        }
+        else result.image = NativeImageConversion::convertNativeTile(
             job.request.source,
             job.request.sourceRect,
             job.request.presentationSize,
@@ -157,7 +190,10 @@ void NativeTileScheduler::start(Job job)
             values.reserve(rect.width() * rect.height());
             for (int y = rect.top(); y <= rect.bottom(); ++y)
                 for (int x = rect.left(); x <= rect.right(); ++x)
-                    values.push_back(ImageHoverSampler::nativePixelValueText(job.request.source, QPoint(x, y)));
+                    values.push_back(job.request.rangeSource
+                        ? ImageHoverSampler::rangePixelValueText(job.request.rangeSource.get(),
+                            job.request.rangeChannel, job.request.lengthUnit, QPoint(x, y))
+                        : ImageHoverSampler::nativePixelValueText(job.request.source, QPoint(x, y)));
             result.pixelValues = [rect, values = std::move(values)](const QPoint& pixel)
             {
                 return rect.contains(pixel)
@@ -167,6 +203,7 @@ void NativeTileScheduler::start(Job job)
         }
         // The result keeps no reference to the source frame's storage.
         job.request.source = {};
+        job.request.rangeSource.reset();
         result.job = std::move(job);
         return result;
     }));
@@ -175,6 +212,10 @@ void NativeTileScheduler::start(Job job)
 void NativeTileScheduler::handleFinished()
 {
     Result result = m_watcher.result();
+    // FirstFrame observation belongs to the source, even if a pan has made
+    // this tile too small to show. Export must keep the same observed range.
+    if (result.convertedRange && result.job.generation == m_generation && !result.image.isNull() && m_rangeMapped)
+        m_rangeMapped(result.rangeOptions);
     if (result.job.generation == m_generation
         && !result.image.isNull()
         && m_accept(result.image, result.job.request.sourceRect, std::move(result.pixelValues)))

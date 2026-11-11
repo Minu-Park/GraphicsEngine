@@ -1,6 +1,7 @@
 #include "RangeFrameImageConverter.h"
 
 #include <QSize>
+#include <omp.h>
 
 #include <algorithm>
 #include <cmath>
@@ -131,12 +132,27 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     return frame.rgb.size() == pixelCount * 3U;
 }
 
+/** Reads the mapped scalar without materializing a source-sized float plane. */
+struct ScalarSamples
+{
+    const RangeFrame* frame = nullptr;
+    const std::vector<float>* values = nullptr;
+    const std::vector<std::uint16_t>* raw = nullptr;
+    bool height = false;
+
+    float at(const std::size_t index) const noexcept
+    {
+        if (height) return static_cast<float>(frame->physicalZAt(index, GraphicsLengthUnit::Millimeter));
+        return values != nullptr ? (*values)[index] : static_cast<float>((*raw)[index]);
+    }
+};
+
 /**
- * Finite min/max over valid samples of a width x height grid. Rows are scanned
- * in parallel into per-row partials and combined serially, which avoids
+ * Finite min/max over valid samples of a width x height grid. Contiguous row partitions are scanned
+ * in parallel into per-worker partials and combined serially, which avoids
  * OpenMP min/max reductions (not available in MSVC's OpenMP 2.0).
  */
-[[nodiscard]] bool hasFiniteRange(const std::vector<float>& values,
+[[nodiscard]] bool hasFiniteRange(const ScalarSamples& values,
                                   const std::vector<std::uint8_t>* validMask,
                                   const int width,
                                   const int height,
@@ -144,47 +160,51 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
                                   std::vector<float>& rowMax,
                                   std::vector<std::uint8_t>& rowFound,
                                   double& outMin,
-                                  double& outMax)
+                                  double& outMax,
+                                  const std::atomic<bool>* cancelled)
 {
     outMin = std::numeric_limits<double>::max();
     outMax = std::numeric_limits<double>::lowest();
-    if (width <= 0 || height <= 0
-        || values.size() < static_cast<std::size_t>(width) * static_cast<std::size_t>(height))
+    if (width <= 0 || height <= 0)
     {
         return false;
     }
 
     const bool hasValidMask = validMask != nullptr && !validMask->empty();
-    // Every row writes its entry below, so resizing reused scratch is enough.
-    rowMin.resize(static_cast<std::size_t>(height));
-    rowMax.resize(static_cast<std::size_t>(height));
-    rowFound.resize(static_cast<std::size_t>(height));
-#pragma omp parallel for schedule(static) if(shouldParallelizeRows(width, height))
-    for (int y = 0; y < height; ++y)
+    // One contiguous partition per existing runtime worker bounds scratch by
+    // thread count rather than source height, including very tall narrow grids.
+    const int partitions = shouldParallelizeRows(width, height)
+        ? std::min(height, omp_get_max_threads()) : 1;
+    rowMin.resize(static_cast<std::size_t>(partitions));
+    rowMax.resize(static_cast<std::size_t>(partitions));
+    rowFound.resize(static_cast<std::size_t>(partitions));
+#pragma omp parallel for schedule(static) if(partitions > 1)
+    for (int partition = 0; partition < partitions; ++partition)
     {
-        const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
         float minimum = std::numeric_limits<float>::max();
         float maximum = std::numeric_limits<float>::lowest();
         bool found = false;
-        for (int x = 0; x < width; ++x)
+        const int firstRow = static_cast<int>(static_cast<std::int64_t>(height) * partition / partitions);
+        const int lastRow = static_cast<int>(static_cast<std::int64_t>(height) * (partition + 1) / partitions);
+        for (int y = firstRow; y < lastRow; ++y)
         {
-            const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-            if (hasValidMask && (index >= validMask->size() || (*validMask)[index] == 0U))
+            if (cancelled && cancelled->load(std::memory_order_relaxed)) break;
+            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
+            for (int x = 0; x < width; ++x)
             {
-                continue;
+                if ((x & 4095) == 0 && cancelled && cancelled->load(std::memory_order_relaxed)) break;
+                const std::size_t index = rowOffset + static_cast<std::size_t>(x);
+                if (hasValidMask && (index >= validMask->size() || (*validMask)[index] == 0U)) continue;
+                const float value = values.at(index);
+                if (!std::isfinite(value)) continue;
+                minimum = std::min(minimum, value);
+                maximum = std::max(maximum, value);
+                found = true;
             }
-            const float value = values[index];
-            if (!std::isfinite(value))
-            {
-                continue;
-            }
-            minimum = std::min(minimum, value);
-            maximum = std::max(maximum, value);
-            found = true;
         }
-        rowMin[static_cast<std::size_t>(y)] = minimum;
-        rowMax[static_cast<std::size_t>(y)] = maximum;
-        rowFound[static_cast<std::size_t>(y)] = found ? 1U : 0U;
+        rowMin[static_cast<std::size_t>(partition)] = minimum;
+        rowMax[static_cast<std::size_t>(partition)] = maximum;
+        rowFound[static_cast<std::size_t>(partition)] = found ? 1U : 0U;
     }
 
     bool foundValue = false;
@@ -289,9 +309,12 @@ using RgbBytes = std::array<uchar, 3>;
 
 QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
                                          const RangeFrameChannel channel,
-                                         const RangeImageDisplayOptions& displayOpts)
+                                         const RangeImageDisplayOptions& displayOpts,
+                                         const QRect& requestedRect, const QSize& requestedSize,
+                                         const std::uint64_t sourceRevision,
+                                         const std::atomic<bool>* cancelled)
 {
-    if (!frame.isValid())
+    if ((cancelled && cancelled->load(std::memory_order_relaxed)) || !frame.isValid())
     {
         return {};
     }
@@ -305,49 +328,44 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     }
     m_pinnedRangeKey = rangeKey;
     const std::vector<float>* selectedValues = scalarValuesForOptions(frame, channel, displayOpts);
-    std::vector<float> rawScalarFallback;
-    if ((selectedValues == nullptr || selectedValues->size() != pixelCount)
-        && displayOpts.scalarSource != ScalarFieldSource::Height)
-    {
-        if (const auto* rawValues = rawValuesForOptions(frame, channel, displayOpts);
-            rawValues != nullptr && rawValues->size() == pixelCount)
-        {
-            rawScalarFallback.resize(pixelCount);
-            std::transform(rawValues->begin(), rawValues->end(), rawScalarFallback.begin(),
-                           [](const std::uint16_t value)
-                           {
-                               return static_cast<float>(value);
-                           });
-            selectedValues = &rawScalarFallback;
-        }
-    }
-
-    const bool selectedHasValues = selectedValues != nullptr
-        && selectedValues->size() == pixelCount;
+    const auto* rawValues = rawValuesForOptions(frame, channel, displayOpts);
+    const bool selectedFloat = selectedValues != nullptr && selectedValues->size() == pixelCount;
+    const bool selectedRaw = rawValues != nullptr && rawValues->size() == pixelCount
+        && displayOpts.scalarSource != ScalarFieldSource::Height;
+    const bool selectedHasValues = selectedFloat || selectedRaw;
     const bool heightHasValues = frame.zValues.size() == pixelCount;
     const bool rgbAvailable = hasRgb(frame, pixelCount);
     const ResolvedColorSource resolved = resolveColorSource(displayOpts,
                                                             rgbAvailable,
                                                             selectedHasValues,
                                                             heightHasValues);
-    const std::vector<float>* mappedValues = selectedValues;
-    const bool rangeChannelUsesHeight = displayOpts.scalarSource == ScalarFieldSource::Scalar
-        && channel == RangeFrameChannel::Range;
-    if (resolved == ResolvedColorSource::Height
-        || (resolved == ResolvedColorSource::Scalar && rangeChannelUsesHeight))
-    {
-        rebuildHeightValues(frame, pixelCount);
-        mappedValues = &m_heightValues;
-    }
-
-    const bool mappedValuesAvailable = mappedValues != nullptr
-        && mappedValues->size() == pixelCount;
+    const bool mappedHeight = resolved == ResolvedColorSource::Height
+        || (resolved == ResolvedColorSource::Scalar && displayOpts.scalarSource == ScalarFieldSource::Scalar
+            && channel == RangeFrameChannel::Range);
+    const ScalarSamples mappedValues{&frame, selectedFloat ? selectedValues : nullptr,
+                                     selectedRaw ? rawValues : nullptr, mappedHeight};
+    const bool mappedValuesAvailable = mappedHeight ? heightHasValues : selectedHasValues;
     const std::vector<std::uint8_t>* mappedValidityMask = validityMaskFor(
         frame,
         channel,
         displayOpts.scalarSource,
         resolved);
-    QImage& buffer = m_buffers.acquire(QSize(frame.width, frame.height), QImage::Format_RGB888);
+    const QRect sourceRect = requestedRect.isNull()
+        ? QRect(0, 0, frame.width, frame.height)
+        : requestedRect.intersected(QRect(0, 0, frame.width, frame.height));
+    if (!sourceRect.isValid()) return {};
+    const QSize outputSize = requestedSize.isValid() ? requestedSize.boundedTo(sourceRect.size()) : sourceRect.size();
+    const auto sourceX = [&](const int x) {
+        return sourceRect.x() + static_cast<int>(static_cast<qint64>(x)
+            * sourceRect.width() / outputSize.width());
+    };
+    const auto sourceY = [&](const int y) {
+        return sourceRect.y() + static_cast<int>(static_cast<qint64>(y)
+            * sourceRect.height() / outputSize.height());
+    };
+    QImage& buffer = m_buffers.acquire(outputSize, QImage::Format_RGB888);
+    if (buffer.isNull()) return {};
+    m_resolvedOptions = displayOpts;
     // Resolve the writable pointer once; scanLine() on a QImage is non-const
     // and must not run concurrently inside the OpenMP rows.
     uchar* const pixels = buffer.bits();
@@ -357,15 +375,15 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     if (resolved == ResolvedColorSource::Unavailable
         || (resolved != ResolvedColorSource::Rgb && !mappedValuesAvailable))
     {
-#pragma omp parallel for if(shouldParallelizeRows(frame.width, frame.height))
-        for (int y = 0; y < frame.height; ++y)
+#pragma omp parallel for if(shouldParallelizeRows(outputSize.width(), outputSize.height()))
+        for (int y = 0; y < outputSize.height(); ++y)
         {
             uchar* const line = pixels + static_cast<qsizetype>(y) * stride;
-            for (int x = 0; x < frame.width; ++x)
+            for (int x = 0; x < outputSize.width(); ++x)
             {
-                line[x * 3] = invalidColor[0];
-                line[x * 3 + 1] = invalidColor[1];
-                line[x * 3 + 2] = invalidColor[2];
+                line[static_cast<qsizetype>(x) * 3] = invalidColor[0];
+                line[static_cast<qsizetype>(x) * 3 + 1] = invalidColor[1];
+                line[static_cast<qsizetype>(x) * 3 + 2] = invalidColor[2];
             }
         }
         return buffer;
@@ -373,19 +391,19 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
 
     if (resolved == ResolvedColorSource::Rgb && rgbAvailable)
     {
-#pragma omp parallel for if(shouldParallelizeRows(frame.width, frame.height))
-        for (int y = 0; y < frame.height; ++y)
+#pragma omp parallel for if(shouldParallelizeRows(outputSize.width(), outputSize.height()))
+        for (int y = 0; y < outputSize.height(); ++y)
         {
             uchar* const line = pixels + static_cast<qsizetype>(y) * stride;
-            const std::size_t rowOffset = static_cast<std::size_t>(y)
+            const std::size_t rowOffset = static_cast<std::size_t>(sourceY(y))
                 * static_cast<std::size_t>(frame.width);
-            for (int x = 0; x < frame.width; ++x)
+            for (int x = 0; x < outputSize.width(); ++x)
             {
-                const std::size_t index = rowOffset + static_cast<std::size_t>(x);
+                const std::size_t index = rowOffset + static_cast<std::size_t>(sourceX(x));
                 const std::size_t sourceOffset = index * 3U;
-                line[x * 3] = frame.rgb[sourceOffset];
-                line[x * 3 + 1] = frame.rgb[sourceOffset + 1U];
-                line[x * 3 + 2] = frame.rgb[sourceOffset + 2U];
+                line[static_cast<qsizetype>(x) * 3] = frame.rgb[sourceOffset];
+                line[static_cast<qsizetype>(x) * 3 + 1] = frame.rgb[sourceOffset + 1U];
+                line[static_cast<qsizetype>(x) * 3 + 2] = frame.rgb[sourceOffset + 2U];
             }
         }
         return buffer;
@@ -404,10 +422,17 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
         displayMin = m_pinnedMin;
         displayMax = m_pinnedMax;
     }
+    else if (sourceRevision != 0U && sourceRevision == m_cachedRevision
+             && channel == m_cachedChannel && displayOpts == m_cachedOptions)
+    {
+        displayMin = m_cachedMin;
+        displayMax = m_cachedMax;
+    }
     else
     {
-        const bool hasValues = hasFiniteRange(*mappedValues, mappedValidityMask, frame.width, frame.height,
-                                              m_rowMin, m_rowMax, m_rowFound, displayMin, displayMax);
+        const bool hasValues = hasFiniteRange(mappedValues, mappedValidityMask, frame.width, frame.height,
+                                              m_rowMin, m_rowMax, m_rowFound, displayMin, displayMax, cancelled);
+        if (cancelled && cancelled->load(std::memory_order_relaxed)) return {};
         if (!hasValues)
         {
             displayMin = 0.0;
@@ -421,6 +446,15 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
             m_hasPinnedRange = true;
         }
     }
+    m_cachedRevision = sourceRevision;
+    m_cachedChannel = channel;
+    m_cachedOptions = displayOpts;
+    m_cachedMin = displayMin;
+    m_cachedMax = displayMax;
+    // An empty FirstFrame has no observed range to export or pin yet.
+    m_resolvedOptions.scalarRangeMode = displayOpts.scalarRangeMode == ScalarRangeMode::FirstFrame
+        && !m_hasPinnedRange ? ScalarRangeMode::FirstFrame : ScalarRangeMode::Fixed;
+    m_resolvedOptions.rainbowRanges.at(rangeKey) = {displayMin, displayMax};
     displayMax = safeRangeMax(displayMin, displayMax);
     const double rangeSpan = displayMax - displayMin;
 
@@ -428,16 +462,16 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     const std::vector<RgbBytes>& lut = rainbowLut();
     const double lutScale = static_cast<double>(kRainbowLutSize - 1) / rangeSpan;
     const double lutMax = static_cast<double>(kRainbowLutSize - 1);
-#pragma omp parallel for if(shouldParallelizeRows(frame.width, frame.height))
-    for (int y = 0; y < frame.height; ++y)
+#pragma omp parallel for if(shouldParallelizeRows(outputSize.width(), outputSize.height()))
+    for (int y = 0; y < outputSize.height(); ++y)
     {
         uchar* const line = pixels + static_cast<qsizetype>(y) * stride;
-        const std::size_t rowOffset = static_cast<std::size_t>(y)
+        const std::size_t rowOffset = static_cast<std::size_t>(sourceY(y))
             * static_cast<std::size_t>(frame.width);
-        for (int x = 0; x < frame.width; ++x)
+        for (int x = 0; x < outputSize.width(); ++x)
         {
-            const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-            const float value = (*mappedValues)[index];
+            const std::size_t index = rowOffset + static_cast<std::size_t>(sourceX(x));
+            const float value = mappedValues.at(index);
             RgbBytes color = invalidColor;
             if (!isInvalidSample(index, value, mappedValidityMask))
             {
@@ -446,9 +480,9 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
                 const double position = !(scaled > 0.0) ? 0.0 : std::min(scaled, lutMax);
                 color = lut[static_cast<std::size_t>(position + 0.5)];
             }
-            line[x * 3] = color[0];
-            line[x * 3 + 1] = color[1];
-            line[x * 3 + 2] = color[2];
+            line[static_cast<qsizetype>(x) * 3] = color[0];
+            line[static_cast<qsizetype>(x) * 3 + 1] = color[1];
+            line[static_cast<qsizetype>(x) * 3 + 2] = color[2];
         }
     }
     return buffer;
@@ -459,26 +493,5 @@ void RangeFrameImageConverter::resetPinnedRange()
     m_pinnedMin = 0.0F;
     m_pinnedMax = 1.0F;
     m_hasPinnedRange = false;
-}
-
-void RangeFrameImageConverter::rebuildHeightValues(const RangeFrame& frame,
-                                                   const std::size_t count)
-{
-    m_heightValues.resize(count);
-    float* const heights = m_heightValues.data();
-    const int width = frame.width;
-    const int height = count == static_cast<std::size_t>(width) * static_cast<std::size_t>(frame.height)
-        ? frame.height
-        : 0;
-#pragma omp parallel for schedule(static) if(shouldParallelizeRows(width, height))
-    for (int y = 0; y < height; ++y)
-    {
-        const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
-        for (int x = 0; x < width; ++x)
-        {
-            // Rainbow/manual ranges retain the engine's canonical rendering unit.
-            const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-            heights[index] = frame.physicalZAt(index, GraphicsLengthUnit::Millimeter);
-        }
-    }
+    m_cachedRevision = 0;
 }

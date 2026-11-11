@@ -96,7 +96,7 @@ public:
     /**
      * @brief Reports whether a completed native tile is currently displayed.
      * @return True only after the current source has accepted a native tile.
-     * @note Fit mode and unsupported formats return false. A channel subset stays
+     * @note Range2D also uses tiles in Fit mode. Unsupported image formats return false. A channel subset stays
      *       on this path; the tile conversion applies that color view.
      */
     [[nodiscard]] bool nativeTileDisplayed() const noexcept;
@@ -202,7 +202,8 @@ private:
     std::optional<GraphicsImage> m_nativeSourceImage;
     mutable QImage m_nativeFullResolutionBuffer;
     QSize m_displayLogicalSize;
-    RangeFrameImageConverter m_rangeImageConverter;
+    std::optional<RangeImageDisplayOptions> m_resolvedRangeOptions;
+    std::uint64_t m_rangeConversionEpoch = 0;
     std::shared_ptr<const RangeFrame> m_rangeHoverFrame;
     RangeFrameChannel m_rangeHoverChannel = RangeFrameChannel::Range;
     RangeImageDisplayOptions m_rangeDisplayOptions;

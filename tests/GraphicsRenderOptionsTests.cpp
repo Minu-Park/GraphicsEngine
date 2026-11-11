@@ -568,6 +568,99 @@ private slots:
         QCOMPARE(total, std::uint64_t(2));
     }
 
+    void rangeTilesUseWholeSourceRangesAndExactSamples()
+    {
+        RangeFrame frame;
+        frame.width = 17; frame.height = 11;
+        frame.zScale = 2.5; frame.zOffset = -7;
+        const std::size_t count = 17U * 11U;
+        frame.zValues.resize(count);
+        frame.intensityRaw.resize(count);
+        frame.confidence.resize(count);
+        frame.validMask.assign(count, 1U);
+        frame.intensityValidMask.assign(count, 1U);
+        frame.confidenceValidMask.assign(count, 1U);
+        frame.rgb.resize(count * 3U);
+        for (std::size_t i = 0; i < count; ++i) {
+            frame.zValues[i] = static_cast<float>(i) - 80;
+            frame.intensityRaw[i] = static_cast<std::uint16_t>(i * 3U);
+            frame.confidence[i] = static_cast<float>(i % 19U);
+            for (std::size_t c = 0; c < 3U; ++c) frame.rgb[i * 3U + c] = static_cast<std::uint8_t>(i + c);
+        }
+        frame.validMask[70] = frame.intensityValidMask[70] = frame.confidenceValidMask[70] = 0;
+        frame.zValues[71] = std::numeric_limits<float>::quiet_NaN();
+        const QRect rect(2, 3, 9, 7);
+        for (const auto channel : {RangeFrameChannel::Range, RangeFrameChannel::Intensity, RangeFrameChannel::Confidence})
+            for (const auto source : {ScalarFieldSource::Scalar, ScalarFieldSource::Height,
+                                      ScalarFieldSource::Intensity, ScalarFieldSource::Confidence})
+                for (const auto mode : {ColorMode::Rainbow, ColorMode::Original}) {
+                    RangeImageDisplayOptions options;
+                    options.scalarSource = source; options.colorMode = mode;
+                    RangeFrameImageConverter fullConverter, tileConverter;
+                    const auto full = fullConverter.convert(frame, channel, options);
+                    QCOMPARE(tileConverter.convert(frame, channel, options, rect, {}, 1), full.copy(rect));
+                    const auto small = tileConverter.convert(frame, channel, options, rect, QSize(3, 2), 1);
+                    QCOMPARE(small.size(), QSize(3, 2));
+                    for (int y = 0; y < 2; ++y) for (int x = 0; x < 3; ++x)
+                        QCOMPARE(small.pixelColor(x, y), full.pixelColor(rect.x() + x * 9 / 3, rect.y() + y * 7 / 2));
+                    QCOMPARE(tileConverter.convert(frame, channel, options, rect, QSize(900, 700), 1).size(), rect.size());
+                }
+    }
+
+    void rangeTileFirstFramePinsValuesOutsideViewport()
+    {
+        RangeFrame frame;
+        frame.width = 4; frame.height = 1;
+        frame.zValues = {0, 10, 20, 100};
+        RangeImageDisplayOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        RangeFrameImageConverter converter, reference;
+        const auto full = reference.convert(frame, RangeFrameChannel::Range, options);
+        const auto tile = converter.convert(frame, RangeFrameChannel::Range, options, QRect(1, 0, 2, 1), {}, 1);
+        QCOMPARE(tile, full.copy(1, 0, 2, 1));
+        const auto resolved = converter.resolvedOptions();
+        frame.zValues[3] = 10000;
+        QCOMPARE(converter.convert(frame, RangeFrameChannel::Range, options, QRect(1, 0, 2, 1), {}, 2), tile);
+        RangeFrameImageConverter exportConverter;
+        QCOMPARE(exportConverter.convert(frame, RangeFrameChannel::Range, resolved),
+                 reference.convert(frame, RangeFrameChannel::Range, options));
+    }
+
+    void tallRangePreviewUsesTheWholeSourceRange()
+    {
+        RangeFrame frame;
+        frame.width = 1; frame.height = 600001;
+        frame.zValues.assign(600001, 500.0F);
+        frame.zValues.front() = 0; frame.zValues.back() = 1000;
+        RangeImageDisplayOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        RangeFrameImageConverter automatic, fixed;
+        const auto preview = automatic.convert(frame, RangeFrameChannel::Range, options, {}, QSize(1, 4), 1);
+        QCOMPARE(preview.size(), QSize(1, 4));
+        options.scalarRangeMode = ScalarRangeMode::Fixed;
+        options.rainbowRanges.at(RainbowRangeKey::Height) = {0, 1000};
+        QCOMPARE(preview, fixed.convert(frame, RangeFrameChannel::Range, options, {}, QSize(1, 4)));
+    }
+
+    void cancelledRangeTileDoesNotPinAFirstFrame()
+    {
+        RangeFrame frame;
+        frame.width = 2; frame.height = 1;
+        frame.zValues = {0, 100};
+        RangeImageDisplayOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        RangeFrameImageConverter converter, reference;
+        std::atomic<bool> cancelled{true};
+        QVERIFY(converter.convert(frame, RangeFrameChannel::Range, options,
+                                  {}, {}, 1, &cancelled).isNull());
+        frame.zValues = {20, 80};
+        cancelled.store(false);
+        QCOMPARE(converter.convert(frame, RangeFrameChannel::Range, options, {}, {}, 2, &cancelled),
+                 reference.convert(frame, RangeFrameChannel::Range, options));
+    }
+
     void rangeRainbowProducesColorImage()
     {
         RangeFrameImageConverter converter;

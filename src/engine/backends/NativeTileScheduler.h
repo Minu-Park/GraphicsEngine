@@ -8,6 +8,7 @@
 #include "engine/GraphicsImage.h"
 #include "engine/GraphicsDiagnostics.h"
 #include "engine/GraphicsSceneTypes.h"
+#include "engine/range/RangeFrameImageConverter.h"
 
 #include <QFutureWatcher>
 #include <QImage>
@@ -26,17 +27,18 @@
 class QObject;
 
 /**
- * @brief Converts native viewport tiles off the GUI thread, one at a time.
+ * @brief Converts native image and organized-range viewport tiles off the GUI thread, one at a time.
  *
  * @details At most one conversion runs, with one pending slot where the
  *          latest request wins. A request already covered by the displayed or
  *          pending tile at the same scale, view, and source is dropped. A
  *          result is offered to the accept callback only while its generation
  *          is current; invalidate() makes every earlier request stale.
-     *          A job remains active through its GUI completion callbacks, so
-     *          requests from those callbacks use the same pending slot.
+ *          A job remains active through its GUI completion callbacks, so
+ *          requests from those callbacks use the same pending slot.
  *          All calls and callbacks run on the GUI thread; the worker only
- *          converts a private copy of the request.
+ *          converts a private copy of the request. Range scans share one worker-only
+ *          range cache and stop cooperatively after invalidation or destruction.
  */
 class NativeTileScheduler final
 {
@@ -46,6 +48,12 @@ public:
     {
         /** Native source; shares the caller's pixel storage. */
         GraphicsImage source;
+        /** Organized source alternative; source measurements remain immutable. */
+        std::shared_ptr<const RangeFrame> rangeSource;
+        RangeFrameChannel rangeChannel = RangeFrameChannel::Range;
+        RangeImageDisplayOptions rangeOptions;
+        std::uint64_t rangeEpoch = 0;
+        GraphicsLengthDisplayUnit lengthUnit = GraphicsLengthDisplayUnit::Automatic;
         /** Tile-aligned source rectangle, from normalizedNativeTileRect(). */
         QRect sourceRect;
         QSize presentationSize;
@@ -76,7 +84,9 @@ public:
     NativeTileScheduler(QObject* context,
                         AcceptTile accept,
                         std::function<void()> shown,
-                        std::function<void()> idle);
+                        std::function<void()> idle,
+                        std::function<void(const RangeImageDisplayOptions&)> rangeMapped = {});
+    ~NativeTileScheduler();
     NativeTileScheduler(const NativeTileScheduler&) = delete;
     NativeTileScheduler& operator=(const NativeTileScheduler&) = delete;
 
@@ -118,6 +128,8 @@ private:
         QImage image;
         PixelValues pixelValues;
         Job job;
+        RangeImageDisplayOptions rangeOptions;
+        bool convertedRange = false;
     };
 
     void start(Job job);
@@ -127,6 +139,15 @@ private:
     AcceptTile m_accept;
     std::function<void()> m_shown;
     std::function<void()> m_idle;
+    std::function<void(const RangeImageDisplayOptions&)> m_rangeMapped;
+    struct RangeState
+    {
+        RangeFrameImageConverter converter;
+        std::uint64_t epoch = 0;
+    };
+    // Only the serialized worker jobs access this state, never the GUI thread.
+    std::shared_ptr<RangeState> m_rangeState = std::make_shared<RangeState>();
+    std::shared_ptr<std::atomic<bool>> m_activeCancellation;
     std::optional<Job> m_pending;
     std::uint64_t m_generation = 0;
     std::optional<Job> m_displayed;

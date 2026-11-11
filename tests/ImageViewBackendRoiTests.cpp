@@ -298,6 +298,9 @@ private slots:
         QVERIFY(view);
         QCoreApplication::processEvents();
         QVERIFY(backend.widget()->setViewportCenter(QPointF(1.5, 1.5)));
+        bool presented = false;
+        backend.whenPresented([&] { presented = true; });
+        QTRY_VERIFY(presented);
         QCoreApplication::processEvents();
         const auto render = [&]() {
             QImage image(view->viewport()->size(), QImage::Format_RGB32);
@@ -1191,6 +1194,107 @@ private slots:
 
     // GE-47: the backend owns the RangeFrame used for hover and redisplay, so
     // the caller may drop or replace its reference at any time.
+    void rangeExportKeepsObservedFirstFrameRange()
+    {
+        for (const bool emptyFirst : {false, true}) {
+            ImageViewBackend backend;
+            backend.resize(320, 240); backend.show();
+            RangeImageDisplayOptions options;
+            options.colorMode = ColorMode::Rainbow;
+            options.scalarRangeMode = ScalarRangeMode::FirstFrame;
+            backend.setRangeDisplayOptions(options);
+            RangeFrame frame;
+            frame.width = 2; frame.height = 1;
+            frame.zValues = emptyFirst
+                ? std::vector<float>(2, std::numeric_limits<float>::quiet_NaN())
+                : std::vector<float>{0, 100};
+            RangeFrameImageConverter reference;
+            (void)reference.convert(frame, RangeFrameChannel::Range, options);
+            backend.setRangeFrame(frame, RangeFrameChannel::Range);
+            bool presented = false;
+            backend.whenPresented([&] { presented = true; });
+            QTRY_VERIFY(presented);
+            frame.zValues = {20, 80};
+            const auto expected = reference.convert(frame, RangeFrameChannel::Range, options);
+            backend.setRangeFrame(frame, RangeFrameChannel::Range);
+            // Export before this tile is ready must use the observed source range,
+            // not the previous raster or the empty startup fallback.
+            QCOMPARE(backend.analysisSourceImage(), expected);
+            presented = false;
+            backend.whenPresented([&] { presented = true; });
+            QTRY_VERIFY(presented);
+            QCOMPARE(backend.analysisSourceImage(), expected);
+        }
+    }
+
+    void rangeChannelAndEpochChangesDiscardOldMappings()
+    {
+        ImageViewBackend backend;
+        backend.resize(320, 240); backend.show();
+        RangeImageDisplayOptions options;
+        options.scalarSource = ScalarFieldSource::Scalar;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        backend.setRangeDisplayOptions(options);
+        RangeFrame frame;
+        frame.width = 2; frame.height = 1;
+        frame.zValues = {0, 100}; frame.intensity = {80, 20};
+        RangeFrameImageConverter reference;
+        const auto expected = reference.convert(frame, RangeFrameChannel::Intensity, options);
+        bool firstTileMatches = false;
+        connect(&backend, &ImageViewBackend::nativeTileDisplayedChanged, &backend, [&](bool shown) {
+            if (shown) firstTileMatches = backend.widget()->image() == expected;
+        });
+        backend.setRangeFrame(frame, RangeFrameChannel::Range);
+        backend.setRangeFrame(frame, RangeFrameChannel::Intensity);
+        bool presented = false;
+        backend.whenPresented([&] { presented = true; });
+        QTRY_VERIFY(presented);
+        QVERIFY(firstTileMatches);
+        QCOMPARE(backend.analysisSourceImage(), expected);
+        frame.intensity = {200, 400};
+        backend.setRangeFrame(frame, RangeFrameChannel::Intensity);
+        backend.resetRangeDisplayState();
+        backend.setRangeFrame(frame, RangeFrameChannel::Intensity);
+        presented = false;
+        backend.whenPresented([&] { presented = true; });
+        QTRY_VERIFY(presented);
+        reference.resetPinnedRange();
+        QCOMPARE(backend.analysisSourceImage(), reference.convert(frame, RangeFrameChannel::Intensity, options));
+    }
+
+    void rangePresentationWaitsForViewportConversion()
+    {
+        ImageViewBackend backend;
+        backend.resize(320, 240);
+        backend.show();
+        QCoreApplication::processEvents();
+        RangeFrame frame;
+        frame.width = 2048; frame.height = 1024;
+        frame.zValues.assign(2048U * 1024U, 5.0F);
+        auto root = std::make_shared<const RangeFrame>(std::move(frame));
+        const std::weak_ptr<const RangeFrame> weak = root;
+        backend.setRangeFrame(std::move(root), RangeFrameChannel::Range);
+        bool presented = false;
+        backend.whenPresented([&] { presented = true; });
+        QVERIFY(!presented);
+        QTRY_VERIFY_WITH_TIMEOUT(presented, 5000);
+        QVERIFY(backend.nativeTileDisplayed());
+        const auto fit = backend.widget()->image();
+        QVERIFY(fit.width() < 2048);
+        QVERIFY(fit.height() < 1024);
+        backend.widget()->setZoomFactor(4);
+        presented = false;
+        backend.whenPresented([&] { presented = true; });
+        QTRY_VERIFY_WITH_TIMEOUT(presented, 5000);
+        const auto rect = backend.displayedNativeTileRect();
+        QVERIFY(rect.contains(backend.widget()->visibleLogicalRect()));
+        QVERIFY(backend.widget()->image().width() <= rect.width());
+        QVERIFY(backend.widget()->image().height() <= rect.height());
+        backend.clearData();
+        QTRY_VERIFY(weak.expired());
+    }
+
     void rangeFrameOwnershipOutlivesCallerReference()
     {
         ImageViewBackend backend;
@@ -1206,7 +1310,7 @@ private slots:
         QVERIFY(!observed.expired());
 
         backend.setRangeDisplayOptions(RangeImageDisplayOptions{});
-        QVERIFY(!backend.widget()->image().isNull());
+        QTRY_VERIFY(!backend.widget()->image().isNull());
         QCOMPARE(backend.analysisRangeChannel(),
                  std::optional<RangeFrameChannel>(RangeFrameChannel::Range));
 

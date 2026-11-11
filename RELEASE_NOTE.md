@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Convert Range2D through viewport-sized tiles on the existing serialized worker, preserving whole-source color ranges, masks, raw labels and exact full-resolution export. Read height/raw channels without full-grid float copies; cache automatic ranges per immutable source revision and cancel invalidated scans cooperatively.
+
 - Make the per-frame presentation ceiling opt-in: `hardFrameCeiling = 0` means unlimited by default. The Settings panel exposes Unlimited; an explicit nonzero ceiling must remain at or above the pending byte cap. Queue, epoch and completion policies are unchanged.
 - Reduce Projection temporary storage from one record per source pixel to axis accumulators, preserving source traversal, sample counts and values. Analysis snapshots share immutable range sources; caller-owned mutable ranges still require an owned copy.
 

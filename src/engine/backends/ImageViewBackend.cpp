@@ -51,10 +51,17 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
           {
               if (!m_nativeTilesActive || !m_widget->setTileImage(image, sourceRect)) return false;
               m_widget->setPixelValueProvider(std::move(pixelValues));
+              if (m_rangeHoverFrame) {
+                  m_viewTransform.setSourceImage(image);
+                  m_viewTransform.setView(m_colorView);
+              }
               return true;
           },
           [this]() { setNativeTileDisplayed(true); },
-          [this]() { completePresentationWaiters(); })
+          [this]() { completePresentationWaiters(); },
+          [this](const RangeImageDisplayOptions& options) {
+              if (m_rangeHoverFrame) m_resolvedRangeOptions = options;
+          })
 {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -96,10 +103,12 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
             });
     connect(m_widget, &ImageViewWidget::zoomChanged, this, [this](qreal)
     {
-        if (!m_nativeSourceImage.has_value())
-        {
+        if (m_rangeHoverFrame) {
+            requestNativeTile(m_widget->visibleLogicalRect(),
+                              m_widget->presentationSizeFor(m_widget->visibleLogicalRect()));
             return;
         }
+        if (!m_nativeSourceImage.has_value()) return;
 
         if (canUseNativeTiles() && !m_nativeTilesActive)
         {
@@ -253,6 +262,7 @@ void ImageViewBackend::normalizeNativeColorView(const quint8 monoSourceBits)
 
 bool ImageViewBackend::canUseNativeTiles() const
 {
+    if (m_rangeHoverFrame && m_rangeHoverFrame->isValid()) return true;
     if (!m_nativeSourceImage.has_value()
         || !m_nativeSourceImage->isValid()
         || m_widget->isFitMode())
@@ -296,7 +306,7 @@ void ImageViewBackend::activateNativeTiles()
     m_tileScheduler.forgetDisplayed();
     m_viewTransform.clear();
     m_widget->setHoverSourceImage(QImage());
-    installNativeHoverProvider();
+    if (!m_rangeHoverFrame) installNativeHoverProvider();
     m_widget->beginTiledContent(m_displayLogicalSize);
 }
 
@@ -361,8 +371,7 @@ void ImageViewBackend::requestNativeTile(
     const bool forceRender)
 {
     if (!m_nativeTilesActive
-        || !m_nativeSourceImage.has_value()
-        || !m_nativeSourceImage->isValid()
+        || ((!m_nativeSourceImage || !m_nativeSourceImage->isValid()) && !m_rangeHoverFrame)
         || !sourceRect.isValid()
         || !presentationSize.isValid())
     {
@@ -370,8 +379,17 @@ void ImageViewBackend::requestNativeTile(
     }
 
     NativeTileScheduler::Request request;
-    request.source = *m_nativeSourceImage;
-    request.sourceRect = normalizedNativeTileRect(request.source, sourceRect);
+    if (m_rangeHoverFrame) {
+        request.rangeSource = m_rangeHoverFrame;
+        request.rangeChannel = m_rangeHoverChannel;
+        request.rangeOptions = m_rangeDisplayOptions;
+        request.rangeEpoch = m_rangeConversionEpoch;
+        request.lengthUnit = m_lengthDisplayUnit;
+        request.sourceRect = sourceRect.intersected(QRect(QPoint(), m_displayLogicalSize));
+    } else {
+        request.source = *m_nativeSourceImage;
+        request.sourceRect = normalizedNativeTileRect(request.source, sourceRect);
+    }
     // Convert at most one output sample per aligned source pixel. Qt enlarges
     // the raster with nearest sampling; viewport zoom/DPR must not multiply tile storage.
     request.presentationSize = presentationSize.boundedTo(request.sourceRect.size());
@@ -404,24 +422,30 @@ void ImageViewBackend::setRangeFrame(
 {
     static const RangeFrame kEmptyFrame;
     const RangeFrame& frame = sharedFrame != nullptr ? *sharedFrame : kEmptyFrame;
-    cancelPresentationWork();
-    m_tileScheduler.forgetDisplayed();
-    m_sourcePixelText.clear();
+    cancelPresentationWaiters();
+    const bool wasRange = bool(m_rangeHoverFrame);
+    const QSize previousSize = m_displayLogicalSize;
     m_nativeSourceImage.reset();
+    m_sourcePixelText.clear();
     m_displayLogicalSize = frame.isValid() ? QSize(frame.width, frame.height) : QSize();
-    if (!frame.isValid())
-    {
-        m_rangeHoverFrame = nullptr;
-        clearHoverProvider();
-        m_widget->setHoverSourceImage(QImage());
-        m_widget->setImage(QImage());
-        return;
+    if (!frame.isValid()) { clearData(); return; }
+    ++m_nativeSourceSerial;
+    m_tileScheduler.dropPending();
+    if (!wasRange) {
+        cancelPresentationWork();
+        m_viewTransform.clear();
+        m_tileScheduler.forgetDisplayed();
+        m_colorView = ColorLayerCatalog::defaultViewForModel(ColorLayerModel::RGB);
     }
-
     m_rangeHoverFrame = std::move(sharedFrame);
-    m_widget->setPixelValueProvider([this](const QPoint& pixel) {
-        return ImageHoverSampler::rangePixelValueText(m_rangeHoverFrame.get(), m_rangeHoverChannel, m_lengthDisplayUnit, pixel);
-    });
+    // Keep the displayed tile's captured labels until its replacement commits.
+    if (!m_nativeTileDisplayed)
+        m_widget->setPixelValueProvider({});
+    if (channel != m_rangeHoverChannel)
+    {
+        m_tileScheduler.invalidate();
+        m_resolvedRangeOptions.reset();
+    }
     m_rangeHoverChannel = channel;
     m_nativeHoverProviderInstalled = false;
     m_widget->setHoverTextProvider([this](const QPoint& pixel)
@@ -434,13 +458,15 @@ void ImageViewBackend::setRangeFrame(
         ? (frame.yScale / frame.xScale) : 1.0;
     m_widget->setPixelAspectRatio(aspect);
 
-    const QImage rangeImage = m_rangeImageConverter.convert(frame, channel, m_rangeDisplayOptions);
-    // Range2D color mapping always produces RGB; the Mono MSB/LSB transform
-    // remains available only for ordinary Image2D sources.
-    m_viewTransform.setSourceImage(rangeImage, 0U);
-    m_colorView = m_viewTransform.view();
-    m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
-    m_widget->setImage(m_viewTransform.displayImage());
+    if (!m_nativeTilesActive) activateNativeTiles();
+    else {
+        if (previousSize != m_displayLogicalSize) {
+            m_tileScheduler.invalidate();
+            m_widget->beginTiledContent(m_displayLogicalSize);
+        }
+        requestNativeTile(m_widget->visibleLogicalRect(),
+                          m_widget->presentationSizeFor(m_widget->visibleLogicalRect()));
+    }
 }
 
 void ImageViewBackend::setColorView(const ImageColorView view)
@@ -494,7 +520,9 @@ void ImageViewBackend::setRangeDisplayOptions(const RangeImageDisplayOptions& op
 {
     if (m_rangeDisplayOptions == options) return;
     m_rangeDisplayOptions = options;
-    m_rangeImageConverter.resetPinnedRange();
+    ++m_rangeConversionEpoch;
+    m_resolvedRangeOptions.reset();
+    m_tileScheduler.invalidate();
     if (m_rangeHoverFrame != nullptr)
     {
         std::shared_ptr<const RangeFrame> frame = m_rangeHoverFrame;
@@ -504,7 +532,9 @@ void ImageViewBackend::setRangeDisplayOptions(const RangeImageDisplayOptions& op
 
 void ImageViewBackend::resetRangeDisplayState()
 {
-    m_rangeImageConverter.resetPinnedRange();
+    m_tileScheduler.invalidate();
+    ++m_rangeConversionEpoch;
+    m_resolvedRangeOptions.reset();
 }
 
 void ImageViewBackend::setAnalysisAvailabilityCallback(std::function<bool()> callback)
@@ -528,6 +558,7 @@ void ImageViewBackend::clearData()
     m_tileScheduler.forgetDisplayed();
     m_sourcePixelText.clear();
     m_rangeHoverFrame = nullptr;
+    resetRangeDisplayState();
     m_viewTransform.clear();
     m_colorView = {};
     m_nativeSourceImage.reset();
@@ -553,7 +584,11 @@ void ImageViewBackend::resetView(const GraphicsDisplayOptions& options)
 
 void ImageViewBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
 {
+    const bool unitChanged = m_lengthDisplayUnit != options.lengthDisplayUnit;
     m_lengthDisplayUnit = options.lengthDisplayUnit;
+    if (unitChanged && m_rangeHoverFrame)
+        requestNativeTile(m_widget->visibleLogicalRect(),
+                          m_widget->presentationSizeFor(m_widget->visibleLogicalRect()), true);
     const bool scalarChanged=m_scalarWindow.scalarAutoRange!=options.imageScalarAutoRange
         || m_scalarWindow.scalarMinimum!=options.imageScalarMinimum || m_scalarWindow.scalarMaximum!=options.imageScalarMaximum;
     m_scalarWindow.scalarAutoRange=options.imageScalarAutoRange;
@@ -796,6 +831,8 @@ bool ImageViewBackend::nativeTileDisplayed() const noexcept
 
 bool ImageViewBackend::fitSamplingDisplayed() const noexcept
 {
+    if (m_rangeHoverFrame && m_widget->isFitMode() && m_nativeTileDisplayed)
+        return m_widget->image().size() != m_displayLogicalSize;
     if (!m_nativeSourceImage.has_value()
         || !m_nativeSourceImage->isValid()
         || !m_widget->isFitMode())
@@ -923,6 +960,12 @@ QAction* ImageViewBackend::actionFit() const noexcept
 
 QImage ImageViewBackend::fullResolutionSourceImage() const
 {
+    if (m_rangeHoverFrame) {
+        RangeFrameImageConverter converter;
+        const auto& options = m_rangeDisplayOptions.scalarRangeMode == ScalarRangeMode::FirstFrame
+            && m_resolvedRangeOptions ? *m_resolvedRangeOptions : m_rangeDisplayOptions;
+        return converter.convert(*m_rangeHoverFrame, m_rangeHoverChannel, options);
+    }
     if (m_nativeSourceImage.has_value() && m_nativeSourceImage->isValid())
     {
         return convertGraphicsImageToQImage(

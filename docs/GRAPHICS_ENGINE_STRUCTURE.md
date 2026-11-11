@@ -277,6 +277,23 @@ Prior tiles paint only outside the current tile, so alpha cannot be composited
 twice in their overlap. Native RGBA/BGRA conversion preserves the declared alpha
 component; RGBX remains opaque.
 
+Range2D uses that same one-running/one-latest-pending tile scheduler in Fit and
+manual zoom. The worker scans the complete immutable Range source for FrameAuto
+or an unobserved FirstFrame range, then converts only the visible source extent
+at no more than one raster sample per source sample. Height and raw auxiliary
+values are read directly; no full-grid float plane is synthesized. Per-worker
+min/max scratch is O(runtime OpenMP thread count); RGB storage is
+O(output tile pixels), with two alternating converter buffers. FrameAuto ranges are cached by immutable
+source revision and options so panning does not rescan the grid. Existing OpenMP
+scan/output regions cover the same samples and keep their runtime thread budget
+on the single active conversion; no new OpenMP region or frame queue is added. Invalidation
+and destruction request cooperative cancellation of Range scans, including
+very wide rows. Raster and raw-label snapshots commit together. Completion waits
+for conversion and the current view's paint, so Strict cannot complete on an
+unconverted tile. Explicit full-resolution image export still materializes the
+whole Range2D image on request, using an observed FirstFrame range when one
+exists. Source measurements, ROI/hover values and analysis never use that raster.
+
 ### 3D
 
 Organized picks retain a row and column across grid-size changes; a cropped or invalid sample hides the marker until it returns. `SurfaceRenderPath::rangeGridSize()` exposes the current grid dimensions for this lookup. Range2D FirstFrame ranges pin the first valid observations, matching the 3D policy. Range-derived point-cloud auxiliary scalars use the independent Intensity/Confidence validity predicates, with invalid samples represented as NaN for coloring while their valid geometry is retained.

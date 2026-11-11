@@ -264,6 +264,11 @@ Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offs
 - Keep display-unit conversion out of the measurement representation.
 - Verify Range, Intensity, and Confidence routing independently.
 - Avoid an unconditional full-frame copy or scan on the GUI thread.
+- For viewport conversion, compare full/cropped/downsampled outputs for Range,
+  raw Intensity and Confidence, masks, RGB and canonical Height. Keep Auto and
+  FirstFrame ranges independent of the viewport. Verify conversion/paint
+  completion, clear/destruction, exact image export and pixel labels at both
+  native scale factors; cached ranges require an immutable source revision.
 
 ### Scene Routing
 
