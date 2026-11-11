@@ -47,34 +47,44 @@ MeasurementSnapshot MeasurementSnapshot::fromRangeFrame(
     const QString& sourceFormat,
     const std::optional<RangeFrameChannel> rangeChannel)
 {
+    return fromRangeFrame(sourceId, generation, std::make_shared<const RangeFrame>(frame),
+                          sourceFormat, rangeChannel);
+}
+
+MeasurementSnapshot MeasurementSnapshot::fromRangeFrame(
+    const QString& sourceId, const std::uint64_t generation,
+    std::shared_ptr<const RangeFrame> frame, const QString& sourceFormat,
+    const std::optional<RangeFrameChannel> rangeChannel)
+{
     MeasurementSnapshot snapshot = snapshotMetadata(MeasurementSnapshotKind::RangeFrame, sourceId, generation, sourceFormat);
-    snapshot.producerFrameId = QString::fromStdString(frame.frameId);
+    if (frame) snapshot.producerFrameId = QString::fromStdString(frame->frameId);
     snapshot.rangeChannel = rangeChannel;
-    snapshot.rangeFrame = frame;
+    snapshot.rangeFrame = std::move(frame);
     return snapshot;
 }
 
 std::optional<MeasurementSnapshot> MeasurementSnapshot::fromGraphicsFrame(
-    const GraphicsFrame& frame, const QString& resourceId, AnalysisSourceKind kind,
+    std::shared_ptr<const GraphicsFrame> frame, const QString& resourceId, AnalysisSourceKind kind,
     const QString& sourceId, std::optional<RangeFrameChannel> channel)
 {
-    if (kind != AnalysisSourceKind::Image && kind != AnalysisSourceKind::RangeFrame) return {};
+    if (!frame || (kind != AnalysisSourceKind::Image && kind != AnalysisSourceKind::RangeFrame)) return {};
     std::optional<MeasurementSnapshot> result;
     if (kind == AnalysisSourceKind::Image) {
-        for (const auto& item : frame.images) if (QString::fromStdString(item.descriptor.id) == resourceId && item.isValid()) {
+        for (const auto& item : frame->images) if (QString::fromStdString(item.descriptor.id) == resourceId && item.isValid()) {
             result = fromGraphicsImage(sourceId, 0, item.payload);
             break;
         }
     } else {
-        for (const auto& item : frame.ranges) if (QString::fromStdString(item.descriptor.id) == resourceId && item.isValid()
+        for (const auto& item : frame->ranges) if (QString::fromStdString(item.descriptor.id) == resourceId && item.isValid()
             && rangeFrameHasChannel(item.payload, channel.value_or(RangeFrameChannel::Range))) {
-            result = fromRangeFrame(sourceId, 0, item.payload, QString::fromStdString(item.payload.sensorType), channel.value_or(RangeFrameChannel::Range));
+            result = fromRangeFrame(sourceId, 0, std::shared_ptr<const RangeFrame>(frame, &item.payload),
+                QString::fromStdString(item.payload.sensorType), channel.value_or(RangeFrameChannel::Range));
             break;
         }
     }
     if (result) {
         result->resourceId = resourceId;
-        if (result->producerFrameId.isEmpty()) result->producerFrameId = QString::fromStdString(frame.metadata.frameId);
+        if (result->producerFrameId.isEmpty()) result->producerFrameId = QString::fromStdString(frame->metadata.frameId);
     }
     return result;
 }
@@ -83,7 +93,7 @@ bool MeasurementSnapshot::isValid() const noexcept
 {
     if (kind == MeasurementSnapshotKind::RangeFrame)
     {
-        return rangeFrame.has_value() && rangeFrame->isValid();
+        return rangeFrame && rangeFrame->isValid();
     }
 
     return (image.has_value() && !image->isNull())

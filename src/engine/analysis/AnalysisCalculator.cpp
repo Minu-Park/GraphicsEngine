@@ -105,13 +105,6 @@ private:
     }
 };
 
-struct RectanglePixelSample
-{
-    QPoint point;
-    int column = 0;
-    int row = 0;
-};
-
 [[nodiscard]] QRect rangeFrameRect(const RangeFrame& frame)
 {
     return QRect(0, 0, frame.width, frame.height);
@@ -209,16 +202,6 @@ void visitRectangleSamples(const AnalysisRegion& region, const int width, const 
     }
 }
 
-/** @brief Materializes the same rectangle samples used by streaming reducers. */
-[[nodiscard]] QVector<RectanglePixelSample> rectangleSamples(const AnalysisRegion& region,
-                                                            const int width, const int height)
-{
-    QVector<RectanglePixelSample> samples;
-    samples.reserve(width * height);
-    visitRectangleSamples(region, width, height, [&samples](const QPoint& point, const int column, const int row)
-    { samples.push_back({point, column, row}); });
-    return samples;
-}
 /** @brief Collects the rounded source-pixel samples along a Line region. */
 [[nodiscard]] QVector<QPoint> lineSamples(const QLine& sourceLine,
                                            const int width,
@@ -1815,9 +1798,10 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
         return data;
     }
 
-    const QVector<RectanglePixelSample> samples = rectangleSamples(
-        request.region, source.width(), source.height());
-    if (samples.isEmpty())
+    std::uint64_t sampleCount = 0;
+    visitRectangleSamples(request.region, source.width(), source.height(),
+                          [&sampleCount](const QPoint&, int, int) { ++sampleCount; });
+    if (sampleCount == 0U)
     {
         return data;
     }
@@ -1829,7 +1813,7 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
 
     const QVector<SampleChannel>& channels = source.channels;
     data.hasExactSourceSampleCounts = true;
-    data.sourceSampleTotal = static_cast<std::uint64_t>(samples.size())
+    data.sourceSampleTotal = sampleCount
         * static_cast<std::uint64_t>(channels.size());
     data.xField = imageRoiAxisField(true);
     data.projectionYField = imageRoiAxisField(false);
@@ -1845,21 +1829,22 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
         QVector<int> yCounts(rowCount, 0);
         QVector<int> xTotals(columnCount, 0);
         QVector<int> yTotals(rowCount, 0);
-        for (const RectanglePixelSample& sample : samples)
+        visitRectangleSamples(request.region, source.width(), source.height(),
+                              [&](const QPoint& point, const int column, const int row)
         {
-            ++xTotals[sample.column];
-            ++yTotals[sample.row];
-            const double value = source.valueAt(sample.point.x(), sample.point.y(), channel);
+            ++xTotals[column];
+            ++yTotals[row];
+            const double value = source.valueAt(point.x(), point.y(), channel);
             if (!std::isfinite(value))
             {
-                continue;
+                return;
             }
             ++data.sourceSampleValid;
-            xSums[sample.column] += value;
-            ySums[sample.row] += value;
-            ++xCounts[sample.column];
-            ++yCounts[sample.row];
-        }
+            xSums[column] += value;
+            ySums[row] += value;
+            ++xCounts[column];
+            ++yCounts[row];
+        });
 
         AnalysisSeries xSeries;
         xSeries.name = QStringLiteral("%1 X").arg(channel.name);
@@ -1926,9 +1911,10 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     }
     data.region = request.region;
 
-    const QVector<RectanglePixelSample> samples = rectangleSamples(
-        request.region, frame.width, frame.height);
-    if (samples.isEmpty())
+    std::uint64_t sampleCount = 0;
+    visitRectangleSamples(request.region, frame.width, frame.height,
+                          [&sampleCount](const QPoint&, int, int) { ++sampleCount; });
+    if (sampleCount == 0U)
     {
         return data;
     }
@@ -1949,47 +1935,47 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     QVector<int> xCoordinateCounts(columnCount, 0);
     QVector<int> yCoordinateCounts(rowCount, 0);
     data.hasExactSourceSampleCounts = true;
-    data.sourceSampleTotal = static_cast<std::uint64_t>(samples.size());
+    data.sourceSampleTotal = sampleCount;
 
-    for (const RectanglePixelSample& sample : samples)
+    visitRectangleSamples(request.region, frame.width, frame.height,
+                          [&](const QPoint& point, const int column, const int row)
     {
-        ++xTotals[sample.column];
-        ++yTotals[sample.row];
+        ++xTotals[column];
+        ++yTotals[row];
         if (frame.hasPhysicalXY())
         {
             const std::optional<double> xCoordinate = rangeLocalAxisValue(
-                frame, request.region, sample.point, true, outputUnit);
+                frame, request.region, point, true, outputUnit);
             const std::optional<double> yCoordinate = rangeLocalAxisValue(
-                frame, request.region, sample.point, false, outputUnit);
+                frame, request.region, point, false, outputUnit);
             if (xCoordinate.has_value())
             {
-                xCoordinateSums[sample.column] += *xCoordinate;
-                ++xCoordinateCounts[sample.column];
+                xCoordinateSums[column] += *xCoordinate;
+                ++xCoordinateCounts[column];
             }
             if (yCoordinate.has_value())
             {
-                yCoordinateSums[sample.row] += *yCoordinate;
-                ++yCoordinateCounts[sample.row];
+                yCoordinateSums[row] += *yCoordinate;
+                ++yCoordinateCounts[row];
             }
         }
 
         const auto value = rangeChannelValueAt(frame,
                                                channel,
-                                               sample.point.x(),
-                                               sample.point.y(),
+                                               point.x(),
+                                               point.y(),
                                                outputUnit);
         if (!value.has_value())
         {
-            continue;
+            return;
         }
         ++data.sourceSampleValid;
 
-        xSums[sample.column] += *value;
-        ySums[sample.row] += *value;
-        ++xCounts[sample.column];
-        ++yCounts[sample.row];
-
-    }
+        xSums[column] += *value;
+        ySums[row] += *value;
+        ++xCounts[column];
+        ++yCounts[row];
+    });
 
     bool usePhysicalAxes = frame.hasPhysicalXY();
     if (usePhysicalAxes)

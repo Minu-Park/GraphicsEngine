@@ -144,8 +144,9 @@ side-output callback before applying the
 payload and invokes it exactly once after the paired results; the payload setter
 must not invoke a retained moved-from callback before that commit.
 The worker owns an immutable incoming root and copied ROI/field/unit requests;
-it never reads widgets or engine state. Range snapshot copies also run on the
-worker. Results use stable binding IDs, current
+it never reads widgets or engine state. Range snapshots alias immutable source
+storage for the calculation lifetime rather than copying the sample arrays.
+The standalone mutable-range capture still takes an owned copy. Results use stable binding IDs, current
 source/ROI/registry epochs, and request revisions. ROI, unit or Live-mode edits
 rerun the incoming batch before commit; clear, re-registration, route invalidation
 and explicit GUI replacement discard obsolete work. Closing a result removes
@@ -212,15 +213,16 @@ enforces thread affinity. The scheduler returns cancelled or coalesced items to
 its caller so frame destruction never runs while its mutex is held.
 
 `GraphicsPresentationConfig.h` exposes the capacity/policy types. The default
-config keeps two FIFO frames, a 1 GiB soft pending-byte cap and a 2 GiB hard
-per-frame ceiling. An internal byte ledger counts distinct shared storage,
+config keeps two FIFO frames and a 1 GiB soft pending-byte cap, with no default
+per-frame ceiling. `hardFrameCeiling == 0` means unlimited; a nonzero ceiling
+must be at least the pending cap. This is not a total-process memory bound. An internal byte ledger counts distinct shared storage,
 per-source bytes are never evicted by a newcomer, FIFO waiters hold ordered
 tickets, and config epochs gate application so an older policy drains before a
 newer one applies. A LatestOnly replacement is a new admission with a fresh
 sequence that keeps the slot's round-robin position, so within one epoch a
 source's latest slot waits for that source's older FIFO frames. Every mode,
 explicit LatestOnly included, counts its frames in the byte ledger and obeys the
-configured byte cap, exclusive above-cap admission and hard ceiling; explicit
+configured byte cap, exclusive above-cap admission and any explicitly configured hard ceiling; explicit
 FIFO modes also use the configured frame limit.
 
 `setFrame(frame, options)` is the sole general ingress. It always uses
@@ -309,14 +311,16 @@ selects a tab. The General tab's Display frame queue section edits
 authority: policy (`Latest only (live)` or `Ordered`; Strict is a per-call
 submit option and is not offered), Max pending frames (1-10, enabled only for
 Ordered), Max pending bytes (64-16384 MiB in 64 MiB steps) and Hard frame
-ceiling (from the committed pending cap up to 64 GiB). The frame and pending-byte
+ceiling (Unlimited by default, or from the committed pending cap up to 64 GiB).
+Unlimited disables the numeric editor; raising the pending cap does not enable
+a ceiling. The frame and pending-byte
 ranges come from the `GraphicsPresentationConfig::kMinimum*`/`kMaximum*`
 constants that `isValid()` uses; consumers that validate or describe these
 fields reuse the same constants. Spin boxes apply on
 commit, not per keystroke. An unedited field keeps the host value exactly,
 including a value outside the spin range or not a whole MiB, so an invalid host
 config is still rejected by the engine rather than repaired by the panel;
-raising the pending cap raises the ceiling with it. The section bounds only
+raising the pending cap raises an enabled ceiling with it. The section bounds only
 frames waiting for display; it does not change how a producer or another
 consumer selects input frames. The effective line reads
 `presentationConfigState()` and follows the scheduler admission bands for the
@@ -325,8 +329,8 @@ last submitted frame (admitted or not):
 | Last frame | Admission | Depth shown | Warning / status |
 | --- | --- | --- | --- |
 | `<= cap` | Normal, within frame and byte caps | `min(Ordered ? maxPendingFrames : 1, cap / last)` | none / `Effective` |
-| `cap < last <= ceiling` | Admitted alone when nothing else is pending. LatestOnly replaces its source's slot while that slot is the only pending frame; otherwise rejected as oversize while another frame is pending | `1 (exclusive)` | policy-specific notice / `Effective` |
-| `> ceiling` | Always rejected as oversize | `0` | oversize warning / `Rejected: oversize` |
+| `last > cap`, within any enabled ceiling | Admitted alone when nothing else is pending. LatestOnly replaces its source's slot while that slot is the only pending frame; otherwise rejected as oversize while another frame is pending | `1 (exclusive)` | policy-specific notice / `Effective` |
+| Above an enabled ceiling | Always rejected as oversize | `0` | oversize warning / `Rejected: oversize` |
 
 Typing a byte cap previews the band before commit. Worst-case retained is
 `graphicsWorstCaseRetainedBytes()`: the pending bound plus in-flight and
@@ -486,11 +490,11 @@ Do not remove a compatibility API without a replacement, call-site inventory, an
 
 ## Neutral analysis request/result access
 
-`GraphicsEngine::requestAnalysis` calculates through the same accepted-source resolver, normalization, sampler and result/error adapter as GUI analysis requests. It publishes an immutable record into the existing AnalysisResultStore and optionally queues the existing panel presentation; the default opens no panel. `analysisResults/analysisResult` read retained records regardless of panel visibility. `clearAnalysisResults` uses the existing explicit Results action to close views and release records. Queued presenters recheck retention before opening a cleared record. Retention and calculation policy are unchanged: results persist until explicit clearing/engine teardown, and calculation remains synchronous on the GUI thread (including existing temporary range copies). This API adds no worker, frame queue, automatic recalculation, eviction or continuous-analysis policy.
+`GraphicsEngine::requestAnalysis` calculates through the same accepted-source resolver, normalization, sampler and result/error adapter as GUI analysis requests. It publishes an immutable record into the existing AnalysisResultStore and optionally queues the existing panel presentation; the default opens no panel. `analysisResults/analysisResult` read retained records regardless of panel visibility. `clearAnalysisResults` uses the existing explicit Results action to close views and release records. Queued presenters recheck retention before opening a cleared record. Retention and calculation policy are unchanged: results persist until explicit clearing/engine teardown, and calculation remains synchronous on the GUI thread; immutable accepted ranges are retained by shared ownership for the calculation. This API adds no worker, frame queue, automatic recalculation, eviction or continuous-analysis policy.
 
 Named image previews advance their source-qualified measurement generation on accepted replacement, not page selection. Image results carry a producer frame id only when the owning accepted root can be identified unambiguously; unknown provenance stays empty. Combined multi-producer scenes must not inherit another producer's identity. Module generations identify accepted payload replacement and do not prove hardware setting application. Result arrays and units remain canonical measurement values, separate from display conversion.
 
-The captured-source overload accepts a value-owned `MeasurementSnapshot` and uses the same calculation/error/result publication path. `MeasurementSnapshot::fromGraphicsFrame` binds exactly one named native image or organized-range resource and an explicit Range field; it never substitutes the first component or a rendered image. Captured Range calculations use their native length unit rather than mutable view preferences. Opaque retained-input and resource identities survive in result provenance; captured resource generation is zero when no ingress generation is supplied. A capture timestamp is not a sensor exposure timestamp. Moving temporary captures avoids additional full Range payload copies beyond the existing capture. No retained source payload is added to published results.
+The captured-source overload accepts a value-owned `MeasurementSnapshot` and uses the same calculation/error/result publication path. `MeasurementSnapshot::fromGraphicsFrame` binds exactly one named native image or organized-range resource and an explicit Range field; it never substitutes the first component or a rendered image. Captured Range calculations use their native length unit rather than mutable view preferences. Opaque retained-input and resource identities survive in result provenance; captured resource generation is zero when no ingress generation is supplied. A capture timestamp is not a sensor exposure timestamp. Captures from immutable roots alias their Range storage without copying its arrays; a standalone mutable Range capture takes an owned copy. No retained source payload is added to published results.
 
 `PlotInteractionState` describes one existing plot view in displayed X-axis units, separately from the immutable dataset. Public plot commands reuse existing pointer picking, Projection axis selection, interaction-mode and clear functions. Invalid types/roles/interval ordering fail before writes; readback reports snapped points/Histogram interval edges. `AnalysisPanelManager::plotForResult` resolves exact live plot identities, and GraphicsEngine exposes copied state/commands without leaking widget pointers to consumers. Closed, absent or superseded plot views have no interaction state even while numeric results remain retained. Clearing comparisons does not delete measurements.
 

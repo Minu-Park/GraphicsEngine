@@ -104,7 +104,7 @@ std::optional<MeasurementSnapshot> AnalysisSourceResolver::capture(
         return MeasurementSnapshot::fromRangeFrame(
             sourceId,
             m_context.generation,
-            frame,
+            m_context.scene.rangeFrame,
             sourceFormat,
             channel);
     }

@@ -182,7 +182,7 @@ GraphicsSubmitStatus PresentationScheduler::fifoStatusLocked(
     const std::uint64_t distinctDelta, const std::uint64_t totalBytes) const
 {
     const GraphicsPresentationConfig& config = m_configRequested;
-    if (totalBytes > config.hardFrameCeiling)
+    if (config.exceedsFrameCeiling(totalBytes))
     {
         return GraphicsSubmitStatus::Oversize;
     }
@@ -224,7 +224,7 @@ PresentationScheduler::LatestAdmission PresentationScheduler::admitLatestLocked(
     // A frame above the pending cap is admitted only exclusively (nothing else
     // pending, or replacing this source's only slot); otherwise it is Oversize.
     const bool aboveCap = result.totalBytes > config.maxPendingBytes;
-    if (result.totalBytes > config.hardFrameCeiling)
+    if (config.exceedsFrameCeiling(result.totalBytes))
     {
         result.status = GraphicsSubmitStatus::Oversize;
         return result;
@@ -565,7 +565,7 @@ PresentationScheduler::WorkerResult PresentationScheduler::submitWorker(
             total = m_ledger.frameBytes(storage);
             delta = m_ledger.distinctDelta(storage);
             m_lastFrameBytes = total;
-            if (total > m_configRequested.hardFrameCeiling)
+            if (m_configRequested.exceedsFrameCeiling(total))
             {
                 rejectLocked(result, source, GraphicsSubmitStatus::Oversize, "oversize");
                 break;
@@ -789,7 +789,7 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
             total = m_ledger.frameBytes(storage);
             delta = m_ledger.distinctDelta(storage);
             m_lastFrameBytes = total;
-            if (total > m_configRequested.hardFrameCeiling)
+            if (m_configRequested.exceedsFrameCeiling(total))
             {
                 rejectLocked(result, source, GraphicsSubmitStatus::Oversize, "oversize");
                 break;

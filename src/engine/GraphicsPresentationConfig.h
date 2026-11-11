@@ -40,15 +40,21 @@ struct GraphicsPresentationConfig
     std::uint32_t maxPendingFrames = 2;
     /** Soft pending-byte cap; kMinimumPendingBytes..kMaximumPendingBytes. */
     std::uint64_t maxPendingBytes = 1ull << 30;
-    /** Hard per-frame ceiling; at least maxPendingBytes, with no upper bound. */
-    std::uint64_t hardFrameCeiling = 2ull << 30;
+    /** Optional per-frame ceiling: 0 is unlimited; otherwise at least maxPendingBytes. */
+    std::uint64_t hardFrameCeiling = 0;
+
+    /** @brief Tests only an explicitly configured per-frame ceiling; zero disables it. */
+    [[nodiscard]] bool exceedsFrameCeiling(const std::uint64_t frameBytes) const noexcept
+    {
+        return hardFrameCeiling != 0U && frameBytes > hardFrameCeiling;
+    }
 
     [[nodiscard]] bool isValid() const noexcept
     {
         return maxPendingFrames >= kMinimumPendingFrames && maxPendingFrames <= kMaximumPendingFrames
             && maxPendingBytes >= kMinimumPendingBytes
             && maxPendingBytes <= kMaximumPendingBytes
-            && hardFrameCeiling >= maxPendingBytes;
+            && (hardFrameCeiling == 0U || hardFrameCeiling >= maxPendingBytes);
     }
 
     [[nodiscard]] bool operator==(const GraphicsPresentationConfig& other) const noexcept
@@ -73,12 +79,12 @@ enum class GraphicsFrameAdmissionBand
     /** Within the pending byte cap; admitted subject to frame and byte caps. */
     Normal,
     /**
-     * Above the pending byte cap, at most the hard ceiling: admitted alone when
+     * Above the pending byte cap, within any configured ceiling: admitted alone when
      * nothing else is pending (LatestOnly may replace its own only slot), and
      * rejected as oversize while another frame is pending.
      */
     Exclusive,
-    /** Above the hard ceiling; always rejected as oversize. */
+    /** Above an explicitly configured hard ceiling; always rejected as oversize. */
     Oversize
 };
 
@@ -88,7 +94,7 @@ enum class GraphicsFrameAdmissionBand
 {
     if (frameBytes == 0U)
         return GraphicsFrameAdmissionBand::Unknown;
-    if (frameBytes > config.hardFrameCeiling)
+    if (config.exceedsFrameCeiling(frameBytes))
         return GraphicsFrameAdmissionBand::Oversize;
     if (frameBytes > config.maxPendingBytes)
         return GraphicsFrameAdmissionBand::Exclusive;

@@ -102,6 +102,7 @@ private:
     QSpinBox* m_maxPendingFrames = nullptr;
     QSpinBox* m_maxPendingMiB = nullptr;
     QSpinBox* m_hardFrameCeilingMiB = nullptr;
+    QCheckBox* m_unlimitedFrameCeiling = nullptr;
     QLabel* m_presentationByteCapWarning = nullptr;
     QLabel* m_presentationEffective = nullptr;
     QLabel* m_presentationStatus = nullptr;

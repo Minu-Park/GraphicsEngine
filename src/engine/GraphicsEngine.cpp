@@ -2063,7 +2063,7 @@ void GraphicsEngine::calculateLivePresentation()
             if (diagnostics) elapsed.start();
             try
             {
-                auto snapshot = MeasurementSnapshot::fromGraphicsFrame(*root, job.resourceId,
+                auto snapshot = MeasurementSnapshot::fromGraphicsFrame(root, job.resourceId,
                     *job.request.sourceKind, job.request.region.sourceId, job.request.rangeChannel);
                 if (snapshot)
                     job.data = calculateSnapshotAnalysisDataset(*snapshot, job.request, unit, true);
@@ -2635,7 +2635,8 @@ bool GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const 
             << "policy=" << static_cast<int>(display.presentation.policy)
             << "maxPendingFrames=" << display.presentation.maxPendingFrames
             << "maxPendingBytes=" << display.presentation.maxPendingBytes
-            << "hardFrameCeiling=" << display.presentation.hardFrameCeiling;
+            << "hardFrameCeiling=" << display.presentation.hardFrameCeiling
+            << "frameCeilingEnabled=" << (display.presentation.hardFrameCeiling != 0U);
         return false;
     }
     if (const char* field = graphicsDisplayOptionsInvalidField(display)) {
@@ -2691,7 +2692,8 @@ bool GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const 
             {"policy", static_cast<int>(m_displayOptions.presentation.policy)},
             {"maxPendingFrames", static_cast<int>(m_displayOptions.presentation.maxPendingFrames)},
             {"maxPendingBytes", static_cast<double>(m_displayOptions.presentation.maxPendingBytes)},
-            {"hardFrameCeiling", static_cast<double>(m_displayOptions.presentation.hardFrameCeiling)}});
+            {"hardFrameCeiling", static_cast<double>(m_displayOptions.presentation.hardFrameCeiling)},
+            {"frameCeilingEnabled", m_displayOptions.presentation.hardFrameCeiling != 0U}});
     if (!(surfaceRenderOptions() == oldSurface))
         logGraphicsDiagnostic("surface_settings_applied", {{"shading", static_cast<int>(surfaceRenderOptions().shadingMode)},
             {"opacity", surfaceRenderOptions().opacity}, {"edges", surfaceRenderOptions().showEdges},
@@ -3557,7 +3559,7 @@ AnalysisDataset GraphicsEngine::calculateSnapshotAnalysisDataset(
     }
 
     if (snapshot.kind == MeasurementSnapshotKind::RangeFrame
-        && snapshot.rangeFrame.has_value())
+        && snapshot.rangeFrame)
     {
         const RangeFrame& frame = *snapshot.rangeFrame;
         if (!snapshot.rangeChannel.has_value()
@@ -3630,20 +3632,20 @@ AnalysisDataset GraphicsEngine::calculateSnapshotAnalysisDataset(
     throw std::runtime_error("The captured source payload is not valid for analysis.");
 }
 
-const GraphicsFrame* GraphicsEngine::liveSourceFrame(const QString& sourceId) const noexcept
+std::shared_ptr<const GraphicsFrame> GraphicsEngine::liveSourceFrame(const QString& sourceId) const noexcept
 {
     const QString canonicalSource = AnalysisSourceResolver::canonicalSourceId(sourceId);
     if (m_namedImagePreviewActive)
     {
         const auto it = m_sourceFrames.constFind(canonicalSource);
-        return it == m_sourceFrames.cend() ? nullptr : it.value().get();
+        return it == m_sourceFrames.cend() ? nullptr : it.value();
     }
-    return m_currentFrame.get();
+    return m_currentFrame;
 }
 
 const GraphicsFrame* GraphicsEngine::sourceProvenanceFrame(const QString& resourceId) const noexcept
 {
-    if (m_namedImagePreviewActive) return liveSourceFrame(resourceId);
+    if (m_namedImagePreviewActive) return liveSourceFrame(resourceId).get();
     for (auto it = m_sourceFrames.cbegin(); it != m_sourceFrames.cend(); ++it)
     {
         const QString prefix = QStringLiteral("source.%1:%2/")
@@ -3651,7 +3653,7 @@ const GraphicsFrame* GraphicsEngine::sourceProvenanceFrame(const QString& resour
             .arg(it.key());
         if (resourceId.startsWith(prefix)) return it.value().get();
     }
-    return liveSourceFrame(resourceId);
+    return liveSourceFrame(resourceId).get();
 }
 
 std::optional<MeasurementSnapshot> GraphicsEngine::captureLiveSnapshot(
@@ -3660,7 +3662,7 @@ std::optional<MeasurementSnapshot> GraphicsEngine::captureLiveSnapshot(
     const std::optional<RangeFrameChannel> rangeChannel) const
 {
     const QString canonicalSource = AnalysisSourceResolver::canonicalSourceId(sourceId);
-    const GraphicsFrame* const frame = liveSourceFrame(canonicalSource);
+    const auto frame = liveSourceFrame(canonicalSource);
     if (frame == nullptr)
     {
         return std::nullopt;
@@ -3701,7 +3703,7 @@ std::optional<MeasurementSnapshot> GraphicsEngine::captureLiveSnapshot(
                 snapshot = MeasurementSnapshot::fromRangeFrame(
                     canonicalSource,
                     generation,
-                    resource.payload,
+                    std::shared_ptr<const RangeFrame>(frame, &resource.payload),
                     resource.payload.sensorType.empty()
                         ? QStringLiteral("RangeFrame")
                         : QString::fromStdString(resource.payload.sensorType),
@@ -3737,7 +3739,7 @@ bool GraphicsEngine::liveBindingAvailable(const LiveAnalysisBinding& binding) co
             return false;
         }
     }
-    const GraphicsFrame* const frame = liveSourceFrame(binding.sourceId);
+    const auto frame = liveSourceFrame(binding.sourceId);
     if (frame == nullptr)
     {
         return false;
@@ -4129,9 +4131,9 @@ void GraphicsEngine::recalculateLiveBinding(LiveAnalysisBinding& binding)
     if (request.region.id == 0 && request.region.shape == AnalysisRegionShape::Rectangle)
     {
         const int width = snapshot->nativeImage.has_value() ? snapshot->nativeImage->width
-            : (snapshot->rangeFrame.has_value() ? snapshot->rangeFrame->width : 0);
+            : (snapshot->rangeFrame ? snapshot->rangeFrame->width : 0);
         const int height = snapshot->nativeImage.has_value() ? snapshot->nativeImage->height
-            : (snapshot->rangeFrame.has_value() ? snapshot->rangeFrame->height : 0);
+            : (snapshot->rangeFrame ? snapshot->rangeFrame->height : 0);
         if (width > 0 && height > 0)
         {
             request.region.center = QPointF((static_cast<double>(width) - 1.0) / 2.0,

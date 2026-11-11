@@ -68,11 +68,32 @@ private slots:
         QCOMPARE(snapshot.generation, std::uint64_t{9});
         QCOMPARE(snapshot.producerFrameId, QStringLiteral("frame-17"));
         QCOMPARE(snapshot.rangeChannel, std::optional<RangeFrameChannel>(RangeFrameChannel::Range));
-        QVERIFY(snapshot.rangeFrame.has_value());
+        QVERIFY(snapshot.rangeFrame);
         QCOMPARE(snapshot.rangeFrame->zValues[0], 1.0F);
 
         frame.zValues[0] = 99.0F;
         QCOMPARE(snapshot.rangeFrame->zValues[0], 1.0F);
+    }
+
+    void immutableRangeSnapshotSharesStorageAndOwnsItsLifetime()
+    {
+        GraphicsFrame frame;
+        RangeFrame range;
+        range.width = 2; range.height = 1;
+        range.zValues = {1.0F, 2.0F};
+        frame.addRange("range", std::move(range), "Range");
+        auto root = std::make_shared<const GraphicsFrame>(std::move(frame));
+        const float* const samples = root->ranges.front().payload.zValues.data();
+        std::weak_ptr<const GraphicsFrame> weakRoot = root;
+        auto snapshot = MeasurementSnapshot::fromGraphicsFrame(
+            root, "range", AnalysisSourceKind::RangeFrame, "source", RangeFrameChannel::Range);
+        QVERIFY(snapshot && snapshot->isValid());
+        QCOMPARE(snapshot->rangeFrame->zValues.data(), samples);
+        root.reset();
+        QVERIFY(!weakRoot.expired());
+        QCOMPARE(snapshot->rangeFrame->zValues[1], 2.0F);
+        snapshot.reset();
+        QVERIFY(weakRoot.expired());
     }
 
     void zeroValuedSeriesIsNotMistakenForEmpty()

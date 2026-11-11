@@ -179,6 +179,7 @@ private slots:
     void latestReplaceTransientPeakRecorded();
     void newcomerNeverEvicts();
     void admissionMatchesFrameBands();
+    void unlimitedCeilingAdmitsLargeFrames();
     void oversizeExclusiveWhenEmpty();
     void oversizeRejectedWhenNotEmpty();
     void oversizeAboveCeilingRejected();
@@ -1386,6 +1387,71 @@ void PresentationSchedulerTests::admissionMatchesFrameBands()
                 QVERIFY(shared.submission.admitted());
             else
                 QCOMPARE(shared.submission.status, GraphicsSubmitStatus::Oversize);
+        }
+    }
+}
+
+void PresentationSchedulerTests::unlimitedCeilingAdmitsLargeFrames()
+{
+    constexpr std::uint64_t largeBytes = (3ull << 30) + 1U;
+    GraphicsPresentationConfig config;
+    QCOMPARE(config.hardFrameCeiling, 0U);
+    QVERIFY(config.isValid());
+    QCOMPARE(graphicsFrameAdmissionBand(config, largeBytes), GraphicsFrameAdmissionBand::Exclusive);
+    QCOMPARE(graphicsEffectiveDepth(config, largeBytes), 1U);
+    QCOMPARE(graphicsWorstCaseRetainedBytes(config, largeBytes), 3U * largeBytes);
+    auto invalid = config;
+    invalid.hardFrameCeiling = config.maxPendingBytes - 1U;
+    QVERIFY(!invalid.isValid());
+    {
+        SchedulerHarness defaultSource;
+        // An empty source ID remains valid without source registration.
+        QVERIFY(defaultSource.scheduler.submitWorker(sizedFrame(1U, {}, largeBytes),
+            PresentationScheduler::Mode::Configured).submission.admitted());
+    }
+
+    for (const auto policy : {GraphicsDisplayQueuePolicy::LatestOnly, GraphicsDisplayQueuePolicy::Ordered})
+    {
+        for (const bool gui : {false, true})
+        {
+            SchedulerHarness harness;
+            auto& scheduler = harness.scheduler;
+            std::vector<PresentationScheduler::Item> cancelled;
+            scheduler.setRegisteredSources({"a", "b"}, cancelled);
+            config.policy = policy;
+            QVERIFY(scheduler.setConfig(config));
+            // Pausing makes GUI admission use the pending queue too.
+            scheduler.pause();
+            const auto submit = [&](const char* source) {
+                auto frame = sizedFrame(1U, source, largeBytes);
+                return gui ? scheduler.submitGui(std::move(frame), PresentationScheduler::Mode::Configured).submission
+                           : scheduler.submitWorker(std::move(frame), PresentationScheduler::Mode::Configured).submission;
+            };
+            // Paused GUI Ordered retains its existing soft-cap rejection;
+            // removing the hard ceiling must not change that fence policy.
+            if (gui && policy == GraphicsDisplayQueuePolicy::Ordered)
+            {
+                QCOMPARE(submit("a").status, GraphicsSubmitStatus::RejectedCapacity);
+                scheduler.resume();
+                auto direct = scheduler.submitGui(sizedFrame(1U, "a", largeBytes),
+                    PresentationScheduler::Mode::Configured);
+                QCOMPARE(direct.submission.status, GraphicsSubmitStatus::Accepted);
+                QCOMPARE(direct.applyNow.size(), std::size_t(1));
+                scheduler.releaseInFlight(direct.applyNow.front());
+            }
+            else
+            {
+                QCOMPARE(submit("a").status, GraphicsSubmitStatus::Accepted);
+                QCOMPARE(scheduler.stats().pendingBytes, largeBytes);
+                QCOMPARE(submit("b").status, GraphicsSubmitStatus::Oversize);
+                if (policy == GraphicsDisplayQueuePolicy::LatestOnly)
+                    QCOMPARE(submit("a").status, GraphicsSubmitStatus::ReplacedPending);
+            }
+            scheduler.cancelAll("test", cancelled);
+            auto limited = config;
+            limited.hardFrameCeiling = largeBytes - 1U;
+            QVERIFY(scheduler.setConfig(limited));
+            QCOMPARE(submit("a").status, GraphicsSubmitStatus::Oversize);
         }
     }
 }

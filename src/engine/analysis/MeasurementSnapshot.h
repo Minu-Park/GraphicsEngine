@@ -15,6 +15,7 @@
 #include <QString>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 
 using MeasurementSnapshotKind = AnalysisSourceKind;
@@ -41,7 +42,7 @@ struct MeasurementSnapshot
     std::optional<RangeFrameChannel> rangeChannel;
     std::optional<QImage> image;
     std::optional<GraphicsImage> nativeImage;
-    std::optional<RangeFrame> rangeFrame;
+    std::shared_ptr<const RangeFrame> rangeFrame;
 
     /**
      * @brief Captures a QImage source by value.
@@ -88,9 +89,15 @@ struct MeasurementSnapshot
         const QString& sourceFormat = QString(),
         std::optional<RangeFrameChannel> rangeChannel = std::nullopt);
 
-    /** @brief Captures exactly one named native image/range resource; no implicit resource fallback. */
+    /** @brief Retains an immutable range source without copying its sample arrays. */
+    [[nodiscard]] static MeasurementSnapshot fromRangeFrame(
+        const QString& sourceId, std::uint64_t generation,
+        std::shared_ptr<const RangeFrame> frame, const QString& sourceFormat = QString(),
+        std::optional<RangeFrameChannel> rangeChannel = std::nullopt);
+
+    /** @brief Retains exactly one named immutable resource; no implicit resource fallback or range copy. */
     [[nodiscard]] static std::optional<MeasurementSnapshot> fromGraphicsFrame(
-        const GraphicsFrame& frame, const QString& resourceId, AnalysisSourceKind kind,
+        std::shared_ptr<const GraphicsFrame> frame, const QString& resourceId, AnalysisSourceKind kind,
         const QString& sourceId, std::optional<RangeFrameChannel> channel = std::nullopt);
 
     /**

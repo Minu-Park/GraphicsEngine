@@ -554,7 +554,7 @@ private:
         const QString& sourceId,
         AnalysisSourceKind kind,
         std::optional<RangeFrameChannel> rangeChannel) const;
-    [[nodiscard]] const GraphicsFrame* liveSourceFrame(const QString& sourceId) const noexcept;
+    [[nodiscard]] std::shared_ptr<const GraphicsFrame> liveSourceFrame(const QString& sourceId) const noexcept;
     [[nodiscard]] const GraphicsFrame* sourceProvenanceFrame(const QString& resourceId) const noexcept;
     [[nodiscard]] bool liveBindingAvailable(const LiveAnalysisBinding& binding) const;
     void recalculateLiveBinding(LiveAnalysisBinding& binding);
