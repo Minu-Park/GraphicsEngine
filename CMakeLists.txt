@@ -258,6 +258,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/graphics/vtk/VtkViewWidget.h
     src/graphics/vtk/pointcloud/PointCloudRenderPath.cpp
     src/graphics/vtk/pointcloud/PointCloudRenderPath.h
+    src/graphics/vtk/surface/RangeSurfaceGeometry.cpp
+    src/graphics/vtk/surface/RangeSurfaceGeometry.h
     src/graphics/vtk/surface/SurfaceRenderPath.cpp
     src/graphics/vtk/surface/SurfaceRenderPath.h
 )

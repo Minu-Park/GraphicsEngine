@@ -308,6 +308,18 @@ void VtkViewWidget::setScalarImage(const GraphicsImage& image)
     finishGeometryUpdate(shouldResetCamera);
 }
 
+void VtkViewWidget::setPreparedRange(RangeSurfaceGeometry&& geometry)
+{
+    if (!geometry.topology) return;
+    const bool shouldResetCamera = !hasRenderableContent();
+    if (m_pointCloudPath.hasData() || m_activeActorKind == ActiveActorKind::PointCloud)
+        m_pointCloudPath.clear();
+    m_surfacePath.setPreparedRange(std::move(geometry));
+    updatePickMarkerFromActiveData();
+    applyActiveActor();
+    finishGeometryUpdate(shouldResetCamera);
+}
+
 void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
 {
     if (!frame.isValid())

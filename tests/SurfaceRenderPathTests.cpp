@@ -27,6 +27,7 @@
 #include <cmath>
 #include <limits>
 #include <vector>
+#include <type_traits>
 
 namespace
 {
@@ -52,13 +53,51 @@ class SurfaceRenderPathTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void preparedRangeSharesImmutableTopologyAndPreservesFields()
+    {
+        auto frame = makeFrame();
+        frame.intensity = {1, 1000, 3, 4}; frame.intensityValidMask = {1, 0, 1, 1};
+        frame.confidence = {4, 3, 2, 1}; frame.confidenceValidMask = {1, 1, 0, 1};
+        auto first = RangeSurfaceGeometry::build(frame);
+        QVERIFY(first.has_value());
+        QCOMPARE(first->xyz, std::vector<float>({0,0,1, 1,0,2, 0,1,3, 1,1,4}));
+        QVERIFY(std::isnan(first->intensity[1])); QVERIFY(std::isnan(first->confidence[2]));
+        QCOMPARE(first->intensityRange.maximum, 4.0);
+        const auto topology = first->topology;
+        const auto oldIds = topology->pointIds;
+        frame.zValues[0] = 10;
+        auto second = RangeSurfaceGeometry::build(frame, topology);
+        QVERIFY(second.has_value()); QCOMPARE(second->topology, topology);
+        QCOMPARE(first->heights[0], 1.0F); QCOMPARE(second->heights[0], 10.0F);
+        frame.zValues[1] = std::numeric_limits<float>::quiet_NaN();
+        auto third = RangeSurfaceGeometry::build(frame, topology);
+        QVERIFY(third.has_value()); QVERIFY(third->topology != topology);
+        QCOMPARE(topology->pointIds, oldIds);
+        QCOMPARE(third->topology->validIndices, std::vector<std::size_t>({0,2,3}));
+        SurfaceRenderPath path;
+        path.setPreparedRange(std::move(*third));
+        QCOMPARE(path.rangePointId(1), vtkIdType(-1));
+        QCOMPARE(path.rangeSampleIndex(1), std::optional<std::size_t>(2));
+        QCOMPARE(path.polyData()->GetNumberOfCells(), vtkIdType(1));
+        path.setRangeFrame(RangeFrame{});
+        QCOMPARE(path.polyData()->GetNumberOfPoints(), vtkIdType(3));
+        double position[3]; path.polyData()->GetPoint(0, position);
+        QCOMPARE(position[2], 10.0);
+        QCOMPARE(first->topology, topology);
+        std::atomic<bool> stop{true};
+        QVERIFY(!RangeSurfaceGeometry::build(frame, topology, &stop));
+        QCOMPARE(topology->pointIds, oldIds);
+    }
+
     void cellStorageUsesWideIndicesWhenRequired()
     {
         if (sizeof(vtkIdType) < 8) QSKIP("This boundary requires 64-bit VTK point IDs.");
         const auto wide = static_cast<vtkIdType>(vtkTypeInt64{1} << 31);
         auto cells = buildVtkCellStorage(wide + 1, 1, 3, [wide](auto* offsets, auto* connectivity) {
             offsets[0] = 0; offsets[1] = 3;
-            connectivity[0] = 0; connectivity[1] = 1; connectivity[2] = wide;
+            connectivity[0] = 0; connectivity[1] = 1;
+            using Index = std::remove_reference_t<decltype(connectivity[2])>;
+            connectivity[2] = static_cast<Index>(wide);
         });
         QCOMPARE(cells->GetConnectivityArray()->GetDataTypeSize(), 8);
         vtkIdType count = 0; const vtkIdType* points = nullptr;

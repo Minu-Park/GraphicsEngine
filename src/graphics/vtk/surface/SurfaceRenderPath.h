@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graphics/data/GraphicsData.h"
+#include "RangeSurfaceGeometry.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <array>
@@ -36,6 +37,8 @@ public:
     void clear();
     /** Updates full-grid geometry, rebuilding topology when effective XYZ validity changes. */
     void setRangeFrame(const RangeFrame& frame);
+    /** Binds worker-prepared CPU arrays on the GUI thread without copying. */
+    void setPreparedRange(RangeSurfaceGeometry&& geometry);
     /** @brief Builds pixel X/Y and exact raw-value Z geometry; never creates a RangeFrame. */
     void setScalarImage(const GraphicsImage& image);
     [[nodiscard]] bool isScalarImageSurface() const noexcept { return m_scalarImageBacked; }
@@ -85,17 +88,6 @@ private:
     void applyScalarImageColorMapping();
     void applyRangeColorMapping();
     void applyMeshColorMapping(std::size_t pointCount);
-    void updateRangeColorBuffers(const RangeFrame& frame);
-    /**
-     * @brief Rebuilds points, Height scalars, and triangle cells for a new topology.
-     * @param renderable One flag per grid sample; nonzero samples become points.
-     * @param parallel Whether row-parallel OpenMP loops are used.
-     * @note Output order matches a serial row-major build, so parallelism does not
-     *       change point IDs or cell order.
-     */
-    void rebuildRangeTopology(const RangeFrame& frame,
-                              const std::vector<std::uint8_t>& renderable,
-                              bool parallel);
     void ensureMeshHeightScalars(std::size_t pointCount);
     [[nodiscard]] const std::vector<float>* selectedRangeScalarValues() const noexcept;
     [[nodiscard]] const std::vector<float>* selectedMeshScalarValues() const noexcept;
@@ -108,21 +100,15 @@ private:
 private:
     std::vector<vtkIdType> m_pointIds;
     std::vector<std::size_t> m_validIndices;
-    // Finite XYZ/Z occupancy and the optional mask define the cached topology.
-    // This prevents a NaN-to-finite change from
-    // reusing a stale point/cell layout.
-    std::vector<std::uint8_t> m_renderableMask;
+    RangeSurfaceGeometry m_rangeGeometry;
+    std::shared_ptr<RangeSurfaceTopology> m_boundRangeTopology;
     std::vector<float> m_meshXyz;
     std::vector<float> m_meshScalars;
     std::vector<float> m_meshHeightScalars;
     std::vector<std::uint8_t> m_meshRgb;
     std::vector<ScalarField> m_meshScalarFields;
-    std::vector<float> m_rangeIntensityScalars;
-    std::vector<float> m_rangeConfidenceScalars;
-    std::vector<std::uint8_t> m_rangeRgb;
     int m_cacheWidth = 0;
     int m_cacheHeight = 0;
-    bool m_cacheUsesExplicitCoordinates = false;
     bool m_scalarImageBacked = false;
     bool m_hasPinnedScalarRange = false;
     SurfaceRenderOptions m_renderOptions;

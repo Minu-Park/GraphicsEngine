@@ -264,6 +264,12 @@ Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offs
 - Keep display-unit conversion out of the measurement representation.
 - Verify Range, Intensity, and Confidence routing independently.
 - Avoid an unconditional full-frame copy or scan on the GUI thread.
+- Range-derived Surface and PointCloud share one worker. Cover exact topology,
+  independent auxiliary masks, immutable shared topology, superseded results,
+  cross-mode cancellation, clear/destruction and Strict completion. Keep direct
+  Surface setters on the same CPU builder and preserve stable backing storage.
+  Native measurements must include changing occupancy as well as stable grids;
+  report overlap memory from the old visible and new prepared geometry.
 - For viewport conversion, compare full/cropped/downsampled outputs for Range,
   raw Intensity and Confidence, masks, RGB and canonical Height. Keep Auto and
   FirstFrame ranges independent of the viewport. Verify conversion/paint

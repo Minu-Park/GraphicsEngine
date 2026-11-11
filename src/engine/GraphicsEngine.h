@@ -1,4 +1,7 @@
 #pragma once
+
+struct RangeSurfaceGeometry;
+struct RangeSurfaceTopology;
 #include "graphics/plot/PlotInteractionState.h"
 
 #include "GraphicsEngineExport.h"
@@ -184,7 +187,9 @@ public:
      * Ordered preserves every frame in a bounded FIFO and applies backpressure;
      * LatestOnly coalesces live input; Strict waits for paint/render completion
      * only for non-GUI callers. GUI-thread Strict applies directly so it does
-     * not block its own event loop.
+     * not block its own event loop. Range-derived Surface/PointCloud geometry
+     * prepares asynchronously on one shared worker; whenPresentationFinished()
+     * observes the derived render rather than only source application.
      */
     /**
      * @note LatestOnly keeps one pending frame per source and presents
@@ -382,17 +387,23 @@ private:
     /** @brief Reuses unshared cache capacities while issuing a fresh root identity; pinned roots remain immutable. */
     [[nodiscard]] std::shared_ptr<GraphicsFrame> makeSourceRoot(const QString& sourceId, const GraphicsFrame& frame);
 
-    /** One derived point-cloud build: the shared source grid and its generation. */
-    struct DerivedPointCloudRequest
+    enum class DerivedGeometryKind { PointCloud, Surface };
+
+    /** One CPU-derived geometry request; shared source and topology are immutable. */
+    struct DerivedGeometryRequest
     {
         std::shared_ptr<const RangeFrame> source;
         std::uint64_t generation = 0;
+        DerivedGeometryKind kind = DerivedGeometryKind::PointCloud;
+        std::shared_ptr<RangeSurfaceTopology> topology;
     };
 
-    /** Output of a derived point-cloud build, produced on a worker thread. */
-    struct DerivedPointCloudResult
+    /** Output of a derived geometry build, produced on a worker thread. */
+    struct DerivedGeometryResult
     {
         PointCloudData cloud;
+        std::shared_ptr<RangeSurfaceGeometry> surface;
+        DerivedGeometryKind kind = DerivedGeometryKind::PointCloud;
         std::vector<std::size_t> rowPointStarts;
         std::shared_ptr<const RangeFrame> source;
         std::uint64_t generation = 0;
@@ -409,17 +420,19 @@ private:
      * @brief Schedules the derived point cloud for the active RangeFrame.
      * @return False when the active scene cannot derive a point cloud.
      * @note The build runs off the GUI thread; the result is applied later by
-     *       handlePointCloudBuildFinished() only if it is still current.
+     *       handleDerivedBuildFinished() only if it is still current.
      */
     bool applyPointCloudFromRangeFrame();
-    void startPointCloudBuild(DerivedPointCloudRequest request);
-    void handlePointCloudBuildFinished();
+    /** Schedules CPU range derivation on the shared single-job worker. */
+    bool applyDerivedRange(DerivedGeometryKind kind);
+    void startDerivedBuild(DerivedGeometryRequest request);
+    void handleDerivedBuildFinished();
     /** Drops the pending build and makes any running build stale. */
-    void cancelPointCloudBuild();
-    [[nodiscard]] bool pointCloudBuildInFlight() const;
+    void cancelDerivedBuild();
+    [[nodiscard]] bool derivedBuildInFlight() const;
     /** Hands parked completions to the current backend once no build is in flight. */
-    void releasePointCloudBuildCompletions();
-    void presentSurfaceFromRangeFrame(const RangeFrame& frame, bool notifyTask = true);
+    void releaseDerivedBuildCompletions();
+
     void presentPointCloud(const PointCloudData& cloud, bool notifyTask = true);
     void presentPointCloud(PointCloudData&& cloud, bool notifyTask = true);
     void presentSurfaceMesh(const SurfaceMeshData& mesh, bool notifyTask = true);
@@ -799,23 +812,25 @@ private:
     int m_longTaskDepth = 0;
     int m_pendingVtkRenderTasks = 0;
 
-    // Derived point-cloud builds (GE-39): one running job, one pending slot.
+    // Range-derived Surface/PointCloud builds: one running job, one pending slot.
     // A build applies only while its generation is current; the previously
-    // displayed cloud stays visible until then.
-    std::optional<DerivedPointCloudRequest> m_pendingPointCloudBuild;
-    std::uint64_t m_pointCloudBuildGeneration = 0;
-    /** Presentation completions parked until the latest derived cloud is rendered. */
-    std::deque<std::function<void()>> m_pointCloudBuildCompletions;
-    /** Source grid of the derived cloud currently in the 3D view, or null. */
-    std::shared_ptr<const RangeFrame> m_displayedPointCloudSource;
-    bool m_pointCloudBuildTaskActive = false;
+    // displayed geometry stays visible until then.
+    std::optional<DerivedGeometryRequest> m_pendingDerivedBuild;
+    DerivedGeometryKind m_runningDerivedKind = DerivedGeometryKind::PointCloud;
+    std::shared_ptr<RangeSurfaceTopology> m_cachedSurfaceTopology;
+    std::uint64_t m_derivedBuildGeneration = 0;
+    /** Presentation completions parked until the latest derived geometry is rendered. */
+    std::deque<std::function<void()>> m_derivedBuildCompletions;
+    /** Source grid of the derived geometry currently in the 3D view, or null. */
+    std::shared_ptr<const RangeFrame> m_displayedDerivedSource;
+    bool m_derivedBuildTaskActive = false;
     /** True from dispatch until the finished handler runs on the GUI thread. */
-    bool m_pointCloudBuildRunning = false;
-    std::shared_ptr<std::atomic<bool>> m_pointCloudBuildCancellation;
+    bool m_derivedBuildRunning = false;
+    std::shared_ptr<std::atomic<bool>> m_derivedBuildCancellation;
     // Declared last among build members: destroyed first, so no finished
     // signal reaches the engine; the pool destructor then waits for the job.
-    QThreadPool m_pointCloudBuildPool;
-    QFutureWatcher<DerivedPointCloudResult> m_pointCloudBuildWatcher;
+    QThreadPool m_derivedBuildPool;
+    QFutureWatcher<DerivedGeometryResult> m_derivedBuildWatcher;
 
     mutable std::mutex m_ingressMutex;
     mutable std::condition_variable m_ingressCallsChanged;

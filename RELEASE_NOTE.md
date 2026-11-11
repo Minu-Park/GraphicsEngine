@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prepare organized range Surface geometry and color ranges off the GUI thread on the existing single derived worker shared with PointCloud. Keep the previous geometry visible, discard stale results and cancel invalidated work cooperatively. Bind exact prepared arrays to VTK on the GUI thread, reuse unchanged topology, and defer Strict completion until the derived render. Direct mesh and scalar-image Surface construction remain synchronous.
+
 - Reduce exact Surface/PointCloud connectivity storage with 32-bit indices when representable and 64-bit indices otherwise, filling final VTK arrays without legacy mesh or duplicate cloud-index staging. Preserve all points, triangles, scalar values and picking identities. Cancel invalidated range-to-cloud CPU builds cooperatively on clear, mode/payload changes and shutdown; ordinary latest-pending admission is unchanged.
 
 - Convert Range2D through viewport-sized tiles on the existing serialized worker, preserving whole-source color ranges, masks, raw labels and exact full-resolution export. Read height/raw channels without full-grid float copies; cache automatic ranges per immutable source revision and cancel invalidated scans cooperatively.

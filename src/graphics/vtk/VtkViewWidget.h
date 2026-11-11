@@ -84,6 +84,8 @@ public:
      * @details The first content fits the camera; later frames keep it.
      */
     void setRangeFrame(const RangeFrame& frame);
+    /** Applies immutable CPU-prepared geometry; GUI thread only. */
+    void setPreparedRange(RangeSurfaceGeometry&& geometry);
     /** @brief Displays raw scalar-image values on a pixel-coordinate surface. */
     void setScalarImage(const GraphicsImage& image);
     void setRangeFrame(RangeFrame&& frame);

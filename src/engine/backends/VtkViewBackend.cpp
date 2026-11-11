@@ -79,6 +79,15 @@ void VtkViewBackend::setScalarImage(const GraphicsImage& image)
     m_statusSummary = tr("%1x%2 (X/Y pixels, Z value)").arg(image.width).arg(image.height);
 }
 
+void VtkViewBackend::setPreparedRange(RangeSurfaceGeometry&& geometry)
+{
+    if (!geometry.topology) { clearData(); return; }
+    const auto width = geometry.topology->width, height = geometry.topology->height;
+    m_widget->setPreparedRange(std::move(geometry));
+    m_statusIsPointCloud = false;
+    m_statusSummary = tr("%1x%2").arg(width).arg(height);
+}
+
 void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
 {
     setRangeFrame(RangeFrame(frame));

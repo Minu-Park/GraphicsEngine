@@ -28,6 +28,7 @@
 #include <vtkSmartPointer.h>
 
 struct GraphicsDiagnosticBuffers;
+struct RangeSurfaceGeometry;
 class QAction;
 class VtkViewWidget;
 class vtkPolyData;
@@ -47,6 +48,8 @@ public:
     explicit VtkViewBackend(QWidget* parent = nullptr);
 
     void setRangeFrame(const RangeFrame& frame);
+    /** Binds prepared organized Surface arrays on the GUI thread. */
+    void setPreparedRange(RangeSurfaceGeometry&& geometry);
     /** @brief Displays an image surface with pixel X/Y and unmodified scalar Z. */
     void setScalarImage(const GraphicsImage& image);
     void setRangeFrame(RangeFrame&& frame);

@@ -345,10 +345,14 @@ private slots:
     void reportsInputFpsForNamedRangeResource();
     void analyzesRangeFrameFromSurfaceDisplay();
     void analyzesRangeFrameFromPointCloudDisplay();
-    void derivedPointCloudBuildsOffGuiThread();
+    void derivedModesShareOneWorkerAndLatestPending();
+    void derivedRangeBuildsOffGuiThread_data();
+    void derivedRangeBuildsOffGuiThread();
     void derivedPointCloudUsesRangeViewHint();
-    void strictPresentationWaitsForDerivedPointCloud();
-    void derivedPointCloudBuildSurvivesClearAndDestruction();
+    void strictPresentationWaitsForDerivedGeometry_data();
+    void strictPresentationWaitsForDerivedGeometry();
+    void derivedRangeBuildSurvivesClearAndDestruction_data();
+    void derivedRangeBuildSurvivesClearAndDestruction();
     void rejectsStandaloneMeshAnalysis();
     void nativeFloatStackKeepsIndependentPagesAndSourceValues();
     void scalarImageSurfaceKeepsPagesAndRawValues();
@@ -3671,38 +3675,76 @@ void GraphicsEngineFrameRoutingTests::analyzesRangeFrameFromPointCloudDisplay()
 
 // GE-39/D4: the derived cloud is built off the GUI thread, the previous cloud
 // stays visible meanwhile, and a superseded build is never shown.
-void GraphicsEngineFrameRoutingTests::derivedPointCloudBuildsOffGuiThread()
+void GraphicsEngineFrameRoutingTests::derivedModesShareOneWorkerAndLatestPending()
 {
+    QSemaphore entered, release;
+    GraphicsEngine engine;
+    // Keep the existing single worker occupied so mode-change interleaving is deterministic.
+    auto blocker = QtConcurrent::run(&engine.m_derivedBuildPool, [&] {
+        entered.release(); release.acquire();
+    });
+    const bool started = entered.tryAcquire(1, 5000);
+    if (!started) release.release();
+    QVERIFY(started);
+    struct Unblock { QSemaphore& gate; ~Unblock() { gate.release(); } } unblock{release};
+    engine.setFrame(rangeFrameWith(makeRangeGrid(16, 16, 1)));
+    QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
+    const auto surfaceStop = engine.m_derivedBuildCancellation;
+    QVERIFY(surfaceStop && !surfaceStop->load());
+    QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::PointCloud3D, true));
+    QVERIFY(surfaceStop->load());
+    QVERIFY(engine.m_pendingDerivedBuild.has_value());
+    engine.setFrame(rangeFrameWith(makeRangeGrid(16, 16, 20)));
+    QCOMPARE(engine.m_derivedBuildPool.maxThreadCount(), 1);
+    QCOMPARE(engine.m_pendingDerivedBuild->source, engine.currentFrameView().rangeFrame);
+    release.release();
+    QTRY_VERIFY(!engine.derivedBuildInFlight());
+    QCOMPARE(engine.m_displayedDerivedSource, engine.currentFrameView().rangeFrame);
+    QVERIFY(engine.m_cachedSurfaceTopology == nullptr);
+    QCOMPARE(engine.statusSummaryText(), QStringLiteral("256 pts"));
+}
+
+void GraphicsEngineFrameRoutingTests::derivedRangeBuildsOffGuiThread_data()
+{
+    QTest::addColumn<bool>("surface");
+    QTest::newRow("PointCloud") << false;
+    QTest::newRow("Surface") << true;
+}
+
+void GraphicsEngineFrameRoutingTests::derivedRangeBuildsOffGuiThread()
+{
+    QFETCH(bool, surface);
+    const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
     GraphicsEngine engine;
     engine.resize(640, 480);
     engine.show();
     engine.setFrame(rangeFrameWith(makeRangeGrid(64, 48, 0.0F)));
-    QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::PointCloud3D, true));
-    QVERIFY(engine.pointCloudBuildInFlight());
-    QTRY_VERIFY(!engine.pointCloudBuildInFlight());
+    QVERIFY(engine.setDisplayModeInternal(mode, true));
+    QVERIFY(engine.derivedBuildInFlight());
+    QTRY_VERIFY(!engine.derivedBuildInFlight());
     const RangeFrame* const first = &engine.currentFrame().ranges.front().payload;
-    QCOMPARE(engine.m_displayedPointCloudSource.get(), first);
+    QCOMPARE(engine.m_displayedDerivedSource.get(), first);
 
     // Large frames keep the next build running while a newer frame arrives.
     engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 10.0F)));
     const RangeFrame* const superseded = &engine.currentFrame().ranges.front().payload;
-    QCOMPARE(engine.m_displayedPointCloudSource.get(), first);
-    QVERIFY(engine.m_pointCloudBuildRunning);
+    QCOMPARE(engine.m_displayedDerivedSource.get(), first);
+    QVERIFY(engine.m_derivedBuildRunning);
     engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 20.0F)));
     const RangeFrame* const latest = &engine.currentFrame().ranges.front().payload;
-    QVERIFY(engine.m_pendingPointCloudBuild.has_value());
-    QCOMPARE(engine.m_displayedPointCloudSource.get(), first);
+    QVERIFY(engine.m_pendingDerivedBuild.has_value());
+    QCOMPARE(engine.m_displayedDerivedSource.get(), first);
 
     QElapsedTimer timeout;
     timeout.start();
-    while (engine.pointCloudBuildInFlight() && timeout.elapsed() < 10000)
+    while (engine.derivedBuildInFlight() && timeout.elapsed() < 10000)
     {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-        QVERIFY(engine.m_displayedPointCloudSource.get() != superseded);
+        QVERIFY(engine.m_displayedDerivedSource.get() != superseded);
     }
-    QVERIFY(!engine.pointCloudBuildInFlight());
-    QCOMPARE(engine.m_displayedPointCloudSource.get(), latest);
-    QCOMPARE(engine.statusSummaryText(), QStringLiteral("3000000 pts"));
+    QVERIFY(!engine.derivedBuildInFlight());
+    QCOMPARE(engine.m_displayedDerivedSource.get(), latest);
+    QCOMPARE(engine.statusSummaryText(), surface ? QStringLiteral("2000x1500") : QStringLiteral("3000000 pts"));
 }
 
 // GE-46: a range-derived cloud uses the range resource's view hint.
@@ -3720,14 +3762,23 @@ void GraphicsEngineFrameRoutingTests::derivedPointCloudUsesRangeViewHint()
 }
 
 // GE-39/D4: a Strict producer returns only after its derived cloud is shown.
-void GraphicsEngineFrameRoutingTests::strictPresentationWaitsForDerivedPointCloud()
+void GraphicsEngineFrameRoutingTests::strictPresentationWaitsForDerivedGeometry_data()
 {
+    QTest::addColumn<bool>("surface");
+    QTest::newRow("PointCloud") << false;
+    QTest::newRow("Surface") << true;
+}
+
+void GraphicsEngineFrameRoutingTests::strictPresentationWaitsForDerivedGeometry()
+{
+    QFETCH(bool, surface);
+    const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
     GraphicsEngine engine;
     engine.resize(640, 480);
     engine.show();
     engine.setFrame(rangeFrameWith(makeRangeGrid(64, 48, 0.0F)));
-    QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::PointCloud3D, true));
-    QTRY_VERIFY(!engine.pointCloudBuildInFlight());
+    QVERIFY(engine.setDisplayModeInternal(mode, true));
+    QTRY_VERIFY(!engine.derivedBuildInFlight());
 
     std::atomic<bool> done{false};
     std::atomic<bool> presented{false};
@@ -3748,37 +3799,46 @@ void GraphicsEngineFrameRoutingTests::strictPresentationWaitsForDerivedPointClou
     QVERIFY(done.load());
     QVERIFY(presented.load());
     // The producer was released only after this frame's derived cloud was applied.
-    QCOMPARE(engine.m_displayedPointCloudSource.get(), &engine.currentFrame().ranges.front().payload);
-    QVERIFY(!engine.pointCloudBuildInFlight());
+    QCOMPARE(engine.m_displayedDerivedSource.get(), &engine.currentFrame().ranges.front().payload);
+    QVERIFY(!engine.derivedBuildInFlight());
 }
 
 // GE-39/D4: clearing or destroying the engine with a build in flight is safe
 // and never shows the stale result.
-void GraphicsEngineFrameRoutingTests::derivedPointCloudBuildSurvivesClearAndDestruction()
+void GraphicsEngineFrameRoutingTests::derivedRangeBuildSurvivesClearAndDestruction_data()
 {
+    QTest::addColumn<bool>("surface");
+    QTest::newRow("PointCloud") << false;
+    QTest::newRow("Surface") << true;
+}
+
+void GraphicsEngineFrameRoutingTests::derivedRangeBuildSurvivesClearAndDestruction()
+{
+    QFETCH(bool, surface);
+    const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
     {
         GraphicsEngine engine;
         engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 0.0F)));
-        QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::PointCloud3D, true));
-        QVERIFY(engine.pointCloudBuildInFlight());
-        const auto stopped = engine.m_pointCloudBuildCancellation;
+        QVERIFY(engine.setDisplayModeInternal(mode, true));
+        QVERIFY(engine.derivedBuildInFlight());
+        const auto stopped = engine.m_derivedBuildCancellation;
         QVERIFY(stopped && !stopped->load());
         engine.setFrame(rangeFrameWith(makeRangeGrid(64, 48, 1.0F)));
-        QVERIFY(engine.m_pendingPointCloudBuild.has_value());
+        QVERIFY(engine.m_pendingDerivedBuild.has_value());
         QVERIFY(!stopped->load()); // Ordinary latest-pending replacement keeps the running job.
         engine.clearData();
         QVERIFY(stopped->load());
-        QTRY_VERIFY(!engine.pointCloudBuildInFlight());
-        QVERIFY(engine.m_displayedPointCloudSource == nullptr);
+        QTRY_VERIFY(!engine.derivedBuildInFlight());
+        QVERIFY(engine.m_displayedDerivedSource == nullptr);
         QCOMPARE(engine.m_longTaskDepth, 0);
     }
     std::shared_ptr<std::atomic<bool>> stopped;
     {
         GraphicsEngine engine;
         engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 0.0F)));
-        QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::PointCloud3D, true));
-        QVERIFY(engine.pointCloudBuildInFlight());
-        stopped = engine.m_pointCloudBuildCancellation;
+        QVERIFY(engine.setDisplayModeInternal(mode, true));
+        QVERIFY(engine.derivedBuildInFlight());
+        stopped = engine.m_derivedBuildCancellation;
     } // Destroyed while the worker still builds.
     QVERIFY(stopped && stopped->load());
 }
@@ -4302,7 +4362,7 @@ void GraphicsEngineFrameRoutingTests::first3DTransitionsReusePreinitializedRende
         }
         engine.setFrame(rangeFrameWith(makeRangeGrid(16, 16, float(iteration + 3))));
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
-        QTRY_VERIFY(!engine.pointCloudBuildInFlight());
+        QTRY_VERIFY(!engine.derivedBuildInFlight());
         QCOMPARE(child->renderWindow(), renderWindow);
         engine.hide();
         engine.show();

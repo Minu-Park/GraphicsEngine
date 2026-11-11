@@ -1,4 +1,5 @@
 #include "GraphicsEngine.h"
+#include "graphics/vtk/surface/RangeSurfaceGeometry.h"
 #include "GraphicsDiagnosticBuffers.h"
 #include "engine/presentation/PresentationScheduler.h"
 
@@ -550,11 +551,11 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     });
     // One worker keeps at most one derived build running (D4); the builder
     // itself opens an OpenMP team from that worker.
-    m_pointCloudBuildPool.setMaxThreadCount(1);
-    connect(&m_pointCloudBuildWatcher,
-            &QFutureWatcher<DerivedPointCloudResult>::finished,
+    m_derivedBuildPool.setMaxThreadCount(1);
+    connect(&m_derivedBuildWatcher,
+            &QFutureWatcher<DerivedGeometryResult>::finished,
             this,
-            [this]() { handlePointCloudBuildFinished(); });
+            [this]() { handleDerivedBuildFinished(); });
     m_liveAnalysisPool.setMaxThreadCount(1);
     m_livePresentationResumeTimer = new QTimer(this);
     m_livePresentationResumeTimer->setSingleShot(true);
@@ -596,7 +597,7 @@ GraphicsEngine::~GraphicsEngine()
     // no worker call depends on the GUI event loop, so the drain below is
     // bounded by the time each call needs to observe shutdown and return.
     beginPresentationShutdown();
-    cancelPointCloudBuild();
+    cancelDerivedBuild();
 
     // The ingress mutex and condition variable are members; they must outlive
     // every worker call that entered before destruction began.
@@ -810,11 +811,12 @@ void GraphicsEngine::whenPresentationFinished(std::function<void()> completion)
         return;
     }
 
-    // A derived cloud still being built has not been rendered yet: park the
+    // Derived geometry still being built has not been rendered yet: park the
     // completion so a Strict producer waits for the derived render (D4).
-    if (m_displayMode == GraphicsDisplayMode::PointCloud3D && pointCloudBuildInFlight())
+    if ((m_displayMode == GraphicsDisplayMode::PointCloud3D
+         || m_displayMode == GraphicsDisplayMode::Surface3D) && derivedBuildInFlight())
     {
-        m_pointCloudBuildCompletions.push_back(std::move(completion));
+        m_derivedBuildCompletions.push_back(std::move(completion));
         return;
     }
 
@@ -830,73 +832,97 @@ void GraphicsEngine::whenPresentationFinished(std::function<void()> completion)
 
 bool GraphicsEngine::applyPointCloudFromRangeFrame()
 {
-    if (!currentFrameView().canDerivePointCloud())
+    return applyDerivedRange(DerivedGeometryKind::PointCloud);
+}
+
+bool GraphicsEngine::applyDerivedRange(const DerivedGeometryKind kind)
+{
+    const bool surface = kind == DerivedGeometryKind::Surface;
+    if (surface ? !currentFrameView().canDeriveSurface() : !currentFrameView().canDerivePointCloud())
     {
-        cancelPointCloudBuild();
+        cancelDerivedBuild();
         m_pointCloudPointCount = 0;
         return false;
     }
 
-    DerivedPointCloudRequest request{currentFrameView().rangeFrame, ++m_pointCloudBuildGeneration};
+    DerivedGeometryRequest request{currentFrameView().rangeFrame, ++m_derivedBuildGeneration,
+                                   kind, m_cachedSurfaceTopology};
     // Show progress only while nothing derived is visible (first build or a
-    // mode switch); a live stream keeps the previous cloud on screen instead.
-    if (!m_pointCloudBuildTaskActive && m_displayedPointCloudSource == nullptr)
+    // mode switch); a live stream keeps the previous geometry on screen instead.
+    if (!m_derivedBuildTaskActive && m_displayedDerivedSource == nullptr)
     {
-        m_pointCloudBuildTaskActive = true;
-        beginLongTask(tr("Building point cloud..."));
+        m_derivedBuildTaskActive = true;
+        beginLongTask(surface ? tr("Building surface...") : tr("Building point cloud..."));
     }
-    if (m_pointCloudBuildRunning)
+    if (m_derivedBuildRunning)
     {
         // Latest wins: a newer frame replaces the pending one, so the backlog
         // stays at one running and one pending build.
-        m_pendingPointCloudBuild = std::move(request);
+        m_pendingDerivedBuild = std::move(request);
         return true;
     }
 
-    startPointCloudBuild(std::move(request));
+    startDerivedBuild(std::move(request));
     return true;
 }
 
-void GraphicsEngine::startPointCloudBuild(DerivedPointCloudRequest request)
+void GraphicsEngine::startDerivedBuild(DerivedGeometryRequest request)
 {
-    // Cleared only by handlePointCloudBuildFinished(): QFuture reports
+    // Cleared only by handleDerivedBuildFinished(): QFuture reports
     // "finished" before the queued signal reaches the GUI thread.
-    m_pointCloudBuildRunning = true;
-    m_pointCloudBuildCancellation = std::make_shared<std::atomic<bool>>(false);
-    auto cancellation = m_pointCloudBuildCancellation;
-    // The worker captures only the shared source grid, never the engine.
-    m_pointCloudBuildWatcher.setFuture(QtConcurrent::run(
-        &m_pointCloudBuildPool,
+    m_derivedBuildRunning = true;
+    m_runningDerivedKind = request.kind;
+    m_derivedBuildCancellation = std::make_shared<std::atomic<bool>>(false);
+    auto cancellation = m_derivedBuildCancellation;
+    // The worker captures shared source/topology data and its stop flag, never the engine.
+    m_derivedBuildWatcher.setFuture(QtConcurrent::run(
+        &m_derivedBuildPool,
         [request = std::move(request), cancellation]()
         {
-            DerivedPointCloudResult result;
-            result.cloud = RangeFrameGeometryBuilder::buildPointCloud(
-                *request.source, true, &result.rowPointStarts, cancellation.get());
+            DerivedGeometryResult result;
+            result.kind = request.kind;
+            if (request.kind == DerivedGeometryKind::Surface) {
+                auto surface = RangeSurfaceGeometry::build(*request.source, request.topology, cancellation.get());
+                if (surface) result.surface = std::make_shared<RangeSurfaceGeometry>(std::move(*surface));
+            } else
+                result.cloud = RangeFrameGeometryBuilder::buildPointCloud(
+                    *request.source, true, &result.rowPointStarts, cancellation.get());
             result.source = request.source;
             result.generation = request.generation;
             return result;
         }));
 }
 
-void GraphicsEngine::handlePointCloudBuildFinished()
+void GraphicsEngine::handleDerivedBuildFinished()
 {
-    m_pointCloudBuildRunning = false;
-    m_pointCloudBuildCancellation.reset();
-    // Move the result out: result() would copy the whole cloud on the GUI thread.
-    QFuture<DerivedPointCloudResult> future = m_pointCloudBuildWatcher.future();
-    DerivedPointCloudResult result = future.isValid() && future.resultCount() > 0
+    m_derivedBuildRunning = false;
+    m_derivedBuildCancellation.reset();
+    // Move the result out: result() would copy cloud arrays on the GUI thread.
+    QFuture<DerivedGeometryResult> future = m_derivedBuildWatcher.future();
+    DerivedGeometryResult result = future.isValid() && future.resultCount() > 0
         ? future.takeResult()
-        : DerivedPointCloudResult{};
-    const bool current = result.generation == m_pointCloudBuildGeneration
-        && m_displayMode == GraphicsDisplayMode::PointCloud3D
-        && m_pointCloudData == nullptr
-        && result.source == currentFrameView().rangeFrame;
+        : DerivedGeometryResult{};
+    const bool current = result.generation == m_derivedBuildGeneration
+        && result.source == currentFrameView().rangeFrame
+        && (result.kind == DerivedGeometryKind::Surface
+            ? m_displayMode == GraphicsDisplayMode::Surface3D
+                && resolveSurfaceDisplaySource() == SurfaceDisplaySource::RangeFrame
+            : m_displayMode == GraphicsDisplayMode::PointCloud3D && m_pointCloudData == nullptr);
+    if (result.surface && m_displayMode == GraphicsDisplayMode::Surface3D)
+        m_cachedSurfaceTopology = result.surface->topology;
     if (current)
     {
-        if (result.cloud.isValid())
+        if (result.kind == DerivedGeometryKind::Surface && result.surface)
+        {
+            m_displayedDerivedSource = result.source;
+            m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
+            beginVtkRenderTask(tr("Displaying surface..."));
+            m_vtkBackend->setPreparedRange(std::move(*result.surface));
+        }
+        else if (result.cloud.isValid())
         {
             m_pointCloudPointCount = result.cloud.xyz.size() / 3U;
-            m_displayedPointCloudSource = result.source;
+            m_displayedDerivedSource = result.source;
             m_vtkBackend->setInitialViewHint(m_pointCloudInitialView);
             beginVtkRenderTask(tr("Displaying point cloud..."));
             // The source grid lets a 3D pick follow its row/column across frames.
@@ -905,77 +931,70 @@ void GraphicsEngine::handlePointCloudBuildFinished()
         }
         else
         {
-            // The newest frame has no valid point: show that, not an older cloud.
-            qWarning() << "[GraphicsEngine] outcome=not-rendered stage=derived-point-cloud reason=no-valid-points generation="
+            // A failed newest build must not leave older geometry presented as current.
+            qWarning() << "[GraphicsEngine] outcome=not-rendered stage=derived-geometry reason=no-derived-geometry generation="
                 << result.generation;
             m_pointCloudPointCount = 0;
-            m_displayedPointCloudSource.reset();
+            m_displayedDerivedSource.reset();
             m_vtkBackend->clearData();
         }
     }
 
     if (!current)
-        qInfo() << "[GraphicsEngine] outcome=stale-discarded stage=derived-point-cloud reason=generation-mode-or-source-changed generation="
-            << result.generation << "currentGeneration=" << m_pointCloudBuildGeneration;
+        qInfo() << "[GraphicsEngine] outcome=stale-discarded stage=derived-geometry reason=generation-mode-or-source-changed generation="
+            << result.generation << "currentGeneration=" << m_derivedBuildGeneration;
 
-    if (m_pendingPointCloudBuild.has_value())
+    if (m_pendingDerivedBuild.has_value())
     {
-        DerivedPointCloudRequest next = std::move(*m_pendingPointCloudBuild);
-        m_pendingPointCloudBuild.reset();
-        startPointCloudBuild(std::move(next));
+        DerivedGeometryRequest next = std::move(*m_pendingDerivedBuild);
+        m_pendingDerivedBuild.reset();
+        if (next.kind == DerivedGeometryKind::Surface) next.topology = m_cachedSurfaceTopology;
+        startDerivedBuild(std::move(next));
         return;
     }
 
-    if (m_pointCloudBuildTaskActive)
+    if (m_derivedBuildTaskActive)
     {
-        m_pointCloudBuildTaskActive = false;
+        m_derivedBuildTaskActive = false;
         endLongTask();
     }
-    releasePointCloudBuildCompletions();
+    releaseDerivedBuildCompletions();
     if (current)
     {
         refreshStatusBar();
     }
 }
 
-void GraphicsEngine::cancelPointCloudBuild()
+void GraphicsEngine::cancelDerivedBuild()
 {
     // Cancel only existing invalidation paths, preserving normal latest-pending
     // behavior. The worker observes this without accessing the engine or VTK.
-    if (m_pointCloudBuildCancellation)
-        m_pointCloudBuildCancellation->store(true, std::memory_order_relaxed);
-    ++m_pointCloudBuildGeneration;
-    if (m_pendingPointCloudBuild)
-        qInfo() << "[GraphicsEngine] outcome=cancelled stage=derived-point-cloud reason=clear-mode-change-or-shutdown generation="
-            << m_pendingPointCloudBuild->generation;
-    m_pendingPointCloudBuild.reset();
-    m_displayedPointCloudSource.reset();
+    if (m_derivedBuildCancellation)
+        m_derivedBuildCancellation->store(true, std::memory_order_relaxed);
+    ++m_derivedBuildGeneration;
+    if (m_pendingDerivedBuild)
+        qInfo() << "[GraphicsEngine] outcome=cancelled stage=derived-geometry reason=clear-mode-change-or-shutdown generation="
+            << m_pendingDerivedBuild->generation;
+    m_pendingDerivedBuild.reset();
+    m_cachedSurfaceTopology.reset();
+    m_displayedDerivedSource.reset();
 }
 
-bool GraphicsEngine::pointCloudBuildInFlight() const
+bool GraphicsEngine::derivedBuildInFlight() const
 {
-    return m_pointCloudBuildRunning || m_pendingPointCloudBuild.has_value();
+    return m_derivedBuildRunning || m_pendingDerivedBuild.has_value();
 }
 
-void GraphicsEngine::releasePointCloudBuildCompletions()
+void GraphicsEngine::releaseDerivedBuildCompletions()
 {
-    auto completions = std::move(m_pointCloudBuildCompletions);
-    m_pointCloudBuildCompletions.clear();
+    auto completions = std::move(m_derivedBuildCompletions);
+    m_derivedBuildCompletions.clear();
     for (auto& completion : completions)
     {
         // Routed again, so each completion waits for the next render of the
         // backend that is current now.
         whenPresentationFinished(std::move(completion));
     }
-}
-
-void GraphicsEngine::presentSurfaceFromRangeFrame(const RangeFrame& frame, const bool notifyTask)
-{
-    if (notifyTask)
-    {
-        beginVtkRenderTask(tr("Building surface..."));
-    }
-    m_vtkBackend->setRangeFrame(frame);
 }
 
 void GraphicsEngine::presentPointCloud(const PointCloudData& cloud, const bool notifyTask)
@@ -2425,7 +2444,7 @@ void GraphicsEngine::clearData()
 void GraphicsEngine::resetScenePayload()
 {
     ++m_fileLoadSerial;
-    cancelPointCloudBuild();
+    cancelDerivedBuild();
     m_currentFrame = std::make_shared<const GraphicsFrame>();
 
     m_activeFrameResourceId.clear();
@@ -2852,14 +2871,14 @@ void GraphicsEngine::applyVisibleBackendPayload()
 {
     m_imageBackend->setPresentationEnabled(m_displayMode == GraphicsDisplayMode::Image2D
                                           || m_displayMode == GraphicsDisplayMode::Range2D);
-    // Only the derived PointCloud3D path keeps a build; every other payload
-    // replaces the 3D view or hides it, so an in-flight build is stale.
-    if (m_displayMode != GraphicsDisplayMode::PointCloud3D
-        || m_pointCloudData != nullptr
-        || !currentFrameView().canDerivePointCloud())
-    {
-        cancelPointCloudBuild();
-    }
+    const bool rangeSurface = m_displayMode == GraphicsDisplayMode::Surface3D
+        && resolveSurfaceDisplaySource() == SurfaceDisplaySource::RangeFrame;
+    const bool rangeCloud = m_displayMode == GraphicsDisplayMode::PointCloud3D
+        && !m_pointCloudData && currentFrameView().canDerivePointCloud();
+    const auto kind = rangeSurface ? DerivedGeometryKind::Surface : DerivedGeometryKind::PointCloud;
+    if ((!rangeSurface && !rangeCloud)
+        || (m_derivedBuildRunning && m_runningDerivedKind != kind))
+        cancelDerivedBuild();
 
     switch (m_displayMode)
     {
@@ -2919,7 +2938,7 @@ void GraphicsEngine::applyVisibleBackendPayload()
         else if (surfaceSource == SurfaceDisplaySource::RangeFrame)
         {
             m_vtkBackend->setInitialViewHint(m_surfaceInitialView);
-            presentSurfaceFromRangeFrame(*currentFrameView().rangeFrame);
+            applyDerivedRange(DerivedGeometryKind::Surface);
         }
         else if (surfaceSource == SurfaceDisplaySource::None)
         {
@@ -4734,7 +4753,7 @@ QJsonObject GraphicsEngine::diagnosticSnapshot() const
     if (currentFrameView().rangeFrame) GraphicsDiagnosticBuffers::addRange(buffers.spans, *currentFrameView().rangeFrame, false);
     if (m_pointCloudData) GraphicsDiagnosticBuffers::addCloud(buffers.spans, *m_pointCloudData, false);
     if (m_surfaceMeshData) GraphicsDiagnosticBuffers::addSurface(buffers.spans, *m_surfaceMeshData, false);
-    if (m_displayedPointCloudSource) GraphicsDiagnosticBuffers::addRange(buffers.spans, *m_displayedPointCloudSource, false);
+    if (m_displayedDerivedSource) GraphicsDiagnosticBuffers::addRange(buffers.spans, *m_displayedDerivedSource, false);
 
     m_vtkBackend->appendDiagnosticBuffers(buffers);
     const auto totals = buffers.totals();
