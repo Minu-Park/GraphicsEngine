@@ -275,7 +275,12 @@ When a replacement frame retains the active resource ID, that resource and cohor
 For continuously received source payloads, `MultiSourceImageBackend` finishes the
 selected tile conversion before applying the existing latest-payload slot to the
 backend. New inputs replace only that slot; they do not advance the converting
-backend's source serial. Worker idle queues a presentation resume using the
+backend's source serial. Once a source is waiting, pending old-source viewport
+work is dropped and further viewport conversions are held until the next source
+is selected. The widget keeps the latest pan/zoom state; source selection reads
+that state for its first tile. Thus continuous viewport requests cannot delay
+source selection beyond the running conversion. Clear or direct source selection
+releases the viewport hold. Worker idle queues a presentation resume using the
 existing monitor-pacing setting. There is no extra frame queue or GUI-thread
 wait. Direct backend replacement, clear and display-policy invalidation retain
 their stale-result guards. Deferred replacement completion waits for its own

@@ -55,6 +55,8 @@ public:
     void whenPresented(std::function<void()> completion);
     /** GUI-thread query used to finish the selected display revision before replacing it. */
     [[nodiscard]] bool conversionBusy() const;
+    /** Finish the running job, then select the waiting source before more viewport work. */
+    void prioritizePendingSource();
     /**
      * @brief Displays a copy of a RangeFrame field.
      * @param frame Frame copied into backend-owned storage.
@@ -224,6 +226,7 @@ private:
     NativeTileScheduler m_tileScheduler;
     std::deque<std::function<void()>> m_presentationCompletions;
     std::uint64_t m_nativeSourceSerial = 0;
+    bool m_sourceReplacementPending = false;
     bool m_nativeTilesActive = false;
     bool m_nativeTileDisplayed = false;
     bool m_nativeHoverProviderInstalled = false;

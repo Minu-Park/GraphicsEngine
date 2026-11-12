@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give the latest waiting source the next conversion after the running tile, even during continuous pan/zoom requests. Discard old-source pending viewport work and hold further viewport conversion until source selection, which uses the current viewport; preserve monitor pacing and stale-result rejection.
+
 - Finish the selected source tile conversion before applying the latest queued source payload, so continuous input cannot starve native/Range display. Reuse the existing latest-payload slot and monitor pacing, preserve stale revision rejection and raster/label atomicity, and wait for deferred conversion/paint before completion.
 
 - Remove the unused analysis QImage adapter and exercise full-resolution/FirstFrame export through the production rendered export API.

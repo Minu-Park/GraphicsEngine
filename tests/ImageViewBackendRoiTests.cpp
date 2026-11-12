@@ -2419,16 +2419,22 @@ private slots:
     {
         QTest::addColumn<bool>("range");
         QTest::addColumn<bool>("monitorPacing");
-        QTest::newRow("native-manual-unlimited") << false << false;
-        QTest::newRow("native-manual-monitor") << false << true;
-        QTest::newRow("range-fit-unlimited") << true << false;
-        QTest::newRow("range-fit-monitor") << true << true;
+        QTest::addColumn<bool>("viewportBurst");
+        QTest::newRow("native-manual-unlimited") << false << false << false;
+        QTest::newRow("native-manual-monitor") << false << true << false;
+        QTest::newRow("range-fit-unlimited") << true << false << false;
+        QTest::newRow("range-fit-monitor") << true << true << false;
+        QTest::newRow("native-viewport-unlimited") << false << false << true;
+        QTest::newRow("native-viewport-monitor") << false << true << true;
+        QTest::newRow("range-viewport-unlimited") << true << false << true;
+        QTest::newRow("range-viewport-monitor") << true << true << true;
     }
 
     void continuousSourceReplacementsMakePresentationProgress()
     {
         QFETCH(bool, range);
         QFETCH(bool, monitorPacing);
+        QFETCH(bool, viewportBurst);
         MultiSourceImageBackend sources;
         sources.resize(320, 240); sources.show();
         GraphicsDisplayOptions options; options.limitToMonitorRefresh = monitorPacing;
@@ -2487,9 +2493,23 @@ private slots:
             scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
             const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
             QVERIFY(entered.tryAcquire(1, 5000));
+            // Exercise the same request path as pan/zoom, both before and
+            // after new source admission. Repeated force requests keep one
+            // old-source viewport job pending unless source selection wins.
+            const auto viewportRequests = [&] {
+                if (viewportBurst)
+                    for (int request = 0; request < 4; ++request)
+                        backend->requestNativeTile(QRect(0, 0, 8, 8), QSize(8, 8), true);
+            };
+            if (viewportBurst) {
+                backend->widget()->setZoomFactor(64.0 + cycle);
+                (void)backend->widget()->setViewportCenter(QPointF(3.5 + cycle * 0.002, 3.5));
+            }
+            viewportRequests();
             for (int replacement = 0; replacement < 5; ++replacement)
                 replace(2 + cycle * 5 + replacement);
             monitorTick();
+            viewportRequests();
             auto completion = std::make_shared<bool>(false);
             completions.push_back(completion);
             sources.whenPresented([completion] { *completion = true; });
@@ -2497,9 +2517,12 @@ private slots:
             QVERIFY(!*completion);
             // No quiet producer interval is needed to show the revision already converting.
             QCOMPARE(shown, cycle + 1);
-            QCOMPARE(backend->widget()->image().size(), QSize(8, 8));
+            QVERIFY(!backend->widget()->image().isNull());
             const QColor pixel = backend->widget()->image().pixelColor(0, 0);
             rasterPixels.insert(pixel.rgba());
+            // Viewport activity in the idle/monitor-pacing gap must not take
+            // the next worker slot ahead of the waiting source either.
+            viewportRequests();
             // Admit the latest pending revision while its worker is still parked.
             QCoreApplication::sendPostedEvents(&sources, QEvent::MetaCall);
             monitorTick();

@@ -153,6 +153,7 @@ void ImageViewBackend::setImage(
     const GraphicsImage& image,
     const QString& sourcePixelText)
 {
+    m_sourceReplacementPending = false;
     cancelPresentationWaiters();
     if (!image.isValid())
     {
@@ -230,6 +231,12 @@ void ImageViewBackend::setImage(
 bool ImageViewBackend::conversionBusy() const
 {
     return m_tileScheduler.busy();
+}
+
+void ImageViewBackend::prioritizePendingSource()
+{
+    m_sourceReplacementPending = true;
+    m_tileScheduler.dropPending();
 }
 
 void ImageViewBackend::whenPresented(std::function<void()> completion)
@@ -379,7 +386,7 @@ void ImageViewBackend::requestNativeTile(
     const QSize& presentationSize,
     const bool forceRender)
 {
-    if (!m_nativeTilesActive
+    if (m_sourceReplacementPending || !m_nativeTilesActive
         || ((!m_nativeSourceImage || !m_nativeSourceImage->isValid()) && !m_rangeHoverFrame)
         || !sourceRect.isValid()
         || !presentationSize.isValid())
@@ -429,6 +436,7 @@ void ImageViewBackend::setRangeFrame(
     std::shared_ptr<const RangeFrame> sharedFrame,
     const RangeFrameChannel channel)
 {
+    m_sourceReplacementPending = false;
     static const RangeFrame kEmptyFrame;
     const RangeFrame& frame = sharedFrame != nullptr ? *sharedFrame : kEmptyFrame;
     cancelPresentationWaiters();
@@ -1032,6 +1040,7 @@ void ImageViewBackend::cancelPresentationWaiters()
 
 void ImageViewBackend::cancelPresentationWork()
 {
+    m_sourceReplacementPending = false;
     cancelPresentationWaiters();
     setNativeTileDisplayed(false);
     m_nativeTilesActive = false;

@@ -929,6 +929,9 @@ void MultiSourceImageBackend::presentPendingImages()
         if (entry.backend->conversionBusy()
             && (entry.latestNativeImage.has_value() || entry.latestRangeFrame != nullptr))
         {
+            // Viewport requests must not occupy the next conversion forever.
+            // The next source reads the current viewport when it is selected.
+            entry.backend->prioritizePendingSource();
             continue;
         }
         applyLatestPayload(entry);
