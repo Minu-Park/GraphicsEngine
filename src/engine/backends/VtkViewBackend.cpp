@@ -7,6 +7,7 @@
 #include <QIcon>
 #include <QVBoxLayout>
 #include <QtGlobal>
+#include <vtkPolyData.h>
 
 #include <utility>
 
@@ -76,7 +77,8 @@ void VtkViewBackend::setScalarImage(const GraphicsImage& image)
     if (!graphicsImageCanFormSurface(image)) { clearData(); return; }
     m_widget->setScalarImage(image);
     m_statusIsPointCloud = false;
-    m_statusSummary = m_widget->currentPolyData() != nullptr
+    auto* geometry = m_widget->currentPolyData();
+    m_statusSummary = geometry != nullptr && geometry->GetNumberOfPolys() > 0
         ? tr("%1x%2 (X/Y pixels, Z value)").arg(image.width).arg(image.height)
         : tr("No 3D frame");
 }

@@ -357,6 +357,7 @@ private slots:
     void rejectsStandaloneMeshAnalysis();
     void nativeFloatStackKeepsIndependentPagesAndSourceValues();
     void scalarImageSurfaceKeepsPagesAndRawValues();
+    void emptyScalarImageSurfaceReportsNo3DFrameAndRecovers_data();
     void emptyScalarImageSurfaceReportsNo3DFrameAndRecovers();
     void scalarImageSurfaceAboveFormerLimitUsesSharedModePath();
     void namedImageSurfacesFollowSelectionAndFrameReplacement();
@@ -4637,14 +4638,29 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceAboveFormerLimitUsesShar
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
 }
 
+void GraphicsEngineFrameRoutingTests::emptyScalarImageSurfaceReportsNo3DFrameAndRecovers_data()
+{
+    QTest::addColumn<int>("shape");
+    QTest::newRow("all-nonfinite") << 0;
+    QTest::newRow("isolated-finite") << 1;
+    QTest::newRow("finite-checkerboard") << 2;
+}
+
 void GraphicsEngineFrameRoutingTests::emptyScalarImageSurfaceReportsNo3DFrameAndRecovers()
 {
-    auto finite = std::make_shared<std::vector<float>>(4, 17.0F);
-    auto empty = std::make_shared<std::vector<float>>(4, std::numeric_limits<float>::quiet_NaN());
-    const auto frameFor = [](const std::shared_ptr<std::vector<float>>& samples) {
+    QFETCH(int, shape);
+    const int side = shape == 2 ? 4 : 2;
+    auto finite = std::make_shared<std::vector<float>>(side * side, 17.0F);
+    auto empty = std::make_shared<std::vector<float>>(side * side, std::numeric_limits<float>::quiet_NaN());
+    vtkIdType finitePoints = 0;
+    if (shape == 1) { empty->front() = 17.0F; finitePoints = 1; }
+    if (shape == 2) for (int y = 0; y < side; ++y) for (int x = 0; x < side; ++x) {
+        if ((x + y) % 2 == 0) { (*empty)[y * side + x] = 17.0F; ++finitePoints; }
+    }
+    const auto frameFor = [side](const std::shared_ptr<std::vector<float>>& samples) {
         GraphicsImage image;
         image.storage = {samples, reinterpret_cast<const std::uint8_t*>(samples->data())};
-        image.width = image.height = 2; image.stride = 2 * sizeof(float);
+        image.width = image.height = side; image.stride = side * sizeof(float);
         image.size = samples->size() * sizeof(float);
         image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
         GraphicsFrame frame; frame.addImage("scalar", image); return frame;
@@ -4654,13 +4670,21 @@ void GraphicsEngineFrameRoutingTests::emptyScalarImageSurfaceReportsNo3DFrameAnd
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     auto* backend = engine.findChild<VtkViewBackend*>(); QVERIFY(backend);
     auto* widget = engine.findChild<VtkViewWidget*>(); QVERIFY(widget);
-    const QString success = QStringLiteral("2x2 (X/Y pixels, Z value)");
+    const QString success = QStringLiteral("%1x%1 (X/Y pixels, Z value)").arg(side);
     QCOMPARE(backend->statusSummary(), success);
     QCOMPARE(engine.statusSummaryText(), success);
     QVERIFY(widget->currentPolyData());
     engine.setFrame(frameFor(empty));
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
-    QVERIFY(!widget->currentPolyData());
+    auto* geometry = widget->currentPolyData();
+    if (finitePoints) {
+        QVERIFY(geometry);
+        QCOMPARE(geometry->GetNumberOfPoints(), finitePoints);
+        QCOMPARE(geometry->GetNumberOfPolys(), vtkIdType(0));
+        QCOMPARE(geometry->GetNumberOfVerts(), vtkIdType(0));
+    } else {
+        QVERIFY(!geometry);
+    }
     QCOMPARE(backend->statusSummary(), QStringLiteral("No 3D frame"));
     QCOMPARE(engine.statusSummaryText(), QStringLiteral("No 3D frame"));
     QCOMPARE(engine.currentFrame().images.front().payload.storage.get(),
