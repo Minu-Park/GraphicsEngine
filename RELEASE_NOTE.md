@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report No 3D frame when scalar Surface construction leaves no renderable geometry, including allocation failure and all-nonfinite input; restore the pixel/value dimension summary when normal geometry returns.
+
 - Recover from scalar Image Surface allocation/geometry-size failures by discarding derived geometry without replacement allocations and logging a not-rendered diagnostic; preserve source storage and later normal rendering. Check VTK array allocation results before filling buffers.
 - Keep the existing Range Surface OpenMP threshold in a lambda-local condition so MSVC can compile the shared-worker topology fill.
 

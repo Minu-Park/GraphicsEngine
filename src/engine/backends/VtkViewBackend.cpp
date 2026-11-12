@@ -76,7 +76,9 @@ void VtkViewBackend::setScalarImage(const GraphicsImage& image)
     if (!graphicsImageCanFormSurface(image)) { clearData(); return; }
     m_widget->setScalarImage(image);
     m_statusIsPointCloud = false;
-    m_statusSummary = tr("%1x%2 (X/Y pixels, Z value)").arg(image.width).arg(image.height);
+    m_statusSummary = m_widget->currentPolyData() != nullptr
+        ? tr("%1x%2 (X/Y pixels, Z value)").arg(image.width).arg(image.height)
+        : tr("No 3D frame");
 }
 
 void VtkViewBackend::setPreparedRange(RangeSurfaceGeometry&& geometry)

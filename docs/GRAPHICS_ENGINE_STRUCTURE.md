@@ -557,7 +557,10 @@ geometry without allocating replacement VTK arrays, resets pick maps/color pins
 and logs `outcome=not-rendered` with `allocation-failed` or
 `geometry-size-overflow`. Source storage is retained and later normal input can
 render again. VTK allocation-return failures are checked before filling arrays.
-This does not make large synchronous construction nonblocking. This path
+The backend derives its status from actual widget geometry: empty scalar
+geometry reports `No 3D frame` instead of source dimensions; normal geometry
+restores the pixel/value summary. This does not make large synchronous
+construction nonblocking. This path
 adds no RangeFrame, physical units, presentation queue, or OpenMP region.
 
 ## Optional runtime diagnostics
