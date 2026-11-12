@@ -408,6 +408,10 @@ void GraphicsSettingsPanel::setOptions(
     const SurfaceRenderOptions& surfaceOptions,
     const PointCloudRenderOptions& pointCloudOptions)
 {
+    const bool preserveScalarDraft = m_imageScalarMin->property("invalid").toBool()
+        && displayOptions.imageScalarAutoRange == m_displayOptions.imageScalarAutoRange
+        && displayOptions.imageScalarMinimum == m_displayOptions.imageScalarMinimum
+        && displayOptions.imageScalarMaximum == m_displayOptions.imageScalarMaximum;
     m_displayOptions = displayOptions;
     m_rangeOptions = rangeOptions;
     m_surfaceOptions = surfaceOptions;
@@ -421,9 +425,16 @@ void GraphicsSettingsPanel::setOptions(
     setComboValue(m_rainbowRangeField, m_selectedRainbowRangeKey);
     populateRainbowRangeControls();
     m_rainbowFirstFrame->setChecked(m_displayOptions.rainbowRangeFirstFrame);
-    m_imageScalarAuto->setChecked(m_displayOptions.imageScalarAutoRange);
-    m_imageScalarMin->setValue(m_displayOptions.imageScalarMinimum);
-    m_imageScalarMax->setValue(m_displayOptions.imageScalarMaximum);
+    if (!preserveScalarDraft)
+    {
+        m_imageScalarAuto->setChecked(m_displayOptions.imageScalarAutoRange);
+        m_imageScalarMin->setValue(m_displayOptions.imageScalarMinimum);
+        m_imageScalarMax->setValue(m_displayOptions.imageScalarMaximum);
+        m_imageScalarMin->setProperty("invalid", false);
+        m_imageScalarMax->setProperty("invalid", false);
+        m_imageScalarMin->setToolTip({});
+        m_imageScalarMax->setToolTip({});
+    }
     populateMappingControls(m_displayOptions.colorOptions, m_colorMapping);
     setComboValue(m_surfaceShading, m_surfaceOptions.shadingMode);
     m_surfaceOpacity->setValue(m_surfaceOptions.opacity);
@@ -1249,16 +1260,30 @@ void GraphicsSettingsPanel::applySettings()
         return;
     }
 
-    if(!m_imageScalarAuto->isChecked() && m_imageScalarMin->value()>=m_imageScalarMax->value()) return;
+    auto scalarCandidate = m_displayOptions;
+    scalarCandidate.imageScalarAutoRange = m_imageScalarAuto->isChecked();
+    scalarCandidate.imageScalarMinimum = m_imageScalarMin->value();
+    scalarCandidate.imageScalarMaximum = m_imageScalarMax->value();
+    const bool scalarValid = graphicsDisplayOptionsInvalidField(scalarCandidate) == nullptr
+        && (scalarCandidate.imageScalarAutoRange
+            || (m_imageScalarMin->hasAcceptableInput() && m_imageScalarMax->hasAcceptableInput()));
+    const QString scalarError = scalarValid ? QString() : tr("Minimum must be less than maximum.");
+    m_imageScalarMin->setToolTip(scalarError);
+    m_imageScalarMax->setToolTip(scalarError);
+    m_imageScalarMin->setProperty("invalid", !scalarValid);
+    m_imageScalarMax->setProperty("invalid", !scalarValid);
 
     m_displayOptions.limitToMonitorRefresh = m_limitToMonitorRefresh->isChecked();
     readPresentationControls(m_displayOptions.presentation);
     m_displayOptions.lengthDisplayUnit = comboValue(
         m_lengthDisplayUnit,
         GraphicsLengthDisplayUnit::Automatic);
-    m_displayOptions.imageScalarAutoRange=m_imageScalarAuto->isChecked();
-    m_displayOptions.imageScalarMinimum=m_imageScalarMin->value();
-    m_displayOptions.imageScalarMaximum=m_imageScalarMax->value();
+    if (scalarValid)
+    {
+        m_displayOptions.imageScalarAutoRange = scalarCandidate.imageScalarAutoRange;
+        m_displayOptions.imageScalarMinimum = scalarCandidate.imageScalarMinimum;
+        m_displayOptions.imageScalarMaximum = scalarCandidate.imageScalarMaximum;
+    }
     m_displayOptions.rainbowRangeMode = comboValue(
         m_rainbowRangeMode,
         GraphicsDisplayOptions::RainbowRangeMode::Automatic);

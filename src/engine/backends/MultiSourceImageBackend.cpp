@@ -624,6 +624,12 @@ bool MultiSourceImageBackend::fitSamplingDisplayed() const noexcept
     return activeBackend()->fitSamplingDisplayed();
 }
 
+QImage MultiSourceImageBackend::renderedSourceImage()
+{
+    if (!m_presentationEnabled) applyLatestPayload(*activeEntry(), true);
+    return activeBackend()->renderedSourceImage();
+}
+
 QImage MultiSourceImageBackend::analysisSourceImage()
 {
     if (!m_presentationEnabled) applyLatestPayload(*activeEntry(), true);

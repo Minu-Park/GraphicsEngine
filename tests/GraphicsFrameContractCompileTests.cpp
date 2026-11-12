@@ -159,6 +159,28 @@ int main()
     invalidRegistrationValue.images.front().descriptor.registeredResourceId.clear();
     assert(!invalidRegistrationValue.isValid());
 
+    // Independently specified failure cases must agree in both public entry points.
+    const auto reject = [](const GraphicsFrame& value, const std::string& reason) {
+        assert(!value.isValid());
+        assert(value.validationFailureReason() == reason);
+    };
+    assert(registered.validationFailureReason().empty());
+    reject({}, "frame has no resources");
+    reject(dangling, "image resource=image: range registration target not found=missing");
+    reject(inconsistent, "image resource=image: target without registration");
+    reject(duplicate, "duplicate resource id=image");
+    reject(invalidRangeRelationship, "unsupported registration on resource=range");
+    reject(invalidRegistrationValue, "image resource=image: unknown registration");
+    auto invalid = registered;
+    invalid.images.front().descriptor.id.clear();
+    reject(invalid, "image resource has an empty id");
+    invalid = registered; invalid.images.front().payload = {};
+    reject(invalid, "image resource=image has an invalid payload");
+    invalid = registered; invalid.images.front().descriptor.registeredResourceId.clear();
+    reject(invalid, "image resource=image: registration target missing");
+    invalid = registered; invalid.images.front().descriptor.registeredResourceId = "image";
+    reject(invalid, "image resource=image: range registration target not found=image");
+
     GraphicsFrameCallbackGate gate;
     const auto token = gate.token();
     GraphicsFrameCallbackGate::Lease active(token);

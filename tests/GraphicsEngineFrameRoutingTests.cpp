@@ -3,6 +3,9 @@
 #include "engine/GraphicsEngine.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/GraphicsImageScalar.h"
+#include "engine/GraphicsFileDialog.h"
+#include "engine/GraphicsMessageBox.h"
+#include <cstring>
 #include <limits>
 #include "engine/GraphicsFrameStorage.h"
 #include "engine/analysis/AnalysisPanelManager.h"
@@ -46,6 +49,7 @@
 #include <QTemporaryDir>
 #include <QOpenGLContext>
 #include <QCheckBox>
+#include <QDoubleSpinBox>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QScrollArea>
@@ -162,6 +166,99 @@ class GraphicsEngineFrameRoutingTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void invalidScalarDraftAppliesThroughEngineBoundary()
+    {
+        GraphicsEngine engine;
+        auto initial = engine.displayOptions();
+        initial.imageScalarAutoRange = false;
+        initial.imageScalarMinimum = 0; initial.imageScalarMaximum = 100;
+        engine.setDisplayOptions(initial);
+        auto* panel = engine.m_settingsPanel;
+        auto* low = panel->findChild<QDoubleSpinBox*>("GraphicsSettingsImageScalarMinimum");
+        auto* high = panel->findChild<QDoubleSpinBox*>("GraphicsSettingsImageScalarMaximum");
+        low->setValue(200);
+        panel->findChild<QCheckBox*>("GraphicsSettingsLimitToMonitorRefresh")->setChecked(false);
+        QVERIFY(!engine.displayOptions().limitToMonitorRefresh);
+        QCOMPARE(engine.displayOptions().imageScalarMinimum, 0.0);
+        panel->findChild<QDoubleSpinBox*>("GraphicsSettingsSurfaceOpacity")->setValue(0.5);
+        QCOMPARE(engine.surfaceRenderOptions().opacity, 0.5);
+        QCOMPARE(low->value(), 200.0);
+        QSignalSpy applied(&engine, &GraphicsEngine::displayOptionsApplied);
+        high->setValue(300);
+        QCOMPARE(applied.size(), 1);
+        QCOMPARE(engine.displayOptions().imageScalarMinimum, 200.0);
+        QCOMPARE(engine.displayOptions().imageScalarMaximum, 300.0);
+        QVERIFY(graphicsDisplayOptionsAreValid(engine.displayOptions()));
+    }
+
+    void scalarSaveActionsSeparateRenderedAndNative_data()
+    {
+        QTest::addColumn<int>("format");
+        QTest::newRow("unsigned") << int(GraphicsImagePixelFormat::Mono32);
+        QTest::newRow("signed") << int(GraphicsImagePixelFormat::Mono32Signed);
+        QTest::newRow("float") << int(GraphicsImagePixelFormat::Mono32Float);
+    }
+
+    void scalarSaveActionsSeparateRenderedAndNative()
+    {
+        QFETCH(int, format);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        GraphicsEngine engine;
+        auto bytes = std::make_shared<std::array<std::uint32_t, 4>>();
+        for (int i = 0; i < 4; ++i) {
+            if (format == int(GraphicsImagePixelFormat::Mono32Float)) {
+                const float value = -10.25F + i * 10;
+                std::memcpy(&(*bytes)[i], &value, 4);
+            } else if (format == int(GraphicsImagePixelFormat::Mono32Signed)) {
+                const std::int32_t value = -10 + i * 10;
+                std::memcpy(&(*bytes)[i], &value, 4);
+            } else (*bytes)[i] = 10 + i * 10;
+        }
+        GraphicsImage image;
+        image.storage = {bytes, reinterpret_cast<const std::uint8_t*>(bytes->data())};
+        image.width = 4; image.height = 1; image.stride = 16; image.size = 16;
+        image.pixelFormat = GraphicsImagePixelFormat(format);
+        GraphicsFrame frame; frame.addImage("scalar", image);
+        engine.setFrame(std::move(frame));
+        auto options = engine.displayOptions();
+        options.imageScalarAutoRange = false;
+        options.imageScalarMinimum = -50; options.imageScalarMaximum = 50;
+        engine.setDisplayOptions(options);
+        const auto expected = engine.m_imageBackend->renderedSourceImage().copy();
+        QVERIFY(!expected.isNull());
+        QString path = directory.filePath("rendered.png");
+        QString failure;
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&, const QString& filters, QString* selected) {
+            if (selected) *selected = filters.split(";;").first();
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({[](QWidget*, const QString&, const QString&) {},
+            [&](QWidget*, const QString&, const QString& message) { failure = message; }});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({}); GraphicsEngineMessageBox::setPresenter({});
+        });
+        engine.saveCurrentData();
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        const QImage rendered(path);
+        QCOMPARE(rendered.size(), QSize(4, 1));
+        for (int x = 0; x < 4; ++x) QCOMPARE(rendered.pixelColor(x, 0), expected.pixelColor(x, 0));
+        path = directory.filePath("native.tif");
+        ImageViewBackend backend;
+        backend.setImage(image); backend.setDisplayOptions(options);
+        backend.saveCurrentImage();
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        const auto loaded = GraphicsInputFileLoader::loadFrame(path);
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        const auto& raw = loaded.frame.images.front().payload;
+        QCOMPARE(raw.pixelFormat, image.pixelFormat);
+        for (int x = 0; x < 4; ++x) {
+            QCOMPARE(graphicsImageScalarAt(raw, x, 0), graphicsImageScalarAt(image, x, 0));
+            QCOMPARE(graphicsImageScalarAt(*engine.m_imageBackend->analysisSourceNativeImage(), x, 0),
+                     graphicsImageScalarAt(image, x, 0));
+        }
+    }
+
     void manualRendererOptionsPreserveFirstFramePreference_data()
     {
         QTest::addColumn<bool>("firstFrame");

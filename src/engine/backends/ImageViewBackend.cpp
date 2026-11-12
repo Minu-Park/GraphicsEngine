@@ -61,7 +61,8 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
           [this]() { completePresentationWaiters(); },
           [this](const RangeImageDisplayOptions& options) {
               if (m_rangeHoverFrame) m_resolvedRangeOptions = options;
-          })
+          },
+          [this]() { return m_nativeSourceSerial; })
 {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -610,7 +611,7 @@ void ImageViewBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
 void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
 {
     const bool wideScalar=m_nativeSourceImage && graphicsImageHasWideScalar(m_nativeSourceImage->pixelFormat);
-    const QImage image = wideScalar ? QImage() : fullResolutionSourceImage();
+    const QImage image = wideScalar ? QImage() : renderedSourceImage();
     if (!wideScalar && image.isNull())
     {
         return;
@@ -956,6 +957,24 @@ QAction* ImageViewBackend::actionOriginal() const noexcept
 QAction* ImageViewBackend::actionFit() const noexcept
 {
     return m_widget->actionFit();
+}
+
+QImage ImageViewBackend::renderedSourceImage() const
+{
+    if (m_nativeSourceImage && m_nativeSourceImage->isValid())
+    {
+        const QImage decoded = convertGraphicsImageToQImage(*m_nativeSourceImage,
+            m_nativeFullResolutionBuffer, QSize(), 0,
+            NativeImageConversion::kAllRgbChannels, m_scalarWindow);
+        ImageDisplayTransform transform;
+        transform.setSourceImage(decoded, declaredMonoSourceBitsFor(*m_nativeSourceImage));
+        transform.setView(m_colorView);
+        return transform.displayImage();
+    }
+    ImageDisplayTransform transform;
+    transform.setSourceImage(fullResolutionSourceImage());
+    transform.setView(m_colorView);
+    return transform.displayImage();
 }
 
 QImage ImageViewBackend::fullResolutionSourceImage() const

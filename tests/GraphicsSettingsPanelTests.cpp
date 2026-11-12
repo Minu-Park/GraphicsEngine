@@ -499,6 +499,56 @@ private slots:
         QCOMPARE(applied.size(), 0);
     }
 
+    void invalidScalarDraftDoesNotBlockOtherSettings()
+    {
+        GraphicsDisplayOptions initial;
+        initial.imageScalarAutoRange = false;
+        initial.imageScalarMinimum = 0; initial.imageScalarMaximum = 100;
+        GraphicsSettingsPanel panel(initial, {}, {}, {});
+        auto* low = panel.findChild<QDoubleSpinBox*>("GraphicsSettingsImageScalarMinimum");
+        auto* high = panel.findChild<QDoubleSpinBox*>("GraphicsSettingsImageScalarMaximum");
+        auto* automatic = panel.findChild<QCheckBox*>("GraphicsSettingsImageScalarAuto");
+        QSignalSpy spy(&panel, &GraphicsSettingsPanel::settingsApplied);
+        // Simulate the engine's synchronous accepted-settings echo.
+        connect(&panel, &GraphicsSettingsPanel::settingsApplied, &panel,
+            [&](const auto& display, const auto& range, const auto& surface, const auto& points) {
+                QVERIFY(graphicsDisplayOptionsAreValid(display));
+                panel.setOptions(display, range, surface, points);
+            });
+        low->setValue(200);
+        QVERIFY(low->property("invalid").toBool());
+        const auto check = [&] {
+            const auto applied = qvariant_cast<GraphicsDisplayOptions>(spy.last().at(0));
+            QCOMPARE(applied.imageScalarMinimum, 0.0);
+            QCOMPARE(applied.imageScalarMaximum, 100.0);
+            QCOMPARE(low->value(), 200.0);
+        };
+        panel.findChild<QCheckBox*>("GraphicsSettingsLimitToMonitorRefresh")->toggle(); check();
+        QVERIFY(!qvariant_cast<GraphicsDisplayOptions>(spy.last().at(0)).limitToMonitorRefresh);
+        for (const char* name : {"GraphicsSettingsMaxPendingFrames", "GraphicsSettingsMaxPendingMiB"}) {
+            auto* spin = panel.findChild<QSpinBox*>(name); const int count = spy.size();
+            spin->setValue(spin->value() + 1); QCOMPARE(spy.size(), count + 1); check();
+        }
+        for (const char* name : {"GraphicsSettingsLengthDisplayUnit", "GraphicsSettingsColorMappingColorBy"}) {
+            auto* combo = panel.findChild<QComboBox*>(name); const int count = spy.size();
+            combo->setCurrentIndex((combo->currentIndex() + 1) % combo->count());
+            QCOMPARE(spy.size(), count + 1); check();
+        }
+        for (const char* name : {"GraphicsSettingsSurfaceOpacity", "GraphicsSettingsPointCloudPointSize"}) {
+            auto* spin = panel.findChild<QDoubleSpinBox*>(name); const int count = spy.size();
+            spin->setValue(QString(name).contains("Opacity") ? 0.5 : 2); QCOMPARE(spy.size(), count + 1); check();
+        }
+        const int count = spy.size();
+        high->setValue(300);
+        QCOMPARE(spy.size(), count + 1);
+        QVERIFY(!low->property("invalid").toBool());
+        QCOMPARE(qvariant_cast<GraphicsDisplayOptions>(spy.last().at(0)).imageScalarMinimum, 200.0);
+        automatic->setChecked(true);
+        QVERIFY(qvariant_cast<GraphicsDisplayOptions>(spy.last().at(0)).imageScalarAutoRange);
+        automatic->setChecked(false);
+        QVERIFY(!qvariant_cast<GraphicsDisplayOptions>(spy.last().at(0)).imageScalarAutoRange);
+    }
+
     void scalarWindowControlsUseNativeBounds()
     {
         GraphicsDisplayOptions options; options.imageScalarAutoRange=false;

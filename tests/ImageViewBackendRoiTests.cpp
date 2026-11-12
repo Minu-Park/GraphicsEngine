@@ -24,6 +24,9 @@
 #include <QtTest/QSignalSpy>
 #include <QStatusBar>
 #include <QTimer>
+#include <QSemaphore>
+#include <QScopeGuard>
+#include "engine/GraphicsImageScalar.h"
 #include <QWheelEvent>
 #include <QRegularExpression>
 #include <QToolBar>
@@ -2352,6 +2355,147 @@ private slots:
         QTRY_COMPARE(
             summary->property("performancePath").toString(),
             QStringLiteral("fit-sampling"));
+    }
+
+    void backendRejectsSupersededTile_data()
+    {
+        QTest::addColumn<bool>("range");
+        QTest::addColumn<bool>("geometryChange");
+        QTest::newRow("native-same-size") << false << false;
+        QTest::newRow("native-new-size") << false << true;
+        QTest::newRow("range-same-size") << true << false;
+        QTest::newRow("range-new-size") << true << true;
+    }
+
+    void backendRejectsSupersededTile()
+    {
+        QFETCH(bool, range);
+        QFETCH(bool, geometryChange);
+        ImageViewBackend backend;
+        backend.resize(320, 240); backend.show();
+        auto& scheduler = backend.m_tileScheduler;
+        QSemaphore entered, release;
+        scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
+        const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
+        QVERIFY(entered.tryAcquire(1, 5000));
+        QVector<std::uint64_t> accepted;
+        const auto accept = scheduler.m_accept;
+        scheduler.m_accept = [&](const QImage& image, const QRect& rect, NativeTileScheduler::PixelValues labels) {
+            accepted.push_back(backend.m_nativeSourceSerial);
+            return accept(image, rect, std::move(labels));
+        };
+        const auto replace = [&](int width, int value) {
+            if (range) {
+                RangeFrame frame; frame.width = width; frame.height = 8;
+                frame.zValues.assign(width * 8, float(value));
+                backend.setRangeFrame(frame, RangeFrameChannel::Range);
+            } else backend.setImage(makeNativeImage(GraphicsImagePixelFormat::Mono32, width, 8));
+        };
+        backend.widget()->setFitMode(false);
+        replace(8, 10);
+        QVERIFY(scheduler.busy());
+        const auto oldSerial = backend.m_nativeSourceSerial;
+        replace(geometryChange ? 12 : 8, 20);
+        QVERIFY(backend.m_nativeSourceSerial != oldSerial);
+        bool presented = false;
+        backend.whenPresented([&] { presented = true; });
+        release.release();
+        QTRY_VERIFY(presented);
+        QTRY_VERIFY(!scheduler.busy());
+        QCOMPARE(accepted.size(), 1);
+        QCOMPARE(scheduler.displayedSourceSerial(), std::optional<std::uint64_t>(backend.m_nativeSourceSerial));
+    }
+
+    void tileSchedulerRejectsSupersededSource_data()
+    {
+        QTest::addColumn<bool>("range");
+        QTest::newRow("native") << false;
+        QTest::newRow("range-first-frame") << true;
+    }
+
+    void tileSchedulerRejectsSupersededSource()
+    {
+        QFETCH(bool, range);
+        QObject context;
+        std::uint64_t serial = 1;
+        int accepted = 0, mapped = 0, idle = 0;
+        NativeTileScheduler scheduler(&context,
+            [&](const QImage&, const QRect&, NativeTileScheduler::PixelValues) { ++accepted; return true; },
+            [] {}, [&] { ++idle; }, [&](const auto&) { ++mapped; }, [&] { return serial; });
+        // Park the dedicated worker: all source replacements happen before completion dispatch.
+        QSemaphore entered, release;
+        scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
+        const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
+        QVERIFY(entered.tryAcquire(1, 5000));
+        NativeTileScheduler::Request request;
+        request.source = makeBayerImage(8, 8);
+        if (range) {
+            auto frame = std::make_shared<RangeFrame>();
+            frame->width = 8; frame->height = 8; frame->zValues.assign(64, 10);
+            request.rangeSource = frame;
+            request.rangeOptions.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        }
+        request.sourceRect = QRect(0, 0, 8, 8);
+        request.presentationSize = QSize(8, 8);
+        request.sourceSerial = serial;
+        scheduler.request(request, request.sourceRect, true);
+        ++serial;
+        request.sourceSerial = serial;
+        scheduler.request(request, request.sourceRect, true);
+        ++serial;
+        request.sourceSerial = serial;
+        scheduler.request(request, request.sourceRect, true); // Only the latest pending survives.
+        release.release();
+        QTRY_COMPARE(idle, 1);
+        QCOMPARE(accepted, 1);
+        QCOMPARE(mapped, range ? 1 : 0);
+        QCOMPARE(scheduler.displayedSourceSerial(), std::optional<std::uint64_t>(serial));
+        QVERIFY(!scheduler.busy());
+        scheduler.request(request, request.sourceRect, true);
+        ++serial; // Replacement can arrive before a new viewport request exists.
+        QTRY_COMPARE(idle, 2);
+        QCOMPARE(accepted, 1);
+        QCOMPARE(mapped, range ? 1 : 0);
+    }
+
+    void fullResolutionRenderedExportPreservesNativeAnalysis_data()
+    {
+        QTest::addColumn<int>("format");
+        QTest::newRow("unsigned") << int(GraphicsImagePixelFormat::Mono32);
+        QTest::newRow("signed") << int(GraphicsImagePixelFormat::Mono32Signed);
+        QTest::newRow("float") << int(GraphicsImagePixelFormat::Mono32Float);
+    }
+
+    void fullResolutionRenderedExportPreservesNativeAnalysis()
+    {
+        QFETCH(int, format);
+        auto image = makeNativeImage(GraphicsImagePixelFormat(format), 4, 1);
+        auto* data = const_cast<std::uint8_t*>(image.data());
+        for (int i = 0; i < 4; ++i) {
+            if (image.pixelFormat == GraphicsImagePixelFormat::Mono32Float) {
+                const float value = 10.25F + i * 10; std::memcpy(data + 4*i, &value, 4);
+            } else { const std::int32_t value = 10 + i * 10; std::memcpy(data + 4*i, &value, 4); }
+        }
+        ImageViewBackend backend;
+        backend.setImage(image);
+        GraphicsDisplayOptions options;
+        options.imageScalarAutoRange = false;
+        options.imageScalarMinimum = 0; options.imageScalarMaximum = 100;
+        backend.setDisplayOptions(options);
+        const auto rendered = backend.renderedSourceImage().copy();
+        QCOMPARE(rendered.size(), QSize(4, 1));
+        QCOMPARE(rendered.pixelColor(0, 0).red(), 26);
+        QCOMPARE(rendered.pixelColor(3, 0).red(), qRound((format == int(GraphicsImagePixelFormat::Mono32Float) ? 40.25 : 40.0) * 255 / 100));
+        const auto native = backend.analysisSourceNativeImage();
+        QVERIFY(native);
+        QCOMPARE(std::memcmp(native->data(), image.data(), image.size), 0);
+        QCOMPARE(graphicsImageScalarAt(*native, 0, 0), format == int(GraphicsImagePixelFormat::Mono32Float) ? 10.25 : 10.0);
+        options.imageScalarAutoRange = true;
+        backend.setDisplayOptions(options);
+        const auto automatic = backend.renderedSourceImage().copy();
+        QCOMPARE(automatic.pixelColor(0, 0).red(), 0);
+        QCOMPARE(automatic.pixelColor(3, 0).red(), 255);
+        QVERIFY(automatic != rendered);
     }
 
     // A shown callback may synchronously request the next tile.

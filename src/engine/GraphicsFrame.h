@@ -153,120 +153,113 @@ struct GraphicsFrame
 
     [[nodiscard]] bool isValid() const
     {
-        std::vector<std::string> ids;
-        ids.reserve(images.size() + ranges.size() + pointClouds.size() + surfaces.size());
-        const auto collect = [&ids](const auto& resources)
-        {
-            for (const auto& resource : resources)
-            {
-                if (!resource.isValid()
-                    || std::find(ids.begin(), ids.end(), resource.descriptor.id) != ids.end())
-                {
-                    return false;
-                }
-                ids.push_back(resource.descriptor.id);
-            }
-            return true;
-        };
-        if (!collect(images) || !collect(ranges) || !collect(pointClouds) || !collect(surfaces)
-            || ids.empty())
-        {
-            return false;
-        }
-        const auto hasUnsupportedRegistration = [](const auto& resources)
-        {
-            return std::any_of(resources.begin(), resources.end(), [](const auto& resource)
-            {
-                return !resource.descriptor.registeredResourceId.empty()
-                    || resource.descriptor.registration != GraphicsImageRegistration::Unspecified;
-            });
-        };
-        if (hasUnsupportedRegistration(ranges)
-            || hasUnsupportedRegistration(pointClouds)
-            || hasUnsupportedRegistration(surfaces))
-        {
-            return false;
-        }
-        for (const auto& image : images)
-        {
-            const auto& descriptor = image.descriptor;
-            if (static_cast<std::uint8_t>(descriptor.registration)
-                > static_cast<std::uint8_t>(GraphicsImageRegistration::RangeRegisteredToImage))
-            {
-                return false;
-            }
-            const bool declaresRegistration = descriptor.registration
-                    == GraphicsImageRegistration::RegisteredToRange
-                || descriptor.registration == GraphicsImageRegistration::RangeRegisteredToImage;
-            if (!declaresRegistration)
-            {
-                if (!descriptor.registeredResourceId.empty())
-                {
-                    return false;
-                }
-                continue;
-            }
-            if (descriptor.registeredResourceId.empty())
-            {
-                return false;
-            }
-            const auto target = std::find_if(
-                ranges.begin(), ranges.end(), [&descriptor](const GraphicsRangeResource& range)
-                {
-                    return range.descriptor.id == descriptor.registeredResourceId;
-                });
-            if (target == ranges.end())
-            {
-                return false;
-            }
-        }
-        return true;
+        return validationFailure().code == ValidationError::None;
     }
 
-    /** @brief Describes a rejected frame without logging from this Qt-free value contract. */
+    /** @brief Formats diagnostics only after the allocation-free rule evaluation rejects a frame. */
     [[nodiscard]] std::string validationFailureReason() const
     {
-        std::vector<std::string> ids;
-        const auto inspect = [&ids](const auto& resources, const char* kind) -> std::string {
+        const auto failure = validationFailure();
+        if (failure.code == ValidationError::None) return {};
+        const char* message = "";
+        switch (failure.code)
+        {
+        case ValidationError::None: break;
+        case ValidationError::EmptyId: message = " has an empty id"; break;
+        case ValidationError::InvalidPayload: message = " has an invalid payload"; break;
+        case ValidationError::DuplicateId: message = "duplicate resource id="; break;
+        case ValidationError::EmptyFrame: message = "frame has no resources"; break;
+        case ValidationError::UnsupportedRegistration: message = "unsupported registration on resource="; break;
+        case ValidationError::UnknownRegistration: message = "unknown registration"; break;
+        case ValidationError::UnexpectedTarget: message = "target without registration"; break;
+        case ValidationError::MissingTarget: message = "registration target missing"; break;
+        case ValidationError::RangeTargetNotFound: message = "range registration target not found="; break;
+        }
+        const std::string id = failure.descriptor ? failure.descriptor->id : std::string();
+        if (failure.kind)
+            return std::string(failure.kind) + " resource" + (id.empty() ? "" : "=" + id)
+                + message;
+        if (failure.imageRegistration)
+            return "image resource=" + id + ": " + message
+                + (failure.includeTarget ? failure.descriptor->registeredResourceId : "");
+        return std::string(message) + id;
+    }
+
+private:
+    enum class ValidationError : std::uint8_t
+    {
+        None, EmptyId, InvalidPayload, DuplicateId, EmptyFrame, UnsupportedRegistration,
+        UnknownRegistration, UnexpectedTarget, MissingTarget, RangeTargetNotFound
+    };
+    struct ValidationFailure
+    {
+        ValidationError code = ValidationError::None;
+        const GraphicsResourceDescriptor* descriptor = nullptr;
+        const char* kind = nullptr;
+        bool imageRegistration = false;
+        bool includeTarget = false;
+    };
+
+    /** Resource counts are normally small; compare borrowed IDs without allocating or copying strings. */
+    [[nodiscard]] ValidationFailure validationFailure() const
+    {
+        const auto duplicateBefore = [this](const GraphicsResourceDescriptor& descriptor) {
+            bool found = false;
+            const auto scan = [&](const auto& resources) {
+                for (const auto& resource : resources) {
+                    if (&resource.descriptor == &descriptor) return true;
+                    if (resource.descriptor.id == descriptor.id) { found = true; return true; }
+                }
+                return false;
+            };
+            if (!scan(images) && !scan(ranges) && !scan(pointClouds)) scan(surfaces);
+            return found;
+        };
+        const auto inspect = [&](const auto& resources, const char* kind) -> ValidationFailure {
             for (const auto& resource : resources) {
-                const auto& id = resource.descriptor.id;
-                if (id.empty()) return std::string(kind) + " resource has an empty id";
-                if (!resource.isValid()) return std::string(kind) + " resource=" + id + " has an invalid payload";
-                if (std::find(ids.begin(), ids.end(), id) != ids.end()) return "duplicate resource id=" + id;
-                ids.push_back(id);
+                const auto& descriptor = resource.descriptor;
+                if (descriptor.id.empty()) return {ValidationError::EmptyId, &descriptor, kind};
+                if (!resource.isValid()) return {ValidationError::InvalidPayload, &descriptor, kind};
+                if (duplicateBefore(descriptor)) return {ValidationError::DuplicateId, &descriptor};
             }
             return {};
         };
-        for (const auto& reason : {inspect(images, "image"), inspect(ranges, "range"),
-                                  inspect(pointClouds, "point-cloud"), inspect(surfaces, "surface")})
-            if (!reason.empty()) return reason;
-        if (ids.empty()) return "frame has no resources";
-        const auto unsupported = [](const auto& resources) -> std::string {
+        // Short circuit in resource order so invalid later resources cannot change the first diagnostic.
+        auto failure = inspect(images, "image"); if (failure.code != ValidationError::None) return failure;
+        failure = inspect(ranges, "range"); if (failure.code != ValidationError::None) return failure;
+        failure = inspect(pointClouds, "point-cloud"); if (failure.code != ValidationError::None) return failure;
+        failure = inspect(surfaces, "surface"); if (failure.code != ValidationError::None) return failure;
+        if (images.empty() && ranges.empty() && pointClouds.empty() && surfaces.empty())
+            return {ValidationError::EmptyFrame};
+        const auto unsupported = [](const auto& resources) -> ValidationFailure {
             for (const auto& resource : resources)
                 if (!resource.descriptor.registeredResourceId.empty()
                     || resource.descriptor.registration != GraphicsImageRegistration::Unspecified)
-                    return "unsupported registration on resource=" + resource.descriptor.id;
+                    return {ValidationError::UnsupportedRegistration, &resource.descriptor};
             return {};
         };
-        for (const auto& reason : {unsupported(ranges), unsupported(pointClouds), unsupported(surfaces)})
-            if (!reason.empty()) return reason;
+        failure = unsupported(ranges); if (failure.code != ValidationError::None) return failure;
+        failure = unsupported(pointClouds); if (failure.code != ValidationError::None) return failure;
+        failure = unsupported(surfaces); if (failure.code != ValidationError::None) return failure;
         for (const auto& image : images) {
             const auto& descriptor = image.descriptor;
-            const auto prefix = "image resource=" + descriptor.id + ": ";
             if (static_cast<std::uint8_t>(descriptor.registration)
                 > static_cast<std::uint8_t>(GraphicsImageRegistration::RangeRegisteredToImage))
-                return prefix + "unknown registration";
+                return {ValidationError::UnknownRegistration, &descriptor, nullptr, true};
             const bool registered = descriptor.registration == GraphicsImageRegistration::RegisteredToRange
                 || descriptor.registration == GraphicsImageRegistration::RangeRegisteredToImage;
-            if (!registered && !descriptor.registeredResourceId.empty()) return prefix + "target without registration";
-            if (registered && descriptor.registeredResourceId.empty()) return prefix + "registration target missing";
+            if (!registered && !descriptor.registeredResourceId.empty())
+                return {ValidationError::UnexpectedTarget, &descriptor, nullptr, true};
+            if (registered && descriptor.registeredResourceId.empty())
+                return {ValidationError::MissingTarget, &descriptor, nullptr, true};
             if (registered && std::none_of(ranges.begin(), ranges.end(), [&](const auto& range) {
                     return range.descriptor.id == descriptor.registeredResourceId;
-                })) return prefix + "range registration target not found=" + descriptor.registeredResourceId;
+                })) return {ValidationError::RangeTargetNotFound, &descriptor, nullptr, true, true};
         }
         return {};
     }
 
+public:
     GraphicsFrame& addImage(std::string id, GraphicsImage value,
                             std::string displayName = {}, std::string groupId = {})
     {

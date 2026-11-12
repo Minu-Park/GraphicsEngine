@@ -122,6 +122,8 @@ public:
     [[nodiscard]] bool fitSamplingDisplayed() const noexcept;
     /** @brief Materializes the latest source on demand for explicit image export. */
     [[nodiscard]] QImage analysisSourceImage();
+    /** Full-resolution rendered export of the active source. */
+    [[nodiscard]] QImage renderedSourceImage();
     /** Returns the active source's native payload when one is available. */
     [[nodiscard]] std::optional<GraphicsImage> analysisSourceNativeImage() const;
     /** Returns the displayed RangeFrame field, when applicable. */

@@ -100,6 +100,11 @@ scalar window accepts finite increasing double endpoints independently of it.
 
 - `RoiRepository` owns editable Line and Rectangle geometry shared with the existing overlay controller. Copied records have lifetime-qualified ids and query-observed geometry/name revisions; a removed mutable editing lease cannot restore a record. Public engine ROI commands target an explicitly active populated 2D page, validate geometry and optional revisions before editing, and use the same overlay path without launching analysis. Copied command results include the explicit active-page id, matching the list records. Existing Tabs deactivation clears editable geometry through the empty-image path; expired ids cannot refer to subsequently created records. Page-independent ROI persistence is not introduced. Geometry ownership and immutable analysis-result identities remain separate.
 
+`GraphicsFrame::isValid()` and `validationFailureReason()` share an allocation-free
+rule evaluator returning an error enum and borrowed resource context. Only the
+rejection formatter constructs strings; valid admission copies no IDs. Duplicate
+IDs retain quadratic comparisons over normally small resource collections.
+
 - `GraphicsFrame`: the Qt-free authoritative payload containing identified collections of `GraphicsImage`, `RangeFrame`, `PointCloudData`, and `SurfaceMeshData`, resource-local views, registration/group relationships, and shared metadata.
 - `GraphicsEngine::currentFrameSnapshot()`: GUI-thread sharing of the existing immutable presentation root. A consumer-held root survives replacement, clear and engine destruction without copying geometry. This observes accepted current scene data, not every producer frame or the complete inactive-source cache; caller retention remains explicit and outside presentation admission.
 - `GraphicsEngine::viewState()` copies selection and availability from the actual scene aliases on the GUI thread. Range channel availability belongs to the selected RangeFrame, rather than all resources in the root. The active 2D source is separate from the selected 3D resource; 2D zoom is absent outside a populated 2D mode. This query does not retain payloads or represent 3D camera state.
@@ -265,7 +270,16 @@ When a replacement frame retains the active resource ID, that resource and cohor
 
 `ImageViewBackend` and `ImageViewWidget` own image presentation, zoom, ROI, overlay scrollbars, hover data, and color-channel views. Native tiles cover the outward-rounded source-pixel extent of the full viewport for both live frames and pan; byte and Bayer alignment is the only further expansion, and acceptance uses that same viewport rectangle. Pixel hover is bounded to 10 Hz and guarantees one trailing update; ordinary QImage classification uses declared color metadata, while native tiled formats decode only the alignment-sized neighborhood around the pointed pixel. A live source keeps its installed hover provider across frame replacements, so a stationary pointer keeps reporting source coordinates and values instead of being cleared each frame. A frame that keeps the same visible sources, active page, and layout does not hide those pages; a Leave event does not clear hover while the pointer is still inside the viewport. After a real layout change, the page still under the pointer republishes its readout. `ImageViewWidget` retains Qt's default antialiasing dirty-region padding while using minimal viewport updates, so moving cosmetic overlay strokes repaint their former edge pixels. `MultiSourceImageBackend` retains independent source state for grid or tab layouts and reconciles stable resource IDs in place across frame revisions. Multiple 2D resources default to Tabs to bound conversion work; an explicit Grid selection remains active across later one/many-resource revisions. Tabs present only the active source; Grid intentionally presents every visible source. `RangeFrameImageConverter` derives Range2D display pixels without changing the source measurement values.
 
-`ImageViewBackend` keeps the presentation state and delegates to backend-internal units: `NativeImageConversion` (full-frame decode, native tile crop and conversion, tile layout, declared mono window width), `NativePixelDecoding` (component, CFA phase, and YCbCr readers shared by conversion and hover), `ImageHoverSampler` (stateless native and RangeFrame pointer readouts), and `NativeTileScheduler` (one running tile conversion, one latest-wins pending slot, the generation that retires stale results, and the displayed tile that covered requests reuse). Per-format layout comes from `GraphicsImagePixelFormatInfo` in `GraphicsImage.h`, the one format table shared with validation and analysis; consumer-specific policies, such as which formats honor `declaredMonoSourceBits`, stay with each consumer.
+`ImageViewBackend` keeps the presentation state and delegates to backend-internal units: `NativeImageConversion` (full-frame decode, native tile crop and conversion, tile layout, declared mono window width), `NativePixelDecoding` (component, CFA phase, and YCbCr readers shared by conversion and hover), `ImageHoverSampler` (stateless native and RangeFrame pointer readouts), and `NativeTileScheduler` (one running tile conversion, one latest-wins pending slot, generation and current-source revision guards that retire stale results, and the displayed tile that covered requests reuse). Per-format layout comes from `GraphicsImagePixelFormatInfo` in `GraphicsImage.h`, the one format table shared with validation and analysis; consumer-specific policies, such as which formats honor `declaredMonoSourceBits`, stay with each consumer.
+
+At GUI completion, both generation and the backend's current source serial must
+match before publishing either a tile or its resolved Range mapping. Same-size
+native/range replacements advance that serial even before a new viewport request.
+A superseded worker may observe the FirstFrame range in its serialized converter;
+that sequence-level pin remains intentional, but only a current source result may
+publish resolved mapping. Pan-only changes keep the same source serial. Previously
+accepted raster/labels remain visible while the replacement runs; pending bounds,
+idle callbacks and paint completion retain their existing authority.
 
 Native tile results include a compact text snapshot only at the pixel-label zoom
 threshold. Raster and labels commit together; accepting newer source frames does
@@ -323,6 +337,14 @@ immediately on the GUI thread. It does not change source acquisition, ingress
 slot bounds, Ordered/LatestOnly/Strict semantics, vsync, or 3D scheduling.
 Consumers use `setDisplayOptions()` and GUI-thread `displayOptions()` readback;
 the settings panel uses the same authority. Persistence remains consumer-owned.
+
+Invalid manual image-scalar bounds remain an editor draft. The shared
+`graphicsDisplayOptionsInvalidField` validator admits a new scalar window only
+when valid; unrelated controls immediately emit a valid snapshot using the last
+accepted scalar window. Both scalar editors expose an `invalid` property and a
+local tooltip. Synchronous accepted-settings echoes preserve an invalid draft
+when the accepted scalar window is unchanged; an external scalar-window change
+replaces it. Corrected bounds apply once. Reversed Rainbow ranges remain valid.
 
 Every settings panel opening starts on the General tab; the display mode never
 selects a tab. The General tab's Display frame queue section edits
@@ -546,6 +568,22 @@ hover, and analysis. Display windows live in copied display options and do not
 modify samples. Cropped native tiles use the full source window. The image
 writer has an explicit native scalar TIFF path; regular preview conversion
 remains separate. No presentation queue or OpenMP budget is changed.
+
+| Entry/action | Export or analysis contract |
+| --- | --- |
+| `GraphicsEngine::saveCurrentData()` image formats in 2D | Active source at full source resolution, current scalar window and color view; excludes viewport zoom, overlays and ROI decoration. Range uses its resolved display mapping. |
+| `ImageViewBackend::saveCurrentImage()` wide native scalar TIFF | Exact original uint32/int32/float32 samples and type; display window is ignored. Other formats are not offered for this numeric action. |
+| `ImageViewBackend::saveCurrentImage()` other images | Full-resolution rendered source with current color view. |
+| `saveCurrentData()` `.gfd`, PLY/VTP/VTI/VTS | Native frame/selected geometry according to each format; no scalar display-window mutation. |
+| Numerical analysis and hover | Native image/Range payload and field validity; original precision, independent of scalar display window. |
+
+`renderedSourceImage()` is the explicit rendered export API on the 2D backends.
+`analysisSourceNativeImage()` supplies native numeric analysis; the retained
+`analysisSourceImage()` QImage adapter is not a precision-preserving interface for
+wide scalars. The private `fullResolutionSourceImage()` remains an unmapped
+conversion helper, not the rendered export contract. A TIFF chosen through the
+ordinary `saveCurrentData()` image-format list is a rendered raster; the explicitly
+native TIFF action above is numeric. 3D image export remains a viewport capture.
 
 Scalar Image Surface is an additional display representation owned by
 `SurfaceRenderPath::setScalarImage`. The source remains a GraphicsImage, with

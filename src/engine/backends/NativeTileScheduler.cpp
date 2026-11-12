@@ -34,11 +34,13 @@ NativeTileScheduler::NativeTileScheduler(QObject* context,
                                          AcceptTile accept,
                                          std::function<void()> shown,
                                          std::function<void()> idle,
-                                         std::function<void(const RangeImageDisplayOptions&)> rangeMapped)
+                                         std::function<void(const RangeImageDisplayOptions&)> rangeMapped,
+                                         std::function<std::uint64_t()> currentSourceSerial)
     : m_accept(std::move(accept))
     , m_shown(std::move(shown))
     , m_idle(std::move(idle))
     , m_rangeMapped(std::move(rangeMapped))
+    , m_currentSourceSerial(std::move(currentSourceSerial))
 {
     m_pool.setMaxThreadCount(kNativeTileConcurrentJobs);
     QObject::connect(&m_watcher, &QFutureWatcher<Result>::finished, context, [this]()
@@ -212,11 +214,13 @@ void NativeTileScheduler::start(Job job)
 void NativeTileScheduler::handleFinished()
 {
     Result result = m_watcher.result();
+    const bool current = result.job.generation == m_generation
+        && (!m_currentSourceSerial || result.job.request.sourceSerial == m_currentSourceSerial());
     // FirstFrame observation belongs to the source, even if a pan has made
     // this tile too small to show. Export must keep the same observed range.
-    if (result.convertedRange && result.job.generation == m_generation && !result.image.isNull() && m_rangeMapped)
+    if (result.convertedRange && current && !result.image.isNull() && m_rangeMapped)
         m_rangeMapped(result.rangeOptions);
-    if (result.job.generation == m_generation
+    if (current
         && !result.image.isNull()
         && m_accept(result.image, result.job.request.sourceRect, std::move(result.pixelValues)))
     {

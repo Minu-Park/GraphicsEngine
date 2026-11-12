@@ -33,7 +33,7 @@ class QObject;
  *          latest request wins. A request already covered by the displayed or
  *          pending tile at the same scale, view, and source is dropped. A
  *          result is offered to the accept callback only while its generation
- *          is current; invalidate() makes every earlier request stale.
+ *          and source revision are current; invalidate() makes every earlier request stale.
  *          A job remains active through its GUI completion callbacks, so
  *          requests from those callbacks use the same pending slot.
  *          All calls and callbacks run on the GUI thread; the worker only
@@ -80,12 +80,16 @@ public:
      * @param accept Called on the GUI thread with each current, non-null result.
      * @param shown Called after an accepted tile became the displayed tile.
      * @param idle Called when a finished conversion leaves nothing pending.
+     * @param rangeMapped Publishes resolved mapping only for a current source.
+     * @param currentSourceSerial GUI-thread source authority, including replacements
+     *        that have not yet requested another tile; empty for a fixed source.
      */
     NativeTileScheduler(QObject* context,
                         AcceptTile accept,
                         std::function<void()> shown,
                         std::function<void()> idle,
-                        std::function<void(const RangeImageDisplayOptions&)> rangeMapped = {});
+                        std::function<void(const RangeImageDisplayOptions&)> rangeMapped = {},
+                        std::function<std::uint64_t()> currentSourceSerial = {});
     ~NativeTileScheduler();
     NativeTileScheduler(const NativeTileScheduler&) = delete;
     NativeTileScheduler& operator=(const NativeTileScheduler&) = delete;
@@ -117,6 +121,7 @@ public:
     [[nodiscard]] GraphicsDiagnosticTiming diagnosticConversionTiming() const;
 
 private:
+    friend class ImageViewBackendRoiTests;
     struct Job
     {
         Request request;
@@ -140,6 +145,7 @@ private:
     std::function<void()> m_shown;
     std::function<void()> m_idle;
     std::function<void(const RangeImageDisplayOptions&)> m_rangeMapped;
+    std::function<std::uint64_t()> m_currentSourceSerial;
     struct RangeState
     {
         RangeFrameImageConverter converter;

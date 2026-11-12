@@ -3448,7 +3448,7 @@ void GraphicsEngine::saveCurrentData()
     appendSelected(frame.pointClouds, m_activePointCloudResourceId, selectedFrame.pointClouds);
     appendSelected(frame.surfaces, m_activeSurfaceResourceId, selectedFrame.surfaces);
     const QImage sourceImage = m_imageBackend->hasDisplayableImage()
-        ? m_imageBackend->analysisSourceImage()
+        ? m_imageBackend->renderedSourceImage()
         : QImage{};
     QImage image;
     if (m_displayMode == GraphicsDisplayMode::Surface3D

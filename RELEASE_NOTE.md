@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Reject completed native/Range tiles whose source revision has been replaced, including same-size input; preserve the prior raster/labels and existing bounded scheduler and FirstFrame policy.
+- Keep invalid manual image-scalar bounds as local editor drafts so refresh, queue, units, color and 3D changes apply immediately with the last accepted scalar window.
+- Export ordinary 2D image saves at full source resolution with the current scalar window and color view. Keep explicitly native 32-bit TIFF saves and numeric analysis independent of display mapping.
+- Share frame validity and rejection diagnostics through an allocation-free rule evaluator, preserving public validation and diagnostic text.
+
 - Report `RangeFrame::rangeBits` as significant sample precision instead of the storage container width. Depth PNG uses a valid grayscale `sBIT` when present and otherwise the 8/16-bit container width; PGM uses the bits required by `maxval` (12 for 4095). Stored sample codes and source bit alignment are unchanged, so an `sBIT` left shift is not undone.
 
 - Treat `MeasurementFieldDescriptor::bitsPerSample` as representation metadata only for calibrated or unit-bearing fields in analysis comparison and plot-refresh identity. Results with the same converted field but different declared precision remain comparable, and a bits-only metadata refresh preserves plot interaction state. Native/decoded code fields keep the precision in their identity because it defines their code scale.

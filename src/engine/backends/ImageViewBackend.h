@@ -113,6 +113,9 @@ public:
      * @return A valid crop in source pixels after a native tile is accepted; empty otherwise.
      */
     [[nodiscard]] QRect displayedNativeTileRect() const noexcept;
+    /** Full-resolution rendered export with current display mapping. */
+    [[nodiscard]] QImage renderedSourceImage() const;
+    /** QImage adapter; numerical analysis uses analysisSourceNativeImage(). */
     [[nodiscard]] QImage analysisSourceImage() const;
     /** Returns the current native source so analysis can preserve its payload values. */
     [[nodiscard]] std::optional<GraphicsImage> analysisSourceNativeImage() const;
@@ -164,6 +167,7 @@ signals:
     void nativeTileDisplayedChanged(bool displayed);
 
 private:
+    friend class ImageViewBackendRoiTests;
     [[nodiscard]] QString imageFormatSummary(const QImage& image) const;
     [[nodiscard]] QString nativeImageFormatText() const;
     [[nodiscard]] QString rangeHoverText(const QPoint& pixel) const;
