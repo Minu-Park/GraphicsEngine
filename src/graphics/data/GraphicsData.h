@@ -139,9 +139,10 @@ struct RangeFrame
     std::vector<std::uint16_t> confidenceRaw;
     std::vector<std::uint8_t> rgb;
     // Significant-bit precision of the corresponding unscaled raw channel, not
-    // its storage container width. Producer adapters report the sensor sample
-    // width; depth-raster imports use PNG `sBIT` when present, the bits needed
-    // by a PGM `maxval`, and otherwise the container width. The value describes
+    // its storage container width. Adapters that know the sensor sample width
+    // report it; adapters without that metadata leave 0 (unspecified). Depth-
+    // raster imports use PNG `sBIT` when present, the bits needed by a PGM
+    // `maxval`, and otherwise the container width. The value describes
     // precision only: import preserves stored sample codes, so an `sBIT`
     // left-shifted source keeps its aligned codes in `*Raw` and in the calibrated
     // values, and `rangeBits` does not undo or encode that shift. 0 is unspecified.

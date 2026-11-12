@@ -87,6 +87,19 @@ private slots:
         QCOMPARE(comparison.deltas[1].mean.delta, std::optional<double>(0.75));
     }
 
+    void representationPrecisionIsNotNumericIdentity()
+    {
+        auto before = measureResult();
+        auto after = measureResult(0.5);
+        for (auto& row : mutableDataset(before).statistics) row.field.bitsPerSample = 16;
+        for (auto& row : mutableDataset(after).statistics) row.field.bitsPerSample = 12;
+        const auto comparison = compareAnalysisStatistics(before, after);
+        QVERIFY(comparison.isComparable());
+        QCOMPARE(comparison.deltas.size(), 2);
+        QCOMPARE(comparison.deltas[0].field.bitsPerSample, std::uint8_t(16));
+        QCOMPARE(comparison.deltas[0].mean.delta, std::optional<double>(0.5));
+    }
+
     void eachContractMismatchIsReportedAlone_data()
     {
         QTest::addColumn<int>("reason");

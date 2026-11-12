@@ -51,12 +51,14 @@ struct MeanAnnotation
 using SeriesRangeSummary = PlotSeriesSummary::RangeSummary;
 using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
 
+// Representation precision does not change the numeric field, so a
+// bit-only metadata refresh preserves the current plot interaction state.
 [[nodiscard]] bool sameMeasurementField(const MeasurementFieldDescriptor& left,
                                         const MeasurementFieldDescriptor& right)
 {
     return left.id == right.id && left.displayName == right.displayName
         && left.unitSymbol == right.unitSymbol && left.domain == right.domain
-        && left.sampleKind == right.sampleKind && left.bitsPerSample == right.bitsPerSample;
+        && left.sampleKind == right.sampleKind;
 }
 
 [[nodiscard]] bool hasOnlyEmptyHistogramStatistics(const AnalysisDataset& data)

@@ -41,7 +41,11 @@ enum class AnalysisComparisonMismatch : std::uint8_t
     Request,
     /** @brief At least one result is not Ready or has no dataset. */
     State,
-    /** @brief Statistics row identities (name, field descriptor) or the statistics unit differ, or a result repeats one identity. */
+    /**
+     * @brief Statistics row identities (name, semantic field) or the statistics unit differ, or a result repeats one identity.
+     * @details Field identity compares id, display name, unit, value domain and sample kind;
+     *          `bitsPerSample` is representation metadata and does not make results incomparable.
+     */
     QuantityOrUnit
 };
 

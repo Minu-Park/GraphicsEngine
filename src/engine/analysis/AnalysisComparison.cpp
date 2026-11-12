@@ -49,10 +49,13 @@ bool sameRequest(const AnalysisResult& left, const AnalysisResult& right)
     return !widthA || (a.histogramBinWidth == b.histogramBinWidth && a.histogramBinUnit == b.histogramBinUnit);
 }
 
+// `bitsPerSample` is optional representation metadata, not numeric identity:
+// the same field and unit stays comparable when a source declares a different
+// stored precision (for example a PGM maxval or PNG sBIT change).
 bool sameField(const MeasurementFieldDescriptor& left, const MeasurementFieldDescriptor& right)
 {
     return left.id == right.id && left.displayName == right.displayName && left.unitSymbol == right.unitSymbol
-        && left.domain == right.domain && left.sampleKind == right.sampleKind && left.bitsPerSample == right.bitsPerSample;
+        && left.domain == right.domain && left.sampleKind == right.sampleKind;
 }
 
 bool sameIdentity(const AnalysisStatistics& left, const AnalysisStatistics& right)

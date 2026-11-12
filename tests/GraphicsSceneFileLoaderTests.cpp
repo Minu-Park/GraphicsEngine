@@ -469,6 +469,24 @@ private slots:
         QCOMPARE(sbit.rangeField.bitsPerSample, std::uint8_t(12));
         compareSamples(pngOrder, sbit);
 
+        // Malformed sBIT metadata falls back to the 16-bit container width.
+        const std::vector<std::pair<QString, QByteArray>> invalidSbit{
+            {QStringLiteral("sbit-length.png"), QByteArray("\x0c\x0c", 2)},
+            {QStringLiteral("sbit-zero.png"), QByteArray(1, '\0')},
+            {QStringLiteral("sbit-overflow.png"), QByteArray(1, char(20))}};
+        for (const auto& [name, data] : invalidSbit)
+        {
+            const QString path = writePng(name, codes, 0);
+            QVERIFY(!path.isEmpty());
+            QVERIFY(insertPngChunkAfterIhdr(path, "sBIT", data));
+            loaded = GraphicsSceneFileLoader::load(path);
+            QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+            const auto& fallback = loaded.frame.ranges.front().payload;
+            QCOMPARE(fallback.rangeBits, std::uint8_t(16));
+            QCOMPARE(fallback.rangeField.bitsPerSample, std::uint8_t(16));
+            compareSamples(pngOrder, fallback);
+        }
+
         // A writer-left-shifted 12-bit source keeps its aligned codes; import does not unshift.
         const std::vector<std::uint16_t> shifted{0, 16, 65520, 1600, 32768, 64000};
         std::vector<std::uint16_t> shiftedOrder = shifted;
