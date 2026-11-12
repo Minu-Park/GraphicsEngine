@@ -4,7 +4,7 @@
 
 - Report `RangeFrame::rangeBits` as significant sample precision instead of the storage container width. Depth PNG uses a valid grayscale `sBIT` when present and otherwise the 8/16-bit container width; PGM uses the bits required by `maxval` (12 for 4095). Stored sample codes and source bit alignment are unchanged, so an `sBIT` left shift is not undone.
 
-- Treat `MeasurementFieldDescriptor::bitsPerSample` as representation metadata in analysis comparison and plot-refresh identity. Results with the same semantic field but different declared precision remain comparable, and a bits-only metadata refresh preserves plot interaction state.
+- Treat `MeasurementFieldDescriptor::bitsPerSample` as representation metadata only for calibrated or unit-bearing fields in analysis comparison and plot-refresh identity. Results with the same converted field but different declared precision remain comparable, and a bits-only metadata refresh preserves plot interaction state. Native/decoded code fields keep the precision in their identity because it defines their code scale.
 
 - Show Bayer pixel-cell labels as raw CFA codes with explicit R/G/B channels, sharing the hover decoder for all supported phases, bit depths and packed/word-aligned storage. Keep labels tied to the accepted raster and the existing 40 logical-pixel minimum cell size.
 

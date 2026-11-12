@@ -51,14 +51,21 @@ struct MeanAnnotation
 using SeriesRangeSummary = PlotSeriesSummary::RangeSummary;
 using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
 
-// Representation precision does not change the numeric field, so a
-// bit-only metadata refresh preserves the current plot interaction state.
+// Precision is metadata for a value-converted field, so a bit-only refresh
+// preserves the plot state. Native/decoded code fields use the bit depth as
+// their code scale, so a precision change starts a new display domain.
 [[nodiscard]] bool sameMeasurementField(const MeasurementFieldDescriptor& left,
                                         const MeasurementFieldDescriptor& right)
 {
-    return left.id == right.id && left.displayName == right.displayName
-        && left.unitSymbol == right.unitSymbol && left.domain == right.domain
-        && left.sampleKind == right.sampleKind;
+    if (left.id != right.id || left.displayName != right.displayName
+        || left.unitSymbol != right.unitSymbol || left.domain != right.domain
+        || left.sampleKind != right.sampleKind)
+    {
+        return false;
+    }
+    const bool convertedValue = left.domain == MeasurementValueDomain::Calibrated
+        || !left.unitSymbol.empty();
+    return convertedValue || left.bitsPerSample == right.bitsPerSample;
 }
 
 [[nodiscard]] bool hasOnlyEmptyHistogramStatistics(const AnalysisDataset& data)

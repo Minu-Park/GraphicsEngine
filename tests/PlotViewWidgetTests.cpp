@@ -341,6 +341,31 @@ private slots:
         QVERIFY(widget.m_manualYRangeActive);
     }
 
+    void nativeCodeBitsChangeResetsState()
+    {
+        PlotViewWidget widget;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        AnalysisSeries series;
+        series.field = {"image.gray", "Gray value", "", MeasurementValueDomain::Native,
+                        MeasurementSampleKind::Pixel, 8};
+        series.x = {0.0, 1.0};
+        series.y = {1.0, 2.0};
+        data.series = {series};
+        widget.setAnalysisDataset(data);
+        widget.m_pinnedInspectX = 0.5;
+        widget.m_rangeSelections = {{0.0, 1.0}};
+        widget.setViewRange({0.2, 0.8, 0.0, 4.0, true});
+        widget.m_manualYRangeActive = true;
+
+        data.series[0].field.bitsPerSample = 12;
+        widget.refreshAnalysisDataset(data);
+        QVERIFY(!widget.m_pinnedInspectX.has_value());
+        QVERIFY(widget.m_rangeSelections.isEmpty());
+        QVERIFY(!widget.m_viewRangeActive);
+        QVERIFY(!widget.m_manualYRangeActive);
+    }
+
     void emptyHistogramRefreshPreservesStateOnlyForTheSameFields()
     {
         const MeasurementFieldDescriptor rangeField{

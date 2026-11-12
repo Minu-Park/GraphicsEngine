@@ -100,6 +100,28 @@ private slots:
         QCOMPARE(comparison.deltas[0].mean.delta, std::optional<double>(0.5));
     }
 
+    void nativeCodePrecisionRemainsFieldIdentity()
+    {
+        auto before = measureResult();
+        auto after = measureResult(0.5);
+        before.source.kind = after.source.kind = AnalysisSourceKind::Image;
+        for (auto& row : mutableDataset(before).statistics)
+        {
+            row.name = QStringLiteral("Gray");
+            row.field = {"image.gray", "Gray value", "", MeasurementValueDomain::Native,
+                         MeasurementSampleKind::Pixel, 8};
+        }
+        for (auto& row : mutableDataset(after).statistics)
+        {
+            row.name = QStringLiteral("Gray");
+            row.field = {"image.gray", "Gray value", "", MeasurementValueDomain::Native,
+                         MeasurementSampleKind::Pixel, 12};
+        }
+        const auto comparison = compareAnalysisStatistics(before, after);
+        QCOMPARE(comparison.mismatches, only(AnalysisComparisonMismatch::QuantityOrUnit));
+        QVERIFY(comparison.deltas.isEmpty());
+    }
+
     void eachContractMismatchIsReportedAlone_data()
     {
         QTest::addColumn<int>("reason");

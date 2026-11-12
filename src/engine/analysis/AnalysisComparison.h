@@ -43,8 +43,10 @@ enum class AnalysisComparisonMismatch : std::uint8_t
     State,
     /**
      * @brief Statistics row identities (name, semantic field) or the statistics unit differ, or a result repeats one identity.
-     * @details Field identity compares id, display name, unit, value domain and sample kind;
-     *          `bitsPerSample` is representation metadata and does not make results incomparable.
+     * @details Field identity compares id, display name, unit, value domain and sample kind.
+     *          For calibrated or unit-bearing fields, `bitsPerSample` is representation metadata
+     *          and does not make results incomparable; for native/decoded code fields it is the
+     *          code scale and remains part of the identity.
      */
     QuantityOrUnit
 };
