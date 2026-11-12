@@ -438,7 +438,11 @@ may declare at most its codec's maximum expansion of the stored bytes (Deflate/P
 TIFF supports no compression, LZW, Deflate and PackBits, and rejects others (CCITT,
 JPEG, ZSTD, LZMA and so on) as unsupported. Depth PNG accepts 8- and 16-bit
 grayscale only; 12-bit data is read from its 16-bit container with stored values
-unchanged, and 1/2/4-bit gray is rejected. TIFF strips/tiles must lie inside the
+unchanged, and 1/2/4-bit gray is rejected. Depth import reports `rangeBits` as the
+significant sample precision: PNG uses a valid grayscale `sBIT` when present and
+otherwise the container width, while PGM uses the bits required by `maxval`
+(for example 12 for 4095). Stored sample codes and any source left alignment are
+preserved rather than unshifted. TIFF strips/tiles must lie inside the
 file and the stored bytes of all pages cannot exceed it, which bounds page count by
 file size. PNG depth reads its header with `UpdateInformation()` and is checked
 before VTK decodes.

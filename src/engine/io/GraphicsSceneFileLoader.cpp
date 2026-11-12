@@ -240,6 +240,17 @@ GraphicsFrameFileLoadResult depthPayloadIncomplete(const QString& diagnostic)
                                                 GraphicsSceneFileKind::DepthRaster);
 }
 
+/** @brief Reports the significant bits needed to represent an unscaled sample maximum. */
+std::uint8_t bitsForMaximumSample(const int maximum) noexcept
+{
+    std::uint8_t bits = 0;
+    for (unsigned value = static_cast<unsigned>((std::max)(maximum, 0)); value != 0U; value >>= 1U)
+    {
+        ++bits;
+    }
+    return bits;
+}
+
 /**
  * @brief Builds calibrated depth and validity from decoder-owned scalar samples.
  * @details Options are validated and `sampleCount` is the decoder's checked
@@ -412,7 +423,7 @@ GraphicsFrameFileLoadResult loadPgmRaster(
     }
 
     const auto* bytes = reinterpret_cast<const unsigned char*>(payload.constData());
-    return buildDepthRaster(filePath, width, height, sampleCount, maximum > 255 ? 16U : 8U, true,
+    return buildDepthRaster(filePath, width, height, sampleCount, bitsForMaximumSample(maximum), true,
                            options,
                            [&asciiValues, bytes, ascii, bytesPerSample, width](const int x, const int y)
     {
@@ -425,17 +436,71 @@ GraphicsFrameFileLoadResult loadPgmRaster(
     });
 }
 
-/** @brief Reads the IHDR bit depth of a PNG file, or returns 0 when the header is not PNG. */
-int pngBitDepth(const QString& filePath)
+/** @brief PNG IHDR bit depth plus a valid grayscale sBIT declaration when present. */
+struct PngHeaderInfo
 {
+    int bitDepth = 0;
+    int significantBits = 0;
+};
+
+/**
+ * @brief Reads the IHDR bit depth and grayscale sBIT of a PNG file.
+ * @details `significantBits` stays 0 when the header is not PNG, sBIT is absent,
+ *          or sBIT is not a single valid grayscale precision byte.
+ */
+PngHeaderInfo pngHeaderInfo(const QString& filePath)
+{
+    PngHeaderInfo info;
     QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly)) return 0;
+    if (!file.open(QIODevice::ReadOnly)) return info;
     // Signature (8), chunk length (4), "IHDR" (4), width (4), height (4), bit depth (1).
     const QByteArray header = file.read(25);
-    if (header.size() != 25 || header.mid(12, 4) != "IHDR") return 0;
+    if (header.size() != 25 || header.mid(12, 4) != "IHDR") return info;
     const int bitDepth = static_cast<unsigned char>(header.at(24));
-    return (bitDepth == 1 || bitDepth == 2 || bitDepth == 4 || bitDepth == 8 || bitDepth == 16)
-        ? bitDepth : 0;
+    if (bitDepth != 1 && bitDepth != 2 && bitDepth != 4 && bitDepth != 8 && bitDepth != 16)
+    {
+        return info;
+    }
+    info.bitDepth = bitDepth;
+
+    const auto readBigEndian32 = [](const char* bytes) {
+        return (static_cast<quint32>(static_cast<unsigned char>(bytes[0])) << 24U)
+            | (static_cast<quint32>(static_cast<unsigned char>(bytes[1])) << 16U)
+            | (static_cast<quint32>(static_cast<unsigned char>(bytes[2])) << 8U)
+            | static_cast<quint32>(static_cast<unsigned char>(bytes[3]));
+    };
+
+    // sBIT must precede the image data. Walk chunk headers without allocating their payloads.
+    const qint64 fileSize = file.size();
+    qint64 offset = 8;
+    while (offset + 12 <= fileSize)
+    {
+        if (!file.seek(offset)) break;
+        const QByteArray chunkHeader = file.read(8);
+        if (chunkHeader.size() != 8) break;
+        const quint32 length = readBigEndian32(chunkHeader.constData());
+        const QByteArray type = chunkHeader.mid(4, 4);
+        if (type == "IDAT" || type == "IEND") break;
+        if (type == "sBIT")
+        {
+            // Grayscale sBIT is one byte; palette and color layouts use other lengths.
+            if (length == 1U)
+            {
+                const QByteArray significant = file.read(1);
+                if (significant.size() == 1)
+                {
+                    const int value = static_cast<unsigned char>(significant.at(0));
+                    if (value >= 1 && value <= bitDepth) info.significantBits = value;
+                }
+            }
+            break;
+        }
+        const qint64 dataOffset = offset + 8;
+        const qint64 next = dataOffset + static_cast<qint64>(length) + 4;
+        if (next <= offset || next > fileSize) break;
+        offset = next;
+    }
+    return info;
 }
 
 std::uint8_t bitsForScalarType(const int scalarType) noexcept
@@ -507,7 +572,8 @@ GraphicsFrameFileLoadResult loadDepthRaster(
     }
     // Depth PNG is 8- or 16-bit grayscale; 12-bit data is stored in a 16-bit container.
     // 1/2/4-bit gray carries no usable depth resolution and is rejected.
-    const int bitDepth = pngBitDepth(filePath);
+    const PngHeaderInfo png = pngHeaderInfo(filePath);
+    const int bitDepth = png.bitDepth;
     if (bitDepth <= 0)
     {
         return depthPayloadIncomplete(QStringLiteral("The PNG header could not be read."));
@@ -545,7 +611,11 @@ GraphicsFrameFileLoadResult loadDepthRaster(
     }
 
     const bool retainRaw = scalarType == VTK_UNSIGNED_CHAR || scalarType == VTK_UNSIGNED_SHORT;
-    return buildDepthRaster(filePath, width, height, sampleCount, bitsForScalarType(scalarType),
+    // sBIT describes significant sample precision; the fallback is the decoded container width.
+    const std::uint8_t rangeBits = png.significantBits > 0
+        ? static_cast<std::uint8_t>(png.significantBits)
+        : bitsForScalarType(scalarType);
+    return buildDepthRaster(filePath, width, height, sampleCount, rangeBits,
                            retainRaw, options,
                            [image](const int x, const int y)
     {

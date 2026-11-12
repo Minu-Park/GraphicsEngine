@@ -125,6 +125,20 @@ QByteArray declaredPng(quint32 width, quint32 height, quint8 bitDepth = 16,
         + pngChunk("IDAT",qCompress(inflated,9).mid(4)) + pngChunk("IEND",{});
 }
 
+// Inserts one ancillary chunk after the fixed 25-byte signature+IHDR prefix of a Qt-written PNG.
+bool insertPngChunkAfterIhdr(const QString& path, const QByteArray& type, const QByteArray& data)
+{
+    QFile file(path);
+    if(!file.open(QIODevice::ReadOnly)) return false;
+    QByteArray bytes=file.readAll();
+    file.close();
+    if(bytes.size()<=33 || !bytes.startsWith(QByteArray("\x89PNG\r\n\x1a\n",8))
+       || bytes.mid(12,4)!="IHDR") return false;
+    bytes.insert(33,pngChunk(type,data));
+    if(!file.open(QIODevice::WriteOnly|QIODevice::Truncate)) return false;
+    return file.write(bytes)==bytes.size();
+}
+
 RangeFrame makeRange()
 {
     RangeFrame frame;
@@ -386,6 +400,101 @@ private slots:
             QCOMPARE(rejected.error, GraphicsSceneFileError::InvalidData);
             QCOMPARE(rejected.kind, GraphicsSceneFileKind::DepthRaster);
             QVERIFY(!rejected.frame.isValid());
+        }
+    }
+
+    void depthImportReportsSignificantBits()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+
+        const auto writePng = [&directory](const QString& name,
+                                           const std::vector<std::uint16_t>& samples,
+                                           const int significantBits) {
+            const QString path = directory.filePath(name);
+            QImage image(3, 2, QImage::Format_Grayscale16);
+            for (int y = 0; y < 2; ++y)
+                for (int x = 0; x < 3; ++x)
+                    reinterpret_cast<std::uint16_t*>(image.scanLine(y))[x] = samples[y * 3 + x];
+            if (!image.save(path, "PNG")) return QString();
+            if (significantBits > 0
+                && !insertPngChunkAfterIhdr(path, "sBIT", QByteArray(1, char(significantBits))))
+            {
+                return QString();
+            }
+            return path;
+        };
+        const auto writePgm = [&directory](const QString& name, const int maximum,
+                                           const std::vector<std::uint16_t>& samples) {
+            const QString path = directory.filePath(name);
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly)) return QString();
+            QByteArray bytes = QByteArray("P5\n3 2\n") + QByteArray::number(maximum) + "\n";
+            for (const auto sample : samples)
+            {
+                bytes.append(char(sample >> 8));
+                bytes.append(char(sample & 0xff));
+            }
+            return file.write(bytes) == bytes.size() ? path : QString();
+        };
+        const auto compareSamples = [](const std::vector<std::uint16_t>& expected, const RangeFrame& range) {
+            QCOMPARE(range.rangeRaw.size(), expected.size());
+            for (std::size_t index = 0; index < expected.size(); ++index)
+            {
+                QCOMPARE(range.rangeRaw[index], expected[index]);
+                QCOMPARE(range.zValues[index], float(expected[index]));
+            }
+        };
+
+        // A 16-bit PNG without sBIT reports its container width and preserves stored codes.
+        const std::vector<std::uint16_t> codes{0, 1, 4095, 100, 2048, 4000};
+        std::vector<std::uint16_t> pngOrder = codes;
+        std::rotate(pngOrder.begin(), pngOrder.begin() + 3, pngOrder.end());
+        const QString plainPath = writePng(QStringLiteral("plain.png"), codes, 0);
+        QVERIFY(!plainPath.isEmpty());
+        auto loaded = GraphicsSceneFileLoader::load(plainPath);
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        const auto& plain = loaded.frame.ranges.front().payload;
+        QCOMPARE(plain.rangeBits, std::uint8_t(16));
+        QCOMPARE(plain.rangeField.bitsPerSample, std::uint8_t(16));
+        compareSamples(pngOrder, plain);
+
+        // sBIT reports the significant precision without changing stored values.
+        const QString sbitPath = writePng(QStringLiteral("sbit.png"), codes, 12);
+        QVERIFY(!sbitPath.isEmpty());
+        loaded = GraphicsSceneFileLoader::load(sbitPath);
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        const auto& sbit = loaded.frame.ranges.front().payload;
+        QCOMPARE(sbit.rangeBits, std::uint8_t(12));
+        QCOMPARE(sbit.rangeField.bitsPerSample, std::uint8_t(12));
+        compareSamples(pngOrder, sbit);
+
+        // A writer-left-shifted 12-bit source keeps its aligned codes; import does not unshift.
+        const std::vector<std::uint16_t> shifted{0, 16, 65520, 1600, 32768, 64000};
+        std::vector<std::uint16_t> shiftedOrder = shifted;
+        std::rotate(shiftedOrder.begin(), shiftedOrder.begin() + 3, shiftedOrder.end());
+        const QString shiftedPath = writePng(QStringLiteral("shifted.png"), shifted, 12);
+        QVERIFY(!shiftedPath.isEmpty());
+        loaded = GraphicsSceneFileLoader::load(shiftedPath);
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        const auto& shiftedRange = loaded.frame.ranges.front().payload;
+        QCOMPARE(shiftedRange.rangeBits, std::uint8_t(12));
+        compareSamples(shiftedOrder, shiftedRange);
+
+        // PGM derives the precision from maxval: 4095 needs 12 bits, 1000 needs 10.
+        for (const auto& [maximum, expectedBits] : {std::pair{1000, 10}, std::pair{4095, 12}})
+        {
+            const std::vector<std::uint16_t> samples{0, 1, static_cast<std::uint16_t>(maximum),
+                                                     static_cast<std::uint16_t>(maximum / 2), 2, 3};
+            const QString pgmPath = writePgm(
+                QStringLiteral("max-%1.pgm").arg(maximum), maximum, samples);
+            QVERIFY(!pgmPath.isEmpty());
+            loaded = GraphicsSceneFileLoader::load(pgmPath);
+            QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+            const auto& pgm = loaded.frame.ranges.front().payload;
+            QCOMPARE(pgm.rangeBits, std::uint8_t(expectedBits));
+            QCOMPARE(pgm.rangeField.bitsPerSample, std::uint8_t(expectedBits));
+            compareSamples(samples, pgm);
         }
     }
 
@@ -707,6 +816,8 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     frame.addRange("range.a", makeRange(), "Range A", "a")
         .addRange("range.b", makeRange(), "Range B", "b")
         .addSurface("surface.a", makeSurface(), "Surface A", "a");
+    frame.ranges.front().payload.rangeBits = 12;
+    frame.ranges.front().payload.rangeField.bitsPerSample = 12;
     InitialView3D view;
     view.distanceScale = 2.5;
     frame.surfaces.front().initialView = view;
@@ -735,6 +846,8 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     QCOMPARE(loaded.frame.images.front().descriptor.registration,
              GraphicsImageRegistration::RegisteredToRange);
     QCOMPARE(loaded.frame.ranges.back().descriptor.id, std::string("range.b"));
+    QCOMPARE(loaded.frame.ranges.front().payload.rangeBits, std::uint8_t(12));
+    QCOMPARE(loaded.frame.ranges.front().payload.rangeField.bitsPerSample, std::uint8_t(12));
     QVERIFY(loaded.frame.surfaces.front().initialView.has_value());
     QCOMPARE(loaded.frame.surfaces.front().initialView->distanceScale, 2.5);
     QCOMPARE(loaded.frame.metadata.sourceName, std::string("test-source"));
