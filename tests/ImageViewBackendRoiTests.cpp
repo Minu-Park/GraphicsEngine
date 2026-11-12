@@ -1333,11 +1333,11 @@ private slots:
             backend.setRangeFrame(frame, RangeFrameChannel::Range);
             // Export before this tile is ready must use the observed source range,
             // not the previous raster or the empty startup fallback.
-            QCOMPARE(backend.analysisSourceImage(), expected);
+            QCOMPARE(backend.renderedSourceImage(), expected);
             presented = false;
             backend.whenPresented([&] { presented = true; });
             QTRY_VERIFY(presented);
-            QCOMPARE(backend.analysisSourceImage(), expected);
+            QCOMPARE(backend.renderedSourceImage(), expected);
         }
     }
 
@@ -1365,7 +1365,7 @@ private slots:
         backend.whenPresented([&] { presented = true; });
         QTRY_VERIFY(presented);
         QVERIFY(firstTileMatches);
-        QCOMPARE(backend.analysisSourceImage(), expected);
+        QCOMPARE(backend.renderedSourceImage(), expected);
         frame.intensity = {200, 400};
         backend.setRangeFrame(frame, RangeFrameChannel::Intensity);
         backend.resetRangeDisplayState();
@@ -1374,7 +1374,7 @@ private slots:
         backend.whenPresented([&] { presented = true; });
         QTRY_VERIFY(presented);
         reference.resetPinnedRange();
-        QCOMPARE(backend.analysisSourceImage(), reference.convert(frame, RangeFrameChannel::Intensity, options));
+        QCOMPARE(backend.renderedSourceImage(), reference.convert(frame, RangeFrameChannel::Intensity, options));
     }
 
     void rangePresentationWaitsForViewportConversion()
@@ -2355,6 +2355,174 @@ private slots:
         QTRY_COMPARE(
             summary->property("performancePath").toString(),
             QStringLiteral("fit-sampling"));
+    }
+
+    void deferredGridCompletionTracksEachSourceAndHiddenCancellation()
+    {
+        MultiSourceImageBackend sources;
+        sources.resize(640, 240); sources.show();
+        GraphicsDisplayOptions options; options.limitToMonitorRefresh = false;
+        sources.setDisplayOptions(options);
+        sources.setSources({{"a", "A"}, {"b", "B"}});
+        sources.setSourceLayout(GraphicsSourceLayout::Grid);
+        const auto replace = [&](const QString& id, float value) {
+            RangeFrame frame; frame.width = frame.height = 8; frame.zValues.assign(64, value);
+            sources.setRangeFrame(frame, RangeFrameChannel::Range, id, id);
+        };
+        replace("a", 1); replace("b", 1);
+        bool initial = false;
+        sources.whenPresented([&] { initial = true; });
+        QTRY_VERIFY(initial);
+        ImageViewBackend* a = nullptr;
+        ImageViewBackend* b = nullptr;
+        for (auto* backend : sources.findChildren<ImageViewBackend*>()) {
+            if (backend->property("graphicsSourceId").toString() == "a") a = backend;
+            if (backend->property("graphicsSourceId").toString() == "b") b = backend;
+        }
+        QVERIFY(a && b);
+        QSemaphore enteredA, releaseA, enteredB, releaseB;
+        a->m_tileScheduler.m_pool.start([&] { enteredA.release(); releaseA.acquire(); });
+        b->m_tileScheduler.m_pool.start([&] { enteredB.release(); releaseB.acquire(); });
+        const auto unblock = qScopeGuard([&] {
+            releaseA.release(); releaseB.release();
+            a->m_tileScheduler.m_pool.waitForDone(); b->m_tileScheduler.m_pool.waitForDone();
+        });
+        QVERIFY(enteredA.tryAcquire(1, 5000)); QVERIFY(enteredB.tryAcquire(1, 5000));
+        replace("a", 2); replace("b", 2);
+        replace("a", 3); replace("b", 3);
+        auto completed = std::make_shared<bool>(false);
+        sources.whenPresented([completed] { *completed = true; });
+        replace("a", 3); // Transfer the Grid waiter to each deferred source.
+        releaseA.release();
+        QTRY_COMPARE(a->m_rangeHoverFrame->zValues.front(), 3.0F);
+        QTRY_VERIFY(!a->conversionBusy());
+        QVERIFY(!*completed); // b has not presented its requested replacement.
+
+        // a has satisfied that waiter. Newer a revisions must not make it wait again.
+        QSemaphore enteredAgain, releaseAgain;
+        a->m_tileScheduler.m_pool.start([&] { enteredAgain.release(); releaseAgain.acquire(); });
+        const auto unblockAgain = qScopeGuard([&] { releaseAgain.release(); a->m_tileScheduler.m_pool.waitForDone(); });
+        QVERIFY(enteredAgain.tryAcquire(1, 5000));
+        replace("a", 4); replace("a", 5);
+        releaseB.release();
+        QTRY_VERIFY(*completed);
+        QVERIFY(a->conversionBusy());
+
+        auto hiddenCompleted = std::make_shared<bool>(false);
+        sources.whenPresented([hiddenCompleted] { *hiddenCompleted = true; });
+        replace("a", 6);
+        sources.setPresentationEnabled(false);
+        QTRY_VERIFY(*hiddenCompleted);
+    }
+
+    void continuousSourceReplacementsMakePresentationProgress_data()
+    {
+        QTest::addColumn<bool>("range");
+        QTest::addColumn<bool>("monitorPacing");
+        QTest::newRow("native-manual-unlimited") << false << false;
+        QTest::newRow("native-manual-monitor") << false << true;
+        QTest::newRow("range-fit-unlimited") << true << false;
+        QTest::newRow("range-fit-monitor") << true << true;
+    }
+
+    void continuousSourceReplacementsMakePresentationProgress()
+    {
+        QFETCH(bool, range);
+        QFETCH(bool, monitorPacing);
+        MultiSourceImageBackend sources;
+        sources.resize(320, 240); sources.show();
+        GraphicsDisplayOptions options; options.limitToMonitorRefresh = monitorPacing;
+        options.imageScalarAutoRange = false;
+        options.imageScalarMinimum = 0; options.imageScalarMaximum = 100;
+        sources.setDisplayOptions(options);
+        RangeImageDisplayOptions rangeOptions;
+        rangeOptions.scalarRangeMode = ScalarRangeMode::Fixed;
+        rangeOptions.rainbowRanges.height = {0, 40};
+        rangeOptions.rainbowRanges.scalar = {0, 40};
+        sources.setRangeDisplayOptions(rangeOptions);
+        auto* backend = sources.findChild<ImageViewBackend*>();
+        QVERIFY(backend);
+        if (!range) backend->widget()->setFitMode(false);
+        auto& scheduler = backend->m_tileScheduler;
+        auto* timer = sources.findChild<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+        QVERIFY(timer);
+        const auto monitorTick = [&] {
+            if (monitorPacing && timer->isActive()) {
+                timer->stop();
+                QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+            }
+        };
+        const auto replace = [&](int value) {
+            if (range) {
+                RangeFrame frame; frame.width = frame.height = 8;
+                frame.zValues.assign(64, float(value));
+                sources.setRangeFrame(frame, RangeFrameChannel::Range);
+            } else {
+                auto image = makeNativeImage(GraphicsImagePixelFormat::Mono32, 8, 8);
+                auto* pixels = const_cast<std::uint8_t*>(image.data());
+                const std::uint32_t sample = value;
+                for (int pixel = 0; pixel < 64; ++pixel) std::memcpy(pixels + pixel * 4, &sample, 4);
+                sources.setImage(image);
+            }
+        };
+        int shown = 0;
+        QVector<std::uint64_t> displayed;
+        const auto accept = scheduler.m_accept;
+        scheduler.m_accept = [&](const QImage& image, const QRect& rect, NativeTileScheduler::PixelValues labels) {
+            if (!accept(image, rect, std::move(labels))) return false;
+            ++shown;
+            displayed.push_back(backend->m_nativeSourceSerial);
+            return true;
+        };
+        QSignalSpy finished(&scheduler.m_watcher, &QFutureWatcherBase::finished);
+        replace(1);
+        monitorTick();
+        QVector<std::shared_ptr<bool>> completions;
+        QSet<QRgb> rasterPixels;
+        for (int cycle = 0; cycle < 6; ++cycle) {
+            // The conversion is done, but its GUI completion has not been dispatched.
+            // Park its successor so each iteration contains exactly one completion.
+            scheduler.m_pool.waitForDone();
+            QSemaphore entered, release;
+            scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
+            const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
+            QVERIFY(entered.tryAcquire(1, 5000));
+            for (int replacement = 0; replacement < 5; ++replacement)
+                replace(2 + cycle * 5 + replacement);
+            monitorTick();
+            auto completion = std::make_shared<bool>(false);
+            completions.push_back(completion);
+            sources.whenPresented([completion] { *completion = true; });
+            QTRY_COMPARE(finished.size(), cycle + 1);
+            QVERIFY(!*completion);
+            // No quiet producer interval is needed to show the revision already converting.
+            QCOMPARE(shown, cycle + 1);
+            QCOMPARE(backend->widget()->image().size(), QSize(8, 8));
+            const QColor pixel = backend->widget()->image().pixelColor(0, 0);
+            rasterPixels.insert(pixel.rgba());
+            // Admit the latest pending revision while its worker is still parked.
+            QCoreApplication::sendPostedEvents(&sources, QEvent::MetaCall);
+            monitorTick();
+            QVERIFY(scheduler.busy());
+        }
+        bool presented = false;
+        sources.whenPresented([&] { presented = true; });
+        QTRY_VERIFY(presented);
+        QTRY_VERIFY(!scheduler.busy());
+        for (const auto& completion : completions) QTRY_VERIFY(*completion);
+        QVERIFY(rasterPixels.size() >= 3);
+        QVERIFY(std::is_sorted(displayed.begin(), displayed.end()));
+        const auto latest = sources.analysisSourceNativeImage();
+        if (range) QCOMPARE(backend->m_rangeHoverFrame->zValues.front(), 31.0F);
+        if (!range) {
+            QVERIFY(latest);
+            QCOMPARE(graphicsImageScalarAt(*backend->analysisSourceNativeImage(), 0, 0), 31.0);
+        }
+        // Clear cannot revive the deferred latest source through an idle callback.
+        replace(32); replace(33);
+        sources.clearData();
+        QTRY_VERIFY(!scheduler.busy());
+        QVERIFY(!backend->hasDisplayableImage());
     }
 
     void backendRejectsSupersededTile_data()

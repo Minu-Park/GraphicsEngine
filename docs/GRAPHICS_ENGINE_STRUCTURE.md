@@ -272,6 +272,17 @@ When a replacement frame retains the active resource ID, that resource and cohor
 
 `ImageViewBackend` keeps the presentation state and delegates to backend-internal units: `NativeImageConversion` (full-frame decode, native tile crop and conversion, tile layout, declared mono window width), `NativePixelDecoding` (component, CFA phase, and YCbCr readers shared by conversion and hover), `ImageHoverSampler` (stateless native and RangeFrame pointer readouts), and `NativeTileScheduler` (one running tile conversion, one latest-wins pending slot, generation and current-source revision guards that retire stale results, and the displayed tile that covered requests reuse). Per-format layout comes from `GraphicsImagePixelFormatInfo` in `GraphicsImage.h`, the one format table shared with validation and analysis; consumer-specific policies, such as which formats honor `declaredMonoSourceBits`, stay with each consumer.
 
+For continuously received source payloads, `MultiSourceImageBackend` finishes the
+selected tile conversion before applying the existing latest-payload slot to the
+backend. New inputs replace only that slot; they do not advance the converting
+backend's source serial. Worker idle queues a presentation resume using the
+existing monitor-pacing setting. There is no extra frame queue or GUI-thread
+wait. Direct backend replacement, clear and display-policy invalidation retain
+their stale-result guards. Deferred replacement completion waits for its own
+conversion/paint, including all visible Grid pages. Clear and hidden 2D views do
+not wait for a deferred source. This display-selection policy ensures progress
+when arrivals outpace conversion without accepting a superseded selected revision.
+
 At GUI completion, both generation and the backend's current source serial must
 match before publishing either a tile or its resolved Range mapping. Same-size
 native/range replacements advance that serial even before a new viewport request.
@@ -578,9 +589,7 @@ remains separate. No presentation queue or OpenMP budget is changed.
 | Numerical analysis and hover | Native image/Range payload and field validity; original precision, independent of scalar display window. |
 
 `renderedSourceImage()` is the explicit rendered export API on the 2D backends.
-`analysisSourceNativeImage()` supplies native numeric analysis; the retained
-`analysisSourceImage()` QImage adapter is not a precision-preserving interface for
-wide scalars. The private `fullResolutionSourceImage()` remains an unmapped
+`analysisSourceNativeImage()` supplies native numeric analysis. The private `fullResolutionSourceImage()` remains an unmapped
 conversion helper, not the rendered export contract. A TIFF chosen through the
 ordinary `saveCurrentData()` image-format list is a rendered raster; the explicitly
 native TIFF action above is numeric. 3D image export remains a viewport capture.

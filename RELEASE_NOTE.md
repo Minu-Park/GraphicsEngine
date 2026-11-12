@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Finish the selected source tile conversion before applying the latest queued source payload, so continuous input cannot starve native/Range display. Reuse the existing latest-payload slot and monitor pacing, preserve stale revision rejection and raster/label atomicity, and wait for deferred conversion/paint before completion.
+
+- Remove the unused analysis QImage adapter and exercise full-resolution/FirstFrame export through the production rendered export API.
+
 - Reject completed native/Range tiles whose source revision has been replaced, including same-size input; preserve the prior raster/labels and existing bounded scheduler and FirstFrame policy.
 - Keep invalid manual image-scalar bounds as local editor drafts so refresh, queue, units, color and 3D changes apply immediately with the last accepted scalar window.
 - Export ordinary 2D image saves at full source resolution with the current scalar window and color view. Keep explicitly native 32-bit TIFF saves and numeric analysis independent of display mapping.

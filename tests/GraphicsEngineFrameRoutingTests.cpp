@@ -4620,10 +4620,10 @@ void GraphicsEngineFrameRoutingTests::namedSurfaceDefers2DConversionAndKeepsCade
     engine.m_viewRateStartedMs["camera"] = now - 1000;
     engine.m_lastFpsRefreshMs = -1;
     QCOMPARE(engine.fpsText(), QString("FPS 2.0"));
-    QCOMPARE(engine.m_imageBackend->analysisSourceImage().pixelColor(0, 0).red(), 40);
+    QCOMPARE(engine.m_imageBackend->renderedSourceImage().pixelColor(0, 0).red(), 40);
     engine.setDisplayMode(GraphicsDisplayMode::Image2D);
     QTRY_VERIFY(!presented.isEmpty());
-    QCOMPARE(engine.m_imageBackend->analysisSourceImage().pixelColor(0, 0).red(), 40);
+    QCOMPARE(engine.m_imageBackend->renderedSourceImage().pixelColor(0, 0).red(), 40);
 }
 
 void GraphicsEngineFrameRoutingTests::appearanceSettingsPreserveRangeFirstFrame()
@@ -4636,11 +4636,11 @@ void GraphicsEngineFrameRoutingTests::appearanceSettingsPreserveRangeFirstFrame(
     GraphicsFrame first; first.addRange("range", range); engine.setFrame(std::move(first));
     for (auto& z : range.zValues) z += 100;
     GraphicsFrame next; next.addRange("range", range); engine.setFrame(std::move(next));
-    const auto pinned = engine.m_imageBackend->analysisSourceImage().copy();
+    const auto pinned = engine.m_imageBackend->renderedSourceImage().copy();
     auto surface = engine.surfaceRenderOptions(); surface.opacity = 0.5;
     auto cloud = engine.pointCloudRenderOptions(); cloud.pointSize = 3;
     engine.m_settingsPanel->settingsApplied(options, engine.rangeDisplayOptions(), surface, cloud);
-    QCOMPARE(engine.m_imageBackend->analysisSourceImage(), pinned);
+    QCOMPARE(engine.m_imageBackend->renderedSourceImage(), pinned);
     QCOMPARE(engine.surfaceRenderOptions().opacity, 0.5);
     QCOMPARE(engine.pointCloudRenderOptions().pointSize, 3.0);
 }

@@ -42,7 +42,7 @@ public:
                   const QString& sourceId,
                   const QString& sourceTitle,
                   const QString& sourcePixelText = QString());
-    /** Completes after the active source's pending image has been painted. */
+    /** Completes after selected visible payloads convert/paint, or their display is cancelled. */
     void whenPresented(std::function<void()> completion);
     void removeSource(const QString& sourceId);
     void setActiveSource(const QString& sourceId);
@@ -120,8 +120,6 @@ public:
      */
     [[nodiscard]] bool nativeTileDisplayed() const noexcept;
     [[nodiscard]] bool fitSamplingDisplayed() const noexcept;
-    /** @brief Materializes the latest source on demand for explicit image export. */
-    [[nodiscard]] QImage analysisSourceImage();
     /** Full-resolution rendered export of the active source. */
     [[nodiscard]] QImage renderedSourceImage();
     /** Returns the active source's native payload when one is available. */
@@ -182,6 +180,8 @@ private:
         RangeFrameChannel latestRangeChannel = RangeFrameChannel::Range;
         QString latestSourcePixelText;
         bool presentationDirty = false;
+        // Completion for a deferred payload transfers to that payload's conversion/paint.
+        std::deque<std::function<void()>> deferredCompletions;
     };
 
     SourceEntry* source(const QString& sourceId);

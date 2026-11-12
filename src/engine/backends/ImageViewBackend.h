@@ -53,6 +53,8 @@ public:
         const QString& sourcePixelText = QString());
     /** Completes after the active image content has been converted and painted. */
     void whenPresented(std::function<void()> completion);
+    /** GUI-thread query used to finish the selected display revision before replacing it. */
+    [[nodiscard]] bool conversionBusy() const;
     /**
      * @brief Displays a copy of a RangeFrame field.
      * @param frame Frame copied into backend-owned storage.
@@ -115,8 +117,6 @@ public:
     [[nodiscard]] QRect displayedNativeTileRect() const noexcept;
     /** Full-resolution rendered export with current display mapping. */
     [[nodiscard]] QImage renderedSourceImage() const;
-    /** QImage adapter; numerical analysis uses analysisSourceNativeImage(). */
-    [[nodiscard]] QImage analysisSourceImage() const;
     /** Returns the current native source so analysis can preserve its payload values. */
     [[nodiscard]] std::optional<GraphicsImage> analysisSourceNativeImage() const;
     /** Returns the displayed RangeFrame field, when the backend shows a RangeFrame. */
@@ -137,6 +137,8 @@ public:
     [[nodiscard]] QAction* actionFit() const noexcept;
 
 signals:
+    /** The bounded tile worker has no active or pending conversion. */
+    void conversionIdle();
     void analysisRequestCreated(AnalysisRequest request);
     /** @brief Forwards the explicit Clear Results command from the image view. */
     void analysisResultsClearRequested();

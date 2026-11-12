@@ -58,7 +58,10 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
               return true;
           },
           [this]() { setNativeTileDisplayed(true); },
-          [this]() { completePresentationWaiters(); },
+          [this]() {
+              emit conversionIdle();
+              completePresentationWaiters();
+          },
           [this](const RangeImageDisplayOptions& options) {
               if (m_rangeHoverFrame) m_resolvedRangeOptions = options;
           },
@@ -222,6 +225,11 @@ void ImageViewBackend::setImage(
     m_viewTransform.setView(m_colorView);
     m_colorView = m_viewTransform.view();
     refreshImageView();
+}
+
+bool ImageViewBackend::conversionBusy() const
+{
+    return m_tileScheduler.busy();
 }
 
 void ImageViewBackend::whenPresented(std::function<void()> completion)
@@ -867,11 +875,6 @@ void ImageViewBackend::setNativeTileDisplayed(const bool displayed)
 
     m_nativeTileDisplayed = displayed;
     emit nativeTileDisplayedChanged(displayed);
-}
-
-QImage ImageViewBackend::analysisSourceImage() const
-{
-    return fullResolutionSourceImage();
 }
 
 std::optional<GraphicsImage> ImageViewBackend::analysisSourceNativeImage() const

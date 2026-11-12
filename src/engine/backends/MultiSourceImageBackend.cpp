@@ -140,7 +140,11 @@ void MultiSourceImageBackend::whenPresented(std::function<void()> completion)
         return;
     }
 
-    if (m_presentationTimer->isActive())
+    const bool deferred = m_presentationEnabled && std::any_of(m_sources.begin(), m_sources.end(), [this](const auto& entry) {
+        return entry.presentationDirty
+            && (m_sourceLayout == GraphicsSourceLayout::Grid || entry.id == m_activeSourceId);
+    });
+    if (m_presentationTimer->isActive() || deferred)
     {
         m_presentationCompletions.push_back(std::move(completion));
         return;
@@ -206,9 +210,11 @@ void MultiSourceImageBackend::removeSource(const QString& sourceId)
             m_sources[index].latestSourcePixelText.clear();
             m_sources[index].presentationDirty = false;
             m_sources[index].backend->clearData();
+            drainPresentationCompletions(m_sources[index].deferredCompletions);
         }
         else
         {
+            drainPresentationCompletions(m_sources[index].deferredCompletions);
             QWidget* page = m_sources[index].page;
             m_viewLayout->removeWidget(page);
             m_sources.removeAt(index);
@@ -353,6 +359,7 @@ void MultiSourceImageBackend::endSourceUpdate()
         {
             continue;
         }
+        drainPresentationCompletions(m_sources[index].deferredCompletions);
         QWidget* page = m_sources[index].page;
         m_viewLayout->removeWidget(page);
         m_sources.removeAt(index);
@@ -368,6 +375,7 @@ void MultiSourceImageBackend::endSourceUpdate()
         defaultEntry.latestSourcePixelText.clear();
         defaultEntry.presentationDirty = false;
         defaultEntry.backend->clearData();
+        drainPresentationCompletions(defaultEntry.deferredCompletions);
     }
 
     QString desiredId = m_preferredActiveSourceId;
@@ -630,12 +638,6 @@ QImage MultiSourceImageBackend::renderedSourceImage()
     return activeBackend()->renderedSourceImage();
 }
 
-QImage MultiSourceImageBackend::analysisSourceImage()
-{
-    if (!m_presentationEnabled) applyLatestPayload(*activeEntry(), true);
-    return activeBackend()->analysisSourceImage();
-}
-
 std::optional<GraphicsImage> MultiSourceImageBackend::analysisSourceNativeImage() const
 {
     return activeEntry()->latestNativeImage;
@@ -868,12 +870,20 @@ void MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool 
     {
         entry.backend->clearData();
     }
+    auto completions = std::move(entry.deferredCompletions);
+    entry.deferredCompletions.clear();
+    for (auto& completion : completions) entry.backend->whenPresented(std::move(completion));
 }
 
 void MultiSourceImageBackend::setPresentationEnabled(const bool enabled)
 {
     if (m_presentationEnabled == enabled) return;
     m_presentationEnabled = enabled;
+    if (!enabled && (!m_presentationCompletions.empty()
+        || std::any_of(m_sources.begin(), m_sources.end(), [](const auto& entry) {
+            return !entry.deferredCompletions.empty();
+        })))
+        m_presentationTimer->start(0);
     if (enabled)
     {
         for (auto& entry : m_sources) entry.presentationDirty = true;
@@ -904,19 +914,25 @@ void MultiSourceImageBackend::presentPendingImages()
         return;
     }
     bool didPresentActiveImage = false;
-    QVector<ImageViewBackend*> presentedBackends;
+    QVector<ImageViewBackend*> visibleBackends;
     for (SourceEntry& entry : m_sources)
     {
         const bool visible = m_sourceLayout == GraphicsSourceLayout::Grid
             || entry.id == m_activeSourceId;
-        if (!entry.presentationDirty || !visible)
+        if (!visible) continue;
+        visibleBackends.push_back(entry.backend);
+        if (!entry.presentationDirty) continue;
+
+        // Keep the selected conversion current until it finishes. Incoming frames
+        // replace only the existing latest payload slot, not the converting revision.
+        // Empty input is a clear and must invalidate immediately.
+        if (entry.backend->conversionBusy()
+            && (entry.latestNativeImage.has_value() || entry.latestRangeFrame != nullptr))
         {
             continue;
         }
-
         applyLatestPayload(entry);
         entry.presentationDirty = false;
-        presentedBackends.push_back(entry.backend);
         didPresentActiveImage = didPresentActiveImage || entry.id == m_activeSourceId;
     }
 
@@ -924,7 +940,9 @@ void MultiSourceImageBackend::presentPendingImages()
     {
         emit activeImagePresented();
     }
-    completePendingPresentations(presentedBackends);
+    // A waiter for a deferred replacement belongs to that replacement, not to
+    // the old conversion. Grid completion also waits for already-applied pages.
+    completePendingPresentations(visibleBackends);
 }
 
 int MultiSourceImageBackend::presentationIntervalMs() const
@@ -951,6 +969,7 @@ void MultiSourceImageBackend::releaseInactiveImageBackends()
     }
     for (SourceEntry& entry : m_sources)
     {
+        if (entry.id != m_activeSourceId) drainPresentationCompletions(entry.deferredCompletions);
         if (entry.id != m_activeSourceId
             && entry.latestNativeImage.has_value()
             && entry.latestNativeImage->isValid())
@@ -964,6 +983,12 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
 {
     entry.backend->setDiagnosticsEnabled(m_diagnosticsEnabled);
     const QString sourceId = entry.id;
+    connect(entry.backend, &ImageViewBackend::conversionIdle, this, [this, sourceId] {
+        const auto* entry = source(sourceId);
+        if (entry && entry->presentationDirty
+            && (m_sourceLayout == GraphicsSourceLayout::Grid || sourceId == m_activeSourceId))
+            schedulePresentation();
+    }, Qt::QueuedConnection);
     connect(entry.backend, &ImageViewBackend::hoverInfoChanged, this, [this, sourceId](const QString& text)
     {
         if (m_sourceLayout == GraphicsSourceLayout::Grid || m_activeSourceId == sourceId)
@@ -1030,6 +1055,11 @@ void MultiSourceImageBackend::connectBackend(SourceEntry& entry)
 void MultiSourceImageBackend::completePendingPresentations(
     const QVector<ImageViewBackend*>& presentedBackends)
 {
+    if (presentedBackends.isEmpty())
+    {
+        cancelPendingPresentations();
+        return;
+    }
     if (m_presentationCompletions.empty())
     {
         return;
@@ -1037,15 +1067,6 @@ void MultiSourceImageBackend::completePendingPresentations(
 
     auto completions = std::move(m_presentationCompletions);
     m_presentationCompletions.clear();
-    if (presentedBackends.isEmpty())
-    {
-        for (auto& completion : completions)
-        {
-            if (completion) completion();
-        }
-        return;
-    }
-
     struct CompletionGroup
     {
         qsizetype remaining = 0;
@@ -1058,21 +1079,37 @@ void MultiSourceImageBackend::completePendingPresentations(
         group->completion = std::move(completion);
         for (ImageViewBackend* backend : presentedBackends)
         {
-            backend->whenPresented([group]()
+            auto completion = [group]()
             {
                 --group->remaining;
                 if (group->remaining == 0 && group->completion)
                 {
                     group->completion();
                 }
+            };
+            auto entry = std::find_if(m_sources.begin(), m_sources.end(), [backend](const auto& source) {
+                return source.backend == backend;
             });
+            if (entry != m_sources.end() && entry->presentationDirty)
+                entry->deferredCompletions.push_back(std::move(completion));
+            else backend->whenPresented(std::move(completion));
         }
     }
 }
 
 void MultiSourceImageBackend::cancelPendingPresentations()
 {
-    drainPresentationCompletions(m_presentationCompletions);
+    auto completions = std::move(m_presentationCompletions);
+    m_presentationCompletions.clear();
+    for (auto& entry : m_sources)
+    {
+        while (!entry.deferredCompletions.empty())
+        {
+            completions.push_back(std::move(entry.deferredCompletions.front()));
+            entry.deferredCompletions.pop_front();
+        }
+    }
+    drainPresentationCompletions(completions);
 }
 
 void MultiSourceImageBackend::syncSourceControlsVisibility()
