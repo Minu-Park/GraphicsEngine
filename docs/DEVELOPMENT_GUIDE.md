@@ -29,6 +29,22 @@ screenshots; run `pixelOverlayNativeFormatScreenshots` and
 Use the same configured Qt/VTK runtime paths as CTest. These synthetic captures
 do not establish physical-device or packaged-runtime acceptance.
 
+Bayer cell labels show `Raw R <code>`, `Raw G <code>` or `Raw B <code>` from the
+original CFA sample, without demosaic or display-depth scaling. Hover and cell
+labels share the same single-sample reader. Labels require both cell axes to
+reach 40 logical pixels (4000% with square, unscaled image pixels) and enough
+space for the full text in the current font. Bayer's Raw/channel qualifier can
+therefore require higher zoom; the grid can appear earlier. This threshold remains separate from the Range/aspect
+ratio investigation in consumer issue [#198](https://github.com/Minu-Park/Playground/issues/198).
+`bayerPixelLabelsPreserveOriginalSamples` covers all four phases at 8/10/12/14/16
+bits with packed, LSB- and MSB-aligned storage, padded rows, odd dimensions and
+an odd requested ROI origin (aligned to the native tile grid). It compares direct sample text and tile snapshots against
+original codes, checks the raster against full-frame decoding, and replaces the
+source while retaining the previous accepted raster/label snapshot.
+`nativePixelLabelCaptureMatchesPaintThreshold` compares painted output with and
+without labels below/at/above the threshold for tiled Mono32 and direct Mono8,
+and below the threshold/at readable 128x zoom for BayerRG8 on the same viewport.
+
 For the source-neutral pixel overlay, run `transparentPixelLabelsUseDisplayedBackgroundContrast`
 and `pixelOverlay4kPanPaintBudget` natively at both scale factors. The latter records
 120 post-warmup 4096x4096 viewport pan/paint samples at 400%, 1600%, 6400% and 102400%;

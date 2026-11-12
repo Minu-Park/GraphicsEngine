@@ -22,6 +22,25 @@ namespace
 {
     return QCoreApplication::translate("ImageViewBackend", text);
 }
+
+/** Reads one original CFA sample; never demosaics or maps it to display depth. */
+[[nodiscard]] QString rawBayerValueText(const GraphicsImage& image, const QPoint& pixel,
+                                      const BayerPattern pattern)
+{
+    const NativeTileLayout layout = nativeTileLayout(image.pixelFormat);
+    const auto* line = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
+    const std::uint32_t code = readComponent(
+        line,
+        pixel.x(),
+        layout.componentBits,
+        image.bitAlignment,
+        usesWordAlignedComponents(image, layout.componentBits, 1));
+    const BayerChannel channel = bayerChannelAt(pattern, pixel.x(), pixel.y());
+    const QString channelName = channel == BayerChannel::Red
+        ? QStringLiteral("R")
+        : (channel == BayerChannel::Green ? QStringLiteral("G") : QStringLiteral("B"));
+    return tr("Raw %1 %2").arg(channelName).arg(code);
+}
 }
 
 namespace ImageHoverSampler
@@ -30,6 +49,8 @@ QString nativePixelValueText(const GraphicsImage& image, const QPoint& pixel)
 {
     if (!image.isValid() || pixel.x() < 0 || pixel.y() < 0
         || pixel.x() >= image.width || pixel.y() >= image.height) return {};
+    if (const auto pattern = bayerPatternFor(image.pixelFormat))
+        return rawBayerValueText(image, pixel, *pattern);
     if (graphicsImageHasScalar(image.pixelFormat)) {
         const double value = graphicsImageScalarAt(image, pixel.x(), pixel.y());
         return std::isfinite(value) ? QString::number(value, 'g',
@@ -80,23 +101,8 @@ QString nativeHoverText(const GraphicsImage& image, const QPoint& pixel)
     if (const std::optional<BayerPattern> pattern = bayerPatternFor(image.pixelFormat))
     {
         // D5: report the raw CFA code and its color, then the displayed RGB.
-        const NativeTileLayout layout = nativeTileLayout(image.pixelFormat);
-        const auto* line = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
-        const std::uint32_t code = readComponent(
-            line,
-            pixel.x(),
-            layout.componentBits,
-            image.bitAlignment,
-            usesWordAlignedComponents(image, layout.componentBits, 1));
-        const BayerChannel channel = bayerChannelAt(*pattern, pixel.x(), pixel.y());
-        const QString channelName = channel == BayerChannel::Red
-            ? QStringLiteral("R")
-            : (channel == BayerChannel::Green ? QStringLiteral("G") : QStringLiteral("B"));
-        QString text = tr("X%1 Y%2 | Raw %3 %4")
-            .arg(pixel.x())
-            .arg(pixel.y())
-            .arg(channelName)
-            .arg(code);
+        QString text = tr("X%1 Y%2 | %3").arg(pixel.x()).arg(pixel.y())
+            .arg(rawBayerValueText(image, pixel, *pattern));
         const QRect sampleRect = normalizedNativeTileRect(image, QRect(pixel, QSize(1, 1)));
         const QImage sampleImage = convertBayerTile(image, sampleRect, QSize(), 1, kAllRgbChannels);
         const QPoint localPixel = pixel - sampleRect.topLeft();

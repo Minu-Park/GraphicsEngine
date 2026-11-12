@@ -200,20 +200,30 @@ private slots:
     {
         QTest::addColumn<double>("zoom");
         QTest::addColumn<bool>("labelsVisible");
+        QTest::addColumn<int>("format");
         const double threshold = ImageViewWidget::kPixelLabelMinimumCellPixels;
-        QTest::newRow("below") << threshold - 0.5 << false;
-        QTest::newRow("at") << threshold << true;
-        QTest::newRow("above") << threshold + 0.5 << true;
+        for (const auto format : {GraphicsImagePixelFormat::Mono8, GraphicsImagePixelFormat::Mono32}) {
+            const auto name = QString::number(int(format));
+            QTest::newRow(qPrintable(name + "-below")) << threshold - 0.5 << false << int(format);
+            QTest::newRow(qPrintable(name + "-at")) << threshold << true << int(format);
+            QTest::newRow(qPrintable(name + "-above")) << threshold + 0.5 << true << int(format);
+        }
+        QTest::newRow("bayer-below") << threshold - 0.5 << false << int(GraphicsImagePixelFormat::BayerRG8);
+        // Bayer includes the Raw/channel qualifier; leave room for the whole label.
+        QTest::newRow("bayer-readable") << 128.0 << true << int(GraphicsImagePixelFormat::BayerRG8);
     }
 
     void nativePixelLabelCaptureMatchesPaintThreshold()
     {
         QFETCH(double, zoom);
         QFETCH(bool, labelsVisible);
+        QFETCH(int, format);
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::Mono32, 64, 64));
-        QTRY_VERIFY(backend.nativeTileDisplayed());
+        backend.setImage(makeNativeImage(GraphicsImagePixelFormat(format), 64, 64));
+        QTRY_VERIFY(!backend.widget()->image().isNull());
+        if (GraphicsImagePixelFormat(format) != GraphicsImagePixelFormat::Mono8)
+            QTRY_VERIFY(backend.nativeTileDisplayed());
         backend.widget()->setZoomFactor(zoom);
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view != nullptr);
@@ -751,6 +761,107 @@ private slots:
             if (qEnvironmentVariableIsSet("GE_PIXEL_OVERLAY_ENFORCE_PAINT_BUDGET"))
                 QVERIFY2(milliseconds[114] < 1000.0 / 60.0, "Native synthetic viewport pan/paint exceeds a 60 Hz budget.");
         }
+    }
+
+    void bayerPixelLabelsPreserveOriginalSamples_data()
+    {
+        QTest::addColumn<int>("format");
+        QTest::addColumn<int>("bits");
+        QTest::addColumn<int>("alignment");
+        QTest::addColumn<QString>("phase");
+        using F = GraphicsImagePixelFormat;
+        const std::array<std::array<F, 5>, 4> formats = {{
+            {F::BayerRG8, F::BayerRG10, F::BayerRG12, F::BayerRG14, F::BayerRG16},
+            {F::BayerGR8, F::BayerGR10, F::BayerGR12, F::BayerGR14, F::BayerGR16},
+            {F::BayerGB8, F::BayerGB10, F::BayerGB12, F::BayerGB14, F::BayerGB16},
+            {F::BayerBG8, F::BayerBG10, F::BayerBG12, F::BayerBG14, F::BayerBG16}
+        }};
+        const std::array<QString, 4> phases = {"RGGB", "GRBG", "GBRG", "BGGR"};
+        const std::array<int, 5> depths = {8, 10, 12, 14, 16};
+        for (int pattern = 0; pattern < 4; ++pattern)
+            for (int depth = 0; depth < 5; ++depth)
+                for (const auto alignment : {GraphicsImageBitAlignment::Packed,
+                        GraphicsImageBitAlignment::LeastSignificant, GraphicsImageBitAlignment::MostSignificant}) {
+                    const auto name = QString("%1-%2-%3").arg(phases[pattern]).arg(depths[depth]).arg(int(alignment));
+                    QTest::newRow(qPrintable(name)) << int(formats[pattern][depth]) << depths[depth]
+                        << int(alignment) << phases[pattern];
+                }
+    }
+
+    void bayerPixelLabelsPreserveOriginalSamples()
+    {
+        QFETCH(int, format);
+        QFETCH(int, bits);
+        QFETCH(int, alignment);
+        QFETCH(QString, phase);
+        auto source = makeNativeImage(GraphicsImagePixelFormat(format), 7, 5);
+        source.bitAlignment = GraphicsImageBitAlignment(alignment);
+        const bool words = bits > 8 && alignment != int(GraphicsImageBitAlignment::Packed);
+        source.stride = (words ? source.width * 2 : (source.width * bits + 7) / 8) + 7;
+        source.size = std::size_t(source.stride) * source.height;
+        source.storage = std::shared_ptr<const std::uint8_t>(new std::uint8_t[source.size](),
+            std::default_delete<std::uint8_t[]>());
+        const auto expectedCode = [bits](int x, int y) {
+            return ((1U << bits) - 1U - 19U * x - 23U * y) & ((1U << bits) - 1U);
+        };
+        for (int y = 0; y < source.height; ++y) {
+            auto* row = const_cast<std::uint8_t*>(source.data()) + y * source.stride;
+            for (int x = 0; x < source.width; ++x) {
+                unsigned code = expectedCode(x, y);
+                if (words && alignment == int(GraphicsImageBitAlignment::MostSignificant)) code <<= 16 - bits;
+                const int storedBits = words ? 16 : bits;
+                for (int bit = 0; bit < storedBits; ++bit)
+                    if (code & (1U << bit)) row[(x * storedBits + bit) / 8] |= 1U << ((x * storedBits + bit) % 8);
+            }
+        }
+        QVERIFY(source.isValid());
+        const auto expected = [&](QPoint p) {
+            return QString("Raw %1 %2").arg(phase[(p.y() % 2) * 2 + p.x() % 2]).arg(expectedCode(p.x(), p.y()));
+        };
+        for (int y = 0; y < source.height; ++y)
+            for (int x = 0; x < source.width; ++x) {
+                const QPoint p(x, y);
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(source, p), expected(p));
+                QVERIFY(ImageHoverSampler::nativeHoverText(source, p).contains(expected(p)));
+            }
+        QVERIFY(ImageHoverSampler::nativePixelValueText(source, QPoint(-1, 0)).isEmpty());
+        QVERIFY(ImageHoverSampler::nativePixelValueText(source, QPoint(7, 0)).isEmpty());
+
+        // An odd requested ROI keeps the source CFA phase and code after tile alignment.
+        QObject context;
+        NativeTileScheduler::PixelValues labels;
+        QImage raster;
+        NativeTileScheduler scheduler(&context,
+            [&](const QImage& image, const QRect&, NativeTileScheduler::PixelValues values) {
+                raster = image;
+                labels = std::move(values);
+                return true;
+            }, []() {}, []() {});
+        NativeTileScheduler::Request request;
+        request.source = source;
+        const QRect roi(1, 1, 3, 3);
+        request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, roi);
+        request.presentationSize = request.sourceRect.size();
+        request.capturePixelValues = true;
+        scheduler.request(request, request.sourceRect, false);
+        QTRY_VERIFY(bool(labels));
+        const auto acceptedLabels = labels;
+        const auto acceptedRaster = raster;
+        for (int y = 1; y < 4; ++y)
+            for (int x = 1; x < 4; ++x) QCOMPARE(labels(QPoint(x, y)), expected(QPoint(x, y)));
+        QImage buffer;
+        const auto reference = NativeImageConversion::convertGraphicsImageToQImage(source, buffer, QSize());
+        QCOMPARE(raster, reference.copy(request.sourceRect));
+        QVERIFY(labels(QPoint(-1, 1)).isEmpty());
+        request.source = makeBayerImage(7, 5); // A separately owned revision, with zero codes.
+        ++request.sourceSerial;
+        scheduler.request(request, request.sourceRect, false);
+        QCOMPARE(labels(QPoint(1, 1)), expected(QPoint(1, 1)));
+        QCOMPARE(raster, acceptedRaster);
+        QTRY_COMPARE(labels(QPoint(1, 1)), QString("Raw B 0"));
+        QCOMPARE(raster.pixelColor(0, 0), QColor(0, 0, 0));
+        QCOMPARE(acceptedLabels(QPoint(1, 1)), expected(QPoint(1, 1)));
+        QCOMPARE(acceptedRaster, reference.copy(request.sourceRect));
     }
 
     void pixelLabelsReadRawCodesAndPhysicalRange()

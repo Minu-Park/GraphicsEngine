@@ -19,7 +19,10 @@
 
 namespace ImageHoverSampler
 {
-/** @brief Formats compact source values for a zoomed pixel cell without display mapping. */
+/**
+ * @brief Formats compact source values for a zoomed pixel cell without display mapping.
+ * @details Bayer values are Raw R/G/B CFA codes in the original stored bit depth.
+ */
 [[nodiscard]] QString nativePixelValueText(const GraphicsImage& image, const QPoint& pixel);
 /** @brief Formats a valid range field in the selected unit, or an em dash for missing data. */
 [[nodiscard]] QString rangePixelValueText(const RangeFrame* frame, RangeFrameChannel channel,

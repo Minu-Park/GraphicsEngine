@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show Bayer pixel-cell labels as raw CFA codes with explicit R/G/B channels, sharing the hover decoder for all supported phases, bit depths and packed/word-aligned storage. Keep labels tied to the accepted raster and the existing 40 logical-pixel minimum cell size.
+
 - Report No 3D frame when scalar Surface construction leaves no triangle cells, including allocation failure, all-nonfinite input and isolated finite samples; restore the pixel/value dimension summary when normal geometry returns.
 
 - Recover from scalar Image Surface allocation/geometry-size failures by discarding derived geometry without replacement allocations and logging a not-rendered diagnostic; preserve source storage and later normal rendering. Check VTK array allocation results before filling buffers.
