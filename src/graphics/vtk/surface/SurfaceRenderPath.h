@@ -39,7 +39,7 @@ public:
     void setRangeFrame(const RangeFrame& frame);
     /** Binds worker-prepared CPU arrays on the GUI thread without copying. */
     void setPreparedRange(RangeSurfaceGeometry&& geometry);
-    /** @brief Builds pixel X/Y and exact raw-value Z geometry; never creates a RangeFrame. */
+    /** @brief Builds exact pixel/value geometry; allocation failure clears it and logs not-rendered. */
     void setScalarImage(const GraphicsImage& image);
     [[nodiscard]] bool isScalarImageSurface() const noexcept { return m_scalarImageBacked; }
     void setSurfaceMesh(const SurfaceMeshData& mesh);
@@ -75,6 +75,8 @@ public:
 private:
     /** @brief Installs exact double-precision geometry built from one scalar image. */
     void installScalarImageData(vtkSmartPointer<vtkPolyData> polyData);
+    /** @brief Discards failed scalar geometry without allocating replacement arrays. */
+    void discardFailedScalarImage();
     void resetOwnedData();
     void invalidateCache();
     void clearMeshBuffers();

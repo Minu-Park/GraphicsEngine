@@ -23,6 +23,9 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <new>
+#include <stdexcept>
+#include <QDebug>
 #include <utility>
 #include <type_traits>
 
@@ -166,6 +169,7 @@ void SurfaceRenderPath::setSurfaceMesh(SurfaceMeshData&& mesh)
 }
 
 void SurfaceRenderPath::setScalarImage(const GraphicsImage& image)
+try
 {
     const bool pinned = m_scalarImageBacked && m_hasPinnedScalarRange;
     clear();
@@ -190,10 +194,12 @@ void SurfaceRenderPath::setScalarImage(const GraphicsImage& image)
     }
     auto points = vtkSmartPointer<vtkPoints>::New();
     points->SetDataTypeToDouble();
-    points->SetNumberOfPoints(static_cast<vtkIdType>(sampleIndices.size()));
+    if (!points->GetData()->SetNumberOfValues(static_cast<vtkIdType>(sampleIndices.size()) * 3))
+        throw std::bad_alloc();
     auto values = vtkSmartPointer<vtkDoubleArray>::New();
     values->SetName("Value");
-    values->SetNumberOfTuples(static_cast<vtkIdType>(sampleIndices.size()));
+    if (!values->SetNumberOfValues(static_cast<vtkIdType>(sampleIndices.size())))
+        throw std::bad_alloc();
     for (std::size_t i = 0; i < sampleIndices.size(); ++i) {
         const int x = static_cast<int>(sampleIndices[i] % image.width);
         const int y = static_cast<int>(sampleIndices[i] / image.width);
@@ -237,6 +243,33 @@ void SurfaceRenderPath::setScalarImage(const GraphicsImage& image)
     m_validIndices = std::move(sampleIndices);
     m_cacheWidth = image.width;
     m_cacheHeight = image.height;
+}
+
+
+catch (const std::bad_alloc&)
+{
+    discardFailedScalarImage();
+    qWarning("SurfaceRenderPath::setScalarImage outcome=not-rendered reason=allocation-failed");
+}
+catch (const std::length_error&)
+{
+    discardFailedScalarImage();
+    qWarning("SurfaceRenderPath::setScalarImage outcome=not-rendered reason=geometry-size-overflow");
+}
+
+void SurfaceRenderPath::discardFailedScalarImage()
+{
+    // clear() creates new VTK arrays; recovery must only release existing storage.
+    if (auto* bound = m_mapper->GetInput()) bound->Initialize();
+    m_data->Initialize();
+    m_scalarImageValues = nullptr;
+    m_scalarImageBacked = false;
+    std::vector<vtkIdType>().swap(m_pointIds);
+    std::vector<std::size_t>().swap(m_validIndices);
+    invalidateCache();
+    clearRangeBuffers();
+    clearMeshBuffers();
+    resetScalarRangeState();
 }
 
 void SurfaceRenderPath::installScalarImageData(vtkSmartPointer<vtkPolyData> polyData)

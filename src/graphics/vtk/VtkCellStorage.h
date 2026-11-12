@@ -10,6 +10,7 @@
 #include <vtkTypeInt64Array.h>
 
 #include <limits>
+#include <new>
 
 /** Chooses 32-bit storage only when every point ID and offset can fit. */
 [[nodiscard]] inline bool vtkCellIndicesFitInt32(const vtkIdType pointCount,
@@ -28,8 +29,9 @@ template <typename Fill>
 {
     auto cells = vtkSmartPointer<vtkCellArray>::New();
     const auto build = [&](auto offsets, auto connectivity) {
-        offsets->SetNumberOfValues(cellCount + 1);
-        connectivity->SetNumberOfValues(connectivityCount);
+        if (!offsets->SetNumberOfValues(cellCount + 1)
+            || !connectivity->SetNumberOfValues(connectivityCount))
+            throw std::bad_alloc();
         fill(offsets->GetPointer(0), connectivityCount > 0 ? connectivity->GetPointer(0) : nullptr);
         cells->SetData(offsets, connectivity);
     };

@@ -416,6 +416,16 @@ and visible/in-flight storage are outside that ledger. This is synthetic native
 Image2D evidence, not device/file decode, Surface throughput or physical-display
 latency. The tool reports errors rather than masking failed completion.
 
+Scalar allocation recovery is covered by
+`GraphicsEngineSurfaceRenderPathTests::scalarImageSurfaceAllocationFailureClearsAndRecovers`.
+It injects `std::bad_alloc` into the first and second large scalar grid-map
+allocations using real owned input, checks empty geometry/picking maps and
+unchanged source bytes, then renders a normal scalar input again. The test
+executable compiles the production `SurfaceRenderPath.cpp` directly so its
+replacement `operator new` also intercepts these vector allocations in Windows
+shared-library builds. Injection is thread-local and disabled outside the call;
+this is not a runtime allocation hook or an OS out-of-memory-killer guarantee.
+
 ### Native presentation comparison
 
 `GraphicsEnginePresentationPerfTests` is a private, non-CTest target under

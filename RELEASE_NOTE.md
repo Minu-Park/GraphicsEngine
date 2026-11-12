@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Recover from scalar Image Surface allocation/geometry-size failures by discarding derived geometry without replacement allocations and logging a not-rendered diagnostic; preserve source storage and later normal rendering. Check VTK array allocation results before filling buffers.
+- Keep the existing Range Surface OpenMP threshold in a lambda-local condition so MSVC can compile the shared-worker topology fill.
+
 - Add a private continuous native ingress workload for 60 Hz Mono8 input mixed with an owned 2 GiB-plus frame, recording GUI dispatch/apply latency, exclusive pending bounds and terminal accounting without changing runtime policy.
 
 - Remove the fixed 4,194,304-sample scalar Image Surface eligibility limit. Valid supported scalar images retain full-resolution double-precision geometry, finite-only triangles and original sample/picking identities; construction remains synchronous and storage scales with the source grid.

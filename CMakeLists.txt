@@ -711,6 +711,9 @@ if(GRAPHICSENGINE_BUILD_TESTS)
 
     qt_add_executable(GraphicsEngineSurfaceRenderPathTests
         tests/SurfaceRenderPathTests.cpp
+        # Keep scalar vector allocations in this executable for deterministic
+        # replacement-new fault injection, including Windows shared builds.
+        src/graphics/vtk/surface/SurfaceRenderPath.cpp
     )
     target_include_directories(GraphicsEngineSurfaceRenderPathTests
         PRIVATE

@@ -24,10 +24,34 @@
 #include <vtkSmartPointer.h>
 
 #include <array>
+#include <cstdlib>
+#include <new>
 #include <cmath>
 #include <limits>
 #include <vector>
 #include <type_traits>
+
+namespace
+{
+thread_local int allocationFailureCountdown = -1;
+thread_local bool allocationFailureInjected = false;
+void* testAllocate(std::size_t size)
+{
+    if (size >= 1024U * 1024U && allocationFailureCountdown > 0
+        && --allocationFailureCountdown == 0) {
+        allocationFailureInjected = true;
+        throw std::bad_alloc();
+    }
+    if (auto* result = std::malloc(size ? size : 1)) return result;
+    throw std::bad_alloc();
+}
+}
+void* operator new(std::size_t size) { return testAllocate(size); }
+void* operator new[](std::size_t size) { return testAllocate(size); }
+void operator delete(void* pointer) noexcept { std::free(pointer); }
+void operator delete[](void* pointer) noexcept { std::free(pointer); }
+void operator delete(void* pointer, std::size_t) noexcept { std::free(pointer); }
+void operator delete[](void* pointer, std::size_t) noexcept { std::free(pointer); }
 
 namespace
 {
@@ -250,6 +274,43 @@ private slots:
         image.size = data->size();
         // Invalid storage must be rejected before reading its allocation.
         QVERIFY(!graphicsImageCanFormSurface(image)); path.setScalarImage(image); QVERIFY(!path.hasData());
+    }
+
+    void scalarImageSurfaceAllocationFailureClearsAndRecovers_data()
+    {
+        QTest::addColumn<int>("allocation");
+        QTest::newRow("first-grid-map") << 1;
+        QTest::newRow("second-grid-map") << 2;
+    }
+
+    void scalarImageSurfaceAllocationFailureClearsAndRecovers()
+    {
+        QFETCH(int, allocation);
+        auto bytes = std::make_shared<std::vector<std::uint8_t>>(1024U * 1024U, 17);
+        GraphicsImage image; image.storage = {bytes, bytes->data()};
+        image.width = image.height = 1024; image.stride = 1024;
+        image.size = bytes->size(); image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        SurfaceRenderPath path; path.setRangeFrame(makeFrame());
+        QVERIFY(path.hasData());
+        QTest::ignoreMessage(QtWarningMsg,
+            "SurfaceRenderPath::setScalarImage outcome=not-rendered reason=allocation-failed");
+        allocationFailureInjected = false;
+        allocationFailureCountdown = allocation;
+        bool escaped = false;
+        try { path.setScalarImage(image); } catch (const std::bad_alloc&) { escaped = true; }
+        allocationFailureCountdown = -1;
+        QVERIFY(allocationFailureInjected);
+        QVERIFY2(!escaped, "Allocation failure escaped the renderer");
+        QVERIFY(!path.hasData()); QVERIFY(!path.isScalarImageSurface());
+        QCOMPARE(path.rangeSampleCount(), std::size_t(0));
+        QCOMPARE(path.polyData()->GetNumberOfPoints(), vtkIdType(0));
+        QCOMPARE(path.polyData()->GetNumberOfCells(), vtkIdType(0));
+        QCOMPARE(image.data(), bytes->data()); QCOMPARE(bytes->back(), std::uint8_t(17));
+        image.width = image.height = 2; image.stride = 2; image.size = 4;
+        path.setScalarImage(image);
+        QVERIFY(path.hasData()); QVERIFY(path.isScalarImageSurface());
+        QCOMPARE(path.rangeSampleCount(), std::size_t(4));
+        QCOMPARE(path.polyData()->GetNumberOfCells(), vtkIdType(2));
     }
 
     void scalarImageSurfaceAboveFormerSampleLimit_data()

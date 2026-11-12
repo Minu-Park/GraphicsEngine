@@ -98,7 +98,9 @@ std::optional<RangeSurfaceGeometry> RangeSurfaceGeometry::build(
         std::visit([&](auto& cells) {
             cells.offsets.resize(static_cast<std::size_t>(count) + 1);
             cells.connectivity.resize(static_cast<std::size_t>(count) * 3);
-#pragma omp parallel for schedule(static) if(parallel)
+            // Use a local variable: MSVC does not infer captures from OpenMP clauses.
+            const bool parallelCells = parallel;
+#pragma omp parallel for schedule(static) if(parallelCells)
             for (int y = 0; y < rows; ++y) {
                 if (stopped()) continue;
                 vtkIdType cell = cellStarts[y];

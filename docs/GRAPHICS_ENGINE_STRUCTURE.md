@@ -551,7 +551,13 @@ image tabs remain visible while the VTK surface is active. Eligibility is shared
 through `graphicsImageCanFormSurface`, based on readable storage, supported scalar
 format and dimensions of at least 2x2. There is no fixed sample-count ceiling.
 Exact geometry and picking maps scale with the full grid; construction remains
-synchronous on the GUI thread, without LOD or spatial partitioning. This path
+synchronous on the GUI thread, without LOD or spatial partitioning. A reported
+allocation failure or geometry-container length failure discards the derived
+geometry without allocating replacement VTK arrays, resets pick maps/color pins
+and logs `outcome=not-rendered` with `allocation-failed` or
+`geometry-size-overflow`. Source storage is retained and later normal input can
+render again. VTK allocation-return failures are checked before filling arrays.
+This does not make large synchronous construction nonblocking. This path
 adds no RangeFrame, physical units, presentation queue, or OpenMP region.
 
 ## Optional runtime diagnostics
