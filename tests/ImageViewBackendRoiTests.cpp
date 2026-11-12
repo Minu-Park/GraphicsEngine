@@ -2485,6 +2485,7 @@ private slots:
         monitorTick();
         QVector<std::shared_ptr<bool>> completions;
         QSet<QRgb> rasterPixels;
+        QRect selectedViewportRect(0, 0, 8, 8);
         for (int cycle = 0; cycle < 6; ++cycle) {
             // The conversion is done, but its GUI completion has not been dispatched.
             // Park its successor so each iteration contains exactly one completion.
@@ -2518,11 +2519,20 @@ private slots:
             // No quiet producer interval is needed to show the revision already converting.
             QCOMPARE(shown, cycle + 1);
             QVERIFY(!backend->widget()->image().isNull());
+            if (viewportBurst) {
+                QVERIFY(scheduler.displayedRect().contains(backend->widget()->visibleLogicalRect()));
+                // A stale whole-frame request also covers the viewport, so pin
+                // the exact crop selected before this conversion started.
+                QCOMPARE(scheduler.displayedRect(), selectedViewportRect);
+            } else {
+                QCOMPARE(backend->widget()->image().size(), QSize(8, 8));
+            }
             const QColor pixel = backend->widget()->image().pixelColor(0, 0);
             rasterPixels.insert(pixel.rgba());
             // Viewport activity in the idle/monitor-pacing gap must not take
             // the next worker slot ahead of the waiting source either.
             viewportRequests();
+            selectedViewportRect = backend->widget()->visibleLogicalRect().intersected(QRect(0, 0, 8, 8));
             // Admit the latest pending revision while its worker is still parked.
             QCoreApplication::sendPostedEvents(&sources, QEvent::MetaCall);
             monitorTick();
@@ -2533,6 +2543,10 @@ private slots:
         QTRY_VERIFY(presented);
         QTRY_VERIFY(!scheduler.busy());
         for (const auto& completion : completions) QTRY_VERIFY(*completion);
+        if (viewportBurst) {
+            QCOMPARE(scheduler.displayedRect(), selectedViewportRect);
+            QVERIFY(scheduler.displayedRect().contains(backend->widget()->visibleLogicalRect()));
+        }
         QVERIFY(rasterPixels.size() >= 3);
         QVERIFY(std::is_sorted(displayed.begin(), displayed.end()));
         const auto latest = sources.analysisSourceNativeImage();
