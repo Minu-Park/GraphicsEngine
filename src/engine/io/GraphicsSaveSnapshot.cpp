@@ -10,6 +10,12 @@
 
 namespace
 {
+/**
+ * Initial OpenMP budget for one save conversion. A save worker must leave CPU
+ * for live presentation; tune only with #428 S4 p95/FPS/RSS evidence.
+ */
+constexpr int kSaveRenderThreads = 2;
+
 template <typename T>
 const GraphicsResource<T>* findResource(
     const std::vector<GraphicsResource<T>>& resources,
@@ -184,7 +190,7 @@ QImage GraphicsSaveImageSource::render() const
         // backdrop conversion state and is safe to move to a save worker later.
         QImage conversionBuffer;
         const QImage decoded = NativeImageConversion::convertGraphicsImageToQImage(
-            *nativeImage, conversionBuffer, QSize(), 0,
+            *nativeImage, conversionBuffer, QSize(), kSaveRenderThreads,
             NativeImageConversion::kAllRgbChannels, scalarWindow);
         ImageDisplayTransform transform;
         transform.setSourceImage(

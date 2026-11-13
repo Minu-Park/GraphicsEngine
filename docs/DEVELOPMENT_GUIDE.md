@@ -93,6 +93,7 @@ Focused test targets are:
 - `GraphicsEngineFrameRoutingTests`
 - `GraphicsEnginePresentationSchedulerTests`
 - `GraphicsEngineSaveFormatPlanTests`
+- `GraphicsEngineSaveCoordinatorTests`
 - `GraphicsEngineSceneFileLoaderTests`
 - `GraphicsEngineImageViewBackendRoiTests`
 - `GraphicsEngineRenderOptionsTests`
@@ -210,27 +211,28 @@ python3 tests/perf/compare_perf.py --baseline b1.json b2.json b3.json --candidat
 | W5 ingress | Three-source LatestOnly flood for 3 s: throughput, coalescing, and per-source fairness |
 | W6 source cache | Three registered 2 MP sources: image-only preview and mixed image/range replacement on the GUI thread; input allocation and deferred paint excluded |
 | W8 image (127 MP) | 13376×9528 BayerRG8 at Fit (1280×720, 1920×1080, 3840×2160, 7680×4320) and 100% native tiles (1280×720, 3840×2160); Mono8 Fit control at 3840×2160 |
-| W9 save baseline | Synchronous `GraphicsEngine::saveCurrentData()` and `ImageViewBackend::saveCurrentImage()` PNG/TIFF/GFD paths for 640×480, 4096×4096, 127 MP BayerRG8 and wide scalar inputs; stage timings, GUI heartbeat and peak RSS |
+| W9 save stages | `GraphicsEngine::saveCurrentData()` request/coordinator-worker stages and synchronous `ImageViewBackend::saveCurrentImage()` PNG/TIFF/GFD paths for 640×480, 4096×4096, 127 MP BayerRG8 and wide scalar inputs; stage timings, GUI heartbeat and peak RSS |
 
 Each report runs 5 warm-up iterations and 60 measured iterations per stage (30 for 12 MP and 127 MP stages), repeated for 3 runs. For a shorter 127 MP run use `--filter W8 --heavy-iterations 10`. Offscreen raster results predict CPU conversion and paint cost, not GPU swap or physical acquisition; native mode remains a separate check.
 
-`W9.save` is the issue #428 S0 baseline, not a performance target. It
-drives the real save actions with the module's file-dialog presenter and records
-one synchronous save per selected case; `--filter W9.save` runs only this
-workload. Each record carries the `GraphicsSaveProfiler` stage report
-(snapshot/render conversion, dialog, encoder, destination writes, commit and
-feedback), a 5 ms GUI event-loop heartbeat, source/output bytes, output hash,
-C++ allocation counts and cumulative peak RSS. The Qt writer splits encoder and
-destination-write intervals; libtiff reports scanlines (compression plus
-buffered writes), finalize and staged publish separately. A save blocks the
-heartbeat, so judge both its p95 and max interval with the explicit save wall
-time. Run separate processes for repeated observations and keep the same
-machine, Qt/VTK build, Qt platform, format and destination volume. Synthetic
-offscreen results do not establish physical-camera, native-display, Windows or
-disk-throughput acceptance. After the S1 snapshot/prepare split, the
-snapshot/prepare/dialog stages contain no full-resolution render; a rendered
-image format reports `image.render` after the dialog inside `write.dispatch`,
-while a `.gfd` save of an unmodified active frame has no render stage.
+`W9.save` is the issue #428 save harness. It drives the real save actions with
+the module's file-dialog presenter; `--filter W9.save` runs only this workload.
+`GraphicsEngine::saveCurrentData()` submits to `GraphicsSaveCoordinator`, so the
+record covers the request session (snapshot, prepare, dialog, submit) and a
+second worker session (`image.render`, writer encode/write/commit/publish). The
+profiler is thread-local, so those two reports remain separate. The direct
+`ImageViewBackend::saveCurrentImage()` case still runs both halves synchronously
+until the S3 convergence. Each record also carries a 5 ms GUI event-loop
+heartbeat, source/output bytes, output hash, C++ allocation counts and cumulative
+peak RSS. The Qt writer splits encoder and destination-write intervals; libtiff
+reports scanlines (compression plus buffered writes), finalize and staged publish
+separately. An accepted engine save should keep the heartbeat near its 5 ms
+period while the worker report carries the encode time; a direct backend save
+blocks the heartbeat for the whole save. Judge p95 and max together with the
+explicit save wall time. Run separate processes for repeated observations and
+keep the same machine, Qt/VTK build, Qt platform, format and destination volume.
+Synthetic offscreen results do not establish physical-camera, native-display,
+Windows or disk-throughput acceptance.
 
 Run-to-run variance between processes dominates on desktop CPUs. A single report per side therefore cannot support a verdict. On macOS the process requests performance cores (`QOS_CLASS_USER_INTERACTIVE`). Produce at least three reports per side from separate invocations and compare the pooled runs:
 

@@ -70,6 +70,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
 #include <thread>
@@ -1142,12 +1143,13 @@ void runLargeImageWorkload(Runner& runner)
 }
 
 // ---------------------------------------------------------------------------
-// W9: synchronous save baseline for issue #428 S0
+// W9: save latency, worker stages and GUI heartbeat for issue #428
 // ---------------------------------------------------------------------------
 /**
  * @brief GUI event-dispatch interval sampler.
- * @details A synchronous save blocks this timer; the long interval appears in
- *          `maxMs` and is reported separately as the save wall time.
+ * @details A synchronous save blocks this timer; an accepted engine save does
+ *          not. A long interval appears in `maxMs` and is compared with the
+ *          save wall time.
  */
 class EventLoopHeartbeat final
 {
@@ -1311,9 +1313,11 @@ void runSaveWorkload(Runner& runner)
         GraphicsEngineMessageBox::setPresenter({});
     });
 
+    std::mutex reportsMutex;
     std::vector<GraphicsSaveProfiler::Report> reports;
-    GraphicsSaveProfiler::setSink([&reports](const GraphicsSaveProfiler::Report& report)
+    GraphicsSaveProfiler::setSink([&](const GraphicsSaveProfiler::Report& report)
     {
+        const std::lock_guard lock(reportsMutex);
         reports.push_back(report);
     });
     const auto resetProfiler = qScopeGuard([] { GraphicsSaveProfiler::setSink({}); });
@@ -1374,7 +1378,10 @@ void runSaveWorkload(Runner& runner)
         savePath = saveDirectory.filePath(QStringLiteral("save-%1.%2")
             .arg(QString::fromLatin1(saveCase.name), saveExtension));
         failure.clear();
-        reports.clear();
+        {
+            const std::lock_guard lock(reportsMutex);
+            reports.clear();
+        }
         const quint64 peakBefore = peakRssBytes();
         EventLoopHeartbeat heartbeat;
         heartbeat.start();
@@ -1383,6 +1390,19 @@ void runSaveWorkload(Runner& runner)
         gAllocationBytes.store(0);
         const double cpuBefore = processCpuMs();
         gCountAllocations.store(true);
+        bool saveCompleted = saveCase.backend;
+        QEventLoop saveLoop;
+        QMetaObject::Connection saveConnection;
+        QTimer saveTimeout;
+        if (!saveCase.backend)
+        {
+            saveConnection = QObject::connect(
+                &*engine, &GraphicsEngine::longTaskFinished, &saveLoop,
+                [&]() { saveCompleted = true; saveLoop.quit(); });
+            saveTimeout.setSingleShot(true);
+            QObject::connect(&saveTimeout, &QTimer::timeout, &saveLoop, &QEventLoop::quit);
+            saveTimeout.start(120000);
+        }
         QElapsedTimer saveTimer;
         saveTimer.start();
         if (saveCase.backend)
@@ -1398,6 +1418,18 @@ void runSaveWorkload(Runner& runner)
         {
             failure = QStringLiteral("GraphicsEngine chrome was not found.");
         }
+        if (!saveCompleted)
+        {
+            saveLoop.exec();
+        }
+        if (!saveCompleted && failure.isEmpty())
+        {
+            failure = QStringLiteral("W9 save completion timeout");
+        }
+        if (saveConnection)
+        {
+            QObject::disconnect(saveConnection);
+        }
         const double saveMs = static_cast<double>(saveTimer.nsecsElapsed()) / 1'000'000.0;
         gCountAllocations.store(false);
         const double cpuMs = processCpuMs() - cpuBefore;
@@ -1405,6 +1437,12 @@ void runSaveWorkload(Runner& runner)
         const std::uint64_t allocatedBytes = gAllocationBytes.load();
         pumpEvents(100);
         heartbeat.stop();
+
+        std::vector<GraphicsSaveProfiler::Report> saveReports;
+        {
+            const std::lock_guard lock(reportsMutex);
+            saveReports = reports;
+        }
 
         const QFileInfo savedFile(savePath);
         const bool saved = failure.isEmpty() && savedFile.exists() && savedFile.size() > 0;
@@ -1450,10 +1488,10 @@ void runSaveWorkload(Runner& runner)
                      : "Mono8"))
             .arg(saveExtension);
         stage[QStringLiteral("heartbeat")] = heartbeat.summary();
-        QJsonObject profile;
-        if (!reports.empty())
+        QJsonArray profiles;
+        for (const auto& report : saveReports)
         {
-            const auto& report = reports.back();
+            QJsonObject profile;
             profile[QStringLiteral("operation")] = report.operation;
             profile[QStringLiteral("destination")] = report.destination;
             profile[QStringLiteral("totalMs")] = report.totalMilliseconds;
@@ -1470,17 +1508,27 @@ void runSaveWorkload(Runner& runner)
                 profileStages.append(stageObject);
             }
             profile[QStringLiteral("stages")] = profileStages;
+            profiles.append(profile);
+        }
+        if (saveReports.empty())
+        {
+            QJsonObject profile;
+            profile[QStringLiteral("error")] = QStringLiteral("no profiler report");
+            stage[QStringLiteral("profile")] = profile;
         }
         else
         {
-            profile[QStringLiteral("error")] = QStringLiteral("no profiler report");
+            stage[QStringLiteral("profile")] = profiles.last();
         }
-        stage[QStringLiteral("profile")] = profile;
+        stage[QStringLiteral("profiles")] = profiles;
         stage[QStringLiteral("note")] = QStringLiteral(
-            "Synthetic 127 MP BayerRG8/regular image on the offscreen Qt platform; "
-            "the current synchronous save entry point blocks the GUI thread. "
-            "Profiler stages include snapshot/rendered conversion and writer encode/write/commit. "
-            "The heartbeat is a 5 ms GUI timer; its max interval includes the save call. "
+            "Synthetic 127 MP BayerRG8/regular image on the offscreen Qt platform. "
+            "Engine saves submit to GraphicsSaveCoordinator and return while a single "
+            "worker renders, encodes and publishes; the direct ImageViewBackend save "
+            "entry point is still synchronous until the S3 convergence. Profiler "
+            "sessions are thread-local, so the request (dialog/submit) and worker "
+            "(render/encode/write) reports are separate. The heartbeat is a 5 ms GUI "
+            "timer spanning submission through completion notification. "
             "This is not physical-camera, native-display, or disk-throughput acceptance.");
         runner.addRecord(stage);
         ++sequence;

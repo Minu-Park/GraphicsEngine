@@ -1,0 +1,422 @@
+#include "engine/io/GraphicsSaveCoordinator.h"
+
+#include "engine/io/GraphicsSceneFileIO.h"
+#include "engine/io/GraphicsSaveProfiler.h"
+
+#include <QFile>
+#include <QFileInfo>
+#include <QColor>
+#include <QImage>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QScopeGuard>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QtTest/QtTest>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <memory>
+#include <vector>
+
+namespace
+{
+QImage makeImage(const QSize& size)
+{
+    QImage image(size, QImage::Format_RGB888);
+    for (int y = 0; y < image.height(); ++y)
+    {
+        for (int x = 0; x < image.width(); ++x)
+        {
+            image.setPixelColor(x, y, QColor((x * 7) % 256, (y * 11) % 256, (x + y) % 256));
+        }
+    }
+    return image;
+}
+
+GraphicsSaveFormatPlan::Request imageRequest(const QImage& image, const QString& path)
+{
+    GraphicsSaveSnapshot snapshot;
+    snapshot.image.kind = GraphicsSaveImageKind::QImageSource;
+    snapshot.image.sourceImage = image;
+
+    GraphicsSaveFormatPlan::Request request;
+    request.plan = GraphicsSaveFormatPlan::prepare(
+        GraphicsDisplayMode::Image2D, GraphicsSaveFormatPlan::Action::CurrentImage, snapshot);
+    request.snapshot = std::move(snapshot);
+    request.destination = path;
+    request.selectedFilter = QStringLiteral("PNG (lossless) (*.png)");
+    return request;
+}
+
+GraphicsSaveFormatPlan::Request nativeImageRequest(const GraphicsImage& image, const QString& path)
+{
+    GraphicsSaveSnapshot snapshot;
+    snapshot.image.kind = GraphicsSaveImageKind::NativeImage;
+    snapshot.image.nativeImage = image;
+
+    GraphicsSaveFormatPlan::Request request;
+    request.plan = GraphicsSaveFormatPlan::prepare(
+        GraphicsDisplayMode::Image2D, GraphicsSaveFormatPlan::Action::CurrentImage, snapshot);
+    request.snapshot = std::move(snapshot);
+    request.destination = path;
+    request.selectedFilter = QStringLiteral("PNG (lossless) (*.png)");
+    return request;
+}
+
+GraphicsSaveFormatPlan::Request selectionRequest(const GraphicsFrame& frame,
+                                                const QString& path)
+{
+    auto owned = std::make_shared<const GraphicsFrame>(frame);
+    GraphicsSaveSnapshot snapshot;
+    snapshot.frame = owned;
+    snapshot.selected.rangeId = "range";
+    snapshot.selected.range = std::shared_ptr<const RangeFrame>(
+        owned, &owned->ranges.front().payload);
+    snapshot.selected.rangeView = owned->ranges.front().initialView;
+
+    GraphicsSaveFormatPlan::Request request;
+    request.plan = GraphicsSaveFormatPlan::prepare(
+        GraphicsDisplayMode::PointCloud3D,
+        GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
+    request.snapshot = std::move(snapshot);
+    request.destination = path;
+    request.selectedFilter = QStringLiteral("VTI (VTK XML ImageData) (*.vti)");
+    return request;
+}
+
+GraphicsFrame makeRangeFrame()
+{
+    GraphicsFrame frame;
+    RangeFrame range;
+    range.width = range.height = 2;
+    range.zValues = {1.F, 2.F, 3.F, 4.F};
+    frame.ranges.push_back({{"range"}, range, {}});
+    return frame;
+}
+
+GraphicsSaveFormatPlan::Request graphicsFrameRequest(const GraphicsFrame& frame,
+                                                     const QString& path)
+{
+    GraphicsSaveSnapshot snapshot;
+    snapshot.frame = std::make_shared<const GraphicsFrame>(frame);
+
+    GraphicsSaveFormatPlan::Request request;
+    request.plan = GraphicsSaveFormatPlan::prepare(
+        GraphicsDisplayMode::Image2D, GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
+    request.snapshot = std::move(snapshot);
+    request.destination = path;
+    request.selectedFilter = QStringLiteral("GraphicsFrame (*.gfd)");
+    return request;
+}
+
+struct ReportCapture
+{
+    void append(const GraphicsSaveProfiler::Report& report)
+    {
+        QMutexLocker locker(&mutex);
+        reports.push_back(report);
+        threads.push_back(QThread::currentThread());
+    }
+
+    std::vector<GraphicsSaveProfiler::Report> snapshot() const
+    {
+        QMutexLocker locker(&mutex);
+        return reports;
+    }
+
+    std::vector<QThread*> threadSnapshot() const
+    {
+        QMutexLocker locker(&mutex);
+        return threads;
+    }
+
+    mutable QMutex mutex;
+    std::vector<GraphicsSaveProfiler::Report> reports;
+    std::vector<QThread*> threads;
+};
+
+const GraphicsSaveProfiler::Report* workerReport(
+    const std::vector<GraphicsSaveProfiler::Report>& reports)
+{
+    const auto it = std::find_if(reports.cbegin(), reports.cend(), [](const auto& report)
+    {
+        return report.operation == QStringLiteral("GraphicsSaveCoordinator::execute");
+    });
+    return it == reports.cend() ? nullptr : &*it;
+}
+
+bool reportHasStage(const GraphicsSaveProfiler::Report& report, const char* name)
+{
+    return std::any_of(report.stages.cbegin(), report.stages.cend(),
+                       [name](const auto& stage)
+                       {
+                           return stage.name == QLatin1String(name);
+                       });
+}
+
+bool waitForFinished(QSignalSpy& finished, const int timeoutMs = 30000)
+{
+    return finished.count() > 0 || finished.wait(timeoutMs);
+}
+} // namespace
+
+class GraphicsSaveCoordinatorTests final : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void acceptsOneJobAndRejectsConcurrentSubmission();
+    void completionIsDeliveredOnTheOwningThread();
+    void releasesSourceOwnerOnTheOwningThread();
+    void workerRendersAndEncodesOffTheOwningThread();
+    void graphicsFrameRunsInWorkerWithoutRenderedConversion();
+    void sceneWriterRunsInWorkerWithoutRenderedConversion();
+    void reportsWriterFailureWithoutEmittingSuccess();
+    void shutdownDrainsActiveJobAndRejectsNewWork();
+};
+
+void GraphicsSaveCoordinatorTests::acceptsOneJobAndRejectsConcurrentSubmission()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QImage image = makeImage(QSize(320, 240));
+
+    GraphicsSaveCoordinator coordinator;
+    QSignalSpy finished(&coordinator, &GraphicsSaveCoordinator::finished);
+
+    const QString firstPath = directory.filePath(QStringLiteral("first.png"));
+    const auto first = coordinator.submit(imageRequest(image, firstPath));
+    QCOMPARE(first.status, GraphicsSaveCoordinator::SubmitStatus::Accepted);
+    QVERIFY(first.jobId > 0);
+    QVERIFY(coordinator.isBusy());
+
+    const auto second = coordinator.submit(
+        imageRequest(image, directory.filePath(QStringLiteral("second.png"))));
+    QCOMPARE(second.status, GraphicsSaveCoordinator::SubmitStatus::Busy);
+    QCOMPARE(second.jobId, quint64(0));
+
+    QVERIFY(waitForFinished(finished));
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(finished.constFirst().at(0).toULongLong(), first.jobId);
+    QVERIFY(finished.constFirst().at(2).toBool());
+    QVERIFY(!coordinator.isBusy());
+    QVERIFY(QFileInfo::exists(firstPath));
+    QVERIFY(!QFileInfo::exists(directory.filePath(QStringLiteral("second.png"))));
+
+    const auto third = coordinator.submit(
+        imageRequest(image, directory.filePath(QStringLiteral("third.png"))));
+    QCOMPARE(third.status, GraphicsSaveCoordinator::SubmitStatus::Accepted);
+    QVERIFY(third.jobId > first.jobId);
+    finished.clear();
+    QVERIFY(waitForFinished(finished));
+    QCOMPARE(finished.count(), 1);
+}
+
+void GraphicsSaveCoordinatorTests::completionIsDeliveredOnTheOwningThread()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    GraphicsSaveCoordinator coordinator;
+    QThread* completionThread = nullptr;
+    connect(&coordinator, &GraphicsSaveCoordinator::finished, &coordinator,
+            [&completionThread](const quint64, const QString&, const bool, const QString&)
+            {
+                completionThread = QThread::currentThread();
+            },
+            Qt::DirectConnection);
+    QSignalSpy finished(&coordinator, &GraphicsSaveCoordinator::finished);
+    const auto submission = coordinator.submit(
+        imageRequest(makeImage(QSize(64, 48)), directory.filePath(QStringLiteral("thread.png"))));
+    QCOMPARE(submission.status, GraphicsSaveCoordinator::SubmitStatus::Accepted);
+    QVERIFY(waitForFinished(finished));
+    QCOMPARE(completionThread, QThread::currentThread());
+}
+
+void GraphicsSaveCoordinatorTests::releasesSourceOwnerOnTheOwningThread()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    auto owner = std::make_shared<std::array<std::uint8_t, 4>>();
+    (*owner)[0] = 10;
+    (*owner)[1] = 20;
+    (*owner)[2] = 30;
+    (*owner)[3] = 40;
+    std::atomic<QThread*> releaseThread{nullptr};
+    GraphicsImage image;
+    image.storage = std::shared_ptr<const std::uint8_t>(
+        owner->data(),
+        [owner, &releaseThread](const std::uint8_t*)
+        {
+            releaseThread.store(QThread::currentThread(), std::memory_order_release);
+        });
+    image.size = 4;
+    image.width = 2;
+    image.height = 2;
+    image.stride = 2;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+
+    GraphicsSaveCoordinator coordinator;
+    QSignalSpy finished(&coordinator, &GraphicsSaveCoordinator::finished);
+    const auto submission = coordinator.submit(
+        nativeImageRequest(image, directory.filePath(QStringLiteral("owner.png"))));
+    QCOMPARE(submission.status, GraphicsSaveCoordinator::SubmitStatus::Accepted);
+    image = {};
+    QVERIFY(waitForFinished(finished));
+    QCOMPARE(finished.constFirst().at(2).toBool(), true);
+    QCOMPARE(releaseThread.load(std::memory_order_acquire), QThread::currentThread());
+}
+
+void GraphicsSaveCoordinatorTests::workerRendersAndEncodesOffTheOwningThread()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    ReportCapture capture;
+    GraphicsSaveProfiler::setSink([&capture](const GraphicsSaveProfiler::Report& report)
+    {
+        capture.append(report);
+    });
+    const auto resetProfiler = qScopeGuard([] { GraphicsSaveProfiler::setSink({}); });
+
+    GraphicsSaveCoordinator coordinator;
+    QSignalSpy finished(&coordinator, &GraphicsSaveCoordinator::finished);
+    const auto submission = coordinator.submit(
+        imageRequest(makeImage(QSize(321, 241)), directory.filePath(QStringLiteral("worker.png"))));
+    QCOMPARE(submission.status, GraphicsSaveCoordinator::SubmitStatus::Accepted);
+    QVERIFY(waitForFinished(finished));
+
+    const auto reports = capture.snapshot();
+    const auto threads = capture.threadSnapshot();
+    QCOMPARE(reports.size(), std::size_t(1));
+    QCOMPARE(threads.size(), std::size_t(1));
+    QVERIFY(threads.front() != QThread::currentThread());
+
+    const GraphicsSaveProfiler::Report* report = workerReport(reports);
+    QVERIFY(report != nullptr);
+    QVERIFY(reportHasStage(*report, "image.render"));
+    QVERIFY(reportHasStage(*report, "writer.qt.encode"));
+    QVERIFY(reportHasStage(*report, "writer.qt.total"));
+
+    const QImage saved(directory.filePath(QStringLiteral("worker.png")));
+    QVERIFY(!saved.isNull());
+    QCOMPARE(saved.size(), QSize(321, 241));
+}
+
+void GraphicsSaveCoordinatorTests::graphicsFrameRunsInWorkerWithoutRenderedConversion()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    ReportCapture capture;
+    GraphicsSaveProfiler::setSink([&capture](const GraphicsSaveProfiler::Report& report)
+    {
+        capture.append(report);
+    });
+    const auto resetProfiler = qScopeGuard([] { GraphicsSaveProfiler::setSink({}); });
+
+    GraphicsSaveCoordinator coordinator;
+    QSignalSpy finished(&coordinator, &GraphicsSaveCoordinator::finished);
+    const QString path = directory.filePath(QStringLiteral("frame.gfd"));
+    const auto submission = coordinator.submit(
+        graphicsFrameRequest(makeRangeFrame(), path));
+    QCOMPARE(submission.status, GraphicsSaveCoordinator::SubmitStatus::Accepted);
+    QVERIFY(waitForFinished(finished));
+    QVERIFY(finished.constFirst().at(2).toBool());
+
+    const auto reports = capture.snapshot();
+    const GraphicsSaveProfiler::Report* report = workerReport(reports);
+    QVERIFY(report != nullptr);
+    QVERIFY(reportHasStage(*report, "writer.gfd.encode"));
+    QVERIFY(!reportHasStage(*report, "image.render"));
+    QVERIFY(!reportHasStage(*report, "image.renderedSource"));
+
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path);
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.frame.ranges.size(), std::size_t(1));
+    QVERIFY(loaded.frame.ranges.front().payload.zValues
+            == std::vector<float>({1.F, 2.F, 3.F, 4.F}));
+}
+
+void GraphicsSaveCoordinatorTests::sceneWriterRunsInWorkerWithoutRenderedConversion()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    ReportCapture capture;
+    GraphicsSaveProfiler::setSink([&capture](const GraphicsSaveProfiler::Report& report)
+    {
+        capture.append(report);
+    });
+    const auto resetProfiler = qScopeGuard([] { GraphicsSaveProfiler::setSink({}); });
+
+    GraphicsSaveCoordinator coordinator;
+    QSignalSpy finished(&coordinator, &GraphicsSaveCoordinator::finished);
+    const QString path = directory.filePath(QStringLiteral("range.vti"));
+    const auto submission = coordinator.submit(selectionRequest(makeRangeFrame(), path));
+    QCOMPARE(submission.status, GraphicsSaveCoordinator::SubmitStatus::Accepted);
+    QVERIFY(waitForFinished(finished));
+    QVERIFY(finished.constFirst().at(2).toBool());
+
+    const auto reports = capture.snapshot();
+    const GraphicsSaveProfiler::Report* report = workerReport(reports);
+    QVERIFY(report != nullptr);
+    QVERIFY(reportHasStage(*report, "writer.vtk.encode"));
+    QVERIFY(!reportHasStage(*report, "image.render"));
+
+    const auto loaded = GraphicsSceneFileIO::loadVti(path);
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.frame.ranges.size(), std::size_t(1));
+    QVERIFY(loaded.frame.ranges.front().payload.zValues
+            == std::vector<float>({1.F, 2.F, 3.F, 4.F}));
+}
+
+void GraphicsSaveCoordinatorTests::reportsWriterFailureWithoutEmittingSuccess()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString blocker = directory.filePath(QStringLiteral("blocker"));
+    QFile blockerFile(blocker);
+    QVERIFY(blockerFile.open(QIODevice::WriteOnly));
+    QCOMPARE(blockerFile.write("not a directory"), qint64(15));
+    blockerFile.close();
+
+    GraphicsSaveCoordinator coordinator;
+    QSignalSpy finished(&coordinator, &GraphicsSaveCoordinator::finished);
+    const QString path = blocker + QStringLiteral("/failed.png");
+    const auto submission = coordinator.submit(
+        imageRequest(makeImage(QSize(32, 24)), path));
+    QCOMPARE(submission.status, GraphicsSaveCoordinator::SubmitStatus::Accepted);
+    QVERIFY(waitForFinished(finished));
+    QCOMPARE(finished.constFirst().at(2).toBool(), false);
+    QVERIFY(!finished.constFirst().at(3).toString().isEmpty());
+    QVERIFY(!coordinator.isBusy());
+}
+
+void GraphicsSaveCoordinatorTests::shutdownDrainsActiveJobAndRejectsNewWork()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("drained.png"));
+
+    GraphicsSaveCoordinator coordinator;
+    const auto submission = coordinator.submit(
+        imageRequest(makeImage(QSize(512, 384)), path));
+    QCOMPARE(submission.status, GraphicsSaveCoordinator::SubmitStatus::Accepted);
+    QVERIFY(coordinator.isBusy());
+
+    coordinator.shutdown();
+    QVERIFY(!coordinator.isBusy());
+    QVERIFY(QFileInfo::exists(path));
+    QCOMPARE(coordinator.submit(
+                 imageRequest(makeImage(QSize(16, 16)),
+                              directory.filePath(QStringLiteral("after.png")))).status,
+             GraphicsSaveCoordinator::SubmitStatus::ShuttingDown);
+}
+
+QTEST_GUILESS_MAIN(GraphicsSaveCoordinatorTests)
+#include "GraphicsSaveCoordinatorTests.moc"

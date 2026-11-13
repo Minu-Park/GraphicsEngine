@@ -14,6 +14,7 @@
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
+#include "engine/io/GraphicsSaveCoordinator.h"
 #include "engine/io/GraphicsSaveFormatPlan.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
@@ -207,6 +208,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     , m_vtkBackend(createVtkBackend(this))
     , m_analysisPanelManager(new AnalysisPanelManager(this, this))
     , m_statusRefreshTimer(new QTimer(this))
+    , m_saveCoordinator(std::make_unique<GraphicsSaveCoordinator>(this))
     , m_presentationScheduler(std::make_unique<graphics::presentation::PresentationScheduler>(
           [this](const graphics::presentation::PresentationScheduler::WakeClass wake)
           {
@@ -283,6 +285,26 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
 
     connect(m_chrome, &GraphicsEngineChrome::openFileRequested, this, &GraphicsEngine::openFileFromDialog);
     connect(m_chrome, &GraphicsEngineChrome::saveImageRequested, this, &GraphicsEngine::saveCurrentData);
+    connect(m_saveCoordinator.get(), &GraphicsSaveCoordinator::finished, this,
+            [this](const quint64, const QString& filePath, const bool success, const QString& error)
+    {
+        endLongTask();
+        if (success)
+        {
+            GraphicsEngineMessageBox::information(
+                this,
+                tr("Data Saved"),
+                tr("The data was saved to:\n%1").arg(filePath));
+        }
+        else
+        {
+            GraphicsEngineMessageBox::critical(
+                this,
+                tr("Save Failed"),
+                tr("Failed to save the data.\n%1").arg(error));
+        }
+        refreshStatusBar();
+    });
     connect(m_chrome, &GraphicsEngineChrome::displayModeRequested, this, &GraphicsEngine::setDisplayMode);
     connect(m_chrome, &GraphicsEngineChrome::colorViewRequested, this, &GraphicsEngine::setColorView);
     connect(m_chrome, &GraphicsEngineChrome::rangeChannelRequested, this, &GraphicsEngine::setActiveChannel);
@@ -3456,28 +3478,27 @@ void GraphicsEngine::saveCurrentData()
     request.snapshot = std::move(snapshot);
     request.destination = selectedPath;
     request.selectedFilter = selectedFilter;
-    GraphicsFileSaveResult result;
-    {
-        GraphicsSaveProfiler::StageTimer stage("write.dispatch");
-        result = GraphicsSaveFormatPlan::execute(request);
-    }
 
-    GraphicsSaveProfiler::StageTimer feedbackStage("feedback");
-    if (result.success)
+    beginLongTask(tr("Saving data..."));
+    GraphicsSaveCoordinator::Submission submission;
+    {
+        GraphicsSaveProfiler::StageTimer stage("write.submit");
+        submission = m_saveCoordinator->submit(std::move(request));
+    }
+    if (submission.status == GraphicsSaveCoordinator::SubmitStatus::Accepted)
+    {
+        // The coordinator delivers the result and ends the long task on the
+        // GUI thread, so this call returns before conversion and encoding.
+        return;
+    }
+    endLongTask();
+    if (submission.status == GraphicsSaveCoordinator::SubmitStatus::Busy)
     {
         GraphicsEngineMessageBox::information(
             this,
-            tr("Data Saved"),
-            tr("The data was saved to:\n%1").arg(result.filePath));
+            tr("Save in Progress"),
+            tr("Another save is already running. Wait for it to finish before saving again."));
     }
-    else
-    {
-        GraphicsEngineMessageBox::critical(
-            this,
-            tr("Save Failed"),
-            tr("Failed to save the data.\n%1").arg(result.error));
-    }
-    refreshStatusBar();
 }
 
 std::uint64_t GraphicsEngine::advanceMeasurementGeneration(const QString& sourceId)

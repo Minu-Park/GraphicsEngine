@@ -202,6 +202,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/io/GraphicsSceneFileIO.h
     src/engine/io/GraphicsSaveFormatPlan.cpp
     src/engine/io/GraphicsSaveFormatPlan.h
+    src/engine/io/GraphicsSaveCoordinator.cpp
+    src/engine/io/GraphicsSaveCoordinator.h
     src/engine/io/GraphicsSaveSnapshot.cpp
     src/engine/io/GraphicsSaveSnapshot.h
     src/engine/io/GraphicsLoadFormatPlan.cpp
@@ -594,6 +596,25 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         COMMAND GraphicsEngineSaveFormatPlanTests
     )
     graphicsengine_set_test_runtime(GraphicsEngineSaveFormatPlanTests)
+
+    qt_add_executable(GraphicsEngineSaveCoordinatorTests
+        tests/GraphicsSaveCoordinatorTests.cpp
+    )
+    target_include_directories(GraphicsEngineSaveCoordinatorTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineSaveCoordinatorTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEngineSaveCoordinatorTests
+        COMMAND GraphicsEngineSaveCoordinatorTests
+    )
+    graphicsengine_set_test_runtime(GraphicsEngineSaveCoordinatorTests)
 
     qt_add_executable(GraphicsEngineImageViewBackendRoiTests
         tests/ImageViewBackendRoiTests.cpp

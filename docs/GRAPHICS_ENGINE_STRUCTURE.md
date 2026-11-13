@@ -501,6 +501,8 @@ loading.
 
 `GraphicsImageFileWriter` owns the 2D Save path. It writes the full-resolution source representation rather than the zoomed or color-layer display view. PNG, TIFF, PGM, and PPM are lossless where their source precision is representable; BMP is uncompressed, and JPEG uses a high-quality lossy encode. TIFF uses libtiff when available and otherwise falls back to a Qt TIFF writer. Engine Save orders formats by the current display mode: Image2D and Range2D default to PNG and the other image writers, with `.gfd` later in the list; Surface3D and PointCloud3D default to `.gfd`, then PLY/VTP/VTI/VTS interchange, then an optional screenshot. The toolbar Save action becomes available when a complete `GraphicsFrame` with a saveable image or geometry is accepted, before deferred presentation applies it. Save result messages use the host-installed `GraphicsEngineMessageBox` presenter and fall back to Qt message boxes when no host presenter is installed.
 
+`GraphicsSaveCoordinator` admits one engine save at a time. After the dialog, `GraphicsEngine::saveCurrentData()` moves the immutable request to the coordinator and returns to the GUI event loop; a dedicated single worker executes rendered conversion, format encoding and staged publication. A second submission before completion is rejected as `Busy`; completion returns to the GUI thread through the coordinator signal, which ends the long task and presents the result. The coordinator retains the request on the submitting thread until completion, so shared source owners are released there rather than on the worker. The worker's native conversion uses a bounded OpenMP team. `ImageViewBackend::saveCurrentImage()` still executes synchronously when called directly; the S3 convergence moves that API onto the same coordinator.
+
 Analysis results publish one `shared_ptr<const AnalysisDataset>` containing series,
 measurement rows, field/axis descriptors, units and accepted result time. Plot,
 Measure table, result retention and consumer queries use this same contract;
@@ -534,7 +536,7 @@ include this renderer header.
 
 1. The VTK/OpenGL backend is preinitialized intentionally to move native context creation out of a visible 2D-to-3D switch and prevent flicker. Keep one child and verify reuse; this is not a lazy-creation optimization.
 2. Surface conversion still materializes the full organized source grid to preserve exact geometry. CPU preparation now runs off the GUI thread, but old-visible/new-prepared overlap increases peak storage; representative 2 MP/12 MP RSS and render-time gates remain required before spatial chunking/LOD.
-3. Conversion and rendering contain unbounded OpenMP regions without a library-wide concurrency budget.
+3. Conversion and rendering contain unbounded OpenMP regions without a library-wide concurrency budget. The save worker bounds only its own native conversion team.
 4. Complete range frames can be analyzed synchronously on the GUI thread. Range-derived Surface/PointCloud CPU preparation shares one worker, while VTK array binding, bounds/render and direct mesh/scalar-image Surface construction remain on the GUI thread.
 5. Frame authority is divided between the accepted GraphicsFrame and backend-retained representations, increasing memory-retention risk.
 
@@ -609,6 +611,13 @@ overrides for the chosen format and renders 2D image pixels. A `.gfd` save with 
 active override writes the shared frame directly, so it no longer pays the
 rendered conversion; selected geometry and a changed active payload are copied
 only when that format is actually chosen.
+
+`GraphicsSaveCoordinator` gives the save request one worker and one completion
+point. The GUI half records snapshot, prepare and dialog stages; the worker half
+owns `execute`, rendered conversion, writer encode/write/commit and the final
+staged publication. The profiler is thread-local, so the request and worker
+reports are separate. Destruction waits for the active job after rejecting new
+submissions; a non-blocking drain/detach policy remains S3 work.
 
 Scalar Image Surface is an additional display representation owned by
 `SurfaceRenderPath::setScalarImage`. The source remains a GraphicsImage, with

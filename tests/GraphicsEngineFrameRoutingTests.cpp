@@ -3,6 +3,7 @@
 #include "engine/GraphicsEngine.h"
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsInputFileLoader.h"
+#include "engine/io/GraphicsSaveCoordinator.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
@@ -11,6 +12,7 @@
 #include "engine/GraphicsMessageBox.h"
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include "engine/GraphicsFrameStorage.h"
 #include "engine/analysis/AnalysisPanelManager.h"
 #include "engine/GraphicsImageQtAdapter.h"
@@ -187,6 +189,12 @@ GraphicsPresentationFrame presentationFor(
     presentation.onApplied = std::move(onApplied);
     return presentation;
 }
+
+/** Waits for an accepted engine save to deliver its GUI completion. */
+bool waitForSave(QSignalSpy& finished, const int timeoutMs = 30000)
+{
+    return finished.count() > 0 || finished.wait(timeoutMs);
+}
 }
 
 class GraphicsEngineFrameRoutingTests final : public QObject
@@ -266,7 +274,9 @@ private slots:
         const auto reset = qScopeGuard([] {
             GraphicsEngineFileDialog::setPresenter({}); GraphicsEngineMessageBox::setPresenter({});
         });
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::longTaskFinished);
         engine.saveCurrentData();
+        QVERIFY(waitForSave(saveFinished));
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
         const QImage rendered(path);
         QCOMPARE(rendered.size(), QSize(4, 1));
@@ -341,7 +351,9 @@ private slots:
             GraphicsEngineMessageBox::setPresenter({});
         });
 
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::longTaskFinished);
         engine.saveCurrentData();
+        QVERIFY(waitForSave(saveFinished));
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
         const QImage engineSaved = GraphicsInputFileLoader::loadImage(path);
         QVERIFY(!engineSaved.isNull());
@@ -388,7 +400,9 @@ private slots:
             GraphicsEngineMessageBox::setPresenter({});
         });
 
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::longTaskFinished);
         engine.saveCurrentData();
+        QVERIFY(waitForSave(saveFinished));
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
         const auto loaded = GraphicsSceneFileLoader::load(path);
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
@@ -436,10 +450,14 @@ private slots:
             GraphicsEngineMessageBox::setPresenter({});
         });
 
+        std::mutex reportMutex;
         QVector<GraphicsSaveProfiler::Report> reports;
-        GraphicsSaveProfiler::setSink([&reports](const GraphicsSaveProfiler::Report& report)
+        QVector<QThread*> reportThreads;
+        GraphicsSaveProfiler::setSink([&](const GraphicsSaveProfiler::Report& report)
         {
+            const std::lock_guard lock(reportMutex);
             reports.push_back(report);
+            reportThreads.push_back(QThread::currentThread());
         });
         const auto resetProfiler = qScopeGuard([] { GraphicsSaveProfiler::setSink({}); });
 
@@ -451,36 +469,129 @@ private slots:
             }
             return -1;
         };
+        QVector<GraphicsSaveProfiler::Report> collected;
+        QVector<QThread*> collectedThreads;
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::longTaskFinished);
         const auto save = [&](const QString& requestedExtension)
         {
             extension = requestedExtension;
             path = directory.filePath(QStringLiteral("stages.") + extension);
             failure.clear();
-            reports.clear();
+            {
+                const std::lock_guard lock(reportMutex);
+                reports.clear();
+                reportThreads.clear();
+            }
+            saveFinished.clear();
             engine.saveCurrentData();
-            return reports.isEmpty() ? GraphicsSaveProfiler::Report{} : reports.back();
+        };
+        const auto collectAfterCompletion = [&]()
+        {
+            const std::lock_guard lock(reportMutex);
+            collected = reports;
+            collectedThreads = reportThreads;
+        };
+        const auto reportFor = [](const QVector<GraphicsSaveProfiler::Report>& all,
+                                  const QString& operation)
+        {
+            for (int index = 0; index < all.size(); ++index)
+            {
+                if (all[index].operation == operation) return index;
+            }
+            return -1;
         };
 
-        const auto png = save(QStringLiteral("png"));
+        save(QStringLiteral("png"));
+        QVERIFY(waitForSave(saveFinished));
+        collectAfterCompletion();
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
-        QVERIFY(!png.operation.isEmpty());
-        const int pngSnapshot = stageIndex(png, QStringLiteral("snapshot.image"));
-        const int pngDialog = stageIndex(png, QStringLiteral("dialog"));
-        const int pngRender = stageIndex(png, QStringLiteral("image.render"));
+        const int pngGuiIndex = reportFor(collected, QStringLiteral("GraphicsEngine::saveCurrentData"));
+        const int pngWorkerIndex = reportFor(
+            collected, QStringLiteral("GraphicsSaveCoordinator::execute"));
+        QVERIFY(pngGuiIndex >= 0);
+        QVERIFY(pngWorkerIndex >= 0);
+        const auto& pngGui = collected.at(pngGuiIndex);
+        const auto& pngWorker = collected.at(pngWorkerIndex);
+        const int pngSnapshot = stageIndex(pngGui, QStringLiteral("snapshot.image"));
+        const int pngDialog = stageIndex(pngGui, QStringLiteral("dialog"));
         QVERIFY(pngSnapshot >= 0);
         QVERIFY(pngDialog >= 0);
         QVERIFY(pngSnapshot < pngDialog);
-        QVERIFY(pngRender > pngDialog);
-        QCOMPARE(stageIndex(png, QStringLiteral("image.renderedSource")), -1);
+        QVERIFY(stageIndex(pngGui, QStringLiteral("write.submit")) > pngDialog);
+        // No full-resolution conversion may remain in the request half.
+        QCOMPARE(stageIndex(pngGui, QStringLiteral("image.render")), -1);
+        QCOMPARE(stageIndex(pngGui, QStringLiteral("image.renderedSource")), -1);
+        // Conversion and encode belong to the save worker.
+        QVERIFY(stageIndex(pngWorker, QStringLiteral("image.render")) >= 0);
+        QVERIFY(stageIndex(pngWorker, QStringLiteral("writer.qt.encode")) >= 0);
+        QCOMPARE(stageIndex(pngWorker, QStringLiteral("dialog")), -1);
+        QCOMPARE(collectedThreads.at(pngGuiIndex), QThread::currentThread());
+        QVERIFY(collectedThreads.at(pngWorkerIndex) != QThread::currentThread());
 
-        const auto gfd = save(QStringLiteral("gfd"));
+        save(QStringLiteral("gfd"));
+        QVERIFY(waitForSave(saveFinished));
+        collectAfterCompletion();
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
-        QVERIFY(!gfd.operation.isEmpty());
-        const int gfdDialog = stageIndex(gfd, QStringLiteral("dialog"));
-        QVERIFY(gfdDialog >= 0);
-        QCOMPARE(stageIndex(gfd, QStringLiteral("image.render")), -1);
-        QCOMPARE(stageIndex(gfd, QStringLiteral("image.renderedSource")), -1);
-        QVERIFY(stageIndex(gfd, QStringLiteral("writer.gfd.encode")) > gfdDialog);
+        const int gfdGuiIndex = reportFor(collected, QStringLiteral("GraphicsEngine::saveCurrentData"));
+        const int gfdWorkerIndex = reportFor(
+            collected, QStringLiteral("GraphicsSaveCoordinator::execute"));
+        QVERIFY(gfdGuiIndex >= 0);
+        QVERIFY(gfdWorkerIndex >= 0);
+        const auto& gfdGui = collected.at(gfdGuiIndex);
+        const auto& gfdWorker = collected.at(gfdWorkerIndex);
+        QVERIFY(stageIndex(gfdGui, QStringLiteral("dialog")) >= 0);
+        QCOMPARE(stageIndex(gfdGui, QStringLiteral("image.render")), -1);
+        QCOMPARE(stageIndex(gfdWorker, QStringLiteral("image.render")), -1);
+        QCOMPARE(stageIndex(gfdWorker, QStringLiteral("image.renderedSource")), -1);
+        QVERIFY(stageIndex(gfdWorker, QStringLiteral("writer.gfd.encode")) >= 0);
+        QCOMPARE(collectedThreads.at(gfdGuiIndex), QThread::currentThread());
+        QVERIFY(collectedThreads.at(gfdWorkerIndex) != QThread::currentThread());
+    }
+
+    void saveDispatchesToWorkerAndRejectsConcurrentRequest()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(640, 480));
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        QString path = directory.filePath(QStringLiteral("first.png"));
+        const QString busyPath = directory.filePath(QStringLiteral("busy.png"));
+        QString failure;
+        QString informationTitle;
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({
+            [&](QWidget*, const QString& title, const QString&) { informationTitle = title; },
+            [&](QWidget*, const QString&, const QString& message) { failure = message; }});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::longTaskFinished);
+        engine.saveCurrentData();
+        QVERIFY(engine.m_saveCoordinator->isBusy());
+
+        // The first completion has not been delivered, so a second request is
+        // rejected without starting another writer.
+        path = busyPath;
+        informationTitle.clear();
+        engine.saveCurrentData();
+        QCOMPARE(informationTitle, QStringLiteral("Save in Progress"));
+        QVERIFY(!QFile::exists(busyPath));
+
+        QVERIFY(waitForSave(saveFinished));
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QVERIFY(QFile::exists(directory.filePath(QStringLiteral("first.png"))));
+        QVERIFY(!QFile::exists(busyPath));
+        QVERIFY(!engine.m_saveCoordinator->isBusy());
     }
 
     void manualRendererOptionsPreserveFirstFramePreference_data()

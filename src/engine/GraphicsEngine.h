@@ -53,6 +53,7 @@ class QStackedLayout;
 class QSplitter;
 class QVBoxLayout;
 class GraphicsEngineChrome;
+class GraphicsSaveCoordinator;
 class AnalysisPanelManager;
 class GraphicsSettingsPanel;
 class MultiSourceImageBackend;
@@ -812,6 +813,8 @@ private:
     std::uint64_t m_fileLoadSerial = 0;
     int m_longTaskDepth = 0;
     int m_pendingVtkRenderTasks = 0;
+    /** Single-worker save admission; owns the immutable request until completion. */
+    std::unique_ptr<GraphicsSaveCoordinator> m_saveCoordinator;
 
     // Range-derived Surface/PointCloud builds: one running job, one pending slot.
     // A build applies only while its generation is current; the previously
