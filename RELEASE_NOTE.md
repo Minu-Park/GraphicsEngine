@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.9.0 (2026-11-13)
+
 - Give the latest waiting source the next conversion after the running tile, even during continuous pan/zoom requests. Discard old-source pending viewport work and hold further viewport conversion until source selection, which uses the current viewport; preserve monitor pacing and stale-result rejection.
 
 - Finish the selected source tile conversion before applying the latest queued source payload, so continuous input cannot starve native/Range display. Reuse the existing latest-payload slot and monitor pacing, preserve stale revision rejection and raster/label atomicity, and wait for deferred conversion/paint before completion.
@@ -225,14 +227,12 @@
   This display mode creates no RangeFrame or calibrated Point Cloud. Geometry is
   limited to 4,194,304 samples; other formats remain available in Image2D.
 
-
 - Replace the environment-only per-30-frame VTK profile log with consumer-controlled
   bounded diagnostics.
 - Add consumer-controlled optional GUI-thread diagnostics for bounded frame-apply
   and VTK CPU-render timing and sampled retained CPU buffer spans. Union payload
   aliases, report vector capacity separately, and keep detailed probes disabled
   by default. Exclude GPU memory, staging, allocator metadata and transient peaks.
-
 
 - Report settings-panel display-option applications through a GUI-thread signal
   so consumers can persist consumer-owned preferences without coupling the module
