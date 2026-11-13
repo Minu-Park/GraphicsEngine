@@ -396,9 +396,10 @@ signals:
     void saveStarted(quint64 jobId, const QString& filePath);
     /**
      * @brief Reports the result of an accepted save on the GUI thread.
-     * @details Emitted once per `saveStarted` while the engine exists.
-     *          Destroying the engine waits for the active save to finish writing
-     *          and emits no completion.
+     * @details Emitted once per `saveStarted` while the engine exists, before
+     *          the result message is presented, so a modal presenter does not
+     *          delay it. Destroying the engine waits for the active save to
+     *          finish writing and emits no completion.
      * @param jobId Identifier from the matching `saveStarted`.
      * @param filePath Published file on success.
      * @param success Whether the file was published.
@@ -586,7 +587,7 @@ private:
     void saveCurrentData();
     /** Shared request half of both save actions; ends at coordinator submission. */
     void saveFromDialog(bool currentImageOnly);
-    /** Presents one coordinator completion and reports it through `saveFinished`. */
+    /** Reports one coordinator completion through `saveFinished`, then presents it. */
     void handleSaveFinished(quint64 jobId, const QString& filePath, bool success, const QString& error);
     [[nodiscard]] GraphicsSaveSnapshot saveSnapshotForSave() const;
     void showAnalysisFromRequest(AnalysisRequest request);

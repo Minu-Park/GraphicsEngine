@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Emit `saveFinished` before the save result message instead of after it, so a modal presenter no longer delays the completion or reorders two completions.
+- Stop using the engine after the Open or Save dialog when the viewer was closed inside the dialog's nested event loop.
 - Route the numeric image save through the same coordinator worker as the toolbar Save. `GraphicsEngine::saveCurrentImage()` replaces the synchronous `ImageViewBackend`/`MultiSourceImageBackend::saveCurrentImage()`, which are removed; the wide native scalar TIFF and rendered image meanings are unchanged.
 - Stop reporting a save as a long task. An accepted save emits `saveStarted` and one `saveFinished` instead of `longTaskStarted`/`longTaskFinished`, so a consumer's long-task presentation no longer covers the viewer during the write and cannot be ended by a save completion.
 - Define the save lifetime: the file holds the data captured at the request across `clearData()` and frame replacement, and destroying the engine waits for the active save without presenting a completion.

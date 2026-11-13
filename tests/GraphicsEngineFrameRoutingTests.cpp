@@ -833,6 +833,110 @@ private slots:
         QCOMPARE(messageCount, 0);
     }
 
+    void saveFinishedPrecedesResultMessage()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(64, 48));
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        const QString path = directory.filePath(QStringLiteral("ordered.png"));
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
+        int completionsAtMessage = -1;
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            return path;
+        }});
+        // A modal host presenter blocks here until the user dismisses it; the
+        // completion must already have been reported.
+        GraphicsEngineMessageBox::setPresenter({
+            [&](QWidget*, const QString&, const QString&) { completionsAtMessage = saveFinished.size(); },
+            [&](QWidget*, const QString&, const QString&) { completionsAtMessage = saveFinished.size(); }});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        engine.saveCurrentData();
+        QVERIFY(waitForSave(saveFinished));
+        QTRY_COMPARE(completionsAtMessage, 1);
+        QCOMPARE(saveFinished.size(), 1);
+    }
+
+    void closingViewerInsideSaveDialogDropsRequest()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        auto engine = std::make_unique<GraphicsEngine>();
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(64, 48));
+        engine->setFrame(std::move(frame));
+        engine->setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        const QString path = directory.filePath(QStringLiteral("dropped.png"));
+        int messageCount = 0;
+        // The host closes the viewer while the dialog's event loop is running
+        // and the dialog still returns a destination.
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            engine.reset();
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; },
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; }});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        // Freed engine memory can stay readable, so observe the request half
+        // directly: it must stop at the dialog and never reach submission.
+        QStringList stages;
+        GraphicsSaveProfiler::setSink([&](const GraphicsSaveProfiler::Report& report)
+        {
+            for (const auto& stage : report.stages) stages << stage.name;
+        });
+        const auto resetProfiler = qScopeGuard([] { GraphicsSaveProfiler::setSink({}); });
+
+        engine->saveCurrentData();
+        QVERIFY(engine == nullptr);
+        QCoreApplication::sendPostedEvents();
+        QTest::qWait(50);
+        QVERIFY(stages.contains(QStringLiteral("dialog")));
+        QVERIFY(!stages.contains(QStringLiteral("write.submit")));
+        QVERIFY(!QFile::exists(path));
+        QCOMPARE(messageCount, 0);
+    }
+
+    void closingViewerInsideOpenDialogDropsRequest()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("source.png"));
+        QImage source(8, 8, QImage::Format_RGB888);
+        source.fill(Qt::green);
+        QVERIFY(source.save(path));
+
+        auto engine = std::make_unique<GraphicsEngine>();
+        GraphicsEngineFileDialog::setPresenter({[&](QWidget*, const QString&, const QString&,
+                                                    const QString&) {
+            engine.reset();
+            return path;
+        }, {}});
+        const auto reset = qScopeGuard([] { GraphicsEngineFileDialog::setPresenter({}); });
+
+        engine->openFileFromDialog();
+        QVERIFY(engine == nullptr);
+        QCoreApplication::sendPostedEvents();
+        QTest::qWait(50);
+    }
+
     void manualRendererOptionsPreserveFirstFramePreference_data()
     {
         QTest::addColumn<bool>("firstFrame");

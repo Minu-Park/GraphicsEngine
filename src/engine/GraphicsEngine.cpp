@@ -3376,13 +3376,15 @@ void GraphicsEngine::openFileFromDialog()
     const QString supportedPatterns = GraphicsLoadFormatPlan::patterns(Context::File).join(QLatin1Char(' '));
     const QString imagePatterns = GraphicsLoadFormatPlan::patterns(Context::File, Group::Images).join(QLatin1Char(' '));
     const QString scenePatterns = GraphicsLoadFormatPlan::patterns(Context::File, Group::Scene).join(QLatin1Char(' '));
+    // The dialog runs a nested event loop in which this viewer can be closed.
+    const QPointer<GraphicsEngine> self(this);
     const QString fileName = GraphicsEngineFileDialog::openFileName(
         this,
         tr("Load a file"),
         QDir::currentPath(),
         tr("Supported (%1);;Image (%2);;Scene and range (%3)").arg(supportedPatterns, imagePatterns, scenePatterns));
 
-    if (fileName.isEmpty())
+    if (!self || fileName.isEmpty())
     {
         return;
     }
@@ -3480,6 +3482,9 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
 
     QString selectedFilter;
     QString selectedPath;
+    // The dialog runs a nested event loop in which this viewer can be closed;
+    // the captured snapshot is then dropped without touching the engine.
+    const QPointer<GraphicsEngine> self(this);
     {
         GraphicsSaveProfiler::StageTimer stage("dialog");
         selectedPath = GraphicsEngineFileDialog::saveFileName(
@@ -3489,7 +3494,7 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
             prepared.filters.join(QStringLiteral(";;")),
             &selectedFilter);
     }
-    if (selectedPath.isEmpty())
+    if (!self || selectedPath.isEmpty())
     {
         return;
     }
@@ -3526,9 +3531,17 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
 void GraphicsEngine::handleSaveFinished(
     const quint64 jobId, const QString& filePath, const bool success, const QString& error)
 {
-    // The host presenter may run a nested event loop in which this viewer is
-    // closed, so nothing after the message may assume the engine still exists.
+    // Report the result before presenting it: the host presenter may be modal,
+    // and consumers must not wait for the user to dismiss a message. Either the
+    // signal or the presenter's nested event loop may close this viewer, so the
+    // engine is not used after the message.
     const QPointer<GraphicsEngine> self(this);
+    refreshStatusBar();
+    emit saveFinished(jobId, filePath, success, error);
+    if (!self)
+    {
+        return;
+    }
     if (success)
     {
         GraphicsEngineMessageBox::information(
@@ -3543,12 +3556,6 @@ void GraphicsEngine::handleSaveFinished(
             tr("Save Failed"),
             tr("Failed to save the data.\n%1").arg(error));
     }
-    if (!self)
-    {
-        return;
-    }
-    refreshStatusBar();
-    emit saveFinished(jobId, filePath, success, error);
 }
 
 std::uint64_t GraphicsEngine::advanceMeasurementGeneration(const QString& sourceId)
