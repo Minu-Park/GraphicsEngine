@@ -5,6 +5,7 @@
  * @brief Runs one immutable save request at a time on a dedicated worker.
  */
 
+#include "GraphicsEngineExport.h"
 #include "engine/io/GraphicsSaveFormatPlan.h"
 
 #include <QObject>
@@ -29,7 +30,7 @@
  *          new work and wait for the current job, so no worker touches a
  *          destroyed consumer.
  */
-class GraphicsSaveCoordinator final : public QObject
+class GRAPHICSENGINE_EXPORT GraphicsSaveCoordinator final : public QObject
 {
     Q_OBJECT
 
