@@ -867,6 +867,53 @@ private slots:
         QCOMPARE(saveFinished.size(), 1);
     }
 
+    void closingViewerOnSaveFinishedSkipsResultMessage()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        auto engine = std::make_unique<GraphicsEngine>();
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(64, 48));
+        engine->setFrame(std::move(frame));
+        engine->setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        const QString path = directory.filePath(QStringLiteral("closed.png"));
+        int messageCount = 0;
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; },
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; }});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        // A consumer reacts to the completion by closing the viewer at once.
+        int completionCount = 0;
+        bool reportedSuccess = false;
+        connect(engine.get(), &GraphicsEngine::saveFinished, this,
+                [&](quint64, const QString&, const bool success, const QString&)
+        {
+            ++completionCount;
+            reportedSuccess = success;
+            engine.reset();
+        });
+
+        engine->saveCurrentData();
+        QTRY_COMPARE_WITH_TIMEOUT(completionCount, 1, 30000);
+        QVERIFY(engine == nullptr);
+        QCoreApplication::sendPostedEvents();
+        QTest::qWait(50);
+        QVERIFY(reportedSuccess);
+        QVERIFY(QFile::exists(path));
+        // No message is presented for a viewer that no longer exists.
+        QCOMPARE(messageCount, 0);
+    }
+
     void closingViewerInsideSaveDialogDropsRequest()
     {
         QTemporaryDir directory;
