@@ -72,12 +72,27 @@ public:
         open(QIODevice::WriteOnly);
     }
 
-    [[nodiscard]] bool isSequential() const override { return true; }
+    // The Qt TIFF fallback seeks to patch strip/IFD offsets; forwarding makes
+    // this wrapper random-access even though it only writes encoded bytes.
+    [[nodiscard]] bool isSequential() const override { return false; }
+    [[nodiscard]] bool atEnd() const override { return m_destination.atEnd(); }
+    [[nodiscard]] qint64 bytesAvailable() const override
+    {
+        return m_destination.bytesAvailable() + QIODevice::bytesAvailable();
+    }
+    [[nodiscard]] qint64 pos() const override { return m_destination.pos(); }
+    [[nodiscard]] qint64 size() const override { return m_destination.size(); }
     [[nodiscard]] qint64 writeNanoseconds() const noexcept { return m_writeNanoseconds; }
     [[nodiscard]] qint64 bytesWritten() const noexcept { return m_bytesWritten; }
 
+    bool seek(const qint64 position) override { return m_destination.seek(position); }
+    bool reset() override { return m_destination.reset(); }
+
 protected:
-    qint64 readData(char*, qint64) override { return -1; }
+    qint64 readData(char* data, const qint64 maxSize) override
+    {
+        return m_destination.read(data, maxSize);
+    }
     qint64 writeData(const char* data, const qint64 maxSize) override
     {
         QElapsedTimer timer;
@@ -266,8 +281,16 @@ GraphicsFileSaveResult saveWithQtWriter(
             : file.errorString();
         return result;
     }
-    TimedWriteDevice device(file);
-    QImageWriter writer(&device, format);
+    std::unique_ptr<TimedWriteDevice> timedDevice;
+    QIODevice* output = &file;
+    if (GraphicsSaveProfiler::enabled())
+    {
+        // The wrapper preserves seek/pos for Qt's TIFF fallback. Keep the
+        // direct QSaveFile path for normal saves with no profiler sink.
+        timedDevice = std::make_unique<TimedWriteDevice>(file);
+        output = timedDevice.get();
+    }
+    QImageWriter writer(output, format);
     if (format == QByteArrayLiteral("JPEG"))
     {
         writer.setQuality(95);
@@ -281,10 +304,14 @@ GraphicsFileSaveResult saveWithQtWriter(
     writerTimer.start();
     const bool written = writer.write(writableImage);
     const qint64 writerNanoseconds = writerTimer.nsecsElapsed();
-    const qint64 writeNanoseconds = device.writeNanoseconds();
-    GraphicsSaveProfiler::recordStage("writer.qt.encode",
-        std::max<qint64>(0, writerNanoseconds - writeNanoseconds));
-    GraphicsSaveProfiler::recordStage("writer.qt.write", writeNanoseconds, device.bytesWritten());
+    if (timedDevice)
+    {
+        const qint64 writeNanoseconds = timedDevice->writeNanoseconds();
+        GraphicsSaveProfiler::recordStage("writer.qt.encode",
+            std::max<qint64>(0, writerNanoseconds - writeNanoseconds));
+        GraphicsSaveProfiler::recordStage("writer.qt.write", writeNanoseconds,
+                                         timedDevice->bytesWritten());
+    }
     if (!written)
     {
         result.error = writer.errorString();

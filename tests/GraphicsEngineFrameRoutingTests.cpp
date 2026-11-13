@@ -3,6 +3,7 @@
 #include "engine/GraphicsEngine.h"
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsInputFileLoader.h"
+#include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/GraphicsImageScalar.h"
@@ -398,6 +399,88 @@ private slots:
         QCOMPARE(saved.height, image.height);
         QCOMPARE(saved.size, image.size);
         QCOMPARE(std::memcmp(saved.data(), image.data(), image.size), 0);
+    }
+
+    void saveStagesKeepRenderedConversionAfterDialog()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(64, 48));
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        QString extension;
+        QString path;
+        QString failure;
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString& filters, QString* selected) {
+            if (selected)
+            {
+                for (const QString& entry : filters.split(QStringLiteral(";;")))
+                {
+                    if (entry.contains(QStringLiteral("*.") + extension))
+                    {
+                        *selected = entry;
+                        break;
+                    }
+                }
+            }
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({[](QWidget*, const QString&, const QString&) {},
+            [&](QWidget*, const QString&, const QString& message) { failure = message; }});
+        const auto resetPresenters = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        QVector<GraphicsSaveProfiler::Report> reports;
+        GraphicsSaveProfiler::setSink([&reports](const GraphicsSaveProfiler::Report& report)
+        {
+            reports.push_back(report);
+        });
+        const auto resetProfiler = qScopeGuard([] { GraphicsSaveProfiler::setSink({}); });
+
+        const auto stageIndex = [](const GraphicsSaveProfiler::Report& report, const QString& name)
+        {
+            for (int index = 0; index < report.stages.size(); ++index)
+            {
+                if (report.stages[index].name == name) return index;
+            }
+            return -1;
+        };
+        const auto save = [&](const QString& requestedExtension)
+        {
+            extension = requestedExtension;
+            path = directory.filePath(QStringLiteral("stages.") + extension);
+            failure.clear();
+            reports.clear();
+            engine.saveCurrentData();
+            return reports.isEmpty() ? GraphicsSaveProfiler::Report{} : reports.back();
+        };
+
+        const auto png = save(QStringLiteral("png"));
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QVERIFY(!png.operation.isEmpty());
+        const int pngSnapshot = stageIndex(png, QStringLiteral("snapshot.image"));
+        const int pngDialog = stageIndex(png, QStringLiteral("dialog"));
+        const int pngRender = stageIndex(png, QStringLiteral("image.render"));
+        QVERIFY(pngSnapshot >= 0);
+        QVERIFY(pngDialog >= 0);
+        QVERIFY(pngSnapshot < pngDialog);
+        QVERIFY(pngRender > pngDialog);
+        QCOMPARE(stageIndex(png, QStringLiteral("image.renderedSource")), -1);
+
+        const auto gfd = save(QStringLiteral("gfd"));
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QVERIFY(!gfd.operation.isEmpty());
+        const int gfdDialog = stageIndex(gfd, QStringLiteral("dialog"));
+        QVERIFY(gfdDialog >= 0);
+        QCOMPARE(stageIndex(gfd, QStringLiteral("image.render")), -1);
+        QCOMPARE(stageIndex(gfd, QStringLiteral("image.renderedSource")), -1);
+        QVERIFY(stageIndex(gfd, QStringLiteral("writer.gfd.encode")) > gfdDialog);
     }
 
     void manualRendererOptionsPreserveFirstFramePreference_data()

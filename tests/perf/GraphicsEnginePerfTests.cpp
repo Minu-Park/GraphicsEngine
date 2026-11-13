@@ -1216,7 +1216,8 @@ std::uint64_t hashFile(const QString& path)
         return 0;
     }
     std::uint64_t hash = fnv1a(nullptr, 0);
-    std::array<char, 1U << 20U> buffer{};
+    // Keep the 1 MiB read buffer off the Windows 1 MiB default stack.
+    QByteArray buffer(1 << 20, '\0');
     for (;;)
     {
         const qint64 count = file.read(buffer.data(), static_cast<qint64>(buffer.size()));
@@ -1224,7 +1225,7 @@ std::uint64_t hashFile(const QString& path)
         {
             break;
         }
-        hash = fnv1a(buffer.data(), static_cast<std::size_t>(count), hash);
+        hash = fnv1a(buffer.constData(), static_cast<std::size_t>(count), hash);
     }
     return hash;
 }

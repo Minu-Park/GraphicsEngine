@@ -987,6 +987,7 @@ QAction* ImageViewBackend::actionFit() const noexcept
 
 QImage ImageViewBackend::renderedSourceImage() const
 {
+    GraphicsSaveProfiler::StageTimer saveStage("image.renderedSource");
     if (m_nativeSourceImage && m_nativeSourceImage->isValid())
     {
         const QImage decoded = convertGraphicsImageToQImage(*m_nativeSourceImage,
