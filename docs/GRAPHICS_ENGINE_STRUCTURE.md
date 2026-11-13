@@ -619,7 +619,7 @@ point. The GUI half records snapshot, prepare and dialog stages; the worker half
 owns `execute`, rendered conversion, writer encode/write/commit and the final
 staged publication. The profiler is thread-local, so the request and worker
 reports are separate. Destruction waits for the active job after rejecting new
-submissions; a non-blocking drain/detach policy remains S3 work.
+submissions; a non-blocking drain/detach policy remains open.
 
 Scalar Image Surface is an additional display representation owned by
 `SurfaceRenderPath::setScalarImage`. The source remains a GraphicsImage, with
