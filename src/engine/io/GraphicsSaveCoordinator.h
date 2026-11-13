@@ -59,6 +59,8 @@ public:
      * @param request Complete prepared request; ownership moves to the coordinator.
      * @return `Accepted` with a job id, `Busy` while another job is active,
      *         or `ShuttingDown` after `shutdown()`.
+     * @note Call on the coordinator's thread; only that thread admits work and
+     *       delivers completion.
      */
     Submission submit(GraphicsSaveFormatPlan::Request request);
 
