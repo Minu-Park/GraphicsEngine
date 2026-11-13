@@ -11,6 +11,7 @@
 #include <QString>
 
 class QLabel;
+class QPropertyAnimation;
 class QPushButton;
 class QTimer;
 class QWidget;
@@ -31,7 +32,7 @@ class GRAPHICSENGINEPRESENTATION_EXPORT GraphicsSaveStatusCard final : public QF
 public:
     /**
      * @brief Creates a hidden card anchored to the top-right of @p anchor.
-     * @param anchor Widget kept in sync with the card position; ownership is not taken.
+     * @param anchor Parent that owns the card and keeps it anchored to the top-right.
      */
     explicit GraphicsSaveStatusCard(QWidget* anchor);
 
@@ -61,6 +62,8 @@ private:
     void setDetailRole(const QString& role);
     void setPath(const QString& filePath);
     void reposition();
+    void startProgressAnimation();
+    void stopProgressAnimation();
 
     QWidget* m_anchor = nullptr;
     QLabel* m_glyph = nullptr;
@@ -70,6 +73,8 @@ private:
     QLabel* m_notice = nullptr;
     QLabel* m_detail = nullptr;
     QFrame* m_progress = nullptr;
+    QFrame* m_progressFill = nullptr;
+    QPropertyAnimation* m_progressAnimation = nullptr;
     QPushButton* m_dismissButton = nullptr;
     QTimer* m_noticeTimer = nullptr;
     QTimer* m_dismissTimer = nullptr;

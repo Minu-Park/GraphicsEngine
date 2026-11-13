@@ -12,6 +12,7 @@
 #include "engine/analysis/AnalysisSourceResolver.h"
 #include "engine/analysis/AnalysisCalculator.h"
 #include "engine/analysis/AnalysisPanelManager.h"
+#include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
@@ -76,13 +77,23 @@ void logGraphicsDiagnostic(const QString& event, const QJsonObject& fields) {
 
 namespace
 {
-/** @brief Result summary shown beside the saved destination; empty when no size is known. */
+/**
+ * @brief Result summary shown beside the saved destination; empty when no size is known.
+ * @details Scene formats (`.gfd`, `.ply`, `.vtp`, `.vts`, `.vti`) write the frame or
+ *          selected resources, not `snapshot.image`; for 3D views that image is only
+ *          a viewport capture, so its megapixels say nothing about the written file.
+ */
 QString saveResultSummary(const GraphicsSaveSnapshot& snapshot, const QString& filePath)
 {
-    const QString format = QFileInfo(filePath).suffix().toUpper();
+    const QFileInfo destination(filePath);
+    const QString format = destination.suffix().toUpper();
     if (format.isEmpty())
     {
         return {};
+    }
+    if (!GraphicsImageFileWriter::isSupportedExtension(destination.suffix()))
+    {
+        return format;
     }
     const QSize size = snapshot.image.size();
     if (!size.isValid() || size.isEmpty())
@@ -3537,6 +3548,7 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
         // snapshot is immutable, so clearing or replacing the frame from here
         // on does not change what the worker writes.
         m_saveResultSummary = resultSummary;
+        m_saveDestination = selectedPath;
         m_saveStatusCard->showSaving(selectedPath);
         emit saveStarted(submission.jobId, selectedPath);
         return;
@@ -3556,15 +3568,19 @@ void GraphicsEngine::handleSaveFinished(
     refreshStatusBar();
     const QString summary = m_saveResultSummary;
     m_saveResultSummary.clear();
+    // Validation failures finish without a published path; the card and log
+    // still name the destination the user chose in the dialog.
+    const QString destination = filePath.isEmpty() ? m_saveDestination : filePath;
+    m_saveDestination.clear();
     if (success)
     {
         qInfo().noquote() << QStringLiteral("[GraphicsEngine] Data saved: %1%2")
-            .arg(filePath, summary.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(summary));
+            .arg(destination, summary.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(summary));
     }
     else
     {
         qWarning().noquote() << QStringLiteral("[GraphicsEngine] Save failed: %1 (%2)")
-            .arg(filePath, error);
+            .arg(destination, error);
     }
     emit saveFinished(jobId, filePath, success, error);
     if (!self)
@@ -3573,11 +3589,11 @@ void GraphicsEngine::handleSaveFinished(
     }
     if (success)
     {
-        m_saveStatusCard->showSaved(filePath, summary);
+        m_saveStatusCard->showSaved(destination, summary);
     }
     else
     {
-        m_saveStatusCard->showFailed(filePath, error);
+        m_saveStatusCard->showFailed(destination, error);
     }
 }
 

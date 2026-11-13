@@ -1,9 +1,11 @@
 #include "engine/chrome/GraphicsSaveStatusCard.h"
 
+#include <QEasingCurve>
 #include <QFileInfo>
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPropertyAnimation>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QShowEvent>
@@ -128,6 +130,17 @@ GraphicsSaveStatusCard::GraphicsSaveStatusCard(QWidget* anchor)
     m_progress->setFixedHeight(8);
     m_progress->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_progress->hide();
+    // The engine owns this module and cannot use the host's Chrome progress
+    // widget, so the card animates its own fill instead of showing a full bar.
+    m_progressFill = new QFrame(m_progress);
+    m_progressFill->setObjectName(QStringLiteral("GraphicsSaveStatusProgressFill"));
+    m_progressFill->setAttribute(Qt::WA_StyledBackground, true);
+    m_progressFill->setFixedHeight(8);
+    m_progressFill->move(0, 0);
+    m_progressAnimation = new QPropertyAnimation(m_progressFill, "pos", this);
+    m_progressAnimation->setDuration(1100);
+    m_progressAnimation->setLoopCount(-1);
+    m_progressAnimation->setEasingCurve(QEasingCurve::InOutSine);
     layout->addWidget(m_progress);
 
     m_dismissButton = new QPushButton(tr("Dismiss"), this);
@@ -174,6 +187,7 @@ void GraphicsSaveStatusCard::showSaving(const QString& filePath)
     setPath(filePath);
     show();
     adjustSize();
+    startProgressAnimation();
     reposition();
     raise();
 }
@@ -191,6 +205,7 @@ void GraphicsSaveStatusCard::showRefusal()
     m_progress->show();
     show();
     adjustSize();
+    startProgressAnimation();
     reposition();
     raise();
 }
@@ -200,6 +215,7 @@ void GraphicsSaveStatusCard::showSaved(const QString& filePath, const QString& s
     m_noticeTimer->stop();
     m_notice->hide();
     m_progress->hide();
+    stopProgressAnimation();
     m_dismissButton->hide();
     setState(QStringLiteral("saved"));
     m_title->setText(saveTitle(m_state));
@@ -221,6 +237,7 @@ void GraphicsSaveStatusCard::showFailed(const QString& filePath, const QString& 
     m_dismissTimer->stop();
     m_notice->hide();
     m_progress->hide();
+    stopProgressAnimation();
     setState(QStringLiteral("failed"));
     m_title->setText(saveTitle(m_state));
     setGlyph(saveGlyph(m_state));
@@ -247,6 +264,7 @@ void GraphicsSaveStatusCard::dismiss()
     m_noticeTimer->stop();
     m_dismissTimer->stop();
     m_notice->hide();
+    stopProgressAnimation();
     setState({});
     hide();
 }
@@ -309,4 +327,26 @@ void GraphicsSaveStatusCard::reposition()
     if (!m_anchor) return;
     move(qMax(kAnchorMargin, m_anchor->width() - width() - kAnchorMargin), kAnchorMargin);
     raise();
+}
+
+void GraphicsSaveStatusCard::startProgressAnimation()
+{
+    const int trackWidth = m_progress->width();
+    if (trackWidth <= 0)
+    {
+        m_progressAnimation->stop();
+        return;
+    }
+    const int fillWidth = qMax(48, trackWidth / 3);
+    m_progressFill->resize(fillWidth, qMax(1, m_progress->height()));
+    m_progressAnimation->stop();
+    m_progressAnimation->setStartValue(QPoint(0, 0));
+    m_progressAnimation->setEndValue(QPoint(qMax(0, trackWidth - fillWidth), 0));
+    m_progressAnimation->start();
+}
+
+void GraphicsSaveStatusCard::stopProgressAnimation()
+{
+    m_progressAnimation->stop();
+    m_progressFill->move(0, 0);
 }

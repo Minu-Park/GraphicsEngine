@@ -761,6 +761,7 @@ private:
     std::optional<InitialView3D> m_surfaceInitialView;
     std::optional<InitialView3D> m_pointCloudInitialView;
     QString m_saveResultSummary;
+    QString m_saveDestination;
     std::size_t m_surfaceMeshPointCount = 0;
     std::size_t m_surfaceMeshTriangleCount = 0;
 

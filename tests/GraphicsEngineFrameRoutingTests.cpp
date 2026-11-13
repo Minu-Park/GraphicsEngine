@@ -709,6 +709,89 @@ private slots:
         QVERIFY(!engine.m_saveCoordinator->isBusy());
     }
 
+    void saveFormatValidationFailureStillNamesDestination()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(64, 48));
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        // The image action rejects a scene extension before the coordinator can
+        // publish a path, so the failed card must fall back to the destination
+        // chosen in the dialog.
+        const QString path = directory.filePath(QStringLiteral("unsupported.gfd"));
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({
+            [](QWidget*, const QString&, const QString&) {},
+            [](QWidget*, const QString&, const QString&) {}});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
+        engine.saveCurrentImage();
+        QVERIFY(waitForSave(saveFinished));
+        QCOMPARE(saveFinished.size(), 1);
+        QCOMPARE(saveFinished.constFirst().at(2).toBool(), false);
+        QCOMPARE(engine.m_saveStatusCard->stateName(), QStringLiteral("failed"));
+
+        auto* directoryLabel = engine.m_saveStatusCard->findChild<QLabel*>(
+            QStringLiteral("SaveStatusDirectory"));
+        auto* fileLabel = engine.m_saveStatusCard->findChild<QLabel*>(
+            QStringLiteral("SaveStatusFile"));
+        QVERIFY(directoryLabel && fileLabel);
+        QVERIFY(!directoryLabel->isHidden());
+        QVERIFY(!fileLabel->isHidden());
+        QCOMPARE(directoryLabel->toolTip(), path);
+        QCOMPARE(fileLabel->toolTip(), path);
+        QVERIFY(!directoryLabel->text().isEmpty());
+        QCOMPARE(fileLabel->text(), QStringLiteral("unsupported.gfd"));
+    }
+
+    void saveSceneSummaryOmitsImageMegapixels()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(1024, 1024));
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        const QString path = directory.filePath(QStringLiteral("scene.gfd"));
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("GraphicsFrame (*.gfd)");
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({
+            [](QWidget*, const QString&, const QString&) {},
+            [](QWidget*, const QString&, const QString&) {}});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
+        engine.saveCurrentData();
+        QVERIFY(waitForSave(saveFinished));
+        QCOMPARE(saveFinished.constFirst().at(2).toBool(), true);
+        // The .gfd writes the frame, not the 1024x1024 image source, so the
+        // result summary must not report the source megapixels.
+        auto* detail = engine.m_saveStatusCard->findChild<QLabel*>(
+            QStringLiteral("SaveStatusDetail"));
+        QVERIFY(detail);
+        QCOMPARE(detail->text(), QStringLiteral("GFD"));
+    }
+
     void activeSaveKeepsRequestedFrameAcrossSceneChanges_data()
     {
         QTest::addColumn<bool>("replace");
