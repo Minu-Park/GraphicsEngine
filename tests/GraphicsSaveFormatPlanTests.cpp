@@ -9,6 +9,10 @@
 #include <QtTest/QtTest>
 #include <algorithm>
 
+#ifndef Q_OS_WIN
+#include <unistd.h>
+#endif
+
 class GraphicsSaveFormatPlanTests final : public QObject
 {
     Q_OBJECT
@@ -22,6 +26,8 @@ private slots:
     void imageDestinationFollowsSelection();
     void sceneWritersPreserveFrameScope_data();
     void sceneWritersPreserveFrameScope();
+    void sceneWriterFailurePreservesExistingFile_data();
+    void sceneWriterFailurePreservesExistingFile();
     void rejectsUnofferedFormatsWithoutReplacingFiles();
 };
 
@@ -186,6 +192,56 @@ void GraphicsSaveFormatPlanTests::sceneWritersPreserveFrameScope()
         QCOMPARE(loaded.frame.pointClouds.front().payload.xyz.size(), std::size_t(12));
         QCOMPARE(loaded.frame.pointClouds.front().payload.xyz[2], 10.F);
     }
+}
+
+void GraphicsSaveFormatPlanTests::sceneWriterFailurePreservesExistingFile_data()
+{
+    QTest::addColumn<QString>("extension");
+    for (const QString& extension : {"gfd", "ply", "vtp", "vts", "vti"})
+        QTest::newRow(qPrintable(extension)) << extension;
+}
+
+void GraphicsSaveFormatPlanTests::sceneWriterFailurePreservesExistingFile()
+{
+#ifdef Q_OS_WIN
+    QSKIP("Directory write permissions are not enforced through QFile::setPermissions on Windows.");
+#else
+    if (::geteuid() == 0)
+    {
+        QSKIP("Root bypasses directory write permissions.");
+    }
+    QFETCH(QString, extension);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("existing.") + extension);
+    QFile existing(path);
+    QVERIFY(existing.open(QIODevice::WriteOnly));
+    QCOMPARE(existing.write("original"), qint64(8));
+    existing.close();
+
+    GraphicsFrame frame;
+    RangeFrame range;
+    range.width = range.height = 2;
+    range.zValues = {1.F, 2.F, 3.F, 4.F};
+    frame.ranges.push_back({{"range"}, range, {}});
+    GraphicsSaveFormatPlan::Offer offer;
+    offer.hasGraphicsFrame = offer.hasPly = offer.hasVtp = offer.hasVts = offer.hasVti = true;
+
+    const QFileDevice::Permissions directoryPermissions = QFile::permissions(directory.path());
+    QVERIFY(QFile::setPermissions(directory.path(),
+        QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    const auto result = GraphicsSaveFormatPlan::save(
+        GraphicsDisplayMode::PointCloud3D, offer, frame, frame, {},
+        path, QStringLiteral("All Files (*)"));
+    QVERIFY(QFile::setPermissions(directory.path(), directoryPermissions));
+
+    QVERIFY(!result.success);
+    QVERIFY(!result.error.isEmpty());
+    QVERIFY(existing.open(QIODevice::ReadOnly));
+    QCOMPARE(existing.readAll(), QByteArray("original"));
+    QCOMPARE(QDir(directory.path()).entryList(QDir::Files),
+             QStringList{QStringLiteral("existing.") + extension});
+#endif
 }
 
 void GraphicsSaveFormatPlanTests::rejectsUnofferedFormatsWithoutReplacingFiles()
