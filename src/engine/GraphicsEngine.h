@@ -53,6 +53,7 @@ class QStackedLayout;
 class QSplitter;
 class QVBoxLayout;
 class GraphicsEngineChrome;
+class GraphicsSaveStatusCard;
 class GraphicsSaveCoordinator;
 class AnalysisPanelManager;
 class GraphicsSettingsPanel;
@@ -759,14 +760,17 @@ private:
     std::optional<InitialView3D> m_rangeInitialView;
     std::optional<InitialView3D> m_surfaceInitialView;
     std::optional<InitialView3D> m_pointCloudInitialView;
+    QString m_saveResultSummary;
     std::size_t m_surfaceMeshPointCount = 0;
     std::size_t m_surfaceMeshTriangleCount = 0;
 
     QVBoxLayout* m_rootLayout = nullptr;
     QStackedLayout* m_stackedLayout = nullptr;
+    QWidget* m_backendHost = nullptr;
     QSplitter* m_contentSplitter = nullptr;
     QSplitter* m_viewSplitter = nullptr;
     GraphicsEngineChrome* m_chrome = nullptr;
+    GraphicsSaveStatusCard* m_saveStatusCard = nullptr;
     MultiSourceImageBackend* m_imageBackend = nullptr;
     VtkViewBackend* m_vtkBackend = nullptr;
     AnalysisPanelManager* m_analysisPanelManager = nullptr;

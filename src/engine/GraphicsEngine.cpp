@@ -6,6 +6,7 @@
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/VtkViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
+#include "engine/chrome/GraphicsSaveStatusCard.h"
 #include "engine/color/ColorLayerCatalog.h"
 #include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisSourceResolver.h"
@@ -75,6 +76,26 @@ void logGraphicsDiagnostic(const QString& event, const QJsonObject& fields) {
 
 namespace
 {
+/** @brief Result summary shown beside the saved destination; empty when no size is known. */
+QString saveResultSummary(const GraphicsSaveSnapshot& snapshot, const QString& filePath)
+{
+    const QString format = QFileInfo(filePath).suffix().toUpper();
+    if (format.isEmpty())
+    {
+        return {};
+    }
+    const QSize size = snapshot.image.size();
+    if (!size.isValid() || size.isEmpty())
+    {
+        return format;
+    }
+    const double megapixels = double(size.width()) * double(size.height()) / 1000000.0;
+    if (megapixels < 1.0)
+    {
+        return format;
+    }
+    return QStringLiteral("%1 · %2 MP").arg(format).arg(static_cast<qint64>(std::llround(megapixels)));
+}
 /** @brief Applies an explicit renderer color edit to the existing global display authority. */
 GraphicsDisplayOptions displayWithMapping(GraphicsDisplayOptions display, const ColorMappingSettings& mapping)
 {
@@ -232,13 +253,14 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     m_stackedLayout->addWidget(m_imageBackend);
     m_stackedLayout->addWidget(m_vtkBackend);
 
-    auto* backendHost = new QWidget(this);
-    backendHost->setLayout(m_stackedLayout);
+    m_backendHost = new QWidget(this);
+    m_backendHost->setLayout(m_stackedLayout);
+    m_saveStatusCard = new GraphicsSaveStatusCard(m_backendHost);
     // Chrome widgets are composed outside the backends so 2D/3D view modules
     // stay focused on payload rendering and interaction only.
     m_viewSplitter = new QSplitter(Qt::Vertical, this);
     m_viewSplitter->setObjectName(QStringLiteral("GraphicsEngineViewSplitter"));
-    m_viewSplitter->addWidget(backendHost);
+    m_viewSplitter->addWidget(m_backendHost);
     m_viewSplitter->addWidget(m_analysisPanelManager->widget());
     m_viewSplitter->setStretchFactor(0, 1);
     m_viewSplitter->setStretchFactor(1, 0);
@@ -3425,10 +3447,7 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
     // this check and submit() is still rejected by the coordinator below.
     if (m_saveCoordinator->isBusy())
     {
-        GraphicsEngineMessageBox::information(
-            this,
-            tr("Save in Progress"),
-            tr("Another save is already running. Wait for it to finish before saving again."));
+        m_saveStatusCard->showRefusal();
         return;
     }
 
@@ -3499,6 +3518,7 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
         return;
     }
     saveProfile.setDestination(selectedPath);
+    const QString resultSummary = saveResultSummary(snapshot, selectedPath);
 
     GraphicsSaveFormatPlan::Request request;
     request.plan = std::move(prepared);
@@ -3516,27 +3536,36 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
         // A save is not a long task: the viewer stays interactive, and the
         // snapshot is immutable, so clearing or replacing the frame from here
         // on does not change what the worker writes.
+        m_saveResultSummary = resultSummary;
+        m_saveStatusCard->showSaving(selectedPath);
         emit saveStarted(submission.jobId, selectedPath);
         return;
     }
     if (submission.status == GraphicsSaveCoordinator::SubmitStatus::Busy)
     {
-        GraphicsEngineMessageBox::information(
-            this,
-            tr("Save in Progress"),
-            tr("Another save is already running. Wait for it to finish before saving again."));
+        m_saveStatusCard->showRefusal();
     }
 }
 
 void GraphicsEngine::handleSaveFinished(
     const quint64 jobId, const QString& filePath, const bool success, const QString& error)
 {
-    // Report the result before presenting it: the host presenter may be modal,
-    // and consumers must not wait for the user to dismiss a message. Either the
-    // signal or the presenter's nested event loop may close this viewer, so the
-    // engine is not used after the message.
+    // Report the result before presenting it. A saveFinished consumer may close
+    // this viewer, so the engine is not used after the signal.
     const QPointer<GraphicsEngine> self(this);
     refreshStatusBar();
+    const QString summary = m_saveResultSummary;
+    m_saveResultSummary.clear();
+    if (success)
+    {
+        qInfo().noquote() << QStringLiteral("[GraphicsEngine] Data saved: %1%2")
+            .arg(filePath, summary.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(summary));
+    }
+    else
+    {
+        qWarning().noquote() << QStringLiteral("[GraphicsEngine] Save failed: %1 (%2)")
+            .arg(filePath, error);
+    }
     emit saveFinished(jobId, filePath, success, error);
     if (!self)
     {
@@ -3544,17 +3573,11 @@ void GraphicsEngine::handleSaveFinished(
     }
     if (success)
     {
-        GraphicsEngineMessageBox::information(
-            this,
-            tr("Data Saved"),
-            tr("The data was saved to:\n%1").arg(filePath));
+        m_saveStatusCard->showSaved(filePath, summary);
     }
     else
     {
-        GraphicsEngineMessageBox::critical(
-            this,
-            tr("Save Failed"),
-            tr("Failed to save the data.\n%1").arg(error));
+        m_saveStatusCard->showFailed(filePath, error);
     }
 }
 

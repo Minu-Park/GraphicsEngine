@@ -19,6 +19,7 @@
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
+#include "engine/chrome/GraphicsSaveStatusCard.h"
 #include "engine/settings/GraphicsSettingsPanel.h"
 #include "graphics/image/ImageViewWidget.h"
 #include "graphics/plot/PlotViewWidget.h"
@@ -560,8 +561,7 @@ private slots:
 
         QString path = directory.filePath(QStringLiteral("first.png"));
         const QString busyPath = directory.filePath(QStringLiteral("busy.png"));
-        QString failure;
-        QString informationTitle;
+        int messageCount = 0;
         int dialogCount = 0;
         GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
                                                        const QString&, QString* selected) {
@@ -570,8 +570,8 @@ private slots:
             return path;
         }});
         GraphicsEngineMessageBox::setPresenter({
-            [&](QWidget*, const QString& title, const QString&) { informationTitle = title; },
-            [&](QWidget*, const QString&, const QString& message) { failure = message; }});
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; },
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; }});
         const auto reset = qScopeGuard([] {
             GraphicsEngineFileDialog::setPresenter({});
             GraphicsEngineMessageBox::setPresenter({});
@@ -580,19 +580,25 @@ private slots:
         QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
         engine.saveCurrentData();
         QVERIFY(engine.m_saveCoordinator->isBusy());
+        QVERIFY(!engine.m_saveStatusCard->isHidden());
+        QCOMPARE(engine.m_saveStatusCard->stateName(), QStringLiteral("saving"));
 
         // The first completion has not been delivered, so a second request is
-        // rejected before the dialog and without starting another writer.
+        // rejected inline before the dialog and without starting another writer.
         path = busyPath;
-        informationTitle.clear();
         dialogCount = 0;
         engine.saveCurrentData();
-        QCOMPARE(informationTitle, QStringLiteral("Save in Progress"));
+        QCOMPARE(engine.m_saveStatusCard->stateName(), QStringLiteral("refused"));
+        auto* notice = engine.m_saveStatusCard->findChild<QLabel*>(QStringLiteral("SaveStatusNotice"));
+        QVERIFY(notice);
+        QVERIFY(!notice->isHidden());
+        QCOMPARE(notice->text(), QStringLiteral("Another save is already running."));
         QCOMPARE(dialogCount, 0);
         QVERIFY(!QFile::exists(busyPath));
 
         QVERIFY(waitForSave(saveFinished));
-        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QCOMPARE(messageCount, 0);
+        QCOMPARE(engine.m_saveStatusCard->stateName(), QStringLiteral("saved"));
         QVERIFY(QFile::exists(directory.filePath(QStringLiteral("first.png"))));
         QVERIFY(!QFile::exists(busyPath));
         QVERIFY(!engine.m_saveCoordinator->isBusy());
@@ -666,16 +672,15 @@ private slots:
         engine.setFrame(std::move(frame));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
 
-        int informationCount = 0;
-        int criticalCount = 0;
+        int messageCount = 0;
         GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
                                                        const QString&, QString* selected) {
             if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
             return blocker + QStringLiteral("/failed.png");
         }});
         GraphicsEngineMessageBox::setPresenter({
-            [&](QWidget*, const QString&, const QString&) { ++informationCount; },
-            [&](QWidget*, const QString&, const QString&) { ++criticalCount; }});
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; },
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; }});
         const auto reset = qScopeGuard([] {
             GraphicsEngineFileDialog::setPresenter({});
             GraphicsEngineMessageBox::setPresenter({});
@@ -686,9 +691,21 @@ private slots:
         QVERIFY(waitForSave(saveFinished));
         QCOMPARE(saveFinished.size(), 1);
         QCOMPARE(saveFinished.constFirst().at(2).toBool(), false);
-        QVERIFY(!saveFinished.constFirst().at(3).toString().isEmpty());
-        QCOMPARE(criticalCount, 1);
-        QCOMPARE(informationCount, 0);
+        const QString error = saveFinished.constFirst().at(3).toString();
+        QVERIFY(!error.isEmpty());
+        // The failure stays in the non-modal card and names the unchanged file.
+        QCOMPARE(messageCount, 0);
+        QCOMPARE(engine.m_saveStatusCard->stateName(), QStringLiteral("failed"));
+        auto* detail = engine.m_saveStatusCard->findChild<QLabel*>(QStringLiteral("SaveStatusDetail"));
+        QVERIFY(detail);
+        QVERIFY2(detail->text().contains(error), qPrintable(detail->text()));
+        QVERIFY(detail->text().endsWith(QStringLiteral("The existing file was not changed.")));
+        auto* dismiss = engine.m_saveStatusCard->findChild<QPushButton*>(QStringLiteral("SaveStatusDismiss"));
+        QVERIFY(dismiss);
+        QVERIFY(!dismiss->isHidden());
+        dismiss->click();
+        QVERIFY(engine.m_saveStatusCard->stateName().isEmpty());
+        QVERIFY(engine.m_saveStatusCard->isHidden());
         QVERIFY(!engine.m_saveCoordinator->isBusy());
     }
 
@@ -833,7 +850,7 @@ private slots:
         QCOMPARE(messageCount, 0);
     }
 
-    void saveFinishedPrecedesResultMessage()
+    void saveFinishedPrecedesSavedCard()
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -845,29 +862,72 @@ private slots:
 
         const QString path = directory.filePath(QStringLiteral("ordered.png"));
         QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
-        int completionsAtMessage = -1;
+        QString stateAtCompletion;
+        connect(&engine, &GraphicsEngine::saveFinished, this, [&]() {
+            stateAtCompletion = engine.m_saveStatusCard->stateName();
+        });
         GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
                                                        const QString&, QString* selected) {
             if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
             return path;
         }});
-        // A modal host presenter blocks here until the user dismisses it; the
-        // completion must already have been reported.
-        GraphicsEngineMessageBox::setPresenter({
-            [&](QWidget*, const QString&, const QString&) { completionsAtMessage = saveFinished.size(); },
-            [&](QWidget*, const QString&, const QString&) { completionsAtMessage = saveFinished.size(); }});
-        const auto reset = qScopeGuard([] {
-            GraphicsEngineFileDialog::setPresenter({});
-            GraphicsEngineMessageBox::setPresenter({});
-        });
+        const auto reset = qScopeGuard([] { GraphicsEngineFileDialog::setPresenter({}); });
 
         engine.saveCurrentData();
         QVERIFY(waitForSave(saveFinished));
-        QTRY_COMPARE(completionsAtMessage, 1);
+        // The completion is observable before the card switches from saving to saved.
+        QCOMPARE(stateAtCompletion, QStringLiteral("saving"));
+        QCOMPARE(engine.m_saveStatusCard->stateName(), QStringLiteral("saved"));
         QCOMPARE(saveFinished.size(), 1);
     }
 
-    void closingViewerOnSaveFinishedSkipsResultMessage()
+    void saveStatusCardElidesLongDestinationAndExposesFullPath()
+    {
+        QWidget anchor;
+        anchor.resize(640, 480);
+        anchor.show();
+        GraphicsSaveStatusCard card(&anchor);
+        const QString path = QStringLiteral(
+            "/inspection/2026-11-13/session-004/captured/line-a/station-04/"
+            "frame-000127mp-bayer-with-a-very-long-name.png");
+        card.showSaving(path);
+        QCoreApplication::sendPostedEvents();
+        QCOMPARE(card.stateName(), QStringLiteral("saving"));
+        auto* directory = card.findChild<QLabel*>(QStringLiteral("SaveStatusDirectory"));
+        auto* fileName = card.findChild<QLabel*>(QStringLiteral("SaveStatusFile"));
+        auto* progress = card.findChild<QFrame*>(QStringLiteral("GraphicsSaveStatusProgress"));
+        auto* notice = card.findChild<QLabel*>(QStringLiteral("SaveStatusNotice"));
+        QVERIFY(directory && fileName && progress && notice);
+        QVERIFY(!progress->isHidden());
+        QVERIFY(notice->isHidden());
+        QTRY_VERIFY2(directory->text().contains(QChar(0x2026)),
+                     qPrintable(QStringLiteral("width=%1 text=%2")
+                                    .arg(directory->width()).arg(directory->text())));
+        QCOMPARE(directory->toolTip(), path);
+        QCOMPARE(fileName->toolTip(), path);
+        QVERIFY(fileName->text() == QStringLiteral("frame-000127mp-bayer-with-a-very-long-name.png")
+                || fileName->text().contains(QChar(0x2026)));
+    }
+
+    void saveStatusCardDismissesSavedResultAutomatically()
+    {
+        QWidget anchor;
+        anchor.resize(640, 480);
+        anchor.show();
+        GraphicsSaveStatusCard card(&anchor);
+        card.showSaved(QStringLiteral("/tmp/result.png"), QStringLiteral("PNG · 12 MP"));
+        QCOMPARE(card.stateName(), QStringLiteral("saved"));
+        auto* detail = card.findChild<QLabel*>(QStringLiteral("SaveStatusDetail"));
+        QVERIFY(detail);
+        QCOMPARE(detail->text(), QStringLiteral("PNG · 12 MP"));
+        auto* dismiss = card.findChild<QPushButton*>(QStringLiteral("SaveStatusDismiss"));
+        QVERIFY(dismiss);
+        QVERIFY(dismiss->isHidden());
+        QTRY_VERIFY_WITH_TIMEOUT(card.isHidden(), 8000);
+        QVERIFY(card.stateName().isEmpty());
+    }
+
+    void closingViewerOnSaveFinishedSkipsResultCard()
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -910,7 +970,7 @@ private slots:
         QTest::qWait(50);
         QVERIFY(reportedSuccess);
         QVERIFY(QFile::exists(path));
-        // No message is presented for a viewer that no longer exists.
+        // No modal is presented and the destroyed card is never touched.
         QCOMPARE(messageCount, 0);
     }
 
