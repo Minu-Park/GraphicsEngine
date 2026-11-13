@@ -587,11 +587,6 @@ void MultiSourceImageBackend::setDisplayOptions(const GraphicsDisplayOptions& op
     }
 }
 
-void MultiSourceImageBackend::saveCurrentImage(QWidget* dialogParent) const
-{
-    activeBackend()->saveCurrentImage(dialogParent);
-}
-
 GraphicsSaveImageSource MultiSourceImageBackend::saveImageSource() const
 {
     return activeBackend()->saveImageSource();

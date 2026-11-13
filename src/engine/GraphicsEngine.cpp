@@ -31,6 +31,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QPointer>
 #include <QDebug>
 #include <QLoggingCategory>
 #include <QJsonDocument>
@@ -285,26 +286,8 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
 
     connect(m_chrome, &GraphicsEngineChrome::openFileRequested, this, &GraphicsEngine::openFileFromDialog);
     connect(m_chrome, &GraphicsEngineChrome::saveImageRequested, this, &GraphicsEngine::saveCurrentData);
-    connect(m_saveCoordinator.get(), &GraphicsSaveCoordinator::finished, this,
-            [this](const quint64, const QString& filePath, const bool success, const QString& error)
-    {
-        endLongTask();
-        if (success)
-        {
-            GraphicsEngineMessageBox::information(
-                this,
-                tr("Data Saved"),
-                tr("The data was saved to:\n%1").arg(filePath));
-        }
-        else
-        {
-            GraphicsEngineMessageBox::critical(
-                this,
-                tr("Save Failed"),
-                tr("Failed to save the data.\n%1").arg(error));
-        }
-        refreshStatusBar();
-    });
+    connect(m_saveCoordinator.get(), &GraphicsSaveCoordinator::finished,
+            this, &GraphicsEngine::handleSaveFinished);
     connect(m_chrome, &GraphicsEngineChrome::displayModeRequested, this, &GraphicsEngine::setDisplayMode);
     connect(m_chrome, &GraphicsEngineChrome::colorViewRequested, this, &GraphicsEngine::setColorView);
     connect(m_chrome, &GraphicsEngineChrome::rangeChannelRequested, this, &GraphicsEngine::setActiveChannel);
@@ -621,6 +604,11 @@ GraphicsEngine::~GraphicsEngine()
     // bounded by the time each call needs to observe shutdown and return.
     beginPresentationShutdown();
     cancelDerivedBuild();
+
+    // An accepted save always completes: reject new submissions and wait for
+    // the worker before the rest of the teardown, so the published file is
+    // whole and no completion reaches a partly destroyed engine.
+    m_saveCoordinator->shutdown();
 
     // The ingress mutex and condition variable are members; they must outlive
     // every worker call that entered before destruction began.
@@ -3420,6 +3408,16 @@ GraphicsSaveSnapshot GraphicsEngine::saveSnapshotForSave() const
 
 void GraphicsEngine::saveCurrentData()
 {
+    saveFromDialog(false);
+}
+
+void GraphicsEngine::saveCurrentImage()
+{
+    saveFromDialog(true);
+}
+
+void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
+{
     // Do not capture a snapshot or open the Save dialog just to discover that
     // the single coordinator slot is occupied. A reentrant submission between
     // this check and submit() is still rejected by the coordinator below.
@@ -3432,15 +3430,24 @@ void GraphicsEngine::saveCurrentData()
         return;
     }
 
-    GraphicsSaveProfiler::Session saveProfile(QStringLiteral("GraphicsEngine::saveCurrentData"));
+    GraphicsSaveProfiler::Session saveProfile(currentImageOnly
+        ? QStringLiteral("GraphicsEngine::saveCurrentImage")
+        : QStringLiteral("GraphicsEngine::saveCurrentData"));
     GraphicsSaveSnapshot snapshot;
+    if (!currentImageOnly)
     {
         GraphicsSaveProfiler::StageTimer stage("snapshot.frame");
         snapshot = saveSnapshotForSave();
     }
     {
         GraphicsSaveProfiler::StageTimer stage("snapshot.image");
-        if (m_displayMode == GraphicsDisplayMode::Surface3D
+        if (currentImageOnly)
+        {
+            // The numeric image action exports only the active 2D source and
+            // never falls back to a viewport capture.
+            snapshot.image = m_imageBackend->saveImageSource();
+        }
+        else if (m_displayMode == GraphicsDisplayMode::Surface3D
             || m_displayMode == GraphicsDisplayMode::PointCloud3D)
         {
             snapshot.image.kind = GraphicsSaveImageKind::CapturedImage;
@@ -3464,8 +3471,11 @@ void GraphicsEngine::saveCurrentData()
     GraphicsSaveFormatPlan::Prepared prepared;
     {
         GraphicsSaveProfiler::StageTimer stage("prepare.plan");
-        prepared = GraphicsSaveFormatPlan::prepare(
-            m_displayMode, GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
+        prepared = currentImageOnly
+            ? GraphicsSaveFormatPlan::prepare(
+                  GraphicsDisplayMode::Image2D, GraphicsSaveFormatPlan::Action::CurrentImage, snapshot)
+            : GraphicsSaveFormatPlan::prepare(
+                  m_displayMode, GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
     }
 
     QString selectedFilter;
@@ -3474,7 +3484,7 @@ void GraphicsEngine::saveCurrentData()
         GraphicsSaveProfiler::StageTimer stage("dialog");
         selectedPath = GraphicsEngineFileDialog::saveFileName(
             this,
-            tr("Save data"),
+            currentImageOnly ? tr("Save current image") : tr("Save data"),
             QDir::current().filePath(QStringLiteral("untitled.%1").arg(prepared.defaultExtension)),
             prepared.filters.join(QStringLiteral(";;")),
             &selectedFilter);
@@ -3491,7 +3501,6 @@ void GraphicsEngine::saveCurrentData()
     request.destination = selectedPath;
     request.selectedFilter = selectedFilter;
 
-    beginLongTask(tr("Saving data..."));
     GraphicsSaveCoordinator::Submission submission;
     {
         GraphicsSaveProfiler::StageTimer stage("write.submit");
@@ -3499,11 +3508,12 @@ void GraphicsEngine::saveCurrentData()
     }
     if (submission.status == GraphicsSaveCoordinator::SubmitStatus::Accepted)
     {
-        // The coordinator delivers the result and ends the long task on the
-        // GUI thread, so this call returns before conversion and encoding.
+        // A save is not a long task: the viewer stays interactive, and the
+        // snapshot is immutable, so clearing or replacing the frame from here
+        // on does not change what the worker writes.
+        emit saveStarted(submission.jobId, selectedPath);
         return;
     }
-    endLongTask();
     if (submission.status == GraphicsSaveCoordinator::SubmitStatus::Busy)
     {
         GraphicsEngineMessageBox::information(
@@ -3511,6 +3521,34 @@ void GraphicsEngine::saveCurrentData()
             tr("Save in Progress"),
             tr("Another save is already running. Wait for it to finish before saving again."));
     }
+}
+
+void GraphicsEngine::handleSaveFinished(
+    const quint64 jobId, const QString& filePath, const bool success, const QString& error)
+{
+    // The host presenter may run a nested event loop in which this viewer is
+    // closed, so nothing after the message may assume the engine still exists.
+    const QPointer<GraphicsEngine> self(this);
+    if (success)
+    {
+        GraphicsEngineMessageBox::information(
+            this,
+            tr("Data Saved"),
+            tr("The data was saved to:\n%1").arg(filePath));
+    }
+    else
+    {
+        GraphicsEngineMessageBox::critical(
+            this,
+            tr("Save Failed"),
+            tr("Failed to save the data.\n%1").arg(error));
+    }
+    if (!self)
+    {
+        return;
+    }
+    refreshStatusBar();
+    emit saveFinished(jobId, filePath, success, error);
 }
 
 std::uint64_t GraphicsEngine::advanceMeasurementGeneration(const QString& sourceId)

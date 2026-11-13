@@ -274,7 +274,7 @@ private slots:
         const auto reset = qScopeGuard([] {
             GraphicsEngineFileDialog::setPresenter({}); GraphicsEngineMessageBox::setPresenter({});
         });
-        QSignalSpy saveFinished(&engine, &GraphicsEngine::longTaskFinished);
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
         engine.saveCurrentData();
         QVERIFY(waitForSave(saveFinished));
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
@@ -282,9 +282,9 @@ private slots:
         QCOMPARE(rendered.size(), QSize(4, 1));
         for (int x = 0; x < 4; ++x) QCOMPARE(rendered.pixelColor(x, 0), expected.pixelColor(x, 0));
         path = directory.filePath("native.tif");
-        ImageViewBackend backend;
-        backend.setImage(image); backend.setDisplayOptions(options);
-        backend.saveCurrentImage();
+        saveFinished.clear();
+        engine.saveCurrentImage();
+        QVERIFY(waitForSave(saveFinished));
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
         const auto loaded = GraphicsInputFileLoader::loadFrame(path);
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
@@ -351,7 +351,7 @@ private slots:
             GraphicsEngineMessageBox::setPresenter({});
         });
 
-        QSignalSpy saveFinished(&engine, &GraphicsEngine::longTaskFinished);
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
         engine.saveCurrentData();
         QVERIFY(waitForSave(saveFinished));
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
@@ -361,19 +361,19 @@ private slots:
         QCOMPARE(engineSaved.convertToFormat(QImage::Format_RGB888),
                  expected.convertToFormat(QImage::Format_RGB888));
 
-        ImageViewBackend backend;
-        backend.setImage(image);
-        backend.setDisplayOptions(options);
-        const QImage backendExpected = backend.renderedSourceImage().copy();
-        path = directory.filePath(QStringLiteral("backend.") + extension);
-        backend.saveCurrentImage();
+        // The numeric image action shares the coordinator and writes the same
+        // rendered pixels for a source that is not a wide native scalar.
+        path = directory.filePath(QStringLiteral("image.") + extension);
+        saveFinished.clear();
+        engine.saveCurrentImage();
+        QVERIFY(engine.m_saveCoordinator->isBusy());
+        QVERIFY(waitForSave(saveFinished));
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
-        const QImage backendSaved = GraphicsInputFileLoader::loadImage(path);
-        QVERIFY(!backendSaved.isNull());
-        QCOMPARE(backendSaved.size(), backendExpected.size());
-        QCOMPARE(backendSaved.convertToFormat(QImage::Format_RGB888),
-                 backendExpected.convertToFormat(QImage::Format_RGB888));
-        QCOMPARE(backendExpected, expected);
+        const QImage imageSaved = GraphicsInputFileLoader::loadImage(path);
+        QVERIFY(!imageSaved.isNull());
+        QCOMPARE(imageSaved.size(), expected.size());
+        QCOMPARE(imageSaved.convertToFormat(QImage::Format_RGB888),
+                 expected.convertToFormat(QImage::Format_RGB888));
     }
 
     void gfdSaveKeepsBayerNativePayload()
@@ -400,7 +400,7 @@ private slots:
             GraphicsEngineMessageBox::setPresenter({});
         });
 
-        QSignalSpy saveFinished(&engine, &GraphicsEngine::longTaskFinished);
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
         engine.saveCurrentData();
         QVERIFY(waitForSave(saveFinished));
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
@@ -471,7 +471,7 @@ private slots:
         };
         QVector<GraphicsSaveProfiler::Report> collected;
         QVector<QThread*> collectedThreads;
-        QSignalSpy saveFinished(&engine, &GraphicsEngine::longTaskFinished);
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
         const auto save = [&](const QString& requestedExtension)
         {
             extension = requestedExtension;
@@ -577,7 +577,7 @@ private slots:
             GraphicsEngineMessageBox::setPresenter({});
         });
 
-        QSignalSpy saveFinished(&engine, &GraphicsEngine::longTaskFinished);
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
         engine.saveCurrentData();
         QVERIFY(engine.m_saveCoordinator->isBusy());
 
@@ -596,6 +596,241 @@ private slots:
         QVERIFY(QFile::exists(directory.filePath(QStringLiteral("first.png"))));
         QVERIFY(!QFile::exists(busyPath));
         QVERIFY(!engine.m_saveCoordinator->isBusy());
+    }
+
+    void saveIsNotALongTaskAndCompletesOnce()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(320, 240));
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        const QString path = directory.filePath(QStringLiteral("task.png"));
+        QString failure;
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({[](QWidget*, const QString&, const QString&) {},
+            [&](QWidget*, const QString&, const QString& message) { failure = message; }});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        // Another long task (file load, derived build) overlaps the save. The
+        // save must neither end that task early nor report one of its own.
+        engine.beginLongTask(QStringLiteral("overlapping task"));
+        QSignalSpy longTaskStarted(&engine, &GraphicsEngine::longTaskStarted);
+        QSignalSpy longTaskFinished(&engine, &GraphicsEngine::longTaskFinished);
+        QSignalSpy saveStarted(&engine, &GraphicsEngine::saveStarted);
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
+
+        engine.saveCurrentData();
+        QCOMPARE(saveStarted.size(), 1);
+        QCOMPARE(saveStarted.constFirst().at(1).toString(), path);
+        QCOMPARE(saveFinished.size(), 0);
+
+        QVERIFY(waitForSave(saveFinished));
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        // Let any duplicate completion that was queued behind the first arrive.
+        QTest::qWait(50);
+        QCOMPARE(saveFinished.size(), 1);
+        QCOMPARE(saveFinished.constFirst().at(0), saveStarted.constFirst().at(0));
+        QCOMPARE(saveFinished.constFirst().at(1).toString(), path);
+        QCOMPARE(saveFinished.constFirst().at(2).toBool(), true);
+        QCOMPARE(longTaskStarted.size(), 0);
+        QCOMPARE(longTaskFinished.size(), 0);
+
+        engine.endLongTask();
+        QCOMPARE(longTaskFinished.size(), 1);
+    }
+
+    void saveFailureIsReportedOnce()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString blocker = directory.filePath(QStringLiteral("blocker"));
+        QFile blockerFile(blocker);
+        QVERIFY(blockerFile.open(QIODevice::WriteOnly));
+        QCOMPARE(blockerFile.write("not a directory"), qint64(15));
+        blockerFile.close();
+
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(64, 48));
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        int informationCount = 0;
+        int criticalCount = 0;
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            return blocker + QStringLiteral("/failed.png");
+        }});
+        GraphicsEngineMessageBox::setPresenter({
+            [&](QWidget*, const QString&, const QString&) { ++informationCount; },
+            [&](QWidget*, const QString&, const QString&) { ++criticalCount; }});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
+        engine.saveCurrentData();
+        QVERIFY(waitForSave(saveFinished));
+        QCOMPARE(saveFinished.size(), 1);
+        QCOMPARE(saveFinished.constFirst().at(2).toBool(), false);
+        QVERIFY(!saveFinished.constFirst().at(3).toString().isEmpty());
+        QCOMPARE(criticalCount, 1);
+        QCOMPARE(informationCount, 0);
+        QVERIFY(!engine.m_saveCoordinator->isBusy());
+    }
+
+    void activeSaveKeepsRequestedFrameAcrossSceneChanges_data()
+    {
+        QTest::addColumn<bool>("replace");
+        QTest::newRow("clear") << false;
+        QTest::newRow("replace") << true;
+    }
+
+    void activeSaveKeepsRequestedFrameAcrossSceneChanges()
+    {
+        QFETCH(bool, replace);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const GraphicsImage image = makeBayerRg8(640, 480);
+        GraphicsFrame frame;
+        frame.addImage("bayer", image);
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+        const QImage expected = engine.m_imageBackend->renderedSourceImage().copy();
+        QCOMPARE(expected.size(), QSize(640, 480));
+
+        QString extension = QStringLiteral("png");
+        QString path = directory.filePath(QStringLiteral("requested.png"));
+        QString failure;
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString& filters, QString* selected) {
+            if (selected)
+            {
+                for (const QString& entry : filters.split(QStringLiteral(";;")))
+                {
+                    if (entry.contains(QStringLiteral("*.") + extension))
+                    {
+                        *selected = entry;
+                        break;
+                    }
+                }
+            }
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({[](QWidget*, const QString&, const QString&) {},
+            [&](QWidget*, const QString&, const QString& message) { failure = message; }});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        const auto changeScene = [&]()
+        {
+            if (replace)
+            {
+                QImage other(16, 16, QImage::Format_RGB888);
+                other.fill(Qt::blue);
+                GraphicsFrame next;
+                next.addImage("other", graphicsImageFromQImage(other));
+                engine.setFrame(std::move(next));
+            }
+            else
+            {
+                engine.clearData();
+            }
+        };
+
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
+        engine.saveCurrentData();
+        QVERIFY(engine.m_saveCoordinator->isBusy());
+        changeScene();
+        QVERIFY(waitForSave(saveFinished));
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QCOMPARE(saveFinished.size(), 1);
+        const QImage rendered = GraphicsInputFileLoader::loadImage(path);
+        QCOMPARE(rendered.size(), expected.size());
+        QCOMPARE(rendered.convertToFormat(QImage::Format_RGB888),
+                 expected.convertToFormat(QImage::Format_RGB888));
+
+        // The native container keeps the requested frame the same way.
+        GraphicsFrame again;
+        again.addImage("bayer", image);
+        engine.setFrame(std::move(again));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+        extension = QStringLiteral("gfd");
+        path = directory.filePath(QStringLiteral("requested.gfd"));
+        saveFinished.clear();
+        engine.saveCurrentData();
+        QVERIFY(engine.m_saveCoordinator->isBusy());
+        changeScene();
+        QVERIFY(waitForSave(saveFinished));
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        const auto loaded = GraphicsSceneFileLoader::load(path);
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        QCOMPARE(loaded.frame.images.size(), std::size_t(1));
+        const GraphicsImage& saved = loaded.frame.images.front().payload;
+        QCOMPARE(saved.pixelFormat, GraphicsImagePixelFormat::BayerRG8);
+        QCOMPARE(saved.size, image.size);
+        QCOMPARE(std::memcmp(saved.data(), image.data(), image.size), 0);
+    }
+
+    void destroyingEngineDrainsActiveSaveWithoutCompletion()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        auto engine = std::make_unique<GraphicsEngine>();
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(1280, 960));
+        engine->setFrame(std::move(frame));
+        engine->setDisplayMode(GraphicsDisplayMode::Image2D);
+        const QImage expected = engine->m_imageBackend->renderedSourceImage().copy();
+
+        const QString path = directory.filePath(QStringLiteral("drained.png"));
+        int messageCount = 0;
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; },
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; }});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        int completionCount = 0;
+        connect(engine.get(), &GraphicsEngine::saveFinished, this, [&]() { ++completionCount; });
+        engine->saveCurrentData();
+        QVERIFY(engine->m_saveCoordinator->isBusy());
+
+        // Destruction waits for the accepted save, so the file is complete as
+        // soon as the engine is gone and no completion is presented afterwards.
+        engine.reset();
+        const QImage saved = GraphicsInputFileLoader::loadImage(path);
+        QCOMPARE(saved.size(), expected.size());
+        QCOMPARE(saved.convertToFormat(QImage::Format_RGB888),
+                 expected.convertToFormat(QImage::Format_RGB888));
+        QCOMPARE(QDir(directory.path()).entryList(QDir::Files | QDir::Hidden).size(), 1);
+        QCoreApplication::sendPostedEvents();
+        QTest::qWait(50);
+        QCOMPARE(completionCount, 0);
+        QCOMPARE(messageCount, 0);
     }
 
     void manualRendererOptionsPreserveFirstFramePreference_data()

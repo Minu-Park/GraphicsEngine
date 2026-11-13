@@ -1257,7 +1257,8 @@ struct SaveCase
     int width;
     int height;
     const char* extension;
-    bool backend = false;
+    /** Uses the numeric image action instead of the toolbar Save action. */
+    bool imageAction = false;
 };
 
 void runSaveWorkload(Runner& runner)
@@ -1269,7 +1270,7 @@ void runSaveWorkload(Runner& runner)
         {"large.mono8.4096x4096.tiff.engine", GraphicsImagePixelFormat::Mono8, 4096, 4096, "tiff", false},
         {"127mp.bayerrg8.png.engine", GraphicsImagePixelFormat::BayerRG8,
          kLargeImageWidth, kLargeImageHeight, "png", false},
-        {"127mp.bayerrg8.png.backend", GraphicsImagePixelFormat::BayerRG8,
+        {"127mp.bayerrg8.png.image", GraphicsImagePixelFormat::BayerRG8,
          kLargeImageWidth, kLargeImageHeight, "png", true},
         {"127mp.bayerrg8.tiff.engine", GraphicsImagePixelFormat::BayerRG8,
          kLargeImageWidth, kLargeImageHeight, "tiff", false},
@@ -1277,7 +1278,7 @@ void runSaveWorkload(Runner& runner)
          kLargeImageWidth, kLargeImageHeight, "gfd", false},
         {"wide.mono32float.1024x1024.png.engine", GraphicsImagePixelFormat::Mono32Float,
          1024, 1024, "png", false},
-        {"wide.mono32float.1024x1024.tiff.backend", GraphicsImagePixelFormat::Mono32Float,
+        {"wide.mono32float.1024x1024.tiff.image", GraphicsImagePixelFormat::Mono32Float,
          1024, 1024, "tif", true},
     };
 
@@ -1342,31 +1343,14 @@ void runSaveWorkload(Runner& runner)
         }
         const GraphicsImage source = *cachedImage;
         const GraphicsDisplayOptions options = saveDisplayOptions(saveCase.format);
-        std::optional<GraphicsEngine> engine;
-        std::optional<ImageViewBackend> backend;
-        if (saveCase.backend)
+        GraphicsEngine engine;
         {
-            backend.emplace();
-            backend->resize(1280, 720);
-            backend->show();
-            backend->setImage(source);
-            backend->setDisplayOptions(options);
-            if (!waitForPresentation(*backend, 60000))
-            {
-                runner.fail(QStringLiteral("W9 presentation timeout in %1")
-                                .arg(QString::fromLatin1(saveCase.name)));
-                continue;
-            }
-        }
-        else
-        {
-            engine.emplace();
             GraphicsFrame frame;
             frame.addImage("image", source);
-            engine->setFrame(std::move(frame));
-            engine->setDisplayMode(GraphicsDisplayMode::Image2D);
-            engine->setDisplayOptions(options);
-            if (!waitForEnginePresentation(*engine, 60000))
+            engine.setFrame(std::move(frame));
+            engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+            engine.setDisplayOptions(options);
+            if (!waitForEnginePresentation(engine, 60000))
             {
                 runner.fail(QStringLiteral("W9 presentation timeout in %1")
                                 .arg(QString::fromLatin1(saveCase.name)));
@@ -1390,26 +1374,25 @@ void runSaveWorkload(Runner& runner)
         gAllocationBytes.store(0);
         const double cpuBefore = processCpuMs();
         gCountAllocations.store(true);
-        bool saveCompleted = saveCase.backend;
+        bool saveAccepted = false;
+        bool saveCompleted = false;
         QEventLoop saveLoop;
-        QMetaObject::Connection saveConnection;
+        const QMetaObject::Connection startedConnection = QObject::connect(
+            &engine, &GraphicsEngine::saveStarted, &saveLoop, [&]() { saveAccepted = true; });
+        const QMetaObject::Connection finishedConnection = QObject::connect(
+            &engine, &GraphicsEngine::saveFinished, &saveLoop,
+            [&]() { saveCompleted = true; saveLoop.quit(); });
         QTimer saveTimeout;
-        if (!saveCase.backend)
-        {
-            saveConnection = QObject::connect(
-                &*engine, &GraphicsEngine::longTaskFinished, &saveLoop,
-                [&]() { saveCompleted = true; saveLoop.quit(); });
-            saveTimeout.setSingleShot(true);
-            QObject::connect(&saveTimeout, &QTimer::timeout, &saveLoop, &QEventLoop::quit);
-            saveTimeout.start(120000);
-        }
+        saveTimeout.setSingleShot(true);
+        QObject::connect(&saveTimeout, &QTimer::timeout, &saveLoop, &QEventLoop::quit);
+        saveTimeout.start(120000);
         QElapsedTimer saveTimer;
         saveTimer.start();
-        if (saveCase.backend)
+        if (saveCase.imageAction)
         {
-            backend->saveCurrentImage();
+            engine.saveCurrentImage();
         }
-        else if (auto* chrome = engine->findChild<GraphicsEngineChrome*>())
+        else if (auto* chrome = engine.findChild<GraphicsEngineChrome*>())
         {
             // Use the real toolbar action path instead of the private member.
             chrome->saveImageRequested();
@@ -1418,18 +1401,20 @@ void runSaveWorkload(Runner& runner)
         {
             failure = QStringLiteral("GraphicsEngine chrome was not found.");
         }
-        if (!saveCompleted)
+        if (saveAccepted && !saveCompleted)
         {
             saveLoop.exec();
         }
-        if (!saveCompleted && failure.isEmpty())
+        if (!saveAccepted && failure.isEmpty())
+        {
+            failure = QStringLiteral("W9 save was not accepted");
+        }
+        else if (!saveCompleted && failure.isEmpty())
         {
             failure = QStringLiteral("W9 save completion timeout");
         }
-        if (saveConnection)
-        {
-            QObject::disconnect(saveConnection);
-        }
+        QObject::disconnect(startedConnection);
+        QObject::disconnect(finishedConnection);
         const double saveMs = static_cast<double>(saveTimer.nsecsElapsed()) / 1'000'000.0;
         gCountAllocations.store(false);
         const double cpuMs = processCpuMs() - cpuBefore;
@@ -1477,8 +1462,8 @@ void runSaveWorkload(Runner& runner)
         stage[QStringLiteral("fileBytes")] = static_cast<double>(savedFile.size());
         stage[QStringLiteral("sourceBytes")] = static_cast<double>(source.size);
         stage[QStringLiteral("saved")] = saved;
-        stage[QStringLiteral("entryPoint")] = saveCase.backend
-            ? QStringLiteral("ImageViewBackend::saveCurrentImage")
+        stage[QStringLiteral("entryPoint")] = saveCase.imageAction
+            ? QStringLiteral("GraphicsEngine::saveCurrentImage")
             : QStringLiteral("GraphicsEngine::saveCurrentData");
         stage[QStringLiteral("format")] = QStringLiteral("%1x%2 %3 -> %4")
             .arg(saveCase.width).arg(saveCase.height)
@@ -1523,9 +1508,8 @@ void runSaveWorkload(Runner& runner)
         stage[QStringLiteral("profiles")] = profiles;
         stage[QStringLiteral("note")] = QStringLiteral(
             "Synthetic 127 MP BayerRG8/regular image on the offscreen Qt platform. "
-            "Engine saves submit to GraphicsSaveCoordinator and return while a single "
-            "worker renders, encodes and publishes; the direct ImageViewBackend save "
-            "entry point is still synchronous until the S3 convergence. Profiler "
+            "Both save actions submit to GraphicsSaveCoordinator and return while a "
+            "single worker renders, encodes and publishes. Profiler "
             "sessions are thread-local, so the request (dialog/submit) and worker "
             "(render/encode/write) reports are separate. The heartbeat is a 5 ms GUI "
             "timer spanning submission through completion notification. "

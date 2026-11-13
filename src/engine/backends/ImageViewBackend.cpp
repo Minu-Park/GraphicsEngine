@@ -7,13 +7,8 @@
 
 #include "engine/color/ColorLayerCatalog.h"
 #include "graphics/image/ImageViewWidget.h"
-#include "engine/GraphicsFileDialog.h"
-#include "engine/GraphicsMessageBox.h"
-#include "engine/io/GraphicsSaveFormatPlan.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 
-#include <QDir>
-#include <QFileDialog>
 #include <QSize>
 #include <QThread>
 #include <QTimer>
@@ -621,74 +616,6 @@ void ImageViewBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
     if (options.fitOnUpdate && hasDisplayableImage())
     {
         m_widget->setFitMode(true);
-    }
-}
-
-void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
-{
-    GraphicsSaveProfiler::Session saveProfile(QStringLiteral("ImageViewBackend::saveCurrentImage"));
-    GraphicsSaveSnapshot snapshot;
-    {
-        GraphicsSaveProfiler::StageTimer stage("snapshot.image");
-        snapshot.image = saveImageSource();
-    }
-    if (!snapshot.image.isValid())
-    {
-        return;
-    }
-    GraphicsSaveFormatPlan::Prepared prepared;
-    {
-        GraphicsSaveProfiler::StageTimer stage("prepare.plan");
-        prepared = GraphicsSaveFormatPlan::prepare(
-            GraphicsDisplayMode::Image2D, GraphicsSaveFormatPlan::Action::CurrentImage, snapshot);
-    }
-
-    QWidget* parentWidget = dialogParent != nullptr ? dialogParent : m_widget;
-    QString selectedFilter;
-    QString filePath;
-    {
-        GraphicsSaveProfiler::StageTimer stage("dialog");
-        filePath = GraphicsEngineFileDialog::saveFileName(
-            parentWidget,
-            tr("Save current image"),
-            QDir::current().filePath(
-                QStringLiteral("untitled.%1").arg(prepared.defaultExtension)),
-            prepared.filters.join(QStringLiteral(";;")),
-            &selectedFilter);
-    }
-    if (filePath.isEmpty())
-    {
-        return;
-    }
-    saveProfile.setDestination(filePath);
-
-    GraphicsSaveFormatPlan::Request request;
-    request.plan = std::move(prepared);
-    request.snapshot = std::move(snapshot);
-    request.destination = filePath;
-    request.selectedFilter = selectedFilter;
-    GraphicsFileSaveResult result;
-    {
-        GraphicsSaveProfiler::StageTimer stage("write.dispatch");
-        result = GraphicsSaveFormatPlan::execute(request);
-    }
-    GraphicsSaveProfiler::StageTimer feedbackStage("feedback");
-    if (result.success)
-    {
-        GraphicsEngineMessageBox::information(
-            parentWidget,
-            tr("Image Saved"),
-            tr("The current image was saved to:\n%1").arg(result.filePath));
-    }
-    else
-    {
-        const QString detail = result.error.isEmpty()
-            ? tr("The image writer rejected the image.")
-            : result.error;
-        GraphicsEngineMessageBox::critical(
-            parentWidget,
-            tr("Save Failed"),
-            tr("Failed to save the current image.\n%1").arg(detail));
     }
 }
 

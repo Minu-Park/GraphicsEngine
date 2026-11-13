@@ -103,7 +103,6 @@ public:
     void clearData();
     void resetView(const GraphicsDisplayOptions& options);
     void setDisplayOptions(const GraphicsDisplayOptions& options);
-    void saveCurrentImage(QWidget* dialogParent = nullptr) const;
     [[nodiscard]] GraphicsSaveImageSource saveImageSource() const;
 
     [[nodiscard]] QString statusSummary() const;

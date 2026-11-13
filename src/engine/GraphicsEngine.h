@@ -288,6 +288,18 @@ public:
      */
     void resetView();
 
+    /**
+     * @brief Opens the image Save dialog for the active 2D source.
+     * @details A wide native scalar source is offered only as a TIFF that keeps
+     *          its exact uint32/int32/float32 samples; other sources export the
+     *          full-resolution rendered image with the current color view. Zoom
+     *          and overlays are not exported. The write runs on the same single
+     *          save worker as the toolbar Save action and completes through
+     *          `saveFinished`; a request while another save is active is rejected.
+     * @note GUI thread only. Does nothing when no 2D source is available.
+     */
+    void saveCurrentImage();
+
     /** @brief Returns the active display mode. */
     [[nodiscard]] GraphicsDisplayMode displayMode() const noexcept;
 
@@ -372,6 +384,27 @@ signals:
     void displayModeChanged(GraphicsDisplayMode mode);
     void longTaskStarted(const QString& text);
     void longTaskFinished();
+    /**
+     * @brief Reports that a save request was accepted for background execution.
+     * @details Emitted on the GUI thread after the destination was chosen. The
+     *          save writes the data captured at the request; later frame
+     *          replacement or `clearData()` does not affect it. A save is not a
+     *          long task and emits neither `longTaskStarted` nor `longTaskFinished`.
+     * @param jobId Identifier repeated by the matching `saveFinished`.
+     * @param filePath Destination selected in the dialog.
+     */
+    void saveStarted(quint64 jobId, const QString& filePath);
+    /**
+     * @brief Reports the result of an accepted save on the GUI thread.
+     * @details Emitted once per `saveStarted` while the engine exists.
+     *          Destroying the engine waits for the active save to finish writing
+     *          and emits no completion.
+     * @param jobId Identifier from the matching `saveStarted`.
+     * @param filePath Published file on success.
+     * @param success Whether the file was published.
+     * @param error Writer diagnostic; empty on success.
+     */
+    void saveFinished(quint64 jobId, const QString& filePath, bool success, const QString& error);
 
 protected:
     bool event(QEvent* event) override;
@@ -551,6 +584,10 @@ private:
 
     /** @brief Saves the active scene or view through the save dialog. */
     void saveCurrentData();
+    /** Shared request half of both save actions; ends at coordinator submission. */
+    void saveFromDialog(bool currentImageOnly);
+    /** Presents one coordinator completion and reports it through `saveFinished`. */
+    void handleSaveFinished(quint64 jobId, const QString& filePath, bool success, const QString& error);
     [[nodiscard]] GraphicsSaveSnapshot saveSnapshotForSave() const;
     void showAnalysisFromRequest(AnalysisRequest request);
     void handleAnalysisPresented(AnalysisResultPtr result, QWidget* view);

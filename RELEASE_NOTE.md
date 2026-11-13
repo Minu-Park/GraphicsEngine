@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Route the numeric image save through the same coordinator worker as the toolbar Save. `GraphicsEngine::saveCurrentImage()` replaces the synchronous `ImageViewBackend`/`MultiSourceImageBackend::saveCurrentImage()`, which are removed; the wide native scalar TIFF and rendered image meanings are unchanged.
+- Stop reporting a save as a long task. An accepted save emits `saveStarted` and one `saveFinished` instead of `longTaskStarted`/`longTaskFinished`, so a consumer's long-task presentation no longer covers the viewer during the write and cannot be ended by a save completion.
+- Define the save lifetime: the file holds the data captured at the request across `clearData()` and frame replacement, and destroying the engine waits for the active save without presenting a completion.
 - Run the engine Save request on a single `GraphicsSaveCoordinator` worker after the dialog. Rendered conversion, format encode and staged file publication no longer block the GUI event loop, while a second Save is rejected before the dialog as busy and completion returns to the GUI thread.
 - Keep the accepted save request and its shared source owners on the submitting thread until completion; bound the worker's native conversion team.
 - Open Save from immutable frame/selection owners without converting the full-resolution 2D image before the dialog. GFD saves of the current frame no longer pay that rendered conversion, and rendered image formats convert only after a destination is selected.
