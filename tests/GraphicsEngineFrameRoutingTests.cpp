@@ -792,6 +792,43 @@ private slots:
         QCOMPARE(detail->text(), QStringLiteral("GFD"));
     }
 
+    void saveImageSummaryKeepsSourceMegapixels()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(1024, 1024));
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        const QString path = directory.filePath(QStringLiteral("image.png"));
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({
+            [](QWidget*, const QString&, const QString&) {},
+            [](QWidget*, const QString&, const QString&) {}});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
+        engine.saveCurrentData();
+        QVERIFY(waitForSave(saveFinished));
+        QCOMPARE(saveFinished.constFirst().at(2).toBool(), true);
+        QVERIFY(QFile::exists(path));
+        // The .png writes the rendered 1024x1024 source, so the same image
+        // summary gate must keep its megapixels.
+        auto* detail = engine.m_saveStatusCard->findChild<QLabel*>(
+            QStringLiteral("SaveStatusDetail"));
+        QVERIFY(detail);
+        QCOMPARE(detail->text(), QStringLiteral("PNG · 1 MP"));
+    }
+
     void activeSaveKeepsRequestedFrameAcrossSceneChanges_data()
     {
         QTest::addColumn<bool>("replace");
