@@ -3420,6 +3420,18 @@ GraphicsSaveSnapshot GraphicsEngine::saveSnapshotForSave() const
 
 void GraphicsEngine::saveCurrentData()
 {
+    // Do not capture a snapshot or open the Save dialog just to discover that
+    // the single coordinator slot is occupied. A reentrant submission between
+    // this check and submit() is still rejected by the coordinator below.
+    if (m_saveCoordinator->isBusy())
+    {
+        GraphicsEngineMessageBox::information(
+            this,
+            tr("Save in Progress"),
+            tr("Another save is already running. Wait for it to finish before saving again."));
+        return;
+    }
+
     GraphicsSaveProfiler::Session saveProfile(QStringLiteral("GraphicsEngine::saveCurrentData"));
     GraphicsSaveSnapshot snapshot;
     {

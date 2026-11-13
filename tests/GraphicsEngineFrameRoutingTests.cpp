@@ -562,8 +562,10 @@ private slots:
         const QString busyPath = directory.filePath(QStringLiteral("busy.png"));
         QString failure;
         QString informationTitle;
+        int dialogCount = 0;
         GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
                                                        const QString&, QString* selected) {
+            ++dialogCount;
             if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
             return path;
         }});
@@ -580,11 +582,13 @@ private slots:
         QVERIFY(engine.m_saveCoordinator->isBusy());
 
         // The first completion has not been delivered, so a second request is
-        // rejected without starting another writer.
+        // rejected before the dialog and without starting another writer.
         path = busyPath;
         informationTitle.clear();
+        dialogCount = 0;
         engine.saveCurrentData();
         QCOMPARE(informationTitle, QStringLiteral("Save in Progress"));
+        QCOMPARE(dialogCount, 0);
         QVERIFY(!QFile::exists(busyPath));
 
         QVERIFY(waitForSave(saveFinished));

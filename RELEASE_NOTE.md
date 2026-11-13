@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Run the engine Save request on a single `GraphicsSaveCoordinator` worker after the dialog. Rendered conversion, format encode and staged file publication no longer block the GUI event loop, while a second Save is rejected as busy and completion returns to the GUI thread.
+- Run the engine Save request on a single `GraphicsSaveCoordinator` worker after the dialog. Rendered conversion, format encode and staged file publication no longer block the GUI event loop, while a second Save is rejected before the dialog as busy and completion returns to the GUI thread.
 - Keep the accepted save request and its shared source owners on the submitting thread until completion; bound the worker's native conversion team.
 - Open Save from immutable frame/selection owners without converting the full-resolution 2D image before the dialog. GFD saves of the current frame no longer pay that rendered conversion, and rendered image formats convert only after a destination is selected.
 - Keep the save snapshot on shared frame/resource ownership; only active payload overrides and the chosen geometry format materialize data.
