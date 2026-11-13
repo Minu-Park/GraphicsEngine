@@ -208,6 +208,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/io/VtkPolyDataGeometry.h
     src/engine/io/GraphicsImageFileWriter.cpp
     src/engine/io/GraphicsImageFileWriter.h
+    src/engine/io/GraphicsSaveProfiler.cpp
+    src/engine/io/GraphicsSaveProfiler.h
     src/engine/backends/ImageViewBackend.cpp
     src/engine/backends/ImageViewBackend.h
     src/engine/backends/ImageHoverSampler.cpp

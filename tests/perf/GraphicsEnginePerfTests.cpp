@@ -15,9 +15,14 @@
  */
 
 #include "engine/GraphicsEngine.h"
+#include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsFrame.h"
 #include "engine/GraphicsImage.h"
+#include "engine/GraphicsImageScalar.h"
+#include "engine/GraphicsMessageBox.h"
 #include "engine/GraphicsPresentation.h"
+#include "engine/chrome/GraphicsEngineChrome.h"
+#include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/range/RangeFrameImageConverter.h"
@@ -38,8 +43,10 @@
 #include <QJsonObject>
 #include <QPointer>
 #include <QProcessEnvironment>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSysInfo>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
 
@@ -1135,6 +1142,351 @@ void runLargeImageWorkload(Runner& runner)
 }
 
 // ---------------------------------------------------------------------------
+// W9: synchronous save baseline for issue #428 S0
+// ---------------------------------------------------------------------------
+/**
+ * @brief GUI event-dispatch interval sampler.
+ * @details A synchronous save blocks this timer; the long interval appears in
+ *          `maxMs` and is reported separately as the save wall time.
+ */
+class EventLoopHeartbeat final
+{
+public:
+    EventLoopHeartbeat()
+    {
+        m_timer.setInterval(5);
+        m_timer.setTimerType(Qt::PreciseTimer);
+        QObject::connect(&m_timer, &QTimer::timeout, [this] { recordInterval(); });
+    }
+
+    void start()
+    {
+        m_intervals.clear();
+        m_last.start();
+        m_running = true;
+        m_timer.start();
+    }
+
+    void stop()
+    {
+        m_timer.stop();
+        if (m_running)
+        {
+            recordInterval();
+        }
+        m_running = false;
+    }
+
+    [[nodiscard]] QJsonObject summary() const
+    {
+        std::vector<double> values(m_intervals.cbegin(), m_intervals.cend());
+        QJsonObject result;
+        result[QStringLiteral("samples")] = static_cast<int>(values.size());
+        result[QStringLiteral("p50Ms")] = percentile(values, 0.50);
+        result[QStringLiteral("p95Ms")] = percentile(values, 0.95);
+        result[QStringLiteral("maxMs")] = values.empty()
+            ? 0.0 : *std::max_element(values.cbegin(), values.cend());
+        return result;
+    }
+
+private:
+    void recordInterval()
+    {
+        if (!m_last.isValid())
+        {
+            m_last.start();
+            return;
+        }
+        const qint64 nanoseconds = m_last.nsecsElapsed();
+        m_last.restart();
+        m_intervals.push_back(static_cast<double>(nanoseconds) / 1'000'000.0);
+    }
+
+    QTimer m_timer;
+    QElapsedTimer m_last;
+    QVector<double> m_intervals;
+    bool m_running = false;
+};
+
+std::uint64_t hashFile(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        return 0;
+    }
+    std::uint64_t hash = fnv1a(nullptr, 0);
+    std::array<char, 1U << 20U> buffer{};
+    for (;;)
+    {
+        const qint64 count = file.read(buffer.data(), static_cast<qint64>(buffer.size()));
+        if (count <= 0)
+        {
+            break;
+        }
+        hash = fnv1a(buffer.data(), static_cast<std::size_t>(count), hash);
+    }
+    return hash;
+}
+
+GraphicsDisplayOptions saveDisplayOptions(const GraphicsImagePixelFormat format)
+{
+    GraphicsDisplayOptions options;
+    if (graphicsImageHasWideScalar(format))
+    {
+        options.imageScalarAutoRange = false;
+        options.imageScalarMinimum = -50.0;
+        options.imageScalarMaximum = 50.0;
+    }
+    else
+    {
+        options.imageScalarAutoRange = false;
+        options.imageScalarMinimum = 16.0;
+        options.imageScalarMaximum = 240.0;
+    }
+    return options;
+}
+
+struct SaveCase
+{
+    const char* name;
+    GraphicsImagePixelFormat format;
+    int width;
+    int height;
+    const char* extension;
+    bool backend = false;
+};
+
+void runSaveWorkload(Runner& runner)
+{
+    const QString workload = QStringLiteral("W9.save");
+    const SaveCase cases[] = {
+        {"small.mono8.640x480.png.engine", GraphicsImagePixelFormat::Mono8, 640, 480, "png", false},
+        {"large.mono8.4096x4096.png.engine", GraphicsImagePixelFormat::Mono8, 4096, 4096, "png", false},
+        {"large.mono8.4096x4096.tiff.engine", GraphicsImagePixelFormat::Mono8, 4096, 4096, "tiff", false},
+        {"127mp.bayerrg8.png.engine", GraphicsImagePixelFormat::BayerRG8,
+         kLargeImageWidth, kLargeImageHeight, "png", false},
+        {"127mp.bayerrg8.png.backend", GraphicsImagePixelFormat::BayerRG8,
+         kLargeImageWidth, kLargeImageHeight, "png", true},
+        {"127mp.bayerrg8.tiff.engine", GraphicsImagePixelFormat::BayerRG8,
+         kLargeImageWidth, kLargeImageHeight, "tiff", false},
+        {"127mp.bayerrg8.gfd.engine", GraphicsImagePixelFormat::BayerRG8,
+         kLargeImageWidth, kLargeImageHeight, "gfd", false},
+        {"wide.mono32float.1024x1024.png.engine", GraphicsImagePixelFormat::Mono32Float,
+         1024, 1024, "png", false},
+        {"wide.mono32float.1024x1024.tiff.backend", GraphicsImagePixelFormat::Mono32Float,
+         1024, 1024, "tif", true},
+    };
+
+    QTemporaryDir saveDirectory;
+    if (!saveDirectory.isValid())
+    {
+        runner.fail(QStringLiteral("W9 could not create a temporary save directory"));
+        return;
+    }
+
+    QString savePath;
+    QString saveExtension;
+    QString failure;
+    GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                    const QString& filters, QString* selected) {
+        if (selected)
+        {
+            for (const QString& entry : filters.split(QStringLiteral(";;")))
+            {
+                if (entry.contains(QStringLiteral("*.") + saveExtension))
+                {
+                    *selected = entry;
+                    break;
+                }
+            }
+        }
+        return savePath;
+    }});
+    GraphicsEngineMessageBox::setPresenter({[](QWidget*, const QString&, const QString&) {},
+        [&](QWidget*, const QString&, const QString& message) { failure = message; }});
+    const auto resetPresenters = qScopeGuard([] {
+        GraphicsEngineFileDialog::setPresenter({});
+        GraphicsEngineMessageBox::setPresenter({});
+    });
+
+    std::vector<GraphicsSaveProfiler::Report> reports;
+    GraphicsSaveProfiler::setSink([&reports](const GraphicsSaveProfiler::Report& report)
+    {
+        reports.push_back(report);
+    });
+    const auto resetProfiler = qScopeGuard([] { GraphicsSaveProfiler::setSink({}); });
+
+    std::optional<GraphicsImage> cachedImage;
+    GraphicsImagePixelFormat cachedFormat = GraphicsImagePixelFormat::Unknown;
+    QSize cachedSize;
+    int sequence = 0;
+    for (const SaveCase& saveCase : cases)
+    {
+        if (!runner.selected(workload, QString::fromLatin1(saveCase.name)))
+        {
+            continue;
+        }
+        if (!cachedImage || cachedFormat != saveCase.format
+            || cachedSize != QSize(saveCase.width, saveCase.height))
+        {
+            cachedImage = makeImage(saveCase.format, saveCase.width, saveCase.height,
+                                    17U + static_cast<std::uint64_t>(sequence));
+            cachedFormat = saveCase.format;
+            cachedSize = QSize(saveCase.width, saveCase.height);
+        }
+        const GraphicsImage source = *cachedImage;
+        const GraphicsDisplayOptions options = saveDisplayOptions(saveCase.format);
+        std::optional<GraphicsEngine> engine;
+        std::optional<ImageViewBackend> backend;
+        if (saveCase.backend)
+        {
+            backend.emplace();
+            backend->resize(1280, 720);
+            backend->show();
+            backend->setImage(source);
+            backend->setDisplayOptions(options);
+            if (!waitForPresentation(*backend, 60000))
+            {
+                runner.fail(QStringLiteral("W9 presentation timeout in %1")
+                                .arg(QString::fromLatin1(saveCase.name)));
+                continue;
+            }
+        }
+        else
+        {
+            engine.emplace();
+            GraphicsFrame frame;
+            frame.addImage("image", source);
+            engine->setFrame(std::move(frame));
+            engine->setDisplayMode(GraphicsDisplayMode::Image2D);
+            engine->setDisplayOptions(options);
+            if (!waitForEnginePresentation(*engine, 60000))
+            {
+                runner.fail(QStringLiteral("W9 presentation timeout in %1")
+                                .arg(QString::fromLatin1(saveCase.name)));
+                continue;
+            }
+        }
+
+        saveExtension = QString::fromLatin1(saveCase.extension);
+        savePath = saveDirectory.filePath(QStringLiteral("save-%1.%2")
+            .arg(QString::fromLatin1(saveCase.name), saveExtension));
+        failure.clear();
+        reports.clear();
+        const quint64 peakBefore = peakRssBytes();
+        EventLoopHeartbeat heartbeat;
+        heartbeat.start();
+        pumpEvents(100);
+        gAllocationCount.store(0);
+        gAllocationBytes.store(0);
+        const double cpuBefore = processCpuMs();
+        gCountAllocations.store(true);
+        QElapsedTimer saveTimer;
+        saveTimer.start();
+        if (saveCase.backend)
+        {
+            backend->saveCurrentImage();
+        }
+        else if (auto* chrome = engine->findChild<GraphicsEngineChrome*>())
+        {
+            // Use the real toolbar action path instead of the private member.
+            chrome->saveImageRequested();
+        }
+        else
+        {
+            failure = QStringLiteral("GraphicsEngine chrome was not found.");
+        }
+        const double saveMs = static_cast<double>(saveTimer.nsecsElapsed()) / 1'000'000.0;
+        gCountAllocations.store(false);
+        const double cpuMs = processCpuMs() - cpuBefore;
+        const std::uint64_t allocations = gAllocationCount.load();
+        const std::uint64_t allocatedBytes = gAllocationBytes.load();
+        pumpEvents(100);
+        heartbeat.stop();
+
+        const QFileInfo savedFile(savePath);
+        const bool saved = failure.isEmpty() && savedFile.exists() && savedFile.size() > 0;
+        if (!saved)
+        {
+            runner.fail(QStringLiteral("W9 save failed in %1: %2")
+                .arg(QString::fromLatin1(saveCase.name),
+                     failure.isEmpty() ? QStringLiteral("file missing or empty") : failure));
+        }
+
+        QJsonObject transitions;
+        transitions[QStringLiteral("iterations")] = 1;
+        transitions[QStringLiteral("p50Ms")] = saveMs;
+        transitions[QStringLiteral("p95Ms")] = saveMs;
+        transitions[QStringLiteral("p99Ms")] = saveMs;
+        transitions[QStringLiteral("maxMs")] = saveMs;
+        transitions[QStringLiteral("meanMs")] = saveMs;
+        transitions[QStringLiteral("cpuMsPerIteration")] = cpuMs;
+        transitions[QStringLiteral("allocationsPerIteration")] = static_cast<double>(allocations);
+        transitions[QStringLiteral("allocatedBytesPerIteration")] = static_cast<double>(allocatedBytes);
+        QJsonArray runs;
+        runs.append(transitions);
+
+        QJsonObject stage;
+        stage[QStringLiteral("workload")] = workload;
+        stage[QStringLiteral("stage")] = QString::fromLatin1(saveCase.name);
+        stage[QStringLiteral("runs")] = runs;
+        stage[QStringLiteral("outputHash")] = QStringLiteral("%1").arg(
+            hashFile(savePath), 16, 16, QLatin1Char('0'));
+        stage[QStringLiteral("peakRssBytes")] = static_cast<double>(peakRssBytes());
+        stage[QStringLiteral("peakRssBeforeBytes")] = static_cast<double>(peakBefore);
+        stage[QStringLiteral("fileBytes")] = static_cast<double>(savedFile.size());
+        stage[QStringLiteral("sourceBytes")] = static_cast<double>(source.size);
+        stage[QStringLiteral("saved")] = saved;
+        stage[QStringLiteral("entryPoint")] = saveCase.backend
+            ? QStringLiteral("ImageViewBackend::saveCurrentImage")
+            : QStringLiteral("GraphicsEngine::saveCurrentData");
+        stage[QStringLiteral("format")] = QStringLiteral("%1x%2 %3 -> %4")
+            .arg(saveCase.width).arg(saveCase.height)
+            .arg(QString::fromLatin1(
+                     saveCase.format == GraphicsImagePixelFormat::BayerRG8 ? "BayerRG8"
+                     : saveCase.format == GraphicsImagePixelFormat::Mono32Float ? "Mono32Float"
+                     : "Mono8"))
+            .arg(saveExtension);
+        stage[QStringLiteral("heartbeat")] = heartbeat.summary();
+        QJsonObject profile;
+        if (!reports.empty())
+        {
+            const auto& report = reports.back();
+            profile[QStringLiteral("operation")] = report.operation;
+            profile[QStringLiteral("destination")] = report.destination;
+            profile[QStringLiteral("totalMs")] = report.totalMilliseconds;
+            QJsonArray profileStages;
+            for (const auto& reportStage : report.stages)
+            {
+                QJsonObject stageObject;
+                stageObject[QStringLiteral("name")] = reportStage.name;
+                stageObject[QStringLiteral("ms")] = reportStage.milliseconds;
+                if (reportStage.bytes >= 0)
+                {
+                    stageObject[QStringLiteral("bytes")] = static_cast<double>(reportStage.bytes);
+                }
+                profileStages.append(stageObject);
+            }
+            profile[QStringLiteral("stages")] = profileStages;
+        }
+        else
+        {
+            profile[QStringLiteral("error")] = QStringLiteral("no profiler report");
+        }
+        stage[QStringLiteral("profile")] = profile;
+        stage[QStringLiteral("note")] = QStringLiteral(
+            "Synthetic 127 MP BayerRG8/regular image on the offscreen Qt platform; "
+            "the current synchronous save entry point blocks the GUI thread. "
+            "Profiler stages include snapshot/rendered conversion and writer encode/write/commit. "
+            "The heartbeat is a 5 ms GUI timer; its max interval includes the save call. "
+            "This is not physical-camera, native-display, or disk-throughput acceptance.");
+        runner.addRecord(stage);
+        ++sequence;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // W4: concurrent OpenMP users (GE-41)
 // ---------------------------------------------------------------------------
 void runConcurrentWorkload(Runner& runner)
@@ -1445,7 +1797,7 @@ int main(int argc, char* argv[])
     QApplication application(argc, argv);
 
     QCommandLineParser parser;
-    parser.setApplicationDescription(QStringLiteral("GraphicsEngine private performance workloads W1-W8"));
+    parser.setApplicationDescription(QStringLiteral("GraphicsEngine private performance workloads W1-W9"));
     parser.addHelpOption();
     const QCommandLineOption filterOption(QStringLiteral("filter"), QStringLiteral("Run stages whose workload/stage contains <text>."), QStringLiteral("text"));
     const QCommandLineOption runsOption(QStringLiteral("runs"), QStringLiteral("Measured runs per stage (default 3)."), QStringLiteral("n"), QStringLiteral("3"));
@@ -1482,6 +1834,7 @@ int main(int argc, char* argv[])
     runPointCloudWorkload(runner);
     runImageWorkload(runner);
     runLargeImageWorkload(runner);
+    runSaveWorkload(runner);
     runConcurrentWorkload(runner);
     runIngressWorkload(runner);
     runSourceCacheWorkload(runner);

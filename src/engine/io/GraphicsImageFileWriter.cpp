@@ -1,10 +1,12 @@
 #include "GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
+#include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/GraphicsImageScalar.h"
 #include <cstring>
 #include <vector>
 #include <memory>
 
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QImageWriter>
@@ -54,6 +56,45 @@ QString normalizedExtension(QString extension)
     }
     return extension;
 }
+
+/**
+ * @brief Forwards encoded bytes while separating encoder time from destination writes.
+ * @details QImageWriter writes directly into this device. The measured
+ *          destination-write interval is reported separately from the remaining
+ *          writer interval, which includes compression and encoder work.
+ */
+class TimedWriteDevice final : public QIODevice
+{
+public:
+    explicit TimedWriteDevice(QIODevice& destination) : m_destination(destination)
+    {
+        open(QIODevice::WriteOnly);
+    }
+
+    [[nodiscard]] bool isSequential() const override { return true; }
+    [[nodiscard]] qint64 writeNanoseconds() const noexcept { return m_writeNanoseconds; }
+    [[nodiscard]] qint64 bytesWritten() const noexcept { return m_bytesWritten; }
+
+protected:
+    qint64 readData(char*, qint64) override { return -1; }
+    qint64 writeData(const char* data, const qint64 maxSize) override
+    {
+        QElapsedTimer timer;
+        timer.start();
+        const qint64 written = m_destination.write(data, maxSize);
+        m_writeNanoseconds += timer.nsecsElapsed();
+        if (written > 0)
+        {
+            m_bytesWritten += written;
+        }
+        return written;
+    }
+
+private:
+    QIODevice& m_destination;
+    qint64 m_writeNanoseconds = 0;
+    qint64 m_bytesWritten = 0;
+};
 
 /**
  * @brief Checks whether Qt exposes a writer for one format identifier.
@@ -184,6 +225,7 @@ GraphicsFileSaveResult saveWithQtWriter(
     const QString& filePath,
     const QByteArray& format)
 {
+    GraphicsSaveProfiler::StageTimer totalStage("writer.qt.total");
     GraphicsFileSaveResult result;
     result.filePath = filePath;
 
@@ -193,7 +235,11 @@ GraphicsFileSaveResult saveWithQtWriter(
         return result;
     }
 
-    const QImage writableImage = imageForQtWriter(image, format);
+    QImage writableImage;
+    {
+        GraphicsSaveProfiler::StageTimer stage("writer.qt.prepare");
+        writableImage = imageForQtWriter(image, format);
+    }
     // Write through QSaveFile so a failed or interrupted save leaves an
     // existing destination untouched.
     QSaveFile file(filePath);
@@ -204,7 +250,8 @@ GraphicsFileSaveResult saveWithQtWriter(
             : file.errorString();
         return result;
     }
-    QImageWriter writer(&file, format);
+    TimedWriteDevice device(file);
+    QImageWriter writer(&device, format);
     if (format == QByteArrayLiteral("JPEG"))
     {
         writer.setQuality(95);
@@ -214,7 +261,15 @@ GraphicsFileSaveResult saveWithQtWriter(
         writer.setQuality(100);
     }
 
-    if (!writer.write(writableImage))
+    QElapsedTimer writerTimer;
+    writerTimer.start();
+    const bool written = writer.write(writableImage);
+    const qint64 writerNanoseconds = writerTimer.nsecsElapsed();
+    const qint64 writeNanoseconds = device.writeNanoseconds();
+    GraphicsSaveProfiler::recordStage("writer.qt.encode",
+        std::max<qint64>(0, writerNanoseconds - writeNanoseconds));
+    GraphicsSaveProfiler::recordStage("writer.qt.write", writeNanoseconds, device.bytesWritten());
+    if (!written)
     {
         result.error = writer.errorString();
         if (result.error.isEmpty())
@@ -225,15 +280,19 @@ GraphicsFileSaveResult saveWithQtWriter(
         return result;
     }
 
-    if (!file.commit())
     {
-        result.error = file.errorString().isEmpty()
-            ? QStringLiteral("Could not commit the destination image file.")
-            : file.errorString();
-        return result;
+        GraphicsSaveProfiler::StageTimer stage("writer.qt.commit");
+        if (!file.commit())
+        {
+            result.error = file.errorString().isEmpty()
+                ? QStringLiteral("Could not commit the destination image file.")
+                : file.errorString();
+            return result;
+        }
     }
 
     result.success = true;
+    totalStage.setBytes(QFileInfo(filePath).size());
     return result;
 }
 
@@ -266,6 +325,7 @@ struct TiffLayout
 template <typename RowAt>
 GraphicsFileSaveResult writeTiff(const QString& path, const TiffLayout& layout, const RowAt& rowAt)
 {
+    GraphicsSaveProfiler::StageTimer totalStage("writer.tiff.total");
     GraphicsFileSaveResult result;
     result.filePath = path;
     QTemporaryFile staging(path + QStringLiteral(".XXXXXX"));
@@ -305,19 +365,33 @@ GraphicsFileSaveResult writeTiff(const QString& path, const TiffLayout& layout, 
     }
     // libtiff may modify scanline storage; keep caller-owned pixels immutable.
     std::vector<unsigned char> row(static_cast<std::size_t>(scanline));
-    for (int y = 0; ok && y < layout.height; ++y)
     {
-        std::memcpy(row.data(), rowAt(y), rowBytes);
-        ok = TIFFWriteScanline(tiff.get(), row.data(), static_cast<uint32_t>(y), 0) >= 0;
+        // Compression and buffered file writes are not separable through libtiff.
+        GraphicsSaveProfiler::StageTimer stage("writer.tiff.scanlines");
+        for (int y = 0; ok && y < layout.height; ++y)
+        {
+            std::memcpy(row.data(), rowAt(y), rowBytes);
+            ok = TIFFWriteScanline(tiff.get(), row.data(), static_cast<uint32_t>(y), 0) >= 0;
+        }
     }
-    ok = ok && TIFFWriteDirectory(tiff.get()) && TIFFFlush(tiff.get());
-    tiff.reset();
+    {
+        GraphicsSaveProfiler::StageTimer stage("writer.tiff.finalize");
+        ok = ok && TIFFWriteDirectory(tiff.get()) && TIFFFlush(tiff.get());
+        tiff.reset();
+    }
     if (!ok)
     {
         result.error = QStringLiteral("Could not write the complete TIFF image.");
         return result;
     }
-    result.success = GraphicsFileIO::publishStagedFile(stagingPath, path, result.error);
+    {
+        GraphicsSaveProfiler::StageTimer stage("writer.tiff.publish");
+        result.success = GraphicsFileIO::publishStagedFile(stagingPath, path, result.error);
+    }
+    if (result.success)
+    {
+        totalStage.setBytes(QFileInfo(path).size());
+    }
     return result;
 }
 /**
@@ -337,34 +411,37 @@ GraphicsFileSaveResult saveWithLibTiff(
     bool grayscale = false;
     bool sixteenBit = false;
     bool alpha = false;
-    if (sourceImage.format() == QImage::Format_Grayscale16)
     {
-        image = sourceImage;
-        grayscale = true;
-        sixteenBit = true;
-    }
-    else if (sourceImage.format() == QImage::Format_RGBA64
-             || sourceImage.format() == QImage::Format_RGBA64_Premultiplied
-             || sourceImage.format() == QImage::Format_RGBX64)
-    {
-        image = sourceImage.convertToFormat(QImage::Format_RGBA64);
-        sixteenBit = true;
-        alpha = true;
-    }
-    else if (sourceImage.format() == QImage::Format_Grayscale8
-             || sourceImage.format() == QImage::Format_Alpha8)
-    {
-        image = sourceImage.convertToFormat(QImage::Format_Grayscale8);
-        grayscale = true;
-    }
-    else if (sourceImage.hasAlphaChannel())
-    {
-        image = sourceImage.convertToFormat(QImage::Format_RGBA8888);
-        alpha = true;
-    }
-    else
-    {
-        image = sourceImage.convertToFormat(QImage::Format_RGB888);
+        GraphicsSaveProfiler::StageTimer stage("writer.tiff.prepare");
+        if (sourceImage.format() == QImage::Format_Grayscale16)
+        {
+            image = sourceImage;
+            grayscale = true;
+            sixteenBit = true;
+        }
+        else if (sourceImage.format() == QImage::Format_RGBA64
+                 || sourceImage.format() == QImage::Format_RGBA64_Premultiplied
+                 || sourceImage.format() == QImage::Format_RGBX64)
+        {
+            image = sourceImage.convertToFormat(QImage::Format_RGBA64);
+            sixteenBit = true;
+            alpha = true;
+        }
+        else if (sourceImage.format() == QImage::Format_Grayscale8
+                 || sourceImage.format() == QImage::Format_Alpha8)
+        {
+            image = sourceImage.convertToFormat(QImage::Format_Grayscale8);
+            grayscale = true;
+        }
+        else if (sourceImage.hasAlphaChannel())
+        {
+            image = sourceImage.convertToFormat(QImage::Format_RGBA8888);
+            alpha = true;
+        }
+        else
+        {
+            image = sourceImage.convertToFormat(QImage::Format_RGB888);
+        }
     }
 
     if (image.isNull() || image.width() <= 0 || image.height() <= 0)
@@ -398,6 +475,7 @@ namespace GraphicsImageFileWriter
 {
 GraphicsFileSaveResult saveImage(const GraphicsImage& image,const QString& filePath)
 {
+    GraphicsSaveProfiler::StageTimer totalStage("writer.native.total");
     GraphicsFileSaveResult result;
     result.filePath = GraphicsFileIO::withDefaultExtension(filePath, QStringLiteral("tif"));
     const QString suffix=QFileInfo(result.filePath).suffix().toLower();
@@ -410,11 +488,15 @@ GraphicsFileSaveResult saveImage(const GraphicsImage& image,const QString& fileP
             ? SAMPLEFORMAT_INT : SAMPLEFORMAT_UINT);
     const TiffLayout layout{image.width, image.height, 1, 32, sampleFormat,
                             PHOTOMETRIC_MINISBLACK, COMPRESSION_NONE};
-    return writeTiff(result.filePath, layout, [&image](const int y)
+    result = writeTiff(result.filePath, layout, [&image](const int y)
     { return image.data() + static_cast<std::size_t>(y) * image.stride; });
 #else
     result.error=QStringLiteral("Native TIFF support is unavailable.");
 #endif
+    if (result.success)
+    {
+        totalStage.setBytes(QFileInfo(result.filePath).size());
+    }
     return result;
 }
 

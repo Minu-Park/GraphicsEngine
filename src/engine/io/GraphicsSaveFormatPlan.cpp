@@ -1,6 +1,7 @@
 #include "GraphicsSaveFormatPlan.h"
 #include "GraphicsFileIOUtilities.h"
 #include "GraphicsImageFileWriter.h"
+#include "GraphicsSaveProfiler.h"
 #include "GraphicsSceneFileIO.h"
 
 #include <QCoreApplication>
@@ -130,14 +131,19 @@ GraphicsFileSaveResult save(const GraphicsDisplayMode mode,
         result.error = translateFilter("The destination path is empty.");
         return result;
     }
-    QString extension = QFileInfo(path).suffix().toLower();
-    if (extension.isEmpty())
+    QString extension;
     {
-        extension = extensionForFilter(selectedFilter);
-        if (extension.isEmpty()) extension = defaultExtension(mode, offer);
+        GraphicsSaveProfiler::StageTimer stage("plan.resolve");
+        extension = QFileInfo(path).suffix().toLower();
+        if (extension.isEmpty())
+        {
+            extension = extensionForFilter(selectedFilter);
+            if (extension.isEmpty()) extension = defaultExtension(mode, offer);
+        }
     }
     if (!extension.isEmpty())
     {
+        GraphicsSaveProfiler::StageTimer stage("plan.write");
         const QString destination = GraphicsFileIO::withDefaultExtension(path, extension);
         for (const auto& format : sceneFormats)
         {

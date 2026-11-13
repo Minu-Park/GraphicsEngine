@@ -11,6 +11,7 @@
 #include "engine/GraphicsMessageBox.h"
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsSaveFormatPlan.h"
+#include "engine/io/GraphicsSaveProfiler.h"
 
 #include <QDir>
 #include <QFileDialog>
@@ -626,25 +627,38 @@ void ImageViewBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
 
 void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
 {
+    GraphicsSaveProfiler::Session saveProfile(QStringLiteral("ImageViewBackend::saveCurrentImage"));
     const bool wideScalar=m_nativeSourceImage && graphicsImageHasWideScalar(m_nativeSourceImage->pixelFormat);
-    const QImage image = wideScalar ? QImage() : renderedSourceImage();
+    QImage image;
+    {
+        GraphicsSaveProfiler::StageTimer stage(wideScalar ? "snapshot.native" : "snapshot.rendered");
+        image = wideScalar ? QImage() : renderedSourceImage();
+    }
     if (!wideScalar && image.isNull())
     {
         return;
     }
 
     QWidget* parentWidget = dialogParent != nullptr ? dialogParent : m_widget;
-    QStringList filters = wideScalar
-        ? QStringList{QStringLiteral("TIFF (native 32-bit) (*.tif *.tiff)")}
-        : GraphicsImageFileWriter::saveFileFilterEntries(image);
-    if (!wideScalar) filters << QStringLiteral("All Files (*)");
+    QStringList filters;
+    {
+        GraphicsSaveProfiler::StageTimer stage("prepare.filters");
+        filters = wideScalar
+            ? QStringList{QStringLiteral("TIFF (native 32-bit) (*.tif *.tiff)")}
+            : GraphicsImageFileWriter::saveFileFilterEntries(image);
+        if (!wideScalar) filters << QStringLiteral("All Files (*)");
+    }
     QString selectedFilter;
-    QString filePath = GraphicsEngineFileDialog::saveFileName(
-        parentWidget,
-        tr("Save current image"),
-        QDir::current().filePath(wideScalar ? QStringLiteral("untitled.tif") : QStringLiteral("untitled.png")),
-        filters.join(QStringLiteral(";;")),
-        &selectedFilter);
+    QString filePath;
+    {
+        GraphicsSaveProfiler::StageTimer stage("dialog");
+        filePath = GraphicsEngineFileDialog::saveFileName(
+            parentWidget,
+            tr("Save current image"),
+            QDir::current().filePath(wideScalar ? QStringLiteral("untitled.tif") : QStringLiteral("untitled.png")),
+            filters.join(QStringLiteral(";;")),
+            &selectedFilter);
+    }
     if (filePath.isEmpty())
     {
         return;
@@ -654,10 +668,15 @@ void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
     {
         filePath += QStringLiteral(".%1").arg(selectedExtension);
     }
+    saveProfile.setDestination(filePath);
 
-    const GraphicsFileSaveResult result =
-        wideScalar ? GraphicsImageFileWriter::saveImage(*m_nativeSourceImage,filePath)
-                   : GraphicsImageFileWriter::saveImage(image, filePath);
+    GraphicsFileSaveResult result;
+    {
+        GraphicsSaveProfiler::StageTimer stage("write.dispatch");
+        result = wideScalar ? GraphicsImageFileWriter::saveImage(*m_nativeSourceImage,filePath)
+                            : GraphicsImageFileWriter::saveImage(image, filePath);
+    }
+    GraphicsSaveProfiler::StageTimer feedbackStage("feedback");
     if (result.success)
     {
         GraphicsEngineMessageBox::information(

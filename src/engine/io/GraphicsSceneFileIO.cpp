@@ -1,5 +1,6 @@
 #include "GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
+#include "engine/io/GraphicsSaveProfiler.h"
 
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
@@ -763,6 +764,7 @@ GraphicsFileSaveResult writeVtkData(Writer* writer,
                                              const QString& requestedFilePath,
                                              const QString& extension)
 {
+    GraphicsSaveProfiler::StageTimer totalStage("writer.vtk.total");
     if (requestedFilePath.trimmed().isEmpty())
     {
         return failure(QStringLiteral("The destination path is empty."));
@@ -781,18 +783,25 @@ GraphicsFileSaveResult writeVtkData(Writer* writer,
     writer->SetInputData(data);
     writer->SetDataModeToAppended();
     writer->SetCompressorTypeToZLib();
-    if (writer->Write() == 0)
     {
-        return failure(QStringLiteral("Could not write the VTK XML file."));
+        GraphicsSaveProfiler::StageTimer stage("writer.vtk.encode");
+        if (writer->Write() == 0)
+        {
+            return failure(QStringLiteral("Could not write the VTK XML file."));
+        }
     }
     QString error;
-    if (!GraphicsFileIO::publishStagedFile(stagingPath, filePath, error))
     {
-        return failure(error);
+        GraphicsSaveProfiler::StageTimer stage("writer.vtk.publish");
+        if (!GraphicsFileIO::publishStagedFile(stagingPath, filePath, error))
+        {
+            return failure(error);
+        }
     }
     GraphicsFileSaveResult result;
     result.success = true;
     result.filePath = filePath;
+    totalStage.setBytes(QFileInfo(filePath).size());
     return result;
 }
 
@@ -1089,6 +1098,7 @@ GraphicsFileSaveResult writePly(const std::vector<float>& xyz,
                                const std::vector<std::uint32_t>& triangles,
                                const QString& filePath)
 {
+    GraphicsSaveProfiler::StageTimer totalStage("writer.ply.total");
     QSaveFile file(GraphicsFileIO::withDefaultExtension(filePath, QStringLiteral("ply")));
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
     {
@@ -1100,38 +1110,45 @@ GraphicsFileSaveResult writePly(const std::vector<float>& xyz,
     stream.setRealNumberPrecision(9);
     const std::size_t pointCount = xyz.size() / 3U;
     const std::size_t triangleCount = triangles.size() / 3U;
-    if (!writePlyHeader(stream, pointCount, !rgb.empty(), triangleCount))
     {
-        return failure(QStringLiteral("Could not write the PLY header."));
-    }
-    for (std::size_t point = 0; point < pointCount; ++point)
-    {
-        const std::size_t base = point * 3U;
-        stream << static_cast<double>(xyz[base]) << ' '
-               << static_cast<double>(xyz[base + 1U]) << ' '
-               << static_cast<double>(xyz[base + 2U]);
-        if (!rgb.empty())
+        GraphicsSaveProfiler::StageTimer stage("writer.ply.encode");
+        if (!writePlyHeader(stream, pointCount, !rgb.empty(), triangleCount))
         {
-            stream << ' ' << static_cast<unsigned int>(rgb[base])
-                   << ' ' << static_cast<unsigned int>(rgb[base + 1U])
-                   << ' ' << static_cast<unsigned int>(rgb[base + 2U]);
+            return failure(QStringLiteral("Could not write the PLY header."));
         }
-        stream << '\n';
+        for (std::size_t point = 0; point < pointCount; ++point)
+        {
+            const std::size_t base = point * 3U;
+            stream << static_cast<double>(xyz[base]) << ' '
+                   << static_cast<double>(xyz[base + 1U]) << ' '
+                   << static_cast<double>(xyz[base + 2U]);
+            if (!rgb.empty())
+            {
+                stream << ' ' << static_cast<unsigned int>(rgb[base])
+                       << ' ' << static_cast<unsigned int>(rgb[base + 1U])
+                       << ' ' << static_cast<unsigned int>(rgb[base + 2U]);
+            }
+            stream << '\n';
+        }
+        for (std::size_t triangle = 0; triangle < triangleCount; ++triangle)
+        {
+            const std::size_t base = triangle * 3U;
+            stream << "3 " << triangles[base] << ' '
+                   << triangles[base + 1U] << ' ' << triangles[base + 2U] << '\n';
+        }
     }
-    for (std::size_t triangle = 0; triangle < triangleCount; ++triangle)
     {
-        const std::size_t base = triangle * 3U;
-        stream << "3 " << triangles[base] << ' '
-               << triangles[base + 1U] << ' ' << triangles[base + 2U] << '\n';
-    }
-    stream.flush();
-    if (stream.status() != QTextStream::Status::Ok || !file.commit())
-    {
-        return failure(file.errorString());
+        GraphicsSaveProfiler::StageTimer stage("writer.ply.commit");
+        stream.flush();
+        if (stream.status() != QTextStream::Status::Ok || !file.commit())
+        {
+            return failure(file.errorString());
+        }
     }
     GraphicsFileSaveResult result;
     result.success = true;
     result.filePath = file.fileName();
+    totalStage.setBytes(QFileInfo(result.filePath).size());
     return result;
 }
 
@@ -1160,6 +1177,7 @@ namespace GraphicsSceneFileIO
 {
 GraphicsFileSaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& requestedFilePath)
 {
+    GraphicsSaveProfiler::StageTimer totalStage("writer.gfd.total");
     if (requestedFilePath.trimmed().isEmpty())
     {
         return failure(QStringLiteral("The destination path is empty."));
@@ -1175,10 +1193,18 @@ GraphicsFileSaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QStri
     {
         return failure(file.errorString());
     }
-    auto result = writeGraphicsFrame(frame, file);
+    GraphicsFileSaveResult result;
+    {
+        GraphicsSaveProfiler::StageTimer stage("writer.gfd.encode");
+        result = writeGraphicsFrame(frame, file);
+    }
     if (!result.success) return result;
-    if (!file.commit()) return failure(file.errorString());
+    {
+        GraphicsSaveProfiler::StageTimer stage("writer.gfd.commit");
+        if (!file.commit()) return failure(file.errorString());
+    }
     result.filePath = filePath;
+    totalStage.setBytes(QFileInfo(filePath).size());
     return result;
 }
 

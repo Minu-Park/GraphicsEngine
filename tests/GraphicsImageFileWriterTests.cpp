@@ -1,6 +1,7 @@
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
+#include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/GraphicsImagePreview.h"
 #include "engine/GraphicsImageQtAdapter.h"
@@ -17,6 +18,7 @@
 #ifndef Q_OS_WIN
 #include <unistd.h>
 #endif
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -136,6 +138,49 @@ private slots:
         }
         QVERIFY(GraphicsImageFileWriter::saveFileFilterEntries(QImage{}).isEmpty());
         QVERIFY(!GraphicsImageFileWriter::isSupportedExtension(QStringLiteral("unknown")));
+    }
+
+    void saveProfilerRecordsQtWriterStages()
+    {
+        if (!GraphicsImageFileWriter::isSupportedExtension(QStringLiteral("png")))
+        {
+            QSKIP("The runtime has no PNG writer.");
+        }
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("profile.png"));
+        QVector<GraphicsSaveProfiler::Report> reports;
+        GraphicsSaveProfiler::setSink([&reports](const GraphicsSaveProfiler::Report& report)
+        {
+            reports.push_back(report);
+        });
+        const auto reset = qScopeGuard([] { GraphicsSaveProfiler::setSink({}); });
+        {
+            GraphicsSaveProfiler::Session session(QStringLiteral("writer-test"), path);
+            const auto result = GraphicsImageFileWriter::saveImage(makeGray16Image(), path);
+            QVERIFY2(result.success, qPrintable(result.error));
+        }
+        QCOMPARE(reports.size(), 1);
+        QCOMPARE(reports.front().operation, QStringLiteral("writer-test"));
+        QCOMPARE(reports.front().destination, path);
+        QVERIFY(reports.front().totalMilliseconds > 0.0);
+        QStringList stages;
+        for (const auto& stage : reports.front().stages)
+        {
+            stages << stage.name;
+        }
+        for (const QString& expected : {QStringLiteral("writer.qt.prepare"),
+                                        QStringLiteral("writer.qt.encode"),
+                                        QStringLiteral("writer.qt.write"),
+                                        QStringLiteral("writer.qt.commit"),
+                                        QStringLiteral("writer.qt.total")})
+        {
+            QVERIFY2(stages.contains(expected), qPrintable(stages.join(QStringLiteral(", "))));
+        }
+        const auto total = std::find_if(reports.front().stages.begin(), reports.front().stages.end(),
+            [](const GraphicsSaveProfiler::Stage& stage) { return stage.name == QStringLiteral("writer.qt.total"); });
+        QVERIFY(total != reports.front().stages.end());
+        QVERIFY(total->bytes > 0);
     }
 
     void stagedPublishReplacesCompleteFileAndPreservesOnFailure()

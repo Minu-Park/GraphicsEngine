@@ -1,7 +1,9 @@
 #include "engine/backends/VtkViewBackend.h"
 #include "graphics/PresentationCompletion.h"
 #include "engine/GraphicsEngine.h"
+#include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsInputFileLoader.h"
+#include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsMessageBox.h"
@@ -82,6 +84,30 @@ RangeFrame makeRange()
     frame.height = 2;
     frame.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
     return frame;
+}
+
+/** Native BayerRG8 fixture with a nonuniform CFA pattern and padded allocation. */
+GraphicsImage makeBayerRg8(const int width, const int height)
+{
+    const std::size_t size = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    auto* bytes = new std::uint8_t[size];
+    for (int y = 0; y < height; ++y)
+    {
+        for (int x = 0; x < width; ++x)
+        {
+            bytes[static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
+                  + static_cast<std::size_t>(x)] = static_cast<std::uint8_t>((x * 13 + y * 7) & 0xff);
+        }
+    }
+    GraphicsImage image;
+    image.storage = std::shared_ptr<const std::uint8_t>(bytes, std::default_delete<std::uint8_t[]>());
+    image.size = size;
+    image.width = width;
+    image.height = height;
+    image.stride = width;
+    image.pixelFormat = GraphicsImagePixelFormat::BayerRG8;
+    image.bitsPerPixel = 8U;
+    return image;
 }
 
 /** Organized range whose Z starts at zBase; large sizes keep a derived build in flight. */
@@ -257,6 +283,120 @@ private slots:
             QCOMPARE(graphicsImageScalarAt(*engine.m_imageBackend->analysisSourceNativeImage(), x, 0),
                      graphicsImageScalarAt(image, x, 0));
         }
+    }
+
+    void bayerSaveEntryPointsWriteRenderedFullResolution_data()
+    {
+        QTest::addColumn<QString>("extension");
+        QTest::newRow("png") << QStringLiteral("png");
+        QTest::newRow("tiff") << QStringLiteral("tiff");
+    }
+
+    void bayerSaveEntryPointsWriteRenderedFullResolution()
+    {
+        QFETCH(QString, extension);
+        if (!GraphicsImageFileWriter::isSupportedExtension(extension))
+        {
+            QSKIP("The runtime has no writer for this extension.");
+        }
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const GraphicsImage image = makeBayerRg8(128, 96);
+        GraphicsFrame frame;
+        frame.addImage("bayer", image);
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+        GraphicsDisplayOptions options;
+        options.imageScalarAutoRange = false;
+        options.imageScalarMinimum = 16.0;
+        options.imageScalarMaximum = 240.0;
+        engine.setDisplayOptions(options);
+        const QImage expected = engine.m_imageBackend->renderedSourceImage().copy();
+        QCOMPARE(expected.size(), QSize(128, 96));
+
+        QString path = directory.filePath(QStringLiteral("engine.") + extension);
+        QString failure;
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString& filters, QString* selected) {
+            if (selected)
+            {
+                for (const QString& entry : filters.split(QStringLiteral(";;")))
+                {
+                    if (entry.contains(QStringLiteral("*.") + extension))
+                    {
+                        *selected = entry;
+                        break;
+                    }
+                }
+            }
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({[](QWidget*, const QString&, const QString&) {},
+            [&](QWidget*, const QString&, const QString& message) { failure = message; }});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        engine.saveCurrentData();
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        const QImage engineSaved = GraphicsInputFileLoader::loadImage(path);
+        QVERIFY(!engineSaved.isNull());
+        QCOMPARE(engineSaved.size(), expected.size());
+        QCOMPARE(engineSaved.convertToFormat(QImage::Format_RGB888),
+                 expected.convertToFormat(QImage::Format_RGB888));
+
+        ImageViewBackend backend;
+        backend.setImage(image);
+        backend.setDisplayOptions(options);
+        const QImage backendExpected = backend.renderedSourceImage().copy();
+        path = directory.filePath(QStringLiteral("backend.") + extension);
+        backend.saveCurrentImage();
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        const QImage backendSaved = GraphicsInputFileLoader::loadImage(path);
+        QVERIFY(!backendSaved.isNull());
+        QCOMPARE(backendSaved.size(), backendExpected.size());
+        QCOMPARE(backendSaved.convertToFormat(QImage::Format_RGB888),
+                 backendExpected.convertToFormat(QImage::Format_RGB888));
+        QCOMPARE(backendExpected, expected);
+    }
+
+    void gfdSaveKeepsBayerNativePayload()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const GraphicsImage image = makeBayerRg8(37, 23);
+        GraphicsFrame frame;
+        frame.addImage("bayer", image);
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+        const QString path = directory.filePath(QStringLiteral("native.gfd"));
+        QString failure;
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("GraphicsFrame (*.gfd)");
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({[](QWidget*, const QString&, const QString&) {},
+            [&](QWidget*, const QString&, const QString& message) { failure = message; }});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        engine.saveCurrentData();
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        const auto loaded = GraphicsSceneFileLoader::load(path);
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        QCOMPARE(loaded.frame.images.size(), std::size_t(1));
+        const GraphicsImage& saved = loaded.frame.images.front().payload;
+        QCOMPARE(saved.pixelFormat, GraphicsImagePixelFormat::BayerRG8);
+        QCOMPARE(saved.width, image.width);
+        QCOMPARE(saved.height, image.height);
+        QCOMPARE(saved.size, image.size);
+        QCOMPARE(std::memcmp(saved.data(), image.data(), image.size), 0);
     }
 
     void manualRendererOptionsPreserveFirstFramePreference_data()
