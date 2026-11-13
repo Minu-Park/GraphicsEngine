@@ -74,25 +74,17 @@ public:
 
     // The Qt TIFF fallback seeks to patch strip/IFD offsets; forwarding makes
     // this wrapper random-access even though it only writes encoded bytes.
+    // QIODevice::reset() already calls the virtual seek(0).
     [[nodiscard]] bool isSequential() const override { return false; }
-    [[nodiscard]] bool atEnd() const override { return m_destination.atEnd(); }
-    [[nodiscard]] qint64 bytesAvailable() const override
-    {
-        return m_destination.bytesAvailable() + QIODevice::bytesAvailable();
-    }
     [[nodiscard]] qint64 pos() const override { return m_destination.pos(); }
     [[nodiscard]] qint64 size() const override { return m_destination.size(); }
     [[nodiscard]] qint64 writeNanoseconds() const noexcept { return m_writeNanoseconds; }
     [[nodiscard]] qint64 bytesWritten() const noexcept { return m_bytesWritten; }
 
     bool seek(const qint64 position) override { return m_destination.seek(position); }
-    bool reset() override { return m_destination.reset(); }
 
 protected:
-    qint64 readData(char* data, const qint64 maxSize) override
-    {
-        return m_destination.read(data, maxSize);
-    }
+    qint64 readData(char*, qint64) override { return -1; }
     qint64 writeData(const char* data, const qint64 maxSize) override
     {
         QElapsedTimer timer;
