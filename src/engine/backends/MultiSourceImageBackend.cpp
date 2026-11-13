@@ -592,6 +592,11 @@ void MultiSourceImageBackend::saveCurrentImage(QWidget* dialogParent) const
     activeBackend()->saveCurrentImage(dialogParent);
 }
 
+GraphicsSaveImageSource MultiSourceImageBackend::saveImageSource() const
+{
+    return activeBackend()->saveImageSource();
+}
+
 QString MultiSourceImageBackend::statusSummary() const
 {
     return activeBackend()->statusSummary();

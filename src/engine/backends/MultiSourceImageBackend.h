@@ -4,6 +4,7 @@
 
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/analysis/AnalysisTypes.h"
+#include "engine/io/GraphicsSaveSnapshot.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QImage>
@@ -103,6 +104,7 @@ public:
     void resetView(const GraphicsDisplayOptions& options);
     void setDisplayOptions(const GraphicsDisplayOptions& options);
     void saveCurrentImage(QWidget* dialogParent = nullptr) const;
+    [[nodiscard]] GraphicsSaveImageSource saveImageSource() const;
 
     [[nodiscard]] QString statusSummary() const;
     [[nodiscard]] ImageColorView colorView() const noexcept;

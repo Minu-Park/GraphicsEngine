@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 
 #ifdef GRAPHICSENGINE_HAS_TIFF
 #include <tiffio.h>
@@ -146,19 +147,33 @@ QByteArray writerFormatFor(const QImage& image, const QString& extension)
     return {};
 }
 
-/** @brief Resolves runtime availability, optionally for a concrete PNM source image. */
-bool supportsExtension(const QString& extension, const QImage* image)
+/**
+ * @brief Resolves runtime availability for an image or a known source color model.
+ * @details A null image with no explicit color model keeps the legacy
+ *          PNM-union capability. A known model resolves the concrete PGM/PPM
+ *          writer without converting or sampling the source.
+ */
+bool supportsExtension(const QString& extension,
+                       const QImage* image,
+                       std::optional<bool> grayscaleSource = std::nullopt)
 {
+    if (extension == QStringLiteral("pnm"))
+    {
+        const bool grayscale = image != nullptr ? image->isGrayscale()
+            : grayscaleSource.value_or(false);
+        if (image == nullptr && !grayscaleSource.has_value())
+            return hasQtWriter("PGM") || hasQtWriter("PPM");
+        return hasQtWriter(grayscale ? "PGM" : "PPM");
+    }
     const QByteArray writer = writerFormatFor(image != nullptr ? *image : QImage{}, extension);
     if (writer.isEmpty()) return false;
     if (writer == QByteArrayLiteral("TIFF")) return hasTiffWriter();
-    if (extension == QStringLiteral("pnm") && image == nullptr)
-        return hasQtWriter("PGM") || hasQtWriter("PPM");
     return hasQtWriter(writer);
 }
 
 /** @brief Advertises only aliases backed by an available concrete writer. */
-QStringList imageFilterEntries(const QImage* image)
+QStringList imageFilterEntries(const QImage* image,
+                               std::optional<bool> grayscaleSource = std::nullopt)
 {
     QStringList filters;
     for (const auto& format : imageFormats)
@@ -166,7 +181,8 @@ QStringList imageFilterEntries(const QImage* image)
         QStringList patterns;
         for (const char* alias : format.extensions)
         {
-            if (alias != nullptr && supportsExtension(QLatin1String(alias), image))
+            if (alias != nullptr
+                && supportsExtension(QLatin1String(alias), image, grayscaleSource))
                 patterns << QStringLiteral("*.") + QLatin1String(alias);
         }
         if (!patterns.isEmpty())
@@ -510,6 +526,11 @@ QStringList saveFileFilterEntries(const QImage& image)
     return image.isNull() ? QStringList{} : imageFilterEntries(&image);
 }
 
+QStringList saveFileFilterEntries(const bool grayscaleSource)
+{
+    return imageFilterEntries(nullptr, grayscaleSource);
+}
+
 QString saveFileFilter()
 {
     return joinFilters(saveFileFilterEntries());
@@ -523,6 +544,11 @@ bool isSupportedExtension(const QString& extension)
 bool isSupportedExtension(const QString& extension, const QImage& image)
 {
     return supportsExtension(normalizedExtension(extension), &image);
+}
+
+bool isSupportedExtension(const QString& extension, const bool grayscaleSource)
+{
+    return supportsExtension(normalizedExtension(extension), nullptr, grayscaleSource);
 }
 
 GraphicsFileSaveResult saveImage(const QImage& image, const QString& requestedFilePath)

@@ -8,10 +8,49 @@
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 #include <algorithm>
+#include <memory>
 
 #ifndef Q_OS_WIN
 #include <unistd.h>
 #endif
+
+namespace
+{
+GraphicsSaveFormatPlan::Request imageRequest(const QImage& image,
+                                             const QString& path,
+                                             const QString& filter)
+{
+    GraphicsSaveSnapshot snapshot;
+    snapshot.image.kind = GraphicsSaveImageKind::QImageSource;
+    snapshot.image.sourceImage = image;
+    GraphicsSaveFormatPlan::Request request;
+    request.plan = GraphicsSaveFormatPlan::prepare(
+        GraphicsDisplayMode::Image2D, GraphicsSaveFormatPlan::Action::CurrentImage, snapshot);
+    request.snapshot = snapshot;
+    request.destination = path;
+    request.selectedFilter = filter;
+    return request;
+}
+
+GraphicsSaveSnapshot frameSnapshot(const GraphicsFrame& frame, const std::string& rangeId)
+{
+    GraphicsSaveSnapshot snapshot;
+    snapshot.frame = std::make_shared<const GraphicsFrame>(frame);
+    if (!rangeId.empty())
+    {
+        const auto it = std::find_if(snapshot.frame->ranges.cbegin(), snapshot.frame->ranges.cend(),
+            [&rangeId](const auto& resource) { return resource.descriptor.id == rangeId; });
+        if (it != snapshot.frame->ranges.cend())
+        {
+            snapshot.selected.rangeId = rangeId;
+            snapshot.selected.range = std::shared_ptr<const RangeFrame>(
+                snapshot.frame, &it->payload);
+            snapshot.selected.rangeView = it->initialView;
+        }
+    }
+    return snapshot;
+}
+} // namespace
 
 class GraphicsSaveFormatPlanTests final : public QObject
 {
@@ -26,6 +65,7 @@ private slots:
     void imageDestinationFollowsSelection();
     void sceneWritersPreserveFrameScope_data();
     void sceneWritersPreserveFrameScope();
+    void saveSnapshotMaterializesOnlyActiveOverrides();
     void sceneWriterFailurePreservesExistingFile_data();
     void sceneWriterFailurePreservesExistingFile();
     void rejectsUnofferedFormatsWithoutReplacingFiles();
@@ -127,10 +167,8 @@ void GraphicsSaveFormatPlanTests::imageDestinationFollowsSelection()
     QVERIFY(directory.isValid());
     QImage image(2, 2, QImage::Format_RGB888);
     image.fill(Qt::red);
-    GraphicsSaveFormatPlan::Offer offer;
-    offer.hasImage = true;
-    const auto result = GraphicsSaveFormatPlan::save(
-        GraphicsDisplayMode::Image2D, offer, {}, {}, image, directory.filePath(path), filter);
+    const auto result = GraphicsSaveFormatPlan::execute(
+        imageRequest(image, directory.filePath(path), filter));
     QVERIFY2(result.success, qPrintable(result.error));
     QCOMPARE(result.filePath, directory.filePath(expectedPath));
     // Detect the actual encoded format, independently of the filename suffix.
@@ -160,17 +198,21 @@ void GraphicsSaveFormatPlanTests::sceneWritersPreserveFrameScope()
     frame.ranges.push_back({{"first"}, range, {}});
     range.zValues = {10.F, 20.F, 30.F, 40.F};
     frame.ranges.push_back({{"selected"}, range, {}});
-    GraphicsFrame selected;
-    selected.ranges.push_back(frame.ranges.back());
-    GraphicsSaveFormatPlan::Offer offer;
-    offer.hasGraphicsFrame = offer.hasPly = offer.hasVtp = offer.hasVts = offer.hasVti = true;
-    const auto filters = GraphicsSaveFormatPlan::filters(GraphicsDisplayMode::PointCloud3D, offer, {});
-    const auto filter = std::find_if(filters.begin(), filters.end(), [&](const QString& item)
-    { return GraphicsSaveFormatPlan::extensionForFilter(item) == extension; });
-    QVERIFY(filter != filters.end());
-    const auto result = GraphicsSaveFormatPlan::save(
-        GraphicsDisplayMode::PointCloud3D, offer, frame, selected, {},
-        directory.filePath(QStringLiteral("scene")), *filter);
+    const GraphicsSaveSnapshot snapshot = frameSnapshot(frame, "selected");
+    GraphicsSaveFormatPlan::Request request;
+    request.plan = GraphicsSaveFormatPlan::prepare(
+        GraphicsDisplayMode::PointCloud3D,
+        GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
+    request.snapshot = snapshot;
+    request.destination = directory.filePath(QStringLiteral("scene"));
+    const auto filter = std::find_if(request.plan.filters.begin(), request.plan.filters.end(),
+        [&](const QString& item)
+        {
+            return GraphicsSaveFormatPlan::extensionForFilter(item) == extension;
+        });
+    QVERIFY(filter != request.plan.filters.end());
+    request.selectedFilter = *filter;
+    const auto result = GraphicsSaveFormatPlan::execute(request);
     QVERIFY2(result.success, qPrintable(result.error));
     QCOMPARE(result.filePath, directory.filePath(QStringLiteral("scene.") + extension));
     const auto loaded = GraphicsSceneFileLoader::load(result.filePath);
@@ -192,6 +234,49 @@ void GraphicsSaveFormatPlanTests::sceneWritersPreserveFrameScope()
         QCOMPARE(loaded.frame.pointClouds.front().payload.xyz.size(), std::size_t(12));
         QCOMPARE(loaded.frame.pointClouds.front().payload.xyz[2], 10.F);
     }
+}
+
+void GraphicsSaveFormatPlanTests::saveSnapshotMaterializesOnlyActiveOverrides()
+{
+    GraphicsFrame base;
+    RangeFrame first;
+    first.width = first.height = 2;
+    first.zValues = {1.F, 2.F, 3.F, 4.F};
+    base.ranges.push_back({{"first"}, first, {}});
+    RangeFrame second = first;
+    second.zValues = {5.F, 6.F, 7.F, 8.F};
+    base.ranges.push_back({{"second"}, second, {}});
+    const auto shared = std::make_shared<const GraphicsFrame>(base);
+
+    GraphicsSaveSnapshot selected;
+    selected.frame = shared;
+    selected.selected.rangeId = "second";
+    selected.selected.range = std::shared_ptr<const RangeFrame>(shared, &shared->ranges.back().payload);
+    selected.selected.rangeView = shared->ranges.back().initialView;
+    QVERIFY(!selected.hasFrameOverrides());
+    const GraphicsFrame sharedFrame = selected.materializeFrame();
+    QCOMPARE(sharedFrame.ranges.size(), std::size_t(2));
+    QCOMPARE(sharedFrame.ranges.back().payload.zValues, second.zValues);
+
+    RangeFrame derived = second;
+    derived.zValues = {9.F, 10.F, 11.F, 12.F};
+    InitialView3D view;
+    view.distanceScale = 2.0;
+    selected.selected.range = std::make_shared<const RangeFrame>(derived);
+    selected.selected.rangeView = view;
+    QVERIFY(selected.hasFrameOverrides());
+    const GraphicsFrame materialized = selected.materializeFrame();
+    QCOMPARE(materialized.ranges.size(), std::size_t(2));
+    QCOMPARE(materialized.ranges.front().payload.zValues, first.zValues);
+    QCOMPARE(materialized.ranges.back().payload.zValues, derived.zValues);
+    QVERIFY(materialized.ranges.back().initialView.has_value());
+    QCOMPARE(materialized.ranges.back().initialView->distanceScale, 2.0);
+    QCOMPARE(shared->ranges.back().payload.zValues, second.zValues);
+    const GraphicsFrame selection = selected.materializeSelection();
+    QCOMPARE(selection.ranges.size(), std::size_t(1));
+    QCOMPARE(selection.ranges.front().payload.zValues, derived.zValues);
+    QCOMPARE(QString::fromStdString(selection.ranges.front().descriptor.id),
+             QStringLiteral("second"));
 }
 
 void GraphicsSaveFormatPlanTests::sceneWriterFailurePreservesExistingFile_data()
@@ -224,15 +309,19 @@ void GraphicsSaveFormatPlanTests::sceneWriterFailurePreservesExistingFile()
     range.width = range.height = 2;
     range.zValues = {1.F, 2.F, 3.F, 4.F};
     frame.ranges.push_back({{"range"}, range, {}});
-    GraphicsSaveFormatPlan::Offer offer;
-    offer.hasGraphicsFrame = offer.hasPly = offer.hasVtp = offer.hasVts = offer.hasVti = true;
+    const GraphicsSaveSnapshot snapshot = frameSnapshot(frame, "range");
+    GraphicsSaveFormatPlan::Request request;
+    request.plan = GraphicsSaveFormatPlan::prepare(
+        GraphicsDisplayMode::PointCloud3D,
+        GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
+    request.snapshot = snapshot;
+    request.destination = path;
+    request.selectedFilter = QStringLiteral("All Files (*)");
 
     const QFileDevice::Permissions directoryPermissions = QFile::permissions(directory.path());
     QVERIFY(QFile::setPermissions(directory.path(),
         QFileDevice::ReadOwner | QFileDevice::ExeOwner));
-    const auto result = GraphicsSaveFormatPlan::save(
-        GraphicsDisplayMode::PointCloud3D, offer, frame, frame, {},
-        path, QStringLiteral("All Files (*)"));
+    const auto result = GraphicsSaveFormatPlan::execute(request);
     QVERIFY(QFile::setPermissions(directory.path(), directoryPermissions));
 
     QVERIFY(!result.success);
@@ -248,8 +337,10 @@ void GraphicsSaveFormatPlanTests::rejectsUnofferedFormatsWithoutReplacingFiles()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    QImage image(2, 2, QImage::Format_RGB888);
-    image.fill(Qt::red);
+    const GraphicsSaveSnapshot emptySnapshot;
+    const auto prepared = GraphicsSaveFormatPlan::prepare(
+        GraphicsDisplayMode::Image2D,
+        GraphicsSaveFormatPlan::Action::FrameOrImage2D, emptySnapshot);
     for (const QString& extension : {"gfd", "ply", "vtp", "vts", "vti", "png", "unknown"})
     {
         const QString path = directory.filePath(QStringLiteral("existing.") + extension);
@@ -257,14 +348,20 @@ void GraphicsSaveFormatPlanTests::rejectsUnofferedFormatsWithoutReplacingFiles()
         QVERIFY(file.open(QIODevice::WriteOnly));
         QCOMPARE(file.write("original"), qint64(8));
         file.close();
-        const auto result = GraphicsSaveFormatPlan::save(
-            GraphicsDisplayMode::Image2D, {}, {}, {}, image, path);
+        GraphicsSaveFormatPlan::Request request;
+        request.plan = prepared;
+        request.snapshot = emptySnapshot;
+        request.destination = path;
+        const auto result = GraphicsSaveFormatPlan::execute(request);
         QVERIFY(!result.success);
         QVERIFY(!result.error.isEmpty());
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), QByteArray("original"));
     }
-    QVERIFY(!GraphicsSaveFormatPlan::save(GraphicsDisplayMode::Image2D, {}, {}, {}, {}, {}).success);
+    GraphicsSaveFormatPlan::Request emptyRequest;
+    emptyRequest.plan = prepared;
+    emptyRequest.snapshot = emptySnapshot;
+    QVERIFY(!GraphicsSaveFormatPlan::execute(emptyRequest).success);
 }
 
 QTEST_GUILESS_MAIN(GraphicsSaveFormatPlanTests)

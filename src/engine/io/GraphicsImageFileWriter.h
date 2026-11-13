@@ -26,6 +26,9 @@ namespace GraphicsImageFileWriter
 /** @brief Returns runtime-backed filters with PNM aliases resolved for the source image. */
 [[nodiscard]] QStringList saveFileFilterEntries(const QImage& image);
 
+/** @brief Returns runtime-backed filters for a known grayscale/color source without converting it. */
+[[nodiscard]] QStringList saveFileFilterEntries(bool grayscaleSource);
+
 /**
  * @brief Returns the image formats exposed by the Save dialog.
  *
@@ -48,6 +51,9 @@ namespace GraphicsImageFileWriter
  * @return `true` when the concrete writer for this color model is available.
  */
 [[nodiscard]] bool isSupportedExtension(const QString& extension, const QImage& image);
+
+/** @brief Reports writer availability for a known grayscale/color source without converting it. */
+[[nodiscard]] bool isSupportedExtension(const QString& extension, bool grayscaleSource);
 
 /**
  * @brief Saves an image using the writer selected by its file extension.

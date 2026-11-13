@@ -202,6 +202,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/io/GraphicsSceneFileIO.h
     src/engine/io/GraphicsSaveFormatPlan.cpp
     src/engine/io/GraphicsSaveFormatPlan.h
+    src/engine/io/GraphicsSaveSnapshot.cpp
+    src/engine/io/GraphicsSaveSnapshot.h
     src/engine/io/GraphicsLoadFormatPlan.cpp
     src/engine/io/GraphicsLoadFormatPlan.h
     src/engine/io/VtkPolyDataGeometry.cpp

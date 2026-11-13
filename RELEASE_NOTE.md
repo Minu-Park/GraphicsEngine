@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Open Save from immutable frame/selection owners without converting the full-resolution 2D image before the dialog. GFD saves of the current frame no longer pay that rendered conversion, and rendered image formats convert only after a destination is selected.
+- Keep the save snapshot on shared frame/resource ownership; only active payload overrides and the chosen geometry format materialize data.
+
 ## v1.9.0 (2026-11-13)
 
 - Give the latest waiting source the next conversion after the running tile, even during continuous pan/zoom requests. Discard old-source pending viewport work and hold further viewport conversion until source selection, which uses the current viewport; preserve monitor pacing and stale-result rejection.

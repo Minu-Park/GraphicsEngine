@@ -2,6 +2,7 @@
 
 struct RangeSurfaceGeometry;
 struct RangeSurfaceTopology;
+struct GraphicsSaveSnapshot;
 #include "graphics/plot/PlotInteractionState.h"
 
 #include "GraphicsEngineExport.h"
@@ -549,7 +550,7 @@ private:
 
     /** @brief Saves the active scene or view through the save dialog. */
     void saveCurrentData();
-    [[nodiscard]] GraphicsFrame frameSnapshotForSave() const;
+    [[nodiscard]] GraphicsSaveSnapshot saveSnapshotForSave() const;
     void showAnalysisFromRequest(AnalysisRequest request);
     void handleAnalysisPresented(AnalysisResultPtr result, QWidget* view);
     void handleLivePlotModeRequested(PlotViewWidget* plot, bool live);

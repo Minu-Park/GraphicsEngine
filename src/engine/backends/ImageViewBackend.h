@@ -17,6 +17,7 @@
 #include "engine/analysis/AnalysisTypes.h"
 #include "engine/range/RangeFrameImageConverter.h"
 #include "engine/backends/NativeTileScheduler.h"
+#include "engine/io/GraphicsSaveSnapshot.h"
 
 #include <QImage>
 #include <QFutureWatcher>
@@ -119,6 +120,8 @@ public:
     [[nodiscard]] QRect displayedNativeTileRect() const noexcept;
     /** Full-resolution rendered export with current display mapping. */
     [[nodiscard]] QImage renderedSourceImage() const;
+    /** Captures the full-resolution export source and display mapping without converting pixels. */
+    [[nodiscard]] GraphicsSaveImageSource saveImageSource() const;
     /** Returns the current native source so analysis can preserve its payload values. */
     [[nodiscard]] std::optional<GraphicsImage> analysisSourceNativeImage() const;
     /** Returns the displayed RangeFrame field, when the backend shows a RangeFrame. */

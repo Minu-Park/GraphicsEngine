@@ -9,7 +9,6 @@
 #include "graphics/image/ImageViewWidget.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsMessageBox.h"
-#include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsSaveFormatPlan.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 
@@ -628,26 +627,23 @@ void ImageViewBackend::setDisplayOptions(const GraphicsDisplayOptions& options)
 void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
 {
     GraphicsSaveProfiler::Session saveProfile(QStringLiteral("ImageViewBackend::saveCurrentImage"));
-    const bool wideScalar=m_nativeSourceImage && graphicsImageHasWideScalar(m_nativeSourceImage->pixelFormat);
-    QImage image;
+    GraphicsSaveSnapshot snapshot;
     {
-        GraphicsSaveProfiler::StageTimer stage(wideScalar ? "snapshot.native" : "snapshot.rendered");
-        image = wideScalar ? QImage() : renderedSourceImage();
+        GraphicsSaveProfiler::StageTimer stage("snapshot.image");
+        snapshot.image = saveImageSource();
     }
-    if (!wideScalar && image.isNull())
+    if (!snapshot.image.isValid())
     {
         return;
     }
+    GraphicsSaveFormatPlan::Prepared prepared;
+    {
+        GraphicsSaveProfiler::StageTimer stage("prepare.plan");
+        prepared = GraphicsSaveFormatPlan::prepare(
+            GraphicsDisplayMode::Image2D, GraphicsSaveFormatPlan::Action::CurrentImage, snapshot);
+    }
 
     QWidget* parentWidget = dialogParent != nullptr ? dialogParent : m_widget;
-    QStringList filters;
-    {
-        GraphicsSaveProfiler::StageTimer stage("prepare.filters");
-        filters = wideScalar
-            ? QStringList{QStringLiteral("TIFF (native 32-bit) (*.tif *.tiff)")}
-            : GraphicsImageFileWriter::saveFileFilterEntries(image);
-        if (!wideScalar) filters << QStringLiteral("All Files (*)");
-    }
     QString selectedFilter;
     QString filePath;
     {
@@ -655,26 +651,26 @@ void ImageViewBackend::saveCurrentImage(QWidget* dialogParent) const
         filePath = GraphicsEngineFileDialog::saveFileName(
             parentWidget,
             tr("Save current image"),
-            QDir::current().filePath(wideScalar ? QStringLiteral("untitled.tif") : QStringLiteral("untitled.png")),
-            filters.join(QStringLiteral(";;")),
+            QDir::current().filePath(
+                QStringLiteral("untitled.%1").arg(prepared.defaultExtension)),
+            prepared.filters.join(QStringLiteral(";;")),
             &selectedFilter);
     }
     if (filePath.isEmpty())
     {
         return;
     }
-    const QString selectedExtension = GraphicsSaveFormatPlan::extensionForFilter(selectedFilter);
-    if (QFileInfo(filePath).suffix().isEmpty() && !selectedExtension.isEmpty())
-    {
-        filePath += QStringLiteral(".%1").arg(selectedExtension);
-    }
     saveProfile.setDestination(filePath);
 
+    GraphicsSaveFormatPlan::Request request;
+    request.plan = std::move(prepared);
+    request.snapshot = std::move(snapshot);
+    request.destination = filePath;
+    request.selectedFilter = selectedFilter;
     GraphicsFileSaveResult result;
     {
         GraphicsSaveProfiler::StageTimer stage("write.dispatch");
-        result = wideScalar ? GraphicsImageFileWriter::saveImage(*m_nativeSourceImage,filePath)
-                            : GraphicsImageFileWriter::saveImage(image, filePath);
+        result = GraphicsSaveFormatPlan::execute(request);
     }
     GraphicsSaveProfiler::StageTimer feedbackStage("feedback");
     if (result.success)
@@ -1005,6 +1001,38 @@ QImage ImageViewBackend::renderedSourceImage() const
     transform.setSourceImage(fullResolutionSourceImage());
     transform.setView(m_colorView);
     return transform.displayImage();
+}
+
+GraphicsSaveImageSource ImageViewBackend::saveImageSource() const
+{
+    GraphicsSaveImageSource source;
+    if (m_nativeSourceImage && m_nativeSourceImage->isValid())
+    {
+        source.kind = GraphicsSaveImageKind::NativeImage;
+        source.nativeImage = *m_nativeSourceImage;
+        source.scalarWindow = m_scalarWindow;
+        source.colorView = m_colorView;
+        return source;
+    }
+    if (m_rangeHoverFrame)
+    {
+        source.kind = GraphicsSaveImageKind::RangeFrameSource;
+        source.rangeFrame = m_rangeHoverFrame;
+        source.rangeChannel = m_rangeHoverChannel;
+        source.rangeOptions = m_rangeDisplayOptions.scalarRangeMode == ScalarRangeMode::FirstFrame
+            && m_resolvedRangeOptions ? *m_resolvedRangeOptions : m_rangeDisplayOptions;
+        source.colorView = m_colorView;
+        return source;
+    }
+    const QImage image = !m_viewTransform.sourceImage().isNull()
+        ? m_viewTransform.sourceImage() : m_widget->image();
+    if (!image.isNull())
+    {
+        source.kind = GraphicsSaveImageKind::QImageSource;
+        source.sourceImage = image;
+        source.colorView = m_colorView;
+    }
+    return source;
 }
 
 QImage ImageViewBackend::fullResolutionSourceImage() const

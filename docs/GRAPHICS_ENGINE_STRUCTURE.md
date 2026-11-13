@@ -599,6 +599,17 @@ conversion helper, not the rendered export contract. A TIFF chosen through the
 ordinary `saveCurrentData()` image-format list is a rendered raster; the explicitly
 native TIFF action above is numeric. 3D image export remains a viewport capture.
 
+Save now captures an immutable `GraphicsSaveSnapshot` before the dialog. It
+shares the current `GraphicsFrame`, holds active range/point-cloud/surface
+aliases and views, and captures a native image, QImage, or shared RangeFrame plus
+the current display mappings. `prepare` computes the format offer, default
+extension and filters from source format and writer capabilities without
+rendering. `execute` resolves the destination and only then materializes active
+overrides for the chosen format and renders 2D image pixels. A `.gfd` save with no
+active override writes the shared frame directly, so it no longer pays the
+rendered conversion; selected geometry and a changed active payload are copied
+only when that format is actually chosen.
+
 Scalar Image Surface is an additional display representation owned by
 `SurfaceRenderPath::setScalarImage`. The source remains a GraphicsImage, with
 pixel-index X/Y and raw-value Z. Double points/scalars avoid uint32 precision

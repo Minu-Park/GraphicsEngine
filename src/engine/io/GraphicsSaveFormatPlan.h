@@ -2,14 +2,13 @@
 
 /**
  * @file GraphicsSaveFormatPlan.h
- * @brief Chooses Save-dialog formats and dispatches the selected writer.
+ * @brief Chooses Save-dialog formats and executes an immutable save request.
  */
 
 #include "engine/GraphicsSceneTypes.h"
-#include "engine/GraphicsFrame.h"
 #include "engine/io/GraphicsFileSaveResult.h"
+#include "engine/io/GraphicsSaveSnapshot.h"
 
-#include <QImage>
 #include <QString>
 #include <QStringList>
 
@@ -24,6 +23,32 @@ struct Offer
     bool hasVtp = false;
     bool hasVts = false;
     bool hasVti = false;
+};
+
+/** Save action whose output meaning differs from the engine scene action. */
+enum class Action
+{
+    FrameOrImage2D,
+    CurrentImage
+};
+
+/** UI-safe prepared dialog state; contains no rendered pixels. */
+struct Prepared
+{
+    GraphicsDisplayMode mode = GraphicsDisplayMode::Image2D;
+    Action action = Action::FrameOrImage2D;
+    Offer offer;
+    QString defaultExtension;
+    QStringList filters;
+};
+
+/** One immutable save operation after the destination is known. */
+struct Request
+{
+    Prepared plan;
+    GraphicsSaveSnapshot snapshot;
+    QString destination;
+    QString selectedFilter;
 };
 
 /** Surface3D and PointCloud3D default to `.gfd`; Image2D and Range2D do not. */
@@ -44,16 +69,22 @@ struct Offer
                                   const QStringList& imageFilters);
 
 /**
- * @brief Saves an offered format, resolving a missing suffix from the selected filter or mode default.
- * @details An explicit path suffix takes precedence. Native scene writes use the complete
- *          frame; geometry exports use the selected resource cohort. Unsupported or
- *          unavailable formats fail before writing. The returned path includes the suffix.
+ * @brief Computes the offer, default extension and filters from immutable owners.
+ * @details Uses source format and writer capabilities only; no full-resolution
+ *          conversion is performed. The Save dialog can therefore open without
+ *          touching source pixels.
  */
-[[nodiscard]] GraphicsFileSaveResult save(GraphicsDisplayMode mode,
-                                         const Offer& offer,
-                                         const GraphicsFrame& frame,
-                                         const GraphicsFrame& selectedFrame,
-                                         const QImage& image,
-                                         const QString& path,
-                                         const QString& selectedFilter = {});
+[[nodiscard]] Prepared prepare(GraphicsDisplayMode mode,
+                               Action action,
+                               const GraphicsSaveSnapshot& snapshot);
+
+/**
+ * @brief Writes the selected format from one prepared snapshot.
+ * @details Resolves a missing suffix from the selected filter or prepared
+ *          default. Scene writes use shared frame ownership when no active
+ *          payload override exists; selected geometry is materialized only for
+ *          the chosen format. Rendered images are converted here, after the
+ *          destination is known.
+ */
+[[nodiscard]] GraphicsFileSaveResult execute(const Request& request);
 } // namespace GraphicsSaveFormatPlan

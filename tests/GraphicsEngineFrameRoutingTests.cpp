@@ -3,6 +3,7 @@
 #include "engine/GraphicsEngine.h"
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsInputFileLoader.h"
+#include "engine/io/GraphicsSaveSnapshot.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/GraphicsFileDialog.h"
@@ -3407,11 +3408,18 @@ void GraphicsEngineFrameRoutingTests::preservesResourceLocalViewsInSaveSnapshot(
 
     GraphicsEngine engine;
     engine.setFrame(std::move(frame));
-    const GraphicsFrame saved = engine.frameSnapshotForSave();
-    QVERIFY(saved.ranges.front().initialView.has_value());
-    QVERIFY(saved.surfaces.front().initialView.has_value());
-    QCOMPARE(saved.ranges.front().initialView->distanceScale, 1.25);
-    QCOMPARE(saved.surfaces.front().initialView->distanceScale, 2.5);
+    const GraphicsSaveSnapshot saved = engine.saveSnapshotForSave();
+    QVERIFY(saved.frame);
+    QCOMPARE(saved.selected.range.get(), &saved.frame->ranges.front().payload);
+    QCOMPARE(saved.selected.surface.get(), &saved.frame->surfaces.front().payload);
+    QVERIFY(!saved.hasFrameOverrides());
+    QVERIFY(saved.selected.rangeView.has_value());
+    QVERIFY(saved.selected.surfaceView.has_value());
+    QCOMPARE(saved.selected.rangeView->distanceScale, 1.25);
+    QCOMPARE(saved.selected.surfaceView->distanceScale, 2.5);
+    const GraphicsFrame materialized = saved.materializeFrame();
+    QCOMPARE(materialized.ranges.front().initialView->distanceScale, 1.25);
+    QCOMPARE(materialized.surfaces.front().initialView->distanceScale, 2.5);
 }
 
 void GraphicsEngineFrameRoutingTests::reusesSourceBackendsAcrossFrameRevisions()

@@ -117,16 +117,64 @@ QStringList filters(const GraphicsDisplayMode mode,
     return result;
 }
 
-GraphicsFileSaveResult save(const GraphicsDisplayMode mode,
-                            const Offer& offer,
-                            const GraphicsFrame& frame,
-                            const GraphicsFrame& selectedFrame,
-                            const QImage& image,
-                            const QString& path,
-                            const QString& selectedFilter)
+Prepared prepare(const GraphicsDisplayMode mode,
+                 const Action action,
+                 const GraphicsSaveSnapshot& snapshot)
+{
+    Prepared prepared;
+    prepared.mode = mode;
+    prepared.action = action;
+    const bool hasImage = snapshot.image.isValid();
+    if (action == Action::CurrentImage)
+    {
+        prepared.offer.hasImage = hasImage;
+        if (!hasImage)
+        {
+            return prepared;
+        }
+        if (snapshot.image.isWideScalar())
+        {
+            prepared.defaultExtension = QStringLiteral("tif");
+            prepared.filters = {translateFilter("TIFF (native 32-bit) (*.tif *.tiff)")};
+        }
+        else
+        {
+            prepared.defaultExtension = QStringLiteral("png");
+            prepared.filters = GraphicsImageFileWriter::saveFileFilterEntries(
+                snapshot.image.isGrayscale());
+            prepared.filters << QStringLiteral("All Files (*)");
+        }
+        return prepared;
+    }
+
+    prepared.offer.hasGraphicsFrame = snapshot.hasFrame();
+    const bool hasRange = snapshot.selected.range != nullptr
+        && snapshot.selected.range->isValid();
+    const bool hasRangeExport = hasRange
+        && snapshot.selected.range->canDerivePointCloud();
+    prepared.offer.hasPly = (snapshot.selected.surface != nullptr
+                             && snapshot.selected.surface->isValid())
+        || (snapshot.selected.pointCloud != nullptr
+            && snapshot.selected.pointCloud->isValid())
+        || hasRangeExport;
+    prepared.offer.hasVtp = prepared.offer.hasPly;
+    prepared.offer.hasVts = hasRangeExport;
+    prepared.offer.hasVti = hasRangeExport
+        && snapshot.selected.range->hasUniformPhysicalXY();
+    const QStringList imageFilters = hasImage
+        ? GraphicsImageFileWriter::saveFileFilterEntries(snapshot.image.isGrayscale())
+        : QStringList{};
+    prepared.offer.hasImage = !imageFilters.isEmpty();
+    prepared.defaultExtension = defaultExtension(mode, prepared.offer);
+    prepared.filters = filters(mode, prepared.offer, imageFilters);
+    return prepared;
+}
+
+GraphicsFileSaveResult execute(const Request& request)
 {
     GraphicsFileSaveResult result;
-    if (path.trimmed().isEmpty())
+    const auto& plan = request.plan;
+    if (request.destination.trimmed().isEmpty())
     {
         result.error = translateFilter("The destination path is empty.");
         return result;
@@ -134,28 +182,97 @@ GraphicsFileSaveResult save(const GraphicsDisplayMode mode,
     QString extension;
     {
         GraphicsSaveProfiler::StageTimer stage("plan.resolve");
-        extension = QFileInfo(path).suffix().toLower();
+        extension = QFileInfo(request.destination).suffix().toLower();
         if (extension.isEmpty())
         {
-            extension = extensionForFilter(selectedFilter);
-            if (extension.isEmpty()) extension = defaultExtension(mode, offer);
+            extension = extensionForFilter(request.selectedFilter);
+            if (extension.isEmpty()) extension = plan.defaultExtension;
         }
     }
-    if (!extension.isEmpty())
+    if (extension.isEmpty())
     {
-        GraphicsSaveProfiler::StageTimer stage("plan.write");
-        const QString destination = GraphicsFileIO::withDefaultExtension(path, extension);
-        for (const auto& format : sceneFormats)
+        result.error = translateFilter("The selected format is not available for the current data.");
+        return result;
+    }
+    const QString destination = GraphicsFileIO::withDefaultExtension(request.destination, extension);
+    const auto& snapshot = request.snapshot;
+
+    if (plan.action == Action::CurrentImage)
+    {
+        if (!plan.offer.hasImage || !snapshot.image.isValid())
         {
-            if (extension != QLatin1String(format.extension)) continue;
-            if (offer.*(format.available))
-                return format.write(format.completeFrame ? frame : selectedFrame, destination, mode);
             result.error = translateFilter("The selected format is not available for the current data.");
             return result;
         }
-        if (offer.hasImage && !image.isNull()
-            && GraphicsImageFileWriter::isSupportedExtension(extension, image))
-            return GraphicsImageFileWriter::saveImage(image, destination);
+        if (snapshot.image.isWideScalar())
+        {
+            if (!snapshot.image.nativeImage.has_value())
+            {
+                result.error = translateFilter("The selected format is not available for the current data.");
+                return result;
+            }
+            return GraphicsImageFileWriter::saveImage(*snapshot.image.nativeImage, destination);
+        }
+        if (!GraphicsImageFileWriter::isSupportedExtension(extension))
+        {
+            result.error = translateFilter("The selected format is not available for the current data.");
+            return result;
+        }
+        QImage image;
+        {
+            GraphicsSaveProfiler::StageTimer stage("image.render");
+            image = snapshot.image.render();
+        }
+        if (image.isNull()
+            || !GraphicsImageFileWriter::isSupportedExtension(extension, image))
+        {
+            result.error = translateFilter("The selected format is not available for the current data.");
+            return result;
+        }
+        return GraphicsImageFileWriter::saveImage(image, destination);
+    }
+
+    for (const auto& format : sceneFormats)
+    {
+        if (extension != QLatin1String(format.extension)) continue;
+        if (!(plan.offer.*(format.available)))
+        {
+            result.error = translateFilter("The selected format is not available for the current data.");
+            return result;
+        }
+        if (format.completeFrame)
+        {
+            if (!snapshot.hasFrame())
+            {
+                result.error = translateFilter("The selected format is not available for the current data.");
+                return result;
+            }
+            if (!snapshot.hasFrameOverrides())
+            {
+                return format.write(*snapshot.frame, destination, plan.mode);
+            }
+            GraphicsSaveProfiler::StageTimer stage("frame.materialize");
+            const GraphicsFrame frame = snapshot.materializeFrame();
+            return format.write(frame, destination, plan.mode);
+        }
+        GraphicsSaveProfiler::StageTimer stage("frame.materialize");
+        const GraphicsFrame selected = snapshot.materializeSelection();
+        return format.write(selected, destination, plan.mode);
+    }
+    if (plan.offer.hasImage && GraphicsImageFileWriter::isSupportedExtension(extension))
+    {
+        QImage image;
+        {
+            GraphicsSaveProfiler::StageTimer stage("image.render");
+            image = snapshot.image.render();
+        }
+        if (image.isNull()
+            || !GraphicsImageFileWriter::isSupportedExtension(extension, image))
+        {
+            result.error = translateFilter("The selected format is not available for the current data.");
+            return result;
+        }
+        return GraphicsImageFileWriter::saveImage(image, destination);
     }
     result.error = translateFilter("The selected format is not available for the current data.");
     return result;

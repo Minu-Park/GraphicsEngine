@@ -14,9 +14,9 @@
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
-#include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsSaveFormatPlan.h"
 #include "engine/io/GraphicsSaveProfiler.h"
+#include "engine/io/GraphicsSaveSnapshot.h"
 #include "engine/io/GraphicsLoadFormatPlan.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsImageQtAdapter.h"
@@ -3380,139 +3380,60 @@ void GraphicsEngine::openFileFromDialog()
     loadFile(fileName);
 }
 
-GraphicsFrame GraphicsEngine::frameSnapshotForSave() const
+GraphicsSaveSnapshot GraphicsEngine::saveSnapshotForSave() const
 {
-    GraphicsFrame frame = *m_currentFrame;
-    const auto replaceActive = [](auto& resources, const QString& activeResourceId,
-                                  const auto& payload,
-                                  const std::optional<InitialView3D>& view)
-    {
-        if (activeResourceId.isEmpty() || !payload || !payload->isValid()) return;
-        const std::string activeId = activeResourceId.toStdString();
-        const auto it = std::find_if(resources.begin(), resources.end(), [&activeId](const auto& resource)
-        {
-            return resource.descriptor.id == activeId;
-        });
-        if (it != resources.end())
-        {
-            it->payload = *payload;
-            it->initialView = view;
-        }
-    };
-    replaceActive(frame.ranges, m_activeRangeResourceId,
-                  currentFrameView().rangeFrame, m_rangeInitialView);
-    replaceActive(frame.pointClouds, m_activePointCloudResourceId,
-                  m_pointCloudData, m_pointCloudInitialView);
-    replaceActive(frame.surfaces, m_activeSurfaceResourceId,
-                  m_surfaceMeshData, m_surfaceInitialView);
-
-    const auto containsId = [&frame](const std::string& id)
-    {
-        const auto matches = [&id](const auto& resource)
-        {
-            return resource.descriptor.id == id;
-        };
-        return std::any_of(frame.images.begin(), frame.images.end(), matches)
-            || std::any_of(frame.ranges.begin(), frame.ranges.end(), matches)
-            || std::any_of(frame.pointClouds.begin(), frame.pointClouds.end(), matches)
-            || std::any_of(frame.surfaces.begin(), frame.surfaces.end(), matches);
-    };
-    const auto uniqueId = [&containsId](const std::string& base)
-    {
-        if (!containsId(base)) return base;
-        for (std::size_t suffix = 2U;; ++suffix)
-        {
-            const std::string candidate = base + "." + std::to_string(suffix);
-            if (!containsId(candidate)) return candidate;
-        }
-    };
-    return frame;
+    GraphicsSaveSnapshot snapshot;
+    snapshot.frame = m_currentFrame;
+    snapshot.selected.rangeId = m_activeRangeResourceId.toStdString();
+    snapshot.selected.range = currentFrameView().rangeFrame;
+    snapshot.selected.rangeView = m_rangeInitialView;
+    snapshot.selected.pointCloudId = m_activePointCloudResourceId.toStdString();
+    snapshot.selected.pointCloud = m_pointCloudData;
+    snapshot.selected.pointCloudView = m_pointCloudInitialView;
+    snapshot.selected.surfaceId = m_activeSurfaceResourceId.toStdString();
+    snapshot.selected.surface = m_surfaceMeshData;
+    snapshot.selected.surfaceView = m_surfaceInitialView;
+    return snapshot;
 }
 
 void GraphicsEngine::saveCurrentData()
 {
     GraphicsSaveProfiler::Session saveProfile(QStringLiteral("GraphicsEngine::saveCurrentData"));
-    GraphicsFrame frame;
+    GraphicsSaveSnapshot snapshot;
     {
         GraphicsSaveProfiler::StageTimer stage("snapshot.frame");
-        frame = frameSnapshotForSave();
+        snapshot = saveSnapshotForSave();
     }
-    GraphicsFrame selectedFrame;
-    {
-        GraphicsSaveProfiler::StageTimer stage("snapshot.selected");
-        selectedFrame.metadata = frame.metadata;
-        const auto appendSelected = [](const auto& source, const QString& activeResourceId, auto& destination)
-        {
-            if (activeResourceId.isEmpty()) return;
-            const std::string id = activeResourceId.toStdString();
-            const auto it = std::find_if(source.begin(), source.end(), [&id](const auto& resource)
-            {
-                return resource.descriptor.id == id;
-            });
-            if (it != source.end()) destination.push_back(*it);
-        };
-        appendSelected(frame.images, m_activeImageResourceId, selectedFrame.images);
-        appendSelected(frame.ranges, m_activeRangeResourceId, selectedFrame.ranges);
-        appendSelected(frame.pointClouds, m_activePointCloudResourceId, selectedFrame.pointClouds);
-        appendSelected(frame.surfaces, m_activeSurfaceResourceId, selectedFrame.surfaces);
-    }
-    QImage sourceImage;
     {
         GraphicsSaveProfiler::StageTimer stage("snapshot.image");
-        sourceImage = m_imageBackend->hasDisplayableImage()
-            ? m_imageBackend->renderedSourceImage()
-            : QImage{};
+        if (m_displayMode == GraphicsDisplayMode::Surface3D
+            || m_displayMode == GraphicsDisplayMode::PointCloud3D)
+        {
+            snapshot.image.kind = GraphicsSaveImageKind::CapturedImage;
+            snapshot.image.sourceImage = m_vtkBackend->captureImage();
+        }
+        else
+        {
+            snapshot.image = m_imageBackend->saveImageSource();
+            if (!snapshot.image.isValid() && hasThreeDimensionalPayload())
+            {
+                snapshot.image.kind = GraphicsSaveImageKind::CapturedImage;
+                snapshot.image.sourceImage = m_vtkBackend->captureImage();
+            }
+        }
     }
-    QImage image;
-    if (m_displayMode == GraphicsDisplayMode::Surface3D
-        || m_displayMode == GraphicsDisplayMode::PointCloud3D)
-    {
-        GraphicsSaveProfiler::StageTimer stage("snapshot.capture");
-        image = m_vtkBackend->captureImage();
-    }
-    else if ((m_displayMode == GraphicsDisplayMode::Image2D
-              || m_displayMode == GraphicsDisplayMode::Range2D)
-             && !sourceImage.isNull())
-    {
-        image = sourceImage;
-    }
-    else if (!sourceImage.isNull())
-    {
-        image = sourceImage;
-    }
-    else if (hasThreeDimensionalPayload())
-    {
-        GraphicsSaveProfiler::StageTimer stage("snapshot.capture");
-        image = m_vtkBackend->captureImage();
-    }
-    if (!frame.isValid() && image.isNull())
+    if (!snapshot.hasFrame() && !snapshot.image.isValid())
     {
         return;
     }
 
-    const GraphicsRangeResource* range = selectedFrame.firstRange();
-    const bool hasPlyExport = selectedFrame.hasSurfaceMesh()
-        || selectedFrame.hasPointCloud()
-        || (range != nullptr && range->payload.canDerivePointCloud());
-    const bool hasRangeExport = range != nullptr && range->payload.canDerivePointCloud();
-    const bool hasRegularVti = hasRangeExport && range->payload.hasUniformPhysicalXY();
-    QStringList imageFilters;
+    GraphicsSaveFormatPlan::Prepared prepared;
     {
-        GraphicsSaveProfiler::StageTimer stage("prepare.filters");
-        imageFilters = image.isNull()
-            ? QStringList{}
-            : GraphicsImageFileWriter::saveFileFilterEntries(image);
+        GraphicsSaveProfiler::StageTimer stage("prepare.plan");
+        prepared = GraphicsSaveFormatPlan::prepare(
+            m_displayMode, GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
     }
 
-    GraphicsSaveFormatPlan::Offer offer;
-    offer.hasGraphicsFrame = frame.isValid();
-    offer.hasImage = !imageFilters.isEmpty();
-    offer.hasPly = hasPlyExport;
-    offer.hasVtp = hasPlyExport;
-    offer.hasVts = hasRangeExport;
-    offer.hasVti = hasRegularVti;
-
-    const QString defaultExtension = GraphicsSaveFormatPlan::defaultExtension(m_displayMode, offer);
     QString selectedFilter;
     QString selectedPath;
     {
@@ -3520,8 +3441,8 @@ void GraphicsEngine::saveCurrentData()
         selectedPath = GraphicsEngineFileDialog::saveFileName(
             this,
             tr("Save data"),
-            QDir::current().filePath(QStringLiteral("untitled.%1").arg(defaultExtension)),
-            GraphicsSaveFormatPlan::filters(m_displayMode, offer, imageFilters).join(QStringLiteral(";;")),
+            QDir::current().filePath(QStringLiteral("untitled.%1").arg(prepared.defaultExtension)),
+            prepared.filters.join(QStringLiteral(";;")),
             &selectedFilter);
     }
     if (selectedPath.isEmpty())
@@ -3530,11 +3451,15 @@ void GraphicsEngine::saveCurrentData()
     }
     saveProfile.setDestination(selectedPath);
 
+    GraphicsSaveFormatPlan::Request request;
+    request.plan = std::move(prepared);
+    request.snapshot = std::move(snapshot);
+    request.destination = selectedPath;
+    request.selectedFilter = selectedFilter;
     GraphicsFileSaveResult result;
     {
         GraphicsSaveProfiler::StageTimer stage("write.dispatch");
-        result = GraphicsSaveFormatPlan::save(
-            m_displayMode, offer, frame, selectedFrame, image, selectedPath, selectedFilter);
+        result = GraphicsSaveFormatPlan::execute(request);
     }
 
     GraphicsSaveProfiler::StageTimer feedbackStage("feedback");

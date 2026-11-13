@@ -2687,6 +2687,10 @@ private slots:
         options.imageScalarAutoRange = false;
         options.imageScalarMinimum = 0; options.imageScalarMaximum = 100;
         backend.setDisplayOptions(options);
+        const auto savedSource = backend.saveImageSource();
+        QCOMPARE(savedSource.kind, GraphicsSaveImageKind::NativeImage);
+        QVERIFY(savedSource.sourceImage.isNull());
+        QCOMPARE(savedSource.render(), backend.renderedSourceImage());
         const auto rendered = backend.renderedSourceImage().copy();
         QCOMPARE(rendered.size(), QSize(4, 1));
         QCOMPARE(rendered.pixelColor(0, 0).red(), 26);
@@ -2701,6 +2705,27 @@ private slots:
         QCOMPARE(automatic.pixelColor(0, 0).red(), 0);
         QCOMPARE(automatic.pixelColor(3, 0).red(), 255);
         QVERIFY(automatic != rendered);
+    }
+
+    void saveImageSourceDefersQImageAndRangeConversion()
+    {
+        ImageViewBackend backend;
+        QImage image(3, 2, QImage::Format_RGB888);
+        image.fill(QColor(12, 34, 56));
+        backend.setImage(image);
+        const auto imageSource = backend.saveImageSource();
+        QCOMPARE(imageSource.kind, GraphicsSaveImageKind::QImageSource);
+        QCOMPARE(imageSource.sourceImage, image);
+        QCOMPARE(imageSource.render(), backend.renderedSourceImage());
+
+        RangeFrame range;
+        range.width = range.height = 2;
+        range.zValues = {1.F, 2.F, 3.F, 4.F};
+        backend.setRangeFrame(range, RangeFrameChannel::Range);
+        const auto rangeSource = backend.saveImageSource();
+        QCOMPARE(rangeSource.kind, GraphicsSaveImageKind::RangeFrameSource);
+        QVERIFY(rangeSource.sourceImage.isNull());
+        QCOMPARE(rangeSource.render(), backend.renderedSourceImage());
     }
 
     // A shown callback may synchronously request the next tile.

@@ -1,0 +1,85 @@
+#pragma once
+
+/**
+ * @file GraphicsSaveSnapshot.h
+ * @brief Immutable save input captured before the Save dialog.
+ */
+
+#include "engine/GraphicsFrame.h"
+#include "engine/GraphicsSceneTypes.h"
+#include "engine/range/RangeFrameImageConverter.h"
+
+#include <QImage>
+#include <QSize>
+
+#include <memory>
+#include <optional>
+#include <string>
+
+/** Source kind captured for a still-image save. */
+enum class GraphicsSaveImageKind
+{
+    None,
+    NativeImage,
+    QImageSource,
+    RangeFrameSource,
+    CapturedImage
+};
+
+/**
+ * @brief Full-resolution still-image source and display settings for one save.
+ * @details Captures shared source ownership and display mappings. It does not
+ *          convert pixels until render() is called after the destination is known.
+ */
+struct GraphicsSaveImageSource
+{
+    GraphicsSaveImageKind kind = GraphicsSaveImageKind::None;
+    std::optional<GraphicsImage> nativeImage;
+    QImage sourceImage;
+    std::shared_ptr<const RangeFrame> rangeFrame;
+    RangeFrameChannel rangeChannel = RangeFrameChannel::Range;
+    RangeImageDisplayOptions rangeOptions;
+    ImageColorView colorView;
+    ImageColorView scalarWindow;
+
+    [[nodiscard]] bool isValid() const noexcept;
+    [[nodiscard]] bool isWideScalar() const noexcept;
+    [[nodiscard]] bool isGrayscale() const;
+    [[nodiscard]] QSize size() const;
+    /** Renders the full-resolution export image; CapturedImage returns its pixels unchanged. */
+    [[nodiscard]] QImage render() const;
+};
+
+/** Active resources captured for selected-resource scene exports. */
+struct GraphicsSaveSelection
+{
+    std::string rangeId;
+    std::shared_ptr<const RangeFrame> range;
+    std::optional<InitialView3D> rangeView;
+    std::string pointCloudId;
+    std::shared_ptr<const PointCloudData> pointCloud;
+    std::optional<InitialView3D> pointCloudView;
+    std::string surfaceId;
+    std::shared_ptr<const SurfaceMeshData> surface;
+    std::optional<InitialView3D> surfaceView;
+};
+
+/**
+ * @brief Immutable frame, selection and still-image owners for one Save action.
+ * @details The base frame is shared, never deep-copied at capture time. Derived
+ *          active payloads and their views are held separately and are applied
+ *          only when a selected writer requires a materialized frame.
+ */
+struct GraphicsSaveSnapshot
+{
+    std::shared_ptr<const GraphicsFrame> frame;
+    GraphicsSaveSelection selected;
+    GraphicsSaveImageSource image;
+
+    [[nodiscard]] bool hasFrame() const noexcept;
+    [[nodiscard]] bool hasFrameOverrides() const;
+    /** Returns the complete frame with active payload/view overrides. */
+    [[nodiscard]] GraphicsFrame materializeFrame() const;
+    /** Returns only the active resources for geometry/scene exports. */
+    [[nodiscard]] GraphicsFrame materializeSelection() const;
+};

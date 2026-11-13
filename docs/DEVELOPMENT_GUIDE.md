@@ -227,7 +227,10 @@ heartbeat, so judge both its p95 and max interval with the explicit save wall
 time. Run separate processes for repeated observations and keep the same
 machine, Qt/VTK build, Qt platform, format and destination volume. Synthetic
 offscreen results do not establish physical-camera, native-display, Windows or
-disk-throughput acceptance.
+disk-throughput acceptance. After the S1 snapshot/prepare split, the
+snapshot/prepare/dialog stages contain no full-resolution render; a rendered
+image format reports `image.render` after the dialog inside `write.dispatch`,
+while a `.gfd` save of an unmodified active frame has no render stage.
 
 Run-to-run variance between processes dominates on desktop CPUs. A single report per side therefore cannot support a verdict. On macOS the process requests performance cores (`QOS_CLASS_USER_INTERACTIVE`). Produce at least three reports per side from separate invocations and compare the pooled runs:
 
