@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.10.0 (2026-11-14)
+
 - Add `GraphicsImageWriter.h` to `GraphicsEngine::Contracts`: a header-only writer that copies a device image buffer into a `GraphicsImage` with a plain copy, row-wise 16/32-bit byte-order swap, 16-bit mono shift, or 16-to-8-bit clamp. It writes caller-provided storage or ordinary memory exactly once; refused storage drops the frame.
 - Emit `saveFinished` before the save result message instead of after it, so a modal presenter no longer delays the completion or reorders two completions.
 - Stop using the engine after the Open or Save dialog when the viewer was closed inside the dialog's nested event loop.
