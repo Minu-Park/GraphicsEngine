@@ -1,10 +1,11 @@
 #include "graphics/data/GraphicsRangeFrameWriter.h"
+#include "engine/io/GraphicsSceneFileIO.h"
 
 #include <QtTest/QtTest>
 
-#include <QBuffer>
-#include <QDataStream>
+#include <QIODevice>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -13,6 +14,39 @@
 
 namespace
 {
+/** Records the source pointer and stream position of every codec write. */
+class RecordingDevice final : public QIODevice
+{
+public:
+    struct Write
+    {
+        qint64 position = 0;
+        const char* data = nullptr;
+        qint64 size = 0;
+    };
+
+    RecordingDevice() { open(QIODevice::WriteOnly); }
+    qint64 size() const override { return _size; }
+    bool seek(qint64 position) override
+    {
+        return position >= 0 && position <= _size && QIODevice::seek(position);
+    }
+    std::vector<Write> writes;
+
+protected:
+    qint64 readData(char*, qint64) override { return -1; }
+    qint64 writeData(const char* data, qint64 count) override
+    {
+        if (count < 0) return -1;
+        writes.push_back({pos(), data, count});
+        _size = std::max(_size, pos() + count);
+        return count;
+    }
+
+private:
+    qint64 _size = 0;
+};
+
 struct RecordingStorage
 {
     std::size_t calls = 0U;
@@ -52,25 +86,6 @@ GraphicsRangeFrameLayout allChannels(const int width, const int height)
     return layout;
 }
 
-template <typename T>
-qsizetype writeEncodedArray(QDataStream& stream, const std::size_t count)
-{
-    stream << quint64(count);
-    const qint64 position = stream.device()->pos();
-    const auto alignment = static_cast<qint64>(alignof(T));
-    const auto padding = static_cast<quint8>((alignment - (position + 1) % alignment) % alignment);
-    stream << padding;
-    static const char zeros[alignof(std::max_align_t)] = {};
-    if (padding != 0)
-    {
-        stream.writeRawData(zeros, padding);
-    }
-    const qsizetype offset = stream.device()->pos();
-    const std::vector<std::uint8_t> values(count * sizeof(T), 0U);
-    stream.writeRawData(reinterpret_cast<const char*>(values.data()),
-        static_cast<int>(values.size()));
-    return offset;
-}
 
 template <typename T>
 bool aligned(const T* pointer) noexcept
@@ -253,56 +268,67 @@ void GraphicsRangeFrameWriterTests::rawImportsNormalizeByteOrder()
 
 void GraphicsRangeFrameWriterTests::layoutMatchesEncodedRangeArrayOffsets()
 {
-    // The worker publishes a frame in place by matching the first sample span,
-    // so every later array must sit at the same offset the range codec writes.
+    // The worker publishes a frame in place by matching the stored spans against
+    // the real range codec. Every later array must be encoded from the same
+    // pointer the writer exposed, otherwise the worker falls back to a copy.
     const GraphicsRangeFrameLayout layout = allChannels(3, 2);
     GraphicsRangeFrameWriter writer(layout);
     QVERIFY(writer.isValid());
     const std::size_t count = writer.sampleCount();
+    for (std::size_t index = 0U; index < count; ++index)
+    {
+        writer.zData()[index] = static_cast<float>(index);
+        writer.xData()[index] = static_cast<float>(index + 1U);
+        writer.yData()[index] = static_cast<float>(index + 2U);
+        writer.validMaskData()[index] = 1U;
+        writer.intensityValidMaskData()[index] = 1U;
+        writer.confidenceValidMaskData()[index] = 1U;
+        writer.intensityData()[index] = static_cast<float>(index + 3U);
+        writer.confidenceData()[index] = static_cast<float>(index + 4U);
+        writer.rangeRawData()[index] = static_cast<std::uint16_t>(index);
+        writer.intensityRawData()[index] = static_cast<std::uint16_t>(index);
+        writer.confidenceRawData()[index] = static_cast<std::uint16_t>(index);
+        writer.rgbData()[index * 3U] = static_cast<std::uint8_t>(index);
+        writer.rgbData()[index * 3U + 1U] = static_cast<std::uint8_t>(index + 1U);
+        writer.rgbData()[index * 3U + 2U] = static_cast<std::uint8_t>(index + 2U);
+    }
 
-    QByteArray bytes;
-    QBuffer buffer(&bytes);
-    QVERIFY(buffer.open(QIODevice::WriteOnly));
-    QDataStream stream(&buffer);
-    stream.setVersion(QDataStream::Qt_6_4);
-    stream.setByteOrder(QDataStream::LittleEndian);
-    const char prelude[13] = {};
-    stream.writeRawData(prelude, 13);
+    GraphicsFrame frame;
+    frame.addRange("range", writer.takeFrame(), "Range");
+    RecordingDevice device;
+    const auto result = GraphicsSceneFileIO::writeGraphicsFrame(frame, device);
+    QVERIFY(result.success);
 
-    const qsizetype zOffset = writeEncodedArray<float>(stream, count);
-    const qsizetype xOffset = writeEncodedArray<float>(stream, count);
-    const qsizetype yOffset = writeEncodedArray<float>(stream, count);
-    const qsizetype validMaskOffset = writeEncodedArray<std::uint8_t>(stream, count);
-    const qsizetype intensityMaskOffset = writeEncodedArray<std::uint8_t>(stream, count);
-    const qsizetype confidenceMaskOffset = writeEncodedArray<std::uint8_t>(stream, count);
-    const qsizetype intensityOffset = writeEncodedArray<float>(stream, count);
-    const qsizetype confidenceOffset = writeEncodedArray<float>(stream, count);
-    const qsizetype rangeRawOffset = writeEncodedArray<std::uint16_t>(stream, count);
-    const qsizetype intensityRawOffset = writeEncodedArray<std::uint16_t>(stream, count);
-    const qsizetype confidenceRawOffset = writeEncodedArray<std::uint16_t>(stream, count);
-    const qsizetype rgbOffset = writeEncodedArray<std::uint8_t>(stream, count * 3U);
-
-    const auto relative = [zOffset](const qsizetype offset) {
-        return static_cast<std::ptrdiff_t>(offset - zOffset);
+    const auto offsetOf = [&device](const void* pointer) {
+        const auto* bytes = static_cast<const char*>(pointer);
+        for (const auto& write : device.writes)
+        {
+            if (write.data == bytes) return write.position;
+        }
+        return qint64(-1);
     };
-    const auto blockOffset = [&writer](const void* pointer) {
-        return static_cast<const std::uint8_t*>(pointer)
-            - reinterpret_cast<const std::uint8_t*>(writer.zData());
-    };
-    QCOMPARE(blockOffset(writer.xData()), relative(xOffset));
-    QCOMPARE(blockOffset(writer.yData()), relative(yOffset));
-    QCOMPARE(blockOffset(writer.validMaskData()), relative(validMaskOffset));
-    QCOMPARE(blockOffset(writer.intensityValidMaskData()), relative(intensityMaskOffset));
-    QCOMPARE(blockOffset(writer.confidenceValidMaskData()), relative(confidenceMaskOffset));
-    QCOMPARE(blockOffset(writer.intensityData()), relative(intensityOffset));
-    QCOMPARE(blockOffset(writer.confidenceData()), relative(confidenceOffset));
-    QCOMPARE(blockOffset(writer.rangeRawData()), relative(rangeRawOffset));
-    QCOMPARE(blockOffset(writer.intensityRawData()), relative(intensityRawOffset));
-    QCOMPARE(blockOffset(writer.confidenceRawData()), relative(confidenceRawOffset));
-    QCOMPARE(blockOffset(writer.rgbData()), relative(rgbOffset));
+    const qint64 zOffset = offsetOf(writer.zData());
     QVERIFY(zOffset >= 0);
+    const auto inPlace = [&](const void* pointer) {
+        const qint64 offset = offsetOf(pointer);
+        return offset >= 0
+            && offset - zOffset
+                == reinterpret_cast<const std::uint8_t*>(pointer)
+                    - reinterpret_cast<const std::uint8_t*>(writer.zData());
+    };
+    QVERIFY(inPlace(writer.zData()));
+    QVERIFY(inPlace(writer.xData()));
+    QVERIFY(inPlace(writer.yData()));
+    QVERIFY(inPlace(writer.validMaskData()));
+    QVERIFY(inPlace(writer.intensityValidMaskData()));
+    QVERIFY(inPlace(writer.confidenceValidMaskData()));
+    QVERIFY(inPlace(writer.intensityData()));
+    QVERIFY(inPlace(writer.confidenceData()));
+    QVERIFY(inPlace(writer.rangeRawData()));
+    QVERIFY(inPlace(writer.intensityRawData()));
+    QVERIFY(inPlace(writer.confidenceRawData()));
+    QVERIFY(inPlace(writer.rgbData()));
 }
-
 QTEST_MAIN(GraphicsRangeFrameWriterTests)
 
 #include "GraphicsRangeFrameWriterTests.moc"

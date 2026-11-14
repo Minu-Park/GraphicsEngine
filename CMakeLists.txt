@@ -505,7 +505,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(GraphicsEngineRangeFrameWriterTests PRIVATE Qt6::Test)
+    target_link_libraries(GraphicsEngineRangeFrameWriterTests PRIVATE GraphicsEngine::GraphicsEngine Qt6::Test)
     add_test(
         NAME GraphicsEngineRangeFrameWriterTests
         COMMAND GraphicsEngineRangeFrameWriterTests
