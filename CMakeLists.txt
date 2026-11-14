@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(GraphicsEngine
-    VERSION 1.9.0
+    VERSION 1.10.0
     DESCRIPTION "Qt + VTK based graphics engine for generic 2D/3D range visualization."
     LANGUAGES C CXX
 )
@@ -30,6 +30,7 @@ set(CMAKE_AUTOUIC ON)
 
 set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/engine/GraphicsImage.h
+    src/engine/GraphicsImageWriter.h
     src/engine/GraphicsFrame.h
     src/engine/GraphicsFrameStorage.h
     src/engine/GraphicsFrameAdapter.h
@@ -181,6 +182,7 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsMessageBox.cpp
     src/engine/GraphicsMessageBox.h
     src/engine/GraphicsImage.h
+    src/engine/GraphicsImageWriter.h
     src/engine/GraphicsImageQtAdapter.cpp
     src/engine/GraphicsImageQtAdapter.h
     src/engine/GraphicsFrame.h
@@ -479,6 +481,19 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         COMMAND GraphicsEngineImageValidationTests
     )
 
+    qt_add_executable(GraphicsEngineImageWriterTests
+        tests/GraphicsImageWriterTests.cpp
+    )
+    target_include_directories(GraphicsEngineImageWriterTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(GraphicsEngineImageWriterTests PRIVATE Qt6::Test)
+    add_test(
+        NAME GraphicsEngineImageWriterTests
+        COMMAND GraphicsEngineImageWriterTests
+    )
+
     qt_add_executable(GraphicsEngineImageQtAdapterTests
         tests/GraphicsImageQtAdapterTests.cpp
     )
@@ -491,6 +506,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_test(NAME GraphicsEngineImageQtAdapterTests
         COMMAND GraphicsEngineImageQtAdapterTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageValidationTests)
+    graphicsengine_set_test_runtime(GraphicsEngineImageWriterTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageQtAdapterTests)
 
     qt_add_executable(GraphicsEngineImageFileWriterTests

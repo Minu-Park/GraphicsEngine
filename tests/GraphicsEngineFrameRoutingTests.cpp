@@ -1007,9 +1007,12 @@ private slots:
         anchor.resize(640, 480);
         anchor.show();
         GraphicsSaveStatusCard card(&anchor);
-        const QString path = QStringLiteral(
-            "/inspection/2026-11-13/session-004/captured/line-a/station-04/"
-            "frame-000127mp-bayer-with-a-very-long-name.png");
+        // The directory must be wider than the card in any font: a short sample path fits
+        // the 298 px content width with some Windows system fonts, and then nothing elides.
+        QString directoryPath = QStringLiteral("/inspection/2026-11-13/session-004/captured");
+        for (int segment = 0; segment < 16; ++segment)
+            directoryPath += QStringLiteral("/line-a-station-%1").arg(segment, 2, 10, QLatin1Char('0'));
+        const QString path = directoryPath + QStringLiteral("/frame-000127mp-bayer-with-a-very-long-name.png");
         card.showSaving(path);
         QCoreApplication::sendPostedEvents();
         QCOMPARE(card.stateName(), QStringLiteral("saving"));
@@ -1020,6 +1023,9 @@ private slots:
         QVERIFY(directory && fileName && progress && notice);
         QVERIFY(!progress->isHidden());
         QVERIFY(notice->isHidden());
+        QVERIFY2(directory->fontMetrics().horizontalAdvance(directoryPath) > 2 * directory->width(),
+                 qPrintable(QStringLiteral("directory width=%1 advance=%2").arg(directory->width())
+                                .arg(directory->fontMetrics().horizontalAdvance(directoryPath))));
         QTRY_VERIFY2(directory->text().contains(QChar(0x2026)),
                      qPrintable(QStringLiteral("width=%1 text=%2")
                                     .arg(directory->width()).arg(directory->text())));
