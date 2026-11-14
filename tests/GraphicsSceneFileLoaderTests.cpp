@@ -709,6 +709,7 @@ private slots:
     void binarySampleArraysBorrowOwnerWithoutAllocation();
     void binarySampleArraysRejectUnalignedBorrow();
     void binaryImageResolverRetainsExternalTypedStorage();
+    void binarySampleResolverRetainsExternalTypedStorage();
     void binaryDeviceRejectsTruncationAndInvalidModes();
     void roundTripsGraphicsFrameCombinations_data();
     void roundTripsGraphicsFrameCombinations();
@@ -1140,6 +1141,45 @@ void GraphicsSceneFileLoaderTests::binaryImageResolverRetainsExternalTypedStorag
     frame = {}; image = {}; pixels.reset(); encoded.fill('\0'); encoded.clear();
     QCOMPARE(graphicsImageScalarAt(decoded.frame.images.front().payload, 0, 0), 3.25);
     QCOMPARE(graphicsImageScalarAt(decoded.frame.images.front().payload, 1, 0), -7.5);
+}
+
+void GraphicsSceneFileLoaderTests::binarySampleResolverRetainsExternalTypedStorage()
+{
+    auto samples = std::make_shared<std::vector<float>>(std::vector<float>{3.25F, -7.5F, 1.0F, 2.0F});
+    RangeFrame range;
+    range.width = 2; range.height = 2;
+    range.zValues = *samples;
+    GraphicsFrame frame; frame.addRange("range", range);
+    QByteArray encoded; QBuffer output(&encoded); QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
+
+    int resolved = 0;
+    const auto storage = std::shared_ptr<const std::uint8_t>(
+        samples, reinterpret_cast<const std::uint8_t*>(samples->data()));
+    GraphicsFrameFileLoadResult decoded;
+    {
+        QBuffer input(&encoded); QVERIFY(input.open(QIODevice::ReadOnly));
+        decoded = GraphicsSceneFileIO::readGraphicsFrame(input, {}, [&resolved, samples, storage](const std::uint8_t*, std::size_t size) {
+            ++resolved;
+            return size == samples->size() * sizeof(float) ? storage : std::shared_ptr<const std::uint8_t>{};
+        });
+    }
+    QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic)); QCOMPARE(resolved, 1);
+    const auto& zValues = decoded.frame.ranges.front().payload.zValues;
+    QVERIFY(zValues.isBorrowed()); QCOMPARE(zValues.data(), samples->data());
+    QVERIFY(zValues == *samples);
+
+    // A resolved sample array must be naturally aligned; refuse it explicitly.
+    auto shifted = std::make_shared<QByteArray>(QByteArray(1, '\0')
+        + QByteArray(reinterpret_cast<const char*>(samples->data()), qsizetype(samples->size() * sizeof(float))));
+    QBuffer misalignedInput(&encoded); QVERIFY(misalignedInput.open(QIODevice::ReadOnly));
+    const auto misaligned = GraphicsSceneFileIO::readGraphicsFrame(misalignedInput, {},
+        [shifted](const std::uint8_t*, std::size_t) {
+            return std::shared_ptr<const std::uint8_t>(shifted,
+                reinterpret_cast<const std::uint8_t*>(shifted->constData()) + 1);
+        });
+    QVERIFY(!misaligned.succeeded());
+    QCOMPARE(misaligned.error, GraphicsSceneFileError::InvalidData);
 }
 
 void GraphicsSceneFileLoaderTests::binaryDeviceRejectsTruncationAndInvalidModes()

@@ -242,13 +242,15 @@ bool writeVector(QDataStream& stream, const GraphicsSampleBuffer<T>& values)
 /**
  * Reads one sample array. The writer records the padding that aligns the array
  * to alignof(T) relative to the encoded stream start. When @p owner is supplied
- * the typed span aliases the encoded QBuffer instead of allocating; an
- * unaligned span fails the read instead of copying (the writer guarantees
- * alignment).
+ * the typed span aliases the encoded QBuffer instead of allocating; a resolver
+ * may instead supply the array from its own storage, which must be aligned to
+ * alignof(T). An unaligned span fails the read instead of copying (the writer
+ * guarantees alignment).
  */
 template <typename T>
 bool readVector(QDataStream& stream, GraphicsSampleBuffer<T>& values, const std::size_t maxElements,
-                const std::shared_ptr<const void>& owner = {})
+                const std::shared_ptr<const void>& owner,
+                const GraphicsSceneFileIO::StorageResolver& resolver = {})
 {
     static_assert(alignof(T) <= 256, "Encoded sample alignment must fit in one byte.");
     quint64 count = 0;
@@ -270,7 +272,7 @@ bool readVector(QDataStream& stream, GraphicsSampleBuffer<T>& values, const std:
             return false;
         }
     }
-    if (owner && count != 0)
+    if (count != 0 && (owner || resolver))
     {
         auto* const buffer = qobject_cast<QBuffer*>(stream.device());
         if (buffer == nullptr)
@@ -278,14 +280,31 @@ bool readVector(QDataStream& stream, GraphicsSampleBuffer<T>& values, const std:
             return false;
         }
         const qsizetype position = buffer->pos();
-        const auto* const samples = reinterpret_cast<const T*>(
-            buffer->buffer().constData() + position);
-        if (reinterpret_cast<std::uintptr_t>(samples) % alignof(T) != 0)
+        const auto* const encoded = buffer->buffer().constData() + position;
+        if (resolver)
         {
-            return false;
+            auto storage = resolver(reinterpret_cast<const std::uint8_t*>(encoded), std::size_t(bytes));
+            if (storage)
+            {
+                const auto* const samples = reinterpret_cast<const T*>(storage.get());
+                if (reinterpret_cast<std::uintptr_t>(samples) % alignof(T) != 0)
+                {
+                    return false;
+                }
+                values = GraphicsSampleBuffer<T>::borrowed(std::move(storage), samples, static_cast<std::size_t>(count));
+                return buffer->seek(position + bytes);
+            }
         }
-        values = GraphicsSampleBuffer<T>::borrowed(owner, samples, static_cast<std::size_t>(count));
-        return buffer->seek(position + bytes);
+        if (owner)
+        {
+            const auto* const samples = reinterpret_cast<const T*>(encoded);
+            if (reinterpret_cast<std::uintptr_t>(samples) % alignof(T) != 0)
+            {
+                return false;
+            }
+            values = GraphicsSampleBuffer<T>::borrowed(owner, samples, static_cast<std::size_t>(count));
+            return buffer->seek(position + bytes);
+        }
     }
 
     values.resize(static_cast<std::size_t>(count));
@@ -363,7 +382,7 @@ bool writeRangeFrame(QDataStream& stream, const RangeFrame& frame)
         && writeString(stream, frame.frameId);
 }
 
-bool readRangeFrame(QDataStream& stream, RangeFrame& frame, const std::shared_ptr<const void>& owner)
+bool readRangeFrame(QDataStream& stream, RangeFrame& frame, const std::shared_ptr<const void>& owner, const GraphicsSceneFileIO::StorageResolver& resolver)
 {
     qint32 width = 0;
     qint32 height = 0;
@@ -387,18 +406,18 @@ bool readRangeFrame(QDataStream& stream, RangeFrame& frame, const std::shared_pt
     }
     const std::size_t expected = unsignedWidth * unsignedHeight;
     if (expected > kMaxElements
-        || !readVector(stream, frame.zValues, expected, owner)
-        || !readVector(stream, frame.xValues, expected, owner)
-        || !readVector(stream, frame.yValues, expected, owner)
-        || !readVector(stream, frame.validMask, expected, owner)
-        || !readVector(stream, frame.intensityValidMask, expected, owner)
-        || !readVector(stream, frame.confidenceValidMask, expected, owner)
-        || !readVector(stream, frame.intensity, expected, owner)
-        || !readVector(stream, frame.confidence, expected, owner)
-        || !readVector(stream, frame.rangeRaw, expected, owner)
-        || !readVector(stream, frame.intensityRaw, expected, owner)
-        || !readVector(stream, frame.confidenceRaw, expected, owner)
-        || !readVector(stream, frame.rgb, expected * 3U, owner))
+        || !readVector(stream, frame.zValues, expected, owner, resolver)
+        || !readVector(stream, frame.xValues, expected, owner, resolver)
+        || !readVector(stream, frame.yValues, expected, owner, resolver)
+        || !readVector(stream, frame.validMask, expected, owner, resolver)
+        || !readVector(stream, frame.intensityValidMask, expected, owner, resolver)
+        || !readVector(stream, frame.confidenceValidMask, expected, owner, resolver)
+        || !readVector(stream, frame.intensity, expected, owner, resolver)
+        || !readVector(stream, frame.confidence, expected, owner, resolver)
+        || !readVector(stream, frame.rangeRaw, expected, owner, resolver)
+        || !readVector(stream, frame.intensityRaw, expected, owner, resolver)
+        || !readVector(stream, frame.confidenceRaw, expected, owner, resolver)
+        || !readVector(stream, frame.rgb, expected * 3U, owner, resolver))
     {
         return false;
     }
@@ -438,10 +457,10 @@ bool writePointCloud(QDataStream& stream, const PointCloudData& cloud)
     return stream.status() == QDataStream::Ok;
 }
 
-bool readPointCloud(QDataStream& stream, PointCloudData& cloud, const std::shared_ptr<const void>& owner)
+bool readPointCloud(QDataStream& stream, PointCloudData& cloud, const std::shared_ptr<const void>& owner, const GraphicsSceneFileIO::StorageResolver& resolver)
 {
-    if (!readVector(stream, cloud.xyz, kMaxElements * 3U, owner)
-        || !readVector(stream, cloud.rgb, kMaxElements * 3U, owner))
+    if (!readVector(stream, cloud.xyz, kMaxElements * 3U, owner, resolver)
+        || !readVector(stream, cloud.rgb, kMaxElements * 3U, owner, resolver))
     {
         return false;
     }
@@ -456,7 +475,7 @@ bool readPointCloud(QDataStream& stream, PointCloudData& cloud, const std::share
     for (ScalarField& field : cloud.scalarFields)
     {
         if (!readString(stream, field.name)
-            || !readVector(stream, field.values, pointCount, owner)
+            || !readVector(stream, field.values, pointCount, owner, resolver)
             || !readDescriptor(stream, field.descriptor))
         {
             return false;
@@ -489,12 +508,12 @@ bool writeSurfaceMesh(QDataStream& stream, const SurfaceMeshData& mesh)
         })();
 }
 
-bool readSurfaceMesh(QDataStream& stream, SurfaceMeshData& mesh, const std::shared_ptr<const void>& owner)
+bool readSurfaceMesh(QDataStream& stream, SurfaceMeshData& mesh, const std::shared_ptr<const void>& owner, const GraphicsSceneFileIO::StorageResolver& resolver)
 {
-    if (!readVector(stream, mesh.xyz, kMaxElements * 3U, owner)
-        || !readVector(stream, mesh.triangles, kMaxElements * 3U, owner)
-        || !readVector(stream, mesh.scalars, kMaxElements, owner)
-        || !readVector(stream, mesh.rgb, kMaxElements * 3U, owner))
+    if (!readVector(stream, mesh.xyz, kMaxElements * 3U, owner, resolver)
+        || !readVector(stream, mesh.triangles, kMaxElements * 3U, owner, resolver)
+        || !readVector(stream, mesh.scalars, kMaxElements, owner, resolver)
+        || !readVector(stream, mesh.rgb, kMaxElements * 3U, owner, resolver))
     {
         return false;
     }
@@ -509,7 +528,7 @@ bool readSurfaceMesh(QDataStream& stream, SurfaceMeshData& mesh, const std::shar
     for (ScalarField& field : mesh.scalarFields)
     {
         if (!readString(stream, field.name)
-            || !readVector(stream, field.values, pointCount, owner)
+            || !readVector(stream, field.values, pointCount, owner, resolver)
             || !readDescriptor(stream, field.descriptor))
         {
             return false;
@@ -653,7 +672,7 @@ bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)
 }
 
 bool readGraphicsImage(QDataStream& stream, GraphicsImage& image, const std::shared_ptr<const void>& owner,
-                       const GraphicsSceneFileIO::ImageStorageResolver& resolver)
+                       const GraphicsSceneFileIO::StorageResolver& resolver)
 {
     qint32 width = 0;
     qint32 height = 0;
@@ -1626,11 +1645,11 @@ GraphicsFrameFileLoadResult loadGraphicsFrame(const QString& filePath)
 }
 
 GraphicsFrameFileLoadResult readGraphicsFrame(QIODevice& device, std::shared_ptr<const void> storageOwner,
-                                            ImageStorageResolver imageStorageResolver)
+                                            StorageResolver storageResolver)
 {
     if (!device.isReadable() || device.isSequential()
         || device.openMode().testFlag(QIODevice::Text)
-        || ((storageOwner || imageStorageResolver) && !qobject_cast<QBuffer*>(&device)))
+        || ((storageOwner || storageResolver) && !qobject_cast<QBuffer*>(&device)))
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed,
                            QStringLiteral("An open binary non-sequential readable device is required."));
     QDataStream stream(&device);
@@ -1677,17 +1696,17 @@ GraphicsFrameFileLoadResult readGraphicsFrame(QIODevice& device, std::shared_ptr
         }
         return true;
     };
-    if (!readResources(result.frame.images, [&storageOwner, &imageStorageResolver](QDataStream& stream, GraphicsImage& image) {
-            return readGraphicsImage(stream, image, storageOwner, imageStorageResolver);
+    if (!readResources(result.frame.images, [&storageOwner, &storageResolver](QDataStream& stream, GraphicsImage& image) {
+            return readGraphicsImage(stream, image, storageOwner, storageResolver);
         })
-        || !readResources(result.frame.ranges, [&storageOwner](QDataStream& stream, RangeFrame& range) {
-            return readRangeFrame(stream, range, storageOwner);
+        || !readResources(result.frame.ranges, [&storageOwner, &storageResolver](QDataStream& stream, RangeFrame& range) {
+            return readRangeFrame(stream, range, storageOwner, storageResolver);
         })
-        || !readResources(result.frame.pointClouds, [&storageOwner](QDataStream& stream, PointCloudData& cloud) {
-            return readPointCloud(stream, cloud, storageOwner);
+        || !readResources(result.frame.pointClouds, [&storageOwner, &storageResolver](QDataStream& stream, PointCloudData& cloud) {
+            return readPointCloud(stream, cloud, storageOwner, storageResolver);
         })
-        || !readResources(result.frame.surfaces, [&storageOwner](QDataStream& stream, SurfaceMeshData& mesh) {
-            return readSurfaceMesh(stream, mesh, storageOwner);
+        || !readResources(result.frame.surfaces, [&storageOwner, &storageResolver](QDataStream& stream, SurfaceMeshData& mesh) {
+            return readSurfaceMesh(stream, mesh, storageOwner, storageResolver);
         }))
     {
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
