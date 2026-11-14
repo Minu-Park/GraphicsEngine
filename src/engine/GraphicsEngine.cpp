@@ -6,11 +6,13 @@
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/VtkViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
+#include "engine/chrome/GraphicsSaveStatusCard.h"
 #include "engine/color/ColorLayerCatalog.h"
 #include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisSourceResolver.h"
 #include "engine/analysis/AnalysisCalculator.h"
 #include "engine/analysis/AnalysisPanelManager.h"
+#include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
@@ -75,6 +77,36 @@ void logGraphicsDiagnostic(const QString& event, const QJsonObject& fields) {
 
 namespace
 {
+/**
+ * @brief Result summary shown beside the saved destination; empty when no size is known.
+ * @details Scene formats (`.gfd`, `.ply`, `.vtp`, `.vts`, `.vti`) write the frame or
+ *          selected resources, not `snapshot.image`; for 3D views that image is only
+ *          a viewport capture, so its megapixels say nothing about the written file.
+ */
+QString saveResultSummary(const GraphicsSaveSnapshot& snapshot, const QString& filePath)
+{
+    const QFileInfo destination(filePath);
+    const QString format = destination.suffix().toUpper();
+    if (format.isEmpty())
+    {
+        return {};
+    }
+    if (!GraphicsImageFileWriter::isSupportedExtension(destination.suffix()))
+    {
+        return format;
+    }
+    const QSize size = snapshot.image.size();
+    if (!size.isValid() || size.isEmpty())
+    {
+        return format;
+    }
+    const double megapixels = double(size.width()) * double(size.height()) / 1000000.0;
+    if (megapixels < 1.0)
+    {
+        return format;
+    }
+    return QStringLiteral("%1 · %2 MP").arg(format).arg(static_cast<qint64>(std::llround(megapixels)));
+}
 /** @brief Applies an explicit renderer color edit to the existing global display authority. */
 GraphicsDisplayOptions displayWithMapping(GraphicsDisplayOptions display, const ColorMappingSettings& mapping)
 {
@@ -232,13 +264,14 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     m_stackedLayout->addWidget(m_imageBackend);
     m_stackedLayout->addWidget(m_vtkBackend);
 
-    auto* backendHost = new QWidget(this);
-    backendHost->setLayout(m_stackedLayout);
+    m_backendHost = new QWidget(this);
+    m_backendHost->setLayout(m_stackedLayout);
+    m_saveStatusCard = new GraphicsSaveStatusCard(m_backendHost);
     // Chrome widgets are composed outside the backends so 2D/3D view modules
     // stay focused on payload rendering and interaction only.
     m_viewSplitter = new QSplitter(Qt::Vertical, this);
     m_viewSplitter->setObjectName(QStringLiteral("GraphicsEngineViewSplitter"));
-    m_viewSplitter->addWidget(backendHost);
+    m_viewSplitter->addWidget(m_backendHost);
     m_viewSplitter->addWidget(m_analysisPanelManager->widget());
     m_viewSplitter->setStretchFactor(0, 1);
     m_viewSplitter->setStretchFactor(1, 0);
@@ -3376,13 +3409,15 @@ void GraphicsEngine::openFileFromDialog()
     const QString supportedPatterns = GraphicsLoadFormatPlan::patterns(Context::File).join(QLatin1Char(' '));
     const QString imagePatterns = GraphicsLoadFormatPlan::patterns(Context::File, Group::Images).join(QLatin1Char(' '));
     const QString scenePatterns = GraphicsLoadFormatPlan::patterns(Context::File, Group::Scene).join(QLatin1Char(' '));
+    // The dialog runs a nested event loop in which this viewer can be closed.
+    const QPointer<GraphicsEngine> self(this);
     const QString fileName = GraphicsEngineFileDialog::openFileName(
         this,
         tr("Load a file"),
         QDir::currentPath(),
         tr("Supported (%1);;Image (%2);;Scene and range (%3)").arg(supportedPatterns, imagePatterns, scenePatterns));
 
-    if (fileName.isEmpty())
+    if (!self || fileName.isEmpty())
     {
         return;
     }
@@ -3423,10 +3458,7 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
     // this check and submit() is still rejected by the coordinator below.
     if (m_saveCoordinator->isBusy())
     {
-        GraphicsEngineMessageBox::information(
-            this,
-            tr("Save in Progress"),
-            tr("Another save is already running. Wait for it to finish before saving again."));
+        m_saveStatusCard->showRefusal();
         return;
     }
 
@@ -3480,6 +3512,9 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
 
     QString selectedFilter;
     QString selectedPath;
+    // The dialog runs a nested event loop in which this viewer can be closed;
+    // the captured snapshot is then dropped without touching the engine.
+    const QPointer<GraphicsEngine> self(this);
     {
         GraphicsSaveProfiler::StageTimer stage("dialog");
         selectedPath = GraphicsEngineFileDialog::saveFileName(
@@ -3489,11 +3524,12 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
             prepared.filters.join(QStringLiteral(";;")),
             &selectedFilter);
     }
-    if (selectedPath.isEmpty())
+    if (!self || selectedPath.isEmpty())
     {
         return;
     }
     saveProfile.setDestination(selectedPath);
+    const QString resultSummary = saveResultSummary(snapshot, selectedPath);
 
     GraphicsSaveFormatPlan::Request request;
     request.plan = std::move(prepared);
@@ -3511,44 +3547,54 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
         // A save is not a long task: the viewer stays interactive, and the
         // snapshot is immutable, so clearing or replacing the frame from here
         // on does not change what the worker writes.
+        m_saveResultSummary = resultSummary;
+        m_saveDestination = selectedPath;
+        m_saveStatusCard->showSaving(selectedPath);
         emit saveStarted(submission.jobId, selectedPath);
         return;
     }
     if (submission.status == GraphicsSaveCoordinator::SubmitStatus::Busy)
     {
-        GraphicsEngineMessageBox::information(
-            this,
-            tr("Save in Progress"),
-            tr("Another save is already running. Wait for it to finish before saving again."));
+        m_saveStatusCard->showRefusal();
     }
 }
 
 void GraphicsEngine::handleSaveFinished(
     const quint64 jobId, const QString& filePath, const bool success, const QString& error)
 {
-    // The host presenter may run a nested event loop in which this viewer is
-    // closed, so nothing after the message may assume the engine still exists.
+    // Report the result before presenting it. A saveFinished consumer may close
+    // this viewer, so the engine is not used after the signal.
     const QPointer<GraphicsEngine> self(this);
+    refreshStatusBar();
+    const QString summary = m_saveResultSummary;
+    m_saveResultSummary.clear();
+    // Validation failures finish without a published path; the card and log
+    // still name the destination the user chose in the dialog.
+    const QString destination = filePath.isEmpty() ? m_saveDestination : filePath;
+    m_saveDestination.clear();
     if (success)
     {
-        GraphicsEngineMessageBox::information(
-            this,
-            tr("Data Saved"),
-            tr("The data was saved to:\n%1").arg(filePath));
+        qInfo().noquote() << QStringLiteral("[GraphicsEngine] Data saved: %1%2")
+            .arg(destination, summary.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(summary));
     }
     else
     {
-        GraphicsEngineMessageBox::critical(
-            this,
-            tr("Save Failed"),
-            tr("Failed to save the data.\n%1").arg(error));
+        qWarning().noquote() << QStringLiteral("[GraphicsEngine] Save failed: %1 (%2)")
+            .arg(destination, error);
     }
+    emit saveFinished(jobId, filePath, success, error);
     if (!self)
     {
         return;
     }
-    refreshStatusBar();
-    emit saveFinished(jobId, filePath, success, error);
+    if (success)
+    {
+        m_saveStatusCard->showSaved(destination, summary);
+    }
+    else
+    {
+        m_saveStatusCard->showFailed(destination, error);
+    }
 }
 
 std::uint64_t GraphicsEngine::advanceMeasurementGeneration(const QString& sourceId)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Emit `saveFinished` before the save result message instead of after it, so a modal presenter no longer delays the completion or reorders two completions.
+- Stop using the engine after the Open or Save dialog when the viewer was closed inside the dialog's nested event loop.
 - Route the numeric image save through the same coordinator worker as the toolbar Save. `GraphicsEngine::saveCurrentImage()` replaces the synchronous `ImageViewBackend`/`MultiSourceImageBackend::saveCurrentImage()`, which are removed; the wide native scalar TIFF and rendered image meanings are unchanged.
 - Stop reporting a save as a long task. An accepted save emits `saveStarted` and one `saveFinished` instead of `longTaskStarted`/`longTaskFinished`, so a consumer's long-task presentation no longer covers the viewer during the write and cannot be ended by a save completion.
 - Define the save lifetime: the file holds the data captured at the request across `clearData()` and frame replacement, and destroying the engine waits for the active save without presenting a completion.
@@ -9,6 +11,7 @@
 - Keep the accepted save request and its shared source owners on the submitting thread until completion; bound the worker's native conversion team.
 - Open Save from immutable frame/selection owners without converting the full-resolution 2D image before the dialog. GFD saves of the current frame no longer pay that rendered conversion, and rendered image formats convert only after a destination is selected.
 - Keep the save snapshot on shared frame/resource ownership; only active payload overrides and the chosen geometry format materialize data.
+- Show save progress and results in a non-modal in-view card instead of a modal message box. A second Save is refused inline before the dialog, a success reports through `qInfo` and dismisses the card automatically, and a failure stays with `Dismiss` and states that the existing file was not changed. Format-validation failures name the destination chosen in the dialog even though no file was published, scene-format results omit image-only megapixels, and the saving bar animates instead of reading as a full bar.
 
 ## v1.9.0 (2026-11-13)
 

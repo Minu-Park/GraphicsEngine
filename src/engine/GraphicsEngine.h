@@ -53,6 +53,7 @@ class QStackedLayout;
 class QSplitter;
 class QVBoxLayout;
 class GraphicsEngineChrome;
+class GraphicsSaveStatusCard;
 class GraphicsSaveCoordinator;
 class AnalysisPanelManager;
 class GraphicsSettingsPanel;
@@ -396,9 +397,10 @@ signals:
     void saveStarted(quint64 jobId, const QString& filePath);
     /**
      * @brief Reports the result of an accepted save on the GUI thread.
-     * @details Emitted once per `saveStarted` while the engine exists.
-     *          Destroying the engine waits for the active save to finish writing
-     *          and emits no completion.
+     * @details Emitted once per `saveStarted` while the engine exists, before
+     *          the result message is presented, so a modal presenter does not
+     *          delay it. Destroying the engine waits for the active save to
+     *          finish writing and emits no completion.
      * @param jobId Identifier from the matching `saveStarted`.
      * @param filePath Published file on success.
      * @param success Whether the file was published.
@@ -586,7 +588,7 @@ private:
     void saveCurrentData();
     /** Shared request half of both save actions; ends at coordinator submission. */
     void saveFromDialog(bool currentImageOnly);
-    /** Presents one coordinator completion and reports it through `saveFinished`. */
+    /** Reports one coordinator completion through `saveFinished`, then presents it. */
     void handleSaveFinished(quint64 jobId, const QString& filePath, bool success, const QString& error);
     [[nodiscard]] GraphicsSaveSnapshot saveSnapshotForSave() const;
     void showAnalysisFromRequest(AnalysisRequest request);
@@ -758,14 +760,18 @@ private:
     std::optional<InitialView3D> m_rangeInitialView;
     std::optional<InitialView3D> m_surfaceInitialView;
     std::optional<InitialView3D> m_pointCloudInitialView;
+    QString m_saveResultSummary;
+    QString m_saveDestination;
     std::size_t m_surfaceMeshPointCount = 0;
     std::size_t m_surfaceMeshTriangleCount = 0;
 
     QVBoxLayout* m_rootLayout = nullptr;
     QStackedLayout* m_stackedLayout = nullptr;
+    QWidget* m_backendHost = nullptr;
     QSplitter* m_contentSplitter = nullptr;
     QSplitter* m_viewSplitter = nullptr;
     GraphicsEngineChrome* m_chrome = nullptr;
+    GraphicsSaveStatusCard* m_saveStatusCard = nullptr;
     MultiSourceImageBackend* m_imageBackend = nullptr;
     VtkViewBackend* m_vtkBackend = nullptr;
     AnalysisPanelManager* m_analysisPanelManager = nullptr;

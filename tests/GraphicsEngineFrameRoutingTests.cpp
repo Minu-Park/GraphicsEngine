@@ -19,6 +19,7 @@
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
+#include "engine/chrome/GraphicsSaveStatusCard.h"
 #include "engine/settings/GraphicsSettingsPanel.h"
 #include "graphics/image/ImageViewWidget.h"
 #include "graphics/plot/PlotViewWidget.h"
@@ -560,8 +561,7 @@ private slots:
 
         QString path = directory.filePath(QStringLiteral("first.png"));
         const QString busyPath = directory.filePath(QStringLiteral("busy.png"));
-        QString failure;
-        QString informationTitle;
+        int messageCount = 0;
         int dialogCount = 0;
         GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
                                                        const QString&, QString* selected) {
@@ -570,8 +570,8 @@ private slots:
             return path;
         }});
         GraphicsEngineMessageBox::setPresenter({
-            [&](QWidget*, const QString& title, const QString&) { informationTitle = title; },
-            [&](QWidget*, const QString&, const QString& message) { failure = message; }});
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; },
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; }});
         const auto reset = qScopeGuard([] {
             GraphicsEngineFileDialog::setPresenter({});
             GraphicsEngineMessageBox::setPresenter({});
@@ -580,19 +580,25 @@ private slots:
         QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
         engine.saveCurrentData();
         QVERIFY(engine.m_saveCoordinator->isBusy());
+        QVERIFY(!engine.m_saveStatusCard->isHidden());
+        QCOMPARE(engine.m_saveStatusCard->stateName(), QStringLiteral("saving"));
 
         // The first completion has not been delivered, so a second request is
-        // rejected before the dialog and without starting another writer.
+        // rejected inline before the dialog and without starting another writer.
         path = busyPath;
-        informationTitle.clear();
         dialogCount = 0;
         engine.saveCurrentData();
-        QCOMPARE(informationTitle, QStringLiteral("Save in Progress"));
+        QCOMPARE(engine.m_saveStatusCard->stateName(), QStringLiteral("refused"));
+        auto* notice = engine.m_saveStatusCard->findChild<QLabel*>(QStringLiteral("SaveStatusNotice"));
+        QVERIFY(notice);
+        QVERIFY(!notice->isHidden());
+        QCOMPARE(notice->text(), QStringLiteral("Another save is already running."));
         QCOMPARE(dialogCount, 0);
         QVERIFY(!QFile::exists(busyPath));
 
         QVERIFY(waitForSave(saveFinished));
-        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QCOMPARE(messageCount, 0);
+        QCOMPARE(engine.m_saveStatusCard->stateName(), QStringLiteral("saved"));
         QVERIFY(QFile::exists(directory.filePath(QStringLiteral("first.png"))));
         QVERIFY(!QFile::exists(busyPath));
         QVERIFY(!engine.m_saveCoordinator->isBusy());
@@ -666,16 +672,15 @@ private slots:
         engine.setFrame(std::move(frame));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
 
-        int informationCount = 0;
-        int criticalCount = 0;
+        int messageCount = 0;
         GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
                                                        const QString&, QString* selected) {
             if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
             return blocker + QStringLiteral("/failed.png");
         }});
         GraphicsEngineMessageBox::setPresenter({
-            [&](QWidget*, const QString&, const QString&) { ++informationCount; },
-            [&](QWidget*, const QString&, const QString&) { ++criticalCount; }});
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; },
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; }});
         const auto reset = qScopeGuard([] {
             GraphicsEngineFileDialog::setPresenter({});
             GraphicsEngineMessageBox::setPresenter({});
@@ -686,10 +691,142 @@ private slots:
         QVERIFY(waitForSave(saveFinished));
         QCOMPARE(saveFinished.size(), 1);
         QCOMPARE(saveFinished.constFirst().at(2).toBool(), false);
-        QVERIFY(!saveFinished.constFirst().at(3).toString().isEmpty());
-        QCOMPARE(criticalCount, 1);
-        QCOMPARE(informationCount, 0);
+        const QString error = saveFinished.constFirst().at(3).toString();
+        QVERIFY(!error.isEmpty());
+        // The failure stays in the non-modal card and names the unchanged file.
+        QCOMPARE(messageCount, 0);
+        QCOMPARE(engine.m_saveStatusCard->stateName(), QStringLiteral("failed"));
+        auto* detail = engine.m_saveStatusCard->findChild<QLabel*>(QStringLiteral("SaveStatusDetail"));
+        QVERIFY(detail);
+        QVERIFY2(detail->text().contains(error), qPrintable(detail->text()));
+        QVERIFY(detail->text().endsWith(QStringLiteral("The existing file was not changed.")));
+        auto* dismiss = engine.m_saveStatusCard->findChild<QPushButton*>(QStringLiteral("SaveStatusDismiss"));
+        QVERIFY(dismiss);
+        QVERIFY(!dismiss->isHidden());
+        dismiss->click();
+        QVERIFY(engine.m_saveStatusCard->stateName().isEmpty());
+        QVERIFY(engine.m_saveStatusCard->isHidden());
         QVERIFY(!engine.m_saveCoordinator->isBusy());
+    }
+
+    void saveFormatValidationFailureStillNamesDestination()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(64, 48));
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        // The image action rejects a scene extension before the coordinator can
+        // publish a path, so the failed card must fall back to the destination
+        // chosen in the dialog.
+        const QString path = directory.filePath(QStringLiteral("unsupported.gfd"));
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({
+            [](QWidget*, const QString&, const QString&) {},
+            [](QWidget*, const QString&, const QString&) {}});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
+        engine.saveCurrentImage();
+        QVERIFY(waitForSave(saveFinished));
+        QCOMPARE(saveFinished.size(), 1);
+        QCOMPARE(saveFinished.constFirst().at(2).toBool(), false);
+        QCOMPARE(engine.m_saveStatusCard->stateName(), QStringLiteral("failed"));
+
+        auto* directoryLabel = engine.m_saveStatusCard->findChild<QLabel*>(
+            QStringLiteral("SaveStatusDirectory"));
+        auto* fileLabel = engine.m_saveStatusCard->findChild<QLabel*>(
+            QStringLiteral("SaveStatusFile"));
+        QVERIFY(directoryLabel && fileLabel);
+        QVERIFY(!directoryLabel->isHidden());
+        QVERIFY(!fileLabel->isHidden());
+        QCOMPARE(directoryLabel->toolTip(), path);
+        QCOMPARE(fileLabel->toolTip(), path);
+        QVERIFY(!directoryLabel->text().isEmpty());
+        QCOMPARE(fileLabel->text(), QStringLiteral("unsupported.gfd"));
+    }
+
+    void saveSceneSummaryOmitsImageMegapixels()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(1024, 1024));
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        const QString path = directory.filePath(QStringLiteral("scene.gfd"));
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("GraphicsFrame (*.gfd)");
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({
+            [](QWidget*, const QString&, const QString&) {},
+            [](QWidget*, const QString&, const QString&) {}});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
+        engine.saveCurrentData();
+        QVERIFY(waitForSave(saveFinished));
+        QCOMPARE(saveFinished.constFirst().at(2).toBool(), true);
+        // The .gfd writes the frame, not the 1024x1024 image source, so the
+        // result summary must not report the source megapixels.
+        auto* detail = engine.m_saveStatusCard->findChild<QLabel*>(
+            QStringLiteral("SaveStatusDetail"));
+        QVERIFY(detail);
+        QCOMPARE(detail->text(), QStringLiteral("GFD"));
+    }
+
+    void saveImageSummaryKeepsSourceMegapixels()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(1024, 1024));
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        const QString path = directory.filePath(QStringLiteral("image.png"));
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({
+            [](QWidget*, const QString&, const QString&) {},
+            [](QWidget*, const QString&, const QString&) {}});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
+        engine.saveCurrentData();
+        QVERIFY(waitForSave(saveFinished));
+        QCOMPARE(saveFinished.constFirst().at(2).toBool(), true);
+        QVERIFY(QFile::exists(path));
+        // The .png writes the rendered 1024x1024 source, so the same image
+        // summary gate must keep its megapixels.
+        auto* detail = engine.m_saveStatusCard->findChild<QLabel*>(
+            QStringLiteral("SaveStatusDetail"));
+        QVERIFY(detail);
+        QCOMPARE(detail->text(), QStringLiteral("PNG · 1 MP"));
     }
 
     void activeSaveKeepsRequestedFrameAcrossSceneChanges_data()
@@ -831,6 +968,200 @@ private slots:
         QTest::qWait(50);
         QCOMPARE(completionCount, 0);
         QCOMPARE(messageCount, 0);
+    }
+
+    void saveFinishedPrecedesSavedCard()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(64, 48));
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        const QString path = directory.filePath(QStringLiteral("ordered.png"));
+        QSignalSpy saveFinished(&engine, &GraphicsEngine::saveFinished);
+        QString stateAtCompletion;
+        connect(&engine, &GraphicsEngine::saveFinished, this, [&]() {
+            stateAtCompletion = engine.m_saveStatusCard->stateName();
+        });
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            return path;
+        }});
+        const auto reset = qScopeGuard([] { GraphicsEngineFileDialog::setPresenter({}); });
+
+        engine.saveCurrentData();
+        QVERIFY(waitForSave(saveFinished));
+        // The completion is observable before the card switches from saving to saved.
+        QCOMPARE(stateAtCompletion, QStringLiteral("saving"));
+        QCOMPARE(engine.m_saveStatusCard->stateName(), QStringLiteral("saved"));
+        QCOMPARE(saveFinished.size(), 1);
+    }
+
+    void saveStatusCardElidesLongDestinationAndExposesFullPath()
+    {
+        QWidget anchor;
+        anchor.resize(640, 480);
+        anchor.show();
+        GraphicsSaveStatusCard card(&anchor);
+        const QString path = QStringLiteral(
+            "/inspection/2026-11-13/session-004/captured/line-a/station-04/"
+            "frame-000127mp-bayer-with-a-very-long-name.png");
+        card.showSaving(path);
+        QCoreApplication::sendPostedEvents();
+        QCOMPARE(card.stateName(), QStringLiteral("saving"));
+        auto* directory = card.findChild<QLabel*>(QStringLiteral("SaveStatusDirectory"));
+        auto* fileName = card.findChild<QLabel*>(QStringLiteral("SaveStatusFile"));
+        auto* progress = card.findChild<QFrame*>(QStringLiteral("GraphicsSaveStatusProgress"));
+        auto* notice = card.findChild<QLabel*>(QStringLiteral("SaveStatusNotice"));
+        QVERIFY(directory && fileName && progress && notice);
+        QVERIFY(!progress->isHidden());
+        QVERIFY(notice->isHidden());
+        QTRY_VERIFY2(directory->text().contains(QChar(0x2026)),
+                     qPrintable(QStringLiteral("width=%1 text=%2")
+                                    .arg(directory->width()).arg(directory->text())));
+        QCOMPARE(directory->toolTip(), path);
+        QCOMPARE(fileName->toolTip(), path);
+        QVERIFY(fileName->text() == QStringLiteral("frame-000127mp-bayer-with-a-very-long-name.png")
+                || fileName->text().contains(QChar(0x2026)));
+    }
+
+    void saveStatusCardDismissesSavedResultAutomatically()
+    {
+        QWidget anchor;
+        anchor.resize(640, 480);
+        anchor.show();
+        GraphicsSaveStatusCard card(&anchor);
+        card.showSaved(QStringLiteral("/tmp/result.png"), QStringLiteral("PNG · 12 MP"));
+        QCOMPARE(card.stateName(), QStringLiteral("saved"));
+        auto* detail = card.findChild<QLabel*>(QStringLiteral("SaveStatusDetail"));
+        QVERIFY(detail);
+        QCOMPARE(detail->text(), QStringLiteral("PNG · 12 MP"));
+        auto* dismiss = card.findChild<QPushButton*>(QStringLiteral("SaveStatusDismiss"));
+        QVERIFY(dismiss);
+        QVERIFY(dismiss->isHidden());
+        QTRY_VERIFY_WITH_TIMEOUT(card.isHidden(), 8000);
+        QVERIFY(card.stateName().isEmpty());
+    }
+
+    void closingViewerOnSaveFinishedSkipsResultCard()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        auto engine = std::make_unique<GraphicsEngine>();
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(64, 48));
+        engine->setFrame(std::move(frame));
+        engine->setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        const QString path = directory.filePath(QStringLiteral("closed.png"));
+        int messageCount = 0;
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; },
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; }});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        // A consumer reacts to the completion by closing the viewer at once.
+        int completionCount = 0;
+        bool reportedSuccess = false;
+        connect(engine.get(), &GraphicsEngine::saveFinished, this,
+                [&](quint64, const QString&, const bool success, const QString&)
+        {
+            ++completionCount;
+            reportedSuccess = success;
+            engine.reset();
+        });
+
+        engine->saveCurrentData();
+        QTRY_COMPARE_WITH_TIMEOUT(completionCount, 1, 30000);
+        QVERIFY(engine == nullptr);
+        QCoreApplication::sendPostedEvents();
+        QTest::qWait(50);
+        QVERIFY(reportedSuccess);
+        QVERIFY(QFile::exists(path));
+        // No modal is presented and the destroyed card is never touched.
+        QCOMPARE(messageCount, 0);
+    }
+
+    void closingViewerInsideSaveDialogDropsRequest()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        auto engine = std::make_unique<GraphicsEngine>();
+        GraphicsFrame frame;
+        frame.addImage("bayer", makeBayerRg8(64, 48));
+        engine->setFrame(std::move(frame));
+        engine->setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        const QString path = directory.filePath(QStringLiteral("dropped.png"));
+        int messageCount = 0;
+        // The host closes the viewer while the dialog's event loop is running
+        // and the dialog still returns a destination.
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            engine.reset();
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; },
+            [&](QWidget*, const QString&, const QString&) { ++messageCount; }});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+
+        // Freed engine memory can stay readable, so observe the request half
+        // directly: it must stop at the dialog and never reach submission.
+        QStringList stages;
+        GraphicsSaveProfiler::setSink([&](const GraphicsSaveProfiler::Report& report)
+        {
+            for (const auto& stage : report.stages) stages << stage.name;
+        });
+        const auto resetProfiler = qScopeGuard([] { GraphicsSaveProfiler::setSink({}); });
+
+        engine->saveCurrentData();
+        QVERIFY(engine == nullptr);
+        QCoreApplication::sendPostedEvents();
+        QTest::qWait(50);
+        QVERIFY(stages.contains(QStringLiteral("dialog")));
+        QVERIFY(!stages.contains(QStringLiteral("write.submit")));
+        QVERIFY(!QFile::exists(path));
+        QCOMPARE(messageCount, 0);
+    }
+
+    void closingViewerInsideOpenDialogDropsRequest()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("source.png"));
+        QImage source(8, 8, QImage::Format_RGB888);
+        source.fill(Qt::green);
+        QVERIFY(source.save(path));
+
+        auto engine = std::make_unique<GraphicsEngine>();
+        GraphicsEngineFileDialog::setPresenter({[&](QWidget*, const QString&, const QString&,
+                                                    const QString&) {
+            engine.reset();
+            return path;
+        }, {}});
+        const auto reset = qScopeGuard([] { GraphicsEngineFileDialog::setPresenter({}); });
+
+        engine->openFileFromDialog();
+        QVERIFY(engine == nullptr);
+        QCoreApplication::sendPostedEvents();
+        QTest::qWait(50);
     }
 
     void manualRendererOptionsPreserveFirstFramePreference_data()

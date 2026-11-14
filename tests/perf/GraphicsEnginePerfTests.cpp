@@ -1,6 +1,6 @@
 /**
  * @file GraphicsEnginePerfTests.cpp
- * @brief Private GraphicsEngine performance workloads (W1-W8).
+ * @brief Private GraphicsEngine performance workloads (W1-W9).
  *
  * Built only with GRAPHICSENGINE_BUILD_PERF_TESTS=ON and never registered with
  * ctest. Stages call the real renderer/backends directly. W7 reads the public
@@ -1250,36 +1250,66 @@ GraphicsDisplayOptions saveDisplayOptions(const GraphicsImagePixelFormat format)
     return options;
 }
 
+enum class SaveSource
+{
+    Image,
+    Range2D
+};
+
 struct SaveCase
 {
     const char* name;
+    SaveSource source = SaveSource::Image;
     GraphicsImagePixelFormat format;
     int width;
     int height;
     const char* extension;
     /** Uses the numeric image action instead of the toolbar Save action. */
     bool imageAction = false;
+    /** Submits live frames from a worker while the save runs. */
+    bool livePump = false;
+    /** Pre-creates the destination and requires the save to replace it. */
+    bool overwriteExisting = false;
+    /** UTF-8 destination name; empty derives it from `name`. */
+    const char* fileName = nullptr;
 };
 
 void runSaveWorkload(Runner& runner)
 {
     const QString workload = QStringLiteral("W9.save");
     const SaveCase cases[] = {
-        {"small.mono8.640x480.png.engine", GraphicsImagePixelFormat::Mono8, 640, 480, "png", false},
-        {"large.mono8.4096x4096.png.engine", GraphicsImagePixelFormat::Mono8, 4096, 4096, "png", false},
-        {"large.mono8.4096x4096.tiff.engine", GraphicsImagePixelFormat::Mono8, 4096, 4096, "tiff", false},
-        {"127mp.bayerrg8.png.engine", GraphicsImagePixelFormat::BayerRG8,
-         kLargeImageWidth, kLargeImageHeight, "png", false},
-        {"127mp.bayerrg8.png.image", GraphicsImagePixelFormat::BayerRG8,
-         kLargeImageWidth, kLargeImageHeight, "png", true},
-        {"127mp.bayerrg8.tiff.engine", GraphicsImagePixelFormat::BayerRG8,
-         kLargeImageWidth, kLargeImageHeight, "tiff", false},
-        {"127mp.bayerrg8.gfd.engine", GraphicsImagePixelFormat::BayerRG8,
-         kLargeImageWidth, kLargeImageHeight, "gfd", false},
-        {"wide.mono32float.1024x1024.png.engine", GraphicsImagePixelFormat::Mono32Float,
-         1024, 1024, "png", false},
-        {"wide.mono32float.1024x1024.tiff.image", GraphicsImagePixelFormat::Mono32Float,
-         1024, 1024, "tif", true},
+        {"small.mono8.640x480.png.engine", SaveSource::Image,
+         GraphicsImagePixelFormat::Mono8, 640, 480, "png", false},
+        {"small.mono8.640x480.png.engine.unicode", SaveSource::Image,
+         GraphicsImagePixelFormat::Mono8, 640, 480, "png", false, false, false,
+         "저장-유니코드-경로.png"},
+        {"small.mono8.640x480.png.engine.overwrite", SaveSource::Image,
+         GraphicsImagePixelFormat::Mono8, 640, 480, "png", false, false, true},
+        {"large.mono8.4096x4096.png.engine", SaveSource::Image,
+         GraphicsImagePixelFormat::Mono8, 4096, 4096, "png", false},
+        {"large.mono8.4096x4096.tiff.engine", SaveSource::Image,
+         GraphicsImagePixelFormat::Mono8, 4096, 4096, "tiff", false},
+        {"large.mono16.4096x4096.png.engine", SaveSource::Image,
+         GraphicsImagePixelFormat::Mono16, 4096, 4096, "png", false},
+        {"127mp.bayerrg8.png.engine", SaveSource::Image,
+         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "png", false},
+        {"127mp.bayerrg8.png.engine.live", SaveSource::Image,
+         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight,
+         "png", false, true},
+        {"127mp.bayerrg8.png.image", SaveSource::Image,
+         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "png", true},
+        {"127mp.bayerrg8.tiff.engine", SaveSource::Image,
+         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "tiff", false},
+        {"127mp.bayerrg8.gfd.engine", SaveSource::Image,
+         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "gfd", false},
+        {"range12mp.png.engine", SaveSource::Range2D,
+         GraphicsImagePixelFormat::Mono8, 4000, 3000, "png"},
+        {"range12mp.vti.engine", SaveSource::Range2D,
+         GraphicsImagePixelFormat::Mono8, 4000, 3000, "vti"},
+        {"wide.mono32float.1024x1024.png.engine", SaveSource::Image,
+         GraphicsImagePixelFormat::Mono32Float, 1024, 1024, "png", false},
+        {"wide.mono32float.1024x1024.tiff.image", SaveSource::Image,
+         GraphicsImagePixelFormat::Mono32Float, 1024, 1024, "tif", true},
     };
 
     QTemporaryDir saveDirectory;
@@ -1326,6 +1356,7 @@ void runSaveWorkload(Runner& runner)
     std::optional<GraphicsImage> cachedImage;
     GraphicsImagePixelFormat cachedFormat = GraphicsImagePixelFormat::Unknown;
     QSize cachedSize;
+    QString reference127mpPngHash;
     int sequence = 0;
     for (const SaveCase& saveCase : cases)
     {
@@ -1333,22 +1364,47 @@ void runSaveWorkload(Runner& runner)
         {
             continue;
         }
-        if (!cachedImage || cachedFormat != saveCase.format
-            || cachedSize != QSize(saveCase.width, saveCase.height))
+        const bool rangeSource = saveCase.source == SaveSource::Range2D;
+        std::size_t sourceBytes = 0;
+        GraphicsImage source;
+        RangeFrame range;
+        if (rangeSource)
         {
-            cachedImage = makeImage(saveCase.format, saveCase.width, saveCase.height,
-                                    17U + static_cast<std::uint64_t>(sequence));
-            cachedFormat = saveCase.format;
-            cachedSize = QSize(saveCase.width, saveCase.height);
+            range = makeRangeFrame(saveCase.width, saveCase.height,
+                                   31U + static_cast<std::uint64_t>(sequence), 0.0);
+            sourceBytes = range.zValues.size() * sizeof(float)
+                + range.intensity.size() * sizeof(float)
+                + range.intensityValidMask.size() * sizeof(std::uint8_t)
+                + range.confidence.size() * sizeof(float);
         }
-        const GraphicsImage source = *cachedImage;
+        else
+        {
+            if (!cachedImage || cachedFormat != saveCase.format
+                || cachedSize != QSize(saveCase.width, saveCase.height))
+            {
+                cachedImage = makeImage(saveCase.format, saveCase.width, saveCase.height,
+                                        17U + static_cast<std::uint64_t>(sequence));
+                cachedFormat = saveCase.format;
+                cachedSize = QSize(saveCase.width, saveCase.height);
+            }
+            source = *cachedImage;
+            sourceBytes = source.size;
+        }
         const GraphicsDisplayOptions options = saveDisplayOptions(saveCase.format);
         GraphicsEngine engine;
         {
             GraphicsFrame frame;
-            frame.addImage("image", source);
+            if (rangeSource)
+            {
+                frame.addRange("range", std::move(range), "Range");
+            }
+            else
+            {
+                frame.addImage("image", source);
+            }
             engine.setFrame(std::move(frame));
-            engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+            engine.setDisplayMode(rangeSource
+                ? GraphicsDisplayMode::Range2D : GraphicsDisplayMode::Image2D);
             engine.setDisplayOptions(options);
             if (!waitForEnginePresentation(engine, 60000))
             {
@@ -1359,13 +1415,72 @@ void runSaveWorkload(Runner& runner)
         }
 
         saveExtension = QString::fromLatin1(saveCase.extension);
-        savePath = saveDirectory.filePath(QStringLiteral("save-%1.%2")
-            .arg(QString::fromLatin1(saveCase.name), saveExtension));
+        const QString fileName = saveCase.fileName != nullptr
+            ? QString::fromUtf8(saveCase.fileName)
+            : QStringLiteral("save-%1.%2")
+                  .arg(QString::fromLatin1(saveCase.name), saveExtension);
+        savePath = saveDirectory.filePath(fileName);
+        if (saveCase.overwriteExisting)
+        {
+            QFile existing(savePath);
+            if (!existing.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            {
+                runner.fail(QStringLiteral("W9 could not stage the existing file for %1")
+                                .arg(QString::fromLatin1(saveCase.name)));
+                continue;
+            }
+            existing.write("existing");
+        }
         failure.clear();
         {
             const std::lock_guard lock(reportsMutex);
             reports.clear();
         }
+        GraphicsImage liveImage;
+        std::uint64_t livePresentedBefore = 0;
+        std::uint64_t liveCoalescedBefore = 0;
+        if (saveCase.livePump)
+        {
+            // A visible viewport is required for worker ingress; hidden frames
+            // are intentionally skipped by the presentation contract.
+            engine.resize(1280, 800);
+            engine.show();
+            pumpEvents(100);
+            liveImage = makeImage(GraphicsImagePixelFormat::Mono8, 4096, 4096, 97U);
+            const GraphicsPresentationStats stats = engine.presentationStats();
+            livePresentedBefore = stats.presented;
+            liveCoalescedBefore = stats.coalesced;
+        }
+        std::atomic<bool> liveStop{false};
+        std::atomic<std::uint64_t> liveSubmitted{0};
+        std::thread liveProducer;
+        const auto stopLiveProducer = [&]()
+        {
+            liveStop.store(true, std::memory_order_release);
+            if (liveProducer.joinable()) liveProducer.join();
+        };
+        const auto startLiveProducer = [&]()
+        {
+            if (!saveCase.livePump) return;
+            liveProducer = std::thread([&]()
+            {
+                std::uint64_t liveSequence = 1;
+                while (!liveStop.load(std::memory_order_acquire))
+                {
+                    GraphicsFrame liveFrame;
+                    liveFrame.addImage("live", liveImage);
+                    GraphicsSubmitOptions liveOptions;
+                    liveOptions.frameSequence = liveSequence++;
+                    const GraphicsSubmitResult result =
+                        engine.setFrame(std::move(liveFrame), liveOptions);
+                    if (result.admitted())
+                    {
+                        liveSubmitted.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+            });
+        };
         const quint64 peakBefore = peakRssBytes();
         EventLoopHeartbeat heartbeat;
         heartbeat.start();
@@ -1403,8 +1518,11 @@ void runSaveWorkload(Runner& runner)
         }
         if (saveAccepted && !saveCompleted)
         {
+            startLiveProducer();
             saveLoop.exec();
         }
+        const double saveMs = static_cast<double>(saveTimer.nsecsElapsed()) / 1'000'000.0;
+        stopLiveProducer();
         if (!saveAccepted && failure.isEmpty())
         {
             failure = QStringLiteral("W9 save was not accepted");
@@ -1415,13 +1533,21 @@ void runSaveWorkload(Runner& runner)
         }
         QObject::disconnect(startedConnection);
         QObject::disconnect(finishedConnection);
-        const double saveMs = static_cast<double>(saveTimer.nsecsElapsed()) / 1'000'000.0;
         gCountAllocations.store(false);
         const double cpuMs = processCpuMs() - cpuBefore;
         const std::uint64_t allocations = gAllocationCount.load();
         const std::uint64_t allocatedBytes = gAllocationBytes.load();
         pumpEvents(100);
         heartbeat.stop();
+
+        std::uint64_t livePresented = 0;
+        std::uint64_t liveCoalesced = 0;
+        if (saveCase.livePump)
+        {
+            const GraphicsPresentationStats stats = engine.presentationStats();
+            livePresented = stats.presented - livePresentedBefore;
+            liveCoalesced = stats.coalesced - liveCoalescedBefore;
+        }
 
         std::vector<GraphicsSaveProfiler::Report> saveReports;
         {
@@ -1431,11 +1557,23 @@ void runSaveWorkload(Runner& runner)
 
         const QFileInfo savedFile(savePath);
         const bool saved = failure.isEmpty() && savedFile.exists() && savedFile.size() > 0;
+        const bool existingReplaced = !saveCase.overwriteExisting
+            || (saved && savedFile.size() != qint64(8));
         if (!saved)
         {
             runner.fail(QStringLiteral("W9 save failed in %1: %2")
                 .arg(QString::fromLatin1(saveCase.name),
                      failure.isEmpty() ? QStringLiteral("file missing or empty") : failure));
+        }
+        if (saveCase.overwriteExisting && !existingReplaced)
+        {
+            runner.fail(QStringLiteral("W9 overwrite did not replace the staged file in %1")
+                            .arg(QString::fromLatin1(saveCase.name)));
+        }
+        if (saveCase.livePump && liveSubmitted.load() == 0)
+        {
+            runner.fail(QStringLiteral("W9 live pump submitted no frames in %1")
+                            .arg(QString::fromLatin1(saveCase.name)));
         }
 
         QJsonObject transitions;
@@ -1455,23 +1593,75 @@ void runSaveWorkload(Runner& runner)
         stage[QStringLiteral("workload")] = workload;
         stage[QStringLiteral("stage")] = QString::fromLatin1(saveCase.name);
         stage[QStringLiteral("runs")] = runs;
-        stage[QStringLiteral("outputHash")] = QStringLiteral("%1").arg(
+        const QString outputHash = QStringLiteral("%1").arg(
             hashFile(savePath), 16, 16, QLatin1Char('0'));
+        const bool liveHashChecked =
+            saveCase.livePump && !reference127mpPngHash.isEmpty();
+        if (saveCase.livePump)
+        {
+            stage[QStringLiteral("liveHashChecked")] = liveHashChecked;
+            if (!liveHashChecked)
+            {
+                stage[QStringLiteral("liveHashNote")] = QStringLiteral(
+                    "The non-live 127 MP reference stage was not selected; "
+                    "the snapshot hash check did not run.");
+            }
+            else if (outputHash != reference127mpPngHash)
+            {
+                runner.fail(QStringLiteral(
+                    "W9 live save changed the accepted 127 MP output hash"));
+            }
+        }
+        if (!saveCase.livePump
+            && std::strcmp(saveCase.name, "127mp.bayerrg8.png.engine") == 0)
+        {
+            reference127mpPngHash = outputHash;
+        }
+        stage[QStringLiteral("outputHash")] = outputHash;
         stage[QStringLiteral("peakRssBytes")] = static_cast<double>(peakRssBytes());
         stage[QStringLiteral("peakRssBeforeBytes")] = static_cast<double>(peakBefore);
         stage[QStringLiteral("fileBytes")] = static_cast<double>(savedFile.size());
-        stage[QStringLiteral("sourceBytes")] = static_cast<double>(source.size);
+        stage[QStringLiteral("sourceBytes")] = static_cast<double>(sourceBytes);
         stage[QStringLiteral("saved")] = saved;
         stage[QStringLiteral("entryPoint")] = saveCase.imageAction
             ? QStringLiteral("GraphicsEngine::saveCurrentImage")
             : QStringLiteral("GraphicsEngine::saveCurrentData");
+        stage[QStringLiteral("unicodeDestination")] = saveCase.fileName != nullptr;
+        stage[QStringLiteral("overwroteExisting")] = saveCase.overwriteExisting;
+        if (saveCase.overwriteExisting)
+        {
+            // The pre-created sentinel is eight bytes; any published PNG/TIFF
+            // result proves the staged replacement, not an untouched file.
+            stage[QStringLiteral("existingReplaced")] = existingReplaced;
+        }
+        const QString formatName = saveCase.source == SaveSource::Range2D
+            ? QStringLiteral("Range2D")
+            : (saveCase.format == GraphicsImagePixelFormat::BayerRG8
+                ? QStringLiteral("BayerRG8")
+                : (saveCase.format == GraphicsImagePixelFormat::Mono32Float
+                    ? QStringLiteral("Mono32Float")
+                    : (saveCase.format == GraphicsImagePixelFormat::Mono16
+                        ? QStringLiteral("Mono16") : QStringLiteral("Mono8"))));
         stage[QStringLiteral("format")] = QStringLiteral("%1x%2 %3 -> %4")
             .arg(saveCase.width).arg(saveCase.height)
-            .arg(QString::fromLatin1(
-                     saveCase.format == GraphicsImagePixelFormat::BayerRG8 ? "BayerRG8"
-                     : saveCase.format == GraphicsImagePixelFormat::Mono32Float ? "Mono32Float"
-                     : "Mono8"))
-            .arg(saveExtension);
+            .arg(formatName, saveExtension);
+        if (saveCase.livePump)
+        {
+            stage[QStringLiteral("livePump")] = true;
+            stage[QStringLiteral("liveFrame")] = QStringLiteral("4096x4096 Mono8");
+            stage[QStringLiteral("liveFrameBytes")] = static_cast<double>(liveImage.size);
+            stage[QStringLiteral("liveTargetHz")] = 10;
+            stage[QStringLiteral("liveSubmitted")] =
+                static_cast<double>(liveSubmitted.load());
+            stage[QStringLiteral("livePresented")] = static_cast<double>(livePresented);
+            stage[QStringLiteral("liveCoalesced")] = static_cast<double>(liveCoalesced);
+            stage[QStringLiteral("liveAppliedFps")] = saveMs > 0.0
+                ? static_cast<double>(livePresented) * 1000.0 / saveMs : 0.0;
+            stage[QStringLiteral("liveNote")] = QStringLiteral(
+                "A worker submits a shared 4096x4096 Mono8 frame every 100 ms while "
+                "the 127 MP save runs. presented counts GUI applies, not physical "
+                "paint or a camera producer.");
+        }
         stage[QStringLiteral("heartbeat")] = heartbeat.summary();
         QJsonArray profiles;
         for (const auto& report : saveReports)
@@ -1507,9 +1697,11 @@ void runSaveWorkload(Runner& runner)
         }
         stage[QStringLiteral("profiles")] = profiles;
         stage[QStringLiteral("note")] = QStringLiteral(
-            "Synthetic 127 MP BayerRG8/regular image on the offscreen Qt platform. "
-            "Both save actions submit to GraphicsSaveCoordinator and return while a "
-            "single worker renders, encodes and publishes. Profiler "
+            "Synthetic 127 MP BayerRG8, Mono8/Mono16, wide scalar and Range2D inputs "
+            "on the offscreen Qt platform. Unicode and overwrite destinations are "
+            "staged locally. The live stage admits a shared 4K frame from a worker "
+            "while the save runs. Both save actions submit to GraphicsSaveCoordinator "
+            "and return while a single worker renders, encodes and publishes. Profiler "
             "sessions are thread-local, so the request (dialog/submit) and worker "
             "(render/encode/write) reports are separate. The heartbeat is a 5 ms GUI "
             "timer spanning submission through completion notification. "

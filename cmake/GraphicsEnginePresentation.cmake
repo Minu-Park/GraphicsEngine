@@ -17,6 +17,8 @@ function(graphicsengine_add_presentation)
     add_library(GraphicsEnginePresentation ${presentation_type}
         "${presentation_root}/src/engine/chrome/GraphicsEngineChrome.cpp"
         "${presentation_root}/src/engine/chrome/GraphicsEngineChrome.h"
+        "${presentation_root}/src/engine/chrome/GraphicsSaveStatusCard.cpp"
+        "${presentation_root}/src/engine/chrome/GraphicsSaveStatusCard.h"
         "${presentation_root}/src/engine/color/ColorLayerCatalog.cpp"
         "${presentation_root}/src/engine/color/ColorLayerCatalog.h"
         "${presentation_root}/src/graphics/image/ImageViewWidget.cpp"

@@ -211,7 +211,7 @@ python3 tests/perf/compare_perf.py --baseline b1.json b2.json b3.json --candidat
 | W5 ingress | Three-source LatestOnly flood for 3 s: throughput, coalescing, and per-source fairness |
 | W6 source cache | Three registered 2 MP sources: image-only preview and mixed image/range replacement on the GUI thread; input allocation and deferred paint excluded |
 | W8 image (127 MP) | 13376×9528 BayerRG8 at Fit (1280×720, 1920×1080, 3840×2160, 7680×4320) and 100% native tiles (1280×720, 3840×2160); Mono8 Fit control at 3840×2160 |
-| W9 save stages | `GraphicsEngine::saveCurrentData()` and `GraphicsEngine::saveCurrentImage()` request/coordinator-worker stages on PNG/TIFF/GFD paths for 640×480, 4096×4096, 127 MP BayerRG8 and wide scalar inputs; stage timings, GUI heartbeat and peak RSS |
+| W9 save stages | `GraphicsEngine::saveCurrentData()` and `GraphicsEngine::saveCurrentImage()` request/coordinator-worker stages on PNG/TIFF/GFD paths for 640×480, 4096×4096, 127 MP BayerRG8, Mono16, Range2D and wide scalar inputs; stage timings, GUI heartbeat, peak RSS, Unicode and overwrite destinations, and a synthetic live-frame pump during the 127 MP save |
 
 Each report runs 5 warm-up iterations and 60 measured iterations per stage (30 for 12 MP and 127 MP stages), repeated for 3 runs. For a shorter 127 MP run use `--filter W8 --heavy-iterations 10`. Offscreen raster results predict CPU conversion and paint cost, not GPU swap or physical acquisition; native mode remains a separate check.
 
@@ -222,7 +222,16 @@ the request session (snapshot, prepare, dialog, submit) and a second worker
 session (`image.render`, writer encode/write/commit/publish). The profiler is
 thread-local, so those two reports remain separate. `.image` stages drive
 `GraphicsEngine::saveCurrentImage()`; they replace the earlier `.backend`
-stages, which measured a synchronous backend call and are not comparable. Each
+stages, which measured a synchronous backend call and are not comparable. The
+`127mp.bayerrg8.png.engine.live` stage admits a shared 4096×4096 Mono8 frame
+from a worker every 100 ms while the 127 MP save runs, and records submitted,
+presented and coalesced counts plus `liveAppliedFps`. `presented` is a GUI
+apply count, not a physical paint or camera-producer rate. `liveHashChecked`
+is true only when the non-live 127 MP reference stage also ran; a live-only
+filter records `liveHashChecked: false` and skips the snapshot-hash comparison.
+Range2D stages
+exercise the rendered Range export and VTI scene writer; the Unicode and
+overwrite stages use a temporary directory only. Each
 record also carries a 5 ms GUI event-loop
 heartbeat, source/output bytes, output hash, C++ allocation counts and cumulative
 peak RSS. The Qt writer splits encoder and destination-write intervals; libtiff
@@ -232,7 +241,8 @@ while the worker report carries the encode time. Judge p95 and max together with
 explicit save wall time. Run separate processes for repeated observations and
 keep the same machine, Qt/VTK build, Qt platform, format and destination volume.
 Synthetic offscreen results do not establish physical-camera, native-display,
-Windows or disk-throughput acceptance.
+Windows or disk-throughput acceptance. Disk-full behavior is covered separately
+by `GraphicsSaveFormatPlanTests` through a POSIX file-size limit.
 
 Run-to-run variance between processes dominates on desktop CPUs. A single report per side therefore cannot support a verdict. On macOS the process requests performance cores (`QOS_CLASS_USER_INTERACTIVE`). Produce at least three reports per side from separate invocations and compare the pooled runs:
 
