@@ -5,12 +5,15 @@
 #include <QDir>
 #include <QFile>
 #include <QImageReader>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 #include <algorithm>
 #include <memory>
 
 #ifndef Q_OS_WIN
+#include <csignal>
+#include <sys/resource.h>
 #include <unistd.h>
 #endif
 
@@ -68,6 +71,7 @@ private slots:
     void saveSnapshotMaterializesOnlyActiveOverrides();
     void sceneWriterFailurePreservesExistingFile_data();
     void sceneWriterFailurePreservesExistingFile();
+    void diskFullFailurePreservesExistingFile();
     void rejectsUnofferedFormatsWithoutReplacingFiles();
 };
 
@@ -330,6 +334,61 @@ void GraphicsSaveFormatPlanTests::sceneWriterFailurePreservesExistingFile()
     QCOMPARE(existing.readAll(), QByteArray("original"));
     QCOMPARE(QDir(directory.path()).entryList(QDir::Files),
              QStringList{QStringLiteral("existing.") + extension});
+#endif
+}
+
+void GraphicsSaveFormatPlanTests::diskFullFailurePreservesExistingFile()
+{
+#ifdef Q_OS_WIN
+    QSKIP("RLIMIT_FSIZE is POSIX-only.");
+#else
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("existing.png"));
+    QFile existing(path);
+    QVERIFY(existing.open(QIODevice::WriteOnly));
+    QCOMPARE(existing.write("original"), qint64(8));
+    existing.close();
+
+    struct rlimit originalLimit{};
+    QVERIFY(::getrlimit(RLIMIT_FSIZE, &originalLimit) == 0);
+    struct sigaction originalAction{};
+    struct sigaction ignore{};
+    ignore.sa_handler = SIG_IGN;
+    sigemptyset(&ignore.sa_mask);
+    ignore.sa_flags = 0;
+    QVERIFY(::sigaction(SIGXFSZ, &ignore, &originalAction) == 0);
+    struct rlimit limited = originalLimit;
+    limited.rlim_cur = std::min<rlim_t>(originalLimit.rlim_max,
+                                        static_cast<rlim_t>(64U << 10));
+    QVERIFY(::setrlimit(RLIMIT_FSIZE, &limited) == 0);
+    const auto restore = qScopeGuard([&]()
+    {
+        ::setrlimit(RLIMIT_FSIZE, &originalLimit);
+        ::sigaction(SIGXFSZ, &originalAction, nullptr);
+    });
+
+    // Noise defeats PNG compression, so the encoded file cannot fit the cap.
+    QImage image(2048, 2048, QImage::Format_RGB888);
+    for (int y = 0; y < image.height(); ++y)
+    {
+        uchar* row = image.scanLine(y);
+        for (int x = 0; x < image.width(); ++x)
+        {
+            row[3 * x] = static_cast<uchar>((x * 7 + y * 13) & 0xFF);
+            row[3 * x + 1] = static_cast<uchar>((x * 11 + y * 5) & 0xFF);
+            row[3 * x + 2] = static_cast<uchar>((x * 3 + y * 17) & 0xFF);
+        }
+    }
+    const auto result = GraphicsSaveFormatPlan::execute(
+        imageRequest(image, path, QStringLiteral("PNG (lossless) (*.png)")));
+
+    QVERIFY(!result.success);
+    QVERIFY(!result.error.isEmpty());
+    QVERIFY(existing.open(QIODevice::ReadOnly));
+    QCOMPARE(existing.readAll(), QByteArray("original"));
+    QCOMPARE(QDir(directory.path()).entryList(QDir::Files | QDir::Hidden),
+             QStringList{QStringLiteral("existing.png")});
 #endif
 }
 
