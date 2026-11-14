@@ -65,9 +65,11 @@ their own theme.
   backing owner and QBuffer, aligned image pixels retain a view into that span;
   unaligned typed samples and all vector payloads use owned storage. Consumers
   must keep the span valid and never recycle or modify published retained views.
-  An optional neutral `ImageStorageResolver` can supply independently owned,
-  aligned image spans when reading a QBuffer. The consumer validates its external
-  references and publication lifetime; the module owns neither IPC nor slot reuse.
+  An optional neutral `StorageResolver` can supply independently owned,
+  aligned image or sample-array spans when reading a QBuffer; a resolved sample
+  array must satisfy alignof(T) or the read fails. The consumer validates its
+  external references and publication lifetime; the module owns neither IPC nor
+  slot reuse.
   File encoding and default decoding retain their existing storage contract.
 
 Viewer value constraints stay with the owning value contracts. Consumers use their

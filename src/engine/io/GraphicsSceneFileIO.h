@@ -17,8 +17,14 @@ class QIODevice;
 
 namespace GraphicsSceneFileIO
 {
-/** Resolves one encoded image span to separately owned aligned storage; null leaves the encoded span in use. */
-using ImageStorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const std::uint8_t*, std::size_t)>;
+/**
+ * Resolves one encoded image or sample-array span to separately owned storage;
+ * null leaves the encoded span in use. The returned pointer is the span's first
+ * byte and must stay valid through the supplied owner; it covers the declared
+ * byte count. A sample array additionally requires natural alignment for its
+ * element type, and a misaligned result fails the read.
+ */
+using StorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const std::uint8_t*, std::size_t)>;
 
 /**
  * Writes one native GraphicsFrame at the current position of an open binary device.
@@ -42,12 +48,13 @@ using ImageStorageResolver = std::function<std::shared_ptr<const std::uint8_t>(c
  * without allocating. A sample array whose encoded address is not aligned to
  * alignof(T) fails the read; the version 5 writer guarantees alignment. The
  * caller must not recycle or modify published bytes while views are retained.
- * imageStorageResolver may replace an encoded image span with independently owned
- * aligned storage covering the declared byte count; it also requires QBuffer.
- * Without an owner every payload is independently allocated.
+ * storageResolver may replace an encoded image span or sample-array span with
+ * independently owned storage covering the declared byte count; it also
+ * requires QBuffer. A resolved sample array must be aligned to alignof(T) or
+ * the read fails. Without an owner every payload is independently allocated.
  */
 [[nodiscard]] GraphicsFrameFileLoadResult readGraphicsFrame(
-    QIODevice& device, std::shared_ptr<const void> storageOwner = {}, ImageStorageResolver imageStorageResolver = {});
+    QIODevice& device, std::shared_ptr<const void> storageOwner = {}, StorageResolver storageResolver = {});
 
 /** Writes the GraphicsFrame components to a .gfd file. Display mode is not stored. */
 [[nodiscard]] GraphicsFileSaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& filePath);
