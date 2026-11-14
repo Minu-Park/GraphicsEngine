@@ -37,6 +37,7 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/engine/GraphicsPresentation.h
     src/engine/GraphicsPresentationConfig.h
     src/graphics/data/GraphicsData.h
+    src/graphics/data/GraphicsRangeFrameWriter.h
     src/graphics/data/GraphicsSampleBuffer.h
     src/graphics/data/MeasurementField.h
     src/graphics/data/GraphicsRainbowRange.h
@@ -258,6 +259,7 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/analysis/AnalysisTypes.h
     src/engine/analysis/MeasurementSnapshot.h
     src/graphics/data/GraphicsData.h
+    src/graphics/data/GraphicsRangeFrameWriter.h
     src/graphics/data/GraphicsSampleBuffer.h
     src/graphics/data/MeasurementField.h
     src/graphics/data/GraphicsRainbowRange.h
@@ -496,6 +498,19 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         COMMAND GraphicsEngineImageWriterTests
     )
 
+    qt_add_executable(GraphicsEngineRangeFrameWriterTests
+        tests/GraphicsRangeFrameWriterTests.cpp
+    )
+    target_include_directories(GraphicsEngineRangeFrameWriterTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(GraphicsEngineRangeFrameWriterTests PRIVATE Qt6::Test)
+    add_test(
+        NAME GraphicsEngineRangeFrameWriterTests
+        COMMAND GraphicsEngineRangeFrameWriterTests
+    )
+
     qt_add_executable(GraphicsEngineImageQtAdapterTests
         tests/GraphicsImageQtAdapterTests.cpp
     )
@@ -509,6 +524,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         COMMAND GraphicsEngineImageQtAdapterTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageValidationTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageWriterTests)
+    graphicsengine_set_test_runtime(GraphicsEngineRangeFrameWriterTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageQtAdapterTests)
 
     qt_add_executable(GraphicsEngineImageFileWriterTests
