@@ -705,6 +705,7 @@ private slots:
     void roundTripsGraphicsFrame();
     void binaryDeviceEncodingMatchesFileAndOwnsDecodedStorage();
     void binaryImageViewsRetainOwnerAndRespectTypedAlignment();
+    void binaryImagePayloadAnchorsAlignedSampleBorrow();
     void binarySampleArraysBorrowOwnerWithoutAllocation();
     void binarySampleArraysRejectUnalignedBorrow();
     void binaryImageResolverRetainsExternalTypedStorage();
@@ -947,6 +948,65 @@ void GraphicsSceneFileLoaderTests::binaryImageViewsRetainOwnerAndRespectTypedAli
         decoded.frame = {}; QVERIFY(lifetime.expired());
     }
     QCOMPARE(aliased, 1);
+}
+
+void GraphicsSceneFileLoaderTests::binaryImagePayloadAnchorsAlignedSampleBorrow()
+{
+    // A zero-copy frame slot anchors the stream on the stored pixels: the payload
+    // sits at storage headroom and the stream starts at headroom - payloadOffset.
+    // The writer must therefore put the image payload at a max-align offset or
+    // every later sample array is misaligned and rejected instead of borrowed.
+    GraphicsFrame frame;
+    RangeFrame range = makeRange();
+    range.intensity = {5.0F, 6.0F, 7.0F, 8.0F};
+    range.validMask = {1U, 0U, 1U, 1U};
+    frame.addImage("image.a", graphicsImageFromQImage(makeImage()), "Image A")
+        .addRange("range.a", std::move(range), "Range A");
+
+    QByteArray encoded;
+    QBuffer output(&encoded);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
+
+    auto source = std::make_shared<QByteArray>(encoded);
+    qsizetype payloadOffset = -1;
+    {
+        auto span = QByteArray::fromRawData(source->constData(), encoded.size());
+        QBuffer input(&span);
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        const auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, source);
+        QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic));
+        payloadOffset = qsizetype(decoded.frame.images.front().payload.data()
+            - reinterpret_cast<const std::uint8_t*>(source->constData()));
+        QVERIFY(payloadOffset > 0);
+        QCOMPARE(payloadOffset % qsizetype(alignof(std::max_align_t)), qsizetype(0));
+    }
+
+    constexpr qsizetype headroom = 64 * 1024;
+    const qsizetype begin = headroom - payloadOffset;
+    QVERIFY(begin >= 0);
+    QCOMPARE(begin % qsizetype(alignof(std::max_align_t)), qsizetype(0));
+
+    auto slot = std::make_shared<QByteArray>(headroom + encoded.size() + headroom, '\0');
+    std::memcpy(slot->data() + begin, encoded.constData(), size_t(encoded.size()));
+    auto span = QByteArray::fromRawData(slot->constData() + begin, encoded.size());
+    QBuffer input(&span);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, slot);
+    QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic));
+    QCOMPARE(decoded.frame.images.front().payload.data(),
+             reinterpret_cast<const std::uint8_t*>(slot->constData()) + headroom);
+
+    const RangeFrame& decodedRange = decoded.frame.ranges.front().payload;
+    QVERIFY(decodedRange.zValues.isBorrowed());
+    QVERIFY(decodedRange.intensity.isBorrowed());
+    QVERIFY(decodedRange.validMask.isBorrowed());
+    QVERIFY(decodedRange.zValues.borrowedOwner().get() == slot.get());
+    QCOMPARE(reinterpret_cast<std::uintptr_t>(decodedRange.zValues.data())
+                 % std::uintptr_t(alignof(float)),
+             std::uintptr_t(0));
+    QVERIFY(decodedRange.zValues == makeRange().zValues);
+    QVERIFY(decodedRange.intensity == std::vector<float>({5.0F, 6.0F, 7.0F, 8.0F}));
 }
 
 void GraphicsSceneFileLoaderTests::binarySampleArraysBorrowOwnerWithoutAllocation()

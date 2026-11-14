@@ -24,6 +24,11 @@ using ImageStorageResolver = std::function<std::shared_ptr<const std::uint8_t>(c
  * Writes one native GraphicsFrame at the current position of an open binary device.
  * The caller owns storage, transfer limits, flushing and publication; this function
  * neither closes nor commits the device. Uses the same encoding as .gfd files.
+ * Every image payload starts at a multiple of `alignof(std::max_align_t)` from
+ * the stream start (device position zero), and sample arrays are padded to
+ * `alignof(T)` from that same base. A stream therefore exposes aligned typed
+ * spans whenever its start sits at an aligned address, as a zero-copy frame
+ * slot arranges around the stored pixels.
  */
 [[nodiscard]] GraphicsFileSaveResult writeGraphicsFrame(const GraphicsFrame& frame, QIODevice& device);
 

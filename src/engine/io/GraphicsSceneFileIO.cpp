@@ -110,6 +110,78 @@ bool readBlob(QDataStream& stream, QByteArray& data, const quint64 maxBytes)
         || stream.readRawData(data.data(), static_cast<int>(size)) == static_cast<int>(size);
 }
 
+/**
+ * @brief Writes a length-prefixed blob whose first byte is aligned to
+ *        `alignof(std::max_align_t)` relative to the encoded stream start.
+ *
+ * Zero-copy frame slots place the stream so its first image payload lands on
+ * the storage the source wrote. Aligning that payload there makes the stream
+ * start itself max-align aligned, which every sample array padding is measured
+ * from. Version 5 files keep the same layout because the file starts aligned.
+ */
+bool writeAlignedBlob(QDataStream& stream, const QByteArray& data, const quint64 maxBytes)
+{
+    if (static_cast<quint64>(data.size()) > maxBytes)
+    {
+        return false;
+    }
+    QIODevice* const device = stream.device();
+    if (device == nullptr)
+    {
+        return false;
+    }
+    stream << static_cast<quint64>(data.size());
+    if (stream.status() != QDataStream::Ok)
+    {
+        return false;
+    }
+    const qint64 position = device->pos();
+    if (position < 0)
+    {
+        return false;
+    }
+    constexpr auto alignment = static_cast<qint64>(alignof(std::max_align_t));
+    const auto padding = static_cast<quint8>((alignment - (position + 1) % alignment) % alignment);
+    stream << padding;
+    if (stream.status() != QDataStream::Ok)
+    {
+        return false;
+    }
+    static const char zeros[alignof(std::max_align_t)] = {};
+    if (padding != 0 && stream.writeRawData(zeros, padding) != padding)
+    {
+        return false;
+    }
+    return data.isEmpty()
+        || stream.writeRawData(data.constData(), data.size()) == data.size();
+}
+
+/** Reads a blob written by writeAlignedBlob. */
+bool readAlignedBlob(QDataStream& stream, QByteArray& data, const quint64 maxBytes)
+{
+    quint64 size = 0;
+    quint8 padding = 0;
+    stream >> size >> padding;
+    if (stream.status() != QDataStream::Ok || size > maxBytes
+        || size > static_cast<quint64>((std::numeric_limits<int>::max)())
+        || padding >= alignof(std::max_align_t)
+        || !hasUnreadBytes(stream, static_cast<quint64>(padding) + size))
+    {
+        return false;
+    }
+    if (padding != 0)
+    {
+        char ignored[alignof(std::max_align_t)]{};
+        if (stream.readRawData(ignored, padding) != padding)
+        {
+            return false;
+        }
+    }
+    data.resize(static_cast<qsizetype>(size));
+    return data.isEmpty()
+        || stream.readRawData(data.data(), static_cast<int>(size)) == static_cast<int>(size);
+}
+
 bool writeString(QDataStream& stream, const std::string& value)
 {
     return writeBlob(stream, QByteArray::fromStdString(value), kMaxStringBytes);
@@ -577,7 +649,7 @@ bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)
            << static_cast<quint8>(image.pixelFormat)
            << static_cast<quint8>(image.bitAlignment)
            << static_cast<quint64>(image.frameSequence);
-    return stream.status() == QDataStream::Ok && writeBlob(stream, payload, kMaxBlobBytes);
+    return stream.status() == QDataStream::Ok && writeAlignedBlob(stream, payload, kMaxBlobBytes);
 }
 
 bool readGraphicsImage(QDataStream& stream, GraphicsImage& image, const std::shared_ptr<const void>& owner,
@@ -602,8 +674,16 @@ bool readGraphicsImage(QDataStream& stream, GraphicsImage& image, const std::sha
     }
 
     if (owner || resolver) {
-        quint64 size = 0; stream >> size;
-        if (stream.status() != QDataStream::Ok || size > kMaxBlobBytes || !hasUnreadBytes(stream, size)) return false;
+        quint64 size = 0;
+        quint8 padding = 0;
+        stream >> size >> padding;
+        if (stream.status() != QDataStream::Ok || size > kMaxBlobBytes
+            || padding >= alignof(std::max_align_t)
+            || !hasUnreadBytes(stream, static_cast<quint64>(padding) + size)) return false;
+        if (padding != 0) {
+            char ignored[alignof(std::max_align_t)]{};
+            if (stream.readRawData(ignored, padding) != padding) return false;
+        }
         auto& buffer = static_cast<QBuffer&>(*stream.device());
         const auto position = buffer.pos();
         const auto* pixels = reinterpret_cast<const std::uint8_t*>(buffer.buffer().constData() + position);
@@ -623,7 +703,7 @@ bool readGraphicsImage(QDataStream& stream, GraphicsImage& image, const std::sha
         image.size = std::size_t(size);
         if (!buffer.seek(position + qint64(size))) return false;
     } else {
-        if (!readBlob(stream, payload, kMaxBlobBytes)) return false;
+        if (!readAlignedBlob(stream, payload, kMaxBlobBytes)) return false;
         auto bytes = std::make_shared<QByteArray>(std::move(payload));
         image.storage = std::shared_ptr<const std::uint8_t>(bytes, reinterpret_cast<const std::uint8_t*>(bytes->constData()));
         image.size = static_cast<std::size_t>(bytes->size());
