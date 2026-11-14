@@ -1595,11 +1595,22 @@ void runSaveWorkload(Runner& runner)
         stage[QStringLiteral("runs")] = runs;
         const QString outputHash = QStringLiteral("%1").arg(
             hashFile(savePath), 16, 16, QLatin1Char('0'));
-        if (saveCase.livePump && !reference127mpPngHash.isEmpty()
-            && outputHash != reference127mpPngHash)
+        const bool liveHashChecked =
+            saveCase.livePump && !reference127mpPngHash.isEmpty();
+        if (saveCase.livePump)
         {
-            runner.fail(QStringLiteral(
-                "W9 live save changed the accepted 127 MP output hash"));
+            stage[QStringLiteral("liveHashChecked")] = liveHashChecked;
+            if (!liveHashChecked)
+            {
+                stage[QStringLiteral("liveHashNote")] = QStringLiteral(
+                    "The non-live 127 MP reference stage was not selected; "
+                    "the snapshot hash check did not run.");
+            }
+            else if (outputHash != reference127mpPngHash)
+            {
+                runner.fail(QStringLiteral(
+                    "W9 live save changed the accepted 127 MP output hash"));
+            }
         }
         if (!saveCase.livePump
             && std::strcmp(saveCase.name, "127mp.bayerrg8.png.engine") == 0)

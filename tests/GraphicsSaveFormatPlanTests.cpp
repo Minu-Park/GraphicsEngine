@@ -9,6 +9,7 @@
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 
 #ifndef Q_OS_WIN
@@ -360,7 +361,7 @@ void GraphicsSaveFormatPlanTests::diskFullFailurePreservesExistingFile()
     QVERIFY(::sigaction(SIGXFSZ, &ignore, &originalAction) == 0);
     struct rlimit limited = originalLimit;
     limited.rlim_cur = std::min<rlim_t>(originalLimit.rlim_max,
-                                        static_cast<rlim_t>(64U << 10));
+                                        static_cast<rlim_t>(1U << 20));
     QVERIFY(::setrlimit(RLIMIT_FSIZE, &limited) == 0);
     const auto restore = qScopeGuard([&]()
     {
@@ -368,16 +369,23 @@ void GraphicsSaveFormatPlanTests::diskFullFailurePreservesExistingFile()
         ::sigaction(SIGXFSZ, &originalAction, nullptr);
     });
 
-    // Noise defeats PNG compression, so the encoded file cannot fit the cap.
+    // Deterministic pseudo-random bytes defeat PNG filtering and compression,
+    // so the encoded output cannot fit the cap regardless of encoder settings.
     QImage image(2048, 2048, QImage::Format_RGB888);
+    std::uint32_t state = 0x428u;
+    const auto nextByte = [&state]()
+    {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return static_cast<uchar>(state & 0xFF);
+    };
     for (int y = 0; y < image.height(); ++y)
     {
         uchar* row = image.scanLine(y);
-        for (int x = 0; x < image.width(); ++x)
+        for (int x = 0; x < image.width() * 3; ++x)
         {
-            row[3 * x] = static_cast<uchar>((x * 7 + y * 13) & 0xFF);
-            row[3 * x + 1] = static_cast<uchar>((x * 11 + y * 5) & 0xFF);
-            row[3 * x + 2] = static_cast<uchar>((x * 3 + y * 17) & 0xFF);
+            row[x] = nextByte();
         }
     }
     const auto result = GraphicsSaveFormatPlan::execute(

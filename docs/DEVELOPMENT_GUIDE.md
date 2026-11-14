@@ -226,7 +226,10 @@ stages, which measured a synchronous backend call and are not comparable. The
 `127mp.bayerrg8.png.engine.live` stage admits a shared 4096×4096 Mono8 frame
 from a worker every 100 ms while the 127 MP save runs, and records submitted,
 presented and coalesced counts plus `liveAppliedFps`. `presented` is a GUI
-apply count, not a physical paint or camera-producer rate. Range2D stages
+apply count, not a physical paint or camera-producer rate. `liveHashChecked`
+is true only when the non-live 127 MP reference stage also ran; a live-only
+filter records `liveHashChecked: false` and skips the snapshot-hash comparison.
+Range2D stages
 exercise the rendered Range export and VTI scene writer; the Unicode and
 overwrite stages use a temporary directory only. Each
 record also carries a 5 ms GUI event-loop
