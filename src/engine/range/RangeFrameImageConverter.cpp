@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <vector>
 
 namespace
@@ -31,11 +32,11 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     switch (channel)
     {
     case RangeFrameChannel::Range:
-        return &frame.zValues;
+        return std::addressof(frame.zValues);
     case RangeFrameChannel::Intensity:
-        return frame.intensity.empty() ? nullptr : &frame.intensity;
+        return frame.intensity.empty() ? nullptr : std::addressof(frame.intensity);
     case RangeFrameChannel::Confidence:
-        return frame.confidence.empty() ? nullptr : &frame.confidence;
+        return frame.confidence.empty() ? nullptr : std::addressof(frame.confidence);
     }
 
     return nullptr;
@@ -48,11 +49,11 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     switch (channel)
     {
     case RangeFrameChannel::Range:
-        return frame.rangeRaw.empty() ? nullptr : &frame.rangeRaw;
+        return frame.rangeRaw.empty() ? nullptr : std::addressof(frame.rangeRaw);
     case RangeFrameChannel::Intensity:
-        return frame.intensityRaw.empty() ? nullptr : &frame.intensityRaw;
+        return frame.intensityRaw.empty() ? nullptr : std::addressof(frame.intensityRaw);
     case RangeFrameChannel::Confidence:
-        return frame.confidenceRaw.empty() ? nullptr : &frame.confidenceRaw;
+        return frame.confidenceRaw.empty() ? nullptr : std::addressof(frame.confidenceRaw);
     }
 
     return nullptr;
@@ -66,11 +67,11 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     switch (options.scalarSource)
     {
     case ScalarFieldSource::Height:
-        return &frame.zValues;
+        return std::addressof(frame.zValues);
     case ScalarFieldSource::Intensity:
-        return frame.intensity.empty() ? nullptr : &frame.intensity;
+        return frame.intensity.empty() ? nullptr : std::addressof(frame.intensity);
     case ScalarFieldSource::Confidence:
-        return frame.confidence.empty() ? nullptr : &frame.confidence;
+        return frame.confidence.empty() ? nullptr : std::addressof(frame.confidence);
     case ScalarFieldSource::Scalar:
         return channelValues(frame, channel);
     }
@@ -86,11 +87,11 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     switch (options.scalarSource)
     {
     case ScalarFieldSource::Height:
-        return frame.rangeRaw.empty() ? nullptr : &frame.rangeRaw;
+        return frame.rangeRaw.empty() ? nullptr : std::addressof(frame.rangeRaw);
     case ScalarFieldSource::Intensity:
-        return frame.intensityRaw.empty() ? nullptr : &frame.intensityRaw;
+        return frame.intensityRaw.empty() ? nullptr : std::addressof(frame.intensityRaw);
     case ScalarFieldSource::Confidence:
-        return frame.confidenceRaw.empty() ? nullptr : &frame.confidenceRaw;
+        return frame.confidenceRaw.empty() ? nullptr : std::addressof(frame.confidenceRaw);
     case ScalarFieldSource::Scalar:
         return rawChannelValues(frame, channel);
     }
@@ -269,7 +270,7 @@ using RgbBytes = std::array<uchar, 3>;
     if (resolved == ResolvedColorSource::Height
         || scalarSource == ScalarFieldSource::Height)
     {
-        return frame.validMask.empty() ? nullptr : &frame.validMask;
+        return frame.validMask.empty() ? nullptr : std::addressof(frame.validMask);
     }
 
     const RangeFrameChannel selectedChannel = scalarSource == ScalarFieldSource::Scalar
@@ -280,11 +281,11 @@ using RgbBytes = std::array<uchar, 3>;
     switch (selectedChannel)
     {
     case RangeFrameChannel::Range:
-        return frame.validMask.empty() ? nullptr : &frame.validMask;
+        return frame.validMask.empty() ? nullptr : std::addressof(frame.validMask);
     case RangeFrameChannel::Intensity:
-        return frame.intensityValidMask.empty() ? nullptr : &frame.intensityValidMask;
+        return frame.intensityValidMask.empty() ? nullptr : std::addressof(frame.intensityValidMask);
     case RangeFrameChannel::Confidence:
-        return frame.confidenceValidMask.empty() ? nullptr : &frame.confidenceValidMask;
+        return frame.confidenceValidMask.empty() ? nullptr : std::addressof(frame.confidenceValidMask);
     }
 
     return nullptr;

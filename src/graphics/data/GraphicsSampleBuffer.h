@@ -67,7 +67,7 @@ public:
 
     GraphicsSampleBuffer& operator=(const GraphicsSampleBuffer& other)
     {
-        if (this != &other)
+        if (this != std::addressof(other))
         {
             m_owned = other.m_owned;
             m_owner = other.m_owner;
@@ -80,7 +80,7 @@ public:
 
     GraphicsSampleBuffer& operator=(GraphicsSampleBuffer&& other) noexcept
     {
-        if (this != &other)
+        if (this != std::addressof(other))
         {
             m_owned = std::move(other.m_owned);
             m_owner = std::move(other.m_owner);
@@ -374,6 +374,27 @@ public:
     [[nodiscard]] std::vector<T> toVector() const
     {
         return std::vector<T>(data(), data() + size());
+    }
+
+    /**
+     * @brief Address compatibility for adapters that take `&field` as a vector pointer.
+     * @note The returned pointer stays valid while this buffer is not mutated. Use
+     *       std::addressof when the buffer identity itself is required.
+     */
+    std::vector<T>* operator&()
+    {
+        materialize();
+        return &m_owned;
+    }
+
+    const std::vector<T>* operator&() const
+    {
+        if (!isBorrowed())
+        {
+            return &m_owned;
+        }
+        m_scratch.assign(m_borrowedData, m_borrowedData + m_borrowedSize);
+        return &m_scratch;
     }
 
     /** @brief Compatibility view over private storage; materializes a borrow. */

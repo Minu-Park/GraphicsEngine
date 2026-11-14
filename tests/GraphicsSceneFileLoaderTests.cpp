@@ -995,18 +995,22 @@ void GraphicsSceneFileLoaderTests::binarySampleArraysBorrowOwnerWithoutAllocatio
     QVERIFY(input.atEnd());
 
     const RangeFrame& decodedRange = decoded.frame.ranges.front().payload;
-    for (const auto* values : {&decodedRange.zValues, &decodedRange.xValues, &decodedRange.yValues,
-                               &decodedRange.intensity, &decodedRange.confidence})
+    for (const auto* values : {std::addressof(decodedRange.zValues), std::addressof(decodedRange.xValues),
+                               std::addressof(decodedRange.yValues), std::addressof(decodedRange.intensity),
+                               std::addressof(decodedRange.confidence)})
     {
         if (!values->empty()) QVERIFY(borrowedWithin(*values));
     }
-    for (const auto* mask : {&decodedRange.validMask, &decodedRange.intensityValidMask,
-                             &decodedRange.confidenceValidMask, &decodedRange.rgb})
+    for (const auto* mask : {std::addressof(decodedRange.validMask),
+                             std::addressof(decodedRange.intensityValidMask),
+                             std::addressof(decodedRange.confidenceValidMask),
+                             std::addressof(decodedRange.rgb)})
     {
         if (!mask->empty()) QVERIFY(borrowedWithin(*mask));
     }
-    for (const auto* raw : {&decodedRange.rangeRaw, &decodedRange.intensityRaw,
-                            &decodedRange.confidenceRaw})
+    for (const auto* raw : {std::addressof(decodedRange.rangeRaw),
+                            std::addressof(decodedRange.intensityRaw),
+                            std::addressof(decodedRange.confidenceRaw)})
     {
         if (!raw->empty()) QVERIFY(borrowedWithin(*raw));
     }

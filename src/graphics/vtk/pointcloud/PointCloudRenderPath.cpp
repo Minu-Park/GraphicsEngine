@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <utility>
 
@@ -351,7 +352,7 @@ const GraphicsSampleBuffer<float>* PointCloudRenderPath::selectedScalarValues() 
         {
             if (field.name == "Intensity")
             {
-                return &field.values;
+                return std::addressof(field.values);
             }
         }
         return nullptr;
@@ -362,7 +363,7 @@ const GraphicsSampleBuffer<float>* PointCloudRenderPath::selectedScalarValues() 
         {
             if (field.name == "Confidence")
             {
-                return &field.values;
+                return std::addressof(field.values);
             }
         }
         return nullptr;
@@ -370,7 +371,7 @@ const GraphicsSampleBuffer<float>* PointCloudRenderPath::selectedScalarValues() 
 
     if (m_renderOptions.scalarSource == ScalarFieldSource::Scalar && !m_scalarFields.empty())
     {
-        return &m_scalarFields.front().values;
+        return std::addressof(m_scalarFields.front().values);
     }
 
     return nullptr;

@@ -591,7 +591,7 @@ const GraphicsSampleBuffer<float>* SurfaceRenderPath::selectedMeshScalarValues()
         {
             if (field.name == "Intensity" && matches(field.values))
             {
-                return &field.values;
+                return std::addressof(field.values);
             }
         }
         return nullptr;
@@ -602,14 +602,14 @@ const GraphicsSampleBuffer<float>* SurfaceRenderPath::selectedMeshScalarValues()
         {
             if (field.name == "Confidence" && matches(field.values))
             {
-                return &field.values;
+                return std::addressof(field.values);
             }
         }
         return nullptr;
     }
     if (m_renderOptions.scalarSource == ScalarFieldSource::Scalar && matches(m_meshScalars))
     {
-        return &m_meshScalars;
+        return std::addressof(m_meshScalars);
     }
 
     if (m_renderOptions.scalarSource == ScalarFieldSource::Scalar && !m_meshScalarFields.empty())
@@ -618,7 +618,7 @@ const GraphicsSampleBuffer<float>* SurfaceRenderPath::selectedMeshScalarValues()
         {
             if (matches(field.values))
             {
-                return &field.values;
+                return std::addressof(field.values);
             }
         }
     }
