@@ -16,7 +16,7 @@
 
 namespace
 {
-void copyPoints(vtkPolyData* data, std::vector<float>& xyz)
+void copyPoints(vtkPolyData* data, GraphicsSampleBuffer<float>& xyz)
 {
     const vtkIdType pointCount = data->GetNumberOfPoints();
     xyz.resize(static_cast<std::size_t>(pointCount) * 3U);
@@ -34,7 +34,7 @@ void copyPoints(vtkPolyData* data, std::vector<float>& xyz)
 void appendPointColors(
     vtkPointData* pointData,
     const vtkIdType pointCount,
-    std::vector<std::uint8_t>& colors,
+    GraphicsSampleBuffer<std::uint8_t>& colors,
     vtkDataArray*& colorArray)
 {
     colorArray = nullptr;
@@ -112,7 +112,7 @@ void appendScalarFields(
 
 vtkDataArray* appendHeight(vtkPointData* pointData,
                            const vtkIdType pointCount,
-                           std::vector<float>& scalars)
+                           GraphicsSampleBuffer<float>& scalars)
 {
     if (!pointData)
     {
@@ -133,7 +133,7 @@ vtkDataArray* appendHeight(vtkPointData* pointData,
     return heightArray;
 }
 
-void copyTriangles(vtkPolyData* data, std::vector<std::uint32_t>& triangles)
+void copyTriangles(vtkPolyData* data, GraphicsSampleBuffer<std::uint32_t>& triangles)
 {
     vtkCellArray* cells = data->GetPolys();
     if (!cells)

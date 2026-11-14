@@ -84,7 +84,7 @@ void PointCloudRenderPath::setPointCloud(const PointCloudData& cloud)
     const bool hasRgb = cloud.rgb.size() == pointCount * 3U;
 
     m_xyz = cloud.xyz;
-    m_rgb = hasRgb ? cloud.rgb : std::vector<std::uint8_t>();
+    m_rgb = hasRgb ? cloud.rgb : GraphicsSampleBuffer<std::uint8_t>();
     m_scalarFields = cloud.scalarFields;
     bindOwnedArrays(pointCount, hasRgb);
 }
@@ -95,7 +95,7 @@ void PointCloudRenderPath::setPointCloud(PointCloudData&& cloud)
     const bool hasRgb = cloud.rgb.size() == pointCount * 3U;
 
     m_xyz = std::move(cloud.xyz);
-    m_rgb = hasRgb ? std::move(cloud.rgb) : std::vector<std::uint8_t>();
+    m_rgb = hasRgb ? std::move(cloud.rgb) : GraphicsSampleBuffer<std::uint8_t>();
     m_scalarFields = std::move(cloud.scalarFields);
     bindOwnedArrays(pointCount, hasRgb);
 }
@@ -174,11 +174,11 @@ void PointCloudRenderPath::bindOwnedArrays(const std::size_t pointCount, const b
     const bool layoutChanged = m_boundPointCount != pointCount || m_boundHasRgb != hasRgb;
     m_pointCount = pointCount;
     m_mapper->StaticOff();
-    m_coordinates->SetArray(m_xyz.data(), static_cast<vtkIdType>(m_xyz.size()), 1);
+    m_coordinates->SetArray(const_cast<float*>(std::as_const(m_xyz).data()), static_cast<vtkIdType>(m_xyz.size()), 1);
 
     if (hasRgb)
     {
-        m_colors->SetArray(m_rgb.data(), static_cast<vtkIdType>(m_rgb.size()), 1);
+        m_colors->SetArray(const_cast<std::uint8_t*>(std::as_const(m_rgb).data()), static_cast<vtkIdType>(m_rgb.size()), 1);
     }
 
     if (layoutChanged)
@@ -282,7 +282,7 @@ void PointCloudRenderPath::applyCoordinateRecentering()
     coordinates->SetNumberOfComponents(3);
     if (!m_xyz.empty())
     {
-        coordinates->SetArray(m_xyz.data(), static_cast<vtkIdType>(m_xyz.size()), 1);
+        coordinates->SetArray(const_cast<float*>(std::as_const(m_xyz).data()), static_cast<vtkIdType>(m_xyz.size()), 1);
     }
     m_coordinates = coordinates;
     m_points->SetData(m_coordinates);

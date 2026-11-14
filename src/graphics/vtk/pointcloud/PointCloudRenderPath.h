@@ -54,8 +54,8 @@ private:
     [[nodiscard]] bool hasSelectedScalarValues() const noexcept;
 
 private:
-    std::vector<float> m_xyz;
-    std::vector<std::uint8_t> m_rgb;
+    GraphicsSampleBuffer<float> m_xyz;
+    GraphicsSampleBuffer<std::uint8_t> m_rgb;
     std::vector<ScalarField> m_scalarFields;
     std::vector<float> m_heightScalars;
     std::size_t m_pointCount = 0;

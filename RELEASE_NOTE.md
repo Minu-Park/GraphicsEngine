@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add `GraphicsSampleBuffer.h` to `GraphicsEngine::Contracts` and use it for `RangeFrame`, `PointCloudData`, `SurfaceMeshData` and `ScalarField` samples. A buffer is owning (vector-compatible) or borrowed (a typed, read-only span retained by a shared owner); a non-const mutation copies a borrowed span into private storage first. `readGraphicsFrame()` with an owner now borrows aligned range, point-cloud and surface arrays from the encoded QBuffer instead of allocating them; an unaligned span fails the read.
+- Add `GraphicsSampleBuffer.h` to `GraphicsEngine::Contracts` and use it for `RangeFrame`, `PointCloudData`, `SurfaceMeshData` and `ScalarField` samples. A buffer is owning or borrowed (a typed, read-only span retained by a shared owner); const reads observe the borrowed span in place through `data()`/`size()`/iterators, and a non-const mutation copies a borrowed span into private storage first. Call `toVector()` when a `std::vector` is required. `readGraphicsFrame()` with an owner now borrows aligned range, point-cloud and surface arrays from the encoded QBuffer instead of allocating them; an unaligned span fails the read.
 - Move the `.gfd` format to version 5 and stop reading version 4. Arrays are stored little-endian in host order at `alignof(T)` alignment, with the writer padding each array and recording that padding. Scenes saved by earlier versions no longer open.
 
 ## v1.10.0 (2026-11-14)

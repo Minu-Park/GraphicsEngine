@@ -704,9 +704,10 @@ void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
     addVtkDoubleField(fieldData, "PlaygroundZOffset", frame.zOffset);
 }
 
+template <typename Values>
 void addFloatArray(vtkPointData* pointData,
                    const char* name,
-                   const std::vector<float>& values)
+                   const Values& values)
 {
     if (!pointData || values.empty())
     {
@@ -723,9 +724,10 @@ void addFloatArray(vtkPointData* pointData,
     pointData->AddArray(array);
 }
 
+template <typename Values>
 void addByteArray(vtkPointData* pointData,
                   const char* name,
-                  const std::vector<std::uint8_t>& values)
+                  const Values& values)
 {
     if (!pointData || values.empty())
     {
@@ -742,9 +744,10 @@ void addByteArray(vtkPointData* pointData,
     pointData->AddArray(array);
 }
 
+template <typename Values>
 void addUShortArray(vtkPointData* pointData,
                     const char* name,
-                    const std::vector<std::uint16_t>& values)
+                    const Values& values)
 {
     if (!pointData || values.empty())
     {
@@ -761,7 +764,8 @@ void addUShortArray(vtkPointData* pointData,
     pointData->AddArray(array);
 }
 
-void addRgbArray(vtkPointData* pointData, const std::vector<std::uint8_t>& values)
+template <typename Values>
+void addRgbArray(vtkPointData* pointData, const Values& values)
 {
     if (!pointData || values.empty() || values.size() % 3U != 0U)
     {
@@ -1157,9 +1161,9 @@ bool writePlyHeader(QTextStream& stream, const std::size_t pointCount,
 }
 
 /** @brief Atomically writes validated XYZ/RGB data and optional triangle cells. */
-GraphicsFileSaveResult writePly(const std::vector<float>& xyz,
-                               const std::vector<std::uint8_t>& rgb,
-                               const std::vector<std::uint32_t>& triangles,
+GraphicsFileSaveResult writePly(const GraphicsSampleBuffer<float>& xyz,
+                               const GraphicsSampleBuffer<std::uint8_t>& rgb,
+                               const GraphicsSampleBuffer<std::uint32_t>& triangles,
                                const QString& filePath)
 {
     GraphicsSaveProfiler::StageTimer totalStage("writer.ply.total");
@@ -1356,7 +1360,7 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
 
     auto polyData = vtkSmartPointer<vtkPolyData>::New();
     auto points = vtkSmartPointer<vtkPoints>::New();
-    const std::vector<float>& coordinates = mesh.has_value() ? mesh->xyz : cloud->xyz;
+    const GraphicsSampleBuffer<float>& coordinates = mesh.has_value() ? mesh->xyz : cloud->xyz;
     const std::size_t pointCount = coordinates.size() / 3U;
     points->SetNumberOfPoints(static_cast<vtkIdType>(pointCount));
     for (std::size_t point = 0; point < pointCount; ++point)

@@ -10,7 +10,9 @@
  * `std::shared_ptr<const void>` owner). A borrowed buffer is read-only through
  * const access; the first non-const mutation copies the samples into private
  * storage and releases the borrow, so copies of one borrowed buffer share the
- * owner until one of them is written.
+ * owner until one of them is written. Const access observes the borrowed span
+ * in place through data()/size()/iterators/operator[] and never allocates or
+ * writes shared state. Call toVector() where a `std::vector<T>` is required.
  *
  * The encoded stream that produces borrowed buffers guarantees little-endian
  * host-order samples aligned to `alignof(T)`. Callers must reject a borrowed
@@ -73,7 +75,6 @@ public:
             m_owner = other.m_owner;
             m_borrowedData = other.m_borrowedData;
             m_borrowedSize = other.m_borrowedSize;
-            m_scratch.clear();
         }
         return *this;
     }
@@ -86,7 +87,6 @@ public:
             m_owner = std::move(other.m_owner);
             m_borrowedData = other.m_borrowedData;
             m_borrowedSize = other.m_borrowedSize;
-            m_scratch.clear();
             other.m_borrowedData = nullptr;
             other.m_borrowedSize = 0;
         }
@@ -240,7 +240,6 @@ public:
         {
             m_owned.clear();
         }
-        m_scratch.clear();
     }
 
     void reserve(const std::size_t count)
@@ -366,57 +365,12 @@ public:
         m_owner.swap(other.m_owner);
         std::swap(m_borrowedData, other.m_borrowedData);
         std::swap(m_borrowedSize, other.m_borrowedSize);
-        m_scratch.clear();
-        other.m_scratch.clear();
     }
 
     /** @brief Copies the logical samples into a plain vector. */
     [[nodiscard]] std::vector<T> toVector() const
     {
         return std::vector<T>(data(), data() + size());
-    }
-
-    /**
-     * @brief Address compatibility for adapters that take `&field` as a vector pointer.
-     * @note The returned pointer stays valid while this buffer is not mutated. Use
-     *       std::addressof when the buffer identity itself is required.
-     */
-    std::vector<T>* operator&()
-    {
-        materialize();
-        return &m_owned;
-    }
-
-    const std::vector<T>* operator&() const
-    {
-        if (!isBorrowed())
-        {
-            return &m_owned;
-        }
-        m_scratch.assign(m_borrowedData, m_borrowedData + m_borrowedSize);
-        return &m_scratch;
-    }
-
-    /** @brief Compatibility view over private storage; materializes a borrow. */
-    operator std::vector<T>&()
-    {
-        materialize();
-        return m_owned;
-    }
-
-    /**
-     * @brief Compatibility view used by existing vector-taking functions.
-     * @note For a borrowed buffer this materializes a transient copy so the
-     *       reference remains valid; prefer data()/size() on hot read paths.
-     */
-    operator const std::vector<T>&() const
-    {
-        if (!isBorrowed())
-        {
-            return m_owned;
-        }
-        m_scratch.assign(m_borrowedData, m_borrowedData + m_borrowedSize);
-        return m_scratch;
     }
 
     friend bool operator==(const GraphicsSampleBuffer& left, const GraphicsSampleBuffer& right)
@@ -466,17 +420,14 @@ private:
     {
         if (!isBorrowed())
         {
-            m_scratch.clear();
             return;
         }
         m_owned.assign(m_borrowedData, m_borrowedData + m_borrowedSize);
         releaseBorrow();
-        m_scratch.clear();
     }
 
     std::vector<T> m_owned;
     std::shared_ptr<const void> m_owner;
     const T* m_borrowedData = nullptr;
     std::size_t m_borrowedSize = 0;
-    mutable std::vector<T> m_scratch;
 };

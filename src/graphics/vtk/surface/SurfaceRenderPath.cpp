@@ -146,11 +146,11 @@ void SurfaceRenderPath::setSurfaceMesh(const SurfaceMeshData& mesh)
         return;
     }
 
-    setSurfaceMeshBuffers(std::vector<float>(mesh.xyz),
-                          std::vector<std::uint32_t>(mesh.triangles),
-                          GraphicsSampleBuffer<float>(mesh.scalars.toVector()),
-                          std::vector<std::uint8_t>(mesh.rgb),
-                          std::vector<ScalarField>(mesh.scalarFields));
+    setSurfaceMeshBuffers(mesh.xyz,
+                          mesh.triangles,
+                          mesh.scalars,
+                          mesh.rgb,
+                          mesh.scalarFields);
 }
 
 void SurfaceRenderPath::setSurfaceMesh(SurfaceMeshData&& mesh)
@@ -161,10 +161,10 @@ void SurfaceRenderPath::setSurfaceMesh(SurfaceMeshData&& mesh)
         return;
     }
 
-    setSurfaceMeshBuffers(mesh.xyz.toVector(),
-                          mesh.triangles.toVector(),
+    setSurfaceMeshBuffers(std::move(mesh.xyz),
+                          std::move(mesh.triangles),
                           std::move(mesh.scalars),
-                          mesh.rgb.toVector(),
+                          std::move(mesh.rgb),
                           std::move(mesh.scalarFields));
 }
 
@@ -534,7 +534,7 @@ void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
     {
         m_colors->SetName("RGB");
         m_colors->SetNumberOfComponents(3);
-        m_colors->SetArray(m_meshRgb.data(), static_cast<vtkIdType>(m_meshRgb.size()), 1);
+        m_colors->SetArray(const_cast<std::uint8_t*>(std::as_const(m_meshRgb).data()), static_cast<vtkIdType>(m_meshRgb.size()), 1);
         m_data->GetPointData()->SetScalars(m_colors);
         applyDirectRgb(*m_mapper);
         return;
@@ -684,11 +684,11 @@ void SurfaceRenderPath::clearRangeBuffers()
     m_boundRangeTopology.reset();
 }
 
-void SurfaceRenderPath::setSurfaceMeshBuffers(std::vector<float>&& xyz,
-                                              std::vector<std::uint32_t>&& triangles,
-                                              GraphicsSampleBuffer<float>&& scalars,
-                                              std::vector<std::uint8_t>&& rgb,
-                                              std::vector<ScalarField>&& scalarFields)
+void SurfaceRenderPath::setSurfaceMeshBuffers(GraphicsSampleBuffer<float> xyz,
+                                              GraphicsSampleBuffer<std::uint32_t> triangles,
+                                              GraphicsSampleBuffer<float> scalars,
+                                              GraphicsSampleBuffer<std::uint8_t> rgb,
+                                              std::vector<ScalarField> scalarFields)
 {
     resetOwnedData();
 
@@ -703,7 +703,7 @@ void SurfaceRenderPath::setSurfaceMeshBuffers(std::vector<float>&& xyz,
     auto coordinates = vtkSmartPointer<vtkFloatArray>::New();
     coordinates->SetName("XYZ");
     coordinates->SetNumberOfComponents(3);
-    coordinates->SetArray(m_meshXyz.data(), static_cast<vtkIdType>(m_meshXyz.size()), 1);
+    coordinates->SetArray(const_cast<float*>(std::as_const(m_meshXyz).data()), static_cast<vtkIdType>(m_meshXyz.size()), 1);
 
     m_points = vtkSmartPointer<vtkPoints>::New();
     m_points->SetData(coordinates);
