@@ -6,6 +6,7 @@
 #include "engine/GraphicsFrameAdapter.h"
 #include "engine/GraphicsFrameStorage.h"
 #include "engine/GraphicsSceneTypes.h"
+#include "graphics/data/GraphicsSampleBuffer.h"
 
 #include <cassert>
 #include <atomic>
@@ -219,5 +220,49 @@ int main()
     callback.join();
     waiter.join();
     assert(drained.load(std::memory_order_acquire));
+
+    // Owning sample buffers behave like the vector they replace.
+    GraphicsSampleBuffer<float> owning{1.0F, 2.0F};
+    owning.reserve(16U);
+    assert(owning.capacity() >= 16U);
+    owning.push_back(3.0F);
+    owning.resize(5U, 7.0F);
+    assert(owning.size() == 5U && owning[3] == 7.0F);
+    auto owningCopy = owning;
+    owningCopy[0] = 9.0F;
+    assert(owning[0] == 1.0F);
+    assert(owning == std::vector<float>({1.0F, 2.0F, 3.0F, 7.0F, 7.0F}));
+    assert(owning.toVector().size() == owning.size());
+    owning.clear();
+    assert(owning.empty());
+
+    // Borrowed samples share their owner and copy-on-write keeps the source intact.
+    auto storage = std::make_shared<std::vector<float>>(std::vector<float>{4.0F, 5.0F, 6.0F});
+    GraphicsSampleBuffer<float> borrowed = GraphicsSampleBuffer<float>::borrowed(
+        std::shared_ptr<const void>(storage, storage->data()), storage->data(), storage->size());
+    assert(borrowed.isBorrowed());
+    assert(std::as_const(borrowed).data() == storage->data());
+    assert(borrowed.capacity() == storage->size());
+    auto shared = borrowed;
+    assert(shared.isBorrowed() && shared.borrowedOwner() == borrowed.borrowedOwner());
+    borrowed[1] = 50.0F;
+    assert(!borrowed.isBorrowed());
+    assert((*storage)[1] == 5.0F);
+    assert(borrowed[1] == 50.0F);
+    assert(shared.isBorrowed());
+    assert(std::as_const(shared)[1] == 5.0F);
+    const GraphicsSampleBuffer<float>& constBorrowed = shared;
+    assert(constBorrowed.data() == storage->data());
+    const std::vector<float> materialized = borrowed;
+    assert(materialized[1] == 50.0F);
+    GraphicsSampleBuffer<float> moved = std::move(shared);
+    assert(moved.isBorrowed());
+    assert(shared.empty());
+    assert(moved == std::vector<float>({4.0F, 5.0F, 6.0F}));
+
+    // Empty borrowed spans carry no owner and allocate nothing.
+    GraphicsSampleBuffer<std::uint8_t> emptyBorrowed =
+        GraphicsSampleBuffer<std::uint8_t>::borrowed({}, nullptr, 0U);
+    assert(!emptyBorrowed.isBorrowed() && emptyBorrowed.empty());
     return 0;
 }

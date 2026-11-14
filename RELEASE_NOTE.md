@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `GraphicsSampleBuffer.h` to `GraphicsEngine::Contracts` and use it for `RangeFrame`, `PointCloudData`, `SurfaceMeshData` and `ScalarField` samples. A buffer is owning (vector-compatible) or borrowed (a typed, read-only span retained by a shared owner); a non-const mutation copies a borrowed span into private storage first. `readGraphicsFrame()` with an owner now borrows aligned range, point-cloud and surface arrays from the encoded QBuffer instead of allocating them; an unaligned span fails the read.
+- Move the `.gfd` format to version 5 and stop reading version 4. Arrays are stored little-endian in host order at `alignof(T)` alignment, with the writer padding each array and recording that padding. Scenes saved by earlier versions no longer open.
+
 ## v1.10.0 (2026-11-14)
 
 - Add `GraphicsImageWriter.h` to `GraphicsEngine::Contracts`: a header-only writer that copies a device image buffer into a `GraphicsImage` with a plain copy, row-wise 16/32-bit byte-order swap, 16-bit mono shift, or 16-to-8-bit clamp. It writes caller-provided storage or ordinary memory exactly once; refused storage drops the frame.

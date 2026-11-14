@@ -54,6 +54,14 @@ struct GraphicsDiagnosticBuffers
         add(spans, values.data(), values.capacity(), derived, true);
     }
 
+    /** @brief Records a sample buffer span; borrowed samples have no extra capacity. */
+    template <typename T>
+    static void addVector(std::vector<Span>& spans, const GraphicsSampleBuffer<T>& values, const bool derived)
+    {
+        add(spans, values.data(), values.size(), derived);
+        add(spans, values.data(), values.capacity(), derived, true);
+    }
+
     /** @brief Appends each owned range channel and validity buffer. */
     static void addRange(std::vector<Span>& spans, const RangeFrame& frame, const bool derived)
     {

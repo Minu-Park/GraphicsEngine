@@ -86,16 +86,17 @@ private:
     void refreshColorMapping();
     /** @brief Maps a retained scalar span using the selected range policy. */
     void bindMappedScalars(const char* name, const std::vector<float>& values, RainbowRangeKey rangeKey);
+    void bindMappedScalars(const char* name, const GraphicsSampleBuffer<float>& values, RainbowRangeKey rangeKey);
     /** @brief Maps the retained scalar-image values without a float conversion. */
     void applyScalarImageColorMapping();
     void applyRangeColorMapping();
     void applyMeshColorMapping(std::size_t pointCount);
     void ensureMeshHeightScalars(std::size_t pointCount);
     [[nodiscard]] const std::vector<float>* selectedRangeScalarValues() const noexcept;
-    [[nodiscard]] const std::vector<float>* selectedMeshScalarValues() const noexcept;
+    [[nodiscard]] const GraphicsSampleBuffer<float>* selectedMeshScalarValues() const noexcept;
     void setSurfaceMeshBuffers(std::vector<float>&& xyz,
                                std::vector<std::uint32_t>&& triangles,
-                               std::vector<float>&& scalars,
+                               GraphicsSampleBuffer<float>&& scalars,
                                std::vector<std::uint8_t>&& rgb,
                                std::vector<ScalarField>&& scalarFields);
 
@@ -105,7 +106,7 @@ private:
     RangeSurfaceGeometry m_rangeGeometry;
     std::shared_ptr<RangeSurfaceTopology> m_boundRangeTopology;
     std::vector<float> m_meshXyz;
-    std::vector<float> m_meshScalars;
+    GraphicsSampleBuffer<float> m_meshScalars;
     std::vector<float> m_meshHeightScalars;
     std::vector<std::uint8_t> m_meshRgb;
     std::vector<ScalarField> m_meshScalarFields;

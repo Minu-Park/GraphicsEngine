@@ -148,7 +148,7 @@ void SurfaceRenderPath::setSurfaceMesh(const SurfaceMeshData& mesh)
 
     setSurfaceMeshBuffers(std::vector<float>(mesh.xyz),
                           std::vector<std::uint32_t>(mesh.triangles),
-                          std::vector<float>(mesh.scalars),
+                          GraphicsSampleBuffer<float>(mesh.scalars.toVector()),
                           std::vector<std::uint8_t>(mesh.rgb),
                           std::vector<ScalarField>(mesh.scalarFields));
 }
@@ -161,10 +161,10 @@ void SurfaceRenderPath::setSurfaceMesh(SurfaceMeshData&& mesh)
         return;
     }
 
-    setSurfaceMeshBuffers(std::move(mesh.xyz),
-                          std::move(mesh.triangles),
+    setSurfaceMeshBuffers(mesh.xyz.toVector(),
+                          mesh.triangles.toVector(),
                           std::move(mesh.scalars),
-                          std::move(mesh.rgb),
+                          mesh.rgb.toVector(),
                           std::move(mesh.scalarFields));
 }
 
@@ -429,6 +429,21 @@ void SurfaceRenderPath::bindMappedScalars(const char* name,
                            range[0], range[1], rangeKey, m_hasPinnedScalarRange);
 }
 
+void SurfaceRenderPath::bindMappedScalars(const char* name,
+                                         const GraphicsSampleBuffer<float>& values,
+                                         const RainbowRangeKey rangeKey)
+{
+    m_mappingScalars->SetName(name);
+    m_mappingScalars->SetNumberOfComponents(1);
+    m_mappingScalars->SetArray(const_cast<float*>(values.data()),
+                               static_cast<vtkIdType>(values.size()), 1);
+    m_data->GetPointData()->SetScalars(m_mappingScalars);
+    double range[2]{0.0, 1.0};
+    const bool hasValues = scanFiniteRange(values.data(), values.size(), range[0], range[1]);
+    applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
+                           range[0], range[1], rangeKey, m_hasPinnedScalarRange);
+}
+
 void SurfaceRenderPath::applyScalarImageColorMapping()
 {
     // Scalar images retain their exact double-precision array; deriving Height
@@ -511,7 +526,7 @@ void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
     ensureMeshHeightScalars(pointCount);
 
     const bool hasRgb = m_meshRgb.size() == pointCount * 3U;
-    const std::vector<float>* scalarValues = selectedMeshScalarValues();
+    const GraphicsSampleBuffer<float>* scalarValues = selectedMeshScalarValues();
     const bool hasScalar = scalarValues != nullptr && scalarValues->size() == pointCount;
     const bool hasHeight = m_meshHeightScalars.size() == pointCount;
     const ResolvedColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
@@ -562,10 +577,10 @@ const std::vector<float>* SurfaceRenderPath::selectedRangeScalarValues() const n
     return nullptr;
 }
 
-const std::vector<float>* SurfaceRenderPath::selectedMeshScalarValues() const noexcept
+const GraphicsSampleBuffer<float>* SurfaceRenderPath::selectedMeshScalarValues() const noexcept
 {
     const std::size_t pointCount = m_meshXyz.size() / 3U;
-    const auto matches = [pointCount](const std::vector<float>& values) noexcept
+    const auto matches = [pointCount](const GraphicsSampleBuffer<float>& values) noexcept
     {
         return !values.empty() && values.size() == pointCount;
     };
@@ -671,7 +686,7 @@ void SurfaceRenderPath::clearRangeBuffers()
 
 void SurfaceRenderPath::setSurfaceMeshBuffers(std::vector<float>&& xyz,
                                               std::vector<std::uint32_t>&& triangles,
-                                              std::vector<float>&& scalars,
+                                              GraphicsSampleBuffer<float>&& scalars,
                                               std::vector<std::uint8_t>&& rgb,
                                               std::vector<ScalarField>&& scalarFields)
 {

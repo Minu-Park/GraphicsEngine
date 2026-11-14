@@ -221,7 +221,7 @@ void PointCloudRenderPath::refreshColorMapping()
         return;
     }
 
-    const std::vector<float>* scalarValues = selectedScalarValues();
+    const GraphicsSampleBuffer<float>* scalarValues = selectedScalarValues();
     const bool hasRgb = m_rgb.size() == m_pointCount * 3U;
     const bool hasScalar = scalarValues != nullptr && hasSelectedScalarValues();
     // Height comes from XYZ, so it is available whenever points are.
@@ -324,12 +324,26 @@ void PointCloudRenderPath::applyMappedScalars(const std::vector<float>& values,
                            minValue, maxValue, rangeKey, m_hasPinnedScalarRange);
 }
 
+void PointCloudRenderPath::applyMappedScalars(const GraphicsSampleBuffer<float>& values,
+                                              const RainbowRangeKey rangeKey)
+{
+    m_scalars->SetName("Scalar");
+    m_scalars->SetNumberOfComponents(1);
+    m_scalars->SetArray(const_cast<float*>(values.data()), static_cast<vtkIdType>(values.size()), 1);
+    m_data->GetPointData()->SetScalars(m_scalars);
+    double minValue = 0.0;
+    double maxValue = 1.0;
+    const bool hasValues = scanFiniteRange(values.data(), values.size(), minValue, maxValue);
+    applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
+                           minValue, maxValue, rangeKey, m_hasPinnedScalarRange);
+}
+
 void PointCloudRenderPath::rebuildHeightScalars()
 {
     fillHeightFromXyz(m_xyz, m_heightScalars);
 }
 
-const std::vector<float>* PointCloudRenderPath::selectedScalarValues() const noexcept
+const GraphicsSampleBuffer<float>* PointCloudRenderPath::selectedScalarValues() const noexcept
 {
     if (m_renderOptions.scalarSource == ScalarFieldSource::Intensity)
     {
@@ -364,7 +378,7 @@ const std::vector<float>* PointCloudRenderPath::selectedScalarValues() const noe
 
 bool PointCloudRenderPath::hasSelectedScalarValues() const noexcept
 {
-    const std::vector<float>* values = selectedScalarValues();
+    const GraphicsSampleBuffer<float>* values = selectedScalarValues();
     return values != nullptr && values->size() == m_pointCount;
 }
 
