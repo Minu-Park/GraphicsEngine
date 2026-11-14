@@ -8,6 +8,7 @@
  * types in the public rendering API.
  */
 
+#include "graphics/data/GraphicsSampleBuffer.h"
 #include "graphics/data/MeasurementField.h"
 
 #include <array>
@@ -118,26 +119,26 @@ struct RangeFrame
 
     // Adapter-provided depth/range samples. physicalZAt() is the canonical
     // physical Z domain consumed by Range2D and derived 3D views.
-    std::vector<float> zValues;
-    std::vector<float> xValues;
-    std::vector<float> yValues;
+    GraphicsSampleBuffer<float> zValues;
+    GraphicsSampleBuffer<float> xValues;
+    GraphicsSampleBuffer<float> yValues;
     // Range/depth geometry validity mask. It is intentionally scoped to the
     // range field; auxiliary channel masks below are independent.
-    std::vector<std::uint8_t> validMask;
+    GraphicsSampleBuffer<std::uint8_t> validMask;
     // Optional field-specific validity masks. Auxiliary channels must not be
     // rejected merely because the range/depth sample at the same pixel is
     // invalid; their own mask (or finite sample value) is authoritative.
-    std::vector<std::uint8_t> intensityValidMask;
-    std::vector<std::uint8_t> confidenceValidMask;
-    std::vector<float> intensity;
-    std::vector<float> confidence;
+    GraphicsSampleBuffer<std::uint8_t> intensityValidMask;
+    GraphicsSampleBuffer<std::uint8_t> confidenceValidMask;
+    GraphicsSampleBuffer<float> intensity;
+    GraphicsSampleBuffer<float> confidence;
     // Optional unscaled sensor codes for Mono-style Range2D presentation.
     // Geometry, hover, analysis, and 3D rendering continue to use the float
     // values above; these samples only preserve a native integer view path.
-    std::vector<std::uint16_t> rangeRaw;
-    std::vector<std::uint16_t> intensityRaw;
-    std::vector<std::uint16_t> confidenceRaw;
-    std::vector<std::uint8_t> rgb;
+    GraphicsSampleBuffer<std::uint16_t> rangeRaw;
+    GraphicsSampleBuffer<std::uint16_t> intensityRaw;
+    GraphicsSampleBuffer<std::uint16_t> confidenceRaw;
+    GraphicsSampleBuffer<std::uint8_t> rgb;
     // Significant-bit precision of the corresponding unscaled raw channel, not
     // its storage container width. Adapters that know the sensor sample width
     // report it; adapters without that metadata leave 0 (unspecified). Depth-
@@ -360,7 +361,7 @@ struct RangeFrame
      *
      * @return True when no mask is supplied or the indexed entry is valid.
      */
-    [[nodiscard]] static bool fieldSampleIsValid(const std::vector<std::uint8_t>& mask,
+    [[nodiscard]] static bool fieldSampleIsValid(const GraphicsSampleBuffer<std::uint8_t>& mask,
                                                  const std::size_t index) noexcept
     {
         return mask.empty() || (index < mask.size() && mask[index] != 0U);
@@ -559,7 +560,7 @@ struct RangeFrame
 struct ScalarField
 {
     std::string name;
-    std::vector<float> values;
+    GraphicsSampleBuffer<float> values;
     /** Optional semantic metadata for the scalar field. */
     MeasurementFieldDescriptor descriptor;
 
@@ -573,8 +574,8 @@ struct PointCloudData
 {
     /** Unit of the XYZ coordinates. */
     GraphicsLengthUnit coordinateUnit = GraphicsLengthUnit::Millimeter;
-    std::vector<float> xyz;
-    std::vector<std::uint8_t> rgb;
+    GraphicsSampleBuffer<float> xyz;
+    GraphicsSampleBuffer<std::uint8_t> rgb;
     std::vector<ScalarField> scalarFields;
 
     [[nodiscard]] bool isValid() const
@@ -613,10 +614,10 @@ struct SurfaceMeshData
 {
     /** Unit of the XYZ coordinates. */
     GraphicsLengthUnit coordinateUnit = GraphicsLengthUnit::Millimeter;
-    std::vector<float> xyz;
-    std::vector<std::uint32_t> triangles;
-    std::vector<float> scalars;
-    std::vector<std::uint8_t> rgb;
+    GraphicsSampleBuffer<float> xyz;
+    GraphicsSampleBuffer<std::uint32_t> triangles;
+    GraphicsSampleBuffer<float> scalars;
+    GraphicsSampleBuffer<std::uint8_t> rgb;
     std::vector<ScalarField> scalarFields;
 
     [[nodiscard]] bool isValid() const

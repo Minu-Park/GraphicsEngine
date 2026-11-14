@@ -25,16 +25,18 @@ struct VectorToken
     std::shared_ptr<std::atomic<std::size_t>> counter;
 };
 
-template <typename T, typename Visitor>
-void addStorage(const std::vector<T>& values, Visitor& visit)
+template <typename Container, typename Visitor>
+void addStorage(const Container& values, Visitor& visit)
 {
     if (values.empty())
     {
         return;
     }
     // capacity() is the retained allocation. It can exceed size(), so the
-    // ledger intentionally uses the conservative byte estimate.
-    visit(static_cast<std::uint64_t>(values.capacity() * sizeof(T)));
+    // ledger intentionally uses the conservative byte estimate. A borrowed
+    // sample buffer reports its sample count, which is the retained span.
+    visit(static_cast<std::uint64_t>(values.capacity()
+        * sizeof(typename Container::value_type)));
 }
 
 template <typename Visitor>

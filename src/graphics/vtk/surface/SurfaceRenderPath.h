@@ -86,28 +86,29 @@ private:
     void refreshColorMapping();
     /** @brief Maps a retained scalar span using the selected range policy. */
     void bindMappedScalars(const char* name, const std::vector<float>& values, RainbowRangeKey rangeKey);
+    void bindMappedScalars(const char* name, const GraphicsSampleBuffer<float>& values, RainbowRangeKey rangeKey);
     /** @brief Maps the retained scalar-image values without a float conversion. */
     void applyScalarImageColorMapping();
     void applyRangeColorMapping();
     void applyMeshColorMapping(std::size_t pointCount);
     void ensureMeshHeightScalars(std::size_t pointCount);
     [[nodiscard]] const std::vector<float>* selectedRangeScalarValues() const noexcept;
-    [[nodiscard]] const std::vector<float>* selectedMeshScalarValues() const noexcept;
-    void setSurfaceMeshBuffers(std::vector<float>&& xyz,
-                               std::vector<std::uint32_t>&& triangles,
-                               std::vector<float>&& scalars,
-                               std::vector<std::uint8_t>&& rgb,
-                               std::vector<ScalarField>&& scalarFields);
+    [[nodiscard]] const GraphicsSampleBuffer<float>* selectedMeshScalarValues() const noexcept;
+    void setSurfaceMeshBuffers(GraphicsSampleBuffer<float> xyz,
+                               GraphicsSampleBuffer<std::uint32_t> triangles,
+                               GraphicsSampleBuffer<float> scalars,
+                               GraphicsSampleBuffer<std::uint8_t> rgb,
+                               std::vector<ScalarField> scalarFields);
 
 private:
     std::vector<vtkIdType> m_pointIds;
     std::vector<std::size_t> m_validIndices;
     RangeSurfaceGeometry m_rangeGeometry;
     std::shared_ptr<RangeSurfaceTopology> m_boundRangeTopology;
-    std::vector<float> m_meshXyz;
-    std::vector<float> m_meshScalars;
+    GraphicsSampleBuffer<float> m_meshXyz;
+    GraphicsSampleBuffer<float> m_meshScalars;
     std::vector<float> m_meshHeightScalars;
-    std::vector<std::uint8_t> m_meshRgb;
+    GraphicsSampleBuffer<std::uint8_t> m_meshRgb;
     std::vector<ScalarField> m_meshScalarFields;
     int m_cacheWidth = 0;
     int m_cacheHeight = 0;

@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <utility>
 
@@ -83,7 +84,7 @@ void PointCloudRenderPath::setPointCloud(const PointCloudData& cloud)
     const bool hasRgb = cloud.rgb.size() == pointCount * 3U;
 
     m_xyz = cloud.xyz;
-    m_rgb = hasRgb ? cloud.rgb : std::vector<std::uint8_t>();
+    m_rgb = hasRgb ? cloud.rgb : GraphicsSampleBuffer<std::uint8_t>();
     m_scalarFields = cloud.scalarFields;
     bindOwnedArrays(pointCount, hasRgb);
 }
@@ -94,7 +95,7 @@ void PointCloudRenderPath::setPointCloud(PointCloudData&& cloud)
     const bool hasRgb = cloud.rgb.size() == pointCount * 3U;
 
     m_xyz = std::move(cloud.xyz);
-    m_rgb = hasRgb ? std::move(cloud.rgb) : std::vector<std::uint8_t>();
+    m_rgb = hasRgb ? std::move(cloud.rgb) : GraphicsSampleBuffer<std::uint8_t>();
     m_scalarFields = std::move(cloud.scalarFields);
     bindOwnedArrays(pointCount, hasRgb);
 }
@@ -173,11 +174,11 @@ void PointCloudRenderPath::bindOwnedArrays(const std::size_t pointCount, const b
     const bool layoutChanged = m_boundPointCount != pointCount || m_boundHasRgb != hasRgb;
     m_pointCount = pointCount;
     m_mapper->StaticOff();
-    m_coordinates->SetArray(m_xyz.data(), static_cast<vtkIdType>(m_xyz.size()), 1);
+    m_coordinates->SetArray(const_cast<float*>(std::as_const(m_xyz).data()), static_cast<vtkIdType>(m_xyz.size()), 1);
 
     if (hasRgb)
     {
-        m_colors->SetArray(m_rgb.data(), static_cast<vtkIdType>(m_rgb.size()), 1);
+        m_colors->SetArray(const_cast<std::uint8_t*>(std::as_const(m_rgb).data()), static_cast<vtkIdType>(m_rgb.size()), 1);
     }
 
     if (layoutChanged)
@@ -221,7 +222,7 @@ void PointCloudRenderPath::refreshColorMapping()
         return;
     }
 
-    const std::vector<float>* scalarValues = selectedScalarValues();
+    const GraphicsSampleBuffer<float>* scalarValues = selectedScalarValues();
     const bool hasRgb = m_rgb.size() == m_pointCount * 3U;
     const bool hasScalar = scalarValues != nullptr && hasSelectedScalarValues();
     // Height comes from XYZ, so it is available whenever points are.
@@ -281,7 +282,7 @@ void PointCloudRenderPath::applyCoordinateRecentering()
     coordinates->SetNumberOfComponents(3);
     if (!m_xyz.empty())
     {
-        coordinates->SetArray(m_xyz.data(), static_cast<vtkIdType>(m_xyz.size()), 1);
+        coordinates->SetArray(const_cast<float*>(std::as_const(m_xyz).data()), static_cast<vtkIdType>(m_xyz.size()), 1);
     }
     m_coordinates = coordinates;
     m_points->SetData(m_coordinates);
@@ -324,12 +325,26 @@ void PointCloudRenderPath::applyMappedScalars(const std::vector<float>& values,
                            minValue, maxValue, rangeKey, m_hasPinnedScalarRange);
 }
 
+void PointCloudRenderPath::applyMappedScalars(const GraphicsSampleBuffer<float>& values,
+                                              const RainbowRangeKey rangeKey)
+{
+    m_scalars->SetName("Scalar");
+    m_scalars->SetNumberOfComponents(1);
+    m_scalars->SetArray(const_cast<float*>(values.data()), static_cast<vtkIdType>(values.size()), 1);
+    m_data->GetPointData()->SetScalars(m_scalars);
+    double minValue = 0.0;
+    double maxValue = 1.0;
+    const bool hasValues = scanFiniteRange(values.data(), values.size(), minValue, maxValue);
+    applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
+                           minValue, maxValue, rangeKey, m_hasPinnedScalarRange);
+}
+
 void PointCloudRenderPath::rebuildHeightScalars()
 {
     fillHeightFromXyz(m_xyz, m_heightScalars);
 }
 
-const std::vector<float>* PointCloudRenderPath::selectedScalarValues() const noexcept
+const GraphicsSampleBuffer<float>* PointCloudRenderPath::selectedScalarValues() const noexcept
 {
     if (m_renderOptions.scalarSource == ScalarFieldSource::Intensity)
     {
@@ -337,7 +352,7 @@ const std::vector<float>* PointCloudRenderPath::selectedScalarValues() const noe
         {
             if (field.name == "Intensity")
             {
-                return &field.values;
+                return std::addressof(field.values);
             }
         }
         return nullptr;
@@ -348,7 +363,7 @@ const std::vector<float>* PointCloudRenderPath::selectedScalarValues() const noe
         {
             if (field.name == "Confidence")
             {
-                return &field.values;
+                return std::addressof(field.values);
             }
         }
         return nullptr;
@@ -356,7 +371,7 @@ const std::vector<float>* PointCloudRenderPath::selectedScalarValues() const noe
 
     if (m_renderOptions.scalarSource == ScalarFieldSource::Scalar && !m_scalarFields.empty())
     {
-        return &m_scalarFields.front().values;
+        return std::addressof(m_scalarFields.front().values);
     }
 
     return nullptr;
@@ -364,7 +379,7 @@ const std::vector<float>* PointCloudRenderPath::selectedScalarValues() const noe
 
 bool PointCloudRenderPath::hasSelectedScalarValues() const noexcept
 {
-    const std::vector<float>* values = selectedScalarValues();
+    const GraphicsSampleBuffer<float>* values = selectedScalarValues();
     return values != nullptr && values->size() == m_pointCount;
 }
 

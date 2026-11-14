@@ -118,7 +118,7 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
             field = {"intensity", "Intensity", "", MeasurementValueDomain::Native,
                      MeasurementSampleKind::Point, 0U};
         }
-        cloud.scalarFields.push_back({"Intensity", std::vector<float>(validPointCount), field});
+        cloud.scalarFields.push_back({"Intensity", GraphicsSampleBuffer<float>(validPointCount, 0.0F), field});
     }
     if (hasConfidence)
     {
@@ -128,7 +128,7 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
             field = {"confidence", "Confidence", "", MeasurementValueDomain::Native,
                      MeasurementSampleKind::Point, 0U};
         }
-        cloud.scalarFields.push_back({"Confidence", std::vector<float>(validPointCount), field});
+        cloud.scalarFields.push_back({"Confidence", GraphicsSampleBuffer<float>(validPointCount, 0.0F), field});
     }
 
     if (validPointCount == pixelCount)

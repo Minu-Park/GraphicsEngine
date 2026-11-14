@@ -705,6 +705,9 @@ private slots:
     void roundTripsGraphicsFrame();
     void binaryDeviceEncodingMatchesFileAndOwnsDecodedStorage();
     void binaryImageViewsRetainOwnerAndRespectTypedAlignment();
+    void binaryImagePayloadAnchorsAlignedSampleBorrow();
+    void binarySampleArraysBorrowOwnerWithoutAllocation();
+    void binarySampleArraysRejectUnalignedBorrow();
     void binaryImageResolverRetainsExternalTypedStorage();
     void binaryDeviceRejectsTruncationAndInvalidModes();
     void roundTripsGraphicsFrameCombinations_data();
@@ -947,6 +950,171 @@ void GraphicsSceneFileLoaderTests::binaryImageViewsRetainOwnerAndRespectTypedAli
     QCOMPARE(aliased, 1);
 }
 
+void GraphicsSceneFileLoaderTests::binaryImagePayloadAnchorsAlignedSampleBorrow()
+{
+    // A zero-copy frame slot anchors the stream on the stored pixels: the payload
+    // sits at storage headroom and the stream starts at headroom - payloadOffset.
+    // The writer must therefore put the image payload at a max-align offset or
+    // every later sample array is misaligned and rejected instead of borrowed.
+    GraphicsFrame frame;
+    RangeFrame range = makeRange();
+    range.intensity = {5.0F, 6.0F, 7.0F, 8.0F};
+    range.validMask = {1U, 0U, 1U, 1U};
+    frame.addImage("image.a", graphicsImageFromQImage(makeImage()), "Image A")
+        .addRange("range.a", std::move(range), "Range A");
+
+    QByteArray encoded;
+    QBuffer output(&encoded);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
+
+    auto source = std::make_shared<QByteArray>(encoded);
+    qsizetype payloadOffset = -1;
+    {
+        auto span = QByteArray::fromRawData(source->constData(), encoded.size());
+        QBuffer input(&span);
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        const auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, source);
+        QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic));
+        payloadOffset = qsizetype(decoded.frame.images.front().payload.data()
+            - reinterpret_cast<const std::uint8_t*>(source->constData()));
+        QVERIFY(payloadOffset > 0);
+        QCOMPARE(payloadOffset % qsizetype(alignof(std::max_align_t)), qsizetype(0));
+    }
+
+    constexpr qsizetype headroom = 64 * 1024;
+    const qsizetype begin = headroom - payloadOffset;
+    QVERIFY(begin >= 0);
+    QCOMPARE(begin % qsizetype(alignof(std::max_align_t)), qsizetype(0));
+
+    auto slot = std::make_shared<QByteArray>(headroom + encoded.size() + headroom, '\0');
+    std::memcpy(slot->data() + begin, encoded.constData(), size_t(encoded.size()));
+    auto span = QByteArray::fromRawData(slot->constData() + begin, encoded.size());
+    QBuffer input(&span);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, slot);
+    QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic));
+    QCOMPARE(decoded.frame.images.front().payload.data(),
+             reinterpret_cast<const std::uint8_t*>(slot->constData()) + headroom);
+
+    const RangeFrame& decodedRange = decoded.frame.ranges.front().payload;
+    QVERIFY(decodedRange.zValues.isBorrowed());
+    QVERIFY(decodedRange.intensity.isBorrowed());
+    QVERIFY(decodedRange.validMask.isBorrowed());
+    QVERIFY(decodedRange.zValues.borrowedOwner().get() == slot.get());
+    QCOMPARE(reinterpret_cast<std::uintptr_t>(decodedRange.zValues.data())
+                 % std::uintptr_t(alignof(float)),
+             std::uintptr_t(0));
+    QVERIFY(decodedRange.zValues == makeRange().zValues);
+    QVERIFY(decodedRange.intensity == std::vector<float>({5.0F, 6.0F, 7.0F, 8.0F}));
+}
+
+void GraphicsSceneFileLoaderTests::binarySampleArraysBorrowOwnerWithoutAllocation()
+{
+    GraphicsFrame frame;
+    RangeFrame range = makeRange();
+    range.xValues = {10.0F, 20.0F, 30.0F, 40.0F};
+    range.yValues = {50.0F, 60.0F, 70.0F, 80.0F};
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+    range.validMask = {1U, 0U, 1U, 1U};
+    range.intensity = {1.0F, 2.0F, 3.0F, 4.0F};
+    range.intensityValidMask = {1U, 1U, 0U, 1U};
+    range.rangeRaw = {100U, 200U, 300U, 400U};
+    range.rgb = {1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 10U, 11U, 12U};
+    PointCloudData cloud = makePointCloud();
+    cloud.scalarFields.push_back({"Intensity", GraphicsSampleBuffer<float>({7.0F, 8.0F}), {}});
+    SurfaceMeshData mesh = makeSurface();
+    mesh.scalars = {1.0F, 2.0F, 3.0F};
+    mesh.rgb = {9U, 8U, 7U, 6U, 5U, 4U, 3U, 2U, 1U};
+    frame.addRange("range", std::move(range), "Range")
+        .addPointCloud("cloud", std::move(cloud), "Cloud")
+        .addSurface("surface", std::move(mesh), "Surface");
+
+    QByteArray encoded;
+    QBuffer output(&encoded);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
+
+    auto owner = std::make_shared<QByteArray>(encoded);
+    std::weak_ptr<QByteArray> lifetime = owner;
+    const auto begin = reinterpret_cast<std::uintptr_t>(owner->constData());
+    const auto end = begin + std::uintptr_t(owner->size());
+    const auto borrowedWithin = [begin, end](const auto& values)
+    {
+        if (values.empty()) return true;
+        const auto address = reinterpret_cast<std::uintptr_t>(values.data());
+        const auto bytes = values.size() * sizeof(typename std::decay_t<decltype(values)>::value_type);
+        return values.isBorrowed() && address >= begin && address + bytes <= end;
+    };
+
+    auto span = QByteArray::fromRawData(owner->constData(), encoded.size());
+    QBuffer input(&span);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, owner);
+    QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic));
+    QVERIFY(input.atEnd());
+
+    const RangeFrame& decodedRange = decoded.frame.ranges.front().payload;
+    for (const auto* values : {std::addressof(decodedRange.zValues), std::addressof(decodedRange.xValues),
+                               std::addressof(decodedRange.yValues), std::addressof(decodedRange.intensity),
+                               std::addressof(decodedRange.confidence)})
+    {
+        if (!values->empty()) QVERIFY(borrowedWithin(*values));
+    }
+    for (const auto* mask : {std::addressof(decodedRange.validMask),
+                             std::addressof(decodedRange.intensityValidMask),
+                             std::addressof(decodedRange.confidenceValidMask),
+                             std::addressof(decodedRange.rgb)})
+    {
+        if (!mask->empty()) QVERIFY(borrowedWithin(*mask));
+    }
+    for (const auto* raw : {std::addressof(decodedRange.rangeRaw),
+                            std::addressof(decodedRange.intensityRaw),
+                            std::addressof(decodedRange.confidenceRaw)})
+    {
+        if (!raw->empty()) QVERIFY(borrowedWithin(*raw));
+    }
+    QVERIFY(decodedRange.zValues == makeRange().zValues);
+    QVERIFY(decodedRange.rgb == std::vector<std::uint8_t>({1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 10U, 11U, 12U}));
+    QVERIFY(decodedRange.zValues.borrowedOwner().get() == owner.get());
+
+    const PointCloudData& decodedCloud = decoded.frame.pointClouds.front().payload;
+    QVERIFY(borrowedWithin(decodedCloud.xyz));
+    QVERIFY(decodedCloud.scalarFields.front().values.isBorrowed());
+    QVERIFY(decodedCloud.scalarFields.front().values.borrowedOwner().get() == owner.get());
+    QVERIFY(decodedCloud.xyz == makePointCloud().xyz);
+    QVERIFY(decodedCloud.scalarFields.front().values == std::vector<float>({7.0F, 8.0F}));
+
+    const SurfaceMeshData& decodedMesh = decoded.frame.surfaces.front().payload;
+    QVERIFY(borrowedWithin(decodedMesh.xyz));
+    QVERIFY(borrowedWithin(decodedMesh.triangles));
+    QVERIFY(borrowedWithin(decodedMesh.scalars));
+    QVERIFY(borrowedWithin(decodedMesh.rgb));
+    QVERIFY(decodedMesh.triangles == makeSurface().triangles);
+
+    decoded.frame = {};
+    owner.reset();
+    QVERIFY(lifetime.expired());
+}
+
+void GraphicsSceneFileLoaderTests::binarySampleArraysRejectUnalignedBorrow()
+{
+    GraphicsFrame frame;
+    frame.addRange("range", makeRange(), "Range");
+    QByteArray encoded;
+    QBuffer output(&encoded);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
+
+    auto owner = std::make_shared<QByteArray>(QByteArray(1, '\0') + encoded);
+    auto span = QByteArray::fromRawData(owner->constData() + 1, encoded.size());
+    QBuffer input(&span);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, owner);
+    QVERIFY(!decoded.succeeded());
+    QCOMPARE(decoded.error, GraphicsSceneFileError::InvalidData);
+}
+
 void GraphicsSceneFileLoaderTests::binaryImageResolverRetainsExternalTypedStorage()
 {
     auto pixels = std::make_shared<QByteArray>(sampleBytes<float>({3.25F, -7.5F}));
@@ -1141,7 +1309,7 @@ void GraphicsSceneFileLoaderTests::rejectsOlderGraphicsFrameVersion()
     stream.setByteOrder(QDataStream::LittleEndian);
     const char magic[] = {'G', 'F', 'R', 'M', '\0'};
     stream.writeRawData(magic, 5);
-    stream << quint16(2) << quint8(0);
+    stream << quint16(4) << quint8(0);
     file.close();
 
     const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(path);

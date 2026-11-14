@@ -15,7 +15,9 @@ struct Counter {
         bytes += count * elementSize;
     }
     void string(const std::string& value) noexcept { add(value.capacity()); add(1); }
-    template<class T> void vector(const std::vector<T>& value) noexcept { add(value.capacity(), sizeof(T)); }
+    template<class Container> void vector(const Container& value) noexcept {
+        add(value.capacity(), sizeof(typename Container::value_type));
+    }
     void field(const MeasurementFieldDescriptor& value) noexcept {
         string(value.id); string(value.displayName); string(value.unitSymbol);
     }

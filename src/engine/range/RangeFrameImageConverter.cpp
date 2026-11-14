@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <vector>
 
 namespace
@@ -25,40 +26,40 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     return static_cast<std::size_t>(height) >= requiredRows;
 }
 
-[[nodiscard]] const std::vector<float>* channelValues(const RangeFrame& frame,
+[[nodiscard]] const GraphicsSampleBuffer<float>* channelValues(const RangeFrame& frame,
                                                        const RangeFrameChannel channel) noexcept
 {
     switch (channel)
     {
     case RangeFrameChannel::Range:
-        return &frame.zValues;
+        return std::addressof(frame.zValues);
     case RangeFrameChannel::Intensity:
-        return frame.intensity.empty() ? nullptr : &frame.intensity;
+        return frame.intensity.empty() ? nullptr : std::addressof(frame.intensity);
     case RangeFrameChannel::Confidence:
-        return frame.confidence.empty() ? nullptr : &frame.confidence;
+        return frame.confidence.empty() ? nullptr : std::addressof(frame.confidence);
     }
 
     return nullptr;
 }
 
-[[nodiscard]] const std::vector<std::uint16_t>* rawChannelValues(
+[[nodiscard]] const GraphicsSampleBuffer<std::uint16_t>* rawChannelValues(
     const RangeFrame& frame,
     const RangeFrameChannel channel) noexcept
 {
     switch (channel)
     {
     case RangeFrameChannel::Range:
-        return frame.rangeRaw.empty() ? nullptr : &frame.rangeRaw;
+        return frame.rangeRaw.empty() ? nullptr : std::addressof(frame.rangeRaw);
     case RangeFrameChannel::Intensity:
-        return frame.intensityRaw.empty() ? nullptr : &frame.intensityRaw;
+        return frame.intensityRaw.empty() ? nullptr : std::addressof(frame.intensityRaw);
     case RangeFrameChannel::Confidence:
-        return frame.confidenceRaw.empty() ? nullptr : &frame.confidenceRaw;
+        return frame.confidenceRaw.empty() ? nullptr : std::addressof(frame.confidenceRaw);
     }
 
     return nullptr;
 }
 
-[[nodiscard]] const std::vector<float>* scalarValuesForOptions(
+[[nodiscard]] const GraphicsSampleBuffer<float>* scalarValuesForOptions(
     const RangeFrame& frame,
     const RangeFrameChannel channel,
     const RangeImageDisplayOptions& options) noexcept
@@ -66,11 +67,11 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     switch (options.scalarSource)
     {
     case ScalarFieldSource::Height:
-        return &frame.zValues;
+        return std::addressof(frame.zValues);
     case ScalarFieldSource::Intensity:
-        return frame.intensity.empty() ? nullptr : &frame.intensity;
+        return frame.intensity.empty() ? nullptr : std::addressof(frame.intensity);
     case ScalarFieldSource::Confidence:
-        return frame.confidence.empty() ? nullptr : &frame.confidence;
+        return frame.confidence.empty() ? nullptr : std::addressof(frame.confidence);
     case ScalarFieldSource::Scalar:
         return channelValues(frame, channel);
     }
@@ -78,7 +79,7 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     return nullptr;
 }
 
-[[nodiscard]] const std::vector<std::uint16_t>* rawValuesForOptions(
+[[nodiscard]] const GraphicsSampleBuffer<std::uint16_t>* rawValuesForOptions(
     const RangeFrame& frame,
     const RangeFrameChannel channel,
     const RangeImageDisplayOptions& options) noexcept
@@ -86,11 +87,11 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     switch (options.scalarSource)
     {
     case ScalarFieldSource::Height:
-        return frame.rangeRaw.empty() ? nullptr : &frame.rangeRaw;
+        return frame.rangeRaw.empty() ? nullptr : std::addressof(frame.rangeRaw);
     case ScalarFieldSource::Intensity:
-        return frame.intensityRaw.empty() ? nullptr : &frame.intensityRaw;
+        return frame.intensityRaw.empty() ? nullptr : std::addressof(frame.intensityRaw);
     case ScalarFieldSource::Confidence:
-        return frame.confidenceRaw.empty() ? nullptr : &frame.confidenceRaw;
+        return frame.confidenceRaw.empty() ? nullptr : std::addressof(frame.confidenceRaw);
     case ScalarFieldSource::Scalar:
         return rawChannelValues(frame, channel);
     }
@@ -136,8 +137,8 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
 struct ScalarSamples
 {
     const RangeFrame* frame = nullptr;
-    const std::vector<float>* values = nullptr;
-    const std::vector<std::uint16_t>* raw = nullptr;
+    const GraphicsSampleBuffer<float>* values = nullptr;
+    const GraphicsSampleBuffer<std::uint16_t>* raw = nullptr;
     bool height = false;
 
     float at(const std::size_t index) const noexcept
@@ -153,7 +154,7 @@ struct ScalarSamples
  * OpenMP min/max reductions (not available in MSVC's OpenMP 2.0).
  */
 [[nodiscard]] bool hasFiniteRange(const ScalarSamples& values,
-                                  const std::vector<std::uint8_t>* validMask,
+                                  const GraphicsSampleBuffer<std::uint8_t>* validMask,
                                   const int width,
                                   const int height,
                                   std::vector<float>& rowMin,
@@ -255,7 +256,7 @@ using RgbBytes = std::array<uchar, 3>;
     return table;
 }
 
-[[nodiscard]] const std::vector<std::uint8_t>* validityMaskFor(
+[[nodiscard]] const GraphicsSampleBuffer<std::uint8_t>* validityMaskFor(
     const RangeFrame& frame,
     const RangeFrameChannel channel,
     const ScalarFieldSource scalarSource,
@@ -269,7 +270,7 @@ using RgbBytes = std::array<uchar, 3>;
     if (resolved == ResolvedColorSource::Height
         || scalarSource == ScalarFieldSource::Height)
     {
-        return frame.validMask.empty() ? nullptr : &frame.validMask;
+        return frame.validMask.empty() ? nullptr : std::addressof(frame.validMask);
     }
 
     const RangeFrameChannel selectedChannel = scalarSource == ScalarFieldSource::Scalar
@@ -280,11 +281,11 @@ using RgbBytes = std::array<uchar, 3>;
     switch (selectedChannel)
     {
     case RangeFrameChannel::Range:
-        return frame.validMask.empty() ? nullptr : &frame.validMask;
+        return frame.validMask.empty() ? nullptr : std::addressof(frame.validMask);
     case RangeFrameChannel::Intensity:
-        return frame.intensityValidMask.empty() ? nullptr : &frame.intensityValidMask;
+        return frame.intensityValidMask.empty() ? nullptr : std::addressof(frame.intensityValidMask);
     case RangeFrameChannel::Confidence:
-        return frame.confidenceValidMask.empty() ? nullptr : &frame.confidenceValidMask;
+        return frame.confidenceValidMask.empty() ? nullptr : std::addressof(frame.confidenceValidMask);
     }
 
     return nullptr;
@@ -297,7 +298,7 @@ using RgbBytes = std::array<uchar, 3>;
 
 [[nodiscard]] bool isInvalidSample(const std::size_t index,
                                    const float value,
-                                   const std::vector<std::uint8_t>* validMask) noexcept
+                                   const GraphicsSampleBuffer<std::uint8_t>* validMask) noexcept
 {
     return (validMask != nullptr
             && !validMask->empty()
@@ -327,7 +328,7 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
         m_hasPinnedRange = false;
     }
     m_pinnedRangeKey = rangeKey;
-    const std::vector<float>* selectedValues = scalarValuesForOptions(frame, channel, displayOpts);
+    const GraphicsSampleBuffer<float>* selectedValues = scalarValuesForOptions(frame, channel, displayOpts);
     const auto* rawValues = rawValuesForOptions(frame, channel, displayOpts);
     const bool selectedFloat = selectedValues != nullptr && selectedValues->size() == pixelCount;
     const bool selectedRaw = rawValues != nullptr && rawValues->size() == pixelCount
@@ -345,7 +346,7 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     const ScalarSamples mappedValues{&frame, selectedFloat ? selectedValues : nullptr,
                                      selectedRaw ? rawValues : nullptr, mappedHeight};
     const bool mappedValuesAvailable = mappedHeight ? heightHasValues : selectedHasValues;
-    const std::vector<std::uint8_t>* mappedValidityMask = validityMaskFor(
+    const GraphicsSampleBuffer<std::uint8_t>* mappedValidityMask = validityMaskFor(
         frame,
         channel,
         displayOpts.scalarSource,

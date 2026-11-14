@@ -6,14 +6,23 @@
 #include "engine/GraphicsFrameAdapter.h"
 #include "engine/GraphicsFrameStorage.h"
 #include "engine/GraphicsSceneTypes.h"
+#include "graphics/data/GraphicsSampleBuffer.h"
 
+#include <algorithm>
 #include <cassert>
 #include <atomic>
 #include <memory>
 #include <thread>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
+
+// Borrowed reads stay on the span: no vector bridge and no overloaded address-of.
+static_assert(!std::is_convertible_v<const GraphicsSampleBuffer<float>&, const std::vector<float>&>);
+static_assert(!std::is_convertible_v<const GraphicsSampleBuffer<float>&, std::vector<float>>);
+static_assert(std::is_same_v<decltype(std::addressof(std::declval<const GraphicsSampleBuffer<float>&>())),
+                             const GraphicsSampleBuffer<float>*>);
 
 int main()
 {
@@ -219,5 +228,102 @@ int main()
     callback.join();
     waiter.join();
     assert(drained.load(std::memory_order_acquire));
+
+    // Owning sample buffers behave like the vector they replace.
+    GraphicsSampleBuffer<float> owning{1.0F, 2.0F};
+    owning.reserve(16U);
+    assert(owning.capacity() >= 16U);
+    owning.push_back(3.0F);
+    owning.resize(5U, 7.0F);
+    assert(owning.size() == 5U && owning[3] == 7.0F);
+    auto owningCopy = owning;
+    owningCopy[0] = 9.0F;
+    assert(owning[0] == 1.0F);
+    assert(owning == std::vector<float>({1.0F, 2.0F, 3.0F, 7.0F, 7.0F}));
+    assert(owning.toVector().size() == owning.size());
+    owning.clear();
+    assert(owning.empty());
+
+    // Borrowed samples share their owner and copy-on-write keeps the source intact.
+    auto storage = std::make_shared<std::vector<float>>(std::vector<float>{4.0F, 5.0F, 6.0F});
+    GraphicsSampleBuffer<float> borrowed = GraphicsSampleBuffer<float>::borrowed(
+        std::shared_ptr<const void>(storage, storage->data()), storage->data(), storage->size());
+    assert(borrowed.isBorrowed());
+    assert(std::as_const(borrowed).data() == storage->data());
+    assert(borrowed.capacity() == storage->size());
+    auto shared = borrowed;
+    assert(shared.isBorrowed() && shared.borrowedOwner() == borrowed.borrowedOwner());
+    borrowed[1] = 50.0F;
+    assert(!borrowed.isBorrowed());
+    assert((*storage)[1] == 5.0F);
+    assert(borrowed[1] == 50.0F);
+    assert(shared.isBorrowed());
+    assert(std::as_const(shared)[1] == 5.0F);
+    const GraphicsSampleBuffer<float>& constBorrowed = shared;
+    assert(constBorrowed.data() == storage->data());
+    const std::vector<float> materialized = borrowed.toVector();
+    assert(materialized[1] == 50.0F);
+    GraphicsSampleBuffer<float> moved = std::move(shared);
+    assert(moved.isBorrowed());
+    assert(shared.empty());
+    assert(moved == std::vector<float>({4.0F, 5.0F, 6.0F}));
+
+    // Concurrent const reads of one borrowed buffer observe the borrowed span in
+    // place: data() keeps the source address, nothing materializes, no reader
+    // writes shared state.
+    auto concurrentStorage = std::make_shared<std::vector<float>>(4096U);
+    for (std::size_t index = 0; index < concurrentStorage->size(); ++index)
+    {
+        (*concurrentStorage)[index] = static_cast<float>(index);
+    }
+    GraphicsSampleBuffer<float> concurrent = GraphicsSampleBuffer<float>::borrowed(
+        std::shared_ptr<const void>(concurrentStorage, concurrentStorage->data()),
+        concurrentStorage->data(), concurrentStorage->size());
+    const GraphicsSampleBuffer<float>& constConcurrent = concurrent;
+    assert(constConcurrent.data() == concurrentStorage->data());
+    assert(std::addressof(constConcurrent.front()) == concurrentStorage->data());
+    assert(constConcurrent.begin() == concurrentStorage->data());
+    assert(constConcurrent.end() == concurrentStorage->data() + concurrentStorage->size());
+    std::atomic<int> ready{0};
+    std::atomic<bool> start{false};
+    std::atomic<bool> readFailed{false};
+    constexpr int readerCount = 8;
+    std::vector<std::thread> readers;
+    readers.reserve(readerCount);
+    for (int reader = 0; reader < readerCount; ++reader)
+    {
+        readers.emplace_back([&]() {
+            ready.fetch_add(1, std::memory_order_release);
+            while (!start.load(std::memory_order_acquire)) std::this_thread::yield();
+            for (int pass = 0; pass < 2000 && !readFailed.load(std::memory_order_relaxed); ++pass)
+            {
+                if (constConcurrent.data() != concurrentStorage->data()
+                    || constConcurrent.size() != concurrentStorage->size()
+                    || !std::equal(constConcurrent.begin(), constConcurrent.end(),
+                                   concurrentStorage->begin()))
+                {
+                    readFailed.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                float sum = 0.0F;
+                for (const float value : constConcurrent) sum += value;
+                if (sum != 8386560.0F)
+                {
+                    readFailed.store(true, std::memory_order_relaxed);
+                    return;
+                }
+            }
+        });
+    }
+    while (ready.load(std::memory_order_acquire) != readerCount) std::this_thread::yield();
+    start.store(true, std::memory_order_release);
+    for (std::thread& reader : readers) reader.join();
+    assert(!readFailed.load(std::memory_order_relaxed));
+    assert(std::equal(concurrentStorage->begin(), concurrentStorage->end(), constConcurrent.data()));
+
+    // Empty borrowed spans carry no owner and allocate nothing.
+    GraphicsSampleBuffer<std::uint8_t> emptyBorrowed =
+        GraphicsSampleBuffer<std::uint8_t>::borrowed({}, nullptr, 0U);
+    assert(!emptyBorrowed.isBorrowed() && emptyBorrowed.empty());
     return 0;
 }

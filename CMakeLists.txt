@@ -37,6 +37,7 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/engine/GraphicsPresentation.h
     src/engine/GraphicsPresentationConfig.h
     src/graphics/data/GraphicsData.h
+    src/graphics/data/GraphicsSampleBuffer.h
     src/graphics/data/MeasurementField.h
     src/graphics/data/GraphicsRainbowRange.h
 )
@@ -257,6 +258,7 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/analysis/AnalysisTypes.h
     src/engine/analysis/MeasurementSnapshot.h
     src/graphics/data/GraphicsData.h
+    src/graphics/data/GraphicsSampleBuffer.h
     src/graphics/data/MeasurementField.h
     src/graphics/data/GraphicsRainbowRange.h
     src/graphics/data/GraphicsRenderOptions.h

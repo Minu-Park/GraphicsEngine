@@ -24,6 +24,11 @@ using ImageStorageResolver = std::function<std::shared_ptr<const std::uint8_t>(c
  * Writes one native GraphicsFrame at the current position of an open binary device.
  * The caller owns storage, transfer limits, flushing and publication; this function
  * neither closes nor commits the device. Uses the same encoding as .gfd files.
+ * Every image payload starts at a multiple of `alignof(std::max_align_t)` from
+ * the stream start (device position zero), and sample arrays are padded to
+ * `alignof(T)` from that same base. A stream therefore exposes aligned typed
+ * spans whenever its start sits at an aligned address, as a zero-copy frame
+ * slot arranges around the stored pixels.
  */
 [[nodiscard]] GraphicsFileSaveResult writeGraphicsFrame(const GraphicsFrame& frame, QIODevice& device);
 
@@ -31,17 +36,18 @@ using ImageStorageResolver = std::function<std::shared_ptr<const std::uint8_t>(c
  * Reads one native GraphicsFrame from an open binary, non-sequential device.
  * Counts are checked against remaining bytes before allocating. The caller bounds
  * the complete encoded message and owns device lifetime and transport admission.
- * With imageStorageOwner, the device must be a QBuffer whose backing span is held
- * by that owner: aligned image storage aliases encoded pixels without copying;
- * unaligned typed pixels are copied into suitable owned storage. The
+ * With storageOwner, the device must be a QBuffer whose backing span is held by
+ * that owner: aligned image storage aliases encoded pixels without copying, and
+ * aligned range, point-cloud and surface sample arrays alias their encoded spans
+ * without allocating. A sample array whose encoded address is not aligned to
+ * alignof(T) fails the read; the version 5 writer guarantees alignment. The
  * caller must not recycle or modify published bytes while views are retained.
  * imageStorageResolver may replace an encoded image span with independently owned
  * aligned storage covering the declared byte count; it also requires QBuffer.
- * Other payloads retain their normal owned containers; without an owner all native
- * storage is independent of the device.
+ * Without an owner every payload is independently allocated.
  */
 [[nodiscard]] GraphicsFrameFileLoadResult readGraphicsFrame(
-    QIODevice& device, std::shared_ptr<const void> imageStorageOwner = {}, ImageStorageResolver imageStorageResolver = {});
+    QIODevice& device, std::shared_ptr<const void> storageOwner = {}, ImageStorageResolver imageStorageResolver = {});
 
 /** Writes the GraphicsFrame components to a .gfd file. Display mode is not stored. */
 [[nodiscard]] GraphicsFileSaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& filePath);

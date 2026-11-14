@@ -48,13 +48,14 @@ private:
     void applyCoordinateRecentering();
     void applyActorOptions();
     void applyMappedScalars(const std::vector<float>& values, RainbowRangeKey rangeKey);
+    void applyMappedScalars(const GraphicsSampleBuffer<float>& values, RainbowRangeKey rangeKey);
     void rebuildHeightScalars();
-    [[nodiscard]] const std::vector<float>* selectedScalarValues() const noexcept;
+    [[nodiscard]] const GraphicsSampleBuffer<float>* selectedScalarValues() const noexcept;
     [[nodiscard]] bool hasSelectedScalarValues() const noexcept;
 
 private:
-    std::vector<float> m_xyz;
-    std::vector<std::uint8_t> m_rgb;
+    GraphicsSampleBuffer<float> m_xyz;
+    GraphicsSampleBuffer<std::uint8_t> m_rgb;
     std::vector<ScalarField> m_scalarFields;
     std::vector<float> m_heightScalars;
     std::size_t m_pointCount = 0;

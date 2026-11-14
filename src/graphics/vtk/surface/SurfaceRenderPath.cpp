@@ -146,11 +146,11 @@ void SurfaceRenderPath::setSurfaceMesh(const SurfaceMeshData& mesh)
         return;
     }
 
-    setSurfaceMeshBuffers(std::vector<float>(mesh.xyz),
-                          std::vector<std::uint32_t>(mesh.triangles),
-                          std::vector<float>(mesh.scalars),
-                          std::vector<std::uint8_t>(mesh.rgb),
-                          std::vector<ScalarField>(mesh.scalarFields));
+    setSurfaceMeshBuffers(mesh.xyz,
+                          mesh.triangles,
+                          mesh.scalars,
+                          mesh.rgb,
+                          mesh.scalarFields);
 }
 
 void SurfaceRenderPath::setSurfaceMesh(SurfaceMeshData&& mesh)
@@ -429,6 +429,21 @@ void SurfaceRenderPath::bindMappedScalars(const char* name,
                            range[0], range[1], rangeKey, m_hasPinnedScalarRange);
 }
 
+void SurfaceRenderPath::bindMappedScalars(const char* name,
+                                         const GraphicsSampleBuffer<float>& values,
+                                         const RainbowRangeKey rangeKey)
+{
+    m_mappingScalars->SetName(name);
+    m_mappingScalars->SetNumberOfComponents(1);
+    m_mappingScalars->SetArray(const_cast<float*>(values.data()),
+                               static_cast<vtkIdType>(values.size()), 1);
+    m_data->GetPointData()->SetScalars(m_mappingScalars);
+    double range[2]{0.0, 1.0};
+    const bool hasValues = scanFiniteRange(values.data(), values.size(), range[0], range[1]);
+    applyMappedScalarRange(*m_mapper, *m_lookupTable, m_renderOptions, hasValues,
+                           range[0], range[1], rangeKey, m_hasPinnedScalarRange);
+}
+
 void SurfaceRenderPath::applyScalarImageColorMapping()
 {
     // Scalar images retain their exact double-precision array; deriving Height
@@ -511,7 +526,7 @@ void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
     ensureMeshHeightScalars(pointCount);
 
     const bool hasRgb = m_meshRgb.size() == pointCount * 3U;
-    const std::vector<float>* scalarValues = selectedMeshScalarValues();
+    const GraphicsSampleBuffer<float>* scalarValues = selectedMeshScalarValues();
     const bool hasScalar = scalarValues != nullptr && scalarValues->size() == pointCount;
     const bool hasHeight = m_meshHeightScalars.size() == pointCount;
     const ResolvedColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
@@ -519,7 +534,7 @@ void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
     {
         m_colors->SetName("RGB");
         m_colors->SetNumberOfComponents(3);
-        m_colors->SetArray(m_meshRgb.data(), static_cast<vtkIdType>(m_meshRgb.size()), 1);
+        m_colors->SetArray(const_cast<std::uint8_t*>(std::as_const(m_meshRgb).data()), static_cast<vtkIdType>(m_meshRgb.size()), 1);
         m_data->GetPointData()->SetScalars(m_colors);
         applyDirectRgb(*m_mapper);
         return;
@@ -562,10 +577,10 @@ const std::vector<float>* SurfaceRenderPath::selectedRangeScalarValues() const n
     return nullptr;
 }
 
-const std::vector<float>* SurfaceRenderPath::selectedMeshScalarValues() const noexcept
+const GraphicsSampleBuffer<float>* SurfaceRenderPath::selectedMeshScalarValues() const noexcept
 {
     const std::size_t pointCount = m_meshXyz.size() / 3U;
-    const auto matches = [pointCount](const std::vector<float>& values) noexcept
+    const auto matches = [pointCount](const GraphicsSampleBuffer<float>& values) noexcept
     {
         return !values.empty() && values.size() == pointCount;
     };
@@ -576,7 +591,7 @@ const std::vector<float>* SurfaceRenderPath::selectedMeshScalarValues() const no
         {
             if (field.name == "Intensity" && matches(field.values))
             {
-                return &field.values;
+                return std::addressof(field.values);
             }
         }
         return nullptr;
@@ -587,14 +602,14 @@ const std::vector<float>* SurfaceRenderPath::selectedMeshScalarValues() const no
         {
             if (field.name == "Confidence" && matches(field.values))
             {
-                return &field.values;
+                return std::addressof(field.values);
             }
         }
         return nullptr;
     }
     if (m_renderOptions.scalarSource == ScalarFieldSource::Scalar && matches(m_meshScalars))
     {
-        return &m_meshScalars;
+        return std::addressof(m_meshScalars);
     }
 
     if (m_renderOptions.scalarSource == ScalarFieldSource::Scalar && !m_meshScalarFields.empty())
@@ -603,7 +618,7 @@ const std::vector<float>* SurfaceRenderPath::selectedMeshScalarValues() const no
         {
             if (matches(field.values))
             {
-                return &field.values;
+                return std::addressof(field.values);
             }
         }
     }
@@ -669,11 +684,11 @@ void SurfaceRenderPath::clearRangeBuffers()
     m_boundRangeTopology.reset();
 }
 
-void SurfaceRenderPath::setSurfaceMeshBuffers(std::vector<float>&& xyz,
-                                              std::vector<std::uint32_t>&& triangles,
-                                              std::vector<float>&& scalars,
-                                              std::vector<std::uint8_t>&& rgb,
-                                              std::vector<ScalarField>&& scalarFields)
+void SurfaceRenderPath::setSurfaceMeshBuffers(GraphicsSampleBuffer<float> xyz,
+                                              GraphicsSampleBuffer<std::uint32_t> triangles,
+                                              GraphicsSampleBuffer<float> scalars,
+                                              GraphicsSampleBuffer<std::uint8_t> rgb,
+                                              std::vector<ScalarField> scalarFields)
 {
     resetOwnedData();
 
@@ -688,7 +703,7 @@ void SurfaceRenderPath::setSurfaceMeshBuffers(std::vector<float>&& xyz,
     auto coordinates = vtkSmartPointer<vtkFloatArray>::New();
     coordinates->SetName("XYZ");
     coordinates->SetNumberOfComponents(3);
-    coordinates->SetArray(m_meshXyz.data(), static_cast<vtkIdType>(m_meshXyz.size()), 1);
+    coordinates->SetArray(const_cast<float*>(std::as_const(m_meshXyz).data()), static_cast<vtkIdType>(m_meshXyz.size()), 1);
 
     m_points = vtkSmartPointer<vtkPoints>::New();
     m_points->SetData(coordinates);
