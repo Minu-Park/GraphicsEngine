@@ -756,6 +756,7 @@ private slots:
         QVERIFY(cloud.rgb.empty());
         QCOMPARE(cloud.scalarFields.size(), std::size_t(1));
         QCOMPARE(QString::fromStdString(cloud.scalarFields.front().name), QStringLiteral("Intensity"));
+        QCOMPARE(cloud.scalarFields.front().descriptor.sampleKind, MeasurementSampleKind::Point);
         QVERIFY(cloud.scalarFields.front().values == std::vector<float>({10.0F, 20.0F}));
     }
 
