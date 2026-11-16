@@ -26,12 +26,17 @@ public:
      *        when no cloud is built.
      * @param cancelled Optional caller-owned stop flag, valid for this call.
      *        Cancellation returns an empty cloud and clears rowPointStarts.
+     * @param includeScalarFields When false, RGB is still copied but the
+     *        Intensity and Confidence point fields are not built. Use this for a
+     *        consumer whose point view has no scalar-field channel (for example
+     *        the Script ABI).
      */
     [[nodiscard]] static PointCloudData buildPointCloud(
         const RangeFrame& frame,
         bool includeColors = true,
         std::vector<std::size_t>* rowPointStarts = nullptr,
-        const std::atomic<bool>* cancelled = nullptr);
+        const std::atomic<bool>* cancelled = nullptr,
+        bool includeScalarFields = true);
     /** Builds a physical XYZ triangle mesh when `RangeFrame::canDerivePointCloud()`. */
     [[nodiscard]] static std::optional<SurfaceMeshData> buildSurfaceMesh(const RangeFrame& frame);
 };

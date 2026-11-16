@@ -37,7 +37,8 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
     const RangeFrame& frame,
     const bool includeColors,
     std::vector<std::size_t>* const rowPointStarts,
-    const std::atomic<bool>* const cancelled)
+    const std::atomic<bool>* const cancelled,
+    const bool includeScalarFields)
 {
     PointCloudData cloud;
     if (rowPointStarts != nullptr)
@@ -53,8 +54,10 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
     const auto height = static_cast<std::size_t>(frame.height);
     const std::size_t pixelCount = width * height;
     const bool hasRgb = includeColors && frame.rgb.size() == pixelCount * 3U;
-    const bool hasIntensity = includeColors && frame.intensity.size() == pixelCount;
-    const bool hasConfidence = includeColors && frame.confidence.size() == pixelCount;
+    const bool hasIntensity = includeColors && includeScalarFields
+        && frame.intensity.size() == pixelCount;
+    const bool hasConfidence = includeColors && includeScalarFields
+        && frame.confidence.size() == pixelCount;
 
     std::vector<std::size_t> rowValidCounts(height, 0U);
     std::size_t validPointCount = 0U;
@@ -118,6 +121,7 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
             field = {"intensity", "Intensity", "", MeasurementValueDomain::Native,
                      MeasurementSampleKind::Point, 0U};
         }
+        field.sampleKind = MeasurementSampleKind::Point;
         cloud.scalarFields.push_back({"Intensity", GraphicsSampleBuffer<float>(validPointCount, 0.0F), field});
     }
     if (hasConfidence)
@@ -128,6 +132,7 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
             field = {"confidence", "Confidence", "", MeasurementValueDomain::Native,
                      MeasurementSampleKind::Point, 0U};
         }
+        field.sampleKind = MeasurementSampleKind::Point;
         cloud.scalarFields.push_back({"Confidence", GraphicsSampleBuffer<float>(validPointCount, 0.0F), field});
     }
 

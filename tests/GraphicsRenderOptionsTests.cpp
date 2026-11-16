@@ -756,7 +756,20 @@ private slots:
         QVERIFY(cloud.rgb.empty());
         QCOMPARE(cloud.scalarFields.size(), std::size_t(1));
         QCOMPARE(QString::fromStdString(cloud.scalarFields.front().name), QStringLiteral("Intensity"));
+        QCOMPARE(cloud.scalarFields.front().descriptor.sampleKind, MeasurementSampleKind::Point);
         QVERIFY(cloud.scalarFields.front().values == std::vector<float>({10.0F, 20.0F}));
+    }
+
+    void rangePointCloudCanSkipScalarFields()
+    {
+        RangeFrame frame = makeRangeFrame();
+        frame.rgb = {1U, 2U, 3U, 4U, 5U, 6U};
+        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(
+            frame, true, nullptr, nullptr, false);
+        QVERIFY(cloud.isValid());
+        QCOMPARE(cloud.xyz.size(), std::size_t(6));
+        QCOMPARE(cloud.rgb, std::vector<std::uint8_t>({1U, 2U, 3U, 4U, 5U, 6U}));
+        QVERIFY(cloud.scalarFields.empty());
     }
 
     void range2dAndPointCloudShareCanonicalHeight()
