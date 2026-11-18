@@ -70,6 +70,39 @@ private slots:
         }
     }
 
+    void moderatelyNarrowBarDropsPointerBeforeControls()
+    {
+        QMainWindow window;
+        GraphicsEngineChrome chrome(&window);
+        window.setCentralWidget(new QWidget(&window));
+        window.setStatusBar(chrome.statusBar());
+        chrome.updateModeAvailability(true, true, false, false);
+
+        chrome.setStatusTexts(QStringLiteral("Image"),
+                              QStringLiteral("Mono 8"),
+                              kSummary,
+                              QStringLiteral("X: 12345  Y: 12345  Z: 12345"),
+                              QStringLiteral("100%"),
+                              QStringLiteral("30 fps"));
+        window.show();
+        chrome.statusBar()->setFixedWidth(360);
+        QApplication::processEvents();
+
+        QLabel* label = summaryLabel(chrome);
+        QWidget* pointer = statusWidget(chrome, "EngineStatusPointer");
+        QWidget* mode = statusWidget(chrome, "EngineStatusModeButton");
+        QWidget* view = statusWidget(chrome, "EngineStatusViewButton");
+        QVERIFY(label != nullptr && pointer != nullptr && mode != nullptr && view != nullptr);
+
+        QVERIFY2(!pointer->isVisible(), "the coordinate readout is dropped before the live controls");
+        QVERIFY2(mode->isVisible(), "the display-mode control stays visible");
+        QVERIFY2(view->isVisible(), "the color-view control stays visible");
+        QVERIFY2(label->width() >= label->fontMetrics().horizontalAdvance(kSummary),
+                 "the summary keeps its full text");
+        QVERIFY(!coveredBy(label, mode));
+        QVERIFY(!coveredBy(label, view));
+    }
+
     void shorterSummaryReleasesItsReservation()
     {
         QMainWindow window;

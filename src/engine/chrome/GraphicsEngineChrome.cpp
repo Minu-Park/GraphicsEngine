@@ -542,7 +542,9 @@ void GraphicsEngineChrome::updateStatusVisibility()
     const int availableWidth = m_statusBar->contentsRect().width();
     while (requiredWidth > availableWidth && !candidates.isEmpty())
     {
-        const StatusSlot dropped = candidates.takeLast();
+        // Candidates are ordered by sacrifice priority: telemetry first, the
+        // mode and view controls last because they are the user's live controls.
+        const StatusSlot dropped = candidates.takeFirst();
         requiredWidth -= dropped.width + kStatusWidgetGapPx;
     }
 
@@ -789,8 +791,8 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusViewButton->setProperty("statusBubbleVariant", "menu");
     m_statusPointerLabel->setProperty("statusRole", QStringLiteral("coordinates"));
     m_statusFpsLabel->setProperty("statusRole", QStringLiteral("fps"));
-    // Keep the full WxH/pixel-format text readable: a narrower status bar may
-    // squeeze or drop the other status widgets, but never this summary below its text.
+    // Keep the full WxH/point-count text readable: a narrower status bar may
+    // drop the other status widgets, but never squeeze this summary below its text.
     m_statusSummaryLabel->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
     m_statusPointerLabel->setMinimumWidth(0);
     m_statusPointerLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
