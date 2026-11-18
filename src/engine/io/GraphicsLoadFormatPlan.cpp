@@ -21,6 +21,7 @@ constexpr Format formats[] = {
     {"stl", Route::Stl, Route::Stl},
     {"obj", Route::Obj, Route::Obj},
     {"vtp", Route::Vtp, Route::Vtp},
+    {"xyz", Route::Xyz, Route::Xyz},
     {"vti", Route::Vti, Route::Vti},
     {"vts", Route::Vts, Route::Vts},
     {"tif", Route::Tiff, Route::Tiff},

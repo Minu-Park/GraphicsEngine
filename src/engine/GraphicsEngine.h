@@ -24,6 +24,7 @@ struct GraphicsSaveSnapshot;
 #include "engine/analysis/AnalysisTypes.h"
 #include "engine/analysis/RoiRepository.h"
 #include "engine/analysis/MeasurementSnapshot.h"
+#include "engine/range/GeometryRangeBuilder.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QElapsedTimer>
@@ -61,6 +62,28 @@ class MultiSourceImageBackend;
 class PlotViewWidget;
 class VtkViewBackend;
 struct GraphicsPresentationWaiter;
+
+enum class GraphicsRangeProjectionError
+{
+    None, NoGeometry, InvalidGrid, Busy, Empty, SourceChanged, Failed
+};
+
+struct GraphicsRangeProjectionResult
+{
+    GraphicsRangeProjectionError error = GraphicsRangeProjectionError::None;
+    QString rangeResourceId;
+    int width = 0;
+    int height = 0;
+};
+
+struct GraphicsRangeProjectionSource
+{
+    QString resourceId;
+    QString displayName;
+    bool surface = false;
+    GraphicsLengthUnit unit = GraphicsLengthUnit::Unspecified;
+    GeometryRangeBuilder::ProjectionBounds bounds;
+};
 
 namespace graphics::presentation
 {
@@ -124,6 +147,13 @@ public:
     [[nodiscard]] bool isViewportOnly() const noexcept;
 
     void loadFile(const QString& filePath);
+
+    /** Reports whether the active cohort contains explicit geometry. GUI thread only. */
+    [[nodiscard]] bool canProjectRange() const noexcept;
+    /** Copies matching geometry metadata and bounds once for a settings editor. */
+    [[nodiscard]] std::optional<GraphicsRangeProjectionSource> rangeProjectionSource() const;
+    /** Creates an organized range from the selected geometry off the GUI thread. */
+    QFuture<GraphicsRangeProjectionResult> projectRange(const GeometryRangeBuilder::ProjectionOptions& options);
 
     /**
      * @brief Replaces the complete authoritative payload through the configured ingress.
@@ -375,6 +405,8 @@ public:
     bool setSourceLayout(GraphicsSourceLayout layout);
 
 signals:
+    /** A user chose Load and the decoded file contains explicit 3D geometry without a range. */
+    void rangeProjectionRequested();
     /**
      * @brief Reports display options accepted by the visible settings panel.
      * @details Emitted on the GUI thread after all display, range, surface, and
@@ -453,6 +485,10 @@ private:
      */
     void applyLightSurfacePolicy();
     void applyFrame(GraphicsFrame&& frame);
+    void loadFileInternal(const QString& filePath, bool offerRangeProjection);
+    [[nodiscard]] bool projectionUsesSurface() const noexcept;
+    [[nodiscard]] QString projectionResourceId() const;
+    void cancelRangeProjection();
     /**
      * @brief Schedules the derived point cloud for the active RangeFrame.
      * @return False when the active scene cannot derive a point cloud.
@@ -854,6 +890,7 @@ private:
     QString m_cachedFpsText;
     qint64 m_lastFpsRefreshMs = -1;
     std::uint64_t m_fileLoadSerial = 0;
+    std::shared_ptr<std::atomic_bool> m_rangeProjectionCancellation;
     int m_longTaskDepth = 0;
     int m_pendingVtkRenderTasks = 0;
     /** Single-worker save admission; owns the immutable request until completion. */

@@ -393,7 +393,7 @@ bool readRangeFrame(QDataStream& stream, RangeFrame& frame, const std::shared_pt
            >> frame.xOffset >> frame.yOffset >> frame.zOffset
            >> coordinateMode;
     if (stream.status() != QDataStream::Ok || width <= 0 || height <= 0
-        || lengthUnit > static_cast<quint8>(GraphicsLengthUnit::Nanometer)
+        || lengthUnit > static_cast<quint8>(GraphicsLengthUnit::Unspecified)
         || coordinateMode > static_cast<quint8>(RangeFrameXYCoordinateMode::ExplicitXY))
     {
         return false;
@@ -1147,13 +1147,12 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     RangeFrame frame;
     frame.width = width;
     frame.height = height;
-    frame.lengthUnit = static_cast<GraphicsLengthUnit>(static_cast<int>(
-        vtkStringField(data->GetFieldData(), kVtkLengthUnitField).value_or(QStringLiteral("0")).toInt()));
-    if (static_cast<int>(frame.lengthUnit) < static_cast<int>(GraphicsLengthUnit::Millimeter)
-        || static_cast<int>(frame.lengthUnit) > static_cast<int>(GraphicsLengthUnit::Nanometer))
-    {
-        frame.lengthUnit = GraphicsLengthUnit::Millimeter;
-    }
+    bool validLengthUnit = false;
+    const int lengthUnit = vtkStringField(data->GetFieldData(), kVtkLengthUnitField)
+        .value_or(QString()).toInt(&validLengthUnit);
+    frame.lengthUnit = validLengthUnit && lengthUnit >= static_cast<int>(GraphicsLengthUnit::Millimeter)
+        && lengthUnit <= static_cast<int>(GraphicsLengthUnit::Nanometer)
+        ? static_cast<GraphicsLengthUnit>(lengthUnit) : GraphicsLengthUnit::Unspecified;
     frame.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(static_cast<int>(
         vtkStringField(data->GetFieldData(), kVtkCoordinateModeField).value_or(QStringLiteral("0")).toInt()));
     if (static_cast<int>(frame.xyCoordinateMode) > static_cast<int>(RangeFrameXYCoordinateMode::ExplicitXY))
@@ -1190,7 +1189,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     frame.rangeField.displayName = vtkStringField(data->GetFieldData(), kVtkRangeFieldName)
         .value_or(QStringLiteral("Range")).toStdString();
     frame.rangeField.unitSymbol = vtkStringField(data->GetFieldData(), kVtkRangeFieldUnit)
-        .value_or(QStringLiteral("mm")).toStdString();
+        .value_or(QString::fromUtf8(graphicsLengthUnitSymbol(frame.lengthUnit))).toStdString();
     frame.intensityField.displayName = vtkStringField(data->GetFieldData(), kVtkIntensityFieldName)
         .value_or(QStringLiteral("Intensity")).toStdString();
     frame.intensityField.unitSymbol = vtkStringField(data->GetFieldData(), kVtkIntensityFieldUnit)
@@ -1493,7 +1492,8 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
         addScalarFields(polyData->GetPointData(), cloud->scalarFields);
         addVtkStringField(polyData->GetFieldData(), kVtkFormatField, "PointCloud");
     }
-    addVtkStringField(polyData->GetFieldData(), "PlaygroundCoordinateUnit", "mm");
+    const auto unit = mesh ? mesh->coordinateUnit : cloud->coordinateUnit;
+    addVtkStringField(polyData->GetFieldData(), "PlaygroundCoordinateUnit", graphicsLengthUnitSymbol(unit));
 
     auto writer = vtkSmartPointer<vtkXMLPolyDataWriter>::New();
     return writeVtkData(writer.GetPointer(), polyData.GetPointer(), filePath,

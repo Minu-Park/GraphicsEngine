@@ -12,7 +12,7 @@ enum class Context { File, Scene };
 /** @brief Owning decoder selected by a format definition in the requested context. */
 enum class Route
 {
-    Unsupported, Image, Tiff, GraphicsFrame, RangeCsv, Ply, Stl, Obj, Vtp, Vti, Vts,
+    Unsupported, Image, Tiff, GraphicsFrame, RangeCsv, Ply, Stl, Obj, Vtp, Xyz, Vti, Vts,
     DepthPng, DepthPgm
 };
 

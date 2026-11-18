@@ -4,6 +4,7 @@
 #include "GraphicsFileIOUtilities.h"
 
 #include "engine/GraphicsImageQtAdapter.h"
+#include "engine/range/GeometryRangeBuilder.h"
 
 #include "engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.h"
 #include "GraphicsSceneFileIO.h"
@@ -15,6 +16,7 @@
 #include <QFileInfo>
 #include <QList>
 
+#include <vtkFieldData.h>
 #include <vtkImageData.h>
 #include <vtkOBJReader.h>
 #include <vtkPLYReader.h>
@@ -22,6 +24,7 @@
 #include <vtkPolyData.h>
 #include <vtkSmartPointer.h>
 #include <vtkSTLReader.h>
+#include <vtkStringArray.h>
 #include <vtkType.h>
 #include <vtkXMLPolyDataReader.h>
 
@@ -35,6 +38,8 @@ namespace
 using GraphicsLoadFormatPlan::Context;
 using GraphicsLoadFormatPlan::Route;
 
+constexpr char importedGeometryGroup[] = "file-geometry";
+
 void setFrameMetadata(GraphicsFrame& frame, const QString& path)
 {
     frame.metadata = GraphicsFileIO::metadataForPath(path);
@@ -47,6 +52,69 @@ bool isPointOnly(vtkPolyData* polyData) noexcept
         && polyData->GetNumberOfPolys() == 0
         && polyData->GetNumberOfStrips() == 0
         && polyData->GetNumberOfLines() == 0;
+}
+
+GraphicsLengthUnit coordinateUnit(vtkPolyData* const data)
+{
+    auto* const unit = vtkStringArray::SafeDownCast(
+        data->GetFieldData()->GetAbstractArray("PlaygroundCoordinateUnit"));
+    if (!unit || unit->GetNumberOfValues() != 1) return GraphicsLengthUnit::Unspecified;
+    const auto& symbol = unit->GetValue(0);
+    if (symbol == "mm") return GraphicsLengthUnit::Millimeter;
+    if (symbol == "um" || symbol == "\xC2\xB5m") return GraphicsLengthUnit::Micrometer;
+    if (symbol == "nm") return GraphicsLengthUnit::Nanometer;
+    return GraphicsLengthUnit::Unspecified;
+}
+
+template <typename Geometry>
+void tryAddOrganizedRange(GraphicsFrame& frame, const Geometry& geometry)
+{
+    if (auto range = GeometryRangeBuilder::restoreGrid(geometry))
+        frame.addRange("range", std::move(*range), "Range", importedGeometryGroup);
+}
+
+GraphicsFrameFileLoadResult loadPointCloud(const QString& path, PointCloudData cloud)
+{
+    GraphicsFrameFileLoadResult result;
+    result.kind = GraphicsSceneFileKind::PointCloud;
+    tryAddOrganizedRange(result.frame, cloud);
+    result.frame.addPointCloud("point-cloud", std::move(cloud), "Point Cloud", importedGeometryGroup);
+    setFrameMetadata(result.frame, path);
+    return result;
+}
+
+GraphicsFrameFileLoadResult loadXyz(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed, file.errorString());
+
+    PointCloudData cloud;
+    cloud.coordinateUnit = GraphicsLengthUnit::Unspecified;
+    while (!file.atEnd())
+    {
+        const QByteArray line = file.readLine().simplified();
+        if (line.isEmpty() || line.startsWith('#')) continue;
+        const auto coordinates = line.split(' ');
+        if (coordinates.size() != 3)
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+                QStringLiteral("An XYZ row must contain three coordinates."));
+        for (const auto& coordinate : coordinates)
+        {
+            bool ok = false;
+            const float value = coordinate.toFloat(&ok);
+            if (!ok || !std::isfinite(value))
+                return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+                    QStringLiteral("An XYZ coordinate is not a finite number."));
+            cloud.xyz.push_back(value);
+        }
+    }
+    if (file.error() != QFileDevice::NoError)
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed, file.errorString());
+    if (!cloud.isValid())
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+            QStringLiteral("The XYZ file did not contain any points."));
+    return loadPointCloud(path, std::move(cloud));
 }
 
 vtkSmartPointer<vtkPolyData> readGeometry(
@@ -127,11 +195,8 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath)
                             GraphicsSceneFileKind::PointCloud);
         }
 
-        GraphicsFrameFileLoadResult result;
-        result.kind = GraphicsSceneFileKind::PointCloud;
-        result.frame.addPointCloud("point-cloud", std::move(*cloud), "Point Cloud");
-        setFrameMetadata(result.frame, filePath);
-        return result;
+        cloud->coordinateUnit = coordinateUnit(polyData);
+        return loadPointCloud(filePath, std::move(*cloud));
     }
 
     std::optional<SurfaceMeshData> mesh = VtkPolyDataGeometry::surfaceMeshFrom(polyData);
@@ -150,7 +215,9 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath)
 
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::SurfaceMesh;
-    result.frame.addSurface("surface", std::move(*mesh), "Surface");
+    mesh->coordinateUnit = coordinateUnit(polyData);
+    tryAddOrganizedRange(result.frame, *mesh);
+    result.frame.addSurface("surface", std::move(*mesh), "Surface", importedGeometryGroup);
     setFrameMetadata(result.frame, filePath);
     return result;
 }
@@ -702,6 +769,8 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
         return GraphicsSceneFileIO::loadVti(filePath);
     case Route::Vts:
         return GraphicsSceneFileIO::loadVts(filePath);
+    case Route::Xyz:
+        return loadXyz(filePath);
     case Route::Image:
     case Route::Tiff:
         return GraphicsInputFileLoader::loadFrame(filePath);

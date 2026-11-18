@@ -17,6 +17,11 @@ using namespace NativePixelDecoding;
 
 namespace
 {
+GraphicsLengthUnit rangeReadoutValueUnit(const RangeFrame& frame, const GraphicsLengthUnit displayUnit)
+{
+    return frame.lengthUnit == GraphicsLengthUnit::Unspecified ? frame.lengthUnit : displayUnit;
+}
+
 /** Keeps the readouts in the ImageViewBackend translation context they always used. */
 [[nodiscard]] QString tr(const char* text)
 {
@@ -74,7 +79,7 @@ QString rangePixelValueText(const RangeFrame* frame, const RangeFrameChannel cha
     if (channel != RangeFrameChannel::Range) return QString::number(*value, 'g', 4);
     const auto displayUnit = resolveGraphicsLengthUnit(unit, frame->lengthUnit);
     const auto index = static_cast<std::size_t>(pixel.y()) * frame->width + pixel.x();
-    const double physical = frame->physicalZAt(index, displayUnit);
+    const double physical = frame->physicalZAt(index, rangeReadoutValueUnit(*frame, displayUnit));
     if (!std::isfinite(physical)) return QString::fromUtf8("—");
     const QString symbol = QString::fromUtf8(graphicsLengthUnitSymbol(displayUnit));
     return QString::number(physical, 'g', 4) + (symbol.isEmpty() ? QString() : QStringLiteral("\n") + symbol);
@@ -211,13 +216,14 @@ QString rangeHoverText(const RangeFrame* frame,
     const GraphicsLengthUnit displayUnit = resolveGraphicsLengthUnit(
         lengthDisplayUnit,
         frame->lengthUnit);
+    const GraphicsLengthUnit valueUnit = rangeReadoutValueUnit(*frame, displayUnit);
     QString coordinateText = tr("X%1 Y%2")
         .arg(pixel.x())
         .arg(pixel.y());
     if (frame->hasPhysicalXY())
     {
-        const float x = frame->physicalXAt(index, pixel.x(), displayUnit);
-        const float y = frame->physicalYAt(index, pixel.y(), displayUnit);
+        const float x = frame->physicalXAt(index, pixel.x(), valueUnit);
+        const float y = frame->physicalYAt(index, pixel.y(), valueUnit);
         if (std::isfinite(x) && std::isfinite(y))
         {
             const QString symbol = QString::fromUtf8(graphicsLengthUnitSymbol(displayUnit));
@@ -236,9 +242,7 @@ QString rangeHoverText(const RangeFrame* frame,
 
     if (channel == RangeFrameChannel::Range)
     {
-        const float displayValue = frame->physicalZAt(
-            index,
-            displayUnit);
+        const float displayValue = frame->physicalZAt(index, valueUnit);
         return tr("%1 | %2 %3 %4")
             .arg(coordinateText,
                  channelName,

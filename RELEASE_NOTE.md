@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Restore a 2D Range alongside organized mesh and point-cloud imports, including XYZ, when a complete uniform XY grid determines every original Z sample. Allow explicit orthographic projection of other geometry from the viewer without removing the source. Unitless Range readouts use the selected suffix with the original calibrated values, and range scene export preserves the unspecified source unit.
 - Keep the full `WxH` / point-count image summary readable in a narrow GraphicsEngine status bar. A cramped bar drops other status widgets instead of covering the summary, and a shorter summary releases the space it reserved.
 - Mark the intensity and confidence fields of a range-derived point cloud as `MeasurementSampleKind::Point`; they describe per-point samples, not the source grid, so a derived cloud keeps the same field semantics as a producer's explicit cloud.
 - Let `RangeFrameGeometryBuilder::buildPointCloud()` skip the derived Intensity/Confidence scalar fields while still copying RGB. A consumer without a scalar-field channel (the Script ABI point view) avoids building arrays it cannot expose.

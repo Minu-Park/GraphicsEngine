@@ -1274,6 +1274,58 @@ private slots:
         QCOMPARE(engine.currentFrameSnapshot(), retained);
     }
 
+    void interactiveLoadOffersProjectionOnlyForUnorganizedGeometry()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto geometry = directory.filePath("points.xyz");
+        const auto organized = directory.filePath("grid.xyz");
+        const auto imageFile = directory.filePath("image.png");
+        const auto write = [](const QString& path, const QByteArray& bytes) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        QVERIFY(write(geometry, "0 0 10\n2 2 14\n"));
+        QVERIFY(write(organized, "0 0 10\n0 2 11\n2 0 12\n2 2 14\n"));
+        QImage image(2, 2, QImage::Format_RGB888);
+        image.fill(Qt::red);
+        QVERIFY(image.save(imageFile));
+
+        GraphicsEngine engine;
+        QSignalSpy offered(&engine, &GraphicsEngine::rangeProjectionRequested);
+        auto* const chrome = engine.findChild<GraphicsEngineChrome*>();
+        QVERIFY(chrome);
+        QString picked;
+        GraphicsEngineFileDialog::setPresenter({[&](QWidget*, const QString&, const QString&, const QString&) {
+            return picked;
+        }, {}});
+        const auto cleanup = qScopeGuard([] { GraphicsEngineFileDialog::setPresenter({}); });
+        const auto choose = [&](const QString& path) {
+            picked = path;
+            chrome->openFileRequested();
+        };
+
+        choose(imageFile);
+        QTRY_VERIFY(engine.currentFrame().hasImage());
+        QCOMPARE(offered.count(), 0);
+        choose(organized);
+        QTRY_VERIFY(engine.currentFrame().hasRangeFrame());
+        QCOMPARE(offered.count(), 0);
+        engine.loadFile(geometry);
+        QTRY_VERIFY(engine.currentFrame().hasPointCloud() && !engine.currentFrame().hasRangeFrame());
+        QCOMPARE(offered.count(), 0);
+        choose(geometry);
+        QTRY_COMPARE(offered.count(), 1);
+
+        GeometryRangeBuilder::ProjectionOptions settings;
+        auto pending = engine.projectRange(settings);
+        QCOMPARE(engine.projectRange(settings).result().error, GraphicsRangeProjectionError::Busy);
+        engine.clearData();
+        QTRY_VERIFY(pending.isFinished());
+        QCOMPARE(pending.result().error, GraphicsRangeProjectionError::SourceChanged);
+        QVERIFY(!engine.currentFrame().hasRangeFrame());
+    }
+
     void completionDrainDefersReentrantWaiters()
     {
         std::vector<std::function<void()>> waiters;

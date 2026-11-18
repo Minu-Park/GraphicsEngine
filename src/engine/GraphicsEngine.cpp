@@ -1,6 +1,7 @@
 #include "GraphicsEngine.h"
 #include "graphics/vtk/surface/RangeSurfaceGeometry.h"
 #include "GraphicsDiagnosticBuffers.h"
+#include "GraphicsFrameStorage.h"
 #include "engine/presentation/PresentationScheduler.h"
 
 #include "engine/backends/MultiSourceImageBackend.h"
@@ -637,6 +638,7 @@ GraphicsEngine::~GraphicsEngine()
     // bounded by the time each call needs to observe shutdown and return.
     beginPresentationShutdown();
     cancelDerivedBuild();
+    cancelRangeProjection();
 
     // An accepted save always completes: reject new submissions and wait for
     // the worker before the rest of the teardown, so the published file is
@@ -781,6 +783,11 @@ bool GraphicsEngine::isViewportOnly() const noexcept
 
 void GraphicsEngine::loadFile(const QString& filePath)
 {
+    loadFileInternal(filePath, false);
+}
+
+void GraphicsEngine::loadFileInternal(const QString& filePath, const bool offerRangeProjection)
+{
     const auto route = GraphicsLoadFormatPlan::routeForPath(filePath, GraphicsLoadFormatPlan::Context::File);
     if (route == GraphicsLoadFormatPlan::Route::Unsupported)
     {
@@ -795,10 +802,11 @@ void GraphicsEngine::loadFile(const QString& filePath)
 
     beginLongTask(tr("Loading data..."));
     auto* watcher = new QFutureWatcher<FileLoadResult>(this);
-    connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this, [this, watcher, loadSerial]()
+    connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this, [this, watcher, loadSerial, offerRangeProjection]()
     {
         FileLoadResult result = watcher->result();
         watcher->deleteLater();
+        std::shared_ptr<const GraphicsFrame> projectionRoot;
         if (loadSerial == m_fileLoadSerial
             && result.kind == FileLoadKind::Frame
             && result.frameResult.succeeded())
@@ -810,13 +818,18 @@ void GraphicsEngine::loadFile(const QString& filePath)
                 setDisplayModeInternal(*result.frameResult.suggestedDisplayMode, false);
             }
             resetView();
+            if (offerRangeProjection && !m_currentFrame->hasRangeFrame() && canProjectRange())
+                projectionRoot = m_currentFrame;
         }
         else if (loadSerial == m_fileLoadSerial)
         {
             qWarning() << "GraphicsEngine failed to load the selected file."
                        << result.frameResult.diagnostic;
         }
+        const QPointer<GraphicsEngine> self(this);
         endLongTask();
+        if (self && projectionRoot && projectionRoot == m_currentFrame)
+            emit rangeProjectionRequested();
     });
     const bool imageFile = GraphicsLoadFormatPlan::isImageRoute(route);
     watcher->setFuture(QtConcurrent::run([filePath, imageFile]()
@@ -828,6 +841,119 @@ void GraphicsEngine::loadFile(const QString& filePath)
             : GraphicsSceneFileLoader::load(filePath);
         return result;
     }));
+}
+
+bool GraphicsEngine::projectionUsesSurface() const noexcept
+{
+    return !m_activeSurfaceResourceId.isEmpty()
+        && (m_displayMode != GraphicsDisplayMode::PointCloud3D || m_activePointCloudResourceId.isEmpty());
+}
+
+QString GraphicsEngine::projectionResourceId() const
+{
+    if (!canProjectRange()) return {};
+    return projectionUsesSurface() ? m_activeSurfaceResourceId : m_activePointCloudResourceId;
+}
+
+bool GraphicsEngine::canProjectRange() const noexcept
+{
+    return !m_viewportOnly && !m_namedImagePreviewActive
+        && (!m_activeSurfaceResourceId.isEmpty() || !m_activePointCloudResourceId.isEmpty());
+}
+
+std::optional<GraphicsRangeProjectionSource> GraphicsEngine::rangeProjectionSource() const
+{
+    const auto resourceId = projectionResourceId();
+    if (resourceId.isEmpty()) return std::nullopt;
+    const bool surface = projectionUsesSurface();
+    const auto from = [&](const auto& resources) -> std::optional<GraphicsRangeProjectionSource> {
+        const auto id = resourceId.toStdString();
+        const auto entry = std::find_if(resources.begin(), resources.end(), [&](const auto& resource) {
+            return resource.descriptor.id == id;
+        });
+        if (entry == resources.end()) return std::nullopt;
+        const auto bounds = GeometryRangeBuilder::projectionBounds(entry->payload.xyz);
+        if (!bounds) return std::nullopt;
+        const auto label = QFileInfo(QString::fromStdString(m_currentFrame->metadata.sourceName)).fileName();
+        return GraphicsRangeProjectionSource{resourceId,
+            label.isEmpty() ? QString::fromStdString(entry->descriptor.displayName) : label,
+            surface, entry->payload.coordinateUnit, *bounds};
+    };
+    return surface ? from(m_currentFrame->surfaces) : from(m_currentFrame->pointClouds);
+}
+
+void GraphicsEngine::cancelRangeProjection()
+{
+    if (m_rangeProjectionCancellation)
+        m_rangeProjectionCancellation->store(true, std::memory_order_relaxed);
+}
+
+QFuture<GraphicsRangeProjectionResult> GraphicsEngine::projectRange(
+    const GeometryRangeBuilder::ProjectionOptions& options)
+{
+    using Error = GraphicsRangeProjectionError;
+    using Result = GraphicsRangeProjectionResult;
+    const auto fail = [](const Error error) { return QtFuture::makeReadyValueFuture(Result{error}); };
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (m_rangeProjectionCancellation) return fail(Error::Busy);
+    const auto resourceId = projectionResourceId();
+    if (resourceId.isEmpty()) return fail(Error::NoGeometry);
+
+    struct Work
+    {
+        Result result;
+        std::shared_ptr<GraphicsFrame> frame;
+    };
+    const auto current = m_currentFrame;
+    const auto mesh = projectionUsesSurface() ? m_surfaceMeshData : nullptr;
+    const auto cloud = !mesh ? m_pointCloudData : nullptr;
+    if (!mesh && !cloud) return fail(Error::NoGeometry);
+    auto cancelled = std::make_shared<std::atomic_bool>(false);
+    m_rangeProjectionCancellation = cancelled;
+
+    try
+    {
+        auto future = QtConcurrent::run([current, resourceId, options, mesh, cloud, cancelled]() -> Work {
+            try
+            {
+                const auto& xyz = mesh ? mesh->xyz : cloud->xyz;
+                if (cancelled->load(std::memory_order_relaxed)) return {{Error::SourceChanged}, {}};
+                const auto grid = GeometryRangeBuilder::projectionGrid(xyz, options);
+                if (!grid) return {{Error::InvalidGrid}, {}};
+                auto frame = std::make_shared<GraphicsFrame>(*current);
+                const auto output = GeometryRangeBuilder::projectIntoFrame(
+                    *frame, resourceId.toStdString(), options, cancelled.get());
+                if (!output) return {{Error::Empty}, {}};
+                return {{Error::None, QString::fromStdString(*output), grid->width, grid->height}, std::move(frame)};
+            }
+            catch (...)
+            {
+                return {{Error::Failed}, {}};
+            }
+        });
+        auto completion = future.then(this, [this, current, resourceId, cancelled](Work work) {
+            m_rangeProjectionCancellation.reset();
+            const QPointer<GraphicsEngine> self(this);
+            const auto finish = qScopeGuard([self] { if (self) self->endLongTask(); });
+            if (cancelled->load(std::memory_order_relaxed) || m_currentFrame != current
+                || projectionResourceId() != resourceId) return Result{Error::SourceChanged};
+            if (work.result.error != Error::None) return work.result;
+            const auto bytes = GraphicsFrameStorage::declaredRetainedBytes(*work.frame);
+            if (!bytes || presentationConfigState().effective.exceedsFrameCeiling(*bytes))
+                return Result{Error::InvalidGrid};
+            applyFrame(std::move(*work.frame));
+            if (!self || !self->setActiveFrameResource(work.result.rangeResourceId)) return Result{Error::Failed};
+            if (self) self->resetView();
+            return work.result;
+        });
+        beginLongTask(tr("Creating 2D Range..."));
+        return completion;
+    }
+    catch (...)
+    {
+        m_rangeProjectionCancellation.reset();
+        return fail(Error::Failed);
+    }
 }
 
 void GraphicsEngine::whenPresentationFinished(std::function<void()> completion)
@@ -1656,6 +1782,7 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
         return;
     }
 
+    cancelRangeProjection();
     const std::shared_ptr<const GraphicsFrame> previousFrame = m_currentFrame;
     const bool hadPayload = currentDisplayHasPayload();
     const bool previousHasImage = currentFrameView().hasValidImage();
@@ -2488,6 +2615,7 @@ void GraphicsEngine::clearData()
 void GraphicsEngine::resetScenePayload()
 {
     ++m_fileLoadSerial;
+    cancelRangeProjection();
     cancelDerivedBuild();
     m_currentFrame = std::make_shared<const GraphicsFrame>();
 
@@ -3422,7 +3550,7 @@ void GraphicsEngine::openFileFromDialog()
         return;
     }
 
-    loadFile(fileName);
+    loadFileInternal(fileName, true);
 }
 
 GraphicsSaveSnapshot GraphicsEngine::saveSnapshotForSave() const

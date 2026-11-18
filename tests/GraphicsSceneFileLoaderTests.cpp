@@ -14,6 +14,7 @@
 #include <limits>
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
+#include "engine/range/GeometryRangeBuilder.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.h"
 
@@ -185,7 +186,7 @@ private slots:
     {
         using namespace GraphicsLoadFormatPlan;
         QStringList expectedImages{"*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp", "*.tif", "*.tiff"};
-        QStringList expectedScenes{"*.gfd", "*.csv", "*.ply", "*.stl", "*.obj", "*.vtp", "*.vti", "*.vts",
+        QStringList expectedScenes{"*.gfd", "*.csv", "*.ply", "*.stl", "*.obj", "*.vtp", "*.xyz", "*.vti", "*.vts",
                                    "*.tif", "*.tiff", "*.png", "*.pgm", "*.pnm"};
         auto images = patterns(Context::File, Group::Images);
         auto scenes = GraphicsSceneFileLoader::supportedExtensions();
@@ -702,6 +703,11 @@ private slots:
     void scalarWindowsUseFullSourceAndHoverOriginalValues();
     void nativeTiffAndFrameRoundTripsKeepFloatBits();
     void loadsTrianglePly();
+    void restoresOnlyCompleteOrganizedGeometry_data();
+    void restoresOnlyCompleteOrganizedGeometry();
+    void preservesUnspecifiedRangeUnitsOnDisk();
+    void importsStructuredGridWithoutUnitMetadata();
+    void projectsUnorganizedGeometryWithExplicitOptions();
     void roundTripsGraphicsFrame();
     void binaryDeviceEncodingMatchesFileAndOwnsDecodedStorage();
     void binaryImageViewsRetainOwnerAndRespectTypedAlignment();
@@ -828,6 +834,151 @@ void GraphicsSceneFileLoaderTests::loadsTrianglePly()
     QCOMPARE(result.kind, GraphicsSceneFileKind::SurfaceMesh);
     QVERIFY(result.frame.hasSurfaceMesh());
     QCOMPARE(result.frame.surfaces.front().payload.triangles.size(), std::size_t(3));
+}
+
+void GraphicsSceneFileLoaderTests::restoresOnlyCompleteOrganizedGeometry_data()
+{
+    QTest::addColumn<QString>("suffix");
+    QTest::addColumn<QByteArray>("content");
+    QTest::addColumn<bool>("organized");
+    const QByteArray xyz("# Coordinates\n3 5 13\n1 3 10\n1 5 12\n3 3 11\n");
+    QTest::newRow("unordered XYZ grid") << QStringLiteral("xyz") << xyz << true;
+    QTest::newRow("conflicting Z") << QStringLiteral("xyz") << xyz + "1 3 14\n" << false;
+    QTest::newRow("missing grid point") << QStringLiteral("xyz")
+        << QByteArray("1 3 10\n1 5 12\n3 3 11\n1 3 10\n") << false;
+    QTest::newRow("irregular pitch") << QStringLiteral("xyz") << xyz + "6 3 14\n6 5 15\n" << false;
+
+    const QByteArray firstTriangle("facet normal 0 0 0\nouter loop\n"
+        "vertex 1 3 10\nvertex 3 3 11\nvertex 1 5 12\nendloop\nendfacet\n");
+    const QByteArray secondTriangle("facet normal 0 0 0\nouter loop\n"
+        "vertex 3 3 11\nvertex 3 5 13\nvertex 1 5 12\nendloop\nendfacet\n");
+    QTest::newRow("STL grid") << QStringLiteral("stl")
+        << "solid sample\n" + firstTriangle + secondTriangle + "endsolid sample\n" << true;
+    QTest::newRow("incomplete mesh") << QStringLiteral("stl")
+        << "solid sample\n" + firstTriangle + "endsolid sample\n" << false;
+    QTest::newRow("OBJ grid") << QStringLiteral("obj") << QByteArray(
+        "v 1 3 10\nv 3 3 11\nv 1 5 12\nv 3 5 13\nf 1 2 3\nf 2 4 3\n") << true;
+}
+
+void GraphicsSceneFileLoaderTests::restoresOnlyCompleteOrganizedGeometry()
+{
+    QFETCH(QString, suffix);
+    QFETCH(QByteArray, content);
+    QFETCH(bool, organized);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("geometry.") + suffix);
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(content), content.size());
+    file.close();
+
+    const auto loaded = GraphicsSceneFileLoader::load(path);
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.frame.hasRangeFrame(), organized);
+    QCOMPARE(loaded.frame.hasSurfaceMesh(), suffix != QStringLiteral("xyz"));
+    QCOMPARE(loaded.frame.hasPointCloud(), suffix == QStringLiteral("xyz"));
+    if (!organized) return;
+
+    const auto& range = *loaded.frame.firstRange();
+    const auto& original = loaded.frame.hasSurfaceMesh() ? loaded.frame.surfaces.front().descriptor
+                                                       : loaded.frame.pointClouds.front().descriptor;
+    QVERIFY(!range.descriptor.groupId.empty());
+    QCOMPARE(range.descriptor.groupId, original.groupId);
+    QCOMPARE(range.payload.lengthUnit, GraphicsLengthUnit::Unspecified);
+    QCOMPARE(range.payload.width, 2);
+    QCOMPARE(range.payload.height, 2);
+    QCOMPARE(range.payload.xScale, 2.0);
+    QCOMPARE(range.payload.yScale, 2.0);
+    QCOMPARE(range.payload.xOffset, 1.0);
+    QCOMPARE(range.payload.yOffset, 3.0);
+    QCOMPARE(range.payload.zValues.toVector(), (std::vector<float>{10, 11, 12, 13}));
+}
+
+void GraphicsSceneFileLoaderTests::preservesUnspecifiedRangeUnitsOnDisk()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto range = makeRange();
+    range.lengthUnit = GraphicsLengthUnit::Unspecified;
+    GraphicsFrame frame;
+    frame.addRange("range", std::move(range));
+    for (const auto& saved : {GraphicsSceneFileIO::saveVti(frame, directory.filePath("grid.vti")),
+                              GraphicsSceneFileIO::saveVts(frame, directory.filePath("grid.vts")),
+                              GraphicsSceneFileIO::saveGraphicsFrame(frame, directory.filePath("grid.gfd"))})
+    {
+        QVERIFY2(saved.success, qPrintable(saved.error));
+        const auto loaded = GraphicsSceneFileLoader::load(saved.filePath);
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        QVERIFY(loaded.frame.hasRangeFrame());
+        QCOMPARE(loaded.frame.firstRange()->payload.lengthUnit, GraphicsLengthUnit::Unspecified);
+        QCOMPARE(loaded.frame.firstRange()->payload.zValues.toVector(), frame.firstRange()->payload.zValues.toVector());
+    }
+}
+
+void GraphicsSceneFileLoaderTests::importsStructuredGridWithoutUnitMetadata()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("grid.vti");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const QByteArray content = R"(<VTKFile type="ImageData" version="1.0" byte_order="LittleEndian">
+<ImageData WholeExtent="0 1 0 1 0 0" Origin="0 0 0" Spacing="2 2 1">
+<Piece Extent="0 1 0 1 0 0"><PointData>
+<DataArray type="Float32" Name="Z" format="ascii">10 11 12 13</DataArray>
+</PointData></Piece></ImageData></VTKFile>)";
+    QCOMPARE(file.write(content), content.size());
+    file.close();
+    const auto loaded = GraphicsSceneFileLoader::load(path);
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QVERIFY(loaded.frame.hasRangeFrame());
+    const auto& range = loaded.frame.firstRange()->payload;
+    QCOMPARE(range.lengthUnit, GraphicsLengthUnit::Unspecified);
+    QVERIFY(range.rangeField.unitSymbol.empty());
+    QCOMPARE(range.physicalZAt(0U), 10.0F);
+}
+
+void GraphicsSceneFileLoaderTests::projectsUnorganizedGeometryWithExplicitOptions()
+{
+    using namespace GeometryRangeBuilder;
+    SurfaceMeshData mesh;
+    mesh.coordinateUnit = GraphicsLengthUnit::Unspecified;
+    mesh.xyz = {0, 0, 2, 2, 0, 2, 0, 2, 2, 0, 0, 10, 2, 0, 10, 0, 2, 10};
+    mesh.triangles = {0, 1, 2, 3, 4, 5};
+    ProjectionOptions options;
+    const auto top = project(mesh, options);
+    QVERIFY(top.has_value());
+    QCOMPARE(top->lengthUnit, GraphicsLengthUnit::Unspecified);
+    QCOMPARE(top->width, 3);
+    QCOMPARE(top->height, 3);
+    QCOMPARE(top->zValues[0], 10.0F);
+    QCOMPARE(top->validMask[0], std::uint8_t{1});
+    QCOMPARE(top->validMask[8], std::uint8_t{0});
+    QVERIFY(std::isnan(top->zValues[8]));
+
+    options.side = Side::Negative;
+    const auto bottom = project(mesh, options);
+    QVERIFY(bottom.has_value());
+    QCOMPARE(bottom->zValues[0], 2.0F);
+
+    PointCloudData cloud;
+    cloud.coordinateUnit = GraphicsLengthUnit::Micrometer;
+    cloud.xyz = {2, 0, 0, 10, 0, 0, 14, 2, 2};
+    options.plane = Plane::YZ;
+    options.side = Side::Positive;
+    const auto pointRange = project(cloud, options);
+    QVERIFY(pointRange.has_value());
+    QCOMPARE(pointRange->lengthUnit, GraphicsLengthUnit::Micrometer);
+    QCOMPARE(pointRange->zValues[0], 10.0F);
+    QCOMPARE(pointRange->validMask[1], std::uint8_t{0});
+    QCOMPARE(pointRange->zValues[8], 14.0F);
+
+    const std::atomic_bool cancelled{true};
+    QVERIFY(!project(cloud, options, &cancelled));
+    options.spacing = 0;
+    QVERIFY(!projectionGrid(cloud.xyz, options));
+    options.spacing = 0.0001;
+    QVERIFY(!projectionGrid(cloud.xyz, options));
 }
 
 void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
@@ -1608,7 +1759,7 @@ void GraphicsSceneFileLoaderTests::rejectsUnsupportedFile()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    const QString path = directory.filePath(QStringLiteral("unknown.xyz"));
+    const QString path = directory.filePath(QStringLiteral("unknown.dat"));
     QFile file(path);
     QVERIFY(file.open(QIODevice::WriteOnly));
     file.write("unknown");

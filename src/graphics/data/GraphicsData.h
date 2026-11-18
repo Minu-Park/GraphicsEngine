@@ -29,12 +29,13 @@
  * their required coordinate unit explicitly and numeric presentation may
  * select millimeters or micrometers.
  */
-/** Identifies the physical unit used by RangeFrame geometry and samples. */
+/** Identifies the source length unit of RangeFrame geometry and samples. */
 enum class GraphicsLengthUnit : std::uint8_t
 {
     Millimeter,
     Micrometer,
-    Nanometer
+    Nanometer,
+    Unspecified
 };
 
 /** Selects the unit used for numeric measurement presentation. */
@@ -71,7 +72,7 @@ enum class GraphicsLengthDisplayUnit : std::uint8_t
     switch (displayUnit)
     {
     case GraphicsLengthDisplayUnit::Automatic:
-        return sourceUnit;
+        break;
     case GraphicsLengthDisplayUnit::Millimeter:
         return GraphicsLengthUnit::Millimeter;
     case GraphicsLengthDisplayUnit::Micrometer:
@@ -80,11 +81,12 @@ enum class GraphicsLengthDisplayUnit : std::uint8_t
         return GraphicsLengthUnit::Nanometer;
     }
 
-    return sourceUnit;
+    return sourceUnit == GraphicsLengthUnit::Unspecified ? GraphicsLengthUnit::Millimeter : sourceUnit;
 }
 
 [[nodiscard]] constexpr const char* graphicsLengthUnitSymbol(const GraphicsLengthUnit unit) noexcept
 {
+    if (unit == GraphicsLengthUnit::Unspecified) return "";
     return unit == GraphicsLengthUnit::Nanometer
         ? "nm"
         : (unit == GraphicsLengthUnit::Micrometer ? "\xC2\xB5m" : "mm");
@@ -105,6 +107,7 @@ struct RangeFrame
     int width = 0;
     int height = 0;
 
+    /** Use Unspecified when the producer has no source unit. Geometry uses mm as its default. */
     GraphicsLengthUnit lengthUnit = GraphicsLengthUnit::Millimeter;
 
     double xScale = 1.0;

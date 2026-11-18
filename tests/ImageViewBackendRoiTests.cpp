@@ -894,6 +894,30 @@ private slots:
             GraphicsLengthDisplayUnit::Millimeter, QPoint(1, 0)), QString::fromUtf8("—"));
     }
 
+    void unitlessRangeLabelsUseCalibratedZWithoutUnitConversion()
+    {
+        RangeFrame range;
+        range.width = range.height = 2;
+        range.zValues = {3, 0, 4, 5};
+        range.zScale = 2;
+        range.zOffset = 4;
+        range.lengthUnit = GraphicsLengthUnit::Unspecified;
+        const QPoint pixel(0, 0);
+        const auto channel = RangeFrameChannel::Range;
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel,
+            GraphicsLengthDisplayUnit::Automatic, pixel), QStringLiteral("10\nmm"));
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel,
+            GraphicsLengthDisplayUnit::Millimeter, pixel), QStringLiteral("10\nmm"));
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel,
+            GraphicsLengthDisplayUnit::Micrometer, pixel), QString::fromUtf8("10\nµm"));
+        QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel,
+            GraphicsLengthDisplayUnit::Micrometer, pixel).endsWith(QString::fromUtf8("Range 10 µm")));
+
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel,
+            GraphicsLengthDisplayUnit::Micrometer, pixel).endsWith(QString::fromUtf8("Range 10000 µm")));
+    }
+
     void pixelOverlayUsesZoomAndOnlyVisibleCurrentSourceCells()
     {
         ImageViewWidget widget;

@@ -240,6 +240,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/range/RangeFrameImageConverter.h
     src/engine/range/RangeFrameGeometryBuilder.cpp
     src/engine/range/RangeFrameGeometryBuilder.h
+    src/engine/range/GeometryRangeBuilder.cpp
+    src/engine/range/GeometryRangeBuilder.h
     src/engine/backends/VtkViewBackend.cpp
     src/engine/backends/VtkViewBackend.h
     src/engine/io/GraphicsInputFileLoader.cpp
