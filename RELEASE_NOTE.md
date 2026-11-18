@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep the full image summary readable in a narrow GraphicsEngine status bar. The summary label no longer shrinks below its text, so a cramped bar drops other status content instead of clipping `WxH` and the pixel format.
 - Mark the intensity and confidence fields of a range-derived point cloud as `MeasurementSampleKind::Point`; they describe per-point samples, not the source grid, so a derived cloud keeps the same field semantics as a producer's explicit cloud.
 - Let `RangeFrameGeometryBuilder::buildPointCloud()` skip the derived Intensity/Confidence scalar fields while still copying RGB. A consumer without a scalar-field channel (the Script ABI point view) avoids building arrays it cannot expose.
 - Add `GraphicsSampleBuffer.h` to `GraphicsEngine::Contracts` and use it for `RangeFrame`, `PointCloudData`, `SurfaceMeshData` and `ScalarField` samples. A buffer is owning or borrowed (a typed, read-only span retained by a shared owner); const reads observe the borrowed span in place through `data()`/`size()`/iterators, and a non-const mutation copies a borrowed span into private storage first. Call `toVector()` when a `std::vector` is required. `readGraphicsFrame()` with an owner now borrows aligned range, point-cloud and surface arrays from the encoded QBuffer instead of allocating them; an unaligned span fails the read.

@@ -591,6 +591,10 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     m_statusViewButton->setText(viewText.isEmpty() ? QString() : tr("%1").arg(viewText));
     m_statusSummaryLabel->setText(summaryText);
     m_statusSummaryLabel->setToolTip(summaryText);
+    // QStatusBar distributes width among its widgets and can shrink a label
+    // below its text. Reserve the whole summary so only the other status
+    // widgets get squeezed when the bar is narrow.
+    m_statusSummaryLabel->setMinimumWidth(m_statusSummaryLabel->sizeHint().width());
     m_statusPointerLabel->setText(pointerText);
     m_statusZoomLabel->setText(zoomText);
     m_statusFpsLabel->setText(fpsText);
@@ -748,7 +752,9 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusViewButton->setProperty("statusBubbleVariant", "menu");
     m_statusPointerLabel->setProperty("statusRole", QStringLiteral("coordinates"));
     m_statusFpsLabel->setProperty("statusRole", QStringLiteral("fps"));
-    m_statusSummaryLabel->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    // Keep the full WxH/pixel-format text readable: a narrower status bar may
+    // squeeze or drop the other status widgets, but never this summary below its text.
+    m_statusSummaryLabel->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
     m_statusPointerLabel->setMinimumWidth(0);
     m_statusPointerLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_statusModeButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);

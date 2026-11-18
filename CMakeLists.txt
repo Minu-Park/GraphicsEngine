@@ -727,6 +727,25 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     )
     graphicsengine_set_test_runtime(GraphicsEngineSettingsPanelTests)
 
+    qt_add_executable(GraphicsEngineChromeStatusTests
+        tests/GraphicsEngineChromeStatusTests.cpp
+    )
+    target_include_directories(GraphicsEngineChromeStatusTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineChromeStatusTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+    )
+    add_test(
+        NAME GraphicsEngineChromeStatusTests
+        COMMAND GraphicsEngineChromeStatusTests
+    )
+    graphicsengine_set_test_runtime(GraphicsEngineChromeStatusTests)
+
     qt_add_executable(GraphicsEnginePlotViewWidgetTests
         tests/PlotViewWidgetTests.cpp
     )
