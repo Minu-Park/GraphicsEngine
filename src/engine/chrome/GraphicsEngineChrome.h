@@ -91,7 +91,7 @@ private:
     void buildActions();
     void buildWidgets();
     bool shiftMonoView(int delta);
-    void updateStatusPointerVisibility();
+    void updateStatusVisibility();
     void updateSummaryPresentationPath();
     [[nodiscard]] bool isSameViewMenuState(ColorLayerModel model,
                                            const ImageColorView& activeView,

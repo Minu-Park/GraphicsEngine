@@ -448,7 +448,7 @@ bool GraphicsEngineChrome::eventFilter(QObject* watched, QEvent* event)
 
     if (watched == m_statusBar && event->type() == QEvent::Resize)
     {
-        updateStatusPointerVisibility();
+        updateStatusVisibility();
     }
 
     return QObject::eventFilter(watched, event);
@@ -491,47 +491,90 @@ bool GraphicsEngineChrome::isSameViewMenuState(const ColorLayerModel model,
         && m_activeView.monoShift == activeView.monoShift;
 }
 
-void GraphicsEngineChrome::updateStatusPointerVisibility()
+void GraphicsEngineChrome::updateStatusVisibility()
 {
-    if (m_statusPointerText.isEmpty())
-    {
-        m_statusPointerLabel->setMaximumWidth(0);
-        m_statusPointerLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        m_statusPointerLabel->setVisible(false);
-        m_statusPointerLabel->updateGeometry();
-        return;
-    }
+    // Reserve the summary's natural width, but clear the previous reservation
+    // first: QLabel::sizeHint() grows to the current minimum, so a longer earlier
+    // summary would otherwise latch its width after the text becomes shorter.
+    m_statusSummaryLabel->setMinimumWidth(0);
+    const int summaryWidth = statusWidgetWidth(m_statusSummaryLabel, m_statusSummaryText);
+    m_statusSummaryLabel->setMinimumWidth(summaryWidth);
+    m_statusSummaryLabel->updateGeometry();
 
-    const int fixedWidth = statusWidgetWidth(m_statusModeButton, m_statusModeText)
-                         + statusWidgetWidth(m_statusViewButton, m_statusViewText)
-                         + statusWidgetWidth(m_statusSummaryLabel, m_statusSummaryText)
-                         + statusWidgetWidth(m_statusFpsLabel, m_statusFpsText)
-                         + statusWidgetWidth(m_statusZoomLabel, m_statusZoomText);
-    const int pointerWidth = statusWidgetWidth(m_statusPointerLabel, m_statusPointerText);
+    const int modeCount = int(m_hasImageMode) + int(m_hasRangeMode)
+                        + int(m_hasSurfaceMode) + int(m_hasPointCloudMode);
+    QWidget* const modeWidget = modeCount > 1 ? static_cast<QWidget*>(m_statusModeButton)
+                                              : static_cast<QWidget*>(m_statusModeLabel);
 
-    int visibleWidgetCount = 1;
-    for (const QString& text : {m_statusModeText,
-                               m_statusViewText,
-                               m_statusSummaryText,
-                               m_statusFpsText,
-                               m_statusZoomText})
+    // QStatusBar draws permanent widgets over normal ones when the row is too
+    // narrow, and divides the remaining width evenly instead of honouring each
+    // label's size hint. Keep only as many other widgets as fit; the summary is
+    // never dropped.
+    struct StatusSlot
     {
-        if (!text.isEmpty())
+        QWidget* widget;
+        int width;
+    };
+    QList<StatusSlot> candidates;
+    const auto appendSlot = [&candidates](QWidget* widget, const QString& text) {
+        const int width = statusWidgetWidth(widget, text);
+        if (width > 0)
         {
-            ++visibleWidgetCount;
+            candidates.append({widget, width});
         }
+    };
+    appendSlot(m_statusPointerLabel, m_statusPointerText);
+    appendSlot(m_statusFpsLabel, m_statusFpsText);
+    appendSlot(m_statusZoomLabel, m_statusZoomText);
+    appendSlot(modeWidget, m_statusModeText);
+    appendSlot(m_statusViewButton, m_statusViewText);
+
+    int requiredWidth = kStatusPointerReservePx;
+    if (summaryWidth > 0)
+    {
+        requiredWidth += summaryWidth + kStatusWidgetGapPx;
+    }
+    for (const StatusSlot& candidate : candidates)
+    {
+        requiredWidth += candidate.width + kStatusWidgetGapPx;
     }
 
-    const int requiredWidth = fixedWidth
-                            + pointerWidth
-                            + visibleWidgetCount * kStatusWidgetGapPx
-                            + kStatusPointerReservePx;
-    const bool canShowPointer = m_statusBar->contentsRect().width() >= requiredWidth;
-    m_statusPointerLabel->setMaximumWidth(canShowPointer ? QWIDGETSIZE_MAX : 0);
-    m_statusPointerLabel->setSizePolicy(canShowPointer ? QSizePolicy::Maximum : QSizePolicy::Ignored,
-                                        QSizePolicy::Preferred);
-    m_statusPointerLabel->setVisible(canShowPointer);
-    m_statusPointerLabel->updateGeometry();
+    const int availableWidth = m_statusBar->contentsRect().width();
+    while (requiredWidth > availableWidth && !candidates.isEmpty())
+    {
+        const StatusSlot dropped = candidates.takeLast();
+        requiredWidth -= dropped.width + kStatusWidgetGapPx;
+    }
+
+    const auto kept = [&candidates](const QWidget* widget) {
+        for (const StatusSlot& candidate : candidates)
+        {
+            if (candidate.widget == widget) return true;
+        }
+        return false;
+    };
+    const auto apply = [&kept](QWidget* widget) {
+        const bool visible = kept(widget);
+        widget->setVisible(visible);
+        widget->setMaximumWidth(visible ? QWIDGETSIZE_MAX : 0);
+        widget->setSizePolicy(visible ? QSizePolicy::Maximum : QSizePolicy::Ignored,
+                              QSizePolicy::Preferred);
+        widget->updateGeometry();
+    };
+    if (modeWidget == m_statusModeButton)
+    {
+        m_statusModeLabel->setVisible(false);
+        apply(m_statusModeButton);
+    }
+    else
+    {
+        m_statusModeButton->setVisible(false);
+        apply(m_statusModeLabel);
+    }
+    apply(m_statusPointerLabel);
+    apply(m_statusFpsLabel);
+    apply(m_statusZoomLabel);
+    apply(m_statusViewButton);
 }
 
 void GraphicsEngineChrome::syncCheckedMode(const GraphicsDisplayMode mode)
@@ -591,10 +634,6 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     m_statusViewButton->setText(viewText.isEmpty() ? QString() : tr("%1").arg(viewText));
     m_statusSummaryLabel->setText(summaryText);
     m_statusSummaryLabel->setToolTip(summaryText);
-    // QStatusBar distributes width among its widgets and can shrink a label
-    // below its text. Reserve the whole summary so only the other status
-    // widgets get squeezed when the bar is narrow.
-    m_statusSummaryLabel->setMinimumWidth(m_statusSummaryLabel->sizeHint().width());
     m_statusPointerLabel->setText(pointerText);
     m_statusZoomLabel->setText(zoomText);
     m_statusFpsLabel->setText(fpsText);
@@ -604,9 +643,7 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     m_statusModeButton->setVisible(!modeText.isEmpty() && availableCount > 1);
     m_statusViewButton->setVisible(!viewText.isEmpty());
     m_statusSummaryLabel->setVisible(!summaryText.isEmpty());
-    updateStatusPointerVisibility();
-    m_statusZoomLabel->setVisible(!zoomText.isEmpty());
-    m_statusFpsLabel->setVisible(!fpsText.isEmpty());
+    updateStatusVisibility();
 }
 
 void GraphicsEngineChrome::setNativeTileDisplayed(const bool displayed)
