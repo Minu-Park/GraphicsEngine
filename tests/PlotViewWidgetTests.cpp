@@ -686,6 +686,56 @@ private slots:
         }
     }
 
+    void unitlessPlotPresentationHasNoEmptyUnitText()
+    {
+        PlotViewWidget widget;
+        widget.resize(640, 360);
+
+        AnalysisSeries series;
+        series.x = {0.0, 1.0};
+        series.y = {10.0, 20.0};
+
+        AnalysisDataset line;
+        line.mode = AnalysisMode::LineProfile;
+        line.xField = {"range.path", "Distance from start", "", MeasurementValueDomain::Derived,
+                       MeasurementSampleKind::GridSample, 0};
+        line.yField = {"range", "Range", "", MeasurementValueDomain::Calibrated,
+                       MeasurementSampleKind::GridSample, 0};
+        line.xUnit = GraphicsLengthUnit::Unspecified;
+        line.yUnit = GraphicsLengthUnit::Unspecified;
+        line.lineCoordinateUnit = GraphicsLengthUnit::Unspecified;
+        line.lineStartCoordinate = QPointF(1.0, 2.0);
+        line.region.line = QLine(0, 0, 1, 0);
+        line.series.push_back(series);
+        widget.setAnalysisDataset(line);
+        QCOMPARE(widget.xAxisLabel(), QStringLiteral("Distance from start"));
+        QCOMPARE(widget.yAxisLabel(), QStringLiteral("Range"));
+        const QString endpointTooltip = widget.m_lineStartLabel->toolTip();
+        QVERIFY(endpointTooltip.contains(QStringLiteral("X 1,")));
+        QVERIFY(endpointTooltip.contains(QStringLiteral("Y 2.")));
+        QVERIFY(!endpointTooltip.contains(QStringLiteral("mm")));
+        QVERIFY(!endpointTooltip.contains(QString::fromUtf8("µm")));
+
+        AnalysisDataset histogram;
+        histogram.mode = AnalysisMode::Histogram;
+        histogram.xUnit = GraphicsLengthUnit::Unspecified;
+        histogram.xField = {"range", "Range", "", MeasurementValueDomain::Calibrated,
+                            MeasurementSampleKind::GridSample, 0};
+        histogram.hasXRange = true;
+        histogram.minX = 10.0;
+        histogram.maxX = 20.0;
+        histogram.series.push_back(series);
+        widget.setAnalysisDataset(histogram);
+        widget.updateHistogramBinPopupControls();
+        const QString summary = widget.m_histogramBinSummaryLabel->text();
+        QString widthLine;
+        for (const QString& textLine : summary.split(QLatin1Char('\n')))
+            if (textLine.startsWith(QStringLiteral("Width:"))) widthLine = textLine;
+        QVERIFY(!widthLine.isEmpty());
+        QVERIFY(!widthLine.endsWith(QLatin1Char(' ')));
+        QVERIFY(!widthLine.contains(QStringLiteral("mm")));
+    }
+
     void histogramXAxisHoverColorsTextAndLeavesOtherPlotsUnchanged()
     {
         PlotViewWidget widget;

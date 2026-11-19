@@ -283,9 +283,13 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
     {
         return label;
     }
+    const QString symbol = QString::fromUtf8(graphicsLengthUnitSymbol(*unit));
+    if (symbol.isEmpty())
+    {
+        return label;
+    }
 
-    return QStringLiteral("%1 (%2)")
-        .arg(label, QString::fromUtf8(graphicsLengthUnitSymbol(*unit)));
+    return QStringLiteral("%1 (%2)").arg(label, symbol);
 }
 
 [[nodiscard]] QString measurementFieldLabel(
@@ -319,6 +323,13 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
     }
 
     const QString symbol = QString::fromUtf8(graphicsLengthUnitSymbol(*unit));
+    if (symbol.isEmpty())
+    {
+        return QObject::tr("%1 physical endpoint: X %2, Y %3. Pixel coordinates remain editable.")
+            .arg(pointName,
+                 QString::number(point->x(), 'g', 8),
+                 QString::number(point->y(), 'g', 8));
+    }
     return QObject::tr("%1 physical endpoint: X %2 %3, Y %4 %3. Pixel coordinates remain editable.")
         .arg(pointName,
              QString::number(point->x(), 'g', 8),
@@ -1967,9 +1978,12 @@ void PlotViewWidget::updateHistogramBinPopupControls()
     }
 
     updateHistogramBinModeControls();
-    const QString unit = m_data.xUnit.has_value()
-        ? QStringLiteral(" %1").arg(QString::fromUtf8(graphicsLengthUnitSymbol(*m_data.xUnit)))
+    const QString unitSymbol = m_data.xUnit.has_value()
+        ? QString::fromUtf8(graphicsLengthUnitSymbol(*m_data.xUnit))
         : QString();
+    const QString unit = unitSymbol.isEmpty()
+        ? QString()
+        : QStringLiteral(" %1").arg(unitSymbol);
     const QString effectiveMode = discrete
         ? tr("Exact source code")
         : (integralSource ? tr("Integer source, aggregate bins") : tr("Range aggregate"));

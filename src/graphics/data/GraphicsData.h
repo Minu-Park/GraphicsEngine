@@ -52,7 +52,12 @@ enum class GraphicsLengthDisplayUnit : std::uint8_t
     const GraphicsLengthUnit sourceUnit,
     const GraphicsLengthUnit targetUnit) noexcept
 {
-    if (sourceUnit == targetUnit)
+    // Unspecified means bare numbers, not an implicit millimeter source or
+    // target. No conversion in either direction keeps unitless data and its
+    // request metadata (for example a histogram bin width) on the same scale.
+    if (sourceUnit == targetUnit
+        || sourceUnit == GraphicsLengthUnit::Unspecified
+        || targetUnit == GraphicsLengthUnit::Unspecified)
     {
         return value;
     }

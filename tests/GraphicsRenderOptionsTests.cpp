@@ -915,6 +915,29 @@ private slots:
         QCOMPARE(histogram.maxX, 20.0);
     }
 
+    void unitlessRangeHistogramKeepsDeclaredBinWidth()
+    {
+        RangeFrame frame = makeRangeFrame();
+        frame.lengthUnit = GraphicsLengthUnit::Unspecified;
+        frame.zValues = {10.0F, 20.0F};
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        request.histogramBinMode = HistogramBinMode::Width;
+        request.histogramBinWidth = 5.0;
+        request.histogramBinUnit = GraphicsLengthUnit::Micrometer;
+        setRectangle(request.region, QRect(0, 0, 2, 1));
+
+        const AnalysisDataset data = AnalysisCalculator::fromRangeFrame(
+            frame, RangeFrameChannel::Range, request, GraphicsLengthDisplayUnit::Micrometer);
+        QVERIFY(!data.series.isEmpty());
+        const auto& edges = data.series.front().binEdges;
+        QVERIFY(edges.size() >= 2);
+        QCOMPARE(edges.front(), 10.0);
+        for (int index = 1; index < edges.size(); ++index)
+            QCOMPARE(edges[index] - edges[index - 1], 5.0);
+    }
+
     void histogramAxisLabelsUseSourceFieldAndSampleCount()
     {
         QImage image(QSize(2, 1), QImage::Format_Grayscale8);
