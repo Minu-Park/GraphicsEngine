@@ -28,6 +28,13 @@ GraphicsLengthUnit rangeReadoutValueUnit(const RangeFrame& frame, const Graphics
     return QCoreApplication::translate("ImageViewBackend", text);
 }
 
+/** A leading-space unit for an annotated readout, or nothing for a unitless source. */
+[[nodiscard]] QString lengthUnitSuffix(const GraphicsLengthUnit unit)
+{
+    const QString symbol = QString::fromUtf8(graphicsLengthUnitSymbol(unit));
+    return symbol.isEmpty() ? QString() : QStringLiteral(" ") + symbol;
+}
+
 /** Reads one original CFA sample; never demosaics or maps it to display depth. */
 [[nodiscard]] QString rawBayerValueText(const GraphicsImage& image, const QPoint& pixel,
                                       const BayerPattern pattern)
@@ -226,10 +233,9 @@ QString rangeHoverText(const RangeFrame* frame,
         const float y = frame->physicalYAt(index, pixel.y(), valueUnit);
         if (std::isfinite(x) && std::isfinite(y))
         {
-            const QString symbol = QString::fromUtf8(graphicsLengthUnitSymbol(displayUnit));
-            coordinateText = tr("X%1 %2 Y%3 %2")
+            coordinateText = tr("X%1%2 Y%3%2")
                 .arg(QString::number(x, 'g', 8),
-                     symbol,
+                     lengthUnitSuffix(displayUnit),
                      QString::number(y, 'g', 8));
         }
     }
@@ -243,11 +249,11 @@ QString rangeHoverText(const RangeFrame* frame,
     if (channel == RangeFrameChannel::Range)
     {
         const float displayValue = frame->physicalZAt(index, valueUnit);
-        return tr("%1 | %2 %3 %4")
+        return tr("%1 | %2 %3%4")
             .arg(coordinateText,
                  channelName,
                  QString::number(displayValue, 'g', 8),
-                 QString::fromUtf8(graphicsLengthUnitSymbol(displayUnit)));
+                 lengthUnitSuffix(displayUnit));
     }
 
     return tr("%1 | %2 %3")

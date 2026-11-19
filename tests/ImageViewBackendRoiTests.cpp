@@ -894,7 +894,7 @@ private slots:
             GraphicsLengthDisplayUnit::Millimeter, QPoint(1, 0)), QString::fromUtf8("—"));
     }
 
-    void unitlessRangeLabelsUseCalibratedZWithoutUnitConversion()
+    void unitlessRangeLabelsShowBareNumbers()
     {
         RangeFrame range;
         range.width = range.height = 2;
@@ -904,14 +904,18 @@ private slots:
         range.lengthUnit = GraphicsLengthUnit::Unspecified;
         const QPoint pixel(0, 0);
         const auto channel = RangeFrameChannel::Range;
-        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel,
-            GraphicsLengthDisplayUnit::Automatic, pixel), QStringLiteral("10\nmm"));
-        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel,
-            GraphicsLengthDisplayUnit::Millimeter, pixel), QStringLiteral("10\nmm"));
-        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel,
-            GraphicsLengthDisplayUnit::Micrometer, pixel), QString::fromUtf8("10\nµm"));
-        QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel,
-            GraphicsLengthDisplayUnit::Micrometer, pixel).endsWith(QString::fromUtf8("Range 10 µm")));
+        for (const auto display : {GraphicsLengthDisplayUnit::Automatic,
+                                   GraphicsLengthDisplayUnit::Millimeter,
+                                   GraphicsLengthDisplayUnit::Micrometer})
+        {
+            QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel, display, pixel),
+                     QStringLiteral("10"));
+        }
+        const QString unitlessHover = ImageHoverSampler::rangeHoverText(
+            &range, channel, GraphicsLengthDisplayUnit::Micrometer, pixel);
+        QVERIFY(unitlessHover.endsWith(QStringLiteral("Range 10")));
+        QVERIFY(!unitlessHover.contains(QStringLiteral("mm")));
+        QVERIFY(!unitlessHover.contains(QString::fromUtf8("µm")));
 
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
         QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel,

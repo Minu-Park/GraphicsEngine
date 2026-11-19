@@ -876,6 +876,45 @@ private slots:
         QCOMPARE(histogramMillimeters.series.front().x.back(), 1.75);
     }
 
+    void unitlessRangeAnalysisKeepsBareNumbers()
+    {
+        RangeFrame frame = makeRangeFrame();
+        frame.lengthUnit = GraphicsLengthUnit::Unspecified;
+        frame.zValues = {10.0F, 20.0F};
+
+        AnalysisRequest request;
+        request.mode = AnalysisMode::LineProfile;
+        setRectangle(request.region, QRect(0, 0, 2, 1));
+        request.region.shape = AnalysisRegionShape::Line;
+        request.region.line = QLine(0, 0, 1, 0);
+
+        for (const auto display : {GraphicsLengthDisplayUnit::Automatic,
+                                   GraphicsLengthDisplayUnit::Millimeter,
+                                   GraphicsLengthDisplayUnit::Micrometer})
+        {
+            const AnalysisDataset data = AnalysisCalculator::fromRangeFrame(
+                frame, RangeFrameChannel::Range, request, display);
+            QCOMPARE(data.yUnit,
+                     std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Unspecified));
+            QCOMPARE(data.statisticsUnit,
+                     std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Unspecified));
+            QVERIFY(data.yField.unitSymbol.empty());
+            QCOMPARE(data.series.front().y.front(), 10.0);
+            QCOMPARE(data.series.front().y.back(), 20.0);
+        }
+
+        request.mode = AnalysisMode::Histogram;
+        request.bins = 2;
+        const AnalysisDataset histogram = AnalysisCalculator::fromRangeFrame(
+            frame, RangeFrameChannel::Range, request, GraphicsLengthDisplayUnit::Micrometer);
+        QCOMPARE(histogram.xUnit,
+                 std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Unspecified));
+        QCOMPARE(histogram.statisticsUnit,
+                 std::optional<GraphicsLengthUnit>(GraphicsLengthUnit::Unspecified));
+        QCOMPARE(histogram.minX, 10.0);
+        QCOMPARE(histogram.maxX, 20.0);
+    }
+
     void histogramAxisLabelsUseSourceFieldAndSampleCount()
     {
         QImage image(QSize(2, 1), QImage::Format_Grayscale8);

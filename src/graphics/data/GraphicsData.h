@@ -69,6 +69,11 @@ enum class GraphicsLengthDisplayUnit : std::uint8_t
     const GraphicsLengthDisplayUnit displayUnit,
     const GraphicsLengthUnit sourceUnit) noexcept
 {
+    // An unspecified source carries no unit at all. Keep it unitless so every
+    // presentation path shows bare numbers instead of re-labelling them as mm
+    // or rescaling them into the selected display unit.
+    if (sourceUnit == GraphicsLengthUnit::Unspecified) return GraphicsLengthUnit::Unspecified;
+
     switch (displayUnit)
     {
     case GraphicsLengthDisplayUnit::Automatic:
@@ -81,7 +86,7 @@ enum class GraphicsLengthDisplayUnit : std::uint8_t
         return GraphicsLengthUnit::Nanometer;
     }
 
-    return sourceUnit == GraphicsLengthUnit::Unspecified ? GraphicsLengthUnit::Millimeter : sourceUnit;
+    return sourceUnit;
 }
 
 [[nodiscard]] constexpr const char* graphicsLengthUnitSymbol(const GraphicsLengthUnit unit) noexcept
