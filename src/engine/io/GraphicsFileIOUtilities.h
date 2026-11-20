@@ -5,6 +5,7 @@
 
 namespace GraphicsFileIO
 {
+inline constexpr char kImportedGeometryGroup[] = "file-geometry";
 /** @brief Derives file provenance from the absolute path and filename stem. */
 [[nodiscard]] GraphicsFrameMetadata metadataForPath(const QString& path);
 /** @brief Adds the requested default extension only when the path has none. */

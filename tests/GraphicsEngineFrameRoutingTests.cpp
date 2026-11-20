@@ -7,6 +7,7 @@
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
+#include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsMessageBox.h"
@@ -27,6 +28,7 @@
 #include "graphics/plot/StatisticsTableWidget.h"
 #include "graphics/vtk/VtkViewWidget.h"
 #include <vtkPolyData.h>
+#include <vtkCamera.h>
 #include <vtkPointData.h>
 #include <vtkCellArray.h>
 #include <vtkRendererCollection.h>
@@ -1283,6 +1285,83 @@ private slots:
         const auto retained = engine.currentFrameSnapshot();
         engine.loadFile(directory.filePath(QStringLiteral("unsupported.ppm")));
         QCOMPARE(engine.currentFrameSnapshot(), retained);
+    }
+
+    void fileSurfacesFollowTheirTwoDimensionalGrid()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString vti = directory.filePath(QStringLiteral("range.vti"));
+        const QString vts = directory.filePath(QStringLiteral("range.vts"));
+        const QString gfd = directory.filePath(QStringLiteral("range.gfd"));
+        const QString png = directory.filePath(QStringLiteral("image.png"));
+        const QString obj = directory.filePath(QStringLiteral("mesh.obj"));
+
+        RangeFrame range;
+        range.width = 2;
+        range.height = 2;
+        range.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+        GraphicsFrame frame;
+        frame.addRange("range", range);
+        QVERIFY(GraphicsSceneFileIO::saveVti(frame, vti).success);
+        QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, gfd).success);
+
+        // In world coordinates, columns go toward +Y and rows toward -X.
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+        range.xValues = {0.0F, 0.0F, -1.0F, -1.0F};
+        range.yValues = {0.0F, 1.0F, 0.0F, 1.0F};
+        GraphicsFrame rotated;
+        rotated.addRange("range", range);
+        QVERIFY(GraphicsSceneFileIO::saveVts(rotated, vts).success);
+
+        QImage image(2, 2, QImage::Format_Grayscale8);
+        image.fill(QColor(1, 1, 1));
+        QVERIFY(image.save(png));
+
+        QFile mesh(obj);
+        QVERIFY(mesh.open(QIODevice::WriteOnly));
+        const QByteArray meshBytes("v 0 0 1\nv 1 0 2\nv 0 1 3\nv 1 1 4\nf 1 2 4\nf 1 4 3\n");
+        QCOMPARE(mesh.write(meshBytes), qint64(meshBytes.size()));
+        mesh.close();
+
+        for (const QString& path : {vti, vts, gfd, png, obj})
+        {
+            GraphicsEngine engine;
+            engine.loadFile(path);
+            QTRY_VERIFY(engine.currentFrame().isValid());
+            QVERIFY(engine.currentFrame().metadata.loadedFromFile);
+            const auto twoDimensionalMode = path == png
+                ? GraphicsDisplayMode::Image2D : GraphicsDisplayMode::Range2D;
+            engine.setDisplayMode(twoDimensionalMode);
+            QCOMPARE(engine.displayMode(), twoDimensionalMode);
+            engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+            auto* view = engine.findChild<VtkViewWidget*>();
+            QVERIFY(view);
+            QTRY_VERIFY(view->currentPolyData());
+            QCOMPARE(view->currentPolyData()->GetNumberOfPoints(), vtkIdType{4});
+
+            auto* window = view->findChild<QVTKOpenGLNativeWidget*>()->renderWindow();
+            window->SetSize(640, 480);
+            auto* renderer = window->GetRenderers()->GetFirstRenderer();
+            const auto project = [renderer](double x, double y, double z) {
+                renderer->SetWorldPoint(x, y, z, 1.0);
+                renderer->WorldToDisplay();
+                const auto* display = renderer->GetDisplayPoint();
+                return std::array{display[0], display[1]};
+            };
+            const auto verifyOrientation = [&] {
+                auto* camera = renderer->GetActiveCamera();
+                QVERIFY(camera->GetPosition()[2] > camera->GetFocalPoint()[2]);
+                const auto corner = project(0.0, 0.0, 1.0);
+                const auto column = path == vts ? project(0.0, 1.0, 2.0) : project(1.0, 0.0, 2.0);
+                const auto row = path == vts ? project(-1.0, 0.0, 3.0) : project(0.0, 1.0, 3.0);
+                QVERIFY2(corner[0] < column[0] && corner[1] > row[1], qPrintable(path));
+            };
+            verifyOrientation();
+            view->rotateCamera(25.0, 10.0);
+            engine.resetView();
+            verifyOrientation();
+        }
     }
 
     void interactiveLoadOffersProjectionOnlyForUnorganizedGeometry()

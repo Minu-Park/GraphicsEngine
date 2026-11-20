@@ -45,6 +45,7 @@ public:
     void setSurfaceMesh(const SurfaceMeshData& mesh);
     void setSurfaceMesh(SurfaceMeshData&& mesh);
     void setRenderOptions(const SurfaceRenderOptions& options);
+    void setScreenReflected(bool enabled);
 
     [[nodiscard]] bool hasData() const noexcept;
     [[nodiscard]] vtkActor* actor() const noexcept;

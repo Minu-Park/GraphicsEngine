@@ -71,6 +71,7 @@ public:
     void setPointCloudRenderOptions(const PointCloudRenderOptions& options);
     [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept;
     void setInitialViewHint(std::optional<InitialView3D> view);
+    void setSurfaceScreenTransform(double rotation, bool reflected);
     [[nodiscard]] QImage captureImage() const;
     void clearData();
     void resetView();

@@ -11,6 +11,7 @@
 #include <vtkActor.h>
 #include <vtkActor2D.h>
 #include <vtkPolyData.h>
+#include <vtkPointPicker.h>
 
 #include "graphics/vtk/VtkViewWidget.h"
 #include "engine/GraphicsImage.h"
@@ -428,6 +429,49 @@ private slots:
         const auto restoredSample = static_cast<std::size_t>(pickY) * kWaveWidth + pickX;
         QVERIFY(std::abs(widget.m_pickMarkerPosition[0] - restored.physicalXAt(restoredSample, pickX)) < 1.0e-6);
         QVERIFY(std::abs(widget.m_pickMarkerPosition[1] - restored.physicalYAt(restoredSample, pickY)) < 1.0e-6);
+    }
+
+    void screenYDownPreservesSurfaceCoordinatesAndPicking()
+    {
+        VtkViewWidget widget;
+        widget.m_renderWindow->SetSize(640, 480);
+        RangeFrame frame;
+        frame.width = 2;
+        frame.height = 2;
+        frame.zValues = {0.0F, 0.0F, 0.0F, 0.25F};
+        widget.setSurfaceScreenTransform(0.0, true);
+        widget.setRangeFrame(frame);
+
+        auto* renderer = widget.m_renderer.GetPointer();
+        auto* camera = renderer->GetActiveCamera();
+        const auto project = [&](vtkIdType id) {
+            double point[3];
+            widget.currentPolyData()->GetPoint(id, point);
+            renderer->SetWorldPoint(point[0], point[1], point[2], 1.0);
+            renderer->WorldToDisplay();
+            const auto* result = renderer->GetDisplayPoint();
+            return std::array{result[0], result[1]};
+        };
+
+        QVERIFY(camera->GetPosition()[2] > camera->GetFocalPoint()[2]);
+        const auto top = project(0);
+        const auto bottom = project(3);
+        QVERIFY(top[0] < bottom[0]);
+        QVERIFY(top[1] > bottom[1]); // VTK display Y is measured from the bottom.
+
+        vtkNew<vtkPointPicker> picker;
+        QVERIFY(picker->Pick(bottom[0], bottom[1], 0.0, renderer));
+        QCOMPARE(picker->GetPointId(), vtkIdType{3});
+        const double expected[] = {1.0, 1.0, 0.25};
+        verifyVector(picker->GetPickPosition(), expected, 3);
+
+        widget.rotateCamera(35.0, 12.0);
+        widget.resetCamera();
+        QVERIFY(camera->GetPosition()[2] > camera->GetFocalPoint()[2]);
+        QVERIFY(project(0)[1] > project(3)[1]);
+
+        widget.setSurfaceScreenTransform(0.0, false);
+        QVERIFY(project(0)[1] < project(3)[1]);
     }
 
     // GE-46: a Surface3D <-> PointCloud3D switch keeps an orthographic hint.

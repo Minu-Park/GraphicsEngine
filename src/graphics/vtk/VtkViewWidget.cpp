@@ -21,6 +21,7 @@
 #include <vtkFloatArray.h>
 #include <vtkGenericOpenGLRenderWindow.h>
 #include <vtkLookupTable.h>
+#include <vtkNew.h>
 #include <vtkObject.h>
 #include <vtkPolyDataMapper2D.h>
 #include <vtkPointData.h>
@@ -30,6 +31,7 @@
 #include <vtkProperty.h>
 #include <vtkProperty2D.h>
 #include <vtkRenderer.h>
+#include <vtkTransform.h>
 #include <vtkUnsignedCharArray.h>
 
 #include <algorithm>
@@ -290,6 +292,7 @@ void VtkViewWidget::clearData()
     syncPickList();
     m_initialCamera = {};
     m_initialViewHint.reset();
+    setSurfaceScreenTransform(0.0, false);
     m_pointCloudSource.reset();
     m_pointCloudRowStarts.clear();
     clearPickInfo();
@@ -587,6 +590,28 @@ void VtkViewWidget::setInitialViewHint(std::optional<InitialView3D> view)
 
     m_initialViewHint = std::move(view);
     m_initialCamera = {};
+}
+
+void VtkViewWidget::setSurfaceScreenTransform(const double rotation, const bool reflected)
+{
+    if (m_surfaceScreenRotation == rotation && m_surfaceScreenReflected == reflected) return;
+    m_surfaceScreenRotation = rotation;
+    m_surfaceScreenReflected = reflected;
+
+    auto* camera = m_renderer->GetActiveCamera();
+    if (rotation != 0.0 || reflected)
+    {
+        vtkNew<vtkTransform> transform;
+        transform->Scale(1.0, reflected ? -1.0 : 1.0, 1.0);
+        transform->RotateZ(rotation);
+        camera->SetUserTransform(transform);
+    }
+    else
+    {
+        camera->SetUserTransform(nullptr);
+    }
+    m_surfacePath.setScreenReflected(reflected);
+    scheduleRender();
 }
 
 void VtkViewWidget::finishGeometryUpdate(const bool firstContent)

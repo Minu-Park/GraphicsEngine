@@ -807,6 +807,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             VTK::CommonCore
             VTK::CommonDataModel
             VTK::RenderingCore
+            VTK::RenderingOpenGL2
     )
     add_test(
         NAME GraphicsEngineSurfaceRenderPathTests

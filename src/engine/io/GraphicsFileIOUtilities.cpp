@@ -13,6 +13,7 @@ GraphicsFrameMetadata metadataForPath(const QString& path)
     metadata.sourceName = info.absoluteFilePath().toUtf8().toStdString();
     metadata.cohortId = metadata.sourceName;
     metadata.frameId = info.baseName().toUtf8().toStdString();
+    metadata.loadedFromFile = true;
     return metadata;
 }
 

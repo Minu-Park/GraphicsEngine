@@ -234,6 +234,11 @@ void VtkViewBackend::setInitialViewHint(std::optional<InitialView3D> view)
     m_widget->setInitialViewHint(std::move(view));
 }
 
+void VtkViewBackend::setSurfaceScreenTransform(const double rotation, const bool reflected)
+{
+    m_widget->setSurfaceScreenTransform(rotation, reflected);
+}
+
 QImage VtkViewBackend::captureImage() const
 {
     return m_widget->captureImage();

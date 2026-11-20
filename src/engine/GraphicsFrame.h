@@ -63,6 +63,8 @@ struct GraphicsFrameMetadata
     std::string cohortId;
     std::string frameId;
     std::uint64_t frameIndex = 0;
+    // Runtime provenance set by file loaders. The scene codec preserves source metadata independently.
+    bool loadedFromFile = false;
 };
 
 /** Stable, sensor-neutral identity and relationship metadata for one frame resource. */

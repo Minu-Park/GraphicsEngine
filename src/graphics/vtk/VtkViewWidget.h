@@ -142,6 +142,7 @@ public:
     void zoomCamera(double factor);
     void rotateCamera(double azimuthDegrees, double elevationDegrees);
     void setInitialViewHint(std::optional<InitialView3D> view);
+    void setSurfaceScreenTransform(double rotation, bool reflected);
 
     void setPointInspectionEnabled(bool enabled);
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
@@ -277,6 +278,8 @@ private:
     std::vector<std::size_t> m_pointCloudRowStarts;
     ActiveActorKind m_activeActorKind = ActiveActorKind::None;
     CameraState m_initialCamera;
+    double m_surfaceScreenRotation = 0.0;
+    bool m_surfaceScreenReflected = false;
     std::optional<InitialView3D> m_initialViewHint;
 
     QVBoxLayout* m_layout = nullptr;

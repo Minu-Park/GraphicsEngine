@@ -1641,7 +1641,9 @@ GraphicsFrameFileLoadResult loadGraphicsFrame(const QString& filePath)
     {
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed, file.errorString());
     }
-    return readGraphicsFrame(file);
+    auto result = readGraphicsFrame(file);
+    if (result.succeeded()) result.frame.metadata.loadedFromFile = true;
+    return result;
 }
 
 GraphicsFrameFileLoadResult readGraphicsFrame(QIODevice& device, std::shared_ptr<const void> storageOwner,

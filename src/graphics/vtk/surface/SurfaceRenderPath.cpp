@@ -6,7 +6,8 @@
 #include "graphics/vtk/VtkHeightScalars.h"
 #include "graphics/vtk/VtkCellStorage.h"
 
-#include <vtkActor.h>
+#include <vtkObjectFactory.h>
+#include <vtkOpenGLActor.h>
 #include <vtkCellArray.h>
 #include <vtkDataArray.h>
 #include <vtkFloatArray.h>
@@ -26,12 +27,45 @@
 #include <new>
 #include <stdexcept>
 #include <QDebug>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+#include <QScopeGuard>
 #include <utility>
 #include <type_traits>
 
 namespace
 {
 constexpr std::array<double, 3> kNeutralColor{0.82, 0.82, 0.86};
+
+class SurfaceActor final : public vtkOpenGLActor
+{
+public:
+    static SurfaceActor* New();
+    vtkTypeMacro(SurfaceActor, vtkOpenGLActor);
+
+    bool screenReflected = false;
+
+    void Render(vtkRenderer* renderer, vtkMapper* mapper) override
+    {
+        auto* context = QOpenGLContext::currentContext();
+        if (!screenReflected || !context)
+        {
+            Superclass::Render(renderer, mapper);
+            return;
+        }
+
+        // Reflecting the projection reverses window-space winding. Preserve
+        // the mesh's original front faces for both shading and backface culling.
+        auto* gl = context->functions();
+        GLint frontFace = GL_CCW;
+        gl->glGetIntegerv(GL_FRONT_FACE, &frontFace);
+        gl->glFrontFace(frontFace == GL_CCW ? GL_CW : GL_CCW);
+        const auto restore = qScopeGuard([=] { gl->glFrontFace(frontFace); });
+        Superclass::Render(renderer, mapper);
+    }
+};
+
+vtkStandardNewMacro(SurfaceActor);
 
 }
 
@@ -43,7 +77,7 @@ SurfaceRenderPath::SurfaceRenderPath()
     , m_mappingScalars(vtkSmartPointer<vtkFloatArray>::New())
     , m_colors(vtkSmartPointer<vtkUnsignedCharArray>::New())
     , m_mapper(vtkSmartPointer<vtkPolyDataMapper>::New())
-    , m_actor(vtkSmartPointer<vtkActor>::New())
+    , m_actor(vtkSmartPointer<SurfaceActor>::New())
     , m_lookupTable(vtkSmartPointer<vtkLookupTable>::New())
 {
     m_points->SetDataTypeToFloat();
@@ -74,6 +108,11 @@ void SurfaceRenderPath::clear()
     resetOwnedData();
     m_data->Initialize();
     resetScalarRangeState();
+}
+
+void SurfaceRenderPath::setScreenReflected(const bool enabled)
+{
+    static_cast<SurfaceActor*>(m_actor.GetPointer())->screenReflected = enabled;
 }
 
 void SurfaceRenderPath::setRenderOptions(const SurfaceRenderOptions& options)
