@@ -144,6 +144,8 @@ public:
     void zoomCamera(double factor);
     void rotateCamera(double azimuthDegrees, double elevationDegrees);
     void setInitialViewHint(std::optional<InitialView3D> view);
+    /** Camera basis established for the current content, unaffected by user rotation. */
+    [[nodiscard]] std::optional<InitialView3D> establishedView() const;
     /**
      * @brief Aligns the displayed image to its 2D source grid.
      * @details Installs a camera projection transform, which affects only the

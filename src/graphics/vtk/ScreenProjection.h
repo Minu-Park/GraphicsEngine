@@ -208,7 +208,7 @@ struct CameraBasis
         for (const std::size_t column : {std::size_t{0}, width - 1})
         {
             double rowX = 0.0, rowY = 0.0;
-            if (!rowDirection(column, rowX, rowY)) break;
+            if (!rowDirection(column, rowX, rowY)) continue;
             const double cross = columnX * rowY - columnY * rowX;
             if (cross == 0.0 || !std::isfinite(cross)) continue;
             // A screen rotation of -atan2(column) brings the column direction to
@@ -217,12 +217,13 @@ struct CameraBasis
             return {-degrees(columnX, columnY), cross > 0.0};
         }
         // One-row grid: orientation is fully determined by the column edge.
-        return {-degrees(columnX, columnY), false};
+        if (height == 1) return {-degrees(columnX, columnY), false};
     }
 
     // One-column grid: rows must land on the screen-down axis.
     for (const std::size_t column : {std::size_t{0}, width - 1})
     {
+        if (width != 1) break;
         double rowX = 0.0, rowY = 0.0;
         if (!rowDirection(column, rowX, rowY)) continue;
         return {90.0 - degrees(rowX, rowY), true};

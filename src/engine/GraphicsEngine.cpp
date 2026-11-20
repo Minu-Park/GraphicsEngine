@@ -3019,10 +3019,12 @@ GraphicsScreenProjection::Transform GraphicsEngine::resolveScreenProjection() co
     // (what the Camera adapters use) already sends world +Y down the screen; the
     // grid is correctly aligned by the camera alone and needs no extra flip. A
     // neutral hint such as the struct default `{0,1,0}` instead inverts both axes,
-    // which needs a 180-degree correction. Composing through the hint's own camera
-    // basis covers both, and it is per mode because the hints are per resource.
-    const std::optional<InitialView3D>& hint = m_displayMode == GraphicsDisplayMode::PointCloud3D
-        ? pointCloudHintForActiveResource() : surfaceHintForActiveResource();
+    // which needs a 180-degree correction. Once content is present, use its
+    // established camera basis: a mode's different hint does not replace that camera.
+    auto hint = m_vtkBackend->establishedView();
+    if (!hint.has_value())
+        hint = m_displayMode == GraphicsDisplayMode::PointCloud3D
+            ? pointCloudHintForActiveResource() : surfaceHintForActiveResource();
 
     // The projection belongs to the source grid, not to a display mode: the
     // derived Surface3D and derived PointCloud3D are two views of one grid.
@@ -3187,9 +3189,7 @@ void GraphicsEngine::applyVisibleBackendPayload()
     const auto surfaceSource = m_displayMode == GraphicsDisplayMode::Surface3D
         ? resolveSurfaceDisplaySource() : SurfaceDisplaySource::None;
     const bool rangeSurface = surfaceSource == SurfaceDisplaySource::RangeFrame;
-    // Both 3D views of one source grid share one screen orientation, so a
-    // Surface3D <-> PointCloud3D switch cannot flip the image. The projection is
-    // resolved without looking at the display mode.
+    // Resolve against the established camera before replacing the displayed payload.
     m_vtkBackend->setScreenProjection(resolveScreenProjection());
     const bool rangeCloud = m_displayMode == GraphicsDisplayMode::PointCloud3D
         && !m_pointCloudData && currentFrameView().canDerivePointCloud();

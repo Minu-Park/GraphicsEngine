@@ -752,8 +752,8 @@ private:
     [[nodiscard]] SurfaceDisplaySource resolveSurfaceDisplaySource() const noexcept;
     /**
      * @brief Resolves the screen projection shared by Surface3D and PointCloud3D.
-     * @details Resolves the file grid against the active resource's camera hint,
-     *          so each 3D mode follows the grid in its own camera basis.
+     * @details Resolves the file grid against the established camera basis, or
+     *          the active resource's hint before a camera has been established.
      */
     [[nodiscard]] GraphicsScreenProjection::Transform resolveScreenProjection() const;
     /**

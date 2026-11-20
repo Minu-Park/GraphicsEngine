@@ -557,7 +557,6 @@ void VtkViewWidget::resetCamera()
     camera->SetUseHorizontalViewAngle(m_initialCamera.useHorizontalViewAngle);
     // Restore orientation, then fit the current bounds instead of the first frame's extent.
     m_renderer->ResetCamera();
-    applyInitialViewHint();
     m_renderer->ResetCameraClippingRange();
     scheduleRender();
 }
@@ -601,7 +600,17 @@ void VtkViewWidget::setInitialViewHint(std::optional<InitialView3D> view)
     }
 
     m_initialViewHint = std::move(view);
-    m_initialCamera = {};
+    if (!hasRenderableContent()) m_initialCamera = {};
+}
+
+std::optional<InitialView3D> VtkViewWidget::establishedView() const
+{
+    if (!m_initialCamera.valid || !hasRenderableContent()) return std::nullopt;
+    InitialView3D view;
+    for (std::size_t i = 0; i < 3; ++i)
+        view.lookDirection[i] = m_initialCamera.focalPoint[i] - m_initialCamera.position[i];
+    view.viewUp = m_initialCamera.viewUp;
+    return view;
 }
 
 void VtkViewWidget::setScreenProjection(const GraphicsScreenProjection::Transform& transform)

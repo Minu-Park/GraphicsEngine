@@ -72,6 +72,7 @@ public:
     void setPointCloudRenderOptions(const PointCloudRenderOptions& options);
     [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept;
     void setInitialViewHint(std::optional<InitialView3D> view);
+    [[nodiscard]] std::optional<InitialView3D> establishedView() const;
     /** @brief Applies the screen projection shared by both 3D views of one source grid. */
     void setScreenProjection(const GraphicsScreenProjection::Transform& transform);
     [[nodiscard]] const GraphicsScreenProjection::Transform& screenProjection() const noexcept;

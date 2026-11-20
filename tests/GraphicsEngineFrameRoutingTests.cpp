@@ -1365,6 +1365,27 @@ private slots:
         QCOMPARE(transform.reflected, expectedReflected);
     }
 
+    void sourceGridTransformTriesOppositeEdges()
+    {
+        RangeFrame range;
+        range.width = 2;
+        range.height = 2;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+        range.zValues = {0, 0, 0, 0};
+        range.xValues = {0, 1, 0, 1};
+        range.yValues = {0, 0, 0, 1};
+        auto projection = GraphicsScreenProjection::sourceGridTransform(range);
+        QCOMPARE(projection.rotationDegrees, 0.0);
+        QVERIFY(projection.reflected);
+
+        // The top column edge is degenerate; the bottom edge is usable.
+        range.xValues = {0, 0, 0, 1};
+        range.yValues = {0, 0, 1, 1};
+        projection = GraphicsScreenProjection::sourceGridTransform(range);
+        QCOMPARE(projection.rotationDegrees, 0.0);
+        QVERIFY(projection.reflected);
+    }
+
     void fileSurfacesFollowTheirTwoDimensionalGrid()
     {
         QTemporaryDir directory;
@@ -1757,35 +1778,14 @@ private slots:
                      .arg(origin[1]).arg(row[1])));
     }
 
-    /**
-     * Hints are per resource and installed per mode, so a frame hinted only on one
-     * resource must still show a correctly oriented grid in the other view. Keying
-     * the gate on the union of both hints left that view unprojected.
-     */
-    void perModeHintSelectsTheHintOfTheViewBeingPresented()
+    void modeSwitchKeepsEstablishedCameraAndDisplayedAxes()
     {
-        // Hints are per resource, so the two 3D views must be allowed to resolve
-        // different hints. Giving the surface the adapter hint (rows already flipped by
-        // viewUp) and the cloud a neutral one must therefore yield different
-        // projections per mode. Resolving the hint as a union of both resources makes
-        // both views use the same hint, which this comparison catches.
         InitialView3D adapterHint;
         adapterHint.lookDirection = {0.0, 0.0, 1.0};
         adapterHint.viewUp = {0.0, -1.0, 0.0};
         InitialView3D neutralHint;
         neutralHint.lookDirection = {0.0, 0.0, 1.0};
         neutralHint.viewUp = {0.0, 1.0, 0.0};
-
-        const auto projectionFor = [](const InitialView3D& hint) {
-            const auto basis = GraphicsScreenProjection::cameraBasis(hint.lookDirection, hint.viewUp);
-            return GraphicsScreenProjection::gridTransformThroughCamera(
-                {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, basis);
-        };
-        const auto adapterProjection = projectionFor(adapterHint);
-        const auto neutralProjection = projectionFor(neutralHint);
-        // The two hints must disagree, or this test cannot tell the modes apart.
-        QVERIFY(adapterProjection.reflected != neutralProjection.reflected
-                || std::abs(adapterProjection.rotationDegrees - neutralProjection.rotationDegrees) > 1.0);
 
         RangeFrame range;
         range.width = 2;
@@ -1816,26 +1816,54 @@ private slots:
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY(!engine.derivedBuildInFlight());
         QTRY_VERIFY(view->currentPolyData());
-        const auto surfaceProjection = view->screenProjection();
+        const auto before = view->cameraState();
+        QVERIFY(before.has_value());
+        auto* window = view->findChild<QVTKOpenGLNativeWidget*>()->renderWindow();
+        window->SetSize(640, 480);
+        window->InvokeEvent(vtkCommand::StartEvent);
+        auto* renderer = window->GetRenderers()->GetFirstRenderer();
+        const auto project = [renderer](double x, double y) {
+            renderer->SetWorldPoint(x, y, 0.0, 1.0);
+            renderer->WorldToDisplay();
+            const auto* p = renderer->GetDisplayPoint();
+            return std::array<double, 2>{p[0], p[1]};
+        };
+        const auto origin = project(0, 0);
+        const auto column = project(1, 0);
+        const auto row = project(0, 1);
+        QVERIFY(column[0] > origin[0]);
+        QVERIFY(row[1] < origin[1]);
 
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
         QTRY_VERIFY(!engine.derivedBuildInFlight());
         QTRY_VERIFY(view->currentPolyData());
-        const auto cloudProjection = view->screenProjection();
-
-        // The surface must follow the range hint it is paired with.
-        QCOMPARE(surfaceProjection.reflected, adapterProjection.reflected);
-        QCOMPARE(surfaceProjection.rotationDegrees, adapterProjection.rotationDegrees);
-
-        // The cloud must resolve its own hint, not inherit the surface's.
-        QCOMPARE(cloudProjection.reflected, neutralProjection.reflected);
-        QCOMPARE(cloudProjection.rotationDegrees, neutralProjection.rotationDegrees);
-        QVERIFY2(cloudProjection.reflected != surfaceProjection.reflected
-                 || std::abs(cloudProjection.rotationDegrees - surfaceProjection.rotationDegrees) > 1.0,
-                 qPrintable(QStringLiteral("both views resolved the same projection (%1/%2): the hint "
-                                           "was not selected per mode")
-                     .arg(cloudProjection.rotationDegrees).arg(cloudProjection.reflected)));
+        const auto after = view->cameraState();
+        QVERIFY(after.has_value());
+        QCOMPARE(after->position, before->position);
+        QCOMPARE(after->viewUp, before->viewUp);
+        const auto cloudOrigin = project(0, 0);
+        const auto cloudColumn = project(1, 0);
+        const auto cloudRow = project(0, 1);
+        QVERIFY(cloudColumn[0] > cloudOrigin[0]);
+        QVERIFY(cloudRow[1] < cloudOrigin[1]);
+        view->resetCamera();
+        const auto resetOrigin = project(0, 0);
+        QVERIFY(project(1, 0)[0] > resetOrigin[0]);
+        QVERIFY(project(0, 1)[1] < resetOrigin[1]);
+        view->rotateCamera(20.0, 10.0);
+        const auto rotated = view->cameraState();
+        QVERIFY(rotated.has_value());
+        const auto rotatedOrigin = project(0, 0);
+        const auto rotatedColumn = project(1, 0);
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY(view->currentPolyData());
+        const auto switched = view->cameraState();
+        QVERIFY(switched.has_value());
+        QCOMPARE(switched->position, rotated->position);
+        QCOMPARE(switched->viewUp, rotated->viewUp);
+        QCOMPARE(project(0, 0), rotatedOrigin);
+        QCOMPARE(project(1, 0), rotatedColumn);
     }
 
     void hintedExplicitGridUsesAvailableEdges()

@@ -234,6 +234,11 @@ void VtkViewBackend::setInitialViewHint(std::optional<InitialView3D> view)
     m_widget->setInitialViewHint(std::move(view));
 }
 
+std::optional<InitialView3D> VtkViewBackend::establishedView() const
+{
+    return m_widget->establishedView();
+}
+
 void VtkViewBackend::setScreenProjection(const GraphicsScreenProjection::Transform& transform)
 {
     m_widget->setScreenProjection(transform);
