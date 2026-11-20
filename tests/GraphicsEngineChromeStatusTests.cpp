@@ -174,6 +174,8 @@ private slots:
                               QStringLiteral("100%"),
                               QStringLiteral("60 fps"));
         window.show();
+        // Do not fix the bar width: a resize-driven relayout happens to
+        // recompute the label's hint and would hide the width latch.
         QApplication::processEvents();
         QLabel* label = summaryLabel(chrome);
         QVERIFY(label != nullptr);
@@ -200,7 +202,10 @@ private slots:
         QVERIFY2(label->width() >= label->sizeHint().width() - 2,
                  "the short summary is not clipped");
         QCOMPARE(statusWidget(chrome, "EngineStatusViewButton")->isVisible(), viewBefore);
-        QCOMPARE(statusWidget(chrome, "EngineStatusPointer")->isVisible(), pointerBefore);
+        // Telemetry visibility follows the available width: freeing space may
+        // bring the pointer back, but never hides a chip that was shown.
+        QVERIFY2(!pointerBefore || statusWidget(chrome, "EngineStatusPointer")->isVisible(),
+                 "freeing summary width never hides the pointer readout");
 
         chrome.setStatusTexts(QStringLiteral("Image"),
                               QStringLiteral("RGB"),
