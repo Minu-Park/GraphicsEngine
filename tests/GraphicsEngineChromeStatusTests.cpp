@@ -178,6 +178,14 @@ private slots:
         QCOMPARE(frame.viewSplitter->widget(0), frame.backendHost);
         QCOMPARE(frame.viewSplitter->widget(1), analysis);
         QVERIFY(!frame.viewSplitter->isCollapsible(1));
+        // The view keeps extra space and cannot collapse; optional panes stay at their size.
+        // QSplitter::setStretchFactor stores the stretch in each pane's size policy.
+        QCOMPARE(frame.contentSplitter->widget(0)->sizePolicy().horizontalStretch(), 1);
+        QCOMPARE(frame.contentSplitter->widget(1)->sizePolicy().horizontalStretch(), 0);
+        QVERIFY(!frame.contentSplitter->isCollapsible(0));
+        QCOMPARE(frame.viewSplitter->widget(0)->sizePolicy().verticalStretch(), 1);
+        QCOMPARE(frame.viewSplitter->widget(1)->sizePolicy().verticalStretch(), 0);
+        QVERIFY(!frame.viewSplitter->isCollapsible(0));
         QCOMPARE(frame.backendHost->layout(), frame.backendStack);
         // Metrics belong to the theme: the frame declares intent only.
         QCOMPARE(frame.rootLayout->property("layoutRole").toString(), QStringLiteral("flush"));
