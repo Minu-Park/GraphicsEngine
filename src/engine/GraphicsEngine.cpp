@@ -3005,12 +3005,12 @@ GraphicsEngine::SurfaceDisplaySource GraphicsEngine::resolveSurfaceDisplaySource
 
 GraphicsScreenProjection::Transform GraphicsEngine::resolveScreenProjection() const
 {
-    // A producer hint owns the view it supplies, so it keeps priority over a
-    // grid-derived orientation.
-    if (m_surfaceInitialView.has_value() || m_pointCloudInitialView.has_value())
-    {
-        return {};
-    }
+    // A producer `InitialView3D` is a camera hint: it says where to look from, not
+    // how the image maps to the source grid's rows and columns. The Camera adapters
+    // set one and the GFD codec preserves it, so suppressing the projection here
+    // would reload a saved device session with its 2D view unaligned. The hint and
+    // the projection are independent: applyInitialViewHint owns the camera, this
+    // owns only the screen transform.
 
     // Only file inputs align to their 2D source grid. A live device frame owns
     // its own presentation, and reading a frame from an arbitrary device does

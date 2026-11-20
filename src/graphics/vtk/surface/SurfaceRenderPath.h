@@ -48,6 +48,12 @@ public:
     void setScreenReflected(bool enabled);
     /** @brief Reports whether the reflected front-face swap is armed. */
     [[nodiscard]] bool screenReflected() const noexcept;
+    /**
+     * @brief Counts renders that actually swapped GL front-face winding.
+     * @details Only a native render can increment this; it exists so a native test
+     *          can prove the swap ran rather than merely being armed.
+     */
+    [[nodiscard]] static int windingSwapCount() noexcept;
 
     [[nodiscard]] bool hasData() const noexcept;
     [[nodiscard]] vtkActor* actor() const noexcept;

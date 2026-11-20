@@ -1670,6 +1670,60 @@ private slots:
         QVERIFY(std::abs(expected.rotationDegrees) > 1.0);
     }
 
+    /**
+     * A producer `InitialView3D` is a camera hint, not a screen projection: it says
+     * where to look from, not how the image maps to the source grid. The Camera
+     * adapters set one (`viewUp = {0,-1,0}`) and the GFD codec preserves it, so if
+     * the hint suppressed the grid projection a saved device session would reload
+     * unaligned against its 2D view.
+     */
+    void producerCameraHintKeepsTheGridProjection()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        // Only the GFD container encodes a resource hint; VTI and VTS carry grid
+        // data alone, so a hint cannot reach those formats.
+        const QString gfd = directory.filePath(QStringLiteral("hinted.gfd"));
+
+        InitialView3D hint;
+        hint.lookDirection = {0.0, 0.0, 1.0};
+        hint.viewUp = {0.0, -1.0, 0.0};
+
+        RangeFrame range;
+        range.width = 2;
+        range.height = 2;
+        range.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+        GraphicsFrame frame;
+        frame.addRange("range", range, "Range");
+        frame.ranges.back().initialView = hint;
+        QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, gfd).success);
+
+        for (const QString& path : {gfd})
+        {
+            GraphicsEngine engine;
+            engine.loadFile(path);
+            QTRY_VERIFY(engine.currentFrame().isValid());
+            // The hint really did survive the load, or this proves nothing.
+            QVERIFY2(engine.currentFrame().ranges.front().initialView.has_value(), qPrintable(path));
+
+            engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+            QTRY_VERIFY(!engine.derivedBuildInFlight());
+            auto* view = engine.findChild<VtkViewWidget*>();
+            QVERIFY(view);
+            QTRY_VERIFY(view->currentPolyData());
+
+            const auto& loaded = engine.currentFrame().ranges.front().payload;
+            const auto expected = GraphicsScreenProjection::sourceGridTransform(loaded);
+            QVERIFY2(view->screenProjection().reflected == expected.reflected
+                     && std::abs(view->screenProjection().rotationDegrees
+                                 - expected.rotationDegrees) < 1.0e-9,
+                     qPrintable(QStringLiteral("%1: rotation=%2 reflected=%3, expected %4/%5")
+                         .arg(path).arg(view->screenProjection().rotationDegrees)
+                         .arg(view->screenProjection().reflected)
+                         .arg(expected.rotationDegrees).arg(expected.reflected)));
+        }
+    }
+
     void interactiveLoadOffersProjectionOnlyForUnorganizedGeometry()
     {
         QTemporaryDir directory;

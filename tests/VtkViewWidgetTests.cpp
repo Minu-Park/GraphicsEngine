@@ -15,6 +15,7 @@
 #include <vtkRenderWindowInteractor.h>
 
 #include "graphics/vtk/ScreenProjectedInteractorStyle.h"
+#include "graphics/vtk/surface/SurfaceRenderPath.h"
 #include "graphics/vtk/VtkViewWidget.h"
 #include "engine/GraphicsImage.h"
 
@@ -1051,6 +1052,38 @@ private slots:
 
         QVERIFY2(std::abs(orthogonality() - 90.0) < 1.0e-6,
                  qPrintable(QStringLiteral("orthogonality after re-apply = %1").arg(orthogonality())));
+    }
+
+    /**
+     * The reflected front-face swap is only observable in a real GL render. Without
+     * it a mirrored mesh shades back faces as front faces, so this asserts the swap
+     * actually ran rather than that the flag was armed.
+     */
+    void reflectedRenderSwapsFrontFaceWinding()
+    {
+        if (QGuiApplication::platformName() == "offscreen") QSKIP("Requires a native OpenGL window.");
+        VtkViewWidget widget;
+        widget.resize(320, 240);
+        widget.setScreenProjection({0.0, true});
+        widget.setRangeFrame(makeWaveFrame(0));
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QTest::qWait(50);
+        int major = 0, minor = 0;
+        widget.m_renderWindow->GetOpenGLVersion(major, minor);
+        if (major < 3 || (major == 3 && minor < 2)) QSKIP("Native VTK requires OpenGL 3.2 or later.");
+
+        const int before = SurfaceRenderPath::windingSwapCount();
+        // An actual render with the projection armed must swap the winding.
+        widget.m_renderWindow->Render();
+        QTRY_VERIFY_WITH_TIMEOUT(SurfaceRenderPath::windingSwapCount() > before, 5000);
+
+        // Unreflected renders must not swap it.
+        const int armed = SurfaceRenderPath::windingSwapCount();
+        widget.setScreenProjection({});
+        widget.m_renderWindow->Render();
+        QTest::qWait(50);
+        QCOMPARE(SurfaceRenderPath::windingSwapCount(), armed);
     }
 
     /** Surface and PointCloud views of one grid must not flip between modes. */

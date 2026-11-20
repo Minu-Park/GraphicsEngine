@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <new>
@@ -44,6 +45,18 @@ public:
     vtkTypeMacro(SurfaceActor, vtkOpenGLActor);
 
     bool screenReflected = false;
+
+    /**
+     * @brief Counts renders that actually swapped the GL front-face winding.
+     * @details Reading the `screenReflected` flag proves the intent was armed, not
+     *          that a swap happened; the swap needs a live GL context, so a native
+     *          render is the only way to observe it. Exposed for that test.
+     */
+    static std::atomic<int>& windingSwapCount() noexcept
+    {
+        static std::atomic<int> count{0};
+        return count;
+    }
 
     void Render(vtkRenderer* renderer, vtkMapper* mapper) override
     {
@@ -75,6 +88,7 @@ public:
         GLint frontFace = GL_CCW;
         gl->glGetIntegerv(GL_FRONT_FACE, &frontFace);
         gl->glFrontFace(frontFace == GL_CCW ? GL_CW : GL_CCW);
+        windingSwapCount().fetch_add(1, std::memory_order_relaxed);
         const auto restore = qScopeGuard([=] { gl->glFrontFace(frontFace); });
         Superclass::Render(renderer, mapper);
     }
@@ -133,6 +147,11 @@ void SurfaceRenderPath::setScreenReflected(const bool enabled)
 bool SurfaceRenderPath::screenReflected() const noexcept
 {
     return static_cast<SurfaceActor*>(m_actor.GetPointer())->screenReflected;
+}
+
+int SurfaceRenderPath::windingSwapCount() noexcept
+{
+    return SurfaceActor::windingSwapCount().load(std::memory_order_relaxed);
 }
 
 void SurfaceRenderPath::setRenderOptions(const SurfaceRenderOptions& options)
