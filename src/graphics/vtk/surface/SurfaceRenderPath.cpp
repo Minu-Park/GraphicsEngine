@@ -48,8 +48,18 @@ public:
     void Render(vtkRenderer* renderer, vtkMapper* mapper) override
     {
         auto* context = QOpenGLContext::currentContext();
-        if (!screenReflected || !context)
+        if (!screenReflected)
         {
+            Superclass::Render(renderer, mapper);
+            return;
+        }
+        if (context == nullptr)
+        {
+            // Reachable only outside a real GL paint, where nothing is rasterized
+            // anyway. Say so instead of silently rendering a reflected mesh with
+            // reversed front faces if a caller ever reaches it with a live context
+            // it did not register.
+            qWarning("SurfaceActor skipped the reflected front-face swap: no current OpenGL context.");
             Superclass::Render(renderer, mapper);
             return;
         }

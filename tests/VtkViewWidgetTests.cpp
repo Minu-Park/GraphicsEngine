@@ -530,6 +530,7 @@ private slots:
                     cloud.xyz.insert(cloud.xyz.end(), {x, y, z});
             }
         }
+        const PointCloudData cloudCopy = cloud;
         widget.setPointCloud(std::move(cloud));
 
         auto* renderer = widget.m_renderer.GetPointer();
@@ -557,20 +558,87 @@ private slots:
         interactor->InvokeEvent(vtkCommand::MouseMoveEvent, nullptr);
         interactor->InvokeEvent(vtkCommand::LeftButtonReleaseEvent, nullptr);
 
-        // The near face must travel with the pointer. The far face and the side
-        // faces may move less or sideways, so require the near-plane corners to
-        // follow; this is what a user sees as grabbed.
+        // The near face must travel with the pointer, and it must do so exactly as
+        // it would in an unprojected view: the projection may rotate or mirror the
+        // gesture but must not add shear. An absolute angle bound would be wrong
+        // here, because trackball orbit moves corners along arcs (about 13 degrees
+        // off the drag even with no projection), so the plain deviation is the
+        // reference this view has to match.
+        const auto worstDeviation = [](const std::array<std::array<double, 2>, 8>& start,
+                                       const std::array<std::array<double, 2>, 8>& end,
+                                       const std::array<double, 2>& drag)
+        {
+            double worst = 0.0;
+            for (std::size_t index = 0; index < 4; ++index)
+            {
+                const double movedX = end[index][0] - start[index][0];
+                const double movedY = end[index][1] - start[index][1];
+                const double movedLength = std::hypot(movedX, movedY);
+                const double dragLength = std::hypot(drag[0], drag[1]);
+                Q_ASSERT(movedLength > 1.0e-9);
+                const double cosine = std::clamp((movedX * drag[0] + movedY * drag[1])
+                                                / (movedLength * dragLength), -1.0, 1.0);
+                worst = std::max(worst, std::acos(cosine) * 180.0 / 3.14159265358979323846);
+            }
+            return worst;
+        };
         int following = 0;
-        for (std::size_t index = 0; index < 4; ++index) // ids 0-3 are the near plane (z = +0.6)
+        for (std::size_t index = 0; index < 4; ++index)
         {
             const auto after = project(probes[index]);
-            const double movedX = after[0] - before[index][0];
-            const double movedY = after[1] - before[index][1];
-            if (movedX * dx + movedY * dy > 0.0) ++following;
+            if ((after[0] - before[index][0]) * dx + (after[1] - before[index][1]) * dy > 0.0)
+                ++following;
         }
         QVERIFY2(following == 4,
                  qPrintable(QStringLiteral("rotation=%1 reflected=%2 drag=(%3,%4) near-face corners following=%5/4")
                      .arg(rotation).arg(reflected).arg(dx).arg(dy).arg(following)));
+
+        std::array<std::array<double, 2>, 8> after{};
+        for (std::size_t index = 0; index < probes.size(); ++index)
+            after[index] = project(probes[index]);
+        const auto untransformedDrag = GraphicsScreenProjection::displayedDeltaToUntransformed(
+            {rotation, reflected}, dx, dy);
+        const double applied = worstDeviation(before, after, {dx, dy});
+
+        // Reference: the same gesture with no projection at all. The style feeds
+        // the untransformed delta to the camera, and the projection is a
+        // rotation plus reflection, which preserves angles in pixel space, so the
+        // reference deviation must be measured for that untransformed drag.
+        std::array<std::array<double, 2>, 8> plainBefore{};
+        std::array<std::array<double, 2>, 8> plainAfter{};
+        {
+            VtkViewWidget plain;
+            plain.m_renderWindow->SetSize(width, height);
+            plain.setScreenProjection({});
+            plain.setPointCloud(PointCloudData{cloudCopy});
+            auto* plainRenderer = plain.m_renderer.GetPointer();
+            vtkPolyData* plainData = plain.currentPolyData();
+            const auto projectPlain = [&](const vtkIdType id) {
+                double point[3]{};
+                plainData->GetPoint(id, point);
+                plainRenderer->SetWorldPoint(point[0], point[1], point[2], 1.0);
+                plainRenderer->WorldToDisplay();
+                const double* display = plainRenderer->GetDisplayPoint();
+                return std::array<double, 2>{display[0], display[1]};
+            };
+            for (std::size_t index = 0; index < probes.size(); ++index)
+                plainBefore[index] = projectPlain(probes[index]);
+            auto* plainInteractor = plain.m_renderWindow->GetInteractor();
+            plainInteractor->SetEventInformation(width / 2, height / 2);
+            plainInteractor->InvokeEvent(vtkCommand::LeftButtonPressEvent, nullptr);
+            plainInteractor->SetEventInformation(
+                width / 2 + static_cast<int>(std::lround(untransformedDrag.x)),
+                height / 2 + static_cast<int>(std::lround(untransformedDrag.y)));
+            plainInteractor->InvokeEvent(vtkCommand::MouseMoveEvent, nullptr);
+            plainInteractor->InvokeEvent(vtkCommand::LeftButtonReleaseEvent, nullptr);
+            for (std::size_t index = 0; index < probes.size(); ++index)
+                plainAfter[index] = projectPlain(probes[index]);
+        }
+        const double reference = worstDeviation(plainBefore, plainAfter,
+                                               {untransformedDrag.x, untransformedDrag.y});
+        QVERIFY2(std::abs(applied - reference) < 0.5,
+                 qPrintable(QStringLiteral("rotation=%1 reflected=%2 deviation=%3 reference=%4")
+                     .arg(rotation).arg(reflected).arg(applied).arg(reference)));
     }
 
     /** Spin must rotate the displayed image with the pointer under reflection. */
@@ -596,6 +664,7 @@ private slots:
             cloud.xyz.insert(cloud.xyz.end(), {float(0.5 * std::cos(angle)),
                                                float(0.5 * std::sin(angle)), 0.0F});
         }
+        const PointCloudData cloudCopy = cloud;
         widget.setPointCloud(std::move(cloud));
 
         auto* renderer = widget.m_renderer.GetPointer();
