@@ -8,6 +8,7 @@
 #include "engine/io/GraphicsSaveSnapshot.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/io/GraphicsSceneFileIO.h"
+#include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsMessageBox.h"
@@ -1442,43 +1443,56 @@ private slots:
             engine.resetView();
             verifyOrientation();
 
-            // Both 3D views of one file grid must show the same orientation, and a
-            // mode switch must neither flip the image nor replace the user's view.
-            GraphicsScreenProjection::Transform surfaceProjection;
-            bool capturedProjection = false;
+            // Both 3D views of one file grid must show the same orientation. The
+            // expected projection is derived from the loaded source data rather than
+            // captured from the view under test: capturing from the view made this
+            // check self-referential, and gating the projection call to Surface3D
+            // still passed because the previously applied transform persisted.
+            GraphicsScreenProjection::Transform expectedProjection;
+            if (!engine.currentFrame().ranges.empty())
+            {
+                expectedProjection = GraphicsScreenProjection::sourceGridTransform(
+                    engine.currentFrame().ranges.front().payload);
+            }
+            else
+            {
+                // A scalar-image surface has no grid resource of its own; its rows
+                // are image rows and must be mirrored to run downward on screen.
+                QVERIFY(!engine.currentFrame().images.empty());
+                expectedProjection = {0.0, true};
+            }
             const auto verifyParity = [&](const char* stage) {
-                // Both 3D views must carry one projection: compare with the first
-                // Surface view instead of guessing a per-format constant.
-                if (!capturedProjection)
-                {
-                    surfaceProjection = view->screenProjection();
-                    capturedProjection = true;
-                }
-                QCOMPARE(view->screenProjection().rotationDegrees, surfaceProjection.rotationDegrees);
-                QCOMPARE(view->screenProjection().reflected, surfaceProjection.reflected);
+                QCOMPARE(view->screenProjection().rotationDegrees, expectedProjection.rotationDegrees);
+                QCOMPARE(view->screenProjection().reflected, expectedProjection.reflected);
                 const auto corner = project(0.0, 0.0, 1.0);
                 const auto column = path == vts ? project(0.0, 1.0, 2.0) : project(1.0, 0.0, 2.0);
                 const auto row = path == vts ? project(-1.0, 0.0, 3.0) : project(0.0, 1.0, 3.0);
                 QVERIFY2(corner[0] < column[0] && corner[1] > row[1], stage);
             };
 
-            // Surface -> PointCloud -> Surface at the initial orientation. A direct
-            // image surface has no point-cloud projection, so it only checks itself.
+            // A direct image surface has no point-cloud projection, so it only
+            // checks itself.
             if (!engine.sceneSupportsDisplayMode(GraphicsDisplayMode::PointCloud3D))
             {
                 QVERIFY2(path == png, qPrintable(path));
                 verifyParity("image surface");
                 continue;
             }
+
+            // Enter PointCloud3D first, before any Surface3D pass has applied a
+            // transform. This is the ordering that a Surface-only gate leaves
+            // unprojected, and it is how a user who prefers PointCloud3D sees the file.
+            engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+            QTRY_VERIFY(!engine.derivedBuildInFlight());
             engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
             QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
             QTRY_VERIFY(!engine.derivedBuildInFlight());
             QTRY_VERIFY(view->currentPolyData());
-            verifyParity("initial point cloud");
+            verifyParity("point cloud entered first");
             engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
             QTRY_VERIFY(!engine.derivedBuildInFlight());
-            QTRY_VERIFY(view->currentPolyData()->GetNumberOfPolys() > 0);
-            verifyParity("initial surface again");
+            QVERIFY(view->currentPolyData()->GetNumberOfPolys() > 0);
+            verifyParity("initial surface");
 
             // After a user rotation, zoom, and Shift-pan, the camera survives a
             // round trip through both modes and Reset returns to one orientation.
@@ -1506,6 +1520,154 @@ private slots:
             QTRY_VERIFY(!engine.derivedBuildInFlight());
             verifyParity("reset point cloud");
         }
+    }
+
+    /**
+     * A user who prefers PointCloud3D must see the grid oriented on the very first
+     * 3D entry. If the projection were applied only for Surface3D the point cloud
+     * would open with the image upside down, and a test that passes through
+     * Surface3D first cannot see that because the transform persists.
+     */
+    void pointCloudFirstEntryUsesTheSourceGridProjection()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString vti = directory.filePath(QStringLiteral("range.vti"));
+        const QString vts = directory.filePath(QStringLiteral("range.vts"));
+
+        RangeFrame range;
+        range.width = 2;
+        range.height = 2;
+        range.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+        GraphicsFrame frame;
+        frame.addRange("range", range);
+        QVERIFY(GraphicsSceneFileIO::saveVti(frame, vti).success);
+
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+        range.xValues = {0.0F, 0.0F, -1.0F, -1.0F};
+        range.yValues = {0.0F, 1.0F, 0.0F, 1.0F};
+        GraphicsFrame rotated;
+        rotated.addRange("range", range);
+        QVERIFY(GraphicsSceneFileIO::saveVts(rotated, vts).success);
+
+        for (const QString& path : {vti, vts})
+        {
+            GraphicsEngine engine;
+            engine.loadFile(path);
+            QTRY_VERIFY(engine.currentFrame().isValid());
+            // No 2D mode and no Surface3D pass: point cloud is the first 3D view.
+            engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+            QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+            QTRY_VERIFY(!engine.derivedBuildInFlight());
+            auto* view = engine.findChild<VtkViewWidget*>();
+            QVERIFY(view);
+            QTRY_VERIFY(view->currentPolyData());
+
+            const auto expected = GraphicsScreenProjection::sourceGridTransform(
+                engine.currentFrame().ranges.front().payload);
+            QVERIFY2(view->screenProjection().reflected == expected.reflected
+                     && std::abs(view->screenProjection().rotationDegrees - expected.rotationDegrees) < 1.0e-9,
+                     qPrintable(QStringLiteral("%1: point cloud opened with rotation=%2 reflected=%3, expected %4/%5")
+                         .arg(path).arg(view->screenProjection().rotationDegrees)
+                         .arg(view->screenProjection().reflected)
+                         .arg(expected.rotationDegrees).arg(expected.reflected)));
+        }
+    }
+
+    /**
+     * The grid-derived projection is a file-input policy. A live device frame owns
+     * its own presentation, so it must not inherit the projection of a previously
+     * loaded file grid.
+     */
+    void liveFrameDoesNotInheritFileGridProjection()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString vti = directory.filePath(QStringLiteral("range.vti"));
+        RangeFrame range;
+        range.width = 2;
+        range.height = 2;
+        range.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+        GraphicsFrame frame;
+        frame.addRange("range", range);
+        QVERIFY(GraphicsSceneFileIO::saveVti(frame, vti).success);
+
+        GraphicsEngine engine;
+        engine.loadFile(vti);
+        QTRY_VERIFY(engine.currentFrame().isValid());
+        QVERIFY(engine.currentFrame().metadata.loadedFromFile);
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        auto* view = engine.findChild<VtkViewWidget*>();
+        QVERIFY(view);
+        QTRY_VERIFY(view->currentPolyData());
+        // The file grid is reflected, which makes the inheritance visible.
+        QCOMPARE(view->screenProjection().reflected, true);
+
+        // Replace the scene with a live frame: same grid shape, no file provenance.
+        GraphicsFrame live;
+        live.addRange("range", range);
+        live.metadata.frameId = "live-frame";
+        QVERIFY(!live.metadata.loadedFromFile);
+        engine.setFrame(std::move(live));
+        QTRY_VERIFY(!engine.derivedBuildInFlight());
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY(!engine.derivedBuildInFlight());
+
+        QCOMPARE(view->screenProjection().reflected, false);
+        QCOMPARE(view->screenProjection().rotationDegrees, 0.0);
+    }
+
+    /**
+     * A group can hold both the loader's restored grid and an explicit projected
+     * range. The restored grid must win, because its edge directions describe the
+     * source; taking the projected range would flip the orientation. A mutation that
+     * removed this preference previously left the whole suite green.
+     */
+    void pairedGridPrefersTheRestoredSourceOverAProjectedRange()
+    {
+        GraphicsFrame frame;
+        RangeFrame restored;
+        restored.width = 2;
+        restored.height = 2;
+        restored.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+        // Columns run along +Y, so this grid needs a -90 degree rotation.
+        restored.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+        restored.xValues = {0.0F, 0.0F, -1.0F, -1.0F};
+        restored.yValues = {0.0F, 1.0F, 0.0F, 1.0F};
+        frame.addRange("range", restored, "Range", GraphicsFileIO::kImportedGeometryGroup);
+
+        // A projected range in the same group with an axis-aligned grid, which would
+        // produce a different orientation if it were chosen instead.
+        RangeFrame projected;
+        projected.width = 2;
+        projected.height = 2;
+        projected.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+        frame.addRange("projected", projected, "Projected Range",
+                       GraphicsFileIO::kImportedGeometryGroup);
+
+        SurfaceMeshData mesh;
+        mesh.xyz = {0.0F, 0.0F, 1.0F, 1.0F, 0.0F, 2.0F, 0.0F, 1.0F, 3.0F, 1.0F, 1.0F, 4.0F};
+        mesh.triangles = {0U, 1U, 3U, 0U, 3U, 2U};
+        frame.addSurface("surface", std::move(mesh), "Surface", GraphicsFileIO::kImportedGeometryGroup);
+        frame.metadata.loadedFromFile = true;
+
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        auto* view = engine.findChild<VtkViewWidget*>();
+        QVERIFY(view);
+        QTRY_VERIFY(view->currentPolyData());
+
+        // Derived from the restored grid, not from the projected one.
+        const auto expected = GraphicsScreenProjection::sourceGridTransform(restored);
+        QVERIFY2(view->screenProjection().reflected == expected.reflected
+                 && std::abs(view->screenProjection().rotationDegrees - expected.rotationDegrees) < 1.0e-9,
+                 qPrintable(QStringLiteral("got %1/%2, expected %3/%4")
+                     .arg(view->screenProjection().rotationDegrees)
+                     .arg(view->screenProjection().reflected)
+                     .arg(expected.rotationDegrees).arg(expected.reflected)));
+        // Guard that the two candidates really differ, or this proves nothing.
+        QVERIFY(std::abs(expected.rotationDegrees) > 1.0);
     }
 
     void interactiveLoadOffersProjectionOnlyForUnorganizedGeometry()
