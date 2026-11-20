@@ -437,6 +437,8 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     , m_actionFit(new QAction(tr("Fit"), this))
 {
     auto* layout = new QHBoxLayout(this);
+    // Transparent single-view wrapper, not a themed composition: the viewport
+    // must span the widget so zoom, labels and hit tests are theme-independent.
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_view);
 

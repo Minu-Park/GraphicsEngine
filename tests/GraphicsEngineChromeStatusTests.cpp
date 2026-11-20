@@ -1,8 +1,13 @@
 #include "engine/chrome/GraphicsEngineChrome.h"
+#include "engine/chrome/GraphicsEngineFrame.h"
 
 #include <QLabel>
 #include <QMainWindow>
+#include <QSplitter>
+#include <QStackedLayout>
 #include <QStatusBar>
+#include <QToolBar>
+#include <QVBoxLayout>
 #include <QWidget>
 #include <QtTest/QtTest>
 
@@ -149,6 +154,61 @@ private slots:
                  qPrintable(QStringLiteral("summary width %1 exceeds its size hint %2")
                                 .arg(label->width())
                                 .arg(label->sizeHint().width())));
+    }
+    void frameComposesChromeAroundViewWithSemanticFlushLayouts()
+    {
+        QWidget host;
+        GraphicsEngineChrome chrome(&host);
+        auto* analysis = new QWidget(&host);
+        auto* settings = new QWidget(&host);
+        auto* sources = new QWidget(&host);
+        const GraphicsEngineFrame frame = composeGraphicsEngineFrame(&host, &chrome, analysis, settings, sources);
+
+        QCOMPARE(host.layout(), frame.rootLayout);
+        QCOMPARE(frame.rootLayout->count(), 4);
+        QCOMPARE(frame.rootLayout->itemAt(0)->widget(), chrome.toolBar());
+        QCOMPARE(frame.rootLayout->itemAt(1)->widget(), frame.contentSplitter);
+        QCOMPARE(frame.rootLayout->itemAt(2)->widget(), sources);
+        QCOMPARE(frame.rootLayout->itemAt(3)->widget(), chrome.statusBar());
+        QCOMPARE(frame.rootLayout->stretch(1), 1);
+        QCOMPARE(frame.contentSplitter->widget(0), frame.viewSplitter);
+        QCOMPARE(frame.contentSplitter->widget(1), settings);
+        QVERIFY(frame.contentSplitter->isCollapsible(1));
+        QCOMPARE(frame.viewSplitter->widget(0), frame.backendHost);
+        QCOMPARE(frame.viewSplitter->widget(1), analysis);
+        QVERIFY(!frame.viewSplitter->isCollapsible(1));
+        QCOMPARE(frame.backendHost->layout(), frame.backendStack);
+        // Metrics belong to the theme: the frame declares intent only.
+        QCOMPARE(frame.rootLayout->property("layoutRole").toString(), QStringLiteral("flush"));
+        // The backend stack is a transparent wrapper; its geometry does not depend on a theme.
+        QCOMPARE(frame.backendStack->contentsMargins(), QMargins(0, 0, 0, 0));
+    }
+
+    void frameOmitsAbsentOptionalPanes()
+    {
+        QWidget host;
+        GraphicsEngineChrome chrome(&host);
+        const GraphicsEngineFrame frame = composeGraphicsEngineFrame(&host, &chrome, nullptr, nullptr, nullptr);
+
+        QCOMPARE(frame.rootLayout->count(), 3);
+        QCOMPARE(frame.rootLayout->itemAt(2)->widget(), chrome.statusBar());
+        QCOMPARE(frame.contentSplitter->count(), 1);
+        QCOMPARE(frame.viewSplitter->count(), 1);
+    }
+
+    void chromeVisibilityTogglesToolBarAndStatusBarTogether()
+    {
+        QWidget host;
+        GraphicsEngineChrome chrome(&host);
+        composeGraphicsEngineFrame(&host, &chrome, nullptr, nullptr, nullptr);
+        host.show();
+
+        setGraphicsEngineChromeVisible(&chrome, false);
+        QVERIFY(chrome.toolBar()->isHidden());
+        QVERIFY(chrome.statusBar()->isHidden());
+        setGraphicsEngineChromeVisible(&chrome, true);
+        QVERIFY(!chrome.toolBar()->isHidden());
+        QVERIFY(!chrome.statusBar()->isHidden());
     }
 };
 

@@ -44,8 +44,7 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
 {
     auto* rootLayout = new QVBoxLayout(this);
     rootLayout->setObjectName(QStringLiteral("GraphicsSourceRootLayout"));
-    rootLayout->setContentsMargins(0, 0, 0, 0);
-    rootLayout->setSpacing(0);
+    rootLayout->setProperty("layoutRole", "flush");
 
     m_sourceControls = new QWidget(this);
     m_sourceControls->setObjectName(QStringLiteral("GraphicsSourceControls"));
@@ -75,8 +74,7 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
     m_viewHost->setObjectName(QStringLiteral("GraphicsSourceViewHost"));
     m_viewLayout = new QGridLayout(m_viewHost);
     m_viewLayout->setObjectName(QStringLiteral("GraphicsSourceGridLayout"));
-    m_viewLayout->setContentsMargins(0, 0, 0, 0);
-    m_viewLayout->setSpacing(0);
+    m_viewLayout->setProperty("layoutRole", "flush");
     rootLayout->addWidget(m_viewHost, 1);
 
     m_presentationTimer = new QTimer(this);
@@ -758,8 +756,7 @@ MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::ensureSource(cons
     entry.page->setObjectName(QStringLiteral("GraphicsSourcePage"));
     auto* pageLayout = new QGridLayout(entry.page);
     pageLayout->setObjectName(QStringLiteral("GraphicsSourcePageLayout"));
-    pageLayout->setContentsMargins(0, 0, 0, 0);
-    pageLayout->setSpacing(0);
+    pageLayout->setProperty("layoutRole", "flush");
     entry.titleLabel = new QLabel(entry.title, entry.page);
     entry.titleLabel->setObjectName(QStringLiteral("GraphicsSourceTitle"));
     entry.backend = new ImageViewBackend(entry.page);

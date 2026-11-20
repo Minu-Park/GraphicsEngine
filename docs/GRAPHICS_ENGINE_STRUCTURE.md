@@ -45,14 +45,7 @@ for optional consumer themes. Layout names remain diagnostic identifiers. The
 module neither installs Resources nor depends on it; plain-Qt layout defaults
 remain available when no consumer theme is installed.
 
-`cmake/GraphicsEnginePresentation.cmake` defines `GraphicsEngine::Presentation`
-from the actual settings, chrome, image, plot and Measure sources. The runtime
-includes those objects in its existing library. An isolated Qt consumer can
-include the helper and call `graphicsengine_add_presentation()` without
-configuring VTK, OpenMP or file-decoding dependencies. Synthetic fixtures supply
-data through the production view APIs; no alternate layout or rendering policy
-is introduced. Presentation remains usable with plain Qt; consumers install
-their own theme.
+`cmake/GraphicsEnginePresentation.cmake` defines `GraphicsEngine::Presentation` from the actual settings, chrome, frame, image, plot and Measure sources. The runtime includes those objects in its existing library. An isolated Qt consumer can include the helper and call `graphicsengine_add_presentation()` without configuring VTK, OpenMP or file-decoding dependencies. Synthetic fixtures supply data through the production view APIs; no alternate layout or rendering policy is introduced. `composeGraphicsEngineFrame()` is the engine's own view composition (toolbar, backend stack with optional analysis pane, optional settings pane, optional source controls, status bar); a consumer adds its backend to the returned stack instead of assembling the chrome in a separate layout, and `setGraphicsEngineChromeVisible()` applies the viewport-only chrome rule. Compositions (frame root, image source root, grid and page) declare `layoutRole="flush"` rather than fixed metrics; single-content wrappers (backend stack, `ImageViewWidget`) keep zero margins in C++ because viewport geometry drives zoom, labels and hit tests. Presentation remains usable with plain Qt; consumers install their own theme.
 
 ## Public Contracts
 

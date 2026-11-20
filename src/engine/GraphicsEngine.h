@@ -52,7 +52,6 @@ class QAction;
 class QEvent;
 class QStackedLayout;
 class QSplitter;
-class QVBoxLayout;
 class GraphicsEngineChrome;
 class GraphicsSaveStatusCard;
 class GraphicsSaveCoordinator;
@@ -801,7 +800,6 @@ private:
     std::size_t m_surfaceMeshPointCount = 0;
     std::size_t m_surfaceMeshTriangleCount = 0;
 
-    QVBoxLayout* m_rootLayout = nullptr;
     QStackedLayout* m_stackedLayout = nullptr;
     QWidget* m_backendHost = nullptr;
     QSplitter* m_contentSplitter = nullptr;

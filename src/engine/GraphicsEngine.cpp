@@ -7,6 +7,7 @@
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/VtkViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
+#include "engine/chrome/GraphicsEngineFrame.h"
 #include "engine/chrome/GraphicsSaveStatusCard.h"
 #include "engine/color/ColorLayerCatalog.h"
 #include "engine/analysis/AnalysisResultFactory.h"
@@ -63,7 +64,6 @@ void logGraphicsDiagnostic(const QString& event, const QJsonObject& fields) {
 #include <QThread>
 #include <QTimer>
 #include <QToolBar>
-#include <QVBoxLayout>
 #include <QVTKOpenGLNativeWidget.h>
 #include <QtConcurrent>
 
@@ -235,8 +235,6 @@ void GraphicsEngine::installDefaultSurfaceFormat()
 
 GraphicsEngine::GraphicsEngine(QWidget* parent)
     : QWidget(parent)
-    , m_rootLayout(new QVBoxLayout(this))
-    , m_stackedLayout(new QStackedLayout())
     , m_chrome(new GraphicsEngineChrome(this))
     , m_imageBackend(new MultiSourceImageBackend(this))
     , m_vtkBackend(createVtkBackend(this))
@@ -258,27 +256,6 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
               }
           }))
 {
-    m_rootLayout->setSpacing(0);
-    m_rootLayout->setContentsMargins(0, 0, 0, 0);
-
-    m_stackedLayout->setContentsMargins(0, 0, 0, 0);
-    m_stackedLayout->addWidget(m_imageBackend);
-    m_stackedLayout->addWidget(m_vtkBackend);
-
-    m_backendHost = new QWidget(this);
-    m_backendHost->setLayout(m_stackedLayout);
-    m_saveStatusCard = new GraphicsSaveStatusCard(m_backendHost);
-    // Chrome widgets are composed outside the backends so 2D/3D view modules
-    // stay focused on payload rendering and interaction only.
-    m_viewSplitter = new QSplitter(Qt::Vertical, this);
-    m_viewSplitter->setObjectName(QStringLiteral("GraphicsEngineViewSplitter"));
-    m_viewSplitter->addWidget(m_backendHost);
-    m_viewSplitter->addWidget(m_analysisPanelManager->widget());
-    m_viewSplitter->setStretchFactor(0, 1);
-    m_viewSplitter->setStretchFactor(1, 0);
-    m_viewSplitter->setCollapsible(0, false);
-    m_viewSplitter->setCollapsible(1, false);
-
     m_settingsPanel = new GraphicsSettingsPanel(m_displayOptions,
                                                  rangeDisplayOptions(),
                                                  surfaceRenderOptions(),
@@ -286,14 +263,16 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
                                                  this);
     m_settingsPanel->setVisible(false);
 
-    m_contentSplitter = new QSplitter(Qt::Horizontal, this);
-    m_contentSplitter->setObjectName(QStringLiteral("GraphicsEngineContentSplitter"));
-    m_contentSplitter->addWidget(m_viewSplitter);
-    m_contentSplitter->addWidget(m_settingsPanel);
-    m_contentSplitter->setStretchFactor(0, 1);
-    m_contentSplitter->setStretchFactor(1, 0);
-    m_contentSplitter->setCollapsible(0, false);
-    m_contentSplitter->setCollapsible(1, true);
+    const GraphicsEngineFrame frame = composeGraphicsEngineFrame(
+        this, m_chrome, m_analysisPanelManager->widget(), m_settingsPanel,
+        m_imageBackend->sourceControlsWidget());
+    m_stackedLayout = frame.backendStack;
+    m_backendHost = frame.backendHost;
+    m_viewSplitter = frame.viewSplitter;
+    m_contentSplitter = frame.contentSplitter;
+    m_stackedLayout->addWidget(m_imageBackend);
+    m_stackedLayout->addWidget(m_vtkBackend);
+    m_saveStatusCard = new GraphicsSaveStatusCard(m_backendHost);
     connect(m_contentSplitter, &QSplitter::splitterMoved, this, [this](const int, const int)
     {
         if (!m_settingsPanelRequested || !m_settingsPanel->isVisible())
@@ -307,11 +286,6 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             setSettingsPanelVisible(false);
         }
     });
-
-    m_rootLayout->addWidget(m_chrome->toolBar());
-    m_rootLayout->addWidget(m_contentSplitter, 1);
-    m_rootLayout->addWidget(m_imageBackend->sourceControlsWidget());
-    m_rootLayout->addWidget(m_chrome->statusBar());
 
     m_imageBackend->setAnalysisAvailabilityCallback([this]()
     {
@@ -3155,8 +3129,7 @@ void GraphicsEngine::applyViewportOnlyVisibility()
     // Unconditional: isVisible() is false while the engine (or an ancestor) is
     // hidden, so gating on it skips setVisible(false) during HMI detach and the
     // toolbar/status bar reappear when the tile is shown.
-    m_chrome->toolBar()->setVisible(chromeVisible);
-    m_chrome->statusBar()->setVisible(chromeVisible);
+    setGraphicsEngineChromeVisible(m_chrome, chromeVisible);
     applySettingsPanelVisibility();
     m_analysisPanelManager->setVisibilitySuppressed(m_viewportOnly);
     // Suppress rather than a one-shot setVisible(false): rebuildLayout / frame

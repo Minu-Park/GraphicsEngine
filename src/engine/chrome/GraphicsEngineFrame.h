@@ -1,0 +1,62 @@
+#pragma once
+
+#include "GraphicsEnginePresentationExport.h"
+
+/**
+ * @file GraphicsEngineFrame.h
+ * @brief Structural composition of a GraphicsEngine view around its chrome.
+ *
+ * Shared by the runtime engine and renderer-free presentation consumers so both
+ * build the same widget tree. Only structure and semantic layout roles are
+ * declared here; spacing and insets come from the installed theme.
+ */
+
+class GraphicsEngineChrome;
+class QSplitter;
+class QStackedLayout;
+class QVBoxLayout;
+class QWidget;
+
+/**
+ * @brief Widgets created by composeGraphicsEngineFrame().
+ *
+ * @details The caller adds its view backends to @ref backendStack and may parent
+ *          viewport overlays to @ref backendHost.
+ */
+struct GraphicsEngineFrame
+{
+    QVBoxLayout* rootLayout = nullptr;
+    QWidget* backendHost = nullptr;
+    QStackedLayout* backendStack = nullptr;
+    QSplitter* viewSplitter = nullptr;
+    QSplitter* contentSplitter = nullptr;
+};
+
+/**
+ * @brief Composes toolbar, view area, source controls and status bar on @p host.
+ *
+ * @details The view area stacks the backends above the optional analysis panel
+ *          and places the optional settings panel to its right. The root layout
+ *          declares `layoutRole="flush"` and keeps Qt defaults without a theme; the
+ *          backend stack is a transparent wrapper with zero margins.
+ * @param host Widget that receives the root layout; must not have a layout.
+ * @param chrome Chrome whose toolbar and status bar frame the view.
+ * @param analysisPanel Optional panel below the backends, or nullptr.
+ * @param settingsPanel Optional collapsible panel beside the view, or nullptr.
+ * @param sourceControls Optional source controls above the status bar, or nullptr.
+ */
+GRAPHICSENGINEPRESENTATION_EXPORT GraphicsEngineFrame composeGraphicsEngineFrame(
+    QWidget* host,
+    GraphicsEngineChrome* chrome,
+    QWidget* analysisPanel,
+    QWidget* settingsPanel,
+    QWidget* sourceControls);
+
+/**
+ * @brief Shows or hides the toolbar and status bar that frame the view.
+ *
+ * @details Viewport-only presentation hides both; the call is unconditional so a
+ *          hidden ancestor does not skip the change.
+ */
+GRAPHICSENGINEPRESENTATION_EXPORT void setGraphicsEngineChromeVisible(GraphicsEngineChrome* chrome,
+                                                                      bool visible);
