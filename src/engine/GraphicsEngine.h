@@ -752,9 +752,8 @@ private:
     [[nodiscard]] SurfaceDisplaySource resolveSurfaceDisplaySource() const noexcept;
     /**
      * @brief Resolves the screen projection shared by Surface3D and PointCloud3D.
-     * @details Both 3D views of one file grid use the same projection so switching
-     *          mode cannot flip the image. A producer view hint keeps priority and
-     *          leaves the projection at identity.
+     * @details Resolves the file grid against the active resource's camera hint,
+     *          so each 3D mode follows the grid in its own camera basis.
      */
     [[nodiscard]] GraphicsScreenProjection::Transform resolveScreenProjection() const;
     /**

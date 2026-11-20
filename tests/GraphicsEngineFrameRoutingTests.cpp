@@ -1683,19 +1683,24 @@ private slots:
     {
         QTest::addColumn<bool>("hasHint");
         QTest::addColumn<double>("viewUpY");
+        QTest::addColumn<bool>("pixelGrid");
         // No hint at all: the grid projection alone must orient the view.
-        QTest::newRow("no hint") << false << 0.0;
+        QTest::newRow("no hint") << false << 0.0 << false;
         // The Camera adapters' hint (Pylon:504-505, Blaze:255-256).
-        QTest::newRow("adapter hint, viewUp -Y") << true << -1.0;
+        QTest::newRow("adapter hint, viewUp -Y") << true << -1.0 << false;
         // The struct default. A hint is not automatically a substitute for the grid
         // projection: this one is orientation-neutral, so the projection must apply.
-        QTest::newRow("neutral hint, viewUp +Y") << true << 1.0;
+        QTest::newRow("neutral hint, viewUp +Y") << true << 1.0 << false;
+        // Pixel grid rows are world Y, so a hinted pixel grid must still run down.
+        QTest::newRow("pixel grid, adapter hint") << true << -1.0 << true;
+        QTest::newRow("pixel grid, no hint") << false << 0.0 << true;
     }
 
     void hintedFileGridRowsStillRunDownScreen()
     {
         QFETCH(bool, hasHint);
         QFETCH(double, viewUpY);
+        QFETCH(bool, pixelGrid);
 
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -1707,6 +1712,7 @@ private slots:
         range.xScale = 1.0;
         range.yScale = 1.0;
         range.zValues = {0.0F, 0.0F, 0.0F, 0.0F};
+        if (pixelGrid) range.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
         GraphicsFrame frame;
         frame.addRange("range", range, "Range");
         if (hasHint)
@@ -1756,11 +1762,30 @@ private slots:
      * resource must still show a correctly oriented grid in the other view. Keying
      * the gate on the union of both hints left that view unprojected.
      */
-    void hintOnOneResourceDoesNotLeakToTheOtherView()
+    void perModeHintSelectsTheHintOfTheViewBeingPresented()
     {
-        QTemporaryDir directory;
-        QVERIFY(directory.isValid());
-        const QString gfd = directory.filePath(QStringLiteral("split.gfd"));
+        // Hints are per resource, so the two 3D views must be allowed to resolve
+        // different hints. Giving the surface the adapter hint (rows already flipped by
+        // viewUp) and the cloud a neutral one must therefore yield different
+        // projections per mode. Resolving the hint as a union of both resources makes
+        // both views use the same hint, which this comparison catches.
+        InitialView3D adapterHint;
+        adapterHint.lookDirection = {0.0, 0.0, 1.0};
+        adapterHint.viewUp = {0.0, -1.0, 0.0};
+        InitialView3D neutralHint;
+        neutralHint.lookDirection = {0.0, 0.0, 1.0};
+        neutralHint.viewUp = {0.0, 1.0, 0.0};
+
+        const auto projectionFor = [](const InitialView3D& hint) {
+            const auto basis = GraphicsScreenProjection::cameraBasis(hint.lookDirection, hint.viewUp);
+            return GraphicsScreenProjection::gridTransformThroughCamera(
+                {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, basis);
+        };
+        const auto adapterProjection = projectionFor(adapterHint);
+        const auto neutralProjection = projectionFor(neutralHint);
+        // The two hints must disagree, or this test cannot tell the modes apart.
+        QVERIFY(adapterProjection.reflected != neutralProjection.reflected
+                || std::abs(adapterProjection.rotationDegrees - neutralProjection.rotationDegrees) > 1.0);
 
         RangeFrame range;
         range.width = 2;
@@ -1768,45 +1793,83 @@ private slots:
         range.xScale = 1.0;
         range.yScale = 1.0;
         range.zValues = {0.0F, 0.0F, 0.0F, 0.0F};
-
-        // Only the surface resource carries the adapter hint.
+        SurfaceMeshData mesh;
+        mesh.xyz = {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F, 1.0F, 0.0F};
+        mesh.triangles = {0U, 1U, 3U, 0U, 3U, 2U};
         PointCloudData cloud;
         cloud.xyz = {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F, 1.0F, 0.0F};
+
         GraphicsFrame frame;
-        frame.addRange("range", range, "Range");
+        frame.addRange("range", range, "Range", "pair");
+        frame.addSurface("surface", mesh, "Surface", "pair");
+        frame.addPointCloud("cloud", cloud, "Point Cloud", "pair");
+        frame.ranges.back().initialView = adapterHint;
+        frame.surfaces.back().initialView = adapterHint;
+        frame.pointClouds.back().initialView = neutralHint;
+        frame.metadata.loadedFromFile = true;
+
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        auto* view = engine.findChild<VtkViewWidget*>();
+        QVERIFY(view);
+
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY(!engine.derivedBuildInFlight());
+        QTRY_VERIFY(view->currentPolyData());
+        const auto surfaceProjection = view->screenProjection();
+
+        engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+        QTRY_VERIFY(!engine.derivedBuildInFlight());
+        QTRY_VERIFY(view->currentPolyData());
+        const auto cloudProjection = view->screenProjection();
+
+        // The surface must follow the range hint it is paired with.
+        QCOMPARE(surfaceProjection.reflected, adapterProjection.reflected);
+        QCOMPARE(surfaceProjection.rotationDegrees, adapterProjection.rotationDegrees);
+
+        // The cloud must resolve its own hint, not inherit the surface's.
+        QCOMPARE(cloudProjection.reflected, neutralProjection.reflected);
+        QCOMPARE(cloudProjection.rotationDegrees, neutralProjection.rotationDegrees);
+        QVERIFY2(cloudProjection.reflected != surfaceProjection.reflected
+                 || std::abs(cloudProjection.rotationDegrees - surfaceProjection.rotationDegrees) > 1.0,
+                 qPrintable(QStringLiteral("both views resolved the same projection (%1/%2): the hint "
+                                           "was not selected per mode")
+                     .arg(cloudProjection.rotationDegrees).arg(cloudProjection.reflected)));
+    }
+
+    void hintedExplicitGridUsesAvailableEdges()
+    {
         InitialView3D hint;
         hint.lookDirection = {0.0, 0.0, 1.0};
         hint.viewUp = {0.0, -1.0, 0.0};
-        frame.ranges.back().initialView = hint;
-
-        QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, gfd).success);
-
-        GraphicsEngine engine;
-        engine.loadFile(gfd);
-        QTRY_VERIFY(engine.currentFrame().isValid());
-
-        const auto verifyRowsDown = [&](const char* stage) {
+        const auto verify = [&](RangeFrame range, double rotation, bool reflected) {
+            GraphicsFrame frame;
+            frame.addRange("range", range, "Range");
+            frame.ranges.back().initialView = hint;
+            frame.metadata.loadedFromFile = true;
+            GraphicsEngine engine;
+            engine.setFrame(std::move(frame));
             engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
-            QTRY_VERIFY(!engine.derivedBuildInFlight());
-            auto* view = engine.findChild<VtkViewWidget*>();
-            QVERIFY(view);
-            QTRY_VERIFY(view->currentPolyData());
-            auto* window = view->findChild<QVTKOpenGLNativeWidget*>()->renderWindow();
-            window->SetSize(640, 480);
-            window->InvokeEvent(vtkCommand::StartEvent);
-            auto* renderer = window->GetRenderers()->GetFirstRenderer();
-            const auto project = [renderer](const double x, const double y) {
-                renderer->SetWorldPoint(x, y, 0.0, 1.0);
-                renderer->WorldToDisplay();
-                const double* display = renderer->GetDisplayPoint();
-                return std::array<double, 2>{display[0], display[1]};
-            };
-            const auto origin = project(0.0, 0.0);
-            const auto column = project(1.0, 0.0);
-            const auto row = project(0.0, 1.0);
-            QVERIFY2(column[0] > origin[0] && row[1] < origin[1], stage);
+            const auto projection = engine.resolveScreenProjection();
+            QVERIFY(std::abs(projection.rotationDegrees - rotation) < 1.0e-9);
+            QCOMPARE(projection.reflected, reflected);
         };
-        verifyRowsDown("hinted surface");
+        RangeFrame range;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+        range.width = 2;
+        range.height = 2;
+        range.zValues = {0, 0, 0, 0};
+        // The first row is degenerate; the opposite edge still defines +Y columns.
+        range.xValues = {0, 0, -1, -1};
+        range.yValues = {0, 0, 0, 1};
+        verify(range, 90.0, false);
+        range.width = 1;
+        range.height = 3;
+        range.zValues = {0, 0, 0};
+        range.xValues = {0, 1, 2};
+        range.yValues = {0, 0, 0};
+        verify(range, -90.0, false);
     }
 
     void interactiveLoadOffersProjectionOnlyForUnorganizedGeometry()
