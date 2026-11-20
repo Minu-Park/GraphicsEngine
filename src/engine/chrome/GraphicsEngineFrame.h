@@ -13,7 +13,9 @@
  */
 
 class GraphicsEngineChrome;
+class QString;
 class QSplitter;
+class QSize;
 class QStackedLayout;
 class QVBoxLayout;
 class QWidget;
@@ -61,3 +63,11 @@ GRAPHICSENGINEPRESENTATION_EXPORT GraphicsEngineFrame composeGraphicsEngineFrame
  */
 GRAPHICSENGINEPRESENTATION_EXPORT void setGraphicsEngineChromeVisible(GraphicsEngineChrome* chrome,
                                                                       bool visible);
+
+/**
+ * @brief Formats an image size for the status summary chip.
+ *
+ * @details The runtime image backend and renderer-free consumers call this so
+ *          the chip never receives fixture-local text.
+ */
+GRAPHICSENGINEPRESENTATION_EXPORT QString graphicsEngineImageSizeSummary(const QSize& size);

@@ -2,7 +2,9 @@
 
 #include "engine/chrome/GraphicsEngineChrome.h"
 
+#include <QCoreApplication>
 #include <QSplitter>
+#include <QSize>
 #include <QStackedLayout>
 #include <QStatusBar>
 #include <QToolBar>
@@ -70,4 +72,11 @@ void setGraphicsEngineChromeVisible(GraphicsEngineChrome* chrome, const bool vis
 {
     chrome->toolBar()->setVisible(visible);
     chrome->statusBar()->setVisible(visible);
+}
+
+QString graphicsEngineImageSizeSummary(const QSize& size)
+{
+    return QCoreApplication::translate("GraphicsEngineFrame", "%1x%2")
+        .arg(size.width())
+        .arg(size.height());
 }

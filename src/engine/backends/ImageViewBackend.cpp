@@ -6,6 +6,7 @@
 #include "engine/backends/NativeImageConversion.h"
 
 #include "engine/color/ColorLayerCatalog.h"
+#include "engine/chrome/GraphicsEngineFrame.h"
 #include "graphics/image/ImageViewWidget.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 
@@ -628,9 +629,7 @@ QString ImageViewBackend::statusSummary() const
     }
 
     const QSize logicalSize = m_displayLogicalSize.isValid() ? m_displayLogicalSize : image.size();
-    return tr("%1x%2")
-        .arg(logicalSize.width())
-        .arg(logicalSize.height());
+    return graphicsEngineImageSizeSummary(logicalSize);
 }
 
 ImageColorView ImageViewBackend::colorView() const noexcept
