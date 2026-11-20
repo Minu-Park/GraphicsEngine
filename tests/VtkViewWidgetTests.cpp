@@ -12,7 +12,9 @@
 #include <vtkActor2D.h>
 #include <vtkPolyData.h>
 #include <vtkPointPicker.h>
+#include <vtkRenderWindowInteractor.h>
 
+#include "graphics/vtk/ScreenProjectedInteractorStyle.h"
 #include "graphics/vtk/VtkViewWidget.h"
 #include "engine/GraphicsImage.h"
 
@@ -439,7 +441,7 @@ private slots:
         frame.width = 2;
         frame.height = 2;
         frame.zValues = {0.0F, 0.0F, 0.0F, 0.25F};
-        widget.setSurfaceScreenTransform(0.0, true);
+        widget.setScreenProjection({0.0, true});
         widget.setRangeFrame(frame);
 
         auto* renderer = widget.m_renderer.GetPointer();
@@ -470,8 +472,243 @@ private slots:
         QVERIFY(camera->GetPosition()[2] > camera->GetFocalPoint()[2]);
         QVERIFY(project(0)[1] > project(3)[1]);
 
-        widget.setSurfaceScreenTransform(0.0, false);
+        widget.setScreenProjection({});
         QVERIFY(project(0)[1] < project(3)[1]);
+    }
+
+    /**
+     * Native gesture regression: a drag must not rotate the image against the
+     * pointer. The style is driven through the real VTK interactor events, and a
+     * point on the near face of the object is projected before and after. Its
+     * screen displacement must have a positive component along the drag.
+     *
+     * @details This is exactly the reported failure: with the raw display delta,
+     *          a downward drag rotated the mirrored image upward. Vertical drags
+     *          need 3D depth to be observable, so the probe uses two depth planes.
+     */
+    void nativeDragMovesNearFaceAlongPointer_data()
+    {
+        QTest::addColumn<double>("rotation");
+        QTest::addColumn<bool>("reflected");
+        QTest::addColumn<double>("dx");
+        QTest::addColumn<double>("dy");
+        QTest::newRow("plain down") << 0.0 << false << 0.0 << -40.0;
+        QTest::newRow("plain up") << 0.0 << false << 0.0 << 40.0;
+        QTest::newRow("plain right") << 0.0 << false << 40.0 << 0.0;
+        QTest::newRow("plain left") << 0.0 << false << -40.0 << 0.0;
+        QTest::newRow("reflected down") << 0.0 << true << 0.0 << -40.0;
+        QTest::newRow("reflected up") << 0.0 << true << 0.0 << 40.0;
+        QTest::newRow("reflected right") << 0.0 << true << 40.0 << 0.0;
+        QTest::newRow("reflected left") << 0.0 << true << -40.0 << 0.0;
+        QTest::newRow("180 reflected down") << 180.0 << true << 0.0 << -40.0;
+        QTest::newRow("180 reflected right") << 180.0 << true << 40.0 << 0.0;
+        QTest::newRow("rotated 35 down") << 35.0 << false << 0.0 << -40.0;
+        QTest::newRow("rotated 35 right") << 35.0 << false << 40.0 << 0.0;
+        QTest::newRow("rotated -25 reflected down") << -25.0 << true << 0.0 << -40.0;
+    }
+
+    void nativeDragMovesNearFaceAlongPointer()
+    {
+        QFETCH(double, rotation);
+        QFETCH(bool, reflected);
+        QFETCH(double, dx);
+        QFETCH(double, dy);
+
+        const int width = 640, height = 480;
+        VtkViewWidget widget;
+        widget.m_renderWindow->SetSize(width, height);
+        widget.setScreenProjection({rotation, reflected});
+
+        // Two depth planes make a vertical drag observable: the near face moves
+        // most, which is the content a user perceives as grabbed.
+        PointCloudData cloud;
+        for (const float z : {0.6F, -0.6F})
+        {
+            for (const float x : {-0.5F, 0.5F})
+            {
+                for (const float y : {-0.5F, 0.5F})
+                    cloud.xyz.insert(cloud.xyz.end(), {x, y, z});
+            }
+        }
+        widget.setPointCloud(std::move(cloud));
+
+        auto* renderer = widget.m_renderer.GetPointer();
+        auto* window = widget.m_renderWindow.GetPointer();
+        vtkPolyData* data = widget.currentPolyData();
+
+        const auto project = [&](const vtkIdType id) {
+            double point[3]{};
+            data->GetPoint(id, point);
+            renderer->SetWorldPoint(point[0], point[1], point[2], 1.0);
+            renderer->WorldToDisplay();
+            const double* display = renderer->GetDisplayPoint();
+            return std::array<double, 2>{display[0], display[1]};
+        };
+        // Probe every corner so the assertion does not depend on one lucky point.
+        const std::array<vtkIdType, 8> probes{0, 1, 2, 3, 4, 5, 6, 7};
+        std::array<std::array<double, 2>, 8> before{};
+        for (std::size_t index = 0; index < probes.size(); ++index)
+            before[index] = project(probes[index]);
+
+        auto* interactor = window->GetInteractor();
+        interactor->SetEventInformation(width / 2, height / 2);
+        interactor->InvokeEvent(vtkCommand::LeftButtonPressEvent, nullptr);
+        interactor->SetEventInformation(width / 2 + static_cast<int>(dx), height / 2 + static_cast<int>(dy));
+        interactor->InvokeEvent(vtkCommand::MouseMoveEvent, nullptr);
+        interactor->InvokeEvent(vtkCommand::LeftButtonReleaseEvent, nullptr);
+
+        // The near face must travel with the pointer. The far face and the side
+        // faces may move less or sideways, so require the near-plane corners to
+        // follow; this is what a user sees as grabbed.
+        int following = 0;
+        for (std::size_t index = 0; index < 4; ++index) // ids 0-3 are the near plane (z = +0.6)
+        {
+            const auto after = project(probes[index]);
+            const double movedX = after[0] - before[index][0];
+            const double movedY = after[1] - before[index][1];
+            if (movedX * dx + movedY * dy > 0.0) ++following;
+        }
+        QVERIFY2(following == 4,
+                 qPrintable(QStringLiteral("rotation=%1 reflected=%2 drag=(%3,%4) near-face corners following=%5/4")
+                     .arg(rotation).arg(reflected).arg(dx).arg(dy).arg(following)));
+    }
+
+    /** Spin must rotate the displayed image with the pointer under reflection. */
+    void nativeSpinFollowsPointerWhenReflected_data()
+    {
+        QTest::addColumn<bool>("reflected");
+        QTest::newRow("plain") << false;
+        QTest::newRow("reflected") << true;
+    }
+
+    void nativeSpinFollowsPointerWhenReflected()
+    {
+        QFETCH(bool, reflected);
+
+        VtkViewWidget widget;
+        const int width = 640, height = 480;
+        widget.m_renderWindow->SetSize(width, height);
+        widget.setScreenProjection({0.0, reflected});
+        PointCloudData cloud;
+        for (int index = 0; index < 64; ++index)
+        {
+            const double angle = index * 2.0 * 3.14159265358979323846 / 64.0;
+            cloud.xyz.insert(cloud.xyz.end(), {float(0.5 * std::cos(angle)),
+                                               float(0.5 * std::sin(angle)), 0.0F});
+        }
+        widget.setPointCloud(std::move(cloud));
+
+        auto* renderer = widget.m_renderer.GetPointer();
+        auto* window = widget.m_renderWindow.GetPointer();
+        vtkPolyData* data = widget.currentPolyData();
+        const vtkIdType probe = 0; // (0.5, 0) on the ring, right of the center
+
+        const auto angleOnScreen = [&] {
+            double point[3]{};
+            data->GetPoint(probe, point);
+            renderer->SetWorldPoint(point[0], point[1], point[2], 1.0);
+            renderer->WorldToDisplay();
+            const double* display = renderer->GetDisplayPoint();
+            return std::atan2(display[1] - height / 2.0, display[0] - width / 2.0) * 180.0
+                / 3.14159265358979323846;
+        };
+        const double before = angleOnScreen();
+
+        // Ctrl+drag starts a spin in vtkInteractorStyleTrackballCamera.
+        auto* interactor = window->GetInteractor();
+        const int centerX = width / 2, centerY = height / 2;
+        const int radius = 100;
+        interactor->SetEventInformation(centerX + radius, centerY, 1, 0);
+        interactor->InvokeEvent(vtkCommand::LeftButtonPressEvent, nullptr);
+        interactor->SetEventInformation(centerX + radius / 2, centerY + radius * 0.866, 1, 0);
+        interactor->InvokeEvent(vtkCommand::MouseMoveEvent, nullptr);
+        interactor->InvokeEvent(vtkCommand::LeftButtonReleaseEvent, nullptr);
+
+        // The pointer swept +60 degrees counter-clockwise about the center in the
+        // displayed image, so the displayed landmark must follow that direction.
+        const double sweep = std::remainder(angleOnScreen() - before, 360.0);
+        QVERIFY2(sweep > 30.0 && sweep < 90.0,
+                 qPrintable(QStringLiteral("reflected=%1 landmark swept %2 degrees")
+                     .arg(reflected).arg(sweep)));
+    }
+
+    /** A projection change must not replace or refit the user's camera. */
+    void screenProjectionChangeKeepsCameraUntilReset()
+    {
+        VtkViewWidget widget;
+        widget.m_renderWindow->SetSize(640, 480);
+        widget.setRangeFrame(makeWaveFrame(0));
+        auto* camera = widget.m_renderer->GetActiveCamera();
+        widget.rotateCamera(37.0, 23.0);
+        widget.zoomCamera(1.4);
+        const auto tilted = widget.cameraState();
+        QVERIFY(tilted.has_value());
+
+        widget.setScreenProjection({90.0, true});
+        const auto afterProjection = widget.cameraState();
+        QVERIFY(afterProjection.has_value());
+        QCOMPARE(afterProjection->position, tilted->position);
+        QCOMPARE(afterProjection->focalPoint, tilted->focalPoint);
+        QCOMPARE(afterProjection->viewUp, tilted->viewUp);
+        QCOMPARE(afterProjection->parallelScale, tilted->parallelScale);
+
+        // Reset returns to the captured initial camera, not to a fresh fit.
+        widget.resetCamera();
+        const auto reset = widget.cameraState();
+        QVERIFY(reset.has_value());
+        widget.setScreenProjection({});
+        widget.resetCamera();
+        const auto resetUntransformed = widget.cameraState();
+        QVERIFY(resetUntransformed.has_value());
+        QCOMPARE(resetUntransformed->position, reset->position);
+        QCOMPARE(resetUntransformed->viewUp, reset->viewUp);
+    }
+
+    /** Surface and PointCloud views of one grid must not flip between modes. */
+    void surfaceAndPointCloudShareProjectionAndCamera()
+    {
+        for (const bool reflected : {false, true})
+        {
+            VtkViewWidget widget;
+            widget.m_renderWindow->SetSize(640, 480);
+            widget.setScreenProjection({0.0, reflected});
+            widget.setRangeFrame(makeWaveFrame(0));
+            vtkPolyData* surface = widget.m_surfacePath.polyData();
+            double surfacePoint[3]{};
+            surface->GetPoint(0, surfacePoint);
+            const auto surfaceDisplay = [&] {
+                widget.m_renderer->SetWorldPoint(surfacePoint[0], surfacePoint[1], surfacePoint[2], 1.0);
+                widget.m_renderer->WorldToDisplay();
+                const double* display = widget.m_renderer->GetDisplayPoint();
+                return std::array<double, 2>{display[0], display[1]};
+            }();
+            const auto surfaceCamera = widget.cameraState();
+            QVERIFY(surfaceCamera.has_value());
+
+            // Switch to the derived point cloud without touching the projection.
+            auto source = std::make_shared<const RangeFrame>(makeWaveFrame(0));
+            std::vector<std::size_t> rowPointStarts;
+            widget.setPointCloud(RangeFrameGeometryBuilder::buildPointCloud(*source, true, &rowPointStarts),
+                                 source, std::move(rowPointStarts));
+            QCOMPARE(widget.screenProjection().reflected, reflected);
+            const auto cloudCamera = widget.cameraState();
+            QVERIFY(cloudCamera.has_value());
+            QCOMPARE(cloudCamera->position, surfaceCamera->position);
+            QCOMPARE(cloudCamera->viewUp, surfaceCamera->viewUp);
+
+            widget.m_renderer->SetWorldPoint(surfacePoint[0], surfacePoint[1], surfacePoint[2], 1.0);
+            widget.m_renderer->WorldToDisplay();
+            const double* cloudDisplay = widget.m_renderer->GetDisplayPoint();
+            QVERIFY(std::abs(cloudDisplay[0] - surfaceDisplay[0]) < 1.0e-6);
+            QVERIFY(std::abs(cloudDisplay[1] - surfaceDisplay[1]) < 1.0e-6);
+
+            // Returning to the Surface keeps the same projection and camera.
+            widget.setRangeFrame(makeWaveFrame(0));
+            QCOMPARE(widget.screenProjection().reflected, reflected);
+            const auto returned = widget.cameraState();
+            QVERIFY(returned.has_value());
+            QCOMPARE(returned->position, surfaceCamera->position);
+        }
     }
 
     // GE-46: a Surface3D <-> PointCloud3D switch keeps an orthographic hint.

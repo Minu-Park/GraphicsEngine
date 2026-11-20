@@ -26,6 +26,7 @@ struct GraphicsSaveSnapshot;
 #include "engine/analysis/MeasurementSnapshot.h"
 #include "engine/range/GeometryRangeBuilder.h"
 #include "graphics/data/GraphicsRenderOptions.h"
+#include "graphics/vtk/ScreenProjection.h"
 
 #include <QElapsedTimer>
 #include <QFutureWatcher>
@@ -749,6 +750,17 @@ private:
     };
     /** @brief Resolves one usable surface input for both admission and rendering. */
     [[nodiscard]] SurfaceDisplaySource resolveSurfaceDisplaySource() const noexcept;
+    /**
+     * @brief Resolves the screen projection shared by Surface3D and PointCloud3D.
+     * @details Both 3D views of one file grid use the same projection so switching
+     *          mode cannot flip the image. A producer view hint keeps priority and
+     *          leaves the projection at identity.
+     */
+    [[nodiscard]] GraphicsScreenProjection::Transform resolveScreenProjection() const;
+    /** @brief Returns the resource group of the active surface mesh, or empty. */
+    [[nodiscard]] std::string activeSurfaceGroupId() const;
+    /** @brief Returns the grid the loader paired with a mesh through one resource group. */
+    [[nodiscard]] const RangeFrame* pairedRangeResource(const std::string& groupId) const;
     /** @brief Returns the image page key, distinct from source-local resource identity. */
     [[nodiscard]] QString activeImagePageId() const;
     /** @brief Selects the same cadence key for input recording and status queries. */

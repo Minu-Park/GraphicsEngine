@@ -12,6 +12,7 @@
 
 #include "engine/GraphicsSceneTypes.h"
 #include "graphics/data/GraphicsRenderOptions.h"
+#include "graphics/vtk/ScreenProjection.h"
 
 #include <QString>
 #include <QJsonObject>
@@ -71,7 +72,9 @@ public:
     void setPointCloudRenderOptions(const PointCloudRenderOptions& options);
     [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept;
     void setInitialViewHint(std::optional<InitialView3D> view);
-    void setSurfaceScreenTransform(double rotation, bool reflected);
+    /** @brief Applies the screen projection shared by both 3D views of one source grid. */
+    void setScreenProjection(const GraphicsScreenProjection::Transform& transform);
+    [[nodiscard]] const GraphicsScreenProjection::Transform& screenProjection() const noexcept;
     [[nodiscard]] QImage captureImage() const;
     void clearData();
     void resetView();

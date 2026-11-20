@@ -23,7 +23,6 @@
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
 #include "engine/io/GraphicsLoadFormatPlan.h"
-#include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/GraphicsMessageBox.h"
@@ -53,7 +52,6 @@ void logGraphicsDiagnostic(const QString& event, const QJsonObject& fields) {
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QtMath>
 #include <QFutureWatcher>
 #include <QMetaObject>
 #include <QPalette>
@@ -123,44 +121,6 @@ GraphicsDisplayOptions displayWithMapping(GraphicsDisplayOptions display, const 
     display.rainbowManualRanges = mapping.rainbowRanges;
     return display;
 }
-struct SurfaceScreenAxes
-{
-    double rotation = 0.0;
-    bool reflected = false;
-};
-
-SurfaceScreenAxes surfaceScreenAxes(const RangeFrame& range)
-{
-    if (range.usesPixelGridXY()) return {0.0, true};
-
-    if (range.xValues.empty())
-    {
-        if (range.xScale == 0.0 || range.yScale == 0.0) return {};
-        const bool xReversed = range.xScale < 0.0;
-        return {xReversed ? 180.0 : 0.0, xReversed == (range.yScale < 0.0)};
-    }
-
-    // Compare the physical directions of columns and rows along the grid's
-    // edges. Try a different corner if a boundary position is unavailable.
-    const auto width = static_cast<std::size_t>(range.width);
-    if (width < 2 || range.height < 2) return {};
-    const auto lastRow = width * static_cast<std::size_t>(range.height - 1);
-    for (const auto row : {std::size_t{0}, lastRow})
-    {
-        const double columnX = double(range.xValues[row + width - 1]) - range.xValues[row];
-        const double columnY = double(range.yValues[row + width - 1]) - range.yValues[row];
-        for (const auto column : {std::size_t{0}, width - 1})
-        {
-            const double rowX = double(range.xValues[lastRow + column]) - range.xValues[column];
-            const double rowY = double(range.yValues[lastRow + column]) - range.yValues[column];
-            const double cross = columnX * rowY - columnY * rowX;
-            if (std::isfinite(cross) && cross != 0.0)
-                return {-qRadiansToDegrees(std::atan2(columnY, columnX)), cross > 0.0};
-        }
-    }
-    return {};
-}
-
 constexpr QEvent::Type kLatestPresentationEventType =
     static_cast<QEvent::Type>(QEvent::User + 10);
 constexpr QEvent::Type kOrderedPresentationEventType =
@@ -3042,6 +3002,70 @@ GraphicsEngine::SurfaceDisplaySource GraphicsEngine::resolveSurfaceDisplaySource
     return SurfaceDisplaySource::None;
 }
 
+GraphicsScreenProjection::Transform GraphicsEngine::resolveScreenProjection() const
+{
+    // A producer hint owns the view it supplies, so it keeps priority over a
+    // grid-derived orientation.
+    if (m_surfaceInitialView.has_value() || m_pointCloudInitialView.has_value())
+    {
+        return {};
+    }
+
+    // Only file inputs align to their 2D source grid. A live device frame owns
+    // its own presentation, and reading a frame from an arbitrary device does
+    // not add file provenance.
+    if (!m_currentFrame->metadata.loadedFromFile)
+    {
+        return {};
+    }
+
+    // The projection belongs to the source grid, not to a display mode: the
+    // derived Surface3D and derived PointCloud3D are two views of one grid.
+    const auto* range = currentFrameView().rangeFrame.get();
+
+    // A producer mesh has no grid of its own. It follows the grid the loader
+    // paired with it through one resource group; an unpaired mesh and a
+    // separately projected grid stay independent.
+    if (hasSurfaceMeshPayload())
+    {
+        range = pairedRangeResource(activeSurfaceGroupId());
+        if (range == nullptr)
+        {
+            return {};
+        }
+    }
+
+    // A direct image surface has no grid of its own; its rows are image rows,
+    // which increase downward on screen.
+    if (range == nullptr)
+    {
+        return currentFrameView().canDeriveImageSurface()
+            ? GraphicsScreenProjection::Transform{0.0, true}
+            : GraphicsScreenProjection::Transform{};
+    }
+
+    return GraphicsScreenProjection::sourceGridTransform(*range);
+}
+
+std::string GraphicsEngine::activeSurfaceGroupId() const
+{
+    const auto id = m_activeSurfaceResourceId.toStdString();
+    const auto entry = std::find_if(m_currentFrame->surfaces.begin(), m_currentFrame->surfaces.end(),
+        [&id](const auto& surface) { return surface.descriptor.id == id; });
+    return entry == m_currentFrame->surfaces.end() ? std::string{} : entry->descriptor.groupId;
+}
+
+const RangeFrame* GraphicsEngine::pairedRangeResource(const std::string& groupId) const
+{
+    if (groupId.empty()) return nullptr;
+    const auto entry = std::find_if(m_currentFrame->ranges.begin(), m_currentFrame->ranges.end(),
+        [&groupId](const auto& range)
+        {
+            return range.descriptor.groupId == groupId && range.payload.canDeriveSurface();
+        });
+    return entry == m_currentFrame->ranges.end() ? nullptr : &entry->payload;
+}
+
 QString GraphicsEngine::activeImagePageId() const
 {
     return m_namedImagePreviewActive ? m_imageBackend->activeSource() : m_activeImageResourceId;
@@ -3060,36 +3084,10 @@ void GraphicsEngine::applyVisibleBackendPayload()
     const auto surfaceSource = m_displayMode == GraphicsDisplayMode::Surface3D
         ? resolveSurfaceDisplaySource() : SurfaceDisplaySource::None;
     const bool rangeSurface = surfaceSource == SurfaceDisplaySource::RangeFrame;
-    SurfaceScreenAxes screenAxes;
-    if (surfaceSource != SurfaceDisplaySource::None && m_currentFrame->metadata.loadedFromFile
-        && !m_surfaceInitialView)
-    {
-        if (surfaceSource == SurfaceDisplaySource::ScalarImage)
-        {
-            screenAxes.reflected = true;
-        }
-        else if (rangeSurface)
-        {
-            screenAxes = surfaceScreenAxes(*currentFrameView().rangeFrame);
-        }
-        else
-        {
-            // Geometry import assigns this group to the original mesh and
-            // its restored grid. Explicit projections have separate grids.
-            const auto importedGrid = std::any_of(m_currentFrame->ranges.begin(),
-                m_currentFrame->ranges.end(), [](const auto& range) {
-                    return range.descriptor.id == "range"
-                        && range.descriptor.groupId == GraphicsFileIO::kImportedGeometryGroup;
-                });
-            const auto importedMesh = std::any_of(m_currentFrame->surfaces.begin(),
-                m_currentFrame->surfaces.end(), [this](const auto& mesh) {
-                    return mesh.descriptor.groupId == GraphicsFileIO::kImportedGeometryGroup
-                        && QString::fromStdString(mesh.descriptor.id) == m_activeSurfaceResourceId;
-                });
-            if (importedGrid && importedMesh) screenAxes.reflected = true;
-        }
-    }
-    m_vtkBackend->setSurfaceScreenTransform(screenAxes.rotation, screenAxes.reflected);
+    // Both 3D views of one source grid share one screen orientation, so a
+    // Surface3D <-> PointCloud3D switch cannot flip the image. The projection is
+    // resolved without looking at the display mode.
+    m_vtkBackend->setScreenProjection(resolveScreenProjection());
     const bool rangeCloud = m_displayMode == GraphicsDisplayMode::PointCloud3D
         && !m_pointCloudData && currentFrameView().canDerivePointCloud();
     const auto kind = rangeSurface ? DerivedGeometryKind::Surface : DerivedGeometryKind::PointCloud;

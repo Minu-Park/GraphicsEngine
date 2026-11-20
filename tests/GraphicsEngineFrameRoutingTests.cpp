@@ -27,6 +27,7 @@
 #include "graphics/plot/PlotViewWidget.h"
 #include "graphics/plot/StatisticsTableWidget.h"
 #include "graphics/vtk/VtkViewWidget.h"
+#include "graphics/vtk/ScreenProjection.h"
 #include <vtkPolyData.h>
 #include <vtkCamera.h>
 #include <vtkPointData.h>
@@ -1287,6 +1288,62 @@ private slots:
         QCOMPARE(engine.currentFrameSnapshot(), retained);
     }
 
+    void sourceGridTransformCoversUniformExplicitAndDegenerateGrids_data()
+    {
+        QTest::addColumn<int>("mode");
+        QTest::addColumn<double>("xScale");
+        QTest::addColumn<double>("yScale");
+        QTest::addColumn<bool>("explicitGrid");
+        QTest::addColumn<double>("expectedRotation");
+        QTest::addColumn<bool>("expectedReflected");
+
+        // RangeFrameXYCoordinateMode: 0 pixel grid, 1 uniform physical, 2 explicit XY.
+        // Rows must run downward on screen to match Range2D/Image2D, so a grid
+        // whose row index increases along +Y needs a reflection.
+        QTest::newRow("pixel grid") << 0 << 1.0 << 1.0 << false << 0.0 << true;
+        QTest::newRow("uniform positive") << 1 << 1.0 << 1.0 << false << 0.0 << true;
+        QTest::newRow("uniform negative x") << 1 << -1.0 << 1.0 << false << 180.0 << false;
+        QTest::newRow("uniform negative y") << 1 << 1.0 << -1.0 << false << 0.0 << false;
+        QTest::newRow("uniform negative both") << 1 << -1.0 << -1.0 << false << 180.0 << true;
+        QTest::newRow("uniform degenerate x") << 1 << 0.0 << 1.0 << false << 0.0 << false;
+        QTest::newRow("uniform degenerate y") << 1 << 1.0 << 0.0 << false << 0.0 << false;
+        // Explicit grids: columns toward +Y and rows toward -X rotate into place.
+        QTest::newRow("explicit rotated") << 2 << 1.0 << 1.0 << true << -90.0 << true;
+        // An explicit mode with no per-sample coordinates falls back to the scale rule.
+        QTest::newRow("explicit without coordinates") << 2 << 1.0 << 2.0 << false << 0.0 << true;
+    }
+
+    void sourceGridTransformCoversUniformExplicitAndDegenerateGrids()
+    {
+        QFETCH(int, mode);
+        QFETCH(double, xScale);
+        QFETCH(double, yScale);
+        QFETCH(bool, explicitGrid);
+        QFETCH(double, expectedRotation);
+        QFETCH(bool, expectedReflected);
+
+        RangeFrame frame;
+        frame.width = 2;
+        frame.height = 2;
+        frame.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+        frame.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(mode);
+        frame.xScale = xScale;
+        frame.yScale = yScale;
+        if (explicitGrid)
+        {
+            frame.xValues = {0.0F, 0.0F, -1.0F, -1.0F};
+            frame.yValues = {0.0F, 1.0F, 0.0F, 1.0F};
+        }
+        else
+        {
+            frame.xValues.clear();
+            frame.yValues.clear();
+        }
+        const auto transform = GraphicsScreenProjection::sourceGridTransform(frame);
+        QVERIFY(std::abs(transform.rotationDegrees - expectedRotation) < 1.0e-9);
+        QCOMPARE(transform.reflected, expectedReflected);
+    }
+
     void fileSurfacesFollowTheirTwoDimensionalGrid()
     {
         QTemporaryDir directory;
@@ -1361,6 +1418,70 @@ private slots:
             view->rotateCamera(25.0, 10.0);
             engine.resetView();
             verifyOrientation();
+
+            // Both 3D views of one file grid must show the same orientation, and a
+            // mode switch must neither flip the image nor replace the user's view.
+            GraphicsScreenProjection::Transform surfaceProjection;
+            bool capturedProjection = false;
+            const auto verifyParity = [&](const char* stage) {
+                // Both 3D views must carry one projection: compare with the first
+                // Surface view instead of guessing a per-format constant.
+                if (!capturedProjection)
+                {
+                    surfaceProjection = view->screenProjection();
+                    capturedProjection = true;
+                }
+                QCOMPARE(view->screenProjection().rotationDegrees, surfaceProjection.rotationDegrees);
+                QCOMPARE(view->screenProjection().reflected, surfaceProjection.reflected);
+                const auto corner = project(0.0, 0.0, 1.0);
+                const auto column = path == vts ? project(0.0, 1.0, 2.0) : project(1.0, 0.0, 2.0);
+                const auto row = path == vts ? project(-1.0, 0.0, 3.0) : project(0.0, 1.0, 3.0);
+                QVERIFY2(corner[0] < column[0] && corner[1] > row[1], stage);
+            };
+
+            // Surface -> PointCloud -> Surface at the initial orientation. A direct
+            // image surface has no point-cloud projection, so it only checks itself.
+            if (!engine.sceneSupportsDisplayMode(GraphicsDisplayMode::PointCloud3D))
+            {
+                QVERIFY2(path == png, qPrintable(path));
+                verifyParity("image surface");
+                continue;
+            }
+            engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+            QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+            QTRY_VERIFY(!engine.derivedBuildInFlight());
+            QTRY_VERIFY(view->currentPolyData());
+            verifyParity("initial point cloud");
+            engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+            QTRY_VERIFY(!engine.derivedBuildInFlight());
+            QTRY_VERIFY(view->currentPolyData()->GetNumberOfPolys() > 0);
+            verifyParity("initial surface again");
+
+            // After a user rotation, zoom, and Shift-pan, the camera survives a
+            // round trip through both modes and Reset returns to one orientation.
+            view->rotateCamera(20.0, 8.0);
+            view->zoomCamera(1.3);
+            auto* camera = renderer->GetActiveCamera();
+            camera->SetWindowCenter(0.2, -0.15);
+            const auto tilted = view->cameraState();
+            QVERIFY(tilted.has_value());
+            engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+            QTRY_VERIFY(!engine.derivedBuildInFlight());
+            const auto cloudCamera = view->cameraState();
+            QVERIFY(cloudCamera.has_value());
+            QCOMPARE(cloudCamera->windowCenter, tilted->windowCenter);
+            verifyParity("user-adjusted point cloud");
+            engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+            QTRY_VERIFY(!engine.derivedBuildInFlight());
+            const auto surfaceCamera = view->cameraState();
+            QVERIFY(surfaceCamera.has_value());
+            QCOMPARE(surfaceCamera->windowCenter, tilted->windowCenter);
+            verifyParity("user-adjusted surface again");
+            engine.resetView();
+            verifyParity("reset surface");
+            engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+            QTRY_VERIFY(!engine.derivedBuildInFlight());
+            verifyParity("reset point cloud");
         }
     }
 

@@ -14,6 +14,7 @@
 #include "graphics/data/GraphicsData.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/data/GraphicsViewportState.h"
+#include "graphics/vtk/ScreenProjection.h"
 #include "graphics/vtk/pointcloud/PointCloudRenderPath.h"
 #include "graphics/vtk/surface/SurfaceRenderPath.h"
 
@@ -42,6 +43,7 @@ class vtkPolyData;
 class vtkPolyDataMapper2D;
 class vtkPoints;
 class vtkRenderer;
+class ScreenProjectedInteractorStyle;
 
 /**
  * @brief Reusable Qt widget that shows neutral range, surface, and point-cloud data in 3D.
@@ -142,7 +144,18 @@ public:
     void zoomCamera(double factor);
     void rotateCamera(double azimuthDegrees, double elevationDegrees);
     void setInitialViewHint(std::optional<InitialView3D> view);
-    void setSurfaceScreenTransform(double rotation, bool reflected);
+    /**
+     * @brief Aligns the displayed image to its 2D source grid.
+     * @details Installs a camera projection transform, which affects only the
+     *          rendered image: world coordinates, picking, exports, and the
+     *          stored camera stay in the source frame. The camera is not
+     *          replaced or refitted, so a mode switch or a transform change keeps
+     *          the user's rotation, pan, and zoom, and Reset returns to the same
+     *          orientation. Pointer gestures follow the displayed orientation.
+     */
+    void setScreenProjection(const GraphicsScreenProjection::Transform& transform);
+    /** @brief Returns the applied screen projection. */
+    [[nodiscard]] const GraphicsScreenProjection::Transform& screenProjection() const noexcept;
 
     void setPointInspectionEnabled(bool enabled);
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
@@ -278,9 +291,10 @@ private:
     std::vector<std::size_t> m_pointCloudRowStarts;
     ActiveActorKind m_activeActorKind = ActiveActorKind::None;
     CameraState m_initialCamera;
-    double m_surfaceScreenRotation = 0.0;
-    bool m_surfaceScreenReflected = false;
     std::optional<InitialView3D> m_initialViewHint;
+    /** Applied screen projection; identity means the image is untransformed. */
+    GraphicsScreenProjection::Transform m_screenProjection;
+    bool m_screenProjectionInitialized = false;
 
     QVBoxLayout* m_layout = nullptr;
     QVTKOpenGLNativeWidget* m_vtkWidget = nullptr;
@@ -301,6 +315,7 @@ private:
     vtkSmartPointer<vtkActor2D> m_pickMarkerHaloActor;
     vtkSmartPointer<vtkActor2D> m_pickMarkerActor;
     vtkSmartPointer<vtkPointPicker> m_pointPicker;
+    ScreenProjectedInteractorStyle* m_interactorStyle = nullptr;
     SurfaceRenderPath m_surfacePath;
     PointCloudRenderPath m_pointCloudPath;
 };

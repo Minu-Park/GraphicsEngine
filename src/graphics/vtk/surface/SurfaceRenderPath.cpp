@@ -40,7 +40,18 @@ constexpr std::array<double, 3> kNeutralColor{0.82, 0.82, 0.86};
 class SurfaceActor final : public vtkOpenGLActor
 {
 public:
-    static SurfaceActor* New();
+    /**
+     * @brief Allocates the actor directly, independent of VTK's object factory.
+     * @details A locally defined subclass is never registered with the factory,
+     *          so `vtkStandardNewMacro` would return null in an
+     *          `VTK_ALL_NEW_OBJECT_FACTORY` build.
+     */
+    static SurfaceActor* New()
+    {
+        auto* actor = new SurfaceActor;
+        actor->InitializeObjectBase();
+        return actor;
+    }
     vtkTypeMacro(SurfaceActor, vtkOpenGLActor);
 
     bool screenReflected = false;
@@ -56,6 +67,9 @@ public:
 
         // Reflecting the projection reverses window-space winding. Preserve
         // the mesh's original front faces for both shading and backface culling.
+        // Both writes use the raw GL entry points: vtkOpenGLState caches
+        // GL_CULL_FACE and GL_CULL_FACE_MODE but not GL_FRONT_FACE, so the paired
+        // restore leaves its cache consistent with the live state.
         auto* gl = context->functions();
         GLint frontFace = GL_CCW;
         gl->glGetIntegerv(GL_FRONT_FACE, &frontFace);
@@ -64,8 +78,6 @@ public:
         Superclass::Render(renderer, mapper);
     }
 };
-
-vtkStandardNewMacro(SurfaceActor);
 
 }
 

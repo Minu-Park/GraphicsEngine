@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Match the initial and Reset Surface screen orientation to the corresponding Range or scalar Image for file inputs with a shared grid, preserving world coordinates and picking.
+- Match the Surface3D and PointCloud3D screen orientation to the corresponding Range or scalar Image for file inputs with a shared grid, preserving world coordinates and picking. Both 3D views now carry one projection, survive Surface/PointCloud switches with the user's camera, and keep mouse orbit and spin following the pointer in a reflected or rotated image; front-face winding is corrected on the Surface actor only.
 
 - Add `composeGraphicsEngineFrame()` and `setGraphicsEngineChromeVisible()` to `GraphicsEngine::Presentation` (`engine/chrome/GraphicsEngineFrame.h`). The engine builds its toolbar, backend stack, analysis/settings panes, source controls and status bar through it, so a renderer-free consumer composes the same view. The frame root and image source layouts declare `layoutRole="flush"` instead of fixed zero margins; with the host theme installed the view is unchanged, and without it Qt default layout metrics apply. The backend stack and `ImageViewWidget` remain zero-margin wrappers, so viewport geometry does not depend on a theme.
 - Add `composeAnalysisPanel()` to `GraphicsEngine::Presentation` (`engine/analysis/AnalysisPanelComposition.h`). The runtime panel and a renderer-free consumer build the same named panel, flush root layout and movable non-expanding tabs; the panel keeps its minimum height and the builder does not change visibility.

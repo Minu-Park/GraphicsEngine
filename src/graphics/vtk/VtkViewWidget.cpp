@@ -1,5 +1,6 @@
 #include "graphics/PresentationCompletion.h"
 #include "engine/GraphicsDiagnosticBuffers.h"
+#include "ScreenProjectedInteractorStyle.h"
 #include "VtkViewWidget.h"
 
 #include <QDebug>
@@ -292,7 +293,9 @@ void VtkViewWidget::clearData()
     syncPickList();
     m_initialCamera = {};
     m_initialViewHint.reset();
-    setSurfaceScreenTransform(0.0, false);
+    // The applied projection intentionally outlives a payload clear. GraphicsEngine
+    // re-applies it with the next 3D payload; resetting it here would flip the
+    // image between frames of a mode switch.
     m_pointCloudSource.reset();
     m_pointCloudRowStarts.clear();
     clearPickInfo();
@@ -592,26 +595,46 @@ void VtkViewWidget::setInitialViewHint(std::optional<InitialView3D> view)
     m_initialCamera = {};
 }
 
-void VtkViewWidget::setSurfaceScreenTransform(const double rotation, const bool reflected)
+void VtkViewWidget::setScreenProjection(const GraphicsScreenProjection::Transform& transform)
 {
-    if (m_surfaceScreenRotation == rotation && m_surfaceScreenReflected == reflected) return;
-    m_surfaceScreenRotation = rotation;
-    m_surfaceScreenReflected = reflected;
+    // A change of source or mode re-applies the same projection routinely; only
+    // an actual change may touch the pipeline.
+    if (m_screenProjectionInitialized && m_screenProjection.rotationDegrees == transform.rotationDegrees
+        && m_screenProjection.reflected == transform.reflected)
+    {
+        return;
+    }
+    m_screenProjection = transform;
+    m_screenProjectionInitialized = true;
 
     auto* camera = m_renderer->GetActiveCamera();
-    if (rotation != 0.0 || reflected)
-    {
-        vtkNew<vtkTransform> transform;
-        transform->Scale(1.0, reflected ? -1.0 : 1.0, 1.0);
-        transform->RotateZ(rotation);
-        camera->SetUserTransform(transform);
-    }
-    else
+    if (transform.isIdentity())
     {
         camera->SetUserTransform(nullptr);
     }
-    m_surfacePath.setScreenReflected(reflected);
+    else
+    {
+        // Concatenation is in place, so this composes as M = S * R in normalized
+        // device coordinates and matches GraphicsScreenProjection.
+        vtkNew<vtkTransform> projection;
+        projection->Scale(1.0, transform.reflected ? -1.0 : 1.0, 1.0);
+        projection->RotateZ(transform.rotationDegrees);
+        camera->SetUserTransform(projection);
+    }
+    if (m_interactorStyle != nullptr)
+    {
+        m_interactorStyle->setScreenProjection(transform);
+    }
+    m_surfacePath.setScreenReflected(transform.reflected);
+    // The user transform changes the projection only. Camera position, focal
+    // point, view-up, and zoom are untouched, so the user's view survives a
+    // Surface/PointCloud switch and Reset still returns to the same orientation.
     scheduleRender();
+}
+
+const GraphicsScreenProjection::Transform& VtkViewWidget::screenProjection() const noexcept
+{
+    return m_screenProjection;
 }
 
 void VtkViewWidget::finishGeometryUpdate(const bool firstContent)
@@ -796,6 +819,18 @@ void VtkViewWidget::initializeWidget()
         m_resizeInProgress = false;
         scheduleRender();
     });
+
+    // Replace the default trackball style with one that undoes the screen
+    // projection for orbit and spin. Pan and dolly already convert real window
+    // positions through the composite projection, so they stay untouched.
+    if (auto* interactor = trackingWidget->interactor(); interactor != nullptr)
+    {
+        auto* style = ScreenProjectedInteractorStyle::New();
+        style->setScreenProjection(m_screenProjection);
+        m_interactorStyle = style;
+        interactor->SetInteractorStyle(style);
+        style->Delete();
+    }
 
     applyActiveActor();
 }
