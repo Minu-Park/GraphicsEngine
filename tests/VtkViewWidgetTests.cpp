@@ -1055,35 +1055,50 @@ private slots:
     }
 
     /**
-     * The reflected front-face swap is only observable in a real GL render. Without
-     * it a mirrored mesh shades back faces as front faces, so this asserts the swap
-     * actually ran rather than that the flag was armed.
+     * The reflected winding swap must be visible in the rendered image. Arming a flag
+     * or incrementing a counter proves nothing: a mutation can do either without
+     * touching OpenGL. This renders a mirrored surface with backface culling enabled
+     * and requires the front faces to survive, then repeats unmirrored as a control.
      */
-    void reflectedRenderSwapsFrontFaceWinding()
+    void reflectedRenderKeepsFrontFacesWithBackfaceCulling()
     {
         if (QGuiApplication::platformName() == "offscreen") QSKIP("Requires a native OpenGL window.");
-        VtkViewWidget widget;
-        widget.resize(320, 240);
-        widget.setScreenProjection({0.0, true});
-        widget.setRangeFrame(makeWaveFrame(0));
-        widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
-        QTest::qWait(50);
-        int major = 0, minor = 0;
-        widget.m_renderWindow->GetOpenGLVersion(major, minor);
-        if (major < 3 || (major == 3 && minor < 2)) QSKIP("Native VTK requires OpenGL 3.2 or later.");
+        const auto renderedPixels = [](const bool reflected) {
+            VtkViewWidget widget;
+            widget.resize(320, 240);
+            SurfaceRenderOptions options;
+            options.backfaceCulling = true;
+            options.showEdges = false;
+            options.wireframe = false;
+            widget.setSurfaceRenderOptions(options);
+            widget.setScreenProjection({0.0, reflected});
+            widget.setRangeFrame(makeWaveFrame(0));
+            widget.show();
+            if (!QTest::qWaitForWindowExposed(&widget)) return QImage{};
+            QTest::qWait(80);
+            widget.m_renderWindow->Render();
+            return widget.captureImage();
+        };
 
-        const int before = SurfaceRenderPath::windingSwapCount();
-        // An actual render with the projection armed must swap the winding.
-        widget.m_renderWindow->Render();
-        QTRY_VERIFY_WITH_TIMEOUT(SurfaceRenderPath::windingSwapCount() > before, 5000);
+        const QImage mirrored = renderedPixels(true);
+        const QImage plain = renderedPixels(false);
+        QVERIFY(!mirrored.isNull() && !plain.isNull());
 
-        // Unreflected renders must not swap it.
-        const int armed = SurfaceRenderPath::windingSwapCount();
-        widget.setScreenProjection({});
-        widget.m_renderWindow->Render();
-        QTest::qWait(50);
-        QCOMPARE(SurfaceRenderPath::windingSwapCount(), armed);
+        // Count non-background pixels: culled front faces would remove most of the
+        // surface. A generous floor keeps this robust across drivers while still
+        // failing if the whole mesh is culled away.
+        const auto covered = [](const QImage& image) {
+            int count = 0;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    if (image.pixelColor(x, y) != QColor(28, 31, 36)) ++count;
+            return count;
+        };
+        const int mirroredCoverage = covered(mirrored);
+        const int plainCoverage = covered(plain);
+        QVERIFY2(mirroredCoverage > plainCoverage / 4,
+                 qPrintable(QStringLiteral("mirrored coverage %1 vs plain %2: front faces were culled")
+                     .arg(mirroredCoverage).arg(plainCoverage)));
     }
 
     /** Surface and PointCloud views of one grid must not flip between modes. */

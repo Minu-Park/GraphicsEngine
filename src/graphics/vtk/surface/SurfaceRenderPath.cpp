@@ -47,15 +47,22 @@ public:
     bool screenReflected = false;
 
     /**
-     * @brief Counts renders that actually swapped the GL front-face winding.
-     * @details Reading the `screenReflected` flag proves the intent was armed, not
-     *          that a swap happened; the swap needs a live GL context, so a native
-     *          render is the only way to observe it. Exposed for that test.
+     * @brief Captures the front-face values read and written during the last render.
+     * @details A plain counter can be incremented without touching OpenGL, so a
+     *          test built on one cannot tell a real swap from a fabricated count.
+     *          Exposed for a native test that also checks the rendered pixels.
      */
-    static std::atomic<int>& windingSwapCount() noexcept
+    struct WindingEvidence
     {
-        static std::atomic<int> count{0};
-        return count;
+        std::atomic<int> renders{0};
+        std::atomic<int> seenBefore{0};
+        std::atomic<int> applied{0};
+    };
+
+    static WindingEvidence& windingEvidence() noexcept
+    {
+        static WindingEvidence evidence;
+        return evidence;
     }
 
     void Render(vtkRenderer* renderer, vtkMapper* mapper) override
@@ -87,8 +94,14 @@ public:
         auto* gl = context->functions();
         GLint frontFace = GL_CCW;
         gl->glGetIntegerv(GL_FRONT_FACE, &frontFace);
-        gl->glFrontFace(frontFace == GL_CCW ? GL_CW : GL_CCW);
-        windingSwapCount().fetch_add(1, std::memory_order_relaxed);
+        const GLint inverted = frontFace == GL_CCW ? GL_CW : GL_CCW;
+        gl->glFrontFace(inverted);
+        // Record what this frame really asked GL for, so a test can distinguish an
+        // executed swap from an armed flag.
+        auto& evidence = windingEvidence();
+        evidence.seenBefore.store(frontFace, std::memory_order_relaxed);
+        evidence.applied.store(inverted, std::memory_order_relaxed);
+        evidence.renders.fetch_add(1, std::memory_order_relaxed);
         const auto restore = qScopeGuard([=] { gl->glFrontFace(frontFace); });
         Superclass::Render(renderer, mapper);
     }
@@ -149,9 +162,12 @@ bool SurfaceRenderPath::screenReflected() const noexcept
     return static_cast<SurfaceActor*>(m_actor.GetPointer())->screenReflected;
 }
 
-int SurfaceRenderPath::windingSwapCount() noexcept
+SurfaceRenderPath::WindingEvidence SurfaceRenderPath::windingEvidence() noexcept
 {
-    return SurfaceActor::windingSwapCount().load(std::memory_order_relaxed);
+    const auto& evidence = SurfaceActor::windingEvidence();
+    return {evidence.renders.load(std::memory_order_relaxed),
+            evidence.seenBefore.load(std::memory_order_relaxed),
+            evidence.applied.load(std::memory_order_relaxed)};
 }
 
 void SurfaceRenderPath::setRenderOptions(const SurfaceRenderOptions& options)

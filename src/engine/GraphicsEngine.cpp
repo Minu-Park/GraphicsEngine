@@ -3005,12 +3005,18 @@ GraphicsEngine::SurfaceDisplaySource GraphicsEngine::resolveSurfaceDisplaySource
 
 GraphicsScreenProjection::Transform GraphicsEngine::resolveScreenProjection() const
 {
-    // A producer `InitialView3D` is a camera hint: it says where to look from, not
-    // how the image maps to the source grid's rows and columns. The Camera adapters
-    // set one and the GFD codec preserves it, so suppressing the projection here
-    // would reload a saved device session with its 2D view unaligned. The hint and
-    // the projection are independent: applyInitialViewHint owns the camera, this
-    // owns only the screen transform.
+    // A producer `InitialView3D` is not orientation-neutral: `applyInitialViewHint`
+    // installs its `viewUp` as the camera up vector, so a hint with `viewUp =
+    // {0,-1,0}` already sends world +Y down the screen. Adding the grid reflection
+    // on top of that flips the row axis twice and undoes the alignment. The Camera
+    // adapters set exactly that hint and the GFD codec preserves it, so a hinted
+    // file input must keep the producer's orientation and leave the projection at
+    // identity. Measured: with the gate the rows run down the screen; gating it out
+    // put row 0 at the bottom.
+    if (m_surfaceInitialView.has_value() || m_pointCloudInitialView.has_value())
+    {
+        return {};
+    }
 
     // Only file inputs align to their 2D source grid. A live device frame owns
     // its own presentation, and reading a frame from an arbitrary device does
