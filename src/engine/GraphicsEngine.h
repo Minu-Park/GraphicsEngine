@@ -757,6 +757,14 @@ private:
      *          leaves the projection at identity.
      */
     [[nodiscard]] GraphicsScreenProjection::Transform resolveScreenProjection() const;
+    /**
+     * @brief Returns the camera hint that the active 3D view will install.
+     * @details Hints are per resource, and Surface3D and PointCloud3D can carry
+     *          different ones, so the projection must consult the hint for the mode
+     *          actually being presented rather than the union of both.
+     */
+    [[nodiscard]] const std::optional<InitialView3D>& surfaceHintForActiveResource() const noexcept;
+    [[nodiscard]] const std::optional<InitialView3D>& pointCloudHintForActiveResource() const noexcept;
     /** @brief Returns the resource group of the active surface mesh, or empty. */
     [[nodiscard]] std::string activeSurfaceGroupId() const;
     /** @brief Returns the grid the loader paired with a mesh through one resource group. */

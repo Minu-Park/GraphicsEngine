@@ -59,6 +59,89 @@ struct Delta
 };
 
 /**
+ * @brief Orthonormal camera axes in world space.
+ * @details Derived from a look direction and an up vector, the same inputs a
+ *          producer hint supplies, so a projection can be composed without a live
+ *          `vtkCamera`.
+ */
+struct CameraBasis
+{
+    std::array<double, 3> right{1.0, 0.0, 0.0};
+    std::array<double, 3> up{0.0, 1.0, 0.0};
+    bool valid = false;
+};
+
+/** @brief Builds the camera axes for a look direction and up vector. */
+[[nodiscard]] inline CameraBasis cameraBasis(const std::array<double, 3>& lookDirection,
+                                            const std::array<double, 3>& viewUp) noexcept
+{
+    const auto normalize = [](const std::array<double, 3>& v, std::array<double, 3>& out)
+    {
+        const double length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (!std::isfinite(length) || length <= 0.0) return false;
+        out = {v[0] / length, v[1] / length, v[2] / length};
+        return true;
+    };
+    std::array<double, 3> look{}, up{};
+    if (!normalize(lookDirection, look) || !normalize(viewUp, up)) return {};
+
+    CameraBasis basis;
+    basis.right = {look[1] * up[2] - look[2] * up[1],
+                   look[2] * up[0] - look[0] * up[2],
+                   look[0] * up[1] - look[1] * up[0]};
+    std::array<double, 3> right{};
+    if (!normalize(basis.right, right)) return {};
+    basis.right = right;
+    basis.up = {right[1] * look[2] - right[2] * look[1],
+                right[2] * look[0] - right[0] * look[2],
+                right[0] * look[1] - right[1] * look[0]};
+    basis.valid = true;
+    return basis;
+}
+
+/**
+ * @brief Screen rotation and reflection that put a grid's axes onto the 2D layout.
+ * @param columnDirection World direction in which grid columns increase.
+ * @param rowDirection World direction in which grid rows increase.
+ * @param basis Camera axes the vectors are viewed along.
+ * @details Columns must end up running right and rows downward, matching Range2D.
+ *          Composing through the camera means the result is correct for any camera
+ *          orientation, including a producer hint whose `viewUp` already flips an
+ *          axis: that case simply yields the identity instead of a double flip.
+ */
+[[nodiscard]] inline Transform gridTransformThroughCamera(const std::array<double, 3>& columnDirection,
+                                                          const std::array<double, 3>& rowDirection,
+                                                          const CameraBasis& basis) noexcept
+{
+    if (!basis.valid) return {};
+    const auto dot = [](const std::array<double, 3>& a, const std::array<double, 3>& b)
+    {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    };
+    // Screen-space directions of the grid axes on this camera.
+    const double columnX = dot(columnDirection, basis.right);
+    const double columnY = dot(columnDirection, basis.up);
+    const double rowX = dot(rowDirection, basis.right);
+    const double rowY = dot(rowDirection, basis.up);
+    if (!std::isfinite(columnX) || !std::isfinite(columnY)
+        || !std::isfinite(rowX) || !std::isfinite(rowY))
+    {
+        return {};
+    }
+    if (columnX * columnX + columnY * columnY <= 0.0) return {};
+
+    // Rotate the column axis onto screen +X, then reflect only if rows ended up
+    // pointing up instead of down.
+    const double rotation = -std::atan2(columnY, columnX) * 180.0 / 3.14159265358979323846;
+    const double angle = rotation * 3.14159265358979323846 / 180.0;
+    const double cosine = std::cos(angle);
+    const double sine = std::sin(angle);
+    const double rotatedRowY = rowX * sine + rowY * cosine;
+    if (std::abs(rotatedRowY) <= 1.0e-12) return {rotation, false};
+    return {rotation, rotatedRowY > 0.0};
+}
+
+/**
  * @brief Returns the screen rotation and reflection that place a grid like its 2D view.
  * @details Columns increase to the right and rows increase downward, matching
  *          Range2D and image presentation. A uniform grid uses the sign of its

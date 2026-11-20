@@ -48,18 +48,6 @@ public:
     void setScreenReflected(bool enabled);
     /** @brief Reports whether the reflected front-face swap is armed. */
     [[nodiscard]] bool screenReflected() const noexcept;
-    /**
-     * @brief Front-face values read and written during reflected renders.
-     * @details Observability for a native test that also verifies the rendered
-     *          pixels; a value here is only produced by real GL calls.
-     */
-    struct WindingEvidence
-    {
-        int renders = 0;
-        int seenBefore = 0;
-        int applied = 0;
-    };
-    [[nodiscard]] static WindingEvidence windingEvidence() noexcept;
 
     [[nodiscard]] bool hasData() const noexcept;
     [[nodiscard]] vtkActor* actor() const noexcept;

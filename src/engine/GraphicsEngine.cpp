@@ -3005,19 +3005,6 @@ GraphicsEngine::SurfaceDisplaySource GraphicsEngine::resolveSurfaceDisplaySource
 
 GraphicsScreenProjection::Transform GraphicsEngine::resolveScreenProjection() const
 {
-    // A producer `InitialView3D` is not orientation-neutral: `applyInitialViewHint`
-    // installs its `viewUp` as the camera up vector, so a hint with `viewUp =
-    // {0,-1,0}` already sends world +Y down the screen. Adding the grid reflection
-    // on top of that flips the row axis twice and undoes the alignment. The Camera
-    // adapters set exactly that hint and the GFD codec preserves it, so a hinted
-    // file input must keep the producer's orientation and leave the projection at
-    // identity. Measured: with the gate the rows run down the screen; gating it out
-    // put row 0 at the bottom.
-    if (m_surfaceInitialView.has_value() || m_pointCloudInitialView.has_value())
-    {
-        return {};
-    }
-
     // Only file inputs align to their 2D source grid. A live device frame owns
     // its own presentation, and reading a frame from an arbitrary device does
     // not add file provenance.
@@ -3025,6 +3012,17 @@ GraphicsScreenProjection::Transform GraphicsEngine::resolveScreenProjection() co
     {
         return {};
     }
+
+    // A producer hint does not replace the projection, it changes the camera the
+    // projection must be composed through. `applyInitialViewHint` installs the
+    // hint's `viewUp` as the camera up vector, so a hint with `viewUp = {0,-1,0}`
+    // (what the Camera adapters use) already sends world +Y down the screen; the
+    // grid is correctly aligned by the camera alone and needs no extra flip. A
+    // neutral hint such as the struct default `{0,1,0}` instead inverts both axes,
+    // which needs a 180-degree correction. Composing through the hint's own camera
+    // basis covers both, and it is per mode because the hints are per resource.
+    const std::optional<InitialView3D>& hint = m_displayMode == GraphicsDisplayMode::PointCloud3D
+        ? pointCloudHintForActiveResource() : surfaceHintForActiveResource();
 
     // The projection belongs to the source grid, not to a display mode: the
     // derived Surface3D and derived PointCloud3D are two views of one grid.
@@ -3051,7 +3049,56 @@ GraphicsScreenProjection::Transform GraphicsEngine::resolveScreenProjection() co
             : GraphicsScreenProjection::Transform{};
     }
 
-    return GraphicsScreenProjection::sourceGridTransform(*range);
+    // Without a hint the camera is the viewer's default orientation, so the plain
+    // grid transform applies. With a hint the grid must be composed through that
+    // hint's camera basis instead.
+    if (!hint.has_value())
+    {
+        return GraphicsScreenProjection::sourceGridTransform(*range);
+    }
+    const GraphicsScreenProjection::CameraBasis basis =
+        GraphicsScreenProjection::cameraBasis(hint->lookDirection, hint->viewUp);
+    if (!basis.valid)
+    {
+        return GraphicsScreenProjection::sourceGridTransform(*range);
+    }
+
+    // Grid axes in world space, matching `sourceGridTransform`'s convention.
+    std::array<double, 3> columnDirection{1.0, 0.0, 0.0};
+    std::array<double, 3> rowDirection{0.0, 1.0, 0.0};
+    if (range->usesPixelGridXY() || range->xValues.empty() || range->yValues.empty())
+    {
+        // Uniform grid: scale signs only flip the axes.
+        if (std::isfinite(range->xScale) && range->xScale < 0.0) columnDirection[0] = -1.0;
+        if (std::isfinite(range->yScale)) rowDirection[1] = range->yScale < 0.0 ? -1.0 : 1.0;
+        if (range->usesPixelGridXY())
+        {
+            // Pixel rows run downward while the 3D row index runs upward.
+            rowDirection[1] = -1.0;
+        }
+    }
+    else
+    {
+        const auto width = static_cast<std::size_t>(range->width);
+        const auto height = static_cast<std::size_t>(range->height);
+        if (width < 2 || height < 2) return GraphicsScreenProjection::sourceGridTransform(*range);
+        const std::size_t lastRow = width * (height - 1);
+        columnDirection = {double(range->xValues[width - 1]) - range->xValues[0],
+                           double(range->yValues[width - 1]) - range->yValues[0], 0.0};
+        rowDirection = {double(range->xValues[lastRow]) - range->xValues[0],
+                        double(range->yValues[lastRow]) - range->yValues[0], 0.0};
+    }
+    return GraphicsScreenProjection::gridTransformThroughCamera(columnDirection, rowDirection, basis);
+}
+
+const std::optional<InitialView3D>& GraphicsEngine::surfaceHintForActiveResource() const noexcept
+{
+    return m_surfaceInitialView;
+}
+
+const std::optional<InitialView3D>& GraphicsEngine::pointCloudHintForActiveResource() const noexcept
+{
+    return m_pointCloudInitialView;
 }
 
 std::string GraphicsEngine::activeSurfaceGroupId() const

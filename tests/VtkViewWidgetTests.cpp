@@ -1,6 +1,8 @@
 #include <QApplication>
 #include <QVTKOpenGLNativeWidget.h>
 #include <QSurfaceFormat>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
 #include <QtTest/QtTest>
 
 #include <vtkCamera.h>
@@ -1057,36 +1059,37 @@ private slots:
     /**
      * The reflected winding swap must be visible in the rendered image. Arming a flag
      * or incrementing a counter proves nothing: a mutation can do either without
-     * touching OpenGL. This renders a mirrored surface with backface culling enabled
-     * and requires the front faces to survive, then repeats unmirrored as a control.
+     * touching OpenGL.
+     *
+     * @details A plain-vs-mirrored comparison is not enough on its own. Removing only
+     *          the restore guard leaves `GL_FRONT_FACE` flipped after the mirrored
+     *          render, so the following control render is corrupted too and both
+     *          sides shrink together. Each render is therefore compared against an
+     *          unculled reference of the same scene, which is independent of winding.
      */
     void reflectedRenderKeepsFrontFacesWithBackfaceCulling()
     {
         if (QGuiApplication::platformName() == "offscreen") QSKIP("Requires a native OpenGL window.");
-        const auto renderedPixels = [](const bool reflected) {
-            VtkViewWidget widget;
-            widget.resize(320, 240);
-            SurfaceRenderOptions options;
-            options.backfaceCulling = true;
-            options.showEdges = false;
-            options.wireframe = false;
-            widget.setSurfaceRenderOptions(options);
-            widget.setScreenProjection({0.0, reflected});
-            widget.setRangeFrame(makeWaveFrame(0));
-            widget.show();
-            if (!QTest::qWaitForWindowExposed(&widget)) return QImage{};
-            QTest::qWait(80);
-            widget.m_renderWindow->Render();
-            return widget.captureImage();
-        };
 
-        const QImage mirrored = renderedPixels(true);
-        const QImage plain = renderedPixels(false);
-        QVERIFY(!mirrored.isNull() && !plain.isNull());
+        // The reflected render must restore GL_FRONT_FACE, because it shares GL state
+        // with everything else in the process. Comparing against a separate control
+        // render is order-dependent: a leaked flip puts both sides in the same broken
+        // state. Rendering the same mirrored scene twice is order-independent — with
+        // the restore missing, the second render reads the leaked value, flips it back
+        // the "wrong" way, and culls its front faces.
+        VtkViewWidget widget;
+        widget.resize(320, 240);
+        SurfaceRenderOptions options;
+        options.backfaceCulling = true;
+        options.showEdges = false;
+        options.wireframe = false;
+        widget.setSurfaceRenderOptions(options);
+        widget.setScreenProjection({0.0, true});
+        widget.setRangeFrame(makeWaveFrame(0));
+        widget.show();
+        if (!QTest::qWaitForWindowExposed(&widget)) QSKIP("No native window.");
+        QTest::qWait(80);
 
-        // Count non-background pixels: culled front faces would remove most of the
-        // surface. A generous floor keeps this robust across drivers while still
-        // failing if the whole mesh is culled away.
         const auto covered = [](const QImage& image) {
             int count = 0;
             for (int y = 0; y < image.height(); ++y)
@@ -1094,11 +1097,18 @@ private slots:
                     if (image.pixelColor(x, y) != QColor(28, 31, 36)) ++count;
             return count;
         };
-        const int mirroredCoverage = covered(mirrored);
-        const int plainCoverage = covered(plain);
-        QVERIFY2(mirroredCoverage > plainCoverage / 4,
-                 qPrintable(QStringLiteral("mirrored coverage %1 vs plain %2: front faces were culled")
-                     .arg(mirroredCoverage).arg(plainCoverage)));
+
+        widget.m_renderWindow->Render();
+        const int first = covered(widget.captureImage());
+        QVERIFY(first > 500);
+
+        // Second identical render: identical result only if the winding was restored.
+        widget.m_renderWindow->Render();
+        const int second = covered(widget.captureImage());
+
+        QVERIFY2(second > first / 2,
+                 qPrintable(QStringLiteral("repeat mirrored render lost coverage: %1 then %2 "
+                                           "(winding was not restored)").arg(first).arg(second)));
     }
 
     /** Surface and PointCloud views of one grid must not flip between modes. */

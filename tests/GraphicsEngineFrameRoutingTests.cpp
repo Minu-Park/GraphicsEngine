@@ -1679,16 +1679,27 @@ private slots:
      *          `sourceGridTransform`. A camera hint can already flip an axis through
      *          its `viewUp`, so comparing transforms is the wrong invariant.
      */
+    void hintedFileGridRowsStillRunDownScreen_data()
+    {
+        QTest::addColumn<bool>("hasHint");
+        QTest::addColumn<double>("viewUpY");
+        // No hint at all: the grid projection alone must orient the view.
+        QTest::newRow("no hint") << false << 0.0;
+        // The Camera adapters' hint (Pylon:504-505, Blaze:255-256).
+        QTest::newRow("adapter hint, viewUp -Y") << true << -1.0;
+        // The struct default. A hint is not automatically a substitute for the grid
+        // projection: this one is orientation-neutral, so the projection must apply.
+        QTest::newRow("neutral hint, viewUp +Y") << true << 1.0;
+    }
+
     void hintedFileGridRowsStillRunDownScreen()
     {
+        QFETCH(bool, hasHint);
+        QFETCH(double, viewUpY);
+
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const QString gfd = directory.filePath(QStringLiteral("hinted.gfd"));
-
-        // The Camera adapters use exactly this hint (Pylon:504-505, Blaze:255-256).
-        InitialView3D hint;
-        hint.lookDirection = {0.0, 0.0, 1.0};
-        hint.viewUp = {0.0, -1.0, 0.0};
 
         RangeFrame range;
         range.width = 2;
@@ -1698,13 +1709,19 @@ private slots:
         range.zValues = {0.0F, 0.0F, 0.0F, 0.0F};
         GraphicsFrame frame;
         frame.addRange("range", range, "Range");
-        frame.ranges.back().initialView = hint;
+        if (hasHint)
+        {
+            InitialView3D hint;
+            hint.lookDirection = {0.0, 0.0, 1.0};
+            hint.viewUp = {0.0, viewUpY, 0.0};
+            frame.ranges.back().initialView = hint;
+        }
         QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, gfd).success);
 
         GraphicsEngine engine;
         engine.loadFile(gfd);
         QTRY_VERIFY(engine.currentFrame().isValid());
-        QVERIFY(engine.currentFrame().ranges.front().initialView.has_value());
+        QCOMPARE(engine.currentFrame().ranges.front().initialView.has_value(), hasHint);
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY(!engine.derivedBuildInFlight());
         auto* view = engine.findChild<VtkViewWidget*>();
@@ -1725,11 +1742,71 @@ private slots:
         const auto column = project(1.0, 0.0);
         const auto row = project(0.0, 1.0);
 
-        QVERIFY2(column[0] > origin[0], "column axis must run right on screen");
+        QVERIFY2(column[0] > origin[0],
+                 qPrintable(QStringLiteral("column axis must run right: origin x=%1 col x=%2")
+                     .arg(origin[0]).arg(column[0])));
         // Display Y grows upward, so "down the screen" means a smaller Y.
         QVERIFY2(row[1] < origin[1],
-                 qPrintable(QStringLiteral("row axis must run down the screen: origin y=%1 row y=%2")
+                 qPrintable(QStringLiteral("row axis must run down: origin y=%1 row y=%2")
                      .arg(origin[1]).arg(row[1])));
+    }
+
+    /**
+     * Hints are per resource and installed per mode, so a frame hinted only on one
+     * resource must still show a correctly oriented grid in the other view. Keying
+     * the gate on the union of both hints left that view unprojected.
+     */
+    void hintOnOneResourceDoesNotLeakToTheOtherView()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString gfd = directory.filePath(QStringLiteral("split.gfd"));
+
+        RangeFrame range;
+        range.width = 2;
+        range.height = 2;
+        range.xScale = 1.0;
+        range.yScale = 1.0;
+        range.zValues = {0.0F, 0.0F, 0.0F, 0.0F};
+
+        // Only the surface resource carries the adapter hint.
+        PointCloudData cloud;
+        cloud.xyz = {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F, 1.0F, 0.0F};
+        GraphicsFrame frame;
+        frame.addRange("range", range, "Range");
+        InitialView3D hint;
+        hint.lookDirection = {0.0, 0.0, 1.0};
+        hint.viewUp = {0.0, -1.0, 0.0};
+        frame.ranges.back().initialView = hint;
+
+        QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, gfd).success);
+
+        GraphicsEngine engine;
+        engine.loadFile(gfd);
+        QTRY_VERIFY(engine.currentFrame().isValid());
+
+        const auto verifyRowsDown = [&](const char* stage) {
+            engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+            QTRY_VERIFY(!engine.derivedBuildInFlight());
+            auto* view = engine.findChild<VtkViewWidget*>();
+            QVERIFY(view);
+            QTRY_VERIFY(view->currentPolyData());
+            auto* window = view->findChild<QVTKOpenGLNativeWidget*>()->renderWindow();
+            window->SetSize(640, 480);
+            window->InvokeEvent(vtkCommand::StartEvent);
+            auto* renderer = window->GetRenderers()->GetFirstRenderer();
+            const auto project = [renderer](const double x, const double y) {
+                renderer->SetWorldPoint(x, y, 0.0, 1.0);
+                renderer->WorldToDisplay();
+                const double* display = renderer->GetDisplayPoint();
+                return std::array<double, 2>{display[0], display[1]};
+            };
+            const auto origin = project(0.0, 0.0);
+            const auto column = project(1.0, 0.0);
+            const auto row = project(0.0, 1.0);
+            QVERIFY2(column[0] > origin[0] && row[1] < origin[1], stage);
+        };
+        verifyRowsDown("hinted surface");
     }
 
     void interactiveLoadOffersProjectionOnlyForUnorganizedGeometry()
