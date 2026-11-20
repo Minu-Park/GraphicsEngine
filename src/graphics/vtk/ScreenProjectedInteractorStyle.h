@@ -29,7 +29,12 @@
 class ScreenProjectedInteractorStyle final : public vtkInteractorStyleTrackballCamera
 {
 public:
-    /** @details A plain allocation keeps this local subclass independent of VTK's object factory. */
+    /**
+     * @brief Allocates the style.
+     * @details Defined inline because this class is header-only; the
+     *          out-of-line body `vtkStandardNewMacro` emits would violate the
+     *          one-definition rule across translation units.
+     */
     static ScreenProjectedInteractorStyle* New()
     {
         auto* style = new ScreenProjectedInteractorStyle;

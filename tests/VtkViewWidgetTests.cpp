@@ -664,6 +664,73 @@ private slots:
         QCOMPARE(resetUntransformed->viewUp, reset->viewUp);
     }
 
+    /**
+     * Same-source camera round trip: capture the camera from one view and apply
+     * it to another view of the same grid, with and without a screen projection.
+     * The transform belongs to the source, not to `GraphicsCameraState`, so the
+     * restored view must reproduce the displayed orientation exactly.
+     */
+    void cameraStateRoundTripKeepsDisplayedOrientation_data()
+    {
+        QTest::addColumn<double>("rotation");
+        QTest::addColumn<bool>("reflected");
+        QTest::newRow("plain") << 0.0 << false;
+        QTest::newRow("reflected") << 0.0 << true;
+        QTest::newRow("rotated reflected") << 90.0 << true;
+    }
+
+    void cameraStateRoundTripKeepsDisplayedOrientation()
+    {
+        QFETCH(double, rotation);
+        QFETCH(bool, reflected);
+        const GraphicsScreenProjection::Transform projection{rotation, reflected};
+
+        const auto present = [&](VtkViewWidget& widget) {
+            widget.m_renderWindow->SetSize(640, 480);
+            widget.setScreenProjection(projection);
+            widget.setRangeFrame(makeWaveFrame(0));
+        };
+        // Compare two world samples that are far apart, so a lost or doubled
+        // reflection shows up as a sign change rather than rounding noise.
+        const auto sampleDisplay = [](VtkViewWidget& widget, const double point[3]) {
+            widget.m_renderer->SetWorldPoint(point[0], point[1], point[2], 1.0);
+            widget.m_renderer->WorldToDisplay();
+            const double* display = widget.m_renderer->GetDisplayPoint();
+            return std::array<double, 2>{display[0], display[1]};
+        };
+        const std::array<std::array<double, 3>, 2> samples{{{0.0, 0.0, 0.0}, {0.5, 0.4, 0.0}}};
+
+        VtkViewWidget source;
+        present(source);
+        source.rotateCamera(28.0, 14.0);
+        source.zoomCamera(1.6);
+        source.m_renderer->GetActiveCamera()->SetWindowCenter(0.18, -0.12);
+        const auto captured = source.cameraState();
+        QVERIFY(captured.has_value());
+        const auto expected = {sampleDisplay(source, samples[0].data()),
+                               sampleDisplay(source, samples[1].data())};
+
+        // Apply that camera to a fresh view of the same source grid.
+        VtkViewWidget restored;
+        present(restored);
+        QVERIFY(restored.setCameraState(*captured));
+        QCOMPARE(restored.cameraState()->position, captured->position);
+        QCOMPARE(restored.cameraState()->viewUp, captured->viewUp);
+
+        const auto actual = {sampleDisplay(restored, samples[0].data()),
+                             sampleDisplay(restored, samples[1].data())};
+        for (std::size_t index = 0; index < expected.size(); ++index)
+        {
+            const auto* want = std::next(expected.begin(), static_cast<std::ptrdiff_t>(index));
+            const auto* got = std::next(actual.begin(), static_cast<std::ptrdiff_t>(index));
+            QVERIFY2(std::abs((*got)[0] - (*want)[0]) < 1.0e-6
+                     && std::abs((*got)[1] - (*want)[1]) < 1.0e-6,
+                     qPrintable(QStringLiteral("rotation=%1 reflected=%2 sample=%3 got=(%4,%5) want=(%6,%7)")
+                         .arg(rotation).arg(reflected).arg(index)
+                         .arg((*got)[0]).arg((*got)[1]).arg((*want)[0]).arg((*want)[1])));
+        }
+    }
+
     /** Surface and PointCloud views of one grid must not flip between modes. */
     void surfaceAndPointCloudShareProjectionAndCamera()
     {
