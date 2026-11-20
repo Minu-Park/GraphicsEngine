@@ -2,6 +2,8 @@
 #include "engine/chrome/GraphicsEngineFrame.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 
+#include <QFont>
+#include <QFontMetrics>
 #include <QLabel>
 #include <QMainWindow>
 #include <QSlider>
@@ -17,6 +19,12 @@ namespace
 {
 const QString kSummary = QStringLiteral("1280x1024 Mono 8");
 const QString kShortSummary = QStringLiteral("64x64");
+
+// Width the production status row retains on top of the kept widgets' hints
+// when telemetry is gone: the 12 px pointer reserve plus one 8 px gap per kept
+// widget (summary, mode, view). Origin: kStatusPointerReservePx and
+// kStatusWidgetGapPx in engine/chrome/GraphicsEngineChrome.cpp.
+constexpr int kRetainedStatusOverheadPx = 12 + 3 * 8;
 
 [[nodiscard]] QLabel* summaryLabel(GraphicsEngineChrome& chrome)
 {
@@ -92,13 +100,43 @@ private slots:
         }
     }
 
+    void moderatelyNarrowBarDropsPointerBeforeControls_data()
+    {
+        QTest::addColumn<bool>("largeFont");
+        QTest::newRow("app font") << false;
+        // The installed font decides every chip's hint, so the derived pressure
+        // width must also hold when the metrics scale away from the local font.
+        QTest::newRow("large font") << true;
+    }
+
     void moderatelyNarrowBarDropsPointerBeforeControls()
     {
+        QFETCH(bool, largeFont);
+
         QMainWindow window;
         GraphicsEngineChrome chrome(&window);
         window.setCentralWidget(new QWidget(&window));
         window.setStatusBar(chrome.statusBar());
         chrome.updateModeAvailability(true, true, false, false);
+        if (largeFont)
+        {
+            QFont barFont = chrome.statusBar()->font();
+            if (barFont.pointSizeF() > 0.0)
+            {
+                barFont.setPointSizeF(barFont.pointSizeF() * 2.0);
+            }
+            else if (barFont.pixelSize() > 0)
+            {
+                barFont.setPixelSize(barFont.pixelSize() * 2);
+            }
+            else
+            {
+                // Unresolved inherited size: double the actually resolved glyph
+                // height so the row still runs with enlarged metrics.
+                barFont.setPixelSize(QFontMetrics(barFont).height() * 2);
+            }
+            chrome.statusBar()->setFont(barFont);
+        }
 
         chrome.setStatusTexts(QStringLiteral("Image"),
                               QStringLiteral("Mono 8"),
@@ -107,14 +145,37 @@ private slots:
                               QStringLiteral("100%"),
                               QStringLiteral("30 fps"));
         window.show();
-        chrome.statusBar()->setFixedWidth(360);
         QApplication::processEvents();
 
         QLabel* label = summaryLabel(chrome);
         QWidget* pointer = statusWidget(chrome, "EngineStatusPointer");
+        QWidget* fps = statusWidget(chrome, "EngineStatusFps");
+        QWidget* zoom = statusWidget(chrome, "EngineStatusZoom");
         QWidget* mode = statusWidget(chrome, "EngineStatusModeButton");
         QWidget* view = statusWidget(chrome, "EngineStatusViewButton");
-        QVERIFY(label != nullptr && pointer != nullptr && mode != nullptr && view != nullptr);
+        QVERIFY(label != nullptr && pointer != nullptr && fps != nullptr && zoom != nullptr
+                && mode != nullptr && view != nullptr);
+
+        // A fixed pixel width cannot express this pressure for every installed
+        // font, so derive it from real size hints: the bar keeps the summary,
+        // both live controls, and exactly the pointer chip's natural width.
+        // The fps and zoom chips keep the row over budget, so the sacrifice
+        // order must drop the pointer first and stop before the controls.
+        const int barChrome = chrome.statusBar()->width() - chrome.statusBar()->contentsRect().width();
+        const int keptWidth = label->sizeHint().width()
+                            + mode->sizeHint().width()
+                            + view->sizeHint().width();
+        const int pointerWidth = pointer->sizeHint().width();
+        // The drop loop may fall back to the summary-plus-controls total, which
+        // this derived width retains only when the pointer hint itself covers
+        // the row's fixed overhead.
+        QVERIFY2(pointerWidth > kRetainedStatusOverheadPx,
+                 qPrintable(QStringLiteral("the fixture pointer chip is only %1 px; the derived pressure width needs it to exceed the %2 px retained overhead")
+                                .arg(pointerWidth).arg(kRetainedStatusOverheadPx)));
+        QVERIFY2(fps->sizeHint().width() + zoom->sizeHint().width() > 0,
+                 "the fps and zoom chips keep the derived bar width over budget");
+        chrome.statusBar()->setFixedWidth(keptWidth + pointerWidth + barChrome);
+        QApplication::processEvents();
 
         QVERIFY2(!pointer->isVisible(), "the coordinate readout is dropped before the live controls");
         QVERIFY2(mode->isVisible(), "the display-mode control stays visible");
