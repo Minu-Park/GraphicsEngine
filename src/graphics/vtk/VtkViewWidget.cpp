@@ -608,8 +608,12 @@ void VtkViewWidget::setScreenProjection(const GraphicsScreenProjection::Transfor
 {
     // A change of source or mode re-applies the same projection routinely; only
     // an actual change may touch the pipeline.
-    if (m_screenProjectionInitialized && m_screenProjection.rotationDegrees == transform.rotationDegrees
-        && m_screenProjection.reflected == transform.reflected)
+    const int* size = m_renderWindow->GetSize();
+    const bool unchanged = m_screenProjectionInitialized
+        && m_screenProjection.rotationDegrees == transform.rotationDegrees
+        && m_screenProjection.reflected == transform.reflected
+        && m_screenProjectionSize[0] == size[0] && m_screenProjectionSize[1] == size[1];
+    if (unchanged)
     {
         return;
     }

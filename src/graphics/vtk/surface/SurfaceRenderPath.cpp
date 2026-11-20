@@ -130,6 +130,11 @@ void SurfaceRenderPath::setScreenReflected(const bool enabled)
     static_cast<SurfaceActor*>(m_actor.GetPointer())->screenReflected = enabled;
 }
 
+bool SurfaceRenderPath::screenReflected() const noexcept
+{
+    return static_cast<SurfaceActor*>(m_actor.GetPointer())->screenReflected;
+}
+
 void SurfaceRenderPath::setRenderOptions(const SurfaceRenderOptions& options)
 {
     if (m_renderOptions == options) return;

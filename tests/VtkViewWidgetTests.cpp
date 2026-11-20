@@ -908,11 +908,14 @@ private slots:
         widget.m_renderWindow->InvokeEvent(vtkCommand::StartEvent);
         QVERIFY(widget.m_renderer->GetActiveCamera()->GetUserTransform() != nullptr);
         QCOMPARE(widget.screenProjection().reflected, true);
+        // The winding swap is what keeps front faces correct while mirrored.
+        QCOMPARE(widget.m_surfacePath.screenReflected(), true);
 
         widget.clearData();
 
         QCOMPARE(widget.screenProjection().reflected, false);
         QVERIFY(widget.m_renderer->GetActiveCamera()->GetUserTransform() == nullptr);
+        QCOMPARE(widget.m_surfacePath.screenReflected(), false);
         QCOMPARE(widget.m_interactorStyle != nullptr
                      ? widget.m_interactorStyle->screenProjection().reflected : false, false);
 
@@ -989,12 +992,65 @@ private slots:
 
         QVERIFY(std::abs(orthogonality() - 90.0) < 1.0e-6);
 
-        // A very different aspect: the stale 640x480 matrix would shear badly here.
+        // A very different aspect. Drive the `resized` signal that the QVTK child
+        // emits from resizeEvent, so a broken connection is caught; the offscreen
+        // platform cannot propagate widget geometry to the render window.
         widget.m_renderWindow->SetSize(1920, 480);
-        QMetaObject::invokeMethod(widget.m_resizeSettledTimer, "timeout", Qt::DirectConnection);
+        QVERIFY(QMetaObject::invokeMethod(widget.m_vtkWidget, "resized"));
+        // The size is recorded only when the matrix is rebuilt for it, so this
+        // fails if the resize never reaches the rebuild.
+        QTRY_COMPARE_WITH_TIMEOUT(widget.m_screenProjectionSize[0], 1920, 5000);
 
         QVERIFY2(std::abs(orthogonality() - 90.0) < 1.0e-6,
                  qPrintable(QStringLiteral("orthogonality after resize = %1").arg(orthogonality())));
+    }
+
+    /**
+     * `setScreenProjection` must not skip a rebuild just because the transform is
+     * unchanged: the matrix encodes the viewport aspect. Re-applying the same
+     * transform after a resize has to update it, or callers that set a projection
+     * without a render see the old aspect's shear.
+     */
+    void reapplyingSameProjectionAfterResizeRebuildsMatrix()
+    {
+        VtkViewWidget widget;
+        widget.m_renderWindow->SetSize(640, 480);
+        RangeFrame frame;
+        frame.width = 2;
+        frame.height = 2;
+        frame.xScale = 1.0;
+        frame.yScale = 1.0;
+        frame.zValues = {0.0F, 0.0F, 0.0F, 0.0F};
+        widget.setRangeFrame(frame);
+        widget.setScreenProjection({30.0, false});
+
+        const auto orthogonality = [&] {
+            auto* renderer = widget.m_renderer.GetPointer();
+            const auto project = [&](const double x, const double y) {
+                renderer->SetWorldPoint(x, y, 0.0, 1.0);
+                renderer->WorldToDisplay();
+                const double* display = renderer->GetDisplayPoint();
+                return std::array<double, 2>{display[0], display[1]};
+            };
+            const auto origin = project(0.0, 0.0);
+            const auto column = project(1.0, 0.0);
+            const auto row = project(0.0, 1.0);
+            const double columnX = column[0] - origin[0], columnY = column[1] - origin[1];
+            const double rowX = row[0] - origin[0], rowY = row[1] - origin[1];
+            const double lengths = std::hypot(columnX, columnY) * std::hypot(rowX, rowY);
+            if (lengths <= 0.0) return 180.0;
+            return std::acos(std::clamp((columnX * rowX + columnY * rowY) / lengths, -1.0, 1.0))
+                * 180.0 / 3.14159265358979323846;
+        };
+        QVERIFY(std::abs(orthogonality() - 90.0) < 1.0e-6);
+
+        widget.m_renderWindow->SetSize(1920, 480);
+        // Same transform: only the size changed, which is exactly the case a
+        // transform-only early return would skip.
+        widget.setScreenProjection({30.0, false});
+
+        QVERIFY2(std::abs(orthogonality() - 90.0) < 1.0e-6,
+                 qPrintable(QStringLiteral("orthogonality after re-apply = %1").arg(orthogonality())));
     }
 
     /** Surface and PointCloud views of one grid must not flip between modes. */

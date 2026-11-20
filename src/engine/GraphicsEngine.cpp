@@ -3063,7 +3063,6 @@ const RangeFrame* GraphicsEngine::pairedRangeResource(const std::string& groupId
     // range. Prefer the loader's grid, whose edge directions describe the source,
     // and fall back to the first grid in the group deterministically by resource
     // id rather than by vector order.
-    const RangeFrame* first = nullptr;
     const GraphicsRangeResource* best = nullptr;
     for (const auto& range : m_currentFrame->ranges)
     {
@@ -3071,10 +3070,9 @@ const RangeFrame* GraphicsEngine::pairedRangeResource(const std::string& groupId
         const bool imported = range.descriptor.groupId == GraphicsFileIO::kImportedGeometryGroup
             && range.descriptor.id == "range";
         if (imported) return &range.payload;
-        if (first == nullptr) first = &range.payload;
         if (best == nullptr || range.descriptor.id < best->descriptor.id) best = &range;
     }
-    return best != nullptr ? &best->payload : first;
+    return best != nullptr ? &best->payload : nullptr;
 }
 
 QString GraphicsEngine::activeImagePageId() const
