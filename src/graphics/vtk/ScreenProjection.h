@@ -10,13 +10,20 @@
  *          the world geometry. World coordinates, picking, and exports keep the
  *          original source frame.
  *
- *          VTK builds that transform as `M = S * R`, because `vtkTransform`
- *          concatenates in place and the reflection is applied first. Pointer
- *          deltas arrive in the displayed orientation while
+ *          A camera user transform multiplies normalized device coordinates,
+ *          which are anisotropic: one NDC unit spans `width/2` pixels
+ *          horizontally and `height/2` vertically. The installed matrix is
+ *          therefore the NDC conjugation of the pixel-space operation,
+ *          `M = D^-1 * (S * R) * D` with `D = diag(width/2, height/2)`, so the
+ *          picture rotates as a rigid motion and square cells stay square. It
+ *          depends on the viewport and is rebuilt when the window size changes.
+ *
+ *          Pointer deltas arrive in the displayed orientation while
  *          `vtkInteractorStyleTrackballCamera` treats them as untransformed
- *          display deltas, so orbit and spin undo `M` first. Pan and dolly
- *          convert real window positions through the composite projection and
- *          already follow the pointer, so they are not corrected again.
+ *          display deltas, so orbit and spin undo the pixel-space `S * R` first.
+ *          Pan and dolly convert real window positions through the composite
+ *          projection and already follow the pointer, so they are not corrected
+ *          again.
  */
 
 #include "graphics/data/GraphicsData.h"

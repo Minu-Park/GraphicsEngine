@@ -895,6 +895,108 @@ private slots:
                      .arg(columnLength / rowLength)));
     }
 
+    /**
+     * `clearData()` is the disconnected state: the projection must go with it, or
+     * a later unrelated payload would render with a previous file's reflection.
+     */
+    void clearDataDropsProjectionAndWinding()
+    {
+        VtkViewWidget widget;
+        widget.m_renderWindow->SetSize(640, 480);
+        widget.setScreenProjection({0.0, true});
+        widget.setRangeFrame(makeWaveFrame(0));
+        widget.m_renderWindow->InvokeEvent(vtkCommand::StartEvent);
+        QVERIFY(widget.m_renderer->GetActiveCamera()->GetUserTransform() != nullptr);
+        QCOMPARE(widget.screenProjection().reflected, true);
+
+        widget.clearData();
+
+        QCOMPARE(widget.screenProjection().reflected, false);
+        QVERIFY(widget.m_renderer->GetActiveCamera()->GetUserTransform() == nullptr);
+        QCOMPARE(widget.m_interactorStyle != nullptr
+                     ? widget.m_interactorStyle->screenProjection().reflected : false, false);
+
+        // An unrelated payload presented afterwards must be unmirrored: its
+        // display must match a widget that never had a projection at all.
+        widget.setRangeFrame(makeWaveFrame(0));
+        QVERIFY(widget.m_renderer->GetActiveCamera()->GetUserTransform() == nullptr);
+
+        VtkViewWidget reference;
+        reference.m_renderWindow->SetSize(640, 480);
+        reference.setRangeFrame(makeWaveFrame(0));
+        const auto sampleDisplay = [](VtkViewWidget& target) {
+            vtkPolyData* data = target.currentPolyData();
+            std::array<std::array<double, 2>, 2> result{};
+            const std::array<vtkIdType, 2> ids{0, static_cast<vtkIdType>(data->GetNumberOfPoints() - 1)};
+            for (std::size_t index = 0; index < ids.size(); ++index)
+            {
+                double point[3]{};
+                data->GetPoint(ids[index], point);
+                target.m_renderer->SetWorldPoint(point[0], point[1], point[2], 1.0);
+                target.m_renderer->WorldToDisplay();
+                const double* display = target.m_renderer->GetDisplayPoint();
+                result[index] = {display[0], display[1]};
+            }
+            return result;
+        };
+        const auto afterClear = sampleDisplay(widget);
+        const auto plain = sampleDisplay(reference);
+        for (std::size_t index = 0; index < plain.size(); ++index)
+        {
+            QVERIFY2(std::abs(afterClear[index][0] - plain[index][0]) < 1.0e-6
+                     && std::abs(afterClear[index][1] - plain[index][1]) < 1.0e-6,
+                     qPrintable(QStringLiteral("cleared view differs from an unprojected one at sample %1")
+                         .arg(index)));
+        }
+    }
+
+    /**
+     * The projection matrix encodes the viewport aspect, so a resize must rebuild
+     * it. Without the rebuild the settled image keeps the previous aspect's shear.
+     */
+    void settledResizeRebuildsProjectionMatrix()
+    {
+        VtkViewWidget widget;
+        widget.m_renderWindow->SetSize(640, 480);
+        RangeFrame frame;
+        frame.width = 2;
+        frame.height = 2;
+        frame.xScale = 1.0;
+        frame.yScale = 1.0;
+        frame.zValues = {0.0F, 0.0F, 0.0F, 0.0F};
+        widget.setRangeFrame(frame);
+        widget.setScreenProjection({30.0, false});
+        widget.m_renderWindow->InvokeEvent(vtkCommand::StartEvent);
+
+        const auto orthogonality = [&] {
+            auto* renderer = widget.m_renderer.GetPointer();
+            const auto project = [&](const double x, const double y) {
+                renderer->SetWorldPoint(x, y, 0.0, 1.0);
+                renderer->WorldToDisplay();
+                const double* display = renderer->GetDisplayPoint();
+                return std::array<double, 2>{display[0], display[1]};
+            };
+            const auto origin = project(0.0, 0.0);
+            const auto column = project(1.0, 0.0);
+            const auto row = project(0.0, 1.0);
+            const double columnX = column[0] - origin[0], columnY = column[1] - origin[1];
+            const double rowX = row[0] - origin[0], rowY = row[1] - origin[1];
+            const double lengths = std::hypot(columnX, columnY) * std::hypot(rowX, rowY);
+            if (lengths <= 0.0) return 180.0;
+            return std::acos(std::clamp((columnX * rowX + columnY * rowY) / lengths, -1.0, 1.0))
+                * 180.0 / 3.14159265358979323846;
+        };
+
+        QVERIFY(std::abs(orthogonality() - 90.0) < 1.0e-6);
+
+        // A very different aspect: the stale 640x480 matrix would shear badly here.
+        widget.m_renderWindow->SetSize(1920, 480);
+        QMetaObject::invokeMethod(widget.m_resizeSettledTimer, "timeout", Qt::DirectConnection);
+
+        QVERIFY2(std::abs(orthogonality() - 90.0) < 1.0e-6,
+                 qPrintable(QStringLiteral("orthogonality after resize = %1").arg(orthogonality())));
+    }
+
     /** Surface and PointCloud views of one grid must not flip between modes. */
     void surfaceAndPointCloudShareProjectionAndCamera()
     {

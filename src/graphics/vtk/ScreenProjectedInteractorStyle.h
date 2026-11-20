@@ -4,16 +4,17 @@
  * @file ScreenProjectedInteractorStyle.h
  * @brief Trackball style that keeps pointer gestures consistent with a screen projection.
  *
- * @details `VtkViewWidget::setSurfaceScreenTransform` installs a camera
+ * @details `VtkViewWidget::setScreenProjection` installs a camera
  *          `UserTransform`, which VTK concatenates into the projection matrix.
  *          The image is therefore rotated or reflected after view space, and a
  *          pointer gesture the user sees in the displayed orientation is not the
  *          raw display delta `vtkInteractorStyleTrackballCamera` assumes.
  *          Orbit and spin re-enter untransformed display space before they touch
  *          the camera, so the grabbed content follows the pointer in every
- *          displayed orientation. Pan and dolly convert real window positions
- *          through the composite projection and stay as they are; reflecting
- *          their input would move the scene against the pointer.
+ *          displayed orientation. Pixel space is isotropic, so that inverse needs
+ *          no viewport size. Pan and dolly convert real window positions through
+ *          the composite projection and stay as they are; reflecting their input
+ *          would move the scene against the pointer.
  */
 
 #include "graphics/vtk/ScreenProjection.h"

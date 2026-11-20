@@ -55,11 +55,16 @@ public:
         }
         if (context == nullptr)
         {
-            // Reachable only outside a real GL paint, where nothing is rasterized
-            // anyway. Say so instead of silently rendering a reflected mesh with
-            // reversed front faces if a caller ever reaches it with a live context
-            // it did not register.
-            qWarning("SurfaceActor skipped the reflected front-face swap: no current OpenGL context.");
+            // No GL context means nothing is rasterized, so there is no winding to
+            // correct. Warn once rather than per render, so a driver or embedding
+            // change that starts hitting this path is visible without flooding the
+            // log on every frame.
+            static const bool warned = [] {
+                qWarning("SurfaceActor rendered a reflected mesh with no current OpenGL context; "
+                         "front-face winding was left unchanged.");
+                return true;
+            }();
+            Q_UNUSED(warned);
             Superclass::Render(renderer, mapper);
             return;
         }

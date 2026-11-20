@@ -1057,10 +1057,6 @@ void GraphicsEngine::handleDerivedBuildFinished()
         m_cachedSurfaceTopology = result.surface->topology;
     if (current)
     {
-        // A derived presentation can follow a clearData(), which drops the
-        // projection; re-apply it here so the async path never shows an
-        // unprojected frame of a file grid.
-        m_vtkBackend->setScreenProjection(resolveScreenProjection());
         if (result.kind == DerivedGeometryKind::Surface && result.surface)
         {
             m_displayedDerivedSource = result.source;

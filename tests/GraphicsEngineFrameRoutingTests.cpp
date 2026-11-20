@@ -1294,23 +1294,29 @@ private slots:
         QTest::addColumn<double>("xScale");
         QTest::addColumn<double>("yScale");
         QTest::addColumn<bool>("explicitGrid");
+        QTest::addColumn<int>("width");
+        QTest::addColumn<int>("height");
         QTest::addColumn<double>("expectedRotation");
         QTest::addColumn<bool>("expectedReflected");
 
         // RangeFrameXYCoordinateMode: 0 pixel grid, 1 uniform physical, 2 explicit XY.
         // Rows must run downward on screen to match Range2D/Image2D, so a grid
         // whose row index increases along +Y needs a reflection.
-        QTest::newRow("pixel grid") << 0 << 1.0 << 1.0 << false << 0.0 << true;
-        QTest::newRow("uniform positive") << 1 << 1.0 << 1.0 << false << 0.0 << true;
-        QTest::newRow("uniform negative x") << 1 << -1.0 << 1.0 << false << 180.0 << false;
-        QTest::newRow("uniform negative y") << 1 << 1.0 << -1.0 << false << 0.0 << false;
-        QTest::newRow("uniform negative both") << 1 << -1.0 << -1.0 << false << 180.0 << true;
-        QTest::newRow("uniform degenerate x") << 1 << 0.0 << 1.0 << false << 0.0 << false;
-        QTest::newRow("uniform degenerate y") << 1 << 1.0 << 0.0 << false << 0.0 << false;
+        QTest::newRow("pixel grid") << 0 << 1.0 << 1.0 << false << 2 << 2 << 0.0 << true;
+        QTest::newRow("uniform positive") << 1 << 1.0 << 1.0 << false << 2 << 2 << 0.0 << true;
+        QTest::newRow("uniform negative x") << 1 << -1.0 << 1.0 << false << 2 << 2 << 180.0 << false;
+        QTest::newRow("uniform negative y") << 1 << 1.0 << -1.0 << false << 2 << 2 << 0.0 << false;
+        QTest::newRow("uniform negative both") << 1 << -1.0 << -1.0 << false << 2 << 2 << 180.0 << true;
+        QTest::newRow("uniform degenerate x") << 1 << 0.0 << 1.0 << false << 2 << 2 << 0.0 << false;
+        QTest::newRow("uniform degenerate y") << 1 << 1.0 << 0.0 << false << 2 << 2 << 0.0 << false;
         // Explicit grids: columns toward +Y and rows toward -X rotate into place.
-        QTest::newRow("explicit rotated") << 2 << 1.0 << 1.0 << true << -90.0 << true;
+        QTest::newRow("explicit rotated") << 2 << 1.0 << 1.0 << true << 2 << 2 << -90.0 << true;
         // An explicit mode with no per-sample coordinates falls back to the scale rule.
-        QTest::newRow("explicit without coordinates") << 2 << 1.0 << 2.0 << false << 0.0 << true;
+        QTest::newRow("explicit without coordinates") << 2 << 1.0 << 2.0 << false << 2 << 2 << 0.0 << true;
+        // A single row or column has one usable edge; the earlier code dropped the
+        // projection entirely here, which `loadVts` can reach from a file.
+        QTest::newRow("single row explicit") << 2 << 1.0 << 1.0 << true << 3 << 1 << 0.0 << false;
+        QTest::newRow("single column explicit") << 2 << 1.0 << 1.0 << true << 1 << 3 << 90.0 << true;
     }
 
     void sourceGridTransformCoversUniformExplicitAndDegenerateGrids()
@@ -1319,17 +1325,31 @@ private slots:
         QFETCH(double, xScale);
         QFETCH(double, yScale);
         QFETCH(bool, explicitGrid);
+        QFETCH(int, width);
+        QFETCH(int, height);
         QFETCH(double, expectedRotation);
         QFETCH(bool, expectedReflected);
 
         RangeFrame frame;
-        frame.width = 2;
-        frame.height = 2;
-        frame.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+        frame.width = width;
+        frame.height = height;
+        frame.zValues.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height), 1.0F);
         frame.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(mode);
         frame.xScale = xScale;
         frame.yScale = yScale;
-        if (explicitGrid)
+        if (explicitGrid && width == 3 && height == 1)
+        {
+            // One row: columns run along +X, so no rotation or reflection.
+            frame.xValues = {0.0F, 1.0F, 2.0F};
+            frame.yValues = {0.0F, 0.0F, 0.0F};
+        }
+        else if (explicitGrid && width == 1 && height == 3)
+        {
+            // One column: rows run along +X, so rows must be rotated onto screen-down.
+            frame.xValues = {0.0F, 1.0F, 2.0F};
+            frame.yValues = {0.0F, 0.0F, 0.0F};
+        }
+        else if (explicitGrid)
         {
             frame.xValues = {0.0F, 0.0F, -1.0F, -1.0F};
             frame.yValues = {0.0F, 1.0F, 0.0F, 1.0F};
