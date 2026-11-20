@@ -557,6 +557,7 @@ void VtkViewWidget::resetCamera()
     camera->SetUseHorizontalViewAngle(m_initialCamera.useHorizontalViewAngle);
     // Restore orientation, then fit the current bounds instead of the first frame's extent.
     m_renderer->ResetCamera();
+    if (!m_preserveCameraOnHintChange) applyInitialViewHint();
     m_renderer->ResetCameraClippingRange();
     scheduleRender();
 }
@@ -600,7 +601,24 @@ void VtkViewWidget::setInitialViewHint(std::optional<InitialView3D> view)
     }
 
     m_initialViewHint = std::move(view);
-    if (!hasRenderableContent()) m_initialCamera = {};
+    if (!m_preserveCameraOnHintChange || !hasRenderableContent()) m_initialCamera = {};
+}
+
+void VtkViewWidget::setPreserveCameraOnHintChange(bool preserve) noexcept
+{
+    m_preserveCameraOnHintChange = preserve;
+}
+
+InitialView3D VtkViewWidget::currentCameraView() const
+{
+    InitialView3D view;
+    vtkCamera* camera = m_renderer->GetActiveCamera();
+    double position[3], focal[3];
+    camera->GetPosition(position);
+    camera->GetFocalPoint(focal);
+    camera->GetViewUp(view.viewUp.data());
+    for (std::size_t i = 0; i < 3; ++i) view.lookDirection[i] = focal[i] - position[i];
+    return view;
 }
 
 std::optional<InitialView3D> VtkViewWidget::establishedView() const
@@ -930,7 +948,8 @@ void VtkViewWidget::applyActiveActor()
     // perspective. A Surface3D <-> PointCloud3D switch must not silently drop
     // an orthographic hint.
     vtkCamera* camera = m_renderer->GetActiveCamera();
-    camera->SetParallelProjection(m_initialViewHint.has_value() && m_initialViewHint->parallelProjection);
+    if (!m_preserveCameraOnHintChange || !m_initialCamera.valid)
+        camera->SetParallelProjection(m_initialViewHint.has_value() && m_initialViewHint->parallelProjection);
     if (shouldRetainPickMarker && !updatePickMarkerFromActiveData())
     {
         clearPickInfo();

@@ -3025,6 +3025,7 @@ GraphicsScreenProjection::Transform GraphicsEngine::resolveScreenProjection() co
     if (!hint.has_value())
         hint = m_displayMode == GraphicsDisplayMode::PointCloud3D
             ? pointCloudHintForActiveResource() : surfaceHintForActiveResource();
+    if (!hint.has_value()) hint = m_vtkBackend->currentCameraView();
 
     // The projection belongs to the source grid, not to a display mode: the
     // derived Surface3D and derived PointCloud3D are two views of one grid.
@@ -3047,18 +3048,14 @@ GraphicsScreenProjection::Transform GraphicsEngine::resolveScreenProjection() co
     // which increase downward on screen.
     if (range == nullptr)
     {
-        return currentFrameView().canDeriveImageSurface()
-            ? GraphicsScreenProjection::Transform{0.0, true}
-            : GraphicsScreenProjection::Transform{};
+        if (!currentFrameView().canDeriveImageSurface()) return {};
+        const auto basis = GraphicsScreenProjection::cameraBasis(hint->lookDirection, hint->viewUp);
+        return basis.valid ? GraphicsScreenProjection::gridTransformThroughCamera(
+            {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, basis)
+                           : GraphicsScreenProjection::Transform{0.0, true};
     }
 
-    // Without a hint the camera is the viewer's default orientation, so the plain
-    // grid transform applies. With a hint the grid must be composed through that
-    // hint's camera basis instead.
-    if (!hint.has_value())
-    {
-        return GraphicsScreenProjection::sourceGridTransform(*range);
-    }
+    // Compose the grid with the camera that will actually present it.
     const GraphicsScreenProjection::CameraBasis basis =
         GraphicsScreenProjection::cameraBasis(hint->lookDirection, hint->viewUp);
     if (!basis.valid)
@@ -3184,6 +3181,7 @@ QString GraphicsEngine::viewInputSourceId() const
 
 void GraphicsEngine::applyVisibleBackendPayload()
 {
+    m_vtkBackend->setPreserveCameraOnHintChange(m_currentFrame->metadata.loadedFromFile);
     m_imageBackend->setPresentationEnabled(m_displayMode == GraphicsDisplayMode::Image2D
                                           || m_displayMode == GraphicsDisplayMode::Range2D);
     const auto surfaceSource = m_displayMode == GraphicsDisplayMode::Surface3D

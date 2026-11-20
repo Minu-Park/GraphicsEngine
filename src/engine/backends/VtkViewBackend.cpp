@@ -239,6 +239,16 @@ std::optional<InitialView3D> VtkViewBackend::establishedView() const
     return m_widget->establishedView();
 }
 
+InitialView3D VtkViewBackend::currentCameraView() const
+{
+    return m_widget->currentCameraView();
+}
+
+void VtkViewBackend::setPreserveCameraOnHintChange(bool preserve) noexcept
+{
+    m_widget->setPreserveCameraOnHintChange(preserve);
+}
+
 void VtkViewBackend::setScreenProjection(const GraphicsScreenProjection::Transform& transform)
 {
     m_widget->setScreenProjection(transform);

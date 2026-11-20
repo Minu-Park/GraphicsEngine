@@ -1786,6 +1786,7 @@ private slots:
         InitialView3D neutralHint;
         neutralHint.lookDirection = {0.0, 0.0, 1.0};
         neutralHint.viewUp = {0.0, 1.0, 0.0};
+        neutralHint.parallelProjection = true;
 
         RangeFrame range;
         range.width = 2;
@@ -1842,12 +1843,14 @@ private slots:
         QVERIFY(after.has_value());
         QCOMPARE(after->position, before->position);
         QCOMPARE(after->viewUp, before->viewUp);
+        QCOMPARE(after->parallelProjection, before->parallelProjection);
         const auto cloudOrigin = project(0, 0);
         const auto cloudColumn = project(1, 0);
         const auto cloudRow = project(0, 1);
         QVERIFY(cloudColumn[0] > cloudOrigin[0]);
         QVERIFY(cloudRow[1] < cloudOrigin[1]);
         view->resetCamera();
+        QCOMPARE(view->cameraState()->parallelProjection, before->parallelProjection);
         const auto resetOrigin = project(0, 0);
         QVERIFY(project(1, 0)[0] > resetOrigin[0]);
         QVERIFY(project(0, 1)[1] < resetOrigin[1]);
@@ -1864,6 +1867,70 @@ private slots:
         QCOMPARE(switched->viewUp, rotated->viewUp);
         QCOMPARE(project(0, 0), rotatedOrigin);
         QCOMPARE(project(1, 0), rotatedColumn);
+    }
+
+    void fileProjectionUsesCameraAfterClearAndForScalarImage()
+    {
+        RangeFrame range;
+        range.width = 2; range.height = 2;
+        range.zValues = {0, 0, 0, 0};
+        InitialView3D hint;
+        hint.lookDirection = {0, 0, 1};
+        hint.viewUp = {0, -1, 0};
+        GraphicsFrame frame;
+        frame.addRange("range", range, "Range");
+        frame.ranges.back().initialView = hint;
+        frame.metadata.loadedFromFile = true;
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        auto* view = engine.findChild<VtkViewWidget*>();
+        QVERIFY(view);
+        QTRY_VERIFY(view->currentPolyData());
+        auto* window = view->findChild<QVTKOpenGLNativeWidget*>()->renderWindow();
+        window->SetSize(640, 480);
+        window->InvokeEvent(vtkCommand::StartEvent);
+        auto* renderer = window->GetRenderers()->GetFirstRenderer();
+        const auto project = [renderer](double x, double y) {
+            renderer->SetWorldPoint(x, y, 0, 1);
+            renderer->WorldToDisplay();
+            const auto* p = renderer->GetDisplayPoint();
+            return std::array<double, 2>{p[0], p[1]};
+        };
+        const auto checkAxes = [&] {
+            const auto origin = project(0, 0);
+            QVERIFY(project(1, 0)[0] > origin[0]);
+            QVERIFY(project(0, 1)[1] < origin[1]);
+        };
+
+        QImage image(2, 2, QImage::Format_Grayscale8);
+        image.fill(0);
+        GraphicsFrame scalar;
+        scalar.addImage("image", graphicsImageFromQImage(image), "Image");
+        scalar.metadata.loadedFromFile = true;
+        engine.setFrame(std::move(scalar));
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY(view->currentPolyData());
+        checkAxes();
+
+        view->rotateCamera(15.0, 10.0);
+        engine.clearData();
+        GraphicsFrame unhinted;
+        unhinted.addRange("range", range, "Range");
+        unhinted.metadata.loadedFromFile = true;
+        engine.setFrame(std::move(unhinted));
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY(!engine.derivedBuildInFlight());
+        QTRY_VERIFY(view->currentPolyData());
+        checkAxes();
+        const auto firstOrigin = project(0, 0);
+        const auto firstRow = project(0, 1);
+        engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        QTRY_VERIFY(!engine.derivedBuildInFlight());
+        QTRY_VERIFY(view->currentPolyData());
+        checkAxes();
+        QCOMPARE(project(0, 0), firstOrigin);
+        QCOMPARE(project(0, 1), firstRow);
     }
 
     void hintedExplicitGridUsesAvailableEdges()

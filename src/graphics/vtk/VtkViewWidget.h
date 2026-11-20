@@ -146,6 +146,8 @@ public:
     void setInitialViewHint(std::optional<InitialView3D> view);
     /** Camera basis established for the current content, unaffected by user rotation. */
     [[nodiscard]] std::optional<InitialView3D> establishedView() const;
+    [[nodiscard]] InitialView3D currentCameraView() const;
+    void setPreserveCameraOnHintChange(bool preserve) noexcept;
     /**
      * @brief Aligns the displayed image to its 2D source grid.
      * @details Installs a camera projection transform, which affects only the
@@ -298,6 +300,7 @@ private:
     ActiveActorKind m_activeActorKind = ActiveActorKind::None;
     CameraState m_initialCamera;
     std::optional<InitialView3D> m_initialViewHint;
+    bool m_preserveCameraOnHintChange = false;
     /** Applied screen projection; identity means the image is untransformed. */
     GraphicsScreenProjection::Transform m_screenProjection;
     bool m_screenProjectionInitialized = false;
