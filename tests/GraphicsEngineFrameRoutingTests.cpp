@@ -1627,6 +1627,11 @@ private slots:
         // Replace the scene with a live frame: same grid shape, no file provenance.
         GraphicsFrame live;
         live.addRange("range", range);
+        InitialView3D liveHint;
+        liveHint.lookDirection = {0.0, 0.0, 1.0};
+        liveHint.viewUp = {0.0, -1.0, 0.0};
+        liveHint.parallelProjection = true;
+        live.ranges.back().initialView = liveHint;
         live.metadata.frameId = "live-frame";
         QVERIFY(!live.metadata.loadedFromFile);
         engine.setFrame(std::move(live));
@@ -1636,6 +1641,15 @@ private slots:
 
         QCOMPARE(view->screenProjection().reflected, false);
         QCOMPARE(view->screenProjection().rotationDegrees, 0.0);
+        view->rotateCamera(25.0, 10.0);
+        engine.resetView();
+        const auto camera = view->cameraState();
+        QVERIFY(camera.has_value());
+        QVERIFY(camera->parallelProjection);
+        QVERIFY(std::abs(camera->position[0] - camera->focalPoint[0]) < 1.0e-8);
+        QVERIFY(std::abs(camera->position[1] - camera->focalPoint[1]) < 1.0e-8);
+        QVERIFY(camera->position[2] < camera->focalPoint[2]);
+        QVERIFY(camera->viewUp[1] < -0.999);
     }
 
     /**
