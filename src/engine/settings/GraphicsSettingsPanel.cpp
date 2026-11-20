@@ -716,8 +716,7 @@ QWidget* GraphicsSettingsPanel::createGeneralPage(QWidget* parent)
            "A larger frame is admitted alone, up to the frame ceiling."));
     auto* pendingBytesRow = new QWidget(presentationSection);
     auto* pendingBytesLayout = new QVBoxLayout(pendingBytesRow);
-    pendingBytesLayout->setContentsMargins(0, 0, 0, 0);
-    pendingBytesLayout->setSpacing(6);
+    pendingBytesLayout->setProperty("layoutRole", "actions");
     pendingBytesLayout->addWidget(m_maxPendingMiB);
     m_presentationByteCapWarning = new QLabel(pendingBytesRow);
     m_presentationByteCapWarning->setObjectName(
@@ -990,8 +989,7 @@ QWidget* GraphicsSettingsPanel::createDiagnosticsPage(QWidget* parent)
     m_perSourceSection = new QWidget(diagnosticsSection);
     m_perSourceSection->setObjectName(QStringLiteral("GraphicsSettingsPresentationPerSource"));
     auto* perSourceLayout = new QVBoxLayout(m_perSourceSection);
-    perSourceLayout->setContentsMargins(0, 0, 0, 0);
-    perSourceLayout->setSpacing(6);
+    perSourceLayout->setProperty("layoutRole", "actions");
     auto* perSourceTitle = new QLabel(tr("Per source"), m_perSourceSection);
     perSourceTitle->setProperty("textRole", "sectionTitle");
     perSourceLayout->addWidget(perSourceTitle);

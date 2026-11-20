@@ -1,3 +1,4 @@
+#include "engine/analysis/AnalysisPanelComposition.h"
 #include "engine/analysis/AnalysisPanelManager.h"
 #include "engine/analysis/AnalysisResultFactory.h"
 #include "graphics/plot/PlotViewWidget.h"
@@ -11,6 +12,7 @@
 #include <QDateTime>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLayout>
 #include <QMenu>
 #include <QSignalSpy>
 #include <QTableWidget>
@@ -27,6 +29,33 @@ class AnalysisPanelManagerTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void analysisPanelCompositionDeclaresSharedStructure()
+    {
+        QWidget host;
+        const AnalysisPanelComposition composition = composeAnalysisPanel(&host);
+        QVERIFY(composition.panel);
+        QVERIFY(composition.rootLayout);
+        QVERIFY(composition.tabs);
+        QCOMPARE(composition.panel->objectName(), QStringLiteral("AnalysisPanel"));
+        QCOMPARE(composition.panel->minimumHeight(), 240);
+        QCOMPARE(composition.rootLayout->objectName(), QStringLiteral("AnalysisPanelRootLayout"));
+        QCOMPARE(composition.rootLayout->property("layoutRole").toString(), QStringLiteral("flush"));
+        QCOMPARE(composition.tabs->objectName(), QStringLiteral("AnalysisPanelTabs"));
+        QVERIFY(composition.tabs->isMovable());
+        QVERIFY(!composition.tabs->tabBar()->expanding());
+        QCOMPARE(composition.rootLayout->itemAt(0)->widget(),
+                 static_cast<QWidget*>(composition.tabs));
+
+        // The runtime panel is the same composition, not a second layout.
+        AnalysisPanelManager manager(&host);
+        auto* panel = manager.widget();
+        QCOMPARE(panel->objectName(), QStringLiteral("AnalysisPanel"));
+        QCOMPARE(panel->minimumHeight(), 240);
+        auto* root = panel->findChild<QLayout*>(QStringLiteral("AnalysisPanelRootLayout"));
+        QVERIFY(root);
+        QCOMPARE(root->property("layoutRole").toString(), QStringLiteral("flush"));
+    }
+
     void measureTargetUsesShortSourceName_data()
     {
         QTest::addColumn<QString>("source");

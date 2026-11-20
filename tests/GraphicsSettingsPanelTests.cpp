@@ -88,6 +88,27 @@ private slots:
         }
     }
 
+    void presentationRowsDeclareActionsRoleAndCeilingStaysCpp()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        auto* pendingSpin = panel.findChild<QSpinBox*>("GraphicsSettingsMaxPendingMiB");
+        QVERIFY(pendingSpin);
+        auto* pendingRow = pendingSpin->parentWidget();
+        QVERIFY(pendingRow && pendingRow->layout());
+        QCOMPARE(pendingRow->layout()->property("layoutRole").toString(), QStringLiteral("actions"));
+
+        auto* perSource = panel.findChild<QWidget*>("GraphicsSettingsPresentationPerSource");
+        QVERIFY(perSource && perSource->layout());
+        QCOMPARE(perSource->layout()->property("layoutRole").toString(), QStringLiteral("actions"));
+
+        // The ceiling row has no declared role; its geometry stays in C++.
+        auto* ceilingCheck = panel.findChild<QCheckBox*>("GraphicsSettingsUnlimitedFrameCeiling");
+        QVERIFY(ceilingCheck);
+        auto* ceilingRow = ceilingCheck->parentWidget();
+        QVERIFY(ceilingRow && ceilingRow->layout());
+        QVERIFY(ceilingRow->layout()->property("layoutRole").toString().isEmpty());
+    }
+
     void settingsLayoutAndScreenshots()
     {
         const QString captureDir = qEnvironmentVariable("GE_SETTINGS_CAPTURE_DIR");

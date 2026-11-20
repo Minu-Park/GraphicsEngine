@@ -61,8 +61,7 @@ struct MonoShiftRow
                                       - static_cast<int>(activeView.monoWindowBits));
     const int sliderValue = maxShift - std::min<int>(activeView.monoShift, maxShift);
 
-    layout->setContentsMargins(12, 4, 12, 4);
-    layout->setSpacing(8);
+    layout->setProperty("layoutRole", "header");
     slider->setMinimum(0);
     slider->setMaximum(maxShift);
     slider->setSingleStep(1);

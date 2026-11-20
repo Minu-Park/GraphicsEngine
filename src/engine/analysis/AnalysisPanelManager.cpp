@@ -1,5 +1,6 @@
 #include "AnalysisPanelManager.h"
 
+#include "engine/analysis/AnalysisPanelComposition.h"
 #include "graphics/plot/PlotViewWidget.h"
 #include "graphics/plot/StatisticsTableWidget.h"
 #include "engine/analysis/AnalysisResultFactory.h"
@@ -19,8 +20,6 @@
 
 namespace
 {
-constexpr int kAnalysisPanelMinimumHeight = 240;
-
 /**
  * @brief Formats the stable ID suffix used by analysis result tabs.
  * @param region Region represented by the result.
@@ -61,23 +60,11 @@ constexpr int kAnalysisPanelMinimumHeight = 240;
 
 AnalysisPanelManager::AnalysisPanelManager(QWidget* panelParent, QObject* parent)
     : QObject(parent)
-    , m_panel(new QWidget(panelParent))
-    , m_tabs(new QTabWidget(m_panel))
 {
-    m_panel->setObjectName(QStringLiteral("AnalysisPanel"));
-    // PlotViewWidget needs 210px for its plot surface. Keep enough room for
-    // the result tab bar and its divider so the profiling UI remains usable.
-    m_panel->setMinimumHeight(kAnalysisPanelMinimumHeight);
+    const AnalysisPanelComposition composition = composeAnalysisPanel(panelParent);
+    m_panel = composition.panel;
+    m_tabs = composition.tabs;
     m_panel->setVisible(false);
-
-    auto* rootLayout = new QVBoxLayout(m_panel);
-    rootLayout->setObjectName(QStringLiteral("AnalysisPanelRootLayout"));
-    rootLayout->setProperty("layoutRole", "flush");
-
-    m_tabs->setObjectName(QStringLiteral("AnalysisPanelTabs"));
-    m_tabs->setMovable(true);
-    m_tabs->tabBar()->setExpanding(false);
-    rootLayout->addWidget(m_tabs);
 
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](const int)
     {

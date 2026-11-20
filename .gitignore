@@ -2,6 +2,7 @@
 .idea/
 
 # CMake build dirs.
+/build/
 cmake-build-*/
 /MQIT/
 autosync.sh

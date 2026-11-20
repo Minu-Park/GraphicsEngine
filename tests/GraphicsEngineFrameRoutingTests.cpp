@@ -10,6 +10,7 @@
 #include "engine/GraphicsImageScalar.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsMessageBox.h"
+#include <QLayout>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -1007,6 +1008,16 @@ private slots:
         anchor.resize(640, 480);
         anchor.show();
         GraphicsSaveStatusCard card(&anchor);
+        // Metrics belong to the theme; the card declares intent only.
+        auto* cardRoot = card.layout();
+        QVERIFY(cardRoot);
+        QCOMPARE(cardRoot->property("layoutRole").toString(), QStringLiteral("content"));
+        auto* headerRow = cardRoot->itemAt(0)->layout();
+        QVERIFY(headerRow);
+        QCOMPARE(headerRow->property("layoutRole").toString(), QStringLiteral("row"));
+        auto* footerRow = cardRoot->itemAt(cardRoot->count() - 1)->layout();
+        QVERIFY(footerRow);
+        QVERIFY(footerRow->property("layoutRole").toString().isEmpty());
         // The directory must be wider than the card in any font: a short sample path fits
         // the 298 px content width with some Windows system fonts, and then nothing elides.
         QString directoryPath = QStringLiteral("/inspection/2026-11-13/session-004/captured");

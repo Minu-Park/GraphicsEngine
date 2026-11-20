@@ -80,12 +80,10 @@ GraphicsSaveStatusCard::GraphicsSaveStatusCard(QWidget* anchor)
     setFocusPolicy(Qt::NoFocus);
 
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(12, 12, 12, 12);
-    layout->setSpacing(6);
+    layout->setProperty("layoutRole", "content");
 
     auto* header = new QHBoxLayout;
-    header->setContentsMargins(0, 0, 0, 0);
-    header->setSpacing(8);
+    header->setProperty("layoutRole", "row");
     m_glyph = new QLabel(this);
     m_glyph->setObjectName(QStringLiteral("SaveStatusGlyph"));
     m_glyph->setProperty("inlineGlyphSize", 16);

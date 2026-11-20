@@ -4,6 +4,7 @@
 
 #include <QLabel>
 #include <QMainWindow>
+#include <QSlider>
 #include <QSplitter>
 #include <QStackedLayout>
 #include <QStatusBar>
@@ -38,6 +39,21 @@ class GraphicsEngineChromeStatusTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void monoShiftRowDeclaresHeaderRole()
+    {
+        QWidget host;
+        GraphicsEngineChrome chrome(&host);
+        ImageColorView view;
+        view.monoSourceBits = 12;
+        view.monoWindowBits = 8;
+        chrome.updateColorViewMenu(ColorLayerModel::Mono, view, true);
+        auto* slider = chrome.statusBar()->findChild<QSlider*>(QStringLiteral("GraphicsColorMonoShift"));
+        QVERIFY(slider);
+        auto* row = slider->parentWidget();
+        QVERIFY(row && row->layout());
+        QCOMPARE(row->layout()->property("layoutRole").toString(), QStringLiteral("header"));
+    }
+
     void narrowStatusBarKeepsFullSummaryUncovered()
     {
         QMainWindow window;

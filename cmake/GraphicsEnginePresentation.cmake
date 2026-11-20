@@ -15,6 +15,8 @@ function(graphicsengine_add_presentation)
         set(presentation_type STATIC)
     endif()
     add_library(GraphicsEnginePresentation ${presentation_type}
+        "${presentation_root}/src/engine/analysis/AnalysisPanelComposition.cpp"
+        "${presentation_root}/src/engine/analysis/AnalysisPanelComposition.h"
         "${presentation_root}/src/engine/chrome/GraphicsEngineChrome.cpp"
         "${presentation_root}/src/engine/chrome/GraphicsEngineChrome.h"
         "${presentation_root}/src/engine/chrome/GraphicsEngineFrame.cpp"

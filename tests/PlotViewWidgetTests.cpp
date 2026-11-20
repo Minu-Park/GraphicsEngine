@@ -2,6 +2,8 @@
 
 #include <QComboBox>
 #include <QCheckBox>
+#include <QFormLayout>
+#include <QLayout>
 #include <QDoubleSpinBox>
 #include <QSpinBox>
 #include <QLabel>
@@ -34,6 +36,22 @@ class PlotViewWidgetTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void popupCompositionsDeclareTheirLayoutRoles()
+    {
+        PlotViewWidget widget;
+        auto* yRoot = widget.m_yRangePopup->layout();
+        auto* binRoot = widget.m_histogramBinPopup->layout();
+        QVERIFY(yRoot && binRoot);
+        QCOMPARE(yRoot->property("layoutRole").toString(), QStringLiteral("content"));
+        QCOMPARE(binRoot->property("layoutRole").toString(), QStringLiteral("content"));
+
+        auto* rangeForm = widget.m_yRangePopup->findChild<QFormLayout*>();
+        auto* binForm = widget.m_histogramBinPopup->findChild<QFormLayout*>();
+        QVERIFY(rangeForm && binForm);
+        QCOMPARE(rangeForm->property("layoutRole").toString(), QStringLiteral("compact-form"));
+        QCOMPARE(binForm->property("layoutRole").toString(), QStringLiteral("compact-form"));
+    }
+
     void lineProfileEditorsStayBelowPlotAndWithinNarrowPane()
     {
         PlotViewWidget widget;

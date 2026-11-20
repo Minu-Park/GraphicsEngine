@@ -457,15 +457,13 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     m_yRangePopup->setAccessibleName(tr("Y-axis range editor"));
 
     auto* popupLayout = new QVBoxLayout(m_yRangePopup);
-    popupLayout->setContentsMargins(12, 12, 12, 12);
-    popupLayout->setSpacing(8);
+    popupLayout->setProperty("layoutRole", "content");
     auto* popupTitle = new QLabel(tr("Y-axis range"), m_yRangePopup);
     popupTitle->setObjectName(QStringLiteral("PlotViewYRangePopupTitle"));
     popupLayout->addWidget(popupTitle);
 
     auto* rangeForm = new QFormLayout;
-    rangeForm->setHorizontalSpacing(8);
-    rangeForm->setVerticalSpacing(6);
+    rangeForm->setProperty("layoutRole", "compact-form");
 
     m_yRangeModeComboBox = new QComboBox(m_yRangePopup);
     m_yRangeModeComboBox->setObjectName(QStringLiteral("PlotViewYRangeModeComboBox"));
@@ -529,15 +527,13 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
     m_histogramBinPopup->setAccessibleName(tr("Histogram bin editor"));
 
     auto* histogramPopupLayout = new QVBoxLayout(m_histogramBinPopup);
-    histogramPopupLayout->setContentsMargins(12, 12, 12, 12);
-    histogramPopupLayout->setSpacing(8);
+    histogramPopupLayout->setProperty("layoutRole", "content");
     auto* histogramPopupTitle = new QLabel(tr("Histogram bins"), m_histogramBinPopup);
     histogramPopupTitle->setObjectName(QStringLiteral("PlotViewHistogramBinPopupTitle"));
     histogramPopupLayout->addWidget(histogramPopupTitle);
 
     auto* histogramForm = new QFormLayout;
-    histogramForm->setHorizontalSpacing(8);
-    histogramForm->setVerticalSpacing(6);
+    histogramForm->setProperty("layoutRole", "compact-form");
 
     m_histogramBinModeComboBox = new QComboBox(m_histogramBinPopup);
     m_histogramBinModeComboBox->setObjectName(QStringLiteral("PlotViewHistogramBinModeComboBox"));
