@@ -1,5 +1,6 @@
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/chrome/GraphicsEngineFrame.h"
+#include "engine/backends/MultiSourceImageBackend.h"
 
 #include <QLabel>
 #include <QMainWindow>
@@ -194,6 +195,27 @@ private slots:
         QCOMPARE(frame.rootLayout->itemAt(2)->widget(), chrome.statusBar());
         QCOMPARE(frame.contentSplitter->count(), 1);
         QCOMPARE(frame.viewSplitter->count(), 1);
+    }
+
+    void imageSourceCompositionsDeclareFlushRole()
+    {
+        MultiSourceImageBackend backend;
+        backend.setSources({{QStringLiteral("camera"), QStringLiteral("Camera")},
+                            {QStringLiteral("processed"), QStringLiteral("Processed")}});
+        // The theme owns these compositions' metrics; a fixed C++ margin would bypass it.
+        for (const char* name : {"GraphicsSourceRootLayout", "GraphicsSourceGridLayout"})
+        {
+            auto* layout = backend.findChild<QLayout*>(QString::fromLatin1(name));
+            QVERIFY2(layout != nullptr, name);
+            QCOMPARE(layout->property("layoutRole").toString(), QStringLiteral("flush"));
+        }
+        // The backend keeps its default source page in addition to the two named sources.
+        const auto pages = backend.findChildren<QLayout*>(QStringLiteral("GraphicsSourcePageLayout"));
+        QCOMPARE(pages.size(), 3);
+        for (QLayout* page : pages)
+        {
+            QCOMPARE(page->property("layoutRole").toString(), QStringLiteral("flush"));
+        }
     }
 
     void chromeVisibilityTogglesToolBarAndStatusBarTogether()

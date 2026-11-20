@@ -7,8 +7,9 @@
  * @brief Structural composition of a GraphicsEngine view around its chrome.
  *
  * Shared by the runtime engine and renderer-free presentation consumers so both
- * build the same widget tree. Only structure and semantic layout roles are
- * declared here; spacing and insets come from the installed theme.
+ * build the same widget tree. Compositions declare semantic layout roles and
+ * take spacing and insets from the installed theme; the single-backend stack is
+ * a zero-margin wrapper so viewport geometry never depends on a theme.
  */
 
 class GraphicsEngineChrome;
