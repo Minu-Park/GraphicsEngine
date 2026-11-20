@@ -492,9 +492,12 @@ bool GraphicsEngineChrome::isSameViewMenuState(const ColorLayerModel model,
 
 void GraphicsEngineChrome::updateStatusVisibility()
 {
-    // Reserve the summary's natural width, but clear the previous reservation
-    // first: QLabel::sizeHint() grows to the current minimum, so a longer earlier
-    // summary would otherwise latch its width after the text becomes shorter.
+    // Reserve the summary's natural width. QLabel::minimumSizeHint() caches its
+    // result until the label's content, style or font changes, and
+    // QLabelPrivate::sizeForWidth() expands that result to minimumSize(), so a
+    // reservation still in place when the hint is recomputed feeds back into
+    // the measurement. setStatusTexts() clears it before setText(); clear it
+    // here as well for resize-driven updates before reading the hint.
     m_statusSummaryLabel->setMinimumWidth(0);
     const int summaryWidth = statusWidgetWidth(m_statusSummaryLabel, m_statusSummaryText);
     m_statusSummaryLabel->setMinimumWidth(summaryWidth);
@@ -633,6 +636,11 @@ void GraphicsEngineChrome::setStatusTexts(const QString& modeText,
     m_statusModeLabel->setText(modeText);
     m_statusModeButton->setText(modeText.isEmpty() ? QString() : tr("%1").arg(modeText));
     m_statusViewButton->setText(viewText.isEmpty() ? QString() : tr("%1").arg(viewText));
+    // Clear the previous reservation before setText(): Qt recomputes and caches
+    // QLabel's size hint on a content change, and that hint is floored by the
+    // widget's minimum width. Clearing first keeps the cache on the new text's
+    // natural width instead of latching the longest summary seen so far.
+    m_statusSummaryLabel->setMinimumWidth(0);
     m_statusSummaryLabel->setText(summaryText);
     m_statusSummaryLabel->setToolTip(summaryText);
     m_statusPointerLabel->setText(pointerText);

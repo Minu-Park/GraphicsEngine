@@ -153,6 +153,67 @@ private slots:
         QVERIFY(label->width() < longWidth);
     }
 
+    void styledSummaryTracksTextWidthAcrossChanges()
+    {
+        QMainWindow window;
+        GraphicsEngineChrome chrome(&window);
+        window.setCentralWidget(new QWidget(&window));
+        window.setStatusBar(chrome.statusBar());
+        // Mirror the status-chip rule from the theme without depending on
+        // Resources: a horizontal padding and a border are enough to exercise
+        // QLabel's styled size-hint cache.
+        chrome.statusBar()->setStyleSheet(QStringLiteral(
+            "QLabel#EngineStatusSummary { border: 1px solid gray; padding: 0 7px; }"));
+        const QString longSummary = graphicsEngineImageSizeSummary(QSize(4096, 2160));
+        const QString shortSummary = graphicsEngineImageSizeSummary(QSize(512, 542));
+
+        chrome.setStatusTexts(QStringLiteral("Image"),
+                              QStringLiteral("RGB"),
+                              longSummary,
+                              QStringLiteral("X: 12  Y: 34"),
+                              QStringLiteral("100%"),
+                              QStringLiteral("60 fps"));
+        window.show();
+        QApplication::processEvents();
+        QLabel* label = summaryLabel(chrome);
+        QVERIFY(label != nullptr);
+        const int longWidth = label->width();
+        QVERIFY2(longWidth >= label->sizeHint().width() - 2,
+                 "the long summary starts at its natural width");
+        const bool viewBefore = statusWidget(chrome, "EngineStatusViewButton")->isVisible();
+        const bool pointerBefore = statusWidget(chrome, "EngineStatusPointer")->isVisible();
+
+        chrome.setStatusTexts(QStringLiteral("Image"),
+                              QStringLiteral("RGB"),
+                              shortSummary,
+                              QStringLiteral("X: 12  Y: 34"),
+                              QStringLiteral("100%"),
+                              QStringLiteral("59 fps"));
+        QApplication::processEvents();
+        QCOMPARE(label->text(), shortSummary);
+        QVERIFY2(label->width() < longWidth,
+                 qPrintable(QStringLiteral("styled summary stayed at %1 px after shrinking (was %2)")
+                                .arg(label->width()).arg(longWidth)));
+        QVERIFY2(label->minimumWidth() == label->sizeHint().width(),
+                 qPrintable(QStringLiteral("reservation %1 does not match natural width %2")
+                                .arg(label->minimumWidth()).arg(label->sizeHint().width())));
+        QVERIFY2(label->width() >= label->sizeHint().width() - 2,
+                 "the short summary is not clipped");
+        QCOMPARE(statusWidget(chrome, "EngineStatusViewButton")->isVisible(), viewBefore);
+        QCOMPARE(statusWidget(chrome, "EngineStatusPointer")->isVisible(), pointerBefore);
+
+        chrome.setStatusTexts(QStringLiteral("Image"),
+                              QStringLiteral("RGB"),
+                              longSummary,
+                              QStringLiteral("X: 12  Y: 34"),
+                              QStringLiteral("100%"),
+                              QStringLiteral("58 fps"));
+        QApplication::processEvents();
+        QCOMPARE(label->text(), longSummary);
+        QVERIFY2(label->width() >= label->sizeHint().width() - 2,
+                 "growing back from a short summary never clips the text");
+    }
+
     void wideStatusBarDoesNotStretchSummary()
     {
         QMainWindow window;
