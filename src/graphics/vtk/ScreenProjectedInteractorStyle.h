@@ -62,11 +62,11 @@ public:
             return;
         }
 
-        const int* size = this->CurrentRenderer->GetRenderWindow()->GetSize();
         const int* current = this->Interactor->GetEventPosition();
         const int* last = this->Interactor->GetLastEventPosition();
+        // Pixel space is isotropic, so the drag needs no viewport size.
         const auto delta = GraphicsScreenProjection::displayedDeltaToUntransformed(
-            projection, current[0] - last[0], current[1] - last[1], size[0], size[1]);
+            projection, current[0] - last[0], current[1] - last[1]);
         RotateByUntransformedDelta(delta.x, delta.y);
     }
 
@@ -81,14 +81,13 @@ public:
 
         // Spin compares the angle of both pointer positions about the viewport
         // center, so the center must stay fixed under the inverse.
-        const int* size = this->CurrentRenderer->GetRenderWindow()->GetSize();
         double* center = this->CurrentRenderer->GetCenter();
         const int* current = this->Interactor->GetEventPosition();
         const int* last = this->Interactor->GetLastEventPosition();
         const auto now = GraphicsScreenProjection::displayedPointToUntransformed(
-            projection, current[0], current[1], center[0], center[1], size[0], size[1]);
+            projection, current[0], current[1], center[0], center[1]);
         const auto before = GraphicsScreenProjection::displayedPointToUntransformed(
-            projection, last[0], last[1], center[0], center[1], size[0], size[1]);
+            projection, last[0], last[1], center[0], center[1]);
         const double newAngle = std::atan2(now.y - center[1], now.x - center[0]) * 180.0 / 3.14159265358979323846;
         const double oldAngle = std::atan2(before.y - center[1], before.x - center[0]) * 180.0 / 3.14159265358979323846;
 

@@ -293,9 +293,18 @@ void VtkViewWidget::clearData()
     syncPickList();
     m_initialCamera = {};
     m_initialViewHint.reset();
-    // The applied projection intentionally outlives a payload clear. GraphicsEngine
-    // re-applies it with the next 3D payload; resetting it here would flip the
-    // image between frames of a mode switch.
+    // clearData() is the "no source is connected" state, so the grid-derived
+    // projection goes with it: a later unrelated payload must not inherit the
+    // reflection of a previous file. GraphicsEngine re-applies the projection
+    // whenever it presents a 3D payload, and always before that payload's data.
+    m_screenProjection = {};
+    m_screenProjectionInitialized = false;
+    applyScreenProjectionMatrix();
+    if (m_interactorStyle != nullptr)
+    {
+        m_interactorStyle->setScreenProjection(m_screenProjection);
+    }
+    m_surfacePath.setScreenReflected(false);
     m_pointCloudSource.reset();
     m_pointCloudRowStarts.clear();
     clearPickInfo();
@@ -606,21 +615,7 @@ void VtkViewWidget::setScreenProjection(const GraphicsScreenProjection::Transfor
     }
     m_screenProjection = transform;
     m_screenProjectionInitialized = true;
-
-    auto* camera = m_renderer->GetActiveCamera();
-    if (transform.isIdentity())
-    {
-        camera->SetUserTransform(nullptr);
-    }
-    else
-    {
-        // Concatenation is in place, so this composes as M = S * R in normalized
-        // device coordinates and matches GraphicsScreenProjection.
-        vtkNew<vtkTransform> projection;
-        projection->Scale(1.0, transform.reflected ? -1.0 : 1.0, 1.0);
-        projection->RotateZ(transform.rotationDegrees);
-        camera->SetUserTransform(projection);
-    }
+    applyScreenProjectionMatrix();
     if (m_interactorStyle != nullptr)
     {
         m_interactorStyle->setScreenProjection(transform);
@@ -630,6 +625,41 @@ void VtkViewWidget::setScreenProjection(const GraphicsScreenProjection::Transfor
     // point, view-up, and zoom are untouched, so the user's view survives a
     // Surface/PointCloud switch and Reset still returns to the same orientation.
     scheduleRender();
+}
+
+void VtkViewWidget::applyScreenProjectionMatrix()
+{
+    auto* camera = m_renderer->GetActiveCamera();
+    const int* size = m_renderWindow->GetSize();
+    if (m_screenProjection.isIdentity() || size[0] <= 0 || size[1] <= 0)
+    {
+        m_screenProjectionSize = {size[0], size[1]};
+        camera->SetUserTransform(nullptr);
+        return;
+    }
+
+    // The matrix depends on the viewport aspect, so it is rebuilt whenever the
+    // window size changes; a stale matrix would shear the image.
+    m_screenProjectionSize = {size[0], size[1]};
+    vtkNew<vtkMatrix4x4> matrix;
+    const auto values = GraphicsScreenProjection::normalizedDeviceMatrix(m_screenProjection, size[0], size[1]);
+    for (int row = 0; row < 4; ++row)
+        for (int column = 0; column < 4; ++column)
+            matrix->SetElement(row, column, values[static_cast<std::size_t>(row * 4 + column)]);
+    vtkNew<vtkTransform> projection;
+    projection->SetMatrix(matrix);
+    camera->SetUserTransform(projection);
+}
+
+void VtkViewWidget::refreshScreenProjectionForViewport()
+{
+    // The first payload can arrive before the window has a size, and a resize can
+    // change the aspect without a transform change. Rebuild whenever the size the
+    // matrix was built for no longer matches, so the projection is never applied
+    // for a stale aspect or skipped because the size was still zero.
+    const int* size = m_renderWindow->GetSize();
+    if (size[0] == m_screenProjectionSize[0] && size[1] == m_screenProjectionSize[1]) return;
+    applyScreenProjectionMatrix();
 }
 
 const GraphicsScreenProjection::Transform& VtkViewWidget::screenProjection() const noexcept
@@ -795,6 +825,10 @@ void VtkViewWidget::initializeWidget()
     m_renderStartCallback->SetCallback([](vtkObject*, unsigned long, void* clientData, void*)
     {
         auto* const widget = static_cast<VtkViewWidget*>(clientData);
+        // The projection matrix encodes the viewport aspect. StartEvent is the
+        // first point where the size is final for this frame (the window may have
+        // had no size when the transform arrived), so refresh it here.
+        widget->refreshScreenProjectionForViewport();
         // Refit near/far once per changed geometry, inside the render that
         // needs the prop bounds anyway (also covers Qt paint-driven renders).
         if (widget->m_clippingRefitPending)
@@ -817,6 +851,9 @@ void VtkViewWidget::initializeWidget()
     connect(m_resizeSettledTimer, &QTimer::timeout, this, [this]()
     {
         m_resizeInProgress = false;
+        // The projection matrix encodes the viewport aspect, so a settled resize
+        // must rebuild it or the image would keep the old shear.
+        applyScreenProjectionMatrix();
         scheduleRender();
     });
 

@@ -1399,6 +1399,9 @@ private slots:
 
             auto* window = view->findChild<QVTKOpenGLNativeWidget*>()->renderWindow();
             window->SetSize(640, 480);
+            // The projection matrix depends on the viewport aspect and is built at
+            // render start; these hidden views never render, so drive that hook.
+            window->InvokeEvent(vtkCommand::StartEvent);
             auto* renderer = window->GetRenderers()->GetFirstRenderer();
             const auto project = [renderer](double x, double y, double z) {
                 renderer->SetWorldPoint(x, y, z, 1.0);

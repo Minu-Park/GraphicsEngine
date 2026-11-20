@@ -710,12 +710,31 @@ private slots:
         const auto expected = {sampleDisplay(source, samples[0].data()),
                                sampleDisplay(source, samples[1].data())};
 
+        // Anchor the expectation absolutely rather than only against the source
+        // view: a projection that never reached the pipeline would otherwise match
+        // itself and pass. The reflected view must differ from the unprojected one.
+        if (reflected)
+        {
+            VtkViewWidget unprojected;
+            unprojected.m_renderWindow->SetSize(640, 480);
+            unprojected.setRangeFrame(makeWaveFrame(0));
+            QVERIFY(unprojected.setCameraState(*captured));
+            QVERIFY2(std::abs(sampleDisplay(unprojected, samples[1].data())[1]
+                              - (*std::next(expected.begin(), 1))[1]) > 1.0,
+                     "a reflected view must not coincide with the unprojected view");
+        }
+
         // Apply that camera to a fresh view of the same source grid.
         VtkViewWidget restored;
         present(restored);
         QVERIFY(restored.setCameraState(*captured));
         QCOMPARE(restored.cameraState()->position, captured->position);
         QCOMPARE(restored.cameraState()->viewUp, captured->viewUp);
+
+        // The applied projection must still be installed after the camera write;
+        // that is the property that would break if setCameraState dropped it.
+        auto* appliedTransform = restored.m_renderer->GetActiveCamera()->GetUserTransform();
+        QCOMPARE(appliedTransform != nullptr, reflected || rotation != 0.0);
 
         const auto actual = {sampleDisplay(restored, samples[0].data()),
                              sampleDisplay(restored, samples[1].data())};
@@ -729,6 +748,82 @@ private slots:
                          .arg(rotation).arg(reflected).arg(index)
                          .arg((*got)[0]).arg((*got)[1]).arg((*want)[0]).arg((*want)[1])));
         }
+    }
+
+    /**
+     * A screen rotation must stay a rigid rotation on any viewport. A camera user
+     * transform multiplies anisotropic normalized device coordinates, so writing
+     * the rotation there directly shears the picture: the previous code reached
+     * 148 degrees of orthogonality at 1920x480 instead of 90.
+     */
+    void screenRotationIsIsometricOnAnyViewport_data()
+    {
+        QTest::addColumn<int>("width");
+        QTest::addColumn<int>("height");
+        QTest::addColumn<double>("rotation");
+        QTest::addColumn<bool>("reflected");
+        // Aspect ratios that expose anisotropic scaling, plus a square control.
+        for (const auto& size : {std::pair{640, 480}, std::pair{1280, 800},
+                                 std::pair{1920, 480}, std::pair{300, 900},
+                                 std::pair{480, 480}})
+        {
+            const QByteArray label = QByteArray::number(size.first) + 'x' + QByteArray::number(size.second);
+            QTest::newRow(qPrintable(label + " rot0")) << size.first << size.second << 0.0 << false;
+            QTest::newRow(qPrintable(label + " rot30")) << size.first << size.second << 30.0 << false;
+            QTest::newRow(qPrintable(label + " rot90")) << size.first << size.second << 90.0 << false;
+            QTest::newRow(qPrintable(label + " rot-25 refl")) << size.first << size.second << -25.0 << true;
+            QTest::newRow(qPrintable(label + " rot30 refl")) << size.first << size.second << 30.0 << true;
+        }
+    }
+
+    void screenRotationIsIsometricOnAnyViewport()
+    {
+        QFETCH(int, width);
+        QFETCH(int, height);
+        QFETCH(double, rotation);
+        QFETCH(bool, reflected);
+
+        VtkViewWidget widget;
+        widget.m_renderWindow->SetSize(width, height);
+        // A flat unit grid: its two edge vectors must stay perpendicular and equal.
+        RangeFrame frame;
+        frame.width = 2;
+        frame.height = 2;
+        frame.xScale = 1.0;
+        frame.yScale = 1.0;
+        frame.zValues = {0.0F, 0.0F, 0.0F, 0.0F};
+        widget.setRangeFrame(frame);
+        widget.setScreenProjection({rotation, reflected});
+        // These widgets never render, so drive the render-start hook that rebuilds
+        // the aspect-dependent projection, exactly as a real render would.
+        widget.m_renderWindow->InvokeEvent(vtkCommand::StartEvent);
+
+        auto* renderer = widget.m_renderer.GetPointer();
+        const auto project = [&](const double x, const double y) {
+            renderer->SetWorldPoint(x, y, 0.0, 1.0);
+            renderer->WorldToDisplay();
+            const double* display = renderer->GetDisplayPoint();
+            return std::array<double, 2>{display[0], display[1]};
+        };
+        const auto origin = project(0.0, 0.0);
+        const auto column = project(1.0, 0.0);
+        const auto row = project(0.0, 1.0);
+        const double columnX = column[0] - origin[0], columnY = column[1] - origin[1];
+        const double rowX = row[0] - origin[0], rowY = row[1] - origin[1];
+        const double columnLength = std::hypot(columnX, columnY);
+        const double rowLength = std::hypot(rowX, rowY);
+        QVERIFY(columnLength > 0.0 && rowLength > 0.0);
+
+        const double cosine = std::clamp((columnX * rowX + columnY * rowY)
+                                        / (columnLength * rowLength), -1.0, 1.0);
+        const double orthogonality = std::acos(cosine) * 180.0 / 3.14159265358979323846;
+        QVERIFY2(std::abs(orthogonality - 90.0) < 1.0e-6,
+                 qPrintable(QStringLiteral("%1x%2 rotation=%3 reflected=%4 orthogonality=%5")
+                     .arg(width).arg(height).arg(rotation).arg(reflected).arg(orthogonality)));
+        QVERIFY2(std::abs(columnLength / rowLength - 1.0) < 1.0e-6,
+                 qPrintable(QStringLiteral("%1x%2 rotation=%3 reflected=%4 length ratio=%5")
+                     .arg(width).arg(height).arg(rotation).arg(reflected)
+                     .arg(columnLength / rowLength)));
     }
 
     /** Surface and PointCloud views of one grid must not flip between modes. */

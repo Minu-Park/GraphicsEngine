@@ -23,6 +23,7 @@
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
 #include "engine/io/GraphicsLoadFormatPlan.h"
+#include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/GraphicsMessageBox.h"
@@ -1056,6 +1057,10 @@ void GraphicsEngine::handleDerivedBuildFinished()
         m_cachedSurfaceTopology = result.surface->topology;
     if (current)
     {
+        // A derived presentation can follow a clearData(), which drops the
+        // projection; re-apply it here so the async path never shows an
+        // unprojected frame of a file grid.
+        m_vtkBackend->setScreenProjection(resolveScreenProjection());
         if (result.kind == DerivedGeometryKind::Surface && result.surface)
         {
             m_displayedDerivedSource = result.source;
@@ -3058,12 +3063,22 @@ std::string GraphicsEngine::activeSurfaceGroupId() const
 const RangeFrame* GraphicsEngine::pairedRangeResource(const std::string& groupId) const
 {
     if (groupId.empty()) return nullptr;
-    const auto entry = std::find_if(m_currentFrame->ranges.begin(), m_currentFrame->ranges.end(),
-        [&groupId](const auto& range)
-        {
-            return range.descriptor.groupId == groupId && range.payload.canDeriveSurface();
-        });
-    return entry == m_currentFrame->ranges.end() ? nullptr : &entry->payload;
+    // A group can hold both the loader's restored grid and an explicit projected
+    // range. Prefer the loader's grid, whose edge directions describe the source,
+    // and fall back to the first grid in the group deterministically by resource
+    // id rather than by vector order.
+    const RangeFrame* first = nullptr;
+    const GraphicsRangeResource* best = nullptr;
+    for (const auto& range : m_currentFrame->ranges)
+    {
+        if (range.descriptor.groupId != groupId || !range.payload.canDeriveSurface()) continue;
+        const bool imported = range.descriptor.groupId == GraphicsFileIO::kImportedGeometryGroup
+            && range.descriptor.id == "range";
+        if (imported) return &range.payload;
+        if (first == nullptr) first = &range.payload;
+        if (best == nullptr || range.descriptor.id < best->descriptor.id) best = &range;
+    }
+    return best != nullptr ? &best->payload : first;
 }
 
 QString GraphicsEngine::activeImagePageId() const
