@@ -1,5 +1,6 @@
 #include "graphics/PresentationCompletion.h"
 #include "engine/GraphicsDiagnosticBuffers.h"
+#include "ScreenProjectedInteractorStyle.h"
 #include "VtkViewWidget.h"
 
 #include <QDebug>
@@ -21,6 +22,7 @@
 #include <vtkFloatArray.h>
 #include <vtkGenericOpenGLRenderWindow.h>
 #include <vtkLookupTable.h>
+#include <vtkNew.h>
 #include <vtkObject.h>
 #include <vtkPolyDataMapper2D.h>
 #include <vtkPointData.h>
@@ -30,6 +32,7 @@
 #include <vtkProperty.h>
 #include <vtkProperty2D.h>
 #include <vtkRenderer.h>
+#include <vtkTransform.h>
 #include <vtkUnsignedCharArray.h>
 
 #include <algorithm>
@@ -290,6 +293,18 @@ void VtkViewWidget::clearData()
     syncPickList();
     m_initialCamera = {};
     m_initialViewHint.reset();
+    // clearData() is the "no source is connected" state, so the grid-derived
+    // projection goes with it: a later unrelated payload must not inherit the
+    // reflection of a previous file. GraphicsEngine re-applies the projection
+    // whenever it presents a 3D payload, and always before that payload's data.
+    m_screenProjection = {};
+    m_screenProjectionInitialized = false;
+    applyScreenProjectionMatrix();
+    if (m_interactorStyle != nullptr)
+    {
+        m_interactorStyle->setScreenProjection(m_screenProjection);
+    }
+    m_surfacePath.setScreenReflected(false);
     m_pointCloudSource.reset();
     m_pointCloudRowStarts.clear();
     clearPickInfo();
@@ -542,7 +557,8 @@ void VtkViewWidget::resetCamera()
     camera->SetUseHorizontalViewAngle(m_initialCamera.useHorizontalViewAngle);
     // Restore orientation, then fit the current bounds instead of the first frame's extent.
     m_renderer->ResetCamera();
-    applyInitialViewHint();
+    if (!m_preserveCameraOnHintChange) applyInitialViewHint();
+    else camera->Dolly(1.0 / m_initialDistanceScale);
     m_renderer->ResetCameraClippingRange();
     scheduleRender();
 }
@@ -586,7 +602,101 @@ void VtkViewWidget::setInitialViewHint(std::optional<InitialView3D> view)
     }
 
     m_initialViewHint = std::move(view);
-    m_initialCamera = {};
+    if (!m_preserveCameraOnHintChange || !hasRenderableContent()) m_initialCamera = {};
+}
+
+void VtkViewWidget::setPreserveCameraOnHintChange(bool preserve) noexcept
+{
+    m_preserveCameraOnHintChange = preserve;
+}
+
+InitialView3D VtkViewWidget::currentCameraView() const
+{
+    InitialView3D view;
+    vtkCamera* camera = m_renderer->GetActiveCamera();
+    double position[3], focal[3];
+    camera->GetPosition(position);
+    camera->GetFocalPoint(focal);
+    camera->GetViewUp(view.viewUp.data());
+    for (std::size_t i = 0; i < 3; ++i) view.lookDirection[i] = focal[i] - position[i];
+    return view;
+}
+
+std::optional<InitialView3D> VtkViewWidget::establishedView() const
+{
+    if (!m_initialCamera.valid || !hasRenderableContent()) return std::nullopt;
+    InitialView3D view;
+    for (std::size_t i = 0; i < 3; ++i)
+        view.lookDirection[i] = m_initialCamera.focalPoint[i] - m_initialCamera.position[i];
+    view.viewUp = m_initialCamera.viewUp;
+    return view;
+}
+
+void VtkViewWidget::setScreenProjection(const GraphicsScreenProjection::Transform& transform)
+{
+    // A change of source or mode re-applies the same projection routinely; only
+    // an actual change may touch the pipeline.
+    const int* size = m_renderWindow->GetSize();
+    const bool unchanged = m_screenProjectionInitialized
+        && m_screenProjection.rotationDegrees == transform.rotationDegrees
+        && m_screenProjection.reflected == transform.reflected
+        && m_screenProjectionSize[0] == size[0] && m_screenProjectionSize[1] == size[1];
+    if (unchanged)
+    {
+        return;
+    }
+    m_screenProjection = transform;
+    m_screenProjectionInitialized = true;
+    applyScreenProjectionMatrix();
+    if (m_interactorStyle != nullptr)
+    {
+        m_interactorStyle->setScreenProjection(transform);
+    }
+    m_surfacePath.setScreenReflected(transform.reflected);
+    // The user transform changes the projection only. Camera position, focal
+    // point, view-up, and zoom are untouched, so the user's view survives a
+    // Surface/PointCloud switch and Reset still returns to the same orientation.
+    scheduleRender();
+}
+
+void VtkViewWidget::applyScreenProjectionMatrix()
+{
+    auto* camera = m_renderer->GetActiveCamera();
+    const int* size = m_renderWindow->GetSize();
+    if (m_screenProjection.isIdentity() || size[0] <= 0 || size[1] <= 0)
+    {
+        m_screenProjectionSize = {size[0], size[1]};
+        camera->SetUserTransform(nullptr);
+        return;
+    }
+
+    // The matrix depends on the viewport aspect, so it is rebuilt whenever the
+    // window size changes; a stale matrix would shear the image.
+    m_screenProjectionSize = {size[0], size[1]};
+    vtkNew<vtkMatrix4x4> matrix;
+    const auto values = GraphicsScreenProjection::normalizedDeviceMatrix(m_screenProjection, size[0], size[1]);
+    for (int row = 0; row < 4; ++row)
+        for (int column = 0; column < 4; ++column)
+            matrix->SetElement(row, column, values[static_cast<std::size_t>(row * 4 + column)]);
+    vtkNew<vtkTransform> projection;
+    projection->SetMatrix(matrix);
+    camera->SetUserTransform(projection);
+}
+
+void VtkViewWidget::refreshScreenProjectionForViewport()
+{
+    // The first payload can arrive before the window has a size, and a resize can
+    // change the aspect without a transform change. Rebuild whenever the size the
+    // matrix was built for no longer matches, so the projection is never applied
+    // for a stale aspect or skipped because the size was still zero.
+    const int* size = m_renderWindow->GetSize();
+    if (size[0] == m_screenProjectionSize[0] && size[1] == m_screenProjectionSize[1]) return;
+    applyScreenProjectionMatrix();
+}
+
+const GraphicsScreenProjection::Transform& VtkViewWidget::screenProjection() const noexcept
+{
+    return m_screenProjection;
 }
 
 void VtkViewWidget::finishGeometryUpdate(const bool firstContent)
@@ -608,7 +718,10 @@ void VtkViewWidget::finishGeometryUpdate(const bool firstContent)
 void VtkViewWidget::establishInitialCamera()
 {
     m_renderer->ResetCamera();
+    const double fittedDistance = m_renderer->GetActiveCamera()->GetDistance();
     applyInitialViewHint();
+    m_initialDistanceScale = fittedDistance > 0.0
+        ? m_renderer->GetActiveCamera()->GetDistance() / fittedDistance : 1.0;
     m_renderer->ResetCameraClippingRange();
     captureInitialCamera();
     scheduleRender();
@@ -747,6 +860,10 @@ void VtkViewWidget::initializeWidget()
     m_renderStartCallback->SetCallback([](vtkObject*, unsigned long, void* clientData, void*)
     {
         auto* const widget = static_cast<VtkViewWidget*>(clientData);
+        // The projection matrix encodes the viewport aspect. StartEvent is the
+        // first point where the size is final for this frame (the window may have
+        // had no size when the transform arrived), so refresh it here.
+        widget->refreshScreenProjectionForViewport();
         // Refit near/far once per changed geometry, inside the render that
         // needs the prop bounds anyway (also covers Qt paint-driven renders).
         if (widget->m_clippingRefitPending)
@@ -769,8 +886,23 @@ void VtkViewWidget::initializeWidget()
     connect(m_resizeSettledTimer, &QTimer::timeout, this, [this]()
     {
         m_resizeInProgress = false;
+        // The projection matrix encodes the viewport aspect, so a settled resize
+        // must rebuild it or the image would keep the old shear.
+        applyScreenProjectionMatrix();
         scheduleRender();
     });
+
+    // Replace the default trackball style with one that undoes the screen
+    // projection for orbit and spin. Pan and dolly already convert real window
+    // positions through the composite projection, so they stay untouched.
+    if (auto* interactor = trackingWidget->interactor(); interactor != nullptr)
+    {
+        auto* style = ScreenProjectedInteractorStyle::New();
+        style->setScreenProjection(m_screenProjection);
+        m_interactorStyle = style;
+        interactor->SetInteractorStyle(style);
+        style->Delete();
+    }
 
     applyActiveActor();
 }
@@ -820,7 +952,8 @@ void VtkViewWidget::applyActiveActor()
     // perspective. A Surface3D <-> PointCloud3D switch must not silently drop
     // an orthographic hint.
     vtkCamera* camera = m_renderer->GetActiveCamera();
-    camera->SetParallelProjection(m_initialViewHint.has_value() && m_initialViewHint->parallelProjection);
+    if (!m_preserveCameraOnHintChange || !m_initialCamera.valid)
+        camera->SetParallelProjection(m_initialViewHint.has_value() && m_initialViewHint->parallelProjection);
     if (shouldRetainPickMarker && !updatePickMarkerFromActiveData())
     {
         clearPickInfo();

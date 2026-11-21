@@ -26,6 +26,7 @@ struct GraphicsSaveSnapshot;
 #include "engine/analysis/MeasurementSnapshot.h"
 #include "engine/range/GeometryRangeBuilder.h"
 #include "graphics/data/GraphicsRenderOptions.h"
+#include "graphics/vtk/ScreenProjection.h"
 
 #include <QElapsedTimer>
 #include <QFutureWatcher>
@@ -749,6 +750,23 @@ private:
     };
     /** @brief Resolves one usable surface input for both admission and rendering. */
     [[nodiscard]] SurfaceDisplaySource resolveSurfaceDisplaySource() const noexcept;
+    /**
+     * @brief Resolves the screen projection shared by Surface3D and PointCloud3D.
+     * @details Resolves the file grid against the established camera basis, or
+     *          the active resource's hint before a camera has been established.
+     */
+    [[nodiscard]] GraphicsScreenProjection::Transform resolveScreenProjection() const;
+    /**
+     * @brief Returns the camera hint that the active 3D view will install.
+     * @details Hints are per resource, and Surface3D and PointCloud3D can carry
+     *          different ones, so the projection must consult the hint for the mode
+     *          actually being presented rather than the union of both.
+     */
+    [[nodiscard]] const std::optional<InitialView3D>& surfaceHintForActiveResource() const noexcept;
+    [[nodiscard]] const std::optional<InitialView3D>& pointCloudHintForActiveResource() const noexcept;
+    /** @brief Returns the explicitly linked original grid of direct geometry. */
+    template<class Resource>
+    [[nodiscard]] const RangeFrame* sourceGridForResource(const std::vector<Resource>& resources, const QString& activeId) const;
     /** @brief Returns the image page key, distinct from source-local resource identity. */
     [[nodiscard]] QString activeImagePageId() const;
     /** @brief Selects the same cadence key for input recording and status queries. */

@@ -38,7 +38,7 @@ namespace
 using GraphicsLoadFormatPlan::Context;
 using GraphicsLoadFormatPlan::Route;
 
-constexpr char importedGeometryGroup[] = "file-geometry";
+using GraphicsFileIO::kImportedGeometryGroup;
 
 void setFrameMetadata(GraphicsFrame& frame, const QString& path)
 {
@@ -70,7 +70,7 @@ template <typename Geometry>
 void tryAddOrganizedRange(GraphicsFrame& frame, const Geometry& geometry)
 {
     if (auto range = GeometryRangeBuilder::restoreGrid(geometry))
-        frame.addRange("range", std::move(*range), "Range", importedGeometryGroup);
+        frame.addRange("range", std::move(*range), "Range", kImportedGeometryGroup);
 }
 
 GraphicsFrameFileLoadResult loadPointCloud(const QString& path, PointCloudData cloud)
@@ -78,7 +78,9 @@ GraphicsFrameFileLoadResult loadPointCloud(const QString& path, PointCloudData c
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::PointCloud;
     tryAddOrganizedRange(result.frame, cloud);
-    result.frame.addPointCloud("point-cloud", std::move(cloud), "Point Cloud", importedGeometryGroup);
+    result.frame.addPointCloud("point-cloud", std::move(cloud), "Point Cloud", kImportedGeometryGroup);
+    if (!result.frame.ranges.empty())
+        result.frame.pointClouds.back().descriptor.sourceGridResourceId = result.frame.ranges.back().descriptor.id;
     setFrameMetadata(result.frame, path);
     return result;
 }
@@ -217,7 +219,9 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath)
     result.kind = GraphicsSceneFileKind::SurfaceMesh;
     mesh->coordinateUnit = coordinateUnit(polyData);
     tryAddOrganizedRange(result.frame, *mesh);
-    result.frame.addSurface("surface", std::move(*mesh), "Surface", importedGeometryGroup);
+    result.frame.addSurface("surface", std::move(*mesh), "Surface", kImportedGeometryGroup);
+    if (!result.frame.ranges.empty())
+        result.frame.surfaces.back().descriptor.sourceGridResourceId = result.frame.ranges.back().descriptor.id;
     setFrameMetadata(result.frame, filePath);
     return result;
 }

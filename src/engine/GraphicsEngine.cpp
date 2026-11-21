@@ -23,6 +23,7 @@
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
 #include "engine/io/GraphicsLoadFormatPlan.h"
+#include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/GraphicsMessageBox.h"
@@ -1527,6 +1528,8 @@ bool GraphicsEngine::setSourceFrame(const QString& sourceId, const QString& sour
                 resource.descriptor.groupId = prefix + resource.descriptor.groupId;
                 if (!resource.descriptor.registeredResourceId.empty())
                     resource.descriptor.registeredResourceId = prefix + resource.descriptor.registeredResourceId;
+                if (!resource.descriptor.sourceGridResourceId.empty())
+                    resource.descriptor.sourceGridResourceId = prefix + resource.descriptor.sourceGridResourceId;
                 resource.descriptor.displayName = m_registeredSourceTitles.value(key, key).toStdString()
                     + ": " + resource.descriptor.displayName;
                 destination.push_back(std::move(resource));
@@ -3002,6 +3005,159 @@ GraphicsEngine::SurfaceDisplaySource GraphicsEngine::resolveSurfaceDisplaySource
     return SurfaceDisplaySource::None;
 }
 
+GraphicsScreenProjection::Transform GraphicsEngine::resolveScreenProjection() const
+{
+    // Only file inputs align to their 2D source grid. A live device frame owns
+    // its own presentation, and reading a frame from an arbitrary device does
+    // not add file provenance.
+    if (!m_currentFrame->metadata.loadedFromFile)
+    {
+        return {};
+    }
+
+    // A producer hint does not replace the projection, it changes the camera the
+    // projection must be composed through. `applyInitialViewHint` installs the
+    // hint's `viewUp` as the camera up vector, so a hint with `viewUp = {0,-1,0}`
+    // (what the Camera adapters use) already sends world +Y down the screen; the
+    // grid is correctly aligned by the camera alone and needs no extra flip. A
+    // neutral hint such as the struct default `{0,1,0}` instead inverts both axes,
+    // which needs a 180-degree correction. Once content is present, use its
+    // established camera basis: a mode's different hint does not replace that camera.
+    auto hint = m_vtkBackend->establishedView();
+    if (!hint.has_value())
+        hint = m_displayMode == GraphicsDisplayMode::PointCloud3D
+            ? pointCloudHintForActiveResource() : surfaceHintForActiveResource();
+    if (!hint.has_value()) hint = m_vtkBackend->currentCameraView();
+
+    // The projection belongs to the source grid, not to a display mode: the
+    // derived Surface3D and derived PointCloud3D are two views of one grid.
+    const auto* range = currentFrameView().rangeFrame.get();
+
+    // Direct geometry follows only its explicitly identified original XY grid.
+    if (m_displayMode == GraphicsDisplayMode::Surface3D && hasSurfaceMeshPayload())
+    {
+        range = sourceGridForResource(m_currentFrame->surfaces, m_activeSurfaceResourceId);
+        if (range == nullptr)
+        {
+            return {};
+        }
+    }
+    else if (m_displayMode == GraphicsDisplayMode::PointCloud3D && m_pointCloudData)
+    {
+        range = sourceGridForResource(m_currentFrame->pointClouds, m_activePointCloudResourceId);
+        if (range == nullptr) return {};
+    }
+
+    // A direct image surface has no grid of its own; its rows are image rows,
+    // which increase downward on screen.
+    if (range == nullptr)
+    {
+        if (!currentFrameView().canDeriveImageSurface()) return {};
+        const auto basis = GraphicsScreenProjection::cameraBasis(hint->lookDirection, hint->viewUp);
+        return basis.valid ? GraphicsScreenProjection::gridTransformThroughCamera(
+            {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, basis)
+                           : GraphicsScreenProjection::Transform{0.0, true};
+    }
+
+    // Compose the grid with the camera that will actually present it.
+    const GraphicsScreenProjection::CameraBasis basis =
+        GraphicsScreenProjection::cameraBasis(hint->lookDirection, hint->viewUp);
+    if (!basis.valid)
+    {
+        return GraphicsScreenProjection::sourceGridTransform(*range);
+    }
+
+    // Grid axes in world space, matching `sourceGridTransform`'s convention.
+    // For a pixel grid the row index *is* world Y (`heightMapYAt` returns the row),
+    // so the row direction stays +Y; the camera-basis composition supplies the
+    // screen-down mapping, exactly as the reflection does on the unhinted path.
+    std::array<double, 3> columnDirection{1.0, 0.0, 0.0};
+    std::array<double, 3> rowDirection{0.0, 1.0, 0.0};
+    if (range->usesPixelGridXY() || range->xValues.empty() || range->yValues.empty())
+    {
+        // Uniform grid: scale signs only flip the axes. A pixel grid ignores
+        // xScale/yScale because its coordinates are indices.
+        if (!range->usesPixelGridXY())
+        {
+            if (std::isfinite(range->xScale) && range->xScale < 0.0) columnDirection[0] = -1.0;
+            if (std::isfinite(range->yScale) && range->yScale < 0.0) rowDirection[1] = -1.0;
+        }
+    }
+    else
+    {
+        const auto width = static_cast<std::size_t>(range->width);
+        const auto height = static_cast<std::size_t>(range->height);
+        if (width == 0 || height == 0) return {};
+        const std::size_t lastRow = width * (height - 1);
+        const auto edge = [&](std::size_t a, std::size_t b) {
+            return std::array<double, 3>{double(range->xValues[b]) - range->xValues[a],
+                                         double(range->yValues[b]) - range->yValues[a], 0.0};
+        };
+        const auto usable = [](const std::array<double, 3>& v) {
+            return std::isfinite(v[0]) && std::isfinite(v[1]) && (v[0] != 0.0 || v[1] != 0.0);
+        };
+        bool found = false;
+        for (const auto row : {std::size_t{0}, lastRow})
+        {
+            if (width < 2) break;
+            const auto column = edge(row, row + width - 1);
+            if (!usable(column)) continue;
+            if (height == 1)
+            {
+                columnDirection = column;
+                rowDirection = {-column[1], column[0], 0.0};
+                found = true;
+                break;
+            }
+            for (const auto col : {std::size_t{0}, width - 1})
+            {
+                const auto rowEdge = edge(col, lastRow + col);
+                const double cross = column[0] * rowEdge[1] - column[1] * rowEdge[0];
+                if (!usable(rowEdge) || !std::isfinite(cross) || cross == 0.0) continue;
+                columnDirection = column;
+                rowDirection = rowEdge;
+                found = true;
+                break;
+            }
+            if (found) break;
+        }
+        if (!found && width == 1 && height > 1)
+        {
+            rowDirection = edge(0, lastRow);
+            if (usable(rowDirection))
+            {
+                columnDirection = {rowDirection[1], -rowDirection[0], 0.0};
+                found = true;
+            }
+        }
+        if (!found) return GraphicsScreenProjection::sourceGridTransform(*range);
+    }
+    return GraphicsScreenProjection::gridTransformThroughCamera(columnDirection, rowDirection, basis);
+}
+
+const std::optional<InitialView3D>& GraphicsEngine::surfaceHintForActiveResource() const noexcept
+{
+    return m_surfaceInitialView;
+}
+
+const std::optional<InitialView3D>& GraphicsEngine::pointCloudHintForActiveResource() const noexcept
+{
+    return m_pointCloudInitialView;
+}
+
+template<class Resource>
+const RangeFrame* GraphicsEngine::sourceGridForResource(const std::vector<Resource>& resources, const QString& activeId) const
+{
+    const auto id = activeId.toStdString();
+    const auto geometry = std::find_if(resources.begin(), resources.end(),
+        [&id](const auto& resource) { return resource.descriptor.id == id; });
+    if (geometry == resources.end() || geometry->descriptor.sourceGridResourceId.empty()) return nullptr;
+    const auto& gridId = geometry->descriptor.sourceGridResourceId;
+    const auto grid = std::find_if(m_currentFrame->ranges.begin(), m_currentFrame->ranges.end(),
+        [&gridId](const auto& resource) { return resource.descriptor.id == gridId; });
+    return grid != m_currentFrame->ranges.end() ? &grid->payload : nullptr;
+}
+
 QString GraphicsEngine::activeImagePageId() const
 {
     return m_namedImagePreviewActive ? m_imageBackend->activeSource() : m_activeImageResourceId;
@@ -3015,10 +3171,14 @@ QString GraphicsEngine::viewInputSourceId() const
 
 void GraphicsEngine::applyVisibleBackendPayload()
 {
+    m_vtkBackend->setPreserveCameraOnHintChange(m_currentFrame->metadata.loadedFromFile);
     m_imageBackend->setPresentationEnabled(m_displayMode == GraphicsDisplayMode::Image2D
                                           || m_displayMode == GraphicsDisplayMode::Range2D);
-    const bool rangeSurface = m_displayMode == GraphicsDisplayMode::Surface3D
-        && resolveSurfaceDisplaySource() == SurfaceDisplaySource::RangeFrame;
+    const auto surfaceSource = m_displayMode == GraphicsDisplayMode::Surface3D
+        ? resolveSurfaceDisplaySource() : SurfaceDisplaySource::None;
+    const bool rangeSurface = surfaceSource == SurfaceDisplaySource::RangeFrame;
+    // Resolve against the established camera before replacing the displayed payload.
+    m_vtkBackend->setScreenProjection(resolveScreenProjection());
     const bool rangeCloud = m_displayMode == GraphicsDisplayMode::PointCloud3D
         && !m_pointCloudData && currentFrameView().canDerivePointCloud();
     const auto kind = rangeSurface ? DerivedGeometryKind::Surface : DerivedGeometryKind::PointCloud;
@@ -3058,7 +3218,6 @@ void GraphicsEngine::applyVisibleBackendPayload()
 
     case GraphicsDisplayMode::Surface3D:
     {
-        const auto surfaceSource = resolveSurfaceDisplaySource();
         m_imageBackend->setSourceControlsAllowed(surfaceSource == SurfaceDisplaySource::ScalarImage);
         m_stackedLayout->setCurrentWidget(m_vtkBackend);
         if (surfaceSource == SurfaceDisplaySource::ScalarImage)

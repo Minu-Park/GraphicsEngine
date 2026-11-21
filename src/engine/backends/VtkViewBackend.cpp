@@ -2,6 +2,7 @@
 #include "engine/GraphicsImageScalar.h"
 
 #include "graphics/vtk/VtkViewWidget.h"
+#include "graphics/vtk/ScreenProjection.h"
 
 #include <QAction>
 #include <QIcon>
@@ -54,21 +55,26 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
         m_widget->zoomCamera(0.8);
     });
     connect(m_actionResetView, &QAction::triggered, this, &VtkViewBackend::resetView);
-    connect(m_actionRotateLeft, &QAction::triggered, this, [this]()
+    const auto rotateDisplayed = [this](double azimuth, double elevation) {
+        const auto delta = GraphicsScreenProjection::displayedDeltaToUntransformed(
+            m_widget->screenProjection(), azimuth, elevation);
+        m_widget->rotateCamera(delta.x, delta.y);
+    };
+    connect(m_actionRotateLeft, &QAction::triggered, this, [rotateDisplayed]()
     {
-        m_widget->rotateCamera(15.0, 0.0);
+        rotateDisplayed(15.0, 0.0);
     });
-    connect(m_actionRotateRight, &QAction::triggered, this, [this]()
+    connect(m_actionRotateRight, &QAction::triggered, this, [rotateDisplayed]()
     {
-        m_widget->rotateCamera(-15.0, 0.0);
+        rotateDisplayed(-15.0, 0.0);
     });
-    connect(m_actionRotateUp, &QAction::triggered, this, [this]()
+    connect(m_actionRotateUp, &QAction::triggered, this, [rotateDisplayed]()
     {
-        m_widget->rotateCamera(0.0, -15.0);
+        rotateDisplayed(0.0, -15.0);
     });
-    connect(m_actionRotateDown, &QAction::triggered, this, [this]()
+    connect(m_actionRotateDown, &QAction::triggered, this, [rotateDisplayed]()
     {
-        m_widget->rotateCamera(0.0, 15.0);
+        rotateDisplayed(0.0, 15.0);
     });
 }
 
@@ -232,6 +238,31 @@ const PointCloudRenderOptions& VtkViewBackend::pointCloudRenderOptions() const n
 void VtkViewBackend::setInitialViewHint(std::optional<InitialView3D> view)
 {
     m_widget->setInitialViewHint(std::move(view));
+}
+
+std::optional<InitialView3D> VtkViewBackend::establishedView() const
+{
+    return m_widget->establishedView();
+}
+
+InitialView3D VtkViewBackend::currentCameraView() const
+{
+    return m_widget->currentCameraView();
+}
+
+void VtkViewBackend::setPreserveCameraOnHintChange(bool preserve) noexcept
+{
+    m_widget->setPreserveCameraOnHintChange(preserve);
+}
+
+void VtkViewBackend::setScreenProjection(const GraphicsScreenProjection::Transform& transform)
+{
+    m_widget->setScreenProjection(transform);
+}
+
+const GraphicsScreenProjection::Transform& VtkViewBackend::screenProjection() const noexcept
+{
+    return m_widget->screenProjection();
 }
 
 QImage VtkViewBackend::captureImage() const

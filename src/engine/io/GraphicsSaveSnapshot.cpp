@@ -261,5 +261,14 @@ GraphicsFrame GraphicsSaveSnapshot::materializeSelection() const
                     selected.pointCloudView, result.pointClouds);
     appendSelection(frame->surfaces, selected.surfaceId, selected.surface,
                     selected.surfaceView, result.surfaces);
+    const auto closeReferences = [&result](auto& resources) {
+        for (auto& resource : resources) {
+            auto& id = resource.descriptor.sourceGridResourceId;
+            if (!id.empty() && std::none_of(result.ranges.begin(), result.ranges.end(),
+                [&id](const auto& range) { return range.descriptor.id == id; })) id.clear();
+        }
+    };
+    closeReferences(result.pointClouds);
+    closeReferences(result.surfaces);
     return result;
 }

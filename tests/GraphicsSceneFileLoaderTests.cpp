@@ -878,11 +878,15 @@ void GraphicsSceneFileLoaderTests::restoresOnlyCompleteOrganizedGeometry()
     QCOMPARE(loaded.frame.hasRangeFrame(), organized);
     QCOMPARE(loaded.frame.hasSurfaceMesh(), suffix != QStringLiteral("xyz"));
     QCOMPARE(loaded.frame.hasPointCloud(), suffix == QStringLiteral("xyz"));
-    if (!organized) return;
-
-    const auto& range = *loaded.frame.firstRange();
     const auto& original = loaded.frame.hasSurfaceMesh() ? loaded.frame.surfaces.front().descriptor
                                                        : loaded.frame.pointClouds.front().descriptor;
+    if (!organized) {
+        QVERIFY(original.sourceGridResourceId.empty());
+        return;
+    }
+
+    const auto& range = *loaded.frame.firstRange();
+    QCOMPARE(original.sourceGridResourceId, range.descriptor.id);
     QVERIFY(!range.descriptor.groupId.empty());
     QCOMPARE(range.descriptor.groupId, original.groupId);
     QCOMPARE(range.payload.lengthUnit, GraphicsLengthUnit::Unspecified);
@@ -988,7 +992,10 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     GraphicsFrame frame;
     frame.addRange("range.a", makeRange(), "Range A", "a")
         .addRange("range.b", makeRange(), "Range B", "b")
-        .addSurface("surface.a", makeSurface(), "Surface A", "a");
+        .addSurface("surface.a", makeSurface(), "Surface A", "a")
+        .addPointCloud("cloud.a", makePointCloud(), "Cloud A", "a");
+    frame.surfaces.front().descriptor.sourceGridResourceId = "range.a";
+    frame.pointClouds.front().descriptor.sourceGridResourceId = "range.a";
     frame.ranges.front().payload.rangeBits = 12;
     frame.ranges.front().payload.rangeField.bitsPerSample = 12;
     InitialView3D view;
@@ -1019,6 +1026,8 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     QCOMPARE(loaded.frame.images.front().descriptor.registration,
              GraphicsImageRegistration::RegisteredToRange);
     QCOMPARE(loaded.frame.ranges.back().descriptor.id, std::string("range.b"));
+    QCOMPARE(loaded.frame.surfaces.front().descriptor.sourceGridResourceId, std::string("range.a"));
+    QCOMPARE(loaded.frame.pointClouds.front().descriptor.sourceGridResourceId, std::string("range.a"));
     QCOMPARE(loaded.frame.ranges.front().payload.rangeBits, std::uint8_t(12));
     QCOMPARE(loaded.frame.ranges.front().payload.rangeField.bitsPerSample, std::uint8_t(12));
     QVERIFY(loaded.frame.surfaces.front().initialView.has_value());
@@ -1036,6 +1045,8 @@ void GraphicsSceneFileLoaderTests::binaryDeviceEncodingMatchesFileAndOwnsDecoded
         .addSurface("surface.a", makeSurface(), "Surface A", "a");
     frame.images.front().descriptor.registeredResourceId = "range.a";
     frame.images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
+    frame.pointClouds.front().descriptor.sourceGridResourceId = "range.a";
+    frame.surfaces.front().descriptor.sourceGridResourceId = "range.a";
     frame.metadata.frameIndex = (std::uint64_t(1) << 63) + 123;
     frame.metadata.sourceName = "native-source";
     QByteArray bytes;
@@ -1058,6 +1069,8 @@ void GraphicsSceneFileLoaderTests::binaryDeviceEncodingMatchesFileAndOwnsDecoded
     bytes.clear();
     frame = {};
     QCOMPARE(decoded.frame.images.front().descriptor.registeredResourceId, std::string("range.a"));
+    QCOMPARE(decoded.frame.pointClouds.front().descriptor.sourceGridResourceId, std::string("range.a"));
+    QCOMPARE(decoded.frame.surfaces.front().descriptor.sourceGridResourceId, std::string("range.a"));
     QCOMPARE(decoded.frame.metadata.frameIndex, (std::uint64_t(1) << 63) + 123);
     QCOMPARE(decoded.frame.metadata.sourceName, std::string("native-source"));
     QCOMPARE(decoded.frame.ranges.front().payload.zValues, makeRange().zValues);

@@ -270,6 +270,8 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/graphics/plot/PlotInteractionState.h
     src/graphics/vtk/VtkViewWidget.cpp
     src/graphics/vtk/VtkViewWidget.h
+    src/graphics/vtk/ScreenProjection.h
+    src/graphics/vtk/ScreenProjectedInteractorStyle.h
     src/graphics/vtk/pointcloud/PointCloudRenderPath.cpp
     src/graphics/vtk/pointcloud/PointCloudRenderPath.h
     src/graphics/vtk/surface/RangeSurfaceGeometry.cpp
@@ -782,6 +784,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             VTK::CommonCore
             VTK::RenderingCore
             VTK::GUISupportQt
+            VTK::InteractionStyle
     )
     add_test(
         NAME GraphicsEngineVtkViewWidgetTests
@@ -807,6 +810,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             VTK::CommonCore
             VTK::CommonDataModel
             VTK::RenderingCore
+            VTK::RenderingOpenGL2
     )
     add_test(
         NAME GraphicsEngineSurfaceRenderPathTests
