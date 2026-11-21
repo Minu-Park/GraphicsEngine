@@ -1789,8 +1789,12 @@ private slots:
         QVERIFY(engine.setActiveFrameResource("cloud"));
         QTRY_VERIFY(view->currentPolyData());
         const auto cloudProjection = view->screenProjection();
-        QVERIFY(surfaceProjection.reflected != cloudProjection.reflected
-                || std::abs(surfaceProjection.rotationDegrees - cloudProjection.rotationDegrees) > 1.0);
+        const auto expectedSurface = GraphicsScreenProjection::sourceGridTransform(second);
+        const auto expectedCloud = GraphicsScreenProjection::sourceGridTransform(first);
+        QCOMPARE(surfaceProjection.reflected, expectedSurface.reflected);
+        QVERIFY(std::abs(std::remainder(surfaceProjection.rotationDegrees - expectedSurface.rotationDegrees, 360.0)) < 1e-9);
+        QCOMPARE(cloudProjection.reflected, expectedCloud.reflected);
+        QVERIFY(std::abs(std::remainder(cloudProjection.rotationDegrees - expectedCloud.rotationDegrees, 360.0)) < 1e-9);
     }
 
     void explicitProjectionDoesNotReorientDirectGeometry()
