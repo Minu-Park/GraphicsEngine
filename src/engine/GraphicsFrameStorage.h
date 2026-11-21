@@ -45,6 +45,7 @@ struct Counter {
         for (const auto& value : values) {
             string(value.descriptor.id); string(value.descriptor.displayName);
             string(value.descriptor.groupId); string(value.descriptor.registeredResourceId);
+            string(value.descriptor.sourceGridResourceId);
             payload(value.payload);
         }
     }

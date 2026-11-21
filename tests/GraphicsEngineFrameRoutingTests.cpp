@@ -1684,6 +1684,7 @@ private slots:
         mesh.xyz = {0.0F, 0.0F, 1.0F, 1.0F, 0.0F, 2.0F, 0.0F, 1.0F, 3.0F, 1.0F, 1.0F, 4.0F};
         mesh.triangles = {0U, 1U, 3U, 0U, 3U, 2U};
         frame.addSurface("surface", std::move(mesh), "Surface", GraphicsFileIO::kImportedGeometryGroup);
+        frame.surfaces.back().descriptor.sourceGridResourceId = "range";
         frame.metadata.loadedFromFile = true;
 
         GraphicsEngine engine;
@@ -1703,6 +1704,124 @@ private slots:
                      .arg(expected.rotationDegrees).arg(expected.reflected)));
         // Guard that the two candidates really differ, or this proves nothing.
         QVERIFY(std::abs(expected.rotationDegrees) > 1.0);
+    }
+
+    void explicitProjectionDoesNotReorientDirectGeometry_data()
+    {
+        QTest::addColumn<bool>("surface");
+        QTest::newRow("surface") << true;
+        QTest::newRow("point cloud") << false;
+    }
+
+    void toolbarRotationUsesDisplayedDirections()
+    {
+        VtkViewBackend backend;
+        backend.setRangeFrame(makeRange());
+        auto* view = backend.findChild<VtkViewWidget*>();
+        QVERIFY(view);
+        view->setScreenProjection({0.0, true});
+        const auto before = view->cameraState();
+        QVERIFY(before.has_value());
+        backend.actionRotateUp()->trigger();
+        const auto actual = view->cameraState();
+        QVERIFY(actual.has_value());
+        QVERIFY(view->setCameraState(*before));
+        view->rotateCamera(0.0, 15.0);
+        const auto expected = view->cameraState();
+        QVERIFY(expected.has_value());
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(std::abs(actual->position[i] - expected->position[i]) < 1e-8);
+    }
+
+    void sourceGridReferenceValidationAndLeafClosure()
+    {
+        GraphicsFrame frame;
+        PointCloudData cloud; cloud.xyz = makeSurface().xyz;
+        frame.addRange("grid", makeRange(), "Grid", "cohort")
+            .addRange("other", makeRange(), "Other", "other")
+            .addSurface("mesh", makeSurface(), "Mesh", "cohort")
+            .addPointCloud("cloud", std::move(cloud), "Cloud", "cohort");
+        frame.surfaces.front().descriptor.sourceGridResourceId = "grid";
+        frame.pointClouds.front().descriptor.sourceGridResourceId = "grid";
+        QVERIFY(frame.isValid());
+        auto invalid = frame;
+        invalid.surfaces.front().descriptor.sourceGridResourceId = "missing";
+        QVERIFY(!invalid.isValid()); QVERIFY(!invalid.validationFailureReason().empty());
+        invalid = frame; invalid.surfaces.front().descriptor.sourceGridResourceId = "other";
+        QVERIFY(!invalid.isValid());
+        invalid = frame; invalid.pointClouds.front().descriptor.sourceGridResourceId = "mesh";
+        QVERIFY(!invalid.isValid());
+        invalid = frame; invalid.ranges.front().descriptor.sourceGridResourceId = "grid";
+        QVERIFY(!invalid.isValid());
+
+        GraphicsSaveSnapshot snapshot;
+        snapshot.frame = std::make_shared<const GraphicsFrame>(frame);
+        snapshot.selected.surfaceId = "mesh";
+        const auto leaf = snapshot.materializeSelection();
+        QVERIFY(leaf.isValid());
+        QCOMPARE(leaf.surfaces.front().descriptor.sourceGridResourceId, std::string());
+        snapshot.selected.rangeId = "grid";
+        const auto paired = snapshot.materializeSelection();
+        QVERIFY(paired.isValid());
+        QCOMPARE(paired.surfaces.front().descriptor.sourceGridResourceId, std::string("grid"));
+    }
+
+    void directGeometryUsesItsOwnGridReference()
+    {
+        auto first = makeRange();
+        first.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        first.xScale = 1.0; first.yScale = 1.0;
+        auto second = first; second.xScale = -1.0;
+        GraphicsFrame frame;
+        PointCloudData cloud; cloud.xyz = makeSurface().xyz;
+        frame.addRange("first", first, "First", "cohort")
+            .addRange("second", second, "Second", "cohort")
+            .addSurface("mesh", makeSurface(), "Mesh", "cohort")
+            .addPointCloud("cloud", std::move(cloud), "Cloud", "cohort");
+        frame.surfaces.front().descriptor.sourceGridResourceId = "second";
+        frame.pointClouds.front().descriptor.sourceGridResourceId = "first";
+        frame.metadata.loadedFromFile = true;
+        GraphicsEngine engine; engine.setFrame(std::move(frame));
+        QVERIFY(engine.setActiveFrameResource("mesh"));
+        auto* view = engine.findChild<VtkViewWidget*>(); QVERIFY(view);
+        QTRY_VERIFY(view->currentPolyData());
+        const auto surfaceProjection = view->screenProjection();
+        QVERIFY(engine.setActiveFrameResource("cloud"));
+        QTRY_VERIFY(view->currentPolyData());
+        const auto cloudProjection = view->screenProjection();
+        QVERIFY(surfaceProjection.reflected != cloudProjection.reflected
+                || std::abs(surfaceProjection.rotationDegrees - cloudProjection.rotationDegrees) > 1.0);
+    }
+
+    void explicitProjectionDoesNotReorientDirectGeometry()
+    {
+        QFETCH(bool, surface);
+        GraphicsFrame frame;
+        const std::vector<float> xyz{0, 0, 0, 2, 0, 1, 0, 2, 3, 3, 2, 4};
+        if (surface) {
+            SurfaceMeshData mesh; mesh.xyz = xyz; mesh.triangles = {0, 1, 2, 1, 3, 2};
+            frame.addSurface("geometry", std::move(mesh), "Surface", "geometry-group");
+        } else {
+            PointCloudData cloud; cloud.xyz = xyz;
+            frame.addPointCloud("geometry", std::move(cloud), "Cloud", "geometry-group");
+        }
+        frame.metadata.loadedFromFile = true;
+        GraphicsEngine engine;
+        engine.setFrame(std::move(frame));
+        const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
+        engine.setDisplayMode(mode);
+        auto* view = engine.findChild<VtkViewWidget*>(); QVERIFY(view);
+        QTRY_VERIFY(view->currentPolyData());
+        const auto before = view->screenProjection();
+        GeometryRangeBuilder::ProjectionOptions options;
+        options.plane = GeometryRangeBuilder::Plane::XZ;
+        auto result = engine.projectRange(options);
+        QTRY_VERIFY(result.isFinished());
+        QCOMPARE(result.result().error, GraphicsRangeProjectionError::None);
+        engine.setDisplayMode(mode);
+        QTRY_VERIFY(view->currentPolyData());
+        QCOMPARE(view->screenProjection().rotationDegrees, before.rotationDegrees);
+        QCOMPARE(view->screenProjection().reflected, before.reflected);
     }
 
     /**
@@ -5250,13 +5369,24 @@ void GraphicsEngineFrameRoutingTests::presentsMixedSourceFrames()
     }
 
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
-    QVERIFY(engine.setSourceFrame("a", "A", mixed));
-    QVERIFY(engine.setSourceFrame("b", "B", mixed));
+    auto linked = mixed;
+    linked.ranges.front().descriptor.groupId = "cohort";
+    linked.addSurface("mesh", makeSurface(), "Mesh", "cohort");
+    PointCloudData cloud; cloud.xyz = makeSurface().xyz;
+    linked.addPointCloud("cloud", std::move(cloud), "Cloud", "cohort");
+    linked.surfaces.front().descriptor.sourceGridResourceId = "range";
+    linked.pointClouds.front().descriptor.sourceGridResourceId = "range";
+    QVERIFY(engine.setSourceFrame("a", "A", linked));
+    QVERIFY(engine.setSourceFrame("b", "B", linked));
     QCOMPARE(engine.currentFrame().images.size(), std::size_t{6});
     QCOMPARE(engine.currentFrame().ranges.size(), std::size_t{2});
     QVERIFY(engine.currentFrame().isValid());
     QCOMPARE(engine.currentFrame().images.front().descriptor.registeredResourceId,
              engine.currentFrame().ranges.front().descriptor.id);
+    QCOMPARE(engine.currentFrame().surfaces[0].descriptor.sourceGridResourceId,
+             engine.currentFrame().ranges[0].descriptor.id);
+    QCOMPARE(engine.currentFrame().pointClouds[1].descriptor.sourceGridResourceId,
+             engine.currentFrame().ranges[1].descriptor.id);
     QVERIFY(engine.currentFrame().ranges[0].descriptor.id != engine.currentFrame().ranges[1].descriptor.id);
     QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
     QCOMPARE(engine.currentFrame().images.size(), std::size_t{4});

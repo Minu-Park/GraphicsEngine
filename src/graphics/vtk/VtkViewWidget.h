@@ -299,6 +299,7 @@ private:
     std::vector<std::size_t> m_pointCloudRowStarts;
     ActiveActorKind m_activeActorKind = ActiveActorKind::None;
     CameraState m_initialCamera;
+    double m_initialDistanceScale = 1.0;
     std::optional<InitialView3D> m_initialViewHint;
     bool m_preserveCameraOnHintChange = false;
     /** Applied screen projection; identity means the image is untransformed. */

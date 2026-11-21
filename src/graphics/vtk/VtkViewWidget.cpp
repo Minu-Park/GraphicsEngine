@@ -558,6 +558,7 @@ void VtkViewWidget::resetCamera()
     // Restore orientation, then fit the current bounds instead of the first frame's extent.
     m_renderer->ResetCamera();
     if (!m_preserveCameraOnHintChange) applyInitialViewHint();
+    else camera->Dolly(1.0 / m_initialDistanceScale);
     m_renderer->ResetCameraClippingRange();
     scheduleRender();
 }
@@ -717,7 +718,10 @@ void VtkViewWidget::finishGeometryUpdate(const bool firstContent)
 void VtkViewWidget::establishInitialCamera()
 {
     m_renderer->ResetCamera();
+    const double fittedDistance = m_renderer->GetActiveCamera()->GetDistance();
     applyInitialViewHint();
+    m_initialDistanceScale = fittedDistance > 0.0
+        ? m_renderer->GetActiveCamera()->GetDistance() / fittedDistance : 1.0;
     m_renderer->ResetCameraClippingRange();
     captureInitialCamera();
     scheduleRender();

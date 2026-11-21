@@ -79,6 +79,8 @@ GraphicsFrameFileLoadResult loadPointCloud(const QString& path, PointCloudData c
     result.kind = GraphicsSceneFileKind::PointCloud;
     tryAddOrganizedRange(result.frame, cloud);
     result.frame.addPointCloud("point-cloud", std::move(cloud), "Point Cloud", kImportedGeometryGroup);
+    if (!result.frame.ranges.empty())
+        result.frame.pointClouds.back().descriptor.sourceGridResourceId = result.frame.ranges.back().descriptor.id;
     setFrameMetadata(result.frame, path);
     return result;
 }
@@ -218,6 +220,8 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath)
     mesh->coordinateUnit = coordinateUnit(polyData);
     tryAddOrganizedRange(result.frame, *mesh);
     result.frame.addSurface("surface", std::move(*mesh), "Surface", kImportedGeometryGroup);
+    if (!result.frame.ranges.empty())
+        result.frame.surfaces.back().descriptor.sourceGridResourceId = result.frame.ranges.back().descriptor.id;
     setFrameMetadata(result.frame, filePath);
     return result;
 }

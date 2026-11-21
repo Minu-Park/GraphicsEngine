@@ -75,6 +75,8 @@ struct GraphicsResourceDescriptor
     std::string groupId;
     std::string registeredResourceId;
     GraphicsImageRegistration registration = GraphicsImageRegistration::Unspecified;
+    // Direct 3D resource only: exact original XY grid, not a projected range.
+    std::string sourceGridResourceId;
 };
 
 /** One independently selectable resource owned by a GraphicsFrame revision. */
@@ -176,6 +178,7 @@ struct GraphicsFrame
         case ValidationError::UnexpectedTarget: message = "target without registration"; break;
         case ValidationError::MissingTarget: message = "registration target missing"; break;
         case ValidationError::RangeTargetNotFound: message = "range registration target not found="; break;
+        case ValidationError::InvalidSourceGrid: message = " has an invalid source grid relationship"; break;
         }
         const std::string id = failure.descriptor ? failure.descriptor->id : std::string();
         if (failure.kind)
@@ -191,7 +194,8 @@ private:
     enum class ValidationError : std::uint8_t
     {
         None, EmptyId, InvalidPayload, DuplicateId, EmptyFrame, UnsupportedRegistration,
-        UnknownRegistration, UnexpectedTarget, MissingTarget, RangeTargetNotFound
+        UnknownRegistration, UnexpectedTarget, MissingTarget, RangeTargetNotFound,
+        InvalidSourceGrid
     };
     struct ValidationFailure
     {
@@ -243,6 +247,29 @@ private:
         failure = unsupported(ranges); if (failure.code != ValidationError::None) return failure;
         failure = unsupported(pointClouds); if (failure.code != ValidationError::None) return failure;
         failure = unsupported(surfaces); if (failure.code != ValidationError::None) return failure;
+        const auto noGridReference = [](const auto& resources) -> ValidationFailure {
+            for (const auto& resource : resources)
+                if (!resource.descriptor.sourceGridResourceId.empty())
+                    return {ValidationError::InvalidSourceGrid, &resource.descriptor};
+            return {};
+        };
+        failure = noGridReference(images); if (failure.code != ValidationError::None) return failure;
+        failure = noGridReference(ranges); if (failure.code != ValidationError::None) return failure;
+        const auto inspectGridReference = [this](const auto& resources) -> ValidationFailure {
+            for (const auto& resource : resources) {
+                const auto& descriptor = resource.descriptor;
+                if (descriptor.sourceGridResourceId.empty()) continue;
+                const auto target = std::find_if(ranges.begin(), ranges.end(), [&](const auto& range) {
+                    return range.descriptor.id == descriptor.sourceGridResourceId;
+                });
+                if (target == ranges.end() || descriptor.groupId.empty()
+                    || target->descriptor.groupId != descriptor.groupId)
+                    return {ValidationError::InvalidSourceGrid, &descriptor};
+            }
+            return {};
+        };
+        failure = inspectGridReference(pointClouds); if (failure.code != ValidationError::None) return failure;
+        failure = inspectGridReference(surfaces); if (failure.code != ValidationError::None) return failure;
         for (const auto& image : images) {
             const auto& descriptor = image.descriptor;
             if (static_cast<std::uint8_t>(descriptor.registration)

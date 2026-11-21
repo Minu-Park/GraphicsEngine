@@ -1528,6 +1528,8 @@ bool GraphicsEngine::setSourceFrame(const QString& sourceId, const QString& sour
                 resource.descriptor.groupId = prefix + resource.descriptor.groupId;
                 if (!resource.descriptor.registeredResourceId.empty())
                     resource.descriptor.registeredResourceId = prefix + resource.descriptor.registeredResourceId;
+                if (!resource.descriptor.sourceGridResourceId.empty())
+                    resource.descriptor.sourceGridResourceId = prefix + resource.descriptor.sourceGridResourceId;
                 resource.descriptor.displayName = m_registeredSourceTitles.value(key, key).toStdString()
                     + ": " + resource.descriptor.displayName;
                 destination.push_back(std::move(resource));
@@ -3031,17 +3033,19 @@ GraphicsScreenProjection::Transform GraphicsEngine::resolveScreenProjection() co
     // derived Surface3D and derived PointCloud3D are two views of one grid.
     const auto* range = currentFrameView().rangeFrame.get();
 
-    // A producer mesh has no grid of its own. It follows the grid the loader
-    // paired with it through one resource group; an unpaired mesh and a
-    // separately projected grid stay independent. Only the surface view uses a
-    // mesh, so in PointCloud3D the cloud's own grid must win.
+    // Direct geometry follows only its explicitly identified original XY grid.
     if (m_displayMode == GraphicsDisplayMode::Surface3D && hasSurfaceMeshPayload())
     {
-        range = pairedRangeResource(activeSurfaceGroupId());
+        range = sourceGridForResource(m_currentFrame->surfaces, m_activeSurfaceResourceId);
         if (range == nullptr)
         {
             return {};
         }
+    }
+    else if (m_displayMode == GraphicsDisplayMode::PointCloud3D && m_pointCloudData)
+    {
+        range = sourceGridForResource(m_currentFrame->pointClouds, m_activePointCloudResourceId);
+        if (range == nullptr) return {};
     }
 
     // A direct image surface has no grid of its own; its rows are image rows,
@@ -3141,31 +3145,17 @@ const std::optional<InitialView3D>& GraphicsEngine::pointCloudHintForActiveResou
     return m_pointCloudInitialView;
 }
 
-std::string GraphicsEngine::activeSurfaceGroupId() const
+template<class Resource>
+const RangeFrame* GraphicsEngine::sourceGridForResource(const std::vector<Resource>& resources, const QString& activeId) const
 {
-    const auto id = m_activeSurfaceResourceId.toStdString();
-    const auto entry = std::find_if(m_currentFrame->surfaces.begin(), m_currentFrame->surfaces.end(),
-        [&id](const auto& surface) { return surface.descriptor.id == id; });
-    return entry == m_currentFrame->surfaces.end() ? std::string{} : entry->descriptor.groupId;
-}
-
-const RangeFrame* GraphicsEngine::pairedRangeResource(const std::string& groupId) const
-{
-    if (groupId.empty()) return nullptr;
-    // A group can hold both the loader's restored grid and an explicit projected
-    // range. Prefer the loader's grid, whose edge directions describe the source,
-    // and fall back to the first grid in the group deterministically by resource
-    // id rather than by vector order.
-    const GraphicsRangeResource* best = nullptr;
-    for (const auto& range : m_currentFrame->ranges)
-    {
-        if (range.descriptor.groupId != groupId || !range.payload.canDeriveSurface()) continue;
-        const bool imported = range.descriptor.groupId == GraphicsFileIO::kImportedGeometryGroup
-            && range.descriptor.id == "range";
-        if (imported) return &range.payload;
-        if (best == nullptr || range.descriptor.id < best->descriptor.id) best = &range;
-    }
-    return best != nullptr ? &best->payload : nullptr;
+    const auto id = activeId.toStdString();
+    const auto geometry = std::find_if(resources.begin(), resources.end(),
+        [&id](const auto& resource) { return resource.descriptor.id == id; });
+    if (geometry == resources.end() || geometry->descriptor.sourceGridResourceId.empty()) return nullptr;
+    const auto& gridId = geometry->descriptor.sourceGridResourceId;
+    const auto grid = std::find_if(m_currentFrame->ranges.begin(), m_currentFrame->ranges.end(),
+        [&gridId](const auto& resource) { return resource.descriptor.id == gridId; });
+    return grid != m_currentFrame->ranges.end() ? &grid->payload : nullptr;
 }
 
 QString GraphicsEngine::activeImagePageId() const

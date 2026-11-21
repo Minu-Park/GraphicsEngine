@@ -47,9 +47,9 @@
 namespace
 {
 constexpr char kMagic[] = "GFRM\0";
-// Version 5 aligns every sample array to alignof(T) so decoded arrays can be
-// borrowed as typed spans. Version 4 files are intentionally not read.
-constexpr quint16 kVersion = 5;
+// Version 6 adds the direct-geometry source-grid relationship. Sample arrays
+// remain aligned for borrowed typed spans. Older versions are not read.
+constexpr quint16 kVersion = 6;
 constexpr std::size_t kMaxElements = 50U * 1000U * 1000U;
 constexpr quint64 kMaxBlobBytes = 1024ULL * 1024ULL * 1024ULL;
 constexpr quint64 kMaxStringBytes = 1024ULL * 1024ULL;
@@ -117,7 +117,7 @@ bool readBlob(QDataStream& stream, QByteArray& data, const quint64 maxBytes)
  * Zero-copy frame slots place the stream so its first image payload lands on
  * the storage the source wrote. Aligning that payload there makes the stream
  * start itself max-align aligned, which every sample array padding is measured
- * from. Version 5 files keep the same layout because the file starts aligned.
+ * from. The file encoding keeps this alignment because the file starts aligned.
  */
 bool writeAlignedBlob(QDataStream& stream, const QByteArray& data, const quint64 maxBytes)
 {
@@ -623,7 +623,8 @@ bool writeResourceDescriptor(QDataStream& stream, const GraphicsResourceDescript
         && writeString(stream, descriptor.displayName)
         && writeString(stream, descriptor.groupId)
         && writeString(stream, descriptor.registeredResourceId)
-        && (stream << static_cast<quint8>(descriptor.registration), stream.status() == QDataStream::Ok);
+        && (stream << static_cast<quint8>(descriptor.registration), stream.status() == QDataStream::Ok)
+        && writeString(stream, descriptor.sourceGridResourceId);
 }
 
 bool readResourceDescriptor(QDataStream& stream, GraphicsResourceDescriptor& descriptor)
@@ -643,7 +644,7 @@ bool readResourceDescriptor(QDataStream& stream, GraphicsResourceDescriptor& des
         return false;
     }
     descriptor.registration = static_cast<GraphicsImageRegistration>(registration);
-    return true;
+    return readString(stream, descriptor.sourceGridResourceId);
 }
 
 bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)

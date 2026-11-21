@@ -259,6 +259,22 @@ private slots:
         QVERIFY(!widget.m_surfacePath.isScalarImageSurface());
     }
 
+    void resetPreservesInitialHintDistance()
+    {
+        VtkViewWidget widget;
+        InitialView3D hint;
+        hint.distanceScale = 1.15;
+        widget.setInitialViewHint(hint);
+        widget.setPreserveCameraOnHintChange(true);
+        widget.setPointCloud(makePointCloud());
+        auto* camera = widget.m_renderer->GetActiveCamera();
+        const double initialDistance = camera->GetDistance();
+        widget.rotateCamera(25, 12);
+        widget.zoomCamera(2);
+        widget.resetCamera();
+        QVERIFY(std::abs(camera->GetDistance() - initialDistance) < 1e-8);
+    }
+
     void resetRestoresCapturedCameraState()
     {
         VtkViewWidget widget;
