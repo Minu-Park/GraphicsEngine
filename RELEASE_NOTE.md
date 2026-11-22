@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Report successfully displayed file imports to consumers with their immutable decoded frame root, provide a GUI-thread primary-presentation success callback distinct from terminal hidden-view completion, notify consumers when a named-source preview or selection replaces the primary, and identify the source root of an unambiguous primary.
 - Verify that the inspection grid leaves Range2D cell interiors unchanged across zoom levels, aspect ratios, and device pixel ratios.
 - Open organized mesh and point-cloud imports in their original 3D mode while retaining their restored Range and honoring explicit viewer preferences. Log ordinary display fallback at debug level.
 - Export bounded Z previews of retained organized ranges with whole-source Rainbow mapping and native invalid-cell semantics.

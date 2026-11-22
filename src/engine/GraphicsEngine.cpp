@@ -366,7 +366,9 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
             const auto sourceFrame = m_sourceFrames.constFind(sourceId);
             if (sourceFrame != m_sourceFrames.cend() && (*sourceFrame)->hasImage())
             {
+                if (m_currentFrame != *sourceFrame) emit primaryFrameChanging(m_applyingRoute);
                 m_currentFrame = *sourceFrame;
+                m_primarySourceId = sourceId;
                 activateFrameResource(QString::fromStdString(
                     m_currentFrame->images.front().descriptor.id));
                 reconcileDisplayState();
@@ -790,6 +792,9 @@ void GraphicsEngine::loadFileInternal(const QString& filePath, const bool offerR
             resetView();
             if (offerRangeProjection && !m_currentFrame->hasRangeFrame() && canProjectRange())
                 projectionRoot = m_currentFrame;
+            const QPointer<GraphicsEngine> guard(this);
+            emit fileFrameDisplayed(m_currentFrame);
+            if (!guard) return;
         }
         else if (loadSerial == m_fileLoadSerial)
         {
@@ -1220,6 +1225,7 @@ GraphicsSubmitResult GraphicsEngine::setFrame(GraphicsFrame frame, GraphicsSubmi
     presentation.routeToken = std::move(options.routeToken);
     presentation.frameSequence = options.frameSequence;
     presentation.onApplied = std::move(options.onApplied);
+    presentation.onPresented = std::move(options.onPresented);
 
     constexpr auto configured = graphics::presentation::PresentationScheduler::Mode::Configured;
 
@@ -1296,14 +1302,19 @@ GraphicsSubmitResult GraphicsEngine::setFrame(GraphicsFrame frame, GraphicsSubmi
         bool applied = false;
         if (sourceId.empty())
         {
+            m_applyingRoute = item.frame.routeToken ? item.frame.routeToken->state : nullptr;
             applyFrame(std::move(item.frame.payload));
+            m_applyingRoute.reset();
             applied = true;
         }
         else
         {
             const QString id = QString::fromStdString(sourceId);
+            m_applyingRoute = item.frame.routeToken ? item.frame.routeToken->state : nullptr;
             applied = setSourceFrame(id, m_registeredSourceTitles.value(id), item.frame.payload);
+            m_applyingRoute.reset();
         }
+        if (applied && isVisible() && item.frame.onPresented) item.frame.onPresented();
         if (item.frame.onApplied)
         {
             item.frame.onApplied();
@@ -1348,6 +1359,13 @@ std::shared_ptr<const GraphicsFrame> GraphicsEngine::sourceFrameSnapshot(const Q
 {
     Q_ASSERT(QThread::currentThread() == thread());
     return m_sourceFrames.value(sourceId.trimmed());
+}
+
+std::shared_ptr<const GraphicsFrame> GraphicsEngine::displayedSourceFrameSnapshot(const QString& sourceId) const
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    const auto id = sourceId.trimmed();
+    return !id.isEmpty() && id == m_primarySourceId ? m_sourceFrames.value(id) : nullptr;
 }
 
 std::shared_ptr<GraphicsFrame> GraphicsEngine::makeSourceRoot(const QString& sourceId, const GraphicsFrame& frame)
@@ -1501,6 +1519,7 @@ bool GraphicsEngine::setSourceFrame(const QString& sourceId, const QString& sour
     m_sourceFrames.insert(id, acceptedRoot);
     if (m_registeredSourceTitles.size() <= 1 && m_sourceFrames.size() == 1) {
         applyFrame(GraphicsFrame(frame));
+        m_primarySourceId = id;
         return true;
     }
     GraphicsFrame combined;
@@ -1596,7 +1615,9 @@ void GraphicsEngine::applyPreviewSourceRoot(const QString& sourceId, const QStri
     if (m_imageBackend->activeSource() == sourceId.trimmed()
         || (m_currentFrame->images.empty() && m_currentFrame->ranges.empty()))
     {
+        if (m_currentFrame != acceptedRoot) emit primaryFrameChanging(m_applyingRoute);
         m_currentFrame = acceptedRoot;
+        m_primarySourceId = sourceId.trimmed();
         activateFrameResource(QString::fromStdString(frame.images.front().descriptor.id));
         reconcileDisplayState();
     }
@@ -1731,6 +1752,8 @@ void GraphicsEngine::activateFrameResource(const QString& resourceId)
 void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
 {
     const bool valid = frame.isValid();
+    if (valid) emit primaryFrameChanging(m_applyingRoute);
+    if (valid) m_primarySourceId.clear();
     if (valid && !m_livePresentationCommitting) ++m_livePresentationEpoch;
     // The private apply owns the legacy GUI analysis flush. A paired Live
     // commit keeps its own result handling and skips it.
@@ -2088,14 +2111,18 @@ bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
     {
         if (frame.sourceId.empty())
         {
+            m_applyingRoute = frame.routeToken ? frame.routeToken->state : nullptr;
             applyFrame(std::move(frame.payload));
+            m_applyingRoute.reset();
             completionArmed = true;
         }
         else
         {
             const QString sourceId = QString::fromStdString(frame.sourceId);
+            m_applyingRoute = frame.routeToken ? frame.routeToken->state : nullptr;
             completionArmed = setSourceFrame(
                 sourceId, m_registeredSourceTitles.value(sourceId), frame.payload);
+            m_applyingRoute.reset();
             if (!completionArmed) logPresentationDrop(frame, "skipped", "source-frame-rejected");
         }
     }
@@ -2104,6 +2131,7 @@ bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
         logPresentationDrop(frame, "skipped", "invalid-graphics-frame");
     }
 
+    if (completionArmed && frame.onPresented) frame.onPresented();
     if (frame.onApplied)
     {
         frame.onApplied();
@@ -2586,6 +2614,8 @@ void GraphicsEngine::clearData()
 
 void GraphicsEngine::resetScenePayload()
 {
+    emit primaryFrameChanging({});
+    m_primarySourceId.clear();
     ++m_fileLoadSerial;
     cancelRangeProjection();
     cancelDerivedBuild();

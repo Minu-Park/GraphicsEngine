@@ -173,6 +173,8 @@ struct GraphicsPresentationFrame
     std::optional<GraphicsPresentationRouteToken> routeToken;
     std::uint64_t frameSequence = 0;
     std::function<void()> onApplied;
+    /** Runs on the GUI thread only when the primary payload was applied. */
+    std::function<void()> onPresented;
 
     [[nodiscard]] bool isRouteCurrent() const noexcept
     {

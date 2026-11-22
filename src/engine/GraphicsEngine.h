@@ -197,6 +197,8 @@ public:
      * Does not enable hidden-view reception; retained roots preserve source-local resource ids.
      */
     [[nodiscard]] std::shared_ptr<const GraphicsFrame> sourceFrameSnapshot(const QString& sourceId) const;
+    /** Returns the exact source root when it owns the current primary; combined scenes return null. */
+    [[nodiscard]] std::shared_ptr<const GraphicsFrame> displayedSourceFrameSnapshot(const QString& sourceId) const;
     /** Selects a resource by its stable frame-local identifier. */
     bool setActiveFrameResource(const QString& resourceId);
     [[nodiscard]] QString activeFrameResource() const;
@@ -405,6 +407,10 @@ public:
     bool setSourceLayout(GraphicsSourceLayout layout);
 
 signals:
+    /** Reports the immutable root of a file that was successfully displayed. */
+    void fileFrameDisplayed(std::shared_ptr<const GraphicsFrame> frame);
+    /** Reports an imminent primary replacement or clear and its optional producer route. */
+    void primaryFrameChanging(std::shared_ptr<const GraphicsPresentationRouteState> route);
     /** A user chose Load and the decoded file contains explicit 3D geometry without a range. */
     void rangeProjectionRequested();
     /**
@@ -779,6 +785,7 @@ private:
      */
     std::shared_ptr<const GraphicsFrame> m_currentFrame = std::make_shared<const GraphicsFrame>();
     QString m_activeFrameResourceId;
+    QString m_primarySourceId;
     QString m_activeImageResourceId;
     QString m_activeRangeResourceId;
     QString m_activePointCloudResourceId;
@@ -878,6 +885,7 @@ private:
     std::uint64_t m_livePresentationRevision = 0;
     std::uint64_t m_livePresentationSerial = 0;
     bool m_livePresentationCommitting = false;
+    std::shared_ptr<const GraphicsPresentationRouteState> m_applyingRoute;
     /// Nonempty while assembling one named source; retained sources keep their generations.
     QString m_sourceFrameUpdatePrefix;
     QTimer* m_livePresentationResumeTimer = nullptr;

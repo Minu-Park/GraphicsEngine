@@ -185,6 +185,8 @@ struct GraphicsSubmitOptions
     std::optional<GraphicsPresentationRouteToken> routeToken;
     std::uint64_t frameSequence = 0;
     std::function<void()> onApplied;
+    /** Runs on the GUI thread only for an applied primary payload. */
+    std::function<void()> onPresented;
 };
 
 /** Readback of the requested and currently effective ingress configuration. */

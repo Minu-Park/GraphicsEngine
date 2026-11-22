@@ -1257,12 +1257,17 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         GraphicsEngine engine;
+        std::shared_ptr<const GraphicsFrame> imported;
+        connect(&engine, &GraphicsEngine::fileFrameDisplayed, &engine,
+                [&imported](std::shared_ptr<const GraphicsFrame> frame) { imported = std::move(frame); });
         QImage image(2, 1, QImage::Format_RGB888);
         image.fill(Qt::red);
         const QString imagePath = directory.filePath(QStringLiteral("color.PNG"));
         QVERIFY(image.save(imagePath, "PNG"));
         engine.loadFile(imagePath);
         QTRY_COMPARE(engine.currentFrame().images.size(), std::size_t(1));
+        QVERIFY(imported);
+        QCOMPARE(imported->images.front().payload.data()[0], std::uint8_t(255));
         QVERIFY(engine.currentFrame().ranges.empty());
         const auto& pixels = engine.currentFrame().images.front().payload;
         QVERIFY(pixels.pixelFormat == GraphicsImagePixelFormat::RGB24
@@ -2338,6 +2343,7 @@ private slots:
     void setFrameCallFormsCompile();
     void orderedAndLatestAlternateWakes();
     void onAppliedRunsAfterPrimaryApply();
+    void primaryChangesForNamedSourceAndSelection();
     void monitorPacingCanFlushAndResumeWithoutChangingIngress();
     void presentationDiagnosticsRefreshWhileSettingsAreVisible();
     void modeChromeReflectsScalarCapabilityAndClearsStaleChoices();
@@ -4683,9 +4689,14 @@ void GraphicsEngineFrameRoutingTests::hiddenViewAdmitsAndSkips()
 {
     GraphicsEngine engine; // Never shown.
     GraphicsSubmitResult result;
-    std::thread producer([&engine, &result]()
+    bool presented = false;
+    bool terminal = false;
+    std::thread producer([&engine, &result, &presented, &terminal]()
     {
-        result = engine.setFrame(presentationFor(9U).payload);
+        GraphicsSubmitOptions options;
+        options.onPresented = [&presented] { presented = true; };
+        options.onApplied = [&terminal] { terminal = true; };
+        result = engine.setFrame(presentationFor(9U).payload, std::move(options));
     });
     producer.join();
     QVERIFY(result.admitted());
@@ -4694,6 +4705,8 @@ void GraphicsEngineFrameRoutingTests::hiddenViewAdmitsAndSkips()
     QCOMPARE(stats.input, std::uint64_t(1U));
     QCOMPARE(stats.presented, std::uint64_t(0U));
     QCOMPARE(stats.queueDepth, std::uint64_t(0U));
+    QVERIFY(terminal);
+    QVERIFY(!presented);
 }
 
 // WP-G3: every documented call form compiles against the single ingress.
@@ -4777,6 +4790,46 @@ void GraphicsEngineFrameRoutingTests::orderedAndLatestAlternateWakes()
 
 // WP-G0: onApplied runs on the GUI thread after the primary setter has applied
 // and before the Strict producer is released.
+void GraphicsEngineFrameRoutingTests::primaryChangesForNamedSourceAndSelection()
+{
+    GraphicsEngine engine;
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    auto route = std::make_shared<GraphicsPresentationRouteState>();
+    const auto generation = route->advanceGeneration();
+    int changes = 0;
+    QObject::connect(&engine, &GraphicsEngine::primaryFrameChanging, &engine,
+        [&](const std::shared_ptr<const GraphicsPresentationRouteState>& observed) {
+            if (observed != route) { ++changes; (void)route->advanceGeneration(); }
+        });
+    QVERIFY(engine.setSourceFrame("a", "A", frameForMask(1)));
+    QVERIFY(route->currentGeneration() > generation);
+    QVERIFY(engine.setSourceFrame("b", "B", frameForMask(1)));
+    QVERIFY(engine.setActive2DSource("a"));
+    const auto beforeSelection = changes;
+    QVERIFY(engine.setActive2DSource("b"));
+    QVERIFY(changes > beforeSelection);
+    QCOMPARE(engine.displayedSourceFrameSnapshot("b").get(), engine.sourceFrameSnapshot("b").get());
+    QVERIFY(!engine.displayedSourceFrameSnapshot("a"));
+    const auto beforeRaw = changes;
+    const GraphicsPresentationRouteToken stale{route, route->currentGeneration()};
+    QVERIFY(engine.setSourceFrame("b", "B", frameForMask(1)));
+    QVERIFY(changes > beforeRaw);
+    GraphicsSubmitOptions staleOptions;
+    staleOptions.sourceId = "b";
+    staleOptions.routeToken = stale;
+    QVERIFY(!engine.setFrame(frameForMask(1), std::move(staleOptions)).admitted());
+    const auto beforeReplay = changes;
+    GraphicsSubmitOptions options;
+    options.sourceId = "b";
+    options.routeToken = GraphicsPresentationRouteToken{route, route->currentGeneration()};
+    QVERIFY(engine.setFrame(frameForMask(1), std::move(options)).admitted());
+    QCOMPARE(changes, beforeReplay);
+    engine.setFrame(frameForMask(1));
+    QVERIFY(!engine.displayedSourceFrameSnapshot("b"));
+}
+
 void GraphicsEngineFrameRoutingTests::onAppliedRunsAfterPrimaryApply()
 {
     GraphicsEngine engine;
@@ -4789,16 +4842,17 @@ void GraphicsEngineFrameRoutingTests::onAppliedRunsAfterPrimaryApply()
     std::atomic<bool> beforeCompletion{false};
     std::atomic<bool> done{false};
     std::atomic<bool> accepted{false};
-    std::thread producer([&engine, &observed, &guiThread, &beforeCompletion, &done, &accepted]()
+    bool presented = false;
+    std::thread producer([&engine, &observed, &guiThread, &beforeCompletion, &done, &accepted, &presented]()
     {
-        accepted.store(engine.submitPresentation(
-            presentationFor(11U, [&engine, &observed, &guiThread, &beforeCompletion, &done]()
+        auto frame = presentationFor(11U, [&engine, &observed, &guiThread, &beforeCompletion, &done]()
             {
                 observed.push_back(engine.currentFrame().metadata.frameIndex);
                 guiThread.store(QThread::currentThread() == engine.thread());
                 beforeCompletion.store(!done.load());
-            }),
-            GraphicsPresentationPolicy::Strict));
+            });
+        frame.onPresented = [&presented] { presented = true; };
+        accepted.store(engine.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Strict));
         done.store(true);
     });
     auto join = qScopeGuard([&engine, &producer]()
@@ -4810,6 +4864,7 @@ void GraphicsEngineFrameRoutingTests::onAppliedRunsAfterPrimaryApply()
     QTRY_VERIFY_WITH_TIMEOUT(done.load(), 2000);
     producer.join();
     QVERIFY(accepted.load());
+    QVERIFY(presented);
     QCOMPARE(observed, (std::vector<std::uint64_t>{11U}));
     QVERIFY(guiThread.load());
     QVERIFY(beforeCompletion.load());
