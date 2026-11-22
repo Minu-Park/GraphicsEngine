@@ -2175,7 +2175,6 @@ private slots:
 
         GraphicsEngine engine;
         QSignalSpy modes(&engine, &GraphicsEngine::displayModeChanged);
-        QTest::failOnWarning(QRegularExpression("GraphicsEngine selected the first available display mode"));
         engine.loadFile(path);
         QTRY_VERIFY(engine.currentFrame().hasSurfaceMesh());
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
@@ -2189,6 +2188,19 @@ private slots:
         QTRY_VERIFY(engine.currentFrame().hasSurfaceMesh());
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
         QVERIFY(modes.isEmpty());
+    }
+
+    void ignoresFileProvenanceWhenOriginalComponentWasReplaced()
+    {
+        GraphicsFrame output;
+        output.addRange("range", makeRange());
+        output.metadata.loadedFromFile = true;
+        output.metadata.primaryFileComponent = GraphicsFrameComponent::Surface;
+
+        GraphicsEngine engine;
+        engine.setFrame(std::move(output));
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+        QVERIFY(engine.currentFrameView().canDeriveSurface());
     }
 
     void completionDrainDefersReentrantWaiters()
@@ -5267,6 +5279,7 @@ void GraphicsEngineFrameRoutingTests::liveFramesKeepStationaryHoverStatus()
 
 void GraphicsEngineFrameRoutingTests::fallbackUsesFirstAvailableComponent()
 {
+    QTest::failOnWarning(QRegularExpression("GraphicsEngine selected the first available display mode"));
     QImage source(2, 2, QImage::Format_RGB888);
     source.fill(Qt::red);
     GraphicsFrame complete;
