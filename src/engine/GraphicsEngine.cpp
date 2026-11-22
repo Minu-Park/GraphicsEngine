@@ -792,6 +792,7 @@ void GraphicsEngine::loadFileInternal(const QString& filePath, const bool offerR
             resetView();
             if (offerRangeProjection && !m_currentFrame->hasRangeFrame() && canProjectRange())
                 projectionRoot = m_currentFrame;
+            m_fileOriginFrame = m_currentFrame;
             const QPointer<GraphicsEngine> guard(this);
             emit fileFrameDisplayed(m_currentFrame);
             if (!guard) return;
@@ -880,6 +881,7 @@ QFuture<GraphicsRangeProjectionResult> GraphicsEngine::projectRange(
         std::shared_ptr<GraphicsFrame> frame;
     };
     const auto current = m_currentFrame;
+    const bool fileOrigin = m_fileOriginFrame.lock() == current;
     const auto mesh = projectionUsesSurface() ? m_surfaceMeshData : nullptr;
     const auto cloud = !mesh ? m_pointCloudData : nullptr;
     if (!mesh && !cloud) return fail(Error::NoGeometry);
@@ -906,7 +908,7 @@ QFuture<GraphicsRangeProjectionResult> GraphicsEngine::projectRange(
                 return {{Error::Failed}, {}};
             }
         });
-        auto completion = future.then(this, [this, current, resourceId, cancelled](Work work) {
+        auto completion = future.then(this, [this, current, resourceId, cancelled, fileOrigin](Work work) {
             m_rangeProjectionCancellation.reset();
             const QPointer<GraphicsEngine> self(this);
             const auto finish = qScopeGuard([self] { if (self) self->endLongTask(); });
@@ -917,8 +919,13 @@ QFuture<GraphicsRangeProjectionResult> GraphicsEngine::projectRange(
             if (!bytes || presentationConfigState().effective.exceedsFrameCeiling(*bytes))
                 return Result{Error::InvalidGrid};
             applyFrame(std::move(*work.frame));
+            const auto projected = self ? self->m_currentFrame : nullptr;
             if (!self || !self->setActiveFrameResource(work.result.rangeResourceId)) return Result{Error::Failed};
             if (self) self->resetView();
+            if (self && fileOrigin && self->m_currentFrame == projected) {
+                self->m_fileOriginFrame = self->m_currentFrame;
+                emit self->fileFrameDisplayed(self->m_currentFrame);
+            }
             return work.result;
         });
         beginLongTask(tr("Creating 2D Range..."));
@@ -1752,6 +1759,7 @@ void GraphicsEngine::activateFrameResource(const QString& resourceId)
 void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
 {
     const bool valid = frame.isValid();
+    if (valid) m_fileOriginFrame.reset();
     if (valid) emit primaryFrameChanging(m_applyingRoute);
     if (valid) m_primarySourceId.clear();
     if (valid && !m_livePresentationCommitting) ++m_livePresentationEpoch;
@@ -2614,6 +2622,7 @@ void GraphicsEngine::clearData()
 
 void GraphicsEngine::resetScenePayload()
 {
+    m_fileOriginFrame.reset();
     emit primaryFrameChanging({});
     m_primarySourceId.clear();
     ++m_fileLoadSerial;

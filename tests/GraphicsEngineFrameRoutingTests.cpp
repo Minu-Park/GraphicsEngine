@@ -2161,6 +2161,26 @@ private slots:
         QTRY_VERIFY(pending.isFinished());
         QCOMPARE(pending.result().error, GraphicsRangeProjectionError::SourceChanged);
         QVERIFY(!engine.currentFrame().hasRangeFrame());
+
+        int fileFrames = 0;
+        std::shared_ptr<const GraphicsFrame> fileRoot;
+        connect(&engine, &GraphicsEngine::fileFrameDisplayed, &engine,
+                [&](std::shared_ptr<const GraphicsFrame> root) { ++fileFrames; fileRoot = std::move(root); });
+        engine.loadFile(geometry);
+        QTRY_COMPARE(fileFrames, 1);
+        QVERIFY(fileRoot && !fileRoot->hasRangeFrame());
+        const GraphicsFrame unrelated = *fileRoot;
+        auto fileProjection = engine.projectRange(settings);
+        QTRY_VERIFY(fileProjection.isFinished());
+        QCOMPARE(fileProjection.result().error, GraphicsRangeProjectionError::None);
+        QCOMPARE(fileFrames, 2);
+        QVERIFY(fileRoot->hasRangeFrame());
+        QCOMPARE(fileRoot.get(), engine.currentFrameSnapshot().get());
+        engine.setFrame(unrelated);
+        auto otherProjection = engine.projectRange(settings);
+        QTRY_VERIFY(otherProjection.isFinished());
+        QCOMPARE(otherProjection.result().error, GraphicsRangeProjectionError::None);
+        QCOMPARE(fileFrames, 2);
     }
 
     void organizedStlStartsInSurfaceAndRespectsExplicitRangePreference()
