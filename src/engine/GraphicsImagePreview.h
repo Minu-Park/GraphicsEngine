@@ -4,6 +4,8 @@
 #include <QRect>
 #include <QString>
 
+struct RangeFrame;
+
 /** @brief Holds a bounded visual preview and its exact source-pixel crop. */
 struct GraphicsImagePreview {
     QImage image;
@@ -17,4 +19,11 @@ struct GraphicsImagePreview {
  *       is limited to 64 MiB at four bytes per pixel. No automatic contrast or source mutation.
  */
 [[nodiscard]] GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImage& image,
+    const QRect& sourceRect, int maximumDimension = 0);
+
+/** @brief Colors native Z with the whole-source automatic Rainbow range.
+ * @note Uses the same crop bound as image previews. Explicit downscaling
+ * samples the nearest source cell, including its original validity.
+ */
+[[nodiscard]] GraphicsImagePreview makeGraphicsRangePreview(const RangeFrame& range,
     const QRect& sourceRect, int maximumDimension = 0);
