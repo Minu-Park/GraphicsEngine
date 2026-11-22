@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify that the inspection grid leaves Range2D cell interiors unchanged across zoom levels, aspect ratios, and device pixel ratios.
+
 - Keep toolbar rotation aligned with the displayed projection and retain the initial camera distance scale on Reset.
 - Link direct 3D geometry to its exact original XY grid explicitly, keeping separately projected ranges from changing the source view. GFD version 6 stores this relationship; earlier GFD versions are not read.
 - Match the Surface3D and PointCloud3D screen orientation to the corresponding Range or scalar Image for file inputs with a shared grid, preserving world coordinates and picking. Both 3D views now carry one projection, survive Surface/PointCloud switches with the user's camera, and keep mouse orbit and spin following the pointer in a reflected or rotated image; front-face winding is corrected on the Surface actor only.

@@ -278,6 +278,84 @@ private slots:
                 }
     }
 
+    void rangeGridOnlyChangesCellBoundaries_data()
+    {
+        QTest::addColumn<double>("aspect");
+        QTest::addColumn<double>("zoom");
+        QTest::addColumn<int>("rangeMode");
+        for (double aspect : {0.25, 1.0, 4.0})
+            for (double zoom : {36.0, 37.25})
+                for (auto mode : {ScalarRangeMode::FrameAuto, ScalarRangeMode::Fixed, ScalarRangeMode::FirstFrame}) {
+                    const QByteArray name = QString("%1-%2-%3").arg(aspect).arg(zoom).arg(int(mode)).toLatin1();
+                    QTest::newRow(name.constData()) << aspect << zoom << int(mode);
+                }
+    }
+
+    void rangeGridOnlyChangesCellBoundaries()
+    {
+        QFETCH(double, aspect);
+        QFETCH(double, zoom);
+        QFETCH(int, rangeMode);
+        RangeFrame range;
+        range.width = 4; range.height = 3;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.yScale = aspect;
+        range.zValues = {-4, -4, 0, 4, -4, 999, 1, 4, 4, 3, -2, 0};
+        range.validMask = {1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1};
+        RangeImageDisplayOptions options;
+        options.scalarRangeMode = static_cast<ScalarRangeMode>(rangeMode);
+        const double extent = options.scalarRangeMode == ScalarRangeMode::Fixed ? 8 : 4;
+        options.rainbowRanges.height = {-extent, extent};
+        ImageViewBackend backend;
+        backend.resize(720, 520);
+        backend.show();
+        backend.setRangeDisplayOptions(options);
+        backend.setRangeFrame(range, RangeFrameChannel::Range);
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view);
+        backend.widget()->setPixelValueProvider([](const QPoint&) { return QString(); });
+        const auto verifyColors = [&](double scale, bool gridExpected) {
+            backend.widget()->setZoomFactor(scale);
+            bool presented = false;
+            backend.whenPresented([&] { presented = true; });
+            QTRY_VERIFY(presented);
+            QCoreApplication::processEvents();
+            auto* viewport = view->viewport();
+            const auto transform = view->viewportTransform();
+            for (const int dpr : {1, 2}) {
+                QImage rendered(viewport->size() * dpr, QImage::Format_RGB32);
+                rendered.setDevicePixelRatio(dpr);
+                rendered.fill(Qt::white);
+                {
+                    QPainter painter(&rendered);
+                    viewport->render(&painter, QPoint(), QRegion(), QWidget::DrawWindowBackground);
+                }
+                for (int y = 0; y < range.height; ++y)
+                    for (int x = 0; x < range.width; ++x) {
+                        const QPoint pixel = (transform.map(QPointF(x + 0.5, y + 0.5)) * dpr).toPoint();
+                        QVERIFY(rendered.rect().contains(pixel));
+                        const auto actual = rendered.pixelColor(pixel);
+                        const auto index = y * range.width + x;
+                        const auto expected = range.validMask[index] == 0 ? kInvalidDataColor
+                            : sampleRainbow((range.zValues[index] + extent) / (2 * extent));
+                        QVERIFY(std::abs(actual.red() - qRound(expected[0] * 255)) <= 1);
+                        QVERIFY(std::abs(actual.green() - qRound(expected[1] * 255)) <= 1);
+                        QVERIFY(std::abs(actual.blue() - qRound(expected[2] * 255)) <= 1);
+                    }
+                const QPoint seam = (transform.map(QPointF(1.0, 0.5)) * dpr).toPoint();
+                const QPoint center = (transform.map(QPointF(0.5, 0.5)) * dpr).toPoint();
+                const auto cellColor = rendered.pixelColor(center);
+                int changed = 0;
+                for (int dx = -1; dx <= 1; ++dx)
+                    if (rendered.pixelColor(seam + QPoint(dx, 0)) != cellColor) ++changed;
+                QCOMPARE(changed, gridExpected ? 1 : 0);
+            }
+        };
+        verifyColors(6, false);
+        verifyColors(zoom, true);
+    }
+
     void rangePixelLabelsRenderAtMaximumZoom()
     {
         QFETCH(double, aspect);
