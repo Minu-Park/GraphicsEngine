@@ -59,6 +59,7 @@
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QRegularExpression>
 #include <QOpenGLContext>
 #include <QCheckBox>
 #include <QDoubleSpinBox>
@@ -2140,6 +2141,7 @@ private slots:
         QCOMPARE(offered.count(), 0);
         choose(organized);
         QTRY_VERIFY(engine.currentFrame().hasRangeFrame());
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
         QCOMPARE(offered.count(), 0);
         engine.loadFile(geometry);
         QTRY_VERIFY(engine.currentFrame().hasPointCloud() && !engine.currentFrame().hasRangeFrame());
@@ -2154,6 +2156,39 @@ private slots:
         QTRY_VERIFY(pending.isFinished());
         QCOMPARE(pending.result().error, GraphicsRangeProjectionError::SourceChanged);
         QVERIFY(!engine.currentFrame().hasRangeFrame());
+    }
+
+    void organizedStlStartsInSurfaceAndRespectsExplicitRangePreference()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("grid.stl");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const QByteArray stl(
+            "solid grid\nfacet normal 0 0 0\nouter loop\n"
+            "vertex 0 0 1\nvertex 1 0 2\nvertex 0 1 3\nendloop\nendfacet\n"
+            "facet normal 0 0 0\nouter loop\n"
+            "vertex 1 0 2\nvertex 1 1 4\nvertex 0 1 3\nendloop\nendfacet\nendsolid grid\n");
+        QCOMPARE(file.write(stl), stl.size());
+        file.close();
+
+        GraphicsEngine engine;
+        QSignalSpy modes(&engine, &GraphicsEngine::displayModeChanged);
+        QTest::failOnWarning(QRegularExpression("GraphicsEngine selected the first available display mode"));
+        engine.loadFile(path);
+        QTRY_VERIFY(engine.currentFrame().hasSurfaceMesh());
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+        QCOMPARE(modes.size(), 1);
+        QVERIFY(engine.currentFrame().hasRangeFrame());
+        QCOMPARE(engine.currentFrame().firstRange()->payload.zValues[3], 4.0F);
+
+        engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+        modes.clear();
+        engine.loadFile(path);
+        QTRY_VERIFY(engine.currentFrame().hasSurfaceMesh());
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+        QVERIFY(modes.isEmpty());
     }
 
     void completionDrainDefersReentrantWaiters()

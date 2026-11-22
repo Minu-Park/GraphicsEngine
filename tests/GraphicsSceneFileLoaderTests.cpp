@@ -878,6 +878,8 @@ void GraphicsSceneFileLoaderTests::restoresOnlyCompleteOrganizedGeometry()
     QCOMPARE(loaded.frame.hasRangeFrame(), organized);
     QCOMPARE(loaded.frame.hasSurfaceMesh(), suffix != QStringLiteral("xyz"));
     QCOMPARE(loaded.frame.hasPointCloud(), suffix == QStringLiteral("xyz"));
+    QCOMPARE(loaded.frame.metadata.primaryFileComponent,
+             suffix == QStringLiteral("xyz") ? GraphicsFrameComponent::PointCloud : GraphicsFrameComponent::Surface);
     const auto& original = loaded.frame.hasSurfaceMesh() ? loaded.frame.surfaces.front().descriptor
                                                        : loaded.frame.pointClouds.front().descriptor;
     if (!organized) {
@@ -1033,7 +1035,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     QVERIFY(loaded.frame.surfaces.front().initialView.has_value());
     QCOMPARE(loaded.frame.surfaces.front().initialView->distanceScale, 2.5);
     QCOMPARE(loaded.frame.metadata.sourceName, std::string("test-source"));
-    QVERIFY(!loaded.suggestedDisplayMode.has_value());
+    QCOMPARE(loaded.frame.metadata.primaryFileComponent, GraphicsFrameComponent::None);
 }
 
 void GraphicsSceneFileLoaderTests::binaryDeviceEncodingMatchesFileAndOwnsDecodedStorage()
@@ -1409,7 +1411,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations()
 
     const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath);
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
-    QVERIFY(!loaded.suggestedDisplayMode.has_value());
+    QCOMPARE(loaded.frame.metadata.primaryFileComponent, GraphicsFrameComponent::None);
     QCOMPARE(loaded.frame.hasImage(), hasComponent(componentMask, 1));
     QCOMPARE(loaded.frame.hasRangeFrame(), hasComponent(componentMask, 2));
     QCOMPARE(loaded.frame.hasPointCloud(), hasComponent(componentMask, 4));

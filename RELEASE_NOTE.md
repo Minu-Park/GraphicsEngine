@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Verify that the inspection grid leaves Range2D cell interiors unchanged across zoom levels, aspect ratios, and device pixel ratios.
+- Open organized mesh and point-cloud imports in their original 3D mode while retaining their restored Range and honoring explicit viewer preferences. Log ordinary display fallback at debug level.
 
 - Keep toolbar rotation aligned with the displayed projection and retain the initial camera distance scale on Reset.
 - Link direct 3D geometry to its exact original XY grid explicitly, keeping separately projected ranges from changing the source view. GFD version 6 stores this relationship; earlier GFD versions are not read.

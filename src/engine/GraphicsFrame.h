@@ -65,6 +65,8 @@ struct GraphicsFrameMetadata
     std::uint64_t frameIndex = 0;
     // Runtime provenance set by file loaders. The scene codec preserves source metadata independently.
     bool loadedFromFile = false;
+    /** Original component of a single-kind file import, before optional derived resources. */
+    GraphicsFrameComponent primaryFileComponent = GraphicsFrameComponent::None;
 };
 
 /** Stable, sensor-neutral identity and relationship metadata for one frame resource. */

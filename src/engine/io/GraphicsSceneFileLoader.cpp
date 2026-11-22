@@ -82,6 +82,7 @@ GraphicsFrameFileLoadResult loadPointCloud(const QString& path, PointCloudData c
     if (!result.frame.ranges.empty())
         result.frame.pointClouds.back().descriptor.sourceGridResourceId = result.frame.ranges.back().descriptor.id;
     setFrameMetadata(result.frame, path);
+    result.frame.metadata.primaryFileComponent = GraphicsFrameComponent::PointCloud;
     return result;
 }
 
@@ -223,6 +224,7 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath)
     if (!result.frame.ranges.empty())
         result.frame.surfaces.back().descriptor.sourceGridResourceId = result.frame.ranges.back().descriptor.id;
     setFrameMetadata(result.frame, filePath);
+    result.frame.metadata.primaryFileComponent = GraphicsFrameComponent::Surface;
     return result;
 }
 
@@ -386,6 +388,7 @@ GraphicsFrameFileLoadResult buildDepthRaster(const QString& filePath,
     result.kind = GraphicsSceneFileKind::DepthRaster;
     result.frame.addRange("range", std::move(frame), "Range");
     setFrameMetadata(result.frame, filePath);
+    result.frame.metadata.primaryFileComponent = GraphicsFrameComponent::Range;
     return result;
 }
 
@@ -767,6 +770,7 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
         result.frame.addRange("range", std::move(*frame), "Range");
         result.diagnostic = std::move(diagnostic);
         setFrameMetadata(result.frame, filePath);
+        result.frame.metadata.primaryFileComponent = GraphicsFrameComponent::Range;
         return result;
     }
     case Route::Vti:

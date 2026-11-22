@@ -256,7 +256,7 @@ GraphicsFrameFileLoadResult loadTiff(const QString& path)
         if (!TIFFReadDirectory(tiff.get())) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("Could not decode the next TIFF directory."));
     } while(true);
     result.frame.metadata.cohortId = group;
-    result.suggestedDisplayMode=GraphicsDisplayMode::Image2D;
+    result.frame.metadata.primaryFileComponent = GraphicsFrameComponent::Image;
     return result;
 }
 #endif
@@ -292,6 +292,7 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(const QString& fi
     GraphicsFrameFileLoadResult result; result.kind=GraphicsSceneFileKind::GraphicsFrameFile;
     result.frame.addImage("image",std::move(native),"Image");
     result.frame.metadata = GraphicsFileIO::metadataForPath(filePath);
+    result.frame.metadata.primaryFileComponent = GraphicsFrameComponent::Image;
     return result;
 }
 

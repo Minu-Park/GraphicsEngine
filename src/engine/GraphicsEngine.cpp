@@ -787,11 +787,6 @@ void GraphicsEngine::loadFileInternal(const QString& filePath, const bool offerR
             && result.frameResult.succeeded())
         {
             applyFrame(std::move(result.frameResult.frame));
-            if (result.frameResult.suggestedDisplayMode.has_value()
-                && sceneSupportsDisplayMode(*result.frameResult.suggestedDisplayMode))
-            {
-                setDisplayModeInternal(*result.frameResult.suggestedDisplayMode, false);
-            }
             resetView();
             if (offerRangeProjection && !m_currentFrame->hasRangeFrame() && canProjectRange())
                 projectionRoot = m_currentFrame;
@@ -3454,6 +3449,36 @@ void GraphicsEngine::applyDisplayModeFallback()
         return;
     }
 
+    // Single-kind file imports can carry extra display resources derived from the original.
+    // Only honor that provenance while the original component is still present.
+    if (m_currentFrame && m_currentFrame->metadata.loadedFromFile)
+    {
+        const auto prefer = [this](GraphicsDisplayMode mode, bool hasOriginal) {
+            if (!hasOriginal || !sceneSupportsDisplayMode(mode)) return false;
+            commitDisplayMode(mode);
+            return true;
+        };
+        bool selected = false;
+        switch (m_currentFrame->metadata.primaryFileComponent)
+        {
+        case GraphicsFrameComponent::Image:
+            selected = prefer(GraphicsDisplayMode::Image2D, !m_currentFrame->images.empty());
+            break;
+        case GraphicsFrameComponent::Range:
+            selected = prefer(GraphicsDisplayMode::Range2D, !m_currentFrame->ranges.empty());
+            break;
+        case GraphicsFrameComponent::PointCloud:
+            selected = prefer(GraphicsDisplayMode::PointCloud3D, !m_currentFrame->pointClouds.empty());
+            break;
+        case GraphicsFrameComponent::Surface:
+            selected = prefer(GraphicsDisplayMode::Surface3D, !m_currentFrame->surfaces.empty());
+            break;
+        default:
+            break;
+        }
+        if (selected) return;
+    }
+
     if (sceneSupportsDisplayMode(m_displayMode))
     {
         return;
@@ -3470,7 +3495,7 @@ void GraphicsEngine::applyDisplayModeFallback()
         if (sceneSupportsDisplayMode(candidate))
         {
             commitDisplayMode(candidate);
-            qWarning() << "GraphicsEngine selected the first available display mode after the current mode became unavailable."
+            qDebug() << "GraphicsEngine selected the first available display mode after the current mode became unavailable."
                        << "previous=" << static_cast<int>(previousMode)
                        << "selected=" << static_cast<int>(candidate);
             return;

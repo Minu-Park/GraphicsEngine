@@ -47,7 +47,6 @@ struct DepthRasterImportOptions
 struct GraphicsFrameFileLoadResult
 {
     GraphicsFrame frame;
-    std::optional<GraphicsDisplayMode> suggestedDisplayMode;
     GraphicsSceneFileKind kind = GraphicsSceneFileKind::Unknown;
     GraphicsSceneFileError error = GraphicsSceneFileError::None;
     QString diagnostic;
