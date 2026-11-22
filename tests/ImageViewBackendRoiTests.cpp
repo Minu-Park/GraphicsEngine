@@ -301,7 +301,7 @@ private slots:
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.yScale = aspect;
-        range.zValues = {-4, -4, 0, 4, -4, 999, 1, 4, 4, 3, -2, 0};
+        range.zValues = {-4, -4, 0, 4, -4, 999, 1, 4, -4, 3, -2, 0};
         range.validMask = {1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1};
         RangeImageDisplayOptions options;
         options.scalarRangeMode = static_cast<ScalarRangeMode>(rangeMode);
@@ -324,6 +324,10 @@ private slots:
             auto* viewport = view->viewport();
             const auto transform = view->viewportTransform();
             for (const int dpr : {1, 2}) {
+                const auto devicePixelAt = [&](QPointF source) {
+                    const QPointF device = transform.map(source) * dpr;
+                    return QPoint(int(std::floor(device.x())), int(std::floor(device.y())));
+                };
                 QImage rendered(viewport->size() * dpr, QImage::Format_RGB32);
                 rendered.setDevicePixelRatio(dpr);
                 rendered.fill(Qt::white);
@@ -333,7 +337,7 @@ private slots:
                 }
                 for (int y = 0; y < range.height; ++y)
                     for (int x = 0; x < range.width; ++x) {
-                        const QPoint pixel = (transform.map(QPointF(x + 0.5, y + 0.5)) * dpr).toPoint();
+                        const QPoint pixel = devicePixelAt(QPointF(x + 0.5, y + 0.5));
                         QVERIFY(rendered.rect().contains(pixel));
                         const auto actual = rendered.pixelColor(pixel);
                         const auto index = y * range.width + x;
@@ -343,13 +347,16 @@ private slots:
                         QVERIFY(std::abs(actual.green() - qRound(expected[1] * 255)) <= 1);
                         QVERIFY(std::abs(actual.blue() - qRound(expected[2] * 255)) <= 1);
                     }
-                const QPoint seam = (transform.map(QPointF(1.0, 0.5)) * dpr).toPoint();
-                const QPoint center = (transform.map(QPointF(0.5, 0.5)) * dpr).toPoint();
-                const auto cellColor = rendered.pixelColor(center);
-                int changed = 0;
-                for (int dx = -1; dx <= 1; ++dx)
-                    if (rendered.pixelColor(seam + QPoint(dx, 0)) != cellColor) ++changed;
-                QCOMPARE(changed, gridExpected ? 1 : 0);
+                const auto cellColor = rendered.pixelColor(devicePixelAt(QPointF(0.5, 0.5)));
+                const auto changedPixelsAcross = [&](QPointF boundary, QPoint step) {
+                    const QPoint seam = devicePixelAt(boundary);
+                    int changed = 0;
+                    for (int offset = -1; offset <= 1; ++offset)
+                        if (rendered.pixelColor(seam + step * offset) != cellColor) ++changed;
+                    return changed;
+                };
+                QCOMPARE(changedPixelsAcross(QPointF(1.0, 0.5), QPoint(1, 0)), gridExpected ? 1 : 0);
+                QCOMPARE(changedPixelsAcross(QPointF(0.5, 1.0), QPoint(0, 1)), gridExpected ? 1 : 0);
             }
         };
         verifyColors(6, false);
