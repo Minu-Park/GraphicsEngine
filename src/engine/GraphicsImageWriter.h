@@ -78,21 +78,35 @@ namespace GraphicsImageWriterDetail
 }
 
 /**
- * @brief Copies @p source into a GraphicsImage, or returns an invalid image.
+ * @brief Copies @p source into a GraphicsImage and optionally reports the first failed rule.
  *
  * The destination holds @c source.size bytes for Copy, SwapByteOrder, and
  * ShiftMono16, and `width * height` Mono8 bytes for NarrowMono16To8. An empty
  * result from @p storage drops the frame; without @p storage the writer
  * allocates ordinary memory. Inputs that the operation cannot represent,
  * including a stride below the format's minimum row, return an invalid image.
+ * When supplied, @p failure receives None on success. Exceptions from
+ * allocation or the storage callback propagate to the caller.
  */
-[[nodiscard]] inline GraphicsImage writeGraphicsImage(
+[[nodiscard]] inline GraphicsImage writeGraphicsImageWithFailure(
     const GraphicsImageWriterSource& source,
-    const GraphicsImageStorage& storage = {})
+    const GraphicsImageStorage& storage,
+    GraphicsImageFailure* failure)
 {
-    if (source.data == nullptr || source.size == 0U || source.width <= 0 || source.height <= 0)
+    const auto reject = [failure](const GraphicsImageFailure reason) {
+        if (failure)
+        {
+            *failure = reason;
+        }
+        return GraphicsImage{};
+    };
+    if (source.data == nullptr || source.size == 0U)
     {
-        return {};
+        return reject(GraphicsImageFailure::MissingBytes);
+    }
+    if (source.width <= 0 || source.height <= 0)
+    {
+        return reject(GraphicsImageFailure::InvalidDimensions);
     }
 
     const GraphicsImagePixelFormat outputFormat =
@@ -103,14 +117,14 @@ namespace GraphicsImageWriterDetail
         graphicsImagePixelFormatInfo(source.pixelFormat);
     if (formatInfo.packedBitsPerPixel() == 0)
     {
-        return {};
+        return reject(GraphicsImageFailure::UnsupportedFormat);
     }
 
     const std::size_t minimumRowBytes =
         GraphicsImageValidation::minimumRowBytes(outputFormat, source.width);
     if (minimumRowBytes == 0U)
     {
-        return {};
+        return reject(GraphicsImageFailure::ExtentOverflow);
     }
 
     const std::size_t width = static_cast<std::size_t>(source.width);
@@ -124,7 +138,7 @@ namespace GraphicsImageWriterDetail
     {
         if (source.pixelFormat != GraphicsImagePixelFormat::Mono16)
         {
-            return {};
+            return reject(GraphicsImageFailure::UnsupportedConversion);
         }
         narrowing = true;
         destinationStride = minimumRowBytes;
@@ -133,14 +147,17 @@ namespace GraphicsImageWriterDetail
             : width * 2U;
         if (sourceStride < width * 2U)
         {
-            return {};
+            return reject(GraphicsImageFailure::StrideBelowMinimum);
         }
         std::size_t sourceRows = 0U;
         if (!GraphicsImageWriterDetail::multiplyFits(sourceStride, height, sourceRows)
-            || source.size > sourceRows
             || !GraphicsImageWriterDetail::multiplyFits(destinationStride, height, destinationSize))
         {
-            return {};
+            return reject(GraphicsImageFailure::ExtentOverflow);
+        }
+        if (source.size > sourceRows)
+        {
+            return reject(GraphicsImageFailure::ExcessBytes);
         }
     }
     else
@@ -149,35 +166,41 @@ namespace GraphicsImageWriterDetail
             && formatInfo.componentBits != 16U
             && formatInfo.componentBits != 32U)
         {
-            return {};
+            return reject(GraphicsImageFailure::UnsupportedConversion);
         }
         if (source.operation == GraphicsImageWriterOperation::ShiftMono16
             && (source.pixelFormat != GraphicsImagePixelFormat::Mono16
                 || source.declaredMonoSourceBits == 0U
                 || source.declaredMonoSourceBits >= 16U))
         {
-            return {};
+            return reject(GraphicsImageFailure::UnsupportedConversion);
         }
         destinationStride = source.stride > 0
             ? static_cast<std::size_t>(source.stride)
             : minimumRowBytes;
-        if (destinationStride < minimumRowBytes
-            || destinationStride > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+        if (destinationStride < minimumRowBytes)
         {
-            return {};
+            return reject(GraphicsImageFailure::StrideBelowMinimum);
+        }
+        if (destinationStride > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+        {
+            return reject(GraphicsImageFailure::InvalidStride);
         }
         std::size_t destinationRows = 0U;
-        if (!GraphicsImageWriterDetail::multiplyFits(destinationStride, height, destinationRows)
-            || source.size < destinationRows)
+        if (!GraphicsImageWriterDetail::multiplyFits(destinationStride, height, destinationRows))
         {
-            return {};
+            return reject(GraphicsImageFailure::ExtentOverflow);
+        }
+        if (source.size < destinationRows)
+        {
+            return reject(GraphicsImageFailure::TruncatedBytes);
         }
         destinationSize = source.size;
     }
 
     if (destinationStride > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
     {
-        return {};
+        return reject(GraphicsImageFailure::InvalidStride);
     }
 
     std::shared_ptr<std::uint8_t> destination = storage
@@ -187,7 +210,7 @@ namespace GraphicsImageWriterDetail
             std::default_delete<std::uint8_t[]>());
     if (!destination)
     {
-        return {};
+        return reject(GraphicsImageFailure::StorageRefused);
     }
 
     switch (source.operation)
@@ -283,5 +306,23 @@ namespace GraphicsImageWriterDetail
     image.pixelFormat = outputFormat;
     image.bitAlignment = source.bitAlignment;
     image.frameSequence = source.frameSequence;
-    return image.isValid() ? image : GraphicsImage{};
+    const auto layoutFailure = GraphicsImageValidation::layoutFailure(
+        image.pixelFormat, image.width, image.height, image.stride, image.size);
+    if (layoutFailure != GraphicsImageFailure::None)
+    {
+        return reject(layoutFailure);
+    }
+    if (failure)
+    {
+        *failure = GraphicsImageFailure::None;
+    }
+    return image;
+}
+
+/** @brief Copies @p source, returning an invalid image if a writer rule fails. */
+[[nodiscard]] inline GraphicsImage writeGraphicsImage(
+    const GraphicsImageWriterSource& source,
+    const GraphicsImageStorage& storage = {})
+{
+    return writeGraphicsImageWithFailure(source, storage, nullptr);
 }

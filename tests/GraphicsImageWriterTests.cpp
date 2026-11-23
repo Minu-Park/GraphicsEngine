@@ -486,6 +486,53 @@ private slots:
         source.operation = GraphicsImageWriterOperation::NarrowMono16To8;
         QVERIFY(!writeGraphicsImage(source).isValid());
     }
+
+    void reportsTheFailedMono16Rule()
+    {
+        constexpr int width = 4;
+        constexpr int height = 2;
+        constexpr int minimumStride = width * 2;
+        const auto bytes = makeBytes(minimumStride * height);
+        const auto valid = baseSource(bytes.data(), bytes.size(), width, height,
+            minimumStride, GraphicsImagePixelFormat::Mono16);
+        int storageRequests = 0;
+        const GraphicsImageStorage refuseStorage = [&](std::size_t) {
+            ++storageRequests;
+            return std::shared_ptr<std::uint8_t>{};
+        };
+        const auto check = [&](const GraphicsImageWriterSource& source,
+                               GraphicsImageFailure expected) {
+            GraphicsImageFailure failure = GraphicsImageFailure::None;
+            QVERIFY(!writeGraphicsImageWithFailure(source, refuseStorage, &failure).isValid());
+            QCOMPARE(failure, expected);
+            QCOMPARE(GraphicsImageValidation::layoutFailure(
+                source.pixelFormat, source.width, source.height, source.stride, source.size),
+                expected == GraphicsImageFailure::StorageRefused
+                    ? GraphicsImageFailure::None : expected);
+        };
+
+        auto source = valid;
+        source.width = 0;
+        check(source, GraphicsImageFailure::InvalidDimensions);
+        source = valid;
+        --source.stride;
+        check(source, GraphicsImageFailure::StrideBelowMinimum);
+        source = valid;
+        --source.size;
+        check(source, GraphicsImageFailure::TruncatedBytes);
+        QCOMPARE(storageRequests, 0);
+
+        check(valid, GraphicsImageFailure::StorageRefused);
+        QCOMPARE(storageRequests, 1);
+
+        GraphicsImageFailure failure = GraphicsImageFailure::StorageRefused;
+        const auto image = writeGraphicsImageWithFailure(valid, {}, &failure);
+        QVERIFY(image.isValid());
+        QCOMPARE(failure, GraphicsImageFailure::None);
+        QCOMPARE(image.stride, minimumStride);
+        QCOMPARE(image.size, bytes.size());
+        QVERIFY(std::memcmp(image.data(), bytes.data(), bytes.size()) == 0);
+    }
 };
 
 QTEST_APPLESS_MAIN(GraphicsImageWriterTests)

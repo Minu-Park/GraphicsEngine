@@ -294,6 +294,23 @@ static_assert(isIndexedByFormat(), "table entries must follow the enum order");
         : GraphicsImagePixelFormatTable::kFormats[0];
 }
 
+/** @brief First failed rule when validating or writing a native image. */
+enum class GraphicsImageFailure
+{
+    None,
+    MissingBytes,
+    InvalidDimensions,
+    UnsupportedFormat,
+    InvalidStride,
+    StrideBelowMinimum,
+    ExtentOverflow,
+    TruncatedBytes,
+    OddWidth,
+    UnsupportedConversion,
+    ExcessBytes,
+    StorageRefused
+};
+
 namespace GraphicsImageValidation
 {
 /**
@@ -339,34 +356,46 @@ namespace GraphicsImageValidation
     return (rowBits + 7U) / 8U;
 }
 
-[[nodiscard]] constexpr bool hasValidLayout(
+/** @brief Reports the failed layout rule in validation order. */
+[[nodiscard]] constexpr GraphicsImageFailure layoutFailure(
     const GraphicsImagePixelFormat format,
     const int width,
     const int height,
     const int stride,
     const std::size_t size) noexcept
 {
-    if (format == GraphicsImagePixelFormat::Unknown
-        || width <= 0
-        || height <= 0
-        || stride <= 0
-        || size == 0U)
+    if (format == GraphicsImagePixelFormat::Unknown)
     {
-        return false;
+        return GraphicsImageFailure::UnsupportedFormat;
+    }
+    if (width <= 0 || height <= 0)
+    {
+        return GraphicsImageFailure::InvalidDimensions;
+    }
+    if (stride <= 0)
+    {
+        return GraphicsImageFailure::InvalidStride;
+    }
+    if (size == 0U)
+    {
+        return GraphicsImageFailure::MissingBytes;
     }
 
     // JPEG stores one compressed byte stream, not `height` addressable rows.
     if (format == GraphicsImagePixelFormat::Jpeg)
     {
-        return true;
+        return GraphicsImageFailure::None;
     }
 
     const auto strideValue = static_cast<std::size_t>(stride);
     const auto heightValue = static_cast<std::size_t>(height);
-    if (heightValue > (std::numeric_limits<std::size_t>::max)() / strideValue
-        || size < strideValue * heightValue)
+    if (heightValue > (std::numeric_limits<std::size_t>::max)() / strideValue)
     {
-        return false;
+        return GraphicsImageFailure::ExtentOverflow;
+    }
+    if (size < strideValue * heightValue)
+    {
+        return GraphicsImageFailure::TruncatedBytes;
     }
 
     // Raw is intentionally non-displayable, but its advertised rows must still
@@ -374,16 +403,33 @@ namespace GraphicsImageValidation
     // out-of-bounds contract.
     if (format == GraphicsImagePixelFormat::Raw)
     {
-        return true;
+        return GraphicsImageFailure::None;
     }
 
     if (requiresEvenWidth(format) && (width & 1) != 0)
     {
-        return false;
+        return GraphicsImageFailure::OddWidth;
     }
 
     const std::size_t rowBytes = minimumRowBytes(format, width);
-    return rowBytes != 0U && strideValue >= rowBytes;
+    if (rowBytes == 0U)
+    {
+        return packedBitsPerPixel(format) == 0
+            ? GraphicsImageFailure::UnsupportedFormat
+            : GraphicsImageFailure::ExtentOverflow;
+    }
+    return strideValue >= rowBytes
+        ? GraphicsImageFailure::None : GraphicsImageFailure::StrideBelowMinimum;
+}
+
+[[nodiscard]] constexpr bool hasValidLayout(
+    const GraphicsImagePixelFormat format,
+    const int width,
+    const int height,
+    const int stride,
+    const std::size_t size) noexcept
+{
+    return layoutFailure(format, width, height, stride, size) == GraphicsImageFailure::None;
 }
 }
 

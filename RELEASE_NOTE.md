@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Expose the native image rule that rejected a layout or write, including insufficient stride or bytes and destination storage refusal.
 - Preserve file-origin notification for a successful local range projection of the same displayed file scene.
 - Report successfully displayed file imports to consumers with their immutable decoded frame root, provide a GUI-thread primary-presentation success callback distinct from terminal hidden-view completion, notify consumers when a named-source preview or selection replaces the primary, and identify the source root of an unambiguous primary.
 - Verify that the inspection grid leaves Range2D cell interiors unchanged across zoom levels, aspect ratios, and device pixel ratios.
