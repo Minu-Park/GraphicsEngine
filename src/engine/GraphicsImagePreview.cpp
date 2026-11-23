@@ -1,6 +1,11 @@
 #include "engine/GraphicsImagePreview.h"
 #include "engine/backends/NativeImageConversion.h"
 #include "engine/range/RangeFrameImageConverter.h"
+#include "graphics/data/GraphicsRenderOptions.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
 
 namespace {
 bool validPreviewExtent(const QRect& rect, int width, int height, int maximumDimension) {
@@ -56,6 +61,90 @@ GraphicsImagePreview makeGraphicsRangePreview(const RangeFrame& source, const QR
     }
     RangeFrameImageConverter converter;
     result.image = converter.convert(source, RangeFrameChannel::Range, {}, rect, size);
-    if (result.image.isNull()) result.error = "The owning range converter could not produce a preview.";
+    if (result.image.isNull()) { result.error = "The owning range converter could not produce a preview."; return result; }
+    for (int channel = 0; channel < 3; ++channel) result.invalidColor[channel] = qRound(kInvalidDataColor[channel] * 255.0);
+    // The converter maps physical Z in millimeters unless the unit is unspecified (unitless).
+    result.zUnit = source.lengthUnit == GraphicsLengthUnit::Unspecified ? GraphicsLengthUnit::Unspecified : GraphicsLengthUnit::Millimeter;
+    bool anyValid = false;
+    for (std::size_t index = 0; index < source.zValues.size() && !anyValid; ++index) anyValid = source.rangeSampleIsValid(index);
+    if (anyValid) {
+        const auto resolved = converter.resolvedOptions();
+        const auto& displayed = resolved.rainbowRanges.at(rainbowRangeKeyFor(resolved.scalarSource));
+        result.zMin = displayed.minimum;
+        result.zMax = displayed.maximum;
+    }
     return result;
+}
+
+namespace {
+using GeometryRangeBuilder::Plane;
+
+int planeAxis(Plane plane, int slot) {
+    static constexpr int axes[3][2] = {{0, 1}, {0, 2}, {1, 2}};
+    return axes[static_cast<int>(plane)][slot];
+}
+
+template <typename Geometry>
+GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const GraphicsGeometryPreviewOptions& options,
+    const std::atomic_bool* cancelled) {
+    GraphicsGeometryPreview result;
+    auto& projection = result.projection;
+    auto& error = result.preview.error;
+    projection.plane = options.plane;
+    projection.side = options.side;
+    projection.unit = geometry.coordinateUnit;
+    if (options.maximumDimension < 0 || options.maximumDimension > 2048) {
+        error = "Invalid preview dimension."; return result;
+    }
+    if (!geometry.isValid()) { error = "The geometry is empty or inconsistent."; return result; }
+    const auto bounds = GeometryRangeBuilder::projectionBounds(geometry.xyz);
+    if (!bounds) { error = "The geometry has non-finite coordinates."; return result; }
+    projection.low = bounds->low;
+    projection.high = bounds->high;
+    double spacing = 0.0;
+    if (options.spacing) {
+        spacing = *options.spacing;
+        if (!std::isfinite(spacing) || spacing <= 0.0) { error = "Spacing must be a positive finite number."; return result; }
+    } else {
+        const double longest = std::max(bounds->high[planeAxis(options.plane, 0)] - bounds->low[planeAxis(options.plane, 0)],
+            bounds->high[planeAxis(options.plane, 1)] - bounds->low[planeAxis(options.plane, 1)]);
+        spacing = longest > 0.0 ? longest / (GraphicsGeometryPreviewOptions::automaticMaximumCells - 1) : 1.0;
+        // Rounding can add one cell; the smallest upward steps keep the last cell on the geometry edge.
+        const auto cells = [&](const double pitch) {
+            return std::max(std::ceil((bounds->high[planeAxis(options.plane, 0)] - bounds->low[planeAxis(options.plane, 0)]) / pitch),
+                std::ceil((bounds->high[planeAxis(options.plane, 1)] - bounds->low[planeAxis(options.plane, 1)]) / pitch)) + 1.0;
+        };
+        for (int step = 0; step < 64 && cells(spacing) > GraphicsGeometryPreviewOptions::automaticMaximumCells; ++step)
+            spacing = std::nextafter(spacing, std::numeric_limits<double>::infinity());
+    }
+    projection.spacing = spacing;
+    GeometryRangeBuilder::ProjectionOptions projectionOptions;
+    projectionOptions.plane = options.plane;
+    projectionOptions.side = options.side;
+    projectionOptions.spacing = spacing;
+    const auto estimate = GeometryRangeBuilder::estimateProjection(*bounds, projectionOptions);
+    if (!estimate.fitsLimit()) {
+        error = QStringLiteral("The projection would exceed the %1 sample limit at this spacing; use a larger spacing.")
+            .arg(GeometryRangeBuilder::ProjectionOptions::maximumSamples);
+        return result;
+    }
+    auto range = GeometryRangeBuilder::project(geometry, projectionOptions, cancelled);
+    if (cancelled && cancelled->load(std::memory_order_relaxed)) { error = "The projection was cancelled."; return result; }
+    if (!range) { error = "No projected cell is covered by the geometry (degenerate or empty projection)."; return result; }
+    projection.width = range->width;
+    projection.height = range->height;
+    for (std::size_t index = 0; index < range->zValues.size(); ++index) projection.validCells += range->rangeSampleIsValid(index) ? 1U : 0U;
+    result.preview = makeGraphicsRangePreview(*range, QRect(0, 0, range->width, range->height), options.maximumDimension);
+    return result;
+}
+}
+
+GraphicsGeometryPreview makeGraphicsGeometryPreview(const SurfaceMeshData& mesh,
+    const GraphicsGeometryPreviewOptions& options, const std::atomic_bool* cancelled) {
+    return previewGeometry(mesh, options, cancelled);
+}
+
+GraphicsGeometryPreview makeGraphicsGeometryPreview(const PointCloudData& cloud,
+    const GraphicsGeometryPreviewOptions& options, const std::atomic_bool* cancelled) {
+    return previewGeometry(cloud, options, cancelled);
 }

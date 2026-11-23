@@ -550,6 +550,27 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     )
     graphicsengine_set_test_runtime(GraphicsEngineImageFileWriterTests)
 
+    qt_add_executable(GraphicsEngineGeometryPreviewTests
+        tests/GraphicsGeometryPreviewTests.cpp
+    )
+    target_include_directories(GraphicsEngineGeometryPreviewTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineGeometryPreviewTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+            VTK::CommonCore
+            VTK::CommonDataModel
+    )
+    add_test(
+        NAME GraphicsEngineGeometryPreviewTests
+        COMMAND GraphicsEngineGeometryPreviewTests
+    )
+    graphicsengine_set_test_runtime(GraphicsEngineGeometryPreviewTests)
+
     qt_add_executable(GraphicsEngineFrameRoutingTests
         tests/GraphicsEngineFrameRoutingTests.cpp
     )
