@@ -132,7 +132,6 @@ namespace GraphicsImageWriterDetail
     std::size_t sourceStride = 0U;
     std::size_t destinationStride = 0U;
     std::size_t destinationSize = 0U;
-    bool narrowing = false;
 
     if (source.operation == GraphicsImageWriterOperation::NarrowMono16To8)
     {
@@ -140,7 +139,6 @@ namespace GraphicsImageWriterDetail
         {
             return reject(GraphicsImageFailure::UnsupportedConversion);
         }
-        narrowing = true;
         destinationStride = minimumRowBytes;
         sourceStride = source.stride > 0
             ? static_cast<std::size_t>(source.stride)
@@ -201,6 +199,12 @@ namespace GraphicsImageWriterDetail
     if (destinationStride > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
     {
         return reject(GraphicsImageFailure::InvalidStride);
+    }
+    const auto layoutFailure = GraphicsImageValidation::layoutFailure(outputFormat, source.width,
+        source.height, static_cast<int>(destinationStride), destinationSize);
+    if (layoutFailure != GraphicsImageFailure::None)
+    {
+        return reject(layoutFailure);
     }
 
     std::shared_ptr<std::uint8_t> destination = storage
@@ -296,7 +300,7 @@ namespace GraphicsImageWriterDetail
 
     GraphicsImage image;
     image.storage = std::move(destination);
-    image.size = narrowing ? destinationSize : source.size;
+    image.size = destinationSize;
     image.width = source.width;
     image.height = source.height;
     image.stride = static_cast<int>(destinationStride);
@@ -306,12 +310,6 @@ namespace GraphicsImageWriterDetail
     image.pixelFormat = outputFormat;
     image.bitAlignment = source.bitAlignment;
     image.frameSequence = source.frameSequence;
-    const auto layoutFailure = GraphicsImageValidation::layoutFailure(
-        image.pixelFormat, image.width, image.height, image.stride, image.size);
-    if (layoutFailure != GraphicsImageFailure::None)
-    {
-        return reject(layoutFailure);
-    }
     if (failure)
     {
         *failure = GraphicsImageFailure::None;

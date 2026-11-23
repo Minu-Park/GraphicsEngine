@@ -487,6 +487,22 @@ private slots:
         QVERIFY(!writeGraphicsImage(source).isValid());
     }
 
+    void invalidLayoutDoesNotRequestDestination()
+    {
+        const auto bytes = makeBytes(6U);
+        const auto source = baseSource(bytes.data(), bytes.size(), 3, 1, 6,
+            GraphicsImagePixelFormat::YCbCr422_8);
+        int requests = 0;
+        const GraphicsImageStorage refuseStorage = [&](std::size_t) {
+            ++requests;
+            return std::shared_ptr<std::uint8_t>{};
+        };
+        GraphicsImageFailure failure = GraphicsImageFailure::None;
+        QVERIFY(!writeGraphicsImageWithFailure(source, refuseStorage, &failure).isValid());
+        QCOMPARE(failure, GraphicsImageFailure::OddWidth);
+        QCOMPARE(requests, 0);
+    }
+
     void reportsTheFailedMono16Rule()
     {
         constexpr int width = 4;
