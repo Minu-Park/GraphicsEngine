@@ -263,7 +263,7 @@ public:
     [[nodiscard]] GraphicsRangeFrameWriterFailure failure() const noexcept { return _failure; }
     /** Samples per present channel. */
     [[nodiscard]] std::size_t sampleCount() const noexcept { return _count; }
-    /** Calculated destination block bytes, including padding, even when storage was refused. */
+    /** Calculated destination bytes, including encoded array headers and padding, even on refusal. */
     [[nodiscard]] std::size_t blockBytes() const noexcept { return _bytes; }
 
     [[nodiscard]] float* zData() noexcept { return typed<float>(_z, isValid()); }
