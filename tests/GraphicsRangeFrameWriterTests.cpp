@@ -219,6 +219,8 @@ void GraphicsRangeFrameWriterTests::refusedStorageDropsTheFrame()
     GraphicsRangeFrameWriter refused(layout,
         [](std::size_t) { return std::shared_ptr<std::uint8_t>(); });
     QVERIFY(!refused.isValid());
+    QCOMPARE(refused.failure(), GraphicsRangeFrameWriterFailure::StorageRefused);
+    QCOMPARE(refused.blockBytes(), 4U * sizeof(float));
     QVERIFY(refused.zData() == nullptr);
     const RangeFrame frame = refused.takeFrame();
     QVERIFY(!frame.isValid());
@@ -229,6 +231,27 @@ void GraphicsRangeFrameWriterTests::refusedStorageDropsTheFrame()
     invalid.height = 2;
     GraphicsRangeFrameWriter empty(invalid);
     QVERIFY(!empty.isValid());
+    QCOMPARE(empty.failure(), GraphicsRangeFrameWriterFailure::InvalidDimensions);
+
+    invalid.width = (std::numeric_limits<int>::max)();
+    auto requests = 0;
+    GraphicsRangeFrameWriter tooLarge(invalid, [&](std::size_t) {
+        ++requests;
+        return std::shared_ptr<std::uint8_t>();
+    });
+    QCOMPARE(tooLarge.failure(), GraphicsRangeFrameWriterFailure::SizeLimitExceeded);
+    QCOMPARE(requests, 0);
+
+    alignas(float) std::uint8_t unaligned[4U * sizeof(float) + 1U]{};
+    GraphicsRangeFrameWriter misaligned(layout, [&](std::size_t) {
+        return std::shared_ptr<std::uint8_t>(unaligned + 1, [](std::uint8_t*) {});
+    });
+    QCOMPARE(misaligned.failure(), GraphicsRangeFrameWriterFailure::MisalignedStorage);
+    QVERIFY(misaligned.zData() == nullptr);
+
+    GraphicsRangeFrameWriter valid(layout);
+    QCOMPARE(valid.failure(), GraphicsRangeFrameWriterFailure::None);
+    QVERIFY(valid.zData() != nullptr);
 }
 
 void GraphicsRangeFrameWriterTests::rawImportsNormalizeByteOrder()

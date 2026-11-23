@@ -154,13 +154,23 @@ struct GraphicsRangeFrameWriterDetail
     }
 };
 
+/** @brief First failed range writer rule. */
+enum class GraphicsRangeFrameWriterFailure : std::uint8_t
+{
+    None,
+    InvalidDimensions,
+    SizeLimitExceeded,
+    StorageRefused,
+    MisalignedStorage
+};
+
 /**
  * @brief Writes one RangeFrame's samples into provided or ordinary storage.
  *
  * Construct with the shape and channel selection, fill the spans, then call
  * takeFrame(). The writer holds the destination block alive through the
- * returned frame's borrowed sample buffers. An invalid writer (unsupported
- * shape, overflowing sizes, or refused storage) returns an invalid frame.
+ * returned frame's borrowed sample buffers. An invalid writer returns an
+ * invalid frame, and failure() identifies the rejected rule.
  */
 class GraphicsRangeFrameWriter final
 {
@@ -180,12 +190,14 @@ public:
         using Detail = GraphicsRangeFrameWriterDetail;
         if (height > (std::numeric_limits<std::size_t>::max)() / width)
         {
+            _failure = GraphicsRangeFrameWriterFailure::SizeLimitExceeded;
             return;
         }
         _count = width * height;
         if (_count > static_cast<std::size_t>((std::numeric_limits<int>::max)())
             || !Detail::fits(0U, _count, 3U))
         {
+            _failure = GraphicsRangeFrameWriterFailure::SizeLimitExceeded;
             return;
         }
         const std::size_t rgbCount = _count * 3U;
@@ -221,6 +233,7 @@ public:
             layout.channels.rgb ? rgbCount : 0U, _rgb);
         if (!sizesFit || end == 0U)
         {
+            _failure = GraphicsRangeFrameWriterFailure::SizeLimitExceeded;
             return;
         }
         _bytes = end;
@@ -232,47 +245,51 @@ public:
                 std::default_delete<std::uint8_t[]>());
         if (!block)
         {
+            _failure = GraphicsRangeFrameWriterFailure::StorageRefused;
             return;
         }
         if (reinterpret_cast<std::uintptr_t>(block.get()) % alignof(float) != 0U)
         {
+            _failure = GraphicsRangeFrameWriterFailure::MisalignedStorage;
             return;
         }
         _owner = std::shared_ptr<const void>(std::move(block));
         _block = static_cast<std::uint8_t*>(const_cast<void*>(_owner.get()));
-        _valid = true;
+        _failure = GraphicsRangeFrameWriterFailure::None;
     }
 
-    [[nodiscard]] bool isValid() const noexcept { return _valid; }
+    [[nodiscard]] bool isValid() const noexcept { return _failure == GraphicsRangeFrameWriterFailure::None; }
+    /** @brief Reports the layout or destination rule that prevented construction. */
+    [[nodiscard]] GraphicsRangeFrameWriterFailure failure() const noexcept { return _failure; }
     /** Samples per present channel. */
     [[nodiscard]] std::size_t sampleCount() const noexcept { return _count; }
-    /** Bytes acquired for this frame, including encoded array headers and padding. */
+    /** Calculated destination block bytes, including padding, even when storage was refused. */
     [[nodiscard]] std::size_t blockBytes() const noexcept { return _bytes; }
 
-    [[nodiscard]] float* zData() noexcept { return typed<float>(_z, _valid); }
-    [[nodiscard]] float* xData() noexcept { return typed<float>(_x, _valid); }
-    [[nodiscard]] float* yData() noexcept { return typed<float>(_y, _valid); }
-    [[nodiscard]] std::uint8_t* validMaskData() noexcept { return typed<std::uint8_t>(_validMask, _valid); }
+    [[nodiscard]] float* zData() noexcept { return typed<float>(_z, isValid()); }
+    [[nodiscard]] float* xData() noexcept { return typed<float>(_x, isValid()); }
+    [[nodiscard]] float* yData() noexcept { return typed<float>(_y, isValid()); }
+    [[nodiscard]] std::uint8_t* validMaskData() noexcept { return typed<std::uint8_t>(_validMask, isValid()); }
     [[nodiscard]] std::uint8_t* intensityValidMaskData() noexcept
     {
-        return typed<std::uint8_t>(_intensityValidMask, _valid);
+        return typed<std::uint8_t>(_intensityValidMask, isValid());
     }
     [[nodiscard]] std::uint8_t* confidenceValidMaskData() noexcept
     {
-        return typed<std::uint8_t>(_confidenceValidMask, _valid);
+        return typed<std::uint8_t>(_confidenceValidMask, isValid());
     }
-    [[nodiscard]] float* intensityData() noexcept { return typed<float>(_intensity, _valid); }
-    [[nodiscard]] float* confidenceData() noexcept { return typed<float>(_confidence, _valid); }
-    [[nodiscard]] std::uint16_t* rangeRawData() noexcept { return typed<std::uint16_t>(_rangeRaw, _valid); }
+    [[nodiscard]] float* intensityData() noexcept { return typed<float>(_intensity, isValid()); }
+    [[nodiscard]] float* confidenceData() noexcept { return typed<float>(_confidence, isValid()); }
+    [[nodiscard]] std::uint16_t* rangeRawData() noexcept { return typed<std::uint16_t>(_rangeRaw, isValid()); }
     [[nodiscard]] std::uint16_t* intensityRawData() noexcept
     {
-        return typed<std::uint16_t>(_intensityRaw, _valid);
+        return typed<std::uint16_t>(_intensityRaw, isValid());
     }
     [[nodiscard]] std::uint16_t* confidenceRawData() noexcept
     {
-        return typed<std::uint16_t>(_confidenceRaw, _valid);
+        return typed<std::uint16_t>(_confidenceRaw, isValid());
     }
-    [[nodiscard]] std::uint8_t* rgbData() noexcept { return typed<std::uint8_t>(_rgb, _valid); }
+    [[nodiscard]] std::uint8_t* rgbData() noexcept { return typed<std::uint8_t>(_rgb, isValid()); }
 
     /**
      * @brief Copies raw 16-bit samples into the range channel.
@@ -315,7 +332,7 @@ public:
         RangeFrame frame;
         frame.width = _layout.width;
         frame.height = _layout.height;
-        if (!_valid)
+        if (!isValid())
         {
             return frame;
         }
@@ -366,7 +383,7 @@ private:
         const void* source,
         const GraphicsSampleByteOrder sourceOrder) noexcept
     {
-        if (!_valid || span.count == 0U || source == nullptr)
+        if (!isValid() || span.count == 0U || source == nullptr)
         {
             return false;
         }
@@ -394,5 +411,5 @@ private:
     std::uint8_t* _block = nullptr;
     std::size_t _count = 0U;
     std::size_t _bytes = 0U;
-    bool _valid = false;
+    GraphicsRangeFrameWriterFailure _failure = GraphicsRangeFrameWriterFailure::InvalidDimensions;
 };
