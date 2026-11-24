@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Retain a separate verbose report for each QtTest suite in the CTest build tree.
+- Add the stateless `GraphicsEngine::calculateSnapshotAnalysis()`, which calculates one analysis of a caller-captured native source and returns a result or a diagnostic without retaining, publishing or presenting anything; `requestAnalysis()` and `recalculateAnalysis()` share its validation and calculation path.
 - Expose why range storage construction failed, including invalid dimensions, size limits, a refused destination and misalignment.
 - Expose the native image rule that rejected a layout or write, including insufficient stride or bytes and destination storage refusal.
 - Preserve file-origin notification for a successful local range projection of the same displayed file scene.

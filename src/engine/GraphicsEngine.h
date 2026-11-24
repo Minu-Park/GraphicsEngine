@@ -350,6 +350,12 @@ public:
      * @note Range results use the captured native length unit, independent of view settings.
      */
     AnalysisResultPtr requestAnalysis(AnalysisRequest request, MeasurementSnapshot snapshot, bool present = false);
+    /** @brief Calculates one analysis of a caller-captured native source without any engine, viewer or result-store state.
+     * @note Stateless and read-only: nothing is retained, published or presented. The same validation, unsupported-reason,
+     * source-identity, normalization and terminal-error path as requestAnalysis(); Range sources use their captured native
+     * length unit. Failures are returned as a non-ready result carrying a diagnostic, never thrown.
+     */
+    [[nodiscard]] static AnalysisResult calculateSnapshotAnalysis(AnalysisRequest request, MeasurementSnapshot snapshot);
     /** @brief Copies immutable retained-result handles in publication order on the GUI thread. */
     [[nodiscard]] QVector<AnalysisResultPtr> analysisResults() const;
     /** @brief Finds an exact retained result without consulting panel visibility. */
@@ -674,6 +680,8 @@ private:
     /** @brief Shares normalization, numeric calculation and terminal errors for captured sources. */
     [[nodiscard]] AnalysisResult calculateCapturedAnalysis(AnalysisRequest request, std::optional<MeasurementSnapshot> snapshot,
                                                           std::optional<GraphicsLengthDisplayUnit> lengthUnit = {});
+    [[nodiscard]] static AnalysisResult calculateSnapshotAnalysis(AnalysisRequest request, MeasurementSnapshot snapshot,
+                                                                 GraphicsLengthDisplayUnit lengthUnit);
     void updateLineProfileFromAnalysis(PlotViewWidget* source, QLine line);
     [[nodiscard]] AnalysisSourceResolver analysisSourceResolver() const;
     /**

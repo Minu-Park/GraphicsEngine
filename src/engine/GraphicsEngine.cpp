@@ -4779,6 +4779,19 @@ AnalysisResult GraphicsEngine::calculateCapturedAnalysis(AnalysisRequest request
                                                        std::optional<GraphicsLengthDisplayUnit> lengthUnit)
 {
     Q_ASSERT(snapshot.has_value());
+    return calculateSnapshotAnalysis(std::move(request), std::move(*snapshot),
+        lengthUnit.value_or(m_displayOptions.lengthDisplayUnit));
+}
+
+AnalysisResult GraphicsEngine::calculateSnapshotAnalysis(AnalysisRequest request, MeasurementSnapshot captured)
+{
+    return calculateSnapshotAnalysis(std::move(request), std::move(captured), GraphicsLengthDisplayUnit::Automatic);
+}
+
+AnalysisResult GraphicsEngine::calculateSnapshotAnalysis(AnalysisRequest request, MeasurementSnapshot captured,
+                                                       const GraphicsLengthDisplayUnit lengthUnit)
+{
+    std::optional<MeasurementSnapshot> snapshot{std::move(captured)};
     const auto& source = *snapshot;
     const auto reason = AnalysisCalculator::unsupportedReason(request);
     if (!reason.isEmpty()) return AnalysisResultFactory::error(request, snapshot, AnalysisErrorCode::InvalidRequest, reason);
@@ -4790,7 +4803,7 @@ AnalysisResult GraphicsEngine::calculateCapturedAnalysis(AnalysisRequest request
     {
         QElapsedTimer diagnosticTiming;
         if (graphicsDiagnosticLog().isDebugEnabled()) diagnosticTiming.start();
-        AnalysisDataset analysisData = calculateAnalysisDataset(*snapshot, request, lengthUnit);
+        AnalysisDataset analysisData = calculateSnapshotAnalysisDataset(*snapshot, request, lengthUnit, false);
         if (diagnosticTiming.isValid()) logGraphicsDiagnostic("analysis_calculation", {
             {"mode", static_cast<int>(request.mode)}, {"sourceId", snapshot->sourceId},
             {"generation", QString::number(snapshot->generation)}, {"elapsedUs", diagnosticTiming.nsecsElapsed() / 1000.0}});

@@ -834,6 +834,22 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     graphicsengine_add_qtest(GraphicsEngineAnalysisResultTests)
     graphicsengine_set_test_runtime(GraphicsEngineAnalysisResultTests)
 
+    qt_add_executable(GraphicsEngineSnapshotAnalysisTests
+        tests/SnapshotAnalysisTests.cpp
+    )
+    target_include_directories(GraphicsEngineSnapshotAnalysisTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(
+        GraphicsEngineSnapshotAnalysisTests
+        PRIVATE
+            GraphicsEngine::GraphicsEngine
+            Qt6::Test
+    )
+    graphicsengine_add_qtest(GraphicsEngineSnapshotAnalysisTests)
+    graphicsengine_set_test_runtime(GraphicsEngineSnapshotAnalysisTests)
+
     qt_add_executable(GraphicsEngineAnalysisComparisonTests
         tests/AnalysisComparisonTests.cpp
     )
