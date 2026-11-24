@@ -69,10 +69,24 @@ struct GraphicsGeometryProjection {
     quint64 validCells = 0;
 };
 
+/** @brief Why a geometry preview failed; `None` when it succeeded. */
+enum class GraphicsGeometryPreviewError {
+    None,
+    InvalidArgument, ///< Spacing or preview dimension out of range.
+    EmptyGeometry,   ///< No points or triangles, or inconsistent arrays.
+    NonFinite,       ///< A coordinate is not finite.
+    SampleLimit,     ///< The projection at this spacing would exceed the sample limit; a larger spacing fits.
+    Cancelled,       ///< The caller's cancellation flag was set.
+    NoCoverage,      ///< No projected cell is covered (degenerate or empty projection).
+    Conversion,      ///< The owning range converter produced no image.
+};
+
 /** @brief PNG-ready preview plus the projection it came from. */
 struct GraphicsGeometryPreview {
     GraphicsImagePreview preview;
     GraphicsGeometryProjection projection;
+    /** Failure kind for callers that map it to their own codes; `preview.error` holds the text. */
+    GraphicsGeometryPreviewError failure = GraphicsGeometryPreviewError::None;
 };
 
 /** @brief Projects retained geometry orthographically and renders it as a Rainbow height map.

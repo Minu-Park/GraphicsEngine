@@ -94,17 +94,21 @@ GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const Graphics
     projection.side = options.side;
     projection.unit = geometry.coordinateUnit;
     if (options.maximumDimension < 0 || options.maximumDimension > 2048) {
-        error = "Invalid preview dimension."; return result;
+        result.failure = GraphicsGeometryPreviewError::InvalidArgument; error = "Invalid preview dimension."; return result;
     }
-    if (!geometry.isValid()) { error = "The geometry is empty or inconsistent."; return result; }
+    if (!geometry.isValid()) {
+        result.failure = GraphicsGeometryPreviewError::EmptyGeometry; error = "The geometry is empty or inconsistent."; return result;
+    }
     const auto bounds = GeometryRangeBuilder::projectionBounds(geometry.xyz);
-    if (!bounds) { error = "The geometry has non-finite coordinates."; return result; }
+    if (!bounds) { result.failure = GraphicsGeometryPreviewError::NonFinite; error = "The geometry has non-finite coordinates."; return result; }
     projection.low = bounds->low;
     projection.high = bounds->high;
     double spacing = 0.0;
     if (options.spacing) {
         spacing = *options.spacing;
-        if (!std::isfinite(spacing) || spacing <= 0.0) { error = "Spacing must be a positive finite number."; return result; }
+        if (!std::isfinite(spacing) || spacing <= 0.0) {
+            result.failure = GraphicsGeometryPreviewError::InvalidArgument; error = "Spacing must be a positive finite number."; return result;
+        }
     } else {
         const double longest = std::max(bounds->high[planeAxis(options.plane, 0)] - bounds->low[planeAxis(options.plane, 0)],
             bounds->high[planeAxis(options.plane, 1)] - bounds->low[planeAxis(options.plane, 1)]);
@@ -124,17 +128,24 @@ GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const Graphics
     projectionOptions.spacing = spacing;
     const auto estimate = GeometryRangeBuilder::estimateProjection(*bounds, projectionOptions);
     if (!estimate.fitsLimit()) {
+        result.failure = GraphicsGeometryPreviewError::SampleLimit;
         error = QStringLiteral("The projection would exceed the %1 sample limit at this spacing; use a larger spacing.")
             .arg(GeometryRangeBuilder::ProjectionOptions::maximumSamples);
         return result;
     }
     auto range = GeometryRangeBuilder::project(geometry, projectionOptions, cancelled);
-    if (cancelled && cancelled->load(std::memory_order_relaxed)) { error = "The projection was cancelled."; return result; }
-    if (!range) { error = "No projected cell is covered by the geometry (degenerate or empty projection)."; return result; }
+    if (cancelled && cancelled->load(std::memory_order_relaxed)) {
+        result.failure = GraphicsGeometryPreviewError::Cancelled; error = "The projection was cancelled."; return result;
+    }
+    if (!range) {
+        result.failure = GraphicsGeometryPreviewError::NoCoverage;
+        error = "No projected cell is covered by the geometry (degenerate or empty projection)."; return result;
+    }
     projection.width = range->width;
     projection.height = range->height;
     for (std::size_t index = 0; index < range->zValues.size(); ++index) projection.validCells += range->rangeSampleIsValid(index) ? 1U : 0U;
     result.preview = makeGraphicsRangePreview(*range, QRect(0, 0, range->width, range->height), options.maximumDimension);
+    if (result.preview.image.isNull()) result.failure = GraphicsGeometryPreviewError::Conversion;
     return result;
 }
 }

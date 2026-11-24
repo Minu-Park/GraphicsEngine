@@ -9,7 +9,7 @@
 - Verify that the inspection grid leaves Range2D cell interiors unchanged across zoom levels, aspect ratios, and device pixel ratios.
 - Open organized mesh and point-cloud imports in their original 3D mode while retaining their restored Range and honoring explicit viewer preferences. Log ordinary display fallback at debug level.
 - Export bounded Z previews of retained organized ranges with whole-source Rainbow mapping and native invalid-cell semantics.
-- Report the whole-source Rainbow Z range, its unit and the invalid-cell colour with range previews, and add `makeGraphicsGeometryPreview()` to render retained meshes and point clouds as orthographic height maps. An absent spacing keeps the longest projected side within 1024 cells, projection keeps the 2,000,000-sample limit with an explicit refusal, and the input is only read.
+- Report the whole-source Rainbow Z range, its unit and the invalid-cell colour with range previews, and add `makeGraphicsGeometryPreview()` to render retained meshes and point clouds as orthographic height maps. An absent spacing keeps the longest projected side within 1024 cells, projection keeps the 2,000,000-sample limit with an explicit refusal, and the input is only read. Failures carry a `GraphicsGeometryPreviewError` kind, so callers map them without matching message text.
 
 - Keep toolbar rotation aligned with the displayed projection and retain the initial camera distance scale on Reset.
 - Link direct 3D geometry to its exact original XY grid explicitly, keeping separately projected ranges from changing the source view. GFD version 6 stores this relationship; earlier GFD versions are not read.

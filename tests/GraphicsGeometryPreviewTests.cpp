@@ -7,6 +7,7 @@
 
 namespace
 {
+constexpr double Pi = 3.14159265358979323846; // M_PI is not standard C++ (MSVC needs _USE_MATH_DEFINES).
 using GeometryRangeBuilder::Plane;
 using GeometryRangeBuilder::Side;
 
@@ -28,7 +29,7 @@ PointCloudData sphereCloud()
     for (int lat = 0; lat <= 18; ++lat)
         for (int lon = 0; lon < 36; ++lon)
         {
-            const double theta = lat * M_PI / 18.0, phi = lon * M_PI / 18.0;
+            const double theta = lat * Pi / 18.0, phi = lon * Pi / 18.0;
             xyz.insert(xyz.end(), {float(5 * std::sin(theta) * std::cos(phi)),
                 float(5 * std::sin(theta) * std::sin(phi)), float(5 * std::cos(theta))});
         }
@@ -71,7 +72,7 @@ private slots:
         QCOMPARE(result.preview.image.size(), QSize(256, 256));
         QCOMPARE(result.projection.width, 1024);
         options.maximumDimension = 4096;
-        QVERIFY(makeGraphicsGeometryPreview(tiltedQuad(), options).preview.error.contains("dimension"));
+        QVERIFY(makeGraphicsGeometryPreview(tiltedQuad(), options).failure == GraphicsGeometryPreviewError::InvalidArgument);
     }
 
     void pointCloudKeepsEmptyCellsInvalid()
@@ -106,28 +107,28 @@ private slots:
 
     void rejectsEmptyDegenerateAndOversizedGeometry()
     {
-        QVERIFY(makeGraphicsGeometryPreview(PointCloudData{}, {}).preview.error.contains("empty"));
-        QVERIFY(makeGraphicsGeometryPreview(SurfaceMeshData{}, {}).preview.error.contains("empty"));
+        QVERIFY(makeGraphicsGeometryPreview(PointCloudData{}, {}).failure == GraphicsGeometryPreviewError::EmptyGeometry);
+        QVERIFY(makeGraphicsGeometryPreview(SurfaceMeshData{}, {}).failure == GraphicsGeometryPreviewError::EmptyGeometry);
 
         SurfaceMeshData degenerate;
         degenerate.xyz = {1, 1, 1, 1, 1, 1, 1, 1, 1};
         degenerate.triangles = {0, 1, 2};
-        QVERIFY(makeGraphicsGeometryPreview(degenerate, {}).preview.error.contains("No projected cell"));
+        QVERIFY(makeGraphicsGeometryPreview(degenerate, {}).failure == GraphicsGeometryPreviewError::NoCoverage);
 
         PointCloudData nonFinite;
         nonFinite.xyz = {0, 0, 0, std::numeric_limits<float>::quiet_NaN(), 0, 0};
-        QVERIFY(makeGraphicsGeometryPreview(nonFinite, {}).preview.error.contains("non-finite"));
+        QVERIFY(makeGraphicsGeometryPreview(nonFinite, {}).failure == GraphicsGeometryPreviewError::NonFinite);
 
         GraphicsGeometryPreviewOptions options;
         options.spacing = 1e-4;
-        QVERIFY(makeGraphicsGeometryPreview(tiltedQuad(), options).preview.error.contains("sample limit"));
+        QVERIFY(makeGraphicsGeometryPreview(tiltedQuad(), options).failure == GraphicsGeometryPreviewError::SampleLimit);
         options.spacing = -1.0;
-        QVERIFY(makeGraphicsGeometryPreview(tiltedQuad(), options).preview.error.contains("Spacing"));
+        QVERIFY(makeGraphicsGeometryPreview(tiltedQuad(), options).failure == GraphicsGeometryPreviewError::InvalidArgument);
         options.spacing = 0.0;
-        QVERIFY(makeGraphicsGeometryPreview(sphereCloud(), options).preview.error.contains("Spacing"));
+        QVERIFY(makeGraphicsGeometryPreview(sphereCloud(), options).failure == GraphicsGeometryPreviewError::InvalidArgument);
 
         const std::atomic_bool cancelled{true};
-        QVERIFY(makeGraphicsGeometryPreview(tiltedQuad(), {}, &cancelled).preview.error.contains("cancelled"));
+        QVERIFY(makeGraphicsGeometryPreview(tiltedQuad(), {}, &cancelled).failure == GraphicsGeometryPreviewError::Cancelled);
     }
 
     void singlePointUsesUnitSpacing()
