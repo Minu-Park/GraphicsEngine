@@ -476,6 +476,13 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         )
     endfunction()
 
+    function(graphicsengine_add_qtest name)
+        set(report_dir "${CMAKE_BINARY_DIR}/Testing/QtTest")
+        file(MAKE_DIRECTORY "${report_dir}")
+        add_test(NAME "${name}" COMMAND "${name}"
+            -v1 -o "${report_dir}/${name}.txt,txt" -o -,txt)
+    endfunction()
+
     qt_add_executable(GraphicsEngineImageValidationTests
         tests/GraphicsImageValidationTests.cpp
     )
@@ -484,10 +491,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     target_link_libraries(GraphicsEngineImageValidationTests PRIVATE Qt6::Test)
-    add_test(
-        NAME GraphicsEngineImageValidationTests
-        COMMAND GraphicsEngineImageValidationTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineImageValidationTests)
 
     qt_add_executable(GraphicsEngineImageWriterTests
         tests/GraphicsImageWriterTests.cpp
@@ -497,10 +501,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     target_link_libraries(GraphicsEngineImageWriterTests PRIVATE Qt6::Test)
-    add_test(
-        NAME GraphicsEngineImageWriterTests
-        COMMAND GraphicsEngineImageWriterTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineImageWriterTests)
 
     qt_add_executable(GraphicsEngineRangeFrameWriterTests
         tests/GraphicsRangeFrameWriterTests.cpp
@@ -510,10 +511,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     target_link_libraries(GraphicsEngineRangeFrameWriterTests PRIVATE GraphicsEngine::GraphicsEngine Qt6::Test)
-    add_test(
-        NAME GraphicsEngineRangeFrameWriterTests
-        COMMAND GraphicsEngineRangeFrameWriterTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineRangeFrameWriterTests)
 
     qt_add_executable(GraphicsEngineImageQtAdapterTests
         tests/GraphicsImageQtAdapterTests.cpp
@@ -524,8 +522,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(GraphicsEngineImageQtAdapterTests
         PRIVATE GraphicsEngine::GraphicsEngine Qt6::Test
     )
-    add_test(NAME GraphicsEngineImageQtAdapterTests
-        COMMAND GraphicsEngineImageQtAdapterTests)
+    graphicsengine_add_qtest(GraphicsEngineImageQtAdapterTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageValidationTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageWriterTests)
     graphicsengine_set_test_runtime(GraphicsEngineRangeFrameWriterTests)
@@ -544,10 +541,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngine::GraphicsEngine
             Qt6::Test
     )
-    add_test(
-        NAME GraphicsEngineImageFileWriterTests
-        COMMAND GraphicsEngineImageFileWriterTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineImageFileWriterTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageFileWriterTests)
 
     qt_add_executable(GraphicsEngineGeometryPreviewTests
@@ -565,10 +559,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             VTK::CommonCore
             VTK::CommonDataModel
     )
-    add_test(
-        NAME GraphicsEngineGeometryPreviewTests
-        COMMAND GraphicsEngineGeometryPreviewTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineGeometryPreviewTests)
     graphicsengine_set_test_runtime(GraphicsEngineGeometryPreviewTests)
 
     qt_add_executable(GraphicsEngineFrameRoutingTests
@@ -589,10 +580,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             VTK::CommonDataModel
             VTK::GUISupportQt
     )
-    add_test(
-        NAME GraphicsEngineFrameRoutingTests
-        COMMAND GraphicsEngineFrameRoutingTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineFrameRoutingTests)
     graphicsengine_set_test_runtime(GraphicsEngineFrameRoutingTests)
 
     qt_add_executable(GraphicsEnginePresentationSchedulerTests
@@ -609,10 +597,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngine::GraphicsEngine
             Qt6::Test
     )
-    add_test(
-        NAME GraphicsEnginePresentationSchedulerTests
-        COMMAND GraphicsEnginePresentationSchedulerTests
-    )
+    graphicsengine_add_qtest(GraphicsEnginePresentationSchedulerTests)
     graphicsengine_set_test_runtime(GraphicsEnginePresentationSchedulerTests)
 
     qt_add_executable(GraphicsEngineSceneFileLoaderTests
@@ -631,10 +616,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             VTK::CommonDataModel
             VTK::IOXML
     )
-    add_test(
-        NAME GraphicsEngineSceneFileLoaderTests
-        COMMAND GraphicsEngineSceneFileLoaderTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineSceneFileLoaderTests)
     graphicsengine_set_test_runtime(GraphicsEngineSceneFileLoaderTests)
 
     qt_add_executable(GraphicsEngineSaveFormatPlanTests
@@ -650,10 +632,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngine::GraphicsEngine
             Qt6::Test
     )
-    add_test(
-        NAME GraphicsEngineSaveFormatPlanTests
-        COMMAND GraphicsEngineSaveFormatPlanTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineSaveFormatPlanTests)
     graphicsengine_set_test_runtime(GraphicsEngineSaveFormatPlanTests)
 
     qt_add_executable(GraphicsEngineSaveCoordinatorTests
@@ -669,10 +648,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngine::GraphicsEngine
             Qt6::Test
     )
-    add_test(
-        NAME GraphicsEngineSaveCoordinatorTests
-        COMMAND GraphicsEngineSaveCoordinatorTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineSaveCoordinatorTests)
     graphicsengine_set_test_runtime(GraphicsEngineSaveCoordinatorTests)
 
     qt_add_executable(GraphicsEngineImageViewBackendRoiTests
@@ -690,10 +666,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngine::GraphicsEngine
             Qt6::Test
     )
-    add_test(
-        NAME GraphicsEngineImageViewBackendRoiTests
-        COMMAND GraphicsEngineImageViewBackendRoiTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineImageViewBackendRoiTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageViewBackendRoiTests)
 
     qt_add_executable(GraphicsEngineRenderOptionsTests
@@ -709,10 +682,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngine::GraphicsEngine
             Qt6::Test
     )
-    add_test(
-        NAME GraphicsEngineRenderOptionsTests
-        COMMAND GraphicsEngineRenderOptionsTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineRenderOptionsTests)
     graphicsengine_set_test_runtime(GraphicsEngineRenderOptionsTests)
     qt_add_executable(GraphicsEngineHistogramBinPlannerTests
         tests/HistogramBinPlannerTests.cpp
@@ -727,10 +697,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngine::GraphicsEngine
             Qt6::Test
     )
-    add_test(
-        NAME GraphicsEngineHistogramBinPlannerTests
-        COMMAND GraphicsEngineHistogramBinPlannerTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineHistogramBinPlannerTests)
     graphicsengine_set_test_runtime(GraphicsEngineHistogramBinPlannerTests)
 
     qt_add_executable(GraphicsEngineSettingsPanelTests
@@ -746,10 +713,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngine::GraphicsEngine
             Qt6::Test
     )
-    add_test(
-        NAME GraphicsEngineSettingsPanelTests
-        COMMAND GraphicsEngineSettingsPanelTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineSettingsPanelTests)
     graphicsengine_set_test_runtime(GraphicsEngineSettingsPanelTests)
 
     qt_add_executable(GraphicsEngineChromeStatusTests
@@ -765,10 +729,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngine::GraphicsEngine
             Qt6::Test
     )
-    add_test(
-        NAME GraphicsEngineChromeStatusTests
-        COMMAND GraphicsEngineChromeStatusTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineChromeStatusTests)
     graphicsengine_set_test_runtime(GraphicsEngineChromeStatusTests)
 
     qt_add_executable(GraphicsEnginePlotViewWidgetTests
@@ -784,10 +745,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngine::GraphicsEngine
             Qt6::Test
     )
-    add_test(
-        NAME GraphicsEnginePlotViewWidgetTests
-        COMMAND GraphicsEnginePlotViewWidgetTests
-    )
+    graphicsengine_add_qtest(GraphicsEnginePlotViewWidgetTests)
     graphicsengine_set_test_runtime(GraphicsEnginePlotViewWidgetTests)
 
     qt_add_executable(GraphicsEngineVtkViewWidgetTests
@@ -807,10 +765,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             VTK::GUISupportQt
             VTK::InteractionStyle
     )
-    add_test(
-        NAME GraphicsEngineVtkViewWidgetTests
-        COMMAND GraphicsEngineVtkViewWidgetTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineVtkViewWidgetTests)
     graphicsengine_set_test_runtime(GraphicsEngineVtkViewWidgetTests)
 
     qt_add_executable(GraphicsEngineSurfaceRenderPathTests
@@ -833,10 +788,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             VTK::RenderingCore
             VTK::RenderingOpenGL2
     )
-    add_test(
-        NAME GraphicsEngineSurfaceRenderPathTests
-        COMMAND GraphicsEngineSurfaceRenderPathTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineSurfaceRenderPathTests)
     graphicsengine_set_test_runtime(GraphicsEngineSurfaceRenderPathTests)
 
     qt_add_executable(GraphicsEngineAnalysisIdentityTests
@@ -847,10 +799,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     target_link_libraries(GraphicsEngineAnalysisIdentityTests PRIVATE Qt6::Test Qt6::Gui)
-    add_test(
-        NAME GraphicsEngineAnalysisIdentityTests
-        COMMAND GraphicsEngineAnalysisIdentityTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineAnalysisIdentityTests)
     graphicsengine_set_test_runtime(GraphicsEngineAnalysisIdentityTests)
 
     qt_add_executable(GraphicsEngineAnalysisPanelManagerTests
@@ -866,10 +815,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngine::GraphicsEngine
             Qt6::Test
     )
-    add_test(
-        NAME GraphicsEngineAnalysisPanelManagerTests
-        COMMAND GraphicsEngineAnalysisPanelManagerTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineAnalysisPanelManagerTests)
     graphicsengine_set_test_runtime(GraphicsEngineAnalysisPanelManagerTests)
 
     qt_add_executable(GraphicsEngineAnalysisResultTests
@@ -885,10 +831,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngine::AnalysisCore
             Qt6::Test
     )
-    add_test(
-        NAME GraphicsEngineAnalysisResultTests
-        COMMAND GraphicsEngineAnalysisResultTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineAnalysisResultTests)
     graphicsengine_set_test_runtime(GraphicsEngineAnalysisResultTests)
 
     qt_add_executable(GraphicsEngineAnalysisComparisonTests
@@ -900,10 +843,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngine::AnalysisCore
             Qt6::Test
     )
-    add_test(
-        NAME GraphicsEngineAnalysisComparisonTests
-        COMMAND GraphicsEngineAnalysisComparisonTests
-    )
+    graphicsengine_add_qtest(GraphicsEngineAnalysisComparisonTests)
     graphicsengine_set_test_runtime(GraphicsEngineAnalysisComparisonTests)
 
     # Manual live-frame window. Not registered with ctest.
