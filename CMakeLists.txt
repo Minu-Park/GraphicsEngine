@@ -660,6 +660,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
+    target_compile_definitions(GraphicsEngineRangeFrameWriterTests PRIVATE GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/writer-frames.gfd")
     target_link_libraries(GraphicsEngineRangeFrameWriterTests PRIVATE GraphicsEngine::GraphicsEngine Qt6::Test)
     graphicsengine_add_qtest(GraphicsEngineRangeFrameWriterTests)
 
