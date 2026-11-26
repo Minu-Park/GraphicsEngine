@@ -196,6 +196,18 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_compile_features(GraphicsEngineFrameBuilderContractTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineFrameBuilderContractTests
         COMMAND GraphicsEngineFrameBuilderContractTests)
+    add_executable(GraphicsEngineBackendTests
+        tests/GraphicsEngineBackendTests.cpp
+    )
+    set_target_properties(GraphicsEngineBackendTests PROPERTIES
+        AUTOMOC OFF
+        AUTORCC OFF
+        AUTOUIC OFF
+    )
+    target_link_libraries(GraphicsEngineBackendTests PRIVATE GraphicsEngine::Engine Threads::Threads)
+    target_compile_features(GraphicsEngineBackendTests PRIVATE cxx_std_17)
+    add_test(NAME GraphicsEngineBackendTests
+        COMMAND GraphicsEngineBackendTests)
 endif()
 
 if(NOT GRAPHICSENGINE_BUILD_RENDERER)

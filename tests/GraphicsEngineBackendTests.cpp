@@ -1,0 +1,859 @@
+// Keep runtime contract assertions active in optimized test builds.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
+#include "backend/GraphicsEngine.h"
+#include "backend/GraphicsEngineTestHooks.h"
+#include "engine/GraphicsFrameAccounting.h"
+#include "engine/GraphicsFrameBuilder.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <numeric>
+#include <optional>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+static_assert(!std::is_copy_constructible_v<GraphicsEngine>);
+static_assert(!std::is_move_constructible_v<GraphicsEngine>);
+static_assert(!std::is_copy_constructible_v<GraphicsProducer>);
+static_assert(std::is_nothrow_move_constructible_v<GraphicsProducer>);
+static_assert(!std::is_copy_constructible_v<GraphicsViewerRegistration>);
+static_assert(std::is_nothrow_move_constructible_v<GraphicsViewerRegistration>);
+
+namespace {
+
+struct BorrowedOwner
+{
+    std::vector<float> samples;
+};
+
+GraphicsImage makeMonoImage(GraphicsFrameBuilder& builder, const int width, const int height, const std::uint8_t fill)
+{
+    const std::size_t bytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    auto region = builder.reserve<std::uint8_t>(bytes).value();
+    std::fill(region.begin(), region.end(), fill);
+    GraphicsImage image;
+    image.pixels = builder.seal(std::move(region));
+    image.width = width;
+    image.height = height;
+    image.stride = width;
+    image.bitsPerPixel = 8;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    return image;
+}
+
+RangeFrame makeRange(GraphicsFrameBuilder& builder, const int width, const int height, const float zValue)
+{
+    const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    auto region = builder.reserve<float>(count).value();
+    std::fill(region.begin(), region.end(), zValue);
+    RangeFrame range;
+    range.width = width;
+    range.height = height;
+    range.zValues = builder.seal(std::move(region));
+    return range;
+}
+
+void headlessConstruction()
+{
+    GraphicsEngine engine({4096U});
+    const GraphicsEngineStats stats = engine.stats();
+    assert(stats.globalBudgetBytes == 4096U);
+    assert(stats.writableBytes == 0U);
+    assert(stats.publishedBytes == 0U);
+    assert(stats.idleBytes == 0U);
+    assert(stats.adoptedBytes == 0U);
+    assert(stats.borrowedBytes == 0U);
+    assert(stats.managedBytes == 0U);
+    assert(stats.activeProducers == 0U);
+    assert(stats.attachedViewers == 0U);
+    assert(stats.producers.empty());
+}
+
+void localWorksWithNoEngine()
+{
+    GraphicsFrameBuilder builder;
+    builder.addImage("local-img", makeMonoImage(builder, 4, 4, 19U));
+    auto frameResult = std::move(builder).publish();
+    assert(frameResult);
+    const GraphicsFrame frame = std::move(frameResult).value();
+    assert(frame.isValid());
+    assert(frame.images()[0].payload.pixels.allocation()->origin() == GraphicsAllocationOrigin::LocalHeap);
+    assert(frame.images()[0].payload.pixels[0] == 19U);
+    const auto accounting = GraphicsFrameAccounting::measure(frame);
+    assert(accounting.valid && accounting.allocations == 1U && accounting.backingBytes == 16U);
+}
+
+void managedConstructionWithNoFallback()
+{
+    GraphicsEngine engine({1024U});
+    auto producerRes = engine.registerProducer({"cam", 128U, 512U});
+    assert(producerRes);
+    GraphicsProducer producer = std::move(producerRes).value();
+    assert(producer.isActive() && producer.id() != 0U && producer.name() == "cam");
+
+    auto owner = std::make_shared<BorrowedOwner>();
+    owner->samples.assign(16U, 2.5F);
+    std::vector<std::uint16_t> vec(32U, 7U);
+    vec.reserve(64U);
+
+    {
+        GraphicsFrameBuilder builder(producer.context());
+        auto reserved = builder.reserve<std::uint8_t>(128U);
+        assert(reserved);
+        std::fill(reserved.value().begin(), reserved.value().end(), 33U);
+        auto reservedSpan = builder.seal(std::move(reserved).value());
+        assert(reservedSpan.allocation()->origin() == GraphicsAllocationOrigin::Managed);
+
+        const std::uint8_t srcCopy[32] = {9U};
+        auto copied = builder.copy(srcCopy, 32U);
+        assert(copied);
+        assert(copied.value().allocation()->origin() == GraphicsAllocationOrigin::Managed);
+
+        auto adopted = builder.adopt(std::move(vec));
+        assert(adopted);
+        assert(adopted.value().allocation()->origin() == GraphicsAllocationOrigin::Adopted);
+
+        auto borrowed = builder.borrow(owner, owner->samples.data(), owner->samples.size(), GraphicsBorrow::Immutable);
+        assert(borrowed);
+        assert(borrowed.value().allocation()->origin() == GraphicsAllocationOrigin::Borrowed);
+
+        // No fallback to LocalHeap when producer maxBytes (512) would be exceeded.
+        // Currently used: 128 + 32 + 128 (vec capacity 64*2) + 64 (16*4) = 352.
+        auto overBudget = builder.reserve<std::uint8_t>(200U);
+        assert(!overBudget);
+        assert(overBudget.error() == GraphicsFrameError::Capacity);
+        auto adoptOver = builder.adopt(std::vector<std::uint8_t>(200U, 1U));
+        assert(!adoptOver);
+        assert(adoptOver.error() == GraphicsFrameError::Capacity);
+
+        GraphicsImage img;
+        img.pixels = reservedSpan;
+        img.width = 16;
+        img.height = 8;
+        img.stride = 16;
+        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        RangeFrame rng;
+        rng.width = 4;
+        rng.height = 4;
+        rng.zValues = borrowed.value();
+        builder.addImage("img", img).addRange("rng", rng);
+        auto frame = std::move(builder).publish();
+        assert(frame && frame.value().isValid());
+    }
+
+    // Disconnected context does not fall back to LocalHeap.
+    engine.beginShutdown();
+    GraphicsFrameBuilder afterShutdown(producer.context());
+    auto refused = afterShutdown.reserve<std::uint8_t>(16U);
+    assert(!refused && refused.error() == GraphicsFrameError::Disconnected);
+}
+
+void eachTypedError()
+{
+    GraphicsEngine engine({1000U});
+
+    // InvalidInput on producer registration
+    assert(engine.registerProducer({"", 0U, 100U}).error() == GraphicsFrameError::InvalidInput);
+    assert(engine.registerProducer({"bad", 200U, 100U}).error() == GraphicsFrameError::InvalidInput);
+    assert(engine.registerProducer({"zero", 0U, 0U}).error() == GraphicsFrameError::InvalidInput);
+
+    // Capacity on reserved sum exceeding globalBudgetBytes
+    auto p1 = engine.registerProducer({"p1", 600U, 800U});
+    assert(p1);
+    assert(engine.registerProducer({"p2", 500U, 800U}).error() == GraphicsFrameError::Capacity);
+
+    GraphicsProducer producer = std::move(p1).value();
+    GraphicsFrameBuilder builder(producer.context());
+
+    // InvalidInput on allocation requests
+    assert(producer.context().allocate(0U, 8U).error() == GraphicsFrameError::InvalidInput);
+    assert(producer.context().allocate(64U, 3U).error() == GraphicsFrameError::InvalidInput);
+    assert(builder.reserve<std::uint8_t>(0U).error() == GraphicsFrameError::InvalidInput);
+    assert(builder.reserve<float>(1U, 2U).error() == GraphicsFrameError::InvalidInput);
+    assert(builder.reserve<float>((std::numeric_limits<std::size_t>::max)()).error() == GraphicsFrameError::InvalidInput);
+    assert(builder.reserve<std::uint8_t>((std::numeric_limits<std::size_t>::max)() - 8U).error()
+           == GraphicsFrameError::InvalidInput);
+
+    // Capacity on producer maxBytes and globalBudgetBytes
+    assert(builder.reserve<std::uint8_t>(900U).error() == GraphicsFrameError::Capacity);
+    std::vector<std::uint8_t> untouched(900U, 42U);
+    auto adoptFailed = builder.adopt(std::move(untouched));
+    assert(adoptFailed.error() == GraphicsFrameError::Capacity);
+    assert(untouched.size() == 900U); // Failed admission does not consume the caller's vector.
+
+    auto owner = std::make_shared<BorrowedOwner>();
+    owner->samples.assign(250U, 1.0F); // 1000 bytes > maxBytes 800
+    assert(builder.borrow(owner, owner->samples.data(), owner->samples.size(), GraphicsBorrow::Immutable).error()
+           == GraphicsFrameError::Capacity);
+
+    // Allocation error (simulated OS refusal) leaves accounting clean
+    {
+        graphics_backend_testing::ScopedAllocationFailure failAlloc;
+        assert(builder.reserve<std::uint8_t>(128U).error() == GraphicsFrameError::Allocation);
+        assert(builder.copy(untouched.data(), 128U).error() == GraphicsFrameError::Allocation);
+        assert(builder.adopt(std::vector<std::uint8_t>(64U, 1U)).error() == GraphicsFrameError::Allocation);
+        assert(builder.borrow(owner, owner->samples.data(), 16U, GraphicsBorrow::Immutable).error()
+               == GraphicsFrameError::Allocation);
+    }
+    assert(engine.stats().managedBytes == 0U);
+
+    // Disconnected error after beginShutdown
+    engine.beginShutdown();
+    assert(engine.registerProducer({"late", 0U, 100U}).error() == GraphicsFrameError::Disconnected);
+    assert(builder.reserve<std::uint8_t>(64U).error() == GraphicsFrameError::Disconnected);
+    assert(builder.adopt(std::vector<std::uint8_t>(16U, 1U)).error() == GraphicsFrameError::Disconnected);
+    assert(builder.borrow(owner, owner->samples.data(), 16U, GraphicsBorrow::Immutable).error()
+           == GraphicsFrameError::Disconnected);
+    assert(producer.context().allocate(64U, 8U).error() == GraphicsFrameError::Disconnected);
+}
+
+void producerBudgetIsolationAndTrimming()
+{
+    GraphicsEngine engine({1000U});
+    auto pA = engine.registerProducer({"A", 400U, 800U}).value();
+    auto pB = engine.registerProducer({"B", 400U, 800U}).value();
+
+    // B cannot consume A's unfulfilled 400-byte reservation.
+    {
+        GraphicsFrameBuilder bB(pB.context());
+        assert(bB.reserve<std::uint8_t>(700U).error() == GraphicsFrameError::Capacity);
+    }
+
+    // A allocates two 300-byte blocks (600 > reserved 400), publishes, and releases to idle.
+    {
+        GraphicsFrameBuilder bA(pA.context());
+        auto r1 = bA.reserve<std::uint8_t>(300U).value();
+        auto r2 = bA.reserve<std::uint8_t>(300U).value();
+        GraphicsImage i1;
+        i1.pixels = bA.seal(std::move(r1));
+        i1.width = 300; i1.height = 1; i1.stride = 300; i1.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        GraphicsImage i2;
+        i2.pixels = bA.seal(std::move(r2));
+        i2.width = 300; i2.height = 1; i2.stride = 300; i2.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        bA.addImage("i1", i1).addImage("i2", i2);
+        auto frame = std::move(bA).publish().value();
+        assert(engine.stats().publishedBytes == 600U);
+    }
+    assert(engine.stats().idleBytes == 600U);
+
+    // B requests 600 bytes: trims one of A's 300-byte blocks above A's 400 reservation,
+    // leaving A with its reserved 300-byte idle block untouched.
+    GraphicsFrame bFrame;
+    {
+        GraphicsFrameBuilder bB(pB.context());
+        bB.addImage("b", makeMonoImage(bB, 600, 1, 5U));
+        bFrame = std::move(bB).publish().value();
+    }
+    {
+        const auto s = engine.stats();
+        assert(s.publishedBytes == 600U);
+        assert(s.idleBytes == 300U);
+        assert(s.managedBytes == 900U);
+        assert(s.producers.size() == 2U);
+        assert(s.producers[0].idleBytes == 300U);
+        assert(s.producers[1].publishedBytes == 600U);
+    }
+
+    // B cannot steal A's remaining 300-byte idle block (within A's 400 reservedBytes).
+    {
+        GraphicsFrameBuilder bB(pB.context());
+        assert(bB.reserve<std::uint8_t>(200U).error() == GraphicsFrameError::Capacity);
+    }
+    assert(engine.stats().idleBytes == 300U);
+
+    // Dropping B's frame puts 600 into B's idle pool; B can trim its own 600-byte block to allocate 700
+    // (exceeding B's maxBytes=800 without trimming) while A keeps its 300-byte reserved block.
+    bFrame = {};
+    assert(engine.stats().idleBytes == 900U);
+    {
+        GraphicsFrameBuilder bB(pB.context());
+        assert(bB.reserve<std::uint8_t>(700U).error() == GraphicsFrameError::Capacity); // 300 (A's floor=400) + 700 > 1000
+        assert(bB.reserve<std::uint8_t>(600U)); // Reuses or trims own 600
+    }
+
+    // Releasing producer A frees its idle blocks and reserved headroom so B can grow up to 800.
+    pA = GraphicsProducer{};
+    assert(engine.stats().activeProducers == 1U);
+    assert(engine.stats().idleBytes == 600U);
+    {
+        GraphicsFrameBuilder bB(pB.context());
+        bB.addImage("b800", makeMonoImage(bB, 800, 1, 9U));
+        auto f = std::move(bB).publish();
+        assert(f);
+        assert(engine.stats().publishedBytes == 800U);
+        assert(engine.stats().idleBytes == 0U);
+    }
+}
+
+void disjointAndOverlappingSpansCountedOnce()
+{
+    GraphicsEngine engine({1024U});
+    auto producer = engine.registerProducer({"span-share", 0U, 1024U}).value();
+
+    GraphicsFrameBuilder builder(producer.context());
+    auto region = builder.reserve<std::uint8_t>(128U, 16U).value();
+    std::iota(region.begin(), region.end(), std::uint8_t{0});
+    auto block = builder.seal(std::move(region));
+
+    auto s1 = GraphicsFrameBuilder::slice<float>(block, 0U, 16U).value();  // [0, 64)
+    auto s2 = GraphicsFrameBuilder::slice<float>(block, 64U, 16U).value(); // [64, 128) disjoint
+    auto s3 = GraphicsFrameBuilder::slice<float>(block, 32U, 16U).value(); // [32, 96) overlapping
+
+    RangeFrame range;
+    range.width = 4;
+    range.height = 4;
+    range.zValues = s1;
+    range.xValues = s2;
+    range.yValues = s3;
+    builder.addRange("rng", range);
+    const GraphicsFrame frame = std::move(builder).publish().value();
+
+    const GraphicsEngineStats stats = engine.stats();
+    assert(stats.publishedBytes == 128U);
+    assert(stats.managedBytes == 128U);
+
+    const auto report = GraphicsFrameAccounting::measure(frame);
+    assert(report.valid);
+    assert(report.allocations == 1U);
+    assert(report.backingBytes == 128U);
+    assert(report.logicalBytes == 3U * 64U);
+}
+
+void multipleAllocationsInOneFrame()
+{
+    GraphicsEngine engine({2048U});
+    auto producer = engine.registerProducer({"multi", 0U, 2048U}).value();
+
+    auto owner = std::make_shared<BorrowedOwner>();
+    owner->samples.assign(12U, 3.0F); // 48 bytes
+    std::vector<std::uint16_t> adoptedVec(12U, 4U);
+    adoptedVec.reserve(20U); // 40 bytes capacity
+    const std::uint8_t src[32] = {1U};
+
+    GraphicsFrame frame;
+    {
+        GraphicsFrameBuilder builder(producer.context());
+        auto r1 = builder.reserve<std::uint8_t>(64U).value();
+        std::fill(r1.begin(), r1.end(), 11U);
+        GraphicsImage img;
+        img.pixels = builder.seal(std::move(r1));
+        img.width = 8; img.height = 8; img.stride = 8; img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+
+        auto copiedSpan = builder.copy(src, 32U).value();
+        GraphicsImage img2;
+        img2.pixels = copiedSpan;
+        img2.width = 32; img2.height = 1; img2.stride = 32; img2.pixelFormat = GraphicsImagePixelFormat::Mono8;
+
+        auto adoptedSpan = builder.adopt(std::move(adoptedVec)).value();
+        auto borrowedSpan = builder.borrow(owner, owner->samples.data(), owner->samples.size(),
+                                           GraphicsBorrow::Immutable).value();
+
+        RangeFrame range;
+        range.width = 4; range.height = 3;
+        range.zValues = borrowedSpan;
+        range.rangeRaw = adoptedSpan.subspan(0U, 12U);
+
+        builder.addImage("i1", img).addImage("i2", img2).addRange("r1", range);
+
+        const auto prePublish = engine.stats();
+        assert(prePublish.writableBytes == 64U + 32U);
+        assert(prePublish.publishedBytes == 0U);
+        assert(prePublish.adoptedBytes == 40U);
+        assert(prePublish.borrowedBytes == 48U);
+        assert(prePublish.managedBytes == 184U);
+
+        frame = std::move(builder).publish().value();
+    }
+
+    const auto postPublish = engine.stats();
+    assert(postPublish.writableBytes == 0U);
+    assert(postPublish.publishedBytes == 96U);
+    assert(postPublish.adoptedBytes == 40U);
+    assert(postPublish.borrowedBytes == 48U);
+    assert(postPublish.managedBytes == 184U);
+
+    frame = {};
+    const auto afterDrop = engine.stats();
+    assert(afterDrop.publishedBytes == 0U);
+    assert(afterDrop.idleBytes == 96U);
+    assert(afterDrop.adoptedBytes == 0U);
+    assert(afterDrop.borrowedBytes == 0U);
+    assert(afterDrop.managedBytes == 96U);
+}
+
+void poolReuseWithGenerationChange()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"pool", 0U, 4096U}).value();
+
+    const std::byte* firstBase = nullptr;
+    const GraphicsAllocation* firstAllocAddr = nullptr;
+
+    {
+        GraphicsFrameBuilder builder(producer.context());
+        auto region = builder.reserve<std::uint8_t>(100U, 16U).value();
+        auto span = builder.seal(std::move(region));
+        firstAllocAddr = span.allocation().get();
+        firstBase = span.allocation()->base();
+        assert(span.allocation()->generation() == 1U);
+        assert(span.allocation()->capacity() == 100U);
+        GraphicsImage img;
+        img.pixels = span; img.width = 100; img.height = 1; img.stride = 100;
+        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage("img", img);
+        auto f = std::move(builder).publish().value();
+        assert(engine.stats().publishedBytes == 100U);
+    }
+    assert(engine.stats().idleBytes == 100U);
+
+    // Exact size regrant increments generation.
+    {
+        GraphicsFrameBuilder builder(producer.context());
+        auto region = builder.reserve<std::uint8_t>(100U, 16U).value();
+        auto span = builder.seal(std::move(region));
+        assert(span.allocation().get() == firstAllocAddr);
+        assert(span.allocation()->base() == firstBase);
+        assert(span.allocation()->generation() == 2U);
+        assert(engine.stats().idleBytes == 0U);
+        assert(engine.stats().writableBytes == 100U);
+        GraphicsImage img;
+        img.pixels = span; img.width = 100; img.height = 1; img.stride = 100;
+        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage("img", img);
+        auto f = std::move(builder).publish().value();
+    }
+
+    // 80 <= 100 <= 1.25 * 80 (= 100): reuses the 100-byte block.
+    {
+        GraphicsFrameBuilder builder(producer.context());
+        auto region = builder.reserve<std::uint8_t>(80U, 16U).value();
+        auto span = builder.seal(std::move(region));
+        assert(span.allocation().get() == firstAllocAddr);
+        assert(span.allocation()->base() == firstBase);
+        assert(span.allocation()->generation() == 3U);
+        assert(span.allocation()->capacity() == 100U);
+        assert(span.sizeBytes() == 80U);
+        GraphicsImage img;
+        img.pixels = span; img.width = 80; img.height = 1; img.stride = 80;
+        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage("img", img);
+        auto f = std::move(builder).publish().value();
+    }
+
+    // 100 > 1.25 * 79 (= 98.75): allocates a fresh 79-byte block; 100-byte block stays idle.
+    {
+        GraphicsFrameBuilder builder(producer.context());
+        auto region = builder.reserve<std::uint8_t>(79U, 16U).value();
+        auto span = builder.seal(std::move(region));
+        assert(span.allocation()->generation() == 1U);
+        assert(span.allocation()->capacity() == 79U);
+        assert(engine.stats().idleBytes == 100U);
+        assert(engine.stats().writableBytes == 79U);
+        GraphicsImage img;
+        img.pixels = span; img.width = 79; img.height = 1; img.stride = 79;
+        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage("img", img);
+        auto f = std::move(builder).publish().value();
+    }
+    assert(engine.stats().idleBytes == 179U);
+
+    // Higher alignment requirement never reuses an insufficiently aligned idle block.
+    {
+        GraphicsFrameBuilder builder(producer.context());
+        auto region = builder.reserve<std::uint8_t>(80U, 256U).value();
+        assert(reinterpret_cast<std::uintptr_t>(region.data()) % 256U == 0U);
+    }
+}
+
+void retiredIdleBlocksCounted()
+{
+    GraphicsEngine engine({1024U});
+    auto producer = engine.registerProducer({"retire", 0U, 1024U}).value();
+
+    {
+        GraphicsFrameBuilder builder(producer.context());
+        builder.addImage("i", makeMonoImage(builder, 16, 16, 3U));
+        auto f = std::move(builder).publish().value();
+        assert(engine.stats().publishedBytes == 256U);
+        assert(engine.stats().idleBytes == 0U);
+    }
+
+    const auto s = engine.stats();
+    assert(s.publishedBytes == 0U);
+    assert(s.idleBytes == 256U);
+    assert(s.managedBytes == 256U);
+    assert(s.producers.size() == 1U);
+    assert(s.producers[0].idleBytes == 256U);
+    assert(s.producers[0].managedBytes == 256U);
+}
+
+void sharedFramesAcrossTwoViewers()
+{
+    GraphicsEngine engine({2048U});
+    auto producerA = engine.registerProducer({"camA", 0U, 1024U}).value();
+    auto producerB = engine.registerProducer({"camB", 0U, 1024U}).value();
+
+    auto viewer1 = engine.attachViewer({"Primary"});
+    auto viewer2 = engine.attachViewer({"Secondary"});
+    assert(viewer1 && viewer2);
+    assert(viewer1.id() != 0U && viewer2.id() != 0U && viewer1.id() != viewer2.id());
+    assert(viewer1.name() == "Primary" && viewer2.name() == "Secondary");
+    assert(engine.stats().attachedViewers == 2U);
+
+    GraphicsFrame frameA;
+    {
+        GraphicsFrameBuilder bA(producerA.context());
+        bA.addImage("img", makeMonoImage(bA, 16, 16, 7U));
+        frameA = std::move(bA).publish().value();
+    }
+
+    // Two viewers retain handles to frameA, plus producerB revises it sharing A's image span.
+    GraphicsFrame viewer1Handle = frameA;
+    GraphicsFrame viewer2Handle = frameA;
+    GraphicsFrame revisedByB;
+    {
+        GraphicsFrameBuilder bB(producerB.context());
+        bB.revise(frameA);
+        bB.addRange("rng", makeRange(bB, 4, 4, 1.5F)); // +64 bytes on producerB
+        revisedByB = std::move(bB).publish().value();
+    }
+
+    const auto s = engine.stats();
+    assert(s.publishedBytes == 256U + 64U);
+    assert(s.managedBytes == 320U);
+    assert(s.producers.size() == 2U);
+    assert(s.producers[0].publishedBytes == 256U); // Attribution stays on A.
+    assert(s.producers[1].publishedBytes == 64U);
+
+    const auto report = GraphicsFrameAccounting::measure({&viewer1Handle, &viewer2Handle, &revisedByB});
+    assert(report.valid && report.allocations == 2U && report.backingBytes == 320U);
+
+    viewer1.detach();
+    assert(!viewer1.isAttached());
+    assert(viewer2.isAttached());
+    assert(engine.stats().attachedViewers == 1U);
+}
+
+void abortedBuilderReturnsBlocks()
+{
+    GraphicsEngine engine({1024U});
+    auto producer = engine.registerProducer({"abort", 0U, 1024U}).value();
+
+    auto owner = std::make_shared<BorrowedOwner>();
+    owner->samples.assign(8U, 4.0F);
+    std::weak_ptr<BorrowedOwner> ownerWatch = owner;
+
+    {
+        GraphicsFrameBuilder builder(producer.context());
+        auto r1 = builder.reserve<std::uint8_t>(128U).value();
+        auto s1 = builder.seal(std::move(r1));
+        auto openRegion = builder.reserve<std::uint8_t>(64U).value();
+        auto adopted = builder.adopt(std::vector<std::uint8_t>(32U, 1U)).value();
+        auto borrowed = builder.borrow(owner, owner->samples.data(), owner->samples.size(),
+                                       GraphicsBorrow::Immutable).value();
+        owner.reset();
+        assert(!ownerWatch.expired());
+
+        RangeFrame rng;
+        rng.width = 4; rng.height = 2; rng.zValues = borrowed;
+        builder.addRange("r", rng);
+
+        const auto mid = engine.stats();
+        assert(mid.writableBytes == 192U);
+        assert(mid.adoptedBytes == 32U);
+        assert(mid.borrowedBytes == 32U);
+        assert(mid.idleBytes == 0U);
+    }
+
+    assert(ownerWatch.expired());
+    const auto afterAbort = engine.stats();
+    assert(afterAbort.writableBytes == 0U);
+    assert(afterAbort.publishedBytes == 0U);
+    assert(afterAbort.adoptedBytes == 0U);
+    assert(afterAbort.borrowedBytes == 0U);
+    assert(afterAbort.idleBytes == 192U);
+    assert(afterAbort.managedBytes == 192U);
+}
+
+void shutdownWithRetainedFrameAndLateRelease()
+{
+    GraphicsFrame retained;
+    GraphicsProducer lingeringProducer;
+    GraphicsViewerRegistration lingeringViewer;
+
+    auto owner = std::make_shared<BorrowedOwner>();
+    owner->samples.assign(16U, 6.25F);
+    std::weak_ptr<BorrowedOwner> ownerWatch = owner;
+
+    {
+        GraphicsEngine engine({2048U});
+        lingeringProducer = engine.registerProducer({"retained", 0U, 2048U}).value();
+        lingeringViewer = engine.attachViewer({"Lingering"});
+        assert(lingeringViewer.isAttached());
+
+        // Start a second builder before shutdown, call beginShutdown(), and finish publishing it.
+        GraphicsFrameBuilder inFlight(lingeringProducer.context());
+        auto inFlightRegion = inFlight.reserve<std::uint8_t>(64U).value();
+        std::fill(inFlightRegion.begin(), inFlightRegion.end(), 77U);
+
+        GraphicsFrameBuilder builder(lingeringProducer.context());
+        builder.addImage("img", makeMonoImage(builder, 8, 8, 55U));
+        RangeFrame rng;
+        rng.width = 4; rng.height = 4;
+        rng.zValues = builder.borrow(owner, owner->samples.data(), owner->samples.size(),
+                                     GraphicsBorrow::Immutable).value();
+        rng.validMask = builder.adopt(std::vector<std::uint8_t>(16U, 1U)).value();
+        builder.addRange("rng", rng);
+        retained = std::move(builder).publish().value();
+        owner.reset();
+
+        engine.beginShutdown();
+        assert(!lingeringProducer.isActive());
+        assert(!lingeringViewer.isAttached());
+        assert(!engine.attachViewer({"Blocked"}).isAttached());
+        assert(engine.registerProducer({"Blocked", 0U, 64U}).error() == GraphicsFrameError::Disconnected);
+        assert(lingeringProducer.context().allocate(32U, 8U).error() == GraphicsFrameError::Disconnected);
+
+        // In-flight transaction can still seal and publish after beginShutdown().
+        GraphicsImage inFlightImg;
+        inFlightImg.pixels = inFlight.seal(std::move(inFlightRegion));
+        inFlightImg.width = 8; inFlightImg.height = 8; inFlightImg.stride = 8;
+        inFlightImg.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        inFlight.addImage("flight", inFlightImg);
+        auto flightFrame = std::move(inFlight).publish();
+        assert(flightFrame && flightFrame.value().images()[0].payload.pixels[0] == 77U);
+    }
+
+    // Engine is destroyed; retained frame stays readable and borrowed storage stays alive.
+    assert(!ownerWatch.expired());
+    assert(!lingeringViewer.isAttached());
+    assert(!lingeringProducer.isActive());
+    assert(lingeringProducer.context().allocate(32U, 8U).error() == GraphicsFrameError::Disconnected);
+
+    assert(retained.isValid());
+    assert(retained.images()[0].payload.pixels[0] == 55U);
+    assert(retained.images()[0].payload.pixels[63] == 55U);
+    assert(retained.ranges()[0].payload.zValues[0] == 6.25F);
+    assert(retained.ranges()[0].payload.zValues[15] == 6.25F);
+    assert(retained.ranges()[0].payload.validMask[0] == 1U);
+
+    // Late release after engine destruction frees everything cleanly without backend access.
+    retained = {};
+    assert(ownerWatch.expired());
+    lingeringProducer = {};
+    lingeringViewer = {};
+}
+
+void concurrentProducersAndShutdownQuiescence()
+{
+    // 1. Concurrent multi-producer stress under tight budget + viewer readers + stats polling.
+    {
+        GraphicsEngine engine({4096U});
+        constexpr int kProducers = 4;
+        constexpr int kIterations = 60;
+
+        std::vector<GraphicsProducer> producers;
+        producers.reserve(kProducers);
+        for (int i = 0; i < kProducers; ++i)
+        {
+            producers.push_back(engine.registerProducer({"p" + std::to_string(i), 256U, 1536U}).value());
+        }
+
+        std::mutex queueMutex;
+        std::vector<GraphicsFrame> sharedFrames;
+        std::atomic<bool> producersDone{false};
+
+        std::vector<std::thread> producerThreads;
+        producerThreads.reserve(kProducers);
+        for (int p = 0; p < kProducers; ++p)
+        {
+            producerThreads.emplace_back([&, p]() {
+                for (int iter = 0; iter < kIterations; ++iter)
+                {
+                    GraphicsFrameBuilder builder(producers[p].context());
+                    const std::size_t bytes = 128U + static_cast<std::size_t>((iter % 3) * 64U);
+                    auto reg = builder.reserve<std::uint8_t>(bytes, 16U);
+                    if (reg)
+                    {
+                        std::fill(reg.value().begin(), reg.value().end(), static_cast<std::uint8_t>(p + iter));
+                        GraphicsImage img;
+                        img.pixels = builder.seal(std::move(reg).value());
+                        img.width = static_cast<int>(bytes);
+                        img.height = 1;
+                        img.stride = static_cast<int>(bytes);
+                        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+                        builder.addImage("img", img);
+                    }
+                    else
+                    {
+                        assert(reg.error() == GraphicsFrameError::Capacity);
+                        continue;
+                    }
+
+                    if (iter % 5 == 0)
+                    {
+                        // Periodic abort to exercise writable -> idle return under contention.
+                        continue;
+                    }
+
+                    if (iter % 4 == 1)
+                    {
+                        std::vector<float> extra(16U, 2.0F);
+                        auto adopted = builder.adopt(std::move(extra));
+                        if (adopted)
+                        {
+                            RangeFrame r;
+                            r.width = 4; r.height = 4; r.zValues = std::move(adopted).value();
+                            builder.addRange("r", r);
+                        }
+                        else
+                        {
+                            assert(adopted.error() == GraphicsFrameError::Capacity);
+                        }
+                    }
+
+                    auto published = std::move(builder).publish();
+                    if (published)
+                    {
+                        std::lock_guard<std::mutex> lock(queueMutex);
+                        sharedFrames.push_back(std::move(published).value());
+                        if (sharedFrames.size() > 8U)
+                        {
+                            sharedFrames.erase(sharedFrames.begin());
+                        }
+                    }
+                }
+            });
+        }
+
+        std::vector<std::thread> viewerThreads;
+        for (int v = 0; v < 2; ++v)
+        {
+            viewerThreads.emplace_back([&, v]() {
+                auto reg = engine.attachViewer({"v" + std::to_string(v)});
+                while (!producersDone.load(std::memory_order_acquire))
+                {
+                    GraphicsFrame localCopy;
+                    {
+                        std::lock_guard<std::mutex> lock(queueMutex);
+                        if (!sharedFrames.empty())
+                        {
+                            localCopy = sharedFrames.back();
+                        }
+                    }
+                    if (localCopy.isValid())
+                    {
+                        const auto report = GraphicsFrameAccounting::measure(localCopy);
+                        assert(report.valid);
+                        assert(localCopy.images()[0].payload.pixels[0] == localCopy.images()[0].payload.pixels[1]);
+                    }
+                    std::this_thread::yield();
+                }
+            });
+        }
+
+        std::thread statsThread([&]() {
+            while (!producersDone.load(std::memory_order_acquire))
+            {
+                const auto s = engine.stats();
+                assert(s.managedBytes <= s.globalBudgetBytes);
+                assert(s.managedBytes
+                       == s.writableBytes + s.publishedBytes + s.idleBytes + s.adoptedBytes + s.borrowedBytes);
+                std::this_thread::yield();
+            }
+        });
+
+        for (auto& t : producerThreads) t.join();
+        producersDone.store(true, std::memory_order_release);
+        for (auto& t : viewerThreads) t.join();
+        statsThread.join();
+        {
+            std::lock_guard<std::mutex> lock(queueMutex);
+            sharedFrames.clear();
+        }
+        const auto finalStats = engine.stats();
+        assert(finalStats.writableBytes == 0U);
+        assert(finalStats.publishedBytes == 0U);
+        assert(finalStats.adoptedBytes == 0U);
+        assert(finalStats.borrowedBytes == 0U);
+        assert(finalStats.attachedViewers == 0U);
+    }
+
+    // 2. Shutdown quiescence: ~GraphicsEngine() waits for an in-flight producer transaction on another thread.
+    {
+        GraphicsFrame publishedAfterShutdownStart;
+        std::atomic<bool> finishedWrite{false};
+        {
+            std::optional<GraphicsEngine> engine;
+            engine.emplace(GraphicsEngine::Config{1024U});
+            auto producer = engine->registerProducer({"quiesce", 0U, 1024U}).value();
+
+            std::mutex m;
+            std::condition_variable cv;
+            bool reserved = false;
+
+            std::thread worker([&]() {
+                GraphicsFrameBuilder builder(producer.context());
+                auto region = builder.reserve<std::uint8_t>(128U).value();
+                {
+                    std::lock_guard<std::mutex> lk(m);
+                    reserved = true;
+                }
+                cv.notify_one();
+
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                std::fill(region.begin(), region.end(), 88U);
+                GraphicsImage img;
+                img.pixels = builder.seal(std::move(region));
+                img.width = 16; img.height = 8; img.stride = 16;
+                img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+                builder.addImage("q", img);
+                publishedAfterShutdownStart = std::move(builder).publish().value();
+                finishedWrite.store(true, std::memory_order_release);
+            });
+
+            {
+                std::unique_lock<std::mutex> lk(m);
+                cv.wait(lk, [&]() { return reserved; });
+            }
+            // Destroying engine here must quiesce worker before tearing down the arena.
+            engine.reset();
+            assert(finishedWrite.load(std::memory_order_acquire));
+            worker.join();
+        }
+        assert(publishedAfterShutdownStart.isValid());
+        assert(publishedAfterShutdownStart.images()[0].payload.pixels[127] == 88U);
+    }
+}
+
+} // namespace
+
+int main()
+{
+    headlessConstruction();
+    localWorksWithNoEngine();
+    managedConstructionWithNoFallback();
+    eachTypedError();
+    producerBudgetIsolationAndTrimming();
+    disjointAndOverlappingSpansCountedOnce();
+    multipleAllocationsInOneFrame();
+    poolReuseWithGenerationChange();
+    retiredIdleBlocksCounted();
+    sharedFramesAcrossTwoViewers();
+    abortedBuilderReturnsBlocks();
+    shutdownWithRetainedFrameAndLateRelease();
+    concurrentProducersAndShutdownQuiescence();
+    return 0;
+}

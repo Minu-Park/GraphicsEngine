@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `GraphicsEngine::Engine` (`GraphicsEngineBackend` under `src/backend/`) as a headless, Qt/VTK-free backend service with explicit `GraphicsEngine(Config)` RAII lifetime, move-only `GraphicsProducer` contexts, `GraphicsViewerRegistration` technical viewer identity, mutex-guarded admission with typed errors (`InvalidInput`, `Capacity`, `Allocation`, `Disconnected`), per-producer capacity-keyed idle block reuse (`<= 1.25x`) with generation increments and reservation-aware trimming, allocation-level accounting (`writableBytes`, `publishedBytes`, `idleBytes`, `adoptedBytes`, `borrowedBytes`, `managedBytes`), and `weak_ptr`-fenced shutdown allowing retained frames to remain readable and release safely after backend destruction.
 - Retain a separate verbose report for each QtTest suite in the CTest build tree.
 - Add the stateless `GraphicsEngine::calculateSnapshotAnalysis()`, which calculates one analysis of a caller-captured native source and returns a result or a diagnostic without retaining, publishing or presenting anything; `requestAnalysis()` and `recalculateAnalysis()` share its validation and calculation path.
 - Expose why range storage construction failed, including invalid dimensions, size limits, a refused destination and misalignment.
