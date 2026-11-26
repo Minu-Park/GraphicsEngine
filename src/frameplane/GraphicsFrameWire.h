@@ -127,6 +127,7 @@ public:
     WireError f64(double& value) noexcept;
     WireError bytes(void* output, std::size_t size) noexcept;
     WireError string(std::string& value);
+    WireError subreader(std::size_t size, WireReader& out) noexcept;
     WireError checkCount(std::size_t count, std::size_t minElementBytes, std::size_t limit) const noexcept;
 private:
     WireError integer(std::uint64_t& value, std::size_t width) noexcept;
@@ -142,4 +143,10 @@ public:
     virtual ~GraphicsWireStorageResolver() = default;
     virtual GraphicsResult<GraphicsWireStorageRef> resolve(const void* data, std::size_t bytes, std::size_t alignment) const noexcept = 0;
 };
+class GraphicsWireSpanImporter {
+public:
+    virtual ~GraphicsWireSpanImporter() = default;
+    virtual GraphicsResult<GraphicsSpan<std::uint8_t>> import(std::uint32_t storageIndex, std::uint64_t byteOffset, std::uint64_t bytes, std::size_t alignment) const noexcept = 0;
+};
 [[nodiscard]] GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame&, const GraphicsWireStorageResolver&, GraphicsFrameWire::WireWriter&);
+[[nodiscard]] GraphicsResult<GraphicsFrame> decodeGraphicsFrameBody(GraphicsFrameWire::WireReader&, const GraphicsWireSpanImporter&, GraphicsFrameContext&);
