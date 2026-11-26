@@ -49,7 +49,7 @@ struct ProjectionEstimate
 };
 
 [[nodiscard]] GRAPHICSENGINE_EXPORT std::optional<ProjectionBounds> projectionBounds(
-    const GraphicsSampleBuffer<float>& xyz);
+    const GraphicsSpan<float>& xyz);
 [[nodiscard]] GRAPHICSENGINE_EXPORT ProjectionEstimate estimateProjection(
     const ProjectionBounds& bounds, const ProjectionOptions& options);
 
@@ -59,7 +59,7 @@ struct ProjectionEstimate
 
 /** Estimates dimensions without allocating the output raster. */
 [[nodiscard]] GRAPHICSENGINE_EXPORT std::optional<ProjectionGrid> projectionGrid(
-    const GraphicsSampleBuffer<float>& xyz, const ProjectionOptions& options);
+    const GraphicsSpan<float>& xyz, const ProjectionOptions& options);
 
 /** Samples the first triangle hit or nearest-depth point per cell; leaves absent cells invalid. */
 [[nodiscard]] GRAPHICSENGINE_EXPORT std::optional<RangeFrame> project(

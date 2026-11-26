@@ -1,5 +1,7 @@
 #include "GraphicsThirdPartyRangeCsvAdapter.h"
 
+#include "engine/GraphicsFrameBuilder.h"
+
 #include <QFile>
 #include <QFileInfo>
 #include <QStringList>
@@ -231,9 +233,19 @@ std::optional<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
     RangeFrame frame;
     frame.width = sampling.width;
     frame.height = sampling.height;
-    frame.zValues.resize(static_cast<std::size_t>(frame.width)
-                         * static_cast<std::size_t>(frame.height), 0.0F);
-    frame.validMask.resize(frame.zValues.size(), 0U);
+    const std::size_t sampleCount = static_cast<std::size_t>(frame.width)
+        * static_cast<std::size_t>(frame.height);
+    GraphicsFrameBuilder builder;
+    auto zRegionRes = builder.reserve<float>(sampleCount);
+    auto maskRegionRes = builder.reserve<std::uint8_t>(sampleCount);
+    if (!zRegionRes || !maskRegionRes)
+    {
+        return std::nullopt;
+    }
+    GraphicsWriteRegion<float> zRegion = std::move(zRegionRes).value();
+    GraphicsWriteRegion<std::uint8_t> maskRegion = std::move(maskRegionRes).value();
+    std::fill(zRegion.begin(), zRegion.end(), 0.0F);
+    std::fill(maskRegion.begin(), maskRegion.end(), std::uint8_t{0});
     frame.rangeField = {
         "gocator.csv.range",
         "Range",
@@ -314,8 +326,8 @@ std::optional<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
                 const std::size_t index = static_cast<std::size_t>(outputRow)
                     * static_cast<std::size_t>(frame.width)
                     + static_cast<std::size_t>(outputColumn);
-                frame.zValues[index] = z;
-                frame.validMask[index] = 1U;
+                zRegion[index] = z;
+                maskRegion[index] = 1U;
             }
         }
         ++outputRow;
@@ -325,6 +337,8 @@ std::optional<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
     {
         return std::nullopt;
     }
+    frame.zValues = builder.seal(std::move(zRegion));
+    frame.validMask = builder.seal(std::move(maskRegion));
     if (frame.xScale == 0.0)
     {
         frame.xScale = static_cast<double>(sampling.columnStride);

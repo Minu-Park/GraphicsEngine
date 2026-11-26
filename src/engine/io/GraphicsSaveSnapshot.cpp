@@ -1,5 +1,6 @@
 #include "GraphicsSaveSnapshot.h"
 
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/backends/NativeImageConversion.h"
@@ -225,10 +226,10 @@ bool GraphicsSaveSnapshot::hasFrameOverrides() const
     {
         return false;
     }
-    return needsOverride(frame->ranges, selected.rangeId, selected.range, selected.rangeView)
-        || needsOverride(frame->pointClouds, selected.pointCloudId,
+    return needsOverride(frame->ranges(), selected.rangeId, selected.range, selected.rangeView)
+        || needsOverride(frame->pointClouds(), selected.pointCloudId,
                          selected.pointCloud, selected.pointCloudView)
-        || needsOverride(frame->surfaces, selected.surfaceId,
+        || needsOverride(frame->surfaces(), selected.surfaceId,
                          selected.surface, selected.surfaceView);
 }
 
@@ -238,37 +239,41 @@ GraphicsFrame GraphicsSaveSnapshot::materializeFrame() const
     {
         return {};
     }
-    GraphicsFrame result = *frame;
-    applyOverride(result.ranges, selected.rangeId, selected.range, selected.rangeView);
-    applyOverride(result.pointClouds, selected.pointCloudId,
+    GraphicsFrameBuilder builder;
+    builder.revise(*frame);
+    applyOverride(builder.content().ranges, selected.rangeId, selected.range, selected.rangeView);
+    applyOverride(builder.content().pointClouds, selected.pointCloudId,
                   selected.pointCloud, selected.pointCloudView);
-    applyOverride(result.surfaces, selected.surfaceId,
+    applyOverride(builder.content().surfaces, selected.surfaceId,
                   selected.surface, selected.surfaceView);
-    return result;
+    auto published = std::move(builder).publish();
+    return published ? std::move(published).value() : GraphicsFrame{};
 }
 
 GraphicsFrame GraphicsSaveSnapshot::materializeSelection() const
 {
-    GraphicsFrame result;
     if (frame == nullptr)
     {
-        return result;
+        return {};
     }
-    result.metadata = frame->metadata;
-    appendSelection(frame->ranges, selected.rangeId, selected.range,
-                    selected.rangeView, result.ranges);
-    appendSelection(frame->pointClouds, selected.pointCloudId, selected.pointCloud,
-                    selected.pointCloudView, result.pointClouds);
-    appendSelection(frame->surfaces, selected.surfaceId, selected.surface,
-                    selected.surfaceView, result.surfaces);
-    const auto closeReferences = [&result](auto& resources) {
+    GraphicsFrameBuilder builder;
+    auto& content = builder.content();
+    content.metadata = frame->metadata();
+    appendSelection(frame->ranges(), selected.rangeId, selected.range,
+                    selected.rangeView, content.ranges);
+    appendSelection(frame->pointClouds(), selected.pointCloudId, selected.pointCloud,
+                    selected.pointCloudView, content.pointClouds);
+    appendSelection(frame->surfaces(), selected.surfaceId, selected.surface,
+                    selected.surfaceView, content.surfaces);
+    const auto closeReferences = [&content](auto& resources) {
         for (auto& resource : resources) {
             auto& id = resource.descriptor.sourceGridResourceId;
-            if (!id.empty() && std::none_of(result.ranges.begin(), result.ranges.end(),
+            if (!id.empty() && std::none_of(content.ranges.begin(), content.ranges.end(),
                 [&id](const auto& range) { return range.descriptor.id == id; })) id.clear();
         }
     };
-    closeReferences(result.pointClouds);
-    closeReferences(result.surfaces);
-    return result;
+    closeReferences(content.pointClouds);
+    closeReferences(content.surfaces);
+    auto published = std::move(builder).publish();
+    return published ? std::move(published).value() : GraphicsFrame{};
 }

@@ -9,74 +9,59 @@ namespace graphics::presentation
 {
 namespace
 {
-struct VectorToken
+template <typename T, typename Visitor>
+void visitSpan(const GraphicsSpan<T>& span, Visitor& visit)
 {
-    explicit VectorToken(std::shared_ptr<std::atomic<std::size_t>> counter)
-        : counter(std::move(counter))
-    {
-        this->counter->fetch_add(1, std::memory_order_relaxed);
-    }
-
-    ~VectorToken()
-    {
-        counter->fetch_sub(1, std::memory_order_relaxed);
-    }
-
-    std::shared_ptr<std::atomic<std::size_t>> counter;
-};
-
-template <typename Container, typename Visitor>
-void addStorage(const Container& values, Visitor& visit)
-{
-    if (values.empty())
+    if (span.empty())
     {
         return;
     }
-    // capacity() is the retained allocation. It can exceed size(), so the
-    // ledger intentionally uses the conservative byte estimate. A borrowed
-    // sample buffer reports its sample count, which is the retained span.
-    visit(static_cast<std::uint64_t>(values.capacity()
-        * sizeof(typename Container::value_type)));
+    const GraphicsAllocationRef& allocation = span.allocation();
+    if (!allocation)
+    {
+        return;
+    }
+    visit(allocation.get(), allocation->generation(), static_cast<std::uint64_t>(allocation->capacity()));
 }
 
 template <typename Visitor>
 void forEachStorage(const RangeFrame& frame, Visitor&& visit)
 {
-    addStorage(frame.zValues, visit);
-    addStorage(frame.xValues, visit);
-    addStorage(frame.yValues, visit);
-    addStorage(frame.validMask, visit);
-    addStorage(frame.intensityValidMask, visit);
-    addStorage(frame.confidenceValidMask, visit);
-    addStorage(frame.intensity, visit);
-    addStorage(frame.confidence, visit);
-    addStorage(frame.rangeRaw, visit);
-    addStorage(frame.intensityRaw, visit);
-    addStorage(frame.confidenceRaw, visit);
-    addStorage(frame.rgb, visit);
+    visitSpan(frame.zValues, visit);
+    visitSpan(frame.xValues, visit);
+    visitSpan(frame.yValues, visit);
+    visitSpan(frame.validMask, visit);
+    visitSpan(frame.intensityValidMask, visit);
+    visitSpan(frame.confidenceValidMask, visit);
+    visitSpan(frame.intensity, visit);
+    visitSpan(frame.confidence, visit);
+    visitSpan(frame.rangeRaw, visit);
+    visitSpan(frame.intensityRaw, visit);
+    visitSpan(frame.confidenceRaw, visit);
+    visitSpan(frame.rgb, visit);
 }
 
 template <typename Visitor>
 void forEachStorage(const PointCloudData& frame, Visitor&& visit)
 {
-    addStorage(frame.xyz, visit);
-    addStorage(frame.rgb, visit);
+    visitSpan(frame.xyz, visit);
+    visitSpan(frame.rgb, visit);
     for (const ScalarField& field : frame.scalarFields)
     {
-        addStorage(field.values, visit);
+        visitSpan(field.values, visit);
     }
 }
 
 template <typename Visitor>
 void forEachStorage(const SurfaceMeshData& frame, Visitor&& visit)
 {
-    addStorage(frame.xyz, visit);
-    addStorage(frame.triangles, visit);
-    addStorage(frame.scalars, visit);
-    addStorage(frame.rgb, visit);
+    visitSpan(frame.xyz, visit);
+    visitSpan(frame.triangles, visit);
+    visitSpan(frame.scalars, visit);
+    visitSpan(frame.rgb, visit);
     for (const ScalarField& field : frame.scalarFields)
     {
-        addStorage(field.values, visit);
+        visitSpan(field.values, visit);
     }
 }
 }
@@ -88,60 +73,43 @@ PresentationByteLedger::~PresentationByteLedger()
     assert(m_analysis.empty());
 }
 
-void PresentationByteLedger::appendVectorRef(
-    Storage& storage, const std::uint64_t bytes)
-{
-    auto token = std::make_shared<VectorToken>(m_vectorTokenCount);
-    std::shared_ptr<const void> strong = token;
-    std::weak_ptr<const void> owner = strong;
-    storage.refs.push_back({std::move(strong), std::move(owner), bytes});
-}
-
 PresentationByteLedger::Storage PresentationByteLedger::collect(const GraphicsFrame& frame)
 {
     Storage storage;
-    OwnerLess less;
-    const auto appendImage = [&](const std::shared_ptr<const std::uint8_t>& image,
-                                 const std::uint64_t bytes)
+    const auto appendAllocation = [&](const GraphicsAllocation* const address,
+                                      const std::uint32_t generation,
+                                      const std::uint64_t bytes)
     {
-        if (bytes == 0U || !image)
+        if (address == nullptr || bytes == 0U)
         {
             return;
         }
-        // Image storage is owned by the frame/backend, not by the ledger. A
-        // weak key is enough for identity: while the allocation is alive its
-        // control block is stable, and a new allocation cannot alias it.
-        std::weak_ptr<const void> owner = image;
+        const Storage::AllocationKey owner{address, generation};
         for (Storage::Ref& ref : storage.refs)
         {
-            if (!less(ref.owner, owner) && !less(owner, ref.owner))
+            if (ref.owner == owner)
             {
                 ref.bytes = std::max(ref.bytes, bytes);
                 return;
             }
         }
-        storage.refs.push_back({nullptr, std::move(owner), bytes});
+        storage.refs.push_back({owner, bytes});
     };
-    for (const GraphicsImageResource& resource : frame.images)
+    for (const GraphicsImageResource& resource : frame.images())
     {
-        appendImage(resource.payload.storage, resource.payload.size);
+        visitSpan(resource.payload.pixels, appendAllocation);
     }
-
-    const auto appendVector = [&](const std::uint64_t bytes)
+    for (const GraphicsRangeResource& resource : frame.ranges())
     {
-        appendVectorRef(storage, bytes);
-    };
-    for (const GraphicsRangeResource& resource : frame.ranges)
-    {
-        forEachStorage(resource.payload, appendVector);
+        forEachStorage(resource.payload, appendAllocation);
     }
-    for (const GraphicsPointCloudResource& resource : frame.pointClouds)
+    for (const GraphicsPointCloudResource& resource : frame.pointClouds())
     {
-        forEachStorage(resource.payload, appendVector);
+        forEachStorage(resource.payload, appendAllocation);
     }
-    for (const GraphicsSurfaceResource& resource : frame.surfaces)
+    for (const GraphicsSurfaceResource& resource : frame.surfaces())
     {
-        forEachStorage(resource.payload, appendVector);
+        forEachStorage(resource.payload, appendAllocation);
     }
     return storage;
 }
@@ -179,12 +147,11 @@ std::uint64_t PresentationByteLedger::distinctAfterReplace(
         return distinctDelta(storage);
     }
     const Storage& oldStorage = oldFrame->second;
-    OwnerLess less;
     const auto contains = [&](const Storage& candidate, const Owner& owner)
     {
         for (const Storage::Ref& ref : candidate.refs)
         {
-            if (!less(ref.owner, owner) && !less(owner, ref.owner))
+            if (ref.owner == owner)
             {
                 return true;
             }
@@ -580,13 +547,6 @@ void PresentationByteLedger::releaseAnalysis(const GraphicsFrame& frame)
     }
     updatePeaks();
 }
-
-#ifdef GRAPHICSENGINE_TESTING
-std::size_t PresentationByteLedger::syntheticOwnerCount() const noexcept
-{
-    return m_vectorTokenCount->load(std::memory_order_relaxed);
-}
-#endif
 
 void PresentationByteLedger::resetPeaks() noexcept
 {

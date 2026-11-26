@@ -8,7 +8,7 @@
  * owned-XYZ variants from drifting apart (GE-34).
  */
 
-#include "graphics/data/GraphicsSampleBuffer.h"
+#include "engine/GraphicsSpan.h"
 
 #include <cstddef>
 #include <vector>
@@ -25,8 +25,8 @@ inline void fillHeightFromXyz(const float* xyz, const std::size_t sampleCount,
     }
 }
 
-/** @brief Fills @p heights from the Z component of a sample buffer. */
-inline void fillHeightFromXyz(const GraphicsSampleBuffer<float>& xyz,
+/** @brief Fills @p heights from the Z component of a GraphicsSpan. */
+inline void fillHeightFromXyz(const GraphicsSpan<float>& xyz,
                               std::vector<float>& heights)
 {
     fillHeightFromXyz(xyz.data(), xyz.size(), heights);

@@ -26,8 +26,8 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     return static_cast<std::size_t>(height) >= requiredRows;
 }
 
-[[nodiscard]] const GraphicsSampleBuffer<float>* channelValues(const RangeFrame& frame,
-                                                       const RangeFrameChannel channel) noexcept
+[[nodiscard]] const GraphicsSpan<float>* channelValues(const RangeFrame& frame,
+                                                      const RangeFrameChannel channel) noexcept
 {
     switch (channel)
     {
@@ -42,7 +42,7 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     return nullptr;
 }
 
-[[nodiscard]] const GraphicsSampleBuffer<std::uint16_t>* rawChannelValues(
+[[nodiscard]] const GraphicsSpan<std::uint16_t>* rawChannelValues(
     const RangeFrame& frame,
     const RangeFrameChannel channel) noexcept
 {
@@ -59,7 +59,7 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     return nullptr;
 }
 
-[[nodiscard]] const GraphicsSampleBuffer<float>* scalarValuesForOptions(
+[[nodiscard]] const GraphicsSpan<float>* scalarValuesForOptions(
     const RangeFrame& frame,
     const RangeFrameChannel channel,
     const RangeImageDisplayOptions& options) noexcept
@@ -79,7 +79,7 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     return nullptr;
 }
 
-[[nodiscard]] const GraphicsSampleBuffer<std::uint16_t>* rawValuesForOptions(
+[[nodiscard]] const GraphicsSpan<std::uint16_t>* rawValuesForOptions(
     const RangeFrame& frame,
     const RangeFrameChannel channel,
     const RangeImageDisplayOptions& options) noexcept
@@ -137,8 +137,8 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
 struct ScalarSamples
 {
     const RangeFrame* frame = nullptr;
-    const GraphicsSampleBuffer<float>* values = nullptr;
-    const GraphicsSampleBuffer<std::uint16_t>* raw = nullptr;
+    const GraphicsSpan<float>* values = nullptr;
+    const GraphicsSpan<std::uint16_t>* raw = nullptr;
     bool height = false;
 
     float at(const std::size_t index) const noexcept
@@ -154,7 +154,7 @@ struct ScalarSamples
  * OpenMP min/max reductions (not available in MSVC's OpenMP 2.0).
  */
 [[nodiscard]] bool hasFiniteRange(const ScalarSamples& values,
-                                  const GraphicsSampleBuffer<std::uint8_t>* validMask,
+                                  const GraphicsSpan<std::uint8_t>* validMask,
                                   const int width,
                                   const int height,
                                   std::vector<float>& rowMin,
@@ -256,7 +256,7 @@ using RgbBytes = std::array<uchar, 3>;
     return table;
 }
 
-[[nodiscard]] const GraphicsSampleBuffer<std::uint8_t>* validityMaskFor(
+[[nodiscard]] const GraphicsSpan<std::uint8_t>* validityMaskFor(
     const RangeFrame& frame,
     const RangeFrameChannel channel,
     const ScalarFieldSource scalarSource,
@@ -298,7 +298,7 @@ using RgbBytes = std::array<uchar, 3>;
 
 [[nodiscard]] bool isInvalidSample(const std::size_t index,
                                    const float value,
-                                   const GraphicsSampleBuffer<std::uint8_t>* validMask) noexcept
+                                   const GraphicsSpan<std::uint8_t>* validMask) noexcept
 {
     return (validMask != nullptr
             && !validMask->empty()
@@ -328,7 +328,7 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
         m_hasPinnedRange = false;
     }
     m_pinnedRangeKey = rangeKey;
-    const GraphicsSampleBuffer<float>* selectedValues = scalarValuesForOptions(frame, channel, displayOpts);
+    const GraphicsSpan<float>* selectedValues = scalarValuesForOptions(frame, channel, displayOpts);
     const auto* rawValues = rawValuesForOptions(frame, channel, displayOpts);
     const bool selectedFloat = selectedValues != nullptr && selectedValues->size() == pixelCount;
     const bool selectedRaw = rawValues != nullptr && rawValues->size() == pixelCount
@@ -346,7 +346,7 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     const ScalarSamples mappedValues{&frame, selectedFloat ? selectedValues : nullptr,
                                      selectedRaw ? rawValues : nullptr, mappedHeight};
     const bool mappedValuesAvailable = mappedHeight ? heightHasValues : selectedHasValues;
-    const GraphicsSampleBuffer<std::uint8_t>* mappedValidityMask = validityMaskFor(
+    const GraphicsSpan<std::uint8_t>* mappedValidityMask = validityMaskFor(
         frame,
         channel,
         displayOpts.scalarSource,

@@ -3,6 +3,7 @@
 #include "GraphicsLoadFormatPlan.h"
 #include "GraphicsFileIOUtilities.h"
 
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/range/GeometryRangeBuilder.h"
 
@@ -40,9 +41,9 @@ using GraphicsLoadFormatPlan::Route;
 
 using GraphicsFileIO::kImportedGeometryGroup;
 
-void setFrameMetadata(GraphicsFrame& frame, const QString& path)
+void setFrameMetadata(GraphicsFrameBuilder& builder, const QString& path)
 {
-    frame.metadata = GraphicsFileIO::metadataForPath(path);
+    builder.setMetadata(GraphicsFileIO::metadataForPath(path));
 }
 
 bool isPointOnly(vtkPolyData* polyData) noexcept
@@ -67,22 +68,28 @@ GraphicsLengthUnit coordinateUnit(vtkPolyData* const data)
 }
 
 template <typename Geometry>
-void tryAddOrganizedRange(GraphicsFrame& frame, const Geometry& geometry)
+void tryAddOrganizedRange(GraphicsFrameBuilder& builder, const Geometry& geometry)
 {
     if (auto range = GeometryRangeBuilder::restoreGrid(geometry))
-        frame.addRange("range", std::move(*range), "Range", kImportedGeometryGroup);
+        builder.addRange("range", std::move(*range), "Range", kImportedGeometryGroup);
 }
 
 GraphicsFrameFileLoadResult loadPointCloud(const QString& path, PointCloudData cloud)
 {
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::PointCloud;
-    tryAddOrganizedRange(result.frame, cloud);
-    result.frame.addPointCloud("point-cloud", std::move(cloud), "Point Cloud", kImportedGeometryGroup);
-    if (!result.frame.ranges.empty())
-        result.frame.pointClouds.back().descriptor.sourceGridResourceId = result.frame.ranges.back().descriptor.id;
-    setFrameMetadata(result.frame, path);
-    result.frame.metadata.primaryFileComponent = GraphicsFrameComponent::PointCloud;
+    GraphicsFrameBuilder builder;
+    tryAddOrganizedRange(builder, cloud);
+    builder.addPointCloud("point-cloud", std::move(cloud), "Point Cloud", kImportedGeometryGroup);
+    if (!builder.content().ranges.empty())
+        builder.content().pointClouds.back().descriptor.sourceGridResourceId = builder.content().ranges.back().descriptor.id;
+    setFrameMetadata(builder, path);
+    builder.content().metadata.primaryFileComponent = GraphicsFrameComponent::PointCloud;
+    auto published = std::move(builder).publish();
+    if (!published)
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+            QStringLiteral("The point cloud frame is invalid."), GraphicsSceneFileKind::PointCloud);
+    result.frame = std::move(published).value();
     return result;
 }
 
@@ -92,8 +99,7 @@ GraphicsFrameFileLoadResult loadXyz(const QString& path)
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed, file.errorString());
 
-    PointCloudData cloud;
-    cloud.coordinateUnit = GraphicsLengthUnit::Unspecified;
+    std::vector<float> xyz;
     while (!file.atEnd())
     {
         const QByteArray line = file.readLine().simplified();
@@ -109,11 +115,19 @@ GraphicsFrameFileLoadResult loadXyz(const QString& path)
             if (!ok || !std::isfinite(value))
                 return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                     QStringLiteral("An XYZ coordinate is not a finite number."));
-            cloud.xyz.push_back(value);
+            xyz.push_back(value);
         }
     }
     if (file.error() != QFileDevice::NoError)
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed, file.errorString());
+    GraphicsFrameBuilder builder;
+    auto adopted = builder.adopt(std::move(xyz));
+    if (!adopted)
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+            QStringLiteral("Could not allocate XYZ storage."));
+    PointCloudData cloud;
+    cloud.coordinateUnit = GraphicsLengthUnit::Unspecified;
+    cloud.xyz = std::move(adopted).value();
     if (!cloud.isValid())
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
             QStringLiteral("The XYZ file did not contain any points."));
@@ -219,12 +233,18 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath)
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::SurfaceMesh;
     mesh->coordinateUnit = coordinateUnit(polyData);
-    tryAddOrganizedRange(result.frame, *mesh);
-    result.frame.addSurface("surface", std::move(*mesh), "Surface", kImportedGeometryGroup);
-    if (!result.frame.ranges.empty())
-        result.frame.surfaces.back().descriptor.sourceGridResourceId = result.frame.ranges.back().descriptor.id;
-    setFrameMetadata(result.frame, filePath);
-    result.frame.metadata.primaryFileComponent = GraphicsFrameComponent::Surface;
+    GraphicsFrameBuilder builder;
+    tryAddOrganizedRange(builder, *mesh);
+    builder.addSurface("surface", std::move(*mesh), "Surface", kImportedGeometryGroup);
+    if (!builder.content().ranges.empty())
+        builder.content().surfaces.back().descriptor.sourceGridResourceId = builder.content().ranges.back().descriptor.id;
+    setFrameMetadata(builder, filePath);
+    builder.content().metadata.primaryFileComponent = GraphicsFrameComponent::Surface;
+    auto published = std::move(builder).publish();
+    if (!published)
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+            QStringLiteral("The surface mesh frame is invalid."), GraphicsSceneFileKind::SurfaceMesh);
+    result.frame = std::move(published).value();
     return result;
 }
 
@@ -338,6 +358,27 @@ GraphicsFrameFileLoadResult buildDepthRaster(const QString& filePath,
                                             const DepthRasterImportOptions& options,
                                             const SampleAt& sampleAt)
 {
+    GraphicsFrameBuilder builder;
+    auto zRegionRes = builder.reserve<float>(sampleCount);
+    auto maskRegionRes = builder.reserve<std::uint8_t>(sampleCount);
+    if (!zRegionRes || !maskRegionRes)
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+            QStringLiteral("Could not allocate depth raster storage."), GraphicsSceneFileKind::DepthRaster);
+    GraphicsWriteRegion<float> zRegion = std::move(zRegionRes).value();
+    GraphicsWriteRegion<std::uint8_t> maskRegion = std::move(maskRegionRes).value();
+    std::fill(zRegion.begin(), zRegion.end(), std::numeric_limits<float>::quiet_NaN());
+    std::fill(maskRegion.begin(), maskRegion.end(), std::uint8_t{0});
+    GraphicsWriteRegion<std::uint16_t> rawRegion;
+    if (retainRaw)
+    {
+        auto rawRes = builder.reserve<std::uint16_t>(sampleCount);
+        if (!rawRes)
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                QStringLiteral("Could not allocate depth raw storage."), GraphicsSceneFileKind::DepthRaster);
+        rawRegion = std::move(rawRes).value();
+        std::fill(rawRegion.begin(), rawRegion.end(), std::uint16_t{0});
+    }
+
     RangeFrame frame;
     frame.width = width;
     frame.height = height;
@@ -345,15 +386,12 @@ GraphicsFrameFileLoadResult buildDepthRaster(const QString& filePath,
     frame.yScale = options.yPitchMm;
     frame.zScale = 1.0;
     frame.zOffset = 0.0;
-    frame.zValues.resize(sampleCount, std::numeric_limits<float>::quiet_NaN());
-    frame.validMask.resize(sampleCount, 0U);
     frame.rangeBits = rangeBits;
     frame.rangeField = {
         "file.depth", "Depth", "mm",
         MeasurementValueDomain::Calibrated,
         MeasurementSampleKind::GridSample,
         rangeBits};
-    if (retainRaw) frame.rangeRaw.resize(sampleCount, 0U);
     frame.sensorType = "Depth raster";
     frame.frameId = QFileInfo(filePath).baseName().toStdString();
     for (int y = 0; y < height; ++y)
@@ -375,20 +413,28 @@ GraphicsFrameFileLoadResult buildDepthRaster(const QString& filePath,
             {
                 continue;
             }
-            frame.zValues[index] = static_cast<float>(value);
-            frame.validMask[index] = 1U;
+            zRegion[index] = static_cast<float>(value);
+            maskRegion[index] = 1U;
             if (retainRaw)
             {
-                frame.rangeRaw[index] = static_cast<std::uint16_t>(std::clamp(
+                rawRegion[index] = static_cast<std::uint16_t>(std::clamp(
                     raw, 0.0, static_cast<double>((std::numeric_limits<std::uint16_t>::max)())));
             }
         }
     }
+    frame.zValues = builder.seal(std::move(zRegion));
+    frame.validMask = builder.seal(std::move(maskRegion));
+    if (retainRaw) frame.rangeRaw = builder.seal(std::move(rawRegion));
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::DepthRaster;
-    result.frame.addRange("range", std::move(frame), "Range");
-    setFrameMetadata(result.frame, filePath);
-    result.frame.metadata.primaryFileComponent = GraphicsFrameComponent::Range;
+    builder.addRange("range", std::move(frame), "Range");
+    setFrameMetadata(builder, filePath);
+    builder.content().metadata.primaryFileComponent = GraphicsFrameComponent::Range;
+    auto published = std::move(builder).publish();
+    if (!published)
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+            QStringLiteral("The depth raster frame is invalid."), GraphicsSceneFileKind::DepthRaster);
+    result.frame = std::move(published).value();
     return result;
 }
 
@@ -767,10 +813,17 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
         }
         GraphicsFrameFileLoadResult result;
         result.kind = GraphicsSceneFileKind::ThirdPartyRangeCsv;
-        result.frame.addRange("range", std::move(*frame), "Range");
+        GraphicsFrameBuilder builder;
+        builder.addRange("range", std::move(*frame), "Range");
         result.diagnostic = std::move(diagnostic);
-        setFrameMetadata(result.frame, filePath);
-        result.frame.metadata.primaryFileComponent = GraphicsFrameComponent::Range;
+        setFrameMetadata(builder, filePath);
+        builder.content().metadata.primaryFileComponent = GraphicsFrameComponent::Range;
+        auto published = std::move(builder).publish();
+        if (!published)
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+                QStringLiteral("The third-party range CSV frame is invalid."),
+                GraphicsSceneFileKind::ThirdPartyRangeCsv);
+        result.frame = std::move(published).value();
         return result;
     }
     case Route::Vti:

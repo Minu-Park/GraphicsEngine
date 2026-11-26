@@ -1,6 +1,7 @@
 #include "GraphicsInputFileLoader.h"
 #include "GraphicsLoadFormatPlan.h"
 #include "GraphicsFileIOUtilities.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include <QFile>
 #include <QFileInfo>
@@ -118,8 +119,8 @@ bool tiffStoredDataCoversPage(TIFF* tiff, const std::uint64_t fileBytes,
     return true;
 }
 
-GraphicsImage loadTiffPage(TIFF* tiff, const std::uint64_t fileBytes, std::uint64_t& storedTotal,
-                           QString& error)
+GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameBuilder& builder, const std::uint64_t fileBytes,
+                           std::uint64_t& storedTotal, QString& error)
 {
     uint32_t width = 0, height = 0;
     uint16_t bits = 0, samples = 0, sampleFormat = 0, planar = 0, photo = 0, orientation = 0;
@@ -151,7 +152,6 @@ GraphicsImage loadTiffPage(TIFF* tiff, const std::uint64_t fileBytes, std::uint6
             <=(std::numeric_limits<std::size_t>::max)()/sizeof(uint32_t)) {
         if(!tiffStoredDataCoversPage(tiff,fileBytes,storedTotal,error)) return {};
         const auto pixels=static_cast<std::size_t>(width)*height;
-        const auto size=pixels*4U;
         // libtiff fills packed ABGR words; they are reordered to RGBA bytes in the same
         // buffer, so the page holds one 4-byte-per-pixel allocation.
         std::vector<uint32_t> raster(pixels);
@@ -162,9 +162,9 @@ GraphicsImage loadTiffPage(TIFF* tiff, const std::uint64_t fileBytes, std::uint6
             rgba[i*4]=static_cast<std::uint8_t>(TIFFGetR(packed)); rgba[i*4+1]=static_cast<std::uint8_t>(TIFFGetG(packed));
             rgba[i*4+2]=static_cast<std::uint8_t>(TIFFGetB(packed)); rgba[i*4+3]=static_cast<std::uint8_t>(TIFFGetA(packed));
         }
-        auto words=std::make_shared<std::vector<uint32_t>>(std::move(raster));
-        const auto bytes=std::shared_ptr<const std::uint8_t>(words,reinterpret_cast<const std::uint8_t*>(words->data()));
-        GraphicsImage image; image.storage=bytes; image.size=size;
+        auto u32Span = builder.adopt(std::move(raster));
+        if (!u32Span) { error = "Could not adopt TIFF raster storage."; return {}; }
+        GraphicsImage image; image.pixels = GraphicsFrameBuilder::asBytes(u32Span.value());
         image.width=static_cast<int>(width); image.height=static_cast<int>(height); image.stride=static_cast<int>(width*4U);
         image.bitsPerPixel=32; image.pixelFormat=GraphicsImagePixelFormat::RGBA32; return image;
     }
@@ -185,7 +185,9 @@ GraphicsImage loadTiffPage(TIFF* tiff, const std::uint64_t fileBytes, std::uint6
     }
     if (!tiffStoredDataCoversPage(tiff, fileBytes, storedTotal, error)) return {};
     const std::size_t size = static_cast<std::size_t>(outWidth) * pixelBytes * outHeight;
-    auto storage = std::make_shared<std::vector<std::uint8_t>>(size);
+    auto reserved = builder.reserve<std::uint8_t>(size, componentBytes);
+    if (!reserved) { error = "Could not allocate TIFF page storage."; return {}; }
+    GraphicsWriteRegion<std::uint8_t> storage = std::move(reserved).value();
     const auto store = [&](uint32_t x, uint32_t y, uint16_t component, const unsigned char* value) {
         uint32_t dx=x, dy=y;
         switch (orientation) {
@@ -198,7 +200,7 @@ GraphicsImage loadTiffPage(TIFF* tiff, const std::uint64_t fileBytes, std::uint6
         case ORIENTATION_LEFTBOT: dx=y; dy=width-1-x; break;
         default: break;
         }
-        std::memcpy(storage->data() + (static_cast<std::size_t>(dy)*outWidth+dx)*pixelBytes + component*componentBytes, value, componentBytes);
+        std::memcpy(storage.data() + (static_cast<std::size_t>(dy)*outWidth+dx)*pixelBytes + component*componentBytes, value, componentBytes);
     };
     const uint16_t planes = planar == PLANARCONFIG_SEPARATE ? samples : 1;
     const uint16_t lineComponents = planar == PLANARCONFIG_SEPARATE ? 1 : samples;
@@ -224,7 +226,7 @@ GraphicsImage loadTiffPage(TIFF* tiff, const std::uint64_t fileBytes, std::uint6
                 store(x,y,planes>1?p:c,line.data()+(x*lineComponents+c)*componentBytes);
         }
     }
-    GraphicsImage image; image.storage={storage,storage->data()}; image.size=size;
+    GraphicsImage image; image.pixels = builder.seal(std::move(storage));
     image.width=static_cast<int>(outWidth); image.height=static_cast<int>(outHeight);
     image.stride=static_cast<int>(outWidth*pixelBytes); image.bitsPerPixel=bits*samples; image.pixelFormat=format;
     return image;
@@ -240,23 +242,28 @@ GraphicsFrameFileLoadResult loadTiff(const QString& path)
     std::unique_ptr<TIFF, decltype(&TIFFClose)> tiff(handle, &TIFFClose);
     if (!tiff) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed, QStringLiteral("Could not open TIFF."));
     GraphicsFrameFileLoadResult result; result.kind=GraphicsSceneFileKind::GraphicsFrameFile;
-    result.frame.metadata = GraphicsFileIO::metadataForPath(path);
-    const std::string group = "file:" + result.frame.metadata.sourceName;
+    GraphicsFrameBuilder builder;
+    GraphicsFrameMetadata meta = GraphicsFileIO::metadataForPath(path);
+    const std::string group = "file:" + meta.sourceName;
     const auto fileBytes = static_cast<std::uint64_t>((std::max<qint64>)(0, QFileInfo(path).size()));
     std::uint64_t storedTotal=0;
     std::size_t page=0;
     do {
-        QString error; GraphicsImage image=loadTiffPage(tiff.get(),fileBytes,storedTotal,error);
+        QString error; GraphicsImage image=loadTiffPage(tiff.get(),builder,fileBytes,storedTotal,error);
         if(!image.isValid()) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("TIFF page %1: %2").arg(page+1).arg(error));
         char* title=nullptr; TIFFGetField(tiff.get(),TIFFTAG_PAGENAME,&title);
         const std::string name=title && *title ? std::string(title) : "Image "+std::to_string(page+1);
-        result.frame.addImage("image."+std::to_string(page),std::move(image),name,group);
+        builder.addImage("image."+std::to_string(page),std::move(image),name,group);
         ++page;
         if (TIFFLastDirectory(tiff.get())) break;
         if (!TIFFReadDirectory(tiff.get())) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("Could not decode the next TIFF directory."));
     } while(true);
-    result.frame.metadata.cohortId = group;
-    result.frame.metadata.primaryFileComponent = GraphicsFrameComponent::Image;
+    meta.cohortId = group;
+    meta.primaryFileComponent = GraphicsFrameComponent::Image;
+    builder.setMetadata(std::move(meta));
+    auto published = std::move(builder).publish();
+    if (!published) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData, QStringLiteral("Invalid TIFF frame."));
+    result.frame = std::move(published).value();
     return result;
 }
 #endif
@@ -290,17 +297,22 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(const QString& fi
     GraphicsImage native=graphicsImageFromQImage(image);
     if(!native.isValid()) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("Unsupported image pixel format."));
     GraphicsFrameFileLoadResult result; result.kind=GraphicsSceneFileKind::GraphicsFrameFile;
-    result.frame.addImage("image",std::move(native),"Image");
-    result.frame.metadata = GraphicsFileIO::metadataForPath(filePath);
-    result.frame.metadata.primaryFileComponent = GraphicsFrameComponent::Image;
+    GraphicsFrameBuilder builder;
+    builder.addImage("image",std::move(native),"Image");
+    GraphicsFrameMetadata meta = GraphicsFileIO::metadataForPath(filePath);
+    meta.primaryFileComponent = GraphicsFrameComponent::Image;
+    builder.setMetadata(std::move(meta));
+    auto published = std::move(builder).publish();
+    if (!published) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData, QStringLiteral("Invalid image frame."));
+    result.frame = std::move(published).value();
     return result;
 }
 
 QImage GraphicsInputFileLoader::loadImage(const QString& filePath)
 {
     auto result=loadFrame(filePath);
-    if(!result.succeeded() || result.frame.images.size()!=1) return {};
-    const auto& image=result.frame.images.front().payload;
+    if(!result.succeeded() || result.frame.images().size()!=1) return {};
+    const auto& image=result.frame.images().front().payload;
     QImage::Format format=QImage::Format_Invalid;
     switch(image.pixelFormat) {
     case GraphicsImagePixelFormat::Mono8: format=QImage::Format_Grayscale8; break;

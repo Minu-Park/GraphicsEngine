@@ -1,5 +1,7 @@
 #include "VtkPolyDataGeometry.h"
 
+#include "engine/GraphicsFrameBuilder.h"
+
 #include <QFile>
 
 #include <vtkCellArray.h>
@@ -16,25 +18,28 @@
 
 namespace
 {
-void copyPoints(vtkPolyData* data, GraphicsSampleBuffer<float>& xyz)
+GraphicsSpan<float> copyPoints(GraphicsFrameBuilder& builder, vtkPolyData* data)
 {
     const vtkIdType pointCount = data->GetNumberOfPoints();
-    xyz.resize(static_cast<std::size_t>(pointCount) * 3U);
+    auto region = builder.reserve<float>(static_cast<std::size_t>(pointCount) * 3U);
+    if (!region) return {};
     for (vtkIdType point = 0; point < pointCount; ++point)
     {
         double coordinates[3]{};
         data->GetPoint(point, coordinates);
         const std::size_t base = static_cast<std::size_t>(point) * 3U;
-        xyz[base] = static_cast<float>(coordinates[0]);
-        xyz[base + 1U] = static_cast<float>(coordinates[1]);
-        xyz[base + 2U] = static_cast<float>(coordinates[2]);
+        region.value()[base] = static_cast<float>(coordinates[0]);
+        region.value()[base + 1U] = static_cast<float>(coordinates[1]);
+        region.value()[base + 2U] = static_cast<float>(coordinates[2]);
     }
+    return builder.seal(std::move(region).value());
 }
 
 void appendPointColors(
+    GraphicsFrameBuilder& builder,
     vtkPointData* pointData,
     const vtkIdType pointCount,
-    GraphicsSampleBuffer<std::uint8_t>& colors,
+    GraphicsSpan<std::uint8_t>& colors,
     vtkDataArray*& colorArray)
 {
     colorArray = nullptr;
@@ -54,20 +59,23 @@ void appendPointColors(
             continue;
         }
 
-        colors.resize(static_cast<std::size_t>(pointCount) * 3U);
+        auto region = builder.reserve<std::uint8_t>(static_cast<std::size_t>(pointCount) * 3U);
+        if (!region) return;
         for (vtkIdType point = 0; point < pointCount; ++point)
         {
             const std::size_t base = static_cast<std::size_t>(point) * 3U;
-            colors[base] = static_cast<std::uint8_t>(array->GetComponent(point, 0));
-            colors[base + 1U] = static_cast<std::uint8_t>(array->GetComponent(point, 1));
-            colors[base + 2U] = static_cast<std::uint8_t>(array->GetComponent(point, 2));
+            region.value()[base] = static_cast<std::uint8_t>(array->GetComponent(point, 0));
+            region.value()[base + 1U] = static_cast<std::uint8_t>(array->GetComponent(point, 1));
+            region.value()[base + 2U] = static_cast<std::uint8_t>(array->GetComponent(point, 2));
         }
+        colors = builder.seal(std::move(region).value());
         colorArray = array;
         return;
     }
 }
 
 void appendScalarFields(
+    GraphicsFrameBuilder& builder,
     vtkPointData* pointData,
     const vtkIdType pointCount,
     const vtkDataArray* colorArray,
@@ -100,19 +108,22 @@ void appendScalarFields(
             MeasurementValueDomain::Decoded,
             MeasurementSampleKind::Point,
             static_cast<std::uint8_t>(bitsPerSample)};
-        field.values.resize(static_cast<std::size_t>(pointCount));
+        auto region = builder.reserve<float>(static_cast<std::size_t>(pointCount));
+        if (!region) continue;
         for (vtkIdType point = 0; point < pointCount; ++point)
         {
-            field.values[static_cast<std::size_t>(point)] =
+            region.value()[static_cast<std::size_t>(point)] =
                 static_cast<float>(array->GetComponent(point, 0));
         }
+        field.values = builder.seal(std::move(region).value());
         fields.push_back(std::move(field));
     }
 }
 
-vtkDataArray* appendHeight(vtkPointData* pointData,
+vtkDataArray* appendHeight(GraphicsFrameBuilder& builder,
+                           vtkPointData* pointData,
                            const vtkIdType pointCount,
-                           GraphicsSampleBuffer<float>& scalars)
+                           GraphicsSpan<float>& scalars)
 {
     if (!pointData)
     {
@@ -124,22 +135,26 @@ vtkDataArray* appendHeight(vtkPointData* pointData,
     {
         return nullptr;
     }
-    scalars.resize(static_cast<std::size_t>(pointCount));
+    auto region = builder.reserve<float>(static_cast<std::size_t>(pointCount));
+    if (!region) return nullptr;
     for (vtkIdType point = 0; point < pointCount; ++point)
     {
-        scalars[static_cast<std::size_t>(point)] = static_cast<float>(
+        region.value()[static_cast<std::size_t>(point)] = static_cast<float>(
             heightArray->GetComponent(point, 0));
     }
+    scalars = builder.seal(std::move(region).value());
     return heightArray;
 }
 
-void copyTriangles(vtkPolyData* data, GraphicsSampleBuffer<std::uint32_t>& triangles)
+GraphicsSpan<std::uint32_t> copyTriangles(GraphicsFrameBuilder& builder, vtkPolyData* data)
 {
     vtkCellArray* cells = data->GetPolys();
     if (!cells)
     {
-        return;
+        return {};
     }
+    std::vector<std::uint32_t> triangles;
+    triangles.reserve(static_cast<std::size_t>(cells->GetNumberOfCells()) * 3U);
     cells->InitTraversal();
     vtkIdType count = 0;
     const vtkIdType* points = nullptr;
@@ -153,6 +168,8 @@ void copyTriangles(vtkPolyData* data, GraphicsSampleBuffer<std::uint32_t>& trian
         triangles.push_back(static_cast<std::uint32_t>(points[1]));
         triangles.push_back(static_cast<std::uint32_t>(points[2]));
     }
+    auto adopted = builder.adopt(std::move(triangles));
+    return adopted ? std::move(adopted).value() : GraphicsSpan<std::uint32_t>{};
 }
 }
 
@@ -163,11 +180,12 @@ std::optional<PointCloudData> VtkPolyDataGeometry::pointCloudFrom(vtkPolyData* d
         return std::nullopt;
     }
 
+    GraphicsFrameBuilder builder;
     PointCloudData cloud;
-    copyPoints(data, cloud.xyz);
+    cloud.xyz = copyPoints(builder, data);
     vtkDataArray* colorArray = nullptr;
-    appendPointColors(data->GetPointData(), data->GetNumberOfPoints(), cloud.rgb, colorArray);
-    appendScalarFields(data->GetPointData(), data->GetNumberOfPoints(), colorArray, nullptr,
+    appendPointColors(builder, data->GetPointData(), data->GetNumberOfPoints(), cloud.rgb, colorArray);
+    appendScalarFields(builder, data->GetPointData(), data->GetNumberOfPoints(), colorArray, nullptr,
                        cloud.scalarFields);
     return cloud.isValid() ? std::optional<PointCloudData>(std::move(cloud)) : std::nullopt;
 }
@@ -189,14 +207,15 @@ std::optional<SurfaceMeshData> VtkPolyDataGeometry::surfaceMeshFrom(vtkPolyData*
         return std::nullopt;
     }
 
+    GraphicsFrameBuilder builder;
     SurfaceMeshData mesh;
-    copyPoints(triangles, mesh.xyz);
-    copyTriangles(triangles, mesh.triangles);
+    mesh.xyz = copyPoints(builder, triangles);
+    mesh.triangles = copyTriangles(builder, triangles);
     vtkDataArray* colorArray = nullptr;
-    appendPointColors(triangles->GetPointData(), triangles->GetNumberOfPoints(), mesh.rgb, colorArray);
+    appendPointColors(builder, triangles->GetPointData(), triangles->GetNumberOfPoints(), mesh.rgb, colorArray);
     vtkDataArray* heightArray = appendHeight(
-        triangles->GetPointData(), triangles->GetNumberOfPoints(), mesh.scalars);
-    appendScalarFields(triangles->GetPointData(), triangles->GetNumberOfPoints(), colorArray,
+        builder, triangles->GetPointData(), triangles->GetNumberOfPoints(), mesh.scalars);
+    appendScalarFields(builder, triangles->GetPointData(), triangles->GetNumberOfPoints(), colorArray,
                        heightArray, mesh.scalarFields);
     return mesh.isValid() ? std::optional<SurfaceMeshData>(std::move(mesh)) : std::nullopt;
 }

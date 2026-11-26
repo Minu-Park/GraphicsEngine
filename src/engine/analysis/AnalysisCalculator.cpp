@@ -1306,12 +1306,12 @@ struct ImageAnalysisSource
 {
     if (image.pixelFormat == GraphicsImagePixelFormat::Jpeg
         && image.data() != nullptr
-        && image.size > 0U
-        && image.size <= static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+        && !image.pixels.empty()
+        && image.pixels.size() <= static_cast<std::size_t>((std::numeric_limits<int>::max)()))
     {
         const QImage decoded = QImage::fromData(
             reinterpret_cast<const uchar*>(image.data()),
-            static_cast<int>(image.size),
+            static_cast<int>(image.pixels.size()),
             "JPEG");
         if (!decoded.isNull())
         {

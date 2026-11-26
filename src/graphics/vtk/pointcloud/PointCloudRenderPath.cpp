@@ -65,8 +65,8 @@ PointCloudRenderPath::PointCloudRenderPath()
 
 void PointCloudRenderPath::clear()
 {
-    m_xyz.clear();
-    m_rgb.clear();
+    m_xyz = {};
+    m_rgb = {};
     m_scalarFields.clear();
     m_heightScalars.clear();
     m_pointCount = 0;
@@ -84,7 +84,7 @@ void PointCloudRenderPath::setPointCloud(const PointCloudData& cloud)
     const bool hasRgb = cloud.rgb.size() == pointCount * 3U;
 
     m_xyz = cloud.xyz;
-    m_rgb = hasRgb ? cloud.rgb : GraphicsSampleBuffer<std::uint8_t>();
+    m_rgb = hasRgb ? cloud.rgb : GraphicsSpan<std::uint8_t>();
     m_scalarFields = cloud.scalarFields;
     bindOwnedArrays(pointCount, hasRgb);
 }
@@ -95,7 +95,7 @@ void PointCloudRenderPath::setPointCloud(PointCloudData&& cloud)
     const bool hasRgb = cloud.rgb.size() == pointCount * 3U;
 
     m_xyz = std::move(cloud.xyz);
-    m_rgb = hasRgb ? std::move(cloud.rgb) : GraphicsSampleBuffer<std::uint8_t>();
+    m_rgb = hasRgb ? std::move(cloud.rgb) : GraphicsSpan<std::uint8_t>();
     m_scalarFields = std::move(cloud.scalarFields);
     bindOwnedArrays(pointCount, hasRgb);
 }
@@ -222,7 +222,7 @@ void PointCloudRenderPath::refreshColorMapping()
         return;
     }
 
-    const GraphicsSampleBuffer<float>* scalarValues = selectedScalarValues();
+    const GraphicsSpan<float>* scalarValues = selectedScalarValues();
     const bool hasRgb = m_rgb.size() == m_pointCount * 3U;
     const bool hasScalar = scalarValues != nullptr && hasSelectedScalarValues();
     // Height comes from XYZ, so it is available whenever points are.
@@ -325,7 +325,7 @@ void PointCloudRenderPath::applyMappedScalars(const std::vector<float>& values,
                            minValue, maxValue, rangeKey, m_hasPinnedScalarRange);
 }
 
-void PointCloudRenderPath::applyMappedScalars(const GraphicsSampleBuffer<float>& values,
+void PointCloudRenderPath::applyMappedScalars(const GraphicsSpan<float>& values,
                                               const RainbowRangeKey rangeKey)
 {
     m_scalars->SetName("Scalar");
@@ -344,7 +344,7 @@ void PointCloudRenderPath::rebuildHeightScalars()
     fillHeightFromXyz(m_xyz, m_heightScalars);
 }
 
-const GraphicsSampleBuffer<float>* PointCloudRenderPath::selectedScalarValues() const noexcept
+const GraphicsSpan<float>* PointCloudRenderPath::selectedScalarValues() const noexcept
 {
     if (m_renderOptions.scalarSource == ScalarFieldSource::Intensity)
     {
@@ -379,7 +379,7 @@ const GraphicsSampleBuffer<float>* PointCloudRenderPath::selectedScalarValues() 
 
 bool PointCloudRenderPath::hasSelectedScalarValues() const noexcept
 {
-    const GraphicsSampleBuffer<float>* values = selectedScalarValues();
+    const GraphicsSpan<float>* values = selectedScalarValues();
     return values != nullptr && values->size() == m_pointCount;
 }
 

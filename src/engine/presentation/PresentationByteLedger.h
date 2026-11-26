@@ -2,14 +2,13 @@
 
 /**
  * @file PresentationByteLedger.h
- * @brief Internal distinct-storage accounting for presentation admission.
+ * @brief Internal distinct-allocation accounting for presentation admission.
  *
- * The ledger tracks shared image storage by owner identity and vector-backed
- * Range/PointCloud/Surface buffers by per-collection owner tokens. Pending,
- * in-flight, current and Live-analysis retention are separate categories so
- * the scheduler can enforce a soft byte cap without counting the same buffer
- * twice. Image storage stays weakly referenced; only synthetic vector tokens
- * are held strongly so their identity cannot alias a released address.
+ * The ledger tracks every GraphicsSpan's GraphicsAllocation by its live
+ * (address, generation) identity and backing capacity. Pending, in-flight,
+ * current and Live-analysis retention are separate categories so the scheduler
+ * can enforce a soft byte cap without counting shared storage twice or keeping
+ * released allocations alive.
  *
  * `collect()` enumerates one frame once; admission then reuses the returned
  * `Storage` for the byte total, the distinct delta and the queue transition.
@@ -21,11 +20,9 @@
 
 #include "engine/GraphicsFrame.h"
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <map>
-#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -34,7 +31,7 @@ namespace graphics::presentation
 class PresentationByteLedger final
 {
 public:
-    /** One frame's distinct storage identities, collected once at admission. */
+    /** One frame's distinct allocation identities, collected once at admission. */
     class Storage final
     {
     public:
@@ -47,12 +44,24 @@ public:
 
     private:
         friend class PresentationByteLedger;
+        struct AllocationKey
+        {
+            const GraphicsAllocation* address = nullptr;
+            std::uint32_t generation = 0;
+
+            friend bool operator==(const AllocationKey& lhs, const AllocationKey& rhs) noexcept
+            {
+                return lhs.address == rhs.address && lhs.generation == rhs.generation;
+            }
+            friend bool operator<(const AllocationKey& lhs, const AllocationKey& rhs) noexcept
+            {
+                if (lhs.address != rhs.address) return lhs.address < rhs.address;
+                return lhs.generation < rhs.generation;
+            }
+        };
         struct Ref
         {
-            /** Keeps a synthetic vector token alive; null for image storage. */
-            std::shared_ptr<const void> strongOwner;
-            /** Identity key used by the ledger map. */
-            std::weak_ptr<const void> owner;
+            AllocationKey owner;
             std::uint64_t bytes = 0;
         };
         std::vector<Ref> refs;
@@ -106,11 +115,6 @@ public:
     /** Releases one Live-analysis retention. */
     void releaseAnalysis(const GraphicsFrame& frame);
 
-#ifdef GRAPHICSENGINE_TESTING
-    /** Test-only count of live vector storage tokens. */
-    [[nodiscard]] std::size_t syntheticOwnerCount() const noexcept;
-#endif
-
     [[nodiscard]] std::uint64_t pendingBytes() const noexcept { return m_pendingBytes; }
     [[nodiscard]] std::uint64_t retainedBytes() const noexcept { return m_retainedBytes; }
     [[nodiscard]] std::uint64_t pendingCount() const noexcept
@@ -129,8 +133,7 @@ public:
     void releaseAll();
 
 private:
-    using Owner = std::weak_ptr<const void>;
-    using OwnerLess = std::owner_less<Owner>;
+    using Owner = Storage::AllocationKey;
     struct Entry
     {
         std::uint64_t bytes = 0;
@@ -155,7 +158,6 @@ private:
         std::uint32_t count = 0;
     };
 
-    void appendVectorRef(Storage& storage, std::uint64_t bytes);
     void addPendingRefs(const Storage& storage);
     void releasePendingRefs(const Storage& storage);
     void releaseInFlightRefs(const Storage& storage);
@@ -166,9 +168,7 @@ private:
     void refreshEntry(Entry& entry);
     void updatePeaks() noexcept;
 
-    std::map<Owner, Entry, OwnerLess> m_entries;
-    std::shared_ptr<std::atomic<std::size_t>> m_vectorTokenCount =
-        std::make_shared<std::atomic<std::size_t>>(0);
+    std::map<Owner, Entry> m_entries;
     std::unordered_map<std::uint64_t, Storage> m_pendingFrames;
     std::unordered_map<std::uint64_t, Storage> m_inFlightFrames;
     /** Keyed by frame address; the adapter releases before frame destruction. */

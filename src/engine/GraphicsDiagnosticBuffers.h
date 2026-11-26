@@ -54,12 +54,11 @@ struct GraphicsDiagnosticBuffers
         add(spans, values.data(), values.capacity(), derived, true);
     }
 
-    /** @brief Records a sample buffer span; borrowed samples have no extra capacity. */
+    /** @brief Records an immutable frame span. */
     template <typename T>
-    static void addVector(std::vector<Span>& spans, const GraphicsSampleBuffer<T>& values, const bool derived)
+    static void addVector(std::vector<Span>& spans, const GraphicsSpan<T>& values, const bool derived)
     {
         add(spans, values.data(), values.size(), derived);
-        add(spans, values.data(), values.capacity(), derived, true);
     }
 
     /** @brief Appends each owned range channel and validity buffer. */
@@ -100,7 +99,7 @@ struct GraphicsDiagnosticBuffers
     /** @brief Appends the native image storage extent. */
     static void addImage(std::vector<Span>& spans, const GraphicsImage& image, const bool derived)
     {
-        add(spans, image.storage.get(), image.size, derived);
+        add(spans, image.data(), image.pixels.size(), derived);
     }
 
     /** @brief Records contiguous VTK storage without materializing non-contiguous arrays. */
@@ -149,10 +148,10 @@ struct GraphicsDiagnosticBuffers
     /** @brief Appends all resource payloads in a retained revision. */
     static void addFrame(std::vector<Span>& spans, const GraphicsFrame& frame, const bool derived)
     {
-        for (const auto& resource : frame.images) addImage(spans, resource.payload, derived);
-        for (const auto& resource : frame.ranges) addRange(spans, resource.payload, derived);
-        for (const auto& resource : frame.pointClouds) addCloud(spans, resource.payload, derived);
-        for (const auto& resource : frame.surfaces) addSurface(spans, resource.payload, derived);
+        for (const auto& resource : frame.images()) addImage(spans, resource.payload, derived);
+        for (const auto& resource : frame.ranges()) addRange(spans, resource.payload, derived);
+        for (const auto& resource : frame.pointClouds()) addCloud(spans, resource.payload, derived);
+        for (const auto& resource : frame.surfaces()) addSurface(spans, resource.payload, derived);
     }
 
     /** @brief Counts overlapping address extents once. */

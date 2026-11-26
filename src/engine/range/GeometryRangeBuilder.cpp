@@ -1,5 +1,7 @@
 #include "GeometryRangeBuilder.h"
 
+#include "engine/GraphicsFrameBuilder.h"
+
 #include <vtkCellArray.h>
 #include <vtkGenericCell.h>
 #include <vtkNew.h>
@@ -47,7 +49,7 @@ bool stopRequested(const std::atomic_bool* cancelled)
     return cancelled && cancelled->load(std::memory_order_relaxed);
 }
 
-std::optional<ProjectionLayout> describeProjection(const GraphicsSampleBuffer<float>& xyz,
+std::optional<ProjectionLayout> describeProjection(const GraphicsSpan<float>& xyz,
                                                    const ProjectionOptions& options)
 {
     const auto axes = projectionAxes(options.plane);
@@ -59,19 +61,26 @@ std::optional<ProjectionLayout> describeProjection(const GraphicsSampleBuffer<fl
                             *axes, bounds->low, bounds->high};
 }
 
-RangeFrame projectionRaster(const ProjectionLayout& layout, const double spacing, const GraphicsLengthUnit unit)
+struct ProjectionRasterBuffers
 {
     RangeFrame range;
-    range.width = layout.grid.width;
-    range.height = layout.grid.height;
-    range.lengthUnit = unit;
-    range.xOffset = layout.low[layout.axes[0]];
-    range.yOffset = layout.low[layout.axes[1]];
-    range.xScale = range.yScale = spacing;
-    const auto count = static_cast<std::size_t>(range.width) * range.height;
-    range.zValues.resize(count, std::numeric_limits<float>::quiet_NaN());
-    range.validMask.resize(count, 0);
-    return range;
+    std::vector<float> zValues;
+    std::vector<std::uint8_t> validMask;
+};
+
+ProjectionRasterBuffers projectionRaster(const ProjectionLayout& layout, const double spacing, const GraphicsLengthUnit unit)
+{
+    ProjectionRasterBuffers buffers;
+    buffers.range.width = layout.grid.width;
+    buffers.range.height = layout.grid.height;
+    buffers.range.lengthUnit = unit;
+    buffers.range.xOffset = layout.low[layout.axes[0]];
+    buffers.range.yOffset = layout.low[layout.axes[1]];
+    buffers.range.xScale = buffers.range.yScale = spacing;
+    const auto count = static_cast<std::size_t>(buffers.range.width) * buffers.range.height;
+    buffers.zValues.assign(count, std::numeric_limits<float>::quiet_NaN());
+    buffers.validMask.assign(count, 0);
+    return buffers;
 }
 
 struct GridAxis
@@ -114,7 +123,7 @@ struct RestoredGrid
     std::vector<std::size_t> vertexIndices;
 };
 
-std::optional<RestoredGrid> restore(const GraphicsSampleBuffer<float>& xyz,
+std::optional<RestoredGrid> restore(const GraphicsSpan<float>& xyz,
                                     const GraphicsLengthUnit unit, const bool keepVertexIndices)
 {
     const auto pointCount = xyz.size() / 3U;
@@ -146,14 +155,14 @@ std::optional<RestoredGrid> restore(const GraphicsSampleBuffer<float>& xyz,
     range.yScale = y.pitch;
     range.xOffset = x.origin;
     range.yOffset = y.origin;
-    range.zValues.resize(count, std::numeric_limits<float>::quiet_NaN());
+    std::vector<float> zValues(count, std::numeric_limits<float>::quiet_NaN());
     if (keepVertexIndices) restored.vertexIndices.reserve(pointCount);
 
     std::size_t filled = 0;
     for (std::size_t base = 0; base < xyz.size(); base += 3)
     {
         const auto index = y.indexOf(xyz[base + 1]) * width + x.indexOf(xyz[base]);
-        float& z = range.zValues[index];
+        float& z = zValues[index];
         if (std::isnan(z))
         {
             z = xyz[base + 2];
@@ -166,6 +175,10 @@ std::optional<RestoredGrid> restore(const GraphicsSampleBuffer<float>& xyz,
         if (keepVertexIndices) restored.vertexIndices.push_back(index);
     }
     if (filled != count) return std::nullopt;
+    GraphicsFrameBuilder builder;
+    auto adopted = builder.adopt(std::move(zValues));
+    if (!adopted) return std::nullopt;
+    range.zValues = std::move(adopted).value();
     return restored;
 }
 
@@ -221,7 +234,7 @@ std::optional<RangeFrame> GeometryRangeBuilder::restoreGrid(const SurfaceMeshDat
 }
 
 std::optional<GeometryRangeBuilder::ProjectionGrid> GeometryRangeBuilder::projectionGrid(
-    const GraphicsSampleBuffer<float>& xyz, const ProjectionOptions& options)
+    const GraphicsSpan<float>& xyz, const ProjectionOptions& options)
 {
     const auto layout = describeProjection(xyz, options);
     if (!layout) return std::nullopt;
@@ -229,7 +242,7 @@ std::optional<GeometryRangeBuilder::ProjectionGrid> GeometryRangeBuilder::projec
 }
 
 std::optional<GeometryRangeBuilder::ProjectionBounds> GeometryRangeBuilder::projectionBounds(
-    const GraphicsSampleBuffer<float>& xyz)
+    const GraphicsSpan<float>& xyz)
 {
     if (xyz.empty() || xyz.size() % 3 != 0) return std::nullopt;
     ProjectionBounds bounds;
@@ -265,7 +278,8 @@ std::optional<RangeFrame> GeometryRangeBuilder::project(
     const auto layout = describeProjection(cloud.xyz, options);
     if (!layout || stopRequested(cancelled)) return std::nullopt;
 
-    auto range = projectionRaster(*layout, options.spacing, cloud.coordinateUnit);
+    auto raster = projectionRaster(*layout, options.spacing, cloud.coordinateUnit);
+    auto& range = raster.range;
     const auto [u, v, depth] = layout->axes;
     const bool positive = options.side == Side::Positive;
     for (std::size_t base = 0; base < cloud.xyz.size(); base += 3)
@@ -275,12 +289,18 @@ std::optional<RangeFrame> GeometryRangeBuilder::project(
         const auto row = std::lround((cloud.xyz[base + v] - range.yOffset) / options.spacing);
         const auto index = static_cast<std::size_t>(row) * range.width + column;
         const float z = cloud.xyz[base + depth];
-        if (!range.validMask[index] || (positive ? z > range.zValues[index] : z < range.zValues[index]))
+        if (!raster.validMask[index] || (positive ? z > raster.zValues[index] : z < raster.zValues[index]))
         {
-            range.validMask[index] = 1;
-            range.zValues[index] = z;
+            raster.validMask[index] = 1;
+            raster.zValues[index] = z;
         }
     }
+    GraphicsFrameBuilder builder;
+    auto zSpan = builder.adopt(std::move(raster.zValues));
+    auto maskSpan = builder.adopt(std::move(raster.validMask));
+    if (!zSpan || !maskSpan) return std::nullopt;
+    range.zValues = std::move(zSpan).value();
+    range.validMask = std::move(maskSpan).value();
     return range;
 }
 
@@ -288,18 +308,23 @@ std::optional<std::string> GeometryRangeBuilder::projectIntoFrame(
     GraphicsFrame& frame, const std::string& sourceId, const ProjectionOptions& options,
     const std::atomic_bool* cancelled)
 {
+    GraphicsFrameBuilder builder;
+    builder.revise(frame);
     const auto append = [&](auto& resource) -> std::optional<std::string> {
         auto range = project(resource.payload, options, cancelled);
         if (!range || stopRequested(cancelled)) return std::nullopt;
         const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
         auto group = resource.descriptor.groupId.empty() ? id : resource.descriptor.groupId;
-        frame.addRange(id, std::move(*range), "Projected Range", group);
+        builder.addRange(id, std::move(*range), "Projected Range", group);
         resource.descriptor.groupId = std::move(group);
+        auto published = std::move(builder).publish();
+        if (!published) return std::nullopt;
+        frame = std::move(published).value();
         return id;
     };
-    for (auto& resource : frame.surfaces)
+    for (auto& resource : builder.content().surfaces)
         if (resource.descriptor.id == sourceId) return append(resource);
-    for (auto& resource : frame.pointClouds)
+    for (auto& resource : builder.content().pointClouds)
         if (resource.descriptor.id == sourceId) return append(resource);
     return std::nullopt;
 }
@@ -336,7 +361,8 @@ std::optional<RangeFrame> GeometryRangeBuilder::project(
     locator->SetDataSet(polyData);
     locator->BuildLocator();
 
-    auto range = projectionRaster(*layout, options.spacing, mesh.coordinateUnit);
+    auto raster = projectionRaster(*layout, options.spacing, mesh.coordinateUnit);
+    auto& range = raster.range;
     const auto [u, v, depth] = layout->axes;
     const auto margin = std::max(1.0, (layout->high[depth] - layout->low[depth]) * 0.001);
     double start[3]{}, end[3]{};
@@ -359,11 +385,17 @@ std::optional<RangeFrame> GeometryRangeBuilder::project(
             if (!locator->IntersectWithLine(start, end, options.spacing * 1.0e-8, distance,
                                            hit, parametric, subId, cellId, cell)) continue;
             const auto index = static_cast<std::size_t>(row) * range.width + column;
-            range.zValues[index] = static_cast<float>(hit[depth]);
-            range.validMask[index] = 1;
+            raster.zValues[index] = static_cast<float>(hit[depth]);
+            raster.validMask[index] = 1;
             any = true;
         }
     }
     if (!any) return std::nullopt;
+    GraphicsFrameBuilder builder;
+    auto zSpan = builder.adopt(std::move(raster.zValues));
+    auto maskSpan = builder.adopt(std::move(raster.validMask));
+    if (!zSpan || !maskSpan) return std::nullopt;
+    range.zValues = std::move(zSpan).value();
+    range.validMask = std::move(maskSpan).value();
     return range;
 }

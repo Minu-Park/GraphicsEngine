@@ -1,8 +1,11 @@
 #include "GraphicsSceneFileIO.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 
 #include "engine/range/RangeFrameGeometryBuilder.h"
+
+#include <cstring>
 
 #include <QDataStream>
 #include <QBuffer>
@@ -199,7 +202,7 @@ bool readString(QDataStream& stream, std::string& value)
 }
 
 template <typename T>
-bool writeVector(QDataStream& stream, const GraphicsSampleBuffer<T>& values)
+bool writeVector(QDataStream& stream, const GraphicsSpan<T>& values)
 {
     static_assert(alignof(T) <= 256, "Encoded sample alignment must fit in one byte.");
     if (values.size() > kMaxElements
@@ -248,8 +251,8 @@ bool writeVector(QDataStream& stream, const GraphicsSampleBuffer<T>& values)
  * guarantees alignment).
  */
 template <typename T>
-bool readVector(QDataStream& stream, GraphicsSampleBuffer<T>& values, const std::size_t maxElements,
-                const std::shared_ptr<const void>& owner,
+bool readVector(QDataStream& stream, GraphicsFrameBuilder& builder, GraphicsSpan<T>& values,
+                const std::size_t maxElements, const std::shared_ptr<const void>& owner,
                 const GraphicsSceneFileIO::StorageResolver& resolver = {})
 {
     static_assert(alignof(T) <= 256, "Encoded sample alignment must fit in one byte.");
@@ -272,7 +275,12 @@ bool readVector(QDataStream& stream, GraphicsSampleBuffer<T>& values, const std:
             return false;
         }
     }
-    if (count != 0 && (owner || resolver))
+    if (count == 0)
+    {
+        values = {};
+        return true;
+    }
+    if (owner || resolver)
     {
         auto* const buffer = qobject_cast<QBuffer*>(stream.device());
         if (buffer == nullptr)
@@ -291,7 +299,13 @@ bool readVector(QDataStream& stream, GraphicsSampleBuffer<T>& values, const std:
                 {
                     return false;
                 }
-                values = GraphicsSampleBuffer<T>::borrowed(std::move(storage), samples, static_cast<std::size_t>(count));
+                auto borrowed = builder.borrow<T>(
+                    std::move(storage), samples, static_cast<std::size_t>(count), GraphicsBorrow::Immutable);
+                if (!borrowed)
+                {
+                    return false;
+                }
+                values = std::move(borrowed).value();
                 return buffer->seek(position + bytes);
             }
         }
@@ -302,14 +316,28 @@ bool readVector(QDataStream& stream, GraphicsSampleBuffer<T>& values, const std:
             {
                 return false;
             }
-            values = GraphicsSampleBuffer<T>::borrowed(owner, samples, static_cast<std::size_t>(count));
+            auto borrowed = builder.borrow<T>(
+                owner, samples, static_cast<std::size_t>(count), GraphicsBorrow::Immutable);
+            if (!borrowed)
+            {
+                return false;
+            }
+            values = std::move(borrowed).value();
             return buffer->seek(position + bytes);
         }
     }
 
-    values.resize(static_cast<std::size_t>(count));
-    return bytes == 0
-        || stream.readRawData(reinterpret_cast<char*>(values.data()), bytes) == bytes;
+    auto region = builder.reserve<T>(static_cast<std::size_t>(count));
+    if (!region)
+    {
+        return false;
+    }
+    if (bytes != 0 && stream.readRawData(reinterpret_cast<char*>(region.value().data()), bytes) != bytes)
+    {
+        return false;
+    }
+    values = builder.seal(std::move(region).value());
+    return true;
 }
 
 bool writeDescriptor(QDataStream& stream, const MeasurementFieldDescriptor& descriptor)
@@ -382,7 +410,8 @@ bool writeRangeFrame(QDataStream& stream, const RangeFrame& frame)
         && writeString(stream, frame.frameId);
 }
 
-bool readRangeFrame(QDataStream& stream, RangeFrame& frame, const std::shared_ptr<const void>& owner, const GraphicsSceneFileIO::StorageResolver& resolver)
+bool readRangeFrame(QDataStream& stream, GraphicsFrameBuilder& builder, RangeFrame& frame,
+                    const std::shared_ptr<const void>& owner, const GraphicsSceneFileIO::StorageResolver& resolver)
 {
     qint32 width = 0;
     qint32 height = 0;
@@ -406,18 +435,18 @@ bool readRangeFrame(QDataStream& stream, RangeFrame& frame, const std::shared_pt
     }
     const std::size_t expected = unsignedWidth * unsignedHeight;
     if (expected > kMaxElements
-        || !readVector(stream, frame.zValues, expected, owner, resolver)
-        || !readVector(stream, frame.xValues, expected, owner, resolver)
-        || !readVector(stream, frame.yValues, expected, owner, resolver)
-        || !readVector(stream, frame.validMask, expected, owner, resolver)
-        || !readVector(stream, frame.intensityValidMask, expected, owner, resolver)
-        || !readVector(stream, frame.confidenceValidMask, expected, owner, resolver)
-        || !readVector(stream, frame.intensity, expected, owner, resolver)
-        || !readVector(stream, frame.confidence, expected, owner, resolver)
-        || !readVector(stream, frame.rangeRaw, expected, owner, resolver)
-        || !readVector(stream, frame.intensityRaw, expected, owner, resolver)
-        || !readVector(stream, frame.confidenceRaw, expected, owner, resolver)
-        || !readVector(stream, frame.rgb, expected * 3U, owner, resolver))
+        || !readVector(stream, builder, frame.zValues, expected, owner, resolver)
+        || !readVector(stream, builder, frame.xValues, expected, owner, resolver)
+        || !readVector(stream, builder, frame.yValues, expected, owner, resolver)
+        || !readVector(stream, builder, frame.validMask, expected, owner, resolver)
+        || !readVector(stream, builder, frame.intensityValidMask, expected, owner, resolver)
+        || !readVector(stream, builder, frame.confidenceValidMask, expected, owner, resolver)
+        || !readVector(stream, builder, frame.intensity, expected, owner, resolver)
+        || !readVector(stream, builder, frame.confidence, expected, owner, resolver)
+        || !readVector(stream, builder, frame.rangeRaw, expected, owner, resolver)
+        || !readVector(stream, builder, frame.intensityRaw, expected, owner, resolver)
+        || !readVector(stream, builder, frame.confidenceRaw, expected, owner, resolver)
+        || !readVector(stream, builder, frame.rgb, expected * 3U, owner, resolver))
     {
         return false;
     }
@@ -457,10 +486,11 @@ bool writePointCloud(QDataStream& stream, const PointCloudData& cloud)
     return stream.status() == QDataStream::Ok;
 }
 
-bool readPointCloud(QDataStream& stream, PointCloudData& cloud, const std::shared_ptr<const void>& owner, const GraphicsSceneFileIO::StorageResolver& resolver)
+bool readPointCloud(QDataStream& stream, GraphicsFrameBuilder& builder, PointCloudData& cloud,
+                    const std::shared_ptr<const void>& owner, const GraphicsSceneFileIO::StorageResolver& resolver)
 {
-    if (!readVector(stream, cloud.xyz, kMaxElements * 3U, owner, resolver)
-        || !readVector(stream, cloud.rgb, kMaxElements * 3U, owner, resolver))
+    if (!readVector(stream, builder, cloud.xyz, kMaxElements * 3U, owner, resolver)
+        || !readVector(stream, builder, cloud.rgb, kMaxElements * 3U, owner, resolver))
     {
         return false;
     }
@@ -475,7 +505,7 @@ bool readPointCloud(QDataStream& stream, PointCloudData& cloud, const std::share
     for (ScalarField& field : cloud.scalarFields)
     {
         if (!readString(stream, field.name)
-            || !readVector(stream, field.values, pointCount, owner, resolver)
+            || !readVector(stream, builder, field.values, pointCount, owner, resolver)
             || !readDescriptor(stream, field.descriptor))
         {
             return false;
@@ -508,12 +538,13 @@ bool writeSurfaceMesh(QDataStream& stream, const SurfaceMeshData& mesh)
         })();
 }
 
-bool readSurfaceMesh(QDataStream& stream, SurfaceMeshData& mesh, const std::shared_ptr<const void>& owner, const GraphicsSceneFileIO::StorageResolver& resolver)
+bool readSurfaceMesh(QDataStream& stream, GraphicsFrameBuilder& builder, SurfaceMeshData& mesh,
+                     const std::shared_ptr<const void>& owner, const GraphicsSceneFileIO::StorageResolver& resolver)
 {
-    if (!readVector(stream, mesh.xyz, kMaxElements * 3U, owner, resolver)
-        || !readVector(stream, mesh.triangles, kMaxElements * 3U, owner, resolver)
-        || !readVector(stream, mesh.scalars, kMaxElements, owner, resolver)
-        || !readVector(stream, mesh.rgb, kMaxElements * 3U, owner, resolver))
+    if (!readVector(stream, builder, mesh.xyz, kMaxElements * 3U, owner, resolver)
+        || !readVector(stream, builder, mesh.triangles, kMaxElements * 3U, owner, resolver)
+        || !readVector(stream, builder, mesh.scalars, kMaxElements, owner, resolver)
+        || !readVector(stream, builder, mesh.rgb, kMaxElements * 3U, owner, resolver))
     {
         return false;
     }
@@ -528,7 +559,7 @@ bool readSurfaceMesh(QDataStream& stream, SurfaceMeshData& mesh, const std::shar
     for (ScalarField& field : mesh.scalarFields)
     {
         if (!readString(stream, field.name)
-            || !readVector(stream, field.values, pointCount, owner, resolver)
+            || !readVector(stream, builder, field.values, pointCount, owner, resolver)
             || !readDescriptor(stream, field.descriptor))
         {
             return false;
@@ -650,8 +681,8 @@ bool readResourceDescriptor(QDataStream& stream, GraphicsResourceDescriptor& des
 bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)
 {
     if (!image.isValid()
-        || image.size > kMaxBlobBytes
-        || image.size > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+        || image.pixels.size() > kMaxBlobBytes
+        || image.pixels.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
     {
         return false;
     }
@@ -659,7 +690,7 @@ bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)
     // Borrow for this synchronous write only; encoding need not clone the native image.
     const QByteArray payload = QByteArray::fromRawData(
         reinterpret_cast<const char*>(image.data()),
-        static_cast<int>(image.size));
+        static_cast<int>(image.pixels.size()));
     stream << static_cast<qint32>(image.width)
            << static_cast<qint32>(image.height)
            << static_cast<qint32>(image.stride)
@@ -672,7 +703,8 @@ bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)
     return stream.status() == QDataStream::Ok && writeAlignedBlob(stream, payload, kMaxBlobBytes);
 }
 
-bool readGraphicsImage(QDataStream& stream, GraphicsImage& image, const std::shared_ptr<const void>& owner,
+bool readGraphicsImage(QDataStream& stream, GraphicsFrameBuilder& builder, GraphicsImage& image,
+                       const std::shared_ptr<const void>& owner,
                        const GraphicsSceneFileIO::StorageResolver& resolver)
 {
     qint32 width = 0;
@@ -693,6 +725,8 @@ bool readGraphicsImage(QDataStream& stream, GraphicsImage& image, const std::sha
         return false;
     }
 
+    const auto bits = graphicsImagePixelFormatInfo(static_cast<GraphicsImagePixelFormat>(pixelFormat)).componentBits;
+    const std::size_t alignment = bits == 32 ? alignof(std::uint32_t) : (bits == 16 ? alignof(std::uint16_t) : 1);
     if (owner || resolver) {
         quint64 size = 0;
         quint8 padding = 0;
@@ -707,26 +741,44 @@ bool readGraphicsImage(QDataStream& stream, GraphicsImage& image, const std::sha
         auto& buffer = static_cast<QBuffer&>(*stream.device());
         const auto position = buffer.pos();
         const auto* pixels = reinterpret_cast<const std::uint8_t*>(buffer.buffer().constData() + position);
-        const auto bits = graphicsImagePixelFormatInfo(static_cast<GraphicsImagePixelFormat>(pixelFormat)).componentBits;
-        const std::size_t alignment = bits == 32 ? alignof(std::uint32_t) : (bits == 16 ? alignof(std::uint16_t) : 1);
-        if (resolver) image.storage = resolver(pixels, std::size_t(size));
-        if (image.storage) {
-            if (reinterpret_cast<std::uintptr_t>(image.storage.get()) % alignment != 0) return false;
-        } else if (owner && reinterpret_cast<std::uintptr_t>(pixels) % alignment == 0) {
-            image.storage = std::shared_ptr<const std::uint8_t>(owner, pixels);
+        if (size == 0) {
+            image.pixels = {};
         } else {
-            // Encoded blobs need not start at a typed sample boundary. Preserve
-            // portable native access instead of exposing an unaligned typed view.
-            auto bytes = std::make_shared<QByteArray>(reinterpret_cast<const char*>(pixels), qsizetype(size));
-            image.storage = std::shared_ptr<const std::uint8_t>(bytes, reinterpret_cast<const std::uint8_t*>(bytes->constData()));
+            if (resolver) {
+                if (auto borrowedStorage = resolver(pixels, std::size_t(size))) {
+                    const auto* ptr = borrowedStorage.get();
+                    if (reinterpret_cast<std::uintptr_t>(ptr) % alignment != 0) return false;
+                    auto span = builder.borrow<std::uint8_t>(
+                        std::move(borrowedStorage), ptr, std::size_t(size), GraphicsBorrow::Immutable);
+                    if (!span) return false;
+                    image.pixels = std::move(span).value();
+                }
+            }
+            if (image.pixels.empty() && owner && reinterpret_cast<std::uintptr_t>(pixels) % alignment == 0) {
+                auto span = builder.borrow<std::uint8_t>(
+                    owner, pixels, std::size_t(size), GraphicsBorrow::Immutable);
+                if (!span) return false;
+                image.pixels = std::move(span).value();
+            } else if (image.pixels.empty()) {
+                // Encoded blobs need not start at a typed sample boundary. Preserve
+                // portable native access instead of exposing an unaligned typed view.
+                auto region = builder.reserve<std::uint8_t>(std::size_t(size), alignment);
+                if (!region) return false;
+                std::memcpy(region.value().data(), pixels, std::size_t(size));
+                image.pixels = builder.seal(std::move(region).value());
+            }
         }
-        image.size = std::size_t(size);
         if (!buffer.seek(position + qint64(size))) return false;
     } else {
         if (!readAlignedBlob(stream, payload, kMaxBlobBytes)) return false;
-        auto bytes = std::make_shared<QByteArray>(std::move(payload));
-        image.storage = std::shared_ptr<const std::uint8_t>(bytes, reinterpret_cast<const std::uint8_t*>(bytes->constData()));
-        image.size = static_cast<std::size_t>(bytes->size());
+        if (payload.isEmpty()) {
+            image.pixels = {};
+        } else {
+            auto region = builder.reserve<std::uint8_t>(static_cast<std::size_t>(payload.size()), alignment);
+            if (!region) return false;
+            std::memcpy(region.value().data(), payload.constData(), static_cast<std::size_t>(payload.size()));
+            image.pixels = builder.seal(std::move(region).value());
+        }
     }
     image.width = width;
     image.height = height;
@@ -1136,14 +1188,22 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     }
     const vtkIdType count = static_cast<vtkIdType>(width) * static_cast<vtkIdType>(height);
     vtkPointData* pointData = data->GetPointData();
-    const std::vector<float> range = vtkScalarValues<float>(pointData, "Range", count);
-    const std::vector<float> worldZ = vtkScalarValues<float>(pointData, "Z", count);
+    std::vector<float> range = vtkScalarValues<float>(pointData, "Range", count);
+    std::vector<float> worldZ = vtkScalarValues<float>(pointData, "Z", count);
     if (range.empty() && worldZ.empty())
     {
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                            QStringLiteral("The VTK structured data has no Range or Z array."),
                            GraphicsSceneFileKind::DepthRaster);
     }
+
+    GraphicsFrameBuilder builder;
+    const auto adoptInto = [&builder](auto&& vec, auto& target) -> bool {
+        auto adopted = builder.adopt(std::move(vec));
+        if (!adopted) return false;
+        target = std::move(adopted).value();
+        return true;
+    };
 
     RangeFrame frame;
     frame.width = width;
@@ -1166,27 +1226,45 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     frame.xOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundXOffset").value_or(fallbackXOffset);
     frame.yOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundYOffset").value_or(fallbackYOffset);
     frame.zOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundZOffset").value_or(0.0);
-    frame.zValues = range.empty() ? worldZ : range;
-    frame.validMask = vtkScalarValues<std::uint8_t>(pointData, "ValidMask", count);
+    if (!adoptInto(range.empty() ? std::move(worldZ) : std::move(range), frame.zValues)
+        || !adoptInto(vtkScalarValues<std::uint8_t>(pointData, "ValidMask", count), frame.validMask))
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+                           QStringLiteral("The VTK structured data could not adopt range storage."),
+                           GraphicsSceneFileKind::DepthRaster);
+    }
     const QString validMaskMode = vtkStringField(
         data->GetFieldData(), kVtkValidMaskModeField).value_or(QString());
     if (frame.validMask.empty() && validMaskMode != QStringLiteral("implicit-all"))
     {
-        frame.validMask.resize(static_cast<std::size_t>(count), 0U);
+        auto validRegion = builder.reserve<std::uint8_t>(static_cast<std::size_t>(count));
+        if (!validRegion)
+        {
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+                               QStringLiteral("The VTK structured data could not reserve ValidMask."),
+                               GraphicsSceneFileKind::DepthRaster);
+        }
+        std::uint8_t* maskData = validRegion.value().data();
         for (vtkIdType index = 0; index < count; ++index)
         {
-            frame.validMask[static_cast<std::size_t>(index)] = std::isfinite(
+            maskData[static_cast<std::size_t>(index)] = std::isfinite(
                 static_cast<double>(frame.zValues[static_cast<std::size_t>(index)])) ? 1U : 0U;
         }
+        frame.validMask = builder.seal(std::move(validRegion).value());
     }
-    frame.intensity = vtkScalarValues<float>(pointData, "Intensity", count);
-    frame.confidence = vtkScalarValues<float>(pointData, "Confidence", count);
-    frame.intensityValidMask = vtkScalarValues<std::uint8_t>(pointData, "IntensityValidMask", count);
-    frame.confidenceValidMask = vtkScalarValues<std::uint8_t>(pointData, "ConfidenceValidMask", count);
-    frame.rangeRaw = vtkScalarValues<std::uint16_t>(pointData, "RangeRaw", count);
-    frame.intensityRaw = vtkScalarValues<std::uint16_t>(pointData, "IntensityRaw", count);
-    frame.confidenceRaw = vtkScalarValues<std::uint16_t>(pointData, "ConfidenceRaw", count);
-    frame.rgb = vtkRgbValues(pointData, count);
+    if (!adoptInto(vtkScalarValues<float>(pointData, "Intensity", count), frame.intensity)
+        || !adoptInto(vtkScalarValues<float>(pointData, "Confidence", count), frame.confidence)
+        || !adoptInto(vtkScalarValues<std::uint8_t>(pointData, "IntensityValidMask", count), frame.intensityValidMask)
+        || !adoptInto(vtkScalarValues<std::uint8_t>(pointData, "ConfidenceValidMask", count), frame.confidenceValidMask)
+        || !adoptInto(vtkScalarValues<std::uint16_t>(pointData, "RangeRaw", count), frame.rangeRaw)
+        || !adoptInto(vtkScalarValues<std::uint16_t>(pointData, "IntensityRaw", count), frame.intensityRaw)
+        || !adoptInto(vtkScalarValues<std::uint16_t>(pointData, "ConfidenceRaw", count), frame.confidenceRaw)
+        || !adoptInto(vtkRgbValues(pointData, count), frame.rgb))
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+                           QStringLiteral("The VTK structured data could not adopt channel storage."),
+                           GraphicsSceneFileKind::DepthRaster);
+    }
     frame.rangeField.displayName = vtkStringField(data->GetFieldData(), kVtkRangeFieldName)
         .value_or(QStringLiteral("Range")).toStdString();
     frame.rangeField.unitSymbol = vtkStringField(data->GetFieldData(), kVtkRangeFieldUnit)
@@ -1206,23 +1284,31 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
 
     if (readCoordinates)
     {
-        frame.xValues.resize(static_cast<std::size_t>(count));
-        frame.yValues.resize(static_cast<std::size_t>(count));
-        for (vtkIdType index = 0; index < count; ++index)
-        {
-            double coordinates[3]{};
-            data->GetPoint(index, coordinates);
-            frame.xValues[static_cast<std::size_t>(index)] = static_cast<float>(
-                convertGraphicsLength(coordinates[0], GraphicsLengthUnit::Millimeter, frame.lengthUnit));
-            frame.yValues[static_cast<std::size_t>(index)] = static_cast<float>(
-                convertGraphicsLength(coordinates[1], GraphicsLengthUnit::Millimeter, frame.lengthUnit));
-        }
         const QString explicitCoordinates = vtkStringField(
             data->GetFieldData(), kVtkExplicitCoordinatesField).value_or(QStringLiteral("1"));
-        if (explicitCoordinates == QStringLiteral("0"))
+        if (explicitCoordinates != QStringLiteral("0"))
         {
-            frame.xValues.clear();
-            frame.yValues.clear();
+            auto xRegion = builder.reserve<float>(static_cast<std::size_t>(count));
+            auto yRegion = builder.reserve<float>(static_cast<std::size_t>(count));
+            if (!xRegion || !yRegion)
+            {
+                return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+                                   QStringLiteral("The VTK structured data could not reserve XY coordinates."),
+                                   GraphicsSceneFileKind::DepthRaster);
+            }
+            float* xData = xRegion.value().data();
+            float* yData = yRegion.value().data();
+            for (vtkIdType index = 0; index < count; ++index)
+            {
+                double coordinates[3]{};
+                data->GetPoint(index, coordinates);
+                xData[static_cast<std::size_t>(index)] = static_cast<float>(
+                    convertGraphicsLength(coordinates[0], GraphicsLengthUnit::Millimeter, frame.lengthUnit));
+                yData[static_cast<std::size_t>(index)] = static_cast<float>(
+                    convertGraphicsLength(coordinates[1], GraphicsLengthUnit::Millimeter, frame.lengthUnit));
+            }
+            frame.xValues = builder.seal(std::move(xRegion).value());
+            frame.yValues = builder.seal(std::move(yRegion).value());
         }
     }
     if (!frame.isValid())
@@ -1231,11 +1317,19 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                            QStringLiteral("The VTK structured data does not contain a valid RangeFrame."),
                            GraphicsSceneFileKind::DepthRaster);
     }
+    builder.addRange("range", std::move(frame), "Range");
+    builder.setMetadata(GraphicsFileIO::metadataForPath(filePath));
+    builder.content().metadata.frameId = builder.content().ranges.front().payload.frameId;
+    auto published = std::move(builder).publish();
+    if (!published)
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+                           QStringLiteral("The VTK structured data does not contain a valid RangeFrame."),
+                           GraphicsSceneFileKind::DepthRaster);
+    }
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::DepthRaster;
-    result.frame.addRange("range", std::move(frame), "Range");
-    result.frame.metadata = GraphicsFileIO::metadataForPath(filePath);
-    result.frame.metadata.frameId = result.frame.ranges.front().payload.frameId;
+    result.frame = std::move(published).value();
     return result;
 }
 
@@ -1260,9 +1354,9 @@ bool writePlyHeader(QTextStream& stream, const std::size_t pointCount,
 }
 
 /** @brief Atomically writes validated XYZ/RGB data and optional triangle cells. */
-GraphicsFileSaveResult writePly(const GraphicsSampleBuffer<float>& xyz,
-                               const GraphicsSampleBuffer<std::uint8_t>& rgb,
-                               const GraphicsSampleBuffer<std::uint32_t>& triangles,
+GraphicsFileSaveResult writePly(const GraphicsSpan<float>& xyz,
+                               const GraphicsSpan<std::uint8_t>& rgb,
+                               const GraphicsSpan<std::uint32_t>& triangles,
                                const QString& filePath)
 {
     GraphicsSaveProfiler::StageTimer totalStage("writer.ply.total");
@@ -1404,11 +1498,11 @@ GraphicsFileSaveResult writeGraphicsFrame(const GraphicsFrame& frame, QIODevice&
         }
         return stream.status() == QDataStream::Ok;
     };
-    if (!writeFrameMetadata(stream, frame.metadata)
-        || !writeResources(frame.images, writeGraphicsImage)
-        || !writeResources(frame.ranges, writeRangeFrame)
-        || !writeResources(frame.pointClouds, writePointCloud)
-        || !writeResources(frame.surfaces, writeSurfaceMesh))
+    if (!writeFrameMetadata(stream, frame.metadata())
+        || !writeResources(frame.images(), writeGraphicsImage)
+        || !writeResources(frame.ranges(), writeRangeFrame)
+        || !writeResources(frame.pointClouds(), writePointCloud)
+        || !writeResources(frame.surfaces(), writeSurfaceMesh))
     {
         return failure(QStringLiteral("Could not write the GraphicsFrame data."));
     }
@@ -1459,7 +1553,7 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
 
     auto polyData = vtkSmartPointer<vtkPolyData>::New();
     auto points = vtkSmartPointer<vtkPoints>::New();
-    const GraphicsSampleBuffer<float>& coordinates = mesh.has_value() ? mesh->xyz : cloud->xyz;
+    const GraphicsSpan<float>& coordinates = mesh.has_value() ? mesh->xyz : cloud->xyz;
     const std::size_t pointCount = coordinates.size() / 3U;
     points->SetNumberOfPoints(static_cast<vtkIdType>(pointCount));
     for (std::size_t point = 0; point < pointCount; ++point)
@@ -1643,7 +1737,16 @@ GraphicsFrameFileLoadResult loadGraphicsFrame(const QString& filePath)
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed, file.errorString());
     }
     auto result = readGraphicsFrame(file);
-    if (result.succeeded()) result.frame.metadata.loadedFromFile = true;
+    if (result.succeeded())
+    {
+        GraphicsFrameBuilder builder;
+        builder.revise(result.frame);
+        builder.content().metadata.loadedFromFile = true;
+        if (auto updated = std::move(builder).publish())
+        {
+            result.frame = std::move(updated).value();
+        }
+    }
     return result;
 }
 
@@ -1673,9 +1776,8 @@ GraphicsFrameFileLoadResult readGraphicsFrame(QIODevice& device, std::shared_ptr
                            QStringLiteral("The GraphicsFrame version or flags are unsupported."));
     }
 
-    GraphicsFrameFileLoadResult result;
-    result.kind = GraphicsSceneFileKind::GraphicsFrameFile;
-    if (!readFrameMetadata(stream, result.frame.metadata))
+    GraphicsFrameBuilder builder;
+    if (!readFrameMetadata(stream, builder.content().metadata))
     {
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                            QStringLiteral("The GraphicsFrame metadata is invalid."));
@@ -1699,29 +1801,34 @@ GraphicsFrameFileLoadResult readGraphicsFrame(QIODevice& device, std::shared_ptr
         }
         return true;
     };
-    if (!readResources(result.frame.images, [&storageOwner, &storageResolver](QDataStream& stream, GraphicsImage& image) {
-            return readGraphicsImage(stream, image, storageOwner, storageResolver);
+    GraphicsFrameContent& content = builder.content();
+    if (!readResources(content.images, [&builder, &storageOwner, &storageResolver](QDataStream& stream, GraphicsImage& image) {
+            return readGraphicsImage(stream, builder, image, storageOwner, storageResolver);
         })
-        || !readResources(result.frame.ranges, [&storageOwner, &storageResolver](QDataStream& stream, RangeFrame& range) {
-            return readRangeFrame(stream, range, storageOwner, storageResolver);
+        || !readResources(content.ranges, [&builder, &storageOwner, &storageResolver](QDataStream& stream, RangeFrame& range) {
+            return readRangeFrame(stream, builder, range, storageOwner, storageResolver);
         })
-        || !readResources(result.frame.pointClouds, [&storageOwner, &storageResolver](QDataStream& stream, PointCloudData& cloud) {
-            return readPointCloud(stream, cloud, storageOwner, storageResolver);
+        || !readResources(content.pointClouds, [&builder, &storageOwner, &storageResolver](QDataStream& stream, PointCloudData& cloud) {
+            return readPointCloud(stream, builder, cloud, storageOwner, storageResolver);
         })
-        || !readResources(result.frame.surfaces, [&storageOwner, &storageResolver](QDataStream& stream, SurfaceMeshData& mesh) {
-            return readSurfaceMesh(stream, mesh, storageOwner, storageResolver);
+        || !readResources(content.surfaces, [&builder, &storageOwner, &storageResolver](QDataStream& stream, SurfaceMeshData& mesh) {
+            return readSurfaceMesh(stream, builder, mesh, storageOwner, storageResolver);
         }))
     {
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                            QStringLiteral("The GraphicsFrame resources are invalid."),
                            GraphicsSceneFileKind::GraphicsFrameFile);
     }
-    if (stream.status() != QDataStream::Ok || !result.frame.isValid())
+    auto published = std::move(builder).publish();
+    if (stream.status() != QDataStream::Ok || !published)
     {
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                            QStringLiteral("The GraphicsFrame file contains no valid resources."),
                            GraphicsSceneFileKind::GraphicsFrameFile);
     }
+    GraphicsFrameFileLoadResult result;
+    result.kind = GraphicsSceneFileKind::GraphicsFrameFile;
+    result.frame = std::move(published).value();
     return result;
 }
 } // namespace GraphicsSceneFileIO

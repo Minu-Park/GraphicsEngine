@@ -1385,12 +1385,6 @@ std::size_t PresentationScheduler::waitingTicketCount() const
     Lock lock(*this);
     return m_tickets.size();
 }
-
-std::size_t PresentationScheduler::syntheticOwnerCount() const
-{
-    Lock lock(*this);
-    return m_ledger.syntheticOwnerCount();
-}
 #endif
 
 }

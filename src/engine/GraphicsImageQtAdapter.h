@@ -2,6 +2,7 @@
 
 /** Qt-owned adapter for converting a QImage into the neutral image contract. */
 
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImage.h"
 
 #include <QImage>
@@ -10,8 +11,7 @@
 
 #include <cstring>
 #include <limits>
-#include <memory>
-#include <vector>
+#include <utility>
 
 [[nodiscard]] inline GraphicsImage graphicsImageFromQImage(const QImage& source)
 {
@@ -22,19 +22,26 @@
 
     if (source.format() == QImage::Format_RGBX32FPx4 || source.format() == QImage::Format_RGBA32FPx4)
     {
-        if(source.width()>(std::numeric_limits<int>::max)()/4) return {};
-        auto pixels = std::make_shared<std::vector<float>>(static_cast<std::size_t>(source.width()) * source.height());
-        for (int y=0; y<source.height(); ++y) {
+        if (source.width() > (std::numeric_limits<int>::max)() / 4) return {};
+        const std::size_t pixelCount = static_cast<std::size_t>(source.width()) * source.height();
+        GraphicsFrameBuilder builder;
+        auto reserved = builder.reserve<std::uint8_t>(pixelCount * sizeof(float), alignof(float));
+        if (!reserved) return {};
+        GraphicsWriteRegion<std::uint8_t> region = std::move(reserved).value();
+        for (int y = 0; y < source.height(); ++y) {
             const auto* line = reinterpret_cast<const QRgbaFloat32*>(source.constScanLine(y));
-            for (int x=0; x<source.width(); ++x) {
-                const auto equal=[](float a,float b) { return a==b || (std::isnan(a) && std::isnan(b)); };
-                if (!equal(line[x].red(),line[x].green()) || !equal(line[x].red(),line[x].blue()) || line[x].alpha()!=1.0F) return {};
-                (*pixels)[static_cast<std::size_t>(y)*source.width()+x]=line[x].red();
+            for (int x = 0; x < source.width(); ++x) {
+                const auto equal = [](float a, float b) { return a == b || (std::isnan(a) && std::isnan(b)); };
+                if (!equal(line[x].red(), line[x].green()) || !equal(line[x].red(), line[x].blue()) || line[x].alpha() != 1.0F) return {};
+                const float value = line[x].red();
+                std::memcpy(region.data() + (static_cast<std::size_t>(y) * source.width() + x) * sizeof(float),
+                            &value, sizeof(float));
             }
         }
-        GraphicsImage result; result.storage={pixels,reinterpret_cast<const std::uint8_t*>(pixels->data())};
-        result.size=pixels->size()*sizeof(float); result.width=source.width(); result.height=source.height();
-        result.stride=source.width()*4; result.bitsPerPixel=32; result.pixelFormat=GraphicsImagePixelFormat::Mono32Float;
+        GraphicsImage result;
+        result.pixels = builder.seal(std::move(region));
+        result.width = source.width(); result.height = source.height();
+        result.stride = source.width() * 4; result.bitsPerPixel = 32; result.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
         return result;
     }
     // Unsupported floating color layouts must never silently quantize to RGBA8.
@@ -61,16 +68,21 @@
     }
 
     const std::size_t size = rowBytes * height;
-    auto bytes = std::make_shared<std::vector<std::uint8_t>>(size);
+    GraphicsFrameBuilder builder;
+    auto reserved = builder.reserve<std::uint8_t>(size);
+    if (!reserved)
+    {
+        return {};
+    }
+    GraphicsWriteRegion<std::uint8_t> region = std::move(reserved).value();
     for (int y = 0; y < image.height(); ++y)
     {
-        std::memcpy(bytes->data() + static_cast<std::size_t>(y) * rowBytes,
+        std::memcpy(region.data() + static_cast<std::size_t>(y) * rowBytes,
                     image.constScanLine(y), rowBytes);
     }
 
     GraphicsImage result;
-    result.storage = std::shared_ptr<const std::uint8_t>(bytes, bytes->data());
-    result.size = size;
+    result.pixels = builder.seal(std::move(region));
     result.width = image.width();
     result.height = image.height();
     result.stride = static_cast<int>(rowBytes);

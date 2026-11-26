@@ -1,5 +1,6 @@
 #include "engine/backends/NativeImageConversion.h"
 
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/backends/ImageConversionPolicy.h"
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/GraphicsImageScalar.h"
@@ -287,7 +288,7 @@ namespace
 
 struct ImageStorageLease
 {
-    std::shared_ptr<const std::uint8_t> storage;
+    GraphicsAllocationRef allocation;
 };
 
 void releaseImageStorage(void* lease)
@@ -312,7 +313,7 @@ void releaseImageStorage(void* lease)
         frame.stride,
         format,
         releaseImageStorage,
-        new ImageStorageLease{frame.storage});
+        new ImageStorageLease{frame.pixels.allocation()});
 }
 
 void ensureRgbaBuffer(QImage& buffer, const QSize size)
@@ -328,15 +329,15 @@ void ensureRgbaBuffer(QImage& buffer, const QSize size)
 [[nodiscard]] QImage decodeJpegImage(const GraphicsImage& frame)
 {
     if (frame.data() == nullptr
-        || frame.size == 0U
-        || frame.size > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+        || frame.pixels.empty()
+        || frame.pixels.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
     {
         return {};
     }
 
     return QImage::fromData(
         reinterpret_cast<const uchar*>(frame.data()),
-        static_cast<int>(frame.size),
+        static_cast<int>(frame.pixels.size()),
         "JPEG");
 }
 
@@ -1011,6 +1012,87 @@ void convertBayer8FullInto(
     return converted;
 }
 
+[[nodiscard]] QImage convertYcbcr422Rows(
+    const std::uint8_t* const sourceData,
+    const int width,
+    const int height,
+    const int stride,
+    const bool cbFirst,
+    QImage& conversionBuffer,
+    const QSize& presentationSize,
+    const int maxWorkerThreads,
+    const quint8 rgbMask)
+{
+    if (sourceData == nullptr || width <= 0 || height <= 0
+        || (width & 1) != 0 || stride < width * 2)
+    {
+        return {};
+    }
+    const QSize conversionSize = presentationSize.isValid()
+        ? presentationSize
+        : QSize(width, height);
+    ensureRgbaBuffer(conversionBuffer, conversionSize);
+    if (conversionBuffer.isNull())
+    {
+        return {};
+    }
+
+    // QImage may detach when obtaining writable data. Complete that work on
+    // the caller thread before workers write independent output rows.
+    uchar* const outputBase = conversionBuffer.bits();
+    const qsizetype outputStride = conversionBuffer.bytesPerLine();
+    if (outputBase == nullptr || outputStride < conversionSize.width() * 4)
+    {
+        return {};
+    }
+
+    const YcbcrLookup& lookup = ycbcrLookup();
+    const auto convertRow = [&](const int y)
+    {
+        const int sourceY = std::min(
+            height - 1,
+            static_cast<int>(static_cast<qint64>(y) * height / conversionSize.height()));
+        const auto* input =
+            sourceData + static_cast<std::size_t>(sourceY) * static_cast<std::size_t>(stride);
+        auto* output = outputBase + static_cast<qsizetype>(y) * outputStride;
+        for (int x = 0; x < conversionSize.width(); ++x)
+        {
+            const int sourceX = std::min(
+                width - 1,
+                static_cast<int>(static_cast<qint64>(x) * width / conversionSize.width()));
+            const int pairOffset = (sourceX & ~1) * 2;
+            const int y0 = cbFirst ? input[pairOffset + 1] : input[pairOffset];
+            const int cb = cbFirst ? input[pairOffset] : input[pairOffset + 1];
+            const int y1 = cbFirst ? input[pairOffset + 3] : input[pairOffset + 2];
+            const int cr = cbFirst ? input[pairOffset + 2] : input[pairOffset + 3];
+            writeYcbcrPixel(
+                output + x * 4,
+                (sourceX & 1) != 0 ? y1 : y0,
+                cb,
+                cr,
+                lookup,
+                rgbMask);
+        }
+    };
+    if (maxWorkerThreads > 0)
+    {
+#pragma omp parallel for schedule(static) num_threads(maxWorkerThreads) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
+        for (int y = 0; y < conversionSize.height(); ++y)
+        {
+            convertRow(y);
+        }
+    }
+    else
+    {
+#pragma omp parallel for schedule(static) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
+        for (int y = 0; y < conversionSize.height(); ++y)
+        {
+            convertRow(y);
+        }
+    }
+    return conversionBuffer;
+}
+
 }
 
 namespace NativeImageConversion
@@ -1063,74 +1145,16 @@ QImage convertGraphicsImageToQImage(
         return makeImageView(frame, QImage::Format_BGR888, 3U);
     case GraphicsImagePixelFormat::YCbCr422_8:
     case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY:
-    {
-        if ((frame.width & 1) != 0 || frame.stride < frame.width * 2)
-        {
-            return {};
-        }
-        const bool cbFirst = graphicsImagePixelFormatInfo(frame.pixelFormat).cbFirst;
-        const QSize conversionSize = conversionSizeFor(frame, presentationSize);
-        ensureRgbaBuffer(conversionBuffer, conversionSize);
-        if (conversionBuffer.isNull())
-        {
-            return {};
-        }
-
-        // QImage may detach when obtaining writable data. Complete that work on
-        // the caller thread before workers write independent output rows.
-        uchar* const outputBase = conversionBuffer.bits();
-        const qsizetype outputStride = conversionBuffer.bytesPerLine();
-        if (outputBase == nullptr || outputStride < conversionSize.width() * 4)
-        {
-            return {};
-        }
-
-        const YcbcrLookup& lookup = ycbcrLookup();
-        const auto convertRow = [&](const int y)
-        {
-            const int sourceY = std::min(
-                frame.height - 1,
-                static_cast<int>(static_cast<qint64>(y) * frame.height / conversionSize.height()));
-            const auto* input =
-                frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
-            auto* output = outputBase + static_cast<qsizetype>(y) * outputStride;
-            for (int x = 0; x < conversionSize.width(); ++x)
-            {
-                const int sourceX = std::min(
-                    frame.width - 1,
-                    static_cast<int>(static_cast<qint64>(x) * frame.width / conversionSize.width()));
-                const int pairOffset = (sourceX & ~1) * 2;
-                const int y0 = cbFirst ? input[pairOffset + 1] : input[pairOffset];
-                const int cb = cbFirst ? input[pairOffset] : input[pairOffset + 1];
-                const int y1 = cbFirst ? input[pairOffset + 3] : input[pairOffset + 2];
-                const int cr = cbFirst ? input[pairOffset + 2] : input[pairOffset + 3];
-                writeYcbcrPixel(
-                    output + x * 4,
-                    (sourceX & 1) != 0 ? y1 : y0,
-                    cb,
-                    cr,
-                    lookup,
-                    rgbMask);
-            }
-        };
-        if (maxWorkerThreads > 0)
-        {
-#pragma omp parallel for schedule(static) num_threads(maxWorkerThreads) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
-            for (int y = 0; y < conversionSize.height(); ++y)
-            {
-                convertRow(y);
-            }
-        }
-        else
-        {
-#pragma omp parallel for schedule(static) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
-        for (int y = 0; y < conversionSize.height(); ++y)
-        {
-            convertRow(y);
-        }
-        }
-        return conversionBuffer;
-    }
+        return convertYcbcr422Rows(
+            frame.data(),
+            frame.width,
+            frame.height,
+            frame.stride,
+            graphicsImagePixelFormatInfo(frame.pixelFormat).cbFirst,
+            conversionBuffer,
+            presentationSize,
+            maxWorkerThreads,
+            rgbMask);
     default:
         break;
     }
@@ -1273,7 +1297,7 @@ namespace
     const quint8 rgbMask = kRgbChannelMask)
 {
     const QRect rect = normalizedNativeTileRect(source, sourceRect);
-    if (!rect.isValid() || !source.storage)
+    if (!rect.isValid() || !hasReadableRows(source))
     {
         return {};
     }
@@ -1281,26 +1305,18 @@ namespace
     const std::size_t byteOffset = static_cast<std::size_t>(rect.y())
             * static_cast<std::size_t>(source.stride)
         + static_cast<std::size_t>(rect.x()) * 2U;
-    if (byteOffset >= source.size)
+    if (byteOffset >= source.pixels.size())
     {
         return {};
     }
 
-    GraphicsImage cropped = source;
-    cropped.storage = std::shared_ptr<const std::uint8_t>(
-        source.storage,
-        source.data() + byteOffset);
-    // `hasReadableRows()` measures complete stride rows from the virtual view
-    // start. The view begins inside each source row, while the converter only
-    // reads `rect.width()` pixels, so retain that skipped prefix in the
-    // advertised row capacity without extending the aliased memory access.
-    cropped.size = source.size - byteOffset + static_cast<std::size_t>(rect.x()) * 2U;
-    cropped.width = rect.width();
-    cropped.height = rect.height();
-
     QImage conversionBuffer;
-    return convertGraphicsImageToQImage(
-        cropped,
+    return convertYcbcr422Rows(
+        source.data() + byteOffset,
+        rect.width(),
+        rect.height(),
+        source.stride,
+        graphicsImagePixelFormatInfo(source.pixelFormat).cbFirst,
         conversionBuffer,
         presentationSize,
         maxWorkerThreads,
@@ -1357,21 +1373,26 @@ std::optional<GraphicsImage> copyNativeTileSource(
     }
 
     const std::size_t totalBytes = rowBytes * height;
-    auto bytes = std::make_shared<std::vector<std::uint8_t>>(totalBytes);
+    GraphicsFrameBuilder builder;
+    auto reserved = builder.reserve<std::uint8_t>(totalBytes);
+    if (!reserved)
+    {
+        return std::nullopt;
+    }
+    GraphicsWriteRegion<std::uint8_t> region = std::move(reserved).value();
     for (int y = 0; y < rect.height(); ++y)
     {
         const auto* sourceRow = source.data()
             + static_cast<std::size_t>(rect.y() + y) * source.stride
             + sourceByteOffset;
         std::memcpy(
-            bytes->data() + static_cast<std::size_t>(y) * rowBytes,
+            region.data() + static_cast<std::size_t>(y) * rowBytes,
             sourceRow,
             rowBytes);
     }
 
     GraphicsImage cropped = source;
-    cropped.storage = std::shared_ptr<const std::uint8_t>(bytes, bytes->data());
-    cropped.size = totalBytes;
+    cropped.pixels = builder.seal(std::move(region));
     cropped.width = rect.width();
     cropped.height = rect.height();
     cropped.stride = static_cast<int>(rowBytes);

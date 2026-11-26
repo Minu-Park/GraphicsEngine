@@ -140,6 +140,15 @@ public:
         return GraphicsSpan<T>(block.allocation(), reinterpret_cast<const T*>(ptr), count);
     }
 
+    /** Reinterprets a typed span as an immutable byte span sharing the same allocation. */
+    template <typename T>
+    [[nodiscard]] static GraphicsSpan<std::uint8_t> asBytes(const GraphicsSpan<T>& span) noexcept
+    {
+        if (span.empty()) return {};
+        return GraphicsSpan<std::uint8_t>(
+            span.allocation(), reinterpret_cast<const std::uint8_t*>(span.data()), span.sizeBytes());
+    }
+
     /** Mutable resources and metadata of this in-progress transaction. */
     [[nodiscard]] GraphicsFrameContent& content() noexcept { return m_content; }
     [[nodiscard]] const GraphicsFrameContent& content() const noexcept { return m_content; }

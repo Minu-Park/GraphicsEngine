@@ -1,5 +1,7 @@
 #include "RangeFrameGeometryBuilder.h"
 
+#include "engine/GraphicsFrameBuilder.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -108,32 +110,62 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
         if (rowPointStarts) rowPointStarts->clear();
         return {};
     }
-    cloud.xyz.resize(validPointCount * 3U);
+    GraphicsFrameBuilder builder;
+    auto xyzRes = builder.reserve<float>(validPointCount * 3U);
+    if (!xyzRes)
+    {
+        if (rowPointStarts) rowPointStarts->clear();
+        return {};
+    }
+    GraphicsWriteRegion<float> xyzRegion = std::move(xyzRes).value();
+    GraphicsWriteRegion<std::uint8_t> rgbRegion;
     if (hasRgb)
     {
-        cloud.rgb.resize(validPointCount * 3U);
+        auto rgbRes = builder.reserve<std::uint8_t>(validPointCount * 3U);
+        if (!rgbRes)
+        {
+            if (rowPointStarts) rowPointStarts->clear();
+            return {};
+        }
+        rgbRegion = std::move(rgbRes).value();
     }
+    GraphicsWriteRegion<float> intensityRegion;
+    MeasurementFieldDescriptor intensityDesc;
     if (hasIntensity)
     {
-        MeasurementFieldDescriptor field = frame.intensityField;
-        if (!field.isValid())
+        intensityDesc = frame.intensityField;
+        if (!intensityDesc.isValid())
         {
-            field = {"intensity", "Intensity", "", MeasurementValueDomain::Native,
-                     MeasurementSampleKind::Point, 0U};
+            intensityDesc = {"intensity", "Intensity", "", MeasurementValueDomain::Native,
+                             MeasurementSampleKind::Point, 0U};
         }
-        field.sampleKind = MeasurementSampleKind::Point;
-        cloud.scalarFields.push_back({"Intensity", GraphicsSampleBuffer<float>(validPointCount, 0.0F), field});
+        intensityDesc.sampleKind = MeasurementSampleKind::Point;
+        auto res = builder.reserve<float>(validPointCount);
+        if (!res)
+        {
+            if (rowPointStarts) rowPointStarts->clear();
+            return {};
+        }
+        intensityRegion = std::move(res).value();
     }
+    GraphicsWriteRegion<float> confidenceRegion;
+    MeasurementFieldDescriptor confidenceDesc;
     if (hasConfidence)
     {
-        MeasurementFieldDescriptor field = frame.confidenceField;
-        if (!field.isValid())
+        confidenceDesc = frame.confidenceField;
+        if (!confidenceDesc.isValid())
         {
-            field = {"confidence", "Confidence", "", MeasurementValueDomain::Native,
-                     MeasurementSampleKind::Point, 0U};
+            confidenceDesc = {"confidence", "Confidence", "", MeasurementValueDomain::Native,
+                              MeasurementSampleKind::Point, 0U};
         }
-        field.sampleKind = MeasurementSampleKind::Point;
-        cloud.scalarFields.push_back({"Confidence", GraphicsSampleBuffer<float>(validPointCount, 0.0F), field});
+        confidenceDesc.sampleKind = MeasurementSampleKind::Point;
+        auto res = builder.reserve<float>(validPointCount);
+        if (!res)
+        {
+            if (rowPointStarts) rowPointStarts->clear();
+            return {};
+        }
+        confidenceRegion = std::move(res).value();
     }
 
     if (validPointCount == pixelCount)
@@ -148,18 +180,22 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
                 if ((x & 4095U) == 0U && cancelled && cancelled->load(std::memory_order_relaxed)) break;
                 const std::size_t index = y * width + x;
                 const std::size_t tupleOffset = index * 3U;
-                cloud.xyz[tupleOffset] = frame.physicalXAt(index, static_cast<int>(x));
-                cloud.xyz[tupleOffset + 1U] = frame.physicalYAt(index, static_cast<int>(y));
-                cloud.xyz[tupleOffset + 2U] = frame.physicalZAt(index);
+                xyzRegion[tupleOffset] = frame.physicalXAt(index, static_cast<int>(x));
+                xyzRegion[tupleOffset + 1U] = frame.physicalYAt(index, static_cast<int>(y));
+                xyzRegion[tupleOffset + 2U] = frame.physicalZAt(index);
                 if (hasRgb)
                 {
-                    cloud.rgb[tupleOffset] = frame.rgb[tupleOffset];
-                    cloud.rgb[tupleOffset + 1U] = frame.rgb[tupleOffset + 1U];
-                    cloud.rgb[tupleOffset + 2U] = frame.rgb[tupleOffset + 2U];
+                    rgbRegion[tupleOffset] = frame.rgb[tupleOffset];
+                    rgbRegion[tupleOffset + 1U] = frame.rgb[tupleOffset + 1U];
+                    rgbRegion[tupleOffset + 2U] = frame.rgb[tupleOffset + 2U];
                 }
-                for (ScalarField& field : cloud.scalarFields)
+                if (hasIntensity)
                 {
-                    field.values[index] = auxiliaryColorValue(frame, index, field.name == "Intensity");
+                    intensityRegion[index] = auxiliaryColorValue(frame, index, true);
+                }
+                if (hasConfidence)
+                {
+                    confidenceRegion[index] = auxiliaryColorValue(frame, index, false);
                 }
             }
         }
@@ -168,55 +204,65 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
             if (rowPointStarts) rowPointStarts->clear();
             return {};
         }
-        return cloud;
     }
-
-    std::vector<std::size_t> rowOffsets(height, 0U);
-    std::size_t offset = 0U;
-    for (std::size_t y = 0; y < height; ++y)
+    else
     {
-        rowOffsets[y] = offset;
-        offset += rowValidCounts[y];
-    }
-
-    GRAPHICSENGINE_OMP_PARALLEL_FOR
-    for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
-    {
-        if (cancelled && cancelled->load(std::memory_order_relaxed)) continue;
-        const auto y = static_cast<std::size_t>(ySigned);
-        std::size_t out = rowOffsets[y];
-        for (std::size_t x = 0; x < width; ++x)
+        std::vector<std::size_t> rowOffsets(height, 0U);
+        std::size_t offset = 0U;
+        for (std::size_t y = 0; y < height; ++y)
         {
-            if ((x & 4095U) == 0U && cancelled && cancelled->load(std::memory_order_relaxed)) break;
-            const std::size_t index = y * width + x;
-            if (!isRenderablePoint(frame, index, static_cast<int>(x), static_cast<int>(y)))
-            {
-                continue;
-            }
+            rowOffsets[y] = offset;
+            offset += rowValidCounts[y];
+        }
 
-            const std::size_t tupleOffset = out * 3U;
-            cloud.xyz[tupleOffset] = frame.physicalXAt(index, static_cast<int>(x));
-            cloud.xyz[tupleOffset + 1U] = frame.physicalYAt(index, static_cast<int>(y));
-            cloud.xyz[tupleOffset + 2U] = frame.physicalZAt(index);
-            if (hasRgb)
+        GRAPHICSENGINE_OMP_PARALLEL_FOR
+        for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
+        {
+            if (cancelled && cancelled->load(std::memory_order_relaxed)) continue;
+            const auto y = static_cast<std::size_t>(ySigned);
+            std::size_t out = rowOffsets[y];
+            for (std::size_t x = 0; x < width; ++x)
             {
-                const std::size_t sourceOffset = index * 3U;
-                cloud.rgb[tupleOffset] = frame.rgb[sourceOffset];
-                cloud.rgb[tupleOffset + 1U] = frame.rgb[sourceOffset + 1U];
-                cloud.rgb[tupleOffset + 2U] = frame.rgb[sourceOffset + 2U];
+                if ((x & 4095U) == 0U && cancelled && cancelled->load(std::memory_order_relaxed)) break;
+                const std::size_t index = y * width + x;
+                if (!isRenderablePoint(frame, index, static_cast<int>(x), static_cast<int>(y)))
+                {
+                    continue;
+                }
+
+                const std::size_t tupleOffset = out * 3U;
+                xyzRegion[tupleOffset] = frame.physicalXAt(index, static_cast<int>(x));
+                xyzRegion[tupleOffset + 1U] = frame.physicalYAt(index, static_cast<int>(y));
+                xyzRegion[tupleOffset + 2U] = frame.physicalZAt(index);
+                if (hasRgb)
+                {
+                    const std::size_t sourceOffset = index * 3U;
+                    rgbRegion[tupleOffset] = frame.rgb[sourceOffset];
+                    rgbRegion[tupleOffset + 1U] = frame.rgb[sourceOffset + 1U];
+                    rgbRegion[tupleOffset + 2U] = frame.rgb[sourceOffset + 2U];
+                }
+                if (hasIntensity)
+                {
+                    intensityRegion[out] = auxiliaryColorValue(frame, index, true);
+                }
+                if (hasConfidence)
+                {
+                    confidenceRegion[out] = auxiliaryColorValue(frame, index, false);
+                }
+                ++out;
             }
-            for (ScalarField& field : cloud.scalarFields)
-            {
-                field.values[out] = auxiliaryColorValue(frame, index, field.name == "Intensity");
-            }
-            ++out;
+        }
+
+        if (cancelled && cancelled->load(std::memory_order_relaxed)) {
+            if (rowPointStarts) rowPointStarts->clear();
+            return {};
         }
     }
 
-    if (cancelled && cancelled->load(std::memory_order_relaxed)) {
-        if (rowPointStarts) rowPointStarts->clear();
-        return {};
-    }
+    cloud.xyz = builder.seal(std::move(xyzRegion));
+    if (hasRgb) cloud.rgb = builder.seal(std::move(rgbRegion));
+    if (hasIntensity) cloud.scalarFields.push_back({"Intensity", builder.seal(std::move(intensityRegion)), intensityDesc});
+    if (hasConfidence) cloud.scalarFields.push_back({"Confidence", builder.seal(std::move(confidenceRegion)), confidenceDesc});
     return cloud;
 }
 
@@ -232,12 +278,15 @@ std::optional<SurfaceMeshData> RangeFrameGeometryBuilder::buildSurfaceMesh(const
     const std::size_t pointCount = width * height;
     const bool hasRgb = frame.rgb.size() == pointCount * 3U;
     std::vector<std::int64_t> pointIds(pointCount, -1);
-    SurfaceMeshData mesh;
-    mesh.xyz.reserve(pointCount * 3U);
-    mesh.scalars.reserve(pointCount);
+    std::vector<float> xyz;
+    std::vector<float> scalars;
+    std::vector<std::uint8_t> rgb;
+    std::vector<std::uint32_t> triangles;
+    xyz.reserve(pointCount * 3U);
+    scalars.reserve(pointCount);
     if (hasRgb)
     {
-        mesh.rgb.reserve(pointCount * 3U);
+        rgb.reserve(pointCount * 3U);
     }
 
     for (int y = 0; y < frame.height; ++y)
@@ -258,14 +307,14 @@ std::optional<SurfaceMeshData> RangeFrameGeometryBuilder::buildSurfaceMesh(const
                 continue;
             }
 
-            pointIds[index] = static_cast<std::int64_t>(mesh.xyz.size() / 3U);
-            mesh.xyz.insert(mesh.xyz.end(), {physicalX, physicalY, physicalZ});
-            mesh.scalars.push_back(physicalZ);
+            pointIds[index] = static_cast<std::int64_t>(xyz.size() / 3U);
+            xyz.insert(xyz.end(), {physicalX, physicalY, physicalZ});
+            scalars.push_back(physicalZ);
             if (hasRgb)
             {
                 const std::size_t colorOffset = index * 3U;
-                mesh.rgb.insert(mesh.rgb.end(), frame.rgb.begin() + static_cast<std::ptrdiff_t>(colorOffset),
-                                frame.rgb.begin() + static_cast<std::ptrdiff_t>(colorOffset + 3U));
+                rgb.insert(rgb.end(), frame.rgb.begin() + static_cast<std::ptrdiff_t>(colorOffset),
+                           frame.rgb.begin() + static_cast<std::ptrdiff_t>(colorOffset + 3U));
             }
         }
     }
@@ -284,14 +333,14 @@ std::optional<SurfaceMeshData> RangeFrameGeometryBuilder::buildSurfaceMesh(const
             const std::int64_t p11 = pointIds[p11Index];
             if (p00 >= 0 && p10 >= 0 && p11 >= 0)
             {
-                mesh.triangles.insert(mesh.triangles.end(), {
+                triangles.insert(triangles.end(), {
                     static_cast<std::uint32_t>(p00),
                     static_cast<std::uint32_t>(p10),
                     static_cast<std::uint32_t>(p11)});
             }
             if (p00 >= 0 && p11 >= 0 && p01 >= 0)
             {
-                mesh.triangles.insert(mesh.triangles.end(), {
+                triangles.insert(triangles.end(), {
                     static_cast<std::uint32_t>(p00),
                     static_cast<std::uint32_t>(p11),
                     static_cast<std::uint32_t>(p01)});
@@ -299,6 +348,20 @@ std::optional<SurfaceMeshData> RangeFrameGeometryBuilder::buildSurfaceMesh(const
         }
     }
 
+    GraphicsFrameBuilder builder;
+    auto xyzSpan = builder.adopt(std::move(xyz));
+    auto triSpan = builder.adopt(std::move(triangles));
+    auto scalarSpan = builder.adopt(std::move(scalars));
+    auto rgbSpan = builder.adopt(std::move(rgb));
+    if (!xyzSpan || !triSpan || !scalarSpan || !rgbSpan)
+    {
+        return std::nullopt;
+    }
+    SurfaceMeshData mesh;
+    mesh.xyz = std::move(xyzSpan).value();
+    mesh.triangles = std::move(triSpan).value();
+    mesh.scalars = std::move(scalarSpan).value();
+    mesh.rgb = std::move(rgbSpan).value();
     return mesh.isValid() ? std::optional<SurfaceMeshData>(std::move(mesh)) : std::nullopt;
 }
 

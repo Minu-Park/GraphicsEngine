@@ -490,7 +490,7 @@ void SurfaceRenderPath::bindMappedScalars(const char* name,
 }
 
 void SurfaceRenderPath::bindMappedScalars(const char* name,
-                                         const GraphicsSampleBuffer<float>& values,
+                                         const GraphicsSpan<float>& values,
                                          const RainbowRangeKey rangeKey)
 {
     m_mappingScalars->SetName(name);
@@ -586,7 +586,7 @@ void SurfaceRenderPath::applyMeshColorMapping(const std::size_t pointCount)
     ensureMeshHeightScalars(pointCount);
 
     const bool hasRgb = m_meshRgb.size() == pointCount * 3U;
-    const GraphicsSampleBuffer<float>* scalarValues = selectedMeshScalarValues();
+    const GraphicsSpan<float>* scalarValues = selectedMeshScalarValues();
     const bool hasScalar = scalarValues != nullptr && scalarValues->size() == pointCount;
     const bool hasHeight = m_meshHeightScalars.size() == pointCount;
     const ResolvedColorSource resolved = resolveColorSource(m_renderOptions, hasRgb, hasScalar, hasHeight);
@@ -637,10 +637,10 @@ const std::vector<float>* SurfaceRenderPath::selectedRangeScalarValues() const n
     return nullptr;
 }
 
-const GraphicsSampleBuffer<float>* SurfaceRenderPath::selectedMeshScalarValues() const noexcept
+const GraphicsSpan<float>* SurfaceRenderPath::selectedMeshScalarValues() const noexcept
 {
     const std::size_t pointCount = m_meshXyz.size() / 3U;
-    const auto matches = [pointCount](const GraphicsSampleBuffer<float>& values) noexcept
+    const auto matches = [pointCount](const GraphicsSpan<float>& values) noexcept
     {
         return !values.empty() && values.size() == pointCount;
     };
@@ -731,10 +731,10 @@ void SurfaceRenderPath::invalidateCache()
 
 void SurfaceRenderPath::clearMeshBuffers()
 {
-    m_meshXyz.clear();
-    m_meshScalars.clear();
+    m_meshXyz = {};
+    m_meshScalars = {};
     m_meshHeightScalars.clear();
-    m_meshRgb.clear();
+    m_meshRgb = {};
     m_meshScalarFields.clear();
 }
 
@@ -744,10 +744,10 @@ void SurfaceRenderPath::clearRangeBuffers()
     m_boundRangeTopology.reset();
 }
 
-void SurfaceRenderPath::setSurfaceMeshBuffers(GraphicsSampleBuffer<float> xyz,
-                                              GraphicsSampleBuffer<std::uint32_t> triangles,
-                                              GraphicsSampleBuffer<float> scalars,
-                                              GraphicsSampleBuffer<std::uint8_t> rgb,
+void SurfaceRenderPath::setSurfaceMeshBuffers(GraphicsSpan<float> xyz,
+                                              GraphicsSpan<std::uint32_t> triangles,
+                                              GraphicsSpan<float> scalars,
+                                              GraphicsSpan<std::uint8_t> rgb,
                                               std::vector<ScalarField> scalarFields)
 {
     resetOwnedData();
