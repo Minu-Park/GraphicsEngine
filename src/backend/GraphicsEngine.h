@@ -1,0 +1,148 @@
+#pragma once
+
+/**
+ * @file GraphicsEngine.h
+ * @brief Headless application-wide GraphicsEngine backend service.
+ *
+ * Owns managed frame-storage admission, per-producer and global budgets,
+ * allocation-level accounting, pooled block reuse, and technical viewer
+ * registration. Constructed explicitly as an RAII service with no singleton.
+ */
+
+#include "GraphicsEngineBackendExport.h"
+#include "engine/GraphicsFrameContext.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace graphics_backend_detail {
+class ManagedArena;
+}
+
+struct GraphicsProducerConfig
+{
+    std::string name;
+    std::size_t reservedBytes = 0;
+    std::size_t maxBytes = 0;
+};
+
+struct GraphicsViewerInfo
+{
+    std::string name;
+};
+
+struct GraphicsProducerStats
+{
+    std::uint64_t id = 0;
+    std::string name;
+    std::size_t reservedBytes = 0;
+    std::size_t maxBytes = 0;
+    std::size_t writableBytes = 0;
+    std::size_t publishedBytes = 0;
+    std::size_t idleBytes = 0;
+    std::size_t adoptedBytes = 0;
+    std::size_t borrowedBytes = 0;
+    std::size_t managedBytes = 0;
+};
+
+struct GraphicsEngineStats
+{
+    std::size_t globalBudgetBytes = 0;
+    std::size_t writableBytes = 0;
+    std::size_t publishedBytes = 0;
+    std::size_t idleBytes = 0;
+    std::size_t adoptedBytes = 0;
+    std::size_t borrowedBytes = 0;
+    std::size_t managedBytes = 0;
+    std::size_t activeProducers = 0;
+    std::size_t attachedViewers = 0;
+    std::vector<GraphicsProducerStats> producers;
+};
+
+/** Move-only RAII handle owning one registered producer's Managed frame context. */
+class GRAPHICSENGINEBACKEND_EXPORT GraphicsProducer final
+{
+public:
+    GraphicsProducer() noexcept = default;
+    GraphicsProducer(const GraphicsProducer&) = delete;
+    GraphicsProducer& operator=(const GraphicsProducer&) = delete;
+    GraphicsProducer(GraphicsProducer&& other) noexcept;
+    GraphicsProducer& operator=(GraphicsProducer&& other) noexcept;
+    ~GraphicsProducer();
+
+    [[nodiscard]] std::uint64_t id() const noexcept { return m_id; }
+    [[nodiscard]] const std::string& name() const noexcept { return m_name; }
+    [[nodiscard]] bool isActive() const noexcept;
+    [[nodiscard]] GraphicsFrameContext& context() noexcept { return m_context; }
+    [[nodiscard]] const GraphicsFrameContext& context() const noexcept { return m_context; }
+
+private:
+    friend class GraphicsEngine;
+
+    GraphicsProducer(std::uint64_t id, std::string name,
+                     std::weak_ptr<graphics_backend_detail::ManagedArena> arena,
+                     GraphicsFrameContext context) noexcept;
+    void unregister() noexcept;
+
+    std::uint64_t m_id = 0;
+    std::string m_name;
+    std::weak_ptr<graphics_backend_detail::ManagedArena> m_arena;
+    GraphicsFrameContext m_context{nullptr};
+};
+
+/** Move-only RAII technical viewer registration; detaches on destruction. */
+class GRAPHICSENGINEBACKEND_EXPORT GraphicsViewerRegistration final
+{
+public:
+    GraphicsViewerRegistration() noexcept = default;
+    GraphicsViewerRegistration(const GraphicsViewerRegistration&) = delete;
+    GraphicsViewerRegistration& operator=(const GraphicsViewerRegistration&) = delete;
+    GraphicsViewerRegistration(GraphicsViewerRegistration&& other) noexcept;
+    GraphicsViewerRegistration& operator=(GraphicsViewerRegistration&& other) noexcept;
+    ~GraphicsViewerRegistration();
+
+    [[nodiscard]] std::uint64_t id() const noexcept { return m_id; }
+    [[nodiscard]] const std::string& name() const noexcept { return m_name; }
+    [[nodiscard]] bool isAttached() const noexcept;
+    explicit operator bool() const noexcept { return isAttached(); }
+    void detach() noexcept;
+
+private:
+    friend class GraphicsEngine;
+
+    GraphicsViewerRegistration(std::uint64_t id, std::string name,
+                               std::weak_ptr<graphics_backend_detail::ManagedArena> arena) noexcept;
+
+    std::uint64_t m_id = 0;
+    std::string m_name;
+    std::weak_ptr<graphics_backend_detail::ManagedArena> m_arena;
+};
+
+/** Headless, non-QObject, RAII GraphicsEngine backend service. */
+class GRAPHICSENGINEBACKEND_EXPORT GraphicsEngine final
+{
+public:
+    struct Config
+    {
+        std::size_t globalBudgetBytes = 0;
+    };
+
+    explicit GraphicsEngine(Config config);
+    ~GraphicsEngine();
+
+    GraphicsEngine(const GraphicsEngine&) = delete;
+    GraphicsEngine& operator=(const GraphicsEngine&) = delete;
+    GraphicsEngine(GraphicsEngine&&) = delete;
+    GraphicsEngine& operator=(GraphicsEngine&&) = delete;
+
+    [[nodiscard]] GraphicsResult<GraphicsProducer> registerProducer(GraphicsProducerConfig config);
+    [[nodiscard]] GraphicsViewerRegistration attachViewer(GraphicsViewerInfo info);
+    [[nodiscard]] GraphicsEngineStats stats() const;
+    void beginShutdown() noexcept;
+
+private:
+    std::shared_ptr<graphics_backend_detail::ManagedArena> m_arena;
+};

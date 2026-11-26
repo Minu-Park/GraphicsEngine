@@ -47,6 +47,42 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/graphics/data/GraphicsRainbowRange.h
 )
 
+find_package(Threads REQUIRED)
+
+function(graphicsengine_assert_no_qt_or_vtk target_name)
+    set(_visited "")
+    set(_queue "${target_name}")
+    while(_queue)
+        list(POP_FRONT _queue _current)
+        if(_current IN_LIST _visited)
+            continue()
+        endif()
+        list(APPEND _visited "${_current}")
+        if(NOT TARGET "${_current}")
+            continue()
+        endif()
+        set(_deps "")
+        get_target_property(_libs "${_current}" LINK_LIBRARIES)
+        if(_libs)
+            list(APPEND _deps ${_libs})
+        endif()
+        get_target_property(_iface_libs "${_current}" INTERFACE_LINK_LIBRARIES)
+        if(_iface_libs)
+            list(APPEND _deps ${_iface_libs})
+        endif()
+        foreach(_dep IN LISTS _deps)
+            string(REGEX REPLACE "\\$<[^:>]+:([^>]+)>" "\\1" _dep_clean "${_dep}")
+            if(_dep_clean MATCHES "(^|::)(Qt[0-9]*|VTK)" OR _dep_clean MATCHES "(Qt[0-9]+|vtk[A-Za-z0-9_]+)")
+                message(FATAL_ERROR
+                    "[GraphicsEngine] Boundary violation: ${target_name} depends on Qt or VTK via ${_dep} (from ${_current}).")
+            endif()
+            if(TARGET "${_dep_clean}")
+                list(APPEND _queue "${_dep_clean}")
+            endif()
+        endforeach()
+    endwhile()
+endfunction()
+
 add_library(GraphicsEngineContracts INTERFACE)
 add_library(GraphicsEngine::Contracts ALIAS GraphicsEngineContracts)
 target_compile_features(GraphicsEngineContracts INTERFACE cxx_std_17)
@@ -76,9 +112,72 @@ write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineCont
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineContractsConfigVersion.cmake"
     DESTINATION lib/cmake/GraphicsEngineContracts COMPONENT PluginSDK EXCLUDE_FROM_ALL)
+
+if(GRAPHICSENGINE_BUILD_SHARED)
+    set(GRAPHICSENGINE_BACKEND_LIBRARY_TYPE SHARED)
+else()
+    set(GRAPHICSENGINE_BACKEND_LIBRARY_TYPE STATIC)
+endif()
+
+add_library(GraphicsEngineBackend ${GRAPHICSENGINE_BACKEND_LIBRARY_TYPE}
+    src/backend/GraphicsEngine.cpp
+    src/backend/GraphicsEngine.h
+    src/backend/GraphicsEngineTestHooks.h
+)
+add_library(GraphicsEngine::Engine ALIAS GraphicsEngineBackend)
+include(GenerateExportHeader)
+generate_export_header(GraphicsEngineBackend
+    EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h")
+target_sources(GraphicsEngineBackend PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h")
+if(NOT GRAPHICSENGINE_BUILD_SHARED)
+    target_compile_definitions(GraphicsEngineBackend PUBLIC GRAPHICSENGINEBACKEND_STATIC_DEFINE)
+endif()
+if(WIN32)
+    target_compile_definitions(GraphicsEngineBackend PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+set_target_properties(GraphicsEngineBackend PROPERTIES
+    EXPORT_NAME Engine
+    VERSION ${PROJECT_VERSION}
+    AUTOMOC OFF
+    AUTORCC OFF
+    AUTOUIC OFF
+)
+target_compile_features(GraphicsEngineBackend PUBLIC cxx_std_17)
+target_include_directories(GraphicsEngineBackend
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/backend>
+        $<INSTALL_INTERFACE:include/GraphicsEngine>
+        $<INSTALL_INTERFACE:include/GraphicsEngine/backend>
+)
+target_link_libraries(GraphicsEngineBackend
+    PUBLIC
+        GraphicsEngine::Contracts
+        Threads::Threads
+)
+graphicsengine_assert_no_qt_or_vtk(GraphicsEngineBackend)
+install(FILES
+    src/backend/GraphicsEngine.h
+    "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h"
+    DESTINATION "include/GraphicsEngine/backend" COMPONENT EngineSDK EXCLUDE_FROM_ALL)
+install(TARGETS GraphicsEngineBackend EXPORT GraphicsEngineEngineTargets
+    ARCHIVE DESTINATION lib COMPONENT EngineSDK EXCLUDE_FROM_ALL
+    LIBRARY DESTINATION lib COMPONENT EngineSDK EXCLUDE_FROM_ALL
+    RUNTIME DESTINATION bin COMPONENT EngineSDK EXCLUDE_FROM_ALL)
+install(EXPORT GraphicsEngineEngineTargets NAMESPACE GraphicsEngine::
+    DESTINATION lib/cmake/GraphicsEngineEngine COMPONENT EngineSDK EXCLUDE_FROM_ALL)
+configure_package_config_file(cmake/GraphicsEngineEngineConfig.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
+    INSTALL_DESTINATION lib/cmake/GraphicsEngineEngine)
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfigVersion.cmake"
+    DESTINATION lib/cmake/GraphicsEngineEngine COMPONENT EngineSDK EXCLUDE_FROM_ALL)
+
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
-    find_package(Threads REQUIRED)
     add_executable(GraphicsEngineFrameContractCompileTests
         tests/GraphicsFrameContractCompileTests.cpp
     )
@@ -100,7 +199,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
 endif()
 
 if(NOT GRAPHICSENGINE_BUILD_RENDERER)
-    message(STATUS "[GraphicsEngine] Renderer target disabled; configuring GraphicsEngine::Contracts only.")
+    message(STATUS "[GraphicsEngine] Renderer target disabled; configuring GraphicsEngine::Contracts and GraphicsEngine::Engine only.")
     return()
 endif()
 
