@@ -98,9 +98,18 @@ public:
     {
         if (values.empty()) return GraphicsSpan<T>();
         const std::size_t count = values.size();
-        auto* allocation = graphics_allocation_detail::VectorAllocation<T>::create(std::move(values));
-        if (allocation == nullptr) return GraphicsFrameError::Allocation;
-        auto ref = GraphicsAllocationRef::adoptNew(allocation);
+        if (values.capacity() > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
+            return GraphicsFrameError::InvalidInput;
+        const std::size_t capacityBytes = values.capacity() * sizeof(T);
+        auto refResult = m_context->admitExternal(
+            GraphicsAllocationOrigin::Adopted, capacityBytes,
+            [](void* state) noexcept -> GraphicsAllocation* {
+                auto* vec = static_cast<std::vector<T>*>(state);
+                return graphics_allocation_detail::VectorAllocation<T>::create(std::move(*vec));
+            },
+            &values);
+        if (!refResult) return refResult.error();
+        GraphicsAllocationRef ref = std::move(refResult).value();
         const auto* data = reinterpret_cast<const T*>(ref->base());
         return GraphicsSpan<T>(std::move(ref), data, count);
     }
@@ -115,10 +124,22 @@ public:
             || count > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
             return GraphicsFrameError::InvalidInput;
         if (mode == GraphicsBorrow::Mutable || !owner) return copy(data, count);
-        auto* allocation =
-            graphics_allocation_detail::OwnerAllocation::create(std::move(owner), data, count * sizeof(T));
-        if (allocation == nullptr) return GraphicsFrameError::Allocation;
-        return GraphicsSpan<T>(GraphicsAllocationRef::adoptNew(allocation), data, count);
+        struct BorrowState
+        {
+            std::shared_ptr<const void> owner;
+            const void* data;
+            std::size_t bytes;
+        } state{std::move(owner), data, count * sizeof(T)};
+        auto refResult = m_context->admitExternal(
+            GraphicsAllocationOrigin::Borrowed, state.bytes,
+            [](void* rawState) noexcept -> GraphicsAllocation* {
+                auto* borrowState = static_cast<BorrowState*>(rawState);
+                return graphics_allocation_detail::OwnerAllocation::create(
+                    std::move(borrowState->owner), borrowState->data, borrowState->bytes);
+            },
+            &state);
+        if (!refResult) return refResult.error();
+        return GraphicsSpan<T>(std::move(refResult).value(), data, count);
     }
 
     /** Slices a typed immutable span out of an existing byte span in the same allocation. */

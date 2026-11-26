@@ -73,6 +73,16 @@ protected:
     virtual ~GraphicsAllocation() = default;
     /** Releases the storage and this control block in the creating module. */
     virtual void destroy() noexcept = 0;
+    /** Optional hook invoked once when transitioning from Writable to Published. */
+    virtual void onPublish() noexcept {}
+
+    /** Resets an idle pooled allocation for regranting after its last reference dropped. */
+    void resetForRegrant(const std::uint32_t nextGeneration) noexcept
+    {
+        m_generation = nextGeneration;
+        m_state.store(GraphicsAllocationState::Writable, std::memory_order_relaxed);
+        m_references.store(1U, std::memory_order_release);
+    }
 
     [[nodiscard]] std::byte* writableBase() const noexcept { return m_base; }
 
@@ -85,7 +95,14 @@ private:
     {
         if (m_references.fetch_sub(1, std::memory_order_acq_rel) == 1) destroy();
     }
-    void publish() noexcept { m_state.store(GraphicsAllocationState::Published, std::memory_order_release); }
+    void publish() noexcept
+    {
+        if (m_state.exchange(GraphicsAllocationState::Published, std::memory_order_acq_rel)
+            == GraphicsAllocationState::Writable)
+        {
+            onPublish();
+        }
+    }
 
     std::byte* m_base = nullptr;
     std::size_t m_capacity = 0;

@@ -60,6 +60,8 @@ private:
 class GraphicsFrameAllocator
 {
 public:
+    using ExternalAllocationFactory = GraphicsAllocation* (*)(void* state) noexcept;
+
     virtual ~GraphicsFrameAllocator() = default;
     /**
      * Returns a Writable allocation of at least @p bytes aligned to @p alignment
@@ -67,6 +69,20 @@ public:
      */
     [[nodiscard]] virtual GraphicsResult<GraphicsAllocationRef> allocate(std::size_t bytes,
                                                                          std::size_t alignment) noexcept = 0;
+    /**
+     * Admits external Adopted or Borrowed storage of @p bytes constructed by @p factory.
+     * Local contexts construct the allocation directly; Managed contexts enforce admission
+     * and track the allocation until its last reference is released.
+     */
+    [[nodiscard]] virtual GraphicsResult<GraphicsAllocationRef> admitExternal(
+        GraphicsAllocationOrigin /*origin*/, std::size_t /*bytes*/, ExternalAllocationFactory factory,
+        void* state) noexcept
+    {
+        if (factory == nullptr) return GraphicsFrameError::InvalidInput;
+        GraphicsAllocation* allocation = factory(state);
+        if (allocation == nullptr) return GraphicsFrameError::Allocation;
+        return GraphicsAllocationRef::adoptNew(allocation);
+    }
 };
 
 class GraphicsFrameContext final
@@ -89,6 +105,14 @@ public:
     {
         if (!m_allocator) return GraphicsFrameError::Disconnected;
         return m_allocator->allocate(bytes, alignment);
+    }
+
+    [[nodiscard]] GraphicsResult<GraphicsAllocationRef> admitExternal(
+        const GraphicsAllocationOrigin origin, const std::size_t bytes,
+        const GraphicsFrameAllocator::ExternalAllocationFactory factory, void* const state) const noexcept
+    {
+        if (!m_allocator) return GraphicsFrameError::Disconnected;
+        return m_allocator->admitExternal(origin, bytes, factory, state);
     }
 
 private:
