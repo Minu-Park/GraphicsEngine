@@ -838,6 +838,89 @@ void concurrentProducersAndShutdownQuiescence()
     }
 }
 
+void concurrentAllocationWithForcedFailureRollback()
+{
+    GraphicsEngine engine({4096U});
+    auto producerA = engine.registerProducer({"failer", 0U, 2048U}).value();
+    auto producerB = engine.registerProducer({"succeeder", 0U, 2048U}).value();
+
+    // Seed baseline state: 128 bytes published on B so prior counters are non-zero.
+    GraphicsFrame baselineFrame;
+    {
+        GraphicsFrameBuilder builder(producerB.context());
+        builder.addImage("base", makeMonoImage(builder, 16, 8, 5U));
+        baselineFrame = std::move(builder).publish().value();
+    }
+    const auto priorStats = engine.stats();
+    assert(priorStats.publishedBytes == 128U);
+    assert(priorStats.writableBytes == 0U);
+    assert(priorStats.idleBytes == 0U);
+    assert(priorStats.managedBytes == 128U);
+
+    constexpr int kIterations = 40;
+    std::atomic<int> ready{0};
+    std::atomic<bool> go{false};
+
+    std::thread failingThread([&]() {
+        ready.fetch_add(1, std::memory_order_release);
+        while (!go.load(std::memory_order_acquire))
+        {
+            std::this_thread::yield();
+        }
+        graphics_backend_testing::ScopedAllocationFailure forceFail(true);
+        for (int i = 0; i < kIterations; ++i)
+        {
+            GraphicsFrameBuilder builder(producerA.context());
+            auto res = builder.reserve<std::uint8_t>(256U);
+            assert(!res);
+            assert(res.error() == GraphicsFrameError::Allocation);
+        }
+    });
+
+    std::thread succeedingThread([&]() {
+        ready.fetch_add(1, std::memory_order_release);
+        while (!go.load(std::memory_order_acquire))
+        {
+            std::this_thread::yield();
+        }
+        for (int i = 0; i < kIterations; ++i)
+        {
+            GraphicsFrameBuilder builder(producerB.context());
+            builder.addImage("ok", makeMonoImage(builder, 16, 16, static_cast<std::uint8_t>(i)));
+            auto frame = std::move(builder).publish();
+            assert(frame && frame.value().isValid());
+        }
+    });
+
+    while (ready.load(std::memory_order_acquire) < 2)
+    {
+        std::this_thread::yield();
+    }
+    go.store(true, std::memory_order_release);
+    failingThread.join();
+    succeedingThread.join();
+
+    // Drop baselineFrame too, then verify counters match exact B idle block and 0 on A.
+    const auto midStats = engine.stats();
+    assert(midStats.writableBytes == 0U);
+    assert(midStats.publishedBytes == 128U);
+    assert(midStats.idleBytes == 256U);
+    assert(midStats.managedBytes == 384U);
+    assert(midStats.producers.size() == 2U);
+    assert(midStats.producers[0].managedBytes == 0U);
+    assert(midStats.producers[1].publishedBytes == 128U);
+    assert(midStats.producers[1].idleBytes == 256U);
+
+    baselineFrame = {};
+    const auto endStats = engine.stats();
+    assert(endStats.writableBytes == 0U);
+    assert(endStats.publishedBytes == 0U);
+    assert(endStats.idleBytes == 384U);
+    assert(endStats.managedBytes == 384U);
+    assert(endStats.producers[0].managedBytes == 0U);
+    assert(endStats.producers[1].managedBytes == 384U);
+}
+
 } // namespace
 
 int main()
@@ -855,5 +938,6 @@ int main()
     abortedBuilderReturnsBlocks();
     shutdownWithRetainedFrameAndLateRelease();
     concurrentProducersAndShutdownQuiescence();
+    concurrentAllocationWithForcedFailureRollback();
     return 0;
 }

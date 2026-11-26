@@ -122,7 +122,6 @@ endif()
 add_library(GraphicsEngineBackend ${GRAPHICSENGINE_BACKEND_LIBRARY_TYPE}
     src/backend/GraphicsEngine.cpp
     src/backend/GraphicsEngine.h
-    src/backend/GraphicsEngineTestHooks.h
 )
 add_library(GraphicsEngine::Engine ALIAS GraphicsEngineBackend)
 include(GenerateExportHeader)
@@ -135,6 +134,10 @@ if(NOT GRAPHICSENGINE_BUILD_SHARED)
 endif()
 if(WIN32)
     target_compile_definitions(GraphicsEngineBackend PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+if(GRAPHICSENGINE_BUILD_TESTS)
+    target_sources(GraphicsEngineBackend PRIVATE src/backend/GraphicsEngineTestHooks.h)
+    target_compile_definitions(GraphicsEngineBackend PRIVATE GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS)
 endif()
 set_target_properties(GraphicsEngineBackend PROPERTIES
     EXPORT_NAME Engine
@@ -208,6 +211,31 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_compile_features(GraphicsEngineBackendTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineBackendTests
         COMMAND GraphicsEngineBackendTests)
+
+    # Compile GraphicsEngine.cpp directly into this executable so global operator new
+    # interposition observes every allocation inside ManagedArena across macOS/Windows.
+    add_executable(GraphicsEngineBackendZeroAllocTests
+        tests/GraphicsEngineBackendZeroAllocTests.cpp
+        src/backend/GraphicsEngine.cpp
+        src/backend/GraphicsEngine.h
+    )
+    set_target_properties(GraphicsEngineBackendZeroAllocTests PROPERTIES
+        AUTOMOC OFF
+        AUTORCC OFF
+        AUTOUIC OFF
+    )
+    target_compile_definitions(GraphicsEngineBackendZeroAllocTests PRIVATE
+        GRAPHICSENGINEBACKEND_STATIC_DEFINE
+        GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
+    )
+    target_include_directories(GraphicsEngineBackendZeroAllocTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_BINARY_DIR}/backend
+    )
+    target_link_libraries(GraphicsEngineBackendZeroAllocTests PRIVATE GraphicsEngine::Contracts Threads::Threads)
+    target_compile_features(GraphicsEngineBackendZeroAllocTests PRIVATE cxx_std_17)
+    add_test(NAME GraphicsEngineBackendZeroAllocTests
+        COMMAND GraphicsEngineBackendZeroAllocTests)
 endif()
 
 if(NOT GRAPHICSENGINE_BUILD_RENDERER)

@@ -131,6 +131,13 @@ public:
     };
 
     explicit GraphicsEngine(Config config);
+    /**
+     * Runs shutdown: refuses new grants, waits without bound for Writable
+     * allocations reserved by other threads to publish or abort, detaches
+     * viewers, frees idle pools, and drops the arena. Callers must stop
+     * producers before destruction; any Writable region held by the shutdown
+     * thread itself is excluded from the wait to avoid self-deadlock.
+     */
     ~GraphicsEngine();
 
     GraphicsEngine(const GraphicsEngine&) = delete;
@@ -141,6 +148,13 @@ public:
     [[nodiscard]] GraphicsResult<GraphicsProducer> registerProducer(GraphicsProducerConfig config);
     [[nodiscard]] GraphicsViewerRegistration attachViewer(GraphicsViewerInfo info);
     [[nodiscard]] GraphicsEngineStats stats() const;
+    /**
+     * Marks the engine shutting down so new registerProducer() and allocation
+     * grants return Disconnected while outstanding releases, aborts, and viewer
+     * detaches continue working. Callers must stop active producers before
+     * destroying the engine because ~GraphicsEngine() waits without bound for
+     * other threads' open Writable regions.
+     */
     void beginShutdown() noexcept;
 
 private:
