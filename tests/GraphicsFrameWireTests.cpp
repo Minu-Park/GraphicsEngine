@@ -57,6 +57,45 @@ void rangeEncoding() {
     };
     assert(result.value() == expected.size()); assert(output == expected);
 }
+void geometryEncoding(bool surface) {
+    GraphicsFrameBuilder builder;
+    auto xyz = builder.adopt(std::vector<float>{0, 1, 2}).value();
+    ScalarField field; field.name = "s"; field.values = builder.adopt(std::vector<float>{3}).value();
+    if (surface) { SurfaceMeshData p; p.xyz = xyz; p.triangles = builder.adopt(std::vector<std::uint32_t>{0, 0, 0}).value(); p.scalars = field.values; p.scalarFields.push_back(field); builder.addSurface("r", p); }
+    else { PointCloudData p; p.xyz = xyz; p.scalarFields.push_back(field); builder.addPointCloud("r", p); }
+    auto frame = std::move(builder).publish(); assert(frame);
+    std::vector<std::uint8_t> output; WireWriter writer(output); Resolver resolver;
+    auto result = encodeGraphicsFrameBody(frame.value(), resolver, writer); assert(result);
+    const std::vector<std::uint8_t> cloud = {
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        3, 0, 0, 0, 118, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0,
+        0, 0, 0, 0, 1, 0, 0, 0, 114, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0,
+        0, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0,
+        2, 0, 0, 0, 0, 0, 14, 0, 0, 0, 2, 0, 0, 0, 7, 0,
+        0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 17, 0,
+        0, 0, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 1, 0,
+        0, 0, 0, 0, 0, 0,
+    };
+    const std::vector<std::uint8_t> mesh = {
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        4, 0, 0, 0, 166, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0,
+        0, 0, 0, 0, 1, 0, 0, 0, 114, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0,
+        0, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0,
+        2, 0, 0, 0, 0, 0, 14, 0, 0, 0, 2, 0, 0, 0, 7, 0,
+        0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 15, 0,
+        0, 0, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 3, 0,
+        0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 2, 0, 0, 0, 7, 0,
+        0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 17, 0,
+        0, 0, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 1, 0,
+        0, 0, 0, 0, 0, 0,
+    };
+    const auto& expected = surface ? mesh : cloud;
+    assert(result.value() == expected.size()); assert(output == expected);
+}
 void imageEncoding() {
     GraphicsFrameBuilder builder;
     GraphicsImage image; image.width = 1; image.height = 1; image.stride = 1; image.pixelFormat = GraphicsImagePixelFormat::Mono8;
@@ -78,6 +117,8 @@ void imageEncoding() {
 
 int main()
 {
+    geometryEncoding(false);
+    geometryEncoding(true);
     rangeEncoding();
     resolverFailure();
     imageEncoding();

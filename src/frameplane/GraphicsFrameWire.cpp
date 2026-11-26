@@ -112,6 +112,14 @@ template<class F> void rangeSpans(const RangeFrame& p, F&& f) {
     using R = GraphicsFrameWire::SpanRole;
     f(R::Z, p.zValues); f(R::X, p.xValues); f(R::Y, p.yValues); f(R::RangeValidity, p.validMask); f(R::IntensityValidity, p.intensityValidMask); f(R::ConfidenceValidity, p.confidenceValidMask); f(R::Intensity, p.intensity); f(R::Confidence, p.confidence); f(R::RawRange, p.rangeRaw); f(R::RawIntensity, p.intensityRaw); f(R::RawConfidence, p.confidenceRaw); f(R::RGB, p.rgb);
 }
+template<class F> void geometrySpans(const PointCloudData& p, F&& f) {
+    using R = GraphicsFrameWire::SpanRole; f(R::XYZ, 0, p.xyz); f(R::RGB, 0, p.rgb);
+    for (std::size_t i = 0; i < p.scalarFields.size(); ++i) f(R::Field, i, p.scalarFields[i].values);
+}
+template<class F> void geometrySpans(const SurfaceMeshData& p, F&& f) {
+    using R = GraphicsFrameWire::SpanRole; f(R::XYZ, 0, p.xyz); f(R::Triangles, 0, p.triangles); f(R::SurfaceScalars, 0, p.scalars); f(R::RGB, 0, p.rgb);
+    for (std::size_t i = 0; i < p.scalarFields.size(); ++i) f(R::Field, i, p.scalarFields[i].values);
+}
 std::size_t resourceCommonBytes(const GraphicsResourceDescriptor& d, bool view) { return 20 + stringBytes(d.id) + stringBytes(d.displayName) + stringBytes(d.groupId) + stringBytes(d.registeredResourceId) + stringBytes(d.sourceGridResourceId) + (view ? 60 : 0); }
 bool validResourceStrings(const GraphicsResourceDescriptor& d) { return validString(d.id) && validString(d.displayName) && validString(d.groupId) && validString(d.registeredResourceId) && validString(d.sourceGridResourceId); }
 
@@ -119,7 +127,7 @@ bool validResourceStrings(const GraphicsResourceDescriptor& d) { return validStr
 GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame& frame, const GraphicsWireStorageResolver& resolver, GraphicsFrameWire::WireWriter& w)
 {
     using namespace GraphicsFrameWire;
-    if (!frame.isValid() || !frame.pointClouds().empty() || !frame.surfaces().empty() || frame.images().size() + frame.ranges().size() > kMaxResources) return GraphicsFrameError::InvalidInput;
+    if (!frame.isValid() || frame.images().size() + frame.ranges().size() + frame.pointClouds().size() + frame.surfaces().size() > kMaxResources) return GraphicsFrameError::InvalidInput;
     const auto& meta = frame.metadata();
     if (!validString(meta.sourceName) || !validString(meta.cohortId) || !validString(meta.frameId)) return GraphicsFrameError::Capacity;
     std::array<GraphicsWireStorageRef, 16> inlineRefs{};
@@ -155,10 +163,32 @@ GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame& frame, 
         if (error != GraphicsFrameError::None) return error;
         size += resourceCommonBytes(d, range.initialView.has_value()) + 64 + stringBytes(p.sensorType) + stringBytes(p.frameId) + descriptorBytes(p.rangeField) + descriptorBytes(p.intensityField) + descriptorBytes(p.confidenceField) + count * 24;
     }
+    auto sizeGeometry = [&](const auto& resource) -> GraphicsFrameError {
+        const auto& p = resource.payload;
+        if (!validResourceStrings(resource.descriptor) || static_cast<unsigned>(p.coordinateUnit) > 3 || p.scalarFields.size() > kMaxSpans) return GraphicsFrameError::InvalidInput;
+        std::size_t scalarBytes = 0;
+        for (const auto& field : p.scalarFields) { if (!validString(field.name) || !validDescriptor(field.descriptor)) return GraphicsFrameError::InvalidInput; scalarBytes += stringBytes(field.name) + descriptorBytes(field.descriptor); }
+        GraphicsFrameError error = GraphicsFrameError::None; std::size_t count = 0;
+        geometrySpans(p, [&](SpanRole, std::size_t, const auto& span) {
+            if (span.empty() || error != GraphicsFrameError::None) return;
+            using T = std::remove_cv_t<std::remove_pointer_t<decltype(span.data())>>;
+            if (span.size() > (std::numeric_limits<std::size_t>::max)() / sizeof(T)) { error = GraphicsFrameError::Capacity; return; }
+            auto ref = resolver.resolve(span.data(), span.size() * sizeof(T), alignof(T));
+            if (!ref) { error = ref.error(); return; }
+            if (ref.value().storageIndex >= kMaxStorageRefs) { error = GraphicsFrameError::InvalidInput; return; }
+            if (refCount < inlineRefs.size()) inlineRefs[refCount] = ref.value(); else overflowRefs.push_back(ref.value());
+            ++refCount; ++count;
+        });
+        if (error != GraphicsFrameError::None) return error;
+        size += resourceCommonBytes(resource.descriptor, resource.initialView.has_value()) + 4 + scalarBytes + 24 * count;
+        return GraphicsFrameError::None;
+    };
+    for (const auto& resource : frame.pointClouds()) { auto error = sizeGeometry(resource); if (error != GraphicsFrameError::None) return error; }
+    for (const auto& resource : frame.surfaces()) { auto error = sizeGeometry(resource); if (error != GraphicsFrameError::None) return error; }
     if (refCount > kMaxSpans) return GraphicsFrameError::Capacity;
     if (size > (std::numeric_limits<std::size_t>::max)() - w.size()) return GraphicsFrameError::Capacity;
     const auto start = w.size(); w.reserve(start + size);
-    w.u32(static_cast<std::uint32_t>(frame.images().size() + frame.ranges().size())); w.u32(meta.loadedFromFile ? 1 : 0); w.u64(meta.frameIndex); w.u32(static_cast<std::uint32_t>(meta.primaryFileComponent));
+    w.u32(static_cast<std::uint32_t>(frame.images().size() + frame.ranges().size() + frame.pointClouds().size() + frame.surfaces().size())); w.u32(meta.loadedFromFile ? 1 : 0); w.u64(meta.frameIndex); w.u32(static_cast<std::uint32_t>(meta.primaryFileComponent));
     w.string(meta.sourceName); w.string(meta.cohortId); w.string(meta.frameId);
     refCount = 0;
     for (const auto& image : frame.images()) {
@@ -183,5 +213,20 @@ GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame& frame, 
         w.f64(p.xScale); w.f64(p.yScale); w.f64(p.zScale); w.f64(p.xOffset); w.f64(p.yOffset); w.f64(p.zOffset); w.string(p.sensorType); w.string(p.frameId); writeDescriptor(w, p.rangeField); writeDescriptor(w, p.intensityField); writeDescriptor(w, p.confidenceField);
         rangeSpans(p, [&](SpanRole role, const auto& span) { if (span.empty()) return; const auto& ref = refCount < inlineRefs.size() ? inlineRefs[refCount] : overflowRefs[refCount - inlineRefs.size()]; ++refCount; w.u16(static_cast<std::uint16_t>(role)); w.u16(0); w.u32(ref.storageIndex); w.u64(ref.byteOffset); w.u64(span.size()); });
     }
+    auto writeGeometry = [&](const auto& resource, ResourceKind kind) {
+        const auto& d = resource.descriptor; const auto& p = resource.payload;
+        std::size_t count = 0, scalarBytes = 0;
+        geometrySpans(p, [&](SpanRole, std::size_t, const auto& span) { if (!span.empty()) ++count; });
+        for (const auto& field : p.scalarFields) scalarBytes += stringBytes(field.name) + descriptorBytes(field.descriptor);
+        const auto resourceBytes = resourceCommonBytes(d, resource.initialView.has_value()) + 4 + scalarBytes + 24 * count;
+        w.u16(static_cast<std::uint16_t>(kind)); w.u16(resource.initialView ? 1 : 0); w.u32(static_cast<std::uint32_t>(resourceBytes)); w.u32(static_cast<std::uint32_t>(count)); w.u32(static_cast<std::uint32_t>(p.scalarFields.size())); w.u32(static_cast<std::uint32_t>(d.registration));
+        w.string(d.id); w.string(d.displayName); w.string(d.groupId); w.string(d.registeredResourceId); w.string(d.sourceGridResourceId);
+        if (resource.initialView) { for (auto v : resource.initialView->lookDirection) w.f64(v); for (auto v : resource.initialView->viewUp) w.f64(v); w.f64(resource.initialView->distanceScale); w.u32(resource.initialView->parallelProjection ? 1 : 0); }
+        w.u16(static_cast<std::uint16_t>(p.coordinateUnit) + 1); w.u16(0);
+        for (const auto& field : p.scalarFields) { w.string(field.name); writeDescriptor(w, field.descriptor); }
+        geometrySpans(p, [&](SpanRole role, std::size_t index, const auto& span) { if (span.empty()) return; const auto& ref = refCount < inlineRefs.size() ? inlineRefs[refCount] : overflowRefs[refCount - inlineRefs.size()]; ++refCount; w.u16(static_cast<std::uint16_t>(role)); w.u16(static_cast<std::uint16_t>(index)); w.u32(ref.storageIndex); w.u64(ref.byteOffset); w.u64(span.size()); });
+    };
+    for (const auto& resource : frame.pointClouds()) writeGeometry(resource, ResourceKind::PointCloud);
+    for (const auto& resource : frame.surfaces()) writeGeometry(resource, ResourceKind::Surface);
     return w.size() - start;
 }
