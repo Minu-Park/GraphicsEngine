@@ -804,10 +804,8 @@ bool ImageViewWidget::setTileImage(const QImage& image, const QRect& logicalTile
     m_image = image;
     m_logicalTileRect = acceptedRect;
     updateSceneContent();
-    if (auto& counters = static_cast<ImageGraphicsView*>(m_view)->paintCounters; counters)
-    {
-        counters->noteContentChanged();
-    }
+    // A viewport tile is installed for each new revision and also after a pan or zoom, so an
+    // interactive viewport change counts as new content; benchmark runs do not interact.
     if (!image.isNull())
     {
         if (auto& counters = static_cast<ImageGraphicsView*>(m_view)->paintCounters; counters)
