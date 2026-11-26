@@ -4,17 +4,22 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QElapsedTimer>
 #include <QEvent>
+#include <QFileInfo>
 #include <QIcon>
 #include <QLabel>
 #include <QMenu>
+#include <QPainter>
 #include <QPalette>
+#include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSize>
 #include <QSizePolicy>
 #include <QStyle>
 #include <QStatusBar>
+#include <QTimer>
 #include <QToolButton>
 #include <QToolBar>
 #include <QWheelEvent>
@@ -24,6 +29,93 @@
 #include <QHBoxLayout>
 
 #include <algorithm>
+
+/** @brief GE-local wait indicator; it depends only on Qt and the widget palette. */
+class GraphicsSaveWaitSpinner final : public QWidget
+{
+public:
+    explicit GraphicsSaveWaitSpinner(QWidget* parent = nullptr) : QWidget(parent)
+    {
+        setFixedSize(16, 16);
+        _timer.setParent(this);
+        _timer.setTimerType(Qt::PreciseTimer);
+        _timer.setInterval(16);
+        connect(&_timer, &QTimer::timeout, this, [this] {
+            constexpr qint64 periodMs = 1000;
+            _angle = double(_clock.elapsed() % periodMs) * 360.0 / double(periodMs);
+            update();
+        });
+    }
+
+    void setActive(const bool active)
+    {
+        if (_active == active)
+        {
+            syncAnimation();
+            return;
+        }
+        _active = active;
+        syncAnimation();
+    }
+
+protected:
+    bool event(QEvent* event) override
+    {
+        if (event->type() == QEvent::Show || event->type() == QEvent::ShowToParent)
+        {
+            syncAnimation();
+        }
+        else if (event->type() == QEvent::Hide || event->type() == QEvent::HideToParent)
+        {
+            _timer.stop();
+            update();
+        }
+        else if (event->type() == QEvent::StyleChange)
+        {
+            syncAnimation();
+        }
+        return QWidget::event(event);
+    }
+
+    void paintEvent(QPaintEvent*) override
+    {
+        if (!_active) return;
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF arc(QPointF(2.0, 2.0), QSizeF(12.0, 12.0));
+        painter.setPen(QPen(palette().color(QPalette::Mid), 2.0, Qt::SolidLine, Qt::RoundCap));
+        painter.drawArc(arc, 0, 360 * 16);
+        painter.setPen(QPen(palette().color(QPalette::Highlight), 2.0,
+                            Qt::SolidLine, Qt::RoundCap));
+        painter.drawArc(arc, -qRound(_angle * 16.0), 110 * 16);
+    }
+
+private:
+    void syncAnimation()
+    {
+        const bool animationsEnabled = style()->styleHint(
+            QStyle::SH_Widget_Animation_Duration, nullptr, this) > 0;
+        if (_active && !isHidden() && animationsEnabled)
+        {
+            if (!_timer.isActive())
+            {
+                _clock.start();
+                _timer.start();
+            }
+        }
+        else
+        {
+            _timer.stop();
+            if (!_active || !animationsEnabled) _angle = 0.0;
+        }
+        update();
+    }
+
+    QTimer _timer;
+    QElapsedTimer _clock;
+    double _angle = 0.0;
+    bool _active = false;
+};
 
 namespace
 {
@@ -40,6 +132,38 @@ struct MonoShiftRow
     QWidget* host;
     QSlider* slider;
     QLabel* valueLabel;
+};
+
+/** @brief Keeps the save file name inside the status bubble while retaining its full text. */
+class SaveStatusTextLabel final : public QLabel
+{
+public:
+    explicit SaveStatusTextLabel(QWidget* parent = nullptr) : QLabel(parent)
+    {
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        setMinimumWidth(0);
+    }
+
+    void setFullText(const QString& text)
+    {
+        _fullText = text;
+        updateText();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QLabel::resizeEvent(event);
+        updateText();
+    }
+
+private:
+    void updateText()
+    {
+        QLabel::setText(fontMetrics().elidedText(_fullText, Qt::ElideMiddle, qMax(0, width())));
+    }
+
+    QString _fullText;
 };
 
 /** @brief Creates the shared mono-window row without connecting owner signals. */
@@ -95,6 +219,7 @@ GraphicsEngineChrome::GraphicsEngineChrome(QWidget* parent)
     , m_statusBar(new QStatusBar(parent))
     , m_statusModeLabel(new QLabel(m_statusBar))
     , m_statusSummaryLabel(new QLabel(m_statusBar))
+    , m_statusSaveBubble(new QWidget(m_statusBar))
     , m_statusPointerLabel(new QLabel(m_statusBar))
     , m_statusZoomLabel(new QLabel(m_statusBar))
     , m_statusFpsLabel(new QLabel(m_statusBar))
@@ -173,7 +298,7 @@ void GraphicsEngineChrome::rebuildToolBar(const GraphicsDisplayMode mode,
     m_toolBar->addAction(m_actionSettings);
 
     m_saveImageEnabled = canSaveImage;
-    m_actionSaveImage->setEnabled(canSaveImage);
+    m_actionSaveImage->setEnabled(canSaveImage && !m_saveInProgress);
     syncCheckedMode(mode);
 }
 
@@ -185,7 +310,32 @@ void GraphicsEngineChrome::setSaveImageEnabled(const bool enabled)
     }
 
     m_saveImageEnabled = enabled;
-    m_actionSaveImage->setEnabled(enabled);
+    m_actionSaveImage->setEnabled(enabled && !m_saveInProgress);
+}
+
+void GraphicsEngineChrome::setSaveInProgress(const QString& filePath)
+{
+    const bool active = !filePath.isEmpty();
+    m_saveInProgress = active;
+    m_statusSaveFileName = active ? QFileInfo(filePath).fileName() : QString();
+    if (active)
+    {
+        auto* text = static_cast<SaveStatusTextLabel*>(m_statusSaveText);
+        if (text) text->setFullText(tr("Saving %1…").arg(m_statusSaveFileName));
+        const QString description = tr("Saving to %1").arg(filePath);
+        m_statusSaveBubble->setToolTip(description);
+        m_statusSaveBubble->setAccessibleDescription(description);
+    }
+    else
+    {
+        m_statusSaveText->clear();
+        m_statusSaveBubble->setToolTip({});
+        m_statusSaveBubble->setAccessibleDescription({});
+    }
+    m_statusSaveSpinner->setActive(active);
+    m_statusSaveBubble->setVisible(active);
+    m_actionSaveImage->setEnabled(m_saveImageEnabled && !m_saveInProgress);
+    updateStatusVisibility();
 }
 
 void GraphicsEngineChrome::updateModeAvailability(const bool hasImage,
@@ -536,6 +686,10 @@ void GraphicsEngineChrome::updateStatusVisibility()
     {
         requiredWidth += summaryWidth + kStatusWidgetGapPx;
     }
+    if (m_saveInProgress)
+    {
+        requiredWidth += statusWidgetWidth(m_statusSaveBubble, m_statusSaveFileName) + kStatusWidgetGapPx;
+    }
     for (const StatusSlot& candidate : candidates)
     {
         requiredWidth += candidate.width + kStatusWidgetGapPx;
@@ -787,6 +941,21 @@ void GraphicsEngineChrome::buildWidgets()
 
     m_statusModeLabel->setObjectName(QStringLiteral("EngineStatusMode"));
     m_statusSummaryLabel->setObjectName(QStringLiteral("EngineStatusSummary"));
+    m_statusSaveBubble->setObjectName(QStringLiteral("EngineStatusSave"));
+    m_statusSaveBubble->setProperty("statusRole", QStringLiteral("save"));
+    m_statusSaveBubble->setAttribute(Qt::WA_StyledBackground, true);
+    m_statusSaveBubble->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_statusSaveBubble->setFocusPolicy(Qt::NoFocus);
+    auto* saveLayout = new QHBoxLayout(m_statusSaveBubble);
+    saveLayout->setContentsMargins(0, 0, 0, 0);
+    saveLayout->setSpacing(6);
+    m_statusSaveSpinner = new GraphicsSaveWaitSpinner(m_statusSaveBubble);
+    m_statusSaveSpinner->setObjectName(QStringLiteral("EngineStatusSaveSpinner"));
+    m_statusSaveText = new SaveStatusTextLabel(m_statusSaveBubble);
+    m_statusSaveText->setObjectName(QStringLiteral("EngineStatusSaveText"));
+    saveLayout->addWidget(m_statusSaveSpinner, 0, Qt::AlignVCenter);
+    saveLayout->addWidget(m_statusSaveText, 1);
+    m_statusSaveBubble->hide();
     m_statusPointerLabel->setObjectName(QStringLiteral("EngineStatusPointer"));
     m_statusZoomLabel->setObjectName(QStringLiteral("EngineStatusZoom"));
     m_statusFpsLabel->setObjectName(QStringLiteral("EngineStatusFps"));
@@ -822,6 +991,7 @@ void GraphicsEngineChrome::buildWidgets()
     m_statusBar->addWidget(m_statusModeButton);
     m_statusBar->addWidget(m_statusViewButton);
     m_statusBar->addWidget(m_statusSummaryLabel);
+    m_statusBar->addWidget(m_statusSaveBubble);
     m_statusBar->addPermanentWidget(m_statusPointerLabel);
     m_statusBar->addPermanentWidget(m_statusFpsLabel);
     m_statusBar->addPermanentWidget(m_statusZoomLabel);

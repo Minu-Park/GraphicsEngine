@@ -8,7 +8,6 @@
 #include "engine/backends/VtkViewBackend.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/chrome/GraphicsEngineFrame.h"
-#include "engine/chrome/GraphicsSaveStatusCard.h"
 #include "engine/color/ColorLayerCatalog.h"
 #include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisSourceResolver.h"
@@ -273,7 +272,6 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     m_contentSplitter = frame.contentSplitter;
     m_stackedLayout->addWidget(m_imageBackend);
     m_stackedLayout->addWidget(m_vtkBackend);
-    m_saveStatusCard = new GraphicsSaveStatusCard(m_backendHost);
     connect(m_contentSplitter, &QSplitter::splitterMoved, this, [this](const int, const int)
     {
         if (!m_settingsPanelRequested || !m_settingsPanel->isVisible())
@@ -3782,7 +3780,6 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
     // this check and submit() is still rejected by the coordinator below.
     if (m_saveCoordinator->isBusy())
     {
-        m_saveStatusCard->showRefusal();
         return;
     }
 
@@ -3873,13 +3870,14 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
         // on does not change what the worker writes.
         m_saveResultSummary = resultSummary;
         m_saveDestination = selectedPath;
-        m_saveStatusCard->showSaving(selectedPath);
+        m_chrome->setSaveInProgress(selectedPath);
         emit saveStarted(submission.jobId, selectedPath);
         return;
     }
     if (submission.status == GraphicsSaveCoordinator::SubmitStatus::Busy)
     {
-        m_saveStatusCard->showRefusal();
+        // The UI cannot start a second save; a programmatic re-entry simply returns.
+        return;
     }
 }
 
@@ -3889,10 +3887,11 @@ void GraphicsEngine::handleSaveFinished(
     // Report the result before presenting it. A saveFinished consumer may close
     // this viewer, so the engine is not used after the signal.
     const QPointer<GraphicsEngine> self(this);
+    m_chrome->setSaveInProgress({});
     refreshStatusBar();
     const QString summary = m_saveResultSummary;
     m_saveResultSummary.clear();
-    // Validation failures finish without a published path; the card and log
+    // Validation failures finish without a published path; the message and log
     // still name the destination the user chose in the dialog.
     const QString destination = filePath.isEmpty() ? m_saveDestination : filePath;
     m_saveDestination.clear();
@@ -3911,13 +3910,9 @@ void GraphicsEngine::handleSaveFinished(
     {
         return;
     }
-    if (success)
+    if (!success)
     {
-        m_saveStatusCard->showSaved(destination, summary);
-    }
-    else
-    {
-        m_saveStatusCard->showFailed(destination, error);
+        GraphicsEngineMessageBox::saveFailed(this, destination, error);
     }
 }
 

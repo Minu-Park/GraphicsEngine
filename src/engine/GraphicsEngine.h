@@ -54,7 +54,6 @@ class QEvent;
 class QStackedLayout;
 class QSplitter;
 class GraphicsEngineChrome;
-class GraphicsSaveStatusCard;
 class GraphicsSaveCoordinator;
 class AnalysisPanelManager;
 class GraphicsSettingsPanel;
@@ -328,7 +327,7 @@ public:
      *          full-resolution rendered image with the current color view. Zoom
      *          and overlays are not exported. The write runs on the same single
      *          save worker as the toolbar Save action and completes through
-     *          `saveFinished`; a request while another save is active is rejected.
+     *          `saveFinished`; a request while another save is active is ignored.
      * @note GUI thread only. Does nothing when no 2D source is available.
      */
     void saveCurrentImage();
@@ -431,20 +430,24 @@ signals:
     void longTaskFinished();
     /**
      * @brief Reports that a save request was accepted for background execution.
-     * @details Emitted on the GUI thread after the destination was chosen. The
-     *          save writes the data captured at the request; later frame
-     *          replacement or `clearData()` does not affect it. A save is not a
-     *          long task and emits neither `longTaskStarted` nor `longTaskFinished`.
+     * @details Emitted on the GUI thread after the destination was chosen and
+     *          the status-bar save bubble was shown. Save is disabled until the
+     *          matching completion. The save writes the data captured at the
+     *          request; later frame replacement or `clearData()` does not affect
+     *          it. A save is not a long task and emits neither `longTaskStarted`
+     *          nor `longTaskFinished`.
      * @param jobId Identifier repeated by the matching `saveFinished`.
      * @param filePath Destination selected in the dialog.
      */
     void saveStarted(quint64 jobId, const QString& filePath);
     /**
      * @brief Reports the result of an accepted save on the GUI thread.
-     * @details Emitted once per `saveStarted` while the engine exists, before
-     *          the result message is presented, so a modal presenter does not
-     *          delay it. Destroying the engine waits for the active save to
-     *          finish writing and emits no completion.
+     * @details Emitted once per `saveStarted` while the engine exists, after
+     *          the save bubble is hidden and Save availability is restored, and
+     *          before a failure message is presented. Success has no result UI;
+     *          it is reported through the existing info log. Destroying the
+     *          engine waits for the active save to finish writing and emits no
+     *          completion.
      * @param jobId Identifier from the matching `saveStarted`.
      * @param filePath Published file on success.
      * @param success Whether the file was published.
@@ -636,7 +639,7 @@ private:
     void saveCurrentData();
     /** Shared request half of both save actions; ends at coordinator submission. */
     void saveFromDialog(bool currentImageOnly);
-    /** Reports one coordinator completion through `saveFinished`, then presents it. */
+    /** Reports one coordinator completion through `saveFinished`, then presents a failure when needed. */
     void handleSaveFinished(quint64 jobId, const QString& filePath, bool success, const QString& error);
     [[nodiscard]] GraphicsSaveSnapshot saveSnapshotForSave() const;
     void showAnalysisFromRequest(AnalysisRequest request);
@@ -838,7 +841,6 @@ private:
     QSplitter* m_contentSplitter = nullptr;
     QSplitter* m_viewSplitter = nullptr;
     GraphicsEngineChrome* m_chrome = nullptr;
-    GraphicsSaveStatusCard* m_saveStatusCard = nullptr;
     MultiSourceImageBackend* m_imageBackend = nullptr;
     VtkViewBackend* m_vtkBackend = nullptr;
     AnalysisPanelManager* m_analysisPanelManager = nullptr;

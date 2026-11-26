@@ -23,6 +23,7 @@ class QStatusBar;
 class QToolButton;
 class QToolBar;
 class QWidget;
+class GraphicsSaveWaitSpinner;
 
 /**
  * @brief Owns the GraphicsEngine chrome: toolbar, status bar, shared actions,
@@ -47,6 +48,8 @@ public:
                         const QList<QAction*>& activeViewActions,
                         QAction* groupEndViewAction = nullptr);
     void setSaveImageEnabled(bool enabled);
+    /** Shows the save-progress bubble for a nonempty path and suppresses a second Save. */
+    void setSaveInProgress(const QString& filePath);
     /** Shows only supported modes and uses a non-interactive label when no choice exists. */
     void updateModeAvailability(bool hasImage, bool hasRange, bool hasSurface, bool hasPointCloud);
     void updateColorViewMenu(ColorLayerModel model, ImageColorView activeView, bool enabled);
@@ -102,6 +105,9 @@ private:
     QStatusBar* m_statusBar = nullptr;
     QLabel* m_statusModeLabel = nullptr;
     QLabel* m_statusSummaryLabel = nullptr;
+    QWidget* m_statusSaveBubble = nullptr;
+    GraphicsSaveWaitSpinner* m_statusSaveSpinner = nullptr;
+    QLabel* m_statusSaveText = nullptr;
     QLabel* m_statusPointerLabel = nullptr;
     QLabel* m_statusZoomLabel = nullptr;
     QLabel* m_statusFpsLabel = nullptr;
@@ -130,6 +136,8 @@ private:
     bool m_hasSurfaceMode = false;
     bool m_hasPointCloudMode = false;
     bool m_saveImageEnabled = false;
+    bool m_saveInProgress = false;
+    QString m_statusSaveFileName;
     bool m_toolBarBuilt = false;
     GraphicsDisplayMode m_rebuiltToolBarMode = GraphicsDisplayMode::Image2D;
     bool m_rebuiltCanSave = false;
