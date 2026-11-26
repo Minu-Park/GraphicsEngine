@@ -287,6 +287,13 @@ public:
         if (m_published) return GraphicsFrameError::InvalidInput;
         if (m_openRegions != 0U) return GraphicsFrameError::UnsealedWrite;
         if (!m_content.isValid()) return GraphicsFrameError::InvalidInput;
+        if (m_context->isManaged() && !allSpansBelongToManagedDomain(m_content))
+        {
+            // Managed publication-domain rule: reject any frame referencing a backing that is
+            // neither admitted in this engine nor reserved by this builder (for example,
+            // foreign or Local spans brought in via revise() or content()).
+            return GraphicsFrameError::InvalidInput;
+        }
         auto published = std::make_shared<GraphicsFrameContent>(std::move(m_content));
         publishContentSpans(*published);
         m_published = true;
@@ -302,15 +309,50 @@ public:
 private:
     static constexpr std::size_t kInlineReservedCapacity = 4U;
 
+    struct SpanDomainValidator final
+    {
+        const GraphicsFrameBuilder* builder = nullptr;
+        std::uint64_t expectedDomainId = 0U;
+        bool valid = true;
+
+        template <typename T>
+        void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t) noexcept
+        {
+            if (span.empty() || !valid) return;
+            const GraphicsAllocationRef& allocation = span.allocation();
+            if (!allocation || expectedDomainId == 0U || allocation->domainId() != expectedDomainId)
+            {
+                valid = false;
+                return;
+            }
+            const bool isAdmittedPublished = allocation->state() == GraphicsAllocationState::Published;
+            const bool isReservedByBuilder = builder->hasRecordedAllocation(allocation);
+            if (!isAdmittedPublished && !isReservedByBuilder)
+            {
+                valid = false;
+            }
+        }
+    };
+
     struct SpanPublisher final
     {
         template <typename T>
         void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t) const noexcept
         {
             const GraphicsAllocationRef& allocation = span.allocation();
-            if (allocation) allocation.mutableGet()->publish();
+            if (allocation && allocation->state() == GraphicsAllocationState::Writable)
+            {
+                allocation.mutableGet()->publish();
+            }
         }
     };
+
+    [[nodiscard]] bool allSpansBelongToManagedDomain(const GraphicsFrameContent& content) const noexcept
+    {
+        SpanDomainValidator validator{this, m_context->domainId(), true};
+        graphics_frame_detail::forEachSpan(content, validator);
+        return validator.valid;
+    }
 
     static void publishContentSpans(const GraphicsFrameContent& content) noexcept
     {

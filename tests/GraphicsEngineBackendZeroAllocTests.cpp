@@ -271,6 +271,21 @@ int main()
 
         auto frame = std::move(builder).publish().value();
         assert(counter.count() == 1U);
+
+        // 5. Warm revise + Managed domain-validated publish over an already-admitted frame
+        //    adds zero allocations beyond std::make_shared<GraphicsFrameContent>.
+        {
+            GraphicsFrameBuilder reviser(producer.context());
+            reviser.content().images.reserve(1U);
+            reviser.revise(frame);
+            counter.reset();
+            auto revised = std::move(reviser).publish().value();
+            assert(counter.count() == 1U);
+            counter.reset();
+            revised = {};
+            assert(counter.count() == 0U);
+        }
+
         counter.reset();
         frame = {};
         assert(counter.count() == 0U);

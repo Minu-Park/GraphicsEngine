@@ -1065,6 +1065,98 @@ void externalBackingTokenOncePerBlockAccountingAndRefusals()
     }
 }
 
+void managedPublishDomainCheck()
+{
+    // 1. Local frame spans revised or injected via content() into a Managed builder are refused.
+    GraphicsFrame localFrame;
+    {
+        GraphicsFrameBuilder localBuilder;
+        localBuilder.addImage("local-img", makeMonoImage(localBuilder, 4, 4, 12U))
+                    .addRange("local-rng", makeRange(localBuilder, 2, 2, 1.25F));
+        localFrame = std::move(localBuilder).publish().value();
+    }
+
+    GraphicsEngine engineA({2048U});
+    GraphicsEngine engineB({2048U});
+    auto prodA1 = engineA.registerProducer({"a1", 0U, 1024U}).value();
+    auto prodA2 = engineA.registerProducer({"a2", 0U, 1024U}).value();
+    auto prodB = engineB.registerProducer({"b1", 0U, 1024U}).value();
+
+    {
+        GraphicsFrameBuilder managedRevise(prodA1.context());
+        managedRevise.revise(localFrame);
+        assert(std::move(managedRevise).publish().error() == GraphicsFrameError::InvalidInput);
+    }
+
+    {
+        // Mixing a valid Managed image with a Local range via content() is refused without
+        // prematurely publishing the Managed allocation; dropping the builder returns it to idle.
+        GraphicsFrameBuilder mixed(prodA1.context());
+        GraphicsImage ownImg = makeMonoImage(mixed, 4, 4, 21U);
+        const GraphicsAllocationRef ownAlloc = ownImg.pixels.allocation();
+        mixed.addImage("own", std::move(ownImg));
+        mixed.content().ranges = localFrame.ranges();
+        assert(std::move(mixed).publish().error() == GraphicsFrameError::InvalidInput);
+        assert(ownAlloc->state() == GraphicsAllocationState::Writable);
+    }
+    assert(engineA.stats().publishedBytes == 0U);
+    assert(engineA.stats().idleBytes == 16U);
+
+    // 2. Spans from another engine or an un-published Writable span from another builder are refused.
+    GraphicsFrame engineBFrame;
+    {
+        GraphicsFrameBuilder bBuilder(prodB.context());
+        bBuilder.addImage("b-img", makeMonoImage(bBuilder, 4, 4, 33U));
+        engineBFrame = std::move(bBuilder).publish().value();
+    }
+    {
+        GraphicsFrameBuilder foreignRevise(prodA1.context());
+        foreignRevise.revise(engineBFrame);
+        assert(std::move(foreignRevise).publish().error() == GraphicsFrameError::InvalidInput);
+    }
+    {
+        GraphicsFrameBuilder otherBuilder(prodA2.context());
+        GraphicsImage unsealedBuilderImg = makeMonoImage(otherBuilder, 4, 4, 44U);
+        GraphicsFrameBuilder thief(prodA1.context());
+        thief.addImage("stolen", std::move(unsealedBuilderImg));
+        assert(std::move(thief).publish().error() == GraphicsFrameError::InvalidInput);
+    }
+
+    // 3. Spans from the same engine (including across producers and with admitted external backing) succeed.
+    auto extOwner = std::make_shared<std::vector<float>>(4U, 9.5F);
+    auto extBacking = makeGraphicsExternalBacking(
+        extOwner, reinterpret_cast<const std::byte*>(extOwner->data()),
+        extOwner->size() * sizeof(float), alignof(float)).value();
+
+    GraphicsFrame sameEngineSeed;
+    {
+        GraphicsFrameBuilder seedBuilder(prodA1.context());
+        seedBuilder.addImage("a1-img", makeMonoImage(seedBuilder, 4, 4, 55U));
+        sameEngineSeed = std::move(seedBuilder).publish().value();
+    }
+    {
+        GraphicsFrameBuilder sameEngineRevise(prodA2.context());
+        sameEngineRevise.revise(sameEngineSeed);
+        RangeFrame rng;
+        rng.width = 2;
+        rng.height = 2;
+        rng.zValues = sameEngineRevise.borrow<float>(extBacking, 0U, 4U).value();
+        sameEngineRevise.addRange("a2-rng", rng);
+        auto ok = std::move(sameEngineRevise).publish();
+        assert(ok && ok.value().isValid());
+        assert(ok.value().images()[0].payload.pixels.allocation()
+               == sameEngineSeed.images()[0].payload.pixels.allocation());
+    }
+
+    // 4. Local builder revising a Managed frame continues to work.
+    {
+        GraphicsFrameBuilder localFromManaged;
+        localFromManaged.revise(sameEngineSeed);
+        auto ok = std::move(localFromManaged).publish();
+        assert(ok && ok.value().isValid());
+    }
+}
+
 } // namespace
 
 int main()
@@ -1084,5 +1176,6 @@ int main()
     concurrentProducersAndShutdownQuiescence();
     concurrentAllocationWithForcedFailureRollback();
     externalBackingTokenOncePerBlockAccountingAndRefusals();
+    managedPublishDomainCheck();
     return 0;
 }
