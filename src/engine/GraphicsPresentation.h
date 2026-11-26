@@ -152,6 +152,15 @@ struct GraphicsPresentationStats
     std::uint64_t peakRetainedBytes = 0;
     std::uint64_t oldestPendingAgeNs = 0;
     std::vector<GraphicsSourcePresentationStats> perSource;
+    /**
+     * Observation only. Frame revisions applied to the view that a later paint or VTK render
+     * actually drew: one per paint that follows at least one newly applied frame, so several
+     * frames applied before a single paint count once. Repaints of the same revision are excluded.
+     * Not part of the admission conservation identity.
+     */
+    std::uint64_t painted = 0;
+    /** Observation only. Every image-view paint and completed VTK render, including repaints. */
+    std::uint64_t paintCalls = 0;
 };
 
 /**

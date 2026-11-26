@@ -25,6 +25,8 @@
 #include <optional>
 #include <deque>
 #include <functional>
+#include "graphics/PresentationPaintCounters.h"
+
 #include <memory>
 #include <vector>
 
@@ -165,6 +167,8 @@ public:
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
     /** Completes after the next VTK render has returned. */
     void whenRendered(std::function<void()> completion);
+    /** Observation only: counts completed renders; see PresentationPaintCounters. */
+    void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters) { m_paintCounters = std::move(counters); }
 
 signals:
     /**
@@ -265,6 +269,7 @@ private:
     /** @brief Rebuilds the projection only when the viewport size changed. */
     void refreshScreenProjectionForViewport();
     void completeRenderWaiters();
+    std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
     void beginInteractiveResize();
     [[nodiscard]] bool hasRenderableContent() const noexcept;
     /**

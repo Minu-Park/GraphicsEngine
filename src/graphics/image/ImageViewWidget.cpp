@@ -73,6 +73,7 @@ public:
 
     std::function<void()> onResized;
     std::function<void(quint64)> onPainted;
+    std::shared_ptr<graphics::PresentationPaintCounters> paintCounters;
     std::function<void(const QPointF&)> onMouseMoved;
     std::function<void(const QPointF&, Qt::MouseButton)> onMousePressed;
     std::function<void(const QPointF&, Qt::MouseButton)> onMouseDoubleClicked;
@@ -101,6 +102,7 @@ protected:
         if (onPainted) timer.start();
         QGraphicsView::paintEvent(event);
         if (onPainted && timer.isValid()) onPainted(static_cast<quint64>(timer.nsecsElapsed() / 1000));
+        if (paintCounters) paintCounters->notePaint();
         drainPresentationCompletions(m_presentationCompletions);
     }
 
@@ -704,6 +706,11 @@ void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
 
     applyViewTransform();
     updateHoverInfoAtCursor();
+}
+
+void ImageViewWidget::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
+{
+    static_cast<ImageGraphicsView*>(m_view)->paintCounters = std::move(counters);
 }
 
 void ImageViewWidget::whenPresented(std::function<void()> completion)

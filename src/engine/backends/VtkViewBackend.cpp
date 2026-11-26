@@ -103,6 +103,11 @@ void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
     setRangeFrame(RangeFrame(frame));
 }
 
+void VtkViewBackend::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
+{
+    if (m_widget != nullptr) m_widget->setPaintCounters(std::move(counters));
+}
+
 void VtkViewBackend::whenPresented(std::function<void()> completion)
 {
     if (m_widget != nullptr)

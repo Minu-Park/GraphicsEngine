@@ -2337,6 +2337,7 @@ private slots:
     void latestOnlyWorkerStressAccountsEveryInput();
     void latestOnlyPresentsWaitingSourcesInArrivalOrder();
     void presentationStatsAccountForEveryOutcome();
+    void paintedFramesCountOncePerPresentedRevision();
     void guiOrderedSubmissionKeepsFifoOrder();
     void workerSettersUseBoundedIngress();
     void orderedWorkerBlocksAtConfiguredCapacity();
@@ -3600,6 +3601,59 @@ void GraphicsEngineFrameRoutingTests::latestOnlyPresentsWaitingSourcesInArrivalO
         QCOMPARE(fastAppliedWhenSlowPresented, 0);
         QVERIFY(accountsEveryInput(engine.presentationStats()));
     }
+}
+
+// Observation-only paint counters: one painted frame per distinct presented revision, repaints of
+// the same revision only raise paintCalls, and each source keeps its own applied count.
+void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision()
+{
+    GraphicsEngine engine;
+    QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    engine.resetPresentationStats();
+
+    const auto presentedFor = [&](const std::string& id) {
+        for (const auto& source : engine.presentationStats().perSource)
+            if (source.sourceId == id) return source.presented;
+        return std::uint64_t(0);
+    };
+    const char* const sequence[] = {"a", "b", "a", "a"};
+    std::uint64_t expectedA = 0;
+    std::uint64_t expectedB = 0;
+    for (const char* id : sequence)
+    {
+        const bool isA = std::string(id) == "a";
+        (isA ? expectedA : expectedB)++;
+        QVERIFY(engine.submitPresentation(sourceFrame(id), GraphicsPresentationPolicy::Strict));
+        QTRY_COMPARE(presentedFor("a"), expectedA);
+        QTRY_COMPARE(presentedFor("b"), expectedB);
+        const auto before = engine.presentationStats();
+        QTRY_VERIFY(engine.presentationStats().painted > before.painted
+            || engine.presentationStats().painted == engine.presentationStats().presented);
+    }
+    GraphicsPresentationStats stats = engine.presentationStats();
+    QCOMPARE(stats.presented, std::uint64_t(4));
+    QVERIFY(stats.painted >= 1U);
+    QVERIFY(stats.painted <= stats.presented);
+    QVERIFY(stats.paintCalls >= stats.painted);
+
+    // Repainting an unchanged revision is a paint call, not a new painted frame.
+    QTRY_VERIFY(engine.presentationStats().queueDepth == 0U);
+    const std::uint64_t painted = engine.presentationStats().painted;
+    const std::uint64_t calls = engine.presentationStats().paintCalls;
+    for (int i = 0; i < 3; ++i)
+    {
+        engine.repaint();
+        QCoreApplication::processEvents();
+    }
+    QCOMPARE(engine.presentationStats().painted, painted);
+    QVERIFY(engine.presentationStats().paintCalls >= calls);
+
+    engine.resetPresentationStats();
+    QCOMPARE(engine.presentationStats().painted, std::uint64_t(0));
+    QCOMPARE(engine.presentationStats().paintCalls, std::uint64_t(0));
 }
 
 // GE-38: frames dropped by source re-registration and clear are counted as

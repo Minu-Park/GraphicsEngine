@@ -257,6 +257,9 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
               }
           }))
 {
+    m_paintCounters = std::make_shared<graphics::PresentationPaintCounters>();
+    m_imageBackend->setPaintCounters(m_paintCounters);
+    m_vtkBackend->setPaintCounters(m_paintCounters);
     m_settingsPanel = new GraphicsSettingsPanel(m_displayOptions,
                                                  rangeDisplayOptions(),
                                                  surfaceRenderOptions(),
@@ -2077,7 +2080,10 @@ GraphicsPresentationStats GraphicsEngine::presentationStats() const
         return {};
     }
     const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
-    return m_presentationScheduler->stats();
+    auto stats = m_presentationScheduler->stats();
+    stats.painted = m_paintCounters->paintedFrames();
+    stats.paintCalls = m_paintCounters->paintCalls();
+    return stats;
 }
 
 GraphicsPresentationConfigState GraphicsEngine::presentationConfigState() const
@@ -2100,6 +2106,7 @@ void GraphicsEngine::resetPresentationStats()
     }
     const auto exitCall = qScopeGuard([this, workerCall]() { exitIngressCall(workerCall); });
     m_presentationScheduler->resetStats();
+    m_paintCounters->resetCounts();
 }
 
 bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
@@ -2139,6 +2146,7 @@ bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
         logPresentationDrop(frame, "skipped", "invalid-graphics-frame");
     }
 
+    if (completionArmed) m_paintCounters->noteApplied();
     if (completionArmed && frame.onPresented) frame.onPresented();
     if (frame.onApplied)
     {
