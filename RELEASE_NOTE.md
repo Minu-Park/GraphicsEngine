@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Allow frame allocators to return checked slices of shared writable backing allocations.
+- Expose image and range write plans with checked sizes and encoded-stream-aligned channel layouts before storage allocation.
 
 - Add `GraphicsEngine::Engine` (`GraphicsEngineBackend` under `src/backend/`) as a headless, Qt/VTK-free backend service with explicit `GraphicsEngine(Config)` RAII lifetime, move-only `GraphicsProducer` contexts, `GraphicsViewerRegistration` technical viewer identity, mutex-guarded admission with typed errors (`InvalidInput`, `Capacity`, `Allocation`, `Disconnected`), per-producer capacity-keyed idle block reuse (`<= 1.25x`) with generation increments and reservation-aware trimming, allocation-level accounting (`writableBytes`, `publishedBytes`, `idleBytes`, `adoptedBytes`, `borrowedBytes`, `managedBytes`), and `weak_ptr`-fenced shutdown allowing retained frames to remain readable and release safely after backend destruction.
 - Replace `GraphicsSampleBuffer.h` and `GraphicsFrameStorage.h` with `GraphicsAllocation`, typed `GraphicsSpan<T>`, `GraphicsWriteRegion<T>`, `GraphicsFrameContent`, immutable `GraphicsFrame` handle, `GraphicsFrameBuilder`, and allocation-deduplicating `GraphicsFrameAccounting.h`. Published payloads expose `GraphicsSpan<T>` (`GraphicsImage::pixels`, `RangeFrame`, `PointCloudData`, `SurfaceMeshData`) built once through `GraphicsFrameBuilder` (`reserve`/`seal`, `copy`, `adopt`, `borrow`, `revise`, `publish()`), and `GraphicsImageWriter` / `GraphicsRangeFrameWriter` plan writes over `GraphicsFrameBuilder&`; remove `GraphicsSampleBuffer.h`, `GraphicsFrameStorage.h`, mutable frame accessors, and hidden frame deep copies.
@@ -10,7 +11,7 @@
 
 - Retain a separate verbose report for each QtTest suite in the CTest build tree.
 - Add the stateless `GraphicsEngine::calculateSnapshotAnalysis()`, which calculates one analysis of a caller-captured native source and returns a result or a diagnostic without retaining, publishing or presenting anything; `requestAnalysis()` and `recalculateAnalysis()` share its validation and calculation path.
-- Expose why range storage construction failed, including invalid dimensions, size limits, a refused destination and misalignment.
+- Expose why range storage construction failed, including invalid dimensions, size limits, or a refused destination.
 - Expose the native image rule that rejected a layout or write, including insufficient stride or bytes and destination storage refusal.
 - Preserve file-origin notification for a successful local range projection of the same displayed file scene.
 - Report successfully displayed file imports to consumers with their immutable decoded frame root, provide a GUI-thread primary-presentation success callback distinct from terminal hidden-view completion, notify consumers when a named-source preview or selection replaces the primary, and identify the source root of an unambiguous primary.

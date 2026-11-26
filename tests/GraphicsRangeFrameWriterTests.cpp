@@ -1,5 +1,9 @@
 #include "graphics/data/GraphicsRangeFrameWriter.h"
 #include "engine/io/GraphicsSceneFileIO.h"
+#include "engine/GraphicsImageWriter.h"
+
+#include <QBuffer>
+#include <QFile>
 
 #include <QtTest/QtTest>
 
@@ -147,12 +151,55 @@ class GraphicsRangeFrameWriterTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void writerSerializationGolden();
     void providedStorageHoldsEveryChannelExactlyOnce();
     void ordinaryMemoryFallbackStaysAligned();
     void refusedStorageDropsTheFrame();
     void rawImportsNormalizeByteOrder();
+    void plannedChannelsFollowEncodedOrder();
     void layoutMatchesEncodedRangeArrayOffsets();
 };
+
+void GraphicsRangeFrameWriterTests::writerSerializationGolden()
+{
+    GraphicsFrameBuilder builder;
+    const std::uint8_t bytes8[] = {1, 2, 3, 4, 5, 6};
+    const std::uint8_t bytes16[] = {1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0};
+    for (int bits : {8, 16})
+    {
+        GraphicsImageWriterSource source;
+        source.data = bits == 8 ? bytes8 : bytes16;
+        source.size = bits == 8 ? sizeof(bytes8) : sizeof(bytes16);
+        source.width = 3;
+        source.height = 2;
+        source.pixelFormat = bits == 8 ? GraphicsImagePixelFormat::Mono8 : GraphicsImagePixelFormat::Mono16;
+        source.bitsPerPixel = bits;
+        auto image = writeGraphicsImage(builder, source);
+        QVERIFY(image.isValid());
+        builder.addImage(bits == 8 ? "mono8" : "mono16", std::move(image));
+    }
+    GraphicsRangeFrameWriter writer(builder, allChannels(3, 2));
+    QVERIFY(writer.isValid());
+    for (std::size_t i = 0; i < writer.sampleCount(); ++i)
+    {
+        writer.zData()[i] = float(i + 1); writer.xData()[i] = float(i + 2); writer.yData()[i] = float(i + 3);
+        writer.validMaskData()[i] = 1; writer.intensityValidMaskData()[i] = 1; writer.confidenceValidMaskData()[i] = 1;
+        writer.intensityData()[i] = float(i + 4); writer.confidenceData()[i] = float(i + 5);
+        writer.rangeRawData()[i] = std::uint16_t(i + 6); writer.intensityRawData()[i] = std::uint16_t(i + 7);
+        writer.confidenceRawData()[i] = std::uint16_t(i + 8);
+        for (std::size_t c = 0; c < 3; ++c) writer.rgbData()[3 * i + c] = std::uint8_t(i * 3 + c);
+    }
+    builder.addRange("range", writer.takeFrame());
+    const auto frame = std::move(builder).publish().value();
+    QByteArray encoded;
+    QBuffer buffer(&encoded);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, buffer).success);
+    const QString path = QStringLiteral(GOLDEN_PATH);
+    QFile golden(path);
+    QVERIFY(golden.open(QIODevice::ReadOnly));
+    QCOMPARE(encoded, golden.readAll());
+}
 
 void GraphicsRangeFrameWriterTests::providedStorageHoldsEveryChannelExactlyOnce()
 {
@@ -276,7 +323,9 @@ void GraphicsRangeFrameWriterTests::refusedStorageDropsTheFrame()
     QVERIFY(!refused.isValid());
     QCOMPARE(refused.failure(), GraphicsRangeFrameWriterFailure::StorageRefused);
     QCOMPARE(refused.blockBytes(), allocator->requested);
-    QVERIFY(allocator->requested > 4U * sizeof(float));
+    const auto plan = planGraphicsRangeWrite(layout);
+    QVERIFY(plan);
+    QCOMPARE(allocator->requested, plan.value().totalBytes);
     QVERIFY(refused.zData() == nullptr);
     const RangeFrame frame = refused.takeFrame();
     QVERIFY(!frame.isValid());
@@ -347,6 +396,43 @@ void GraphicsRangeFrameWriterTests::rawImportsNormalizeByteOrder()
         frame.rangeRaw.size() * sizeof(std::uint16_t)) == 0);
 }
 
+void GraphicsRangeFrameWriterTests::plannedChannelsFollowEncodedOrder()
+{
+    const auto plan = planGraphicsRangeWrite(allChannels(3, 1));
+    QVERIFY(plan);
+    const auto& p = plan.value();
+    const GraphicsRangeWriteLayout::Channel* channels[] = {
+        &p.z, &p.x, &p.y, &p.validMask, &p.intensityValidMask,
+        &p.confidenceValidMask, &p.intensity, &p.confidence,
+        &p.rangeRaw, &p.intensityRaw, &p.confidenceRaw, &p.rgb};
+    const std::size_t alignments[] = {alignof(float), alignof(float), alignof(float),
+        alignof(std::uint8_t), alignof(std::uint8_t), alignof(std::uint8_t),
+        alignof(float), alignof(float), alignof(std::uint16_t), alignof(std::uint16_t),
+        alignof(std::uint16_t), alignof(std::uint8_t)};
+    std::size_t cursor = 0;
+    std::size_t index = 0;
+    for (const auto* channel : channels) {
+        QCOMPARE(channel->alignment, alignments[index++]);
+        QVERIFY(channel->present);
+        if (index > 1U) cursor += 9U;
+        const auto padding = (channel->alignment - cursor % channel->alignment) % channel->alignment;
+        QCOMPARE(channel->offset, cursor + padding);
+        QCOMPARE(channel->offset % channel->alignment, std::size_t{0});
+        cursor = channel->offset + channel->bytes;
+    }
+    QCOMPARE(cursor, p.totalBytes);
+    auto allocator = std::make_shared<RecordingAllocator>();
+    GraphicsFrameContext context(allocator);
+    GraphicsFrameBuilder builder(context);
+    GraphicsRangeFrameWriter writer(builder, p);
+    QVERIFY(writer.isValid());
+    QCOMPARE(allocator->requested, p.totalBytes);
+    GraphicsRangeFrameLayout invalid;
+    QCOMPARE(planGraphicsRangeWrite(invalid).error(), GraphicsFrameError::InvalidInput);
+    invalid.width = (std::numeric_limits<int>::max)();
+    invalid.height = (std::numeric_limits<int>::max)();
+    QCOMPARE(planGraphicsRangeWrite(invalid).error(), GraphicsFrameError::Capacity);
+}
 void GraphicsRangeFrameWriterTests::layoutMatchesEncodedRangeArrayOffsets()
 {
     // The worker publishes a frame in place by matching the stored spans against

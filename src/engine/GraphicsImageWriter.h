@@ -84,17 +84,19 @@ namespace GraphicsImageWriterDetail
  * minimum row, return an invalid image without requesting storage.
  * When supplied, @p failure receives None on success.
  */
-[[nodiscard]] inline GraphicsImage writeGraphicsImageWithFailure(
-    GraphicsFrameBuilder& builder,
-    const GraphicsImageWriterSource& source,
-    GraphicsImageFailure* failure)
+struct GraphicsImageWriteLayout
 {
-    const auto reject = [failure](const GraphicsImageFailure reason) {
-        if (failure)
-        {
-            *failure = reason;
-        }
-        return GraphicsImage{};
+    GraphicsImagePixelFormat format = GraphicsImagePixelFormat::Unknown;
+    int width = 0, height = 0, strideBytes = 0;
+    std::size_t bytes = 0, alignment = 1, sourceStride = 0;
+};
+
+[[nodiscard]] inline GraphicsResult<GraphicsImageWriteLayout> planGraphicsImageWrite(
+    const GraphicsImageWriterSource& source, GraphicsImageFailure* failure = nullptr) noexcept
+{
+    const auto reject = [failure](GraphicsImageFailure reason) -> GraphicsResult<GraphicsImageWriteLayout> {
+        if (failure) *failure = reason;
+        return reason == GraphicsImageFailure::ExtentOverflow ? GraphicsFrameError::Capacity : GraphicsFrameError::InvalidInput;
     };
     if (source.data == nullptr || source.size == 0U)
     {
@@ -203,7 +205,31 @@ namespace GraphicsImageWriterDetail
         return reject(layoutFailure);
     }
 
-    auto reserved = builder.reserve<std::uint8_t>(destinationSize);
+    if (failure) *failure = GraphicsImageFailure::None;
+    const auto& outputInfo = graphicsImagePixelFormatInfo(outputFormat);
+    const std::size_t alignment = outputInfo.componentBits >= 32U ? 4U : outputInfo.componentBits >= 16U ? 2U : 1U;
+    return GraphicsImageWriteLayout{outputFormat, source.width, source.height,
+        static_cast<int>(destinationStride), destinationSize, alignment, sourceStride};
+}
+
+[[nodiscard]] inline GraphicsImage writeGraphicsImageWithFailure(
+    GraphicsFrameBuilder& builder, const GraphicsImageWriterSource& source, GraphicsImageFailure* failure)
+{
+    const auto reject = [failure](GraphicsImageFailure reason) {
+        if (failure) *failure = reason;
+        return GraphicsImage{};
+    };
+    const auto plan = planGraphicsImageWrite(source, failure);
+    if (!plan) return {};
+    const auto& layout = plan.value();
+    const auto outputFormat = layout.format;
+    const auto destinationStride = static_cast<std::size_t>(layout.strideBytes);
+    const auto destinationSize = layout.bytes;
+    const auto sourceStride = layout.sourceStride;
+    const auto width = static_cast<std::size_t>(source.width);
+    const auto height = static_cast<std::size_t>(source.height);
+    const auto& formatInfo = graphicsImagePixelFormatInfo(source.pixelFormat);
+    auto reserved = builder.reserve<std::uint8_t>(destinationSize, layout.alignment);
     if (!reserved)
     {
         return reject(GraphicsImageFailure::StorageRefused);
