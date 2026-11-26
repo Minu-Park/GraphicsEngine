@@ -49,7 +49,7 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
 
 find_package(Threads REQUIRED)
 
-function(graphicsengine_assert_no_qt_or_vtk target_name)
+function(graphicsengine_assert_target_dependencies target_name allow_qt_core)
     set(_visited "")
     set(_queue "${target_name}")
     while(_queue)
@@ -72,6 +72,9 @@ function(graphicsengine_assert_no_qt_or_vtk target_name)
         endif()
         foreach(_dep IN LISTS _deps)
             string(REGEX REPLACE "\\$<[^:>]+:([^>]+)>" "\\1" _dep_clean "${_dep}")
+            if(allow_qt_core AND _dep_clean MATCHES "^Qt[0-9]*::Core$")
+                continue()
+            endif()
             if(_dep_clean MATCHES "(^|::)(Qt[0-9]*|VTK)" OR _dep_clean MATCHES "(Qt[0-9]+|vtk[A-Za-z0-9_]+)")
                 message(FATAL_ERROR
                     "[GraphicsEngine] Boundary violation: ${target_name} depends on Qt or VTK via ${_dep} (from ${_current}).")
@@ -81,6 +84,14 @@ function(graphicsengine_assert_no_qt_or_vtk target_name)
             endif()
         endforeach()
     endwhile()
+endfunction()
+
+function(graphicsengine_assert_no_qt_or_vtk target_name)
+    graphicsengine_assert_target_dependencies("${target_name}" FALSE)
+endfunction()
+
+function(graphicsengine_assert_qt_core_only target_name)
+    graphicsengine_assert_target_dependencies("${target_name}" TRUE)
 endfunction()
 
 add_library(GraphicsEngineContracts INTERFACE)
@@ -179,6 +190,59 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfigVersion.cmake"
     DESTINATION lib/cmake/GraphicsEngineEngine COMPONENT EngineSDK EXCLUDE_FROM_ALL)
 
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core)
+
+if(GRAPHICSENGINE_BUILD_SHARED)
+    set(GRAPHICSENGINE_LOCALIPC_LIBRARY_TYPE SHARED)
+else()
+    set(GRAPHICSENGINE_LOCALIPC_LIBRARY_TYPE STATIC)
+endif()
+
+add_library(GraphicsEngineLocalIpc ${GRAPHICSENGINE_LOCALIPC_LIBRARY_TYPE}
+    src/ipc/IpcChannel.cpp
+    src/ipc/IpcChannel.h
+    src/ipc/MessageFramer.cpp
+    src/ipc/MessageFramer.h
+    src/ipc/RegionDescriptor.cpp
+    src/ipc/RegionDescriptor.h
+    src/ipc/SharedRegion.cpp
+    src/ipc/SharedRegion.h
+)
+add_library(GraphicsEngine::LocalIpc ALIAS GraphicsEngineLocalIpc)
+generate_export_header(GraphicsEngineLocalIpc
+    EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/ipc/GraphicsEngineLocalIpcExport.h")
+target_sources(GraphicsEngineLocalIpc PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/ipc/GraphicsEngineLocalIpcExport.h")
+if(NOT GRAPHICSENGINE_BUILD_SHARED)
+    target_compile_definitions(GraphicsEngineLocalIpc PUBLIC GRAPHICSENGINELOCALIPC_STATIC_DEFINE)
+endif()
+if(WIN32)
+    target_compile_definitions(GraphicsEngineLocalIpc PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+set_target_properties(GraphicsEngineLocalIpc PROPERTIES
+    EXPORT_NAME LocalIpc
+    VERSION ${PROJECT_VERSION}
+    AUTOMOC OFF
+    AUTORCC OFF
+    AUTOUIC OFF
+)
+target_compile_features(GraphicsEngineLocalIpc PUBLIC cxx_std_17)
+target_include_directories(GraphicsEngineLocalIpc
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/ipc>
+)
+target_link_libraries(GraphicsEngineLocalIpc
+    PUBLIC
+        Qt6::Core
+)
+if(WIN32)
+    target_link_libraries(GraphicsEngineLocalIpc PRIVATE advapi32)
+elseif(UNIX AND NOT APPLE)
+    target_link_libraries(GraphicsEngineLocalIpc PRIVATE rt)
+endif()
+graphicsengine_assert_qt_core_only(GraphicsEngineLocalIpc)
+
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
     add_executable(GraphicsEngineFrameContractCompileTests
@@ -239,7 +303,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
 endif()
 
 if(NOT GRAPHICSENGINE_BUILD_RENDERER)
-    message(STATUS "[GraphicsEngine] Renderer target disabled; configuring GraphicsEngine::Contracts and GraphicsEngine::Engine only.")
+    message(STATUS "[GraphicsEngine] Renderer target disabled; configuring GraphicsEngine::Contracts, GraphicsEngine::Engine, and GraphicsEngine::LocalIpc only.")
     return()
 endif()
 
