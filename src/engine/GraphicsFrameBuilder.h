@@ -151,6 +151,46 @@ public:
         return GraphicsSpan<T>(std::move(refResult).value(), data, count);
     }
 
+    /** Borrow: references an immutable external backing block at @p byteOffset for @p elementCount samples. */
+    template <class T>
+    [[nodiscard]] GraphicsResult<GraphicsSpan<T>> borrow(const GraphicsExternalBacking& backing,
+                                                         const std::size_t byteOffset,
+                                                         const std::size_t elementCount)
+    {
+        static_assert(std::is_trivially_copyable_v<T>, "frame samples must be trivially copyable");
+        if (m_published || !backing) return GraphicsFrameError::InvalidInput;
+        const GraphicsAllocationRef& backingRef = backing.m_allocation;
+        if (!backingRef || !backingRef->base() || backingRef->capacity() == 0U
+            || backingRef->state() != GraphicsAllocationState::Published)
+        {
+            return GraphicsFrameError::InvalidInput;
+        }
+        if (elementCount > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
+        {
+            return GraphicsFrameError::InvalidInput;
+        }
+        const std::size_t byteExtent = elementCount * sizeof(T);
+        const std::size_t backingCapacity = backingRef->capacity();
+        if (byteOffset > backingCapacity || byteExtent > backingCapacity - byteOffset)
+        {
+            return GraphicsFrameError::InvalidInput;
+        }
+        const std::byte* const ptr = backingRef->base() + byteOffset;
+        if (reinterpret_cast<std::uintptr_t>(ptr) % alignof(T) != 0U)
+        {
+            return GraphicsFrameError::InvalidInput;
+        }
+        if (elementCount == 0U) return GraphicsSpan<T>();
+        if (!hasRecordedAllocation(backingRef))
+        {
+            auto admitted = m_context->admitExternal(backingRef);
+            if (!admitted) return admitted.error();
+            recordReserved(admitted.value());
+            return GraphicsSpan<T>(std::move(admitted).value(), reinterpret_cast<const T*>(ptr), elementCount);
+        }
+        return GraphicsSpan<T>(backingRef, reinterpret_cast<const T*>(ptr), elementCount);
+    }
+
     /** Slices a typed immutable span out of an existing byte span in the same allocation. */
     template <typename T>
     [[nodiscard]] static GraphicsResult<GraphicsSpan<T>> slice(const GraphicsSpan<std::uint8_t>& block,
@@ -265,12 +305,18 @@ private:
         graphics_frame_detail::forEachSpan(content, visitor);
     }
 
-    void recordReserved(const GraphicsAllocationRef& allocation)
+    [[nodiscard]] bool hasRecordedAllocation(const GraphicsAllocationRef& allocation) const noexcept
     {
         for (std::size_t i = 0; i < m_reservedInlineCount; ++i)
-            if (m_reservedInline[i].get() == allocation.get()) return;
+            if (m_reservedInline[i].get() == allocation.get()) return true;
         for (const auto& existing : m_reservedOverflow)
-            if (existing.get() == allocation.get()) return;
+            if (existing.get() == allocation.get()) return true;
+        return false;
+    }
+
+    void recordReserved(const GraphicsAllocationRef& allocation)
+    {
+        if (hasRecordedAllocation(allocation)) return;
         if (m_reservedInlineCount < kInlineReservedCapacity)
         {
             m_reservedInline[m_reservedInlineCount++] = allocation;

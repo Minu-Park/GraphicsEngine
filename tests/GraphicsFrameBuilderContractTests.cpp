@@ -23,6 +23,8 @@ static_assert(!std::is_constructible_v<GraphicsSpan<float>, const float*, std::s
 static_assert(!std::is_copy_constructible_v<GraphicsWriteRegion<float>>);
 static_assert(std::is_nothrow_move_constructible_v<GraphicsWriteRegion<float>>);
 static_assert(!std::is_move_constructible_v<GraphicsFrameBuilder>);
+static_assert(std::is_copy_constructible_v<GraphicsExternalBacking>);
+static_assert(std::is_copy_assignable_v<GraphicsExternalBacking>);
 
 namespace {
 
@@ -552,6 +554,82 @@ void abandonedReservedAllocationStaysWritableAndFrees()
     assert(allocator->lastDestroyedState.load() == GraphicsAllocationState::Writable);
 }
 
+void externalBackingTokenContractAndLocalBorrow()
+{
+    struct AlignedBlock
+    {
+        alignas(64) std::byte bytes[256]{};
+    };
+    auto block = std::make_shared<AlignedBlock>();
+    std::weak_ptr<AlignedBlock> watch = block;
+    auto* floats = reinterpret_cast<float*>(block->bytes);
+    floats[0] = 1.5F;
+    floats[16] = 7.25F;
+
+    // Factory validation: owner, base, nonzero capacity, power-of-two alignment, base alignment.
+    assert(makeGraphicsExternalBacking(nullptr, block->bytes, 256U, 64U).error() == GraphicsFrameError::InvalidInput);
+    assert(makeGraphicsExternalBacking(block, nullptr, 256U, 64U).error() == GraphicsFrameError::InvalidInput);
+    assert(makeGraphicsExternalBacking(block, block->bytes, 0U, 64U).error() == GraphicsFrameError::InvalidInput);
+    assert(makeGraphicsExternalBacking(block, block->bytes, 256U, 0U).error() == GraphicsFrameError::InvalidInput);
+    assert(makeGraphicsExternalBacking(block, block->bytes, 256U, 3U).error() == GraphicsFrameError::InvalidInput);
+    assert(makeGraphicsExternalBacking(block, block->bytes + 1, 255U, 4U).error()
+           == GraphicsFrameError::InvalidInput);
+    assert(makeGraphicsExternalBacking(block, block->bytes, (std::numeric_limits<std::size_t>::max)(), 64U).error()
+           == GraphicsFrameError::InvalidInput);
+
+    auto backingRes = makeGraphicsExternalBacking(block, block->bytes, 256U, 64U);
+    assert(backingRes && static_cast<bool>(backingRes.value()));
+    GraphicsExternalBacking backing = std::move(backingRes).value();
+    GraphicsExternalBacking backingCopy = backing;
+    assert(backingCopy == backing);
+
+    // Local context works without GraphicsEngine, and two spans share one Published allocation.
+    GraphicsFrame published;
+    {
+        GraphicsFrameBuilder localBuilder;
+        auto first = localBuilder.borrow<float>(backing, 0U, 4U);
+        auto second = localBuilder.borrow<float>(backingCopy, 64U, 4U);
+        assert(first && second);
+        assert(first.value().allocation() == second.value().allocation());
+        assert(first.value().allocation()->origin() == GraphicsAllocationOrigin::Borrowed);
+        assert(first.value().allocation()->state() == GraphicsAllocationState::Published);
+        assert(first.value().allocation()->capacity() == 256U);
+        assert(first.value()[0] == 1.5F && second.value()[0] == 7.25F);
+
+        // Offset, extent, and alignment overflow are refused.
+        assert(localBuilder.borrow<float>(GraphicsExternalBacking{}, 0U, 1U).error()
+               == GraphicsFrameError::InvalidInput);
+        assert(localBuilder.borrow<float>(backing, 257U, 0U).error() == GraphicsFrameError::InvalidInput);
+        assert(localBuilder.borrow<float>(backing, 256U, 1U).error() == GraphicsFrameError::InvalidInput);
+        assert(localBuilder.borrow<float>(backing, 248U, 3U).error() == GraphicsFrameError::InvalidInput);
+        assert(localBuilder.borrow<float>(backing, 0U, (std::numeric_limits<std::size_t>::max)()).error()
+               == GraphicsFrameError::InvalidInput);
+        assert(localBuilder.borrow<float>(backing, 2U, 4U).error() == GraphicsFrameError::InvalidInput);
+        assert(localBuilder.borrow<float>(backing, 0U, 0U).value().empty());
+
+        RangeFrame rng;
+        rng.width = 2;
+        rng.height = 2;
+        rng.zValues = first.value();
+        rng.intensity = second.value();
+        localBuilder.addRange("rng", rng);
+        auto publishRes = std::move(localBuilder).publish();
+        assert(publishRes);
+        published = std::move(publishRes).value();
+        assert(localBuilder.borrow<float>(backing, 0U, 1U).error() == GraphicsFrameError::InvalidInput);
+    }
+
+    const auto report = GraphicsFrameAccounting::measure(published);
+    assert(report.valid && report.allocations == 1U && report.backingBytes == 256U);
+
+    block.reset();
+    backing = {};
+    backingCopy = {};
+    assert(!watch.expired());
+    published = {};
+    assert(watch.expired());
+}
+
 } // namespace
 
 int main()
@@ -576,5 +654,6 @@ int main()
     publishMarksSharedAllocationOnceAndStaysConsistent();
     abandonedReservedAllocationStaysWritableAndFrees();
     sharedBackingSlices();
+    externalBackingTokenContractAndLocalBorrow();
     return 0;
 }

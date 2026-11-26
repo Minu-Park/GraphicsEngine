@@ -5,6 +5,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <limits>
@@ -30,6 +31,8 @@ thread_local bool gForceAllocationFailure = false;
     return false;
 }
 #endif
+
+std::atomic<std::uint64_t> gNextDomainId{1U};
 
 [[nodiscard]] constexpr bool isPowerOfTwo(const std::size_t value) noexcept
 {
@@ -85,11 +88,15 @@ public:
     void detachViewer(std::uint64_t viewerId) noexcept;
     [[nodiscard]] bool hasViewer(std::uint64_t viewerId) const noexcept;
 
+    [[nodiscard]] std::uint64_t domainId() const noexcept { return m_domainId; }
+
     [[nodiscard]] GraphicsResult<GraphicsAllocationRef> allocate(
         std::uint64_t producerId, std::size_t bytes, std::size_t alignment) noexcept;
     [[nodiscard]] GraphicsResult<GraphicsAllocationRef> admitExternal(
         std::uint64_t producerId, GraphicsAllocationOrigin origin, std::size_t bytes,
         GraphicsFrameAllocator::ExternalAllocationFactory factory, void* state) noexcept;
+    [[nodiscard]] GraphicsResult<GraphicsAllocationRef> admitExternal(
+        std::uint64_t producerId, const GraphicsAllocationRef& allocation) noexcept;
 
     void markPublished(ManagedAllocation* allocation) noexcept;
     /** Returns true if the block was retained in the idle pool; false means caller must free it. */
@@ -154,7 +161,9 @@ private:
     [[nodiscard]] std::size_t computeOtherCommittedLocked(std::uint64_t requesterId) const noexcept;
     void eraseRetiredProducerIfEmptyLocked(std::unordered_map<std::uint64_t, ProducerRecord>::iterator it) noexcept;
     void rollbackWritableChargeLocked(std::uint64_t producerId, std::size_t bytes) noexcept;
+    void addExternalChargeLocked(ProducerRecord& producer, GraphicsAllocationOrigin origin, std::size_t bytes) noexcept;
 
+    const std::uint64_t m_domainId = gNextDomainId.fetch_add(1U, std::memory_order_relaxed);
     std::size_t m_globalBudgetBytes = 0;
     mutable std::mutex m_mutex;
     std::condition_variable m_quiesceCv;
@@ -182,7 +191,7 @@ class ManagedAllocation final : public GraphicsAllocation
 {
 public:
     [[nodiscard]] static ManagedAllocation* create(
-        std::weak_ptr<ManagedArena> arena, const std::uint64_t producerId,
+        std::weak_ptr<ManagedArena> arena, const std::uint64_t domainId, const std::uint64_t producerId,
         const std::size_t bytes, const std::size_t alignment, const std::uint32_t generation,
         const std::thread::id reserveThread) noexcept
     {
@@ -194,7 +203,7 @@ public:
         if (raw == nullptr) return nullptr;
         auto* data = static_cast<std::byte*>(raw) + header;
         return ::new (raw) ManagedAllocation(
-            std::move(arena), producerId, data, bytes, effectiveAlign, generation, reserveThread);
+            std::move(arena), domainId, producerId, data, bytes, effectiveAlign, generation, reserveThread);
     }
 
     [[nodiscard]] static bool canAllocateSize(const std::size_t bytes, const std::size_t alignment) noexcept
@@ -224,11 +233,12 @@ public:
 private:
     friend class ManagedArena;
 
-    ManagedAllocation(std::weak_ptr<ManagedArena> arena, const std::uint64_t producerId, std::byte* data,
+    ManagedAllocation(std::weak_ptr<ManagedArena> arena, const std::uint64_t domainId,
+                      const std::uint64_t producerId, std::byte* data,
                       const std::size_t bytes, const std::size_t alignment, const std::uint32_t generation,
                       const std::thread::id reserveThread) noexcept
         : GraphicsAllocation(data, bytes, GraphicsAllocationOrigin::Managed, generation,
-                             GraphicsAllocationState::Writable)
+                             GraphicsAllocationState::Writable, domainId)
         , m_arena(std::move(arena))
         , m_producerId(producerId)
         , m_alignment(alignment)
@@ -265,56 +275,64 @@ private:
     bool m_inWritableList = false;
 };
 
-/** Wraps an Adopted or Borrowed allocation with arena budget release on last drop. */
-class ManagedExternalAllocation final : public GraphicsAllocation
+/** Attaches once to an Adopted or Borrowed allocation to release its arena charge on last drop. */
+struct ManagedExternalAdmission final : GraphicsAllocationAdmission
 {
-public:
-    [[nodiscard]] static ManagedExternalAllocation* create(
-        GraphicsAllocationRef inner, std::weak_ptr<ManagedArena> arena, const std::uint64_t producerId,
-        const GraphicsAllocationOrigin origin, const std::size_t capacityBytes) noexcept
+    [[nodiscard]] static ManagedExternalAdmission* create(
+        const std::uint64_t domain, std::weak_ptr<ManagedArena> arenaRef, const std::uint64_t producer,
+        const GraphicsAllocationOrigin allocOrigin, const std::size_t bytes) noexcept
     {
-        if (!inner) return nullptr;
-        return new (std::nothrow) ManagedExternalAllocation(
-            std::move(inner), std::move(arena), producerId, origin, capacityBytes);
+        return new (std::nothrow) ManagedExternalAdmission(
+            domain, std::move(arenaRef), producer, allocOrigin, bytes);
     }
+
+    void destroySelf() noexcept { delete this; }
 
 private:
-    ManagedExternalAllocation(GraphicsAllocationRef inner, std::weak_ptr<ManagedArena> arena,
-                              const std::uint64_t producerId, const GraphicsAllocationOrigin origin,
-                              const std::size_t capacityBytes) noexcept
-        : GraphicsAllocation(const_cast<std::byte*>(inner->base()), capacityBytes, origin, 1U,
-                             GraphicsAllocationState::Published)
-        , m_inner(std::move(inner))
-        , m_arena(std::move(arena))
-        , m_producerId(producerId)
+    ManagedExternalAdmission(const std::uint64_t domain, std::weak_ptr<ManagedArena> arenaRef,
+                             const std::uint64_t producer, const GraphicsAllocationOrigin allocOrigin,
+                             const std::size_t bytes) noexcept
+        : GraphicsAllocationAdmission{domain, &ManagedExternalAdmission::releaseCallback}
+        , arena(std::move(arenaRef))
+        , producerId(producer)
+        , origin(allocOrigin)
+        , chargedBytes(bytes)
     {
     }
 
-    void destroy() noexcept override
+    static void releaseCallback(GraphicsAllocationAdmission* const base) noexcept
     {
-        std::weak_ptr<ManagedArena> arenaWeak = std::move(m_arena);
-        const std::uint64_t producerId = m_producerId;
-        const GraphicsAllocationOrigin allocOrigin = origin();
-        const std::size_t bytes = capacity();
-        m_inner = {};
-        if (auto arena = arenaWeak.lock())
+        auto* self = static_cast<ManagedExternalAdmission*>(base);
+        std::weak_ptr<ManagedArena> arenaWeak = std::move(self->arena);
+        const std::uint64_t pid = self->producerId;
+        const GraphicsAllocationOrigin orig = self->origin;
+        const std::size_t bytes = self->chargedBytes;
+        delete self;
+        if (auto locked = arenaWeak.lock())
         {
-            arena->releaseExternal(producerId, allocOrigin, bytes);
+            locked->releaseExternal(pid, orig, bytes);
         }
-        delete this;
     }
 
-    GraphicsAllocationRef m_inner;
-    std::weak_ptr<ManagedArena> m_arena;
-    std::uint64_t m_producerId = 0;
+    std::weak_ptr<ManagedArena> arena;
+    std::uint64_t producerId = 0;
+    GraphicsAllocationOrigin origin = GraphicsAllocationOrigin::Borrowed;
+    std::size_t chargedBytes = 0;
 };
 
 class ManagedAllocator final : public GraphicsFrameAllocator
 {
 public:
-    ManagedAllocator(std::weak_ptr<ManagedArena> arena, const std::uint64_t producerId) noexcept
-        : m_arena(std::move(arena)), m_producerId(producerId)
+    ManagedAllocator(std::weak_ptr<ManagedArena> arena, const std::uint64_t producerId,
+                     const std::uint64_t domainId) noexcept
+        : m_arena(std::move(arena)), m_producerId(producerId), m_domainId(domainId)
     {
+    }
+
+    [[nodiscard]] static bool installAdmission(const GraphicsAllocationRef& allocation,
+                                               ManagedExternalAdmission* const admission) noexcept
+    {
+        return tryInstallAdmission(allocation, admission);
     }
 
     GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes,
@@ -336,9 +354,21 @@ public:
         return arena->admitExternal(m_producerId, origin, bytes, factory, state);
     }
 
+    GraphicsResult<GraphicsAllocationRef> admitExternal(
+        const GraphicsAllocationRef& allocation) noexcept override
+    {
+        auto arena = m_arena.lock();
+        if (!arena) return GraphicsFrameError::Disconnected;
+        return arena->admitExternal(m_producerId, allocation);
+    }
+
+    bool isManaged() const noexcept override { return true; }
+    std::uint64_t domainId() const noexcept override { return m_domainId; }
+
 private:
     std::weak_ptr<ManagedArena> m_arena;
     std::uint64_t m_producerId = 0;
+    std::uint64_t m_domainId = 0;
 };
 
 void ManagedArena::linkWritableLocked(ManagedAllocation* const allocation) noexcept
@@ -720,7 +750,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocate(
     // Free trimmed idle blocks and allocate new backing storage outside the arena mutex.
     destroyFreeChain(toFreeHead);
     ManagedAllocation* created = ManagedAllocation::create(
-        weak_from_this(), producerId, bytes, alignment, 1U, callerThread);
+        weak_from_this(), m_domainId, producerId, bytes, alignment, 1U, callerThread);
 
     bool commitOk = false;
     GraphicsFrameError error = GraphicsFrameError::Allocation;
@@ -763,6 +793,21 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocate(
     return GraphicsAllocationRef::adoptNew(created);
 }
 
+void ManagedArena::addExternalChargeLocked(
+    ProducerRecord& producer, const GraphicsAllocationOrigin origin, const std::size_t bytes) noexcept
+{
+    if (origin == GraphicsAllocationOrigin::Adopted)
+    {
+        producer.adoptedBytes += bytes;
+        m_globalAdoptedBytes += bytes;
+    }
+    else
+    {
+        producer.borrowedBytes += bytes;
+        m_globalBorrowedBytes += bytes;
+    }
+}
+
 GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
     const std::uint64_t producerId, const GraphicsAllocationOrigin origin, const std::size_t bytes,
     const GraphicsFrameAllocator::ExternalAllocationFactory factory, void* const state) noexcept
@@ -788,34 +833,100 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
             return GraphicsFrameError::Capacity;
         }
 
-        GraphicsAllocation* innerRaw = shouldForceAllocationFailure() ? nullptr : factory(state);
-        if (innerRaw == nullptr)
+        ManagedExternalAdmission* admission = shouldForceAllocationFailure()
+            ? nullptr
+            : ManagedExternalAdmission::create(m_domainId, weak_from_this(), producerId, origin, bytes);
+        if (admission == nullptr)
         {
             result = GraphicsFrameError::Allocation;
         }
         else
         {
-            GraphicsAllocationRef inner = GraphicsAllocationRef::adoptNew(innerRaw);
-            ManagedExternalAllocation* wrapped = ManagedExternalAllocation::create(
-                std::move(inner), weak_from_this(), producerId, origin, bytes);
-            if (wrapped == nullptr)
+            GraphicsAllocation* innerRaw = factory(state);
+            if (innerRaw == nullptr)
             {
+                admission->destroySelf();
                 result = GraphicsFrameError::Allocation;
             }
             else
             {
-                if (origin == GraphicsAllocationOrigin::Adopted)
+                GraphicsAllocationRef inner = GraphicsAllocationRef::adoptNew(innerRaw);
+                if (inner->origin() != origin || inner->capacity() != bytes
+                    || inner->state() != GraphicsAllocationState::Published
+                    || !ManagedAllocator::installAdmission(inner, admission))
                 {
-                    producer.adoptedBytes += bytes;
-                    m_globalAdoptedBytes += bytes;
+                    admission->destroySelf();
+                    result = GraphicsFrameError::InvalidInput;
                 }
                 else
                 {
-                    producer.borrowedBytes += bytes;
-                    m_globalBorrowedBytes += bytes;
+                    addExternalChargeLocked(producer, origin, bytes);
+                    result = std::move(inner);
                 }
-                result = GraphicsAllocationRef::adoptNew(wrapped);
             }
+        }
+    }
+
+    destroyFreeChain(toFreeHead);
+    return result;
+}
+
+GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
+    const std::uint64_t producerId, const GraphicsAllocationRef& allocation) noexcept
+{
+    if (!allocation || !allocation->base() || allocation->capacity() == 0U
+        || allocation->state() != GraphicsAllocationState::Published
+        || (allocation->origin() != GraphicsAllocationOrigin::Adopted
+            && allocation->origin() != GraphicsAllocationOrigin::Borrowed))
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+
+    ManagedAllocation* toFreeHead = nullptr;
+    GraphicsResult<GraphicsAllocationRef> result(GraphicsFrameError::Disconnected);
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_shuttingDown) return GraphicsFrameError::Disconnected;
+        const auto producerIt = m_producers.find(producerId);
+        if (producerIt == m_producers.end() || !producerIt->second.active)
+            return GraphicsFrameError::Disconnected;
+
+        const std::uint64_t existingDomain = allocation->domainId();
+        if (existingDomain == m_domainId)
+        {
+            return allocation;
+        }
+        if (existingDomain != 0U)
+        {
+            return GraphicsFrameError::InvalidInput;
+        }
+
+        const std::size_t bytes = allocation->capacity();
+        const GraphicsAllocationOrigin allocOrigin = allocation->origin();
+        ProducerRecord& producer = producerIt->second;
+        if (!ensureCapacityLocked(producer, bytes, toFreeHead))
+        {
+            return GraphicsFrameError::Capacity;
+        }
+
+        ManagedExternalAdmission* admission = shouldForceAllocationFailure()
+            ? nullptr
+            : ManagedExternalAdmission::create(m_domainId, weak_from_this(), producerId, allocOrigin, bytes);
+        if (admission == nullptr)
+        {
+            result = GraphicsFrameError::Allocation;
+        }
+        else if (!ManagedAllocator::installAdmission(allocation, admission))
+        {
+            admission->destroySelf();
+            result = (allocation->domainId() == m_domainId)
+                ? GraphicsResult<GraphicsAllocationRef>(allocation)
+                : GraphicsResult<GraphicsAllocationRef>(GraphicsFrameError::InvalidInput);
+        }
+        else
+        {
+            addExternalChargeLocked(producer, allocOrigin, bytes);
+            result = allocation;
         }
     }
 
@@ -1131,7 +1242,8 @@ GraphicsResult<GraphicsProducer> GraphicsEngine::registerProducer(GraphicsProduc
     auto registered = m_arena->registerProducer(std::move(config));
     if (!registered) return registered.error();
     auto [id, name] = std::move(registered).value();
-    auto allocator = std::make_shared<graphics_backend_detail::ManagedAllocator>(m_arena, id);
+    auto allocator = std::make_shared<graphics_backend_detail::ManagedAllocator>(
+        m_arena, id, m_arena->domainId());
     GraphicsFrameContext context(std::move(allocator));
     return GraphicsProducer(id, std::move(name), m_arena, std::move(context));
 }

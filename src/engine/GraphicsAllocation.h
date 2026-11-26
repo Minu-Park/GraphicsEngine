@@ -19,11 +19,58 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+/** Typed reason a frame transaction step failed. */
+enum class GraphicsFrameError : std::uint8_t
+{
+    None,
+    /** Size, alignment, layout or resource relationships are invalid. */
+    InvalidInput,
+    /** The request exceeds a context or producer budget. */
+    Capacity,
+    /** The allocator refused the request or returned an unusable slice. */
+    Allocation,
+    /** The managed backend is gone. */
+    Disconnected,
+    /** A managed grant was reclaimed before use. */
+    StaleGeneration,
+    /** publish() was called while a write region was still open. */
+    UnsealedWrite
+};
+
+/** Minimal C++17 result: a value or a GraphicsFrameError, never both. */
+template <typename T>
+class GraphicsResult final
+{
+public:
+    GraphicsResult(T value) : m_value(std::move(value)) {}
+    GraphicsResult(const GraphicsFrameError error) noexcept : m_error(error) {}
+
+    [[nodiscard]] bool hasValue() const noexcept { return m_value.has_value(); }
+    explicit operator bool() const noexcept { return hasValue(); }
+    [[nodiscard]] GraphicsFrameError error() const noexcept { return m_error; }
+    [[nodiscard]] T& value() & { return *m_value; }
+    [[nodiscard]] const T& value() const& { return *m_value; }
+    [[nodiscard]] T&& value() && { return std::move(*m_value); }
+
+private:
+    std::optional<T> m_value;
+    GraphicsFrameError m_error = GraphicsFrameError::None;
+};
+
+/** Opaque domain release binding attached at most once to an external allocation. */
+struct GraphicsAllocationAdmission
+{
+    std::uint64_t domainId = 0;
+    void (*release)(GraphicsAllocationAdmission*) noexcept = nullptr;
+};
 
 enum class GraphicsAllocationOrigin : std::uint8_t
 {
@@ -63,14 +110,33 @@ public:
     {
         return m_state.load(std::memory_order_acquire);
     }
+    /** Non-zero managed backend domain owning this allocation, or 0 if unadmitted. */
+    [[nodiscard]] std::uint64_t domainId() const noexcept
+    {
+        if (m_fixedDomainId != 0U) return m_fixedDomainId;
+        const GraphicsAllocationAdmission* admission = m_admission.load(std::memory_order_acquire);
+        return admission != nullptr ? admission->domainId : 0U;
+    }
 
 protected:
     GraphicsAllocation(std::byte* base, const std::size_t capacity, const GraphicsAllocationOrigin origin,
-                       const std::uint32_t generation, const GraphicsAllocationState state) noexcept
-        : m_base(base), m_capacity(capacity), m_origin(origin), m_generation(generation), m_state(state)
+                       const std::uint32_t generation, const GraphicsAllocationState state,
+                       const std::uint64_t fixedDomainId = 0U) noexcept
+        : m_base(base)
+        , m_capacity(capacity)
+        , m_origin(origin)
+        , m_generation(generation)
+        , m_fixedDomainId(fixedDomainId)
+        , m_state(state)
     {
     }
-    virtual ~GraphicsAllocation() = default;
+    virtual ~GraphicsAllocation()
+    {
+        if (GraphicsAllocationAdmission* admission = m_admission.load(std::memory_order_acquire))
+        {
+            if (admission->release != nullptr) admission->release(admission);
+        }
+    }
     /** Releases the storage and this control block in the creating module. */
     virtual void destroy() noexcept = 0;
     /** Optional hook invoked once when transitioning from Writable to Published. */
@@ -88,7 +154,16 @@ protected:
 
 private:
     friend class GraphicsAllocationRef;
+    friend class GraphicsFrameAllocator;
     friend class GraphicsFrameBuilder;
+
+    bool tryInstallAdmission(GraphicsAllocationAdmission* const admission) noexcept
+    {
+        if (m_fixedDomainId != 0U || admission == nullptr) return false;
+        GraphicsAllocationAdmission* expected = nullptr;
+        return m_admission.compare_exchange_strong(
+            expected, admission, std::memory_order_acq_rel, std::memory_order_acquire);
+    }
 
     void retain() noexcept { m_references.fetch_add(1, std::memory_order_relaxed); }
     void release() noexcept
@@ -108,8 +183,10 @@ private:
     std::size_t m_capacity = 0;
     GraphicsAllocationOrigin m_origin = GraphicsAllocationOrigin::LocalHeap;
     std::uint32_t m_generation = 0;
+    std::uint64_t m_fixedDomainId = 0;
     std::atomic<std::uint32_t> m_references{1};
     std::atomic<GraphicsAllocationState> m_state{GraphicsAllocationState::Writable};
+    std::atomic<GraphicsAllocationAdmission*> m_admission{nullptr};
 };
 
 /** Intrusive shared handle; copying costs one relaxed increment and never touches samples. */
@@ -156,10 +233,51 @@ public:
     }
 
 private:
+    friend class GraphicsFrameAllocator;
     friend class GraphicsFrameBuilder;
     [[nodiscard]] GraphicsAllocation* mutableGet() const noexcept { return m_allocation; }
 
     GraphicsAllocation* m_allocation = nullptr;
+};
+
+class GraphicsExternalBacking;
+
+[[nodiscard]] inline GraphicsResult<GraphicsExternalBacking> makeGraphicsExternalBacking(
+    std::shared_ptr<const void> lifetimeOwner, const std::byte* base,
+    std::size_t actualCapacityBytes, std::size_t alignment) noexcept;
+
+/** Opaque, copyable identity token for one immutable external backing block. */
+class GraphicsExternalBacking final
+{
+public:
+    GraphicsExternalBacking() noexcept = default;
+    GraphicsExternalBacking(const GraphicsExternalBacking&) noexcept = default;
+    GraphicsExternalBacking& operator=(const GraphicsExternalBacking&) noexcept = default;
+    GraphicsExternalBacking(GraphicsExternalBacking&&) noexcept = default;
+    GraphicsExternalBacking& operator=(GraphicsExternalBacking&&) noexcept = default;
+
+    [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(m_allocation); }
+    friend bool operator==(const GraphicsExternalBacking& lhs, const GraphicsExternalBacking& rhs) noexcept
+    {
+        return lhs.m_allocation == rhs.m_allocation;
+    }
+    friend bool operator!=(const GraphicsExternalBacking& lhs, const GraphicsExternalBacking& rhs) noexcept
+    {
+        return !(lhs == rhs);
+    }
+
+private:
+    friend class GraphicsFrameBuilder;
+    friend GraphicsResult<GraphicsExternalBacking> makeGraphicsExternalBacking(
+        std::shared_ptr<const void> lifetimeOwner, const std::byte* base,
+        std::size_t actualCapacityBytes, std::size_t alignment) noexcept;
+
+    explicit GraphicsExternalBacking(GraphicsAllocationRef allocation) noexcept
+        : m_allocation(std::move(allocation))
+    {
+    }
+
+    GraphicsAllocationRef m_allocation;
 };
 
 namespace graphics_allocation_detail {
@@ -256,3 +374,25 @@ private:
 };
 
 } // namespace graphics_allocation_detail
+
+/** Creates an immutable, already-Published external backing token over one bounded block. */
+[[nodiscard]] inline GraphicsResult<GraphicsExternalBacking> makeGraphicsExternalBacking(
+    std::shared_ptr<const void> lifetimeOwner, const std::byte* const base,
+    const std::size_t actualCapacityBytes, const std::size_t alignment) noexcept
+{
+    if (!lifetimeOwner || base == nullptr || actualCapacityBytes == 0U
+        || alignment == 0U || (alignment & (alignment - 1U)) != 0U)
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+    const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(base);
+    if (address % alignment != 0U
+        || actualCapacityBytes > (std::numeric_limits<std::uintptr_t>::max)() - address)
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+    GraphicsAllocation* allocation = graphics_allocation_detail::OwnerAllocation::create(
+        std::move(lifetimeOwner), base, actualCapacityBytes);
+    if (allocation == nullptr) return GraphicsFrameError::Allocation;
+    return GraphicsExternalBacking(GraphicsAllocationRef::adoptNew(allocation));
+}
