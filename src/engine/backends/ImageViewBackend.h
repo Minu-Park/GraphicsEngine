@@ -10,6 +10,7 @@
  * Range2D hover, analysis request forwarding, and zoom/status integration.
  */
 
+#include "graphics/PresentationPaintCounters.h"
 #include "engine/GraphicsDiagnostics.h"
 #include "engine/GraphicsSceneTypes.h"
 #include "graphics/data/GraphicsRenderOptions.h"
@@ -54,6 +55,7 @@ public:
         const QString& sourcePixelText = QString());
     /** Completes after the active image content has been converted and painted. */
     void whenPresented(std::function<void()> completion);
+    void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters);
     /** GUI-thread query used to finish the selected display revision before replacing it. */
     [[nodiscard]] bool conversionBusy() const;
     /** Finish the running job, then select the waiting source before more viewport work. */

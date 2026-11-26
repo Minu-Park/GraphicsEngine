@@ -10,6 +10,7 @@
  * This backend does not process 2D image sequences.
  */
 
+#include "graphics/PresentationPaintCounters.h"
 #include "engine/GraphicsSceneTypes.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/vtk/ScreenProjection.h"
@@ -67,6 +68,7 @@ public:
     void setSurfaceMesh(SurfaceMeshData&& mesh);
     /** Completes after the next VTK render has returned. */
     void whenPresented(std::function<void()> completion);
+    void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters);
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
     void setPointCloudRenderOptions(const PointCloudRenderOptions& options);

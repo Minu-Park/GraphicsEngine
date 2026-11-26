@@ -235,6 +235,11 @@ void ImageViewBackend::prioritizePendingSource()
     m_tileScheduler.dropPending();
 }
 
+void ImageViewBackend::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
+{
+    m_widget->setPaintCounters(std::move(counters));
+}
+
 void ImageViewBackend::whenPresented(std::function<void()> completion)
 {
     if (!completion)

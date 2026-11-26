@@ -63,6 +63,11 @@ class PlotViewWidget;
 class VtkViewBackend;
 struct GraphicsPresentationWaiter;
 
+namespace graphics
+{
+class PresentationPaintCounters;
+}
+
 enum class GraphicsRangeProjectionError
 {
     None, NoGeometry, InvalidGrid, Busy, Empty, SourceChanged, Failed
@@ -971,4 +976,5 @@ private:
      * worker and asserts that shutdown ran.
      */
     std::unique_ptr<graphics::presentation::PresentationScheduler> m_presentationScheduler;
+    std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
 };

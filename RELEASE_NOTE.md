@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Replace `GraphicsSampleBuffer.h` and `GraphicsFrameStorage.h` with `GraphicsAllocation`, typed `GraphicsSpan<T>`, `GraphicsWriteRegion<T>`, `GraphicsFrameContent`, immutable `GraphicsFrame` handle, `GraphicsFrameBuilder`, and allocation-deduplicating `GraphicsFrameAccounting.h`. Published payloads expose `GraphicsSpan<T>` (`GraphicsImage::pixels`, `RangeFrame`, `PointCloudData`, `SurfaceMeshData`) built once through `GraphicsFrameBuilder` (`reserve`/`seal`, `copy`, `adopt`, `borrow`, `revise`, `publish()`), and `GraphicsImageWriter` / `GraphicsRangeFrameWriter` plan writes over `GraphicsFrameBuilder&`; remove `GraphicsSampleBuffer.h`, `GraphicsFrameStorage.h`, mutable frame accessors, and hidden frame deep copies.
+- Add observation-only `painted` and `paintCalls` counters to `GraphicsPresentationStats` so callers can measure the sum over views of paints that drew content newly installed in that view (each Grid view counts on its own) alongside total image-view paints and VTK renders without changing scheduling or presentation behavior.
+
 - Retain a separate verbose report for each QtTest suite in the CTest build tree.
 - Add the stateless `GraphicsEngine::calculateSnapshotAnalysis()`, which calculates one analysis of a caller-captured native source and returns a result or a diagnostic without retaining, publishing or presenting anything; `requestAnalysis()` and `recalculateAnalysis()` share its validation and calculation path.
 - Expose why range storage construction failed, including invalid dimensions, size limits, a refused destination and misalignment.

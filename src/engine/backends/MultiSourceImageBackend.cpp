@@ -131,6 +131,13 @@ MultiSourceImageBackend::MultiSourceImageBackend(QWidget* parent)
     rebuildLayout();
 }
 
+void MultiSourceImageBackend::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
+{
+    m_paintCounters = std::move(counters);
+    for (auto& entry : m_sources)
+        if (entry.backend != nullptr) entry.backend->setPaintCounters(m_paintCounters);
+}
+
 void MultiSourceImageBackend::whenPresented(std::function<void()> completion)
 {
     if (!completion)
@@ -760,6 +767,7 @@ MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::ensureSource(cons
     entry.titleLabel = new QLabel(entry.title, entry.page);
     entry.titleLabel->setObjectName(QStringLiteral("GraphicsSourceTitle"));
     entry.backend = new ImageViewBackend(entry.page);
+    entry.backend->setPaintCounters(m_paintCounters);
     entry.backend->setDisplayOptions(m_displayOptions);
     entry.backend->setRangeDisplayOptions(m_rangeDisplayOptions);
     entry.backend->setAnalysisAvailabilityCallback(m_analysisAvailabilityCallback);

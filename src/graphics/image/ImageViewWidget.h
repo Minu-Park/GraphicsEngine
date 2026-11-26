@@ -14,6 +14,8 @@
 #include "engine/analysis/RoiRepository.h"
 #include "engine/GraphicsDiagnostics.h"
 
+#include "graphics/PresentationPaintCounters.h"
+
 #include <QImage>
 #include <QElapsedTimer>
 #include <QPoint>
@@ -23,6 +25,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include "graphics/data/GraphicsViewportState.h"
 
@@ -64,6 +67,8 @@ public:
     void setImage(const QImage& image, QSize logicalImageSize = QSize());
     /** Completes after the current image viewport has painted once. */
     void whenPresented(std::function<void()> completion);
+    /** Observation only: counts view paints; see PresentationPaintCounters. */
+    void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters);
     void beginTiledContent(QSize logicalImageSize);
     [[nodiscard]] bool setTileImage(const QImage& image, const QRect& logicalTileRect);
     void setHoverSourceImage(const QImage& image);

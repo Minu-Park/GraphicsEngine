@@ -202,6 +202,7 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsFrameAdapter.h
     src/engine/GraphicsPresentation.h
     src/engine/GraphicsPresentationConfig.h
+    src/graphics/PresentationPaintCounters.h
     src/engine/presentation/PresentationScheduler.cpp
     src/engine/presentation/PresentationScheduler.h
     src/engine/presentation/PresentationByteLedger.cpp
