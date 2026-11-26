@@ -4,11 +4,13 @@
  * @file PresentationByteLedger.h
  * @brief Internal distinct-allocation accounting for presentation admission.
  *
- * The ledger tracks every GraphicsSpan's GraphicsAllocation by its live
- * (address, generation) identity and backing capacity. Pending, in-flight,
- * current and Live-analysis retention are separate categories so the scheduler
- * can enforce a soft byte cap without counting shared storage twice or keeping
- * released allocations alive.
+ * The ledger tracks every GraphicsSpan's GraphicsAllocation by its
+ * (address, generation) identity and backing capacity, retaining a
+ * GraphicsAllocationRef in every pending, in-flight, current, and
+ * Live-analysis Storage entry while that allocation is counted. Holding a
+ * reference guarantees a counted allocation cannot be freed and its control-
+ * block address cannot be reused (preventing ABA aliasing on generation-0
+ * allocations) until all ledger counts for it are released.
  *
  * `collect()` enumerates one frame once; admission then reuses the returned
  * `Storage` for the byte total, the distinct delta and the queue transition.
@@ -61,6 +63,7 @@ public:
         };
         struct Ref
         {
+            GraphicsAllocationRef allocation;
             AllocationKey owner;
             std::uint64_t bytes = 0;
         };
@@ -174,6 +177,7 @@ private:
     /** Keyed by frame address; the adapter releases before frame destruction. */
     std::unordered_map<const GraphicsFrame*, AnalysisRetention> m_analysis;
     Storage m_current;
+    // Note: keep m_entries declared before m_pendingFrames/m_inFlightFrames/m_analysis/m_current.
     std::uint64_t m_pendingBytes = 0;
     std::uint64_t m_retainedBytes = 0;
     std::uint64_t m_peakPendingBytes = 0;

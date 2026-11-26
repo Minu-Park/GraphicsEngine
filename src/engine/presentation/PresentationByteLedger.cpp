@@ -21,7 +21,7 @@ void visitSpan(const GraphicsSpan<T>& span, Visitor& visit)
     {
         return;
     }
-    visit(allocation.get(), allocation->generation(), static_cast<std::uint64_t>(allocation->capacity()));
+    visit(allocation, static_cast<std::uint64_t>(allocation->capacity()));
 }
 
 template <typename Visitor>
@@ -76,15 +76,14 @@ PresentationByteLedger::~PresentationByteLedger()
 PresentationByteLedger::Storage PresentationByteLedger::collect(const GraphicsFrame& frame)
 {
     Storage storage;
-    const auto appendAllocation = [&](const GraphicsAllocation* const address,
-                                      const std::uint32_t generation,
+    const auto appendAllocation = [&](const GraphicsAllocationRef& allocation,
                                       const std::uint64_t bytes)
     {
-        if (address == nullptr || bytes == 0U)
+        if (!allocation || bytes == 0U)
         {
             return;
         }
-        const Storage::AllocationKey owner{address, generation};
+        const Storage::AllocationKey owner{allocation.get(), allocation->generation()};
         for (Storage::Ref& ref : storage.refs)
         {
             if (ref.owner == owner)
@@ -93,7 +92,7 @@ PresentationByteLedger::Storage PresentationByteLedger::collect(const GraphicsFr
                 return;
             }
         }
-        storage.refs.push_back({owner, bytes});
+        storage.refs.push_back({allocation, owner, bytes});
     };
     for (const GraphicsImageResource& resource : frame.images())
     {
