@@ -299,7 +299,7 @@ void GraphicsRangeFrameWriterTests::refusedStorageDropsTheFrame()
     allocator->refuse = false;
     allocator->misalign = true;
     GraphicsRangeFrameWriter misaligned(refusedBuilder, layout);
-    QCOMPARE(misaligned.failure(), GraphicsRangeFrameWriterFailure::MisalignedStorage);
+    QCOMPARE(misaligned.failure(), GraphicsRangeFrameWriterFailure::StorageRefused);
     QVERIFY(misaligned.zData() == nullptr);
     QCOMPARE(refusedBuilder.openWriteRegions(), std::size_t(0));
 

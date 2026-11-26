@@ -199,6 +199,10 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_compile_features(GraphicsEngineFrameBuilderContractTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineFrameBuilderContractTests
         COMMAND GraphicsEngineFrameBuilderContractTests)
+    add_executable(GraphicsFrameSliceTests tests/GraphicsFrameSliceTests.cpp)
+    target_link_libraries(GraphicsFrameSliceTests PRIVATE GraphicsEngine::Contracts GraphicsEngine::Engine)
+    target_compile_features(GraphicsFrameSliceTests PRIVATE cxx_std_17)
+    add_test(NAME GraphicsFrameSliceTests COMMAND GraphicsFrameSliceTests)
     add_executable(GraphicsEngineBackendTests
         tests/GraphicsEngineBackendTests.cpp
     )

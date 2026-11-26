@@ -443,44 +443,50 @@ private:
 
 namespace graphics_frame_detail
 {
+template <typename T, typename Visitor>
+void visitSpan(const GraphicsSpan<T>& span, Visitor& visit) noexcept
+{
+    visit(span, alignof(T), span.byteOffset());
+}
+
 template <typename Visitor>
 void forEachSpan(const RangeFrame& range, Visitor& visit) noexcept
 {
-    visit(range.zValues);
-    visit(range.xValues);
-    visit(range.yValues);
-    visit(range.validMask);
-    visit(range.intensityValidMask);
-    visit(range.confidenceValidMask);
-    visit(range.intensity);
-    visit(range.confidence);
-    visit(range.rangeRaw);
-    visit(range.intensityRaw);
-    visit(range.confidenceRaw);
-    visit(range.rgb);
+    visitSpan(range.zValues, visit);
+    visitSpan(range.xValues, visit);
+    visitSpan(range.yValues, visit);
+    visitSpan(range.validMask, visit);
+    visitSpan(range.intensityValidMask, visit);
+    visitSpan(range.confidenceValidMask, visit);
+    visitSpan(range.intensity, visit);
+    visitSpan(range.confidence, visit);
+    visitSpan(range.rangeRaw, visit);
+    visitSpan(range.intensityRaw, visit);
+    visitSpan(range.confidenceRaw, visit);
+    visitSpan(range.rgb, visit);
 }
 
 template <typename Visitor>
 void forEachSpan(const PointCloudData& cloud, Visitor& visit) noexcept
 {
-    visit(cloud.xyz);
-    visit(cloud.rgb);
+    visitSpan(cloud.xyz, visit);
+    visitSpan(cloud.rgb, visit);
     for (const ScalarField& field : cloud.scalarFields)
     {
-        visit(field.values);
+        visitSpan(field.values, visit);
     }
 }
 
 template <typename Visitor>
 void forEachSpan(const SurfaceMeshData& surface, Visitor& visit) noexcept
 {
-    visit(surface.xyz);
-    visit(surface.triangles);
-    visit(surface.scalars);
-    visit(surface.rgb);
+    visitSpan(surface.xyz, visit);
+    visitSpan(surface.triangles, visit);
+    visitSpan(surface.scalars, visit);
+    visitSpan(surface.rgb, visit);
     for (const ScalarField& field : surface.scalarFields)
     {
-        visit(field.values);
+        visitSpan(field.values, visit);
     }
 }
 
@@ -493,7 +499,7 @@ void forEachResourceSpan(const std::vector<GraphicsImageResource>& images,
 {
     for (const GraphicsImageResource& image : images)
     {
-        visit(image.payload.pixels);
+        visitSpan(image.payload.pixels, visit);
     }
     for (const GraphicsRangeResource& range : ranges)
     {

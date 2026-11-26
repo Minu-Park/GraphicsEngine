@@ -81,7 +81,7 @@ public:
     }
 
     template <typename T>
-    void operator()(const GraphicsSpan<T>& span) noexcept
+    void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t) noexcept
     {
         visit(span);
     }

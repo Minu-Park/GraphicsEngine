@@ -26,7 +26,7 @@ enum class GraphicsFrameError : std::uint8_t
     InvalidInput,
     /** The request exceeds a context or producer budget. */
     Capacity,
-    /** The allocator refused the request. */
+    /** The allocator refused the request or returned an unusable slice. */
     Allocation,
     /** The managed backend is gone. */
     Disconnected,
@@ -71,8 +71,8 @@ public:
 
     virtual ~GraphicsFrameAllocator() = default;
     /**
-     * Returns a Writable allocation of at least @p bytes aligned to @p alignment
-     * carrying one creation reference, or the reason it cannot.
+     * Returns a slice of a Writable backing with at least @p bytes aligned to @p alignment,
+     * or the reason it cannot. The builder rejects unusable slices with Allocation.
      */
     [[nodiscard]] virtual GraphicsResult<GraphicsAllocationSlice> allocate(std::size_t bytes,
                                                                          std::size_t alignment) noexcept = 0;

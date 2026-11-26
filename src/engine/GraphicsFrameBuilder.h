@@ -73,7 +73,7 @@ public:
             || slice.size > ref->capacity() - slice.offset || slice.size < count * sizeof(T)
             || slice.offset % alignment != 0U || !ref->base()
             || reinterpret_cast<std::uintptr_t>(ref->base() + slice.offset) % alignment != 0U)
-            return GraphicsFrameError::InvalidInput;
+            return GraphicsFrameError::Allocation;
         auto* data = reinterpret_cast<T*>(ref.mutableGet()->writableBase() + slice.offset);
         return GraphicsWriteRegion<T>(std::move(ref), data, count, &m_openRegions);
     }
@@ -252,7 +252,7 @@ private:
     struct SpanPublisher final
     {
         template <typename T>
-        void operator()(const GraphicsSpan<T>& span) const noexcept
+        void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t) const noexcept
         {
             const GraphicsAllocationRef& allocation = span.allocation();
             if (allocation) allocation.mutableGet()->publish();
