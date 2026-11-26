@@ -11,14 +11,11 @@
  * allocation. Every sample is stored once; an allocator refusal makes the
  * writer invalid so the caller drops the frame.
  *
- * The block layout mirrors GraphicsSceneFileIO::writeRangeFrame()'s array
- * order and per-array alignment padding relative to the first range sample
- * (`alignof(T)`). A worker slot that receives the block therefore publishes
- * the frame in place: every array span is already where the encoded stream
- * writes it, so no array is copied a second time.
+ * Channels are stored contiguously with natural alignment padding.
  */
 
 #include "engine/GraphicsFrameBuilder.h"
+#include "engine/detail/GraphicsWriteLayout.h"
 #include "graphics/data/GraphicsData.h"
 
 #include <cstddef>
@@ -67,13 +64,6 @@ struct GraphicsRangeFrameWriterDetail
         std::size_t count = 0;
     };
 
-    [[nodiscard]] static constexpr std::size_t alignUp(
-        const std::size_t value,
-        const std::size_t alignment) noexcept
-    {
-        return alignment == 0U ? value : (value + alignment - 1U) / alignment * alignment;
-    }
-
     [[nodiscard]] static constexpr bool hostIsLittleEndian() noexcept
     {
 #if defined(_WIN32)
@@ -84,41 +74,6 @@ struct GraphicsRangeFrameWriterDetail
         const std::uint16_t probe = 1U;
         return *reinterpret_cast<const std::uint8_t*>(&probe) == 1U;
 #endif
-    }
-
-    /** True when @p count samples of @p bytes fit after @p offset. */
-    [[nodiscard]] static constexpr bool fits(
-        const std::size_t offset,
-        const std::size_t count,
-        const std::size_t bytes) noexcept
-    {
-        return bytes == 0U
-            || count <= ((std::numeric_limits<std::size_t>::max)() - offset) / bytes;
-    }
-
-    /**
-     * @brief Appends one encoded array to the simulated stream.
-     *
-     * `writeRangeFrame()` writes an eight-byte sample count and one-byte
-     * padding length before every array, then pads the data to `alignof(T)`
-     * relative to the first sample. @p end is the stream position before that
-     * header, relative to the first Z sample.
-     */
-    [[nodiscard]] static constexpr bool append(
-        std::size_t& end,
-        const std::size_t alignment,
-        const std::size_t bytes,
-        const std::size_t count,
-        Span& span) noexcept
-    {
-        span.offset = alignUp(end + 9U, alignment);
-        span.count = count;
-        if (!fits(span.offset, count, bytes))
-        {
-            return false;
-        }
-        end = span.offset + count * bytes;
-        return true;
     }
 
     [[nodiscard]] inline static bool copyRawSamples(
@@ -157,6 +112,59 @@ enum class GraphicsRangeFrameWriterFailure : std::uint8_t
     MisalignedStorage
 };
 
+struct GraphicsRangeWriteLayout
+{
+    struct Channel { bool present = false; std::size_t offset = 0, bytes = 0, alignment = 1; };
+    GraphicsRangeFrameLayout source;
+    std::size_t count = 0, totalBytes = 0, alignment = alignof(float);
+    Channel z;
+    Channel x;
+    Channel y;
+    Channel validMask;
+    Channel intensityValidMask;
+    Channel confidenceValidMask;
+    Channel intensity;
+    Channel confidence;
+    Channel rangeRaw;
+    Channel intensityRaw;
+    Channel confidenceRaw;
+    Channel rgb;
+};
+
+[[nodiscard]] inline GraphicsResult<GraphicsRangeWriteLayout> planGraphicsRangeWrite(const GraphicsRangeFrameLayout& layout) noexcept
+{
+    if (layout.width <= 0 || layout.height <= 0) return GraphicsFrameError::InvalidInput;
+    const auto width = static_cast<std::size_t>(layout.width);
+    const auto height = static_cast<std::size_t>(layout.height);
+    if (height > (std::numeric_limits<std::size_t>::max)() / width) return GraphicsFrameError::Capacity;
+    GraphicsRangeWriteLayout plan;
+    plan.source = layout;
+    plan.count = width * height;
+    if (plan.count > static_cast<std::size_t>((std::numeric_limits<int>::max)())) return GraphicsFrameError::Capacity;
+    auto add = [&](GraphicsRangeWriteLayout::Channel& channel, bool present, std::size_t size, std::size_t alignment) {
+        channel.present = present; channel.alignment = alignment;
+        if (!present) return true;
+        if (plan.count > (std::numeric_limits<std::size_t>::max)() / size) return false;
+        channel.bytes = plan.count * size;
+        if (!appendAligned(plan.totalBytes, channel.bytes, alignment)) return false;
+        channel.offset = plan.totalBytes - channel.bytes;
+        return true;
+    };
+    if (!add(plan.z, true, sizeof(float), alignof(float))) return GraphicsFrameError::Capacity;
+    if (!add(plan.x, layout.channels.x, sizeof(float), alignof(float))) return GraphicsFrameError::Capacity;
+    if (!add(plan.y, layout.channels.y, sizeof(float), alignof(float))) return GraphicsFrameError::Capacity;
+    if (!add(plan.validMask, layout.channels.validMask, sizeof(std::uint8_t), alignof(std::uint8_t))) return GraphicsFrameError::Capacity;
+    if (!add(plan.intensityValidMask, layout.channels.intensityValidMask, sizeof(std::uint8_t), alignof(std::uint8_t))) return GraphicsFrameError::Capacity;
+    if (!add(plan.confidenceValidMask, layout.channels.confidenceValidMask, sizeof(std::uint8_t), alignof(std::uint8_t))) return GraphicsFrameError::Capacity;
+    if (!add(plan.intensity, layout.channels.intensity, sizeof(float), alignof(float))) return GraphicsFrameError::Capacity;
+    if (!add(plan.confidence, layout.channels.confidence, sizeof(float), alignof(float))) return GraphicsFrameError::Capacity;
+    if (!add(plan.rangeRaw, layout.channels.rangeRaw, sizeof(std::uint16_t), alignof(std::uint16_t))) return GraphicsFrameError::Capacity;
+    if (!add(plan.intensityRaw, layout.channels.intensityRaw, sizeof(std::uint16_t), alignof(std::uint16_t))) return GraphicsFrameError::Capacity;
+    if (!add(plan.confidenceRaw, layout.channels.confidenceRaw, sizeof(std::uint16_t), alignof(std::uint16_t))) return GraphicsFrameError::Capacity;
+    if (!add(plan.rgb, layout.channels.rgb, 3U, alignof(std::uint8_t))) return GraphicsFrameError::Capacity;
+    return plan;
+}
+
 /**
  * @brief Plans and writes one RangeFrame's samples into a GraphicsFrameBuilder transaction.
  *
@@ -169,77 +177,44 @@ enum class GraphicsRangeFrameWriterFailure : std::uint8_t
 class GraphicsRangeFrameWriter final
 {
 public:
-    GraphicsRangeFrameWriter(
-        GraphicsFrameBuilder& builder,
-        const GraphicsRangeFrameLayout& layout)
-        : _builder(&builder)
-        , _layout(layout)
+    GraphicsRangeFrameWriter(GraphicsFrameBuilder& builder, const GraphicsRangeFrameLayout& layout)
+        : _builder(&builder), _layout(layout)
     {
-        if (layout.width <= 0 || layout.height <= 0)
-        {
-            return;
-        }
+        const auto plan = planGraphicsRangeWrite(layout);
+        if (!plan) { _failure = plan.error() == GraphicsFrameError::Capacity ? GraphicsRangeFrameWriterFailure::SizeLimitExceeded : GraphicsRangeFrameWriterFailure::InvalidDimensions; return; }
+        initialize(plan.value());
+    }
 
-        const std::size_t width = static_cast<std::size_t>(layout.width);
-        const std::size_t height = static_cast<std::size_t>(layout.height);
-        using Detail = GraphicsRangeFrameWriterDetail;
-        if (height > (std::numeric_limits<std::size_t>::max)() / width)
-        {
-            _failure = GraphicsRangeFrameWriterFailure::SizeLimitExceeded;
-            return;
-        }
-        _count = width * height;
-        if (_count > static_cast<std::size_t>((std::numeric_limits<int>::max)())
-            || !Detail::fits(0U, _count, 3U))
-        {
-            _failure = GraphicsRangeFrameWriterFailure::SizeLimitExceeded;
-            return;
-        }
-        const std::size_t rgbCount = _count * 3U;
+    GraphicsRangeFrameWriter(GraphicsFrameBuilder& builder, const GraphicsRangeWriteLayout& plan)
+        : _builder(&builder), _layout(plan.source)
+    {
+        initialize(plan);
+    }
 
-        // The array order, element sizes and alignments mirror writeRangeFrame().
-        _z.offset = 0U;
-        _z.count = _count;
-        std::size_t end = Detail::fits(0U, _count, sizeof(float))
-            ? _count * sizeof(float)
-            : (std::numeric_limits<std::size_t>::max)();
-        bool sizesFit = end != (std::numeric_limits<std::size_t>::max)();
-        sizesFit = sizesFit && Detail::append(end, alignof(float), sizeof(float),
-            layout.channels.x ? _count : 0U, _x);
-        sizesFit = sizesFit && Detail::append(end, alignof(float), sizeof(float),
-            layout.channels.y ? _count : 0U, _y);
-        sizesFit = sizesFit && Detail::append(end, alignof(std::uint8_t), sizeof(std::uint8_t),
-            layout.channels.validMask ? _count : 0U, _validMask);
-        sizesFit = sizesFit && Detail::append(end, alignof(std::uint8_t), sizeof(std::uint8_t),
-            layout.channels.intensityValidMask ? _count : 0U, _intensityValidMask);
-        sizesFit = sizesFit && Detail::append(end, alignof(std::uint8_t), sizeof(std::uint8_t),
-            layout.channels.confidenceValidMask ? _count : 0U, _confidenceValidMask);
-        sizesFit = sizesFit && Detail::append(end, alignof(float), sizeof(float),
-            layout.channels.intensity ? _count : 0U, _intensity);
-        sizesFit = sizesFit && Detail::append(end, alignof(float), sizeof(float),
-            layout.channels.confidence ? _count : 0U, _confidence);
-        sizesFit = sizesFit && Detail::append(end, alignof(std::uint16_t), sizeof(std::uint16_t),
-            layout.channels.rangeRaw ? _count : 0U, _rangeRaw);
-        sizesFit = sizesFit && Detail::append(end, alignof(std::uint16_t), sizeof(std::uint16_t),
-            layout.channels.intensityRaw ? _count : 0U, _intensityRaw);
-        sizesFit = sizesFit && Detail::append(end, alignof(std::uint16_t), sizeof(std::uint16_t),
-            layout.channels.confidenceRaw ? _count : 0U, _confidenceRaw);
-        sizesFit = sizesFit && Detail::append(end, alignof(std::uint8_t), sizeof(std::uint8_t),
-            layout.channels.rgb ? rgbCount : 0U, _rgb);
-        if (!sizesFit || end == 0U)
-        {
-            _failure = GraphicsRangeFrameWriterFailure::SizeLimitExceeded;
-            return;
-        }
-        _bytes = end;
-
-        auto reserved = _builder->reserve<std::uint8_t>(_bytes, alignof(float));
+private:
+    void initialize(const GraphicsRangeWriteLayout& plan)
+    {
+        _count = plan.count;
+        _bytes = plan.totalBytes;
+        _z = {plan.z.offset, plan.z.bytes / sizeof(float)};
+        _x = {plan.x.offset, plan.x.bytes / sizeof(float)};
+        _y = {plan.y.offset, plan.y.bytes / sizeof(float)};
+        _validMask = {plan.validMask.offset, plan.validMask.bytes / sizeof(std::uint8_t)};
+        _intensityValidMask = {plan.intensityValidMask.offset, plan.intensityValidMask.bytes / sizeof(std::uint8_t)};
+        _confidenceValidMask = {plan.confidenceValidMask.offset, plan.confidenceValidMask.bytes / sizeof(std::uint8_t)};
+        _intensity = {plan.intensity.offset, plan.intensity.bytes / sizeof(float)};
+        _confidence = {plan.confidence.offset, plan.confidence.bytes / sizeof(float)};
+        _rangeRaw = {plan.rangeRaw.offset, plan.rangeRaw.bytes / sizeof(std::uint16_t)};
+        _intensityRaw = {plan.intensityRaw.offset, plan.intensityRaw.bytes / sizeof(std::uint16_t)};
+        _confidenceRaw = {plan.confidenceRaw.offset, plan.confidenceRaw.bytes / sizeof(std::uint16_t)};
+        _rgb = {plan.rgb.offset, plan.rgb.bytes / sizeof(std::uint8_t)};
+        auto reserved = _builder->reserve<std::uint8_t>(_bytes, plan.alignment);
         if (!reserved)
         {
             _failure = GraphicsRangeFrameWriterFailure::StorageRefused;
             return;
         }
-        if (reinterpret_cast<std::uintptr_t>(reserved.value().data()) % alignof(float) != 0U)
+        if (reinterpret_cast<std::uintptr_t>(reserved.value().data()) % plan.alignment != 0U)
         {
             _failure = GraphicsRangeFrameWriterFailure::MisalignedStorage;
             return;
@@ -248,6 +223,7 @@ public:
         _failure = GraphicsRangeFrameWriterFailure::None;
     }
 
+public:
     GraphicsRangeFrameWriter(const GraphicsRangeFrameWriter&) = delete;
     GraphicsRangeFrameWriter& operator=(const GraphicsRangeFrameWriter&) = delete;
 
@@ -256,7 +232,7 @@ public:
     [[nodiscard]] GraphicsRangeFrameWriterFailure failure() const noexcept { return _failure; }
     /** Samples per present channel. */
     [[nodiscard]] std::size_t sampleCount() const noexcept { return _count; }
-    /** Calculated destination bytes, including encoded array headers and padding, even on refusal. */
+    /** Calculated destination bytes, including alignment padding. */
     [[nodiscard]] std::size_t blockBytes() const noexcept { return _bytes; }
 
     [[nodiscard]] float* zData() noexcept { return typed<float>(_z, isValid()); }

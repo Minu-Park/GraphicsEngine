@@ -156,7 +156,7 @@ private slots:
     void ordinaryMemoryFallbackStaysAligned();
     void refusedStorageDropsTheFrame();
     void rawImportsNormalizeByteOrder();
-    void layoutMatchesEncodedRangeArrayOffsets();
+    void plannedChannelsAreAlignedAndContiguous();
 };
 
 void GraphicsRangeFrameWriterTests::writerSerializationGolden()
@@ -322,7 +322,9 @@ void GraphicsRangeFrameWriterTests::refusedStorageDropsTheFrame()
     QVERIFY(!refused.isValid());
     QCOMPARE(refused.failure(), GraphicsRangeFrameWriterFailure::StorageRefused);
     QCOMPARE(refused.blockBytes(), allocator->requested);
-    QVERIFY(allocator->requested > 4U * sizeof(float));
+    const auto plan = planGraphicsRangeWrite(layout);
+    QVERIFY(plan);
+    QCOMPARE(allocator->requested, plan.value().totalBytes);
     QVERIFY(refused.zData() == nullptr);
     const RangeFrame frame = refused.takeFrame();
     QVERIFY(!frame.isValid());
@@ -393,81 +395,41 @@ void GraphicsRangeFrameWriterTests::rawImportsNormalizeByteOrder()
         frame.rangeRaw.size() * sizeof(std::uint16_t)) == 0);
 }
 
-void GraphicsRangeFrameWriterTests::layoutMatchesEncodedRangeArrayOffsets()
+void GraphicsRangeFrameWriterTests::plannedChannelsAreAlignedAndContiguous()
 {
-    // The worker publishes a frame in place by matching the stored spans against
-    // the real range codec. Every later array must be encoded from the same
-    // pointer the writer exposed, otherwise the worker falls back to a copy.
-    const GraphicsRangeFrameLayout layout = allChannels(3, 2);
-    GraphicsFrameBuilder builder;
-    GraphicsRangeFrameWriter writer(builder, layout);
-    QVERIFY(writer.isValid());
-    const std::size_t count = writer.sampleCount();
-    const float* const zPtr = writer.zData();
-    const float* const xPtr = writer.xData();
-    const float* const yPtr = writer.yData();
-    const std::uint8_t* const validMaskPtr = writer.validMaskData();
-    const std::uint8_t* const intensityValidMaskPtr = writer.intensityValidMaskData();
-    const std::uint8_t* const confidenceValidMaskPtr = writer.confidenceValidMaskData();
-    const float* const intensityPtr = writer.intensityData();
-    const float* const confidencePtr = writer.confidenceData();
-    const std::uint16_t* const rangeRawPtr = writer.rangeRawData();
-    const std::uint16_t* const intensityRawPtr = writer.intensityRawData();
-    const std::uint16_t* const confidenceRawPtr = writer.confidenceRawData();
-    const std::uint8_t* const rgbPtr = writer.rgbData();
-    for (std::size_t index = 0U; index < count; ++index)
-    {
-        writer.zData()[index] = static_cast<float>(index);
-        writer.xData()[index] = static_cast<float>(index + 1U);
-        writer.yData()[index] = static_cast<float>(index + 2U);
-        writer.validMaskData()[index] = 1U;
-        writer.intensityValidMaskData()[index] = 1U;
-        writer.confidenceValidMaskData()[index] = 1U;
-        writer.intensityData()[index] = static_cast<float>(index + 3U);
-        writer.confidenceData()[index] = static_cast<float>(index + 4U);
-        writer.rangeRawData()[index] = static_cast<std::uint16_t>(index);
-        writer.intensityRawData()[index] = static_cast<std::uint16_t>(index);
-        writer.confidenceRawData()[index] = static_cast<std::uint16_t>(index);
-        writer.rgbData()[index * 3U] = static_cast<std::uint8_t>(index);
-        writer.rgbData()[index * 3U + 1U] = static_cast<std::uint8_t>(index + 1U);
-        writer.rgbData()[index * 3U + 2U] = static_cast<std::uint8_t>(index + 2U);
+    const auto plan = planGraphicsRangeWrite(allChannels(3, 1));
+    QVERIFY(plan);
+    const auto& p = plan.value();
+    const GraphicsRangeWriteLayout::Channel* channels[] = {
+        &p.z, &p.x, &p.y, &p.validMask, &p.intensityValidMask,
+        &p.confidenceValidMask, &p.intensity, &p.confidence,
+        &p.rangeRaw, &p.intensityRaw, &p.confidenceRaw, &p.rgb};
+    const std::size_t alignments[] = {alignof(float), alignof(float), alignof(float),
+        alignof(std::uint8_t), alignof(std::uint8_t), alignof(std::uint8_t),
+        alignof(float), alignof(float), alignof(std::uint16_t), alignof(std::uint16_t),
+        alignof(std::uint16_t), alignof(std::uint8_t)};
+    std::size_t cursor = 0;
+    std::size_t index = 0;
+    for (const auto* channel : channels) {
+        QCOMPARE(channel->alignment, alignments[index++]);
+        QVERIFY(channel->present);
+        const auto padding = (channel->alignment - cursor % channel->alignment) % channel->alignment;
+        QCOMPARE(channel->offset, cursor + padding);
+        QCOMPARE(channel->offset % channel->alignment, std::size_t{0});
+        cursor = channel->offset + channel->bytes;
     }
-
-    builder.addRange("range", writer.takeFrame(), "Range");
-    const GraphicsFrame frame = std::move(builder).publish().value();
-    RecordingDevice device;
-    const auto result = GraphicsSceneFileIO::writeGraphicsFrame(frame, device);
-    QVERIFY(result.success);
-
-    const auto offsetOf = [&device](const void* pointer) {
-        const auto* bytes = static_cast<const char*>(pointer);
-        for (const auto& write : device.writes)
-        {
-            if (write.data == bytes) return write.position;
-        }
-        return qint64(-1);
-    };
-    const qint64 zOffset = offsetOf(zPtr);
-    QVERIFY(zOffset >= 0);
-    const auto inPlace = [&](const void* pointer) {
-        const qint64 offset = offsetOf(pointer);
-        return offset >= 0
-            && offset - zOffset
-                == reinterpret_cast<const std::uint8_t*>(pointer)
-                    - reinterpret_cast<const std::uint8_t*>(zPtr);
-    };
-    QVERIFY(inPlace(zPtr));
-    QVERIFY(inPlace(xPtr));
-    QVERIFY(inPlace(yPtr));
-    QVERIFY(inPlace(validMaskPtr));
-    QVERIFY(inPlace(intensityValidMaskPtr));
-    QVERIFY(inPlace(confidenceValidMaskPtr));
-    QVERIFY(inPlace(intensityPtr));
-    QVERIFY(inPlace(confidencePtr));
-    QVERIFY(inPlace(rangeRawPtr));
-    QVERIFY(inPlace(intensityRawPtr));
-    QVERIFY(inPlace(confidenceRawPtr));
-    QVERIFY(inPlace(rgbPtr));
+    QCOMPARE(cursor, p.totalBytes);
+    auto allocator = std::make_shared<RecordingAllocator>();
+    GraphicsFrameContext context(allocator);
+    GraphicsFrameBuilder builder(context);
+    GraphicsRangeFrameWriter writer(builder, p);
+    QVERIFY(writer.isValid());
+    QCOMPARE(allocator->requested, p.totalBytes);
+    GraphicsRangeFrameLayout invalid;
+    QCOMPARE(planGraphicsRangeWrite(invalid).error(), GraphicsFrameError::InvalidInput);
+    invalid.width = (std::numeric_limits<int>::max)();
+    invalid.height = (std::numeric_limits<int>::max)();
+    QCOMPARE(planGraphicsRangeWrite(invalid).error(), GraphicsFrameError::Capacity);
 }
 QTEST_MAIN(GraphicsRangeFrameWriterTests)
 

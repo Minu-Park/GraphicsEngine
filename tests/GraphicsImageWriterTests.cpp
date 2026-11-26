@@ -220,6 +220,31 @@ class GraphicsImageWriterTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void plannedBytesMatchReservation()
+    {
+        const auto bytes = makeBytes(12U);
+        auto source = baseSource(bytes.data(), bytes.size(), 3, 2, 6, GraphicsImagePixelFormat::Mono16);
+        const auto plan = planGraphicsImageWrite(source);
+        QVERIFY(plan);
+        QCOMPARE(plan.value().alignment, std::size_t{2});
+        auto allocator = std::make_shared<RefusingAllocator>();
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder builder(context);
+        const auto image = writeGraphicsImage(builder, source);
+        QVERIFY(!image.isValid());
+        QCOMPARE(allocator->lastRequested, plan.value().bytes);
+        source.width = 0;
+        QCOMPARE(planGraphicsImageWrite(source).error(), GraphicsFrameError::InvalidInput);
+        source.width = 3;
+        source.pixelFormat = GraphicsImagePixelFormat::Unknown;
+        QCOMPARE(planGraphicsImageWrite(source).error(), GraphicsFrameError::InvalidInput);
+        source.pixelFormat = GraphicsImagePixelFormat::Mono16;
+        source.width = (std::numeric_limits<int>::max)();
+        source.height = (std::numeric_limits<int>::max)();
+        source.stride = 0;
+        QVERIFY(!planGraphicsImageWrite(source));
+    }
+
     void plainCopyMatchesSource()
     {
         const std::vector<std::uint8_t> bytes = makeBytes(8U);
