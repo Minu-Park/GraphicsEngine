@@ -2353,23 +2353,41 @@ void PresentationSchedulerTests::vectorAddressReuseCountsNewStorage()
         return frame;
     };
 
-    // Apply a 60 MiB range frame, then share its range into a new frame. The
-    // new frame owns the same allocation; the ledger treats it as new pending
-    // storage relative to the active cap.
-    QVERIFY(scheduler.submitWorker(makeRangeFrame(1U, "a", 4096, 3840),
+    // Apply a 60 MiB range frame, then wrap the exact same sample buffer address
+    // in a new allocation for a new frame. The ledger keys by (GraphicsAllocation*,
+    // generation), so reusing the raw buffer address in a new allocation must still
+    // count as new pending storage against the active cap.
+    auto backing = std::make_shared<std::vector<float>>(std::size_t(4096U) * 3840U, 1.0F);
+    const auto makeBorrowedRangeFrame = [&backing](const std::uint64_t index, std::string source)
+    {
+        GraphicsFrameBuilder builder;
+        RangeFrame range;
+        range.width = 4096;
+        range.height = 3840;
+        range.zValues = builder.borrow(backing, backing->data(), backing->size(),
+                                       GraphicsBorrow::Immutable).value();
+        builder.addRange("range", std::move(range), "Range");
+        builder.content().metadata.frameIndex = index;
+        GraphicsPresentationFrame frame;
+        frame.payload = std::move(builder).publish().value();
+        frame.sourceId = std::move(source);
+        return frame;
+    };
+
+    QVERIFY(scheduler.submitWorker(makeBorrowedRangeFrame(1U, "a"),
         PresentationScheduler::Mode::Configured).submission.admitted());
     auto current = scheduler.take(PresentationScheduler::WakeClass::Latest);
     QVERIFY(current.has_value());
     QVERIFY(current->frame.payload.ranges().size() == 1U);
     scheduler.markApplied(*current);
-
-    GraphicsFrameBuilder reusedBuilder;
-    reusedBuilder.addRange("range", current->frame.payload.ranges().front().payload, "Range");
-    reusedBuilder.content().metadata.frameIndex = 2U;
-    GraphicsPresentationFrame reused;
-    reused.sourceId = "a";
-    reused.payload = std::move(reusedBuilder).publish().value();
+    // Keep the applied frame alive while it occupies the ledger's current slot
+    // so its live GraphicsAllocation address remains distinct from later frames.
+    const GraphicsFrame activeCurrent = current->frame.payload;
     current.reset();
+
+    GraphicsPresentationFrame reused = makeBorrowedRangeFrame(2U, "a");
+    QCOMPARE(reused.payload.ranges().front().payload.zValues.data(),
+             activeCurrent.ranges().front().payload.zValues.data());
 
     QVERIFY(scheduler.submitWorker(makeRangeFrame(3U, "b", 4096, 2560),
         PresentationScheduler::Mode::Configured).submission.admitted());
