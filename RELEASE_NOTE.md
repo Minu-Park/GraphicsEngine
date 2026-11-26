@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Expose image and range write plans with checked sizes and naturally aligned channel layouts before storage allocation.
+- Expose image and range write plans with checked sizes and encoded-stream-aligned channel layouts before storage allocation.
 
 - Add `GraphicsEngine::Engine` (`GraphicsEngineBackend` under `src/backend/`) as a headless, Qt/VTK-free backend service with explicit `GraphicsEngine(Config)` RAII lifetime, move-only `GraphicsProducer` contexts, `GraphicsViewerRegistration` technical viewer identity, mutex-guarded admission with typed errors (`InvalidInput`, `Capacity`, `Allocation`, `Disconnected`), per-producer capacity-keyed idle block reuse (`<= 1.25x`) with generation increments and reservation-aware trimming, allocation-level accounting (`writableBytes`, `publishedBytes`, `idleBytes`, `adoptedBytes`, `borrowedBytes`, `managedBytes`), and `weak_ptr`-fenced shutdown allowing retained frames to remain readable and release safely after backend destruction.
 - Replace `GraphicsSampleBuffer.h` and `GraphicsFrameStorage.h` with `GraphicsAllocation`, typed `GraphicsSpan<T>`, `GraphicsWriteRegion<T>`, `GraphicsFrameContent`, immutable `GraphicsFrame` handle, `GraphicsFrameBuilder`, and allocation-deduplicating `GraphicsFrameAccounting.h`. Published payloads expose `GraphicsSpan<T>` (`GraphicsImage::pixels`, `RangeFrame`, `PointCloudData`, `SurfaceMeshData`) built once through `GraphicsFrameBuilder` (`reserve`/`seal`, `copy`, `adopt`, `borrow`, `revise`, `publish()`), and `GraphicsImageWriter` / `GraphicsRangeFrameWriter` plan writes over `GraphicsFrameBuilder&`; remove `GraphicsSampleBuffer.h`, `GraphicsFrameStorage.h`, mutable frame accessors, and hidden frame deep copies.

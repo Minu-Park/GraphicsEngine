@@ -11,7 +11,10 @@
  * allocation. Every sample is stored once; an allocator refusal makes the
  * writer invalid so the caller drops the frame.
  *
- * Channels are stored contiguously with natural alignment padding.
+ * The block layout mirrors GraphicsSceneFileIO::writeRangeFrame() array order
+ * and alignment relative to the first range sample. The current worker transport
+ * can publish these spans in place without copying the frame. This coupling is
+ * removed at the P4 cutover (#677).
  */
 
 #include "engine/GraphicsFrameBuilder.h"
@@ -141,16 +144,16 @@ struct GraphicsRangeWriteLayout
     plan.source = layout;
     plan.count = width * height;
     if (plan.count > static_cast<std::size_t>((std::numeric_limits<int>::max)())) return GraphicsFrameError::Capacity;
-    auto add = [&](GraphicsRangeWriteLayout::Channel& channel, bool present, std::size_t size, std::size_t alignment) {
+    auto add = [&](GraphicsRangeWriteLayout::Channel& channel, bool present, std::size_t size, std::size_t alignment, bool first = false) {
         channel.present = present; channel.alignment = alignment;
-        if (!present) return true;
-        if (plan.count > (std::numeric_limits<std::size_t>::max)() / size) return false;
-        channel.bytes = plan.count * size;
+        if (!first && !appendAligned(plan.totalBytes, 9U, 1U)) return false;
+        if (present && plan.count > (std::numeric_limits<std::size_t>::max)() / size) return false;
+        channel.bytes = present ? plan.count * size : 0U;
         if (!appendAligned(plan.totalBytes, channel.bytes, alignment)) return false;
         channel.offset = plan.totalBytes - channel.bytes;
         return true;
     };
-    if (!add(plan.z, true, sizeof(float), alignof(float))) return GraphicsFrameError::Capacity;
+    if (!add(plan.z, true, sizeof(float), alignof(float), true)) return GraphicsFrameError::Capacity;
     if (!add(plan.x, layout.channels.x, sizeof(float), alignof(float))) return GraphicsFrameError::Capacity;
     if (!add(plan.y, layout.channels.y, sizeof(float), alignof(float))) return GraphicsFrameError::Capacity;
     if (!add(plan.validMask, layout.channels.validMask, sizeof(std::uint8_t), alignof(std::uint8_t))) return GraphicsFrameError::Capacity;
@@ -232,7 +235,7 @@ public:
     [[nodiscard]] GraphicsRangeFrameWriterFailure failure() const noexcept { return _failure; }
     /** Samples per present channel. */
     [[nodiscard]] std::size_t sampleCount() const noexcept { return _count; }
-    /** Calculated destination bytes, including alignment padding. */
+    /** Calculated destination bytes, including encoded headers and alignment padding. */
     [[nodiscard]] std::size_t blockBytes() const noexcept { return _bytes; }
 
     [[nodiscard]] float* zData() noexcept { return typed<float>(_z, isValid()); }
