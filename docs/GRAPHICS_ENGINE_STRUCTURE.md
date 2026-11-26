@@ -674,3 +674,9 @@ materialization. Snapshots exclude image staging, GPU buffers, VTK spare capacit
 allocator metadata, pending ingress, worker/analysis snapshots and transient peaks.
 VTK CPU timing includes failed Render attempts and does not imply render success. The consumer chooses report cadence and
 must label sampled checkpoint peaks and instrumentation overhead accurately.
+
+## FrameWire Neutral Codec
+
+`GraphicsEngine::FrameWire` (`src/frameplane/GraphicsFrameWire.h` and `src/frameplane/GraphicsFrameWire.cpp`) provides the little-endian wire codec for canonical `GraphicsFrame` bodies across Image, Range, PointCloud, and Surface resources, using explicit stable wire enums, UTF-8 strings, and bounded counts. The target links only `GraphicsEngine::Contracts` and enforces `graphicsengine_assert_no_qt_or_vtk(GraphicsEngineFrameWire)` at configure time with `AUTOMOC`/`AUTORCC`/`AUTOUIC` disabled, so it builds under `GRAPHICSENGINE_BUILD_RENDERER=OFF` without Qt, VTK, OpenGL, OS transport handles, or `.gfd` scene-file dependencies.
+
+`encodeGraphicsFrameBody()` resolves each non-empty span once through `GraphicsWireStorageResolver` into a storage index and byte offset before writing the descriptor record, avoiding sample copies and keeping backing internals opaque to the codec. `decodeGraphicsFrameBody()` validates resource/span/string limits, UTF-8, enum codes, checked image/geometry dimensions, required and non-duplicate span roles, and arithmetic bounds before importing authorized immutable byte slices through `GraphicsWireSpanImporter`, constructs typed `GraphicsSpan<T>` views via `GraphicsFrameBuilder::slice()`, checks surface triangle indices against vertex count, and publishes an immutable `GraphicsFrame` through `GraphicsFrameBuilder::publish()` so decoded payloads alias the importer's storage with no sample-proportional allocation or partial result on failure.
