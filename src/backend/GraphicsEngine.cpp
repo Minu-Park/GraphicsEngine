@@ -812,8 +812,10 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
     const std::uint64_t producerId, const GraphicsAllocationOrigin origin, const std::size_t bytes,
     const GraphicsFrameAllocator::ExternalAllocationFactory factory, void* const state) noexcept
 {
-    if (factory == nullptr || bytes == 0U
-        || (origin != GraphicsAllocationOrigin::Adopted && origin != GraphicsAllocationOrigin::Borrowed))
+    // Managed contexts admit Adopted vectors via factory; Borrowed storage enters through
+    // GraphicsExternalBacking and admitExternal(const GraphicsAllocationRef&) so capacity is
+    // attributed once per backing block rather than per span.
+    if (factory == nullptr || bytes == 0U || origin != GraphicsAllocationOrigin::Adopted)
     {
         return GraphicsFrameError::InvalidInput;
     }

@@ -12,7 +12,8 @@
  * | Write  | reserve<T>() + seal()    | none   |
  * | Copy   | copy<T>()                | one    |
  * | Move   | adopt<T>(std::vector&&)  | none   |
- * | Borrow | borrow<T>(owner, ...)    | none for Immutable, one for Mutable |
+ * | Borrow | borrow<T>(backing, ...)  | none   |
+ * | Borrow | borrow<T>(owner, ...)    | none for Immutable on Local, one for Mutable |
  *
  * The builder is neither copyable nor movable, so the write regions it grants
  * can refer to it. Destroying it without publishing releases everything it
@@ -123,11 +124,23 @@ public:
         return GraphicsSpan<T>(std::move(ref), data, count);
     }
 
-    /** Borrow: references Immutable storage through @p owner, or copies Mutable storage. */
+    /**
+     * Borrow: references Immutable storage through @p owner on Local contexts, or copies Mutable storage.
+     * Managed contexts reject span-only Immutable ownership claims with InvalidInput because a span
+     * length alone cannot attribute or deduplicate the whole backing block; use
+     * makeGraphicsExternalBacking() with borrow(const GraphicsExternalBacking&, ...) instead.
+     */
     template <typename T>
     [[nodiscard]] GraphicsResult<GraphicsSpan<T>> borrow(std::shared_ptr<const void> owner, const T* data,
                                                          const std::size_t count, const GraphicsBorrow mode)
     {
+        if (m_published) return GraphicsFrameError::InvalidInput;
+        if (mode == GraphicsBorrow::Immutable && owner && m_context->isManaged())
+        {
+            // Managed contexts reject span-only Immutable ownership claims so capacity is
+            // attributed once per GraphicsExternalBacking block rather than per span.
+            return GraphicsFrameError::InvalidInput;
+        }
         if (count == 0) return GraphicsSpan<T>();
         if (data == nullptr || reinterpret_cast<std::uintptr_t>(data) % alignof(T) != 0
             || count > (std::numeric_limits<std::size_t>::max)() / sizeof(T))

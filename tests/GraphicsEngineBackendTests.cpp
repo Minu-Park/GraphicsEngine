@@ -125,12 +125,23 @@ void managedConstructionWithNoFallback()
         assert(adopted);
         assert(adopted.value().allocation()->origin() == GraphicsAllocationOrigin::Adopted);
 
-        auto borrowed = builder.borrow(owner, owner->samples.data(), owner->samples.size(), GraphicsBorrow::Immutable);
+        auto borrowedBacking = makeGraphicsExternalBacking(
+            owner, reinterpret_cast<const std::byte*>(owner->samples.data()),
+            owner->samples.size() * sizeof(float), alignof(float)).value();
+        auto borrowed = builder.borrow<float>(borrowedBacking, 0U, owner->samples.size());
         assert(borrowed);
         assert(borrowed.value().allocation()->origin() == GraphicsAllocationOrigin::Borrowed);
 
+        // Managed contexts reject span-only Immutable claims, while Mutable borrow still copies.
+        assert(builder.borrow(owner, owner->samples.data(), owner->samples.size(), GraphicsBorrow::Immutable).error()
+               == GraphicsFrameError::InvalidInput);
+        auto mutableCopy = builder.borrow(owner, owner->samples.data(), 4U, GraphicsBorrow::Mutable);
+        assert(mutableCopy);
+        assert(mutableCopy.value().allocation()->origin() == GraphicsAllocationOrigin::Managed);
+        assert(mutableCopy.value().data() != owner->samples.data());
+
         // No fallback to LocalHeap when producer maxBytes (512) would be exceeded.
-        // Currently used: 128 + 32 + 128 (vec capacity 64*2) + 64 (16*4) = 352.
+        // Currently used: 128 + 32 + 128 (vec capacity 64*2) + 64 (16*4) + 16 (4*4 mutableCopy) = 368.
         auto overBudget = builder.reserve<std::uint8_t>(200U);
         assert(!overBudget);
         assert(overBudget.error() == GraphicsFrameError::Capacity);
@@ -196,7 +207,16 @@ void eachTypedError()
     auto owner = std::make_shared<BorrowedOwner>();
     owner->samples.assign(250U, 1.0F); // 1000 bytes > maxBytes 800
     assert(builder.borrow(owner, owner->samples.data(), owner->samples.size(), GraphicsBorrow::Immutable).error()
+           == GraphicsFrameError::InvalidInput);
+    auto overBacking = makeGraphicsExternalBacking(
+        owner, reinterpret_cast<const std::byte*>(owner->samples.data()),
+        owner->samples.size() * sizeof(float), alignof(float)).value();
+    assert(builder.borrow<float>(overBacking, 0U, owner->samples.size()).error()
            == GraphicsFrameError::Capacity);
+
+    auto smallBacking = makeGraphicsExternalBacking(
+        owner, reinterpret_cast<const std::byte*>(owner->samples.data()),
+        16U * sizeof(float), alignof(float)).value();
 
     // Allocation error (simulated OS refusal) leaves accounting clean
     {
@@ -204,8 +224,7 @@ void eachTypedError()
         assert(builder.reserve<std::uint8_t>(128U).error() == GraphicsFrameError::Allocation);
         assert(builder.copy(untouched.data(), 128U).error() == GraphicsFrameError::Allocation);
         assert(builder.adopt(std::vector<std::uint8_t>(64U, 1U)).error() == GraphicsFrameError::Allocation);
-        assert(builder.borrow(owner, owner->samples.data(), 16U, GraphicsBorrow::Immutable).error()
-               == GraphicsFrameError::Allocation);
+        assert(builder.borrow<float>(smallBacking, 0U, 16U).error() == GraphicsFrameError::Allocation);
     }
     assert(engine.stats().managedBytes == 0U);
 
@@ -214,8 +233,7 @@ void eachTypedError()
     assert(engine.registerProducer({"late", 0U, 100U}).error() == GraphicsFrameError::Disconnected);
     assert(builder.reserve<std::uint8_t>(64U).error() == GraphicsFrameError::Disconnected);
     assert(builder.adopt(std::vector<std::uint8_t>(16U, 1U)).error() == GraphicsFrameError::Disconnected);
-    assert(builder.borrow(owner, owner->samples.data(), 16U, GraphicsBorrow::Immutable).error()
-           == GraphicsFrameError::Disconnected);
+    assert(builder.borrow<float>(smallBacking, 0U, 16U).error() == GraphicsFrameError::Disconnected);
     assert(producer.context().allocate(64U, 8U).error() == GraphicsFrameError::Disconnected);
 }
 
@@ -337,7 +355,10 @@ void multipleAllocationsInOneFrame()
     auto producer = engine.registerProducer({"multi", 0U, 2048U}).value();
 
     auto owner = std::make_shared<BorrowedOwner>();
-    owner->samples.assign(12U, 3.0F); // 48 bytes
+    owner->samples.assign(16U, 3.0F); // 64 bytes backing, 48 bytes borrowed
+    auto borrowedBacking = makeGraphicsExternalBacking(
+        owner, reinterpret_cast<const std::byte*>(owner->samples.data()),
+        owner->samples.size() * sizeof(float), alignof(float)).value();
     std::vector<std::uint16_t> adoptedVec(12U, 4U);
     adoptedVec.reserve(20U); // 40 bytes capacity
     const std::uint8_t src[32] = {1U};
@@ -357,12 +378,14 @@ void multipleAllocationsInOneFrame()
         img2.width = 32; img2.height = 1; img2.stride = 32; img2.pixelFormat = GraphicsImagePixelFormat::Mono8;
 
         auto adoptedSpan = builder.adopt(std::move(adoptedVec)).value();
-        auto borrowedSpan = builder.borrow(owner, owner->samples.data(), owner->samples.size(),
-                                           GraphicsBorrow::Immutable).value();
+        auto borrowedSpan = builder.borrow<float>(borrowedBacking, 0U, 12U).value();
+        auto borrowedSlice = builder.borrow<float>(borrowedBacking, 16U, 12U).value();
+        assert(borrowedSpan.allocation() == borrowedSlice.allocation());
 
         RangeFrame range;
         range.width = 4; range.height = 3;
         range.zValues = borrowedSpan;
+        range.intensity = borrowedSlice;
         range.rangeRaw = adoptedSpan.subspan(0U, 12U);
 
         builder.addImage("i1", img).addImage("i2", img2).addRange("r1", range);
@@ -371,8 +394,8 @@ void multipleAllocationsInOneFrame()
         assert(prePublish.writableBytes == 64U + 32U);
         assert(prePublish.publishedBytes == 0U);
         assert(prePublish.adoptedBytes == 40U);
-        assert(prePublish.borrowedBytes == 48U);
-        assert(prePublish.managedBytes == 184U);
+        assert(prePublish.borrowedBytes == 64U);
+        assert(prePublish.managedBytes == 200U);
 
         frame = std::move(builder).publish().value();
     }
@@ -381,9 +404,13 @@ void multipleAllocationsInOneFrame()
     assert(postPublish.writableBytes == 0U);
     assert(postPublish.publishedBytes == 96U);
     assert(postPublish.adoptedBytes == 40U);
-    assert(postPublish.borrowedBytes == 48U);
-    assert(postPublish.managedBytes == 184U);
+    assert(postPublish.borrowedBytes == 64U);
+    assert(postPublish.managedBytes == 200U);
 
+    const auto accounting = GraphicsFrameAccounting::measure(frame);
+    assert(accounting.valid && accounting.allocations == 4U && accounting.backingBytes == 200U);
+
+    borrowedBacking = {};
     frame = {};
     const auto afterDrop = engine.stats();
     assert(afterDrop.publishedBytes == 0U);
@@ -554,6 +581,9 @@ void abortedBuilderReturnsBlocks()
     auto owner = std::make_shared<BorrowedOwner>();
     owner->samples.assign(8U, 4.0F);
     std::weak_ptr<BorrowedOwner> ownerWatch = owner;
+    auto borrowedBacking = makeGraphicsExternalBacking(
+        owner, reinterpret_cast<const std::byte*>(owner->samples.data()),
+        owner->samples.size() * sizeof(float), alignof(float)).value();
 
     {
         GraphicsFrameBuilder builder(producer.context());
@@ -561,9 +591,9 @@ void abortedBuilderReturnsBlocks()
         auto s1 = builder.seal(std::move(r1));
         auto openRegion = builder.reserve<std::uint8_t>(64U).value();
         auto adopted = builder.adopt(std::vector<std::uint8_t>(32U, 1U)).value();
-        auto borrowed = builder.borrow(owner, owner->samples.data(), owner->samples.size(),
-                                       GraphicsBorrow::Immutable).value();
+        auto borrowed = builder.borrow<float>(borrowedBacking, 0U, owner->samples.size()).value();
         owner.reset();
+        borrowedBacking = {};
         assert(!ownerWatch.expired());
 
         RangeFrame rng;
@@ -596,6 +626,9 @@ void shutdownWithRetainedFrameAndLateRelease()
     auto owner = std::make_shared<BorrowedOwner>();
     owner->samples.assign(16U, 6.25F);
     std::weak_ptr<BorrowedOwner> ownerWatch = owner;
+    auto borrowedBacking = makeGraphicsExternalBacking(
+        owner, reinterpret_cast<const std::byte*>(owner->samples.data()),
+        owner->samples.size() * sizeof(float), alignof(float)).value();
 
     {
         GraphicsEngine engine({2048U});
@@ -612,12 +645,12 @@ void shutdownWithRetainedFrameAndLateRelease()
         builder.addImage("img", makeMonoImage(builder, 8, 8, 55U));
         RangeFrame rng;
         rng.width = 4; rng.height = 4;
-        rng.zValues = builder.borrow(owner, owner->samples.data(), owner->samples.size(),
-                                     GraphicsBorrow::Immutable).value();
+        rng.zValues = builder.borrow<float>(borrowedBacking, 0U, owner->samples.size()).value();
         rng.validMask = builder.adopt(std::vector<std::uint8_t>(16U, 1U)).value();
         builder.addRange("rng", rng);
         retained = std::move(builder).publish().value();
         owner.reset();
+        borrowedBacking = {};
 
         engine.beginShutdown();
         assert(!lingeringProducer.isActive());
