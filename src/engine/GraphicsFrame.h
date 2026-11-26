@@ -440,3 +440,84 @@ private:
 
     std::shared_ptr<const GraphicsFrameContent> m_content;
 };
+
+namespace graphics_frame_detail
+{
+template <typename Visitor>
+void forEachSpan(const RangeFrame& range, Visitor& visit) noexcept
+{
+    visit(range.zValues);
+    visit(range.xValues);
+    visit(range.yValues);
+    visit(range.validMask);
+    visit(range.intensityValidMask);
+    visit(range.confidenceValidMask);
+    visit(range.intensity);
+    visit(range.confidence);
+    visit(range.rangeRaw);
+    visit(range.intensityRaw);
+    visit(range.confidenceRaw);
+    visit(range.rgb);
+}
+
+template <typename Visitor>
+void forEachSpan(const PointCloudData& cloud, Visitor& visit) noexcept
+{
+    visit(cloud.xyz);
+    visit(cloud.rgb);
+    for (const ScalarField& field : cloud.scalarFields)
+    {
+        visit(field.values);
+    }
+}
+
+template <typename Visitor>
+void forEachSpan(const SurfaceMeshData& surface, Visitor& visit) noexcept
+{
+    visit(surface.xyz);
+    visit(surface.triangles);
+    visit(surface.scalars);
+    visit(surface.rgb);
+    for (const ScalarField& field : surface.scalarFields)
+    {
+        visit(field.values);
+    }
+}
+
+template <typename Visitor>
+void forEachResourceSpan(const std::vector<GraphicsImageResource>& images,
+                         const std::vector<GraphicsRangeResource>& ranges,
+                         const std::vector<GraphicsPointCloudResource>& pointClouds,
+                         const std::vector<GraphicsSurfaceResource>& surfaces,
+                         Visitor& visit) noexcept
+{
+    for (const GraphicsImageResource& image : images)
+    {
+        visit(image.payload.pixels);
+    }
+    for (const GraphicsRangeResource& range : ranges)
+    {
+        forEachSpan(range.payload, visit);
+    }
+    for (const GraphicsPointCloudResource& cloud : pointClouds)
+    {
+        forEachSpan(cloud.payload, visit);
+    }
+    for (const GraphicsSurfaceResource& surface : surfaces)
+    {
+        forEachSpan(surface.payload, visit);
+    }
+}
+
+template <typename Visitor>
+void forEachSpan(const GraphicsFrameContent& content, Visitor& visit) noexcept
+{
+    forEachResourceSpan(content.images, content.ranges, content.pointClouds, content.surfaces, visit);
+}
+
+template <typename Visitor>
+void forEachSpan(const GraphicsFrame& frame, Visitor& visit) noexcept
+{
+    forEachResourceSpan(frame.images(), frame.ranges(), frame.pointClouds(), frame.surfaces(), visit);
+}
+} // namespace graphics_frame_detail

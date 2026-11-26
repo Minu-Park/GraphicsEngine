@@ -73,6 +73,8 @@ public:
 
     std::function<void()> onResized;
     std::function<void(quint64)> onPainted;
+    std::shared_ptr<graphics::PresentationPaintCounters> paintCounters;
+    graphics::PaintRevision paintRevision;
     std::function<void(const QPointF&)> onMouseMoved;
     std::function<void(const QPointF&, Qt::MouseButton)> onMousePressed;
     std::function<void(const QPointF&, Qt::MouseButton)> onMouseDoubleClicked;
@@ -101,6 +103,12 @@ protected:
         if (onPainted) timer.start();
         QGraphicsView::paintEvent(event);
         if (onPainted && timer.isValid()) onPainted(static_cast<quint64>(timer.nsecsElapsed() / 1000));
+        const bool drewNewContent = paintRevision.consumePendingPaint();
+        if (paintCounters)
+        {
+            paintCounters->notePaintCall();
+            if (drewNewContent) paintCounters->notePaintedFrame();
+        }
         drainPresentationCompletions(m_presentationCompletions);
     }
 
@@ -692,6 +700,10 @@ void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
         m_lastHoverY = -1;
     }
     updateSceneContent();
+    if (!image.isNull())
+    {
+        static_cast<ImageGraphicsView*>(m_view)->paintRevision.noteContentChanged();
+    }
 
     // Reapplying the view transform for every identical live frame makes Qt
     // deliver Leave under a stationary pointer and clears the readout. Manual
@@ -704,6 +716,11 @@ void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
 
     applyViewTransform();
     updateHoverInfoAtCursor();
+}
+
+void ImageViewWidget::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
+{
+    static_cast<ImageGraphicsView*>(m_view)->paintCounters = std::move(counters);
 }
 
 void ImageViewWidget::whenPresented(std::function<void()> completion)
@@ -790,6 +807,12 @@ bool ImageViewWidget::setTileImage(const QImage& image, const QRect& logicalTile
     m_image = image;
     m_logicalTileRect = acceptedRect;
     updateSceneContent();
+    // A viewport tile is installed for each new revision and also after a pan or zoom, so an
+    // interactive viewport change counts as new content; benchmark runs do not interact.
+    if (!image.isNull())
+    {
+        static_cast<ImageGraphicsView*>(m_view)->paintRevision.noteContentChanged();
+    }
     if (geometryChanged) applyViewTransform();
     if (m_pendingTileCenter.has_value())
     {

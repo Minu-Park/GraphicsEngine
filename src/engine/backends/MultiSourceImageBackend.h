@@ -2,6 +2,7 @@
 
 #include "GraphicsEngineExport.h"
 
+#include "graphics/PresentationPaintCounters.h"
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/analysis/AnalysisTypes.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
@@ -45,6 +46,8 @@ public:
                   const QString& sourcePixelText = QString());
     /** Completes after selected visible payloads convert/paint, or their display is cancelled. */
     void whenPresented(std::function<void()> completion);
+    /** Observation only: shared with every present and future source view. */
+    void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters);
     void removeSource(const QString& sourceId);
     void setActiveSource(const QString& sourceId);
     [[nodiscard]] QString activeSource() const;
@@ -184,6 +187,8 @@ private:
         // Completion for a deferred payload transfers to that payload's conversion/paint.
         std::deque<std::function<void()>> deferredCompletions;
     };
+
+    std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
 
     SourceEntry* source(const QString& sourceId);
     const SourceEntry* source(const QString& sourceId) const;

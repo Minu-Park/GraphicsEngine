@@ -227,7 +227,7 @@ private slots:
     void latestReplaceSharedCurrentRejected();
     void analysisRetainReleaseBalances();
     void rejectedVectorFramesDoNotRetainOwners();
-    void currentImageWeakDoesNotExtendLifetime();
+    void countedAllocationRetainsOwnerUntilReleased();
     void inFlightVectorAnalysisNotDoubleCounted();
 };
 
@@ -2353,29 +2353,25 @@ void PresentationSchedulerTests::vectorAddressReuseCountsNewStorage()
         return frame;
     };
 
-    // Apply a 60 MiB range frame, then share its range into a new frame. The
-    // new frame owns the same allocation; the ledger treats it as new pending
-    // storage relative to the active cap.
+    // Apply a 60 MiB range frame, release the test's own handle and current,
+    // then create and submit a new 60 MiB frame. Because the ledger holds a
+    // GraphicsAllocationRef while counting current, frame 1's allocation
+    // cannot be freed or reused (no ABA), and frame 2 counts as new pending storage.
     QVERIFY(scheduler.submitWorker(makeRangeFrame(1U, "a", 4096, 3840),
         PresentationScheduler::Mode::Configured).submission.admitted());
     auto current = scheduler.take(PresentationScheduler::WakeClass::Latest);
     QVERIFY(current.has_value());
     QVERIFY(current->frame.payload.ranges().size() == 1U);
     scheduler.markApplied(*current);
-
-    GraphicsFrameBuilder reusedBuilder;
-    reusedBuilder.addRange("range", current->frame.payload.ranges().front().payload, "Range");
-    reusedBuilder.content().metadata.frameIndex = 2U;
-    GraphicsPresentationFrame reused;
-    reused.sourceId = "a";
-    reused.payload = std::move(reusedBuilder).publish().value();
     current.reset();
+
+    GraphicsPresentationFrame nextA = makeRangeFrame(2U, "a", 4096, 3840);
 
     QVERIFY(scheduler.submitWorker(makeRangeFrame(3U, "b", 4096, 2560),
         PresentationScheduler::Mode::Configured).submission.admitted());
     QCOMPARE(scheduler.stats().pendingBytes, 40U * kMiB);
 
-    const auto rejected = scheduler.submitWorker(std::move(reused),
+    const auto rejected = scheduler.submitWorker(std::move(nextA),
         PresentationScheduler::Mode::Configured);
     QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::RejectedCapacity);
     QCOMPARE(scheduler.stats().pendingBytes, 40U * kMiB);
@@ -2470,12 +2466,14 @@ void PresentationSchedulerTests::rejectedVectorFramesDoNotRetainOwners()
 }
 
 
-void PresentationSchedulerTests::currentImageWeakDoesNotExtendLifetime()
+void PresentationSchedulerTests::countedAllocationRetainsOwnerUntilReleased()
 {
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
     QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128, 128)));
 
+    // 1. Pending -> in-flight -> current retains the borrowed owner across
+    //    destruction of all external handles until releaseCurrent() runs.
     std::weak_ptr<const std::uint8_t> weak;
     {
         auto storage = makeStorage();
@@ -2484,15 +2482,42 @@ void PresentationSchedulerTests::currentImageWeakDoesNotExtendLifetime()
             sizedFrame(1U, {}, 60U * kMiB, std::move(storage)),
             PresentationScheduler::Mode::Configured).submission.admitted());
     }
+    QVERIFY(!weak.expired());
     auto item = scheduler.take(PresentationScheduler::WakeClass::Latest);
     QVERIFY(item.has_value());
     scheduler.markApplied(*item);
     QCOMPARE(scheduler.stats().retainedBytes, 60U * kMiB);
 
-    // The ledger's current entry must not keep the applied image allocation
-    // alive after the GUI frame is released.
     item.reset();
+    QVERIFY(!weak.expired());
+    scheduler.releaseCurrent();
     QVERIFY(weak.expired());
+    QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
+
+    // 2. Previous current is released when markApplied transitions to a newer frame.
+    std::weak_ptr<const std::uint8_t> weakOld;
+    {
+        auto oldStorage = makeStorage();
+        weakOld = oldStorage;
+        QVERIFY(scheduler.submitWorker(
+            sizedFrame(2U, {}, 60U * kMiB, std::move(oldStorage)),
+            PresentationScheduler::Mode::Configured).submission.admitted());
+    }
+    auto first = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(first.has_value());
+    scheduler.markApplied(*first);
+    first.reset();
+    QVERIFY(!weakOld.expired());
+
+    QVERIFY(scheduler.submitWorker(
+        sizedFrame(3U, {}, 10U * kMiB),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    auto second = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(second.has_value());
+    scheduler.markApplied(*second);
+    second.reset();
+    QVERIFY(weakOld.expired());
+    QCOMPARE(scheduler.stats().retainedBytes, 10U * kMiB);
     scheduler.releaseCurrent();
     QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
 }

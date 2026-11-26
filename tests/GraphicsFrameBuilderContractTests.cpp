@@ -37,7 +37,9 @@ public:
     class TrackedAllocation final : public GraphicsAllocation
     {
     public:
-        static GraphicsAllocation* create(std::atomic<std::size_t>* liveCount, const std::size_t bytes,
+        static GraphicsAllocation* create(std::atomic<std::size_t>* liveCount,
+                                          std::atomic<GraphicsAllocationState>* lastDestroyedState,
+                                          const std::size_t bytes,
                                           const std::size_t alignment) noexcept
         {
             const std::size_t effectiveAlign = alignment < alignof(TrackedAllocation) ? alignof(TrackedAllocation) : alignment;
@@ -46,36 +48,42 @@ public:
             if (!raw) return nullptr;
             auto* data = static_cast<std::byte*>(raw) + header;
             liveCount->fetch_add(1, std::memory_order_relaxed);
-            return ::new (raw) TrackedAllocation(liveCount, data, bytes, effectiveAlign);
+            return ::new (raw) TrackedAllocation(liveCount, lastDestroyedState, data, bytes, effectiveAlign);
         }
 
     private:
-        TrackedAllocation(std::atomic<std::size_t>* liveCount, std::byte* data, const std::size_t bytes,
+        TrackedAllocation(std::atomic<std::size_t>* liveCount,
+                          std::atomic<GraphicsAllocationState>* lastDestroyedState,
+                          std::byte* data, const std::size_t bytes,
                           const std::size_t alignment) noexcept
             : GraphicsAllocation(data, bytes, GraphicsAllocationOrigin::Managed, 1U, GraphicsAllocationState::Writable)
             , m_liveCount(liveCount)
+            , m_lastDestroyedState(lastDestroyedState)
             , m_alignment(alignment)
         {
         }
         void destroy() noexcept override
         {
+            m_lastDestroyedState->store(state(), std::memory_order_relaxed);
             m_liveCount->fetch_sub(1, std::memory_order_relaxed);
             const std::size_t alignment = m_alignment;
             this->~TrackedAllocation();
             ::operator delete(static_cast<void*>(this), std::align_val_t(alignment));
         }
         std::atomic<std::size_t>* m_liveCount;
+        std::atomic<GraphicsAllocationState>* m_lastDestroyedState;
         std::size_t m_alignment;
     };
 
     GraphicsResult<GraphicsAllocationRef> allocate(const std::size_t bytes, const std::size_t alignment) noexcept override
     {
-        auto* allocation = TrackedAllocation::create(&live, bytes, alignment);
+        auto* allocation = TrackedAllocation::create(&live, &lastDestroyedState, bytes, alignment);
         if (!allocation) return GraphicsFrameError::Allocation;
         return GraphicsAllocationRef::adoptNew(allocation);
     }
 
     std::atomic<std::size_t> live{0};
+    std::atomic<GraphicsAllocationState> lastDestroyedState{GraphicsAllocationState::Writable};
 };
 
 void reserveAndSeal()
@@ -432,6 +440,88 @@ void publishedFrameOutlivesBuilder()
     assert(kept.images()[0].payload.pixels[3] == 55U);
 }
 
+void publishMarksCrossBuilderSealedSpanPublished()
+{
+    auto allocator = std::make_shared<TrackingAllocator>();
+    GraphicsFrameContext context(allocator);
+    GraphicsFrame published;
+    {
+        GraphicsFrameBuilder publisher;
+        {
+            GraphicsFrameBuilder writerA(context);
+            auto imgRegion = writerA.reserve<std::uint8_t>(4).value();
+            std::fill(imgRegion.begin(), imgRegion.end(), 11U);
+            GraphicsImage image;
+            image.pixels = writerA.seal(std::move(imgRegion));
+            image.width = 2;
+            image.height = 2;
+            image.stride = 2;
+            image.bitsPerPixel = 8;
+            image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+
+            auto pcRegion = writerA.reserve<float>(3).value();
+            pcRegion[0] = 1.0F;
+            pcRegion[1] = 2.0F;
+            pcRegion[2] = 3.0F;
+            PointCloudData cloud;
+            cloud.xyz = writerA.seal(std::move(pcRegion));
+
+            assert(image.pixels.allocation()->state() == GraphicsAllocationState::Writable);
+            assert(cloud.xyz.allocation()->state() == GraphicsAllocationState::Writable);
+            publisher.addImage("img", std::move(image))
+                     .addPointCloud("pc", std::move(cloud));
+        }
+        assert(allocator->live.load() == 2U);
+        published = std::move(publisher).publish().value();
+    }
+    assert(allocator->live.load() == 2U);
+    assert(published.images()[0].payload.pixels.allocation()->state() == GraphicsAllocationState::Published);
+    assert(published.pointClouds()[0].payload.xyz.allocation()->state() == GraphicsAllocationState::Published);
+    published = {};
+    assert(allocator->live.load() == 0U);
+    assert(allocator->lastDestroyedState.load() == GraphicsAllocationState::Published);
+}
+
+void publishMarksSharedAllocationOnceAndStaysConsistent()
+{
+    auto allocator = std::make_shared<TrackingAllocator>();
+    GraphicsFrameContext context(allocator);
+    GraphicsFrameBuilder builder(context);
+    auto block = builder.reserve<std::uint8_t>(32, 16).value();
+    auto sealed = builder.seal(std::move(block));
+    auto first = GraphicsFrameBuilder::slice<float>(sealed, 0U, 4U).value();
+    auto second = GraphicsFrameBuilder::slice<float>(sealed, 16U, 4U).value();
+    RangeFrame range;
+    range.width = 2;
+    range.height = 2;
+    range.zValues = first;
+    range.xValues = second;
+    range.yValues = second;
+    builder.addRange("r", range);
+    const GraphicsFrame frame = std::move(builder).publish().value();
+    assert(frame.isValid());
+    assert(allocator->live.load() == 1U);
+    assert(frame.ranges()[0].payload.zValues.allocation()->state() == GraphicsAllocationState::Published);
+    assert(frame.ranges()[0].payload.xValues.allocation() == frame.ranges()[0].payload.zValues.allocation());
+    const auto report = GraphicsFrameAccounting::measure(frame);
+    assert(report.valid && report.allocations == 1U && report.backingBytes == 32U);
+}
+
+void abandonedReservedAllocationStaysWritableAndFrees()
+{
+    auto allocator = std::make_shared<TrackingAllocator>();
+    GraphicsFrameContext context(allocator);
+    {
+        GraphicsFrameBuilder builder(context);
+        auto region = builder.reserve<float>(8).value();
+        auto span = builder.seal(std::move(region));
+        assert(allocator->live.load() == 1U);
+        assert(span.allocation()->state() == GraphicsAllocationState::Writable);
+    }
+    assert(allocator->live.load() == 0U);
+    assert(allocator->lastDestroyedState.load() == GraphicsAllocationState::Writable);
+}
+
 } // namespace
 
 int main()
@@ -452,5 +542,8 @@ int main()
     abortedBuilderFreesEverything();
     accountingCountsSharedAllocationOnce();
     publishedFrameOutlivesBuilder();
+    publishMarksCrossBuilderSealedSpanPublished();
+    publishMarksSharedAllocationOnceAndStaysConsistent();
+    abandonedReservedAllocationStaysWritableAndFrees();
     return 0;
 }

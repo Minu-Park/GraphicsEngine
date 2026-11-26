@@ -2422,6 +2422,7 @@ private slots:
     void latestOnlyWorkerStressAccountsEveryInput();
     void latestOnlyPresentsWaitingSourcesInArrivalOrder();
     void presentationStatsAccountForEveryOutcome();
+    void paintedFramesCountOncePerPresentedRevision();
     void guiOrderedSubmissionKeepsFifoOrder();
     void workerSettersUseBoundedIngress();
     void orderedWorkerBlocksAtConfiguredCapacity();
@@ -3700,6 +3701,132 @@ void GraphicsEngineFrameRoutingTests::latestOnlyPresentsWaitingSourcesInArrivalO
         QCOMPARE(fastAppliedWhenSlowPresented, 0);
         QVERIFY(accountsEveryInput(engine.presentationStats()));
     }
+}
+
+// Observation-only paint counters: sum over views of paints that drew content newly installed in
+// that view (each Grid view counts on its own), repaints of a view's unchanged revision only
+// raise paintCalls, and each source keeps its own applied count.
+void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision()
+{
+    GraphicsEngine engine;
+    QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    engine.resetPresentationStats();
+
+    const auto presentedFor = [&](const std::string& id) {
+        for (const auto& source : engine.presentationStats().perSource)
+            if (source.sourceId == id) return source.presented;
+        return std::uint64_t(0);
+    };
+    const char* const sequence[] = {"a", "b", "a", "a"};
+    std::uint64_t expectedA = 0;
+    std::uint64_t expectedB = 0;
+    for (const char* id : sequence)
+    {
+        const bool isA = std::string(id) == "a";
+        (isA ? expectedA : expectedB)++;
+        const auto before = engine.presentationStats();
+        QVERIFY(engine.submitPresentation(sourceFrame(id), GraphicsPresentationPolicy::Strict));
+        QTRY_COMPARE(presentedFor("a"), expectedA);
+        QTRY_COMPARE(presentedFor("b"), expectedB);
+        if (isA)
+        {
+            QTRY_VERIFY(engine.presentationStats().painted > before.painted);
+        }
+    }
+    GraphicsPresentationStats stats = engine.presentationStats();
+    QCOMPARE(stats.presented, std::uint64_t(4));
+    QVERIFY(stats.painted >= 1U);
+    QVERIFY(stats.painted <= stats.presented);
+    QVERIFY(stats.paintCalls >= stats.painted);
+
+    // Repainting an unchanged revision is a paint call, not a new painted frame.
+    QTRY_VERIFY(engine.presentationStats().queueDepth == 0U);
+    const std::uint64_t painted = engine.presentationStats().painted;
+    const std::uint64_t calls = engine.presentationStats().paintCalls;
+    QGraphicsView* activeEngineView = nullptr;
+    for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
+    {
+        if (candidate->isVisible())
+        {
+            activeEngineView = candidate;
+            break;
+        }
+    }
+    QVERIFY(activeEngineView != nullptr);
+    for (int i = 0; i < 3; ++i)
+    {
+        activeEngineView->viewport()->repaint();
+        QCoreApplication::processEvents();
+    }
+    QCOMPARE(engine.presentationStats().painted, painted);
+    QVERIFY(engine.presentationStats().paintCalls > calls);
+
+    engine.resetPresentationStats();
+    QCOMPARE(engine.presentationStats().painted, std::uint64_t(0));
+    QCOMPARE(engine.presentationStats().paintCalls, std::uint64_t(0));
+
+    // A paint before converted content is installed does not increment painted; the first paint
+    // after setImage() installs the new content does, and a same-revision repaint only raises paintCalls.
+    auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+    ImageViewWidget widget;
+    widget.setPaintCounters(counters);
+    widget.resize(160, 120);
+    widget.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&widget));
+    counters->resetCounts();
+
+    QGraphicsView* view = widget.findChild<QGraphicsView*>();
+    QVERIFY(view != nullptr);
+    const std::uint64_t preInstallCalls = counters->paintCalls();
+    view->viewport()->repaint();
+    QCoreApplication::processEvents();
+    QVERIFY(counters->paintCalls() > preInstallCalls);
+    QCOMPARE(counters->paintedFrames(), std::uint64_t(0));
+
+    QImage installed(32, 32, QImage::Format_Grayscale8);
+    installed.fill(128);
+    widget.setImage(installed);
+    QCOMPARE(counters->paintedFrames(), std::uint64_t(0));
+    view->viewport()->repaint();
+    QCoreApplication::processEvents();
+    QCOMPARE(counters->paintedFrames(), std::uint64_t(1));
+
+    const std::uint64_t postInstallCalls = counters->paintCalls();
+    view->viewport()->repaint();
+    QCoreApplication::processEvents();
+    QVERIFY(counters->paintCalls() > postInstallCalls);
+    QCOMPARE(counters->paintedFrames(), std::uint64_t(1));
+
+    // Grid: two views sharing one counters object each track their own revision, so installing
+    // content in both before painting both counts two painted frames.
+    auto gridCounters = std::make_shared<graphics::PresentationPaintCounters>();
+    ImageViewWidget viewA;
+    ImageViewWidget viewB;
+    viewA.setPaintCounters(gridCounters);
+    viewB.setPaintCounters(gridCounters);
+    viewA.resize(160, 120);
+    viewB.resize(160, 120);
+    viewA.show();
+    viewB.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&viewA));
+    QVERIFY(QTest::qWaitForWindowExposed(&viewB));
+    gridCounters->resetCounts();
+
+    viewA.setImage(installed);
+    viewB.setImage(installed);
+    QCOMPARE(gridCounters->paintedFrames(), std::uint64_t(0));
+    QGraphicsView* graphicsViewA = viewA.findChild<QGraphicsView*>();
+    QGraphicsView* graphicsViewB = viewB.findChild<QGraphicsView*>();
+    QVERIFY(graphicsViewA != nullptr);
+    QVERIFY(graphicsViewB != nullptr);
+    graphicsViewA->viewport()->repaint();
+    graphicsViewB->viewport()->repaint();
+    QCoreApplication::processEvents();
+    QCOMPARE(gridCounters->paintedFrames(), std::uint64_t(2));
+    QVERIFY(gridCounters->paintCalls() >= std::uint64_t(2));
 }
 
 // GE-38: frames dropped by source re-registration and clear are counted as
