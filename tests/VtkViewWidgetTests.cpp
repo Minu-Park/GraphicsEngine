@@ -19,6 +19,7 @@
 #include "graphics/vtk/ScreenProjectedInteractorStyle.h"
 #include "graphics/vtk/surface/SurfaceRenderPath.h"
 #include "graphics/vtk/VtkViewWidget.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImage.h"
 
 #include "engine/range/RangeFrameGeometryBuilder.h"
@@ -30,15 +31,28 @@
 
 namespace
 {
+template <typename T>
+GraphicsSpan<T> makeSpan(std::vector<T> values)
+{
+    GraphicsFrameBuilder builder;
+    return builder.adopt(std::move(values)).value();
+}
+
+template <typename T>
+std::vector<T> toVector(const GraphicsSpan<T>& span)
+{
+    return std::vector<T>(span.begin(), span.end());
+}
+
 PointCloudData makePointCloud()
 {
     PointCloudData cloud;
-    cloud.xyz = {
+    cloud.xyz = makeSpan<float>({
         -1.0F, -1.0F, 0.0F,
         1.0F, -1.0F, 0.0F,
         1.0F, 1.0F, 0.0F,
         -1.0F, 1.0F, 0.0F
-    };
+    });
     return cloud;
 }
 
@@ -57,17 +71,18 @@ RangeFrame makeWaveFrame(const int frameIndex, const int invalidRow = -1,
     frame.height = height;
     frame.xScale = 0.01;
     frame.yScale = 0.01;
-    frame.zValues.resize(static_cast<std::size_t>(width) * height);
+    std::vector<float> zValues(static_cast<std::size_t>(width) * height);
     for (int y = 0; y < height; ++y)
     {
         for (int x = 0; x < width; ++x)
         {
             const std::size_t index = static_cast<std::size_t>(y) * width + x;
-            frame.zValues[index] = y == invalidRow
+            zValues[index] = y == invalidRow
                 ? std::numeric_limits<float>::quiet_NaN()
                 : static_cast<float>(3.0 * std::sin(x * 0.2 + frameIndex * 0.7));
         }
     }
+    frame.zValues = makeSpan(std::move(zValues));
     return frame;
 }
 
@@ -172,22 +187,22 @@ private slots:
     {
         VtkViewWidget widget;
         PointCloudData cloud = makePointCloud();
-        const auto originalCloud = cloud.xyz;
+        const auto originalCloud = toVector(cloud.xyz);
         widget.setPointCloud(cloud);
-        QCOMPARE(cloud.xyz, originalCloud);
-        cloud.xyz.front() = 99.0F;
+        QCOMPARE(toVector(cloud.xyz), originalCloud);
+        cloud.xyz = makeSpan<float>({99.0F, -1.0F, 0.0F, 1.0F, -1.0F, 0.0F, 1.0F, 1.0F, 0.0F, -1.0F, 1.0F, 0.0F});
         double point[3]{};
         widget.m_pointCloudPath.polyData()->GetPoint(0, point);
         QCOMPARE(point[0], -1.0);
 
         SurfaceMeshData mesh;
-        mesh.xyz = {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F};
-        mesh.triangles = {0U, 1U, 2U};
-        const auto originalMesh = mesh.xyz;
+        mesh.xyz = makeSpan<float>({0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F});
+        mesh.triangles = makeSpan<std::uint32_t>({0U, 1U, 2U});
+        const auto originalMesh = toVector(mesh.xyz);
         widget.setSurfaceMesh(mesh);
-        QCOMPARE(mesh.xyz, originalMesh);
-        QCOMPARE(mesh.triangles, (std::vector<std::uint32_t>{0U, 1U, 2U}));
-        mesh.xyz.front() = 99.0F;
+        QCOMPARE(toVector(mesh.xyz), originalMesh);
+        QCOMPARE(toVector(mesh.triangles), (std::vector<std::uint32_t>{0U, 1U, 2U}));
+        mesh.xyz = makeSpan<float>({99.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F});
         widget.m_surfacePath.polyData()->GetPoint(0, point);
         QCOMPARE(point[0], 0.0);
     }
@@ -246,9 +261,12 @@ private slots:
     void scalarImagePickReportsPixelAndExactValue()
     {
         VtkViewWidget widget;
+        GraphicsFrameBuilder builder;
         auto values = std::make_shared<std::vector<std::uint32_t>>(std::initializer_list<std::uint32_t>{4294967295U,4294967294U,1U,0U});
-        GraphicsImage image; image.storage = {values,reinterpret_cast<const std::uint8_t*>(values->data())};
-        image.width = image.height = 2; image.stride = 8; image.size = 16;
+        GraphicsImage image;
+        image.pixels = builder.borrow<std::uint8_t>(
+            values, reinterpret_cast<const std::uint8_t*>(values->data()), 16U, GraphicsBorrow::Immutable).value();
+        image.width = image.height = 2; image.stride = 8;
         image.pixelFormat = GraphicsImagePixelFormat::Mono32;
         widget.setScalarImage(image);
         double xyz[3]; widget.currentPolyData()->GetPoint(0,xyz);
@@ -459,7 +477,7 @@ private slots:
         RangeFrame frame;
         frame.width = 2;
         frame.height = 2;
-        frame.zValues = {0.0F, 0.0F, 0.0F, 0.25F};
+        frame.zValues = makeSpan<float>({0.0F, 0.0F, 0.0F, 0.25F});
         widget.setScreenProjection({0.0, true});
         widget.setRangeFrame(frame);
 
@@ -541,14 +559,16 @@ private slots:
         // Two depth planes make a vertical drag observable: the near face moves
         // most, which is the content a user perceives as grabbed.
         PointCloudData cloud;
+        std::vector<float> xyz;
         for (const float z : {0.6F, -0.6F})
         {
             for (const float x : {-0.5F, 0.5F})
             {
                 for (const float y : {-0.5F, 0.5F})
-                    cloud.xyz.insert(cloud.xyz.end(), {x, y, z});
+                    xyz.insert(xyz.end(), {x, y, z});
             }
         }
+        cloud.xyz = makeSpan(std::move(xyz));
         const PointCloudData cloudCopy = cloud;
         widget.setPointCloud(std::move(cloud));
 
@@ -677,12 +697,14 @@ private slots:
         widget.m_renderWindow->SetSize(width, height);
         widget.setScreenProjection({0.0, reflected});
         PointCloudData cloud;
+        std::vector<float> xyz;
         for (int index = 0; index < 64; ++index)
         {
             const double angle = index * 2.0 * 3.14159265358979323846 / 64.0;
-            cloud.xyz.insert(cloud.xyz.end(), {float(0.5 * std::cos(angle)),
-                                               float(0.5 * std::sin(angle)), 0.0F});
+            xyz.insert(xyz.end(), {float(0.5 * std::cos(angle)),
+                                   float(0.5 * std::sin(angle)), 0.0F});
         }
+        cloud.xyz = makeSpan(std::move(xyz));
         const PointCloudData cloudCopy = cloud;
         widget.setPointCloud(std::move(cloud));
 
@@ -879,7 +901,7 @@ private slots:
         frame.height = 2;
         frame.xScale = 1.0;
         frame.yScale = 1.0;
-        frame.zValues = {0.0F, 0.0F, 0.0F, 0.0F};
+        frame.zValues = makeSpan<float>({0.0F, 0.0F, 0.0F, 0.0F});
         widget.setRangeFrame(frame);
         widget.setScreenProjection({rotation, reflected});
         // These widgets never render, so drive the render-start hook that rebuilds
@@ -985,7 +1007,7 @@ private slots:
         frame.height = 2;
         frame.xScale = 1.0;
         frame.yScale = 1.0;
-        frame.zValues = {0.0F, 0.0F, 0.0F, 0.0F};
+        frame.zValues = makeSpan<float>({0.0F, 0.0F, 0.0F, 0.0F});
         widget.setRangeFrame(frame);
         widget.setScreenProjection({30.0, false});
         widget.m_renderWindow->InvokeEvent(vtkCommand::StartEvent);
@@ -1039,7 +1061,7 @@ private slots:
         frame.height = 2;
         frame.xScale = 1.0;
         frame.yScale = 1.0;
-        frame.zValues = {0.0F, 0.0F, 0.0F, 0.0F};
+        frame.zValues = makeSpan<float>({0.0F, 0.0F, 0.0F, 0.0F});
         widget.setRangeFrame(frame);
         widget.setScreenProjection({30.0, false});
 
@@ -1204,11 +1226,13 @@ private slots:
         double before[2]{};
         camera->GetClippingRange(before);
 
-        PointCloudData moved = makePointCloud();
-        for (std::size_t index = 2; index < moved.xyz.size(); index += 3)
+        PointCloudData moved;
+        std::vector<float> movedXyz = toVector(makePointCloud().xyz);
+        for (std::size_t index = 2; index < movedXyz.size(); index += 3)
         {
-            moved.xyz[index] = -500.0F; // far behind the first fit's far plane
+            movedXyz[index] = -500.0F; // far behind the first fit's far plane
         }
+        moved.xyz = makeSpan(std::move(movedXyz));
         widget.setPointCloud(std::move(moved));
         QVERIFY(widget.m_clippingRefitPending);
         // The refit runs at render start; the hidden test widget does not render.
@@ -1233,11 +1257,13 @@ private slots:
         const auto makeLine = [](const int frameIndex)
         {
             PointCloudData cloud;
+            std::vector<float> xyz;
             for (int index = -32; index < 64; ++index)
             {
-                cloud.xyz.insert(cloud.xyz.end(),
-                                 {static_cast<float>(index + frameIndex * 0.6), 0.0F, 0.0F});
+                xyz.insert(xyz.end(),
+                           {static_cast<float>(index + frameIndex * 0.6), 0.0F, 0.0F});
             }
+            cloud.xyz = makeSpan(std::move(xyz));
             return cloud;
         };
 

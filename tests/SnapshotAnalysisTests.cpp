@@ -1,4 +1,5 @@
 #include "engine/GraphicsEngine.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/analysis/MeasurementSnapshot.h"
 
@@ -15,21 +16,21 @@ std::shared_ptr<const GraphicsFrame> imageRoot()
     QImage pixels(4, 2, QImage::Format_Grayscale8);
     for (int y = 0; y < 2; ++y)
         for (int x = 0; x < 4; ++x) pixels.scanLine(y)[x] = static_cast<uchar>(10 * (y * 4 + x + 1));
-    GraphicsFrame frame;
-    frame.addImage("image", graphicsImageFromQImage(pixels));
-    return std::make_shared<const GraphicsFrame>(std::move(frame));
+    GraphicsFrameBuilder builder;
+    builder.addImage("image", graphicsImageFromQImage(pixels));
+    return std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
 }
 
 std::shared_ptr<const GraphicsFrame> rangeRoot()
 {
+    GraphicsFrameBuilder builder;
     RangeFrame range;
     range.width = 4;
     range.height = 2;
-    range.zValues = {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F, 7.0F, 8.0F};
-    range.validMask = {1, 1, 1, 1, 1, 1, 0, 1};
-    GraphicsFrame frame;
-    frame.addRange("range", std::move(range), "Range");
-    return std::make_shared<const GraphicsFrame>(std::move(frame));
+    range.zValues = builder.adopt(std::vector<float>{1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F, 7.0F, 8.0F}).value();
+    range.validMask = builder.adopt(std::vector<std::uint8_t>{1, 1, 1, 1, 1, 1, 0, 1}).value();
+    builder.addRange("range", std::move(range), "Range");
+    return std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
 }
 
 MeasurementSnapshot imageSnapshot()

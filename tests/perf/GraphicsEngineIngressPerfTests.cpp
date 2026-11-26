@@ -2,6 +2,7 @@
  * @brief Private continuous native ingress measurement; no product policy changes.
  */
 #include "engine/GraphicsEngine.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QElapsedTimer>
@@ -41,13 +42,20 @@ QJsonObject distribution(std::vector<double> values)
 /** @brief Owns and touches every declared byte before measurement. */
 GraphicsFrame imageFrame(int width, int height)
 {
-    auto bytes = std::make_shared<std::vector<std::uint8_t>>(std::size_t(width) * height, 85);
-    bytes->front() = 17; bytes->back() = 231;
+    const std::size_t count = std::size_t(width) * height;
+    GraphicsFrameBuilder builder;
+    auto region = builder.reserve<std::uint8_t>(count);
+    if (!region) return {};
+    std::memset(region.value().data(), 85, count);
+    region.value().data()[0] = 17;
+    region.value().data()[count - 1] = 231;
     GraphicsImage image;
-    image.storage = {bytes, bytes->data()}; image.width = width; image.height = height;
-    image.stride = width; image.size = bytes->size(); image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-    GraphicsFrame frame; frame.addImage("image", image);
-    return frame;
+    image.pixels = builder.seal(std::move(region).value());
+    image.width = width; image.height = height;
+    image.stride = width; image.bitsPerPixel = 8; image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    builder.addImage("image", std::move(image));
+    auto published = std::move(builder).publish();
+    return published ? std::move(published).value() : GraphicsFrame{};
 }
 
 /** @brief Pumps the native GUI until completion or the measured deadline. */
@@ -110,7 +118,7 @@ int main(int argc, char** argv)
         for (auto* view : engine.findChildren<ImageViewWidget*>()) {
             const auto& raster = view->image();
             if (raster.size() == QSize(65536, 32769)
-                && raster.constBits() == large.images.front().payload.data()) largeRasterValid = true;
+                && raster.constBits() == large.images().front().payload.data()) largeRasterValid = true;
         }
         if (!largeRasterValid) errors.append("Large seed was not retained as an exact native raster");
     }
@@ -177,14 +185,15 @@ int main(int argc, char** argv)
     const auto terminal = stats.presented + stats.skipped + stats.coalesced + stats.staleDiscarded
         + stats.cancelled + stats.rejectedCapacity + stats.oversize + stats.invalidPayload;
     if (stats.input != terminal || stats.queueDepth || stats.pendingBytes) errors.append("Terminal accounting mismatch");
-    const auto largeBytes = mixed ? large.images.front().payload.size : 0;
+    const auto largeBytes = mixed ? large.images().front().payload.pixels.size() : 0;
     const auto allowedPending = mixed ? largeBytes : options.presentation.maxPendingBytes;
     if (stats.peakPendingBytes > allowedPending || stats.maxQueueDepth > 1) errors.append("Exclusive bound exceeded");
     if (!observations.admitted[0] || !observations.appliedCount[0]) errors.append("Normal input made no progress");
     if (mixed && (!observations.admitted[1] || !observations.appliedCount[1])) errors.append("Large input made no progress");
     double recoveryMs = 0;
     if (!present(engine, normal, recoveryMs)
-        || engine.currentFrame().images.front().payload.storage != normal.images.front().payload.storage)
+        || engine.currentFrame().images().front().payload.pixels.allocation()
+               != normal.images().front().payload.pixels.allocation())
         errors.append("Normal source did not recover exactly");
     QJsonArray sources;
     for (int kind = 0; kind < 2; ++kind) sources.append(QJsonObject{
@@ -197,7 +206,7 @@ int main(int argc, char** argv)
             {"qpaPlatform", QGuiApplication::platformName()}, {"openmpThreads", omp_get_max_threads()},
             {"dpr", engine.devicePixelRatioF()}, {"mixed", mixed}, {"seconds", seconds}, {"warmupSeconds", warmup},
             {"ceilingBytes", double(ceiling)}, {"pendingCapBytes", double(options.presentation.maxPendingBytes)},
-            {"normalBytes", double(normal.images.front().payload.size)}, {"largeBytes", double(largeBytes)},
+            {"normalBytes", double(normal.images().front().payload.pixels.size())}, {"largeBytes", double(largeBytes)},
             {"largeNativeRasterAliasesSource", largeRasterValid}, {"unexposedHeartbeatTicks", double(unexposedTicks)}}},
         {"heartbeatInterval", distribution(observations.heartbeat)},
         {"seedNormalPresentMs", seedNormalMs}, {"seedLargePresentMs", seedLargeMs}, {"normalRecoveryPresentMs", recoveryMs},

@@ -1,8 +1,19 @@
 #include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisResultStore.h"
+#include "engine/GraphicsFrameBuilder.h"
 
 #include <QImage>
 #include <QtTest/QtTest>
+
+namespace
+{
+template <typename T>
+GraphicsSpan<T> makeSpan(std::vector<T> values)
+{
+    GraphicsFrameBuilder builder;
+    return builder.adopt(std::move(values)).value();
+}
+}
 
 class AnalysisResultTests final : public QObject
 {
@@ -52,7 +63,7 @@ private slots:
         RangeFrame frame;
         frame.width = 2;
         frame.height = 1;
-        frame.zValues = {1.0F, 2.0F};
+        frame.zValues = makeSpan<float>({1.0F, 2.0F});
         frame.frameId = "frame-17";
         frame.sensorType = "LMI";
 
@@ -71,19 +82,19 @@ private slots:
         QVERIFY(snapshot.rangeFrame);
         QCOMPARE(snapshot.rangeFrame->zValues[0], 1.0F);
 
-        frame.zValues[0] = 99.0F;
+        frame.zValues = makeSpan<float>({99.0F, 2.0F});
         QCOMPARE(snapshot.rangeFrame->zValues[0], 1.0F);
     }
 
     void immutableRangeSnapshotSharesStorageAndOwnsItsLifetime()
     {
-        GraphicsFrame frame;
         RangeFrame range;
         range.width = 2; range.height = 1;
-        range.zValues = {1.0F, 2.0F};
-        frame.addRange("range", std::move(range), "Range");
-        auto root = std::make_shared<const GraphicsFrame>(std::move(frame));
-        const float* const samples = root->ranges.front().payload.zValues.data();
+        range.zValues = makeSpan<float>({1.0F, 2.0F});
+        GraphicsFrameBuilder builder;
+        builder.addRange("range", std::move(range), "Range");
+        auto root = std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
+        const float* const samples = root->ranges().front().payload.zValues.data();
         std::weak_ptr<const GraphicsFrame> weakRoot = root;
         auto snapshot = MeasurementSnapshot::fromGraphicsFrame(
             root, "range", AnalysisSourceKind::RangeFrame, "source", RangeFrameChannel::Range);
@@ -221,7 +232,7 @@ private slots:
         RangeFrame frame;
         frame.width = 3;
         frame.height = 2;
-        frame.zValues.assign(6, 0.0F);
+        frame.zValues = makeSpan<float>(std::vector<float>(6, 0.0F));
         const MeasurementSnapshot snapshot = MeasurementSnapshot::fromRangeFrame(
             QStringLiteral("range"),
             6,
@@ -278,8 +289,8 @@ private slots:
         RangeFrame frame;
         frame.width = 1;
         frame.height = 1;
-        frame.zValues = {1.0F};
-        frame.confidence = {0.5F};
+        frame.zValues = makeSpan<float>({1.0F});
+        frame.confidence = makeSpan<float>({0.5F});
         const MeasurementSnapshot snapshot = MeasurementSnapshot::fromRangeFrame(
             QStringLiteral("range"),
             12,

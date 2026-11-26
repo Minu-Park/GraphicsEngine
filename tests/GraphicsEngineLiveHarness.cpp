@@ -10,6 +10,7 @@
 #include "engine/GraphicsEngine.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsFrame.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImage.h"
 #include "engine/GraphicsMessageBox.h"
 #include "engine/GraphicsPresentation.h"
@@ -116,7 +117,7 @@ constexpr int kLargeRangeHeight = 3000;
  * Builds one 12 MP range frame. The Z wave moves every frame (stable
  * topology); a NaN band moves every 10th frame (topology change).
  */
-RangeFrame makeLargeRangeFrame(const std::uint64_t frameIndex)
+RangeFrame makeLargeRangeFrame(GraphicsFrameBuilder& builder, const std::uint64_t frameIndex)
 {
     RangeFrame frame;
     frame.width = kLargeRangeWidth;
@@ -124,8 +125,10 @@ RangeFrame makeLargeRangeFrame(const std::uint64_t frameIndex)
     frame.xScale = 0.01;
     frame.yScale = 0.01;
     const std::size_t count = static_cast<std::size_t>(kLargeRangeWidth) * kLargeRangeHeight;
-    frame.zValues.resize(count);
-    frame.intensity.resize(count);
+    auto zRegion = builder.reserve<float>(count).value();
+    auto intensityRegion = builder.reserve<float>(count).value();
+    float* const zData = zRegion.data();
+    float* const intensityData = intensityRegion.data();
     const double phase = static_cast<double>(frameIndex) * 0.2;
     const int band = static_cast<int>(((frameIndex / 10U) * 200U) % static_cast<std::uint64_t>(kLargeRangeHeight));
 #pragma omp parallel for schedule(static)
@@ -135,12 +138,14 @@ RangeFrame makeLargeRangeFrame(const std::uint64_t frameIndex)
         for (int x = 0; x < kLargeRangeWidth; ++x)
         {
             const std::size_t index = static_cast<std::size_t>(y) * kLargeRangeWidth + x;
-            frame.zValues[index] = invalidRow
+            zData[index] = invalidRow
                 ? std::numeric_limits<float>::quiet_NaN()
                 : static_cast<float>(3.0 * std::sin(x * 0.004 + phase) + 2.0 * std::cos(y * 0.003));
-            frame.intensity[index] = static_cast<float>((x / 16 + y / 16) % 256);
+            intensityData[index] = static_cast<float>((x / 16 + y / 16) % 256);
         }
     }
+    frame.zValues = builder.seal(std::move(zRegion));
+    frame.intensity = builder.seal(std::move(intensityRegion));
     return frame;
 }
 
@@ -149,17 +154,24 @@ RangeFrame makeLargeRangeFrame(const std::uint64_t frameIndex)
  * Confidence carry a masked stripe of out-of-scale values: a correct view
  * draws it as invalid data and excludes it from automatic color ranges.
  */
-RangeFrame makeRangeFrame(const int sourceIndex, const std::uint64_t frameIndex)
+RangeFrame makeRangeFrame(GraphicsFrameBuilder& builder, const int sourceIndex, const std::uint64_t frameIndex)
 {
     RangeFrame frame;
     frame.width = kRangeWidth;
     frame.height = kRangeHeight;
     const std::size_t count = static_cast<std::size_t>(kRangeWidth) * kRangeHeight;
-    frame.zValues.resize(count);
-    frame.intensity.resize(count);
-    frame.confidence.resize(count);
-    frame.intensityValidMask.assign(count, 1U);
-    frame.confidenceValidMask.assign(count, 1U);
+    auto zRegion = builder.reserve<float>(count).value();
+    auto intensityRegion = builder.reserve<float>(count).value();
+    auto confidenceRegion = builder.reserve<float>(count).value();
+    auto intensityMaskRegion = builder.reserve<std::uint8_t>(count).value();
+    auto confidenceMaskRegion = builder.reserve<std::uint8_t>(count).value();
+    float* const zData = zRegion.data();
+    float* const intensityData = intensityRegion.data();
+    float* const confidenceData = confidenceRegion.data();
+    std::uint8_t* const intensityMaskData = intensityMaskRegion.data();
+    std::uint8_t* const confidenceMaskData = confidenceMaskRegion.data();
+    std::fill(intensityMaskData, intensityMaskData + count, 1U);
+    std::fill(confidenceMaskData, confidenceMaskData + count, 1U);
     const double phase = static_cast<double>(frameIndex) * 0.15 + sourceIndex;
     const int stripe = static_cast<int>((frameIndex * 4U) % static_cast<std::uint64_t>(kRangeWidth));
     for (int y = 0; y < kRangeHeight; ++y)
@@ -167,37 +179,45 @@ RangeFrame makeRangeFrame(const int sourceIndex, const std::uint64_t frameIndex)
         for (int x = 0; x < kRangeWidth; ++x)
         {
             const std::size_t index = static_cast<std::size_t>(y) * kRangeWidth + x;
-            frame.zValues[index] = static_cast<float>(
+            zData[index] = static_cast<float>(
                 10.0 * std::sin(x * 0.05 + phase) + 5.0 * std::cos(y * 0.04));
-            frame.intensity[index] = static_cast<float>(100 + (x + y) % 100);
-            frame.confidence[index] = static_cast<float>(y) / kRangeHeight;
+            intensityData[index] = static_cast<float>(100 + (x + y) % 100);
+            confidenceData[index] = static_cast<float>(y) / kRangeHeight;
             if (std::abs(x - stripe) < 6)
             {
-                frame.intensity[index] = 1.0e6F;
-                frame.intensityValidMask[index] = 0U;
-                frame.confidence[index] = 1.0e6F;
-                frame.confidenceValidMask[index] = 0U;
+                intensityData[index] = 1.0e6F;
+                intensityMaskData[index] = 0U;
+                confidenceData[index] = 1.0e6F;
+                confidenceMaskData[index] = 0U;
             }
         }
     }
+    frame.zValues = builder.seal(std::move(zRegion));
+    frame.intensity = builder.seal(std::move(intensityRegion));
+    frame.confidence = builder.seal(std::move(confidenceRegion));
+    frame.intensityValidMask = builder.seal(std::move(intensityMaskRegion));
+    frame.confidenceValidMask = builder.seal(std::move(confidenceMaskRegion));
     return frame;
 }
 
-PointCloudData makePointCloud(const double zOffset, const std::uint64_t frameIndex)
+PointCloudData makePointCloud(GraphicsFrameBuilder& builder, const double zOffset, const std::uint64_t frameIndex)
 {
     PointCloudData cloud;
-    cloud.xyz.reserve(static_cast<std::size_t>(kCloudSide) * kCloudSide * 3U);
+    const std::size_t count = static_cast<std::size_t>(kCloudSide) * kCloudSide * 3U;
+    auto xyzRegion = builder.reserve<float>(count).value();
+    float* out = xyzRegion.data();
     const double phase = static_cast<double>(frameIndex) * 0.1;
     for (int y = 0; y < kCloudSide; ++y)
     {
         for (int x = 0; x < kCloudSide; ++x)
         {
-            cloud.xyz.push_back(static_cast<float>(x));
-            cloud.xyz.push_back(static_cast<float>(y));
-            cloud.xyz.push_back(static_cast<float>(
-                zOffset + 20.0 * std::sin(x * 0.06 + phase) * std::cos(y * 0.06)));
+            *out++ = static_cast<float>(x);
+            *out++ = static_cast<float>(y);
+            *out++ = static_cast<float>(
+                zOffset + 20.0 * std::sin(x * 0.06 + phase) * std::cos(y * 0.06));
         }
     }
+    cloud.xyz = builder.seal(std::move(xyzRegion));
     return cloud;
 }
 
@@ -206,38 +226,48 @@ PointCloudData makePointCloud(const double zOffset, const std::uint64_t frameInd
  * float32, so points that shake while the camera moves show render jitter,
  * not quantized data. Z is a slow wave so every frame is a new upload.
  */
-PointCloudData makeOffsetOriginCloud(const std::uint64_t frameIndex)
+PointCloudData makeOffsetOriginCloud(GraphicsFrameBuilder& builder, const std::uint64_t frameIndex)
 {
     PointCloudData cloud;
-    cloud.xyz.reserve(static_cast<std::size_t>(kCloudSide) * kCloudSide * 3U);
+    const std::size_t count = static_cast<std::size_t>(kCloudSide) * kCloudSide * 3U;
+    auto xyzRegion = builder.reserve<float>(count).value();
+    float* out = xyzRegion.data();
     const double phase = static_cast<double>(frameIndex) * 0.05;
     for (int y = 0; y < kCloudSide; ++y)
     {
         for (int x = 0; x < kCloudSide; ++x)
         {
-            cloud.xyz.push_back(static_cast<float>(kOffsetOrigin + x * kOffsetCloudPitch));
-            cloud.xyz.push_back(static_cast<float>(kOffsetOrigin + y * kOffsetCloudPitch));
-            cloud.xyz.push_back(static_cast<float>(2.0 * std::sin(x * 0.06 + phase) * std::cos(y * 0.06)));
+            *out++ = static_cast<float>(kOffsetOrigin + x * kOffsetCloudPitch);
+            *out++ = static_cast<float>(kOffsetOrigin + y * kOffsetCloudPitch);
+            *out++ = static_cast<float>(2.0 * std::sin(x * 0.06 + phase) * std::cos(y * 0.06));
         }
     }
+    cloud.xyz = builder.seal(std::move(xyzRegion));
     return cloud;
 }
 
-GraphicsImage makeImage(const GraphicsImagePixelFormat format, const int width, const int height)
+template <typename Writer>
+GraphicsImage buildImage(GraphicsFrameBuilder& builder,
+                         const GraphicsImagePixelFormat format,
+                         const int width,
+                         const int height,
+                         Writer&& writer,
+                         const std::uint8_t declaredMonoBits = 0U)
 {
     const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(format, width));
     const auto size = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
-    auto* const bytes = new std::uint8_t[size];
+    const auto bits = graphicsImagePixelFormatInfo(format).componentBits;
+    const std::size_t align = bits == 32 ? alignof(std::uint32_t) : (bits == 16 ? alignof(std::uint16_t) : 1);
+    auto region = builder.reserve<std::uint8_t>(size, align).value();
+    writer(region.data(), stride);
     GraphicsImage image;
-    image.storage = std::shared_ptr<const std::uint8_t>(
-        bytes,
-        std::default_delete<std::uint8_t[]>());
-    image.size = size;
+    image.pixels = builder.seal(std::move(region));
     image.width = width;
     image.height = height;
     image.stride = stride;
     image.pixelFormat = format;
     image.bitsPerPixel = GraphicsImageValidation::packedBitsPerPixel(format);
+    image.declaredMonoSourceBits = declaredMonoBits;
     return image;
 }
 
@@ -310,22 +340,22 @@ void paintPackedOrWide(
     }
 }
 
-void paintFormat(GraphicsImage& image, const std::uint64_t index)
+void paintFormat(const GraphicsImagePixelFormat format, std::uint8_t* bytes,
+                 const int width, const int height, const int stride, const std::uint64_t index)
 {
-    auto* const bytes = const_cast<std::uint8_t*>(image.data());
-    switch (image.pixelFormat)
+    switch (format)
     {
     case GraphicsImagePixelFormat::Mono8:
-        paintMono(bytes, image.width, image.height, image.stride, index);
+        paintMono(bytes, width, height, stride, index);
         return;
     case GraphicsImagePixelFormat::RGB24:
-        paintRgb(bytes, image.width, image.height, image.stride, index);
+        paintRgb(bytes, width, height, stride, index);
         return;
     case GraphicsImagePixelFormat::BayerRG16:
-        paintBayer(bytes, image.width, image.height, index);
+        paintBayer(bytes, width, height, index);
         return;
     default:
-        paintPackedOrWide(bytes, image.width, image.height, image.stride, index);
+        paintPackedOrWide(bytes, width, height, stride, index);
         return;
     }
 }
@@ -618,14 +648,18 @@ private:
         std::uint64_t index = 0;
         while (!m_stop.load())
         {
-            auto image = makeImage(GraphicsImagePixelFormat::Mono8, 640, 360);
-            paintFormat(image, index);
+            GraphicsFrameBuilder builder;
+            auto image = buildImage(builder, GraphicsImagePixelFormat::Mono8, 640, 360,
+                [index](std::uint8_t* bytes, const int stride) {
+                    paintFormat(GraphicsImagePixelFormat::Mono8, bytes, 640, 360, stride, index);
+                });
+            builder.content().metadata.frameIndex = ++index;
+            builder.content().metadata.frameId = std::to_string(index);
+            builder.addImage("image", std::move(image), "Mono8 measurement");
             GraphicsPresentationFrame presentation;
             presentation.sourceId = "measurement";
-            presentation.frameSequence = ++index;
-            presentation.payload.metadata.frameIndex = index;
-            presentation.payload.metadata.frameId = std::to_string(index);
-            presentation.payload.addImage("image", std::move(image), "Mono8 measurement");
+            presentation.frameSequence = index;
+            presentation.payload = std::move(builder).publish().value();
             m_submitted.fetch_add(1);
             if (!m_engine->submitPresentation(std::move(presentation), GraphicsPresentationPolicy::Strict)) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -641,15 +675,17 @@ private:
             // entries and shrinkage removes them while pages stay retained.
             const int count = 1 + static_cast<int>((index / 20U) % kMaxRangeSources);
             m_rangeSourceCount.store(count);
-            GraphicsPresentationFrame presentation;
-            presentation.frameSequence = index + 1U;
-            presentation.payload.metadata.frameIndex = index + 1U;
+            GraphicsFrameBuilder builder;
+            builder.content().metadata.frameIndex = index + 1U;
             for (int source = 0; source < count; ++source)
             {
                 const std::string id = "range." + std::to_string(source);
-                presentation.payload.addRange(
-                    id, makeRangeFrame(source, index), "Range " + std::to_string(source + 1));
+                builder.addRange(
+                    id, makeRangeFrame(builder, source, index), "Range " + std::to_string(source + 1));
             }
+            GraphicsPresentationFrame presentation;
+            presentation.frameSequence = index + 1U;
+            presentation.payload = std::move(builder).publish().value();
             m_submitted.fetch_add(1);
             if (!m_engine->submitPresentation(
                 std::move(presentation), GraphicsPresentationPolicy::Strict))
@@ -666,10 +702,12 @@ private:
         std::uint64_t index = 0;
         while (!m_stop.load())
         {
+            GraphicsFrameBuilder builder;
+            builder.content().metadata.frameIndex = index + 1U;
+            builder.addRange("range.12mp", makeLargeRangeFrame(builder, index), "Range 12 MP");
             GraphicsPresentationFrame presentation;
             presentation.frameSequence = index + 1U;
-            presentation.payload.metadata.frameIndex = index + 1U;
-            presentation.payload.addRange("range.12mp", makeLargeRangeFrame(index), "Range 12 MP");
+            presentation.payload = std::move(builder).publish().value();
             m_submitted.fetch_add(1);
             if (!m_engine->submitPresentation(std::move(presentation), GraphicsPresentationPolicy::Strict))
             {
@@ -684,11 +722,13 @@ private:
         std::uint64_t index = 0;
         while (!m_stop.load())
         {
+            GraphicsFrameBuilder builder;
+            builder.content().metadata.frameIndex = index + 1U;
+            builder.addPointCloud(
+                "cloud", makePointCloud(builder, zOffset, index), "Point cloud");
             GraphicsPresentationFrame presentation;
             presentation.frameSequence = index + 1U;
-            presentation.payload.metadata.frameIndex = index + 1U;
-            presentation.payload.addPointCloud(
-                "cloud", makePointCloud(zOffset, index), "Point cloud");
+            presentation.payload = std::move(builder).publish().value();
             m_submitted.fetch_add(1);
             if (!m_engine->submitPresentation(
                 std::move(presentation), GraphicsPresentationPolicy::Strict))
@@ -705,11 +745,13 @@ private:
         std::uint64_t index = 0;
         while (!m_stop.load())
         {
+            GraphicsFrameBuilder builder;
+            builder.content().metadata.frameIndex = index + 1U;
+            builder.addPointCloud(
+                "cloud", makeOffsetOriginCloud(builder, index), "Offset-origin point cloud");
             GraphicsPresentationFrame presentation;
             presentation.frameSequence = index + 1U;
-            presentation.payload.metadata.frameIndex = index + 1U;
-            presentation.payload.addPointCloud(
-                "cloud", makeOffsetOriginCloud(index), "Offset-origin point cloud");
+            presentation.payload = std::move(builder).publish().value();
             m_submitted.fetch_add(1);
             if (!m_engine->submitPresentation(
                 std::move(presentation), GraphicsPresentationPolicy::Strict))
@@ -734,12 +776,16 @@ private:
             const auto now = clock::now();
             if (now >= nextSlow)
             {
-                GraphicsImage slow = makeImage(GraphicsImagePixelFormat::Mono8, width, height);
-                paintMono(const_cast<std::uint8_t*>(slow.data()), width, height, slow.stride, slowIndex * 10U);
+                GraphicsFrameBuilder builder;
+                GraphicsImage slow = buildImage(builder, GraphicsImagePixelFormat::Mono8, width, height,
+                    [slowIndex](std::uint8_t* bytes, const int stride) {
+                        paintMono(bytes, width, height, stride, slowIndex * 10U);
+                    });
+                builder.addImage("image", std::move(slow), "Slow");
                 GraphicsPresentationFrame presentation;
                 presentation.sourceId = "slow";
                 presentation.frameSequence = ++slowIndex;
-                presentation.payload.addImage("image", std::move(slow), "Slow");
+                presentation.payload = std::move(builder).publish().value();
                 presentation.onApplied = [this]() { m_slowApplied.fetch_add(1); };
                 m_slowSubmitted.fetch_add(1);
                 m_submitted.fetch_add(1);
@@ -748,12 +794,16 @@ private:
                 nextSlow = now + std::chrono::milliseconds(500);
             }
 
-            GraphicsImage fast = makeImage(GraphicsImagePixelFormat::RGB24, width, height);
-            paintRgb(const_cast<std::uint8_t*>(fast.data()), width, height, fast.stride, fastIndex);
+            GraphicsFrameBuilder builder;
+            GraphicsImage fast = buildImage(builder, GraphicsImagePixelFormat::RGB24, width, height,
+                [fastIndex](std::uint8_t* bytes, const int stride) {
+                    paintRgb(bytes, width, height, stride, fastIndex);
+                });
+            builder.addImage("image", std::move(fast), "Fast");
             GraphicsPresentationFrame presentation;
             presentation.sourceId = "fast";
             presentation.frameSequence = ++fastIndex;
-            presentation.payload.addImage("image", std::move(fast), "Fast");
+            presentation.payload = std::move(builder).publish().value();
             presentation.onApplied = [this]() { m_fastApplied.fetch_add(1); };
             m_submitted.fetch_add(1);
             (void)m_engine->submitPresentation(
@@ -767,17 +817,21 @@ private:
         std::uint64_t index = 0;
         while (!m_stop.load())
         {
-            GraphicsImage image = makeImage(format, kFormatWidth, kFormatHeight);
-            image.declaredMonoSourceBits = m_declaredMonoBits;
-            paintFormat(image, index);
+            GraphicsFrameBuilder builder;
+            GraphicsImage image = buildImage(builder, format, kFormatWidth, kFormatHeight,
+                [format, index](std::uint8_t* bytes, const int stride) {
+                    paintFormat(format, bytes, kFormatWidth, kFormatHeight, stride, index);
+                },
+                m_declaredMonoBits);
 
+            builder.content().metadata.frameIndex = index + 1U;
+            builder.content().metadata.sourceName = "format";
+            builder.addImage(
+                "format", std::move(image), title.toStdString(), "format");
             GraphicsPresentationFrame presentation;
             presentation.frameSequence = index + 1U;
             presentation.sourceId = "format";
-            presentation.payload.metadata.frameIndex = index + 1U;
-            presentation.payload.metadata.sourceName = "format";
-            presentation.payload.addImage(
-                "format", std::move(image), title.toStdString(), "format");
+            presentation.payload = std::move(builder).publish().value();
             m_submitted.fetch_add(1);
             if (!m_engine->submitPresentation(
                 std::move(presentation), GraphicsPresentationPolicy::Strict))
@@ -806,14 +860,16 @@ private:
         auto nextMono = clock::now();
         auto nextBayer = clock::now();
 
-        auto publish = [&](const char* sourceId, GraphicsImage image, const char* title)
+        auto publish = [&](const char* sourceId, GraphicsFrameBuilder& builder,
+                           GraphicsImage image, const char* title)
         {
+            builder.content().metadata.frameIndex = ++sequence;
+            builder.content().metadata.sourceName = sourceId;
+            builder.addImage("image", std::move(image), title);
             GraphicsPresentationFrame presentation;
-            presentation.frameSequence = ++sequence;
+            presentation.frameSequence = sequence;
             presentation.sourceId = sourceId;
-            presentation.payload.metadata.frameIndex = sequence;
-            presentation.payload.metadata.sourceName = sourceId;
-            presentation.payload.addImage("image", std::move(image), title);
+            presentation.payload = std::move(builder).publish().value();
             m_submitted.fetch_add(1);
             return m_engine->submitPresentation(
                 std::move(presentation), GraphicsPresentationPolicy::Strict);
@@ -824,42 +880,50 @@ private:
             const auto now = clock::now();
             if (now >= nextRgb)
             {
-                GraphicsImage rgb = makeImage(GraphicsImagePixelFormat::RGB24, rgbWidth, rgbHeight);
-                paintRgb(const_cast<std::uint8_t*>(rgb.data()), rgb.width, rgb.height, rgb.stride, rgbIndex);
+                GraphicsFrameBuilder builder;
+                GraphicsImage rgb = buildImage(builder, GraphicsImagePixelFormat::RGB24, rgbWidth, rgbHeight,
+                    [rgbIndex](std::uint8_t* bytes, const int stride) {
+                        paintRgb(bytes, rgbWidth, rgbHeight, stride, rgbIndex);
+                    });
                 ++rgbIndex;
                 nextRgb = now + std::chrono::milliseconds(50);
-                if (!publish("rgb", std::move(rgb), "RGB"))
+                if (!publish("rgb", builder, std::move(rgb), "RGB"))
                 {
                     break;
                 }
             }
             if (now >= nextMono)
             {
-                GraphicsImage mono = makeImage(GraphicsImagePixelFormat::Mono8, monoWidth, monoHeight);
-                paintMono(const_cast<std::uint8_t*>(mono.data()), mono.width, mono.height, mono.stride, monoIndex);
+                GraphicsFrameBuilder builder;
+                GraphicsImage mono = buildImage(builder, GraphicsImagePixelFormat::Mono8, monoWidth, monoHeight,
+                    [monoIndex](std::uint8_t* bytes, const int stride) {
+                        paintMono(bytes, monoWidth, monoHeight, stride, monoIndex);
+                    });
                 ++monoIndex;
                 nextMono = now + std::chrono::milliseconds(140);
-                if (!publish("mono", std::move(mono), "Mono"))
+                if (!publish("mono", builder, std::move(mono), "Mono"))
                 {
                     break;
                 }
             }
             if (now >= nextBayer)
             {
-                GraphicsImage bayer = makeImage(GraphicsImagePixelFormat::BayerRG8, bayerWidth, bayerHeight);
-                auto* const samples = const_cast<std::uint8_t*>(bayer.data());
-                const int bar = static_cast<int>((bayerIndex * 8U) % static_cast<std::uint64_t>(bayer.width));
-                for (int y = 0; y < bayer.height; ++y)
-                {
-                    std::uint8_t* const row = samples + static_cast<std::size_t>(y) * static_cast<std::size_t>(bayer.stride);
-                    for (int x = 0; x < bayer.width; ++x)
-                    {
-                        row[x] = std::abs(x - bar) < 20 ? static_cast<std::uint8_t>(230) : static_cast<std::uint8_t>(30);
-                    }
-                }
+                GraphicsFrameBuilder builder;
+                GraphicsImage bayer = buildImage(builder, GraphicsImagePixelFormat::BayerRG8, bayerWidth, bayerHeight,
+                    [bayerIndex](std::uint8_t* bytes, const int stride) {
+                        const int bar = static_cast<int>((bayerIndex * 8U) % static_cast<std::uint64_t>(bayerWidth));
+                        for (int y = 0; y < bayerHeight; ++y)
+                        {
+                            std::uint8_t* const row = bytes + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
+                            for (int x = 0; x < bayerWidth; ++x)
+                            {
+                                row[x] = std::abs(x - bar) < 20 ? static_cast<std::uint8_t>(230) : static_cast<std::uint8_t>(30);
+                            }
+                        }
+                    });
                 ++bayerIndex;
                 nextBayer = now + std::chrono::milliseconds(330);
-                if (!publish("bayer", std::move(bayer), "Bayer"))
+                if (!publish("bayer", builder, std::move(bayer), "Bayer"))
                 {
                     break;
                 }

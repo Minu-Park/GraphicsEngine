@@ -1,4 +1,5 @@
 #include "engine/presentation/PresentationScheduler.h"
+#include "engine/GraphicsFrameBuilder.h"
 
 #include <QElapsedTimer>
 #include <QtTest/QtTest>
@@ -18,14 +19,6 @@ using graphics::presentation::PresentationScheduler;
 
 namespace
 {
-GraphicsPresentationFrame frameFor(const std::uint64_t index, std::string source = {})
-{
-    GraphicsPresentationFrame frame;
-    frame.payload.metadata.frameIndex = index;
-    frame.sourceId = std::move(source);
-    return frame;
-}
-
 constexpr std::uint64_t kMiB = 1024ull * 1024ull;
 
 std::shared_ptr<const std::uint8_t> makeStorage()
@@ -34,20 +27,43 @@ std::shared_ptr<const std::uint8_t> makeStorage()
         new std::uint8_t[1], std::default_delete<std::uint8_t[]>());
 }
 
-void addSizedImage(
-    GraphicsFrame& frame,
-    const char* id,
+GraphicsSpan<std::uint8_t> makeSizedSpan(
     const std::uint64_t declaredBytes,
     std::shared_ptr<const std::uint8_t> storage = {})
 {
+    auto owner = storage ? std::move(storage) : makeStorage();
+    const auto* data = owner.get();
+    const std::size_t size = static_cast<std::size_t>((std::max)(declaredBytes, std::uint64_t(64)));
+    GraphicsFrameBuilder builder;
+    return builder.borrow<std::uint8_t>(std::move(owner), data, size, GraphicsBorrow::Immutable).value();
+}
+
+void addSizedImage(
+    GraphicsFrameBuilder& builder,
+    const char* id,
+    const GraphicsSpan<std::uint8_t>& span)
+{
     GraphicsImage image;
-    image.storage = storage ? std::move(storage) : makeStorage();
-    image.size = static_cast<std::uint64_t>((std::max)(declaredBytes, std::uint64_t(64)));
+    image.pixels = span;
     image.width = 2;
     image.height = 2;
     image.stride = 8;
     image.pixelFormat = GraphicsImagePixelFormat::RGB24;
-    frame.addImage(id, std::move(image), id);
+    builder.addImage(id, std::move(image), id);
+}
+
+GraphicsPresentationFrame sizedFrame(
+    const std::uint64_t index,
+    std::string source,
+    const GraphicsSpan<std::uint8_t>& span)
+{
+    GraphicsFrameBuilder builder;
+    addSizedImage(builder, "image", span);
+    builder.content().metadata.frameIndex = index;
+    GraphicsPresentationFrame frame;
+    frame.payload = std::move(builder).publish().value();
+    frame.sourceId = std::move(source);
+    return frame;
 }
 
 GraphicsPresentationFrame sizedFrame(
@@ -56,11 +72,12 @@ GraphicsPresentationFrame sizedFrame(
     const std::uint64_t declaredBytes = 64,
     std::shared_ptr<const std::uint8_t> storage = {})
 {
-    GraphicsPresentationFrame frame;
-    addSizedImage(frame.payload, "image", declaredBytes, std::move(storage));
-    frame.payload.metadata.frameIndex = index;
-    frame.sourceId = std::move(source);
-    return frame;
+    return sizedFrame(index, std::move(source), makeSizedSpan(declaredBytes, std::move(storage)));
+}
+
+GraphicsPresentationFrame frameFor(const std::uint64_t index, std::string source = {})
+{
+    return sizedFrame(index, std::move(source), 64U);
 }
 
 GraphicsPresentationConfig configFor(
@@ -257,7 +274,7 @@ void PresentationSchedulerTests::parityOrderedWorkerCapacityOne()
 
     const auto firstItem = scheduler.take(PresentationScheduler::WakeClass::Fifo);
     QVERIFY(firstItem.has_value());
-    QCOMPARE(firstItem->frame.payload.metadata.frameIndex, std::uint64_t(1U));
+    QCOMPARE(firstItem->frame.payload.metadata().frameIndex, std::uint64_t(1U));
     QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), 2000);
     second.join();
     QVERIFY(secondAdmitted.load());
@@ -266,7 +283,7 @@ void PresentationSchedulerTests::parityOrderedWorkerCapacityOne()
     scheduler.rearm();
     const auto secondItem = scheduler.take(PresentationScheduler::WakeClass::Fifo);
     QVERIFY(secondItem.has_value());
-    QCOMPARE(secondItem->frame.payload.metadata.frameIndex, std::uint64_t(2U));
+    QCOMPARE(secondItem->frame.payload.metadata().frameIndex, std::uint64_t(2U));
     QCOMPARE(scheduler.stats().input, std::uint64_t(2U));
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
 }
@@ -292,8 +309,8 @@ void PresentationSchedulerTests::parityGuiDrainFifo()
     QVERIFY(!drained.deferred);
     QVERIFY(!drained.strictClaim.has_value());
     QCOMPARE(drained.applyNow.size(), std::size_t(2U));
-    QCOMPARE(drained.applyNow[0].frame.payload.metadata.frameIndex, std::uint64_t(1U));
-    QCOMPARE(drained.applyNow[1].frame.payload.metadata.frameIndex, std::uint64_t(2U));
+    QCOMPARE(drained.applyNow[0].frame.payload.metadata().frameIndex, std::uint64_t(1U));
+    QCOMPARE(drained.applyNow[1].frame.payload.metadata().frameIndex, std::uint64_t(2U));
     QCOMPARE(scheduler.stats().input, std::uint64_t(2U));
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
 }
@@ -314,9 +331,9 @@ void PresentationSchedulerTests::guiSnapshotDrainIsBounded()
         PresentationScheduler::Mode::Configured);
     QVERIFY(drained.submission.admitted());
     QCOMPARE(drained.applyNow.size(), std::size_t(3U));
-    QCOMPARE(drained.applyNow[0].frame.payload.metadata.frameIndex, std::uint64_t(1U));
-    QCOMPARE(drained.applyNow[1].frame.payload.metadata.frameIndex, std::uint64_t(2U));
-    QCOMPARE(drained.applyNow[2].frame.payload.metadata.frameIndex, std::uint64_t(3U));
+    QCOMPARE(drained.applyNow[0].frame.payload.metadata().frameIndex, std::uint64_t(1U));
+    QCOMPARE(drained.applyNow[1].frame.payload.metadata().frameIndex, std::uint64_t(2U));
+    QCOMPARE(drained.applyNow[2].frame.payload.metadata().frameIndex, std::uint64_t(3U));
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
 
     // A frame admitted after the snapshot waits for the next wake.
@@ -327,8 +344,8 @@ void PresentationSchedulerTests::guiSnapshotDrainIsBounded()
         PresentationScheduler::Mode::Configured);
     QVERIFY(next.submission.admitted());
     QCOMPARE(next.applyNow.size(), std::size_t(2U));
-    QCOMPARE(next.applyNow[0].frame.payload.metadata.frameIndex, std::uint64_t(4U));
-    QCOMPARE(next.applyNow[1].frame.payload.metadata.frameIndex, std::uint64_t(5U));
+    QCOMPARE(next.applyNow[0].frame.payload.metadata().frameIndex, std::uint64_t(4U));
+    QCOMPARE(next.applyNow[1].frame.payload.metadata().frameIndex, std::uint64_t(5U));
 }
 
 void PresentationSchedulerTests::guiNeverJumpsQueuedWorkerItems()
@@ -343,8 +360,8 @@ void PresentationSchedulerTests::guiNeverJumpsQueuedWorkerItems()
             PresentationScheduler::Mode::Configured);
         QVERIFY(gui.submission.admitted());
         QCOMPARE(gui.applyNow.size(), std::size_t(2U));
-        QCOMPARE(gui.applyNow[0].frame.payload.metadata.frameIndex, std::uint64_t(1U));
-        QCOMPARE(gui.applyNow[1].frame.payload.metadata.frameIndex, std::uint64_t(2U));
+        QCOMPARE(gui.applyNow[0].frame.payload.metadata().frameIndex, std::uint64_t(1U));
+        QCOMPARE(gui.applyNow[1].frame.payload.metadata().frameIndex, std::uint64_t(2U));
     }
     {
         SchedulerHarness harness;
@@ -358,8 +375,8 @@ void PresentationSchedulerTests::guiNeverJumpsQueuedWorkerItems()
             PresentationScheduler::Mode::Configured);
         QVERIFY(gui.submission.admitted());
         QCOMPARE(gui.applyNow.size(), std::size_t(2U));
-        QCOMPARE(gui.applyNow[0].frame.payload.metadata.frameIndex, std::uint64_t(1U));
-        QCOMPARE(gui.applyNow[1].frame.payload.metadata.frameIndex, std::uint64_t(2U));
+        QCOMPARE(gui.applyNow[0].frame.payload.metadata().frameIndex, std::uint64_t(1U));
+        QCOMPARE(gui.applyNow[1].frame.payload.metadata().frameIndex, std::uint64_t(2U));
     }
 }
 
@@ -389,8 +406,8 @@ void PresentationSchedulerTests::configuredGuiSyncRejectsOnlyAboveCeiling()
         PresentationScheduler::Mode::Configured);
     QCOMPARE(large.submission.status, GraphicsSubmitStatus::Accepted);
     QCOMPARE(large.applyNow.size(), std::size_t(2U));
-    QCOMPARE(large.applyNow[0].frame.payload.metadata.frameIndex, std::uint64_t(1U));
-    QCOMPARE(large.applyNow[1].frame.payload.metadata.frameIndex, std::uint64_t(3U));
+    QCOMPARE(large.applyNow[0].frame.payload.metadata().frameIndex, std::uint64_t(1U));
+    QCOMPARE(large.applyNow[1].frame.payload.metadata().frameIndex, std::uint64_t(3U));
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
     QCOMPARE(scheduler.stats().pendingBytes, std::uint64_t(0U));
     QCOMPARE(scheduler.stats().rejectedCapacity, std::uint64_t(0U));
@@ -408,9 +425,9 @@ void PresentationSchedulerTests::configuredGuiSyncRejectsOnlyAboveCeiling()
     // is still handed back and counted as coalesced.
     QCOMPARE(replaced.submission.status, GraphicsSubmitStatus::Accepted);
     QVERIFY(replaced.replaced.has_value());
-    QCOMPARE(replaced.replaced->frame.payload.metadata.frameIndex, std::uint64_t(4U));
+    QCOMPARE(replaced.replaced->frame.payload.metadata().frameIndex, std::uint64_t(4U));
     QCOMPARE(replaced.applyNow.size(), std::size_t(1U));
-    QCOMPARE(replaced.applyNow[0].frame.payload.metadata.frameIndex, std::uint64_t(5U));
+    QCOMPARE(replaced.applyNow[0].frame.payload.metadata().frameIndex, std::uint64_t(5U));
     QCOMPARE(scheduler.stats().coalesced, std::uint64_t(1U));
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
     QCOMPARE(scheduler.stats().pendingBytes, std::uint64_t(0U));
@@ -429,8 +446,8 @@ void PresentationSchedulerTests::configuredGuiSyncRejectsOnlyAboveCeiling()
         PresentationScheduler::Mode::Configured);
     QCOMPARE(orderedLarge.submission.status, GraphicsSubmitStatus::Accepted);
     QCOMPARE(orderedLarge.applyNow.size(), std::size_t(2U));
-    QCOMPARE(orderedLarge.applyNow[0].frame.payload.metadata.frameIndex, std::uint64_t(6U));
-    QCOMPARE(orderedLarge.applyNow[1].frame.payload.metadata.frameIndex, std::uint64_t(8U));
+    QCOMPARE(orderedLarge.applyNow[0].frame.payload.metadata().frameIndex, std::uint64_t(6U));
+    QCOMPARE(orderedLarge.applyNow[1].frame.payload.metadata().frameIndex, std::uint64_t(8U));
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
 }
 
@@ -462,13 +479,13 @@ void PresentationSchedulerTests::configuredGuiDrainsPastWaitingTicket()
         QVERIFY(ticketWaiting);
         QCOMPARE(gui.submission.status, GraphicsSubmitStatus::Accepted);
         QCOMPARE(gui.applyNow.size(), std::size_t(2U));
-        QCOMPARE(gui.applyNow[0].frame.payload.metadata.frameIndex, std::uint64_t(1U));
-        QCOMPARE(gui.applyNow[1].frame.payload.metadata.frameIndex, std::uint64_t(3U));
+        QCOMPARE(gui.applyNow[0].frame.payload.metadata().frameIndex, std::uint64_t(1U));
+        QCOMPARE(gui.applyNow[1].frame.payload.metadata().frameIndex, std::uint64_t(3U));
         // The waiting worker takes the freed credit after the GUI frame.
         QVERIFY(admitted.load());
         const auto next = scheduler.take(PresentationScheduler::WakeClass::Fifo);
         QVERIFY(next.has_value());
-        QCOMPARE(next->frame.payload.metadata.frameIndex, std::uint64_t(2U));
+        QCOMPARE(next->frame.payload.metadata().frameIndex, std::uint64_t(2U));
         QVERIFY(next->admissionSequence > gui.submission.admissionSequence);
         QCOMPARE(scheduler.stats().rejectedCapacity, std::uint64_t(0U));
     }
@@ -503,10 +520,10 @@ void PresentationSchedulerTests::configuredGuiWaitsBehindStrictFence()
         QVERIFY(!gui.strictClaim.has_value());
         QCOMPARE(depth, std::uint64_t(2U));
         QVERIFY(head.has_value());
-        QCOMPARE(head->frame.payload.metadata.frameIndex, std::uint64_t(1U));
+        QCOMPARE(head->frame.payload.metadata().frameIndex, std::uint64_t(1U));
         const auto slot = scheduler.take(PresentationScheduler::WakeClass::Latest);
         QVERIFY(slot.has_value());
-        QCOMPARE(slot->frame.payload.metadata.frameIndex, std::uint64_t(2U));
+        QCOMPARE(slot->frame.payload.metadata().frameIndex, std::uint64_t(2U));
     }
     {
         SchedulerHarness harness;
@@ -534,7 +551,7 @@ void PresentationSchedulerTests::configuredGuiWaitsBehindStrictFence()
         // The GUI call claims the Strict head and defers its own frame.
         QCOMPARE(gui.submission.status, GraphicsSubmitStatus::Accepted);
         QVERIFY(gui.strictClaim.has_value());
-        QCOMPARE(gui.strictClaim->frame.payload.metadata.frameIndex, std::uint64_t(1U));
+        QCOMPARE(gui.strictClaim->frame.payload.metadata().frameIndex, std::uint64_t(1U));
         QVERIFY(gui.deferred);
         QVERIFY(gui.applyNow.empty());
         QVERIFY(scheduler.isPaused());
@@ -542,7 +559,7 @@ void PresentationSchedulerTests::configuredGuiWaitsBehindStrictFence()
         scheduler.resume();
         const auto deferred = scheduler.take(PresentationScheduler::WakeClass::Fifo);
         QVERIFY(deferred.has_value());
-        QCOMPARE(deferred->frame.payload.metadata.frameIndex, std::uint64_t(2U));
+        QCOMPARE(deferred->frame.payload.metadata().frameIndex, std::uint64_t(2U));
     }
 }
 
@@ -580,7 +597,7 @@ void PresentationSchedulerTests::guiOrderedDefersBehindNonHeadStrict()
             {
                 break;
             }
-            order.push_back(item->frame.payload.metadata.frameIndex);
+            order.push_back(item->frame.payload.metadata().frameIndex);
             if (item->waiter)
             {
                 item->waiter->complete(true);
@@ -694,7 +711,7 @@ void PresentationSchedulerTests::parityGuiRejectPausedFull()
     QCOMPARE(harness.wakes.count(PresentationScheduler::WakeClass::Fifo), std::size_t(1U));
     const auto item = scheduler.take(PresentationScheduler::WakeClass::Fifo);
     QVERIFY(item.has_value());
-    QCOMPARE(item->frame.payload.metadata.frameIndex, std::uint64_t(1U));
+    QCOMPARE(item->frame.payload.metadata().frameIndex, std::uint64_t(1U));
 }
 
 void PresentationSchedulerTests::parityStrictSharesSlot()
@@ -740,7 +757,7 @@ void PresentationSchedulerTests::parityStrictSharesSlot()
     const auto first = scheduler.take(PresentationScheduler::WakeClass::Fifo);
     QVERIFY(first.has_value());
     QVERIFY(first->waiter != nullptr);
-    QCOMPARE(first->frame.payload.metadata.frameIndex, std::uint64_t(1U));
+    QCOMPARE(first->frame.payload.metadata().frameIndex, std::uint64_t(1U));
     first->waiter->complete(true);
     QTRY_VERIFY_WITH_TIMEOUT(strictReturned.load(), 2000);
     strict.join();
@@ -750,7 +767,7 @@ void PresentationSchedulerTests::parityStrictSharesSlot()
     scheduler.rearm();
     const auto second = scheduler.take(PresentationScheduler::WakeClass::Fifo);
     QVERIFY(second.has_value());
-    QCOMPARE(second->frame.payload.metadata.frameIndex, std::uint64_t(2U));
+    QCOMPARE(second->frame.payload.metadata().frameIndex, std::uint64_t(2U));
     QTRY_VERIFY_WITH_TIMEOUT(orderedReturned.load(), 2000);
     ordered.join();
     QVERIFY(orderedAdmitted.load());
@@ -771,7 +788,7 @@ void PresentationSchedulerTests::parityLatestCoalesceKeepsOrder()
         frameFor(3U, "a"), PresentationScheduler::Mode::ExplicitLatest);
     QVERIFY(last.submission.admitted());
     QVERIFY(last.replaced.has_value());
-    QCOMPARE(last.replaced->frame.payload.metadata.frameIndex, std::uint64_t(1U));
+    QCOMPARE(last.replaced->frame.payload.metadata().frameIndex, std::uint64_t(1U));
 
     const auto stats = scheduler.stats();
     QCOMPARE(stats.input, std::uint64_t(3U));
@@ -780,11 +797,11 @@ void PresentationSchedulerTests::parityLatestCoalesceKeepsOrder()
 
     const auto sourceA = scheduler.take(PresentationScheduler::WakeClass::Latest);
     QVERIFY(sourceA.has_value());
-    QCOMPARE(sourceA->frame.payload.metadata.frameIndex, std::uint64_t(3U));
+    QCOMPARE(sourceA->frame.payload.metadata().frameIndex, std::uint64_t(3U));
     scheduler.rearm();
     const auto sourceB = scheduler.take(PresentationScheduler::WakeClass::Latest);
     QVERIFY(sourceB.has_value());
-    QCOMPARE(sourceB->frame.payload.metadata.frameIndex, std::uint64_t(2U));
+    QCOMPARE(sourceB->frame.payload.metadata().frameIndex, std::uint64_t(2U));
     // The coalesced source kept its original pending position and age; the
     // replacement itself is a newer admission with a fresh sequence.
     QVERIFY(sourceA->admittedAt <= sourceB->admittedAt);
@@ -812,7 +829,7 @@ void PresentationSchedulerTests::parityAlternation()
 
     const auto orderedFirst = scheduler.take(PresentationScheduler::WakeClass::Fifo);
     QVERIFY(orderedFirst.has_value());
-    QCOMPARE(orderedFirst->frame.payload.metadata.frameIndex, std::uint64_t(1U));
+    QCOMPARE(orderedFirst->frame.payload.metadata().frameIndex, std::uint64_t(1U));
 
     // Taking the FIFO item moves the preference to Latest. Queue another FIFO
     // frame while paused, then resume with both classes pending.
@@ -824,14 +841,14 @@ void PresentationSchedulerTests::parityAlternation()
 
     const auto latest = scheduler.take(PresentationScheduler::WakeClass::Latest);
     QVERIFY(latest.has_value());
-    QCOMPARE(latest->frame.payload.metadata.frameIndex, std::uint64_t(11U));
+    QCOMPARE(latest->frame.payload.metadata().frameIndex, std::uint64_t(11U));
 
     // Latest is now empty; the remaining FIFO frame must still receive a wake.
     scheduler.rearm();
     QCOMPARE(wakes.count(PresentationScheduler::WakeClass::Fifo), std::size_t(2U));
     const auto orderedSecond = scheduler.take(PresentationScheduler::WakeClass::Fifo);
     QVERIFY(orderedSecond.has_value());
-    QCOMPARE(orderedSecond->frame.payload.metadata.frameIndex, std::uint64_t(2U));
+    QCOMPARE(orderedSecond->frame.payload.metadata().frameIndex, std::uint64_t(2U));
 }
 
 void PresentationSchedulerTests::noCallbackUnderLock()
@@ -1240,17 +1257,22 @@ void PresentationSchedulerTests::latestReplaceUsesDistinctAfter()
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a"}, cancelled);
     QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96, 128)));
-    const auto shared = makeStorage();
-    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 60U * kMiB, shared),
+    const auto shared = makeSizedSpan(60U * kMiB);
+    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", shared),
         PresentationScheduler::Mode::Configured).submission.admitted());
 
-    GraphicsPresentationFrame replacement = sizedFrame(2U, "a", 60U * kMiB, shared);
-    addSizedImage(replacement.payload, "extra", 20U * kMiB);
+    GraphicsPresentationFrame replacement = sizedFrame(2U, "a", shared);
+    {
+        GraphicsFrameBuilder builder;
+        builder.revise(replacement.payload);
+        addSizedImage(builder, "extra", makeSizedSpan(20U * kMiB));
+        replacement.payload = std::move(builder).publish().value();
+    }
     auto result = scheduler.submitWorker(std::move(replacement),
         PresentationScheduler::Mode::Configured);
     QCOMPARE(result.submission.status, GraphicsSubmitStatus::ReplacedPending);
     QVERIFY(result.replaced.has_value());
-    QCOMPARE(result.replaced->frame.payload.metadata.frameIndex, std::uint64_t(1U));
+    QCOMPARE(result.replaced->frame.payload.metadata().frameIndex, std::uint64_t(1U));
     const auto stats = scheduler.stats();
     QCOMPARE(stats.coalesced, std::uint64_t(1U));
     QCOMPARE(stats.pendingBytes, 80U * kMiB);
@@ -1277,7 +1299,7 @@ void PresentationSchedulerTests::latestReplaceGrowthRejectedKeepsOld()
 
     const auto kept = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Latest);
     QVERIFY(kept.has_value());
-    QCOMPARE(kept->frame.payload.metadata.frameIndex, std::uint64_t(1U));
+    QCOMPARE(kept->frame.payload.metadata().frameIndex, std::uint64_t(1U));
 }
 
 void PresentationSchedulerTests::latestReplaceTransientPeakRecorded()
@@ -1310,7 +1332,7 @@ void PresentationSchedulerTests::newcomerNeverEvicts()
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1U));
     const auto kept = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Latest);
     QVERIFY(kept.has_value());
-    QCOMPARE(kept->frame.payload.metadata.frameIndex, std::uint64_t(1U));
+    QCOMPARE(kept->frame.payload.metadata().frameIndex, std::uint64_t(1U));
 }
 
 void PresentationSchedulerTests::admissionMatchesFrameBands()
@@ -1508,10 +1530,10 @@ void PresentationSchedulerTests::sharedStorageCountedOnce()
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b"}, cancelled);
     QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96, 128)));
-    const auto shared = makeStorage();
-    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 60U * kMiB, shared),
+    const auto shared = makeSizedSpan(60U * kMiB);
+    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", shared),
         PresentationScheduler::Mode::Configured).submission.admitted());
-    QVERIFY(scheduler.submitWorker(sizedFrame(2U, "b", 60U * kMiB, shared),
+    QVERIFY(scheduler.submitWorker(sizedFrame(2U, "b", shared),
         PresentationScheduler::Mode::Configured).submission.admitted());
     QCOMPARE(scheduler.stats().pendingBytes, 60U * kMiB);
     QCOMPARE(scheduler.stats().peakPendingBytes, 60U * kMiB);
@@ -1524,8 +1546,8 @@ void PresentationSchedulerTests::sharedStoragePendingAndCurrentNotDoubleSubtract
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b"}, cancelled);
     QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96, 128)));
-    const auto shared = makeStorage();
-    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 60U * kMiB, shared),
+    const auto shared = makeSizedSpan(60U * kMiB);
+    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", shared),
         PresentationScheduler::Mode::Configured).submission.admitted());
     auto current = scheduler.take(PresentationScheduler::WakeClass::Latest);
     QVERIFY(current.has_value());
@@ -1533,8 +1555,13 @@ void PresentationSchedulerTests::sharedStoragePendingAndCurrentNotDoubleSubtract
     QCOMPARE(scheduler.stats().pendingBytes, std::uint64_t(0U));
     QCOMPARE(scheduler.stats().retainedBytes, 60U * kMiB);
 
-    GraphicsPresentationFrame next = sizedFrame(2U, "b", 60U * kMiB, shared);
-    addSizedImage(next.payload, "extra", 20U * kMiB);
+    GraphicsPresentationFrame next = sizedFrame(2U, "b", shared);
+    {
+        GraphicsFrameBuilder builder;
+        builder.revise(next.payload);
+        addSizedImage(builder, "extra", makeSizedSpan(20U * kMiB));
+        next.payload = std::move(builder).publish().value();
+    }
     QVERIFY(scheduler.submitWorker(std::move(next),
         PresentationScheduler::Mode::Configured).submission.admitted());
     QCOMPARE(scheduler.stats().pendingBytes, 20U * kMiB);
@@ -1596,20 +1623,20 @@ void PresentationSchedulerTests::ticketOrderFifoAmongWaiters()
 
     const auto first = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Fifo);
     QVERIFY(first.has_value());
-    QCOMPARE(first->frame.payload.metadata.frameIndex, std::uint64_t(1U));
+    QCOMPARE(first->frame.payload.metadata().frameIndex, std::uint64_t(1U));
     QVERIFY(waitUntil([&]() { return aReturned.load(); }));
     a.join();
     QVERIFY(aAccepted.load());
 
     const auto second = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Fifo);
     QVERIFY(second.has_value());
-    QCOMPARE(second->frame.payload.metadata.frameIndex, std::uint64_t(2U));
+    QCOMPARE(second->frame.payload.metadata().frameIndex, std::uint64_t(2U));
     QVERIFY(waitUntil([&]() { return bReturned.load(); }));
     b.join();
     QVERIFY(bAccepted.load());
     const auto third = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Fifo);
     QVERIFY(third.has_value());
-    QCOMPARE(third->frame.payload.metadata.frameIndex, std::uint64_t(4U));
+    QCOMPARE(third->frame.payload.metadata().frameIndex, std::uint64_t(4U));
     QCOMPARE(scheduler.stats().staleDiscarded, std::uint64_t(1U));
 }
 
@@ -1664,7 +1691,7 @@ void PresentationSchedulerTests::strictTicketOrderNoStarvation()
         auto item = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Fifo);
         if (item)
         {
-            if (item->frame.payload.metadata.frameIndex == 100U)
+            if (item->frame.payload.metadata().frameIndex == 100U)
             {
                 strictTaken = true;
             }
@@ -1870,10 +1897,10 @@ void PresentationSchedulerTests::perSourceMonotonicAfterLatestReplace()
     QVERIFY(!scheduler.take(PresentationScheduler::WakeClass::Latest).has_value());
     const auto fifo = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Fifo);
     QVERIFY(fifo.has_value());
-    QCOMPARE(fifo->frame.payload.metadata.frameIndex, std::uint64_t(2U));
+    QCOMPARE(fifo->frame.payload.metadata().frameIndex, std::uint64_t(2U));
     const auto latest = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Latest);
     QVERIFY(latest.has_value());
-    QCOMPARE(latest->frame.payload.metadata.frameIndex, std::uint64_t(3U));
+    QCOMPARE(latest->frame.payload.metadata().frameIndex, std::uint64_t(3U));
     QVERIFY(latest->admissionSequence > fifo->admissionSequence);
 }
 
@@ -1957,10 +1984,10 @@ void PresentationSchedulerTests::waiterSwitchesToLatestOnPolicyChange()
     QVERIFY(!scheduler.take(PresentationScheduler::WakeClass::Latest).has_value());
     const auto old = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Fifo);
     QVERIFY(old.has_value());
-    QCOMPARE(old->frame.payload.metadata.frameIndex, std::uint64_t(1U));
+    QCOMPARE(old->frame.payload.metadata().frameIndex, std::uint64_t(1U));
     const auto latest = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Latest);
     QVERIFY(latest.has_value());
-    QCOMPARE(latest->frame.payload.metadata.frameIndex, std::uint64_t(2U));
+    QCOMPARE(latest->frame.payload.metadata().frameIndex, std::uint64_t(2U));
     QCOMPARE(latest->admittedAs, GraphicsDisplayQueuePolicy::LatestOnly);
 }
 
@@ -2057,7 +2084,7 @@ void PresentationSchedulerTests::invalidPayloadRejectedNoSlot()
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
     QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128)));
-    const auto rejected = scheduler.submitWorker(frameFor(1U),
+    const auto rejected = scheduler.submitWorker(GraphicsPresentationFrame{},
         PresentationScheduler::Mode::Configured);
     QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::InvalidPayload);
     const auto stats = scheduler.stats();
@@ -2107,7 +2134,7 @@ void PresentationSchedulerTests::latestBurst100NewestWins()
     QCOMPARE(stats.queueDepth, std::uint64_t(1U));
     const auto newest = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Latest);
     QVERIFY(newest.has_value());
-    QCOMPARE(newest->frame.payload.metadata.frameIndex, std::uint64_t(100U));
+    QCOMPARE(newest->frame.payload.metadata().frameIndex, std::uint64_t(100U));
 }
 
 void PresentationSchedulerTests::orderedBurst100AllAdmittedInOrder()
@@ -2146,7 +2173,7 @@ void PresentationSchedulerTests::orderedBurst100AllAdmittedInOrder()
         auto item = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Fifo);
         if (item)
         {
-            applied.push_back(item->frame.payload.metadata.frameIndex);
+            applied.push_back(item->frame.payload.metadata().frameIndex);
         }
         else
         {
@@ -2179,18 +2206,19 @@ void PresentationSchedulerTests::strictLiveLatestCapDecreaseShutdownReclaimsLeas
             leases.fetch_add(1);
             delete[] pointer;
         });
-    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 16U * kMiB, storage),
+    auto shared = makeSizedSpan(16U * kMiB, std::move(storage));
+    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", shared),
         PresentationScheduler::Mode::Configured).submission.admitted());
     std::atomic<bool> strictReturned{false};
     std::thread strict([&]()
     {
-        scheduler.submitWorker(sizedFrame(2U, "b", 16U * kMiB, storage),
+        scheduler.submitWorker(sizedFrame(2U, "b", shared),
             PresentationScheduler::Mode::ExplicitStrict);
         strictReturned.store(true);
     });
     QVERIFY(waitUntil([&]() { return scheduler.stats().input == 2U; }));
     QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 64, 256)));
-    storage.reset();
+    shared = {};
     std::vector<PresentationScheduler::Item> released;
     scheduler.shutdown(released);
     QVERIFY(waitUntil([&]() { return strictReturned.load(); }));
@@ -2312,32 +2340,35 @@ void PresentationSchedulerTests::vectorAddressReuseCountsNewStorage()
     const auto makeRangeFrame = [](const std::uint64_t index, std::string source,
                                    const int width, const int height)
     {
+        GraphicsFrameBuilder builder;
         RangeFrame range;
         range.width = width;
         range.height = height;
-        range.zValues.assign(static_cast<std::size_t>(width) * height, 1.0F);
+        range.zValues = builder.adopt(std::vector<float>(static_cast<std::size_t>(width) * height, 1.0F)).value();
+        builder.addRange("range", std::move(range), "Range");
+        builder.content().metadata.frameIndex = index;
         GraphicsPresentationFrame frame;
-        frame.payload.addRange("range", std::move(range), "Range");
-        frame.payload.metadata.frameIndex = index;
+        frame.payload = std::move(builder).publish().value();
         frame.sourceId = std::move(source);
         return frame;
     };
 
-    // Apply a 60 MiB range frame, then move its vector into a new frame. The
-    // new frame owns the same data address; the ledger must still treat it as
-    // new pending storage instead of the retired current identity.
+    // Apply a 60 MiB range frame, then share its range into a new frame. The
+    // new frame owns the same allocation; the ledger treats it as new pending
+    // storage relative to the active cap.
     QVERIFY(scheduler.submitWorker(makeRangeFrame(1U, "a", 4096, 3840),
         PresentationScheduler::Mode::Configured).submission.admitted());
     auto current = scheduler.take(PresentationScheduler::WakeClass::Latest);
     QVERIFY(current.has_value());
-    QVERIFY(current->frame.payload.ranges.size() == 1U);
+    QVERIFY(current->frame.payload.ranges().size() == 1U);
     scheduler.markApplied(*current);
 
+    GraphicsFrameBuilder reusedBuilder;
+    reusedBuilder.addRange("range", current->frame.payload.ranges().front().payload, "Range");
+    reusedBuilder.content().metadata.frameIndex = 2U;
     GraphicsPresentationFrame reused;
     reused.sourceId = "a";
-    reused.payload.metadata.frameIndex = 2U;
-    reused.payload.addRange("range",
-        std::move(current->frame.payload.ranges.front().payload), "Range");
+    reused.payload = std::move(reusedBuilder).publish().value();
     current.reset();
 
     QVERIFY(scheduler.submitWorker(makeRangeFrame(3U, "b", 4096, 2560),
@@ -2359,15 +2390,20 @@ void PresentationSchedulerTests::latestReplaceSharedCurrentRejected()
     scheduler.setRegisteredSources({"current", "a", "b"}, cancelled);
     QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96, 128)));
 
-    const auto shared = makeStorage();
-    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "current", 60U * kMiB, shared),
+    const auto shared = makeSizedSpan(60U * kMiB);
+    QVERIFY(scheduler.submitWorker(sizedFrame(1U, "current", shared),
         PresentationScheduler::Mode::Configured).submission.admitted());
     auto current = scheduler.take(PresentationScheduler::WakeClass::Latest);
     QVERIFY(current.has_value());
     scheduler.markApplied(*current);
 
-    GraphicsPresentationFrame pendingA = sizedFrame(2U, "a", 60U * kMiB, shared);
-    addSizedImage(pendingA.payload, "extra", 20U * kMiB);
+    GraphicsPresentationFrame pendingA = sizedFrame(2U, "a", shared);
+    {
+        GraphicsFrameBuilder builder;
+        builder.revise(pendingA.payload);
+        addSizedImage(builder, "extra", makeSizedSpan(20U * kMiB));
+        pendingA.payload = std::move(builder).publish().value();
+    }
     QVERIFY(scheduler.submitWorker(std::move(pendingA),
         PresentationScheduler::Mode::Configured).submission.admitted());
     QVERIFY(scheduler.submitWorker(sizedFrame(3U, "b", 40U * kMiB),
@@ -2389,25 +2425,24 @@ void PresentationSchedulerTests::analysisRetainReleaseBalances()
 {
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
-    GraphicsFrame frame;
+    GraphicsFrameBuilder builder;
     RangeFrame range;
     range.width = 1024;
     range.height = 1024;
-    range.zValues.assign(1024U * 1024U, 1.0F);
-    frame.addRange("range", std::move(range), "Range");
+    range.zValues = builder.adopt(std::vector<float>(1024U * 1024U, 1.0F)).value();
+    builder.addRange("range", std::move(range), "Range");
+    const GraphicsFrame frame = std::move(builder).publish().value();
 
     const auto before = scheduler.stats().retainedBytes;
-    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(0U));
     scheduler.retainAnalysis(frame);
     QVERIFY(scheduler.stats().retainedBytes > before);
-    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(1U));
+    const auto retainedOnce = scheduler.stats().retainedBytes;
     scheduler.retainAnalysis(frame);
-    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(1U));
+    QCOMPARE(scheduler.stats().retainedBytes, retainedOnce);
     scheduler.releaseAnalysis(frame);
     QVERIFY(scheduler.stats().retainedBytes > before);
     scheduler.releaseAnalysis(frame);
     QCOMPARE(scheduler.stats().retainedBytes, before);
-    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(0U));
 }
 
 void PresentationSchedulerTests::rejectedVectorFramesDoNotRetainOwners()
@@ -2416,22 +2451,20 @@ void PresentationSchedulerTests::rejectedVectorFramesDoNotRetainOwners()
     auto& scheduler = harness.scheduler;
     QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64, 64)));
 
-    RangeFrame range;
-    range.width = 4096;
-    range.height = 4100;
-    range.zValues.assign(static_cast<std::size_t>(range.width) * range.height, 1.0F);
-    GraphicsPresentationFrame frame;
-    frame.payload.addRange("range", std::move(range), "Range");
-    frame.payload.metadata.frameIndex = 1U;
-
-    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(0U));
-    for (int index = 0; index < 20; ++index)
+    std::weak_ptr<const std::uint8_t> weak;
     {
-        const auto rejected = scheduler.submitWorker(std::move(frame),
-            PresentationScheduler::Mode::Configured);
-        QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::Oversize);
-        QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(0U));
+        auto owner = makeStorage();
+        weak = owner;
+        const GraphicsPresentationFrame frame = sizedFrame(
+            1U, {}, makeSizedSpan(std::uint64_t(4096) * 4100U * sizeof(float), std::move(owner)));
+        for (int index = 0; index < 20; ++index)
+        {
+            const auto rejected = scheduler.submitWorker(GraphicsPresentationFrame(frame),
+                PresentationScheduler::Mode::Configured);
+            QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::Oversize);
+        }
     }
+    QVERIFY(weak.expired());
     QCOMPARE(scheduler.stats().pendingBytes, std::uint64_t(0U));
     QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
 }
@@ -2470,13 +2503,15 @@ void PresentationSchedulerTests::inFlightVectorAnalysisNotDoubleCounted()
     auto& scheduler = harness.scheduler;
     QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64, 128)));
 
+    GraphicsFrameBuilder builder;
     RangeFrame range;
     range.width = 1024;
     range.height = 1024;
-    range.zValues.assign(1024U * 1024U, 1.0F);
+    range.zValues = builder.adopt(std::vector<float>(1024U * 1024U, 1.0F)).value();
+    builder.addRange("range", std::move(range), "Range");
+    builder.content().metadata.frameIndex = 1U;
     GraphicsPresentationFrame frame;
-    frame.payload.addRange("range", std::move(range), "Range");
-    frame.payload.metadata.frameIndex = 1U;
+    frame.payload = std::move(builder).publish().value();
     QVERIFY(scheduler.submitWorker(std::move(frame),
         PresentationScheduler::Mode::Configured).submission.admitted());
 
@@ -2484,22 +2519,17 @@ void PresentationSchedulerTests::inFlightVectorAnalysisNotDoubleCounted()
     QVERIFY(item.has_value());
     QCOMPARE(scheduler.stats().pendingBytes, std::uint64_t(0U));
     QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
-    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(1U));
 
-    // The in-flight frame already owns the vector storage identities. Live
-    // retention must reuse them rather than collect a second set of tokens.
+    // The in-flight frame already keeps its allocation alive. Live
+    // retention must not double-count or leak retained bytes.
     scheduler.retainAnalysis(item->frame.payload, item->admissionSequence);
     QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
-    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(1U));
     scheduler.releaseAnalysis(item->frame.payload);
-    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(1U));
 
     scheduler.markApplied(*item);
     QCOMPARE(scheduler.stats().retainedBytes, 4U * kMiB);
-    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(1U));
     scheduler.releaseCurrent();
     QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
-    QCOMPARE(scheduler.syntheticOwnerCount(), std::size_t(0U));
 }
 
 }

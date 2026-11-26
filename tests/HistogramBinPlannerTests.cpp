@@ -1,5 +1,6 @@
 #include "engine/analysis/AnalysisCalculator.h"
 #include "engine/analysis/HistogramBinPlanner.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "graphics/data/GraphicsData.h"
 
 #include <QImage>
@@ -123,30 +124,32 @@ QImage floatImage(const std::vector<float>& reds)
 
 GraphicsImage mono32(const std::vector<std::uint32_t>& codes)
 {
-    auto storage = std::make_shared<std::vector<std::uint8_t>>(codes.size() * 4U);
-    std::memcpy(storage->data(), codes.data(), storage->size());
+    GraphicsFrameBuilder builder;
+    auto region = builder.reserve<std::uint8_t>(codes.size() * 4U, alignof(std::uint32_t)).value();
+    std::memcpy(region.data(), codes.data(), region.size());
     GraphicsImage image;
-    image.storage = std::shared_ptr<const std::uint8_t>(storage, storage->data());
-    image.size = storage->size();
+    image.pixels = builder.seal(std::move(region));
     image.width = static_cast<int>(codes.size());
     image.height = 1;
-    image.stride = static_cast<int>(storage->size());
+    image.stride = static_cast<int>(image.pixels.size());
     image.pixelFormat = GraphicsImagePixelFormat::Mono32;
     return image;
 }
 
 RangeFrame rangeFrame(const std::vector<float>& z)
 {
+    GraphicsFrameBuilder builder;
     RangeFrame frame;
     frame.width = static_cast<int>(z.size());
     frame.height = 1;
-    frame.zValues = z;
-    frame.intensity.resize(z.size());
+    frame.zValues = builder.copy(z.data(), z.size()).value();
+    std::vector<float> intensity(z.size());
     for (std::size_t index = 0; index < z.size(); ++index)
     {
-        frame.intensity[index] = static_cast<float>((index * 7U) % 13U);
+        intensity[index] = static_cast<float>((index * 7U) % 13U);
     }
-    frame.intensityValidMask.assign(z.size(), 1U);
+    frame.intensity = builder.adopt(std::move(intensity)).value();
+    frame.intensityValidMask = builder.adopt(std::vector<std::uint8_t>(z.size(), 1U)).value();
     return frame;
 }
 

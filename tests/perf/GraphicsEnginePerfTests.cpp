@@ -17,6 +17,7 @@
 #include "engine/GraphicsEngine.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsFrame.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImage.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/GraphicsMessageBox.h"
@@ -480,12 +481,20 @@ RangeFrame makeRangeFrame(const int width, const int height, const std::uint64_t
     frame.yScale = 0.01;
     const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     const bool withConfidence = count <= 4'000'000U;
-    frame.zValues.resize(count);
-    frame.intensity.resize(count);
-    frame.intensityValidMask.assign(count, 1U);
+    GraphicsFrameBuilder builder;
+    auto zRes = builder.reserve<float>(count);
+    auto iRes = builder.reserve<float>(count);
+    auto mRes = builder.reserve<std::uint8_t>(count);
+    if (!zRes || !iRes || !mRes) return {};
+    GraphicsWriteRegion<float> zWrite = std::move(zRes).value();
+    GraphicsWriteRegion<float> iWrite = std::move(iRes).value();
+    GraphicsWriteRegion<std::uint8_t> mWrite = std::move(mRes).value();
+    std::optional<GraphicsWriteRegion<float>> cWrite;
     if (withConfidence)
     {
-        frame.confidence.resize(count);
+        auto cRes = builder.reserve<float>(count);
+        if (!cRes) return {};
+        cWrite = std::move(cRes).value();
     }
     Lcg invalid(nanSeed);
     for (int y = 0; y < height; ++y)
@@ -494,19 +503,23 @@ RangeFrame makeRangeFrame(const int width, const int height, const std::uint64_t
         {
             const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + x;
             const std::uint32_t roll = invalid.next() % 1000U;
-            frame.zValues[index] = roll < 50U
+            zWrite.data()[index] = roll < 50U
                 ? std::numeric_limits<float>::quiet_NaN()
                 : static_cast<float>(10.0 * std::sin(x * 0.01 + phase) + 5.0 * std::cos(y * 0.013));
-            frame.intensity[index] = static_cast<float>((x + y) % 4096);
-            if (roll >= 50U && roll < 70U)
+            iWrite.data()[index] = static_cast<float>((x + y) % 4096);
+            mWrite.data()[index] = (roll >= 50U && roll < 70U) ? 0U : 1U;
+            if (cWrite)
             {
-                frame.intensityValidMask[index] = 0U;
-            }
-            if (withConfidence)
-            {
-                frame.confidence[index] = static_cast<float>(y) / static_cast<float>(height);
+                cWrite->data()[index] = static_cast<float>(y) / static_cast<float>(height);
             }
         }
+    }
+    frame.zValues = builder.seal(std::move(zWrite));
+    frame.intensity = builder.seal(std::move(iWrite));
+    frame.intensityValidMask = builder.seal(std::move(mWrite));
+    if (cWrite)
+    {
+        frame.confidence = builder.seal(std::move(*cWrite));
     }
     return frame;
 }
@@ -515,25 +528,29 @@ GraphicsImage makeImage(const GraphicsImagePixelFormat format, const int width, 
 {
     const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(format, width));
     const std::size_t size = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
-    auto* const bytes = new std::uint8_t[size];
+    const std::uint8_t bpp = GraphicsImageValidation::packedBitsPerPixel(format);
+    const std::size_t alignment = bpp >= 32U ? alignof(std::uint32_t) : (bpp >= 16U ? alignof(std::uint16_t) : 1U);
+    GraphicsFrameBuilder builder;
+    auto regionRes = builder.reserve<std::uint8_t>(size, alignment);
+    if (!regionRes) return {};
+    GraphicsWriteRegion<std::uint8_t> region = std::move(regionRes).value();
     Lcg random(seed);
     // Smooth gradient plus noise keeps decoded images non-trivial but deterministic.
     for (int y = 0; y < height; ++y)
     {
-        std::uint8_t* row = bytes + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
+        std::uint8_t* row = region.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
         for (int x = 0; x < stride; ++x)
         {
             row[x] = static_cast<std::uint8_t>(((x * 7) ^ (y * 3)) + (random.next() & 0x0FU));
         }
     }
     GraphicsImage image;
-    image.storage = std::shared_ptr<const std::uint8_t>(bytes, std::default_delete<std::uint8_t[]>());
-    image.size = size;
+    image.pixels = builder.seal(std::move(region));
     image.width = width;
     image.height = height;
     image.stride = stride;
     image.pixelFormat = format;
-    image.bitsPerPixel = GraphicsImageValidation::packedBitsPerPixel(format);
+    image.bitsPerPixel = bpp;
     return image;
 }
 
@@ -816,17 +833,18 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
         GraphicsEngine engine;
         engine.resize(1280, 800);
         engine.show();
-        GraphicsFrame seed;
-        seed.addRange("range", frameA, "Range");
-        engine.setFrame(std::move(seed));
+        GraphicsFrameBuilder seedBuilder;
+        seedBuilder.addRange("range", frameA, "Range");
+        engine.setFrame(std::move(seedBuilder).publish().value());
         engine.setDisplayMode(mode);
         pumpEvents(50);
         GraphicsFrame next;
         runner.run({workload, name, heavy,
                     [&](const int i)
                     {
-                        next = GraphicsFrame();
-                        next.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                        GraphicsFrameBuilder nextBuilder;
+                        nextBuilder.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                        next = std::move(nextBuilder).publish().value();
                     },
                     [&](const int) { engine.setFrame(std::move(next)); },
                     {},
@@ -878,9 +896,9 @@ void runPointCloudWorkload(Runner& runner)
         GraphicsEngine engine;
         engine.resize(1280, 800);
         engine.show();
-        GraphicsFrame seed;
-        seed.addRange("range", frameA, "Range");
-        engine.setFrame(std::move(seed));
+        GraphicsFrameBuilder seedBuilder;
+        seedBuilder.addRange("range", frameA, "Range");
+        engine.setFrame(std::move(seedBuilder).publish().value());
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         (void)waitForEnginePresentation(engine);
         GraphicsFrame next;
@@ -897,8 +915,9 @@ void runPointCloudWorkload(Runner& runner)
                                             .arg(workload, names[2]).arg(i));
                             return;
                         }
-                        next = GraphicsFrame();
-                        next.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                        GraphicsFrameBuilder nextBuilder;
+                        nextBuilder.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                        next = std::move(nextBuilder).publish().value();
                     },
                     [&](const int) { engine.setFrame(std::move(next)); },
                     {},
@@ -911,9 +930,9 @@ void runPointCloudWorkload(Runner& runner)
         GraphicsEngine engine;
         engine.resize(1280, 800);
         engine.show();
-        GraphicsFrame seed;
-        seed.addRange("range", frameA, "Range");
-        engine.setFrame(std::move(seed));
+        GraphicsFrameBuilder seedBuilder;
+        seedBuilder.addRange("range", frameA, "Range");
+        engine.setFrame(std::move(seedBuilder).publish().value());
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         (void)waitForEnginePresentation(engine);
         GraphicsFrame next;
@@ -921,8 +940,9 @@ void runPointCloudWorkload(Runner& runner)
         runner.run({workload, names[3], true,
                     [&](const int i)
                     {
-                        next = GraphicsFrame();
-                        next.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                        GraphicsFrameBuilder nextBuilder;
+                        nextBuilder.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                        next = std::move(nextBuilder).publish().value();
                     },
                     [&](const int i)
                     {
@@ -1388,21 +1408,21 @@ void runSaveWorkload(Runner& runner)
                 cachedSize = QSize(saveCase.width, saveCase.height);
             }
             source = *cachedImage;
-            sourceBytes = source.size;
+            sourceBytes = source.pixels.size();
         }
         const GraphicsDisplayOptions options = saveDisplayOptions(saveCase.format);
         GraphicsEngine engine;
         {
-            GraphicsFrame frame;
+            GraphicsFrameBuilder frameBuilder;
             if (rangeSource)
             {
-                frame.addRange("range", std::move(range), "Range");
+                frameBuilder.addRange("range", std::move(range), "Range");
             }
             else
             {
-                frame.addImage("image", source);
+                frameBuilder.addImage("image", source);
             }
-            engine.setFrame(std::move(frame));
+            engine.setFrame(std::move(frameBuilder).publish().value());
             engine.setDisplayMode(rangeSource
                 ? GraphicsDisplayMode::Range2D : GraphicsDisplayMode::Image2D);
             engine.setDisplayOptions(options);
@@ -1467,12 +1487,12 @@ void runSaveWorkload(Runner& runner)
                 std::uint64_t liveSequence = 1;
                 while (!liveStop.load(std::memory_order_acquire))
                 {
-                    GraphicsFrame liveFrame;
-                    liveFrame.addImage("live", liveImage);
+                    GraphicsFrameBuilder liveBuilder;
+                    liveBuilder.addImage("live", liveImage);
                     GraphicsSubmitOptions liveOptions;
                     liveOptions.frameSequence = liveSequence++;
                     const GraphicsSubmitResult result =
-                        engine.setFrame(std::move(liveFrame), liveOptions);
+                        engine.setFrame(std::move(liveBuilder).publish().value(), liveOptions);
                     if (result.admitted())
                     {
                         liveSubmitted.fetch_add(1, std::memory_order_relaxed);
@@ -1649,7 +1669,7 @@ void runSaveWorkload(Runner& runner)
         {
             stage[QStringLiteral("livePump")] = true;
             stage[QStringLiteral("liveFrame")] = QStringLiteral("4096x4096 Mono8");
-            stage[QStringLiteral("liveFrameBytes")] = static_cast<double>(liveImage.size);
+            stage[QStringLiteral("liveFrameBytes")] = static_cast<double>(liveImage.pixels.size());
             stage[QStringLiteral("liveTargetHz")] = 10;
             stage[QStringLiteral("liveSubmitted")] =
                 static_cast<double>(liveSubmitted.load());
@@ -1775,9 +1795,10 @@ void runSourceCacheWorkload(Runner& runner)
         engine.resize(1280, 800);
         engine.show();
         if (!engine.setSources({{0U, "s0", "S0"}, {1U, "s1", "S1"}, {2U, "s2", "S2"}})) continue;
-        GraphicsFrame frame;
-        frame.addImage("image", makeImage(GraphicsImagePixelFormat::RGB24, 1920, 1080, 7U), "Image");
-        if (kind == 1) frame.addRange("range", makeRangeFrame(1920, 1080, 11U, 0.0), "Range");
+        GraphicsFrameBuilder frameBuilder;
+        frameBuilder.addImage("image", makeImage(GraphicsImagePixelFormat::RGB24, 1920, 1080, 7U), "Image");
+        if (kind == 1) frameBuilder.addRange("range", makeRangeFrame(1920, 1080, 11U, 0.0), "Range");
+        const GraphicsFrame frame = std::move(frameBuilder).publish().value();
         for (int source = 0; source < 3; ++source)
             (void)engine.setSourceFrame("s" + QString::number(source), "Source", frame);
         pumpEvents(50);
@@ -1785,8 +1806,8 @@ void runSourceCacheWorkload(Runner& runner)
                     [&](const int iteration) { (void)engine.setSourceFrame("s" + QString::number(iteration % 3), "Source", frame); },
                     [&]() {
                         const auto& current = engine.currentFrame();
-                        return kind == 0 ? fnv1a(current.images.front().payload.storage.get(), current.images.front().payload.size)
-                            : fnv1a(current.ranges.front().payload.zValues.data(), current.ranges.front().payload.zValues.size() * sizeof(float));
+                        return kind == 0 ? fnv1a(current.images().front().payload.data(), current.images().front().payload.pixels.size())
+                            : fnv1a(current.ranges().front().payload.zValues.data(), current.ranges().front().payload.zValues.size() * sizeof(float));
                     },
                     QStringLiteral("GUI-thread source-cache replacement; three registered 2 MP sources; excludes deferred paint and input allocation.")});
         pumpEvents(50);
@@ -1801,17 +1822,19 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
     const QString stage = QStringLiteral("image-range-surface-cloud-replace-clear");
     if (!runner.selected(workload, stage)) return;
 
-    GraphicsFrame fixture;
-    fixture.addImage("image", makeImage(GraphicsImagePixelFormat::RGB24, width, height, 17U), "Image");
-    fixture.addRange("range", makeRangeFrame(width, height, 11U, 0.0), "Range");
-    const std::uint64_t pixels = static_cast<std::uint64_t>(width) * height;
-    const std::uint64_t expectedSourceBytes = pixels
-        * (3U + sizeof(float) * (pixels <= 4'000'000U ? 3U : 2U) + 1U);
-    if (!fixture.isValid())
+    GraphicsFrameBuilder fixtureBuilder;
+    fixtureBuilder.addImage("image", makeImage(GraphicsImagePixelFormat::RGB24, width, height, 17U), "Image");
+    fixtureBuilder.addRange("range", makeRangeFrame(width, height, 11U, 0.0), "Range");
+    auto fixturePublished = std::move(fixtureBuilder).publish();
+    if (!fixturePublished)
     {
         runner.fail(workload + QStringLiteral(": invalid fixture"));
         return;
     }
+    GraphicsFrame fixture = std::move(fixturePublished).value();
+    const std::uint64_t pixels = static_cast<std::uint64_t>(width) * height;
+    const std::uint64_t expectedSourceBytes = pixels
+        * (3U + sizeof(float) * (pixels <= 4'000'000U ? 3U : 2U) + 1U);
     GraphicsEngine engine;
     engine.resize(1280, 800);
     engine.show();
@@ -1891,9 +1914,9 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
         geometry[surface ? 0 : 2] = static_cast<std::uint64_t>(data->GetNumberOfPoints());
         geometry[surface ? 1 : 3] = static_cast<std::uint64_t>(data->GetNumberOfCells());
     }
-    GraphicsFrame replacement;
-    replacement.addRange("range", makeRangeFrame(32, 24, 13U, 0.4), "Range");
-    engine.setFrame(std::move(replacement));
+    GraphicsFrameBuilder replacementBuilder;
+    replacementBuilder.addRange("range", makeRangeFrame(32, 24, 13U, 0.4), "Range");
+    engine.setFrame(std::move(replacementBuilder).publish().value());
     if (!checkpoint(QStringLiteral("replacement"), 32U * 24U * (sizeof(float) * 3U + 1U), true)) return;
     auto* replacementWidget = engine.findChild<VtkViewWidget*>();
     auto* replacementData = replacementWidget != nullptr ? replacementWidget->currentPolyData() : nullptr;
@@ -1910,8 +1933,8 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
     const auto& cleared = engine.currentFrame();
     auto* clearedWidget = engine.findChild<VtkViewWidget*>();
     auto* clearedData = clearedWidget != nullptr ? clearedWidget->currentPolyData() : nullptr;
-    if (!cleared.images.empty() || !cleared.ranges.empty()
-        || !cleared.pointClouds.empty() || !cleared.surfaces.empty()
+    if (!cleared.images().empty() || !cleared.ranges().empty()
+        || !cleared.pointClouds().empty() || !cleared.surfaces().empty()
         || (clearedData != nullptr && clearedData->GetNumberOfPoints() != 0))
     {
         runner.fail(workload + QStringLiteral(": clear retained frame resources"));
@@ -1972,7 +1995,9 @@ void runIngressWorkload(Runner& runner)
                 GraphicsPresentationFrame frame;
                 frame.sourceId = "s" + std::to_string(source);
                 frame.frameSequence = ++sequence;
-                frame.payload.addImage("image", images[sequence % 2], "Image");
+                GraphicsFrameBuilder frameBuilder;
+                frameBuilder.addImage("image", images[sequence % 2], "Image");
+                frame.payload = std::move(frameBuilder).publish().value();
                 frame.onApplied = [&perSource, source]() { perSource[source].fetch_add(1); };
                 (void)engine.submitPresentation(std::move(frame), GraphicsPresentationPolicy::LatestOnly);
             }

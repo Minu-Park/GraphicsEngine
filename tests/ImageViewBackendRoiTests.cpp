@@ -5,6 +5,7 @@
 #include "engine/backends/ImageHoverSampler.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/GraphicsEngine.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImage.h"
 #include "graphics/image/LineProfileOverlayController.h"
 #include "graphics/image/ImageViewWidget.h"
@@ -41,24 +42,46 @@
 
 namespace
 {
+template <typename T>
+GraphicsSpan<T> makeSpan(std::vector<T> values)
+{
+    GraphicsFrameBuilder builder;
+    return builder.adopt(std::move(values)).value();
+}
+
+template <typename Writer>
+GraphicsImage buildNativeImage(
+    const GraphicsImagePixelFormat format,
+    const int width,
+    const int height,
+    const int stride,
+    Writer&& writer,
+    const GraphicsImageBitAlignment alignment = GraphicsImageBitAlignment::Packed)
+{
+    const std::size_t size = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
+    const auto bits = graphicsImagePixelFormatInfo(format).componentBits;
+    const std::size_t align = bits == 32 ? alignof(std::uint32_t) : (bits == 16 ? alignof(std::uint16_t) : 1);
+    GraphicsFrameBuilder builder;
+    auto region = builder.reserve<std::uint8_t>(size, align).value();
+    std::memset(region.data(), 0, size);
+    writer(region.data());
+    GraphicsImage image;
+    image.pixels = builder.seal(std::move(region));
+    image.width = width;
+    image.height = height;
+    image.stride = stride;
+    image.pixelFormat = format;
+    image.bitAlignment = alignment;
+    return image;
+}
+
 GraphicsImage makeNativeImage(
     const GraphicsImagePixelFormat format,
     const int width,
     const int height)
 {
     const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(format, width));
-    const std::size_t size = static_cast<std::size_t>(stride)
-        * static_cast<std::size_t>(height);
-    GraphicsImage image;
-    image.storage = std::shared_ptr<const std::uint8_t>(
-        new std::uint8_t[size](),
-        std::default_delete<std::uint8_t[]>());
-    image.size = size;
-    image.width = width;
-    image.height = height;
-    image.stride = stride;
-    image.pixelFormat = format;
-    return image;
+    return buildNativeImage(format, width, height, stride, [](std::uint8_t*) {});
 }
 
 GraphicsImage makeBayerImage(const int width, const int height)
@@ -73,21 +96,23 @@ GraphicsImage makeSolidRgba32(
     const std::uint8_t green,
     const std::uint8_t blue)
 {
-    GraphicsImage image = makeNativeImage(GraphicsImagePixelFormat::RGBA32, width, height);
-    auto* pixels = const_cast<std::uint8_t*>(image.data());
-    for (int y = 0; y < height; ++y)
-    {
-        auto* row = pixels + static_cast<std::size_t>(y) * static_cast<std::size_t>(image.stride);
-        for (int x = 0; x < width; ++x)
+    return buildNativeImage(
+        GraphicsImagePixelFormat::RGBA32, width, height, width * 4,
+        [width, height, red, green, blue](std::uint8_t* pixels)
         {
-            auto* pixel = row + static_cast<std::size_t>(x) * 4U;
-            pixel[0] = red;
-            pixel[1] = green;
-            pixel[2] = blue;
-            pixel[3] = 255U;
-        }
-    }
-    return image;
+            for (int y = 0; y < height; ++y)
+            {
+                auto* row = pixels + static_cast<std::size_t>(y) * static_cast<std::size_t>(width) * 4U;
+                for (int x = 0; x < width; ++x)
+                {
+                    auto* pixel = row + static_cast<std::size_t>(x) * 4U;
+                    pixel[0] = red;
+                    pixel[1] = green;
+                    pixel[2] = blue;
+                    pixel[3] = 255U;
+                }
+            }
+        });
 }
 
 template <typename Value>
@@ -301,8 +326,8 @@ private slots:
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.yScale = aspect;
-        range.zValues = {-4, -4, 0, 4, -4, 999, 1, 4, -4, 3, -2, 0};
-        range.validMask = {1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1};
+        range.zValues = makeSpan<float>({-4, -4, 0, 4, -4, 999, 1, 4, -4, 3, -2, 0});
+        range.validMask = makeSpan<std::uint8_t>({1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1});
         RangeImageDisplayOptions options;
         options.scalarRangeMode = static_cast<ScalarRangeMode>(rangeMode);
         const double extent = options.scalarRangeMode == ScalarRangeMode::Fixed ? 8 : 4;
@@ -374,10 +399,10 @@ private slots:
         range.yScale = aspect;
         range.zScale = 2;
         range.zOffset = 345;
-        range.zValues.resize(9, 6000); // The displayed physical value is 12345 micrometers.
-        range.intensity.resize(9, 12345);
-        range.confidence.resize(9, 12345);
-        range.validMask.resize(9, valid ? 1 : 0);
+        range.zValues = makeSpan<float>(std::vector<float>(9, 6000)); // The displayed physical value is 12345 micrometers.
+        range.intensity = makeSpan<float>(std::vector<float>(9, 12345));
+        range.confidence = makeSpan<float>(std::vector<float>(9, 12345));
+        range.validMask = makeSpan<std::uint8_t>(std::vector<std::uint8_t>(9, valid ? 1 : 0));
         range.intensityValidMask = range.confidenceValidMask = range.validMask;
         const auto field = static_cast<RangeFrameChannel>(channel);
         const QString label = ImageHoverSampler::rangePixelValueText(
@@ -544,8 +569,23 @@ private slots:
                 labels = std::move(values);
                 return true;
             }, []() {}, []() {});
-        auto source = makeSolidRgba32(800, 600, 20, 30, 40);
-        const std::weak_ptr<const std::uint8_t> storage = source.storage;
+        auto owner = std::make_shared<std::vector<std::uint8_t>>(800U * 600U * 4U, 0U);
+        for (std::size_t i = 0; i + 3 < owner->size(); i += 4U)
+        {
+            (*owner)[i + 0] = 20;
+            (*owner)[i + 1] = 30;
+            (*owner)[i + 2] = 40;
+            (*owner)[i + 3] = 255;
+        }
+        GraphicsFrameBuilder builder;
+        GraphicsImage source;
+        source.pixels = builder.borrow<std::uint8_t>(owner, owner->data(), owner->size(), GraphicsBorrow::Immutable).value();
+        source.width = 800;
+        source.height = 600;
+        source.stride = 3200;
+        source.pixelFormat = GraphicsImagePixelFormat::RGBA32;
+        const std::weak_ptr<const std::vector<std::uint8_t>> storage = owner;
+        owner.reset();
         NativeTileScheduler::Request request;
         request.source = std::move(source);
         request.sourceRect = QRect(10, 20, 2, 2);
@@ -594,12 +634,16 @@ private slots:
         for (int y = 0; y < 1280; ++y)
             for (int x = 0; x < 1920; ++x)
                 (*values)[y * 1920 + x] = x < 960 ? -10.0F : 10.0F;
+        GraphicsFrameBuilder builder;
         GraphicsImage image;
-        image.storage = {values, reinterpret_cast<const std::uint8_t*>(values->data())};
+        image.pixels = builder.borrow<std::uint8_t>(
+            values,
+            reinterpret_cast<const std::uint8_t*>(values->data()),
+            values->size() * sizeof(float),
+            GraphicsBorrow::Immutable).value();
         image.width = 1920;
         image.height = 1280;
         image.stride = 1920 * sizeof(float);
-        image.size = values->size() * sizeof(float);
         image.bitsPerPixel = 32;
         image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
         ImageViewBackend backend;
@@ -882,26 +926,26 @@ private slots:
         QFETCH(int, bits);
         QFETCH(int, alignment);
         QFETCH(QString, phase);
-        auto source = makeNativeImage(GraphicsImagePixelFormat(format), 7, 5);
-        source.bitAlignment = GraphicsImageBitAlignment(alignment);
-        const bool words = bits > 8 && alignment != int(GraphicsImageBitAlignment::Packed);
-        source.stride = (words ? source.width * 2 : (source.width * bits + 7) / 8) + 7;
-        source.size = std::size_t(source.stride) * source.height;
-        source.storage = std::shared_ptr<const std::uint8_t>(new std::uint8_t[source.size](),
-            std::default_delete<std::uint8_t[]>());
         const auto expectedCode = [bits](int x, int y) {
             return ((1U << bits) - 1U - 19U * x - 23U * y) & ((1U << bits) - 1U);
         };
-        for (int y = 0; y < source.height; ++y) {
-            auto* row = const_cast<std::uint8_t*>(source.data()) + y * source.stride;
-            for (int x = 0; x < source.width; ++x) {
-                unsigned code = expectedCode(x, y);
-                if (words && alignment == int(GraphicsImageBitAlignment::MostSignificant)) code <<= 16 - bits;
-                const int storedBits = words ? 16 : bits;
-                for (int bit = 0; bit < storedBits; ++bit)
-                    if (code & (1U << bit)) row[(x * storedBits + bit) / 8] |= 1U << ((x * storedBits + bit) % 8);
-            }
-        }
+        const bool words = bits > 8 && alignment != int(GraphicsImageBitAlignment::Packed);
+        const int stride = (words ? 7 * 2 : (7 * bits + 7) / 8) + 7;
+        auto source = buildNativeImage(
+            GraphicsImagePixelFormat(format), 7, 5, stride,
+            [&](std::uint8_t* data) {
+                for (int y = 0; y < 5; ++y) {
+                    auto* row = data + y * stride;
+                    for (int x = 0; x < 7; ++x) {
+                        unsigned code = expectedCode(x, y);
+                        if (words && alignment == int(GraphicsImageBitAlignment::MostSignificant)) code <<= 16 - bits;
+                        const int storedBits = words ? 16 : bits;
+                        for (int bit = 0; bit < storedBits; ++bit)
+                            if (code & (1U << bit)) row[(x * storedBits + bit) / 8] |= 1U << ((x * storedBits + bit) % 8);
+                    }
+                }
+            },
+            GraphicsImageBitAlignment(alignment));
         QVERIFY(source.isValid());
         const auto expected = [&](QPoint p) {
             return QString("Raw %1 %2").arg(phase[(p.y() % 2) * 2 + p.x() % 2]).arg(expectedCode(p.x(), p.y()));
@@ -969,10 +1013,10 @@ private slots:
         QCOMPARE(ImageHoverSampler::nativePixelValueText(rgb, QPoint(0, 0)), QString("R 17\nG 123\nB 231"));
         RangeFrame range;
         range.width = range.height = 2;
-        range.zValues = {2, 0, 4, 5};
+        range.zValues = makeSpan<float>({2, 0, 4, 5});
         range.zScale = 3;
         range.zOffset = 10;
-        range.validMask = {1, 0, 1, 1};
+        range.validMask = makeSpan<std::uint8_t>({1, 0, 1, 1});
         QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, RangeFrameChannel::Range,
             GraphicsLengthDisplayUnit::Millimeter, QPoint(0, 0)), QString("16\nmm"));
         QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, RangeFrameChannel::Range,
@@ -983,7 +1027,7 @@ private slots:
     {
         RangeFrame range;
         range.width = range.height = 2;
-        range.zValues = {3, 0, 4, 5};
+        range.zValues = makeSpan<float>({3, 0, 4, 5});
         range.zScale = 2;
         range.zOffset = 4;
         range.lengthUnit = GraphicsLengthUnit::Unspecified;
@@ -1103,9 +1147,10 @@ private slots:
         }
         RangeFrame range;
         range.width = 8; range.height = 6;
-        range.zValues.resize(48, 2.5F);
+        range.zValues = makeSpan<float>(std::vector<float>(48, 2.5F));
         range.zScale = 3; range.zOffset = -4;
-        range.validMask.resize(48, 1); range.validMask[19] = 0;
+        std::vector<std::uint8_t> validMask(48, 1); validMask[19] = 0;
+        range.validMask = makeSpan(std::move(validMask));
         backend.setRangeFrame(range, RangeFrameChannel::Range);
         backend.widget()->setZoomFactor(64);
         QTest::qWait(50);
@@ -1238,9 +1283,12 @@ private slots:
 
     void scalarDisplayWindowRefreshesPixelsImmediately()
     {
-        auto values=std::make_shared<std::vector<float>>(std::initializer_list<float>{-10,0,10,std::numeric_limits<float>::quiet_NaN()});
-        GraphicsImage image;image.storage={values,reinterpret_cast<const std::uint8_t*>(values->data())};
-        image.size=16;image.width=4;image.height=1;image.stride=16;image.bitsPerPixel=32;image.pixelFormat=GraphicsImagePixelFormat::Mono32Float;
+        GraphicsFrameBuilder builder;
+        auto values = std::make_shared<std::vector<float>>(std::initializer_list<float>{-10,0,10,std::numeric_limits<float>::quiet_NaN()});
+        GraphicsImage image;
+        image.pixels = builder.borrow<std::uint8_t>(
+            values, reinterpret_cast<const std::uint8_t*>(values->data()), 16U, GraphicsBorrow::Immutable).value();
+        image.width=4;image.height=1;image.stride=16;image.bitsPerPixel=32;image.pixelFormat=GraphicsImagePixelFormat::Mono32Float;
         ImageViewBackend backend; backend.resize(400,200); backend.show(); backend.setImage(image);
         QTRY_COMPARE(backend.widget()->image().pixelColor(0,0).red(),0);
         QTRY_COMPARE(backend.widget()->image().pixelColor(2,0).red(),255);
@@ -1432,16 +1480,16 @@ private slots:
             backend.setRangeDisplayOptions(options);
             RangeFrame frame;
             frame.width = 2; frame.height = 1;
-            frame.zValues = emptyFirst
+            frame.zValues = makeSpan(emptyFirst
                 ? std::vector<float>(2, std::numeric_limits<float>::quiet_NaN())
-                : std::vector<float>{0, 100};
+                : std::vector<float>{0, 100});
             RangeFrameImageConverter reference;
             (void)reference.convert(frame, RangeFrameChannel::Range, options);
             backend.setRangeFrame(frame, RangeFrameChannel::Range);
             bool presented = false;
             backend.whenPresented([&] { presented = true; });
             QTRY_VERIFY(presented);
-            frame.zValues = {20, 80};
+            frame.zValues = makeSpan<float>({20, 80});
             const auto expected = reference.convert(frame, RangeFrameChannel::Range, options);
             backend.setRangeFrame(frame, RangeFrameChannel::Range);
             // Export before this tile is ready must use the observed source range,
@@ -1465,7 +1513,8 @@ private slots:
         backend.setRangeDisplayOptions(options);
         RangeFrame frame;
         frame.width = 2; frame.height = 1;
-        frame.zValues = {0, 100}; frame.intensity = {80, 20};
+        frame.zValues = makeSpan<float>({0, 100});
+        frame.intensity = makeSpan<float>({80, 20});
         RangeFrameImageConverter reference;
         const auto expected = reference.convert(frame, RangeFrameChannel::Intensity, options);
         bool firstTileMatches = false;
@@ -1479,7 +1528,7 @@ private slots:
         QTRY_VERIFY(presented);
         QVERIFY(firstTileMatches);
         QCOMPARE(backend.renderedSourceImage(), expected);
-        frame.intensity = {200, 400};
+        frame.intensity = makeSpan<float>({200, 400});
         backend.setRangeFrame(frame, RangeFrameChannel::Intensity);
         backend.resetRangeDisplayState();
         backend.setRangeFrame(frame, RangeFrameChannel::Intensity);
@@ -1498,7 +1547,7 @@ private slots:
         QCoreApplication::processEvents();
         RangeFrame frame;
         frame.width = 2048; frame.height = 1024;
-        frame.zValues.assign(2048U * 1024U, 5.0F);
+        frame.zValues = makeSpan<float>(std::vector<float>(2048U * 1024U, 5.0F));
         auto root = std::make_shared<const RangeFrame>(std::move(frame));
         const std::weak_ptr<const RangeFrame> weak = root;
         backend.setRangeFrame(std::move(root), RangeFrameChannel::Range);
@@ -1530,7 +1579,7 @@ private slots:
         RangeFrame source;
         source.width = 2;
         source.height = 1;
-        source.zValues = {1.0F, 2.0F};
+        source.zValues = makeSpan<float>({1.0F, 2.0F});
         auto frame = std::make_shared<const RangeFrame>(source);
         const std::weak_ptr<const RangeFrame> observed = frame;
         backend.setRangeFrame(std::move(frame), RangeFrameChannel::Range);
@@ -1557,7 +1606,7 @@ private slots:
         RangeFrame range;
         range.width = 8;
         range.height = 8;
-        range.zValues.assign(64U, 1.0F);
+        range.zValues = makeSpan<float>(std::vector<float>(64U, 1.0F));
         backend.setRangeFrame(range, RangeFrameChannel::Range,
                               QStringLiteral("a"), QStringLiteral("A"));
         QTRY_VERIFY(backend.hasDisplayableImage());
@@ -1602,7 +1651,7 @@ private slots:
 
         GraphicsImage source = makeBayerImage(32, 32);
         auto* bytes = const_cast<std::uint8_t*>(source.data());
-        for (std::size_t index = 0; index < source.size; ++index)
+        for (std::size_t index = 0; index < source.pixels.size(); ++index)
         {
             bytes[index] = 0xFF;
         }
@@ -2126,8 +2175,8 @@ private slots:
         RangeFrame frame;
         frame.width = 2;
         frame.height = 1;
-        frame.zValues = {1.0F, 2.0F};
-        frame.confidence = {0.25F, 0.75F};
+        frame.zValues = makeSpan<float>({1.0F, 2.0F});
+        frame.confidence = makeSpan<float>({0.25F, 0.75F});
         backend.setRangeFrame(frame, RangeFrameChannel::Confidence);
 
         std::optional<AnalysisRequest> captured;
@@ -2440,9 +2489,9 @@ private slots:
         engine.resize(240, 180);
         engine.show();
 
-        GraphicsFrame frame;
-        frame.addImage("image", makeBayerImage(800, 600), "Image");
-        engine.setFrame(std::move(frame));
+        GraphicsFrameBuilder builder;
+        builder.addImage("image", makeBayerImage(800, 600), "Image");
+        engine.setFrame(std::move(builder).publish().value());
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
 
         ImageViewWidget* view = nullptr;
@@ -2479,7 +2528,8 @@ private slots:
         sources.setSources({{"a", "A"}, {"b", "B"}});
         sources.setSourceLayout(GraphicsSourceLayout::Grid);
         const auto replace = [&](const QString& id, float value) {
-            RangeFrame frame; frame.width = frame.height = 8; frame.zValues.assign(64, value);
+            RangeFrame frame; frame.width = frame.height = 8;
+            frame.zValues = makeSpan<float>(std::vector<float>(64, value));
             sources.setRangeFrame(frame, RangeFrameChannel::Range, id, id);
         };
         replace("a", 1); replace("b", 1);
@@ -2574,13 +2624,15 @@ private slots:
         const auto replace = [&](int value) {
             if (range) {
                 RangeFrame frame; frame.width = frame.height = 8;
-                frame.zValues.assign(64, float(value));
+                frame.zValues = makeSpan<float>(std::vector<float>(64, float(value)));
                 sources.setRangeFrame(frame, RangeFrameChannel::Range);
             } else {
-                auto image = makeNativeImage(GraphicsImagePixelFormat::Mono32, 8, 8);
-                auto* pixels = const_cast<std::uint8_t*>(image.data());
                 const std::uint32_t sample = value;
-                for (int pixel = 0; pixel < 64; ++pixel) std::memcpy(pixels + pixel * 4, &sample, 4);
+                auto image = buildNativeImage(
+                    GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                    [sample](std::uint8_t* pixels) {
+                        for (int pixel = 0; pixel < 64; ++pixel) std::memcpy(pixels + pixel * 4, &sample, 4);
+                    });
                 sources.setImage(image);
             }
         };
@@ -2705,7 +2757,7 @@ private slots:
         const auto replace = [&](int width, int value) {
             if (range) {
                 RangeFrame frame; frame.width = width; frame.height = 8;
-                frame.zValues.assign(width * 8, float(value));
+                frame.zValues = makeSpan<float>(std::vector<float>(width * 8, float(value)));
                 backend.setRangeFrame(frame, RangeFrameChannel::Range);
             } else backend.setImage(makeNativeImage(GraphicsImagePixelFormat::Mono32, width, 8));
         };
@@ -2749,7 +2801,8 @@ private slots:
         request.source = makeBayerImage(8, 8);
         if (range) {
             auto frame = std::make_shared<RangeFrame>();
-            frame->width = 8; frame->height = 8; frame->zValues.assign(64, 10);
+            frame->width = 8; frame->height = 8;
+            frame->zValues = makeSpan<float>(std::vector<float>(64, 10));
             request.rangeSource = frame;
             request.rangeOptions.scalarRangeMode = ScalarRangeMode::FirstFrame;
         }
@@ -2787,13 +2840,17 @@ private slots:
     void fullResolutionRenderedExportPreservesNativeAnalysis()
     {
         QFETCH(int, format);
-        auto image = makeNativeImage(GraphicsImagePixelFormat(format), 4, 1);
-        auto* data = const_cast<std::uint8_t*>(image.data());
-        for (int i = 0; i < 4; ++i) {
-            if (image.pixelFormat == GraphicsImagePixelFormat::Mono32Float) {
-                const float value = 10.25F + i * 10; std::memcpy(data + 4*i, &value, 4);
-            } else { const std::int32_t value = 10 + i * 10; std::memcpy(data + 4*i, &value, 4); }
-        }
+        auto image = buildNativeImage(
+            GraphicsImagePixelFormat(format), 4, 1, 16,
+            [format](std::uint8_t* data) {
+                for (int i = 0; i < 4; ++i) {
+                    if (format == int(GraphicsImagePixelFormat::Mono32Float)) {
+                        const float value = 10.25F + i * 10; std::memcpy(data + 4 * i, &value, 4);
+                    } else {
+                        const std::int32_t value = 10 + i * 10; std::memcpy(data + 4 * i, &value, 4);
+                    }
+                }
+            });
         ImageViewBackend backend;
         backend.setImage(image);
         GraphicsDisplayOptions options;
@@ -2810,7 +2867,7 @@ private slots:
         QCOMPARE(rendered.pixelColor(3, 0).red(), qRound((format == int(GraphicsImagePixelFormat::Mono32Float) ? 40.25 : 40.0) * 255 / 100));
         const auto native = backend.analysisSourceNativeImage();
         QVERIFY(native);
-        QCOMPARE(std::memcmp(native->data(), image.data(), image.size), 0);
+        QCOMPARE(std::memcmp(native->data(), image.data(), image.pixels.size()), 0);
         QCOMPARE(graphicsImageScalarAt(*native, 0, 0), format == int(GraphicsImagePixelFormat::Mono32Float) ? 10.25 : 10.0);
         options.imageScalarAutoRange = true;
         backend.setDisplayOptions(options);
@@ -2833,7 +2890,7 @@ private slots:
 
         RangeFrame range;
         range.width = range.height = 2;
-        range.zValues = {1.F, 2.F, 3.F, 4.F};
+        range.zValues = makeSpan<float>({1.F, 2.F, 3.F, 4.F});
         backend.setRangeFrame(range, RangeFrameChannel::Range);
         const auto rangeSource = backend.saveImageSource();
         QCOMPARE(rangeSource.kind, GraphicsSaveImageKind::RangeFrameSource);

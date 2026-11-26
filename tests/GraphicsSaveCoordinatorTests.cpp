@@ -1,4 +1,5 @@
 #include "engine/io/GraphicsSaveCoordinator.h"
+#include "engine/GraphicsFrameBuilder.h"
 
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSaveProfiler.h"
@@ -74,8 +75,8 @@ GraphicsSaveFormatPlan::Request selectionRequest(const GraphicsFrame& frame,
     snapshot.frame = owned;
     snapshot.selected.rangeId = "range";
     snapshot.selected.range = std::shared_ptr<const RangeFrame>(
-        owned, &owned->ranges.front().payload);
-    snapshot.selected.rangeView = owned->ranges.front().initialView;
+        owned, &owned->ranges().front().payload);
+    snapshot.selected.rangeView = owned->ranges().front().initialView;
 
     GraphicsSaveFormatPlan::Request request;
     request.plan = GraphicsSaveFormatPlan::prepare(
@@ -89,12 +90,12 @@ GraphicsSaveFormatPlan::Request selectionRequest(const GraphicsFrame& frame,
 
 GraphicsFrame makeRangeFrame()
 {
-    GraphicsFrame frame;
+    GraphicsFrameBuilder builder;
     RangeFrame range;
     range.width = range.height = 2;
-    range.zValues = {1.F, 2.F, 3.F, 4.F};
-    frame.ranges.push_back({{"range"}, range, {}});
-    return frame;
+    range.zValues = builder.adopt(std::vector<float>{1.F, 2.F, 3.F, 4.F}).value();
+    builder.content().ranges.push_back({{"range"}, range, {}});
+    return std::move(builder).publish().value();
 }
 
 GraphicsSaveFormatPlan::Request graphicsFrameRequest(const GraphicsFrame& frame,
@@ -247,14 +248,16 @@ void GraphicsSaveCoordinatorTests::releasesSourceOwnerOnTheOwningThread()
     (*owner)[2] = 30;
     (*owner)[3] = 40;
     std::atomic<QThread*> releaseThread{nullptr};
-    GraphicsImage image;
-    image.storage = std::shared_ptr<const std::uint8_t>(
+    std::shared_ptr<const void> trackedOwner(
         owner->data(),
-        [owner, &releaseThread](const std::uint8_t*)
+        [owner, &releaseThread](const void*)
         {
             releaseThread.store(QThread::currentThread(), std::memory_order_release);
         });
-    image.size = 4;
+    GraphicsFrameBuilder builder;
+    GraphicsImage image;
+    image.pixels = builder.borrow<std::uint8_t>(
+        std::move(trackedOwner), owner->data(), 4U, GraphicsBorrow::Immutable).value();
     image.width = 2;
     image.height = 2;
     image.stride = 2;
@@ -337,9 +340,10 @@ void GraphicsSaveCoordinatorTests::graphicsFrameRunsInWorkerWithoutRenderedConve
 
     const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path);
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
-    QCOMPARE(loaded.frame.ranges.size(), std::size_t(1));
-    QVERIFY(loaded.frame.ranges.front().payload.zValues
-            == std::vector<float>({1.F, 2.F, 3.F, 4.F}));
+    QCOMPARE(loaded.frame.ranges().size(), std::size_t(1));
+    const auto& loadedZ = loaded.frame.ranges().front().payload.zValues;
+    QCOMPARE(std::vector<float>(loadedZ.begin(), loadedZ.end()),
+             std::vector<float>({1.F, 2.F, 3.F, 4.F}));
 }
 
 void GraphicsSaveCoordinatorTests::sceneWriterRunsInWorkerWithoutRenderedConversion()
@@ -370,9 +374,10 @@ void GraphicsSaveCoordinatorTests::sceneWriterRunsInWorkerWithoutRenderedConvers
 
     const auto loaded = GraphicsSceneFileIO::loadVti(path);
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
-    QCOMPARE(loaded.frame.ranges.size(), std::size_t(1));
-    QVERIFY(loaded.frame.ranges.front().payload.zValues
-            == std::vector<float>({1.F, 2.F, 3.F, 4.F}));
+    QCOMPARE(loaded.frame.ranges().size(), std::size_t(1));
+    const auto& loadedZ = loaded.frame.ranges().front().payload.zValues;
+    QCOMPARE(std::vector<float>(loadedZ.begin(), loadedZ.end()),
+             std::vector<float>({1.F, 2.F, 3.F, 4.F}));
 }
 
 void GraphicsSaveCoordinatorTests::reportsWriterFailureWithoutEmittingSuccess()

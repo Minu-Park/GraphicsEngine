@@ -224,7 +224,7 @@ void LiveMeasurementScenario::runSmoke(const QString& captureDirectory)
                             {"nativeRois", state.imageView->analysisRegionGeometry().size()},
                             {"nativeAnalysisTabs", state.tabs->count()}, {"seededMeasureRows", 2},
                             {"nativeMeasureRows", tableWidget->rowCount()},
-                            {"frame", static_cast<qint64>(state.engine->currentFrame().metadata.frameIndex)}}).toJson());
+                            {"frame", static_cast<qint64>(state.engine->currentFrame().metadata().frameIndex)}}).toJson());
                     else passed = false;
                     QApplication::exit(passed ? 0 : 1);
                 });

@@ -1,4 +1,5 @@
 #include "engine/GraphicsImagePreview.h"
+#include "engine/GraphicsFrameBuilder.h"
 
 #include <QtTest/QtTest>
 #include <atomic>
@@ -11,13 +12,20 @@ constexpr double Pi = 3.14159265358979323846; // M_PI is not standard C++ (MSVC 
 using GeometryRangeBuilder::Plane;
 using GeometryRangeBuilder::Side;
 
+template <typename T>
+GraphicsSpan<T> makeSpan(std::vector<T> values)
+{
+    GraphicsFrameBuilder builder;
+    return builder.adopt(std::move(values)).value();
+}
+
 // A tilted 10 x 10 quad: z equals x, so Z spans 0..10 across columns.
 SurfaceMeshData tiltedQuad(const GraphicsLengthUnit unit = GraphicsLengthUnit::Millimeter)
 {
     SurfaceMeshData mesh;
     mesh.coordinateUnit = unit;
-    mesh.xyz = {0, 0, 0, 10, 0, 10, 10, 10, 10, 0, 10, 0};
-    mesh.triangles = {0, 1, 2, 0, 2, 3};
+    mesh.xyz = makeSpan<float>({0, 0, 0, 10, 0, 10, 10, 10, 10, 0, 10, 0});
+    mesh.triangles = makeSpan<std::uint32_t>({0, 1, 2, 0, 2, 3});
     return mesh;
 }
 
@@ -33,7 +41,7 @@ PointCloudData sphereCloud()
             xyz.insert(xyz.end(), {float(5 * std::sin(theta) * std::cos(phi)),
                 float(5 * std::sin(theta) * std::sin(phi)), float(5 * std::cos(theta))});
         }
-    cloud.xyz = xyz;
+    cloud.xyz = makeSpan(std::move(xyz));
     return cloud;
 }
 }
@@ -111,12 +119,12 @@ private slots:
         QVERIFY(makeGraphicsGeometryPreview(SurfaceMeshData{}, {}).failure == GraphicsGeometryPreviewError::EmptyGeometry);
 
         SurfaceMeshData degenerate;
-        degenerate.xyz = {1, 1, 1, 1, 1, 1, 1, 1, 1};
-        degenerate.triangles = {0, 1, 2};
+        degenerate.xyz = makeSpan<float>({1, 1, 1, 1, 1, 1, 1, 1, 1});
+        degenerate.triangles = makeSpan<std::uint32_t>({0, 1, 2});
         QVERIFY(makeGraphicsGeometryPreview(degenerate, {}).failure == GraphicsGeometryPreviewError::NoCoverage);
 
         PointCloudData nonFinite;
-        nonFinite.xyz = {0, 0, 0, std::numeric_limits<float>::quiet_NaN(), 0, 0};
+        nonFinite.xyz = makeSpan<float>({0, 0, 0, std::numeric_limits<float>::quiet_NaN(), 0, 0});
         QVERIFY(makeGraphicsGeometryPreview(nonFinite, {}).failure == GraphicsGeometryPreviewError::NonFinite);
 
         GraphicsGeometryPreviewOptions options;
@@ -134,7 +142,7 @@ private slots:
     void singlePointUsesUnitSpacing()
     {
         PointCloudData cloud;
-        cloud.xyz = {3, 4, 5};
+        cloud.xyz = makeSpan<float>({3, 4, 5});
         const auto result = makeGraphicsGeometryPreview(cloud, {});
         QVERIFY2(result.preview.error.isEmpty(), qPrintable(result.preview.error));
         QCOMPARE(result.projection.spacing, 1.0);
@@ -153,7 +161,7 @@ private slots:
     {
         QFETCH(double, extent);
         PointCloudData cloud;
-        cloud.xyz = {0, 0, 0, float(extent), float(extent / 3.0), 1};
+        cloud.xyz = makeSpan<float>({0, 0, 0, float(extent), float(extent / 3.0), 1});
         const auto result = makeGraphicsGeometryPreview(cloud, {});
         QVERIFY2(result.preview.error.isEmpty(), qPrintable(result.preview.error));
         const int longest = std::max(result.projection.width, result.projection.height);
@@ -168,8 +176,8 @@ private slots:
         range.width = 4;
         range.height = 2;
         range.lengthUnit = GraphicsLengthUnit::Micrometer;
-        range.zValues = {1.0F, 2.0F, 3.0F, 5.0F, 0, 0, 0, 0};
-        range.validMask = {1, 1, 1, 1, 0, 0, 0, 0};
+        range.zValues = makeSpan<float>({1.0F, 2.0F, 3.0F, 5.0F, 0, 0, 0, 0});
+        range.validMask = makeSpan<std::uint8_t>({1, 1, 1, 1, 0, 0, 0, 0});
         const auto result = makeGraphicsRangePreview(range, QRect(0, 0, 4, 2));
         QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
         QVERIFY(result.zMin && result.zMax);
@@ -178,7 +186,7 @@ private slots:
         QCOMPARE(result.zUnit, GraphicsLengthUnit::Millimeter);
         QCOMPARE(result.image.pixelColor(0, 1), QColor(0, 0, 0));
 
-        range.validMask = {0, 0, 0, 0, 0, 0, 0, 0};
+        range.validMask = makeSpan<std::uint8_t>({0, 0, 0, 0, 0, 0, 0, 0});
         const auto empty = makeGraphicsRangePreview(range, QRect(0, 0, 4, 2));
         QVERIFY2(empty.error.isEmpty(), qPrintable(empty.error));
         QVERIFY(!empty.zMin && !empty.zMax);

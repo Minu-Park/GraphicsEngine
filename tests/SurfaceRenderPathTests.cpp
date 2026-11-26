@@ -1,4 +1,5 @@
 #include "graphics/vtk/pointcloud/PointCloudRenderPath.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "graphics/vtk/surface/SurfaceRenderPath.h"
 #include "graphics/data/GraphicsFiniteRange.h"
 #include "graphics/vtk/VtkScalarColorMapping.h"
@@ -55,12 +56,19 @@ void operator delete[](void* pointer, std::size_t) noexcept { std::free(pointer)
 
 namespace
 {
+template <typename T>
+GraphicsSpan<T> makeSpan(std::vector<T> values)
+{
+    GraphicsFrameBuilder builder;
+    return builder.adopt(std::move(values)).value();
+}
+
 RangeFrame makeFrame()
 {
     RangeFrame frame;
     frame.width = 2;
     frame.height = 2;
-    frame.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+    frame.zValues = makeSpan<float>({1.0F, 2.0F, 3.0F, 4.0F});
     return frame;
 }
 
@@ -80,8 +88,10 @@ private slots:
     void preparedRangeSharesImmutableTopologyAndPreservesFields()
     {
         auto frame = makeFrame();
-        frame.intensity = {1, 1000, 3, 4}; frame.intensityValidMask = {1, 0, 1, 1};
-        frame.confidence = {4, 3, 2, 1}; frame.confidenceValidMask = {1, 1, 0, 1};
+        frame.intensity = makeSpan<float>({1, 1000, 3, 4});
+        frame.intensityValidMask = makeSpan<std::uint8_t>({1, 0, 1, 1});
+        frame.confidence = makeSpan<float>({4, 3, 2, 1});
+        frame.confidenceValidMask = makeSpan<std::uint8_t>({1, 1, 0, 1});
         auto first = RangeSurfaceGeometry::build(frame);
         QVERIFY(first.has_value());
         QCOMPARE(first->xyz, std::vector<float>({0,0,1, 1,0,2, 0,1,3, 1,1,4}));
@@ -89,11 +99,11 @@ private slots:
         QCOMPARE(first->intensityRange.maximum, 4.0);
         const auto topology = first->topology;
         const auto oldIds = topology->pointIds;
-        frame.zValues[0] = 10;
+        frame.zValues = makeSpan<float>({10.0F, 2.0F, 3.0F, 4.0F});
         auto second = RangeSurfaceGeometry::build(frame, topology);
         QVERIFY(second.has_value()); QCOMPARE(second->topology, topology);
         QCOMPARE(first->heights[0], 1.0F); QCOMPARE(second->heights[0], 10.0F);
-        frame.zValues[1] = std::numeric_limits<float>::quiet_NaN();
+        frame.zValues = makeSpan<float>({10.0F, std::numeric_limits<float>::quiet_NaN(), 3.0F, 4.0F});
         auto third = RangeSurfaceGeometry::build(frame, topology);
         QVERIFY(third.has_value()); QVERIFY(third->topology != topology);
         QCOMPARE(topology->pointIds, oldIds);
@@ -138,8 +148,8 @@ private slots:
     void compactMeshAndCloudCellsKeepOriginalPointIds()
     {
         SurfaceMeshData mesh;
-        mesh.xyz = {0,0,1, 1,0,2, 0,1,3, 1,1,4};
-        mesh.triangles = {0,1,3, 0,3,2};
+        mesh.xyz = makeSpan<float>({0,0,1, 1,0,2, 0,1,3, 1,1,4});
+        mesh.triangles = makeSpan<std::uint32_t>({0,1,3, 0,3,2});
         SurfaceRenderPath surface;
         surface.setSurfaceMesh(mesh);
         auto* cells = surface.polyData()->GetPolys();
@@ -197,7 +207,7 @@ private slots:
         QCOMPARE(first.sourceBytes, std::uint64_t(16));
         QVERIFY(first.derivedExclusiveBytes > 0);
         QVERIFY(first.reservedVectorCapacityBytes > 0);
-        source.zValues[0] = 8;
+        source.zValues = makeSpan<float>({8.0F, 2.0F, 3.0F, 4.0F});
         path.setRangeFrame(source);
         GraphicsDiagnosticBuffers updated;
         GraphicsDiagnosticBuffers::addRange(updated.spans, source, false);
@@ -214,11 +224,16 @@ private slots:
         SurfaceRenderPath path;
         const auto check = [&](GraphicsImagePixelFormat format, auto samples) {
             using T = typename decltype(samples)::value_type;
+            GraphicsFrameBuilder builder;
             auto owned = std::make_shared<std::vector<T>>(samples);
             GraphicsImage image;
-            image.storage = {owned, reinterpret_cast<const std::uint8_t*>(owned->data())};
+            image.pixels = builder.borrow<std::uint8_t>(
+                owned,
+                reinterpret_cast<const std::uint8_t*>(owned->data()),
+                owned->size() * sizeof(T),
+                GraphicsBorrow::Immutable).value();
             image.width = image.height = 2; image.stride = 2 * sizeof(T);
-            image.size = owned->size() * sizeof(T); image.pixelFormat = format;
+            image.pixelFormat = format;
             const auto original = *owned;
             path.setScalarImage(image);
             QVERIFY(path.isScalarImageSurface());
@@ -263,15 +278,16 @@ private slots:
 
     void scalarImageSurfaceUsesPaddedRowsAndRejectsInvalidStorage()
     {
+        GraphicsFrameBuilder builder;
         auto data = std::make_shared<std::vector<std::uint8_t>>(std::initializer_list<std::uint8_t>{1,2,99,3,4,99});
-        GraphicsImage image; image.storage = {data,data->data()};
-        image.width = image.height = 2; image.stride = 3; image.size = 6;
+        GraphicsImage image;
+        image.pixels = builder.borrow<std::uint8_t>(
+            data, data->data(), data->size(), GraphicsBorrow::Immutable).value();
+        image.width = image.height = 2; image.stride = 3;
         image.pixelFormat = GraphicsImagePixelFormat::Mono8;
         SurfaceRenderPath path; path.setScalarImage(image);
         QCOMPARE(path.polyData()->GetPointData()->GetScalars()->GetTuple1(2), 3.0);
         image.width = 4096; image.height = 2048; image.stride = 4096;
-        // The declared storage length must cover the readable image layout.
-        image.size = data->size();
         // Invalid storage must be rejected before reading its allocation.
         QVERIFY(!graphicsImageCanFormSurface(image)); path.setScalarImage(image); QVERIFY(!path.hasData());
     }
@@ -286,10 +302,13 @@ private slots:
     void scalarImageSurfaceAllocationFailureClearsAndRecovers()
     {
         QFETCH(int, allocation);
+        GraphicsFrameBuilder builder;
         auto bytes = std::make_shared<std::vector<std::uint8_t>>(1024U * 1024U, 17);
-        GraphicsImage image; image.storage = {bytes, bytes->data()};
+        GraphicsImage image;
+        image.pixels = builder.borrow<std::uint8_t>(
+            bytes, bytes->data(), bytes->size(), GraphicsBorrow::Immutable).value();
         image.width = image.height = 1024; image.stride = 1024;
-        image.size = bytes->size(); image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
         SurfaceRenderPath path; path.setRangeFrame(makeFrame());
         QVERIFY(path.hasData());
         QTest::ignoreMessage(QtWarningMsg,
@@ -306,7 +325,8 @@ private slots:
         QCOMPARE(path.polyData()->GetNumberOfPoints(), vtkIdType(0));
         QCOMPARE(path.polyData()->GetNumberOfCells(), vtkIdType(0));
         QCOMPARE(image.data(), bytes->data()); QCOMPARE(bytes->back(), std::uint8_t(17));
-        image.width = image.height = 2; image.stride = 2; image.size = 4;
+        image.width = image.height = 2; image.stride = 2;
+        image.pixels = image.pixels.subspan(0, 4);
         path.setScalarImage(image);
         QVERIFY(path.hasData()); QVERIFY(path.isScalarImageSurface());
         QCOMPARE(path.rangeSampleCount(), std::size_t(4));
@@ -337,10 +357,12 @@ private slots:
             const float value = 1.0e30F;
             std::memcpy(&data->back(), &value, sizeof(value));
         }
+        GraphicsFrameBuilder builder;
         GraphicsImage image;
-        image.storage = {data, reinterpret_cast<const std::uint8_t*>(data->data())};
+        image.pixels = builder.borrow<std::uint8_t>(
+            data, reinterpret_cast<const std::uint8_t*>(data->data()), count * 4, GraphicsBorrow::Immutable).value();
         image.width = width; image.height = height; image.stride = width * 4;
-        image.size = count * 4; image.pixelFormat = format;
+        image.pixelFormat = format;
         QVERIFY(graphicsImageCanFormSurface(image));
         SurfaceRenderPath path;
         path.setScalarImage(image);
@@ -371,19 +393,19 @@ private slots:
         RangeFrame frame = makeFrame();
         if (hasValidMask)
         {
-            frame.validMask.assign(frame.zValues.size(), 1U);
+            frame.validMask = makeSpan<std::uint8_t>(std::vector<std::uint8_t>(frame.zValues.size(), 1U));
         }
 
         path.setRangeFrame(frame);
         QCOMPARE(path.polyData()->GetNumberOfPoints(), static_cast<vtkIdType>(4));
         QCOMPARE(path.polyData()->GetNumberOfCells(), static_cast<vtkIdType>(2));
 
-        frame.zValues[3] = std::numeric_limits<float>::quiet_NaN();
+        frame.zValues = makeSpan<float>({1.0F, 2.0F, 3.0F, std::numeric_limits<float>::quiet_NaN()});
         path.setRangeFrame(frame);
         QCOMPARE(path.polyData()->GetNumberOfPoints(), static_cast<vtkIdType>(3));
         QCOMPARE(path.polyData()->GetNumberOfCells(), static_cast<vtkIdType>(0));
 
-        frame.zValues[3] = 4.0F;
+        frame.zValues = makeSpan<float>({1.0F, 2.0F, 3.0F, 4.0F});
         path.setRangeFrame(frame);
         QCOMPARE(path.polyData()->GetNumberOfPoints(), static_cast<vtkIdType>(4));
         QCOMPARE(path.polyData()->GetNumberOfCells(), static_cast<vtkIdType>(2));
@@ -395,7 +417,8 @@ private slots:
         RangeFrame frame;
         frame.width = 2001;
         frame.height = 1000;
-        frame.zValues.assign(static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height), 1.0F);
+        frame.zValues = makeSpan<float>(std::vector<float>(
+            static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height), 1.0F));
 
         path.setRangeFrame(frame);
         QCOMPARE(path.polyData()->GetNumberOfPoints(), static_cast<vtkIdType>(2'001'000));
@@ -407,7 +430,8 @@ private slots:
         RangeFrame frame;
         frame.width = 4000;
         frame.height = 3000;
-        frame.zValues.assign(12'000'000U, 1.0F);
+        std::vector<float> zValues(12'000'000U, 1.0F);
+        frame.zValues = makeSpan(zValues);
         path.setRangeFrame(frame);
         auto* data = path.polyData();
         auto* points = data->GetPoints();
@@ -423,7 +447,8 @@ private slots:
         QCOMPARE(data->GetNumberOfCells(), cellCount);
         for (int iteration = 0; iteration < 3; ++iteration)
         {
-            std::fill(frame.zValues.begin(), frame.zValues.end(), float(iteration + 2));
+            std::fill(zValues.begin(), zValues.end(), float(iteration + 2));
+            frame.zValues = makeSpan(zValues);
             path.setRangeFrame(frame);
             QCOMPARE(path.polyData(), data);
             QCOMPARE(data->GetPoints()->GetData()->GetVoidPointer(0), pointStorage);
@@ -445,14 +470,16 @@ private slots:
         RangeFrame frame;
         frame.width = 3;
         frame.height = 3;
-        frame.zValues.assign(9U, 1.0F);
-        frame.zValues[4] = std::numeric_limits<float>::quiet_NaN();
+        std::vector<float> zValues(9U, 1.0F);
+        zValues[4] = std::numeric_limits<float>::quiet_NaN();
+        frame.zValues = makeSpan(zValues);
 
         path.setRangeFrame(frame);
         QCOMPARE(path.polyData()->GetNumberOfPoints(), static_cast<vtkIdType>(8));
         QCOMPARE(path.polyData()->GetNumberOfCells(), static_cast<vtkIdType>(2));
 
-        frame.zValues[4] = 1.0F;
+        zValues[4] = 1.0F;
+        frame.zValues = makeSpan(std::move(zValues));
         path.setRangeFrame(frame);
         QCOMPARE(path.polyData()->GetNumberOfCells(), static_cast<vtkIdType>(8));
     }
@@ -474,31 +501,37 @@ private slots:
         frame.width = 401;
         frame.height = 301;
         const std::size_t count = static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height);
-        frame.zValues.resize(count);
+        std::vector<float> zValues(count);
+        std::vector<std::uint8_t> validMask;
         if (withValidMask)
         {
-            frame.validMask.assign(count, 1U);
+            validMask.assign(count, 1U);
         }
         for (std::size_t index = 0; index < count; ++index)
         {
-            frame.zValues[index] = static_cast<float>(index % 97) * 0.5F;
+            zValues[index] = static_cast<float>(index % 97) * 0.5F;
             const bool invalid = (index * 2654435761U) % 17U == 0U;
             if (withValidMask && (index * 40503U) % 29U == 0U)
             {
                 // Effective occupancy combines the mask with finite XYZ.
-                frame.zValues[index] = std::numeric_limits<float>::quiet_NaN();
+                zValues[index] = std::numeric_limits<float>::quiet_NaN();
             }
             if (invalid)
             {
                 if (withValidMask)
                 {
-                    frame.validMask[index] = 0U;
+                    validMask[index] = 0U;
                 }
                 else
                 {
-                    frame.zValues[index] = std::numeric_limits<float>::quiet_NaN();
+                    zValues[index] = std::numeric_limits<float>::quiet_NaN();
                 }
             }
+        }
+        frame.zValues = makeSpan(zValues);
+        if (withValidMask)
+        {
+            frame.validMask = makeSpan(std::move(validMask));
         }
 
         // Serial reference.
@@ -568,10 +601,11 @@ private slots:
         }
 
         // The stable-topology path rewrites coordinates in place with the same order.
-        for (float& value : frame.zValues)
+        for (float& value : zValues)
         {
             if (std::isfinite(value)) value += 1.0F;
         }
+        frame.zValues = makeSpan(std::move(zValues));
         path.setRangeFrame(frame);
         QCOMPARE(path.polyData()->GetNumberOfPoints(), static_cast<vtkIdType>(points.size()));
         double first[3]{};
@@ -586,15 +620,19 @@ private slots:
         RangeFrame frame;
         frame.width = 3;
         frame.height = 3;
-        frame.zValues.assign(9U, 1.0F);
-        frame.intensity.assign(9U, 10.0F);
-        frame.intensity[4] = 1000.0F;
-        frame.intensityValidMask.assign(9U, 1U);
-        frame.intensityValidMask[4] = 0U;
-        frame.confidence.assign(9U, 0.5F);
-        frame.confidence[2] = 99.0F;
-        frame.confidenceValidMask.assign(9U, 1U);
-        frame.confidenceValidMask[2] = 0U;
+        frame.zValues = makeSpan<float>(std::vector<float>(9U, 1.0F));
+        std::vector<float> intensity(9U, 10.0F);
+        intensity[4] = 1000.0F;
+        frame.intensity = makeSpan(std::move(intensity));
+        std::vector<std::uint8_t> intensityMask(9U, 1U);
+        intensityMask[4] = 0U;
+        frame.intensityValidMask = makeSpan(std::move(intensityMask));
+        std::vector<float> confidence(9U, 0.5F);
+        confidence[2] = 99.0F;
+        frame.confidence = makeSpan(std::move(confidence));
+        std::vector<std::uint8_t> confidenceMask(9U, 1U);
+        confidenceMask[2] = 0U;
+        frame.confidenceValidMask = makeSpan(std::move(confidenceMask));
         QVERIFY(frame.isValid());
 
         SurfaceRenderPath path;
@@ -629,10 +667,10 @@ private slots:
         QFETCH(bool, confidence);
         QFETCH(bool, sparse);
         RangeFrame frame = makeFrame();
-        frame.intensity = {10.0F, 20.0F, 9999.0F, 40.0F};
-        frame.confidence = {100.0F, 200.0F, -9999.0F, 400.0F};
-        frame.intensityValidMask = frame.confidenceValidMask = {1U, 1U, 0U, 1U};
-        if (sparse) frame.validMask = {1U, 0U, 1U, 1U};
+        frame.intensity = makeSpan<float>({10.0F, 20.0F, 9999.0F, 40.0F});
+        frame.confidence = makeSpan<float>({100.0F, 200.0F, -9999.0F, 400.0F});
+        frame.intensityValidMask = frame.confidenceValidMask = makeSpan<std::uint8_t>({1U, 1U, 0U, 1U});
+        if (sparse) frame.validMask = makeSpan<std::uint8_t>({1U, 0U, 1U, 1U});
         const auto pointCount = static_cast<vtkIdType>(sparse ? 3 : 4);
         PointCloudRenderPath path;
         PointCloudRenderOptions options;
@@ -667,18 +705,18 @@ private slots:
         path.setRenderOptions(options);
 
         PointCloudData first;
-        first.xyz = {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F};
+        first.xyz = makeSpan<float>({0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F});
         path.setPointCloud(first);
         QCOMPARE(mapperRange(path.actor())[1], 1.0);
 
         PointCloudData pinned;
-        pinned.xyz = {0.0F, 0.0F, 50.0F, 1.0F, 0.0F, 60.0F};
+        pinned.xyz = makeSpan<float>({0.0F, 0.0F, 50.0F, 1.0F, 0.0F, 60.0F});
         path.setPointCloud(pinned);
         QCOMPARE(mapperRange(path.actor())[1], 1.0);
 
         path.clear();
         PointCloudData second;
-        second.xyz = {0.0F, 0.0F, 100.0F, 1.0F, 0.0F, 200.0F};
+        second.xyz = makeSpan<float>({0.0F, 0.0F, 100.0F, 1.0F, 0.0F, 200.0F});
         path.setPointCloud(second);
         QCOMPARE(mapperRange(path.actor())[0], 100.0);
         QCOMPARE(mapperRange(path.actor())[1], 200.0);
@@ -690,8 +728,8 @@ private slots:
         const auto makeCloud = [](const float zBase)
         {
             PointCloudData cloud;
-            cloud.xyz = {0.0F, 0.0F, zBase, 1.0F, 0.0F, zBase + 1.0F, 2.0F, 0.0F, zBase + 2.0F};
-            cloud.scalarFields.push_back({"Intensity", {7.0F, 8.0F, 9.0F}, {}});
+            cloud.xyz = makeSpan<float>({0.0F, 0.0F, zBase, 1.0F, 0.0F, zBase + 1.0F, 2.0F, 0.0F, zBase + 2.0F});
+            cloud.scalarFields.push_back({"Intensity", makeSpan<float>({7.0F, 8.0F, 9.0F}), {}});
             return cloud;
         };
         const auto activeScalar = [](PointCloudRenderPath& path, const vtkIdType index)
@@ -752,7 +790,7 @@ private slots:
         surface.setRangeFrame(makeFrame());
         PointCloudRenderPath cloud;
         PointCloudData points;
-        points.xyz = {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F};
+        points.xyz = makeSpan<float>({0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F});
         cloud.setPointCloud(points);
 
         for (vtkActor* actor : {surface.actor(), cloud.actor()})
@@ -799,14 +837,18 @@ private slots:
 
     void scalarImageColorChangesKeepExactValuesAndReleaseOnMeshTransition()
     {
+        GraphicsFrameBuilder builder;
         auto storage = std::make_shared<std::vector<std::uint32_t>>(
             std::initializer_list<std::uint32_t>{4294967294U, 4294967295U, 4294967294U, 4294967295U});
         GraphicsImage image;
-        image.storage = {storage, reinterpret_cast<const std::uint8_t*>(storage->data())};
+        image.pixels = builder.borrow<std::uint8_t>(
+            storage,
+            reinterpret_cast<const std::uint8_t*>(storage->data()),
+            storage->size() * sizeof(std::uint32_t),
+            GraphicsBorrow::Immutable).value();
         image.width = 2;
         image.height = 2;
         image.stride = image.width * sizeof(std::uint32_t);
-        image.size = storage->size() * sizeof(std::uint32_t);
         image.pixelFormat = GraphicsImagePixelFormat::Mono32;
         SurfaceRenderPath path;
         path.setScalarImage(image);
@@ -831,8 +873,8 @@ private slots:
         }
 
         SurfaceMeshData mesh;
-        mesh.xyz = {0.0F, 0.0F, 10.0F, 1.0F, 0.0F, 20.0F, 0.0F, 1.0F, 30.0F};
-        mesh.triangles = {0, 1, 2};
+        mesh.xyz = makeSpan<float>({0.0F, 0.0F, 10.0F, 1.0F, 0.0F, 20.0F, 0.0F, 1.0F, 30.0F});
+        mesh.triangles = makeSpan<std::uint32_t>({0, 1, 2});
         path.setSurfaceMesh(mesh);
         QVERIFY(!path.isScalarImageSurface());
         QCOMPARE(path.rangeSampleCount(), std::size_t(0));
@@ -846,8 +888,8 @@ private slots:
     void pointCloudOwnedScalarsUseFiniteRange()
     {
         PointCloudData cloud;
-        cloud.xyz = {0.0F, 0.0F, 10.0F, 1.0F, 0.0F, 20.0F, 2.0F, 0.0F, 30.0F};
-        cloud.scalarFields.push_back({"Scalar", {1.0F, std::numeric_limits<float>::infinity(), 3.0F}, {}});
+        cloud.xyz = makeSpan<float>({0.0F, 0.0F, 10.0F, 1.0F, 0.0F, 20.0F, 2.0F, 0.0F, 30.0F});
+        cloud.scalarFields.push_back({"Scalar", makeSpan<float>({1.0F, std::numeric_limits<float>::infinity(), 3.0F}), {}});
         PointCloudRenderPath path;
         PointCloudRenderOptions options;
         options.colorMode = ColorMode::Rainbow;
@@ -862,7 +904,7 @@ private slots:
     {
         SurfaceRenderPath path;
         RangeFrame frame = makeFrame();
-        frame.zValues[3] = std::numeric_limits<float>::infinity();
+        frame.zValues = makeSpan<float>({1.0F, 2.0F, 3.0F, std::numeric_limits<float>::infinity()});
         path.setRangeFrame(frame);
 
         // Unrenderable samples are already removed from the topology; the
@@ -879,7 +921,7 @@ private slots:
     {
         PointCloudRenderPath path;
         PointCloudData cloud;
-        cloud.xyz = {1.0e6F, 0.0F, 0.0F, 1.0e6F + 1.0F, 0.0F, 1.0F};
+        cloud.xyz = makeSpan<float>({1.0e6F, 0.0F, 0.0F, 1.0e6F + 1.0F, 0.0F, 1.0F});
         path.setPointCloud(cloud);
         auto* mapper = vtkPolyDataMapper::SafeDownCast(path.actor()->GetMapper());
         QVERIFY(mapper != nullptr);

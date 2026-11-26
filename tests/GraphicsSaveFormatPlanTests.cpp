@@ -1,4 +1,5 @@
 #include "engine/io/GraphicsSaveFormatPlan.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 
@@ -42,9 +43,9 @@ GraphicsSaveSnapshot frameSnapshot(const GraphicsFrame& frame, const std::string
     snapshot.frame = std::make_shared<const GraphicsFrame>(frame);
     if (!rangeId.empty())
     {
-        const auto it = std::find_if(snapshot.frame->ranges.cbegin(), snapshot.frame->ranges.cend(),
+        const auto it = std::find_if(snapshot.frame->ranges().cbegin(), snapshot.frame->ranges().cend(),
             [&rangeId](const auto& resource) { return resource.descriptor.id == rangeId; });
-        if (it != snapshot.frame->ranges.cend())
+        if (it != snapshot.frame->ranges().cend())
         {
             snapshot.selected.rangeId = rangeId;
             snapshot.selected.range = std::shared_ptr<const RangeFrame>(
@@ -53,6 +54,19 @@ GraphicsSaveSnapshot frameSnapshot(const GraphicsFrame& frame, const std::string
         }
     }
     return snapshot;
+}
+
+template <typename T>
+GraphicsSpan<T> makeSpan(std::vector<T> values)
+{
+    GraphicsFrameBuilder builder;
+    return builder.adopt(std::move(values)).value();
+}
+
+template <typename T>
+bool sameSpan(const GraphicsSpan<T>& a, const GraphicsSpan<T>& b)
+{
+    return std::equal(a.begin(), a.end(), b.begin(), b.end());
 }
 } // namespace
 
@@ -196,13 +210,14 @@ void GraphicsSaveFormatPlanTests::sceneWritersPreserveFrameScope()
     QFETCH(QString, extension);
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    GraphicsFrame frame;
+    GraphicsFrameBuilder builder;
     RangeFrame range;
     range.width = range.height = 2;
-    range.zValues = {1.F, 2.F, 3.F, 4.F};
-    frame.ranges.push_back({{"first"}, range, {}});
-    range.zValues = {10.F, 20.F, 30.F, 40.F};
-    frame.ranges.push_back({{"selected"}, range, {}});
+    range.zValues = makeSpan<float>({1.F, 2.F, 3.F, 4.F});
+    builder.content().ranges.push_back({{"first"}, range, {}});
+    range.zValues = makeSpan<float>({10.F, 20.F, 30.F, 40.F});
+    builder.content().ranges.push_back({{"selected"}, range, {}});
+    const GraphicsFrame frame = std::move(builder).publish().value();
     const GraphicsSaveSnapshot snapshot = frameSnapshot(frame, "selected");
     GraphicsSaveFormatPlan::Request request;
     request.plan = GraphicsSaveFormatPlan::prepare(
@@ -224,63 +239,63 @@ void GraphicsSaveFormatPlanTests::sceneWritersPreserveFrameScope()
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
     if (extension == QStringLiteral("gfd"))
     {
-        QCOMPARE(loaded.frame.ranges.size(), std::size_t(2));
-        QCOMPARE(loaded.frame.ranges.front().payload.zValues.front(), 1.F);
-        QCOMPARE(loaded.frame.ranges.back().payload.zValues.front(), 10.F);
+        QCOMPARE(loaded.frame.ranges().size(), std::size_t(2));
+        QCOMPARE(loaded.frame.ranges().front().payload.zValues.front(), 1.F);
+        QCOMPARE(loaded.frame.ranges().back().payload.zValues.front(), 10.F);
     }
     else if (extension == QStringLiteral("vts") || extension == QStringLiteral("vti"))
     {
-        QCOMPARE(loaded.frame.ranges.size(), std::size_t(1));
-        QCOMPARE(loaded.frame.ranges.front().payload.zValues, range.zValues);
+        QCOMPARE(loaded.frame.ranges().size(), std::size_t(1));
+        QVERIFY(sameSpan(loaded.frame.ranges().front().payload.zValues, range.zValues));
     }
     else
     {
-        QCOMPARE(loaded.frame.pointClouds.size(), std::size_t(1));
-        QCOMPARE(loaded.frame.pointClouds.front().payload.xyz.size(), std::size_t(12));
-        QCOMPARE(loaded.frame.pointClouds.front().payload.xyz[2], 10.F);
+        QCOMPARE(loaded.frame.pointClouds().size(), std::size_t(1));
+        QCOMPARE(loaded.frame.pointClouds().front().payload.xyz.size(), std::size_t(12));
+        QCOMPARE(loaded.frame.pointClouds().front().payload.xyz[2], 10.F);
     }
 }
 
 void GraphicsSaveFormatPlanTests::saveSnapshotMaterializesOnlyActiveOverrides()
 {
-    GraphicsFrame base;
+    GraphicsFrameBuilder baseBuilder;
     RangeFrame first;
     first.width = first.height = 2;
-    first.zValues = {1.F, 2.F, 3.F, 4.F};
-    base.ranges.push_back({{"first"}, first, {}});
+    first.zValues = makeSpan<float>({1.F, 2.F, 3.F, 4.F});
+    baseBuilder.content().ranges.push_back({{"first"}, first, {}});
     RangeFrame second = first;
-    second.zValues = {5.F, 6.F, 7.F, 8.F};
-    base.ranges.push_back({{"second"}, second, {}});
-    const auto shared = std::make_shared<const GraphicsFrame>(base);
+    second.zValues = makeSpan<float>({5.F, 6.F, 7.F, 8.F});
+    baseBuilder.content().ranges.push_back({{"second"}, second, {}});
+    const auto shared = std::make_shared<const GraphicsFrame>(std::move(baseBuilder).publish().value());
 
     GraphicsSaveSnapshot selected;
     selected.frame = shared;
     selected.selected.rangeId = "second";
-    selected.selected.range = std::shared_ptr<const RangeFrame>(shared, &shared->ranges.back().payload);
-    selected.selected.rangeView = shared->ranges.back().initialView;
+    selected.selected.range = std::shared_ptr<const RangeFrame>(shared, &shared->ranges().back().payload);
+    selected.selected.rangeView = shared->ranges().back().initialView;
     QVERIFY(!selected.hasFrameOverrides());
     const GraphicsFrame sharedFrame = selected.materializeFrame();
-    QCOMPARE(sharedFrame.ranges.size(), std::size_t(2));
-    QCOMPARE(sharedFrame.ranges.back().payload.zValues, second.zValues);
+    QCOMPARE(sharedFrame.ranges().size(), std::size_t(2));
+    QVERIFY(sameSpan(sharedFrame.ranges().back().payload.zValues, second.zValues));
 
     RangeFrame derived = second;
-    derived.zValues = {9.F, 10.F, 11.F, 12.F};
+    derived.zValues = makeSpan<float>({9.F, 10.F, 11.F, 12.F});
     InitialView3D view;
     view.distanceScale = 2.0;
     selected.selected.range = std::make_shared<const RangeFrame>(derived);
     selected.selected.rangeView = view;
     QVERIFY(selected.hasFrameOverrides());
     const GraphicsFrame materialized = selected.materializeFrame();
-    QCOMPARE(materialized.ranges.size(), std::size_t(2));
-    QCOMPARE(materialized.ranges.front().payload.zValues, first.zValues);
-    QCOMPARE(materialized.ranges.back().payload.zValues, derived.zValues);
-    QVERIFY(materialized.ranges.back().initialView.has_value());
-    QCOMPARE(materialized.ranges.back().initialView->distanceScale, 2.0);
-    QCOMPARE(shared->ranges.back().payload.zValues, second.zValues);
+    QCOMPARE(materialized.ranges().size(), std::size_t(2));
+    QVERIFY(sameSpan(materialized.ranges().front().payload.zValues, first.zValues));
+    QVERIFY(sameSpan(materialized.ranges().back().payload.zValues, derived.zValues));
+    QVERIFY(materialized.ranges().back().initialView.has_value());
+    QCOMPARE(materialized.ranges().back().initialView->distanceScale, 2.0);
+    QVERIFY(sameSpan(shared->ranges().back().payload.zValues, second.zValues));
     const GraphicsFrame selection = selected.materializeSelection();
-    QCOMPARE(selection.ranges.size(), std::size_t(1));
-    QCOMPARE(selection.ranges.front().payload.zValues, derived.zValues);
-    QCOMPARE(QString::fromStdString(selection.ranges.front().descriptor.id),
+    QCOMPARE(selection.ranges().size(), std::size_t(1));
+    QVERIFY(sameSpan(selection.ranges().front().payload.zValues, derived.zValues));
+    QCOMPARE(QString::fromStdString(selection.ranges().front().descriptor.id),
              QStringLiteral("second"));
 }
 
@@ -309,11 +324,12 @@ void GraphicsSaveFormatPlanTests::sceneWriterFailurePreservesExistingFile()
     QCOMPARE(existing.write("original"), qint64(8));
     existing.close();
 
-    GraphicsFrame frame;
+    GraphicsFrameBuilder builder;
     RangeFrame range;
     range.width = range.height = 2;
-    range.zValues = {1.F, 2.F, 3.F, 4.F};
-    frame.ranges.push_back({{"range"}, range, {}});
+    range.zValues = makeSpan<float>({1.F, 2.F, 3.F, 4.F});
+    builder.content().ranges.push_back({{"range"}, range, {}});
+    const GraphicsFrame frame = std::move(builder).publish().value();
     const GraphicsSaveSnapshot snapshot = frameSnapshot(frame, "range");
     GraphicsSaveFormatPlan::Request request;
     request.plan = GraphicsSaveFormatPlan::prepare(

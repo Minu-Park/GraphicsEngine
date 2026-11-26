@@ -1,4 +1,5 @@
 #include "engine/io/GraphicsImageFileWriter.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/io/GraphicsInputFileLoader.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
@@ -230,11 +231,15 @@ private slots:
 
         auto samples = std::make_shared<std::array<std::uint32_t, 4>>(
             std::array<std::uint32_t, 4>{0U, 16777217U, 4294967294U, 4294967295U});
+        GraphicsFrameBuilder builder;
         GraphicsImage image;
-        image.storage = {samples, reinterpret_cast<const std::uint8_t*>(samples->data())};
+        image.pixels = builder.borrow<std::uint8_t>(
+            samples,
+            reinterpret_cast<const std::uint8_t*>(samples->data()),
+            samples->size() * sizeof(std::uint32_t),
+            GraphicsBorrow::Immutable).value();
         image.width = image.height = 2;
         image.stride = 2 * sizeof(std::uint32_t);
-        image.size = samples->size() * sizeof(std::uint32_t);
         image.pixelFormat = GraphicsImagePixelFormat::Mono32;
         const QString nativePath = QDir(folder).filePath(QStringLiteral("native"));
         const auto nativeResult = GraphicsImageFileWriter::saveImage(image, nativePath);
@@ -242,9 +247,9 @@ private slots:
         QVERIFY(nativeResult.filePath.endsWith(QStringLiteral(".tif")));
         const auto loaded = GraphicsInputFileLoader::loadFrame(nativeResult.filePath);
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
-        QCOMPARE(loaded.frame.images.size(), std::size_t(1));
+        QCOMPARE(loaded.frame.images().size(), std::size_t(1));
         for (int index = 0; index < 4; ++index)
-            QCOMPARE(graphicsImageScalarAt(loaded.frame.images.front().payload, index % 2, index / 2),
+            QCOMPARE(graphicsImageScalarAt(loaded.frame.images().front().payload, index % 2, index / 2),
                      double((*samples)[index]));
         QCOMPARE(QDir(folder).entryList(QDir::Files).size(), qsizetype(2));
     }

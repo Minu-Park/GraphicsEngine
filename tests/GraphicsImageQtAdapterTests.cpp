@@ -31,7 +31,7 @@ private slots:
         QCOMPARE(image.pixelFormat, GraphicsImagePixelFormat::Mono16);
         QCOMPARE(image.bitsPerPixel, 16);
         QCOMPARE(image.stride, source.bytesPerLine());
-        QCOMPARE(image.size, static_cast<std::size_t>(source.bytesPerLine() * source.height()));
+        QCOMPARE(image.pixels.size(), static_cast<std::size_t>(source.bytesPerLine() * source.height()));
     }
 
     void preservesRgbFormats()
