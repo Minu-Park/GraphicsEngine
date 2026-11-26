@@ -105,11 +105,21 @@ std::uint32_t wireImageFormat(GraphicsImagePixelFormat format) noexcept {
 }
 std::size_t stringBytes(const std::string& s) { return 4 + s.size(); }
 bool validString(const std::string& s) { return s.size() <= GraphicsFrameWire::kMaxStringBytes; }
+std::size_t descriptorBytes(const MeasurementFieldDescriptor& d) { return stringBytes(d.id) + stringBytes(d.displayName) + stringBytes(d.unitSymbol) + 8; }
+bool validDescriptor(const MeasurementFieldDescriptor& d) { return validString(d.id) && validString(d.displayName) && validString(d.unitSymbol) && static_cast<unsigned>(d.domain) <= 4 && static_cast<unsigned>(d.sampleKind) <= 3; }
+void writeDescriptor(GraphicsFrameWire::WireWriter& w, const MeasurementFieldDescriptor& d) { w.string(d.id); w.string(d.displayName); w.string(d.unitSymbol); w.u16(static_cast<std::uint16_t>(d.domain) + 1); w.u16(static_cast<std::uint16_t>(d.sampleKind) + 1); w.u32(d.bitsPerSample); }
+template<class F> void rangeSpans(const RangeFrame& p, F&& f) {
+    using R = GraphicsFrameWire::SpanRole;
+    f(R::Z, p.zValues); f(R::X, p.xValues); f(R::Y, p.yValues); f(R::RangeValidity, p.validMask); f(R::IntensityValidity, p.intensityValidMask); f(R::ConfidenceValidity, p.confidenceValidMask); f(R::Intensity, p.intensity); f(R::Confidence, p.confidence); f(R::RawRange, p.rangeRaw); f(R::RawIntensity, p.intensityRaw); f(R::RawConfidence, p.confidenceRaw); f(R::RGB, p.rgb);
+}
+std::size_t resourceCommonBytes(const GraphicsResourceDescriptor& d, bool view) { return 20 + stringBytes(d.id) + stringBytes(d.displayName) + stringBytes(d.groupId) + stringBytes(d.registeredResourceId) + stringBytes(d.sourceGridResourceId) + (view ? 60 : 0); }
+bool validResourceStrings(const GraphicsResourceDescriptor& d) { return validString(d.id) && validString(d.displayName) && validString(d.groupId) && validString(d.registeredResourceId) && validString(d.sourceGridResourceId); }
+
 }
 GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame& frame, const GraphicsWireStorageResolver& resolver, GraphicsFrameWire::WireWriter& w)
 {
     using namespace GraphicsFrameWire;
-    if (!frame.isValid() || !frame.ranges().empty() || !frame.pointClouds().empty() || !frame.surfaces().empty() || frame.images().size() > kMaxResources) return GraphicsFrameError::InvalidInput;
+    if (!frame.isValid() || !frame.pointClouds().empty() || !frame.surfaces().empty() || frame.images().size() + frame.ranges().size() > kMaxResources) return GraphicsFrameError::InvalidInput;
     const auto& meta = frame.metadata();
     if (!validString(meta.sourceName) || !validString(meta.cohortId) || !validString(meta.frameId)) return GraphicsFrameError::Capacity;
     std::array<GraphicsWireStorageRef, 16> inlineRefs{};
@@ -128,9 +138,27 @@ GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame& frame, 
         ++refCount;
         size += 20 + stringBytes(d.id) + stringBytes(d.displayName) + stringBytes(d.groupId) + stringBytes(d.registeredResourceId) + stringBytes(d.sourceGridResourceId) + (image.initialView ? 60 : 0) + 36 + 24;
     }
+    for (const auto& range : frame.ranges()) {
+        const auto& d = range.descriptor; const auto& p = range.payload;
+        if (!validResourceStrings(d) || !validString(p.sensorType) || !validString(p.frameId) || !validDescriptor(p.rangeField) || !validDescriptor(p.intensityField) || !validDescriptor(p.confidenceField) || static_cast<unsigned>(p.lengthUnit) > 3 || static_cast<unsigned>(p.xyCoordinateMode) > 2) return GraphicsFrameError::InvalidInput;
+        GraphicsFrameError error = GraphicsFrameError::None; std::size_t count = 0;
+        rangeSpans(p, [&](SpanRole, const auto& span) {
+            if (span.empty() || error != GraphicsFrameError::None) return;
+            using T = std::remove_cv_t<std::remove_pointer_t<decltype(span.data())>>;
+            if (span.size() > (std::numeric_limits<std::size_t>::max)() / sizeof(T)) { error = GraphicsFrameError::Capacity; return; }
+            auto ref = resolver.resolve(span.data(), span.size() * sizeof(T), alignof(T));
+            if (!ref) { error = ref.error(); return; }
+            if (ref.value().storageIndex >= kMaxStorageRefs) { error = GraphicsFrameError::InvalidInput; return; }
+            if (refCount < inlineRefs.size()) inlineRefs[refCount] = ref.value(); else overflowRefs.push_back(ref.value());
+            ++refCount; ++count;
+        });
+        if (error != GraphicsFrameError::None) return error;
+        size += resourceCommonBytes(d, range.initialView.has_value()) + 64 + stringBytes(p.sensorType) + stringBytes(p.frameId) + descriptorBytes(p.rangeField) + descriptorBytes(p.intensityField) + descriptorBytes(p.confidenceField) + count * 24;
+    }
+    if (refCount > kMaxSpans) return GraphicsFrameError::Capacity;
     if (size > (std::numeric_limits<std::size_t>::max)() - w.size()) return GraphicsFrameError::Capacity;
     const auto start = w.size(); w.reserve(start + size);
-    w.u32(static_cast<std::uint32_t>(frame.images().size())); w.u32(meta.loadedFromFile ? 1 : 0); w.u64(meta.frameIndex); w.u32(static_cast<std::uint32_t>(meta.primaryFileComponent));
+    w.u32(static_cast<std::uint32_t>(frame.images().size() + frame.ranges().size())); w.u32(meta.loadedFromFile ? 1 : 0); w.u64(meta.frameIndex); w.u32(static_cast<std::uint32_t>(meta.primaryFileComponent));
     w.string(meta.sourceName); w.string(meta.cohortId); w.string(meta.frameId);
     refCount = 0;
     for (const auto& image : frame.images()) {
@@ -143,6 +171,17 @@ GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame& frame, 
         if (image.initialView) { for (auto v : image.initialView->lookDirection) w.f64(v); for (auto v : image.initialView->viewUp) w.f64(v); w.f64(image.initialView->distanceScale); w.u32(image.initialView->parallelProjection ? 1 : 0); }
         w.u32(static_cast<std::uint32_t>(p.width)); w.u32(static_cast<std::uint32_t>(p.height)); w.u32(static_cast<std::uint32_t>(p.stride)); w.i32(p.bitsPerPixel); w.i32(p.sourceFormat); w.u32(wireImageFormat(p.pixelFormat)); w.u8(static_cast<std::uint8_t>(p.bitAlignment)); w.u8(p.declaredMonoSourceBits); w.u16(0); w.u64(p.frameSequence);
         w.u16(static_cast<std::uint16_t>(SpanRole::Pixels)); w.u16(0); w.u32(ref.storageIndex); w.u64(ref.byteOffset); w.u64(p.pixels.size());
+    }
+    for (const auto& range : frame.ranges()) {
+        const auto& d = range.descriptor; const auto& p = range.payload;
+        std::size_t count = 0; rangeSpans(p, [&](SpanRole, const auto& span) { if (!span.empty()) ++count; });
+        const auto resourceBytes = resourceCommonBytes(d, range.initialView.has_value()) + 64 + stringBytes(p.sensorType) + stringBytes(p.frameId) + descriptorBytes(p.rangeField) + descriptorBytes(p.intensityField) + descriptorBytes(p.confidenceField) + count * 24;
+        w.u16(static_cast<std::uint16_t>(ResourceKind::Range)); w.u16(range.initialView ? 1 : 0); w.u32(static_cast<std::uint32_t>(resourceBytes)); w.u32(static_cast<std::uint32_t>(count)); w.u32(0); w.u32(static_cast<std::uint32_t>(d.registration));
+        w.string(d.id); w.string(d.displayName); w.string(d.groupId); w.string(d.registeredResourceId); w.string(d.sourceGridResourceId);
+        if (range.initialView) { for (auto v : range.initialView->lookDirection) w.f64(v); for (auto v : range.initialView->viewUp) w.f64(v); w.f64(range.initialView->distanceScale); w.u32(range.initialView->parallelProjection ? 1 : 0); }
+        w.u32(static_cast<std::uint32_t>(p.width)); w.u32(static_cast<std::uint32_t>(p.height)); w.u16(static_cast<std::uint16_t>(p.lengthUnit) + 1); w.u16(static_cast<std::uint16_t>(p.xyCoordinateMode) + 1); w.u8(p.rangeBits); w.u8(p.intensityBits); w.u8(p.confidenceBits); w.u8(0);
+        w.f64(p.xScale); w.f64(p.yScale); w.f64(p.zScale); w.f64(p.xOffset); w.f64(p.yOffset); w.f64(p.zOffset); w.string(p.sensorType); w.string(p.frameId); writeDescriptor(w, p.rangeField); writeDescriptor(w, p.intensityField); writeDescriptor(w, p.confidenceField);
+        rangeSpans(p, [&](SpanRole role, const auto& span) { if (span.empty()) return; const auto& ref = refCount < inlineRefs.size() ? inlineRefs[refCount] : overflowRefs[refCount - inlineRefs.size()]; ++refCount; w.u16(static_cast<std::uint16_t>(role)); w.u16(0); w.u32(ref.storageIndex); w.u64(ref.byteOffset); w.u64(span.size()); });
     }
     return w.size() - start;
 }

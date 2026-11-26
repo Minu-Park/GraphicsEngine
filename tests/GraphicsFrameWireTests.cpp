@@ -27,6 +27,36 @@ void resolverFailure() {
     assert(!result && result.error() == GraphicsFrameError::Allocation && resolver.calls == 2);
     assert((output == std::vector<std::uint8_t>{5, 6}));
 }
+void rangeEncoding() {
+    GraphicsFrameBuilder builder;
+    RangeFrame range; range.width = 1; range.height = 1;
+    range.zValues = builder.adopt(std::vector<float>{1.0f}).value();
+    builder.addRange("r", range);
+    auto frame = std::move(builder).publish(); assert(frame);
+    std::vector<std::uint8_t> output; WireWriter writer(output); Resolver resolver;
+    auto result = encodeGraphicsFrameBody(frame.value(), resolver, writer); assert(result);
+    const std::vector<std::uint8_t> expected = {
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        2, 0, 0, 0, 245, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 1, 0, 0, 0, 114, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0,
+        0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 240,
+        63, 0, 0, 0, 0, 0, 0, 240, 63, 0, 0, 0, 0, 0, 0, 240,
+        63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 5, 0, 0, 0, 114, 97, 110, 103, 101, 5, 0, 0, 0, 82, 97,
+        110, 103, 101, 0, 0, 0, 0, 3, 0, 2, 0, 0, 0, 0, 0, 9,
+        0, 0, 0, 105, 110, 116, 101, 110, 115, 105, 116, 121, 9, 0, 0, 0,
+        73, 110, 116, 101, 110, 115, 105, 116, 121, 0, 0, 0, 0, 1, 0, 2,
+        0, 0, 0, 0, 0, 10, 0, 0, 0, 99, 111, 110, 102, 105, 100, 101,
+        110, 99, 101, 10, 0, 0, 0, 67, 111, 110, 102, 105, 100, 101, 110, 99,
+        101, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 2, 0, 0,
+        0, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,
+        0, 0, 0, 0, 0,
+    };
+    assert(result.value() == expected.size()); assert(output == expected);
+}
 void imageEncoding() {
     GraphicsFrameBuilder builder;
     GraphicsImage image; image.width = 1; image.height = 1; image.stride = 1; image.pixelFormat = GraphicsImagePixelFormat::Mono8;
@@ -48,6 +78,7 @@ void imageEncoding() {
 
 int main()
 {
+    rangeEncoding();
     resolverFailure();
     imageEncoding();
     std::vector<std::uint8_t> data;
