@@ -1,7 +1,7 @@
 /** @file GraphicsEnginePresentationPerfTests.cpp
  * @brief Private native/offscreen presentation comparison; never a product render policy.
  */
-#include "engine/GraphicsEngine.h"
+#include "engine/GraphicsViewer.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "graphics/vtk/VtkViewWidget.h"
 #include <QApplication>
@@ -246,7 +246,7 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
         else frame.addRange("range", revision % 2 ? sourceB : sourceA);
         return frame;
     };
-    GraphicsEngine engine;
+    GraphicsViewer engine;
     engine.setDiagnosticsEnabled(false);
     engine.resize(1280, 800);
     engine.show();
@@ -337,7 +337,7 @@ int main(int argc, char** argv)
     { return QByteArray(argument) == "--native"; });
     if (!native) qputenv("QT_QPA_PLATFORM", "offscreen");
     else QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
-    GraphicsEngine::installDefaultSurfaceFormat();
+    GraphicsViewer::installDefaultSurfaceFormat();
     QApplication application(argc, argv);
     vtkNew<vtkCallbackCommand> renderErrors;
     renderErrors->SetCallback([](vtkObject*, unsigned long, void*, void*) { vtkRenderError = true; });

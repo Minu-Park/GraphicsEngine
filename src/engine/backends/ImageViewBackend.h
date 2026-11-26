@@ -4,7 +4,7 @@
 
 /**
  * @file ImageViewBackend.h
- * @brief 2D backend adapter for GraphicsEngine.
+ * @brief 2D backend adapter for GraphicsViewer.
  *
  * Bridges QImage and RangeFrame input to ImageViewWidget and owns color view,
  * Range2D hover, analysis request forwarding, and zoom/status integration.

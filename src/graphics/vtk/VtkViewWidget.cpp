@@ -295,7 +295,7 @@ void VtkViewWidget::clearData()
     m_initialViewHint.reset();
     // clearData() is the "no source is connected" state, so the grid-derived
     // projection goes with it: a later unrelated payload must not inherit the
-    // reflection of a previous file. GraphicsEngine re-applies the projection
+    // reflection of a previous file. GraphicsViewer re-applies the projection
     // whenever it presents a 3D payload, and always before that payload's data.
     m_screenProjection = {};
     m_screenProjectionInitialized = false;

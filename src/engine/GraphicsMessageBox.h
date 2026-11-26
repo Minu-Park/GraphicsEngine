@@ -2,7 +2,7 @@
 
 /**
  * @file GraphicsMessageBox.h
- * @brief Host-overridable message presentation for GraphicsEngine.
+ * @brief Host-overridable message presentation for GraphicsViewer.
  */
 
 #include <QString>
@@ -24,7 +24,7 @@ struct Presenter
 };
 
 /**
- * @brief Installs host callbacks for GraphicsEngine message presentation.
+ * @brief Installs host callbacks for GraphicsViewer message presentation.
  * @param presenter Host-owned information and critical message callbacks.
  */
 void setPresenter(Presenter presenter);

@@ -4,7 +4,7 @@
 
 /**
  * @file GraphicsEngineFrame.h
- * @brief Structural composition of a GraphicsEngine view around its chrome.
+ * @brief Structural composition of a GraphicsViewer view around its chrome.
  *
  * Shared by the runtime engine and renderer-free presentation consumers so both
  * build the same widget tree. Compositions declare semantic layout roles and

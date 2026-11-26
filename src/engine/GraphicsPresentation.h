@@ -2,10 +2,10 @@
 
 /**
  * @file GraphicsPresentation.h
- * @brief Thread-safe presentation ingress contract for GraphicsEngine.
+ * @brief Thread-safe presentation ingress contract for GraphicsViewer.
  *
  * The contract is deliberately independent of DeviceSession, processing
- * nodes, and device SDKs. Producers submit a neutral payload; GraphicsEngine
+ * nodes, and device SDKs. Producers submit a neutral payload; GraphicsViewer
  * owns GUI-thread marshalling, bounded ordered/latest admission, and optional
  * strict presentation completion.
  */
@@ -102,7 +102,7 @@ struct GraphicsSourcePresentationStats
 };
 
 /**
- * Statistics for the bounded GraphicsEngine presentation ingress.
+ * Statistics for the bounded GraphicsViewer presentation ingress.
  *
  * Every admitted input ends in exactly one outcome, so after the ingress is
  * idle: `input == presented + skipped + coalesced + staleDiscarded +
@@ -165,14 +165,14 @@ struct GraphicsPresentationStats
 };
 
 /**
- * A sensor-neutral frame accepted by GraphicsEngine's live presentation
+ * A sensor-neutral frame accepted by GraphicsViewer's live presentation
  * ingress.
  *
  * `onApplied` is a GUI-thread adapter hook for host-owned side outputs. It runs
  * after the primary setter and paired Live results have been applied (or
  * intentionally skipped for a hidden target) and before strict presentation
  * completion is acknowledged. A paired Live commit invokes it exactly once.
- * `routeToken` is optional; when present, GraphicsEngine rejects the frame if its producer generation has
+ * `routeToken` is optional; when present, GraphicsViewer rejects the frame if its producer generation has
  * been invalidated before admission or GUI-thread application.
  */
 struct GraphicsPresentationFrame

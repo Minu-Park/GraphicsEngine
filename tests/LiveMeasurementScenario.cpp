@@ -1,6 +1,6 @@
 #include "LiveMeasurementScenario.h"
 
-#include "engine/GraphicsEngine.h"
+#include "engine/GraphicsViewer.h"
 #include "engine/analysis/AnalysisPanelManager.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "graphics/image/ImageViewWidget.h"
@@ -68,7 +68,7 @@ void nativeClick(QGraphicsView* view, QPointF position)
 
 struct LiveMeasurementScenario::State
 {
-    GraphicsEngine* engine;
+    GraphicsViewer* engine;
     QWidget* window;
     AnalysisPanelManager* panel;
     MultiSourceImageBackend* backend;
@@ -78,7 +78,7 @@ struct LiveMeasurementScenario::State
     bool enabled = false;
     bool seedPending = false;
 
-    State(GraphicsEngine* value, QWidget* harness)
+    State(GraphicsViewer* value, QWidget* harness)
         : engine(value), window(harness)
         , panel(engine->findChild<AnalysisPanelManager*>())
         , backend(engine->findChild<MultiSourceImageBackend*>())
@@ -119,7 +119,7 @@ struct LiveMeasurementScenario::State
     }
 };
 
-LiveMeasurementScenario::LiveMeasurementScenario(GraphicsEngine* engine, QWidget* harness)
+LiveMeasurementScenario::LiveMeasurementScenario(GraphicsViewer* engine, QWidget* harness)
     : QObject(harness), m_state(std::make_unique<State>(engine, harness))
 {
     auto& state = *m_state;

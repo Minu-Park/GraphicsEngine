@@ -4,7 +4,7 @@
 
 /**
  * @file VtkViewBackend.h
- * @brief 3D VTK backend adapter for GraphicsEngine.
+ * @brief 3D VTK backend adapter for GraphicsViewer.
  *
  * Forwards Surface3D and PointCloud3D payloads to VtkViewWidget.
  * This backend does not process 2D image sequences.

@@ -1,4 +1,4 @@
-#include "GraphicsEngine.h"
+#include "GraphicsViewer.h"
 #include "graphics/vtk/surface/RangeSurfaceGeometry.h"
 #include "GraphicsDiagnosticBuffers.h"
 #include "GraphicsFrameAccounting.h"
@@ -214,13 +214,13 @@ struct FileLoadResult
 
 [[nodiscard]] VtkViewBackend* createVtkBackend(QWidget* parent)
 {
-    GraphicsEngine::installDefaultSurfaceFormat();
+    GraphicsViewer::installDefaultSurfaceFormat();
     return new VtkViewBackend(parent);
 }
 
 }
 
-void GraphicsEngine::installDefaultSurfaceFormat()
+void GraphicsViewer::installDefaultSurfaceFormat()
 {
     static std::once_flag installOnce;
     std::call_once(installOnce, []()
@@ -235,7 +235,7 @@ void GraphicsEngine::installDefaultSurfaceFormat()
     });
 }
 
-GraphicsEngine::GraphicsEngine(QWidget* parent)
+GraphicsViewer::GraphicsViewer(QWidget* parent)
     : QWidget(parent)
     , m_chrome(new GraphicsEngineChrome(this))
     , m_imageBackend(new MultiSourceImageBackend(this))
@@ -297,17 +297,17 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
         return m_analysisPanelManager->hasAnalysis();
     });
 
-    connect(m_chrome, &GraphicsEngineChrome::openFileRequested, this, &GraphicsEngine::openFileFromDialog);
-    connect(m_chrome, &GraphicsEngineChrome::saveImageRequested, this, &GraphicsEngine::saveCurrentData);
+    connect(m_chrome, &GraphicsEngineChrome::openFileRequested, this, &GraphicsViewer::openFileFromDialog);
+    connect(m_chrome, &GraphicsEngineChrome::saveImageRequested, this, &GraphicsViewer::saveCurrentData);
     connect(m_saveCoordinator.get(), &GraphicsSaveCoordinator::finished,
-            this, &GraphicsEngine::handleSaveFinished);
-    connect(m_chrome, &GraphicsEngineChrome::displayModeRequested, this, &GraphicsEngine::setDisplayMode);
-    connect(m_chrome, &GraphicsEngineChrome::colorViewRequested, this, &GraphicsEngine::setColorView);
-    connect(m_chrome, &GraphicsEngineChrome::rangeChannelRequested, this, &GraphicsEngine::setActiveChannel);
+            this, &GraphicsViewer::handleSaveFinished);
+    connect(m_chrome, &GraphicsEngineChrome::displayModeRequested, this, &GraphicsViewer::setDisplayMode);
+    connect(m_chrome, &GraphicsEngineChrome::colorViewRequested, this, &GraphicsViewer::setColorView);
+    connect(m_chrome, &GraphicsEngineChrome::rangeChannelRequested, this, &GraphicsViewer::setActiveChannel);
     connect(m_chrome,
             &GraphicsEngineChrome::settingsPanelVisibilityRequested,
             this,
-            &GraphicsEngine::setSettingsPanelVisible);
+            &GraphicsViewer::setSettingsPanelVisible);
     connect(m_settingsPanel,
             &GraphicsSettingsPanel::closeRequested,
             this,
@@ -356,11 +356,11 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
                     refreshStatusBar();
                 }
             });
-    connect(m_imageBackend, &MultiSourceImageBackend::analysisRequestCreated, this, &GraphicsEngine::showAnalysisFromRequest);
+    connect(m_imageBackend, &MultiSourceImageBackend::analysisRequestCreated, this, &GraphicsViewer::showAnalysisFromRequest);
     connect(m_imageBackend,
             &MultiSourceImageBackend::analysisResultsClearRequested,
             this,
-            &GraphicsEngine::clearAnalysisResults);
+            &GraphicsViewer::clearAnalysisResults);
     connect(m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, this, [this](const QString& sourceId)
     {
         beginDisplayUpdate();
@@ -405,11 +405,11 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     connect(m_imageBackend,
             &MultiSourceImageBackend::analysisRegionChanged,
             this,
-            &GraphicsEngine::handleLiveRegionChanged);
+            &GraphicsViewer::handleLiveRegionChanged);
     connect(m_imageBackend,
             &MultiSourceImageBackend::analysisRegionRemoved,
             this,
-            &GraphicsEngine::handleLiveRegionRemoved);
+            &GraphicsViewer::handleLiveRegionRemoved);
     connect(m_imageBackend, &MultiSourceImageBackend::activeImagePresented, this, [this]()
     {
         // Presentation finishes after conversion. Refresh mode/status text
@@ -443,15 +443,15 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::histogramBinSettingsRequested,
             this,
-            &GraphicsEngine::handleHistogramBinSettingsRequested);
+            &GraphicsViewer::handleHistogramBinSettingsRequested);
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::plotLiveModeRequested,
             this,
-            &GraphicsEngine::handleLivePlotModeRequested);
+            &GraphicsViewer::handleLivePlotModeRequested);
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::statisticsLiveModeRequested,
             this,
-            &GraphicsEngine::handleLiveStatisticsModeRequested);
+            &GraphicsViewer::handleLiveStatisticsModeRequested);
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::statisticsResultAppended,
             this,
@@ -509,7 +509,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::resultPresented,
             this,
-            &GraphicsEngine::handleAnalysisPresented);
+            &GraphicsViewer::handleAnalysisPresented);
     connect(m_analysisPanelManager,
             &AnalysisPanelManager::activeRegionChanged,
             this,
@@ -608,7 +608,7 @@ GraphicsEngine::GraphicsEngine(QWidget* parent)
     refreshVisibleBackend();
 }
 
-GraphicsEngine::~GraphicsEngine()
+GraphicsViewer::~GraphicsViewer()
 {
     {
         std::lock_guard<std::mutex> lock(m_ingressMutex);
@@ -665,7 +665,7 @@ GraphicsEngine::~GraphicsEngine()
     m_liveAnalysisBindings.clear();
 }
 
-bool GraphicsEngine::enterIngressCall(const bool workerCall) const
+bool GraphicsViewer::enterIngressCall(const bool workerCall) const
 {
     if (!workerCall)
     {
@@ -680,7 +680,7 @@ bool GraphicsEngine::enterIngressCall(const bool workerCall) const
     return true;
 }
 
-void GraphicsEngine::exitIngressCall(const bool workerCall) const
+void GraphicsViewer::exitIngressCall(const bool workerCall) const
 {
     if (!workerCall)
     {
@@ -697,7 +697,7 @@ void GraphicsEngine::exitIngressCall(const bool workerCall) const
     m_ingressCallsChanged.notify_all();
 }
 
-void GraphicsEngine::setSettingsPanelVisible(const bool visible)
+void GraphicsViewer::setSettingsPanelVisible(const bool visible)
 {
     m_settingsPanelRequested = visible;
     if (visible)
@@ -731,14 +731,14 @@ void GraphicsEngine::setSettingsPanelVisible(const bool visible)
     }, Qt::QueuedConnection);
 }
 
-void GraphicsEngine::applySettingsPanelVisibility()
+void GraphicsViewer::applySettingsPanelVisibility()
 {
     const bool visible = m_settingsPanelRequested && !m_viewportOnly;
     m_settingsPanel->setVisible(visible);
     m_chrome->setSettingsPanelVisible(visible);
 }
 
-void GraphicsEngine::setViewportOnly(const bool enabled)
+void GraphicsViewer::setViewportOnly(const bool enabled)
 {
     if (m_viewportOnly == enabled)
     {
@@ -757,17 +757,17 @@ void GraphicsEngine::setViewportOnly(const bool enabled)
     refreshVisibleBackend();
 }
 
-bool GraphicsEngine::isViewportOnly() const noexcept
+bool GraphicsViewer::isViewportOnly() const noexcept
 {
     return m_viewportOnly;
 }
 
-void GraphicsEngine::loadFile(const QString& filePath)
+void GraphicsViewer::loadFile(const QString& filePath)
 {
     loadFileInternal(filePath, false);
 }
 
-void GraphicsEngine::loadFileInternal(const QString& filePath, const bool offerRangeProjection)
+void GraphicsViewer::loadFileInternal(const QString& filePath, const bool offerRangeProjection)
 {
     const auto route = GraphicsLoadFormatPlan::routeForPath(filePath, GraphicsLoadFormatPlan::Context::File);
     if (route == GraphicsLoadFormatPlan::Route::Unsupported)
@@ -797,7 +797,7 @@ void GraphicsEngine::loadFileInternal(const QString& filePath, const bool offerR
             if (offerRangeProjection && !m_currentFrame->hasRangeFrame() && canProjectRange())
                 projectionRoot = m_currentFrame;
             m_fileOriginFrame = m_currentFrame;
-            const QPointer<GraphicsEngine> guard(this);
+            const QPointer<GraphicsViewer> guard(this);
             emit fileFrameDisplayed(m_currentFrame);
             if (!guard) return;
         }
@@ -806,7 +806,7 @@ void GraphicsEngine::loadFileInternal(const QString& filePath, const bool offerR
             qWarning() << "GraphicsEngine failed to load the selected file."
                        << result.frameResult.diagnostic;
         }
-        const QPointer<GraphicsEngine> self(this);
+        const QPointer<GraphicsViewer> self(this);
         endLongTask();
         if (self && projectionRoot && projectionRoot == m_currentFrame)
             emit rangeProjectionRequested();
@@ -823,25 +823,25 @@ void GraphicsEngine::loadFileInternal(const QString& filePath, const bool offerR
     }));
 }
 
-bool GraphicsEngine::projectionUsesSurface() const noexcept
+bool GraphicsViewer::projectionUsesSurface() const noexcept
 {
     return !m_activeSurfaceResourceId.isEmpty()
         && (m_displayMode != GraphicsDisplayMode::PointCloud3D || m_activePointCloudResourceId.isEmpty());
 }
 
-QString GraphicsEngine::projectionResourceId() const
+QString GraphicsViewer::projectionResourceId() const
 {
     if (!canProjectRange()) return {};
     return projectionUsesSurface() ? m_activeSurfaceResourceId : m_activePointCloudResourceId;
 }
 
-bool GraphicsEngine::canProjectRange() const noexcept
+bool GraphicsViewer::canProjectRange() const noexcept
 {
     return !m_viewportOnly && !m_namedImagePreviewActive
         && (!m_activeSurfaceResourceId.isEmpty() || !m_activePointCloudResourceId.isEmpty());
 }
 
-std::optional<GraphicsRangeProjectionSource> GraphicsEngine::rangeProjectionSource() const
+std::optional<GraphicsRangeProjectionSource> GraphicsViewer::rangeProjectionSource() const
 {
     const auto resourceId = projectionResourceId();
     if (resourceId.isEmpty()) return std::nullopt;
@@ -862,13 +862,13 @@ std::optional<GraphicsRangeProjectionSource> GraphicsEngine::rangeProjectionSour
     return surface ? from(m_currentFrame->surfaces()) : from(m_currentFrame->pointClouds());
 }
 
-void GraphicsEngine::cancelRangeProjection()
+void GraphicsViewer::cancelRangeProjection()
 {
     if (m_rangeProjectionCancellation)
         m_rangeProjectionCancellation->store(true, std::memory_order_relaxed);
 }
 
-QFuture<GraphicsRangeProjectionResult> GraphicsEngine::projectRange(
+QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
     const GeometryRangeBuilder::ProjectionOptions& options)
 {
     using Error = GraphicsRangeProjectionError;
@@ -914,7 +914,7 @@ QFuture<GraphicsRangeProjectionResult> GraphicsEngine::projectRange(
         });
         auto completion = future.then(this, [this, current, resourceId, cancelled, fileOrigin](Work work) {
             m_rangeProjectionCancellation.reset();
-            const QPointer<GraphicsEngine> self(this);
+            const QPointer<GraphicsViewer> self(this);
             const auto finish = qScopeGuard([self] { if (self) self->endLongTask(); });
             if (cancelled->load(std::memory_order_relaxed) || m_currentFrame != current
                 || projectionResourceId() != resourceId) return Result{Error::SourceChanged};
@@ -942,7 +942,7 @@ QFuture<GraphicsRangeProjectionResult> GraphicsEngine::projectRange(
     }
 }
 
-void GraphicsEngine::whenPresentationFinished(std::function<void()> completion)
+void GraphicsViewer::whenPresentationFinished(std::function<void()> completion)
 {
     if (!completion)
     {
@@ -986,12 +986,12 @@ void GraphicsEngine::whenPresentationFinished(std::function<void()> completion)
     m_imageBackend->whenPresented(std::move(completion));
 }
 
-bool GraphicsEngine::applyPointCloudFromRangeFrame()
+bool GraphicsViewer::applyPointCloudFromRangeFrame()
 {
     return applyDerivedRange(DerivedGeometryKind::PointCloud);
 }
 
-bool GraphicsEngine::applyDerivedRange(const DerivedGeometryKind kind)
+bool GraphicsViewer::applyDerivedRange(const DerivedGeometryKind kind)
 {
     const bool surface = kind == DerivedGeometryKind::Surface;
     if (surface ? !currentFrameView().canDeriveSurface() : !currentFrameView().canDerivePointCloud())
@@ -1022,7 +1022,7 @@ bool GraphicsEngine::applyDerivedRange(const DerivedGeometryKind kind)
     return true;
 }
 
-void GraphicsEngine::startDerivedBuild(DerivedGeometryRequest request)
+void GraphicsViewer::startDerivedBuild(DerivedGeometryRequest request)
 {
     // Cleared only by handleDerivedBuildFinished(): QFuture reports
     // "finished" before the queued signal reaches the GUI thread.
@@ -1049,7 +1049,7 @@ void GraphicsEngine::startDerivedBuild(DerivedGeometryRequest request)
         }));
 }
 
-void GraphicsEngine::handleDerivedBuildFinished()
+void GraphicsViewer::handleDerivedBuildFinished()
 {
     m_derivedBuildRunning = false;
     m_derivedBuildCancellation.reset();
@@ -1121,7 +1121,7 @@ void GraphicsEngine::handleDerivedBuildFinished()
     }
 }
 
-void GraphicsEngine::cancelDerivedBuild()
+void GraphicsViewer::cancelDerivedBuild()
 {
     // Cancel only existing invalidation paths, preserving normal latest-pending
     // behavior. The worker observes this without accessing the engine or VTK.
@@ -1136,12 +1136,12 @@ void GraphicsEngine::cancelDerivedBuild()
     m_displayedDerivedSource.reset();
 }
 
-bool GraphicsEngine::derivedBuildInFlight() const
+bool GraphicsViewer::derivedBuildInFlight() const
 {
     return m_derivedBuildRunning || m_pendingDerivedBuild.has_value();
 }
 
-void GraphicsEngine::releaseDerivedBuildCompletions()
+void GraphicsViewer::releaseDerivedBuildCompletions()
 {
     auto completions = std::move(m_derivedBuildCompletions);
     m_derivedBuildCompletions.clear();
@@ -1153,7 +1153,7 @@ void GraphicsEngine::releaseDerivedBuildCompletions()
     }
 }
 
-void GraphicsEngine::presentPointCloud(const PointCloudData& cloud, const bool notifyTask)
+void GraphicsViewer::presentPointCloud(const PointCloudData& cloud, const bool notifyTask)
 {
     if (notifyTask)
     {
@@ -1162,7 +1162,7 @@ void GraphicsEngine::presentPointCloud(const PointCloudData& cloud, const bool n
     m_vtkBackend->setPointCloud(cloud);
 }
 
-void GraphicsEngine::presentPointCloud(PointCloudData&& cloud, const bool notifyTask)
+void GraphicsViewer::presentPointCloud(PointCloudData&& cloud, const bool notifyTask)
 {
     if (notifyTask)
     {
@@ -1171,7 +1171,7 @@ void GraphicsEngine::presentPointCloud(PointCloudData&& cloud, const bool notify
     m_vtkBackend->setPointCloud(std::move(cloud));
 }
 
-void GraphicsEngine::presentSurfaceMesh(const SurfaceMeshData& mesh, const bool notifyTask)
+void GraphicsViewer::presentSurfaceMesh(const SurfaceMeshData& mesh, const bool notifyTask)
 {
     if (notifyTask)
     {
@@ -1180,7 +1180,7 @@ void GraphicsEngine::presentSurfaceMesh(const SurfaceMeshData& mesh, const bool 
     m_vtkBackend->setSurfaceMesh(mesh);
 }
 
-void GraphicsEngine::presentSurfaceMesh(SurfaceMeshData&& mesh, const bool notifyTask)
+void GraphicsViewer::presentSurfaceMesh(SurfaceMeshData&& mesh, const bool notifyTask)
 {
     if (notifyTask)
     {
@@ -1189,7 +1189,7 @@ void GraphicsEngine::presentSurfaceMesh(SurfaceMeshData&& mesh, const bool notif
     m_vtkBackend->setSurfaceMesh(std::move(mesh));
 }
 
-void GraphicsEngine::beginVtkRenderTask(const QString& text)
+void GraphicsViewer::beginVtkRenderTask(const QString& text)
 {
     if (m_pendingVtkRenderTasks > 0)
     {
@@ -1200,13 +1200,13 @@ void GraphicsEngine::beginVtkRenderTask(const QString& text)
     beginLongTask(text);
 }
 
-void GraphicsEngine::beginLongTask(const QString& text)
+void GraphicsViewer::beginLongTask(const QString& text)
 {
     ++m_longTaskDepth;
     emit longTaskStarted(text);
 }
 
-void GraphicsEngine::endLongTask()
+void GraphicsViewer::endLongTask()
 {
     if (m_longTaskDepth <= 0)
     {
@@ -1221,7 +1221,7 @@ void GraphicsEngine::endLongTask()
     }
 }
 
-GraphicsSubmitResult GraphicsEngine::setFrame(GraphicsFrame frame, GraphicsSubmitOptions options)
+GraphicsSubmitResult GraphicsViewer::setFrame(GraphicsFrame frame, GraphicsSubmitOptions options)
 {
     const bool workerCall = QThread::currentThread() != thread();
     if (!enterIngressCall(workerCall))
@@ -1343,48 +1343,48 @@ GraphicsSubmitResult GraphicsEngine::setFrame(GraphicsFrame frame, GraphicsSubmi
     return result.submission;
 }
 
-const GraphicsFrame& GraphicsEngine::currentFrame() const noexcept
+const GraphicsFrame& GraphicsViewer::currentFrame() const noexcept
 {
     return *m_currentFrame;
 }
 
-std::shared_ptr<const GraphicsFrame> GraphicsEngine::currentFrameSnapshot() const
+std::shared_ptr<const GraphicsFrame> GraphicsViewer::currentFrameSnapshot() const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     return m_currentFrame;
 }
 
-bool GraphicsEngine::currentFrameMetadataAppliesToResources() const
+bool GraphicsViewer::currentFrameMetadataAppliesToResources() const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     return m_currentFrame && (m_namedImagePreviewActive || m_sourceFrames.size() <= 1);
 }
 
-std::vector<GraphicsSourceDescriptor> GraphicsEngine::sources() const
+std::vector<GraphicsSourceDescriptor> GraphicsViewer::sources() const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     return m_registeredSources;
 }
 
-std::shared_ptr<const GraphicsFrame> GraphicsEngine::sourceFrameSnapshot(const QString& sourceId) const
+std::shared_ptr<const GraphicsFrame> GraphicsViewer::sourceFrameSnapshot(const QString& sourceId) const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     return m_sourceFrames.value(sourceId.trimmed());
 }
 
-std::shared_ptr<const GraphicsFrame> GraphicsEngine::displayedSourceFrameSnapshot(const QString& sourceId) const
+std::shared_ptr<const GraphicsFrame> GraphicsViewer::displayedSourceFrameSnapshot(const QString& sourceId) const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     const auto id = sourceId.trimmed();
     return !id.isEmpty() && id == m_primarySourceId ? m_sourceFrames.value(id) : nullptr;
 }
 
-std::shared_ptr<GraphicsFrame> GraphicsEngine::makeSourceRoot(const QString& /*sourceId*/, const GraphicsFrame& frame)
+std::shared_ptr<GraphicsFrame> GraphicsViewer::makeSourceRoot(const QString& /*sourceId*/, const GraphicsFrame& frame)
 {
     return std::make_shared<GraphicsFrame>(frame);
 }
 
-bool GraphicsEngine::setActiveFrameResource(const QString& resourceId)
+bool GraphicsViewer::setActiveFrameResource(const QString& resourceId)
 {
     beginDisplayUpdate();
     const auto update = qScopeGuard([this] { endDisplayUpdate(); });
@@ -1413,12 +1413,12 @@ bool GraphicsEngine::setActiveFrameResource(const QString& resourceId)
     return true;
 }
 
-QString GraphicsEngine::activeFrameResource() const
+QString GraphicsViewer::activeFrameResource() const
 {
     return m_activeFrameResourceId;
 }
 
-bool GraphicsEngine::setSources(std::vector<GraphicsSourceDescriptor> sources)
+bool GraphicsViewer::setSources(std::vector<GraphicsSourceDescriptor> sources)
 {
     if (thread() != QThread::currentThread() || sources.empty()) return false;
 
@@ -1480,7 +1480,7 @@ bool GraphicsEngine::setSources(std::vector<GraphicsSourceDescriptor> sources)
     return true;
 }
 
-bool GraphicsEngine::setSourceFrame(const QString& sourceId, const QString& sourceTitle,
+bool GraphicsViewer::setSourceFrame(const QString& sourceId, const QString& sourceTitle,
                                   const GraphicsFrame& frame)
 {
     const auto id = sourceId.trimmed();
@@ -1565,7 +1565,7 @@ bool GraphicsEngine::setSourceFrame(const QString& sourceId, const QString& sour
     return true;
 }
 
-bool GraphicsEngine::setPreviewSourceFrame(const QString& sourceId,
+bool GraphicsViewer::setPreviewSourceFrame(const QString& sourceId,
                                            const QString& sourceTitle,
                                            const GraphicsFrame& frame)
 {
@@ -1593,7 +1593,7 @@ bool GraphicsEngine::setPreviewSourceFrame(const QString& sourceId,
     return true;
 }
 
-void GraphicsEngine::applyPreviewSourceRoot(const QString& sourceId, const QString& sourceTitle,
+void GraphicsViewer::applyPreviewSourceRoot(const QString& sourceId, const QString& sourceTitle,
                                            std::shared_ptr<GraphicsFrame> acceptedRoot)
 {
     const auto& frame = *acceptedRoot;
@@ -1628,7 +1628,7 @@ void GraphicsEngine::applyPreviewSourceRoot(const QString& sourceId, const QStri
     refreshLiveAnalysisForSource(sourceId.trimmed());
 }
 
-GraphicsFrameView GraphicsEngine::currentFrameView() const
+GraphicsFrameView GraphicsViewer::currentFrameView() const
 {
     GraphicsFrameView view;
 
@@ -1640,7 +1640,7 @@ GraphicsFrameView GraphicsEngine::currentFrameView() const
         { view.rangeFrame = std::shared_ptr<const RangeFrame>(m_currentFrame, &range.payload); break; }
     return view;
 }
-void GraphicsEngine::activateFrameResource(const QString& resourceId)
+void GraphicsViewer::activateFrameResource(const QString& resourceId)
 {
     if (m_currentFrame->images().empty() && m_currentFrame->ranges().empty()
         && m_currentFrame->pointClouds().empty() && m_currentFrame->surfaces().empty())
@@ -1753,7 +1753,7 @@ void GraphicsEngine::activateFrameResource(const QString& resourceId)
         ? m_surfaceMeshData->triangles.size() / 3U : 0U;
 }
 
-void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
+void GraphicsViewer::applyFrame(GraphicsFrame&& frame)
 {
     const bool valid = frame.isValid();
     if (valid) m_fileOriginFrame.reset();
@@ -1931,7 +1931,7 @@ void GraphicsEngine::applyFrame(GraphicsFrame&& frame)
     }
 }
 
-bool GraphicsEngine::submitPresentation(
+bool GraphicsViewer::submitPresentation(
     GraphicsPresentationFrame&& frame,
     const GraphicsPresentationPolicy policy)
 {
@@ -1998,7 +1998,7 @@ bool GraphicsEngine::submitPresentation(
     return result.submission.admitted() && result.completed;
 }
 
-void GraphicsEngine::beginPresentationShutdown()
+void GraphicsViewer::beginPresentationShutdown()
 {
     const bool workerCall = QThread::currentThread() != thread();
     if (!enterIngressCall(workerCall))
@@ -2023,7 +2023,7 @@ void GraphicsEngine::beginPresentationShutdown()
     }
 }
 
-void GraphicsEngine::enqueuePresentationClear()
+void GraphicsViewer::enqueuePresentationClear()
 {
     const bool workerCall = QThread::currentThread() != thread();
     if (!enterIngressCall(workerCall))
@@ -2066,7 +2066,7 @@ void GraphicsEngine::enqueuePresentationClear()
     }, Qt::QueuedConnection);
 }
 
-GraphicsPresentationStats GraphicsEngine::presentationStats() const
+GraphicsPresentationStats GraphicsViewer::presentationStats() const
 {
     const bool workerCall = QThread::currentThread() != thread();
     if (!enterIngressCall(workerCall))
@@ -2080,7 +2080,7 @@ GraphicsPresentationStats GraphicsEngine::presentationStats() const
     return stats;
 }
 
-GraphicsPresentationConfigState GraphicsEngine::presentationConfigState() const
+GraphicsPresentationConfigState GraphicsViewer::presentationConfigState() const
 {
     const bool workerCall = QThread::currentThread() != thread();
     if (!enterIngressCall(workerCall))
@@ -2091,7 +2091,7 @@ GraphicsPresentationConfigState GraphicsEngine::presentationConfigState() const
     return m_presentationScheduler->configState();
 }
 
-void GraphicsEngine::resetPresentationStats()
+void GraphicsViewer::resetPresentationStats()
 {
     const bool workerCall = QThread::currentThread() != thread();
     if (!enterIngressCall(workerCall))
@@ -2103,7 +2103,7 @@ void GraphicsEngine::resetPresentationStats()
     m_paintCounters->resetCounts();
 }
 
-bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
+bool GraphicsViewer::applyPresentationPayload(GraphicsPresentationFrame&& frame)
 {
     if (!isVisible())
     {
@@ -2149,7 +2149,7 @@ bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
     return completionArmed;
 }
 
-QVector<GraphicsEngine::LiveCalculation> GraphicsEngine::liveCalculationsForFrame(
+QVector<GraphicsViewer::LiveCalculation> GraphicsViewer::liveCalculationsForFrame(
     const GraphicsPresentationFrame& frame, const GraphicsFrame& root) const
 {
     QVector<LiveCalculation> jobs;
@@ -2213,7 +2213,7 @@ QVector<GraphicsEngine::LiveCalculation> GraphicsEngine::liveCalculationsForFram
     return jobs;
 }
 
-bool GraphicsEngine::startLivePresentation(GraphicsPresentationFrame& frame,
+bool GraphicsViewer::startLivePresentation(GraphicsPresentationFrame& frame,
     const std::shared_ptr<GraphicsPresentationWaiter>& waiter,
     const std::uint64_t admissionSequence)
 {
@@ -2242,7 +2242,7 @@ bool GraphicsEngine::startLivePresentation(GraphicsPresentationFrame& frame,
     return true;
 }
 
-void GraphicsEngine::calculateLivePresentation()
+void GraphicsViewer::calculateLivePresentation()
 {
     auto& work = *m_livePresentationWork;
     work.revision = m_livePresentationRevision;
@@ -2284,7 +2284,7 @@ void GraphicsEngine::calculateLivePresentation()
     }));
 }
 
-void GraphicsEngine::finishLivePresentationCalculation(QVector<LiveCalculation> jobs)
+void GraphicsViewer::finishLivePresentationCalculation(QVector<LiveCalculation> jobs)
 {
     if (!m_livePresentationWork) return;
     auto& work = *m_livePresentationWork;
@@ -2395,7 +2395,7 @@ void GraphicsEngine::finishLivePresentationCalculation(QVector<LiveCalculation> 
     });
 }
 
-void GraphicsEngine::finishLivePresentation(const bool accepted)
+void GraphicsViewer::finishLivePresentation(const bool accepted)
 {
     if (!m_livePresentationWork) return;
     m_livePresentationResumeTimer->stop();
@@ -2412,7 +2412,7 @@ void GraphicsEngine::finishLivePresentation(const bool accepted)
     m_presentationScheduler->resume();
 }
 
-void GraphicsEngine::applyPresentation(
+void GraphicsViewer::applyPresentation(
     GraphicsPresentationFrame&& frame,
     const std::shared_ptr<GraphicsPresentationWaiter>& waiter, const bool allowAsync,
     const std::uint64_t admissionSequence)
@@ -2462,7 +2462,7 @@ void GraphicsEngine::applyPresentation(
     });
 }
 
-bool GraphicsEngine::event(QEvent* event)
+bool GraphicsViewer::event(QEvent* event)
 {
     using Scheduler = graphics::presentation::PresentationScheduler;
     if (event != nullptr && event->type() == kOrderedPresentationEventType)
@@ -2492,7 +2492,7 @@ bool GraphicsEngine::event(QEvent* event)
     return QWidget::event(event);
 }
 
-bool GraphicsEngine::setDisplayModeInternal(const GraphicsDisplayMode mode,
+bool GraphicsViewer::setDisplayModeInternal(const GraphicsDisplayMode mode,
                                              const bool rememberPreference)
 {
     if (!sceneSupportsDisplayMode(mode)) return false;
@@ -2514,7 +2514,7 @@ bool GraphicsEngine::setDisplayModeInternal(const GraphicsDisplayMode mode,
     return true;
 }
 
-void GraphicsEngine::setDisplayMode(const GraphicsDisplayMode mode)
+void GraphicsViewer::setDisplayMode(const GraphicsDisplayMode mode)
 {
     const bool accepted = setDisplayModeInternal(mode, true);
     logGraphicsDiagnostic("display_mode_result", {{"requested", static_cast<int>(mode)},
@@ -2522,7 +2522,7 @@ void GraphicsEngine::setDisplayMode(const GraphicsDisplayMode mode)
         {"engineId", QString::number(reinterpret_cast<quintptr>(this), 16)}});
 }
 
-void GraphicsEngine::setActiveChannel(const RangeFrameChannel channel)
+void GraphicsViewer::setActiveChannel(const RangeFrameChannel channel)
 {
     if (m_activeChannel == channel)
     {
@@ -2546,7 +2546,7 @@ void GraphicsEngine::setActiveChannel(const RangeFrameChannel channel)
     }
 }
 
-void GraphicsEngine::setColorView(const ImageColorView view)
+void GraphicsViewer::setColorView(const ImageColorView view)
 {
     if (m_displayMode == GraphicsDisplayMode::Image2D && m_imageBackend->hasAnyDisplayableImage())
     {
@@ -2568,17 +2568,17 @@ void GraphicsEngine::setColorView(const ImageColorView view)
     }
 }
 
-void GraphicsEngine::setDisplayOptions(const GraphicsDisplayOptions& options)
+void GraphicsViewer::setDisplayOptions(const GraphicsDisplayOptions& options)
 {
     applySettings(options, rangeDisplayOptions(), surfaceRenderOptions(), pointCloudRenderOptions());
 }
 
-const GraphicsDisplayOptions& GraphicsEngine::displayOptions() const noexcept
+const GraphicsDisplayOptions& GraphicsViewer::displayOptions() const noexcept
 {
     return m_displayOptions;
 }
 
-void GraphicsEngine::clearData()
+void GraphicsViewer::clearData()
 {
     if (thread() != QThread::currentThread())
     {
@@ -2621,7 +2621,7 @@ void GraphicsEngine::clearData()
         finishLivePresentation(false);
 }
 
-void GraphicsEngine::resetScenePayload()
+void GraphicsViewer::resetScenePayload()
 {
     m_fileOriginFrame.reset();
     emit primaryFrameChanging({});
@@ -2650,7 +2650,7 @@ void GraphicsEngine::resetScenePayload()
     m_vtkBackend->clearData();
 }
 
-GraphicsViewState GraphicsEngine::viewState() const
+GraphicsViewState GraphicsViewer::viewState() const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     GraphicsViewState state;
@@ -2691,7 +2691,7 @@ GraphicsViewState GraphicsEngine::viewState() const
     return state;
 }
 
-std::optional<QVector<RoiRecord>> GraphicsEngine::roiRecords(const QString& pageId) const
+std::optional<QVector<RoiRecord>> GraphicsViewer::roiRecords(const QString& pageId) const
 {
     if (QThread::currentThread() != thread()) return {};
     const auto state = viewState();
@@ -2700,7 +2700,7 @@ std::optional<QVector<RoiRecord>> GraphicsEngine::roiRecords(const QString& page
     for (auto& record : result) record.region.sourceId = pageId;
     return result;
 }
-std::optional<RoiRecord> GraphicsEngine::activeRoi(const QString& pageId) const
+std::optional<RoiRecord> GraphicsViewer::activeRoi(const QString& pageId) const
 {
     if (!roiRecords(pageId)) return {};
     auto record = m_imageBackend->widget()->activeAnalysisRegion();
@@ -2708,34 +2708,34 @@ std::optional<RoiRecord> GraphicsEngine::activeRoi(const QString& pageId) const
     return record;
 }
 
-RoiResult GraphicsEngine::createRoi(const QString& pageId, const AnalysisRegion& geometry)
+RoiResult GraphicsViewer::createRoi(const QString& pageId, const AnalysisRegion& geometry)
 {
     if (!roiRecords(pageId)) return {RoiError::Unsupported};
     auto result = m_imageBackend->widget()->createAnalysisRegion(geometry);
     if (result.record) result.record->region.sourceId = pageId;
     return result;
 }
-RoiResult GraphicsEngine::updateRoi(const QString& pageId, const QString& id, const AnalysisRegion& geometry, std::optional<quint64> revision)
+RoiResult GraphicsViewer::updateRoi(const QString& pageId, const QString& id, const AnalysisRegion& geometry, std::optional<quint64> revision)
 {
     if (!roiRecords(pageId)) return {RoiError::Unsupported};
     auto result = m_imageBackend->widget()->updateAnalysisRegion(id, geometry, revision);
     if (result.record) result.record->region.sourceId = pageId;
     return result;
 }
-RoiResult GraphicsEngine::renameRoi(const QString& pageId, const QString& id, const QString& name, std::optional<quint64> revision)
+RoiResult GraphicsViewer::renameRoi(const QString& pageId, const QString& id, const QString& name, std::optional<quint64> revision)
 {
     if (!roiRecords(pageId)) return {RoiError::Unsupported};
     auto result = m_imageBackend->widget()->renameAnalysisRegion(id, name, revision);
     if (result.record) result.record->region.sourceId = pageId;
     return result;
 }
-RoiResult GraphicsEngine::removeRoi(const QString& pageId, const QString& id, std::optional<quint64> revision)
+RoiResult GraphicsViewer::removeRoi(const QString& pageId, const QString& id, std::optional<quint64> revision)
 {
     if (!roiRecords(pageId)) return {RoiError::Unsupported};
     return m_imageBackend->widget()->removeAnalysisRegion(id, revision);
 }
 
-bool GraphicsEngine::set2DZoom(double percent)
+bool GraphicsViewer::set2DZoom(double percent)
 {
     if (QThread::currentThread() != thread() || !graphics2DZoomIsValid(percent)
         || !viewState().viewport2D) return false;
@@ -2743,14 +2743,14 @@ bool GraphicsEngine::set2DZoom(double percent)
     return true;
 }
 
-bool GraphicsEngine::set2DFit(bool enabled)
+bool GraphicsViewer::set2DFit(bool enabled)
 {
     if (QThread::currentThread() != thread() || !viewState().viewport2D) return false;
     m_imageBackend->widget()->setFitMode(enabled);
     return true;
 }
 
-bool GraphicsEngine::adjust3DCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor)
+bool GraphicsViewer::adjust3DCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor)
 {
     if (QThread::currentThread() != thread() || !graphicsCameraRotationIsValid(azimuthDegrees, elevationDegrees)
         || !graphicsCameraDollyFactorIsValid(dollyFactor)) return false;
@@ -2760,19 +2760,19 @@ bool GraphicsEngine::adjust3DCamera(double azimuthDegrees, double elevationDegre
     return true;
 }
 
-bool GraphicsEngine::set2DCenter(double x, double y)
+bool GraphicsViewer::set2DCenter(double x, double y)
 {
     if (QThread::currentThread() != thread() || !viewState().viewport2D) return false;
     return m_imageBackend->widget()->setViewportCenter(QPointF(x, y));
 }
 
-bool GraphicsEngine::set3DCamera(const GraphicsCameraState& state)
+bool GraphicsViewer::set3DCamera(const GraphicsCameraState& state)
 {
     if (QThread::currentThread() != thread() || !viewState().camera3D || !graphicsCameraStateIsValid(state)) return false;
     return m_vtkBackend->setCameraState(state);
 }
 
-bool GraphicsEngine::setActive2DSource(const QString& pageId)
+bool GraphicsViewer::setActive2DSource(const QString& pageId)
 {
     if (QThread::currentThread() != thread()) return false;
     const auto state = viewState();
@@ -2782,7 +2782,7 @@ bool GraphicsEngine::setActive2DSource(const QString& pageId)
     return true;
 }
 
-bool GraphicsEngine::setSourceLayout(const GraphicsSourceLayout layout)
+bool GraphicsViewer::setSourceLayout(const GraphicsSourceLayout layout)
 {
     if (QThread::currentThread() != thread() || !graphicsSourceLayoutIsValid(layout)
         || !viewState().sourceLayoutAvailable) return false;
@@ -2790,7 +2790,7 @@ bool GraphicsEngine::setSourceLayout(const GraphicsSourceLayout layout)
     return true;
 }
 
-void GraphicsEngine::resetView()
+void GraphicsViewer::resetView()
 {
     logGraphicsDiagnostic("view_reset", {{"displayMode", static_cast<int>(m_displayMode)}});
     if (m_displayMode == GraphicsDisplayMode::Surface3D
@@ -2804,12 +2804,12 @@ void GraphicsEngine::resetView()
     }
 }
 
-void GraphicsEngine::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
+void GraphicsViewer::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
 {
     applySettings(displayWithMapping(m_displayOptions, options), rangeDisplayOptions(), options, pointCloudRenderOptions());
 }
 
-SurfaceRenderOptions GraphicsEngine::surfaceRenderOptions() const noexcept
+SurfaceRenderOptions GraphicsViewer::surfaceRenderOptions() const noexcept
 {
     SurfaceRenderOptions options;
     static_cast<SurfaceAppearance&>(options) = m_surfaceAppearance;
@@ -2817,12 +2817,12 @@ SurfaceRenderOptions GraphicsEngine::surfaceRenderOptions() const noexcept
     return options;
 }
 
-void GraphicsEngine::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
+void GraphicsViewer::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
 {
     applySettings(displayWithMapping(m_displayOptions, options), rangeDisplayOptions(), surfaceRenderOptions(), options);
 }
 
-PointCloudRenderOptions GraphicsEngine::pointCloudRenderOptions() const noexcept
+PointCloudRenderOptions GraphicsViewer::pointCloudRenderOptions() const noexcept
 {
     PointCloudRenderOptions options;
     static_cast<PointCloudAppearance&>(options) = m_pointCloudAppearance;
@@ -2830,12 +2830,12 @@ PointCloudRenderOptions GraphicsEngine::pointCloudRenderOptions() const noexcept
     return options;
 }
 
-void GraphicsEngine::setRangeDisplayOptions(const RangeImageDisplayOptions& options)
+void GraphicsViewer::setRangeDisplayOptions(const RangeImageDisplayOptions& options)
 {
     applySettings(displayWithMapping(m_displayOptions, options), options, surfaceRenderOptions(), pointCloudRenderOptions());
 }
 
-bool GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const RangeImageDisplayOptions& range,
+bool GraphicsViewer::applySettings(const GraphicsDisplayOptions& display, const RangeImageDisplayOptions& range,
                                    const SurfaceRenderOptions& surface, const PointCloudRenderOptions& cloud)
 {
     if (!display.presentation.isValid()) {
@@ -2923,14 +2923,14 @@ bool GraphicsEngine::applySettings(const GraphicsDisplayOptions& display, const 
     return true;
 }
 
-RangeImageDisplayOptions GraphicsEngine::rangeDisplayOptions() const noexcept
+RangeImageDisplayOptions GraphicsViewer::rangeDisplayOptions() const noexcept
 {
     RangeImageDisplayOptions options;
     static_cast<ColorMappingSettings&>(options) = colorMapping();
     return options;
 }
 
-ColorMappingSettings GraphicsEngine::colorMapping() const
+ColorMappingSettings GraphicsViewer::colorMapping() const
 {
     ColorMappingSettings mapping;
     static_cast<GraphicsColorOptions&>(mapping) = m_displayOptions.colorOptions;
@@ -2940,23 +2940,23 @@ ColorMappingSettings GraphicsEngine::colorMapping() const
     return mapping;
 }
 
-void GraphicsEngine::applyRenderOptions()
+void GraphicsViewer::applyRenderOptions()
 {
     m_imageBackend->setRangeDisplayOptions(rangeDisplayOptions());
     m_vtkBackend->setSurfaceRenderOptions(surfaceRenderOptions());
     m_vtkBackend->setPointCloudRenderOptions(pointCloudRenderOptions());
 }
-GraphicsDisplayMode GraphicsEngine::displayMode() const noexcept
+GraphicsDisplayMode GraphicsViewer::displayMode() const noexcept
 {
     return m_displayMode;
 }
 
-RangeFrameChannel GraphicsEngine::activeChannel() const noexcept
+RangeFrameChannel GraphicsViewer::activeChannel() const noexcept
 {
     return m_activeChannel;
 }
 
-void GraphicsEngine::applyLightSurfacePolicy()
+void GraphicsViewer::applyLightSurfacePolicy()
 {
     QPalette windowPalette = this->palette();
     windowPalette.setColor(QPalette::Window, Qt::white);
@@ -2973,33 +2973,33 @@ void GraphicsEngine::applyLightSurfacePolicy()
     m_imageBackend->setAutoFillBackground(true);
 }
 
-void GraphicsEngine::refreshVisibleBackend()
+void GraphicsViewer::refreshVisibleBackend()
 {
     requestDisplayRefresh(false, true);
 }
 
-void GraphicsEngine::commitDisplayMode(const GraphicsDisplayMode mode)
+void GraphicsViewer::commitDisplayMode(const GraphicsDisplayMode mode)
 {
     m_displayMode = mode;
 }
 
-void GraphicsEngine::reconcileDisplayState(const bool refreshChrome)
+void GraphicsViewer::reconcileDisplayState(const bool refreshChrome)
 {
     requestDisplayRefresh(true, refreshChrome);
 }
 
-void GraphicsEngine::beginDisplayUpdate()
+void GraphicsViewer::beginDisplayUpdate()
 {
     ++m_displayUpdateDepth;
 }
 
-void GraphicsEngine::endDisplayUpdate()
+void GraphicsViewer::endDisplayUpdate()
 {
     Q_ASSERT(m_displayUpdateDepth > 0);
     if (--m_displayUpdateDepth == 0) flushDisplayUpdate();
 }
 
-void GraphicsEngine::requestDisplayRefresh(const bool reconcile, const bool chrome)
+void GraphicsViewer::requestDisplayRefresh(const bool reconcile, const bool chrome)
 {
     m_displayPayloadPending = true;
     m_displayReconcilePending |= reconcile;
@@ -3007,7 +3007,7 @@ void GraphicsEngine::requestDisplayRefresh(const bool reconcile, const bool chro
     if (m_displayUpdateDepth == 0) flushDisplayUpdate();
 }
 
-void GraphicsEngine::flushDisplayUpdate()
+void GraphicsViewer::flushDisplayUpdate()
 {
     if (m_flushingDisplayUpdate || m_displayUpdateDepth != 0) return;
     m_flushingDisplayUpdate = true;
@@ -3032,7 +3032,7 @@ void GraphicsEngine::flushDisplayUpdate()
     }
 }
 
-GraphicsEngine::SurfaceDisplaySource GraphicsEngine::resolveSurfaceDisplaySource() const noexcept
+GraphicsViewer::SurfaceDisplaySource GraphicsViewer::resolveSurfaceDisplaySource() const noexcept
 {
     if (hasSurfaceMeshPayload()) return SurfaceDisplaySource::SurfaceMesh;
     if (currentFrameView().canDeriveSurface()) return SurfaceDisplaySource::RangeFrame;
@@ -3040,7 +3040,7 @@ GraphicsEngine::SurfaceDisplaySource GraphicsEngine::resolveSurfaceDisplaySource
     return SurfaceDisplaySource::None;
 }
 
-GraphicsScreenProjection::Transform GraphicsEngine::resolveScreenProjection() const
+GraphicsScreenProjection::Transform GraphicsViewer::resolveScreenProjection() const
 {
     // Only file inputs align to their 2D source grid. A live device frame owns
     // its own presentation, and reading a frame from an arbitrary device does
@@ -3170,18 +3170,18 @@ GraphicsScreenProjection::Transform GraphicsEngine::resolveScreenProjection() co
     return GraphicsScreenProjection::gridTransformThroughCamera(columnDirection, rowDirection, basis);
 }
 
-const std::optional<InitialView3D>& GraphicsEngine::surfaceHintForActiveResource() const noexcept
+const std::optional<InitialView3D>& GraphicsViewer::surfaceHintForActiveResource() const noexcept
 {
     return m_surfaceInitialView;
 }
 
-const std::optional<InitialView3D>& GraphicsEngine::pointCloudHintForActiveResource() const noexcept
+const std::optional<InitialView3D>& GraphicsViewer::pointCloudHintForActiveResource() const noexcept
 {
     return m_pointCloudInitialView;
 }
 
 template<class Resource>
-const RangeFrame* GraphicsEngine::sourceGridForResource(const std::vector<Resource>& resources, const QString& activeId) const
+const RangeFrame* GraphicsViewer::sourceGridForResource(const std::vector<Resource>& resources, const QString& activeId) const
 {
     const auto id = activeId.toStdString();
     const auto geometry = std::find_if(resources.begin(), resources.end(),
@@ -3193,18 +3193,18 @@ const RangeFrame* GraphicsEngine::sourceGridForResource(const std::vector<Resour
     return grid != m_currentFrame->ranges().end() ? &grid->payload : nullptr;
 }
 
-QString GraphicsEngine::activeImagePageId() const
+QString GraphicsViewer::activeImagePageId() const
 {
     return m_namedImagePreviewActive ? m_imageBackend->activeSource() : m_activeImageResourceId;
 }
 
-QString GraphicsEngine::viewInputSourceId() const
+QString GraphicsViewer::viewInputSourceId() const
 {
     return m_namedImagePreviewActive || m_displayMode == GraphicsDisplayMode::Image2D
         || m_displayMode == GraphicsDisplayMode::Range2D ? m_imageBackend->activeSource() : QString{};
 }
 
-void GraphicsEngine::applyVisibleBackendPayload()
+void GraphicsViewer::applyVisibleBackendPayload()
 {
     m_vtkBackend->setPreserveCameraOnHintChange(m_currentFrame->metadata().loadedFromFile);
     m_imageBackend->setPresentationEnabled(m_displayMode == GraphicsDisplayMode::Image2D
@@ -3307,7 +3307,7 @@ void GraphicsEngine::applyVisibleBackendPayload()
     }
 }
 
-void GraphicsEngine::refreshPresentationChrome()
+void GraphicsViewer::refreshPresentationChrome()
 {
     updateModeActions();
     // Apply suppression / restore before rebuildToolBar: the layout QAction is
@@ -3317,7 +3317,7 @@ void GraphicsEngine::refreshPresentationChrome()
     refreshStatusBar();
 }
 
-void GraphicsEngine::applyViewportOnlyVisibility()
+void GraphicsViewer::applyViewportOnlyVisibility()
 {
     const bool chromeVisible = !m_viewportOnly;
     // Unconditional: isVisible() is false while the engine (or an ancestor) is
@@ -3331,7 +3331,7 @@ void GraphicsEngine::applyViewportOnlyVisibility()
     m_imageBackend->setSourceControlsSuppressed(m_viewportOnly);
 }
 
-void GraphicsEngine::rebuildToolBar()
+void GraphicsViewer::rebuildToolBar()
 {
     QList<QAction*> activeViewActions;
     if (m_displayMode == GraphicsDisplayMode::Image2D)
@@ -3375,7 +3375,7 @@ void GraphicsEngine::rebuildToolBar()
             : nullptr);
 }
 
-void GraphicsEngine::updateModeActions()
+void GraphicsViewer::updateModeActions()
 {
     const bool hasImage = hasImageDisplayResource();
     const bool hasRange = currentFrameView().hasValidRangeFrame();
@@ -3405,7 +3405,7 @@ void GraphicsEngine::updateModeActions()
         hasImageDisplayResource() || hasThreeDimensionalPayload());
 }
 
-void GraphicsEngine::refreshStatusBar()
+void GraphicsViewer::refreshStatusBar()
 {
     const bool hasPayload = currentDisplayHasPayload();
     m_chrome->setNativeTileDisplayed(
@@ -3424,14 +3424,14 @@ void GraphicsEngine::refreshStatusBar()
                              fpsText());
 }
 
-bool GraphicsEngine::currentDisplayHasPayload() const noexcept
+bool GraphicsViewer::currentDisplayHasPayload() const noexcept
 {
     // Independent named-image preview can retain a displayed source outside the current frame.
     return m_displayMode == GraphicsDisplayMode::Image2D
         ? (hasImageDisplayResource() || (m_namedImagePreviewActive && m_imageBackend->hasDisplayableImage()))
         : sceneSupportsDisplayMode(m_displayMode);
 }
-bool GraphicsEngine::hasThreeDimensionalPayload() const noexcept
+bool GraphicsViewer::hasThreeDimensionalPayload() const noexcept
 {
     return currentFrameView().hasValidRangeFrame()
         || currentFrameView().canDeriveImageSurface()
@@ -3439,7 +3439,7 @@ bool GraphicsEngine::hasThreeDimensionalPayload() const noexcept
         || hasSurfaceMeshPayload();
 }
 
-bool GraphicsEngine::hasImageDisplayResource() const noexcept
+bool GraphicsViewer::hasImageDisplayResource() const noexcept
 {
     // Image2D is available only when the current scene/frame owns an image.
     // Backend-retained named sources are not frame assets and must not affect
@@ -3447,18 +3447,18 @@ bool GraphicsEngine::hasImageDisplayResource() const noexcept
     return currentFrameView().hasValidImage();
 }
 
-bool GraphicsEngine::hasPointCloudData() const noexcept
+bool GraphicsViewer::hasPointCloudData() const noexcept
 {
     return m_pointCloudData != nullptr
         || currentFrameView().canDerivePointCloud();
 }
 
-bool GraphicsEngine::hasSurfaceMeshPayload() const noexcept
+bool GraphicsViewer::hasSurfaceMeshPayload() const noexcept
 {
     return m_hasLiveSurfaceMeshData || hasSurfaceMeshData(m_surfaceMeshData);
 }
 
-bool GraphicsEngine::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) const noexcept
+bool GraphicsViewer::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) const noexcept
 {
     switch (mode)
     {
@@ -3475,7 +3475,7 @@ bool GraphicsEngine::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) co
     return false;
 }
 
-void GraphicsEngine::applyDisplayModeFallback()
+void GraphicsViewer::applyDisplayModeFallback()
 {
     // A temporary fallback must not replace the user's preferred display mode.
     if (m_displayModePreference.has_value()
@@ -3546,7 +3546,7 @@ void GraphicsEngine::applyDisplayModeFallback()
                << static_cast<int>(previousMode);
 }
 
-void GraphicsEngine::noteViewInput(const QString& sourceId)
+void GraphicsViewer::noteViewInput(const QString& sourceId)
 {
     if (!m_frameRateTimer.isValid())
     {
@@ -3571,7 +3571,7 @@ void GraphicsEngine::noteViewInput(const QString& sourceId)
     }
 }
 
-QString GraphicsEngine::statusSummaryText() const
+QString GraphicsViewer::statusSummaryText() const
 {
     if (!currentDisplayHasPayload())
     {
@@ -3610,7 +3610,7 @@ QString GraphicsEngine::statusSummaryText() const
     return m_vtkBackend->statusSummary();
 }
 
-QString GraphicsEngine::colorViewText() const
+QString GraphicsViewer::colorViewText() const
 {
     if (m_displayMode == GraphicsDisplayMode::Surface3D
         && resolveSurfaceDisplaySource() == SurfaceDisplaySource::ScalarImage) {
@@ -3651,7 +3651,7 @@ QString GraphicsEngine::colorViewText() const
     return m_imageBackend->colorViewText();
 }
 
-QString GraphicsEngine::zoomStatusText() const
+QString GraphicsViewer::zoomStatusText() const
 {
     if ((m_displayMode != GraphicsDisplayMode::Image2D && m_displayMode != GraphicsDisplayMode::Range2D)
         || !m_imageBackend->hasDisplayableImage())
@@ -3662,7 +3662,7 @@ QString GraphicsEngine::zoomStatusText() const
     return tr("%1%").arg(QString::number(m_imageBackend->zoomPercent(), 'f', 0));
 }
 
-QString GraphicsEngine::fpsText()
+QString GraphicsViewer::fpsText()
 {
     if (!currentDisplayHasPayload() || !m_frameRateTimer.isValid())
     {
@@ -3716,7 +3716,7 @@ QString GraphicsEngine::fpsText()
     return m_cachedFpsText;
 }
 
-void GraphicsEngine::setPointerStatusText(const QString& text)
+void GraphicsViewer::setPointerStatusText(const QString& text)
 {
     if (m_pointerStatusText == text)
     {
@@ -3727,7 +3727,7 @@ void GraphicsEngine::setPointerStatusText(const QString& text)
     refreshStatusBar();
 }
 
-void GraphicsEngine::openFileFromDialog()
+void GraphicsViewer::openFileFromDialog()
 {
     using GraphicsLoadFormatPlan::Context;
     using GraphicsLoadFormatPlan::Group;
@@ -3735,7 +3735,7 @@ void GraphicsEngine::openFileFromDialog()
     const QString imagePatterns = GraphicsLoadFormatPlan::patterns(Context::File, Group::Images).join(QLatin1Char(' '));
     const QString scenePatterns = GraphicsLoadFormatPlan::patterns(Context::File, Group::Scene).join(QLatin1Char(' '));
     // The dialog runs a nested event loop in which this viewer can be closed.
-    const QPointer<GraphicsEngine> self(this);
+    const QPointer<GraphicsViewer> self(this);
     const QString fileName = GraphicsEngineFileDialog::openFileName(
         this,
         tr("Load a file"),
@@ -3750,7 +3750,7 @@ void GraphicsEngine::openFileFromDialog()
     loadFileInternal(fileName, true);
 }
 
-GraphicsSaveSnapshot GraphicsEngine::saveSnapshotForSave() const
+GraphicsSaveSnapshot GraphicsViewer::saveSnapshotForSave() const
 {
     GraphicsSaveSnapshot snapshot;
     snapshot.frame = m_currentFrame;
@@ -3766,17 +3766,17 @@ GraphicsSaveSnapshot GraphicsEngine::saveSnapshotForSave() const
     return snapshot;
 }
 
-void GraphicsEngine::saveCurrentData()
+void GraphicsViewer::saveCurrentData()
 {
     saveFromDialog(false);
 }
 
-void GraphicsEngine::saveCurrentImage()
+void GraphicsViewer::saveCurrentImage()
 {
     saveFromDialog(true);
 }
 
-void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
+void GraphicsViewer::saveFromDialog(const bool currentImageOnly)
 {
     // Do not capture a snapshot or open the Save dialog just to discover that
     // the single coordinator slot is occupied. A reentrant submission between
@@ -3839,7 +3839,7 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
     QString selectedPath;
     // The dialog runs a nested event loop in which this viewer can be closed;
     // the captured snapshot is then dropped without touching the engine.
-    const QPointer<GraphicsEngine> self(this);
+    const QPointer<GraphicsViewer> self(this);
     {
         GraphicsSaveProfiler::StageTimer stage("dialog");
         selectedPath = GraphicsEngineFileDialog::saveFileName(
@@ -3884,12 +3884,12 @@ void GraphicsEngine::saveFromDialog(const bool currentImageOnly)
     }
 }
 
-void GraphicsEngine::handleSaveFinished(
+void GraphicsViewer::handleSaveFinished(
     const quint64 jobId, const QString& filePath, const bool success, const QString& error)
 {
     // Report the result before presenting it. A saveFinished consumer may close
     // this viewer, so the engine is not used after the signal.
-    const QPointer<GraphicsEngine> self(this);
+    const QPointer<GraphicsViewer> self(this);
     refreshStatusBar();
     const QString summary = m_saveResultSummary;
     m_saveResultSummary.clear();
@@ -3922,7 +3922,7 @@ void GraphicsEngine::handleSaveFinished(
     }
 }
 
-std::uint64_t GraphicsEngine::advanceMeasurementGeneration(const QString& sourceId)
+std::uint64_t GraphicsViewer::advanceMeasurementGeneration(const QString& sourceId)
 {
     const QString key = AnalysisSourceResolver::canonicalSourceId(sourceId);
     std::uint64_t& generation = m_measurementGenerations[key];
@@ -3933,13 +3933,13 @@ std::uint64_t GraphicsEngine::advanceMeasurementGeneration(const QString& source
     return generation;
 }
 
-std::uint64_t GraphicsEngine::measurementGeneration(const QString& sourceId) const noexcept
+std::uint64_t GraphicsViewer::measurementGeneration(const QString& sourceId) const noexcept
 {
     const auto it = m_measurementGenerations.constFind(AnalysisSourceResolver::canonicalSourceId(sourceId));
     return it == m_measurementGenerations.cend() ? 0 : it.value();
 }
 
-AnalysisSourceResolver GraphicsEngine::analysisSourceResolver() const
+AnalysisSourceResolver GraphicsViewer::analysisSourceResolver() const
 {
     return AnalysisSourceResolver({
         m_displayMode,
@@ -3955,7 +3955,7 @@ AnalysisSourceResolver GraphicsEngine::analysisSourceResolver() const
     });
 }
 
-AnalysisDataset GraphicsEngine::calculateAnalysisDataset(
+AnalysisDataset GraphicsViewer::calculateAnalysisDataset(
     const MeasurementSnapshot& snapshot,
     AnalysisRequest& request, std::optional<GraphicsLengthDisplayUnit> lengthUnit,
     const bool liveRecalculation) const
@@ -3964,7 +3964,7 @@ AnalysisDataset GraphicsEngine::calculateAnalysisDataset(
         lengthUnit.value_or(m_displayOptions.lengthDisplayUnit), liveRecalculation);
 }
 
-AnalysisDataset GraphicsEngine::calculateSnapshotAnalysisDataset(
+AnalysisDataset GraphicsViewer::calculateSnapshotAnalysisDataset(
     const MeasurementSnapshot& snapshot, AnalysisRequest& request,
     const GraphicsLengthDisplayUnit lengthUnit, const bool liveRecalculation)
 {
@@ -4055,7 +4055,7 @@ AnalysisDataset GraphicsEngine::calculateSnapshotAnalysisDataset(
     throw std::runtime_error("The captured source payload is not valid for analysis.");
 }
 
-std::shared_ptr<const GraphicsFrame> GraphicsEngine::liveSourceFrame(const QString& sourceId) const noexcept
+std::shared_ptr<const GraphicsFrame> GraphicsViewer::liveSourceFrame(const QString& sourceId) const noexcept
 {
     const QString canonicalSource = AnalysisSourceResolver::canonicalSourceId(sourceId);
     if (m_namedImagePreviewActive)
@@ -4066,7 +4066,7 @@ std::shared_ptr<const GraphicsFrame> GraphicsEngine::liveSourceFrame(const QStri
     return m_currentFrame;
 }
 
-const GraphicsFrame* GraphicsEngine::sourceProvenanceFrame(const QString& resourceId) const noexcept
+const GraphicsFrame* GraphicsViewer::sourceProvenanceFrame(const QString& resourceId) const noexcept
 {
     if (m_namedImagePreviewActive) return liveSourceFrame(resourceId).get();
     for (auto it = m_sourceFrames.cbegin(); it != m_sourceFrames.cend(); ++it)
@@ -4079,7 +4079,7 @@ const GraphicsFrame* GraphicsEngine::sourceProvenanceFrame(const QString& resour
     return liveSourceFrame(resourceId).get();
 }
 
-std::optional<MeasurementSnapshot> GraphicsEngine::captureLiveSnapshot(
+std::optional<MeasurementSnapshot> GraphicsViewer::captureLiveSnapshot(
     const QString& sourceId,
     const AnalysisSourceKind kind,
     const std::optional<RangeFrameChannel> rangeChannel) const
@@ -4144,7 +4144,7 @@ std::optional<MeasurementSnapshot> GraphicsEngine::captureLiveSnapshot(
     return snapshot;
 }
 
-bool GraphicsEngine::liveBindingAvailable(const LiveAnalysisBinding& binding) const
+bool GraphicsViewer::liveBindingAvailable(const LiveAnalysisBinding& binding) const
 {
     if (binding.fieldUnavailable
         || binding.sourceRegistryEpoch != m_liveSourceRegistryEpoch
@@ -4186,7 +4186,7 @@ bool GraphicsEngine::liveBindingAvailable(const LiveAnalysisBinding& binding) co
         });
 }
 
-void GraphicsEngine::handleAnalysisPresented(AnalysisResultPtr result, QWidget* view)
+void GraphicsViewer::handleAnalysisPresented(AnalysisResultPtr result, QWidget* view)
 {
     ++m_livePresentationRevision;
     if (result == nullptr || !result->isReady())
@@ -4242,7 +4242,7 @@ void GraphicsEngine::handleAnalysisPresented(AnalysisResultPtr result, QWidget* 
     plot->setLiveControlState(existing->live, liveBindingAvailable(*existing));
 }
 
-void GraphicsEngine::handleLivePlotModeRequested(PlotViewWidget* const plot, const bool live)
+void GraphicsViewer::handleLivePlotModeRequested(PlotViewWidget* const plot, const bool live)
 {
     auto it = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
                            [plot](const LiveAnalysisBinding& binding) { return binding.plot == plot; });
@@ -4257,7 +4257,7 @@ void GraphicsEngine::handleLivePlotModeRequested(PlotViewWidget* const plot, con
     setLiveAnalysisBinding(it->bindingId, live);
 }
 
-void GraphicsEngine::handleLiveStatisticsModeRequested(const int row, const bool live)
+void GraphicsViewer::handleLiveStatisticsModeRequested(const int row, const bool live)
 {
     auto it = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
                            [row](const LiveAnalysisBinding& binding)
@@ -4270,7 +4270,7 @@ void GraphicsEngine::handleLiveStatisticsModeRequested(const int row, const bool
     setLiveAnalysisBinding(it->bindingId, live);
 }
 
-QJsonArray GraphicsEngine::liveAnalysisBindings() const
+QJsonArray GraphicsViewer::liveAnalysisBindings() const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     QJsonArray copied;
@@ -4296,7 +4296,7 @@ QJsonArray GraphicsEngine::liveAnalysisBindings() const
     return copied;
 }
 
-bool GraphicsEngine::setLiveAnalysisBinding(const QUuid& bindingId, const bool live)
+bool GraphicsViewer::setLiveAnalysisBinding(const QUuid& bindingId, const bool live)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     auto it = std::find_if(m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
@@ -4310,7 +4310,7 @@ bool GraphicsEngine::setLiveAnalysisBinding(const QUuid& bindingId, const bool l
     return !live || (it->live && liveBindingAvailable(*it));
 }
 
-void GraphicsEngine::handleHistogramBinSettingsRequested(
+void GraphicsViewer::handleHistogramBinSettingsRequested(
     PlotViewWidget* const plot,
     const QUuid& resultId,
     AnalysisRequest request)
@@ -4396,7 +4396,7 @@ void GraphicsEngine::handleHistogramBinSettingsRequested(
     }
 }
 
-void GraphicsEngine::handleLiveRegionChanged(AnalysisRegion region)
+void GraphicsViewer::handleLiveRegionChanged(AnalysisRegion region)
 {
     ++m_livePresentationRevision;
     const AnalysisRegionKey key = region.key();
@@ -4424,7 +4424,7 @@ void GraphicsEngine::handleLiveRegionChanged(AnalysisRegion region)
     }
 }
 
-void GraphicsEngine::handleLiveRegionRemoved(const AnalysisRegionKey& regionKey)
+void GraphicsViewer::handleLiveRegionRemoved(const AnalysisRegionKey& regionKey)
 {
     ++m_livePresentationRevision;
     std::uint64_t& epoch = m_liveRegionEpochs[regionKey];
@@ -4451,7 +4451,7 @@ void GraphicsEngine::handleLiveRegionRemoved(const AnalysisRegionKey& regionKey)
     }
 }
 
-void GraphicsEngine::refreshLiveAnalysisForSource(const QString& sourceId)
+void GraphicsViewer::refreshLiveAnalysisForSource(const QString& sourceId)
 {
     const QString canonicalSource = AnalysisSourceResolver::canonicalSourceId(sourceId);
     for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
@@ -4469,13 +4469,13 @@ void GraphicsEngine::refreshLiveAnalysisForSource(const QString& sourceId)
 
 }
 
-void GraphicsEngine::setLiveAnalysisMaxHz(int maxHz)
+void GraphicsViewer::setLiveAnalysisMaxHz(int maxHz)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     m_liveAnalysisMaxHz = std::clamp(maxHz, GraphicsLiveAnalysisLimits::kMinimumHz, GraphicsLiveAnalysisLimits::kMaximumHz);
 }
 
-void GraphicsEngine::flushLiveAnalysis()
+void GraphicsViewer::flushLiveAnalysis()
 {
     for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
     {
@@ -4487,7 +4487,7 @@ void GraphicsEngine::flushLiveAnalysis()
     refreshLiveAnalysisAvailability();
 }
 
-void GraphicsEngine::refreshLiveAnalysisAvailability()
+void GraphicsViewer::refreshLiveAnalysisAvailability()
 {
     for (LiveAnalysisBinding& binding : m_liveAnalysisBindings)
     {
@@ -4508,7 +4508,7 @@ void GraphicsEngine::refreshLiveAnalysisAvailability()
     }
 }
 
-void GraphicsEngine::clearLiveAnalysisBindings()
+void GraphicsViewer::clearLiveAnalysisBindings()
 {
     ++m_livePresentationRevision;
     m_liveAnalysisBindings.clear();
@@ -4518,7 +4518,7 @@ void GraphicsEngine::clearLiveAnalysisBindings()
     m_analysisPanelManager->setStatisticsLiveControlsVisible(false);
 }
 
-void GraphicsEngine::invalidateLiveSource(const QString& sourceId)
+void GraphicsViewer::invalidateLiveSource(const QString& sourceId)
 {
     std::uint64_t& epoch = m_liveSourceEpochs[AnalysisSourceResolver::canonicalSourceId(sourceId)];
     if (epoch < (std::numeric_limits<std::uint64_t>::max)())
@@ -4528,7 +4528,7 @@ void GraphicsEngine::invalidateLiveSource(const QString& sourceId)
     refreshLiveAnalysisAvailability();
 }
 
-void GraphicsEngine::recalculateLiveBinding(LiveAnalysisBinding& binding)
+void GraphicsViewer::recalculateLiveBinding(LiveAnalysisBinding& binding)
 {
     if (!binding.live || !liveBindingAvailable(binding))
     {
@@ -4599,7 +4599,7 @@ void GraphicsEngine::recalculateLiveBinding(LiveAnalysisBinding& binding)
     }
 }
 
-void GraphicsEngine::applyLiveAnalysisDataset(LiveAnalysisBinding& binding,
+void GraphicsViewer::applyLiveAnalysisDataset(LiveAnalysisBinding& binding,
     AnalysisRequest request, AnalysisDataset analysisData, const std::uint64_t generation)
 {
     QElapsedTimer elapsed;
@@ -4658,24 +4658,24 @@ void GraphicsEngine::applyLiveAnalysisDataset(LiveAnalysisBinding& binding,
     }
 }
 
-void GraphicsEngine::showAnalysisFromRequest(AnalysisRequest request)
+void GraphicsViewer::showAnalysisFromRequest(AnalysisRequest request)
 {
     queueAnalysisResult(calculateAnalysisRequest(std::move(request)));
 }
 
-AnalysisResultPtr GraphicsEngine::requestAnalysis(AnalysisRequest request, bool present)
+AnalysisResultPtr GraphicsViewer::requestAnalysis(AnalysisRequest request, bool present)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     return queueAnalysisResult(calculateAnalysisRequest(std::move(request)), present);
 }
 
-QVector<AnalysisResultPtr> GraphicsEngine::analysisResults() const
+QVector<AnalysisResultPtr> GraphicsViewer::analysisResults() const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     return m_analysisResultStore.results();
 }
 
-AnalysisResultPtr GraphicsEngine::analysisResult(const QUuid& id) const
+AnalysisResultPtr GraphicsViewer::analysisResult(const QUuid& id) const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     for (const auto& result : m_analysisResultStore.results())
@@ -4683,19 +4683,19 @@ AnalysisResultPtr GraphicsEngine::analysisResult(const QUuid& id) const
     return {};
 }
 
-std::optional<PlotInteractionState> GraphicsEngine::analysisInteraction(const QUuid& resultId) const
+std::optional<PlotInteractionState> GraphicsViewer::analysisInteraction(const QUuid& resultId) const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     auto* plot = m_analysisPanelManager->plotForResult(resultId);
     return plot ? std::optional<PlotInteractionState>(plot->interactionState()) : std::nullopt;
 }
-bool GraphicsEngine::setAnalysisInteraction(const QUuid& resultId, const PlotInteractionState& state)
+bool GraphicsViewer::setAnalysisInteraction(const QUuid& resultId, const PlotInteractionState& state)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     auto* plot = m_analysisPanelManager->plotForResult(resultId);
     return plot && plot->setInteractionState(state);
 }
-bool GraphicsEngine::clearAnalysisInteraction(const QUuid& resultId)
+bool GraphicsViewer::clearAnalysisInteraction(const QUuid& resultId)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     auto* plot = m_analysisPanelManager->plotForResult(resultId);
@@ -4703,19 +4703,19 @@ bool GraphicsEngine::clearAnalysisInteraction(const QUuid& resultId)
     plot->clearInteractionState(); return true;
 }
 
-std::optional<PlotViewSettings> GraphicsEngine::analysisViewSettings(const QUuid& resultId) const
+std::optional<PlotViewSettings> GraphicsViewer::analysisViewSettings(const QUuid& resultId) const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     auto* plot = m_analysisPanelManager->plotForResult(resultId);
     return plot ? std::optional<PlotViewSettings>(plot->viewSettings()) : std::nullopt;
 }
-bool GraphicsEngine::setAnalysisViewSettings(const QUuid& resultId, const PlotViewSettings& settings)
+bool GraphicsViewer::setAnalysisViewSettings(const QUuid& resultId, const PlotViewSettings& settings)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     auto* plot = m_analysisPanelManager->plotForResult(resultId);
     return plot && plot->setViewSettings(settings);
 }
-bool GraphicsEngine::fitAnalysisView(const QUuid& resultId)
+bool GraphicsViewer::fitAnalysisView(const QUuid& resultId)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     auto* plot = m_analysisPanelManager->plotForResult(resultId);
@@ -4723,14 +4723,14 @@ bool GraphicsEngine::fitAnalysisView(const QUuid& resultId)
     plot->fitToData(); return true;
 }
 
-AnalysisResultPtr GraphicsEngine::requestAnalysis(AnalysisRequest request, MeasurementSnapshot snapshot, bool present)
+AnalysisResultPtr GraphicsViewer::requestAnalysis(AnalysisRequest request, MeasurementSnapshot snapshot, bool present)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     const auto unit = snapshot.rangeFrame ? std::optional<GraphicsLengthDisplayUnit>(GraphicsLengthDisplayUnit::Automatic) : std::nullopt;
     return queueAnalysisResult(calculateCapturedAnalysis(std::move(request), std::move(snapshot), unit), present);
 }
 
-AnalysisResult GraphicsEngine::calculateAnalysisRequest(AnalysisRequest request)
+AnalysisResult GraphicsViewer::calculateAnalysisRequest(AnalysisRequest request)
 {
     const QString unsupportedReason = AnalysisCalculator::unsupportedReason(request);
     if (!unsupportedReason.isEmpty())
@@ -4776,7 +4776,7 @@ AnalysisResult GraphicsEngine::calculateAnalysisRequest(AnalysisRequest request)
     return calculateCapturedAnalysis(std::move(request), std::move(snapshot));
 }
 
-AnalysisResult GraphicsEngine::calculateCapturedAnalysis(AnalysisRequest request, std::optional<MeasurementSnapshot> snapshot,
+AnalysisResult GraphicsViewer::calculateCapturedAnalysis(AnalysisRequest request, std::optional<MeasurementSnapshot> snapshot,
                                                        std::optional<GraphicsLengthDisplayUnit> lengthUnit)
 {
     Q_ASSERT(snapshot.has_value());
@@ -4784,12 +4784,12 @@ AnalysisResult GraphicsEngine::calculateCapturedAnalysis(AnalysisRequest request
         lengthUnit.value_or(m_displayOptions.lengthDisplayUnit));
 }
 
-AnalysisResult GraphicsEngine::calculateSnapshotAnalysis(AnalysisRequest request, MeasurementSnapshot captured)
+AnalysisResult GraphicsViewer::calculateSnapshotAnalysis(AnalysisRequest request, MeasurementSnapshot captured)
 {
     return calculateSnapshotAnalysis(std::move(request), std::move(captured), GraphicsLengthDisplayUnit::Automatic);
 }
 
-AnalysisResult GraphicsEngine::calculateSnapshotAnalysis(AnalysisRequest request, MeasurementSnapshot captured,
+AnalysisResult GraphicsViewer::calculateSnapshotAnalysis(AnalysisRequest request, MeasurementSnapshot captured,
                                                        const GraphicsLengthDisplayUnit lengthUnit)
 {
     std::optional<MeasurementSnapshot> snapshot{std::move(captured)};
@@ -4846,12 +4846,12 @@ AnalysisResult GraphicsEngine::calculateSnapshotAnalysis(AnalysisRequest request
     }
 }
 
-void GraphicsEngine::recalculateHistogramFromPlot(const QUuid& resultId, AnalysisRequest request)
+void GraphicsViewer::recalculateHistogramFromPlot(const QUuid& resultId, AnalysisRequest request)
 {
     recalculateAnalysis(resultId, std::move(request), std::nullopt, true);
 }
 
-AnalysisResultPtr GraphicsEngine::recalculateAnalysis(const QUuid& resultId, AnalysisRequest request,
+AnalysisResultPtr GraphicsViewer::recalculateAnalysis(const QUuid& resultId, AnalysisRequest request,
     std::optional<MeasurementSnapshot> snapshot, bool present)
 {
     Q_ASSERT(QThread::currentThread() == thread());
@@ -4889,7 +4889,7 @@ AnalysisResultPtr GraphicsEngine::recalculateAnalysis(const QUuid& resultId, Ana
     return queueAnalysisResult(std::move(result), present);
 }
 
-bool GraphicsEngine::presentAnalysisResult(const QUuid& resultId)
+bool GraphicsViewer::presentAnalysisResult(const QUuid& resultId)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     const auto result = analysisResult(resultId);
@@ -4898,14 +4898,14 @@ bool GraphicsEngine::presentAnalysisResult(const QUuid& resultId)
     return true;
 }
 
-bool GraphicsEngine::closeAnalysisResultViews(const QUuid& resultId)
+bool GraphicsViewer::closeAnalysisResultViews(const QUuid& resultId)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     const bool pending = m_pendingAnalysisPresentations.remove(resultId);
     return m_analysisPanelManager->closeResultViews(resultId) || pending;
 }
 
-bool GraphicsEngine::removeAnalysisResult(const QUuid& resultId)
+bool GraphicsViewer::removeAnalysisResult(const QUuid& resultId)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     if (!m_analysisResultStore.contains(resultId)) return false;
@@ -4913,7 +4913,7 @@ bool GraphicsEngine::removeAnalysisResult(const QUuid& resultId)
     return m_analysisResultStore.remove(resultId);
 }
 
-AnalysisResultPtr GraphicsEngine::queueAnalysisResult(AnalysisResult result, bool present)
+AnalysisResultPtr GraphicsViewer::queueAnalysisResult(AnalysisResult result, bool present)
 {
     const auto published = m_analysisResultStore.append(std::move(result));
     const QString sourceId = AnalysisSourceResolver::canonicalSourceId(published->source.sourceId);
@@ -4924,7 +4924,7 @@ AnalysisResultPtr GraphicsEngine::queueAnalysisResult(AnalysisResult result, boo
     return published;
 }
 
-void GraphicsEngine::queueAnalysisPresentation(AnalysisResultPtr published)
+void GraphicsViewer::queueAnalysisPresentation(AnalysisResultPtr published)
 {
     if (m_pendingAnalysisPresentations.contains(published->resultId)) return;
     const auto ticket = ++m_analysisPresentationSequence;
@@ -4950,7 +4950,7 @@ void GraphicsEngine::queueAnalysisPresentation(AnalysisResultPtr published)
     }, Qt::QueuedConnection);
 }
 
-void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source, const QLine line)
+void GraphicsViewer::updateLineProfileFromAnalysis(PlotViewWidget* const source, const QLine line)
 {
     const auto liveBinding = std::find_if(
         m_liveAnalysisBindings.begin(), m_liveAnalysisBindings.end(),
@@ -5109,7 +5109,7 @@ void GraphicsEngine::updateLineProfileFromAnalysis(PlotViewWidget* const source,
     }
 }
 
-void GraphicsEngine::clearAnalysisResults()
+void GraphicsViewer::clearAnalysisResults()
 {
     clearLiveAnalysisBindings();
     m_analysisPanelManager->closeAll();
@@ -5117,7 +5117,7 @@ void GraphicsEngine::clearAnalysisResults()
     m_analysisResultStore.clear();
 }
 
-QString GraphicsEngine::displayModeText() const
+QString GraphicsViewer::displayModeText() const
 {
     switch (m_displayMode)
     {
@@ -5134,7 +5134,7 @@ QString GraphicsEngine::displayModeText() const
     return tr("Unknown");
 }
 
-void GraphicsEngine::setDiagnosticsEnabled(bool enabled)
+void GraphicsViewer::setDiagnosticsEnabled(bool enabled)
 {
     Q_ASSERT(QThread::currentThread() == thread());
     if (enabled && !m_diagnosticsEnabled)
@@ -5152,7 +5152,7 @@ void GraphicsEngine::setDiagnosticsEnabled(bool enabled)
     m_imageBackend->setDiagnosticsEnabled(enabled);
 }
 
-QJsonObject GraphicsEngine::diagnosticSnapshot() const
+QJsonObject GraphicsViewer::diagnosticSnapshot() const
 {
     Q_ASSERT(QThread::currentThread() == thread());
     if (!m_diagnosticsEnabled) return {};

@@ -324,9 +324,9 @@ else()
     set(GRAPHICSENGINE_LIBRARY_TYPE STATIC)
 endif()
 
-qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
-    src/engine/GraphicsEngine.cpp
-    src/engine/GraphicsEngine.h
+qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
+    src/engine/GraphicsViewer.cpp
+    src/engine/GraphicsViewer.h
     src/engine/GraphicsDiagnostics.h
     src/engine/GraphicsDiagnosticBuffers.h
     src/engine/GraphicsFileDialog.cpp
@@ -430,23 +430,25 @@ qt_add_library(GraphicsEngine ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/graphics/vtk/surface/SurfaceRenderPath.h
 )
 
-add_library(GraphicsEngine::GraphicsEngine ALIAS GraphicsEngine)
+add_library(GraphicsEngine::Viewer ALIAS GraphicsViewer)
+target_link_libraries(GraphicsViewer PUBLIC GraphicsEngine::Engine)
 if(GRAPHICSENGINE_BUILD_SHARED)
     # Presentation objects are part of this library, not imports from another DLL.
-    target_compile_definitions(GraphicsEngine PRIVATE GraphicsEnginePresentation_EXPORTS)
+    target_compile_definitions(GraphicsViewer PRIVATE GraphicsEnginePresentation_EXPORTS)
 endif()
 
 include(GenerateExportHeader)
-generate_export_header(GraphicsEngine
+generate_export_header(GraphicsViewer
+    BASE_NAME GraphicsEngine
     EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineExport.h")
-target_sources(GraphicsEngine PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineExport.h")
+target_sources(GraphicsViewer PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineExport.h")
 
-target_compile_features(GraphicsEngine PUBLIC cxx_std_17)
+target_compile_features(GraphicsViewer PUBLIC cxx_std_17)
 
 if(WIN32)
-    target_compile_definitions(GraphicsEngine PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_definitions(GraphicsViewer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     if(GRAPHICSENGINE_BUILD_SHARED)
-        set_target_properties(GraphicsEngine PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+        set_target_properties(GraphicsViewer PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
     endif()
 endif()
 
@@ -538,17 +540,17 @@ if(NOT GRAPHICSENGINE_TIFF_LINKS)
         "Provide a compatible TIFF installation through GRAPHICSENGINE_TIFF_ROOT or CMAKE_PREFIX_PATH.")
 endif()
 
-target_compile_definitions(GraphicsEngine PRIVATE GRAPHICSENGINE_HAS_TIFF=1)
-target_link_libraries(GraphicsEngine PRIVATE TIFF::TIFF)
+target_compile_definitions(GraphicsViewer PRIVATE GRAPHICSENGINE_HAS_TIFF=1)
+target_link_libraries(GraphicsViewer PRIVATE TIFF::TIFF)
 message(STATUS "TIFF image loading enabled")
 
-target_include_directories(GraphicsEngine
+target_include_directories(GraphicsViewer
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
 )
 
-target_link_libraries(GraphicsEngine
+target_link_libraries(GraphicsViewer
     PUBLIC
         GraphicsEngine::Contracts
         GraphicsEngine::AnalysisCore
@@ -575,11 +577,11 @@ target_link_libraries(GraphicsEngine
         VTK::GUISupportQt
 )
 
-target_link_libraries(GraphicsEngine PRIVATE OpenMP::OpenMP_CXX)
+target_link_libraries(GraphicsViewer PRIVATE OpenMP::OpenMP_CXX)
 
 if(TARGET VTK::GUISupportQt)
     vtk_module_autoinit(
-        TARGETS GraphicsEngine
+        TARGETS GraphicsViewer
         MODULES
             VTK::CommonCore
             VTK::CommonDataModel
@@ -599,7 +601,7 @@ endif()
 
 if(UNIX AND NOT APPLE)
     # Force DT_RPATH instead of DT_RUNPATH by placing disable-new-dtags at the very end of the link command.
-    target_link_options(GraphicsEngine PRIVATE "-Wl,--disable-new-dtags")
+    target_link_options(GraphicsViewer PRIVATE "-Wl,--disable-new-dtags")
 endif()
 
 if(GRAPHICSENGINE_BUILD_TESTS)
@@ -607,7 +609,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     # The scheduler's test-only lock observer is compiled into the library and
     # the scheduler test target only. PRIVATE keeps it out of production
     # consumers; the class layout is macro-independent.
-    target_compile_definitions(GraphicsEngine PRIVATE GRAPHICSENGINE_TESTING)
+    target_compile_definitions(GraphicsViewer PRIVATE GRAPHICSENGINE_TESTING)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
 
     function(graphicsengine_set_test_runtime test_name)
@@ -660,7 +662,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(GraphicsEngineRangeFrameWriterTests PRIVATE GraphicsEngine::GraphicsEngine Qt6::Test)
+    target_link_libraries(GraphicsEngineRangeFrameWriterTests PRIVATE GraphicsEngine::Viewer Qt6::Test)
     graphicsengine_add_qtest(GraphicsEngineRangeFrameWriterTests)
 
     qt_add_executable(GraphicsEngineImageQtAdapterTests
@@ -670,7 +672,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     target_link_libraries(GraphicsEngineImageQtAdapterTests
-        PRIVATE GraphicsEngine::GraphicsEngine Qt6::Test
+        PRIVATE GraphicsEngine::Viewer Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineImageQtAdapterTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageValidationTests)
@@ -688,7 +690,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineImageFileWriterTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineImageFileWriterTests)
@@ -704,7 +706,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineGeometryPreviewTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
             VTK::CommonCore
             VTK::CommonDataModel
@@ -722,7 +724,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineFrameRoutingTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
             Qt6::Concurrent
             Qt6::OpenGLWidgets
@@ -744,7 +746,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEnginePresentationSchedulerTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEnginePresentationSchedulerTests)
@@ -760,7 +762,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineSceneFileLoaderTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
             VTK::CommonCore
             VTK::CommonDataModel
@@ -779,7 +781,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineSaveFormatPlanTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineSaveFormatPlanTests)
@@ -795,7 +797,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineSaveCoordinatorTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineSaveCoordinatorTests)
@@ -813,7 +815,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineImageViewBackendRoiTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineImageViewBackendRoiTests)
@@ -829,7 +831,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineRenderOptionsTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineRenderOptionsTests)
@@ -844,7 +846,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineHistogramBinPlannerTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineHistogramBinPlannerTests)
@@ -860,7 +862,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineSettingsPanelTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineSettingsPanelTests)
@@ -876,7 +878,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineChromeStatusTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineChromeStatusTests)
@@ -892,7 +894,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEnginePlotViewWidgetTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEnginePlotViewWidgetTests)
@@ -908,7 +910,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineVtkViewWidgetTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
             VTK::CommonCore
             VTK::RenderingCore
@@ -931,7 +933,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineSurfaceRenderPathTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
             VTK::CommonCore
             VTK::CommonDataModel
@@ -962,7 +964,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineAnalysisPanelManagerTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineAnalysisPanelManagerTests)
@@ -994,7 +996,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(
         GraphicsEngineSnapshotAnalysisTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineSnapshotAnalysisTests)
@@ -1018,7 +1020,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         tests/LiveMeasurementScenario.cpp
         tests/LiveMeasurementScenario.h
     )
-    target_link_libraries(GraphicsEngineLiveHarness PRIVATE GraphicsEngine::GraphicsEngine Qt6::Widgets OpenMP::OpenMP_CXX)
+    target_link_libraries(GraphicsEngineLiveHarness PRIVATE GraphicsEngine::Viewer Qt6::Widgets OpenMP::OpenMP_CXX)
     if(PROJECT_IS_TOP_LEVEL AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../Resources/CMakeLists.txt")
         add_subdirectory(
             "${CMAKE_CURRENT_SOURCE_DIR}/../Resources"
@@ -1050,14 +1052,14 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
     endif()
     qt_add_executable(GraphicsEngineIngressPerfTests tests/perf/GraphicsEngineIngressPerfTests.cpp)
     target_include_directories(GraphicsEngineIngressPerfTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(GraphicsEngineIngressPerfTests PRIVATE GraphicsEngine::GraphicsEngine Qt6::Widgets OpenMP::OpenMP_CXX)
+    target_link_libraries(GraphicsEngineIngressPerfTests PRIVATE GraphicsEngine::Viewer Qt6::Widgets OpenMP::OpenMP_CXX)
     target_compile_definitions(GraphicsEngineIngressPerfTests PRIVATE
         GRAPHICSENGINE_PERF_GIT_DESCRIBE="${_graphicsengine_git_describe}"
         GRAPHICSENGINE_PERF_BUILD_TYPE="$<CONFIG>")
     qt_add_executable(GraphicsEnginePerfTests tests/perf/GraphicsEnginePerfTests.cpp)
     qt_add_executable(GraphicsEnginePresentationPerfTests tests/perf/GraphicsEnginePresentationPerfTests.cpp)
     target_include_directories(GraphicsEnginePresentationPerfTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(GraphicsEnginePresentationPerfTests PRIVATE GraphicsEngine::GraphicsEngine
+    target_link_libraries(GraphicsEnginePresentationPerfTests PRIVATE GraphicsEngine::Viewer
         Qt6::Widgets Qt6::OpenGLWidgets VTK::GUISupportQt VTK::RenderingOpenGL2 OpenMP::OpenMP_CXX)
     target_compile_definitions(GraphicsEnginePresentationPerfTests PRIVATE
         GRAPHICSENGINE_PERF_GIT_DESCRIBE="${_graphicsengine_git_describe}"
@@ -1065,7 +1067,7 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
     target_include_directories(GraphicsEnginePerfTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(GraphicsEnginePerfTests
         PRIVATE
-            GraphicsEngine::GraphicsEngine
+            GraphicsEngine::Viewer
             Qt6::Widgets
             VTK::CommonCore
             VTK::CommonDataModel

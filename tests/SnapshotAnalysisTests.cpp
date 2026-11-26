@@ -1,4 +1,4 @@
-#include "engine/GraphicsEngine.h"
+#include "engine/GraphicsViewer.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/analysis/MeasurementSnapshot.h"
@@ -80,11 +80,11 @@ class SnapshotAnalysisTests final : public QObject
     Q_OBJECT
 
 private slots:
-    void initTestCase() { GraphicsEngine::installDefaultSurfaceFormat(); }
+    void initTestCase() { GraphicsViewer::installDefaultSurfaceFormat(); }
 
     void imageStatisticsHaveIndependentExpectedValues()
     {
-        const auto result = GraphicsEngine::calculateSnapshotAnalysis(fullRequest(AnalysisMode::Measure, AnalysisSourceKind::Image), imageSnapshot());
+        const auto result = GraphicsViewer::calculateSnapshotAnalysis(fullRequest(AnalysisMode::Measure, AnalysisSourceKind::Image), imageSnapshot());
         QVERIFY2(result.isReady(), qPrintable(result.diagnostic));
         QCOMPARE(result.source.sourceId, QStringLiteral("source"));
         QCOMPARE(result.source.resourceId, QStringLiteral("image"));
@@ -101,7 +101,7 @@ private slots:
 
     void rangeStatisticsSeparateValidFromInvalidCounts()
     {
-        const auto result = GraphicsEngine::calculateSnapshotAnalysis(fullRequest(AnalysisMode::Measure, AnalysisSourceKind::RangeFrame), rangeSnapshot());
+        const auto result = GraphicsViewer::calculateSnapshotAnalysis(fullRequest(AnalysisMode::Measure, AnalysisSourceKind::RangeFrame), rangeSnapshot());
         QVERIFY2(result.isReady(), qPrintable(result.diagnostic));
         const auto& row = result.dataset->statistics.front();
         QCOMPARE(row.total, std::uint64_t(8));
@@ -128,9 +128,9 @@ private slots:
         QFETCH(int, mode);
         const auto kind = range ? AnalysisSourceKind::RangeFrame : AnalysisSourceKind::Image;
         const auto request = fullRequest(static_cast<AnalysisMode>(mode), kind);
-        GraphicsEngine engine;
+        GraphicsViewer engine;
         const auto before = engine.analysisResults();
-        const auto direct = GraphicsEngine::calculateSnapshotAnalysis(request, range ? rangeSnapshot() : imageSnapshot());
+        const auto direct = GraphicsViewer::calculateSnapshotAnalysis(request, range ? rangeSnapshot() : imageSnapshot());
         QCOMPARE(engine.analysisResults().size(), before.size());
         const auto published = engine.requestAnalysis(request, range ? rangeSnapshot() : imageSnapshot(), false);
         QVERIFY(published);
@@ -144,17 +144,17 @@ private slots:
     {
         auto request = fullRequest(AnalysisMode::Measure, AnalysisSourceKind::Image);
         request.region.sourceId = QStringLiteral("elsewhere");
-        auto result = GraphicsEngine::calculateSnapshotAnalysis(request, imageSnapshot());
+        auto result = GraphicsViewer::calculateSnapshotAnalysis(request, imageSnapshot());
         QVERIFY(!result.isReady());
         QCOMPARE(static_cast<int>(result.errorCode), static_cast<int>(AnalysisErrorCode::UnsupportedSource));
         QVERIFY(!result.diagnostic.isEmpty());
 
-        result = GraphicsEngine::calculateSnapshotAnalysis(fullRequest(AnalysisMode::Measure, AnalysisSourceKind::Image), MeasurementSnapshot{});
+        result = GraphicsViewer::calculateSnapshotAnalysis(fullRequest(AnalysisMode::Measure, AnalysisSourceKind::Image), MeasurementSnapshot{});
         QVERIFY(!result.isReady());
         QCOMPARE(static_cast<int>(result.errorCode), static_cast<int>(AnalysisErrorCode::EmptySource));
 
         // A request kind that disagrees with the captured payload is refused, not reinterpreted.
-        result = GraphicsEngine::calculateSnapshotAnalysis(fullRequest(AnalysisMode::Measure, AnalysisSourceKind::RangeFrame), imageSnapshot());
+        result = GraphicsViewer::calculateSnapshotAnalysis(fullRequest(AnalysisMode::Measure, AnalysisSourceKind::RangeFrame), imageSnapshot());
         QVERIFY(!result.isReady());
         QVERIFY(!result.diagnostic.isEmpty());
     }

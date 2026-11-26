@@ -1,13 +1,13 @@
 /**
- * Manual GraphicsEngine window for live-frame checks.
+ * Manual GraphicsViewer window for live-frame checks.
  *
- * One GraphicsEngine sits beside the scenario buttons. Producers run off the
+ * One GraphicsViewer sits beside the scenario buttons. Producers run off the
  * GUI thread. Most scenarios submit through Strict admission, so the next
  * frame is built only after the previous frame is painted; the LatestOnly
  * fairness scenario intentionally floods one source instead.
  */
 
-#include "engine/GraphicsEngine.h"
+#include "engine/GraphicsViewer.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsFrame.h"
 #include "engine/GraphicsFrameBuilder.h"
@@ -366,7 +366,7 @@ class GraphicsEngineLiveHarness final : public QMainWindow
 public:
     explicit GraphicsEngineLiveHarness(QWidget* parent = nullptr)
         : QMainWindow(parent)
-        , m_engine(new GraphicsEngine(this))
+        , m_engine(new GraphicsViewer(this))
     {
         setWindowTitle(QStringLiteral("GraphicsEngine live harness"));
         auto* content = new QWidget(this);
@@ -999,7 +999,7 @@ private:
                 .arg(detail));
     }
 
-    GraphicsEngine* m_engine = nullptr;
+    GraphicsViewer* m_engine = nullptr;
     LiveMeasurementScenario* m_measurements = nullptr;
     QPushButton* m_measurementButton = nullptr;
     bool m_seedMeasurements = false;
@@ -1031,7 +1031,7 @@ private:
 
 int main(int argc, char* argv[])
 {
-    GraphicsEngine::installDefaultSurfaceFormat();
+    GraphicsViewer::installDefaultSurfaceFormat();
     QApplication application(argc, argv);
 #ifdef GRAPHICSENGINE_LIVE_HARNESS_HAS_RESOURCES
     Resources::installResources(application);

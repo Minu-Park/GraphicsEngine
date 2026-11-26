@@ -2,7 +2,7 @@
 
 /**
  * @file GraphicsImageFileWriter.h
- * @brief Writes the full-resolution 2D image representation used by GraphicsEngine.
+ * @brief Writes the full-resolution 2D image representation used by GraphicsViewer.
  */
 
 #include "engine/GraphicsImage.h"

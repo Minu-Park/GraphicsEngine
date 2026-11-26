@@ -4,7 +4,7 @@
 
 /**
  * @file GraphicsEngineChrome.h
- * @brief Encapsulates the shared toolbar, statusbar, actions, and menus for GraphicsEngine.
+ * @brief Encapsulates the shared toolbar, statusbar, actions, and menus for GraphicsViewer.
  *
  * Keeps mode popup, color view popup, status text, and file action state out of
  * rendering backends.
@@ -25,7 +25,7 @@ class QToolBar;
 class QWidget;
 
 /**
- * @brief Owns the GraphicsEngine chrome: toolbar, status bar, shared actions,
+ * @brief Owns the GraphicsViewer chrome: toolbar, status bar, shared actions,
  *        and the display-mode popup.
  *
  * @details Keeping the chrome here leaves the engine responsible only for scene

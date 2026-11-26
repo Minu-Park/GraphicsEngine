@@ -533,14 +533,14 @@ image-preview and mixed-resource ingress retain their existing routing contracts
 ## Dependency Boundary
 
 The renderer target generates `GraphicsEngineExport.h` and exposes its binary
-include directory through `GraphicsEngine::GraphicsEngine`. QObject-derived
+include directory through `GraphicsEngine::Viewer`. QObject-derived
 renderer/controller classes use `GRAPHICSENGINE_EXPORT`, including their static
 Qt metadata. Shared Windows consumers require the generated import declarations;
 automatic function exports alone do not cover metadata access. Static builds
 generate an empty export macro. Contract-only consumers neither generate nor
 include this renderer header.
 
-`GraphicsEngine::Contracts` is an `INTERFACE` target over the neutral headers with no Qt, VTK, OpenGL, or OpenMP link edge. Full `GraphicsEngine::GraphicsEngine` consumes the contracts target and retains the presentation dependencies; its renderer OpenMP runtime is private. Optional device adapters link the contracts target, and adapters that contain their own OpenMP conversion loops declare that requirement privately.
+`GraphicsEngine::Contracts` is an `INTERFACE` target over the neutral headers with no Qt, VTK, OpenGL, or OpenMP link edge. Full `GraphicsEngine::Viewer` consumes the contracts target and retains the presentation dependencies; its renderer OpenMP runtime is private. Optional device adapters link the contracts target, and adapters that contain their own OpenMP conversion loops declare that requirement privately.
 
 ## Active High-Impact Debt
 

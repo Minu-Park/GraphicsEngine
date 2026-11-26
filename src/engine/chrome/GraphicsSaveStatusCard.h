@@ -4,7 +4,7 @@
 
 /**
  * @file GraphicsSaveStatusCard.h
- * @brief Non-modal save status presented over the active GraphicsEngine view.
+ * @brief Non-modal save status presented over the active GraphicsViewer view.
  */
 
 #include <QFrame>
@@ -17,7 +17,7 @@ class QTimer;
 class QWidget;
 
 /**
- * @brief Floating save status card owned by the GraphicsEngine view.
+ * @brief Floating save status card owned by the GraphicsViewer view.
  *
  * @details The card overlays the active viewport without blocking the viewer,
  *          the toolbar, or the status bar. It shows the accepted destination, a

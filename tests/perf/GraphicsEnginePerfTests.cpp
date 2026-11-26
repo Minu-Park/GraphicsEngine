@@ -1,6 +1,6 @@
 /**
  * @file GraphicsEnginePerfTests.cpp
- * @brief Private GraphicsEngine performance workloads (W1-W9).
+ * @brief Private GraphicsViewer performance workloads (W1-W9).
  *
  * Built only with GRAPHICSENGINE_BUILD_PERF_TESTS=ON and never registered with
  * ctest. Stages call the real renderer/backends directly. W7 reads the public
@@ -14,7 +14,7 @@
  * behavior-neutral changes.
  */
 
-#include "engine/GraphicsEngine.h"
+#include "engine/GraphicsViewer.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsFrame.h"
 #include "engine/GraphicsFrameBuilder.h"
@@ -572,7 +572,7 @@ bool waitForPresentation(ImageViewBackend& backend, const int timeoutMs = 10000)
 }
 
 /** Waits until the engine's latest presentation, including derived builds, is rendered. */
-bool waitForEnginePresentation(GraphicsEngine& engine, const int timeoutMs = 10000)
+bool waitForEnginePresentation(GraphicsViewer& engine, const int timeoutMs = 10000)
 {
     // Shared state: a completion that arrives after a timeout must not touch this frame.
     const auto done = std::make_shared<bool>(false);
@@ -830,7 +830,7 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
         {
             return;
         }
-        GraphicsEngine engine;
+        GraphicsViewer engine;
         engine.resize(1280, 800);
         engine.show();
         GraphicsFrameBuilder seedBuilder;
@@ -893,7 +893,7 @@ void runPointCloudWorkload(Runner& runner)
     }
     if (runner.selected(workload, names[2]))
     {
-        GraphicsEngine engine;
+        GraphicsViewer engine;
         engine.resize(1280, 800);
         engine.show();
         GraphicsFrameBuilder seedBuilder;
@@ -927,7 +927,7 @@ void runPointCloudWorkload(Runner& runner)
     }
     if (runner.selected(workload, names[3]))
     {
-        GraphicsEngine engine;
+        GraphicsViewer engine;
         engine.resize(1280, 800);
         engine.show();
         GraphicsFrameBuilder seedBuilder;
@@ -1411,7 +1411,7 @@ void runSaveWorkload(Runner& runner)
             sourceBytes = source.pixels.size();
         }
         const GraphicsDisplayOptions options = saveDisplayOptions(saveCase.format);
-        GraphicsEngine engine;
+        GraphicsViewer engine;
         {
             GraphicsFrameBuilder frameBuilder;
             if (rangeSource)
@@ -1513,9 +1513,9 @@ void runSaveWorkload(Runner& runner)
         bool saveCompleted = false;
         QEventLoop saveLoop;
         const QMetaObject::Connection startedConnection = QObject::connect(
-            &engine, &GraphicsEngine::saveStarted, &saveLoop, [&]() { saveAccepted = true; });
+            &engine, &GraphicsViewer::saveStarted, &saveLoop, [&]() { saveAccepted = true; });
         const QMetaObject::Connection finishedConnection = QObject::connect(
-            &engine, &GraphicsEngine::saveFinished, &saveLoop,
+            &engine, &GraphicsViewer::saveFinished, &saveLoop,
             [&]() { saveCompleted = true; saveLoop.quit(); });
         QTimer saveTimeout;
         saveTimeout.setSingleShot(true);
@@ -1791,7 +1791,7 @@ void runSourceCacheWorkload(Runner& runner)
     for (int kind = 0; kind < names.size(); ++kind)
     {
         if (!runner.selected(workload, names[kind])) continue;
-        GraphicsEngine engine;
+        GraphicsViewer engine;
         engine.resize(1280, 800);
         engine.show();
         if (!engine.setSources({{0U, "s0", "S0"}, {1U, "s1", "S1"}, {2U, "s2", "S2"}})) continue;
@@ -1835,7 +1835,7 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
     const std::uint64_t pixels = static_cast<std::uint64_t>(width) * height;
     const std::uint64_t expectedSourceBytes = pixels
         * (3U + sizeof(float) * (pixels <= 4'000'000U ? 3U : 2U) + 1U);
-    GraphicsEngine engine;
+    GraphicsViewer engine;
     engine.resize(1280, 800);
     engine.show();
     engine.setDiagnosticsEnabled(runner.sceneDiagnostics());
@@ -1971,7 +1971,7 @@ void runIngressWorkload(Runner& runner)
     {
         return;
     }
-    GraphicsEngine engine;
+    GraphicsViewer engine;
     engine.resize(1280, 800);
     engine.show();
     if (!engine.setSources({{0U, "s0", "S0"}, {1U, "s1", "S1"}, {2U, "s2", "S2"}}))
@@ -2043,7 +2043,7 @@ int main(int argc, char* argv[])
         // Deterministic raster painting; set QT_QPA_PLATFORM to override.
         qputenv("QT_QPA_PLATFORM", "offscreen");
     }
-    GraphicsEngine::installDefaultSurfaceFormat();
+    GraphicsViewer::installDefaultSurfaceFormat();
     QApplication application(argc, argv);
 
     QCommandLineParser parser;

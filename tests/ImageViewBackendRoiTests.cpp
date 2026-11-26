@@ -4,7 +4,7 @@
 #include "engine/backends/NativeTileScheduler.h"
 #include "engine/backends/ImageHoverSampler.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
-#include "engine/GraphicsEngine.h"
+#include "engine/GraphicsViewer.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImage.h"
 #include "graphics/image/LineProfileOverlayController.h"
@@ -2485,7 +2485,7 @@ private slots:
 
     void graphicsEngineStatusSummaryTracksNativeTilePath()
     {
-        GraphicsEngine engine;
+        GraphicsViewer engine;
         engine.resize(240, 180);
         engine.show();
 

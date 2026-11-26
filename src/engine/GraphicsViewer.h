@@ -8,7 +8,7 @@ struct GraphicsSaveSnapshot;
 #include "GraphicsEngineExport.h"
 
 /**
- * @file GraphicsEngine.h
+ * @file GraphicsViewer.h
  * @brief Public QWidget API for multimodal 2D/3D visualization.
  *
  * Stores external input as scene state and routes Image2D/Range2D to the 2D
@@ -101,7 +101,7 @@ class PresentationScheduler;
  * @details Combines the lightweight image backend and the VTK 3D backend under
  *          one shared chrome and exposes only a sensor-neutral public API.
  */
-class GRAPHICSENGINE_EXPORT GraphicsEngine final : public QWidget
+class GRAPHICSENGINE_EXPORT GraphicsViewer final : public QWidget
 {
     Q_OBJECT
 
@@ -113,7 +113,7 @@ public:
      *
      * @details A host may call this before it creates its first visible
      *          top-level window. The constructor performs the same
-     *          installation for hosts that only create a GraphicsEngine.
+     *          installation for hosts that only create a GraphicsViewer.
      *          It also routes VTK diagnostics, including OpenGL context
      *          failures, to Qt warnings instead of VTK's interactive window.
      */
@@ -124,7 +124,7 @@ public:
      *
      * @param parent Qt parent widget; a null parent creates a top-level widget.
      */
-    explicit GraphicsEngine(QWidget* parent = nullptr);
+    explicit GraphicsViewer(QWidget* parent = nullptr);
     /**
      * @brief Shuts down presentation ingress and waits for worker calls in flight.
      *
@@ -142,7 +142,7 @@ public:
      *       sink first; a call that starts after the object is gone is a
      *       caller lifetime error.
      */
-    ~GraphicsEngine() override;
+    ~GraphicsViewer() override;
 
     /**
      * Shows only the active 2D/3D viewport while retaining the engine object

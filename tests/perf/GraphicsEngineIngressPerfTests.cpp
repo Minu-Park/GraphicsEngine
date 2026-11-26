@@ -1,7 +1,7 @@
 /** @file GraphicsEngineIngressPerfTests.cpp
  * @brief Private continuous native ingress measurement; no product policy changes.
  */
-#include "engine/GraphicsEngine.h"
+#include "engine/GraphicsViewer.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include <QApplication>
 #include <QCommandLineParser>
@@ -73,7 +73,7 @@ bool waitFor(const std::function<bool()>& done, int timeoutMs = 15000)
 }
 
 /** @brief Captures one complete presentation boundary while no producer is running. */
-bool present(GraphicsEngine& engine, const GraphicsFrame& frame, double& milliseconds)
+bool present(GraphicsViewer& engine, const GraphicsFrame& frame, double& milliseconds)
 {
     QElapsedTimer timer; timer.start();
     if (!engine.setFrame(frame).admitted()) return false;
@@ -87,7 +87,7 @@ bool present(GraphicsEngine& engine, const GraphicsFrame& frame, double& millise
 
 int main(int argc, char** argv)
 {
-    GraphicsEngine::installDefaultSurfaceFormat();
+    GraphicsViewer::installDefaultSurfaceFormat();
     QApplication app(argc, argv);
     QCommandLineParser parser; parser.addHelpOption();
     parser.addOption({"out", "JSON report path.", "path", "ingress-perf.json"});
@@ -104,7 +104,7 @@ int main(int argc, char** argv)
     QJsonArray errors;
     const auto normal = imageFrame(1920, 1080);
     const auto large = mixed ? imageFrame(65536, 32769) : GraphicsFrame{};
-    GraphicsEngine engine; engine.setWindowFlag(Qt::WindowStaysOnTopHint);
+    GraphicsViewer engine; engine.setWindowFlag(Qt::WindowStaysOnTopHint);
     engine.resize(1280, 800); engine.show(); engine.raise(); engine.activateWindow();
     auto options = engine.displayOptions();
     options.presentation.hardFrameCeiling = ceiling;

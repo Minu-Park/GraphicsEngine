@@ -2,7 +2,7 @@
 
 /**
  * @file GraphicsInputFileLoader.h
- * @brief Groups file input detection and sensor adapter calls for GraphicsEngine.
+ * @brief Groups file input detection and sensor adapter calls for GraphicsViewer.
  *
  * Owns the lightweight image decoder used by engine core and offline sources.
  */

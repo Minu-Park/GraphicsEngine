@@ -2,9 +2,9 @@
 
 /**
  * @file PresentationScheduler.h
- * @brief Qt-free admission state owner for GraphicsEngine presentation ingress.
+ * @brief Qt-free admission state owner for GraphicsViewer presentation ingress.
  *
- * GraphicsEngine is the Qt adapter: it marshals wake events, decides thread
+ * GraphicsViewer is the Qt adapter: it marshals wake events, decides thread
  * affinity and applies accepted frames on the GUI thread. This class owns the
  * bounded queue state, wake flags, pause state and presentation statistics so
  * that admission can be exercised without a widget or an event loop.

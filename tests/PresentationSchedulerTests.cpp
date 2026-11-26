@@ -1061,7 +1061,7 @@ void PresentationSchedulerTests::shutdownWakesAllWaiters()
     QCOMPARE(returned.load(), 0);
 
     // Move the slot frame into the GUI layer without completing its waiter,
-    // matching GraphicsEngine's m_livePresentationWork. Freeing the slot admits
+    // matching GraphicsViewer's m_livePresentationWork. Freeing the slot admits
     // one capacity waiter, so the remaining two stay blocked. The in-flight
     // waiter can only be reached through m_activeWaiters at shutdown.
     const auto inFlight = scheduler.take(PresentationScheduler::WakeClass::Fifo);
