@@ -1,5 +1,6 @@
 #include "frameplane/GraphicsFrameWire.h"
 
+#include <array>
 #include <cstring>
 #include <limits>
 
@@ -111,6 +112,10 @@ GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame& frame, 
     if (!frame.isValid() || !frame.ranges().empty() || !frame.pointClouds().empty() || !frame.surfaces().empty() || frame.images().size() > kMaxResources) return GraphicsFrameError::InvalidInput;
     const auto& meta = frame.metadata();
     if (!validString(meta.sourceName) || !validString(meta.cohortId) || !validString(meta.frameId)) return GraphicsFrameError::Capacity;
+    std::array<GraphicsWireStorageRef, 16> inlineRefs{};
+    std::vector<GraphicsWireStorageRef> overflowRefs;
+    if (frame.images().size() > inlineRefs.size()) overflowRefs.reserve(frame.images().size() - inlineRefs.size());
+    std::size_t refCount = 0;
     std::size_t size = 20 + stringBytes(meta.sourceName) + stringBytes(meta.cohortId) + stringBytes(meta.frameId);
     for (const auto& image : frame.images()) {
         const auto& d = image.descriptor;
@@ -118,21 +123,26 @@ GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame& frame, 
         auto ref = resolver.resolve(image.payload.pixels.data(), image.payload.pixels.size(), 1);
         if (!ref) return ref.error();
         if (ref.value().storageIndex >= kMaxStorageRefs) return GraphicsFrameError::InvalidInput;
+        if (refCount < inlineRefs.size()) inlineRefs[refCount] = ref.value();
+        else overflowRefs.push_back(ref.value());
+        ++refCount;
         size += 20 + stringBytes(d.id) + stringBytes(d.displayName) + stringBytes(d.groupId) + stringBytes(d.registeredResourceId) + stringBytes(d.sourceGridResourceId) + (image.initialView ? 60 : 0) + 36 + 24;
     }
     if (size > (std::numeric_limits<std::size_t>::max)() - w.size()) return GraphicsFrameError::Capacity;
     const auto start = w.size(); w.reserve(start + size);
     w.u32(static_cast<std::uint32_t>(frame.images().size())); w.u32(meta.loadedFromFile ? 1 : 0); w.u64(meta.frameIndex); w.u32(static_cast<std::uint32_t>(meta.primaryFileComponent));
     w.string(meta.sourceName); w.string(meta.cohortId); w.string(meta.frameId);
+    refCount = 0;
     for (const auto& image : frame.images()) {
         const auto& d = image.descriptor; const auto& p = image.payload;
-        auto ref = resolver.resolve(p.pixels.data(), p.pixels.size(), 1); if (!ref) return ref.error();
+        const auto& ref = refCount < inlineRefs.size() ? inlineRefs[refCount] : overflowRefs[refCount - inlineRefs.size()];
+        ++refCount;
         const auto resourceBytes = 20 + stringBytes(d.id) + stringBytes(d.displayName) + stringBytes(d.groupId) + stringBytes(d.registeredResourceId) + stringBytes(d.sourceGridResourceId) + (image.initialView ? 60 : 0) + 36 + 24;
         w.u16(static_cast<std::uint16_t>(ResourceKind::Image)); w.u16(image.initialView ? 1 : 0); w.u32(static_cast<std::uint32_t>(resourceBytes)); w.u32(1); w.u32(0); w.u32(static_cast<std::uint32_t>(d.registration));
         w.string(d.id); w.string(d.displayName); w.string(d.groupId); w.string(d.registeredResourceId); w.string(d.sourceGridResourceId);
         if (image.initialView) { for (auto v : image.initialView->lookDirection) w.f64(v); for (auto v : image.initialView->viewUp) w.f64(v); w.f64(image.initialView->distanceScale); w.u32(image.initialView->parallelProjection ? 1 : 0); }
         w.u32(static_cast<std::uint32_t>(p.width)); w.u32(static_cast<std::uint32_t>(p.height)); w.u32(static_cast<std::uint32_t>(p.stride)); w.i32(p.bitsPerPixel); w.i32(p.sourceFormat); w.u32(wireImageFormat(p.pixelFormat)); w.u8(static_cast<std::uint8_t>(p.bitAlignment)); w.u8(p.declaredMonoSourceBits); w.u16(0); w.u64(p.frameSequence);
-        w.u16(static_cast<std::uint16_t>(SpanRole::Pixels)); w.u16(0); w.u32(ref.value().storageIndex); w.u64(ref.value().byteOffset); w.u64(p.pixels.size());
+        w.u16(static_cast<std::uint16_t>(SpanRole::Pixels)); w.u16(0); w.u32(ref.storageIndex); w.u64(ref.byteOffset); w.u64(p.pixels.size());
     }
     return w.size() - start;
 }

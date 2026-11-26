@@ -9,6 +9,24 @@ using namespace GraphicsFrameWire;
 struct Resolver final : GraphicsWireStorageResolver {
     GraphicsResult<GraphicsWireStorageRef> resolve(const void*, std::size_t, std::size_t) const noexcept override { return GraphicsWireStorageRef{2, 7}; }
 };
+struct FailSecond final : GraphicsWireStorageResolver {
+    mutable unsigned calls = 0;
+    GraphicsResult<GraphicsWireStorageRef> resolve(const void*, std::size_t, std::size_t) const noexcept override {
+        if (++calls == 2) return GraphicsFrameError::Allocation;
+        return GraphicsWireStorageRef{0, 0};
+    }
+};
+void resolverFailure() {
+    GraphicsFrameBuilder builder;
+    GraphicsImage image; image.width = 1; image.height = 1; image.stride = 1; image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    image.pixels = builder.adopt(std::vector<std::uint8_t>{1}).value();
+    builder.addImage("a", image).addImage("b", image);
+    auto frame = std::move(builder).publish(); assert(frame);
+    std::vector<std::uint8_t> output{5, 6}; WireWriter writer(output); FailSecond resolver;
+    auto result = encodeGraphicsFrameBody(frame.value(), resolver, writer);
+    assert(!result && result.error() == GraphicsFrameError::Allocation && resolver.calls == 2);
+    assert((output == std::vector<std::uint8_t>{5, 6}));
+}
 void imageEncoding() {
     GraphicsFrameBuilder builder;
     GraphicsImage image; image.width = 1; image.height = 1; image.stride = 1; image.pixelFormat = GraphicsImagePixelFormat::Mono8;
@@ -30,6 +48,7 @@ void imageEncoding() {
 
 int main()
 {
+    resolverFailure();
     imageEncoding();
     std::vector<std::uint8_t> data;
     WireWriter w(data);
