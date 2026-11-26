@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add observation-only `painted` and `paintCalls` counters to `GraphicsPresentationStats` so callers can measure frames actually drawn per distinct presented revision alongside total image-view paints and VTK renders without changing scheduling or presentation behavior.
+- Add observation-only `painted` and `paintCalls` counters to `GraphicsPresentationStats` so callers can measure paints that drew newly installed content alongside total image-view paints and VTK renders without changing scheduling or presentation behavior.
 
 - Retain a separate verbose report for each QtTest suite in the CTest build tree.
 - Add the stateless `GraphicsEngine::calculateSnapshotAnalysis()`, which calculates one analysis of a caller-captured native source and returns a result or a diagnostic without retaining, publishing or presenting anything; `requestAnalysis()` and `recalculateAnalysis()` share its validation and calculation path.

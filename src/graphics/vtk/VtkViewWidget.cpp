@@ -701,6 +701,7 @@ const GraphicsScreenProjection::Transform& VtkViewWidget::screenProjection() con
 
 void VtkViewWidget::finishGeometryUpdate(const bool firstContent)
 {
+    if (m_paintCounters) m_paintCounters->noteContentChanged();
     if (firstContent)
     {
         establishInitialCamera();

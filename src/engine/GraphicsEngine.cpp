@@ -2146,7 +2146,6 @@ bool GraphicsEngine::applyPresentationPayload(GraphicsPresentationFrame&& frame)
         logPresentationDrop(frame, "skipped", "invalid-graphics-frame");
     }
 
-    if (completionArmed) m_paintCounters->noteApplied();
     if (completionArmed && frame.onPresented) frame.onPresented();
     if (frame.onApplied)
     {

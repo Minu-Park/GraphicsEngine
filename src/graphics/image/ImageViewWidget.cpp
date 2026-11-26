@@ -694,6 +694,13 @@ void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
         m_lastHoverY = -1;
     }
     updateSceneContent();
+    if (!image.isNull())
+    {
+        if (auto& counters = static_cast<ImageGraphicsView*>(m_view)->paintCounters; counters)
+        {
+            counters->noteContentChanged();
+        }
+    }
 
     // Reapplying the view transform for every identical live frame makes Qt
     // deliver Leave under a stationary pointer and clears the readout. Manual
@@ -797,6 +804,17 @@ bool ImageViewWidget::setTileImage(const QImage& image, const QRect& logicalTile
     m_image = image;
     m_logicalTileRect = acceptedRect;
     updateSceneContent();
+    if (auto& counters = static_cast<ImageGraphicsView*>(m_view)->paintCounters; counters)
+    {
+        counters->noteContentChanged();
+    }
+    if (!image.isNull())
+    {
+        if (auto& counters = static_cast<ImageGraphicsView*>(m_view)->paintCounters; counters)
+        {
+            counters->noteContentChanged();
+        }
+    }
     if (geometryChanged) applyViewTransform();
     if (m_pendingTileCenter.has_value())
     {

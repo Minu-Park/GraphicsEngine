@@ -3626,12 +3626,14 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
     {
         const bool isA = std::string(id) == "a";
         (isA ? expectedA : expectedB)++;
+        const auto before = engine.presentationStats();
         QVERIFY(engine.submitPresentation(sourceFrame(id), GraphicsPresentationPolicy::Strict));
         QTRY_COMPARE(presentedFor("a"), expectedA);
         QTRY_COMPARE(presentedFor("b"), expectedB);
-        const auto before = engine.presentationStats();
-        QTRY_VERIFY(engine.presentationStats().painted > before.painted
-            || engine.presentationStats().painted == engine.presentationStats().presented);
+        if (isA)
+        {
+            QTRY_VERIFY(engine.presentationStats().painted > before.painted);
+        }
     }
     GraphicsPresentationStats stats = engine.presentationStats();
     QCOMPARE(stats.presented, std::uint64_t(4));
@@ -3654,6 +3656,32 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
     engine.resetPresentationStats();
     QCOMPARE(engine.presentationStats().painted, std::uint64_t(0));
     QCOMPARE(engine.presentationStats().paintCalls, std::uint64_t(0));
+
+    // A paint before converted content is installed does not increment painted; the first paint
+    // after setImage() installs the new content does.
+    auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+    ImageViewWidget widget;
+    widget.setPaintCounters(counters);
+    widget.resize(160, 120);
+    widget.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&widget));
+    counters->resetCounts();
+
+    QGraphicsView* view = widget.findChild<QGraphicsView*>();
+    QVERIFY(view != nullptr);
+    const std::uint64_t preInstallCalls = counters->paintCalls();
+    view->viewport()->repaint();
+    QCoreApplication::processEvents();
+    QVERIFY(counters->paintCalls() > preInstallCalls);
+    QCOMPARE(counters->paintedFrames(), std::uint64_t(0));
+
+    QImage installed(32, 32, QImage::Format_Grayscale8);
+    installed.fill(128);
+    widget.setImage(installed);
+    QCOMPARE(counters->paintedFrames(), std::uint64_t(0));
+    view->viewport()->repaint();
+    QCoreApplication::processEvents();
+    QCOMPARE(counters->paintedFrames(), std::uint64_t(1));
 }
 
 // GE-38: frames dropped by source re-registration and clear are counted as
