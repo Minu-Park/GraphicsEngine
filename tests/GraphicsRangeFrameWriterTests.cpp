@@ -75,7 +75,7 @@ public:
         std::uint8_t* m_raw;
     };
 
-    GraphicsResult<GraphicsAllocationRef> allocate(const std::size_t bytes, const std::size_t) noexcept override
+    GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes, const std::size_t) noexcept override
     {
         ++calls;
         requested = bytes;
@@ -84,11 +84,11 @@ public:
         {
             auto* raw = new (std::nothrow) std::uint8_t[bytes + 1U];
             if (!raw) return GraphicsFrameError::Allocation;
-            return GraphicsAllocationRef::adoptNew(new MisalignedAllocation(raw, bytes));
+            return GraphicsAllocationSlice{GraphicsAllocationRef::adoptNew(new MisalignedAllocation(raw, bytes)), 0U, bytes};
         }
         auto* alloc = HeapOwnedAllocation::create(bytes);
         if (!alloc) return GraphicsFrameError::Allocation;
-        return GraphicsAllocationRef::adoptNew(alloc);
+        return GraphicsAllocationSlice{GraphicsAllocationRef::adoptNew(alloc), 0U, bytes};
     }
 
     std::size_t calls = 0U;

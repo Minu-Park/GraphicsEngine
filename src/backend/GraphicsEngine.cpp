@@ -317,12 +317,14 @@ public:
     {
     }
 
-    GraphicsResult<GraphicsAllocationRef> allocate(const std::size_t bytes,
+    GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes,
                                                    const std::size_t alignment) noexcept override
     {
         auto arena = m_arena.lock();
         if (!arena) return GraphicsFrameError::Disconnected;
-        return arena->allocate(m_producerId, bytes, alignment);
+        auto result = arena->allocate(m_producerId, bytes, alignment);
+        if (!result) return result.error();
+        return GraphicsAllocationSlice{std::move(result).value(), 0U, bytes};
     }
 
     GraphicsResult<GraphicsAllocationRef> admitExternal(

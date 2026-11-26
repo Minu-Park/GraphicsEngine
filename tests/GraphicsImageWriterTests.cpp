@@ -165,7 +165,7 @@ void verifyBytes(const GraphicsImage& image, const std::vector<std::uint8_t>& ex
 class RefusingAllocator final : public GraphicsFrameAllocator
 {
 public:
-    GraphicsResult<GraphicsAllocationRef> allocate(const std::size_t bytes, const std::size_t) noexcept override
+    GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes, const std::size_t) noexcept override
     {
         ++requests;
         lastRequested = bytes;
@@ -198,12 +198,12 @@ public:
     {
     }
 
-    GraphicsResult<GraphicsAllocationRef> allocate(const std::size_t bytes, const std::size_t) noexcept override
+    GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes, const std::size_t) noexcept override
     {
         ++requests;
         lastRequested = bytes;
         if (bytes != m_capacity) return GraphicsFrameError::Capacity;
-        return m_prebuilt;
+        return GraphicsAllocationSlice{m_prebuilt, 0U, bytes};
     }
 
     std::size_t requests = 0U;

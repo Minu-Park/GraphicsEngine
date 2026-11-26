@@ -75,11 +75,11 @@ public:
         std::size_t m_alignment;
     };
 
-    GraphicsResult<GraphicsAllocationRef> allocate(const std::size_t bytes, const std::size_t alignment) noexcept override
+    GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes, const std::size_t alignment) noexcept override
     {
         auto* allocation = TrackedAllocation::create(&live, &lastDestroyedState, bytes, alignment);
         if (!allocation) return GraphicsFrameError::Allocation;
-        return GraphicsAllocationRef::adoptNew(allocation);
+        return GraphicsAllocationSlice{GraphicsAllocationRef::adoptNew(allocation), 0U, bytes};
     }
 
     std::atomic<std::size_t> live{0};
@@ -507,6 +507,36 @@ void publishMarksSharedAllocationOnceAndStaysConsistent()
     assert(report.valid && report.allocations == 1U && report.backingBytes == 32U);
 }
 
+class SliceAllocator final : public GraphicsFrameAllocator
+{
+public:
+    SliceAllocator() : backing(GraphicsFrameContext::local().allocate(128, 64).value().backing) {}
+    GraphicsResult<GraphicsAllocationSlice> allocate(std::size_t bytes, std::size_t alignment) noexcept override
+    {
+        const auto offset = (cursor + alignment - 1U) & ~(alignment - 1U);
+        if (offset > 128U || bytes > 128U - offset) return GraphicsFrameError::Capacity;
+        cursor = offset + bytes;
+        return GraphicsAllocationSlice{backing, offset, bytes};
+    }
+    GraphicsAllocationRef backing;
+    std::size_t cursor = 1U;
+};
+
+void sharedBackingSlices()
+{
+    auto allocator = std::make_shared<SliceAllocator>();
+    GraphicsFrameContext context(allocator);
+    GraphicsFrameBuilder builder(context);
+    auto a = builder.reserve<std::uint8_t>(3).value();
+    auto b = builder.reserve<float>(2, 16).value();
+    auto first = builder.seal(std::move(a));
+    auto second = builder.seal(std::move(b));
+    assert(first.byteOffset() == 1U && second.byteOffset() == 16U);
+    assert(first.allocation() == second.allocation());
+    assert(second.subspan(1, 1).byteOffset() == 20U);
+    assert(builder.reserve<float>((std::numeric_limits<std::size_t>::max)()).error() == GraphicsFrameError::InvalidInput);
+}
+
 void abandonedReservedAllocationStaysWritableAndFrees()
 {
     auto allocator = std::make_shared<TrackingAllocator>();
@@ -545,5 +575,6 @@ int main()
     publishMarksCrossBuilderSealedSpanPublished();
     publishMarksSharedAllocationOnceAndStaysConsistent();
     abandonedReservedAllocationStaysWritableAndFrees();
+    sharedBackingSlices();
     return 0;
 }

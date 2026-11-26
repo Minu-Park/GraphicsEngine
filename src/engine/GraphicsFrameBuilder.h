@@ -62,12 +62,19 @@ public:
                                                                  const std::size_t alignment = alignof(T))
     {
         static_assert(std::is_trivially_copyable_v<T>, "frame samples must be trivially copyable");
-        if (alignment < alignof(T) || count > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
+        if (m_published) return GraphicsFrameError::InvalidInput;
+        if (alignment < alignof(T) || (alignment & (alignment - 1U)) != 0U || count > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
             return GraphicsFrameError::InvalidInput;
         auto allocation = m_context->allocate(count * sizeof(T), alignment);
         if (!allocation) return allocation.error();
-        GraphicsAllocationRef ref = std::move(allocation).value();
-        auto* data = reinterpret_cast<T*>(ref.mutableGet()->writableBase());
+        auto slice = std::move(allocation).value();
+        GraphicsAllocationRef ref = std::move(slice.backing);
+        if (!ref || ref->state() != GraphicsAllocationState::Writable || slice.offset > ref->capacity()
+            || slice.size > ref->capacity() - slice.offset || slice.size < count * sizeof(T)
+            || slice.offset % alignment != 0U || !ref->base()
+            || reinterpret_cast<std::uintptr_t>(ref->base() + slice.offset) % alignment != 0U)
+            return GraphicsFrameError::InvalidInput;
+        auto* data = reinterpret_cast<T*>(ref.mutableGet()->writableBase() + slice.offset);
         return GraphicsWriteRegion<T>(std::move(ref), data, count, &m_openRegions);
     }
 
@@ -224,10 +231,12 @@ public:
     /** Validates, marks every allocation referenced by the content Published, and returns the immutable frame handle. */
     [[nodiscard]] GraphicsResult<GraphicsFrame> publish() &&
     {
+        if (m_published) return GraphicsFrameError::InvalidInput;
         if (m_openRegions != 0U) return GraphicsFrameError::UnsealedWrite;
         if (!m_content.isValid()) return GraphicsFrameError::InvalidInput;
         auto published = std::make_shared<GraphicsFrameContent>(std::move(m_content));
         publishContentSpans(*published);
+        m_published = true;
         for (std::size_t index = 0; index < m_reservedInlineCount; ++index) m_reservedInline[index] = {};
         m_reservedInlineCount = 0;
         m_reservedOverflow.clear();
@@ -258,6 +267,10 @@ private:
 
     void recordReserved(const GraphicsAllocationRef& allocation)
     {
+        for (std::size_t i = 0; i < m_reservedInlineCount; ++i)
+            if (m_reservedInline[i].get() == allocation.get()) return;
+        for (const auto& existing : m_reservedOverflow)
+            if (existing.get() == allocation.get()) return;
         if (m_reservedInlineCount < kInlineReservedCapacity)
         {
             m_reservedInline[m_reservedInlineCount++] = allocation;
@@ -269,6 +282,7 @@ private:
     GraphicsFrameContext* m_context;
     GraphicsFrameContent m_content;
     std::size_t m_openRegions = 0;
+    bool m_published = false;
     /** Reserved allocations of this transaction retained until publish() or abort. */
     std::array<GraphicsAllocationRef, kInlineReservedCapacity> m_reservedInline{};
     std::size_t m_reservedInlineCount = 0;
