@@ -29,6 +29,11 @@ set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
 set(GRAPHICSENGINE_CONTRACT_HEADERS
+    src/engine/GraphicsAllocation.h
+    src/engine/GraphicsSpan.h
+    src/engine/GraphicsWriteRegion.h
+    src/engine/GraphicsFrameContext.h
+    src/engine/GraphicsFrameBuilder.h
     src/engine/GraphicsImage.h
     src/engine/GraphicsImageWriter.h
     src/engine/GraphicsFrame.h
@@ -86,6 +91,13 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_compile_features(GraphicsEngineFrameContractCompileTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineFrameContractCompileTests
         COMMAND GraphicsEngineFrameContractCompileTests)
+    add_executable(GraphicsEngineFrameBuilderContractTests
+        tests/GraphicsFrameBuilderContractTests.cpp
+    )
+    target_link_libraries(GraphicsEngineFrameBuilderContractTests PRIVATE GraphicsEngine::Contracts)
+    target_compile_features(GraphicsEngineFrameBuilderContractTests PRIVATE cxx_std_17)
+    add_test(NAME GraphicsEngineFrameBuilderContractTests
+        COMMAND GraphicsEngineFrameBuilderContractTests)
 endif()
 
 if(NOT GRAPHICSENGINE_BUILD_RENDERER)
