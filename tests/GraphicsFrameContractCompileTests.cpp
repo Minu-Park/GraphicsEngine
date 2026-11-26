@@ -3,10 +3,10 @@
 #undef NDEBUG
 #endif
 
+#include "engine/GraphicsFrameAccounting.h"
 #include "engine/GraphicsFrameAdapter.h"
-#include "engine/GraphicsFrameStorage.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsSceneTypes.h"
-#include "graphics/data/GraphicsSampleBuffer.h"
 
 #include <algorithm>
 #include <cassert>
@@ -18,11 +18,11 @@
 #include <utility>
 #include <vector>
 
-// Borrowed reads stay on the span: no vector bridge and no overloaded address-of.
-static_assert(!std::is_convertible_v<const GraphicsSampleBuffer<float>&, const std::vector<float>&>);
-static_assert(!std::is_convertible_v<const GraphicsSampleBuffer<float>&, std::vector<float>>);
-static_assert(std::is_same_v<decltype(std::addressof(std::declval<const GraphicsSampleBuffer<float>&>())),
-                             const GraphicsSampleBuffer<float>*>);
+// Published spans are read-only: no vector bridge and no overloaded address-of.
+static_assert(!std::is_convertible_v<const GraphicsSpan<float>&, const std::vector<float>&>);
+static_assert(!std::is_convertible_v<const GraphicsSpan<float>&, std::vector<float>>);
+static_assert(std::is_same_v<decltype(std::addressof(std::declval<const GraphicsSpan<float>&>())),
+                             const GraphicsSpan<float>*>);
 
 int main()
 {
@@ -114,7 +114,7 @@ int main()
     points = {}; points.opacity = NAN;
     assert(field(graphicsPointCloudAppearanceInvalidField(points)) == "opacity");
 
-    GraphicsFrame frame;
+    GraphicsFrameContent frame;
     RangeFrame range;
     PointCloudData cloud;
     SurfaceMeshData surface;
@@ -126,10 +126,10 @@ int main()
     assert(frame.hasSurfaceMesh());
     assert(!frame.isValid());
 
+    GraphicsFrameBuilder builder;
     auto imageBytes = std::make_shared<std::vector<std::uint8_t>>(4U, std::uint8_t{1});
     GraphicsImage image;
-    image.storage = std::shared_ptr<const std::uint8_t>(imageBytes, imageBytes->data());
-    image.size = imageBytes->size();
+    image.pixels = builder.borrow(imageBytes, imageBytes->data(), imageBytes->size(), GraphicsBorrow::Immutable).value();
     image.width = 2;
     image.height = 2;
     image.stride = 2;
@@ -138,38 +138,39 @@ int main()
     RangeFrame validRange;
     validRange.width = 2;
     validRange.height = 2;
-    validRange.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+    validRange.zValues = builder.adopt(std::vector<float>{1.0F, 2.0F, 3.0F, 4.0F}).value();
 
-    GraphicsFrame registered;
-    registered.addImage("image", image, "Image", "primary")
+    builder.addImage("image", image, "Image", "primary")
         .addRange("range", validRange, "Range", "primary");
-    registered.images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
-    registered.images.front().descriptor.registeredResourceId = "range";
+    builder.content().images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
+    builder.content().images.front().descriptor.registeredResourceId = "range";
+    const GraphicsFrameContent registered = builder.content();
     assert(registered.isValid());
-    const auto retainedBytes = GraphicsFrameStorage::declaredRetainedBytes(registered);
-    if (!retainedBytes || *retainedBytes < image.size + validRange.zValues.size() * sizeof(float)) return 1;
+    const GraphicsFrame published = std::move(builder).publish().value();
+    const auto accounting = GraphicsFrameAccounting::measure(published);
+    if (!accounting.valid || accounting.backingBytes < image.pixels.size() + validRange.zValues.sizeBytes()) return 1;
 
-    GraphicsFrame dangling = registered;
+    GraphicsFrameContent dangling = registered;
     dangling.images.front().descriptor.registeredResourceId = "missing";
     assert(!dangling.isValid());
-    GraphicsFrame inconsistent = registered;
+    GraphicsFrameContent inconsistent = registered;
     inconsistent.images.front().descriptor.registration = GraphicsImageRegistration::Unregistered;
     assert(!inconsistent.isValid());
-    GraphicsFrame duplicate = registered;
+    GraphicsFrameContent duplicate = registered;
     duplicate.ranges.front().descriptor.id = "image";
     assert(!duplicate.isValid());
-    GraphicsFrame invalidRangeRelationship = registered;
+    GraphicsFrameContent invalidRangeRelationship = registered;
     invalidRangeRelationship.ranges.front().descriptor.registration =
         GraphicsImageRegistration::Unregistered;
     assert(!invalidRangeRelationship.isValid());
-    GraphicsFrame invalidRegistrationValue = registered;
+    GraphicsFrameContent invalidRegistrationValue = registered;
     invalidRegistrationValue.images.front().descriptor.registration =
         static_cast<GraphicsImageRegistration>(255U);
     invalidRegistrationValue.images.front().descriptor.registeredResourceId.clear();
     assert(!invalidRegistrationValue.isValid());
 
     // Independently specified failure cases must agree in both public entry points.
-    const auto reject = [](const GraphicsFrame& value, const std::string& reason) {
+    const auto reject = [](const GraphicsFrameContent& value, const std::string& reason) {
         assert(!value.isValid());
         assert(value.validationFailureReason() == reason);
     };
@@ -229,57 +230,32 @@ int main()
     waiter.join();
     assert(drained.load(std::memory_order_acquire));
 
-    // Owning sample buffers behave like the vector they replace.
-    GraphicsSampleBuffer<float> owning{1.0F, 2.0F};
-    owning.reserve(16U);
-    assert(owning.capacity() >= 16U);
-    owning.push_back(3.0F);
-    owning.resize(5U, 7.0F);
-    assert(owning.size() == 5U && owning[3] == 7.0F);
-    auto owningCopy = owning;
-    owningCopy[0] = 9.0F;
-    assert(owning[0] == 1.0F);
-    assert(owning == std::vector<float>({1.0F, 2.0F, 3.0F, 7.0F, 7.0F}));
-    assert(owning.toVector().size() == owning.size());
-    owning.clear();
-    assert(owning.empty());
-
-    // Borrowed samples share their owner and copy-on-write keeps the source intact.
+    // Immutable spans share their allocation and support concurrent const reads.
+    GraphicsFrameBuilder spanBuilder;
     auto storage = std::make_shared<std::vector<float>>(std::vector<float>{4.0F, 5.0F, 6.0F});
-    GraphicsSampleBuffer<float> borrowed = GraphicsSampleBuffer<float>::borrowed(
-        std::shared_ptr<const void>(storage, storage->data()), storage->data(), storage->size());
-    assert(borrowed.isBorrowed());
-    assert(std::as_const(borrowed).data() == storage->data());
-    assert(borrowed.capacity() == storage->size());
+    GraphicsSpan<float> borrowed = spanBuilder.borrow(
+        storage, storage->data(), storage->size(), GraphicsBorrow::Immutable).value();
+    assert(borrowed.data() == storage->data());
+    assert(borrowed.allocation()->origin() == GraphicsAllocationOrigin::Borrowed);
     auto shared = borrowed;
-    assert(shared.isBorrowed() && shared.borrowedOwner() == borrowed.borrowedOwner());
-    borrowed[1] = 50.0F;
-    assert(!borrowed.isBorrowed());
-    assert((*storage)[1] == 5.0F);
-    assert(borrowed[1] == 50.0F);
-    assert(shared.isBorrowed());
-    assert(std::as_const(shared)[1] == 5.0F);
-    const GraphicsSampleBuffer<float>& constBorrowed = shared;
+    assert(shared.allocation() == borrowed.allocation());
+    const GraphicsSpan<float>& constBorrowed = shared;
     assert(constBorrowed.data() == storage->data());
-    const std::vector<float> materialized = borrowed.toVector();
-    assert(materialized[1] == 50.0F);
-    GraphicsSampleBuffer<float> moved = std::move(shared);
-    assert(moved.isBorrowed());
+    GraphicsSpan<float> moved = std::move(shared);
+    assert(moved.data() == storage->data());
     assert(shared.empty());
-    assert(moved == std::vector<float>({4.0F, 5.0F, 6.0F}));
 
-    // Concurrent const reads of one borrowed buffer observe the borrowed span in
-    // place: data() keeps the source address, nothing materializes, no reader
-    // writes shared state.
+    // Concurrent const reads of one borrowed span observe the span in place:
+    // data() keeps the source address and no reader allocates or writes shared state.
     auto concurrentStorage = std::make_shared<std::vector<float>>(4096U);
     for (std::size_t index = 0; index < concurrentStorage->size(); ++index)
     {
         (*concurrentStorage)[index] = static_cast<float>(index);
     }
-    GraphicsSampleBuffer<float> concurrent = GraphicsSampleBuffer<float>::borrowed(
-        std::shared_ptr<const void>(concurrentStorage, concurrentStorage->data()),
-        concurrentStorage->data(), concurrentStorage->size());
-    const GraphicsSampleBuffer<float>& constConcurrent = concurrent;
+    GraphicsSpan<float> concurrent = spanBuilder.borrow(
+        concurrentStorage, concurrentStorage->data(), concurrentStorage->size(),
+        GraphicsBorrow::Immutable).value();
+    const GraphicsSpan<float>& constConcurrent = concurrent;
     assert(constConcurrent.data() == concurrentStorage->data());
     assert(std::addressof(constConcurrent.front()) == concurrentStorage->data());
     assert(constConcurrent.begin() == concurrentStorage->data());
@@ -321,9 +297,9 @@ int main()
     assert(!readFailed.load(std::memory_order_relaxed));
     assert(std::equal(concurrentStorage->begin(), concurrentStorage->end(), constConcurrent.data()));
 
-    // Empty borrowed spans carry no owner and allocate nothing.
-    GraphicsSampleBuffer<std::uint8_t> emptyBorrowed =
-        GraphicsSampleBuffer<std::uint8_t>::borrowed({}, nullptr, 0U);
-    assert(!emptyBorrowed.isBorrowed() && emptyBorrowed.empty());
+    // Empty borrowed spans carry no allocation and allocate nothing.
+    GraphicsSpan<std::uint8_t> emptyBorrowed =
+        spanBuilder.borrow<std::uint8_t>({}, nullptr, 0U, GraphicsBorrow::Immutable).value();
+    assert(!emptyBorrowed.allocation() && emptyBorrowed.empty());
     return 0;
 }

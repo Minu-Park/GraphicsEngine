@@ -19,10 +19,12 @@
  * created.
  */
 
+#include "engine/GraphicsFrame.h"
 #include "engine/GraphicsFrameContext.h"
 #include "engine/GraphicsSpan.h"
 #include "engine/GraphicsWriteRegion.h"
 
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <limits>
@@ -75,7 +77,7 @@ public:
         const T* data = region.m_data;
         const std::size_t size = region.m_size;
         GraphicsAllocationRef allocation = region.close();
-        m_reserved.push_back(allocation);
+        recordReserved(allocation);
         return GraphicsSpan<T>(std::move(allocation), data, size);
     }
 
@@ -119,12 +121,115 @@ public:
         return GraphicsSpan<T>(GraphicsAllocationRef::adoptNew(allocation), data, count);
     }
 
+    /** Slices a typed immutable span out of an existing byte span in the same allocation. */
+    template <typename T>
+    [[nodiscard]] static GraphicsResult<GraphicsSpan<T>> slice(const GraphicsSpan<std::uint8_t>& block,
+                                                               const std::size_t byteOffset,
+                                                               const std::size_t count) noexcept
+    {
+        static_assert(std::is_trivially_copyable_v<T>, "frame samples must be trivially copyable");
+        if (count == 0U) return GraphicsSpan<T>();
+        if (count > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
+            return GraphicsFrameError::InvalidInput;
+        const std::size_t bytes = count * sizeof(T);
+        if (byteOffset > block.size() || bytes > block.size() - byteOffset)
+            return GraphicsFrameError::InvalidInput;
+        const std::uint8_t* ptr = block.data() + byteOffset;
+        if (reinterpret_cast<std::uintptr_t>(ptr) % alignof(T) != 0U)
+            return GraphicsFrameError::InvalidInput;
+        return GraphicsSpan<T>(block.allocation(), reinterpret_cast<const T*>(ptr), count);
+    }
+
+    /** Mutable resources and metadata of this in-progress transaction. */
+    [[nodiscard]] GraphicsFrameContent& content() noexcept { return m_content; }
+    [[nodiscard]] const GraphicsFrameContent& content() const noexcept { return m_content; }
+
+    /** Seeds this transaction from a published frame without copying samples. */
+    GraphicsFrameBuilder& revise(const GraphicsFrame& source)
+    {
+        m_content = source.m_content ? *source.m_content : GraphicsFrameContent{};
+        return *this;
+    }
+
+    GraphicsFrameBuilder& addImage(std::string id, GraphicsImage value,
+                                   std::string displayName = {}, std::string groupId = {})
+    {
+        m_content.addImage(std::move(id), std::move(value), std::move(displayName), std::move(groupId));
+        return *this;
+    }
+
+    GraphicsFrameBuilder& addRange(std::string id, RangeFrame value,
+                                   std::string displayName = {}, std::string groupId = {})
+    {
+        m_content.addRange(std::move(id), std::move(value), std::move(displayName), std::move(groupId));
+        return *this;
+    }
+
+    GraphicsFrameBuilder& addPointCloud(std::string id, PointCloudData value,
+                                        std::string displayName = {}, std::string groupId = {},
+                                        std::optional<InitialView3D> initialView = {})
+    {
+        m_content.addPointCloud(std::move(id), std::move(value), std::move(displayName), std::move(groupId),
+                                std::move(initialView));
+        return *this;
+    }
+
+    GraphicsFrameBuilder& addSurface(std::string id, SurfaceMeshData value,
+                                     std::string displayName = {}, std::string groupId = {},
+                                     std::optional<InitialView3D> initialView = {})
+    {
+        m_content.addSurface(std::move(id), std::move(value), std::move(displayName), std::move(groupId),
+                             std::move(initialView));
+        return *this;
+    }
+
+    GraphicsFrameBuilder& setMetadata(GraphicsFrameMetadata value)
+    {
+        m_content.setMetadata(std::move(value));
+        return *this;
+    }
+
+    /** Validates, seals reserved allocations as Published, and returns the immutable frame handle. */
+    [[nodiscard]] GraphicsResult<GraphicsFrame> publish() &&
+    {
+        if (m_openRegions != 0U) return GraphicsFrameError::UnsealedWrite;
+        if (!m_content.isValid()) return GraphicsFrameError::InvalidInput;
+        auto published = std::make_shared<GraphicsFrameContent>(std::move(m_content));
+        for (std::size_t index = 0; index < m_reservedInlineCount; ++index)
+        {
+            if (m_reservedInline[index]) m_reservedInline[index].mutableGet()->publish();
+            m_reservedInline[index] = {};
+        }
+        m_reservedInlineCount = 0;
+        for (const GraphicsAllocationRef& allocation : m_reservedOverflow)
+        {
+            if (allocation) allocation.mutableGet()->publish();
+        }
+        m_reservedOverflow.clear();
+        return GraphicsFrame(std::move(published));
+    }
+
     /** Write regions granted by reserve() and not yet sealed or released. */
     [[nodiscard]] std::size_t openWriteRegions() const noexcept { return m_openRegions; }
 
 private:
+    static constexpr std::size_t kInlineReservedCapacity = 4U;
+
+    void recordReserved(const GraphicsAllocationRef& allocation)
+    {
+        if (m_reservedInlineCount < kInlineReservedCapacity)
+        {
+            m_reservedInline[m_reservedInlineCount++] = allocation;
+            return;
+        }
+        m_reservedOverflow.push_back(allocation);
+    }
+
     GraphicsFrameContext* m_context;
+    GraphicsFrameContent m_content;
     std::size_t m_openRegions = 0;
     /** Sealed allocations of this transaction, marked Published by publish(). */
-    std::vector<GraphicsAllocationRef> m_reserved;
+    std::array<GraphicsAllocationRef, kInlineReservedCapacity> m_reservedInline{};
+    std::size_t m_reservedInlineCount = 0;
+    std::vector<GraphicsAllocationRef> m_reservedOverflow;
 };

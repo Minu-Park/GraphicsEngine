@@ -8,10 +8,11 @@
  * image payload without depending on the full scene/rendering type set.
  */
 
+#include "engine/GraphicsSpan.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <memory>
 
 enum class GraphicsImagePixelFormat
 {
@@ -434,18 +435,16 @@ namespace GraphicsImageValidation
 }
 
 /**
- * @brief Neutral native 2D image: shared pixel storage plus its layout.
+ * @brief Neutral native 2D image: immutable pixel span plus its layout.
  *
  * @details Decoders derive the pixel layout only from `pixelFormat`,
  *          `bitAlignment`, `width`, and `stride`; isValid() checks those
- *          against `size` before any byte is read.
+ *          against `pixels.size()` before any byte is read.
  */
 struct GraphicsImage
 {
-    /** Pixel bytes; shared so views and snapshots can retain a frame without copying. */
-    std::shared_ptr<const std::uint8_t> storage;
-    /** Readable bytes behind `storage`. */
-    std::size_t size = 0;
+    /** Immutable pixel bytes sharing an allocation across views and snapshots. */
+    GraphicsSpan<std::uint8_t> pixels;
     int width = 0;
     int height = 0;
     /** Bytes from one row start to the next; at least the format's minimum row bytes. */
@@ -470,7 +469,7 @@ struct GraphicsImage
     /** @brief Returns the first pixel byte, or null without storage. */
     [[nodiscard]] const std::uint8_t* data() const noexcept
     {
-        return storage.get();
+        return pixels.data();
     }
 
     /** @brief Reports whether storage, format, dimensions, and stride form a readable image. */
@@ -482,6 +481,6 @@ struct GraphicsImage
                 width,
                 height,
                 stride,
-                size);
+                pixels.size());
     }
 };

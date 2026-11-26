@@ -2,16 +2,14 @@
 
 /**
  * @file GraphicsRangeFrameWriter.h
- * @brief One-copy conversion of device samples into a RangeFrame.
+ * @brief One-copy layout planner for RangeFrame samples over GraphicsFrameBuilder.
  *
- * Device adapters hand the writer the channel layout their conversion
- * produces. The writer acquires one destination block, exposes aligned typed
- * spans for each present channel and returns a RangeFrame whose sample buffers
- * borrow that block. Every sample is stored exactly once: the adapter's
- * conversion loop writes into the returned span, or the writer's raw import
- * copies device samples while normalising byte order. Without storage the
- * writer allocates ordinary aligned memory; a refused storage function makes
- * the writer invalid so the caller drops the frame.
+ * Device adapters hand the writer a GraphicsFrameBuilder and the channel layout
+ * their conversion produces. The writer reserves one destination write region on
+ * the builder, exposes aligned typed pointers for each present channel, and on
+ * takeFrame() seals the region into immutable GraphicsSpan channels sharing that
+ * allocation. Every sample is stored once; an allocator refusal makes the
+ * writer invalid so the caller drops the frame.
  *
  * The block layout mirrors GraphicsSceneFileIO::writeRangeFrame()'s array
  * order and per-array alignment padding relative to the first range sample
@@ -20,19 +18,14 @@
  * writes it, so no array is copied a second time.
  */
 
+#include "engine/GraphicsFrameBuilder.h"
 #include "graphics/data/GraphicsData.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <functional>
 #include <limits>
-#include <memory>
-#include <new>
 #include <utility>
-
-/** @brief Returns writable destination storage of at least @p bytes, or empty to drop the frame. */
-using GraphicsRangeFrameStorage = std::function<std::shared_ptr<std::uint8_t>(std::size_t bytes)>;
 
 /** @brief Byte order of samples handed to a raw-channel import. */
 enum class GraphicsSampleByteOrder : std::uint8_t
@@ -165,21 +158,23 @@ enum class GraphicsRangeFrameWriterFailure : std::uint8_t
 };
 
 /**
- * @brief Writes one RangeFrame's samples into provided or ordinary storage.
+ * @brief Plans and writes one RangeFrame's samples into a GraphicsFrameBuilder transaction.
  *
- * Construct with the shape and channel selection, fill the spans, then call
- * takeFrame(). The writer holds the destination block alive through the
- * returned frame's borrowed sample buffers. An invalid writer returns an
- * invalid frame, and failure() identifies the rejected rule.
+ * Construct with a builder and the shape/channel selection, fill the pointers,
+ * then call takeFrame() to seal the write region into immutable GraphicsSpans.
+ * Destroying the writer without calling takeFrame() abandons its write region.
+ * An invalid writer returns an invalid frame, and failure() identifies the
+ * rejected rule.
  */
 class GraphicsRangeFrameWriter final
 {
 public:
-    explicit GraphicsRangeFrameWriter(
-        const GraphicsRangeFrameLayout& layout,
-        const GraphicsRangeFrameStorage& storage = {})
+    GraphicsRangeFrameWriter(
+        GraphicsFrameBuilder& builder,
+        const GraphicsRangeFrameLayout& layout)
+        : _builder(&builder)
+        , _layout(layout)
     {
-        _layout = layout;
         if (layout.width <= 0 || layout.height <= 0)
         {
             return;
@@ -238,25 +233,23 @@ public:
         }
         _bytes = end;
 
-        std::shared_ptr<std::uint8_t> block = storage
-            ? storage(_bytes)
-            : std::shared_ptr<std::uint8_t>(
-                new std::uint8_t[_bytes],
-                std::default_delete<std::uint8_t[]>());
-        if (!block)
+        auto reserved = _builder->reserve<std::uint8_t>(_bytes, alignof(float));
+        if (!reserved)
         {
             _failure = GraphicsRangeFrameWriterFailure::StorageRefused;
             return;
         }
-        if (reinterpret_cast<std::uintptr_t>(block.get()) % alignof(float) != 0U)
+        if (reinterpret_cast<std::uintptr_t>(reserved.value().data()) % alignof(float) != 0U)
         {
             _failure = GraphicsRangeFrameWriterFailure::MisalignedStorage;
             return;
         }
-        _owner = std::shared_ptr<const void>(std::move(block));
-        _block = static_cast<std::uint8_t*>(const_cast<void*>(_owner.get()));
+        _region = std::move(reserved).value();
         _failure = GraphicsRangeFrameWriterFailure::None;
     }
+
+    GraphicsRangeFrameWriter(const GraphicsRangeFrameWriter&) = delete;
+    GraphicsRangeFrameWriter& operator=(const GraphicsRangeFrameWriter&) = delete;
 
     [[nodiscard]] bool isValid() const noexcept { return _failure == GraphicsRangeFrameWriterFailure::None; }
     /** @brief Reports the layout or destination rule that prevented construction. */
@@ -322,12 +315,12 @@ public:
     }
 
     /**
-     * @brief Returns the frame whose sample buffers borrow the written block.
+     * @brief Seals the write region and returns the frame whose spans share it.
      *
      * Metadata stays at the RangeFrame defaults apart from width and height;
      * the caller fills scales, units, descriptors and identifiers.
      */
-    [[nodiscard]] RangeFrame takeFrame() const
+    [[nodiscard]] RangeFrame takeFrame()
     {
         RangeFrame frame;
         frame.width = _layout.width;
@@ -336,18 +329,22 @@ public:
         {
             return frame;
         }
-        frame.zValues = borrowed<float>(_z);
-        frame.xValues = borrowed<float>(_x);
-        frame.yValues = borrowed<float>(_y);
-        frame.validMask = borrowed<std::uint8_t>(_validMask);
-        frame.intensityValidMask = borrowed<std::uint8_t>(_intensityValidMask);
-        frame.confidenceValidMask = borrowed<std::uint8_t>(_confidenceValidMask);
-        frame.intensity = borrowed<float>(_intensity);
-        frame.confidence = borrowed<float>(_confidence);
-        frame.rangeRaw = borrowed<std::uint16_t>(_rangeRaw);
-        frame.intensityRaw = borrowed<std::uint16_t>(_intensityRaw);
-        frame.confidenceRaw = borrowed<std::uint16_t>(_confidenceRaw);
-        frame.rgb = borrowed<std::uint8_t>(_rgb);
+        if (_region.isOpen())
+        {
+            _sealed = _builder->seal(std::move(_region));
+        }
+        frame.zValues = sliced<float>(_z);
+        frame.xValues = sliced<float>(_x);
+        frame.yValues = sliced<float>(_y);
+        frame.validMask = sliced<std::uint8_t>(_validMask);
+        frame.intensityValidMask = sliced<std::uint8_t>(_intensityValidMask);
+        frame.confidenceValidMask = sliced<std::uint8_t>(_confidenceValidMask);
+        frame.intensity = sliced<float>(_intensity);
+        frame.confidence = sliced<float>(_confidence);
+        frame.rangeRaw = sliced<std::uint16_t>(_rangeRaw);
+        frame.intensityRaw = sliced<std::uint16_t>(_intensityRaw);
+        frame.confidenceRaw = sliced<std::uint16_t>(_confidenceRaw);
+        frame.rgb = sliced<std::uint8_t>(_rgb);
         return frame;
     }
 
@@ -357,25 +354,23 @@ private:
         const GraphicsRangeFrameWriterDetail::Span& span,
         const bool valid) noexcept
     {
-        if (!valid || span.count == 0U)
+        if (!valid || !_region.isOpen() || span.count == 0U)
         {
             return nullptr;
         }
-        return reinterpret_cast<T*>(_block + span.offset);
+        return reinterpret_cast<T*>(_region.data() + span.offset);
     }
 
     template <typename T>
-    [[nodiscard]] GraphicsSampleBuffer<T> borrowed(
-        const GraphicsRangeFrameWriterDetail::Span& span) const
+    [[nodiscard]] GraphicsSpan<T> sliced(
+        const GraphicsRangeFrameWriterDetail::Span& span) const noexcept
     {
         if (span.count == 0U)
         {
             return {};
         }
-        return GraphicsSampleBuffer<T>::borrowed(
-            _owner,
-            reinterpret_cast<const T*>(_block + span.offset),
-            span.count);
+        auto result = GraphicsFrameBuilder::slice<T>(_sealed, span.offset, span.count);
+        return result ? std::move(result).value() : GraphicsSpan<T>{};
     }
 
     [[nodiscard]] bool writeRaw(
@@ -383,17 +378,18 @@ private:
         const void* source,
         const GraphicsSampleByteOrder sourceOrder) noexcept
     {
-        if (!isValid() || span.count == 0U || source == nullptr)
+        if (!isValid() || !_region.isOpen() || span.count == 0U || source == nullptr)
         {
             return false;
         }
         return GraphicsRangeFrameWriterDetail::copyRawSamples(
-            reinterpret_cast<std::uint16_t*>(_block + span.offset),
+            reinterpret_cast<std::uint16_t*>(_region.data() + span.offset),
             static_cast<const std::uint8_t*>(source),
             span.count,
             sourceOrder);
     }
 
+    GraphicsFrameBuilder* _builder = nullptr;
     GraphicsRangeFrameLayout _layout;
     GraphicsRangeFrameWriterDetail::Span _z;
     GraphicsRangeFrameWriterDetail::Span _x;
@@ -407,8 +403,8 @@ private:
     GraphicsRangeFrameWriterDetail::Span _intensityRaw;
     GraphicsRangeFrameWriterDetail::Span _confidenceRaw;
     GraphicsRangeFrameWriterDetail::Span _rgb;
-    std::shared_ptr<const void> _owner;
-    std::uint8_t* _block = nullptr;
+    GraphicsWriteRegion<std::uint8_t> _region;
+    GraphicsSpan<std::uint8_t> _sealed;
     std::size_t _count = 0U;
     std::size_t _bytes = 0U;
     GraphicsRangeFrameWriterFailure _failure = GraphicsRangeFrameWriterFailure::InvalidDimensions;

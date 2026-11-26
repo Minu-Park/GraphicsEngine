@@ -17,6 +17,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 template <typename T>
 class GraphicsSpan final
@@ -30,6 +31,24 @@ public:
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
     GraphicsSpan() noexcept = default;
+    GraphicsSpan(const GraphicsSpan&) noexcept = default;
+    GraphicsSpan& operator=(const GraphicsSpan&) noexcept = default;
+    GraphicsSpan(GraphicsSpan&& other) noexcept
+        : m_allocation(std::move(other.m_allocation))
+        , m_data(std::exchange(other.m_data, nullptr))
+        , m_size(std::exchange(other.m_size, 0U))
+    {
+    }
+    GraphicsSpan& operator=(GraphicsSpan&& other) noexcept
+    {
+        if (this != &other)
+        {
+            m_allocation = std::move(other.m_allocation);
+            m_data = std::exchange(other.m_data, nullptr);
+            m_size = std::exchange(other.m_size, 0U);
+        }
+        return *this;
+    }
 
     [[nodiscard]] const T* data() const noexcept { return m_data; }
     [[nodiscard]] std::size_t size() const noexcept { return m_size; }

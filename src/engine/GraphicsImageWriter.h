@@ -4,23 +4,19 @@
  * @file GraphicsImageWriter.h
  * @brief One-copy conversion of a device image buffer into a GraphicsImage.
  *
- * Device adapters hand the writer the SDK buffer and its layout. The writer
- * copies the bytes once, applying the layout fix-up the operation names, into
- * ordinary memory or into caller-provided storage. It never keeps a second
- * destination buffer, so every output byte is written exactly once.
+ * Device adapters hand the writer a GraphicsFrameBuilder and the SDK buffer
+ * with its layout. The writer reserves one destination region on the builder,
+ * copies the bytes once while applying the named fix-up, and seals the region
+ * into an immutable GraphicsImage span. Every output byte is written once.
  */
 
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImage.h"
 
 #include <algorithm>
 #include <cstring>
-#include <functional>
 #include <limits>
-#include <memory>
 #include <utility>
-
-/** @brief Returns writable destination storage of at least @p bytes, or empty to drop the frame. */
-using GraphicsImageStorage = std::function<std::shared_ptr<std::uint8_t>(std::size_t bytes)>;
 
 /** @brief Conversion applied while the source bytes are copied into the image. */
 enum class GraphicsImageWriterOperation
@@ -78,19 +74,19 @@ namespace GraphicsImageWriterDetail
 }
 
 /**
- * @brief Copies @p source into a GraphicsImage and optionally reports the first failed rule.
+ * @brief Reserves destination pixels on @p builder, copies @p source into them,
+ *        and seals the span into a GraphicsImage.
  *
  * The destination holds @c source.size bytes for Copy, SwapByteOrder, and
- * ShiftMono16, and `width * height` Mono8 bytes for NarrowMono16To8. An empty
- * result from @p storage drops the frame; without @p storage the writer
- * allocates ordinary memory. Inputs that the operation cannot represent,
- * including a stride below the format's minimum row, return an invalid image.
- * When supplied, @p failure receives None on success. Exceptions from
- * allocation or the storage callback propagate to the caller.
+ * ShiftMono16, and `width * height` Mono8 bytes for NarrowMono16To8. An
+ * allocation refusal from @p builder drops the frame with StorageRefused. Inputs
+ * that the operation cannot represent, including a stride below the format's
+ * minimum row, return an invalid image without requesting storage.
+ * When supplied, @p failure receives None on success.
  */
 [[nodiscard]] inline GraphicsImage writeGraphicsImageWithFailure(
+    GraphicsFrameBuilder& builder,
     const GraphicsImageWriterSource& source,
-    const GraphicsImageStorage& storage,
     GraphicsImageFailure* failure)
 {
     const auto reject = [failure](const GraphicsImageFailure reason) {
@@ -207,20 +203,18 @@ namespace GraphicsImageWriterDetail
         return reject(layoutFailure);
     }
 
-    std::shared_ptr<std::uint8_t> destination = storage
-        ? storage(destinationSize)
-        : std::shared_ptr<std::uint8_t>(
-            new std::uint8_t[destinationSize],
-            std::default_delete<std::uint8_t[]>());
-    if (!destination)
+    auto reserved = builder.reserve<std::uint8_t>(destinationSize);
+    if (!reserved)
     {
         return reject(GraphicsImageFailure::StorageRefused);
     }
+    GraphicsWriteRegion<std::uint8_t> region = std::move(reserved).value();
+    std::uint8_t* const destination = region.data();
 
     switch (source.operation)
     {
     case GraphicsImageWriterOperation::Copy:
-        std::memcpy(destination.get(), source.data, destinationSize);
+        std::memcpy(destination, source.data, destinationSize);
         break;
 
     case GraphicsImageWriterOperation::SwapByteOrder:
@@ -236,19 +230,19 @@ namespace GraphicsImageWriterDetail
             {
                 for (std::size_t byte = 0U; byte < word; ++byte)
                 {
-                    destination.get()[rowStart + offset + byte] =
+                    destination[rowStart + offset + byte] =
                         source.data[rowStart + offset + word - 1U - byte];
                 }
             }
             for (; offset < rowBytes; ++offset)
             {
-                destination.get()[rowStart + offset] = source.data[rowStart + offset];
+                destination[rowStart + offset] = source.data[rowStart + offset];
             }
             rowStart += destinationStride;
         }
         if (rowStart < source.size)
         {
-            std::memcpy(destination.get() + rowStart, source.data + rowStart,
+            std::memcpy(destination + rowStart, source.data + rowStart,
                 source.size - rowStart);
         }
         break;
@@ -263,11 +257,11 @@ namespace GraphicsImageWriterDetail
             std::uint16_t value = 0U;
             std::memcpy(&value, source.data + offset, sizeof(value));
             value = static_cast<std::uint16_t>(value >> shift);
-            std::memcpy(destination.get() + offset, &value, sizeof(value));
+            std::memcpy(destination + offset, &value, sizeof(value));
         }
         if (offset < source.size)
         {
-            destination.get()[offset] = source.data[offset];
+            destination[offset] = source.data[offset];
         }
         break;
     }
@@ -276,7 +270,7 @@ namespace GraphicsImageWriterDetail
     {
         for (std::size_t row = 0U; row < height; ++row)
         {
-            std::uint8_t* outputRow = destination.get() + row * destinationStride;
+            std::uint8_t* outputRow = destination + row * destinationStride;
             const std::size_t rowStart = row * sourceStride;
             const std::size_t available = rowStart < source.size
                 ? source.size - rowStart
@@ -299,8 +293,7 @@ namespace GraphicsImageWriterDetail
     }
 
     GraphicsImage image;
-    image.storage = std::move(destination);
-    image.size = destinationSize;
+    image.pixels = builder.seal(std::move(region));
     image.width = source.width;
     image.height = source.height;
     image.stride = static_cast<int>(destinationStride);
@@ -317,10 +310,10 @@ namespace GraphicsImageWriterDetail
     return image;
 }
 
-/** @brief Copies @p source, returning an invalid image if a writer rule fails. */
+/** @brief Copies @p source into @p builder, returning an invalid image if a writer rule fails. */
 [[nodiscard]] inline GraphicsImage writeGraphicsImage(
-    const GraphicsImageWriterSource& source,
-    const GraphicsImageStorage& storage = {})
+    GraphicsFrameBuilder& builder,
+    const GraphicsImageWriterSource& source)
 {
-    return writeGraphicsImageWithFailure(source, storage, nullptr);
+    return writeGraphicsImageWithFailure(builder, source, nullptr);
 }

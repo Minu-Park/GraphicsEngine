@@ -5,11 +5,12 @@
  * @brief Qt-free authoritative payload for one GraphicsEngine presentation.
  */
 
-#include "GraphicsImage.h"
+#include "engine/GraphicsImage.h"
 #include "graphics/data/GraphicsData.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -100,8 +101,10 @@ using GraphicsRangeResource = GraphicsResource<RangeFrame>;
 using GraphicsPointCloudResource = GraphicsResource<PointCloudData>;
 using GraphicsSurfaceResource = GraphicsResource<SurfaceMeshData>;
 
+class GraphicsFrameBuilder;
+
 /**
- * The complete payload accepted by GraphicsEngine.
+ * Editable resource and metadata staging struct for building a GraphicsFrame.
  *
  * Explicit point-cloud and surface resources are producer-owned
  * components. Point clouds and surfaces derived from a RangeFrame are
@@ -109,7 +112,7 @@ using GraphicsSurfaceResource = GraphicsResource<SurfaceMeshData>;
  * revision and are never written back into this frame. The RangeFrame
  * remains the source of truth for those derived views.
  */
-struct GraphicsFrame
+struct GraphicsFrameContent
 {
     std::vector<GraphicsImageResource> images;
     std::vector<GraphicsRangeResource> ranges;
@@ -291,25 +294,25 @@ private:
     }
 
 public:
-    GraphicsFrame& addImage(std::string id, GraphicsImage value,
-                            std::string displayName = {}, std::string groupId = {})
+    GraphicsFrameContent& addImage(std::string id, GraphicsImage value,
+                                   std::string displayName = {}, std::string groupId = {})
     {
         images.push_back({{std::move(id), std::move(displayName), std::move(groupId), {},
                            GraphicsImageRegistration::Unspecified}, std::move(value), {}});
         return *this;
     }
 
-    GraphicsFrame& addRange(std::string id, RangeFrame value,
-                            std::string displayName = {}, std::string groupId = {})
+    GraphicsFrameContent& addRange(std::string id, RangeFrame value,
+                                   std::string displayName = {}, std::string groupId = {})
     {
         ranges.push_back({{std::move(id), std::move(displayName), std::move(groupId), {},
                            GraphicsImageRegistration::Unspecified}, std::move(value), {}});
         return *this;
     }
 
-    GraphicsFrame& addPointCloud(std::string id, PointCloudData value,
-                                 std::string displayName = {}, std::string groupId = {},
-                                 std::optional<InitialView3D> initialView = {})
+    GraphicsFrameContent& addPointCloud(std::string id, PointCloudData value,
+                                        std::string displayName = {}, std::string groupId = {},
+                                        std::optional<InitialView3D> initialView = {})
     {
         pointClouds.push_back({{std::move(id), std::move(displayName), std::move(groupId), {},
                                 GraphicsImageRegistration::Unspecified},
@@ -317,9 +320,9 @@ public:
         return *this;
     }
 
-    GraphicsFrame& addSurface(std::string id, SurfaceMeshData value,
-                              std::string displayName = {}, std::string groupId = {},
-                              std::optional<InitialView3D> initialView = {})
+    GraphicsFrameContent& addSurface(std::string id, SurfaceMeshData value,
+                                     std::string displayName = {}, std::string groupId = {},
+                                     std::optional<InitialView3D> initialView = {})
     {
         surfaces.push_back({{std::move(id), std::move(displayName), std::move(groupId), {},
                              GraphicsImageRegistration::Unspecified},
@@ -327,9 +330,113 @@ public:
         return *this;
     }
 
-    GraphicsFrame& setMetadata(GraphicsFrameMetadata value)
+    GraphicsFrameContent& setMetadata(GraphicsFrameMetadata value)
     {
         metadata = std::move(value);
         return *this;
     }
+};
+
+/**
+ * @brief Immutable published handle for a complete GraphicsEngine frame.
+ *
+ * Copying a GraphicsFrame shares the underlying published GraphicsFrameContent
+ * without copying descriptors or sample spans. An empty (default-constructed)
+ * handle is not valid and reads as having no resources.
+ */
+class GraphicsFrame final
+{
+public:
+    GraphicsFrame() noexcept = default;
+
+    [[nodiscard]] const std::vector<GraphicsImageResource>& images() const noexcept
+    {
+        static const std::vector<GraphicsImageResource> empty;
+        return m_content ? m_content->images : empty;
+    }
+
+    [[nodiscard]] const std::vector<GraphicsRangeResource>& ranges() const noexcept
+    {
+        static const std::vector<GraphicsRangeResource> empty;
+        return m_content ? m_content->ranges : empty;
+    }
+
+    [[nodiscard]] const std::vector<GraphicsPointCloudResource>& pointClouds() const noexcept
+    {
+        static const std::vector<GraphicsPointCloudResource> empty;
+        return m_content ? m_content->pointClouds : empty;
+    }
+
+    [[nodiscard]] const std::vector<GraphicsSurfaceResource>& surfaces() const noexcept
+    {
+        static const std::vector<GraphicsSurfaceResource> empty;
+        return m_content ? m_content->surfaces : empty;
+    }
+
+    [[nodiscard]] const GraphicsFrameMetadata& metadata() const noexcept
+    {
+        static const GraphicsFrameMetadata empty;
+        return m_content ? m_content->metadata : empty;
+    }
+
+    [[nodiscard]] bool hasImage() const noexcept
+    {
+        return m_content && m_content->hasImage();
+    }
+
+    [[nodiscard]] bool hasRangeFrame() const noexcept
+    {
+        return m_content && m_content->hasRangeFrame();
+    }
+
+    [[nodiscard]] bool hasPointCloud() const noexcept
+    {
+        return m_content && m_content->hasPointCloud();
+    }
+
+    [[nodiscard]] bool hasSurfaceMesh() const noexcept
+    {
+        return m_content && m_content->hasSurfaceMesh();
+    }
+
+    [[nodiscard]] const GraphicsImageResource* firstImage() const noexcept
+    {
+        return m_content ? m_content->firstImage() : nullptr;
+    }
+
+    [[nodiscard]] const GraphicsRangeResource* firstRange() const noexcept
+    {
+        return m_content ? m_content->firstRange() : nullptr;
+    }
+
+    [[nodiscard]] const GraphicsPointCloudResource* firstPointCloud() const noexcept
+    {
+        return m_content ? m_content->firstPointCloud() : nullptr;
+    }
+
+    [[nodiscard]] const GraphicsSurfaceResource* firstSurface() const noexcept
+    {
+        return m_content ? m_content->firstSurface() : nullptr;
+    }
+
+    [[nodiscard]] bool isValid() const noexcept
+    {
+        return m_content && m_content->isValid();
+    }
+
+    [[nodiscard]] std::string validationFailureReason() const
+    {
+        if (!m_content) return "frame has no resources";
+        return m_content->validationFailureReason();
+    }
+
+private:
+    friend class GraphicsFrameBuilder;
+
+    explicit GraphicsFrame(std::shared_ptr<const GraphicsFrameContent> content) noexcept
+        : m_content(std::move(content))
+    {
+    }
+
+    std::shared_ptr<const GraphicsFrameContent> m_content;
 };

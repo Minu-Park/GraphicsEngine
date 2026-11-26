@@ -3,8 +3,10 @@
 #undef NDEBUG
 #endif
 
+#include "engine/GraphicsFrameAccounting.h"
 #include "engine/GraphicsFrameBuilder.h"
 
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <memory>
@@ -27,6 +29,53 @@ namespace {
 struct CountingOwner
 {
     std::vector<std::uint16_t> samples;
+};
+
+class TrackingAllocator final : public GraphicsFrameAllocator
+{
+public:
+    class TrackedAllocation final : public GraphicsAllocation
+    {
+    public:
+        static GraphicsAllocation* create(std::atomic<std::size_t>* liveCount, const std::size_t bytes,
+                                          const std::size_t alignment) noexcept
+        {
+            const std::size_t effectiveAlign = alignment < alignof(TrackedAllocation) ? alignof(TrackedAllocation) : alignment;
+            const std::size_t header = graphics_allocation_detail::roundUp(sizeof(TrackedAllocation), effectiveAlign);
+            void* raw = ::operator new(header + bytes, std::align_val_t(effectiveAlign), std::nothrow);
+            if (!raw) return nullptr;
+            auto* data = static_cast<std::byte*>(raw) + header;
+            liveCount->fetch_add(1, std::memory_order_relaxed);
+            return ::new (raw) TrackedAllocation(liveCount, data, bytes, effectiveAlign);
+        }
+
+    private:
+        TrackedAllocation(std::atomic<std::size_t>* liveCount, std::byte* data, const std::size_t bytes,
+                          const std::size_t alignment) noexcept
+            : GraphicsAllocation(data, bytes, GraphicsAllocationOrigin::Managed, 1U, GraphicsAllocationState::Writable)
+            , m_liveCount(liveCount)
+            , m_alignment(alignment)
+        {
+        }
+        void destroy() noexcept override
+        {
+            m_liveCount->fetch_sub(1, std::memory_order_relaxed);
+            const std::size_t alignment = m_alignment;
+            this->~TrackedAllocation();
+            ::operator delete(static_cast<void*>(this), std::align_val_t(alignment));
+        }
+        std::atomic<std::size_t>* m_liveCount;
+        std::size_t m_alignment;
+    };
+
+    GraphicsResult<GraphicsAllocationRef> allocate(const std::size_t bytes, const std::size_t alignment) noexcept override
+    {
+        auto* allocation = TrackedAllocation::create(&live, bytes, alignment);
+        if (!allocation) return GraphicsFrameError::Allocation;
+        return GraphicsAllocationRef::adoptNew(allocation);
+    }
+
+    std::atomic<std::size_t> live{0};
 };
 
 void reserveAndSeal()
@@ -155,6 +204,234 @@ void invalidRequestsAreTyped()
     assert(builder.reserve<std::uint8_t>(1, 3).error() == GraphicsFrameError::InvalidInput);
 }
 
+GraphicsImage makeMonoImage(GraphicsFrameBuilder& builder, const int width, const int height, const std::uint8_t fill)
+{
+    const std::size_t bytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    auto region = builder.reserve<std::uint8_t>(bytes).value();
+    std::fill(region.begin(), region.end(), fill);
+    GraphicsImage image;
+    image.pixels = builder.seal(std::move(region));
+    image.width = width;
+    image.height = height;
+    image.stride = width;
+    image.bitsPerPixel = 8;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    return image;
+}
+
+RangeFrame makeRange(GraphicsFrameBuilder& builder, const int width, const int height, const float zValue)
+{
+    const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    auto region = builder.reserve<float>(count).value();
+    std::fill(region.begin(), region.end(), zValue);
+    RangeFrame range;
+    range.width = width;
+    range.height = height;
+    range.zValues = builder.seal(std::move(region));
+    return range;
+}
+
+void emptyHandleIsSafeToRead()
+{
+    GraphicsFrame empty;
+    assert(!empty.isValid());
+    assert(!empty.hasImage());
+    assert(!empty.hasRangeFrame());
+    assert(!empty.hasPointCloud());
+    assert(!empty.hasSurfaceMesh());
+    assert(empty.firstImage() == nullptr);
+    assert(empty.firstRange() == nullptr);
+    assert(empty.firstPointCloud() == nullptr);
+    assert(empty.firstSurface() == nullptr);
+    assert(empty.images().empty());
+    assert(empty.ranges().empty());
+    assert(empty.pointClouds().empty());
+    assert(empty.surfaces().empty());
+    assert(empty.metadata().sourceName.empty());
+    assert(empty.validationFailureReason() == "frame has no resources");
+}
+
+void frameCopySharesAllocations()
+{
+    GraphicsFrameBuilder builder;
+    builder.addImage("img", makeMonoImage(builder, 4, 4, 42U), "Img", "grp")
+           .addRange("rng", makeRange(builder, 2, 2, 3.5F), "Rng", "grp");
+    auto published = std::move(builder).publish();
+    assert(published);
+    const GraphicsFrame frame = std::move(published).value();
+    const GraphicsFrame copy = frame;
+
+    assert(copy.isValid());
+    assert(copy.firstImage() == frame.firstImage());
+    assert(copy.images()[0].payload.pixels.allocation() == frame.images()[0].payload.pixels.allocation());
+    assert(copy.ranges()[0].payload.zValues.allocation() == frame.ranges()[0].payload.zValues.allocation());
+
+    const auto report = GraphicsFrameAccounting::measure({&frame, &copy});
+    assert(report.valid);
+    assert(report.allocations == 2U);
+    assert(report.backingBytes == 16U + 4U * sizeof(float));
+    assert(report.logicalBytes == 2U * (16U + 4U * sizeof(float)));
+}
+
+void reviseSharesUnchangedSpans()
+{
+    GraphicsFrame original;
+    {
+        GraphicsFrameBuilder builder;
+        builder.addImage("img", makeMonoImage(builder, 3, 2, 9U), "Image")
+               .addRange("rng", makeRange(builder, 2, 2, 1.0F), "Range");
+        original = std::move(builder).publish().value();
+    }
+
+    GraphicsFrameBuilder reviser;
+    reviser.revise(original);
+    reviser.content().ranges.front().payload = makeRange(reviser, 2, 2, 2.0F);
+    const GraphicsFrame revised = std::move(reviser).publish().value();
+
+    assert(revised.images()[0].payload.pixels.allocation() == original.images()[0].payload.pixels.allocation());
+    assert(revised.images()[0].payload.data() == original.images()[0].payload.data());
+    assert(revised.ranges()[0].payload.zValues.allocation() != original.ranges()[0].payload.zValues.allocation());
+    assert(original.ranges()[0].payload.zValues[0] == 1.0F);
+    assert(revised.ranges()[0].payload.zValues[0] == 2.0F);
+
+    const auto report = GraphicsFrameAccounting::measure({&original, &revised});
+    assert(report.valid);
+    assert(report.allocations == 3U);
+    assert(report.backingBytes == 6U + 2U * 4U * sizeof(float));
+
+    GraphicsFrameBuilder remover;
+    remover.revise(revised);
+    remover.content().ranges.clear();
+    const GraphicsFrame imageOnly = std::move(remover).publish().value();
+    assert(imageOnly.hasImage() && !imageOnly.hasRangeFrame());
+    assert(imageOnly.images()[0].payload.pixels.allocation() == original.images()[0].payload.pixels.allocation());
+}
+
+void publishRefusesOpenRegionAndInvalidContent()
+{
+    {
+        GraphicsFrameBuilder builder;
+        builder.addImage("img", makeMonoImage(builder, 2, 2, 1U));
+        auto open = builder.reserve<float>(4).value();
+        auto result = std::move(builder).publish();
+        assert(!result);
+        assert(result.error() == GraphicsFrameError::UnsealedWrite);
+    }
+
+    {
+        GraphicsFrameBuilder builder;
+        auto result = std::move(builder).publish();
+        assert(!result);
+        assert(result.error() == GraphicsFrameError::InvalidInput);
+    }
+
+    {
+        GraphicsFrameBuilder builder;
+        auto region = builder.reserve<std::uint8_t>(4).value();
+        std::fill(region.begin(), region.end(), 7U);
+        GraphicsImage image;
+        image.pixels = builder.seal(std::move(region));
+        image.width = 2;
+        image.height = 2;
+        image.stride = 2;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        assert(image.pixels.allocation()->state() == GraphicsAllocationState::Writable);
+        builder.addImage("img", image);
+        auto published = std::move(builder).publish();
+        assert(published);
+        assert(published.value().images()[0].payload.pixels.allocation()->state() == GraphicsAllocationState::Published);
+    }
+}
+
+void abortedBuilderFreesEverything()
+{
+    auto allocator = std::make_shared<TrackingAllocator>();
+    GraphicsFrameContext context(allocator);
+    auto owner = std::make_shared<CountingOwner>();
+    owner->samples.assign(8, 3U);
+    std::weak_ptr<CountingOwner> watch = owner;
+
+    {
+        GraphicsFrameBuilder builder(context);
+        auto region = builder.reserve<float>(16).value();
+        auto span = builder.seal(std::move(region));
+        auto borrowed = builder.borrow(owner, owner->samples.data(), owner->samples.size(),
+                                       GraphicsBorrow::Immutable).value();
+        auto openRegion = builder.reserve<std::uint8_t>(32).value();
+        owner.reset();
+        assert(allocator->live.load() == 2U);
+        assert(!watch.expired());
+        RangeFrame range;
+        range.width = 4;
+        range.height = 4;
+        range.zValues = span;
+        builder.addRange("r", range);
+    }
+
+    assert(allocator->live.load() == 0U);
+    assert(watch.expired());
+}
+
+void accountingCountsSharedAllocationOnce()
+{
+    GraphicsFrameBuilder builder;
+    auto block = builder.reserve<std::uint8_t>(64, 16).value();
+    auto sealed = builder.seal(std::move(block));
+    auto firstHalf = GraphicsFrameBuilder::slice<float>(sealed, 0U, 4U).value();
+    auto secondHalf = GraphicsFrameBuilder::slice<float>(sealed, 32U, 4U).value();
+    RangeFrame range;
+    range.width = 2;
+    range.height = 2;
+    range.zValues = firstHalf;
+    range.xValues = secondHalf;
+    range.yValues = secondHalf;
+    builder.addRange("r", range);
+    const GraphicsFrame frame = std::move(builder).publish().value();
+
+    const auto report = GraphicsFrameAccounting::measure({nullptr, &frame});
+    assert(report.valid);
+    assert(report.allocations == 1U);
+    assert(report.backingBytes == 64U);
+    assert(report.logicalBytes == 3U * 4U * sizeof(float));
+
+    GraphicsFrame empty;
+    const auto emptyReport = GraphicsFrameAccounting::measure(empty);
+    assert(emptyReport.valid && emptyReport.allocations == 0U && emptyReport.backingBytes == 0U && emptyReport.logicalBytes == 0U);
+
+    // Exercise more than 32 unique allocations to cover the overflow dedup set.
+    GraphicsFrameBuilder manyBuilder;
+    PointCloudData cloud;
+    cloud.xyz = manyBuilder.adopt(std::vector<float>{0.0F, 1.0F, 2.0F}).value();
+    for (int i = 0; i < 40; ++i)
+    {
+        auto values = manyBuilder.adopt(std::vector<float>{static_cast<float>(i)}).value();
+        cloud.scalarFields.push_back({"f" + std::to_string(i), values, {}});
+    }
+    manyBuilder.addPointCloud("pc", cloud);
+    const GraphicsFrame many = std::move(manyBuilder).publish().value();
+    const auto manyReport = GraphicsFrameAccounting::measure({&many, &many});
+    assert(manyReport.valid);
+    assert(manyReport.allocations == 41U);
+}
+
+void publishedFrameOutlivesBuilder()
+{
+    GraphicsFrame kept;
+    {
+        GraphicsFrameBuilder builder;
+        GraphicsFrameMetadata meta;
+        meta.sourceName = "sensor";
+        meta.frameIndex = 99U;
+        builder.setMetadata(meta)
+               .addImage("img", makeMonoImage(builder, 2, 2, 55U));
+        kept = std::move(builder).publish().value();
+    }
+    assert(kept.isValid());
+    assert(kept.metadata().sourceName == "sensor");
+    assert(kept.metadata().frameIndex == 99U);
+    assert(kept.images()[0].payload.pixels[3] == 55U);
+}
+
 } // namespace
 
 int main()
@@ -168,5 +445,12 @@ int main()
     spanCopiesShareTheAllocation();
     spansOutliveTheirBuilder();
     invalidRequestsAreTyped();
+    emptyHandleIsSafeToRead();
+    frameCopySharesAllocations();
+    reviseSharesUnchangedSpans();
+    publishRefusesOpenRegionAndInvalidContent();
+    abortedBuilderFreesEverything();
+    accountingCountsSharedAllocationOnce();
+    publishedFrameOutlivesBuilder();
     return 0;
 }

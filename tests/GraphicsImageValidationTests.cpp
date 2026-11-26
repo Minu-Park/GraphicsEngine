@@ -1,8 +1,7 @@
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImage.h"
 
 #include <QtTest/QtTest>
-
-#include <memory>
 
 namespace
 {
@@ -16,11 +15,13 @@ GraphicsImage makeImage(
     GraphicsImage image;
     if (size > 0U)
     {
-        image.storage = std::shared_ptr<const std::uint8_t>(
-            new std::uint8_t[size],
-            std::default_delete<std::uint8_t[]>());
+        GraphicsFrameBuilder builder;
+        auto region = builder.reserve<std::uint8_t>(size);
+        if (region)
+        {
+            image.pixels = builder.seal(std::move(region).value());
+        }
     }
-    image.size = size;
     image.width = width;
     image.height = height;
     image.stride = stride;
