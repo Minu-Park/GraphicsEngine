@@ -16,6 +16,8 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <memory>
+#include <new>
 #include <unordered_set>
 
 namespace GraphicsFrameAccounting
@@ -56,11 +58,15 @@ public:
     template <typename T>
     void visit(const GraphicsSpan<T>& span) noexcept
     {
-        if (span.empty())
+        if (span.empty() || !report.valid)
         {
             return;
         }
         addBytes(report.logicalBytes, span.sizeBytes());
+        if (!report.valid)
+        {
+            return;
+        }
         const GraphicsAllocationRef& allocation = span.allocation();
         if (!allocation)
         {
@@ -153,6 +159,10 @@ private:
 
     bool insertUnique(const AllocationKey& key) noexcept
     {
+        if (!report.valid)
+        {
+            return false;
+        }
         for (std::size_t index = 0; index < m_inlineCount; ++index)
         {
             if (m_inline[index] == key)
@@ -165,11 +175,19 @@ private:
             m_inline[m_inlineCount++] = key;
             return true;
         }
-        if (!m_overflow)
+        try
         {
-            m_overflow = std::make_unique<std::unordered_set<AllocationKey, AllocationKeyHash>>();
+            if (!m_overflow)
+            {
+                m_overflow = std::make_unique<std::unordered_set<AllocationKey, AllocationKeyHash>>();
+            }
+            return m_overflow->insert(key).second;
         }
-        return m_overflow->insert(key).second;
+        catch (const std::bad_alloc&)
+        {
+            report.valid = false;
+            return false;
+        }
     }
 
     std::array<AllocationKey, kInlineCapacity> m_inline{};
