@@ -179,8 +179,18 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfigVersion.cmake"
     DESTINATION lib/cmake/GraphicsEngineEngine COMPONENT EngineSDK EXCLUDE_FROM_ALL)
 
+add_library(GraphicsEngineFrameWire STATIC src/frameplane/GraphicsFrameWire.cpp src/frameplane/GraphicsFrameWire.h)
+add_library(GraphicsEngine::FrameWire ALIAS GraphicsEngineFrameWire)
+target_link_libraries(GraphicsEngineFrameWire PUBLIC GraphicsEngine::Contracts)
+set_target_properties(GraphicsEngineFrameWire PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+graphicsengine_assert_no_qt_or_vtk(GraphicsEngineFrameWire)
+
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
+    add_executable(GraphicsEngineFrameWireTests tests/GraphicsFrameWireTests.cpp)
+    set_target_properties(GraphicsEngineFrameWireTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    target_link_libraries(GraphicsEngineFrameWireTests PRIVATE GraphicsEngine::FrameWire)
+    add_test(NAME GraphicsEngineFrameWireTests COMMAND GraphicsEngineFrameWireTests)
     add_executable(GraphicsEngineFrameContractCompileTests
         tests/GraphicsFrameContractCompileTests.cpp
     )
