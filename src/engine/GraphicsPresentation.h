@@ -153,11 +153,11 @@ struct GraphicsPresentationStats
     std::uint64_t oldestPendingAgeNs = 0;
     std::vector<GraphicsSourcePresentationStats> perSource;
     /**
-     * Observation only. Paints that drew newly installed content (`ImageViewWidget::setImage` /
-     * `setTileImage` and `VtkViewWidget::finishGeometryUpdate`): one per paint or VTK render that
-     * follows at least one newly installed content revision, so paints before async conversion
-     * completes and repaints of the same revision are excluded. Not part of the admission
-     * conservation identity.
+     * Observation only. Sum over drawing surfaces (`ImageGraphicsView` and `VtkViewWidget`) of
+     * paints or completed VTK renders that drew content newly installed in that view
+     * (`ImageViewWidget::setImage` / `setTileImage` and `VtkViewWidget::finishGeometryUpdate`), so
+     * each Grid view counts on its own while paints before async conversion completes and repaints
+     * of a view's unchanged revision are excluded. Not part of the admission conservation identity.
      */
     std::uint64_t painted = 0;
     /** Observation only. Every image-view paint and completed VTK render, including repaints. */

@@ -270,6 +270,7 @@ private:
     void refreshScreenProjectionForViewport();
     void completeRenderWaiters();
     std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
+    graphics::PaintRevision m_paintRevision;
     void beginInteractiveResize();
     [[nodiscard]] bool hasRenderableContent() const noexcept;
     /**

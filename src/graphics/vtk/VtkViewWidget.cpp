@@ -701,7 +701,7 @@ const GraphicsScreenProjection::Transform& VtkViewWidget::screenProjection() con
 
 void VtkViewWidget::finishGeometryUpdate(const bool firstContent)
 {
-    if (m_paintCounters) m_paintCounters->noteContentChanged();
+    m_paintRevision.noteContentChanged();
     if (firstContent)
     {
         establishInitialCamera();
@@ -1400,7 +1400,12 @@ void VtkViewWidget::scheduleRender(const bool allowEmpty)
         QElapsedTimer diagnosticTimer;
         if (m_diagnosticsEnabled) diagnosticTimer.start();
         m_renderWindow->Render();
-        if (m_paintCounters) m_paintCounters->notePaint();
+        const bool drewNewContent = m_paintRevision.consumePendingPaint();
+        if (m_paintCounters)
+        {
+            m_paintCounters->notePaintCall();
+            if (drewNewContent) m_paintCounters->notePaintedFrame();
+        }
         if (diagnosticTimer.isValid()) m_diagnosticRender.add(diagnosticTimer.nsecsElapsed() / 1000);
 
         emit renderFinished();

@@ -74,6 +74,7 @@ public:
     std::function<void()> onResized;
     std::function<void(quint64)> onPainted;
     std::shared_ptr<graphics::PresentationPaintCounters> paintCounters;
+    graphics::PaintRevision paintRevision;
     std::function<void(const QPointF&)> onMouseMoved;
     std::function<void(const QPointF&, Qt::MouseButton)> onMousePressed;
     std::function<void(const QPointF&, Qt::MouseButton)> onMouseDoubleClicked;
@@ -102,7 +103,12 @@ protected:
         if (onPainted) timer.start();
         QGraphicsView::paintEvent(event);
         if (onPainted && timer.isValid()) onPainted(static_cast<quint64>(timer.nsecsElapsed() / 1000));
-        if (paintCounters) paintCounters->notePaint();
+        const bool drewNewContent = paintRevision.consumePendingPaint();
+        if (paintCounters)
+        {
+            paintCounters->notePaintCall();
+            if (drewNewContent) paintCounters->notePaintedFrame();
+        }
         drainPresentationCompletions(m_presentationCompletions);
     }
 
@@ -696,10 +702,7 @@ void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
     updateSceneContent();
     if (!image.isNull())
     {
-        if (auto& counters = static_cast<ImageGraphicsView*>(m_view)->paintCounters; counters)
-        {
-            counters->noteContentChanged();
-        }
+        static_cast<ImageGraphicsView*>(m_view)->paintRevision.noteContentChanged();
     }
 
     // Reapplying the view transform for every identical live frame makes Qt
@@ -808,10 +811,7 @@ bool ImageViewWidget::setTileImage(const QImage& image, const QRect& logicalTile
     // interactive viewport change counts as new content; benchmark runs do not interact.
     if (!image.isNull())
     {
-        if (auto& counters = static_cast<ImageGraphicsView*>(m_view)->paintCounters; counters)
-        {
-            counters->noteContentChanged();
-        }
+        static_cast<ImageGraphicsView*>(m_view)->paintRevision.noteContentChanged();
     }
     if (geometryChanged) applyViewTransform();
     if (m_pendingTileCenter.has_value())
