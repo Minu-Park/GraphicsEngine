@@ -16,7 +16,9 @@
  *
  * The builder is neither copyable nor movable, so the write regions it grants
  * can refer to it. Destroying it without publishing releases everything it
- * created.
+ * created while keeping unadded reserved allocations Writable; publish() marks
+ * every allocation referenced by the published content as Published, including
+ * spans sealed on another builder and added to this frame.
  */
 
 #include "engine/GraphicsFrame.h"
@@ -198,22 +200,15 @@ public:
         return *this;
     }
 
-    /** Validates, seals reserved allocations as Published, and returns the immutable frame handle. */
+    /** Validates, marks every allocation referenced by the content Published, and returns the immutable frame handle. */
     [[nodiscard]] GraphicsResult<GraphicsFrame> publish() &&
     {
         if (m_openRegions != 0U) return GraphicsFrameError::UnsealedWrite;
         if (!m_content.isValid()) return GraphicsFrameError::InvalidInput;
         auto published = std::make_shared<GraphicsFrameContent>(std::move(m_content));
-        for (std::size_t index = 0; index < m_reservedInlineCount; ++index)
-        {
-            if (m_reservedInline[index]) m_reservedInline[index].mutableGet()->publish();
-            m_reservedInline[index] = {};
-        }
+        publishContentSpans(*published);
+        for (std::size_t index = 0; index < m_reservedInlineCount; ++index) m_reservedInline[index] = {};
         m_reservedInlineCount = 0;
-        for (const GraphicsAllocationRef& allocation : m_reservedOverflow)
-        {
-            if (allocation) allocation.mutableGet()->publish();
-        }
         m_reservedOverflow.clear();
         return GraphicsFrame(std::move(published));
     }
@@ -223,6 +218,22 @@ public:
 
 private:
     static constexpr std::size_t kInlineReservedCapacity = 4U;
+
+    struct SpanPublisher final
+    {
+        template <typename T>
+        void operator()(const GraphicsSpan<T>& span) const noexcept
+        {
+            const GraphicsAllocationRef& allocation = span.allocation();
+            if (allocation) allocation.mutableGet()->publish();
+        }
+    };
+
+    static void publishContentSpans(const GraphicsFrameContent& content) noexcept
+    {
+        SpanPublisher visitor;
+        graphics_frame_detail::forEachSpan(content, visitor);
+    }
 
     void recordReserved(const GraphicsAllocationRef& allocation)
     {
@@ -237,7 +248,7 @@ private:
     GraphicsFrameContext* m_context;
     GraphicsFrameContent m_content;
     std::size_t m_openRegions = 0;
-    /** Sealed allocations of this transaction, marked Published by publish(). */
+    /** Reserved allocations of this transaction retained until publish() or abort. */
     std::array<GraphicsAllocationRef, kInlineReservedCapacity> m_reservedInline{};
     std::size_t m_reservedInlineCount = 0;
     std::vector<GraphicsAllocationRef> m_reservedOverflow;

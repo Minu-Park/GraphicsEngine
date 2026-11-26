@@ -80,62 +80,30 @@ public:
         }
     }
 
+    template <typename T>
+    void operator()(const GraphicsSpan<T>& span) noexcept
+    {
+        visit(span);
+    }
+
     void visit(const RangeFrame& range) noexcept
     {
-        visit(range.zValues);
-        visit(range.xValues);
-        visit(range.yValues);
-        visit(range.validMask);
-        visit(range.intensityValidMask);
-        visit(range.confidenceValidMask);
-        visit(range.intensity);
-        visit(range.confidence);
-        visit(range.rangeRaw);
-        visit(range.intensityRaw);
-        visit(range.confidenceRaw);
-        visit(range.rgb);
+        graphics_frame_detail::forEachSpan(range, *this);
     }
 
     void visit(const PointCloudData& cloud) noexcept
     {
-        visit(cloud.xyz);
-        visit(cloud.rgb);
-        for (const ScalarField& field : cloud.scalarFields)
-        {
-            visit(field.values);
-        }
+        graphics_frame_detail::forEachSpan(cloud, *this);
     }
 
     void visit(const SurfaceMeshData& surface) noexcept
     {
-        visit(surface.xyz);
-        visit(surface.triangles);
-        visit(surface.scalars);
-        visit(surface.rgb);
-        for (const ScalarField& field : surface.scalarFields)
-        {
-            visit(field.values);
-        }
+        graphics_frame_detail::forEachSpan(surface, *this);
     }
 
     void visit(const GraphicsFrame& frame) noexcept
     {
-        for (const GraphicsImageResource& image : frame.images())
-        {
-            visit(image.payload.pixels);
-        }
-        for (const GraphicsRangeResource& range : frame.ranges())
-        {
-            visit(range.payload);
-        }
-        for (const GraphicsPointCloudResource& cloud : frame.pointClouds())
-        {
-            visit(cloud.payload);
-        }
-        for (const GraphicsSurfaceResource& surface : frame.surfaces())
-        {
-            visit(surface.payload);
-        }
+        graphics_frame_detail::forEachSpan(frame, *this);
     }
 
     Report report;
