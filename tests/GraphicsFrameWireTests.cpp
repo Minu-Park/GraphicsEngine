@@ -1,12 +1,36 @@
 #include "frameplane/GraphicsFrameWire.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include <cassert>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 using namespace GraphicsFrameWire;
+struct Resolver final : GraphicsWireStorageResolver {
+    GraphicsResult<GraphicsWireStorageRef> resolve(const void*, std::size_t, std::size_t) const noexcept override { return GraphicsWireStorageRef{2, 7}; }
+};
+void imageEncoding() {
+    GraphicsFrameBuilder builder;
+    GraphicsImage image; image.width = 1; image.height = 1; image.stride = 1; image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    image.pixels = builder.adopt(std::vector<std::uint8_t>{42}).value();
+    builder.addImage("i", image);
+    auto frame = std::move(builder).publish(); assert(frame);
+    std::vector<std::uint8_t> output; WireWriter writer(output); Resolver resolver;
+    auto result = encodeGraphicsFrameBody(frame.value(), resolver, writer); assert(result);
+    const std::vector<std::uint8_t> expected = {
+        1,0,0,0, 0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,
+        0,0,0,0, 0,0,0,0, 0,0,0,0,
+        1,0, 0,0, 101,0,0,0, 1,0,0,0, 0,0,0,0, 0,0,0,0,
+        1,0,0,0,'i', 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+        1,0,0,0, 1,0,0,0, 1,0,0,0, 0,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0, 0,0,0,0,0,0,0,0,
+        1,0, 0,0, 2,0,0,0, 7,0,0,0,0,0,0,0, 1,0,0,0,0,0,0,0
+    };
+    assert(result.value() == expected.size()); assert(output == expected);
+}
+
 int main()
 {
+    imageEncoding();
     std::vector<std::uint8_t> data;
     WireWriter w(data);
     w.u8(0x12); w.u16(0x3456); w.u32(0x789abcde); w.u64(0x0123456789abcdefULL);

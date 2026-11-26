@@ -23,3 +23,116 @@ WireError WireReader::bytes(void* output, std::size_t size) noexcept { if (size 
 WireError WireReader::string(std::string& value) { auto saved = position_; std::uint32_t size; auto e = u32(size); if (e != WireError::None) return e; if (size > kMaxStringBytes) { position_ = saved; return WireError::LimitExceeded; } if (size > remaining()) { position_ = saved; return WireError::Truncated; } if (size) value.assign(reinterpret_cast<const char*>(data_ + position_), size); else value.clear(); position_ += size; return WireError::None; }
 WireError WireReader::checkCount(std::size_t count, std::size_t minElementBytes, std::size_t limit) const noexcept { if (!minElementBytes) return WireError::InvalidArgument; if (count > limit) return WireError::LimitExceeded; return count > remaining() / minElementBytes ? WireError::Truncated : WireError::None; }
 }
+
+namespace {
+std::uint32_t wireImageFormat(GraphicsImagePixelFormat format) noexcept {
+    switch (format) {
+    case GraphicsImagePixelFormat::Unknown: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::Unknown);
+    case GraphicsImagePixelFormat::Mono8: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::Mono8);
+    case GraphicsImagePixelFormat::Mono10Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::Mono10Packed);
+    case GraphicsImagePixelFormat::Mono12Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::Mono12Packed);
+    case GraphicsImagePixelFormat::Mono14Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::Mono14Packed);
+    case GraphicsImagePixelFormat::Mono16: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::Mono16);
+    case GraphicsImagePixelFormat::Mono32: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::Mono32);
+    case GraphicsImagePixelFormat::Binary: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::Binary);
+    case GraphicsImagePixelFormat::RGB24: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGB24);
+    case GraphicsImagePixelFormat::BGR24: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BGR24);
+    case GraphicsImagePixelFormat::YCbCr422_8: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::YCbCr422_8);
+    case GraphicsImagePixelFormat::YCbCr422_8_CbYCrY: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::YCbCr422_8_CbYCrY);
+    case GraphicsImagePixelFormat::RGBA32: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGBA32);
+    case GraphicsImagePixelFormat::RGB30: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGB30);
+    case GraphicsImagePixelFormat::RGB48: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGB48);
+    case GraphicsImagePixelFormat::BGR48: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BGR48);
+    case GraphicsImagePixelFormat::RGB10Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGB10Packed);
+    case GraphicsImagePixelFormat::RGB12Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGB12Packed);
+    case GraphicsImagePixelFormat::RGB14Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGB14Packed);
+    case GraphicsImagePixelFormat::BGR10Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BGR10Packed);
+    case GraphicsImagePixelFormat::BGR12Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BGR12Packed);
+    case GraphicsImagePixelFormat::BGR14Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BGR14Packed);
+    case GraphicsImagePixelFormat::RGBA10Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGBA10Packed);
+    case GraphicsImagePixelFormat::RGBA12Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGBA12Packed);
+    case GraphicsImagePixelFormat::RGBA14Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGBA14Packed);
+    case GraphicsImagePixelFormat::RGBA64: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGBA64);
+    case GraphicsImagePixelFormat::BGRA32: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BGRA32);
+    case GraphicsImagePixelFormat::BGRA10Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BGRA10Packed);
+    case GraphicsImagePixelFormat::BGRA12Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BGRA12Packed);
+    case GraphicsImagePixelFormat::BGRA14Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BGRA14Packed);
+    case GraphicsImagePixelFormat::BGRA64: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BGRA64);
+    case GraphicsImagePixelFormat::RGBX32: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGBX32);
+    case GraphicsImagePixelFormat::RGBX10Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGBX10Packed);
+    case GraphicsImagePixelFormat::RGBX12Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGBX12Packed);
+    case GraphicsImagePixelFormat::RGBX14Packed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGBX14Packed);
+    case GraphicsImagePixelFormat::RGBX64: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::RGBX64);
+    case GraphicsImagePixelFormat::BayerGR8: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerGR8);
+    case GraphicsImagePixelFormat::BayerGR10: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerGR10);
+    case GraphicsImagePixelFormat::BayerGR12: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerGR12);
+    case GraphicsImagePixelFormat::BayerGR14: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerGR14);
+    case GraphicsImagePixelFormat::BayerGR16: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerGR16);
+    case GraphicsImagePixelFormat::BayerRG8: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerRG8);
+    case GraphicsImagePixelFormat::BayerRG10: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerRG10);
+    case GraphicsImagePixelFormat::BayerRG12: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerRG12);
+    case GraphicsImagePixelFormat::BayerRG14: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerRG14);
+    case GraphicsImagePixelFormat::BayerRG16: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerRG16);
+    case GraphicsImagePixelFormat::BayerGB8: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerGB8);
+    case GraphicsImagePixelFormat::BayerGB10: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerGB10);
+    case GraphicsImagePixelFormat::BayerGB12: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerGB12);
+    case GraphicsImagePixelFormat::BayerGB14: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerGB14);
+    case GraphicsImagePixelFormat::BayerGB16: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerGB16);
+    case GraphicsImagePixelFormat::BayerBG8: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerBG8);
+    case GraphicsImagePixelFormat::BayerBG10: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerBG10);
+    case GraphicsImagePixelFormat::BayerBG12: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerBG12);
+    case GraphicsImagePixelFormat::BayerBG14: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerBG14);
+    case GraphicsImagePixelFormat::BayerBG16: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BayerBG16);
+    case GraphicsImagePixelFormat::BiColorRGBG8: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BiColorRGBG8);
+    case GraphicsImagePixelFormat::BiColorRGBG10: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BiColorRGBG10);
+    case GraphicsImagePixelFormat::BiColorRGBG12: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BiColorRGBG12);
+    case GraphicsImagePixelFormat::BiColorGRGB8: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BiColorGRGB8);
+    case GraphicsImagePixelFormat::BiColorGRGB10: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BiColorGRGB10);
+    case GraphicsImagePixelFormat::BiColorGRGB12: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BiColorGRGB12);
+    case GraphicsImagePixelFormat::BiColorBGRG8: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BiColorBGRG8);
+    case GraphicsImagePixelFormat::BiColorBGRG10: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BiColorBGRG10);
+    case GraphicsImagePixelFormat::BiColorBGRG12: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BiColorBGRG12);
+    case GraphicsImagePixelFormat::BiColorGBGR8: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BiColorGBGR8);
+    case GraphicsImagePixelFormat::BiColorGBGR10: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BiColorGBGR10);
+    case GraphicsImagePixelFormat::BiColorGBGR12: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::BiColorGBGR12);
+    case GraphicsImagePixelFormat::Raw: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::Raw);
+    case GraphicsImagePixelFormat::Jpeg: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::Jpeg);
+    case GraphicsImagePixelFormat::Mono32Signed: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::Mono32Signed);
+    case GraphicsImagePixelFormat::Mono32Float: return static_cast<std::uint32_t>(GraphicsFrameWire::ImageFormat::Mono32Float);
+    }
+    return 0;
+}
+std::size_t stringBytes(const std::string& s) { return 4 + s.size(); }
+bool validString(const std::string& s) { return s.size() <= GraphicsFrameWire::kMaxStringBytes; }
+}
+GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame& frame, const GraphicsWireStorageResolver& resolver, GraphicsFrameWire::WireWriter& w)
+{
+    using namespace GraphicsFrameWire;
+    if (!frame.isValid() || !frame.ranges().empty() || !frame.pointClouds().empty() || !frame.surfaces().empty() || frame.images().size() > kMaxResources) return GraphicsFrameError::InvalidInput;
+    const auto& meta = frame.metadata();
+    if (!validString(meta.sourceName) || !validString(meta.cohortId) || !validString(meta.frameId)) return GraphicsFrameError::Capacity;
+    std::size_t size = 20 + stringBytes(meta.sourceName) + stringBytes(meta.cohortId) + stringBytes(meta.frameId);
+    for (const auto& image : frame.images()) {
+        const auto& d = image.descriptor;
+        if (!validString(d.id) || !validString(d.displayName) || !validString(d.groupId) || !validString(d.registeredResourceId) || !validString(d.sourceGridResourceId) || !wireImageFormat(image.payload.pixelFormat)) return GraphicsFrameError::InvalidInput;
+        auto ref = resolver.resolve(image.payload.pixels.data(), image.payload.pixels.size(), 1);
+        if (!ref) return ref.error();
+        if (ref.value().storageIndex >= kMaxStorageRefs) return GraphicsFrameError::InvalidInput;
+        size += 20 + stringBytes(d.id) + stringBytes(d.displayName) + stringBytes(d.groupId) + stringBytes(d.registeredResourceId) + stringBytes(d.sourceGridResourceId) + (image.initialView ? 60 : 0) + 36 + 24;
+    }
+    if (size > (std::numeric_limits<std::size_t>::max)() - w.size()) return GraphicsFrameError::Capacity;
+    const auto start = w.size(); w.reserve(start + size);
+    w.u32(static_cast<std::uint32_t>(frame.images().size())); w.u32(meta.loadedFromFile ? 1 : 0); w.u64(meta.frameIndex); w.u32(static_cast<std::uint32_t>(meta.primaryFileComponent));
+    w.string(meta.sourceName); w.string(meta.cohortId); w.string(meta.frameId);
+    for (const auto& image : frame.images()) {
+        const auto& d = image.descriptor; const auto& p = image.payload;
+        auto ref = resolver.resolve(p.pixels.data(), p.pixels.size(), 1); if (!ref) return ref.error();
+        const auto resourceBytes = 20 + stringBytes(d.id) + stringBytes(d.displayName) + stringBytes(d.groupId) + stringBytes(d.registeredResourceId) + stringBytes(d.sourceGridResourceId) + (image.initialView ? 60 : 0) + 36 + 24;
+        w.u16(static_cast<std::uint16_t>(ResourceKind::Image)); w.u16(image.initialView ? 1 : 0); w.u32(static_cast<std::uint32_t>(resourceBytes)); w.u32(1); w.u32(0); w.u32(static_cast<std::uint32_t>(d.registration));
+        w.string(d.id); w.string(d.displayName); w.string(d.groupId); w.string(d.registeredResourceId); w.string(d.sourceGridResourceId);
+        if (image.initialView) { for (auto v : image.initialView->lookDirection) w.f64(v); for (auto v : image.initialView->viewUp) w.f64(v); w.f64(image.initialView->distanceScale); w.u32(image.initialView->parallelProjection ? 1 : 0); }
+        w.u32(static_cast<std::uint32_t>(p.width)); w.u32(static_cast<std::uint32_t>(p.height)); w.u32(static_cast<std::uint32_t>(p.stride)); w.i32(p.bitsPerPixel); w.i32(p.sourceFormat); w.u32(wireImageFormat(p.pixelFormat)); w.u8(static_cast<std::uint8_t>(p.bitAlignment)); w.u8(p.declaredMonoSourceBits); w.u16(0); w.u64(p.frameSequence);
+        w.u16(static_cast<std::uint16_t>(SpanRole::Pixels)); w.u16(0); w.u32(ref.value().storageIndex); w.u64(ref.value().byteOffset); w.u64(p.pixels.size());
+    }
+    return w.size() - start;
+}

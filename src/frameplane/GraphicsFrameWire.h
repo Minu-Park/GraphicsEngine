@@ -1,5 +1,8 @@
 #pragma once
 
+#include "engine/GraphicsFrame.h"
+#include "engine/GraphicsFrameContext.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -98,6 +101,8 @@ enum class WireError { None, Truncated, LimitExceeded, InvalidArgument };
 class WireWriter {
 public:
     explicit WireWriter(std::vector<std::uint8_t>& output) : output_(output) {}
+    std::size_t size() const noexcept { return output_.size(); }
+    void reserve(std::size_t size) { output_.reserve(size); }
     void u8(std::uint8_t value);
     void u16(std::uint16_t value);
     void u32(std::uint32_t value);
@@ -130,3 +135,11 @@ private:
     std::size_t position_ = 0;
 };
 }
+
+struct GraphicsWireStorageRef { std::uint32_t storageIndex; std::uint64_t byteOffset; };
+class GraphicsWireStorageResolver {
+public:
+    virtual ~GraphicsWireStorageResolver() = default;
+    virtual GraphicsResult<GraphicsWireStorageRef> resolve(const void* data, std::size_t bytes, std::size_t alignment) const noexcept = 0;
+};
+[[nodiscard]] GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame&, const GraphicsWireStorageResolver&, GraphicsFrameWire::WireWriter&);
