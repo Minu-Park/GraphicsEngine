@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `GraphicsExternalBacking` and `makeGraphicsExternalBacking()` with `GraphicsFrameBuilder::borrow(backing, byteOffset, elementCount)` so immutable external blocks are admitted and charged once per backing block on Managed contexts, reject span-only `GraphicsBorrow::Immutable` ownership claims on Managed contexts (`InvalidInput`), and enforce Managed publication-domain validation in `publish()` so foreign or Local spans brought in via `revise()` or `content()` are rejected with `InvalidInput`.
 - Allow frame allocators to return checked slices of shared writable backing allocations.
 - Expose image and range write plans with checked sizes and encoded-stream-aligned channel layouts before storage allocation.
 
