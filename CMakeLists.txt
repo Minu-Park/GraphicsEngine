@@ -556,12 +556,19 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         COMMAND GraphicsEngineFramePlaneZeroAllocTests -v1
             -o "${_graphicsengine_ipc_qtest_report_dir}/GraphicsEngineFramePlaneZeroAllocTests.txt,txt" -o -,txt)
 
-    qt_add_executable(GraphicsEngineFramePlaneProcessTests tests/GraphicsFramePlaneProcessTests.cpp)
+    qt_add_executable(GraphicsEngineFramePlaneProcessTests
+        tests/GraphicsFramePlaneProcessTests.cpp
+        tests/FramePlaneProtocolDriver.h
+        tests/FramePlaneTestSupport.h
+    )
     set_target_properties(GraphicsEngineFramePlaneProcessTests PROPERTIES AUTOMOC ON AUTORCC OFF AUTOUIC OFF)
     add_dependencies(GraphicsEngineFramePlaneProcessTests GraphicsFramePlaneTestPeer)
     target_compile_definitions(GraphicsEngineFramePlaneProcessTests PRIVATE
         GRAPHICS_FRAMEPLANE_TEST_PEER_PATH="$<TARGET_FILE:GraphicsFramePlaneTestPeer>")
-    target_include_directories(GraphicsEngineFramePlaneProcessTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(GraphicsEngineFramePlaneProcessTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+    )
     target_link_libraries(GraphicsEngineFramePlaneProcessTests PRIVATE GraphicsEngine::FramePlane Qt6::Test Threads::Threads)
     target_compile_features(GraphicsEngineFramePlaneProcessTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineFramePlaneProcessTests COMMAND GraphicsEngineFramePlaneProcessTests -v1 -o "${_graphicsengine_ipc_qtest_report_dir}/GraphicsEngineFramePlaneProcessTests.txt,txt" -o -,txt)

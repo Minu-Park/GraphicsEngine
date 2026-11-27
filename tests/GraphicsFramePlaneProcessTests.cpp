@@ -1,12 +1,75 @@
 #include "backend/GraphicsEngine.h"
+#include "FramePlaneProtocolDriver.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "frameplane/GraphicsFramePlaneHost.h"
+#include "frameplane/GraphicsFramePlaneProtocol.h"
+#include <QElapsedTimer>
 #include <QProcess>
 #include <QScopeGuard>
 #include <QtTest>
+#include <algorithm>
+#include <functional>
 #include <mutex>
 
 using namespace GraphicsFramePlane;
+
+namespace {
+
+/** Starts the frame-plane test peer in @p mode. On POSIX @p childSetup hands the child end of its channel to the spawned process. */
+bool startPeerProcess(QProcess& process, const QString& token, const QString& mode, const QStringList& extraArguments,
+    const std::function<bool(std::function<void()>*, QString*)>& childSetup, QString* error)
+{
+    process.setProgram(QString::fromUtf8(GRAPHICS_FRAMEPLANE_TEST_PEER_PATH));
+    process.setArguments(QStringList{token, mode} + extraArguments);
+#ifndef Q_OS_WIN
+    std::function<void()> setup;
+    if (childSetup && !childSetup(&setup, error)) return false;
+    if (setup) process.setChildProcessModifier(setup);
+#else
+    Q_UNUSED(childSetup);
+#endif
+    process.start();
+    if (!process.waitForStarted(10000)) {
+        if (error) *error = process.errorString();
+        return false;
+    }
+    return true;
+}
+
+/** Reads one complete stdout line of @p process within @p timeoutMs; false when none arrives or the process ended without one. */
+bool readLineWithin(QProcess& process, QByteArray* line, const int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    for (;;) {
+        if (process.canReadLine()) {
+            *line = process.readLine().trimmed();
+            return true;
+        }
+        const qint64 left = timeoutMs - timer.elapsed();
+        if (left <= 0) return false;
+        if (!process.waitForReadyRead(static_cast<int>(std::min<qint64>(left, 200))) && process.state() == QProcess::NotRunning
+            && !process.canReadLine()) {
+            return false;
+        }
+    }
+}
+
+/** Reads lines until one starts with @p prefix, keeping every line read (the match last). */
+bool readUntilLine(QProcess& process, const QByteArray& prefix, QList<QByteArray>* lines, const int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    for (;;) {
+        QByteArray line;
+        const qint64 left = timeoutMs - timer.elapsed();
+        if (left <= 0 || !readLineWithin(process, &line, static_cast<int>(left))) return false;
+        lines->push_back(line);
+        if (line.startsWith(prefix)) return true;
+    }
+}
+
+} // namespace
 
 class GraphicsFramePlaneProcessTests : public QObject
 {
@@ -17,6 +80,7 @@ private slots:
     void readerWriteFaults();
     void wrongNonceIsRefused();
     void foreignPidIsRefused();
+    void readerRefusesFrameWithMismatchedGenerationWord();
 private:
     void exerciseReaders(bool fault);
 };
@@ -263,6 +327,72 @@ void GraphicsFramePlaneProcessTests::foreignPidIsRefused()
     QCOMPARE(broker.totalGrantedCredits(), std::size_t{0});
     QVERIFY(process.waitForFinished(10000));
     QCOMPARE(process.exitCode(), 0);
+}
+
+void GraphicsFramePlaneProcessTests::readerRefusesFrameWithMismatchedGenerationWord()
+{
+    FramePlaneTest::HostRoleDriver driver;
+    QString error;
+    QVERIFY2(driver.open(&error), qPrintable(error));
+    QProcess reader;
+    auto cleanup = qScopeGuard([&] { if (reader.state() != QProcess::NotRunning) { reader.kill(); reader.waitForFinished(5000); } });
+    QVERIFY2(startPeerProcess(reader, driver.childToken(), QStringLiteral("reader-report"), {},
+                 [&](std::function<void()>* setup, QString* childError) { return driver.childProcessSetup(setup, childError); }, &error),
+        qPrintable(error));
+    QVERIFY2(driver.acceptReader(reader.processId(), 7U, 1U, &error), qPrintable(error));
+    QByteArray line;
+    QVERIFY2(readLineWithin(reader, &line, 10000), "reader did not report READY");
+    QCOMPARE(line, QByteArray("READY"));
+
+    // The driver is proven by a correct Frame: backing sealed at generation 1, lease generation 1, fill 0x5a (90).
+    constexpr GraphicsAllocationId kAllocation = 500U;
+    QVERIFY2(driver.installBacking(kAllocation, 0x5AU, 1U, &error), qPrintable(error));
+    QVERIFY2(driver.sendFrame(1U, 1U, 0x5AU, &error), qPrintable(error));
+    QVERIFY2(readLineWithin(reader, &line, 10000), "reader did not accept the correct Frame");
+    QCOMPARE(line, QByteArray("FRAME 90 90 1"));
+
+    // A Frame whose lease generation (2) disagrees with the backing's generation word (1): refused with its named error.
+    QVERIFY2(driver.sendFrame(2U, 2U, 0x5AU, &error), qPrintable(error));
+    QList<QByteArray> lines;
+    QVERIFY2(readUntilLine(reader, "ENDED ", &lines, 10000), "reader did not end its session after the mismatched Frame");
+    QCOMPARE(lines.back(), QByteArray("ENDED ProtocolError FrameDecodeFailed"));
+    // The consumer callback prints before ENDED does, so every line it could have produced is already in `lines`.
+    for (const QByteArray& seen : lines) QVERIFY2(!seen.startsWith("FRAME"), "the refused Frame reached the reader's consumer");
+
+    // Everything the reader sent before closing is ahead of the close: no Release names the refused lease.
+    int releases = 0;
+    bool closed = false;
+    QElapsedTimer timer;
+    timer.start();
+    while (!closed && timer.elapsed() < 10000) {
+        Ipc::IpcChannel::Message message;
+        QString receiveError;
+        switch (driver.channel().receive(&message, 1000, &receiveError)) {
+        case Ipc::IpcChannel::ReceiveStatus::Message: {
+            MessageType type{};
+            QVERIFY(peekMessageHeader(message.payload, &type) == MessageHeaderStatus::Ok);
+            if (type == MessageType::Release) {
+                ReleaseMessage release;
+                QVERIFY(decodeRelease(message.payload, &release));
+                QVERIFY2(release.leaseId != 2U, "the reader released the lease of the refused Frame");
+                ++releases;
+            }
+            break;
+        }
+        case Ipc::IpcChannel::ReceiveStatus::Timeout:
+            break;
+        case Ipc::IpcChannel::ReceiveStatus::Closed:
+        case Ipc::IpcChannel::ReceiveStatus::Error:
+            closed = true;
+            break;
+        }
+    }
+    QVERIFY2(closed, "the reader did not close its channel after the protocol error");
+    // The first Frame is still held by the reader's consumer when the session fails, so no Release is sent for it either.
+    QCOMPARE(releases, 0);
+    reader.closeWriteChannel();
+    QVERIFY2(reader.waitForFinished(10000), "reader did not exit after stdin closed");
+    QCOMPARE(reader.exitCode(), 0);
 }
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneProcessTests)
