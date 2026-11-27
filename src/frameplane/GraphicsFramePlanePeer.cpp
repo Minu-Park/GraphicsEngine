@@ -1,20 +1,21 @@
 #include "frameplane/GraphicsFramePlanePeer.h"
 
 #include "backend/GraphicsSharedAllocation.h"
+#include "frameplane/GraphicsFramePlaneOutbox.h"
 #include "frameplane/GraphicsFramePlaneStorage.h"
 #include "frameplane/GraphicsFrameWire.h"
 #include "ipc/IpcChannel.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
-#include <deque>
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -107,9 +108,34 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             [](const GraphicsBackingClass& a, const GraphicsBackingClass& b) {
                 return a.bytes != b.bytes ? a.bytes < b.bytes : a.alignment < b.alignment;
             });
-        lastRequestNs = std::make_unique<std::atomic<std::int64_t>[]>(std::max<std::size_t>(sortedClasses.size(), 1U));
+        const std::size_t slotCount = std::max<std::size_t>(sortedClasses.size(), 1U);
+        creditSlots = std::make_unique<CreditClassSlot[]>(slotCount);
         for (std::size_t i = 0; i < sortedClasses.size(); ++i) {
-            lastRequestNs[i].store(0, std::memory_order_relaxed);
+            creditSlots[i].bytes = sortedClasses[i].bytes;
+            creditSlots[i].alignment = sortedClasses[i].alignment;
+            creditSlots[i].link.bind(&outbox, &creditSlots[i], OutboundKind::PeerCreditRequest);
+        }
+        goodbyeLink.bind(&outbox, this, OutboundKind::PeerGoodbye);
+        outbox.setHooks(Outbox::Hooks{&Core::wakeThunk, this});
+
+        std::size_t initialNodes = 32U;
+        if (role == GraphicsPeerRole::Producer) {
+            std::size_t totalSlots = 0U;
+            for (const GraphicsBackingClass& cls : classes) {
+                totalSlots += cls.slotCount;
+            }
+            initialNodes = std::max<std::size_t>(totalSlots * 2U + 4U, 16U);
+        }
+        leaseRecords.reserve(initialNodes);
+        freeLeaseNodes.reserve(initialNodes);
+        LeaseRecordMap seed;
+        for (std::size_t i = 0; i < initialNodes; ++i) {
+            auto rec = std::make_unique<PeerLeaseRecord>();
+            rec->publishLink.bind(&outbox, rec.get(), OutboundKind::PeerPublish);
+            rec->releaseLink.bind(&outbox, rec.get(), OutboundKind::PeerRelease);
+            const GraphicsLeaseId fakeKey = i + 1U;
+            seed.emplace(fakeKey, std::move(rec));
+            freeLeaseNodes.push_back(seed.extract(fakeKey));
         }
     }
 
@@ -118,6 +144,32 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         std::shared_ptr<Ipc::SharedRegion> mapping;
         GraphicsSharedAllocation::SharedLayout layout;
     };
+
+    struct CreditClassSlot final
+    {
+        std::size_t bytes = 0;
+        std::size_t alignment = 0;
+        OutboundLink link;
+        bool pending = false;
+        std::int64_t lastRequestNs = 0;
+    };
+
+    struct PeerLeaseRecord final
+    {
+        GraphicsLeaseId leaseId = 0;
+        std::uint32_t generation = 0;
+        OutboundLink publishLink;
+        OutboundLink releaseLink;
+        QByteArray encodedPublish;
+        bool publishUsed = false;
+        bool releaseQueuedOrDone = false;
+    };
+    using LeaseRecordMap = std::unordered_map<GraphicsLeaseId, std::unique_ptr<PeerLeaseRecord>>;
+
+    static void wakeThunk(void* const ctx) noexcept
+    {
+        static_cast<Core*>(ctx)->channel->wakeDuplex();
+    }
 
     const GraphicsPeerRole role;
     const GraphicsPeerId peerId;
@@ -128,30 +180,27 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     std::unique_ptr<Ipc::IpcChannel> channel;
     std::unique_ptr<GraphicsSharedCreditWallet> wallet; // producer only
     std::vector<GraphicsBackingClass> sortedClasses;
-    std::unique_ptr<std::atomic<std::int64_t>[]> lastRequestNs;
+    std::unique_ptr<CreditClassSlot[]> creditSlots;
 
     std::thread ioThread;
     std::atomic<bool> closed{false};
     std::atomic<bool> localClose{false};
 
-    enum class OutboundCounter : std::uint8_t { None, CreditRequest, Frame, Release, Goodbye };
-    struct PendingOutbound
-    {
-        QByteArray payload;
-        OutboundCounter counter = OutboundCounter::None;
-    };
-
-    std::mutex outboxMutex;
-    std::deque<PendingOutbound> outboundQueue;
-    bool publishAdmissionClosed = false;
-    bool releaseAdmissionClosed = false;
+    // Lock order: leaseIndexMutex -> outbox.mutex(). Never hold installMutex inside outbox.mutex().
+    Outbox outbox;
+    OutboundLink goodbyeLink;
     bool goodbyeQueued = false;
     bool localCloseRequested = false;
+
+    std::mutex leaseIndexMutex;
+    LeaseRecordMap leaseRecords;
+    std::vector<LeaseRecordMap::node_type> freeLeaseNodes;
 
     mutable std::mutex installMutex; // installs: the I/O thread maps and retires, publish() reads
     std::unordered_map<GraphicsAllocationId, Installed> installs;
 
     // I/O thread only.
+    std::array<char, kMaxControlWireBytes> controlTxBuffer{};
     bool endSet = false;
     bool goodbyeWritten = false;
     std::chrono::steady_clock::time_point goodbyeDeadline{};
@@ -175,6 +224,61 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             });
     }
 
+    PeerLeaseRecord* prepareAndInsertLeaseRecord(const GraphicsLeaseId leaseId, const std::uint32_t generation)
+    {
+        LeaseRecordMap::node_type node;
+        {
+            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+            if (!freeLeaseNodes.empty()) {
+                node = std::move(freeLeaseNodes.back());
+                freeLeaseNodes.pop_back();
+            }
+        }
+        if (node.empty()) {
+            auto rec = std::make_unique<PeerLeaseRecord>();
+            rec->publishLink.bind(&outbox, rec.get(), OutboundKind::PeerPublish);
+            rec->releaseLink.bind(&outbox, rec.get(), OutboundKind::PeerRelease);
+            LeaseRecordMap tmp;
+            tmp.emplace(leaseId, std::move(rec));
+            node = tmp.extract(leaseId);
+        } else {
+            PeerLeaseRecord* const rec = node.mapped().get();
+            rec->encodedPublish = QByteArray();
+            node.key() = leaseId;
+        }
+        PeerLeaseRecord* const raw = node.mapped().get();
+        raw->leaseId = leaseId;
+        raw->generation = generation;
+        raw->publishUsed = false;
+        raw->releaseQueuedOrDone = false;
+
+        std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+        const std::size_t nextSize = leaseRecords.size() + 1U;
+        if (static_cast<float>(nextSize) > static_cast<float>(leaseRecords.bucket_count()) * leaseRecords.max_load_factor()) {
+            leaseRecords.reserve(std::max<std::size_t>(nextSize * 2U, 32U));
+        }
+        const auto result = leaseRecords.insert(std::move(node));
+        return result.inserted ? result.position->second.get() : nullptr;
+    }
+
+    void recycleLeaseRecordLocked(const GraphicsLeaseId leaseId) noexcept
+    {
+        const auto it = leaseRecords.find(leaseId);
+        if (it == leaseRecords.end()) return;
+        PeerLeaseRecord* const rec = it->second.get();
+        if (!rec->publishLink.isIdle() || !rec->releaseLink.isIdle() || !rec->encodedPublish.isEmpty()) {
+            return;
+        }
+        LeaseRecordMap::node_type node = leaseRecords.extract(it);
+        rec->leaseId = 0;
+        rec->generation = 0;
+        rec->publishUsed = false;
+        rec->releaseQueuedOrDone = false;
+        if (freeLeaseNodes.size() < freeLeaseNodes.capacity()) {
+            freeLeaseNodes.push_back(std::move(node));
+        }
+    }
+
     void start()
     {
         ioThread = std::thread([this] { run(); });
@@ -193,68 +297,76 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
 
     // -- Sends (any thread) -----------------------------------------------------------------
 
-    void requestCredit(const std::size_t bytes, const std::size_t alignment)
+    void requestCredit(const std::size_t bytes, const std::size_t alignment) noexcept
     {
         if (closed.load(std::memory_order_acquire)) return;
         std::size_t index = sortedClasses.size();
         for (std::size_t i = 0; i < sortedClasses.size(); ++i) {
-            if (sortedClasses[i].bytes >= bytes && sortedClasses[i].alignment >= alignment) {
+            if (creditSlots[i].bytes >= bytes && creditSlots[i].alignment >= alignment) {
                 index = i;
                 break;
             }
         }
         if (index >= sortedClasses.size()) return;
-        const std::int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
-        std::int64_t last = lastRequestNs[index].load(std::memory_order_relaxed);
-        if (now - last < kMinCreditRequestIntervalNs
-            || !lastRequestNs[index].compare_exchange_strong(last, now, std::memory_order_relaxed)) {
-            return;
-        }
-        QByteArray payload = encodeCreditRequest(CreditRequestMessage{bytes, alignment});
+        CreditClassSlot& slot = creditSlots[index];
+        bool shouldWake = false;
         {
-            std::lock_guard<std::mutex> lock(outboxMutex);
-            if (publishAdmissionClosed || releaseAdmissionClosed || closed.load(std::memory_order_acquire)) return;
-            outboundQueue.push_back(PendingOutbound{std::move(payload), OutboundCounter::CreditRequest});
+            std::lock_guard<std::mutex> lock(outbox.mutex());
+            if (slot.pending || outbox.isClosedLocked()) return;
+            const std::int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (now - slot.lastRequestNs < kMinCreditRequestIntervalNs) {
+                return;
+            }
+            OutboundBatch batch;
+            batch.push(slot.link);
+            if (outbox.commitLocked(batch, &shouldWake) == Outbox::CommitStatus::Committed) {
+                slot.pending = true;
+                slot.lastRequestNs = now;
+            }
         }
-        channel->wakeDuplex();
+        outbox.wakeOutsideLock(shouldWake);
     }
 
-    /** Called when the last local holder of a backing's lease drops; sends nothing once Release admission closes. */
-    void sendRelease(const GraphicsLeaseId leaseId, const std::uint32_t generation)
+    /** Called when the last local holder of a backing's lease drops; links Release into the intrusive outbox. */
+    void enqueueRelease(const GraphicsLeaseId leaseId, const std::uint32_t generation) noexcept
     {
         if (closed.load(std::memory_order_acquire)) return;
-        QByteArray payload = encodeRelease(ReleaseMessage{leaseId, generation});
+        bool shouldWake = false;
         {
-            std::lock_guard<std::mutex> lock(outboxMutex);
-            if (releaseAdmissionClosed || closed.load(std::memory_order_acquire)) return;
-            outboundQueue.push_back(PendingOutbound{std::move(payload), OutboundCounter::Release});
+            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+            const auto it = leaseRecords.find(leaseId);
+            if (it == leaseRecords.end()) return;
+            PeerLeaseRecord* const rec = it->second.get();
+            std::lock_guard<std::mutex> outLock(outbox.mutex());
+            if (rec->generation != generation || rec->releaseQueuedOrDone || outbox.isClosedLocked()) {
+                return;
+            }
+            OutboundBatch batch;
+            batch.push(rec->releaseLink);
+            if (outbox.commitLocked(batch, &shouldWake) == Outbox::CommitStatus::Committed) {
+                rec->releaseQueuedOrDone = true;
+            }
         }
-        channel->wakeDuplex();
+        outbox.wakeOutsideLock(shouldWake);
     }
 
     static void releaseThunk(
         const std::weak_ptr<void>& owner, const std::uint64_t leaseId, const std::uint32_t generation) noexcept
     {
-        try
+        if (const auto locked = owner.lock())
         {
-            if (const auto core = std::static_pointer_cast<Core>(owner.lock()))
-            {
-                core->sendRelease(leaseId, generation);
-            }
-        }
-        catch (...)
-        {
+            std::static_pointer_cast<Core>(locked)->enqueueRelease(leaseId, generation);
         }
     }
 
     [[nodiscard]] GraphicsSharedAllocation::FinalReleaseAction releaseHook(
-        const GraphicsLeaseId leaseId, const std::uint32_t generation)
+        const PeerLeaseRecord& record) noexcept
     {
         return GraphicsSharedAllocation::FinalReleaseAction{
             weak_from_this(),
-            leaseId,
-            generation,
+            record.leaseId,
+            record.generation,
             &Core::releaseThunk
         };
     }
@@ -290,49 +402,72 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         message.leases = leases;
         message.frameBody = QByteArray(reinterpret_cast<const char*>(body.data()), static_cast<qsizetype>(body.size()));
         QByteArray encoded = encodePublish(message);
+        if (encoded.isEmpty()) return GraphicsPublishResult::EncodeFailed;
+
+        bool shouldWake = false;
+        Outbox::CommitStatus commitStatus = Outbox::CommitStatus::Closed;
         {
-            std::lock_guard<std::mutex> lock(outboxMutex);
-            if (publishAdmissionClosed || releaseAdmissionClosed || closed.load(std::memory_order_acquire)) {
-                return GraphicsPublishResult::Closed;
+            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+            const auto it = leaseRecords.find(leases.front().leaseId);
+            if (it != leaseRecords.end()) {
+                PeerLeaseRecord* const rec = it->second.get();
+                std::lock_guard<std::mutex> outLock(outbox.mutex());
+                if (rec->generation == leases.front().generation && !rec->publishUsed && rec->publishLink.isIdle()) {
+                    rec->encodedPublish = std::move(encoded);
+                    OutboundBatch batch;
+                    batch.push(rec->publishLink);
+                    commitStatus = outbox.commitLocked(batch, &shouldWake);
+                    if (commitStatus == Outbox::CommitStatus::Committed) {
+                        rec->publishUsed = true;
+                    } else {
+                        encoded = std::move(rec->encodedPublish);
+                    }
+                }
             }
-            outboundQueue.push_back(PendingOutbound{std::move(encoded), OutboundCounter::Frame});
         }
-        channel->wakeDuplex();
+        encoded = QByteArray();
+        outbox.wakeOutsideLock(shouldWake);
+        if (commitStatus == Outbox::CommitStatus::StateViolation) {
+            return GraphicsPublishResult::SendFailed;
+        }
+        if (commitStatus != Outbox::CommitStatus::Committed) {
+            return GraphicsPublishResult::Closed;
+        }
         return GraphicsPublishResult::Sent;
     }
 
     void goodbye() noexcept
     {
         {
-            std::lock_guard<std::mutex> lock(outboxMutex);
+            std::lock_guard<std::mutex> lock(outbox.mutex());
             if (goodbyeQueued || localCloseRequested || closed.load(std::memory_order_acquire)) return;
             goodbyeQueued = true;
-            publishAdmissionClosed = true;
+            outbox.closePublishAndRequestAdmissionLocked();
         }
         // Dropping the unused credits emits their final-release hooks ahead of Goodbye before closing Release admission.
         if (wallet) wallet->shutdown();
-        bool enqueued = false;
+        bool enqueueGoodbye = false;
         {
-            std::lock_guard<std::mutex> lock(outboxMutex);
-            if (!localCloseRequested && !releaseAdmissionClosed && !closed.load(std::memory_order_acquire)) {
-                outboundQueue.push_back(PendingOutbound{encodeGoodbye(), OutboundCounter::Goodbye});
-                enqueued = true;
+            std::lock_guard<std::mutex> lock(outbox.mutex());
+            enqueueGoodbye = !localCloseRequested && !closed.load(std::memory_order_acquire);
+            if (!enqueueGoodbye) {
+                outbox.closeAllAdmissionLocked();
             }
-            releaseAdmissionClosed = true;
         }
-        if (enqueued) channel->wakeDuplex();
+        if (enqueueGoodbye) {
+            (void)outbox.commitGoodbyeAndCloseReleaseAdmission(goodbyeLink);
+        }
     }
 
     void close() noexcept
     {
         {
-            std::lock_guard<std::mutex> lock(outboxMutex);
+            std::lock_guard<std::mutex> lock(outbox.mutex());
             if (!closed.load(std::memory_order_acquire)) {
                 localCloseRequested = true;
-                publishAdmissionClosed = true;
-                releaseAdmissionClosed = true;
                 localClose.store(true, std::memory_order_release);
             }
+            outbox.closeAllAdmissionLocked();
         }
         channel->close();
     }
@@ -365,38 +500,132 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         return GraphicsSessionEndReason::PeerClosed;
     }
 
-    void completeOutbound(const OutboundCounter counter) noexcept
+    void armStartedLink(OutboundLink& link, Ipc::IpcChannel::TxCursor& tx) noexcept
     {
-        switch (counter) {
-        case OutboundCounter::None:
+        tx.reset();
+        switch (link.kind) {
+        case OutboundKind::PeerCreditRequest: {
+            const auto* const slot = static_cast<const CreditClassSlot*>(link.record);
+            const std::size_t wireBytes = encodeCreditRequestInline(
+                controlTxBuffer.data(), slot->bytes, slot->alignment);
+            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.sliceCount = 1U;
             break;
-        case OutboundCounter::CreditRequest:
-            statCreditRequests.fetch_add(1U, std::memory_order_relaxed);
+        }
+        case OutboundKind::PeerPublish: {
+            const auto* const rec = static_cast<const PeerLeaseRecord*>(link.record);
+            tx.slices[0] = Ipc::IpcChannel::TxSlice{
+                rec->encodedPublish.constData(),
+                static_cast<std::size_t>(rec->encodedPublish.size())};
+            tx.sliceCount = 1U;
             break;
-        case OutboundCounter::Frame:
-            statFrames.fetch_add(1U, std::memory_order_relaxed);
+        }
+        case OutboundKind::PeerRelease: {
+            const auto* const rec = static_cast<const PeerLeaseRecord*>(link.record);
+            const std::size_t wireBytes = encodeReleaseInline(
+                controlTxBuffer.data(), rec->leaseId, rec->generation);
+            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.sliceCount = 1U;
             break;
-        case OutboundCounter::Release:
-            statReleases.fetch_add(1U, std::memory_order_relaxed);
+        }
+        case OutboundKind::PeerGoodbye: {
+            const std::size_t wireBytes = encodeGoodbyeInline(controlTxBuffer.data());
+            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.sliceCount = 1U;
             break;
-        case OutboundCounter::Goodbye:
-            goodbyeWritten = true;
-            goodbyeDeadline = std::chrono::steady_clock::now()
-                + std::chrono::milliseconds(kGracefulGoodbyeTimeoutMs);
+        }
+        default:
             break;
         }
     }
 
-    void closeOutboxAndDiscard() noexcept
+    void completeStartedLink(OutboundLink& link) noexcept
     {
-        std::deque<PendingOutbound> dropped;
-        {
-            std::lock_guard<std::mutex> lock(outboxMutex);
-            publishAdmissionClosed = true;
-            releaseAdmissionClosed = true;
-            dropped.swap(outboundQueue);
+        switch (link.kind) {
+        case OutboundKind::PeerCreditRequest: {
+            auto* const slot = static_cast<CreditClassSlot*>(link.record);
+            {
+                std::lock_guard<std::mutex> outLock(outbox.mutex());
+                outbox.completeLocked(link);
+                slot->pending = false;
+            }
+            statCreditRequests.fetch_add(1U, std::memory_order_relaxed);
+            break;
         }
-        dropped.clear();
+        case OutboundKind::PeerPublish: {
+            auto* const rec = static_cast<PeerLeaseRecord*>(link.record);
+            const GraphicsLeaseId lid = rec->leaseId;
+            QByteArray droppedPublish;
+            {
+                std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+                {
+                    std::lock_guard<std::mutex> outLock(outbox.mutex());
+                    outbox.completeLocked(link);
+                    droppedPublish = std::move(rec->encodedPublish);
+                }
+                if (rec->releaseQueuedOrDone) {
+                    recycleLeaseRecordLocked(lid);
+                }
+            }
+            droppedPublish = QByteArray();
+            statFrames.fetch_add(1U, std::memory_order_relaxed);
+            break;
+        }
+        case OutboundKind::PeerRelease: {
+            auto* const rec = static_cast<PeerLeaseRecord*>(link.record);
+            const GraphicsLeaseId lid = rec->leaseId;
+            {
+                std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+                {
+                    std::lock_guard<std::mutex> outLock(outbox.mutex());
+                    outbox.completeLocked(link);
+                }
+                if (rec->releaseQueuedOrDone) {
+                    recycleLeaseRecordLocked(lid);
+                }
+            }
+            statReleases.fetch_add(1U, std::memory_order_relaxed);
+            break;
+        }
+        case OutboundKind::PeerGoodbye:
+            outbox.complete(link);
+            goodbyeWritten = true;
+            goodbyeDeadline = std::chrono::steady_clock::now()
+                + std::chrono::milliseconds(kGracefulGoodbyeTimeoutMs);
+            break;
+        default:
+            outbox.complete(link);
+            break;
+        }
+    }
+
+    void reapOutboxAndRecords(Ipc::IpcChannel::TxCursor* const activeTx) noexcept
+    {
+        closed.store(true, std::memory_order_release);
+        outbox.closeAllAdmission();
+        channel->close();
+        if (activeTx != nullptr) {
+            activeTx->reset();
+        }
+        LeaseRecordMap droppedLeases;
+        std::vector<LeaseRecordMap::node_type> droppedFreeNodes;
+        {
+            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+            std::lock_guard<std::mutex> outLock(outbox.mutex());
+            OutboundLink* detached = outbox.unlinkAllLocked();
+            while (detached != nullptr) {
+                OutboundLink* const nxt = detached->batchNext;
+                detached->batchNext = nullptr;
+                detached = nxt;
+            }
+            for (std::size_t i = 0; i < sortedClasses.size(); ++i) {
+                creditSlots[i].pending = false;
+            }
+            droppedLeases.swap(leaseRecords);
+            droppedFreeNodes.swap(freeLeaseNodes);
+        }
+        droppedLeases.clear();
+        droppedFreeNodes.clear();
     }
 
     void run()
@@ -407,35 +636,30 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
                 ? closedReason()
                 : GraphicsSessionEndReason::ChannelError;
             (void)fail(reason, GraphicsProtocolError::None, duplexError);
-            closeOutboxAndDiscard();
+            reapOutboxAndRecords(nullptr);
             finish();
             return;
         }
 
         Ipc::IpcChannel::TxCursor activeTx;
-        std::optional<PendingOutbound> inFlight;
-        bool running = true;
+        OutboundLink* startedLink = nullptr;
+        bool running = !outbox.hasStateViolation();
 
         while (running) {
-            if (!inFlight) {
-                {
-                    std::lock_guard<std::mutex> lock(outboxMutex);
-                    if (!outboundQueue.empty()) {
-                        inFlight = std::move(outboundQueue.front());
-                        outboundQueue.pop_front();
-                    }
-                }
-                if (inFlight) {
-                    activeTx.reset();
-                    activeTx.slices[0] = Ipc::IpcChannel::TxSlice{
-                        inFlight->payload.constData(),
-                        static_cast<std::size_t>(inFlight->payload.size())};
-                    activeTx.sliceCount = 1U;
+            if (outbox.hasStateViolation()) {
+                running = protocolFail(GraphicsProtocolError::OutboundStateViolation,
+                    QStringLiteral("Outbound link state violation."));
+                break;
+            }
+            if (startedLink == nullptr) {
+                startedLink = outbox.startNext();
+                if (startedLink != nullptr) {
+                    armStartedLink(*startedLink, activeTx);
                 }
             }
 
             Ipc::IpcChannel::DuplexDeadline deadline{kReceiveSliceMs};
-            if (goodbyeWritten && !inFlight) {
+            if (goodbyeWritten && startedLink == nullptr) {
                 const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                     goodbyeDeadline - std::chrono::steady_clock::now()).count();
                 if (remainingMs <= 0) {
@@ -448,13 +672,13 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             Ipc::IpcChannel::RxFrameView rx{};
             Ipc::IpcChannel::IpcFailure failure{};
             const auto events = channel->pumpDuplex(
-                inFlight.has_value() ? &activeTx : nullptr, &rx, deadline, &failure);
+                startedLink != nullptr ? &activeTx : nullptr, &rx, deadline, &failure);
 
             if (events.testFlag(Ipc::IpcChannel::DuplexEvent::WriteComplete)) {
-                if (inFlight) {
-                    completeOutbound(inFlight->counter);
-                    inFlight.reset();
+                if (startedLink != nullptr) {
                     activeTx.reset();
+                    completeStartedLink(*startedLink);
+                    startedLink = nullptr;
                 }
             }
             if (events.testFlag(Ipc::IpcChannel::DuplexEvent::ReadComplete)) {
@@ -466,11 +690,13 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             if (running && events.testFlag(Ipc::IpcChannel::DuplexEvent::Error)) {
                 running = fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, failureText(failure));
             }
+            if (running && outbox.hasStateViolation()) {
+                running = protocolFail(GraphicsProtocolError::OutboundStateViolation,
+                    QStringLiteral("Outbound link state violation."));
+            }
         }
 
-        inFlight.reset();
-        activeTx.reset();
-        closeOutboxAndDiscard();
+        reapOutboxAndRecords(&activeTx);
         finish();
     }
 
@@ -588,10 +814,18 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         if (!sameLayout(installed.layout, grant.mappedBytes, grant.payloadOffset, grant.classBytes, grant.alignment)) {
             return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("Grant does not match its installed backing."));
         }
+        PeerLeaseRecord* const leaseRec = prepareAndInsertLeaseRecord(grant.leaseId, grant.generation);
+        if (leaseRec == nullptr) {
+            return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("Duplicate grant lease id."));
+        }
         // A new allocation object over the existing mapping: no map, unmap or protection call per grant.
         auto bound = GraphicsSharedAllocation::bindWritable(
-            installed.mapping, installed.layout, grant.generation, domainId, releaseHook(grant.leaseId, grant.generation));
+            installed.mapping, installed.layout, grant.generation, domainId, releaseHook(*leaseRec));
         if (!bound) {
+            {
+                std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+                recycleLeaseRecordLocked(grant.leaseId);
+            }
             return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("The grant could not be bound."));
         }
         GraphicsWriterGrant writerGrant;
@@ -604,10 +838,18 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         writerGrant.alignment = installed.layout.alignment;
         writerGrant.mappedBytes = installed.layout.mappedBytes;
         writerGrant.payloadOffset = installed.layout.payloadOffset;
+        GraphicsAllocationRef rollbackGuard = bound.value();
         if (!wallet->depositCredit(writerGrant, std::move(bound).value())) {
-            return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("The wallet refused the credit."));
+            const bool failOk = protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("The wallet refused the credit."));
+            {
+                std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+                recycleLeaseRecordLocked(grant.leaseId);
+            }
+            rollbackGuard = {};
+            return failOk;
         }
         statGrants.fetch_add(1U, std::memory_order_relaxed);
+        rollbackGuard = {};
         return true;
     }
 
@@ -617,27 +859,40 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         if (!decodeFrame(payload, &frame)) {
             return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Frame."));
         }
-        std::vector<GraphicsAllocationRef> views;
-        views.reserve(frame.readerLeases.size());
-        for (const FrameLeaseEntry& entry : frame.readerLeases) {
-            Installed installed;
-            {
-                std::lock_guard<std::mutex> lock(installMutex);
+        std::vector<Installed> backingRefs;
+        backingRefs.reserve(frame.readerLeases.size());
+        {
+            std::lock_guard<std::mutex> lock(installMutex);
+            for (const FrameLeaseEntry& entry : frame.readerLeases) {
                 const auto it = installs.find(entry.allocationId);
                 if (it == installs.end()) {
                     return protocolFail(GraphicsProtocolError::UnknownBacking,
                         QStringLiteral("Frame names backing %1, which is not installed.").arg(entry.allocationId));
                 }
-                installed = it->second;
+                if (!sameLayout(it->second.layout, entry.mappedBytes, entry.payloadOffset, entry.payloadCapacity, entry.alignment)) {
+                    return protocolFail(GraphicsProtocolError::InstallRejected, QStringLiteral("Frame does not match its installed backing."));
+                }
+                backingRefs.push_back(it->second);
             }
-            if (!sameLayout(installed.layout, entry.mappedBytes, entry.payloadOffset, entry.payloadCapacity, entry.alignment)) {
-                return protocolFail(GraphicsProtocolError::InstallRejected, QStringLiteral("Frame does not match its installed backing."));
+        }
+
+        std::vector<GraphicsAllocationRef> views;
+        views.reserve(frame.readerLeases.size());
+        for (std::size_t i = 0; i < frame.readerLeases.size(); ++i) {
+            const FrameLeaseEntry& entry = frame.readerLeases[i];
+            PeerLeaseRecord* const leaseRec = prepareAndInsertLeaseRecord(entry.leaseId, entry.generation);
+            if (leaseRec == nullptr) {
+                const bool failOk = protocolFail(GraphicsProtocolError::DuplicateLease, QStringLiteral("Duplicate reader lease id."));
+                views.clear();
+                return failOk;
             }
             // A read-only view over the existing mapping; its final release sends this lease's Release.
             auto view = GraphicsSharedAllocation::bindReadOnly(
-                installed.mapping, installed.layout, entry.generation, releaseHook(entry.leaseId, entry.generation));
+                backingRefs[i].mapping, backingRefs[i].layout, entry.generation, releaseHook(*leaseRec));
             if (!view) {
-                return protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("A backing is not sealed at the frame's generation."));
+                const bool failOk = protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("A backing is not sealed at the frame's generation."));
+                views.clear();
+                return failOk;
             }
             views.push_back(std::move(view).value());
         }

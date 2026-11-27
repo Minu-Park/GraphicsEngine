@@ -1,9 +1,10 @@
 #include "frameplane/GraphicsFramePlaneHost.h"
 
+#include "frameplane/GraphicsFramePlaneOutbox.h"
 #include "frameplane/GraphicsFramePlaneStorage.h"
 #include "frameplane/GraphicsFrameWire.h"
 
-#include <deque>
+#include <array>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -163,9 +164,16 @@ struct GraphicsFramePlaneHostSession::Impl
         , channel(std::move(channelIn))
         , process(std::move(processIn))
     {
+        outbox.setHooks(Outbox::Hooks{&Impl::wakeThunk, this});
     }
 
     enum class GrantResult : std::uint8_t { Granted, Capacity, Failed };
+    enum class InstallPhase : std::uint8_t { ColdPrepared = 0, Installed = 1, RetireQueued = 2, Retired = 3 };
+
+    static void wakeThunk(void* const ctx) noexcept
+    {
+        static_cast<Impl*>(ctx)->channel->wakeDuplex();
+    }
 
     std::shared_ptr<HostShared> shared;
     const GraphicsPeerId peerId;
@@ -188,37 +196,58 @@ struct GraphicsFramePlaneHostSession::Impl
     GraphicsProtocolError protocolError = GraphicsProtocolError::None;
     QString endDetail;
 
-    struct GrantRecord
+    struct InstalledBacking final
     {
         GraphicsAllocationId allocationId = 0;
-        std::uint32_t generation = 0;
-        bool published = false;
-    };
-    std::unordered_map<GraphicsLeaseId, GrantRecord> grants; // producer; I/O thread only
-
-    struct ReaderLease
-    {
-        GraphicsAllocationId allocationId = 0;
-        std::uint32_t generation = 0;
-    };
-    std::mutex readerMutex; // readerLeases: producer I/O threads add, this session's I/O thread removes
-    std::unordered_map<GraphicsLeaseId, ReaderLease> readerLeases;
-
-    enum class OutboundCounter : std::uint8_t { None, Install, Grant, Frame, Retire };
-    struct PendingOutbound
-    {
-        QByteArray payload;
+        InstallPhase phase = InstallPhase::ColdPrepared;
+        std::size_t activeDependents = 0;
         std::optional<Ipc::RegionDescriptor> descriptor;
         bool readOnlyDescriptor = false;
-        OutboundCounter counter = OutboundCounter::None;
+        std::uint64_t mappedBytes = 0;
+        std::uint64_t payloadOffset = 0;
+        std::uint64_t payloadCapacity = 0;
+        std::uint64_t alignment = 0;
+        OutboundLink installLink;
+        OutboundLink retireLink;
     };
 
-    std::mutex outboxMutex;
-    std::deque<PendingOutbound> outboundQueue;
-    bool outboundClosed = false;
+    struct GrantRecord final
+    {
+        GraphicsAllocationId allocationId = 0;
+        GraphicsLeaseId leaseId = 0;
+        std::uint32_t generation = 0;
+        std::uint64_t classBytes = 0;
+        std::uint64_t alignment = 0;
+        std::uint64_t mappedBytes = 0;
+        std::uint64_t payloadOffset = 0;
+        bool published = false;
+        OutboundLink grantLink;
+    };
+
+    struct ReaderLease final
+    {
+        GraphicsAllocationId allocationId = 0;
+        GraphicsLeaseId leaseId = 0;
+        std::uint32_t generation = 0;
+        QByteArray encodedFrame;
+        OutboundLink frameLink;
+    };
+
+    // Lock order: transactionMutex -> installedMutex -> readerMutex -> outbox.mutex(). Never call broker inside locks.
+    std::mutex transactionMutex;
+    std::mutex installedMutex;
+    std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> installed;
+    std::unordered_map<GraphicsLeaseId, std::unique_ptr<GrantRecord>> grants; // producer; I/O thread writes, teardown drains
+    std::mutex readerMutex; // readerLeases: producer I/O threads add, this session's I/O thread removes
+    std::unordered_map<GraphicsLeaseId, std::unique_ptr<ReaderLease>> readerLeases;
+
+    Outbox outbox;
+    std::size_t activeRetireQueued = 0;
+    std::array<char, kMaxControlWireBytes> controlTxBuffer{};
 
     std::atomic<std::uint64_t> statInstalls{0};
     std::atomic<std::uint64_t> statRetires{0};
+    std::atomic<std::size_t> statRetireHighWater{0};
     std::atomic<std::uint64_t> statGrants{0};
     std::atomic<std::uint64_t> statCreditRequests{0};
     std::atomic<std::uint64_t> statFrames{0};
@@ -303,49 +332,136 @@ struct GraphicsFramePlaneHostSession::Impl
         }
     }
 
-    void completeOutbound(const OutboundCounter counter) noexcept
+    void armStartedLink(OutboundLink& link, Ipc::IpcChannel::TxCursor& tx)
     {
-        switch (counter) {
-        case OutboundCounter::None:
+        tx.reset();
+        switch (link.kind) {
+        case OutboundKind::HostInstall: {
+            auto* const backing = static_cast<InstalledBacking*>(link.record);
+            Ipc::RegionDescriptor desc;
+            bool readOnly = false;
+            std::uint64_t allocId = 0;
+            std::uint64_t mapped = 0;
+            std::uint64_t offset = 0;
+            std::uint64_t capacity = 0;
+            std::uint64_t align = 0;
+            {
+                std::lock_guard<std::mutex> lock(installedMutex);
+                allocId = backing->allocationId;
+                mapped = backing->mappedBytes;
+                offset = backing->payloadOffset;
+                capacity = backing->payloadCapacity;
+                align = backing->alignment;
+                readOnly = backing->readOnlyDescriptor;
+                if (backing->descriptor.has_value()) {
+                    desc = std::move(*backing->descriptor);
+                    backing->descriptor.reset();
+                }
+            }
+            const std::size_t wireBytes = encodeInstallInline(
+                controlTxBuffer.data(), allocId, mapped, offset, capacity, align);
+            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.sliceCount = 1U;
+            if (desc.valid()) {
+                tx.descriptor = std::move(desc);
+                tx.readOnlyDescriptor = readOnly;
+            }
             break;
-        case OutboundCounter::Install:
+        }
+        case OutboundKind::HostGrant: {
+            auto* const rec = static_cast<GrantRecord*>(link.record);
+            const std::size_t wireBytes = encodeGrantInline(
+                controlTxBuffer.data(), rec->allocationId, rec->leaseId, rec->generation,
+                rec->classBytes, rec->alignment, rec->mappedBytes, rec->payloadOffset);
+            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.sliceCount = 1U;
+            break;
+        }
+        case OutboundKind::HostFrame: {
+            auto* const lease = static_cast<ReaderLease*>(link.record);
+            tx.slices[0] = Ipc::IpcChannel::TxSlice{
+                lease->encodedFrame.constData(),
+                static_cast<std::size_t>(lease->encodedFrame.size())};
+            tx.sliceCount = 1U;
+            break;
+        }
+        case OutboundKind::HostRetire: {
+            auto* const backing = static_cast<InstalledBacking*>(link.record);
+            const std::size_t wireBytes = encodeRetireInline(controlTxBuffer.data(), backing->allocationId);
+            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.sliceCount = 1U;
+            break;
+        }
+        default:
+            break;
+        }
+    }
+
+    void completeStartedLink(OutboundLink& link) noexcept
+    {
+        switch (link.kind) {
+        case OutboundKind::HostInstall: {
+            auto* const backing = static_cast<InstalledBacking*>(link.record);
+            std::optional<Ipc::RegionDescriptor> droppedDesc;
+            {
+                std::lock_guard<std::mutex> instLock(installedMutex);
+                std::lock_guard<std::mutex> outLock(outbox.mutex());
+                outbox.completeLocked(link);
+                if (backing->phase == InstallPhase::ColdPrepared) {
+                    backing->phase = InstallPhase::Installed;
+                }
+                droppedDesc = std::move(backing->descriptor);
+            }
+            droppedDesc.reset();
             statInstalls.fetch_add(1U, std::memory_order_relaxed);
             break;
-        case OutboundCounter::Grant:
+        }
+        case OutboundKind::HostGrant:
+            outbox.complete(link);
             statGrants.fetch_add(1U, std::memory_order_relaxed);
             break;
-        case OutboundCounter::Frame:
+        case OutboundKind::HostFrame: {
+            auto* const lease = static_cast<ReaderLease*>(link.record);
+            QByteArray droppedFrame;
+            {
+                std::lock_guard<std::mutex> outLock(outbox.mutex());
+                outbox.completeLocked(link);
+                droppedFrame = std::move(lease->encodedFrame);
+            }
+            droppedFrame = QByteArray();
             statFrames.fetch_add(1U, std::memory_order_relaxed);
             break;
-        case OutboundCounter::Retire:
+        }
+        case OutboundKind::HostRetire: {
+            auto* const backing = static_cast<InstalledBacking*>(link.record);
+            const GraphicsAllocationId allocId = backing->allocationId;
+            std::unique_ptr<InstalledBacking> droppedBacking;
+            {
+                std::lock_guard<std::mutex> instLock(installedMutex);
+                {
+                    std::lock_guard<std::mutex> outLock(outbox.mutex());
+                    outbox.completeLocked(link);
+                    if (backing->phase == InstallPhase::RetireQueued && activeRetireQueued > 0U) {
+                        --activeRetireQueued;
+                    }
+                    backing->phase = InstallPhase::Retired;
+                }
+                if (backing->activeDependents == 0U && backing->installLink.isIdle() && backing->retireLink.isIdle()) {
+                    const auto it = installed.find(allocId);
+                    if (it != installed.end() && it->second.get() == backing) {
+                        droppedBacking = std::move(it->second);
+                        installed.erase(it);
+                    }
+                }
+            }
+            droppedBacking.reset();
             statRetires.fetch_add(1U, std::memory_order_relaxed);
             break;
         }
-    }
-
-    bool enqueueOutbound(PendingOutbound item)
-    {
-        {
-            std::lock_guard<std::mutex> lock(outboxMutex);
-            if (outboundClosed || ended.load(std::memory_order_acquire)) return false;
-            outboundQueue.push_back(std::move(item));
+        default:
+            outbox.complete(link);
+            break;
         }
-        channel->wakeDuplex();
-        return true;
-    }
-
-    bool enqueueOutboundBatch(std::vector<PendingOutbound>& items)
-    {
-        if (items.empty()) return true;
-        {
-            std::lock_guard<std::mutex> lock(outboxMutex);
-            if (outboundClosed || ended.load(std::memory_order_acquire)) return false;
-            for (PendingOutbound& item : items) {
-                outboundQueue.push_back(std::move(item));
-            }
-        }
-        channel->wakeDuplex();
-        return true;
     }
 
     // -- I/O loop -------------------------------------------------------------
@@ -358,47 +474,38 @@ struct GraphicsFramePlaneHostSession::Impl
                 ? closedReason()
                 : GraphicsSessionEndReason::ChannelError;
             (void)fail(reason, GraphicsProtocolError::None, duplexError);
-            closeOutboxAndDiscard();
+            reapOutboxAndRecords(nullptr);
             finish();
             return;
         }
 
         Ipc::IpcChannel::TxCursor activeTx;
-        std::optional<PendingOutbound> inFlight;
-        bool running = (role != GraphicsPeerRole::Producer) || preGrant();
+        OutboundLink* startedLink = nullptr;
+        bool running = !outbox.hasStateViolation() && ((role != GraphicsPeerRole::Producer) || preGrant());
 
         while (running) {
-            if (!inFlight) {
-                {
-                    std::lock_guard<std::mutex> lock(outboxMutex);
-                    if (!outboundQueue.empty()) {
-                        inFlight = std::move(outboundQueue.front());
-                        outboundQueue.pop_front();
-                    }
-                }
-                if (inFlight) {
-                    activeTx.reset();
-                    activeTx.slices[0] = Ipc::IpcChannel::TxSlice{
-                        inFlight->payload.constData(),
-                        static_cast<std::size_t>(inFlight->payload.size())};
-                    activeTx.sliceCount = 1U;
-                    if (inFlight->descriptor.has_value()) {
-                        activeTx.descriptor = std::move(*inFlight->descriptor);
-                        activeTx.readOnlyDescriptor = inFlight->readOnlyDescriptor;
-                    }
+            if (outbox.hasStateViolation()) {
+                running = protocolFail(GraphicsProtocolError::OutboundStateViolation,
+                    QStringLiteral("Outbound link state violation."));
+                break;
+            }
+            if (startedLink == nullptr) {
+                startedLink = outbox.startNext();
+                if (startedLink != nullptr) {
+                    armStartedLink(*startedLink, activeTx);
                 }
             }
 
             Ipc::IpcChannel::RxFrameView rx{};
             Ipc::IpcChannel::IpcFailure failure{};
             const auto events = channel->pumpDuplex(
-                inFlight.has_value() ? &activeTx : nullptr, &rx, {kReceiveSliceMs}, &failure);
+                startedLink != nullptr ? &activeTx : nullptr, &rx, {kReceiveSliceMs}, &failure);
 
             if (events.testFlag(Ipc::IpcChannel::DuplexEvent::WriteComplete)) {
-                if (inFlight) {
-                    completeOutbound(inFlight->counter);
-                    inFlight.reset();
+                if (startedLink != nullptr) {
                     activeTx.reset();
+                    completeStartedLink(*startedLink);
+                    startedLink = nullptr;
                 }
             }
             if (events.testFlag(Ipc::IpcChannel::DuplexEvent::ReadComplete)) {
@@ -410,23 +517,44 @@ struct GraphicsFramePlaneHostSession::Impl
             if (running && events.testFlag(Ipc::IpcChannel::DuplexEvent::Error)) {
                 running = fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, failureText(failure));
             }
+            if (running && outbox.hasStateViolation()) {
+                running = protocolFail(GraphicsProtocolError::OutboundStateViolation,
+                    QStringLiteral("Outbound link state violation."));
+            }
         }
 
-        inFlight.reset();
-        activeTx.reset();
-        closeOutboxAndDiscard();
+        reapOutboxAndRecords(&activeTx);
         finish();
     }
 
-    void closeOutboxAndDiscard() noexcept
+    void reapOutboxAndRecords(Ipc::IpcChannel::TxCursor* const activeTx) noexcept
     {
-        std::deque<PendingOutbound> dropped;
-        {
-            std::lock_guard<std::mutex> lock(outboxMutex);
-            outboundClosed = true;
-            dropped.swap(outboundQueue);
+        outbox.closeAllAdmission();
+        channel->close();
+        if (activeTx != nullptr) {
+            activeTx->reset();
         }
-        dropped.clear();
+        std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> droppedInstalled;
+        std::unordered_map<GraphicsLeaseId, std::unique_ptr<GrantRecord>> droppedGrants;
+        std::unordered_map<GraphicsLeaseId, std::unique_ptr<ReaderLease>> droppedReaderLeases;
+        {
+            std::lock_guard<std::mutex> instLock(installedMutex);
+            std::lock_guard<std::mutex> readerLock(readerMutex);
+            std::lock_guard<std::mutex> outLock(outbox.mutex());
+            OutboundLink* detached = outbox.unlinkAllLocked();
+            while (detached != nullptr) {
+                OutboundLink* const nxt = detached->batchNext;
+                detached->batchNext = nullptr;
+                detached = nxt;
+            }
+            activeRetireQueued = 0U;
+            droppedInstalled.swap(installed);
+            droppedGrants.swap(grants);
+            droppedReaderLeases.swap(readerLeases);
+        }
+        droppedReaderLeases.clear();
+        droppedGrants.clear();
+        droppedInstalled.clear();
     }
 
     bool handleMessage(Ipc::IpcChannel::RxFrameView& rx)
@@ -490,33 +618,89 @@ struct GraphicsFramePlaneHostSession::Impl
             return GrantResult::Capacity; // no capacity now, or no class fits: the peer simply stays empty
         }
         const GraphicsWriterGrant grant = granted.value();
-        grants.emplace(grant.leaseId, GrantRecord{grant.allocationId, grant.generation, false});
 
-        std::vector<PendingOutbound> batch;
-        batch.reserve(grant.needsInstall ? 2U : 1U);
+        std::unique_ptr<InstalledBacking> newBacking;
         if (grant.needsInstall) {
             auto descriptor = shared->broker.exportWritableDescriptor(grant.leaseId, grant.generation, peerId, epoch);
             if (!descriptor) {
                 fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, leaseErrorText(descriptor.error()));
                 return GrantResult::Failed;
             }
-            const InstallMessage install{
-                grant.allocationId, grant.mappedBytes, grant.payloadOffset, grant.classBytes, grant.alignment};
-            PendingOutbound installOut;
-            installOut.payload = encodeInstall(install);
-            installOut.descriptor = std::move(descriptor).value();
-            installOut.readOnlyDescriptor = false;
-            installOut.counter = OutboundCounter::Install;
-            batch.push_back(std::move(installOut));
+            newBacking = std::make_unique<InstalledBacking>();
+            newBacking->allocationId = grant.allocationId;
+            newBacking->phase = InstallPhase::ColdPrepared;
+            newBacking->descriptor = std::move(descriptor).value();
+            newBacking->readOnlyDescriptor = false;
+            newBacking->mappedBytes = grant.mappedBytes;
+            newBacking->payloadOffset = grant.payloadOffset;
+            newBacking->payloadCapacity = grant.classBytes;
+            newBacking->alignment = grant.alignment;
+            newBacking->installLink.bind(&outbox, newBacking.get(), OutboundKind::HostInstall);
+            newBacking->retireLink.bind(&outbox, newBacking.get(), OutboundKind::HostRetire);
         }
-        const GrantMessage message{
-            grant.allocationId, grant.leaseId, grant.generation, grant.classBytes, grant.alignment,
-            grant.mappedBytes, grant.payloadOffset};
-        PendingOutbound grantOut;
-        grantOut.payload = encodeGrant(message);
-        grantOut.counter = OutboundCounter::Grant;
-        batch.push_back(std::move(grantOut));
-        if (!enqueueOutboundBatch(batch)) {
+
+        auto grantRec = std::make_unique<GrantRecord>();
+        grantRec->allocationId = grant.allocationId;
+        grantRec->leaseId = grant.leaseId;
+        grantRec->generation = grant.generation;
+        grantRec->classBytes = grant.classBytes;
+        grantRec->alignment = grant.alignment;
+        grantRec->mappedBytes = grant.mappedBytes;
+        grantRec->payloadOffset = grant.payloadOffset;
+        grantRec->grantLink.bind(&outbox, grantRec.get(), OutboundKind::HostGrant);
+
+        bool shouldWake = false;
+        bool committed = false;
+        std::unique_ptr<InstalledBacking> failedBacking;
+        std::unique_ptr<GrantRecord> failedGrant;
+        {
+            std::lock_guard<std::mutex> instLock(installedMutex);
+            const bool createdNewBacking = static_cast<bool>(newBacking);
+            if (createdNewBacking) {
+                installed.emplace(grant.allocationId, std::move(newBacking));
+            }
+            const auto bIt = installed.find(grant.allocationId);
+            if (bIt == installed.end()) {
+                failedGrant = std::move(grantRec);
+            } else {
+                InstalledBacking* const backing = bIt->second.get();
+                ++backing->activeDependents;
+                grants.emplace(grant.leaseId, std::move(grantRec));
+
+                OutboundBatch batch;
+                if (createdNewBacking) {
+                    batch.push(backing->installLink);
+                }
+                GrantRecord* const gPtr = grants.at(grant.leaseId).get();
+                batch.push(gPtr->grantLink);
+
+                Outbox::CommitStatus status = Outbox::CommitStatus::Closed;
+                {
+                    std::lock_guard<std::mutex> outLock(outbox.mutex());
+                    status = outbox.commitLocked(batch, &shouldWake);
+                }
+                if (status == Outbox::CommitStatus::Committed) {
+                    committed = true;
+                } else {
+                    if (backing->activeDependents > 0U) {
+                        --backing->activeDependents;
+                    }
+                    const auto gIt = grants.find(grant.leaseId);
+                    if (gIt != grants.end()) {
+                        failedGrant = std::move(gIt->second);
+                        grants.erase(gIt);
+                    }
+                    if (createdNewBacking && backing->activeDependents == 0U && backing->installLink.isIdle()) {
+                        failedBacking = std::move(bIt->second);
+                        installed.erase(bIt);
+                    }
+                }
+            }
+        }
+        failedGrant.reset();
+        failedBacking.reset();
+        outbox.wakeOutsideLock(shouldWake);
+        if (!committed) {
             fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, QStringLiteral("Outbox closed."));
             return GrantResult::Failed;
         }
@@ -558,8 +742,8 @@ struct GraphicsFramePlaneHostSession::Impl
                 return protocolFail(GraphicsProtocolError::UnknownLease,
                     QStringLiteral("Lease %1 was not granted to this session.").arg(lease.leaseId));
             }
-            if (it->second.published || it->second.allocationId != lease.allocationId
-                || it->second.generation != lease.generation) {
+            if (it->second->published || it->second->allocationId != lease.allocationId
+                || it->second->generation != lease.generation) {
                 return protocolFail(GraphicsProtocolError::LeaseMismatch,
                     QStringLiteral("Lease %1 does not match its grant.").arg(lease.leaseId));
             }
@@ -569,7 +753,7 @@ struct GraphicsFramePlaneHostSession::Impl
             if (!result) {
                 return protocolFail(GraphicsProtocolError::PublishRejected, leaseErrorText(result.error()));
             }
-            grants[lease.leaseId].published = true;
+            grants.at(lease.leaseId)->published = true;
         }
 
         std::vector<GraphicsAllocationRef> views;
@@ -609,70 +793,168 @@ struct GraphicsFramePlaneHostSession::Impl
         for (const auto& other : shared->snapshot()) {
             Impl& reader = *other->m_impl;
             if (reader.role == GraphicsPeerRole::Reader && !reader.ended.load(std::memory_order_acquire)) {
-                reader.sendFrame(leases, body);
+                reader.enqueueFrame(leases, body);
             }
         }
     }
 
     // -- Reader: frames ----------------------------------------------------------
 
-    /** Shares each backing with this reader and sends one Frame; any step that fails rolls the shares back. */
-    void sendFrame(const std::vector<GraphicsSubmittedLease>& leases, const QByteArray& body)
+    /** Shares each backing with this reader and commits Install(s)+Frame; any pre-commit failure rolls back exact install marks. */
+    void enqueueFrame(const std::vector<GraphicsSubmittedLease>& leases, const QByteArray& body)
     {
+        if (leases.empty() || ended.load(std::memory_order_acquire)) return;
+        std::lock_guard<std::mutex> txLock(transactionMutex);
+        if (ended.load(std::memory_order_acquire)) return;
+
         FrameMessage frame;
         frame.frameBody = body;
         std::vector<GraphicsReaderLease> shareLeases;
-        const auto rollback = [&] {
+        shareLeases.reserve(leases.size());
+        std::vector<std::unique_ptr<InstalledBacking>> coldInstalls;
+        std::vector<std::unique_ptr<ReaderLease>> preparedLeases;
+        preparedLeases.reserve(leases.size());
+
+        const auto rollbackShares = [&] {
             for (const GraphicsReaderLease& lease : shareLeases) {
-                {
-                    std::lock_guard<std::mutex> lock(readerMutex);
-                    readerLeases.erase(lease.leaseId);
-                }
-                (void)shared->broker.releaseLease(lease.leaseId, lease.generation, peerId, epoch);
+                (void)shared->broker.rollbackUnsentShare(lease);
             }
         };
 
-        std::vector<PendingOutbound> batch;
-        batch.reserve(leases.size() + 1U);
         for (const GraphicsSubmittedLease& lease : leases) {
             auto shareResult = shared->broker.share(lease.allocationId, lease.generation, peerId, epoch);
             if (!shareResult) {
-                rollback();
+                rollbackShares();
                 return;
             }
             const GraphicsReaderLease readerLease = shareResult.value();
-            {
-                std::lock_guard<std::mutex> lock(readerMutex);
-                readerLeases.emplace(readerLease.leaseId, ReaderLease{readerLease.allocationId, readerLease.generation});
-            }
             shareLeases.push_back(readerLease);
+
             if (readerLease.needsInstall) {
                 auto descriptor = shared->broker.exportReadOnlyDescriptor(readerLease.allocationId, readerLease.generation);
                 if (!descriptor) {
-                    rollback();
+                    rollbackShares();
                     return;
                 }
-                const InstallMessage install{
-                    readerLease.allocationId, readerLease.mappedBytes, readerLease.payloadOffset,
-                    readerLease.payloadCapacity, readerLease.alignment};
-                PendingOutbound installOut;
-                installOut.payload = encodeInstall(install);
-                installOut.descriptor = std::move(descriptor).value();
-                installOut.readOnlyDescriptor = true;
-                installOut.counter = OutboundCounter::Install;
-                batch.push_back(std::move(installOut));
+                auto backing = std::make_unique<InstalledBacking>();
+                backing->allocationId = readerLease.allocationId;
+                backing->phase = InstallPhase::ColdPrepared;
+                backing->descriptor = std::move(descriptor).value();
+                backing->readOnlyDescriptor = true;
+                backing->mappedBytes = readerLease.mappedBytes;
+                backing->payloadOffset = readerLease.payloadOffset;
+                backing->payloadCapacity = readerLease.payloadCapacity;
+                backing->alignment = readerLease.alignment;
+                backing->installLink.bind(&outbox, backing.get(), OutboundKind::HostInstall);
+                backing->retireLink.bind(&outbox, backing.get(), OutboundKind::HostRetire);
+                coldInstalls.push_back(std::move(backing));
             }
+
+            auto leaseRec = std::make_unique<ReaderLease>();
+            leaseRec->allocationId = readerLease.allocationId;
+            leaseRec->leaseId = readerLease.leaseId;
+            leaseRec->generation = readerLease.generation;
+            leaseRec->frameLink.bind(&outbox, leaseRec.get(), OutboundKind::HostFrame);
+            preparedLeases.push_back(std::move(leaseRec));
+
             frame.readerLeases.push_back(FrameLeaseEntry{
                 readerLease.allocationId, readerLease.leaseId, readerLease.generation, readerLease.mappedBytes,
                 readerLease.payloadOffset, readerLease.payloadCapacity, readerLease.alignment});
         }
-        PendingOutbound frameOut;
-        frameOut.payload = encodeFrame(frame);
-        frameOut.counter = OutboundCounter::Frame;
-        batch.push_back(std::move(frameOut));
-        if (!enqueueOutboundBatch(batch)) {
-            rollback();
+
+        QByteArray encodedFrame = encodeFrame(frame);
+        if (encodedFrame.isEmpty()) {
+            rollbackShares();
+            return;
         }
+        preparedLeases.front()->encodedFrame = std::move(encodedFrame);
+
+        bool shouldWake = false;
+        bool committed = false;
+        std::vector<std::unique_ptr<InstalledBacking>> failedInstalls;
+        std::vector<std::unique_ptr<ReaderLease>> failedLeases;
+        {
+            std::lock_guard<std::mutex> instLock(installedMutex);
+            std::lock_guard<std::mutex> readerLock(readerMutex);
+
+            OutboundBatch batch;
+            std::vector<GraphicsAllocationId> insertedInstallIds;
+            insertedInstallIds.reserve(coldInstalls.size());
+            std::vector<InstalledBacking*> pinnedBackings;
+            pinnedBackings.reserve(preparedLeases.size());
+            bool missingInstall = false;
+
+            for (auto& backing : coldInstalls) {
+                const GraphicsAllocationId allocId = backing->allocationId;
+                if (installed.find(allocId) != installed.end()) {
+                    missingInstall = true;
+                    break;
+                }
+                InstalledBacking* const raw = backing.get();
+                installed.emplace(allocId, std::move(backing));
+                insertedInstallIds.push_back(allocId);
+                batch.push(raw->installLink);
+            }
+
+            std::vector<GraphicsLeaseId> insertedLeaseIds;
+            insertedLeaseIds.reserve(preparedLeases.size());
+            ReaderLease* leaderPtr = preparedLeases.front().get();
+            if (!missingInstall) {
+                for (auto& rec : preparedLeases) {
+                    const auto bIt = installed.find(rec->allocationId);
+                    if (bIt == installed.end()) {
+                        missingInstall = true;
+                        break;
+                    }
+                    ++bIt->second->activeDependents;
+                    pinnedBackings.push_back(bIt->second.get());
+                    const GraphicsLeaseId lid = rec->leaseId;
+                    readerLeases.emplace(lid, std::move(rec));
+                    insertedLeaseIds.push_back(lid);
+                }
+            }
+            if (!missingInstall) {
+                batch.push(leaderPtr->frameLink);
+                Outbox::CommitStatus status = Outbox::CommitStatus::Closed;
+                {
+                    std::lock_guard<std::mutex> outLock(outbox.mutex());
+                    status = outbox.commitLocked(batch, &shouldWake);
+                }
+                committed = (status == Outbox::CommitStatus::Committed);
+            } else {
+                batch.clearUncommitted();
+            }
+
+            if (!committed) {
+                for (InstalledBacking* const b : pinnedBackings) {
+                    if (b->activeDependents > 0U) {
+                        --b->activeDependents;
+                    }
+                }
+                for (const GraphicsLeaseId lid : insertedLeaseIds) {
+                    const auto rIt = readerLeases.find(lid);
+                    if (rIt != readerLeases.end()) {
+                        failedLeases.push_back(std::move(rIt->second));
+                        readerLeases.erase(rIt);
+                    }
+                }
+                for (const GraphicsAllocationId allocId : insertedInstallIds) {
+                    const auto bIt = installed.find(allocId);
+                    if (bIt != installed.end()) {
+                        failedInstalls.push_back(std::move(bIt->second));
+                        installed.erase(bIt);
+                    }
+                }
+            }
+        }
+        failedLeases.clear();
+        failedInstalls.clear();
+        if (!committed) {
+            outbox.wakeOutsideLock(shouldWake);
+            rollbackShares();
+            return;
+        }
+        outbox.wakeOutsideLock(shouldWake);
     }
 
     // -- Release -------------------------------------------------------------------
@@ -686,24 +968,66 @@ struct GraphicsFramePlaneHostSession::Impl
         statReleases.fetch_add(1U, std::memory_order_relaxed);
 
         if (role == GraphicsPeerRole::Producer) {
-            const auto it = grants.find(release.leaseId);
-            if (it == grants.end()) {
-                return protocolFail(GraphicsProtocolError::UnknownLease, QStringLiteral("Lease %1 is not held.").arg(release.leaseId));
+            std::unique_ptr<GrantRecord> releasedGrant;
+            GraphicsProtocolError err = GraphicsProtocolError::None;
+            QString errDetail;
+            {
+                std::lock_guard<std::mutex> instLock(installedMutex);
+                std::lock_guard<std::mutex> outLock(outbox.mutex());
+                const auto it = grants.find(release.leaseId);
+                if (it == grants.end()) {
+                    err = GraphicsProtocolError::UnknownLease;
+                    errDetail = QStringLiteral("Lease %1 is not held.").arg(release.leaseId);
+                } else if (it->second->generation != release.generation) {
+                    err = GraphicsProtocolError::LeaseMismatch;
+                    errDetail = QStringLiteral("Lease %1 has another generation.").arg(release.leaseId);
+                } else if (!it->second->grantLink.isIdle()) {
+                    err = GraphicsProtocolError::ReleaseRejected;
+                    errDetail = QStringLiteral("Lease %1 was released before its Grant completed.").arg(release.leaseId);
+                } else {
+                    const auto bIt = installed.find(it->second->allocationId);
+                    if (bIt != installed.end() && bIt->second->activeDependents > 0U) {
+                        --bIt->second->activeDependents;
+                    }
+                    releasedGrant = std::move(it->second);
+                    grants.erase(it);
+                }
             }
-            if (it->second.generation != release.generation) {
-                return protocolFail(GraphicsProtocolError::LeaseMismatch, QStringLiteral("Lease %1 has another generation.").arg(release.leaseId));
+            releasedGrant.reset();
+            if (err != GraphicsProtocolError::None) {
+                return protocolFail(err, std::move(errDetail));
             }
-            grants.erase(it);
         } else {
-            std::lock_guard<std::mutex> lock(readerMutex);
-            const auto it = readerLeases.find(release.leaseId);
-            if (it == readerLeases.end()) {
-                return protocolFail(GraphicsProtocolError::UnknownLease, QStringLiteral("Lease %1 is not held.").arg(release.leaseId));
+            std::unique_ptr<ReaderLease> releasedLease;
+            GraphicsProtocolError err = GraphicsProtocolError::None;
+            QString errDetail;
+            {
+                std::lock_guard<std::mutex> instLock(installedMutex);
+                std::lock_guard<std::mutex> readerLock(readerMutex);
+                std::lock_guard<std::mutex> outLock(outbox.mutex());
+                const auto it = readerLeases.find(release.leaseId);
+                if (it == readerLeases.end()) {
+                    err = GraphicsProtocolError::UnknownLease;
+                    errDetail = QStringLiteral("Lease %1 is not held.").arg(release.leaseId);
+                } else if (it->second->generation != release.generation) {
+                    err = GraphicsProtocolError::LeaseMismatch;
+                    errDetail = QStringLiteral("Lease %1 has another generation.").arg(release.leaseId);
+                } else if (!it->second->frameLink.isIdle()) {
+                    err = GraphicsProtocolError::ReleaseRejected;
+                    errDetail = QStringLiteral("Lease %1 was released before its Frame completed.").arg(release.leaseId);
+                } else {
+                    const auto bIt = installed.find(it->second->allocationId);
+                    if (bIt != installed.end() && bIt->second->activeDependents > 0U) {
+                        --bIt->second->activeDependents;
+                    }
+                    releasedLease = std::move(it->second);
+                    readerLeases.erase(it);
+                }
             }
-            if (it->second.generation != release.generation) {
-                return protocolFail(GraphicsProtocolError::LeaseMismatch, QStringLiteral("Lease %1 has another generation.").arg(release.leaseId));
+            releasedLease.reset();
+            if (err != GraphicsProtocolError::None) {
+                return protocolFail(err, std::move(errDetail));
             }
-            readerLeases.erase(it);
         }
         const auto result = shared->broker.releaseLease(release.leaseId, release.generation, peerId, epoch);
         if (!result) {
@@ -714,13 +1038,59 @@ struct GraphicsFramePlaneHostSession::Impl
 
     // -- Retire ------------------------------------------------------------------------
 
-    void sendRetire(const GraphicsAllocationId allocationId)
+    void enqueueRetire(const GraphicsAllocationId allocationId) noexcept
     {
         if (ended.load(std::memory_order_acquire)) return;
-        PendingOutbound item;
-        item.payload = encodeRetire(RetireMessage{allocationId});
-        item.counter = OutboundCounter::Retire;
-        (void)enqueueOutbound(std::move(item));
+        std::optional<Ipc::RegionDescriptor> droppedDesc;
+        std::unique_ptr<InstalledBacking> droppedBacking;
+        bool shouldWake = false;
+        bool externalViolation = false;
+        {
+            std::lock_guard<std::mutex> instLock(installedMutex);
+            const auto it = installed.find(allocationId);
+            if (it == installed.end()) return;
+            InstalledBacking* const backing = it->second.get();
+            bool eraseBacking = false;
+            {
+                std::lock_guard<std::mutex> outLock(outbox.mutex());
+                if (backing->phase == InstallPhase::RetireQueued || backing->phase == InstallPhase::Retired
+                    || outbox.isClosedLocked()) {
+                    return;
+                }
+                if (backing->installLink.state == OutboundState::Linked) {
+                    if (backing->activeDependents == 0U && outbox.removeLinkedLocked(backing->installLink)) {
+                        backing->phase = InstallPhase::Retired;
+                        droppedDesc = std::move(backing->descriptor);
+                        eraseBacking = true;
+                    } else {
+                        externalViolation = true;
+                    }
+                } else {
+                    OutboundBatch batch;
+                    batch.push(backing->retireLink);
+                    const Outbox::CommitStatus status = outbox.commitLocked(batch, &shouldWake);
+                    if (status == Outbox::CommitStatus::Committed) {
+                        backing->phase = InstallPhase::RetireQueued;
+                        ++activeRetireQueued;
+                        const std::size_t currentHW = statRetireHighWater.load(std::memory_order_relaxed);
+                        if (activeRetireQueued > currentHW) {
+                            statRetireHighWater.store(activeRetireQueued, std::memory_order_relaxed);
+                        }
+                    }
+                }
+            }
+            if (eraseBacking) {
+                droppedBacking = std::move(it->second);
+                installed.erase(it);
+            }
+        }
+        droppedDesc.reset();
+        droppedBacking.reset();
+        if (externalViolation) {
+            outbox.signalExternalViolation();
+        } else {
+            outbox.wakeOutsideLock(shouldWake);
+        }
     }
 
     // -- End of session --------------------------------------------------------------------
@@ -815,6 +1185,7 @@ GraphicsFramePlaneStats GraphicsFramePlaneHostSession::stats() const
     stats.creditRequests = m_impl->statCreditRequests.load(std::memory_order_relaxed);
     stats.frames = m_impl->statFrames.load(std::memory_order_relaxed);
     stats.releases = m_impl->statReleases.load(std::memory_order_relaxed);
+    stats.retireHighWater = m_impl->statRetireHighWater.load(std::memory_order_relaxed);
     return stats;
 }
 
@@ -830,7 +1201,7 @@ void HostShared::onBackingFreed(const GraphicsFreedBacking& freed) const noexcep
     for (const auto& session : live) {
         GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
         if (impl.peerId == freed.peerId && impl.epoch == freed.epoch) {
-            impl.sendRetire(freed.allocationId);
+            impl.enqueueRetire(freed.allocationId);
         }
     }
 }

@@ -2446,6 +2446,35 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::releaseLease(
     const GraphicsPeerId peerId,
     const GraphicsConnectionEpoch epoch)
 {
+    return releaseLeaseImpl(leaseId, expectedGeneration, 0U, peerId, epoch, false, false);
+}
+
+GraphicsBrokerResult<void> GraphicsSharedBroker::rollbackUnsentShare(
+    const GraphicsReaderLease& lease)
+{
+    if (lease.allocationId == 0U)
+    {
+        return GraphicsLeaseError::InvalidInput;
+    }
+    return releaseLeaseImpl(
+        lease.leaseId,
+        lease.generation,
+        lease.allocationId,
+        lease.peerId,
+        lease.epoch,
+        true,
+        lease.needsInstall);
+}
+
+GraphicsBrokerResult<void> GraphicsSharedBroker::releaseLeaseImpl(
+    const GraphicsLeaseId leaseId,
+    const std::uint32_t expectedGeneration,
+    const GraphicsAllocationId expectedAllocationId,
+    const GraphicsPeerId peerId,
+    const GraphicsConnectionEpoch epoch,
+    const bool requireReader,
+    const bool clearReaderInstallMark)
+{
     if (leaseId == 0U || expectedGeneration == 0U || peerId == 0U || epoch == 0U)
     {
         return GraphicsLeaseError::InvalidInput;
@@ -2463,6 +2492,14 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::releaseLease(
         if (lIt == m_impl->leases.end()) return m_impl->missingLeaseErrorLocked(leaseId);
         const Impl::LeaseRecord& lease = lIt->second;
 
+        if (requireReader && lease.role != GraphicsLeaseRole::Reader)
+        {
+            return GraphicsLeaseError::InvalidState;
+        }
+        if (expectedAllocationId != 0U && lease.allocationId != expectedAllocationId)
+        {
+            return GraphicsLeaseError::InvalidInput;
+        }
         if (lease.generation != expectedGeneration)
         {
             return GraphicsLeaseError::StaleGeneration;
@@ -2519,6 +2556,10 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::releaseLease(
             auto& readerLeases = backing.activeReaderLeases;
             readerLeases.erase(std::remove(readerLeases.begin(), readerLeases.end(), leaseId),
                                readerLeases.end());
+            if (clearReaderInstallMark)
+            {
+                erasePeerKey(backing.installedReaderPeers, PeerEpochKey{peerId, epoch});
+            }
         }
 
         m_impl->preparePinSyncLocked(backing, sync, hasSync);

@@ -324,6 +324,13 @@ public:
         GraphicsPeerId readerPeerId,
         GraphicsConnectionEpoch readerEpoch);
 
+    /**
+     * Rolls back an unsent reader share on recipient transaction failure before outbox commit,
+     * clearing only install marks that this share created.
+     */
+    [[nodiscard]] GraphicsBrokerResult<void> rollbackUnsentShare(
+        const GraphicsReaderLease& lease);
+
     [[nodiscard]] GraphicsBrokerResult<GraphicsAllocationRef> createLocalReaderView(
         GraphicsAllocationId allocationId,
         std::uint32_t expectedGeneration);
@@ -411,5 +418,14 @@ public:
     void shutdown() noexcept;
 
 private:
+    [[nodiscard]] GraphicsBrokerResult<void> releaseLeaseImpl(
+        GraphicsLeaseId leaseId,
+        std::uint32_t expectedGeneration,
+        GraphicsAllocationId expectedAllocationId,
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch,
+        bool requireReader,
+        bool clearReaderInstallMark);
+
     std::shared_ptr<Impl> m_impl;
 };

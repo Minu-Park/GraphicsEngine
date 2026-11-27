@@ -108,6 +108,8 @@ struct GraphicsFramePlaneStats
     std::uint64_t releases = 0;
     /** Peer only: backings currently mapped. */
     std::size_t mappedBackings = 0;
+    /** Host only: peak number of backings simultaneously awaiting Retire completion. */
+    std::size_t retireHighWater = 0;
 };
 
 } // namespace GraphicsFramePlane

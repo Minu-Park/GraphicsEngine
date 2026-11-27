@@ -99,6 +99,7 @@ private slots:
     void walletOomReserveReclaimShutdown();
     void creditAndQuarantineAccountingPreservedAfterProducerRemoval();
     void duplicateRegistrationRefusedOwnerOnlyUnregisterAndColdOom();
+    void rollbackUnsentShareClearsOnlyOwnInstallMarks();
 };
 
 void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyPath()
@@ -2209,6 +2210,81 @@ void GraphicsEngineSharedBrokerTests::duplicateRegistrationRefusedOwnerOnlyUnreg
         broker.shutdown();
     }
     QCOMPARE(engine.stats().managedBytes, std::size_t{0U});
+}
+
+void GraphicsEngineSharedBrokerTests::rollbackUnsentShareClearsOnlyOwnInstallMarks()
+{
+    GraphicsEngine engine({1024U});
+    auto producer = engine.registerProducer({"rollback-share", 0U, 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    std::mutex freedMutex;
+    std::vector<GraphicsFreedBacking> freed;
+    struct Recorder
+    {
+        std::mutex* mtx = nullptr;
+        std::vector<GraphicsFreedBacking>* log = nullptr;
+        static void notify(void* ctx, const GraphicsFreedBacking f) noexcept
+        {
+            auto* self = static_cast<Recorder*>(ctx);
+            std::lock_guard<std::mutex> lock(*self->mtx);
+            self->log->push_back(f);
+        }
+    };
+    auto recorder = std::make_shared<Recorder>(Recorder{&freedMutex, &freed});
+    auto reg = broker.setBackingFreedCallback(
+        GraphicsSharedBroker::BackingFreedCallback{recorder, &Recorder::notify}).value();
+
+    const GraphicsConnectionEpoch wEpoch = broker.allocateEpoch().value();
+    const GraphicsConnectionEpoch rEpoch = broker.allocateEpoch().value();
+    QVERIFY(broker.registerPeer(kWriterPeer, wEpoch, producer, {{256U, 64U, 1U}}).hasValue());
+    QVERIFY(broker.registerReaderPeer(kReaderPeer1, rEpoch).hasValue());
+
+    const auto grant1 = broker.grantWriter(kWriterPeer, wEpoch, 256U, 64U).value();
+    QVERIFY(broker.publish(grant1.leaseId, grant1.generation, kWriterPeer, wEpoch).hasValue());
+
+    // First share creates the reader install mark (needsInstall = true); rolling it back clears that mark.
+    const GraphicsReaderLease firstShare = broker.share(grant1.allocationId, grant1.generation, kReaderPeer1, rEpoch).value();
+    QVERIFY(firstShare.needsInstall);
+    QCOMPARE(broker.activeLeaseCount(grant1.allocationId), std::size_t{2U});
+    QVERIFY(broker.rollbackUnsentShare(firstShare).hasValue());
+    QCOMPARE(broker.activeLeaseCount(grant1.allocationId), std::size_t{1U});
+
+    // Sharing again still reports needsInstall = true because the rolled-back install was cleared.
+    const GraphicsReaderLease secondShare = broker.share(grant1.allocationId, grant1.generation, kReaderPeer1, rEpoch).value();
+    QVERIFY(secondShare.needsInstall);
+
+    // Releasing writer and committed reader lease keeps the backing installed for rEpoch, then another share says needsInstall = false.
+    QVERIFY(broker.releaseLease(grant1.leaseId, grant1.generation, kWriterPeer, wEpoch).hasValue());
+    QVERIFY(broker.releaseLease(secondShare.leaseId, secondShare.generation, kReaderPeer1, rEpoch).hasValue());
+    const auto regrant = broker.grantWriter(kWriterPeer, wEpoch, 256U, 64U).value();
+    QCOMPARE(regrant.allocationId, grant1.allocationId);
+    QVERIFY(broker.publish(regrant.leaseId, regrant.generation, kWriterPeer, wEpoch).hasValue());
+    const GraphicsReaderLease thirdShare = broker.share(regrant.allocationId, regrant.generation, kReaderPeer1, rEpoch).value();
+    QVERIFY(!thirdShare.needsInstall);
+
+    // Rolling back a share that did not create the install mark preserves the existing install mark for rEpoch.
+    QVERIFY(broker.rollbackUnsentShare(thirdShare).hasValue());
+    QVERIFY(broker.releaseLease(regrant.leaseId, regrant.generation, kWriterPeer, wEpoch).hasValue());
+
+    // Evicting the idle backing proves rEpoch remained installed while no rolled-back duplicate remains.
+    auto producer2 = engine.registerProducer({"rollback-share-2", 0U, 1024U}).value();
+    const GraphicsConnectionEpoch wEpoch2 = broker.allocateEpoch().value();
+    QVERIFY(broker.registerPeer(kWriterPeer + 1U, wEpoch2, producer2, {{1024U, 64U, 1U}}).hasValue());
+    const auto evictor = broker.grantWriter(kWriterPeer + 1U, wEpoch2, 1024U, 64U).value();
+    QVERIFY(broker.releaseLease(evictor.leaseId, evictor.generation, kWriterPeer + 1U, wEpoch2).hasValue());
+    broker.shutdown();
+
+    int readerNotifications = 0;
+    {
+        std::lock_guard<std::mutex> lock(freedMutex);
+        for (const auto& f : freed) {
+            if (f.allocationId == grant1.allocationId && f.peerId == kReaderPeer1 && f.epoch == rEpoch) {
+                ++readerNotifications;
+            }
+        }
+    }
+    QCOMPARE(readerNotifications, 1);
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)

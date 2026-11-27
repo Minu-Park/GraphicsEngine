@@ -292,6 +292,7 @@ endif()
 add_library(GraphicsEngineFramePlane ${GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE}
     src/frameplane/GraphicsFramePlaneHost.cpp
     src/frameplane/GraphicsFramePlaneHost.h
+    src/frameplane/GraphicsFramePlaneOutbox.h
     src/frameplane/GraphicsFramePlanePeer.cpp
     src/frameplane/GraphicsFramePlanePeer.h
     src/frameplane/GraphicsFramePlaneProtocol.cpp
