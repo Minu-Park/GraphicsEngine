@@ -1042,7 +1042,7 @@ void GraphicsEngineSharedBrokerTests::retainedFrameAndReaderViewSurviveBrokerAnd
             auto producer = engine.registerProducer({"life-b", 0U, 4096U}).value();
             QVERIFY(broker->registerPeer(kWriterPeer, 20U, producer, {{256U, 64U, 2U}}).hasValue());
 
-            // Backing 1: remote-only Granted (never published) — must not hang ~GraphicsEngine().
+            // Backing 1: remote-only Granted (never published); must not hang ~GraphicsEngine().
             (void)broker->grantWriter(kWriterPeer, 20U, 256U, 64U).value();
 
             // Backing 2: Published with retained reader frame + remote opened view.

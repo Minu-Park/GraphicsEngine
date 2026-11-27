@@ -386,14 +386,6 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_test(NAME IpcChannelTests
         COMMAND IpcChannelTests
             -v1 -o "${_graphicsengine_ipc_qtest_report_dir}/IpcChannelTests.txt,txt" -o -,txt)
-    # The backend and IPC tests load Qt Core through GraphicsEngine::LocalIpc; resolve the configured Qt and
-    # GraphicsEngine runtimes before any other copy on PATH.
-    set_tests_properties(
-        GraphicsFrameSliceTests GraphicsEngineBackendTests GraphicsEngineBackendZeroAllocTests IpcChannelTests
-        PROPERTIES
-            ENVIRONMENT_MODIFICATION
-                "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::LocalIpc>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::Engine>"
-    )
 
     qt_add_executable(GraphicsEngineSharedBrokerTests
         tests/GraphicsSharedBrokerTests.cpp
@@ -413,7 +405,12 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_test(NAME GraphicsEngineSharedBrokerTests
         COMMAND GraphicsEngineSharedBrokerTests
             -v1 -o "${_graphicsengine_ipc_qtest_report_dir}/GraphicsEngineSharedBrokerTests.txt,txt" -o -,txt)
-    set_tests_properties(GraphicsEngineSharedBrokerTests
+
+    # The backend and IPC tests load Qt Core through GraphicsEngine::LocalIpc; resolve the configured Qt and
+    # GraphicsEngine runtimes before any other copy on PATH.
+    set_tests_properties(
+        GraphicsFrameSliceTests GraphicsEngineBackendTests GraphicsEngineBackendZeroAllocTests IpcChannelTests
+        GraphicsEngineSharedBrokerTests
         PROPERTIES
             ENVIRONMENT_MODIFICATION
                 "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::LocalIpc>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::Engine>"
