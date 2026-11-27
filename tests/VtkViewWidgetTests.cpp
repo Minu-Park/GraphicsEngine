@@ -1173,8 +1173,9 @@ private slots:
             // Switch to the derived point cloud without touching the projection.
             auto source = std::make_shared<const RangeFrame>(makeWaveFrame(0));
             std::vector<std::size_t> rowPointStarts;
-            widget.setPointCloud(RangeFrameGeometryBuilder::buildPointCloud(*source, true, &rowPointStarts),
-                                 source, std::move(rowPointStarts));
+            // Populate rowPointStarts before moving it: argument evaluation order is unspecified.
+            PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(*source, true, &rowPointStarts);
+            widget.setPointCloud(std::move(cloud), source, std::move(rowPointStarts));
             QCOMPARE(widget.screenProjection().reflected, reflected);
             const auto cloudCamera = widget.cameraState();
             QVERIFY(cloudCamera.has_value());
