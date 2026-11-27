@@ -1057,10 +1057,11 @@ std::optional<PointCloudData> pointCloudForExport(
     }
     if (const auto* resource = frame.firstRange(); resource != nullptr)
     {
-        PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(resource->payload);
-        if (cloud.isValid())
+        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, resource->payload);
+        if (cloud && cloud.value().isValid())
         {
-            return cloud;
+            return std::move(cloud).value();
         }
     }
     if (const auto* resource = frame.firstSurface(); resource != nullptr)
@@ -1091,7 +1092,12 @@ std::optional<SurfaceMeshData> surfaceForExport(
     }
     if (const auto* resource = frame.firstRange(); resource != nullptr)
     {
-        return RangeFrameGeometryBuilder::buildSurfaceMesh(resource->payload);
+        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, resource->payload);
+        if (mesh)
+        {
+            return std::move(mesh).value();
+        }
     }
     return std::nullopt;
 }

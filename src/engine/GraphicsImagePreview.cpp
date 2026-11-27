@@ -1,4 +1,5 @@
 #include "engine/GraphicsImagePreview.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/backends/NativeImageConversion.h"
 #include "engine/range/RangeFrameImageConverter.h"
 #include "graphics/data/GraphicsRenderOptions.h"
@@ -133,7 +134,8 @@ GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const Graphics
             .arg(GeometryRangeBuilder::ProjectionOptions::maximumSamples);
         return result;
     }
-    auto range = GeometryRangeBuilder::project(geometry, projectionOptions, cancelled);
+    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    auto range = GeometryRangeBuilder::project(builder, geometry, projectionOptions, cancelled);
     if (cancelled && cancelled->load(std::memory_order_relaxed)) {
         result.failure = GraphicsGeometryPreviewError::Cancelled; error = "The projection was cancelled."; return result;
     }
@@ -141,10 +143,11 @@ GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const Graphics
         result.failure = GraphicsGeometryPreviewError::NoCoverage;
         error = "No projected cell is covered by the geometry (degenerate or empty projection)."; return result;
     }
-    projection.width = range->width;
-    projection.height = range->height;
-    for (std::size_t index = 0; index < range->zValues.size(); ++index) projection.validCells += range->rangeSampleIsValid(index) ? 1U : 0U;
-    result.preview = makeGraphicsRangePreview(*range, QRect(0, 0, range->width, range->height), options.maximumDimension);
+    const RangeFrame& projected = range.value();
+    projection.width = projected.width;
+    projection.height = projected.height;
+    for (std::size_t index = 0; index < projected.zValues.size(); ++index) projection.validCells += projected.rangeSampleIsValid(index) ? 1U : 0U;
+    result.preview = makeGraphicsRangePreview(projected, QRect(0, 0, projected.width, projected.height), options.maximumDimension);
     if (result.preview.image.isNull()) result.failure = GraphicsGeometryPreviewError::Conversion;
     return result;
 }

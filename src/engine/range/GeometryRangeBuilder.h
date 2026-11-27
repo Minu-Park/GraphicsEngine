@@ -1,11 +1,15 @@
 #pragma once
 
 #include "GraphicsEngineExport.h"
+#include "engine/GraphicsAllocation.h"
 #include "engine/GraphicsFrame.h"
 #include "graphics/data/GraphicsData.h"
 
 #include <atomic>
 #include <optional>
+
+class GraphicsFrameBuilder;
+class GraphicsFrameContext;
 
 namespace GeometryRangeBuilder
 {
@@ -54,21 +58,25 @@ struct ProjectionEstimate
     const ProjectionBounds& bounds, const ProjectionOptions& options);
 
 /** Restores a complete, single-height, uniform XY grid from the original vertices. */
-[[nodiscard]] std::optional<RangeFrame> restoreGrid(const PointCloudData& cloud);
-[[nodiscard]] std::optional<RangeFrame> restoreGrid(const SurfaceMeshData& mesh);
+[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<RangeFrame> restoreGrid(
+    GraphicsFrameBuilder& builder, const PointCloudData& cloud);
+[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<RangeFrame> restoreGrid(
+    GraphicsFrameBuilder& builder, const SurfaceMeshData& mesh);
 
 /** Estimates dimensions without allocating the output raster. */
 [[nodiscard]] GRAPHICSENGINE_EXPORT std::optional<ProjectionGrid> projectionGrid(
     const GraphicsSpan<float>& xyz, const ProjectionOptions& options);
 
 /** Samples the first triangle hit or nearest-depth point per cell; leaves absent cells invalid. */
-[[nodiscard]] GRAPHICSENGINE_EXPORT std::optional<RangeFrame> project(
-    const PointCloudData& cloud, const ProjectionOptions& options, const std::atomic_bool* cancelled = nullptr);
-[[nodiscard]] GRAPHICSENGINE_EXPORT std::optional<RangeFrame> project(
-    const SurfaceMeshData& mesh, const ProjectionOptions& options, const std::atomic_bool* cancelled = nullptr);
+[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<RangeFrame> project(
+    GraphicsFrameBuilder& builder, const PointCloudData& cloud, const ProjectionOptions& options,
+    const std::atomic_bool* cancelled = nullptr);
+[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<RangeFrame> project(
+    GraphicsFrameBuilder& builder, const SurfaceMeshData& mesh, const ProjectionOptions& options,
+    const std::atomic_bool* cancelled = nullptr);
 
 /** Appends a projected range in the source's group. Failed attempts preserve the frame. */
-[[nodiscard]] GRAPHICSENGINE_EXPORT std::optional<std::string> projectIntoFrame(
-    GraphicsFrame& frame, const std::string& sourceId, const ProjectionOptions& options,
-    const std::atomic_bool* cancelled = nullptr);
+[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<std::string> projectIntoFrame(
+    GraphicsFrameContext& context, GraphicsFrame& frame, const std::string& sourceId,
+    const ProjectionOptions& options, const std::atomic_bool* cancelled = nullptr);
 }

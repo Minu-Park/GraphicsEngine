@@ -35,21 +35,21 @@ namespace
 
 }
 
-PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
+GraphicsResult<PointCloudData> RangeFrameGeometryBuilder::buildPointCloud(
+    GraphicsFrameBuilder& builder,
     const RangeFrame& frame,
     const bool includeColors,
     std::vector<std::size_t>* const rowPointStarts,
     const std::atomic<bool>* const cancelled,
     const bool includeScalarFields)
 {
-    PointCloudData cloud;
     if (rowPointStarts != nullptr)
     {
         rowPointStarts->clear();
     }
     if ((cancelled && cancelled->load(std::memory_order_relaxed)) || !frame.canDerivePointCloud())
     {
-        return cloud;
+        return GraphicsFrameError::InvalidInput;
     }
 
     const auto width = static_cast<std::size_t>(frame.width);
@@ -85,37 +85,26 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
         rowValidCounts[y] = rowCount;
     }
 
-    if (cancelled && cancelled->load(std::memory_order_relaxed)) return {};
+    if (cancelled && cancelled->load(std::memory_order_relaxed)) return GraphicsFrameError::InvalidInput;
     for (std::size_t y = 0; y < height; ++y)
     {
         validPointCount += rowValidCounts[y];
     }
 
-    if (validPointCount == 0U)
+    if (validPointCount == 0U || validPointCount > (std::numeric_limits<std::size_t>::max)() / 3U)
     {
-        return cloud;
+        return GraphicsFrameError::InvalidInput;
     }
 
-    if (rowPointStarts != nullptr)
+    if (cancelled && cancelled->load(std::memory_order_relaxed))
     {
-        rowPointStarts->resize(height + 1U);
-        (*rowPointStarts)[0] = 0U;
-        for (std::size_t y = 0; y < height; ++y)
-        {
-            (*rowPointStarts)[y + 1U] = (*rowPointStarts)[y] + rowValidCounts[y];
-        }
+        return GraphicsFrameError::InvalidInput;
     }
 
-    if (cancelled && cancelled->load(std::memory_order_relaxed)) {
-        if (rowPointStarts) rowPointStarts->clear();
-        return {};
-    }
-    GraphicsFrameBuilder builder;
     auto xyzRes = builder.reserve<float>(validPointCount * 3U);
     if (!xyzRes)
     {
-        if (rowPointStarts) rowPointStarts->clear();
-        return {};
+        return xyzRes.error();
     }
     GraphicsWriteRegion<float> xyzRegion = std::move(xyzRes).value();
     GraphicsWriteRegion<std::uint8_t> rgbRegion;
@@ -124,8 +113,7 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
         auto rgbRes = builder.reserve<std::uint8_t>(validPointCount * 3U);
         if (!rgbRes)
         {
-            if (rowPointStarts) rowPointStarts->clear();
-            return {};
+            return rgbRes.error();
         }
         rgbRegion = std::move(rgbRes).value();
     }
@@ -143,8 +131,7 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
         auto res = builder.reserve<float>(validPointCount);
         if (!res)
         {
-            if (rowPointStarts) rowPointStarts->clear();
-            return {};
+            return res.error();
         }
         intensityRegion = std::move(res).value();
     }
@@ -162,10 +149,19 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
         auto res = builder.reserve<float>(validPointCount);
         if (!res)
         {
-            if (rowPointStarts) rowPointStarts->clear();
-            return {};
+            return res.error();
         }
         confidenceRegion = std::move(res).value();
+    }
+
+    if (rowPointStarts != nullptr)
+    {
+        rowPointStarts->resize(height + 1U);
+        (*rowPointStarts)[0] = 0U;
+        for (std::size_t y = 0; y < height; ++y)
+        {
+            (*rowPointStarts)[y + 1U] = (*rowPointStarts)[y] + rowValidCounts[y];
+        }
     }
 
     if (validPointCount == pixelCount)
@@ -200,9 +196,10 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
             }
         }
 
-        if (cancelled && cancelled->load(std::memory_order_relaxed)) {
+        if (cancelled && cancelled->load(std::memory_order_relaxed))
+        {
             if (rowPointStarts) rowPointStarts->clear();
-            return {};
+            return GraphicsFrameError::InvalidInput;
         }
     }
     else
@@ -253,24 +250,33 @@ PointCloudData RangeFrameGeometryBuilder::buildPointCloud(
             }
         }
 
-        if (cancelled && cancelled->load(std::memory_order_relaxed)) {
+        if (cancelled && cancelled->load(std::memory_order_relaxed))
+        {
             if (rowPointStarts) rowPointStarts->clear();
-            return {};
+            return GraphicsFrameError::InvalidInput;
         }
     }
 
+    PointCloudData cloud;
     cloud.xyz = builder.seal(std::move(xyzRegion));
     if (hasRgb) cloud.rgb = builder.seal(std::move(rgbRegion));
     if (hasIntensity) cloud.scalarFields.push_back({"Intensity", builder.seal(std::move(intensityRegion)), intensityDesc});
     if (hasConfidence) cloud.scalarFields.push_back({"Confidence", builder.seal(std::move(confidenceRegion)), confidenceDesc});
+    if (!cloud.isValid())
+    {
+        if (rowPointStarts) rowPointStarts->clear();
+        return GraphicsFrameError::InvalidInput;
+    }
     return cloud;
 }
 
-std::optional<SurfaceMeshData> RangeFrameGeometryBuilder::buildSurfaceMesh(const RangeFrame& frame)
+GraphicsResult<SurfaceMeshData> RangeFrameGeometryBuilder::buildSurfaceMesh(
+    GraphicsFrameBuilder& builder,
+    const RangeFrame& frame)
 {
     if (!frame.canDerivePointCloud())
     {
-        return std::nullopt;
+        return GraphicsFrameError::InvalidInput;
     }
 
     const std::size_t width = static_cast<std::size_t>(frame.width);
@@ -278,16 +284,7 @@ std::optional<SurfaceMeshData> RangeFrameGeometryBuilder::buildSurfaceMesh(const
     const std::size_t pointCount = width * height;
     const bool hasRgb = frame.rgb.size() == pointCount * 3U;
     std::vector<std::int64_t> pointIds(pointCount, -1);
-    std::vector<float> xyz;
-    std::vector<float> scalars;
-    std::vector<std::uint8_t> rgb;
-    std::vector<std::uint32_t> triangles;
-    xyz.reserve(pointCount * 3U);
-    scalars.reserve(pointCount);
-    if (hasRgb)
-    {
-        rgb.reserve(pointCount * 3U);
-    }
+    std::size_t validPointCount = 0U;
 
     for (int y = 0; y < frame.height; ++y)
     {
@@ -306,19 +303,83 @@ std::optional<SurfaceMeshData> RangeFrameGeometryBuilder::buildSurfaceMesh(const
             {
                 continue;
             }
+            pointIds[index] = static_cast<std::int64_t>(validPointCount++);
+        }
+    }
 
-            pointIds[index] = static_cast<std::int64_t>(xyz.size() / 3U);
-            xyz.insert(xyz.end(), {physicalX, physicalY, physicalZ});
-            scalars.push_back(physicalZ);
+    std::size_t triangleCount = 0U;
+    for (std::size_t y = 0; y + 1U < height; ++y)
+    {
+        for (std::size_t x = 0; x + 1U < width; ++x)
+        {
+            const std::size_t p00Index = y * width + x;
+            const std::size_t p10Index = p00Index + 1U;
+            const std::size_t p01Index = p00Index + width;
+            const std::size_t p11Index = p01Index + 1U;
+            const std::int64_t p00 = pointIds[p00Index];
+            const std::int64_t p10 = pointIds[p10Index];
+            const std::int64_t p01 = pointIds[p01Index];
+            const std::int64_t p11 = pointIds[p11Index];
+            if (p00 >= 0 && p10 >= 0 && p11 >= 0) ++triangleCount;
+            if (p00 >= 0 && p11 >= 0 && p01 >= 0) ++triangleCount;
+        }
+    }
+
+    if (validPointCount == 0U || triangleCount == 0U
+        || validPointCount > (std::numeric_limits<std::size_t>::max)() / 3U
+        || triangleCount > (std::numeric_limits<std::size_t>::max)() / 3U
+        || validPointCount - 1U > (std::numeric_limits<std::uint32_t>::max)())
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+
+    auto xyzRes = builder.reserve<float>(validPointCount * 3U);
+    if (!xyzRes) return xyzRes.error();
+    GraphicsWriteRegion<float> xyzRegion = std::move(xyzRes).value();
+
+    auto triRes = builder.reserve<std::uint32_t>(triangleCount * 3U);
+    if (!triRes) return triRes.error();
+    GraphicsWriteRegion<std::uint32_t> triRegion = std::move(triRes).value();
+
+    auto scalarRes = builder.reserve<float>(validPointCount);
+    if (!scalarRes) return scalarRes.error();
+    GraphicsWriteRegion<float> scalarRegion = std::move(scalarRes).value();
+
+    GraphicsWriteRegion<std::uint8_t> rgbRegion;
+    if (hasRgb)
+    {
+        auto rgbRes = builder.reserve<std::uint8_t>(validPointCount * 3U);
+        if (!rgbRes) return rgbRes.error();
+        rgbRegion = std::move(rgbRes).value();
+    }
+
+    for (int y = 0; y < frame.height; ++y)
+    {
+        for (int x = 0; x < frame.width; ++x)
+        {
+            const std::size_t index = static_cast<std::size_t>(y) * width
+                + static_cast<std::size_t>(x);
+            const std::int64_t pointId = pointIds[index];
+            if (pointId < 0) continue;
+
+            const auto dst = static_cast<std::size_t>(pointId);
+            const std::size_t tupleOffset = dst * 3U;
+            const float physicalZ = frame.physicalZAt(index);
+            xyzRegion[tupleOffset] = frame.physicalXAt(index, x);
+            xyzRegion[tupleOffset + 1U] = frame.physicalYAt(index, y);
+            xyzRegion[tupleOffset + 2U] = physicalZ;
+            scalarRegion[dst] = physicalZ;
             if (hasRgb)
             {
                 const std::size_t colorOffset = index * 3U;
-                rgb.insert(rgb.end(), frame.rgb.begin() + static_cast<std::ptrdiff_t>(colorOffset),
-                           frame.rgb.begin() + static_cast<std::ptrdiff_t>(colorOffset + 3U));
+                rgbRegion[tupleOffset] = frame.rgb[colorOffset];
+                rgbRegion[tupleOffset + 1U] = frame.rgb[colorOffset + 1U];
+                rgbRegion[tupleOffset + 2U] = frame.rgb[colorOffset + 2U];
             }
         }
     }
 
+    std::size_t triWrite = 0U;
     for (std::size_t y = 0; y + 1U < height; ++y)
     {
         for (std::size_t x = 0; x + 1U < width; ++x)
@@ -333,36 +394,32 @@ std::optional<SurfaceMeshData> RangeFrameGeometryBuilder::buildSurfaceMesh(const
             const std::int64_t p11 = pointIds[p11Index];
             if (p00 >= 0 && p10 >= 0 && p11 >= 0)
             {
-                triangles.insert(triangles.end(), {
-                    static_cast<std::uint32_t>(p00),
-                    static_cast<std::uint32_t>(p10),
-                    static_cast<std::uint32_t>(p11)});
+                triRegion[triWrite++] = static_cast<std::uint32_t>(p00);
+                triRegion[triWrite++] = static_cast<std::uint32_t>(p10);
+                triRegion[triWrite++] = static_cast<std::uint32_t>(p11);
             }
             if (p00 >= 0 && p11 >= 0 && p01 >= 0)
             {
-                triangles.insert(triangles.end(), {
-                    static_cast<std::uint32_t>(p00),
-                    static_cast<std::uint32_t>(p11),
-                    static_cast<std::uint32_t>(p01)});
+                triRegion[triWrite++] = static_cast<std::uint32_t>(p00);
+                triRegion[triWrite++] = static_cast<std::uint32_t>(p11);
+                triRegion[triWrite++] = static_cast<std::uint32_t>(p01);
             }
         }
     }
 
-    GraphicsFrameBuilder builder;
-    auto xyzSpan = builder.adopt(std::move(xyz));
-    auto triSpan = builder.adopt(std::move(triangles));
-    auto scalarSpan = builder.adopt(std::move(scalars));
-    auto rgbSpan = builder.adopt(std::move(rgb));
-    if (!xyzSpan || !triSpan || !scalarSpan || !rgbSpan)
-    {
-        return std::nullopt;
-    }
     SurfaceMeshData mesh;
-    mesh.xyz = std::move(xyzSpan).value();
-    mesh.triangles = std::move(triSpan).value();
-    mesh.scalars = std::move(scalarSpan).value();
-    mesh.rgb = std::move(rgbSpan).value();
-    return mesh.isValid() ? std::optional<SurfaceMeshData>(std::move(mesh)) : std::nullopt;
+    mesh.xyz = builder.seal(std::move(xyzRegion));
+    mesh.triangles = builder.seal(std::move(triRegion));
+    mesh.scalars = builder.seal(std::move(scalarRegion));
+    if (hasRgb)
+    {
+        mesh.rgb = builder.seal(std::move(rgbRegion));
+    }
+    if (!mesh.isValid())
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+    return mesh;
 }
 
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR

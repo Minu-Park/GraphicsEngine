@@ -5,12 +5,14 @@
  * @brief Derives physical point-cloud and surface-mesh caches from RangeFrame.
  */
 
+#include "engine/GraphicsAllocation.h"
 #include "graphics/data/GraphicsData.h"
 
 #include <cstddef>
 #include <atomic>
-#include <optional>
 #include <vector>
+
+class GraphicsFrameBuilder;
 
 class RangeFrameGeometryBuilder final
 {
@@ -18,6 +20,7 @@ public:
     /**
      * @brief Builds a physical XYZ point cloud when `RangeFrame::canDerivePointCloud()`.
      *
+     * @param builder Destination transaction that reserves and seals output samples.
      * @param frame Source grid. Samples that pass `RangeFrame::physicalPointIsRenderable()`
      *        become points in row-major order.
      * @param includeColors Whether RGB, Intensity, and Confidence are copied.
@@ -25,18 +28,21 @@ public:
      *        with `height + 1` entries whose last entry is the point count. Cleared
      *        when no cloud is built.
      * @param cancelled Optional caller-owned stop flag, valid for this call.
-     *        Cancellation returns an empty cloud and clears rowPointStarts.
+     *        Cancellation returns `GraphicsFrameError::InvalidInput` and clears rowPointStarts.
      * @param includeScalarFields When false, RGB is still copied but the
      *        Intensity and Confidence point fields are not built. Use this for a
      *        consumer whose point view has no scalar-field channel (for example
      *        the Script ABI).
      */
-    [[nodiscard]] static PointCloudData buildPointCloud(
+    [[nodiscard]] static GraphicsResult<PointCloudData> buildPointCloud(
+        GraphicsFrameBuilder& builder,
         const RangeFrame& frame,
         bool includeColors = true,
         std::vector<std::size_t>* rowPointStarts = nullptr,
         const std::atomic<bool>* cancelled = nullptr,
         bool includeScalarFields = true);
     /** Builds a physical XYZ triangle mesh when `RangeFrame::canDerivePointCloud()`. */
-    [[nodiscard]] static std::optional<SurfaceMeshData> buildSurfaceMesh(const RangeFrame& frame);
+    [[nodiscard]] static GraphicsResult<SurfaceMeshData> buildSurfaceMesh(
+        GraphicsFrameBuilder& builder,
+        const RangeFrame& frame);
 };

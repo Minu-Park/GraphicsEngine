@@ -69,36 +69,28 @@ GraphicsLengthUnit coordinateUnit(vtkPolyData* const data)
 
 template <typename Geometry>
 GraphicsFrameError tryAddOrganizedRange(
-    GraphicsFrameContext& context,
     GraphicsFrameBuilder& builder,
     const Geometry& geometry)
 {
-    if (auto range = GeometryRangeBuilder::restoreGrid(geometry))
+    auto range = GeometryRangeBuilder::restoreGrid(builder, geometry);
+    if (!range)
     {
-        if (!range->zValues.empty())
-        {
-            // GeometryRangeBuilder::restoreGrid is owned by GE-3 and returns an Adopted
-            // Local vector allocation; admit it once into context without copying samples.
-            auto admitted = context.admitExternal(range->zValues.allocation());
-            if (!admitted)
-            {
-                return admitted.error();
-            }
-        }
-        builder.addRange("range", std::move(*range), "Range", kImportedGeometryGroup);
+        return range.error() == GraphicsFrameError::InvalidInput
+            ? GraphicsFrameError::None
+            : range.error();
     }
+    builder.addRange("range", std::move(range).value(), "Range", kImportedGeometryGroup);
     return GraphicsFrameError::None;
 }
 
 GraphicsFrameFileLoadResult finishPointCloudLoad(
-    GraphicsFrameContext& context,
     GraphicsFrameBuilder& builder,
     const QString& path,
     PointCloudData cloud)
 {
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::PointCloud;
-    if (const auto err = tryAddOrganizedRange(context, builder, cloud); err != GraphicsFrameError::None)
+    if (const auto err = tryAddOrganizedRange(builder, cloud); err != GraphicsFrameError::None)
     {
         return GraphicsFrameFileLoadResult::frameFailure(
             err,
@@ -170,7 +162,7 @@ GraphicsFrameFileLoadResult loadXyz(const QString& path, GraphicsFrameContext& c
     if (!cloud.isValid())
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
             QStringLiteral("The XYZ file did not contain any points."));
-    return finishPointCloudLoad(context, builder, path, std::move(cloud));
+    return finishPointCloudLoad(builder, path, std::move(cloud));
 }
 
 vtkSmartPointer<vtkPolyData> readGeometry(
@@ -255,7 +247,7 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath, GraphicsFrameC
         }
 
         cloud.value().coordinateUnit = coordinateUnit(polyData);
-        return finishPointCloudLoad(context, builder, filePath, std::move(cloud).value());
+        return finishPointCloudLoad(builder, filePath, std::move(cloud).value());
     }
 
     auto mesh = VtkPolyDataGeometry::surfaceMeshFrom(builder, polyData);
@@ -278,7 +270,7 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath, GraphicsFrameC
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::SurfaceMesh;
     mesh.value().coordinateUnit = coordinateUnit(polyData);
-    if (const auto err = tryAddOrganizedRange(context, builder, mesh.value()); err != GraphicsFrameError::None)
+    if (const auto err = tryAddOrganizedRange(builder, mesh.value()); err != GraphicsFrameError::None)
     {
         return GraphicsFrameFileLoadResult::frameFailure(
             err,
