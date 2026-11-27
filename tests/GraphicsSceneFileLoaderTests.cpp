@@ -746,6 +746,8 @@ private slots:
     void projectsUnorganizedGeometryWithExplicitOptions();
     void roundTripsGraphicsFrame();
     void binaryDeviceEncodingMatchesFileAndOwnsDecodedStorage();
+    void alignedRecordAtNonzeroOffsetAndTruncation();
+    void managedRecordOwnershipAndAlias();
     void binaryImageViewsRetainOwnerAndRespectTypedAlignment();
     void binaryImagePayloadAnchorsAlignedSampleBorrow();
     void binarySampleArraysBorrowOwnerWithoutAllocation();
@@ -1084,6 +1086,33 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     QCOMPARE(loaded.frame.surfaces().front().initialView->distanceScale, 2.5);
     QCOMPARE(loaded.frame.metadata().sourceName, std::string("test-source"));
     QCOMPARE(loaded.frame.metadata().primaryFileComponent, GraphicsFrameComponent::None);
+}
+
+void GraphicsSceneFileLoaderTests::alignedRecordAtNonzeroOffsetAndTruncation()
+{
+    GraphicsFrameBuilder builder;
+    builder.addRange("range", makeRange(), "Range");
+    const auto frame = std::move(builder).publish().value();
+    auto bytes = std::make_shared<QByteArray>(7, '\0');
+    QBuffer device(bytes.get());
+    QVERIFY(device.open(QIODevice::ReadWrite));
+    QVERIFY(device.seek(7));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, device).success);
+    const auto fullSize = bytes->size();
+    QVERIFY(device.seek(7));
+    auto loaded = GraphicsSceneFileIO::readGraphicsFrame(device, GraphicsFrameContext::local(), bytes);
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const auto& values = loaded.frame.ranges().front().payload.zValues;
+    QCOMPARE(reinterpret_cast<std::uintptr_t>(values.data()) % alignof(float), std::uintptr_t(0));
+    QVERIFY(sameSpan(values, frame.ranges().front().payload.zValues));
+    loaded.frame = {};
+    device.close();
+    bytes->resize(fullSize - 1);
+    QVERIFY(device.open(QIODevice::ReadOnly));
+    QVERIFY(device.seek(7));
+    const auto truncated = GraphicsSceneFileIO::readGraphicsFrame(device, GraphicsFrameContext::local(), bytes);
+    QVERIFY(!truncated.succeeded());
+    QVERIFY(!truncated.diagnostic.isEmpty());
 }
 
 void GraphicsSceneFileLoaderTests::binaryDeviceEncodingMatchesFileAndOwnsDecodedStorage()
@@ -2586,6 +2615,36 @@ void GraphicsSceneFileLoaderTests::managedContextLoadsAllSupportedFormatsAndRele
     QCOMPARE(allocator->writableBytes(), std::size_t(0));
     QCOMPARE(allocator->publishedBytes(), std::size_t(0));
     QCOMPARE(allocator->adoptedBytes(), std::size_t(0));
+}
+
+void GraphicsSceneFileLoaderTests::managedRecordOwnershipAndAlias()
+{
+    GraphicsFrameBuilder builder;
+    builder.addRange("range", makeRange(), "Range");
+    const auto source = std::move(builder).publish().value();
+    auto bytes = std::make_shared<QByteArray>();
+    QBuffer device(bytes.get());
+    QVERIFY(device.open(QIODevice::ReadWrite));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(source, device).success);
+    auto allocator = std::make_shared<ManagedTestAllocator>(1024U * 1024U);
+    GraphicsFrameContext managed(allocator);
+    QVERIFY(device.seek(0));
+    const auto refused = GraphicsSceneFileIO::readGraphicsFrame(device, managed, bytes);
+    QVERIFY(!refused.succeeded());
+    QCOMPARE(refused.frameError, GraphicsFrameError::InvalidInput);
+    QCOMPARE(allocator->managedBytes(), std::size_t(0));
+    QVERIFY(device.seek(0));
+    auto decoded = GraphicsSceneFileIO::readGraphicsFrame(device, managed);
+    QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic));
+    QVERIFY(frameSpansBelongToDomain(decoded.frame, managed.domainId()));
+    auto retained = decoded.frame;
+    const auto* data = retained.ranges().front().payload.zValues.data();
+    QCOMPARE(data, decoded.frame.ranges().front().payload.zValues.data());
+    decoded.frame = {};
+    QVERIFY(allocator->managedBytes() > 0U);
+    QVERIFY(sameSpan(retained.ranges().front().payload.zValues, source.ranges().front().payload.zValues));
+    retained = {};
+    QCOMPARE(allocator->managedBytes(), std::size_t(0));
 }
 
 void GraphicsSceneFileLoaderTests::normalImageDecodeAllocatesOnceInDestinationContext()

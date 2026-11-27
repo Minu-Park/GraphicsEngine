@@ -1504,36 +1504,14 @@ GraphicsFileSaveResult saveSurfacePly(const SurfaceMeshData& mesh, const QString
     }
     return writePly(mesh.xyz, mesh.rgb, mesh.triangles, filePath);
 }
-GraphicsFrameFileLoadResult readGraphicsFrameImpl(
-    QIODevice& device,
+/** Reads one aligned frame record from the current stream position. */
+GraphicsFrameFileLoadResult readFrameRecord(
+    QDataStream& stream,
     GraphicsFrameContext& context,
     const bool loadedFromFile,
-    std::shared_ptr<const void> storageOwner,
-    GraphicsSceneFileIO::StorageResolver storageResolver)
+    const std::shared_ptr<const void>& storageOwner,
+    const GraphicsSceneFileIO::StorageResolver& storageResolver)
 {
-    if (!device.isReadable() || device.isSequential()
-        || device.openMode().testFlag(QIODevice::Text)
-        || ((storageOwner || storageResolver) && !qobject_cast<QBuffer*>(&device)))
-        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed,
-                           QStringLiteral("An open binary non-sequential readable device is required."));
-    QDataStream stream(&device);
-    stream.setVersion(QDataStream::Qt_6_4);
-    stream.setByteOrder(QDataStream::LittleEndian);
-    char magic[sizeof(kMagic) - 1U]{};
-    if (stream.readRawData(magic, static_cast<int>(sizeof(magic))) != static_cast<int>(sizeof(magic))
-        || std::equal(std::begin(magic), std::end(magic), std::begin(kMagic)) == false)
-    {
-        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
-                           QStringLiteral("The file is not a GraphicsFrame file."));
-    }
-    quint16 version = 0;
-    stream >> version;
-    if (stream.status() != QDataStream::Ok || version != kVersion)
-    {
-        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
-                           QStringLiteral("The GraphicsFrame version or flags are unsupported."));
-    }
-
     GraphicsFrameBuilder builder(context);
     if (!readFrameMetadata(stream, builder.content().metadata))
     {
@@ -1604,6 +1582,72 @@ GraphicsFrameFileLoadResult readGraphicsFrameImpl(
     result.frame = std::move(published).value();
     return result;
 }
+
+GraphicsFrameFileLoadResult readGraphicsFrameImpl(
+    QIODevice& device,
+    GraphicsFrameContext& context,
+    const bool loadedFromFile,
+    std::shared_ptr<const void> storageOwner,
+    GraphicsSceneFileIO::StorageResolver storageResolver)
+{
+    if (!device.isReadable() || device.isSequential()
+        || device.openMode().testFlag(QIODevice::Text)
+        || ((storageOwner || storageResolver) && !qobject_cast<QBuffer*>(&device)))
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed,
+                           QStringLiteral("An open binary non-sequential readable device is required."));
+    QDataStream stream(&device);
+    stream.setVersion(QDataStream::Qt_6_4);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    char magic[sizeof(kMagic) - 1U]{};
+    if (stream.readRawData(magic, static_cast<int>(sizeof(magic))) != static_cast<int>(sizeof(magic))
+        || std::equal(std::begin(magic), std::end(magic), std::begin(kMagic)) == false)
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                           QStringLiteral("The file is not a GraphicsFrame file."));
+    }
+    quint16 version = 0;
+    stream >> version;
+    if (stream.status() != QDataStream::Ok || version != kVersion)
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                           QStringLiteral("The GraphicsFrame version or flags are unsupported."));
+    }
+
+    return readFrameRecord(stream, context, loadedFromFile, storageOwner, storageResolver);
+}
+
+/** Writes one aligned frame record at the stream's absolute device offset. */
+GraphicsFileSaveResult writeFrameRecord(QDataStream& stream, const GraphicsFrame& frame)
+{
+    const auto writeResources = [&stream](const auto& resources, const auto& writePayload)
+    {
+        if (resources.size() > kMaxResourcesPerType) return false;
+        stream << static_cast<quint32>(resources.size());
+        for (const auto& resource : resources)
+        {
+            if (!writeResourceDescriptor(stream, resource.descriptor)
+                || !writeView(stream, resource.initialView)
+                || !writePayload(stream, resource.payload))
+            {
+                return false;
+            }
+        }
+        return stream.status() == QDataStream::Ok;
+    };
+    if (!writeFrameMetadata(stream, frame.metadata())
+        || !writeResources(frame.images(), writeGraphicsImage)
+        || !writeResources(frame.ranges(), writeRangeFrame)
+        || !writeResources(frame.pointClouds(), writePointCloud)
+        || !writeResources(frame.surfaces(), writeSurfaceMesh))
+    {
+        return failure(QStringLiteral("Could not write the GraphicsFrame data."));
+    }
+    GraphicsFileSaveResult result;
+    result.success = true;
+    return result;
+}
+
+
 } // namespace
 
 namespace GraphicsSceneFileIO
@@ -1655,32 +1699,7 @@ GraphicsFileSaveResult writeGraphicsFrame(const GraphicsFrame& frame, QIODevice&
         return failure(QStringLiteral("Could not write the GraphicsFrame header."));
     }
     stream << kVersion;
-    const auto writeResources = [&stream](const auto& resources, const auto& writePayload)
-    {
-        if (resources.size() > kMaxResourcesPerType) return false;
-        stream << static_cast<quint32>(resources.size());
-        for (const auto& resource : resources)
-        {
-            if (!writeResourceDescriptor(stream, resource.descriptor)
-                || !writeView(stream, resource.initialView)
-                || !writePayload(stream, resource.payload))
-            {
-                return false;
-            }
-        }
-        return stream.status() == QDataStream::Ok;
-    };
-    if (!writeFrameMetadata(stream, frame.metadata())
-        || !writeResources(frame.images(), writeGraphicsImage)
-        || !writeResources(frame.ranges(), writeRangeFrame)
-        || !writeResources(frame.pointClouds(), writePointCloud)
-        || !writeResources(frame.surfaces(), writeSurfaceMesh))
-    {
-        return failure(QStringLiteral("Could not write the GraphicsFrame data."));
-    }
-    GraphicsFileSaveResult result;
-    result.success = true;
-    return result;
+    return writeFrameRecord(stream, frame);
 }
 
 GraphicsFileSaveResult savePly(const GraphicsFrame& frame,
