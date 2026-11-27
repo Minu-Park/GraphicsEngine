@@ -41,6 +41,7 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/engine/GraphicsFrameAdapter.h
     src/engine/GraphicsPresentation.h
     src/engine/GraphicsPresentationConfig.h
+    src/engine/detail/GraphicsWriteLayout.h
     src/graphics/data/GraphicsData.h
     src/graphics/data/GraphicsRangeFrameWriter.h
     src/graphics/data/MeasurementField.h
