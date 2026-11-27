@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Replace one-shot frame-plane pre-grant plus throttled grant-one recovery with demand-driven per-class credit top-up (`preGrant`, `Publish`, `CreditRequest`, and `BecameIdle` wakes for starved sessions), publish-yield when another session is starved, `Reclaim` recovery of unreserved wallet credits under shared-budget pressure, `Goodbye{grantsReceived}` reconciliation of in-flight grants, protocol v2 (`kProtocolVersion = 2`), preallocated `GrantRecord` pools + broker `freeLeaseNodes` node reuse for zero-allocation steady publish/release/top-up host I/O cycles, and `GraphicsFramePlaneStats::reclaims`.
 - Add a headless process test for a killed producer and host-retained frame.
 - Queue frame-plane session sends through per-session intrusive duplex outboxes, preserving message order while avoiding socket waits on backing and final-holder release paths. Reuse Publish scratch, immutable session rosters and reader lease index nodes after setup.
 - Keep range projection busy through result application, release admission before future completion so continuations can start a new projection, queue fast worker completion on the GUI thread, and balance the long-task notification.

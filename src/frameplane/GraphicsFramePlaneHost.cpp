@@ -73,10 +73,15 @@ struct HostShared
     /** Tells every peer that had the freed backing installed to drop its mapping. Runs on any thread, lock-free of the broker. */
     static void onBackingFreedThunk(void* ctx, GraphicsFreedBacking freed) noexcept;
     void onBackingFreed(const GraphicsFreedBacking& freed) const noexcept;
+    static void onCapacityAvailableThunk(void* ctx) noexcept;
+    void onCapacityAvailable() const noexcept;
+    static void onReclaimNeededThunk(void* ctx, GraphicsReclaimRequest request) noexcept;
+    void onReclaimNeeded(const GraphicsReclaimRequest& request) const noexcept;
 
     GraphicsSharedBroker& broker;
     const GraphicsFramePlaneHostCallbacks callbacks;
     std::atomic<bool> stopping{false};
+    std::atomic<std::size_t> starvedSessions{0};
     mutable std::mutex mutex;
     const std::shared_ptr<const SessionList> emptyRoster = std::make_shared<const SessionList>();
     std::shared_ptr<const SessionList> m_roster = emptyRoster;
@@ -173,6 +178,35 @@ struct GraphicsFramePlaneHostSession::Impl
     {
         outbox.setHooks(Outbox::Hooks{&Impl::wakeThunk, this});
         if (role == GraphicsPeerRole::Producer) {
+            std::vector<GraphicsBackingClass> sortedClasses = classes;
+            std::sort(sortedClasses.begin(), sortedClasses.end(),
+                [](const GraphicsBackingClass& a, const GraphicsBackingClass& b) {
+                    return a.bytes != b.bytes ? a.bytes < b.bytes : a.alignment < b.alignment;
+                });
+            classStateCount = sortedClasses.size();
+            if (classStateCount > 0U) {
+                classStates = std::make_unique<ClassGrantState[]>(classStateCount);
+            }
+            std::size_t totalSlots = 0U;
+            for (std::size_t i = 0; i < classStateCount; ++i) {
+                classStates[i].bytes = sortedClasses[i].bytes;
+                classStates[i].alignment = sortedClasses[i].alignment;
+                classStates[i].target = sortedClasses[i].slotCount;
+                classStates[i].reclaimLink.bind(&outbox, &classStates[i], OutboundKind::HostReclaim);
+                totalSlots += sortedClasses[i].slotCount;
+            }
+            grantPoolSize = totalSlots;
+            if (grantPoolSize > 0U) {
+                grantPool = std::make_unique<GrantRecord[]>(grantPoolSize);
+                for (std::size_t i = grantPoolSize; i > 0U; --i) {
+                    GrantRecord& rec = grantPool[i - 1U];
+                    rec.grantLink.bind(&outbox, &rec, OutboundKind::HostGrant);
+                    rec.nextFree = grantFreeHead;
+                    grantFreeHead = &rec;
+                }
+                pendingGrantScratch.reserve(grantPoolSize);
+            }
+
             std::size_t slotSum = 0U;
             for (const GraphicsBackingClass& cls : classes) {
                 if (cls.slotCount > GraphicsFrameWire::kMaxStorageRefs - slotSum) {
@@ -183,6 +217,7 @@ struct GraphicsFramePlaneHostSession::Impl
             }
             publishScratchCap = slotSum;
             publishViewsScratch.reserve(publishScratchCap);
+            publishMatchedGrantsScratch.reserve(publishScratchCap);
             if (publishScratchCap > 3U) {
                 std::size_t tableCap = 16U;
                 while (tableCap < publishScratchCap * 2U) {
@@ -194,7 +229,6 @@ struct GraphicsFramePlaneHostSession::Impl
         }
     }
 
-    enum class GrantResult : std::uint8_t { Granted, Capacity, Failed };
     enum class InstallPhase : std::uint8_t { ColdPrepared = 0, Installed = 1, RetireQueued = 2, Retired = 3 };
 
     static void wakeThunk(void* const ctx) noexcept
@@ -263,25 +297,63 @@ struct GraphicsFramePlaneHostSession::Impl
         GraphicsAllocationId allocationId = 0;
         GraphicsLeaseId leaseId = 0;
         std::uint32_t generation = 0;
+        std::size_t classIndex = 0;
         std::uint64_t classBytes = 0;
         std::uint64_t alignment = 0;
         std::uint64_t mappedBytes = 0;
         std::uint64_t payloadOffset = 0;
+        std::uint64_t grantSequence = 0;
+        bool active = false;
         bool published = false;
         OutboundLink grantLink;
+        GrantRecord* nextFree = nullptr;
+    };
+
+    struct ClassGrantState final
+    {
+        std::size_t bytes = 0;
+        std::size_t alignment = 0;
+        std::size_t target = 0;
+        std::size_t outstanding = 0;
+        bool starved = false;
+        bool publishTopUpPending = false;
+        OutboundLink reclaimLink;
+        std::uint64_t reclaimCount = 0;
+    };
+
+    struct PendingGrant final
+    {
+        GrantRecord* grantRec = nullptr;
+        std::unique_ptr<InstalledBacking> newBacking;
+        GraphicsAllocationId allocationId = 0;
     };
 
     // Lock order: transactionMutex -> installedMutex -> readerMutex -> outbox.mutex(). Never call broker inside locks.
     std::mutex transactionMutex;
     std::mutex installedMutex;
     std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> installed;
-    std::unordered_map<GraphicsLeaseId, std::unique_ptr<GrantRecord>> grants; // producer; I/O thread writes, teardown drains
     std::mutex readerMutex; // readerLeases: producer I/O threads add, this session's I/O thread removes
     ReaderLeaseIndex readerLeases;
+
+    // Producer I/O thread grant pool and credit state (sized once at setup).
+    std::unique_ptr<ClassGrantState[]> classStates;
+    std::size_t classStateCount = 0;
+    std::unique_ptr<GrantRecord[]> grantPool;
+    std::size_t grantPoolSize = 0;
+    GrantRecord* grantFreeHead = nullptr;
+    std::vector<PendingGrant> pendingGrantScratch;
+    std::size_t starvedClassCount = 0;
+    std::uint64_t grantsIssued = 0;
+    std::uint64_t peerGrantsReceived = 0;
+    std::atomic<bool> topUpPending{false};
+    std::atomic<bool> reclaimPending{false};
+    std::atomic<bool> hasAnyStarved{false};
+    std::atomic<bool> hasUnusedGrants{false};
 
     // Producer I/O thread publish scratch (sized once at setup).
     std::size_t publishScratchCap = 0;
     std::vector<GraphicsAllocationRef> publishViewsScratch;
+    std::vector<GrantRecord*> publishMatchedGrantsScratch;
     std::vector<GraphicsLeaseId> publishSeenKeys;
     std::vector<std::uint32_t> publishSeenStamps;
     std::uint32_t publishStamp = 0;
@@ -295,6 +367,7 @@ struct GraphicsFramePlaneHostSession::Impl
     std::atomic<std::size_t> statRetireHighWater{0};
     std::atomic<std::uint64_t> statGrants{0};
     std::atomic<std::uint64_t> statCreditRequests{0};
+    std::atomic<std::uint64_t> statReclaims{0};
     std::atomic<std::uint64_t> statFrames{0};
     std::atomic<std::uint64_t> statReleases{0};
 
@@ -437,6 +510,14 @@ struct GraphicsFramePlaneHostSession::Impl
             tx.sliceCount = 1U;
             break;
         }
+        case OutboundKind::HostReclaim: {
+            const auto* const cls = static_cast<const ClassGrantState*>(link.record);
+            const std::size_t wireBytes = encodeReclaimInline(
+                controlTxBuffer.data(), cls->bytes, cls->alignment, cls->reclaimCount);
+            tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.sliceCount = 1U;
+            break;
+        }
         default:
             break;
         }
@@ -503,6 +584,10 @@ struct GraphicsFramePlaneHostSession::Impl
             statRetires.fetch_add(1U, std::memory_order_relaxed);
             break;
         }
+        case OutboundKind::HostReclaim:
+            outbox.complete(link);
+            statReclaims.fetch_add(1U, std::memory_order_relaxed);
+            break;
         default:
             outbox.complete(link);
             break;
@@ -529,6 +614,16 @@ struct GraphicsFramePlaneHostSession::Impl
         bool running = !outbox.hasStateViolation() && ((role != GraphicsPeerRole::Producer) || preGrant());
 
         while (running) {
+            if (role == GraphicsPeerRole::Producer) {
+                if (reclaimPending.exchange(false, std::memory_order_acq_rel)) {
+                    running = processReclaimPending();
+                    if (!running) break;
+                }
+                if (topUpPending.exchange(false, std::memory_order_acq_rel)) {
+                    running = topUpStarvedClasses();
+                    if (!running) break;
+                }
+            }
             if (outbox.hasStateViolation()) {
                 running = protocolFail(GraphicsProtocolError::OutboundStateViolation,
                     QStringLiteral("Outbound link state violation."));
@@ -585,7 +680,6 @@ struct GraphicsFramePlaneHostSession::Impl
             activeTx->reset();
         }
         std::unordered_map<GraphicsAllocationId, std::unique_ptr<InstalledBacking>> droppedInstalled;
-        std::unordered_map<GraphicsLeaseId, std::unique_ptr<GrantRecord>> droppedGrants;
         ReaderLeaseIndex droppedReaderLeases;
         {
             std::lock_guard<std::mutex> instLock(installedMutex);
@@ -599,11 +693,9 @@ struct GraphicsFramePlaneHostSession::Impl
             }
             activeRetireQueued = 0U;
             droppedInstalled.swap(installed);
-            droppedGrants.swap(grants);
             droppedReaderLeases.swap(readerLeases);
         }
         droppedReaderLeases.clear();
-        droppedGrants.clear();
         droppedInstalled.clear();
     }
 
@@ -626,9 +718,11 @@ struct GraphicsFramePlaneHostSession::Impl
         }
 
         if (type == MessageType::Goodbye) {
-            if (!decodeGoodbye(payload)) {
+            GoodbyeMessage goodbye;
+            if (!decodeGoodbye(payload, &goodbye)) {
                 return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Goodbye."));
             }
+            peerGrantsReceived = goodbye.grantsReceived;
             return fail(GraphicsSessionEndReason::CleanGoodbye, GraphicsProtocolError::None);
         }
         if (type == MessageType::Release) return handleRelease(payload);
@@ -642,119 +736,302 @@ struct GraphicsFramePlaneHostSession::Impl
 
     // -- Producer: grants ------------------------------------------------------
 
+    [[nodiscard]] std::size_t findFittingClassIndex(
+        const std::size_t bytes, const std::size_t alignment) const noexcept
+    {
+        for (std::size_t i = 0; i < classStateCount; ++i) {
+            if (classStates[i].bytes >= bytes && classStates[i].alignment >= alignment) {
+                return i;
+            }
+        }
+        return classStateCount;
+    }
+
+    [[nodiscard]] GrantRecord* findActiveGrant(const GraphicsLeaseId leaseId) noexcept
+    {
+        for (std::size_t i = 0; i < grantPoolSize; ++i) {
+            if (grantPool[i].active && grantPool[i].leaseId == leaseId) {
+                return &grantPool[i];
+            }
+        }
+        return nullptr;
+    }
+
+    [[nodiscard]] GrantRecord* acquireGrantRecord() noexcept
+    {
+        if (grantFreeHead == nullptr) return nullptr;
+        GrantRecord* const rec = grantFreeHead;
+        grantFreeHead = rec->nextFree;
+        rec->nextFree = nullptr;
+        rec->active = true;
+        rec->published = false;
+        rec->grantSequence = 0;
+        return rec;
+    }
+
+    void releaseGrantRecord(GrantRecord* const rec) noexcept
+    {
+        rec->active = false;
+        rec->published = false;
+        rec->allocationId = 0;
+        rec->leaseId = 0;
+        rec->generation = 0;
+        rec->grantSequence = 0;
+        rec->nextFree = grantFreeHead;
+        grantFreeHead = rec;
+    }
+
+    void syncHasUnusedGrants() noexcept
+    {
+        bool anyUnused = false;
+        for (std::size_t i = 0; i < classStateCount; ++i) {
+            if (classStates[i].outstanding > 0U) {
+                anyUnused = true;
+                break;
+            }
+        }
+        hasUnusedGrants.store(anyUnused, std::memory_order_release);
+    }
+
+    void setClassStarved(const std::size_t classIdx, const bool value) noexcept
+    {
+        if (classIdx >= classStateCount) return;
+        ClassGrantState& cls = classStates[classIdx];
+        if (cls.starved == value) return;
+        cls.starved = value;
+        if (value) {
+            if (starvedClassCount == 0U) {
+                hasAnyStarved.store(true, std::memory_order_release);
+                shared->starvedSessions.fetch_add(1U, std::memory_order_relaxed);
+            }
+            ++starvedClassCount;
+        } else {
+            if (starvedClassCount > 0U) {
+                --starvedClassCount;
+                if (starvedClassCount == 0U) {
+                    hasAnyStarved.store(false, std::memory_order_release);
+                    shared->starvedSessions.fetch_sub(1U, std::memory_order_relaxed);
+                }
+            }
+        }
+    }
+
     [[nodiscard]] bool preGrant()
     {
-        for (const GraphicsBackingClass& cls : classes) {
-            for (std::size_t slot = 0; slot < cls.slotCount; ++slot) {
-                const GrantResult result = grantOne(cls.bytes, cls.alignment);
-                if (result == GrantResult::Failed) return false;
-                if (result == GrantResult::Capacity) break;
+        for (std::size_t i = 0; i < classStateCount; ++i) {
+            if (!topUpClass(i, true, false)) {
+                return false;
             }
         }
         return true;
     }
 
-    /** Grants one credit; Install precedes the Grant that first names a backing. */
-    GrantResult grantOne(const std::size_t bytes, const std::size_t alignment)
+    [[nodiscard]] bool topUpStarvedClasses()
     {
-        auto granted = shared->broker.grantWriter(peerId, epoch, bytes, alignment);
-        if (!granted) {
-            const GraphicsLeaseError error = granted.error();
-            if (error == GraphicsLeaseError::Disconnected || error == GraphicsLeaseError::WrongEpoch
-                || error == GraphicsLeaseError::WrongPeer) {
-                fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, leaseErrorText(error));
-                return GrantResult::Failed;
+        for (std::size_t i = 0; i < classStateCount; ++i) {
+            if (classStates[i].starved && !topUpClass(i, false, false)) {
+                return false;
             }
-            return GrantResult::Capacity; // no capacity now, or no class fits: the peer simply stays empty
         }
-        const GraphicsWriterGrant grant = granted.value();
+        return true;
+    }
 
-        std::unique_ptr<InstalledBacking> newBacking;
-        if (grant.needsInstall) {
-            auto descriptor = shared->broker.exportWritableDescriptor(grant.leaseId, grant.generation, peerId, epoch);
-            if (!descriptor) {
-                fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, leaseErrorText(descriptor.error()));
-                return GrantResult::Failed;
+    [[nodiscard]] bool processReclaimPending()
+    {
+        OutboundBatch batch;
+        Outbox::CommitStatus status = Outbox::CommitStatus::Committed;
+        bool shouldWake = false;
+        {
+            std::lock_guard<std::mutex> outLock(outbox.mutex());
+            for (std::size_t i = 0; i < classStateCount; ++i) {
+                ClassGrantState& cls = classStates[i];
+                if (cls.outstanding == 0U) continue;
+                const auto count = static_cast<std::uint64_t>(cls.outstanding);
+                if (cls.reclaimLink.isIdle()) {
+                    cls.reclaimCount = count;
+                    batch.push(cls.reclaimLink);
+                } else if (cls.reclaimLink.state == OutboundState::Linked && count > cls.reclaimCount) {
+                    cls.reclaimCount = count;
+                }
             }
-            newBacking = std::make_unique<InstalledBacking>();
-            newBacking->allocationId = grant.allocationId;
-            newBacking->phase = InstallPhase::ColdPrepared;
-            newBacking->descriptor = std::move(descriptor).value();
-            newBacking->readOnlyDescriptor = false;
-            newBacking->mappedBytes = grant.mappedBytes;
-            newBacking->payloadOffset = grant.payloadOffset;
-            newBacking->payloadCapacity = grant.classBytes;
-            newBacking->alignment = grant.alignment;
-            newBacking->installLink.bind(&outbox, newBacking.get(), OutboundKind::HostInstall);
-            newBacking->retireLink.bind(&outbox, newBacking.get(), OutboundKind::HostRetire);
+            if (!batch.empty()) {
+                status = outbox.commitLocked(batch, &shouldWake);
+            }
+        }
+        outbox.wakeOutsideLock(shouldWake);
+        if (status == Outbox::CommitStatus::StateViolation) {
+            return protocolFail(GraphicsProtocolError::OutboundStateViolation,
+                QStringLiteral("Outbound link state violation on reclaim."));
+        }
+        return true;
+    }
+
+    /** Tops up one class up to its target; Install precedes the Grant that first names a backing. */
+    [[nodiscard]] bool topUpClass(const std::size_t classIdx, const bool fromPreGrant, const bool fromPublish)
+    {
+        if (classIdx >= classStateCount) return true;
+        ClassGrantState& cls = classStates[classIdx];
+
+        if (cls.starved && cls.outstanding > 0U) {
+            setClassStarved(classIdx, false);
+        }
+        if (cls.outstanding >= cls.target) {
+            return true;
         }
 
-        auto grantRec = std::make_unique<GrantRecord>();
-        grantRec->allocationId = grant.allocationId;
-        grantRec->leaseId = grant.leaseId;
-        grantRec->generation = grant.generation;
-        grantRec->classBytes = grant.classBytes;
-        grantRec->alignment = grant.alignment;
-        grantRec->mappedBytes = grant.mappedBytes;
-        grantRec->payloadOffset = grant.payloadOffset;
-        grantRec->grantLink.bind(&outbox, grantRec.get(), OutboundKind::HostGrant);
+        if (fromPublish) {
+            const std::size_t totalStarved = shared->starvedSessions.load(std::memory_order_relaxed);
+            const std::size_t selfStarved = (starvedClassCount > 0U) ? 1U : 0U;
+            if (!cls.starved && totalStarved > selfStarved) {
+                return true; // yield under pressure while another session has a starved class
+            }
+        }
+
+        FRAMEPLANE_TEST_PROBE(TopUpGrant);
+
+        if (fromPreGrant && cls.outstanding == 0U) {
+            // Mark starved before calling grantWriter so budget-full Capacity can raise Reclaim without a race.
+            setClassStarved(classIdx, true);
+        }
+
+        pendingGrantScratch.clear();
+        const auto rollbackPending = qScopeGuard([&] {
+            for (PendingGrant& pg : pendingGrantScratch) {
+                if (pg.grantRec != nullptr) {
+                    releaseGrantRecord(pg.grantRec);
+                }
+            }
+            pendingGrantScratch.clear();
+        });
+
+        while (cls.outstanding + pendingGrantScratch.size() < cls.target) {
+            auto granted = shared->broker.grantWriter(peerId, epoch, cls.bytes, cls.alignment);
+            if (!granted) {
+                const GraphicsLeaseError error = granted.error();
+                if (error == GraphicsLeaseError::Disconnected || error == GraphicsLeaseError::WrongEpoch
+                    || error == GraphicsLeaseError::WrongPeer) {
+                    fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, leaseErrorText(error));
+                    return false;
+                }
+                break; // Capacity: stop granting this class for now
+            }
+            const GraphicsWriterGrant grant = granted.value();
+
+            std::unique_ptr<InstalledBacking> newBacking;
+            if (grant.needsInstall) {
+                auto descriptor = shared->broker.exportWritableDescriptor(grant.leaseId, grant.generation, peerId, epoch);
+                if (!descriptor) {
+                    fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None,
+                        leaseErrorText(descriptor.error()));
+                    return false;
+                }
+                newBacking = std::make_unique<InstalledBacking>();
+                newBacking->allocationId = grant.allocationId;
+                newBacking->phase = InstallPhase::ColdPrepared;
+                newBacking->descriptor = std::move(descriptor).value();
+                newBacking->readOnlyDescriptor = false;
+                newBacking->mappedBytes = grant.mappedBytes;
+                newBacking->payloadOffset = grant.payloadOffset;
+                newBacking->payloadCapacity = grant.classBytes;
+                newBacking->alignment = grant.alignment;
+                newBacking->installLink.bind(&outbox, newBacking.get(), OutboundKind::HostInstall);
+                newBacking->retireLink.bind(&outbox, newBacking.get(), OutboundKind::HostRetire);
+            }
+
+            GrantRecord* const grantRec = acquireGrantRecord();
+            if (grantRec == nullptr) {
+                fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None,
+                    QStringLiteral("Grant pool exhausted."));
+                return false;
+            }
+            grantRec->allocationId = grant.allocationId;
+            grantRec->leaseId = grant.leaseId;
+            grantRec->generation = grant.generation;
+            grantRec->classIndex = classIdx;
+            grantRec->classBytes = grant.classBytes;
+            grantRec->alignment = grant.alignment;
+            grantRec->mappedBytes = grant.mappedBytes;
+            grantRec->payloadOffset = grant.payloadOffset;
+            pendingGrantScratch.push_back(PendingGrant{grantRec, std::move(newBacking), grant.allocationId});
+        }
+
+        if (pendingGrantScratch.empty()) {
+            return true;
+        }
 
         bool shouldWake = false;
         bool committed = false;
-        std::unique_ptr<InstalledBacking> failedBacking;
-        std::unique_ptr<GrantRecord> failedGrant;
+        std::size_t failedBackingCount = 0;
         {
             std::lock_guard<std::mutex> instLock(installedMutex);
-            const bool createdNewBacking = static_cast<bool>(newBacking);
-            if (createdNewBacking) {
-                installed.emplace(grant.allocationId, std::move(newBacking));
-            }
-            const auto bIt = installed.find(grant.allocationId);
-            if (bIt == installed.end()) {
-                failedGrant = std::move(grantRec);
-            } else {
+            OutboundBatch batch;
+            std::size_t addedDependents = 0;
+            bool missingBacking = false;
+            for (PendingGrant& pg : pendingGrantScratch) {
+                const bool createdNewBacking = static_cast<bool>(pg.newBacking);
+                if (createdNewBacking) {
+                    installed.emplace(pg.allocationId, std::move(pg.newBacking));
+                }
+                const auto bIt = installed.find(pg.allocationId);
+                if (bIt == installed.end()) {
+                    missingBacking = true;
+                    break;
+                }
                 InstalledBacking* const backing = bIt->second.get();
                 ++backing->activeDependents;
-                grants.emplace(grant.leaseId, std::move(grantRec));
-
-                OutboundBatch batch;
+                ++addedDependents;
                 if (createdNewBacking) {
                     batch.push(backing->installLink);
                 }
-                GrantRecord* const gPtr = grants.at(grant.leaseId).get();
-                batch.push(gPtr->grantLink);
+                batch.push(pg.grantRec->grantLink);
+            }
 
-                Outbox::CommitStatus status = Outbox::CommitStatus::Closed;
-                {
-                    std::lock_guard<std::mutex> outLock(outbox.mutex());
-                    status = outbox.commitLocked(batch, &shouldWake);
+            Outbox::CommitStatus status = Outbox::CommitStatus::Closed;
+            if (!missingBacking) {
+                std::lock_guard<std::mutex> outLock(outbox.mutex());
+                status = outbox.commitLocked(batch, &shouldWake);
+            } else {
+                batch.clearUncommitted();
+            }
+
+            if (status == Outbox::CommitStatus::Committed) {
+                committed = true;
+                for (PendingGrant& pg : pendingGrantScratch) {
+                    pg.grantRec->grantSequence = ++grantsIssued;
+                    pg.grantRec = nullptr;
                 }
-                if (status == Outbox::CommitStatus::Committed) {
-                    committed = true;
-                } else {
-                    if (backing->activeDependents > 0U) {
-                        --backing->activeDependents;
-                    }
-                    const auto gIt = grants.find(grant.leaseId);
-                    if (gIt != grants.end()) {
-                        failedGrant = std::move(gIt->second);
-                        grants.erase(gIt);
-                    }
-                    if (createdNewBacking && backing->activeDependents == 0U && backing->installLink.isIdle()) {
-                        failedBacking = std::move(bIt->second);
-                        installed.erase(bIt);
+                cls.outstanding += pendingGrantScratch.size();
+                syncHasUnusedGrants();
+                if (cls.starved && cls.outstanding > 0U) {
+                    setClassStarved(classIdx, false);
+                }
+            } else {
+                for (std::size_t k = 0; k < addedDependents; ++k) {
+                    const auto bIt = installed.find(pendingGrantScratch[k].allocationId);
+                    if (bIt != installed.end()) {
+                        InstalledBacking* const backing = bIt->second.get();
+                        if (backing->activeDependents > 0U) {
+                            --backing->activeDependents;
+                        }
+                        if (backing->phase == InstallPhase::ColdPrepared && backing->activeDependents == 0U
+                            && backing->installLink.isIdle()) {
+                            pendingGrantScratch[k].newBacking = std::move(bIt->second);
+                            installed.erase(bIt);
+                            ++failedBackingCount;
+                        }
                     }
                 }
             }
         }
-        failedGrant.reset();
-        failedBacking.reset();
+        (void)failedBackingCount;
+        // Destroy any rolled-back InstalledBackings outside locks.
+        pendingGrantScratch.clear();
         outbox.wakeOutsideLock(shouldWake);
         if (!committed) {
             fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None, QStringLiteral("Outbox closed."));
-            return GrantResult::Failed;
+            return false;
         }
-        return GrantResult::Granted;
+        return true;
     }
 
     bool handleCreditRequest(const QByteArray& payload)
@@ -769,8 +1046,12 @@ struct GraphicsFramePlaneHostSession::Impl
 #endif
         constexpr auto kMax = static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)());
         if (request.requestedBytes > kMax || request.alignment > kMax) return true; // no class can fit it
-        return grantOne(static_cast<std::size_t>(request.requestedBytes), static_cast<std::size_t>(request.alignment))
-            != GrantResult::Failed;
+        const std::size_t classIdx = findFittingClassIndex(
+            static_cast<std::size_t>(request.requestedBytes),
+            static_cast<std::size_t>(request.alignment));
+        if (classIdx >= classStateCount) return true;
+        setClassStarved(classIdx, true);
+        return topUpClass(classIdx, false, false);
     }
 
     // -- Producer: publish -----------------------------------------------------
@@ -785,6 +1066,8 @@ struct GraphicsFramePlaneHostSession::Impl
 
         // Every lease must be one this session was granted, unpublished, with the granted allocation and
         // generation. Nothing is published until all of them check out.
+        publishMatchedGrantsScratch.clear();
+        const auto clearMatched = qScopeGuard([&] { publishMatchedGrantsScratch.clear(); });
         {
         FRAMEPLANE_TEST_PROBE(Duplicate);
         if (++publishStamp == 0U) {
@@ -811,25 +1094,39 @@ struct GraphicsFramePlaneHostSession::Impl
             if (duplicate) {
                 return protocolFail(GraphicsProtocolError::DuplicateLease, QStringLiteral("Lease %1 appears twice.").arg(lease.leaseId));
             }
-            const auto it = grants.find(lease.leaseId);
-            if (it == grants.end()) {
+            GrantRecord* const rec = findActiveGrant(lease.leaseId);
+            if (rec == nullptr) {
                 return protocolFail(GraphicsProtocolError::UnknownLease,
                     QStringLiteral("Lease %1 was not granted to this session.").arg(lease.leaseId));
             }
-            if (it->second->published || it->second->allocationId != lease.allocationId
-                || it->second->generation != lease.generation) {
+            if (rec->published || rec->allocationId != lease.allocationId
+                || rec->generation != lease.generation) {
                 return protocolFail(GraphicsProtocolError::LeaseMismatch,
                     QStringLiteral("Lease %1 does not match its grant.").arg(lease.leaseId));
             }
+            publishMatchedGrantsScratch.push_back(rec);
         }
         }
-        for (const GraphicsSubmittedLease& lease : publish.leases) {
+        for (std::size_t i = 0; i < classStateCount; ++i) {
+            classStates[i].publishTopUpPending = false;
+        }
+        for (std::size_t i = 0; i < publish.leases.size(); ++i) {
+            const GraphicsSubmittedLease& lease = publish.leases[i];
             const auto result = shared->broker.publish(lease.leaseId, lease.generation, peerId, epoch);
             if (!result) {
                 return protocolFail(GraphicsProtocolError::PublishRejected, leaseErrorText(result.error()));
             }
-            grants.at(lease.leaseId)->published = true;
+            GrantRecord* const rec = publishMatchedGrantsScratch[i];
+            rec->published = true;
+            if (rec->classIndex < classStateCount) {
+                ClassGrantState& cls = classStates[rec->classIndex];
+                if (cls.outstanding > 0U) {
+                    --cls.outstanding;
+                }
+                cls.publishTopUpPending = true;
+            }
         }
+        syncHasUnusedGrants();
 
         auto& views = publishViewsScratch;
         const auto clearViews = qScopeGuard([&views] { views.clear(); });
@@ -863,6 +1160,15 @@ struct GraphicsFramePlaneHostSession::Impl
             shared->callbacks.onFrame(peerId, epoch, std::move(frame));
         }
         fanOutToReaders(publish.leases, publish.frameBody);
+
+        for (std::size_t i = 0; i < classStateCount; ++i) {
+            if (classStates[i].publishTopUpPending) {
+                classStates[i].publishTopUpPending = false;
+                if (!topUpClass(i, false, true)) {
+                    return false;
+                }
+            }
+        }
         return true;
     }
 
@@ -1074,35 +1380,45 @@ struct GraphicsFramePlaneHostSession::Impl
         statReleases.fetch_add(1U, std::memory_order_relaxed);
 
         if (role == GraphicsPeerRole::Producer) {
-            std::unique_ptr<GrantRecord> releasedGrant;
+            FRAMEPLANE_TEST_PROBE(HostRelease);
             GraphicsProtocolError err = GraphicsProtocolError::None;
             QString errDetail;
             {
                 std::lock_guard<std::mutex> instLock(installedMutex);
                 std::lock_guard<std::mutex> outLock(outbox.mutex());
-                const auto it = grants.find(release.leaseId);
-                if (it == grants.end()) {
+                GrantRecord* const rec = findActiveGrant(release.leaseId);
+                if (rec == nullptr) {
                     err = GraphicsProtocolError::UnknownLease;
                     errDetail = QStringLiteral("Lease %1 is not held.").arg(release.leaseId);
-                } else if (it->second->generation != release.generation) {
+                } else if (rec->generation != release.generation) {
                     err = GraphicsProtocolError::LeaseMismatch;
                     errDetail = QStringLiteral("Lease %1 has another generation.").arg(release.leaseId);
-                } else if (!it->second->grantLink.isIdle()) {
+                } else if (!rec->grantLink.isIdle()) {
                     err = GraphicsProtocolError::ReleaseRejected;
                     errDetail = QStringLiteral("Lease %1 was released before its Grant completed.").arg(release.leaseId);
                 } else {
-                    const auto bIt = installed.find(it->second->allocationId);
+                    const auto bIt = installed.find(rec->allocationId);
                     if (bIt != installed.end() && bIt->second->activeDependents > 0U) {
                         --bIt->second->activeDependents;
                     }
-                    releasedGrant = std::move(it->second);
-                    grants.erase(it);
+                    if (!rec->published && rec->classIndex < classStateCount) {
+                        ClassGrantState& cls = classStates[rec->classIndex];
+                        if (cls.outstanding > 0U) {
+                            --cls.outstanding;
+                        }
+                        syncHasUnusedGrants();
+                    }
+                    releaseGrantRecord(rec);
                 }
             }
-            releasedGrant.reset();
             if (err != GraphicsProtocolError::None) {
                 return protocolFail(err, std::move(errDetail));
             }
+            const auto result = shared->broker.releaseLease(release.leaseId, release.generation, peerId, epoch);
+            if (!result) {
+                return protocolFail(GraphicsProtocolError::ReleaseRejected, leaseErrorText(result.error()));
+            }
+            return true;
         } else {
             GraphicsProtocolError err = GraphicsProtocolError::None;
             QString errDetail;
@@ -1207,6 +1523,33 @@ struct GraphicsFramePlaneHostSession::Impl
     {
         channel->close();
 
+        for (std::size_t i = 0; i < classStateCount; ++i) {
+            setClassStarved(i, false);
+        }
+
+        if (endReason == GraphicsSessionEndReason::CleanGoodbye && endSet && role == GraphicsPeerRole::Producer) {
+            for (std::size_t i = 0; i < grantPoolSize; ++i) {
+                GrantRecord& rec = grantPool[i];
+                if (rec.active && !rec.published && rec.grantSequence > peerGrantsReceived) {
+                    (void)shared->broker.releaseLease(rec.leaseId, rec.generation, peerId, epoch);
+                    if (rec.classIndex < classStateCount && classStates[rec.classIndex].outstanding > 0U) {
+                        --classStates[rec.classIndex].outstanding;
+                    }
+                    releaseGrantRecord(&rec);
+                }
+            }
+        }
+
+        for (std::size_t i = 0; i < grantPoolSize; ++i) {
+            if (grantPool[i].active) {
+                releaseGrantRecord(&grantPool[i]);
+            }
+        }
+        for (std::size_t i = 0; i < classStateCount; ++i) {
+            classStates[i].outstanding = 0U;
+        }
+        syncHasUnusedGrants();
+
         bool clean = false;
         if (endReason == GraphicsSessionEndReason::CleanGoodbye && endSet) {
             const auto closed = shared->broker.closeEpoch(peerId, epoch);
@@ -1228,7 +1571,6 @@ struct GraphicsFramePlaneHostSession::Impl
             std::lock_guard<std::mutex> lock(readerMutex);
             readerLeases.clear();
         }
-        grants.clear();
         ended.store(true, std::memory_order_release);
 
         GraphicsSessionEvent event;
@@ -1291,6 +1633,7 @@ GraphicsFramePlaneStats GraphicsFramePlaneHostSession::stats() const
     stats.retires = m_impl->statRetires.load(std::memory_order_relaxed);
     stats.grants = m_impl->statGrants.load(std::memory_order_relaxed);
     stats.creditRequests = m_impl->statCreditRequests.load(std::memory_order_relaxed);
+    stats.reclaims = m_impl->statReclaims.load(std::memory_order_relaxed);
     stats.frames = m_impl->statFrames.load(std::memory_order_relaxed);
     stats.releases = m_impl->statReleases.load(std::memory_order_relaxed);
     stats.retireHighWater = m_impl->statRetireHighWater.load(std::memory_order_relaxed);
@@ -1318,6 +1661,55 @@ void HostShared::onBackingFreed(const GraphicsFreedBacking& freed) const noexcep
     }
 }
 
+void HostShared::onCapacityAvailableThunk(void* const ctx) noexcept
+{
+    static_cast<HostShared*>(ctx)->onCapacityAvailable();
+}
+
+void HostShared::onCapacityAvailable() const noexcept
+{
+    if (stopping.load(std::memory_order_acquire)) return;
+    const auto live = roster();
+    for (const auto& session : *live) {
+        GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
+        if (impl.role == GraphicsPeerRole::Producer && !impl.ended.load(std::memory_order_acquire)
+            && impl.hasAnyStarved.load(std::memory_order_acquire)) {
+            impl.topUpPending.store(true, std::memory_order_release);
+            impl.channel->wakeDuplex();
+        }
+    }
+}
+
+void HostShared::onReclaimNeededThunk(void* const ctx, const GraphicsReclaimRequest request) noexcept
+{
+    static_cast<HostShared*>(ctx)->onReclaimNeeded(request);
+}
+
+void HostShared::onReclaimNeeded(const GraphicsReclaimRequest& request) const noexcept
+{
+    if (stopping.load(std::memory_order_acquire) || request.peerId == 0U || request.epoch == 0U) return;
+    const auto live = roster();
+    bool requesterStarved = false;
+    for (const auto& session : *live) {
+        const GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
+        if (impl.peerId == request.peerId && impl.epoch == request.epoch) {
+            requesterStarved = impl.hasAnyStarved.load(std::memory_order_acquire);
+            break;
+        }
+    }
+    if (!requesterStarved) return;
+
+    for (const auto& session : *live) {
+        GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
+        if (impl.role == GraphicsPeerRole::Producer && !impl.ended.load(std::memory_order_acquire)
+            && !(impl.peerId == request.peerId && impl.epoch == request.epoch)
+            && impl.hasUnusedGrants.load(std::memory_order_acquire)) {
+            impl.reclaimPending.store(true, std::memory_order_release);
+            impl.channel->wakeDuplex();
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // GraphicsFramePlaneHost
 // ---------------------------------------------------------------------------
@@ -1340,17 +1732,45 @@ GraphicsBrokerResult<std::unique_ptr<GraphicsFramePlaneHost>> GraphicsFramePlane
         }
         return registered.error();
     }
-    return std::unique_ptr<GraphicsFramePlaneHost>(
-        new GraphicsFramePlaneHost(broker, std::move(shared), std::move(registered).value()));
+    auto capRegistered = broker.setCapacityAvailableCallback(GraphicsSharedBroker::CapacityAvailableCallback{
+        shared,
+        &HostShared::onCapacityAvailableThunk});
+    if (!capRegistered) {
+        if (error) {
+            *error = QStringLiteral("Broker rejected capacity-available callback registration (%1).")
+                .arg(static_cast<int>(capRegistered.error()));
+        }
+        return capRegistered.error();
+    }
+    auto reclaimRegistered = broker.setReclaimNeededCallback(GraphicsSharedBroker::ReclaimNeededCallback{
+        shared,
+        &HostShared::onReclaimNeededThunk});
+    if (!reclaimRegistered) {
+        if (error) {
+            *error = QStringLiteral("Broker rejected reclaim-needed callback registration (%1).")
+                .arg(static_cast<int>(reclaimRegistered.error()));
+        }
+        return reclaimRegistered.error();
+    }
+    return std::unique_ptr<GraphicsFramePlaneHost>(new GraphicsFramePlaneHost(
+        broker,
+        std::move(shared),
+        std::move(registered).value(),
+        std::move(capRegistered).value(),
+        std::move(reclaimRegistered).value()));
 }
 
 GraphicsFramePlaneHost::GraphicsFramePlaneHost(
     GraphicsSharedBroker& broker,
     std::shared_ptr<HostShared> shared,
-    GraphicsSharedBroker::BackingFreedRegistration freedRegistration) noexcept
+    GraphicsSharedBroker::BackingFreedRegistration freedRegistration,
+    GraphicsSharedBroker::CapacityAvailableRegistration capacityRegistration,
+    GraphicsSharedBroker::ReclaimNeededRegistration reclaimRegistration) noexcept
     : m_broker(broker)
     , m_shared(std::move(shared))
     , m_freedRegistration(std::move(freedRegistration))
+    , m_capacityRegistration(std::move(capacityRegistration))
+    , m_reclaimRegistration(std::move(reclaimRegistration))
 {
 }
 
@@ -1374,6 +1794,8 @@ void GraphicsFramePlaneHost::shutdown() noexcept
         sessions = std::atomic_exchange_explicit(&m_shared->m_roster, m_shared->emptyRoster, std::memory_order_acq_rel);
     }
     m_freedRegistration.unregister();
+    m_capacityRegistration.unregister();
+    m_reclaimRegistration.unregister();
     for (const auto& session : *sessions) {
         session->m_impl->requestStop();
     }

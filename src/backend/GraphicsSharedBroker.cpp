@@ -522,6 +522,52 @@ std::vector<GraphicsSubmittedLease> GraphicsSharedCreditWallet::takeSubmittedLea
     return out;
 }
 
+std::size_t GraphicsSharedCreditWallet::reclaimCredits(
+    const std::size_t classBytes,
+    const std::size_t alignment,
+    const std::size_t maxCount) noexcept
+{
+    if (!m_impl || maxCount == 0U || classBytes == 0U || !isPowerOfTwo(alignment))
+    {
+        return 0U;
+    }
+
+    Impl::CreditSlot* dropHead = nullptr;
+    std::size_t reclaimed = 0U;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        if (m_impl->shuttingDown) return 0U;
+
+        const std::size_t bucketIndex = m_impl->findFittingBucketLocked(classBytes, alignment);
+        if (bucketIndex >= m_impl->buckets.size()) return 0U;
+
+        auto& bucket = m_impl->buckets[bucketIndex];
+        if (bucket.spec.bytes != classBytes || bucket.spec.alignment != alignment)
+        {
+            return 0U;
+        }
+        m_impl->reclaimAbandonedLocked(bucketIndex);
+
+        while (reclaimed < maxCount && !bucket.freeCredits.empty())
+        {
+            Impl::CreditSlot* const slot = bucket.freeCredits.back();
+            bucket.freeCredits.pop_back();
+            slot->nextDrop = dropHead;
+            dropHead = slot;
+            ++reclaimed;
+        }
+    }
+
+    while (dropHead != nullptr)
+    {
+        Impl::CreditSlot* const slot = dropHead;
+        dropHead = slot->nextDrop;
+        slot->nextDrop = nullptr;
+        delete slot;
+    }
+    return reclaimed;
+}
+
 void GraphicsSharedCreditWallet::shutdown() noexcept
 {
     if (!m_impl) return;
@@ -650,6 +696,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     {
         BackingRecord* head = nullptr;
         BackingRecord* tail = nullptr;
+        bool capacityAvailable = false;
 
         FreedBatch() noexcept = default;
         FreedBatch(const FreedBatch&) = delete;
@@ -698,13 +745,74 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
                 rec->readOnlyMap.reset();
                 delete rec;
             }
+            capacityAvailable = false;
         }
     };
 
-    struct Registration final
+    enum class CallbackSlotKind : std::uint8_t
+    {
+        BackingFreed = 0,
+        CapacityAvailable = 1,
+        ReclaimNeeded = 2
+    };
+
+    struct CallbackRecord final
     {
         std::uint64_t id = 0;
-        GraphicsSharedBroker::BackingFreedCallback callback;
+        std::shared_ptr<void> context;
+        void (*freedNotify)(void* context, GraphicsFreedBacking freed) noexcept = nullptr;
+        void (*capacityNotify)(void* context) noexcept = nullptr;
+        void (*reclaimNotify)(void* context, GraphicsReclaimRequest request) noexcept = nullptr;
+    };
+
+    struct CallbackSlot final
+    {
+        std::atomic<bool> hasCallback{false};
+        std::mutex mutex;
+        bool closed = false;
+        std::uint64_t nextRegistrationId = 1;
+        std::shared_ptr<const CallbackRecord> active;
+
+        [[nodiscard]] std::shared_ptr<const CallbackRecord> acquire() noexcept
+        {
+            if (!hasCallback.load(std::memory_order_acquire)) return {};
+            std::lock_guard<std::mutex> lock(mutex);
+            return active;
+        }
+
+        [[nodiscard]] GraphicsBrokerResult<std::uint64_t> registerRecord(CallbackRecord rec)
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (closed) return GraphicsLeaseError::Disconnected;
+            if (active) return GraphicsLeaseError::CallbackAlreadySet;
+            if (graphics_backend_detail::shouldForceAllocationFailure()) return GraphicsLeaseError::Allocation;
+            const std::uint64_t id = nextRegistrationId++;
+            std::shared_ptr<CallbackRecord> owned;
+            try
+            {
+                rec.id = id;
+                owned = std::make_shared<CallbackRecord>(std::move(rec));
+            }
+            catch (const std::bad_alloc&)
+            {
+                return GraphicsLeaseError::Allocation;
+            }
+            active = std::move(owned);
+            hasCallback.store(true, std::memory_order_release);
+            return id;
+        }
+
+        void close() noexcept
+        {
+            std::shared_ptr<const CallbackRecord> dropped;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                closed = true;
+                hasCallback.store(false, std::memory_order_release);
+                dropped = std::move(active);
+            }
+            dropped.reset();
+        }
     };
 
     struct LeaseRecord
@@ -942,6 +1050,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
             backing.activeWriterLeaseId = 0;
             backing.activeWriterPeerId = 0;
             backing.activeWriterEpoch = 0;
+            freedBatch.capacityAvailable = true;
         }
         else if (ev.kind == graphics_backend_detail::BrokerArenaEventKind::Freed)
         {
@@ -972,48 +1081,57 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     {
         drainCreditAdjustments(lockedArena);
         flushFreedBackings(freedBatch);
+        if (std::exchange(freedBatch.capacityAvailable, false))
+        {
+            if (auto reg = callbackSlots[static_cast<std::size_t>(CallbackSlotKind::CapacityAvailable)].acquire())
+            {
+                if (reg->capacityNotify)
+                {
+                    reg->capacityNotify(reg->context.get());
+                }
+            }
+        }
     }
 
     /** Reports freed backings to the observer on the calling thread, outside every broker and arena lock. */
     void flushFreedBackings(FreedBatch& batch) noexcept
     {
         if (batch.empty()) return;
-        if (!hasFreedCallback.load(std::memory_order_acquire))
+        CallbackSlot& slot = callbackSlots[static_cast<std::size_t>(CallbackSlotKind::BackingFreed)];
+        const auto reg = slot.acquire();
+        if (!reg || !reg->freedNotify)
         {
-            batch.clear();
+            while (BackingRecord* rec = batch.pop())
+            {
+                rec->blockRef = {};
+                rec->readOnlyMap.reset();
+                delete rec;
+            }
             return;
-        }
-        std::shared_ptr<const Registration> reg;
-        {
-            std::lock_guard<std::mutex> lock(callbackMutex);
-            reg = freedRegistration;
         }
         while (BackingRecord* rec = batch.pop())
         {
             rec->blockRef = {};
             rec->readOnlyMap.reset();
-            if (reg && reg->callback)
+            if (rec->installedWriterPeers.empty() && rec->installedReaderPeers.empty())
             {
-                if (rec->installedWriterPeers.empty() && rec->installedReaderPeers.empty())
+                reg->freedNotify(
+                    reg->context.get(),
+                    GraphicsFreedBacking{rec->allocationId, 0U, 0U});
+            }
+            else
+            {
+                for (const PeerEpochKey& key : rec->installedWriterPeers)
                 {
-                    reg->callback.notify(
-                        reg->callback.context.get(),
-                        GraphicsFreedBacking{rec->allocationId, 0U, 0U});
+                    reg->freedNotify(
+                        reg->context.get(),
+                        GraphicsFreedBacking{rec->allocationId, key.peerId, key.epoch});
                 }
-                else
+                for (const PeerEpochKey& key : rec->installedReaderPeers)
                 {
-                    for (const PeerEpochKey& key : rec->installedWriterPeers)
-                    {
-                        reg->callback.notify(
-                            reg->callback.context.get(),
-                            GraphicsFreedBacking{rec->allocationId, key.peerId, key.epoch});
-                    }
-                    for (const PeerEpochKey& key : rec->installedReaderPeers)
-                    {
-                        reg->callback.notify(
-                            reg->callback.context.get(),
-                            GraphicsFreedBacking{rec->allocationId, key.peerId, key.epoch});
-                    }
+                    reg->freedNotify(
+                        reg->context.get(),
+                        GraphicsFreedBacking{rec->allocationId, key.peerId, key.epoch});
                 }
             }
             delete rec;
@@ -1308,17 +1426,43 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     GraphicsLeaseId nextLeaseId = 1;
     GraphicsConnectionEpoch nextEpoch = 1;
 
+    using LeaseMap = std::unordered_map<GraphicsLeaseId, LeaseRecord>;
+
+    void insertLeaseLocked(const GraphicsLeaseId leaseId, const LeaseRecord& record)
+    {
+        if (!freeLeaseNodes.empty())
+        {
+            LeaseMap::node_type node = std::move(freeLeaseNodes.back());
+            freeLeaseNodes.pop_back();
+            node.key() = leaseId;
+            node.mapped() = record;
+            leases.insert(std::move(node));
+            return;
+        }
+        leases.emplace(leaseId, record);
+    }
+
+    void recycleLeaseNodeLocked(const LeaseMap::iterator it, LeaseMap::node_type& overflowDrop) noexcept
+    {
+        LeaseMap::node_type node = leases.extract(it);
+        if (freeLeaseNodes.size() < freeLeaseNodes.capacity())
+        {
+            freeLeaseNodes.push_back(std::move(node));
+        }
+        else
+        {
+            overflowDrop = std::move(node);
+        }
+    }
+
     std::unordered_set<GraphicsConnectionEpoch> usedEpochs;
     std::unordered_map<GraphicsConnectionEpoch, PeerEpochSession> epochs;
     std::unordered_map<GraphicsAllocationId, std::unique_ptr<BackingRecord>> backings;
     BackingRecord* backingListHead = nullptr;
-    std::unordered_map<GraphicsLeaseId, LeaseRecord> leases;
+    LeaseMap leases;
+    std::vector<LeaseMap::node_type> freeLeaseNodes;
 
-    std::atomic<bool> hasFreedCallback{false};
-    std::mutex callbackMutex;
-    bool callbackClosed = false;
-    std::uint64_t nextRegistrationId = 1;
-    std::shared_ptr<const Registration> freedRegistration;
+    std::array<CallbackSlot, 3> callbackSlots{};
 };
 
 GraphicsSharedBroker::GraphicsSharedBroker(GraphicsEngine& engine)
@@ -1414,14 +1558,26 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::registerPeer(
             throw std::bad_alloc();
         }
         session.classes.reserve(classes.size());
+        std::size_t totalSlots = 0U;
         for (const auto& cls : classes)
         {
             session.classes.push_back(Impl::ClassSlotState{cls, 0U, 0U});
+            if (cls.slotCount <= 4096U - totalSlots)
+            {
+                totalSlots += cls.slotCount;
+            }
+            else
+            {
+                totalSlots = 4096U;
+            }
         }
         if (newCell)
         {
             m_impl->creditCellsByProducer.reserve(m_impl->creditCellsByProducer.size() + 1U);
         }
+        m_impl->freeLeaseNodes.reserve(std::min<std::size_t>(
+            m_impl->freeLeaseNodes.capacity() + totalSlots, 8192U));
+        m_impl->leases.reserve(m_impl->leases.size() + totalSlots);
         m_impl->usedEpochs.reserve(m_impl->usedEpochs.size() + 1U);
         m_impl->epochs.reserve(m_impl->epochs.size() + 1U);
     }
@@ -1685,7 +1841,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
                     backing.activeWriterPeerId = peerId;
                     backing.activeWriterEpoch = epoch;
 
-                    m_impl->leases.emplace(leaseId, Impl::LeaseRecord{
+                    m_impl->insertLeaseLocked(leaseId, Impl::LeaseRecord{
                         leaseId, backing.allocationId, backing.generation, peerId, epoch,
                         GraphicsLeaseRole::Writer, Impl::LeaseStatus::Active});
 
@@ -1753,7 +1909,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
                     record->activeWriterEpoch = epoch;
                     record->installedWriterPeers.push_back(PeerEpochKey{peerId, epoch});
 
-                    m_impl->leases.emplace(leaseId, Impl::LeaseRecord{
+                    m_impl->insertLeaseLocked(leaseId, Impl::LeaseRecord{
                         leaseId, newAllocId, record->generation, peerId, epoch,
                         GraphicsLeaseRole::Writer, Impl::LeaseStatus::Active});
 
@@ -1775,6 +1931,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
         }
     }
 
+    const bool budgetFullCapacity = (!allocRes && failError == GraphicsLeaseError::Capacity);
     if (allocRes)
     {
         allocRes.value().events.clear();
@@ -1787,6 +1944,20 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
     else
     {
         m_impl->flushCreditAdjustments(lockedArena, freedBatch);
+    }
+
+    if (budgetFullCapacity)
+    {
+        auto& slot = m_impl->callbackSlots[static_cast<std::size_t>(Impl::CallbackSlotKind::ReclaimNeeded)];
+        if (auto reg = slot.acquire())
+        {
+            if (reg->reclaimNotify)
+            {
+                reg->reclaimNotify(
+                    reg->context.get(),
+                    GraphicsReclaimRequest{peerId, epoch, classBytes, classAlignment});
+            }
+        }
     }
 
     if (failError != GraphicsLeaseError::None)
@@ -2117,7 +2288,7 @@ GraphicsBrokerResult<GraphicsReaderLease> GraphicsSharedBroker::share(
         backing.state = GraphicsBackingState::Shared;
         backing.activeReaderLeases.push_back(leaseId);
 
-        m_impl->leases.emplace(leaseId, Impl::LeaseRecord{
+        m_impl->insertLeaseLocked(leaseId, Impl::LeaseRecord{
             leaseId, allocationId, expectedGeneration, readerPeerId, readerEpoch,
             GraphicsLeaseRole::Reader, Impl::LeaseStatus::Active});
 
@@ -2484,6 +2655,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::releaseLeaseImpl(
 
     Impl::PendingPinSync sync;
     bool hasSync = false;
+    Impl::LeaseMap::node_type droppedLeaseNode;
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
@@ -2529,7 +2701,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::releaseLeaseImpl(
         if (backing.generation != expectedGeneration) return GraphicsLeaseError::StaleGeneration;
 
         const GraphicsLeaseRole role = lease.role;
-        m_impl->leases.erase(lIt);
+        m_impl->recycleLeaseNodeLocked(lIt, droppedLeaseNode);
 
         if (role == GraphicsLeaseRole::Writer)
         {
@@ -2840,7 +3012,9 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::declareEpochDead(
         {
             if (it->second.epoch == epoch && it->second.peerId == peerId)
             {
-                it = m_impl->leases.erase(it);
+                const auto victim = it++;
+                Impl::LeaseMap::node_type overflow;
+                m_impl->recycleLeaseNodeLocked(victim, overflow);
             }
             else
             {
@@ -2962,65 +3136,72 @@ std::size_t GraphicsSharedBroker::quarantinedBackingCount() const
     return count;
 }
 
-GraphicsSharedBroker::BackingFreedRegistration::BackingFreedRegistration(
-    std::weak_ptr<Impl> broker, const std::uint64_t registrationId) noexcept
+GraphicsSharedBroker::CallbackRegistration::CallbackRegistration(
+    std::weak_ptr<Impl> broker, const std::uint8_t slot, const std::uint64_t registrationId) noexcept
     : m_broker(std::move(broker))
+    , m_slot(slot)
     , m_registrationId(registrationId)
 {
 }
 
-GraphicsSharedBroker::BackingFreedRegistration::~BackingFreedRegistration()
+GraphicsSharedBroker::CallbackRegistration::~CallbackRegistration()
 {
     unregister();
 }
 
-GraphicsSharedBroker::BackingFreedRegistration::BackingFreedRegistration(
-    BackingFreedRegistration&& other) noexcept
+GraphicsSharedBroker::CallbackRegistration::CallbackRegistration(
+    CallbackRegistration&& other) noexcept
     : m_broker(std::move(other.m_broker))
+    , m_slot(std::exchange(other.m_slot, 0U))
     , m_registrationId(std::exchange(other.m_registrationId, 0U))
 {
     other.m_broker.reset();
 }
 
-GraphicsSharedBroker::BackingFreedRegistration& GraphicsSharedBroker::BackingFreedRegistration::operator=(
-    BackingFreedRegistration&& other) noexcept
+GraphicsSharedBroker::CallbackRegistration& GraphicsSharedBroker::CallbackRegistration::operator=(
+    CallbackRegistration&& other) noexcept
 {
     if (this != &other)
     {
         unregister();
         m_broker = std::move(other.m_broker);
+        m_slot = std::exchange(other.m_slot, 0U);
         m_registrationId = std::exchange(other.m_registrationId, 0U);
         other.m_broker.reset();
     }
     return *this;
 }
 
-bool GraphicsSharedBroker::BackingFreedRegistration::isRegistered() const noexcept
+bool GraphicsSharedBroker::CallbackRegistration::isRegistered() const noexcept
 {
     if (m_registrationId == 0U) return false;
     const auto broker = m_broker.lock();
-    if (!broker) return false;
-    std::lock_guard<std::mutex> lock(broker->callbackMutex);
-    return !broker->callbackClosed
-        && broker->freedRegistration != nullptr
-        && broker->freedRegistration->id == m_registrationId;
+    if (!broker || m_slot >= broker->callbackSlots.size()) return false;
+    Impl::CallbackSlot& slot = broker->callbackSlots[m_slot];
+    std::lock_guard<std::mutex> lock(slot.mutex);
+    return !slot.closed
+        && slot.active != nullptr
+        && slot.active->id == m_registrationId;
 }
 
-void GraphicsSharedBroker::BackingFreedRegistration::unregister() noexcept
+void GraphicsSharedBroker::CallbackRegistration::unregister() noexcept
 {
     const std::uint64_t id = m_registrationId;
+    const std::uint8_t slotIndex = m_slot;
     m_registrationId = 0U;
+    m_slot = 0U;
     const auto broker = m_broker.lock();
     m_broker.reset();
-    if (!broker || id == 0U) return;
+    if (!broker || id == 0U || slotIndex >= broker->callbackSlots.size()) return;
 
-    std::shared_ptr<const Impl::Registration> dropped;
+    Impl::CallbackSlot& slot = broker->callbackSlots[slotIndex];
+    std::shared_ptr<const Impl::CallbackRecord> dropped;
     {
-        std::lock_guard<std::mutex> lock(broker->callbackMutex);
-        if (broker->freedRegistration && broker->freedRegistration->id == id)
+        std::lock_guard<std::mutex> lock(slot.mutex);
+        if (slot.active && slot.active->id == id)
         {
-            broker->hasFreedCallback.store(false, std::memory_order_release);
-            dropped = std::move(broker->freedRegistration);
+            slot.hasCallback.store(false, std::memory_order_release);
+            dropped = std::move(slot.active);
         }
     }
     dropped.reset();
@@ -3029,50 +3210,49 @@ void GraphicsSharedBroker::BackingFreedRegistration::unregister() noexcept
 GraphicsBrokerResult<GraphicsSharedBroker::BackingFreedRegistration>
 GraphicsSharedBroker::setBackingFreedCallback(BackingFreedCallback callback)
 {
-    if (!callback)
-    {
-        return GraphicsLeaseError::InvalidInput;
-    }
+    if (!callback) return GraphicsLeaseError::InvalidInput;
+    const auto slotIndex = static_cast<std::uint8_t>(Impl::CallbackSlotKind::BackingFreed);
+    Impl::CallbackRecord rec;
+    rec.context = std::move(callback.context);
+    rec.freedNotify = callback.notify;
+    auto id = m_impl->callbackSlots[slotIndex].registerRecord(std::move(rec));
+    if (!id) return id.error();
+    return CallbackRegistration(m_impl, slotIndex, id.value());
+}
 
-    std::lock_guard<std::mutex> lock(m_impl->callbackMutex);
-    if (m_impl->callbackClosed)
-    {
-        return GraphicsLeaseError::Disconnected;
-    }
-    if (m_impl->freedRegistration)
-    {
-        return GraphicsLeaseError::CallbackAlreadySet;
-    }
-    if (graphics_backend_detail::shouldForceAllocationFailure())
-    {
-        return GraphicsLeaseError::Allocation;
-    }
-    const std::uint64_t id = m_impl->nextRegistrationId++;
-    std::shared_ptr<const Impl::Registration> reg;
-    try
-    {
-        reg = std::make_shared<const Impl::Registration>(Impl::Registration{id, std::move(callback)});
-    }
-    catch (const std::bad_alloc&)
-    {
-        return GraphicsLeaseError::Allocation;
-    }
-    m_impl->freedRegistration = std::move(reg);
-    m_impl->hasFreedCallback.store(true, std::memory_order_release);
-    return BackingFreedRegistration(m_impl, id);
+GraphicsBrokerResult<GraphicsSharedBroker::CapacityAvailableRegistration>
+GraphicsSharedBroker::setCapacityAvailableCallback(CapacityAvailableCallback callback)
+{
+    if (!callback) return GraphicsLeaseError::InvalidInput;
+    const auto slotIndex = static_cast<std::uint8_t>(Impl::CallbackSlotKind::CapacityAvailable);
+    Impl::CallbackRecord rec;
+    rec.context = std::move(callback.context);
+    rec.capacityNotify = callback.notify;
+    auto id = m_impl->callbackSlots[slotIndex].registerRecord(std::move(rec));
+    if (!id) return id.error();
+    return CallbackRegistration(m_impl, slotIndex, id.value());
+}
+
+GraphicsBrokerResult<GraphicsSharedBroker::ReclaimNeededRegistration>
+GraphicsSharedBroker::setReclaimNeededCallback(ReclaimNeededCallback callback)
+{
+    if (!callback) return GraphicsLeaseError::InvalidInput;
+    const auto slotIndex = static_cast<std::uint8_t>(Impl::CallbackSlotKind::ReclaimNeeded);
+    Impl::CallbackRecord rec;
+    rec.context = std::move(callback.context);
+    rec.reclaimNotify = callback.notify;
+    auto id = m_impl->callbackSlots[slotIndex].registerRecord(std::move(rec));
+    if (!id) return id.error();
+    return CallbackRegistration(m_impl, slotIndex, id.value());
 }
 
 void GraphicsSharedBroker::shutdown() noexcept
 {
     if (!m_impl) return;
-    std::shared_ptr<const Impl::Registration> droppedReg;
+    for (auto& slot : m_impl->callbackSlots)
     {
-        std::lock_guard<std::mutex> lock(m_impl->callbackMutex);
-        m_impl->callbackClosed = true;
-        m_impl->hasFreedCallback.store(false, std::memory_order_release);
-        droppedReg = std::move(m_impl->freedRegistration);
+        slot.close();
     }
-    droppedReg.reset();
 
     Impl::BackingRecord* detachedBackings = nullptr;
     {
@@ -3096,6 +3276,7 @@ void GraphicsSharedBroker::shutdown() noexcept
         }
         m_impl->backings.clear();
         m_impl->leases.clear();
+        m_impl->freeLeaseNodes.clear();
         m_impl->epochs.clear();
     }
 

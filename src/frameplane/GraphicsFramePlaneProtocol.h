@@ -14,7 +14,7 @@
 namespace GraphicsFramePlane {
 
 inline constexpr std::uint32_t kProtocolMagic = 0x47454650u; // "GEFP"
-inline constexpr std::uint32_t kProtocolVersion = 1u;
+inline constexpr std::uint32_t kProtocolVersion = 2u;
 inline constexpr std::size_t kNonceBytes = 16u;
 inline constexpr std::size_t kMaxBackingClasses = 256u;
 
@@ -56,7 +56,8 @@ enum class MessageType : std::uint16_t
     Publish = 8,
     Release = 9,
     Goodbye = 10,
-    Frame = 11
+    Frame = 11,
+    Reclaim = 12
 };
 
 struct HelloMessage
@@ -142,6 +143,18 @@ struct ReleaseMessage
     std::uint32_t generation = 0;
 };
 
+struct GoodbyeMessage
+{
+    std::uint64_t grantsReceived = 0;
+};
+
+struct ReclaimMessage
+{
+    std::uint64_t classBytes = 0;
+    std::uint64_t alignment = 0;
+    std::uint64_t count = 0;
+};
+
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool generateNonce128(
     std::array<std::uint8_t, kNonceBytes>& out,
     QString* error = nullptr);
@@ -209,7 +222,10 @@ enum class MessageHeaderStatus : std::uint8_t
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeRelease(const ReleaseMessage& msg);
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeRelease(const QByteArray& payload, ReleaseMessage* out);
 
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeGoodbye();
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeGoodbye(const QByteArray& payload);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeGoodbye(const GoodbyeMessage& msg = {});
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeGoodbye(const QByteArray& payload, GoodbyeMessage* out);
+
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeReclaim(const ReclaimMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeReclaim(const QByteArray& payload, ReclaimMessage* out);
 
 } // namespace GraphicsFramePlane

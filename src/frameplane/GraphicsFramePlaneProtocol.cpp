@@ -178,7 +178,7 @@ MessageHeaderStatus peekMessageHeader(const QByteArray& payload, MessageType* ty
     if (r.u16(flags) != GraphicsFrameWire::WireError::None) return MessageHeaderStatus::Truncated;
     if (flags != 0U) return MessageHeaderStatus::BadFlags;
     if (typeCode < static_cast<std::uint16_t>(MessageType::Hello)
-        || typeCode > static_cast<std::uint16_t>(MessageType::Frame)) {
+        || typeCode > static_cast<std::uint16_t>(MessageType::Reclaim)) {
         return MessageHeaderStatus::UnknownType;
     }
     *typeOut = static_cast<MessageType>(typeCode);
@@ -578,20 +578,46 @@ bool decodeRelease(const QByteArray& payload, ReleaseMessage* out)
     return r.remaining() == 0U && reserved == 0U && out->leaseId != 0U && out->generation != 0U;
 }
 
-QByteArray encodeGoodbye()
+QByteArray encodeGoodbye(const GoodbyeMessage& msg)
 {
     std::vector<std::uint8_t> buf;
     GraphicsFrameWire::WireWriter w(buf);
-    w.reserve(4U);
+    w.reserve(12U);
     writeHeader(w, MessageType::Goodbye);
+    w.u64(msg.grantsReceived);
     return toQByteArray(buf);
 }
 
-bool decodeGoodbye(const QByteArray& payload)
+bool decodeGoodbye(const QByteArray& payload, GoodbyeMessage* out)
 {
+    if (!out) return false;
     GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
     if (!readHeader(r, MessageType::Goodbye)) return false;
+    if (r.u64(out->grantsReceived) != GraphicsFrameWire::WireError::None) return false;
     return r.remaining() == 0U;
+}
+
+QByteArray encodeReclaim(const ReclaimMessage& msg)
+{
+    std::vector<std::uint8_t> buf;
+    GraphicsFrameWire::WireWriter w(buf);
+    w.reserve(28U);
+    writeHeader(w, MessageType::Reclaim);
+    w.u64(msg.classBytes);
+    w.u64(msg.alignment);
+    w.u64(msg.count);
+    return toQByteArray(buf);
+}
+
+bool decodeReclaim(const QByteArray& payload, ReclaimMessage* out)
+{
+    if (!out) return false;
+    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    if (!readHeader(r, MessageType::Reclaim)) return false;
+    if (r.u64(out->classBytes) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->count) != GraphicsFrameWire::WireError::None) return false;
+    return r.remaining() == 0U && out->classBytes != 0U && isPowerOfTwo64(out->alignment) && out->count != 0U;
 }
 
 } // namespace GraphicsFramePlane

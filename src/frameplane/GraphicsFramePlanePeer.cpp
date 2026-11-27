@@ -192,6 +192,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     OutboundLink goodbyeLink;
     bool goodbyeQueued = false;
     bool localCloseRequested = false;
+    std::atomic<bool> goodbyeStarted{false};
 
     std::mutex leaseIndexMutex;
     LeaseRecordMap leaseRecords;
@@ -204,6 +205,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     std::array<char, kMaxControlWireBytes> controlTxBuffer{};
     bool endSet = false;
     bool goodbyeWritten = false;
+    std::uint64_t grantsReceivedIoThread = 0;
     std::chrono::steady_clock::time_point goodbyeDeadline{};
     GraphicsSessionEndReason endReason = GraphicsSessionEndReason::PeerClosed;
     GraphicsProtocolError protocolError = GraphicsProtocolError::None;
@@ -213,6 +215,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     std::atomic<std::uint64_t> statRetires{0};
     std::atomic<std::uint64_t> statGrants{0};
     std::atomic<std::uint64_t> statCreditRequests{0};
+    std::atomic<std::uint64_t> statReclaims{0};
     std::atomic<std::uint64_t> statFrames{0};
     std::atomic<std::uint64_t> statReleases{0};
 
@@ -444,6 +447,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             std::lock_guard<std::mutex> lock(outbox.mutex());
             if (goodbyeQueued || localCloseRequested || closed.load(std::memory_order_acquire)) return;
             goodbyeQueued = true;
+            goodbyeStarted.store(true, std::memory_order_release);
             outbox.closePublishAndRequestAdmissionLocked();
         }
         // Dropping the unused credits emits their final-release hooks ahead of Goodbye before closing Release admission.
@@ -531,7 +535,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             break;
         }
         case OutboundKind::PeerGoodbye: {
-            const std::size_t wireBytes = encodeGoodbyeInline(controlTxBuffer.data());
+            const std::size_t wireBytes = encodeGoodbyeInline(controlTxBuffer.data(), grantsReceivedIoThread);
             tx.slices[0] = Ipc::IpcChannel::TxSlice{controlTxBuffer.data(), wireBytes};
             tx.sliceCount = 1U;
             break;
@@ -735,6 +739,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         case MessageType::Frame:
             if (role == GraphicsPeerRole::Reader) return handleFrame(payload);
             break;
+        case MessageType::Reclaim:
+            if (role == GraphicsPeerRole::Producer) return handleReclaim(payload);
+            break;
         default:
             break;
         }
@@ -806,6 +813,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         if (!decodeGrant(payload, &grant)) {
             return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Grant."));
         }
+        if (goodbyeStarted.load(std::memory_order_acquire)) {
+            return true; // late grant after Goodbye is discarded; the host releases unseen grants on Goodbye
+        }
         Installed installed;
         {
             std::lock_guard<std::mutex> lock(installMutex);
@@ -845,16 +855,49 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         writerGrant.payloadOffset = installed.layout.payloadOffset;
         GraphicsAllocationRef rollbackGuard = bound.value();
         if (!wallet->depositCredit(writerGrant, std::move(bound).value())) {
-            const bool failOk = protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("The wallet refused the credit."));
+            const bool duringGoodbye = goodbyeStarted.load(std::memory_order_acquire);
+            const bool result = duringGoodbye
+                ? true
+                : protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("The wallet refused the credit."));
             {
                 std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
                 recycleLeaseRecordLocked(grant.leaseId);
             }
             rollbackGuard = {};
-            return failOk;
+            return result;
         }
+        ++grantsReceivedIoThread;
         statGrants.fetch_add(1U, std::memory_order_relaxed);
         rollbackGuard = {};
+        return true;
+    }
+
+    bool handleReclaim(const QByteArray& payload)
+    {
+        ReclaimMessage reclaim;
+        if (!decodeReclaim(payload, &reclaim)) {
+            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Reclaim."));
+        }
+        statReclaims.fetch_add(1U, std::memory_order_relaxed);
+        if (goodbyeStarted.load(std::memory_order_acquire) || !wallet) {
+            return true;
+        }
+        if (!fitsSize(reclaim.classBytes) || !fitsSize(reclaim.alignment) || !fitsSize(reclaim.count)) {
+            return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("Reclaim values are out of range."));
+        }
+        const auto classBytes = static_cast<std::size_t>(reclaim.classBytes);
+        const auto alignment = static_cast<std::size_t>(reclaim.alignment);
+        bool knownClass = false;
+        for (const GraphicsBackingClass& cls : sortedClasses) {
+            if (cls.bytes == classBytes && cls.alignment == alignment) {
+                knownClass = true;
+                break;
+            }
+        }
+        if (!knownClass) {
+            return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("Reclaim names an unknown class."));
+        }
+        (void)wallet->reclaimCredits(classBytes, alignment, static_cast<std::size_t>(reclaim.count));
         return true;
     }
 
@@ -978,6 +1021,7 @@ GraphicsFramePlaneStats GraphicsFramePlanePeerSession::stats() const
     stats.retires = m_core->statRetires.load(std::memory_order_relaxed);
     stats.grants = m_core->statGrants.load(std::memory_order_relaxed);
     stats.creditRequests = m_core->statCreditRequests.load(std::memory_order_relaxed);
+    stats.reclaims = m_core->statReclaims.load(std::memory_order_relaxed);
     stats.frames = m_core->statFrames.load(std::memory_order_relaxed);
     stats.releases = m_core->statReleases.load(std::memory_order_relaxed);
     {

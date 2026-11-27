@@ -28,7 +28,8 @@ enum class OutboundKind : std::uint8_t
     PeerCreditRequest = 5,
     PeerPublish = 6,
     PeerRelease = 7,
-    PeerGoodbye = 8
+    PeerGoodbye = 8,
+    HostReclaim = 9
 };
 
 class Outbox;
@@ -539,10 +540,24 @@ inline constexpr std::size_t kMaxControlWireBytes = 64U;
     return 20U;
 }
 
-[[nodiscard]] inline std::size_t encodeGoodbyeInline(char* const out) noexcept
+[[nodiscard]] inline std::size_t encodeGoodbyeInline(char* const out, const std::uint64_t grantsReceived) noexcept
 {
     detail::putHeaderLE(out, 10U);
-    return 4U;
+    detail::putU64LE(out, 4U, grantsReceived);
+    return 12U;
+}
+
+[[nodiscard]] inline std::size_t encodeReclaimInline(
+    char* const out,
+    const std::uint64_t classBytes,
+    const std::uint64_t alignment,
+    const std::uint64_t count) noexcept
+{
+    detail::putHeaderLE(out, 12U);
+    detail::putU64LE(out, 4U, classBytes);
+    detail::putU64LE(out, 12U, alignment);
+    detail::putU64LE(out, 20U, count);
+    return 28U;
 }
 
 } // namespace GraphicsFramePlane
