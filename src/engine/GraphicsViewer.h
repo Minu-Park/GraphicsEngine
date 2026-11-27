@@ -484,6 +484,7 @@ private:
         std::uint64_t generation = 0;
         DerivedGeometryKind kind = DerivedGeometryKind::PointCloud;
         std::shared_ptr<RangeSurfaceTopology> topology;
+        std::uint64_t conversionRevision = 0;
     };
 
     /** Output of a derived geometry build, produced on a worker thread. */
@@ -496,6 +497,7 @@ private:
         std::vector<std::size_t> rowPointStarts;
         std::shared_ptr<const RangeFrame> source;
         std::uint64_t generation = 0;
+        std::uint64_t conversionRevision = 0;
     };
 
     /**
@@ -793,6 +795,12 @@ private:
     [[nodiscard]] QString activeImagePageId() const;
     /** @brief Selects the same cadence key for input recording and status queries. */
     [[nodiscard]] QString viewInputSourceId() const;
+    /** Cold path: registers or looks up a producer slot and reserves backend buffers. */
+    std::size_t resolveProducerSlot(const std::string& sourceId);
+    void reserveContributionBuffers();
+    [[nodiscard]] std::size_t resourceSlotForId(const QString& resourceId) const;
+    [[nodiscard]] std::size_t active3DSourceSlot(const QString& resourceId);
+    [[nodiscard]] std::uint64_t submitVtkConversionForResource(const QString& resourceId);
 
     /**
      * The authoritative current frame. Shared so that scene-state mirrors and
@@ -954,6 +962,7 @@ private:
     bool m_derivedBuildTaskActive = false;
     /** True from dispatch until the finished handler runs on the GUI thread. */
     bool m_derivedBuildRunning = false;
+    bool m_derivedBuildCancelled = false;
     std::shared_ptr<std::atomic<bool>> m_derivedBuildCancellation;
     // Declared last among build members: destroyed first, so no finished
     // signal reaches the engine; the pool destructor then waits for the job.
@@ -976,11 +985,13 @@ private:
     mutable std::size_t m_activeIngressCalls = 0;
     /** Set once by the destructor; guarded by m_ingressMutex. */
     bool m_presentationDestroying = false;
+    std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
     /**
      * Admission state, wake flags and presentation statistics. Declared last
      * so it is destroyed first; the destructor has already released every
      * worker and asserts that shutdown ran.
      */
     std::unique_ptr<graphics::presentation::PresentationScheduler> m_presentationScheduler;
-    std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
+    QHash<QString, std::size_t> m_resourceSourceSlots;
+    QHash<QString, std::size_t> m_pendingResourceSourceSlots;
 };

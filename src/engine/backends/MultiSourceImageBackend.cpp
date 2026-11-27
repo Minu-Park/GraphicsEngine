@@ -138,6 +138,32 @@ void MultiSourceImageBackend::setPaintCounters(std::shared_ptr<graphics::Present
         if (entry.backend != nullptr) entry.backend->setPaintCounters(m_paintCounters);
 }
 
+void MultiSourceImageBackend::setSourceSlotIndex(
+    const QString& sourceId, const std::size_t slotIndex)
+{
+    const QString id = normalizedSourceId(sourceId);
+    m_sourceSlotIndices.insert(id, slotIndex);
+    if (SourceEntry* entry = source(id))
+    {
+        entry->sourceSlotIndex = slotIndex;
+        if (entry->backend != nullptr)
+        {
+            entry->backend->setSourceSlotIndex(slotIndex);
+        }
+    }
+}
+
+void MultiSourceImageBackend::reserveContributionSlots(const std::size_t slotCount)
+{
+    for (SourceEntry& entry : m_sources)
+    {
+        if (entry.backend != nullptr)
+        {
+            entry.backend->reserveContributionSlots(slotCount);
+        }
+    }
+}
+
 void MultiSourceImageBackend::whenPresented(std::function<void()> completion)
 {
     if (!completion)
@@ -171,6 +197,10 @@ void MultiSourceImageBackend::setImage(const GraphicsImage& image,
     SourceEntry& entry = ensureSource(sourceId, sourceTitle);
     const bool wasDisplayable = isDisplayable(entry);
     const bool valid = image.isValid();
+    notePendingPayloadDropped(
+        entry,
+        valid ? graphics::PresentationPaintCounters::ContributionOutcome::Superseded
+              : graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
     entry.latestNativeImage = valid ? std::optional<GraphicsImage>(image) : std::nullopt;
     entry.latestRangeFrame.reset();
     entry.latestSourcePixelText = valid ? sourcePixelText : QString();
@@ -210,6 +240,9 @@ void MultiSourceImageBackend::removeSource(const QString& sourceId)
 
         if (id == kDefaultSourceId)
         {
+            notePendingPayloadDropped(
+                m_sources[index],
+                graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
             m_sources[index].latestNativeImage.reset();
             m_sources[index].latestRangeFrame.reset();
             m_sources[index].latestSourcePixelText.clear();
@@ -219,6 +252,9 @@ void MultiSourceImageBackend::removeSource(const QString& sourceId)
         }
         else
         {
+            notePendingPayloadDropped(
+                m_sources[index],
+                graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
             drainPresentationCompletions(m_sources[index].deferredCompletions);
             QWidget* page = m_sources[index].page;
             m_viewLayout->removeWidget(page);
@@ -439,6 +475,10 @@ void MultiSourceImageBackend::setRangeFrame(std::shared_ptr<const RangeFrame> sh
     SourceEntry& entry = ensureSource(sourceId, sourceTitle);
     const bool wasDisplayable = isDisplayable(entry);
     const bool valid = sharedFrame != nullptr && sharedFrame->isValid();
+    notePendingPayloadDropped(
+        entry,
+        valid ? graphics::PresentationPaintCounters::ContributionOutcome::Superseded
+              : graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
     entry.latestNativeImage.reset();
     entry.latestRangeFrame = valid ? std::move(sharedFrame) : nullptr;
     entry.latestRangeChannel = channel;
@@ -551,6 +591,12 @@ void MultiSourceImageBackend::setActiveAnalysisRegion(const AnalysisRegionKey& r
 
 void MultiSourceImageBackend::clearData()
 {
+    for (const SourceEntry& entry : m_sources)
+    {
+        notePendingPayloadDropped(
+            entry,
+            graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+    }
     cancelPendingPresentations();
     m_layoutApplied = false;
     m_sourceUpdateActive = false;
@@ -558,6 +604,7 @@ void MultiSourceImageBackend::clearData()
     m_updatedSourceIds.clear();
     while (m_sources.size() > 1)
     {
+        m_sources.back().backend->clearData();
         QWidget* page = m_sources.back().page;
         m_viewLayout->removeWidget(page);
         m_sources.removeLast();
@@ -567,6 +614,9 @@ void MultiSourceImageBackend::clearData()
     m_sources.front().latestRangeFrame.reset();
     m_sources.front().latestSourcePixelText.clear();
     m_sources.front().presentationDirty = false;
+    m_sources.front().sourceSlotIndex = m_sourceSlotIndices.value(
+        kDefaultSourceId, graphics::PresentationPaintCounters::kInvalidSlotIndex);
+    m_sources.front().backend->setSourceSlotIndex(m_sources.front().sourceSlotIndex);
     m_sources.front().backend->clearData();
     m_activeSourceId = kDefaultSourceId;
     rebuildLayout();
@@ -767,7 +817,14 @@ MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::ensureSource(cons
     entry.titleLabel = new QLabel(entry.title, entry.page);
     entry.titleLabel->setObjectName(QStringLiteral("GraphicsSourceTitle"));
     entry.backend = new ImageViewBackend(entry.page);
+    entry.sourceSlotIndex = m_sourceSlotIndices.value(
+        id, graphics::PresentationPaintCounters::kInvalidSlotIndex);
     entry.backend->setPaintCounters(m_paintCounters);
+    if (m_paintCounters != nullptr)
+    {
+        entry.backend->reserveContributionSlots(m_paintCounters->slotCount());
+    }
+    entry.backend->setSourceSlotIndex(entry.sourceSlotIndex);
     entry.backend->setDisplayOptions(m_displayOptions);
     entry.backend->setRangeDisplayOptions(m_rangeDisplayOptions);
     entry.backend->setAnalysisAvailabilityCallback(m_analysisAvailabilityCallback);
@@ -858,6 +915,7 @@ bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
 void MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool force)
 {
     if (!m_presentationEnabled && !force) return;
+    entry.backend->setSourceSlotIndex(entry.sourceSlotIndex);
     if (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
     {
         entry.backend->setImage(*entry.latestNativeImage, entry.latestSourcePixelText);
@@ -1300,4 +1358,22 @@ void MultiSourceImageBackend::activate(const QString& sourceId)
     rebuildLayout();
     synchronizeActiveActions();
     emit activeSourceChanged(activeSource());
+}
+
+void MultiSourceImageBackend::notePendingPayloadDropped(
+    const SourceEntry& entry,
+    const graphics::PresentationPaintCounters::ContributionOutcome outcome) const noexcept
+{
+    const bool hadValidPayload =
+        (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
+        || (entry.latestRangeFrame != nullptr && entry.latestRangeFrame->isValid());
+    if (m_paintCounters != nullptr
+        && entry.sourceSlotIndex != graphics::PresentationPaintCounters::kInvalidSlotIndex
+        && entry.presentationDirty
+        && hadValidPayload
+        && m_presentationEnabled
+        && (m_sourceLayout == GraphicsSourceLayout::Grid || entry.id == m_activeSourceId))
+    {
+        m_paintCounters->noteSourceOutcome(entry.sourceSlotIndex, outcome);
+    }
 }

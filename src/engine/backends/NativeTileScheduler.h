@@ -9,6 +9,7 @@
 #include "engine/GraphicsDiagnostics.h"
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/range/RangeFrameImageConverter.h"
+#include "graphics/PresentationPaintCounters.h"
 
 #include <QFutureWatcher>
 #include <QImage>
@@ -63,7 +64,12 @@ public:
         std::uint64_t sourceSerial = 0;
         /** Capture bounded raw labels when source cells are large enough to show text. */
         bool capturePixelValues = false;
+        /** Conversion contribution tracking revision allocated on GUI submission. */
+        std::uint64_t conversionRevision = 0;
     };
+
+    using DropReason = graphics::PresentationPaintCounters::ContributionOutcome;
+    using DropRevision = std::function<void(std::uint64_t revision, DropReason reason)>;
 
     /** A tile-local text snapshot that retains no source frame storage. */
     using PixelValues = std::function<QString(const QPoint&)>;
@@ -100,12 +106,15 @@ public:
      * @param visibleRect Source area the view needs; a displayed or pending
      *        tile that already contains it is reused unless @p forceRender.
      */
-    void request(Request request, const QRect& visibleRect, bool forceRender);
+    bool request(Request request, const QRect& visibleRect, bool forceRender);
+
+    void setDropRevisionCallback(DropRevision callback) { m_dropRevision = std::move(callback); }
+    [[nodiscard]] std::uint64_t acceptingConversionRevision() const noexcept { return m_acceptingRevision; }
 
     /** @brief Makes every earlier request stale and drops the pending one. */
-    void invalidate();
+    void invalidate(DropReason reason = DropReason::Cancelled);
     /** @brief Drops the pending request without making the running one stale. */
-    void dropPending();
+    void dropPending(DropReason reason = DropReason::Superseded);
     /** @brief Forgets the displayed tile, so the next request always converts. */
     void forgetDisplayed();
 
@@ -146,6 +155,9 @@ private:
     std::function<void()> m_idle;
     std::function<void(const RangeImageDisplayOptions&)> m_rangeMapped;
     std::function<std::uint64_t()> m_currentSourceSerial;
+    DropRevision m_dropRevision;
+    DropReason m_invalidationReason = DropReason::Cancelled;
+    std::uint64_t m_acceptingRevision = 0;
     struct RangeState
     {
         RangeFrameImageConverter converter;

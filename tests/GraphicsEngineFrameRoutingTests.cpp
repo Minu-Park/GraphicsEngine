@@ -2513,6 +2513,17 @@ private slots:
     void latestOnlyPresentsWaitingSourcesInArrivalOrder();
     void presentationStatsAccountForEveryOutcome();
     void paintedFramesCountOncePerPresentedRevision();
+    void reparentPreservesCurrentFrame();
+    void fileLoadBypassesIngressAccounting();
+    void sourceCountersTrackLatestReplacement();
+    void sourceReregistrationCancelsQueuedFrame();
+    void sourceResetReleasesRetainedCredit();
+    void shutdownCancelsQueuedStrict();
+    void ungroupedMixedSourcesKeepEmptyGroups();
+    void callbackSubmitsAnotherFrame();
+    void callbackSeesCommittedAccounting();
+    void liveCalculationSurvivesRenderModeTransition();
+    void queuedSubmissionSurvivesReparent();
     void guiOrderedSubmissionKeepsFifoOrder();
     void workerSettersUseBoundedIngress();
     void orderedWorkerBlocksAtConfiguredCapacity();
@@ -2557,6 +2568,11 @@ private slots:
     void first3DTransitionsReusePreinitializedRenderChild();
     void viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange();
     void viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown();
+    void sourcePaintedOncePerRevision();
+    void revisionReplacedBeforePaintCountsSuperseded();
+    void twelveSourcesLatestOnlyPaintOnceAfterOnePaint();
+    void mixedSceneMapsResourceIdsToProducerSources();
+    void hiddenSkipCancelStaleAndResetObservationCounters();
 
 private:
     void useCapacityOne(GraphicsViewer& engine);
@@ -3795,9 +3811,256 @@ void GraphicsEngineFrameRoutingTests::latestOnlyPresentsWaitingSourcesInArrivalO
     }
 }
 
+// Run 2 retains per-source admission and coalescing observations.
+void GraphicsEngineFrameRoutingTests::sourceCountersTrackLatestReplacement()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    QVERIFY(viewer.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(viewer.submitPresentation(sourceFrame("b"), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
+    const auto stats = viewer.presentationStats();
+    QCOMPARE(stats.input, std::uint64_t(3));
+    QCOMPARE(stats.coalesced, std::uint64_t(1));
+    QCOMPARE(stats.queueDepth, std::uint64_t(2));
+    const auto source = [&](const char* id) {
+        return std::find_if(stats.perSource.begin(), stats.perSource.end(),
+                            [id](const auto& item) { return item.sourceId == id; });
+    };
+    const auto a = source("a");
+    const auto b = source("b");
+    QVERIFY(a != stats.perSource.end());
+    QVERIFY(b != stats.perSource.end());
+    QCOMPARE(a->input, std::uint64_t(2));
+    QCOMPARE(a->coalesced, std::uint64_t(1));
+    QCOMPARE(b->input, std::uint64_t(1));
+    QCOMPARE(b->coalesced, std::uint64_t(0));
+    QVERIFY(stats.pendingBytes > 0);
+    QVERIFY(stats.peakPendingBytes >= stats.pendingBytes);
+    viewer.clearData();
+    QCOMPARE(viewer.presentationStats().pendingBytes, std::uint64_t(0));
+}
+
+// Run 2 reconciles retained credit when source topology resets (#663).
+void GraphicsEngineFrameRoutingTests::sourceResetReleasesRetainedCredit()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.show();
+    QVERIFY(viewer.setSources({{0U, "a", "A"}}));
+    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::Ordered));
+    QTRY_VERIFY(viewer.presentationStats().retainedBytes > 0);
+    QVERIFY(viewer.setSources({{0U, "a", "New A"}}));
+    QEXPECT_FAIL("", "#663: topology reset does not release current ledger credit", Continue);
+    QCOMPARE(viewer.presentationStats().retainedBytes, std::uint64_t(0));
+}
+
+// Run 2 closes admission and wakes in-flight producers without a GUI wait (#662).
+void GraphicsEngineFrameRoutingTests::shutdownCancelsQueuedStrict()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    std::atomic<bool> result{true};
+    std::thread producer([&] {
+        auto frame = presentationFor(1U);
+        result = viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Strict);
+    });
+    auto join = qScopeGuard([&] { viewer.beginPresentationShutdown(); producer.join(); });
+    QElapsedTimer deadline;
+    deadline.start();
+    while (viewer.presentationStats().queueDepth == 0 && deadline.elapsed() < 5000)
+        std::this_thread::yield();
+    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(1));
+    viewer.beginPresentationShutdown();
+    producer.join();
+    join.dismiss();
+    QVERIFY(!result.load());
+    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(0));
+}
+
+// Run 2 fences a pending source incarnation when topology is replaced (#662).
+void GraphicsEngineFrameRoutingTests::sourceReregistrationCancelsQueuedFrame()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.show();
+    QVERIFY(viewer.setSources({{0U, "a", "A"}}));
+    std::thread producer([&] {
+        auto frame = sourceFrame("a");
+        viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Ordered);
+    });
+    producer.join();
+    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(1));
+    QVERIFY(viewer.setSources({{0U, "a", "New A"}}));
+    QCOMPARE(viewer.presentationStats().cancelled, std::uint64_t(1));
+    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(0));
+    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::Ordered));
+    QTRY_COMPARE(viewer.presentationStats().presented, std::uint64_t(1));
+}
+
+// Run 2 preserves empty groups instead of synthesizing source group identities (#664).
+void GraphicsEngineFrameRoutingTests::ungroupedMixedSourcesKeepEmptyGroups()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    QVERIFY(viewer.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    builder.revise(frameForMask(3));
+    builder.content().images.front().descriptor.groupId.clear();
+    builder.content().ranges.front().descriptor.groupId.clear();
+    const auto frame = std::move(builder).publish().value();
+    QVERIFY(viewer.setSourceFrame("a", "A", frame));
+    QVERIFY(viewer.setSourceFrame("b", "B", frame));
+    QVERIFY(!viewer.currentFrame().images().empty());
+    QEXPECT_FAIL("", "#664: mixed-source assembly prefixes empty group IDs", Continue);
+    QVERIFY(viewer.currentFrame().images().front().descriptor.groupId.empty());
+
+    // Registered edges still resolve inside the source after the current prefix rewrite.
+    GraphicsFrameBuilder registeredBuilder(GraphicsFrameContext::local());
+    registeredBuilder.revise(frame);
+    auto& content = registeredBuilder.content();
+    const auto rangeId = content.ranges.front().descriptor.id;
+    content.images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
+    content.images.front().descriptor.registeredResourceId = rangeId;
+    const auto registered = std::move(registeredBuilder).publish().value();
+    QVERIFY(viewer.setSourceFrame("a", "A", registered));
+    const auto& image = viewer.currentFrame().images().front();
+    QCOMPARE(image.descriptor.registeredResourceId, std::string("source.1:a/") + rangeId);
+    QCOMPARE(viewer.currentFrame().ranges().front().descriptor.id, image.descriptor.registeredResourceId);
+}
+
+// Run 2 fences Live results and render observation across mode transitions (#665).
+void GraphicsEngineFrameRoutingTests::liveCalculationSurvivesRenderModeTransition()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.resize(320, 240);
+    viewer.show();
+    const auto makeFrame = [](std::uint64_t index) {
+        QImage image(32, 32, QImage::Format_Grayscale8);
+        image.fill(static_cast<int>(index));
+        return buildFrame([&](GraphicsFrameBuilder& builder) {
+            builder.addImage("image", graphicsImageFromQImage(builder, image).value(), "Image", "pair");
+            builder.addRange("range", makeRange(builder), "Range", "pair");
+            builder.content().metadata.frameIndex = index;
+        });
+    };
+    viewer.setFrame(makeFrame(10));
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Histogram;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.center = QPointF(15.5, 15.5);
+    request.region.width = request.region.height = 32;
+    viewer.showAnalysisFromRequest(request);
+    QTRY_COMPARE(viewer.m_liveAnalysisBindings.size(), 1);
+    viewer.handleLivePlotModeRequested(viewer.m_liveAnalysisBindings.front().plot, true);
+    QSemaphore entered, release;
+    auto blocker = QtConcurrent::run(&viewer.m_liveAnalysisPool, [&] { entered.release(); release.acquire(); });
+    auto unblock = qScopeGuard([&] { release.release(); blocker.waitForFinished(); });
+    QVERIFY(entered.tryAcquire(1, 5000));
+    int callbacks = 0;
+    GraphicsPresentationFrame frame;
+    frame.payload = makeFrame(20);
+    frame.onApplied = [&] { ++callbacks; };
+    QVERIFY(viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::LatestOnly));
+    QTRY_VERIFY(viewer.m_livePresentationWork.has_value());
+    QVERIFY(viewer.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
+    release.release();
+    QTRY_COMPARE(callbacks, 1);
+    QTRY_VERIFY(!viewer.m_livePresentationWork);
+    QCOMPARE(viewer.currentFrame().metadata().frameIndex, std::uint64_t(20));
+    QCOMPARE(viewer.displayMode(), GraphicsDisplayMode::Surface3D);
+}
+
+// Run 2 commits accounting before notifying external callbacks (#665).
+void GraphicsEngineFrameRoutingTests::callbackSeesCommittedAccounting()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.show();
+    std::uint64_t observed = 999;
+    auto frame = presentationFor(1U, [&] { observed = viewer.presentationStats().presented; });
+    std::thread producer([&] { viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Ordered); });
+    producer.join();
+    QTRY_VERIFY(observed != 999);
+    QEXPECT_FAIL("", "#665: onApplied runs before presented accounting commits", Continue);
+    QCOMPARE(observed, std::uint64_t(1));
+    QCOMPARE(viewer.presentationStats().presented, std::uint64_t(1));
+}
+
+// Run 2 publishes coherent outcomes before allowing reentrant submission (#665).
+void GraphicsEngineFrameRoutingTests::callbackSubmitsAnotherFrame()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.resize(320, 240);
+    viewer.show();
+    int callbacks = 0;
+    GraphicsPresentationFrame first = presentationFor(1U, [&] {
+        ++callbacks;
+        viewer.setFrame(presentationFor(2U).payload);
+    });
+    std::thread producer([&] { viewer.submitPresentation(std::move(first), GraphicsPresentationPolicy::Ordered); });
+    producer.join();
+    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(1));
+    QTRY_COMPARE(callbacks, 1);
+    QTRY_COMPARE(viewer.currentFrame().metadata().frameIndex, std::uint64_t(2));
+}
+
+// Run 2 preserves the viewer and queued payload across host reparenting.
+void GraphicsEngineFrameRoutingTests::queuedSubmissionSurvivesReparent()
+{
+    QWidget first;
+    QWidget second;
+    GraphicsViewer viewer(GraphicsFrameContext::local(), &first);
+    first.show();
+    second.show();
+    viewer.show();
+    std::thread producer([&] {
+        auto frame = presentationFor(7U);
+        viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Ordered);
+    });
+    producer.join();
+    QCOMPARE(viewer.presentationStats().queueDepth, std::uint64_t(1));
+    viewer.setParent(&second);
+    viewer.show();
+    QTRY_COMPARE(viewer.currentFrame().metadata().frameIndex, std::uint64_t(7));
+    viewer.setParent(nullptr);
+}
+
+// Run 2 routes file payloads through setFrame instead of applying them directly.
+void GraphicsEngineFrameRoutingTests::fileLoadBypassesIngressAccounting()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QImage image(4, 4, QImage::Format_RGB888);
+    image.fill(Qt::red);
+    const QString path = directory.filePath("frame.png");
+    QVERIFY(image.save(path));
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.setFrame(singleImageFrame("seed", image));
+    viewer.resetPresentationStats();
+    QSignalSpy displayed(&viewer, &GraphicsViewer::fileFrameDisplayed);
+    viewer.loadFile(path);
+    QTRY_COMPARE(displayed.size(), 1);
+    QVERIFY(viewer.currentFrame().hasImage());
+    QCOMPARE(viewer.presentationStats().input, std::uint64_t(0));
+}
+
+// Run 2 must preserve the viewer and its committed root across host reparenting.
+void GraphicsEngineFrameRoutingTests::reparentPreservesCurrentFrame()
+{
+    QWidget first;
+    QWidget second;
+    GraphicsViewer viewer(GraphicsFrameContext::local(), &first);
+    QImage pixels(4, 4, QImage::Format_Grayscale8);
+    pixels.fill(42);
+    viewer.setFrame(singleImageFrame("image", pixels, "Image"));
+    const auto before = viewer.currentFrameSnapshot();
+    QVERIFY(before);
+    viewer.setParent(&second);
+    QCOMPARE(viewer.parentWidget(), &second);
+    QCOMPARE(viewer.currentFrameSnapshot(), before);
+    viewer.setParent(nullptr);
+}
+
 // Observation-only paint counters: sum over views of paints that drew content newly installed in
 // that view (each Grid view counts on its own), repaints of a view's unchanged revision only
 // raise paintCalls, and each source keeps its own applied count.
+// Run 2 retains separate applied and paint observations.
 void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -3924,6 +4187,7 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
 // GE-38: frames dropped by source re-registration and clear are counted as
 // cancelled, frames for a hidden engine as skipped, and no dropped frame is
 // counted as stale.
+// Run 2 retains coherent terminal outcome statistics.
 void GraphicsEngineFrameRoutingTests::presentationStatsAccountForEveryOutcome()
 {
     GraphicsViewer engine(GraphicsFrameContext::local()); // Never shown: applied frames are skipped.
@@ -4232,6 +4496,7 @@ void GraphicsEngineFrameRoutingTests::workerSettersUseBoundedIngress()
 
 // WP-G0: the Ordered slot has capacity one. A second worker Ordered submission
 // stays blocked until the GUI takes the first, then returns true.
+// Run 2 preserves Ordered waiting and bounds.
 void GraphicsEngineFrameRoutingTests::orderedWorkerBlocksAtConfiguredCapacity()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -4331,6 +4596,7 @@ void GraphicsEngineFrameRoutingTests::strictWorkerSharesFifoSlot()
 
 // WP-G0: a hidden target completes a worker Strict frame as accepted, while
 // presentation statistics record it as skipped rather than presented.
+// Run 2 removes Strict and synthetic hidden completion.
 void GraphicsEngineFrameRoutingTests::strictHiddenCompletesTrue()
 {
     GraphicsViewer engine(GraphicsFrameContext::local()); // Never shown.
@@ -4607,6 +4873,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameCountsInStats()
 }
 
 // WP-G3: a not-paused GUI call applies before return, including a hidden view.
+// Run 2 retains setFrame as the sole payload ingress.
 void GraphicsEngineFrameRoutingTests::guiSetFrameAppliesBeforeReturnWhenNotPaused()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -5537,6 +5804,7 @@ void GraphicsEngineFrameRoutingTests::reusesSourceBackendsAcrossFrameRevisions()
     QCOMPARE(engine.activeFrameResource(), QStringLiteral("image.b"));
 }
 
+// Run 2 keeps layout control across source commits.
 void GraphicsEngineFrameRoutingTests::defaultsMultipleSourcesToTabsAndPreservesGridChoice()
 {
     const auto makeFrame = [](const int count)
@@ -5772,6 +6040,7 @@ void GraphicsEngineFrameRoutingTests::logsOperationalPresentationDrops()
     }
 }
 
+// Run 2 folds named payload submission into source-keyed setFrame.
 void GraphicsEngineFrameRoutingTests::presentsMixedSourceFrames()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -5857,6 +6126,7 @@ void GraphicsEngineFrameRoutingTests::presentsMixedSourceFrames()
     QCOMPARE(tabs->tabText(1), QStringLiteral("Second"));
 }
 
+// Run 2 folds preview payload submission into setFrame.
 void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -5938,6 +6208,7 @@ void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
     QCOMPARE(toolBar->actions(), actionsBeforeTabChange);
 }
 
+// Run 2 keeps source topology as a control.
 void GraphicsEngineFrameRoutingTests::validatesExplicitSourceRegistry()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -5955,6 +6226,7 @@ void GraphicsEngineFrameRoutingTests::validatesExplicitSourceRegistry()
     QVERIFY(!engine.submitPresentation(std::move(unknown), GraphicsPresentationPolicy::LatestOnly));
 }
 
+// Run 2 preserves LatestOnly semantics and bounds.
 void GraphicsEngineFrameRoutingTests::coalescesLatestFramesPerSource()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -7135,6 +7407,7 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
     QVERIFY(!engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
 }
 
+// Run 2 retains the explicit context and routes file and projection results through setFrame.
 void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange()
 {
     QTemporaryDir directory;
@@ -7234,6 +7507,7 @@ void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDeriv
     }
 }
 
+// Run 2 keeps revision-pinned immutable save input.
 void GraphicsEngineFrameRoutingTests::viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown()
 {
     QTemporaryDir directory;
@@ -7275,4 +7549,336 @@ void GraphicsEngineFrameRoutingTests::viewerSaveSnapshotRetainsManagedFrameAcros
     const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(gfdPath, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
     QCOMPARE(loaded.frame.ranges().front().payload.zValues.size(), std::size_t(4));
+}
+
+namespace
+{
+GraphicsSourcePresentationStats findSourceStats(
+    const GraphicsPresentationStats& stats, const std::string& sourceId)
+{
+    for (const auto& entry : stats.perSource)
+    {
+        if (entry.sourceId == sourceId)
+        {
+            return entry;
+        }
+    }
+    return GraphicsSourcePresentationStats{sourceId};
+}
+
+bool hasSourceStatsEntry(const GraphicsPresentationStats& stats, const std::string& sourceId)
+{
+    return std::any_of(stats.perSource.begin(), stats.perSource.end(),
+        [&](const auto& entry) { return entry.sourceId == sourceId; });
+}
+
+QImage solidTestImage(const int width, const int height, const int value)
+{
+    QImage image(width, height, QImage::Format_Grayscale8);
+    image.fill(value);
+    return image;
+}
+} // namespace
+
+void GraphicsEngineFrameRoutingTests::sourcePaintedOncePerRevision()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    QVERIFY(engine.setSources({{0U, "a", "A"}}));
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    engine.resetPresentationStats();
+
+    QVERIFY(engine.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::Strict));
+    QTRY_COMPARE(findSourceStats(engine.presentationStats(), "a").painted, std::uint64_t(1U));
+    const auto afterFirst = findSourceStats(engine.presentationStats(), "a");
+    QCOMPARE(afterFirst.presented, std::uint64_t(1U));
+    QCOMPARE(afterFirst.rendered, std::uint64_t(0U));
+    QCOMPARE(afterFirst.superseded, std::uint64_t(0U));
+
+    QGraphicsView* activeView = nullptr;
+    for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
+    {
+        if (candidate->isVisible())
+        {
+            activeView = candidate;
+            break;
+        }
+    }
+    QVERIFY(activeView != nullptr);
+    for (int i = 0; i < 3; ++i)
+    {
+        activeView->viewport()->repaint();
+        QCoreApplication::processEvents();
+    }
+    QCOMPARE(findSourceStats(engine.presentationStats(), "a").painted, std::uint64_t(1U));
+}
+
+void GraphicsEngineFrameRoutingTests::revisionReplacedBeforePaintCountsSuperseded()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    GraphicsDisplayOptions options = engine.displayOptions();
+    options.limitToMonitorRefresh = false;
+    engine.setDisplayOptions(options);
+    QVERIFY(engine.setSources({{0U, "a", "A"}}));
+    engine.resize(320, 240);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QCoreApplication::processEvents();
+    engine.resetPresentationStats();
+
+    const GraphicsFrame first = singleImageFrame("img", solidTestImage(32, 32, 20));
+    const GraphicsFrame second = singleImageFrame("img", solidTestImage(32, 32, 40));
+    QVERIFY(engine.setSourceFrame("a", "A", first));
+    QVERIFY(engine.setSourceFrame("a", "A", second));
+
+    const auto beforePaint = engine.presentationStats();
+    const auto aBefore = findSourceStats(beforePaint, "a");
+    QCOMPARE(aBefore.painted, std::uint64_t(0U));
+    QCOMPARE(aBefore.superseded, std::uint64_t(1U));
+    QCOMPARE(beforePaint.superseded, std::uint64_t(1U));
+
+    QGraphicsView* activeView = nullptr;
+    for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
+    {
+        if (candidate->isVisible())
+        {
+            activeView = candidate;
+            break;
+        }
+    }
+    QVERIFY(activeView != nullptr);
+    activeView->viewport()->repaint();
+    QCoreApplication::processEvents();
+
+    const auto afterPaint = engine.presentationStats();
+    const auto aAfter = findSourceStats(afterPaint, "a");
+    QCOMPARE(aAfter.painted, std::uint64_t(1U));
+    QCOMPARE(aAfter.superseded, std::uint64_t(1U));
+    QCOMPARE(afterPaint.superseded, std::uint64_t(1U));
+}
+
+void GraphicsEngineFrameRoutingTests::twelveSourcesLatestOnlyPaintOnceAfterOnePaint()
+{
+    constexpr int kSourceCount = 12;
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    std::vector<GraphicsSourceDescriptor> descriptors;
+    descriptors.reserve(kSourceCount);
+    for (int i = 0; i < kSourceCount; ++i)
+    {
+        descriptors.push_back({static_cast<std::uint32_t>(i), "s" + std::to_string(i), "S" + std::to_string(i)});
+    }
+    QVERIFY(engine.setSources(descriptors));
+    auto* backend = engine.findChild<MultiSourceImageBackend*>();
+    QVERIFY(backend != nullptr);
+    backend->setSourceLayout(GraphicsSourceLayout::Grid);
+
+    engine.resize(960, 720);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QCoreApplication::processEvents();
+    engine.resetPresentationStats();
+
+    for (int i = 0; i < kSourceCount; ++i)
+    {
+        GraphicsPresentationFrame frame;
+        frame.payload = singleImageFrame("img", solidTestImage(16, 16, 10 + i));
+        frame.sourceId = "s" + std::to_string(i);
+        QVERIFY(engine.submitPresentation(std::move(frame), GraphicsPresentationPolicy::LatestOnly));
+    }
+
+    QTRY_COMPARE(engine.presentationStats().presented, std::uint64_t(kSourceCount));
+    QTRY_COMPARE(engine.presentationStats().queueDepth, std::uint64_t(0U));
+    bool finished = false;
+    engine.whenPresentationFinished([&]() { finished = true; });
+    QTRY_VERIFY(finished);
+    for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
+    {
+        if (candidate->isVisible())
+        {
+            candidate->viewport()->repaint();
+        }
+    }
+    QCoreApplication::processEvents();
+
+    const auto stats = engine.presentationStats();
+    QCOMPARE(stats.painted, std::uint64_t(kSourceCount));
+    for (int i = 0; i < kSourceCount; ++i)
+    {
+        const std::string id = "s" + std::to_string(i);
+        const auto s = findSourceStats(stats, id);
+        QCOMPARE(s.painted, std::uint64_t(1U));
+        QCOMPARE(s.superseded, std::uint64_t(0U));
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::mixedSceneMapsResourceIdsToProducerSources()
+{
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    GraphicsDisplayOptions options = engine.displayOptions();
+    options.limitToMonitorRefresh = false;
+    engine.setDisplayOptions(options);
+    QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    auto* backend = engine.findChild<MultiSourceImageBackend*>();
+    QVERIFY(backend != nullptr);
+
+    engine.resize(640, 480);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QCoreApplication::processEvents();
+
+    const auto mixedFor = [](const int value)
+    {
+        return buildFrame([value](GraphicsFrameBuilder& builder)
+        {
+            builder.addImage(
+                "img",
+                graphicsImageFromQImage(builder, solidTestImage(24, 24, value)).value(),
+                "Img",
+                "g");
+            builder.addRange("rng", makeRange(builder), "Rng", "g");
+        });
+    };
+
+    backend->setSourceLayout(GraphicsSourceLayout::Grid);
+    engine.resetPresentationStats();
+    QVERIFY(engine.setSourceFrame("a", "A", mixedFor(30)));
+    QVERIFY(engine.setSourceFrame("b", "B", mixedFor(90)));
+    for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
+    {
+        if (candidate->isVisible())
+        {
+            candidate->viewport()->repaint();
+        }
+    }
+    QCoreApplication::processEvents();
+
+    auto stats = engine.presentationStats();
+    QVERIFY(!hasSourceStatsEntry(stats, "source.1:a/img"));
+    QVERIFY(!hasSourceStatsEntry(stats, "source.1:b/img"));
+    QVERIFY(!hasSourceStatsEntry(stats, "img"));
+    QVERIFY(!hasSourceStatsEntry(stats, "rng"));
+    QVERIFY(findSourceStats(stats, "a").painted >= 1U);
+    QCOMPARE(findSourceStats(stats, "b").painted, std::uint64_t(1U));
+
+    // In Tabs mode, painting an update while "b" is active only attributes to "b", not "a".
+    backend->setSourceLayout(GraphicsSourceLayout::Tabs);
+    backend->setActiveSource(QStringLiteral("source.1:b/img"));
+    QCoreApplication::processEvents();
+    engine.resetPresentationStats();
+    QVERIFY(engine.setSourceFrame("b", "B", mixedFor(110)));
+    for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
+    {
+        if (candidate->isVisible())
+        {
+            candidate->viewport()->repaint();
+        }
+    }
+    QCoreApplication::processEvents();
+    stats = engine.presentationStats();
+    QCOMPARE(findSourceStats(stats, "b").painted, std::uint64_t(1U));
+    QCOMPARE(findSourceStats(stats, "a").painted, std::uint64_t(0U));
+    QVERIFY(!hasSourceStatsEntry(stats, "source.1:b/img"));
+
+    // Verify Range2D tiles also map prefixed range resources back to the producer source ("a").
+    engine.setDisplayMode(GraphicsDisplayMode::Range2D);
+    backend->setActiveSource(QStringLiteral("source.1:a/rng"));
+    QCoreApplication::processEvents();
+    engine.resetPresentationStats();
+    QVERIFY(engine.setSourceFrame("a", "A", mixedFor(150)));
+    bool rangeFinished = false;
+    engine.whenPresentationFinished([&]() { rangeFinished = true; });
+    QTRY_VERIFY(rangeFinished);
+    for (QGraphicsView* candidate : engine.findChildren<QGraphicsView*>())
+    {
+        if (candidate->isVisible())
+        {
+            candidate->viewport()->repaint();
+        }
+    }
+    QCoreApplication::processEvents();
+    stats = engine.presentationStats();
+    QVERIFY(findSourceStats(stats, "a").painted >= 1U);
+    QCOMPARE(findSourceStats(stats, "b").painted, std::uint64_t(0U));
+    QVERIFY(!hasSourceStatsEntry(stats, "source.1:a/rng"));
+}
+
+void GraphicsEngineFrameRoutingTests::hiddenSkipCancelStaleAndResetObservationCounters()
+{
+    // 1. Hidden viewer skips admitted presentation per source and globally.
+    {
+        GraphicsViewer hiddenViewer(GraphicsFrameContext::local());
+        QVERIFY(hiddenViewer.setSources({{0U, "a", "A"}}));
+        hiddenViewer.resetPresentationStats();
+        QVERIFY(hiddenViewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
+        QTRY_COMPARE(hiddenViewer.presentationStats().skipped, std::uint64_t(1U));
+        const auto stats = hiddenViewer.presentationStats();
+        QCOMPARE(stats.skippedHidden, std::uint64_t(1U));
+        const auto a = findSourceStats(stats, "a");
+        QCOMPARE(a.skippedHidden, std::uint64_t(1U));
+        QCOMPARE(a.painted, std::uint64_t(0U));
+    }
+
+    // 2. Queued ingress cancel, installed-unpainted clear cancel, route stale, and resetStats().
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    GraphicsDisplayOptions options = viewer.displayOptions();
+    options.limitToMonitorRefresh = false;
+    viewer.setDisplayOptions(options);
+    QVERIFY(viewer.setSources({{0U, "a", "A"}}));
+    viewer.resize(320, 240);
+    viewer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    QCoreApplication::processEvents();
+    viewer.resetPresentationStats();
+
+    auto* stablePtr = viewer.m_paintCounters->sourcePaintCounter("a");
+    QVERIFY(stablePtr != nullptr);
+
+    // Pause ingress briefly to cancel a queued submission deterministically.
+    viewer.m_presentationScheduler->pause();
+    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
+    viewer.enqueuePresentationClear();
+    viewer.m_presentationScheduler->resume();
+    QCOMPARE(findSourceStats(viewer.presentationStats(), "a").cancelled, std::uint64_t(1U));
+
+    // Install content into the view without painting, then clear -> cancels the pending paint.
+    QVERIFY(viewer.setSourceFrame("a", "A", singleImageFrame("img", solidTestImage(24, 24, 55))));
+    viewer.clearData();
+    const auto afterClear = viewer.presentationStats();
+    QCOMPARE(findSourceStats(afterClear, "a").cancelled, std::uint64_t(2U));
+    QCOMPARE(findSourceStats(afterClear, "a").painted, std::uint64_t(0U));
+
+    // Route invalidation records per-source staleDiscarded.
+    auto route = std::make_shared<GraphicsPresentationRouteState>();
+    const GraphicsPresentationRouteToken staleToken{route, route->advanceGeneration()};
+    (void)route->advanceGeneration();
+    GraphicsPresentationFrame staleFrame = sourceFrame("a");
+    staleFrame.routeToken = staleToken;
+    QVERIFY(!viewer.submitPresentation(std::move(staleFrame), GraphicsPresentationPolicy::LatestOnly));
+    QCOMPARE(findSourceStats(viewer.presentationStats(), "a").staleDiscarded, std::uint64_t(1U));
+    QCOMPARE(viewer.presentationStats().staleDiscarded, std::uint64_t(1U));
+
+    // resetStats() clears all observation and ingress counters while preserving slot identity.
+    viewer.resetPresentationStats();
+    QCOMPARE(viewer.m_paintCounters->sourcePaintCounter("a"), stablePtr);
+    const auto resetStats = viewer.presentationStats();
+    QCOMPARE(resetStats.painted, std::uint64_t(0U));
+    QCOMPARE(resetStats.rendered, std::uint64_t(0U));
+    QCOMPARE(resetStats.paintCalls, std::uint64_t(0U));
+    QCOMPARE(resetStats.superseded, std::uint64_t(0U));
+    QCOMPARE(resetStats.skippedHidden, std::uint64_t(0U));
+    QCOMPARE(resetStats.cancelled, std::uint64_t(0U));
+    QCOMPARE(resetStats.staleDiscarded, std::uint64_t(0U));
+    const auto aReset = findSourceStats(resetStats, "a");
+    QCOMPARE(aReset.painted, std::uint64_t(0U));
+    QCOMPARE(aReset.rendered, std::uint64_t(0U));
+    QCOMPARE(aReset.superseded, std::uint64_t(0U));
+    QCOMPARE(aReset.skippedHidden, std::uint64_t(0U));
+    QCOMPARE(aReset.cancelled, std::uint64_t(0U));
+    QCOMPARE(aReset.staleDiscarded, std::uint64_t(0U));
+
+    // Reused slot increments cleanly after reset.
+    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::Strict));
+    QTRY_COMPARE(findSourceStats(viewer.presentationStats(), "a").painted, std::uint64_t(1U));
+    QCOMPARE(stablePtr->load(std::memory_order_relaxed), std::uint64_t(1U));
 }

@@ -78,10 +78,11 @@ VtkViewBackend::VtkViewBackend(QWidget* parent)
     });
 }
 
-void VtkViewBackend::setScalarImage(const GraphicsImage& image)
+void VtkViewBackend::setScalarImage(
+    const GraphicsImage& image, const std::uint64_t conversionRevision)
 {
     if (!graphicsImageCanFormSurface(image)) { clearData(); return; }
-    m_widget->setScalarImage(image);
+    m_widget->setScalarImage(image, conversionRevision);
     m_statusIsPointCloud = false;
     auto* geometry = m_widget->currentPolyData();
     m_statusSummary = geometry != nullptr && geometry->GetNumberOfPolys() > 0
@@ -89,23 +90,53 @@ void VtkViewBackend::setScalarImage(const GraphicsImage& image)
         : tr("No 3D frame");
 }
 
-void VtkViewBackend::setPreparedRange(RangeSurfaceGeometry&& geometry)
+void VtkViewBackend::setPreparedRange(
+    RangeSurfaceGeometry&& geometry, const std::uint64_t conversionRevision)
 {
     if (!geometry.topology) { clearData(); return; }
     const auto width = geometry.topology->width, height = geometry.topology->height;
-    m_widget->setPreparedRange(std::move(geometry));
+    m_widget->setPreparedRange(std::move(geometry), conversionRevision);
     m_statusIsPointCloud = false;
     m_statusSummary = tr("%1x%2").arg(width).arg(height);
 }
 
-void VtkViewBackend::setRangeFrame(const RangeFrame& frame)
+void VtkViewBackend::setRangeFrame(
+    const RangeFrame& frame, const std::uint64_t conversionRevision)
 {
-    setRangeFrame(RangeFrame(frame));
+    setRangeFrame(RangeFrame(frame), conversionRevision);
 }
 
 void VtkViewBackend::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
 {
     if (m_widget != nullptr) m_widget->setPaintCounters(std::move(counters));
+}
+
+void VtkViewBackend::reserveContributionSlots(const std::size_t slotCount)
+{
+    if (m_widget != nullptr) m_widget->reserveContributionSlots(slotCount);
+}
+
+std::uint64_t VtkViewBackend::allocateConversionRevision() noexcept
+{
+    return m_widget != nullptr ? m_widget->allocateConversionRevision() : 0U;
+}
+
+void VtkViewBackend::submitConversion(const std::uint64_t revision, const std::size_t slotIndex)
+{
+    if (m_widget != nullptr) m_widget->submitConversion(revision, slotIndex);
+}
+
+void VtkViewBackend::submitConversion(
+    const std::uint64_t revision, const std::size_t* slotIndices, const std::size_t count)
+{
+    if (m_widget != nullptr) m_widget->submitConversion(revision, slotIndices, count);
+}
+
+void VtkViewBackend::discardConversion(
+    const std::uint64_t revision,
+    const graphics::PresentationPaintCounters::ContributionOutcome outcome) noexcept
+{
+    if (m_widget != nullptr) m_widget->discardConversion(revision, outcome);
 }
 
 void VtkViewBackend::whenPresented(std::function<void()> completion)
@@ -120,7 +151,8 @@ void VtkViewBackend::whenPresented(std::function<void()> completion)
     }
 }
 
-void VtkViewBackend::setRangeFrame(RangeFrame&& frame)
+void VtkViewBackend::setRangeFrame(
+    RangeFrame&& frame, const std::uint64_t conversionRevision)
 {
     if (!frame.isValid())
     {
@@ -130,14 +162,15 @@ void VtkViewBackend::setRangeFrame(RangeFrame&& frame)
 
     const int width = frame.width;
     const int height = frame.height;
-    m_widget->setRangeFrame(std::move(frame));
+    m_widget->setRangeFrame(std::move(frame), conversionRevision);
     m_statusIsPointCloud = false;
     m_statusSummary = tr("%1x%2")
         .arg(width)
         .arg(height);
 }
 
-void VtkViewBackend::setPointCloud(const PointCloudData& cloud)
+void VtkViewBackend::setPointCloud(
+    const PointCloudData& cloud, const std::uint64_t conversionRevision)
 {
     if (!cloud.isValid())
     {
@@ -145,10 +178,11 @@ void VtkViewBackend::setPointCloud(const PointCloudData& cloud)
         return;
     }
 
-    setPointCloud(PointCloudData(cloud));
+    setPointCloud(PointCloudData(cloud), conversionRevision);
 }
 
-void VtkViewBackend::setPointCloud(PointCloudData&& cloud)
+void VtkViewBackend::setPointCloud(
+    PointCloudData&& cloud, const std::uint64_t conversionRevision)
 {
     if (!cloud.isValid())
     {
@@ -158,7 +192,7 @@ void VtkViewBackend::setPointCloud(PointCloudData&& cloud)
 
     // Point clouds bypass surface generation and go straight into the VTK point path.
     const std::size_t pointCount = cloud.xyz.size() / 3U;
-    m_widget->setPointCloud(std::move(cloud));
+    m_widget->setPointCloud(std::move(cloud), conversionRevision);
 
     if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
     {
@@ -171,7 +205,8 @@ void VtkViewBackend::setPointCloud(PointCloudData&& cloud)
 
 void VtkViewBackend::setPointCloud(PointCloudData&& cloud,
                                    std::shared_ptr<const RangeFrame> source,
-                                   std::vector<std::size_t> rowPointStarts)
+                                   std::vector<std::size_t> rowPointStarts,
+                                   const std::uint64_t conversionRevision)
 {
     if (!cloud.isValid())
     {
@@ -180,7 +215,8 @@ void VtkViewBackend::setPointCloud(PointCloudData&& cloud,
     }
 
     const std::size_t pointCount = cloud.xyz.size() / 3U;
-    m_widget->setPointCloud(std::move(cloud), std::move(source), std::move(rowPointStarts));
+    m_widget->setPointCloud(
+        std::move(cloud), std::move(source), std::move(rowPointStarts), conversionRevision);
 
     if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
     {
@@ -191,7 +227,8 @@ void VtkViewBackend::setPointCloud(PointCloudData&& cloud,
     }
 }
 
-void VtkViewBackend::setSurfaceMesh(const SurfaceMeshData& mesh)
+void VtkViewBackend::setSurfaceMesh(
+    const SurfaceMeshData& mesh, const std::uint64_t conversionRevision)
 {
     if (!mesh.isValid())
     {
@@ -199,10 +236,11 @@ void VtkViewBackend::setSurfaceMesh(const SurfaceMeshData& mesh)
         return;
     }
 
-    setSurfaceMesh(SurfaceMeshData(mesh));
+    setSurfaceMesh(SurfaceMeshData(mesh), conversionRevision);
 }
 
-void VtkViewBackend::setSurfaceMesh(SurfaceMeshData&& mesh)
+void VtkViewBackend::setSurfaceMesh(
+    SurfaceMeshData&& mesh, const std::uint64_t conversionRevision)
 {
     if (!mesh.isValid())
     {
@@ -212,7 +250,7 @@ void VtkViewBackend::setSurfaceMesh(SurfaceMeshData&& mesh)
 
     const std::size_t pointCount = mesh.xyz.size() / 3U;
     const std::size_t triangleCount = mesh.triangles.size() / 3U;
-    m_widget->setSurfaceMesh(std::move(mesh));
+    m_widget->setSurfaceMesh(std::move(mesh), conversionRevision);
     m_statusIsPointCloud = false;
     m_statusPointCount = 0;
     m_statusSummary = tr("%1 pts / %2 tris")

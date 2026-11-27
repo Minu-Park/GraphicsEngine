@@ -75,6 +75,7 @@ public:
     std::function<void(quint64)> onPainted;
     std::shared_ptr<graphics::PresentationPaintCounters> paintCounters;
     graphics::PaintRevision paintRevision;
+    graphics::SourceContributionTracker contributionTracker;
     std::function<void(const QPointF&)> onMouseMoved;
     std::function<void(const QPointF&, Qt::MouseButton)> onMousePressed;
     std::function<void(const QPointF&, Qt::MouseButton)> onMouseDoubleClicked;
@@ -101,9 +102,11 @@ protected:
     {
         QElapsedTimer timer;
         if (onPainted) timer.start();
+        contributionTracker.beginPaintOrRender();
         QGraphicsView::paintEvent(event);
         if (onPainted && timer.isValid()) onPainted(static_cast<quint64>(timer.nsecsElapsed() / 1000));
         const bool drewNewContent = paintRevision.consumePendingPaint();
+        contributionTracker.completePaint(paintCounters.get(), drewNewContent);
         if (paintCounters)
         {
             paintCounters->notePaintCall();
@@ -672,7 +675,8 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     });
 }
 
-void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
+void ImageViewWidget::setImage(
+    const QImage& image, QSize logicalImageSize, const std::uint64_t conversionRevision)
 {
     if (!logicalImageSize.isValid())
     {
@@ -700,9 +704,17 @@ void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
         m_lastHoverY = -1;
     }
     updateSceneContent();
+    auto* view = static_cast<ImageGraphicsView*>(m_view);
     if (!image.isNull())
     {
-        static_cast<ImageGraphicsView*>(m_view)->paintRevision.noteContentChanged();
+        view->contributionTracker.installRevision(conversionRevision, view->paintCounters.get());
+        view->paintRevision.noteContentChanged();
+    }
+    else
+    {
+        view->contributionTracker.clearPending(
+            view->paintCounters.get(),
+            graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
     }
 
     // Reapplying the view transform for every identical live frame makes Qt
@@ -720,7 +732,43 @@ void ImageViewWidget::setImage(const QImage& image, QSize logicalImageSize)
 
 void ImageViewWidget::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
 {
-    static_cast<ImageGraphicsView*>(m_view)->paintCounters = std::move(counters);
+    auto* view = static_cast<ImageGraphicsView*>(m_view);
+    if (counters != nullptr)
+    {
+        view->contributionTracker.reserveSlots(counters->slotCount());
+    }
+    view->paintCounters = std::move(counters);
+}
+
+void ImageViewWidget::reserveContributionSlots(const std::size_t slotCount)
+{
+    static_cast<ImageGraphicsView*>(m_view)->contributionTracker.reserveSlots(slotCount);
+}
+
+std::uint64_t ImageViewWidget::allocateConversionRevision() noexcept
+{
+    return static_cast<ImageGraphicsView*>(m_view)->contributionTracker.allocateRevision();
+}
+
+void ImageViewWidget::submitConversion(const std::uint64_t revision, const std::size_t slotIndex)
+{
+    auto* view = static_cast<ImageGraphicsView*>(m_view);
+    view->contributionTracker.submitConversion(revision, slotIndex, view->paintCounters.get());
+}
+
+void ImageViewWidget::submitConversion(
+    const std::uint64_t revision, const std::size_t* slotIndices, const std::size_t count)
+{
+    auto* view = static_cast<ImageGraphicsView*>(m_view);
+    view->contributionTracker.submitConversion(revision, slotIndices, count, view->paintCounters.get());
+}
+
+void ImageViewWidget::discardConversion(
+    const std::uint64_t revision,
+    const graphics::PresentationPaintCounters::ContributionOutcome outcome) noexcept
+{
+    auto* view = static_cast<ImageGraphicsView*>(m_view);
+    view->contributionTracker.discardSubmitted(revision, view->paintCounters.get(), outcome);
 }
 
 void ImageViewWidget::whenPresented(std::function<void()> completion)
@@ -771,7 +819,8 @@ void ImageViewWidget::beginTiledContent(const QSize logicalImageSize)
     notifyTileViewportChanged();
 }
 
-bool ImageViewWidget::setTileImage(const QImage& image, const QRect& logicalTileRect)
+bool ImageViewWidget::setTileImage(
+    const QImage& image, const QRect& logicalTileRect, const std::uint64_t conversionRevision)
 {
     if (!m_tiledContent || !m_hasContent)
     {
@@ -811,7 +860,9 @@ bool ImageViewWidget::setTileImage(const QImage& image, const QRect& logicalTile
     // interactive viewport change counts as new content; benchmark runs do not interact.
     if (!image.isNull())
     {
-        static_cast<ImageGraphicsView*>(m_view)->paintRevision.noteContentChanged();
+        auto* view = static_cast<ImageGraphicsView*>(m_view);
+        view->contributionTracker.installRevision(conversionRevision, view->paintCounters.get());
+        view->paintRevision.noteContentChanged();
     }
     if (geometryChanged) applyViewTransform();
     if (m_pendingTileCenter.has_value())

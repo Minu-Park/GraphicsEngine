@@ -99,6 +99,21 @@ struct GraphicsSourcePresentationStats
     std::uint64_t coalesced = 0;
     std::uint64_t rejected = 0;
     std::uint64_t presented = 0;
+    /** New content painted for this source; a revision replaced before paint is not counted. */
+    std::uint64_t painted = 0;
+    /** New content rendered on the 3D VTK surface for this source; replaced revisions are not counted. */
+    std::uint64_t rendered = 0;
+    /**
+     * Observation only. Submitted conversions, queued visible backend payloads, or installed
+     * revisions for this source replaced before paint or render completion.
+     */
+    std::uint64_t superseded = 0;
+    /** Submissions for this source skipped at GUI application because the GraphicsViewer target is hidden. */
+    std::uint64_t skippedHidden = 0;
+    /** Submissions or queued/in-flight conversions for this source dropped by clear, re-registration, or shutdown. */
+    std::uint64_t cancelled = 0;
+    /** Submissions or conversions for this source discarded because route, revision, mode, viewport, or display options became stale. */
+    std::uint64_t staleDiscarded = 0;
 };
 
 /**
@@ -160,6 +175,12 @@ struct GraphicsPresentationStats
      * of a view's unchanged revision are excluded. Not part of the admission conservation identity.
      */
     std::uint64_t painted = 0;
+    /** Observation only. Completed VTK renders that drew newly installed content. */
+    std::uint64_t rendered = 0;
+    /** Observation only. Conversions or installed revisions superseded/coalesced before paint or render completion. */
+    std::uint64_t superseded = 0;
+    /** Observation only. Admissions skipped at GUI application while the viewer target is hidden. */
+    std::uint64_t skippedHidden = 0;
     /** Observation only. Every image-view paint and completed VTK render, including repaints. */
     std::uint64_t paintCalls = 0;
 };

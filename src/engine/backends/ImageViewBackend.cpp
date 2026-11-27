@@ -45,7 +45,12 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
           this,
           [this](const QImage& image, const QRect& sourceRect, NativeTileScheduler::PixelValues pixelValues)
           {
-              if (!m_nativeTilesActive || !m_widget->setTileImage(image, sourceRect)) return false;
+              if (!m_nativeTilesActive
+                  || !m_widget->setTileImage(
+                      image, sourceRect, m_tileScheduler.acceptingConversionRevision()))
+              {
+                  return false;
+              }
               m_widget->setPixelValueProvider(std::move(pixelValues));
               if (m_rangeHoverFrame) {
                   m_viewTransform.setSourceImage(image);
@@ -66,6 +71,11 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_widget);
+    m_tileScheduler.setDropRevisionCallback(
+        [this](const std::uint64_t revision, const NativeTileScheduler::DropReason reason)
+        {
+            m_widget->discardConversion(revision, reason);
+        });
 
     m_fitRefreshTimer = new QTimer(this);
     m_fitRefreshTimer->setSingleShot(true);
@@ -132,7 +142,7 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
 
 void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelText)
 {
-    cancelPresentationWork();
+    cancelPresentationWork(NativeTileScheduler::DropReason::Superseded);
     m_sourcePixelText = sourcePixelText;
     m_rangeHoverFrame = nullptr;
     clearHoverProvider();
@@ -167,7 +177,7 @@ void ImageViewBackend::setImage(
     m_colorView.scalarAutoRange=m_scalarWindow.scalarAutoRange;
     m_colorView.scalarMinimum=m_scalarWindow.scalarMinimum; m_colorView.scalarMaximum=m_scalarWindow.scalarMaximum;
     ++m_nativeSourceSerial;
-    m_tileScheduler.dropPending();
+    m_tileScheduler.dropPending(NativeTileScheduler::DropReason::Superseded);
     const QSize declaredSize(image.width, image.height);
     const bool geometryChanged = previousDisplayLogicalSize != declaredSize;
     m_displayLogicalSize = declaredSize;
@@ -189,7 +199,7 @@ void ImageViewBackend::setImage(
             {
                 // Stage new geometry without clearing the displayed revision;
                 // the widget commits it with its first covering tile.
-                m_tileScheduler.invalidate();
+                m_tileScheduler.invalidate(NativeTileScheduler::DropReason::Superseded);
                 m_widget->beginTiledContent(declaredSize);
             }
             requestNativeTile(
@@ -201,7 +211,7 @@ void ImageViewBackend::setImage(
 
     if (nativeTilesWereActive)
     {
-        m_tileScheduler.invalidate();
+        m_tileScheduler.invalidate(NativeTileScheduler::DropReason::Superseded);
     }
     m_nativeTilesActive = false;
     setNativeTileDisplayed(false);
@@ -238,6 +248,11 @@ void ImageViewBackend::prioritizePendingSource()
 void ImageViewBackend::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
 {
     m_widget->setPaintCounters(std::move(counters));
+}
+
+void ImageViewBackend::reserveContributionSlots(const std::size_t slotCount)
+{
+    m_widget->reserveContributionSlots(slotCount);
 }
 
 void ImageViewBackend::whenPresented(std::function<void()> completion)
@@ -318,7 +333,7 @@ void ImageViewBackend::activateNativeTiles()
     }
 
     m_nativeTilesActive = true;
-    m_tileScheduler.invalidate();
+    m_tileScheduler.invalidate(NativeTileScheduler::DropReason::Superseded);
     setNativeTileDisplayed(false);
     m_tileScheduler.forgetDisplayed();
     m_viewTransform.clear();
@@ -335,7 +350,7 @@ void ImageViewBackend::deactivateNativeTiles()
     }
 
     m_nativeTilesActive = false;
-    m_tileScheduler.invalidate();
+    m_tileScheduler.invalidate(NativeTileScheduler::DropReason::Cancelled);
     setNativeTileDisplayed(false);
     m_tileScheduler.forgetDisplayed();
     clearHoverProvider();
@@ -423,7 +438,19 @@ void ImageViewBackend::requestNativeTile(
     {
         return;
     }
-    m_tileScheduler.request(std::move(request), sourceRect, forceRender);
+    const std::uint64_t revision =
+        m_sourceSlotIndex != graphics::PresentationPaintCounters::kInvalidSlotIndex
+        ? m_widget->allocateConversionRevision()
+        : 0U;
+    request.conversionRevision = revision;
+    if (!m_tileScheduler.request(std::move(request), sourceRect, forceRender))
+    {
+        return;
+    }
+    if (revision != 0U)
+    {
+        m_widget->submitConversion(revision, m_sourceSlotIndex);
+    }
 }
 
 void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
@@ -448,9 +475,9 @@ void ImageViewBackend::setRangeFrame(
     m_displayLogicalSize = frame.isValid() ? QSize(frame.width, frame.height) : QSize();
     if (!frame.isValid()) { clearData(); return; }
     ++m_nativeSourceSerial;
-    m_tileScheduler.dropPending();
+    m_tileScheduler.dropPending(NativeTileScheduler::DropReason::Superseded);
     if (!wasRange) {
-        cancelPresentationWork();
+        cancelPresentationWork(NativeTileScheduler::DropReason::Superseded);
         m_viewTransform.clear();
         m_tileScheduler.forgetDisplayed();
         m_colorView = ColorLayerCatalog::defaultViewForModel(ColorLayerModel::RGB);
@@ -461,7 +488,7 @@ void ImageViewBackend::setRangeFrame(
         m_widget->setPixelValueProvider({});
     if (channel != m_rangeHoverChannel)
     {
-        m_tileScheduler.invalidate();
+        m_tileScheduler.invalidate(NativeTileScheduler::DropReason::StaleDiscarded);
         m_resolvedRangeOptions.reset();
     }
     m_rangeHoverChannel = channel;
@@ -479,7 +506,7 @@ void ImageViewBackend::setRangeFrame(
     if (!m_nativeTilesActive) activateNativeTiles();
     else {
         if (previousSize != m_displayLogicalSize) {
-            m_tileScheduler.invalidate();
+            m_tileScheduler.invalidate(NativeTileScheduler::DropReason::Superseded);
             m_widget->beginTiledContent(m_displayLogicalSize);
         }
         requestNativeTile(m_widget->visibleLogicalRect(),
@@ -505,7 +532,7 @@ void ImageViewBackend::setColorView(const ImageColorView view)
     {
         // The crop conversion applies the selected channels. A subset must not
         // fall back to a full-frame convert.
-        m_tileScheduler.invalidate();
+        m_tileScheduler.invalidate(NativeTileScheduler::DropReason::StaleDiscarded);
         requestNativeTile(
             m_widget->visibleLogicalRect(),
             m_widget->presentationSizeFor(m_widget->visibleLogicalRect()),
@@ -527,7 +554,7 @@ void ImageViewBackend::setColorView(const ImageColorView view)
     if (m_rangeHoverFrame != nullptr)
     {
         m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
-        m_widget->setImage(m_viewTransform.displayImage());
+        installDisplayedWidgetImage(m_viewTransform.displayImage(), QSize());
         return;
     }
 
@@ -540,7 +567,7 @@ void ImageViewBackend::setRangeDisplayOptions(const RangeImageDisplayOptions& op
     m_rangeDisplayOptions = options;
     ++m_rangeConversionEpoch;
     m_resolvedRangeOptions.reset();
-    m_tileScheduler.invalidate();
+    m_tileScheduler.invalidate(NativeTileScheduler::DropReason::StaleDiscarded);
     if (m_rangeHoverFrame != nullptr)
     {
         std::shared_ptr<const RangeFrame> frame = m_rangeHoverFrame;
@@ -550,7 +577,7 @@ void ImageViewBackend::setRangeDisplayOptions(const RangeImageDisplayOptions& op
 
 void ImageViewBackend::resetRangeDisplayState()
 {
-    m_tileScheduler.invalidate();
+    m_tileScheduler.invalidate(NativeTileScheduler::DropReason::StaleDiscarded);
     ++m_rangeConversionEpoch;
     m_resolvedRangeOptions.reset();
 }
@@ -572,7 +599,7 @@ void ImageViewBackend::setActiveAnalysisRegion(const std::uint64_t regionId)
 
 void ImageViewBackend::clearData()
 {
-    cancelPresentationWork();
+    cancelPresentationWork(NativeTileScheduler::DropReason::Cancelled);
     m_tileScheduler.forgetDisplayed();
     m_sourcePixelText.clear();
     m_rangeHoverFrame = nullptr;
@@ -997,8 +1024,24 @@ void ImageViewBackend::refreshImageView()
             return m_nativeSourceImage ? ImageHoverSampler::nativePixelValueText(*m_nativeSourceImage, pixel) : QString();
         });
     m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
-    m_widget->setImage(m_viewTransform.displayImage(), m_displayLogicalSize);
+    installDisplayedWidgetImage(m_viewTransform.displayImage(), m_displayLogicalSize);
     if (m_nativeSourceImage && graphicsImageHasWideScalar(m_nativeSourceImage->pixelFormat)) installNativeHoverProvider();
+}
+
+void ImageViewBackend::installDisplayedWidgetImage(const QImage& displayImage, const QSize logicalSize)
+{
+    if (displayImage.isNull())
+    {
+        m_widget->setImage(displayImage, logicalSize);
+        return;
+    }
+    std::uint64_t revision = 0U;
+    if (m_sourceSlotIndex != graphics::PresentationPaintCounters::kInvalidSlotIndex)
+    {
+        revision = m_widget->allocateConversionRevision();
+        m_widget->submitConversion(revision, m_sourceSlotIndex);
+    }
+    m_widget->setImage(displayImage, logicalSize, revision);
 }
 
 void ImageViewBackend::completePresentationWaiters()
@@ -1017,11 +1060,11 @@ void ImageViewBackend::cancelPresentationWaiters()
     drainPresentationCompletions(m_presentationCompletions);
 }
 
-void ImageViewBackend::cancelPresentationWork()
+void ImageViewBackend::cancelPresentationWork(const NativeTileScheduler::DropReason reason)
 {
     m_sourceReplacementPending = false;
     cancelPresentationWaiters();
     setNativeTileDisplayed(false);
     m_nativeTilesActive = false;
-    m_tileScheduler.invalidate();
+    m_tileScheduler.invalidate(reason);
 }

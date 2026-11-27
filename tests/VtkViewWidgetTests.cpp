@@ -19,6 +19,7 @@
 #include "graphics/vtk/ScreenProjectedInteractorStyle.h"
 #include "graphics/vtk/surface/SurfaceRenderPath.h"
 #include "graphics/vtk/VtkViewWidget.h"
+#include "graphics/PresentationPaintCounters.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImage.h"
 
@@ -1291,6 +1292,67 @@ private slots:
             widget.setPointCloud(makeLine(frameIndex));
             QVERIFY(std::abs(widget.m_pickMarkerPosition[0] - 10.0) <= 0.5 + 1.0e-6);
         }
+    }
+
+    void vtkRenderIncrementsRenderedSupersededCancelledAndResets()
+    {
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slotA = counters->ensureSlot("a");
+        VtkViewWidget widget;
+        widget.setPaintCounters(counters);
+        widget.resize(320, 240);
+        widget.show();
+        if (!QTest::qWaitForWindowExposed(&widget)) QSKIP("No native window.");
+        QCoreApplication::processEvents();
+        counters->resetCounts();
+
+        const auto snapshotA = [&]()
+        {
+            std::vector<graphics::PresentationPaintCounters::SourceSnapshot> snap;
+            counters->snapshotSources(snap);
+            return snap.at(slotA);
+        };
+
+        const std::uint64_t rev1 = widget.allocateConversionRevision();
+        widget.submitConversion(rev1, slotA);
+        widget.setPointCloud(makePointCloud(), rev1);
+        bool done = false;
+        widget.whenRendered([&]() { done = true; });
+        QTRY_VERIFY(done);
+        QCOMPARE(counters->renderedFrames(), std::uint64_t(1U));
+        QCOMPARE(counters->paintedFrames(), std::uint64_t(1U));
+        QCOMPARE(snapshotA().rendered, std::uint64_t(1U));
+        QCOMPARE(snapshotA().painted, std::uint64_t(0U));
+        QCOMPARE(snapshotA().superseded, std::uint64_t(0U));
+
+        const std::uint64_t rev2 = widget.allocateConversionRevision();
+        widget.submitConversion(rev2, slotA);
+        widget.setPointCloud(makePointCloud(), rev2);
+        const std::uint64_t rev3 = widget.allocateConversionRevision();
+        widget.submitConversion(rev3, slotA);
+        widget.setPointCloud(makePointCloud(), rev3);
+        QCOMPARE(snapshotA().superseded, std::uint64_t(1U));
+        QCOMPARE(snapshotA().rendered, std::uint64_t(1U));
+
+        done = false;
+        widget.whenRendered([&]() { done = true; });
+        QTRY_VERIFY(done);
+        QCOMPARE(snapshotA().rendered, std::uint64_t(2U));
+        QCOMPARE(snapshotA().superseded, std::uint64_t(1U));
+
+        const std::uint64_t rev4 = widget.allocateConversionRevision();
+        widget.submitConversion(rev4, slotA);
+        widget.setPointCloud(makePointCloud(), rev4);
+        widget.clearData();
+        QCoreApplication::processEvents();
+        QCOMPARE(snapshotA().cancelled, std::uint64_t(1U));
+        QCOMPARE(snapshotA().rendered, std::uint64_t(2U));
+
+        counters->resetCounts();
+        QCOMPARE(counters->renderedFrames(), std::uint64_t(0U));
+        QCOMPARE(snapshotA().rendered, std::uint64_t(0U));
+        QCOMPARE(snapshotA().superseded, std::uint64_t(0U));
+        QCOMPARE(snapshotA().cancelled, std::uint64_t(0U));
     }
 };
 

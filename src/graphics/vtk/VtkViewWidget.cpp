@@ -308,10 +308,14 @@ void VtkViewWidget::clearData()
     m_pointCloudSource.reset();
     m_pointCloudRowStarts.clear();
     clearPickInfo();
+    m_contributionTracker.clearPending(
+        m_paintCounters.get(),
+        graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
     scheduleRender(true);
 }
 
-void VtkViewWidget::setScalarImage(const GraphicsImage& image)
+void VtkViewWidget::setScalarImage(
+    const GraphicsImage& image, const std::uint64_t conversionRevision)
 {
     const bool shouldResetCamera = !hasRenderableContent();
     m_pointCloudPath.clear();
@@ -320,10 +324,11 @@ void VtkViewWidget::setScalarImage(const GraphicsImage& image)
     m_surfacePath.setScalarImage(image);
     updatePickMarkerFromActiveData();
     applyActiveActor();
-    finishGeometryUpdate(shouldResetCamera);
+    finishGeometryUpdate(shouldResetCamera, conversionRevision);
 }
 
-void VtkViewWidget::setPreparedRange(RangeSurfaceGeometry&& geometry)
+void VtkViewWidget::setPreparedRange(
+    RangeSurfaceGeometry&& geometry, const std::uint64_t conversionRevision)
 {
     if (!geometry.topology) return;
     const bool shouldResetCamera = !hasRenderableContent();
@@ -332,10 +337,11 @@ void VtkViewWidget::setPreparedRange(RangeSurfaceGeometry&& geometry)
     m_surfacePath.setPreparedRange(std::move(geometry));
     updatePickMarkerFromActiveData();
     applyActiveActor();
-    finishGeometryUpdate(shouldResetCamera);
+    finishGeometryUpdate(shouldResetCamera, conversionRevision);
 }
 
-void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
+void VtkViewWidget::setRangeFrame(
+    const RangeFrame& frame, const std::uint64_t conversionRevision)
 {
     if (!frame.isValid())
     {
@@ -351,7 +357,7 @@ void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
     m_surfacePath.setRangeFrame(frame);
     updatePickMarkerFromActiveData();
     applyActiveActor();
-    finishGeometryUpdate(shouldResetCamera);
+    finishGeometryUpdate(shouldResetCamera, conversionRevision);
     static const bool diagnoseSurface = qEnvironmentVariableIsSet("GRAPHICSENGINE_SURFACE_DIAGNOSTICS");
     if (diagnoseSurface) {
         auto* actor = m_surfacePath.actor();
@@ -377,12 +383,13 @@ void VtkViewWidget::setRangeFrame(const RangeFrame& frame)
     }
 }
 
-void VtkViewWidget::setRangeFrame(RangeFrame&& frame)
+void VtkViewWidget::setRangeFrame(RangeFrame&& frame, const std::uint64_t conversionRevision)
 {
-    setRangeFrame(static_cast<const RangeFrame&>(frame));
+    setRangeFrame(static_cast<const RangeFrame&>(frame), conversionRevision);
 }
 
-void VtkViewWidget::setPointCloud(const PointCloudData& cloud)
+void VtkViewWidget::setPointCloud(
+    const PointCloudData& cloud, const std::uint64_t conversionRevision)
 {
     if (!cloud.isValid())
     {
@@ -390,10 +397,11 @@ void VtkViewWidget::setPointCloud(const PointCloudData& cloud)
         return;
     }
 
-    setPointCloud(PointCloudData(cloud));
+    setPointCloud(PointCloudData(cloud), conversionRevision);
 }
 
-void VtkViewWidget::setPointCloud(PointCloudData&& cloud)
+void VtkViewWidget::setPointCloud(
+    PointCloudData&& cloud, const std::uint64_t conversionRevision)
 {
     if (!cloud.isValid())
     {
@@ -403,12 +411,13 @@ void VtkViewWidget::setPointCloud(PointCloudData&& cloud)
 
     m_pointCloudSource.reset();
     m_pointCloudRowStarts.clear();
-    applyPointCloudData(std::move(cloud));
+    applyPointCloudData(std::move(cloud), conversionRevision);
 }
 
 void VtkViewWidget::setPointCloud(PointCloudData&& cloud,
                                   std::shared_ptr<const RangeFrame> source,
-                                  std::vector<std::size_t> rowPointStarts)
+                                  std::vector<std::size_t> rowPointStarts,
+                                  const std::uint64_t conversionRevision)
 {
     if (!cloud.isValid())
     {
@@ -425,10 +434,11 @@ void VtkViewWidget::setPointCloud(PointCloudData&& cloud,
         && rowPointStarts.back() == pointCount;
     m_pointCloudSource = consistent ? std::move(source) : nullptr;
     m_pointCloudRowStarts = consistent ? std::move(rowPointStarts) : std::vector<std::size_t>{};
-    applyPointCloudData(std::move(cloud));
+    applyPointCloudData(std::move(cloud), conversionRevision);
 }
 
-void VtkViewWidget::setSurfaceMesh(const SurfaceMeshData& mesh)
+void VtkViewWidget::setSurfaceMesh(
+    const SurfaceMeshData& mesh, const std::uint64_t conversionRevision)
 {
     if (!mesh.isValid())
     {
@@ -436,10 +446,11 @@ void VtkViewWidget::setSurfaceMesh(const SurfaceMeshData& mesh)
         return;
     }
 
-    setSurfaceMesh(SurfaceMeshData(mesh));
+    setSurfaceMesh(SurfaceMeshData(mesh), conversionRevision);
 }
 
-void VtkViewWidget::setSurfaceMesh(SurfaceMeshData&& mesh)
+void VtkViewWidget::setSurfaceMesh(
+    SurfaceMeshData&& mesh, const std::uint64_t conversionRevision)
 {
     if (!mesh.isValid())
     {
@@ -455,7 +466,7 @@ void VtkViewWidget::setSurfaceMesh(SurfaceMeshData&& mesh)
     m_surfacePath.setSurfaceMesh(std::move(mesh));
     updatePickMarkerFromActiveData();
     applyActiveActor();
-    finishGeometryUpdate(shouldResetCamera);
+    finishGeometryUpdate(shouldResetCamera, conversionRevision);
 }
 
 void VtkViewWidget::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
@@ -482,12 +493,13 @@ const PointCloudRenderOptions& VtkViewWidget::pointCloudRenderOptions() const no
     return m_pointCloudPath.renderOptions();
 }
 
-void VtkViewWidget::applyPointCloudData(PointCloudData&& cloud)
+void VtkViewWidget::applyPointCloudData(
+    PointCloudData&& cloud, const std::uint64_t conversionRevision)
 {
     const bool shouldResetCamera = !hasRenderableContent();
     rebuildPointCloudPipeline(std::move(cloud));
     applyActiveActor();
-    finishGeometryUpdate(shouldResetCamera);
+    finishGeometryUpdate(shouldResetCamera, conversionRevision);
 }
 
 vtkPolyData* VtkViewWidget::currentPolyData() const noexcept
@@ -699,8 +711,10 @@ const GraphicsScreenProjection::Transform& VtkViewWidget::screenProjection() con
     return m_screenProjection;
 }
 
-void VtkViewWidget::finishGeometryUpdate(const bool firstContent)
+void VtkViewWidget::finishGeometryUpdate(
+    const bool firstContent, const std::uint64_t conversionRevision)
 {
+    m_contributionTracker.installRevision(conversionRevision, m_paintCounters.get());
     m_paintRevision.noteContentChanged();
     if (firstContent)
     {
@@ -1399,12 +1413,14 @@ void VtkViewWidget::scheduleRender(const bool allowEmpty)
 
         QElapsedTimer diagnosticTimer;
         if (m_diagnosticsEnabled) diagnosticTimer.start();
+        m_contributionTracker.beginPaintOrRender();
         m_renderWindow->Render();
         const bool drewNewContent = m_paintRevision.consumePendingPaint();
+        m_contributionTracker.completeRender(m_paintCounters.get(), drewNewContent);
         if (m_paintCounters)
         {
             m_paintCounters->notePaintCall();
-            if (drewNewContent) m_paintCounters->notePaintedFrame();
+            if (drewNewContent) m_paintCounters->noteRenderedFrame();
         }
         if (diagnosticTimer.isValid()) m_diagnosticRender.add(diagnosticTimer.nsecsElapsed() / 1000);
 

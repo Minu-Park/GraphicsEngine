@@ -18,6 +18,7 @@
 #include "engine/GraphicsPresentation.h"
 #include "engine/GraphicsPresentationConfig.h"
 #include "engine/presentation/PresentationByteLedger.h"
+#include "graphics/PresentationPaintCounters.h"
 
 #include <atomic>
 #include <chrono>
@@ -136,7 +137,9 @@ public:
         const char* reason = nullptr;
     };
 
-    explicit PresentationScheduler(WakeFn wake);
+    explicit PresentationScheduler(
+        WakeFn wake,
+        std::shared_ptr<graphics::PresentationPaintCounters> paintCounters = nullptr);
     ~PresentationScheduler();
 
     PresentationScheduler(const PresentationScheduler&) = delete;
@@ -181,10 +184,12 @@ public:
 
     /** Records one GUI application outcome in the shared statistics. */
     void recordApplied(bool presented);
+    /** Records an admission skipped at GUI application because the viewer target is hidden. */
+    void recordSkippedHidden(const std::string& sourceId = {});
     /** Records a Producer route invalidated before GUI application. */
-    void recordStaleDiscarded();
+    void recordStaleDiscarded(const std::string& sourceId = {});
     /** Records an in-flight (already dequeued) frame invalidated by clear/shutdown. */
-    void recordCancelled();
+    void recordCancelled(const std::string& sourceId = {});
 
     /** Moves one in-flight item to the current retained frame. */
     void markApplied(const Item& item);
@@ -316,6 +321,7 @@ private:
     std::uint64_t m_lastFrameBytes = 0;
     PresentationByteLedger m_ledger;
     std::vector<GraphicsSourcePresentationStats> m_perSource;
+    std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
     std::uint64_t m_admissionSequence = 0;
     bool m_fifoWakePosted = false;
     bool m_latestWakePosted = false;

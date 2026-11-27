@@ -10,6 +10,10 @@
 template <typename Waiters>
 void drainPresentationCompletions(Waiters& waiters)
 {
+    if (waiters.empty())
+    {
+        return;
+    }
     auto completions = std::move(waiters);
     waiters.clear();
     for (auto& completion : completions)

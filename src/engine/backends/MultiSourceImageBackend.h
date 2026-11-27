@@ -9,6 +9,7 @@
 #include "graphics/data/GraphicsRenderOptions.h"
 
 #include <QImage>
+#include <QHash>
 #include <QJsonObject>
 #include <QPair>
 #include <QSet>
@@ -48,6 +49,8 @@ public:
     void whenPresented(std::function<void()> completion);
     /** Observation only: shared with every present and future source view. */
     void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters);
+    void setSourceSlotIndex(const QString& sourceId, std::size_t slotIndex);
+    void reserveContributionSlots(std::size_t slotCount);
     void removeSource(const QString& sourceId);
     void setActiveSource(const QString& sourceId);
     [[nodiscard]] QString activeSource() const;
@@ -184,11 +187,13 @@ private:
         RangeFrameChannel latestRangeChannel = RangeFrameChannel::Range;
         QString latestSourcePixelText;
         bool presentationDirty = false;
+        std::size_t sourceSlotIndex = graphics::PresentationPaintCounters::kInvalidSlotIndex;
         // Completion for a deferred payload transfers to that payload's conversion/paint.
         std::deque<std::function<void()>> deferredCompletions;
     };
 
     std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
+    QHash<QString, std::size_t> m_sourceSlotIndices;
 
     SourceEntry* source(const QString& sourceId);
     const SourceEntry* source(const QString& sourceId) const;
@@ -211,6 +216,9 @@ private:
     void synchronizeSelectors(const QVector<SourceEntry*>& visibleSources);
     void synchronizeActiveActions();
     void activate(const QString& sourceId);
+    void notePendingPayloadDropped(
+        const SourceEntry& entry,
+        graphics::PresentationPaintCounters::ContributionOutcome outcome) const noexcept;
     void completePendingPresentations(const QVector<ImageViewBackend*>& presentedBackends);
     void cancelPendingPresentations();
 
