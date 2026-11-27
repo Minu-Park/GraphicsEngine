@@ -139,7 +139,8 @@ public:
 
     explicit PresentationScheduler(
         WakeFn wake,
-        std::shared_ptr<graphics::PresentationPaintCounters> paintCounters = nullptr);
+        std::shared_ptr<graphics::PresentationPaintCounters> paintCounters = nullptr,
+        std::uint64_t managedDomain = 0);
     ~PresentationScheduler();
 
     PresentationScheduler(const PresentationScheduler&) = delete;
@@ -302,6 +303,7 @@ private:
     void rearmLocked(std::vector<WakeClass>& wakes);
 
     WakeFn m_wake;
+    const std::uint64_t m_managedDomain;
     mutable std::mutex m_mutex;
     mutable std::condition_variable m_queueChanged;
     std::deque<Item> m_ordered;
@@ -311,6 +313,7 @@ private:
     std::unordered_set<GraphicsPresentationWaiter*> m_activeWaiters;
     std::deque<std::uint64_t> m_tickets;
     std::uint64_t m_nextTicket = 0;
+    std::uint64_t m_sourceGeneration = 0;
     GraphicsPresentationStats m_stats;
     GraphicsPresentationConfig m_configRequested;
     GraphicsPresentationConfig m_configEffective;

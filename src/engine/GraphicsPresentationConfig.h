@@ -152,6 +152,7 @@ enum class GraphicsSubmitStatus
     UnregisteredSource,
     Stale,
     InvalidPayload,
+    WrongStorageDomain,
     ShuttingDown
 };
 

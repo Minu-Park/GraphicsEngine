@@ -25,6 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -78,6 +79,8 @@ public:
 
     /** Enumerates one frame's distinct storage once. */
     [[nodiscard]] Storage collect(const GraphicsFrame& frame);
+    [[nodiscard]] bool belongsToDomain(const Storage& storage, std::uint64_t domain) const noexcept;
+    [[nodiscard]] std::uint64_t physicalBytes() const noexcept;
     /** Total distinct storage bytes inside one collected frame. */
     [[nodiscard]] std::uint64_t frameBytes(const Storage& storage) const;
     /** Bytes this frame would add to the current pending set. */
@@ -103,7 +106,7 @@ public:
     /** Releases one in-flight frame without making it current. */
     void releaseInFlight(std::uint64_t sequence);
     /** Moves one in-flight frame to current and releases the previous current. */
-    void markApplied(std::uint64_t sequence);
+    void markApplied(std::uint64_t sequence, const std::string& sourceId);
     /** Releases the current applied frame. */
     void releaseCurrent();
 
@@ -164,8 +167,8 @@ private:
     void addPendingRefs(const Storage& storage);
     void releasePendingRefs(const Storage& storage);
     void releaseInFlightRefs(const Storage& storage);
-    void setCurrent(Storage&& storage);
-    void releaseCurrentRefs();
+    void setCurrent(const std::string& sourceId, Storage&& storage);
+    void releaseCurrentRefs(Storage& storage);
     void eraseEntryIfUnused(Owner owner);
     void growEntry(Entry& entry, std::uint64_t bytes);
     void refreshEntry(Entry& entry);
@@ -176,7 +179,7 @@ private:
     std::unordered_map<std::uint64_t, Storage> m_inFlightFrames;
     /** Keyed by frame address; the adapter releases before frame destruction. */
     std::unordered_map<const GraphicsFrame*, AnalysisRetention> m_analysis;
-    Storage m_current;
+    std::map<std::string, Storage> m_current;
     // Note: keep m_entries declared before m_pendingFrames/m_inFlightFrames/m_analysis/m_current.
     std::uint64_t m_pendingBytes = 0;
     std::uint64_t m_retainedBytes = 0;

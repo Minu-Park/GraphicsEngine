@@ -42,8 +42,10 @@ void PresentationScheduler::Lock::waitFor(const std::chrono::milliseconds timeou
 }
 
 PresentationScheduler::PresentationScheduler(
-    WakeFn wake, std::shared_ptr<graphics::PresentationPaintCounters> paintCounters)
+    WakeFn wake, std::shared_ptr<graphics::PresentationPaintCounters> paintCounters,
+    const std::uint64_t managedDomain)
     : m_wake(std::move(wake))
+    , m_managedDomain(managedDomain)
     , m_paintCounters(paintCounters ? std::move(paintCounters)
                                     : std::make_shared<graphics::PresentationPaintCounters>())
 {
@@ -113,6 +115,9 @@ bool PresentationScheduler::hasOldEpochLocked() const
 
 void PresentationScheduler::updateConfigStateLocked()
 {
+    m_oldEpochItems = 0;
+    for (const auto& item : m_ordered) if (item.configEpoch < m_configEpoch) ++m_oldEpochItems;
+    for (const auto& item : m_latest) if (item.second.configEpoch < m_configEpoch) ++m_oldEpochItems;
     const bool pending = hasOldEpochLocked();
     m_configPending = pending;
     if (!pending)
@@ -190,7 +195,7 @@ GraphicsSubmitStatus PresentationScheduler::fifoStatusLocked(
         return GraphicsSubmitStatus::Oversize;
     }
     const std::uint64_t pending = m_ledger.pendingBytes();
-    if (totalBytes > config.maxPendingBytes && pending > 0U)
+    if (totalBytes > config.maxPendingBytes && m_ledger.pendingCount() > 0U)
     {
         // A worker with an oversize frame never waits for an exclusive view,
         // even when the FIFO slot count is also full.
@@ -204,7 +209,7 @@ GraphicsSubmitStatus PresentationScheduler::fifoStatusLocked(
     {
         return GraphicsSubmitStatus::Accepted;
     }
-    if (totalBytes > config.maxPendingBytes && pending == 0U)
+    if (totalBytes > config.maxPendingBytes && m_ledger.pendingCount() == 0U)
     {
         return GraphicsSubmitStatus::Accepted;
     }
@@ -234,10 +239,16 @@ PresentationScheduler::LatestAdmission PresentationScheduler::admitLatestLocked(
     }
 
     const auto pending = m_latest.find(sourceKey);
+    if (aboveCap && m_ledger.pendingCount() > (pending == m_latest.end() ? 0U : 1U))
+    {
+        result.status = GraphicsSubmitStatus::Oversize;
+        return result;
+    }
     if (pending == m_latest.end())
     {
         const std::uint64_t before = m_ledger.pendingBytes();
-        if (before + distinctDelta <= config.maxPendingBytes || (aboveCap && before == 0U))
+        if ((!aboveCap && before + distinctDelta <= config.maxPendingBytes)
+            || (aboveCap && m_ledger.pendingCount() == 0U))
         {
             Item item = makeItemLocked(
                 std::move(frame), nullptr, policy, result.totalBytes);
@@ -260,7 +271,7 @@ PresentationScheduler::LatestAdmission PresentationScheduler::admitLatestLocked(
     // This source being the only pending slot lets an above-cap frame replace
     // it exclusively, up to the hard ceiling.
     const bool exclusive = aboveCap && m_ledger.pendingCount() == 1U;
-    if (after > config.maxPendingBytes && !exclusive)
+    if ((aboveCap && !exclusive) || (after > config.maxPendingBytes && !exclusive))
     {
         result.status = aboveCap ? GraphicsSubmitStatus::Oversize
                                  : GraphicsSubmitStatus::RejectedCapacity;
@@ -482,6 +493,9 @@ void PresentationScheduler::rejectLocked(Result& result, GraphicsSourcePresentat
         ++m_stats.staleDiscarded;
         m_paintCounters->noteSourceStaleDiscarded(m_paintCounters->ensureSlot(source.sourceId));
         break;
+    case GraphicsSubmitStatus::WrongStorageDomain:
+        ++m_stats.wrongStorageDomain;
+        break;
     case GraphicsSubmitStatus::InvalidPayload:
         ++m_stats.invalidPayload;
         break;
@@ -552,7 +566,9 @@ PresentationScheduler::WorkerResult PresentationScheduler::submitWorker(
             result.submission.admittedAs = policy;
             result.submission.configEpoch = m_configEpoch;
             ++m_stats.input;
-            GraphicsSourcePresentationStats& source = sourceStatsLocked(frame.sourceId);
+            const std::string& sourceId = frame.sourceId;
+            const std::uint64_t sourceGeneration = m_sourceGeneration;
+            GraphicsSourcePresentationStats& source = sourceStatsLocked(sourceId);
             ++source.input;
 
             if (!frame.isRouteCurrent())
@@ -570,6 +586,11 @@ PresentationScheduler::WorkerResult PresentationScheduler::submitWorker(
             std::uint64_t total = 0;
             std::uint64_t delta = 0;
             storage = m_ledger.collect(frame.payload);
+            if (m_managedDomain != 0U && !m_ledger.belongsToDomain(storage, m_managedDomain))
+            {
+                rejectLocked(result, source, GraphicsSubmitStatus::WrongStorageDomain, "wrong-storage-domain");
+                break;
+            }
             total = m_ledger.frameBytes(storage);
             delta = m_ledger.distinctDelta(storage);
             m_lastFrameBytes = total;
@@ -630,17 +651,23 @@ PresentationScheduler::WorkerResult PresentationScheduler::submitWorker(
                     {
                         ++m_stats.cancelled;
                         m_paintCounters->noteSourceCancelled(
-                            m_paintCounters->ensureSlot(source.sourceId));
+                            m_paintCounters->ensureSlot(sourceId));
                         popTicketLocked(ticket);
                         result.submission.status = GraphicsSubmitStatus::ShuttingDown;
                         result.outcome = kCancelled;
                         result.reason = "shutdown-during-ordered-wait";
                         break;
                     }
+                    if (sourceGeneration != m_sourceGeneration)
+                    {
+                        popTicketLocked(ticket);
+                        rejectLocked(result, sourceStatsLocked(sourceId), GraphicsSubmitStatus::Stale, "source-reregistered-during-ordered-wait");
+                        break;
+                    }
                     if (!frame.isRouteCurrent())
                     {
                         popTicketLocked(ticket);
-                        rejectLocked(result, source, GraphicsSubmitStatus::Stale, "route-invalidated-during-ordered-wait");
+                        rejectLocked(result, sourceStatsLocked(sourceId), GraphicsSubmitStatus::Stale, "route-invalidated-during-ordered-wait");
                         break;
                     }
                     if (mode == Mode::Configured
@@ -661,7 +688,7 @@ PresentationScheduler::WorkerResult PresentationScheduler::submitWorker(
                     if (currentStatus == GraphicsSubmitStatus::Oversize)
                     {
                         popTicketLocked(ticket);
-                        rejectLocked(result, source, GraphicsSubmitStatus::Oversize, "oversize");
+                        rejectLocked(result, sourceStatsLocked(sourceId), GraphicsSubmitStatus::Oversize, "oversize");
                         break;
                     }
                     if (!m_tickets.empty() && m_tickets.front() == ticket
@@ -690,11 +717,12 @@ PresentationScheduler::WorkerResult PresentationScheduler::submitWorker(
                 if (switchedToLatest)
                 {
                     result.submission.admittedAs = GraphicsDisplayQueuePolicy::LatestOnly;
+                    auto& latestSource = sourceStatsLocked(sourceId);
                     finishLatestLocked(result,
                         admitLatestLocked(frame, frame.sourceId,
                                           GraphicsDisplayQueuePolicy::LatestOnly, storage, total,
                                           m_ledger.distinctDelta(storage)),
-                        source, wakes, false);
+                        latestSource, wakes, false);
                     break;
                 }
             }
@@ -796,6 +824,11 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
             std::uint64_t total = 0;
             std::uint64_t delta = 0;
             storage = m_ledger.collect(frame.payload);
+            if (m_managedDomain != 0U && !m_ledger.belongsToDomain(storage, m_managedDomain))
+            {
+                rejectLocked(result, source, GraphicsSubmitStatus::WrongStorageDomain, "wrong-storage-domain");
+                break;
+            }
             total = m_ledger.frameBytes(storage);
             delta = m_ledger.distinctDelta(storage);
             m_lastFrameBytes = total;
@@ -871,7 +904,7 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
             if (mode == Mode::ExplicitStrict)
             {
                 if (total > m_configRequested.maxPendingBytes
-                    && m_ledger.pendingBytes() > 0U)
+                    && m_ledger.pendingCount() > 0U)
                 {
                     rejectLocked(result, source, GraphicsSubmitStatus::Oversize, "oversize");
                     break;
@@ -887,7 +920,7 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
 
             // GUI Ordered.
             if (total > m_configRequested.maxPendingBytes
-                && m_ledger.pendingBytes() > 0U)
+                && m_ledger.pendingCount() > 0U)
             {
                 rejectLocked(result, source, GraphicsSubmitStatus::Oversize, "oversize");
                 break;
@@ -1079,6 +1112,8 @@ void PresentationScheduler::setRegisteredSources(
     {
         Lock lock(*this);
         cancelLocked(cancelled);
+        ++m_sourceGeneration;
+        m_ledger.releaseCurrent();
         for (const auto& id : ids) (void)m_paintCounters->ensureSlot(id);
         m_registeredSources = std::move(ids);
         updateConfigStateLocked();
@@ -1252,8 +1287,10 @@ GraphicsPresentationStats PresentationScheduler::stats() const
     Lock lock(*this);
     GraphicsPresentationStats result = m_stats;
     result.pendingBytes = m_ledger.pendingBytes();
+    result.pendingOverCap = result.pendingBytes > m_configRequested.maxPendingBytes;
     result.peakPendingBytes = m_ledger.peakPendingBytes();
     result.retainedBytes = m_ledger.retainedBytes();
+    result.physicalBytes = m_ledger.physicalBytes();
     result.peakRetainedBytes = m_ledger.peakRetainedBytes();
     result.oldestPendingAgeNs = oldestPendingAgeLocked();
     result.superseded = m_paintCounters->supersededFrames();
@@ -1378,7 +1415,7 @@ void PresentationScheduler::markApplied(
     {
         return;
     }
-    m_ledger.markApplied(admissionSequence);
+    m_ledger.markApplied(admissionSequence, sourceId);
     GraphicsSourcePresentationStats& source = sourceStatsLocked(sourceId);
     ++source.presented;
 }

@@ -259,7 +259,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
                       this, new OrderedPresentationEvent(), Qt::LowEventPriority);
               }
           },
-          m_paintCounters))
+          m_paintCounters, frameContext.isManaged() ? frameContext.domainId() : 0U))
 {
     m_imageBackend->setPaintCounters(m_paintCounters);
     m_vtkBackend->setPaintCounters(m_paintCounters);

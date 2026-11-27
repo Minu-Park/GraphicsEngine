@@ -237,6 +237,11 @@ private slots:
     void capShrinkNoEviction();
     void waiterReevaluatesOnConfigEpoch();
     void waiterWakesOnClear();
+    void clearCancelsQueuedAndAdmitsWaiting();
+    void reregisterCancelsWaitingAfterStatsReset();
+    void currentSourcesRetainSharedBacking();
+    void retainedReleaseTransfersSharedPendingWithoutRefusal();
+    void managedDomainRejectsLocalPayload();
     void guiDrainCompletesConfigSwitch();
     void waiterSwitchesToLatestOnPolicyChange();
     void explicitLatestUsesByteLedger();
@@ -1619,7 +1624,6 @@ void PresentationSchedulerTests::sharedSlicesAndExclusiveZeroCredit()
     GraphicsFrameBuilder largeBuilder;
     const auto large = largeBuilder.adopt(std::vector<std::uint8_t>(65U * kMiB)).value();
     const auto admission = scheduler.submitWorker(sizedFrame(3U, "b", large), PresentationScheduler::Mode::ExplicitLatest);
-    QEXPECT_FAIL("", "#663: zero-byte-credit pending item is treated as an empty queue", Continue);
     QVERIFY(!admission.submission.admitted());
 }
 
@@ -2026,6 +2030,115 @@ void PresentationSchedulerTests::capShrinkNoEviction()
 }
 
 // Run 2 fences clear against queued and waiting work (#662).
+void PresentationSchedulerTests::clearCancelsQueuedAndAdmitsWaiting()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    QVERIFY(useCapacityOne(scheduler));
+    const auto queued = scheduler.submitWorker(frameFor(1U), PresentationScheduler::Mode::Configured);
+    QVERIFY(queued.submission.admitted());
+    PresentationScheduler::WorkerResult waiting;
+    std::thread worker([&] { waiting = scheduler.submitWorker(frameFor(2U), PresentationScheduler::Mode::Configured); });
+    const bool blocked = waitUntil([&] { return scheduler.waitingTicketCount() == 1U; });
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.cancelAll("clear", cancelled);
+    if (!blocked) scheduler.shutdown(cancelled);
+    worker.join();
+    QVERIFY(blocked);
+    QCOMPARE(cancelled.size(), std::size_t(1));
+    QCOMPARE(cancelled.front().admissionSequence, queued.submission.admissionSequence);
+    QVERIFY(waiting.submission.admitted());
+    QVERIFY(waiting.submission.admissionSequence > queued.submission.admissionSequence);
+}
+
+void PresentationSchedulerTests::reregisterCancelsWaitingAfterStatsReset()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources({"a"}, cancelled);
+    QVERIFY(useCapacityOne(scheduler));
+    QVERIFY(scheduler.submitWorker(frameFor(1U, "a"), PresentationScheduler::Mode::Configured).submission.admitted());
+    PresentationScheduler::WorkerResult waiting;
+    std::thread worker([&] { waiting = scheduler.submitWorker(frameFor(2U, "a"), PresentationScheduler::Mode::Configured); });
+    const bool blocked = waitUntil([&] { return scheduler.waitingTicketCount() == 1U; });
+    scheduler.resetStats();
+    scheduler.setRegisteredSources({"a", "b"}, cancelled);
+    if (!blocked) scheduler.shutdown(cancelled);
+    worker.join();
+    QVERIFY(blocked);
+    QCOMPARE(waiting.submission.status, GraphicsSubmitStatus::Stale);
+    QCOMPARE(cancelled.size(), std::size_t(1));
+}
+
+void PresentationSchedulerTests::currentSourcesRetainSharedBacking()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources({"a", "b"}, cancelled);
+    const auto shared = makeSizedSpan(4U * kMiB);
+    for (const auto* source : {"a", "b"})
+    {
+        QVERIFY(scheduler.submitWorker(sizedFrame(1U, source, shared), PresentationScheduler::Mode::Configured).submission.admitted());
+        auto item = scheduler.take(PresentationScheduler::WakeClass::Latest);
+        QVERIFY(item.has_value());
+        scheduler.markApplied(*item);
+    }
+    QCOMPARE(scheduler.stats().retainedBytes, 4U * kMiB);
+    QVERIFY(scheduler.submitWorker(sizedFrame(2U, "a", 2U * kMiB), PresentationScheduler::Mode::Configured).submission.admitted());
+    auto item = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(item.has_value());
+    scheduler.markApplied(*item);
+    QCOMPARE(scheduler.stats().retainedBytes, 6U * kMiB);
+    scheduler.releaseCurrent();
+    QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0));
+}
+
+void PresentationSchedulerTests::retainedReleaseTransfersSharedPendingWithoutRefusal()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources({"current", "a", "b", "c"}, cancelled);
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96, 128)));
+    const auto shared = makeSizedSpan(60U * kMiB);
+    QVERIFY(scheduler.submitWorker(sizedFrame(1, "current", shared), PresentationScheduler::Mode::Configured).submission.admitted());
+    auto current = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(current.has_value());
+    scheduler.markApplied(*current);
+    auto pending = sizedFrame(2, "a", shared);
+    GraphicsFrameBuilder builder;
+    builder.revise(pending.payload);
+    addSizedImage(builder, "extra", makeSizedSpan(20U * kMiB));
+    pending.payload = std::move(builder).publish().value();
+    QVERIFY(scheduler.submitWorker(std::move(pending), PresentationScheduler::Mode::Configured).submission.admitted());
+    QVERIFY(scheduler.submitWorker(sizedFrame(3, "b", 40U * kMiB), PresentationScheduler::Mode::Configured).submission.admitted());
+    QCOMPARE(scheduler.stats().physicalBytes, 120U * kMiB);
+    scheduler.releaseCurrent();
+    QCOMPARE(scheduler.stats().pendingBytes, 120U * kMiB);
+    QCOMPARE(scheduler.stats().physicalBytes, 120U * kMiB);
+    QVERIFY(scheduler.stats().pendingOverCap);
+    QCOMPARE(scheduler.submitWorker(sizedFrame(4, "c", 1U * kMiB), PresentationScheduler::Mode::Configured).submission.status, GraphicsSubmitStatus::RejectedCapacity);
+    auto first = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Latest);
+    QVERIFY(first.has_value());
+    QVERIFY(!scheduler.stats().pendingOverCap);
+    auto second = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Latest);
+    QVERIFY(second.has_value());
+    QCOMPARE(scheduler.stats().physicalBytes, std::uint64_t(0));
+}
+
+void PresentationSchedulerTests::managedDomainRejectsLocalPayload()
+{
+    PresentationScheduler scheduler([](PresentationScheduler::WakeClass) {}, nullptr, 42U);
+    const auto result = scheduler.submitWorker(frameFor(1U), PresentationScheduler::Mode::Configured);
+    QCOMPARE(result.submission.status, GraphicsSubmitStatus::WrongStorageDomain);
+    QCOMPARE(scheduler.stats().wrongStorageDomain, std::uint64_t(1));
+    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0));
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.shutdown(cancelled);
+}
+
 void PresentationSchedulerTests::waiterWakesOnClear()
 {
     SchedulerHarness harness;

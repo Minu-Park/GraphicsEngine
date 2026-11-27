@@ -113,6 +113,20 @@ PresentationByteLedger::Storage PresentationByteLedger::collect(const GraphicsFr
     return storage;
 }
 
+bool PresentationByteLedger::belongsToDomain(const Storage& storage, const std::uint64_t domain) const noexcept
+{
+    for (const auto& ref : storage.refs)
+        if (!ref.allocation || ref.allocation->domainId() != domain) return false;
+    return true;
+}
+
+std::uint64_t PresentationByteLedger::physicalBytes() const noexcept
+{
+    std::uint64_t total = 0;
+    for (const auto& entry : m_entries) total += entry.second.bytes;
+    return total;
+}
+
 std::uint64_t PresentationByteLedger::frameBytes(const Storage& storage) const
 {
     std::uint64_t total = 0;
@@ -290,7 +304,7 @@ void PresentationByteLedger::releaseInFlightRefs(const Storage& storage)
     }
 }
 
-void PresentationByteLedger::setCurrent(Storage&& storage)
+void PresentationByteLedger::setCurrent(const std::string& sourceId, Storage&& storage)
 {
     for (const Storage::Ref& ref : storage.refs)
     {
@@ -309,15 +323,15 @@ void PresentationByteLedger::setCurrent(Storage&& storage)
 
     // Add the new current before releasing the previous one so a shared
     // identity never transiently leaves retainedBytes.
-    releaseCurrentRefs();
-    m_current = std::move(storage);
+    Storage& current = m_current[sourceId];
+    releaseCurrentRefs(current);
+    current = std::move(storage);
     updatePeaks();
 }
 
-void PresentationByteLedger::releaseCurrentRefs()
+void PresentationByteLedger::releaseCurrentRefs(Storage& current)
 {
-    Storage previous = std::move(m_current);
-    m_current = Storage();
+    Storage previous = std::move(current);
     for (const Storage::Ref& ref : previous.refs)
     {
         const auto entry = m_entries.find(ref.owner);
@@ -452,7 +466,7 @@ void PresentationByteLedger::releaseInFlight(const std::uint64_t sequence)
     updatePeaks();
 }
 
-void PresentationByteLedger::markApplied(const std::uint64_t sequence)
+void PresentationByteLedger::markApplied(const std::uint64_t sequence, const std::string& sourceId)
 {
     const auto inFlight = m_inFlightFrames.find(sequence);
     if (inFlight == m_inFlightFrames.end())
@@ -469,12 +483,13 @@ void PresentationByteLedger::markApplied(const std::uint64_t sequence)
             --entry->second.inFlight;
         }
     }
-    setCurrent(std::move(storage));
+    setCurrent(sourceId, std::move(storage));
 }
 
 void PresentationByteLedger::releaseCurrent()
 {
-    releaseCurrentRefs();
+    for (auto& entry : m_current) releaseCurrentRefs(entry.second);
+    m_current.clear();
     updatePeaks();
 }
 
@@ -559,7 +574,7 @@ void PresentationByteLedger::releaseAll()
     m_pendingFrames.clear();
     m_inFlightFrames.clear();
     m_analysis.clear();
-    m_current = Storage();
+    m_current.clear();
     m_pendingBytes = 0;
     m_retainedBytes = 0;
     m_peakPendingBytes = 0;

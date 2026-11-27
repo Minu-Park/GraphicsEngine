@@ -3856,7 +3856,6 @@ void GraphicsEngineFrameRoutingTests::sourceResetReleasesRetainedCredit()
     QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::Ordered));
     QTRY_VERIFY(viewer.presentationStats().retainedBytes > 0);
     QVERIFY(viewer.setSources({{0U, "a", "New A"}}));
-    QEXPECT_FAIL("", "#663: topology reset does not release current ledger credit", Continue);
     QCOMPARE(viewer.presentationStats().retainedBytes, std::uint64_t(0));
 }
 
