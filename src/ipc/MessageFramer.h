@@ -50,6 +50,7 @@ public:
 
     /** Copies all buffered bytes to caller storage, or leaves them intact if it is too small. */
     std::size_t takeBuffered(char* dst, std::size_t capacity) noexcept;
+    [[nodiscard]] std::size_t bufferedBytes() const noexcept { return std::size_t(_buffer.size()); }
 
     void clear();
     [[nodiscard]] qint64 maximumPayloadBytes() const { return _maximumPayloadBytes; }

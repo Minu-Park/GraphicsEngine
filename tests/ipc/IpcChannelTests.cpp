@@ -76,6 +76,7 @@ private slots:
     void messageFramerAcceptsPartialAndRejectsOversized();
     void messageFramerAcceptsAdjacentFrames();
     void messageFramerTransfersBufferedBytes();
+    void duplexAttachCarriesPartialFrameAndOwnsDescriptors();
     void descriptorRoundTrip();
     void sharedRegionDescriptorRoundTrip();
     void sharedRegionReleasesDescriptors();
@@ -193,6 +194,119 @@ void IpcChannelTests::messageFramerTransfersBufferedBytes()
     QCOMPARE(framer.takeBuffered(bytes, sizeof(bytes)), std::size_t(9));
     QCOMPARE(QByteArray(bytes, 9), next.left(9));
     QCOMPARE(framer.takeBuffered(bytes, sizeof(bytes)), std::size_t(0));
+}
+
+void IpcChannelTests::duplexAttachCarriesPartialFrameAndOwnsDescriptors()
+{
+    QString error;
+#ifdef Q_OS_WIN
+    auto host = Ipc::IpcChannel::createHostWithPipeQuotaForTest(256 * 1024, 256 * 1024, &error);
+    const qint64 selfPid = qint64(GetCurrentProcessId());
+#else
+    auto host = Ipc::IpcChannel::createHost(&error);
+    const qint64 selfPid = qint64(::getpid());
+#endif
+    QVERIFY2(host, qPrintable(error));
+    auto peer = Ipc::IpcChannel::connectChild(host->childEndpoint(), &error);
+    QVERIFY2(peer, qPrintable(error));
+    QVERIFY2(host->waitForPeer(selfPid, 10000, &error), qPrintable(error));
+
+    const QByteArray firstPayload(1024, 'A');
+    QByteArray secondPayload(80 * 1024, 'B');
+    std::memcpy(secondPayload.data(), "second-head", 11);
+    std::memcpy(secondPayload.data() + secondPayload.size() - 11, "second-tail", 11);
+
+    std::atomic<bool> sendOk{true};
+    QString sendError;
+    std::thread sender([&] {
+        if (!peer->send(firstPayload, &sendError) || !peer->send(secondPayload, &sendError)) {
+            sendOk.store(false, std::memory_order_release);
+        }
+    });
+    // Wait until at least the first frame arrives, giving the second frame time to coalesce if needed;
+    // actually, wait for sender to finish on Windows (256 KiB pipe quota fits both).
+    sender.join();
+    QVERIFY2(sendOk.load(std::memory_order_acquire), qPrintable(sendError));
+
+    Ipc::IpcChannel::Message syncMessage;
+    QVERIFY2(receiveMessage(*host, &syncMessage, 10000, &error), qPrintable(error));
+    QCOMPARE(syncMessage.payload, firstPayload);
+    QVERIFY2(host->bufferedReceiveBytesForTest() > 0,
+        qPrintable(QStringLiteral("Expected a partial second frame buffered; got %1 bytes.")
+            .arg(host->bufferedReceiveBytesForTest())));
+
+    QVERIFY2(host->beginDuplex(&error), qPrintable(error));
+
+    // Synchronous operations must now be refused.
+    QVERIFY(!host->send(QByteArrayLiteral("refused"), &error));
+    QCOMPARE(host->receive(&syncMessage, 100, &error), Ipc::IpcChannel::ReceiveStatus::Error);
+
+    Ipc::IpcChannel::RxFrameView rx;
+    Ipc::IpcChannel::IpcFailure failure;
+    const auto events = host->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{10000}, &failure);
+    QCOMPARE(events, Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::ReadComplete));
+    QCOMPARE(failure.kind, Ipc::IpcChannel::IpcFailure::Kind::None);
+    QCOMPARE(QByteArray(rx.data, rx.size), secondPayload);
+    QVERIFY(!rx.descriptor.has_value());
+
+    // Now test descriptor single-ownership on the receiving peer side in duplex mode.
+    auto host2 = Ipc::IpcChannel::createHost(&error);
+    QVERIFY2(host2, qPrintable(error));
+    auto peer2 = Ipc::IpcChannel::connectChild(host2->childEndpoint(), &error);
+    QVERIFY2(peer2, qPrintable(error));
+    QVERIFY2(host2->waitForPeer(selfPid, 10000, &error), qPrintable(error));
+
+    auto region = Ipc::SharedRegion::create(4096, &error);
+    QVERIFY2(region, qPrintable(error));
+    const QByteArray pattern = QByteArrayLiteral("duplex-rx-descriptor");
+    std::memcpy(region->data(), pattern.constData(), size_t(pattern.size()));
+
+    QVERIFY2(peer2->beginDuplex(&error), qPrintable(error));
+    QVERIFY2(host2->sendReadOnlyDescriptor(pattern, region->readOnlyDescriptor(), &error),
+        qPrintable(error));
+    QCOMPARE(peer2->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{10000}, &failure),
+        Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::ReadComplete));
+    QVERIFY(rx.descriptor.has_value());
+    QVERIFY(rx.descriptor->valid());
+    QVERIFY(rx.descriptor->owned());
+
+    // Without taking rx.descriptor, the next pump closes it and does not leak handles.
+    const auto baselineHandles = IpcTestSupport::openHandleCount();
+    for (int i = 0; i < 60; ++i) {
+        const auto payload = QByteArrayLiteral("desc-cycle-") + QByteArray::number(i);
+        QVERIFY2(host2->sendReadOnlyDescriptor(payload, region->readOnlyDescriptor(), &error),
+            qPrintable(error));
+        const auto ev = peer2->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{10000}, &failure);
+        QCOMPARE(ev, Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::ReadComplete));
+        QCOMPARE(QByteArray(rx.data, rx.size), payload);
+        QVERIFY(rx.descriptor.has_value());
+        QVERIFY(rx.descriptor->valid());
+    }
+    // Pumping again with no pending frame clears the previous RxFrameView and closes its descriptor.
+    QCOMPARE(peer2->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{0}, &failure),
+        Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::Timeout));
+    QVERIFY(!rx.descriptor.has_value());
+    QCOMPARE(rx.data, nullptr);
+    QCOMPARE(rx.size, qsizetype(0));
+    const auto afterHandles = IpcTestSupport::openHandleCount();
+    QVERIFY2(afterHandles <= baselineHandles + 4,
+        qPrintable(QStringLiteral("Duplex RX leaked descriptors: %1 -> %2")
+            .arg(baselineHandles).arg(afterHandles)));
+
+    // Taking rx.descriptor keeps it alive across subsequent pumps.
+    QVERIFY2(host2->sendReadOnlyDescriptor(pattern, region->readOnlyDescriptor(), &error),
+        qPrintable(error));
+    QCOMPARE(peer2->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{10000}, &failure),
+        Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::ReadComplete));
+    QVERIFY(rx.descriptor.has_value());
+    Ipc::RegionDescriptor taken = std::move(*rx.descriptor);
+    QCOMPARE(peer2->pumpDuplex(nullptr, &rx, Ipc::IpcChannel::DuplexDeadline{0}, &failure),
+        Ipc::IpcChannel::DuplexEvents(Ipc::IpcChannel::DuplexEvent::Timeout));
+    QVERIFY(taken.valid());
+    QVERIFY(taken.owned());
+    auto mapped = Ipc::SharedRegion::openReadOnly(std::move(taken), 4096, &error);
+    QVERIFY2(mapped, qPrintable(error));
+    QCOMPARE(std::memcmp(mapped->constData(), pattern.constData(), size_t(pattern.size())), 0);
 }
 
 void IpcChannelTests::descriptorRoundTrip()
