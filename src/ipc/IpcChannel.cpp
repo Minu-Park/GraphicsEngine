@@ -12,6 +12,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <new>
 #include <unordered_map>
 
 #ifdef Q_OS_WIN
@@ -381,6 +382,46 @@ struct IpcChannel::Impl
     std::condition_variable handleIdleCv;
     int activeIoUsers = 0;
     MessageFramer framer{maximumPayloadBytes + 64};
+    // The duplex reader owns this storage for its entire attached lifetime.
+    static constexpr size_t duplexReceiveCapacity = size_t(maximumPayloadBytes + 64
+        + MessageFramer::headerBytes + MessageFramer::readChunkBytes);
+    std::unique_ptr<char[]> duplexReceiveStorage;
+    size_t duplexReceiveSize = 0;
+    size_t duplexConsumed = 0;
+    bool duplex = false;
+
+    // Called only by the duplex owner after invalidating the previous view.
+    void compactDuplexReceive() noexcept
+    {
+        if (!duplexConsumed) return;
+        duplexReceiveSize -= duplexConsumed;
+        std::memmove(duplexReceiveStorage.get(),
+                     duplexReceiveStorage.get() + duplexConsumed, duplexReceiveSize);
+        duplexConsumed = 0;
+    }
+
+    enum class DuplexFrameState { Incomplete, Complete, Invalid };
+    DuplexFrameState peekDuplexFrame(const char** body, size_t* size) noexcept
+    {
+        if (duplexReceiveSize < size_t(MessageFramer::headerBytes))
+            return DuplexFrameState::Incomplete;
+        const auto* bytes = reinterpret_cast<const uchar*>(duplexReceiveStorage.get());
+        const quint64 identity = qFromLittleEndian<quint64>(bytes);
+        const quint64 length = qFromLittleEndian<quint64>(bytes + 8);
+        if (quint32(identity) != MessageFramer::defaultMagic
+            || (identity >> 32) != MessageFramer::defaultVersion
+            || length == 0 || length > quint64(maximumPayloadBytes + 64))
+            return DuplexFrameState::Invalid;
+        const size_t frameSize = size_t(MessageFramer::headerBytes) + size_t(length);
+        if (duplexReceiveSize < frameSize) return DuplexFrameState::Incomplete;
+        *body = duplexReceiveStorage.get() + MessageFramer::headerBytes;
+        *size = size_t(length);
+        duplexConsumed = frameSize;
+        return DuplexFrameState::Complete;
+    }
+#ifndef Q_OS_WIN
+    alignas(cmsghdr) char duplexAncillary[CMSG_SPACE(sizeof(int) * 8)]{};
+#endif
 #ifdef Q_OS_WIN
     HANDLE pipe = nullptr;
     HANDLE peerProcess = nullptr;
@@ -939,6 +980,29 @@ bool IpcChannel::waitForPeer(qint64 peerProcessId, int timeoutMs, QString* error
     if (error) error->clear();
     return true;
 #endif
+}
+
+bool IpcChannel::beginDuplex(QString* error)
+{
+    std::lock_guard<std::mutex> sendLock(_impl->sendMutex);
+    std::lock_guard<std::mutex> stateLock(_impl->stateMutex);
+    if (_impl->closed.load(std::memory_order_acquire)) {
+        if (error) *error = closedError();
+        return false;
+    }
+    if (_impl->duplex || _impl->activeIoUsers != 0) {
+        if (error) *error = QStringLiteral("The IPC channel is already in use.");
+        return false;
+    }
+    std::unique_ptr<char[]> storage(new (std::nothrow) char[Impl::duplexReceiveCapacity]);
+    if (!storage) {
+        if (error) *error = QStringLiteral("Cannot allocate IPC duplex receive storage.");
+        return false;
+    }
+    _impl->duplexReceiveStorage = std::move(storage);
+    _impl->duplex = true;
+    if (error) error->clear();
+    return true;
 }
 
 bool IpcChannel::send(const QByteArray& payload, QString* error)

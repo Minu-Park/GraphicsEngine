@@ -46,6 +46,17 @@ public:
         std::optional<RegionDescriptor> descriptor;
     };
 
+    /** A received payload borrowed from the duplex framer until the next pump. */
+    struct RxFrameView
+    {
+        const char* data = nullptr;
+        qsizetype size = 0;
+        std::optional<RegionDescriptor> descriptor;
+    };
+
+    /** Prepare bounded receive storage and attach the channel to a duplex driver. */
+    bool beginDuplex(QString* error);
+
     /** @brief Largest user payload accepted in one message. */
     static constexpr qint64 maximumPayloadBytes = 16LL * 1024 * 1024;
 
