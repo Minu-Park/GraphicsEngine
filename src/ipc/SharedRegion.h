@@ -11,12 +11,13 @@
 namespace Ipc
 {
 /**
- * @brief One anonymous shared byte region with its Host-owned descriptor.
+ * @brief One anonymous shared byte region with its Host-owned descriptors.
  *
  * Windows creates an unnamed file mapping; POSIX creates a short-named shared
- * memory object and unlinks the name before the descriptor leaves this object.
- * The descriptor is kept so the Host can hand a duplicate to a worker through
- * IpcChannel. A worker maps only descriptors it receives.
+ * memory object, opens a separate read-only descriptor before unlinking, and
+ * unlinks the name before any descriptor leaves this object. The writable
+ * descriptor is kept for writer grants; `readOnlyDescriptor()` and
+ * `exportReadOnlyDescriptor()` expose a rights-restricted reader capability.
  */
 class GRAPHICSENGINELOCALIPC_EXPORT SharedRegion final
 {
@@ -24,20 +25,33 @@ public:
     static std::shared_ptr<SharedRegion> create(qsizetype sizeBytes, QString* error = nullptr);
     static std::shared_ptr<SharedRegion> open(RegionDescriptor descriptor, qsizetype sizeBytes,
                                               bool writable, QString* error = nullptr);
+    static std::shared_ptr<SharedRegion> openReadOnly(RegionDescriptor descriptor, qsizetype sizeBytes,
+                                                      QString* error = nullptr);
 
     ~SharedRegion();
     SharedRegion(const SharedRegion&) = delete;
     SharedRegion& operator=(const SharedRegion&) = delete;
 
-    [[nodiscard]] void* data() const { return _data; }
+    [[nodiscard]] std::shared_ptr<SharedRegion> mapReadOnly(QString* error = nullptr) const;
+    [[nodiscard]] RegionDescriptor exportReadOnlyDescriptor(QString* error = nullptr) const;
+
+    [[nodiscard]] bool isWritable() const { return _writable; }
+    [[nodiscard]] void* data() const { return _writable ? _data : nullptr; }
+    [[nodiscard]] const void* constData() const { return _data; }
     [[nodiscard]] qsizetype size() const { return _size; }
     [[nodiscard]] const RegionDescriptor& descriptor() const { return _descriptor; }
+    [[nodiscard]] const RegionDescriptor& readOnlyDescriptor() const { return _readOnlyDescriptor; }
 
 private:
     SharedRegion() = default;
+    static std::shared_ptr<SharedRegion> openInternal(RegionDescriptor descriptor, qsizetype sizeBytes,
+                                                      bool writable, bool requireReadOnlyDescriptor,
+                                                      QString* error);
 
     RegionDescriptor _descriptor;
+    RegionDescriptor _readOnlyDescriptor;
     qsizetype _size = 0;
     void* _data = nullptr;
+    bool _writable = false;
 };
 }

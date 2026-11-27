@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -682,17 +683,23 @@ bool IpcChannel::waitForPeer(qint64 peerProcessId, int timeoutMs, QString* error
 
 bool IpcChannel::send(const QByteArray& payload, QString* error)
 {
-    return sendInternal(payload, nullptr, error);
+    return sendInternal(payload, nullptr, false, error);
 }
 
 bool IpcChannel::sendWithDescriptor(const QByteArray& payload, const RegionDescriptor& descriptor,
                                     QString* error)
 {
-    return sendInternal(payload, &descriptor, error);
+    return sendInternal(payload, &descriptor, false, error);
+}
+
+bool IpcChannel::sendReadOnlyDescriptor(const QByteArray& payload, const RegionDescriptor& descriptor,
+                                        QString* error)
+{
+    return sendInternal(payload, &descriptor, true, error);
 }
 
 bool IpcChannel::sendInternal(const QByteArray& payload, const RegionDescriptor* descriptor,
-                              QString* error)
+                              bool readOnlyDescriptor, QString* error)
 {
     if (_impl->closed) {
         if (error) *error = closedError();
@@ -712,6 +719,28 @@ bool IpcChannel::sendInternal(const QByteArray& payload, const RegionDescriptor*
         if (error) *error = QStringLiteral("The IPC region descriptor is invalid.");
         return false;
     }
+#ifndef Q_OS_WIN
+    if (descriptor && readOnlyDescriptor) {
+        const int statusFlags = ::fcntl(descriptor->native(), F_GETFL);
+        if (statusFlags < 0) {
+            if (error) *error = systemError(QStringLiteral("fcntl"));
+            return false;
+        }
+        if ((statusFlags & O_ACCMODE) != O_RDONLY) {
+            if (error) *error = QStringLiteral("A read-only IPC export requires an O_RDONLY descriptor.");
+            return false;
+        }
+        struct stat info{};
+        if (::fstat(descriptor->native(), &info) != 0) {
+            if (error) *error = systemError(QStringLiteral("fstat"));
+            return false;
+        }
+        if (info.st_size < 0 || quint64(info.st_size) < descriptor->sizeBytes()) {
+            if (error) *error = QStringLiteral("The IPC region descriptor is smaller than its declared size.");
+            return false;
+        }
+    }
+#endif
     QByteArray body;
     body.reserve(payload.size() + 17);
     body.append(descriptor ? char(kDescriptorFlag) : char(0));
@@ -723,8 +752,10 @@ bool IpcChannel::sendInternal(const QByteArray& payload, const RegionDescriptor*
             return false;
         }
         HANDLE remote = nullptr;
+        const DWORD desiredAccess = readOnlyDescriptor ? FILE_MAP_READ : 0;
+        const DWORD duplicateOptions = readOnlyDescriptor ? 0 : DUPLICATE_SAME_ACCESS;
         if (!DuplicateHandle(GetCurrentProcess(), descriptor->native(), _impl->peerProcess,
-                &remote, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+                &remote, desiredAccess, FALSE, duplicateOptions)) {
             if (error) *error = systemError(QStringLiteral("DuplicateHandle"));
             return false;
         }

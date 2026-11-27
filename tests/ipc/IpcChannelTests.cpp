@@ -25,12 +25,14 @@
 namespace
 {
 bool startChild(std::unique_ptr<Ipc::IpcChannel>* channel, QProcess* process,
-                QString* error)
+                QString* error, const QStringList& extraArgs = {})
 {
     auto host = Ipc::IpcChannel::createHost(error);
     if (!host) return false;
     process->setProgram(QString::fromUtf8(IPC_CHANNEL_TEST_CHILD_PATH));
-    process->setArguments({QStringLiteral("--endpoint"), host->childEndpoint()});
+    QStringList arguments{QStringLiteral("--endpoint"), host->childEndpoint()};
+    arguments.append(extraArgs);
+    process->setArguments(arguments);
     process->setProcessChannelMode(QProcess::SeparateChannels);
     QObject::connect(process, &QProcess::readyReadStandardError, process, [process] {
         const auto bytes = process->readAllStandardError();
@@ -71,6 +73,8 @@ private slots:
     void descriptorRoundTrip();
     void sharedRegionDescriptorRoundTrip();
     void sharedRegionReleasesDescriptors();
+    void readOnlyMappingRejectsStore();
+    void readOnlyCapabilityRefusesWritableRemap();
     void peerDeathDetected();
     void sendFailureClosesChannel();
     void descriptorsClosedAfterUse();
@@ -283,6 +287,102 @@ void IpcChannelTests::sharedRegionReleasesDescriptors()
 
     QVERIFY(!Ipc::SharedRegion::open(Ipc::RegionDescriptor(), 4096, false, &error));
     QVERIFY(!error.isEmpty());
+}
+
+void IpcChannelTests::readOnlyMappingRejectsStore()
+{
+    QString error;
+    auto region = Ipc::SharedRegion::create(4096, &error);
+    QVERIFY2(region, qPrintable(error));
+    QVERIFY(region->isWritable());
+    QVERIFY(region->readOnlyDescriptor().valid());
+    const QByteArray pattern = QByteArrayLiteral("readonly-store-pattern");
+    std::memcpy(region->data(), pattern.constData(), size_t(pattern.size()));
+
+    auto hostReadOnly = region->mapReadOnly(&error);
+    QVERIFY2(hostReadOnly, qPrintable(error));
+    QVERIFY(!hostReadOnly->isWritable());
+    QCOMPARE(hostReadOnly->data(), nullptr);
+    QVERIFY(hostReadOnly->constData() != nullptr);
+    QCOMPARE(std::memcmp(hostReadOnly->constData(), pattern.constData(), size_t(pattern.size())), 0);
+
+    QProcess child;
+    auto cleanup = qScopeGuard([&] { IpcTestSupport::killAndWait(child); });
+    std::unique_ptr<Ipc::IpcChannel> channel;
+    QVERIFY2(startChild(&channel, &child, &error, {QStringLiteral("--readonly-store-fault")}),
+        qPrintable(error));
+
+    Ipc::IpcChannel::Message message;
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    QCOMPARE(message.payload, QByteArrayLiteral("ready"));
+
+    QVERIFY2(channel->sendReadOnlyDescriptor(pattern, region->readOnlyDescriptor(), &error),
+        qPrintable(error));
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    QCOMPARE(message.payload, QByteArrayLiteral("mapped"));
+
+    QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+    QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+#ifdef Q_OS_WIN
+    QCOMPARE(child.exitCode(), 77);
+#else
+    QVERIFY2(child.exitCode() == 77 || child.exitCode() == 78,
+        qPrintable(QStringLiteral("Expected SIGSEGV (77) or SIGBUS (78), got exit code %1.")
+            .arg(child.exitCode())));
+#endif
+    QCOMPARE(std::memcmp(region->constData(), pattern.constData(), size_t(pattern.size())), 0);
+}
+
+void IpcChannelTests::readOnlyCapabilityRefusesWritableRemap()
+{
+    QString error;
+    auto region = Ipc::SharedRegion::create(4096, &error);
+    QVERIFY2(region, qPrintable(error));
+    const QByteArray pattern = QByteArrayLiteral("readonly-remap-pattern");
+    std::memcpy(region->data(), pattern.constData(), size_t(pattern.size()));
+
+    auto exported = region->exportReadOnlyDescriptor(&error);
+    QVERIFY2(exported.valid(), qPrintable(error));
+    QVERIFY(exported.owned());
+    QString openError;
+    QVERIFY(!Ipc::SharedRegion::open(Ipc::RegionDescriptor::borrow(exported.native(), exported.sizeBytes()),
+        4096, true, &openError));
+    QVERIFY(!openError.isEmpty());
+    auto mapped = Ipc::SharedRegion::openReadOnly(std::move(exported), 4096, &error);
+    QVERIFY2(mapped, qPrintable(error));
+    QCOMPARE(std::memcmp(mapped->constData(), pattern.constData(), size_t(pattern.size())), 0);
+
+#ifndef Q_OS_WIN
+    openError.clear();
+    QVERIFY(!Ipc::SharedRegion::openReadOnly(
+        Ipc::RegionDescriptor::borrow(region->descriptor().native(), region->descriptor().sizeBytes()),
+        4096, &openError));
+    QVERIFY(!openError.isEmpty());
+#endif
+
+    QProcess child;
+    auto cleanup = qScopeGuard([&] { IpcTestSupport::killAndWait(child); });
+    std::unique_ptr<Ipc::IpcChannel> channel;
+    QVERIFY2(startChild(&channel, &child, &error, {QStringLiteral("--readonly-remap-refused")}),
+        qPrintable(error));
+
+    Ipc::IpcChannel::Message message;
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    QCOMPARE(message.payload, QByteArrayLiteral("ready"));
+
+#ifndef Q_OS_WIN
+    QString exportError;
+    QVERIFY(!channel->sendReadOnlyDescriptor(pattern, region->descriptor(), &exportError));
+    QVERIFY(!exportError.isEmpty());
+#endif
+
+    QVERIFY2(channel->sendReadOnlyDescriptor(pattern, region->readOnlyDescriptor(), &error),
+        qPrintable(error));
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    QCOMPARE(message.payload, QByteArrayLiteral("remap-refused"));
+    QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+    QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(child.exitCode(), 0);
 }
 
 void IpcChannelTests::peerDeathDetected()

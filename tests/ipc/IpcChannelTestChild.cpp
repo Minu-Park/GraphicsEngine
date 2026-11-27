@@ -1,6 +1,7 @@
 #include "ipc/IpcChannel.h"
 #include "ipc/IpcTestSupport.h"
 #include "ipc/MessageFramer.h"
+#include "ipc/SharedRegion.h"
 
 #include <QCoreApplication>
 #include <QStringList>
@@ -15,6 +16,12 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #endif
 
 namespace
@@ -24,6 +31,24 @@ int report(int code, const QString& message)
     std::fprintf(stderr, "IpcChannelTestChild: %s\n", qPrintable(message));
     return code;
 }
+
+#ifndef Q_OS_WIN
+void onReadOnlyFaultSignal(int sig)
+{
+    if (sig == SIGSEGV) _exit(77);
+    if (sig == SIGBUS) _exit(78);
+    _exit(79);
+}
+#elif !defined(_MSC_VER)
+LONG CALLBACK onWindowsAccessViolation(EXCEPTION_POINTERS* info)
+{
+    if (info && info->ExceptionRecord
+        && info->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
+        _exit(77);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
 
 #ifdef Q_OS_WIN
 int runRawDescriptorFrame(const QString& endpoint)
@@ -56,6 +81,129 @@ int runRawDescriptorFrame(const QString& endpoint)
     return 0;
 }
 #endif
+
+int runReadOnlyStoreFault(Ipc::IpcChannel& channel)
+{
+    QString error;
+    if (!channel.send(QByteArrayLiteral("ready"), &error))
+        return report(3, QStringLiteral("ready send failed: %1").arg(error));
+    Ipc::IpcChannel::Message message;
+    if (channel.receive(&message, 30000, &error) != Ipc::IpcChannel::ReceiveStatus::Message)
+        return report(3, QStringLiteral("receive failed: %1").arg(error));
+    if (!message.descriptor || message.descriptor->sizeBytes() < quint64(message.payload.size()))
+        return report(4, QStringLiteral("missing or undersized descriptor"));
+
+    const auto regionSize = qsizetype(message.descriptor->sizeBytes());
+    auto region = Ipc::SharedRegion::openReadOnly(std::move(*message.descriptor), regionSize, &error);
+    if (!region)
+        return report(4, QStringLiteral("openReadOnly failed: %1").arg(error));
+    if (region->isWritable() || region->data() != nullptr || !region->constData())
+        return report(4, QStringLiteral("openReadOnly exposed writable access"));
+    if (std::memcmp(region->constData(), message.payload.constData(), size_t(message.payload.size())) != 0)
+        return report(4, QStringLiteral("read-only pattern mismatch"));
+
+    if (!channel.send(QByteArrayLiteral("mapped"), &error))
+        return report(3, QStringLiteral("mapped send failed: %1").arg(error));
+
+    auto* target = static_cast<volatile quint8*>(const_cast<void*>(region->constData()));
+#ifdef Q_OS_WIN
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#ifdef _MSC_VER
+    __try {
+        *target = 0xAA;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION
+            ? EXCEPTION_EXECUTE_HANDLER
+            : EXCEPTION_CONTINUE_SEARCH) {
+        return 77;
+    }
+#else
+    PVOID handler = AddVectoredExceptionHandler(1, onWindowsAccessViolation);
+    *target = 0xAA;
+    if (handler) RemoveVectoredExceptionHandler(handler);
+#endif
+#else
+    struct sigaction sa{};
+    sa.sa_handler = onReadOnlyFaultSignal;
+    sigemptyset(&sa.sa_mask);
+    ::sigaction(SIGSEGV, &sa, nullptr);
+    ::sigaction(SIGBUS, &sa, nullptr);
+    *target = 0xAA;
+#endif
+    return 99;
+}
+
+int runReadOnlyRemapRefused(Ipc::IpcChannel& channel)
+{
+    QString error;
+    if (!channel.send(QByteArrayLiteral("ready"), &error))
+        return report(3, QStringLiteral("ready send failed: %1").arg(error));
+    Ipc::IpcChannel::Message message;
+    if (channel.receive(&message, 30000, &error) != Ipc::IpcChannel::ReceiveStatus::Message)
+        return report(3, QStringLiteral("receive failed: %1").arg(error));
+    if (!message.descriptor || message.descriptor->sizeBytes() < quint64(message.payload.size()))
+        return report(4, QStringLiteral("missing or undersized descriptor"));
+
+    Ipc::RegionDescriptor received = std::move(*message.descriptor);
+    const qsizetype regionSize = qsizetype(received.sizeBytes());
+
+    QString writableError;
+    if (Ipc::SharedRegion::open(Ipc::RegionDescriptor::borrow(received.native(), received.sizeBytes()),
+            regionSize, true, &writableError)) {
+        return report(5, QStringLiteral("SharedRegion::open(writable=true) unexpectedly succeeded"));
+    }
+
+#ifdef Q_OS_WIN
+    void* writableView = MapViewOfFile(received.native(), FILE_MAP_WRITE, 0, 0, SIZE_T(regionSize));
+    const DWORD mapError = writableView ? 0 : GetLastError();
+    if (writableView) {
+        UnmapViewOfFile(writableView);
+        return report(5, QStringLiteral("MapViewOfFile(FILE_MAP_WRITE) unexpectedly succeeded"));
+    }
+    if (mapError != ERROR_ACCESS_DENIED)
+        return report(5, QStringLiteral("unexpected MapViewOfFile error (%1)").arg(mapError));
+#else
+    const int statusFlags = ::fcntl(received.native(), F_GETFL);
+    if (statusFlags < 0 || (statusFlags & O_ACCMODE) != O_RDONLY)
+        return report(5, QStringLiteral("received descriptor is not O_RDONLY"));
+    void* writableView = ::mmap(nullptr, size_t(regionSize), PROT_READ | PROT_WRITE,
+        MAP_SHARED, received.native(), 0);
+    const int mapErrno = errno;
+    if (writableView != MAP_FAILED) {
+        ::munmap(writableView, size_t(regionSize));
+        return report(5, QStringLiteral("mmap(PROT_READ|PROT_WRITE) unexpectedly succeeded"));
+    }
+    if (mapErrno != EACCES && mapErrno != EPERM)
+        return report(5, QStringLiteral("unexpected mmap errno (%1)").arg(mapErrno));
+#endif
+
+    auto region = Ipc::SharedRegion::openReadOnly(std::move(received), regionSize, &error);
+    if (!region)
+        return report(4, QStringLiteral("openReadOnly failed: %1").arg(error));
+    if (std::memcmp(region->constData(), message.payload.constData(), size_t(message.payload.size())) != 0)
+        return report(4, QStringLiteral("read-only pattern mismatch"));
+
+#ifdef Q_OS_WIN
+    DWORD oldProtect = 0;
+    if (VirtualProtect(const_cast<void*>(region->constData()), SIZE_T(region->size()),
+            PAGE_READWRITE, &oldProtect)) {
+        return report(5, QStringLiteral("VirtualProtect(PAGE_READWRITE) unexpectedly succeeded"));
+    }
+    const DWORD protectError = GetLastError();
+    if (protectError != ERROR_ACCESS_DENIED && protectError != ERROR_INVALID_PARAMETER)
+        return report(5, QStringLiteral("unexpected VirtualProtect error (%1)").arg(protectError));
+#else
+    if (::mprotect(const_cast<void*>(region->constData()), size_t(region->size()),
+            PROT_READ | PROT_WRITE) == 0) {
+        return report(5, QStringLiteral("mprotect(PROT_READ|PROT_WRITE) unexpectedly succeeded"));
+    }
+    if (errno != EACCES && errno != EPERM)
+        return report(5, QStringLiteral("unexpected mprotect errno (%1)").arg(errno));
+#endif
+
+    if (!channel.send(QByteArrayLiteral("remap-refused"), &error))
+        return report(3, QStringLiteral("remap-refused send failed: %1").arg(error));
+    return 0;
+}
 
 int runVerify(Ipc::IpcChannel& channel)
 {
@@ -114,5 +262,9 @@ int main(int argc, char** argv)
     QString error;
     auto channel = Ipc::IpcChannel::connectChild(endpoint, &error);
     if (!channel) return report(3, QStringLiteral("connectChild failed: %1").arg(error));
+    if (arguments.contains(QStringLiteral("--readonly-store-fault")))
+        return runReadOnlyStoreFault(*channel);
+    if (arguments.contains(QStringLiteral("--readonly-remap-refused")))
+        return runReadOnlyRemapRefused(*channel);
     return runVerify(*channel);
 }

@@ -30,6 +30,17 @@ QString win32Error(const QString& operation, DWORD code)
 {
     return QStringLiteral("%1 failed (%2).").arg(operation).arg(code);
 }
+
+RegionDescriptor duplicateWindowsReadOnly(HANDLE source, quint64 sizeBytes, QString* error)
+{
+    HANDLE duplicate = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &duplicate,
+            FILE_MAP_READ, FALSE, 0)) {
+        if (error) *error = win32Error(QStringLiteral("DuplicateHandle"), GetLastError());
+        return {};
+    }
+    return RegionDescriptor::adopt(duplicate, sizeBytes);
+}
 #else
 QString systemError(const QString& operation)
 {
@@ -42,6 +53,77 @@ QString regionName()
     static std::atomic<quint64> counter{0};
     const auto value = counter.fetch_add(1, std::memory_order_relaxed);
     return QStringLiteral("/pgs%1-%2").arg(qint64(::getpid())).arg(value);
+}
+
+bool ensureCloseOnExec(int fd, QString* error)
+{
+    const int flags = ::fcntl(fd, F_GETFD);
+    if (flags < 0) {
+        if (error) *error = systemError(QStringLiteral("fcntl"));
+        return false;
+    }
+    if ((flags & FD_CLOEXEC) == 0 && ::fcntl(fd, F_SETFD, flags | FD_CLOEXEC) != 0) {
+        if (error) *error = systemError(QStringLiteral("fcntl"));
+        return false;
+    }
+    return true;
+}
+
+bool validatePosixDescriptor(int fd, qsizetype sizeBytes, bool requireReadOnly,
+                             bool requireWritable, QString* error)
+{
+    if (!ensureCloseOnExec(fd, error)) return false;
+    struct stat info{};
+    if (::fstat(fd, &info) != 0) {
+        if (error) *error = systemError(QStringLiteral("fstat"));
+        return false;
+    }
+    if (info.st_size < off_t(sizeBytes)) {
+        if (error) *error = QStringLiteral("The shared region is smaller than its declared size.");
+        return false;
+    }
+    const int statusFlags = ::fcntl(fd, F_GETFL);
+    if (statusFlags < 0) {
+        if (error) *error = systemError(QStringLiteral("fcntl"));
+        return false;
+    }
+    const int accessMode = statusFlags & O_ACCMODE;
+    if (requireReadOnly && accessMode != O_RDONLY) {
+        if (error) *error = QStringLiteral("The shared region descriptor is not read-only.");
+        return false;
+    }
+    if (requireWritable && accessMode != O_RDWR) {
+        if (error) *error = QStringLiteral("The shared region descriptor is not writable.");
+        return false;
+    }
+    if (!requireReadOnly && !requireWritable && accessMode == O_WRONLY) {
+        if (error) *error = QStringLiteral("The shared region descriptor is write-only.");
+        return false;
+    }
+    return true;
+}
+
+RegionDescriptor duplicatePosixReadOnly(int sourceFd, qsizetype sizeBytes, QString* error)
+{
+    if (!validatePosixDescriptor(sourceFd, sizeBytes, true, false, error)) return {};
+#ifdef F_DUPFD_CLOEXEC
+    const int duplicate = ::fcntl(sourceFd, F_DUPFD_CLOEXEC, 0);
+    if (duplicate < 0) {
+        if (error) *error = systemError(QStringLiteral("fcntl"));
+        return {};
+    }
+#else
+    const int duplicate = ::dup(sourceFd);
+    if (duplicate < 0) {
+        if (error) *error = systemError(QStringLiteral("dup"));
+        return {};
+    }
+    if (!ensureCloseOnExec(duplicate, error)) {
+        ::close(duplicate);
+        return {};
+    }
+#endif
+    return RegionDescriptor::adopt(duplicate, quint64(sizeBytes));
 }
 #endif
 }
@@ -62,6 +144,9 @@ std::shared_ptr<SharedRegion> SharedRegion::create(qsizetype sizeBytes, QString*
         if (error) *error = win32Error(QStringLiteral("CreateFileMapping"), GetLastError());
         return {};
     }
+    region->_readOnlyDescriptor = duplicateWindowsReadOnly(region->_descriptor.native(),
+        quint64(sizeBytes), error);
+    if (!region->_readOnlyDescriptor.valid()) return {};
     region->_data = MapViewOfFile(region->_descriptor.native(), FILE_MAP_WRITE, 0, 0, SIZE_T(sizeBytes));
     if (!region->_data) {
         if (error) *error = win32Error(QStringLiteral("MapViewOfFile"), GetLastError());
@@ -81,10 +166,8 @@ std::shared_ptr<SharedRegion> SharedRegion::create(qsizetype sizeBytes, QString*
         return {};
     }
     region->_descriptor = RegionDescriptor::adopt(descriptor, quint64(sizeBytes));
-    if (::fcntl(descriptor, F_SETFD, FD_CLOEXEC) != 0) {
-        const auto message = systemError(QStringLiteral("fcntl"));
+    if (!ensureCloseOnExec(descriptor, error)) {
         ::shm_unlink(name.constData());
-        if (error) *error = message;
         return {};
     }
     if (::ftruncate(descriptor, off_t(sizeBytes)) != 0) {
@@ -93,7 +176,18 @@ std::shared_ptr<SharedRegion> SharedRegion::create(qsizetype sizeBytes, QString*
         if (error) *error = message;
         return {};
     }
+    // Open a separate read-only descriptor before unlinking the name so readers
+    // never receive the writer's O_RDWR file description.
+    const int readOnlyFd = ::shm_open(name.constData(), O_RDONLY, 0);
+    if (readOnlyFd < 0) {
+        const auto message = systemError(QStringLiteral("shm_open"));
+        ::shm_unlink(name.constData());
+        if (error) *error = message;
+        return {};
+    }
+    region->_readOnlyDescriptor = RegionDescriptor::adopt(readOnlyFd, quint64(sizeBytes));
     ::shm_unlink(name.constData());
+    if (!validatePosixDescriptor(readOnlyFd, sizeBytes, true, false, error)) return {};
     region->_data = ::mmap(nullptr, size_t(sizeBytes), PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
     if (region->_data == MAP_FAILED) {
         region->_data = nullptr;
@@ -102,33 +196,52 @@ std::shared_ptr<SharedRegion> SharedRegion::create(qsizetype sizeBytes, QString*
     }
 #endif
     region->_size = sizeBytes;
+    region->_writable = true;
     return region;
 }
 
 std::shared_ptr<SharedRegion> SharedRegion::open(RegionDescriptor descriptor, qsizetype sizeBytes,
                                                  bool writable, QString* error)
 {
+    return openInternal(std::move(descriptor), sizeBytes, writable, false, error);
+}
+
+std::shared_ptr<SharedRegion> SharedRegion::openReadOnly(RegionDescriptor descriptor, qsizetype sizeBytes,
+                                                         QString* error)
+{
+    return openInternal(std::move(descriptor), sizeBytes, false, true, error);
+}
+
+std::shared_ptr<SharedRegion> SharedRegion::openInternal(RegionDescriptor descriptor, qsizetype sizeBytes,
+                                                         bool writable, bool requireReadOnlyDescriptor,
+                                                         QString* error)
+{
     if (!descriptor.valid() || sizeBytes <= 0 || sizeBytes > kMaximumRegionBytes) {
         if (error) *error = QStringLiteral("The shared region descriptor is invalid.");
+        return {};
+    }
+    if (descriptor.sizeBytes() != 0 && descriptor.sizeBytes() < quint64(sizeBytes)) {
+        if (error) *error = QStringLiteral("The shared region descriptor is smaller than its declared size.");
         return {};
     }
     auto region = std::shared_ptr<SharedRegion>(new SharedRegion());
     region->_descriptor = std::move(descriptor);
 #ifdef Q_OS_WIN
+    Q_UNUSED(requireReadOnlyDescriptor);
     region->_data = MapViewOfFile(region->_descriptor.native(),
         writable ? FILE_MAP_WRITE : FILE_MAP_READ, 0, 0, SIZE_T(sizeBytes));
     if (!region->_data) {
         if (error) *error = win32Error(QStringLiteral("MapViewOfFile"), GetLastError());
         return {};
     }
-#else
-    struct stat info{};
-    if (::fstat(region->_descriptor.native(), &info) != 0) {
-        if (error) *error = systemError(QStringLiteral("fstat"));
-        return {};
+    if (!writable) {
+        region->_readOnlyDescriptor = duplicateWindowsReadOnly(region->_descriptor.native(),
+            quint64(sizeBytes), error);
+        if (!region->_readOnlyDescriptor.valid()) return {};
     }
-    if (info.st_size < off_t(sizeBytes)) {
-        if (error) *error = QStringLiteral("The shared region is smaller than its declared size.");
+#else
+    if (!validatePosixDescriptor(region->_descriptor.native(), sizeBytes,
+            requireReadOnlyDescriptor, writable, error)) {
         return {};
     }
     region->_data = ::mmap(nullptr, size_t(sizeBytes), writable ? PROT_READ | PROT_WRITE : PROT_READ,
@@ -138,9 +251,35 @@ std::shared_ptr<SharedRegion> SharedRegion::open(RegionDescriptor descriptor, qs
         if (error) *error = systemError(QStringLiteral("mmap"));
         return {};
     }
+    if (requireReadOnlyDescriptor) {
+        region->_readOnlyDescriptor = duplicatePosixReadOnly(region->_descriptor.native(),
+            sizeBytes, error);
+        if (!region->_readOnlyDescriptor.valid()) return {};
+    }
 #endif
     region->_size = sizeBytes;
+    region->_writable = writable;
     return region;
+}
+
+RegionDescriptor SharedRegion::exportReadOnlyDescriptor(QString* error) const
+{
+    if (!_readOnlyDescriptor.valid()) {
+        if (error) *error = QStringLiteral("A read-only descriptor is unavailable for this shared region.");
+        return {};
+    }
+#ifdef Q_OS_WIN
+    return duplicateWindowsReadOnly(_readOnlyDescriptor.native(), quint64(_size), error);
+#else
+    return duplicatePosixReadOnly(_readOnlyDescriptor.native(), _size, error);
+#endif
+}
+
+std::shared_ptr<SharedRegion> SharedRegion::mapReadOnly(QString* error) const
+{
+    auto descriptor = exportReadOnlyDescriptor(error);
+    if (!descriptor.valid()) return {};
+    return openReadOnly(std::move(descriptor), _size, error);
 }
 
 SharedRegion::~SharedRegion()

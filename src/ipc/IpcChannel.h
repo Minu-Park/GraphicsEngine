@@ -104,6 +104,14 @@ public:
     bool sendWithDescriptor(const QByteArray& payload, const RegionDescriptor& descriptor, QString* error);
 
     /**
+     * @brief Sends one message with a read-only restricted region descriptor.
+     * @details Windows duplicates the handle with `FILE_MAP_READ` only (never
+     *  `DUPLICATE_SAME_ACCESS`). POSIX verifies that `descriptor` is `O_RDONLY`
+     *  with `fstat` size at least `descriptor.sizeBytes()` before transfer.
+     */
+    bool sendReadOnlyDescriptor(const QByteArray& payload, const RegionDescriptor& descriptor, QString* error);
+
+    /**
      * @brief Receives one complete message within the deadline.
      * @details `Closed` means the peer ended the channel; `Timeout` leaves the
      *  channel usable. On Windows, a read completing during timeout cancellation
@@ -121,7 +129,8 @@ private:
 #endif
     struct Impl;
     explicit IpcChannel(std::unique_ptr<Impl> impl);
-    bool sendInternal(const QByteArray& payload, const RegionDescriptor* descriptor, QString* error);
+    bool sendInternal(const QByteArray& payload, const RegionDescriptor* descriptor,
+                      bool readOnlyDescriptor, QString* error);
 
     std::unique_ptr<Impl> _impl;
 };
