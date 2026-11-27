@@ -893,12 +893,28 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
     if (!mesh && !cloud) return fail(Error::NoGeometry);
     auto cancelled = std::make_shared<std::atomic_bool>(false);
     m_rangeProjectionCancellation = cancelled;
+    auto promise = std::make_shared<QPromise<Result>>();
+    auto completed = std::make_shared<bool>(false);
+    // Complete the returned future exactly once, also when the viewer is
+    // destroyed while the worker is still running.
+    const auto complete = [promise, completed](const bool canceled) {
+        if (*completed) return;
+        *completed = true;
+        if (canceled) promise->future().cancel();
+        promise->finish();
+    };
     bool taskStarted = false;
 
     try
     {
-        auto future = QtConcurrent::run([current, resourceId, options, mesh, cloud, cancelled, hook = m_projectionWorkerHookForTest, context = m_frameContext]() mutable -> Work {
+        auto future = QtConcurrent::run([current, resourceId, options, mesh, cloud, cancelled
+#ifdef GRAPHICSENGINE_TESTING
+            , hook = m_projectionWorkerHookForTest
+#endif
+            , context = m_frameContext]() mutable -> Work {
+#ifdef GRAPHICSENGINE_TESTING
             if (hook) hook();
+#endif
             try
             {
                 const auto& xyz = mesh ? mesh->xyz : cloud->xyz;
@@ -921,30 +937,13 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
                 return {{Error::Failed}, {}};
             }
         });
-        auto promise = std::make_shared<QPromise<Result>>();
         promise->start();
         auto completion = promise->future();
         auto* watcher = new QFutureWatcher<Work>(this);
-        auto completed = std::make_shared<bool>(false);
-        connect(this, &QObject::destroyed, watcher, [promise, completed] {
-            if (!*completed) {
-                *completed = true;
-                promise->future().cancel();
-                promise->finish();
-            }
-        });
+        connect(this, &QObject::destroyed, watcher, [complete] { complete(true); });
         connect(watcher, &QFutureWatcher<Work>::finished, this,
-                [this, watcher, promise, completed, current, resourceId, cancelled, fileOrigin] {
+                [this, watcher, promise, completed, complete, current, resourceId, cancelled, fileOrigin] {
             const QPointer<GraphicsViewer> self(this);
-            const auto finish = qScopeGuard([self, promise, completed] {
-                if (self) self->endLongTask();
-                if (!*completed) {
-                    *completed = true;
-                    promise->future().cancel();
-                    promise->finish();
-                }
-                if (self) self->m_rangeProjectionCancellation.reset();
-            });
             Result result{Error::Failed};
             try {
                 const auto apply = [&]() -> Result {
@@ -969,21 +968,33 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
             } catch (...) {
                 result = Result{Error::Failed};
             }
-            if (!self || *completed) return;
-            promise->addResult(result);
-            *completed = true;
-            promise->finish();
+            // Drop the busy admission before publishing completion: signals
+            // raised by apply() still observe a busy viewer, while a
+            // continuation on the returned future can start a new projection.
+            if (self) {
+                self->m_rangeProjectionCancellation.reset();
+                self->endLongTask();
+            }
+            if (!self || *completed) {
+                complete(true);
+            } else {
+                promise->addResult(result);
+                complete(false);
+            }
             if (self) watcher->deleteLater();
         }, Qt::QueuedConnection);
         taskStarted = true;
         beginLongTask(tr("Creating 2D Range..."));
+#ifdef GRAPHICSENGINE_TESTING
         if (m_waitForProjectionWorkerForTest) future.waitForFinished();
+#endif
         watcher->setFuture(future);
         return completion;
     }
     catch (...)
     {
         if (taskStarted) endLongTask();
+        complete(true);
         m_rangeProjectionCancellation.reset();
         return fail(Error::Failed);
     }

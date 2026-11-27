@@ -952,10 +952,11 @@ endif()
 
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
-    # The scheduler's test-only lock observer is compiled into the library and
-    # the scheduler test target only. PRIVATE keeps it out of production
-    # consumers; the class layout is macro-independent.
+    # Test-only seams live in the viewer library and in every test executable
+    # created below. They must agree on the class layout, so the definition is
+    # shared by the library and all test targets; production builds omit it.
     target_compile_definitions(GraphicsViewer PRIVATE GRAPHICSENGINE_TESTING)
+    add_compile_definitions(GRAPHICSENGINE_TESTING)
     find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
 
     function(graphicsengine_set_test_runtime test_name)

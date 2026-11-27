@@ -2318,6 +2318,26 @@ private slots:
         QCOMPARE(otherProjection.result().error, GraphicsRangeProjectionError::None);
         QCOMPARE(fileFrames, 2);
 
+        // Admission is released before the returned future completes, so a
+        // continuation attached before completion can start a new projection.
+        engine.m_waitForProjectionWorkerForTest = true;
+        auto chainedSource = engine.projectRange(settings);
+        engine.m_waitForProjectionWorkerForTest = false;
+        QVERIFY(!chainedSource.isFinished());
+        int continuationAttempts = 0;
+        bool continuationAdmitted = false;
+        QFuture<GraphicsRangeProjectionResult> fromContinuation;
+        auto followed = chainedSource.then([&](GraphicsRangeProjectionResult) {
+            ++continuationAttempts;
+            fromContinuation = engine.projectRange(settings);
+            continuationAdmitted = !fromContinuation.isFinished();
+        });
+        QTRY_VERIFY(followed.isFinished());
+        QCOMPARE(continuationAttempts, 1);
+        QVERIFY(continuationAdmitted);
+        QTRY_VERIFY(fromContinuation.isFinished());
+        QCOMPARE(fromContinuation.result().error, GraphicsRangeProjectionError::None);
+
         auto destroyedViewer = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
         destroyedViewer->loadFile(geometry);
         QTRY_VERIFY(destroyedViewer->currentFrame().hasPointCloud());
