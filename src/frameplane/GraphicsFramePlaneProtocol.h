@@ -216,6 +216,30 @@ enum class MessageHeaderStatus : std::uint8_t
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodePublish(const PublishMessage& msg);
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodePublish(const QByteArray& payload, PublishMessage* out);
 
+/**
+ * Writes the Publish header and lease table into @p out (preserving @p out's capacity) with a
+ * placeholder body length to be patched by finishPublishMessage() after encoding the frame body.
+ */
+GRAPHICSENGINEFRAMEPLANE_EXPORT void beginPublishMessage(
+    std::vector<std::uint8_t>& out,
+    const GraphicsSubmittedLease* leases,
+    std::size_t leaseCount);
+
+GRAPHICSENGINEFRAMEPLANE_EXPORT void finishPublishMessage(
+    std::vector<std::uint8_t>& out,
+    std::size_t bodyBytes) noexcept;
+
+/**
+ * Decodes a Publish message into @p leasesOut (reusing capacity) and returns a non-owning view
+ * of the FrameWire body inside [@p data, @p data + @p size).
+ */
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodePublishView(
+    const char* data,
+    std::size_t size,
+    std::vector<GraphicsSubmittedLease>& leasesOut,
+    const char** bodyDataOut,
+    std::size_t* bodySizeOut) noexcept;
+
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeFrame(const FrameMessage& msg);
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeFrame(const QByteArray& payload, FrameMessage* out);
 

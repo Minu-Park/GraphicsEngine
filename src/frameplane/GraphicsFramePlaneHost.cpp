@@ -216,8 +216,10 @@ struct GraphicsFramePlaneHostSession::Impl
                 slotSum += cls.slotCount;
             }
             publishScratchCap = slotSum;
+            publishLeasesScratch.reserve(publishScratchCap);
             publishViewsScratch.reserve(publishScratchCap);
             publishMatchedGrantsScratch.reserve(publishScratchCap);
+            framePool = GraphicsFrameContentPool::create(std::max<std::size_t>(totalSlots * 2U + 4U, 16U));
             if (publishScratchCap > 3U) {
                 std::size_t tableCap = 16U;
                 while (tableCap < publishScratchCap * 2U) {
@@ -352,11 +354,13 @@ struct GraphicsFramePlaneHostSession::Impl
 
     // Producer I/O thread publish scratch (sized once at setup).
     std::size_t publishScratchCap = 0;
+    std::vector<GraphicsSubmittedLease> publishLeasesScratch;
     std::vector<GraphicsAllocationRef> publishViewsScratch;
     std::vector<GrantRecord*> publishMatchedGrantsScratch;
     std::vector<GraphicsLeaseId> publishSeenKeys;
     std::vector<std::uint32_t> publishSeenStamps;
     std::uint32_t publishStamp = 0;
+    std::shared_ptr<GraphicsFrameContentPool> framePool;
 
     Outbox outbox;
     std::size_t activeRetireQueued = 0;
@@ -1055,9 +1059,15 @@ struct GraphicsFramePlaneHostSession::Impl
 
     bool handlePublish(const QByteArray& payload)
     {
-        PublishMessage publish;
-        if (!decodePublish(payload, &publish)) {
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Publish."));
+        const char* bodyData = nullptr;
+        std::size_t bodySize = 0U;
+        {
+            FRAMEPLANE_TEST_PROBE(HostPublishDecode);
+            if (!decodePublishView(
+                    payload.constData(), static_cast<std::size_t>(payload.size()),
+                    publishLeasesScratch, &bodyData, &bodySize)) {
+                return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Publish."));
+            }
         }
         statFrames.fetch_add(1U, std::memory_order_relaxed);
 
@@ -1071,12 +1081,12 @@ struct GraphicsFramePlaneHostSession::Impl
             std::fill(publishSeenStamps.begin(), publishSeenStamps.end(), 0U);
             ++publishStamp;
         }
-        for (std::size_t i = 0; i < publish.leases.size(); ++i) {
-            const GraphicsSubmittedLease& lease = publish.leases[i];
+        for (std::size_t i = 0; i < publishLeasesScratch.size(); ++i) {
+            const GraphicsSubmittedLease& lease = publishLeasesScratch[i];
             bool duplicate = false;
-            if (publish.leases.size() <= 3U || publish.leases.size() > publishScratchCap) {
+            if (publishLeasesScratch.size() <= 3U || publishLeasesScratch.size() > publishScratchCap) {
                 for (std::size_t j = 0; j < i; ++j) {
-                    duplicate |= publish.leases[j].leaseId == lease.leaseId;
+                    duplicate |= publishLeasesScratch[j].leaseId == lease.leaseId;
                 }
             } else {
                 const std::size_t mask = publishSeenKeys.size() - 1U;
@@ -1107,8 +1117,8 @@ struct GraphicsFramePlaneHostSession::Impl
         for (std::size_t i = 0; i < classStateCount; ++i) {
             classStates[i].publishTopUpPending = false;
         }
-        for (std::size_t i = 0; i < publish.leases.size(); ++i) {
-            const GraphicsSubmittedLease& lease = publish.leases[i];
+        for (std::size_t i = 0; i < publishLeasesScratch.size(); ++i) {
+            const GraphicsSubmittedLease& lease = publishLeasesScratch[i];
             const auto result = shared->broker.publish(lease.leaseId, lease.generation, peerId, epoch);
             if (!result) {
                 return protocolFail(GraphicsProtocolError::PublishRejected, leaseErrorText(result.error()));
@@ -1125,38 +1135,43 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         syncHasUnusedGrants();
 
-        auto& views = publishViewsScratch;
-        const auto clearViews = qScopeGuard([&views] { views.clear(); });
-        for (const GraphicsSubmittedLease& lease : publish.leases) {
-            auto view = shared->broker.createLocalReaderView(lease.allocationId, lease.generation);
-            if (!view) {
-                return protocolFail(GraphicsProtocolError::FrameDecodeFailed,
-                    QStringLiteral("No local view for lease %1: %2").arg(lease.leaseId).arg(leaseErrorText(view.error())));
+        {
+            FRAMEPLANE_TEST_PROBE(LocalReaderView);
+            auto& views = publishViewsScratch;
+            const auto clearViews = qScopeGuard([&views] { views.clear(); });
+            for (const GraphicsSubmittedLease& lease : publishLeasesScratch) {
+                auto view = shared->broker.createLocalReaderView(lease.allocationId, lease.generation);
+                if (!view) {
+                    return protocolFail(GraphicsProtocolError::FrameDecodeFailed,
+                        QStringLiteral("No local view for lease %1: %2").arg(lease.leaseId).arg(leaseErrorText(view.error())));
+                }
+                {
+                    FRAMEPLANE_TEST_PROBE(Views);
+                    views.push_back(std::move(view).value());
+                }
             }
-            {
-                FRAMEPLANE_TEST_PROBE(Views);
-                views.push_back(std::move(view).value());
+            LeaseViewImporter importer(views.data(), views.size());
+            GraphicsFrameWire::WireReader reader(bodyData, bodySize);
+            auto decoded = [&] {
+                FRAMEPLANE_TEST_PROBE(HostPublishDecode);
+                return decodeGraphicsFrameBody(reader, importer, GraphicsFrameContext::local(), framePool.get());
+            }();
+            if (!decoded) {
+                return protocolFail(
+                    importer.sawIndexOutOfRange() ? GraphicsProtocolError::StorageIndexOutOfRange
+                                                  : GraphicsProtocolError::FrameDecodeFailed,
+                    QStringLiteral("The frame body was refused."));
             }
-        }
-        LeaseViewImporter importer(views.data(), views.size());
-        GraphicsFrameWire::WireReader reader(
-            publish.frameBody.constData(), static_cast<std::size_t>(publish.frameBody.size()));
-        auto decoded = decodeGraphicsFrameBody(reader, importer, GraphicsFrameContext::local());
-        if (!decoded) {
-            return protocolFail(
-                importer.sawIndexOutOfRange() ? GraphicsProtocolError::StorageIndexOutOfRange
-                                              : GraphicsProtocolError::FrameDecodeFailed,
-                QStringLiteral("The frame body was refused."));
-        }
-        if (reader.remaining() != 0U) {
-            return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Bytes trail the frame body."));
-        }
+            if (reader.remaining() != 0U) {
+                return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Bytes trail the frame body."));
+            }
 
-        GraphicsFrame frame = std::move(decoded).value();
-        if (!shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onFrame) {
-            shared->callbacks.onFrame(peerId, epoch, std::move(frame));
+            GraphicsFrame frame = std::move(decoded).value();
+            if (!shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onFrame) {
+                shared->callbacks.onFrame(peerId, epoch, std::move(frame));
+            }
         }
-        fanOutToReaders(publish.leases, publish.frameBody);
+        fanOutToReaders(publishLeasesScratch.data(), publishLeasesScratch.size(), bodyData, bodySize);
 
         for (std::size_t i = 0; i < classStateCount; ++i) {
             if (classStates[i].publishTopUpPending) {
@@ -1169,12 +1184,16 @@ struct GraphicsFramePlaneHostSession::Impl
         return true;
     }
 
-    void fanOutToReaders(const std::vector<GraphicsSubmittedLease>& leases, const QByteArray& body) const
+    void fanOutToReaders(
+        const GraphicsSubmittedLease* const leases,
+        const std::size_t leaseCount,
+        const char* const bodyData,
+        const std::size_t bodySize) const
     {
         for (const auto& other : *shared->roster()) {
             Impl& reader = *other->m_impl;
             if (reader.role == GraphicsPeerRole::Reader && !reader.ended.load(std::memory_order_acquire)) {
-                reader.enqueueFrame(leases, body);
+                reader.enqueueFrame(leases, leaseCount, bodyData, bodySize);
             }
         }
     }
@@ -1182,16 +1201,20 @@ struct GraphicsFramePlaneHostSession::Impl
     // -- Reader: frames ----------------------------------------------------------
 
     /** Shares each backing with this reader and commits Install(s)+Frame; any pre-commit failure rolls back exact install marks. */
-    void enqueueFrame(const std::vector<GraphicsSubmittedLease>& leases, const QByteArray& body)
+    void enqueueFrame(
+        const GraphicsSubmittedLease* const leases,
+        const std::size_t leaseCount,
+        const char* const bodyData,
+        const std::size_t bodySize)
     {
-        if (leases.empty() || ended.load(std::memory_order_acquire)) return;
+        if (leases == nullptr || leaseCount == 0U || ended.load(std::memory_order_acquire)) return;
         std::lock_guard<std::mutex> txLock(transactionMutex);
         if (ended.load(std::memory_order_acquire)) return;
 
         FrameMessage frame;
-        frame.frameBody = body;
+        frame.frameBody = QByteArray(bodyData, static_cast<qsizetype>(bodySize));
         std::vector<GraphicsReaderLease> shareLeases;
-        shareLeases.reserve(leases.size());
+        shareLeases.reserve(leaseCount);
         std::vector<std::unique_ptr<InstalledBacking>> coldInstalls;
 
         const auto rollbackShares = [&] {
@@ -1200,7 +1223,8 @@ struct GraphicsFramePlaneHostSession::Impl
             }
         };
 
-        for (const GraphicsSubmittedLease& lease : leases) {
+        for (std::size_t i = 0; i < leaseCount; ++i) {
+            const GraphicsSubmittedLease& lease = leases[i];
             auto shareResult = shared->broker.share(lease.allocationId, lease.generation, peerId, epoch);
             if (!shareResult) {
                 rollbackShares();
@@ -2052,8 +2076,8 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
         auto sessions = std::make_shared<HostShared::SessionList>(*m_shared->roster());
         sessions->push_back(session);
         std::shared_ptr<const HostShared::SessionList> published = std::move(sessions);
-        session->m_impl->start();
         std::atomic_store_explicit(&m_shared->m_roster, std::move(published), std::memory_order_release);
+        session->m_impl->start();
     }
     return GraphicsPeerAcceptResult{std::move(session), GraphicsPeerRejectReason::None, {}};
 }

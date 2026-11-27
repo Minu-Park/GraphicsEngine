@@ -123,9 +123,32 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         if (role == GraphicsPeerRole::Producer) {
             std::size_t totalSlots = 0U;
             for (const GraphicsBackingClass& cls : classes) {
+                if (cls.slotCount > GraphicsFrameWire::kMaxStorageRefs - totalSlots) {
+                    totalSlots = GraphicsFrameWire::kMaxStorageRefs;
+                    break;
+                }
                 totalSlots += cls.slotCount;
             }
+            publishScratchCap = totalSlots;
+            publishLeasesScratch.resize(publishScratchCap);
+            publishRangesScratch.reserve(publishScratchCap);
             initialNodes = std::max<std::size_t>(totalSlots * 2U + 4U, 16U);
+
+            const std::size_t bufCount = std::max<std::size_t>(totalSlots + 2U, 4U);
+            const std::size_t initialWireBytes = std::max<std::size_t>(4096U, 12U + publishScratchCap * 24U + 1024U);
+            maxPublishWireBytes = initialWireBytes;
+            freePublishBuffers.reserve(bufCount);
+            for (std::size_t i = 0; i < bufCount; ++i) {
+                std::vector<std::uint8_t> buf;
+                buf.reserve(initialWireBytes);
+                freePublishBuffers.push_back(std::move(buf));
+            }
+            (void)allocPool.warmup(initialNodes);
+        } else {
+            (void)allocPool.warmup(16U);
+            framePool = GraphicsFrameContentPool::create(16U);
+            readerBackingScratch.reserve(16U);
+            readerViewsScratch.reserve(16U);
         }
         leaseRecords.reserve(initialNodes);
         freeLeaseNodes.reserve(initialNodes);
@@ -161,7 +184,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         std::uint32_t generation = 0;
         OutboundLink publishLink;
         OutboundLink releaseLink;
-        QByteArray encodedPublish;
+        std::vector<std::uint8_t> publishBuffer;
         bool publishUsed = false;
         bool releaseQueuedOrDone = false;
     };
@@ -197,6 +220,17 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
     std::mutex leaseIndexMutex;
     LeaseRecordMap leaseRecords;
     std::vector<LeaseRecordMap::node_type> freeLeaseNodes;
+    std::vector<std::vector<std::uint8_t>> freePublishBuffers;
+    std::size_t maxPublishWireBytes = 0;
+
+    std::mutex publishMutex;
+    std::size_t publishScratchCap = 0;
+    std::vector<GraphicsSubmittedLease> publishLeasesScratch;
+    std::vector<LeaseStorageResolver::Range> publishRangesScratch;
+    GraphicsSharedAllocationPool allocPool;
+    std::shared_ptr<GraphicsFrameContentPool> framePool;
+    std::vector<Installed> readerBackingScratch;
+    std::vector<GraphicsAllocationRef> readerViewsScratch;
 
     mutable std::mutex installMutex; // installs: the I/O thread maps and retires, publish() reads
     std::unordered_map<GraphicsAllocationId, Installed> installs;
@@ -247,7 +281,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             node = tmp.extract(leaseId);
         } else {
             PeerLeaseRecord* const rec = node.mapped().get();
-            rec->encodedPublish = QByteArray();
+            rec->publishBuffer.clear();
             node.key() = leaseId;
         }
         PeerLeaseRecord* const raw = node.mapped().get();
@@ -270,7 +304,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         const auto it = leaseRecords.find(leaseId);
         if (it == leaseRecords.end()) return;
         PeerLeaseRecord* const rec = it->second.get();
-        if (!rec->publishLink.isIdle() || !rec->releaseLink.isIdle() || !rec->encodedPublish.isEmpty()) {
+        if (!rec->publishLink.isIdle() || !rec->releaseLink.isIdle() || !rec->publishBuffer.empty()) {
             return;
         }
         LeaseRecordMap::node_type node = leaseRecords.extract(it);
@@ -378,59 +412,92 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
 
     [[nodiscard]] GraphicsPublishResult publish(const GraphicsFrame& frame)
     {
+        FRAMEPLANE_TEST_PROBE(PeerPublish);
         if (role != GraphicsPeerRole::Producer || !wallet) return GraphicsPublishResult::NotProducer;
         if (closed.load(std::memory_order_acquire)) return GraphicsPublishResult::Closed;
 
-        const std::vector<GraphicsSubmittedLease> leases = wallet->takeSubmittedLeases(frame);
-        if (leases.empty()) return GraphicsPublishResult::NoGrantedStorage;
+        std::lock_guard<std::mutex> pubLock(publishMutex);
+        const std::size_t leaseCount = wallet->takeSubmittedLeases(
+            frame, publishLeasesScratch.data(), publishScratchCap);
+        if (leaseCount == 0U) return GraphicsPublishResult::NoGrantedStorage;
 
-        std::vector<LeaseStorageResolver::Range> ranges;
-        ranges.reserve(leases.size());
+        publishRangesScratch.clear();
         {
             std::lock_guard<std::mutex> lock(installMutex);
-            for (const GraphicsSubmittedLease& lease : leases) {
+            for (std::size_t i = 0; i < leaseCount; ++i) {
+                const GraphicsSubmittedLease& lease = publishLeasesScratch[i];
                 const auto it = installs.find(lease.allocationId);
                 if (it == installs.end() || it->second.mapping->data() == nullptr) {
                     return GraphicsPublishResult::EncodeFailed;
                 }
-                ranges.push_back(LeaseStorageResolver::Range{
+                publishRangesScratch.push_back(LeaseStorageResolver::Range{
                     static_cast<const std::uint8_t*>(it->second.mapping->data()) + it->second.layout.payloadOffset,
                     it->second.layout.payloadCapacity});
             }
         }
-        LeaseStorageResolver resolver(std::move(ranges));
-        std::vector<std::uint8_t> body;
-        GraphicsFrameWire::WireWriter writer(body);
-        if (!encodeGraphicsFrameBody(frame, resolver, writer)) return GraphicsPublishResult::EncodeFailed;
+        LeaseStorageResolver resolver(publishRangesScratch.data(), publishRangesScratch.size());
 
-        PublishMessage message;
-        message.leases = leases;
-        message.frameBody = QByteArray(reinterpret_cast<const char*>(body.data()), static_cast<qsizetype>(body.size()));
-        QByteArray encoded = encodePublish(message);
-        if (encoded.isEmpty()) return GraphicsPublishResult::EncodeFailed;
+        std::vector<std::uint8_t> wireBuf;
+        std::size_t reserveTarget = 0U;
+        {
+            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+            if (!freePublishBuffers.empty()) {
+                wireBuf = std::move(freePublishBuffers.back());
+                freePublishBuffers.pop_back();
+            }
+            reserveTarget = maxPublishWireBytes;
+        }
+        wireBuf.clear();
+        if (wireBuf.capacity() < reserveTarget) {
+            wireBuf.reserve(reserveTarget);
+        }
+
+        const auto returnBuffer = [&](std::vector<std::uint8_t>&& buf) noexcept {
+            buf.clear();
+            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+            if (freePublishBuffers.size() < freePublishBuffers.capacity()) {
+                freePublishBuffers.push_back(std::move(buf));
+            }
+        };
+
+        beginPublishMessage(wireBuf, publishLeasesScratch.data(), leaseCount);
+        GraphicsFrameWire::WireWriter writer(wireBuf);
+        const auto bodyResult = encodeGraphicsFrameBody(frame, resolver, writer);
+        if (!bodyResult || wireBuf.empty()) {
+            returnBuffer(std::move(wireBuf));
+            return GraphicsPublishResult::EncodeFailed;
+        }
+        finishPublishMessage(wireBuf, bodyResult.value());
 
         bool shouldWake = false;
         Outbox::CommitStatus commitStatus = Outbox::CommitStatus::Closed;
+        const GraphicsLeaseId leaderLeaseId = publishLeasesScratch[0].leaseId;
+        const std::uint32_t leaderGeneration = publishLeasesScratch[0].generation;
         {
             std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
-            const auto it = leaseRecords.find(leases.front().leaseId);
+            if (wireBuf.size() > maxPublishWireBytes) {
+                maxPublishWireBytes = wireBuf.size();
+            }
+            const auto it = leaseRecords.find(leaderLeaseId);
             if (it != leaseRecords.end()) {
                 PeerLeaseRecord* const rec = it->second.get();
                 std::lock_guard<std::mutex> outLock(outbox.mutex());
-                if (rec->generation == leases.front().generation && !rec->publishUsed && rec->publishLink.isIdle()) {
-                    rec->encodedPublish = std::move(encoded);
+                if (rec->generation == leaderGeneration && !rec->publishUsed && rec->publishLink.isIdle()) {
+                    rec->publishBuffer = std::move(wireBuf);
                     OutboundBatch batch;
                     batch.push(rec->publishLink);
                     commitStatus = outbox.commitLocked(batch, &shouldWake);
                     if (commitStatus == Outbox::CommitStatus::Committed) {
                         rec->publishUsed = true;
                     } else {
-                        encoded = std::move(rec->encodedPublish);
+                        wireBuf = std::move(rec->publishBuffer);
                     }
                 }
             }
         }
-        encoded = QByteArray();
+        if (!wireBuf.empty()) {
+            returnBuffer(std::move(wireBuf));
+        }
         outbox.wakeOutsideLock(shouldWake);
         if (commitStatus == Outbox::CommitStatus::StateViolation) {
             return GraphicsPublishResult::SendFailed;
@@ -521,8 +588,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         case OutboundKind::PeerPublish: {
             const auto* const rec = static_cast<const PeerLeaseRecord*>(link.record);
             tx.slices[0] = Ipc::IpcChannel::TxSlice{
-                rec->encodedPublish.constData(),
-                static_cast<std::size_t>(rec->encodedPublish.size())};
+                reinterpret_cast<const char*>(rec->publishBuffer.data()),
+                rec->publishBuffer.size()};
             tx.sliceCount = 1U;
             break;
         }
@@ -559,25 +626,32 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             break;
         }
         case OutboundKind::PeerPublish: {
+            FRAMEPLANE_TEST_PROBE(PeerPublish);
             auto* const rec = static_cast<PeerLeaseRecord*>(link.record);
             const GraphicsLeaseId lid = rec->leaseId;
-            QByteArray droppedPublish;
+            std::vector<std::uint8_t> recycledBuf;
             {
                 std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
                 {
                     std::lock_guard<std::mutex> outLock(outbox.mutex());
                     outbox.completeLocked(link);
-                    droppedPublish = std::move(rec->encodedPublish);
+                    recycledBuf = std::move(rec->publishBuffer);
+                }
+                recycledBuf.clear();
+                if (!recycledBuf.capacity()) {
+                    // Nothing to pool.
+                } else if (freePublishBuffers.size() < freePublishBuffers.capacity()) {
+                    freePublishBuffers.push_back(std::move(recycledBuf));
                 }
                 if (rec->releaseQueuedOrDone) {
                     recycleLeaseRecordLocked(lid);
                 }
             }
-            droppedPublish = QByteArray();
             statFrames.fetch_add(1U, std::memory_order_relaxed);
             break;
         }
         case OutboundKind::PeerRelease: {
+            FRAMEPLANE_TEST_PROBE(PeerPublish);
             auto* const rec = static_cast<PeerLeaseRecord*>(link.record);
             const GraphicsLeaseId lid = rec->leaseId;
             {
@@ -809,6 +883,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
 
     bool handleGrant(const QByteArray& payload)
     {
+        FRAMEPLANE_TEST_PROBE(PeerPublish);
         GrantMessage grant;
         if (!decodeGrant(payload, &grant)) {
             return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Grant."));
@@ -834,7 +909,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
             return protocolFail(GraphicsProtocolError::GrantRejected, QStringLiteral("Duplicate grant lease id."));
         }
         // A new allocation object over the existing mapping: no map, unmap or protection call per grant.
-        auto bound = GraphicsSharedAllocation::bindWritable(
+        auto bound = allocPool.bindWritable(
             installed.mapping, installed.layout, grant.generation, domainId, releaseHook(*leaseRec));
         if (!bound) {
             {
@@ -907,8 +982,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         if (!decodeFrame(payload, &frame)) {
             return protocolFail(GraphicsProtocolError::MalformedMessage, QStringLiteral("Malformed Frame."));
         }
-        std::vector<Installed> backingRefs;
-        backingRefs.reserve(frame.readerLeases.size());
+        readerBackingScratch.clear();
         {
             std::lock_guard<std::mutex> lock(installMutex);
             for (const FrameLeaseEntry& entry : frame.readerLeases) {
@@ -920,33 +994,34 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
                 if (!sameLayout(it->second.layout, entry.mappedBytes, entry.payloadOffset, entry.payloadCapacity, entry.alignment)) {
                     return protocolFail(GraphicsProtocolError::InstallRejected, QStringLiteral("Frame does not match its installed backing."));
                 }
-                backingRefs.push_back(it->second);
+                readerBackingScratch.push_back(it->second);
             }
         }
 
-        std::vector<GraphicsAllocationRef> views;
-        views.reserve(frame.readerLeases.size());
+        readerViewsScratch.clear();
         for (std::size_t i = 0; i < frame.readerLeases.size(); ++i) {
             const FrameLeaseEntry& entry = frame.readerLeases[i];
             PeerLeaseRecord* const leaseRec = prepareAndInsertLeaseRecord(entry.leaseId, entry.generation);
             if (leaseRec == nullptr) {
                 const bool failOk = protocolFail(GraphicsProtocolError::DuplicateLease, QStringLiteral("Duplicate reader lease id."));
-                views.clear();
+                readerViewsScratch.clear();
                 return failOk;
             }
             // A read-only view over the existing mapping; its final release sends this lease's Release.
-            auto view = GraphicsSharedAllocation::bindReadOnly(
-                backingRefs[i].mapping, backingRefs[i].layout, entry.generation, releaseHook(*leaseRec));
+            auto view = allocPool.bindReadOnly(
+                readerBackingScratch[i].mapping, readerBackingScratch[i].layout, entry.generation, releaseHook(*leaseRec));
             if (!view) {
                 const bool failOk = protocolFail(GraphicsProtocolError::FrameDecodeFailed, QStringLiteral("A backing is not sealed at the frame's generation."));
-                views.clear();
+                readerViewsScratch.clear();
                 return failOk;
             }
-            views.push_back(std::move(view).value());
+            readerViewsScratch.push_back(std::move(view).value());
         }
-        LeaseViewImporter importer(views.data(), views.size());
+        LeaseViewImporter importer(readerViewsScratch.data(), readerViewsScratch.size());
         GraphicsFrameWire::WireReader reader(frame.frameBody.constData(), static_cast<std::size_t>(frame.frameBody.size()));
-        auto decoded = decodeGraphicsFrameBody(reader, importer, GraphicsFrameContext::local());
+        auto decoded = decodeGraphicsFrameBody(reader, importer, GraphicsFrameContext::local(), framePool.get());
+        readerViewsScratch.clear();
+        readerBackingScratch.clear();
         if (!decoded) {
             return protocolFail(
                 importer.sawIndexOutOfRange() ? GraphicsProtocolError::StorageIndexOutOfRange

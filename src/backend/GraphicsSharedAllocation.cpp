@@ -3,6 +3,7 @@
 #include "engine/GraphicsFrameBuilder.h"
 
 #include <algorithm>
+#include <mutex>
 #include <new>
 #include <utility>
 
@@ -149,11 +150,121 @@ GraphicsResult<std::shared_ptr<Ipc::SharedRegion>> GraphicsSharedAllocation::map
     return region;
 }
 
-GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindReadOnly(
+struct GraphicsSharedAllocation::PoolState final
+{
+    struct FreeNode final
+    {
+        FreeNode* next = nullptr;
+    };
+
+    static_assert(sizeof(GraphicsSharedAllocation) >= sizeof(FreeNode));
+
+    std::mutex mutex;
+    FreeNode* freeHead = nullptr;
+    std::size_t totalAllocated = 0;
+
+    ~PoolState()
+    {
+        while (freeHead != nullptr)
+        {
+            FreeNode* const node = freeHead;
+            freeHead = node->next;
+            ::operator delete(
+                static_cast<void*>(node),
+                std::align_val_t(alignof(GraphicsSharedAllocation)),
+                std::nothrow);
+        }
+    }
+
+    [[nodiscard]] void* acquireStorage() noexcept
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (freeHead != nullptr)
+            {
+                FreeNode* const node = freeHead;
+                freeHead = node->next;
+                return static_cast<void*>(node);
+            }
+        }
+        void* const mem = ::operator new(
+            sizeof(GraphicsSharedAllocation),
+            std::align_val_t(alignof(GraphicsSharedAllocation)),
+            std::nothrow);
+        if (mem != nullptr)
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            ++totalAllocated;
+        }
+        return mem;
+    }
+
+    void recycleStorage(void* const mem) noexcept
+    {
+        if (mem == nullptr) return;
+        auto* const node = static_cast<FreeNode*>(mem);
+        std::lock_guard<std::mutex> lock(mutex);
+        node->next = freeHead;
+        freeHead = node;
+    }
+
+    bool warmup(const std::size_t targetCount) noexcept
+    {
+        std::size_t needed = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (totalAllocated >= targetCount) return true;
+            needed = targetCount - totalAllocated;
+        }
+        FreeNode* head = nullptr;
+        std::size_t createdCount = 0;
+        while (createdCount < needed)
+        {
+            void* const mem = ::operator new(
+                sizeof(GraphicsSharedAllocation),
+                std::align_val_t(alignof(GraphicsSharedAllocation)),
+                std::nothrow);
+            if (mem == nullptr)
+            {
+                while (head != nullptr)
+                {
+                    FreeNode* const next = head->next;
+                    ::operator delete(
+                        static_cast<void*>(head),
+                        std::align_val_t(alignof(GraphicsSharedAllocation)),
+                        std::nothrow);
+                    head = next;
+                }
+                return false;
+            }
+            auto* const node = static_cast<FreeNode*>(mem);
+            node->next = head;
+            head = node;
+            ++createdCount;
+        }
+        if (head != nullptr)
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            while (head != nullptr)
+            {
+                FreeNode* const next = head->next;
+                head->next = freeHead;
+                freeHead = head;
+                head = next;
+            }
+            totalAllocated += createdCount;
+        }
+        return true;
+    }
+};
+
+GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindReadOnlyImpl(
+    const std::shared_ptr<PoolState>& pool,
     const std::shared_ptr<Ipc::SharedRegion>& mapping,
     const SharedLayout& layout,
     const std::uint32_t expectedGeneration,
-    FinalReleaseAction onFinalRelease)
+    FinalReleaseAction onFinalRelease,
+    FinalReleaseAction onAfterRegionRelease)
 {
     if (!mapping || mapping->isWritable() || mapping->constData() == nullptr || expectedGeneration == 0U
         || !layoutIsValid(layout) || static_cast<std::size_t>(mapping->size()) != layout.mappedBytes)
@@ -167,16 +278,37 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindReadOnly(
     }
     if (graphics_backend_detail::shouldForceAllocationFailure()) return GraphicsFrameError::Allocation;
     const auto* const payloadConst = static_cast<const std::byte*>(mapping->constData()) + layout.payloadOffset;
+    if (pool)
+    {
+        void* const mem = pool->acquireStorage();
+        if (mem == nullptr) return GraphicsFrameError::Allocation;
+        auto* const allocation = ::new (mem) GraphicsSharedAllocation(
+            {}, 0U, 0U, mapping, const_cast<std::byte*>(payloadConst), layout.payloadCapacity, layout.payloadOffset,
+            layout.alignment, expectedGeneration, GraphicsAllocationOrigin::Borrowed,
+            GraphicsAllocationState::Published, std::thread::id{}, {}, true,
+            std::move(onFinalRelease), std::move(onAfterRegionRelease), pool);
+        return GraphicsAllocationRef::adoptNew(allocation);
+    }
     auto* allocation = new (std::nothrow) GraphicsSharedAllocation(
         {}, 0U, 0U, mapping, const_cast<std::byte*>(payloadConst), layout.payloadCapacity, layout.payloadOffset,
         layout.alignment, expectedGeneration, GraphicsAllocationOrigin::Borrowed,
-        GraphicsAllocationState::Published, std::thread::id{}, {}, true);
+        GraphicsAllocationState::Published, std::thread::id{}, {}, true,
+        std::move(onFinalRelease), std::move(onAfterRegionRelease));
     if (allocation == nullptr) return GraphicsFrameError::Allocation;
-    allocation->m_finalRelease = std::move(onFinalRelease);
     return GraphicsAllocationRef::adoptNew(allocation);
 }
 
-GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindWritable(
+GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindReadOnly(
+    const std::shared_ptr<Ipc::SharedRegion>& mapping,
+    const SharedLayout& layout,
+    const std::uint32_t expectedGeneration,
+    FinalReleaseAction onFinalRelease)
+{
+    return bindReadOnlyImpl({}, mapping, layout, expectedGeneration, std::move(onFinalRelease), {});
+}
+
+GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindWritableImpl(
+    const std::shared_ptr<PoolState>& pool,
     const std::shared_ptr<Ipc::SharedRegion>& mapping,
     const SharedLayout& layout,
     const std::uint32_t generation,
@@ -190,13 +322,32 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindWritable(
     }
     if (graphics_backend_detail::shouldForceAllocationFailure()) return GraphicsFrameError::Allocation;
     auto* const payloadBase = static_cast<std::byte*>(mapping->data()) + layout.payloadOffset;
+    if (pool)
+    {
+        void* const mem = pool->acquireStorage();
+        if (mem == nullptr) return GraphicsFrameError::Allocation;
+        auto* const allocation = ::new (mem) GraphicsSharedAllocation(
+            {}, domainId, 0U, mapping, payloadBase, layout.payloadCapacity, layout.payloadOffset, layout.alignment,
+            generation, GraphicsAllocationOrigin::Managed, GraphicsAllocationState::Writable, std::thread::id{}, {},
+            false, std::move(onFinalRelease), {}, pool);
+        return GraphicsAllocationRef::adoptNew(allocation);
+    }
     auto* allocation = new (std::nothrow) GraphicsSharedAllocation(
         {}, domainId, 0U, mapping, payloadBase, layout.payloadCapacity, layout.payloadOffset, layout.alignment,
         generation, GraphicsAllocationOrigin::Managed, GraphicsAllocationState::Writable, std::thread::id{}, {},
-        false);
+        false, std::move(onFinalRelease));
     if (allocation == nullptr) return GraphicsFrameError::Allocation;
-    allocation->m_finalRelease = std::move(onFinalRelease);
     return GraphicsAllocationRef::adoptNew(allocation);
+}
+
+GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindWritable(
+    const std::shared_ptr<Ipc::SharedRegion>& mapping,
+    const SharedLayout& layout,
+    const std::uint32_t generation,
+    const std::uint64_t domainId,
+    FinalReleaseAction onFinalRelease)
+{
+    return bindWritableImpl({}, mapping, layout, generation, domainId, std::move(onFinalRelease));
 }
 
 GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::openReadOnly(
@@ -271,7 +422,8 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createReadOnlyVi
     return GraphicsAllocationRef::adoptNew(view);
 }
 
-GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createWritableAlias(
+GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createWritableAliasImpl(
+    const std::shared_ptr<PoolState>& pool,
     const GraphicsAllocationRef& source)
 {
     const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(source.get());
@@ -281,6 +433,17 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createWritableAl
         return GraphicsFrameError::InvalidInput;
     }
     if (graphics_backend_detail::shouldForceAllocationFailure()) return GraphicsFrameError::Allocation;
+    if (pool)
+    {
+        void* const mem = pool->acquireStorage();
+        if (mem == nullptr) return GraphicsFrameError::Allocation;
+        auto* const alias = ::new (mem) GraphicsSharedAllocation(
+            {}, shared->domainId(), 0U, shared->m_region, const_cast<std::byte*>(shared->base()),
+            shared->capacity(), shared->m_payloadOffset, shared->m_alignment, shared->generation(),
+            shared->origin(), GraphicsAllocationState::Writable, std::thread::id{}, source, false,
+            {}, {}, pool);
+        return GraphicsAllocationRef::adoptNew(alias);
+    }
     // The alias shares the writable mapping; no new OS mapping is created.
     auto* alias = new (std::nothrow) GraphicsSharedAllocation(
         {}, shared->domainId(), 0U, shared->m_region, const_cast<std::byte*>(shared->base()),
@@ -288,6 +451,12 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createWritableAl
         shared->origin(), GraphicsAllocationState::Writable, std::thread::id{}, source, false);
     if (alias == nullptr) return GraphicsFrameError::Allocation;
     return GraphicsAllocationRef::adoptNew(alias);
+}
+
+GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createWritableAlias(
+    const GraphicsAllocationRef& source)
+{
+    return createWritableAliasImpl({}, source);
 }
 
 GraphicsResult<GraphicsSpan<std::uint8_t>> GraphicsSharedAllocation::importReadOnlyBytes(
@@ -338,16 +507,34 @@ GraphicsSharedAllocation::GraphicsSharedAllocation(
     const GraphicsAllocationState state,
     const std::thread::id reserveThread,
     GraphicsAllocationRef retainedSource,
-    const bool readOnlyView) noexcept
+    const bool readOnlyView,
+    FinalReleaseAction onFinalRelease,
+    FinalReleaseAction onAfterRegionRelease,
+    std::shared_ptr<PoolState> pool) noexcept
     : ManagedArenaBlock(
           std::move(arena), domainId, producerId, payloadBase, payloadCapacity, generation, origin,
           state, reserveThread, graphics_backend_detail::ManagedBackingKind::Shared)
     , m_payloadOffset(payloadOffset)
     , m_alignment(alignment)
+    , m_afterRegionRelease(std::move(onAfterRegionRelease))
     , m_retainedSource(std::move(retainedSource))
     , m_region(std::move(region))
     , m_readOnlyView(readOnlyView)
+    , m_finalRelease(std::move(onFinalRelease))
+    , m_pool(std::move(pool))
 {
+}
+
+GraphicsSharedAllocation::~GraphicsSharedAllocation()
+{
+    m_region.reset();
+    m_retainedSource = {};
+    if (m_afterRegionRelease)
+    {
+        FinalReleaseAction hook = std::move(m_afterRegionRelease);
+        m_afterRegionRelease = {};
+        hook.invoke(hook.owner, hook.leaseId, hook.generation);
+    }
 }
 
 std::size_t GraphicsSharedAllocation::mappedBytes() const noexcept
@@ -409,6 +596,19 @@ void GraphicsSharedAllocation::onPublish() noexcept
     }
 }
 
+void GraphicsSharedAllocation::destroySelf() noexcept
+{
+    if (!m_pool)
+    {
+        delete this;
+        return;
+    }
+    auto pool = std::move(m_pool);
+    void* const storage = static_cast<void*>(this);
+    this->~GraphicsSharedAllocation();
+    pool->recycleStorage(storage);
+}
+
 void GraphicsSharedAllocation::destroy() noexcept
 {
     FRAMEPLANE_TEST_PROBE(FinalRelease);
@@ -426,6 +626,50 @@ void GraphicsSharedAllocation::destroy() noexcept
         }
     }
     destroySelf();
+}
+
+GraphicsSharedAllocationPool::GraphicsSharedAllocationPool(const std::size_t initialCapacity)
+    : m_state(std::make_shared<GraphicsSharedAllocation::PoolState>())
+{
+    if (initialCapacity > 0U)
+    {
+        (void)m_state->warmup(initialCapacity);
+    }
+}
+
+GraphicsSharedAllocationPool::~GraphicsSharedAllocationPool() = default;
+
+bool GraphicsSharedAllocationPool::warmup(const std::size_t targetCount) noexcept
+{
+    return m_state && m_state->warmup(targetCount);
+}
+
+GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocationPool::bindReadOnly(
+    const std::shared_ptr<Ipc::SharedRegion>& mapping,
+    const GraphicsSharedAllocation::SharedLayout& layout,
+    const std::uint32_t expectedGeneration,
+    GraphicsSharedAllocation::FinalReleaseAction onFinalRelease,
+    GraphicsSharedAllocation::FinalReleaseAction onAfterRegionRelease)
+{
+    return GraphicsSharedAllocation::bindReadOnlyImpl(
+        m_state, mapping, layout, expectedGeneration, std::move(onFinalRelease), std::move(onAfterRegionRelease));
+}
+
+GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocationPool::bindWritable(
+    const std::shared_ptr<Ipc::SharedRegion>& mapping,
+    const GraphicsSharedAllocation::SharedLayout& layout,
+    const std::uint32_t generation,
+    const std::uint64_t domainId,
+    GraphicsSharedAllocation::FinalReleaseAction onFinalRelease)
+{
+    return GraphicsSharedAllocation::bindWritableImpl(
+        m_state, mapping, layout, generation, domainId, std::move(onFinalRelease));
+}
+
+GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocationPool::createWritableAlias(
+    const GraphicsAllocationRef& source)
+{
+    return GraphicsSharedAllocation::createWritableAliasImpl(m_state, source);
 }
 
 GraphicsSharedAllocation::SharedHeader* GraphicsSharedAllocation::mutableHeader() noexcept

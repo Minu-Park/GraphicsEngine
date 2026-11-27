@@ -437,28 +437,50 @@ bool decodeCreditRequest(const QByteArray& payload, CreditRequestMessage* out)
     return true;
 }
 
-QByteArray encodePublish(const PublishMessage& msg)
+void beginPublishMessage(
+    std::vector<std::uint8_t>& out,
+    const GraphicsSubmittedLease* const leases,
+    const std::size_t leaseCount)
 {
-    std::vector<std::uint8_t> buf;
-    GraphicsFrameWire::WireWriter w(buf);
-    w.reserve(12U + msg.leases.size() * 24U + static_cast<std::size_t>(msg.frameBody.size()));
+    out.clear();
+    GraphicsFrameWire::WireWriter w(out);
+    const std::size_t headerBytes = 12U + leaseCount * 24U;
+    if (out.capacity() < headerBytes) {
+        w.reserve(headerBytes);
+    }
     writeHeader(w, MessageType::Publish);
-    w.u32(static_cast<std::uint32_t>(msg.leases.size()));
-    w.u32(static_cast<std::uint32_t>(msg.frameBody.size()));
-    for (const auto& lease : msg.leases) {
+    w.u32(static_cast<std::uint32_t>(leaseCount));
+    w.u32(0U);
+    for (std::size_t i = 0; i < leaseCount; ++i) {
+        const auto& lease = leases[i];
         w.u64(lease.allocationId);
         w.u64(lease.leaseId);
         w.u32(lease.generation);
         w.u32(0U);
     }
-    w.bytes(msg.frameBody.constData(), static_cast<std::size_t>(msg.frameBody.size()));
-    return toQByteArray(buf);
 }
 
-bool decodePublish(const QByteArray& payload, PublishMessage* out)
+void finishPublishMessage(
+    std::vector<std::uint8_t>& out,
+    const std::size_t bodyBytes) noexcept
 {
-    if (!out) return false;
-    GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
+    if (out.size() < 12U) return;
+    const auto v = static_cast<std::uint32_t>(bodyBytes);
+    out[8] = static_cast<std::uint8_t>(v & 0xFFU);
+    out[9] = static_cast<std::uint8_t>((v >> 8U) & 0xFFU);
+    out[10] = static_cast<std::uint8_t>((v >> 16U) & 0xFFU);
+    out[11] = static_cast<std::uint8_t>((v >> 24U) & 0xFFU);
+}
+
+bool decodePublishView(
+    const char* const data,
+    const std::size_t size,
+    std::vector<GraphicsSubmittedLease>& leasesOut,
+    const char** const bodyDataOut,
+    std::size_t* const bodySizeOut) noexcept
+{
+    if (!data || !bodyDataOut || !bodySizeOut) return false;
+    GraphicsFrameWire::WireReader r(data, size);
     if (!readHeader(r, MessageType::Publish)) return false;
     std::uint32_t leaseCount = 0;
     std::uint32_t bodyBytes = 0;
@@ -468,8 +490,14 @@ bool decodePublish(const QByteArray& payload, PublishMessage* out)
     if (r.checkCount(leaseCount, 24U, GraphicsFrameWire::kMaxStorageRefs) != GraphicsFrameWire::WireError::None) {
         return false;
     }
-    out->leases.clear();
-    out->leases.reserve(leaseCount);
+    leasesOut.clear();
+    if (leasesOut.capacity() < leaseCount) {
+        try {
+            leasesOut.reserve(leaseCount);
+        } catch (...) {
+            return false;
+        }
+    }
     for (std::uint32_t i = 0; i < leaseCount; ++i) {
         GraphicsSubmittedLease lease;
         std::uint32_t reserved = 0;
@@ -480,14 +508,36 @@ bool decodePublish(const QByteArray& payload, PublishMessage* out)
         if (reserved != 0U || lease.allocationId == 0U || lease.leaseId == 0U || lease.generation == 0U) {
             return false;
         }
-        out->leases.push_back(lease);
+        leasesOut.push_back(lease);
     }
     if (r.remaining() != static_cast<std::size_t>(bodyBytes)) return false;
-    out->frameBody.resize(static_cast<qsizetype>(bodyBytes));
-    if (r.bytes(out->frameBody.data(), static_cast<std::size_t>(bodyBytes)) != GraphicsFrameWire::WireError::None) {
+    *bodyDataOut = data + (size - static_cast<std::size_t>(bodyBytes));
+    *bodySizeOut = static_cast<std::size_t>(bodyBytes);
+    return true;
+}
+
+QByteArray encodePublish(const PublishMessage& msg)
+{
+    std::vector<std::uint8_t> buf;
+    GraphicsFrameWire::WireWriter w(buf);
+    w.reserve(12U + msg.leases.size() * 24U + static_cast<std::size_t>(msg.frameBody.size()));
+    beginPublishMessage(buf, msg.leases.data(), msg.leases.size());
+    w.bytes(msg.frameBody.constData(), static_cast<std::size_t>(msg.frameBody.size()));
+    finishPublishMessage(buf, static_cast<std::size_t>(msg.frameBody.size()));
+    return toQByteArray(buf);
+}
+
+bool decodePublish(const QByteArray& payload, PublishMessage* out)
+{
+    if (!out) return false;
+    const char* bodyData = nullptr;
+    std::size_t bodySize = 0;
+    if (!decodePublishView(
+            payload.constData(), static_cast<std::size_t>(payload.size()), out->leases, &bodyData, &bodySize)) {
         return false;
     }
-    return r.remaining() == 0U;
+    out->frameBody = QByteArray(bodyData, static_cast<qsizetype>(bodySize));
+    return true;
 }
 
 QByteArray encodeFrame(const FrameMessage& msg)
