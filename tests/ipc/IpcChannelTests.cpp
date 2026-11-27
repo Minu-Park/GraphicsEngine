@@ -1,0 +1,555 @@
+#include "ipc/IpcChannel.h"
+#include "ipc/IpcTestSupport.h"
+#include "ipc/MessageFramer.h"
+#include "ipc/SharedRegion.h"
+
+#include <QProcess>
+#include <QScopeGuard>
+#include <QtEndian>
+#include <QtTest>
+
+#include <algorithm>
+#include <cstring>
+#include <memory>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+namespace
+{
+bool startChild(std::unique_ptr<Ipc::IpcChannel>* channel, QProcess* process,
+                QString* error)
+{
+    auto host = Ipc::IpcChannel::createHost(error);
+    if (!host) return false;
+    process->setProgram(QString::fromUtf8(IPC_CHANNEL_TEST_CHILD_PATH));
+    process->setArguments({QStringLiteral("--endpoint"), host->childEndpoint()});
+    process->setProcessChannelMode(QProcess::SeparateChannels);
+    QObject::connect(process, &QProcess::readyReadStandardError, process, [process] {
+        const auto bytes = process->readAllStandardError();
+        if (!bytes.isEmpty()) qWarning().noquote() << QString::fromLocal8Bit(bytes).trimmed();
+    });
+    if (!IpcTestSupport::configureChildProcess(*host, *process, error)) return false;
+    process->start();
+    if (!process->waitForStarted(10000)) {
+        if (error) *error = QStringLiteral("The IPC helper did not start: %1").arg(process->errorString());
+        return false;
+    }
+    if (!host->waitForPeer(process->processId(), 10000, error)) return false;
+    *channel = std::move(host);
+    return true;
+}
+
+bool receiveMessage(Ipc::IpcChannel& channel, Ipc::IpcChannel::Message* message,
+                    int timeoutMs, QString* error)
+{
+    return channel.receive(message, timeoutMs, error) == Ipc::IpcChannel::ReceiveStatus::Message;
+}
+
+bool sendQuit(Ipc::IpcChannel& channel, QString* error)
+{
+    if (!channel.send(QByteArrayLiteral("quit"), error)) return false;
+    Ipc::IpcChannel::Message message;
+    if (!receiveMessage(channel, &message, 10000, error)) return false;
+    return message.payload == QByteArrayLiteral("bye");
+}
+}
+
+class IpcChannelTests final : public QObject
+{
+    Q_OBJECT
+private slots:
+    void messageFramerAcceptsPartialAndRejectsOversized();
+    void messageFramerAcceptsAdjacentFrames();
+    void descriptorRoundTrip();
+    void sharedRegionDescriptorRoundTrip();
+    void sharedRegionReleasesDescriptors();
+    void peerDeathDetected();
+    void sendFailureClosesChannel();
+    void descriptorsClosedAfterUse();
+#ifndef Q_OS_WIN
+    void childEndpointIsCloseOnExec();
+#endif
+#ifdef Q_OS_WIN
+    void completedReadSurvivesTimeoutCancellation();
+    void foreignClientIsRefused();
+    void closingClientDoesNotBlockChild();
+    void hostRejectsWorkerDescriptor();
+#endif
+};
+
+void IpcChannelTests::messageFramerAcceptsPartialAndRejectsOversized()
+{
+    Ipc::MessageFramer framer(1024);
+    QString error;
+    const QByteArray payload = QByteArrayLiteral("framer-payload");
+    const auto frame = Ipc::encodeMessageFrame(payload);
+    QVERIFY(!frame.isEmpty());
+
+    for (qsizetype index = 0; index + 1 < frame.size(); ++index) {
+        QVERIFY2(framer.append(frame.mid(index, 1), &error), qPrintable(error));
+        error.clear();
+        QVERIFY(!framer.take(&error));
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+    QVERIFY2(framer.append(frame.right(1), &error), qPrintable(error));
+    auto decoded = framer.take(&error);
+    QVERIFY(decoded.has_value());
+    QCOMPARE(*decoded, payload);
+
+    QVERIFY2(framer.append(frame + frame, &error), qPrintable(error));
+    QVERIFY(framer.take(&error).has_value());
+    QVERIFY(framer.take(&error).has_value());
+
+    const auto emptyFrame = Ipc::encodeMessageFrame(QByteArray());
+    QVERIFY2(framer.append(emptyFrame, &error), qPrintable(error));
+    error.clear();
+    QVERIFY(!framer.take(&error));
+    QVERIFY(!error.isEmpty());
+
+    QByteArray oversized(Ipc::MessageFramer::headerBytes, '\0');
+    const quint64 identity = quint64(Ipc::MessageFramer::defaultMagic)
+        | (quint64(Ipc::MessageFramer::defaultVersion) << 32);
+    qToLittleEndian(identity, reinterpret_cast<uchar*>(oversized.data()));
+    qToLittleEndian(quint64(2048), reinterpret_cast<uchar*>(oversized.data() + 8));
+    QVERIFY2(framer.append(oversized, &error), qPrintable(error));
+    error.clear();
+    QVERIFY(!framer.take(&error));
+    QVERIFY(!error.isEmpty());
+
+    Ipc::MessageFramer bounded(8);
+    error.clear();
+    QVERIFY(!bounded.append(QByteArray(qsizetype(Ipc::MessageFramer::readChunkBytes) + 32, 'x'),
+        &error));
+    QVERIFY(!error.isEmpty());
+
+    const auto wrongVersion = Ipc::encodeMessageFrame(payload, Ipc::MessageFramer::defaultMagic, 2);
+    error.clear();
+    QVERIFY2(framer.append(wrongVersion, &error), qPrintable(error));
+    error.clear();
+    QVERIFY(!framer.take(&error));
+    QVERIFY(!error.isEmpty());
+}
+
+void IpcChannelTests::messageFramerAcceptsAdjacentFrames()
+{
+    // A byte stream can deliver the tail of one frame and the next frame in
+    // the same read. A maximum-size first frame must not reject the second.
+    constexpr qint64 maximum = 128 * 1024;
+    Ipc::MessageFramer framer(maximum);
+    const QByteArray first(qsizetype(maximum), char(0x42));
+    const QByteArray second = QByteArrayLiteral("second-frame");
+    const QByteArray stream = Ipc::encodeMessageFrame(first) + Ipc::encodeMessageFrame(second);
+    QString error;
+    std::optional<QByteArray> decodedFirst;
+    qsizetype offset = 0;
+    while (offset < stream.size()) {
+        const qsizetype chunk = std::min<qsizetype>(
+            Ipc::MessageFramer::readChunkBytes, stream.size() - offset);
+        QVERIFY2(framer.append(stream.mid(offset, chunk), &error), qPrintable(error));
+        offset += chunk;
+        if (!decodedFirst) decodedFirst = framer.take(&error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+    QVERIFY(decodedFirst.has_value());
+    QCOMPARE(decodedFirst->size(), first.size());
+    const auto decodedSecond = framer.take(&error);
+    QVERIFY2(decodedSecond.has_value(), qPrintable(error));
+    QCOMPARE(*decodedSecond, second);
+}
+
+void IpcChannelTests::descriptorRoundTrip()
+{
+    QProcess child;
+    auto cleanup = qScopeGuard([&] { IpcTestSupport::killAndWait(child); });
+    std::unique_ptr<Ipc::IpcChannel> channel;
+    QString error;
+    QVERIFY2(startChild(&channel, &child, &error), qPrintable(error));
+
+    Ipc::IpcChannel::Message message;
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    QCOMPARE(message.payload, QByteArrayLiteral("ready"));
+    QVERIFY(!message.descriptor.has_value());
+
+    QVERIFY2(channel->send(QByteArrayLiteral("ping"), &error), qPrintable(error));
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    QCOMPARE(message.payload, QByteArrayLiteral("plain:ping"));
+    QVERIFY(!message.descriptor.has_value());
+
+    // A payload above the OS pipe/socket chunk size forces the receiver to
+    // reassemble several partial reads before one message is accepted.
+    QByteArray large(256 * 1024, char(0x5a));
+    std::memcpy(large.data(), "large-partial-message", 21);
+    QVERIFY2(channel->send(large, &error), qPrintable(error));
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    QCOMPARE(message.payload, QByteArrayLiteral("plain:") + large);
+    QVERIFY(!message.descriptor.has_value());
+
+    error.clear();
+    QVERIFY(!channel->send(QByteArray(Ipc::IpcChannel::maximumPayloadBytes + 1, 'x'), &error));
+    QVERIFY(!error.isEmpty());
+    QVERIFY(!channel->isClosed());
+
+    const QByteArray pattern = QByteArrayLiteral("ipc-descriptor-round-trip");
+    auto region = IpcTestSupport::createRegion(pattern, 4096);
+    QVERIFY2(region.valid(), "The test region could not be created.");
+    QVERIFY(region.owned());
+    QCOMPARE(region.sizeBytes(), quint64(4096));
+    QVERIFY2(channel->sendWithDescriptor(pattern, region, &error), qPrintable(error));
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    QVERIFY(!message.descriptor.has_value());
+    const auto parts = message.payload.split(':');
+    QCOMPARE(parts.size(), qsizetype(3));
+    QCOMPARE(parts[0], QByteArrayLiteral("ok"));
+    QCOMPARE(parts[1].toULongLong(), quint64(4096));
+    QVERIFY(region.valid());
+
+    const auto before = IpcTestSupport::openHandleCount();
+    Ipc::RegionDescriptor::NativeHandle released = Ipc::RegionDescriptor::invalidHandle;
+    {
+        auto owned = IpcTestSupport::createRegion(QByteArrayLiteral("borrow"), 64);
+        QVERIFY(owned.valid());
+        auto borrowed = Ipc::RegionDescriptor::borrow(owned.native(), owned.sizeBytes());
+        QVERIFY(borrowed.valid());
+        QVERIFY(!borrowed.owned());
+        borrowed.reset();
+        QVERIFY(owned.valid());
+        released = owned.release();
+        QVERIFY(!owned.valid());
+    }
+    QVERIFY(released != Ipc::RegionDescriptor::invalidHandle);
+    IpcTestSupport::closeNative(released);
+    QVERIFY(IpcTestSupport::openHandleCount() <= before + 2);
+
+    QVERIFY2(sendQuit(*channel, &error), qPrintable(error));
+    QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+    QCOMPARE(channel->receive(&message, 2000, &error), Ipc::IpcChannel::ReceiveStatus::Closed);
+}
+
+void IpcChannelTests::sharedRegionDescriptorRoundTrip()
+{
+    QString error;
+    auto region = Ipc::SharedRegion::create(64 * 1024, &error);
+    QVERIFY2(region, qPrintable(error));
+    QCOMPARE(region->size(), qsizetype(64 * 1024));
+    QVERIFY(region->descriptor().valid());
+    QVERIFY(region->descriptor().owned());
+    const QByteArray pattern = QByteArrayLiteral("shared-region-descriptor");
+    std::memcpy(region->data(), pattern.constData(), size_t(pattern.size()));
+
+    QProcess child;
+    auto cleanup = qScopeGuard([&] { IpcTestSupport::killAndWait(child); });
+    std::unique_ptr<Ipc::IpcChannel> channel;
+    QVERIFY2(startChild(&channel, &child, &error), qPrintable(error));
+    Ipc::IpcChannel::Message message;
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    QCOMPARE(message.payload, QByteArrayLiteral("ready"));
+
+    QVERIFY2(channel->sendWithDescriptor(pattern, region->descriptor(), &error), qPrintable(error));
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    const auto parts = message.payload.split(':');
+    QCOMPARE(parts.size(), qsizetype(3));
+    QCOMPARE(parts[0], QByteArrayLiteral("ok"));
+    QCOMPARE(parts[1].toULongLong(), quint64(64 * 1024));
+    QVERIFY(region->descriptor().valid());
+    QVERIFY2(sendQuit(*channel, &error), qPrintable(error));
+    QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+}
+
+void IpcChannelTests::sharedRegionReleasesDescriptors()
+{
+    QString error;
+    {
+        auto warmup = Ipc::SharedRegion::create(4096, &error);
+        QVERIFY2(warmup, qPrintable(error));
+    }
+    const auto baseline = IpcTestSupport::openHandleCount();
+    for (int cycle = 0; cycle < 100; ++cycle) {
+        auto region = Ipc::SharedRegion::create(4096, &error);
+        QVERIFY2(region, qPrintable(error));
+        std::memset(region->data(), cycle & 0xff, 4096);
+    }
+    const auto after = IpcTestSupport::openHandleCount();
+    QVERIFY2(after <= baseline + 4,
+        qPrintable(QStringLiteral("Shared regions leaked descriptors: %1 -> %2")
+            .arg(baseline).arg(after)));
+
+    QVERIFY(!Ipc::SharedRegion::open(Ipc::RegionDescriptor(), 4096, false, &error));
+    QVERIFY(!error.isEmpty());
+}
+
+void IpcChannelTests::peerDeathDetected()
+{
+    QProcess child;
+    auto cleanup = qScopeGuard([&] { IpcTestSupport::killAndWait(child); });
+    std::unique_ptr<Ipc::IpcChannel> channel;
+    QString error;
+    QVERIFY2(startChild(&channel, &child, &error), qPrintable(error));
+
+    Ipc::IpcChannel::Message message;
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    QCOMPARE(message.payload, QByteArrayLiteral("ready"));
+
+    child.kill();
+    QVERIFY(child.waitForFinished(10000));
+    QCOMPARE(channel->receive(&message, 3000, &error), Ipc::IpcChannel::ReceiveStatus::Closed);
+    QVERIFY(channel->isClosed());
+    error.clear();
+    QVERIFY(!channel->send(QByteArrayLiteral("after-death"), &error));
+    QVERIFY(!error.isEmpty());
+}
+
+void IpcChannelTests::sendFailureClosesChannel()
+{
+    QProcess child;
+    auto cleanup = qScopeGuard([&] { IpcTestSupport::killAndWait(child); });
+    std::unique_ptr<Ipc::IpcChannel> channel;
+    QString error;
+    QVERIFY2(startChild(&channel, &child, &error), qPrintable(error));
+
+    Ipc::IpcChannel::Message message;
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    QCOMPARE(message.payload, QByteArrayLiteral("ready"));
+
+    child.kill();
+    QVERIFY(child.waitForFinished(10000));
+    QVERIFY(!channel->isClosed());
+
+    // The frame write itself observes the dead peer. A failed write must close
+    // the channel so a later frame cannot follow a truncated one.
+    error.clear();
+    QVERIFY(!channel->send(QByteArrayLiteral("after-kill"), &error));
+    QVERIFY(!error.isEmpty());
+    QVERIFY(channel->isClosed());
+}
+
+#ifndef Q_OS_WIN
+void IpcChannelTests::childEndpointIsCloseOnExec()
+{
+    QString error;
+    auto channel = Ipc::IpcChannel::createHost(&error);
+    QVERIFY2(channel, qPrintable(error));
+    bool converted = false;
+    const int childFd = channel->childEndpoint().toInt(&converted);
+    QVERIFY(converted && childFd >= 0);
+    const int flags = ::fcntl(childFd, F_GETFD);
+    QVERIFY(flags >= 0);
+    QVERIFY((flags & FD_CLOEXEC) != 0);
+}
+#endif
+
+void IpcChannelTests::descriptorsClosedAfterUse()
+{
+    QProcess child;
+    auto cleanup = qScopeGuard([&] { IpcTestSupport::killAndWait(child); });
+    std::unique_ptr<Ipc::IpcChannel> channel;
+    QString error;
+    QVERIFY2(startChild(&channel, &child, &error), qPrintable(error));
+
+    Ipc::IpcChannel::Message message;
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    QCOMPARE(message.payload, QByteArrayLiteral("ready"));
+
+    const auto runCycle = [&](int index, quint64* childHandles) {
+        const auto payload = QByteArrayLiteral("cycle-") + QByteArray::number(index);
+        QByteArray contents(64 * 1024, char(0x5a));
+        std::memcpy(contents.data(), payload.constData(), size_t(payload.size()));
+        auto region = IpcTestSupport::createRegion(contents, quint64(contents.size()));
+        if (!region.valid()) return false;
+        QString cycleError;
+        if (!channel->sendWithDescriptor(payload, region, &cycleError)) return false;
+        Ipc::IpcChannel::Message reply;
+        if (channel->receive(&reply, 10000, &cycleError) != Ipc::IpcChannel::ReceiveStatus::Message)
+            return false;
+        const auto parts = reply.payload.split(':');
+        if (parts.size() != 3 || parts[0] != QByteArrayLiteral("ok")
+            || parts[1].toULongLong() != quint64(contents.size()))
+            return false;
+        *childHandles = parts[2].toULongLong();
+        return true;
+    };
+
+    quint64 warmupHandles = 0;
+    QVERIFY2(runCycle(0, &warmupHandles), "The descriptor warm-up cycle failed.");
+    const auto parentBaseline = IpcTestSupport::openHandleCount();
+    quint64 firstChildHandles = warmupHandles;
+    for (int index = 1; index <= 100; ++index) {
+        quint64 childHandles = 0;
+        QVERIFY2(runCycle(index, &childHandles), "A descriptor cycle failed.");
+        if (index == 1) firstChildHandles = childHandles;
+        QVERIFY2(childHandles <= firstChildHandles + 2,
+            qPrintable(QStringLiteral("The helper leaked handles: %1 -> %2")
+                .arg(firstChildHandles).arg(childHandles)));
+    }
+    const auto parentAfter = IpcTestSupport::openHandleCount();
+    QVERIFY2(parentAfter <= parentBaseline + 4,
+        qPrintable(QStringLiteral("The Host leaked handles: %1 -> %2")
+            .arg(parentBaseline).arg(parentAfter)));
+
+    QVERIFY2(sendQuit(*channel, &error), qPrintable(error));
+    QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+    channel->close();
+    QVERIFY(IpcTestSupport::openHandleCount() <= parentBaseline + 4);
+}
+
+#ifdef Q_OS_WIN
+void IpcChannelTests::completedReadSurvivesTimeoutCancellation()
+{
+    QString error;
+    auto host = Ipc::IpcChannel::createHost(&error);
+    QVERIFY2(host, qPrintable(error));
+    auto peer = Ipc::IpcChannel::connectChild(host->childEndpoint(), &error);
+    QVERIFY2(peer, qPrintable(error));
+    QVERIFY2(host->waitForPeer(GetCurrentProcessId(), 10000, &error), qPrintable(error));
+
+    bool hookCalled = false;
+    bool sent = false;
+    DWORD completion = WAIT_FAILED;
+    QString sendError;
+    host->setReadTimeoutHookForTest([&](void* event) {
+        hookCalled = true;
+        sent = peer->send(QByteArrayLiteral("race-payload"), &sendError);
+        completion = WaitForSingleObject(static_cast<HANDLE>(event), 10000);
+    });
+    Ipc::IpcChannel::Message message;
+    const auto result = host->receive(&message, 50, &error);
+    host->setReadTimeoutHookForTest({});
+    QVERIFY(hookCalled);
+    QVERIFY2(sent, qPrintable(sendError));
+    QCOMPARE(completion, DWORD(WAIT_OBJECT_0));
+    QCOMPARE(result, Ipc::IpcChannel::ReceiveStatus::Message);
+    QCOMPARE(message.payload, QByteArrayLiteral("race-payload"));
+
+    // A genuinely cancelled read leaves no duplicate and keeps the channel usable.
+    QCOMPARE(host->receive(&message, 50, &error), Ipc::IpcChannel::ReceiveStatus::Timeout);
+    QVERIFY(!host->isClosed());
+    QVERIFY2(peer->send(QByteArrayLiteral("later"), &error), qPrintable(error));
+    QCOMPARE(host->receive(&message, 10000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+    QCOMPARE(message.payload, QByteArrayLiteral("later"));
+    QCOMPARE(host->receive(&message, 50, &error), Ipc::IpcChannel::ReceiveStatus::Timeout);
+}
+
+void IpcChannelTests::foreignClientIsRefused()
+{
+    QString error;
+    auto channel = Ipc::IpcChannel::createHost(&error);
+    QVERIFY2(channel, qPrintable(error));
+
+    // A same-user process that learns the pipe name can connect before the
+    // intended child. It must be refused without receiving any frame, and the
+    // real child must still be able to connect afterwards.
+    HANDLE squatter = CreateFileW(reinterpret_cast<LPCWSTR>(channel->childEndpoint().utf16()),
+        GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    QVERIFY2(squatter != INVALID_HANDLE_VALUE,
+        qPrintable(QStringLiteral("The squatter could not connect (%1).").arg(GetLastError())));
+
+    QProcess child;
+    auto cleanup = qScopeGuard([&] {
+        IpcTestSupport::killAndWait(child);
+        CloseHandle(squatter);
+    });
+    child.setProgram(QString::fromUtf8(IPC_CHANNEL_TEST_CHILD_PATH));
+    child.setArguments({QStringLiteral("--endpoint"), channel->childEndpoint()});
+    child.setProcessChannelMode(QProcess::SeparateChannels);
+    QObject::connect(&child, &QProcess::readyReadStandardError, &child, [&child] {
+        const auto bytes = child.readAllStandardError();
+        if (!bytes.isEmpty()) qWarning().noquote() << QString::fromLocal8Bit(bytes).trimmed();
+    });
+    QVERIFY2(IpcTestSupport::configureChildProcess(*channel, child, &error), qPrintable(error));
+    child.start();
+    QVERIFY2(child.waitForStarted(10000), qPrintable(child.errorString()));
+
+    QVERIFY2(channel->waitForPeer(child.processId(), 10000, &error), qPrintable(error));
+
+    // The refused client sees a disconnect, never protocol content.
+    char byte = 0;
+    DWORD received = 0;
+    QVERIFY(!ReadFile(squatter, &byte, 1, &received, nullptr));
+    const DWORD readCode = GetLastError();
+    QVERIFY2(readCode == ERROR_BROKEN_PIPE || readCode == ERROR_PIPE_NOT_CONNECTED,
+        qPrintable(QStringLiteral("The squatter read failed with %1.").arg(readCode)));
+
+    Ipc::IpcChannel::Message message;
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    QCOMPARE(message.payload, QByteArrayLiteral("ready"));
+    QVERIFY2(sendQuit(*channel, &error), qPrintable(error));
+    QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+}
+
+void IpcChannelTests::closingClientDoesNotBlockChild()
+{
+    QString error;
+    auto channel = Ipc::IpcChannel::createHost(&error);
+    QVERIFY2(channel, qPrintable(error));
+
+    // A same-user client that connects and closes before the Host accepts the
+    // peer leaves the pipe in the ERROR_NO_DATA state. That must not fail the
+    // wait for the real child.
+    HANDLE closing = CreateFileW(reinterpret_cast<LPCWSTR>(channel->childEndpoint().utf16()),
+        GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    QVERIFY2(closing != INVALID_HANDLE_VALUE,
+        qPrintable(QStringLiteral("The closing client could not connect (%1).").arg(GetLastError())));
+    CloseHandle(closing);
+
+    QProcess child;
+    auto cleanup = qScopeGuard([&] { IpcTestSupport::killAndWait(child); });
+    child.setProgram(QString::fromUtf8(IPC_CHANNEL_TEST_CHILD_PATH));
+    child.setArguments({QStringLiteral("--endpoint"), channel->childEndpoint(),
+        QStringLiteral("--connect-delay-ms"), QStringLiteral("200")});
+    child.setProcessChannelMode(QProcess::SeparateChannels);
+    QObject::connect(&child, &QProcess::readyReadStandardError, &child, [&child] {
+        const auto bytes = child.readAllStandardError();
+        if (!bytes.isEmpty()) qWarning().noquote() << QString::fromLocal8Bit(bytes).trimmed();
+    });
+    QVERIFY2(IpcTestSupport::configureChildProcess(*channel, child, &error), qPrintable(error));
+    child.start();
+    QVERIFY2(child.waitForStarted(10000), qPrintable(child.errorString()));
+
+    QVERIFY2(channel->waitForPeer(child.processId(), 10000, &error), qPrintable(error));
+
+    Ipc::IpcChannel::Message message;
+    QVERIFY2(receiveMessage(*channel, &message, 10000, &error), qPrintable(error));
+    QCOMPARE(message.payload, QByteArrayLiteral("ready"));
+    QVERIFY2(sendQuit(*channel, &error), qPrintable(error));
+    QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+}
+
+void IpcChannelTests::hostRejectsWorkerDescriptor()
+{
+    QString error;
+    auto channel = Ipc::IpcChannel::createHost(&error);
+    QVERIFY2(channel, qPrintable(error));
+
+    QProcess child;
+    auto cleanup = qScopeGuard([&] { IpcTestSupport::killAndWait(child); });
+    child.setProgram(QString::fromUtf8(IPC_CHANNEL_TEST_CHILD_PATH));
+    child.setArguments({QStringLiteral("--endpoint"), channel->childEndpoint(),
+        QStringLiteral("--raw-descriptor-frame")});
+    child.setProcessChannelMode(QProcess::SeparateChannels);
+    QObject::connect(&child, &QProcess::readyReadStandardError, &child, [&child] {
+        const auto bytes = child.readAllStandardError();
+        if (!bytes.isEmpty()) qWarning().noquote() << QString::fromLocal8Bit(bytes).trimmed();
+    });
+    child.start();
+    QVERIFY2(child.waitForStarted(10000), qPrintable(child.errorString()));
+    QVERIFY2(channel->waitForPeer(child.processId(), 10000, &error), qPrintable(error));
+
+    // A worker cannot hand the Host a raw handle value to adopt and close.
+    Ipc::IpcChannel::Message message;
+    error.clear();
+    QCOMPARE(channel->receive(&message, 10000, &error), Ipc::IpcChannel::ReceiveStatus::Error);
+    QVERIFY(!error.isEmpty());
+    QVERIFY(channel->isClosed());
+    QVERIFY(!message.descriptor.has_value());
+}
+#endif
+
+QTEST_GUILESS_MAIN(IpcChannelTests)
+#include "IpcChannelTests.moc"

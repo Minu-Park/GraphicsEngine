@@ -300,6 +300,49 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_compile_features(GraphicsEngineBackendZeroAllocTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineBackendZeroAllocTests
         COMMAND GraphicsEngineBackendZeroAllocTests)
+
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
+    qt_add_executable(IpcChannelTestChild
+        tests/ipc/IpcChannelTestChild.cpp
+        tests/ipc/IpcTestSupport.h
+    )
+    set_target_properties(IpcChannelTestChild PROPERTIES
+        AUTOMOC OFF
+        AUTORCC OFF
+        AUTOUIC OFF
+    )
+    target_include_directories(IpcChannelTestChild PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+    )
+    target_link_libraries(IpcChannelTestChild PRIVATE GraphicsEngine::LocalIpc)
+    target_compile_features(IpcChannelTestChild PRIVATE cxx_std_17)
+    graphicsengine_assert_qt_core_only(IpcChannelTestChild)
+
+    qt_add_executable(IpcChannelTests
+        tests/ipc/IpcChannelTests.cpp
+        tests/ipc/IpcTestSupport.h
+    )
+    add_dependencies(IpcChannelTests IpcChannelTestChild)
+    target_compile_definitions(IpcChannelTests PRIVATE
+        IPC_CHANNEL_TEST_CHILD_PATH="$<TARGET_FILE:IpcChannelTestChild>"
+    )
+    target_include_directories(IpcChannelTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+    )
+    target_link_libraries(IpcChannelTests PRIVATE GraphicsEngine::LocalIpc Qt6::Test)
+    target_compile_features(IpcChannelTests PRIVATE cxx_std_17)
+    set(_graphicsengine_ipc_qtest_report_dir "${CMAKE_BINARY_DIR}/Testing/QtTest")
+    file(MAKE_DIRECTORY "${_graphicsengine_ipc_qtest_report_dir}")
+    add_test(NAME IpcChannelTests
+        COMMAND IpcChannelTests
+            -v1 -o "${_graphicsengine_ipc_qtest_report_dir}/IpcChannelTests.txt,txt" -o -,txt)
+    set_tests_properties(IpcChannelTests
+        PROPERTIES
+            ENVIRONMENT_MODIFICATION
+                "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::LocalIpc>"
+    )
 endif()
 
 if(NOT GRAPHICSENGINE_BUILD_RENDERER)
