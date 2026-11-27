@@ -113,8 +113,9 @@ public:
     [[nodiscard]] static QStringList supportedExtensions();
     /** @brief Checks the explicit scene-import route without probing file contents. */
     [[nodiscard]] static bool supportsFile(const QString& filePath);
-    /** @brief Imports PNG/PGM/PNM as depth; TIFF retains its native image resources. */
+    /** @brief Imports PNG/PGM/PNM as depth into @p context; TIFF retains its native image resources. */
     [[nodiscard]] static GraphicsFrameFileLoadResult load(
         const QString& filePath,
+        GraphicsFrameContext& context,
         const DepthRasterImportOptions& depthOptions = {});
 };

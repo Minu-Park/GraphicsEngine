@@ -7,6 +7,7 @@
  * Owns the lightweight image decoder used by engine core and offline sources.
  */
 
+#include "engine/GraphicsFrameContext.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 
 #include <QImage>
@@ -17,8 +18,10 @@ class GraphicsInputFileLoader
 public:
     /** @brief Reports suffixes routed to original-image decoders by general file input. */
     [[nodiscard]] static bool isImageFile(const QString& filePath);
-    /** @brief Loads all image pages atomically, preserving scalar types and resource identity. */
-    [[nodiscard]] static GraphicsFrameFileLoadResult loadFrame(const QString& filePath);
+    /** @brief Loads all image pages atomically into @p context, preserving scalar types and resource identity. */
+    [[nodiscard]] static GraphicsFrameFileLoadResult loadFrame(
+        const QString& filePath,
+        GraphicsFrameContext& context);
     /** @brief Single-page 8/16-bit compatibility view; wide or multiple images are rejected. */
     [[nodiscard]] static QImage loadImage(const QString& filePath);
 };
