@@ -604,6 +604,7 @@ void MultiSourceImageBackend::clearData()
     m_updatedSourceIds.clear();
     while (m_sources.size() > 1)
     {
+        m_sources.back().backend->clearData();
         QWidget* page = m_sources.back().page;
         m_viewLayout->removeWidget(page);
         m_sources.removeLast();

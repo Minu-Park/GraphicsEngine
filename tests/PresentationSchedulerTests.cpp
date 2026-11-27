@@ -234,6 +234,7 @@ private slots:
     void rejectedVectorFramesDoNotRetainOwners();
     void countedAllocationRetainsOwnerUntilReleased();
     void inFlightVectorAnalysisNotDoubleCounted();
+    void unboundedObservationSlotsNeverCapOrMove();
 };
 
 void PresentationSchedulerTests::parityOrderedWorkerCapacityOne()
@@ -2673,6 +2674,53 @@ void PresentationSchedulerTests::inFlightVectorAnalysisNotDoubleCounted()
     QCOMPARE(scheduler.stats().retainedBytes, 4U * kMiB);
     scheduler.releaseCurrent();
     QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
+}
+
+void PresentationSchedulerTests::unboundedObservationSlotsNeverCapOrMove()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    std::set<std::string> initial;
+    for (int i = 0; i < 200; ++i)
+    {
+        initial.insert("src-" + std::to_string(i));
+    }
+    scheduler.setRegisteredSources(initial, cancelled);
+    auto* ptr0 = scheduler.sourcePaintCounter("src-0");
+    auto* ptr199 = scheduler.sourcePaintCounter("src-199");
+
+    std::set<std::string> expanded = std::move(initial);
+    for (int i = 200; i < 320; ++i)
+    {
+        expanded.insert("src-" + std::to_string(i));
+    }
+    scheduler.setRegisteredSources(expanded, cancelled);
+    auto* ptr319 = scheduler.sourcePaintCounter("src-319");
+
+    QCOMPARE(scheduler.sourcePaintCounter("src-0"), ptr0);
+    QCOMPARE(scheduler.sourcePaintCounter("src-199"), ptr199);
+    ptr0->fetch_add(2, std::memory_order_relaxed);
+    ptr319->fetch_add(5, std::memory_order_relaxed);
+
+    const auto stats = scheduler.stats();
+    QCOMPARE(stats.perSource.size(), std::size_t(320U));
+    const auto find = [&](const std::string& id)
+    {
+        for (const auto& item : stats.perSource)
+        {
+            if (item.sourceId == id) return item;
+        }
+        return GraphicsSourcePresentationStats{};
+    };
+    QCOMPARE(find("src-0").painted, std::uint64_t(2U));
+    QCOMPARE(find("src-319").painted, std::uint64_t(5U));
+
+    scheduler.resetStats();
+    QCOMPARE(ptr0->load(std::memory_order_relaxed), std::uint64_t(0U));
+    QCOMPARE(ptr319->load(std::memory_order_relaxed), std::uint64_t(0U));
+    QCOMPARE(scheduler.sourcePaintCounter("src-0"), ptr0);
+    QCOMPARE(scheduler.sourcePaintCounter("src-319"), ptr319);
 }
 
 }
