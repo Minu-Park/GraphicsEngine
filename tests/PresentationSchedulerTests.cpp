@@ -214,6 +214,8 @@ private slots:
     void perSourceMonotonicAfterLatestReplace();
     void capShrinkNoEviction();
     void waiterReevaluatesOnConfigEpoch();
+    void waiterWakesOnClear();
+    void guiDrainCompletesConfigSwitch();
     void waiterSwitchesToLatestOnPolicyChange();
     void explicitLatestUsesByteLedger();
     void waiterOversizeAfterByteCapShrink();
@@ -1951,6 +1953,47 @@ void PresentationSchedulerTests::capShrinkNoEviction()
         PresentationScheduler::Mode::ExplicitOrdered);
     QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::RejectedCapacity);
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(2U));
+}
+
+// Run 2 fences clear against queued and waiting work (#662).
+void PresentationSchedulerTests::waiterWakesOnClear()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    QVERIFY(useCapacityOne(scheduler));
+    QVERIFY(scheduler.submitWorker(frameFor(1U), PresentationScheduler::Mode::Configured).submission.admitted());
+    std::atomic<bool> admitted{false};
+    std::thread waiter([&] { admitted = scheduler.submitWorker(frameFor(2U), PresentationScheduler::Mode::Configured).submission.admitted(); });
+    QElapsedTimer deadline;
+    deadline.start();
+    while (scheduler.waitingTicketCount() != 1U && deadline.elapsed() < 5000) std::this_thread::yield();
+    const bool waiting = scheduler.waitingTicketCount() == 1U;
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.cancelAll("clear", cancelled);
+    if (!waiting) scheduler.shutdown(cancelled);
+    waiter.join();
+    QVERIFY(waiting);
+    QVERIFY(admitted.load());
+    QCOMPARE(cancelled.size(), std::size_t(1));
+    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1));
+    const auto item = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Fifo);
+    QVERIFY(item.has_value());
+    QCOMPARE(item->frame.payload.metadata().frameIndex, std::uint64_t(2));
+}
+
+// Run 2 makes the requested settings effective once old queued work drains (#662).
+void PresentationSchedulerTests::guiDrainCompletesConfigSwitch()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128)));
+    QVERIFY(scheduler.submitWorker(frameFor(1U), PresentationScheduler::Mode::Configured).submission.admitted());
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128)));
+    QVERIFY(scheduler.configState().pending);
+    auto result = scheduler.submitGui(frameFor(2U), PresentationScheduler::Mode::Configured);
+    QVERIFY(result.submission.admitted());
+    for (const auto& item : result.applyNow) scheduler.releaseInFlight(item);
+    QVERIFY(!scheduler.configState().pending);
 }
 
 void PresentationSchedulerTests::waiterReevaluatesOnConfigEpoch()
