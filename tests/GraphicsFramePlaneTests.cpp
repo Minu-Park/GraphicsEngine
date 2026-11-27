@@ -62,6 +62,10 @@ std::condition_variable freedGateCondition;
 bool freedGateClosed = false;
 bool freedGateEntered = false;
 std::uint64_t freedGatePeer = 0;
+std::atomic<std::uint64_t> monitoredReader{0};
+std::atomic<std::size_t> partialSent{0};
+std::atomic<std::size_t> partialTotal{0};
+std::atomic<unsigned> stablePartialObservations{0};
 }
 namespace GraphicsFramePlaneTestProbe {
 void waitPeerPumpGate() noexcept
@@ -79,6 +83,13 @@ void waitFreedObserverGate(std::uint64_t peerId) noexcept
     freedGateEntered = true;
     freedGateCondition.notify_all();
     freedGateCondition.wait(lock, [] { return !freedGateClosed; });
+}
+void observeHostWrite(std::uint64_t peerId, bool frame, bool prepared, std::size_t sent, std::size_t total) noexcept
+{
+    if (peerId != monitoredReader.load() || !frame || !prepared || total == 0U || sent >= total) return;
+    const auto previousTotal = partialTotal.exchange(total);
+    const auto previousSent = partialSent.exchange(sent);
+    if (previousTotal == total && previousSent == sent) ++stablePartialObservations;
 }
 void recordCreditRequest(std::uint64_t bytes, std::uint64_t alignment) noexcept
 {
@@ -438,6 +449,7 @@ private slots:
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
     void pendingCreditRequestsCoalesceByClass();
     void stalledFreedObserverDoesNotBlockOtherRetires();
+    void stalledReaderDoesNotBlockProducerOrOtherReader();
     void noAllocRetire();
     void noAllocRelease();
     void noAllocFinalRelease();
@@ -473,6 +485,65 @@ private slots:
 };
 
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+void GraphicsFramePlaneTests::stalledReaderDoesNotBlockProducerOrOtherReader()
+{
+    GraphicsEngine engine({16U * 1024U * 1024U});
+    auto producer = engine.registerProducer({"saturated-reader", 0U, 16U * 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto host = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(host.hasValue());
+    QString error;
+    auto rawInvitation = host.value()->createReaderInvitation(300U, &error);
+    QVERIFY2(rawInvitation != nullptr, qPrintable(error));
+    auto stalled = connectRaw(*host.value(), *rawInvitation, GraphicsPeerRole::Reader);
+    QVERIFY(stalled.ok);
+    ReaderObserver readerObserver;
+    auto liveInvitation = host.value()->createReaderInvitation(301U, &error);
+    QVERIFY2(liveInvitation != nullptr, qPrintable(error));
+    auto live = connectPeer(*host.value(), *liveInvitation, GraphicsPeerRole::Reader, readerObserver.options());
+    QVERIFY(live.acc && live.conn);
+    auto producerInvitation = host.value()->createProducerInvitation(100U, producer, {{256U, 64U, 12U}}, &error);
+    QVERIFY2(producerInvitation != nullptr, qPrintable(error));
+    auto prod = connectPeer(*host.value(), *producerInvitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    QVERIFY(waitUntil([&] { return prod.conn.session->availableCredits() == 12U; }));
+    GraphicsFrameBuilder builder(*prod.conn.session->context());
+    auto region = builder.reserve<std::uint8_t>(256U, 64U);
+    QVERIFY(region);
+    std::fill(region.value().begin(), region.value().end(), 0x31U);
+    GraphicsImage image;
+    image.pixels = builder.seal(std::move(region).value());
+    image.width = 256; image.height = 1; image.stride = 256;
+    image.bitsPerPixel = 8; image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    for (int i = 0; i < 2000; ++i) builder.addImage("large-" + std::to_string(i), image);
+    auto frameResult = std::move(builder).publish();
+    QVERIFY(frameResult);
+    GraphicsFrame largeFrame = std::move(frameResult).value();
+    monitoredReader = 300U; partialSent = 0U; partialTotal = 0U; stablePartialObservations = 0U;
+    const auto resetMonitor = qScopeGuard([] { monitoredReader = 0U; });
+    QCOMPARE(prod.conn.session->publish(largeFrame), GraphicsPublishResult::Sent);
+    largeFrame = {};
+    Ipc::IpcChannel::Message install;
+    QCOMPARE(stalled.peer.channel->receive(&install, 10000, &error), Ipc::IpcChannel::ReceiveStatus::Message);
+    InstallMessage installBody;
+    QVERIFY(decodeInstall(install.payload, &installBody));
+    QVERIFY(install.descriptor.has_value());
+    // Leave the raw reader unread. Each new fan-out wakes its host pump.
+    for (int i = 0; i < 8; ++i) {
+        QVERIFY(publishWhenCredited(*prod.conn.session, static_cast<std::uint8_t>(i)));
+        QVERIFY(waitUntil([&] { return readerObserver.frameCount() >= static_cast<std::size_t>(i + 2); }, 10000));
+    }
+    QVERIFY2(waitUntil([] { return stablePartialObservations.load() >= 2U; }, 10000),
+        "Reader A did not show a stable partial write while its socket was unread.");
+    QVERIFY(partialTotal.load() > 64U * 1024U);
+    QVERIFY(partialSent.load() < partialTotal.load());
+    QVERIFY(prod.acc.session->stats().frames >= 9U);
+    QVERIFY(waitUntil([&] { return live.acc.session->stats().releases >= 9U; }, 10000));
+    QVERIFY(!prod.acc.session->hasEnded());
+    QVERIFY(!live.acc.session->hasEnded());
+}
+
 void GraphicsFramePlaneTests::stalledFreedObserverDoesNotBlockOtherRetires()
 {
     GraphicsEngine engine({1024U});

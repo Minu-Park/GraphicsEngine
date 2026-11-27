@@ -545,6 +545,11 @@ struct GraphicsFramePlaneHostSession::Impl
             Ipc::IpcChannel::IpcFailure failure{};
             const auto events = channel->pumpDuplex(
                 startedLink != nullptr ? &activeTx : nullptr, &rx, {kReceiveSliceMs}, &failure);
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+            GraphicsFramePlaneTestProbe::observeHostWrite(peerId,
+                startedLink && startedLink->kind == OutboundKind::HostFrame,
+                activeTx.prepared, activeTx.bytesSent, activeTx.totalBytes);
+#endif
 
             if (events.testFlag(Ipc::IpcChannel::DuplexEvent::WriteComplete)) {
                 if (startedLink != nullptr) {
