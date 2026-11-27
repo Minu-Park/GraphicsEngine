@@ -195,7 +195,7 @@ int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
     QCommandLineParser p; p.addHelpOption();
-    p.addOption({"profile", "Profile A, B, D or F", "profile", "D"});
+    p.addOption({"profile", "Profile A, B, C, D or F", "profile", "D"});
     p.addOption({"duration", "Duration in seconds", "seconds", "20"});
     p.addOption({"warmup", "Warmup seconds", "seconds", "5"});
     p.addOption({"runs", "Runs", "count", "1"});
@@ -208,15 +208,15 @@ int main(int argc, char** argv)
     p.addOption({"width", "Override width", "pixels"});
     p.addOption({"height", "Override height", "pixels"});
     p.addOption({"fps", "Override FPS (zero is unpaced)", "fps"});
-    p.addOption({"credits", "Override credit count", "count", "12"});
+    p.addOption({"credits", "Override credit count", "count"});
     p.process(app);
     const auto profile = p.value("profile");
-    if (profile != "A" && profile != "B" && profile != "D" && profile != "F") return 2;
+    if (profile != "A" && profile != "B" && profile != "C" && profile != "D" && profile != "F") return 2;
     const double warmup = p.value("warmup").toDouble();
     const double seconds = p.value("duration").toDouble(); const int runs = p.value("runs").toInt();
     const int width = p.isSet("width") ? p.value("width").toInt() : (profile == "D" ? 1024 : 13376);
     const int height = p.isSet("height") ? p.value("height").toInt() : (profile == "D" ? 1024 : 9528);
-    const int credits = p.value("credits").toInt();
+    const int credits = p.isSet("credits") ? p.value("credits").toInt() : (profile == "C" ? 10 : 12);
     const int consumerCount = p.value("consumers").toInt();
     const int slowMs = p.value("slow-consumer-ms").toInt();
     if (seconds <= 0 || warmup < 0 || runs <= 0 || width <= 0 || height <= 0 || credits <= 0 || credits > 64 || consumerCount < 1 || consumerCount > 64 || slowMs < 0 || (p.isSet("fps") && p.value("fps").toDouble() < 0)) return 2;
@@ -224,7 +224,7 @@ int main(int argc, char** argv)
     for (int i=0; i<runs; ++i) {
         for (int mode = 0; mode < (profile == "D" && !p.isSet("fps") ? 2 : 1); ++mode) {
             QJsonObject result;
-            const double fps = p.isSet("fps") ? p.value("fps").toDouble() : ((profile == "A" || profile == "F") ? 19.2 : (mode == 1 ? 1000.0 : 0.0));
+            const double fps = p.isSet("fps") ? p.value("fps").toDouble() : ((profile == "A" || profile == "C" || profile == "F") ? 19.2 : (mode == 1 ? 1000.0 : 0.0));
             if (!run(width, height, fps, credits, seconds, warmup, p.isSet("verify"), !p.isSet("no-page-verify"), profile == "F" ? consumerCount : 0, slowMs, p.isSet("alloc-sites"), result)) return 1;
             result.insert("profile", profile); result.insert("run", i+1); results.append(result);
         }

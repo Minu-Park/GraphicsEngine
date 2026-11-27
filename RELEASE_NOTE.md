@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add the ten-credit profile C and optional diagnostic B host CPU input to the P0 benchmark comparison.
+
 - Add a P0 Windows benchmark comparison and a diagnostic page-verification switch.
 
 - Add a renderer-free frame-plane benchmark with process metrics, windowed credit counters, fan-out and a smoke test.

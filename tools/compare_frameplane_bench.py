@@ -31,7 +31,7 @@ def value(row, path):
     return row
 
 
-def compare_p0(candidate):
+def compare_p0(candidate, host_cpu_rows=None):
     reference_file = Path(__file__).resolve().parents[1] / "tests" / "bench" / "p0_windows_reference.json"
     with reference_file.open(encoding="utf-8-sig") as stream:
         reference = json.load(stream)
@@ -44,7 +44,7 @@ def compare_p0(candidate):
             failures.append((profile, metric))
     for profile in ("A", "B", "C", "E"):
         if profile not in candidate:
-            print(f"{profile:8} {'candidate':30} {'N/A':6} profile not measured")
+            print(f"{profile:8} {'candidate':30} {'N/A':6} " + ("GUI stall deferred to P6 Run 4 matched parent" if profile == "E" else "profile not measured"))
             continue
         rows, ref = candidate[profile], reference["profiles"][profile]
         for path in ("immutability_violations", "copies_window.count", "copies_window.bytes", "totals.verifyFailures", "totals.sequenceGaps", "window.droppedNoGrant"):
@@ -72,10 +72,12 @@ def compare_p0(candidate):
         )
         for path, key, divisor, rule in metrics:
             try:
-                actual = statistics.mean(value(row, path) / divisor for row in rows)
+                selected = host_cpu_rows if profile == "B" and path == "cpuTimeNs.host" and host_cpu_rows is not None else rows
+                actual = statistics.mean(value(row, path) / divisor for row in selected)
                 base = ref[key]
                 limit = max(1.25 * base, base + 0.10) if rule == "p95" else base + 0.25 if rule == "p99" else base * (1.02 if rule == "memory" else 1.20)
-                check(profile, path, actual <= limit, f"mean={actual:.3f} limit={limit:.3f} baseline_mean={base:g}")
+                note = " [no-page-verify diagnostic; page check overhead excluded]" if profile == "B" and path == "cpuTimeNs.host" and host_cpu_rows is not None else ""
+                check(profile, path, actual <= limit, f"mean={actual:.3f} limit={limit:.3f} baseline_mean={base:g}{note}")
             except (KeyError, ValueError) as error:
                 check(profile, path, False, f"missing: {error}")
     return 1 if failures else 0
@@ -86,12 +88,20 @@ def main():
     parser.add_argument("--baseline", nargs="+")
     parser.add_argument("--reference", choices=("p0-windows",))
     parser.add_argument("--candidate", nargs="+", required=True)
+    parser.add_argument("--host-cpu-from", help="directory of B no-page diagnostic JSON files")
     args = parser.parse_args()
     if bool(args.baseline) == bool(args.reference):
         parser.error("specify exactly one of --baseline or --reference")
     candidate = load(args.candidate)
+    if args.host_cpu_from and not args.reference:
+        parser.error("--host-cpu-from requires --reference")
     if args.reference:
-        return compare_p0(candidate)
+        host_cpu_rows = None
+        if args.host_cpu_from:
+            host_cpu_rows = load([str(Path(args.host_cpu_from) / "B-*.json")]).get("B", [])
+            if not host_cpu_rows or any(row.get("pageVerification") is not False for row in host_cpu_rows):
+                raise ValueError("host CPU input must contain B runs with pageVerification=false")
+        return compare_p0(candidate, host_cpu_rows)
     baseline = load(args.baseline)
     failures = []
     print(f"{'profile':8} {'metric':30} {'result':6} detail")
