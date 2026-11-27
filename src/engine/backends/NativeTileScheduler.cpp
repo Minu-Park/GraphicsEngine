@@ -70,34 +70,47 @@ bool NativeTileScheduler::covers(const Job& job, const Job& candidate, const QRe
                      candidate.request.sourceRect, candidate.request.presentationSize);
 }
 
-void NativeTileScheduler::request(Request request, const QRect& visibleRect, const bool forceRender)
+bool NativeTileScheduler::request(Request request, const QRect& visibleRect, const bool forceRender)
 {
     Job job{std::move(request), m_generation};
     if (!forceRender && m_displayed.has_value() && covers(*m_displayed, job, visibleRect))
     {
-        return;
+        return false;
     }
     if (!forceRender && m_pending.has_value() && covers(*m_pending, job, visibleRect))
     {
-        return;
+        return false;
     }
     if (m_active)
     {
+        if (m_pending.has_value() && m_dropRevision)
+        {
+            m_dropRevision(m_pending->request.conversionRevision);
+        }
         m_pending = std::move(job);
-        return;
+        return true;
     }
     start(std::move(job));
+    return true;
 }
 
 void NativeTileScheduler::invalidate()
 {
     if (m_activeCancellation) m_activeCancellation->store(true, std::memory_order_relaxed);
     ++m_generation;
+    if (m_pending.has_value() && m_dropRevision)
+    {
+        m_dropRevision(m_pending->request.conversionRevision);
+    }
     m_pending.reset();
 }
 
 void NativeTileScheduler::dropPending()
 {
+    if (m_pending.has_value() && m_dropRevision)
+    {
+        m_dropRevision(m_pending->request.conversionRevision);
+    }
     m_pending.reset();
 }
 
@@ -220,12 +233,22 @@ void NativeTileScheduler::handleFinished()
     // this tile too small to show. Export must keep the same observed range.
     if (result.convertedRange && current && !result.image.isNull() && m_rangeMapped)
         m_rangeMapped(result.rangeOptions);
-    if (current
-        && !result.image.isNull()
-        && m_accept(result.image, result.job.request.sourceRect, std::move(result.pixelValues)))
+    bool accepted = false;
+    if (current && !result.image.isNull())
+    {
+        m_acceptingRevision = result.job.request.conversionRevision;
+        accepted = m_accept(
+            result.image, result.job.request.sourceRect, std::move(result.pixelValues));
+        m_acceptingRevision = 0;
+    }
+    if (accepted)
     {
         m_displayed = std::move(result.job);
         m_shown();
+    }
+    else if (m_dropRevision)
+    {
+        m_dropRevision(result.job.request.conversionRevision);
     }
 
     // Requests made by accept/shown callbacks belong in the pending slot;

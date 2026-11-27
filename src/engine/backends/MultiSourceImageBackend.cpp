@@ -138,6 +138,32 @@ void MultiSourceImageBackend::setPaintCounters(std::shared_ptr<graphics::Present
         if (entry.backend != nullptr) entry.backend->setPaintCounters(m_paintCounters);
 }
 
+void MultiSourceImageBackend::setSourceSlotIndex(
+    const QString& sourceId, const std::size_t slotIndex)
+{
+    const QString id = normalizedSourceId(sourceId);
+    m_sourceSlotIndices.insert(id, slotIndex);
+    if (SourceEntry* entry = source(id))
+    {
+        entry->sourceSlotIndex = slotIndex;
+        if (entry->backend != nullptr)
+        {
+            entry->backend->setSourceSlotIndex(slotIndex);
+        }
+    }
+}
+
+void MultiSourceImageBackend::reserveContributionSlots(const std::size_t slotCount)
+{
+    for (SourceEntry& entry : m_sources)
+    {
+        if (entry.backend != nullptr)
+        {
+            entry.backend->reserveContributionSlots(slotCount);
+        }
+    }
+}
+
 void MultiSourceImageBackend::whenPresented(std::function<void()> completion)
 {
     if (!completion)
@@ -567,6 +593,9 @@ void MultiSourceImageBackend::clearData()
     m_sources.front().latestRangeFrame.reset();
     m_sources.front().latestSourcePixelText.clear();
     m_sources.front().presentationDirty = false;
+    m_sources.front().sourceSlotIndex = m_sourceSlotIndices.value(
+        kDefaultSourceId, graphics::PresentationPaintCounters::kInvalidSlotIndex);
+    m_sources.front().backend->setSourceSlotIndex(m_sources.front().sourceSlotIndex);
     m_sources.front().backend->clearData();
     m_activeSourceId = kDefaultSourceId;
     rebuildLayout();
@@ -767,7 +796,14 @@ MultiSourceImageBackend::SourceEntry& MultiSourceImageBackend::ensureSource(cons
     entry.titleLabel = new QLabel(entry.title, entry.page);
     entry.titleLabel->setObjectName(QStringLiteral("GraphicsSourceTitle"));
     entry.backend = new ImageViewBackend(entry.page);
+    entry.sourceSlotIndex = m_sourceSlotIndices.value(
+        id, graphics::PresentationPaintCounters::kInvalidSlotIndex);
     entry.backend->setPaintCounters(m_paintCounters);
+    if (m_paintCounters != nullptr)
+    {
+        entry.backend->reserveContributionSlots(m_paintCounters->slotCount());
+    }
+    entry.backend->setSourceSlotIndex(entry.sourceSlotIndex);
     entry.backend->setDisplayOptions(m_displayOptions);
     entry.backend->setRangeDisplayOptions(m_rangeDisplayOptions);
     entry.backend->setAnalysisAvailabilityCallback(m_analysisAvailabilityCallback);
@@ -858,6 +894,7 @@ bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
 void MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool force)
 {
     if (!m_presentationEnabled && !force) return;
+    entry.backend->setSourceSlotIndex(entry.sourceSlotIndex);
     if (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
     {
         entry.backend->setImage(*entry.latestNativeImage, entry.latestSourcePixelText);

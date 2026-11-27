@@ -64,13 +64,23 @@ public:
      * @param logicalImageSize Source size in image pixels when @p image is a
      *        downsampled presentation; an invalid size uses the image size.
      */
-    void setImage(const QImage& image, QSize logicalImageSize = QSize());
+    void setImage(const QImage& image,
+                  QSize logicalImageSize = QSize(),
+                  std::uint64_t conversionRevision = 0);
     /** Completes after the current image viewport has painted once. */
     void whenPresented(std::function<void()> completion);
     /** Observation only: counts view paints; see PresentationPaintCounters. */
     void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters);
+    /** Cold path: ensures contribution buffers fit at least @p slotCount source slots. */
+    void reserveContributionSlots(std::size_t slotCount);
+    [[nodiscard]] std::uint64_t allocateConversionRevision() noexcept;
+    void submitConversion(std::uint64_t revision, std::size_t slotIndex);
+    void submitConversion(std::uint64_t revision, const std::size_t* slotIndices, std::size_t count);
+    void discardConversion(std::uint64_t revision) noexcept;
     void beginTiledContent(QSize logicalImageSize);
-    [[nodiscard]] bool setTileImage(const QImage& image, const QRect& logicalTileRect);
+    [[nodiscard]] bool setTileImage(const QImage& image,
+                                    const QRect& logicalTileRect,
+                                    std::uint64_t conversionRevision = 0);
     void setHoverSourceImage(const QImage& image);
     void setHoverTextProvider(std::function<QString(const QPoint&)> provider);
     /** Supplies compact raw pixel labels; empty labels suppress unsupported source formats. */

@@ -87,12 +87,12 @@ public:
      * @details Invalid input emits a warning and preserves the current scene.
      * @details The first content fits the camera; later frames keep it.
      */
-    void setRangeFrame(const RangeFrame& frame);
+    void setRangeFrame(const RangeFrame& frame, std::uint64_t conversionRevision = 0);
     /** Applies immutable CPU-prepared geometry; GUI thread only. */
-    void setPreparedRange(RangeSurfaceGeometry&& geometry);
+    void setPreparedRange(RangeSurfaceGeometry&& geometry, std::uint64_t conversionRevision = 0);
     /** @brief Displays raw scalar-image values on a pixel-coordinate surface. */
-    void setScalarImage(const GraphicsImage& image);
-    void setRangeFrame(RangeFrame&& frame);
+    void setScalarImage(const GraphicsImage& image, std::uint64_t conversionRevision = 0);
+    void setRangeFrame(RangeFrame&& frame, std::uint64_t conversionRevision = 0);
 
     /**
      * @brief Shows a point cloud.
@@ -102,8 +102,8 @@ public:
      * @details Invalid input emits a warning and preserves the current scene.
      * @details The first content fits the camera; later frames keep it.
      */
-    void setPointCloud(const PointCloudData& cloud);
-    void setPointCloud(PointCloudData&& cloud);
+    void setPointCloud(const PointCloudData& cloud, std::uint64_t conversionRevision = 0);
+    void setPointCloud(PointCloudData&& cloud, std::uint64_t conversionRevision = 0);
 
     /**
      * @brief Displays a point cloud derived from an organized RangeFrame.
@@ -118,10 +118,11 @@ public:
      */
     void setPointCloud(PointCloudData&& cloud,
                        std::shared_ptr<const RangeFrame> source,
-                       std::vector<std::size_t> rowPointStarts);
+                       std::vector<std::size_t> rowPointStarts,
+                       std::uint64_t conversionRevision = 0);
     /** Shows a mesh; invalid input emits a warning and preserves the current scene. */
-    void setSurfaceMesh(const SurfaceMeshData& mesh);
-    void setSurfaceMesh(SurfaceMeshData&& mesh);
+    void setSurfaceMesh(const SurfaceMeshData& mesh, std::uint64_t conversionRevision = 0);
+    void setSurfaceMesh(SurfaceMeshData&& mesh, std::uint64_t conversionRevision = 0);
     /** @brief Applies surface appearance; invalid contract values preserve current options. */
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
@@ -168,7 +169,28 @@ public:
     /** Completes after the next VTK render has returned. */
     void whenRendered(std::function<void()> completion);
     /** Observation only: counts completed renders; see PresentationPaintCounters. */
-    void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters) { m_paintCounters = std::move(counters); }
+    void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
+    {
+        if (counters != nullptr) m_contributionTracker.reserveSlots(counters->slotCount());
+        m_paintCounters = std::move(counters);
+    }
+    void reserveContributionSlots(std::size_t slotCount) { m_contributionTracker.reserveSlots(slotCount); }
+    [[nodiscard]] std::uint64_t allocateConversionRevision() noexcept
+    {
+        return m_contributionTracker.allocateRevision();
+    }
+    void submitConversion(std::uint64_t revision, std::size_t slotIndex)
+    {
+        m_contributionTracker.submitConversion(revision, slotIndex);
+    }
+    void submitConversion(std::uint64_t revision, const std::size_t* slotIndices, std::size_t count)
+    {
+        m_contributionTracker.submitConversion(revision, slotIndices, count);
+    }
+    void discardConversion(std::uint64_t revision) noexcept
+    {
+        m_contributionTracker.discardSubmitted(revision);
+    }
 
 signals:
     /**
@@ -225,7 +247,7 @@ private:
     /**
      * @brief Applies a validated point cloud, then updates the actor, camera, and render request.
      */
-    void applyPointCloudData(PointCloudData&& cloud);
+    void applyPointCloudData(PointCloudData&& cloud, std::uint64_t conversionRevision = 0);
 
     /**
      * @brief Selects the actor and pick list for the data kind now present.
@@ -271,13 +293,14 @@ private:
     void completeRenderWaiters();
     std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
     graphics::PaintRevision m_paintRevision;
+    graphics::SourceContributionTracker m_contributionTracker;
     void beginInteractiveResize();
     [[nodiscard]] bool hasRenderableContent() const noexcept;
     /**
      * @brief Completes a geometry update: fits the camera for first content,
      *        otherwise keeps the camera and refits the clipping range.
      */
-    void finishGeometryUpdate(bool firstContent);
+    void finishGeometryUpdate(bool firstContent, std::uint64_t conversionRevision = 0);
     void establishInitialCamera();
     void applyInitialViewHint();
     void captureInitialCamera();

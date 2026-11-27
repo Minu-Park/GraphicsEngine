@@ -56,6 +56,8 @@ public:
     /** Completes after the active image content has been converted and painted. */
     void whenPresented(std::function<void()> completion);
     void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters);
+    void setSourceSlotIndex(std::size_t slotIndex) noexcept { m_sourceSlotIndex = slotIndex; }
+    void reserveContributionSlots(std::size_t slotCount);
     /** GUI-thread query used to finish the selected display revision before replacing it. */
     [[nodiscard]] bool conversionBusy() const;
     /** Finish the running job, then select the waiting source before more viewport work. */
@@ -200,6 +202,7 @@ private:
     /** Updates the native-tile display state and emits its change signal once. */
     void setNativeTileDisplayed(bool displayed);
     void refreshImageView();
+    void installDisplayedWidgetImage(const QImage& displayImage, QSize logicalSize);
 
 private:
     ImageViewWidget* m_widget = nullptr;
@@ -223,6 +226,7 @@ private:
     };
     std::shared_ptr<DiagnosticState> m_diagnostics = std::make_shared<DiagnosticState>();
     NativeTileScheduler m_tileScheduler;
+    std::size_t m_sourceSlotIndex = graphics::PresentationPaintCounters::kInvalidSlotIndex;
     std::deque<std::function<void()>> m_presentationCompletions;
     std::uint64_t m_nativeSourceSerial = 0;
     bool m_sourceReplacementPending = false;

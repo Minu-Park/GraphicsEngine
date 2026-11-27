@@ -45,7 +45,12 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
           this,
           [this](const QImage& image, const QRect& sourceRect, NativeTileScheduler::PixelValues pixelValues)
           {
-              if (!m_nativeTilesActive || !m_widget->setTileImage(image, sourceRect)) return false;
+              if (!m_nativeTilesActive
+                  || !m_widget->setTileImage(
+                      image, sourceRect, m_tileScheduler.acceptingConversionRevision()))
+              {
+                  return false;
+              }
               m_widget->setPixelValueProvider(std::move(pixelValues));
               if (m_rangeHoverFrame) {
                   m_viewTransform.setSourceImage(image);
@@ -66,6 +71,10 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_widget);
+    m_tileScheduler.setDropRevisionCallback([this](const std::uint64_t revision)
+    {
+        m_widget->discardConversion(revision);
+    });
 
     m_fitRefreshTimer = new QTimer(this);
     m_fitRefreshTimer->setSingleShot(true);
@@ -238,6 +247,11 @@ void ImageViewBackend::prioritizePendingSource()
 void ImageViewBackend::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
 {
     m_widget->setPaintCounters(std::move(counters));
+}
+
+void ImageViewBackend::reserveContributionSlots(const std::size_t slotCount)
+{
+    m_widget->reserveContributionSlots(slotCount);
 }
 
 void ImageViewBackend::whenPresented(std::function<void()> completion)
@@ -423,7 +437,19 @@ void ImageViewBackend::requestNativeTile(
     {
         return;
     }
-    m_tileScheduler.request(std::move(request), sourceRect, forceRender);
+    const std::uint64_t revision =
+        m_sourceSlotIndex != graphics::PresentationPaintCounters::kInvalidSlotIndex
+        ? m_widget->allocateConversionRevision()
+        : 0U;
+    request.conversionRevision = revision;
+    if (revision != 0U)
+    {
+        m_widget->submitConversion(revision, m_sourceSlotIndex);
+    }
+    if (!m_tileScheduler.request(std::move(request), sourceRect, forceRender) && revision != 0U)
+    {
+        m_widget->discardConversion(revision);
+    }
 }
 
 void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
@@ -527,7 +553,7 @@ void ImageViewBackend::setColorView(const ImageColorView view)
     if (m_rangeHoverFrame != nullptr)
     {
         m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
-        m_widget->setImage(m_viewTransform.displayImage());
+        installDisplayedWidgetImage(m_viewTransform.displayImage(), QSize());
         return;
     }
 
@@ -997,8 +1023,24 @@ void ImageViewBackend::refreshImageView()
             return m_nativeSourceImage ? ImageHoverSampler::nativePixelValueText(*m_nativeSourceImage, pixel) : QString();
         });
     m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
-    m_widget->setImage(m_viewTransform.displayImage(), m_displayLogicalSize);
+    installDisplayedWidgetImage(m_viewTransform.displayImage(), m_displayLogicalSize);
     if (m_nativeSourceImage && graphicsImageHasWideScalar(m_nativeSourceImage->pixelFormat)) installNativeHoverProvider();
+}
+
+void ImageViewBackend::installDisplayedWidgetImage(const QImage& displayImage, const QSize logicalSize)
+{
+    if (displayImage.isNull())
+    {
+        m_widget->setImage(displayImage, logicalSize);
+        return;
+    }
+    std::uint64_t revision = 0U;
+    if (m_sourceSlotIndex != graphics::PresentationPaintCounters::kInvalidSlotIndex)
+    {
+        revision = m_widget->allocateConversionRevision();
+        m_widget->submitConversion(revision, m_sourceSlotIndex);
+    }
+    m_widget->setImage(displayImage, logicalSize, revision);
 }
 
 void ImageViewBackend::completePresentationWaiters()

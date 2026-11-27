@@ -18,6 +18,7 @@
 #include "engine/GraphicsPresentation.h"
 #include "engine/GraphicsPresentationConfig.h"
 #include "engine/presentation/PresentationByteLedger.h"
+#include "graphics/PresentationPaintCounters.h"
 
 #include <atomic>
 #include <chrono>
@@ -136,7 +137,9 @@ public:
         const char* reason = nullptr;
     };
 
-    explicit PresentationScheduler(WakeFn wake);
+    explicit PresentationScheduler(
+        WakeFn wake,
+        std::shared_ptr<graphics::PresentationPaintCounters> paintCounters = nullptr);
     ~PresentationScheduler();
 
     PresentationScheduler(const PresentationScheduler&) = delete;
@@ -176,6 +179,12 @@ public:
     void resetStats();
     /** Stable until scheduler destruction; acquire on source registration or first use. */
     std::atomic<std::uint64_t>* sourcePaintCounter(const std::string& sourceId);
+    /** Cold path: registers or resolves a source's observation slot index. */
+    std::size_t ensureSourceSlot(const std::string& sourceId);
+    [[nodiscard]] const std::shared_ptr<graphics::PresentationPaintCounters>& paintCounters() const noexcept
+    {
+        return m_paintCounters;
+    }
     bool isPaused() const;
     bool isShuttingDown() const;
     /** True when no frame is pending and shutdown has not started. */
@@ -318,15 +327,7 @@ private:
     std::uint64_t m_lastFrameBytes = 0;
     PresentationByteLedger m_ledger;
     std::vector<GraphicsSourcePresentationStats> m_perSource;
-    struct PaintSlot
-    {
-        explicit PaintSlot(std::string id) : sourceId(std::move(id)) {}
-        std::string sourceId;
-        std::atomic<std::uint64_t> painted{0};
-    };
-    // deque growth does not move existing slots; retired slots remain valid until destruction.
-    std::deque<PaintSlot> m_paintSlots;
-    PaintSlot& paintSlotLocked(const std::string& sourceId);
+    std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
     std::uint64_t m_admissionSequence = 0;
     bool m_fifoWakePosted = false;
     bool m_latestWakePosted = false;

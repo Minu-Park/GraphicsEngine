@@ -101,6 +101,8 @@ struct GraphicsSourcePresentationStats
     std::uint64_t presented = 0;
     /** New content painted for this source; a revision replaced before paint is not counted. */
     std::uint64_t painted = 0;
+    /** New content rendered on the 3D VTK surface for this source; replaced revisions are not counted. */
+    std::uint64_t rendered = 0;
 };
 
 /**
@@ -162,6 +164,8 @@ struct GraphicsPresentationStats
      * of a view's unchanged revision are excluded. Not part of the admission conservation identity.
      */
     std::uint64_t painted = 0;
+    /** Observation only. Completed VTK renders that drew newly installed content. */
+    std::uint64_t rendered = 0;
     /** Observation only. Every image-view paint and completed VTK render, including repaints. */
     std::uint64_t paintCalls = 0;
 };

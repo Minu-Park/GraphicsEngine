@@ -49,26 +49,32 @@ public:
 
     explicit VtkViewBackend(QWidget* parent = nullptr);
 
-    void setRangeFrame(const RangeFrame& frame);
+    void setRangeFrame(const RangeFrame& frame, std::uint64_t conversionRevision = 0);
     /** Binds prepared organized Surface arrays on the GUI thread. */
-    void setPreparedRange(RangeSurfaceGeometry&& geometry);
+    void setPreparedRange(RangeSurfaceGeometry&& geometry, std::uint64_t conversionRevision = 0);
     /** @brief Displays an image surface with pixel X/Y and unmodified scalar Z. */
-    void setScalarImage(const GraphicsImage& image);
-    void setRangeFrame(RangeFrame&& frame);
-    void setPointCloud(const PointCloudData& cloud);
-    void setPointCloud(PointCloudData&& cloud);
+    void setScalarImage(const GraphicsImage& image, std::uint64_t conversionRevision = 0);
+    void setRangeFrame(RangeFrame&& frame, std::uint64_t conversionRevision = 0);
+    void setPointCloud(const PointCloudData& cloud, std::uint64_t conversionRevision = 0);
+    void setPointCloud(PointCloudData&& cloud, std::uint64_t conversionRevision = 0);
     /**
      * @brief Displays a point cloud derived from @p source so picks follow grid samples.
      * @param rowPointStarts Row table from `RangeFrameGeometryBuilder::buildPointCloud()`.
      */
     void setPointCloud(PointCloudData&& cloud,
                        std::shared_ptr<const RangeFrame> source,
-                       std::vector<std::size_t> rowPointStarts);
-    void setSurfaceMesh(const SurfaceMeshData& mesh);
-    void setSurfaceMesh(SurfaceMeshData&& mesh);
+                       std::vector<std::size_t> rowPointStarts,
+                       std::uint64_t conversionRevision = 0);
+    void setSurfaceMesh(const SurfaceMeshData& mesh, std::uint64_t conversionRevision = 0);
+    void setSurfaceMesh(SurfaceMeshData&& mesh, std::uint64_t conversionRevision = 0);
     /** Completes after the next VTK render has returned. */
     void whenPresented(std::function<void()> completion);
     void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters);
+    void reserveContributionSlots(std::size_t slotCount);
+    [[nodiscard]] std::uint64_t allocateConversionRevision() noexcept;
+    void submitConversion(std::uint64_t revision, std::size_t slotIndex);
+    void submitConversion(std::uint64_t revision, const std::size_t* slotIndices, std::size_t count);
+    void discardConversion(std::uint64_t revision) noexcept;
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
     void setPointCloudRenderOptions(const PointCloudRenderOptions& options);

@@ -41,8 +41,11 @@ void PresentationScheduler::Lock::waitFor(const std::chrono::milliseconds timeou
 #endif
 }
 
-PresentationScheduler::PresentationScheduler(WakeFn wake)
+PresentationScheduler::PresentationScheduler(
+    WakeFn wake, std::shared_ptr<graphics::PresentationPaintCounters> paintCounters)
     : m_wake(std::move(wake))
+    , m_paintCounters(paintCounters ? std::move(paintCounters)
+                                    : std::make_shared<graphics::PresentationPaintCounters>())
 {
 }
 
@@ -304,24 +307,20 @@ PresentationScheduler::Item PresentationScheduler::retireLatestSlotLocked(
     return std::move(old);
 }
 
-PresentationScheduler::PaintSlot& PresentationScheduler::paintSlotLocked(const std::string& sourceId)
+std::size_t PresentationScheduler::ensureSourceSlot(const std::string& sourceId)
 {
-    for (auto& slot : m_paintSlots)
-        if (slot.sourceId == sourceId) return slot;
-    m_paintSlots.emplace_back(sourceId);
-    return m_paintSlots.back();
+    return m_paintCounters->ensureSlot(sourceId);
 }
 
 std::atomic<std::uint64_t>* PresentationScheduler::sourcePaintCounter(const std::string& sourceId)
 {
-    Lock lock(*this);
-    return &paintSlotLocked(sourceId).painted;
+    return m_paintCounters->sourcePaintCounter(sourceId);
 }
 
 GraphicsSourcePresentationStats& PresentationScheduler::sourceStatsLocked(
     const std::string& sourceId)
 {
-    (void)paintSlotLocked(sourceId);
+    (void)m_paintCounters->ensureSlot(sourceId);
     for (GraphicsSourcePresentationStats& stats : m_perSource)
     {
         if (stats.sourceId == sourceId)
@@ -1084,7 +1083,7 @@ void PresentationScheduler::setRegisteredSources(
     {
         Lock lock(*this);
         cancelLocked(cancelled);
-        for (const auto& id : ids) (void)paintSlotLocked(id);
+        for (const auto& id : ids) (void)m_paintCounters->ensureSlot(id);
         m_registeredSources = std::move(ids);
         updateConfigStateLocked();
     }
@@ -1262,7 +1261,9 @@ GraphicsPresentationStats PresentationScheduler::stats() const
     result.peakRetainedBytes = m_ledger.peakRetainedBytes();
     result.oldestPendingAgeNs = oldestPendingAgeLocked();
     result.perSource = m_perSource;
-    for (const auto& slot : m_paintSlots)
+    std::vector<graphics::PresentationPaintCounters::SourceSnapshot> slotSnapshots;
+    m_paintCounters->snapshotSources(slotSnapshots);
+    for (const auto& slot : slotSnapshots)
     {
         auto it = std::find_if(result.perSource.begin(), result.perSource.end(),
             [&](const auto& source) { return source.sourceId == slot.sourceId; });
@@ -1271,7 +1272,8 @@ GraphicsPresentationStats PresentationScheduler::stats() const
             result.perSource.push_back({slot.sourceId});
             it = std::prev(result.perSource.end());
         }
-        it->painted = slot.painted.load(std::memory_order_relaxed);
+        it->painted = slot.painted;
+        it->rendered = slot.rendered;
     }
     return result;
 }
@@ -1310,7 +1312,7 @@ void PresentationScheduler::resetStats()
     Lock lock(*this);
     m_stats = {};
     m_perSource.clear();
-    for (auto& slot : m_paintSlots) slot.painted.store(0, std::memory_order_relaxed);
+    m_paintCounters->resetCounts();
     m_ledger.resetPeaks();
     updateQueueStatsLocked();
 }
