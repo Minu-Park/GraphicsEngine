@@ -75,6 +75,7 @@ class IpcChannelTests final : public QObject
 private slots:
     void messageFramerAcceptsPartialAndRejectsOversized();
     void messageFramerAcceptsAdjacentFrames();
+    void messageFramerTransfersBufferedBytes();
     void descriptorRoundTrip();
     void sharedRegionDescriptorRoundTrip();
     void sharedRegionReleasesDescriptors();
@@ -175,6 +176,23 @@ void IpcChannelTests::messageFramerAcceptsAdjacentFrames()
     const auto decodedSecond = framer.take(&error);
     QVERIFY2(decodedSecond.has_value(), qPrintable(error));
     QCOMPARE(*decodedSecond, second);
+}
+
+void IpcChannelTests::messageFramerTransfersBufferedBytes()
+{
+    Ipc::MessageFramer framer(1024);
+    QString error;
+    const auto first = Ipc::encodeMessageFrame(QByteArrayLiteral("first"));
+    const auto next = Ipc::encodeMessageFrame(QByteArrayLiteral("next"));
+    QVERIFY(framer.append(first + next.left(9), &error));
+    const auto decoded = framer.take(&error);
+    QVERIFY(decoded.has_value());
+    QCOMPARE(*decoded, QByteArrayLiteral("first"));
+    char bytes[32]{};
+    QCOMPARE(framer.takeBuffered(bytes, 8), std::size_t(0));
+    QCOMPARE(framer.takeBuffered(bytes, sizeof(bytes)), std::size_t(9));
+    QCOMPARE(QByteArray(bytes, 9), next.left(9));
+    QCOMPARE(framer.takeBuffered(bytes, sizeof(bytes)), std::size_t(0));
 }
 
 void IpcChannelTests::descriptorRoundTrip()

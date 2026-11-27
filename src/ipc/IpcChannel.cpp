@@ -1003,6 +1003,7 @@ bool IpcChannel::beginDuplex(QString* error)
         if (error) *error = QStringLiteral("Cannot allocate IPC duplex receive storage.");
         return false;
     }
+    _impl->duplexReceiveSize = _impl->framer.takeBuffered(storage.get(), Impl::duplexReceiveCapacity);
     _impl->duplexReceiveStorage = std::move(storage);
     _impl->duplex = true;
     if (error) error->clear();

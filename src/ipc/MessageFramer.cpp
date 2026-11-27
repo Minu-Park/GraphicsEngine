@@ -44,6 +44,15 @@ std::optional<QByteArray> MessageFramer::take(QString* error)
     return payload;
 }
 
+std::size_t MessageFramer::takeBuffered(char* dst, std::size_t capacity) noexcept
+{
+    const auto size = std::size_t(_buffer.size());
+    if (size > capacity || (size && !dst)) return 0;
+    if (size) std::memcpy(dst, _buffer.constData(), size);
+    _buffer.clear();
+    return size;
+}
+
 void MessageFramer::clear()
 {
     _buffer.clear();
