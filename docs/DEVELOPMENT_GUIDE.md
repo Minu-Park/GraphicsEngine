@@ -449,15 +449,15 @@ Per-source observations use producer identities, not resource or page ids. A rev
 | Counter | Exact observation | Test evidence |
 |---|---|---|
 | Global painted | Each image paint or completed VTK render with newly installed content, summed over surfaces; unchanged repaints excluded. | `paintedFramesCountOncePerPresentedRevision`; `twelveSourcesLatestOnlyPaintOnceAfterOnePaint` |
-| Global rendered | Completed VTK renders with newly installed content; also included in global painted. | Not pinned per revision by offscreen tests. |
+| Global rendered | Completed VTK renders with newly installed content; also included in global painted. | `VtkViewWidgetTests::vtkRenderIncrementsRenderedSupersededCancelledAndResets`; `GraphicsViewer` 3D offscreen render remains unpinned. |
 | Global paintCalls | Every image-view paint and completed VTK render, including unchanged repaints. | `paintedFramesCountOncePerPresentedRevision` |
 | Global superseded | Conversions or installed revisions superseded or coalesced before completion. | `revisionReplacedBeforePaintCountsSuperseded` |
 | Global skippedHidden | Admissions skipped during GUI application because the viewer is hidden. | `hiddenSkipCancelStaleAndResetObservationCounters` |
 | Per-source painted | New image content painted on a target for the contributing producer; an unchanged repaint does not increment it. | `sourcePaintedOncePerRevision`, `twelveSourcesLatestOnlyPaintOnceAfterOnePaint`, `mixedSceneMapsResourceIdsToProducerSources` |
-| Per-source rendered | New VTK content rendered on a target for the contributing producer. | Not pinned by an offscreen render test. |
-| Per-source superseded | Submitted conversions, queued visible payloads or installed revisions replaced before completion. | `revisionReplacedBeforePaintCountsSuperseded` |
+| Per-source rendered | New VTK content rendered on a target for the contributing producer. | `VtkViewWidgetTests::vtkRenderIncrementsRenderedSupersededCancelledAndResets` |
+| Per-source superseded | Submitted conversions, queued visible payloads or installed revisions replaced before completion. | `revisionReplacedBeforePaintCountsSuperseded`; `VtkViewWidgetTests::vtkRenderIncrementsRenderedSupersededCancelledAndResets` |
 | Per-source skippedHidden | Admissions skipped during GUI application because the viewer is hidden. | `hiddenSkipCancelStaleAndResetObservationCounters` |
-| Per-source cancelled | Submissions or queued/in-flight conversions dropped by clear, re-registration or shutdown; pending paint contributions cleared also count. | `hiddenSkipCancelStaleAndResetObservationCounters` pins clear; other paths unpinned. |
+| Per-source cancelled | Submissions or queued/in-flight conversions dropped by clear, re-registration or shutdown; pending paint contributions cleared also count. | `hiddenSkipCancelStaleAndResetObservationCounters` and `VtkViewWidgetTests::vtkRenderIncrementsRenderedSupersededCancelledAndResets` pin clear; other paths unpinned. |
 | Per-source staleDiscarded | Submissions or conversions discarded due to stale route, revision, mode, viewport or display options. | `hiddenSkipCancelStaleAndResetObservationCounters` pins route; other paths unpinned. |
 
 `warmedContributionPathDoesNotAllocate` counts C++ allocations in the warmed contribution tracker submit, install and paint-completion sequence for 12 registered sources; it does not measure Qt painting, conversion or allocations inside shared libraries. `unboundedObservationSlotsNeverCapOrMove` checks stable source slots through 320 registrations. `resetPresentationStats` resets the observation counters and preserves slot identity; `hiddenSkipCancelStaleAndResetObservationCounters` checks the zero values.
