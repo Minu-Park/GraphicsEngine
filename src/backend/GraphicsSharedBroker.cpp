@@ -93,21 +93,10 @@ public:
 
 struct GraphicsSharedCreditWallet::Impl final
 {
-    struct CreditEntry
-    {
-        GraphicsAllocationId allocationId = 0;
-        GraphicsLeaseId leaseId = 0;
-        std::uint32_t generation = 0;
-        GraphicsAllocationRef backing;
-    };
+    struct CreditSlot;
+    using ReservedMap = std::unordered_map<const GraphicsAllocation*, CreditSlot*>;
 
-    struct ClassBucket
-    {
-        GraphicsBackingClass spec;
-        std::vector<CreditEntry> freeCredits;
-    };
-
-    struct ReservedRecord
+    struct CreditSlot final
     {
         GraphicsAllocationId allocationId = 0;
         GraphicsLeaseId leaseId = 0;
@@ -115,27 +104,73 @@ struct GraphicsSharedCreditWallet::Impl final
         std::size_t bucketIndex = 0;
         // The wallet's own reference, so a builder dropped before publication cannot strand the credit.
         GraphicsAllocationRef backing;
+        ReservedMap::node_type reservedNode;
+        CreditSlot* prevReserved = nullptr;
+        CreditSlot* nextReserved = nullptr;
+        CreditSlot* nextDrop = nullptr;
     };
 
-    /** Returns reserved credits of @p bucketIndex that were never published and are no longer referenced elsewhere. */
-    void reclaimAbandonedLocked(const std::size_t bucketIndex)
+    struct ClassBucket final
     {
-        auto& bucket = buckets[bucketIndex];
-        for (auto it = reservedByAlloc.begin(); it != reservedByAlloc.end();)
+        GraphicsBackingClass spec;
+        std::vector<CreditSlot*> freeCredits;
+        std::size_t reservedCount = 0;
+    };
+
+    void linkReservedLocked(CreditSlot* const slot) noexcept
+    {
+        slot->prevReserved = nullptr;
+        slot->nextReserved = reservedHead;
+        if (reservedHead != nullptr) reservedHead->prevReserved = slot;
+        reservedHead = slot;
+        if (slot->bucketIndex < buckets.size())
         {
-            ReservedRecord& record = it->second;
-            const auto* shared = static_cast<const GraphicsSharedAllocation*>(record.backing.get());
-            if (record.bucketIndex == bucketIndex && shared->state() == GraphicsAllocationState::Writable
+            ++buckets[slot->bucketIndex].reservedCount;
+        }
+    }
+
+    void unlinkReservedLocked(CreditSlot* const slot) noexcept
+    {
+        if (slot->prevReserved != nullptr)
+        {
+            slot->prevReserved->nextReserved = slot->nextReserved;
+        }
+        else if (reservedHead == slot)
+        {
+            reservedHead = slot->nextReserved;
+        }
+        if (slot->nextReserved != nullptr)
+        {
+            slot->nextReserved->prevReserved = slot->prevReserved;
+        }
+        slot->prevReserved = nullptr;
+        slot->nextReserved = nullptr;
+        if (slot->bucketIndex < buckets.size() && buckets[slot->bucketIndex].reservedCount > 0U)
+        {
+            --buckets[slot->bucketIndex].reservedCount;
+        }
+    }
+
+    /** Returns reserved credits of @p bucketIndex that were never published and are no longer referenced elsewhere. */
+    void reclaimAbandonedLocked(const std::size_t bucketIndex) noexcept
+    {
+        CreditSlot* cur = reservedHead;
+        while (cur != nullptr)
+        {
+            CreditSlot* next = cur->nextReserved;
+            const auto* shared = static_cast<const GraphicsSharedAllocation*>(cur->backing.get());
+            if (cur->bucketIndex == bucketIndex
+                && shared != nullptr
+                && shared->state() == GraphicsAllocationState::Writable
                 && shared->hasSoleReference())
             {
-                bucket.freeCredits.push_back(CreditEntry{
-                    record.allocationId, record.leaseId, record.generation, std::move(record.backing)});
-                it = reservedByAlloc.erase(it);
+                unlinkReservedLocked(cur);
+                cur->reservedNode = reservedByAlloc.extract(cur->backing.get());
+                cur->reservedNode.key() = nullptr;
+                cur->reservedNode.mapped() = nullptr;
+                buckets[bucketIndex].freeCredits.push_back(cur);
             }
-            else
-            {
-                ++it;
-            }
+            cur = next;
         }
     }
 
@@ -154,12 +189,44 @@ struct GraphicsSharedCreditWallet::Impl final
                       if (a.bytes != b.bytes) return a.bytes < b.bytes;
                       return a.alignment < b.alignment;
                   });
+        std::size_t validCount = 0;
+        for (const auto& cls : classes)
+        {
+            if (isValidBackingClass(cls)) ++validCount;
+        }
+        buckets.reserve(validCount);
+        std::size_t totalSlots = 0;
+        const std::size_t maxSlots = (std::numeric_limits<std::size_t>::max)();
         for (const auto& cls : classes)
         {
             if (isValidBackingClass(cls))
             {
-                buckets.push_back(ClassBucket{cls, {}});
+                ClassBucket bucket;
+                bucket.spec = cls;
+                bucket.freeCredits.reserve(cls.slotCount);
+                buckets.push_back(std::move(bucket));
+                totalSlots = (cls.slotCount <= maxSlots - totalSlots) ? (totalSlots + cls.slotCount) : maxSlots;
             }
+        }
+        reservedByAlloc.reserve(totalSlots);
+    }
+
+    ~Impl()
+    {
+        for (auto& bucket : buckets)
+        {
+            for (CreditSlot* slot : bucket.freeCredits)
+            {
+                delete slot;
+            }
+        }
+        while (reservedHead != nullptr)
+        {
+            CreditSlot* slot = reservedHead;
+            reservedHead = slot->nextReserved;
+            slot->prevReserved = nullptr;
+            slot->nextReserved = nullptr;
+            delete slot;
         }
     }
 
@@ -179,13 +246,14 @@ struct GraphicsSharedCreditWallet::Impl final
     const GraphicsPeerId peerId = 0;
     const GraphicsConnectionEpoch epoch = 0;
     const std::uint64_t domainId = 0;
-    CreditRequestCallback requestCallback;
+    const CreditRequestCallback requestCallback;
 
     mutable std::mutex mutex;
     bool shuttingDown = false;
     std::size_t asyncRequests = 0;
     std::vector<ClassBucket> buckets;
-    std::unordered_map<const GraphicsAllocation*, ReservedRecord> reservedByAlloc;
+    ReservedMap reservedByAlloc;
+    CreditSlot* reservedHead = nullptr;
 };
 
 class GraphicsSharedWalletAllocator final : public GraphicsFrameAllocator
@@ -206,54 +274,81 @@ public:
         auto impl = m_impl;
         if (!impl) return GraphicsFrameError::Disconnected;
 
-        GraphicsSharedCreditWallet::CreditRequestCallback callback;
+        bool hasCallback = false;
         GraphicsPeerId peer = 0;
         GraphicsConnectionEpoch epoch = 0;
+        GraphicsFrameError failError = GraphicsFrameError::Capacity;
+        GraphicsResult<GraphicsAllocationSlice> okSlice(GraphicsFrameError::Capacity);
+        bool reservedOk = false;
+        // Declared before the mutex so invalid slots and their backing refs drop outside the lock.
+        std::unique_ptr<GraphicsSharedCreditWallet::Impl::CreditSlot> badSlot;
         {
             std::lock_guard<std::mutex> lock(impl->mutex);
-            if (impl->shuttingDown) return GraphicsFrameError::Disconnected;
-
-            const std::size_t bucketIndex = impl->findFittingBucketLocked(bytes, alignment);
-            if (bucketIndex >= impl->buckets.size())
+            if (impl->shuttingDown)
             {
-                return GraphicsFrameError::Capacity;
+                failError = GraphicsFrameError::Disconnected;
             }
-
-            auto& bucket = impl->buckets[bucketIndex];
-            if (bucket.freeCredits.empty())
+            else
             {
-                impl->reclaimAbandonedLocked(bucketIndex);
-            }
-            if (!bucket.freeCredits.empty())
-            {
-                auto credit = std::move(bucket.freeCredits.back());
-                bucket.freeCredits.pop_back();
-                const GraphicsAllocation* key = credit.backing.get();
-                if (key == nullptr || credit.backing->state() != GraphicsAllocationState::Writable
-                    || credit.backing->capacity() < bytes)
+                const std::size_t bucketIndex = impl->findFittingBucketLocked(bytes, alignment);
+                if (bucketIndex < impl->buckets.size())
                 {
-                    return GraphicsFrameError::Allocation;
+                    auto& bucket = impl->buckets[bucketIndex];
+                    if (bucket.freeCredits.empty())
+                    {
+                        impl->reclaimAbandonedLocked(bucketIndex);
+                    }
+                    if (!bucket.freeCredits.empty())
+                    {
+                        auto* slot = bucket.freeCredits.back();
+                        bucket.freeCredits.pop_back();
+                        const GraphicsAllocation* key = slot->backing.get();
+                        if (key == nullptr || slot->backing->state() != GraphicsAllocationState::Writable
+                            || slot->backing->capacity() < bytes)
+                        {
+                            badSlot.reset(slot);
+                            failError = GraphicsFrameError::Allocation;
+                        }
+                        else
+                        {
+                            GraphicsAllocationRef handed = slot->backing;
+                            slot->reservedNode.key() = key;
+                            slot->reservedNode.mapped() = slot;
+                            auto insertRes = impl->reservedByAlloc.insert(std::move(slot->reservedNode));
+                            if (!insertRes.inserted)
+                            {
+                                slot->reservedNode = std::move(insertRes.node);
+                                slot->reservedNode.key() = nullptr;
+                                slot->reservedNode.mapped() = nullptr;
+                                badSlot.reset(slot);
+                                failError = GraphicsFrameError::Allocation;
+                            }
+                            else
+                            {
+                                impl->linkReservedLocked(slot);
+                                okSlice = GraphicsAllocationSlice{std::move(handed), 0U, bytes};
+                                reservedOk = true;
+                            }
+                        }
+                    }
+                    else if (impl->requestCallback)
+                    {
+                        ++impl->asyncRequests;
+                        hasCallback = true;
+                        peer = impl->peerId;
+                        epoch = impl->epoch;
+                    }
                 }
-                GraphicsAllocationRef handed = credit.backing;
-                impl->reservedByAlloc[key] = GraphicsSharedCreditWallet::Impl::ReservedRecord{
-                    credit.allocationId, credit.leaseId, credit.generation, bucketIndex, std::move(credit.backing)};
-                return GraphicsAllocationSlice{std::move(handed), 0U, bytes};
-            }
-
-            if (impl->requestCallback)
-            {
-                ++impl->asyncRequests;
-                callback = impl->requestCallback;
-                peer = impl->peerId;
-                epoch = impl->epoch;
             }
         }
+        badSlot.reset();
 
-        if (callback)
+        if (reservedOk) return okSlice;
+        if (hasCallback)
         {
-            callback(peer, epoch, bytes, alignment);
+            impl->requestCallback(peer, epoch, bytes, alignment);
         }
-        return GraphicsFrameError::Capacity;
+        return failError;
     }
 
     GraphicsResult<GraphicsAllocationRef> admitExternal(
@@ -314,8 +409,29 @@ bool GraphicsSharedCreditWallet::depositCredit(
     // Frames reference a wallet-owned alias, so its reference count shows when a reservation was abandoned.
     auto aliasRes = GraphicsSharedAllocation::createWritableAlias(writableBacking);
     if (!aliasRes) return false;
-    writableBacking = std::move(aliasRes).value();
+    if (graphics_backend_detail::shouldForceAllocationFailure()) return false;
 
+    std::unique_ptr<Impl::CreditSlot> slot(new (std::nothrow) Impl::CreditSlot{});
+    if (!slot) return false;
+    try
+    {
+        Impl::ReservedMap tmp;
+        tmp.emplace(nullptr, nullptr);
+        slot->reservedNode = tmp.extract(tmp.begin());
+        slot->reservedNode.key() = nullptr;
+        slot->reservedNode.mapped() = nullptr;
+    }
+    catch (const std::bad_alloc&)
+    {
+        return false;
+    }
+
+    slot->allocationId = grant.allocationId;
+    slot->leaseId = grant.leaseId;
+    slot->generation = grant.generation;
+    slot->backing = std::move(aliasRes).value();
+
+    // Mutex sits inside this block so a rejected slot and its backing ref drop unlocked on exit.
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     if (m_impl->shuttingDown) return false;
 
@@ -327,16 +443,12 @@ bool GraphicsSharedCreditWallet::depositCredit(
     {
         return false;
     }
-    if (bucket.freeCredits.size() >= bucket.spec.slotCount)
+    if (bucket.freeCredits.size() + bucket.reservedCount >= bucket.spec.slotCount)
     {
         return false;
     }
-    bucket.freeCredits.push_back(Impl::CreditEntry{
-        grant.allocationId,
-        grant.leaseId,
-        grant.generation,
-        std::move(writableBacking)
-    });
+    slot->bucketIndex = bucketIndex;
+    bucket.freeCredits.push_back(slot.release());
     return true;
 }
 
@@ -344,6 +456,7 @@ std::size_t GraphicsSharedCreditWallet::availableCredits() const noexcept
 {
     if (!m_impl) return 0U;
     std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->shuttingDown) return 0U;
     std::size_t total = 0U;
     for (const auto& bucket : m_impl->buckets)
     {
@@ -357,6 +470,7 @@ std::size_t GraphicsSharedCreditWallet::availableCreditsFor(
 {
     if (!m_impl || bytes == 0U || !isPowerOfTwo(alignment)) return 0U;
     std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->shuttingDown) return 0U;
     const std::size_t idx = m_impl->findFittingBucketLocked(bytes, alignment);
     return idx < m_impl->buckets.size() ? m_impl->buckets[idx].freeCredits.size() : 0U;
 }
@@ -374,20 +488,36 @@ std::vector<GraphicsSubmittedLease> GraphicsSharedCreditWallet::takeSubmittedLea
     if (!m_impl) return out;
     LeaseSpanCollector collector;
     graphics_frame_detail::forEachSpan(frame, collector);
+    out.reserve(collector.allocations.size());
 
-    // Declared before the lock so the wallet's references drop after it is released.
-    std::vector<GraphicsAllocationRef> released;
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
-    for (const GraphicsAllocation* alloc : collector.allocations)
+    // Declared before the lock so extracted slots and their backing refs drop outside mutex.
+    Impl::CreditSlot* dropHead = nullptr;
     {
-        const auto it = m_impl->reservedByAlloc.find(alloc);
-        if (it != m_impl->reservedByAlloc.end())
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        if (!m_impl->shuttingDown)
         {
-            out.push_back(GraphicsSubmittedLease{
-                it->second.allocationId, it->second.leaseId, it->second.generation});
-            released.push_back(std::move(it->second.backing));
-            m_impl->reservedByAlloc.erase(it);
+            for (const GraphicsAllocation* alloc : collector.allocations)
+            {
+                const auto it = m_impl->reservedByAlloc.find(alloc);
+                if (it != m_impl->reservedByAlloc.end())
+                {
+                    Impl::CreditSlot* slot = it->second;
+                    out.push_back(GraphicsSubmittedLease{
+                        slot->allocationId, slot->leaseId, slot->generation});
+                    m_impl->unlinkReservedLocked(slot);
+                    slot->reservedNode = m_impl->reservedByAlloc.extract(it);
+                    slot->nextDrop = dropHead;
+                    dropHead = slot;
+                }
+            }
         }
+    }
+    while (dropHead != nullptr)
+    {
+        Impl::CreditSlot* slot = dropHead;
+        dropHead = slot->nextDrop;
+        slot->nextDrop = nullptr;
+        delete slot;
     }
     return out;
 }
@@ -395,23 +525,33 @@ std::vector<GraphicsSubmittedLease> GraphicsSharedCreditWallet::takeSubmittedLea
 void GraphicsSharedCreditWallet::shutdown() noexcept
 {
     if (!m_impl) return;
-    std::vector<Impl::CreditEntry> toDrop;
-    std::unordered_map<const GraphicsAllocation*, Impl::ReservedRecord> reservedToDrop;
+    std::vector<Impl::ClassBucket> dropBuckets;
+    Impl::CreditSlot* dropReserved = nullptr;
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
+        if (m_impl->shuttingDown) return;
         m_impl->shuttingDown = true;
-        for (auto& bucket : m_impl->buckets)
-        {
-            for (auto& entry : bucket.freeCredits)
-            {
-                toDrop.push_back(std::move(entry));
-            }
-            bucket.freeCredits.clear();
-        }
-        reservedToDrop.swap(m_impl->reservedByAlloc);
+
+        dropBuckets = std::move(m_impl->buckets);
+        dropReserved = m_impl->reservedHead;
+        m_impl->reservedHead = nullptr;
+        m_impl->reservedByAlloc.clear();
     }
-    toDrop.clear();
-    reservedToDrop.clear();
+    for (auto& bucket : dropBuckets)
+    {
+        for (Impl::CreditSlot* slot : bucket.freeCredits)
+        {
+            delete slot;
+        }
+    }
+    while (dropReserved != nullptr)
+    {
+        Impl::CreditSlot* slot = dropReserved;
+        dropReserved = slot->nextReserved;
+        slot->prevReserved = nullptr;
+        slot->nextReserved = nullptr;
+        delete slot;
+    }
 }
 
 // ---------------------------------------------------------------------------
