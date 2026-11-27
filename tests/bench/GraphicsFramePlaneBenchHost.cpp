@@ -37,7 +37,7 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
     auto producer = std::move(registration).value();
     GraphicsSharedBroker broker(engine);
     std::mutex mutex;
-    std::uint64_t received = 0, windowReceived = 0, gaps = 0, failures = 0, last = 0, windowLast = 0;
+    std::uint64_t received = 0, windowReceived = 0, gaps = 0, failures = 0, immutabilityViolations = 0, last = 0, windowLast = 0;
     std::vector<std::uint64_t> latency, copy;
     GraphicsFramePlaneHostCallbacks callbacks;
     callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrame frame) {
@@ -50,7 +50,7 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
 
         if (seq <= last) ++failures;
         last = seq; ++received;
-        if (verify) for (std::size_t i = 4096; i < bytes; i += 4096) if (pixels[i] != std::uint8_t(0x11 * (1 + (seq - 1) % 4))) { ++failures; break; }
+        for (std::size_t i = 4096; i < bytes; i += 4096) if (pixels[i] != std::uint8_t(0x11 * (1 + (seq - 1) % 4))) { ++immutabilityViolations; if (verify) ++failures; break; }
         if (sent >= start + std::int64_t(warmup * 1e9) && sent < start + std::int64_t((warmup + seconds) * 1e9)) {
             ++windowReceived;
             if (windowLast && seq > windowLast + 1) gaps += seq - windowLast - 1;
@@ -110,10 +110,11 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
            {"totals", QJsonObject{{"published",double(published)},{"droppedNoGrant",double(dropped)},{"hostReceived",double(received)},{"sequenceGaps",double(gaps)},{"verifyFailures",double(failures)}}},
            {"window", QJsonObject{{"seconds",seconds},{"hostReceived",double(windowReceived)},{"droppedNoGrant",double(windowDropped)},{"hostReceivedFps",double(windowReceived)/seconds},{"geAppliedFps",double(windowReceived)/seconds}}},
            {"sessionStats", QJsonObject{{"producer_window", QJsonObject{{"creditRequests",double(peerRequests)},{"grants",double(peerGrants)}}},{"producer_total", QJsonObject{{"creditRequests",double(peerRequestsTotal)},{"grants",double(peerGrantsTotal)}}},{"host_window", QJsonObject{{"creditRequests",double(hostEnd.creditRequests-hostStart.creditRequests)},{"grants",double(hostEnd.grants-hostStart.grants)}}},{"host_total", QJsonObject{{"creditRequests",double(hostStats.creditRequests)},{"grants",double(hostStats.grants)}}}}},
+           {"immutability_violations",double(immutabilityViolations)},
            {"allocations_window",QJsonObject{{"host",double(BenchAlloc::count.load())},{"producer",double(peerAllocs)}}},
            {"steadyAllocsPerFrame",QJsonObject{{"host",windowReceived ? double(BenchAlloc::count.load())/windowReceived : 0.0},{"producer",windowReceived ? double(peerAllocs)/windowReceived : 0.0}}},
            {"producerCopyNs",quantiles(copy)}, {"publishToReceiveNs",quantiles(latency)}};
-    return failures == 0;
+    return failures == 0 && immutabilityViolations == 0;
 }
 
 int main(int argc, char** argv)
