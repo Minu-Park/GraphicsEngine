@@ -1652,7 +1652,12 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
                 return DuplexEvent::Error;
             }
         }
-        if (failure) *failure = {IpcFailure::Kind::Closed, 0, "close"};
+        if (failure) {
+            *failure = _impl->eofObserved
+                ? IpcFailure{IpcFailure::Kind::PeerClosed, _impl->eofFailureCode,
+                    _impl->eofFailureOp ? _impl->eofFailureOp : "eof"}
+                : IpcFailure{IpcFailure::Kind::Closed, 0, "close"};
+        }
         return DuplexEvent::Closed;
     };
 
@@ -1740,6 +1745,8 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
 
     auto finishPeerClosed = [&](DWORD code, const char* op) -> DuplexEvents {
         _impl->eofObserved = true;
+        _impl->eofFailureCode = code;
+        _impl->eofFailureOp = op;
         _impl->reapWindowsDuplex(io.pipe, &closeCancelHook);
         io.release();
         close();
@@ -1747,6 +1754,7 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
             _impl->compactDuplexReceive();
             const auto frameState = _impl->extractBufferedDuplexFrame(rx, failure);
             if (frameState == Impl::DuplexFrameState::Complete) {
+                if (failure) *failure = IpcFailure{};
                 return DuplexEvent::ReadComplete;
             }
             _impl->localCloseDrained = true;
@@ -2102,9 +2110,23 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
 
     auto finishPeerClosed = [&](quint32 code, const char* op) -> DuplexEvents {
         _impl->eofObserved = true;
+        _impl->eofFailureCode = code;
+        _impl->eofFailureOp = op;
         _impl->writePendingForTest.store(false, std::memory_order_release);
         io.release();
         close();
+        if (!_impl->localCloseDrained) {
+            _impl->compactDuplexReceive();
+            const auto frameState = _impl->extractBufferedDuplexFrame(rx, failure);
+            if (frameState == Impl::DuplexFrameState::Complete) {
+                if (failure) *failure = IpcFailure{};
+                return DuplexEvent::ReadComplete;
+            }
+            _impl->localCloseDrained = true;
+            if (frameState == Impl::DuplexFrameState::Invalid) {
+                return DuplexEvent::Error;
+            }
+        }
         _impl->localCloseDrained = true;
         if (failure) *failure = {IpcFailure::Kind::PeerClosed, code, op};
         return DuplexEvent::Closed;
