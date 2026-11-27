@@ -1,4 +1,5 @@
 #include "BenchAllocation.h"
+#include "BenchProcess.h"
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "frameplane/GraphicsFramePlaneHost.h"
@@ -131,20 +132,22 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
     if (!child.waitForReadyRead(30000) || child.readLine().trimmed() != "READY") { child.kill(); child.waitForFinished(); return false; }
     child.write("\n"); child.waitForBytesWritten(5000);
     GraphicsFramePlaneStats hostStart{}, hostEnd{};
+    BenchProcessSample processStart{}, processEnd{};
     bool sawStart = false, sawEnd = false;
     QByteArray done;
     while (child.state() != QProcess::NotRunning && !done.startsWith("DONE ")) {
         if (!child.canReadLine() && !child.waitForReadyRead(60000)) break;
         while (child.canReadLine()) {
             done = child.readLine().trimmed();
-            if (done == "WINDOW") { hostStart = accepted.session->stats(); BenchAlloc::count = 0; BenchAlloc::enabled = true; sawStart = true; child.write("\n"); child.waitForBytesWritten(5000); }
-            if (done == "ENDWINDOW") { BenchAlloc::enabled = false; hostEnd = accepted.session->stats(); sawEnd = true; child.write("\n"); child.waitForBytesWritten(5000); }
+            if (done == "WINDOW") { hostStart = accepted.session->stats(); processStart = benchProcessSample(); BenchAlloc::count = 0; BenchAlloc::enabled = true; sawStart = true; child.write("\n"); child.waitForBytesWritten(5000); }
+            if (done == "ENDWINDOW") { BenchAlloc::enabled = false; processEnd = benchProcessSample(); hostEnd = accepted.session->stats(); sawEnd = true; child.write("\n"); child.waitForBytesWritten(5000); }
             if (done.startsWith("DONE ")) break;
         }
     }
     if (!sawStart || !sawEnd) { child.kill(); child.waitForFinished(); return false; }
-    unsigned long long published = 0, dropped = 0, windowDropped = 0, peerRequests = 0, peerGrants = 0, peerRequestsTotal = 0, peerGrantsTotal = 0, peerAllocs = 0, payloadCopies = 0, payloadCopyBytes = 0;
-    if (std::sscanf(done.constData(), "DONE %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu", &published, &dropped, &windowDropped, &peerRequests, &peerGrants, &peerRequestsTotal, &peerGrantsTotal, &peerAllocs, &payloadCopies, &payloadCopyBytes) != 10) { child.kill(); child.waitForFinished(); return false; }
+    unsigned long long published = 0, dropped = 0, windowDropped = 0, peerRequests = 0, peerGrants = 0, peerRequestsTotal = 0, peerGrantsTotal = 0, peerAllocs = 0, payloadCopies = 0, payloadCopyBytes = 0, peerCpu = 0, peerWs = 0, peerPeakWs = 0, peerCommit = 0, peerPeakCommit = 0;
+    int peerMemoryValid = 0, peerCommitValid = 0;
+    if (std::sscanf(done.constData(), "DONE %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %d %d", &published, &dropped, &windowDropped, &peerRequests, &peerGrants, &peerRequestsTotal, &peerGrantsTotal, &peerAllocs, &payloadCopies, &payloadCopyBytes, &peerCpu, &peerWs, &peerPeakWs, &peerCommit, &peerPeakCommit, &peerMemoryValid, &peerCommitValid) != 17) { child.kill(); child.waitForFinished(); return false; }
     const auto limit = Clock::now() + std::chrono::seconds(30);
     for (;;) {
         { std::lock_guard<std::mutex> lock(mutex); if (received >= published) break; }
@@ -170,6 +173,12 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
            {"consumers",consumerResults},
            {"allocations_window",QJsonObject{{"host",double(BenchAlloc::count.load())},{"producer",double(peerAllocs)}}},
            {"steadyAllocsPerFrame",QJsonObject{{"host",windowReceived ? double(BenchAlloc::count.load())/windowReceived : 0.0},{"producer",windowReceived ? double(peerAllocs)/windowReceived : 0.0}}},
+           {"cpuTimeNs",QJsonObject{{"host",double(processEnd.cpuNs-processStart.cpuNs)},{"producer",double(peerCpu)}}},
+           {"cpuPercentOneCore",QJsonObject{{"host",double(processEnd.cpuNs-processStart.cpuNs)/seconds/1e7},{"producer",double(peerCpu)/seconds/1e7}}},
+           {"workingSetBytes",QJsonObject{{"host",processEnd.memoryValid ? QJsonValue(double(processEnd.workingSet)) : QJsonValue()},{"producer",peerMemoryValid ? QJsonValue(double(peerWs)) : QJsonValue()}}},
+           {"peakWorkingSetBytes",QJsonObject{{"host",processEnd.memoryValid ? QJsonValue(double(processEnd.peakWorkingSet)) : QJsonValue()},{"producer",peerMemoryValid ? QJsonValue(double(peerPeakWs)) : QJsonValue()}}},
+           {"commitBytes",QJsonObject{{"host",processEnd.commitValid ? QJsonValue(double(processEnd.commit)) : QJsonValue()},{"producer",peerCommitValid ? QJsonValue(double(peerCommit)) : QJsonValue()}}},
+           {"peakCommitBytes",QJsonObject{{"host",processEnd.commitValid ? QJsonValue(double(processEnd.peakCommit)) : QJsonValue()},{"producer",peerCommitValid ? QJsonValue(double(peerPeakCommit)) : QJsonValue()}}},
            {"producerCopyNs",quantiles(copy)}, {"publishToReceiveNs",quantiles(latency)}};
     return failures == 0 && immutabilityViolations == 0 && payloadCopies == 0 && payloadCopyBytes == 0;
 }

@@ -1,4 +1,5 @@
 #include "BenchAllocation.h"
+#include "BenchProcess.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "frameplane/GraphicsFramePlanePeer.h"
 #include <QCoreApplication>
@@ -49,6 +50,7 @@ int main(int argc, char** argv)
     std::uint64_t published = 0, dropped = 0, windowDropped = 0;
     PayloadCopies copies;
     GraphicsFramePlaneStats initialStats{};
+    BenchProcessSample processStart{};
     bool startedWindow = false;
     auto startNs = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
     for (std::uint64_t sequence = 1; Clock::now() - start < std::chrono::duration<double>(seconds + warmup); ++sequence) {
@@ -63,7 +65,7 @@ int main(int argc, char** argv)
             if (std::getchar() == EOF) return 10;
             start += Clock::now() - paused;
             startNs = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
-            initialStats = session.stats(); copies = {}; BenchAlloc::count = 0; BenchAlloc::enabled = true; startedWindow = true;
+            initialStats = session.stats(); processStart = benchProcessSample(); copies = {}; BenchAlloc::count = 0; BenchAlloc::enabled = true; startedWindow = true;
         }
         GraphicsFrameBuilder builder(*session.context());
         auto region = builder.reserve<std::uint8_t>(bytes, 64);
@@ -88,6 +90,7 @@ int main(int argc, char** argv)
     }
     BenchAlloc::enabled = false;
     const auto allocations = BenchAlloc::count.load();
+    const auto processEnd = benchProcessSample();
     const auto windowEndStats = session.stats();
     std::puts("ENDWINDOW"); std::fflush(stdout);
     if (std::getchar() == EOF) return 11;
@@ -96,7 +99,7 @@ int main(int argc, char** argv)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (session.stats().frames < published) return 7;
     const auto finalStats = session.stats();
-    std::printf("DONE %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n", static_cast<unsigned long long>(published), static_cast<unsigned long long>(dropped), static_cast<unsigned long long>(windowDropped), static_cast<unsigned long long>(windowEndStats.creditRequests - initialStats.creditRequests), static_cast<unsigned long long>(windowEndStats.grants - initialStats.grants), static_cast<unsigned long long>(finalStats.creditRequests), static_cast<unsigned long long>(finalStats.grants), allocations, static_cast<unsigned long long>(copies.count), static_cast<unsigned long long>(copies.bytes));
+    std::printf("DONE %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %d %d\n", static_cast<unsigned long long>(published), static_cast<unsigned long long>(dropped), static_cast<unsigned long long>(windowDropped), static_cast<unsigned long long>(windowEndStats.creditRequests - initialStats.creditRequests), static_cast<unsigned long long>(windowEndStats.grants - initialStats.grants), static_cast<unsigned long long>(finalStats.creditRequests), static_cast<unsigned long long>(finalStats.grants), allocations, static_cast<unsigned long long>(copies.count), static_cast<unsigned long long>(copies.bytes), static_cast<unsigned long long>(processEnd.cpuNs - processStart.cpuNs), static_cast<unsigned long long>(processEnd.workingSet), static_cast<unsigned long long>(processEnd.peakWorkingSet), static_cast<unsigned long long>(processEnd.commit), static_cast<unsigned long long>(processEnd.peakCommit), int(processEnd.memoryValid), int(processEnd.commitValid));
     std::fflush(stdout);
     if (std::getchar() == EOF) return 8;
     session.goodbye();
