@@ -26,12 +26,6 @@ constexpr std::size_t kMaxSharedRegionBytes = 1024ULL * 1024ULL * 1024ULL;
 
 } // namespace
 
-namespace graphics_backend_detail {
-void notifyArenaPublished(const std::shared_ptr<ManagedArena>& arena, ManagedArenaBlock* allocation) noexcept;
-[[nodiscard]] bool retireOrFreeInArena(
-    const std::shared_ptr<ManagedArena>& arena, ManagedArenaBlock* allocation) noexcept;
-} // namespace graphics_backend_detail
-
 bool GraphicsSharedAllocation::canAllocateSize(const std::size_t bytes, const std::size_t alignment) noexcept
 {
     if (bytes == 0U || !isPowerOfTwo(alignment)) return false;

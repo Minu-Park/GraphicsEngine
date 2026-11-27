@@ -316,12 +316,12 @@ private:
     std::size_t m_alignment = 0;
 };
 
-void notifyArenaPublished(const std::shared_ptr<ManagedArena>& arena, ManagedArenaBlock* const allocation) noexcept
+void notifyArenaPublished(const std::shared_ptr<ManagedArena>& arena, ManagedArenaBlock* allocation) noexcept
 {
     if (arena) arena->markPublished(allocation);
 }
 
-bool retireOrFreeInArena(const std::shared_ptr<ManagedArena>& arena, ManagedArenaBlock* const allocation) noexcept
+bool retireOrFreeInArena(const std::shared_ptr<ManagedArena>& arena, ManagedArenaBlock* allocation) noexcept
 {
     return arena && arena->retireOrFree(allocation);
 }
