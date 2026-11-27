@@ -16,6 +16,7 @@ private slots:
     void readersReceiveAndOneDies();
     void readerWriteFaults();
     void wrongNonceIsRefused();
+    void foreignPidIsRefused();
 private:
     void exerciseReaders(bool fault);
 };
@@ -229,6 +230,39 @@ void GraphicsFramePlaneProcessTests::wrongNonceIsRefused()
     QCOMPARE(replay.rejectReason, GraphicsPeerRejectReason::InvitationConsumed);
     QCOMPARE(host.sessionCount(), std::size_t{0});
     QCOMPARE(broker.totalGrantedCredits(), std::size_t{0});
+}
+
+void GraphicsFramePlaneProcessTests::foreignPidIsRefused()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"foreign-pid", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto holder = GraphicsFramePlaneHost::create(broker);
+    QVERIFY(holder.hasValue());
+    auto& host = *holder.value();
+    QString error;
+    auto invitation = host.createProducerInvitation(101U, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY2(invitation, qPrintable(error));
+    QProcess process;
+    process.setProgram(QString::fromUtf8(GRAPHICS_FRAMEPLANE_TEST_PEER_PATH));
+    process.setArguments({invitation->childToken(), QStringLiteral("foreign-pid")});
+#ifndef Q_OS_WIN
+    std::function<void()> setup;
+    QVERIFY2(invitation->channel()->childProcessSetup(&setup, &error), qPrintable(error));
+    process.setChildProcessModifier(setup);
+#endif
+    auto cleanup = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(5000); } });
+    process.start();
+    QVERIFY(process.waitForStarted(10000));
+    auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &error);
+    QVERIFY2(pinned.hasValue(), qPrintable(error));
+    auto accepted = host.accept(*invitation, std::move(pinned).value(), 10000);
+    QVERIFY(!accepted);
+    QCOMPARE(accepted.rejectReason, GraphicsPeerRejectReason::ProcessIdMismatch);
+    QCOMPARE(host.sessionCount(), std::size_t{0});
+    QCOMPARE(broker.totalGrantedCredits(), std::size_t{0});
+    QVERIFY(process.waitForFinished(10000));
+    QCOMPARE(process.exitCode(), 0);
 }
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneProcessTests)

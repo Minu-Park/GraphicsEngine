@@ -9,6 +9,8 @@
 #include "frameplane/GraphicsFramePlanePeer.h"
 
 #include <QString>
+#include <QCoreApplication>
+#include "ipc/IpcChannel.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -26,6 +28,23 @@ int main(int argc, char** argv)
     const QString token = QString::fromLocal8Bit(argv[1]);
     const char* mode = argv[2];
 
+    if (std::strcmp(mode, "foreign-pid") == 0) {
+        QString endpoint, error;
+        std::array<std::uint8_t, kNonceBytes> nonce{};
+        if (!decodeInvitationToken(token, &endpoint, &nonce, &error)) return 10;
+        auto channel = Ipc::IpcChannel::connectChild(endpoint, &error);
+        if (!channel) return 11;
+        HelloMessage hello;
+        hello.role = GraphicsPeerRole::Producer;
+        hello.nonce = nonce;
+        hello.osProcessId = static_cast<std::uint64_t>(QCoreApplication::applicationPid()) + 1U;
+        if (!channel->send(encodeHello(hello), &error)) return 12;
+        Ipc::IpcChannel::Message reply;
+        if (channel->receive(&reply, 10000, &error) != Ipc::IpcChannel::ReceiveStatus::Message) return 13;
+        RejectMessage rejected;
+        if (!decodeReject(reply.payload, &rejected) || rejected.reason != GraphicsPeerRejectReason::ProcessIdMismatch) return 14;
+        return 0;
+    }
     if (std::strcmp(mode, "reader-hold") == 0 || std::strcmp(mode, "reader-fault") == 0) {
         GraphicsFrame held;
         GraphicsPeerOptions options;
