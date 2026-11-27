@@ -148,8 +148,6 @@ public:
     GraphicsFramePlaneHost& operator=(const GraphicsFramePlaneHost&) = delete;
 
     [[nodiscard]] GraphicsSharedBroker& broker() noexcept { return m_broker; }
-    /** Epoch the next accepted peer receives; epochs are host-wide, monotonic and never reused. */
-    [[nodiscard]] GraphicsConnectionEpoch peekNextEpoch() const noexcept;
 
     [[nodiscard]] std::unique_ptr<GraphicsPeerInvitation> createProducerInvitation(
         GraphicsPeerId peerId,

@@ -420,7 +420,7 @@ void GraphicsFramePlaneTests::handshakeRejectionsNamedAndRegisterNothing()
             return rejection;
         });
 
-        const GraphicsConnectionEpoch nextBefore = host.peekNextEpoch();
+        const GraphicsConnectionEpoch probeBefore = broker.allocateEpoch().value();
         auto acc = host.accept(*invitation, selfOsPid(), 10000);
         QVERIFY(!acc);
         QCOMPARE(acc.rejectReason, expectedReason);
@@ -431,9 +431,10 @@ void GraphicsFramePlaneTests::handshakeRejectionsNamedAndRegisterNothing()
         QCOMPARE(QString::fromLatin1(rejectReasonName(acc.rejectReason)),
                  QString::fromLatin1(rejectReasonName(expectedReason)));
         // Nothing registered: no epoch consumed, and the broker does not know the epoch the peer would have had.
-        QCOMPARE(host.peekNextEpoch(), nextBefore);
-        QCOMPARE(broker.grantWriter(301U, nextBefore, 256U, 64U).error(), GraphicsLeaseError::WrongEpoch);
-        QCOMPARE(broker.grantWriter(302U, nextBefore, 256U, 64U).error(), GraphicsLeaseError::WrongEpoch);
+        const GraphicsConnectionEpoch probeAfter = broker.allocateEpoch().value();
+        QCOMPARE(probeAfter, probeBefore + 1U);
+        QCOMPARE(broker.grantWriter(301U, probeBefore, 256U, 64U).error(), GraphicsLeaseError::WrongEpoch);
+        QCOMPARE(broker.grantWriter(302U, probeAfter, 256U, 64U).error(), GraphicsLeaseError::WrongEpoch);
         QCOMPARE(broker.totalGrantedCredits(), std::size_t{0U});
         QCOMPARE(engine.stats().managedBytes, std::size_t{0U});
         QCOMPARE(host.sessionCount(), std::size_t{0U});
@@ -460,12 +461,13 @@ void GraphicsFramePlaneTests::handshakeRejectionsNamedAndRegisterNothing()
     QVERIFY(connected.acc);
     QVERIFY(connected.conn);
     QVERIFY(invitation->isConsumed());
-    const GraphicsConnectionEpoch nextBefore = host.peekNextEpoch();
+    const GraphicsConnectionEpoch probeBefore = broker.allocateEpoch().value();
     auto replay = host.accept(*invitation, selfOsPid(), 1000);
     QVERIFY(!replay);
     QCOMPARE(replay.rejectReason, GraphicsPeerRejectReason::InvitationConsumed);
-    QCOMPARE(host.peekNextEpoch(), nextBefore);
-    QCOMPARE(broker.grantWriter(303U, nextBefore, 256U, 64U).error(), GraphicsLeaseError::WrongEpoch);
+    const GraphicsConnectionEpoch probeAfter = broker.allocateEpoch().value();
+    QCOMPARE(probeAfter, probeBefore + 1U);
+    QCOMPARE(broker.grantWriter(303U, probeAfter, 256U, 64U).error(), GraphicsLeaseError::WrongEpoch);
 }
 
 void GraphicsFramePlaneTests::replayedHelloOnALiveSessionIsAProtocolError()
@@ -1328,6 +1330,8 @@ void GraphicsFramePlaneTests::secondHostOnSameBrokerRefusedUntilFirstDestroyed()
     QVERIFY2(invitationC != nullptr, qPrintable(err));
     auto c = connectPeer(*thirdHost, *invitationC, GraphicsPeerRole::Producer);
     QVERIFY(c.acc && c.conn);
+    QVERIFY(c.acc.session->epoch() > b.acc.session->epoch());
+    QVERIFY(c.acc.session->epoch() > a.acc.session->epoch());
     QVERIFY(waitUntil([&] { return c.conn.session->availableCredits() == 1U; }));
     QVERIFY(publishWhenCredited(*c.conn.session, 0x55U, 512U));
     QVERIFY(waitUntil([&] { return secondObserver.frameCount() == 1U; }));

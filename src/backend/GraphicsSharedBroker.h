@@ -66,6 +66,7 @@ enum class GraphicsLeaseError : std::uint8_t
     WrongPeer,
     AlreadyReleased,
     EpochReused,
+    EpochExhausted,
     WriterEpochConflict,
     OutstandingHolders,
     CallbackAlreadySet
@@ -349,7 +350,8 @@ public:
         GraphicsAllocationId allocationId) const;
     [[nodiscard]] std::size_t activeLeaseCount(GraphicsAllocationId allocationId) const;
     [[nodiscard]] std::size_t leaseRecordCount() const;
-    [[nodiscard]] GraphicsConnectionEpoch nextUnusedEpoch() const;
+    /** Allocates the next unused nonzero connection epoch under the broker lock, or refuses on shutdown/exhaustion. */
+    [[nodiscard]] GraphicsBrokerResult<GraphicsConnectionEpoch> allocateEpoch();
     [[nodiscard]] std::size_t grantedCredits(
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch) const;

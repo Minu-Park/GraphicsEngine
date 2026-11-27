@@ -880,15 +880,6 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         return leaseId < nextLeaseId ? GraphicsLeaseError::AlreadyReleased : GraphicsLeaseError::UnknownLease;
     }
 
-    void recordUsedEpochLocked(const GraphicsConnectionEpoch epoch)
-    {
-        usedEpochs.insert(epoch);
-        if (epoch >= nextEpochHint && epoch < (std::numeric_limits<GraphicsConnectionEpoch>::max)())
-        {
-            nextEpochHint = epoch + 1U;
-        }
-    }
-
     std::weak_ptr<graphics_backend_detail::ManagedArena> arena;
     const std::uint64_t brokerId = 0;
 
@@ -899,7 +890,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     bool shuttingDown = false;
     GraphicsAllocationId nextAllocationId = 1;
     GraphicsLeaseId nextLeaseId = 1;
-    GraphicsConnectionEpoch nextEpochHint = 1;
+    GraphicsConnectionEpoch nextEpoch = 1;
 
     std::unordered_set<GraphicsConnectionEpoch> usedEpochs;
     std::unordered_map<GraphicsConnectionEpoch, PeerEpochSession> epochs;
@@ -981,7 +972,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::registerPeer(
         session.classes.push_back(Impl::ClassSlotState{cls, 0U, 0U});
     }
 
-    m_impl->recordUsedEpochLocked(epoch);
+    m_impl->usedEpochs.insert(epoch);
     m_impl->epochs.emplace(epoch, std::move(session));
     return {};
 }
@@ -1004,7 +995,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::registerReaderPeer(
     session.epoch = epoch;
     session.isWriter = false;
     session.status = Impl::EpochStatus::Active;
-    m_impl->recordUsedEpochLocked(epoch);
+    m_impl->usedEpochs.insert(epoch);
     m_impl->epochs.emplace(epoch, std::move(session));
     return {};
 }
@@ -1637,7 +1628,7 @@ GraphicsBrokerResult<GraphicsReaderLease> GraphicsSharedBroker::share(
             readerSession.epoch = readerEpoch;
             readerSession.isWriter = false;
             readerSession.status = Impl::EpochStatus::Active;
-            m_impl->recordUsedEpochLocked(readerEpoch);
+            m_impl->usedEpochs.insert(readerEpoch);
             m_impl->epochs.emplace(readerEpoch, std::move(readerSession));
         }
 
@@ -2246,10 +2237,27 @@ std::size_t GraphicsSharedBroker::leaseRecordCount() const
     return m_impl->leases.size();
 }
 
-GraphicsConnectionEpoch GraphicsSharedBroker::nextUnusedEpoch() const
+GraphicsBrokerResult<GraphicsConnectionEpoch> GraphicsSharedBroker::allocateEpoch()
 {
     std::lock_guard<std::mutex> lock(m_impl->mutex);
-    return m_impl->nextEpochHint;
+    if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
+    if (m_impl->nextEpoch == 0U) return GraphicsLeaseError::EpochExhausted;
+
+    while (m_impl->usedEpochs.find(m_impl->nextEpoch) != m_impl->usedEpochs.end())
+    {
+        if (m_impl->nextEpoch == (std::numeric_limits<GraphicsConnectionEpoch>::max)())
+        {
+            m_impl->nextEpoch = 0U;
+            return GraphicsLeaseError::EpochExhausted;
+        }
+        ++m_impl->nextEpoch;
+    }
+
+    const GraphicsConnectionEpoch allocated = m_impl->nextEpoch;
+    m_impl->nextEpoch = (allocated == (std::numeric_limits<GraphicsConnectionEpoch>::max)())
+        ? 0U
+        : (allocated + 1U);
+    return allocated;
 }
 
 std::size_t GraphicsSharedBroker::grantedCredits(
@@ -2288,7 +2296,7 @@ std::size_t GraphicsSharedBroker::quarantinedBackingCount() const
     for (const auto& [id, backing] : m_impl->backings)
     {
         (void)id;
-        if (backing.state == GraphicsBackingState::Retiring) ++count;
+        if (backing.state == GraphicsBackingState::Retiring && !backing.quarantineEpochs.empty()) ++count;
     }
     return count;
 }

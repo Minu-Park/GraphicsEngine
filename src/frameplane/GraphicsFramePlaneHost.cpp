@@ -60,7 +60,6 @@ struct HostShared
     GraphicsSharedBroker& broker;
     const GraphicsFramePlaneHostCallbacks callbacks;
     std::atomic<bool> stopping{false};
-    std::atomic<GraphicsConnectionEpoch> nextEpoch{1U};
     mutable std::mutex mutex;
     std::vector<std::shared_ptr<GraphicsFramePlaneHostSession>> sessions;
 };
@@ -703,7 +702,6 @@ GraphicsBrokerResult<std::unique_ptr<GraphicsFramePlaneHost>> GraphicsFramePlane
     QString* error)
 {
     auto shared = std::make_shared<HostShared>(broker, std::move(callbacks));
-    shared->nextEpoch.store(broker.nextUnusedEpoch(), std::memory_order_relaxed);
     const auto registered = broker.setBackingFreedCallback(
         [weak = std::weak_ptr<HostShared>(shared)](const GraphicsFreedBacking& freed) {
             if (const auto locked = weak.lock()) {
@@ -731,11 +729,6 @@ GraphicsFramePlaneHost::GraphicsFramePlaneHost(GraphicsSharedBroker& broker, std
 GraphicsFramePlaneHost::~GraphicsFramePlaneHost()
 {
     shutdown();
-}
-
-GraphicsConnectionEpoch GraphicsFramePlaneHost::peekNextEpoch() const noexcept
-{
-    return m_shared->nextEpoch.load(std::memory_order_relaxed);
 }
 
 std::size_t GraphicsFramePlaneHost::sessionCount() const
@@ -960,7 +953,12 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
     // Single-use nonce consumed before epoch allocation and broker registration.
     invitation.consume();
 
-    const GraphicsConnectionEpoch epoch = m_shared->nextEpoch.fetch_add(1U, std::memory_order_relaxed);
+    const auto epochRes = m_broker.allocateEpoch();
+    if (!epochRes) {
+        return rejectAndClose(channel.get(), GraphicsPeerRejectReason::BrokerRejected,
+            QStringLiteral("Broker rejected epoch allocation (%1).").arg(static_cast<int>(epochRes.error())));
+    }
+    const GraphicsConnectionEpoch epoch = epochRes.value();
     GraphicsBrokerResult<void> registered(GraphicsLeaseError::InvalidInput);
     if (invitation.m_role == GraphicsPeerRole::Producer) {
         if (!invitation.m_producer) {

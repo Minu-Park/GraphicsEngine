@@ -90,6 +90,8 @@ private slots:
     void freedBackingCallbackNamesInstalledPeers();
     void leaseRecordsStayBoundedAcrossAcquireReleaseCycles();
     void secondBackingFreedCallbackRefusedUntilOwnerClears();
+    void allocateEpochIsMonotonicSkipsUsedAndRejectsShutdown();
+    void quarantinedBackingCountExcludesClearedRetiringBackingWithLocalHolder();
 };
 
 void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyPath()
@@ -1668,6 +1670,86 @@ void GraphicsEngineSharedBrokerTests::secondBackingFreedCallbackRefusedUntilOwne
     broker.shutdown();
     QCOMPARE(broker.setBackingFreedCallback([&](const GraphicsFreedBacking&) {}).error(),
              GraphicsLeaseError::Disconnected);
+}
+
+void GraphicsEngineSharedBrokerTests::allocateEpochIsMonotonicSkipsUsedAndRejectsShutdown()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"epoch-alloc", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    const auto e1 = broker.allocateEpoch();
+    QVERIFY(e1.hasValue());
+    QCOMPARE(e1.value(), GraphicsConnectionEpoch{1U});
+    QVERIFY(broker.registerReaderPeer(kReaderPeer1, e1.value()).hasValue());
+
+    // Register epoch 2 directly before calling allocateEpoch(): allocateEpoch() must skip it.
+    QVERIFY(broker.registerPeer(kWriterPeer, 2U, producer, {{256U, 64U, 1U}}).hasValue());
+    const auto e2 = broker.allocateEpoch();
+    QVERIFY(e2.hasValue());
+    QCOMPARE(e2.value(), GraphicsConnectionEpoch{3U});
+
+    // Allocated epochs are never reused even if never registered.
+    const auto e3 = broker.allocateEpoch();
+    QVERIFY(e3.hasValue());
+    QCOMPARE(e3.value(), GraphicsConnectionEpoch{4U});
+
+    broker.shutdown();
+    QCOMPARE(broker.allocateEpoch().error(), GraphicsLeaseError::Disconnected);
+}
+
+void GraphicsEngineSharedBrokerTests::quarantinedBackingCountExcludesClearedRetiringBackingWithLocalHolder()
+{
+    GraphicsEngine engine({1024U});
+    auto producer = engine.registerProducer({"quarantine-count", 0U, 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    std::mutex freedMutex;
+    std::vector<GraphicsAllocationId> freedIds;
+    QVERIFY(broker.setBackingFreedCallback([&](const GraphicsFreedBacking& freed) {
+        std::lock_guard<std::mutex> lock(freedMutex);
+        freedIds.push_back(freed.allocationId);
+    }).hasValue());
+
+    const GraphicsConnectionEpoch writerEpoch = broker.allocateEpoch().value();
+    QVERIFY(broker.registerPeer(kWriterPeer, writerEpoch, producer, {{256U, 64U, 1U}}).hasValue());
+    const GraphicsWriterGrant grant = broker.grantWriter(kWriterPeer, writerEpoch, 256U, 64U).value();
+    {
+        auto view = broker.writableView(grant.leaseId, grant.generation, kWriterPeer, writerEpoch).value();
+        std::memset(view.data, 0x4DU, view.size);
+    }
+    QVERIFY(broker.publish(grant.leaseId, grant.generation, kWriterPeer, writerEpoch).hasValue());
+
+    GraphicsFrame localFrame;
+    {
+        auto localView = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
+        auto imported = GraphicsSharedAllocation::importReadOnlyBytes(localView, 0U, 256U, 64U).value();
+        GraphicsFrameBuilder fb;
+        fb.addImage("q", makeMonoImageFromSpan(imported, 256, 1));
+        localFrame = std::move(fb).publish().value();
+    }
+
+    QVERIFY(broker.markEpochDisconnectedUncertain(kWriterPeer, writerEpoch).hasValue());
+    QCOMPARE(broker.quarantinedBackingCount(), std::size_t{1U});
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Retiring);
+
+    // Clearing the quarantine drops quarantinedBackingCount() to 0 while the local holder keeps it Retiring.
+    const GraphicsDeadEpochProof proof{GraphicsEpochDeathReason::ProcessExited, 4500U, 0, true};
+    QVERIFY(broker.declareEpochDead(kWriterPeer, writerEpoch, proof).hasValue());
+    QCOMPARE(broker.quarantinedBackingCount(), std::size_t{0U});
+    QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Retiring);
+    QCOMPARE(engine.stats().quarantinedBytes, std::size_t{0U});
+    QVERIFY(localFrame.isValid());
+    QCOMPARE(localFrame.images()[0].payload.pixels[0], std::uint8_t{0x4DU});
+    QCOMPARE(localFrame.images()[0].payload.pixels[255], std::uint8_t{0x4DU});
+
+    // Dropping the last local holder frees the backing.
+    localFrame = {};
+    QCOMPARE(broker.backingState(grant.allocationId).error(), GraphicsLeaseError::UnknownBacking);
+    QCOMPARE(broker.quarantinedBackingCount(), std::size_t{0U});
+    QCOMPARE(engine.stats().managedBytes, std::size_t{0U});
+    std::lock_guard<std::mutex> lock(freedMutex);
+    QCOMPARE(freedIds, std::vector<GraphicsAllocationId>{grant.allocationId});
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)
