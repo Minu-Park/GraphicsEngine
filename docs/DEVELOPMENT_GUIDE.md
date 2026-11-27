@@ -440,6 +440,32 @@ is added, and no blanket one-percent gate is imposed.
 
 Configure a Release renderer build with `GRAPHICSENGINE_BUILD_TESTS=ON` and `GRAPHICSENGINE_BUILD_PERF_TESTS=ON`. Record the commit, machine, Qt and VTK versions, display visibility and environment with every report. Run the ingress normal, mixed and ceiling commands and the presentation offscreen and native commands below in three independent sequential processes per condition. Use the same inputs, warmup and platform for both revisions; retain the JSON and external peak RSS. The ingress apply hook is not a paint measurement, and Grid paints can exceed submitted frames. Record unavailable per-source paint and device workload metrics as missing rather than inferring them from applied counts. Device and Script workloads require their own consumer harness and hardware.
 
+### Viewer entry-point characterization
+
+The following tests characterize the current surface before the single-ingress cut. Names without a suite prefix are `GraphicsEngineFrameRoutingTests`; these tests do not assert the future API shape. Native exact-revision render completion remains unpinned by the offscreen suite.
+
+| Current public entry point | Characterization evidence |
+|---|---|
+| Constructor and context | `viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange`, `viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown` |
+| Producer admission, inspection and viewer registration | `GraphicsEngineBackendTests::eachTypedError`, `sharedAllocationLifecycleAndReadOnlyViews`, `sharedFramesAcrossTwoViewers` |
+| `setFrame` | `guiSetFrameAppliesBeforeReturnWhenNotPaused`, `setFrameUsesConfiguredPolicy`, `hiddenViewAdmitsAndSkips` |
+| `setSourceFrame` | `presentsMixedSourceFrames` |
+| `setPreviewSourceFrame` | `buildsThreeIndependentPreviewSources` |
+| `submitPresentation` | `guiOrderedSubmissionKeepsFifoOrder`, `coalescesLatestFramesPerSource`, `strictHiddenCompletesTrue` |
+| `loadFile` and Open | `fileLoadBypassesIngressAccounting`, `generalFileLoadPreservesImageAndDepthRouting`, `interactiveLoadOffersProjectionOnlyForUnorganizedGeometry` |
+| `projectRange` | `viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange` |
+| `setSources` and `sources` | `validatesExplicitSourceRegistry`, `sourceReregistrationAndImageOnlyTransitionDiscardOldGeometry` |
+| Active resource, 2D source and source layout | `publicPageStateAndCommandsFollowModeFilter`, `activeResourcesAliasCurrentFrame` |
+| `clearData` and `enqueuePresentationClear` | `clearRemovesActiveResourceIdentity`, `presentationStatsAccountForEveryOutcome` |
+| Shutdown and destruction | `shutdownCancelsQueuedStrict`, `destroyingEngineReleasesBlockedProducers` |
+| Statistics, configuration and display options | `presentationStatsAccountForEveryOutcome`, `paintedFramesCountOncePerPresentedRevision`, `configStateReadbackAnyThread`, `displayOptionsCarryPresentationConfig` |
+| `whenPresentationFinished` | `guiOrderedWaitsForStrictPaint`; exact originating revision across renderer switches is not pinned because it requires a native GL context |
+| Frame and source readbacks | `sharedCurrentFrameSurvivesReplacementAndDestruction`, `sourceSnapshotsPreserveInactiveDataAndSourceLocalIdentity` |
+| Primary, file and projection notifications | `primaryChangesForNamedSourceAndSelection`, `generalFileLoadPreservesImageAndDepthRouting`, `interactiveLoadOffersProjectionOnlyForUnorganizedGeometry` |
+| Viewport, display, camera and selection controls | `viewportOnlyHidesChromeWhileEngineHidden`, `publicPageStateAndCommandsFollowModeFilter`, `sourceGridTransformCoversUniformExplicitAndDegenerateGrids` |
+| Analysis and Live controls | `analysisResultRetainsSnapshotAfterReplacementAndClear`, `livePresentationCallbackRunsOnceAfterPairedCommit` |
+| Save and export | `viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown`, `activeSaveKeepsRequestedFrameAcrossSceneChanges`, `saveDispatchesToWorkerAndRejectsConcurrentRequest` |
+
 ### Continuous native ingress comparison
 
 `GraphicsEngineIngressPerfTests` is a private Release-only, non-CTest target under
