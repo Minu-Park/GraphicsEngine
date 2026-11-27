@@ -147,7 +147,8 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
     if (!sawStart || !sawEnd) { child.kill(); child.waitForFinished(); return false; }
     unsigned long long published = 0, dropped = 0, windowDropped = 0, peerRequests = 0, peerGrants = 0, peerRequestsTotal = 0, peerGrantsTotal = 0, peerAllocs = 0, payloadCopies = 0, payloadCopyBytes = 0, peerCpu = 0, peerWs = 0, peerPeakWs = 0, peerCommit = 0, peerPeakCommit = 0;
     int peerMemoryValid = 0, peerCommitValid = 0;
-    if (std::sscanf(done.constData(), "DONE %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %d %d", &published, &dropped, &windowDropped, &peerRequests, &peerGrants, &peerRequestsTotal, &peerGrantsTotal, &peerAllocs, &payloadCopies, &payloadCopyBytes, &peerCpu, &peerWs, &peerPeakWs, &peerCommit, &peerPeakCommit, &peerMemoryValid, &peerCommitValid) != 17) { child.kill(); child.waitForFinished(); return false; }
+    unsigned long long waitCount = 0, waitTotal = 0, waitP95 = 0, waitMax = 0;
+    if (std::sscanf(done.constData(), "DONE %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %d %d %llu %llu %llu %llu", &published, &dropped, &windowDropped, &peerRequests, &peerGrants, &peerRequestsTotal, &peerGrantsTotal, &peerAllocs, &payloadCopies, &payloadCopyBytes, &peerCpu, &peerWs, &peerPeakWs, &peerCommit, &peerPeakCommit, &peerMemoryValid, &peerCommitValid, &waitCount, &waitTotal, &waitP95, &waitMax) != 21) { child.kill(); child.waitForFinished(); return false; }
     const auto limit = Clock::now() + std::chrono::seconds(30);
     for (;;) {
         { std::lock_guard<std::mutex> lock(mutex); if (received >= published) break; }
@@ -168,6 +169,9 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
            {"totals", QJsonObject{{"published",double(published)},{"droppedNoGrant",double(dropped)},{"hostReceived",double(received)},{"sequenceGaps",double(gaps)},{"verifyFailures",double(failures)}}},
            {"window", QJsonObject{{"seconds",seconds},{"hostReceived",double(windowReceived)},{"droppedNoGrant",double(windowDropped)},{"hostReceivedFps",double(windowReceived)/seconds},{"geAppliedFps",double(windowReceived)/seconds}}},
            {"sessionStats", QJsonObject{{"producer_window", QJsonObject{{"creditRequests",double(peerRequests)},{"grants",double(peerGrants)}}},{"producer_total", QJsonObject{{"creditRequests",double(peerRequestsTotal)},{"grants",double(peerGrantsTotal)}}},{"host_window", QJsonObject{{"creditRequests",double(hostEnd.creditRequests-hostStart.creditRequests)},{"grants",double(hostEnd.grants-hostStart.grants)}}},{"host_total", QJsonObject{{"creditRequests",double(hostStats.creditRequests)},{"grants",double(hostStats.grants)}}}}},
+           {"credit_wait_count",double(waitCount)},
+           {"credit_wait_time_ns",QJsonObject{{"total",double(waitTotal)},{"p95",double(waitP95)},{"max",double(waitMax)}}},
+           {"transport_fps",double(windowReceived)/seconds},
            {"immutability_violations",double(immutabilityViolations)},
            {"copies_window",QJsonObject{{"count",double(payloadCopies)},{"bytes",double(payloadCopyBytes)}}},
            {"consumers",consumerResults},

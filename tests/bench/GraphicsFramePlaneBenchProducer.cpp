@@ -4,6 +4,8 @@
 #include "frameplane/GraphicsFramePlanePeer.h"
 #include <QCoreApplication>
 #include <chrono>
+#include <array>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -49,6 +51,9 @@ int main(int argc, char** argv)
     auto start = Clock::now();
     std::uint64_t published = 0, dropped = 0, windowDropped = 0;
     PayloadCopies copies;
+    std::array<std::uint64_t, 100000> waits{};
+    std::size_t waitSamples = 0;
+    std::uint64_t waitCount = 0, waitTotalNs = 0, waitMaxNs = 0;
     GraphicsFramePlaneStats initialStats{};
     BenchProcessSample processStart{};
     bool startedWindow = false;
@@ -69,7 +74,17 @@ int main(int argc, char** argv)
         }
         GraphicsFrameBuilder builder(*session.context());
         auto region = builder.reserve<std::uint8_t>(bytes, 64);
-        if (!region) { ++dropped; if (inWindow) ++windowDropped; if (fps == 0) std::this_thread::yield(); continue; }
+        if (!region && fps == 0) {
+            const auto waitStart = Clock::now();
+            do {
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+                region = builder.reserve<std::uint8_t>(bytes, 64);
+            } while (!region && Clock::now() - start < std::chrono::duration<double>(seconds + warmup));
+            const auto ns = std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - waitStart).count());
+            if (inWindow) { ++waitCount; waitTotalNs += ns; waitMaxNs = std::max(waitMaxNs, ns); if (waitSamples < waits.size()) waits[waitSamples++] = ns; }
+            if (!region) break;
+        }
+        if (!region) { ++dropped; if (inWindow) ++windowDropped; continue; }
         const auto copyStart = Clock::now();
         copies.copy(region.value().data(), sources[(sequence - 1) % sources.size()].data(), bytes, true);
         const auto copyEnd = Clock::now();
@@ -99,7 +114,9 @@ int main(int argc, char** argv)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (session.stats().frames < published) return 7;
     const auto finalStats = session.stats();
-    std::printf("DONE %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %d %d\n", static_cast<unsigned long long>(published), static_cast<unsigned long long>(dropped), static_cast<unsigned long long>(windowDropped), static_cast<unsigned long long>(windowEndStats.creditRequests - initialStats.creditRequests), static_cast<unsigned long long>(windowEndStats.grants - initialStats.grants), static_cast<unsigned long long>(finalStats.creditRequests), static_cast<unsigned long long>(finalStats.grants), allocations, static_cast<unsigned long long>(copies.count), static_cast<unsigned long long>(copies.bytes), static_cast<unsigned long long>(processEnd.cpuNs - processStart.cpuNs), static_cast<unsigned long long>(processEnd.workingSet), static_cast<unsigned long long>(processEnd.peakWorkingSet), static_cast<unsigned long long>(processEnd.commit), static_cast<unsigned long long>(processEnd.peakCommit), int(processEnd.memoryValid), int(processEnd.commitValid));
+    std::sort(waits.begin(), waits.begin() + waitSamples);
+    const auto waitP95 = waitSamples ? waits[std::size_t((waitSamples - 1) * 0.95)] : 0;
+    std::printf("DONE %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %d %d %llu %llu %llu %llu\n", static_cast<unsigned long long>(published), static_cast<unsigned long long>(dropped), static_cast<unsigned long long>(windowDropped), static_cast<unsigned long long>(windowEndStats.creditRequests - initialStats.creditRequests), static_cast<unsigned long long>(windowEndStats.grants - initialStats.grants), static_cast<unsigned long long>(finalStats.creditRequests), static_cast<unsigned long long>(finalStats.grants), allocations, static_cast<unsigned long long>(copies.count), static_cast<unsigned long long>(copies.bytes), static_cast<unsigned long long>(processEnd.cpuNs - processStart.cpuNs), static_cast<unsigned long long>(processEnd.workingSet), static_cast<unsigned long long>(processEnd.peakWorkingSet), static_cast<unsigned long long>(processEnd.commit), static_cast<unsigned long long>(processEnd.peakCommit), int(processEnd.memoryValid), int(processEnd.commitValid), static_cast<unsigned long long>(waitCount), static_cast<unsigned long long>(waitTotalNs), static_cast<unsigned long long>(waitP95), static_cast<unsigned long long>(waitMaxNs));
     std::fflush(stdout);
     if (std::getchar() == EOF) return 8;
     session.goodbye();
