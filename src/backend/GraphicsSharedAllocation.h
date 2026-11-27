@@ -50,7 +50,7 @@ struct BrokerAllocateResult final
 {
     GraphicsAllocationRef allocationRef;
     std::uint64_t arenaSeq = 0;
-    std::vector<BrokerArenaEvent> events;
+    BrokerArenaEventBatch events;
 };
 
 struct BrokerPinRetainResult final
@@ -64,7 +64,7 @@ struct BrokerPinResult final
 {
     BrokerPinOutcome outcome = BrokerPinOutcome::Retained;
     std::uint64_t arenaSeq = 0;
-    std::vector<BrokerArenaEvent> events;
+    BrokerArenaEventBatch events;
 };
 
 /** Backend-private seam for broker and internal tests; not part of the installed Engine SDK. */
@@ -92,7 +92,7 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
         std::size_t alignment,
         std::uint64_t allocationId,
         std::uint64_t pinEpoch,
-        std::weak_ptr<BrokerArenaObserver> observer) noexcept;
+        std::weak_ptr<BrokerArenaObserver> observer);
 
     [[nodiscard]] static GraphicsResult<BrokerAllocateResult> brokerRegrantIdle(
         const std::shared_ptr<ManagedArena>& arena,
@@ -150,7 +150,7 @@ public:
         std::size_t bytes,
         std::size_t alignment = alignof(std::max_align_t),
         std::uint32_t generation = 1U,
-        std::uint64_t domainId = 0U) noexcept;
+        std::uint64_t domainId = 0U);
 
     /** Byte layout of one shared backing: the mapped size and where the aligned payload sits inside it. */
     struct SharedLayout
@@ -169,7 +169,7 @@ public:
     [[nodiscard]] static GraphicsResult<std::shared_ptr<Ipc::SharedRegion>> mapBacking(
         Ipc::RegionDescriptor descriptor,
         const SharedLayout& layout,
-        bool writable) noexcept;
+        bool writable);
 
     /**
      * Binds a Published read-only allocation to @p mapping after verifying the sealed generation word.
@@ -179,7 +179,7 @@ public:
         const std::shared_ptr<Ipc::SharedRegion>& mapping,
         const SharedLayout& layout,
         std::uint32_t expectedGeneration,
-        std::function<void()> onFinalRelease = {}) noexcept;
+        std::function<void()> onFinalRelease = {});
 
     /**
      * Binds a Writable allocation of @p generation to a writable @p mapping granted to this peer.
@@ -190,7 +190,7 @@ public:
         const SharedLayout& layout,
         std::uint32_t generation,
         std::uint64_t domainId,
-        std::function<void()> onFinalRelease = {}) noexcept;
+        std::function<void()> onFinalRelease = {});
 
     [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> openReadOnly(
         Ipc::RegionDescriptor descriptor,
@@ -198,10 +198,10 @@ public:
         std::size_t payloadOffset,
         std::size_t payloadCapacity,
         std::size_t alignment,
-        std::uint32_t expectedGeneration) noexcept;
+        std::uint32_t expectedGeneration);
 
     [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> createReadOnlyView(
-        const GraphicsAllocationRef& source) noexcept;
+        const GraphicsAllocationRef& source);
 
     /**
      * Returns a Writable allocation over @p source's mapping that keeps @p source alive.
@@ -209,7 +209,7 @@ public:
      * source's. Precondition: the caller owns @p source's write authority and hands it to the alias.
      */
     [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> createWritableAlias(
-        const GraphicsAllocationRef& source) noexcept;
+        const GraphicsAllocationRef& source);
 
     [[nodiscard]] static GraphicsResult<GraphicsSpan<std::uint8_t>> importReadOnlyBytes(
         const GraphicsAllocationRef& allocation,
@@ -243,7 +243,7 @@ private:
         std::size_t bytes,
         std::size_t alignment,
         std::uint32_t generation,
-        std::thread::id reserveThread) noexcept;
+        std::thread::id reserveThread);
 
     GraphicsSharedAllocation(
         std::weak_ptr<graphics_backend_detail::ManagedArena> arena,

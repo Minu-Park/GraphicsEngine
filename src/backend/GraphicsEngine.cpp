@@ -36,14 +36,14 @@ thread_local bool gForceAllocationFailure = false;
 
 std::atomic<std::uint64_t> gNextDomainId{1U};
 thread_local std::uint64_t gCollectingBrokerId = 0U;
-thread_local std::vector<graphics_backend_detail::BrokerArenaEvent>* gCollectedBrokerEvents = nullptr;
+thread_local graphics_backend_detail::BrokerArenaEventBatch* gCollectedBrokerEvents = nullptr;
 
 class ScopedBrokerEventCollector final
 {
 public:
     ScopedBrokerEventCollector(
         const std::uint64_t brokerId,
-        std::vector<graphics_backend_detail::BrokerArenaEvent>& events) noexcept
+        graphics_backend_detail::BrokerArenaEventBatch& events) noexcept
         : m_prevBrokerId(gCollectingBrokerId)
         , m_prevEvents(gCollectedBrokerEvents)
     {
@@ -62,7 +62,7 @@ public:
 
 private:
     std::uint64_t m_prevBrokerId = 0U;
-    std::vector<graphics_backend_detail::BrokerArenaEvent>* m_prevEvents = nullptr;
+    graphics_backend_detail::BrokerArenaEventBatch* m_prevEvents = nullptr;
 };
 
 [[nodiscard]] constexpr bool isPowerOfTwo(const std::size_t value) noexcept
@@ -97,6 +97,62 @@ ScopedAllocationFailure::~ScopedAllocationFailure()
 #endif
 
 namespace graphics_backend_detail {
+
+BrokerArenaEventBatch::~BrokerArenaEventBatch()
+{
+    clear();
+}
+
+BrokerArenaEventBatch::BrokerArenaEventBatch(BrokerArenaEventBatch&& other) noexcept
+    : m_inlineEvents(other.m_inlineEvents)
+    , m_inlineCount(std::exchange(other.m_inlineCount, 0U))
+    , m_freedHead(std::exchange(other.m_freedHead, nullptr))
+    , m_freedTail(std::exchange(other.m_freedTail, nullptr))
+{
+}
+
+BrokerArenaEventBatch& BrokerArenaEventBatch::operator=(BrokerArenaEventBatch&& other) noexcept
+{
+    if (this != &other)
+    {
+        clear();
+        m_inlineEvents = other.m_inlineEvents;
+        m_inlineCount = std::exchange(other.m_inlineCount, 0U);
+        m_freedHead = std::exchange(other.m_freedHead, nullptr);
+        m_freedTail = std::exchange(other.m_freedTail, nullptr);
+    }
+    return *this;
+}
+
+void BrokerArenaEventBatch::pushFreedBlock(ManagedArenaBlock* const block) noexcept
+{
+    if (block == nullptr) return;
+    block->m_eventNext = nullptr;
+    if (m_freedTail != nullptr)
+    {
+        m_freedTail->m_eventNext = block;
+    }
+    else
+    {
+        m_freedHead = block;
+    }
+    m_freedTail = block;
+}
+
+void BrokerArenaEventBatch::clear() noexcept
+{
+    m_inlineCount = 0;
+    ManagedArenaBlock* cur = m_freedHead;
+    m_freedHead = nullptr;
+    m_freedTail = nullptr;
+    while (cur != nullptr)
+    {
+        ManagedArenaBlock* next = cur->m_eventNext;
+        cur->m_eventNext = nullptr;
+        cur->destroySelf();
+        cur = next;
+    }
+}
 
 class ManagedArena final : public std::enable_shared_from_this<ManagedArena>
 {
@@ -145,7 +201,7 @@ public:
         std::size_t alignment,
         std::uint64_t allocationId,
         std::uint64_t pinEpoch,
-        std::weak_ptr<BrokerArenaObserver> observer) noexcept;
+        std::weak_ptr<BrokerArenaObserver> observer);
     [[nodiscard]] GraphicsResult<BrokerAllocateResult> brokerRegrantIdle(
         std::uint64_t brokerId,
         std::uint64_t allocationId,
@@ -174,13 +230,14 @@ public:
     void shutdown() noexcept;
 
 private:
-    struct PendingBrokerNotification
+    struct PendingSingleBrokerEvent
     {
         std::weak_ptr<BrokerArenaObserver> observer;
         std::uint64_t brokerId = 0;
         std::uint64_t allocationId = 0;
         BrokerArenaEventKind kind = BrokerArenaEventKind::Freed;
         std::uint64_t arenaSeq = 0;
+        bool valid = false;
     };
 
     struct BrokerBlockKey
@@ -247,9 +304,11 @@ private:
     [[nodiscard]] GraphicsResult<GraphicsAllocationRef> allocateWithKind(
         ManagedBackingKind kind, std::uint64_t producerId, std::size_t bytes, std::size_t alignment) noexcept;
 
+    using BrokerBlockMap = std::unordered_map<BrokerBlockKey, ManagedArenaBlock*, BrokerBlockKeyHash>;
+
     void linkWritableLocked(ManagedArenaBlock* allocation) noexcept;
     [[nodiscard]] bool unlinkWritableLocked(ManagedArenaBlock* allocation) noexcept;
-    void linkBrokerBlockLocked(ManagedArenaBlock* allocation) noexcept;
+    void linkBrokerBlockLocked(ManagedArenaBlock* allocation, BrokerBlockMap::node_type brokerNode) noexcept;
     void unlinkBrokerBlockLocked(ManagedArenaBlock* allocation) noexcept;
     [[nodiscard]] ManagedArenaBlock* findBrokerBlockLocked(
         std::uint64_t brokerId, std::uint64_t allocationId) const noexcept;
@@ -259,12 +318,10 @@ private:
     void linkInFlightLocked(InFlightCreate& node) noexcept;
     void unlinkInFlightLocked(InFlightCreate& node) noexcept;
     static void pushToFreeChain(ManagedArenaBlock*& head, ManagedArenaBlock* allocation) noexcept;
-    static void destroyFreeChain(ManagedArenaBlock* head) noexcept;
-    static void dispatchBrokerNotifications(std::vector<PendingBrokerNotification>& notifications) noexcept;
-    void queueBrokerFreeNotificationLocked(
-        ManagedArenaBlock* block, std::vector<PendingBrokerNotification>& notifications) noexcept;
-    void releaseQuarantineHeldLocked(
-        ManagedArenaBlock* block, std::vector<PendingBrokerNotification>& notifications) noexcept;
+    static void dispatchAndDestroyFreeChain(ManagedArenaBlock* head) noexcept;
+    static void dispatchSingleBrokerEvent(const PendingSingleBrokerEvent& pending) noexcept;
+    void queueBrokerFreeLocked(ManagedArenaBlock* block) noexcept;
+    void releaseQuarantineHeldLocked(ManagedArenaBlock* block) noexcept;
 
     [[nodiscard]] ManagedArenaBlock* takeReusableIdleLocked(
         ProducerRecord& producer, ManagedBackingKind kind, std::size_t requestedBytes, std::size_t alignment) noexcept;
@@ -304,7 +361,7 @@ private:
 
     std::unordered_map<std::uint64_t, ProducerRecord> m_producers;
     std::unordered_map<std::uint64_t, std::string> m_viewers;
-    std::unordered_map<BrokerBlockKey, ManagedArenaBlock*, BrokerBlockKeyHash> m_brokerBlocksByKey;
+    BrokerBlockMap m_brokerBlocksByKey;
     ManagedArenaBlock* m_writableHead = nullptr;
     ManagedArenaBlock* m_brokerBlocksHead = nullptr;
     InFlightCreate* m_inFlightHead = nullptr;
@@ -528,7 +585,8 @@ bool ManagedArena::unlinkWritableLocked(ManagedArenaBlock* const allocation) noe
     return true;
 }
 
-void ManagedArena::linkBrokerBlockLocked(ManagedArenaBlock* const allocation) noexcept
+void ManagedArena::linkBrokerBlockLocked(
+    ManagedArenaBlock* const allocation, BrokerBlockMap::node_type brokerNode) noexcept
 {
     if (allocation->m_inBrokerList) return;
     allocation->m_inBrokerList = true;
@@ -536,8 +594,7 @@ void ManagedArena::linkBrokerBlockLocked(ManagedArenaBlock* const allocation) no
     allocation->m_brokerNext = m_brokerBlocksHead;
     if (m_brokerBlocksHead != nullptr) m_brokerBlocksHead->m_brokerPrev = allocation;
     m_brokerBlocksHead = allocation;
-    m_brokerBlocksByKey.emplace(
-        BrokerBlockKey{allocation->m_brokerId, allocation->m_brokerAllocationId}, allocation);
+    m_brokerBlocksByKey.insert(std::move(brokerNode));
 }
 
 void ManagedArena::unlinkBrokerBlockLocked(ManagedArenaBlock* const allocation) noexcept
@@ -654,53 +711,63 @@ void ManagedArena::pushToFreeChain(ManagedArenaBlock*& head, ManagedArenaBlock* 
     head = allocation;
 }
 
-void ManagedArena::destroyFreeChain(ManagedArenaBlock* head) noexcept
+void ManagedArena::dispatchAndDestroyFreeChain(ManagedArenaBlock* head) noexcept
 {
     while (head != nullptr)
     {
         ManagedArenaBlock* next = head->m_next;
         head->m_prev = nullptr;
         head->m_next = nullptr;
+        if (head->m_pendingBrokerFreeNotify)
+        {
+            head->m_pendingBrokerFreeNotify = false;
+            if (gCollectedBrokerEvents != nullptr
+                && head->m_brokerId != 0U
+                && head->m_brokerId == gCollectingBrokerId)
+            {
+                gCollectedBrokerEvents->pushFreedBlock(head);
+                head = next;
+                continue;
+            }
+            if (auto observer = head->m_brokerObserver.lock())
+            {
+                observer->onArenaBackingEvent(
+                    head->m_brokerAllocationId,
+                    BrokerArenaEventKind::Freed,
+                    head->m_brokerArenaSeq);
+            }
+        }
         head->destroySelf();
         head = next;
     }
 }
 
-void ManagedArena::dispatchBrokerNotifications(std::vector<PendingBrokerNotification>& notifications) noexcept
+void ManagedArena::dispatchSingleBrokerEvent(const PendingSingleBrokerEvent& pending) noexcept
 {
-    for (const auto& entry : notifications)
+    if (!pending.valid) return;
+    if (gCollectedBrokerEvents != nullptr
+        && pending.brokerId != 0U
+        && pending.brokerId == gCollectingBrokerId)
     {
-        if (gCollectedBrokerEvents != nullptr && entry.brokerId != 0U && entry.brokerId == gCollectingBrokerId)
-        {
-            gCollectedBrokerEvents->push_back(
-                BrokerArenaEvent{entry.allocationId, entry.kind, entry.arenaSeq});
-            continue;
-        }
-        if (auto observer = entry.observer.lock())
-        {
-            observer->onArenaBackingEvent(entry.allocationId, entry.kind, entry.arenaSeq);
-        }
+        gCollectedBrokerEvents->pushInlineEvent(
+            BrokerArenaEvent{pending.allocationId, pending.kind, pending.arenaSeq});
+        return;
     }
-    notifications.clear();
+    if (auto observer = pending.observer.lock())
+    {
+        observer->onArenaBackingEvent(pending.allocationId, pending.kind, pending.arenaSeq);
+    }
 }
 
-void ManagedArena::queueBrokerFreeNotificationLocked(
-    ManagedArenaBlock* const block, std::vector<PendingBrokerNotification>& notifications) noexcept
+void ManagedArena::queueBrokerFreeLocked(ManagedArenaBlock* const block) noexcept
 {
     if (!block->m_brokerManaged) return;
     unlinkBrokerBlockLocked(block);
-    const std::uint64_t seq = ++block->m_brokerArenaSeq;
-    notifications.push_back(PendingBrokerNotification{
-        block->m_brokerObserver,
-        block->m_brokerId,
-        block->m_brokerAllocationId,
-        BrokerArenaEventKind::Freed,
-        seq
-    });
+    ++block->m_brokerArenaSeq;
+    block->m_pendingBrokerFreeNotify = true;
 }
 
-void ManagedArena::releaseQuarantineHeldLocked(
-    ManagedArenaBlock* const block, std::vector<PendingBrokerNotification>& notifications) noexcept
+void ManagedArena::releaseQuarantineHeldLocked(ManagedArenaBlock* const block) noexcept
 {
     const std::size_t bytes = block->capacity();
     const auto it = m_producers.find(block->producerId());
@@ -719,7 +786,7 @@ void ManagedArena::releaseQuarantineHeldLocked(
             --it->second.mappedRegions;
         }
     }
-    queueBrokerFreeNotificationLocked(block, notifications);
+    queueBrokerFreeLocked(block);
     if (it != m_producers.end()) eraseRetiredProducerIfEmptyLocked(it);
 }
 
@@ -756,7 +823,6 @@ GraphicsResult<std::pair<std::uint64_t, std::string>> ManagedArena::registerProd
 void ManagedArena::unregisterProducer(const std::uint64_t producerId) noexcept
 {
     ManagedArenaBlock* toFreeHead = nullptr;
-    std::vector<PendingBrokerNotification> notifications;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto it = m_producers.find(producerId);
@@ -774,13 +840,12 @@ void ManagedArena::unregisterProducer(const std::uint64_t producerId) noexcept
             ManagedArenaBlock* block = producer.idleHead;
             unlinkIdleLocked(producer, block);
             deductIdleBlockLocked(producer, block);
-            queueBrokerFreeNotificationLocked(block, notifications);
+            queueBrokerFreeLocked(block);
             pushToFreeChain(toFreeHead, block);
         }
         eraseRetiredProducerIfEmptyLocked(it);
     }
-    dispatchBrokerNotifications(notifications);
-    destroyFreeChain(toFreeHead);
+    dispatchAndDestroyFreeChain(toFreeHead);
 }
 
 bool ManagedArena::isProducerActive(const std::uint64_t producerId) const noexcept
@@ -980,7 +1045,6 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
 
     const std::thread::id callerThread = std::this_thread::get_id();
     ManagedArenaBlock* toFreeHead = nullptr;
-    std::vector<PendingBrokerNotification> notifications;
     InFlightCreate inFlight{callerThread};
 
     {
@@ -1017,7 +1081,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
 
         for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
         {
-            queueBrokerFreeNotificationLocked(evicted, notifications);
+            queueBrokerFreeLocked(evicted);
         }
 
         producer.writableBytes += bytes;
@@ -1026,8 +1090,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
     }
 
     // Free trimmed idle blocks and allocate new backing storage outside the arena mutex.
-    dispatchBrokerNotifications(notifications);
-    destroyFreeChain(toFreeHead);
+    dispatchAndDestroyFreeChain(toFreeHead);
     ManagedArenaBlock* created = nullptr;
     if (!shouldForceAllocationFailure())
     {
@@ -1125,7 +1188,6 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
     }
 
     ManagedArenaBlock* toFreeHead = nullptr;
-    std::vector<PendingBrokerNotification> notifications;
     GraphicsResult<GraphicsAllocationRef> result(GraphicsFrameError::Disconnected);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -1141,7 +1203,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
         }
         for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
         {
-            queueBrokerFreeNotificationLocked(evicted, notifications);
+            queueBrokerFreeLocked(evicted);
         }
 
         ManagedExternalAdmission* admission = shouldForceAllocationFailure()
@@ -1178,8 +1240,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
         }
     }
 
-    dispatchBrokerNotifications(notifications);
-    destroyFreeChain(toFreeHead);
+    dispatchAndDestroyFreeChain(toFreeHead);
     return result;
 }
 
@@ -1195,7 +1256,6 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
     }
 
     ManagedArenaBlock* toFreeHead = nullptr;
-    std::vector<PendingBrokerNotification> notifications;
     GraphicsResult<GraphicsAllocationRef> result(GraphicsFrameError::Disconnected);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -1227,7 +1287,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
         }
         for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
         {
-            queueBrokerFreeNotificationLocked(evicted, notifications);
+            queueBrokerFreeLocked(evicted);
         }
 
         ManagedExternalAdmission* admission = shouldForceAllocationFailure()
@@ -1253,8 +1313,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
         }
     }
 
-    dispatchBrokerNotifications(notifications);
-    destroyFreeChain(toFreeHead);
+    dispatchAndDestroyFreeChain(toFreeHead);
     return result;
 }
 
@@ -1278,7 +1337,7 @@ void ManagedArena::markPublished(ManagedArenaBlock* const allocation) noexcept
 
 bool ManagedArena::retireOrFree(ManagedArenaBlock* const allocation) noexcept
 {
-    std::vector<PendingBrokerNotification> notifications;
+    PendingSingleBrokerEvent pendingEvent;
     bool keepAlive = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -1326,13 +1385,14 @@ bool ManagedArena::retireOrFree(ManagedArenaBlock* const allocation) noexcept
                     m_globalMappedIdleBytes += mapped;
                 }
                 const std::uint64_t seq = ++allocation->m_brokerArenaSeq;
-                notifications.push_back(PendingBrokerNotification{
+                pendingEvent = PendingSingleBrokerEvent{
                     allocation->m_brokerObserver,
                     allocation->m_brokerId,
                     allocation->m_brokerAllocationId,
                     BrokerArenaEventKind::BecameIdle,
-                    seq
-                });
+                    seq,
+                    true
+                };
                 keepAlive = true;
             }
             else
@@ -1349,13 +1409,14 @@ bool ManagedArena::retireOrFree(ManagedArenaBlock* const allocation) noexcept
                     }
                 }
                 const std::uint64_t seq = ++allocation->m_brokerArenaSeq;
-                notifications.push_back(PendingBrokerNotification{
+                pendingEvent = PendingSingleBrokerEvent{
                     allocation->m_brokerObserver,
                     allocation->m_brokerId,
                     allocation->m_brokerAllocationId,
                     BrokerArenaEventKind::Freed,
-                    seq
-                });
+                    seq,
+                    true
+                };
                 if (it != m_producers.end())
                 {
                     eraseRetiredProducerIfEmptyLocked(it);
@@ -1409,7 +1470,7 @@ bool ManagedArena::retireOrFree(ManagedArenaBlock* const allocation) noexcept
         }
     }
 
-    dispatchBrokerNotifications(notifications);
+    dispatchSingleBrokerEvent(pendingEvent);
     return keepAlive;
 }
 
@@ -1502,7 +1563,6 @@ void ManagedArena::beginShutdown() noexcept
 void ManagedArena::shutdown() noexcept
 {
     ManagedArenaBlock* toFreeHead = nullptr;
-    std::vector<PendingBrokerNotification> notifications;
     {
         std::unique_lock<std::mutex> lock(m_mutex);
         m_shuttingDown = true;
@@ -1536,7 +1596,7 @@ void ManagedArena::shutdown() noexcept
                 ManagedArenaBlock* block = producer.idleHead;
                 unlinkIdleLocked(producer, block);
                 deductIdleBlockLocked(producer, block);
-                queueBrokerFreeNotificationLocked(block, notifications);
+                queueBrokerFreeLocked(block);
                 pushToFreeChain(toFreeHead, block);
             }
         }
@@ -1551,7 +1611,7 @@ void ManagedArena::shutdown() noexcept
             brokerCur->m_brokerPinned = false;
             if (brokerCur->m_brokerQuarantineHeld)
             {
-                releaseQuarantineHeldLocked(brokerCur, notifications);
+                releaseQuarantineHeldLocked(brokerCur);
                 pushToFreeChain(toFreeHead, brokerCur);
             }
             else
@@ -1575,8 +1635,7 @@ void ManagedArena::shutdown() noexcept
         }
     }
 
-    dispatchBrokerNotifications(notifications);
-    destroyFreeChain(toFreeHead);
+    dispatchAndDestroyFreeChain(toFreeHead);
 }
 
 std::uint64_t ManagedArena::registerBroker() noexcept
@@ -1592,19 +1651,18 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
     const std::size_t alignment,
     const std::uint64_t allocationId,
     const std::uint64_t pinEpoch,
-    std::weak_ptr<BrokerArenaObserver> observer) noexcept
+    std::weak_ptr<BrokerArenaObserver> observer)
 {
     if (brokerId == 0U || allocationId == 0U || !GraphicsSharedAllocation::canAllocateSize(bytes, alignment))
     {
         return GraphicsFrameError::InvalidInput;
     }
 
-    std::vector<BrokerArenaEvent> events;
+    BrokerArenaEventBatch events;
     ScopedBrokerEventCollector collector(brokerId, events);
 
     const std::thread::id callerThread = std::this_thread::get_id();
     ManagedArenaBlock* toFreeHead = nullptr;
-    std::vector<PendingBrokerNotification> notifications;
     InFlightCreate inFlight{callerThread};
 
     {
@@ -1621,7 +1679,7 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
         }
         for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
         {
-            queueBrokerFreeNotificationLocked(evicted, notifications);
+            queueBrokerFreeLocked(evicted);
         }
 
         producer.writableBytes += bytes;
@@ -1629,14 +1687,37 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
         linkInFlightLocked(inFlight);
     }
 
-    dispatchBrokerNotifications(notifications);
-    destroyFreeChain(toFreeHead);
+    dispatchAndDestroyFreeChain(toFreeHead);
 
     GraphicsSharedAllocation* created = nullptr;
     if (!shouldForceAllocationFailure())
     {
         created = GraphicsSharedAllocation::createForArena(
             weak_from_this(), m_domainId, producerId, bytes, alignment, 1U, callerThread);
+    }
+
+    BrokerBlockMap::node_type brokerIndexNode;
+    if (created != nullptr)
+    {
+        if (shouldForceAllocationFailure())
+        {
+            created->destroySelf();
+            created = nullptr;
+        }
+        else
+        {
+            try
+            {
+                BrokerBlockMap tmp;
+                tmp.emplace(BrokerBlockKey{brokerId, allocationId}, created);
+                brokerIndexNode = tmp.extract(tmp.begin());
+            }
+            catch (const std::bad_alloc&)
+            {
+                created->destroySelf();
+                created = nullptr;
+            }
+        }
     }
 
     bool commitOk = false;
@@ -1695,7 +1776,7 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
                     created->m_brokerArenaSeq = 1U;
                     created->m_brokerObserver = std::move(observer);
                     arenaSeq = created->m_brokerArenaSeq;
-                    linkBrokerBlockLocked(created);
+                    linkBrokerBlockLocked(created, std::move(brokerIndexNode));
                     linkWritableLocked(created);
                     commitOk = true;
                 }
@@ -1810,7 +1891,6 @@ BrokerPinResult ManagedArena::brokerUpdatePin(
 
     ScopedBrokerEventCollector collector(brokerId, result.events);
     ManagedArenaBlock* idleToFree = nullptr;
-    std::vector<PendingBrokerNotification> notifications;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto* const block = dynamic_cast<GraphicsSharedAllocation*>(findBrokerBlockLocked(brokerId, allocationId));
@@ -1876,7 +1956,7 @@ BrokerPinResult ManagedArena::brokerUpdatePin(
             {
                 if (block->m_brokerQuarantineHeld)
                 {
-                    releaseQuarantineHeldLocked(block, notifications);
+                    releaseQuarantineHeldLocked(block);
                     releasedHeld = true;
                 }
                 else
@@ -1907,20 +1987,13 @@ BrokerPinResult ManagedArena::brokerUpdatePin(
                     unlinkIdleLocked(it->second, block);
                     deductIdleBlockLocked(it->second, block);
                 }
-                unlinkBrokerBlockLocked(block);
+                queueBrokerFreeLocked(block);
                 if (it != m_producers.end())
                 {
                     eraseRetiredProducerIfEmptyLocked(it);
                 }
-                result.arenaSeq = ++block->m_brokerArenaSeq;
+                result.arenaSeq = block->m_brokerArenaSeq;
                 result.outcome = BrokerPinOutcome::Freed;
-                notifications.push_back(PendingBrokerNotification{
-                    block->m_brokerObserver,
-                    block->m_brokerId,
-                    block->m_brokerAllocationId,
-                    BrokerArenaEventKind::Freed,
-                    result.arenaSeq
-                });
                 idleToFree = block;
             }
             else
@@ -1931,15 +2004,15 @@ BrokerPinResult ManagedArena::brokerUpdatePin(
         }
     }
 
-    dispatchBrokerNotifications(notifications);
     if (idleToFree != nullptr)
     {
-        idleToFree->destroySelf();
+        idleToFree->m_prev = nullptr;
+        idleToFree->m_next = nullptr;
+        dispatchAndDestroyFreeChain(idleToFree);
     }
     refToRelease = {};
 
-    for (const auto& ev : result.events)
-    {
+    result.events.forEach([&](const BrokerArenaEvent& ev) noexcept {
         if (ev.allocationId == allocationId && ev.arenaSeq > result.arenaSeq)
         {
             result.arenaSeq = ev.arenaSeq;
@@ -1952,7 +2025,7 @@ BrokerPinResult ManagedArena::brokerUpdatePin(
                 result.outcome = BrokerPinOutcome::Freed;
             }
         }
-    }
+    });
     return result;
 }
 
@@ -2064,7 +2137,7 @@ GraphicsResult<BrokerAllocateResult> SharedArenaAccess::brokerAllocateShared(
     const std::size_t alignment,
     const std::uint64_t allocationId,
     const std::uint64_t pinEpoch,
-    std::weak_ptr<BrokerArenaObserver> observer) noexcept
+    std::weak_ptr<BrokerArenaObserver> observer)
 {
     if (!arena) return GraphicsFrameError::Disconnected;
     return arena->brokerAllocateShared(

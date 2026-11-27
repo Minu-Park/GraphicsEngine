@@ -13,6 +13,7 @@
 #include "GraphicsEngineBackendExport.h"
 #include "engine/GraphicsAllocation.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -23,6 +24,7 @@ class GraphicsSharedAllocation;
 
 namespace graphics_backend_detail {
 
+class BrokerArenaEventBatch;
 class ManagedArena;
 struct SharedArenaAccess;
 
@@ -84,6 +86,7 @@ protected:
     std::thread::id m_reserveThread{};
 
 private:
+    friend class BrokerArenaEventBatch;
     friend class ManagedArena;
     friend class ::GraphicsSharedAllocation;
     friend struct SharedArenaAccess;
@@ -101,10 +104,12 @@ private:
     ManagedArenaBlock* m_next = nullptr;
     ManagedArenaBlock* m_brokerPrev = nullptr;
     ManagedArenaBlock* m_brokerNext = nullptr;
+    ManagedArenaBlock* m_eventNext = nullptr;
     bool m_inWritableList = false;
     bool m_inIdleList = false;
     bool m_inBrokerList = false;
     bool m_brokerManaged = false;
+    bool m_pendingBrokerFreeNotify = false;
     bool m_brokerPinned = false;
     bool m_brokerQuarantined = false;
     bool m_brokerRetired = false;
@@ -116,6 +121,63 @@ private:
     std::uint64_t m_brokerPinEpoch = 0;
     std::uint64_t m_brokerArenaSeq = 0;
     std::weak_ptr<BrokerArenaObserver> m_brokerObserver;
+};
+
+/**
+ * Allocation-free batch of broker arena events returned across the arena mutex boundary.
+ * Inline entries carry immediate stack events (such as BecameIdle/Freed from retireOrFree);
+ * detached freed blocks are owned via intrusive m_eventNext until the consumer clears the batch.
+ */
+class GRAPHICSENGINEBACKEND_EXPORT BrokerArenaEventBatch final
+{
+public:
+    static constexpr std::size_t kInlineEventCapacity = 8;
+
+    BrokerArenaEventBatch() noexcept = default;
+    ~BrokerArenaEventBatch();
+    BrokerArenaEventBatch(const BrokerArenaEventBatch&) = delete;
+    BrokerArenaEventBatch& operator=(const BrokerArenaEventBatch&) = delete;
+    BrokerArenaEventBatch(BrokerArenaEventBatch&& other) noexcept;
+    BrokerArenaEventBatch& operator=(BrokerArenaEventBatch&& other) noexcept;
+
+    [[nodiscard]] bool empty() const noexcept
+    {
+        return m_inlineCount == 0U && m_freedHead == nullptr;
+    }
+
+    void pushInlineEvent(BrokerArenaEvent ev) noexcept
+    {
+        if (m_inlineCount < kInlineEventCapacity)
+        {
+            m_inlineEvents[m_inlineCount++] = ev;
+        }
+    }
+
+    void pushFreedBlock(ManagedArenaBlock* block) noexcept;
+    void clear() noexcept;
+
+    template <typename Fn>
+    void forEach(Fn&& fn) const noexcept
+    {
+        for (std::size_t i = 0; i < m_inlineCount; ++i)
+        {
+            fn(m_inlineEvents[i]);
+        }
+        for (const ManagedArenaBlock* cur = m_freedHead; cur != nullptr; cur = cur->m_eventNext)
+        {
+            fn(BrokerArenaEvent{
+                cur->m_brokerAllocationId,
+                BrokerArenaEventKind::Freed,
+                cur->m_brokerArenaSeq
+            });
+        }
+    }
+
+private:
+    std::array<BrokerArenaEvent, kInlineEventCapacity> m_inlineEvents{};
+    std::size_t m_inlineCount = 0;
+    ManagedArenaBlock* m_freedHead = nullptr;
+    ManagedArenaBlock* m_freedTail = nullptr;
 };
 
 /** Marks @p allocation Published in @p arena; a null arena is ignored. */

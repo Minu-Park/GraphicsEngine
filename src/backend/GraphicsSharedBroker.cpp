@@ -815,16 +815,15 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     }
 
     void applyArenaEvents(
-        const std::vector<graphics_backend_detail::BrokerArenaEvent>& events,
+        const graphics_backend_detail::BrokerArenaEventBatch& events,
         FreedBatch& freedBatch) noexcept
     {
         if (events.empty()) return;
         std::lock_guard<std::mutex> lock(mutex);
         if (shuttingDown) return;
-        for (const auto& ev : events)
-        {
+        events.forEach([&](const graphics_backend_detail::BrokerArenaEvent& ev) noexcept {
             applyArenaEventLocked(ev, freedBatch);
-        }
+        });
     }
 
     void flushCreditAdjustments(
@@ -925,7 +924,6 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         PendingPinSync& sync,
         FreedBatch& freedBatch) noexcept
     {
-        std::vector<graphics_backend_detail::BrokerArenaEvent> collectedEvents;
         if (lockedArena)
         {
             auto res = graphics_backend_detail::SharedArenaAccess::brokerUpdatePin(
@@ -937,9 +935,10 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
                 sync.desiredQuarantined,
                 sync.desiredRetired,
                 std::move(sync.refToRelease));
-            for (const auto& ev : res.events)
+            if (!res.events.empty())
             {
-                collectedEvents.push_back(ev);
+                applyArenaEvents(res.events, freedBatch);
+                res.events.clear();
             }
         }
         else
@@ -947,10 +946,6 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
             sync.refToRelease = {};
         }
 
-        if (!collectedEvents.empty())
-        {
-            applyArenaEvents(collectedEvents, freedBatch);
-        }
         flushCreditAdjustments(lockedArena, freedBatch);
     }
 
@@ -966,7 +961,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         const std::shared_ptr<graphics_backend_detail::ManagedArena>& lockedArena,
         PinSyncBatch& syncs) noexcept
     {
-        std::vector<graphics_backend_detail::BrokerArenaEvent> collectedEvents;
+        FreedBatch freedBatch;
         PendingPinSync* items = syncs.data();
         for (std::size_t i = 0; i < syncs.count; ++i)
         {
@@ -982,9 +977,10 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
                     sync.desiredQuarantined,
                     sync.desiredRetired,
                     std::move(sync.refToRelease));
-                for (const auto& ev : res.events)
+                if (!res.events.empty())
                 {
-                    collectedEvents.push_back(ev);
+                    applyArenaEvents(res.events, freedBatch);
+                    res.events.clear();
                 }
             }
             else
@@ -994,11 +990,6 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         }
         syncs.clear();
 
-        FreedBatch freedBatch;
-        if (!collectedEvents.empty())
-        {
-            applyArenaEvents(collectedEvents, freedBatch);
-        }
         flushCreditAdjustments(lockedArena, freedBatch);
     }
 
@@ -1426,10 +1417,9 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         if (allocRes)
         {
-            for (const auto& ev : allocRes.value().events)
-            {
+            allocRes.value().events.forEach([&](const graphics_backend_detail::BrokerArenaEvent& ev) noexcept {
                 m_impl->applyArenaEventLocked(ev, freedBatch);
-            }
+            });
         }
         if (regrantCandidateId != 0U)
         {
@@ -1643,6 +1633,11 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriter(
                 }
             }
         }
+    }
+
+    if (allocRes)
+    {
+        allocRes.value().events.clear();
     }
 
     if (hasCleanupSync)

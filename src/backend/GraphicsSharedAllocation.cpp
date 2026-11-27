@@ -40,7 +40,7 @@ GraphicsSharedAllocation* GraphicsSharedAllocation::createForArena(
     const std::size_t bytes,
     const std::size_t alignment,
     const std::uint32_t generation,
-    const std::thread::id reserveThread) noexcept
+    const std::thread::id reserveThread)
 {
     if (generation == 0U || !canAllocateSize(bytes, alignment)) return nullptr;
     const std::size_t payloadOffset = computePayloadOffset(alignment);
@@ -50,8 +50,17 @@ GraphicsSharedAllocation* GraphicsSharedAllocation::createForArena(
     {
         return nullptr;
     }
+    if (graphics_backend_detail::shouldForceAllocationFailure()) return nullptr;
 
-    auto region = Ipc::SharedRegion::create(static_cast<qsizetype>(totalBytes), nullptr);
+    std::shared_ptr<Ipc::SharedRegion> region;
+    try
+    {
+        region = Ipc::SharedRegion::create(static_cast<qsizetype>(totalBytes), nullptr);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return nullptr;
+    }
     if (!region || !region->isWritable() || region->data() == nullptr) return nullptr;
 
     auto* const baseBytes = static_cast<std::byte*>(region->data());
@@ -71,7 +80,7 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createWritable(
     const std::size_t bytes,
     const std::size_t alignment,
     const std::uint32_t generation,
-    const std::uint64_t domainId) noexcept
+    const std::uint64_t domainId)
 {
     if (generation == 0U || !canAllocateSize(bytes, alignment)) return GraphicsFrameError::InvalidInput;
     const std::size_t payloadOffset = computePayloadOffset(alignment);
@@ -109,17 +118,26 @@ namespace {
 GraphicsResult<std::shared_ptr<Ipc::SharedRegion>> GraphicsSharedAllocation::mapBacking(
     Ipc::RegionDescriptor descriptor,
     const SharedLayout& layout,
-    const bool writable) noexcept
+    const bool writable)
 {
     if (!descriptor.valid() || !layoutIsValid(layout)) return GraphicsFrameError::InvalidInput;
     if (descriptor.sizeBytes() != 0U && descriptor.sizeBytes() < layout.mappedBytes)
     {
         return GraphicsFrameError::InvalidInput;
     }
+    if (graphics_backend_detail::shouldForceAllocationFailure()) return GraphicsFrameError::Allocation;
 
-    auto region = writable
-        ? Ipc::SharedRegion::open(std::move(descriptor), static_cast<qsizetype>(layout.mappedBytes), true, nullptr)
-        : Ipc::SharedRegion::openReadOnly(std::move(descriptor), static_cast<qsizetype>(layout.mappedBytes), nullptr);
+    std::shared_ptr<Ipc::SharedRegion> region;
+    try
+    {
+        region = writable
+            ? Ipc::SharedRegion::open(std::move(descriptor), static_cast<qsizetype>(layout.mappedBytes), true, nullptr)
+            : Ipc::SharedRegion::openReadOnly(std::move(descriptor), static_cast<qsizetype>(layout.mappedBytes), nullptr);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return GraphicsFrameError::Allocation;
+    }
     if (!region || region->isWritable() != writable || region->constData() == nullptr
         || (writable && region->data() == nullptr) || (!writable && region->data() != nullptr))
     {
@@ -134,7 +152,7 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindReadOnly(
     const std::shared_ptr<Ipc::SharedRegion>& mapping,
     const SharedLayout& layout,
     const std::uint32_t expectedGeneration,
-    std::function<void()> onFinalRelease) noexcept
+    std::function<void()> onFinalRelease)
 {
     if (!mapping || mapping->isWritable() || mapping->constData() == nullptr || expectedGeneration == 0U
         || !layoutIsValid(layout) || static_cast<std::size_t>(mapping->size()) != layout.mappedBytes)
@@ -146,6 +164,7 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindReadOnly(
     {
         return GraphicsFrameError::StaleGeneration;
     }
+    if (graphics_backend_detail::shouldForceAllocationFailure()) return GraphicsFrameError::Allocation;
     const auto* const payloadConst = static_cast<const std::byte*>(mapping->constData()) + layout.payloadOffset;
     auto* allocation = new (std::nothrow) GraphicsSharedAllocation(
         {}, 0U, 0U, mapping, const_cast<std::byte*>(payloadConst), layout.payloadCapacity, layout.payloadOffset,
@@ -161,13 +180,14 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindWritable(
     const SharedLayout& layout,
     const std::uint32_t generation,
     const std::uint64_t domainId,
-    std::function<void()> onFinalRelease) noexcept
+    std::function<void()> onFinalRelease)
 {
     if (!mapping || !mapping->isWritable() || mapping->data() == nullptr || generation == 0U || domainId == 0U
         || !layoutIsValid(layout) || static_cast<std::size_t>(mapping->size()) != layout.mappedBytes)
     {
         return GraphicsFrameError::InvalidInput;
     }
+    if (graphics_backend_detail::shouldForceAllocationFailure()) return GraphicsFrameError::Allocation;
     auto* const payloadBase = static_cast<std::byte*>(mapping->data()) + layout.payloadOffset;
     auto* allocation = new (std::nothrow) GraphicsSharedAllocation(
         {}, domainId, 0U, mapping, payloadBase, layout.payloadCapacity, layout.payloadOffset, layout.alignment,
@@ -184,7 +204,7 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::openReadOnly(
     const std::size_t payloadOffset,
     const std::size_t payloadCapacity,
     const std::size_t alignment,
-    const std::uint32_t expectedGeneration) noexcept
+    const std::uint32_t expectedGeneration)
 {
     if (expectedGeneration == 0U) return GraphicsFrameError::InvalidInput;
     const SharedLayout layout{mappedBytes, payloadOffset, payloadCapacity, alignment};
@@ -194,7 +214,7 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::openReadOnly(
 }
 
 GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createReadOnlyView(
-    const GraphicsAllocationRef& source) noexcept
+    const GraphicsAllocationRef& source)
 {
     if (!source) return GraphicsFrameError::InvalidInput;
     const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(source.get());
@@ -211,8 +231,17 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createReadOnlyVi
     {
         return GraphicsFrameError::StaleGeneration;
     }
+    if (graphics_backend_detail::shouldForceAllocationFailure()) return GraphicsFrameError::Allocation;
 
-    auto roRegion = shared->m_region->mapReadOnly(nullptr);
+    std::shared_ptr<Ipc::SharedRegion> roRegion;
+    try
+    {
+        roRegion = shared->m_region->mapReadOnly(nullptr);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return GraphicsFrameError::Allocation;
+    }
     if (!roRegion || roRegion->isWritable() || roRegion->data() != nullptr || roRegion->constData() == nullptr)
     {
         return GraphicsFrameError::Allocation;
@@ -242,7 +271,7 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createReadOnlyVi
 }
 
 GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createWritableAlias(
-    const GraphicsAllocationRef& source) noexcept
+    const GraphicsAllocationRef& source)
 {
     const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(source.get());
     if (shared == nullptr || shared->m_readOnlyView || !shared->m_region || !shared->m_region->isWritable()
@@ -250,6 +279,7 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createWritableAl
     {
         return GraphicsFrameError::InvalidInput;
     }
+    if (graphics_backend_detail::shouldForceAllocationFailure()) return GraphicsFrameError::Allocation;
     // The alias shares the writable mapping; no new OS mapping is created.
     auto* alias = new (std::nothrow) GraphicsSharedAllocation(
         {}, shared->domainId(), 0U, shared->m_region, const_cast<std::byte*>(shared->base()),
