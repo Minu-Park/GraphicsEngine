@@ -645,6 +645,18 @@ struct IpcChannel::Impl
     }
 
     bool eofObserved = false;
+    quint32 eofFailureCode = 0;
+    const char* eofFailureOp = "eof";
+    bool localCloseDrained = false;
+    std::atomic<bool> duplexReady{false};
+    std::atomic<bool> readSuppressedForTest{false};
+    std::atomic<bool> writePendingForTest{false};
+    std::atomic<bool> waitingInDuplexPumpForTest{false};
+    bool preferWriteFirst = false;
+    bool writeNoProgressActive = false;
+    std::chrono::steady_clock::time_point writeNoProgressDeadline{};
+    int writeNoProgressTimeoutMs = int(kSendTimeoutMs);
+    static constexpr size_t duplexWriteChunkBytes = 64 * 1024;
 #ifndef Q_OS_WIN
     alignas(cmsghdr) char duplexAncillary[CMSG_SPACE(sizeof(int) * 32)]{};
 #endif
@@ -653,8 +665,15 @@ struct IpcChannel::Impl
     HANDLE peerProcess = nullptr;
     HANDLE readEvent = nullptr;
     HANDLE writeEvent = nullptr;
+    HANDLE workEvent = nullptr;
     HANDLE closeEvent = nullptr;
+    std::unique_ptr<char[]> duplexWriteBuffer;
+    OVERLAPPED readOverlapped{};
+    bool readPending = false;
+    OVERLAPPED writeOverlapped{};
+    bool writePending = false;
     std::function<void(void*)> readTimeoutHook;
+    std::function<void()> duplexCloseCancelHook;
     bool host = false;
     bool peerVerified = false;
 #else
@@ -679,6 +698,10 @@ struct IpcChannel::Impl
             CloseHandle(writeEvent);
             writeEvent = nullptr;
         }
+        if (workEvent) {
+            CloseHandle(workEvent);
+            workEvent = nullptr;
+        }
         if (closeEvent) {
             CloseHandle(closeEvent);
             closeEvent = nullptr;
@@ -694,8 +717,9 @@ struct IpcChannel::Impl
 #ifdef Q_OS_WIN
         readEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         writeEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        workEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         closeEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!readEvent || !writeEvent || !closeEvent) {
+        if (!readEvent || !writeEvent || !workEvent || !closeEvent) {
             if (error) *error = systemError(QStringLiteral("CreateEvent"));
             return false;
         }
@@ -716,9 +740,40 @@ struct IpcChannel::Impl
 #endif
     }
 
+#ifdef Q_OS_WIN
+    void reapWindowsDuplex(HANDLE targetPipe, const std::function<void()>* hook = nullptr) noexcept
+    {
+        if (!targetPipe) return;
+        if ((readPending || writePending) && hook && *hook) {
+            (*hook)();
+        } else if ((readPending || writePending) && !hook && duplexCloseCancelHook) {
+            duplexCloseCancelHook();
+        }
+        if (readPending) {
+            CancelIoEx(targetPipe, &readOverlapped);
+            DWORD received = 0;
+            const BOOL ok = GetOverlappedResult(targetPipe, &readOverlapped, &received, TRUE);
+            readPending = false;
+            if (readEvent) ResetEvent(readEvent);
+            if (ok && received > 0) {
+                duplexReceiveSize += size_t(received);
+            }
+        }
+        if (writePending) {
+            CancelIoEx(targetPipe, &writeOverlapped);
+            DWORD written = 0;
+            GetOverlappedResult(targetPipe, &writeOverlapped, &written, TRUE);
+            writePending = false;
+            writePendingForTest.store(false, std::memory_order_release);
+            if (writeEvent) ResetEvent(writeEvent);
+        }
+    }
+#endif
+
     void closeHandlesLocked()
     {
 #ifdef Q_OS_WIN
+        reapWindowsDuplex(pipe);
         if (pipe) {
             CloseHandle(pipe);
             pipe = nullptr;
@@ -749,6 +804,7 @@ struct IpcChannel::Impl
 #ifdef Q_OS_WIN
         HANDLE pipe = nullptr;
         HANDLE peerProcess = nullptr;
+        bool peerVerified = false;
 #else
         int fd = -1;
         int wakeFd = -1;
@@ -784,6 +840,7 @@ struct IpcChannel::Impl
         if (closed.load(std::memory_order_acquire) || !pipe) return false;
         guard.pipe = pipe;
         guard.peerProcess = peerProcess;
+        guard.peerVerified = peerVerified;
 #else
         if (closed.load(std::memory_order_acquire) || fd < 0) return false;
         guard.fd = fd;
@@ -803,6 +860,7 @@ struct IpcChannel::Impl
         if (!pipe) return false;
         guard.pipe = pipe;
         guard.peerProcess = peerProcess;
+        guard.peerVerified = peerVerified;
 #else
         if (fd < 0) return false;
         guard.fd = fd;
@@ -823,6 +881,12 @@ void IpcChannel::setReadTimeoutHookForTest(std::function<void(void*)> hook)
     std::lock_guard<std::mutex> lock(_impl->stateMutex);
     _impl->readTimeoutHook = std::move(hook);
 }
+
+void IpcChannel::setDuplexCloseCancelHookForTest(std::function<void()> hook)
+{
+    std::lock_guard<std::mutex> lock(_impl->stateMutex);
+    _impl->duplexCloseCancelHook = std::move(hook);
+}
 #endif
 
 void IpcChannel::Impl::close()
@@ -835,9 +899,10 @@ void IpcChannel::Impl::close()
 #ifdef Q_OS_WIN
     if (!alreadyClosed) {
         if (closeEvent) SetEvent(closeEvent);
-        if (pipe) CancelIoEx(pipe, nullptr);
+        if (!duplex && pipe) CancelIoEx(pipe, nullptr);
     }
     if (activeIoUsers == 0) {
+        reapWindowsDuplex(pipe);
         closeHandlesLocked();
     }
 #else
@@ -1247,9 +1312,215 @@ qsizetype IpcChannel::bufferedReceiveBytesForTest() const noexcept
     return qsizetype(_impl->framer.bufferedBytes());
 }
 
+void IpcChannel::setDuplexReadSuppressedForTest(bool suppressed) noexcept
+{
+    _impl->readSuppressedForTest.store(suppressed, std::memory_order_release);
+}
+
+bool IpcChannel::hasPendingDuplexWriteForTest() const noexcept
+{
+    return _impl->writePendingForTest.load(std::memory_order_acquire);
+}
+
+bool IpcChannel::isWaitingInDuplexPumpForTest() const noexcept
+{
+    return _impl->waitingInDuplexPumpForTest.load(std::memory_order_acquire);
+}
+
+void IpcChannel::setWriteNoProgressTimeoutForTest(int timeoutMs) noexcept
+{
+    std::lock_guard<std::mutex> lock(_impl->stateMutex);
+    _impl->writeNoProgressTimeoutMs = timeoutMs > 0 ? timeoutMs : 1;
+}
+
 void IpcChannel::wakeDuplex() noexcept
 {
+    if (!_impl || !_impl->duplexReady.load(std::memory_order_acquire)
+        || _impl->closed.load(std::memory_order_acquire)) {
+        return;
+    }
+#ifdef Q_OS_WIN
+    if (_impl->workEvent) {
+        SetEvent(_impl->workEvent);
+    }
+#endif
 }
+
+namespace
+{
+#ifdef Q_OS_WIN
+bool prepareTxCursor(IpcChannel::TxCursor* tx, HANDLE peerProcess, bool peerVerified,
+                     bool isHost, IpcChannel::IpcFailure* failure) noexcept
+#else
+bool prepareTxCursor(IpcChannel::TxCursor* tx, IpcChannel::IpcFailure* failure) noexcept
+#endif
+{
+    if (tx->prepared) return true;
+    if (tx->sliceCount > IpcChannel::maxTxSlices) {
+        if (failure) {
+            *failure = {IpcChannel::IpcFailure::Kind::InvalidArgument, 0,
+                "Invalid IPC TX slice count."};
+        }
+        return false;
+    }
+    size_t payloadBytes = 0;
+    for (size_t index = 0; index < tx->sliceCount; ++index) {
+        const auto& slice = tx->slices[index];
+        if (slice.size > 0 && !slice.data) {
+            if (failure) {
+                *failure = {IpcChannel::IpcFailure::Kind::InvalidArgument, 0,
+                    "Null IPC TX slice."};
+            }
+            return false;
+        }
+        if (slice.size > size_t(IpcChannel::maximumPayloadBytes) - payloadBytes) {
+            if (failure) {
+                *failure = {IpcChannel::IpcFailure::Kind::InvalidArgument, 0,
+                    "The IPC payload exceeds the 16 MiB limit."};
+            }
+            return false;
+        }
+        payloadBytes += slice.size;
+    }
+
+    const bool hasDescriptor = tx->descriptor.valid();
+    size_t winHandleBytes = 0;
+    if (hasDescriptor) {
+#ifdef Q_OS_WIN
+        if (isHost && !peerVerified) {
+            if (failure) {
+                *failure = {IpcChannel::IpcFailure::Kind::InvalidArgument, 0,
+                    "The IPC peer has not been verified."};
+            }
+            return false;
+        }
+        if (!peerProcess) {
+            if (failure) {
+                *failure = {IpcChannel::IpcFailure::Kind::InvalidArgument, 0,
+                    "The IPC peer process is unknown."};
+            }
+            return false;
+        }
+        if (!tx->descriptorDuplicated) {
+            HANDLE remote = nullptr;
+            const DWORD desiredAccess = tx->readOnlyDescriptor ? FILE_MAP_READ : 0;
+            const DWORD duplicateOptions = tx->readOnlyDescriptor ? 0 : DUPLICATE_SAME_ACCESS;
+            if (!DuplicateHandle(GetCurrentProcess(), tx->descriptor.native(), peerProcess,
+                    &remote, desiredAccess, FALSE, duplicateOptions)) {
+                if (failure) {
+                    *failure = {IpcChannel::IpcFailure::Kind::SystemError,
+                        GetLastError(), "DuplicateHandle"};
+                }
+                return false;
+            }
+            tx->descriptorDuplicated = true;
+            tx->duplicatedRemoteHandle = quint64(reinterpret_cast<quintptr>(remote));
+        }
+        winHandleBytes = 8;
+#else
+        if (tx->readOnlyDescriptor) {
+            const int statusFlags = ::fcntl(tx->descriptor.native(), F_GETFL);
+            if (statusFlags < 0) {
+                if (failure) {
+                    *failure = {IpcChannel::IpcFailure::Kind::SystemError,
+                        quint32(errno), "fcntl"};
+                }
+                return false;
+            }
+            if ((statusFlags & O_ACCMODE) != O_RDONLY) {
+                if (failure) {
+                    *failure = {IpcChannel::IpcFailure::Kind::InvalidArgument, 0,
+                        "A read-only IPC export requires an O_RDONLY descriptor."};
+                }
+                return false;
+            }
+            struct stat info{};
+            if (::fstat(tx->descriptor.native(), &info) != 0) {
+                if (failure) {
+                    *failure = {IpcChannel::IpcFailure::Kind::SystemError,
+                        quint32(errno), "fstat"};
+                }
+                return false;
+            }
+            if (info.st_size < 0 || quint64(info.st_size) < tx->descriptor.sizeBytes()) {
+                if (failure) {
+                    *failure = {IpcChannel::IpcFailure::Kind::InvalidArgument, 0,
+                        "The IPC region descriptor is smaller than its declared size."};
+                }
+                return false;
+            }
+        }
+#endif
+    } else {
+#ifdef Q_OS_WIN
+        Q_UNUSED(peerProcess);
+        Q_UNUSED(peerVerified);
+        Q_UNUSED(isHost);
+#endif
+    }
+
+    const quint64 bodyBytes = quint64(1) + quint64(hasDescriptor ? (8 + winHandleBytes) : 0)
+        + quint64(payloadBytes);
+    const quint64 identity = qToLittleEndian(
+        quint64(Ipc::MessageFramer::defaultMagic)
+        | (quint64(Ipc::MessageFramer::defaultVersion) << 32));
+    const quint64 wireLength = qToLittleEndian(bodyBytes);
+    std::memcpy(tx->envelopeHeader.data(), &identity, sizeof(identity));
+    std::memcpy(tx->envelopeHeader.data() + 8, &wireLength, sizeof(wireLength));
+    tx->envelopeHeader[16] = hasDescriptor ? char(kDescriptorFlag) : char(0);
+    size_t envPos = 17;
+    if (hasDescriptor) {
+        const quint64 descSizeLe = qToLittleEndian(tx->descriptor.sizeBytes());
+        std::memcpy(tx->envelopeHeader.data() + envPos, &descSizeLe, sizeof(descSizeLe));
+        envPos += 8;
+#ifdef Q_OS_WIN
+        const quint64 remoteLe = qToLittleEndian(tx->duplicatedRemoteHandle);
+        std::memcpy(tx->envelopeHeader.data() + envPos, &remoteLe, sizeof(remoteLe));
+        envPos += 8;
+#endif
+    }
+    tx->envelopeBytes = envPos;
+    tx->totalBytes = envPos + payloadBytes;
+    tx->bytesSent = 0;
+    tx->prepared = true;
+    return true;
+}
+
+#ifdef Q_OS_WIN
+size_t stageWriteChunk(const IpcChannel::TxCursor& tx, char* dst, size_t maxBytes) noexcept
+{
+    size_t cursorPos = tx.bytesSent;
+    size_t remainingBudget = std::min(maxBytes, tx.totalBytes - cursorPos);
+    size_t staged = 0;
+    size_t runningOffset = 0;
+    auto copySegment = [&](const char* ptr, size_t segLen) {
+        if (segLen == 0) return;
+        if (cursorPos >= runningOffset + segLen) {
+            runningOffset += segLen;
+            return;
+        }
+        if (remainingBudget == 0) {
+            runningOffset += segLen;
+            return;
+        }
+        const size_t inSegOffset = (cursorPos > runningOffset) ? (cursorPos - runningOffset) : 0;
+        const size_t take = std::min(segLen - inSegOffset, remainingBudget);
+        if (take > 0) {
+            std::memcpy(dst + staged, ptr + inSegOffset, take);
+            staged += take;
+            remainingBudget -= take;
+            cursorPos += take;
+        }
+        runningOffset += segLen;
+    };
+    copySegment(tx.envelopeHeader.data(), tx.envelopeBytes);
+    for (size_t index = 0; index < tx.sliceCount; ++index) {
+        copySegment(tx.slices[index].data, tx.slices[index].size);
+    }
+    return staged;
+}
+#endif
+} // namespace
 
 IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
     TxCursor* tx, RxFrameView* rx, DuplexDeadline deadline, IpcFailure* failure) noexcept
@@ -1264,23 +1535,420 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
         if (failure) *failure = {IpcFailure::Kind::InvalidArgument, 0, "pumpDuplex"};
         return DuplexEvent::Error;
     }
-    if (tx && !tx->empty() && !tx->complete()) {
+
+    auto drainClosed = [this, rx, failure]() -> DuplexEvents {
+        std::lock_guard<std::mutex> lock(_impl->stateMutex);
+        if (_impl->duplex && !_impl->localCloseDrained) {
+            _impl->compactDuplexReceive();
+            const auto frameState = _impl->extractBufferedDuplexFrame(rx, failure);
+            if (frameState == Impl::DuplexFrameState::Complete) {
+                return DuplexEvent::ReadComplete;
+            }
+            _impl->localCloseDrained = true;
+            if (frameState == Impl::DuplexFrameState::Invalid) {
+                return DuplexEvent::Error;
+            }
+        }
+        if (failure) *failure = {IpcFailure::Kind::Closed, 0, "close"};
+        return DuplexEvent::Closed;
+    };
+
+    if (_impl->closed.load(std::memory_order_acquire)) {
+        return drainClosed();
+    }
+
+    Impl::IoGuard io;
+    if (!_impl->acquireDuplexIo(io)) {
+        if (_impl->closed.load(std::memory_order_acquire)) {
+            return drainClosed();
+        }
         if (failure) *failure = {IpcFailure::Kind::InvalidArgument, 0, "pumpDuplex"};
         return DuplexEvent::Error;
     }
-    if (_impl->closed.load(std::memory_order_acquire)) {
-        if (failure) *failure = {IpcFailure::Kind::Closed, 0, "close"};
-        return DuplexEvent::Closed;
-    }
-    Impl::IoGuard io;
-    if (!_impl->acquireDuplexIo(io)) {
-        const bool isClosed = _impl->closed.load(std::memory_order_acquire);
-        if (failure) {
-            *failure = isClosed
-                ? IpcFailure{IpcFailure::Kind::Closed, 0, "close"}
-                : IpcFailure{IpcFailure::Kind::InvalidArgument, 0, "pumpDuplex"};
+
+#ifdef Q_OS_WIN
+    std::function<void()> closeCancelHook;
+    int writeNoProgressTimeoutMs = int(kSendTimeoutMs);
+    {
+        std::lock_guard<std::mutex> lock(_impl->stateMutex);
+        writeNoProgressTimeoutMs = _impl->writeNoProgressTimeoutMs;
+        if (_impl->duplexCloseCancelHook) {
+            closeCancelHook = _impl->duplexCloseCancelHook;
         }
-        return isClosed ? DuplexEvent::Closed : DuplexEvent::Error;
+    }
+
+    const bool hasOutboundWork = (tx != nullptr && !tx->empty() && !tx->complete());
+    if (_impl->writePending && (!tx || !tx->prepared)) {
+        _impl->reapWindowsDuplex(io.pipe, &closeCancelHook);
+        io.release();
+        close();
+        if (failure) {
+            *failure = {IpcFailure::Kind::InvalidArgument, 0,
+                "In-flight TxCursor changed while write pending."};
+        }
+        return DuplexEvent::Error;
+    }
+    if (!hasOutboundWork) {
+        _impl->writeNoProgressActive = false;
+    } else {
+        if (!tx->prepared
+            && !prepareTxCursor(tx, io.peerProcess, io.peerVerified, _impl->host, failure)) {
+            _impl->reapWindowsDuplex(io.pipe, &closeCancelHook);
+            io.release();
+            close();
+            return DuplexEvent::Error;
+        }
+        if (!_impl->writeNoProgressActive) {
+            _impl->writeNoProgressActive = true;
+            _impl->writeNoProgressDeadline = std::chrono::steady_clock::now()
+                + std::chrono::milliseconds(writeNoProgressTimeoutMs);
+        }
+    }
+
+    if (!_impl->readPending) {
+        _impl->compactDuplexReceive();
+    }
+
+    enum class StepResult { Idle, Pending, PartialProgress, DidWork, PeerClosed, LocalClosed, FatalError };
+    DuplexEvents eventsOut = DuplexEvent::None;
+    QDeadlineTimer callTimer(deadline.timeoutMs < 0 ? -1 : deadline.timeoutMs);
+
+    auto finishClose = [&]() -> DuplexEvents {
+        _impl->reapWindowsDuplex(io.pipe, &closeCancelHook);
+        io.release();
+        close();
+        if (!_impl->readPending && !_impl->localCloseDrained) {
+            _impl->compactDuplexReceive();
+            const auto frameState = _impl->extractBufferedDuplexFrame(rx, failure);
+            if (frameState == Impl::DuplexFrameState::Complete) {
+                return DuplexEvent::ReadComplete;
+            }
+            _impl->localCloseDrained = true;
+            if (frameState == Impl::DuplexFrameState::Invalid) {
+                return DuplexEvent::Error;
+            }
+        }
+        if (failure && failure->kind == IpcFailure::Kind::None) {
+            *failure = {IpcFailure::Kind::Closed, 0, "close"};
+        }
+        return DuplexEvent::Closed;
+    };
+
+    auto finishPeerClosed = [&](DWORD code, const char* op) -> DuplexEvents {
+        _impl->eofObserved = true;
+        _impl->reapWindowsDuplex(io.pipe, &closeCancelHook);
+        io.release();
+        close();
+        if (!_impl->readPending) {
+            _impl->compactDuplexReceive();
+            const auto frameState = _impl->extractBufferedDuplexFrame(rx, failure);
+            if (frameState == Impl::DuplexFrameState::Complete) {
+                return DuplexEvent::ReadComplete;
+            }
+            _impl->localCloseDrained = true;
+            if (frameState == Impl::DuplexFrameState::Invalid) {
+                return DuplexEvent::Error;
+            }
+        }
+        _impl->localCloseDrained = true;
+        if (failure) *failure = {IpcFailure::Kind::PeerClosed, code, op};
+        return DuplexEvent::Closed;
+    };
+
+    auto finishError = [&]() -> DuplexEvents {
+        _impl->reapWindowsDuplex(io.pipe, &closeCancelHook);
+        io.release();
+        close();
+        _impl->localCloseDrained = true;
+        return DuplexEvent::Error;
+    };
+
+    auto tryReadStep = [&]() -> StepResult {
+        if (_impl->hasCompleteDuplexFrame()) {
+            const auto frameState = _impl->extractBufferedDuplexFrame(rx, failure);
+            if (frameState == Impl::DuplexFrameState::Complete) {
+                eventsOut |= DuplexEvent::ReadComplete;
+                return StepResult::DidWork;
+            }
+            return StepResult::FatalError;
+        }
+        if (_impl->eofObserved) {
+            return StepResult::PeerClosed;
+        }
+        if (_impl->readSuppressedForTest.load(std::memory_order_acquire)) {
+            return _impl->readPending ? StepResult::Pending : StepResult::Idle;
+        }
+        DWORD received = 0;
+        BOOL ok = FALSE;
+        DWORD code = ERROR_SUCCESS;
+        if (!_impl->readPending) {
+            const size_t space = Impl::duplexReceiveCapacity - _impl->duplexReceiveSize;
+            if (space == 0) {
+                if (failure) {
+                    *failure = {IpcFailure::Kind::ProtocolError, 0,
+                        "IPC message buffer exceeded its bound."};
+                }
+                return StepResult::FatalError;
+            }
+            const size_t readCap = std::min<size_t>(size_t(kReadChunkBytes), space);
+            ResetEvent(_impl->readEvent);
+            _impl->readOverlapped = OVERLAPPED{};
+            _impl->readOverlapped.hEvent = _impl->readEvent;
+            ok = ReadFile(io.pipe, _impl->duplexReceiveStorage.get() + _impl->duplexReceiveSize,
+                          DWORD(readCap), nullptr, &_impl->readOverlapped);
+            code = ok ? ERROR_SUCCESS : GetLastError();
+            if (!ok && code == ERROR_IO_PENDING) {
+                _impl->readPending = true;
+                return StepResult::Pending;
+            }
+            if (ok) {
+                ok = GetOverlappedResult(io.pipe, &_impl->readOverlapped, &received, FALSE);
+                code = ok ? ERROR_SUCCESS : GetLastError();
+                ResetEvent(_impl->readEvent);
+            }
+        } else {
+            if (WaitForSingleObject(_impl->readEvent, 0) != WAIT_OBJECT_0) {
+                return StepResult::Pending;
+            }
+            _impl->readPending = false;
+            ok = GetOverlappedResult(io.pipe, &_impl->readOverlapped, &received, FALSE);
+            code = ok ? ERROR_SUCCESS : GetLastError();
+            ResetEvent(_impl->readEvent);
+        }
+        if (!ok) {
+            if (_impl->closed.load(std::memory_order_acquire)) {
+                if (failure) *failure = {IpcFailure::Kind::Closed, code, "ReadFile"};
+                return StepResult::LocalClosed;
+            }
+            if (brokenPipe(code)) {
+                if (failure) *failure = {IpcFailure::Kind::PeerClosed, code, "ReadFile"};
+                return StepResult::PeerClosed;
+            }
+            if (failure) *failure = {IpcFailure::Kind::SystemError, code, "ReadFile"};
+            return StepResult::FatalError;
+        }
+        if (received == 0) {
+            if (failure) *failure = {IpcFailure::Kind::PeerClosed, 0, "ReadFile"};
+            return StepResult::PeerClosed;
+        }
+        _impl->duplexReceiveSize += size_t(received);
+        const auto frameState = _impl->extractBufferedDuplexFrame(rx, failure);
+        if (frameState == Impl::DuplexFrameState::Complete) {
+            eventsOut |= DuplexEvent::ReadComplete;
+            return StepResult::DidWork;
+        }
+        if (frameState == Impl::DuplexFrameState::Invalid) {
+            return StepResult::FatalError;
+        }
+        return StepResult::PartialProgress;
+    };
+
+    auto tryWriteStep = [&]() -> StepResult {
+        if (!hasOutboundWork || tx->complete()) {
+            return StepResult::Idle;
+        }
+        DWORD written = 0;
+        BOOL ok = FALSE;
+        DWORD code = ERROR_SUCCESS;
+        if (!_impl->writePending) {
+            const DWORD chunkLen = DWORD(stageWriteChunk(
+                *tx, _impl->duplexWriteBuffer.get(), Impl::duplexWriteChunkBytes));
+            ResetEvent(_impl->writeEvent);
+            _impl->writeOverlapped = OVERLAPPED{};
+            _impl->writeOverlapped.hEvent = _impl->writeEvent;
+            ok = WriteFile(io.pipe, _impl->duplexWriteBuffer.get(), chunkLen,
+                           nullptr, &_impl->writeOverlapped);
+            code = ok ? ERROR_SUCCESS : GetLastError();
+            if (!ok && code == ERROR_IO_PENDING) {
+                _impl->writePending = true;
+                _impl->writePendingForTest.store(true, std::memory_order_release);
+                return StepResult::Pending;
+            }
+            if (ok) {
+                ok = GetOverlappedResult(io.pipe, &_impl->writeOverlapped, &written, FALSE);
+                code = ok ? ERROR_SUCCESS : GetLastError();
+                ResetEvent(_impl->writeEvent);
+            }
+        } else {
+            if (WaitForSingleObject(_impl->writeEvent, 0) != WAIT_OBJECT_0) {
+                return StepResult::Pending;
+            }
+            _impl->writePending = false;
+            _impl->writePendingForTest.store(false, std::memory_order_release);
+            ok = GetOverlappedResult(io.pipe, &_impl->writeOverlapped, &written, FALSE);
+            code = ok ? ERROR_SUCCESS : GetLastError();
+            ResetEvent(_impl->writeEvent);
+        }
+        if (!ok) {
+            if (_impl->closed.load(std::memory_order_acquire)) {
+                if (failure) *failure = {IpcFailure::Kind::Closed, code, "WriteFile"};
+                return StepResult::LocalClosed;
+            }
+            if (brokenPipe(code)) {
+                if (failure) *failure = {IpcFailure::Kind::PeerClosed, code, "WriteFile"};
+                return StepResult::PeerClosed;
+            }
+            if (failure) *failure = {IpcFailure::Kind::SystemError, code, "WriteFile"};
+            return StepResult::FatalError;
+        }
+        if (written == 0) {
+            if (failure) {
+                *failure = {IpcFailure::Kind::SystemError, 0, "The IPC channel wrote no bytes."};
+            }
+            return StepResult::FatalError;
+        }
+        tx->bytesSent += size_t(written);
+        _impl->writeNoProgressDeadline = std::chrono::steady_clock::now()
+            + std::chrono::milliseconds(writeNoProgressTimeoutMs);
+        if (tx->complete()) {
+            _impl->writeNoProgressActive = false;
+            eventsOut |= DuplexEvent::WriteComplete;
+            return StepResult::DidWork;
+        }
+        return StepResult::PartialProgress;
+    };
+
+    while (true) {
+        if (_impl->closed.load(std::memory_order_acquire)) {
+            return finishClose();
+        }
+        if (_impl->writeNoProgressActive && hasOutboundWork
+            && std::chrono::steady_clock::now() >= _impl->writeNoProgressDeadline) {
+            if (failure) {
+                *failure = {IpcFailure::Kind::Timeout, 0, "The IPC channel write timed out."};
+            }
+            return finishError();
+        }
+
+        const bool runWriteFirst = _impl->preferWriteFirst;
+        StepResult readRes = StepResult::Idle;
+        StepResult writeRes = StepResult::Idle;
+
+        auto handleStepTerminal = [&](StepResult res, const char* op) -> std::optional<DuplexEvents> {
+            if (res == StepResult::FatalError) return finishError();
+            if (res == StepResult::LocalClosed) {
+                if (eventsOut.testFlag(DuplexEvent::ReadComplete)) {
+                    _impl->reapWindowsDuplex(io.pipe, &closeCancelHook);
+                    io.release();
+                    close();
+                    if (failure) *failure = IpcFailure{};
+                    return eventsOut;
+                }
+                return finishClose();
+            }
+            if (res == StepResult::PeerClosed) {
+                if (eventsOut.testFlag(DuplexEvent::ReadComplete)
+                    || eventsOut.testFlag(DuplexEvent::WriteComplete)) {
+                    _impl->eofObserved = true;
+                    _impl->eofFailureCode = failure ? failure->nativeCode : 0;
+                    _impl->eofFailureOp = op;
+                    if (failure) *failure = IpcFailure{};
+                    return eventsOut;
+                }
+                return finishPeerClosed(
+                    (failure && failure->nativeCode != 0) ? failure->nativeCode : _impl->eofFailureCode,
+                    _impl->eofFailureOp ? _impl->eofFailureOp : op);
+            }
+            return std::nullopt;
+        };
+
+        if (runWriteFirst) {
+            writeRes = tryWriteStep();
+            if (auto terminal = handleStepTerminal(writeRes, "WriteFile")) return *terminal;
+            if (!eventsOut.testFlag(DuplexEvent::ReadComplete)) {
+                readRes = tryReadStep();
+                if (auto terminal = handleStepTerminal(readRes, "ReadFile")) return *terminal;
+            }
+        } else {
+            if (!eventsOut.testFlag(DuplexEvent::ReadComplete)) {
+                readRes = tryReadStep();
+                if (auto terminal = handleStepTerminal(readRes, "ReadFile")) return *terminal;
+            }
+            writeRes = tryWriteStep();
+            if (auto terminal = handleStepTerminal(writeRes, "WriteFile")) return *terminal;
+        }
+
+        if (eventsOut.testFlag(DuplexEvent::ReadComplete)
+            || eventsOut.testFlag(DuplexEvent::WriteComplete)) {
+            if (eventsOut.testFlag(DuplexEvent::ReadComplete)
+                && eventsOut.testFlag(DuplexEvent::WriteComplete)) {
+                _impl->preferWriteFirst = !runWriteFirst;
+            } else if (eventsOut.testFlag(DuplexEvent::ReadComplete)) {
+                _impl->preferWriteFirst = true;
+            } else {
+                _impl->preferWriteFirst = false;
+            }
+            return eventsOut;
+        }
+
+        if (eventsOut != DuplexEvent::None) {
+            return eventsOut;
+        }
+
+        if (readRes == StepResult::PartialProgress || writeRes == StepResult::PartialProgress) {
+            continue;
+        }
+
+        const qint64 callerRemaining = deadline.timeoutMs < 0
+            ? -1
+            : std::max<qint64>(0, callTimer.remainingTime());
+        qint64 waitMs = callerRemaining;
+        if (_impl->writeNoProgressActive && hasOutboundWork) {
+            const auto remainingNoProg = std::chrono::duration_cast<std::chrono::milliseconds>(
+                _impl->writeNoProgressDeadline - std::chrono::steady_clock::now()).count();
+            const qint64 boundedNoProg = std::max<qint64>(0, remainingNoProg);
+            if (boundedNoProg == 0) {
+                if (failure) {
+                    *failure = {IpcFailure::Kind::Timeout, 0, "The IPC channel write timed out."};
+                }
+                return finishError();
+            }
+            waitMs = (waitMs < 0) ? boundedNoProg : std::min(waitMs, boundedNoProg);
+        }
+
+        HANDLE events[4]{};
+        DWORD count = 0;
+        events[count++] = _impl->closeEvent;
+        events[count++] = _impl->workEvent;
+        if (_impl->readPending && !_impl->readSuppressedForTest.load(std::memory_order_acquire)) {
+            events[count++] = _impl->readEvent;
+        }
+        if (_impl->writePending) {
+            events[count++] = _impl->writeEvent;
+        }
+
+        _impl->waitingInDuplexPumpForTest.store(true, std::memory_order_release);
+        const DWORD wait = WaitForMultipleObjects(count, events, FALSE,
+            waitMs < 0 ? INFINITE : DWORD(std::min<qint64>(waitMs, 0x7fffffff)));
+        _impl->waitingInDuplexPumpForTest.store(false, std::memory_order_release);
+
+        if (wait == WAIT_OBJECT_0) {
+            return finishClose();
+        }
+        if (wait == WAIT_FAILED) {
+            const DWORD waitCode = GetLastError();
+            if (failure) *failure = {IpcFailure::Kind::SystemError, waitCode, "WaitForMultipleObjects"};
+            return finishError();
+        }
+        if (wait == WAIT_TIMEOUT) {
+            if (_impl->writeNoProgressActive && hasOutboundWork
+                && std::chrono::steady_clock::now() >= _impl->writeNoProgressDeadline) {
+                if (failure) {
+                    *failure = {IpcFailure::Kind::Timeout, 0, "The IPC channel write timed out."};
+                }
+                return finishError();
+            }
+            return DuplexEvent::Timeout;
+        }
+        if (WaitForSingleObject(_impl->workEvent, 0) == WAIT_OBJECT_0) {
+            ResetEvent(_impl->workEvent);
+            eventsOut |= DuplexEvent::Wake;
+        }
+    }
+#else
+    if (tx && !tx->empty() && !tx->complete()) {
+        if (failure) *failure = {IpcFailure::Kind::InvalidArgument, 0, "pumpDuplex"};
+        return DuplexEvent::Error;
     }
 
     _impl->compactDuplexReceive();
@@ -1324,87 +1992,6 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
             return DuplexEvent::Error;
         }
         const size_t readCap = std::min<size_t>(size_t(kReadChunkBytes), space);
-#ifdef Q_OS_WIN
-        ResetEvent(_impl->readEvent);
-        OVERLAPPED overlapped{};
-        overlapped.hEvent = _impl->readEvent;
-        DWORD received = 0;
-        BOOL ok = ReadFile(io.pipe, _impl->duplexReceiveStorage.get() + _impl->duplexReceiveSize,
-                           DWORD(readCap), nullptr, &overlapped);
-        DWORD code = ok ? ERROR_SUCCESS : GetLastError();
-        if (!ok && code == ERROR_IO_PENDING) {
-            HANDLE events[2] = {_impl->readEvent, _impl->closeEvent};
-            const DWORD timeout = deadline.timeoutMs < 0
-                ? INFINITE
-                : DWORD(std::min<qint64>(remaining, 0x7fffffff));
-            const DWORD wait = WaitForMultipleObjects(2, events, FALSE, timeout);
-            if (wait == WAIT_OBJECT_0 + 1) {
-                CancelIoEx(io.pipe, &overlapped);
-                ok = GetOverlappedResult(io.pipe, &overlapped, &received, TRUE);
-                code = ok ? ERROR_SUCCESS : GetLastError();
-                if (ok && received > 0) {
-                    _impl->duplexReceiveSize += size_t(received);
-                    if (_impl->extractBufferedDuplexFrame(rx, failure)
-                        == Impl::DuplexFrameState::Complete) {
-                        return DuplexEvent::ReadComplete;
-                    }
-                }
-                io.release();
-                if (failure) *failure = {IpcFailure::Kind::Closed, 0, "close"};
-                return DuplexEvent::Closed;
-            }
-            if (wait == WAIT_TIMEOUT) {
-                CancelIoEx(io.pipe, &overlapped);
-                ok = GetOverlappedResult(io.pipe, &overlapped, &received, TRUE);
-                code = ok ? ERROR_SUCCESS : GetLastError();
-                if (!ok && code == ERROR_OPERATION_ABORTED) {
-                    return DuplexEvent::Timeout;
-                }
-            } else if (wait != WAIT_OBJECT_0) {
-                const DWORD waitCode = GetLastError();
-                CancelIoEx(io.pipe, &overlapped);
-                GetOverlappedResult(io.pipe, &overlapped, &received, TRUE);
-                io.release();
-                close();
-                if (failure) {
-                    *failure = {IpcFailure::Kind::SystemError, waitCode, "WaitForMultipleObjects"};
-                }
-                return DuplexEvent::Error;
-            } else {
-                ok = GetOverlappedResult(io.pipe, &overlapped, &received, FALSE);
-                code = ok ? ERROR_SUCCESS : GetLastError();
-            }
-        } else if (ok) {
-            ok = GetOverlappedResult(io.pipe, &overlapped, &received, FALSE);
-            code = ok ? ERROR_SUCCESS : GetLastError();
-        }
-        if (!ok) {
-            if (_impl->closed.load(std::memory_order_acquire)) {
-                io.release();
-                if (failure) *failure = {IpcFailure::Kind::Closed, code, "ReadFile"};
-                return DuplexEvent::Closed;
-            }
-            if (brokenPipe(code)) {
-                _impl->eofObserved = true;
-                io.release();
-                close();
-                if (failure) *failure = {IpcFailure::Kind::PeerClosed, code, "ReadFile"};
-                return DuplexEvent::Closed;
-            }
-            io.release();
-            close();
-            if (failure) *failure = {IpcFailure::Kind::SystemError, code, "ReadFile"};
-            return DuplexEvent::Error;
-        }
-        if (received == 0) {
-            _impl->eofObserved = true;
-            io.release();
-            close();
-            if (failure) *failure = {IpcFailure::Kind::PeerClosed, 0, "ReadFile"};
-            return DuplexEvent::Closed;
-        }
-        _impl->duplexReceiveSize += size_t(received);
-#else
         struct pollfd descriptors[2] = {
             {io.fd, POLLIN, 0},
             {io.wakeFd, POLLIN, 0}
@@ -1476,8 +2063,8 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
             return DuplexEvent::Error;
         }
         _impl->duplexReceiveSize += size_t(received);
-#endif
     }
+#endif
 }
 
 bool IpcChannel::beginDuplex(QString* error)
@@ -1497,9 +2084,18 @@ bool IpcChannel::beginDuplex(QString* error)
         if (error) *error = QStringLiteral("Cannot allocate IPC duplex receive storage.");
         return false;
     }
+#ifdef Q_OS_WIN
+    std::unique_ptr<char[]> writeStorage(new (std::nothrow) char[Impl::duplexWriteChunkBytes]);
+    if (!writeStorage) {
+        if (error) *error = QStringLiteral("Cannot allocate IPC duplex write storage.");
+        return false;
+    }
+    _impl->duplexWriteBuffer = std::move(writeStorage);
+#endif
     _impl->duplexReceiveSize = _impl->framer.takeBuffered(storage.get(), Impl::duplexReceiveCapacity);
     _impl->duplexReceiveStorage = std::move(storage);
     _impl->duplex = true;
+    _impl->duplexReady.store(true, std::memory_order_release);
     if (error) error->clear();
     return true;
 }

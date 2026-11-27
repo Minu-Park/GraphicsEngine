@@ -235,10 +235,15 @@ private:
     friend class ::IpcChannelTests;
 #ifdef Q_OS_WIN
     void setReadTimeoutHookForTest(std::function<void(void*)> hook);
+    void setDuplexCloseCancelHookForTest(std::function<void()> hook);
     static std::unique_ptr<IpcChannel> createHostWithPipeQuotaForTest(
         quint32 outBytes, quint32 inBytes, QString* error);
 #endif
     [[nodiscard]] qsizetype bufferedReceiveBytesForTest() const noexcept;
+    void setDuplexReadSuppressedForTest(bool suppressed) noexcept;
+    [[nodiscard]] bool hasPendingDuplexWriteForTest() const noexcept;
+    [[nodiscard]] bool isWaitingInDuplexPumpForTest() const noexcept;
+    void setWriteNoProgressTimeoutForTest(int timeoutMs) noexcept;
     struct Impl;
     explicit IpcChannel(std::unique_ptr<Impl> impl);
     bool sendInternal(const QByteArray& payload, const RegionDescriptor* descriptor,
