@@ -2,6 +2,7 @@
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "frameplane/GraphicsFramePlaneHost.h"
+#include "frameplane/GraphicsFramePlaneOutbox.h"
 #include "frameplane/GraphicsFramePlanePeer.h"
 #include "frameplane/GraphicsFramePlaneProtocol.h"
 #include "frameplane/GraphicsFrameWire.h"
@@ -311,6 +312,9 @@ class GraphicsFramePlaneTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void outboxPreservesBatchAndReleaseOrder();
+    void outboxRejectsWholeInvalidBatch();
+    void outboxCancelsUnstartedInstall();
     void handshakeProducerAndReaderSucceed();
     void handshakeRejectionsNamedAndRegisterNothing();
     void replayedHelloOnALiveSessionIsAProtocolError();
@@ -327,6 +331,64 @@ private slots:
     void shutdownDuringTrafficJoinsAndNoCallbackRunsAfterwards();
     void secondHostOnSameBrokerRefusedUntilFirstDestroyed();
 };
+
+void GraphicsFramePlaneTests::outboxPreservesBatchAndReleaseOrder()
+{
+    Outbox box;
+    OutboundLink install, grant, frame, retire, release, goodbye;
+    install.bind(&box, nullptr, OutboundKind::HostInstall);
+    grant.bind(&box, nullptr, OutboundKind::HostGrant);
+    frame.bind(&box, nullptr, OutboundKind::HostFrame);
+    retire.bind(&box, nullptr, OutboundKind::HostRetire);
+    release.bind(&box, nullptr, OutboundKind::PeerRelease);
+    goodbye.bind(&box, nullptr, OutboundKind::PeerGoodbye);
+    OutboundBatch batch;
+    batch.push(install); batch.push(grant); batch.push(frame); batch.push(retire); batch.push(release);
+    QCOMPARE(box.commit(batch), Outbox::CommitStatus::Committed);
+    QCOMPARE(box.commitGoodbyeAndCloseReleaseAdmission(goodbye), Outbox::CommitStatus::Committed);
+    for (OutboundLink* expected : {&install, &grant, &frame, &retire, &release, &goodbye}) {
+        QCOMPARE(box.startNext(), expected);
+        box.complete(*expected);
+    }
+    QVERIFY(box.startNext() == nullptr);
+}
+
+void GraphicsFramePlaneTests::outboxRejectsWholeInvalidBatch()
+{
+    Outbox box;
+    int wakes = 0;
+    box.setHooks({[](void* p) noexcept { ++*static_cast<int*>(p); }, &wakes});
+    OutboundLink prior, prefix;
+    prior.bind(&box, nullptr, OutboundKind::HostInstall);
+    prefix.bind(&box, nullptr, OutboundKind::HostGrant);
+    QCOMPARE(box.commitSingle(prior), Outbox::CommitStatus::Committed);
+    QCOMPARE(box.startNext(), &prior);
+    OutboundBatch invalid;
+    invalid.push(prefix); invalid.push(prior);
+    QCOMPARE(box.commit(invalid), Outbox::CommitStatus::StateViolation);
+    QVERIFY(box.hasStateViolation());
+    QCOMPARE(box.linkedCount(), std::size_t{0});
+    QVERIFY(prefix.isIdle());
+    QCOMPARE(wakes, 2);
+    box.signalExternalViolation();
+    QCOMPARE(wakes, 2);
+    std::lock_guard<std::mutex> lock(box.mutex());
+    QVERIFY(box.unlinkAllLocked() == &prior);
+}
+
+void GraphicsFramePlaneTests::outboxCancelsUnstartedInstall()
+{
+    Outbox box;
+    OutboundLink install;
+    install.bind(&box, nullptr, OutboundKind::HostInstall);
+    QCOMPARE(box.commitSingle(install), Outbox::CommitStatus::Committed);
+    {
+        std::lock_guard<std::mutex> lock(box.mutex());
+        QVERIFY(box.removeLinkedLocked(install));
+    }
+    QVERIFY(install.isIdle());
+    QVERIFY(box.startNext() == nullptr);
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // 1. Handshake
