@@ -81,6 +81,7 @@ private slots:
     void wrongNonceIsRefused();
     void foreignPidIsRefused();
     void readerRefusesFrameWithMismatchedGenerationWord();
+    void readerDescriptorRefusesWritableMapping();
 private:
     void exerciseReaders(bool fault);
 };
@@ -393,6 +394,82 @@ void GraphicsFramePlaneProcessTests::readerRefusesFrameWithMismatchedGenerationW
     reader.closeWriteChannel();
     QVERIFY2(reader.waitForFinished(10000), "reader did not exit after stdin closed");
     QCOMPARE(reader.exitCode(), 0);
+}
+
+void GraphicsFramePlaneProcessTests::readerDescriptorRefusesWritableMapping()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"read-only-map", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto hostHolder = GraphicsFramePlaneHost::create(broker);
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+
+    QProcess reader;
+    QProcess writer;
+    auto cleanup = qScopeGuard([&] {
+        for (QProcess* proc : {&reader, &writer}) {
+            if (proc->state() != QProcess::NotRunning) {
+                proc->kill();
+                proc->waitForFinished(5000);
+            }
+        }
+    });
+
+    QString error;
+    auto readerInvitation = host.createReaderInvitation(200U, &error);
+    QVERIFY2(readerInvitation, qPrintable(error));
+    QVERIFY2(startPeerProcess(reader, readerInvitation->childToken(), QStringLiteral("reader-write-map"), {},
+                 [&](std::function<void()>* setup, QString* childError) {
+                     return readerInvitation->channel()->childProcessSetup(setup, childError);
+                 },
+                 &error),
+        qPrintable(error));
+    auto readerPin = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(reader.processId()), &error);
+    QVERIFY2(readerPin.hasValue(), qPrintable(error));
+    auto readerAccepted = host.accept(*readerInvitation, std::move(readerPin).value(), 20000);
+    QVERIFY2(readerAccepted, qPrintable(readerAccepted.errorMessage));
+    QByteArray line;
+    QVERIFY2(readLineWithin(reader, &line, 10000), "reader did not report READY");
+    QCOMPARE(line, QByteArray("READY"));
+
+    auto writerInvitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY2(writerInvitation, qPrintable(error));
+    QVERIFY2(startPeerProcess(writer, writerInvitation->childToken(), QStringLiteral("hold"), {},
+                 [&](std::function<void()>* setup, QString* childError) {
+                     return writerInvitation->channel()->childProcessSetup(setup, childError);
+                 },
+                 &error),
+        qPrintable(error));
+    auto writerPin = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(writer.processId()), &error);
+    QVERIFY2(writerPin.hasValue(), qPrintable(error));
+    auto writerAccepted = host.accept(*writerInvitation, std::move(writerPin).value(), 20000);
+    QVERIFY2(writerAccepted, qPrintable(writerAccepted.errorMessage));
+    QVERIFY2(readLineWithin(writer, &line, 10000), "writer did not report PUBLISHED");
+    QCOMPARE(line, QByteArray("PUBLISHED"));
+
+    QList<QByteArray> lines;
+    QVERIFY2(readUntilLine(reader, "DONE", &lines, 10000), "reader did not finish write-map check");
+    QVERIFY2(lines.contains(QByteArray("READMAP ok payload=90 generation=1")),
+        qPrintable(QString::fromLatin1(lines.join('\n'))));
+#ifndef Q_OS_WIN
+    QVERIFY2(lines.contains(QByteArray("ACCESS rdonly=1")), qPrintable(QString::fromLatin1(lines.join('\n'))));
+#endif
+    bool sawOsRefused = false;
+    for (const QByteArray& entry : lines) {
+        if (entry.startsWith("WRITEMAP os=refused code=")) sawOsRefused = true;
+        QVERIFY2(!entry.contains("granted"), qPrintable(QString::fromLatin1(entry)));
+        QVERIFY2(!entry.startsWith("READMAP failed"), qPrintable(QString::fromLatin1(entry)));
+    }
+    QVERIFY2(sawOsRefused, qPrintable(QString::fromLatin1(lines.join('\n'))));
+    QVERIFY2(lines.contains(QByteArray("WRITEMAP api=refused")), qPrintable(QString::fromLatin1(lines.join('\n'))));
+
+    reader.closeWriteChannel();
+    writer.closeWriteChannel();
+    QVERIFY2(reader.waitForFinished(10000), "reader did not exit cleanly");
+    QVERIFY2(writer.waitForFinished(10000), "writer did not exit cleanly");
+    QCOMPARE(reader.exitCode(), 0);
+    QCOMPARE(writer.exitCode(), 0);
 }
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneProcessTests)
