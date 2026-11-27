@@ -42,7 +42,13 @@ enum class GraphicsFrameError : std::uint8_t
     /** A managed grant was reclaimed before use. */
     StaleGeneration,
     /** publish() was called while a write region was still open. */
-    UnsealedWrite
+    UnsealedWrite,
+    /** No prepared backing class covers the requested size and alignment. */
+    ClassNotPrepared,
+    /** A fitting class is prepared, but no credit is currently available. */
+    NoReadyCredit,
+    /** Preparation of the requested class shape was refused by the host. */
+    ClassRefused
 };
 
 /** Minimal C++17 result: a value or a GraphicsFrameError, never both. */

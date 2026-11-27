@@ -689,7 +689,7 @@ void GraphicsEngineSharedBrokerTests::creditExhaustionReturnsCapacityWithoutCopy
         GraphicsFrameBuilder builder(wallet.context());
         auto r = builder.reserve<std::uint8_t>(256U, 64U);
         QVERIFY(!r);
-        QCOMPARE(r.error(), GraphicsFrameError::Capacity);
+        QCOMPARE(r.error(), GraphicsFrameError::NoReadyCredit);
         QCOMPARE(wallet.asyncRequestCount(), std::size_t{1U});
         QCOMPARE(callbackCount.load(std::memory_order_relaxed), std::size_t{1U});
     }
@@ -735,7 +735,7 @@ void GraphicsEngineSharedBrokerTests::creditExhaustionReturnsCapacityWithoutCopy
         GraphicsFrameBuilder b3(wallet.context());
         auto r3 = b3.reserve<std::uint8_t>(256U, 64U);
         QVERIFY(!r3);
-        QCOMPARE(r3.error(), GraphicsFrameError::Capacity);
+        QCOMPARE(r3.error(), GraphicsFrameError::NoReadyCredit);
     }
 
     // Deliver published notifications and share frame1.
@@ -2036,8 +2036,8 @@ void GraphicsEngineSharedBrokerTests::walletOomReserveReclaimShutdown()
         QVERIFY(slice2.hasValue());
         QCOMPARE(wallet.availableCredits(), std::size_t{0U});
 
-        // Empty wallet invokes requestCallback and returns Capacity without OOM error.
-        QCOMPARE(wallet.context().allocate(256U, 64U).error(), GraphicsFrameError::Capacity);
+        // Empty wallet invokes requestCallback and returns NoReadyCredit without OOM error.
+        QCOMPARE(wallet.context().allocate(256U, 64U).error(), GraphicsFrameError::NoReadyCredit);
         QCOMPARE(requests.load(std::memory_order_relaxed), 1);
 
         // Drop slice1 (abandon without publish), then reserve again -> reclaims slice1 under OOM.

@@ -213,8 +213,8 @@ int main(int argc, char** argv)
         std::promise<void> gate;
         const std::shared_future<void> gateOpen = gate.get_future().share();
         GraphicsPeerOptions options;
-        options.onFrame = [&](GraphicsFrame frame) {
-            held = std::move(frame);
+        options.onFrame = [&](GraphicsFrameBatchView batch) {
+            held = batch[0];
             const auto& pixels = held.images()[0].payload.pixels;
             if (readerFault) {
                 volatile auto* writable = const_cast<volatile std::uint8_t*>(pixels.data());

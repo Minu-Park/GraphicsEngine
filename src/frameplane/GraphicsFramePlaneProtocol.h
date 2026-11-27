@@ -14,9 +14,10 @@
 namespace GraphicsFramePlane {
 
 inline constexpr std::uint32_t kProtocolMagic = 0x47454650u; // "GEFP"
-inline constexpr std::uint32_t kProtocolVersion = 2u;
+inline constexpr std::uint32_t kProtocolVersion = 3u;
 inline constexpr std::size_t kNonceBytes = 16u;
 inline constexpr std::size_t kMaxBackingClasses = 256u;
+inline constexpr std::size_t kMaxRouteBytes = 4096u;
 
 enum class GraphicsPeerRole : std::uint8_t
 {
@@ -57,7 +58,10 @@ enum class MessageType : std::uint16_t
     Release = 9,
     Goodbye = 10,
     Frame = 11,
-    Reclaim = 12
+    Reclaim = 12,
+    ClassUpdate = 13,
+    ClassDemand = 14,
+    ClassRefused = 15
 };
 
 struct HelloMessage
@@ -114,10 +118,25 @@ struct CreditRequestMessage
     std::uint64_t alignment = 0;
 };
 
+struct FrameBodySlice
+{
+    const char* data = nullptr;
+    std::size_t size = 0;
+};
+
+enum class DecodePayloadStatus : std::uint8_t
+{
+    Ok = 0,
+    Malformed,
+    RouteTooLarge,
+    InvalidBatch
+};
+
 struct PublishMessage
 {
     std::vector<GraphicsSubmittedLease> leases;
-    QByteArray frameBody;
+    QByteArray routeBytes;
+    std::vector<QByteArray> frameBodies;
 };
 
 struct FrameLeaseEntry
@@ -134,7 +153,26 @@ struct FrameLeaseEntry
 struct FrameMessage
 {
     std::vector<FrameLeaseEntry> readerLeases;
-    QByteArray frameBody;
+    QByteArray routeBytes;
+    std::vector<QByteArray> frameBodies;
+};
+
+struct ClassUpdateMessage
+{
+    std::vector<GraphicsBackingClass> classes;
+};
+
+struct ClassDemandMessage
+{
+    std::uint64_t bytes = 0;
+    std::uint64_t alignment = 0;
+};
+
+struct ClassRefusedMessage
+{
+    std::uint64_t bytes = 0;
+    std::uint64_t alignment = 0;
+    std::string reason;
 };
 
 struct ReleaseMessage
@@ -217,31 +255,59 @@ enum class MessageHeaderStatus : std::uint8_t
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodePublish(const QByteArray& payload, PublishMessage* out);
 
 /**
- * Writes the Publish header and lease table into @p out (preserving @p out's capacity) with a
- * placeholder body length to be patched by finishPublishMessage() after encoding the frame body.
+ * Writes the Publish v3 header, lease table, route bytes, and frame count into @p out
+ * (preserving @p out's capacity), then appends each frame body between beginPublishFrame() and
+ * finishPublishFrame().
  */
 GRAPHICSENGINEFRAMEPLANE_EXPORT void beginPublishMessage(
     std::vector<std::uint8_t>& out,
     const GraphicsSubmittedLease* leases,
-    std::size_t leaseCount);
+    std::size_t leaseCount,
+    const std::uint8_t* routeBytes,
+    std::size_t routeSize,
+    std::size_t frameCount);
 
-GRAPHICSENGINEFRAMEPLANE_EXPORT void finishPublishMessage(
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT std::size_t beginPublishFrame(std::vector<std::uint8_t>& out);
+
+GRAPHICSENGINEFRAMEPLANE_EXPORT void finishPublishFrame(
     std::vector<std::uint8_t>& out,
+    std::size_t sizeOffset,
     std::size_t bodyBytes) noexcept;
 
 /**
- * Decodes a Publish message into @p leasesOut (reusing capacity) and returns a non-owning view
- * of the FrameWire body inside [@p data, @p data + @p size).
+ * Decodes a Publish v3 message into @p leasesOut and @p framesOut (reusing capacity) and returns
+ * non-owning views of route bytes and each FrameWire body inside [@p data, @p data + @p size).
  */
-[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodePublishView(
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT DecodePayloadStatus decodePublishView(
     const char* data,
     std::size_t size,
     std::vector<GraphicsSubmittedLease>& leasesOut,
-    const char** bodyDataOut,
-    std::size_t* bodySizeOut) noexcept;
+    const std::uint8_t** routeDataOut,
+    std::size_t* routeSizeOut,
+    std::vector<FrameBodySlice>& framesOut) noexcept;
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeFrame(const FrameMessage& msg);
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeFrame(const QByteArray& payload, FrameMessage* out);
+
+/** Encodes a Frame v3 message reusing @p out's capacity, copying the pre-encoded route+batch tail from Publish. */
+GRAPHICSENGINEFRAMEPLANE_EXPORT void encodeFrameFromTail(
+    std::vector<std::uint8_t>& out,
+    const FrameLeaseEntry* leases,
+    std::size_t leaseCount,
+    const std::uint8_t* routeData,
+    std::size_t routeSize,
+    std::size_t frameCount,
+    const char* encodedFramesTail,
+    std::size_t encodedFramesTailBytes);
+
+/** Decodes a Frame v3 message into @p leasesOut and @p framesOut without allocating in steady state. */
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT DecodePayloadStatus decodeFrameView(
+    const char* data,
+    std::size_t size,
+    std::vector<FrameLeaseEntry>& leasesOut,
+    const std::uint8_t** routeDataOut,
+    std::size_t* routeSizeOut,
+    std::vector<FrameBodySlice>& framesOut) noexcept;
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeRelease(const ReleaseMessage& msg);
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeRelease(const QByteArray& payload, ReleaseMessage* out);
@@ -251,5 +317,14 @@ GRAPHICSENGINEFRAMEPLANE_EXPORT void finishPublishMessage(
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeReclaim(const ReclaimMessage& msg);
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeReclaim(const QByteArray& payload, ReclaimMessage* out);
+
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeClassUpdate(const ClassUpdateMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassUpdate(const QByteArray& payload, ClassUpdateMessage* out);
+
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeClassDemand(const ClassDemandMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassDemand(const QByteArray& payload, ClassDemandMessage* out);
+
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT QByteArray encodeClassRefused(const ClassRefusedMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassRefused(const QByteArray& payload, ClassRefusedMessage* out);
 
 } // namespace GraphicsFramePlane

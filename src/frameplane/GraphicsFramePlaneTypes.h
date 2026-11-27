@@ -1,13 +1,158 @@
 #pragma once
 
+#include "GraphicsEngineFramePlaneExport.h"
 #include "backend/GraphicsSharedBroker.h"
+#include "engine/GraphicsFrame.h"
 #include "frameplane/GraphicsFramePlaneProtocol.h"
 
 #include <QString>
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <initializer_list>
+#include <type_traits>
 
 namespace GraphicsFramePlane {
+
+/** Lightweight C++17 non-owning span view compatible with contiguous ranges and initializer lists. */
+template <typename T>
+class Span final
+{
+public:
+    using element_type = T;
+    using value_type = std::remove_cv_t<T>;
+    using size_type = std::size_t;
+    using iterator = T*;
+    using const_iterator = const T*;
+
+    constexpr Span() noexcept = default;
+    constexpr Span(T* const data, const std::size_t size) noexcept
+        : m_data(size == 0U ? nullptr : data)
+        , m_size(size)
+    {
+    }
+    template <std::size_t N>
+    constexpr Span(T (&arr)[N]) noexcept
+        : m_data(arr)
+        , m_size(N)
+    {
+    }
+    template <typename U, std::size_t N, std::enable_if_t<std::is_convertible_v<U (*)[], T (*)[]>, int> = 0>
+    constexpr Span(std::array<U, N>& arr) noexcept
+        : m_data(arr.data())
+        , m_size(N)
+    {
+    }
+    template <typename U, std::size_t N, std::enable_if_t<std::is_convertible_v<const U (*)[], T (*)[]>, int> = 0>
+    constexpr Span(const std::array<U, N>& arr) noexcept
+        : m_data(arr.data())
+        , m_size(N)
+    {
+    }
+    template <typename Container,
+              std::enable_if_t<
+                  !std::is_same_v<std::decay_t<Container>, Span>
+                  && std::is_convertible_v<decltype(std::declval<Container&>().data()), T*>
+                  && std::is_convertible_v<decltype(std::declval<Container&>().size()), std::size_t>,
+                  int> = 0>
+    constexpr Span(Container& c) noexcept
+        : m_data(c.size() == 0U ? nullptr : c.data())
+        , m_size(c.size())
+    {
+    }
+    template <typename Container,
+              std::enable_if_t<
+                  !std::is_same_v<std::decay_t<Container>, Span>
+                  && std::is_convertible_v<decltype(std::declval<const Container&>().data()), T*>
+                  && std::is_convertible_v<decltype(std::declval<const Container&>().size()), std::size_t>,
+                  int> = 0>
+    constexpr Span(const Container& c) noexcept
+        : m_data(c.size() == 0U ? nullptr : c.data())
+        , m_size(c.size())
+    {
+    }
+    template <typename U = T, std::enable_if_t<std::is_const_v<U>, int> = 0>
+    constexpr Span(std::initializer_list<value_type> il) noexcept
+        : m_data(il.size() == 0U ? nullptr : il.begin())
+        , m_size(il.size())
+    {
+    }
+
+    [[nodiscard]] constexpr T* data() const noexcept { return m_data; }
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return m_size; }
+    [[nodiscard]] constexpr std::size_t size_bytes() const noexcept { return m_size * sizeof(T); }
+    [[nodiscard]] constexpr bool empty() const noexcept { return m_size == 0U; }
+    [[nodiscard]] constexpr T& operator[](const std::size_t index) const noexcept { return m_data[index]; }
+    [[nodiscard]] constexpr T& front() const noexcept { return m_data[0]; }
+    [[nodiscard]] constexpr T& back() const noexcept { return m_data[m_size - 1U]; }
+    [[nodiscard]] constexpr iterator begin() const noexcept { return m_data; }
+    [[nodiscard]] constexpr iterator end() const noexcept { return m_data + m_size; }
+    [[nodiscard]] constexpr Span subspan(const std::size_t offset, const std::size_t count) const noexcept
+    {
+        if (offset > m_size || count > m_size - offset) return {};
+        return Span(m_data + offset, count);
+    }
+
+private:
+    T* m_data = nullptr;
+    std::size_t m_size = 0;
+};
+
+/** Callback view of an atomic P3 batch transfer; frames may be moved or shared, routeBytes is valid during the callback. */
+class GraphicsFrameBatchView final
+{
+public:
+    constexpr GraphicsFrameBatchView() noexcept = default;
+    constexpr GraphicsFrameBatchView(
+        GraphicsFrame* const frames,
+        const std::size_t frameCount,
+        const std::uint8_t* const routeData,
+        const std::size_t routeSize) noexcept
+        : m_frames(frameCount == 0U ? nullptr : frames)
+        , m_frameCount(frameCount)
+        , m_routeData(routeSize == 0U ? nullptr : routeData)
+        , m_routeSize(routeSize)
+    {
+    }
+
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return m_frameCount; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return m_frameCount == 0U; }
+    [[nodiscard]] constexpr GraphicsFrame& operator[](const std::size_t index) const noexcept { return m_frames[index]; }
+    [[nodiscard]] constexpr GraphicsFrame& frame(const std::size_t index) const noexcept { return m_frames[index]; }
+    [[nodiscard]] constexpr Span<GraphicsFrame> frames() const noexcept { return {m_frames, m_frameCount}; }
+    [[nodiscard]] constexpr GraphicsFrame* begin() const noexcept { return m_frames; }
+    [[nodiscard]] constexpr GraphicsFrame* end() const noexcept { return m_frames + m_frameCount; }
+    [[nodiscard]] constexpr Span<const std::uint8_t> routeBytes() const noexcept { return {m_routeData, m_routeSize}; }
+
+private:
+    GraphicsFrame* m_frames = nullptr;
+    std::size_t m_frameCount = 0;
+    const std::uint8_t* m_routeData = nullptr;
+    std::size_t m_routeSize = 0;
+};
+
+/** Readiness state of a requested backing class shape on a producer peer session. */
+enum class GraphicsClassState : std::uint8_t
+{
+    NotPrepared = 0,
+    Demanded,
+    Cold,
+    Ready,
+    Pinned,
+    Refused
+};
+
+/** Outcome of waiting for a credit on a producer peer session. */
+enum class GraphicsCreditWaitStatus : std::uint8_t
+{
+    Ready = 0,
+    Refused,
+    Cancelled,
+    Closed,
+    Timeout,
+    InvalidInput
+};
 
 /** Why a session's channel ended; the host maps it to a clean close or an uncertain disconnect. */
 enum class GraphicsSessionEndReason : std::uint8_t
@@ -25,7 +170,9 @@ enum class GraphicsSessionEndReason : std::uint8_t
     /** This side called close(). */
     LocalClose,
     /** The host or peer object shut down. */
-    Shutdown
+    Shutdown,
+    /** Peer failed to map an installed region descriptor. */
+    MappingFailed
 };
 
 /** Named reason a checked message closed the session. */
@@ -62,7 +209,11 @@ enum class GraphicsProtocolError : std::uint8_t
     /** A Grant does not match the installed backing or the wallet refused the credit. */
     GrantRejected,
     /** An intrusive outbox batch violated link ownership or state invariants. */
-    OutboundStateViolation
+    OutboundStateViolation,
+    /** Route bytes exceeded kMaxRouteBytes. */
+    RouteTooLarge,
+    /** Batch count or frame payload structure was invalid. */
+    InvalidBatch
 };
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT const char* endReasonName(GraphicsSessionEndReason reason) noexcept;

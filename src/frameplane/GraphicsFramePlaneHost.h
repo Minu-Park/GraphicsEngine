@@ -82,11 +82,13 @@ private:
     bool m_consumed = false;
 };
 
-/** Consumer callbacks; both run on the reporting session's I/O thread. */
+/** Consumer callbacks; all run on the reporting session's I/O thread. */
 struct GraphicsFramePlaneHostCallbacks
 {
-    /** A producer published a frame. The frame keeps its read-only backings alive after shutdown. */
-    std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, GraphicsFrame frame)> onFrame;
+    /** A producer published a frame batch. The frames keep their read-only backings alive after shutdown. */
+    std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, GraphicsFrameBatchView batch)> onFrame;
+    /** A producer demanded backing capacity for (bytes, alignment); coalesced to at most one in-flight per shape. */
+    std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, std::size_t bytes, std::size_t alignment)> onClassDemand;
     std::function<void(const GraphicsSessionEvent& event)> onSessionEvent;
 };
 
@@ -108,6 +110,21 @@ public:
     [[nodiscard]] bool hasEnded() const noexcept;
     /** True once the pinned process exited and the epoch was declared dead. */
     [[nodiscard]] bool isEpochDead() const noexcept;
+
+    /**
+     * Adds new classes or raises slotCount on existing classes for a live producer session. Never shrinks
+     * existing slot counts. Notifies the peer via ClassUpdate and runs grant top-up for new/grown capacity.
+     */
+    [[nodiscard]] bool prepareClasses(Span<const GraphicsBackingClass> classes);
+
+    /**
+     * Refuses future capacity requests for `(bytes, alignment)` on this producer session and notifies the peer
+     * via ClassRefused (sticky for that shape on this session).
+     */
+    [[nodiscard]] bool refuseClass(
+        std::size_t bytes,
+        std::size_t alignment,
+        const QString& reason = {});
 
     /**
      * Closes the channel. The epoch then ends as uncertain unless the peer already said Goodbye: only the pinned

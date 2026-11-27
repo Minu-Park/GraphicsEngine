@@ -2,11 +2,14 @@
 
 ## Unreleased
 
+- Extend FramePlane to protocol v3 (`kProtocolVersion = 3`) with bounded opaque `routeBytes` (`<= 4096`) and atomic multi-frame batches (`GraphicsFrameBatchView`, `publishBatch()`, `RouteTooLarge`, `InvalidBatch`), live non-shrinking class negotiation (`prepareClasses()`, `refuseClass()`, `demandClass()`, `ClassUpdate`, `ClassDemand`, `ClassRefused`, `GraphicsClassState`), bounded `waitForCredit()` + `notifyCreditWaiters()`, typed allocator errors (`ClassNotPrepared`, `NoReadyCredit`, `ClassRefused`, `Disconnected`), `GraphicsSessionEndReason::MappingFailed`, and zero-allocation pooled `GraphicsFramePlanePeerSession::frameSource()` whole-frame context suballocation.
+
 - Add the ten-credit profile C and optional diagnostic B host CPU input to the P0 benchmark comparison.
 
 - Add a P0 Windows benchmark comparison and a diagnostic page-verification switch.
 
 - Add a renderer-free frame-plane benchmark with process metrics, windowed credit counters, fan-out and a smoke test.
+
 - Eliminate steady-state heap allocations on the frame-plane publish path across producer peer and host: reuse session-owned `Publish` wire buffers and `LeaseStorageResolver` ranges, replace `GraphicsSharedCreditWallet` heap slots/maps with preallocated `CreditSlot` pools and a fixed open-addressed `reservedTable` plus a zero-alloc `takeSubmittedLeases()` overload, pool `GraphicsSharedAllocation` wrappers via `GraphicsSharedAllocationPool` and replace `LocalViewPinGuard` with post-region `FinalReleaseAction`, decode `Publish` via `decodePublishView()` into `GraphicsFrameContentPool` (`std::allocate_shared` lease control blocks and recycled slot storage), publish the host session roster before starting session threads, and add `noAllocPeerPublish`, `noAllocHostPublishDecode`, and `noAllocLocalReaderView` probes.
 
 - Replace one-shot frame-plane pre-grant plus throttled grant-one recovery with demand-driven per-class credit top-up (`preGrant`, `Publish`, `CreditRequest`, and `BecameIdle` wakes for starved sessions), publish-yield when another session is starved, `Reclaim` recovery of unreserved wallet credits under shared-budget pressure, `Goodbye{grantsReceived}` reconciliation of in-flight grants, protocol v2 (`kProtocolVersion = 2`), preallocated `GrantRecord` pools + broker `freeLeaseNodes` node reuse for zero-allocation steady publish/release/top-up host I/O cycles, and `GraphicsFramePlaneStats::reclaims`.
