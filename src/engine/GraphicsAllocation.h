@@ -150,6 +150,32 @@ protected:
         m_references.store(1U, std::memory_order_release);
     }
 
+    /**
+     * Seals a Writable subclass-managed backing as Published outside GraphicsFrameBuilder.
+     * Precondition: the caller owns exclusive write authority for this allocation and
+     * invokes it at most once per generation before reader publication.
+     */
+    void publishWritable() noexcept { publish(); }
+
+    /**
+     * Retains one additional reference only if at least one reference is still alive.
+     * Precondition: caller synchronization prevents concurrent destroy() from freeing this
+     * control block while tryRetain() executes.
+     */
+    [[nodiscard]] bool tryRetain() noexcept
+    {
+        std::uint32_t current = m_references.load(std::memory_order_acquire);
+        while (current != 0U)
+        {
+            if (m_references.compare_exchange_weak(
+                    current, current + 1U, std::memory_order_acq_rel, std::memory_order_acquire))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     [[nodiscard]] std::byte* writableBase() const noexcept
     {
         return m_state.load(std::memory_order_acquire) == GraphicsAllocationState::Writable ? m_base : nullptr;

@@ -27,12 +27,44 @@
 #include <limits>
 #include <memory>
 #include <thread>
+#include <vector>
 
+class GraphicsEngine;
 class GraphicsProducer;
+class GraphicsSharedBroker;
 
 namespace graphics_backend_detail {
 
 class ManagedArena;
+class BrokerArenaObserver;
+
+enum class BrokerPinOutcome : std::uint8_t
+{
+    Retained = 0,
+    Idle = 1,
+    Freed = 2
+};
+
+struct BrokerAllocateResult final
+{
+    GraphicsAllocationRef allocationRef;
+    std::uint64_t arenaSeq = 0;
+    std::vector<BrokerArenaEvent> events;
+};
+
+struct BrokerPinRetainResult final
+{
+    bool retained = false;
+    GraphicsAllocationRef allocationRef;
+    std::uint64_t arenaSeq = 0;
+};
+
+struct BrokerPinResult final
+{
+    BrokerPinOutcome outcome = BrokerPinOutcome::Retained;
+    std::uint64_t arenaSeq = 0;
+    std::vector<BrokerArenaEvent> events;
+};
 
 /** Backend-private seam for broker and internal tests; not part of the installed Engine SDK. */
 struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
@@ -44,6 +76,56 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
 
     [[nodiscard]] static GraphicsFrameContext createSharedContext(
         const GraphicsProducer& producer);
+
+    [[nodiscard]] static std::weak_ptr<ManagedArena> arenaOf(const GraphicsEngine& engine) noexcept;
+    [[nodiscard]] static std::weak_ptr<ManagedArena> arenaOf(const GraphicsProducer& producer) noexcept;
+    [[nodiscard]] static std::uint64_t producerIdOf(const GraphicsProducer& producer) noexcept;
+    [[nodiscard]] static std::uint64_t domainIdOf(const std::shared_ptr<ManagedArena>& arena) noexcept;
+    [[nodiscard]] static std::uint64_t registerBroker(const std::shared_ptr<ManagedArena>& arena) noexcept;
+
+    [[nodiscard]] static GraphicsResult<BrokerAllocateResult> brokerAllocateShared(
+        const std::shared_ptr<ManagedArena>& arena,
+        std::uint64_t brokerId,
+        std::uint64_t producerId,
+        std::size_t bytes,
+        std::size_t alignment,
+        std::uint64_t allocationId,
+        std::uint64_t pinEpoch,
+        std::weak_ptr<BrokerArenaObserver> observer) noexcept;
+
+    [[nodiscard]] static GraphicsResult<BrokerAllocateResult> brokerRegrantIdle(
+        const std::shared_ptr<ManagedArena>& arena,
+        std::uint64_t brokerId,
+        std::uint64_t allocationId,
+        std::uint64_t pinEpoch) noexcept;
+
+    [[nodiscard]] static BrokerPinRetainResult brokerPinAndRetain(
+        const std::shared_ptr<ManagedArena>& arena,
+        std::uint64_t brokerId,
+        std::uint64_t allocationId,
+        std::uint32_t expectedGeneration,
+        std::uint64_t pinEpoch) noexcept;
+
+    [[nodiscard]] static BrokerPinResult brokerUpdatePin(
+        const std::shared_ptr<ManagedArena>& arena,
+        std::uint64_t brokerId,
+        std::uint64_t allocationId,
+        std::uint64_t pinEpoch,
+        bool pinned,
+        bool quarantined,
+        bool retired,
+        GraphicsAllocationRef refToRelease) noexcept;
+
+    [[nodiscard]] static GraphicsResult<Ipc::RegionDescriptor> brokerExportReadOnlyDescriptor(
+        const std::shared_ptr<ManagedArena>& arena,
+        std::uint64_t brokerId,
+        std::uint64_t allocationId,
+        std::uint32_t expectedGeneration) noexcept;
+
+    static void brokerAdjustGrantedCredits(
+        const std::shared_ptr<ManagedArena>& arena,
+        std::uint64_t producerId,
+        std::ptrdiff_t delta) noexcept;
 };
 
 } // namespace graphics_backend_detail
@@ -96,6 +178,8 @@ public:
 
 private:
     friend class graphics_backend_detail::ManagedArena;
+    friend struct graphics_backend_detail::SharedArenaAccess;
+    friend class GraphicsSharedBroker;
 
     [[nodiscard]] static GraphicsSharedAllocation* createForArena(
         std::weak_ptr<graphics_backend_detail::ManagedArena> arena,
@@ -131,10 +215,17 @@ private:
 
     [[nodiscard]] SharedHeader* mutableHeader() noexcept;
     [[nodiscard]] const SharedHeader* constHeader() const noexcept;
+    void publishFromBroker() noexcept { publishWritable(); }
+    [[nodiscard]] GraphicsAllocationRef tryRetainFromBroker() noexcept
+    {
+        return tryRetain() ? GraphicsAllocationRef::adoptNew(this) : GraphicsAllocationRef{};
+    }
+    void setBrokerPin(std::shared_ptr<const void> pin) noexcept { m_brokerPin = std::move(pin); }
 
     std::size_t m_payloadOffset = 0;
     std::size_t m_alignment = 0;
-    // Destroy m_region before m_retainedSource so a reader unmaps before the source can regrant.
+    // Destroy m_region before m_retainedSource and m_brokerPin so a reader unmaps before regrant/retire.
+    std::shared_ptr<const void> m_brokerPin;
     GraphicsAllocationRef m_retainedSource;
     std::shared_ptr<Ipc::SharedRegion> m_region;
     bool m_readOnlyView = false;
