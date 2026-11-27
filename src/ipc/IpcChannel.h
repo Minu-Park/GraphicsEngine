@@ -4,15 +4,17 @@
 #include "ipc/RegionDescriptor.h"
 
 #include <QByteArray>
+#include <QFlags>
 #include <QString>
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
 
-#ifdef Q_OS_WIN
 class IpcChannelTests;
-#endif
 
 namespace Ipc
 {
@@ -45,6 +47,111 @@ public:
         /** Present only when the sender attached a region descriptor. */
         std::optional<RegionDescriptor> descriptor;
     };
+
+    /** A received payload borrowed from the duplex framer until the next pump. */
+    struct RxFrameView
+    {
+        const char* data = nullptr;
+        qsizetype size = 0;
+        std::optional<RegionDescriptor> descriptor;
+    };
+
+    enum class DuplexEvent : quint32
+    {
+        None = 0,
+        ReadComplete = 1u << 0,
+        WriteComplete = 1u << 1,
+        Wake = 1u << 2,
+        Timeout = 1u << 3,
+        Closed = 1u << 4,
+        Error = 1u << 5,
+    };
+    Q_DECLARE_FLAGS(DuplexEvents, DuplexEvent)
+
+    /** Caller wait budget for a single `pumpDuplex` invocation (`< 0` waits until an event). */
+    struct DuplexDeadline
+    {
+        int timeoutMs = -1;
+    };
+
+    /** Compact non-allocating failure details reported by `pumpDuplex`. */
+    struct IpcFailure
+    {
+        enum class Kind : quint8
+        {
+            None = 0,
+            InvalidArgument,
+            Closed,
+            PeerClosed,
+            Timeout,
+            ProtocolError,
+            SystemError,
+        };
+
+        Kind kind = Kind::None;
+        quint32 nativeCode = 0;
+        const char* operation = nullptr;
+    };
+
+    /** One contiguous payload slice referenced by an outbound `TxCursor`. */
+    struct TxSlice
+    {
+        const char* data = nullptr;
+        std::size_t size = 0;
+    };
+
+    static constexpr std::size_t maxTxSlices = 8;
+
+    /** Caller-held outbound message cursor advanced incrementally across `pumpDuplex` calls. */
+    struct TxCursor
+    {
+        std::array<TxSlice, maxTxSlices> slices{};
+        std::size_t sliceCount = 0;
+        RegionDescriptor descriptor;
+        bool readOnlyDescriptor = false;
+
+        std::size_t bytesSent = 0;
+        std::size_t totalBytes = 0;
+        std::array<char, 33> envelopeHeader{};
+        std::size_t envelopeBytes = 0;
+        bool prepared = false;
+        bool descriptorDuplicated = false;
+        quint64 duplicatedRemoteHandle = 0;
+
+        [[nodiscard]] bool empty() const noexcept
+        {
+            return !prepared && sliceCount == 0 && !descriptor.valid();
+        }
+        [[nodiscard]] bool complete() const noexcept
+        {
+            return prepared && bytesSent >= totalBytes;
+        }
+        void reset() noexcept
+        {
+            slices.fill({});
+            sliceCount = 0;
+            descriptor.reset();
+            readOnlyDescriptor = false;
+            bytesSent = 0;
+            totalBytes = 0;
+            envelopeHeader.fill(0);
+            envelopeBytes = 0;
+            prepared = false;
+            descriptorDuplicated = false;
+            duplicatedRemoteHandle = 0;
+        }
+    };
+
+    /** Prepare bounded receive storage and attach the channel to a duplex driver. */
+    bool beginDuplex(QString* error);
+
+    /** Signal a waiting `pumpDuplex` call from any thread without allocating. */
+    void wakeDuplex() noexcept;
+
+    /** Advance duplex reads and optional outbound cursor without heap allocation. */
+    [[nodiscard]] DuplexEvents pumpDuplex(TxCursor* tx, RxFrameView* rx,
+                                          DuplexDeadline deadline = {},
+                                          IpcFailure* failure = nullptr) noexcept;
 
     /** @brief Largest user payload accepted in one message. */
     static constexpr qint64 maximumPayloadBytes = 16LL * 1024 * 1024;
@@ -125,10 +232,22 @@ public:
     void close();
 
 private:
-#ifdef Q_OS_WIN
     friend class ::IpcChannelTests;
+#ifdef Q_OS_WIN
     void setReadTimeoutHookForTest(std::function<void(void*)> hook);
+    void setDuplexCloseCancelHookForTest(std::function<void()> hook);
+    static std::unique_ptr<IpcChannel> createHostWithPipeQuotaForTest(
+        quint32 outBytes, quint32 inBytes, QString* error);
+#else
+    bool setSocketBufferSizesForTest(int sndBufBytes, int rcvBufBytes,
+                                     int* actualSndBuf, int* actualRcvBuf, QString* error);
+    bool getSocketBufferSizesForTest(int* actualSndBuf, int* actualRcvBuf, QString* error) const;
 #endif
+    [[nodiscard]] qsizetype bufferedReceiveBytesForTest() const noexcept;
+    void setDuplexReadSuppressedForTest(bool suppressed) noexcept;
+    [[nodiscard]] bool hasPendingDuplexWriteForTest() const noexcept;
+    [[nodiscard]] bool isWaitingInDuplexPumpForTest() const noexcept;
+    void setWriteNoProgressTimeoutForTest(int timeoutMs) noexcept;
     struct Impl;
     explicit IpcChannel(std::unique_ptr<Impl> impl);
     bool sendInternal(const QByteArray& payload, const RegionDescriptor* descriptor,
@@ -136,4 +255,6 @@ private:
 
     std::unique_ptr<Impl> _impl;
 };
+
+Q_DECLARE_OPERATORS_FOR_FLAGS(IpcChannel::DuplexEvents)
 }
