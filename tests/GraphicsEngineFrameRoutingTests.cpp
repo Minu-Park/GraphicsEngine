@@ -2445,6 +2445,7 @@ private slots:
     void shutdownCancelsQueuedStrict();
     void ungroupedMixedSourcesKeepEmptyGroups();
     void callbackSubmitsAnotherFrame();
+    void callbackSeesCommittedAccounting();
     void queuedSubmissionSurvivesReparent();
     void guiOrderedSubmissionKeepsFifoOrder();
     void workerSettersUseBoundedIngress();
@@ -3827,6 +3828,21 @@ void GraphicsEngineFrameRoutingTests::ungroupedMixedSourcesKeepEmptyGroups()
     QVERIFY(!viewer.currentFrame().images().empty());
     QEXPECT_FAIL("", "#664: mixed-source assembly prefixes empty group IDs", Continue);
     QVERIFY(viewer.currentFrame().images().front().descriptor.groupId.empty());
+}
+
+// Run 2 commits accounting before notifying external callbacks (#665).
+void GraphicsEngineFrameRoutingTests::callbackSeesCommittedAccounting()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.show();
+    std::uint64_t observed = 999;
+    auto frame = presentationFor(1U, [&] { observed = viewer.presentationStats().presented; });
+    std::thread producer([&] { viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::Ordered); });
+    producer.join();
+    QTRY_VERIFY(observed != 999);
+    QEXPECT_FAIL("", "#665: onApplied runs before presented accounting commits", Continue);
+    QCOMPARE(observed, std::uint64_t(1));
+    QCOMPARE(viewer.presentationStats().presented, std::uint64_t(1));
 }
 
 // Run 2 publishes coherent outcomes before allowing reentrant submission (#665).
