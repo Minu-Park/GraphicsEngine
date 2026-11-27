@@ -151,11 +151,17 @@ void GraphicsFramePlaneProcessTests::exerciseReaders(bool fault)
             QVERIFY2(line.startsWith("FRAME 90 90 "), line.constData());
             if (i == 0) first = line; else QCOMPARE(line, first);
         }
+        // Force EOF while the reader is alive, so the watcher cannot yet prove exit.
+        sessions[0]->close();
+        QTRY_VERIFY_WITH_TIMEOUT(sessions[0]->hasEnded(), 10000);
+        QVERIFY(!sessions[0]->isEpochDead());
+        QTRY_VERIFY_WITH_TIMEOUT(broker.quarantinedBackingCount() >= 1U, 10000);
         children[0]->kill();
         QVERIFY(children[0]->waitForFinished(10000));
         for (int i = 1; i < count; ++i) QCOMPARE(children[i]->state(), QProcess::Running);
     }
     QTRY_VERIFY_WITH_TIMEOUT(sessions[0]->isEpochDead(), 20000);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0}, 10000);
     {
         std::lock_guard<std::mutex> lock(mutex);
         QCOMPARE(retained.images()[0].payload.pixels[0], std::uint8_t{0x5a});
