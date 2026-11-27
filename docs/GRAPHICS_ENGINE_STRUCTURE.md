@@ -542,6 +542,12 @@ include this renderer header.
 
 `GraphicsEngine::Contracts` is an `INTERFACE` target over the neutral headers with no Qt, VTK, OpenGL, or OpenMP link edge. Full `GraphicsEngine::Viewer` consumes the contracts target and retains the presentation dependencies; its renderer OpenMP runtime is private. Optional device adapters link the contracts target, and adapters that contain their own OpenMP conversion loops declare that requirement privately.
 
+## Local IPC
+
+`GraphicsEngine::LocalIpc` (`GraphicsEngineLocalIpc` under `src/ipc/`) owns the platform-local message channel (`IpcChannel`), incremental length-prefixed framing (`MessageFramer`), move-only region handle ownership (`RegionDescriptor`), and anonymous shared memory mapping (`SharedRegion`). It links `Qt6::Core` plus platform system libraries (`advapi32` on Windows, `rt` on Linux) only, rejecting `Qt::Gui`, `Qt::Widgets`, `Qt::OpenGL`, and VTK at configure time, and exports as its own `GraphicsEngineLocalIpc` CMake package usable with `GRAPHICSENGINE_BUILD_RENDERER=OFF`. Process launch, `QProcess` integration, supervision, and consumer command routing remain outside the module.
+
+`SharedRegion::create()` creates a writable backing and a separate rights-restricted reader descriptor (`O_RDONLY` opened before `shm_unlink` and checked with `fstat` and `fcntl(F_GETFL)` on POSIX; `DuplicateHandle` with `FILE_MAP_READ` only and never `DUPLICATE_SAME_ACCESS` on Windows). `IpcChannel::sendReadOnlyDescriptor()` transfers only the restricted reader capability, while `SharedRegion::openReadOnly()` and `SharedRegion::mapReadOnly()` map read-only views (`PROT_READ` / `FILE_MAP_READ`) so reader processes cannot store through the mapping or remap it writable through the received capability.
+
 ## Active High-Impact Debt
 
 1. The VTK/OpenGL backend is preinitialized intentionally to move native context creation out of a visible 2D-to-3D switch and prevent flicker. Keep one child and verify reuse; this is not a lazy-creation optimization.

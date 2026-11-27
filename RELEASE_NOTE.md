@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `GraphicsEngine::LocalIpc` (`GraphicsEngineLocalIpc` under `src/ipc/`, exported as `GraphicsEngineLocalIpc`) providing `IpcChannel`, `MessageFramer`, `RegionDescriptor`, and `SharedRegion` with Qt Core-only linkage (`GRAPHICSENGINE_BUILD_RENDERER=OFF` compatible), OS-enforced read-only mappings (`SharedRegion::openReadOnly()`, `SharedRegion::mapReadOnly()`), and restricted reader capability exports (`SharedRegion::readOnlyDescriptor()`, `SharedRegion::exportReadOnlyDescriptor()`, `IpcChannel::sendReadOnlyDescriptor()`).
 - Rename the widget to `GraphicsViewer` and its CMake target to `GraphicsEngine::Viewer`.
 
 - Add `GraphicsEngine::Engine` (`GraphicsEngineBackend` under `src/backend/`) as a headless, Qt/VTK-free backend service with explicit `GraphicsEngine(Config)` RAII lifetime, move-only `GraphicsProducer` contexts, `GraphicsViewerRegistration` technical viewer identity, mutex-guarded admission with typed errors (`InvalidInput`, `Capacity`, `Allocation`, `Disconnected`), per-producer capacity-keyed idle block reuse (`<= 1.25x`) with generation increments and reservation-aware trimming, allocation-level accounting (`writableBytes`, `publishedBytes`, `idleBytes`, `adoptedBytes`, `borrowedBytes`, `managedBytes`), and `weak_ptr`-fenced shutdown allowing retained frames to remain readable and release safely after backend destruction.

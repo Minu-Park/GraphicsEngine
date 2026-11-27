@@ -231,6 +231,8 @@ target_include_directories(GraphicsEngineLocalIpc
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
         $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/ipc>
+        $<INSTALL_INTERFACE:include/GraphicsEngine>
+        $<INSTALL_INTERFACE:include/GraphicsEngine/ipc>
 )
 target_link_libraries(GraphicsEngineLocalIpc
     PUBLIC
@@ -242,6 +244,27 @@ elseif(UNIX AND NOT APPLE)
     target_link_libraries(GraphicsEngineLocalIpc PRIVATE rt)
 endif()
 graphicsengine_assert_qt_core_only(GraphicsEngineLocalIpc)
+install(FILES
+    src/ipc/IpcChannel.h
+    src/ipc/MessageFramer.h
+    src/ipc/RegionDescriptor.h
+    src/ipc/SharedRegion.h
+    "${CMAKE_CURRENT_BINARY_DIR}/ipc/GraphicsEngineLocalIpcExport.h"
+    DESTINATION "include/GraphicsEngine/ipc" COMPONENT LocalIpcSDK EXCLUDE_FROM_ALL)
+install(TARGETS GraphicsEngineLocalIpc EXPORT GraphicsEngineLocalIpcTargets
+    ARCHIVE DESTINATION lib COMPONENT LocalIpcSDK EXCLUDE_FROM_ALL
+    LIBRARY DESTINATION lib COMPONENT LocalIpcSDK EXCLUDE_FROM_ALL
+    RUNTIME DESTINATION bin COMPONENT LocalIpcSDK EXCLUDE_FROM_ALL)
+install(EXPORT GraphicsEngineLocalIpcTargets NAMESPACE GraphicsEngine::
+    DESTINATION lib/cmake/GraphicsEngineLocalIpc COMPONENT LocalIpcSDK EXCLUDE_FROM_ALL)
+configure_package_config_file(cmake/GraphicsEngineLocalIpcConfig.cmake.in
+    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineLocalIpcConfig.cmake"
+    INSTALL_DESTINATION lib/cmake/GraphicsEngineLocalIpc)
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineLocalIpcConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineLocalIpcConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineLocalIpcConfigVersion.cmake"
+    DESTINATION lib/cmake/GraphicsEngineLocalIpc COMPONENT LocalIpcSDK EXCLUDE_FROM_ALL)
 
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
