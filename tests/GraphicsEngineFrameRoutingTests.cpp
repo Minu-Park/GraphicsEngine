@@ -2439,6 +2439,7 @@ private slots:
     void paintedFramesCountOncePerPresentedRevision();
     void reparentPreservesCurrentFrame();
     void fileLoadBypassesIngressAccounting();
+    void sourceCountersTrackLatestReplacement();
     void guiOrderedSubmissionKeepsFifoOrder();
     void workerSettersUseBoundedIngress();
     void orderedWorkerBlocksAtConfiguredCapacity();
@@ -3719,6 +3720,36 @@ void GraphicsEngineFrameRoutingTests::latestOnlyPresentsWaitingSourcesInArrivalO
         QCOMPARE(fastAppliedWhenSlowPresented, 0);
         QVERIFY(accountsEveryInput(engine.presentationStats()));
     }
+}
+
+// Run 2 retains per-source admission and coalescing observations.
+void GraphicsEngineFrameRoutingTests::sourceCountersTrackLatestReplacement()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    QVERIFY(viewer.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(viewer.submitPresentation(sourceFrame("b"), GraphicsPresentationPolicy::LatestOnly));
+    QVERIFY(viewer.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
+    const auto stats = viewer.presentationStats();
+    QCOMPARE(stats.input, std::uint64_t(3));
+    QCOMPARE(stats.coalesced, std::uint64_t(1));
+    QCOMPARE(stats.queueDepth, std::uint64_t(2));
+    const auto source = [&](const char* id) {
+        return std::find_if(stats.perSource.begin(), stats.perSource.end(),
+                            [id](const auto& item) { return item.sourceId == id; });
+    };
+    const auto a = source("a");
+    const auto b = source("b");
+    QVERIFY(a != stats.perSource.end());
+    QVERIFY(b != stats.perSource.end());
+    QCOMPARE(a->input, std::uint64_t(2));
+    QCOMPARE(a->coalesced, std::uint64_t(1));
+    QCOMPARE(b->input, std::uint64_t(1));
+    QCOMPARE(b->coalesced, std::uint64_t(0));
+    QVERIFY(stats.pendingBytes > 0);
+    QVERIFY(stats.peakPendingBytes >= stats.pendingBytes);
+    viewer.clearData();
+    QCOMPARE(viewer.presentationStats().pendingBytes, std::uint64_t(0));
 }
 
 // Run 2 routes file payloads through setFrame instead of applying them directly.
