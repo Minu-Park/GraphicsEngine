@@ -46,7 +46,7 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
         const auto& pixels = frame.images()[0].payload.pixels;
         std::uint64_t seq = 0; std::int64_t sent = 0, copied = 0, start = 0;
         std::memcpy(&seq, pixels.data(), 8); std::memcpy(&sent, pixels.data()+8, 8); std::memcpy(&copied, pixels.data()+16, 8); std::memcpy(&start, pixels.data()+24, 8);
-        
+
         if (seq <= last) ++failures;
         last = seq; ++received;
         if (verify) for (std::size_t i = 4096; i < bytes; i += 4096) if (pixels[i] != std::uint8_t(0x11 * (1 + (seq - 1) % 4))) { ++failures; break; }
@@ -115,18 +115,25 @@ int main(int argc, char** argv)
     p.addOption({"runs", "Runs", "count", "1"});
     p.addOption({"json", "Output JSON", "path"});
     p.addOption({"verify", "Verify image pages"});
+    p.addOption({"width", "Override width", "pixels"});
+    p.addOption({"height", "Override height", "pixels"});
+    p.addOption({"fps", "Override FPS (zero is unpaced)", "fps"});
+    p.addOption({"credits", "Override credit count", "count", "12"});
     p.process(app);
     const auto profile = p.value("profile");
     if (profile != "A" && profile != "B" && profile != "D") return 2;
     const double warmup = p.value("warmup").toDouble();
     const double seconds = p.value("duration").toDouble(); const int runs = p.value("runs").toInt();
-    if (seconds <= 0 || warmup < 0 || runs <= 0) return 2;
+    const int width = p.isSet("width") ? p.value("width").toInt() : (profile == "D" ? 1024 : 13376);
+    const int height = p.isSet("height") ? p.value("height").toInt() : (profile == "D" ? 1024 : 9528);
+    const int credits = p.value("credits").toInt();
+    if (seconds <= 0 || warmup < 0 || runs <= 0 || width <= 0 || height <= 0 || credits <= 0 || credits > 64 || (p.isSet("fps") && p.value("fps").toDouble() < 0)) return 2;
     QJsonArray results;
     for (int i=0; i<runs; ++i) {
-        for (int mode = 0; mode < (profile == "D" ? 2 : 1); ++mode) {
+        for (int mode = 0; mode < (profile == "D" && !p.isSet("fps") ? 2 : 1); ++mode) {
             QJsonObject result;
-            const double fps = profile == "A" ? 19.2 : (mode == 1 ? 1000.0 : 0.0);
-            if (!run(profile == "D" ? 1024 : 13376, profile == "D" ? 1024 : 9528, fps, 12, seconds, warmup, p.isSet("verify"), result)) return 1;
+            const double fps = p.isSet("fps") ? p.value("fps").toDouble() : (profile == "A" ? 19.2 : (mode == 1 ? 1000.0 : 0.0));
+            if (!run(width, height, fps, credits, seconds, warmup, p.isSet("verify"), result)) return 1;
             result.insert("profile", profile); result.insert("run", i+1); results.append(result);
         }
     }
