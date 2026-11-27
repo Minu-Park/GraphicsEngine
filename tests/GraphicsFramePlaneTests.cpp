@@ -322,6 +322,7 @@ private slots:
     void roundTripProducerToHostToReader();
     void creditsRefillAsynchronouslyAndExhaustionIsImmediateCapacity();
     void writerRetentionBlocksRegrantWhileTheWorkerHoldsItsFrame();
+    void repeatPublishOfHeldFrameHasNoGrantedStorage();
     void readerHoldBlocksRegrantUntilReleased();
     void retireDropsPeerMappingsAndTheCountStaysBounded();
     void hostilePublishClosesTheSessionWithANamedError();
@@ -746,6 +747,36 @@ void GraphicsFramePlaneTests::creditsRefillAsynchronouslyAndExhaustionIsImmediat
 // ---------------------------------------------------------------------------------------------------------------
 // 6. Writer retention
 // ---------------------------------------------------------------------------------------------------------------
+
+void GraphicsFramePlaneTests::repeatPublishOfHeldFrameHasNoGrantedStorage()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-repeat-publish", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver hostObserver;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+    ReaderObserver readerObserver;
+    readerObserver.retainFrames = true;
+    QString error;
+    auto readerInvitation = host.createReaderInvitation(300U, &error);
+    QVERIFY2(readerInvitation != nullptr, qPrintable(error));
+    auto reader = connectPeer(host, *readerInvitation, GraphicsPeerRole::Reader, readerObserver.options());
+    QVERIFY(reader.acc && reader.conn);
+    auto producerInvitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY2(producerInvitation != nullptr, qPrintable(error));
+    auto prod = connectPeer(host, *producerInvitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    auto& session = *prod.conn.session;
+    QVERIFY(waitUntil([&] { return session.availableCredits() == 1U; }));
+    GraphicsFrame held = makeFilledImageFrame(*session.context(), 0x31U);
+    QVERIFY(held.isValid());
+    QCOMPARE(session.publish(held), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return readerObserver.frameCount() == 1U; }));
+    QCOMPARE(session.publish(held), GraphicsPublishResult::NoGrantedStorage);
+    QCOMPARE(readerObserver.frameCount(), std::size_t{1U});
+}
 
 void GraphicsFramePlaneTests::writerRetentionBlocksRegrantWhileTheWorkerHoldsItsFrame()
 {
