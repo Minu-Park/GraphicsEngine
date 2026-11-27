@@ -556,11 +556,21 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         COMMAND GraphicsEngineFramePlaneZeroAllocTests -v1
             -o "${_graphicsengine_ipc_qtest_report_dir}/GraphicsEngineFramePlaneZeroAllocTests.txt,txt" -o -,txt)
 
+    qt_add_executable(GraphicsEngineFramePlaneProcessTests tests/GraphicsFramePlaneProcessTests.cpp)
+    set_target_properties(GraphicsEngineFramePlaneProcessTests PROPERTIES AUTOMOC ON AUTORCC OFF AUTOUIC OFF)
+    add_dependencies(GraphicsEngineFramePlaneProcessTests GraphicsFramePlaneTestPeer)
+    target_compile_definitions(GraphicsEngineFramePlaneProcessTests PRIVATE
+        GRAPHICS_FRAMEPLANE_TEST_PEER_PATH="$<TARGET_FILE:GraphicsFramePlaneTestPeer>")
+    target_include_directories(GraphicsEngineFramePlaneProcessTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(GraphicsEngineFramePlaneProcessTests PRIVATE GraphicsEngine::FramePlane Qt6::Test Threads::Threads)
+    target_compile_features(GraphicsEngineFramePlaneProcessTests PRIVATE cxx_std_17)
+    add_test(NAME GraphicsEngineFramePlaneProcessTests COMMAND GraphicsEngineFramePlaneProcessTests -v1 -o "${_graphicsengine_ipc_qtest_report_dir}/GraphicsEngineFramePlaneProcessTests.txt,txt" -o -,txt)
+
     # The backend, IPC, and FramePlane tests load Qt Core through GraphicsEngine::LocalIpc; resolve the configured Qt and
     # GraphicsEngine runtimes before any other copy on PATH.
     set_tests_properties(
         GraphicsFrameSliceTests GraphicsEngineBackendTests GraphicsEngineBackendZeroAllocTests IpcChannelTests
-        GraphicsEngineSharedBrokerTests GraphicsEngineFramePlaneTests GraphicsEngineFramePlaneZeroAllocTests
+        GraphicsEngineSharedBrokerTests GraphicsEngineFramePlaneTests GraphicsEngineFramePlaneZeroAllocTests GraphicsEngineFramePlaneProcessTests
         PROPERTIES
             ENVIRONMENT_MODIFICATION
                 "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::LocalIpc>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::Engine>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::FramePlane>"

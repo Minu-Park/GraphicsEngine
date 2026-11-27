@@ -1,5 +1,6 @@
 # GraphicsEngine Release Note
 
+- Add a headless process test for a killed producer and host-retained frame.
 ## Unreleased
 
 - Queue frame-plane session sends through per-session intrusive duplex outboxes, preserving message order while avoiding socket waits on backing and final-holder release paths. Reuse Publish scratch, immutable session rosters and reader lease index nodes after setup.

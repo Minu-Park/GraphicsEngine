@@ -14,6 +14,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
 #include <mutex>
 #include <thread>
 
@@ -56,6 +57,12 @@ int main(int argc, char** argv)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
+    if (std::strcmp(mode, "hold") == 0) {
+        std::puts("PUBLISHED");
+        std::fflush(stdout);
+        (void)std::getchar();
+        return 0;
+    }
     if (std::strcmp(mode, "crash") == 0) {
         std::_Exit(9);
     }
