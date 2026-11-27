@@ -36,18 +36,25 @@ int main(int argc, char** argv)
     std::puts("READY");
     std::fflush(stdout);
     if (std::getchar() == EOF) return 5;
-    const auto start = Clock::now();
+    auto start = Clock::now();
     std::uint64_t published = 0, dropped = 0, windowDropped = 0;
     GraphicsFramePlaneStats initialStats{};
     bool startedWindow = false;
-    const auto startNs = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
+    auto startNs = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
     for (std::uint64_t sequence = 1; Clock::now() - start < std::chrono::duration<double>(seconds + warmup); ++sequence) {
         if (fps > 0) {
             const auto delay = std::chrono::duration<double>((sequence - 1) / fps);
             std::this_thread::sleep_until(start + std::chrono::duration_cast<Clock::duration>(delay));
         }
         const bool inWindow = Clock::now() - start >= std::chrono::duration<double>(warmup);
-        if (inWindow && !startedWindow) { initialStats = session.stats(); startedWindow = true; }
+        if (inWindow && !startedWindow) {
+            std::puts("WINDOW"); std::fflush(stdout);
+            const auto paused = Clock::now();
+            if (std::getchar() == EOF) return 10;
+            start += Clock::now() - paused;
+            startNs = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
+            initialStats = session.stats(); startedWindow = true;
+        }
         GraphicsFrameBuilder builder(*session.context());
         auto region = builder.reserve<std::uint8_t>(bytes, 64);
         if (!region) { ++dropped; if (inWindow) ++windowDropped; if (fps == 0) std::this_thread::yield(); continue; }
@@ -69,12 +76,15 @@ int main(int argc, char** argv)
         if (!frame || session.publish(frame.value()) != GraphicsPublishResult::Sent) return 6;
         ++published;
     }
+    const auto windowEndStats = session.stats();
+    std::puts("ENDWINDOW"); std::fflush(stdout);
+    if (std::getchar() == EOF) return 11;
     const auto drainDeadline = Clock::now() + std::chrono::seconds(30);
     while (session.stats().frames < published && Clock::now() < drainDeadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (session.stats().frames < published) return 7;
     const auto finalStats = session.stats();
-    std::printf("DONE %llu %llu %llu %llu %llu\n", static_cast<unsigned long long>(published), static_cast<unsigned long long>(dropped), static_cast<unsigned long long>(windowDropped), static_cast<unsigned long long>(finalStats.creditRequests - initialStats.creditRequests), static_cast<unsigned long long>(finalStats.grants - initialStats.grants));
+    std::printf("DONE %llu %llu %llu %llu %llu %llu %llu\n", static_cast<unsigned long long>(published), static_cast<unsigned long long>(dropped), static_cast<unsigned long long>(windowDropped), static_cast<unsigned long long>(windowEndStats.creditRequests - initialStats.creditRequests), static_cast<unsigned long long>(windowEndStats.grants - initialStats.grants), static_cast<unsigned long long>(finalStats.creditRequests), static_cast<unsigned long long>(finalStats.grants));
     std::fflush(stdout);
     if (std::getchar() == EOF) return 8;
     session.goodbye();

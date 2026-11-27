@@ -80,13 +80,21 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
     if (!accepted) { std::fprintf(stderr, "accept: %s\n", qPrintable(accepted.errorMessage)); child.kill(); child.waitForFinished(); return false; }
     if (!child.waitForReadyRead(30000) || child.readLine().trimmed() != "READY") { child.kill(); child.waitForFinished(); return false; }
     child.write("\n"); child.waitForBytesWritten(5000);
+    GraphicsFramePlaneStats hostStart{}, hostEnd{};
+    bool sawStart = false, sawEnd = false;
     QByteArray done;
     while (child.state() != QProcess::NotRunning && !done.startsWith("DONE ")) {
         if (!child.canReadLine() && !child.waitForReadyRead(60000)) break;
-        while (child.canReadLine()) { done = child.readLine().trimmed(); if (done.startsWith("DONE ")) break; }
+        while (child.canReadLine()) {
+            done = child.readLine().trimmed();
+            if (done == "WINDOW") { hostStart = accepted.session->stats(); sawStart = true; child.write("\n"); child.waitForBytesWritten(5000); }
+            if (done == "ENDWINDOW") { hostEnd = accepted.session->stats(); sawEnd = true; child.write("\n"); child.waitForBytesWritten(5000); }
+            if (done.startsWith("DONE ")) break;
+        }
     }
-    unsigned long long published = 0, dropped = 0, windowDropped = 0, peerRequests = 0, peerGrants = 0;
-    if (std::sscanf(done.constData(), "DONE %llu %llu %llu %llu %llu", &published, &dropped, &windowDropped, &peerRequests, &peerGrants) != 5) { child.kill(); child.waitForFinished(); return false; }
+    if (!sawStart || !sawEnd) { child.kill(); child.waitForFinished(); return false; }
+    unsigned long long published = 0, dropped = 0, windowDropped = 0, peerRequests = 0, peerGrants = 0, peerRequestsTotal = 0, peerGrantsTotal = 0;
+    if (std::sscanf(done.constData(), "DONE %llu %llu %llu %llu %llu %llu %llu", &published, &dropped, &windowDropped, &peerRequests, &peerGrants, &peerRequestsTotal, &peerGrantsTotal) != 7) { child.kill(); child.waitForFinished(); return false; }
     const auto limit = Clock::now() + std::chrono::seconds(30);
     for (;;) {
         { std::lock_guard<std::mutex> lock(mutex); if (received >= published) break; }
@@ -100,7 +108,7 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
     out = {{"config", QJsonObject{{"width",width},{"height",height},{"fps",fps},{"slots",credits},{"durationSeconds",seconds},{"warmupSeconds",warmup}}},
            {"totals", QJsonObject{{"published",double(published)},{"droppedNoGrant",double(dropped)},{"hostReceived",double(received)},{"sequenceGaps",double(gaps)},{"verifyFailures",double(failures)}}},
            {"window", QJsonObject{{"seconds",seconds},{"hostReceived",double(windowReceived)},{"droppedNoGrant",double(windowDropped)},{"hostReceivedFps",double(windowReceived)/seconds},{"geAppliedFps",double(windowReceived)/seconds}}},
-           {"sessionStats", QJsonObject{{"producer", QJsonObject{{"creditRequests",double(peerRequests)},{"grants",double(peerGrants)}}},{"hostTotal", QJsonObject{{"creditRequests",double(hostStats.creditRequests)},{"grants",double(hostStats.grants)}}}}},
+           {"sessionStats", QJsonObject{{"producer_window", QJsonObject{{"creditRequests",double(peerRequests)},{"grants",double(peerGrants)}}},{"producer_total", QJsonObject{{"creditRequests",double(peerRequestsTotal)},{"grants",double(peerGrantsTotal)}}},{"host_window", QJsonObject{{"creditRequests",double(hostEnd.creditRequests-hostStart.creditRequests)},{"grants",double(hostEnd.grants-hostStart.grants)}}},{"host_total", QJsonObject{{"creditRequests",double(hostStats.creditRequests)},{"grants",double(hostStats.grants)}}}}},
            {"producerCopyNs",quantiles(copy)}, {"publishToReceiveNs",quantiles(latency)}};
     return failures == 0;
 }
