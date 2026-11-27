@@ -217,18 +217,7 @@ adapter that posts wake events, applies accepted frames on the GUI thread and
 enforces thread affinity. The scheduler returns cancelled or coalesced items to
 its caller so frame destruction never runs while its mutex is held.
 
-`GraphicsPresentationConfig.h` exposes the capacity/policy types. The default
-config keeps two FIFO frames and a 1 GiB soft pending-byte cap, with no default
-per-frame ceiling. `hardFrameCeiling == 0` means unlimited; a nonzero ceiling
-must be at least the pending cap. This is not a total-process memory bound. An internal byte ledger counts distinct shared storage,
-per-source bytes are never evicted by a newcomer, FIFO waiters hold ordered
-tickets, and config epochs gate application so an older policy drains before a
-newer one applies. A LatestOnly replacement is a new admission with a fresh
-sequence that keeps the slot's round-robin position, so within one epoch a
-source's latest slot waits for that source's older FIFO frames. Every mode,
-explicit LatestOnly included, counts its frames in the byte ledger and obeys the
-configured byte cap, exclusive above-cap admission and any explicitly configured hard ceiling; explicit
-FIFO modes also use the configured frame limit.
+`GraphicsPresentationConfig.h` exposes the capacity and policy types. The defaults are four pending FIFO frames and a 4 GiB soft pending-byte cap. These limits govern waiting frames, not total process memory; no per-frame ceiling applies. The ledger counts distinct shared storage, sources cannot evict one another, FIFO waiters hold ordered tickets, and config epochs gate application until older policy work drains. A LatestOnly replacement has a fresh sequence and retains its slot's round-robin position. Explicit LatestOnly also obeys the pending byte cap and exclusive above-cap admission; FIFO modes use the pending frame limit.
 
 `setFrame(frame, options)` is the sole general ingress. It always uses
 `GraphicsDisplayOptions::presentation`; `submitPresentation(frame, policy)` is
@@ -241,7 +230,7 @@ Strict presentation.
 | `submitPresentation` | host-internal special cases | explicit Ordered/LatestOnly/Strict | admission; worker Strict also completes after paint/render |
 
 - Ordered keeps up to `maxPendingFrames` pending frames, preserves FIFO order, and blocks a worker while full. LatestOnly keeps one pending frame per source and replaces it with that source's newest frame, presenting sources in the order they became pending.
-- Configured GUI admission never blocks. When the view is not paused and no Strict frame is queued, it admits, drains the pending snapshot in admission order (including this frame), and applies before return. The snapshot is bounded to frames pending at admission; frames that arrive during the drain wait for the next wake. The snapshot leaves the pending set, so the call takes no FIFO credit from a worker that is still waiting for one; that worker is admitted after the GUI frame and is applied after it, in admission order, even when it was produced earlier. A LatestOnly frame supersedes its own source's pending slot and is reported `Accepted` because it has applied; only the hard frame ceiling can reject the frame. A paused view or a Strict frame anywhere in the FIFO is a fence: the call applies nothing synchronously. Behind a fence LatestOnly admits to its slot and follows normal wake order, and Ordered defers behind the Strict frame with a free FIFO credit (claiming it when it is the head) or returns `RejectedCapacity` when the FIFO or byte cap is full. Behind a Strict frame in a view that is not paused, it also returns `RejectedCapacity` (`earlier-worker-ticket`) while a worker is waiting for a FIFO credit, so the GUI frame never takes a credit ahead of that worker. The Strict frame is painted before the deferred frame. The explicit GUI Ordered path uses the same Strict fence.
+- Configured GUI admission never blocks. When the view is not paused and no Strict frame is queued, it admits, drains the pending snapshot in admission order (including this frame), and applies before return. The snapshot is bounded to frames pending at admission; frames that arrive during the drain wait for the next wake. The snapshot leaves the pending set, so the call takes no FIFO credit from a worker that is still waiting for one; that worker is admitted after the GUI frame and is applied after it, in admission order, even when it was produced earlier. A LatestOnly frame supersedes its own source's pending slot and is reported `Accepted` because it has applied. A paused view or a Strict frame anywhere in the FIFO is a fence: the call applies nothing synchronously. Behind a fence LatestOnly admits to its slot and follows normal wake order, and Ordered defers behind the Strict frame with a free FIFO credit (claiming it when it is the head) or returns `RejectedCapacity` when the FIFO or byte cap is full. Behind a Strict frame in a view that is not paused, it also returns `RejectedCapacity` (`earlier-worker-ticket`) while a worker is waiting for a FIFO credit, so the GUI frame never takes a credit ahead of that worker. The Strict frame is painted before the deferred frame. The explicit GUI Ordered path uses the same Strict fence.
 - Configured worker admission follows the same policy and FIFO tickets but never waits for paint. Its result reports admission, not apply or paint. Worker `setFrame` may wait for an Ordered FIFO credit; shutdown releases it. A waiting worker re-evaluates on every config change: new caps can admit it or turn it oversize, and a switch to LatestOnly returns its ticket and admits it to its source slot (`admittedAs` LatestOnly, the new `configEpoch`) without waiting for the FIFO to drain; the epoch barrier still applies the older FIFO frames first.
 - Explicit Strict preserves per-producer order. Worker callers use the bounded FIFO shared with Ordered and wait for the corresponding paint/render; with Live enabled they also wait for analysis and adaptive UI slack. GUI-thread Strict callers apply directly without waiting for their own event loop.
 - The apply barrier serves only the oldest pending config epoch, skips a source's LatestOnly slot while its older FIFO frame is pending, and re-arms a blocked class when the barrier clears. Effective capacity equals requested capacity only after no older-epoch item remains.
@@ -364,32 +353,12 @@ local tooltip. Synchronous accepted-settings echoes preserve an invalid draft
 when the accepted scalar window is unchanged; an external scalar-window change
 replaces it. Corrected bounds apply once. Reversed Rainbow ranges remain valid.
 
-Every settings panel opening starts on the General tab; the display mode never
-selects a tab. The General tab's Display frame queue section edits
-`GraphicsDisplayOptions::presentation` through the same `setDisplayOptions()`
-authority: policy (`Latest only (live)` or `Ordered`; Strict is a per-call
-submit option and is not offered), Max pending frames (1-10, enabled only for
-Ordered), Max pending bytes (64-16384 MiB in 64 MiB steps) and Hard frame
-ceiling (Unlimited by default, or from the committed pending cap up to 64 GiB).
-Unlimited disables the numeric editor; raising the pending cap does not enable
-a ceiling. The frame and pending-byte
-ranges come from the `GraphicsPresentationConfig::kMinimum*`/`kMaximum*`
-constants that `isValid()` uses; consumers that validate or describe these
-fields reuse the same constants. Spin boxes apply on
-commit, not per keystroke. An unedited field keeps the host value exactly,
-including a value outside the spin range or not a whole MiB, so an invalid host
-config is still rejected by the engine rather than repaired by the panel;
-raising the pending cap raises an enabled ceiling with it. The section bounds only
-frames waiting for display; it does not change how a producer or another
-consumer selects input frames. The effective line reads
-`presentationConfigState()` and follows the scheduler admission bands for the
-last submitted frame (admitted or not):
+Every settings panel opening starts on the General tab. Its Display frame queue section edits policy, pending frame count (1–10, enabled for Ordered) and pending bytes (64 MiB–16 GiB). Spin boxes apply on commit; unedited values are preserved exactly. These limits govern waiting frames. The effective line previews the last frame's admission band:
 
 | Last frame | Admission | Depth shown | Warning / status |
 | --- | --- | --- | --- |
 | `<= cap` | Normal, within frame and byte caps | `min(Ordered ? maxPendingFrames : 1, cap / last)` | none / `Effective` |
-| `last > cap`, within any enabled ceiling | Admitted alone when nothing else is pending. LatestOnly replaces its source's slot while that slot is the only pending frame; otherwise rejected as oversize while another frame is pending | `1 (exclusive)` | policy-specific notice / `Effective` |
-| Above an enabled ceiling | Always rejected as oversize | `0` | oversize warning / `Rejected: oversize` |
+| `last > cap` | Admitted alone; LatestOnly can replace its own sole pending slot | `1 (exclusive)` | policy-specific notice / `Effective` |
 
 Typing a byte cap previews the band before commit. Worst-case retained is
 `graphicsWorstCaseRetainedBytes()`: the pending bound plus in-flight and
@@ -515,8 +484,7 @@ TIFF pages decoded through the RGBA path (palette, packed and other <=8-bit colo
 including 1-bit bilevel) the codec expansion x 32, decoded in place at 4 bytes per
 pixel, so at most 3641 x 32 for LZW. Genuine inputs larger than available memory
 report `DecodeFailed` when allocation throws; platforms that overcommit memory may
-terminate instead. Presentation ingress applies its own per-frame ceiling after
-loading.
+terminate instead. Presentation ingress applies its pending queue limits after loading.
 
 `GraphicsSceneFileIO` owns the `.gfd` round-trip container. Version 6 stores all resource arrays, descriptors, registration/group and source-grid relationships, metadata, and resource-local 3D initial views as native payloads; version 5 and earlier files are not read. Every sample array is written in little-endian host order at `alignof(T)` alignment with explicit writer padding, and every image payload starts at `alignof(std::max_align_t)` from the stream start so an in-place slot stream anchored on its stored pixels stays aligned. Owned file/device reads reserve destination spans in the caller's `GraphicsFrameContext` and read image and sample payloads directly into them without staging buffers. On `Local` contexts, a read with an `owner` or `StorageResolver` borrows aligned arrays as `GraphicsSpan`s from the encoded `QBuffer` instead of allocating (a misaligned sample array fails the read, and Managed contexts reject span-only `owner` borrows per the admission contract). `GraphicsImage` is written by row layout and descriptor rather than PNG/`QImage`. Display mode and active resource are viewer state and are not stored. Range-derived point clouds and surfaces are not baked into the file. Leaf export uses only the active resource cohort; VTP is the loss-preserving geometry interchange choice, while VTI and VTS preserve the selected organized RangeFrame for regular and explicit-coordinate grids. ASCII PLY and the existing image writers remain explicit export choices. Range-only PLY exports use points in 2D/default modes, while VTP prefers a mesh when one can be formed. Both PLY and VTP attempt triangulation in Surface3D and fall back to valid points for sparse ranges without triangles. PointCloud3D selects points even when a surface is available. Exports without valid geometry fail rather than producing empty files.
 

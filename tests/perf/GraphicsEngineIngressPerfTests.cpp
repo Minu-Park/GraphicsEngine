@@ -94,10 +94,8 @@ int main(int argc, char** argv)
     parser.addOption({"mixed", "Interleave a real 2 GiB + 64 KiB Mono8 frame at 1 Hz."});
     parser.addOption({"seconds", "Measured continuous input duration.", "n", "8"});
     parser.addOption({"warmup", "Continuous input warmup duration.", "n", "2"});
-    parser.addOption({"ceiling-gib", "Explicit ceiling; zero means Unlimited.", "n", "0"});
     parser.process(app);
     const int seconds = parser.value("seconds").toInt(), warmup = parser.value("warmup").toInt();
-    const auto ceiling = parser.value("ceiling-gib").toULongLong() << 30;
     const bool mixed = parser.isSet("mixed");
     if (seconds < 1 || warmup < 0 || QGuiApplication::platformName() == "offscreen"
         || QGuiApplication::platformName() == "minimal") return 2;
@@ -107,7 +105,6 @@ int main(int argc, char** argv)
     GraphicsViewer engine(GraphicsFrameContext::local()); engine.setWindowFlag(Qt::WindowStaysOnTopHint);
     engine.resize(1280, 800); engine.show(); engine.raise(); engine.activateWindow();
     auto options = engine.displayOptions();
-    options.presentation.hardFrameCeiling = ceiling;
     options.presentation.maxPendingBytes = 64ull << 20;
     if (!options.presentation.isValid()) return 2;
     engine.setDisplayOptions(options);
@@ -205,7 +202,7 @@ int main(int argc, char** argv)
             {"buildType", GRAPHICSENGINE_PERF_BUILD_TYPE}, {"os", QSysInfo::prettyProductName()},
             {"qpaPlatform", QGuiApplication::platformName()}, {"openmpThreads", omp_get_max_threads()},
             {"dpr", engine.devicePixelRatioF()}, {"mixed", mixed}, {"seconds", seconds}, {"warmupSeconds", warmup},
-            {"ceilingBytes", double(ceiling)}, {"pendingCapBytes", double(options.presentation.maxPendingBytes)},
+            {"pendingCapBytes", double(options.presentation.maxPendingBytes)},
             {"normalBytes", double(normal.images().front().payload.pixels.size())}, {"largeBytes", double(largeBytes)},
             {"largeNativeRasterAliasesSource", largeRasterValid}, {"unexposedHeartbeatTicks", double(unexposedTicks)}}},
         {"heartbeatInterval", distribution(observations.heartbeat)},

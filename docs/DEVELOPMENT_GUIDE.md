@@ -438,7 +438,7 @@ is added, and no blanket one-percent gate is imposed.
 
 ### P6 same-machine baseline manifest
 
-Configure a Release renderer build with `GRAPHICSENGINE_BUILD_TESTS=ON` and `GRAPHICSENGINE_BUILD_PERF_TESTS=ON`. Record the commit, machine, Qt and VTK versions, display visibility and environment with every report. Run the ingress normal, mixed and ceiling commands and the presentation offscreen and native commands below in three independent sequential processes per condition. Use the same inputs, warmup and platform for both revisions; retain the JSON and external peak RSS. The ingress apply hook is not a paint measurement, and Grid paints can exceed submitted frames. Record unavailable per-source paint and device workload metrics as missing rather than inferring them from applied counts. Device and Script workloads require their own consumer harness and hardware.
+Configure a Release renderer build with `GRAPHICSENGINE_BUILD_TESTS=ON` and `GRAPHICSENGINE_BUILD_PERF_TESTS=ON`. Record the commit, machine, Qt and VTK versions, display visibility and environment with every report. Run the ingress normal and mixed commands and the presentation offscreen and native commands below in three independent sequential processes per condition. Use the same inputs, warmup and platform for both revisions; retain the JSON and external peak RSS. The ingress apply hook is not a paint measurement, and Grid paints can exceed submitted frames. Record unavailable per-source paint and device workload metrics as missing rather than inferring them from applied counts. Device and Script workloads require their own consumer harness and hardware.
 
 ### Viewer entry-point characterization
 
@@ -497,12 +497,10 @@ aliasing source storage. A final normal frame must recover through presentation.
 ```text
 GraphicsEngineIngressPerfTests --seconds 8 --warmup 2 --out normal-1.json
 GraphicsEngineIngressPerfTests --mixed --seconds 8 --warmup 2 --out mixed-1.json
-GraphicsEngineIngressPerfTests --ceiling-gib 2 --out explicit-normal-1.json
 ```
 
 Collect at least three independent processes per condition/revision, sequentially
-without concurrent builds or workloads, and external peak RSS. `--ceiling-gib 0`
-is Unlimited; an explicit 4 GiB ceiling can control mixed-input comparisons.
+without concurrent builds or workloads, and external peak RSS.
 Apply latency ends at the GUI payload hook, not a per-frame paint/swap. The
 5 ms precise heartbeat measures GUI event-dispatch intervals, including stalls.
 Only seed, drain and recovery use a presentation-completion boundary; LatestOnly

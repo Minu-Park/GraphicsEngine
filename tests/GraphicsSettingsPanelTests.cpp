@@ -101,12 +101,6 @@ private slots:
         QVERIFY(perSource && perSource->layout());
         QCOMPARE(perSource->layout()->property("layoutRole").toString(), QStringLiteral("actions"));
 
-        // The ceiling row has no declared role; its geometry stays in C++.
-        auto* ceilingCheck = panel.findChild<QCheckBox*>("GraphicsSettingsUnlimitedFrameCeiling");
-        QVERIFY(ceilingCheck);
-        auto* ceilingRow = ceilingCheck->parentWidget();
-        QVERIFY(ceilingRow && ceilingRow->layout());
-        QVERIFY(ceilingRow->layout()->property("layoutRole").toString().isEmpty());
     }
 
     void settingsLayoutAndScreenshots()
@@ -184,7 +178,6 @@ private slots:
         options.presentation.policy = GraphicsDisplayQueuePolicy::Ordered;
         options.presentation.maxPendingFrames = 3;
         options.presentation.maxPendingBytes = 128ull << 20;
-        options.presentation.hardFrameCeiling = 256ull << 20;
         panel.setOptions(options, {}, {}, {});
         QVERIFY(limiter->isChecked());
         QCOMPARE(applied.size(), 1);
@@ -224,16 +217,12 @@ private slots:
         auto* policy = panel.findChild<QComboBox*>("GraphicsSettingsPresentationPolicy");
         auto* frames = panel.findChild<QSpinBox*>("GraphicsSettingsMaxPendingFrames");
         auto* pending = panel.findChild<QSpinBox*>("GraphicsSettingsMaxPendingMiB");
-        auto* ceiling = panel.findChild<QSpinBox*>("GraphicsSettingsHardFrameCeilingMiB");
-        QVERIFY(policy && frames && pending && ceiling);
+        QVERIFY(policy && frames && pending);
         // Defaults follow GraphicsPresentationConfig; Strict is not offered.
         QCOMPARE(policy->count(), 2);
         QCOMPARE(policy->currentText(), QStringLiteral("Latest only (live)"));
-        QCOMPARE(frames->value(), 2);
-        QCOMPARE(pending->value(), 1024);
-        QCOMPARE(ceiling->value(), 2048);
-        QVERIFY(panel.findChild<QCheckBox*>("GraphicsSettingsUnlimitedFrameCeiling")->isChecked());
-        QVERIFY(!ceiling->isEnabled());
+        QCOMPARE(frames->value(), 4);
+        QCOMPARE(pending->value(), 4096);
         QCOMPARE(pending->minimum(), 64);
         QCOMPARE(pending->maximum(), 16384);
         QCOMPARE(pending->singleStep(), 64);
@@ -243,7 +232,6 @@ private slots:
         options.presentation.maxPendingFrames = 3;
         // Not a whole MiB, and a ceiling above the spin box range.
         options.presentation.maxPendingBytes = (100ull << 20) + 5U;
-        options.presentation.hardFrameCeiling = 100ull << 30;
         panel.setOptions(options, {}, {}, {});
         QCOMPARE(policy->currentText(), QStringLiteral("Ordered"));
         QCOMPARE(frames->value(), 3);
@@ -267,7 +255,19 @@ private slots:
         presentation = qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation;
         QCOMPARE(presentation.policy, GraphicsDisplayQueuePolicy::LatestOnly);
         QCOMPARE(presentation.maxPendingBytes, 512ull << 20);
-        QCOMPARE(presentation.hardFrameCeiling, options.presentation.hardFrameCeiling);
+        QVERIFY(presentation.isValid());
+    }
+
+    void pendingCapChangesKeepConfigValid()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        auto* pending = panel.findChild<QSpinBox*>("GraphicsSettingsMaxPendingMiB");
+        QVERIFY(pending);
+        QSignalSpy applied(&panel, &GraphicsSettingsPanel::settingsApplied);
+        pending->setValue(512);
+        pending->setValue(4096);
+        const auto presentation = qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation;
+        QCOMPARE(presentation.maxPendingBytes, 4096ull << 20);
         QVERIFY(presentation.isValid());
     }
 
@@ -282,55 +282,6 @@ private slots:
         QVERIFY(frames->isEnabled());
         policy->setCurrentIndex(policy->findText(QStringLiteral("Latest only (live)")));
         QVERIFY(!frames->isEnabled());
-    }
-
-    void unlimitedCeilingSurvivesPendingCapChanges()
-    {
-        GraphicsSettingsPanel panel({}, {}, {}, {});
-        auto* unlimited = panel.findChild<QCheckBox*>("GraphicsSettingsUnlimitedFrameCeiling");
-        auto* ceiling = panel.findChild<QSpinBox*>("GraphicsSettingsHardFrameCeilingMiB");
-        auto* pending = panel.findChild<QSpinBox*>("GraphicsSettingsMaxPendingMiB");
-        auto* effective = panel.findChild<QLabel*>("GraphicsSettingsPresentationEffective");
-        QVERIFY(unlimited && ceiling && pending && effective);
-        QVERIFY(unlimited->isChecked());
-        QVERIFY(!ceiling->isEnabled());
-        GraphicsPresentationConfigState state;
-        state.lastFrameBytes = 3ull << 30;
-        panel.setPresentationConfigState(state);
-        QVERIFY(effective->text().startsWith(QStringLiteral("Effective depth 1 (exclusive)")));
-        QSignalSpy applied(&panel, &GraphicsSettingsPanel::settingsApplied);
-        pending->setValue(4096);
-        QCOMPARE(qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation.hardFrameCeiling, 0U);
-        unlimited->setChecked(false);
-        QVERIFY(ceiling->isEnabled());
-        QCOMPARE(qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation.hardFrameCeiling, 4096ull << 20);
-        unlimited->setChecked(true);
-        QVERIFY(!ceiling->isEnabled());
-        QCOMPARE(qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation.hardFrameCeiling, 0U);
-        panel.findChild<QCheckBox*>("GraphicsSettingsLimitToMonitorRefresh")->toggle();
-        QCOMPARE(qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation.hardFrameCeiling, 0U);
-    }
-
-    void hardCeilingClampedToPendingCap()
-    {
-        GraphicsSettingsPanel panel({}, {}, {}, {});
-        auto* pending = panel.findChild<QSpinBox*>("GraphicsSettingsMaxPendingMiB");
-        auto* ceiling = panel.findChild<QSpinBox*>("GraphicsSettingsHardFrameCeilingMiB");
-        QVERIFY(pending && ceiling);
-        panel.findChild<QCheckBox*>("GraphicsSettingsUnlimitedFrameCeiling")->setChecked(false);
-        QSignalSpy applied(&panel, &GraphicsSettingsPanel::settingsApplied);
-        pending->setValue(4096);
-        QCOMPARE(ceiling->minimum(), 4096);
-        QCOMPARE(ceiling->value(), 4096);
-        auto presentation = qvariant_cast<GraphicsDisplayOptions>(applied.last().at(0)).presentation;
-        QCOMPARE(presentation.maxPendingBytes, 4096ull << 20);
-        QCOMPARE(presentation.hardFrameCeiling, 4096ull << 20);
-        QVERIFY(presentation.isValid());
-        ceiling->setValue(1024);
-        QCOMPARE(ceiling->value(), 4096);
-        pending->setValue(512);
-        QCOMPARE(ceiling->minimum(), 512);
-        QCOMPARE(ceiling->value(), 4096);
     }
 
     void byteCapBelowLastFrameWarns()
@@ -351,7 +302,7 @@ private slots:
         QCOMPARE(status->text(), QStringLiteral("Effective"));
         // 1024 MiB + 2 x 381 MiB = 1786 MiB.
         QCOMPARE(effective->text(),
-                 QStringLiteral("Effective depth 1 for the last frame (381 MiB) · worst-case retained 1.7 GiB"));
+                 QStringLiteral("Effective depth 1 for the last frame (381 MiB) · worst-case retained 4.7 GiB"));
 
         // Typing a cap below the last frame previews exclusive admission before apply:
         // the frame is still accepted alone up to the 2048 MiB ceiling.
@@ -397,37 +348,6 @@ private slots:
         QVERIFY(!warning->isVisibleTo(&panel));
         QCOMPARE(effective->text(),
                  QStringLiteral("Effective depth 1 for the last frame (381 MiB) \u00b7 worst-case retained 1.2 GiB"));
-    }
-
-    void frameAboveCeilingRejectsAsOversize()
-    {
-        GraphicsSettingsPanel panel({}, {}, {}, {});
-        panel.resize(380, 1000);
-        panel.show();
-        auto* ceiling = panel.findChild<QSpinBox*>("GraphicsSettingsHardFrameCeilingMiB");
-        auto* warning = panel.findChild<QLabel*>("GraphicsSettingsPresentationByteCapWarning");
-        auto* status = panel.findChild<QLabel*>("GraphicsSettingsPresentationStatus");
-        auto* effective = panel.findChild<QLabel*>("GraphicsSettingsPresentationEffective");
-        QVERIFY(ceiling && warning && status && effective);
-        panel.findChild<QCheckBox*>("GraphicsSettingsUnlimitedFrameCeiling")->setChecked(false);
-
-        // A 3 GiB frame exceeds the explicitly enabled 2048 MiB ceiling.
-        GraphicsPresentationConfigState state;
-        state.lastFrameBytes = 3ull << 30;
-        panel.setPresentationConfigState(state);
-        QVERIFY(warning->isVisibleTo(&panel));
-        QCOMPARE(warning->text(),
-                 QStringLiteral("Frames of 3072 MiB exceed the frame ceiling and will be rejected as oversize."));
-        QVERIFY(effective->text().startsWith(QStringLiteral("Effective depth 0 for the last frame (3072 MiB)")));
-        QCOMPARE(status->text(), QStringLiteral("Rejected: oversize"));
-        QCOMPARE(status->property("textRole").toString(), QStringLiteral("warning"));
-        captureForReview(panel, "frame-queue-oversize");
-
-        // Raising the ceiling above the frame returns to exclusive admission.
-        ceiling->setValue(4096);
-        QVERIFY(effective->text().startsWith(QStringLiteral("Effective depth 1 (exclusive)")));
-        QCOMPARE(status->text(), QStringLiteral("Effective"));
-        QCOMPARE(status->property("textRole").toString(), QStringLiteral("caption"));
     }
 
     void statusShowsPendingDuringDrain()

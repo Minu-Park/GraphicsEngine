@@ -145,7 +145,7 @@ struct GraphicsPresentationStats
     std::uint64_t maxQueueDepth = 0;
     /** Capacity rejections after the source and route checks. */
     std::uint64_t rejectedCapacity = 0;
-    /** Frames above the hard per-frame ceiling or the exclusive soft cap. */
+    /** Frames refused because an above-cap frame requires exclusive occupancy. */
     std::uint64_t oversize = 0;
     /** Frames rejected because their explicit source was not registered. */
     std::uint64_t unregisteredSource = 0;

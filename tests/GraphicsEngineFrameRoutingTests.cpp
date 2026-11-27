@@ -5219,7 +5219,6 @@ void GraphicsEngineFrameRoutingTests::displayOptionsCarryPresentationConfig()
     config.policy = GraphicsDisplayQueuePolicy::Ordered;
     config.maxPendingFrames = 3;
     config.maxPendingBytes = 128ull << 20;
-    config.hardFrameCeiling = 256ull << 20;
     auto options = engine.displayOptions();
     options.presentation = config;
     engine.setDisplayOptions(options);

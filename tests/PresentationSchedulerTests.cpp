@@ -102,14 +102,12 @@ GraphicsPresentationFrame frameFor(const std::uint64_t index, std::string source
 GraphicsPresentationConfig configFor(
     const GraphicsDisplayQueuePolicy policy,
     const std::uint32_t frames,
-    const std::uint64_t capMiB,
-    const std::uint64_t ceilingMiB = 2048)
+    const std::uint64_t capMiB)
 {
     GraphicsPresentationConfig config;
     config.policy = policy;
     config.maxPendingFrames = frames;
     config.maxPendingBytes = capMiB * kMiB;
-    config.hardFrameCeiling = ceilingMiB * kMiB;
     return config;
 }
 
@@ -219,7 +217,6 @@ private slots:
     void unlimitedCeilingAdmitsLargeFrames();
     void oversizeExclusiveWhenEmpty();
     void oversizeRejectedWhenNotEmpty();
-    void oversizeAboveCeilingRejected();
     void sharedStorageCountedOnce();
     void sharedSlicesAndExclusiveZeroCredit();
     void latestSlotsAreNotBoundedByFifoDepth();
@@ -354,7 +351,7 @@ void PresentationSchedulerTests::guiSnapshotDrainIsBounded()
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b", "c"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 8U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
     QVERIFY(scheduler.submitWorker(sizedFrame(2U, "b", 8U * kMiB),
@@ -386,7 +383,7 @@ void PresentationSchedulerTests::guiNeverJumpsQueuedWorkerItems()
     {
         SchedulerHarness harness;
         auto& scheduler = harness.scheduler;
-        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128, 256)));
+        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128)));
         QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 8U * kMiB),
             PresentationScheduler::Mode::Configured).submission.admitted());
         const auto gui = scheduler.submitGui(sizedFrame(2U, {}, 8U * kMiB),
@@ -401,7 +398,7 @@ void PresentationSchedulerTests::guiNeverJumpsQueuedWorkerItems()
         auto& scheduler = harness.scheduler;
         std::vector<PresentationScheduler::Item> cancelled;
         scheduler.setRegisteredSources({"a", "b"}, cancelled);
-        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128, 256)));
+        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128)));
         QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 8U * kMiB),
             PresentationScheduler::Mode::Configured).submission.admitted());
         const auto gui = scheduler.submitGui(sizedFrame(2U, "b", 8U * kMiB),
@@ -419,19 +416,9 @@ void PresentationSchedulerTests::configuredGuiSyncRejectsOnlyAboveCeiling()
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 1, 64, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 1, 64)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 40U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
-
-    // The hard ceiling rejects before the snapshot drain and leaves the
-    // pending frame untouched.
-    const auto oversize = scheduler.submitGui(sizedFrame(2U, "b", 200U * kMiB),
-        PresentationScheduler::Mode::Configured);
-    QCOMPARE(oversize.submission.status, GraphicsSubmitStatus::Oversize);
-    QVERIFY(oversize.applyNow.empty());
-    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1U));
-    QCOMPARE(scheduler.stats().pendingBytes, 40U * kMiB);
-    QCOMPARE(scheduler.stats().oversize, std::uint64_t(1U));
 
     // Above the soft cap but under the ceiling: the drain empties the pending
     // set, so the synchronous frame is applied instead of rejected.
@@ -467,14 +454,9 @@ void PresentationSchedulerTests::configuredGuiSyncRejectsOnlyAboveCeiling()
     scheduler.releaseInFlight(replaced.applyNow[0]);
 
     // Configured Ordered follows the same rule.
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 64, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 64)));
     QVERIFY(scheduler.submitWorker(sizedFrame(6U, {}, 40U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
-    const auto orderedOversize = scheduler.submitGui(sizedFrame(7U, {}, 200U * kMiB),
-        PresentationScheduler::Mode::Configured);
-    QCOMPARE(orderedOversize.submission.status, GraphicsSubmitStatus::Oversize);
-    QVERIFY(orderedOversize.applyNow.empty());
-    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1U));
     const auto orderedLarge = scheduler.submitGui(sizedFrame(8U, {}, 100U * kMiB),
         PresentationScheduler::Mode::Configured);
     QCOMPARE(orderedLarge.submission.status, GraphicsSubmitStatus::Accepted);
@@ -494,7 +476,7 @@ void PresentationSchedulerTests::configuredGuiDrainsPastWaitingTicket()
     {
         SchedulerHarness harness;
         auto& scheduler = harness.scheduler;
-        QVERIFY(scheduler.setConfig(configFor(policy, 1, 128, 256)));
+        QVERIFY(scheduler.setConfig(configFor(policy, 1, 128)));
         QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 8U * kMiB),
             PresentationScheduler::Mode::ExplicitOrdered).submission.admitted());
         std::atomic<bool> admitted{false};
@@ -531,7 +513,7 @@ void PresentationSchedulerTests::configuredGuiWaitsBehindStrictFence()
     {
         SchedulerHarness harness;
         auto& scheduler = harness.scheduler;
-        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128, 256)));
+        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128)));
         std::thread strict([&]()
         {
             scheduler.submitWorker(sizedFrame(1U, {}, 8U * kMiB),
@@ -561,7 +543,7 @@ void PresentationSchedulerTests::configuredGuiWaitsBehindStrictFence()
     {
         SchedulerHarness harness;
         auto& scheduler = harness.scheduler;
-        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128, 256)));
+        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128)));
         std::thread strict([&]()
         {
             scheduler.submitWorker(sizedFrame(1U, {}, 8U * kMiB),
@@ -606,7 +588,7 @@ void PresentationSchedulerTests::guiOrderedDefersBehindNonHeadStrict()
     {
         SchedulerHarness harness;
         auto& scheduler = harness.scheduler;
-        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 3, 128, 256)));
+        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 3, 128)));
         QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 8U * kMiB),
             PresentationScheduler::Mode::Configured).submission.admitted());
         std::atomic<bool> strictPresented{false};
@@ -664,7 +646,7 @@ void PresentationSchedulerTests::fencedGuiOrderedRejectsBehindWaitingTicket()
     {
         SchedulerHarness harness;
         auto& scheduler = harness.scheduler;
-        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128, 256)));
+        QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128)));
         const auto submitStrict = [&scheduler]()
         {
             scheduler.submitWorker(sizedFrame(1U, {}, 8U * kMiB),
@@ -1205,28 +1187,25 @@ void PresentationSchedulerTests::configBoundsMatchPublicContract()
     QCOMPARE(GraphicsPresentationConfig::kMinimumPendingBytes, 64ull << 20);
     QCOMPARE(GraphicsPresentationConfig::kMaximumPendingBytes, 16ull << 30);
 
-    const auto valid = [](std::uint32_t frames, std::uint64_t bytes, std::uint64_t ceiling) {
+    const auto valid = [](std::uint32_t frames, std::uint64_t bytes) {
         GraphicsPresentationConfig config;
         config.maxPendingFrames = frames;
         config.maxPendingBytes = bytes;
-        config.hardFrameCeiling = ceiling;
         return config.isValid();
     };
-    QVERIFY(valid(1U, 64ull << 20, 64ull << 20));
-    QVERIFY(valid(10U, 16ull << 30, 16ull << 30));
-    QVERIFY(!valid(0U, 1ull << 30, 2ull << 30));
-    QVERIFY(!valid(11U, 1ull << 30, 2ull << 30));
-    QVERIFY(!valid(2U, (64ull << 20) - 1U, 2ull << 30));
-    QVERIFY(!valid(2U, (16ull << 30) + 1U, 32ull << 30));
-    QVERIFY(!valid(2U, 1ull << 30, (1ull << 30) - 1U));
-    QVERIFY(valid(2U, 1ull << 30, ~std::uint64_t(0)));
+    QVERIFY(valid(1U, 64ull << 20));
+    QVERIFY(valid(10U, 16ull << 30));
+    QVERIFY(!valid(0U, 1ull << 30));
+    QVERIFY(!valid(11U, 1ull << 30));
+    QVERIFY(!valid(2U,  (64ull << 20) - 1U));
+    QVERIFY(!valid(2U,  (16ull << 30) + 1U));
 }
 
 void PresentationSchedulerTests::capsCountAndBytes()
 {
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 64, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 64)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 32U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
     QVERIFY(scheduler.submitWorker(sizedFrame(2U, {}, 24U * kMiB),
@@ -1241,13 +1220,10 @@ void PresentationSchedulerTests::capsCountAndBytes()
     const auto big = scheduler.submitGui(sizedFrame(4U, {}, 80U * kMiB),
         PresentationScheduler::Mode::ExplicitOrdered);
     QCOMPARE(big.submission.status, GraphicsSubmitStatus::Oversize);
-    const auto overCeiling = scheduler.submitGui(sizedFrame(5U, {}, 200U * kMiB),
-        PresentationScheduler::Mode::ExplicitOrdered);
-    QCOMPARE(overCeiling.submission.status, GraphicsSubmitStatus::Oversize);
     stats = scheduler.stats();
-    QCOMPARE(stats.input, std::uint64_t(5U));
+    QCOMPARE(stats.input, std::uint64_t(4U));
     QCOMPARE(stats.rejectedCapacity, std::uint64_t(1U));
-    QCOMPARE(stats.oversize, std::uint64_t(2U));
+    QCOMPARE(stats.oversize, std::uint64_t(1U));
     QCOMPARE(stats.pendingBytes, 56U * kMiB);
 }
 
@@ -1289,7 +1265,7 @@ void PresentationSchedulerTests::latestReplaceUsesDistinctAfter()
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96)));
     const auto shared = makeSizedSpan(60U * kMiB);
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", shared),
         PresentationScheduler::Mode::Configured).submission.admitted());
@@ -1317,7 +1293,7 @@ void PresentationSchedulerTests::latestReplaceGrowthRejectedKeepsOld()
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 1024, 2048)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 1024)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 121U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
     QVERIFY(scheduler.submitWorker(sizedFrame(2U, "b", 121U * kMiB),
@@ -1341,7 +1317,7 @@ void PresentationSchedulerTests::latestReplaceTransientPeakRecorded()
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 1024, 2048)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 1024)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 100U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
     QVERIFY(scheduler.submitWorker(sizedFrame(2U, "a", 150U * kMiB),
@@ -1356,7 +1332,7 @@ void PresentationSchedulerTests::newcomerNeverEvicts()
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 200, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 200)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 120U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
     const auto rejected = scheduler.submitWorker(sizedFrame(2U, "b", 120U * kMiB),
@@ -1373,7 +1349,7 @@ void PresentationSchedulerTests::admissionMatchesFrameBands()
     // The settings panel previews with graphicsFrameAdmissionBand(); it must
     // predict the scheduler's real admission for each band and policy.
     const GraphicsPresentationConfig config =
-        configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64, 128);
+        configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64);
     const struct
     {
         std::uint64_t mib;
@@ -1383,7 +1359,7 @@ void PresentationSchedulerTests::admissionMatchesFrameBands()
         {64U, GraphicsFrameAdmissionBand::Normal},
         {100U, GraphicsFrameAdmissionBand::Exclusive},
         {128U, GraphicsFrameAdmissionBand::Exclusive},
-        {129U, GraphicsFrameAdmissionBand::Oversize},
+        {129U, GraphicsFrameAdmissionBand::Exclusive},
     };
     for (const auto policy : {GraphicsDisplayQueuePolicy::LatestOnly, GraphicsDisplayQueuePolicy::Ordered})
     {
@@ -1401,7 +1377,7 @@ void PresentationSchedulerTests::admissionMatchesFrameBands()
             QVERIFY(empty.scheduler.setConfig(rowConfig));
             const auto alone = empty.scheduler.submitWorker(sizedFrame(1U, "a", bytes),
                 PresentationScheduler::Mode::Configured);
-            QVERIFY2(alone.submission.admitted() == (row.band != GraphicsFrameAdmissionBand::Oversize),
+            QVERIFY2(alone.submission.admitted(),
                      qPrintable(QStringLiteral("policy %1, %2 MiB, status %3")
                                     .arg(int(policy)).arg(row.mib).arg(int(alone.submission.status))));
             QCOMPARE(empty.scheduler.configState().effectiveDepthForLastFrame,
@@ -1448,16 +1424,12 @@ void PresentationSchedulerTests::admissionMatchesFrameBands()
 
 void PresentationSchedulerTests::unlimitedCeilingAdmitsLargeFrames()
 {
-    constexpr std::uint64_t largeBytes = (3ull << 30) + 1U;
+    constexpr std::uint64_t largeBytes = (5ull << 30) + 1U;
     GraphicsPresentationConfig config;
-    QCOMPARE(config.hardFrameCeiling, 0U);
     QVERIFY(config.isValid());
     QCOMPARE(graphicsFrameAdmissionBand(config, largeBytes), GraphicsFrameAdmissionBand::Exclusive);
     QCOMPARE(graphicsEffectiveDepth(config, largeBytes), 1U);
     QCOMPARE(graphicsWorstCaseRetainedBytes(config, largeBytes), 3U * largeBytes);
-    auto invalid = config;
-    invalid.hardFrameCeiling = config.maxPendingBytes - 1U;
-    QVERIFY(!invalid.isValid());
     {
         SchedulerHarness defaultSource;
         // An empty source ID remains valid without source registration.
@@ -1503,10 +1475,6 @@ void PresentationSchedulerTests::unlimitedCeilingAdmitsLargeFrames()
                     QCOMPARE(submit("a").status, GraphicsSubmitStatus::ReplacedPending);
             }
             scheduler.cancelAll("test", cancelled);
-            auto limited = config;
-            limited.hardFrameCeiling = largeBytes - 1U;
-            QVERIFY(scheduler.setConfig(limited));
-            QCOMPARE(submit("a").status, GraphicsSubmitStatus::Oversize);
         }
     }
 }
@@ -1515,26 +1483,21 @@ void PresentationSchedulerTests::oversizeExclusiveWhenEmpty()
 {
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64)));
     const auto accepted = scheduler.submitWorker(sizedFrame(1U, {}, 80U * kMiB),
         PresentationScheduler::Mode::Configured);
     QVERIFY(accepted.submission.admitted());
     QCOMPARE(scheduler.stats().pendingBytes, 80U * kMiB);
     // Above the pending cap but within the ceiling: admitted alone, depth 1.
     QCOMPARE(scheduler.configState().effectiveDepthForLastFrame, std::uint32_t(1U));
-    // Above the ceiling: always rejected, depth 0, and the rejected size is reported.
-    const auto rejected = scheduler.submitWorker(sizedFrame(2U, {}, 200U * kMiB),
-        PresentationScheduler::Mode::Configured);
-    QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::Oversize);
-    QCOMPARE(scheduler.configState().lastFrameBytes, 200U * kMiB);
-    QCOMPARE(scheduler.configState().effectiveDepthForLastFrame, std::uint32_t(0U));
+
 }
 
 void PresentationSchedulerTests::oversizeRejectedWhenNotEmpty()
 {
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 64, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 64)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 32U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
     const auto rejected = scheduler.submitWorker(sizedFrame(2U, {}, 80U * kMiB),
@@ -1544,19 +1507,6 @@ void PresentationSchedulerTests::oversizeRejectedWhenNotEmpty()
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1U));
 }
 
-void PresentationSchedulerTests::oversizeAboveCeilingRejected()
-{
-    SchedulerHarness harness;
-    auto& scheduler = harness.scheduler;
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64, 128)));
-    const auto rejected = scheduler.submitWorker(sizedFrame(1U, {}, 200U * kMiB),
-        PresentationScheduler::Mode::Configured);
-    QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::Oversize);
-    QCOMPARE(scheduler.stats().oversize, std::uint64_t(1U));
-    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
-}
-
-// Observation slots remain stable across registration growth, retirement and statistics reset.
 void PresentationSchedulerTests::paintCountersStayStableAndReset()
 {
     SchedulerHarness harness;
@@ -1608,7 +1558,7 @@ void PresentationSchedulerTests::sharedSlicesAndExclusiveZeroCredit()
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64)));
     GraphicsFrameBuilder builder;
     const auto allocation = builder.adopt(std::vector<std::uint8_t>(1024U * 1024U)).value();
     const auto first = GraphicsFrameBuilder::slice<std::uint8_t>(allocation, 0U, 16U).value();
@@ -1633,7 +1583,7 @@ void PresentationSchedulerTests::sharedStorageCountedOnce()
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96)));
     const auto shared = makeSizedSpan(60U * kMiB);
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", shared),
         PresentationScheduler::Mode::Configured).submission.admitted());
@@ -1649,7 +1599,7 @@ void PresentationSchedulerTests::sharedStoragePendingAndCurrentNotDoubleSubtract
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96)));
     const auto shared = makeSizedSpan(60U * kMiB);
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", shared),
         PresentationScheduler::Mode::Configured).submission.admitted());
@@ -1823,7 +1773,7 @@ void PresentationSchedulerTests::strictCapShrinkOversizeCompletesFalse()
 {
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 128)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 20U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
     std::atomic<bool> returned{false};
@@ -1835,7 +1785,7 @@ void PresentationSchedulerTests::strictCapShrinkOversizeCompletesFalse()
         returned.store(true);
     });
     QVERIFY(waitUntil([&]() { return scheduler.stats().input == 2U; }));
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 64, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 64)));
     QVERIFY(waitUntil([&]() { return returned.load(); }));
     strict.join();
     QCOMPARE(status.load(), GraphicsSubmitStatus::Oversize);
@@ -1906,12 +1856,12 @@ void PresentationSchedulerTests::applyBarrierOrderedToLatestNoReversal()
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 8U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
     QVERIFY(scheduler.submitWorker(sizedFrame(2U, {}, 8U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128)));
     QCOMPARE(scheduler.configState().pendingReason, std::string("ordered-drain"));
     QVERIFY(scheduler.submitWorker(sizedFrame(3U, "a", 8U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
@@ -1938,12 +1888,12 @@ void PresentationSchedulerTests::applyBarrierLatestToOrderedNoReversal()
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 8U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
     QVERIFY(scheduler.submitWorker(sizedFrame(2U, "b", 8U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128)));
     QCOMPARE(scheduler.configState().pendingReason, std::string("latest-drain"));
     QVERIFY(scheduler.submitWorker(sizedFrame(3U, {}, 8U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
@@ -2012,12 +1962,12 @@ void PresentationSchedulerTests::capShrinkNoEviction()
 {
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 60U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
     QVERIFY(scheduler.submitWorker(sizedFrame(2U, {}, 60U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 64, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 64)));
     const auto state = scheduler.configState();
     QVERIFY(state.pending);
     QCOMPARE(state.effective.maxPendingBytes, 128U * kMiB);
@@ -2101,7 +2051,7 @@ void PresentationSchedulerTests::retainedReleaseTransfersSharedPendingWithoutRef
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"current", "a", "b", "c"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96)));
     const auto shared = makeSizedSpan(60U * kMiB);
     QVERIFY(scheduler.submitWorker(sizedFrame(1, "current", shared), PresentationScheduler::Mode::Configured).submission.admitted());
     auto current = scheduler.take(PresentationScheduler::WakeClass::Latest);
@@ -2183,7 +2133,7 @@ void PresentationSchedulerTests::waiterReevaluatesOnConfigEpoch()
 {
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 64, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 64)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 20U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
     std::atomic<bool> returned{false};
@@ -2198,7 +2148,7 @@ void PresentationSchedulerTests::waiterReevaluatesOnConfigEpoch()
         returned.store(true);
     });
     QVERIFY(waitUntil([&]() { return scheduler.stats().input == 2U; }));
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 64, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 64)));
     QVERIFY(waitUntil([&]() { return returned.load(); }));
     waiter.join();
     QVERIFY(admitted.load());
@@ -2211,7 +2161,7 @@ void PresentationSchedulerTests::waiterSwitchesToLatestOnPolicyChange()
     // becomes LatestOnly, without waiting for the GUI to drain the FIFO.
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 128)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 20U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
     std::atomic<bool> returned{false};
@@ -2224,7 +2174,7 @@ void PresentationSchedulerTests::waiterSwitchesToLatestOnPolicyChange()
     });
     QVERIFY(waitUntil([&]() { return scheduler.stats().input == 2U; }));
     QVERIFY(!returned.load());
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 1, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 1, 128)));
     // No take(): the old FIFO frame still occupies the only Ordered credit.
     QVERIFY(waitUntil([&]() { return returned.load(); }));
     waiter.join();
@@ -2253,7 +2203,7 @@ void PresentationSchedulerTests::explicitLatestUsesByteLedger()
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 64, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 64)));
     constexpr auto explicitLatest = PresentationScheduler::Mode::ExplicitLatest;
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, "a", 40U * kMiB), explicitLatest)
                 .submission.admitted());
@@ -2269,10 +2219,7 @@ void PresentationSchedulerTests::explicitLatestUsesByteLedger()
     const auto replace = scheduler.submitWorker(sizedFrame(4U, "a", 100U * kMiB), explicitLatest);
     QCOMPARE(replace.submission.status, GraphicsSubmitStatus::ReplacedPending);
     QCOMPARE(scheduler.stats().pendingBytes, 100U * kMiB);
-    // Above the hard ceiling is always oversize.
-    const auto huge = scheduler.submitWorker(sizedFrame(5U, "a", 200U * kMiB), explicitLatest);
-    QCOMPARE(huge.submission.status, GraphicsSubmitStatus::Oversize);
-    QCOMPARE(scheduler.stats().oversize, std::uint64_t(2U));
+    QCOMPARE(scheduler.stats().oversize, std::uint64_t(1U));
     QCOMPARE(scheduler.stats().rejectedCapacity, std::uint64_t(1U));
 }
 
@@ -2280,7 +2227,7 @@ void PresentationSchedulerTests::waiterOversizeAfterByteCapShrink()
 {
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 128)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 20U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
     std::atomic<bool> returned{false};
@@ -2292,7 +2239,7 @@ void PresentationSchedulerTests::waiterOversizeAfterByteCapShrink()
         returned.store(true);
     });
     QVERIFY(waitUntil([&]() { return scheduler.stats().input == 2U; }));
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 64, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 1, 64)));
     QVERIFY(waitUntil([&]() { return returned.load(); }));
     waiter.join();
     QCOMPARE(status.load(), GraphicsSubmitStatus::Oversize);
@@ -2303,10 +2250,10 @@ void PresentationSchedulerTests::readbackPendingUntilBarrierClears()
 {
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128)));
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, {}, 20U * kMiB),
         PresentationScheduler::Mode::Configured).submission.admitted());
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128)));
     auto state = scheduler.configState();
     QVERIFY(state.pending);
     QCOMPARE(state.pendingReason, std::string("ordered-drain"));
@@ -2329,7 +2276,7 @@ void PresentationSchedulerTests::readbackPendingUntilBarrierClears()
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b", "c", "d"}, cancelled);
     QCOMPARE(scheduler.configState().worstCaseProducerLeases, std::uint32_t(2U + 5U + 2U));
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128)));
     QCOMPARE(scheduler.configState().worstCaseProducerLeases, std::uint32_t(2U + 2U));
 }
 
@@ -2450,7 +2397,7 @@ void PresentationSchedulerTests::strictLiveLatestCapDecreaseShutdownReclaimsLeas
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 128)));
 
     std::atomic<int> leases{0};
     auto storage = std::shared_ptr<const std::uint8_t>(
@@ -2471,7 +2418,7 @@ void PresentationSchedulerTests::strictLiveLatestCapDecreaseShutdownReclaimsLeas
         strictReturned.store(true);
     });
     QVERIFY(waitUntil([&]() { return scheduler.stats().input == 2U; }));
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 64, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::Ordered, 2, 64)));
     shared = {};
     std::vector<PresentationScheduler::Item> released;
     scheduler.shutdown(released);
@@ -2492,7 +2439,7 @@ void PresentationSchedulerTests::toggle100ConcurrentIngressApplySequenceMonotoni
         sources.insert("s" + std::to_string(index));
     }
     scheduler.setRegisteredSources(std::move(sources), cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128, 256)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128)));
 
     struct Record
     {
@@ -2533,7 +2480,7 @@ void PresentationSchedulerTests::toggle100ConcurrentIngressApplySequenceMonotoni
         {
             const auto policy = index % 2 == 0
                 ? GraphicsDisplayQueuePolicy::Ordered : GraphicsDisplayQueuePolicy::LatestOnly;
-            scheduler.setConfig(configFor(policy, 2, 128, 256));
+            scheduler.setConfig(configFor(policy, 2, 128));
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     });
@@ -2589,7 +2536,7 @@ void PresentationSchedulerTests::vectorAddressReuseCountsNewStorage()
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"a", "b"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64)));
 
     const auto makeRangeFrame = [](const std::uint64_t index, std::string source,
                                    const int width, const int height)
@@ -2638,7 +2585,7 @@ void PresentationSchedulerTests::latestReplaceSharedCurrentRejected()
     auto& scheduler = harness.scheduler;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.setRegisteredSources({"current", "a", "b"}, cancelled);
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 96)));
 
     const auto shared = makeSizedSpan(60U * kMiB);
     QVERIFY(scheduler.submitWorker(sizedFrame(1U, "current", shared),
@@ -2699,14 +2646,17 @@ void PresentationSchedulerTests::rejectedVectorFramesDoNotRetainOwners()
 {
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64, 64)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64)));
 
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources({"a", "b"}, cancelled);
+    QVERIFY(scheduler.submitWorker(sizedFrame(0U, "a", 1U * kMiB), PresentationScheduler::Mode::Configured).submission.admitted());
     std::weak_ptr<const std::uint8_t> weak;
     {
         auto owner = makeStorage();
         weak = owner;
         const GraphicsPresentationFrame frame = sizedFrame(
-            1U, {}, makeSizedSpan(std::uint64_t(4096) * 4100U * sizeof(float), std::move(owner)));
+            1U, "b", makeSizedSpan(std::uint64_t(4096) * 4100U * sizeof(float), std::move(owner)));
         for (int index = 0; index < 20; ++index)
         {
             const auto rejected = scheduler.submitWorker(GraphicsPresentationFrame(frame),
@@ -2714,6 +2664,7 @@ void PresentationSchedulerTests::rejectedVectorFramesDoNotRetainOwners()
             QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::Oversize);
         }
     }
+    scheduler.cancelAll("test", cancelled);
     QVERIFY(weak.expired());
     QCOMPARE(scheduler.stats().pendingBytes, std::uint64_t(0U));
     QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0U));
@@ -2724,7 +2675,7 @@ void PresentationSchedulerTests::countedAllocationRetainsOwnerUntilReleased()
 {
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 128)));
 
     // 1. Pending -> in-flight -> current retains the borrowed owner across
     //    destruction of all external handles until releaseCurrent() runs.
@@ -2780,7 +2731,7 @@ void PresentationSchedulerTests::inFlightVectorAnalysisNotDoubleCounted()
 {
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
-    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64, 128)));
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64)));
 
     GraphicsFrameBuilder builder;
     RangeFrame range;

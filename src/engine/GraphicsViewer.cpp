@@ -951,7 +951,7 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
                         || projectionResourceId() != resourceId) return Result{Error::SourceChanged};
                     if (work.result.error != Error::None) return work.result;
                     const auto accounting = GraphicsFrameAccounting::measure(*work.frame);
-                    if (!accounting.valid || presentationConfigState().effective.exceedsFrameCeiling(accounting.backingBytes))
+                    if (!accounting.valid)
                         return Result{Error::InvalidGrid};
                     applyFrame(std::move(*work.frame));
                     const auto projected = self ? self->m_currentFrame : nullptr;
@@ -3007,9 +3007,7 @@ bool GraphicsViewer::applySettings(const GraphicsDisplayOptions& display, const 
             << "[GraphicsEngine] presentation-config-rejected reason=invalid-presentation-config"
             << "policy=" << static_cast<int>(display.presentation.policy)
             << "maxPendingFrames=" << display.presentation.maxPendingFrames
-            << "maxPendingBytes=" << display.presentation.maxPendingBytes
-            << "hardFrameCeiling=" << display.presentation.hardFrameCeiling
-            << "frameCeilingEnabled=" << (display.presentation.hardFrameCeiling != 0U);
+            << "maxPendingBytes=" << display.presentation.maxPendingBytes;
         return false;
     }
     if (const char* field = graphicsDisplayOptionsInvalidField(display)) {
@@ -3064,9 +3062,7 @@ bool GraphicsViewer::applySettings(const GraphicsDisplayOptions& display, const 
         logGraphicsDiagnostic("presentation_settings_applied", {
             {"policy", static_cast<int>(m_displayOptions.presentation.policy)},
             {"maxPendingFrames", static_cast<int>(m_displayOptions.presentation.maxPendingFrames)},
-            {"maxPendingBytes", static_cast<double>(m_displayOptions.presentation.maxPendingBytes)},
-            {"hardFrameCeiling", static_cast<double>(m_displayOptions.presentation.hardFrameCeiling)},
-            {"frameCeilingEnabled", m_displayOptions.presentation.hardFrameCeiling != 0U}});
+            {"maxPendingBytes", static_cast<double>(m_displayOptions.presentation.maxPendingBytes)}});
     if (!(surfaceRenderOptions() == oldSurface))
         logGraphicsDiagnostic("surface_settings_applied", {{"shading", static_cast<int>(surfaceRenderOptions().shadingMode)},
             {"opacity", surfaceRenderOptions().opacity}, {"edges", surfaceRenderOptions().showEdges},

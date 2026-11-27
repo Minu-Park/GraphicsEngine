@@ -190,10 +190,6 @@ GraphicsSubmitStatus PresentationScheduler::fifoStatusLocked(
     const std::uint64_t distinctDelta, const std::uint64_t totalBytes) const
 {
     const GraphicsPresentationConfig& config = m_configRequested;
-    if (config.exceedsFrameCeiling(totalBytes))
-    {
-        return GraphicsSubmitStatus::Oversize;
-    }
     const std::uint64_t pending = m_ledger.pendingBytes();
     if (totalBytes > config.maxPendingBytes && m_ledger.pendingCount() > 0U)
     {
@@ -232,11 +228,6 @@ PresentationScheduler::LatestAdmission PresentationScheduler::admitLatestLocked(
     // A frame above the pending cap is admitted only exclusively (nothing else
     // pending, or replacing this source's only slot); otherwise it is Oversize.
     const bool aboveCap = result.totalBytes > config.maxPendingBytes;
-    if (config.exceedsFrameCeiling(result.totalBytes))
-    {
-        result.status = GraphicsSubmitStatus::Oversize;
-        return result;
-    }
 
     const auto pending = m_latest.find(sourceKey);
     if (aboveCap && m_ledger.pendingCount() > (pending == m_latest.end() ? 0U : 1U))
@@ -269,7 +260,7 @@ PresentationScheduler::LatestAdmission PresentationScheduler::admitLatestLocked(
     Item& old = pending->second;
     const std::uint64_t after = m_ledger.distinctAfterReplace(old.admissionSequence, storage);
     // This source being the only pending slot lets an above-cap frame replace
-    // it exclusively, up to the hard ceiling.
+    // it exclusively, without a per-frame ceiling.
     const bool exclusive = aboveCap && m_ledger.pendingCount() == 1U;
     if ((aboveCap && !exclusive) || (after > config.maxPendingBytes && !exclusive))
     {
@@ -594,11 +585,6 @@ PresentationScheduler::WorkerResult PresentationScheduler::submitWorker(
             total = m_ledger.frameBytes(storage);
             delta = m_ledger.distinctDelta(storage);
             m_lastFrameBytes = total;
-            if (m_configRequested.exceedsFrameCeiling(total))
-            {
-                rejectLocked(result, source, GraphicsSubmitStatus::Oversize, "oversize");
-                break;
-            }
 
             if (policy == GraphicsDisplayQueuePolicy::LatestOnly)
             {
@@ -832,11 +818,6 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
             total = m_ledger.frameBytes(storage);
             delta = m_ledger.distinctDelta(storage);
             m_lastFrameBytes = total;
-            if (m_configRequested.exceedsFrameCeiling(total))
-            {
-                rejectLocked(result, source, GraphicsSubmitStatus::Oversize, "oversize");
-                break;
-            }
 
             // A queued Strict item fences the view like a pause: nothing may be
             // applied past it before its paint completes.
@@ -847,8 +828,7 @@ PresentationScheduler::GuiResult PresentationScheduler::submitGui(
             {
                 // Not paused and no Strict fence: apply before return. The
                 // backlog snapshot and this frame leave the pending set, so no
-                // FIFO credit is taken from a waiting worker and only the hard
-                // frame ceiling checked above can reject the frame.
+                // FIFO credit is taken from a waiting worker and consumes no pending credit.
                 const bool syncGui = !m_paused && !hasWaiter;
                 if (syncGui)
                 {

@@ -169,7 +169,7 @@ public:
      *          A GUI-thread call never blocks its own event loop. When ingress
      *          is not paused and no Strict frame is queued anywhere in the
      *          FIFO, it applies the pending backlog and this frame before
-     *          return; only a frame above the hard ceiling is rejected. A
+     *          return. A
      *          worker still waiting for a FIFO credit is admitted after it.
      *          Behind a pause or a queued Strict frame it applies nothing
      *          synchronously: it is admitted and applied later (LatestOnly

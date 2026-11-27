@@ -37,32 +37,21 @@ struct GraphicsPresentationConfig
 
     GraphicsDisplayQueuePolicy policy = GraphicsDisplayQueuePolicy::LatestOnly;
     /** Pending FIFO depth; kMinimumPendingFrames..kMaximumPendingFrames. */
-    std::uint32_t maxPendingFrames = 2;
+    std::uint32_t maxPendingFrames = 4;
     /** Soft pending-byte cap; kMinimumPendingBytes..kMaximumPendingBytes. */
-    std::uint64_t maxPendingBytes = 1ull << 30;
-    /** Optional per-frame ceiling: 0 is unlimited; otherwise at least maxPendingBytes. */
-    std::uint64_t hardFrameCeiling = 0;
-
-    /** @brief Tests only an explicitly configured per-frame ceiling; zero disables it. */
-    [[nodiscard]] bool exceedsFrameCeiling(const std::uint64_t frameBytes) const noexcept
-    {
-        return hardFrameCeiling != 0U && frameBytes > hardFrameCeiling;
-    }
-
+    std::uint64_t maxPendingBytes = 4ull << 30;
     [[nodiscard]] bool isValid() const noexcept
     {
         return maxPendingFrames >= kMinimumPendingFrames && maxPendingFrames <= kMaximumPendingFrames
             && maxPendingBytes >= kMinimumPendingBytes
-            && maxPendingBytes <= kMaximumPendingBytes
-            && (hardFrameCeiling == 0U || hardFrameCeiling >= maxPendingBytes);
+            && maxPendingBytes <= kMaximumPendingBytes;
     }
 
     [[nodiscard]] bool operator==(const GraphicsPresentationConfig& other) const noexcept
     {
         return policy == other.policy
             && maxPendingFrames == other.maxPendingFrames
-            && maxPendingBytes == other.maxPendingBytes
-            && hardFrameCeiling == other.hardFrameCeiling;
+            && maxPendingBytes == other.maxPendingBytes;
     }
 
     [[nodiscard]] bool operator!=(const GraphicsPresentationConfig& other) const noexcept
@@ -79,13 +68,11 @@ enum class GraphicsFrameAdmissionBand
     /** Within the pending byte cap; admitted subject to frame and byte caps. */
     Normal,
     /**
-     * Above the pending byte cap, within any configured ceiling: admitted alone when
+     * Above the pending byte cap: admitted alone when
      * nothing else is pending (LatestOnly may replace its own only slot), and
      * rejected as oversize while another frame is pending.
      */
     Exclusive,
-    /** Above an explicitly configured hard ceiling; always rejected as oversize. */
-    Oversize
 };
 
 /** Classifies `frameBytes` against `config` using the scheduler admission rules. */
@@ -94,8 +81,6 @@ enum class GraphicsFrameAdmissionBand
 {
     if (frameBytes == 0U)
         return GraphicsFrameAdmissionBand::Unknown;
-    if (config.exceedsFrameCeiling(frameBytes))
-        return GraphicsFrameAdmissionBand::Oversize;
     if (frameBytes > config.maxPendingBytes)
         return GraphicsFrameAdmissionBand::Exclusive;
     return GraphicsFrameAdmissionBand::Normal;
@@ -104,7 +89,7 @@ enum class GraphicsFrameAdmissionBand
 /**
  * Frames of `frameBytes` the caps admit, independent of policy:
  * min(maxPendingFrames, maxPendingBytes / frameBytes) when Normal, 1 when
- * Exclusive, 0 when Oversize or Unknown.
+ * Exclusive, 0 when Unknown.
  */
 [[nodiscard]] inline std::uint32_t graphicsEffectiveDepth(
     const GraphicsPresentationConfig& config, const std::uint64_t frameBytes) noexcept
@@ -118,7 +103,6 @@ enum class GraphicsFrameAdmissionBand
                 : config.maxPendingFrames);
     case GraphicsFrameAdmissionBand::Exclusive:
         return 1U;
-    case GraphicsFrameAdmissionBand::Oversize:
     case GraphicsFrameAdmissionBand::Unknown:
         break;
     }
