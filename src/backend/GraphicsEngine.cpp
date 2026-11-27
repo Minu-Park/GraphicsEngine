@@ -1,5 +1,6 @@
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsSharedAllocation.h"
+#include "backend/ManagedArenaBlock.h"
 
 #ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
 #include "backend/GraphicsEngineTestHooks.h"
@@ -34,6 +35,11 @@ thread_local bool gForceAllocationFailure = false;
 #endif
 
 std::atomic<std::uint64_t> gNextDomainId{1U};
+
+[[nodiscard]] constexpr bool isPowerOfTwo(const std::size_t value) noexcept
+{
+    return value != 0U && (value & (value - 1U)) == 0U;
+}
 
 [[nodiscard]] constexpr std::size_t maxReusableCapacity(const std::size_t request) noexcept
 {
@@ -86,15 +92,17 @@ public:
 
     [[nodiscard]] GraphicsResult<GraphicsAllocationRef> allocate(
         std::uint64_t producerId, std::size_t bytes, std::size_t alignment) noexcept;
+    [[nodiscard]] GraphicsResult<GraphicsAllocationRef> allocateShared(
+        std::uint64_t producerId, std::size_t bytes, std::size_t alignment) noexcept;
     [[nodiscard]] GraphicsResult<GraphicsAllocationRef> admitExternal(
         std::uint64_t producerId, GraphicsAllocationOrigin origin, std::size_t bytes,
         GraphicsFrameAllocator::ExternalAllocationFactory factory, void* state) noexcept;
     [[nodiscard]] GraphicsResult<GraphicsAllocationRef> admitExternal(
         std::uint64_t producerId, const GraphicsAllocationRef& allocation) noexcept;
 
-    void markPublished(GraphicsSharedAllocation* allocation) noexcept;
+    void markPublished(ManagedArenaBlock* allocation) noexcept;
     /** Returns true if the block was retained in the idle pool; false means caller must free it. */
-    [[nodiscard]] bool retireOrFree(GraphicsSharedAllocation* allocation) noexcept;
+    [[nodiscard]] bool retireOrFree(ManagedArenaBlock* allocation) noexcept;
     void releaseExternal(
         std::uint64_t producerId, GraphicsAllocationOrigin origin, std::size_t bytes,
         std::size_t mappedBytes, std::size_t mappedRegions) noexcept;
@@ -129,8 +137,8 @@ private:
         std::size_t mappedRegions = 0;
 
         // Intrusive doubly-linked idle list kept sorted ascending by capacity().
-        GraphicsSharedAllocation* idleHead = nullptr;
-        GraphicsSharedAllocation* idleTail = nullptr;
+        ManagedArenaBlock* idleHead = nullptr;
+        ManagedArenaBlock* idleTail = nullptr;
 
         [[nodiscard]] std::size_t activeNonIdleBytes() const noexcept
         {
@@ -142,21 +150,25 @@ private:
         }
     };
 
-    void linkWritableLocked(GraphicsSharedAllocation* allocation) noexcept;
-    [[nodiscard]] bool unlinkWritableLocked(GraphicsSharedAllocation* allocation) noexcept;
-    void insertIdleSortedLocked(ProducerRecord& producer, GraphicsSharedAllocation* allocation) noexcept;
-    void unlinkIdleLocked(ProducerRecord& producer, GraphicsSharedAllocation* allocation) noexcept;
+    [[nodiscard]] GraphicsResult<GraphicsAllocationRef> allocateWithKind(
+        ManagedBackingKind kind, std::uint64_t producerId, std::size_t bytes, std::size_t alignment) noexcept;
+
+    void linkWritableLocked(ManagedArenaBlock* allocation) noexcept;
+    [[nodiscard]] bool unlinkWritableLocked(ManagedArenaBlock* allocation) noexcept;
+    void insertIdleSortedLocked(ProducerRecord& producer, ManagedArenaBlock* allocation) noexcept;
+    void unlinkIdleLocked(ProducerRecord& producer, ManagedArenaBlock* allocation) noexcept;
+    void deductIdleBlockLocked(ProducerRecord& producer, ManagedArenaBlock* block) noexcept;
     void linkInFlightLocked(InFlightCreate& node) noexcept;
     void unlinkInFlightLocked(InFlightCreate& node) noexcept;
-    static void pushToFreeChain(GraphicsSharedAllocation*& head, GraphicsSharedAllocation* allocation) noexcept;
-    static void destroyFreeChain(GraphicsSharedAllocation* head) noexcept;
+    static void pushToFreeChain(ManagedArenaBlock*& head, ManagedArenaBlock* allocation) noexcept;
+    static void destroyFreeChain(ManagedArenaBlock* head) noexcept;
 
-    [[nodiscard]] GraphicsSharedAllocation* takeReusableIdleLocked(
-        ProducerRecord& producer, std::size_t requestedBytes, std::size_t alignment) noexcept;
+    [[nodiscard]] ManagedArenaBlock* takeReusableIdleLocked(
+        ProducerRecord& producer, ManagedBackingKind kind, std::size_t requestedBytes, std::size_t alignment) noexcept;
     [[nodiscard]] bool ensureCapacityLocked(
-        ProducerRecord& requester, std::size_t neededBytes, GraphicsSharedAllocation*& toFreeHead) noexcept;
-    [[nodiscard]] GraphicsSharedAllocation* popLargestIdleBlockLocked(ProducerRecord& producer) noexcept;
-    [[nodiscard]] GraphicsSharedAllocation* popTrimmableOtherBlockLocked(ProducerRecord& producer) noexcept;
+        ProducerRecord& requester, std::size_t neededBytes, ManagedArenaBlock*& toFreeHead) noexcept;
+    [[nodiscard]] ManagedArenaBlock* popLargestIdleBlockLocked(ProducerRecord& producer) noexcept;
+    [[nodiscard]] ManagedArenaBlock* popTrimmableOtherBlockLocked(ProducerRecord& producer) noexcept;
     [[nodiscard]] std::size_t computeOtherCommittedLocked(std::uint64_t requesterId) const noexcept;
     void eraseRetiredProducerIfEmptyLocked(std::unordered_map<std::uint64_t, ProducerRecord>::iterator it) noexcept;
     void rollbackWritableChargeLocked(std::uint64_t producerId, std::size_t bytes) noexcept;
@@ -186,16 +198,92 @@ private:
 
     std::unordered_map<std::uint64_t, ProducerRecord> m_producers;
     std::unordered_map<std::uint64_t, std::string> m_viewers;
-    GraphicsSharedAllocation* m_writableHead = nullptr;
+    ManagedArenaBlock* m_writableHead = nullptr;
     InFlightCreate* m_inFlightHead = nullptr;
 };
 
-void notifyArenaPublished(const std::shared_ptr<ManagedArena>& arena, GraphicsSharedAllocation* const allocation) noexcept
+/** Aligned heap block granted by ManagedArena and surviving backend destruction. */
+class ManagedAllocation final : public ManagedArenaBlock
+{
+public:
+    [[nodiscard]] static ManagedAllocation* create(
+        std::weak_ptr<ManagedArena> arena, const std::uint64_t domainId, const std::uint64_t producerId,
+        const std::size_t bytes, const std::size_t alignment, const std::uint32_t generation,
+        const std::thread::id reserveThread) noexcept
+    {
+        if (shouldForceAllocationFailure()) return nullptr;
+        const std::size_t effectiveAlign = std::max(alignment, alignof(ManagedAllocation));
+        const std::size_t header = graphics_allocation_detail::roundUp(sizeof(ManagedAllocation), effectiveAlign);
+        if (bytes > (std::numeric_limits<std::size_t>::max)() - header) return nullptr;
+        void* raw = ::operator new(header + bytes, std::align_val_t(effectiveAlign), std::nothrow);
+        if (raw == nullptr) return nullptr;
+        auto* data = static_cast<std::byte*>(raw) + header;
+        return ::new (raw) ManagedAllocation(
+            std::move(arena), domainId, producerId, data, bytes, effectiveAlign, generation, reserveThread);
+    }
+
+    [[nodiscard]] static bool canAllocateSize(const std::size_t bytes, const std::size_t alignment) noexcept
+    {
+        if (bytes == 0U || !isPowerOfTwo(alignment)) return false;
+        const std::size_t effectiveAlign = std::max(alignment, alignof(ManagedAllocation));
+        const std::size_t header = graphics_allocation_detail::roundUp(sizeof(ManagedAllocation), effectiveAlign);
+        return bytes <= (std::numeric_limits<std::size_t>::max)() - header;
+    }
+
+private:
+    ManagedAllocation(std::weak_ptr<ManagedArena> arena, const std::uint64_t domainId,
+                      const std::uint64_t producerId, std::byte* data,
+                      const std::size_t bytes, const std::size_t alignment, const std::uint32_t generation,
+                      const std::thread::id reserveThread) noexcept
+        : ManagedArenaBlock(std::move(arena), domainId, producerId, data, bytes, generation,
+                            GraphicsAllocationOrigin::Managed, GraphicsAllocationState::Writable,
+                            reserveThread, ManagedBackingKind::Heap)
+        , m_alignment(alignment)
+    {
+    }
+
+    void regrant(const std::thread::id reserveThread) noexcept override
+    {
+        m_reserveThread = reserveThread;
+        resetForRegrant(generation() + 1U);
+    }
+
+    void destroySelf() noexcept override
+    {
+        const std::size_t alignment = m_alignment;
+        this->~ManagedAllocation();
+        ::operator delete(static_cast<void*>(this), std::align_val_t(alignment));
+    }
+
+    void onPublish() noexcept override
+    {
+        if (auto arena = m_arena.lock())
+        {
+            arena->markPublished(this);
+        }
+    }
+
+    void destroy() noexcept override
+    {
+        if (auto arena = m_arena.lock())
+        {
+            if (arena->retireOrFree(this))
+            {
+                return;
+            }
+        }
+        destroySelf();
+    }
+
+    std::size_t m_alignment = 0;
+};
+
+void notifyArenaPublished(const std::shared_ptr<ManagedArena>& arena, ManagedArenaBlock* const allocation) noexcept
 {
     if (arena) arena->markPublished(allocation);
 }
 
-bool retireOrFreeInArena(const std::shared_ptr<ManagedArena>& arena, GraphicsSharedAllocation* const allocation) noexcept
+bool retireOrFreeInArena(const std::shared_ptr<ManagedArena>& arena, ManagedArenaBlock* const allocation) noexcept
 {
     return arena && arena->retireOrFree(allocation);
 }
@@ -257,8 +345,9 @@ class ManagedAllocator final : public GraphicsFrameAllocator
 {
 public:
     ManagedAllocator(std::weak_ptr<ManagedArena> arena, const std::uint64_t producerId,
-                     const std::uint64_t domainId) noexcept
-        : m_arena(std::move(arena)), m_producerId(producerId), m_domainId(domainId)
+                     const std::uint64_t domainId,
+                     const ManagedBackingKind kind = ManagedBackingKind::Heap) noexcept
+        : m_arena(std::move(arena)), m_producerId(producerId), m_domainId(domainId), m_kind(kind)
     {
     }
 
@@ -273,7 +362,9 @@ public:
     {
         auto arena = m_arena.lock();
         if (!arena) return GraphicsFrameError::Disconnected;
-        auto result = arena->allocate(m_producerId, bytes, alignment);
+        auto result = (m_kind == ManagedBackingKind::Shared)
+            ? arena->allocateShared(m_producerId, bytes, alignment)
+            : arena->allocate(m_producerId, bytes, alignment);
         if (!result) return result.error();
         return GraphicsAllocationSlice{std::move(result).value(), 0U, bytes};
     }
@@ -302,9 +393,10 @@ private:
     std::weak_ptr<ManagedArena> m_arena;
     std::uint64_t m_producerId = 0;
     std::uint64_t m_domainId = 0;
+    ManagedBackingKind m_kind = ManagedBackingKind::Heap;
 };
 
-void ManagedArena::linkWritableLocked(GraphicsSharedAllocation* const allocation) noexcept
+void ManagedArena::linkWritableLocked(ManagedArenaBlock* const allocation) noexcept
 {
     allocation->m_inWritableList = true;
     allocation->m_prev = nullptr;
@@ -313,7 +405,7 @@ void ManagedArena::linkWritableLocked(GraphicsSharedAllocation* const allocation
     m_writableHead = allocation;
 }
 
-bool ManagedArena::unlinkWritableLocked(GraphicsSharedAllocation* const allocation) noexcept
+bool ManagedArena::unlinkWritableLocked(ManagedArenaBlock* const allocation) noexcept
 {
     if (!allocation->m_inWritableList) return false;
     allocation->m_inWritableList = false;
@@ -328,10 +420,10 @@ bool ManagedArena::unlinkWritableLocked(GraphicsSharedAllocation* const allocati
     return true;
 }
 
-void ManagedArena::insertIdleSortedLocked(ProducerRecord& producer, GraphicsSharedAllocation* const allocation) noexcept
+void ManagedArena::insertIdleSortedLocked(ProducerRecord& producer, ManagedArenaBlock* const allocation) noexcept
 {
     const std::size_t cap = allocation->capacity();
-    GraphicsSharedAllocation* pos = producer.idleHead;
+    ManagedArenaBlock* pos = producer.idleHead;
     while (pos != nullptr && pos->capacity() < cap)
     {
         pos = pos->m_next;
@@ -358,7 +450,7 @@ void ManagedArena::insertIdleSortedLocked(ProducerRecord& producer, GraphicsShar
     }
 }
 
-void ManagedArena::unlinkIdleLocked(ProducerRecord& producer, GraphicsSharedAllocation* const allocation) noexcept
+void ManagedArena::unlinkIdleLocked(ProducerRecord& producer, ManagedArenaBlock* const allocation) noexcept
 {
     if (allocation->m_prev != nullptr)
         allocation->m_prev->m_next = allocation->m_next;
@@ -370,6 +462,23 @@ void ManagedArena::unlinkIdleLocked(ProducerRecord& producer, GraphicsSharedAllo
         producer.idleTail = allocation->m_prev;
     allocation->m_prev = nullptr;
     allocation->m_next = nullptr;
+}
+
+void ManagedArena::deductIdleBlockLocked(ProducerRecord& producer, ManagedArenaBlock* const block) noexcept
+{
+    const std::size_t cap = block->capacity();
+    producer.idleBytes -= cap;
+    m_globalIdleBytes -= cap;
+    if (block->isSharedBacking())
+    {
+        const std::size_t mapped = block->mappedBytesForArena();
+        producer.mappedIdleBytes -= mapped;
+        m_globalMappedIdleBytes -= mapped;
+        producer.mappedBytes -= mapped;
+        m_globalMappedBytes -= mapped;
+        --producer.mappedRegions;
+        --m_globalMappedRegions;
+    }
 }
 
 void ManagedArena::linkInFlightLocked(InFlightCreate& node) noexcept
@@ -392,18 +501,18 @@ void ManagedArena::unlinkInFlightLocked(InFlightCreate& node) noexcept
     node.next = nullptr;
 }
 
-void ManagedArena::pushToFreeChain(GraphicsSharedAllocation*& head, GraphicsSharedAllocation* const allocation) noexcept
+void ManagedArena::pushToFreeChain(ManagedArenaBlock*& head, ManagedArenaBlock* const allocation) noexcept
 {
     allocation->m_prev = nullptr;
     allocation->m_next = head;
     head = allocation;
 }
 
-void ManagedArena::destroyFreeChain(GraphicsSharedAllocation* head) noexcept
+void ManagedArena::destroyFreeChain(ManagedArenaBlock* head) noexcept
 {
     while (head != nullptr)
     {
-        GraphicsSharedAllocation* next = head->m_next;
+        ManagedArenaBlock* next = head->m_next;
         head->m_prev = nullptr;
         head->m_next = nullptr;
         head->destroySelf();
@@ -443,7 +552,7 @@ GraphicsResult<std::pair<std::uint64_t, std::string>> ManagedArena::registerProd
 
 void ManagedArena::unregisterProducer(const std::uint64_t producerId) noexcept
 {
-    GraphicsSharedAllocation* toFreeHead = nullptr;
+    ManagedArenaBlock* toFreeHead = nullptr;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto it = m_producers.find(producerId);
@@ -458,19 +567,11 @@ void ManagedArena::unregisterProducer(const std::uint64_t producerId) noexcept
         }
         while (producer.idleHead != nullptr)
         {
-            GraphicsSharedAllocation* block = producer.idleHead;
+            ManagedArenaBlock* block = producer.idleHead;
             unlinkIdleLocked(producer, block);
-            const std::size_t mapped = block->mappedBytes();
-            producer.mappedIdleBytes -= mapped;
-            m_globalMappedIdleBytes -= mapped;
-            producer.mappedBytes -= mapped;
-            m_globalMappedBytes -= mapped;
-            --producer.mappedRegions;
-            --m_globalMappedRegions;
+            deductIdleBlockLocked(producer, block);
             pushToFreeChain(toFreeHead, block);
         }
-        m_globalIdleBytes -= producer.idleBytes;
-        producer.idleBytes = 0;
         eraseRetiredProducerIfEmptyLocked(it);
     }
     destroyFreeChain(toFreeHead);
@@ -505,18 +606,20 @@ bool ManagedArena::hasViewer(const std::uint64_t viewerId) const noexcept
     return !m_shuttingDown && m_viewers.find(viewerId) != m_viewers.end();
 }
 
-GraphicsSharedAllocation* ManagedArena::takeReusableIdleLocked(
-    ProducerRecord& producer, const std::size_t requestedBytes, const std::size_t alignment) noexcept
+ManagedArenaBlock* ManagedArena::takeReusableIdleLocked(
+    ProducerRecord& producer, const ManagedBackingKind kind,
+    const std::size_t requestedBytes, const std::size_t alignment) noexcept
 {
     const std::size_t maxCap = maxReusableCapacity(requestedBytes);
-    GraphicsSharedAllocation* cur = producer.idleHead;
+    ManagedArenaBlock* cur = producer.idleHead;
     while (cur != nullptr && cur->capacity() < requestedBytes)
     {
         cur = cur->m_next;
     }
     while (cur != nullptr && cur->capacity() <= maxCap)
     {
-        if (cur->generation() < (std::numeric_limits<std::uint32_t>::max)()
+        if (cur->backingKind() == kind
+            && cur->generation() < (std::numeric_limits<std::uint32_t>::max)()
             && reinterpret_cast<std::uintptr_t>(cur->base()) % alignment == 0U)
         {
             unlinkIdleLocked(producer, cur);
@@ -527,63 +630,37 @@ GraphicsSharedAllocation* ManagedArena::takeReusableIdleLocked(
     return nullptr;
 }
 
-GraphicsSharedAllocation* ManagedArena::popLargestIdleBlockLocked(ProducerRecord& producer) noexcept
+ManagedArenaBlock* ManagedArena::popLargestIdleBlockLocked(ProducerRecord& producer) noexcept
 {
-    GraphicsSharedAllocation* block = producer.idleTail;
+    ManagedArenaBlock* block = producer.idleTail;
     if (block == nullptr) return nullptr;
     unlinkIdleLocked(producer, block);
-    const std::size_t cap = block->capacity();
-    const std::size_t mapped = block->mappedBytes();
-    producer.idleBytes -= cap;
-    m_globalIdleBytes -= cap;
-    producer.mappedIdleBytes -= mapped;
-    m_globalMappedIdleBytes -= mapped;
-    producer.mappedBytes -= mapped;
-    m_globalMappedBytes -= mapped;
-    --producer.mappedRegions;
-    --m_globalMappedRegions;
+    deductIdleBlockLocked(producer, block);
     return block;
 }
 
-GraphicsSharedAllocation* ManagedArena::popTrimmableOtherBlockLocked(ProducerRecord& producer) noexcept
+ManagedArenaBlock* ManagedArena::popTrimmableOtherBlockLocked(ProducerRecord& producer) noexcept
 {
     if (!producer.active || producer.managedBytes() <= producer.reservedBytes || producer.idleTail == nullptr)
         return nullptr;
 
     const std::size_t managed = producer.managedBytes();
     // Prefer the largest block that keeps the producer at or above its reserved floor.
-    for (GraphicsSharedAllocation* cur = producer.idleTail; cur != nullptr; cur = cur->m_prev)
+    for (ManagedArenaBlock* cur = producer.idleTail; cur != nullptr; cur = cur->m_prev)
     {
         const std::size_t cap = cur->capacity();
         if (managed >= cap && managed - cap >= producer.reservedBytes)
         {
             unlinkIdleLocked(producer, cur);
-            const std::size_t mapped = cur->mappedBytes();
-            producer.idleBytes -= cap;
-            m_globalIdleBytes -= cap;
-            producer.mappedIdleBytes -= mapped;
-            m_globalMappedIdleBytes -= mapped;
-            producer.mappedBytes -= mapped;
-            m_globalMappedBytes -= mapped;
-            --producer.mappedRegions;
-            --m_globalMappedRegions;
+            deductIdleBlockLocked(producer, cur);
             return cur;
         }
     }
 
     // All idle blocks cross the reserved floor individually; trim the smallest overshoot.
-    GraphicsSharedAllocation* smallest = producer.idleHead;
+    ManagedArenaBlock* smallest = producer.idleHead;
     unlinkIdleLocked(producer, smallest);
-    const std::size_t cap = smallest->capacity();
-    const std::size_t mapped = smallest->mappedBytes();
-    producer.idleBytes -= cap;
-    m_globalIdleBytes -= cap;
-    producer.mappedIdleBytes -= mapped;
-    m_globalMappedIdleBytes -= mapped;
-    producer.mappedBytes -= mapped;
-    m_globalMappedBytes -= mapped;
-    --producer.mappedRegions;
-    --m_globalMappedRegions;
+    deductIdleBlockLocked(producer, smallest);
     return smallest;
 }
 
@@ -599,7 +676,7 @@ std::size_t ManagedArena::computeOtherCommittedLocked(const std::uint64_t reques
 }
 
 bool ManagedArena::ensureCapacityLocked(
-    ProducerRecord& requester, const std::size_t neededBytes, GraphicsSharedAllocation*& toFreeHead) noexcept
+    ProducerRecord& requester, const std::size_t neededBytes, ManagedArenaBlock*& toFreeHead) noexcept
 {
     const std::size_t maxValue = (std::numeric_limits<std::size_t>::max)();
     const std::size_t requesterIrreducible = requester.activeNonIdleBytes();
@@ -620,7 +697,7 @@ bool ManagedArena::ensureCapacityLocked(
 
     while (requester.managedBytes() + neededBytes > requester.maxBytes)
     {
-        GraphicsSharedAllocation* block = popLargestIdleBlockLocked(requester);
+        ManagedArenaBlock* block = popLargestIdleBlockLocked(requester);
         if (block == nullptr) return false;
         pushToFreeChain(toFreeHead, block);
     }
@@ -631,7 +708,7 @@ bool ManagedArena::ensureCapacityLocked(
         for (auto& [id, producer] : m_producers)
         {
             if (id == requester.id) continue;
-            if (GraphicsSharedAllocation* block = popTrimmableOtherBlockLocked(producer))
+            if (ManagedArenaBlock* block = popTrimmableOtherBlockLocked(producer))
             {
                 pushToFreeChain(toFreeHead, block);
                 trimmedOther = true;
@@ -640,7 +717,7 @@ bool ManagedArena::ensureCapacityLocked(
         }
         if (!trimmedOther)
         {
-            GraphicsSharedAllocation* block = popLargestIdleBlockLocked(requester);
+            ManagedArenaBlock* block = popLargestIdleBlockLocked(requester);
             if (block == nullptr) return false;
             pushToFreeChain(toFreeHead, block);
         }
@@ -671,13 +748,31 @@ void ManagedArena::rollbackWritableChargeLocked(const std::uint64_t producerId, 
 GraphicsResult<GraphicsAllocationRef> ManagedArena::allocate(
     const std::uint64_t producerId, const std::size_t bytes, const std::size_t alignment) noexcept
 {
-    if (!GraphicsSharedAllocation::canAllocateSize(bytes, alignment))
+    return allocateWithKind(ManagedBackingKind::Heap, producerId, bytes, alignment);
+}
+
+GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateShared(
+    const std::uint64_t producerId, const std::size_t bytes, const std::size_t alignment) noexcept
+{
+    return allocateWithKind(ManagedBackingKind::Shared, producerId, bytes, alignment);
+}
+
+GraphicsResult<GraphicsAllocationRef> ManagedArena::allocateWithKind(
+    const ManagedBackingKind kind,
+    const std::uint64_t producerId,
+    const std::size_t bytes,
+    const std::size_t alignment) noexcept
+{
+    const bool validSize = (kind == ManagedBackingKind::Shared)
+        ? GraphicsSharedAllocation::canAllocateSize(bytes, alignment)
+        : ManagedAllocation::canAllocateSize(bytes, alignment);
+    if (!validSize)
     {
         return GraphicsFrameError::InvalidInput;
     }
 
     const std::thread::id callerThread = std::this_thread::get_id();
-    GraphicsSharedAllocation* toFreeHead = nullptr;
+    ManagedArenaBlock* toFreeHead = nullptr;
     InFlightCreate inFlight{callerThread};
 
     {
@@ -689,14 +784,17 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocate(
 
         ProducerRecord& producer = producerIt->second;
 
-        if (GraphicsSharedAllocation* reused = takeReusableIdleLocked(producer, bytes, alignment))
+        if (ManagedArenaBlock* reused = takeReusableIdleLocked(producer, kind, bytes, alignment))
         {
             const std::size_t capacity = reused->capacity();
-            const std::size_t mapped = reused->mappedBytes();
             producer.idleBytes -= capacity;
             m_globalIdleBytes -= capacity;
-            producer.mappedIdleBytes -= mapped;
-            m_globalMappedIdleBytes -= mapped;
+            if (reused->isSharedBacking())
+            {
+                const std::size_t mapped = reused->mappedBytesForArena();
+                producer.mappedIdleBytes -= mapped;
+                m_globalMappedIdleBytes -= mapped;
+            }
             producer.writableBytes += capacity;
             m_globalWritableBytes += capacity;
             reused->regrant(callerThread);
@@ -714,12 +812,22 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocate(
         linkInFlightLocked(inFlight);
     }
 
-    // Free trimmed idle blocks and allocate new SharedRegion-backed storage outside the arena mutex.
+    // Free trimmed idle blocks and allocate new backing storage outside the arena mutex.
     destroyFreeChain(toFreeHead);
-    GraphicsSharedAllocation* created = shouldForceAllocationFailure()
-        ? nullptr
-        : GraphicsSharedAllocation::createForArena(
-            weak_from_this(), m_domainId, producerId, bytes, alignment, 1U, callerThread);
+    ManagedArenaBlock* created = nullptr;
+    if (!shouldForceAllocationFailure())
+    {
+        if (kind == ManagedBackingKind::Shared)
+        {
+            created = GraphicsSharedAllocation::createForArena(
+                weak_from_this(), m_domainId, producerId, bytes, alignment, 1U, callerThread);
+        }
+        else
+        {
+            created = ManagedAllocation::create(
+                weak_from_this(), m_domainId, producerId, bytes, alignment, 1U, callerThread);
+        }
+    }
 
     bool commitOk = false;
     GraphicsFrameError error = GraphicsFrameError::Allocation;
@@ -747,11 +855,14 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::allocate(
             }
             else
             {
-                const std::size_t mapped = created->mappedBytes();
-                producerIt->second.mappedBytes += mapped;
-                m_globalMappedBytes += mapped;
-                ++producerIt->second.mappedRegions;
-                ++m_globalMappedRegions;
+                if (created->isSharedBacking())
+                {
+                    const std::size_t mapped = created->mappedBytesForArena();
+                    producerIt->second.mappedBytes += mapped;
+                    m_globalMappedBytes += mapped;
+                    ++producerIt->second.mappedRegions;
+                    ++m_globalMappedRegions;
+                }
                 linkWritableLocked(created);
                 commitOk = true;
             }
@@ -799,7 +910,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
         return GraphicsFrameError::InvalidInput;
     }
 
-    GraphicsSharedAllocation* toFreeHead = nullptr;
+    ManagedArenaBlock* toFreeHead = nullptr;
     GraphicsResult<GraphicsAllocationRef> result(GraphicsFrameError::Disconnected);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -863,7 +974,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
         return GraphicsFrameError::InvalidInput;
     }
 
-    GraphicsSharedAllocation* toFreeHead = nullptr;
+    ManagedArenaBlock* toFreeHead = nullptr;
     GraphicsResult<GraphicsAllocationRef> result(GraphicsFrameError::Disconnected);
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -921,7 +1032,7 @@ GraphicsResult<GraphicsAllocationRef> ManagedArena::admitExternal(
     return result;
 }
 
-void ManagedArena::markPublished(GraphicsSharedAllocation* const allocation) noexcept
+void ManagedArena::markPublished(ManagedArenaBlock* const allocation) noexcept
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!unlinkWritableLocked(allocation)) return;
@@ -939,11 +1050,12 @@ void ManagedArena::markPublished(GraphicsSharedAllocation* const allocation) noe
     m_quiesceCv.notify_all();
 }
 
-bool ManagedArena::retireOrFree(GraphicsSharedAllocation* const allocation) noexcept
+bool ManagedArena::retireOrFree(ManagedArenaBlock* const allocation) noexcept
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     const std::size_t bytes = allocation->capacity();
-    const std::size_t mapped = allocation->mappedBytes();
+    const bool isShared = allocation->isSharedBacking();
+    const std::size_t mapped = isShared ? allocation->mappedBytesForArena() : 0U;
     const bool wasWritable = unlinkWritableLocked(allocation);
 
     const auto it = m_producers.find(allocation->producerId());
@@ -964,17 +1076,26 @@ bool ManagedArena::retireOrFree(GraphicsSharedAllocation* const allocation) noex
         insertIdleSortedLocked(it->second, allocation);
         it->second.idleBytes += bytes;
         m_globalIdleBytes += bytes;
-        it->second.mappedIdleBytes += mapped;
-        m_globalMappedIdleBytes += mapped;
+        if (isShared)
+        {
+            it->second.mappedIdleBytes += mapped;
+            m_globalMappedIdleBytes += mapped;
+        }
         return true;
     }
 
-    m_globalMappedBytes -= mapped;
-    --m_globalMappedRegions;
+    if (isShared)
+    {
+        m_globalMappedBytes -= mapped;
+        --m_globalMappedRegions;
+        if (it != m_producers.end())
+        {
+            it->second.mappedBytes -= mapped;
+            --it->second.mappedRegions;
+        }
+    }
     if (it != m_producers.end())
     {
-        it->second.mappedBytes -= mapped;
-        --it->second.mappedRegions;
         eraseRetiredProducerIfEmptyLocked(it);
     }
     return false;
@@ -1064,7 +1185,7 @@ void ManagedArena::beginShutdown() noexcept
 
 void ManagedArena::shutdown() noexcept
 {
-    GraphicsSharedAllocation* toFreeHead = nullptr;
+    ManagedArenaBlock* toFreeHead = nullptr;
     {
         std::unique_lock<std::mutex> lock(m_mutex);
         m_shuttingDown = true;
@@ -1074,7 +1195,7 @@ void ManagedArena::shutdown() noexcept
             {
                 if (cur->threadId != selfThread) return false;
             }
-            for (const GraphicsSharedAllocation* cur = m_writableHead; cur != nullptr; cur = cur->m_next)
+            for (const ManagedArenaBlock* cur = m_writableHead; cur != nullptr; cur = cur->m_next)
             {
                 if (cur->reserveThread() != selfThread) return false;
             }
@@ -1084,8 +1205,6 @@ void ManagedArena::shutdown() noexcept
         m_viewers.clear();
         m_activeProducers = 0;
         m_totalReservedBytes = 0;
-        m_globalIdleBytes = 0;
-        m_globalMappedIdleBytes = 0;
 
         for (auto it = m_producers.begin(); it != m_producers.end();)
         {
@@ -1094,17 +1213,11 @@ void ManagedArena::shutdown() noexcept
             producer.reservedBytes = 0;
             while (producer.idleHead != nullptr)
             {
-                GraphicsSharedAllocation* block = producer.idleHead;
+                ManagedArenaBlock* block = producer.idleHead;
                 unlinkIdleLocked(producer, block);
-                const std::size_t mapped = block->mappedBytes();
-                producer.mappedBytes -= mapped;
-                m_globalMappedBytes -= mapped;
-                --producer.mappedRegions;
-                --m_globalMappedRegions;
+                deductIdleBlockLocked(producer, block);
                 pushToFreeChain(toFreeHead, block);
             }
-            producer.idleBytes = 0;
-            producer.mappedIdleBytes = 0;
             if (producer.managedBytes() == 0U)
             {
                 it = m_producers.erase(it);
@@ -1117,6 +1230,25 @@ void ManagedArena::shutdown() noexcept
     }
 
     destroyFreeChain(toFreeHead);
+}
+
+GraphicsResult<GraphicsAllocationRef> SharedArenaAccess::allocateShared(
+    const GraphicsProducer& producer,
+    const std::size_t bytes,
+    const std::size_t alignment) noexcept
+{
+    auto arena = producer.m_arena.lock();
+    if (!arena || producer.m_id == 0U) return GraphicsFrameError::Disconnected;
+    return arena->allocateShared(producer.m_id, bytes, alignment);
+}
+
+GraphicsFrameContext SharedArenaAccess::createSharedContext(const GraphicsProducer& producer)
+{
+    auto arena = producer.m_arena.lock();
+    if (!arena || producer.m_id == 0U) return GraphicsFrameContext(nullptr);
+    auto allocator = std::make_shared<ManagedAllocator>(
+        producer.m_arena, producer.m_id, arena->domainId(), ManagedBackingKind::Shared);
+    return GraphicsFrameContext(std::move(allocator));
 }
 
 } // namespace graphics_backend_detail

@@ -20,6 +20,7 @@
 
 namespace graphics_backend_detail {
 class ManagedArena;
+struct SharedArenaAccess;
 }
 
 struct GraphicsProducerConfig
@@ -87,6 +88,7 @@ public:
 
 private:
     friend class GraphicsEngine;
+    friend struct graphics_backend_detail::SharedArenaAccess;
 
     GraphicsProducer(std::uint64_t id, std::string name,
                      std::weak_ptr<graphics_backend_detail::ManagedArena> arena,
@@ -118,6 +120,7 @@ public:
 
 private:
     friend class GraphicsEngine;
+    friend struct graphics_backend_detail::SharedArenaAccess;
 
     GraphicsViewerRegistration(std::uint64_t id, std::string name,
                                std::weak_ptr<graphics_backend_detail::ManagedArena> arena) noexcept;
@@ -164,5 +167,7 @@ public:
     void beginShutdown() noexcept;
 
 private:
+    friend struct graphics_backend_detail::SharedArenaAccess;
+
     std::shared_ptr<graphics_backend_detail::ManagedArena> m_arena;
 };

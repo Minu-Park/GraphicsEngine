@@ -12,7 +12,9 @@
  */
 
 #include "GraphicsEngineBackendExport.h"
+#include "backend/ManagedArenaBlock.h"
 #include "engine/GraphicsAllocation.h"
+#include "engine/GraphicsFrameContext.h"
 #include "engine/GraphicsSpan.h"
 #include "ipc/RegionDescriptor.h"
 #include "ipc/SharedRegion.h"
@@ -26,11 +28,27 @@
 #include <memory>
 #include <thread>
 
-namespace graphics_backend_detail {
-class ManagedArena;
-}
+class GraphicsProducer;
 
-class GRAPHICSENGINEBACKEND_EXPORT GraphicsSharedAllocation final : public GraphicsAllocation
+namespace graphics_backend_detail {
+
+class ManagedArena;
+
+/** Backend-private seam for broker and internal tests; not part of the installed Engine SDK. */
+struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
+{
+    [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> allocateShared(
+        const GraphicsProducer& producer,
+        std::size_t bytes,
+        std::size_t alignment = alignof(std::max_align_t)) noexcept;
+
+    [[nodiscard]] static GraphicsFrameContext createSharedContext(
+        const GraphicsProducer& producer);
+};
+
+} // namespace graphics_backend_detail
+
+class GRAPHICSENGINEBACKEND_EXPORT GraphicsSharedAllocation final : public graphics_backend_detail::ManagedArenaBlock
 {
 public:
     static constexpr std::size_t kHeaderAlignment = 64U;
@@ -104,10 +122,9 @@ private:
         GraphicsAllocationRef retainedSource,
         bool readOnlyView) noexcept;
 
-    [[nodiscard]] std::uint64_t producerId() const noexcept { return m_producerId; }
-    [[nodiscard]] std::thread::id reserveThread() const noexcept { return m_reserveThread; }
-    void regrant(std::thread::id reserveThread) noexcept;
-    void destroySelf() noexcept { delete this; }
+    [[nodiscard]] std::size_t mappedBytesForArena() const noexcept override { return mappedBytes(); }
+    void regrant(std::thread::id reserveThread) noexcept override;
+    void destroySelf() noexcept override { delete this; }
 
     void onPublish() noexcept override;
     void destroy() noexcept override;
@@ -115,16 +132,10 @@ private:
     [[nodiscard]] SharedHeader* mutableHeader() noexcept;
     [[nodiscard]] const SharedHeader* constHeader() const noexcept;
 
-    std::weak_ptr<graphics_backend_detail::ManagedArena> m_arena;
-    std::uint64_t m_producerId = 0;
     std::size_t m_payloadOffset = 0;
     std::size_t m_alignment = 0;
-    std::thread::id m_reserveThread{};
     // Destroy m_region before m_retainedSource so a reader unmaps before the source can regrant.
     GraphicsAllocationRef m_retainedSource;
     std::shared_ptr<Ipc::SharedRegion> m_region;
     bool m_readOnlyView = false;
-    GraphicsSharedAllocation* m_prev = nullptr;
-    GraphicsSharedAllocation* m_next = nullptr;
-    bool m_inWritableList = false;
 };

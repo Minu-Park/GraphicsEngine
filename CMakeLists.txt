@@ -212,6 +212,7 @@ add_library(GraphicsEngineBackend ${GRAPHICSENGINE_BACKEND_LIBRARY_TYPE}
     src/backend/GraphicsEngine.h
     src/backend/GraphicsSharedAllocation.cpp
     src/backend/GraphicsSharedAllocation.h
+    src/backend/ManagedArenaBlock.h
 )
 add_library(GraphicsEngine::Engine ALIAS GraphicsEngineBackend)
 generate_export_header(GraphicsEngineBackend
@@ -246,13 +247,13 @@ target_include_directories(GraphicsEngineBackend
 target_link_libraries(GraphicsEngineBackend
     PUBLIC
         GraphicsEngine::Contracts
-        GraphicsEngine::LocalIpc
         Threads::Threads
+    PRIVATE
+        GraphicsEngine::LocalIpc
 )
 graphicsengine_assert_qt_core_only(GraphicsEngineBackend)
 install(FILES
     src/backend/GraphicsEngine.h
-    src/backend/GraphicsSharedAllocation.h
     "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h"
     DESTINATION "include/GraphicsEngine/backend" COMPONENT EngineSDK EXCLUDE_FROM_ALL)
 install(TARGETS GraphicsEngineBackend EXPORT GraphicsEngineEngineTargets
@@ -312,7 +313,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         AUTORCC OFF
         AUTOUIC OFF
     )
-    target_link_libraries(GraphicsEngineBackendTests PRIVATE GraphicsEngine::Engine Threads::Threads)
+    target_link_libraries(GraphicsEngineBackendTests
+        PRIVATE GraphicsEngine::Engine GraphicsEngine::LocalIpc Threads::Threads)
     target_compile_features(GraphicsEngineBackendTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineBackendTests
         COMMAND GraphicsEngineBackendTests)

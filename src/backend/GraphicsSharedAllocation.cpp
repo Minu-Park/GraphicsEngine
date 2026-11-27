@@ -27,9 +27,9 @@ constexpr std::size_t kMaxSharedRegionBytes = 1024ULL * 1024ULL * 1024ULL;
 } // namespace
 
 namespace graphics_backend_detail {
-void notifyArenaPublished(const std::shared_ptr<ManagedArena>& arena, GraphicsSharedAllocation* allocation) noexcept;
+void notifyArenaPublished(const std::shared_ptr<ManagedArena>& arena, ManagedArenaBlock* allocation) noexcept;
 [[nodiscard]] bool retireOrFreeInArena(
-    const std::shared_ptr<ManagedArena>& arena, GraphicsSharedAllocation* allocation) noexcept;
+    const std::shared_ptr<ManagedArena>& arena, ManagedArenaBlock* allocation) noexcept;
 } // namespace graphics_backend_detail
 
 bool GraphicsSharedAllocation::canAllocateSize(const std::size_t bytes, const std::size_t alignment) noexcept
@@ -247,12 +247,11 @@ GraphicsSharedAllocation::GraphicsSharedAllocation(
     const std::thread::id reserveThread,
     GraphicsAllocationRef retainedSource,
     const bool readOnlyView) noexcept
-    : GraphicsAllocation(payloadBase, payloadCapacity, origin, generation, state, domainId)
-    , m_arena(std::move(arena))
-    , m_producerId(producerId)
+    : ManagedArenaBlock(
+          std::move(arena), domainId, producerId, payloadBase, payloadCapacity, generation, origin,
+          state, reserveThread, graphics_backend_detail::ManagedBackingKind::Shared)
     , m_payloadOffset(payloadOffset)
     , m_alignment(alignment)
-    , m_reserveThread(reserveThread)
     , m_retainedSource(std::move(retainedSource))
     , m_region(std::move(region))
     , m_readOnlyView(readOnlyView)
