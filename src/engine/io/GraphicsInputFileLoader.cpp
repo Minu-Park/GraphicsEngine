@@ -293,7 +293,6 @@ struct DirectQtDecodeSpec
 {
     GraphicsImagePixelFormat pixelFormat = GraphicsImagePixelFormat::Unknown;
     int bitsPerPixel = 0;
-    std::size_t alignment = 1;
     bool inPlaceBgraToRgba = false;
     bool opaqueAlpha = false;
 };
@@ -303,19 +302,19 @@ bool directQtDecodeSpec(const QImage::Format qFormat, DirectQtDecodeSpec& spec) 
     switch (qFormat)
     {
     case QImage::Format_Grayscale8:
-        spec = {GraphicsImagePixelFormat::Mono8, 8, 1U, false, false};
+        spec = {GraphicsImagePixelFormat::Mono8, 8, false, false};
         return true;
     case QImage::Format_Grayscale16:
-        spec = {GraphicsImagePixelFormat::Mono16, 16, alignof(std::uint16_t), false, false};
+        spec = {GraphicsImagePixelFormat::Mono16, 16, false, false};
         return true;
     case QImage::Format_RGB888:
-        spec = {GraphicsImagePixelFormat::RGB24, 24, 1U, false, false};
+        spec = {GraphicsImagePixelFormat::RGB24, 24, false, false};
         return true;
     case QImage::Format_BGR888:
-        spec = {GraphicsImagePixelFormat::BGR24, 24, 1U, false, false};
+        spec = {GraphicsImagePixelFormat::BGR24, 24, false, false};
         return true;
     case QImage::Format_RGBA8888:
-        spec = {GraphicsImagePixelFormat::RGBA32, 32, 1U, false, false};
+        spec = {GraphicsImagePixelFormat::RGBA32, 32, false, false};
         return true;
     case QImage::Format_RGB32:
     case QImage::Format_ARGB32:
@@ -323,7 +322,7 @@ bool directQtDecodeSpec(const QImage::Format qFormat, DirectQtDecodeSpec& spec) 
         {
             return false;
         }
-        spec = {GraphicsImagePixelFormat::RGBA32, 32, 1U, true, qFormat == QImage::Format_RGB32};
+        spec = {GraphicsImagePixelFormat::RGBA32, 32, true, qFormat == QImage::Format_RGB32};
         return true;
     default:
         return false;
@@ -367,7 +366,8 @@ GraphicsImage tryDirectQtDecode(
     }
 
     attempted = true;
-    auto reserved = builder.reserve<std::uint8_t>(stride * height, spec.alignment);
+    // The region is wrapped as a QImage, whose scanline code assumes 32-bit aligned data.
+    auto reserved = builder.reserve<std::uint8_t>(stride * height, alignof(std::uint32_t));
     if (!reserved)
     {
         frameError = reserved.error();
