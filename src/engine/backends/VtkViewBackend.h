@@ -89,7 +89,6 @@ public:
     /** @brief Applies the screen projection shared by both 3D views of one source grid. */
     void setScreenProjection(const GraphicsScreenProjection::Transform& transform);
     [[nodiscard]] const GraphicsScreenProjection::Transform& screenProjection() const noexcept;
-    [[nodiscard]] QImage captureImage() const;
     void clearData();
     void resetView();
     /** @brief Copies the active camera without sharing VTK objects or geometry. */

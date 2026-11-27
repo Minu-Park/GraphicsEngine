@@ -22,8 +22,7 @@ enum class GraphicsSaveImageKind
     None,
     NativeImage,
     QImageSource,
-    RangeFrameSource,
-    CapturedImage
+    RangeFrameSource
 };
 
 /**
@@ -46,7 +45,7 @@ struct GraphicsSaveImageSource
     [[nodiscard]] bool isWideScalar() const noexcept;
     [[nodiscard]] bool isGrayscale() const;
     [[nodiscard]] QSize size() const;
-    /** Renders the full-resolution export image; CapturedImage returns its pixels unchanged. */
+    /** Renders the full-resolution export image. */
     [[nodiscard]] QImage render() const;
 };
 

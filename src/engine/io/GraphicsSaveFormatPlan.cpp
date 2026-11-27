@@ -105,7 +105,6 @@ QStringList filters(const GraphicsDisplayMode mode,
     {
         appendSceneFilters(result, offer, true);
         appendSceneFilters(result, offer, false);
-        appendImageFilters(result, offer, imageFilters);
     }
     else
     {
@@ -124,7 +123,8 @@ Prepared prepare(const GraphicsDisplayMode mode,
     Prepared prepared;
     prepared.mode = mode;
     prepared.action = action;
-    const bool hasImage = snapshot.image.isValid();
+    const bool hasImage = snapshot.image.isValid()
+        && !prefersGraphicsFrameDefault(mode);
     if (action == Action::CurrentImage)
     {
         prepared.offer.hasImage = hasImage;
@@ -258,6 +258,12 @@ GraphicsFileSaveResult execute(const Request& request)
         GraphicsSaveProfiler::StageTimer stage("frame.materialize");
         const GraphicsFrame selected = snapshot.materializeSelection();
         return format.write(selected, destination, plan.mode);
+    }
+    if (prefersGraphicsFrameDefault(plan.mode)
+        && GraphicsImageFileWriter::isSupportedExtension(extension))
+    {
+        result.error = translateFilter("Image export is unavailable in 3D mode.");
+        return result;
     }
     if (plan.offer.hasImage && GraphicsImageFileWriter::isSupportedExtension(extension))
     {

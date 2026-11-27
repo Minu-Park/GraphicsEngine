@@ -4006,26 +4006,10 @@ void GraphicsViewer::saveFromDialog(const bool currentImageOnly)
     }
     {
         GraphicsSaveProfiler::StageTimer stage("snapshot.image");
-        if (currentImageOnly)
-        {
-            // The numeric image action exports only the active 2D source and
-            // never falls back to a viewport capture.
-            snapshot.image = m_imageBackend->saveImageSource();
-        }
-        else if (m_displayMode == GraphicsDisplayMode::Surface3D
-            || m_displayMode == GraphicsDisplayMode::PointCloud3D)
-        {
-            snapshot.image.kind = GraphicsSaveImageKind::CapturedImage;
-            snapshot.image.sourceImage = m_vtkBackend->captureImage();
-        }
-        else
+        if (currentImageOnly || (m_displayMode != GraphicsDisplayMode::Surface3D
+            && m_displayMode != GraphicsDisplayMode::PointCloud3D))
         {
             snapshot.image = m_imageBackend->saveImageSource();
-            if (!snapshot.image.isValid() && hasThreeDimensionalPayload())
-            {
-                snapshot.image.kind = GraphicsSaveImageKind::CapturedImage;
-                snapshot.image.sourceImage = m_vtkBackend->captureImage();
-            }
         }
     }
     if (!snapshot.hasFrame() && !snapshot.image.isValid())

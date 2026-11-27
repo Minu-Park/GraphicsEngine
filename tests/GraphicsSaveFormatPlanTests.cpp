@@ -79,6 +79,7 @@ private slots:
     void twoDDefaultsToPngAndKeepsGfdLater();
     void threeDDefaultsToGfdThenInterchange();
     void twoDWithoutImageFallsBackToGfd();
+    void threeDRejectsTypedImage();
     void resolvesSelectedFilterExtension();
     void imageDestinationFollowsSelection_data();
     void imageDestinationFollowsSelection();
@@ -138,7 +139,29 @@ void GraphicsSaveFormatPlanTests::threeDDefaultsToGfdThenInterchange()
     QCOMPARE(filters.indexOf(QStringLiteral("VTP (VTK XML PolyData) (*.vtp)")), 2);
     QCOMPARE(filters.indexOf(QStringLiteral("VTS (VTK XML StructuredGrid) (*.vts)")), 3);
     QCOMPARE(filters.indexOf(QStringLiteral("VTI (VTK XML ImageData) (*.vti)")), 4);
-    QCOMPARE(filters.indexOf(QStringLiteral("PNG (lossless) (*.png)")), 5);
+    QVERIFY(!filters.contains(QStringLiteral("PNG (lossless) (*.png)")));
+}
+
+void GraphicsSaveFormatPlanTests::threeDRejectsTypedImage()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    GraphicsSaveSnapshot snapshot;
+    snapshot.image.kind = GraphicsSaveImageKind::QImageSource;
+    snapshot.image.sourceImage = QImage(2, 2, QImage::Format_RGB32);
+    for (const auto mode : {GraphicsDisplayMode::Surface3D, GraphicsDisplayMode::PointCloud3D})
+    {
+        GraphicsSaveFormatPlan::Request request;
+        request.snapshot = snapshot;
+        request.plan = GraphicsSaveFormatPlan::prepare(
+            mode, GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
+        QVERIFY(!request.plan.offer.hasImage);
+        request.destination = directory.filePath(QStringLiteral("rejected.png"));
+        const auto result = GraphicsSaveFormatPlan::execute(request);
+        QVERIFY(!result.success);
+        QCOMPARE(result.error, QStringLiteral("Image export is unavailable in 3D mode."));
+        QVERIFY(!QFile::exists(request.destination));
+    }
 }
 
 void GraphicsSaveFormatPlanTests::twoDWithoutImageFallsBackToGfd()

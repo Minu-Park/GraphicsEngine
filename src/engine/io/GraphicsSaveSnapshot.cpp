@@ -102,7 +102,6 @@ bool GraphicsSaveImageSource::isValid() const noexcept
     case GraphicsSaveImageKind::RangeFrameSource:
         return rangeFrame != nullptr && rangeFrame->isValid();
     case GraphicsSaveImageKind::QImageSource:
-    case GraphicsSaveImageKind::CapturedImage:
         return !sourceImage.isNull();
     case GraphicsSaveImageKind::None:
         break;
@@ -118,8 +117,7 @@ bool GraphicsSaveImageSource::isWideScalar() const noexcept
 
 bool GraphicsSaveImageSource::isGrayscale() const
 {
-    if (kind == GraphicsSaveImageKind::QImageSource
-        || kind == GraphicsSaveImageKind::CapturedImage)
+    if (kind == GraphicsSaveImageKind::QImageSource)
     {
         // Declared container color model only: QImage::isGrayscale() may scan
         // every pixel, which must not happen before the Save dialog opens.
@@ -167,7 +165,6 @@ QSize GraphicsSaveImageSource::size() const
     case GraphicsSaveImageKind::RangeFrameSource:
         return rangeFrame ? QSize(rangeFrame->width, rangeFrame->height) : QSize{};
     case GraphicsSaveImageKind::QImageSource:
-    case GraphicsSaveImageKind::CapturedImage:
         return sourceImage.size();
     case GraphicsSaveImageKind::None:
         break;
@@ -180,10 +177,6 @@ QImage GraphicsSaveImageSource::render() const
     if (!isValid())
     {
         return {};
-    }
-    if (kind == GraphicsSaveImageKind::CapturedImage)
-    {
-        return sourceImage;
     }
     if (kind == GraphicsSaveImageKind::NativeImage)
     {

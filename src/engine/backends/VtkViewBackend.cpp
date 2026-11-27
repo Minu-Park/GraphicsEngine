@@ -308,11 +308,6 @@ const GraphicsScreenProjection::Transform& VtkViewBackend::screenProjection() co
     return m_widget->screenProjection();
 }
 
-QImage VtkViewBackend::captureImage() const
-{
-    return m_widget->captureImage();
-}
-
 void VtkViewBackend::clearData()
 {
     m_widget->clearData();
