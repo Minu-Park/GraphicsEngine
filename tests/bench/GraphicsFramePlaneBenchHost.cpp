@@ -73,7 +73,7 @@ struct Consumer {
     ~Consumer() { finish(); }
 };
 
-static bool run(int width, int height, double fps, int credits, double seconds, double warmup, bool verify, int consumerCount, int slowMs, QJsonObject& out)
+static bool run(int width, int height, double fps, int credits, double seconds, double warmup, bool verify, int consumerCount, int slowMs, bool traceAllocations, QJsonObject& out)
 {
     const auto bytes = std::size_t(width) * std::size_t(height);
     const auto budget = (bytes + 65536) * std::size_t(credits + 2);
@@ -85,6 +85,7 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
     std::mutex mutex;
     std::uint64_t received = 0, windowReceived = 0, gaps = 0, failures = 0, immutabilityViolations = 0, last = 0, windowLast = 0;
     std::vector<std::uint64_t> latency, copy;
+    std::uint64_t traceFrames = 0;
     std::vector<std::unique_ptr<Consumer>> consumers;
     for (int i = 0; i < consumerCount; ++i) consumers.push_back(std::make_unique<Consumer>(i == 0 ? slowMs : 0));
     GraphicsFramePlaneHostCallbacks callbacks;
@@ -98,6 +99,7 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
 
         if (seq <= last) ++failures;
         last = seq; ++received;
+        if (traceAllocations && BenchAlloc::trace.load() && Clock::now() < BenchAlloc::traceEnd) ++traceFrames;
         for (std::size_t i = 4096; i < bytes; i += 4096) if (pixels[i] != std::uint8_t(0x11 * (1 + (seq - 1) % 4))) { ++immutabilityViolations; if (verify) ++failures; break; }
         const bool inWindow = sent >= start + std::int64_t(warmup * 1e9) && sent < start + std::int64_t((warmup + seconds) * 1e9);
         for (auto& consumer : consumers) consumer->submit(frame, sent, inWindow, std::size_t(credits));
@@ -117,7 +119,7 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
     if (!invitation) { std::fprintf(stderr, "invitation: %s\n", qPrintable(error)); return false; }
     QProcess child;
     child.setProgram(QCoreApplication::applicationDirPath() + "/GraphicsEngineFramePlaneBenchProducer");
-    child.setArguments({invitation->childToken(), QString::number(width), QString::number(height), QString::number(fps), QString::number(seconds), QString::number(warmup)});
+    child.setArguments({invitation->childToken(), QString::number(width), QString::number(height), QString::number(fps), QString::number(seconds), QString::number(warmup), traceAllocations ? "1" : "0"});
 #ifndef Q_OS_WIN
     std::function<void()> setup;
     if (!invitation->channel()->childProcessSetup(&setup, &error)) return false;
@@ -139,7 +141,7 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
         if (!child.canReadLine() && !child.waitForReadyRead(60000)) break;
         while (child.canReadLine()) {
             done = child.readLine().trimmed();
-            if (done == "WINDOW") { hostStart = accepted.session->stats(); processStart = benchProcessSample(); BenchAlloc::count = 0; BenchAlloc::enabled = true; sawStart = true; child.write("\n"); child.waitForBytesWritten(5000); }
+            if (done == "WINDOW") { hostStart = accepted.session->stats(); processStart = benchProcessSample(); BenchAlloc::count = 0; BenchAlloc::enabled = true; if (traceAllocations) BenchAlloc::beginTrace(); sawStart = true; child.write("\n"); child.waitForBytesWritten(5000); }
             if (done == "ENDWINDOW") { BenchAlloc::enabled = false; processEnd = benchProcessSample(); hostEnd = accepted.session->stats(); sawEnd = true; child.write("\n"); child.waitForBytesWritten(5000); }
             if (done.startsWith("DONE ")) break;
         }
@@ -158,6 +160,7 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
     child.write("\n"); child.waitForBytesWritten(5000);
     if (!child.waitForFinished(30000) || child.exitCode() != 0) { child.kill(); child.waitForFinished(); return false; }
     const auto hostStats = accepted.session->stats();
+    if (traceAllocations) { const auto details = child.readAllStandardError(); std::fwrite(details.constData(), 1, std::size_t(details.size()), stderr); BenchAlloc::dump("host", traceFrames); }
     host.shutdown();
     QJsonArray consumerResults;
     for (auto& consumer : consumers) {
@@ -196,6 +199,7 @@ int main(int argc, char** argv)
     p.addOption({"warmup", "Warmup seconds", "seconds", "5"});
     p.addOption({"runs", "Runs", "count", "1"});
     p.addOption({"json", "Output JSON", "path"});
+    p.addOption({"alloc-sites", "Record the first second of allocation sites"});
     p.addOption({"verify", "Verify image pages"});
     p.addOption({"consumers", "Fan-out consumers", "count", "3"});
     p.addOption({"slow-consumer-ms", "One consumer stalls every five seconds", "milliseconds", "500"});
@@ -219,7 +223,7 @@ int main(int argc, char** argv)
         for (int mode = 0; mode < (profile == "D" && !p.isSet("fps") ? 2 : 1); ++mode) {
             QJsonObject result;
             const double fps = p.isSet("fps") ? p.value("fps").toDouble() : ((profile == "A" || profile == "F") ? 19.2 : (mode == 1 ? 1000.0 : 0.0));
-            if (!run(width, height, fps, credits, seconds, warmup, p.isSet("verify"), profile == "F" ? consumerCount : 0, slowMs, result)) return 1;
+            if (!run(width, height, fps, credits, seconds, warmup, p.isSet("verify"), profile == "F" ? consumerCount : 0, slowMs, p.isSet("alloc-sites"), result)) return 1;
             result.insert("profile", profile); result.insert("run", i+1); results.append(result);
         }
     }

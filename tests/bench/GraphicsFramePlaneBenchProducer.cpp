@@ -27,12 +27,13 @@ struct PayloadCopies {
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
-    if (argc != 7) return 2;
+    if (argc != 8) return 2;
     const int width = std::atoi(argv[2]);
     const int height = std::atoi(argv[3]);
     const double fps = std::atof(argv[4]);
     const double seconds = std::atof(argv[5]);
     const double warmup = std::atof(argv[6]);
+    const bool traceAllocations = std::atoi(argv[7]) != 0;
     if (width <= 0 || height <= 0 || fps < 0 || seconds <= 0 || warmup < 0) return 2;
     const auto bytes = std::size_t(width) * std::size_t(height);
     if (bytes < 32 || bytes > 1024ULL * 1024 * 1024) return 2;
@@ -53,7 +54,7 @@ int main(int argc, char** argv)
     PayloadCopies copies;
     std::array<std::uint64_t, 100000> waits{};
     std::size_t waitSamples = 0;
-    std::uint64_t waitCount = 0, waitTotalNs = 0, waitMaxNs = 0;
+    std::uint64_t waitCount = 0, waitTotalNs = 0, waitMaxNs = 0, traceFrames = 0;
     GraphicsFramePlaneStats initialStats{};
     BenchProcessSample processStart{};
     bool startedWindow = false;
@@ -70,7 +71,7 @@ int main(int argc, char** argv)
             if (std::getchar() == EOF) return 10;
             start += Clock::now() - paused;
             startNs = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
-            initialStats = session.stats(); processStart = benchProcessSample(); copies = {}; BenchAlloc::count = 0; BenchAlloc::enabled = true; startedWindow = true;
+            initialStats = session.stats(); processStart = benchProcessSample(); copies = {}; BenchAlloc::count = 0; BenchAlloc::enabled = true; if (traceAllocations) BenchAlloc::beginTrace(); startedWindow = true;
         }
         GraphicsFrameBuilder builder(*session.context());
         auto region = builder.reserve<std::uint8_t>(bytes, 64);
@@ -102,9 +103,11 @@ int main(int argc, char** argv)
         auto frame = std::move(builder).publish();
         if (!frame || session.publish(frame.value()) != GraphicsPublishResult::Sent) return 6;
         ++published;
+        if (traceAllocations && BenchAlloc::trace.load() && Clock::now() < BenchAlloc::traceEnd) ++traceFrames;
     }
     BenchAlloc::enabled = false;
     const auto allocations = BenchAlloc::count.load();
+    if (traceAllocations) BenchAlloc::dump("producer", traceFrames);
     const auto processEnd = benchProcessSample();
     const auto windowEndStats = session.stats();
     std::puts("ENDWINDOW"); std::fflush(stdout);
