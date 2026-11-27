@@ -2438,6 +2438,7 @@ private slots:
     void presentationStatsAccountForEveryOutcome();
     void paintedFramesCountOncePerPresentedRevision();
     void reparentPreservesCurrentFrame();
+    void fileLoadBypassesIngressAccounting();
     void guiOrderedSubmissionKeepsFifoOrder();
     void workerSettersUseBoundedIngress();
     void orderedWorkerBlocksAtConfiguredCapacity();
@@ -3720,6 +3721,25 @@ void GraphicsEngineFrameRoutingTests::latestOnlyPresentsWaitingSourcesInArrivalO
     }
 }
 
+// Run 2 routes file payloads through setFrame instead of applying them directly.
+void GraphicsEngineFrameRoutingTests::fileLoadBypassesIngressAccounting()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QImage image(4, 4, QImage::Format_RGB888);
+    image.fill(Qt::red);
+    const QString path = directory.filePath("frame.png");
+    QVERIFY(image.save(path));
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.setFrame(singleImageFrame("seed", image));
+    viewer.resetPresentationStats();
+    QSignalSpy displayed(&viewer, &GraphicsViewer::fileFrameDisplayed);
+    viewer.loadFile(path);
+    QTRY_COMPARE(displayed.size(), 1);
+    QVERIFY(viewer.currentFrame().hasImage());
+    QCOMPARE(viewer.presentationStats().input, std::uint64_t(0));
+}
+
 // Run 2 must preserve the viewer and its committed root across host reparenting.
 void GraphicsEngineFrameRoutingTests::reparentPreservesCurrentFrame()
 {
@@ -3740,6 +3760,7 @@ void GraphicsEngineFrameRoutingTests::reparentPreservesCurrentFrame()
 // Observation-only paint counters: sum over views of paints that drew content newly installed in
 // that view (each Grid view counts on its own), repaints of a view's unchanged revision only
 // raise paintCalls, and each source keeps its own applied count.
+// Run 2 retains separate applied and paint observations.
 void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -3866,6 +3887,7 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
 // GE-38: frames dropped by source re-registration and clear are counted as
 // cancelled, frames for a hidden engine as skipped, and no dropped frame is
 // counted as stale.
+// Run 2 retains coherent terminal outcome statistics.
 void GraphicsEngineFrameRoutingTests::presentationStatsAccountForEveryOutcome()
 {
     GraphicsViewer engine(GraphicsFrameContext::local()); // Never shown: applied frames are skipped.
@@ -4174,6 +4196,7 @@ void GraphicsEngineFrameRoutingTests::workerSettersUseBoundedIngress()
 
 // WP-G0: the Ordered slot has capacity one. A second worker Ordered submission
 // stays blocked until the GUI takes the first, then returns true.
+// Run 2 preserves Ordered waiting and bounds.
 void GraphicsEngineFrameRoutingTests::orderedWorkerBlocksAtConfiguredCapacity()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -4273,6 +4296,7 @@ void GraphicsEngineFrameRoutingTests::strictWorkerSharesFifoSlot()
 
 // WP-G0: a hidden target completes a worker Strict frame as accepted, while
 // presentation statistics record it as skipped rather than presented.
+// Run 2 removes Strict and synthetic hidden completion.
 void GraphicsEngineFrameRoutingTests::strictHiddenCompletesTrue()
 {
     GraphicsViewer engine(GraphicsFrameContext::local()); // Never shown.
@@ -4549,6 +4573,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameCountsInStats()
 }
 
 // WP-G3: a not-paused GUI call applies before return, including a hidden view.
+// Run 2 retains setFrame as the sole payload ingress.
 void GraphicsEngineFrameRoutingTests::guiSetFrameAppliesBeforeReturnWhenNotPaused()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -5479,6 +5504,7 @@ void GraphicsEngineFrameRoutingTests::reusesSourceBackendsAcrossFrameRevisions()
     QCOMPARE(engine.activeFrameResource(), QStringLiteral("image.b"));
 }
 
+// Run 2 keeps layout control across source commits.
 void GraphicsEngineFrameRoutingTests::defaultsMultipleSourcesToTabsAndPreservesGridChoice()
 {
     const auto makeFrame = [](const int count)
@@ -5714,6 +5740,7 @@ void GraphicsEngineFrameRoutingTests::logsOperationalPresentationDrops()
     }
 }
 
+// Run 2 folds named payload submission into source-keyed setFrame.
 void GraphicsEngineFrameRoutingTests::presentsMixedSourceFrames()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -5799,6 +5826,7 @@ void GraphicsEngineFrameRoutingTests::presentsMixedSourceFrames()
     QCOMPARE(tabs->tabText(1), QStringLiteral("Second"));
 }
 
+// Run 2 folds preview payload submission into setFrame.
 void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -5880,6 +5908,7 @@ void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
     QCOMPARE(toolBar->actions(), actionsBeforeTabChange);
 }
 
+// Run 2 keeps source topology as a control.
 void GraphicsEngineFrameRoutingTests::validatesExplicitSourceRegistry()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -5897,6 +5926,7 @@ void GraphicsEngineFrameRoutingTests::validatesExplicitSourceRegistry()
     QVERIFY(!engine.submitPresentation(std::move(unknown), GraphicsPresentationPolicy::LatestOnly));
 }
 
+// Run 2 preserves LatestOnly semantics and bounds.
 void GraphicsEngineFrameRoutingTests::coalescesLatestFramesPerSource()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -7077,6 +7107,7 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
     QVERIFY(!engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
 }
 
+// Run 2 retains the explicit context and routes file and projection results through setFrame.
 void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange()
 {
     QTemporaryDir directory;
@@ -7176,6 +7207,7 @@ void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDeriv
     }
 }
 
+// Run 2 keeps revision-pinned immutable save input.
 void GraphicsEngineFrameRoutingTests::viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown()
 {
     QTemporaryDir directory;
