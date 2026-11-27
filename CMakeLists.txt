@@ -276,9 +276,62 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/GraphicsEngineEngineConfig.cmake"
 
 add_library(GraphicsEngineFrameWire STATIC src/frameplane/GraphicsFrameWire.cpp src/frameplane/GraphicsFrameWire.h)
 add_library(GraphicsEngine::FrameWire ALIAS GraphicsEngineFrameWire)
+if(GRAPHICSENGINE_BUILD_SHARED AND UNIX AND NOT APPLE)
+    set_target_properties(GraphicsEngineFrameWire PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
 target_link_libraries(GraphicsEngineFrameWire PUBLIC GraphicsEngine::Contracts)
 set_target_properties(GraphicsEngineFrameWire PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
 graphicsengine_assert_no_qt_or_vtk(GraphicsEngineFrameWire)
+
+if(GRAPHICSENGINE_BUILD_SHARED)
+    set(GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE SHARED)
+else()
+    set(GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE STATIC)
+endif()
+
+add_library(GraphicsEngineFramePlane ${GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE}
+    src/frameplane/GraphicsFramePlaneProtocol.cpp
+    src/frameplane/GraphicsFramePlaneProtocol.h
+    src/frameplane/GraphicsFramePlaneSession.cpp
+    src/frameplane/GraphicsFramePlaneSession.h
+    src/frameplane/GraphicsPeerProcess.cpp
+    src/frameplane/GraphicsPeerProcess.h
+)
+add_library(GraphicsEngine::FramePlane ALIAS GraphicsEngineFramePlane)
+generate_export_header(GraphicsEngineFramePlane
+    EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/frameplane/GraphicsEngineFramePlaneExport.h")
+target_sources(GraphicsEngineFramePlane PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/frameplane/GraphicsEngineFramePlaneExport.h")
+if(NOT GRAPHICSENGINE_BUILD_SHARED)
+    target_compile_definitions(GraphicsEngineFramePlane PUBLIC GRAPHICSENGINEFRAMEPLANE_STATIC_DEFINE)
+endif()
+if(WIN32)
+    target_compile_definitions(GraphicsEngineFramePlane PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+set_target_properties(GraphicsEngineFramePlane PROPERTIES
+    EXPORT_NAME FramePlane
+    VERSION ${PROJECT_VERSION}
+    AUTOMOC OFF
+    AUTORCC OFF
+    AUTOUIC OFF
+)
+target_compile_features(GraphicsEngineFramePlane PUBLIC cxx_std_17)
+target_include_directories(GraphicsEngineFramePlane
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/frameplane>
+)
+target_link_libraries(GraphicsEngineFramePlane
+    PUBLIC
+        GraphicsEngine::Engine
+        GraphicsEngine::LocalIpc
+        GraphicsEngine::FrameWire
+        Threads::Threads
+)
+if(WIN32)
+    target_link_libraries(GraphicsEngineFramePlane PRIVATE bcrypt)
+endif()
+graphicsengine_assert_qt_core_only(GraphicsEngineFramePlane)
 
 if(GRAPHICSENGINE_BUILD_TESTS)
     enable_testing()
@@ -406,14 +459,48 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         COMMAND GraphicsEngineSharedBrokerTests
             -v1 -o "${_graphicsengine_ipc_qtest_report_dir}/GraphicsEngineSharedBrokerTests.txt,txt" -o -,txt)
 
-    # The backend and IPC tests load Qt Core through GraphicsEngine::LocalIpc; resolve the configured Qt and
+    add_executable(GraphicsPeerProcessTestHelper
+        tests/GraphicsPeerProcessTestHelper.cpp
+    )
+    set_target_properties(GraphicsPeerProcessTestHelper PROPERTIES
+        AUTOMOC OFF
+        AUTORCC OFF
+        AUTOUIC OFF
+    )
+    target_compile_features(GraphicsPeerProcessTestHelper PRIVATE cxx_std_17)
+    graphicsengine_assert_no_qt_or_vtk(GraphicsPeerProcessTestHelper)
+
+    qt_add_executable(GraphicsEngineFramePlaneTests
+        tests/GraphicsFramePlaneTests.cpp
+    )
+    set_target_properties(GraphicsEngineFramePlaneTests PROPERTIES
+        AUTOMOC ON
+        AUTORCC OFF
+        AUTOUIC OFF
+    )
+    add_dependencies(GraphicsEngineFramePlaneTests GraphicsPeerProcessTestHelper)
+    target_compile_definitions(GraphicsEngineFramePlaneTests PRIVATE
+        GRAPHICS_PEER_PROCESS_TEST_HELPER_PATH="$<TARGET_FILE:GraphicsPeerProcessTestHelper>"
+    )
+    target_include_directories(GraphicsEngineFramePlaneTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(GraphicsEngineFramePlaneTests
+        PRIVATE GraphicsEngine::FramePlane Qt6::Test Threads::Threads
+    )
+    target_compile_features(GraphicsEngineFramePlaneTests PRIVATE cxx_std_17)
+    add_test(NAME GraphicsEngineFramePlaneTests
+        COMMAND GraphicsEngineFramePlaneTests
+            -v1 -o "${_graphicsengine_ipc_qtest_report_dir}/GraphicsEngineFramePlaneTests.txt,txt" -o -,txt)
+
+    # The backend, IPC, and FramePlane tests load Qt Core through GraphicsEngine::LocalIpc; resolve the configured Qt and
     # GraphicsEngine runtimes before any other copy on PATH.
     set_tests_properties(
         GraphicsFrameSliceTests GraphicsEngineBackendTests GraphicsEngineBackendZeroAllocTests IpcChannelTests
-        GraphicsEngineSharedBrokerTests
+        GraphicsEngineSharedBrokerTests GraphicsEngineFramePlaneTests
         PROPERTIES
             ENVIRONMENT_MODIFICATION
-                "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::LocalIpc>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::Engine>"
+                "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::LocalIpc>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::Engine>;PATH=path_list_prepend:$<TARGET_FILE_DIR:GraphicsEngine::FramePlane>"
     )
 endif()
 

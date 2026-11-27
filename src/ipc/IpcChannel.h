@@ -23,7 +23,9 @@ namespace Ipc
  * into the spawned peer process. POSIX uses an `AF_UNIX` socket pair created
  * before spawn and passes file descriptors with `SCM_RIGHTS`.
  *
- * The channel is synchronous and not thread-safe; one thread owns an endpoint.
+ * The channel is full-duplex for one receiving thread and any number of sending
+ * threads: sends are serialized internally so message frames never interleave.
+ * `close()` is safe from any thread and wakes a blocked `receive()` promptly.
  * Every received message is one complete bounded frame from MessageFramer.
  */
 class GRAPHICSENGINELOCALIPC_EXPORT IpcChannel final

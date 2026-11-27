@@ -7,8 +7,12 @@
 #include <QtEndian>
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <mutex>
+#include <unordered_map>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -115,33 +119,38 @@ bool brokenPipe(DWORD code)
     return code == ERROR_BROKEN_PIPE || code == ERROR_PIPE_NOT_CONNECTED || code == ERROR_NO_DATA;
 }
 
-int readPipeSome(HANDLE pipe, Ipc::MessageFramer& framer, DWORD timeoutMs, QString* error,
+int readPipeSome(HANDLE pipe, HANDLE readEvent, HANDLE closeEvent,
+                 const std::atomic<bool>& closed, Ipc::MessageFramer& framer,
+                 DWORD timeoutMs, QString* error,
                  const std::function<void(void*)>& timeoutHook)
 {
     char buffer[kReadChunkBytes];
+    ResetEvent(readEvent);
     OVERLAPPED overlapped{};
-    overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!overlapped.hEvent) {
-        if (error) *error = systemError(QStringLiteral("CreateEvent"));
-        return -2;
-    }
+    overlapped.hEvent = readEvent;
     DWORD received = 0;
     BOOL ok = ReadFile(pipe, buffer, sizeof(buffer), nullptr, &overlapped);
     DWORD code = ok ? ERROR_SUCCESS : GetLastError();
     bool timedOut = false;
     if (!ok && code == ERROR_IO_PENDING) {
-        const DWORD wait = WaitForSingleObject(overlapped.hEvent, timeoutMs);
-        timedOut = wait == WAIT_TIMEOUT;
+        HANDLE events[2] = {readEvent, closeEvent};
+        const DWORD wait = WaitForMultipleObjects(2, events, FALSE, timeoutMs);
+        timedOut = (wait == WAIT_TIMEOUT);
         if (timedOut && timeoutHook) timeoutHook(overlapped.hEvent);
+        if (wait == WAIT_OBJECT_0 + 1) {
+            CancelIoEx(pipe, &overlapped);
+            GetOverlappedResult(pipe, &overlapped, &received, TRUE);
+            return -1;
+        }
         if (wait != WAIT_OBJECT_0) {
-            const QString waitError = timedOut ? QString() : systemError(QStringLiteral("WaitForSingleObject"));
+            const QString waitError = timedOut ? QString() : systemError(QStringLiteral("WaitForMultipleObjects"));
             CancelIoEx(pipe, &overlapped);
             // The operation may have completed before cancellation. Always drain it
             // before the stack buffer, OVERLAPPED and event leave scope.
             ok = GetOverlappedResult(pipe, &overlapped, &received, TRUE);
             code = ok ? ERROR_SUCCESS : GetLastError();
             if (!timedOut) {
-                CloseHandle(overlapped.hEvent);
+                if (closed.load(std::memory_order_acquire)) return -1;
                 if (error) *error = waitError;
                 return -2;
             }
@@ -153,7 +162,7 @@ int readPipeSome(HANDLE pipe, Ipc::MessageFramer& framer, DWORD timeoutMs, QStri
         ok = GetOverlappedResult(pipe, &overlapped, &received, FALSE);
         code = ok ? ERROR_SUCCESS : GetLastError();
     }
-    CloseHandle(overlapped.hEvent);
+    if (closed.load(std::memory_order_acquire)) return -1;
     if (!ok) {
         if (timedOut && code == ERROR_OPERATION_ABORTED) return 0;
         if (brokenPipe(code)) return -1;
@@ -166,32 +175,41 @@ int readPipeSome(HANDLE pipe, Ipc::MessageFramer& framer, DWORD timeoutMs, QStri
     return 1;
 }
 
-bool writePipeBytes(HANDLE pipe, const QByteArray& bytes, QString* error)
+bool writePipeBytes(HANDLE pipe, HANDLE writeEvent, HANDLE closeEvent,
+                    const std::atomic<bool>& closed, const QByteArray& bytes, QString* error)
 {
     qint64 offset = 0;
     while (offset < bytes.size()) {
-        OVERLAPPED overlapped{};
-        overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!overlapped.hEvent) {
-            if (error) *error = systemError(QStringLiteral("CreateEvent"));
+        if (closed.load(std::memory_order_acquire)) {
+            if (error) *error = closedError();
             return false;
         }
+        ResetEvent(writeEvent);
+        OVERLAPPED overlapped{};
+        overlapped.hEvent = writeEvent;
         const DWORD chunk = DWORD(std::min<qint64>(bytes.size() - offset, 1024 * 1024));
         DWORD written = 0;
         BOOL ok = WriteFile(pipe, bytes.constData() + offset, chunk, nullptr, &overlapped);
         DWORD code = ok ? ERROR_SUCCESS : GetLastError();
         if (!ok && code == ERROR_IO_PENDING) {
-            const DWORD wait = WaitForSingleObject(overlapped.hEvent, DWORD(kSendTimeoutMs));
+            HANDLE events[2] = {writeEvent, closeEvent};
+            const DWORD wait = WaitForMultipleObjects(2, events, FALSE, DWORD(kSendTimeoutMs));
+            if (wait == WAIT_OBJECT_0 + 1) {
+                CancelIoEx(pipe, &overlapped);
+                GetOverlappedResult(pipe, &overlapped, &written, TRUE);
+                if (error) *error = closedError();
+                return false;
+            }
             if (wait == WAIT_TIMEOUT) {
                 CancelIoEx(pipe, &overlapped);
-                WaitForSingleObject(overlapped.hEvent, INFINITE);
-                CloseHandle(overlapped.hEvent);
+                GetOverlappedResult(pipe, &overlapped, &written, TRUE);
                 if (error) *error = QStringLiteral("The IPC channel write timed out.");
                 return false;
             }
             if (wait != WAIT_OBJECT_0) {
-                if (error) *error = systemError(QStringLiteral("WaitForSingleObject"));
-                CloseHandle(overlapped.hEvent);
+                if (error) *error = systemError(QStringLiteral("WaitForMultipleObjects"));
+                CancelIoEx(pipe, &overlapped);
+                GetOverlappedResult(pipe, &overlapped, &written, TRUE);
                 return false;
             }
             ok = TRUE;
@@ -200,12 +218,13 @@ bool writePipeBytes(HANDLE pipe, const QByteArray& bytes, QString* error)
             ok = GetOverlappedResult(pipe, &overlapped, &written, FALSE);
             code = ok ? ERROR_SUCCESS : GetLastError();
         }
-        CloseHandle(overlapped.hEvent);
         if (!ok) {
-            if (brokenPipe(code)) {
+            if (closed.load(std::memory_order_acquire) || brokenPipe(code)
+                || code == ERROR_OPERATION_ABORTED) {
                 if (error) *error = closedError();
                 return false;
             }
+            SetLastError(code);
             if (error) *error = systemError(QStringLiteral("WriteFile"));
             return false;
         }
@@ -226,7 +245,23 @@ bool setSendTimeout(int fd)
     return ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0;
 }
 
-bool sendSocketFrame(int fd, const QByteArray& frame, int descriptor, QString* error)
+bool setFdNonBlockCloexec(int fd, QString* error)
+{
+    const int fdFlags = ::fcntl(fd, F_GETFD);
+    if (fdFlags < 0 || ::fcntl(fd, F_SETFD, fdFlags | FD_CLOEXEC) != 0) {
+        if (error) *error = systemError(QStringLiteral("fcntl"));
+        return false;
+    }
+    const int statusFlags = ::fcntl(fd, F_GETFL);
+    if (statusFlags < 0 || ::fcntl(fd, F_SETFL, statusFlags | O_NONBLOCK) != 0) {
+        if (error) *error = systemError(QStringLiteral("fcntl"));
+        return false;
+    }
+    return true;
+}
+
+bool sendSocketFrame(int fd, const std::atomic<bool>& closed, const QByteArray& frame,
+                     int descriptor, QString* error)
 {
     // SIGPIPE would terminate the Host; suppress it per call on Linux and per
     // socket (SO_NOSIGPIPE) on macOS.
@@ -237,6 +272,10 @@ bool sendSocketFrame(int fd, const QByteArray& frame, int descriptor, QString* e
 #endif
     qsizetype offset = 0;
     while (offset < frame.size()) {
+        if (closed.load(std::memory_order_acquire)) {
+            if (error) *error = closedError();
+            return false;
+        }
         const qsizetype chunkBytes = std::min<qsizetype>(kSendChunkBytes, frame.size() - offset);
         struct iovec iov{};
         iov.iov_base = const_cast<char*>(frame.constData() + offset);
@@ -260,7 +299,8 @@ bool sendSocketFrame(int fd, const QByteArray& frame, int descriptor, QString* e
             if (errno == EINTR) continue;
             const int code = errno;
             if (error) {
-                if (code == EPIPE || code == ECONNRESET)
+                if (closed.load(std::memory_order_acquire)
+                    || code == EPIPE || code == ECONNRESET || code == ESHUTDOWN || code == EBADF)
                     *error = closedError();
                 else if (code == EAGAIN || code == EWOULDBLOCK)
                     *error = QStringLiteral("The IPC channel write timed out.");
@@ -313,27 +353,171 @@ bool parseSocketBody(const QByteArray& body, Ipc::IpcChannel::Message* message,
     return true;
 }
 #endif
-}
+} // namespace
 
 namespace Ipc
 {
+#ifndef Q_OS_WIN
+namespace
+{
+// Lock order: g_hostChildMutex before IpcChannel::Impl::stateMutex.
+std::mutex g_hostChildMutex;
+std::unordered_map<int, IpcChannel::Impl*> g_hostChildFds;
+} // namespace
+#endif
+
 struct IpcChannel::Impl
 {
     QString endpoint;
-    bool closed = false;
+    std::atomic<bool> closed{false};
+    std::mutex stateMutex;
+    std::mutex sendMutex;
+    std::condition_variable handleIdleCv;
+    int activeIoUsers = 0;
     MessageFramer framer{maximumPayloadBytes + 64};
 #ifdef Q_OS_WIN
     HANDLE pipe = nullptr;
-    std::function<void(void*)> readTimeoutHook;
     HANDLE peerProcess = nullptr;
+    HANDLE readEvent = nullptr;
+    HANDLE writeEvent = nullptr;
+    HANDLE closeEvent = nullptr;
+    std::function<void(void*)> readTimeoutHook;
     bool host = false;
     bool peerVerified = false;
 #else
     int fd = -1;
     int childFd = -1;
+    int closePipe[2] = {-1, -1};
     bool childConfigured = false;
     std::deque<int> pendingDescriptors;
 #endif
+
+    ~Impl()
+    {
+        close();
+        std::unique_lock<std::mutex> lock(stateMutex);
+        handleIdleCv.wait(lock, [this] { return activeIoUsers == 0; });
+#ifdef Q_OS_WIN
+        if (readEvent) {
+            CloseHandle(readEvent);
+            readEvent = nullptr;
+        }
+        if (writeEvent) {
+            CloseHandle(writeEvent);
+            writeEvent = nullptr;
+        }
+        if (closeEvent) {
+            CloseHandle(closeEvent);
+            closeEvent = nullptr;
+        }
+#else
+        for (const int pending : pendingDescriptors) ::close(pending);
+        pendingDescriptors.clear();
+#endif
+        framer.clear();
+    }
+
+    bool initEvents(QString* error)
+    {
+#ifdef Q_OS_WIN
+        readEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        writeEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        closeEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!readEvent || !writeEvent || !closeEvent) {
+            if (error) *error = systemError(QStringLiteral("CreateEvent"));
+            return false;
+        }
+        return true;
+#else
+        if (::pipe(closePipe) != 0) {
+            if (error) *error = systemError(QStringLiteral("pipe"));
+            return false;
+        }
+        if (!setFdNonBlockCloexec(closePipe[0], error) || !setFdNonBlockCloexec(closePipe[1], error)) {
+            ::close(closePipe[0]);
+            ::close(closePipe[1]);
+            closePipe[0] = -1;
+            closePipe[1] = -1;
+            return false;
+        }
+        return true;
+#endif
+    }
+
+    void closeHandlesLocked()
+    {
+#ifdef Q_OS_WIN
+        if (pipe) {
+            CloseHandle(pipe);
+            pipe = nullptr;
+        }
+        if (peerProcess) {
+            CloseHandle(peerProcess);
+            peerProcess = nullptr;
+        }
+#else
+        if (fd >= 0) {
+            ::close(fd);
+            fd = -1;
+        }
+        if (closePipe[0] >= 0) {
+            ::close(closePipe[0]);
+            closePipe[0] = -1;
+        }
+        if (closePipe[1] >= 0) {
+            ::close(closePipe[1]);
+            closePipe[1] = -1;
+        }
+#endif
+    }
+
+    struct IoGuard
+    {
+        Impl* impl = nullptr;
+#ifdef Q_OS_WIN
+        HANDLE pipe = nullptr;
+        HANDLE peerProcess = nullptr;
+#else
+        int fd = -1;
+        int wakeFd = -1;
+#endif
+        bool active = false;
+
+        /** Leaves the I/O section early; the last user out of a closed channel frees the handles. */
+        void release()
+        {
+            if (!active || !impl) return;
+            active = false;
+            std::lock_guard<std::mutex> lock(impl->stateMutex);
+            --impl->activeIoUsers;
+            if (impl->activeIoUsers == 0) {
+                if (impl->closed.load(std::memory_order_acquire)) {
+                    impl->closeHandlesLocked();
+                }
+                impl->handleIdleCv.notify_all();
+            }
+        }
+
+        ~IoGuard() { release(); }
+    };
+
+    bool acquireIo(IoGuard& guard)
+    {
+        std::lock_guard<std::mutex> lock(stateMutex);
+#ifdef Q_OS_WIN
+        if (closed.load(std::memory_order_acquire) || !pipe) return false;
+        guard.pipe = pipe;
+        guard.peerProcess = peerProcess;
+#else
+        if (closed.load(std::memory_order_acquire) || fd < 0) return false;
+        guard.fd = fd;
+        guard.wakeFd = closePipe[0];
+#endif
+        ++activeIoUsers;
+        guard.impl = this;
+        guard.active = true;
+        return true;
+    }
 
     void close();
 };
@@ -341,37 +525,46 @@ struct IpcChannel::Impl
 #ifdef Q_OS_WIN
 void IpcChannel::setReadTimeoutHookForTest(std::function<void(void*)> hook)
 {
+    std::lock_guard<std::mutex> lock(_impl->stateMutex);
     _impl->readTimeoutHook = std::move(hook);
 }
 #endif
 
 void IpcChannel::Impl::close()
 {
-    if (closed) return;
-    closed = true;
+#ifndef Q_OS_WIN
+    std::lock_guard<std::mutex> registryLock(g_hostChildMutex);
+#endif
+    std::lock_guard<std::mutex> lock(stateMutex);
+    const bool alreadyClosed = closed.exchange(true, std::memory_order_acq_rel);
 #ifdef Q_OS_WIN
-    if (pipe) {
-        CancelIoEx(pipe, nullptr);
-        CloseHandle(pipe);
-        pipe = nullptr;
+    if (!alreadyClosed) {
+        if (closeEvent) SetEvent(closeEvent);
+        if (pipe) CancelIoEx(pipe, nullptr);
     }
-    if (peerProcess) {
-        CloseHandle(peerProcess);
-        peerProcess = nullptr;
+    if (activeIoUsers == 0) {
+        closeHandlesLocked();
     }
 #else
-    if (fd >= 0) {
-        ::close(fd);
-        fd = -1;
+    if (!alreadyClosed) {
+        if (closePipe[1] >= 0) {
+            const char byte = 1;
+            const ssize_t ignored = ::write(closePipe[1], &byte, 1);
+            (void)ignored;
+        }
+        if (fd >= 0) {
+            ::shutdown(fd, SHUT_RDWR);
+        }
+        if (childFd >= 0) {
+            g_hostChildFds.erase(childFd);
+            ::close(childFd);
+            childFd = -1;
+        }
     }
-    if (childFd >= 0) {
-        ::close(childFd);
-        childFd = -1;
+    if (activeIoUsers == 0) {
+        closeHandlesLocked();
     }
-    for (const int pending : pendingDescriptors) ::close(pending);
-    pendingDescriptors.clear();
 #endif
-    framer.clear();
 }
 
 IpcChannel::IpcChannel(std::unique_ptr<Impl> impl)
@@ -388,6 +581,7 @@ std::unique_ptr<IpcChannel> IpcChannel::createHost(QString* error)
 {
 #ifdef Q_OS_WIN
     auto impl = std::make_unique<Impl>();
+    if (!impl->initEvents(error)) return {};
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     if (!currentUserSecurityDescriptor(&descriptor, error)) return {};
     SECURITY_ATTRIBUTES attributes{};
@@ -414,6 +608,7 @@ std::unique_ptr<IpcChannel> IpcChannel::createHost(QString* error)
     return std::unique_ptr<IpcChannel>(new IpcChannel(std::move(impl)));
 #else
     auto impl = std::make_unique<Impl>();
+    if (!impl->initEvents(error)) return {};
 #ifdef Q_OS_MACOS
     // Darwin's AF_UNIX implementation does not provide SOCK_SEQPACKET, so the
     // channel uses SOCK_STREAM and relies on the shared length-prefixed framer
@@ -465,6 +660,10 @@ std::unique_ptr<IpcChannel> IpcChannel::createHost(QString* error)
     ::setsockopt(impl->childFd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
 #endif
     impl->endpoint = QString::number(impl->childFd);
+    {
+        std::lock_guard<std::mutex> registryLock(g_hostChildMutex);
+        g_hostChildFds[impl->childFd] = impl.get();
+    }
     return std::unique_ptr<IpcChannel>(new IpcChannel(std::move(impl)));
 #endif
 }
@@ -472,6 +671,7 @@ std::unique_ptr<IpcChannel> IpcChannel::createHost(QString* error)
 std::unique_ptr<IpcChannel> IpcChannel::connectChild(const QString& endpoint, QString* error)
 {
     auto impl = std::make_unique<Impl>();
+    if (!impl->initEvents(error)) return {};
 #ifdef Q_OS_WIN
     // A refused squatter can briefly hold the single Host instance. Wait for
     // the Host to free it instead of failing the intended child, which closes
@@ -502,6 +702,20 @@ std::unique_ptr<IpcChannel> IpcChannel::connectChild(const QString& endpoint, QS
     if (!converted || fd < 0) {
         if (error) *error = QStringLiteral("The IPC child endpoint is invalid.");
         return {};
+    }
+    {
+        std::lock_guard<std::mutex> registryLock(g_hostChildMutex);
+        const auto it = g_hostChildFds.find(fd);
+        if (it != g_hostChildFds.end()) {
+            Impl* const owner = it->second;
+            std::lock_guard<std::mutex> ownerLock(owner->stateMutex);
+            if (owner->closed.load(std::memory_order_acquire) || owner->childFd != fd) {
+                if (error) *error = closedError();
+                return {};
+            }
+            owner->childFd = -1;
+            g_hostChildFds.erase(it);
+        }
     }
     int type = 0;
     socklen_t typeBytes = sizeof(type);
@@ -541,14 +755,15 @@ bool IpcChannel::childProcessSetup(std::function<void()>* setup, QString* error)
         return false;
     }
 #ifdef Q_OS_WIN
-    if (_impl->closed) {
+    if (_impl->closed.load(std::memory_order_acquire)) {
         if (error) *error = closedError();
         return false;
     }
     if (error) error->clear();
     return true;
 #else
-    if (_impl->closed || _impl->childFd < 0) {
+    std::lock_guard<std::mutex> lock(_impl->stateMutex);
+    if (_impl->closed.load(std::memory_order_acquire) || _impl->childFd < 0) {
         if (error) *error = QStringLiteral("The IPC child endpoint is unavailable.");
         return false;
     }
@@ -571,7 +786,7 @@ bool IpcChannel::childProcessSetup(std::function<void()>* setup, QString* error)
 
 bool IpcChannel::waitForPeer(qint64 peerProcessId, int timeoutMs, QString* error)
 {
-    if (_impl->closed) {
+    if (_impl->closed.load(std::memory_order_acquire)) {
         if (error) *error = closedError();
         return false;
     }
@@ -580,10 +795,19 @@ bool IpcChannel::waitForPeer(qint64 peerProcessId, int timeoutMs, QString* error
         if (error) *error = QStringLiteral("The IPC peer process id is invalid.");
         return false;
     }
+    Impl::IoGuard io;
+    if (!_impl->acquireIo(io)) {
+        if (error) *error = closedError();
+        return false;
+    }
     const DWORD expectedProcessId = DWORD(peerProcessId);
     QDeadlineTimer deadline(std::max(0, timeoutMs));
     DWORD rejectedProcessId = 0;
     while (true) {
+        if (_impl->closed.load(std::memory_order_acquire)) {
+            if (error) *error = closedError();
+            return false;
+        }
         const qint64 remaining = deadline.remainingTime();
         if (remaining <= 0) {
             if (error) {
@@ -601,25 +825,39 @@ bool IpcChannel::waitForPeer(qint64 peerProcessId, int timeoutMs, QString* error
             if (error) *error = systemError(QStringLiteral("CreateEvent"));
             return false;
         }
-        BOOL connected = ConnectNamedPipe(_impl->pipe, &overlapped);
+        BOOL connected = ConnectNamedPipe(io.pipe, &overlapped);
         DWORD code = connected ? ERROR_SUCCESS : GetLastError();
         if (!connected && code == ERROR_IO_PENDING) {
-            const DWORD wait = WaitForSingleObject(overlapped.hEvent,
+            HANDLE events[2] = {overlapped.hEvent, _impl->closeEvent};
+            const DWORD wait = WaitForMultipleObjects(2, events, FALSE,
                 DWORD(std::min<qint64>(remaining, 0x7fffffff)));
+            if (wait == WAIT_OBJECT_0 + 1) {
+                CancelIoEx(io.pipe, &overlapped);
+                DWORD transferred = 0;
+                GetOverlappedResult(io.pipe, &overlapped, &transferred, TRUE);
+                CloseHandle(overlapped.hEvent);
+                if (error) *error = closedError();
+                return false;
+            }
             if (wait == WAIT_TIMEOUT) {
-                CancelIoEx(_impl->pipe, &overlapped);
-                WaitForSingleObject(overlapped.hEvent, INFINITE);
+                CancelIoEx(io.pipe, &overlapped);
+                DWORD transferred = 0;
+                GetOverlappedResult(io.pipe, &overlapped, &transferred, TRUE);
                 CloseHandle(overlapped.hEvent);
                 if (error) *error = QStringLiteral("The IPC peer did not connect in time.");
                 return false;
             }
             if (wait != WAIT_OBJECT_0) {
-                if (error) *error = systemError(QStringLiteral("WaitForSingleObject"));
+                const auto waitErr = systemError(QStringLiteral("WaitForMultipleObjects"));
+                CancelIoEx(io.pipe, &overlapped);
+                DWORD transferred = 0;
+                GetOverlappedResult(io.pipe, &overlapped, &transferred, TRUE);
                 CloseHandle(overlapped.hEvent);
+                if (error) *error = waitErr;
                 return false;
             }
             DWORD transferred = 0;
-            connected = GetOverlappedResult(_impl->pipe, &overlapped, &transferred, FALSE);
+            connected = GetOverlappedResult(io.pipe, &overlapped, &transferred, FALSE);
             code = connected ? ERROR_SUCCESS : GetLastError();
         }
         CloseHandle(overlapped.hEvent);
@@ -628,8 +866,8 @@ bool IpcChannel::waitForPeer(qint64 peerProcessId, int timeoutMs, QString* error
             // A client connected and closed before the connect call. If a new
             // client already attached, verify it below; otherwise reset the
             // stale instance and keep waiting instead of failing the peer.
-            if (!GetNamedPipeClientProcessId(_impl->pipe, &clientProcessId)) {
-                DisconnectNamedPipe(_impl->pipe);
+            if (!GetNamedPipeClientProcessId(io.pipe, &clientProcessId)) {
+                DisconnectNamedPipe(io.pipe);
                 continue;
             }
         } else {
@@ -637,9 +875,10 @@ bool IpcChannel::waitForPeer(qint64 peerProcessId, int timeoutMs, QString* error
                 if (error) *error = systemError(QStringLiteral("ConnectNamedPipe"));
                 return false;
             }
-            if (!GetNamedPipeClientProcessId(_impl->pipe, &clientProcessId)) {
+            if (!GetNamedPipeClientProcessId(io.pipe, &clientProcessId)) {
                 const auto verifyError = systemError(QStringLiteral("GetNamedPipeClientProcessId"));
                 // An unverified client must never receive a frame.
+                io.release();
                 _impl->close();
                 if (error) *error = verifyError;
                 return false;
@@ -649,32 +888,47 @@ bool IpcChannel::waitForPeer(qint64 peerProcessId, int timeoutMs, QString* error
         // A process of the same user connected first. Refuse it without
         // writing anything and free the instance for the intended child.
         rejectedProcessId = clientProcessId;
-        if (!DisconnectNamedPipe(_impl->pipe)) {
+        if (!DisconnectNamedPipe(io.pipe)) {
             const DWORD disconnectCode = GetLastError();
             // The refused client may have closed first; the instance is then
             // already free for the next connect attempt.
             if (disconnectCode == ERROR_PIPE_NOT_CONNECTED) continue;
             const auto disconnectError = systemError(QStringLiteral("DisconnectNamedPipe"));
+            io.release();
             _impl->close();
             if (error) *error = disconnectError;
             return false;
         }
     }
-    _impl->peerProcess = OpenProcess(PROCESS_DUP_HANDLE, FALSE, expectedProcessId);
-    if (!_impl->peerProcess) {
+    HANDLE peerHandle = OpenProcess(PROCESS_DUP_HANDLE, FALSE, expectedProcessId);
+    if (!peerHandle) {
         if (error) *error = systemError(QStringLiteral("OpenProcess"));
         return false;
     }
-    _impl->peerVerified = true;
+    {
+        std::lock_guard<std::mutex> lock(_impl->stateMutex);
+        if (_impl->closed.load(std::memory_order_acquire)) {
+            CloseHandle(peerHandle);
+            if (error) *error = closedError();
+            return false;
+        }
+        _impl->peerProcess = peerHandle;
+        _impl->peerVerified = true;
+    }
     if (error) error->clear();
     return true;
 #else
-    Q_UNUSED(peerProcessId);
     Q_UNUSED(timeoutMs);
-    // The peer inherited its end before exec; the Host no longer needs it.
-    if (_impl->childFd >= 0) {
-        ::close(_impl->childFd);
-        _impl->childFd = -1;
+    const bool sameProcess = (peerProcessId == qint64(::getpid()));
+    if (!sameProcess) {
+        std::lock_guard<std::mutex> registryLock(g_hostChildMutex);
+        std::lock_guard<std::mutex> lock(_impl->stateMutex);
+        // The peer inherited its end before exec; the Host no longer needs it.
+        if (_impl->childFd >= 0) {
+            g_hostChildFds.erase(_impl->childFd);
+            ::close(_impl->childFd);
+            _impl->childFd = -1;
+        }
     }
     if (error) error->clear();
     return true;
@@ -701,16 +955,11 @@ bool IpcChannel::sendReadOnlyDescriptor(const QByteArray& payload, const RegionD
 bool IpcChannel::sendInternal(const QByteArray& payload, const RegionDescriptor* descriptor,
                               bool readOnlyDescriptor, QString* error)
 {
-    if (_impl->closed) {
+    std::lock_guard<std::mutex> sendLock(_impl->sendMutex);
+    if (_impl->closed.load(std::memory_order_acquire)) {
         if (error) *error = closedError();
         return false;
     }
-#ifdef Q_OS_WIN
-    if (_impl->host && !_impl->peerVerified) {
-        if (error) *error = QStringLiteral("The IPC peer has not been verified.");
-        return false;
-    }
-#endif
     if (payload.size() > maximumPayloadBytes) {
         if (error) *error = QStringLiteral("The IPC payload exceeds the 16 MiB limit.");
         return false;
@@ -719,7 +968,22 @@ bool IpcChannel::sendInternal(const QByteArray& payload, const RegionDescriptor*
         if (error) *error = QStringLiteral("The IPC region descriptor is invalid.");
         return false;
     }
-#ifndef Q_OS_WIN
+
+    Impl::IoGuard io;
+    if (!_impl->acquireIo(io)) {
+        if (error) *error = closedError();
+        return false;
+    }
+
+#ifdef Q_OS_WIN
+    {
+        std::lock_guard<std::mutex> lock(_impl->stateMutex);
+        if (_impl->host && !_impl->peerVerified) {
+            if (error) *error = QStringLiteral("The IPC peer has not been verified.");
+            return false;
+        }
+    }
+#else
     if (descriptor && readOnlyDescriptor) {
         const int statusFlags = ::fcntl(descriptor->native(), F_GETFL);
         if (statusFlags < 0) {
@@ -747,14 +1011,14 @@ bool IpcChannel::sendInternal(const QByteArray& payload, const RegionDescriptor*
     if (descriptor) appendLittleEndian64(body, descriptor->sizeBytes());
 #ifdef Q_OS_WIN
     if (descriptor) {
-        if (!_impl->peerProcess) {
+        if (!io.peerProcess) {
             if (error) *error = QStringLiteral("The IPC peer process is unknown.");
             return false;
         }
         HANDLE remote = nullptr;
         const DWORD desiredAccess = readOnlyDescriptor ? FILE_MAP_READ : 0;
         const DWORD duplicateOptions = readOnlyDescriptor ? 0 : DUPLICATE_SAME_ACCESS;
-        if (!DuplicateHandle(GetCurrentProcess(), descriptor->native(), _impl->peerProcess,
+        if (!DuplicateHandle(GetCurrentProcess(), descriptor->native(), io.peerProcess,
                 &remote, desiredAccess, FALSE, duplicateOptions)) {
             if (error) *error = systemError(QStringLiteral("DuplicateHandle"));
             return false;
@@ -766,16 +1030,18 @@ bool IpcChannel::sendInternal(const QByteArray& payload, const RegionDescriptor*
     body.append(payload);
     const auto frame = encodeMessageFrame(body);
 #ifdef Q_OS_WIN
-    if (!writePipeBytes(_impl->pipe, frame, error)) {
+    if (!writePipeBytes(io.pipe, _impl->writeEvent, _impl->closeEvent, _impl->closed, frame, error)) {
         // A failed or timed-out write may leave a partial frame on the pipe.
         // Close so a later frame can never follow a truncated one.
+        io.release();
         _impl->close();
         return false;
     }
 #else
-    if (!sendSocketFrame(_impl->fd, frame, descriptor ? descriptor->native() : -1, error)) {
+    if (!sendSocketFrame(io.fd, _impl->closed, frame, descriptor ? descriptor->native() : -1, error)) {
         // A partially written frame cannot be resumed; close the channel so
         // the peer never sees the next header glued to a truncated frame.
+        io.release();
         _impl->close();
         return false;
     }
@@ -792,22 +1058,41 @@ IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, Q
     }
     message->payload.clear();
     message->descriptor.reset();
-    if (_impl->closed) {
+    if (_impl->closed.load(std::memory_order_acquire)) {
         if (error) *error = closedError();
         return ReceiveStatus::Closed;
     }
+    Impl::IoGuard io;
+    if (!_impl->acquireIo(io)) {
+        if (error) *error = closedError();
+        return ReceiveStatus::Closed;
+    }
+#ifdef Q_OS_WIN
+    std::function<void(void*)> timeoutHook;
+    {
+        std::lock_guard<std::mutex> lock(_impl->stateMutex);
+        timeoutHook = _impl->readTimeoutHook;
+    }
+#endif
     QDeadlineTimer deadline(timeoutMs);
     while (true) {
+        if (_impl->closed.load(std::memory_order_acquire)) {
+            io.release();
+            if (error) *error = closedError();
+            return ReceiveStatus::Closed;
+        }
         QString frameError;
         if (auto body = _impl->framer.take(&frameError)) {
 #ifdef Q_OS_WIN
             if (body->isEmpty()) {
+                io.release();
                 close();
                 if (error) *error = QStringLiteral("The IPC message has no flags.");
                 return ReceiveStatus::Error;
             }
             const quint8 flags = quint8(body->at(0));
             if ((flags & ~kDescriptorFlag) != 0) {
+                io.release();
                 close();
                 if (error) *error = QStringLiteral("The IPC message has unknown flags.");
                 return ReceiveStatus::Error;
@@ -816,6 +1101,7 @@ IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, Q
                 // Only the Host may hand a region to the worker. Adopting a
                 // worker-supplied 64-bit value would let the worker close an
                 // arbitrary Host handle.
+                io.release();
                 close();
                 if (error) *error = QStringLiteral(
                     "The IPC Host endpoint does not accept region descriptors.");
@@ -825,6 +1111,7 @@ IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, Q
             quint64 sizeBytes = 0;
             if (flags & kDescriptorFlag) {
                 if (body->size() < offset + 8) {
+                    io.release();
                     close();
                     if (error) *error = QStringLiteral("The IPC descriptor header is truncated.");
                     return ReceiveStatus::Error;
@@ -832,6 +1119,7 @@ IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, Q
                 sizeBytes = readLittleEndian64(*body, offset);
                 offset += 8;
                 if (body->size() < offset + 8) {
+                    io.release();
                     close();
                     if (error) *error = QStringLiteral("The IPC descriptor handle is truncated.");
                     return ReceiveStatus::Error;
@@ -844,6 +1132,7 @@ IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, Q
             message->payload = body->mid(offset);
 #else
             if (!parseSocketBody(*body, message, &_impl->pendingDescriptors, error)) {
+                io.release();
                 close();
                 return ReceiveStatus::Error;
             }
@@ -852,6 +1141,7 @@ IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, Q
             return ReceiveStatus::Message;
         }
         if (!frameError.isEmpty()) {
+            io.release();
             close();
             if (error) *error = frameError;
             return ReceiveStatus::Error;
@@ -862,14 +1152,16 @@ IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, Q
             return ReceiveStatus::Timeout;
         }
 #ifdef Q_OS_WIN
-        const int status = readPipeSome(_impl->pipe, _impl->framer,
-            DWORD(std::min<qint64>(remaining, 0x7fffffff)), error, _impl->readTimeoutHook);
+        const int status = readPipeSome(io.pipe, _impl->readEvent, _impl->closeEvent,
+            _impl->closed, _impl->framer, DWORD(std::min<qint64>(remaining, 0x7fffffff)),
+            error, timeoutHook);
         if (status == 1) continue;
         if (status == 0) {
             if (error) *error = QStringLiteral("The IPC channel receive timed out.");
             return ReceiveStatus::Timeout;
         }
-        const bool peerClosed = status == -1;
+        const bool peerClosed = (status == -1);
+        io.release();
         close();
         if (peerClosed) {
             if (error) *error = closedError();
@@ -877,14 +1169,24 @@ IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, Q
         }
         return ReceiveStatus::Error;
 #else
-        struct pollfd descriptor{_impl->fd, POLLIN, 0};
-        const int ready = ::poll(&descriptor, 1, int(std::min<qint64>(remaining, 0x7fffffff)));
+        struct pollfd descriptors[2] = {
+            {io.fd, POLLIN, 0},
+            {io.wakeFd, POLLIN, 0}
+        };
+        const int ready = ::poll(descriptors, 2, int(std::min<qint64>(remaining, 0x7fffffff)));
         if (ready < 0) {
             if (errno == EINTR) continue;
             const auto pollError = systemError(QStringLiteral("poll"));
+            io.release();
             close();
             if (error) *error = pollError;
             return ReceiveStatus::Error;
+        }
+        if (_impl->closed.load(std::memory_order_acquire) || (descriptors[1].revents != 0)) {
+            io.release();
+            close();
+            if (error) *error = closedError();
+            return ReceiveStatus::Closed;
         }
         if (ready == 0) {
             if (error) *error = QStringLiteral("The IPC channel receive timed out.");
@@ -905,20 +1207,25 @@ IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, Q
 #else
         constexpr int recvFlags = MSG_DONTWAIT;
 #endif
-        const ssize_t received = ::recvmsg(_impl->fd, &control_message, recvFlags);
+        const ssize_t received = ::recvmsg(io.fd, &control_message, recvFlags);
         if (received < 0) {
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
-            const auto receiveError = systemError(QStringLiteral("recvmsg"));
+            const bool peerClosed = _impl->closed.load(std::memory_order_acquire)
+                || errno == ECONNRESET || errno == EPIPE || errno == ESHUTDOWN;
+            const auto receiveError = peerClosed ? closedError() : systemError(QStringLiteral("recvmsg"));
+            io.release();
             close();
             if (error) *error = receiveError;
-            return ReceiveStatus::Error;
+            return peerClosed ? ReceiveStatus::Closed : ReceiveStatus::Error;
         }
         if (received == 0) {
+            io.release();
             close();
             if (error) *error = closedError();
             return ReceiveStatus::Closed;
         }
         if (control_message.msg_flags & MSG_CTRUNC) {
+            io.release();
             close();
             if (error) *error = QStringLiteral("The IPC descriptor control data was truncated.");
             return ReceiveStatus::Error;
@@ -929,9 +1236,9 @@ IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, Q
             if (header->cmsg_len < CMSG_LEN(0)) continue;
             const auto payloadBytes = header->cmsg_len - CMSG_LEN(0);
             const int count = int(payloadBytes / sizeof(int));
-            const auto* descriptors = reinterpret_cast<const int*>(CMSG_DATA(header));
+            const auto* descriptorsPtr = reinterpret_cast<const int*>(CMSG_DATA(header));
             for (int index = 0; index < count; ++index) {
-                const int receivedFd = descriptors[index];
+                const int receivedFd = descriptorsPtr[index];
 #ifndef MSG_CMSG_CLOEXEC
                 const int flags = ::fcntl(receivedFd, F_GETFD);
                 if (flags >= 0) ::fcntl(receivedFd, F_SETFD, flags | FD_CLOEXEC);
@@ -940,6 +1247,7 @@ IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, Q
             }
         }
         if (!_impl->framer.append(QByteArray(data, int(received)), error)) {
+            io.release();
             close();
             return ReceiveStatus::Error;
         }
@@ -949,11 +1257,11 @@ IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, Q
 
 bool IpcChannel::isClosed() const
 {
-    return _impl->closed;
+    return _impl->closed.load(std::memory_order_acquire);
 }
 
 void IpcChannel::close()
 {
     if (_impl) _impl->close();
 }
-}
+} // namespace Ipc

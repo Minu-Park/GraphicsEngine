@@ -9,8 +9,13 @@
 #include <QtTest>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <chrono>
+#include <future>
 #include <memory>
+#include <thread>
+#include <vector>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -78,6 +83,9 @@ private slots:
     void peerDeathDetected();
     void sendFailureClosesChannel();
     void descriptorsClosedAfterUse();
+    void fullDuplexConcurrentStress();
+    void closeFromAnotherThreadWakesReceivePromptly();
+    void destroyAfterPeerCloseDoesNotHang();
 #ifndef Q_OS_WIN
     void childEndpointIsCloseOnExec();
 #endif
@@ -650,6 +658,169 @@ void IpcChannelTests::hostRejectsWorkerDescriptor()
     QVERIFY(!message.descriptor.has_value());
 }
 #endif
+
+void IpcChannelTests::fullDuplexConcurrentStress()
+{
+    QString error;
+    auto host = Ipc::IpcChannel::createHost(&error);
+    QVERIFY2(host, qPrintable(error));
+    auto child = Ipc::IpcChannel::connectChild(host->childEndpoint(), &error);
+    QVERIFY2(child, qPrintable(error));
+#ifdef Q_OS_WIN
+    const qint64 selfPid = qint64(GetCurrentProcessId());
+#else
+    const qint64 selfPid = qint64(::getpid());
+#endif
+    QVERIFY2(host->waitForPeer(selfPid, 10000, &error), qPrintable(error));
+
+    constexpr int kSenderThreadsPerSide = 4;
+    constexpr int kMessagesPerSender = 100;
+    constexpr int kTotalPerSide = kSenderThreadsPerSide * kMessagesPerSender;
+
+    auto makePayload = [](int side, int senderId, int seq) -> QByteArray {
+        QByteArray out(12 + (seq % 13) * 1024, char((senderId * 31 + seq) & 0x7f));
+        const quint32 s = qToLittleEndian(quint32(side));
+        const quint32 id = qToLittleEndian(quint32(senderId));
+        const quint32 n = qToLittleEndian(quint32(seq));
+        std::memcpy(out.data(), &s, 4);
+        std::memcpy(out.data() + 4, &id, 4);
+        std::memcpy(out.data() + 8, &n, 4);
+        return out;
+    };
+
+    auto runReceiver = [&](Ipc::IpcChannel* ch, int expectedSide, bool* okOut) {
+        std::vector<int> expectedSeq(kSenderThreadsPerSide, 0);
+        int received = 0;
+        while (received < kTotalPerSide) {
+            Ipc::IpcChannel::Message msg;
+            QString rxErr;
+            const auto st = ch->receive(&msg, 15000, &rxErr);
+            if (st != Ipc::IpcChannel::ReceiveStatus::Message || msg.descriptor.has_value()
+                || msg.payload.size() < 12) {
+                *okOut = false;
+                return;
+            }
+            const int side = int(qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(msg.payload.constData())));
+            const int senderId = int(qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(msg.payload.constData() + 4)));
+            const int seq = int(qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(msg.payload.constData() + 8)));
+            if (side != expectedSide || senderId < 0 || senderId >= kSenderThreadsPerSide
+                || seq != expectedSeq[size_t(senderId)]) {
+                *okOut = false;
+                return;
+            }
+            const QByteArray expected = makePayload(expectedSide, senderId, seq);
+            if (msg.payload != expected) {
+                *okOut = false;
+                return;
+            }
+            ++expectedSeq[size_t(senderId)];
+            ++received;
+        }
+        *okOut = true;
+    };
+
+    bool hostRxOk = false;
+    bool childRxOk = false;
+    std::thread hostRx([&] { runReceiver(host.get(), 1, &hostRxOk); });
+    std::thread childRx([&] { runReceiver(child.get(), 0, &childRxOk); });
+
+    std::atomic<bool> sendOk{true};
+    std::vector<std::thread> senders;
+    senders.reserve(kSenderThreadsPerSide * 2);
+    for (int s = 0; s < kSenderThreadsPerSide; ++s) {
+        senders.emplace_back([&, s] {
+            for (int seq = 0; seq < kMessagesPerSender; ++seq) {
+                QString txErr;
+                if (!host->send(makePayload(0, s, seq), &txErr)) {
+                    sendOk.store(false, std::memory_order_relaxed);
+                    return;
+                }
+            }
+        });
+        senders.emplace_back([&, s] {
+            for (int seq = 0; seq < kMessagesPerSender; ++seq) {
+                QString txErr;
+                if (!child->send(makePayload(1, s, seq), &txErr)) {
+                    sendOk.store(false, std::memory_order_relaxed);
+                    return;
+                }
+            }
+        });
+    }
+
+    for (auto& t : senders) t.join();
+    hostRx.join();
+    childRx.join();
+    QVERIFY(sendOk.load());
+    QVERIFY(hostRxOk);
+    QVERIFY(childRxOk);
+}
+
+void IpcChannelTests::closeFromAnotherThreadWakesReceivePromptly()
+{
+    QString error;
+    auto host = Ipc::IpcChannel::createHost(&error);
+    QVERIFY2(host, qPrintable(error));
+    auto child = Ipc::IpcChannel::connectChild(host->childEndpoint(), &error);
+    QVERIFY2(child, qPrintable(error));
+#ifdef Q_OS_WIN
+    const qint64 selfPid = qint64(GetCurrentProcessId());
+#else
+    const qint64 selfPid = qint64(::getpid());
+#endif
+    QVERIFY2(host->waitForPeer(selfPid, 10000, &error), qPrintable(error));
+
+    std::atomic<bool> receiveStarted{false};
+    Ipc::IpcChannel::ReceiveStatus status = Ipc::IpcChannel::ReceiveStatus::Timeout;
+    std::chrono::steady_clock::duration elapsed{};
+    std::thread rx([&] {
+        Ipc::IpcChannel::Message msg;
+        QString rxErr;
+        receiveStarted.store(true, std::memory_order_release);
+        const auto start = std::chrono::steady_clock::now();
+        status = host->receive(&msg, 20000, &rxErr);
+        elapsed = std::chrono::steady_clock::now() - start;
+    });
+
+    while (!receiveStarted.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    host->close();
+    rx.join();
+
+    QCOMPARE(status, Ipc::IpcChannel::ReceiveStatus::Closed);
+    QVERIFY(host->isClosed());
+    QVERIFY(elapsed < std::chrono::seconds(3));
+}
+
+void IpcChannelTests::destroyAfterPeerCloseDoesNotHang()
+{
+    QString error;
+    auto host = Ipc::IpcChannel::createHost(&error);
+    QVERIFY2(host, qPrintable(error));
+    auto child = Ipc::IpcChannel::connectChild(host->childEndpoint(), &error);
+    QVERIFY2(child, qPrintable(error));
+#ifdef Q_OS_WIN
+    const qint64 selfPid = qint64(GetCurrentProcessId());
+#else
+    const qint64 selfPid = qint64(::getpid());
+#endif
+    QVERIFY2(host->waitForPeer(selfPid, 10000, &error), qPrintable(error));
+
+    child->close();
+    Ipc::IpcChannel::Message message;
+    QCOMPARE(host->receive(&message, 5000, &error), Ipc::IpcChannel::ReceiveStatus::Closed);
+
+    // Every receive/send exit path must release its I/O guard, or the destructor waits forever.
+    auto destroyed = std::make_shared<std::promise<void>>();
+    auto future = destroyed->get_future();
+    std::thread([channel = std::move(host), destroyed]() mutable {
+        channel.reset();
+        destroyed->set_value();
+    }).detach();
+    QVERIFY(future.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+}
 
 QTEST_GUILESS_MAIN(IpcChannelTests)
 #include "IpcChannelTests.moc"
