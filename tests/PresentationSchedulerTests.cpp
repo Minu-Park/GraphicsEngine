@@ -202,6 +202,7 @@ private slots:
     void oversizeAboveCeilingRejected();
     void sharedStorageCountedOnce();
     void sharedSlicesAndExclusiveZeroCredit();
+    void latestSlotsAreNotBoundedByFifoDepth();
     void sharedStoragePendingAndCurrentNotDoubleSubtracted();
     void ticketOrderFifoAmongWaiters();
     void strictTicketOrderNoStarvation();
@@ -1524,6 +1525,28 @@ void PresentationSchedulerTests::oversizeAboveCeilingRejected()
     QCOMPARE(rejected.submission.status, GraphicsSubmitStatus::Oversize);
     QCOMPARE(scheduler.stats().oversize, std::uint64_t(1U));
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0U));
+}
+
+// LatestOnly has one slot per source; the FIFO depth is not a total ticket bound.
+void PresentationSchedulerTests::latestSlotsAreNotBoundedByFifoDepth()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::set<std::string> ids;
+    constexpr std::uint32_t count = GraphicsPresentationConfig::kMaximumPendingFrames + 2U;
+    for (std::uint32_t i = 0; i < count; ++i) ids.insert("source-" + std::to_string(i));
+    std::vector<PresentationScheduler::Item> cancelled;
+    scheduler.setRegisteredSources(ids, cancelled);
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 1, 64)));
+    GraphicsFrameBuilder builder;
+    const auto shared = builder.adopt(std::vector<std::uint8_t>(64U)).value();
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        auto frame = sizedFrame(i, "source-" + std::to_string(i), shared);
+        QVERIFY(scheduler.submitWorker(std::move(frame), PresentationScheduler::Mode::Configured).submission.admitted());
+    }
+    QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(count));
+    QVERIFY(scheduler.stats().queueDepth > GraphicsPresentationConfig::kMaximumPendingFrames);
 }
 
 // Run 2 retains allocation-identity credits and exclusive occupancy (#663).
