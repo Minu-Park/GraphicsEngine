@@ -217,7 +217,8 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
             {
                 QElapsedTimer timer;
                 timer.start();
-                auto built = RangeFrameGeometryBuilder::buildPointCloud(i % 2 ? sourceB : sourceA);
+                GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+                auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, i % 2 ? sourceB : sourceA).value();
                 const double buildMs = timer.nsecsElapsed() / 1'000'000.0;
                 timer.restart();
                 path.setPointCloud(std::move(built));
@@ -235,9 +236,19 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
     PointCloudData cloudA, cloudB;
     std::optional<SurfaceMeshData> meshA, meshB;
     if (directCloud)
-    { cloudA = RangeFrameGeometryBuilder::buildPointCloud(sourceA); cloudB = RangeFrameGeometryBuilder::buildPointCloud(sourceB); }
+    {
+        GraphicsFrameBuilder builderA(GraphicsFrameContext::local());
+        GraphicsFrameBuilder builderB(GraphicsFrameContext::local());
+        cloudA = RangeFrameGeometryBuilder::buildPointCloud(builderA, sourceA).value();
+        cloudB = RangeFrameGeometryBuilder::buildPointCloud(builderB, sourceB).value();
+    }
     if (directMesh)
-    { meshA = RangeFrameGeometryBuilder::buildSurfaceMesh(sourceA); meshB = RangeFrameGeometryBuilder::buildSurfaceMesh(sourceB); }
+    {
+        GraphicsFrameBuilder builderA(GraphicsFrameContext::local());
+        GraphicsFrameBuilder builderB(GraphicsFrameContext::local());
+        meshA = RangeFrameGeometryBuilder::buildSurfaceMesh(builderA, sourceA).value();
+        meshB = RangeFrameGeometryBuilder::buildSurfaceMesh(builderB, sourceB).value();
+    }
     const auto frameFor = [&](const int revision)
     {
         GraphicsFrame frame;
@@ -246,7 +257,7 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
         else frame.addRange("range", revision % 2 ? sourceB : sourceA);
         return frame;
     };
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setDiagnosticsEnabled(false);
     engine.resize(1280, 800);
     engine.show();

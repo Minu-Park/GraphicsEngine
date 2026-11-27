@@ -830,7 +830,7 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
         {
             return;
         }
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(1280, 800);
         engine.show();
         GraphicsFrameBuilder seedBuilder;
@@ -873,16 +873,23 @@ void runPointCloudWorkload(Runner& runner)
     const RangeFrame frameB = makeRangeFrame(4000, 3000, 11U, 0.7);
     PointCloudData built;
     runner.run({workload, names[0], true, {},
-                [&](const int i) { built = RangeFrameGeometryBuilder::buildPointCloud(i % 2 == 0 ? frameA : frameB); },
+                [&](const int i) {
+                    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+                    built = RangeFrameGeometryBuilder::buildPointCloud(
+                        builder, i % 2 == 0 ? frameA : frameB).value();
+                },
                 [&]()
                 {
-                    const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(frameA);
+                    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+                    const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, frameA).value();
                     return fnv1a(cloud.xyz.data(), cloud.xyz.size() * sizeof(float));
                 },
                 QStringLiteral("RangeFrameGeometryBuilder::buildPointCloud")});
     {
-        const PointCloudData cloudA = RangeFrameGeometryBuilder::buildPointCloud(frameA);
-        const PointCloudData cloudB = RangeFrameGeometryBuilder::buildPointCloud(frameB);
+        GraphicsFrameBuilder builderA(GraphicsFrameContext::local());
+        const PointCloudData cloudA = RangeFrameGeometryBuilder::buildPointCloud(builderA, frameA).value();
+        GraphicsFrameBuilder builderB(GraphicsFrameContext::local());
+        const PointCloudData cloudB = RangeFrameGeometryBuilder::buildPointCloud(builderB, frameB).value();
         PointCloudRenderPath path;
         PointCloudData next;
         runner.run({workload, names[1], true,
@@ -893,7 +900,7 @@ void runPointCloudWorkload(Runner& runner)
     }
     if (runner.selected(workload, names[2]))
     {
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(1280, 800);
         engine.show();
         GraphicsFrameBuilder seedBuilder;
@@ -927,7 +934,7 @@ void runPointCloudWorkload(Runner& runner)
     }
     if (runner.selected(workload, names[3]))
     {
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(1280, 800);
         engine.show();
         GraphicsFrameBuilder seedBuilder;
@@ -1411,7 +1418,7 @@ void runSaveWorkload(Runner& runner)
             sourceBytes = source.pixels.size();
         }
         const GraphicsDisplayOptions options = saveDisplayOptions(saveCase.format);
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         {
             GraphicsFrameBuilder frameBuilder;
             if (rangeSource)
@@ -1750,7 +1757,8 @@ void runConcurrentWorkload(Runner& runner)
     {
         while (!stop.load())
         {
-            const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(range);
+            GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+            const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, range).value();
             (void)cloud;
             cloudBuilds.fetch_add(1);
         }
@@ -1791,7 +1799,7 @@ void runSourceCacheWorkload(Runner& runner)
     for (int kind = 0; kind < names.size(); ++kind)
     {
         if (!runner.selected(workload, names[kind])) continue;
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(1280, 800);
         engine.show();
         if (!engine.setSources({{0U, "s0", "S0"}, {1U, "s1", "S1"}, {2U, "s2", "S2"}})) continue;
@@ -1835,7 +1843,7 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
     const std::uint64_t pixels = static_cast<std::uint64_t>(width) * height;
     const std::uint64_t expectedSourceBytes = pixels
         * (3U + sizeof(float) * (pixels <= 4'000'000U ? 3U : 2U) + 1U);
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(1280, 800);
     engine.show();
     engine.setDiagnosticsEnabled(runner.sceneDiagnostics());
@@ -1971,7 +1979,7 @@ void runIngressWorkload(Runner& runner)
     {
         return;
     }
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(1280, 800);
     engine.show();
     if (!engine.setSources({{0U, "s0", "S0"}, {1U, "s1", "S1"}, {2U, "s2", "S2"}}))

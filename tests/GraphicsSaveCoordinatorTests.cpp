@@ -1,4 +1,5 @@
 #include "engine/io/GraphicsSaveCoordinator.h"
+#include "backend/GraphicsEngine.h"
 #include "engine/GraphicsFrameBuilder.h"
 
 #include "engine/io/GraphicsSceneFileIO.h"
@@ -177,6 +178,7 @@ private slots:
     void sceneWriterRunsInWorkerWithoutRenderedConversion();
     void reportsWriterFailureWithoutEmittingSuccess();
     void shutdownDrainsActiveJobAndRejectsNewWork();
+    void managedSnapshotExecutesAndReleasesAfterEngineTeardown();
 };
 
 void GraphicsSaveCoordinatorTests::acceptsOneJobAndRejectsConcurrentSubmission()
@@ -421,6 +423,43 @@ void GraphicsSaveCoordinatorTests::shutdownDrainsActiveJobAndRejectsNewWork()
                  imageRequest(makeImage(QSize(16, 16)),
                               directory.filePath(QStringLiteral("after.png")))).status,
              GraphicsSaveCoordinator::SubmitStatus::ShuttingDown);
+}
+
+void GraphicsSaveCoordinatorTests::managedSnapshotExecutesAndReleasesAfterEngineTeardown()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("managed.gfd"));
+
+    std::optional<GraphicsSaveFormatPlan::Request> request;
+    {
+        GraphicsEngine engine({1024U * 1024U});
+        auto producerRes = engine.registerProducer({"coord-test", 0U, 1024U * 1024U});
+        QVERIFY(producerRes.hasValue());
+        GraphicsProducer producer = std::move(producerRes).value();
+        GraphicsFrameBuilder builder(producer.context());
+        RangeFrame range;
+        range.width = 2;
+        range.height = 2;
+        const std::array<float, 4> zVals{11.0F, 22.0F, 33.0F, 44.0F};
+        range.zValues = builder.copy<float>(zVals.data(), zVals.size()).value();
+        builder.addRange("range", std::move(range), "Range");
+        request = graphicsFrameRequest(std::move(builder).publish().value(), path);
+    }
+
+    GraphicsSaveCoordinator coordinator;
+    QSignalSpy finished(&coordinator, &GraphicsSaveCoordinator::finished);
+    const auto submission = coordinator.submit(std::move(*request));
+    request.reset();
+    QCOMPARE(submission.status, GraphicsSaveCoordinator::SubmitStatus::Accepted);
+    QVERIFY(waitForFinished(finished));
+    QVERIFY(finished.constFirst().at(2).toBool());
+
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const auto& loadedZ = loaded.frame.ranges().front().payload.zValues;
+    QCOMPARE(std::vector<float>(loadedZ.begin(), loadedZ.end()),
+             std::vector<float>({11.0F, 22.0F, 33.0F, 44.0F}));
 }
 
 QTEST_GUILESS_MAIN(GraphicsSaveCoordinatorTests)

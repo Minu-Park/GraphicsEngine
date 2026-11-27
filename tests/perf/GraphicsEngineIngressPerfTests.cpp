@@ -104,7 +104,7 @@ int main(int argc, char** argv)
     QJsonArray errors;
     const auto normal = imageFrame(1920, 1080);
     const auto large = mixed ? imageFrame(65536, 32769) : GraphicsFrame{};
-    GraphicsViewer engine; engine.setWindowFlag(Qt::WindowStaysOnTopHint);
+    GraphicsViewer engine(GraphicsFrameContext::local()); engine.setWindowFlag(Qt::WindowStaysOnTopHint);
     engine.resize(1280, 800); engine.show(); engine.raise(); engine.activateWindow();
     auto options = engine.displayOptions();
     options.presentation.hardFrameCeiling = ceiling;

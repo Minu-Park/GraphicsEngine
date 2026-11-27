@@ -2485,7 +2485,7 @@ private slots:
 
     void graphicsEngineStatusSummaryTracksNativeTilePath()
     {
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(240, 180);
         engine.show();
 

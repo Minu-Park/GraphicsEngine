@@ -98,7 +98,9 @@ void presentWave(VtkViewWidget& widget, const bool pointCloud, const int frameIn
     }
     auto source = std::make_shared<const RangeFrame>(std::move(frame));
     std::vector<std::size_t> rowPointStarts;
-    PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(*source, true, &rowPointStarts);
+    GraphicsFrameBuilder cloudBuilder(GraphicsFrameContext::local());
+    PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(
+        cloudBuilder, *source, true, &rowPointStarts).value();
     widget.setPointCloud(std::move(cloud), std::move(source), std::move(rowPointStarts));
 }
 
@@ -358,7 +360,10 @@ private slots:
         VtkViewWidget widget;
         const auto present = [&](const RangeFrame& frame) {
             if (pointCloud)
-                widget.setPointCloud(RangeFrameGeometryBuilder::buildPointCloud(frame, true));
+            {
+                GraphicsFrameBuilder cloudBuilder(GraphicsFrameContext::local());
+                widget.setPointCloud(RangeFrameGeometryBuilder::buildPointCloud(cloudBuilder, frame, true).value());
+            }
             else
                 widget.setRangeFrame(frame);
         };
@@ -1174,7 +1179,9 @@ private slots:
             auto source = std::make_shared<const RangeFrame>(makeWaveFrame(0));
             std::vector<std::size_t> rowPointStarts;
             // Populate rowPointStarts before moving it: argument evaluation order is unspecified.
-            PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(*source, true, &rowPointStarts);
+            GraphicsFrameBuilder cloudBuilder(GraphicsFrameContext::local());
+            PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(
+                cloudBuilder, *source, true, &rowPointStarts).value();
             widget.setPointCloud(std::move(cloud), source, std::move(rowPointStarts));
             QCOMPARE(widget.screenProjection().reflected, reflected);
             const auto cloudCamera = widget.cameraState();

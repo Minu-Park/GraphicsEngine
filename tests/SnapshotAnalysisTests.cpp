@@ -128,7 +128,7 @@ private slots:
         QFETCH(int, mode);
         const auto kind = range ? AnalysisSourceKind::RangeFrame : AnalysisSourceKind::Image;
         const auto request = fullRequest(static_cast<AnalysisMode>(mode), kind);
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         const auto before = engine.analysisResults();
         const auto direct = GraphicsViewer::calculateSnapshotAnalysis(request, range ? rangeSnapshot() : imageSnapshot());
         QCOMPARE(engine.analysisResults().size(), before.size());

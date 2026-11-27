@@ -774,6 +774,8 @@ private slots:
     void normalImageDecodeAllocatesOnceInDestinationContext();
     void admissionFailuresPropagateTypedErrorsWithoutUnmanagedFallback();
     void optionalChannelsDistinguishAbsenceFromAdmissionFailure();
+    void derivedBuildersReserveDirectlyInManagedContextWithoutCopies();
+    void derivedBuildersRefuseBudgetDisconnectAndAllocationWithoutFallback();
 };
 
 // GE-36: every retained sample must sit on the uniform offset/scale grid.
@@ -995,35 +997,36 @@ void GraphicsSceneFileLoaderTests::projectsUnorganizedGeometryWithExplicitOption
     mesh.xyz = makeSpan<float>({0, 0, 2, 2, 0, 2, 0, 2, 2, 0, 0, 10, 2, 0, 10, 0, 2, 10});
     mesh.triangles = makeSpan<std::uint32_t>({0, 1, 2, 3, 4, 5});
     ProjectionOptions options;
-    const auto top = project(mesh, options);
-    QVERIFY(top.has_value());
-    QCOMPARE(top->lengthUnit, GraphicsLengthUnit::Unspecified);
-    QCOMPARE(top->width, 3);
-    QCOMPARE(top->height, 3);
-    QCOMPARE(top->zValues[0], 10.0F);
-    QCOMPARE(top->validMask[0], std::uint8_t{1});
-    QCOMPARE(top->validMask[8], std::uint8_t{0});
-    QVERIFY(std::isnan(top->zValues[8]));
+    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    const auto top = project(builder, mesh, options);
+    QVERIFY(top.hasValue());
+    QCOMPARE(top.value().lengthUnit, GraphicsLengthUnit::Unspecified);
+    QCOMPARE(top.value().width, 3);
+    QCOMPARE(top.value().height, 3);
+    QCOMPARE(top.value().zValues[0], 10.0F);
+    QCOMPARE(top.value().validMask[0], std::uint8_t{1});
+    QCOMPARE(top.value().validMask[8], std::uint8_t{0});
+    QVERIFY(std::isnan(top.value().zValues[8]));
 
     options.side = Side::Negative;
-    const auto bottom = project(mesh, options);
-    QVERIFY(bottom.has_value());
-    QCOMPARE(bottom->zValues[0], 2.0F);
+    const auto bottom = project(builder, mesh, options);
+    QVERIFY(bottom.hasValue());
+    QCOMPARE(bottom.value().zValues[0], 2.0F);
 
     PointCloudData cloud;
     cloud.coordinateUnit = GraphicsLengthUnit::Micrometer;
     cloud.xyz = makeSpan<float>({2, 0, 0, 10, 0, 0, 14, 2, 2});
     options.plane = Plane::YZ;
     options.side = Side::Positive;
-    const auto pointRange = project(cloud, options);
-    QVERIFY(pointRange.has_value());
-    QCOMPARE(pointRange->lengthUnit, GraphicsLengthUnit::Micrometer);
-    QCOMPARE(pointRange->zValues[0], 10.0F);
-    QCOMPARE(pointRange->validMask[1], std::uint8_t{0});
-    QCOMPARE(pointRange->zValues[8], 14.0F);
+    const auto pointRange = project(builder, cloud, options);
+    QVERIFY(pointRange.hasValue());
+    QCOMPARE(pointRange.value().lengthUnit, GraphicsLengthUnit::Micrometer);
+    QCOMPARE(pointRange.value().zValues[0], 10.0F);
+    QCOMPARE(pointRange.value().validMask[1], std::uint8_t{0});
+    QCOMPARE(pointRange.value().zValues[8], 14.0F);
 
     const std::atomic_bool cancelled{true};
-    QVERIFY(!project(cloud, options, &cancelled));
+    QVERIFY(!project(builder, cloud, options, &cancelled).hasValue());
     options.spacing = 0;
     QVERIFY(!projectionGrid(cloud.xyz, options));
     options.spacing = 0.0001;
@@ -1738,9 +1741,10 @@ void GraphicsSceneFileLoaderTests::plyRangeExportRetainsPointFallback()
     QFETCH(bool, sparse);
     RangeFrame range = makeRange();
     if (sparse) range.validMask = makeSpan<std::uint8_t>({1U, 0U, 0U, 0U});
-    const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(range);
-    QCOMPARE(mesh.has_value(), !sparse);
-    const PointCloudData points = RangeFrameGeometryBuilder::buildPointCloud(range);
+    GraphicsFrameBuilder rangeGeomBuilder(GraphicsFrameContext::local());
+    const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(rangeGeomBuilder, range);
+    QCOMPARE(mesh.hasValue(), !sparse);
+    const PointCloudData points = RangeFrameGeometryBuilder::buildPointCloud(rangeGeomBuilder, range).value();
     QVERIFY(points.isValid());
     GraphicsFrameBuilder frameBuilder;
     frameBuilder.addRange("range", range, "Range");
@@ -1757,8 +1761,8 @@ void GraphicsSceneFileLoaderTests::plyRangeExportRetainsPointFallback()
     if (!sparse && displayMode == GraphicsDisplayMode::Surface3D)
     {
         QCOMPARE(loaded.kind, GraphicsSceneFileKind::SurfaceMesh);
-        QVERIFY(sameSpan(loaded.frame.surfaces().front().payload.xyz, mesh->xyz));
-        QVERIFY(sameSpan(loaded.frame.surfaces().front().payload.triangles, mesh->triangles));
+        QVERIFY(sameSpan(loaded.frame.surfaces().front().payload.xyz, mesh.value().xyz));
+        QVERIFY(sameSpan(loaded.frame.surfaces().front().payload.triangles, mesh.value().triangles));
     }
     else
     {
@@ -1782,9 +1786,10 @@ void GraphicsSceneFileLoaderTests::vtpRangeExportFallsBackToPoints()
     range.confidence = makeSpan<float>({0.1F, 0.2F, 0.3F, 0.4F});
     range.intensityValidMask = makeSpan<std::uint8_t>({1U, 1U, 1U, 0U});
     if (sparse) range.validMask = makeSpan<std::uint8_t>({1U, 0U, 0U, 1U});
-    const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(range);
-    QCOMPARE(mesh.has_value(), !sparse);
-    const PointCloudData points = RangeFrameGeometryBuilder::buildPointCloud(range);
+    GraphicsFrameBuilder rangeGeomBuilder(GraphicsFrameContext::local());
+    const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(rangeGeomBuilder, range);
+    QCOMPARE(mesh.hasValue(), !sparse);
+    const PointCloudData points = RangeFrameGeometryBuilder::buildPointCloud(rangeGeomBuilder, range).value();
     QVERIFY(points.isValid());
     GraphicsFrameBuilder frameBuilder;
     frameBuilder.addRange("range", range, "Range");
@@ -1802,9 +1807,9 @@ void GraphicsSceneFileLoaderTests::vtpRangeExportFallsBackToPoints()
     {
         QCOMPARE(loaded.kind, GraphicsSceneFileKind::SurfaceMesh);
         const auto& actual = loaded.frame.surfaces().front().payload;
-        QVERIFY(sameSpan(actual.xyz, mesh->xyz));
-        QVERIFY(sameSpan(actual.triangles, mesh->triangles));
-        QVERIFY(sameSpan(actual.rgb, mesh->rgb));
+        QVERIFY(sameSpan(actual.xyz, mesh.value().xyz));
+        QVERIFY(sameSpan(actual.triangles, mesh.value().triangles));
+        QVERIFY(sameSpan(actual.rgb, mesh.value().rgb));
     }
     else
     {
@@ -2192,6 +2197,7 @@ public:
         const GraphicsAllocationOrigin origin, const std::size_t bytes,
         const ExternalAllocationFactory factory, void* const state) noexcept override
     {
+        ++admitExternalCalls;
         if (failWith.has_value()) return *failWith;
         return GraphicsFrameAllocator::admitExternal(origin, bytes, factory, state);
     }
@@ -2199,11 +2205,13 @@ public:
     GraphicsResult<GraphicsAllocationRef> admitExternal(
         const GraphicsAllocationRef& allocation) noexcept override
     {
+        ++admitExternalCalls;
         if (failWith.has_value()) return *failWith;
         return GraphicsFrameAllocator::admitExternal(allocation);
     }
 
     std::size_t allocateCalls = 0;
+    std::size_t admitExternalCalls = 0;
     std::size_t totalRequestedBytes = 0;
     std::optional<GraphicsFrameError> failWith;
 };
@@ -2803,6 +2811,246 @@ void GraphicsSceneFileLoaderTests::optionalChannelsDistinguishAbsenceFromAdmissi
         QVERIFY(!refused.succeeded());
         QCOMPARE(refused.error, GraphicsSceneFileError::Capacity);
         QCOMPARE(refused.frameError, GraphicsFrameError::Capacity);
+    }
+}
+
+void GraphicsSceneFileLoaderTests::derivedBuildersReserveDirectlyInManagedContextWithoutCopies()
+{
+    auto allocator = std::make_shared<ManagedTestAllocator>(1024U * 1024U);
+    GraphicsFrameContext managed(allocator);
+    const std::uint64_t domainId = managed.domainId();
+
+    auto counting = std::make_shared<CountingAllocator>();
+    GraphicsFrameContext countingCtx(counting);
+
+    // 1. RangeFrameGeometryBuilder::buildPointCloud & buildSurfaceMesh
+    {
+        GraphicsFrameBuilder rangeBuilder(managed);
+        const std::array<float, 4> zData{1.0F, 2.0F, 3.0F, 4.0F};
+        auto zRes = rangeBuilder.copy<float>(zData.data(), zData.size());
+        QVERIFY(zRes.hasValue());
+        const std::array<std::uint8_t, 12> rgbData{
+            10U, 20U, 30U, 40U, 50U, 60U, 70U, 80U, 90U, 100U, 110U, 120U};
+        auto rgbRes = rangeBuilder.copy<std::uint8_t>(rgbData.data(), rgbData.size());
+        QVERIFY(rgbRes.hasValue());
+        const std::array<float, 4> intData{5.0F, 6.0F, 7.0F, 8.0F};
+        auto intRes = rangeBuilder.copy<float>(intData.data(), intData.size());
+        QVERIFY(intRes.hasValue());
+        RangeFrame range;
+        range.width = 2;
+        range.height = 2;
+        range.zValues = std::move(zRes).value();
+        range.rgb = std::move(rgbRes).value();
+        range.intensity = std::move(intRes).value();
+        rangeBuilder.addRange("range", range, "Range");
+        const GraphicsFrame sourceFrame = std::move(rangeBuilder).publish().value();
+        const RangeFrame& srcRange = sourceFrame.ranges().front().payload;
+
+        {
+            GraphicsFrameBuilder outBuilder(managed);
+            auto cloud = RangeFrameGeometryBuilder::buildPointCloud(outBuilder, srcRange);
+            QVERIFY(cloud.hasValue());
+            auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(outBuilder, srcRange);
+            QVERIFY(mesh.hasValue());
+            outBuilder.addPointCloud("cloud", std::move(cloud).value(), "Cloud")
+                .addSurface("surface", std::move(mesh).value(), "Surface");
+            const GraphicsFrame derivedFrame = std::move(outBuilder).publish().value();
+            QVERIFY(frameSpansBelongToDomain(derivedFrame, domainId));
+            QCOMPARE(allocator->adoptedBytes(), std::size_t(0));
+            QVERIFY(allocator->publishedBytes() > 0U);
+        }
+
+        // Verify direct reservation count (zero admitExternal) with CountingAllocator.
+        counting->allocateCalls = 0;
+        counting->admitExternalCalls = 0;
+        {
+            GraphicsFrameBuilder countBuilder(countingCtx);
+            QVERIFY(RangeFrameGeometryBuilder::buildPointCloud(countBuilder, srcRange).hasValue());
+            QVERIFY(RangeFrameGeometryBuilder::buildSurfaceMesh(countBuilder, srcRange).hasValue());
+            QCOMPARE(counting->admitExternalCalls, std::size_t(0));
+            QCOMPARE(counting->allocateCalls, std::size_t(7)); // cloud: xyz, rgb, intensity; mesh: xyz, tri, scalars, rgb
+        }
+    }
+    QCOMPARE(allocator->managedBytes(), std::size_t(0));
+
+    // 2. GeometryRangeBuilder::restoreGrid writes directly into builder (0 admitExternal)
+    {
+        GraphicsFrameBuilder geomBuilder(managed);
+        const std::array<float, 12> gridXyz{0.0F, 0.0F, 1.0F,
+                                            1.0F, 0.0F, 2.0F,
+                                            0.0F, 1.0F, 3.0F,
+                                            1.0F, 1.0F, 4.0F};
+        PointCloudData cloud;
+        cloud.xyz = geomBuilder.copy<float>(gridXyz.data(), gridXyz.size()).value();
+        SurfaceMeshData mesh;
+        mesh.xyz = cloud.xyz;
+        const std::array<std::uint32_t, 6> gridTris{0U, 1U, 3U, 0U, 3U, 2U};
+        mesh.triangles = geomBuilder.copy<std::uint32_t>(gridTris.data(), gridTris.size()).value();
+        geomBuilder.addPointCloud("cloud", cloud, "Cloud")
+            .addSurface("surface", mesh, "Surface");
+        const GraphicsFrame geomFrame = std::move(geomBuilder).publish().value();
+
+        {
+            GraphicsFrameBuilder outBuilder(managed);
+            auto rCloud = GeometryRangeBuilder::restoreGrid(outBuilder, geomFrame.pointClouds().front().payload);
+            QVERIFY(rCloud.hasValue());
+            auto rMesh = GeometryRangeBuilder::restoreGrid(outBuilder, geomFrame.surfaces().front().payload);
+            QVERIFY(rMesh.hasValue());
+            outBuilder.addRange("r-cloud", std::move(rCloud).value(), "RC")
+                .addRange("r-mesh", std::move(rMesh).value(), "RM");
+            const GraphicsFrame restoredFrame = std::move(outBuilder).publish().value();
+            QVERIFY(frameSpansBelongToDomain(restoredFrame, domainId));
+            QCOMPARE(allocator->adoptedBytes(), std::size_t(0));
+        }
+
+        counting->allocateCalls = 0;
+        counting->admitExternalCalls = 0;
+        {
+            GraphicsFrameBuilder countBuilder(countingCtx);
+            QVERIFY(GeometryRangeBuilder::restoreGrid(countBuilder, geomFrame.pointClouds().front().payload).hasValue());
+            QCOMPARE(counting->admitExternalCalls, std::size_t(0));
+            QCOMPARE(counting->allocateCalls, std::size_t(1));
+        }
+
+        // 3. GeometryRangeBuilder::projectIntoFrame on Managed context
+        GraphicsFrame projected = geomFrame;
+        GeometryRangeBuilder::ProjectionOptions opts;
+        opts.plane = GeometryRangeBuilder::Plane::XY;
+        opts.spacing = 1.0;
+        const auto id = GeometryRangeBuilder::projectIntoFrame(managed, projected, "surface", opts);
+        QVERIFY(id.hasValue());
+        QVERIFY(frameSpansBelongToDomain(projected, domainId));
+        QCOMPARE(allocator->adoptedBytes(), std::size_t(0));
+        QCOMPARE(projected.ranges().size(), std::size_t(1));
+    }
+    QCOMPARE(allocator->managedBytes(), std::size_t(0));
+}
+
+void GraphicsSceneFileLoaderTests::derivedBuildersRefuseBudgetDisconnectAndAllocationWithoutFallback()
+{
+    GraphicsFrameBuilder localBuilder(GraphicsFrameContext::local());
+    const std::array<float, 4> zData{1.0F, 2.0F, 3.0F, 4.0F};
+    RangeFrame range;
+    range.width = 2;
+    range.height = 2;
+    range.zValues = localBuilder.copy<float>(zData.data(), zData.size()).value();
+
+    const std::array<float, 12> gridXyz{0.0F, 0.0F, 1.0F,
+                                        1.0F, 0.0F, 2.0F,
+                                        0.0F, 1.0F, 3.0F,
+                                        1.0F, 1.0F, 4.0F};
+    PointCloudData cloud;
+    cloud.xyz = localBuilder.copy<float>(gridXyz.data(), gridXyz.size()).value();
+    SurfaceMeshData mesh;
+    mesh.xyz = cloud.xyz;
+    const std::array<std::uint32_t, 6> gridTris{0U, 1U, 3U, 0U, 3U, 2U};
+    mesh.triangles = localBuilder.copy<std::uint32_t>(gridTris.data(), gridTris.size()).value();
+    localBuilder.addSurface("surface", mesh, "Surface");
+    const GraphicsFrame localMeshFrame = std::move(localBuilder).publish().value();
+
+    // 1. Capacity refusal on tight Managed budget
+    {
+        auto tight = std::make_shared<ManagedTestAllocator>(8U);
+        GraphicsFrameContext tightCtx(tight);
+        GraphicsFrameBuilder builder(tightCtx);
+
+        std::vector<std::size_t> starts{99U};
+        const auto pcRes = RangeFrameGeometryBuilder::buildPointCloud(builder, range, true, &starts);
+        QVERIFY(!pcRes.hasValue());
+        QCOMPARE(pcRes.error(), GraphicsFrameError::Capacity);
+        QVERIFY(starts.empty());
+
+        const auto smRes = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, range);
+        QVERIFY(!smRes.hasValue());
+        QCOMPARE(smRes.error(), GraphicsFrameError::Capacity);
+
+        const auto rgCloud = GeometryRangeBuilder::restoreGrid(builder, cloud);
+        QVERIFY(!rgCloud.hasValue());
+        QCOMPARE(rgCloud.error(), GraphicsFrameError::Capacity);
+
+        const auto rgMesh = GeometryRangeBuilder::restoreGrid(builder, mesh);
+        QVERIFY(!rgMesh.hasValue());
+        QCOMPARE(rgMesh.error(), GraphicsFrameError::Capacity);
+
+        GeometryRangeBuilder::ProjectionOptions opts;
+        const auto projRes = GeometryRangeBuilder::project(builder, cloud, opts);
+        QVERIFY(!projRes.hasValue());
+        QCOMPARE(projRes.error(), GraphicsFrameError::Capacity);
+
+        QCOMPARE(builder.openWriteRegions(), std::size_t(0));
+        QCOMPARE(tight->managedBytes(), std::size_t(0));
+    }
+
+    // 2. Disconnected context refusal
+    {
+        GraphicsFrameContext disconnected(nullptr);
+        GraphicsFrameBuilder builder(disconnected);
+        QCOMPARE(RangeFrameGeometryBuilder::buildPointCloud(builder, range).error(), GraphicsFrameError::Disconnected);
+        QCOMPARE(RangeFrameGeometryBuilder::buildSurfaceMesh(builder, range).error(), GraphicsFrameError::Disconnected);
+        QCOMPARE(GeometryRangeBuilder::restoreGrid(builder, cloud).error(), GraphicsFrameError::Disconnected);
+        QCOMPARE(GeometryRangeBuilder::restoreGrid(builder, mesh).error(), GraphicsFrameError::Disconnected);
+        GeometryRangeBuilder::ProjectionOptions opts;
+        QCOMPARE(GeometryRangeBuilder::project(builder, cloud, opts).error(), GraphicsFrameError::Disconnected);
+
+        GraphicsFrame copy = localMeshFrame;
+        const auto intoRes = GeometryRangeBuilder::projectIntoFrame(disconnected, copy, "surface", opts);
+        QVERIFY(!intoRes.hasValue());
+        QCOMPARE(intoRes.error(), GraphicsFrameError::Disconnected);
+        QVERIFY(!copy.hasRangeFrame());
+    }
+
+    // 3. Allocation failure refusal
+    {
+        auto failing = std::make_shared<CountingAllocator>();
+        failing->failWith = GraphicsFrameError::Allocation;
+        GraphicsFrameContext failingCtx(failing);
+        GraphicsFrameBuilder builder(failingCtx);
+        QCOMPARE(RangeFrameGeometryBuilder::buildPointCloud(builder, range).error(), GraphicsFrameError::Allocation);
+        QCOMPARE(RangeFrameGeometryBuilder::buildSurfaceMesh(builder, range).error(), GraphicsFrameError::Allocation);
+        QCOMPARE(GeometryRangeBuilder::restoreGrid(builder, cloud).error(), GraphicsFrameError::Allocation);
+        QCOMPARE(GeometryRangeBuilder::restoreGrid(builder, mesh).error(), GraphicsFrameError::Allocation);
+        GeometryRangeBuilder::ProjectionOptions opts;
+        QCOMPARE(GeometryRangeBuilder::project(builder, cloud, opts).error(), GraphicsFrameError::Allocation);
+    }
+
+    // 4. File loader: organized grid refuses tight budget for restored RangeFrame without partial frame,
+    //    whereas unorganized STL fits in geometry-only budget.
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString xyzPath = directory.filePath(QStringLiteral("grid.xyz"));
+    {
+        QFile f(xyzPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("0 0 1\n1 0 2\n0 1 3\n1 1 4\n");
+    }
+    const QString stlPath = directory.filePath(QStringLiteral("tri.stl"));
+    {
+        QFile f(stlPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("solid tri\nfacet normal 0 0 1\nouter loop\n"
+                "vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n"
+                "endloop\nendfacet\nendsolid tri\n");
+    }
+
+    // XYZ 4 points = 48 B adopted; restored RangeFrame = 16 B. Budget 48 B allows cloud, refuses range.
+    {
+        auto tightForRange = std::make_shared<ManagedTestAllocator>(48U);
+        GraphicsFrameContext tightCtx(tightForRange);
+        const auto xyzRes = GraphicsSceneFileLoader::load(xyzPath, tightCtx);
+        QVERIFY(!xyzRes.succeeded());
+        QCOMPARE(xyzRes.error, GraphicsSceneFileError::Capacity);
+        QCOMPARE(xyzRes.frameError, GraphicsFrameError::Capacity);
+        QCOMPARE(tightForRange->managedBytes(), std::size_t(0));
+    }
+
+    // Unorganized STL: 3 points (36 B) + 1 triangle (12 B) = 48 B. Must succeed without attempting RangeFrame.
+    {
+        auto exactForStl = std::make_shared<ManagedTestAllocator>(48U);
+        GraphicsFrameContext exactCtx(exactForStl);
+        const auto stlRes = GraphicsSceneFileLoader::load(stlPath, exactCtx);
+        QVERIFY2(stlRes.succeeded(), qPrintable(stlRes.diagnostic));
+        QVERIFY(stlRes.frame.hasSurfaceMesh());
+        QVERIFY(!stlRes.frame.hasRangeFrame());
     }
 }
 

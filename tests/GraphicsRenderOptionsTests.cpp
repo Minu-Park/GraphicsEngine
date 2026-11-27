@@ -757,22 +757,29 @@ private slots:
         frame.zValues = makeSpan<float>({1, 2, 3, 4});
         std::vector<std::size_t> starts{99, 99};
         std::atomic<bool> cancelled{true};
-        QVERIFY(!RangeFrameGeometryBuilder::buildPointCloud(frame, true, &starts, &cancelled).isValid());
+        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        const auto cancelledRes = RangeFrameGeometryBuilder::buildPointCloud(
+            builder, frame, true, &starts, &cancelled);
+        QVERIFY(!cancelledRes.hasValue());
+        QCOMPARE(cancelledRes.error(), GraphicsFrameError::InvalidInput);
         QVERIFY(starts.empty());
         QCOMPARE(toVector(frame.zValues), std::vector<float>({1,2,3,4}));
         cancelled.store(false);
-        auto cloud = RangeFrameGeometryBuilder::buildPointCloud(frame, true, &starts, &cancelled);
+        auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
+            builder, frame, true, &starts, &cancelled).value();
         QCOMPARE(cloud.xyz.size(), std::size_t(12));
         QCOMPARE(starts, std::vector<std::size_t>({0,2,4}));
         frame.validMask = makeSpan<std::uint8_t>({1,0,1,1});
-        cloud = RangeFrameGeometryBuilder::buildPointCloud(frame, true, &starts, &cancelled);
+        cloud = RangeFrameGeometryBuilder::buildPointCloud(
+            builder, frame, true, &starts, &cancelled).value();
         QCOMPARE(cloud.xyz.size(), std::size_t(9));
         QCOMPARE(starts, std::vector<std::size_t>({0,1,3}));
     }
 
     void rangePointCloudPreservesScalarFields()
     {
-        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(makeRangeFrame());
+        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, makeRangeFrame()).value();
         QVERIFY(cloud.isValid());
         QVERIFY(cloud.rgb.empty());
         QCOMPARE(cloud.scalarFields.size(), std::size_t(1));
@@ -785,8 +792,9 @@ private slots:
     {
         RangeFrame frame = makeRangeFrame();
         frame.rgb = makeSpan<std::uint8_t>({1U, 2U, 3U, 4U, 5U, 6U});
+        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
         const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(
-            frame, true, nullptr, nullptr, false);
+            builder, frame, true, nullptr, nullptr, false).value();
         QVERIFY(cloud.isValid());
         QCOMPARE(cloud.xyz.size(), std::size_t(6));
         QCOMPARE(toVector(cloud.rgb), std::vector<std::uint8_t>({1U, 2U, 3U, 4U, 5U, 6U}));
@@ -809,7 +817,8 @@ private slots:
         const QImage image = converter.convert(frame, RangeFrameChannel::Range, options);
         QVERIFY(matchesRainbow(image.pixelColor(0, 0), 0.2));
 
-        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(frame);
+        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, frame).value();
         QVERIFY(cloud.isValid());
         QCOMPARE(frame.physicalZAt(0, 0), 12.0F);
         QCOMPARE(cloud.xyz.at(2), 12.0F);

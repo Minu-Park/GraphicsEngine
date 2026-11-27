@@ -366,7 +366,7 @@ class GraphicsEngineLiveHarness final : public QMainWindow
 public:
     explicit GraphicsEngineLiveHarness(QWidget* parent = nullptr)
         : QMainWindow(parent)
-        , m_engine(new GraphicsViewer(this))
+        , m_engine(new GraphicsViewer(GraphicsFrameContext::local(), this))
     {
         setWindowTitle(QStringLiteral("GraphicsEngine live harness"));
         auto* content = new QWidget(this);

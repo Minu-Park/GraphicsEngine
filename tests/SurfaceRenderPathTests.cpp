@@ -678,7 +678,8 @@ private slots:
         options.scalarSource = confidence ? ScalarFieldSource::Confidence : ScalarFieldSource::Intensity;
         options.scalarRangeMode = ScalarRangeMode::FrameAuto;
         path.setRenderOptions(options);
-        path.setPointCloud(RangeFrameGeometryBuilder::buildPointCloud(frame));
+        GraphicsFrameBuilder cloudBuilder(GraphicsFrameContext::local());
+        path.setPointCloud(RangeFrameGeometryBuilder::buildPointCloud(cloudBuilder, frame).value());
 
         QCOMPARE(path.polyData()->GetNumberOfPoints(), pointCount);
         auto* scalars = path.polyData()->GetPointData()->GetScalars();

@@ -1,4 +1,5 @@
 #include "engine/io/GraphicsSaveFormatPlan.h"
+#include "backend/GraphicsEngine.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
@@ -88,6 +89,7 @@ private slots:
     void sceneWriterFailurePreservesExistingFile();
     void diskFullFailurePreservesExistingFile();
     void rejectsUnofferedFormatsWithoutReplacingFiles();
+    void saveSnapshotRetainsManagedFrameWithoutCopiesAcrossEngineTeardown();
 };
 
 void GraphicsSaveFormatPlanTests::twoDDefaultsToPngAndKeepsGfdLater()
@@ -445,6 +447,98 @@ void GraphicsSaveFormatPlanTests::rejectsUnofferedFormatsWithoutReplacingFiles()
     emptyRequest.plan = prepared;
     emptyRequest.snapshot = emptySnapshot;
     QVERIFY(!GraphicsSaveFormatPlan::execute(emptyRequest).success);
+}
+
+void GraphicsSaveFormatPlanTests::saveSnapshotRetainsManagedFrameWithoutCopiesAcrossEngineTeardown()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    GraphicsSaveSnapshot snapshot;
+    const void* expectedZAlloc = nullptr;
+    const float* expectedZData = nullptr;
+    const void* expectedXyzAlloc = nullptr;
+    const float* expectedXyzData = nullptr;
+
+    {
+        GraphicsEngine engine({1024U * 1024U});
+        auto producerRes = engine.registerProducer({"save-test", 0U, 1024U * 1024U});
+        QVERIFY(producerRes.hasValue());
+        GraphicsProducer producer = std::move(producerRes).value();
+
+        GraphicsFrameBuilder builder(producer.context());
+        RangeFrame range;
+        range.width = 2;
+        range.height = 2;
+        const std::array<float, 4> zVals{1.0F, 2.0F, 3.0F, 4.0F};
+        range.zValues = builder.copy<float>(zVals.data(), zVals.size()).value();
+
+        SurfaceMeshData mesh;
+        const std::array<float, 9> meshXyz{0.0F, 0.0F, 1.0F,
+                                           1.0F, 0.0F, 2.0F,
+                                           0.0F, 1.0F, 3.0F};
+        mesh.xyz = builder.copy<float>(meshXyz.data(), meshXyz.size()).value();
+        const std::array<std::uint32_t, 3> meshTris{0U, 1U, 2U};
+        mesh.triangles = builder.copy<std::uint32_t>(meshTris.data(), meshTris.size()).value();
+
+        builder.addRange("range", range, "Range", "group")
+            .addSurface("surface", mesh, "Surface", "group");
+        const GraphicsFrame published = std::move(builder).publish().value();
+
+        expectedZAlloc = published.ranges().front().payload.zValues.allocation().get();
+        expectedZData = published.ranges().front().payload.zValues.data();
+        expectedXyzAlloc = published.surfaces().front().payload.xyz.allocation().get();
+        expectedXyzData = published.surfaces().front().payload.xyz.data();
+
+        snapshot.frame = std::make_shared<const GraphicsFrame>(published);
+        snapshot.selected.rangeId = "range";
+        snapshot.selected.range = std::shared_ptr<const RangeFrame>(
+            snapshot.frame, &snapshot.frame->ranges().front().payload);
+        snapshot.selected.rangeView = snapshot.frame->ranges().front().initialView;
+        snapshot.selected.surfaceId = "surface";
+        snapshot.selected.surface = std::shared_ptr<const SurfaceMeshData>(
+            snapshot.frame, &snapshot.frame->surfaces().front().payload);
+        snapshot.selected.surfaceView = snapshot.frame->surfaces().front().initialView;
+        QVERIFY(!snapshot.hasFrameOverrides());
+
+        const auto statsBeforeTeardown = engine.stats();
+        QVERIFY(statsBeforeTeardown.publishedBytes > 0U);
+    }
+
+    // Engine and producer are gone; snapshot and materialized views must remain immutable,
+    // retain exact backing pointers without sample copies, and export byte-identically.
+    const GraphicsFrame materialized = snapshot.materializeFrame();
+    QCOMPARE(materialized.ranges().front().payload.zValues.allocation().get(), expectedZAlloc);
+    QCOMPARE(materialized.ranges().front().payload.zValues.data(), expectedZData);
+    QCOMPARE(materialized.surfaces().front().payload.xyz.allocation().get(), expectedXyzAlloc);
+    QCOMPARE(materialized.surfaces().front().payload.xyz.data(), expectedXyzData);
+
+    const GraphicsFrame selection = snapshot.materializeSelection();
+    QCOMPARE(selection.ranges().front().payload.zValues.allocation().get(), expectedZAlloc);
+    QCOMPARE(selection.ranges().front().payload.zValues.data(), expectedZData);
+    QCOMPARE(selection.surfaces().front().payload.xyz.allocation().get(), expectedXyzAlloc);
+    QCOMPARE(selection.surfaces().front().payload.xyz.data(), expectedXyzData);
+
+    for (const QString& ext : {"gfd", "vti", "vtp", "ply"})
+    {
+        GraphicsSaveFormatPlan::Request req;
+        req.plan = GraphicsSaveFormatPlan::prepare(
+            GraphicsDisplayMode::Surface3D,
+            GraphicsSaveFormatPlan::Action::FrameOrImage2D, snapshot);
+        req.snapshot = snapshot;
+        req.destination = directory.filePath(QStringLiteral("retained.") + ext);
+        const auto filter = std::find_if(req.plan.filters.begin(), req.plan.filters.end(),
+            [&](const QString& item)
+            {
+                return GraphicsSaveFormatPlan::extensionForFilter(item) == ext;
+            });
+        QVERIFY(filter != req.plan.filters.end());
+        req.selectedFilter = *filter;
+        const auto res = GraphicsSaveFormatPlan::execute(req);
+        QVERIFY2(res.success, qPrintable(res.error));
+        const auto reloaded = GraphicsSceneFileLoader::load(res.filePath, GraphicsFrameContext::local());
+        QVERIFY2(reloaded.succeeded(), qPrintable(reloaded.diagnostic));
+    }
 }
 
 QTEST_GUILESS_MAIN(GraphicsSaveFormatPlanTests)

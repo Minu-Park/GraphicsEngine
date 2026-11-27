@@ -1,4 +1,5 @@
 #include "engine/backends/VtkViewBackend.h"
+#include "backend/GraphicsEngine.h"
 #include "graphics/PresentationCompletion.h"
 #include "engine/GraphicsViewer.h"
 #include "engine/io/GraphicsImageFileWriter.h"
@@ -303,7 +304,7 @@ class GraphicsEngineFrameRoutingTests final : public QObject
 private slots:
     void invalidScalarDraftAppliesThroughEngineBoundary()
     {
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         auto initial = engine.displayOptions();
         initial.imageScalarAutoRange = false;
         initial.imageScalarMinimum = 0; initial.imageScalarMaximum = 100;
@@ -339,7 +340,7 @@ private slots:
         QFETCH(int, format);
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         GraphicsFrameBuilder builder;
         auto region = builder.reserve<std::uint8_t>(16, alignof(std::uint32_t)).value();
         auto* words = reinterpret_cast<std::uint32_t*>(region.data());
@@ -415,7 +416,7 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const GraphicsImage image = makeBayerRg8(128, 96);
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(singleImageFrame("bayer", image));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
         GraphicsDisplayOptions options;
@@ -480,7 +481,7 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const GraphicsImage image = makeBayerRg8(37, 23);
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(singleImageFrame("bayer", image));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
         const QString path = directory.filePath(QStringLiteral("native.gfd"));
@@ -516,7 +517,7 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(singleImageFrame("bayer", makeBayerRg8(64, 48)));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
 
@@ -647,7 +648,7 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(singleImageFrame("bayer", makeBayerRg8(640, 480)));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
 
@@ -700,7 +701,7 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(singleImageFrame("bayer", makeBayerRg8(320, 240)));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
 
@@ -756,7 +757,7 @@ private slots:
         QCOMPARE(blockerFile.write("not a directory"), qint64(15));
         blockerFile.close();
 
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(singleImageFrame("bayer", makeBayerRg8(64, 48)));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
 
@@ -801,7 +802,7 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(singleImageFrame("bayer", makeBayerRg8(64, 48)));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
 
@@ -846,7 +847,7 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(singleImageFrame("bayer", makeBayerRg8(1024, 1024)));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
 
@@ -880,7 +881,7 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(singleImageFrame("bayer", makeBayerRg8(1024, 1024)));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
 
@@ -924,7 +925,7 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         const GraphicsImage image = makeBayerRg8(640, 480);
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(singleImageFrame("bayer", image));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
         const QImage expected = engine.m_imageBackend->renderedSourceImage().copy();
@@ -1005,7 +1006,7 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        auto engine = std::make_unique<GraphicsViewer>();
+        auto engine = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
         engine->setFrame(singleImageFrame("bayer", makeBayerRg8(1280, 960)));
         engine->setDisplayMode(GraphicsDisplayMode::Image2D);
         const QImage expected = engine->m_imageBackend->renderedSourceImage().copy();
@@ -1048,7 +1049,7 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(singleImageFrame("bayer", makeBayerRg8(64, 48)));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
 
@@ -1139,7 +1140,7 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        auto engine = std::make_unique<GraphicsViewer>();
+        auto engine = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
         engine->setFrame(singleImageFrame("bayer", makeBayerRg8(64, 48)));
         engine->setDisplayMode(GraphicsDisplayMode::Image2D);
 
@@ -1184,7 +1185,7 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        auto engine = std::make_unique<GraphicsViewer>();
+        auto engine = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
         engine->setFrame(singleImageFrame("bayer", makeBayerRg8(64, 48)));
         engine->setDisplayMode(GraphicsDisplayMode::Image2D);
 
@@ -1234,7 +1235,7 @@ private slots:
         source.fill(Qt::green);
         QVERIFY(source.save(path));
 
-        auto engine = std::make_unique<GraphicsViewer>();
+        auto engine = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
         GraphicsEngineFileDialog::setPresenter({[&](QWidget*, const QString&, const QString&,
                                                     const QString&) {
             engine.reset();
@@ -1258,7 +1259,7 @@ private slots:
     void manualRendererOptionsPreserveFirstFramePreference()
     {
         QFETCH(bool, firstFrame);
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         auto display = engine.displayOptions();
         display.colorOptions.colorMode = ColorMode::Rainbow;
         display.colorOptions.scalarSource = ScalarFieldSource::Intensity;
@@ -1291,7 +1292,7 @@ private slots:
 
     void rendererColorEditsUpdateTheSingleDisplayAuthority()
     {
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         auto surface = engine.surfaceRenderOptions();
         surface.colorMode = ColorMode::Rainbow;
         surface.scalarSource = ScalarFieldSource::Height;
@@ -1318,7 +1319,7 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         std::shared_ptr<const GraphicsFrame> imported;
         connect(&engine, &GraphicsViewer::fileFrameDisplayed, &engine,
                 [&imported](std::shared_ptr<const GraphicsFrame> frame) { imported = std::move(frame); });
@@ -1497,7 +1498,7 @@ private slots:
 
         for (const QString& path : {vti, vts, gfd, png, obj})
         {
-            GraphicsViewer engine;
+            GraphicsViewer engine(GraphicsFrameContext::local());
             engine.loadFile(path);
             QTRY_VERIFY(engine.currentFrame().isValid());
             QVERIFY(engine.currentFrame().metadata().loadedFromFile);
@@ -1647,7 +1648,7 @@ private slots:
 
         for (const QString& path : {vti, vts})
         {
-            GraphicsViewer engine;
+            GraphicsViewer engine(GraphicsFrameContext::local());
             engine.loadFile(path);
             QTRY_VERIFY(engine.currentFrame().isValid());
             // No 2D mode and no Surface3D pass: point cloud is the first 3D view.
@@ -1688,7 +1689,7 @@ private slots:
         const GraphicsFrame frame = std::move(builder).publish().value();
         QVERIFY(GraphicsSceneFileIO::saveVti(frame, vti).success);
 
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.loadFile(vti);
         QTRY_VERIFY(engine.currentFrame().isValid());
         QVERIFY(engine.currentFrame().metadata().loadedFromFile);
@@ -1764,7 +1765,7 @@ private slots:
         builder.content().metadata.loadedFromFile = true;
         GraphicsFrame frame = std::move(builder).publish().value();
 
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(std::move(frame));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         auto* view = engine.findChild<VtkViewWidget*>();
@@ -1878,7 +1879,7 @@ private slots:
         builder.content().pointClouds.front().descriptor.sourceGridResourceId = "first";
         builder.content().metadata.loadedFromFile = true;
         GraphicsFrame frame = std::move(builder).publish().value();
-        GraphicsViewer engine; engine.setFrame(std::move(frame));
+        GraphicsViewer engine(GraphicsFrameContext::local()); engine.setFrame(std::move(frame));
         QVERIFY(engine.setActiveFrameResource("mesh"));
         auto* view = engine.findChild<VtkViewWidget*>(); QVERIFY(view);
         QTRY_VERIFY(view->currentPolyData());
@@ -1912,7 +1913,7 @@ private slots:
             }
             builder.content().metadata.loadedFromFile = true;
         });
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(std::move(frame));
         const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
         engine.setDisplayMode(mode);
@@ -1985,7 +1986,7 @@ private slots:
         });
         QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, gfd).success);
 
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.loadFile(gfd);
         QTRY_VERIFY(engine.currentFrame().isValid());
         QCOMPARE(engine.currentFrame().ranges().front().initialView.has_value(), hasHint);
@@ -2051,7 +2052,7 @@ private slots:
             builder.content().metadata.loadedFromFile = true;
         });
 
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(std::move(frame));
         auto* view = engine.findChild<VtkViewWidget*>();
         QVERIFY(view);
@@ -2124,7 +2125,7 @@ private slots:
         builder.content().ranges.back().initialView = hint;
         builder.content().metadata.loadedFromFile = true;
         GraphicsFrame frame = std::move(builder).publish().value();
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(std::move(frame));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         auto* view = engine.findChild<VtkViewWidget*>();
@@ -2184,7 +2185,7 @@ private slots:
                 builder.content().ranges.back().initialView = hint;
                 builder.content().metadata.loadedFromFile = true;
             });
-            GraphicsViewer engine;
+            GraphicsViewer engine(GraphicsFrameContext::local());
             engine.setFrame(std::move(frame));
             engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
             const auto projection = engine.resolveScreenProjection();
@@ -2226,7 +2227,7 @@ private slots:
         image.fill(Qt::red);
         QVERIFY(image.save(imageFile));
 
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         QSignalSpy offered(&engine, &GraphicsViewer::rangeProjectionRequested);
         auto* const chrome = engine.findChild<GraphicsEngineChrome*>();
         QVERIFY(chrome);
@@ -2297,7 +2298,7 @@ private slots:
         QCOMPARE(file.write(stl), stl.size());
         file.close();
 
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         QSignalSpy modes(&engine, &GraphicsViewer::displayModeChanged);
         engine.loadFile(path);
         QTRY_VERIFY(engine.currentFrame().hasSurfaceMesh());
@@ -2322,7 +2323,7 @@ private slots:
             builder.content().metadata.primaryFileComponent = GraphicsFrameComponent::Surface;
         });
 
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(std::move(output));
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
         QVERIFY(engine.currentFrameView().canDeriveSurface());
@@ -2349,7 +2350,7 @@ private slots:
 
     void clearRemovesActiveResourceIdentity()
     {
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         QImage pixels(2, 2, QImage::Format_Grayscale8);
         pixels.fill(42);
         engine.setFrame(singleImageFrame("image.clear", pixels));
@@ -2478,6 +2479,8 @@ private slots:
     void publicLiveBindingsRejectSourceRoiAndFieldInvalidation();
     void destroyingEngineWithLivePlotsAndMeasureRowsDisconnectsChildCallbacks();
     void first3DTransitionsReusePreinitializedRenderChild();
+    void viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange();
+    void viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown();
 
 private:
     void useCapacityOne(GraphicsViewer& engine);
@@ -2494,7 +2497,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCallbackRunsOnceAfterPaire
 void GraphicsEngineFrameRoutingTests::livePresentationCallbackRunsOnceAfterPairedCommit()
 {
     QFETCH(bool, largeCallback);
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(800, 600);
     engine.show();
     const auto frame = [](int value)
@@ -2554,7 +2557,7 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame_data()
 void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
 {
     QFETCH(bool, refreshCap);
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(900, 600);
     engine.show();
     auto options = engine.displayOptions();
@@ -2710,7 +2713,7 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
 
 void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(900, 600);
     engine.show();
     auto options = engine.displayOptions();
@@ -2803,7 +2806,7 @@ void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive(
 
 void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndStrictCompletion()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(900, 600);
     engine.show();
     QImage pixels(32, 32, QImage::Format_Grayscale8);
@@ -2869,7 +2872,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndStrictCompl
 
     // Destruction releases Strict callers and joins the owned worker without GUI callbacks.
     pixels.fill(10);
-    auto* closing = new GraphicsViewer;
+    auto* closing = new GraphicsViewer(GraphicsFrameContext::local());
     closing->show();
     closing->setFrame(singleImageFrame("image", pixels));
     closing->showAnalysisFromRequest(request);
@@ -2897,7 +2900,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndStrictCompl
 
 void GraphicsEngineFrameRoutingTests::destructionDuringLiveAnalysisReleasesRetention()
 {
-    auto* engine = new GraphicsViewer;
+    auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
     engine->resize(640, 480);
     engine->show();
     QImage pixels(32, 32, QImage::Format_Grayscale8);
@@ -2933,7 +2936,7 @@ void GraphicsEngineFrameRoutingTests::destructionDuringLiveAnalysisReleasesReten
 
 void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndependent()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(900, 600);
     engine.show();
     QVERIFY(engine.setSources({{0, "a", "A"}, {1, "b", "B"}}));
@@ -3014,7 +3017,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsNamedSourcesIndepende
 
 void GraphicsEngineFrameRoutingTests::livePresentationKeepsMixedSourcesIndependent()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(800, 600);
     engine.show();
     QVERIFY(engine.setSources({{0, "a", "A"}, {1, "b", "B"}}));
@@ -3072,7 +3075,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationKeepsMixedSourcesIndepende
 
 void GraphicsEngineFrameRoutingTests::monitorPacingCanFlushAndResumeWithoutChangingIngress()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     auto* backend = engine.findChild<MultiSourceImageBackend*>();
     QVERIFY(backend != nullptr);
     QImage pixels(4, 4, QImage::Format_Grayscale8);
@@ -3104,7 +3107,7 @@ void GraphicsEngineFrameRoutingTests::monitorPacingCanFlushAndResumeWithoutChang
 
 void GraphicsEngineFrameRoutingTests::presentationDiagnosticsRefreshWhileSettingsAreVisible()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(900, 700);
     engine.show();
     engine.setSettingsPanelVisible(true);
@@ -3164,7 +3167,7 @@ void GraphicsEngineFrameRoutingTests::viewportOnlyHidesChromeWhileEngineHidden()
 {
     // HMI detach calls setViewportOnly(true) while the engine is still hidden;
     // chrome must stay explicitly hidden after the engine is shown in a tile.
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QVERIFY(!engine.isVisible());
     auto* toolBar = engine.findChild<QToolBar*>();
     auto* statusBar = engine.findChild<QStatusBar*>();
@@ -3248,7 +3251,7 @@ void GraphicsEngineFrameRoutingTests::viewportOnlyHidesChromeWhileEngineHidden()
 
 void GraphicsEngineFrameRoutingTests::modeChromeReflectsScalarCapabilityAndClearsStaleChoices()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     auto* button = engine.findChild<QToolButton*>("EngineStatusModeButton");
     auto* label = engine.findChild<QLabel*>("EngineStatusMode");
     QVERIFY(button != nullptr && label != nullptr);
@@ -3316,7 +3319,7 @@ void GraphicsEngineFrameRoutingTests::sharedCurrentFrameSurvivesReplacementAndDe
 {
     std::shared_ptr<const GraphicsFrame> retained;
     {
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         const GraphicsFrame frame = buildFrame([](GraphicsFrameBuilder& builder) {
             builder.revise(frameForMask(15));
             builder.content().metadata.frameId = "retained";
@@ -3340,7 +3343,7 @@ void GraphicsEngineFrameRoutingTests::sharedCurrentFrameSurvivesReplacementAndDe
 
 void GraphicsEngineFrameRoutingTests::sourceReregistrationAndImageOnlyTransitionDiscardOldGeometry()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QVERIFY(engine.setSources({{0U, "a", "A"}}));
     QVERIFY(engine.setSourceFrame("a", "A", frameForMask(2)));
     const auto retained = engine.sourceFrameSnapshot("a");
@@ -3378,7 +3381,7 @@ void GraphicsEngineFrameRoutingTests::sourceReregistrationAndImageOnlyTransition
 
 void GraphicsEngineFrameRoutingTests::publicPageStateAndCommandsFollowModeFilter()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}, {2U, "pending", "Pending"}}));
     QVERIFY(engine.viewState().pages.empty());
     QVERIFY(!engine.setSourceLayout(GraphicsSourceLayout::Grid));
@@ -3409,7 +3412,7 @@ void GraphicsEngineFrameRoutingTests::publicPageStateAndCommandsFollowModeFilter
 
 void GraphicsEngineFrameRoutingTests::sourceSnapshotsPreserveInactiveDataAndSourceLocalIdentity()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QVERIFY(engine.setSources({{0U, "a", "First"}, {1U, "b", "Second"}}));
     QCOMPARE(engine.sources().size(), std::size_t(2));
     QVERIFY(!engine.sourceFrameSnapshot("a"));
@@ -3513,7 +3516,7 @@ void GraphicsEngineFrameRoutingTests::declaredStorageAccountsCapacityAndOverflow
 
 void GraphicsEngineFrameRoutingTests::retainsPerImageMonoWindow()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QImage pixels(4, 4, QImage::Format_Grayscale16);
     pixels.fill(0x1234);
     const GraphicsFrame frame = buildFrame([&](GraphicsFrameBuilder& builder) {
@@ -3570,7 +3573,7 @@ void GraphicsEngineFrameRoutingTests::separatesImageTabsFromRangeModes()
                 .addRange("range", makeRange(builder), "Range", "camera");
         });
     };
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frame());
     auto* tabs = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
     QVERIFY(tabs != nullptr);
@@ -3617,7 +3620,7 @@ void GraphicsEngineFrameRoutingTests::separatesImageTabsFromRangeModes()
 
 void GraphicsEngineFrameRoutingTests::latestOnlyWorkerStressAccountsEveryInput()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(160, 120);
     engine.show();
     std::atomic<bool> stop{false};
@@ -3686,7 +3689,7 @@ void GraphicsEngineFrameRoutingTests::latestOnlyPresentsWaitingSourcesInArrivalO
         // Plain locals: C++17 lambdas cannot capture structured bindings.
         const char* const fast = order.first;
         const char* const slow = order.second;
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         QVERIFY(engine.setSources({{0U, fast, fast}, {1U, slow, slow}}));
         int fastApplied = 0;
         int fastAppliedWhenSlowPresented = -1;
@@ -3721,7 +3724,7 @@ void GraphicsEngineFrameRoutingTests::latestOnlyPresentsWaitingSourcesInArrivalO
 // raise paintCalls, and each source keeps its own applied count.
 void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
     engine.resize(320, 240);
     engine.show();
@@ -3847,7 +3850,7 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
 // counted as stale.
 void GraphicsEngineFrameRoutingTests::presentationStatsAccountForEveryOutcome()
 {
-    GraphicsViewer engine; // Never shown: applied frames are skipped.
+    GraphicsViewer engine(GraphicsFrameContext::local()); // Never shown: applied frames are skipped.
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
     QVERIFY(engine.submitPresentation(sourceFrame("a"), GraphicsPresentationPolicy::LatestOnly));
     QVERIFY(engine.submitPresentation(sourceFrame("b"), GraphicsPresentationPolicy::LatestOnly));
@@ -3896,7 +3899,7 @@ void GraphicsEngineFrameRoutingTests::guiOrderedWaitsForStrictPaint()
 {
     QFETCH(bool, live);
     QFETCH(bool, alreadyRunning);
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     useCapacityOne(engine);
     engine.resize(700, 500);
     engine.show();
@@ -4002,7 +4005,7 @@ void GraphicsEngineFrameRoutingTests::deferredGuiOrderedCancelsSafely()
 {
     QFETCH(bool, live);
     QFETCH(QString, action);
-    auto engine = std::make_unique<GraphicsViewer>();
+    auto engine = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
     engine->resize(700, 500);
     engine->show();
     const auto frame = [](std::uint64_t index)
@@ -4079,7 +4082,7 @@ void GraphicsEngineFrameRoutingTests::deferredGuiOrderedCancelsSafely()
 
 void GraphicsEngineFrameRoutingTests::guiOrderedSubmissionKeepsFifoOrder()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(160, 120);
     engine.show();
     QStringList order;
@@ -4113,7 +4116,7 @@ void GraphicsEngineFrameRoutingTests::guiOrderedSubmissionKeepsFifoOrder()
 // only schedules.
 void GraphicsEngineFrameRoutingTests::workerSettersUseBoundedIngress()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     useCapacityOne(engine);
     std::atomic<bool> cleared{false};
     std::thread clearer([&engine, &cleared]()
@@ -4155,7 +4158,7 @@ void GraphicsEngineFrameRoutingTests::workerSettersUseBoundedIngress()
 // stays blocked until the GUI takes the first, then returns true.
 void GraphicsEngineFrameRoutingTests::orderedWorkerBlocksAtConfiguredCapacity()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     useCapacityOne(engine);
     std::atomic<bool> firstAccepted{false};
     std::thread first([&engine, &firstAccepted]()
@@ -4200,7 +4203,7 @@ void GraphicsEngineFrameRoutingTests::orderedWorkerBlocksAtConfiguredCapacity()
 // two are applied in admission order.
 void GraphicsEngineFrameRoutingTests::strictWorkerSharesFifoSlot()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     useCapacityOne(engine);
     QStringList applied;
     std::atomic<bool> strictAccepted{false};
@@ -4254,7 +4257,7 @@ void GraphicsEngineFrameRoutingTests::strictWorkerSharesFifoSlot()
 // presentation statistics record it as skipped rather than presented.
 void GraphicsEngineFrameRoutingTests::strictHiddenCompletesTrue()
 {
-    GraphicsViewer engine; // Never shown.
+    GraphicsViewer engine(GraphicsFrameContext::local()); // Never shown.
     std::atomic<bool> done{false};
     std::atomic<bool> accepted{false};
     std::thread producer([&engine, &done, &accepted]()
@@ -4283,7 +4286,7 @@ void GraphicsEngineFrameRoutingTests::strictHiddenCompletesTrue()
 // only after the Strict frame completes.
 void GraphicsEngineFrameRoutingTests::strictPausesLatestApplyButNotAdmission()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(640, 480);
     engine.show();
     const auto frame = [](const std::uint64_t index)
@@ -4373,7 +4376,7 @@ void GraphicsEngineFrameRoutingTests::strictPausesLatestApplyButNotAdmission()
 // arrival position, so A, B, A' applies A' before B.
 void GraphicsEngineFrameRoutingTests::latestCoalescesPerSourceKeepsOrder()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
@@ -4409,7 +4412,7 @@ void GraphicsEngineFrameRoutingTests::latestCoalescesPerSourceKeepsOrder()
 // without a GUI callback; it returns false within the 100 ms contract bound.
 void GraphicsEngineFrameRoutingTests::routeInvalidationReleasesBlockedWorker()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     useCapacityOne(engine);
     std::atomic<bool> firstAccepted{false};
     std::thread first([&engine, &firstAccepted]()
@@ -4467,7 +4470,7 @@ void GraphicsEngineFrameRoutingTests::routeInvalidationReleasesBlockedWorker()
 // returns false; both the queued and the blocked input are counted cancelled.
 void GraphicsEngineFrameRoutingTests::shutdownReleasesBlockedWorker()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     useCapacityOne(engine);
     std::atomic<bool> firstAccepted{false};
     std::thread first([&engine, &firstAccepted]()
@@ -4515,7 +4518,7 @@ void GraphicsEngineFrameRoutingTests::shutdownReleasesBlockedWorker()
 // input and presented output.
 void GraphicsEngineFrameRoutingTests::guiSetFrameCountsInStats()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     const GraphicsPresentationStats before = engine.presentationStats();
     const auto result = engine.setFrame(presentationFor(5U).payload);
     QVERIFY(result.admitted());
@@ -4530,7 +4533,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameCountsInStats()
 // WP-G3: a not-paused GUI call applies before return, including a hidden view.
 void GraphicsEngineFrameRoutingTests::guiSetFrameAppliesBeforeReturnWhenNotPaused()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     std::vector<std::uint64_t> observed;
     GraphicsSubmitOptions options;
     options.onApplied = [&]()
@@ -4546,7 +4549,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameAppliesBeforeReturnWhenNotPause
 // WP-G3: a paused GUI call returns within a deadline even when its slot is full.
 void GraphicsEngineFrameRoutingTests::guiSetFrameNeverBlocks()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     GraphicsPresentationConfig config;
     config.policy = GraphicsDisplayQueuePolicy::Ordered;
     config.maxPendingFrames = 1;
@@ -4568,7 +4571,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameNeverBlocks()
 // rejects once the configured slot is full.
 void GraphicsEngineFrameRoutingTests::guiSetFrameRejectedWhilePausedFull()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
     GraphicsPresentationConfig config;
@@ -4601,7 +4604,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameRejectedWhilePausedFull()
 // rejects instead of silently dropping or applying out of order.
 void GraphicsEngineFrameRoutingTests::guiSetFrameAppliesPastWaitingWorkerTicket()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     GraphicsPresentationConfig config;
     config.policy = GraphicsDisplayQueuePolicy::Ordered;
     config.maxPendingFrames = 1;
@@ -4655,7 +4658,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameWaitsBehindQueuedStrict()
     for (const auto policy : {GraphicsDisplayQueuePolicy::LatestOnly,
                               GraphicsDisplayQueuePolicy::Ordered})
     {
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(320, 240);
         engine.show();
         auto options = engine.displayOptions();
@@ -4697,7 +4700,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameWaitsBehindQueuedStrict()
 // frame is deferred behind it, and the Strict frame is painted before it.
 void GraphicsEngineFrameRoutingTests::guiSetFrameWaitsBehindNonHeadStrict()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
     auto options = engine.displayOptions();
@@ -4750,7 +4753,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameWaitsBehindNonHeadStrict()
 // does not wait for the GUI apply or paint.
 void GraphicsEngineFrameRoutingTests::workerSetFrameIsNotStrict()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
     engine.setFrame(presentationFor(1U).payload);
@@ -4778,7 +4781,7 @@ void GraphicsEngineFrameRoutingTests::workerSetFrameIsNotStrict()
 // FIFO credit instead of legacy Strict paint completion.
 void GraphicsEngineFrameRoutingTests::setFrameWorkerOrderedTicketWait()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     GraphicsPresentationConfig config;
     config.policy = GraphicsDisplayQueuePolicy::Ordered;
     config.maxPendingFrames = 1;
@@ -4823,7 +4826,7 @@ void GraphicsEngineFrameRoutingTests::setFrameWorkerOrderedTicketWait()
 // readback is available from another thread.
 void GraphicsEngineFrameRoutingTests::setFrameUsesConfiguredPolicy()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     GraphicsPresentationConfig latest;
     latest.policy = GraphicsDisplayQueuePolicy::LatestOnly;
     auto options = engine.displayOptions();
@@ -4863,7 +4866,7 @@ void GraphicsEngineFrameRoutingTests::setFrameUsesConfiguredPolicy()
 // WP-G3: the display options and scheduler carry the same presentation config.
 void GraphicsEngineFrameRoutingTests::displayOptionsCarryPresentationConfig()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     GraphicsPresentationConfig config;
     config.policy = GraphicsDisplayQueuePolicy::Ordered;
     config.maxPendingFrames = 3;
@@ -4883,7 +4886,7 @@ void GraphicsEngineFrameRoutingTests::displayOptionsCarryPresentationConfig()
 // scheduler configuration.
 void GraphicsEngineFrameRoutingTests::invalidPresentationConfigKeepsPrevious()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     GraphicsPresentationConfig valid;
     valid.policy = GraphicsDisplayQueuePolicy::Ordered;
     valid.maxPendingFrames = 3;
@@ -4916,7 +4919,7 @@ void GraphicsEngineFrameRoutingTests::invalidPresentationConfigKeepsPrevious()
 // WP-G3: presentationConfigState() is safe from a worker thread.
 void GraphicsEngineFrameRoutingTests::configStateReadbackAnyThread()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     GraphicsPresentationConfig config;
     config.policy = GraphicsDisplayQueuePolicy::Ordered;
     config.maxPendingFrames = 4;
@@ -4938,7 +4941,7 @@ void GraphicsEngineFrameRoutingTests::configStateReadbackAnyThread()
 // skipped when the GUI applies it.
 void GraphicsEngineFrameRoutingTests::hiddenViewAdmitsAndSkips()
 {
-    GraphicsViewer engine; // Never shown.
+    GraphicsViewer engine(GraphicsFrameContext::local()); // Never shown.
     GraphicsSubmitResult result;
     bool presented = false;
     bool terminal = false;
@@ -4967,7 +4970,7 @@ void GraphicsEngineFrameRoutingTests::setFrameCallFormsCompile()
     constexpr SetFrame setFrame = &GraphicsViewer::setFrame;
     static_assert(std::is_same_v<std::remove_cv_t<decltype(setFrame)>, SetFrame>);
 
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     GraphicsFrame lvalue = frameForMask(1);
     GraphicsFrame moved = frameForMask(1);
     GraphicsSubmitOptions options;
@@ -4982,7 +4985,7 @@ void GraphicsEngineFrameRoutingTests::setFrameCallFormsCompile()
 // Ordered FIFO pressure cannot starve LatestOnly and vice versa.
 void GraphicsEngineFrameRoutingTests::orderedAndLatestAlternateWakes()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     // Separate sources: within one source a newer LatestOnly frame waits for
     // that source's older FIFO frames (per-source monotonic apply), so the
     // class-alternation contract is measured across sources.
@@ -5043,7 +5046,7 @@ void GraphicsEngineFrameRoutingTests::orderedAndLatestAlternateWakes()
 // and before the Strict producer is released.
 void GraphicsEngineFrameRoutingTests::primaryChangesForNamedSourceAndSelection()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
@@ -5083,7 +5086,7 @@ void GraphicsEngineFrameRoutingTests::primaryChangesForNamedSourceAndSelection()
 
 void GraphicsEngineFrameRoutingTests::onAppliedRunsAfterPrimaryApply()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
     engine.setFrame(presentationFor(1U).payload);
@@ -5139,7 +5142,7 @@ void GraphicsEngineFrameRoutingTests::destroyingEngineReleasesBlockedProducers()
 
     for (int iteration = 0; iteration < 25; ++iteration)
     {
-        auto* engine = new GraphicsViewer();
+        auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
         useCapacityOne(*engine);
         std::atomic<bool> entered{false};
         std::atomic<bool> returned{false};
@@ -5179,7 +5182,7 @@ void GraphicsEngineFrameRoutingTests::destroyingEngineReleasesBlockedProducers()
 
 void GraphicsEngineFrameRoutingTests::waitsForFullInputFpsWindowAndRestartsAfterPause()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QImage image(2, 2, QImage::Format_RGB888);
     image.fill(Qt::red);
     engine.setFrame(singleImageFrame("image", image, "Image"));
@@ -5201,7 +5204,7 @@ void GraphicsEngineFrameRoutingTests::waitsForFullInputFpsWindowAndRestartsAfter
     QCOMPARE(samples.size(), std::size_t{1});
     QVERIFY(engine.fpsText().isEmpty());
 
-    GraphicsViewer namedEngine;
+    GraphicsViewer namedEngine(GraphicsFrameContext::local());
     QVERIFY(namedEngine.setSources({
         {0U, "first", "First"},
         {1U, "second", "Second"}}));
@@ -5214,7 +5217,7 @@ void GraphicsEngineFrameRoutingTests::waitsForFullInputFpsWindowAndRestartsAfter
 
 void GraphicsEngineFrameRoutingTests::reportsInputFpsForNamedRangeResource()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     for (int index = 0; index < 2; ++index)
     {
         engine.setFrame(rangeFrameWith(makeRange()));
@@ -5240,7 +5243,7 @@ void GraphicsEngineFrameRoutingTests::selectsImageModeForImageOnlyFrame()
     QImage source(2, 2, QImage::Format_RGB888);
     source.fill(Qt::red);
 
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(singleImageFrame("image", source, "Image"));
 
     QVERIFY(engine.currentFrame().hasImage());
@@ -5249,7 +5252,7 @@ void GraphicsEngineFrameRoutingTests::selectsImageModeForImageOnlyFrame()
 
 void GraphicsEngineFrameRoutingTests::acceptsCompleteGraphicsFrame()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     const GraphicsFrame frame = buildFrame([](GraphicsFrameBuilder& builder) {
         builder.addRange("range", makeRange(builder), "Range");
         builder.content().metadata.sourceName = "test";
@@ -5267,7 +5270,7 @@ void GraphicsEngineFrameRoutingTests::selectsPointCloudModeForPointCloudOnlyFram
         builder.addPointCloud("point-cloud", makeCloud(builder), "Point Cloud");
     });
 
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frame);
 
     QVERIFY(engine.currentFrame().hasPointCloud());
@@ -5280,7 +5283,7 @@ void GraphicsEngineFrameRoutingTests::selectsSurfaceModeForSurfaceOnlyFrame()
         builder.addSurface("surface", makeSurface(builder), "Surface");
     });
 
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frame);
 
     QVERIFY(engine.currentFrame().hasSurfaceMesh());
@@ -5289,7 +5292,7 @@ void GraphicsEngineFrameRoutingTests::selectsSurfaceModeForSurfaceOnlyFrame()
 
 void GraphicsEngineFrameRoutingTests::frameReplacementClearsMissingPayloads()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     const GraphicsFrame first = buildFrame([](GraphicsFrameBuilder& builder) {
         builder.addRange("range", makeRange(builder), "Range")
             .addPointCloud("point-cloud", makeCloud(builder), "Point Cloud")
@@ -5308,7 +5311,7 @@ void GraphicsEngineFrameRoutingTests::frameReplacementClearsMissingPayloads()
 
 void GraphicsEngineFrameRoutingTests::preservesAllFrameAssets()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QImage source(2, 2, QImage::Format_RGB888);
     source.fill(Qt::red);
     const GraphicsFrame frame = buildFrame([&](GraphicsFrameBuilder& builder) {
@@ -5338,7 +5341,7 @@ void GraphicsEngineFrameRoutingTests::selectsStrictResourceCohorts()
             .addRange("range.b", makeRange(builder), "Range B", "b");
     });
 
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(std::move(frame));
     QVERIFY(engine.setActiveFrameResource(QStringLiteral("range.b")));
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
@@ -5361,7 +5364,7 @@ void GraphicsEngineFrameRoutingTests::excludesResourcesFromOtherGroups()
             .addRange("range.b", makeRange(builder), "Range B", "b");
     });
 
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frame);
     QVERIFY(engine.currentFrameView().nativeImage.has_value());
     QVERIFY(engine.currentFrameView().rangeFrame == nullptr);
@@ -5382,7 +5385,7 @@ void GraphicsEngineFrameRoutingTests::activeResourcesAliasCurrentFrame()
             .addPointCloud("cloud", makeCloud(builder), "Cloud")
             .addSurface("surface", makeSurface(builder), "Surface");
     });
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frame);
     QVERIFY(engine.setActiveFrameResource(QStringLiteral("cloud")));
     QCOMPARE(engine.m_pointCloudData.get(), &engine.currentFrame().pointClouds().front().payload);
@@ -5409,7 +5412,7 @@ void GraphicsEngineFrameRoutingTests::preservesResourceLocalViewsInSaveSnapshot(
         builder.content().ranges.front().initialView = rangeView;
     });
 
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frame);
     const GraphicsSaveSnapshot saved = engine.saveSnapshotForSave();
     QVERIFY(saved.frame);
@@ -5447,7 +5450,7 @@ void GraphicsEngineFrameRoutingTests::reusesSourceBackendsAcrossFrameRevisions()
         return nullptr;
     };
 
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(makeFrame());
     QVERIFY(engine.setActiveFrameResource(QStringLiteral("image.b")));
     QWidget* const firstPage = sourcePage(engine, QStringLiteral("image.b"));
@@ -5473,7 +5476,7 @@ void GraphicsEngineFrameRoutingTests::defaultsMultipleSourcesToTabsAndPreservesG
         });
     };
 
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(makeFrame(2));
     auto* backend = engine.findChild<MultiSourceImageBackend*>();
     QVERIFY(backend != nullptr);
@@ -5499,7 +5502,7 @@ void GraphicsEngineFrameRoutingTests::advancesInactiveSourceGenerations()
         });
     };
 
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(makeFrame());
     const std::uint64_t firstGeneration =
         engine.measurementGeneration(QStringLiteral("image.b"));
@@ -5518,7 +5521,7 @@ void GraphicsEngineFrameRoutingTests::emitsDisplayModeChangesForSourceSelection(
             .addRange("range", makeRange(builder), "Range", "range");
     });
 
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(std::move(frame));
     QSignalSpy modeSpy(&engine, &GraphicsViewer::displayModeChanged);
     QVERIFY(engine.setActiveFrameResource(QStringLiteral("range")));
@@ -5540,7 +5543,7 @@ void GraphicsEngineFrameRoutingTests::liveFramesKeepStationaryHoverStatus()
                                 static_cast<std::uint64_t>(seed) + 1U);
     };
 
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(420, 320);
     engine.show();
     engine.setFrame(makeLiveFrame(0));
@@ -5585,7 +5588,7 @@ void GraphicsEngineFrameRoutingTests::fallbackUsesFirstAvailableComponent()
     QTest::failOnWarning(QRegularExpression("GraphicsEngine selected the first available display mode"));
     QImage source(2, 2, QImage::Format_RGB888);
     source.fill(Qt::red);
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frameForMask(15));
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
 
@@ -5608,7 +5611,7 @@ void GraphicsEngineFrameRoutingTests::selectsFirstAvailableModeForAllCombination
 void GraphicsEngineFrameRoutingTests::selectsFirstAvailableModeForAllCombinations()
 {
     QFETCH(int, componentMask);
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frameForMask(componentMask));
     QCOMPARE(engine.displayMode(), expectedMode(componentMask));
 }
@@ -5625,7 +5628,7 @@ void GraphicsEngineFrameRoutingTests::logsOperationalPresentationDrops()
         std::lock_guard lock(dropLogMutex);
         return std::any_of(dropLogs.cbegin(), dropLogs.cend(), [&](const auto& text) { return text.contains(reason); });
     };
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QVERIFY(engine.setSources({{0, "heli", "Heli"}}));
     for (int i = 0; i < 2; ++i) {
         auto unknown = sourceFrame("unknown");
@@ -5695,7 +5698,7 @@ void GraphicsEngineFrameRoutingTests::logsOperationalPresentationDrops()
 
 void GraphicsEngineFrameRoutingTests::presentsMixedSourceFrames()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(700, 600);
     engine.show();
     QVERIFY(engine.setSources({{0U, "heli", "Heli"}}));
@@ -5780,7 +5783,7 @@ void GraphicsEngineFrameRoutingTests::presentsMixedSourceFrames()
 
 void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QVERIFY(engine.setSources({
         {0U, "input-1", "Input 1"},
         {1U, "input-2", "Input 2"},
@@ -5861,7 +5864,7 @@ void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
 
 void GraphicsEngineFrameRoutingTests::validatesExplicitSourceRegistry()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QVERIFY(!engine.setSources({}));
     QVERIFY(!engine.setSources({{0U, "same", "A"}, {1U, "same", "B"}}));
     QVERIFY(!engine.setSources({{0U, "a", "A"}, {0U, "b", "B"}}));
@@ -5878,7 +5881,7 @@ void GraphicsEngineFrameRoutingTests::validatesExplicitSourceRegistry()
 
 void GraphicsEngineFrameRoutingTests::coalescesLatestFramesPerSource()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(640, 480);
     engine.show();
     QVERIFY(engine.setSources({{0U, "dma.0", "DMA 0"}, {1U, "dma.1", "DMA 1"}}));
@@ -5903,7 +5906,7 @@ void GraphicsEngineFrameRoutingTests::coalescesLatestFramesPerSource()
 
 void GraphicsEngineFrameRoutingTests::analyzesRangeFrameFromSurfaceDisplay()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(rangeFrameWith(makeRange()));
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
@@ -5923,7 +5926,7 @@ void GraphicsEngineFrameRoutingTests::analyzesRangeFrameFromSurfaceDisplay()
 
 void GraphicsEngineFrameRoutingTests::analyzesRangeFrameFromPointCloudDisplay()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(rangeFrameWith(makeRange()));
     engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
@@ -5945,7 +5948,7 @@ void GraphicsEngineFrameRoutingTests::analyzesRangeFrameFromPointCloudDisplay()
 void GraphicsEngineFrameRoutingTests::derivedModesShareOneWorkerAndLatestPending()
 {
     QSemaphore entered, release;
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     // Keep the existing single worker occupied so mode-change interleaving is deterministic.
     auto blocker = QtConcurrent::run(&engine.m_derivedBuildPool, [&] {
         entered.release(); release.acquire();
@@ -5982,7 +5985,7 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildsOffGuiThread()
 {
     QFETCH(bool, surface);
     const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(640, 480);
     engine.show();
     engine.setFrame(rangeFrameWith(makeRangeGrid(64, 48, 0.0F)));
@@ -6017,7 +6020,7 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildsOffGuiThread()
 // GE-46: a range-derived cloud uses the range resource's view hint.
 void GraphicsEngineFrameRoutingTests::derivedPointCloudUsesRangeViewHint()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     InitialView3D view;
     view.parallelProjection = true;
     view.lookDirection = {0.0, -1.0, 0.0};
@@ -6041,7 +6044,7 @@ void GraphicsEngineFrameRoutingTests::strictPresentationWaitsForDerivedGeometry(
 {
     QFETCH(bool, surface);
     const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(640, 480);
     engine.show();
     engine.setFrame(rangeFrameWith(makeRangeGrid(64, 48, 0.0F)));
@@ -6085,7 +6088,7 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildSurvivesClearAndDestructi
     QFETCH(bool, surface);
     const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
     {
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 0.0F)));
         QVERIFY(engine.setDisplayModeInternal(mode, true));
         QVERIFY(engine.derivedBuildInFlight());
@@ -6102,7 +6105,7 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildSurvivesClearAndDestructi
     }
     std::shared_ptr<std::atomic<bool>> stopped;
     {
-        GraphicsViewer engine;
+        GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 0.0F)));
         QVERIFY(engine.setDisplayModeInternal(mode, true));
         QVERIFY(engine.derivedBuildInFlight());
@@ -6113,7 +6116,7 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildSurvivesClearAndDestructi
 
 void GraphicsEngineFrameRoutingTests::orderedOverloadShutdownCancelsEveryAdmittedInput()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     useCapacityOne(engine);
     std::atomic<int> entered{0};
     std::vector<std::thread> producers;
@@ -6150,7 +6153,7 @@ void GraphicsEngineFrameRoutingTests::orderedOverloadShutdownCancelsEveryAdmitte
 
 void GraphicsEngineFrameRoutingTests::analysisResultRetainsSnapshotAfterReplacementAndClear()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QImage pixels(4, 4, QImage::Format_Grayscale8);
     pixels.fill(12);
     engine.setFrame(singleImageFrame("image", pixels));
@@ -6195,7 +6198,7 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
 {
     QFETCH(int, removedResult);
     QFETCH(bool, closeRegion);
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(900, 600);
     engine.show();
     const auto frame = [](int value) {
@@ -6318,7 +6321,7 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
 
 void GraphicsEngineFrameRoutingTests::measureTableLifecycleRemovesBindings()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QImage pixels(8, 8, QImage::Format_Grayscale8); pixels.fill(10);
     engine.setFrame(singleImageFrame("image", pixels));
     AnalysisRequest request;
@@ -6356,7 +6359,7 @@ void GraphicsEngineFrameRoutingTests::measureTableLifecycleRemovesBindings()
 
 void GraphicsEngineFrameRoutingTests::liveFullImageMeasurementUsesCurrentGeometryWithoutGrowingResultHistory()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     const auto imageFrame = [](const int width, const int height, const int value)
     {
         QImage pixels(width, height, QImage::Format_Grayscale8);
@@ -6426,7 +6429,7 @@ void GraphicsEngineFrameRoutingTests::liveFullImageMeasurementUsesCurrentGeometr
 
 void GraphicsEngineFrameRoutingTests::publicLiveBindingsRejectSourceRoiAndFieldInvalidation()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QImage pixels(8, 8, QImage::Format_Grayscale8); pixels.fill(10);
     engine.setFrame(singleImageFrame("image", pixels));
     AnalysisRegion geometry; geometry.shape = AnalysisRegionShape::Rectangle;
@@ -6446,7 +6449,7 @@ void GraphicsEngineFrameRoutingTests::publicLiveBindingsRejectSourceRoiAndFieldI
     QVERIFY(engine.setSources({{0U, "image", "Image"}}));
     QVERIFY(!engine.setLiveAnalysisBinding(sourceBinding, true));
     engine.clearAnalysisResults();
-    GraphicsViewer fieldEngine;
+    GraphicsViewer fieldEngine(GraphicsFrameContext::local());
     fieldEngine.setFrame(rangeFrameWith(makeRange()));
     request.sourceKind = AnalysisSourceKind::RangeFrame; request.rangeChannel = RangeFrameChannel::Range;
     request.region.sourceId = "range"; request.region.center = QPointF(0.5, 0.5); request.region.width = request.region.height = 2;
@@ -6460,7 +6463,7 @@ void GraphicsEngineFrameRoutingTests::publicLiveBindingsRejectSourceRoiAndFieldI
 
 void GraphicsEngineFrameRoutingTests::liveHistogramRetainsBindingAcrossAllInvalidRangeFrames()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(rangeFrameWith(makeRange()));
     AnalysisRequest request;
     request.mode = AnalysisMode::Histogram;
@@ -6526,7 +6529,7 @@ void GraphicsEngineFrameRoutingTests::liveHistogramRetainsBindingAcrossAllInvali
 
 void GraphicsEngineFrameRoutingTests::destroyingEngineWithLivePlotsAndMeasureRowsDisconnectsChildCallbacks()
 {
-    auto* const engine = new GraphicsViewer();
+    auto* const engine = new GraphicsViewer(GraphicsFrameContext::local());
     engine->resize(900, 600);
     engine->show();
     QImage pixels(4, 4, QImage::Format_Grayscale8);
@@ -6593,7 +6596,7 @@ void GraphicsEngineFrameRoutingTests::destroyingEngineWithLivePlotsAndMeasureRow
 
 void GraphicsEngineFrameRoutingTests::first3DTransitionsReusePreinitializedRenderChild()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(800, 600);
     engine.show();
     auto* child = engine.findChild<QVTKOpenGLNativeWidget*>();
@@ -6636,7 +6639,7 @@ void GraphicsEngineFrameRoutingTests::first3DTransitionsReusePreinitializedRende
 
 void GraphicsEngineFrameRoutingTests::rejectsStandaloneMeshAnalysis()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     const GraphicsFrame frame = buildFrame([](GraphicsFrameBuilder& builder) {
         builder.addSurface("surface", makeSurface(builder), "Surface");
     });
@@ -6685,7 +6688,7 @@ void GraphicsEngineFrameRoutingTests::nativeFloatStackKeepsIndependentPagesAndSo
         });
     }
     QCOMPARE(frame.images().size(),std::size_t(2)); QVERIFY(frame.ranges().empty());
-    GraphicsViewer engine; engine.resize(900,700); engine.show(); engine.setFrame(frame);
+    GraphicsViewer engine(GraphicsFrameContext::local()); engine.resize(900,700); engine.show(); engine.setFrame(frame);
     const auto* retained=&engine.currentFrame();
     auto* backend=engine.findChild<MultiSourceImageBackend*>(); QVERIFY(backend);
     auto* tabs=engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar")); QVERIFY(tabs);
@@ -6724,7 +6727,7 @@ void GraphicsEngineFrameRoutingTests::nativeFloatStackKeepsIndependentPagesAndSo
 
 void GraphicsEngineFrameRoutingTests::displayUpdatesPublishAppliedStateAndBuildOneSurface()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     const auto makeFrame = [] {
         QImage pixels(4, 3, QImage::Format_Grayscale8); pixels.fill(10);
         return singleImageFrame("image", pixels);
@@ -6761,7 +6764,7 @@ void GraphicsEngineFrameRoutingTests::displayUpdatesPublishAppliedStateAndBuildO
 
 void GraphicsEngineFrameRoutingTests::namedSurfaceDefers2DConversionAndKeepsCadence()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QVERIFY(engine.setSources({{0U, "camera", "Camera"}}));
     const auto makeFrame = [](int value) {
         QImage pixels(4, 3, QImage::Format_Grayscale8); pixels.fill(value);
@@ -6793,7 +6796,7 @@ void GraphicsEngineFrameRoutingTests::namedSurfaceDefers2DConversionAndKeepsCade
 
 void GraphicsEngineFrameRoutingTests::appearanceSettingsPreserveRangeFirstFrame()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     auto options = engine.displayOptions(); options.rainbowRangeFirstFrame = true;
     options.limitToMonitorRefresh = false;
     engine.setDisplayOptions(options);
@@ -6816,7 +6819,7 @@ void GraphicsEngineFrameRoutingTests::appearanceSettingsPreserveRangeFirstFrame(
 
 void GraphicsEngineFrameRoutingTests::namedImageSurfacesFollowSelectionAndFrameReplacement()
 {
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
     const auto imageFrame = [](int value, bool color = false) {
         QImage pixels(4, 3, color ? QImage::Format_RGB888 : QImage::Format_Grayscale8);
@@ -6876,7 +6879,7 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceAboveFormerLimitUsesShar
         image.pixelFormat = GraphicsImagePixelFormat::Mono32;
         builder.addImage("large.scalar", image, "Large scalar");
     });
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frame);
     QVERIFY(engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
@@ -6939,7 +6942,7 @@ void GraphicsEngineFrameRoutingTests::emptyScalarImageSurfaceReportsNo3DFrameAnd
     };
     const GraphicsFrame finiteFrame = frameFor(finite);
     const GraphicsFrame emptyFrame = frameFor(empty);
-    GraphicsViewer engine;
+    GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(finiteFrame);
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     auto* backend = engine.findChild<VtkViewBackend*>(); QVERIFY(backend);
@@ -6989,7 +6992,7 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
             }
         });
     }
-    GraphicsViewer engine; engine.resize(1100,800); engine.show(); engine.setFrame(frame);
+    GraphicsViewer engine(GraphicsFrameContext::local()); engine.resize(1100,800); engine.show(); engine.setFrame(frame);
     auto* tabs = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar")); QVERIFY(tabs);
     auto* vtk = engine.findChild<VtkViewWidget*>(); QVERIFY(vtk);
     QTRY_COMPARE(tabs->count(),2);
@@ -7054,4 +7057,135 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
     engine.setFrame(singleImageFrame("image.1",image,"RGB","stack"));
     QCOMPARE(engine.displayMode(),GraphicsDisplayMode::Image2D);
     QVERIFY(!engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
+}
+
+void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString plyPath = directory.filePath(QStringLiteral("unorganized.ply"));
+    {
+        QFile file(plyPath);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+        file.write("ply\nformat ascii 1.0\nelement vertex 4\n"
+                   "property float x\nproperty float y\nproperty float z\n"
+                   "element face 2\nproperty list uchar int vertex_indices\nend_header\n"
+                   "0 0 0\n2 0 1\n0 2 3\n3 2 4\n"
+                   "3 0 1 2\n3 1 3 2\n");
+    }
+
+    // 1. Managed context owns file opens, projectRange, and derived PointCloud3D builds,
+    //    publishing derived allocations so GraphicsEngine shutdown never hangs on Writable blocks.
+    {
+        GraphicsEngine backend({1024U * 1024U});
+        auto producerRes = backend.registerProducer({"viewer-context", 0U, 1024U * 1024U});
+        QVERIFY(producerRes.hasValue());
+        GraphicsProducer producer = std::move(producerRes).value();
+        const std::uint64_t domainId = producer.context().domainId();
+        QVERIFY(domainId != 0U);
+
+        GraphicsViewer viewer(producer.context());
+        viewer.resize(640, 480);
+        viewer.show();
+        viewer.loadFile(plyPath);
+        QTRY_VERIFY(viewer.currentFrame().hasSurfaceMesh());
+        QCOMPARE(viewer.currentFrame().surfaces().front().payload.xyz.allocation()->domainId(), domainId);
+        QVERIFY(backend.stats().publishedBytes > 0U);
+
+        GeometryRangeBuilder::ProjectionOptions projOpts;
+        projOpts.plane = GeometryRangeBuilder::Plane::XY;
+        projOpts.spacing = 1.0;
+        auto projected = viewer.projectRange(projOpts);
+        QTRY_VERIFY(projected.isFinished());
+        QCOMPARE(projected.result().error, GraphicsRangeProjectionError::None);
+        QVERIFY(viewer.currentFrame().hasRangeFrame());
+        QCOMPARE(viewer.currentFrame().ranges().front().payload.zValues.allocation()->domainId(), domainId);
+
+        // Derived PointCloud3D build from RangeFrame reserves and publishes in producer.context().
+        {
+            GraphicsFrameBuilder builder(producer.context());
+            builder.addRange("derived-src", makeRange(builder), "DerivedSrc");
+            viewer.setFrame(std::move(builder).publish().value());
+        }
+        const std::size_t beforeCloudBytes = backend.stats().publishedBytes;
+        viewer.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        auto* vtk = viewer.findChild<VtkViewWidget*>();
+        QVERIFY(vtk != nullptr);
+        QTRY_VERIFY(vtk->currentPolyData() != nullptr && vtk->currentPolyData()->GetNumberOfPoints() > 0);
+        QVERIFY(backend.stats().publishedBytes > beforeCloudBytes);
+        QCOMPARE(backend.stats().writableBytes, std::size_t(0));
+    }
+
+    // 2. Budget refusal / disconnect refuses without unmanaged fallback.
+    {
+        GraphicsEngine tightBackend({16U});
+        auto producerRes = tightBackend.registerProducer({"tight-viewer", 0U, 16U});
+        QVERIFY(producerRes.hasValue());
+        GraphicsProducer producer = std::move(producerRes).value();
+
+        GraphicsViewer tightViewer(producer.context());
+        tightViewer.resize(640, 480);
+        tightViewer.show();
+        tightViewer.loadFile(plyPath);
+        QTest::qWait(200);
+        QVERIFY(!tightViewer.currentFrame().hasSurfaceMesh());
+        QCOMPARE(tightBackend.stats().managedBytes, std::size_t(0));
+    }
+    {
+        GraphicsFrameContext disconnected(nullptr);
+        GraphicsViewer disconnectedViewer(disconnected);
+        disconnectedViewer.resize(640, 480);
+        disconnectedViewer.show();
+
+        GraphicsFrameBuilder seedBuilder(GraphicsFrameContext::local());
+        seedBuilder.addRange("r", makeRange(seedBuilder), "R");
+        disconnectedViewer.setFrame(std::move(seedBuilder).publish().value());
+        disconnectedViewer.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        auto* vtk = disconnectedViewer.findChild<VtkViewWidget*>();
+        QVERIFY(vtk != nullptr);
+        QTRY_VERIFY(vtk->currentPolyData() == nullptr || vtk->currentPolyData()->GetNumberOfPoints() == 0);
+    }
+}
+
+void GraphicsEngineFrameRoutingTests::viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    GraphicsSaveSnapshot snapshot;
+    const void* expectedZAlloc = nullptr;
+    const float* expectedZData = nullptr;
+
+    {
+        GraphicsEngine backend({1024U * 1024U});
+        auto producerRes = backend.registerProducer({"snapshot-viewer", 0U, 1024U * 1024U});
+        QVERIFY(producerRes.hasValue());
+        GraphicsProducer producer = std::move(producerRes).value();
+
+        GraphicsViewer viewer(producer.context());
+        GraphicsFrameBuilder builder(producer.context());
+        builder.addRange("range", makeRange(builder), "Range");
+        const GraphicsFrame frame = std::move(builder).publish().value();
+        expectedZAlloc = frame.ranges().front().payload.zValues.allocation().get();
+        expectedZData = frame.ranges().front().payload.zValues.data();
+
+        viewer.setFrame(frame);
+        snapshot = viewer.saveSnapshotForSave();
+        QVERIFY(snapshot.hasFrame());
+        QVERIFY(!snapshot.hasFrameOverrides());
+    }
+
+    // Both GraphicsViewer and GraphicsEngine are destroyed; snapshot still retains exact immutable storage.
+    QCOMPARE(snapshot.frame->ranges().front().payload.zValues.allocation().get(), expectedZAlloc);
+    QCOMPARE(snapshot.frame->ranges().front().payload.zValues.data(), expectedZData);
+    const GraphicsFrame materialized = snapshot.materializeFrame();
+    QCOMPARE(materialized.ranges().front().payload.zValues.allocation().get(), expectedZAlloc);
+    QCOMPARE(materialized.ranges().front().payload.zValues.data(), expectedZData);
+
+    const QString gfdPath = directory.filePath(QStringLiteral("snapshot.gfd"));
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(materialized, gfdPath);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(gfdPath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.frame.ranges().front().payload.zValues.size(), std::size_t(4));
 }
