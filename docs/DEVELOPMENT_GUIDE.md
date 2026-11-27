@@ -444,6 +444,8 @@ Configure a Release renderer build with `GRAPHICSENGINE_BUILD_TESTS=ON` and `GRA
 
 The following tests characterize the current surface before the single-ingress cut. Names without a suite prefix are `GraphicsEngineFrameRoutingTests`; these tests do not assert the future API shape. Native exact-revision render completion remains unpinned by the offscreen suite.
 
+For the planned per-source paint observation, a content revision replaced before paint must not increment painted; it contributes one superseded outcome for its source. Per-source painted and rendered dimensions are not yet implemented at this revision.
+
 | Current public entry point | Characterization evidence |
 |---|---|
 | Constructor and context | `viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange`, `viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown` |
