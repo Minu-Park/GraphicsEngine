@@ -14,6 +14,7 @@
 #include <cstring>
 #include <mutex>
 #include <new>
+#include <thread>
 #include <unordered_map>
 
 #ifdef Q_OS_WIN
@@ -672,6 +673,8 @@ struct IpcChannel::Impl
     quint32 eofFailureCode = 0;
     const char* eofFailureOp = "eof";
     bool localCloseDrained = false;
+    bool hasPumpThreadId = false;
+    std::thread::id pumpThreadId{};
     std::atomic<bool> duplexReady{false};
     std::atomic<bool> readSuppressedForTest{false};
     std::atomic<bool> writePendingForTest{false};
@@ -1639,6 +1642,26 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
         return DuplexEvent::Error;
     }
 
+    {
+        const std::thread::id callerThread = std::this_thread::get_id();
+        std::lock_guard<std::mutex> lock(_impl->stateMutex);
+        if (_impl->duplex) {
+            if (!_impl->hasPumpThreadId) {
+                _impl->pumpThreadId = callerThread;
+                _impl->hasPumpThreadId = true;
+            } else if (_impl->pumpThreadId != callerThread) {
+                if (failure) {
+                    *failure = {
+                        IpcFailure::Kind::InvalidArgument,
+                        0,
+                        "pumpDuplex called from a second thread",
+                    };
+                }
+                return DuplexEvent::Error;
+            }
+        }
+    }
+
     auto drainClosed = [this, rx, failure]() -> DuplexEvents {
         std::lock_guard<std::mutex> lock(_impl->stateMutex);
         if (_impl->duplex && !_impl->localCloseDrained) {
@@ -1719,7 +1742,6 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
 
     enum class StepResult { Idle, Pending, PartialProgress, DidWork, PeerClosed, LocalClosed, FatalError };
     DuplexEvents eventsOut = DuplexEvent::None;
-    bool retriedAbortedRead = false;
     QDeadlineTimer callTimer(deadline.timeoutMs < 0 ? -1 : deadline.timeoutMs);
 
     auto finishClose = [&]() -> DuplexEvents {
@@ -1831,11 +1853,6 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
             if (_impl->closed.load(std::memory_order_acquire)) {
                 if (failure) *failure = {IpcFailure::Kind::Closed, code, "ReadFile"};
                 return StepResult::LocalClosed;
-            }
-            if (code == ERROR_OPERATION_ABORTED && !retriedAbortedRead) {
-                // Re-arm once if a prior thread exited and Windows cancelled its uncompleted read IRP.
-                retriedAbortedRead = true;
-                return StepResult::PartialProgress;
             }
             if (brokenPipe(code)) {
                 if (failure) *failure = {IpcFailure::Kind::PeerClosed, code, "ReadFile"};

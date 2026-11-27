@@ -148,7 +148,12 @@ public:
     /** Signal a waiting `pumpDuplex` call from any thread without allocating. */
     void wakeDuplex() noexcept;
 
-    /** Advance duplex reads and optional outbound cursor without heap allocation. */
+    /**
+     * Advance duplex reads and optional outbound cursor on one owning pump thread without heap
+     * allocation. The first call after `beginDuplex()` binds the calling thread; any subsequent
+     * call from another thread fails with `IpcFailure::Kind::InvalidArgument` without altering
+     * channel state. `wakeDuplex()` and `close()` remain callable from any thread.
+     */
     [[nodiscard]] DuplexEvents pumpDuplex(TxCursor* tx, RxFrameView* rx,
                                           DuplexDeadline deadline = {},
                                           IpcFailure* failure = nullptr) noexcept;
