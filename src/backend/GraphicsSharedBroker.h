@@ -159,6 +159,15 @@ struct GraphicsFreedBacking
     GraphicsConnectionEpoch epoch = 0;
 };
 
+/** Notification raised outside broker locks when budget exhaustion blocks a writer grant. */
+struct GraphicsReclaimRequest
+{
+    GraphicsPeerId peerId = 0;
+    GraphicsConnectionEpoch epoch = 0;
+    std::size_t classBytes = 0;
+    std::size_t alignment = 0;
+};
+
 struct GraphicsWriterGrant
 {
     GraphicsAllocationId allocationId = 0;
@@ -245,6 +254,10 @@ public:
 
     /** Extracts lease metadata for every backing referenced by a locally published frame. */
     [[nodiscard]] std::vector<GraphicsSubmittedLease> takeSubmittedLeases(const GraphicsFrame& frame);
+
+    /** Removes up to @p maxCount unreserved credits matching (@p classBytes, @p alignment) outside any reservation. */
+    [[nodiscard]] std::size_t reclaimCredits(
+        std::size_t classBytes, std::size_t alignment, std::size_t maxCount) noexcept;
 
     void shutdown() noexcept;
 
@@ -383,15 +396,37 @@ public:
         }
     };
 
-    class GRAPHICSENGINEBACKEND_EXPORT BackingFreedRegistration final
+    struct CapacityAvailableCallback
+    {
+        std::shared_ptr<void> context;
+        void (*notify)(void* context) noexcept = nullptr;
+
+        [[nodiscard]] explicit operator bool() const noexcept
+        {
+            return context != nullptr && notify != nullptr;
+        }
+    };
+
+    struct ReclaimNeededCallback
+    {
+        std::shared_ptr<void> context;
+        void (*notify)(void* context, GraphicsReclaimRequest request) noexcept = nullptr;
+
+        [[nodiscard]] explicit operator bool() const noexcept
+        {
+            return context != nullptr && notify != nullptr;
+        }
+    };
+
+    class GRAPHICSENGINEBACKEND_EXPORT CallbackRegistration final
     {
     public:
-        BackingFreedRegistration() noexcept = default;
-        ~BackingFreedRegistration();
-        BackingFreedRegistration(const BackingFreedRegistration&) = delete;
-        BackingFreedRegistration& operator=(const BackingFreedRegistration&) = delete;
-        BackingFreedRegistration(BackingFreedRegistration&& other) noexcept;
-        BackingFreedRegistration& operator=(BackingFreedRegistration&& other) noexcept;
+        CallbackRegistration() noexcept = default;
+        ~CallbackRegistration();
+        CallbackRegistration(const CallbackRegistration&) = delete;
+        CallbackRegistration& operator=(const CallbackRegistration&) = delete;
+        CallbackRegistration(CallbackRegistration&& other) noexcept;
+        CallbackRegistration& operator=(CallbackRegistration&& other) noexcept;
 
         [[nodiscard]] bool isRegistered() const noexcept;
         [[nodiscard]] explicit operator bool() const noexcept { return isRegistered(); }
@@ -399,11 +434,16 @@ public:
 
     private:
         friend class GraphicsSharedBroker;
-        BackingFreedRegistration(std::weak_ptr<Impl> broker, std::uint64_t registrationId) noexcept;
+        CallbackRegistration(std::weak_ptr<Impl> broker, std::uint8_t slot, std::uint64_t registrationId) noexcept;
 
         std::weak_ptr<Impl> m_broker;
+        std::uint8_t m_slot = 0;
         std::uint64_t m_registrationId = 0;
     };
+
+    using BackingFreedRegistration = CallbackRegistration;
+    using CapacityAvailableRegistration = CallbackRegistration;
+    using ReclaimNeededRegistration = CallbackRegistration;
 
     /**
      * Observes backings freed by the arena, so peers can drop their mappings. The callback runs on the thread
@@ -414,6 +454,14 @@ public:
      */
     [[nodiscard]] GraphicsBrokerResult<BackingFreedRegistration> setBackingFreedCallback(
         BackingFreedCallback callback);
+
+    /** Observes arena transitions to Idle outside every broker and arena lock, coalesced per event batch. */
+    [[nodiscard]] GraphicsBrokerResult<CapacityAvailableRegistration> setCapacityAvailableCallback(
+        CapacityAvailableCallback callback);
+
+    /** Observes budget-full writer grant Capacity refusals outside every broker and arena lock. */
+    [[nodiscard]] GraphicsBrokerResult<ReclaimNeededRegistration> setReclaimNeededCallback(
+        ReclaimNeededCallback callback);
 
     void shutdown() noexcept;
 

@@ -102,6 +102,8 @@ struct GraphicsFramePlaneStats
     std::uint64_t grants = 0;
     /** Host: CreditRequest received. Peer: CreditRequest sent. */
     std::uint64_t creditRequests = 0;
+    /** Host: Reclaim sent. Peer: Reclaim received. */
+    std::uint64_t reclaims = 0;
     /** Host producer: Publish received. Host reader: Frame sent. Peer producer: Publish sent. Peer reader: Frame received. */
     std::uint64_t frames = 0;
     /** Host: Release received. Peer: Release sent. */

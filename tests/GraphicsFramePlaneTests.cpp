@@ -460,6 +460,8 @@ private slots:
     void noAllocViewsScratchMultiLease();
     void noAllocRoster();
     void noAllocReaderSlot();
+    void noAllocTopUpGrant();
+    void noAllocHostRelease();
 #endif
     void outboxPreservesBatchAndReleaseOrder();
     void outboxCommitReusesLinksWithoutAllocating();
@@ -473,6 +475,12 @@ private slots:
     void roundTripProducerToHostToReader();
     void readerReceivesInstallBeforeFrame();
     void creditsRefillAsynchronouslyAndExhaustionIsImmediateCapacity();
+    void steadySupplyStaysToppedUpWithoutExcessCreditRequests();
+    void topUpOnIdleFromAnotherSessionNeedsNoCreditRequest();
+    void reclaimRecoversUnusedCreditsUnderBudgetPressure();
+    void reclaimPreservesReservedCredits();
+    void goodbyeWithGrantInFlightCleanlyClosesRepeatedly();
+    void activeProducerYieldsPublishTopUpWhileOtherStarved();
     void writerRetentionBlocksRegrantWhileTheWorkerHoldsItsFrame();
     void repeatPublishOfHeldFrameHasNoGrantedStorage();
     void readerHoldBlocksRegrantUntilReleased();
@@ -562,10 +570,13 @@ void GraphicsFramePlaneTests::stalledFreedObserverDoesNotBlockOtherRetires()
     QVERIFY(a.acc && a.conn);
     QVERIFY(waitUntil([&] { return a.conn.session->availableCredits() == 4U; }));
     for (int i = 0; i < 4; ++i) QVERIFY(publishWhenCredited(*a.conn.session, 0x21U));
+    // Publish-driven top-up regrants backings an active producer has freed, so the shared budget is recovered through Reclaim.
     QVERIFY(waitUntil([&] {
         for (GraphicsAllocationId id = 1; id <= 4; ++id) {
             const auto state = broker.backingState(id);
-            if (!state || state.value() != GraphicsBackingState::Idle) return false;
+            if (!state || (state.value() != GraphicsBackingState::Idle && state.value() != GraphicsBackingState::Granted)) {
+                return false;
+            }
         }
         return true;
     }));
@@ -751,6 +762,66 @@ RUN_PROBE_TEST(noAllocViewsScratch, Views, roundTripProducerToHostToReader)
 RUN_PROBE_TEST(noAllocRoster, Roster, roundTripProducerToHostToReader)
 RUN_PROBE_TEST(noAllocReaderSlot, ReaderSlot, roundTripProducerToHostToReader)
 #undef RUN_PROBE_TEST
+
+void runSteadyTopUpAllocationProbe(const GraphicsFramePlaneTestProbe::Path path)
+{
+    selectedFramePlaneProbe.store(-1);
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-topup-probe", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver hostObserver;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    constexpr std::size_t kSlots = 4U;
+    constexpr std::size_t kBytes = 4096U;
+    constexpr int kWarmupFrames = 8;
+    constexpr int kMeasuredFrames = 24;
+    QString err;
+    auto invitation = host.createProducerInvitation(100U, producer, {{kBytes, 64U, kSlots}}, &err);
+    QVERIFY2(invitation != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    GraphicsFramePlanePeerSession& session = *prod.conn.session;
+    QVERIFY(waitUntil([&] { return session.availableCredits() == kSlots; }));
+
+    for (int index = 0; index < kWarmupFrames; ++index) {
+        QVERIFY2(publishWhenCredited(session, static_cast<std::uint8_t>(index + 1U), kBytes),
+                 qPrintable(QString("top-up warm-up frame %1").arg(index)));
+    }
+    QVERIFY(waitUntil([&] {
+        return hostObserver.frameCount() == kWarmupFrames
+            && prod.acc.session->stats().releases >= static_cast<std::uint64_t>(kWarmupFrames);
+    }));
+    QVERIFY(waitUntil([&] { return session.availableCredits() >= kSlots - 1U; }));
+
+    framePlaneProbeCalls.store(0U);
+    framePlaneProbeAllocations.store(0U);
+    selectedFramePlaneProbe.store(static_cast<int>(path));
+    const auto resetProbe = qScopeGuard([] { selectedFramePlaneProbe.store(-1); });
+    for (int index = 0; index < kMeasuredFrames; ++index) {
+        QVERIFY2(publishWhenCredited(session, static_cast<std::uint8_t>(index + 33U), kBytes),
+                 qPrintable(QString("top-up measured frame %1").arg(index)));
+        QVERIFY(waitUntil([&] {
+            return prod.acc.session->stats().releases >= static_cast<std::uint64_t>(kWarmupFrames + index + 1);
+        }));
+    }
+    QVERIFY(waitUntil([&] { return hostObserver.frameCount() == kWarmupFrames + kMeasuredFrames; }));
+    selectedFramePlaneProbe.store(-1);
+    QVERIFY(framePlaneProbeCalls.load() > 1U);
+    QCOMPARE(framePlaneProbeAllocations.load(), std::size_t{0});
+}
+
+void GraphicsFramePlaneTests::noAllocTopUpGrant()
+{
+    runSteadyTopUpAllocationProbe(GraphicsFramePlaneTestProbe::Path::TopUpGrant);
+}
+
+void GraphicsFramePlaneTests::noAllocHostRelease()
+{
+    runSteadyTopUpAllocationProbe(GraphicsFramePlaneTestProbe::Path::HostRelease);
+}
 #endif
 
 void GraphicsFramePlaneTests::allocationCounterDetectsOperatorNew()
@@ -1412,14 +1483,14 @@ void GraphicsFramePlaneTests::retireDropsPeerMappingsAndTheCountStaysBounded()
         QVERIFY(publishWhenCredited(sessionA, static_cast<std::uint8_t>(index)));
         QVERIFY(sessionA.stats().mappedBackings <= 2U);
     }
-    // Use up the remaining credits without asking for more, then let every holder go.
-    while (sessionA.availableCredits() > 0U) {
-        QVERIFY(publishWhenCredited(sessionA, 0x01U));
-    }
+    // Stop publishing; publish-driven top-up keeps an active producer topped up with Granted-unused credits,
+    // so B recovers the shared budget through Reclaim, eviction, and Retire.
     QVERIFY(waitUntil([&] {
         for (GraphicsAllocationId id = 1; id <= 2U; ++id) {
             const auto state = broker.backingState(id);
-            if (!state || state.value() != GraphicsBackingState::Idle) return false;
+            if (!state || (state.value() != GraphicsBackingState::Idle && state.value() != GraphicsBackingState::Granted)) {
+                return false;
+            }
         }
         return true;
     }));
@@ -1950,6 +2021,314 @@ void GraphicsFramePlaneTests::secondHostOnSameBrokerRefusedUntilFirstDestroyed()
     QVERIFY(waitUntil([&] { return c.conn.session->availableCredits() == 1U; }));
     QVERIFY(publishWhenCredited(*c.conn.session, 0x55U, 512U));
     QVERIFY(waitUntil([&] { return secondObserver.frameCount() == 1U; }));
+}
+
+void GraphicsFramePlaneTests::steadySupplyStaysToppedUpWithoutExcessCreditRequests()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-steady-supply", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    constexpr std::size_t kSlots = 4U;
+    constexpr std::size_t kBytes = 256U;
+    constexpr int kWarmupFrames = 16;
+    constexpr int kMeasuredFrames = 2000;
+    QString err;
+    auto invitation = host.createProducerInvitation(100U, producer, {{kBytes, 64U, kSlots}}, &err);
+    QVERIFY2(invitation != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    GraphicsFramePlanePeerSession& session = *prod.conn.session;
+    QVERIFY(waitUntil([&] { return session.availableCredits() == kSlots; }));
+
+    for (int i = 0; i < kWarmupFrames; ++i) {
+        QVERIFY2(publishWhenCredited(session, static_cast<std::uint8_t>(i & 0xFF), kBytes),
+                 qPrintable(QStringLiteral("warmup frame %1").arg(i)));
+    }
+    QVERIFY(waitUntil([&] { return observer.frameCount() == static_cast<std::size_t>(kWarmupFrames); }));
+    // Publish-driven top-up runs before the last warmup frame's Release becomes Idle, leaving >= kSlots - 1 credits.
+    QVERIFY(waitUntil([&] { return session.availableCredits() >= kSlots - 1U; }));
+
+    std::uint64_t starvedFailuresAfterWarmup = 0;
+    for (int i = 0; i < kMeasuredFrames; ++i) {
+        const auto creditDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (session.availableCredits() == 0U) {
+            if (std::chrono::steady_clock::now() > creditDeadline) {
+                QFAIL(qPrintable(QStringLiteral("timed out waiting for top-up credit at frame %1").arg(i)));
+            }
+            std::this_thread::yield();
+        }
+        GraphicsFrame frame = makeFilledImageFrame(*session.context(), static_cast<std::uint8_t>(i & 0xFF), kBytes);
+        if (!frame.isValid()) {
+            ++starvedFailuresAfterWarmup;
+            QVERIFY2(waitUntil([&] {
+                frame = makeFilledImageFrame(*session.context(), static_cast<std::uint8_t>(i & 0xFF), kBytes);
+                return frame.isValid();
+            }), qPrintable(QStringLiteral("stalled waiting for credit at frame %1").arg(i)));
+        }
+        QCOMPARE(session.publish(frame), GraphicsPublishResult::Sent);
+    }
+
+    QVERIFY(waitUntil([&] {
+        return observer.frameCount() == static_cast<std::size_t>(kWarmupFrames + kMeasuredFrames);
+    }, 20000));
+    QCOMPARE(starvedFailuresAfterWarmup, std::uint64_t{0U});
+    QVERIFY2(session.stats().creditRequests <= std::uint64_t{4U},
+             qPrintable(QStringLiteral("creditRequests=%1").arg(session.stats().creditRequests)));
+    QVERIFY2(prod.acc.session->stats().creditRequests <= std::uint64_t{4U},
+             qPrintable(QStringLiteral("host creditRequests=%1").arg(prod.acc.session->stats().creditRequests)));
+}
+
+void GraphicsFramePlaneTests::topUpOnIdleFromAnotherSessionNeedsNoCreditRequest()
+{
+    GraphicsEngine engine({512U});
+    auto producerA = engine.registerProducer({"fp-idle-wake-a", 0U, 512U}).value();
+    auto producerB = engine.registerProducer({"fp-idle-wake-b", 0U, 512U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver hostObserver;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    ReaderObserver readerObserver;
+    readerObserver.retainFrames = true;
+    QString err;
+    auto readerInvitation = host.createReaderInvitation(300U, &err);
+    QVERIFY2(readerInvitation != nullptr, qPrintable(err));
+    auto reader = connectPeer(host, *readerInvitation, GraphicsPeerRole::Reader, readerObserver.options());
+    QVERIFY(reader.acc && reader.conn);
+
+    // Producer A fills the 512B budget with two 256B frames retained by the reader.
+    auto invA = host.createProducerInvitation(100U, producerA, {{256U, 64U, 2U}}, &err);
+    QVERIFY2(invA != nullptr, qPrintable(err));
+    auto a = connectPeer(host, *invA, GraphicsPeerRole::Producer);
+    QVERIFY(a.acc && a.conn);
+    QVERIFY(waitUntil([&] { return a.conn.session->availableCredits() == 2U; }));
+    QVERIFY(publishWhenCredited(*a.conn.session, 0x11U));
+    QVERIFY(publishWhenCredited(*a.conn.session, 0x22U));
+    QVERIFY(waitUntil([&] { return readerObserver.frameCount() == 2U; }));
+    QVERIFY(waitUntil([&] { return a.acc.session->stats().releases == 2U; }));
+
+    // Producer B connects while the budget is held by the reader (preGrant hits Capacity -> starved without reserve/CreditRequest).
+    auto invB = host.createProducerInvitation(200U, producerB, {{256U, 64U, 2U}}, &err);
+    QVERIFY2(invB != nullptr, qPrintable(err));
+    auto b = connectPeer(host, *invB, GraphicsPeerRole::Producer);
+    QVERIFY(b.acc && b.conn);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    QCOMPARE(b.conn.session->availableCredits(), std::size_t{0U});
+    QCOMPARE(b.conn.session->stats().creditRequests, std::uint64_t{0U});
+
+    // Reader drops its retained frames -> backings become Idle -> broker wakes starved B to its target with 0 CreditRequests.
+    {
+        std::lock_guard<std::mutex> lock(readerObserver.mutex);
+        readerObserver.retained.clear();
+    }
+    QVERIFY(waitUntil([&] { return reader.acc.session->stats().releases == 2U; }));
+    QVERIFY(waitUntil([&] { return b.conn.session->availableCredits() == 2U; }));
+    QCOMPARE(broker.grantedCredits(200U, b.acc.session->epoch()), std::size_t{2U});
+    QCOMPARE(b.conn.session->stats().creditRequests, std::uint64_t{0U});
+    QCOMPARE(b.acc.session->stats().creditRequests, std::uint64_t{0U});
+}
+
+void GraphicsFramePlaneTests::reclaimRecoversUnusedCreditsUnderBudgetPressure()
+{
+    GraphicsEngine engine({512U});
+    auto producerA = engine.registerProducer({"fp-reclaim-a", 0U, 512U}).value();
+    auto producerB = engine.registerProducer({"fp-reclaim-b", 0U, 512U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    QString err;
+    auto invA = host.createProducerInvitation(100U, producerA, {{256U, 64U, 2U}}, &err);
+    QVERIFY2(invA != nullptr, qPrintable(err));
+    auto a = connectPeer(host, *invA, GraphicsPeerRole::Producer);
+    QVERIFY(a.acc && a.conn);
+    QVERIFY(waitUntil([&] { return a.conn.session->availableCredits() == 2U; }));
+    QVERIFY(publishWhenCredited(*a.conn.session, 0x33U));
+    QVERIFY(publishWhenCredited(*a.conn.session, 0x44U));
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 2U; }));
+    QVERIFY(waitUntil([&] { return a.conn.session->availableCredits() >= 1U; }));
+
+    // B demands the full 512B budget without calling reserve() (no CreditRequest).
+    auto invB = host.createProducerInvitation(200U, producerB, {{512U, 64U, 1U}}, &err);
+    QVERIFY2(invB != nullptr, qPrintable(err));
+    auto b = connectPeer(host, *invB, GraphicsPeerRole::Producer);
+    QVERIFY(b.acc && b.conn);
+
+    QVERIFY(waitUntil([&] { return b.conn.session->availableCredits() == 1U; }));
+    QVERIFY(waitUntil([&] { return a.conn.session->stats().retires == 2U; }));
+    QVERIFY(a.acc.session->stats().reclaims >= 1U);
+    QVERIFY(a.conn.session->stats().reclaims >= 1U);
+    QCOMPARE(a.conn.session->availableCredits(), std::size_t{0U});
+    QCOMPARE(a.conn.session->stats().mappedBackings, std::size_t{0U});
+    QVERIFY(!a.conn.session->isClosed());
+    QVERIFY(!a.acc.session->hasEnded());
+    QCOMPARE(b.conn.session->stats().creditRequests, std::uint64_t{0U});
+}
+
+void GraphicsFramePlaneTests::reclaimPreservesReservedCredits()
+{
+    GraphicsEngine engine({768U});
+    auto producerA = engine.registerProducer({"fp-reclaim-res-a", 0U, 768U}).value();
+    auto producerB = engine.registerProducer({"fp-reclaim-res-b", 0U, 768U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    QString err;
+    auto invA = host.createProducerInvitation(100U, producerA, {{256U, 64U, 3U}}, &err);
+    QVERIFY2(invA != nullptr, qPrintable(err));
+    auto a = connectPeer(host, *invA, GraphicsPeerRole::Producer);
+    QVERIFY(a.acc && a.conn);
+    QVERIFY(waitUntil([&] { return a.conn.session->availableCredits() == 3U; }));
+
+    // Reserve one credit (not yet published) while leaving two unreserved in A's wallet.
+    GraphicsFrame reservedFrame = makeFilledImageFrame(*a.conn.session->context(), 0x7AU, 256U);
+    QVERIFY(reservedFrame.isValid());
+    QCOMPARE(a.conn.session->availableCredits(), std::size_t{2U});
+
+    // B needs 512B; A's 2 unreserved credits must be reclaimed while reservedFrame stays intact.
+    auto invB = host.createProducerInvitation(200U, producerB, {{512U, 64U, 1U}}, &err);
+    QVERIFY2(invB != nullptr, qPrintable(err));
+    auto b = connectPeer(host, *invB, GraphicsPeerRole::Producer);
+    QVERIFY(b.acc && b.conn);
+
+    QVERIFY(waitUntil([&] { return b.conn.session->availableCredits() == 1U; }));
+    QVERIFY(waitUntil([&] { return a.conn.session->stats().retires == 2U; }));
+    QCOMPARE(a.conn.session->availableCredits(), std::size_t{0U});
+    QCOMPARE(a.conn.session->stats().mappedBackings, std::size_t{1U});
+
+    QCOMPARE(a.conn.session->publish(reservedFrame), GraphicsPublishResult::Sent);
+    reservedFrame = {};
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
+    std::lock_guard<std::mutex> lock(observer.mutex);
+    QCOMPARE(observer.frames[0].first, std::uint8_t{0x7AU});
+}
+
+void GraphicsFramePlaneTests::goodbyeWithGrantInFlightCleanlyClosesRepeatedly()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-goodbye-race", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    constexpr int kIterations = 200;
+    for (int iter = 0; iter < kIterations; ++iter) {
+        QString err;
+        auto invitation = host.createProducerInvitation(100U + static_cast<GraphicsPeerId>(iter), producer,
+            {{256U, 64U, 2U}}, &err);
+        QVERIFY2(invitation != nullptr, qPrintable(err));
+
+        std::mutex peerEventMutex;
+        std::optional<GraphicsSessionEvent> peerEnded;
+        GraphicsPeerOptions peerOptions;
+        peerOptions.onSessionEvent = [&](const GraphicsSessionEvent& event) {
+            if (event.kind == GraphicsSessionEvent::Kind::Ended) {
+                std::lock_guard<std::mutex> lock(peerEventMutex);
+                peerEnded = event;
+            }
+        };
+        auto prod = connectPeer(host, *invitation, GraphicsPeerRole::Producer, std::move(peerOptions));
+        QVERIFY2(prod.acc && prod.conn, qPrintable(QStringLiteral("iter %1").arg(iter)));
+        const GraphicsPeerId peerId = prod.acc.session->peerId();
+        QVERIFY(waitUntil([&] { return prod.conn.session->availableCredits() >= 1U; }));
+
+        {
+            GraphicsFrame frame = makeFilledImageFrame(*prod.conn.session->context(), static_cast<std::uint8_t>(iter & 0xFF), 256U);
+            QVERIFY(frame.isValid());
+            QCOMPARE(prod.conn.session->publish(frame), GraphicsPublishResult::Sent);
+        }
+        // Immediately initiate Goodbye while publish-driven topUp() on the host may put a Grant in flight.
+        prod.conn.session->goodbye();
+
+        const auto ended = observer.waitEvent(GraphicsSessionEvent::Kind::Ended, peerId);
+        QVERIFY2(ended.has_value(), qPrintable(QStringLiteral("iter %1 missing host Ended").arg(iter)));
+        QCOMPARE(ended->reason, GraphicsSessionEndReason::CleanGoodbye);
+        QCOMPARE(ended->protocolError, GraphicsProtocolError::None);
+        QVERIFY(waitUntil([&] { return prod.acc.session->hasEnded() && prod.conn.session->isClosed(); }));
+        QCOMPARE(broker.totalGrantedCredits(), std::size_t{0U});
+        {
+            std::lock_guard<std::mutex> lock(peerEventMutex);
+            if (peerEnded.has_value()) {
+                QCOMPARE(peerEnded->protocolError, GraphicsProtocolError::None);
+            }
+        }
+    }
+}
+
+void GraphicsFramePlaneTests::activeProducerYieldsPublishTopUpWhileOtherStarved()
+{
+    GraphicsEngine engine({1024U * 1024U});
+    auto producerA = engine.registerProducer({"fp-yield-a", 0U, 1024U * 1024U}).value();
+    auto producerB = engine.registerProducer({"fp-yield-b", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver hostObserver;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    ReaderObserver readerObserver;
+    readerObserver.retainFrames = true;
+    QString err;
+    auto readerInvitation = host.createReaderInvitation(300U, &err);
+    QVERIFY2(readerInvitation != nullptr, qPrintable(err));
+    auto reader = connectPeer(host, *readerInvitation, GraphicsPeerRole::Reader, readerObserver.options());
+    QVERIFY(reader.acc && reader.conn);
+
+    auto invA = host.createProducerInvitation(100U, producerA, {{256U, 64U, 4U}}, &err);
+    QVERIFY2(invA != nullptr, qPrintable(err));
+    auto a = connectPeer(host, *invA, GraphicsPeerRole::Producer);
+    QVERIFY(a.acc && a.conn);
+    QVERIFY(waitUntil([&] { return a.conn.session->availableCredits() == 4U; }));
+
+    auto invB = host.createProducerInvitation(200U, producerB, {{256U, 64U, 1U}}, &err);
+    QVERIFY2(invB != nullptr, qPrintable(err));
+    auto b = connectPeer(host, *invB, GraphicsPeerRole::Producer);
+    QVERIFY(b.acc && b.conn);
+    QVERIFY(waitUntil([&] { return b.conn.session->availableCredits() == 1U; }));
+
+    // B publishes its 1 slot; the reader retains it so B's slot stays occupied.
+    QVERIFY(publishWhenCredited(*b.conn.session, 0x10U));
+    QVERIFY(waitUntil([&] { return readerObserver.frameCount() == 1U; }));
+    QVERIFY(waitUntil([&] { return b.acc.session->stats().releases == 1U; }));
+
+    // B attempts reserve() -> fails with Capacity -> sends CreditRequest, marking B starved on the host.
+    GraphicsFrameBuilder bRetry(*b.conn.session->context());
+    QVERIFY(!bRetry.reserve<std::uint8_t>(256U, 64U));
+    QVERIFY(waitUntil([&] { return b.acc.session->stats().creditRequests >= 1U; }));
+
+    // While B is starved, A's publish-driven top-up must yield and grant nothing.
+    const std::uint64_t aGrantsBefore = a.acc.session->stats().grants;
+    QVERIFY(publishWhenCredited(*a.conn.session, 0x20U));
+    QVERIFY(publishWhenCredited(*a.conn.session, 0x21U));
+    QVERIFY(waitUntil([&] { return readerObserver.frameCount() == 3U && a.acc.session->stats().releases >= 2U; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    QCOMPARE(a.acc.session->stats().grants, aGrantsBefore);
+    QCOMPARE(a.conn.session->availableCredits(), std::size_t{2U});
+
+    // Reader drops retained frames -> B is woken by BecameIdle and clears its starved flag.
+    {
+        std::lock_guard<std::mutex> lock(readerObserver.mutex);
+        readerObserver.retained.clear();
+    }
+    QVERIFY(waitUntil([&] { return b.conn.session->availableCredits() == 1U; }));
+
+    // Once no other session is starved, A's next Publish resumes topping up up to its active pipeline target.
+    QVERIFY(publishWhenCredited(*a.conn.session, 0x22U));
+    QVERIFY(waitUntil([&] { return a.conn.session->availableCredits() >= 3U; }));
+    QVERIFY(a.acc.session->stats().grants > aGrantsBefore);
 }
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneTests)

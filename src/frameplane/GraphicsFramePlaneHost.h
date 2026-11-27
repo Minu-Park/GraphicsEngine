@@ -187,7 +187,9 @@ private:
     GraphicsFramePlaneHost(
         GraphicsSharedBroker& broker,
         std::shared_ptr<HostShared> shared,
-        GraphicsSharedBroker::BackingFreedRegistration freedRegistration) noexcept;
+        GraphicsSharedBroker::BackingFreedRegistration freedRegistration,
+        GraphicsSharedBroker::CapacityAvailableRegistration capacityRegistration,
+        GraphicsSharedBroker::ReclaimNeededRegistration reclaimRegistration) noexcept;
 
     [[nodiscard]] GraphicsPeerAcceptResult handshake(
         GraphicsPeerInvitation& invitation,
@@ -197,6 +199,8 @@ private:
     GraphicsSharedBroker& m_broker;
     std::shared_ptr<HostShared> m_shared;
     GraphicsSharedBroker::BackingFreedRegistration m_freedRegistration;
+    GraphicsSharedBroker::CapacityAvailableRegistration m_capacityRegistration;
+    GraphicsSharedBroker::ReclaimNeededRegistration m_reclaimRegistration;
 };
 
 } // namespace GraphicsFramePlane
