@@ -46,6 +46,9 @@ struct GraphicsProducerStats
     std::size_t adoptedBytes = 0;
     std::size_t borrowedBytes = 0;
     std::size_t managedBytes = 0;
+    std::size_t mappedBytes = 0;
+    std::size_t mappedIdleBytes = 0;
+    std::size_t mappedRegions = 0;
 };
 
 struct GraphicsEngineStats
@@ -57,6 +60,9 @@ struct GraphicsEngineStats
     std::size_t adoptedBytes = 0;
     std::size_t borrowedBytes = 0;
     std::size_t managedBytes = 0;
+    std::size_t mappedBytes = 0;
+    std::size_t mappedIdleBytes = 0;
+    std::size_t mappedRegions = 0;
     std::size_t activeProducers = 0;
     std::size_t attachedViewers = 0;
     std::vector<GraphicsProducerStats> producers;
