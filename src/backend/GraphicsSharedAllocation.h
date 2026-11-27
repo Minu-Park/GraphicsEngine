@@ -24,11 +24,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <memory>
 #include <thread>
-#include <vector>
 
 class GraphicsEngine;
 class GraphicsProducer;
@@ -171,6 +169,23 @@ public:
         const SharedLayout& layout,
         bool writable);
 
+    /** Allocation-free callback descriptor invoked at most once when the last reference drops. */
+    struct FinalReleaseAction final
+    {
+        std::weak_ptr<void> owner;
+        std::uint64_t leaseId = 0;
+        std::uint32_t generation = 0;
+        void (*invoke)(
+            const std::weak_ptr<void>& owner,
+            std::uint64_t leaseId,
+            std::uint32_t generation) noexcept = nullptr;
+
+        [[nodiscard]] explicit operator bool() const noexcept
+        {
+            return invoke != nullptr;
+        }
+    };
+
     /**
      * Binds a Published read-only allocation to @p mapping after verifying the sealed generation word.
      * @p onFinalRelease runs once when the last reference drops; it must not throw.
@@ -179,7 +194,7 @@ public:
         const std::shared_ptr<Ipc::SharedRegion>& mapping,
         const SharedLayout& layout,
         std::uint32_t expectedGeneration,
-        std::function<void()> onFinalRelease = {});
+        FinalReleaseAction onFinalRelease = {});
 
     /**
      * Binds a Writable allocation of @p generation to a writable @p mapping granted to this peer.
@@ -190,7 +205,7 @@ public:
         const SharedLayout& layout,
         std::uint32_t generation,
         std::uint64_t domainId,
-        std::function<void()> onFinalRelease = {});
+        FinalReleaseAction onFinalRelease = {});
 
     [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> openReadOnly(
         Ipc::RegionDescriptor descriptor,
@@ -285,5 +300,5 @@ private:
     std::shared_ptr<Ipc::SharedRegion> m_region;
     bool m_readOnlyView = false;
     // Runs once from destroy(); set only on peer-side allocations, which have no arena.
-    std::function<void()> m_finalRelease;
+    FinalReleaseAction m_finalRelease;
 };

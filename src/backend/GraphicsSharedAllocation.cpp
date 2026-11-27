@@ -152,7 +152,7 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindReadOnly(
     const std::shared_ptr<Ipc::SharedRegion>& mapping,
     const SharedLayout& layout,
     const std::uint32_t expectedGeneration,
-    std::function<void()> onFinalRelease)
+    FinalReleaseAction onFinalRelease)
 {
     if (!mapping || mapping->isWritable() || mapping->constData() == nullptr || expectedGeneration == 0U
         || !layoutIsValid(layout) || static_cast<std::size_t>(mapping->size()) != layout.mappedBytes)
@@ -180,7 +180,7 @@ GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::bindWritable(
     const SharedLayout& layout,
     const std::uint32_t generation,
     const std::uint64_t domainId,
-    std::function<void()> onFinalRelease)
+    FinalReleaseAction onFinalRelease)
 {
     if (!mapping || !mapping->isWritable() || mapping->data() == nullptr || generation == 0U || domainId == 0U
         || !layoutIsValid(layout) || static_cast<std::size_t>(mapping->size()) != layout.mappedBytes)
@@ -412,9 +412,9 @@ void GraphicsSharedAllocation::destroy() noexcept
 {
     if (m_finalRelease)
     {
-        auto hook = std::move(m_finalRelease);
-        m_finalRelease = nullptr;
-        hook();
+        FinalReleaseAction hook = std::move(m_finalRelease);
+        m_finalRelease = {};
+        hook.invoke(hook.owner, hook.leaseId, hook.generation);
     }
     if (auto arena = m_arena.lock())
     {

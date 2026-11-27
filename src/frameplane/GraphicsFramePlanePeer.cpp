@@ -202,10 +202,29 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>
         }
     }
 
-    [[nodiscard]] std::function<void()> releaseHook(const GraphicsLeaseId leaseId, const std::uint32_t generation)
+    static void releaseThunk(
+        const std::weak_ptr<void>& owner, const std::uint64_t leaseId, const std::uint32_t generation) noexcept
     {
-        return [weak = weak_from_this(), leaseId, generation] {
-            if (const auto core = weak.lock()) core->sendRelease(leaseId, generation);
+        try
+        {
+            if (const auto core = std::static_pointer_cast<Core>(owner.lock()))
+            {
+                core->sendRelease(leaseId, generation);
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+
+    [[nodiscard]] GraphicsSharedAllocation::FinalReleaseAction releaseHook(
+        const GraphicsLeaseId leaseId, const std::uint32_t generation)
+    {
+        return GraphicsSharedAllocation::FinalReleaseAction{
+            weak_from_this(),
+            leaseId,
+            generation,
+            &Core::releaseThunk
         };
     }
 
