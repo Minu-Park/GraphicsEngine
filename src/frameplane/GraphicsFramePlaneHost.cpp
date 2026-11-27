@@ -488,6 +488,9 @@ struct GraphicsFramePlaneHostSession::Impl
                     outbox.completeLocked(link);
                     if (backing->phase == InstallPhase::RetireQueued && activeRetireQueued > 0U) {
                         --activeRetireQueued;
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+                        GraphicsFramePlaneTestProbe::recordRetireQueueDelta(-1);
+#endif
                     }
                     backing->phase = InstallPhase::Retired;
                 }
@@ -593,6 +596,9 @@ struct GraphicsFramePlaneHostSession::Impl
                 detached = nxt;
             }
             activeRetireQueued = 0U;
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+            GraphicsFramePlaneTestProbe::resetRetireQueueCount();
+#endif
             droppedInstalled.swap(installed);
             droppedGrants.swap(grants);
             droppedReaderLeases.swap(readerLeases);
@@ -1175,6 +1181,9 @@ struct GraphicsFramePlaneHostSession::Impl
                     if (status == Outbox::CommitStatus::Committed) {
                         backing->phase = InstallPhase::RetireQueued;
                         ++activeRetireQueued;
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+                        GraphicsFramePlaneTestProbe::recordRetireQueueDelta(1);
+#endif
                         const std::size_t currentHW = statRetireHighWater.load(std::memory_order_relaxed);
                         if (activeRetireQueued > currentHW) {
                             statRetireHighWater.store(activeRetireQueued, std::memory_order_relaxed);
@@ -1189,6 +1198,10 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         droppedDesc.reset();
         droppedBacking.reset();
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+        // Test-only: the Retire link is committed, but hold its wake so the test can inspect the queued high-water.
+        if (shouldWake) GraphicsFramePlaneTestProbe::waitFreedObserverGate();
+#endif
         if (externalViolation) {
             outbox.signalExternalViolation();
         } else {

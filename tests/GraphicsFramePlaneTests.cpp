@@ -54,6 +54,11 @@ std::mutex peerGateMutex;
 std::condition_variable peerGateCondition;
 bool peerGateClosed = false;
 bool peerGateEntered = false;
+std::mutex freedObserverGateMutex;
+std::condition_variable freedObserverGateCondition;
+bool freedObserverGateClosed = false;
+bool freedObserverGateEntered = false;
+std::atomic<std::size_t> retireQueueDepth{0};
 std::atomic<unsigned> smallRequests{0};
 std::atomic<unsigned> largeRequests{0};
 std::atomic<unsigned> otherRequests{0};
@@ -67,6 +72,25 @@ void waitPeerPumpGate() noexcept
     peerGateCondition.notify_all();
     peerGateCondition.wait(lock, [] { return !peerGateClosed; });
 }
+void waitFreedObserverGate() noexcept
+{
+    std::unique_lock<std::mutex> lock(freedObserverGateMutex);
+    if (!freedObserverGateClosed) return;
+    freedObserverGateEntered = true;
+    freedObserverGateCondition.notify_all();
+    freedObserverGateCondition.wait(lock, [] { return !freedObserverGateClosed; });
+}
+void recordRetireQueueDelta(const std::ptrdiff_t delta) noexcept
+{
+    auto current = retireQueueDepth.load(std::memory_order_relaxed);
+    while (delta > 0 && !retireQueueDepth.compare_exchange_weak(
+               current, current + static_cast<std::size_t>(delta), std::memory_order_relaxed)) {}
+    while (delta < 0 && current >= static_cast<std::size_t>(-delta)
+           && !retireQueueDepth.compare_exchange_weak(
+               current, current - static_cast<std::size_t>(-delta), std::memory_order_relaxed)) {}
+}
+void resetRetireQueueCount() noexcept { retireQueueDepth.store(0U, std::memory_order_relaxed); }
+std::size_t retireQueueCount() noexcept { return retireQueueDepth.load(std::memory_order_relaxed); }
 void recordCreditRequest(std::uint64_t bytes, std::uint64_t alignment) noexcept
 {
     if (bytes == 256U && alignment == 64U) ++smallRequests;
@@ -434,6 +458,7 @@ private slots:
     void noAllocViewsScratchMultiLease();
     void noAllocRoster();
     void noAllocReaderSlot();
+    void retireHighWaterStaysBoundedWithFreedObserverStalled();
 #endif
     void outboxPreservesBatchAndReleaseOrder();
     void outboxCommitReusesLinksWithoutAllocating();
@@ -1298,6 +1323,92 @@ void GraphicsFramePlaneTests::retireDropsPeerMappingsAndTheCountStaysBounded()
     QCOMPARE(b.conn.session->stats().mappedBackings, std::size_t{1U});
     QVERIFY(!sessionA.isClosed());
 }
+
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+void GraphicsFramePlaneTests::retireHighWaterStaysBoundedWithFreedObserverStalled()
+{
+    constexpr std::size_t kBackings = 2U;
+    std::size_t observedHighWater = 0U;
+    for (int round = 0; round < 4; ++round) {
+        GraphicsEngine engine({512U});
+        auto producerA = engine.registerProducer({"fp-retire-gate-a", 0U, 512U}).value();
+        auto producerB = engine.registerProducer({"fp-retire-gate-b", 0U, 512U}).value();
+        GraphicsSharedBroker broker(engine);
+        HostObserver observer;
+        auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+        QVERIFY(hostHolder.hasValue());
+        GraphicsFramePlaneHost& host = *hostHolder.value();
+
+        QString err;
+        auto invitationA = host.createProducerInvitation(100U, producerA, {{256U, 64U, kBackings}}, &err);
+        QVERIFY2(invitationA != nullptr, qPrintable(err));
+        auto a = connectPeer(host, *invitationA, GraphicsPeerRole::Producer);
+        QVERIFY(a.acc && a.conn);
+        GraphicsFramePlanePeerSession& sessionA = *a.conn.session;
+        QVERIFY(waitUntil([&] { return sessionA.availableCredits() == kBackings; }));
+        while (sessionA.availableCredits() > 0U) {
+            QVERIFY(publishWhenCredited(sessionA, static_cast<std::uint8_t>(round + 1U)));
+        }
+        QVERIFY(waitUntil([&] {
+            for (GraphicsAllocationId id = 1; id <= kBackings; ++id) {
+                const auto state = broker.backingState(id);
+                if (!state || state.value() != GraphicsBackingState::Idle) return false;
+            }
+            return true;
+        }));
+        QCOMPARE(sessionA.stats().mappedBackings, kBackings);
+
+        GraphicsFramePlaneTestProbe::resetRetireQueueCount();
+        {
+            std::lock_guard<std::mutex> lock(freedObserverGateMutex);
+            freedObserverGateEntered = false;
+            freedObserverGateClosed = true;
+        }
+        const auto openGate = [] {
+            {
+                std::lock_guard<std::mutex> lock(freedObserverGateMutex);
+                freedObserverGateClosed = false;
+            }
+            freedObserverGateCondition.notify_all();
+        };
+        auto invitationB = host.createProducerInvitation(200U, producerB, {{512U, 64U, 1U}}, &err);
+        QVERIFY2(invitationB != nullptr, qPrintable(err));
+        auto bFuture = std::async(std::launch::async, [&] {
+            return connectPeer(host, *invitationB, GraphicsPeerRole::Producer);
+        });
+        const auto resetGate = qScopeGuard(openGate);
+        {
+            std::unique_lock<std::mutex> lock(freedObserverGateMutex);
+            QVERIFY(freedObserverGateCondition.wait_for(lock, std::chrono::seconds(10), [] {
+                return freedObserverGateEntered;
+            }));
+        }
+        const std::size_t queuedWhileStalled = GraphicsFramePlaneTestProbe::retireQueueCount();
+        QVERIFY(queuedWhileStalled >= 1U);
+        QVERIFY(queuedWhileStalled <= kBackings);
+        const std::size_t highWaterWhileStalled = a.acc.session->stats().retireHighWater;
+        QVERIFY(highWaterWhileStalled >= 1U);
+        QVERIFY(highWaterWhileStalled <= kBackings);
+        observedHighWater = std::max(observedHighWater, highWaterWhileStalled);
+
+        openGate();
+        auto b = bFuture.get();
+        QVERIFY(b.acc && b.conn);
+        QVERIFY(waitUntil([&] {
+            return a.acc.session->stats().retires == kBackings && sessionA.stats().retires == kBackings;
+        }));
+        QVERIFY(waitUntil([&] { return GraphicsFramePlaneTestProbe::retireQueueCount() == 0U; }));
+        QCOMPARE(a.acc.session->stats().retires, std::uint64_t{kBackings});
+        QCOMPARE(sessionA.stats().retires, std::uint64_t{kBackings});
+        QCOMPARE(sessionA.stats().mappedBackings, std::size_t{0U});
+        QCOMPARE(broker.quarantinedBackingCount(), std::size_t{0U});
+        QVERIFY(a.acc.session->stats().retireHighWater <= kBackings);
+    }
+    qInfo() << "Retire outbox high-water with stalled freed observer:" << observedHighWater;
+    QVERIFY(observedHighWater >= 1U);
+    QVERIFY(observedHighWater <= kBackings);
+}
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------
 // 9. Hostile Publish
