@@ -1,3 +1,4 @@
+#include "backend/GraphicsFramePlaneTestProbe.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/ManagedArenaBlock.h"
@@ -67,24 +68,6 @@ void addUniquePeerKey(std::vector<PeerEpochKey>& vec, const PeerEpochKey& key)
     }
 }
 
-class LeaseSpanCollector final
-{
-public:
-    std::vector<const GraphicsAllocation*> allocations;
-
-    template <typename T>
-    void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t)
-    {
-        if (span.empty()) return;
-        const GraphicsAllocation* ptr = span.allocation().get();
-        if (ptr == nullptr) return;
-        if (std::find(allocations.begin(), allocations.end(), ptr) == allocations.end())
-        {
-            allocations.push_back(ptr);
-        }
-    }
-};
-
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -93,9 +76,6 @@ public:
 
 struct GraphicsSharedCreditWallet::Impl final
 {
-    struct CreditSlot;
-    using ReservedMap = std::unordered_map<const GraphicsAllocation*, CreditSlot*>;
-
     struct CreditSlot final
     {
         GraphicsAllocationId allocationId = 0;
@@ -104,9 +84,9 @@ struct GraphicsSharedCreditWallet::Impl final
         std::size_t bucketIndex = 0;
         // The wallet's own reference, so a builder dropped before publication cannot strand the credit.
         GraphicsAllocationRef backing;
-        ReservedMap::node_type reservedNode;
         CreditSlot* prevReserved = nullptr;
         CreditSlot* nextReserved = nullptr;
+        CreditSlot* nextFree = nullptr;
         CreditSlot* nextDrop = nullptr;
     };
 
@@ -116,6 +96,133 @@ struct GraphicsSharedCreditWallet::Impl final
         std::vector<CreditSlot*> freeCredits;
         std::size_t reservedCount = 0;
     };
+
+    [[nodiscard]] static std::size_t nextPowerOfTwo(const std::size_t minCap) noexcept
+    {
+        std::size_t cap = 16U;
+        while (cap < minCap)
+        {
+            if (cap > (std::numeric_limits<std::size_t>::max)() / 2U) return cap;
+            cap <<= 1U;
+        }
+        return cap;
+    }
+
+    [[nodiscard]] std::size_t hashAlloc(const GraphicsAllocation* const ptr) const noexcept
+    {
+        std::uintptr_t v = reinterpret_cast<std::uintptr_t>(ptr);
+        v ^= v >> 33U;
+        v *= 0xff51afd7ed558ccdULL;
+        v ^= v >> 33U;
+        return static_cast<std::size_t>(v) & reservedMask;
+    }
+
+    [[nodiscard]] CreditSlot* acquireFreeSlotLocked() noexcept
+    {
+        CreditSlot* const slot = freeSlotHead;
+        if (slot == nullptr) return nullptr;
+        freeSlotHead = slot->nextFree;
+        slot->nextFree = nullptr;
+        slot->nextDrop = nullptr;
+        slot->prevReserved = nullptr;
+        slot->nextReserved = nullptr;
+        return slot;
+    }
+
+    void releaseFreeSlotLocked(CreditSlot* const slot) noexcept
+    {
+        if (slot == nullptr) return;
+        slot->allocationId = 0U;
+        slot->leaseId = 0U;
+        slot->generation = 0U;
+        slot->bucketIndex = 0U;
+        slot->prevReserved = nullptr;
+        slot->nextReserved = nullptr;
+        slot->nextDrop = nullptr;
+        slot->nextFree = freeSlotHead;
+        freeSlotHead = slot;
+    }
+
+    void returnDropListOutsideAndRecycle(CreditSlot* dropHead) noexcept
+    {
+        if (dropHead == nullptr) return;
+        CreditSlot* cur = dropHead;
+        while (cur != nullptr)
+        {
+            cur->backing = {};
+            cur = cur->nextDrop;
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        while (dropHead != nullptr)
+        {
+            CreditSlot* const next = dropHead->nextDrop;
+            releaseFreeSlotLocked(dropHead);
+            dropHead = next;
+        }
+    }
+
+    [[nodiscard]] bool insertReservedLocked(CreditSlot* const slot) noexcept
+    {
+        if (reservedTable == nullptr || reservedCapacity == 0U || slot == nullptr) return false;
+        const GraphicsAllocation* const key = slot->backing.get();
+        if (key == nullptr) return false;
+        std::size_t idx = hashAlloc(key);
+        for (std::size_t probed = 0U; probed < reservedCapacity; ++probed)
+        {
+            CreditSlot* const existing = reservedTable[idx];
+            if (existing == nullptr)
+            {
+                reservedTable[idx] = slot;
+                return true;
+            }
+            if (existing->backing.get() == key) return false;
+            idx = (idx + 1U) & reservedMask;
+        }
+        return false;
+    }
+
+    [[nodiscard]] CreditSlot* findAndEraseReservedLocked(const GraphicsAllocation* const key) noexcept
+    {
+        if (reservedTable == nullptr || reservedCapacity == 0U || key == nullptr) return nullptr;
+        std::size_t idx = hashAlloc(key);
+        for (std::size_t probed = 0U; probed < reservedCapacity; ++probed)
+        {
+            CreditSlot* const cand = reservedTable[idx];
+            if (cand == nullptr) return nullptr;
+            if (cand->backing.get() == key)
+            {
+                std::size_t hole = idx;
+                for (;;)
+                {
+                    const std::size_t next = (hole + 1U) & reservedMask;
+                    CreditSlot* const moveCand = reservedTable[next];
+                    if (moveCand == nullptr) break;
+                    const std::size_t ideal = hashAlloc(moveCand->backing.get());
+                    if (((hole - ideal) & reservedMask) < ((next - ideal) & reservedMask))
+                    {
+                        reservedTable[hole] = moveCand;
+                        hole = next;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+                reservedTable[hole] = nullptr;
+                return cand;
+            }
+            idx = (idx + 1U) & reservedMask;
+        }
+        return nullptr;
+    }
+
+    void clearReservedTableLocked() noexcept
+    {
+        if (reservedTable != nullptr)
+        {
+            std::fill_n(reservedTable.get(), reservedCapacity, nullptr);
+        }
+    }
 
     void linkReservedLocked(CreditSlot* const slot) noexcept
     {
@@ -165,9 +272,7 @@ struct GraphicsSharedCreditWallet::Impl final
                 && shared->hasSoleReference())
             {
                 unlinkReservedLocked(cur);
-                cur->reservedNode = reservedByAlloc.extract(cur->backing.get());
-                cur->reservedNode.key() = nullptr;
-                cur->reservedNode.mapped() = nullptr;
+                (void)findAndEraseReservedLocked(cur->backing.get());
                 buckets[bucketIndex].freeCredits.push_back(cur);
             }
             cur = next;
@@ -195,7 +300,7 @@ struct GraphicsSharedCreditWallet::Impl final
             if (isValidBackingClass(cls)) ++validCount;
         }
         buckets.reserve(validCount);
-        std::size_t totalSlots = 0;
+        std::size_t computedSlots = 0;
         const std::size_t maxSlots = (std::numeric_limits<std::size_t>::max)();
         for (const auto& cls : classes)
         {
@@ -205,30 +310,32 @@ struct GraphicsSharedCreditWallet::Impl final
                 bucket.spec = cls;
                 bucket.freeCredits.reserve(cls.slotCount);
                 buckets.push_back(std::move(bucket));
-                totalSlots = (cls.slotCount <= maxSlots - totalSlots) ? (totalSlots + cls.slotCount) : maxSlots;
+                computedSlots = (cls.slotCount <= maxSlots - computedSlots)
+                    ? (computedSlots + cls.slotCount)
+                    : maxSlots;
             }
         }
-        reservedByAlloc.reserve(totalSlots);
+        totalSlots = computedSlots;
+        if (totalSlots > 0U)
+        {
+            slotPool = std::make_unique<CreditSlot[]>(totalSlots);
+            for (std::size_t i = totalSlots; i > 0U; --i)
+            {
+                CreditSlot& s = slotPool[i - 1U];
+                s.nextFree = freeSlotHead;
+                freeSlotHead = &s;
+            }
+            const std::size_t minCap = (totalSlots <= (std::numeric_limits<std::size_t>::max)() / 2U)
+                ? (totalSlots * 2U)
+                : (std::numeric_limits<std::size_t>::max)();
+            reservedCapacity = nextPowerOfTwo(minCap);
+            reservedMask = reservedCapacity - 1U;
+            reservedTable = std::make_unique<CreditSlot*[]>(reservedCapacity);
+            (void)aliasPool.warmup(totalSlots);
+        }
     }
 
-    ~Impl()
-    {
-        for (auto& bucket : buckets)
-        {
-            for (CreditSlot* slot : bucket.freeCredits)
-            {
-                delete slot;
-            }
-        }
-        while (reservedHead != nullptr)
-        {
-            CreditSlot* slot = reservedHead;
-            reservedHead = slot->nextReserved;
-            slot->prevReserved = nullptr;
-            slot->nextReserved = nullptr;
-            delete slot;
-        }
-    }
+    ~Impl() = default;
 
     [[nodiscard]] std::size_t findFittingBucketLocked(
         const std::size_t bytes, const std::size_t alignment) const noexcept
@@ -243,16 +350,52 @@ struct GraphicsSharedCreditWallet::Impl final
         return buckets.size();
     }
 
+    struct SubmittedLeaseSpanVisitor final
+    {
+        Impl& impl;
+        GraphicsSubmittedLease* out;
+        std::size_t maxOut;
+        std::size_t& outCount;
+        CreditSlot*& drops;
+
+        void visitAlloc(const GraphicsAllocation* const alloc) noexcept
+        {
+            if (alloc == nullptr) return;
+            CreditSlot* const slot = impl.findAndEraseReservedLocked(alloc);
+            if (slot == nullptr) return;
+            if (outCount < maxOut)
+            {
+                out[outCount++] = GraphicsSubmittedLease{
+                    slot->allocationId, slot->leaseId, slot->generation};
+            }
+            impl.unlinkReservedLocked(slot);
+            slot->nextDrop = drops;
+            drops = slot;
+        }
+
+        template <typename T>
+        void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t) noexcept
+        {
+            if (!span.empty()) visitAlloc(span.allocation().get());
+        }
+    };
+
     const GraphicsPeerId peerId = 0;
     const GraphicsConnectionEpoch epoch = 0;
     const std::uint64_t domainId = 0;
     const CreditRequestCallback requestCallback;
+    std::size_t totalSlots = 0;
+    GraphicsSharedAllocationPool aliasPool;
 
     mutable std::mutex mutex;
     bool shuttingDown = false;
     std::size_t asyncRequests = 0;
     std::vector<ClassBucket> buckets;
-    ReservedMap reservedByAlloc;
+    std::unique_ptr<CreditSlot[]> slotPool;
+    CreditSlot* freeSlotHead = nullptr;
+    std::unique_ptr<CreditSlot*[]> reservedTable;
+    std::size_t reservedCapacity = 0;
+    std::size_t reservedMask = 0;
     CreditSlot* reservedHead = nullptr;
 };
 
@@ -267,6 +410,7 @@ public:
     GraphicsResult<GraphicsAllocationSlice> allocate(
         const std::size_t bytes, const std::size_t alignment) noexcept override
     {
+        FRAMEPLANE_TEST_PROBE(PeerPublish);
         if (bytes == 0U || !isPowerOfTwo(alignment))
         {
             return GraphicsFrameError::InvalidInput;
@@ -281,7 +425,7 @@ public:
         GraphicsResult<GraphicsAllocationSlice> okSlice(GraphicsFrameError::Capacity);
         bool reservedOk = false;
         // Declared before the mutex so invalid slots and their backing refs drop outside the lock.
-        std::unique_ptr<GraphicsSharedCreditWallet::Impl::CreditSlot> badSlot;
+        GraphicsSharedCreditWallet::Impl::CreditSlot* badSlot = nullptr;
         {
             std::lock_guard<std::mutex> lock(impl->mutex);
             if (impl->shuttingDown)
@@ -300,35 +444,28 @@ public:
                     }
                     if (!bucket.freeCredits.empty())
                     {
-                        auto* slot = bucket.freeCredits.back();
+                        auto* const slot = bucket.freeCredits.back();
                         bucket.freeCredits.pop_back();
                         const GraphicsAllocation* key = slot->backing.get();
                         if (key == nullptr || slot->backing->state() != GraphicsAllocationState::Writable
                             || slot->backing->capacity() < bytes)
                         {
-                            badSlot.reset(slot);
+                            slot->nextDrop = nullptr;
+                            badSlot = slot;
+                            failError = GraphicsFrameError::Allocation;
+                        }
+                        else if (!impl->insertReservedLocked(slot))
+                        {
+                            slot->nextDrop = nullptr;
+                            badSlot = slot;
                             failError = GraphicsFrameError::Allocation;
                         }
                         else
                         {
                             GraphicsAllocationRef handed = slot->backing;
-                            slot->reservedNode.key() = key;
-                            slot->reservedNode.mapped() = slot;
-                            auto insertRes = impl->reservedByAlloc.insert(std::move(slot->reservedNode));
-                            if (!insertRes.inserted)
-                            {
-                                slot->reservedNode = std::move(insertRes.node);
-                                slot->reservedNode.key() = nullptr;
-                                slot->reservedNode.mapped() = nullptr;
-                                badSlot.reset(slot);
-                                failError = GraphicsFrameError::Allocation;
-                            }
-                            else
-                            {
-                                impl->linkReservedLocked(slot);
-                                okSlice = GraphicsAllocationSlice{std::move(handed), 0U, bytes};
-                                reservedOk = true;
-                            }
+                            impl->linkReservedLocked(slot);
+                            okSlice = GraphicsAllocationSlice{std::move(handed), 0U, bytes};
+                            reservedOk = true;
                         }
                     }
                     else if (impl->requestCallback)
@@ -341,7 +478,10 @@ public:
                 }
             }
         }
-        badSlot.reset();
+        if (badSlot != nullptr)
+        {
+            impl->returnDropListOutsideAndRecycle(badSlot);
+        }
 
         if (reservedOk) return okSlice;
         if (hasCallback)
@@ -407,31 +547,11 @@ bool GraphicsSharedCreditWallet::depositCredit(
     }
 
     // Frames reference a wallet-owned alias, so its reference count shows when a reservation was abandoned.
-    auto aliasRes = GraphicsSharedAllocation::createWritableAlias(writableBacking);
+    auto aliasRes = m_impl->aliasPool.createWritableAlias(writableBacking);
     if (!aliasRes) return false;
     if (graphics_backend_detail::shouldForceAllocationFailure()) return false;
 
-    std::unique_ptr<Impl::CreditSlot> slot(new (std::nothrow) Impl::CreditSlot{});
-    if (!slot) return false;
-    try
-    {
-        Impl::ReservedMap tmp;
-        tmp.emplace(nullptr, nullptr);
-        slot->reservedNode = tmp.extract(tmp.begin());
-        slot->reservedNode.key() = nullptr;
-        slot->reservedNode.mapped() = nullptr;
-    }
-    catch (const std::bad_alloc&)
-    {
-        return false;
-    }
-
-    slot->allocationId = grant.allocationId;
-    slot->leaseId = grant.leaseId;
-    slot->generation = grant.generation;
-    slot->backing = std::move(aliasRes).value();
-
-    // Mutex sits inside this block so a rejected slot and its backing ref drop unlocked on exit.
+    GraphicsAllocationRef alias = std::move(aliasRes).value();
     std::lock_guard<std::mutex> lock(m_impl->mutex);
     if (m_impl->shuttingDown) return false;
 
@@ -447,8 +567,15 @@ bool GraphicsSharedCreditWallet::depositCredit(
     {
         return false;
     }
+    Impl::CreditSlot* const slot = m_impl->acquireFreeSlotLocked();
+    if (slot == nullptr) return false;
+
+    slot->allocationId = grant.allocationId;
+    slot->leaseId = grant.leaseId;
+    slot->generation = grant.generation;
     slot->bucketIndex = bucketIndex;
-    bucket.freeCredits.push_back(slot.release());
+    slot->backing = std::move(alias);
+    bucket.freeCredits.push_back(slot);
     return true;
 }
 
@@ -482,43 +609,35 @@ std::size_t GraphicsSharedCreditWallet::asyncRequestCount() const noexcept
     return m_impl->asyncRequests;
 }
 
-std::vector<GraphicsSubmittedLease> GraphicsSharedCreditWallet::takeSubmittedLeases(const GraphicsFrame& frame)
+std::size_t GraphicsSharedCreditWallet::takeSubmittedLeases(
+    const GraphicsFrame& frame,
+    GraphicsSubmittedLease* const outLeases,
+    const std::size_t maxLeases) noexcept
 {
-    std::vector<GraphicsSubmittedLease> out;
-    if (!m_impl) return out;
-    LeaseSpanCollector collector;
-    graphics_frame_detail::forEachSpan(frame, collector);
-    out.reserve(collector.allocations.size());
+    if (!m_impl || (maxLeases > 0U && outLeases == nullptr)) return 0U;
 
+    std::size_t count = 0U;
     // Declared before the lock so extracted slots and their backing refs drop outside mutex.
     Impl::CreditSlot* dropHead = nullptr;
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         if (!m_impl->shuttingDown)
         {
-            for (const GraphicsAllocation* alloc : collector.allocations)
-            {
-                const auto it = m_impl->reservedByAlloc.find(alloc);
-                if (it != m_impl->reservedByAlloc.end())
-                {
-                    Impl::CreditSlot* slot = it->second;
-                    out.push_back(GraphicsSubmittedLease{
-                        slot->allocationId, slot->leaseId, slot->generation});
-                    m_impl->unlinkReservedLocked(slot);
-                    slot->reservedNode = m_impl->reservedByAlloc.extract(it);
-                    slot->nextDrop = dropHead;
-                    dropHead = slot;
-                }
-            }
+            Impl::SubmittedLeaseSpanVisitor visitor{*m_impl, outLeases, maxLeases, count, dropHead};
+            graphics_frame_detail::forEachSpan(frame, visitor);
         }
     }
-    while (dropHead != nullptr)
-    {
-        Impl::CreditSlot* slot = dropHead;
-        dropHead = slot->nextDrop;
-        slot->nextDrop = nullptr;
-        delete slot;
-    }
+    m_impl->returnDropListOutsideAndRecycle(dropHead);
+    return count;
+}
+
+std::vector<GraphicsSubmittedLease> GraphicsSharedCreditWallet::takeSubmittedLeases(const GraphicsFrame& frame)
+{
+    std::vector<GraphicsSubmittedLease> out;
+    if (!m_impl || m_impl->totalSlots == 0U) return out;
+    out.resize(m_impl->totalSlots);
+    const std::size_t count = takeSubmittedLeases(frame, out.data(), out.size());
+    out.resize(count);
     return out;
 }
 
@@ -558,13 +677,7 @@ std::size_t GraphicsSharedCreditWallet::reclaimCredits(
         }
     }
 
-    while (dropHead != nullptr)
-    {
-        Impl::CreditSlot* const slot = dropHead;
-        dropHead = slot->nextDrop;
-        slot->nextDrop = nullptr;
-        delete slot;
-    }
+    m_impl->returnDropListOutsideAndRecycle(dropHead);
     return reclaimed;
 }
 
@@ -581,13 +694,13 @@ void GraphicsSharedCreditWallet::shutdown() noexcept
         dropBuckets = std::move(m_impl->buckets);
         dropReserved = m_impl->reservedHead;
         m_impl->reservedHead = nullptr;
-        m_impl->reservedByAlloc.clear();
+        m_impl->clearReservedTableLocked();
     }
     for (auto& bucket : dropBuckets)
     {
         for (Impl::CreditSlot* slot : bucket.freeCredits)
         {
-            delete slot;
+            slot->backing = {};
         }
     }
     while (dropReserved != nullptr)
@@ -596,7 +709,7 @@ void GraphicsSharedCreditWallet::shutdown() noexcept
         dropReserved = slot->nextReserved;
         slot->prevReserved = nullptr;
         slot->nextReserved = nullptr;
-        delete slot;
+        slot->backing = {};
     }
 }
 
@@ -884,34 +997,21 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         }
     };
 
-    struct LocalViewPinGuard final
+    static void releaseLocalViewPinThunk(
+        const std::weak_ptr<void>& owner,
+        const std::uint64_t allocationId,
+        const std::uint32_t generation) noexcept
     {
-        LocalViewPinGuard(
-            std::weak_ptr<Impl> brokerRef,
-            const GraphicsAllocationId id,
-            const std::uint32_t gen) noexcept
-            : broker(std::move(brokerRef)), allocationId(id), generation(gen)
+        if (const auto locked = owner.lock())
         {
+            std::static_pointer_cast<Impl>(locked)->releaseLocalViewPin(allocationId, generation);
         }
-        LocalViewPinGuard(const LocalViewPinGuard&) = delete;
-        LocalViewPinGuard& operator=(const LocalViewPinGuard&) = delete;
-
-        std::weak_ptr<Impl> broker;
-        GraphicsAllocationId allocationId = 0;
-        std::uint32_t generation = 0;
-
-        ~LocalViewPinGuard()
-        {
-            if (auto locked = broker.lock())
-            {
-                locked->releaseLocalViewPin(allocationId, generation);
-            }
-        }
-    };
+    }
 
     explicit Impl(std::weak_ptr<graphics_backend_detail::ManagedArena> arenaRef) noexcept
         : arena(std::move(arenaRef))
         , brokerId(graphics_backend_detail::SharedArenaAccess::registerBroker(arena.lock()))
+        , localViewPool(16U)
     {
     }
 
@@ -1420,6 +1520,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     std::unordered_map<std::uint64_t, ProducerCreditCell*> creditCellsByProducer;
     ProducerCreditCell* creditCellsHead = nullptr;
     ProducerCreditCell* dirtyCreditHead = nullptr;
+    GraphicsSharedAllocationPool localViewPool;
 
     bool shuttingDown = false;
     GraphicsAllocationId nextAllocationId = 1;
@@ -1595,6 +1696,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::registerPeer(
     }
     m_impl->usedEpochs.insert(epoch);
     m_impl->epochs.emplace(epoch, std::move(session));
+    (void)m_impl->localViewPool.warmup(std::max<std::size_t>(m_impl->leases.bucket_count() * 2U + 4U, 16U));
     return {};
 }
 
@@ -1618,6 +1720,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::registerReaderPeer(
     session.status = Impl::EpochStatus::Active;
     m_impl->usedEpochs.insert(epoch);
     m_impl->epochs.emplace(epoch, std::move(session));
+    (void)m_impl->localViewPool.warmup(std::max<std::size_t>(m_impl->leases.bucket_count() * 2U + 4U, 16U));
     return {};
 }
 
@@ -2445,7 +2548,6 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
     std::size_t payloadOffset = 0;
     std::size_t payloadCapacity = 0;
     std::size_t alignment = 0;
-    std::shared_ptr<Impl::LocalViewPinGuard> pinGuard;
 
     auto commitViewLocked = [&](Impl::BackingRecord& backing) -> GraphicsBrokerResult<void> {
         const auto* shared = static_cast<const GraphicsSharedAllocation*>(backing.blockRef.get());
@@ -2461,25 +2563,16 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
             backing.readOnlyMap = region ? region->mapReadOnly(nullptr) : nullptr;
             if (!backing.readOnlyMap) return GraphicsLeaseError::Allocation;
         }
+        if (graphics_backend_detail::shouldForceAllocationFailure())
+        {
+            return GraphicsLeaseError::Allocation;
+        }
         readOnlyMap = backing.readOnlyMap;
         mappedBytes = backing.mappedBytes;
         payloadOffset = backing.payloadOffset;
         payloadCapacity = backing.classBytes;
         alignment = backing.payloadAlignment;
 
-        try
-        {
-            if (graphics_backend_detail::shouldForceAllocationFailure())
-            {
-                throw std::bad_alloc();
-            }
-            pinGuard = std::make_shared<Impl::LocalViewPinGuard>(
-                m_impl, allocationId, expectedGeneration);
-        }
-        catch (const std::bad_alloc&)
-        {
-            return GraphicsLeaseError::Allocation;
-        }
         ++backing.localViewPins;
         if (backing.state == GraphicsBackingState::Published)
         {
@@ -2594,21 +2687,20 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
         if (failError != GraphicsLeaseError::None) return failError;
     }
 
-    auto viewRes = GraphicsSharedAllocation::bindReadOnly(
+    auto viewRes = m_impl->localViewPool.bindReadOnly(
         readOnlyMap,
         GraphicsSharedAllocation::SharedLayout{mappedBytes, payloadOffset, payloadCapacity, alignment},
-        expectedGeneration);
+        expectedGeneration,
+        {},
+        GraphicsSharedAllocation::FinalReleaseAction{
+            m_impl, allocationId, expectedGeneration, &Impl::releaseLocalViewPinThunk});
     if (!viewRes)
     {
-        pinGuard.reset();
+        m_impl->releaseLocalViewPin(allocationId, expectedGeneration);
         return mapArenaError(viewRes.error());
     }
 
-    GraphicsAllocationRef viewRef = std::move(viewRes).value();
-    auto* sharedView = static_cast<GraphicsSharedAllocation*>(
-        const_cast<GraphicsAllocation*>(viewRef.get()));
-    sharedView->setBrokerPin(std::move(pinGuard));
-    return viewRef;
+    return std::move(viewRes).value();
 }
 
 GraphicsBrokerResult<void> GraphicsSharedBroker::releaseLease(

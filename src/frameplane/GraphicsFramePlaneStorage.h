@@ -30,17 +30,21 @@ public:
         std::size_t capacity = 0;
     };
 
-    explicit LeaseStorageResolver(std::vector<Range> ranges) : m_ranges(std::move(ranges)) {}
+    LeaseStorageResolver(const Range* const ranges, const std::size_t rangeCount) noexcept
+        : m_ranges(ranges)
+        , m_rangeCount(rangeCount)
+    {
+    }
 
     GraphicsResult<GraphicsWireStorageRef> resolve(
         const void* data, const std::size_t bytes, const std::size_t alignment) const noexcept override
     {
         const auto* target = static_cast<const std::uint8_t*>(data);
-        if (alignment == 0U || (reinterpret_cast<std::uintptr_t>(target) % alignment) != 0U)
+        if (m_ranges == nullptr || alignment == 0U || (reinterpret_cast<std::uintptr_t>(target) % alignment) != 0U)
         {
             return GraphicsFrameError::InvalidInput;
         }
-        for (std::size_t index = 0; index < m_ranges.size(); ++index)
+        for (std::size_t index = 0; index < m_rangeCount; ++index)
         {
             const Range& range = m_ranges[index];
             if (range.base == nullptr || target < range.base) continue;
@@ -54,7 +58,8 @@ public:
     }
 
 private:
-    std::vector<Range> m_ranges;
+    const Range* m_ranges = nullptr;
+    std::size_t m_rangeCount = 0;
 };
 
 /** Receiver side: imports spans from a caller-owned borrowed array of read-only allocations for a message's lease list. */

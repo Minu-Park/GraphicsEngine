@@ -3,7 +3,21 @@
 #include <cstdint>
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
 namespace GraphicsFramePlaneTestProbe {
-enum class Path { Retire, Release, FinalRelease, Freed, Duplicate, Views, Roster, ReaderSlot, TopUpGrant, HostRelease };
+enum class Path {
+    Retire,
+    Release,
+    FinalRelease,
+    Freed,
+    Duplicate,
+    Views,
+    Roster,
+    ReaderSlot,
+    TopUpGrant,
+    HostRelease,
+    PeerPublish,
+    HostPublishDecode,
+    LocalReaderView
+};
 void begin(Path) noexcept;
 void end(Path) noexcept;
 void waitPeerPumpGate() noexcept;

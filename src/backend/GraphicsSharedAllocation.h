@@ -31,6 +31,7 @@
 class GraphicsEngine;
 class GraphicsProducer;
 class GraphicsSharedBroker;
+class GraphicsSharedAllocationPool;
 
 namespace graphics_backend_detail {
 
@@ -256,6 +257,9 @@ private:
     friend class graphics_backend_detail::ManagedArena;
     friend struct graphics_backend_detail::SharedArenaAccess;
     friend class GraphicsSharedBroker;
+    friend class GraphicsSharedAllocationPool;
+
+    struct PoolState;
 
     [[nodiscard]] static GraphicsSharedAllocation* createForArena(
         std::weak_ptr<graphics_backend_detail::ManagedArena> arena,
@@ -265,6 +269,26 @@ private:
         std::size_t alignment,
         std::uint32_t generation,
         std::thread::id reserveThread);
+
+    [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> bindReadOnlyImpl(
+        const std::shared_ptr<PoolState>& pool,
+        const std::shared_ptr<Ipc::SharedRegion>& mapping,
+        const SharedLayout& layout,
+        std::uint32_t expectedGeneration,
+        FinalReleaseAction onFinalRelease,
+        FinalReleaseAction onAfterRegionRelease);
+
+    [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> bindWritableImpl(
+        const std::shared_ptr<PoolState>& pool,
+        const std::shared_ptr<Ipc::SharedRegion>& mapping,
+        const SharedLayout& layout,
+        std::uint32_t generation,
+        std::uint64_t domainId,
+        FinalReleaseAction onFinalRelease);
+
+    [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> createWritableAliasImpl(
+        const std::shared_ptr<PoolState>& pool,
+        const GraphicsAllocationRef& source);
 
     GraphicsSharedAllocation(
         std::weak_ptr<graphics_backend_detail::ManagedArena> arena,
@@ -280,11 +304,16 @@ private:
         GraphicsAllocationState state,
         std::thread::id reserveThread,
         GraphicsAllocationRef retainedSource,
-        bool readOnlyView) noexcept;
+        bool readOnlyView,
+        FinalReleaseAction onFinalRelease = {},
+        FinalReleaseAction onAfterRegionRelease = {},
+        std::shared_ptr<PoolState> pool = {}) noexcept;
+
+    ~GraphicsSharedAllocation() override;
 
     [[nodiscard]] std::size_t mappedBytesForArena() const noexcept override { return mappedBytes(); }
     void regrant(std::thread::id reserveThread) noexcept override;
-    void destroySelf() noexcept override { delete this; }
+    void destroySelf() noexcept override;
 
     void onPublish() noexcept override;
     void destroy() noexcept override;
@@ -296,15 +325,54 @@ private:
     {
         return tryRetain() ? GraphicsAllocationRef::adoptNew(this) : GraphicsAllocationRef{};
     }
-    void setBrokerPin(std::shared_ptr<const void> pin) noexcept { m_brokerPin = std::move(pin); }
+    void setAfterRegionRelease(FinalReleaseAction onAfterRegionRelease) noexcept
+    {
+        m_afterRegionRelease = std::move(onAfterRegionRelease);
+    }
 
     std::size_t m_payloadOffset = 0;
     std::size_t m_alignment = 0;
-    // Destroy m_region before m_retainedSource and m_brokerPin so a reader unmaps before regrant/retire.
-    std::shared_ptr<const void> m_brokerPin;
+    // Destroy m_region before m_retainedSource and m_afterRegionRelease so a reader unmaps before regrant/retire.
+    FinalReleaseAction m_afterRegionRelease;
     GraphicsAllocationRef m_retainedSource;
     std::shared_ptr<Ipc::SharedRegion> m_region;
     bool m_readOnlyView = false;
     // Runs once from destroy(); set only on peer-side allocations, which have no arena.
     FinalReleaseAction m_finalRelease;
+    std::shared_ptr<PoolState> m_pool;
+};
+
+/**
+ * Ref-counted fixed-block pool of GraphicsSharedAllocation wrappers so peer grants,
+ * wallet aliases, and local/remote reader views perform zero heap allocations after warmup.
+ */
+class GRAPHICSENGINEBACKEND_EXPORT GraphicsSharedAllocationPool final
+{
+public:
+    explicit GraphicsSharedAllocationPool(std::size_t initialCapacity = 0U);
+    ~GraphicsSharedAllocationPool();
+    GraphicsSharedAllocationPool(const GraphicsSharedAllocationPool&) = delete;
+    GraphicsSharedAllocationPool& operator=(const GraphicsSharedAllocationPool&) = delete;
+
+    bool warmup(std::size_t targetCount) noexcept;
+
+    [[nodiscard]] GraphicsResult<GraphicsAllocationRef> bindReadOnly(
+        const std::shared_ptr<Ipc::SharedRegion>& mapping,
+        const GraphicsSharedAllocation::SharedLayout& layout,
+        std::uint32_t expectedGeneration,
+        GraphicsSharedAllocation::FinalReleaseAction onFinalRelease = {},
+        GraphicsSharedAllocation::FinalReleaseAction onAfterRegionRelease = {});
+
+    [[nodiscard]] GraphicsResult<GraphicsAllocationRef> bindWritable(
+        const std::shared_ptr<Ipc::SharedRegion>& mapping,
+        const GraphicsSharedAllocation::SharedLayout& layout,
+        std::uint32_t generation,
+        std::uint64_t domainId,
+        GraphicsSharedAllocation::FinalReleaseAction onFinalRelease = {});
+
+    [[nodiscard]] GraphicsResult<GraphicsAllocationRef> createWritableAlias(
+        const GraphicsAllocationRef& source);
+
+private:
+    std::shared_ptr<GraphicsSharedAllocation::PoolState> m_state;
 };

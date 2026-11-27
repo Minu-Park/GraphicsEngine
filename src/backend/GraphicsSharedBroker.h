@@ -255,6 +255,15 @@ public:
     /** Extracts lease metadata for every backing referenced by a locally published frame. */
     [[nodiscard]] std::vector<GraphicsSubmittedLease> takeSubmittedLeases(const GraphicsFrame& frame);
 
+    /**
+     * Extracts lease metadata for every backing referenced by @p frame into caller-owned storage
+     * without allocating, returning the count written (up to @p maxLeases).
+     */
+    [[nodiscard]] std::size_t takeSubmittedLeases(
+        const GraphicsFrame& frame,
+        GraphicsSubmittedLease* outLeases,
+        std::size_t maxLeases) noexcept;
+
     /** Removes up to @p maxCount unreserved credits matching (@p classBytes, @p alignment) outside any reservation. */
     [[nodiscard]] std::size_t reclaimCredits(
         std::size_t classBytes, std::size_t alignment, std::size_t maxCount) noexcept;

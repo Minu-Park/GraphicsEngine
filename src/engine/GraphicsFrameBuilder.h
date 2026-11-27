@@ -310,6 +310,15 @@ public:
 
 private:
     friend class GraphicsSharedAllocation;
+    friend class GraphicsFrameContentPool;
+
+    [[nodiscard]] static GraphicsResult<GraphicsFrame> wrapPooledContent(
+        std::shared_ptr<const GraphicsFrameContent> content) noexcept
+    {
+        if (!content || !content->isValid()) return GraphicsFrameError::InvalidInput;
+        publishContentSpans(*content);
+        return GraphicsFrame(std::move(content));
+    }
 
     [[nodiscard]] static GraphicsResult<GraphicsSpan<std::uint8_t>> importPublishedBytes(
         const GraphicsAllocationRef& allocation,

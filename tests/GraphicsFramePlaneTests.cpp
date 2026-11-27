@@ -462,6 +462,9 @@ private slots:
     void noAllocReaderSlot();
     void noAllocTopUpGrant();
     void noAllocHostRelease();
+    void noAllocPeerPublish();
+    void noAllocHostPublishDecode();
+    void noAllocLocalReaderView();
 #endif
     void outboxPreservesBatchAndReleaseOrder();
     void outboxCommitReusesLinksWithoutAllocating();
@@ -778,6 +781,7 @@ void runSteadyTopUpAllocationProbe(const GraphicsFramePlaneTestProbe::Path path)
     constexpr std::size_t kBytes = 4096U;
     constexpr int kWarmupFrames = 8;
     constexpr int kMeasuredFrames = 24;
+    hostObserver.frames.reserve(static_cast<std::size_t>(kWarmupFrames + kMeasuredFrames));
     QString err;
     auto invitation = host.createProducerInvitation(100U, producer, {{kBytes, 64U, kSlots}}, &err);
     QVERIFY2(invitation != nullptr, qPrintable(err));
@@ -821,6 +825,109 @@ void GraphicsFramePlaneTests::noAllocTopUpGrant()
 void GraphicsFramePlaneTests::noAllocHostRelease()
 {
     runSteadyTopUpAllocationProbe(GraphicsFramePlaneTestProbe::Path::HostRelease);
+}
+
+void GraphicsFramePlaneTests::noAllocHostPublishDecode()
+{
+    runSteadyTopUpAllocationProbe(GraphicsFramePlaneTestProbe::Path::HostPublishDecode);
+}
+
+void GraphicsFramePlaneTests::noAllocLocalReaderView()
+{
+    runSteadyTopUpAllocationProbe(GraphicsFramePlaneTestProbe::Path::LocalReaderView);
+}
+
+void GraphicsFramePlaneTests::noAllocPeerPublish()
+{
+    selectedFramePlaneProbe.store(-1);
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-peer-publish-probe", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver hostObserver;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    constexpr std::size_t kSlots = 4U;
+    constexpr std::size_t kBytes = 4096U;
+    constexpr int kWarmupFrames = 8;
+    constexpr int kMeasuredFrames = 24;
+    hostObserver.frames.reserve(static_cast<std::size_t>(kWarmupFrames + kMeasuredFrames));
+
+    QString err;
+    auto invitation = host.createProducerInvitation(100U, producer, {{kBytes, 64U, kSlots}}, &err);
+    QVERIFY2(invitation != nullptr, qPrintable(err));
+    auto prod = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    GraphicsFramePlanePeerSession& session = *prod.conn.session;
+    QVERIFY(waitUntil([&] { return session.availableCredits() == kSlots; }));
+
+    for (int index = 0; index < kWarmupFrames; ++index) {
+        QVERIFY2(publishWhenCredited(session, static_cast<std::uint8_t>(index + 1U), kBytes),
+                 qPrintable(QString("peer-publish warm-up frame %1").arg(index)));
+    }
+    QVERIFY(waitUntil([&] {
+        return hostObserver.frameCount() == kWarmupFrames
+            && prod.acc.session->stats().releases >= static_cast<std::uint64_t>(kWarmupFrames)
+            && session.availableCredits() >= kSlots - 1U;
+    }));
+
+    std::size_t outOfScopeBuilderAllocs = 0;
+    framePlaneProbeCalls.store(0U);
+    framePlaneProbeAllocations.store(0U);
+    selectedFramePlaneProbe.store(static_cast<int>(GraphicsFramePlaneTestProbe::Path::PeerPublish));
+    const auto resetProbe = qScopeGuard([] { selectedFramePlaneProbe.store(-1); });
+
+    for (int index = 0; index < kMeasuredFrames; ++index) {
+        QVERIFY(waitUntil([&] { return session.availableCredits() >= 1U; }));
+
+        GraphicsFrameBuilder builder(*session.context());
+        auto region = builder.reserve<std::uint8_t>(kBytes, 64U);
+        QVERIFY(region.hasValue());
+
+        framePlaneNewCount = 0;
+        countFramePlaneNew = true;
+        std::fill(region.value().begin(), region.value().end(), static_cast<std::uint8_t>(index + 33U));
+        GraphicsImage image;
+        image.pixels = builder.seal(std::move(region).value());
+        image.width = static_cast<int>(kBytes);
+        image.height = 1;
+        image.stride = static_cast<int>(kBytes);
+        image.bitsPerPixel = 8;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        countFramePlaneNew = false;
+        QCOMPARE(framePlaneNewCount, std::size_t{0});
+
+        framePlaneNewCount = 0;
+        countFramePlaneNew = true;
+        builder.addImage("img", std::move(image));
+        auto built = std::move(builder).publish();
+        countFramePlaneNew = false;
+        QVERIFY(built.hasValue());
+        outOfScopeBuilderAllocs += framePlaneNewCount;
+
+        GraphicsFrame frame = std::move(built).value();
+        QCOMPARE(session.publish(frame), GraphicsPublishResult::Sent);
+
+        framePlaneNewCount = 0;
+        countFramePlaneNew = true;
+        frame = {};
+        countFramePlaneNew = false;
+        QCOMPARE(framePlaneNewCount, std::size_t{0});
+
+        QVERIFY(waitUntil([&] {
+            return prod.acc.session->stats().releases >= static_cast<std::uint64_t>(kWarmupFrames + index + 1);
+        }));
+    }
+    QVERIFY(waitUntil([&] {
+        return hostObserver.frameCount() == kWarmupFrames + kMeasuredFrames
+            && session.availableCredits() >= kSlots - 1U;
+    }));
+    selectedFramePlaneProbe.store(-1);
+    qInfo("noAllocPeerPublish: out-of-scope GraphicsFrameBuilder allocations across %d frames = %zu",
+          kMeasuredFrames, outOfScopeBuilderAllocs);
+    QVERIFY(framePlaneProbeCalls.load() >= static_cast<std::size_t>(kMeasuredFrames * 4));
+    QCOMPARE(framePlaneProbeAllocations.load(), std::size_t{0});
 }
 #endif
 
