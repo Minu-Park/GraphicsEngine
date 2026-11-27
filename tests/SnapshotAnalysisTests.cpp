@@ -16,8 +16,8 @@ std::shared_ptr<const GraphicsFrame> imageRoot()
     QImage pixels(4, 2, QImage::Format_Grayscale8);
     for (int y = 0; y < 2; ++y)
         for (int x = 0; x < 4; ++x) pixels.scanLine(y)[x] = static_cast<uchar>(10 * (y * 4 + x + 1));
-    GraphicsFrameBuilder builder;
-    builder.addImage("image", graphicsImageFromQImage(pixels));
+    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    builder.addImage("image", graphicsImageFromQImage(builder, pixels).value());
     return std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
 }
 

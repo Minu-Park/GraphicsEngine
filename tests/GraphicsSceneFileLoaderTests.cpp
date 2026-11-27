@@ -25,6 +25,16 @@
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
+#include <vtkCellArray.h>
+#include <vtkFloatArray.h>
+#include <vtkImageData.h>
+#include <vtkPointData.h>
+#include <vtkPoints.h>
+#include <vtkPolyData.h>
+#include <vtkSmartPointer.h>
+#include <vtkUnsignedCharArray.h>
+#include <vtkXMLImageDataWriter.h>
+
 #include <array>
 #include <algorithm>
 #include <cstdint>
@@ -261,7 +271,7 @@ private slots:
             const std::array<std::uint16_t, 4> values{0, 7, 1024, 65535};
             std::memcpy(image.scanLine(0), values.data(), sizeof(values));
             QVERIFY(image.save(path, "PNG"));
-            const auto imageInput = GraphicsInputFileLoader::loadFrame(path);
+            const auto imageInput = GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
             QVERIFY2(imageInput.succeeded(), qPrintable(imageInput.diagnostic));
             QCOMPARE(imageInput.frame.images().size(), std::size_t(1));
             QVERIFY(imageInput.frame.ranges().empty());
@@ -283,7 +293,7 @@ private slots:
         options.zOffsetMm = -1.0;
         options.hasInvalidRawValue = true;
         options.invalidRawValue = 7;
-        const auto loaded = GraphicsSceneFileLoader::load(path, options);
+        const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local(), options);
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         QCOMPARE(loaded.kind, GraphicsSceneFileKind::DepthRaster);
         QVERIFY(loaded.frame.images().empty());
@@ -306,13 +316,13 @@ private slots:
         QVERIFY(directory.isValid());
         const QString colorPath = directory.filePath(QStringLiteral("color.png"));
         QVERIFY(makeImage().save(colorPath));
-        const auto color = GraphicsSceneFileLoader::load(colorPath);
+        const auto color = GraphicsSceneFileLoader::load(colorPath, GraphicsFrameContext::local());
         QCOMPARE(color.error, GraphicsSceneFileError::UnsupportedChannels);
         for (const QString& suffix : {"tif", "TIFF"})
         {
             const QString path = directory.filePath(QStringLiteral("native.") + suffix);
             QVERIFY(writeScalarTiff(path, {sampleBytes<float>({-3, 1.0e30F, 0, 4})}, {32}, {3}));
-            const auto loaded = GraphicsSceneFileLoader::load(path);
+            const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
             QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
             QVERIFY(loaded.frame.ranges().empty());
             QCOMPARE(loaded.frame.images().size(), std::size_t(1));
@@ -377,7 +387,7 @@ private slots:
         options.zOffsetMm = 2.0;
         options.hasInvalidRawValue = true;
         options.invalidRawValue = 7;
-        const auto loaded = GraphicsSceneFileLoader::load(path, options);
+        const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local(), options);
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         QVERIFY(loaded.frame.isValid());
         const auto& range = loaded.frame.ranges().front().payload;
@@ -398,7 +408,7 @@ private slots:
         }
         // A finite calibration can still overflow the stored float sample domain.
         options.zScaleMmPerUnit = (std::numeric_limits<double>::max)();
-        const auto overflow = GraphicsSceneFileLoader::load(path, options);
+        const auto overflow = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local(), options);
         QVERIFY2(overflow.succeeded(), qPrintable(overflow.diagnostic));
         const auto& overflowRange = overflow.frame.ranges().front().payload;
         for (std::size_t index = 0; index < samples.size(); ++index)
@@ -423,7 +433,7 @@ private slots:
         }
         for (const auto& invalid : invalidOptions)
         {
-            const auto rejected = GraphicsSceneFileLoader::load(path, invalid);
+            const auto rejected = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local(), invalid);
             QCOMPARE(rejected.error, GraphicsSceneFileError::InvalidData);
             QCOMPARE(rejected.kind, GraphicsSceneFileKind::DepthRaster);
             QVERIFY(!rejected.frame.isValid());
@@ -479,7 +489,7 @@ private slots:
         std::rotate(pngOrder.begin(), pngOrder.begin() + 3, pngOrder.end());
         const QString plainPath = writePng(QStringLiteral("plain.png"), codes, 0);
         QVERIFY(!plainPath.isEmpty());
-        auto loaded = GraphicsSceneFileLoader::load(plainPath);
+        auto loaded = GraphicsSceneFileLoader::load(plainPath, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         const auto& plain = loaded.frame.ranges().front().payload;
         QCOMPARE(plain.rangeBits, std::uint8_t(16));
@@ -489,7 +499,7 @@ private slots:
         // sBIT reports the significant precision without changing stored values.
         const QString sbitPath = writePng(QStringLiteral("sbit.png"), codes, 12);
         QVERIFY(!sbitPath.isEmpty());
-        loaded = GraphicsSceneFileLoader::load(sbitPath);
+        loaded = GraphicsSceneFileLoader::load(sbitPath, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         const auto& sbit = loaded.frame.ranges().front().payload;
         QCOMPARE(sbit.rangeBits, std::uint8_t(12));
@@ -506,7 +516,7 @@ private slots:
             const QString path = writePng(name, codes, 0);
             QVERIFY(!path.isEmpty());
             QVERIFY(insertPngChunkAfterIhdr(path, "sBIT", data));
-            loaded = GraphicsSceneFileLoader::load(path);
+            loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
             QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
             const auto& fallback = loaded.frame.ranges().front().payload;
             QCOMPARE(fallback.rangeBits, std::uint8_t(16));
@@ -520,7 +530,7 @@ private slots:
         std::rotate(shiftedOrder.begin(), shiftedOrder.begin() + 3, shiftedOrder.end());
         const QString shiftedPath = writePng(QStringLiteral("shifted.png"), shifted, 12);
         QVERIFY(!shiftedPath.isEmpty());
-        loaded = GraphicsSceneFileLoader::load(shiftedPath);
+        loaded = GraphicsSceneFileLoader::load(shiftedPath, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         const auto& shiftedRange = loaded.frame.ranges().front().payload;
         QCOMPARE(shiftedRange.rangeBits, std::uint8_t(12));
@@ -534,7 +544,7 @@ private slots:
             const QString pgmPath = writePgm(
                 QStringLiteral("max-%1.pgm").arg(maximum), maximum, samples);
             QVERIFY(!pgmPath.isEmpty());
-            loaded = GraphicsSceneFileLoader::load(pgmPath);
+            loaded = GraphicsSceneFileLoader::load(pgmPath, GraphicsFrameContext::local());
             QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
             const auto& pgm = loaded.frame.ranges().front().payload;
             QCOMPARE(pgm.rangeBits, std::uint8_t(expectedBits));
@@ -582,7 +592,7 @@ private slots:
         QVERIFY(file.open(QIODevice::WriteOnly));
         QCOMPARE(file.write(bytes), qint64(bytes.size()));
         file.close();
-        const auto rejected = GraphicsSceneFileLoader::load(path);
+        const auto rejected = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
         QCOMPARE(int(rejected.error), error);
         QCOMPARE(rejected.kind, GraphicsSceneFileKind::DepthRaster);
         QVERIFY(!rejected.diagnostic.isEmpty());
@@ -601,7 +611,7 @@ private slots:
         const QByteArray pgmBytes = QByteArray("P5\n2048 1024\n65535\n").append(2048 * 1024 * 2, '\x01');
         QCOMPARE(pgm.write(pgmBytes), qint64(pgmBytes.size()));
         pgm.close();
-        const auto exact = GraphicsSceneFileLoader::load(pgmPath);
+        const auto exact = GraphicsSceneFileLoader::load(pgmPath, GraphicsFrameContext::local());
         QVERIFY2(exact.succeeded(), qPrintable(exact.diagnostic));
         const auto& exactRange = exact.frame.ranges().front().payload;
         QCOMPARE(exactRange.zValues.size(), std::size_t(2048 * 1024));
@@ -611,7 +621,7 @@ private slots:
         QImage zeros(2048, 2048, QImage::Format_Grayscale16);
         zeros.fill(0);
         QVERIFY(zeros.save(pngPath, "PNG", 0));
-        const auto compressed = GraphicsSceneFileLoader::load(pngPath);
+        const auto compressed = GraphicsSceneFileLoader::load(pngPath, GraphicsFrameContext::local());
         QVERIFY2(compressed.succeeded(), qPrintable(compressed.diagnostic));
         QCOMPARE(compressed.frame.ranges().front().payload.width, 2048);
 
@@ -623,27 +633,27 @@ private slots:
         QVERIFY(directory.isValid());
         const QString huge = directory.filePath(QStringLiteral("huge.tif"));
         QVERIFY(writeDeclaredTiff(huge, 60000, 60000, 16, QByteArray(16, '\x01')));
-        auto rejected = GraphicsInputFileLoader::loadFrame(huge);
+        auto rejected = GraphicsInputFileLoader::loadFrame(huge, GraphicsFrameContext::local());
         QCOMPARE(rejected.error, GraphicsSceneFileError::DecodeFailed);
         QVERIFY(rejected.frame.images().empty());
 
         const QString outside = directory.filePath(QStringLiteral("outside.tif"));
         QVERIFY(writeDeclaredTiff(outside, 4, 1, 4, QByteArray(4, '\x01'), 4096U));
-        rejected = GraphicsInputFileLoader::loadFrame(outside);
+        rejected = GraphicsInputFileLoader::loadFrame(outside, GraphicsFrameContext::local());
         QCOMPARE(rejected.error, GraphicsSceneFileError::DecodeFailed);
         QVERIFY2(rejected.diagnostic.contains(QStringLiteral("outside the file")),
                  qPrintable(rejected.diagnostic));
 
         const QString shortStrip = directory.filePath(QStringLiteral("short.tif"));
         QVERIFY(writeDeclaredTiff(shortStrip, 4, 2, 7, QByteArray(7, '\x01')));
-        rejected = GraphicsInputFileLoader::loadFrame(shortStrip);
+        rejected = GraphicsInputFileLoader::loadFrame(shortStrip, GraphicsFrameContext::local());
         QCOMPARE(rejected.error, GraphicsSceneFileError::DecodeFailed);
 
         // 1-bit pages use the RGBA path; a compressed huge declaration is still rejected.
         const QString bilevel = directory.filePath(QStringLiteral("bilevel.tif"));
         QVERIFY(writeDeclaredTiff(bilevel, 60000, 60000, 16, QByteArray(16, '\x01'), std::nullopt,
                                   1, 32773));
-        rejected = GraphicsInputFileLoader::loadFrame(bilevel);
+        rejected = GraphicsInputFileLoader::loadFrame(bilevel, GraphicsFrameContext::local());
         QCOMPARE(rejected.error, GraphicsSceneFileError::DecodeFailed);
         QVERIFY2(rejected.diagnostic.contains(QStringLiteral("stored data")),
                  qPrintable(rejected.diagnostic));
@@ -651,7 +661,7 @@ private slots:
         // Codecs without a proven expansion bound (here CCITT G4) are rejected before allocation.
         const QString ccitt = directory.filePath(QStringLiteral("ccitt.tif"));
         QVERIFY(writeDeclaredTiff(ccitt, 60000, 60000, 16, QByteArray(16, '\x01'), std::nullopt, 1, 4));
-        rejected = GraphicsInputFileLoader::loadFrame(ccitt);
+        rejected = GraphicsInputFileLoader::loadFrame(ccitt, GraphicsFrameContext::local());
         QCOMPARE(rejected.error, GraphicsSceneFileError::DecodeFailed);
         QVERIFY2(rejected.diagnostic.contains(QStringLiteral("Unsupported TIFF compression 4")),
                  qPrintable(rejected.diagnostic));
@@ -659,7 +669,7 @@ private slots:
         // A genuine 1-bit page decodes to RGBA bytes in place.
         const QString bits = directory.filePath(QStringLiteral("bits.tif"));
         QVERIFY(writeDeclaredTiff(bits, 16, 2, 4, QByteArray("\xff\x00\x00\xff", 4), std::nullopt, 1));
-        const auto bitPage = GraphicsInputFileLoader::loadFrame(bits);
+        const auto bitPage = GraphicsInputFileLoader::loadFrame(bits, GraphicsFrameContext::local());
         QVERIFY2(bitPage.succeeded(), qPrintable(bitPage.diagnostic));
         const auto& rgba = bitPage.frame.images().front().payload;
         QCOMPARE(rgba.pixelFormat, GraphicsImagePixelFormat::RGBA32);
@@ -675,7 +685,7 @@ private slots:
 
         const QString exact = directory.filePath(QStringLiteral("exact.tif"));
         QVERIFY(writeDeclaredTiff(exact, 4, 2, 8, QByteArray(8, '\x01')));
-        const auto loaded = GraphicsInputFileLoader::loadFrame(exact);
+        const auto loaded = GraphicsInputFileLoader::loadFrame(exact, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         QCOMPARE(loaded.frame.images().front().payload.width, 4);
     }
@@ -688,7 +698,7 @@ private slots:
         const QString path = directory.filePath(QStringLiteral("pages.tif"));
         QVector<QByteArray> pages(1100, QByteArray(4, '\x02'));
         QVERIFY(writeScalarTiff(path, pages, QVector<quint16>(1100, 8), QVector<quint16>(1100, 1)));
-        const auto loaded = GraphicsInputFileLoader::loadFrame(path);
+        const auto loaded = GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         QCOMPARE(loaded.frame.images().size(), std::size_t(1100));
     }
@@ -760,6 +770,10 @@ private slots:
     void downsampledRangeCsvKeepsUniformGrid();
     void rejectsTruncatedGraphicsFrame();
     void bayerFullFrameFastPathMatchesReferencePixels();
+    void managedContextLoadsAllSupportedFormatsAndReleasesAccounting();
+    void normalImageDecodeAllocatesOnceInDestinationContext();
+    void admissionFailuresPropagateTypedErrorsWithoutUnmanagedFallback();
+    void optionalChannelsDistinguishAbsenceFromAdmissionFailure();
 };
 
 // GE-36: every retained sample must sit on the uniform offset/scale grid.
@@ -784,18 +798,19 @@ void GraphicsSceneFileLoaderTests::downsampledRangeCsvKeepsUniformGrid()
     QVERIFY(file.write(csv) == csv.size());
     file.close();
 
-    const std::optional<RangeFrame> frame = GraphicsThirdPartyRangeCsvAdapter::load(path, 16U);
-    QVERIFY(frame.has_value());
-    QCOMPARE(frame->xScale, 2.0);
-    QCOMPARE(frame->yScale, 2.0);
-    for (int row = 0; row < frame->height; ++row)
+    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    const auto frame = GraphicsThirdPartyRangeCsvAdapter::load(path, builder, 16U);
+    QVERIFY(frame.hasValue());
+    QCOMPARE(frame.value().xScale, 2.0);
+    QCOMPARE(frame.value().yScale, 2.0);
+    for (int row = 0; row < frame.value().height; ++row)
     {
-        for (int column = 0; column < frame->width; ++column)
+        for (int column = 0; column < frame.value().width; ++column)
         {
-            const double x = frame->xOffset + frame->xScale * column;
-            const double y = frame->yOffset + frame->yScale * row;
-            const std::size_t index = static_cast<std::size_t>(row * frame->width + column);
-            QCOMPARE(static_cast<double>(frame->zValues[index]), y * 10.0 + x);
+            const double x = frame.value().xOffset + frame.value().xScale * column;
+            const double y = frame.value().yOffset + frame.value().yScale * row;
+            const std::size_t index = static_cast<std::size_t>(row * frame.value().width + column);
+            QCOMPARE(static_cast<double>(frame.value().zValues[index]), y * 10.0 + x);
         }
     }
 }
@@ -819,7 +834,7 @@ void GraphicsSceneFileLoaderTests::rejectsTruncatedGraphicsFrame()
     for (const qint64 size : {fullSize - 1, fullSize / 2, qint64(16)})
     {
         QVERIFY(file.resize(size));
-        const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath);
+        const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
         QVERIFY2(!loaded.succeeded(), qPrintable(QStringLiteral("size %1").arg(size)));
     }
 }
@@ -834,7 +849,7 @@ void GraphicsSceneFileLoaderTests::loadsPointOnlyObj()
     QVERIFY(file.write("v 1 2 3\nv 4 5 6\n") > 0);
     file.close();
 
-    const GraphicsFrameFileLoadResult result = GraphicsSceneFileLoader::load(path);
+    const GraphicsFrameFileLoadResult result = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
     QVERIFY(result.succeeded());
     QCOMPARE(result.kind, GraphicsSceneFileKind::PointCloud);
     QVERIFY(result.frame.hasPointCloud());
@@ -856,7 +871,7 @@ void GraphicsSceneFileLoaderTests::loadsTrianglePly()
     QVERIFY(file.write(ply) == ply.size());
     file.close();
 
-    const GraphicsFrameFileLoadResult result = GraphicsSceneFileLoader::load(path);
+    const GraphicsFrameFileLoadResult result = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
     QVERIFY(result.succeeded());
     QCOMPARE(result.kind, GraphicsSceneFileKind::SurfaceMesh);
     QVERIFY(result.frame.hasSurfaceMesh());
@@ -900,7 +915,7 @@ void GraphicsSceneFileLoaderTests::restoresOnlyCompleteOrganizedGeometry()
     QCOMPARE(file.write(content), content.size());
     file.close();
 
-    const auto loaded = GraphicsSceneFileLoader::load(path);
+    const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
     QCOMPARE(loaded.frame.hasRangeFrame(), organized);
     QCOMPARE(loaded.frame.hasSurfaceMesh(), suffix != QStringLiteral("xyz"));
@@ -942,7 +957,7 @@ void GraphicsSceneFileLoaderTests::preservesUnspecifiedRangeUnitsOnDisk()
                               GraphicsSceneFileIO::saveGraphicsFrame(frame, directory.filePath("grid.gfd"))})
     {
         QVERIFY2(saved.success, qPrintable(saved.error));
-        const auto loaded = GraphicsSceneFileLoader::load(saved.filePath);
+        const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         QVERIFY(loaded.frame.hasRangeFrame());
         QCOMPARE(loaded.frame.firstRange()->payload.lengthUnit, GraphicsLengthUnit::Unspecified);
@@ -963,7 +978,7 @@ void GraphicsSceneFileLoaderTests::importsStructuredGridWithoutUnitMetadata()
 </PointData></Piece></ImageData></VTKFile>)";
     QCOMPARE(file.write(content), content.size());
     file.close();
-    const auto loaded = GraphicsSceneFileLoader::load(path);
+    const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
     QVERIFY(loaded.frame.hasRangeFrame());
     const auto& range = loaded.frame.firstRange()->payload;
@@ -1035,7 +1050,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     content.metadata.sourceName = "test-source";
     QImage image(2, 2, QImage::Format_RGB888);
     image.fill(Qt::red);
-    builder.addImage("image.a", graphicsImageFromQImage(image), "Image A", "a");
+    builder.addImage("image.a", graphicsImageFromQImage(builder, image).value(), "Image A", "a");
     content.images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
     content.images.front().descriptor.registeredResourceId = "range.a";
     const GraphicsFrame frame = std::move(builder).publish().value();
@@ -1044,7 +1059,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
         frame, directory.filePath(QStringLiteral("frame.gfd")));
     QVERIFY(saved.success);
 
-    const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath);
+    const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
     QVERIFY(loaded.succeeded());
     QCOMPARE(loaded.kind, GraphicsSceneFileKind::GraphicsFrameFile);
     QVERIFY(loaded.frame.hasImage());
@@ -1071,7 +1086,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
 void GraphicsSceneFileLoaderTests::binaryDeviceEncodingMatchesFileAndOwnsDecodedStorage()
 {
     GraphicsFrameBuilder builder;
-    builder.addImage("image.a", graphicsImageFromQImage(makeImage()), "Image A", "a")
+    builder.addImage("image.a", graphicsImageFromQImage(builder, makeImage()).value(), "Image A", "a")
         .addRange("range.a", makeRange(), "Range A", "a")
         .addPointCloud("cloud.a", makePointCloud(), "Cloud A", "a")
         .addSurface("surface.a", makeSurface(), "Surface A", "a");
@@ -1095,7 +1110,7 @@ void GraphicsSceneFileLoaderTests::binaryDeviceEncodingMatchesFileAndOwnsDecoded
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(bytes, file.readAll());
     QVERIFY(device.seek(0));
-    const auto decoded = GraphicsSceneFileIO::readGraphicsFrame(device);
+    const auto decoded = GraphicsSceneFileIO::readGraphicsFrame(device, GraphicsFrameContext::local());
     QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic));
     QVERIFY(device.atEnd());
     device.close();
@@ -1138,7 +1153,7 @@ void GraphicsSceneFileLoaderTests::binaryImageViewsRetainOwnerAndRespectTypedAli
         const auto end = begin + std::uintptr_t(owner->size());
         auto span = QByteArray::fromRawData(owner->constData() + shift, encoded.size());
         QBuffer input(&span); QVERIFY(input.open(QIODevice::ReadOnly));
-        auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, owner);
+        auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local(), owner);
         QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic));
         const auto address = reinterpret_cast<std::uintptr_t>(decoded.frame.images().front().payload.data());
         QCOMPARE(address % alignof(float), std::uintptr_t(0));
@@ -1163,7 +1178,7 @@ void GraphicsSceneFileLoaderTests::binaryImagePayloadAnchorsAlignedSampleBorrow(
     RangeFrame range = makeRange();
     range.intensity = makeSpan<float>({5.0F, 6.0F, 7.0F, 8.0F});
     range.validMask = makeSpan<std::uint8_t>({1U, 0U, 1U, 1U});
-    builder.addImage("image.a", graphicsImageFromQImage(makeImage()), "Image A")
+    builder.addImage("image.a", graphicsImageFromQImage(builder, makeImage()).value(), "Image A")
         .addRange("range.a", std::move(range), "Range A");
     const GraphicsFrame frame = std::move(builder).publish().value();
 
@@ -1178,7 +1193,7 @@ void GraphicsSceneFileLoaderTests::binaryImagePayloadAnchorsAlignedSampleBorrow(
         auto span = QByteArray::fromRawData(source->constData(), encoded.size());
         QBuffer input(&span);
         QVERIFY(input.open(QIODevice::ReadOnly));
-        const auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, source);
+        const auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local(), source);
         QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic));
         payloadOffset = qsizetype(decoded.frame.images().front().payload.data()
             - reinterpret_cast<const std::uint8_t*>(source->constData()));
@@ -1196,7 +1211,7 @@ void GraphicsSceneFileLoaderTests::binaryImagePayloadAnchorsAlignedSampleBorrow(
     auto span = QByteArray::fromRawData(slot->constData() + begin, encoded.size());
     QBuffer input(&span);
     QVERIFY(input.open(QIODevice::ReadOnly));
-    const auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, slot);
+    const auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local(), slot);
     QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic));
     QCOMPARE(decoded.frame.images().front().payload.data(),
              reinterpret_cast<const std::uint8_t*>(slot->constData()) + headroom);
@@ -1259,7 +1274,7 @@ void GraphicsSceneFileLoaderTests::binarySampleArraysBorrowOwnerWithoutAllocatio
     auto span = QByteArray::fromRawData(owner->constData(), encoded.size());
     QBuffer input(&span);
     QVERIFY(input.open(QIODevice::ReadOnly));
-    auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, owner);
+    auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local(), owner);
     QVERIFY2(decoded.succeeded(), qPrintable(decoded.diagnostic));
     QVERIFY(input.atEnd());
 
@@ -1318,7 +1333,7 @@ void GraphicsSceneFileLoaderTests::binarySampleArraysRejectUnalignedBorrow()
     auto span = QByteArray::fromRawData(owner->constData() + 1, encoded.size());
     QBuffer input(&span);
     QVERIFY(input.open(QIODevice::ReadOnly));
-    const auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, owner);
+    const auto decoded = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local(), owner);
     QVERIFY(!decoded.succeeded());
     QCOMPARE(decoded.error, GraphicsSceneFileError::InvalidData);
 }
@@ -1342,7 +1357,7 @@ void GraphicsSceneFileLoaderTests::binaryImageResolverRetainsExternalTypedStorag
         QBuffer input(&encoded); QVERIFY(input.open(QIODevice::ReadOnly));
         std::shared_ptr<const std::uint8_t> storage(
             pixels, reinterpret_cast<const std::uint8_t*>(pixels->constData()));
-        decoded = GraphicsSceneFileIO::readGraphicsFrame(input, {},
+        decoded = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local(), {},
             [&resolved, storage](const std::uint8_t*, std::size_t size) {
                 ++resolved; return size == 8 ? storage : std::shared_ptr<const std::uint8_t>{};
             });
@@ -1372,7 +1387,7 @@ void GraphicsSceneFileLoaderTests::binarySampleResolverRetainsExternalTypedStora
     GraphicsFrameFileLoadResult decoded;
     {
         QBuffer input(&encoded); QVERIFY(input.open(QIODevice::ReadOnly));
-        decoded = GraphicsSceneFileIO::readGraphicsFrame(input, {}, [&resolved, samples, storage](const std::uint8_t*, std::size_t size) {
+        decoded = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local(), {}, [&resolved, samples, storage](const std::uint8_t*, std::size_t size) {
             ++resolved;
             return size == samples->size() * sizeof(float) ? storage : std::shared_ptr<const std::uint8_t>{};
         });
@@ -1387,7 +1402,7 @@ void GraphicsSceneFileLoaderTests::binarySampleResolverRetainsExternalTypedStora
     auto shifted = std::make_shared<QByteArray>(QByteArray(1, '\0')
         + QByteArray(reinterpret_cast<const char*>(samples->data()), qsizetype(samples->size() * sizeof(float))));
     QBuffer misalignedInput(&encoded); QVERIFY(misalignedInput.open(QIODevice::ReadOnly));
-    const auto misaligned = GraphicsSceneFileIO::readGraphicsFrame(misalignedInput, {},
+    const auto misaligned = GraphicsSceneFileIO::readGraphicsFrame(misalignedInput, GraphicsFrameContext::local(), {},
         [shifted](const std::uint8_t*, std::size_t) {
             return std::shared_ptr<const std::uint8_t>(shifted,
                 reinterpret_cast<const std::uint8_t*>(shifted->constData()) + 1);
@@ -1404,7 +1419,7 @@ void GraphicsSceneFileLoaderTests::binaryDeviceRejectsTruncationAndInvalidModes(
     QByteArray bytes;
     QBuffer device(&bytes);
     QVERIFY(!GraphicsSceneFileIO::writeGraphicsFrame(frame, device).success);
-    QVERIFY(!GraphicsSceneFileIO::readGraphicsFrame(device).succeeded());
+    QVERIFY(!GraphicsSceneFileIO::readGraphicsFrame(device, GraphicsFrameContext::local()).succeeded());
     QVERIFY(device.open(QIODevice::WriteOnly | QIODevice::Text));
     QVERIFY(!GraphicsSceneFileIO::writeGraphicsFrame(frame, device).success);
     device.close();
@@ -1415,7 +1430,7 @@ void GraphicsSceneFileLoaderTests::binaryDeviceRejectsTruncationAndInvalidModes(
     for (qsizetype size = 0; size < complete.size(); ++size) {
         bytes = complete.left(size);
         QVERIFY(device.open(QIODevice::ReadOnly));
-        QVERIFY(!GraphicsSceneFileIO::readGraphicsFrame(device).succeeded());
+        QVERIFY(!GraphicsSceneFileIO::readGraphicsFrame(device, GraphicsFrameContext::local()).succeeded());
         device.close();
     }
 }
@@ -1438,7 +1453,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations()
     GraphicsFrameBuilder builder;
     if (hasComponent(componentMask, 1))
     {
-        builder.addImage("image", graphicsImageFromQImage(makeImage()), "Image");
+        builder.addImage("image", graphicsImageFromQImage(builder, makeImage()).value(), "Image");
     }
     if (hasComponent(componentMask, 2))
     {
@@ -1459,7 +1474,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations()
     const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, path);
     QVERIFY2(saved.success, qPrintable(saved.error));
 
-    const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath);
+    const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
     QCOMPARE(loaded.frame.metadata().primaryFileComponent, GraphicsFrameComponent::None);
     QCOMPARE(loaded.frame.hasImage(), hasComponent(componentMask, 1));
@@ -1523,7 +1538,7 @@ void GraphicsSceneFileLoaderTests::roundTripsNativeMono16Image()
         frame, directory.filePath(QStringLiteral("mono16.gfd")));
     QVERIFY2(saved.success, qPrintable(saved.error));
 
-    const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath);
+    const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
     QVERIFY(loaded.succeeded());
     QVERIFY(loaded.frame.hasImage());
     QCOMPARE(loaded.frame.images().front().payload.pixelFormat, GraphicsImagePixelFormat::Mono16);
@@ -1546,7 +1561,7 @@ void GraphicsSceneFileLoaderTests::keepsRangeWithoutDerivedGeometry()
     const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(
         frame, directory.filePath(QStringLiteral("range-only.gfd")));
     QVERIFY2(saved.success, qPrintable(saved.error));
-    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath);
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
     QVERIFY(loaded.succeeded());
     QVERIFY(loaded.frame.hasRangeFrame());
     QVERIFY(!loaded.frame.hasPointCloud());
@@ -1569,7 +1584,7 @@ void GraphicsSceneFileLoaderTests::rejectsOlderGraphicsFrameVersion()
     stream << quint16(4) << quint8(0);
     file.close();
 
-    const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(path);
+    const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
     QVERIFY(!loaded.succeeded());
     QCOMPARE(loaded.error, GraphicsSceneFileError::DecodeFailed);
 }
@@ -1590,7 +1605,7 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     const auto vti = GraphicsSceneFileIO::saveVti(
         rangeFrame, directory.filePath(QStringLiteral("range.vti")));
     QVERIFY2(vti.success, qPrintable(vti.error));
-    const auto loadedVti = GraphicsSceneFileLoader::load(vti.filePath);
+    const auto loadedVti = GraphicsSceneFileLoader::load(vti.filePath, GraphicsFrameContext::local());
     QVERIFY(loadedVti.succeeded());
     QCOMPARE(loadedVti.kind, GraphicsSceneFileKind::DepthRaster);
     QVERIFY(loadedVti.frame.hasRangeFrame());
@@ -1599,7 +1614,7 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     const auto vts = GraphicsSceneFileIO::saveVts(
         rangeFrame, directory.filePath(QStringLiteral("range.vts")));
     QVERIFY2(vts.success, qPrintable(vts.error));
-    const auto loadedVts = GraphicsSceneFileLoader::load(vts.filePath);
+    const auto loadedVts = GraphicsSceneFileLoader::load(vts.filePath, GraphicsFrameContext::local());
     QVERIFY(loadedVts.succeeded());
     QVERIFY(loadedVts.frame.hasRangeFrame());
 
@@ -1610,7 +1625,7 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
         pointFrame, directory.filePath(QStringLiteral("points.vtp")),
         GraphicsDisplayMode::PointCloud3D);
     QVERIFY2(vtpPoint.success, qPrintable(vtpPoint.error));
-    const auto loadedPoint = GraphicsSceneFileLoader::load(vtpPoint.filePath);
+    const auto loadedPoint = GraphicsSceneFileLoader::load(vtpPoint.filePath, GraphicsFrameContext::local());
     QVERIFY(loadedPoint.succeeded());
     QCOMPARE(loadedPoint.kind, GraphicsSceneFileKind::PointCloud);
     QVERIFY(loadedPoint.frame.hasPointCloud());
@@ -1620,7 +1635,7 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
         pointFrame, directory.filePath(QStringLiteral("points.ply")),
         GraphicsDisplayMode::PointCloud3D);
     QVERIFY2(plyPoint.success, qPrintable(plyPoint.error));
-    const auto loadedPlyPoint = GraphicsSceneFileLoader::load(plyPoint.filePath);
+    const auto loadedPlyPoint = GraphicsSceneFileLoader::load(plyPoint.filePath, GraphicsFrameContext::local());
     QVERIFY(loadedPlyPoint.succeeded());
     QCOMPARE(loadedPlyPoint.kind, GraphicsSceneFileKind::PointCloud);
     QVERIFY(loadedPlyPoint.frame.hasPointCloud());
@@ -1633,7 +1648,7 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
         surfaceFrame, directory.filePath(QStringLiteral("surface.vtp")),
         GraphicsDisplayMode::Surface3D);
     QVERIFY2(vtpSurface.success, qPrintable(vtpSurface.error));
-    const auto loadedSurface = GraphicsSceneFileLoader::load(vtpSurface.filePath);
+    const auto loadedSurface = GraphicsSceneFileLoader::load(vtpSurface.filePath, GraphicsFrameContext::local());
     QVERIFY(loadedSurface.succeeded());
     QCOMPARE(loadedSurface.kind, GraphicsSceneFileKind::SurfaceMesh);
     QVERIFY(loadedSurface.frame.hasSurfaceMesh());
@@ -1644,7 +1659,7 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
         surfaceFrame, directory.filePath(QStringLiteral("surface.ply")),
         GraphicsDisplayMode::Surface3D);
     QVERIFY2(plySurface.success, qPrintable(plySurface.error));
-    const auto loadedPlySurface = GraphicsSceneFileLoader::load(plySurface.filePath);
+    const auto loadedPlySurface = GraphicsSceneFileLoader::load(plySurface.filePath, GraphicsFrameContext::local());
     QVERIFY(loadedPlySurface.succeeded());
     QCOMPARE(loadedPlySurface.kind, GraphicsSceneFileKind::SurfaceMesh);
     QVERIFY(loadedPlySurface.frame.hasSurfaceMesh());
@@ -1680,8 +1695,8 @@ void GraphicsSceneFileLoaderTests::plyAndVtpExportSameDisplayGeometry()
             frame, directory.filePath(stem + QStringLiteral(".vtp")), mode);
         QVERIFY2(vtp.success, qPrintable(vtp.error));
 
-        const auto loadedPly = GraphicsSceneFileLoader::load(ply.filePath);
-        const auto loadedVtp = GraphicsSceneFileLoader::load(vtp.filePath);
+        const auto loadedPly = GraphicsSceneFileLoader::load(ply.filePath, GraphicsFrameContext::local());
+        const auto loadedVtp = GraphicsSceneFileLoader::load(vtp.filePath, GraphicsFrameContext::local());
         QVERIFY(loadedPly.succeeded());
         QVERIFY(loadedVtp.succeeded());
         QCOMPARE(loadedPly.kind, loadedVtp.kind);
@@ -1737,7 +1752,7 @@ void GraphicsSceneFileLoaderTests::plyRangeExportRetainsPointFallback()
     const auto saved = GraphicsSceneFileIO::savePly(
         frame, directory.filePath(QStringLiteral("range.ply")), displayMode);
     QVERIFY2(saved.success, qPrintable(saved.error));
-    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath);
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
     QVERIFY(loaded.succeeded());
     if (!sparse && displayMode == GraphicsDisplayMode::Surface3D)
     {
@@ -1781,7 +1796,7 @@ void GraphicsSceneFileLoaderTests::vtpRangeExportFallsBackToPoints()
     const auto saved = GraphicsSceneFileIO::saveVtp(
         frame, directory.filePath(QStringLiteral("range.vtp")), displayMode);
     QVERIFY2(saved.success, qPrintable(saved.error));
-    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath);
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
     QVERIFY(loaded.succeeded());
     if (!sparse && displayMode != GraphicsDisplayMode::PointCloud3D)
     {
@@ -1838,7 +1853,7 @@ void GraphicsSceneFileLoaderTests::rejectsUnsupportedFile()
     file.write("unknown");
     file.close();
 
-    const GraphicsFrameFileLoadResult result = GraphicsSceneFileLoader::load(path);
+    const GraphicsFrameFileLoadResult result = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
     QVERIFY(!result.succeeded());
     QCOMPARE(result.error, GraphicsSceneFileError::UnsupportedExtension);
 }
@@ -1850,7 +1865,7 @@ void GraphicsSceneFileLoaderTests::floatTiffStackKeepsEveryResourceAndMeasuremen
     const auto first=sampleBytes<float>({-199.875F,2.125F,std::numeric_limits<float>::quiet_NaN(),1.0e30F});
     const auto second=sampleBytes<float>({0.5F,4.75F,283.75F,454.25F});
     QVERIFY(writeScalarTiff(path,{first,second},{32,32},{3,3}));
-    const auto loaded=GraphicsInputFileLoader::loadFrame(path);
+    const auto loaded=GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic)); QVERIFY(loaded.frame.isValid());
     QCOMPARE(loaded.frame.images().size(),std::size_t(2)); QVERIFY(loaded.frame.ranges().empty());
     const auto& image=loaded.frame.images()[0];
@@ -1859,7 +1874,7 @@ void GraphicsSceneFileLoaderTests::floatTiffStackKeepsEveryResourceAndMeasuremen
     QCOMPARE(image.payload.pixelFormat,GraphicsImagePixelFormat::Mono32Float);
     QCOMPARE(graphicsImageScalarAt(image.payload,0,0),-199.875);
     QVERIFY(std::isnan(graphicsImageScalarAt(image.payload,2,0)));
-    const auto scene=GraphicsSceneFileLoader::load(path);
+    const auto scene=GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
     QVERIFY(scene.succeeded()); QCOMPARE(scene.frame.images().size(),std::size_t(2)); QVERIFY(scene.frame.ranges().empty());
     for(std::size_t i=0;i<2;++i) QCOMPARE(QByteArray(reinterpret_cast<const char*>(scene.frame.images()[i].payload.data()),16),QByteArray(reinterpret_cast<const char*>(loaded.frame.images()[i].payload.data()),16));
     QVERIFY(GraphicsInputFileLoader::loadImage(path).isNull()); // A singular compatibility view cannot discard a page.
@@ -1881,7 +1896,7 @@ void GraphicsSceneFileLoaderTests::scalarTiffTypesAndByteOrderAreExact()
     for(const bool bigEndian:{false,true}) {
         const QString path=directory.filePath(bigEndian?"big.tif":"little.tif");
         QVERIFY(writeScalarTiff(path,{u,i},{32,32},{1,2},1,bigEndian));
-        const auto loaded=GraphicsInputFileLoader::loadFrame(path); QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic));
+        const auto loaded=GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local()); QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic));
         QCOMPARE(loaded.frame.images()[0].payload.pixelFormat,GraphicsImagePixelFormat::Mono32);
         QCOMPARE(loaded.frame.images()[1].payload.pixelFormat,GraphicsImagePixelFormat::Mono32Signed);
         QCOMPARE(graphicsImageScalarAt(loaded.frame.images()[0].payload,1,0),16777217.0);
@@ -1890,7 +1905,7 @@ void GraphicsSceneFileLoaderTests::scalarTiffTypesAndByteOrderAreExact()
         QCOMPARE(graphicsImageScalarAt(loaded.frame.images()[1].payload,3,0),2147483647.0);
     }
     const QString path=directory.filePath("flipped.tif"); QVERIFY(writeScalarTiff(path,{u},{32},{1},2));
-    const auto flipped=GraphicsInputFileLoader::loadFrame(path); QVERIFY(flipped.succeeded());
+    const auto flipped=GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local()); QVERIFY(flipped.succeeded());
     QCOMPARE(graphicsImageScalarAt(flipped.frame.images()[0].payload,0,0),4294967295.0);
 }
 
@@ -1898,19 +1913,19 @@ void GraphicsSceneFileLoaderTests::unsupportedOrBrokenPageRejectsTheEntireFile()
 {
     QTemporaryDir directory; const QString path=directory.filePath("unsupported.tif");
     QVERIFY(writeScalarTiff(path,{sampleBytes<float>({1,2,3,4}),sampleBytes<double>({1,2,3,4})},{32,64},{3,3}));
-    auto result=GraphicsInputFileLoader::loadFrame(path);
+    auto result=GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
     QVERIFY(!result.succeeded()); QVERIFY(result.frame.images().empty()); QVERIFY(result.diagnostic.contains("page 2")); QVERIFY(result.diagnostic.contains("64"));
     const QString broken=directory.filePath("broken.tif");
     QVERIFY(writeScalarTiff(broken,{sampleBytes<float>({1,2,3,4}),sampleBytes<float>({1,2,3,4})},{32,32},{3,3}));
     QFile file(broken); QVERIFY(file.open(QIODevice::ReadWrite)); QVERIFY(file.resize(file.size()-12)); file.close();
-    result=GraphicsInputFileLoader::loadFrame(broken); QVERIFY(!result.succeeded()); QVERIFY(result.frame.images().empty());
+    result=GraphicsInputFileLoader::loadFrame(broken, GraphicsFrameContext::local()); QVERIFY(!result.succeeded()); QVERIFY(result.frame.images().empty());
 }
 
 void GraphicsSceneFileLoaderTests::scalarWindowsUseFullSourceAndHoverOriginalValues()
 {
     QTemporaryDir directory; const QString path=directory.filePath("window.tif");
     QVERIFY(writeScalarTiff(path,{sampleBytes<float>({-10,0,10,std::numeric_limits<float>::infinity()})},{32},{3}));
-    const auto loaded=GraphicsInputFileLoader::loadFrame(path); QVERIFY(loaded.succeeded());
+    const auto loaded=GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local()); QVERIFY(loaded.succeeded());
     const auto& image=loaded.frame.images()[0].payload; QImage buffer;
     const auto display=NativeImageConversion::convertGraphicsImageToQImage(image,buffer,QSize());
     QCOMPARE(display.pixelColor(0,0).value(),0); QCOMPARE(display.pixelColor(1,0).value(),128);
@@ -1930,13 +1945,13 @@ void GraphicsSceneFileLoaderTests::nativeTiffAndFrameRoundTripsKeepFloatBits()
 {
     QTemporaryDir directory; const QString path=directory.filePath("source.tif");
     QVERIFY(writeScalarTiff(path,{sampleBytes<float>({-10,1.0e30F,std::numeric_limits<float>::quiet_NaN(),-0.0F}),sampleBytes<float>({1,2,3,4})},{32,32},{3,3}));
-    const auto source=GraphicsInputFileLoader::loadFrame(path); QVERIFY(source.succeeded());
+    const auto source=GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local()); QVERIFY(source.succeeded());
     const auto saved=GraphicsImageFileWriter::saveImage(source.frame.images()[0].payload,directory.filePath(QString::fromUtf8("원본.tif")));
-    QVERIFY2(saved.success,qPrintable(saved.error)); const auto reread=GraphicsInputFileLoader::loadFrame(saved.filePath); QVERIFY(reread.succeeded());
+    QVERIFY2(saved.success,qPrintable(saved.error)); const auto reread=GraphicsInputFileLoader::loadFrame(saved.filePath, GraphicsFrameContext::local()); QVERIFY(reread.succeeded());
     QCOMPARE(QByteArray(reinterpret_cast<const char*>(reread.frame.images()[0].payload.data()),16),QByteArray(reinterpret_cast<const char*>(source.frame.images()[0].payload.data()),16));
     QVERIFY(!GraphicsImageFileWriter::saveImage(source.frame.images()[0].payload,directory.filePath("bad.png")).success);
     const auto frameSave=GraphicsSceneFileIO::saveGraphicsFrame(source.frame,directory.filePath("stack.gfd")); QVERIFY(frameSave.success);
-    const auto frameRead=GraphicsSceneFileIO::loadGraphicsFrame(frameSave.filePath); QVERIFY(frameRead.succeeded()); QCOMPARE(frameRead.frame.images().size(),std::size_t(2));
+    const auto frameRead=GraphicsSceneFileIO::loadGraphicsFrame(frameSave.filePath, GraphicsFrameContext::local()); QVERIFY(frameRead.succeeded()); QCOMPARE(frameRead.frame.images().size(),std::size_t(2));
     QCOMPARE(frameRead.frame.images()[0].payload.pixelFormat,GraphicsImagePixelFormat::Mono32Float);
     QCOMPARE(frameRead.frame.images()[0].descriptor.groupId,source.frame.images()[0].descriptor.groupId);
     QCOMPARE(QByteArray(reinterpret_cast<const char*>(frameRead.frame.images()[0].payload.data()),16),QByteArray(reinterpret_cast<const char*>(source.frame.images()[0].payload.data()),16));
@@ -2154,6 +2169,641 @@ void GraphicsSceneFileLoaderTests::bayerFullFrameFastPathMatchesReferencePixels(
     QCOMPARE(cxp->bytes, std::size_t{382339584});
     QVERIFY(!NativeImageConversion::bayerOutputLayout(
                  64, (std::numeric_limits<int>::max)()).has_value());
+}
+
+namespace
+{
+class CountingAllocator final : public GraphicsFrameAllocator
+{
+public:
+    GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes,
+                                                     const std::size_t alignment) noexcept override
+    {
+        ++allocateCalls;
+        totalRequestedBytes += bytes;
+        if (failWith.has_value())
+        {
+            return *failWith;
+        }
+        return GraphicsFrameContext::local().allocate(bytes, alignment);
+    }
+
+    GraphicsResult<GraphicsAllocationRef> admitExternal(
+        const GraphicsAllocationOrigin origin, const std::size_t bytes,
+        const ExternalAllocationFactory factory, void* const state) noexcept override
+    {
+        if (failWith.has_value()) return *failWith;
+        return GraphicsFrameAllocator::admitExternal(origin, bytes, factory, state);
+    }
+
+    GraphicsResult<GraphicsAllocationRef> admitExternal(
+        const GraphicsAllocationRef& allocation) noexcept override
+    {
+        if (failWith.has_value()) return *failWith;
+        return GraphicsFrameAllocator::admitExternal(allocation);
+    }
+
+    std::size_t allocateCalls = 0;
+    std::size_t totalRequestedBytes = 0;
+    std::optional<GraphicsFrameError> failWith;
+};
+
+class ManagedTestAllocator final : public GraphicsFrameAllocator,
+                                   public std::enable_shared_from_this<ManagedTestAllocator>
+{
+public:
+    explicit ManagedTestAllocator(const std::size_t budgetBytes, const std::uint64_t domain = 202U)
+        : m_budgetBytes(budgetBytes), m_domainId(domain)
+    {
+    }
+
+    [[nodiscard]] bool isManaged() const noexcept override { return true; }
+    [[nodiscard]] std::uint64_t domainId() const noexcept override { return m_domainId; }
+    void setFailAllocation(const bool enabled) noexcept { m_failAllocation = enabled; }
+    void disconnect() noexcept { m_disconnected = true; }
+
+    [[nodiscard]] std::size_t writableBytes() const noexcept { return m_writableBytes; }
+    [[nodiscard]] std::size_t publishedBytes() const noexcept { return m_publishedBytes; }
+    [[nodiscard]] std::size_t adoptedBytes() const noexcept { return m_adoptedBytes; }
+    [[nodiscard]] std::size_t managedBytes() const noexcept
+    {
+        return m_writableBytes + m_publishedBytes + m_adoptedBytes;
+    }
+
+    GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes,
+                                                     const std::size_t alignment) noexcept override
+    {
+        if (m_disconnected) return GraphicsFrameError::Disconnected;
+        if (bytes == 0U || alignment == 0U || (alignment & (alignment - 1U)) != 0U)
+            return GraphicsFrameError::InvalidInput;
+        if (m_failAllocation) return GraphicsFrameError::Allocation;
+        if (bytes > m_budgetBytes || managedBytes() > m_budgetBytes - bytes)
+            return GraphicsFrameError::Capacity;
+        auto* alloc = TestManagedAllocation::create(weak_from_this(), m_domainId, bytes, alignment);
+        if (!alloc) return GraphicsFrameError::Allocation;
+        m_writableBytes += bytes;
+        return GraphicsAllocationSlice{GraphicsAllocationRef::adoptNew(alloc), 0U, bytes};
+    }
+
+    GraphicsResult<GraphicsAllocationRef> admitExternal(
+        const GraphicsAllocationOrigin origin, const std::size_t bytes,
+        const ExternalAllocationFactory factory, void* const state) noexcept override
+    {
+        if (m_disconnected) return GraphicsFrameError::Disconnected;
+        if (factory == nullptr || bytes == 0U || origin != GraphicsAllocationOrigin::Adopted)
+            return GraphicsFrameError::InvalidInput;
+        if (m_failAllocation) return GraphicsFrameError::Allocation;
+        if (bytes > m_budgetBytes || managedBytes() > m_budgetBytes - bytes)
+            return GraphicsFrameError::Capacity;
+        auto* admission = new (std::nothrow) TestExternalAdmission(m_domainId, weak_from_this(), bytes);
+        if (!admission) return GraphicsFrameError::Allocation;
+        GraphicsAllocation* raw = factory(state);
+        if (!raw)
+        {
+            delete admission;
+            return GraphicsFrameError::Allocation;
+        }
+        GraphicsAllocationRef ref = GraphicsAllocationRef::adoptNew(raw);
+        if (ref->origin() != origin || ref->capacity() != bytes
+            || ref->state() != GraphicsAllocationState::Published
+            || !tryInstallAdmission(ref, admission))
+        {
+            delete admission;
+            return GraphicsFrameError::InvalidInput;
+        }
+        m_adoptedBytes += bytes;
+        return ref;
+    }
+
+    GraphicsResult<GraphicsAllocationRef> admitExternal(
+        const GraphicsAllocationRef& allocation) noexcept override
+    {
+        if (m_disconnected) return GraphicsFrameError::Disconnected;
+        if (!allocation || !allocation->base() || allocation->capacity() == 0U
+            || allocation->state() != GraphicsAllocationState::Published
+            || (allocation->origin() != GraphicsAllocationOrigin::Adopted
+                && allocation->origin() != GraphicsAllocationOrigin::Borrowed))
+        {
+            return GraphicsFrameError::InvalidInput;
+        }
+        if (allocation->domainId() == m_domainId) return allocation;
+        if (allocation->domainId() != 0U) return GraphicsFrameError::InvalidInput;
+        if (m_failAllocation) return GraphicsFrameError::Allocation;
+        const std::size_t bytes = allocation->capacity();
+        if (bytes > m_budgetBytes || managedBytes() > m_budgetBytes - bytes)
+            return GraphicsFrameError::Capacity;
+        auto* admission = new (std::nothrow) TestExternalAdmission(m_domainId, weak_from_this(), bytes);
+        if (!admission) return GraphicsFrameError::Allocation;
+        if (!tryInstallAdmission(allocation, admission))
+        {
+            delete admission;
+            return GraphicsFrameError::InvalidInput;
+        }
+        m_adoptedBytes += bytes;
+        return allocation;
+    }
+
+private:
+    class TestManagedAllocation final : public GraphicsAllocation
+    {
+    public:
+        static TestManagedAllocation* create(std::weak_ptr<ManagedTestAllocator> owner,
+                                             const std::uint64_t domain,
+                                             const std::size_t bytes,
+                                             std::size_t alignment) noexcept
+        {
+            if (alignment < alignof(TestManagedAllocation)) alignment = alignof(TestManagedAllocation);
+            const std::size_t header = graphics_allocation_detail::roundUp(sizeof(TestManagedAllocation), alignment);
+            if (bytes > (std::numeric_limits<std::size_t>::max)() - header) return nullptr;
+            void* raw = ::operator new(header + bytes, std::align_val_t(alignment), std::nothrow);
+            if (!raw) return nullptr;
+            auto* data = static_cast<std::byte*>(raw) + header;
+            return ::new (raw) TestManagedAllocation(std::move(owner), domain, data, bytes, alignment);
+        }
+
+    private:
+        TestManagedAllocation(std::weak_ptr<ManagedTestAllocator> owner, const std::uint64_t domain,
+                              std::byte* data, const std::size_t bytes, const std::size_t alignment) noexcept
+            : GraphicsAllocation(data, bytes, GraphicsAllocationOrigin::Managed, 1U,
+                                 GraphicsAllocationState::Writable, domain)
+            , m_owner(std::move(owner)), m_alignment(alignment)
+        {
+        }
+        void onPublish() noexcept override
+        {
+            if (auto owner = m_owner.lock())
+            {
+                owner->m_writableBytes -= capacity();
+                owner->m_publishedBytes += capacity();
+                m_published = true;
+            }
+        }
+        void destroy() noexcept override
+        {
+            if (auto owner = m_owner.lock())
+            {
+                if (m_published) owner->m_publishedBytes -= capacity();
+                else owner->m_writableBytes -= capacity();
+            }
+            const std::size_t alignment = m_alignment;
+            this->~TestManagedAllocation();
+            ::operator delete(static_cast<void*>(this), std::align_val_t(alignment));
+        }
+
+        std::weak_ptr<ManagedTestAllocator> m_owner;
+        std::size_t m_alignment;
+        bool m_published = false;
+    };
+
+    struct TestExternalAdmission final : GraphicsAllocationAdmission
+    {
+        TestExternalAdmission(const std::uint64_t domain, std::weak_ptr<ManagedTestAllocator> ownerRef,
+                              const std::size_t bytes) noexcept
+            : GraphicsAllocationAdmission{domain, &TestExternalAdmission::onRelease}
+            , owner(std::move(ownerRef)), chargedBytes(bytes)
+        {
+        }
+        static void onRelease(GraphicsAllocationAdmission* self) noexcept
+        {
+            auto* entry = static_cast<TestExternalAdmission*>(self);
+            if (auto locked = entry->owner.lock())
+            {
+                locked->m_adoptedBytes -= entry->chargedBytes;
+            }
+            delete entry;
+        }
+        std::weak_ptr<ManagedTestAllocator> owner;
+        std::size_t chargedBytes;
+    };
+
+    std::size_t m_budgetBytes = 0;
+    std::uint64_t m_domainId = 0;
+    bool m_failAllocation = false;
+    bool m_disconnected = false;
+    std::size_t m_writableBytes = 0;
+    std::size_t m_publishedBytes = 0;
+    std::size_t m_adoptedBytes = 0;
+};
+
+template <typename Span>
+bool spanBelongsToManagedDomain(const Span& span, const std::uint64_t domainId) noexcept
+{
+    if (span.empty()) return true;
+    return span.allocation()
+        && span.allocation()->state() == GraphicsAllocationState::Published
+        && span.allocation()->domainId() == domainId
+        && (span.allocation()->origin() == GraphicsAllocationOrigin::Managed
+            || span.allocation()->origin() == GraphicsAllocationOrigin::Adopted);
+}
+
+bool frameSpansBelongToDomain(const GraphicsFrame& frame, const std::uint64_t domainId) noexcept
+{
+    bool ok = frame.isValid();
+    for (const auto& img : frame.images()) ok = ok && spanBelongsToManagedDomain(img.payload.pixels, domainId);
+    for (const auto& r : frame.ranges())
+    {
+        ok = ok && spanBelongsToManagedDomain(r.payload.zValues, domainId)
+            && spanBelongsToManagedDomain(r.payload.xValues, domainId)
+            && spanBelongsToManagedDomain(r.payload.yValues, domainId)
+            && spanBelongsToManagedDomain(r.payload.validMask, domainId)
+            && spanBelongsToManagedDomain(r.payload.intensity, domainId)
+            && spanBelongsToManagedDomain(r.payload.confidence, domainId)
+            && spanBelongsToManagedDomain(r.payload.rangeRaw, domainId)
+            && spanBelongsToManagedDomain(r.payload.rgb, domainId);
+    }
+    for (const auto& c : frame.pointClouds())
+    {
+        ok = ok && spanBelongsToManagedDomain(c.payload.xyz, domainId)
+            && spanBelongsToManagedDomain(c.payload.rgb, domainId);
+        for (const auto& f : c.payload.scalarFields) ok = ok && spanBelongsToManagedDomain(f.values, domainId);
+    }
+    for (const auto& s : frame.surfaces())
+    {
+        ok = ok && spanBelongsToManagedDomain(s.payload.xyz, domainId)
+            && spanBelongsToManagedDomain(s.payload.triangles, domainId)
+            && spanBelongsToManagedDomain(s.payload.scalars, domainId)
+            && spanBelongsToManagedDomain(s.payload.rgb, domainId);
+        for (const auto& f : s.payload.scalarFields) ok = ok && spanBelongsToManagedDomain(f.values, domainId);
+    }
+    return ok;
+}
+} // namespace
+
+void GraphicsSceneFileLoaderTests::managedContextLoadsAllSupportedFormatsAndReleasesAccounting()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    // Prepare fixtures for every inventory row.
+    const QString pngPath = directory.filePath(QStringLiteral("normal.png"));
+    QImage pngImg(8, 6, QImage::Format_Grayscale8);
+    pngImg.fill(42);
+    QVERIFY(pngImg.save(pngPath, "PNG"));
+
+    const QString tiffPath = directory.filePath(QStringLiteral("stack.tif"));
+    QVERIFY(writeScalarTiff(tiffPath,
+                            {sampleBytes<float>({1.0F, 2.0F, 3.0F, 4.0F}),
+                             sampleBytes<float>({5.0F, 6.0F, 7.0F, 8.0F})},
+                            {32, 32}, {3, 3}));
+
+    const QString bilevelTiffPath = directory.filePath(QStringLiteral("bilevel.tif"));
+    QVERIFY(writeDeclaredTiff(bilevelTiffPath, 16, 2, 4, QByteArray("\xff\x00\x00\xff", 4), std::nullopt, 1));
+
+    const QString gfdPath = directory.filePath(QStringLiteral("scene.gfd"));
+    {
+        GraphicsFrameBuilder localBuilder(GraphicsFrameContext::local());
+        localBuilder.addImage("image", graphicsImageFromQImage(localBuilder, pngImg).value(), "Image")
+            .addRange("range", makeRange(), "Range")
+            .addPointCloud("cloud", makePointCloud(), "Cloud")
+            .addSurface("surface", makeSurface(), "Surface");
+        const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(
+            std::move(localBuilder).publish().value(), gfdPath);
+        QVERIFY2(saved.success, qPrintable(saved.error));
+    }
+
+    const QString vtiPath = directory.filePath(QStringLiteral("range.vti"));
+    const QString vtsPath = directory.filePath(QStringLiteral("range.vts"));
+    const QString vtpPath = directory.filePath(QStringLiteral("surface.vtp"));
+    {
+        GraphicsFrameBuilder localBuilder(GraphicsFrameContext::local());
+        localBuilder.addRange("range", makeRange(), "Range")
+            .addSurface("surface", makeSurface(), "Surface");
+        const GraphicsFrame f = std::move(localBuilder).publish().value();
+        QVERIFY(GraphicsSceneFileIO::saveVti(f, vtiPath).success);
+        QVERIFY(GraphicsSceneFileIO::saveVts(f, vtsPath).success);
+        QVERIFY(GraphicsSceneFileIO::saveVtp(f, vtpPath, GraphicsDisplayMode::Surface3D).success);
+    }
+
+    const QString plyPath = directory.filePath(QStringLiteral("grid.ply"));
+    {
+        QFile f(plyPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("ply\nformat ascii 1.0\nelement vertex 4\n"
+                "property float x\nproperty float y\nproperty float z\n"
+                "element face 2\nproperty list uchar int vertex_indices\nend_header\n"
+                "0 0 1\n1 0 2\n0 1 3\n1 1 4\n3 0 1 3\n3 0 3 2\n");
+    }
+
+    const QString stlPath = directory.filePath(QStringLiteral("tri.stl"));
+    {
+        QFile f(stlPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("solid tri\nfacet normal 0 0 1\nouter loop\n"
+                "vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n"
+                "endloop\nendfacet\nendsolid tri\n");
+    }
+
+    const QString objPath = directory.filePath(QStringLiteral("pts.obj"));
+    {
+        QFile f(objPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("v 0 0 1\nv 1 0 2\nv 0 1 3\n");
+    }
+
+    const QString xyzPath = directory.filePath(QStringLiteral("grid.xyz"));
+    {
+        QFile f(xyzPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("0 0 1\n1 0 2\n0 1 3\n1 1 4\n");
+    }
+
+    const QString depthPngPath = directory.filePath(QStringLiteral("depth.png"));
+    {
+        QImage d(4, 3, QImage::Format_Grayscale16);
+        d.fill(1000);
+        QVERIFY(d.save(depthPngPath, "PNG"));
+    }
+
+    const QString pgmP2Path = directory.filePath(QStringLiteral("depth_p2.pgm"));
+    {
+        QFile f(pgmP2Path);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("P2\n2 2\n65535\n10 20 30 40\n");
+    }
+
+    const QString pgmP5Path = directory.filePath(QStringLiteral("depth_p5.pgm"));
+    {
+        QFile f(pgmP5Path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(QByteArray("P5\n2 2\n255\n").append("\x01\x02\x03\x04", 4));
+    }
+
+    const QString csvPath = directory.filePath(QStringLiteral("range.csv"));
+    {
+        QFile f(csvPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("Part\nFrame\n1\nY\\X,0,1\n0,1.0,2.0\n1,3.0,4.0\nEnd\n");
+    }
+
+    auto allocator = std::make_shared<ManagedTestAllocator>(16U * 1024U * 1024U);
+    GraphicsFrameContext managedContext(allocator);
+    const std::uint64_t domainId = managedContext.domainId();
+    QVERIFY(domainId != 0U);
+
+    const auto checkLoaded = [&](const GraphicsFrameFileLoadResult& loaded, const char* label) {
+        QVERIFY2(loaded.succeeded(), qPrintable(QString::fromLatin1(label) + ": " + loaded.diagnostic));
+        QVERIFY2(frameSpansBelongToDomain(loaded.frame, domainId), label);
+        QVERIFY2(allocator->publishedBytes() + allocator->adoptedBytes() > 0U, label);
+    };
+
+    {
+        checkLoaded(GraphicsInputFileLoader::loadFrame(pngPath, managedContext), "png");
+        checkLoaded(GraphicsInputFileLoader::loadFrame(tiffPath, managedContext), "tiff-stack");
+        checkLoaded(GraphicsInputFileLoader::loadFrame(bilevelTiffPath, managedContext), "tiff-bilevel");
+        checkLoaded(GraphicsSceneFileIO::loadGraphicsFrame(gfdPath, managedContext), "gfd");
+        checkLoaded(GraphicsSceneFileIO::loadVti(vtiPath, managedContext), "vti");
+        checkLoaded(GraphicsSceneFileIO::loadVts(vtsPath, managedContext), "vts");
+        checkLoaded(GraphicsSceneFileLoader::load(vtpPath, managedContext), "vtp");
+        {
+            const auto plyRes = GraphicsSceneFileLoader::load(plyPath, managedContext);
+            checkLoaded(plyRes, "ply-organized");
+            QVERIFY(plyRes.frame.hasRangeFrame());
+            QVERIFY(plyRes.frame.hasSurfaceMesh());
+        }
+        checkLoaded(GraphicsSceneFileLoader::load(stlPath, managedContext), "stl");
+        checkLoaded(GraphicsSceneFileLoader::load(objPath, managedContext), "obj");
+        {
+            const auto xyzRes = GraphicsSceneFileLoader::load(xyzPath, managedContext);
+            checkLoaded(xyzRes, "xyz-organized");
+            QVERIFY(xyzRes.frame.hasRangeFrame());
+            QVERIFY(xyzRes.frame.hasPointCloud());
+        }
+        checkLoaded(GraphicsSceneFileLoader::load(depthPngPath, managedContext), "depth-png");
+        checkLoaded(GraphicsSceneFileLoader::load(pgmP2Path, managedContext), "depth-p2");
+        checkLoaded(GraphicsSceneFileLoader::load(pgmP5Path, managedContext), "depth-p5");
+        checkLoaded(GraphicsSceneFileLoader::load(csvPath, managedContext), "range-csv");
+    }
+
+    // All frames were dropped; active published/adopted bytes must return to 0.
+    QCOMPARE(allocator->writableBytes(), std::size_t(0));
+    QCOMPARE(allocator->publishedBytes(), std::size_t(0));
+    QCOMPARE(allocator->adoptedBytes(), std::size_t(0));
+}
+
+void GraphicsSceneFileLoaderTests::normalImageDecodeAllocatesOnceInDestinationContext()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    for (const auto format : {QImage::Format_Grayscale8, QImage::Format_Grayscale16,
+                              QImage::Format_RGB888, QImage::Format_RGBA8888})
+    {
+        const QString path = directory.filePath(QStringLiteral("img-%1.png").arg(int(format)));
+        QImage src(16, 12, format);
+        src.fill(format == QImage::Format_Grayscale16 ? 0x1234 : 0x44);
+        QVERIFY(src.save(path, "PNG"));
+
+        auto counting = std::make_shared<CountingAllocator>();
+        GraphicsFrameContext context(counting);
+        const auto loaded = GraphicsInputFileLoader::loadFrame(path, context);
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        QCOMPARE(counting->allocateCalls, std::size_t(1));
+        QCOMPARE(counting->totalRequestedBytes, loaded.frame.images().front().payload.pixels.size());
+    }
+}
+
+void GraphicsSceneFileLoaderTests::admissionFailuresPropagateTypedErrorsWithoutUnmanagedFallback()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    const QString pngPath = directory.filePath(QStringLiteral("normal.png"));
+    QImage pngImg(32, 32, QImage::Format_RGBA8888);
+    pngImg.fill(Qt::green);
+    QVERIFY(pngImg.save(pngPath, "PNG"));
+
+    const QString tiffPath = directory.filePath(QStringLiteral("native.tif"));
+    QVERIFY(writeScalarTiff(tiffPath, {sampleBytes<float>({1, 2, 3, 4, 5, 6, 7, 8})}, {32}, {3}));
+
+    const QString bilevelTiffPath = directory.filePath(QStringLiteral("bilevel.tif"));
+    QVERIFY(writeDeclaredTiff(bilevelTiffPath, 32, 4, 16, QByteArray(16, '\xff'), std::nullopt, 1));
+
+    const QString gfdPath = directory.filePath(QStringLiteral("scene.gfd"));
+    {
+        GraphicsFrameBuilder localBuilder(GraphicsFrameContext::local());
+        localBuilder.addImage("image", graphicsImageFromQImage(localBuilder, pngImg).value(), "Image");
+        QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(
+                    std::move(localBuilder).publish().value(), gfdPath).success);
+    }
+
+    const QString vtiPath = directory.filePath(QStringLiteral("range.vti"));
+    {
+        GraphicsFrameBuilder localBuilder(GraphicsFrameContext::local());
+        localBuilder.addRange("range", makeRange(), "Range");
+        QVERIFY(GraphicsSceneFileIO::saveVti(
+                    std::move(localBuilder).publish().value(), vtiPath).success);
+    }
+
+    const QString xyzPath = directory.filePath(QStringLiteral("pts.xyz"));
+    {
+        QFile f(xyzPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("0 0 1\n1 0 2\n0 1 3\n1 1 4\n");
+    }
+
+    const QString depthPngPath = directory.filePath(QStringLiteral("depth.png"));
+    {
+        QImage d(16, 16, QImage::Format_Grayscale16);
+        d.fill(500);
+        QVERIFY(d.save(depthPngPath, "PNG"));
+    }
+
+    const QString pgmPath = directory.filePath(QStringLiteral("depth.pgm"));
+    {
+        QFile f(pgmPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("P2\n4 4\n65535\n1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n");
+    }
+
+    const QString csvPath = directory.filePath(QStringLiteral("range.csv"));
+    {
+        QFile f(csvPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write("Part\nFrame\n1\nY\\X,0,1,2,3\n0,1,2,3,4\n1,5,6,7,8\nEnd\n");
+    }
+
+    // 1. Capacity refusal on tight Managed budget.
+    {
+        auto allocator = std::make_shared<ManagedTestAllocator>(8U);
+        GraphicsFrameContext tightContext(allocator);
+
+        for (const QString& p : {pngPath, tiffPath, bilevelTiffPath})
+        {
+            const auto res = GraphicsInputFileLoader::loadFrame(p, tightContext);
+            QVERIFY(!res.succeeded());
+            QCOMPARE(res.error, GraphicsSceneFileError::Capacity);
+            QCOMPARE(res.frameError, GraphicsFrameError::Capacity);
+            QVERIFY(!res.frame.isValid());
+        }
+        for (const QString& p : {gfdPath, vtiPath, xyzPath, depthPngPath, pgmPath, csvPath})
+        {
+            const auto res = GraphicsSceneFileLoader::load(p, tightContext);
+            QVERIFY2(!res.succeeded(), qPrintable(p));
+            QCOMPARE(res.error, GraphicsSceneFileError::Capacity);
+            QCOMPARE(res.frameError, GraphicsFrameError::Capacity);
+            QVERIFY(!res.frame.isValid());
+        }
+        QCOMPARE(allocator->managedBytes(), std::size_t(0));
+    }
+
+    // 2. Disconnected context refusal.
+    {
+        GraphicsFrameContext disconnected(nullptr);
+        for (const QString& p : {pngPath, tiffPath, bilevelTiffPath})
+        {
+            const auto res = GraphicsInputFileLoader::loadFrame(p, disconnected);
+            QVERIFY(!res.succeeded());
+            QCOMPARE(res.error, GraphicsSceneFileError::Disconnected);
+            QCOMPARE(res.frameError, GraphicsFrameError::Disconnected);
+        }
+        for (const QString& p : {gfdPath, vtiPath, xyzPath, depthPngPath, pgmPath, csvPath})
+        {
+            const auto res = GraphicsSceneFileLoader::load(p, disconnected);
+            QVERIFY(!res.succeeded());
+            QCOMPARE(res.error, GraphicsSceneFileError::Disconnected);
+            QCOMPARE(res.frameError, GraphicsFrameError::Disconnected);
+        }
+    }
+
+    // 3. Allocation failure refusal.
+    {
+        auto failing = std::make_shared<CountingAllocator>();
+        failing->failWith = GraphicsFrameError::Allocation;
+        GraphicsFrameContext failingContext(failing);
+        for (const QString& p : {pngPath, tiffPath, bilevelTiffPath})
+        {
+            const auto res = GraphicsInputFileLoader::loadFrame(p, failingContext);
+            QVERIFY(!res.succeeded());
+            QCOMPARE(res.error, GraphicsSceneFileError::Allocation);
+            QCOMPARE(res.frameError, GraphicsFrameError::Allocation);
+        }
+        for (const QString& p : {gfdPath, vtiPath, xyzPath, depthPngPath, pgmPath, csvPath})
+        {
+            const auto res = GraphicsSceneFileLoader::load(p, failingContext);
+            QVERIFY(!res.succeeded());
+            QCOMPARE(res.error, GraphicsSceneFileError::Allocation);
+            QCOMPARE(res.frameError, GraphicsFrameError::Allocation);
+        }
+    }
+}
+
+void GraphicsSceneFileLoaderTests::optionalChannelsDistinguishAbsenceFromAdmissionFailure()
+{
+    // 1. VtkPolyDataGeometry: 4 points (48 B) without optional arrays fits in 64 B,
+    //    while adding optional RGB (12 B) or scalar field (16 B) exceeds 48 B and fails with Capacity.
+    auto polyWithoutOptional = vtkSmartPointer<vtkPolyData>::New();
+    auto pts = vtkSmartPointer<vtkPoints>::New();
+    for (int i = 0; i < 4; ++i) pts->InsertNextPoint(double(i), 0.0, 1.0);
+    polyWithoutOptional->SetPoints(pts);
+
+    {
+        auto allocator = std::make_shared<ManagedTestAllocator>(48U);
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder builder(context);
+        const auto ok = VtkPolyDataGeometry::pointCloudFrom(builder, polyWithoutOptional);
+        QVERIFY(ok.hasValue());
+        QVERIFY(ok.value().rgb.empty());
+        QVERIFY(ok.value().scalarFields.empty());
+    }
+
+    auto polyWithRgb = vtkSmartPointer<vtkPolyData>::New();
+    polyWithRgb->DeepCopy(polyWithoutOptional);
+    auto rgb = vtkSmartPointer<vtkUnsignedCharArray>::New();
+    rgb->SetName("RGB");
+    rgb->SetNumberOfComponents(3);
+    rgb->SetNumberOfTuples(4);
+    for (int i = 0; i < 4; ++i) rgb->SetTuple3(i, 255, 0, 0);
+    polyWithRgb->GetPointData()->AddArray(rgb);
+
+    {
+        auto allocator = std::make_shared<ManagedTestAllocator>(48U);
+        GraphicsFrameContext context(allocator);
+        GraphicsFrameBuilder builder(context);
+        const auto refused = VtkPolyDataGeometry::pointCloudFrom(builder, polyWithRgb);
+        QVERIFY(!refused.hasValue());
+        QCOMPARE(refused.error(), GraphicsFrameError::Capacity);
+    }
+
+    // 2. VTI optional Intensity channel: absent succeeds in 20 B (16 B Range + 4 B ValidMask),
+    //    present Intensity (extra 16 B) fails with Capacity instead of silently dropping Intensity.
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString vtiNoOpt = directory.filePath(QStringLiteral("noopt.vti"));
+    const QString vtiWithOpt = directory.filePath(QStringLiteral("withopt.vti"));
+    {
+        auto img = vtkSmartPointer<vtkImageData>::New();
+        img->SetDimensions(2, 2, 1);
+        auto z = vtkSmartPointer<vtkFloatArray>::New();
+        z->SetName("Range");
+        z->SetNumberOfComponents(1);
+        for (int i = 0; i < 4; ++i) z->InsertNextValue(float(i + 1));
+        img->GetPointData()->AddArray(z);
+        auto w = vtkSmartPointer<vtkXMLImageDataWriter>::New();
+        w->SetFileName(QFile::encodeName(vtiNoOpt).constData());
+        w->SetInputData(img);
+        QVERIFY(w->Write() != 0);
+
+        auto intensity = vtkSmartPointer<vtkFloatArray>::New();
+        intensity->SetName("Intensity");
+        intensity->SetNumberOfComponents(1);
+        for (int i = 0; i < 4; ++i) intensity->InsertNextValue(float(i + 10));
+        img->GetPointData()->AddArray(intensity);
+        w->SetFileName(QFile::encodeName(vtiWithOpt).constData());
+        QVERIFY(w->Write() != 0);
+    }
+
+    {
+        auto allocator = std::make_shared<ManagedTestAllocator>(24U);
+        GraphicsFrameContext context(allocator);
+        const auto ok = GraphicsSceneFileIO::loadVti(vtiNoOpt, context);
+        QVERIFY2(ok.succeeded(), qPrintable(ok.diagnostic));
+        QVERIFY(ok.frame.ranges().front().payload.intensity.empty());
+
+        const auto refused = GraphicsSceneFileIO::loadVti(vtiWithOpt, context);
+        QVERIFY(!refused.succeeded());
+        QCOMPARE(refused.error, GraphicsSceneFileError::Capacity);
+        QCOMPARE(refused.frameError, GraphicsFrameError::Capacity);
+    }
 }
 
 QTEST_MAIN(GraphicsSceneFileLoaderTests)
