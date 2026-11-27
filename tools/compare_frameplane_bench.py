@@ -6,6 +6,7 @@ import json
 import statistics
 import sys
 from collections import defaultdict
+from pathlib import Path
 
 
 def load(patterns):
@@ -30,12 +31,68 @@ def value(row, path):
     return row
 
 
+def compare_p0(candidate):
+    reference_file = Path(__file__).resolve().parents[1] / "tests" / "bench" / "p0_windows_reference.json"
+    with reference_file.open(encoding="utf-8-sig") as stream:
+        reference = json.load(stream)
+    print("P0 Windows reference: latency/CPU maxima were not published; using the published mean as max. Commit baseline unavailable.")
+    print(f"{'profile':8} {'metric':30} {'result':6} detail")
+    failures = []
+    def check(profile, metric, ok, detail):
+        print(f"{profile:8} {metric:30} {'PASS' if ok else 'FAIL':6} {detail}")
+        if not ok:
+            failures.append((profile, metric))
+    for profile in ("A", "B", "C", "E"):
+        if profile not in candidate:
+            print(f"{profile:8} {'candidate':30} {'N/A':6} profile not measured")
+            continue
+        rows, ref = candidate[profile], reference["profiles"][profile]
+        for path in ("immutability_violations", "copies_window.count", "copies_window.bytes", "totals.verifyFailures", "totals.sequenceGaps", "window.droppedNoGrant"):
+            try:
+                maximum = max(value(row, path) for row in rows)
+                check(profile, path, maximum == 0, f"max={maximum:g}")
+            except (KeyError, ValueError) as error:
+                check(profile, path, False, f"missing: {error}")
+        if profile in ("A", "B"):
+            path = "window.geAppliedFps" if profile == "A" else "window.hostReceivedFps"
+            try:
+                actual = min(value(row, path) for row in rows)
+                floor = 19.0 if profile == "A" else 79.0
+                check(profile, path, actual >= floor, f"min={actual:g} floor={floor:g}")
+            except (KeyError, ValueError) as error:
+                check(profile, path, False, f"missing: {error}")
+        metrics = (
+            ("publishToReceiveNs.p95", "latency_p95_ms", 1e6, "p95"),
+            ("publishToReceiveNs.p99", "latency_p99_ms", 1e6, "p99"),
+            ("producerCopyNs.p95", "producer_copy_p95_ms", 1e6, "cpu"),
+            ("cpuTimeNs.host", "host_cpu_s", 1e9, "cpu"),
+            ("cpuTimeNs.producer", "producer_cpu_s", 1e9, "cpu"),
+            ("workingSetBytes.host", "host_working_set_mib", 1048576, "memory"),
+            ("workingSetBytes.producer", "producer_working_set_mib", 1048576, "memory"),
+        )
+        for path, key, divisor, rule in metrics:
+            try:
+                actual = statistics.mean(value(row, path) / divisor for row in rows)
+                base = ref[key]
+                limit = max(1.25 * base, base + 0.10) if rule == "p95" else base + 0.25 if rule == "p99" else base * (1.02 if rule == "memory" else 1.20)
+                check(profile, path, actual <= limit, f"mean={actual:.3f} limit={limit:.3f} baseline_mean={base:g}")
+            except (KeyError, ValueError) as error:
+                check(profile, path, False, f"missing: {error}")
+    return 1 if failures else 0
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--baseline", nargs="+", required=True)
+    parser.add_argument("--baseline", nargs="+")
+    parser.add_argument("--reference", choices=("p0-windows",))
     parser.add_argument("--candidate", nargs="+", required=True)
     args = parser.parse_args()
-    baseline, candidate = load(args.baseline), load(args.candidate)
+    if bool(args.baseline) == bool(args.reference):
+        parser.error("specify exactly one of --baseline or --reference")
+    candidate = load(args.candidate)
+    if args.reference:
+        return compare_p0(candidate)
+    baseline = load(args.baseline)
     failures = []
     print(f"{'profile':8} {'metric':30} {'result':6} detail")
 

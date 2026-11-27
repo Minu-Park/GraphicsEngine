@@ -1,0 +1,11 @@
+﻿{
+  "source": "https://github.com/Minu-Park/Playground/issues/673#issuecomment-7183000922",
+  "machine": "MWD, Windows 11 25H2, i7-12700KF, MSVC 19.44",
+  "note": "Only means and selected FPS minima were published. Latency and CPU maxima are not available; use the published mean as max. Commit values were not published.",
+  "profiles": {
+    "A": {"fps_mean": 19.249, "fps_min": 19.249, "drops": 0, "gaps": 0, "latency_p50_ms": 0.127, "latency_p95_ms": 0.205, "latency_p99_ms": 0.370, "producer_copy_p95_ms": 12.08, "host_cpu_s": 0.52, "producer_cpu_s": 3.99, "host_working_set_mib": 1508, "producer_working_set_mib": 1956},
+    "B": {"fps_mean": 88.66, "fps_min": 87.94, "drops": 0, "gaps": 0, "latency_p50_ms": 0.165, "latency_p95_ms": 0.289, "latency_p99_ms": 0.432, "producer_copy_p95_ms": 12.75, "host_cpu_s": 0.51, "producer_cpu_s": 20.13, "host_working_set_mib": 1497, "producer_working_set_mib": 1956},
+    "C": {"fps_mean": 19.249, "drops": 0, "gaps": 0, "latency_p50_ms": 0.145, "latency_p95_ms": 0.227, "latency_p99_ms": 0.368, "producer_copy_p95_ms": 11.31, "host_cpu_s": 0.53, "producer_cpu_s": 3.67, "host_working_set_mib": 1264, "producer_working_set_mib": 1713},
+    "E": {"fps_mean": 17.80, "fps_min": 17.75, "drops": 0, "gaps": 0, "latency_p50_ms": 0.107, "latency_p95_ms": 0.183, "latency_p99_ms": 0.288, "producer_copy_p95_ms": 10.63, "host_cpu_s": 0.55, "producer_cpu_s": 3.64, "host_working_set_mib": 1508, "producer_working_set_mib": 1956}
+  }
+}

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a P0 Windows benchmark comparison and a diagnostic page-verification switch.
+
 - Add a renderer-free frame-plane benchmark with process metrics, windowed credit counters, fan-out and a smoke test.
 
 - Replace one-shot frame-plane pre-grant plus throttled grant-one recovery with demand-driven per-class credit top-up (`preGrant`, `Publish`, `CreditRequest`, and `BecameIdle` wakes for starved sessions), publish-yield when another session is starved, `Reclaim` recovery of unreserved wallet credits under shared-budget pressure, `Goodbye{grantsReceived}` reconciliation of in-flight grants, protocol v2 (`kProtocolVersion = 2`), preallocated `GrantRecord` pools + broker `freeLeaseNodes` node reuse for zero-allocation steady publish/release/top-up host I/O cycles, and `GraphicsFramePlaneStats::reclaims`.

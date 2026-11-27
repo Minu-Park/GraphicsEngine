@@ -73,7 +73,7 @@ struct Consumer {
     ~Consumer() { finish(); }
 };
 
-static bool run(int width, int height, double fps, int credits, double seconds, double warmup, bool verify, int consumerCount, int slowMs, bool traceAllocations, QJsonObject& out)
+static bool run(int width, int height, double fps, int credits, double seconds, double warmup, bool verify, bool pageVerify, int consumerCount, int slowMs, bool traceAllocations, QJsonObject& out)
 {
     const auto bytes = std::size_t(width) * std::size_t(height);
     const auto budget = (bytes + 65536) * std::size_t(credits + 2);
@@ -97,10 +97,10 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
         std::uint64_t seq = 0; std::int64_t sent = 0, copied = 0, start = 0;
         std::memcpy(&seq, pixels.data(), 8); std::memcpy(&sent, pixels.data()+8, 8); std::memcpy(&copied, pixels.data()+16, 8); std::memcpy(&start, pixels.data()+24, 8);
 
-        if (seq <= last) ++failures;
+        if (seq <= last || sent <= 0 || start <= 0 || sent < start || copied < 0) ++failures;
         last = seq; ++received;
         if (traceAllocations && BenchAlloc::trace.load() && Clock::now() < BenchAlloc::traceEnd) ++traceFrames;
-        for (std::size_t i = 4096; i < bytes; i += 4096) if (pixels[i] != std::uint8_t(0x11 * (1 + (seq - 1) % 4))) { ++immutabilityViolations; if (verify) ++failures; break; }
+        if (pageVerify) for (std::size_t i = 4096; i < bytes; i += 4096) if (pixels[i] != std::uint8_t(0x11 * (1 + (seq - 1) % 4))) { ++immutabilityViolations; if (verify) ++failures; break; }
         const bool inWindow = sent >= start + std::int64_t(warmup * 1e9) && sent < start + std::int64_t((warmup + seconds) * 1e9);
         for (auto& consumer : consumers) consumer->submit(frame, sent, inWindow, std::size_t(credits));
         if (inWindow) {
@@ -175,7 +175,8 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
            {"credit_wait_count",double(waitCount)},
            {"credit_wait_time_ns",QJsonObject{{"total",double(waitTotal)},{"p95",double(waitP95)},{"max",double(waitMax)}}},
            {"transport_fps",double(windowReceived)/seconds},
-           {"immutability_violations",double(immutabilityViolations)},
+           {"pageVerification",pageVerify},
+           {"immutability_violations",pageVerify ? QJsonValue(double(immutabilityViolations)) : QJsonValue()},
            {"copies_window",QJsonObject{{"count",double(payloadCopies)},{"bytes",double(payloadCopyBytes)}}},
            {"consumers",consumerResults},
            {"allocations_window",QJsonObject{{"host",double(BenchAlloc::count.load())},{"producer",double(peerAllocs)}}},
@@ -201,6 +202,7 @@ int main(int argc, char** argv)
     p.addOption({"json", "Output JSON", "path"});
     p.addOption({"alloc-sites", "Record the first second of allocation sites"});
     p.addOption({"verify", "Verify image pages"});
+    p.addOption({"no-page-verify", "Skip page pattern verification for diagnostics"});
     p.addOption({"consumers", "Fan-out consumers", "count", "3"});
     p.addOption({"slow-consumer-ms", "One consumer stalls every five seconds", "milliseconds", "500"});
     p.addOption({"width", "Override width", "pixels"});
@@ -223,7 +225,7 @@ int main(int argc, char** argv)
         for (int mode = 0; mode < (profile == "D" && !p.isSet("fps") ? 2 : 1); ++mode) {
             QJsonObject result;
             const double fps = p.isSet("fps") ? p.value("fps").toDouble() : ((profile == "A" || profile == "F") ? 19.2 : (mode == 1 ? 1000.0 : 0.0));
-            if (!run(width, height, fps, credits, seconds, warmup, p.isSet("verify"), profile == "F" ? consumerCount : 0, slowMs, p.isSet("alloc-sites"), result)) return 1;
+            if (!run(width, height, fps, credits, seconds, warmup, p.isSet("verify"), !p.isSet("no-page-verify"), profile == "F" ? consumerCount : 0, slowMs, p.isSet("alloc-sites"), result)) return 1;
             result.insert("profile", profile); result.insert("run", i+1); results.append(result);
         }
     }
