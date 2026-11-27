@@ -69,6 +69,9 @@ public:
     void setSurfaceMesh(SurfaceMeshData&& mesh, std::uint64_t conversionRevision = 0);
     /** Completes after the next VTK render has returned. */
     void whenPresented(std::function<void()> completion);
+    [[nodiscard]] std::uint64_t targetSerial() const noexcept { return m_targetSerial; }
+    void observeTarget(std::uint64_t serial, graphics::SourceContributionTracker::TargetObserver observer);
+    void cancelTargetObservations();
     void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters);
     void reserveContributionSlots(std::size_t slotCount);
     [[nodiscard]] std::uint64_t allocateConversionRevision() noexcept;
@@ -77,7 +80,7 @@ public:
     void discardConversion(
         std::uint64_t revision,
         graphics::PresentationPaintCounters::ContributionOutcome outcome =
-            graphics::PresentationPaintCounters::ContributionOutcome::Superseded) noexcept;
+            graphics::PresentationPaintCounters::ContributionOutcome::Superseded);
     void setSurfaceRenderOptions(const SurfaceRenderOptions& options);
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
     void setPointCloudRenderOptions(const PointCloudRenderOptions& options);
@@ -121,6 +124,7 @@ signals:
     void renderFinished();
 
 private:
+    std::uint64_t m_targetSerial = 0;
     VtkViewWidget* m_widget = nullptr;
     QAction* m_actionZoomIn = nullptr;
     QAction* m_actionZoomOut = nullptr;

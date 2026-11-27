@@ -18,6 +18,8 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPaintEvent>
+#include <QPointer>
+#include <QScopeGuard>
 #include <QPainter>
 #include <QPainterPath>
 #include <QFontMetricsF>
@@ -112,6 +114,8 @@ protected:
             paintCounters->notePaintCall();
             if (drewNewContent) paintCounters->notePaintedFrame();
         }
+        auto completed = contributionTracker.takeCompleted();
+        if (!completed.empty()) PresentationTargetDispatcher::instance().enqueue(std::move(completed));
         drainPresentationCompletions(m_presentationCompletions);
     }
 
@@ -678,6 +682,8 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
 void ImageViewWidget::setImage(
     const QImage& image, QSize logicalImageSize, const std::uint64_t conversionRevision)
 {
+    const QPointer<ImageViewWidget> self(this);
+    const auto flush = qScopeGuard([self] { if (self) self->flushTargetObservations(); });
     if (!logicalImageSize.isValid())
     {
         logicalImageSize = image.size();
@@ -740,6 +746,34 @@ void ImageViewWidget::setPaintCounters(std::shared_ptr<graphics::PresentationPai
     view->paintCounters = std::move(counters);
 }
 
+ImageViewWidget::~ImageViewWidget()
+{
+    cancelTargetObservations();
+}
+
+void ImageViewWidget::flushTargetObservations()
+{
+    auto* view = static_cast<ImageGraphicsView*>(m_view);
+    auto completed = view->contributionTracker.takeCompleted();
+    if (!completed.empty()) PresentationTargetDispatcher::instance().enqueue(std::move(completed));
+}
+
+void ImageViewWidget::observeTarget(std::uint64_t revision, graphics::SourceContributionTracker::TargetObserver observer)
+{
+    if (!observer) return;
+    auto* view = static_cast<ImageGraphicsView*>(m_view);
+    auto node = PresentationTargetDispatcher::instance().makeObserver(revision, std::move(observer));
+    view->contributionTracker.observe(std::move(node), !isVisible() || !view->isVisible());
+    flushTargetObservations();
+}
+
+void ImageViewWidget::cancelTargetObservations()
+{
+    auto* view = static_cast<ImageGraphicsView*>(m_view);
+    view->contributionTracker.cancelObservations();
+    flushTargetObservations();
+}
+
 void ImageViewWidget::reserveContributionSlots(const std::size_t slotCount)
 {
     static_cast<ImageGraphicsView*>(m_view)->contributionTracker.reserveSlots(slotCount);
@@ -765,10 +799,11 @@ void ImageViewWidget::submitConversion(
 
 void ImageViewWidget::discardConversion(
     const std::uint64_t revision,
-    const graphics::PresentationPaintCounters::ContributionOutcome outcome) noexcept
+    const graphics::PresentationPaintCounters::ContributionOutcome outcome)
 {
     auto* view = static_cast<ImageGraphicsView*>(m_view);
     view->contributionTracker.discardSubmitted(revision, view->paintCounters.get(), outcome);
+    flushTargetObservations();
 }
 
 void ImageViewWidget::whenPresented(std::function<void()> completion)
@@ -822,6 +857,8 @@ void ImageViewWidget::beginTiledContent(const QSize logicalImageSize)
 bool ImageViewWidget::setTileImage(
     const QImage& image, const QRect& logicalTileRect, const std::uint64_t conversionRevision)
 {
+    const QPointer<ImageViewWidget> self(this);
+    const auto flush = qScopeGuard([self] { if (self) self->flushTargetObservations(); });
     if (!m_tiledContent || !m_hasContent)
     {
         return false;

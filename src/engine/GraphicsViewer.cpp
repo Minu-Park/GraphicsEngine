@@ -611,6 +611,8 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
 
 GraphicsViewer::~GraphicsViewer()
 {
+    m_vtkBackend->cancelTargetObservations();
+    m_imageBackend->cancelTargetObservations();
     {
         std::lock_guard<std::mutex> lock(m_ingressMutex);
         m_presentationDestroying = true;
@@ -2670,7 +2672,9 @@ bool GraphicsViewer::setDisplayModeInternal(const GraphicsDisplayMode mode,
         return true;
     }
 
+    const QPointer<GraphicsViewer> self(this);
     commitDisplayMode(mode);
+    if (!self) return false;
     setPointerStatusText(QString());
     refreshVisibleBackend();
 
@@ -2679,7 +2683,9 @@ bool GraphicsViewer::setDisplayModeInternal(const GraphicsDisplayMode mode,
 
 void GraphicsViewer::setDisplayMode(const GraphicsDisplayMode mode)
 {
+    const QPointer<GraphicsViewer> self(this);
     const bool accepted = setDisplayModeInternal(mode, true);
+    if (!self) return;
     logGraphicsDiagnostic("display_mode_result", {{"requested", static_cast<int>(mode)},
         {"current", static_cast<int>(m_displayMode)}, {"accepted", accepted},
         {"engineId", QString::number(reinterpret_cast<quintptr>(this), 16)}});
@@ -3140,6 +3146,11 @@ void GraphicsViewer::refreshVisibleBackend()
 
 void GraphicsViewer::commitDisplayMode(const GraphicsDisplayMode mode)
 {
+    if (m_displayMode != mode)
+    {
+        m_vtkBackend->cancelTargetObservations();
+        m_imageBackend->cancelTargetObservations();
+    }
     m_displayMode = mode;
 }
 

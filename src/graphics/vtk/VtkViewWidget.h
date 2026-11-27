@@ -72,6 +72,7 @@ public:
      * @param parent Qt parent widget; a null parent creates a top-level widget.
      */
     explicit VtkViewWidget(QWidget* parent = nullptr);
+    ~VtkViewWidget() override;
 
     /**
      * @brief Removes the displayed data, pick, camera, and view hint.
@@ -168,6 +169,10 @@ public:
     [[nodiscard]] bool isPointInspectionEnabled() const noexcept;
     /** Completes after the next VTK render has returned. */
     void whenRendered(std::function<void()> completion);
+    using TargetState = graphics::SourceContributionTracker::TargetState;
+    void observeTarget(std::uint64_t revision, graphics::SourceContributionTracker::TargetObserver observer);
+    void cancelTargetObservations();
+    void flushTargetObservations();
     /** Observation only: counts completed renders; see PresentationPaintCounters. */
     void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
     {
@@ -190,9 +195,10 @@ public:
     void discardConversion(
         std::uint64_t revision,
         graphics::PresentationPaintCounters::ContributionOutcome outcome =
-            graphics::PresentationPaintCounters::ContributionOutcome::Superseded) noexcept
+            graphics::PresentationPaintCounters::ContributionOutcome::Superseded)
     {
         m_contributionTracker.discardSubmitted(revision, m_paintCounters.get(), outcome);
+        flushTargetObservations();
     }
 
 signals:

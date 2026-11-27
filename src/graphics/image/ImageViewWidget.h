@@ -56,6 +56,7 @@ public:
      * @param parent Qt parent widget; a null parent creates a top-level widget.
      */
     explicit ImageViewWidget(QWidget* parent = nullptr);
+    ~ImageViewWidget() override;
 
     /**
      * @brief Replaces the displayed image.
@@ -73,13 +74,17 @@ public:
     void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters);
     /** Cold path: ensures contribution buffers fit at least @p slotCount source slots. */
     void reserveContributionSlots(std::size_t slotCount);
+    using TargetState = graphics::SourceContributionTracker::TargetState;
+    void observeTarget(std::uint64_t revision, graphics::SourceContributionTracker::TargetObserver observer);
+    void cancelTargetObservations();
+    void flushTargetObservations();
     [[nodiscard]] std::uint64_t allocateConversionRevision() noexcept;
     void submitConversion(std::uint64_t revision, std::size_t slotIndex);
     void submitConversion(std::uint64_t revision, const std::size_t* slotIndices, std::size_t count);
     void discardConversion(
         std::uint64_t revision,
         graphics::PresentationPaintCounters::ContributionOutcome outcome =
-            graphics::PresentationPaintCounters::ContributionOutcome::Superseded) noexcept;
+            graphics::PresentationPaintCounters::ContributionOutcome::Superseded);
     void beginTiledContent(QSize logicalImageSize);
     [[nodiscard]] bool setTileImage(const QImage& image,
                                     const QRect& logicalTileRect,

@@ -219,6 +219,8 @@ its caller so frame destruction never runs while its mutex is held.
 
 `GraphicsPresentationConfig.h` exposes the capacity and policy types. The defaults are four pending FIFO frames and a 4 GiB soft pending-byte cap. These limits govern waiting frames, not total process memory; no per-frame ceiling applies. The ledger counts distinct shared storage, sources cannot evict one another, FIFO waiters hold ordered tickets, and config epochs gate application until older policy work drains. A LatestOnly replacement has a fresh sequence and retains its slot's round-robin position. Explicit LatestOnly also obeys the pending byte cap and exclusive above-cap admission; FIFO modes use the pending frame limit.
 
+Image pages and the VTK surface track their own conversion serials and source-counter slots. Exact-target observers receive the matching paint or render outcome, or a superseded, cancelled, hidden or stale result. The application-owned dispatcher batches completed observers after widget paint events so callbacks may destroy the viewer without re-entering the paint stack. Native render completion still requires a real Qt/VTK viewport for validation.
+
 `setFrame(frame, options)` is the sole general ingress. It always uses
 `GraphicsDisplayOptions::presentation`; `submitPresentation(frame, policy)` is
 the explicit ingress reserved for host-internal Stepped/offline Ordered and

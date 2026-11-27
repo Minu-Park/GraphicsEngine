@@ -47,6 +47,9 @@ public:
                   const QString& sourcePixelText = QString());
     /** Completes after selected visible payloads convert/paint, or their display is cancelled. */
     void whenPresented(std::function<void()> completion);
+    [[nodiscard]] std::uint64_t targetSerial(const QString& pageId) const;
+    void observeTarget(const QString& pageId, std::uint64_t serial, graphics::SourceContributionTracker::TargetObserver observer);
+    void cancelTargetObservations();
     /** Observation only: shared with every present and future source view. */
     void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters);
     void setSourceSlotIndex(const QString& sourceId, std::size_t slotIndex);

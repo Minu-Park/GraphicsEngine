@@ -55,6 +55,10 @@ public:
         const QString& sourcePixelText = QString());
     /** Completes after the active image content has been converted and painted. */
     void whenPresented(std::function<void()> completion);
+    [[nodiscard]] std::uint64_t targetSerial() const noexcept { return m_targetSerial; }
+    void reserveTarget();
+    void observeTarget(std::uint64_t serial, graphics::SourceContributionTracker::TargetObserver observer);
+    void cancelTargetObservations();
     void setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters);
     void setSourceSlotIndex(std::size_t slotIndex) noexcept { m_sourceSlotIndex = slotIndex; }
     void reserveContributionSlots(std::size_t slotCount);
@@ -230,6 +234,9 @@ private:
     std::size_t m_sourceSlotIndex = graphics::PresentationPaintCounters::kInvalidSlotIndex;
     std::deque<std::function<void()>> m_presentationCompletions;
     std::uint64_t m_nativeSourceSerial = 0;
+    std::uint64_t m_targetSerial = 0;
+    std::uint64_t m_reservedTarget = 0;
+    std::uint64_t takeTarget();
     bool m_sourceReplacementPending = false;
     bool m_nativeTilesActive = false;
     bool m_nativeTileDisplayed = false;

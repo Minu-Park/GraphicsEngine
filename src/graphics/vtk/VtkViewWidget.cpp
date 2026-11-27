@@ -7,6 +7,7 @@
 #include <QStringList>
 #include <QElapsedTimer>
 #include <QMouseEvent>
+#include <QPointer>
 #include <QResizeEvent>
 #include <QVBoxLayout>
 
@@ -284,8 +285,14 @@ VtkViewWidget::VtkViewWidget(QWidget* parent)
     initializeWidget();
 }
 
+VtkViewWidget::~VtkViewWidget()
+{
+    cancelTargetObservations();
+}
+
 void VtkViewWidget::clearData()
 {
+    cancelTargetObservations();
     m_surfacePath.clear();
     m_pointCloudPath.clear();
     m_renderer->RemoveAllViewProps();
@@ -312,6 +319,7 @@ void VtkViewWidget::clearData()
         m_paintCounters.get(),
         graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
     scheduleRender(true);
+    flushTargetObservations();
 }
 
 void VtkViewWidget::setScalarImage(
@@ -474,6 +482,7 @@ void VtkViewWidget::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
     if (!graphicsSurfaceAppearanceIsValid(options) || m_surfacePath.renderOptions() == options) return;
     m_surfacePath.setRenderOptions(options);
     scheduleRender();
+    flushTargetObservations();
 }
 
 const SurfaceRenderOptions& VtkViewWidget::surfaceRenderOptions() const noexcept
@@ -1424,10 +1433,34 @@ void VtkViewWidget::scheduleRender(const bool allowEmpty)
         }
         if (diagnosticTimer.isValid()) m_diagnosticRender.add(diagnosticTimer.nsecsElapsed() / 1000);
 
+        auto completed = m_contributionTracker.takeCompleted();
+        if (!completed.empty()) PresentationTargetDispatcher::instance().enqueue(std::move(completed));
+        QPointer<VtkViewWidget> self(this);
         emit renderFinished();
+        if (!self) return;
         completeRenderWaiters();
 
     });
+}
+
+void VtkViewWidget::flushTargetObservations()
+{
+    auto completed = m_contributionTracker.takeCompleted();
+    if (!completed.empty()) PresentationTargetDispatcher::instance().enqueue(std::move(completed));
+}
+
+void VtkViewWidget::observeTarget(std::uint64_t revision, graphics::SourceContributionTracker::TargetObserver observer)
+{
+    if (!observer) return;
+    auto node = PresentationTargetDispatcher::instance().makeObserver(revision, std::move(observer));
+    m_contributionTracker.observe(std::move(node), !isVisible());
+    flushTargetObservations();
+}
+
+void VtkViewWidget::cancelTargetObservations()
+{
+    m_contributionTracker.cancelObservations();
+    flushTargetObservations();
 }
 
 void VtkViewWidget::whenRendered(std::function<void()> completion)

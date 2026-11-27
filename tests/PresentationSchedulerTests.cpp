@@ -1,4 +1,7 @@
+#include <QEventLoop>
+#include <QTimer>
 #include "engine/presentation/PresentationScheduler.h"
+#include "graphics/PresentationCompletion.h"
 #include "engine/GraphicsFrameBuilder.h"
 
 #include <QElapsedTimer>
@@ -38,6 +41,13 @@ using graphics::presentation::PresentationScheduler;
 
 namespace
 {
+void drainTargetReceipts()
+{
+    QEventLoop loop;
+    QTimer::singleShot(25, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
 constexpr std::uint64_t kMiB = 1024ull * 1024ull;
 
 std::shared_ptr<const std::uint8_t> makeStorage()
@@ -221,6 +231,8 @@ private slots:
     void sharedSlicesAndExclusiveZeroCredit();
     void latestSlotsAreNotBoundedByFifoDepth();
     void paintCountersStayStableAndReset();
+    void targetRevisionTracksExactPaint();
+    void targetReceiptEnqueueDoesNotAllocate();
     void sharedStoragePendingAndCurrentNotDoubleSubtracted();
     void ticketOrderFifoAmongWaiters();
     void strictTicketOrderNoStarvation();
@@ -2087,6 +2099,51 @@ void PresentationSchedulerTests::managedDomainRejectsLocalPayload()
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(0));
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.shutdown(cancelled);
+}
+
+void PresentationSchedulerTests::targetReceiptEnqueueDoesNotAllocate()
+{
+    using Tracker = graphics::SourceContributionTracker;
+    bool called = false;
+    auto& dispatcher = PresentationTargetDispatcher::instance();
+    auto completed = dispatcher.makeObserver(1U, [&](auto) { called = true; });
+    completed.front().result = Tracker::TargetState::Cancelled;
+    allocationCount = 0;
+    countAllocations = true;
+    dispatcher.enqueue(std::move(completed));
+    countAllocations = false;
+    QCOMPARE(allocationCount, std::size_t(0));
+    drainTargetReceipts();
+    QVERIFY(called);
+    called = false;
+    allocationCount = 0;
+    countAllocations = true;
+    auto reused = dispatcher.makeObserver(2U, [&](auto) { called = true; });
+    reused.front().result = Tracker::TargetState::Cancelled;
+    dispatcher.enqueue(std::move(reused));
+    countAllocations = false;
+    QCOMPARE(allocationCount, std::size_t(0));
+    drainTargetReceipts();
+    QVERIFY(called);
+}
+
+void PresentationSchedulerTests::targetRevisionTracksExactPaint()
+{
+    graphics::SourceContributionTracker target;
+    using State = graphics::SourceContributionTracker::TargetState;
+    const auto first = target.allocateRevision();
+    const auto second = target.allocateRevision();
+    target.submitConversion(first, graphics::PresentationPaintCounters::kInvalidSlotIndex);
+    QCOMPARE(target.targetState(first), State::Pending);
+    target.installRevision(first);
+    target.submitConversion(second, graphics::PresentationPaintCounters::kInvalidSlotIndex);
+    target.installRevision(second);
+    QCOMPARE(target.targetState(first), State::Superseded);
+    QCOMPARE(target.targetState(second), State::Pending);
+    target.beginPaintOrRender();
+    target.completePaint(nullptr, true);
+    QCOMPARE(target.targetState(second), State::Painted2D);
+    QCOMPARE(target.targetState(first), State::StaleTarget);
 }
 
 void PresentationSchedulerTests::waiterWakesOnClear()

@@ -1,3 +1,4 @@
+#include <QPointer>
 #include "graphics/PresentationCompletion.h"
 #include "MultiSourceImageBackend.h"
 
@@ -164,6 +165,25 @@ void MultiSourceImageBackend::reserveContributionSlots(const std::size_t slotCou
     }
 }
 
+std::uint64_t MultiSourceImageBackend::targetSerial(const QString& pageId) const
+{
+    const auto* entry = source(pageId);
+    return entry && entry->backend ? entry->backend->targetSerial() : 0U;
+}
+
+void MultiSourceImageBackend::observeTarget(const QString& pageId, std::uint64_t serial, graphics::SourceContributionTracker::TargetObserver observer)
+{
+    auto* entry = source(pageId);
+    if (entry && entry->backend) entry->backend->observeTarget(serial, std::move(observer));
+    else if (observer) observer(graphics::SourceContributionTracker::TargetState::StaleTarget);
+}
+
+void MultiSourceImageBackend::cancelTargetObservations()
+{
+    for (const auto& entry : m_sources)
+        if (entry.backend) entry.backend->cancelTargetObservations();
+}
+
 void MultiSourceImageBackend::whenPresented(std::function<void()> completion)
 {
     if (!completion)
@@ -201,6 +221,8 @@ void MultiSourceImageBackend::setImage(const GraphicsImage& image,
         entry,
         valid ? graphics::PresentationPaintCounters::ContributionOutcome::Superseded
               : graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+    if (valid) entry.backend->reserveTarget();
+    else entry.backend->cancelTargetObservations();
     entry.latestNativeImage = valid ? std::optional<GraphicsImage>(image) : std::nullopt;
     entry.latestRangeFrame.reset();
     entry.latestSourcePixelText = valid ? sourcePixelText : QString();
@@ -238,6 +260,7 @@ void MultiSourceImageBackend::removeSource(const QString& sourceId)
             continue;
         }
 
+        m_sources[index].backend->cancelTargetObservations();
         if (id == kDefaultSourceId)
         {
             notePendingPayloadDropped(
@@ -479,6 +502,8 @@ void MultiSourceImageBackend::setRangeFrame(std::shared_ptr<const RangeFrame> sh
         entry,
         valid ? graphics::PresentationPaintCounters::ContributionOutcome::Superseded
               : graphics::PresentationPaintCounters::ContributionOutcome::Cancelled);
+    if (valid) entry.backend->reserveTarget();
+    else entry.backend->cancelTargetObservations();
     entry.latestNativeImage.reset();
     entry.latestRangeFrame = valid ? std::move(sharedFrame) : nullptr;
     entry.latestRangeChannel = channel;

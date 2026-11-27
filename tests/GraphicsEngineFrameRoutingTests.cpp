@@ -1,3 +1,5 @@
+#include <QEventLoop>
+#include <QTimer>
 #include "engine/backends/VtkViewBackend.h"
 #include "backend/GraphicsEngine.h"
 #include "graphics/PresentationCompletion.h"
@@ -87,6 +89,13 @@
 
 namespace
 {
+void drainTargetReceipts()
+{
+    QEventLoop loop;
+    QTimer::singleShot(500, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
 std::mutex dropLogMutex;
 QStringList dropLogs;
 std::mutex saveLogMutex;
@@ -2575,6 +2584,12 @@ private slots:
     void viewerUsesExplicitContextForFileLoadsDerivedBuildsAndProjectRange();
     void viewerSaveSnapshotRetainsManagedFrameAcrossViewerAndEngineTeardown();
     void sourcePaintedOncePerRevision();
+    void exactImageTargetCompletesOnlyItsSerial();
+    void pageTargetTracksItsOwnSource();
+    void switchingBackendCancelsTarget();
+    void targetCallbackMayDestroyViewer();
+    void imageTargetCallbackMayDestroyViewer();
+    void viewerDestructionCancelsTargetObserver();
     void revisionReplacedBeforePaintCountsSuperseded();
     void twelveSourcesLatestOnlyPaintOnceAfterOnePaint();
     void mixedSceneMapsResourceIdsToProducerSources();
@@ -7583,6 +7598,142 @@ QImage solidTestImage(const int width, const int height, const int value)
     return image;
 }
 } // namespace
+
+void GraphicsEngineFrameRoutingTests::exactImageTargetCompletesOnlyItsSerial()
+{
+    using State = graphics::SourceContributionTracker::TargetState;
+    ImageViewWidget widget;
+    widget.resize(240, 160);
+    widget.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&widget));
+    auto first = widget.allocateConversionRevision();
+    widget.submitConversion(first, 0U);
+    widget.setImage(solidTestImage(16, 16, 20), QSize(), first);
+    std::optional<State> firstResult;
+    widget.observeTarget(first, [&](State state) { firstResult = state; });
+    auto second = widget.allocateConversionRevision();
+    widget.submitConversion(second, 0U);
+    widget.setImage(solidTestImage(16, 16, 30), QSize(), second);
+    std::optional<State> secondResult;
+    widget.observeTarget(second, [&](State state) { secondResult = state; });
+    drainTargetReceipts();
+    QTRY_VERIFY(secondResult.has_value());
+    QVERIFY(firstResult.has_value());
+    QCOMPARE(*firstResult, State::Superseded);
+    QCOMPARE(*secondResult, State::Painted2D);
+    std::optional<State> stale;
+    widget.observeTarget(first, [&](State state) { stale = state; });
+    drainTargetReceipts();
+    QTRY_VERIFY(stale.has_value());
+    QCOMPARE(*stale, State::StaleTarget);
+}
+
+void GraphicsEngineFrameRoutingTests::pageTargetTracksItsOwnSource()
+{
+    using State = graphics::SourceContributionTracker::TargetState;
+    MultiSourceImageBackend backend;
+    backend.resize(320, 240);
+    backend.setSources({{QStringLiteral("a"), QStringLiteral("A")},
+                        {QStringLiteral("b"), QStringLiteral("B")}});
+    backend.setSourceSlotIndex(QStringLiteral("a"), 0U);
+    backend.setSourceSlotIndex(QStringLiteral("b"), 1U);
+    backend.setSourceLayout(GraphicsSourceLayout::Grid);
+    backend.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+    auto a = sourceFrame("a");
+    auto b = sourceFrame("b");
+    backend.setImage(a.payload.images().front().payload, QStringLiteral("a"), QStringLiteral("A"));
+    backend.setImage(b.payload.images().front().payload, QStringLiteral("b"), QStringLiteral("B"));
+    const auto bSerial = backend.targetSerial(QStringLiteral("b"));
+    QVERIFY(bSerial != 0U);
+    std::optional<State> result;
+    backend.observeTarget(QStringLiteral("b"), bSerial, [&](State state) { result = state; });
+    backend.setImage(a.payload.images().front().payload, QStringLiteral("a"), QStringLiteral("A"));
+    QVERIFY(!result.has_value());
+    drainTargetReceipts();
+    QTRY_VERIFY(result.has_value());
+    QCOMPARE(*result, State::Painted2D);
+}
+
+void GraphicsEngineFrameRoutingTests::switchingBackendCancelsTarget()
+{
+    using State = graphics::SourceContributionTracker::TargetState;
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    QVERIFY(viewer.setFrame(singleImageFrame("image", solidTestImage(16, 16, 20))).admitted());
+    viewer.m_vtkBackend->show();
+    const auto serial = viewer.m_vtkBackend->allocateConversionRevision();
+    viewer.m_vtkBackend->submitConversion(serial, 0U);
+    std::optional<State> result;
+    viewer.m_vtkBackend->observeTarget(serial, [&](State state) { result = state; });
+    viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
+    drainTargetReceipts();
+    QTRY_VERIFY(result.has_value());
+    QCOMPARE(*result, State::Cancelled);
+}
+
+void GraphicsEngineFrameRoutingTests::targetCallbackMayDestroyViewer()
+{
+    using State = graphics::SourceContributionTracker::TargetState;
+    QPointer<GraphicsViewer> viewer = new GraphicsViewer(GraphicsFrameContext::local());
+    viewer->show();
+    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    QVERIFY(viewer->setFrame(singleImageFrame("image", solidTestImage(16, 16, 20))).admitted());
+    viewer->m_vtkBackend->show();
+    const auto serial = viewer->m_vtkBackend->allocateConversionRevision();
+    viewer->m_vtkBackend->submitConversion(serial, 0U);
+    bool called = false;
+    viewer->m_vtkBackend->observeTarget(serial, [&](State state) {
+        called = state == State::Cancelled;
+        delete viewer.data();
+    });
+    viewer->setDisplayMode(GraphicsDisplayMode::Surface3D);
+    drainTargetReceipts();
+    QTRY_VERIFY(called);
+    QVERIFY(viewer.isNull());
+}
+
+void GraphicsEngineFrameRoutingTests::imageTargetCallbackMayDestroyViewer()
+{
+    using State = graphics::SourceContributionTracker::TargetState;
+    QPointer<GraphicsViewer> viewer = new GraphicsViewer(GraphicsFrameContext::local());
+    viewer->resize(240, 160);
+    viewer->show();
+    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    QVERIFY(viewer->setFrame(singleImageFrame("image", solidTestImage(16, 16, 20))).admitted());
+    const QString page = viewer->m_imageBackend->activeSource();
+    const auto serial = viewer->m_imageBackend->targetSerial(page);
+    QVERIFY(serial != 0U);
+    bool called = false;
+    viewer->m_imageBackend->observeTarget(page, serial, [&](State state) {
+        called = state == State::Superseded || state == State::Painted2D;
+        delete viewer.data();
+    });
+    viewer->setFrame(singleImageFrame("image", solidTestImage(16, 16, 30)));
+    for (auto* view : viewer->findChildren<QGraphicsView*>())
+        if (view->isVisible()) view->viewport()->update();
+    drainTargetReceipts();
+    QTRY_VERIFY(called);
+    QVERIFY(viewer.isNull());
+}
+
+void GraphicsEngineFrameRoutingTests::viewerDestructionCancelsTargetObserver()
+{
+    using State = graphics::SourceContributionTracker::TargetState;
+    auto* viewer = new GraphicsViewer(GraphicsFrameContext::local());
+    viewer->show();
+    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    viewer->m_vtkBackend->show();
+    const auto serial = viewer->m_vtkBackend->allocateConversionRevision();
+    viewer->m_vtkBackend->submitConversion(serial, 0U);
+    std::optional<State> result;
+    viewer->m_vtkBackend->observeTarget(serial, [&](State state) { result = state; });
+    delete viewer;
+    drainTargetReceipts();
+    QTRY_VERIFY(result.has_value());
+    QCOMPARE(*result, State::Cancelled);
+}
 
 void GraphicsEngineFrameRoutingTests::sourcePaintedOncePerRevision()
 {
