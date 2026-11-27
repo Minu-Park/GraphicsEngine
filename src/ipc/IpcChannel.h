@@ -238,6 +238,10 @@ private:
     void setDuplexCloseCancelHookForTest(std::function<void()> hook);
     static std::unique_ptr<IpcChannel> createHostWithPipeQuotaForTest(
         quint32 outBytes, quint32 inBytes, QString* error);
+#else
+    bool setSocketBufferSizesForTest(int sndBufBytes, int rcvBufBytes,
+                                     int* actualSndBuf, int* actualRcvBuf, QString* error);
+    bool getSocketBufferSizesForTest(int* actualSndBuf, int* actualRcvBuf, QString* error) const;
 #endif
     [[nodiscard]] qsizetype bufferedReceiveBytesForTest() const noexcept;
     void setDuplexReadSuppressedForTest(bool suppressed) noexcept;
