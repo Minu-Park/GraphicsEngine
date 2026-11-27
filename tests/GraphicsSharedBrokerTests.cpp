@@ -88,6 +88,8 @@ private slots:
     void writableDescriptorExportIsBoundToTheActiveWriterLease();
     void closeEpochRequiresEveryHolderReleased();
     void freedBackingCallbackNamesInstalledPeers();
+    void leaseRecordsStayBoundedAcrossAcquireReleaseCycles();
+    void secondBackingFreedCallbackRefusedUntilOwnerClears();
 };
 
 void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyPath()
@@ -1511,10 +1513,10 @@ void GraphicsEngineSharedBrokerTests::freedBackingCallbackNamesInstalledPeers()
 
     std::mutex mutex;
     std::vector<GraphicsFreedBacking> freed;
-    broker.setBackingFreedCallback([&](const GraphicsFreedBacking& backing) {
+    QVERIFY(broker.setBackingFreedCallback([&](const GraphicsFreedBacking& backing) {
         std::lock_guard<std::mutex> lock(mutex);
         freed.push_back(backing);
-    });
+    }).hasValue());
 
     const GraphicsConnectionEpoch w1Epoch = 11301U;
     const GraphicsConnectionEpoch w2Epoch = 11302U;
@@ -1550,6 +1552,122 @@ void GraphicsEngineSharedBrokerTests::freedBackingCallbackNamesInstalledPeers()
     QVERIFY(sawWriter);
     QVERIFY(sawReader);
     QCOMPARE(freed[0].installedPeers.size(), std::size_t{2U});
+}
+
+void GraphicsEngineSharedBrokerTests::leaseRecordsStayBoundedAcrossAcquireReleaseCycles()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"bounded-leases", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    const GraphicsConnectionEpoch writerEpoch = 11401U;
+    const GraphicsConnectionEpoch readerEpoch = 11501U;
+    QVERIFY(broker.registerPeer(kWriterPeer, writerEpoch, producer, {{256U, 64U, 2U}}).hasValue());
+    QVERIFY(broker.registerReaderPeer(kReaderPeer1, readerEpoch).hasValue());
+    QCOMPARE(broker.leaseRecordCount(), std::size_t{0U});
+
+    GraphicsLeaseId lastWriterLease = 0;
+    GraphicsLeaseId lastReaderLease = 0;
+    constexpr int kCycles = 1500;
+    for (int cycle = 0; cycle < kCycles; ++cycle)
+    {
+        const auto grant = broker.grantWriter(kWriterPeer, writerEpoch, 256U, 64U).value();
+        QCOMPARE(broker.leaseRecordCount(), std::size_t{1U});
+        QVERIFY(broker.publish(grant.leaseId, grant.generation, kWriterPeer, writerEpoch).hasValue());
+        const auto reader = broker.share(grant.allocationId, grant.generation, kReaderPeer1, readerEpoch).value();
+        QCOMPARE(broker.leaseRecordCount(), std::size_t{2U});
+
+        QVERIFY(broker.releaseLease(reader.leaseId, reader.generation, kReaderPeer1, readerEpoch).hasValue());
+        QCOMPARE(broker.leaseRecordCount(), std::size_t{1U});
+        QVERIFY(broker.releaseLease(grant.leaseId, grant.generation, kWriterPeer, writerEpoch).hasValue());
+        QCOMPARE(broker.leaseRecordCount(), std::size_t{0U});
+
+        lastWriterLease = grant.leaseId;
+        lastReaderLease = reader.leaseId;
+    }
+
+    // Released ids keep reporting AlreadyReleased without retained tombstones, while never-issued ids stay UnknownLease.
+    QCOMPARE(broker.releaseLease(lastWriterLease, 1U, kWriterPeer, writerEpoch).error(),
+             GraphicsLeaseError::AlreadyReleased);
+    QCOMPARE(broker.releaseLease(lastReaderLease, 1U, kReaderPeer1, readerEpoch).error(),
+             GraphicsLeaseError::AlreadyReleased);
+    QCOMPARE(broker.writableView(lastWriterLease, 1U, kWriterPeer, writerEpoch).error(),
+             GraphicsLeaseError::AlreadyReleased);
+    QCOMPARE(broker.publish(lastWriterLease, 1U, kWriterPeer, writerEpoch).error(),
+             GraphicsLeaseError::AlreadyReleased);
+    QCOMPARE(broker.exportWritableDescriptor(lastWriterLease, 1U, kWriterPeer, writerEpoch).error(),
+             GraphicsLeaseError::AlreadyReleased);
+    const GraphicsLeaseId neverIssued = lastReaderLease + 1U;
+    QCOMPARE(broker.releaseLease(neverIssued, 1U, kReaderPeer1, readerEpoch).error(),
+             GraphicsLeaseError::UnknownLease);
+    QCOMPARE(broker.writableView(neverIssued, 1U, kWriterPeer, writerEpoch).error(),
+             GraphicsLeaseError::UnknownLease);
+
+    // Dead-epoch cleanup also erases the epoch's lease records instead of keeping tombstones.
+    const GraphicsConnectionEpoch deadEpoch = 11601U;
+    QVERIFY(broker.registerReaderPeer(kReaderPeer2, deadEpoch).hasValue());
+    const auto gDead = broker.grantWriter(kWriterPeer, writerEpoch, 256U, 64U).value();
+    QVERIFY(broker.publish(gDead.leaseId, gDead.generation, kWriterPeer, writerEpoch).hasValue());
+    const auto rDead = broker.share(gDead.allocationId, gDead.generation, kReaderPeer2, deadEpoch).value();
+    QCOMPARE(broker.leaseRecordCount(), std::size_t{2U});
+    QVERIFY(broker.markEpochDisconnectedUncertain(kReaderPeer2, deadEpoch).hasValue());
+    const GraphicsDeadEpochProof proof{GraphicsEpochDeathReason::ProcessExited, 4400U, 0, true};
+    QVERIFY(broker.declareEpochDead(kReaderPeer2, deadEpoch, proof).hasValue());
+    QCOMPARE(broker.leaseRecordCount(), std::size_t{1U});
+    QCOMPARE(broker.releaseLease(rDead.leaseId, rDead.generation, kReaderPeer2, deadEpoch).error(),
+             GraphicsLeaseError::AlreadyReleased);
+    QVERIFY(broker.releaseLease(gDead.leaseId, gDead.generation, kWriterPeer, writerEpoch).hasValue());
+    QCOMPARE(broker.leaseRecordCount(), std::size_t{0U});
+}
+
+void GraphicsEngineSharedBrokerTests::secondBackingFreedCallbackRefusedUntilOwnerClears()
+{
+    GraphicsEngine engine({512U});
+    auto p1 = engine.registerProducer({"cb-p1", 0U, 512U}).value();
+    auto p2 = engine.registerProducer({"cb-p2", 0U, 512U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    std::mutex mutex;
+    std::vector<GraphicsAllocationId> firstFreed;
+    std::vector<GraphicsAllocationId> secondFreed;
+
+    QVERIFY(broker.setBackingFreedCallback([&](const GraphicsFreedBacking& backing) {
+        std::lock_guard<std::mutex> lock(mutex);
+        firstFreed.push_back(backing.allocationId);
+    }).hasValue());
+
+    // Second non-empty registration is refused without replacing the first callback.
+    QCOMPARE(broker.setBackingFreedCallback([&](const GraphicsFreedBacking& backing) {
+        std::lock_guard<std::mutex> lock(mutex);
+        secondFreed.push_back(backing.allocationId);
+    }).error(), GraphicsLeaseError::CallbackAlreadySet);
+
+    const GraphicsConnectionEpoch w1Epoch = 11701U;
+    const GraphicsConnectionEpoch w2Epoch = 11702U;
+    QVERIFY(broker.registerPeer(1U, w1Epoch, p1, {{256U, 64U, 2U}}).hasValue());
+    QVERIFY(broker.registerPeer(2U, w2Epoch, p2, {{512U, 64U, 1U}}).hasValue());
+
+    const auto g1 = broker.grantWriter(1U, w1Epoch, 256U, 64U).value();
+    QVERIFY(broker.publish(g1.leaseId, g1.generation, 1U, w1Epoch).hasValue());
+    QVERIFY(broker.releaseLease(g1.leaseId, g1.generation, 1U, w1Epoch).hasValue());
+    QVERIFY(broker.grantWriter(2U, w2Epoch, 512U, 64U).hasValue());
+
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        QCOMPARE(firstFreed, std::vector<GraphicsAllocationId>{g1.allocationId});
+        QVERIFY(secondFreed.empty());
+    }
+
+    // Clearing allows a new callback registration; post-shutdown registration is rejected.
+    QVERIFY(broker.setBackingFreedCallback({}).hasValue());
+    QVERIFY(broker.setBackingFreedCallback([&](const GraphicsFreedBacking& backing) {
+        std::lock_guard<std::mutex> lock(mutex);
+        secondFreed.push_back(backing.allocationId);
+    }).hasValue());
+
+    broker.shutdown();
+    QCOMPARE(broker.setBackingFreedCallback([&](const GraphicsFreedBacking&) {}).error(),
+             GraphicsLeaseError::Disconnected);
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)

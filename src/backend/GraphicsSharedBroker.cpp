@@ -431,7 +431,6 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         Active = 1,
         // Published writer lease: a retaining holder until releaseLease() ends it.
         Retained = 2,
-        Released = 3,
         Quarantined = 4
     };
 
@@ -875,6 +874,21 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         return 0U;
     }
 
+    [[nodiscard]] GraphicsLeaseError missingLeaseErrorLocked(const GraphicsLeaseId leaseId) const noexcept
+    {
+        // Lease ids are monotonic and never reused, so an erased id below nextLeaseId was already released.
+        return leaseId < nextLeaseId ? GraphicsLeaseError::AlreadyReleased : GraphicsLeaseError::UnknownLease;
+    }
+
+    void recordUsedEpochLocked(const GraphicsConnectionEpoch epoch)
+    {
+        usedEpochs.insert(epoch);
+        if (epoch >= nextEpochHint && epoch < (std::numeric_limits<GraphicsConnectionEpoch>::max)())
+        {
+            nextEpochHint = epoch + 1U;
+        }
+    }
+
     std::weak_ptr<graphics_backend_detail::ManagedArena> arena;
     const std::uint64_t brokerId = 0;
 
@@ -885,6 +899,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     bool shuttingDown = false;
     GraphicsAllocationId nextAllocationId = 1;
     GraphicsLeaseId nextLeaseId = 1;
+    GraphicsConnectionEpoch nextEpochHint = 1;
 
     std::unordered_set<GraphicsConnectionEpoch> usedEpochs;
     std::unordered_map<GraphicsConnectionEpoch, PeerEpochSession> epochs;
@@ -893,6 +908,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
 
     std::atomic<bool> hasFreedCallback{false};
     std::mutex callbackMutex;
+    bool callbackClosed = false;
     GraphicsSharedBroker::BackingFreedCallback freedCallback;
     std::vector<GraphicsFreedBacking> pendingFreed; // guarded by `mutex`
 };
@@ -965,7 +981,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::registerPeer(
         session.classes.push_back(Impl::ClassSlotState{cls, 0U, 0U});
     }
 
-    m_impl->usedEpochs.insert(epoch);
+    m_impl->recordUsedEpochLocked(epoch);
     m_impl->epochs.emplace(epoch, std::move(session));
     return {};
 }
@@ -988,7 +1004,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::registerReaderPeer(
     session.epoch = epoch;
     session.isWriter = false;
     session.status = Impl::EpochStatus::Active;
-    m_impl->usedEpochs.insert(epoch);
+    m_impl->recordUsedEpochLocked(epoch);
     m_impl->epochs.emplace(epoch, std::move(session));
     return {};
 }
@@ -1285,10 +1301,10 @@ GraphicsBrokerResult<GraphicsWritableView> GraphicsSharedBroker::writableView(
     if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
 
     const auto lIt = m_impl->leases.find(writerLeaseId);
-    if (lIt == m_impl->leases.end()) return GraphicsLeaseError::UnknownLease;
+    if (lIt == m_impl->leases.end()) return m_impl->missingLeaseErrorLocked(writerLeaseId);
     const Impl::LeaseRecord& lease = lIt->second;
     if (lease.role != GraphicsLeaseRole::Writer) return GraphicsLeaseError::InvalidInput;
-    if (lease.status == Impl::LeaseStatus::Released || lease.status == Impl::LeaseStatus::Retained)
+    if (lease.status == Impl::LeaseStatus::Retained)
     {
         return GraphicsLeaseError::AlreadyReleased;
     }
@@ -1344,10 +1360,10 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::publish(
         if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
 
         const auto lIt = m_impl->leases.find(writerLeaseId);
-        if (lIt == m_impl->leases.end()) return GraphicsLeaseError::UnknownLease;
+        if (lIt == m_impl->leases.end()) return m_impl->missingLeaseErrorLocked(writerLeaseId);
         const Impl::LeaseRecord& lease = lIt->second;
         if (lease.role != GraphicsLeaseRole::Writer) return GraphicsLeaseError::InvalidInput;
-        if (lease.status == Impl::LeaseStatus::Released || lease.status == Impl::LeaseStatus::Retained)
+        if (lease.status == Impl::LeaseStatus::Retained)
         {
             return GraphicsLeaseError::AlreadyReleased;
         }
@@ -1399,7 +1415,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::publish(
             const auto lIt = m_impl->leases.find(writerLeaseId);
             if (lIt == m_impl->leases.end())
             {
-                failError = GraphicsLeaseError::UnknownLease;
+                failError = m_impl->missingLeaseErrorLocked(writerLeaseId);
             }
             else if (lIt->second.status == Impl::LeaseStatus::Quarantined)
             {
@@ -1467,10 +1483,10 @@ GraphicsBrokerResult<Ipc::RegionDescriptor> GraphicsSharedBroker::exportWritable
         if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
 
         const auto lIt = m_impl->leases.find(writerLeaseId);
-        if (lIt == m_impl->leases.end()) return GraphicsLeaseError::UnknownLease;
+        if (lIt == m_impl->leases.end()) return m_impl->missingLeaseErrorLocked(writerLeaseId);
         const Impl::LeaseRecord& lease = lIt->second;
         if (lease.role != GraphicsLeaseRole::Writer) return GraphicsLeaseError::InvalidInput;
-        if (lease.status == Impl::LeaseStatus::Released || lease.status == Impl::LeaseStatus::Retained)
+        if (lease.status == Impl::LeaseStatus::Retained)
         {
             return GraphicsLeaseError::AlreadyReleased;
         }
@@ -1621,7 +1637,7 @@ GraphicsBrokerResult<GraphicsReaderLease> GraphicsSharedBroker::share(
             readerSession.epoch = readerEpoch;
             readerSession.isWriter = false;
             readerSession.status = Impl::EpochStatus::Active;
-            m_impl->usedEpochs.insert(readerEpoch);
+            m_impl->recordUsedEpochLocked(readerEpoch);
             m_impl->epochs.emplace(readerEpoch, std::move(readerSession));
         }
 
@@ -1910,13 +1926,9 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::releaseLease(
         if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
 
         const auto lIt = m_impl->leases.find(leaseId);
-        if (lIt == m_impl->leases.end()) return GraphicsLeaseError::UnknownLease;
-        Impl::LeaseRecord& lease = lIt->second;
+        if (lIt == m_impl->leases.end()) return m_impl->missingLeaseErrorLocked(leaseId);
+        const Impl::LeaseRecord& lease = lIt->second;
 
-        if (lease.status == Impl::LeaseStatus::Released)
-        {
-            return GraphicsLeaseError::AlreadyReleased;
-        }
         if (lease.generation != expectedGeneration)
         {
             return GraphicsLeaseError::StaleGeneration;
@@ -1945,9 +1957,10 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::releaseLease(
         Impl::BackingRecord& backing = bIt->second;
         if (backing.generation != expectedGeneration) return GraphicsLeaseError::StaleGeneration;
 
-        lease.status = Impl::LeaseStatus::Released;
+        const GraphicsLeaseRole role = lease.role;
+        m_impl->leases.erase(lIt);
 
-        if (lease.role == GraphicsLeaseRole::Writer)
+        if (role == GraphicsLeaseRole::Writer)
         {
             if (backing.activeWriterLeaseId == leaseId)
             {
@@ -2122,18 +2135,6 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::declareEpochDead(
         epIt->second.status = Impl::EpochStatus::Dead;
         const PeerEpochKey key{peerId, epoch};
 
-        for (auto& [leaseId, lease] : m_impl->leases)
-        {
-            (void)leaseId;
-            if (lease.epoch == epoch && lease.peerId == peerId
-                && (lease.status == Impl::LeaseStatus::Active
-                    || lease.status == Impl::LeaseStatus::Retained
-                    || lease.status == Impl::LeaseStatus::Quarantined))
-            {
-                lease.status = Impl::LeaseStatus::Released;
-            }
-        }
-
         for (auto& [allocId, backing] : m_impl->backings)
         {
             (void)allocId;
@@ -2189,6 +2190,18 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::declareEpochDead(
                 m_impl->preparePinSyncLocked(backing, syncs);
             }
         }
+
+        for (auto it = m_impl->leases.begin(); it != m_impl->leases.end();)
+        {
+            if (it->second.epoch == epoch && it->second.peerId == peerId)
+            {
+                it = m_impl->leases.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
     }
 
     m_impl->syncPinsOutsideLock(lockedArena, syncs);
@@ -2225,6 +2238,18 @@ std::size_t GraphicsSharedBroker::activeLeaseCount(const GraphicsAllocationId al
     if (it->second.activeWriterLeaseId != 0U) ++count;
     if (it->second.retainedWriterLeaseId != 0U) ++count;
     return count;
+}
+
+std::size_t GraphicsSharedBroker::leaseRecordCount() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->leases.size();
+}
+
+GraphicsConnectionEpoch GraphicsSharedBroker::nextUnusedEpoch() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->nextEpochHint;
 }
 
 std::size_t GraphicsSharedBroker::grantedCredits(
@@ -2268,11 +2293,26 @@ std::size_t GraphicsSharedBroker::quarantinedBackingCount() const
     return count;
 }
 
-void GraphicsSharedBroker::setBackingFreedCallback(BackingFreedCallback callback)
+GraphicsBrokerResult<void> GraphicsSharedBroker::setBackingFreedCallback(BackingFreedCallback callback)
 {
     std::lock_guard<std::mutex> lock(m_impl->callbackMutex);
-    m_impl->hasFreedCallback.store(static_cast<bool>(callback), std::memory_order_release);
+    if (!callback)
+    {
+        m_impl->hasFreedCallback.store(false, std::memory_order_release);
+        m_impl->freedCallback = nullptr;
+        return {};
+    }
+    if (m_impl->callbackClosed)
+    {
+        return GraphicsLeaseError::Disconnected;
+    }
+    if (m_impl->freedCallback)
+    {
+        return GraphicsLeaseError::CallbackAlreadySet;
+    }
+    m_impl->hasFreedCallback.store(true, std::memory_order_release);
     m_impl->freedCallback = std::move(callback);
+    return {};
 }
 
 void GraphicsSharedBroker::shutdown() noexcept
@@ -2280,6 +2320,7 @@ void GraphicsSharedBroker::shutdown() noexcept
     if (!m_impl) return;
     {
         std::lock_guard<std::mutex> lock(m_impl->callbackMutex);
+        m_impl->callbackClosed = true;
         m_impl->hasFreedCallback.store(false, std::memory_order_release);
         m_impl->freedCallback = nullptr;
     }

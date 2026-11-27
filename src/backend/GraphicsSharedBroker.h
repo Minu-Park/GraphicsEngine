@@ -67,7 +67,8 @@ enum class GraphicsLeaseError : std::uint8_t
     AlreadyReleased,
     EpochReused,
     WriterEpochConflict,
-    OutstandingHolders
+    OutstandingHolders,
+    CallbackAlreadySet
 };
 
 template <typename T>
@@ -347,6 +348,8 @@ public:
     [[nodiscard]] GraphicsBrokerResult<std::uint32_t> backingGeneration(
         GraphicsAllocationId allocationId) const;
     [[nodiscard]] std::size_t activeLeaseCount(GraphicsAllocationId allocationId) const;
+    [[nodiscard]] std::size_t leaseRecordCount() const;
+    [[nodiscard]] GraphicsConnectionEpoch nextUnusedEpoch() const;
     [[nodiscard]] std::size_t grantedCredits(
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch) const;
@@ -358,9 +361,10 @@ public:
     /**
      * Observes backings freed by the arena, so peers can drop their mappings. The callback runs on the thread
      * that drove the arena event, outside every broker lock, and may run concurrently with itself. No new
-     * callback starts after shutdown(); a running one may finish later. Pass an empty callback to remove it.
+     * callback starts after shutdown(); a running one may finish later. Refuses a second non-empty callback
+     * with CallbackAlreadySet while one is registered; pass an empty callback to clear it.
      */
-    void setBackingFreedCallback(BackingFreedCallback callback);
+    [[nodiscard]] GraphicsBrokerResult<void> setBackingFreedCallback(BackingFreedCallback callback);
 
     void shutdown() noexcept;
 

@@ -697,15 +697,35 @@ void HostShared::onBackingFreed(const GraphicsFreedBacking& freed) const
 // GraphicsFramePlaneHost
 // ---------------------------------------------------------------------------
 
-GraphicsFramePlaneHost::GraphicsFramePlaneHost(GraphicsSharedBroker& broker, GraphicsFramePlaneHostCallbacks callbacks)
-    : m_broker(broker)
-    , m_shared(std::make_shared<HostShared>(broker, std::move(callbacks)))
+GraphicsBrokerResult<std::unique_ptr<GraphicsFramePlaneHost>> GraphicsFramePlaneHost::create(
+    GraphicsSharedBroker& broker,
+    GraphicsFramePlaneHostCallbacks callbacks,
+    QString* error)
 {
-    broker.setBackingFreedCallback([weak = std::weak_ptr<HostShared>(m_shared)](const GraphicsFreedBacking& freed) {
-        if (const auto shared = weak.lock()) {
-            shared->onBackingFreed(freed);
+    auto shared = std::make_shared<HostShared>(broker, std::move(callbacks));
+    shared->nextEpoch.store(broker.nextUnusedEpoch(), std::memory_order_relaxed);
+    const auto registered = broker.setBackingFreedCallback(
+        [weak = std::weak_ptr<HostShared>(shared)](const GraphicsFreedBacking& freed) {
+            if (const auto locked = weak.lock()) {
+                locked->onBackingFreed(freed);
+            }
+        });
+    if (!registered) {
+        if (error) {
+            *error = (registered.error() == GraphicsLeaseError::CallbackAlreadySet)
+                ? QStringLiteral("Broker already has a backing-freed callback registered.")
+                : QStringLiteral("Broker rejected backing-freed callback registration (%1).")
+                      .arg(static_cast<int>(registered.error()));
         }
-    });
+        return registered.error();
+    }
+    return std::unique_ptr<GraphicsFramePlaneHost>(new GraphicsFramePlaneHost(broker, std::move(shared)));
+}
+
+GraphicsFramePlaneHost::GraphicsFramePlaneHost(GraphicsSharedBroker& broker, std::shared_ptr<HostShared> shared) noexcept
+    : m_broker(broker)
+    , m_shared(std::move(shared))
+{
 }
 
 GraphicsFramePlaneHost::~GraphicsFramePlaneHost()
@@ -727,8 +747,10 @@ std::size_t GraphicsFramePlaneHost::sessionCount() const
 void GraphicsFramePlaneHost::shutdown() noexcept
 {
     if (!m_shared) return;
-    m_shared->stopping.store(true, std::memory_order_release);
-    m_broker.setBackingFreedCallback({});
+    const bool wasStopping = m_shared->stopping.exchange(true, std::memory_order_acq_rel);
+    if (!wasStopping) {
+        (void)m_broker.setBackingFreedCallback({});
+    }
     const auto sessions = m_shared->snapshot();
     for (const auto& session : sessions) {
         session->m_impl->requestStop();

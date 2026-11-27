@@ -325,6 +325,7 @@ private slots:
     void disconnectQuarantinesUntilPinnedProcessExit();
     void pinnedProcessExitProducesValidProofWithExitCode();
     void shutdownDuringTrafficJoinsAndNoCallbackRunsAfterwards();
+    void secondHostOnSameBrokerRefusedUntilFirstDestroyed();
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -336,7 +337,9 @@ void GraphicsFramePlaneTests::handshakeProducerAndReaderSucceed()
     GraphicsEngine engine({1024U * 1024U});
     auto producer = engine.registerProducer({"fp-hs", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
-    GraphicsFramePlaneHost host(broker);
+    auto hostHolder = GraphicsFramePlaneHost::create(broker);
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
 
     QString err;
     auto producerInvitation = host.createProducerInvitation(101U, producer, {{256U, 64U, 2U}}, &err);
@@ -383,7 +386,9 @@ void GraphicsFramePlaneTests::handshakeRejectionsNamedAndRegisterNothing()
     GraphicsEngine engine({1024U * 1024U});
     auto producer = engine.registerProducer({"fp-rej", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
-    GraphicsFramePlaneHost host(broker);
+    auto hostHolder = GraphicsFramePlaneHost::create(broker);
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
 
     const auto runCustomHello = [&](const GraphicsPeerRole invitedRole,
                                     const std::function<void(HelloMessage&)>& mutateHello,
@@ -469,7 +474,9 @@ void GraphicsFramePlaneTests::replayedHelloOnALiveSessionIsAProtocolError()
     auto producer = engine.registerProducer({"fp-replay", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
     HostObserver observer;
-    GraphicsFramePlaneHost host(broker, observer.callbacks());
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
 
     QString err;
     auto invitation = host.createProducerInvitation(304U, producer, {{256U, 64U, 1U}}, &err);
@@ -502,7 +509,9 @@ void GraphicsFramePlaneTests::epochsNeverReusedAcrossReconnectsOfSamePeerId()
     GraphicsEngine engine({1024U * 1024U});
     auto producer = engine.registerProducer({"fp-epoch", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
-    GraphicsFramePlaneHost host(broker);
+    auto hostHolder = GraphicsFramePlaneHost::create(broker);
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
 
     std::vector<GraphicsConnectionEpoch> seenEpochs;
     for (int i = 0; i < 4; ++i) {
@@ -535,7 +544,9 @@ void GraphicsFramePlaneTests::roundTripProducerToHostToReader()
     auto producer = engine.registerProducer({"fp-rt", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
     HostObserver hostObserver;
-    GraphicsFramePlaneHost host(broker, hostObserver.callbacks());
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
 
     ReaderObserver readerObserver;
     QString err;
@@ -624,7 +635,9 @@ void GraphicsFramePlaneTests::creditsRefillAsynchronouslyAndExhaustionIsImmediat
     auto producer = engine.registerProducer({"fp-credit", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
     HostObserver observer;
-    GraphicsFramePlaneHost host(broker, observer.callbacks());
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
 
     QString err;
     auto invitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 2U}}, &err);
@@ -676,7 +689,9 @@ void GraphicsFramePlaneTests::writerRetentionBlocksRegrantWhileTheWorkerHoldsIts
     auto producer = engine.registerProducer({"fp-retain", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
     HostObserver observer;
-    GraphicsFramePlaneHost host(broker, observer.callbacks());
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
 
     QString err;
     auto invitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 1U}}, &err);
@@ -731,7 +746,9 @@ void GraphicsFramePlaneTests::readerHoldBlocksRegrantUntilReleased()
     auto producer = engine.registerProducer({"fp-reader-hold", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
     HostObserver hostObserver;
-    GraphicsFramePlaneHost host(broker, hostObserver.callbacks());
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
 
     ReaderObserver readerObserver;
     readerObserver.retainFrames = true;
@@ -790,7 +807,9 @@ void GraphicsFramePlaneTests::retireDropsPeerMappingsAndTheCountStaysBounded()
     auto producerB = engine.registerProducer({"fp-retire-b", 0U, 512U}).value();
     GraphicsSharedBroker broker(engine);
     HostObserver observer;
-    GraphicsFramePlaneHost host(broker, observer.callbacks());
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
 
     QString err;
     auto invitationA = host.createProducerInvitation(100U, producerA, {{256U, 64U, 2U}}, &err);
@@ -842,7 +861,9 @@ void GraphicsFramePlaneTests::hostilePublishClosesTheSessionWithANamedError()
     auto producer = engine.registerProducer({"fp-hostile", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
     HostObserver observer;
-    GraphicsFramePlaneHost host(broker, observer.callbacks());
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
 
     const auto expectEnded = [&](const GraphicsPeerId peerId, const GraphicsProtocolError expected) {
         const auto ended = observer.waitEvent(GraphicsSessionEvent::Kind::Ended, peerId);
@@ -989,7 +1010,9 @@ void GraphicsFramePlaneTests::goodbyeClosesCleanlyAndLeftoverLeasesAreUncertain(
     auto producer = engine.registerProducer({"fp-goodbye", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
     HostObserver observer;
-    GraphicsFramePlaneHost host(broker, observer.callbacks());
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
 
     QString err;
     {
@@ -1041,7 +1064,9 @@ void GraphicsFramePlaneTests::disconnectQuarantinesUntilPinnedProcessExit()
     auto producer = engine.registerProducer({"fp-disconnect", 0U, 4096U}).value();
     GraphicsSharedBroker broker(engine);
     HostObserver observer;
-    GraphicsFramePlaneHost host(broker, observer.callbacks());
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
 
     QString err;
     auto invitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 2U}}, &err);
@@ -1191,7 +1216,9 @@ void GraphicsFramePlaneTests::shutdownDuringTrafficJoinsAndNoCallbackRunsAfterwa
     readerObserver.retainFrames = true;
     readerObserver.retainLimit = 2U;
     {
-        GraphicsFramePlaneHost host(broker, hostObserver.callbacks());
+        auto hostHolder = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
+        QVERIFY(hostHolder.hasValue());
+        GraphicsFramePlaneHost& host = *hostHolder.value();
 
         QString err;
         auto readerInvitation = host.createReaderInvitation(300U, &err);
@@ -1242,6 +1269,68 @@ void GraphicsFramePlaneTests::shutdownDuringTrafficJoinsAndNoCallbackRunsAfterwa
         const auto& pixels = frame.images()[0].payload.pixels;
         QCOMPARE(pixels[0], pixels[pixels.size() - 1U]);
     }
+}
+
+void GraphicsFramePlaneTests::secondHostOnSameBrokerRefusedUntilFirstDestroyed()
+{
+    GraphicsEngine engine({512U});
+    auto producerA = engine.registerProducer({"fp-host-a", 0U, 512U}).value();
+    auto producerB = engine.registerProducer({"fp-host-b", 0U, 512U}).value();
+    GraphicsSharedBroker broker(engine);
+
+    HostObserver firstObserver;
+    QString err;
+    auto firstHostRes = GraphicsFramePlaneHost::create(broker, firstObserver.callbacks(), &err);
+    QVERIFY2(firstHostRes.hasValue(), qPrintable(err));
+    std::unique_ptr<GraphicsFramePlaneHost> firstHost = std::move(firstHostRes).value();
+
+    // A second host on the same broker is refused with an explicit reason and does not disrupt the first host.
+    HostObserver secondObserver;
+    QString secondErr;
+    auto secondHostRes = GraphicsFramePlaneHost::create(broker, secondObserver.callbacks(), &secondErr);
+    QVERIFY(!secondHostRes.hasValue());
+    QCOMPARE(secondHostRes.error(), GraphicsLeaseError::CallbackAlreadySet);
+    QVERIFY(!secondErr.isEmpty());
+
+    // The first host still receives freed-backing notifications and sends Retire to its peers.
+    auto invitationA = firstHost->createProducerInvitation(100U, producerA, {{256U, 64U, 1U}}, &err);
+    QVERIFY2(invitationA != nullptr, qPrintable(err));
+    auto a = connectPeer(*firstHost, *invitationA, GraphicsPeerRole::Producer);
+    QVERIFY(a.acc && a.conn);
+    QVERIFY(waitUntil([&] { return a.conn.session->availableCredits() == 1U; }));
+    QVERIFY(publishWhenCredited(*a.conn.session, 0x24U));
+    QVERIFY(waitUntil([&] { return firstObserver.frameCount() == 1U; }));
+    QVERIFY(waitUntil([&] {
+        const auto state = broker.backingState(1U);
+        return state.hasValue() && state.value() == GraphicsBackingState::Idle;
+    }));
+
+    auto invitationB = firstHost->createProducerInvitation(200U, producerB, {{512U, 64U, 1U}}, &err);
+    QVERIFY2(invitationB != nullptr, qPrintable(err));
+    auto b = connectPeer(*firstHost, *invitationB, GraphicsPeerRole::Producer);
+    QVERIFY(b.acc && b.conn);
+    QVERIFY(waitUntil([&] { return b.conn.session->availableCredits() == 1U; }));
+    QVERIFY(waitUntil([&] { return a.conn.session->stats().retires == 1U; }));
+    QCOMPARE(a.acc.session->stats().retires, std::uint64_t{1U});
+    QCOMPARE(secondObserver.frameCount(), std::size_t{0U});
+
+    // After the first host is destroyed, a new host can register on the same broker.
+    a.conn.session->goodbye();
+    b.conn.session->goodbye();
+    QVERIFY(waitUntil([&] { return a.acc.session->hasEnded() && b.acc.session->hasEnded(); }));
+    firstHost.reset();
+
+    QString thirdErr;
+    auto thirdHostRes = GraphicsFramePlaneHost::create(broker, secondObserver.callbacks(), &thirdErr);
+    QVERIFY2(thirdHostRes.hasValue(), qPrintable(thirdErr));
+    std::unique_ptr<GraphicsFramePlaneHost> thirdHost = std::move(thirdHostRes).value();
+    auto invitationC = thirdHost->createProducerInvitation(300U, producerB, {{512U, 64U, 1U}}, &err);
+    QVERIFY2(invitationC != nullptr, qPrintable(err));
+    auto c = connectPeer(*thirdHost, *invitationC, GraphicsPeerRole::Producer);
+    QVERIFY(c.acc && c.conn);
+    QVERIFY(waitUntil([&] { return c.conn.session->availableCredits() == 1U; }));
+    QVERIFY(publishWhenCredited(*c.conn.session, 0x55U, 512U));
+    QVERIFY(waitUntil([&] { return secondObserver.frameCount() == 1U; }));
 }
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneTests)

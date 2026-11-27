@@ -136,7 +136,12 @@ struct GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsPeerAcceptResult
 class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsFramePlaneHost final
 {
 public:
-    explicit GraphicsFramePlaneHost(GraphicsSharedBroker& broker, GraphicsFramePlaneHostCallbacks callbacks = {});
+    /** Creates the host and registers its backing-freed callback on @p broker, failing if one is already set. */
+    [[nodiscard]] static GraphicsBrokerResult<std::unique_ptr<GraphicsFramePlaneHost>> create(
+        GraphicsSharedBroker& broker,
+        GraphicsFramePlaneHostCallbacks callbacks = {},
+        QString* error = nullptr);
+
     ~GraphicsFramePlaneHost();
 
     GraphicsFramePlaneHost(const GraphicsFramePlaneHost&) = delete;
@@ -181,6 +186,8 @@ public:
     void shutdown() noexcept;
 
 private:
+    GraphicsFramePlaneHost(GraphicsSharedBroker& broker, std::shared_ptr<HostShared> shared) noexcept;
+
     [[nodiscard]] GraphicsPeerAcceptResult handshake(
         GraphicsPeerInvitation& invitation,
         std::unique_ptr<GraphicsPeerProcess> pinnedProcess,
