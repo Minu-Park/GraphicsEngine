@@ -13,6 +13,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <condition_variable>
+#include <deque>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -27,7 +30,49 @@ static QJsonObject quantiles(std::vector<std::uint64_t> values)
     return {{"count", double(values.size())}, {"p50", q(.5)}, {"p95", q(.95)}, {"p99", q(.99)}};
 }
 
-static bool run(int width, int height, double fps, int credits, double seconds, double warmup, bool verify, QJsonObject& out)
+struct Consumer {
+    struct Item { GraphicsFrame frame; std::int64_t sent; bool window; };
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::deque<Item> queue;
+    std::thread thread;
+    bool stopping = false;
+    std::uint64_t received = 0, dropped = 0;
+    std::vector<std::uint64_t> latency;
+    explicit Consumer(int slowMs) : thread([this, slowMs] {
+        auto nextStall = Clock::now() + std::chrono::seconds(5);
+        for (;;) {
+            Item item;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                changed.wait(lock, [this] { return stopping || !queue.empty(); });
+                if (queue.empty() && stopping) break;
+                item = std::move(queue.front()); queue.pop_front();
+            }
+            if (slowMs > 0 && Clock::now() >= nextStall) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(slowMs));
+                nextStall += std::chrono::seconds(5);
+            }
+            if (item.window) {
+                const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+                ++received;
+                if (now >= item.sent) latency.push_back(std::uint64_t(now - item.sent));
+            }
+        }
+    }) {}
+    void submit(const GraphicsFrame& frame, std::int64_t sent, bool window, std::size_t capacity) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (queue.size() >= capacity) { if (window) ++dropped; return; }
+        queue.push_back({frame, sent, window}); changed.notify_one();
+    }
+    void finish() {
+        { std::lock_guard<std::mutex> lock(mutex); stopping = true; }
+        changed.notify_one(); if (thread.joinable()) thread.join();
+    }
+    ~Consumer() { finish(); }
+};
+
+static bool run(int width, int height, double fps, int credits, double seconds, double warmup, bool verify, int consumerCount, int slowMs, QJsonObject& out)
 {
     const auto bytes = std::size_t(width) * std::size_t(height);
     const auto budget = (bytes + 65536) * std::size_t(credits + 2);
@@ -39,6 +84,8 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
     std::mutex mutex;
     std::uint64_t received = 0, windowReceived = 0, gaps = 0, failures = 0, immutabilityViolations = 0, last = 0, windowLast = 0;
     std::vector<std::uint64_t> latency, copy;
+    std::vector<std::unique_ptr<Consumer>> consumers;
+    for (int i = 0; i < consumerCount; ++i) consumers.push_back(std::make_unique<Consumer>(i == 0 ? slowMs : 0));
     GraphicsFramePlaneHostCallbacks callbacks;
     callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrame frame) {
         const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
@@ -51,7 +98,9 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
         if (seq <= last) ++failures;
         last = seq; ++received;
         for (std::size_t i = 4096; i < bytes; i += 4096) if (pixels[i] != std::uint8_t(0x11 * (1 + (seq - 1) % 4))) { ++immutabilityViolations; if (verify) ++failures; break; }
-        if (sent >= start + std::int64_t(warmup * 1e9) && sent < start + std::int64_t((warmup + seconds) * 1e9)) {
+        const bool inWindow = sent >= start + std::int64_t(warmup * 1e9) && sent < start + std::int64_t((warmup + seconds) * 1e9);
+        for (auto& consumer : consumers) consumer->submit(frame, sent, inWindow, std::size_t(credits));
+        if (inWindow) {
             ++windowReceived;
             if (windowLast && seq > windowLast + 1) gaps += seq - windowLast - 1;
             windowLast = seq;
@@ -106,11 +155,18 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
     if (!child.waitForFinished(30000) || child.exitCode() != 0) { child.kill(); child.waitForFinished(); return false; }
     const auto hostStats = accepted.session->stats();
     host.shutdown();
+    QJsonArray consumerResults;
+    for (auto& consumer : consumers) {
+        consumer->finish();
+        consumerResults.append(QJsonObject{{"received_window",double(consumer->received)}, {"drops_window",double(consumer->dropped)},
+            {"fps", double(consumer->received)/seconds}, {"publishToReceiveNs",quantiles(consumer->latency)}});
+    }
     out = {{"config", QJsonObject{{"width",width},{"height",height},{"fps",fps},{"slots",credits},{"durationSeconds",seconds},{"warmupSeconds",warmup}}},
            {"totals", QJsonObject{{"published",double(published)},{"droppedNoGrant",double(dropped)},{"hostReceived",double(received)},{"sequenceGaps",double(gaps)},{"verifyFailures",double(failures)}}},
            {"window", QJsonObject{{"seconds",seconds},{"hostReceived",double(windowReceived)},{"droppedNoGrant",double(windowDropped)},{"hostReceivedFps",double(windowReceived)/seconds},{"geAppliedFps",double(windowReceived)/seconds}}},
            {"sessionStats", QJsonObject{{"producer_window", QJsonObject{{"creditRequests",double(peerRequests)},{"grants",double(peerGrants)}}},{"producer_total", QJsonObject{{"creditRequests",double(peerRequestsTotal)},{"grants",double(peerGrantsTotal)}}},{"host_window", QJsonObject{{"creditRequests",double(hostEnd.creditRequests-hostStart.creditRequests)},{"grants",double(hostEnd.grants-hostStart.grants)}}},{"host_total", QJsonObject{{"creditRequests",double(hostStats.creditRequests)},{"grants",double(hostStats.grants)}}}}},
            {"immutability_violations",double(immutabilityViolations)},
+           {"consumers",consumerResults},
            {"allocations_window",QJsonObject{{"host",double(BenchAlloc::count.load())},{"producer",double(peerAllocs)}}},
            {"steadyAllocsPerFrame",QJsonObject{{"host",windowReceived ? double(BenchAlloc::count.load())/windowReceived : 0.0},{"producer",windowReceived ? double(peerAllocs)/windowReceived : 0.0}}},
            {"producerCopyNs",quantiles(copy)}, {"publishToReceiveNs",quantiles(latency)}};
@@ -121,31 +177,35 @@ int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
     QCommandLineParser p; p.addHelpOption();
-    p.addOption({"profile", "Profile A, B or D", "profile", "D"});
+    p.addOption({"profile", "Profile A, B, D or F", "profile", "D"});
     p.addOption({"duration", "Duration in seconds", "seconds", "20"});
     p.addOption({"warmup", "Warmup seconds", "seconds", "5"});
     p.addOption({"runs", "Runs", "count", "1"});
     p.addOption({"json", "Output JSON", "path"});
     p.addOption({"verify", "Verify image pages"});
+    p.addOption({"consumers", "Fan-out consumers", "count", "3"});
+    p.addOption({"slow-consumer-ms", "One consumer stalls every five seconds", "milliseconds", "500"});
     p.addOption({"width", "Override width", "pixels"});
     p.addOption({"height", "Override height", "pixels"});
     p.addOption({"fps", "Override FPS (zero is unpaced)", "fps"});
     p.addOption({"credits", "Override credit count", "count", "12"});
     p.process(app);
     const auto profile = p.value("profile");
-    if (profile != "A" && profile != "B" && profile != "D") return 2;
+    if (profile != "A" && profile != "B" && profile != "D" && profile != "F") return 2;
     const double warmup = p.value("warmup").toDouble();
     const double seconds = p.value("duration").toDouble(); const int runs = p.value("runs").toInt();
     const int width = p.isSet("width") ? p.value("width").toInt() : (profile == "D" ? 1024 : 13376);
     const int height = p.isSet("height") ? p.value("height").toInt() : (profile == "D" ? 1024 : 9528);
     const int credits = p.value("credits").toInt();
-    if (seconds <= 0 || warmup < 0 || runs <= 0 || width <= 0 || height <= 0 || credits <= 0 || credits > 64 || (p.isSet("fps") && p.value("fps").toDouble() < 0)) return 2;
+    const int consumerCount = p.value("consumers").toInt();
+    const int slowMs = p.value("slow-consumer-ms").toInt();
+    if (seconds <= 0 || warmup < 0 || runs <= 0 || width <= 0 || height <= 0 || credits <= 0 || credits > 64 || consumerCount < 1 || consumerCount > 64 || slowMs < 0 || (p.isSet("fps") && p.value("fps").toDouble() < 0)) return 2;
     QJsonArray results;
     for (int i=0; i<runs; ++i) {
         for (int mode = 0; mode < (profile == "D" && !p.isSet("fps") ? 2 : 1); ++mode) {
             QJsonObject result;
-            const double fps = p.isSet("fps") ? p.value("fps").toDouble() : (profile == "A" ? 19.2 : (mode == 1 ? 1000.0 : 0.0));
-            if (!run(width, height, fps, credits, seconds, warmup, p.isSet("verify"), result)) return 1;
+            const double fps = p.isSet("fps") ? p.value("fps").toDouble() : ((profile == "A" || profile == "F") ? 19.2 : (mode == 1 ? 1000.0 : 0.0));
+            if (!run(width, height, fps, credits, seconds, warmup, p.isSet("verify"), profile == "F" ? consumerCount : 0, slowMs, result)) return 1;
             result.insert("profile", profile); result.insert("run", i+1); results.append(result);
         }
     }
