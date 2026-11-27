@@ -2554,6 +2554,10 @@ bool IpcChannel::beginDuplex(QString* error)
         return false;
     }
     _impl->duplexWriteBuffer = std::move(writeStorage);
+#else
+    // Darwin can block sendmsg despite MSG_DONTWAIT on a blocking socket.
+    // Duplex mode permanently owns the socket, so make its status nonblocking.
+    if (!setFdNonBlockCloexec(_impl->fd, error)) return false;
 #endif
     _impl->duplexReceiveSize = _impl->framer.takeBuffered(storage.get(), Impl::duplexReceiveCapacity);
     _impl->duplexReceiveStorage = std::move(storage);
