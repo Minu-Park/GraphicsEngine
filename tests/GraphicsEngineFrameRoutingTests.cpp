@@ -2446,6 +2446,7 @@ private slots:
     void ungroupedMixedSourcesKeepEmptyGroups();
     void callbackSubmitsAnotherFrame();
     void callbackSeesCommittedAccounting();
+    void liveCalculationSurvivesRenderModeTransition();
     void queuedSubmissionSurvivesReparent();
     void guiOrderedSubmissionKeepsFifoOrder();
     void workerSettersUseBoundedIngress();
@@ -3841,6 +3842,48 @@ void GraphicsEngineFrameRoutingTests::ungroupedMixedSourcesKeepEmptyGroups()
     const auto& image = viewer.currentFrame().images().front();
     QCOMPARE(image.descriptor.registeredResourceId, std::string("source.1:a/") + rangeId);
     QCOMPARE(viewer.currentFrame().ranges().front().descriptor.id, image.descriptor.registeredResourceId);
+}
+
+// Run 2 fences Live results and render observation across mode transitions (#665).
+void GraphicsEngineFrameRoutingTests::liveCalculationSurvivesRenderModeTransition()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.resize(320, 240);
+    viewer.show();
+    const auto makeFrame = [](std::uint64_t index) {
+        QImage image(32, 32, QImage::Format_Grayscale8);
+        image.fill(static_cast<int>(index));
+        return buildFrame([&](GraphicsFrameBuilder& builder) {
+            builder.addImage("image", graphicsImageFromQImage(builder, image).value(), "Image", "pair");
+            builder.addRange("range", makeRange(builder), "Range", "pair");
+            builder.content().metadata.frameIndex = index;
+        });
+    };
+    viewer.setFrame(makeFrame(10));
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Histogram;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.center = QPointF(15.5, 15.5);
+    request.region.width = request.region.height = 32;
+    viewer.showAnalysisFromRequest(request);
+    QTRY_COMPARE(viewer.m_liveAnalysisBindings.size(), 1);
+    viewer.handleLivePlotModeRequested(viewer.m_liveAnalysisBindings.front().plot, true);
+    QSemaphore entered, release;
+    auto blocker = QtConcurrent::run(&viewer.m_liveAnalysisPool, [&] { entered.release(); release.acquire(); });
+    auto unblock = qScopeGuard([&] { release.release(); blocker.waitForFinished(); });
+    QVERIFY(entered.tryAcquire(1, 5000));
+    int callbacks = 0;
+    GraphicsPresentationFrame frame;
+    frame.payload = makeFrame(20);
+    frame.onApplied = [&] { ++callbacks; };
+    QVERIFY(viewer.submitPresentation(std::move(frame), GraphicsPresentationPolicy::LatestOnly));
+    QTRY_VERIFY(viewer.m_livePresentationWork.has_value());
+    QVERIFY(viewer.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
+    release.release();
+    QTRY_COMPARE(callbacks, 1);
+    QTRY_VERIFY(!viewer.m_livePresentationWork);
+    QCOMPARE(viewer.currentFrame().metadata().frameIndex, std::uint64_t(20));
+    QCOMPARE(viewer.displayMode(), GraphicsDisplayMode::Surface3D);
 }
 
 // Run 2 commits accounting before notifying external callbacks (#665).
