@@ -981,6 +981,9 @@ void GraphicsFramePlaneTests::retireDropsPeerMappingsAndTheCountStaysBounded()
     QVERIFY(waitUntil([&] { return sessionA.stats().retires == 2U; }));
     QCOMPARE(sessionA.stats().mappedBackings, std::size_t{0U});
     QCOMPARE(a.acc.session->stats().retires, std::uint64_t{2U});
+    const std::size_t retireHighWater = a.acc.session->stats().retireHighWater;
+    QVERIFY(retireHighWater >= 1U);
+    qInfo() << "Retire outbox high-water:" << retireHighWater;
     QCOMPARE(b.conn.session->stats().mappedBackings, std::size_t{1U});
     QVERIFY(!sessionA.isClosed());
 }
