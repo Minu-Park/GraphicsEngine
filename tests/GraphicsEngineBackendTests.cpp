@@ -5,6 +5,7 @@
 
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsEngineTestHooks.h"
+#include "backend/GraphicsSharedAllocation.h"
 #include "engine/GraphicsFrameAccounting.h"
 #include "engine/GraphicsFrameBuilder.h"
 
@@ -14,6 +15,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -1157,6 +1159,323 @@ void managedPublishDomainCheck()
     }
 }
 
+void sharedAllocationLifecycleAndReadOnlyViews()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"shared", 0U, 4096U}).value();
+
+    GraphicsAllocationRef writableRef;
+    const GraphicsSharedAllocation* shared = nullptr;
+    std::size_t expectedMappedBytes = 0U;
+
+    {
+        GraphicsFrameBuilder builder(producer.context());
+        auto region = builder.reserve<std::uint32_t>(64U, 64U).value();
+        for (std::size_t i = 0; i < 64U; ++i)
+        {
+            region[i] = static_cast<std::uint32_t>(100U + i);
+        }
+        auto sealed = builder.seal(std::move(region));
+        writableRef = sealed.allocation();
+        shared = dynamic_cast<const GraphicsSharedAllocation*>(writableRef.get());
+        assert(shared != nullptr);
+        assert(!shared->isReadOnlyView());
+        assert(shared->sharedRegion() && shared->sharedRegion()->isWritable());
+        assert(shared->sharedRegion()->data() != nullptr);
+        assert(shared->readOnlyDescriptor().valid());
+        assert(shared->payloadOffset() >= GraphicsSharedAllocation::kHeaderAlignment);
+        assert(shared->capacity() == 256U);
+        expectedMappedBytes = shared->mappedBytes();
+        assert(expectedMappedBytes == shared->payloadOffset() + 256U);
+        assert(shared->generation() == 1U);
+        assert(shared->loadPublishedGeneration() == 0U);
+
+        // Read-only views and published byte imports refuse un-published Writable allocations.
+        assert(GraphicsSharedAllocation::createReadOnlyView(writableRef).error()
+               == GraphicsFrameError::InvalidInput);
+        assert(GraphicsSharedAllocation::importReadOnlyBytes(writableRef).error()
+               == GraphicsFrameError::InvalidInput);
+
+        GraphicsImage img;
+        img.pixels = GraphicsFrameBuilder::asBytes(sealed);
+        img.width = 256;
+        img.height = 1;
+        img.stride = 256;
+        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder.addImage("shared-img", img);
+        GraphicsFrame frame1 = std::move(builder).publish().value();
+        assert(shared->loadPublishedGeneration() == 1U);
+
+        // In-process read-only view uses a distinct PROT_READ/FILE_MAP_READ mapping and retains source.
+        auto roViewRes = GraphicsSharedAllocation::createReadOnlyView(writableRef);
+        assert(roViewRes);
+        GraphicsAllocationRef roView = std::move(roViewRes).value();
+        const auto* roShared = dynamic_cast<const GraphicsSharedAllocation*>(roView.get());
+        assert(roShared != nullptr && roShared->isReadOnlyView());
+        assert(roShared->sharedRegion() && !roShared->sharedRegion()->isWritable());
+        assert(roShared->sharedRegion()->data() == nullptr);
+        assert(roShared->sharedRegion()->constData() != nullptr);
+        assert(roShared->base() != shared->base());
+        assert(roShared->generation() == 1U);
+        assert(roShared->loadPublishedGeneration() == 1U);
+        assert(std::memcmp(roShared->base(), shared->base(), 256U) == 0);
+
+        // Narrow trusted import builds a frame over the read-only view without copying samples.
+        assert(GraphicsSharedAllocation::importReadOnlyBytes(roView, 0U, 257U, 1U).error()
+               == GraphicsFrameError::InvalidInput);
+        assert(GraphicsSharedAllocation::importReadOnlyBytes(roView, 1U, 4U, 4U).error()
+               == GraphicsFrameError::InvalidInput);
+        auto importedBytes = GraphicsSharedAllocation::importReadOnlyBytes(roView, 0U, 256U, 4U);
+        assert(importedBytes);
+        GraphicsFrame roFrame;
+        {
+            GraphicsFrameBuilder readerBuilder(producer.context());
+            RangeFrame rng;
+            rng.width = 8;
+            rng.height = 8;
+            rng.zValues = GraphicsFrameBuilder::slice<float>(importedBytes.value(), 0U, 64U).value();
+            readerBuilder.addRange("ro-rng", rng);
+            roFrame = std::move(readerBuilder).publish().value();
+            assert(roFrame.ranges()[0].payload.zValues.allocation() == roView);
+        }
+
+        // Exported read-only descriptor validates bounds, access, and expected generation.
+        auto exported = shared->exportReadOnlyDescriptor();
+        assert(exported.valid());
+        assert(GraphicsSharedAllocation::openReadOnly(
+                   Ipc::RegionDescriptor{}, expectedMappedBytes, shared->payloadOffset(), 256U, 64U, 1U)
+                   .error()
+               == GraphicsFrameError::InvalidInput);
+        assert(GraphicsSharedAllocation::openReadOnly(
+                   shared->exportReadOnlyDescriptor(), expectedMappedBytes, shared->payloadOffset(), 256U, 64U, 0U)
+                   .error()
+               == GraphicsFrameError::InvalidInput);
+        assert(GraphicsSharedAllocation::openReadOnly(
+                   shared->exportReadOnlyDescriptor(), expectedMappedBytes, shared->payloadOffset() - 1U, 256U, 64U, 1U)
+                   .error()
+               == GraphicsFrameError::InvalidInput);
+        assert(GraphicsSharedAllocation::openReadOnly(
+                   shared->exportReadOnlyDescriptor(), expectedMappedBytes, shared->payloadOffset(), 257U, 64U, 1U)
+                   .error()
+               == GraphicsFrameError::InvalidInput);
+        assert(GraphicsSharedAllocation::openReadOnly(
+                   shared->exportReadOnlyDescriptor(), expectedMappedBytes, shared->payloadOffset(), 256U, 64U, 99U)
+                   .error()
+               == GraphicsFrameError::StaleGeneration);
+
+        auto openedRes = GraphicsSharedAllocation::openReadOnly(
+            std::move(exported), expectedMappedBytes, shared->payloadOffset(), 256U, 64U, 1U);
+        assert(openedRes);
+        GraphicsAllocationRef openedRef = std::move(openedRes).value();
+        const auto* openedShared = dynamic_cast<const GraphicsSharedAllocation*>(openedRef.get());
+        assert(openedShared != nullptr && openedShared->isReadOnlyView());
+        assert(openedShared->origin() == GraphicsAllocationOrigin::Borrowed);
+        assert(openedShared->domainId() == 0U);
+        assert(openedShared->sharedRegion()->data() == nullptr);
+        assert(std::memcmp(openedShared->base(), shared->base(), 256U) == 0);
+
+        // A second Managed engine can admit the read-only opened allocation as Borrowed and publish it.
+        {
+            GraphicsEngine readerEngine({1024U});
+            auto readerProd = readerEngine.registerProducer({"reader", 0U, 1024U}).value();
+            auto admitted = readerProd.context().admitExternal(openedRef);
+            assert(admitted);
+            const auto rs = readerEngine.stats();
+            assert(rs.borrowedBytes == 256U);
+            assert(rs.mappedBytes == expectedMappedBytes);
+            assert(rs.mappedRegions == 1U);
+
+            auto extBytes = GraphicsSharedAllocation::importReadOnlyBytes(admitted.value()).value();
+            GraphicsFrameBuilder rb(readerProd.context());
+            GraphicsImage rImg;
+            rImg.pixels = extBytes;
+            rImg.width = 256; rImg.height = 1; rImg.stride = 256;
+            rImg.pixelFormat = GraphicsImagePixelFormat::Mono8;
+            rb.addImage("r-img", rImg);
+            auto rf = std::move(rb).publish();
+            assert(rf && rf.value().isValid());
+        }
+
+        // Dropping frame1 and writableRef while roFrame/roView stay alive keeps the source Published.
+        frame1 = {};
+        writableRef = {};
+        const auto retainedStats = engine.stats();
+        assert(retainedStats.publishedBytes == 256U);
+        assert(retainedStats.idleBytes == 0U);
+        assert(retainedStats.mappedBytes == expectedMappedBytes);
+        assert(retainedStats.mappedIdleBytes == 0U);
+        assert(retainedStats.mappedRegions == 1U);
+
+        roFrame = {};
+        assert(engine.stats().publishedBytes == 256U);
+        roView = {};
+    }
+
+    // Once the last reader view drops, the source retires into the idle pool.
+    const auto idleStats = engine.stats();
+    assert(idleStats.publishedBytes == 0U);
+    assert(idleStats.idleBytes == 256U);
+    assert(idleStats.mappedBytes == expectedMappedBytes);
+    assert(idleStats.mappedIdleBytes == expectedMappedBytes);
+    assert(idleStats.mappedRegions == 1U);
+
+    // Regrant resets header generation to 0 while Writable, then publish seals generation 2.
+    {
+        GraphicsFrameBuilder builder2(producer.context());
+        auto region2 = builder2.reserve<std::uint32_t>(64U, 64U).value();
+        auto sealed2 = builder2.seal(std::move(region2));
+        const auto* shared2 = dynamic_cast<const GraphicsSharedAllocation*>(sealed2.allocation().get());
+        assert(shared2 == shared);
+        assert(shared2->generation() == 2U);
+        assert(shared2->loadPublishedGeneration() == 0U);
+        assert(engine.stats().mappedIdleBytes == 0U);
+        assert(engine.stats().mappedRegions == 1U);
+
+        assert(GraphicsSharedAllocation::openReadOnly(
+                   shared2->exportReadOnlyDescriptor(), expectedMappedBytes,
+                   shared2->payloadOffset(), 256U, 64U, 1U)
+                   .error()
+               == GraphicsFrameError::StaleGeneration);
+        assert(GraphicsSharedAllocation::openReadOnly(
+                   shared2->exportReadOnlyDescriptor(), expectedMappedBytes,
+                   shared2->payloadOffset(), 256U, 64U, 2U)
+                   .error()
+               == GraphicsFrameError::StaleGeneration);
+
+        GraphicsImage img2;
+        img2.pixels = GraphicsFrameBuilder::asBytes(sealed2);
+        img2.width = 256; img2.height = 1; img2.stride = 256;
+        img2.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        builder2.addImage("img2", img2);
+        auto frame2 = std::move(builder2).publish().value();
+        assert(shared2->loadPublishedGeneration() == 2U);
+
+        assert(GraphicsSharedAllocation::openReadOnly(
+                   shared2->exportReadOnlyDescriptor(), expectedMappedBytes,
+                   shared2->payloadOffset(), 256U, 64U, 1U)
+                   .error()
+               == GraphicsFrameError::StaleGeneration);
+        assert(GraphicsSharedAllocation::openReadOnly(
+                   shared2->exportReadOnlyDescriptor(), expectedMappedBytes,
+                   shared2->payloadOffset(), 256U, 64U, 2U));
+    }
+}
+
+void mappedBudgetAccountingAndTrimming()
+{
+    GraphicsEngine engine({640U});
+    auto pA = engine.registerProducer({"A", 0U, 512U}).value();
+    auto pB = engine.registerProducer({"B", 0U, 512U}).value();
+
+    std::size_t aMapped = 0U;
+    {
+        GraphicsFrameBuilder bA(pA.context());
+        bA.addImage("a", makeMonoImage(bA, 256, 1, 4U));
+        auto f = std::move(bA).publish().value();
+        const auto s = engine.stats();
+        aMapped = s.mappedBytes;
+        assert(aMapped > 256U);
+        assert(s.mappedIdleBytes == 0U);
+        assert(s.mappedRegions == 1U);
+        assert(s.producers[0].mappedBytes == aMapped);
+        assert(s.producers[0].mappedRegions == 1U);
+    }
+    {
+        const auto s = engine.stats();
+        assert(s.idleBytes == 256U);
+        assert(s.mappedBytes == aMapped);
+        assert(s.mappedIdleBytes == aMapped);
+        assert(s.mappedRegions == 1U);
+    }
+
+    // B allocating 512 trims A's 256-byte idle SharedRegion completely.
+    GraphicsFrame bFrame;
+    {
+        GraphicsFrameBuilder bB(pB.context());
+        bB.addImage("b", makeMonoImage(bB, 512, 1, 8U));
+        bFrame = std::move(bB).publish().value();
+    }
+    {
+        const auto s = engine.stats();
+        assert(s.producers[0].mappedBytes == 0U);
+        assert(s.producers[0].mappedIdleBytes == 0U);
+        assert(s.producers[0].mappedRegions == 0U);
+        assert(s.producers[1].mappedBytes > 512U);
+        assert(s.producers[1].mappedIdleBytes == 0U);
+        assert(s.producers[1].mappedRegions == 1U);
+        assert(s.mappedBytes == s.producers[1].mappedBytes);
+        assert(s.mappedIdleBytes == 0U);
+        assert(s.mappedRegions == 1U);
+    }
+
+    // Unregistering B while bFrame is retained keeps mappedBytes/mappedRegions until bFrame drops.
+    pB = GraphicsProducer{};
+    assert(engine.stats().mappedRegions == 1U);
+    bFrame = {};
+    const auto end = engine.stats();
+    assert(end.managedBytes == 0U);
+    assert(end.mappedBytes == 0U);
+    assert(end.mappedIdleBytes == 0U);
+    assert(end.mappedRegions == 0U);
+    assert(end.producers.size() == 1U); // Only active A remains.
+}
+
+void shutdownWithRetainedSharedAndReadOnlyViews()
+{
+    GraphicsFrame retained;
+    GraphicsAllocationRef roView;
+    GraphicsAllocationRef openedView;
+    std::size_t expectedOffset = 0U;
+    std::size_t expectedMapped = 0U;
+
+    {
+        GraphicsEngine engine({2048U});
+        auto producer = engine.registerProducer({"shutdown-ro", 0U, 2048U}).value();
+
+        // Seed one idle mapping-backed block that shutdown must unmap and free.
+        {
+            GraphicsFrameBuilder idleSeed(producer.context());
+            idleSeed.addImage("idle", makeMonoImage(idleSeed, 16, 8, 3U));
+            auto idleFrame = std::move(idleSeed).publish().value();
+        }
+        assert(engine.stats().idleBytes == 128U);
+        assert(engine.stats().mappedRegions == 1U);
+
+        GraphicsFrameBuilder builder(producer.context());
+        builder.addImage("retained", makeMonoImage(builder, 16, 16, 42U));
+        retained = std::move(builder).publish().value();
+
+        const GraphicsAllocationRef& alloc = retained.images()[0].payload.pixels.allocation();
+        const auto* shared = dynamic_cast<const GraphicsSharedAllocation*>(alloc.get());
+        assert(shared != nullptr);
+        expectedOffset = shared->payloadOffset();
+        expectedMapped = shared->mappedBytes();
+
+        roView = GraphicsSharedAllocation::createReadOnlyView(alloc).value();
+        openedView = GraphicsSharedAllocation::openReadOnly(
+            shared->exportReadOnlyDescriptor(), expectedMapped, expectedOffset, 256U, 64U, 1U)
+                         .value();
+        assert(engine.stats().mappedRegions == 2U);
+    }
+
+    // Engine destroyed; idle block was freed, while retained frame and both read-only views stay readable.
+    assert(retained.isValid());
+    assert(retained.images()[0].payload.pixels[0] == 42U);
+    assert(retained.images()[0].payload.pixels[255] == 42U);
+    const auto* roShared = dynamic_cast<const GraphicsSharedAllocation*>(roView.get());
+    const auto* openedShared = dynamic_cast<const GraphicsSharedAllocation*>(openedView.get());
+    assert(roShared->loadPublishedGeneration() == 1U);
+    assert(openedShared->loadPublishedGeneration() == 1U);
+    assert(roShared->base()[0] == std::byte{42} && roShared->base()[255] == std::byte{42});
+    assert(openedShared->base()[0] == std::byte{42} && openedShared->base()[255] == std::byte{42});
+
+    // Dropping retained frame before roView keeps roView valid and readable.
+    retained = {};
+    assert(roShared->base()[0] == std::byte{42} && roShared->base()[255] == std::byte{42});
+    roView = {};
+    openedView = {};
+}
+
 } // namespace
 
 int main()
@@ -1177,5 +1496,8 @@ int main()
     concurrentAllocationWithForcedFailureRollback();
     externalBackingTokenOncePerBlockAccountingAndRefusals();
     managedPublishDomainCheck();
+    sharedAllocationLifecycleAndReadOnlyViews();
+    mappedBudgetAccountingAndTrimming();
+    shutdownWithRetainedSharedAndReadOnlyViews();
     return 0;
 }

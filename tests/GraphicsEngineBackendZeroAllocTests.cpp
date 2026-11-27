@@ -4,6 +4,7 @@
 #endif
 
 #include "backend/GraphicsEngine.h"
+#include "backend/GraphicsSharedAllocation.h"
 #include "engine/GraphicsFrameBuilder.h"
 
 #include <algorithm>
@@ -144,8 +145,10 @@ int main()
     GraphicsEngine engine({4096U});
     auto producer = engine.registerProducer({"steady", 0U, 4096U}).value();
 
-    // Warm the pool with a 1024-byte 64-byte-aligned block.
+    // Warm the pool with a 1024-byte 64-byte-aligned mapping-backed block.
     const GraphicsAllocation* warmedAlloc = nullptr;
+    const GraphicsSharedAllocation* warmedShared = nullptr;
+    std::size_t warmedMappedBytes = 0U;
     {
         GraphicsFrameBuilder builder(producer.context());
         auto region = builder.reserve<std::uint8_t>(1024U, 64U).value();
@@ -157,11 +160,21 @@ int main()
         img.stride = 1024;
         img.pixelFormat = GraphicsImagePixelFormat::Mono8;
         warmedAlloc = img.pixels.allocation().get();
+        warmedShared = dynamic_cast<const GraphicsSharedAllocation*>(warmedAlloc);
+        assert(warmedShared != nullptr);
+        assert(warmedShared->readOnlyDescriptor().valid());
+        warmedMappedBytes = warmedShared->mappedBytes();
+        assert(warmedMappedBytes > 1024U);
+        assert(warmedShared->loadPublishedGeneration() == 0U);
         builder.addImage("img", img);
         auto frame = std::move(builder).publish().value();
         assert(frame.isValid());
+        assert(warmedShared->loadPublishedGeneration() == 1U);
     }
     assert(engine.stats().idleBytes == 1024U);
+    assert(engine.stats().mappedBytes == warmedMappedBytes);
+    assert(engine.stats().mappedIdleBytes == warmedMappedBytes);
+    assert(engine.stats().mappedRegions == 1U);
 
     // 1. Steady-state raw allocate -> release -> regrant cycle performs zero heap allocations.
     {
@@ -171,6 +184,7 @@ int main()
             auto ref = producer.context().allocate(1024U, 64U);
             assert(ref && ref.value().backing.get() == warmedAlloc);
             assert(ref.value().backing->generation() == static_cast<std::uint32_t>(2 + i));
+            assert(warmedShared->loadPublishedGeneration() == 0U);
             ref = GraphicsFrameError::None;
         }
         assert(counter.count() == 0U);
@@ -186,6 +200,7 @@ int main()
             std::fill(region.begin(), region.end(), static_cast<std::uint8_t>(i));
             auto span = builder.seal(std::move(region));
             assert(span.allocation().get() == warmedAlloc);
+            assert(warmedShared->loadPublishedGeneration() == 0U);
         }
         assert(counter.count() == 0U);
     }
@@ -208,25 +223,39 @@ int main()
         img.stride = 1024;
         img.pixelFormat = GraphicsImagePixelFormat::Mono8;
         assert(img.pixels.allocation().get() == warmedAlloc);
+        assert(warmedShared->loadPublishedGeneration() == 0U);
         assert(counter.count() == 0U);
 
         builder.addImage("img", std::move(img));
         assert(counter.count() == 0U);
 
         auto frame = std::move(builder).publish().value();
-        // Only std::make_shared<GraphicsFrameContent> allocates; ManagedArena::markPublished allocates 0.
+        // Only std::make_shared<GraphicsFrameContent> allocates; ManagedArena::markPublished and
+        // generation release-store allocate 0.
         assert(counter.count() == 1U);
+        assert(warmedShared->loadPublishedGeneration() == frame.images()[0].payload.pixels.allocation()->generation());
+
+        // Importing bytes from the published mapping-backed allocation performs zero allocations.
+        counter.reset();
+        auto imported = GraphicsSharedAllocation::importReadOnlyBytes(
+            frame.images()[0].payload.pixels.allocation(), 0U, 1024U, 64U);
+        assert(imported && imported.value().size() == 1024U);
+        imported = GraphicsFrameError::None;
+        assert(counter.count() == 0U);
 
         counter.reset();
         frame = {};
         assert(counter.count() == 0U);
 
-        // Next regrant from idle pool allocates 0.
+        // Next regrant from idle pool allocates 0 and keeps the same SharedRegion mapping.
         GraphicsFrameBuilder nextBuilder(producer.context());
         auto nextRegion = nextBuilder.reserve<std::uint8_t>(1024U, 64U).value();
         assert(nextRegion.isOpen());
         assert(counter.count() == 0U);
     }
+    assert(engine.stats().mappedBytes == warmedMappedBytes);
+    assert(engine.stats().mappedIdleBytes == warmedMappedBytes);
+    assert(engine.stats().mappedRegions == 1U);
 
     // 4. Warm already-admitted external backing borrow -> publish -> release performs zero
     //    backend allocations (only std::make_shared<GraphicsFrameContent> allocates).
