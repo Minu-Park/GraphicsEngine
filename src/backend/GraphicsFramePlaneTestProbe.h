@@ -6,6 +6,7 @@ enum class Path { Retire, Release, FinalRelease, Freed, Duplicate, Views, Roster
 void begin(Path) noexcept;
 void end(Path) noexcept;
 void waitPeerPumpGate() noexcept;
+void waitFreedObserverGate(std::uint64_t peerId) noexcept;
 void recordCreditRequest(std::uint64_t bytes, std::uint64_t alignment) noexcept;
 struct Scope { explicit Scope(Path p) noexcept : path(p) { begin(p); } ~Scope() { end(path); } Path path; };
 }

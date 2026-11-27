@@ -57,6 +57,11 @@ bool peerGateEntered = false;
 std::atomic<unsigned> smallRequests{0};
 std::atomic<unsigned> largeRequests{0};
 std::atomic<unsigned> otherRequests{0};
+std::mutex freedGateMutex;
+std::condition_variable freedGateCondition;
+bool freedGateClosed = false;
+bool freedGateEntered = false;
+std::uint64_t freedGatePeer = 0;
 }
 namespace GraphicsFramePlaneTestProbe {
 void waitPeerPumpGate() noexcept
@@ -66,6 +71,14 @@ void waitPeerPumpGate() noexcept
     peerGateEntered = true;
     peerGateCondition.notify_all();
     peerGateCondition.wait(lock, [] { return !peerGateClosed; });
+}
+void waitFreedObserverGate(std::uint64_t peerId) noexcept
+{
+    std::unique_lock<std::mutex> lock(freedGateMutex);
+    if (!freedGateClosed || freedGateEntered || peerId != freedGatePeer) return;
+    freedGateEntered = true;
+    freedGateCondition.notify_all();
+    freedGateCondition.wait(lock, [] { return !freedGateClosed; });
 }
 void recordCreditRequest(std::uint64_t bytes, std::uint64_t alignment) noexcept
 {
@@ -424,6 +437,7 @@ class GraphicsFramePlaneTests final : public QObject
 private slots:
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
     void pendingCreditRequestsCoalesceByClass();
+    void stalledFreedObserverDoesNotBlockOtherRetires();
     void noAllocRetire();
     void noAllocRelease();
     void noAllocFinalRelease();
@@ -459,6 +473,64 @@ private slots:
 };
 
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+void GraphicsFramePlaneTests::stalledFreedObserverDoesNotBlockOtherRetires()
+{
+    GraphicsEngine engine({1024U});
+    auto producerA = engine.registerProducer({"retire-a", 0U, 1024U}).value();
+    auto producerB = engine.registerProducer({"retire-b", 0U, 1024U}).value();
+    auto producerC = engine.registerProducer({"retire-c", 0U, 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    auto host = GraphicsFramePlaneHost::create(broker);
+    QVERIFY(host.hasValue());
+    QString error;
+    auto invitationA = host.value()->createProducerInvitation(100U, producerA, {{256U, 64U, 4U}}, &error);
+    QVERIFY2(invitationA != nullptr, qPrintable(error));
+    auto a = connectPeer(*host.value(), *invitationA, GraphicsPeerRole::Producer);
+    QVERIFY(a.acc && a.conn);
+    QVERIFY(waitUntil([&] { return a.conn.session->availableCredits() == 4U; }));
+    for (int i = 0; i < 4; ++i) QVERIFY(publishWhenCredited(*a.conn.session, 0x21U));
+    QVERIFY(waitUntil([&] {
+        for (GraphicsAllocationId id = 1; id <= 4; ++id) {
+            const auto state = broker.backingState(id);
+            if (!state || state.value() != GraphicsBackingState::Idle) return false;
+        }
+        return true;
+    }));
+    Connected b, c;
+    {
+        std::lock_guard<std::mutex> lock(freedGateMutex);
+        freedGatePeer = 100U; freedGateEntered = false; freedGateClosed = true;
+    }
+    const auto openGate = qScopeGuard([] {
+        { std::lock_guard<std::mutex> lock(freedGateMutex); freedGateClosed = false; }
+        freedGateCondition.notify_all();
+    });
+    auto invitationB = host.value()->createProducerInvitation(200U, producerB, {{256U, 64U, 1U}}, &error);
+    QVERIFY2(invitationB != nullptr, qPrintable(error));
+    b = connectPeer(*host.value(), *invitationB, GraphicsPeerRole::Producer);
+    QVERIFY(b.acc && b.conn);
+    {
+        std::unique_lock<std::mutex> lock(freedGateMutex);
+        QVERIFY(freedGateCondition.wait_for(lock, std::chrono::seconds(10), [] { return freedGateEntered; }));
+    }
+    auto invitationC = host.value()->createProducerInvitation(300U, producerC, {{256U, 64U, 1U}}, &error);
+    QVERIFY2(invitationC != nullptr, qPrintable(error));
+    c = connectPeer(*host.value(), *invitationC, GraphicsPeerRole::Producer);
+    QVERIFY(c.acc && c.conn);
+    QVERIFY(waitUntil([&] { return c.conn.session->availableCredits() == 1U; }));
+    QVERIFY(waitUntil([&] { return a.conn.session->stats().retires >= 1U; }));
+    QVERIFY(a.acc.session->stats().retireHighWater <= 4U);
+    {
+        std::lock_guard<std::mutex> lock(freedGateMutex);
+        freedGateClosed = false;
+    }
+    freedGateCondition.notify_all();
+    QVERIFY(waitUntil([&] { return b.conn.session->availableCredits() == 1U; }));
+    QVERIFY(waitUntil([&] { return a.conn.session->stats().retires == 2U; }));
+    QCOMPARE(a.acc.session->stats().retires, std::uint64_t{2});
+    qInfo() << "Stalled observer retire high-water:" << a.acc.session->stats().retireHighWater;
+}
+
 void GraphicsFramePlaneTests::pendingCreditRequestsCoalesceByClass()
 {
     GraphicsEngine engine({1024U * 1024U});

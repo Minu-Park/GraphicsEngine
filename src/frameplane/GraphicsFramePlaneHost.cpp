@@ -1300,6 +1300,9 @@ void HostShared::onBackingFreedThunk(void* const ctx, const GraphicsFreedBacking
 void HostShared::onBackingFreed(const GraphicsFreedBacking& freed) const noexcept
 {
     FRAMEPLANE_TEST_PROBE(Freed);
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    GraphicsFramePlaneTestProbe::waitFreedObserverGate(freed.peerId);
+#endif
     if (stopping.load(std::memory_order_acquire) || freed.peerId == 0U || freed.epoch == 0U) return;
     const auto live = roster();
     for (const auto& session : *live) {
