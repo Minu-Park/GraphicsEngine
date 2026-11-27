@@ -3828,6 +3828,19 @@ void GraphicsEngineFrameRoutingTests::ungroupedMixedSourcesKeepEmptyGroups()
     QVERIFY(!viewer.currentFrame().images().empty());
     QEXPECT_FAIL("", "#664: mixed-source assembly prefixes empty group IDs", Continue);
     QVERIFY(viewer.currentFrame().images().front().descriptor.groupId.empty());
+
+    // Registered edges still resolve inside the source after the current prefix rewrite.
+    GraphicsFrameBuilder registeredBuilder(GraphicsFrameContext::local());
+    registeredBuilder.revise(frame);
+    auto& content = registeredBuilder.content();
+    const auto rangeId = content.ranges.front().descriptor.id;
+    content.images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
+    content.images.front().descriptor.registeredResourceId = rangeId;
+    const auto registered = std::move(registeredBuilder).publish().value();
+    QVERIFY(viewer.setSourceFrame("a", "A", registered));
+    const auto& image = viewer.currentFrame().images().front();
+    QCOMPARE(image.descriptor.registeredResourceId, std::string("source.1:a/") + rangeId);
+    QCOMPARE(viewer.currentFrame().ranges().front().descriptor.id, image.descriptor.registeredResourceId);
 }
 
 // Run 2 commits accounting before notifying external callbacks (#665).
