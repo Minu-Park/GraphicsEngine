@@ -18,6 +18,101 @@ class IpcChannelTests;
 
 namespace Ipc
 {
+/** A received payload borrowed from the duplex framer until the next `IpcChannel::pumpDuplex` call. */
+struct RxFrameView
+{
+    const char* data = nullptr;
+    qsizetype size = 0;
+    std::optional<RegionDescriptor> descriptor;
+};
+
+enum class DuplexEvent : quint32
+{
+    None = 0,
+    ReadComplete = 1u << 0,
+    WriteComplete = 1u << 1,
+    Wake = 1u << 2,
+    Timeout = 1u << 3,
+    Closed = 1u << 4,
+    Error = 1u << 5,
+};
+Q_DECLARE_FLAGS(DuplexEvents, DuplexEvent)
+Q_DECLARE_OPERATORS_FOR_FLAGS(DuplexEvents)
+
+/** Caller wait budget for a single `IpcChannel::pumpDuplex` invocation (`< 0` waits until an event). */
+struct DuplexDeadline
+{
+    int timeoutMs = -1;
+};
+
+/** Compact non-allocating failure details reported by `IpcChannel::pumpDuplex`. */
+struct IpcFailure
+{
+    enum class Kind : quint8
+    {
+        None = 0,
+        InvalidArgument,
+        Closed,
+        PeerClosed,
+        Timeout,
+        ProtocolError,
+        SystemError,
+    };
+
+    Kind kind = Kind::None;
+    quint32 nativeCode = 0;
+    const char* operation = nullptr;
+};
+
+/** One contiguous payload slice referenced by an outbound `TxCursor`. */
+struct TxSlice
+{
+    const char* data = nullptr;
+    std::size_t size = 0;
+};
+
+/** Caller-held outbound message cursor advanced incrementally across `IpcChannel::pumpDuplex` calls. */
+struct TxCursor
+{
+    static constexpr std::size_t maxSlices = 8;
+
+    std::array<TxSlice, maxSlices> slices{};
+    std::size_t sliceCount = 0;
+    RegionDescriptor descriptor;
+    bool readOnlyDescriptor = false;
+
+    std::size_t bytesSent = 0;
+    std::size_t totalBytes = 0;
+    std::array<char, 33> envelopeHeader{};
+    std::size_t envelopeBytes = 0;
+    bool prepared = false;
+    bool descriptorDuplicated = false;
+    quint64 duplicatedRemoteHandle = 0;
+
+    [[nodiscard]] bool empty() const noexcept
+    {
+        return !prepared && sliceCount == 0 && !descriptor.valid();
+    }
+    [[nodiscard]] bool complete() const noexcept
+    {
+        return prepared && bytesSent >= totalBytes;
+    }
+    void reset() noexcept
+    {
+        slices.fill({});
+        sliceCount = 0;
+        descriptor.reset();
+        readOnlyDescriptor = false;
+        bytesSent = 0;
+        totalBytes = 0;
+        envelopeHeader.fill(0);
+        envelopeBytes = 0;
+        prepared = false;
+        descriptorDuplicated = false;
+        duplicatedRemoteHandle = 0;
+    }
+};
+
 /**
  * @brief Bidirectional Host/worker message channel that can pass one region descriptor.
  *
@@ -48,99 +143,14 @@ public:
         std::optional<RegionDescriptor> descriptor;
     };
 
-    /** A received payload borrowed from the duplex framer until the next pump. */
-    struct RxFrameView
-    {
-        const char* data = nullptr;
-        qsizetype size = 0;
-        std::optional<RegionDescriptor> descriptor;
-    };
-
-    enum class DuplexEvent : quint32
-    {
-        None = 0,
-        ReadComplete = 1u << 0,
-        WriteComplete = 1u << 1,
-        Wake = 1u << 2,
-        Timeout = 1u << 3,
-        Closed = 1u << 4,
-        Error = 1u << 5,
-    };
-    Q_DECLARE_FLAGS(DuplexEvents, DuplexEvent)
-
-    /** Caller wait budget for a single `pumpDuplex` invocation (`< 0` waits until an event). */
-    struct DuplexDeadline
-    {
-        int timeoutMs = -1;
-    };
-
-    /** Compact non-allocating failure details reported by `pumpDuplex`. */
-    struct IpcFailure
-    {
-        enum class Kind : quint8
-        {
-            None = 0,
-            InvalidArgument,
-            Closed,
-            PeerClosed,
-            Timeout,
-            ProtocolError,
-            SystemError,
-        };
-
-        Kind kind = Kind::None;
-        quint32 nativeCode = 0;
-        const char* operation = nullptr;
-    };
-
-    /** One contiguous payload slice referenced by an outbound `TxCursor`. */
-    struct TxSlice
-    {
-        const char* data = nullptr;
-        std::size_t size = 0;
-    };
-
-    static constexpr std::size_t maxTxSlices = 8;
-
-    /** Caller-held outbound message cursor advanced incrementally across `pumpDuplex` calls. */
-    struct TxCursor
-    {
-        std::array<TxSlice, maxTxSlices> slices{};
-        std::size_t sliceCount = 0;
-        RegionDescriptor descriptor;
-        bool readOnlyDescriptor = false;
-
-        std::size_t bytesSent = 0;
-        std::size_t totalBytes = 0;
-        std::array<char, 33> envelopeHeader{};
-        std::size_t envelopeBytes = 0;
-        bool prepared = false;
-        bool descriptorDuplicated = false;
-        quint64 duplicatedRemoteHandle = 0;
-
-        [[nodiscard]] bool empty() const noexcept
-        {
-            return !prepared && sliceCount == 0 && !descriptor.valid();
-        }
-        [[nodiscard]] bool complete() const noexcept
-        {
-            return prepared && bytesSent >= totalBytes;
-        }
-        void reset() noexcept
-        {
-            slices.fill({});
-            sliceCount = 0;
-            descriptor.reset();
-            readOnlyDescriptor = false;
-            bytesSent = 0;
-            totalBytes = 0;
-            envelopeHeader.fill(0);
-            envelopeBytes = 0;
-            prepared = false;
-            descriptorDuplicated = false;
-            duplicatedRemoteHandle = 0;
-        }
-    };
+    using RxFrameView = Ipc::RxFrameView;
+    using DuplexEvent = Ipc::DuplexEvent;
+    using DuplexEvents = Ipc::DuplexEvents;
+    using DuplexDeadline = Ipc::DuplexDeadline;
+    using IpcFailure = Ipc::IpcFailure;
+    using TxSlice = Ipc::TxSlice;
+    using TxCursor = Ipc::TxCursor;
+    static constexpr std::size_t maxTxSlices = TxCursor::maxSlices;
 
     /** Prepare bounded receive storage and attach the channel to a duplex driver. */
     bool beginDuplex(QString* error);
@@ -260,6 +270,4 @@ private:
 
     std::unique_ptr<Impl> _impl;
 };
-
-Q_DECLARE_OPERATORS_FOR_FLAGS(IpcChannel::DuplexEvents)
 }

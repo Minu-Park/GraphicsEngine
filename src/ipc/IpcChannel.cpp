@@ -2500,7 +2500,7 @@ IpcChannel::DuplexEvents IpcChannel::pumpDuplex(
             eventsOut |= DuplexEvent::Wake;
         }
         if (nfds == 3 && (fds[2].revents & POLLNVAL) != 0) {
-            if (failure) *failure = {IpcFailure::Kind::SystemError, EBADF, "poll"};
+            if (failure) *failure = {IpcFailure::Kind::SystemError, quint32(EBADF), "poll"};
             return finishError();
         }
         if (ready == 0) {
