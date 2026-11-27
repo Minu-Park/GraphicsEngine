@@ -7100,8 +7100,19 @@ void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDeriv
         QCOMPARE(projected.result().error, GraphicsRangeProjectionError::None);
         QVERIFY(viewer.currentFrame().hasRangeFrame());
         QCOMPARE(viewer.currentFrame().ranges().front().payload.zValues.allocation()->domainId(), domainId);
+    }
 
-        // Derived PointCloud3D build from RangeFrame reserves and publishes in producer.context().
+    // Derived PointCloud3D build from RangeFrame reserves and publishes in producer.context().
+    // A fresh backend holds no earlier frames whose release could offset the derived bytes.
+    {
+        GraphicsEngine backend({1024U * 1024U});
+        auto producerRes = backend.registerProducer({"viewer-derived", 0U, 1024U * 1024U});
+        QVERIFY(producerRes.hasValue());
+        GraphicsProducer producer = std::move(producerRes).value();
+
+        GraphicsViewer viewer(producer.context());
+        viewer.resize(640, 480);
+        viewer.show();
         {
             GraphicsFrameBuilder builder(producer.context());
             builder.addRange("derived-src", makeRange(builder), "DerivedSrc");
