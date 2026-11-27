@@ -156,6 +156,28 @@ void GraphicsFramePlaneProcessTests::exerciseReaders(bool fault)
         QTRY_VERIFY_WITH_TIMEOUT(sessions[0]->hasEnded(), 10000);
         QVERIFY(!sessions[0]->isEpochDead());
         QTRY_VERIFY_WITH_TIMEOUT(broker.quarantinedBackingCount() >= 1U, 10000);
+        auto reconnectInvitation = host.createReaderInvitation(200U, &error);
+        QVERIFY2(reconnectInvitation, qPrintable(error));
+        auto reconnect = std::make_unique<QProcess>();
+        reconnect->setProgram(QString::fromUtf8(GRAPHICS_FRAMEPLANE_TEST_PEER_PATH));
+        reconnect->setArguments({reconnectInvitation->childToken(), QStringLiteral("reader-hold")});
+#ifndef Q_OS_WIN
+        std::function<void()> reconnectSetup;
+        QVERIFY2(reconnectInvitation->channel()->childProcessSetup(&reconnectSetup, &error), qPrintable(error));
+        reconnect->setChildProcessModifier(reconnectSetup);
+#endif
+        children.push_back(std::move(reconnect));
+        auto& newReader = *children.back();
+        newReader.start();
+        QVERIFY2(newReader.waitForStarted(10000), qPrintable(newReader.errorString()));
+        auto newPin = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(newReader.processId()), &error);
+        QVERIFY2(newPin.hasValue(), qPrintable(error));
+        auto newSession = host.accept(*reconnectInvitation, std::move(newPin).value(), 20000);
+        QVERIFY2(newSession, qPrintable(newSession.errorMessage));
+        QVERIFY(newSession.session->epoch() > sessions[0]->epoch());
+        QVERIFY(broker.quarantinedBackingCount() >= 1U);
+        QVERIFY2(newReader.waitForReadyRead(10000), "reconnected reader did not become ready");
+        QCOMPARE(newReader.readLine().trimmed(), QByteArray("READY"));
         children[0]->kill();
         QVERIFY(children[0]->waitForFinished(10000));
         for (int i = 1; i < count; ++i) QCOMPARE(children[i]->state(), QProcess::Running);
