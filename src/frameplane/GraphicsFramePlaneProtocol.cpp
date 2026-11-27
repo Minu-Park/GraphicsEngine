@@ -168,21 +168,26 @@ bool decodeInvitationToken(
     return true;
 }
 
-bool peekMessageType(const QByteArray& payload, MessageType* typeOut) noexcept
+MessageHeaderStatus peekMessageHeader(const QByteArray& payload, MessageType* typeOut) noexcept
 {
-    if (!typeOut || payload.size() < 4) return false;
+    if (!typeOut || payload.size() < 4) return MessageHeaderStatus::Truncated;
     GraphicsFrameWire::WireReader r(payload.constData(), static_cast<std::size_t>(payload.size()));
     std::uint16_t typeCode = 0;
     std::uint16_t flags = 0;
-    if (r.u16(typeCode) != GraphicsFrameWire::WireError::None) return false;
-    if (r.u16(flags) != GraphicsFrameWire::WireError::None) return false;
-    if (flags != 0U) return false;
+    if (r.u16(typeCode) != GraphicsFrameWire::WireError::None) return MessageHeaderStatus::Truncated;
+    if (r.u16(flags) != GraphicsFrameWire::WireError::None) return MessageHeaderStatus::Truncated;
+    if (flags != 0U) return MessageHeaderStatus::BadFlags;
     if (typeCode < static_cast<std::uint16_t>(MessageType::Hello)
         || typeCode > static_cast<std::uint16_t>(MessageType::Frame)) {
-        return false;
+        return MessageHeaderStatus::UnknownType;
     }
     *typeOut = static_cast<MessageType>(typeCode);
-    return true;
+    return MessageHeaderStatus::Ok;
+}
+
+bool peekMessageType(const QByteArray& payload, MessageType* typeOut) noexcept
+{
+    return peekMessageHeader(payload, typeOut) == MessageHeaderStatus::Ok;
 }
 
 QByteArray encodeHello(const HelloMessage& msg)

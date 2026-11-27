@@ -290,10 +290,15 @@ else()
 endif()
 
 add_library(GraphicsEngineFramePlane ${GRAPHICSENGINE_FRAMEPLANE_LIBRARY_TYPE}
+    src/frameplane/GraphicsFramePlaneHost.cpp
+    src/frameplane/GraphicsFramePlaneHost.h
+    src/frameplane/GraphicsFramePlanePeer.cpp
+    src/frameplane/GraphicsFramePlanePeer.h
     src/frameplane/GraphicsFramePlaneProtocol.cpp
     src/frameplane/GraphicsFramePlaneProtocol.h
-    src/frameplane/GraphicsFramePlaneSession.cpp
-    src/frameplane/GraphicsFramePlaneSession.h
+    src/frameplane/GraphicsFramePlaneStorage.h
+    src/frameplane/GraphicsFramePlaneTypes.cpp
+    src/frameplane/GraphicsFramePlaneTypes.h
     src/frameplane/GraphicsPeerProcess.cpp
     src/frameplane/GraphicsPeerProcess.h
 )
@@ -470,20 +475,38 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_compile_features(GraphicsPeerProcessTestHelper PRIVATE cxx_std_17)
     graphicsengine_assert_no_qt_or_vtk(GraphicsPeerProcessTestHelper)
 
+    add_executable(GraphicsFramePlaneTestPeer
+        tests/GraphicsFramePlaneTestPeer.cpp
+        tests/FramePlaneTestSupport.h
+    )
+    set_target_properties(GraphicsFramePlaneTestPeer PROPERTIES
+        AUTOMOC OFF
+        AUTORCC OFF
+        AUTOUIC OFF
+    )
+    target_include_directories(GraphicsFramePlaneTestPeer PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+    )
+    target_link_libraries(GraphicsFramePlaneTestPeer PRIVATE GraphicsEngine::FramePlane Threads::Threads)
+    target_compile_features(GraphicsFramePlaneTestPeer PRIVATE cxx_std_17)
+
     qt_add_executable(GraphicsEngineFramePlaneTests
         tests/GraphicsFramePlaneTests.cpp
+        tests/FramePlaneTestSupport.h
     )
     set_target_properties(GraphicsEngineFramePlaneTests PROPERTIES
         AUTOMOC ON
         AUTORCC OFF
         AUTOUIC OFF
     )
-    add_dependencies(GraphicsEngineFramePlaneTests GraphicsPeerProcessTestHelper)
+    add_dependencies(GraphicsEngineFramePlaneTests GraphicsPeerProcessTestHelper GraphicsFramePlaneTestPeer)
     target_compile_definitions(GraphicsEngineFramePlaneTests PRIVATE
         GRAPHICS_PEER_PROCESS_TEST_HELPER_PATH="$<TARGET_FILE:GraphicsPeerProcessTestHelper>"
+        GRAPHICS_FRAMEPLANE_TEST_PEER_PATH="$<TARGET_FILE:GraphicsFramePlaneTestPeer>"
     )
     target_include_directories(GraphicsEngineFramePlaneTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
     target_link_libraries(GraphicsEngineFramePlaneTests
         PRIVATE GraphicsEngine::FramePlane Qt6::Test Threads::Threads

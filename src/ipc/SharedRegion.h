@@ -34,6 +34,8 @@ public:
 
     [[nodiscard]] std::shared_ptr<SharedRegion> mapReadOnly(QString* error = nullptr) const;
     [[nodiscard]] RegionDescriptor exportReadOnlyDescriptor(QString* error = nullptr) const;
+    /** Duplicates the writable descriptor of a writable region for a writer grant; invalid for a read-only view. */
+    [[nodiscard]] RegionDescriptor exportWritableDescriptor(QString* error = nullptr) const;
 
     [[nodiscard]] bool isWritable() const { return _writable; }
     /** Writable bytes, or `nullptr` for a read-only view; readers use `constData()`. */

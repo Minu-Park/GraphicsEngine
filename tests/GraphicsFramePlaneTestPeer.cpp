@@ -1,0 +1,52 @@
+// Minimal peer process for the frame-plane tests: connects as a producer with the invitation text it is given,
+// publishes one frame, then ends in the way the first argument names.
+//
+//   GraphicsFramePlaneTestPeer <token> abandon   closes the channel without Goodbye and keeps running until killed
+//   GraphicsFramePlaneTestPeer <token> goodbye   drops its frame, says Goodbye and exits with code 0
+//   GraphicsFramePlaneTestPeer <token> crash     exits with code 9 at once, without Goodbye or cleanup
+
+#include "FramePlaneTestSupport.h"
+#include "frameplane/GraphicsFramePlanePeer.h"
+
+#include <QString>
+
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+
+using namespace GraphicsFramePlane;
+
+int main(int argc, char** argv)
+{
+    if (argc < 3) return 2;
+    const QString token = QString::fromLocal8Bit(argv[1]);
+    const char* mode = argv[2];
+
+    auto connected = GraphicsFramePlanePeer::connect(token, GraphicsPeerRole::Producer);
+    if (!connected) return 3;
+    GraphicsFramePlanePeerSession& session = *connected.session;
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (session.availableCredits() == 0U) {
+        if (std::chrono::steady_clock::now() > deadline) return 4;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+
+    GraphicsFrame frame = FramePlaneTest::makeFilledImageFrame(*session.context(), 0x5AU);
+    if (!frame.isValid() || session.publish(frame) != GraphicsPublishResult::Sent) return 5;
+
+    if (std::strcmp(mode, "crash") == 0) {
+        std::_Exit(9);
+    }
+    if (std::strcmp(mode, "goodbye") == 0) {
+        frame = {};
+        session.goodbye();
+        return 0;
+    }
+    // abandon: the host sees EOF with a published frame and unused credits outstanding, but the process lives on.
+    session.close();
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+}

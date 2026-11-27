@@ -31,7 +31,7 @@ add_subdirectory(path/to/GraphicsEngine GraphicsEngine-build)
 target_link_libraries(consumer PRIVATE GraphicsEngine::Viewer)
 ```
 
-`GraphicsEngine::Viewer` is the `GraphicsViewer` widget. `GraphicsEngine::Engine` is the headless backend (managed arena, producers and frame contexts) and has no renderer dependency. `GraphicsEngine::LocalIpc` holds the Qt Core local IPC primitives, and `GraphicsEngine::FrameWire` is the renderer-free frame-body codec.
+`GraphicsEngine::Viewer` is the `GraphicsViewer` widget. `GraphicsEngine::Engine` is the headless backend (managed arena, producers and frame contexts) and has no renderer dependency. `GraphicsEngine::LocalIpc` holds the Qt Core local IPC primitives, `GraphicsEngine::FrameWire` is the renderer-free frame-body codec, and `GraphicsEngine::FramePlane` binds peer processes to the shared-backing broker over LocalIpc (authenticated handshake, epochs, credits, publish, share and release) without renderer, VTK or OpenGL dependencies.
 
 Consumers that only convert SDK payloads into neutral frame values can link `GraphicsEngine::Contracts` instead. It has no Qt, VTK, OpenGL, or OpenMP dependency. The full visualization target consumes the contracts target and retains the presentation dependencies.
 

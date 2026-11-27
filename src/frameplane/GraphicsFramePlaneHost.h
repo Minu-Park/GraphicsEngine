@@ -1,8 +1,23 @@
 #pragma once
 
+/**
+ * @file GraphicsFramePlaneHost.h
+ * @brief Host side of the frame-plane session protocol over GraphicsSharedBroker and LocalIpc.
+ *
+ * The host authenticates each peer process, binds it to a never-reused connection epoch and the broker, grants a
+ * producer its credits ahead of time, publishes and shares frames over checked messages, and ends an epoch either
+ * cleanly (the peer released everything) or as an uncertain disconnect that only a verified process exit retires.
+ *
+ * Threads: every session owns one I/O thread that owns receiving, plus one process watcher. All consumer callbacks
+ * run on a session's I/O thread, never concurrently for one session and never after shutdown() returns. A callback
+ * must not call shutdown(); marshalling to a GUI thread is the consumer's job. Sends from any thread are safe.
+ */
+
 #include "GraphicsEngineFramePlaneExport.h"
 #include "backend/GraphicsSharedBroker.h"
+#include "engine/GraphicsFrame.h"
 #include "frameplane/GraphicsFramePlaneProtocol.h"
+#include "frameplane/GraphicsFramePlaneTypes.h"
 #include "frameplane/GraphicsPeerProcess.h"
 #include "ipc/IpcChannel.h"
 
@@ -11,15 +26,18 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
 namespace GraphicsFramePlane {
 
 class GraphicsFramePlaneHost;
+struct HostShared;
 
 /**
  * Host-side single-use invitation binding a peer id, role, IPC channel, and 128-bit CSPRNG nonce.
+ * The producer passed to createProducerInvitation() must outlive the accept() call that consumes it.
  */
 class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsPeerInvitation final
 {
@@ -64,6 +82,15 @@ private:
     bool m_consumed = false;
 };
 
+/** Consumer callbacks; both run on the reporting session's I/O thread. */
+struct GraphicsFramePlaneHostCallbacks
+{
+    /** A producer published a frame. The frame keeps its read-only backings alive after shutdown. */
+    std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, GraphicsFrame frame)> onFrame;
+    std::function<void(const GraphicsSessionEvent& event)> onSessionEvent;
+};
+
+/** One accepted peer. The host keeps it registered until the session has ended and a later accept() or shutdown(). */
 class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsFramePlaneHostSession final
 {
 public:
@@ -71,44 +98,45 @@ public:
     GraphicsFramePlaneHostSession(const GraphicsFramePlaneHostSession&) = delete;
     GraphicsFramePlaneHostSession& operator=(const GraphicsFramePlaneHostSession&) = delete;
 
-    [[nodiscard]] GraphicsPeerId peerId() const noexcept { return m_peerId; }
-    [[nodiscard]] GraphicsConnectionEpoch epoch() const noexcept { return m_epoch; }
-    [[nodiscard]] GraphicsPeerRole role() const noexcept { return m_role; }
-    [[nodiscard]] const GraphicsPeerProcess& peerProcess() const noexcept { return *m_process; }
-    [[nodiscard]] Ipc::IpcChannel* channel() noexcept { return m_channel.get(); }
+    [[nodiscard]] GraphicsPeerId peerId() const noexcept;
+    [[nodiscard]] GraphicsConnectionEpoch epoch() const noexcept;
+    [[nodiscard]] GraphicsPeerRole role() const noexcept;
+    [[nodiscard]] const GraphicsPeerProcess& peerProcess() const noexcept;
+    [[nodiscard]] GraphicsFramePlaneStats stats() const;
 
+    /** True once the channel has ended and the epoch was closed or marked uncertain. */
+    [[nodiscard]] bool hasEnded() const noexcept;
+    /** True once the pinned process exited and the epoch was declared dead. */
+    [[nodiscard]] bool isEpochDead() const noexcept;
+
+    /**
+     * Closes the channel. The epoch then ends as uncertain unless the peer already said Goodbye: only the pinned
+     * process's exit retires its backings, so the consumer must stop the process.
+     */
     void close() noexcept;
 
 private:
     friend class GraphicsFramePlaneHost;
-
-    GraphicsFramePlaneHostSession(
-        GraphicsPeerId peerId,
-        GraphicsConnectionEpoch epoch,
-        GraphicsPeerRole role,
-        std::unique_ptr<Ipc::IpcChannel> channel,
-        std::unique_ptr<GraphicsPeerProcess> process) noexcept;
-
-    GraphicsPeerId m_peerId = 0;
-    GraphicsConnectionEpoch m_epoch = 0;
-    GraphicsPeerRole m_role = GraphicsPeerRole::Producer;
-    std::unique_ptr<Ipc::IpcChannel> m_channel;
-    std::unique_ptr<GraphicsPeerProcess> m_process;
+    friend struct HostShared;
+    struct Impl;
+    explicit GraphicsFramePlaneHostSession(std::unique_ptr<Impl> impl) noexcept;
+    std::unique_ptr<Impl> m_impl;
 };
 
 struct GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsPeerAcceptResult
 {
-    std::unique_ptr<GraphicsFramePlaneHostSession> session;
+    std::shared_ptr<GraphicsFramePlaneHostSession> session;
     GraphicsPeerRejectReason rejectReason = GraphicsPeerRejectReason::None;
     QString errorMessage;
 
     [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(session); }
 };
 
+/** One host per broker: it owns the broker's backing-freed callback. */
 class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsFramePlaneHost final
 {
 public:
-    explicit GraphicsFramePlaneHost(GraphicsSharedBroker& broker) noexcept;
+    explicit GraphicsFramePlaneHost(GraphicsSharedBroker& broker, GraphicsFramePlaneHostCallbacks callbacks = {});
     ~GraphicsFramePlaneHost();
 
     GraphicsFramePlaneHost(const GraphicsFramePlaneHost&) = delete;
@@ -116,10 +144,7 @@ public:
 
     [[nodiscard]] GraphicsSharedBroker& broker() noexcept { return m_broker; }
     /** Epoch the next accepted peer receives; epochs are host-wide, monotonic and never reused. */
-    [[nodiscard]] GraphicsConnectionEpoch peekNextEpoch() const noexcept
-    {
-        return m_nextEpoch.load(std::memory_order_relaxed);
-    }
+    [[nodiscard]] GraphicsConnectionEpoch peekNextEpoch() const noexcept;
 
     [[nodiscard]] std::unique_ptr<GraphicsPeerInvitation> createProducerInvitation(
         GraphicsPeerId peerId,
@@ -131,6 +156,10 @@ public:
         GraphicsPeerId peerId,
         QString* error = nullptr);
 
+    /**
+     * Waits for the invited peer, pins its process, and runs the handshake. The pinned pid is taken after the
+     * connection, so a consumer that owns the process object should pin right after spawn and use the overload below.
+     */
     [[nodiscard]] GraphicsPeerAcceptResult accept(
         GraphicsPeerInvitation& invitation,
         std::uint64_t expectedPid,
@@ -141,62 +170,24 @@ public:
         std::unique_ptr<GraphicsPeerProcess> pinnedProcess,
         int timeoutMs = 10000);
 
+    /** Sessions currently registered, including ended ones not yet pruned. */
+    [[nodiscard]] std::size_t sessionCount() const;
+
+    /**
+     * Closes every session and joins every thread. When it returns no callback is running or will run. Peer
+     * processes that are still alive keep their epochs uncertain, so the consumer should stop them first when it
+     * wants their backings retired. Frames already delivered stay valid. Not callable from a callback.
+     */
+    void shutdown() noexcept;
+
 private:
+    [[nodiscard]] GraphicsPeerAcceptResult handshake(
+        GraphicsPeerInvitation& invitation,
+        std::unique_ptr<GraphicsPeerProcess> pinnedProcess,
+        int timeoutMs);
+
     GraphicsSharedBroker& m_broker;
-    std::atomic<GraphicsConnectionEpoch> m_nextEpoch{1U};
-};
-
-class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsFramePlanePeerSession final
-{
-public:
-    ~GraphicsFramePlanePeerSession();
-    GraphicsFramePlanePeerSession(const GraphicsFramePlanePeerSession&) = delete;
-    GraphicsFramePlanePeerSession& operator=(const GraphicsFramePlanePeerSession&) = delete;
-
-    [[nodiscard]] GraphicsPeerId peerId() const noexcept { return m_peerId; }
-    [[nodiscard]] GraphicsConnectionEpoch epoch() const noexcept { return m_epoch; }
-    [[nodiscard]] GraphicsPeerRole role() const noexcept { return m_role; }
-    [[nodiscard]] std::uint64_t domainId() const noexcept { return m_domainId; }
-    [[nodiscard]] const std::vector<GraphicsBackingClass>& classes() const noexcept { return m_classes; }
-    [[nodiscard]] Ipc::IpcChannel* channel() noexcept { return m_channel.get(); }
-
-    void close() noexcept;
-
-private:
-    friend class GraphicsFramePlanePeer;
-
-    GraphicsFramePlanePeerSession(
-        GraphicsPeerId peerId,
-        GraphicsConnectionEpoch epoch,
-        GraphicsPeerRole role,
-        std::uint64_t domainId,
-        std::vector<GraphicsBackingClass> classes,
-        std::unique_ptr<Ipc::IpcChannel> channel) noexcept;
-
-    GraphicsPeerId m_peerId = 0;
-    GraphicsConnectionEpoch m_epoch = 0;
-    GraphicsPeerRole m_role = GraphicsPeerRole::Producer;
-    std::uint64_t m_domainId = 0;
-    std::vector<GraphicsBackingClass> m_classes;
-    std::unique_ptr<Ipc::IpcChannel> m_channel;
-};
-
-struct GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsPeerConnectResult
-{
-    std::unique_ptr<GraphicsFramePlanePeerSession> session;
-    GraphicsPeerRejectReason rejectReason = GraphicsPeerRejectReason::None;
-    QString errorMessage;
-
-    [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(session); }
-};
-
-class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsFramePlanePeer final
-{
-public:
-    [[nodiscard]] static GraphicsPeerConnectResult connect(
-        const QString& invitationToken,
-        GraphicsPeerRole role,
-        int timeoutMs = 10000);
+    std::shared_ptr<HostShared> m_shared;
 };
 
 } // namespace GraphicsFramePlane

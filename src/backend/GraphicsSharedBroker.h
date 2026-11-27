@@ -8,7 +8,9 @@
  * backings owned through GraphicsEngine's ManagedArena. It manages size/alignment
  * credit classes, explicit Writer/Reader leases, per-backing state transitions
  * (Granted -> Published -> Shared -> Idle | Retiring -> Freed), generation
- * sealing/verification, and quarantine on uncertain disconnect.
+ * sealing/verification, and quarantine on uncertain disconnect. A published
+ * writer lease stays alive as a retaining holder until releaseLease() ends it,
+ * so a backing is never regranted while its writer may still read its own frame.
  */
 
 #include "GraphicsEngineBackendExport.h"
@@ -120,9 +122,10 @@ enum class GraphicsEpochDeathReason : std::uint8_t
 /**
  * Caller-asserted proof that a disconnected epoch's peer process has terminated.
  *
- * At P3d (before the P3e IPC supervisor), the caller (the P3e supervisor) is
- * responsible for the truth of `verified` and `osProcessId`; the broker checks
- * only the structural shape via `isValid()`.
+ * The frame-plane host (GraphicsEngine::FramePlane) is the supervisor that
+ * constructs it: GraphicsPeerProcess pins the peer process and builds a proof
+ * only after the pinned process has exited. The broker checks only the
+ * structural shape via `isValid()`.
  */
 struct GraphicsDeadEpochProof
 {
@@ -135,6 +138,19 @@ struct GraphicsDeadEpochProof
     {
         return verified && osProcessId != 0U;
     }
+};
+
+struct GraphicsPeerEpochId
+{
+    GraphicsPeerId peerId = 0;
+    GraphicsConnectionEpoch epoch = 0;
+};
+
+/** A backing the arena freed, with the peers it had been installed into so their mappings can be retired. */
+struct GraphicsFreedBacking
+{
+    GraphicsAllocationId allocationId = 0;
+    std::vector<GraphicsPeerEpochId> installedPeers;
 };
 
 struct GraphicsWriterGrant
@@ -269,9 +285,23 @@ public:
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch);
 
+    /**
+     * Seals the writer's backing. The writer lease stays alive as a retaining holder (a pinned backing that is
+     * never regranted) until releaseLease() with the same proof ends it.
+     */
     [[nodiscard]] GraphicsBrokerResult<void> publish(
         GraphicsLeaseId writerLeaseId,
         std::uint32_t generation,
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch);
+
+    /**
+     * Duplicates the writable descriptor of an active writer lease. Only the lease's own peer and epoch, with
+     * the exact generation, can obtain it.
+     */
+    [[nodiscard]] GraphicsBrokerResult<Ipc::RegionDescriptor> exportWritableDescriptor(
+        GraphicsLeaseId writerLeaseId,
+        std::uint32_t expectedGeneration,
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch);
 
@@ -295,6 +325,14 @@ public:
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch);
 
+    /**
+     * Ends a healthy epoch whose peer released everything. Fails with OutstandingHolders, without changing
+     * state, while any writer or reader lease of the epoch is still held.
+     */
+    [[nodiscard]] GraphicsBrokerResult<void> closeEpoch(
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch);
+
     [[nodiscard]] GraphicsBrokerResult<void> markEpochDisconnectedUncertain(
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch);
@@ -314,6 +352,15 @@ public:
         GraphicsConnectionEpoch epoch) const;
     [[nodiscard]] std::size_t totalGrantedCredits() const;
     [[nodiscard]] std::size_t quarantinedBackingCount() const;
+
+    using BackingFreedCallback = std::function<void(const GraphicsFreedBacking&)>;
+
+    /**
+     * Observes backings freed by the arena, so peers can drop their mappings. The callback runs on the thread
+     * that drove the arena event, outside every broker lock, and may run concurrently with itself. No new
+     * callback starts after shutdown(); a running one may finish later. Pass an empty callback to remove it.
+     */
+    void setBackingFreedCallback(BackingFreedCallback callback);
 
     void shutdown() noexcept;
 

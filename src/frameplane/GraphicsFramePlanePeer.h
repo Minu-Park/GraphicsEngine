@@ -1,0 +1,115 @@
+#pragma once
+
+/**
+ * @file GraphicsFramePlanePeer.h
+ * @brief Peer side (worker producer or remote reader) of the frame-plane session protocol.
+ *
+ * A producer peer maps each installed backing once, when the host installs it, and serves reserve() and submit()
+ * from credits the host granted ahead of time, so neither waits on the host. publish() sends one message per frame.
+ * A reader peer maps each installed backing read-only once and receives one message per frame. Each backing's
+ * lease is released when the last local holder of the backing drops, detected by the allocation's final release.
+ *
+ * Threads: each session owns one I/O thread that owns receiving. Callbacks run on it and never after the session is
+ * destroyed. Sends (publish, goodbye, the Release sent when a frame is dropped) may come from any thread, so a frame
+ * may be dropped on any thread. A callback must not destroy its own session.
+ */
+
+#include "GraphicsEngineFramePlaneExport.h"
+#include "backend/GraphicsSharedBroker.h"
+#include "engine/GraphicsFrame.h"
+#include "engine/GraphicsFrameContext.h"
+#include "frameplane/GraphicsFramePlaneProtocol.h"
+#include "frameplane/GraphicsFramePlaneTypes.h"
+
+#include <QString>
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace GraphicsFramePlane {
+
+struct GraphicsPeerOptions
+{
+    int handshakeTimeoutMs = 10000;
+    /** Reader only: a frame arrived. Runs on the I/O thread; the frame keeps its read-only backings alive. */
+    std::function<void(GraphicsFrame frame)> onFrame;
+    /** The session ended. Runs on the I/O thread. */
+    std::function<void(const GraphicsSessionEvent& event)> onSessionEvent;
+};
+
+enum class GraphicsPublishResult : std::uint8_t
+{
+    Sent = 0,
+    /** Reader sessions do not publish. */
+    NotProducer,
+    /** The session has ended. */
+    Closed,
+    /** The frame references no storage this session was granted (or it was already published). */
+    NoGrantedStorage,
+    /** The frame could not be encoded against the granted storage. */
+    EncodeFailed,
+    /** The channel refused the message; the session is closed. */
+    SendFailed
+};
+
+class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsFramePlanePeerSession final
+{
+public:
+    ~GraphicsFramePlanePeerSession();
+    GraphicsFramePlanePeerSession(const GraphicsFramePlanePeerSession&) = delete;
+    GraphicsFramePlanePeerSession& operator=(const GraphicsFramePlanePeerSession&) = delete;
+
+    [[nodiscard]] GraphicsPeerId peerId() const noexcept;
+    [[nodiscard]] GraphicsConnectionEpoch epoch() const noexcept;
+    [[nodiscard]] GraphicsPeerRole role() const noexcept;
+    [[nodiscard]] std::uint64_t domainId() const noexcept;
+    [[nodiscard]] const std::vector<GraphicsBackingClass>& classes() const noexcept;
+
+    /** Producer only (null for a reader): reserve() and publication serve from pre-granted credits and never block. */
+    [[nodiscard]] GraphicsFrameContext* context() noexcept;
+    /** Producer only: credits currently in the wallet, summed over classes. */
+    [[nodiscard]] std::size_t availableCredits() const noexcept;
+
+    /** Sends one Publish for a frame built from context(). The frame stays valid until its holders drop. */
+    [[nodiscard]] GraphicsPublishResult publish(const GraphicsFrame& frame);
+
+    /**
+     * Graceful shutdown. Drops the unused credits, which releases their leases, sends Goodbye and closes the
+     * channel. Call it after dropping every frame; a lease still held makes the host treat the epoch as uncertain.
+     */
+    void goodbye() noexcept;
+    /** Closes the channel without Goodbye. */
+    void close() noexcept;
+
+    [[nodiscard]] bool isClosed() const noexcept;
+    [[nodiscard]] GraphicsFramePlaneStats stats() const;
+
+private:
+    friend class GraphicsFramePlanePeer;
+    struct Core;
+    explicit GraphicsFramePlanePeerSession(std::shared_ptr<Core> core) noexcept;
+    std::shared_ptr<Core> m_core;
+};
+
+struct GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsPeerConnectResult
+{
+    std::unique_ptr<GraphicsFramePlanePeerSession> session;
+    GraphicsPeerRejectReason rejectReason = GraphicsPeerRejectReason::None;
+    QString errorMessage;
+
+    [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(session); }
+};
+
+class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsFramePlanePeer final
+{
+public:
+    /** Connects with the invitation text the host gave the process and runs the handshake. */
+    [[nodiscard]] static GraphicsPeerConnectResult connect(
+        const QString& invitationToken,
+        GraphicsPeerRole role,
+        GraphicsPeerOptions options = {});
+};
+
+} // namespace GraphicsFramePlane

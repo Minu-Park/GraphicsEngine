@@ -24,6 +24,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <thread>
@@ -149,6 +150,46 @@ public:
         std::uint32_t generation = 1U,
         std::uint64_t domainId = 0U) noexcept;
 
+    /** Byte layout of one shared backing: the mapped size and where the aligned payload sits inside it. */
+    struct SharedLayout
+    {
+        std::size_t mappedBytes = 0;
+        std::size_t payloadOffset = 0;
+        std::size_t payloadCapacity = 0;
+        std::size_t alignment = 0;
+    };
+
+    /**
+     * Maps a received backing once. A peer keeps the returned mapping for the life of the installed backing and
+     * binds lightweight allocation objects to it per grant (writable) or per frame (read-only), so no map, unmap
+     * or protection call happens on the frame path.
+     */
+    [[nodiscard]] static GraphicsResult<std::shared_ptr<Ipc::SharedRegion>> mapBacking(
+        Ipc::RegionDescriptor descriptor,
+        const SharedLayout& layout,
+        bool writable) noexcept;
+
+    /**
+     * Binds a Published read-only allocation to @p mapping after verifying the sealed generation word.
+     * @p onFinalRelease runs once when the last reference drops; it must not throw.
+     */
+    [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> bindReadOnly(
+        const std::shared_ptr<Ipc::SharedRegion>& mapping,
+        const SharedLayout& layout,
+        std::uint32_t expectedGeneration,
+        std::function<void()> onFinalRelease = {}) noexcept;
+
+    /**
+     * Binds a Writable allocation of @p generation to a writable @p mapping granted to this peer.
+     * @p onFinalRelease runs once when the last reference drops, including the references held by writable aliases.
+     */
+    [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> bindWritable(
+        const std::shared_ptr<Ipc::SharedRegion>& mapping,
+        const SharedLayout& layout,
+        std::uint32_t generation,
+        std::uint64_t domainId,
+        std::function<void()> onFinalRelease = {}) noexcept;
+
     [[nodiscard]] static GraphicsResult<GraphicsAllocationRef> openReadOnly(
         Ipc::RegionDescriptor descriptor,
         std::size_t mappedBytes,
@@ -184,6 +225,8 @@ public:
 
     [[nodiscard]] const Ipc::RegionDescriptor& readOnlyDescriptor() const noexcept;
     [[nodiscard]] Ipc::RegionDescriptor exportReadOnlyDescriptor(QString* error = nullptr) const;
+    /** Duplicates the writable descriptor; only the broker hands it to a lease's own peer and epoch. */
+    [[nodiscard]] Ipc::RegionDescriptor exportWritableDescriptor(QString* error = nullptr) const;
     [[nodiscard]] const std::shared_ptr<Ipc::SharedRegion>& sharedRegion() const noexcept { return m_region; }
 
 private:
@@ -239,4 +282,6 @@ private:
     GraphicsAllocationRef m_retainedSource;
     std::shared_ptr<Ipc::SharedRegion> m_region;
     bool m_readOnlyView = false;
+    // Runs once from destroy(); set only on peer-side allocations, which have no arena.
+    std::function<void()> m_finalRelease;
 };

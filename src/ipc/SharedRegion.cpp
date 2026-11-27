@@ -275,6 +275,43 @@ RegionDescriptor SharedRegion::exportReadOnlyDescriptor(QString* error) const
 #endif
 }
 
+RegionDescriptor SharedRegion::exportWritableDescriptor(QString* error) const
+{
+    if (!_writable || !_descriptor.valid()) {
+        if (error) *error = QStringLiteral("A writable descriptor is unavailable for this shared region.");
+        return {};
+    }
+#ifdef Q_OS_WIN
+    HANDLE duplicate = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), _descriptor.native(), GetCurrentProcess(), &duplicate,
+            0, FALSE, DUPLICATE_SAME_ACCESS)) {
+        if (error) *error = win32Error(QStringLiteral("DuplicateHandle"), GetLastError());
+        return {};
+    }
+    return RegionDescriptor::adopt(duplicate, quint64(_size));
+#else
+    if (!validatePosixDescriptor(_descriptor.native(), _size, false, true, error)) return {};
+#ifdef F_DUPFD_CLOEXEC
+    const int duplicate = ::fcntl(_descriptor.native(), F_DUPFD_CLOEXEC, 0);
+    if (duplicate < 0) {
+        if (error) *error = systemError(QStringLiteral("fcntl"));
+        return {};
+    }
+#else
+    const int duplicate = ::dup(_descriptor.native());
+    if (duplicate < 0) {
+        if (error) *error = systemError(QStringLiteral("dup"));
+        return {};
+    }
+    if (!ensureCloseOnExec(duplicate, error)) {
+        ::close(duplicate);
+        return {};
+    }
+#endif
+    return RegionDescriptor::adopt(duplicate, quint64(_size));
+#endif
+}
+
 std::shared_ptr<SharedRegion> SharedRegion::mapReadOnly(QString* error) const
 {
     auto descriptor = exportReadOnlyDescriptor(error);

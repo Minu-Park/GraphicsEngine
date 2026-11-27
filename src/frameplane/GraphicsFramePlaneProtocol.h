@@ -160,6 +160,21 @@ struct ReleaseMessage
     std::array<std::uint8_t, kNonceBytes>* nonceOut,
     QString* error = nullptr);
 
+enum class MessageHeaderStatus : std::uint8_t
+{
+    Ok,
+    /** Fewer bytes than a header. */
+    Truncated,
+    /** Reserved header flags are not zero. */
+    BadFlags,
+    /** The type code is not a known message. */
+    UnknownType
+};
+
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT MessageHeaderStatus peekMessageHeader(
+    const QByteArray& payload,
+    MessageType* typeOut) noexcept;
+
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool peekMessageType(
     const QByteArray& payload,
     MessageType* typeOut) noexcept;
