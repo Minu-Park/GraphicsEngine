@@ -1,0 +1,333 @@
+#include "backend/GraphicsSharedAllocation.h"
+#include "engine/GraphicsFrameBuilder.h"
+
+#include <algorithm>
+#include <new>
+#include <utility>
+
+namespace {
+
+constexpr std::size_t kMaxSharedRegionBytes = 1024ULL * 1024ULL * 1024ULL;
+
+[[nodiscard]] constexpr bool isPowerOfTwo(const std::size_t value) noexcept
+{
+    return value != 0U && (value & (value - 1U)) == 0U;
+}
+
+[[nodiscard]] constexpr std::size_t computePayloadOffset(const std::size_t alignment) noexcept
+{
+    const std::size_t effectiveAlign =
+        alignment > GraphicsSharedAllocation::kHeaderAlignment
+            ? alignment
+            : GraphicsSharedAllocation::kHeaderAlignment;
+    return graphics_allocation_detail::roundUp(
+        sizeof(GraphicsSharedAllocation::SharedHeader), effectiveAlign);
+}
+
+} // namespace
+
+namespace graphics_backend_detail {
+void notifyArenaPublished(const std::shared_ptr<ManagedArena>& arena, GraphicsSharedAllocation* allocation) noexcept;
+[[nodiscard]] bool retireOrFreeInArena(
+    const std::shared_ptr<ManagedArena>& arena, GraphicsSharedAllocation* allocation) noexcept;
+} // namespace graphics_backend_detail
+
+bool GraphicsSharedAllocation::canAllocateSize(const std::size_t bytes, const std::size_t alignment) noexcept
+{
+    if (bytes == 0U || !isPowerOfTwo(alignment)) return false;
+    const std::size_t payloadOffset = computePayloadOffset(alignment);
+    return bytes <= (std::numeric_limits<std::size_t>::max)() - payloadOffset;
+}
+
+GraphicsSharedAllocation* GraphicsSharedAllocation::createForArena(
+    std::weak_ptr<graphics_backend_detail::ManagedArena> arena,
+    const std::uint64_t domainId,
+    const std::uint64_t producerId,
+    const std::size_t bytes,
+    const std::size_t alignment,
+    const std::uint32_t generation,
+    const std::thread::id reserveThread) noexcept
+{
+    if (generation == 0U || !canAllocateSize(bytes, alignment)) return nullptr;
+    const std::size_t payloadOffset = computePayloadOffset(alignment);
+    const std::size_t totalBytes = payloadOffset + bytes;
+    if (totalBytes > kMaxSharedRegionBytes
+        || totalBytes > static_cast<std::size_t>((std::numeric_limits<qsizetype>::max)()))
+    {
+        return nullptr;
+    }
+
+    auto region = Ipc::SharedRegion::create(static_cast<qsizetype>(totalBytes), nullptr);
+    if (!region || !region->isWritable() || region->data() == nullptr) return nullptr;
+
+    auto* const baseBytes = static_cast<std::byte*>(region->data());
+    auto* const payloadBase = baseBytes + payloadOffset;
+    if (reinterpret_cast<std::uintptr_t>(payloadBase) % alignment != 0U) return nullptr;
+
+    ::new (region->data()) SharedHeader{};
+
+    auto* allocation = new (std::nothrow) GraphicsSharedAllocation(
+        std::move(arena), domainId, producerId, std::move(region), payloadBase, bytes, payloadOffset,
+        alignment, generation, GraphicsAllocationOrigin::Managed, GraphicsAllocationState::Writable,
+        reserveThread, {}, false);
+    return allocation;
+}
+
+GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createWritable(
+    const std::size_t bytes,
+    const std::size_t alignment,
+    const std::uint32_t generation,
+    const std::uint64_t domainId) noexcept
+{
+    if (generation == 0U || !canAllocateSize(bytes, alignment)) return GraphicsFrameError::InvalidInput;
+    const std::size_t payloadOffset = computePayloadOffset(alignment);
+    const std::size_t totalBytes = payloadOffset + bytes;
+    if (totalBytes > kMaxSharedRegionBytes
+        || totalBytes > static_cast<std::size_t>((std::numeric_limits<qsizetype>::max)()))
+    {
+        return GraphicsFrameError::Allocation;
+    }
+
+    auto* allocation = createForArena(
+        {}, domainId, 0U, bytes, alignment, generation, std::this_thread::get_id());
+    if (allocation == nullptr) return GraphicsFrameError::Allocation;
+    return GraphicsAllocationRef::adoptNew(allocation);
+}
+
+GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::openReadOnly(
+    Ipc::RegionDescriptor descriptor,
+    const std::size_t mappedBytes,
+    const std::size_t payloadOffset,
+    const std::size_t payloadCapacity,
+    const std::size_t alignment,
+    const std::uint32_t expectedGeneration) noexcept
+{
+    if (!descriptor.valid() || payloadCapacity == 0U || !isPowerOfTwo(alignment) || expectedGeneration == 0U)
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+    if (mappedBytes > kMaxSharedRegionBytes
+        || mappedBytes > static_cast<std::size_t>((std::numeric_limits<qsizetype>::max)()))
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+    const std::size_t minOffset = computePayloadOffset(alignment);
+    if (payloadOffset < minOffset || payloadOffset % alignment != 0U
+        || payloadOffset > mappedBytes || payloadCapacity > mappedBytes - payloadOffset)
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+    if (descriptor.sizeBytes() != 0U && descriptor.sizeBytes() < mappedBytes)
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+
+    auto roRegion = Ipc::SharedRegion::openReadOnly(
+        std::move(descriptor), static_cast<qsizetype>(mappedBytes), nullptr);
+    if (!roRegion || roRegion->isWritable() || roRegion->data() != nullptr || roRegion->constData() == nullptr)
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+
+    const auto* const regionBytes = static_cast<const std::byte*>(roRegion->constData());
+    const auto* const payloadConst = regionBytes + payloadOffset;
+    if (reinterpret_cast<std::uintptr_t>(payloadConst) % alignment != 0U)
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+
+    const auto* const header = static_cast<const SharedHeader*>(roRegion->constData());
+    if (header->generation.load(std::memory_order_acquire) != expectedGeneration)
+    {
+        return GraphicsFrameError::StaleGeneration;
+    }
+
+    auto* allocation = new (std::nothrow) GraphicsSharedAllocation(
+        {}, 0U, 0U, std::move(roRegion), const_cast<std::byte*>(payloadConst), payloadCapacity,
+        payloadOffset, alignment, expectedGeneration, GraphicsAllocationOrigin::Borrowed,
+        GraphicsAllocationState::Published, std::thread::id{}, {}, true);
+    if (allocation == nullptr) return GraphicsFrameError::Allocation;
+    return GraphicsAllocationRef::adoptNew(allocation);
+}
+
+GraphicsResult<GraphicsAllocationRef> GraphicsSharedAllocation::createReadOnlyView(
+    const GraphicsAllocationRef& source) noexcept
+{
+    if (!source) return GraphicsFrameError::InvalidInput;
+    const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(source.get());
+    if (shared == nullptr || shared->state() != GraphicsAllocationState::Published)
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+    const std::uint32_t expectedGeneration = shared->generation();
+    if (expectedGeneration == 0U || !shared->m_region)
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+    if (shared->loadPublishedGeneration() != expectedGeneration)
+    {
+        return GraphicsFrameError::StaleGeneration;
+    }
+
+    auto roRegion = shared->m_region->mapReadOnly(nullptr);
+    if (!roRegion || roRegion->isWritable() || roRegion->data() != nullptr || roRegion->constData() == nullptr)
+    {
+        return GraphicsFrameError::Allocation;
+    }
+
+    const auto* const header = static_cast<const SharedHeader*>(roRegion->constData());
+    if (header->generation.load(std::memory_order_acquire) != expectedGeneration)
+    {
+        return GraphicsFrameError::StaleGeneration;
+    }
+
+    const auto* const payloadConst =
+        static_cast<const std::byte*>(roRegion->constData()) + shared->m_payloadOffset;
+    if (reinterpret_cast<std::uintptr_t>(payloadConst) % shared->m_alignment != 0U)
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+
+    GraphicsAllocationRef retained = shared->m_retainedSource ? shared->m_retainedSource : source;
+    auto* view = new (std::nothrow) GraphicsSharedAllocation(
+        {}, shared->domainId(), 0U, std::move(roRegion), const_cast<std::byte*>(payloadConst),
+        shared->capacity(), shared->m_payloadOffset, shared->m_alignment, expectedGeneration,
+        shared->origin(), GraphicsAllocationState::Published, std::thread::id{},
+        std::move(retained), true);
+    if (view == nullptr) return GraphicsFrameError::Allocation;
+    return GraphicsAllocationRef::adoptNew(view);
+}
+
+GraphicsResult<GraphicsSpan<std::uint8_t>> GraphicsSharedAllocation::importReadOnlyBytes(
+    const GraphicsAllocationRef& allocation,
+    const std::size_t byteOffset,
+    const std::size_t bytes,
+    const std::size_t alignment) noexcept
+{
+    if (!allocation || !isPowerOfTwo(alignment)) return GraphicsFrameError::InvalidInput;
+    const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(allocation.get());
+    if (shared == nullptr || shared->state() != GraphicsAllocationState::Published)
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+    const std::uint32_t expectedGeneration = shared->generation();
+    if (expectedGeneration == 0U) return GraphicsFrameError::InvalidInput;
+    if (shared->loadPublishedGeneration() != expectedGeneration)
+    {
+        return GraphicsFrameError::StaleGeneration;
+    }
+
+    const std::size_t cap = shared->capacity();
+    if (byteOffset > cap) return GraphicsFrameError::InvalidInput;
+    const std::size_t effectiveBytes =
+        bytes == (std::numeric_limits<std::size_t>::max)() ? (cap - byteOffset) : bytes;
+    if (effectiveBytes > cap - byteOffset) return GraphicsFrameError::InvalidInput;
+
+    const std::byte* const base = shared->base();
+    if (base == nullptr) return GraphicsFrameError::InvalidInput;
+    const std::byte* const ptr = base + byteOffset;
+    if (reinterpret_cast<std::uintptr_t>(ptr) % alignment != 0U) return GraphicsFrameError::InvalidInput;
+
+    return GraphicsFrameBuilder::importPublishedBytes(
+        allocation, reinterpret_cast<const std::uint8_t*>(ptr), effectiveBytes);
+}
+
+GraphicsSharedAllocation::GraphicsSharedAllocation(
+    std::weak_ptr<graphics_backend_detail::ManagedArena> arena,
+    const std::uint64_t domainId,
+    const std::uint64_t producerId,
+    std::shared_ptr<Ipc::SharedRegion> region,
+    std::byte* const payloadBase,
+    const std::size_t payloadCapacity,
+    const std::size_t payloadOffset,
+    const std::size_t alignment,
+    const std::uint32_t generation,
+    const GraphicsAllocationOrigin origin,
+    const GraphicsAllocationState state,
+    const std::thread::id reserveThread,
+    GraphicsAllocationRef retainedSource,
+    const bool readOnlyView) noexcept
+    : GraphicsAllocation(payloadBase, payloadCapacity, origin, generation, state, domainId)
+    , m_arena(std::move(arena))
+    , m_producerId(producerId)
+    , m_payloadOffset(payloadOffset)
+    , m_alignment(alignment)
+    , m_reserveThread(reserveThread)
+    , m_retainedSource(std::move(retainedSource))
+    , m_region(std::move(region))
+    , m_readOnlyView(readOnlyView)
+{
+}
+
+std::size_t GraphicsSharedAllocation::mappedBytes() const noexcept
+{
+    return m_region && m_region->size() > 0 ? static_cast<std::size_t>(m_region->size()) : 0U;
+}
+
+std::uint32_t GraphicsSharedAllocation::loadPublishedGeneration() const noexcept
+{
+    const SharedHeader* const header = constHeader();
+    return header != nullptr ? header->generation.load(std::memory_order_acquire) : 0U;
+}
+
+const Ipc::RegionDescriptor& GraphicsSharedAllocation::readOnlyDescriptor() const noexcept
+{
+    static const Ipc::RegionDescriptor kEmptyDescriptor{};
+    return m_region ? m_region->readOnlyDescriptor() : kEmptyDescriptor;
+}
+
+Ipc::RegionDescriptor GraphicsSharedAllocation::exportReadOnlyDescriptor(QString* const error) const
+{
+    if (!m_region)
+    {
+        if (error != nullptr) *error = QStringLiteral("The shared allocation has no backing region.");
+        return {};
+    }
+    return m_region->exportReadOnlyDescriptor(error);
+}
+
+void GraphicsSharedAllocation::regrant(const std::thread::id reserveThread) noexcept
+{
+    m_reserveThread = reserveThread;
+    if (SharedHeader* const header = mutableHeader())
+    {
+        header->generation.store(0U, std::memory_order_release);
+    }
+    resetForRegrant(generation() + 1U);
+}
+
+void GraphicsSharedAllocation::onPublish() noexcept
+{
+    if (SharedHeader* const header = mutableHeader())
+    {
+        header->generation.store(generation(), std::memory_order_release);
+    }
+    if (auto arena = m_arena.lock())
+    {
+        graphics_backend_detail::notifyArenaPublished(arena, this);
+    }
+}
+
+void GraphicsSharedAllocation::destroy() noexcept
+{
+    if (auto arena = m_arena.lock())
+    {
+        if (graphics_backend_detail::retireOrFreeInArena(arena, this))
+        {
+            return;
+        }
+    }
+    destroySelf();
+}
+
+GraphicsSharedAllocation::SharedHeader* GraphicsSharedAllocation::mutableHeader() noexcept
+{
+    if (m_readOnlyView || !m_region || !m_region->isWritable()) return nullptr;
+    return static_cast<SharedHeader*>(m_region->data());
+}
+
+const GraphicsSharedAllocation::SharedHeader* GraphicsSharedAllocation::constHeader() const noexcept
+{
+    if (!m_region || m_region->constData() == nullptr) return nullptr;
+    return static_cast<const SharedHeader*>(m_region->constData());
+}
