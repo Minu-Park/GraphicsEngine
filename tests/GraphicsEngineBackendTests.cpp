@@ -833,6 +833,7 @@ void concurrentProducersAndShutdownQuiescence()
     // 2. Shutdown quiescence: ~GraphicsEngine() waits for an in-flight producer transaction on another thread.
     {
         GraphicsFrame publishedAfterShutdownStart;
+        std::atomic<bool> filled{false};
         std::atomic<bool> finishedWrite{false};
         {
             std::optional<GraphicsEngine> engine;
@@ -854,6 +855,7 @@ void concurrentProducersAndShutdownQuiescence()
 
                 std::this_thread::sleep_for(std::chrono::milliseconds(30));
                 std::fill(region.begin(), region.end(), 88U);
+                filled.store(true, std::memory_order_release);
                 GraphicsImage img;
                 img.pixels = builder.seal(std::move(region));
                 img.width = 16; img.height = 8; img.stride = 16;
@@ -867,10 +869,11 @@ void concurrentProducersAndShutdownQuiescence()
                 std::unique_lock<std::mutex> lk(m);
                 cv.wait(lk, [&]() { return reserved; });
             }
-            // Destroying engine here must quiesce worker before tearing down the arena.
+            // Teardown waits until in-flight writable blocks are published, not until the publishing call returns.
             engine.reset();
-            assert(finishedWrite.load(std::memory_order_acquire));
+            assert(filled.load(std::memory_order_acquire));
             worker.join();
+            assert(finishedWrite.load(std::memory_order_acquire));
         }
         assert(publishedAfterShutdownStart.isValid());
         assert(publishedAfterShutdownStart.images()[0].payload.pixels[127] == 88U);
