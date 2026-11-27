@@ -54,7 +54,10 @@ using StorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const 
  * the read fails. Without an owner every payload is independently allocated.
  */
 [[nodiscard]] GraphicsFrameFileLoadResult readGraphicsFrame(
-    QIODevice& device, std::shared_ptr<const void> storageOwner = {}, StorageResolver storageResolver = {});
+    QIODevice& device,
+    GraphicsFrameContext& context,
+    std::shared_ptr<const void> storageOwner = {},
+    StorageResolver storageResolver = {});
 
 /** Writes the GraphicsFrame components to a .gfd file. Display mode is not stored. */
 [[nodiscard]] GraphicsFileSaveResult saveGraphicsFrame(const GraphicsFrame& frame, const QString& filePath);
@@ -85,12 +88,18 @@ using StorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const 
 [[nodiscard]] GraphicsFileSaveResult saveVts(const GraphicsFrame& frame,
                                  const QString& filePath);
 
-/** Loads a .gfd file into an owned GraphicsFrame. */
-[[nodiscard]] GraphicsFrameFileLoadResult loadGraphicsFrame(const QString& filePath);
+/** Loads a .gfd file into an owned GraphicsFrame in @p context. */
+[[nodiscard]] GraphicsFrameFileLoadResult loadGraphicsFrame(
+    const QString& filePath,
+    GraphicsFrameContext& context);
 
-/** Loads a VTK XML ImageData RangeFrame. */
-[[nodiscard]] GraphicsFrameFileLoadResult loadVti(const QString& filePath);
+/** Loads a VTK XML ImageData RangeFrame in @p context. */
+[[nodiscard]] GraphicsFrameFileLoadResult loadVti(
+    const QString& filePath,
+    GraphicsFrameContext& context);
 
-/** Loads a VTK XML StructuredGrid RangeFrame. */
-[[nodiscard]] GraphicsFrameFileLoadResult loadVts(const QString& filePath);
+/** Loads a VTK XML StructuredGrid RangeFrame in @p context. */
+[[nodiscard]] GraphicsFrameFileLoadResult loadVts(
+    const QString& filePath,
+    GraphicsFrameContext& context);
 } // namespace GraphicsSceneFileIO
